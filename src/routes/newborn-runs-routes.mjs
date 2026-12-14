@@ -2,33 +2,119 @@
  * src/routes/newborn-runs-routes.mjs
  *
  * Native Fastify Route Plugin for Newborn Runs, Scheduled Re-Hunt Dispatch, Discover,
- * & Fleet Dispatch (`< 270 LOC`).
- * Retired endpoints (`/api/newborn/snowball`, `/api/newborn/auto-run`, `watchlist_poll` dispatch)
- * are strictly removed in favor of unified Discovery & Related Pins routes.
+ * Fleet Dispatch, and mounted Launchpad + Cluster routes.
  */
 
-import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
 import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
+import { buildRelatedPinsStatus, getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
 import { sanitizeNewbornRunRow, listNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
-import { getNewbornRunById, cancelNewbornRun } from '../modules/newborn/run-queue.mjs';
-import { triggerDueNewbornRehunts } from '../modules/newborn/rehunt-scheduler.mjs';
-import { jsonResponse, clampLimit, redactSecrets } from '../http/security-and-response.mjs';
+import { getNewbornRunById, cancelNewbornRun, enqueueNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
+import { triggerDueNewbornRehunts, validateNewbornPreflightSurfaces } from '../modules/newborn/rehunt-scheduler.mjs';
+import { jsonResponse, clampLimit, redactSecrets, checkPinterestCircuitBreaker } from '../http/security-and-response.mjs';
 import {
-  deepMergePlain, buildHuntOverridesFromBody, computeEstimatedPinBudget,
+  deepMergePlain, buildHuntOverridesFromBody, computeEstimatedPinBudget, resolveExecutionMode,
   resolveOptionalFolderInWorkspace, resolveNewbornFolderInput, resolveNewbornRunInput, resolveNewbornClusterInput,
-  handleNewbornRouteError, validateNewbornQueryOwnership,
+  sendDirectModeCircuitBreaker, handleNewbornRouteError, validateNewbornQueryOwnership,
   assertOptionalSettingsPlainObject, parseDeleteNewbornRunsTarget
 } from './newborn-helpers.mjs';
-import { dispatchHuntExecution, normalizeDiscoverKeywordsField } from './newborn-dispatch-helper.mjs';
+import { guardMachineOnlyRoute, parseOptionalPositiveIntField } from './route-helpers.mjs';
 import { registerNewbornClusterRoutes } from './newborn-cluster-routes.mjs';
 
 const invalidRunIdResp = (rawRunId) => jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid run ID "${rawRunId}". Expected a positive integer.` }, 400, -1);
 const MAX_DISCOVER_BATCH_KEYWORDS = 500;
 const ALLOWED_FLEET_DISPATCH_MODES = new Set(['discovery', 'db_run']);
 const RETIRED_FLEET_DISPATCH_MODES = new Set(['auto_cycle', 'snowball', 'watchlist_poll']);
+const RETIRED_RUN_SUBPATHS = new Set(['clear-empty', 'bulk-delete']);
+const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
+const sanitizeDispatchPayload = (res) => (res && typeof res === 'object' && res.run ? { ...res, run: sanitizeNewbornRunRow(res.run) } : res);
+
+function normalizeDiscoverKeywordsField(raw) {
+  if (raw === undefined || raw === null) return [];
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') return raw.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean);
+  return [raw];
+}
+
+async function dispatchHuntExecution({
+  sql, workspaceId, env, ctx, reply, body,
+  runType, keywordsCount, estimatedPins, defaultShards,
+  fleetOpts, directOpts, fleetErrorMsg, extraFields = {}
+}) {
+  assertOptionalSettingsPlainObject(body);
+  const bundle = sql
+    ? await getWorkspaceSettingsBundle(sql, workspaceId, { includeNewborn: true, includeCookieEnc: true, env })
+    : null;
+  const wsSettings = bundle?.wsSettings || null;
+  const relatedPinsStatus = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
+
+  const preflight = await validateNewbornPreflightSurfaces(sql, {
+    workspaceId, env,
+    settingsOverrides: fleetOpts?.settingsOverrides ?? directOpts?.settingsOverrides ?? null,
+    wsSettings,
+    resolvedCookie: bundle?.resolvedCookie || null,
+    preloadedRow: bundle ? bundle.newbornSettings : undefined
+  });
+  if (!preflight.ok) {
+    return jsonResponse({
+      success: false, error: preflight.error, message: preflight.message,
+      guest_dead_surfaces: preflight.guest_dead_surfaces || []
+    }, preflight.status || 400, -1);
+  }
+  const preflightMeta = preflight.warnings.length > 0
+    ? { preflight_warnings: preflight.warnings, stripped_surfaces: preflight.stripped_surfaces }
+    : {};
+  const computedEstimatedPins = typeof estimatedPins === 'function' ? estimatedPins(wsSettings) : estimatedPins;
+  const modeDecision = resolveExecutionMode({
+    requestedMode: (body?.execution_mode ?? null) || wsSettings?.execution_mode || 'fleet',
+    keywordsCount,
+    estimatedPins: computedEstimatedPins,
+    env
+  });
+  if (modeDecision.error) {
+    return jsonResponse({ success: false, error: modeDecision.error, message: modeDecision.message }, modeDecision.status || 400, -1);
+  }
+  const folderId = body?.folder_id ?? null;
+
+  if (modeDecision.mode === 'fleet') {
+    const parsedShards = (typeof body?.shards === 'number' || typeof body?.shards === 'string') ? Number(body.shards) : NaN;
+    const requestedShards = Math.min(20, Math.max(1, Number.isFinite(parsedShards) && parsedShards > 0 ? parsedShards : defaultShards));
+    const fleetRes = await createFleetBackedNewbornRun(sql, {
+      runType, folderId, workspaceId, shards: requestedShards, env,
+      ...(fleetOpts ? { ...fleetOpts, settingsOverrides: preflight.sanitized_overrides, wsSettings } : fleetOpts)
+    });
+    if (!fleetRes.ok) {
+      return jsonResponse({ success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || fleetErrorMsg }, fleetRes.status || 502, -1);
+    }
+    return jsonResponse({
+      success: true, estimated_pins: computedEstimatedPins,
+      related_pins_status: fleetRes.related_pins_status || relatedPinsStatus,
+      ...preflightMeta, ...extraFields, ...sanitizeDispatchPayload(fleetRes)
+    }, 202, -1);
+  }
+
+  const cb = await checkPinterestCircuitBreaker(env);
+  if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
+
+  const queued = await enqueueNewbornRun(sql, {
+    runType, folderId, workspaceId, enableRelatedPins: false,
+    routerOptions: buildRouterOpts(env), env, ctx,
+    ...(directOpts
+      ? {
+          ...directOpts, settingsOverrides: preflight.sanitized_overrides, wsSettings,
+          resolvedCookie: bundle?.resolvedCookie || null,
+          preloadedRow: bundle ? bundle.newbornSettings : undefined
+        }
+      : directOpts)
+  });
+  return jsonResponse({
+    success: true, estimated_pins: computedEstimatedPins,
+    related_pins_status: queued.related_pins_status || relatedPinsStatus,
+    ...preflightMeta, ...extraFields, ...sanitizeDispatchPayload(queued)
+  }, 202, -1);
+}
 
 export async function newbornRunsRoutesPlugin(app) {
   // 1. GET & DELETE /api/newborn/runs
@@ -36,9 +122,11 @@ export async function newbornRunsRoutesPlugin(app) {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
     if (!ownership.ok) return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    const limit = clampLimit(searchParams.get('limit'), 30, 100);
-    const folderId = searchParams.get('folder_id') || null;
-    const runs = await listNewbornRuns(sql, { limit, folderId, workspaceId });
+    const runs = await listNewbornRuns(sql, {
+      limit: clampLimit(searchParams.get('limit'), 30, 100),
+      folderId: searchParams.get('folder_id') || null,
+      workspaceId
+    });
     return jsonResponse({ success: true, runs }, 200, 5);
   });
 
@@ -47,9 +135,7 @@ export async function newbornRunsRoutesPlugin(app) {
     const body = request.body === null ? null : await request.json().catch(() => null);
     try {
       const target = parseDeleteNewbornRunsTarget(body, searchParams);
-      if (target.mode === 'invalid') {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: target.message }, 400, -1);
-      }
+      if (target.mode === 'invalid') return jsonResponse({ success: false, error: 'BAD_REQUEST', message: target.message }, 400, -1);
       const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
       if (!ownership.ok) return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
       const folderRow = await resolveOptionalFolderInWorkspace(sql, target.folderId, workspaceId);
@@ -84,45 +170,44 @@ export async function newbornRunsRoutesPlugin(app) {
   });
 
   // 1E. GET & DELETE /api/newborn/runs/:id
-  const RETIRED_RUN_SUBPATHS = new Set(['clear-empty', 'bulk-delete']);
-
-  app.get('/api/newborn/runs/:id', async (request) => {
+  const resolveOwnedRunIdParam = async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const rawRunId = String(request.params?.id || '').trim();
     if (RETIRED_RUN_SUBPATHS.has(rawRunId.toLowerCase())) {
-      return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404, -1);
+      return { response: jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404, -1) };
     }
     const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
+    if (!ownership.ok) return { response: jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1) };
     const runId = parseStrictPositiveInt(rawRunId);
-    if (runId === null) return invalidRunIdResp(rawRunId);
+    if (runId === null) return { response: invalidRunIdResp(rawRunId) };
+    return { runId };
+  };
+
+  app.get('/api/newborn/runs/:id', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const resolved = await resolveOwnedRunIdParam(request);
+    if (resolved.response) return resolved.response;
     const lite = searchParams.get('lite') === '1' || searchParams.get('lite') === 'true';
-    const run = await getNewbornRunById(sql, runId, { lite, workspaceId });
-    if (!run) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Newborn run #${runId} not found.` }, 404, -1);
+    const run = await getNewbornRunById(sql, resolved.runId, { lite, workspaceId });
+    if (!run) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Newborn run #${resolved.runId} not found.` }, 404, -1);
     return jsonResponse({ success: true, run: sanitizeNewbornRunRow(run) }, 200, 5);
   });
 
   app.delete('/api/newborn/runs/:id', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const rawRunId = String(request.params?.id || '').trim();
-    if (RETIRED_RUN_SUBPATHS.has(rawRunId.toLowerCase())) {
-      return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404, -1);
-    }
-    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    const runId = parseStrictPositiveInt(rawRunId);
-    if (runId === null) return invalidRunIdResp(rawRunId);
-    const delRes = await deleteNewbornRun(sql, runId, { workspaceId });
+    const { sql, workspaceId } = request.paeApi;
+    const resolved = await resolveOwnedRunIdParam(request);
+    if (resolved.response) return resolved.response;
+    const delRes = await deleteNewbornRun(sql, resolved.runId, { workspaceId });
     if (!delRes.ok) {
-      return jsonResponse({ success: false, error: delRes.error || 'DELETE_FAILED', message: delRes.message || `Failed to delete Hunt #${runId}.` }, delRes.status || 400, -1);
+      return jsonResponse({ success: false, error: delRes.error || 'DELETE_FAILED', message: delRes.message || `Failed to delete Hunt #${resolved.runId}.` }, delRes.status || 400, -1);
     }
     return jsonResponse({ success: true, ...delRes }, 200, -1);
   });
 
-  // 2 & 3. Idea Intelligence + 4-Source Cluster Build / Enrich / Hunt
+  // 2 & 3. Trends Launchpad + Idea Intelligence + 4-Source Cluster Build / Enrich / Hunt
   registerNewbornClusterRoutes(app, { dispatchHuntExecution });
 
-  // 4A. POST /api/newborn/discover (accepts `keywords`, `seed_queries`, `queries`, `query`, `seed_input`)
+  // 4A. POST /api/newborn/discover
   app.post('/api/newborn/discover', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json().catch(() => ({}));
@@ -158,8 +243,7 @@ export async function newbornRunsRoutesPlugin(app) {
       const dedupedQueries = Array.from(new Set(parsedQueries));
       if (dedupedQueries.length > MAX_DISCOVER_BATCH_KEYWORDS) {
         return jsonResponse({
-          success: false,
-          error: 'BAD_REQUEST',
+          success: false, error: 'BAD_REQUEST',
           message: `Maximum ${MAX_DISCOVER_BATCH_KEYWORDS} keywords allowed per discovery batch (received ${dedupedQueries.length}).`
         }, 400, -1);
       }
@@ -182,31 +266,22 @@ export async function newbornRunsRoutesPlugin(app) {
     }
   });
 
-  // 4B. POST /api/newborn/scheduled-rehunt/trigger
+  // 4B. POST /api/newborn/scheduled-rehunt/trigger (strictly machine-only)
   app.post('/api/newborn/scheduled-rehunt/trigger', async (request) => {
-    if (request.authMode !== 'api_key' || isBrowserSessionRequest(request)) {
-      return jsonResponse({
-        success: false,
-        error: 'FORBIDDEN',
-        message: 'POST /api/newborn/scheduled-rehunt/trigger requires API-key authentication and cannot be called from a browser session.'
-      }, 403, -1);
-    }
+    const blocked = guardMachineOnlyRoute(request, '/api/newborn/scheduled-rehunt/trigger');
+    if (blocked) return blocked;
+
     const { sql, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
-    const rawWid = body?.workspace_id ?? null;
-    const isAllWorkspaces = rawWid === null || rawWid === undefined || rawWid === '' || (typeof rawWid === 'string' && rawWid.trim().toLowerCase() === 'all');
-    const targetWorkspaceId = isAllWorkspaces ? null : parseStrictPositiveInt(rawWid);
-    if (!isAllWorkspaces && targetWorkspaceId === null) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer workspace_id or "all" is required.' }, 400, -1);
-    }
-    const limit = clampLimit(body?.limit, 25, 100);
-    const dryRun = body?.dry_run === true || body?.dryRun === true;
+    const wsCheck = parseOptionalPositiveIntField(body?.workspace_id, 'workspace_id', { allowAll: true });
+    if (!wsCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: wsCheck.message }, 400, -1);
+
     try {
       const result = await triggerDueNewbornRehunts(sql, {
         env,
-        workspaceId: targetWorkspaceId,
-        limit,
-        dryRun
+        workspaceId: wsCheck.value,
+        limit: clampLimit(body?.limit, 25, 100),
+        dryRun: body?.dry_run === true || body?.dryRun === true
       });
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {
@@ -224,22 +299,19 @@ export async function newbornRunsRoutesPlugin(app) {
     const modeInput = body?.mode ? body.mode.trim().toLowerCase() : 'discovery';
     if (RETIRED_FLEET_DISPATCH_MODES.has(modeInput)) {
       return jsonResponse({
-        success: false,
-        error: 'RETIRED_DISPATCH_MODE',
+        success: false, error: 'RETIRED_DISPATCH_MODE',
         message: `Dispatch mode "${modeInput}" has been retired. Use "discovery" or "db_run", or dedicated Related Pins routes.`
       }, 400, -1);
     }
     if (!ALLOWED_FLEET_DISPATCH_MODES.has(modeInput)) {
       return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
+        success: false, error: 'BAD_REQUEST',
         message: `Invalid fleet dispatch mode "${modeInput}". Allowed modes: discovery, db_run.`
       }, 400, -1);
     }
     const modeCheck = validateWorkflowChoiceInputs('newborn-hunter.yml', { mode: modeInput });
-    if (!modeCheck.ok) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: modeCheck.message }, 400, -1);
-    }
+    if (!modeCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: modeCheck.message }, 400, -1);
+
     let validatedRunId = '';
     let validatedClusterId = '';
     try {

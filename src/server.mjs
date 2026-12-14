@@ -30,8 +30,11 @@ import {
 } from './http/security-and-response.mjs';
 import { registerConditionalCacheHook } from './http/conditional-cache.mjs';
 import { registerCompressionHook } from './http/compression.mjs';
-import { registerServerErrorHandler, registerRouteMethodTracker } from './http/server-routing-errors.mjs';
-import { registerInternalServerRoutes } from './http/server-internal-routes.mjs';
+import {
+  registerServerErrorHandler,
+  registerRouteMethodTracker,
+  registerInternalServerRoutes
+} from './http/server-routing-errors.mjs';
 
 /**
  * Concurrency-limited, bounded in-memory background task queue (p-limit(4), maxPending=250).
@@ -39,13 +42,9 @@ import { registerInternalServerRoutes } from './http/server-internal-routes.mjs'
  */
 export class AsyncTaskQueue {
   constructor(concurrency = 4, maxPending = 250) {
-    if (concurrency && typeof concurrency === 'object') {
-      this.concurrency = Math.max(1, Number(concurrency.concurrency) || 4);
-      this.maxPending = Math.max(1, Number(concurrency.maxPending) || 250);
-    } else {
-      this.concurrency = Math.max(1, Number(concurrency) || 4);
-      this.maxPending = Math.max(1, Number(maxPending) || 250);
-    }
+    const opts = (concurrency && typeof concurrency === 'object') ? concurrency : { concurrency, maxPending };
+    this.concurrency = Math.max(1, Number(opts.concurrency) || 4);
+    this.maxPending = Math.max(1, Number(opts.maxPending) || 250);
     this.running = 0;
     this.queue = [];
   }
@@ -374,15 +373,11 @@ export function resolveDefaultListenHost(
   const configuredHost = explicitHost || envObj.HOST || procEnv?.HOST;
   if (configuredHost) return configuredHost;
 
-  const resolvedNodeEnv = Object.prototype.hasOwnProperty.call(envObj, 'NODE_ENV')
-    ? String(envObj.NODE_ENV ?? '').trim().toLowerCase()
-    : String(procEnv?.NODE_ENV ?? '').trim().toLowerCase();
-  const resolvedEnv = Object.prototype.hasOwnProperty.call(envObj, 'ENVIRONMENT')
-    ? String(envObj.ENVIRONMENT ?? '').trim().toLowerCase()
-    : String(procEnv?.ENVIRONMENT ?? '').trim().toLowerCase();
-
-  const isTestEnv = resolvedNodeEnv === 'test' || resolvedEnv === 'test';
-  const isProdEnv = !isTestEnv && (resolvedNodeEnv === 'production' || resolvedEnv === 'production');
+  const envMode = resolveRuntimeEnvMode({
+    NODE_ENV: Object.prototype.hasOwnProperty.call(envObj, 'NODE_ENV') ? envObj.NODE_ENV : procEnv?.NODE_ENV,
+    ENVIRONMENT: Object.prototype.hasOwnProperty.call(envObj, 'ENVIRONMENT') ? envObj.ENVIRONMENT : procEnv?.ENVIRONMENT
+  });
+  const isProdEnv = !envMode.isTest && envMode.mode === 'production';
   const isInstabox = Object.prototype.hasOwnProperty.call(envObj, 'INSTABOX_MACHINE_ID')
     ? Boolean(envObj.INSTABOX_MACHINE_ID)
     : Boolean(procEnv?.INSTABOX_MACHINE_ID || existsSync('/data/app/.git'));

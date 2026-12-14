@@ -2,7 +2,7 @@
  * src/routes/folders-tracking-routes.mjs
  *
  * Extracted Campaign Folder Tracked Pins, Pin Graph Seeds, Promoted Ads & Manual Hunt
- * sub-routes (`< 330 LOC`). Mounted by `src/routes/folders-subroutes.mjs`.
+ * sub-routes. Mounted by `src/routes/folders-subroutes.mjs`.
  */
 
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
@@ -12,11 +12,10 @@ import {
   addCampaignTrackedPins,
   getCampaignTrackedPinsSummary,
   removeCampaignTrackedPin,
-  listCampaignPinGraphSeeds,
-  addCampaignPinGraphSeeds,
-  removeCampaignPinGraphSeed
-} from '../modules/workspaces/tracking.mjs';
-import { bulkDismissCampaignTrackedPins } from '../modules/workspaces/campaign-tracking-service.mjs';
+  bulkDismissCampaignTrackedPins
+} from '../modules/workspaces/campaign-tracking-service.mjs';
+import { addCampaignPinGraphSeeds } from '../modules/workspaces/pin-graph-seeds-service.mjs';
+import { listCampaignPinGraphSeeds, removeCampaignPinGraphSeed } from '../modules/workspaces/tracking.mjs';
 import { listFolderPromotedPins } from '../modules/keywords/serp-promoted-store.mjs';
 import { triggerManualFolderNewbornHunt } from '../modules/newborn/rehunt-scheduler.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
@@ -24,33 +23,23 @@ import { buildHuntOverridesFromBody } from './newborn-helpers.mjs';
 import {
   jsonResponse,
   invalidateWorkspaceEdgeCache,
-  isValidPinId,
   handleScopedHttpError,
   redactSecrets
 } from '../http/security-and-response.mjs';
+import { parseStrictPinIdList } from './route-helpers.mjs';
 
 const isBadPrimScalar = (v) => v !== undefined && v !== null && typeof v !== 'string' && typeof v !== 'number';
 const hasBadPrimList = (v) => v !== undefined && v !== null && (Array.isArray(v)
   ? v.some((x) => typeof x !== 'string' && typeof x !== 'number')
   : (typeof v !== 'string' && typeof v !== 'number'));
 
-export function registerFolderTrackingSubroutes(app, {
-  invalidateFolderCrossCaches,
-  requireOwnedFolder
-}) {
+export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCaches, requireOwnedFolder }) {
   const bustFolderTrackingCaches = async (workspaceId, folderId) => {
     invalidateFolderCache(folderId, workspaceId);
     invalidateKeywordTaxonomyCache(workspaceId);
     await Promise.all([
       Promise.resolve(invalidateFolderCrossCaches(workspaceId, folderId)).catch(() => {}),
-      Promise.resolve(invalidateWorkspaceEdgeCache(
-        workspaceId,
-        'pins',
-        'folders',
-        'newborn',
-        'search:autocomplete',
-        'watchlist'
-      )).catch(() => {})
+      Promise.resolve(invalidateWorkspaceEdgeCache(workspaceId, 'pins', 'folders', 'newborn', 'search:autocomplete', 'watchlist')).catch(() => {})
     ]);
   };
 
@@ -59,15 +48,12 @@ export function registerFolderTrackingSubroutes(app, {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
-    const sourceType = searchParams.get('source_type') || searchParams.get('source') || null;
-    const limit = Number(searchParams.get('limit') || 250);
-    const offset = Number(searchParams.get('offset') || 0);
     const summary = await getCampaignTrackedPinsSummary(sql, {
       folderId: own.folderId,
       workspaceId,
-      sourceType,
-      limit,
-      offset,
+      sourceType: searchParams.get('source_type') || searchParams.get('source') || null,
+      limit: Number(searchParams.get('limit') || 250),
+      offset: Number(searchParams.get('offset') || 0),
       verifiedFolder: own.folderRow
     });
     return jsonResponse({
@@ -93,9 +79,7 @@ export function registerFolderTrackingSubroutes(app, {
     if (body.execution_mode !== undefined && body.execution_mode !== null && typeof body.execution_mode !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400);
     }
-    const explicitExecMode = typeof body.execution_mode === 'string' && body.execution_mode.trim()
-      ? body.execution_mode.trim()
-      : null;
+    const explicitExecMode = typeof body.execution_mode === 'string' && body.execution_mode.trim() ? body.execution_mode.trim() : null;
     const pinIds = Array.isArray(body.pin_ids) ? body.pin_ids : (body.pin_id ? [body.pin_id] : []);
     const rawSourceType = toSafePrimitiveString(body.source_type || body.source || 'newborn').trim().toLowerCase() || 'newborn';
     const effectiveSourceType = rawSourceType === 'creator' ? 'search' : rawSourceType;
@@ -128,23 +112,19 @@ export function registerFolderTrackingSubroutes(app, {
     if (isBadPrimScalar(body.source_type) || isBadPrimScalar(body.source)) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid source_type value.' }, 400);
     }
-    const rawPinIds = body.pin_ids !== undefined ? body.pin_ids : body.pinIds;
-    const sourceType = body.source_type ?? body.source ?? null;
     let result;
     try {
       result = await bulkDismissCampaignTrackedPins(sql, {
         folderId: own.folderId,
         workspaceId,
-        pinIds: rawPinIds,
-        sourceType,
+        pinIds: body.pin_ids !== undefined ? body.pin_ids : body.pinIds,
+        sourceType: body.source_type ?? body.source ?? null,
         verifiedFolder: own.folderRow
       });
     } catch (err) {
       return handleScopedHttpError(err, [400, 404, 409]);
     }
-    if (result.dismissed_count > 0) {
-      await bustFolderTrackingCaches(workspaceId, own.folderId);
-    }
+    if (result.dismissed_count > 0) await bustFolderTrackingCaches(workspaceId, own.folderId);
     return jsonResponse({ success: true, ...result });
   });
 
@@ -153,18 +133,15 @@ export function registerFolderTrackingSubroutes(app, {
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const pinId = String(request.params?.pinId || '').trim();
-    const sourceType = searchParams.get('source_type') || searchParams.get('source') || null;
     if (!pinId) return jsonResponse({ success: false, error: 'pin_id is required' }, 400);
     const result = await removeCampaignTrackedPin(sql, {
       folderId: own.folderId,
       workspaceId,
       pinId,
-      sourceType,
+      sourceType: searchParams.get('source_type') || searchParams.get('source') || null,
       verifiedFolder: own.folderRow
     });
-    if (result.dismissed_count > 0 || result.removed > 0) {
-      await bustFolderTrackingCaches(workspaceId, own.folderId);
-    }
+    if (result.dismissed_count > 0 || result.removed > 0) await bustFolderTrackingCaches(workspaceId, own.folderId);
     return jsonResponse({ success: true, ...result });
   });
 
@@ -173,12 +150,10 @@ export function registerFolderTrackingSubroutes(app, {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
-    const activeOnly = searchParams.get('active_only') === 'true';
-    const limit = Math.max(1, Math.min(500, Number(searchParams.get('limit') || 200)));
     const result = await listFolderPromotedPins(sql, own.folderId, {
       workspaceId,
-      activeOnly,
-      limit,
+      activeOnly: searchParams.get('active_only') === 'true',
+      limit: Math.max(1, Math.min(500, Number(searchParams.get('limit') || 200))),
       verifiedFolder: own.folderRow
     });
     return jsonResponse({ success: true, workspace_id: workspaceId, ...result }, 200, 15);
@@ -189,8 +164,12 @@ export function registerFolderTrackingSubroutes(app, {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
-    const status = searchParams.get('status') || null;
-    const seeds = await listCampaignPinGraphSeeds(sql, { folderId: own.folderId, workspaceId, status, verifiedFolder: own.folderRow });
+    const seeds = await listCampaignPinGraphSeeds(sql, {
+      folderId: own.folderId,
+      workspaceId,
+      status: searchParams.get('status') || null,
+      verifiedFolder: own.folderRow
+    });
     return jsonResponse({
       success: true,
       folder_id: own.folderId,
@@ -207,13 +186,9 @@ export function registerFolderTrackingSubroutes(app, {
     if (!own.ok) return own.response;
     const body = await request.json().catch(() => ({}));
     if (
-      hasBadPrimList(body.pin_ids) ||
-      hasBadPrimList(body.seed_pin_ids) ||
-      isBadPrimScalar(body.pin_id) ||
-      isBadPrimScalar(body.seed_pin_id) ||
-      isBadPrimScalar(body.source_type) ||
-      isBadPrimScalar(body.source) ||
-      isBadPrimScalar(body.depth)
+      hasBadPrimList(body.pin_ids) || hasBadPrimList(body.seed_pin_ids)
+      || isBadPrimScalar(body.pin_id) || isBadPrimScalar(body.seed_pin_id)
+      || isBadPrimScalar(body.source_type) || isBadPrimScalar(body.source) || isBadPrimScalar(body.depth)
     ) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid seed pin_ids or source_type.' }, 400);
     }
@@ -223,17 +198,11 @@ export function registerFolderTrackingSubroutes(app, {
         ? body.seed_pin_ids
         : (body.pin_id !== undefined ? [body.pin_id] : (body.seed_pin_id !== undefined ? [body.seed_pin_id] : [])));
     const rawPinList = Array.isArray(rawPinsInput) ? rawPinsInput : (rawPinsInput !== null ? [rawPinsInput] : []);
-    if (
-      rawPinList.length === 0 ||
-      rawPinList.some((id) => (typeof id !== 'string' && typeof id !== 'number') || !isValidPinId(String(id).trim()))
-    ) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: 'Provide at least one valid numeric pin_id (10-30 digits).'
-      }, 400);
+    const parsedPins = parseStrictPinIdList(rawPinList, { max: Number.MAX_SAFE_INTEGER });
+    if (!parsedPins.ok) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Provide at least one valid numeric pin_id (10-30 digits).' }, 400);
     }
-    const cleanPinIds = Array.from(new Set(rawPinList.map((id) => String(id).trim()))).sort((a, b) => a.localeCompare(b));
+    const cleanPinIds = parsedPins.pinIds;
     const cleanSource = toSafePrimitiveString(body.source_type || body.source).trim().toLowerCase() || 'manual';
     const cleanDepth = Math.min(3, Math.max(1, Math.round(Number(body.depth) || 1)));
 
@@ -314,10 +283,7 @@ export function registerFolderTrackingSubroutes(app, {
     const body = await request.json().catch(() => ({}));
     const rawKeywords = Array.isArray(body?.keywords)
       ? body.keywords
-      : (typeof body?.keywords === 'string'
-        ? body.keywords.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean)
-        : null);
-    const settingsOverrides = buildHuntOverridesFromBody(body);
+      : (typeof body?.keywords === 'string' ? body.keywords.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean) : null);
     try {
       const result = await triggerManualFolderNewbornHunt(sql, {
         env,
@@ -325,7 +291,7 @@ export function registerFolderTrackingSubroutes(app, {
         folderId: own.folderId,
         keywords: rawKeywords,
         executionMode: body?.execution_mode ?? null,
-        settingsOverrides,
+        settingsOverrides: buildHuntOverridesFromBody(body),
         shards: body?.shards ?? null,
         ctx,
         verifiedFolder: own.folderRow

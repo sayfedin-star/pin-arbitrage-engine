@@ -2,8 +2,8 @@
  * URL Global Saves Same-Origin, Rate-Limit & DB Pre-Read/Write-Back Guards
  * (src/routes/urls-global-saves-guards.mjs)
  *
- * Extracted L5 helper module keeping `urls-global-saves.mjs` and this module
- * well under `< 260 LOC` each. Owns the single process-local `batchGlobalSavesRateStore`.
+ * Layer-5 helper module owning `batchGlobalSavesRateStore`, same-origin/API verification,
+ * article URL variant discovery/reconciliation, and DB pre-read/write-back.
  */
 
 import crypto from 'node:crypto';
@@ -15,19 +15,14 @@ import {
   canonicalizeArticleUrlForCount,
   fetchUrlGlobalSaves
 } from '../core/pinterest/urls.mjs';
-import {
-  timingSafeEqualStr,
-  resolveRuntimeEnvMode
-} from '../http/security-and-response.mjs';
+import { timingSafeEqualStr, resolveRuntimeEnvMode } from '../http/security-and-response.mjs';
 
 const BATCH_GLOBAL_SAVES_WINDOW_MS = 60_000;
 const BATCH_GLOBAL_SAVES_MAX_REQUESTS = 20;
 export const BATCH_GLOBAL_SAVES_MAX_KEYS = 2000;
 const batchGlobalSavesRateStore = new Map();
 
-function md5Hex(str) {
-  return crypto.createHash('md5').update(String(str)).digest('hex');
-}
+const md5Hex = (str) => crypto.createHash('md5').update(String(str)).digest('hex');
 
 export function _resetBatchGlobalSavesRateLimit() {
   batchGlobalSavesRateStore.clear();
@@ -36,9 +31,7 @@ export function _resetBatchGlobalSavesRateLimit() {
 export function _getBatchGlobalSavesRateStoreStats() {
   let maxBucketLength = 0;
   for (const timestamps of batchGlobalSavesRateStore.values()) {
-    if (Array.isArray(timestamps) && timestamps.length > maxBucketLength) {
-      maxBucketLength = timestamps.length;
-    }
+    if (Array.isArray(timestamps) && timestamps.length > maxBucketLength) maxBucketLength = timestamps.length;
   }
   return {
     size: batchGlobalSavesRateStore.size,
@@ -80,7 +73,7 @@ export function verifySameOriginBrowserOrApiRequest(request, env = {}) {
       } else {
         normalizedReqHost = new URL(request.fullUrl || request.url || '', 'http://localhost').host.toLowerCase();
       }
-      const allowedList = String(env?.ALLOWED_ORIGINS || '').split(',').map(s => s.trim().toLowerCase()).filter(s => Boolean(s) && s !== '*');
+      const allowedList = String(env?.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim().toLowerCase()).filter((s) => Boolean(s) && s !== '*');
       const hostMatches = Boolean(normalizedReqHost) && (originHost === normalizedReqHost || (Boolean(rawHostHeader) && originHost === rawHostHeader.toLowerCase()));
       if (!hostMatches && !allowedList.includes(callerOrigin)) {
         return { allowed: false, reason: `Origin mismatch (${callerOrigin} !== ${normalizedReqHost || 'unknown'}).` };
@@ -97,13 +90,12 @@ export function verifySameOriginBrowserOrApiRequest(request, env = {}) {
 
   const apiKey = String(getHdr('x-api-key')).trim();
   const authHeader = String(getHdr('Authorization') || getHdr('authorization')).trim();
-  const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
-  const candidateToken = apiKey || bearerToken;
+  const candidateToken = apiKey || (authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '');
   if (candidateToken) {
-    const isTestOrLocalDev = resolveRuntimeEnvMode(env).isExplicitNonProd;
+    const allowProc = !resolveRuntimeEnvMode(env).isExplicitNonProd && typeof process !== 'undefined';
     const pickSecret = (src) => String(src?.API_SECRET_KEY || src?.ADMIN_KEY || src?.INTERNAL_INGEST_KEY || src?.PIN_ARBITRAGE_SECRET || '').trim();
-    const expectedSecret = pickSecret(env) || ((!isTestOrLocalDev && typeof process !== 'undefined') ? pickSecret(process.env) : '');
-    const expectedPrevSecret = String(env?.API_SECRET_KEY_PREV || '').trim() || ((!isTestOrLocalDev && typeof process !== 'undefined') ? String(process.env?.API_SECRET_KEY_PREV || '').trim() : '');
+    const expectedSecret = pickSecret(env) || (allowProc ? pickSecret(process.env) : '');
+    const expectedPrevSecret = String(env?.API_SECRET_KEY_PREV || '').trim() || (allowProc ? String(process.env?.API_SECRET_KEY_PREV || '').trim() : '');
     if ((expectedSecret && timingSafeEqualStr(candidateToken, expectedSecret)) || (expectedPrevSecret && timingSafeEqualStr(candidateToken, expectedPrevSecret))) {
       return { allowed: true };
     }
@@ -113,18 +105,23 @@ export function verifySameOriginBrowserOrApiRequest(request, env = {}) {
   return { allowed: false, reason: 'Same-origin Origin header or valid API credentials required.' };
 }
 
-export function enforceBatchGlobalSavesRateLimit(request, nowMs = Date.now(), maxRequests = BATCH_GLOBAL_SAVES_MAX_REQUESTS, maxKeys = BATCH_GLOBAL_SAVES_MAX_KEYS) {
+export function enforceBatchGlobalSavesRateLimit(
+  request,
+  nowMs = Date.now(),
+  maxRequests = BATCH_GLOBAL_SAVES_MAX_REQUESTS,
+  maxKeys = BATCH_GLOBAL_SAVES_MAX_KEYS
+) {
   const safeMaxRequests = Math.max(1, Math.floor(Number(maxRequests) || BATCH_GLOBAL_SAVES_MAX_REQUESTS));
   const safeMaxKeys = Math.max(1, Math.floor(Number(maxKeys) || BATCH_GLOBAL_SAVES_MAX_KEYS));
   const clientKey = String(request?.ip || request?.socket?.remoteAddress || request?.raw?.socket?.remoteAddress || 'unknown').trim() || 'unknown';
-  const recent = (batchGlobalSavesRateStore.get(clientKey) || []).filter(ts => nowMs - ts < BATCH_GLOBAL_SAVES_WINDOW_MS).slice(-safeMaxRequests);
+  const recent = (batchGlobalSavesRateStore.get(clientKey) || []).filter((ts) => nowMs - ts < BATCH_GLOBAL_SAVES_WINDOW_MS).slice(-safeMaxRequests);
 
   const touchLru = (timestamps) => {
     if (batchGlobalSavesRateStore.has(clientKey)) {
       batchGlobalSavesRateStore.delete(clientKey);
     } else if (batchGlobalSavesRateStore.size >= safeMaxKeys) {
       for (const [key, list] of batchGlobalSavesRateStore.entries()) {
-        const active = list.filter(ts => nowMs - ts < BATCH_GLOBAL_SAVES_WINDOW_MS);
+        const active = list.filter((ts) => nowMs - ts < BATCH_GLOBAL_SAVES_WINDOW_MS);
         if (active.length === 0) batchGlobalSavesRateStore.delete(key);
         else batchGlobalSavesRateStore.set(key, active.slice(-safeMaxRequests));
       }
@@ -141,7 +138,6 @@ export function enforceBatchGlobalSavesRateLimit(request, nowMs = Date.now(), ma
     touchLru(recent);
     return { limited: true, retryAfterSec: Math.max(1, Math.ceil((BATCH_GLOBAL_SAVES_WINDOW_MS - (nowMs - recent[0])) / 1000)) };
   }
-
   recent.push(nowMs);
   touchLru(recent);
   return { limited: false, remaining: Math.max(0, safeMaxRequests - recent.length) };
@@ -154,27 +150,35 @@ function buildArticleBaseParts(rawUrl) {
   try {
     const parsed = new URL(canonical);
     const noSlashPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : '';
-    const baseOriginPath = `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${noSlashPath}`;
-    const baseWithSlash = `${baseOriginPath}/`;
-    const groupKey = `${baseOriginPath}${parsed.search}`;
-    return { canonical, baseNoSlash: baseOriginPath, baseWithSlash, groupKey };
+    const baseNoSlash = `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${noSlashPath}`;
+    return { canonical, baseNoSlash, baseWithSlash: `${baseNoSlash}/`, groupKey: `${baseNoSlash}${parsed.search}` };
   } catch (_) {
     const noSlash = canonical.replace(/\/+$/, '') || canonical;
     return { canonical, baseNoSlash: noSlash, baseWithSlash: `${noSlash}/`, groupKey: noSlash };
   }
 }
 
+function buildUrlPrefixRangeRows(roots, count = null) {
+  const rows = [];
+  for (const root of roots) {
+    const b = root.slice(0, 1020);
+    const esc = escapeSqlWildcards(root).slice(0, 1020);
+    const extra = count !== null ? { count } : {};
+    rows.push({ lo: `${b}?`, hi: `${b}@`, pat: `${esc}?%`, ...extra });
+    rows.push({ lo: `${b}#`, hi: `${b}$`, pat: `${esc}#%`, ...extra });
+  }
+  return rows;
+}
+
 function makeSlashFoldedExactKey(exactUrl) {
   const raw = String(exactUrl || '');
-  if (raw.includes('%') && !safeDecodeUriParam(raw).ok) {
-    return raw.replace(/\/+$/, '') || raw;
-  }
+  if (raw.includes('%') && !safeDecodeUriParam(raw).ok) return raw.replace(/\/+$/, '') || raw;
   try {
     const parsed = new URL(exactUrl);
     const foldedPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : '/';
     return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${foldedPath}${parsed.search}${parsed.hash}`;
   } catch (_) {
-    return String(exactUrl || '').replace(/\/+$/, '') || String(exactUrl || '');
+    return raw.replace(/\/+$/, '') || raw;
   }
 }
 
@@ -195,9 +199,7 @@ async function discoverArticleUrlVariants(sql, rawUrl, { maxVariants = 6, extraE
   for (const extra of (Array.isArray(extraExactUrls) ? extraExactUrls : [])) {
     if (variants.length >= cap) break;
     const extraBase = buildArticleBaseParts(extra);
-    if (!base || !extraBase || extraBase.groupKey === base.groupKey) {
-      pushVariant(extra);
-    }
+    if (!base || !extraBase || extraBase.groupKey === base.groupKey) pushVariant(extra);
   }
   if (base?.canonical) pushVariant(base.canonical);
 
@@ -205,16 +207,14 @@ async function discoverArticleUrlVariants(sql, rawUrl, { maxVariants = 6, extraE
     try {
       const exactTargets = Array.from(new Set([base.baseNoSlash, base.baseWithSlash, base.canonical].filter(Boolean)));
       const exactMd5s = exactTargets.map(md5Hex);
-      const b1 = base.baseNoSlash.slice(0, 1020);
-      const b2 = base.baseWithSlash.slice(0, 1020);
-      const e1 = escapeSqlWildcards(base.baseNoSlash).slice(0, 1020);
-      const e2 = escapeSqlWildcards(base.baseWithSlash).slice(0, 1020);
-      const pLo = [`${b1}?`, `${b1}#`, `${b2}?`, `${b2}#`];
-      const pHi = [`${b1}@`, `${b1}$`, `${b2}@`, `${b2}$`];
-      const pLike = [`${e1}?%`, `${e1}#%`, `${e2}?%`, `${e2}#%`];
+      const pfxRows = buildUrlPrefixRangeRows([base.baseNoSlash, base.baseWithSlash]);
       const rows = await sql`
         WITH pfx AS (
-          SELECT lo, hi, pat FROM unnest(${pLo}::text[], ${pHi}::text[], ${pLike}::text[]) AS p(lo, hi, pat)
+          SELECT lo, hi, pat FROM unnest(
+            ${pfxRows.map((p) => p.lo)}::text[],
+            ${pfxRows.map((p) => p.hi)}::text[],
+            ${pfxRows.map((p) => p.pat)}::text[]
+          ) AS p(lo, hi, pat)
         ),
         matched AS (
           SELECT destination_url, url_global_saves, save_count
@@ -240,22 +240,19 @@ async function discoverArticleUrlVariants(sql, rawUrl, { maxVariants = 6, extraE
       for (const r of (Array.isArray(rows) ? rows : [])) {
         if (variants.length >= cap) break;
         const candUrl = typeof r?.destination_url === 'string' ? r.destination_url : '';
-        if (!candUrl) continue;
-        const candBase = buildArticleBaseParts(candUrl);
+        const candBase = candUrl ? buildArticleBaseParts(candUrl) : null;
         if (candBase && candBase.groupKey === base.groupKey) pushVariant(candUrl);
       }
     } catch (err) {
       console.warn('[urls-global-saves] Variant discovery failed, using exact URL only:', err?.message || err);
     }
   }
-
   return { exactInput, base, variants };
 }
 
 /**
  * Reconciles article-level Pinterest URL global saves across the pin's exact raw outbound URL
  * and up to 6 distinct exact `destination_url` variants for the same canonical article base.
- * Avoids double-counting identical echoed URLs or trailing-slash-only duplicates returning identical counts.
  */
 export async function reconcileArticleUrlGlobalSaves(sql, rawUrl, options = {}) {
   const { exactInput, base, variants } = await discoverArticleUrlVariants(sql, rawUrl, {
@@ -285,10 +282,7 @@ export async function reconcileArticleUrlGlobalSaves(sql, rawUrl, options = {}) 
       anyOk = true;
       const cnt = Math.max(0, Number(outcome.value.count || 0));
       const echoed = outcome.value.echoed_url ? (normalizeExactPinUrlForCount(outcome.value.echoed_url) || outcome.value.echoed_url) : v;
-      const prev = echoedBuckets.get(echoed);
-      if (prev === undefined || cnt > prev) {
-        echoedBuckets.set(echoed, cnt);
-      }
+      if (echoedBuckets.get(echoed) === undefined || cnt > echoedBuckets.get(echoed)) echoedBuckets.set(echoed, cnt);
     } else if (!firstError) {
       firstError = outcome.status === 'fulfilled' ? (outcome.value?.error || 'fetch_failed') : (outcome.reason?.message || 'fetch_failed');
     }
@@ -296,13 +290,8 @@ export async function reconcileArticleUrlGlobalSaves(sql, rawUrl, options = {}) 
 
   if (!anyOk) {
     return {
-      ok: false,
-      url: exactInput,
-      canonical_url: base?.canonical || exactInput,
-      count: 0,
-      variants: [],
-      queried_urls: variants,
-      error: firstError || 'fetch_failed'
+      ok: false, url: exactInput, canonical_url: base?.canonical || exactInput,
+      count: 0, variants: [], queried_urls: variants, error: firstError || 'fetch_failed'
     };
   }
 
@@ -310,8 +299,7 @@ export async function reconcileArticleUrlGlobalSaves(sql, rawUrl, options = {}) 
   const countedVariants = [];
   const seenSlashCount = new Set();
   for (const [bucketUrl, bucketCount] of echoedBuckets.entries()) {
-    const slashKey = makeSlashFoldedExactKey(bucketUrl);
-    const dedupSig = `${slashKey}|${bucketCount}`;
+    const dedupSig = `${makeSlashFoldedExactKey(bucketUrl)}|${bucketCount}`;
     if (seenSlashCount.has(dedupSig)) continue;
     seenSlashCount.add(dedupSig);
     totalCount += bucketCount;
@@ -319,21 +307,9 @@ export async function reconcileArticleUrlGlobalSaves(sql, rawUrl, options = {}) 
   }
 
   if (options.persist === true && typeof sql === 'function' && totalCount > 0) {
-    await persistUrlGlobalSavesWriteBack(sql, [{
-      url: base?.canonical || exactInput,
-      exactUrls: variants,
-      count: totalCount
-    }]);
+    await persistUrlGlobalSavesWriteBack(sql, [{ url: base?.canonical || exactInput, exactUrls: variants, count: totalCount }]);
   }
-
-  return {
-    ok: true,
-    url: exactInput,
-    canonical_url: base?.canonical || exactInput,
-    count: totalCount,
-    variants: countedVariants,
-    queried_urls: variants
-  };
+  return { ok: true, url: exactInput, canonical_url: base?.canonical || exactInput, count: totalCount, variants: countedVariants, queried_urls: variants };
 }
 
 export async function queryDbCachedUrlGlobalSaves(sql, cleanUrls, canonicalToRawMap) {
@@ -343,10 +319,7 @@ export async function queryDbCachedUrlGlobalSaves(sql, cleanUrls, canonicalToRaw
     const candidateKeys = [];
     for (const u of cleanUrls) {
       const noSlash = u.replace(/\/+$/, '');
-      candidateKeys.push(u, noSlash, `${noSlash}/`);
-      for (const rawAlias of (canonicalToRawMap.get(u) || [])) {
-        candidateKeys.push(rawAlias);
-      }
+      candidateKeys.push(u, noSlash, `${noSlash}/`, ...(canonicalToRawMap.get(u) || []));
     }
     const uniqueCandidates = Array.from(new Set(candidateKeys.filter(Boolean)));
     const md5List = Array.from(new Set(uniqueCandidates.map(md5Hex)));
@@ -354,10 +327,8 @@ export async function queryDbCachedUrlGlobalSaves(sql, cleanUrls, canonicalToRaw
     const dbRows = await sql`
       SELECT ump.destination_url, MAX(ump.url_global_saves)::bigint AS url_global_saves
       FROM universal_master_pins ump
-      WHERE ump.destination_url IS NOT NULL
-        AND ump.destination_url <> ''
-        AND ump.url_global_saves IS NOT NULL
-        AND ump.url_global_saves > 0
+      WHERE ump.destination_url IS NOT NULL AND ump.destination_url <> ''
+        AND ump.url_global_saves IS NOT NULL AND ump.url_global_saves > 0
         AND md5(ump.destination_url) = ANY(${md5List}::text[])
         AND ump.destination_url = ANY(${uniqueCandidates}::text[])
       GROUP BY ump.destination_url;
@@ -367,8 +338,7 @@ export async function queryDbCachedUrlGlobalSaves(sql, cleanUrls, canonicalToRaw
       if (val > 0 && r?.destination_url) {
         const base = buildArticleBaseParts(r.destination_url);
         const mapKey = base?.groupKey || (r.destination_url.replace(/\/+$/, '') || r.destination_url);
-        const prev = dbCachedMap.get(mapKey) || 0;
-        if (val > prev) dbCachedMap.set(mapKey, val);
+        if (val > (dbCachedMap.get(mapKey) || 0)) dbCachedMap.set(mapKey, val);
       }
     }
   } catch (err) {
@@ -389,15 +359,9 @@ export async function persistUrlGlobalSavesWriteBack(sql, writeBackEntries) {
     const cleanWithSlash = base?.baseWithSlash || `${cleanNoSlash}/`;
     for (const rawExact of [cleanNoSlash, cleanWithSlash, e.url, ...(Array.isArray(e.exactUrls) ? e.exactUrls : [])]) {
       const normExact = normalizeExactPinUrlForCount(rawExact) || (typeof rawExact === 'string' ? rawExact.trim() : '');
-      if (!normExact) continue;
-      if (count > (exactMap.get(normExact) || 0)) exactMap.set(normExact, count);
+      if (normExact && count > (exactMap.get(normExact) || 0)) exactMap.set(normExact, count);
     }
-    for (const root of [cleanNoSlash, cleanWithSlash]) {
-      const b = root.slice(0, 1020);
-      const esc = escapeSqlWildcards(root).slice(0, 1020);
-      prefixRows.push({ lo: `${b}?`, hi: `${b}@`, pat: `${esc}?%`, count });
-      prefixRows.push({ lo: `${b}#`, hi: `${b}$`, pat: `${esc}#%`, count });
-    }
+    prefixRows.push(...buildUrlPrefixRangeRows([cleanNoSlash, cleanWithSlash], count));
   }
   if (exactMap.size === 0) return { updatedCount: 0, pinIds: [] };
   const exactSorted = Array.from(exactMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
@@ -414,10 +378,10 @@ export async function persistUrlGlobalSavesWriteBack(sql, writeBackEntries) {
     prefix_inputs AS (
       SELECT lo, hi, pat, count
       FROM unnest(
-        ${prefixRows.map(p => p.lo)}::text[],
-        ${prefixRows.map(p => p.hi)}::text[],
-        ${prefixRows.map(p => p.pat)}::text[],
-        ${prefixRows.map(p => p.count)}::bigint[]
+        ${prefixRows.map((p) => p.lo)}::text[],
+        ${prefixRows.map((p) => p.hi)}::text[],
+        ${prefixRows.map((p) => p.pat)}::text[],
+        ${prefixRows.map((p) => p.count)}::bigint[]
       ) AS px(lo, hi, pat, count)
     ),
     matched_pins AS (
@@ -436,26 +400,19 @@ export async function persistUrlGlobalSavesWriteBack(sql, writeBackEntries) {
        AND LEFT(ump.destination_url, 1024) LIKE px.pat ESCAPE '\\'
     ),
     dedup_matches AS (
-      SELECT pin_id, MAX(count)::bigint AS max_count
-      FROM matched_pins
-      GROUP BY pin_id
+      SELECT pin_id, MAX(count)::bigint AS max_count FROM matched_pins GROUP BY pin_id
     )
     UPDATE universal_master_pins ump
     SET url_global_saves = GREATEST(COALESCE(ump.url_global_saves, 0), dm.max_count)
     FROM dedup_matches dm
-    WHERE ump.pin_id = dm.pin_id
-      AND COALESCE(ump.url_global_saves, 0) < dm.max_count
+    WHERE ump.pin_id = dm.pin_id AND COALESCE(ump.url_global_saves, 0) < dm.max_count
     RETURNING ump.pin_id;
   `;
   const rows = Array.isArray(updatedRows) ? updatedRows : [];
   const pinIds = Array.from(new Set(
-    rows
-      .map((r) => (r?.pin_id !== undefined && r?.pin_id !== null ? String(r.pin_id).trim() : ''))
-      .filter(Boolean)
+    rows.map((r) => (r?.pin_id !== undefined && r?.pin_id !== null ? String(r.pin_id).trim() : '')).filter(Boolean)
   ));
   const numericCount = Number(updatedRows?.count);
-  const updatedCount = pinIds.length > 0
-    ? pinIds.length
-    : (Number.isInteger(numericCount) && numericCount > 0 ? numericCount : rows.length);
+  const updatedCount = pinIds.length > 0 ? pinIds.length : (Number.isInteger(numericCount) && numericCount > 0 ? numericCount : rows.length);
   return { updatedCount, pinIds };
 }

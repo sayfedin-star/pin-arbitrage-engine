@@ -17,7 +17,7 @@ import {
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { invalidateKeywordTaxonomyCache } from '../modules/keywords/keyword-taxonomy-service.mjs';
-import { quickPulseCreator, runFullSweepCreator } from '../modules/creators/creator-analytics.mjs';
+import { quickPulseCreator, runFullSweepCreator } from '../modules/creators/creator-harvest-and-archive.mjs';
 import {
   VALID_WATCHLIST_TYPES,
   VALID_WATCHLIST_SWEEP_MODES,
@@ -31,16 +31,20 @@ import {
   listWatchlist,
   upsertWatchlistItem,
   updateWatchlistItem,
-  removeWatchlistItem,
   removeWatchlistItemByEntity
-} from '../modules/workspaces/tracking.mjs';
-import { API_ERROR_RESPONSES, WATCHLIST_GET_200_SCHEMA } from './schemas/hot-responses.mjs';
+} from '../modules/workspaces/watchlist-service.mjs';
+import { removeWatchlistItem } from '../modules/workspaces/tracking.mjs';
+import { WATCHLIST_GET_200_SCHEMA } from './schemas/hot-responses.mjs';
+import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { normalizeExternalDomain } from '../domain/pin-intelligence.mjs';
 import { registerWatchlistRelatedRoutes } from './watchlist-related-routes.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
+import { resolveEffectiveWorkspaceId } from './route-helpers.mjs';
+
+const NO_STORE_HEADER = 'private, no-store, no-cache, must-revalidate';
 
 async function bustRadarCaches(workspaceId, pinId = null) {
-  const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+  const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
   invalidateWorkspaceCaches(effectiveWid, pinId ? { pinId } : {});
   invalidateFolderCache(null, effectiveWid);
   invalidateKeywordTaxonomyCache(effectiveWid);
@@ -48,73 +52,61 @@ async function bustRadarCaches(workspaceId, pinId = null) {
     Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:`)).catch(() => {}),
     Promise.resolve(invalidateWorkspaceEdgeCache(
       effectiveWid,
-      'pins',
-      'folders',
-      'keywords',
-      'newborn',
-      'search:autocomplete',
-      'watchlist',
-      'domains:leaderboard',
-      'domains:dossier',
-      'creators'
+      'pins', 'folders', 'keywords', 'newborn', 'search:autocomplete',
+      'watchlist', 'domains:leaderboard', 'domains:dossier', 'creators'
     )).catch(() => {})
   ]);
   await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
 }
 
-async function maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item) {
-  if (
-    !item ||
-    String(item.entity_type || '').toLowerCase() !== 'creator' ||
-    item.sweep_mode !== 'full_sweep' ||
-    item.is_paused ||
-    item.should_dispatch_full_sweep === false
-  ) {
-    return false;
-  }
-  const ghAuth = resolveGitHubAuth(env, { allowPat: true });
-  if (!ghAuth?.token) {
-    return false;
-  }
+async function ensureFullSweepCompetitorProfile(sql, username) {
   await sql`
     INSERT INTO competitor_profiles (username, display_name, updated_at)
-    VALUES (${item.entity_key}, ${item.entity_key}, NOW())
+    VALUES (${username}, ${username}, NOW())
     ON CONFLICT (username) DO UPDATE SET
       metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only',
       updated_at = NOW();
   `;
+}
+
+async function maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item) {
+  if (
+    !item || String(item.entity_type || '').toLowerCase() !== 'creator'
+    || item.sweep_mode !== 'full_sweep' || item.is_paused || item.should_dispatch_full_sweep === false
+  ) {
+    return false;
+  }
+  if (!resolveGitHubAuth(env, { allowPat: true })?.token) return false;
+  await ensureFullSweepCompetitorProfile(sql, item.entity_key);
   const dRes = await dispatchGitHubWorkflow(env, {
     workflowFile: 'crawler-pipeline.yml',
     allowPat: true,
-    inputs: {
-      target_account: item.entity_key,
-      crawl_mode: 'sharded_boards',
-      workspace_id: String(workspaceId)
-    }
+    inputs: { target_account: item.entity_key, crawl_mode: 'sharded_boards', workspace_id: String(workspaceId) }
   }).catch(() => ({ ok: false }));
   return Boolean(dRes?.ok);
 }
 
+function parseWatchlistItemId(request) {
+  const id = parseStrictPositiveInt(String(request.params?.id || ''));
+  if (!id) {
+    return { ok: false, response: jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer watchlist item ID is required.' }, 400, -1) };
+  }
+  return { ok: true, id };
+}
+
 export async function watchlistRoutesPlugin(app) {
   // 1. GET /api/watchlist
-  app.get('/api/watchlist', {
-    schema: {
-      response: {
-        200: WATCHLIST_GET_200_SCHEMA,
-        ...API_ERROR_RESPONSES
-      }
-    }
-  }, async (request, reply) => {
+  app.get('/api/watchlist', buildOkResponseSchema(WATCHLIST_GET_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
-    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    if (!sql) {
-      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
-    }
+    reply.header('Cache-Control', NO_STORE_HEADER);
+    if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     try {
-      const entityType = searchParams?.get('entity_type') || null;
-      const limit = Number(searchParams?.get('limit') || 250);
-      const offset = Number(searchParams?.get('offset') || 0);
-      const result = await listWatchlist(sql, { workspaceId, entityType, limit, offset });
+      const result = await listWatchlist(sql, {
+        workspaceId,
+        entityType: searchParams?.get('entity_type') || null,
+        limit: Number(searchParams?.get('limit') || 250),
+        offset: Number(searchParams?.get('offset') || 0)
+      });
       return jsonResponse({
         success: true,
         workspace_id: workspaceId,
@@ -131,31 +123,23 @@ export async function watchlistRoutesPlugin(app) {
   // 2. POST /api/watchlist
   app.post('/api/watchlist', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
-    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    if (!sql) {
-      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
-    }
+    reply.header('Cache-Control', NO_STORE_HEADER);
+    if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     try {
       const body = await request.json().catch(() => ({}));
       const rawEntityType = typeof body?.entity_type === 'string' ? body.entity_type.trim().toLowerCase() : '';
       let rawEntityKey = body?.entity_key ?? body?.username ?? body?.domain ?? body?.pin_id;
       if (rawEntityType === 'domain') {
         const rawDomainStr = typeof rawEntityKey === 'string' ? rawEntityKey.trim() : '';
-        const canonicalDomain = rawDomainStr && !/[\s[\]{}<>"']/.test(rawDomainStr)
-          ? normalizeExternalDomain(rawDomainStr)
-          : '';
-        if (!canonicalDomain) {
-          return jsonResponse({ success: false, error: 'Valid external domain is required' }, 400, -1);
-        }
+        const canonicalDomain = rawDomainStr && !/[\s[\]{}<>"']/.test(rawDomainStr) ? normalizeExternalDomain(rawDomainStr) : '';
+        if (!canonicalDomain) return jsonResponse({ success: false, error: 'Valid external domain is required' }, 400, -1);
         rawEntityKey = canonicalDomain;
       }
       const rawFolderId = body?.added_from_folder_id ?? body?.folder_id ?? null;
       let parsedFolder = null;
       if (rawFolderId !== null && rawFolderId !== undefined && (typeof rawFolderId !== 'string' || rawFolderId.trim() !== '')) {
         parsedFolder = parseStrictPositiveInt(rawFolderId);
-        if (!parsedFolder) {
-          return jsonResponse({ success: false, error: 'Valid positive integer folder_id is required' }, 400, -1);
-        }
+        if (!parsedFolder) return jsonResponse({ success: false, error: 'Valid positive integer folder_id is required' }, 400, -1);
         await assertFolderInWorkspace(sql, parsedFolder, workspaceId);
       }
       const item = await upsertWatchlistItem(sql, {
@@ -172,13 +156,8 @@ export async function watchlistRoutesPlugin(app) {
       await bustRadarCaches(workspaceId, item?.entity_type === 'pin' ? item.entity_key : null);
       if (!fleetDispatched && !item?.is_paused) {
         schedulePostCrawlFanout({
-          sql,
-          env,
-          ctx,
-          workspaceId,
-          folderId: parsedFolder,
-          source: 'watchlist_upsert',
-          scopes: ['watchlist', 'creators', 'domains', 'pins']
+          sql, env, ctx, workspaceId, folderId: parsedFolder,
+          source: 'watchlist_upsert', scopes: ['watchlist', 'creators', 'domains', 'pins']
         });
       }
       return jsonResponse({ success: true, item, fleet_dispatched: fleetDispatched }, 201, -1);
@@ -190,20 +169,15 @@ export async function watchlistRoutesPlugin(app) {
   // 3. PATCH /api/watchlist/:id
   app.patch('/api/watchlist/:id', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
-    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    const rawId = String(request.params?.id || '');
-    const id = parseStrictPositiveInt(rawId);
-    if (!id) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer watchlist item ID is required.' }, 400, -1);
-    }
-    if (!sql) {
-      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
-    }
+    reply.header('Cache-Control', NO_STORE_HEADER);
+    const idCheck = parseWatchlistItemId(request);
+    if (!idCheck.ok) return idCheck.response;
+    if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     try {
       const body = await request.json().catch(() => ({}));
       const item = await updateWatchlistItem(sql, {
         workspaceId,
-        id,
+        id: idCheck.id,
         sweepMode: body?.sweep_mode,
         creatorTrackingMode: body?.creator_tracking_mode,
         isPaused: body?.is_paused,
@@ -214,13 +188,8 @@ export async function watchlistRoutesPlugin(app) {
       await bustRadarCaches(workspaceId, item?.entity_type === 'pin' ? item.entity_key : null);
       if (!fleetDispatched && !item?.is_paused) {
         schedulePostCrawlFanout({
-          sql,
-          env,
-          ctx,
-          workspaceId,
-          folderId: item?.added_from_folder_id ?? null,
-          source: 'watchlist_update',
-          scopes: ['watchlist', 'creators', 'domains', 'pins']
+          sql, env, ctx, workspaceId, folderId: item?.added_from_folder_id ?? null,
+          source: 'watchlist_update', scopes: ['watchlist', 'creators', 'domains', 'pins']
         });
       }
       return jsonResponse({ success: true, item, fleet_dispatched: fleetDispatched }, 200, -1);
@@ -232,22 +201,14 @@ export async function watchlistRoutesPlugin(app) {
   // 4A. DELETE /api/watchlist (Idempotent delete by entity_type + entity_key via query or JSON body)
   app.delete('/api/watchlist', async (request, reply) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
-    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    if (!sql) {
-      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
-    }
+    reply.header('Cache-Control', NO_STORE_HEADER);
+    if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     try {
       const body = await request.json().catch(() => ({}));
       const entityType = searchParams?.get('entity_type') ?? body?.entity_type;
-      const entityKey =
-        searchParams?.get('entity_key') ??
-        searchParams?.get('username') ??
-        searchParams?.get('domain') ??
-        searchParams?.get('pin_id') ??
-        body?.entity_key ??
-        body?.username ??
-        body?.domain ??
-        body?.pin_id;
+      const entityKey = searchParams?.get('entity_key') ?? searchParams?.get('username')
+        ?? searchParams?.get('domain') ?? searchParams?.get('pin_id')
+        ?? body?.entity_key ?? body?.username ?? body?.domain ?? body?.pin_id;
       const result = await removeWatchlistItemByEntity(sql, { workspaceId, entityType, entityKey });
       await bustRadarCaches(workspaceId, result.entity_type === 'pin' ? result.entity_key : null);
       return jsonResponse({
@@ -265,17 +226,12 @@ export async function watchlistRoutesPlugin(app) {
   // 4B. DELETE /api/watchlist/:id
   app.delete('/api/watchlist/:id', async (request, reply) => {
     const { sql, workspaceId } = request.paeApi;
-    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    const rawId = String(request.params?.id || '');
-    const id = parseStrictPositiveInt(rawId);
-    if (!id) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer watchlist item ID is required.' }, 400, -1);
-    }
-    if (!sql) {
-      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
-    }
+    reply.header('Cache-Control', NO_STORE_HEADER);
+    const idCheck = parseWatchlistItemId(request);
+    if (!idCheck.ok) return idCheck.response;
+    if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     try {
-      const result = await removeWatchlistItem(sql, { workspaceId, id });
+      const result = await removeWatchlistItem(sql, { workspaceId, id: idCheck.id });
       const deletedPinKey = result?.entity_type === 'pin'
         ? result.entity_key
         : (result?.deleted?.entity_type === 'pin' ? result.deleted.entity_key : null);
@@ -289,25 +245,21 @@ export async function watchlistRoutesPlugin(app) {
   // 4C. POST /api/watchlist/:id/sync — Manual creator Sync Now (allows paused Full Sweep without 403 or unpausing)
   app.post('/api/watchlist/:id/sync', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
-    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    const id = parseStrictPositiveInt(String(request.params?.id || ''));
-    if (!id) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer watchlist item ID is required.' }, 400, -1);
-    }
-    if (!sql) {
-      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
-    }
+    reply.header('Cache-Control', NO_STORE_HEADER);
+    const idCheck = parseWatchlistItemId(request);
+    if (!idCheck.ok) return idCheck.response;
+    if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     try {
       const body = await request.json().catch(() => ({}));
       const rows = await sql`
         SELECT id, workspace_id, entity_type, entity_key, sweep_mode, is_paused
         FROM workspace_watchlist
-        WHERE id = ${id} AND workspace_id = ${workspaceId}
+        WHERE id = ${idCheck.id} AND workspace_id = ${workspaceId}
         LIMIT 1;
       `;
       const row = Array.isArray(rows) ? (rows[0] || null) : null;
       if (!row) {
-        return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Watchlist item #${id} not found in active workspace.` }, 404, -1);
+        return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Watchlist item #${idCheck.id} not found in active workspace.` }, 404, -1);
       }
       if (String(row.entity_type || '').toLowerCase() !== 'creator') {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Manual creator sync is only supported for creator watchlist entries.' }, 400, -1);
@@ -316,9 +268,7 @@ export async function watchlistRoutesPlugin(app) {
       const username = String(row.entity_key || '').trim();
       const storedMode = String(row.sweep_mode || '').toLowerCase() === 'full_sweep' ? 'full_sweep' : 'metrics_only';
       const requestedMode = String(body?.crawl_mode || '').toLowerCase();
-      const isFull = requestedMode === 'metrics_only' || requestedMode === 'pulse_only'
-        ? false
-        : (storedMode === 'full_sweep');
+      const isFull = requestedMode === 'metrics_only' || requestedMode === 'pulse_only' ? false : storedMode === 'full_sweep';
       const crawlMode = isFull ? 'full_sweep' : 'metrics_only';
 
       const bundle = await getWorkspaceSettingsBundle(sql, workspaceId);
@@ -327,8 +277,7 @@ export async function watchlistRoutesPlugin(app) {
       const execMode = (reqExec === 'direct' || reqExec === 'fleet') ? reqExec : wsMode;
 
       if (execMode === 'fleet') {
-        const ghAuth = resolveGitHubAuth(env, { allowPat: true });
-        if (!ghAuth?.token) {
+        if (!resolveGitHubAuth(env, { allowPat: true })?.token) {
           return jsonResponse({
             success: false,
             error: 'GITHUB_TOKEN_MISSING',
@@ -336,41 +285,19 @@ export async function watchlistRoutesPlugin(app) {
             message: 'GitHub Actions token is not configured for fleet sync.'
           }, 503, -1);
         }
-        if (isFull) {
-          await sql`
-            INSERT INTO competitor_profiles (username, display_name, updated_at)
-            VALUES (${username}, ${username}, NOW())
-            ON CONFLICT (username) DO UPDATE SET
-              metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only',
-              updated_at = NOW();
-          `;
-        }
+        if (isFull) await ensureFullSweepCompetitorProfile(sql, username);
         const dRes = await dispatchGitHubWorkflow(env, {
           workflowFile: 'crawler-pipeline.yml',
           allowPat: true,
-          inputs: {
-            target_account: username,
-            crawl_mode: isFull ? 'sharded_boards' : 'pulse_only',
-            workspace_id: String(workspaceId)
-          }
+          inputs: { target_account: username, crawl_mode: isFull ? 'sharded_boards' : 'pulse_only', workspace_id: String(workspaceId) }
         });
         if (!dRes?.ok) {
-          return jsonResponse({
-            success: false,
-            error: 'FLEET_DISPATCH_FAILED',
-            message: redactSecrets(dRes?.error || 'Failed to dispatch creator sync workflow.')
-          }, 502, -1);
+          return jsonResponse({ success: false, error: 'FLEET_DISPATCH_FAILED', message: redactSecrets(dRes?.error || 'Failed to dispatch creator sync workflow.') }, 502, -1);
         }
         await bustRadarCaches(workspaceId);
         return jsonResponse({
-          success: true,
-          dispatched: true,
-          accepted: true,
-          queued: true,
-          execution_mode: 'fleet',
-          crawl_mode: crawlMode,
-          is_paused: Boolean(row.is_paused),
-          username
+          success: true, dispatched: true, accepted: true, queued: true,
+          execution_mode: 'fleet', crawl_mode: crawlMode, is_paused: Boolean(row.is_paused), username
         }, 202, -1);
       }
 
@@ -394,20 +321,14 @@ export async function watchlistRoutesPlugin(app) {
         RETURNING id, username;
       `;
       const profileId = Number(profRows?.[0]?.id) || username;
-      const resolvedCookie = await resolveActivePinterestCookie(sql, { workspaceId, env });
-      const cookie = resolvedCookie?.rawCookie || '';
+      const cookie = (await resolveActivePinterestCookie(sql, { workspaceId, env }))?.rawCookie || '';
 
       if (!isFull) {
         const result = await quickPulseCreator(sql, profileId, cookie, { workspaceId, pulseOnly: true });
         await bustRadarCaches(workspaceId);
         schedulePostCrawlFanout({ sql, env, ctx, workspaceId, source: 'watchlist_direct_pulse', scopes: ['watchlist', 'creators'] });
         return jsonResponse({
-          success: true,
-          execution_mode: 'direct',
-          crawl_mode: 'metrics_only',
-          is_paused: Boolean(row.is_paused),
-          username,
-          ...result
+          success: true, execution_mode: 'direct', crawl_mode: 'metrics_only', is_paused: Boolean(row.is_paused), username, ...result
         }, 200, -1);
       }
 
@@ -424,14 +345,8 @@ export async function watchlistRoutesPlugin(app) {
       }, 'watchlistCreatorManualFullSweep');
 
       return jsonResponse({
-        success: true,
-        accepted: true,
-        queued: true,
-        execution_mode: 'direct',
-        crawl_mode: 'full_sweep',
-        is_paused: Boolean(row.is_paused),
-        username,
-        message: 'Creator full sweep queued in background.'
+        success: true, accepted: true, queued: true, execution_mode: 'direct', crawl_mode: 'full_sweep',
+        is_paused: Boolean(row.is_paused), username, message: 'Creator full sweep queued in background.'
       }, 202, -1);
     } catch (err) {
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500, -1);

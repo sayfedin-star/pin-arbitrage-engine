@@ -15,7 +15,6 @@ import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { invalidateKeywordTaxonomyCache } from '../modules/keywords/keyword-taxonomy-service.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../modules/pins/annotations-recheck.mjs';
 import { fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
-import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../modules/workspaces/pin-admission-sql.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
@@ -23,42 +22,34 @@ import {
   jsonResponse,
   checkPinterestCircuitBreaker,
   tripPinterestCircuitBreaker,
-  isValidPinId,
   redactSecrets
 } from '../http/security-and-response.mjs';
+import {
+  assertPinVisibleOrError,
+  resolveEffectiveWorkspaceId,
+  sendRateLimitedResponse,
+  validatePinIdParam
+} from './route-helpers.mjs';
 
 const STRUCTURAL_MERGE_KEYS = [
-  'canonical_pin_id',
-  'root_pin_id',
-  'root_age_verified',
-  'upload_provenance',
-  'creation_method',
-  'seo_noindex_reason',
-  'pinner_username',
-  'origin_creator_username',
-  'origin_pinner',
-  'board_url',
-  'board_order_modified_at',
-  'is_repin',
-  'is_linkless',
-  'is_go_linkless',
-  'is_carousel',
-  'has_ai_disclosure',
-  'created_at_pinterest',
-  'created_at'
+  'canonical_pin_id', 'root_pin_id', 'root_age_verified', 'upload_provenance', 'creation_method',
+  'seo_noindex_reason', 'pinner_username', 'origin_creator_username', 'origin_pinner',
+  'board_url', 'board_order_modified_at', 'is_repin', 'is_linkless', 'is_go_linkless',
+  'is_carousel', 'has_ai_disclosure', 'created_at_pinterest', 'created_at'
 ];
+
+const rateLimitOutcome = (retryAfter, error) => ({
+  ok: false,
+  status: 429,
+  rate_limited: true,
+  retry_after: Math.max(1, Number(retryAfter) || 60),
+  error
+});
 
 export async function invalidatePinMutationCaches(targetPinId, effectiveWid, extraPrefixes = []) {
   const prefixes = Array.from(new Set([
-    'pins',
-    'folders',
-    'keywords',
-    'newborn',
-    'search:autocomplete',
-    'watchlist',
-    'domains:leaderboard',
-    'domains:dossier',
-    'creators',
+    'pins', 'folders', 'keywords', 'newborn', 'search:autocomplete',
+    'watchlist', 'domains:leaderboard', 'domains:dossier', 'creators',
     ...(Array.isArray(extraPrefixes) ? extraPrefixes : [])
   ].filter(Boolean)));
   invalidateWorkspaceCaches(effectiveWid, targetPinId ? { pinId: String(targetPinId).trim() } : {});
@@ -73,42 +64,16 @@ export async function invalidatePinMutationCaches(targetPinId, effectiveWid, ext
  */
 export async function executePinAnnotationsRecheckRoute(request, reply) {
   const { sql, workspaceId, env } = request.paeApi;
-  const pinId = String(request.params?.pin_id || '').trim();
-  const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  if (!pinId || !isValidPinId(pinId)) {
-    return jsonResponse({
-      success: false,
-      error: 'INVALID_PIN_ID',
-      message: 'Pin ID must be a valid identifier (numeric Snowflake, 10-30 digits)'
-    }, 400, 0);
-  }
-  try {
-    await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
-  } catch (ownErr) {
-    if (ownErr?.status === 404 || ownErr?.status === 400) {
-      return jsonResponse({
-        success: false,
-        error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST',
-        message: redactSecrets(ownErr.message)
-      }, ownErr.status, 0);
-    }
-    throw ownErr;
-  }
+  const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
+  const pinCheck = validatePinIdParam(request.params?.pin_id);
+  if (!pinCheck.ok) return pinCheck.response;
+  const { pinId } = pinCheck;
+  const vis = await assertPinVisibleOrError(sql, pinId, effectiveWid);
+  if (!vis.ok) return vis.response;
+
   const cb = await checkPinterestCircuitBreaker(env, 'www');
   if (cb?.active) {
-    if (reply && typeof reply.header === 'function') {
-      reply.header('Retry-After', String(cb.remaining_seconds));
-      reply.header('X-Circuit-Breaker', 'OPEN');
-    }
-    return jsonResponse({
-      success: false,
-      error: 'PINTEREST_RATE_LIMITED',
-      message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`,
-      retry_after: cb.remaining_seconds,
-      reason: cb.reason,
-      host: cb.host || 'www',
-      pin_id: pinId
-    }, 429, 0);
+    return sendRateLimitedResponse(reply, { ...cb, host: cb.host || 'www' }, { extra: { pin_id: pinId } });
   }
 
   const recheck = await recheckPinAnnotationsZeroCookie({
@@ -121,18 +86,10 @@ export async function executePinAnnotationsRecheckRoute(request, reply) {
     if (recheck.rate_limited || Number(recheck.status) === 429) {
       const retryAfter = Math.max(1, Number(recheck.retry_after) || 60);
       await tripPinterestCircuitBreaker(env, `Rate limit in POST /api/pins/${pinId}/annotations/recheck (www)`, retryAfter, 'www').catch(() => {});
-      if (reply && typeof reply.header === 'function') {
-        reply.header('Retry-After', String(retryAfter));
-        reply.header('X-Circuit-Breaker', 'OPEN');
-      }
-      return jsonResponse({
-        success: false,
-        error: 'PINTEREST_RATE_LIMITED',
+      return sendRateLimitedResponse(reply, { remaining_seconds: retryAfter, host: 'www' }, {
         message: redactSecrets(recheck.error || `Pinterest rate-limited annotation re-check for pin ${pinId}.`),
-        retry_after: retryAfter,
-        host: 'www',
-        pin_id: pinId
-      }, 429, 0);
+        extra: { pin_id: pinId }
+      });
     }
     return jsonResponse({
       success: false,
@@ -144,13 +101,7 @@ export async function executePinAnnotationsRecheckRoute(request, reply) {
   }
 
   await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords', 'domains:leaderboard', 'domains:dossier']);
-  const dossier = await fetchUniversalPinDossier({
-    sql,
-    pinId,
-    workspaceId: effectiveWid,
-    bypassCache: true
-  }).catch(() => null);
-
+  const dossier = await fetchUniversalPinDossier({ sql, pinId, workspaceId: effectiveWid, bypassCache: true }).catch(() => null);
   return jsonResponse({
     success: true,
     mode: 'annotations',
@@ -160,40 +111,25 @@ export async function executePinAnnotationsRecheckRoute(request, reply) {
 }
 
 /**
- * Fetches live telemetry for `POST /api/pins/:pin_id/sync`.
- * Supports strict canonical modes:
- * - `'repins'`: zero-cookie public repin hydration
- * - `'quick'`: single-shot PinResource/get without SSR HTML fallback
- * - `'deep'` (default): PinResource/get primary with SSR HTML fallback
+ * Fetches live telemetry for `POST /api/pins/:pin_id/sync` ('repins' | 'quick' | 'deep').
  * Propagates upstream HTTP 429 & circuit-breaker `retry_after` honestly.
  */
 export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
   const cleanMode = String(mode || 'deep').trim().toLowerCase();
   if (cleanMode === 'repins') {
-    if (!/^\d{10,30}$/.test(pinId)) {
-      return { ok: false, status: 400, error: 'Numeric pin ID is required for repins sync.' };
-    }
+    if (!/^\d{10,30}$/.test(pinId)) return { ok: false, status: 400, error: 'Numeric pin ID is required for repins sync.' };
     try {
       const pidgetsMap = await fetchPinsBatchFromPidgets([pinId]);
       const pPin = pidgetsMap instanceof Map ? pidgetsMap.get(pinId) : null;
-      const isRateLimited = Boolean(pPin?.rate_limited || pidgetsMap?.rateLimited || Number(pPin?.status) === 429);
-      if (isRateLimited) {
-        return {
-          ok: false,
-          status: 429,
-          rate_limited: true,
-          retry_after: Math.max(1, Number(pPin?.retryAfter ?? pPin?.retry_after) || 60),
-          error: 'Pinterest public preview rate limited (HTTP 429).'
-        };
+      if (Boolean(pPin?.rate_limited || pidgetsMap?.rateLimited || Number(pPin?.status) === 429)) {
+        return rateLimitOutcome(pPin?.retryAfter ?? pPin?.retry_after, 'Pinterest public preview rate limited (HTTP 429).');
       }
       if (!pPin || pPin.is_missing || pPin.is_transient_error) {
         return {
           ok: false,
           status: pPin?.is_missing ? 404 : 502,
           rate_limited: false,
-          error: pPin?.is_missing
-            ? 'Pin not returned by Pinterest public preview.'
-            : 'Failed to fetch repin telemetry from Pinterest public preview.'
+          error: pPin?.is_missing ? 'Pin not returned by Pinterest public preview.' : 'Failed to fetch repin telemetry from Pinterest public preview.'
         };
       }
       return {
@@ -225,59 +161,35 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
     try {
       resourceEnv = await fetchPinFromPinResource(pinId, { returnEnvelope: true });
       if (resourceEnv?.rate_limited || Number(resourceEnv?.status) === 429) {
-        return {
-          ok: false,
-          status: 429,
-          rate_limited: true,
-          retry_after: Math.max(1, Number(resourceEnv?.retryAfter) || 60),
-          error: resourceEnv?.error || 'Pinterest rate limited (HTTP 429).'
-        };
+        return rateLimitOutcome(resourceEnv?.retryAfter, resourceEnv?.error || 'Pinterest rate limited (HTTP 429).');
       }
-      if (resourceEnv?.ok && resourceEnv.pin) {
-        resourcePin = resourceEnv.pin;
-      }
+      if (resourceEnv?.ok && resourceEnv.pin) resourcePin = resourceEnv.pin;
     } catch (resourceErr) {
-      const isRateLimited = Number(resourceErr?.status) === 429 || resourceErr?.code === 'CIRCUIT_BREAKER_OPEN';
-      if (isRateLimited) {
-        return {
-          ok: false,
-          status: 429,
-          rate_limited: true,
-          retry_after: Math.max(1, Number(resourceErr?.remainingSeconds ?? resourceErr?.retryAfter ?? resourceErr?.retry_after) || 60),
-          error: resourceErr?.message || 'Pinterest rate limited (HTTP 429).'
-        };
+      if (Number(resourceErr?.status) === 429 || resourceErr?.code === 'CIRCUIT_BREAKER_OPEN') {
+        return rateLimitOutcome(resourceErr?.remainingSeconds ?? resourceErr?.retryAfter ?? resourceErr?.retry_after, resourceErr?.message || 'Pinterest rate limited (HTTP 429).');
       }
       console.warn(`[pins.sync] PinResource primary warning for pin ${pinId}:`, resourceErr?.message || resourceErr);
     }
   }
 
+  const isConfirmedDeleted = Boolean(resourceEnv?.confirmed_deleted || resourceEnv?.status === 404 || resourceEnv?.status === 410);
   if (cleanMode === 'quick') {
     if (resourcePin) return { ok: true, mode: 'quick', pin: resourcePin };
-    if (resourceEnv?.confirmed_deleted || resourceEnv?.status === 404 || resourceEnv?.status === 410) {
+    if (isConfirmedDeleted) {
       return { ok: false, status: resourceEnv.status === 410 ? 410 : 404, rate_limited: false, error: resourceEnv.error || 'Pin not found on Pinterest.' };
     }
     return {
       ok: false,
-      status: (Number(resourceEnv?.status) >= 400 ? Number(resourceEnv.status) : 502),
+      status: Number(resourceEnv?.status) >= 400 ? Number(resourceEnv.status) : 502,
       rate_limited: false,
       error: resourceEnv?.error || 'Quick PinResource sync failed.'
     };
   }
 
-  const hasExplicitResourceMetrics = Boolean(
-    resourcePin && (
-      resourcePin._has_explicit_saves ||
-      resourcePin._has_explicit_repins ||
-      resourcePin.has_explicit_saves ||
-      resourcePin.has_explicit_repins
-    )
-  );
-
-  if (hasExplicitResourceMetrics) {
+  if (resourcePin && (resourcePin._has_explicit_saves || resourcePin._has_explicit_repins || resourcePin.has_explicit_saves || resourcePin.has_explicit_repins)) {
     return { ok: true, mode: 'deep', pin: resourcePin };
   }
-
-  if (resourceEnv?.confirmed_deleted || resourceEnv?.status === 404 || resourceEnv?.status === 410) {
+  if (isConfirmedDeleted) {
     return { ok: false, status: resourceEnv.status === 410 ? 410 : 404, rate_limited: false, error: resourceEnv.error || 'Pin not found on Pinterest.' };
   }
 
@@ -286,9 +198,8 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
     const resolvedPin = pinResult.pin;
     if (resourcePin) {
       if (
-        Array.isArray(resourcePin.annotations) &&
-        resourcePin.annotations.length > 0 &&
-        (resourcePin.has_linked_annotations || !Array.isArray(resolvedPin.annotations) || resolvedPin.annotations.length === 0)
+        Array.isArray(resourcePin.annotations) && resourcePin.annotations.length > 0
+        && (resourcePin.has_linked_annotations || !Array.isArray(resolvedPin.annotations) || resolvedPin.annotations.length === 0)
       ) {
         resolvedPin.annotations = resourcePin.annotations;
         resolvedPin.tags = resourcePin.tags || resourcePin.annotations.map((a) => a?.name).filter(Boolean);
@@ -297,8 +208,8 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
       }
       for (const key of STRUCTURAL_MERGE_KEYS) {
         if (
-          (resolvedPin[key] === undefined || resolvedPin[key] === null || resolvedPin[key] === '' || resolvedPin[key] === false || resolvedPin[key] === 'UNKNOWN') &&
-          resourcePin[key] !== undefined && resourcePin[key] !== null && resourcePin[key] !== ''
+          (resolvedPin[key] === undefined || resolvedPin[key] === null || resolvedPin[key] === '' || resolvedPin[key] === false || resolvedPin[key] === 'UNKNOWN')
+          && resourcePin[key] !== undefined && resourcePin[key] !== null && resourcePin[key] !== ''
         ) {
           resolvedPin[key] = resourcePin[key];
         }
@@ -306,21 +217,10 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
     }
     return { ok: true, mode: 'deep', pin: resolvedPin };
   }
-
   if (pinResult?.rate_limited || Number(pinResult?.status) === 429) {
-    return {
-      ok: false,
-      status: 429,
-      rate_limited: true,
-      retry_after: Math.max(1, Number(pinResult?.retryAfter) || 60),
-      error: pinResult?.error || 'Pinterest rate limited (HTTP 429).'
-    };
+    return rateLimitOutcome(pinResult?.retryAfter, pinResult?.error || 'Pinterest rate limited (HTTP 429).');
   }
-
-  if (resourcePin) {
-    return { ok: true, mode: 'deep', pin: resourcePin };
-  }
-
+  if (resourcePin) return { ok: true, mode: 'deep', pin: resourcePin };
   return {
     ok: false,
     status: (pinResult?.status === 404 || pinResult?.status === 410) ? pinResult.status : 502,
@@ -331,8 +231,7 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
 
 /**
  * Acquires a `FOR UPDATE` row lock on `universal_master_pins`, enforces workspace ownership,
- * unlinks all caller-workspace membership rows (including `workspace_newborn_pins` and
- * `workspace_creator_tracked_pins`), and purges global pin records only when the caller is sole owner.
+ * unlinks all caller-workspace membership rows, and purges global pin records only when sole owner.
  */
 export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
   let isSoleOwner = false;
