@@ -16,6 +16,7 @@
  *      - `0` raw `${...}::jsonb` casts and `0` legacy `(#>> '{}')::jsonb` unwraps in `src/`, `scripts/`, or `workers/`.
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -25,7 +26,9 @@ import {
   inspectTestFileAstHygiene,
   inspectRuntimeRawJsonbHygiene
 } from './lib/dag-ast-hygiene.mjs';
-import { inspectRepositoryFileHygiene } from './lib/dag-file-hygiene.mjs';
+import { inspectRepositoryFileHygiene, inspectStaticImportClosure } from './lib/dag-file-hygiene.mjs';
+
+export { inspectStaticImportClosure };
 
 function findStronglyConnectedComponents(adj) {
   let index = 0;
@@ -226,6 +229,17 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
 
   const fileHygiene = inspectRepositoryFileHygiene(absRoot);
 
+  const liveVerifierEntry = path.resolve(absRoot, 'scripts', 'verify-live-readonly.mjs');
+  const liveVerifierClosure = fs.existsSync(liveVerifierEntry)
+    ? inspectStaticImportClosure(liveVerifierEntry, absRoot, { parsedByFile })
+    : null;
+  const liveVerifierThirdPartyImports = liveVerifierClosure
+    ? [
+        ...liveVerifierClosure.bareThirdPartySpecifiers.map((e) => `${e.from} -> ${e.specifier}`),
+        ...liveVerifierClosure.dynamicThirdPartySpecifiers.map((e) => `${e.from} -> import(${e.specifier})`)
+      ]
+    : [];
+
   const totalDeadExportCount = deadExports.reduce((sum, entry) => sum + entry.exports.length, 0);
   const ok =
     missingImports.length === 0 &&
@@ -236,6 +250,7 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     testPublicIpViolations.length === 0 &&
     anchorTableViolations.length === 0 &&
     rawJsonbViolations.length === 0 &&
+    liveVerifierThirdPartyImports.length === 0 &&
     fileHygiene.locViolations.length === 0 &&
     fileHygiene.crlfViolations.length === 0 &&
     fileHygiene.bomViolations.length === 0;
@@ -254,6 +269,7 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     testPublicIpViolations,
     anchorTableViolations,
     rawJsonbViolations,
+    liveVerifierThirdPartyImports,
     locViolations: fileHygiene.locViolations,
     crlfViolations: fileHygiene.crlfViolations,
     bomViolations: fileHygiene.bomViolations
@@ -311,6 +327,10 @@ if (isMain) {
   if (report.rawJsonbViolations.length > 0) {
     console.error(`  - Forbidden raw ::jsonb cast or (#>> '{}')::jsonb unwrap (${report.rawJsonbViolations.length}):`);
     for (const v of report.rawJsonbViolations) console.error(`      ${v}`);
+  }
+  if (report.liveVerifierThirdPartyImports.length > 0) {
+    console.error(`  - Forbidden third-party imports in bare-Node live verifier closure (${report.liveVerifierThirdPartyImports.length}):`);
+    for (const v of report.liveVerifierThirdPartyImports) console.error(`      ${v}`);
   }
   if (report.locViolations.length > 0) {
     console.error(`  - First-party files >= 500 LOC (${report.locViolations.length}):`);

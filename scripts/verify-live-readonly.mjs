@@ -12,7 +12,7 @@
  */
 
 import { pathToFileURL } from 'node:url';
-import { appendStepSummary } from './lib/fleet-runner.mjs';
+import { appendStepSummary } from './lib/fleet-matrix.mjs';
 import {
   BYTE_BUDGETS, DEAD_SYMBOLS, RETIRED_PULSE_WINDOWS, fetchReadOnly, formatKiB, shaMatches,
   evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
