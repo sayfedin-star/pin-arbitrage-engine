@@ -1,20 +1,10 @@
 #!/usr/bin/env bash
-# ==============================================================================
-# scripts/instabox-boot-sync.sh
-#
-# InstaBox VM Boot-Time & Wake-Up Self-Sync Hook (Layer 2 & Layer 3)
-# Security privilege split:
-#   - Privileged Docker/PG16 boot lives ONLY in root-owned (0755 root:root)
-#     `/usr/local/sbin/pae-boot-postgres.sh`, installed once via `--install-hook`
-#     and invoked by systemd as `ExecStartPre=+/usr/local/sbin/pae-boot-postgres.sh`.
-#   - Git sync, `npm ci`, TCP readiness wait, cookie vault backfill, and unconditional
-#     idempotent `node scripts/migrate.mjs` run unprivileged as the `pae-server`
-#     service user (`User=user` / `APP_OWNER` of `/data/app`) via
-#     `ExecStartPre=/bin/bash /data/app/scripts/instabox-boot-sync.sh --boot`.
-# ==============================================================================
+# scripts/instabox-boot-sync.sh — InstaBox VM Boot-Time & Wake-Up Self-Sync Hook
+# Privilege split: root-owned `/usr/local/sbin/pae-boot-postgres.sh` handles Docker/PG16
+# (`ExecStartPre=+...`); unprivileged APP_OWNER runs git sync, npm ci, TCP readiness wait,
+# cookie vault encryption backfill, and idempotent `node scripts/migrate.mjs` (`--boot`).
 
 set -euo pipefail
-
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 APP_DIR="${INSTABOX_APP_DIR:-/data/app}"
@@ -23,8 +13,7 @@ MODE="${1:---sync}"
 
 # Strict allowlist validation for MODE before any privileged execution or user switch
 case "${MODE}" in
-  --sync|--boot|--force|--install-hook|--check-uptime|--reset-epoch)
-    ;;
+  --sync|--boot|--force|--install-hook|--check-uptime|--reset-epoch) ;;
   *)
     echo "[instabox-boot-sync] ❌ Invalid mode '${MODE}'. Allowed: --sync|--boot|--force|--install-hook|--check-uptime|--reset-epoch" >&2
     exit 2
@@ -34,21 +23,16 @@ esac
 enforce_env_permissions() {
   local f
   for f in "/data/app/.env" "${APP_DIR}/.env"; do
-    if [ -f "${f}" ] && [ ! -L "${f}" ]; then
-      chmod 600 "${f}" 2>/dev/null || true
-    fi
+    if [ -f "${f}" ] && [ ! -L "${f}" ]; then chmod 600 "${f}" 2>/dev/null || true; fi
   done
 }
 
-# ------------------------------------------------------------------------------
-# Informational Uptime Telemetry (Power transitions are managed externally by
-# CI Stage 0 with active-lease/worker guards or Wake-Shield — never blindly in-VM)
-# ------------------------------------------------------------------------------
+# Informational uptime telemetry (power transitions managed externally by CI Stage 0 / Wake-Shield)
 check_and_reset_uptime_epoch() {
   if [ -f "/proc/uptime" ]; then
-    local uptime_seconds
+    local uptime_seconds uptime_minutes
     uptime_seconds=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
-    local uptime_minutes=$((uptime_seconds / 60))
+    uptime_minutes=$((uptime_seconds / 60))
     if [ "${uptime_minutes}" -ge 410 ]; then
       echo "[instabox-boot-sync] ⏳ Machine continuous uptime is ${uptime_minutes}m (>= 410m threshold approaching 480m ceiling). External orchestrator (CI Stage 0 with active-lease check) will handle epoch reset when idle."
     else
@@ -59,9 +43,7 @@ check_and_reset_uptime_epoch() {
   fi
 }
 
-# ------------------------------------------------------------------------------
-# Unprivileged PostgreSQL TCP Readiness Wait (up to 60s, no Docker needed)
-# ------------------------------------------------------------------------------
+# Unprivileged PostgreSQL TCP readiness wait (up to 60s, no Docker needed)
 wait_for_postgres_tcp() {
   local env_file=""
   if [ -f "${APP_DIR}/.env" ] && [ ! -L "${APP_DIR}/.env" ]; then
@@ -71,47 +53,32 @@ wait_for_postgres_tcp() {
   fi
 
   node -e '
-    const fs = require("node:fs");
-    const net = require("node:net");
-
+    const fs = require("node:fs"), net = require("node:net");
     const envFile = process.argv[1] || "";
     let dsn = process.env.DATABASE_URL || "";
     if (!dsn && envFile) {
       try {
-        const raw = fs.readFileSync(envFile, "utf8");
-        const m = raw.match(/^DATABASE_URL=["'\'']?([^"'\''\r\n]+)/m);
+        const m = fs.readFileSync(envFile, "utf8").match(/^DATABASE_URL=["'\'']?([^"'\''\r\n]+)/m);
         if (m) dsn = m[1].trim();
       } catch (_) {}
     }
-
-    let host = "127.0.0.1";
-    let port = 5432;
+    let host = "127.0.0.1", port = 5432;
     if (dsn) {
       try {
         const u = new URL(dsn);
         if (u.hostname) host = u.hostname;
-        if (u.port) {
-          const parsedPort = Number(u.port);
-          if (Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535) {
-            port = parsedPort;
-          }
-        }
+        const p = Number(u.port);
+        if (u.port && Number.isInteger(p) && p > 0 && p <= 65535) port = p;
       } catch (_) {}
     }
-
     const deadlineMs = Date.now() + 60_000;
     const probeOnce = () => new Promise((resolve) => {
       const sock = net.connect({ host, port, timeout: 1500 });
-      const finish = (ok) => {
-        sock.removeAllListeners();
-        sock.destroy();
-        resolve(ok);
-      };
+      const finish = (ok) => { sock.removeAllListeners(); sock.destroy(); resolve(ok); };
       sock.once("connect", () => finish(true));
       sock.once("timeout", () => finish(false));
       sock.once("error", () => finish(false));
     });
-
     (async () => {
       console.log(`[instabox-boot-sync] Waiting up to 60s for PostgreSQL TCP readiness at ${host}:${port}...`);
       while (Date.now() <= deadlineMs) {
@@ -127,9 +94,7 @@ wait_for_postgres_tcp() {
   ' "${env_file}"
 }
 
-# ------------------------------------------------------------------------------
 # Mode 1: Install root-owned PG boot helper + split systemd ExecStartPre hook
-# ------------------------------------------------------------------------------
 if [ "${MODE}" = "--install-hook" ]; then
   enforce_env_permissions
   if [ -f "${APP_DIR}/scripts/instabox-boot-sync.sh" ] && [ ! -L "${APP_DIR}/scripts/instabox-boot-sync.sh" ]; then
@@ -140,7 +105,6 @@ if [ "${MODE}" = "--install-hook" ]; then
   sudo tee "${PG_BOOT_HELPER}" >/dev/null <<'PGBOOT_EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 APP_DIR="${INSTABOX_APP_DIR:-/data/app}"
 
@@ -210,11 +174,8 @@ if [ "${needs_recreate}" -eq 1 ]; then
         try {
           const m = fs.readFileSync(process.argv[1], "utf8").match(/^DATABASE_URL=["'"'"']?([^"'"'"'\r\n]+)/m);
           if (m) {
-            const u = new URL(m[1].trim());
-            const decoded = decodeURIComponent(u.password || "");
-            if (/[\r\n\0]/.test(decoded)) {
-              process.exit(2);
-            }
+            const decoded = decodeURIComponent(new URL(m[1].trim()).password || "");
+            if (/[\r\n\0]/.test(decoded)) process.exit(2);
             process.stdout.write(decoded);
           }
         } catch (_) {}
@@ -224,12 +185,11 @@ if [ "${needs_recreate}" -eq 1 ]; then
       fi
     fi
   fi
-  if [ -z "${pg_pass}" ] && [ -f "/data/app/.env" ] && [ ! -L "/data/app/.env" ]; then
-    pg_pass=$(grep -E '^DATABASE_URL=' /data/app/.env | head -n1 | sed -E 's|^DATABASE_URL=["'\'' ]?||; s|["'\'' ]*$||' | sed -nE 's|^postgres(ql)?://[^:]+:([^@]+)@.*|\2|p' || true)
-  fi
-  if [ -z "${pg_pass}" ] && [ -f "${APP_DIR}/.env" ] && [ ! -L "${APP_DIR}/.env" ]; then
-    pg_pass=$(grep -E '^DATABASE_URL=' "${APP_DIR}/.env" | head -n1 | sed -E 's|^DATABASE_URL=["'\'' ]?||; s|["'\'' ]*$||' | sed -nE 's|^postgres(ql)?://[^:]+:([^@]+)@.*|\2|p' || true)
-  fi
+  for f in "/data/app/.env" "${APP_DIR}/.env"; do
+    if [ -z "${pg_pass}" ] && [ -f "${f}" ] && [ ! -L "${f}" ]; then
+      pg_pass=$(grep -E '^DATABASE_URL=' "${f}" | head -n1 | sed -E 's|^DATABASE_URL=["'\'' ]?||; s|["'\'' ]*$||' | sed -nE 's|^postgres(ql)?://[^:]+:([^@]+)@.*|\2|p' || true)
+    fi
+  done
   if [ -z "${pg_pass}" ]; then
     echo "[pae-boot-postgres] ❌ Refusing to launch pae-postgres without POSTGRES_PASSWORD or DATABASE_URL password." >&2
     exit 1
@@ -253,16 +213,10 @@ if [ "${needs_recreate}" -eq 1 ]; then
   chmod 600 "${pg_env_file}"
   printf 'TMPDIR=/data/tmp\nPOSTGRES_DB=pin_arbitrage\nPOSTGRES_PASSWORD=%s\n' "${pg_pass}" > "${pg_env_file}"
 
-  if ! docker run -d \
-    --name pae-postgres \
-    --restart unless-stopped \
-    --shm-size=1g \
-    -v /data/postgres:/var/lib/postgresql/data \
-    -v /data/tmp:/data/tmp \
-    --env-file "${pg_env_file}" \
-    -p 127.0.0.1:5432:5432 \
-    postgres:16-alpine \
-    -c max_connections=250; then
+  if ! docker run -d --name pae-postgres --restart unless-stopped --shm-size=1g \
+    -v /data/postgres:/var/lib/postgresql/data -v /data/tmp:/data/tmp \
+    --env-file "${pg_env_file}" -p 127.0.0.1:5432:5432 \
+    postgres:16-alpine -c max_connections=250; then
     echo "[pae-boot-postgres] ❌ Failed launching pae-postgres container." >&2
     exit 1
   fi
@@ -324,16 +278,13 @@ if [ "${MODE}" = "--check-uptime" ] || [ "${MODE}" = "--reset-epoch" ]; then
   exit 0
 fi
 
-# ------------------------------------------------------------------------------
 # Mode 2: Unprivileged Git + Dependencies + TCP Wait + Unconditional Migration
-# ------------------------------------------------------------------------------
 if [ ! -d "${APP_DIR}/.git" ]; then
   echo "[instabox-boot-sync] Skipping: ${APP_DIR}/.git not found."
   exit 0
 fi
 
-# If invoked as root (e.g. legacy systemd drop-in prior to running --install-hook),
-# emit a loud warning if ${PG_BOOT_HELPER} is missing, then drop privileges immediately to APP_OWNER.
+# If invoked as root, warn if ${PG_BOOT_HELPER} is missing, then drop privileges to APP_OWNER.
 APP_OWNER=$(stat -c '%U' "${APP_DIR}" 2>/dev/null || echo "")
 if [ "$(id -u 2>/dev/null || echo 1)" = "0" ]; then
   if [ ! -x "${PG_BOOT_HELPER}" ]; then
@@ -341,43 +292,33 @@ if [ "$(id -u 2>/dev/null || echo 1)" = "0" ]; then
   fi
   if [ -n "${APP_OWNER}" ] && [ "${APP_OWNER}" != "root" ]; then
     if command -v runuser >/dev/null 2>&1; then
-      exec env INSTABOX_APP_DIR="${APP_DIR}" \
-        runuser -u "${APP_OWNER}" -- /bin/bash "${APP_DIR}/scripts/instabox-boot-sync.sh" "${MODE}"
+      exec env INSTABOX_APP_DIR="${APP_DIR}" runuser -u "${APP_OWNER}" -- /bin/bash "${APP_DIR}/scripts/instabox-boot-sync.sh" "${MODE}"
     else
-      exec sudo -u "${APP_OWNER}" env INSTABOX_APP_DIR="${APP_DIR}" \
-        /bin/bash "${APP_DIR}/scripts/instabox-boot-sync.sh" "${MODE}"
+      exec sudo -u "${APP_OWNER}" env INSTABOX_APP_DIR="${APP_DIR}" /bin/bash "${APP_DIR}/scripts/instabox-boot-sync.sh" "${MODE}"
     fi
   fi
 fi
 
 enforce_env_permissions
-cd "${APP_DIR}" || {
-  echo "[instabox-boot-sync] ❌ Failed to cd into ${APP_DIR}." >&2
-  exit 1
-}
-
+cd "${APP_DIR}" || { echo "[instabox-boot-sync] ❌ Failed to cd into ${APP_DIR}." >&2; exit 1; }
 check_and_reset_uptime_epoch
 
 # Pre-flight: validate a strict 32-byte COOKIE_ENCRYPTION_KEY BEFORE git fetch / git reset / migrations
 verify_cookie_encryption_key() {
   PAE_BOOT_APP_DIR="${APP_DIR}" node -e '
-    const fs = require("node:fs");
-    const path = require("node:path");
+    const fs = require("node:fs"), path = require("node:path");
     const stripQuotes = (s) => {
       let v = String(s || "").trim();
-      if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) {
-        v = v.slice(1, -1).trim();
-      }
+      if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) v = v.slice(1, -1).trim();
       return v;
     };
     const decode32ByteKey = (rawKey) => {
-      const trimmed = stripQuotes(rawKey);
-      if (!trimmed) return null;
-      if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, "hex");
-      if (/^[A-Za-z0-9+/_-]{42,44}={0,2}$/.test(trimmed)) {
-        const norm = trimmed.replace(/-/g, "+").replace(/_/g, "/");
-        const padded = norm + "=".repeat((4 - (norm.length % 4)) % 4);
-        const decoded = Buffer.from(padded, "base64");
+      const t = stripQuotes(rawKey);
+      if (!t) return null;
+      if (/^[0-9a-fA-F]{64}$/.test(t)) return Buffer.from(t, "hex");
+      if (/^[A-Za-z0-9+/_-]{42,44}={0,2}$/.test(t)) {
+        const norm = t.replace(/-/g, "+").replace(/_/g, "/");
+        const decoded = Buffer.from(norm + "=".repeat((4 - (norm.length % 4)) % 4), "base64");
         if (decoded.length === 32) return decoded;
       }
       return null;
@@ -387,26 +328,20 @@ verify_cookie_encryption_key() {
         if (!fs.existsSync(filePath) || fs.lstatSync(filePath).isSymbolicLink()) return {};
         const out = {};
         for (const line of fs.readFileSync(filePath, "utf8").split("\n")) {
-          const trimmed = line.trim();
-          if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) continue;
-          const idx = trimmed.indexOf("=");
-          const k = trimmed.slice(0, idx).trim();
-          let v = trimmed.slice(idx + 1).trim();
-          if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) {
-            v = v.slice(1, -1);
-          }
+          const t = line.trim();
+          if (!t || t.startsWith("#") || !t.includes("=")) continue;
+          const idx = t.indexOf("="), k = t.slice(0, idx).trim();
+          let v = t.slice(idx + 1).trim();
+          if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) v = v.slice(1, -1);
           if (k && out[k] === undefined) out[k] = v;
         }
         return out;
-      } catch (_) {
-        return {};
-      }
+      } catch (_) { return {}; }
     };
     const appDir = process.env.PAE_BOOT_APP_DIR || "/data/app";
-    const candidates = Array.from(new Set([path.join(appDir, ".env"), "/data/app/.env"]));
     let rawKey = stripQuotes(process.env.COOKIE_ENCRYPTION_KEY || "");
     let rawPrev = stripQuotes(process.env.COOKIE_ENCRYPTION_KEY_PREV || "");
-    for (const p of candidates) {
+    for (const p of new Set([path.join(appDir, ".env"), "/data/app/.env"])) {
       const parsed = readEnvFile(p);
       if (!rawKey && parsed.COOKIE_ENCRYPTION_KEY) rawKey = stripQuotes(parsed.COOKIE_ENCRYPTION_KEY);
       if (!rawPrev && parsed.COOKIE_ENCRYPTION_KEY_PREV) rawPrev = stripQuotes(parsed.COOKIE_ENCRYPTION_KEY_PREV);
@@ -426,9 +361,7 @@ verify_cookie_encryption_key() {
   '
 }
 
-if ! verify_cookie_encryption_key; then
-  exit 1
-fi
+verify_cookie_encryption_key || exit 1
 
 OLD_SHA=$(git -c safe.directory="${APP_DIR}" rev-parse HEAD 2>/dev/null || echo "unknown")
 echo "[instabox-boot-sync] Checking origin/main updates (current SHA: ${OLD_SHA})..."
@@ -453,7 +386,6 @@ if git -c safe.directory="${APP_DIR}" fetch origin main --quiet 2>/dev/null; the
         exit 1
       fi
     fi
-
     echo "[instabox-boot-sync] ✅ Code synchronized to ${REMOTE_SHA}."
   else
     if [ ! -d "${APP_DIR}/node_modules/fastify" ]; then
@@ -473,17 +405,14 @@ else
   fi
 fi
 
-# Unconditionally verify postgres driver patch on every boot/sync (idempotent even when package*.json unchanged)
+# Unconditionally verify postgres driver patch, TCP readiness, cookie encryption vault, and migrations
 echo "[instabox-boot-sync] 🔧 Verifying postgres driver patch..."
 if ! node scripts/patch-postgres.mjs; then
   echo "[instabox-boot-sync] ❌ postgres driver patch failed; aborting boot." >&2
   exit 1
 fi
 
-# Wait up to 60s for PostgreSQL TCP endpoint readiness before running migrations
-if ! wait_for_postgres_tcp; then
-  exit 1
-fi
+wait_for_postgres_tcp || exit 1
 
 echo "[instabox-boot-sync] 🔐 Running idempotent workspace cookie vault encryption check..."
 if ! node scripts/encrypt-workspace-cookies.mjs --allow-duplicates; then
@@ -491,7 +420,6 @@ if ! node scripts/encrypt-workspace-cookies.mjs --allow-duplicates; then
   exit 1
 fi
 
-# Unconditionally run idempotent schema migrations on every boot (even when SHA unchanged or offline)
 echo "[instabox-boot-sync] 🗄️ Running idempotent database migrations..."
 if ! node scripts/migrate.mjs; then
   echo "[instabox-boot-sync] ❌ Database migration failed; aborting boot." >&2
