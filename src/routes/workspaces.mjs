@@ -52,6 +52,29 @@ import {
   WORKSPACE_SETTINGS_200_SCHEMA
 } from './schemas/hot-responses.mjs';
 
+const WORKSPACE_TAXONOMY_SETTING_KEYS = [
+  'taxonomy_scope_include_related',
+  'default_taxonomy_refresh_days',
+  'taxonomy_refresh_days',
+  'taxonomy_annotation_cooldown_days',
+  'taxonomy_unmapped_retry_days',
+  'taxonomy_daily_harvest_limit',
+  'taxonomy_interactive_sync_limit',
+  'taxonomy_min_annotation_pins',
+  'empty_annotation_retry_enabled',
+  'empty_annotation_retry_days'
+];
+
+function hasWorkspaceTaxonomySettingMutation(patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return false;
+  const targets = patch.extraction_targets && typeof patch.extraction_targets === 'object' && !Array.isArray(patch.extraction_targets)
+    ? patch.extraction_targets
+    : null;
+  return WORKSPACE_TAXONOMY_SETTING_KEYS.some((k) =>
+    Object.prototype.hasOwnProperty.call(patch, k) || (targets && Object.prototype.hasOwnProperty.call(targets, k))
+  );
+}
+
 function isSecureWorkspaceCookieRequest(request, env) {
   return Boolean(
     request?.protocol === 'https'
@@ -145,6 +168,10 @@ export async function workspacesRoutesPlugin(app) {
     const rawSaved = await updateWorkspaceSettings(sql, numericWid, normalizedPatch);
     invalidateWorkspaceCaches(numericWid);
     await invalidateWorkspaceEdgeCache(numericWid);
+    if (hasWorkspaceTaxonomySettingMutation(normalizedPatch)) {
+      invalidateWorkspaceCaches(numericWid, { scopes: ['trends', 'taxonomy'] });
+      await invalidateWorkspaceEdgeCache(numericWid, 'trends', 'taxonomy');
+    }
     const payload = await buildEnrichedWorkspaceSettingsResponse(sql, numericWid, { env, savedSettings: rawSaved });
     return jsonResponse(payload, 200, -1);
   });

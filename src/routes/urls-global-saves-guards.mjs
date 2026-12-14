@@ -378,6 +378,7 @@ export async function queryDbCachedUrlGlobalSaves(sql, cleanUrls, canonicalToRaw
 }
 
 export async function persistUrlGlobalSavesWriteBack(sql, writeBackEntries) {
+  if (!sql) return { updatedCount: 0, pinIds: [] };
   const exactMap = new Map();
   const prefixRows = [];
   for (const e of (Array.isArray(writeBackEntries) ? writeBackEntries : [])) {
@@ -398,10 +399,10 @@ export async function persistUrlGlobalSavesWriteBack(sql, writeBackEntries) {
       prefixRows.push({ lo: `${b}#`, hi: `${b}$`, pat: `${esc}#%`, count });
     }
   }
-  if (exactMap.size === 0) return;
+  if (exactMap.size === 0) return { updatedCount: 0, pinIds: [] };
   const exactSorted = Array.from(exactMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   prefixRows.sort((a, b) => a.lo.localeCompare(b.lo));
-  await sql`
+  const updatedRows = await sql`
     WITH exact_inputs AS (
       SELECT exact_url, exact_md5, count
       FROM unnest(
@@ -443,6 +444,18 @@ export async function persistUrlGlobalSavesWriteBack(sql, writeBackEntries) {
     SET url_global_saves = GREATEST(COALESCE(ump.url_global_saves, 0), dm.max_count)
     FROM dedup_matches dm
     WHERE ump.pin_id = dm.pin_id
-      AND COALESCE(ump.url_global_saves, 0) < dm.max_count;
+      AND COALESCE(ump.url_global_saves, 0) < dm.max_count
+    RETURNING ump.pin_id;
   `;
+  const rows = Array.isArray(updatedRows) ? updatedRows : [];
+  const pinIds = Array.from(new Set(
+    rows
+      .map((r) => (r?.pin_id !== undefined && r?.pin_id !== null ? String(r.pin_id).trim() : ''))
+      .filter(Boolean)
+  ));
+  const numericCount = Number(updatedRows?.count);
+  const updatedCount = pinIds.length > 0
+    ? pinIds.length
+    : (Number.isInteger(numericCount) && numericCount > 0 ? numericCount : rows.length);
+  return { updatedCount, pinIds };
 }

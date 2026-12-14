@@ -23,6 +23,7 @@ import {
 
 const DEFAULT_BATCH_FLUSH_SIZE = 100;
 const DEFAULT_APP_PUBLIC_URL = 'https://app.hymum.com';
+const TAXONOMY_HARVESTER_INVALIDATE_SCOPES = Object.freeze(['taxonomy', 'trends', 'folders', 'keywords', 'pins']);
 
 export async function flushCacheEntries(writeSql, cacheEntries, batchSize) {
   const safeChunk = Math.max(1, Math.min(500, Math.trunc(Number(batchSize) || DEFAULT_BATCH_FLUSH_SIZE)));
@@ -107,12 +108,12 @@ export async function finalizeTaxonomyHarvest(sql, {
   return { slugs_checked: uniqueSlugs.length, keywords_synced: keywordsSynced, expansions_synced: expansionsSynced, folders_stamped: foldersStamped, folder_totals: folderTotals };
 }
 
-/** Non-fatal retried VPS `POST /api/cache/invalidate` webhook (workspace-scoped `'taxonomy'` scope). */
+/** Non-fatal retried VPS `POST /api/cache/invalidate` webhook (atomic multi-scope invalidation). */
 export async function notifyVpsCacheInvalidate({
   appPublicUrl = process.env.APP_PUBLIC_URL || DEFAULT_APP_PUBLIC_URL,
   apiSecretKey = process.env.API_SECRET_KEY || process.env.PAE_INTERNAL_SECRET || '',
-  workspaceId = null, folderId = null, scope = 'taxonomy', event = 'taxonomy_harvester',
-  fetchImpl = globalThis.fetch, retryBaseMs = 3000, logger = console
+  workspaceId = null, folderId = null, scope = 'taxonomy', scopes = TAXONOMY_HARVESTER_INVALIDATE_SCOPES,
+  event = 'taxonomy_harvester', fetchImpl = globalThis.fetch, retryBaseMs = 3000, logger = console
 } = {}) {
   const key = String(apiSecretKey || '').trim();
   if (!key || typeof fetchImpl !== 'function') {
@@ -122,10 +123,16 @@ export async function notifyVpsCacheInvalidate({
   const baseUrl = String(appPublicUrl || DEFAULT_APP_PUBLIC_URL).trim().replace(/\/+$/, '');
   const parsedWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const parsedFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  const primaryScope = String(scope || 'taxonomy').trim() || 'taxonomy';
+  const rawScopes = Array.isArray(scopes) && scopes.length > 0 ? scopes : TAXONOMY_HARVESTER_INVALIDATE_SCOPES;
+  const effectiveScopes = Array.from(new Set(
+    [primaryScope, ...rawScopes].map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
+  ));
   const payload = {
-    scope: String(scope || 'taxonomy').trim() || 'taxonomy',
+    scope: primaryScope,
+    scopes: effectiveScopes,
     event,
-    ...(parsedWid !== null ? { workspace_id: parsedWid } : {}),
+    workspace_id: parsedWid !== null ? parsedWid : 'all',
     ...(parsedFid !== null ? { folder_id: parsedFid } : {})
   };
   let lastStatus = 0;

@@ -24,9 +24,16 @@ import { assertKeywordInWorkspace, assertKeywordsInWorkspace } from '../modules/
 import { decodeHtmlEntities } from '../domain/normalizers.mjs';
 import { calculateFolderCrossover } from '../modules/keywords/folders-crossover.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import {
+  invalidateFolderCache,
+  invalidateGlobalPulseCache,
+  invalidateWorkspaceCaches
+} from '../lib/cache-registry.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
-import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import {
+  assertFolderInWorkspace,
+  invalidateWorkspaceCache
+} from '../modules/workspaces/context.mjs';
 import {
   parseStrictPositiveInt,
   parseStrictPositiveIntList
@@ -35,14 +42,37 @@ import {
   jsonResponse,
   methodNotAllowedResponse,
   sendPinterestCircuitBreakerResponse,
+  invalidateEdgeCache,
   invalidateWorkspaceEdgeCache,
   handleScopedHttpError
 } from '../http/security-and-response.mjs';
 import { API_ERROR_RESPONSES, FOLDER_DETAIL_200_SCHEMA } from './schemas/hot-responses.mjs';
 import { registerFolderEntitySubroutes } from './folders-subroutes.mjs';
 
-async function invalidateFolderCrossCaches(workspaceId, fid = null, { includeCreators = false } = {}) {
+function hasFolderTaxonomySettingMutation(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const meta = body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata) ? body.metadata : null;
+  return Boolean(
+    body.taxonomy_scope_include_related !== undefined
+    || body.reset_taxonomy_scope_include_related === true
+    || body.taxonomy_refresh_days !== undefined
+    || body.reset_taxonomy_refresh_days === true
+    || (meta && (
+      Object.prototype.hasOwnProperty.call(meta, 'taxonomy_scope_include_related')
+      || Object.prototype.hasOwnProperty.call(meta, 'taxonomy_refresh_days')
+    ))
+  );
+}
+
+async function invalidateFolderCrossCaches(
+  workspaceId,
+  fid = null,
+  { includeCreators = false, includeWorkspaces = false, includeTaxonomy = false } = {}
+) {
   invalidateFolderCache(fid, workspaceId);
+  if (includeTaxonomy) {
+    invalidateWorkspaceCaches(workspaceId, { folderId: fid, scopes: ['trends', 'taxonomy'] });
+  }
   await invalidateWorkspaceEdgeCache(
     workspaceId,
     'keywords',
@@ -50,8 +80,13 @@ async function invalidateFolderCrossCaches(workspaceId, fid = null, { includeCre
     'domains:leaderboard',
     'domains:dossier',
     'search:autocomplete',
-    ...(includeCreators ? ['creators'] : [])
+    ...(includeCreators ? ['creators'] : []),
+    ...(includeTaxonomy ? ['trends', 'taxonomy'] : [])
   );
+  if (includeWorkspaces) {
+    invalidateWorkspaceCache();
+    await invalidateEdgeCache('workspaces');
+  }
   await invalidateGlobalPulseCache(workspaceId, fid).catch(() => {});
 }
 
@@ -360,7 +395,10 @@ export async function foldersRoutesPlugin(app) {
       newborn_cadence_days: rawCadence,
       workspaceId
     });
-    await invalidateFolderCrossCaches(workspaceId, created?.id || null);
+    await invalidateFolderCrossCaches(workspaceId, created?.id || null, {
+      includeWorkspaces: true,
+      includeTaxonomy: hasFolderTaxonomySettingMutation(body)
+    });
     return jsonResponse({ success: true, folder: created });
   });
 
@@ -404,7 +442,10 @@ export async function foldersRoutesPlugin(app) {
 
     const updated = await updateFolder(sql, targetFolderId, updatePatch);
     if (!updated) return jsonResponse({ success: false, error: 'Folder not found' }, 404);
-    await invalidateFolderCrossCaches(workspaceId, targetFolderId);
+    await invalidateFolderCrossCaches(workspaceId, targetFolderId, {
+      includeWorkspaces: true,
+      includeTaxonomy: hasFolderTaxonomySettingMutation(body)
+    });
     return jsonResponse({ success: true, folder: updated });
   });
 
@@ -425,7 +466,10 @@ export async function foldersRoutesPlugin(app) {
       return handleFolderScopedErr(err);
     }
     const deleted = await deleteFolder(sql, delFolderId, { workspaceId, verifiedFolder });
-    await invalidateFolderCrossCaches(workspaceId, delFolderId);
+    await invalidateFolderCrossCaches(workspaceId, delFolderId, {
+      includeWorkspaces: true,
+      includeTaxonomy: true
+    });
     return jsonResponse({ success: true, deleted });
   });
 }
