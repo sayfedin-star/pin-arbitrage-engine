@@ -126,7 +126,7 @@ const RELATED_PINS_STATUS_SCHEMA = {
 };
 
 const EXTRACTION_SURFACE_TARGET_SCHEMA = {
-  type: 'object',
+  type: ['object', 'null'],
   additionalProperties: false,
   properties: {
     enabled: { type: 'boolean' },
@@ -323,7 +323,7 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
           properties: {
             search: EXTRACTION_SURFACE_TARGET_SCHEMA,
             boards: {
-              type: 'object',
+              type: ['object', 'null'],
               additionalProperties: false,
               properties: {
                 enabled: { type: 'boolean' },
