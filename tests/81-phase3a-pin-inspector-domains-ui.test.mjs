@@ -17,9 +17,7 @@ import vm from 'node:vm';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
-import { getPinDetailsClientAppScripts } from '../src/ui/pin-details/client-app.mjs';
 import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
-import { getDomainsClientAppScript } from '../src/ui/domains/domains-client-app.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { getKeywordDrawersAndModalsHtml } from '../src/ui/keywords-drawers.mjs';
 import { renderPinDossierAttribution } from '../src/ui/pin-dossier-drawer.mjs';
@@ -438,9 +436,9 @@ describe('81.4 — Domain Intelligence UI Verified Official Owner, Shared-Host H
 describe('81.5 — 100% "Pidgets" Jargon Purge Across Owned UIs', () => {
   it('eliminates all user-facing "Pidgets" strings from Pin Inspector, Pin Drawers, and Domains UI', () => {
     const pinHtml = getPinDetailPageHtml('900000001234');
-    const pinJs = getPinDetailsClientAppScripts();
+    const pinJs = getClientJsAsset('pin-details').code;
     const domHtml = getDomainsPageHtml();
-    const domJs = getDomainsClientAppScript();
+    const domJs = getClientJsAsset('domains').code;
     const drawersHtml = getKeywordDrawersAndModalsHtml();
 
     assert.ok(pinHtml.includes('title="Refresh repin count"'), 'Left rail must use clean repin refresh title');

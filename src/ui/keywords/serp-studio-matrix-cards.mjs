@@ -1,9 +1,11 @@
 /**
  * SERP Studio Matrix — Cards Grid View & Pagination Footer
  */
+import { renderSvgIcon } from '../shared/svg-icons.mjs';
+
 const CARD_ACT = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-ico kw-rf';
 const PAGE_ICON = 'inline-flex items-center justify-center w-8 h-8 rounded-lg kw-btn disabled:opacity-40 kw-rf';
-const SVG_CAL = '<svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>';
+const SVG_CAL = renderSvgIcon('calendar', { className: 'w-2.5 h-2.5 shrink-0' });
 
 export function renderSerpStudioMatrixCards() {
   return `        <!-- VIEW MODE 2: CARDS VIEW -->
@@ -155,6 +157,49 @@ export function renderSerpStudioMatrixFooter() {
                 <button type="button" @click="setPinPage(pinTotalPages)" :disabled="effectivePinPage >= pinTotalPages" aria-label="Last page" class="${PAGE_ICON}"><i data-lucide="chevrons-right" class="w-4 h-4" aria-hidden="true"></i></button>
               </div>
             </template>
+          </div>
+        </template>`;
+}
+
+export function renderUnresolvedGuestGemsPanel() {
+  return `        <!-- UNRESOLVED GUEST GEMS (e1_* SIGNATURES) -->
+        <template x-if="!isDetailsLoading && (serpScope === 'guest_only' || serpScope === 'guest_gems') && filteredUnresolvedGuestPins.length > 0">
+          <div class="p-4 sm:p-5 border-t kw-b bg-slate-50/70 dark:bg-slate-950/70 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-semibold uppercase tracking-wider kw-t font-mono">Unresolved Guest Signatures</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] kw-n font-semibold kw-sky" x-text="filteredUnresolvedGuestPins.length + ' pending ID'"></span>
+              </div>
+              <span class="text-[11px] kw-m">Guest-mode pins awaiting numeric Pin ID resolution</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <template x-for="u in filteredUnresolvedGuestPins" :key="u.image_signature">
+                <div class="p-3 rounded-xl kw-s flex items-start gap-3">
+                  <div class="w-12 h-16 rounded-lg overflow-hidden kw-p shrink-0"
+                       @mouseenter="openHoverPreview(u.image_url, u.title || 'Guest Gem', u.guest_rank_position != null ? ('Guest #' + u.guest_rank_position) : 'Guest', $event)"
+                       @mouseleave="closeHoverPreview()">
+                    <template x-if="safeImg(u.image_url)"><img :src="safeImg(u.image_url)" alt="" class="w-full h-full object-cover" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
+                    <template x-if="!safeImg(u.image_url)"><div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-3.5 h-3.5 text-slate-400" aria-hidden="true"></i></div></template>
+                  </div>
+                  <div class="min-w-0 flex-1 space-y-1">
+                    <div class="flex flex-wrap items-center gap-1 kw-n text-[10px]">
+                      <span class="px-1.5 py-0.5 rounded kw-sky font-semibold" x-text="u.guest_rank_position != null ? ('Guest #' + u.guest_rank_position) : 'Guest'"></span>
+                      <span class="px-1.5 py-0.5 rounded kw-p" x-text="'Seen ' + (u.guest_seen_count || 1) + 'd'"></span>
+                      <span class="px-1.5 py-0.5 rounded kw-amb">Unresolved</span>
+                    </div>
+                    <p class="text-xs font-semibold kw-i line-clamp-2" x-text="decodeText(u.title || 'Untitled Guest Pin')"></p>
+                    <div class="flex items-center justify-between gap-2 text-[10px] kw-n kw-m">
+                      <span class="truncate" x-text="u.clean_domain || u.domain || (u.creator_username ? '@' + u.creator_username : 'Pinterest')"></span>
+                      <template x-if="u.destination_url && safeUrl(u.destination_url) !== '#'">
+                        <a :href="safeUrl(u.destination_url)" target="_blank" rel="noopener noreferrer" aria-label="Open destination link" class="inline-flex items-center gap-0.5 kw-t hover:underline shrink-0 kw-rf rounded">
+                          <span>Link</span><i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i>
+                        </a>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+              </template>
+            </div>
           </div>
         </template>`;
 }

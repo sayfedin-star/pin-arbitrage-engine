@@ -14,6 +14,31 @@ const DEFAULT_FONTS_HREF = 'https://fonts.googleapis.com/css2?family=Geist:wght@
 const MONOCHROME_SLATE_FAVICON_URI =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Ccircle cx='16' cy='13' r='4.5' fill='none' stroke='%23ffffff' stroke-width='2.2'/%3E%3Cpath d='M16 17.5V25M12 21h8' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E";
 
+const PAE_COMPOSITE_CSS = [
+  ':root{--p-s:#fff;--p-w:#f8fafc;--p-h:#f1f5f9;--p-b:#e2e8f0;--p-b2:#e2e8f0;--p-t:#0f172a;--p-t2:#334155;--p-t3:#475569;--p-m:#64748b;--p-p:#0f172a;--p-ph:#1e293b;--p-pf:#fff;--p-ib:#fff;--p-nh:#f1f5f9}',
+  '.dark{--p-s:#0f172a;--p-w:rgb(2 6 23/.6);--p-h:#1e293b;--p-b:#1e293b;--p-b2:#334155;--p-t:#f1f5f9;--p-t2:#cbd5e1;--p-t3:#94a3b8;--p-m:#94a3b8;--p-p:#f1f5f9;--p-ph:#fff;--p-pf:#0f172a;--p-ib:#020617;--p-nh:rgb(30 41 59/.8)}',
+  ':where(.pae-surface){background:var(--p-s);border:1px solid var(--p-b)}',
+  ':where(.pae-card){background:var(--p-s);border:1px solid var(--p-b);border-radius:1rem;box-shadow:0 1px 2px 0 rgb(0 0 0/.05)}',
+  ':where(.pae-panel){background:var(--p-w);border:1px solid var(--p-b);border-radius:.75rem}',
+  ':where(.pae-border){border-color:var(--p-b)}',
+  ':where(.pae-text){color:var(--p-t)}',
+  ':where(.pae-muted){color:var(--p-m)}',
+  ':where(.pae-th){font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--p-m)}',
+  ":where(.pae-num){font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}",
+  ':where(.pae-badge){display:inline-flex;align-items:center;gap:.25rem;padding:.125rem .5rem;border-radius:9999px;font-size:11px;font-weight:500;background:var(--p-h);color:var(--p-t2);border:1px solid var(--p-b2)}',
+  ':where(.pae-btn){display:inline-flex;align-items:center;justify-content:center;gap:.375rem;border-radius:.75rem;border:1px solid var(--p-b);background:var(--p-s);color:var(--p-t2);font-size:.75rem;font-weight:500;cursor:pointer;transition:background-color .15s,color .15s,border-color .15s}',
+  ':where(.pae-btn:hover){background:var(--p-h);color:var(--p-t)}',
+  ':where(.pae-btn-pri){display:inline-flex;align-items:center;justify-content:center;gap:.375rem;border-radius:.75rem;background:var(--p-p);color:var(--p-pf);font-size:.75rem;font-weight:600;cursor:pointer;transition:background-color .15s,color .15s}',
+  ':where(.pae-btn-pri:hover){background:var(--p-ph)}',
+  ':where(.pae-icon-btn){display:inline-flex;align-items:center;justify-content:center;border-radius:.75rem;border:1px solid var(--p-b);background:var(--p-s);color:var(--p-t3);cursor:pointer;transition:background-color .15s,color .15s,transform .15s}',
+  ':where(.pae-icon-btn:hover){background:var(--p-h);color:var(--p-t)}',
+  ':where(.pae-nav-link){position:relative;display:flex;align-items:center;width:100%;justify-content:space-between;padding:.5rem .75rem;border-radius:.75rem;font-size:.75rem;font-weight:500;border:1px solid transparent;color:var(--p-t3);transition:background-color .15s,color .15s}',
+  ':where(.pae-nav-link:hover){background:var(--p-nh);color:var(--p-t)}',
+  ':where(.pae-input){border-radius:.75rem;border:1px solid var(--p-b2);background:var(--p-ib);color:var(--p-t);font-size:.75rem}',
+  ':where(.pae-backdrop){position:fixed;inset:0;background:rgb(2 6 23/.6);backdrop-filter:blur(2px)}',
+  ':where(.pae-btn:focus-visible,.pae-btn-pri:focus-visible,.pae-icon-btn:focus-visible,.pae-nav-link:focus-visible,.pae-input:focus-visible){outline:none;box-shadow:0 0 0 2px #64748b}'
+].join('\n    ');
+
 export function escapeHtml(val) {
   return String(val ?? '')
     .replace(/&/g, '&amp;')
@@ -98,6 +123,7 @@ export function renderSharedDocumentHead({
     .dark ::-webkit-scrollbar-thumb { background: rgba(71, 85, 105, 0.55); }
     ::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.52); }
     .dark ::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.78); }
+    ${PAE_COMPOSITE_CSS}
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         animation-duration: 0.01ms !important;

@@ -9,12 +9,12 @@ import { compactHtmlFragment } from '../shared-head.mjs';
 
 export function renderCreatorVisualFeedModal(_opts = {}) {
   return compactHtmlFragment(`
-  <div x-show="isVisualFeedModalOpen" x-cloak class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4" @click="closeVisualFeedModal()" @keydown.escape.window="closeVisualFeedModal()">
-    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-5xl max-h-[90vh] shadow-2xl flex flex-col overflow-hidden" role="dialog" aria-modal="true" aria-label="Quick Peek 50" @click.stop>
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50 dark:bg-slate-950/60">
+  <div x-show="isVisualFeedModalOpen" x-cloak class="pae-backdrop z-50 flex items-center justify-center p-4" @click="closeVisualFeedModal()" @keydown.escape.window="closeVisualFeedModal()">
+    <div class="pae-card w-full max-w-5xl max-h-[90vh] shadow-2xl flex flex-col overflow-hidden" role="dialog" aria-modal="true" aria-label="Quick Peek 50" @click.stop>
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b pae-border p-3.5 bg-slate-50 dark:bg-slate-950/60">
         <div class="flex items-center gap-3 min-w-0">
           <template x-if="safeImg(visualFeedUser?.image_medium_url||visualFeedUser?.image_small_url)">
-            <img :src="safeImg(visualFeedUser?.image_medium_url||visualFeedUser?.image_small_url)" alt="Creator avatar" class="w-9 h-9 rounded-full object-cover border border-slate-200 dark:border-slate-800 shrink-0" />
+            <img :src="safeImg(visualFeedUser?.image_medium_url||visualFeedUser?.image_small_url)" alt="Creator avatar" class="w-9 h-9 rounded-full object-cover border pae-border shrink-0" />
           </template>
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-1.5">
@@ -42,11 +42,11 @@ export function renderCreatorVisualFeedModal(_opts = {}) {
           <template x-if="!visualFeedMeta?.is_personal_account && visualFeedMeta?.can_track_creator">
             <div class="inline-flex items-center gap-1.5">
               <template x-if="getVisualFeedFolders().length">
-                <select x-model="visualFeedTrackFolderId" aria-label="Target campaign" class="h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs max-w-[140px]">
+                <select x-model="visualFeedTrackFolderId" aria-label="Target campaign" class="pae-input h-8 rounded-lg px-2 max-w-[140px]">
                   <template x-for="f in getVisualFeedFolders()" :key="f.id"><option :value="String(f.id)" x-text="f.name"></option></template>
                 </select>
               </template>
-              <button type="button" @click="trackCreatorFromVisualFeed()" :disabled="isVisualFeedEnrollingCreator" class="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs font-semibold disabled:opacity-50 cursor-pointer" x-text="isVisualFeedEnrollingCreator?'Tracking...':'+ Track Creator'"></button>
+              <button type="button" @click="trackCreatorFromVisualFeed()" :disabled="isVisualFeedEnrollingCreator" class="pae-btn-pri px-2.5 py-1.5 rounded-lg disabled:opacity-50" x-text="isVisualFeedEnrollingCreator?'Tracking...':'+ Track Creator'"></button>
             </div>
           </template>
           <button type="button" @click="closeVisualFeedModal()" aria-label="Close" class="w-8 h-8 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-lg leading-none">&times;</button>
@@ -88,9 +88,9 @@ export function renderCreatorVisualFeedModal(_opts = {}) {
         </div>
       </div>
 
-      <div class="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-        <span class="font-mono text-slate-500 text-[11px]" x-text="boardFeedModalTitle?('Board · '+boardFeedModalTitle):'Public pins preview'"></span>
-        <button type="button" @click="closeVisualFeedModal()" class="px-3 py-1 rounded-lg font-semibold border border-slate-200 dark:border-slate-700 cursor-pointer">Close</button>
+      <div class="px-4 py-2.5 border-t pae-border flex items-center justify-between text-xs">
+        <span class="font-mono pae-muted text-[11px]" x-text="boardFeedModalTitle?('Board · '+boardFeedModalTitle):'Public pins preview'"></span>
+        <button type="button" @click="closeVisualFeedModal()" class="pae-btn px-3 py-1 rounded-lg font-semibold">Close</button>
       </div>
     </div>
   </div>`);

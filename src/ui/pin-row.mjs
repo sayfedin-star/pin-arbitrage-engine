@@ -8,6 +8,8 @@
  * `window.PAE.decodeHtmlEntities()` text decoding.
  */
 
+import { renderSvgIcon } from './shared/svg-icons.mjs';
+
 export function renderPinRowTemplate({
   pinVar = 'pin',
   indexVar = 'idx',
@@ -139,7 +141,7 @@ export function renderPinRowTemplate({
                class="text-[10px] font-mono text-slate-700 dark:text-slate-300 hover:underline flex items-center space-x-0.5"
                title="Open Pin Dossier">
               <span>/pin</span>
-              <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 17L17 7M17 7H7M17 7V17"/></svg>
+              ${renderSvgIcon('arrow-up-right', { className: 'w-2.5 h-2.5' })}
             </a>
             <a :href="window.PAE?.externalPinterestPinUrl?.(${idExpr}) || ('https://www.pinterest.com/pin/' + ${idExpr} + '/')"
                target="_blank"
@@ -147,7 +149,7 @@ export function renderPinRowTemplate({
                aria-label="View on Pinterest"
                class="text-[10px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 flex items-center space-x-0.5"
                title="View on Pinterest">
-              <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3"/></svg>
+              ${renderSvgIcon('external-box', { className: 'w-2.5 h-2.5' })}
             </a>
           </div>
         </div>

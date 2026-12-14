@@ -3,14 +3,10 @@
  * (`src/ui/pin-details/client-actions.mjs`, <= 340 LOC)
  */
 
-import { getPinDetailsClientFreezeMembers } from './client-freeze.mjs';
-
 export function getPinDetailsClientActionsMembers() {
   return `        isSyncingRepins: false,
         isEnrichingDomain: false,
         isRecheckingAnnotations: false,
-
-${getPinDetailsClientFreezeMembers()},
 
         _applyDossierData(data) {
           this._relatedHydrateSeq = (this._relatedHydrateSeq || 0) + 1;

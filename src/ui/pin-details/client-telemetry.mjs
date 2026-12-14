@@ -67,29 +67,12 @@ export function getPinDetailsClientTelemetryMembers() {
           return '0% repin ratio';
         },
 
-        getOriginCreatorUsername() {
-          return this.cleanHandle(this.dossier?.creative?.origin_creator_username || '');
-        },
-
-        getCuratorUsername() {
-          return this.cleanHandle(this.dossier?.creative?.pinner_username || '');
-        },
-
-        getCreatorProfileUrlFor(handle) {
-          return this.creatorProfileHref(handle);
-        },
-
-        getCreatorUsername() {
-          return this.resolveCanonicalCreatorHandle(this.dossier);
-        },
-
-        getCreatorProfileUrl() {
-          return this.creatorProfileHref(this.getCreatorUsername());
-        },
-
-        getCreatorPinterestProfileUrl() {
-          return this.externalPinterestProfileUrl(this.getCreatorUsername());
-        },
+        getOriginCreatorUsername() { return this.cleanHandle(this.dossier?.creative?.origin_creator_username || ''); },
+        getCuratorUsername() { return this.cleanHandle(this.dossier?.creative?.pinner_username || ''); },
+        getCreatorProfileUrlFor(handle) { return this.creatorProfileHref(handle); },
+        getCreatorUsername() { return this.resolveCanonicalCreatorHandle(this.dossier); },
+        getCreatorProfileUrl() { return this.creatorProfileHref(this.getCreatorUsername()); },
+        getCreatorPinterestProfileUrl() { return this.externalPinterestProfileUrl(this.getCreatorUsername()); },
 
         getPinDomain() {
           if (this.dossier?.domain_summary?.is_linkless) return '';
@@ -281,24 +264,10 @@ export function getPinDetailsClientTelemetryMembers() {
           return 'Active: ' + active + ' · Displaced: ' + displaced;
         },
 
-        totalComments() {
-          const s = this.latestSnapshot();
-          return Number(s?.comment_count ?? this.dossier?.creative?.comment_count ?? 0);
-        },
-
-        totalShares() {
-          const s = this.latestSnapshot();
-          return Number(s?.share_count ?? this.dossier?.creative?.share_count ?? 0);
-        },
-
-        totalReactions() {
-          const s = this.latestSnapshot();
-          return Number(s?.reaction_count ?? this.dossier?.creative?.reaction_count ?? 0);
-        },
-
-        totalEngagementScore() {
-          return this.totalComments() + this.totalReactions() + this.totalShares();
-        },
+        totalComments() { return Number(this.latestSnapshot()?.comment_count ?? this.dossier?.creative?.comment_count ?? 0); },
+        totalShares() { return Number(this.latestSnapshot()?.share_count ?? this.dossier?.creative?.share_count ?? 0); },
+        totalReactions() { return Number(this.latestSnapshot()?.reaction_count ?? this.dossier?.creative?.reaction_count ?? 0); },
+        totalEngagementScore() { return this.totalComments() + this.totalReactions() + this.totalShares(); },
 
         isCanonicalRoot() {
           const cr = this.dossier?.creative;
@@ -307,13 +276,8 @@ export function getPinDetailsClientTelemetryMembers() {
           return true;
         },
 
-        canonicalPinId() {
-          return this.dossier?.creative?.canonical_pin_id || null;
-        },
-
-        canonicalHasDossier() {
-          return Boolean(this.dossier?.creative?.canonical_has_dossier === true);
-        },
+        canonicalPinId() { return this.dossier?.creative?.canonical_pin_id || null; },
+        canonicalHasDossier() { return Boolean(this.dossier?.creative?.canonical_has_dossier === true); },
 
         getCanonicalPinHref() {
           const cid = this.canonicalPinId();
@@ -329,42 +293,100 @@ export function getPinDetailsClientTelemetryMembers() {
           return fallbackUser ? ('@' + String(fallbackUser).replace(/^@+/, '')) : 'Original Creator';
         },
 
-        formatInterestName(interest) {
-          if (!interest) return '';
-          if (typeof interest === 'string') return this.decodeText(interest);
-          if (typeof interest === 'object') {
-            return this.decodeText(interest.name || interest.title || interest.term || interest.label || '');
+        _formatLabelItem(item, keys, fallbackJson = false) {
+          if (!item) return '';
+          if (typeof item === 'string') return this.decodeText(item);
+          if (typeof item === 'object') {
+            for (const k of keys) { if (item[k]) return this.decodeText(item[k]); }
+            return fallbackJson ? this.decodeText(JSON.stringify(item)) : '';
           }
-          return this.decodeText(String(interest));
+          return this.decodeText(String(item));
         },
 
-        formatCategoryCrumb(crumb) {
-          if (!crumb) return '';
-          if (typeof crumb === 'string') return this.decodeText(crumb);
-          if (typeof crumb === 'object') {
-            return this.decodeText(crumb.name || crumb.title || crumb.label || crumb.value || '');
-          }
-          return this.decodeText(String(crumb));
-        },
-
-        formatVisualObject(obj) {
-          if (!obj) return '';
-          if (typeof obj === 'string') return this.decodeText(obj);
-          if (typeof obj === 'object') {
-            return this.decodeText(obj.label || obj.name || obj.title || obj.tag || JSON.stringify(obj));
-          }
-          return this.decodeText(String(obj));
-        },
+        formatInterestName(interest) { return this._formatLabelItem(interest, ['name', 'title', 'term', 'label']); },
+        formatCategoryCrumb(crumb) { return this._formatLabelItem(crumb, ['name', 'title', 'label', 'value']); },
+        formatVisualObject(obj) { return this._formatLabelItem(obj, ['label', 'name', 'title', 'tag'], true); },
 
         getReactionCount(type) {
           const rx = this.dossier?.creative?.reactions;
           if (rx && typeof rx === 'object') {
-            if (type === 'love') return this.formatNumber(rx['1'] || rx.love || 0);
-            if (type === 'idea') return this.formatNumber(rx['12'] || rx.idea || rx.good_idea || 0);
-            if (type === 'haha') return this.formatNumber(rx['2'] || rx.haha || 0);
-            if (type === 'wow') return this.formatNumber(rx['3'] || rx.wow || 0);
-            if (type === 'good_try') return this.formatNumber(rx['7'] || rx.good_try || 0);
+            const map = { love: rx['1'] || rx.love, idea: rx['12'] || rx.idea || rx.good_idea, haha: rx['2'] || rx.haha, wow: rx['3'] || rx.wow, good_try: rx['7'] || rx.good_try };
+            if (type in map) return this.formatNumber(map[type] || 0);
           }
           return '0';
+        },
+
+        _freezeLeafRows(rows) {
+          if (!Array.isArray(rows)) return rows;
+          return (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+            ? window.PAE.freezeRows(rows)
+            : rows;
+        },
+
+        _freezeLeafRow(row) {
+          if (!row || typeof row !== 'object') return row;
+          return (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeShallow === 'function')
+            ? window.PAE.freezeShallow(row)
+            : row;
+        },
+
+        _extractTagNames(rawTags) {
+          if (!Array.isArray(rawTags)) return [];
+          const out = [];
+          for (const t of rawTags) {
+            const name = typeof t === 'object' && t !== null
+              ? String(t.name || t.tag || t.label || t.term || '').trim()
+              : String(t || '').trim();
+            if (name) out.push(name);
+          }
+          return out;
+        },
+
+        _prepareRelatedNodeForFreeze(node) {
+          if (!node || typeof node !== 'object') return node;
+          const tags = this._extractTagNames(node.visual_annotations || node.tags);
+          const preview = tags.slice(0, 5);
+          return {
+            ...node,
+            _visual_tags_preview: this._freezeLeafRows(preview),
+            _visual_tags_count: tags.length,
+            _visual_tags_extra_count: Math.max(0, tags.length - preview.length),
+            _has_visual_tags: tags.length > 0
+          };
+        },
+
+        _prepareRelatedNodes(nodes) {
+          return Array.isArray(nodes) ? nodes.map((n) => this._prepareRelatedNodeForFreeze(n)) : [];
+        },
+
+        _prepareDailyRows(rows) {
+          if (!Array.isArray(rows)) return [];
+          return rows.map((day) => {
+            if (!day || typeof day !== 'object') return day;
+            const kws = this._freezeLeafRows(Array.isArray(day.ranking_keywords) ? day.ranking_keywords : []);
+            const preview = this._freezeLeafRows(kws.slice(0, 4));
+            return {
+              ...day,
+              ranking_keywords: kws,
+              _keywords_preview: preview,
+              _keywords_count: kws.length,
+              _keywords_extra_count: Math.max(0, kws.length - preview.length),
+              _has_keywords: kws.length > 0
+            };
+          });
+        },
+
+        _prepareAnnotationIntelRows(rows) {
+          if (!Array.isArray(rows)) return [];
+          return rows.map((row) => {
+            if (!row || typeof row !== 'object') return row;
+            const treeDisp = row.category_tree_text || (Array.isArray(row.category_tree) ? row.category_tree.join(' > ') : '');
+            return {
+              ...row,
+              _has_category_tree: Boolean(treeDisp),
+              _category_tree_display: treeDisp,
+              _has_search_volume: row.search_volume !== null && row.search_volume !== undefined
+            };
+          });
         }`;
 }

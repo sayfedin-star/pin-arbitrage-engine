@@ -3,9 +3,11 @@
  * (`src/ui/pin-details/view-left-rail.mjs`, < 270 LOC)
  */
 
+import { renderPdIcon } from '../shared/svg-icons.mjs';
+
 export function getPinDetailsLeftRailHtml() {
-  const iconBtnCls = 'inline-flex h-7 w-7 items-center justify-center rounded-lg border transition cursor-pointer disabled:opacity-50 pd-f';
-  const cornerBtnCls = 'inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 shadow-sm transition cursor-pointer pd-f';
+  const iconBtnCls = 'pae-icon-btn h-7 w-7 rounded-lg disabled:opacity-50';
+  const cornerBtnCls = 'pae-icon-btn h-8 w-8 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-sm';
   return `
     <div class="w-full md:w-[300px] lg:w-[340px] max-w-sm mx-auto md:mx-0 shrink-0 space-y-4 md:sticky md:top-20 self-start">
 
@@ -39,7 +41,7 @@ export function getPinDetailsLeftRailHtml() {
                   <template x-if="dossier?.creative?.image_signature">
                     <button type="button" @click="copyText(dossier.creative.image_signature, 'Perceptual Hash')" class="font-mono tabular-nums text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer pd-f rounded px-1" aria-label="Copy perceptual image hash" title="Copy perceptual hash">
                       <span x-text="(dossier.creative.image_signature || '').slice(0, 12) + '...'"></span>
-                      <svg class="w-3 h-3 pd-m pd-ic" aria-hidden="true"><use href="#pd-copy"/></svg>
+                      ${renderPdIcon('copy', 'w-3 h-3 pd-m')}
                     </button>
                   </template>
                   <template x-if="!dossier?.creative?.image_signature"><span class="font-mono pd-m">&mdash;</span></template>
@@ -52,11 +54,11 @@ export function getPinDetailsLeftRailHtml() {
         <!-- 50% / 50% Action Row: [Refresh Repins] | [Sync Pin] -->
         <div class="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 rounded-b-2xl">
           <div class="grid grid-cols-2 gap-2">
-            <button type="button" @click="triggerRefreshRepins()" :disabled="isSyncingRepins || isSyncing" class="inline-flex h-9 items-center justify-center gap-1.5 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition shadow-2xs cursor-pointer disabled:opacity-50 pd-f" title="Refresh repin count">
+            <button type="button" @click="triggerRefreshRepins()" :disabled="isSyncingRepins || isSyncing" class="pae-btn h-9 px-2.5 font-semibold shadow-2xs disabled:opacity-50" title="Refresh repin count">
               <i data-lucide="repeat-2" :class="isSyncingRepins ? 'animate-spin' : ''" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
               <span class="truncate" x-text="isSyncingRepins ? 'Refreshing...' : 'Refresh Repins'">Refresh Repins</span>
             </button>
-            <button type="button" @click="triggerLiveDeepSync()" :disabled="isSyncing || isSyncingRepins" class="inline-flex h-9 items-center justify-center gap-1.5 px-2.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition shadow-xs cursor-pointer disabled:opacity-50 pd-f" title="Sync live metrics and metadata for this pin">
+            <button type="button" @click="triggerLiveDeepSync()" :disabled="isSyncing || isSyncingRepins" class="pae-btn-pri h-9 px-2.5 shadow-xs disabled:opacity-50" title="Sync live metrics and metadata for this pin">
               <i data-lucide="refresh-cw" :class="isSyncing ? 'animate-spin' : ''" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
               <span class="truncate" x-text="isSyncing ? 'Syncing...' : 'Sync Pin'">Sync Pin</span>
             </button>
@@ -72,22 +74,22 @@ export function getPinDetailsLeftRailHtml() {
             <div class="flex items-center gap-1 mt-0.5 min-w-0">
               <span class="font-mono tabular-nums text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate" :title="'#' + pinId">#<span x-text="pinId"></span></span>
               <button type="button" @click="copyPinId()" :aria-label="pinIdCopied ? 'Pin ID copied' : ('Copy Pin ID #' + pinId)" :title="pinIdCopied ? 'Copied!' : 'Copy Pin ID'" class="inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition cursor-pointer shrink-0 pd-f">
-                <svg x-show="!pinIdCopied" class="w-3 h-3 pd-ic" aria-hidden="true"><use href="#pd-copy"/></svg>
-                <svg x-show="pinIdCopied" x-cloak class="w-3 h-3 text-emerald-600 dark:text-emerald-400 pd-ic" aria-hidden="true"><use href="#pd-check"/></svg>
+                ${renderPdIcon('copy', 'w-3 h-3', 'x-show="!pinIdCopied"')}
+                ${renderPdIcon('check', 'w-3 h-3 text-emerald-600 dark:text-emerald-400', 'x-show="pinIdCopied" x-cloak')}
               </button>
             </div>
           </div>
 
           <!-- 3 Compact Side-by-Side Icon-Only Actions: Watchlist | Open on Pinterest | Remove -->
           <div class="inline-flex items-center gap-1 shrink-0" role="toolbar" aria-label="Pin quick actions">
-            <button type="button" @click="savePinToWatchlist()" :disabled="v4WatchlistBusy" :aria-pressed="isWatchlisted ? 'true' : 'false'" :data-watchlisted="isWatchlisted ? 'true' : 'false'" :aria-label="isWatchlisted ? 'Remove pin from Watchlist' : 'Add pin to Watchlist'" :title="isWatchlisted ? 'Remove pin from Watchlist' : 'Add pin to Watchlist'" :class="isWatchlisted ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'" class="${iconBtnCls}">
+            <button type="button" @click="savePinToWatchlist()" :disabled="v4WatchlistBusy" :aria-pressed="isWatchlisted ? 'true' : 'false'" :data-watchlisted="isWatchlisted ? 'true' : 'false'" :aria-label="isWatchlisted ? 'Remove pin from Watchlist' : 'Add pin to Watchlist'" :title="isWatchlisted ? 'Remove pin from Watchlist' : 'Add pin to Watchlist'" :class="isWatchlisted ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : ''" class="${iconBtnCls}">
               <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" :fill="isWatchlisted ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#pd-bookmark"/></svg>
             </button>
-            <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(pinId) + '/'" target="_blank" rel="noopener noreferrer" aria-label="Open pin on Pinterest" title="Open pin on Pinterest" class="${iconBtnCls} bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white">
-              <svg class="w-3.5 h-3.5 pd-ic" aria-hidden="true"><use href="#pd-ext"/></svg>
+            <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(pinId) + '/'" target="_blank" rel="noopener noreferrer" aria-label="Open pin on Pinterest" title="Open pin on Pinterest" class="${iconBtnCls}">
+              ${renderPdIcon('ext', 'w-3.5 h-3.5')}
             </a>
-            <button type="button" @click="requestPurgePin()" :disabled="isDeleting" aria-label="Remove pin from workspace" title="Remove pin from workspace" class="${iconBtnCls} bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 dark:hover:border-rose-900">
-              <svg class="w-3.5 h-3.5 pd-ic" aria-hidden="true"><use href="#pd-trash"/></svg>
+            <button type="button" @click="requestPurgePin()" :disabled="isDeleting" aria-label="Remove pin from workspace" title="Remove pin from workspace" class="${iconBtnCls} hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 dark:hover:border-rose-900">
+              ${renderPdIcon('trash', 'w-3.5 h-3.5')}
             </button>
           </div>
         </div>
@@ -152,7 +154,7 @@ export function getPinDetailsLeftRailHtml() {
               </template>
             </div>
             <button type="button" @click="openV4CampaignModal()" :aria-pressed="isInCampaign ? 'true' : 'false'" :data-in-campaign="isInCampaign ? 'true' : 'false'" :aria-label="uniqueTrackedCampaigns.length > 0 ? 'Manage campaign memberships' : 'Assign pin to campaigns'" title="Assign campaigns or queue graph crawl seeds" class="pd-btn pd-btn-m pd-f">
-              <svg class="w-3 h-3 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-folder"/></svg>
+              ${renderPdIcon('folder', 'w-3 h-3 shrink-0')}
               <span x-text="uniqueTrackedCampaigns.length > 0 ? 'Manage' : 'Assign'"></span>
             </button>
           </div>

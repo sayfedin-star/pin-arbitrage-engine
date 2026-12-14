@@ -1,11 +1,9 @@
 /**
  * src/ui/newborn/newborn-client-state.mjs
  *
- * Initial state, lifecycle, workspace `/settings` State synchronization,
+ * Initial state, lifecycle, workspace `/settings` synchronization,
  * and 1-click `Related Auto-Trigger` toggle for Discovery Studio.
  */
-
-import { getNewbornClientDefaultsJs } from './newborn-client-defaults.mjs';
 
 export function getNewbornClientStateJs() {
   return `
@@ -14,7 +12,158 @@ export function getNewbornClientStateJs() {
           toastMethodName: 'toast',
           refreshIconsMethodName: 'refreshIcons'
         }),
-${getNewbornClientDefaultsJs()}
+        scopedFolderId: scopedFolderId || '',
+        activeFolder: null,
+        isSidebarCollapsed: false,
+        isMobileMenuOpen: false,
+        isDark: false,
+        activeView: resolveTab(initialMode, Boolean(scopedFolderId)),
+        isLoading: false,
+
+        // Unified Omnibar & Workspace State
+        huntInput: '',
+        selectedCountry: 'US',
+        supportedCountries: [
+          { code: 'US', label: 'United States (US)' }, { code: 'GB', label: 'United Kingdom (GB)' },
+          { code: 'CA', label: 'Canada (CA)' }, { code: 'AU', label: 'Australia (AU)' },
+          { code: 'DE', label: 'Germany (DE)' }, { code: 'FR', label: 'France (FR)' }
+        ],
+        l1InterestsCatalog: [],
+        isSubmittingHunt: false,
+        ideaPageInfo: null,
+        ideaPageCompact: true,
+        ideaPageShowAllRelated: false,
+        pinTargetsPopoverOpen: false,
+        isSavingPinTargets: false,
+        basketTrayOpen: false,
+        isLookingUpIdeaPage: false,
+        _ideaLookupSeq: 0,
+        workspaceSettings: null,
+        workspaceSettingsLoaded: false,
+        cookieStatus: { has_cookie: true },
+        guestOnlyDiscovery: false,
+        guestOnlyOverrideTouched: false,
+        relatedAutoTriggerEnabled: false,
+        isTogglingRelatedAutoTrigger: false,
+        capsuleMode: 'smart_compound',
+        huntPaths: {
+          search: { enabled: true, target_pins: 500 },
+          boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
+          idea_page: { enabled: true, target_pins: 250 },
+          related: { enabled: false, target_pins: 300 },
+          home_feed: { enabled: false, target_pins: 250 }
+        },
+
+        // Tab 1: Trends Explorer
+        trendsQuery: '',
+        trendsResult: null,
+        isLoadingTrends: false,
+        trendsFeedType: 'growing',
+        trendsFeedInterest: 'all',
+        trendsFeedIncludeTerms: [],
+        trendsFeedExcludeTerms: [],
+        trendsIncludeDraft: '',
+        trendsExcludeDraft: '',
+        trendsFilterPopover: '',
+        trendsFeedViewMode: 'table',
+        trendsFeedItems: [],
+        trendsPage: 1,
+        trendsPageSize: 10,
+        trendsSortBy: 'default',
+        trendsSortDir: 'desc',
+        trendsRowHydration: {},
+        isEnrichingTrendsPage: false,
+        isHydratingSparklines: false,
+        _trendsHydrationInFlight: 0,
+        trendsFeedLoaded: false,
+        trendsFeedCacheInsufficient: false,
+        isLoadingTrendsFeed: false,
+        isRefreshingTrendsFeed: false,
+        _trendsFeedSeq: 0,
+
+        // Tab 2: 4-Source Cluster Builder & Basket
+        clusterForm: { seed_keyword: '', l1_interest: 'all', include_terms: '', exclude_terms: '' },
+        activeCluster: null,
+        recentClusters: [],
+        selectedClusterKeywords: [],
+        clusterPage: 1,
+        clusterPageSize: 10,
+        clusterIncludeTerms: [],
+        clusterExcludeTerms: [],
+        clusterIncludeDraft: '',
+        clusterExcludeDraft: '',
+        clusterFilterPopover: '',
+        clusterFilters: { q: '', source: 'all', taxonomyOnly: false, minVolume: 0, sort: 'score', sortDir: 'desc' },
+        isBuildingCluster: false,
+        isEnrichingCluster: false,
+        isEnrichingClusterPage: false,
+        enrichStopRequested: false,
+        enrichProgressDone: 0,
+        enrichProgressTotal: 0,
+        isLaunchingClusterHunt: false,
+        clusterBasket: [],
+        basketExpanded: false,
+        campaignModalKeywords: [],
+        campaignModalFromBasket: true,
+        campaignModalFromCluster: false,
+        basketCampaignModalOpen: false,
+        isSubmittingBasketCampaign: false,
+        basketCampaignForm: {
+          mode: 'new',
+          newName: '',
+          existingFolderId: '',
+          serpTopN: 25,
+          trackTopNDaily: true,
+          extractNewbornPins: true,
+          surfaces: { search: true, idea_page: true, boards: true, related_pins: false, home_feed: false }
+        },
+
+        // Tab 3: Golden Pins Results & Modals
+        overview: null,
+        candidates: [],
+        candidatesTotal: 0,
+        candidatesPageSize: 100,
+        candidatesOffset: 0,
+        isExportingCsv: false,
+        selectedPinIds: [],
+        filters: { linkFilter: 'all', linklessOnly: false, surface: '', repinFilter: '', annotation: '', search: '', sort: 'repins' },
+        expandedPinAnnotations: {},
+        pullingAccountPins: {},
+        isPullingBulkAccounts: false,
+        dossierOpen: false,
+        dossierData: null,
+        isLoadingDossier: false,
+        promoteModalOpen: false,
+        promotePinIds: [],
+        isPromoting: false,
+        promoteForm: { promoteToDailySsot: true, promoteKeyword: false, folderId: '' },
+        foldersList: [],
+        targetCampaignFolderId: '',
+        isSendingToCampaign: false,
+        quickCampaignModalOpen: false,
+        quickCampaignTarget: 'target',
+        quickCampaignName: '',
+        isCreatingQuickCampaign: false,
+
+        // Tab 4: Past Hunts & Live 202 Polling
+        activeRunId: null,
+        activeRun: null,
+        isPollingRun: false,
+        showRunCompleteBanner: false,
+        pollTimerId: null,
+        _pollInFlight: false,
+        _pollTargetRunId: null,
+        cancellingRun: false,
+        runs: [],
+        selectedRunIds: [],
+        isBulkDeletingRuns: false,
+        deletingRunId: null,
+        isClearingRuns: false,
+        runDetailsModalOpen: false,
+        runDetailsData: null,
+        isLoadingRunDetails: false,
+        _abortControllers: {},
+
         _nextAbortSignal(slot) {
           if (typeof AbortController === 'undefined') return undefined;
           const prev = this._abortControllers[slot];
@@ -32,14 +181,11 @@ ${getNewbornClientDefaultsJs()}
         },
 
         async init() {
-          this.isDark = typeof document !== 'undefined' && document.documentElement
-            ? document.documentElement.classList.contains('dark')
-            : false;
-          try {
-            if (typeof localStorage !== 'undefined') {
-              this.isSidebarCollapsed = localStorage.getItem('pae_sidebar_collapsed') === 'true';
-            }
-          } catch (_) {}
+          const shellState = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.readStudioShellState === 'function')
+            ? window.PAE.readStudioShellState()
+            : { isDark: typeof document !== 'undefined' && document.documentElement ? document.documentElement.classList.contains('dark') : false, isSidebarCollapsed: false };
+          this.isDark = shellState.isDark;
+          this.isSidebarCollapsed = shellState.isSidebarCollapsed;
 
           if (typeof window !== 'undefined' && window.location && window.location.search) {
             try {
@@ -56,9 +202,7 @@ ${getNewbornClientDefaultsJs()}
               if (qSearch) {
                 this.filters.search = qSearch;
                 if (!this.huntInput) this.huntInput = qSearch;
-                if (!initialMode && !this.scopedFolderId) {
-                  this.activeView = 'results';
-                }
+                if (!initialMode && !this.scopedFolderId) this.activeView = 'results';
               }
             } catch (_) {}
           }
@@ -75,9 +219,7 @@ ${getNewbornClientDefaultsJs()}
             this.loadCandidates(true)
           ]);
 
-          if (this.activeView === 'cluster') {
-            await this.loadRecentClusters();
-          }
+          if (this.activeView === 'cluster') await this.loadRecentClusters();
 
           const running = (this.runs || []).find((r) => this.isRunActiveStatus(r.status));
           if (running) {
@@ -88,16 +230,15 @@ ${getNewbornClientDefaultsJs()}
         },
 
         async apiJson(url, options = {}) {
-          const fetcher = (typeof window !== 'undefined' && typeof window.apiFetch === 'function')
-            ? window.apiFetch
-            : fetch;
+          if (typeof this.paeApiJson === 'function') {
+            return this.paeApiJson(url, options);
+          }
+          const fetcher = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
           const headers = this.getAuthHeaders({ Accept: 'application/json', ...(options.headers || {}) });
           if (options.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
           const res = await fetcher(url, { ...options, headers });
           const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-          }
+          if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
           return { res, data };
         },
 
@@ -120,9 +261,8 @@ ${getNewbornClientDefaultsJs()}
         getIdeaPageTotalPivotsCount() {
           const info = this.activeIdeaPage;
           if (!info) return 0;
-          const piv = Array.isArray(info.ideas_pivots) ? info.ideas_pivots.length : 0;
-          const rel = Array.isArray(info.related_interests) ? info.related_interests.length : 0;
-          return piv + rel;
+          return (Array.isArray(info.ideas_pivots) ? info.ideas_pivots.length : 0) +
+            (Array.isArray(info.related_interests) ? info.related_interests.length : 0);
         },
 
         getVisibleIdeaRelatedInterests() {
@@ -140,9 +280,7 @@ ${getNewbornClientDefaultsJs()}
             if (ws) {
               this.workspaceSettings = ws;
               this.workspaceSettingsLoaded = true;
-              if (!this.guestOnlyOverrideTouched) {
-                this.guestOnlyDiscovery = Boolean(ws.guest_only_discovery);
-              }
+              if (!this.guestOnlyOverrideTouched) this.guestOnlyDiscovery = Boolean(ws.guest_only_discovery);
               this.relatedAutoTriggerEnabled = Boolean(ws.pin_graph_rules?.auto_trigger_enabled);
               this.basketCampaignForm.serpTopN = Number(ws.default_serp_top_n ?? 25);
               if (ws.default_capsule_mode === 'raw_capsule' || ws.default_capsule_mode === 'smart_compound') {
@@ -151,11 +289,7 @@ ${getNewbornClientDefaultsJs()}
               const et = ws.extraction_targets || {};
               this.huntPaths = {
                 search: { enabled: et.search?.enabled !== false, target_pins: Number(et.search?.target_pins ?? 500) },
-                boards: {
-                  enabled: et.boards?.enabled !== false,
-                  max_boards: Number(et.boards?.max_boards ?? 10),
-                  target_pins_per_board: Number(et.boards?.target_pins_per_board ?? 100)
-                },
+                boards: { enabled: et.boards?.enabled !== false, max_boards: Number(et.boards?.max_boards ?? 10), target_pins_per_board: Number(et.boards?.target_pins_per_board ?? 100) },
                 idea_page: { enabled: et.idea_page?.enabled !== false, target_pins: Number(et.idea_page?.target_pins ?? 250) },
                 related: { enabled: Boolean(et.related_pins?.enabled), target_pins: Number(et.related_pins?.target_pins ?? 300) },
                 home_feed: { enabled: Boolean(et.home_feed?.enabled), target_pins: Number(et.home_feed?.target_pins ?? 250) }
@@ -170,12 +304,8 @@ ${getNewbornClientDefaultsJs()}
             }
             if (wsData) {
               if (wsData.cookie_status) this.cookieStatus = wsData.cookie_status;
-              if (Array.isArray(wsData.l1_interests_catalog) && wsData.l1_interests_catalog.length > 0) {
-                this.l1InterestsCatalog = wsData.l1_interests_catalog;
-              }
-              if (Array.isArray(wsData.supported_countries) && wsData.supported_countries.length > 0) {
-                this.supportedCountries = wsData.supported_countries;
-              }
+              if (Array.isArray(wsData.l1_interests_catalog) && wsData.l1_interests_catalog.length > 0) this.l1InterestsCatalog = wsData.l1_interests_catalog;
+              if (Array.isArray(wsData.supported_countries) && wsData.supported_countries.length > 0) this.supportedCountries = wsData.supported_countries;
             }
           };
           const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
@@ -224,11 +354,7 @@ ${getNewbornClientDefaultsJs()}
             const extraction_targets = {
               search: { enabled: Boolean(p.search?.enabled), target_pins: Math.max(25, Math.min(1000, Number(p.search?.target_pins) || 500)) },
               idea_page: { enabled: Boolean(p.idea_page?.enabled), target_pins: Math.max(10, Math.min(1000, Number(p.idea_page?.target_pins) || 250)) },
-              boards: {
-                enabled: Boolean(p.boards?.enabled),
-                max_boards: Math.max(1, Math.min(50, Number(p.boards?.max_boards) || 10)),
-                target_pins_per_board: Math.max(25, Math.min(400, Number(p.boards?.target_pins_per_board) || 100))
-              },
+              boards: { enabled: Boolean(p.boards?.enabled), max_boards: Math.max(1, Math.min(50, Number(p.boards?.max_boards) || 10)), target_pins_per_board: Math.max(25, Math.min(400, Number(p.boards?.target_pins_per_board) || 100)) },
               related_pins: { enabled: Boolean(p.related?.enabled), target_pins: Math.max(25, Math.min(2000, Number(p.related?.target_pins) || 300)) },
               home_feed: { enabled: Boolean(p.home_feed?.enabled), target_pins: Math.max(25, Math.min(2000, Number(p.home_feed?.target_pins) || 250)) }
             };
@@ -249,9 +375,7 @@ ${getNewbornClientDefaultsJs()}
           this.isTogglingRelatedAutoTrigger = true;
           try {
             const currentRules = (this.workspaceSettings && this.workspaceSettings.pin_graph_rules) || {};
-            await this.saveSettings({
-              pin_graph_rules: { ...currentRules, auto_trigger_enabled: nextVal }
-            });
+            await this.saveSettings({ pin_graph_rules: { ...currentRules, auto_trigger_enabled: nextVal } });
             this.toast('Related Auto-Trigger ' + (nextVal ? 'enabled' : 'disabled'), 'success');
           } catch (err) {
             this.relatedAutoTriggerEnabled = prevVal;
@@ -262,21 +386,15 @@ ${getNewbornClientDefaultsJs()}
         },
 
         onCountryChanged() {
-          if (this.huntInput && this.huntInput.trim().length >= 2) {
-            this.lookupIdeaPage(this.huntInput);
-          }
+          if (this.huntInput && this.huntInput.trim().length >= 2) this.lookupIdeaPage(this.huntInput);
           this.trendsPage = 1;
         },
 
         async switchView(view) {
           this.activeView = resolveTab(view, Boolean(this.scopedFolderId));
-          if (this.activeView === 'cluster' && this.recentClusters.length === 0) {
-            await this.loadRecentClusters();
-          } else if (this.activeView === 'results') {
-            await this.loadCandidates(false);
-          } else if (this.activeView === 'history') {
-            await this.loadOverviewAndRuns();
-          }
+          if (this.activeView === 'cluster' && this.recentClusters.length === 0) await this.loadRecentClusters();
+          else if (this.activeView === 'results') await this.loadCandidates(false);
+          else if (this.activeView === 'history') await this.loadOverviewAndRuns();
         },
 
         async refreshWorkspace(force = true) {
