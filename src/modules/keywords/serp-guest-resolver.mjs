@@ -16,7 +16,7 @@ import {
 } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/index.mjs';
-import { isCommercialOrAdPin, normalizeHostFromUrlOrDomain } from './ad-filter.mjs';
+import { isCommercialOrAdPin, normalizeHostFromUrlOrDomain } from './displaced-helpers.mjs';
 import { extractPinTitle } from './analytics.mjs';
 
 const toFiniteOrNull = (v) => {

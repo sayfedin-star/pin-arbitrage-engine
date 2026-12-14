@@ -11,7 +11,7 @@ import {
   upsertWatchlistItem,
   updateWatchlistItem,
   removeWatchlistItemByEntity
-} from '../../src/modules/workspaces/tracking.mjs';
+} from '../../src/modules/workspaces/watchlist-service.mjs';
 import { crossoverCache, pulseMemoryCache } from '../../src/lib/cache-registry.mjs';
 import {
   tripPinterestCircuitBreaker,

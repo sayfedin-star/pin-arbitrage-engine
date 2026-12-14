@@ -14,17 +14,12 @@ import {
   runKeywordQuotasAndAnalyticsTests,
   runTypeaheadAndVisualLensCacheTests,
   runFolderCrossoverAccountingParityTests,
-  runCampaignTrackingWorkspaceIsolationTests
-} from './helpers/t05-quotas-crossover-tests.mjs';
-import {
-  runSharedKeyword409AndPruneTests,
+  runCampaignTrackingWorkspaceIsolationTests,
+  runSerpIgnoredTombstoneGuardTests,
+  runClusterSeedWorkspaceIsolationTests,
   runMultiEntityAutocompleteTests,
   runBatchGlobalSavesRateLimitTests
-} from './helpers/t05-shared-keyword-autocomplete-tests.mjs';
-import {
-  runSerpIgnoredTombstoneGuardTests,
-  runClusterSeedWorkspaceIsolationTests
-} from './helpers/t05-serp-tombstones-seeds-tests.mjs';
+} from './helpers/t05-quotas-crossover-tests.mjs';
 import {
   runZeroCookieExpansionCapsulesTests,
   runCookieRouterZeroCookieHygieneTests,
@@ -33,9 +28,7 @@ import {
 } from './helpers/t05-phase4a-expansion-rules-tests.mjs';
 import {
   runPhase4A1XssUrlRejectionTests,
-  runPhase4A1NullAgeAndHeadersTests
-} from './helpers/t05-phase4a1-xss-null-tests.mjs';
-import {
+  runPhase4A1NullAgeAndHeadersTests,
   runPhase4A1SwitchesAndEgressTests
 } from './helpers/t05-phase4a1-switches-egress-tests.mjs';
 import {
@@ -44,21 +37,18 @@ import {
 } from './helpers/t05-phase4a2-egress-switches-tests.mjs';
 import {
   runPhase4A2SerpDisplacedXssTests,
-  runPhase4A3Stage0ExpansionTests
-} from './helpers/t05-phase4a2-xss-and-4a3-stage0-tests.mjs';
-import {
+  runPhase4A3Stage0ExpansionTests,
   runPhase4A3ScopedModeCTests,
   runPhase4A3ModesABGatingTests
 } from './helpers/t05-phase4a3-modes-tests.mjs';
 import {
   runPhase4A4WorkspaceLifecycleTests,
-  runPhase4A4CrossWorkspaceSwitchTests
-} from './helpers/t05-phase4a4-lifecycle-switch-tests.mjs';
-import {
+  runPhase4A4CrossWorkspaceSwitchTests,
   runPhase4A4Stage2ConsolidationTests,
   runPhase4A4FleetIntakeFidelityTests
-} from './helpers/t05-phase4a4-consolidate-intake-tests.mjs';
+} from './helpers/t05-phase4a4-lifecycle-switch-tests.mjs';
 import {
+  runSharedKeyword409AndPruneTests,
   runPhase4A5UnifiedLifecycleTests,
   runPhase4A5ExplicitFolderLinkTests,
   runPhase4A5SyncPauseParityTests,
@@ -67,9 +57,9 @@ import {
 import {
   runPhase4A6FolderItemsIdorTests,
   runPhase4A6Ws1AdoptionSlugTests,
-  runPhase4A6ImplicitSyncAndExpansionTests
+  runPhase4A6ImplicitSyncAndExpansionTests,
+  runPhase4A6WireUrlSweepTests
 } from './helpers/t05-phase4a6-idor-sync-tests.mjs';
-import { runPhase4A6WireUrlSweepTests } from './helpers/t05-phase4a6-wire-sweep-tests.mjs';
 
 describe('05. Keyword Quotas, SERP Analytics, Typeahead & Visual Lens Cache', () => {
   it('computes SERP quotas, median velocity, null-safe opportunity score, country allowlist, and vacuum scores', () => {

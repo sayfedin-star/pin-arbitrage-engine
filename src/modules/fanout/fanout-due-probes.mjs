@@ -172,6 +172,7 @@ export async function probeDomainsDue(sql, { workspaceId, folderId = null } = {}
         SELECT 1 WHERE EXISTS (
           SELECT 1
           FROM folder_pinned_domains fpd
+          -- Protective OFFSET 0 fence: prevents PostgreSQL from pushing domain regex evaluation below joins or duplicating canonical regex calls across predicates.
           CROSS JOIN LATERAL (SELECT (${FAST_FPD_DOMAIN_FRAG}) AS domain OFFSET 0) ed
           LEFT JOIN domain_facts df ON df.domain = ed.domain
           WHERE fpd.workspace_id = ${wid} AND (${fid}::int IS NULL OR fpd.folder_id = ${fid})
@@ -183,6 +184,7 @@ export async function probeDomainsDue(sql, { workspaceId, folderId = null } = {}
           SELECT 1
           FROM workspace_watchlist ww
           LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+          -- Protective OFFSET 0 fence: prevents PostgreSQL from pushing domain regex evaluation below joins or duplicating canonical regex calls across predicates.
           CROSS JOIN LATERAL (SELECT (${FAST_WW_DOMAIN_FRAG}) AS domain OFFSET 0) ed
           LEFT JOIN domain_facts df ON df.domain = ed.domain
           WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.is_paused = FALSE
@@ -199,6 +201,7 @@ export async function probeDomainsDue(sql, { workspaceId, folderId = null } = {}
           SELECT 1
           FROM surface_pins sp
           JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
+          -- Protective OFFSET 0 fence: prevents PostgreSQL from pushing domain regex evaluation below joins/DISTINCT or duplicating canonical regex calls across predicates.
           CROSS JOIN LATERAL (SELECT (${FAST_UMP_DOMAIN_FRAG}) AS domain FROM (VALUES (1)) _v(x) OFFSET 0) ed
           LEFT JOIN domain_facts df ON df.domain = ed.domain
           LEFT JOIN ws_dir dir ON dir.domain = ed.domain

@@ -54,6 +54,35 @@ export {
   createFleetBackedNewbornRun
 };
 
+async function markNewbornRunCancelled(sql, runRowId) {
+  await sql`
+    UPDATE newborn_runs
+    SET status = 'cancelled', progress_stage = 'cancelled', progress_detail = 'Cancelled by operator.',
+        error_message = NULL, completed_at = COALESCE(completed_at, NOW())
+    WHERE id = ${runRowId};
+  `.catch(() => {});
+  setInMemoryRunProgress(runRowId, {
+    status: 'cancelled', progress_stage: 'cancelled', progress_detail: 'Cancelled by operator.',
+    error_message: null, completed_at: new Date().toISOString(), telemetry: { stop_reason: 'operator_cancelled' }
+  });
+}
+
+async function markNewbornRunFailed(sql, runRowId, safeErrMsg, { activeOnly = false, onlyIfCached = false } = {}) {
+  const statusCond = activeOnly ? sql`AND status IN ('queued', 'running')` : sql``;
+  await sql`
+    UPDATE newborn_runs
+    SET status = 'failed', progress_stage = 'failed', progress_detail = ${safeErrMsg},
+        error_message = ${safeErrMsg}, completed_at = COALESCE(completed_at, NOW())
+    WHERE id = ${runRowId} ${statusCond};
+  `.catch(() => {});
+  if (!onlyIfCached || inMemoryRunProgressCache.has(runRowId)) {
+    setInMemoryRunProgress(runRowId, {
+      status: 'failed', progress_stage: 'failed', progress_detail: safeErrMsg,
+      error_message: safeErrMsg, completed_at: new Date().toISOString()
+    });
+  }
+}
+
 /**
  * Validates input, deduplicates in-flight hunts on `(run_type, normalized_seeds, folder_id)`,
  * creates a `newborn_runs` row, enqueues background execution on `newbornBackgroundQueue`,
@@ -119,50 +148,36 @@ export async function enqueueNewbornRun(sql, options = {}) {
     workerIndex, workerTotal, autoPromote, force, forceDiscovery, forceWatchlist, settingsOverrides
   });
 
+  const buildDeduplicatedRes = (runId, currentRow) => ({
+    ok: true, queued: true, deduplicated: true,
+    execution_mode: currentRow.execution_mode || 'direct',
+    run_id: runId, cluster_id: numericClusterId, related_pins_status: relatedPinsStatus, run: currentRow
+  });
+
   while (true) {
     const existingInflight = inflightNewbornRuns.get(dedupeKey);
     if (!existingInflight) break;
 
-    if (existingInflight.pending && existingInflight.reservationPromise) {
-      let reserved = null;
+    let candidateRunId = existingInflight.runId;
+    const wasPending = Boolean(existingInflight.pending && existingInflight.reservationPromise);
+    if (wasPending) {
       try {
-        reserved = await existingInflight.reservationPromise;
+        const reserved = await existingInflight.reservationPromise;
+        candidateRunId = reserved?.runId || null;
       } catch (resErr) {
+        candidateRunId = null;
         console.warn('[newborn/run-queue] Prior in-flight reservation failed; retrying:', redactSecrets(resErr?.message || String(resErr)));
       }
-      if (reserved && reserved.runId) {
-        const currentRow = await getNewbornRunById(sql, reserved.runId);
-        if (currentRow && ACTIVE_RUN_STATUSES.has(currentRow.status)) {
-          return {
-            ok: true,
-            queued: true,
-            deduplicated: true,
-            execution_mode: currentRow.execution_mode || 'direct',
-            run_id: reserved.runId,
-            cluster_id: numericClusterId,
-            related_pins_status: relatedPinsStatus,
-            run: currentRow
-          };
-        }
-      }
-      if (inflightNewbornRuns.get(dedupeKey) === existingInflight) inflightNewbornRuns.delete(dedupeKey);
-      continue;
     }
 
-    const currentRow = await getNewbornRunById(sql, existingInflight.runId);
-    if (currentRow && ACTIVE_RUN_STATUSES.has(currentRow.status)) {
-      return {
-        ok: true,
-        queued: true,
-        deduplicated: true,
-        execution_mode: currentRow.execution_mode || 'direct',
-        run_id: existingInflight.runId,
-        cluster_id: numericClusterId,
-        related_pins_status: relatedPinsStatus,
-        run: currentRow
-      };
+    if (candidateRunId) {
+      const currentRow = await getNewbornRunById(sql, candidateRunId);
+      if (currentRow && ACTIVE_RUN_STATUSES.has(currentRow.status)) {
+        return buildDeduplicatedRes(candidateRunId, currentRow);
+      }
     }
     if (inflightNewbornRuns.get(dedupeKey) === existingInflight) inflightNewbornRuns.delete(dedupeKey);
+    if (wasPending) continue;
     break;
   }
 
@@ -267,16 +282,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
         if (signal.aborted) {
           taskResultStatus = 'cancelled';
           finishedCleanly = true;
-          await sql`
-            UPDATE newborn_runs
-            SET status = 'cancelled', progress_stage = 'cancelled', progress_detail = 'Cancelled by operator.',
-                error_message = NULL, completed_at = COALESCE(completed_at, NOW())
-            WHERE id = ${runRowId};
-          `.catch(() => {});
-          setInMemoryRunProgress(runRowId, {
-            status: 'cancelled', progress_stage: 'cancelled', progress_detail: 'Cancelled by operator.',
-            error_message: null, completed_at: new Date().toISOString(), telemetry: { stop_reason: 'operator_cancelled' }
-          });
+          await markNewbornRunCancelled(sql, runRowId);
           return;
         }
 
@@ -299,29 +305,11 @@ export async function enqueueNewbornRun(sql, options = {}) {
         if (wasAborted) {
           taskResultStatus = 'cancelled';
           finishedCleanly = true;
-          await sql`
-            UPDATE newborn_runs
-            SET status = 'cancelled', progress_stage = 'cancelled', progress_detail = 'Cancelled by operator.',
-                error_message = NULL, completed_at = COALESCE(completed_at, NOW())
-            WHERE id = ${runRowId};
-          `.catch(() => {});
-          setInMemoryRunProgress(runRowId, {
-            status: 'cancelled', progress_stage: 'cancelled', progress_detail: 'Cancelled by operator.',
-            error_message: null, completed_at: new Date().toISOString(), telemetry: { stop_reason: 'operator_cancelled' }
-          });
+          await markNewbornRunCancelled(sql, runRowId);
         } else {
           taskResultStatus = 'failed';
           const safeErrMsg = redactSecrets(err?.message || 'Background Newborn run failed').slice(0, 1000);
-          await sql`
-            UPDATE newborn_runs
-            SET status = 'failed', progress_stage = 'failed', progress_detail = ${safeErrMsg},
-                error_message = ${safeErrMsg}, completed_at = COALESCE(completed_at, NOW())
-            WHERE id = ${runRowId};
-          `.catch(() => {});
-          setInMemoryRunProgress(runRowId, {
-            status: 'failed', progress_stage: 'failed', progress_detail: safeErrMsg,
-            error_message: safeErrMsg, completed_at: new Date().toISOString()
-          });
+          await markNewbornRunFailed(sql, runRowId, safeErrMsg);
         }
       } finally {
         activeRunAbortControllers.delete(runRowId);
@@ -388,18 +376,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
     if (runRowId !== null) {
       activeRunAbortControllers.delete(runRowId);
       const safeErrMsg = redactSecrets(err?.message || 'Failed to enqueue Newborn background run').slice(0, 1000);
-      await sql`
-        UPDATE newborn_runs
-        SET status = 'failed', progress_stage = 'failed', progress_detail = ${safeErrMsg},
-            error_message = ${safeErrMsg}, completed_at = COALESCE(completed_at, NOW())
-        WHERE id = ${runRowId} AND status IN ('queued', 'running');
-      `.catch(() => {});
-      if (inMemoryRunProgressCache.has(runRowId)) {
-        setInMemoryRunProgress(runRowId, {
-          status: 'failed', progress_stage: 'failed', progress_detail: safeErrMsg,
-          error_message: safeErrMsg, completed_at: new Date().toISOString()
-        });
-      }
+      await markNewbornRunFailed(sql, runRowId, safeErrMsg, { activeOnly: true, onlyIfCached: true });
     }
     rejectReservation(err);
     throw err;

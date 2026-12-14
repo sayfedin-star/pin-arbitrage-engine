@@ -264,7 +264,6 @@ export function buildWorkspaceDailyVelocityLateralSql(
               OR (${ump}.daily_save_velocity IS NULL AND ${ump}.daily_repin_velocity IS NULL AND ${ump}.delta_saves_24h IS NULL AND ${ump}.delta_repins_24h IS NULL)
             )
           ) AS needs_ws_escalation
-        OFFSET 0
       ) ws_gate
       LEFT JOIN LATERAL (
         SELECT
@@ -286,7 +285,6 @@ export function buildWorkspaceDailyVelocityLateralSql(
           ORDER BY pdm.recorded_date DESC
           LIMIT 2
         ) t_s
-        OFFSET 0
       ) ws_save_lat ON TRUE
       LEFT JOIN LATERAL (
         SELECT
@@ -308,9 +306,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
           ORDER BY pdm.recorded_date DESC
           LIMIT 2
         ) t_r
-        OFFSET 0
       ) ws_repin_lat ON TRUE
-      OFFSET 0
     ) ws_eval
   ) ${lat} ON TRUE`;
 

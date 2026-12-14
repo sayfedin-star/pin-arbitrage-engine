@@ -21,7 +21,7 @@ import {
   normalizeDismissedCreatorHandles,
   parsePositiveWorkspaceId
 } from './settings-helpers.mjs';
-import { clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
+import { buildSqlOrFrag, clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
 import {
   lockTrackedKeywordsForUpdateTx,
   findUnreferencedTrackedKeywordIdsTx,
@@ -40,10 +40,10 @@ export { parseStrictPositiveInt };
 function creatorReferencedByActiveDiscoverySurfaceSql(tx, cpAlias = 'cp') {
   const a = assertSafeTableAlias(cpAlias);
   const cleanUmpUserExpr = `LOWER(TRIM(REPLACE(COALESCE(ump_act.creator_username, ''), '@', '')))`;
-  if (typeof tx === 'function' && typeof tx.unsafe === 'function') {
-    const userCol = tx.unsafe(`${a}.username`);
-    const umpExpr = tx.unsafe(cleanUmpUserExpr);
-    return tx`(
+  return buildSqlOrFrag(tx, (t, raw) => {
+    const userCol = raw(`${a}.username`);
+    const umpExpr = raw(cleanUmpUserExpr);
+    return t`(
       EXISTS (
         SELECT 1 FROM universal_master_pins ump_act
         JOIN keyword_serp_positions ksp_act ON ksp_act.pin_id = ump_act.pin_id
@@ -78,9 +78,7 @@ function creatorReferencedByActiveDiscoverySurfaceSql(tx, cpAlias = 'cp') {
         WHERE ${umpExpr} = LOWER(${userCol})
       )
     )`;
-  }
-  const raw = `(EXISTS (SELECT 1 FROM universal_master_pins ump_act JOIN keyword_serp_positions ksp_act ON ksp_act.pin_id = ump_act.pin_id WHERE ${cleanUmpUserExpr} = LOWER(${a}.username) AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_act WHERE kip_act.workspace_id = ksp_act.workspace_id AND kip_act.keyword_id = ksp_act.keyword_id AND kip_act.pin_id = ksp_act.pin_id) AND (EXISTS (SELECT 1 FROM workspace_keywords wk_act WHERE wk_act.workspace_id = ksp_act.workspace_id AND wk_act.keyword_id = ksp_act.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_act JOIN keyword_folders kf_act ON kf_act.id = kfi_act.folder_id WHERE kfi_act.workspace_id = ksp_act.workspace_id AND kfi_act.keyword_id = ksp_act.keyword_id AND kf_act.workspace_id = ksp_act.workspace_id))) OR EXISTS (SELECT 1 FROM universal_master_pins ump_act JOIN campaign_tracked_pins ctp_act ON ctp_act.pin_id = ump_act.pin_id WHERE ${cleanUmpUserExpr} = LOWER(${a}.username) AND ctp_act.is_active = TRUE) OR EXISTS (SELECT 1 FROM universal_master_pins ump_act JOIN workspace_newborn_pins wnp_act ON wnp_act.pin_id = ump_act.pin_id WHERE ${cleanUmpUserExpr} = LOWER(${a}.username) AND COALESCE(wnp_act.stage, '') <> 'discarded') OR EXISTS (SELECT 1 FROM universal_master_pins ump_act JOIN workspace_watchlist ww_pin_act ON ww_pin_act.entity_type = 'pin' AND LOWER(ww_pin_act.entity_key) = LOWER(ump_act.pin_id) WHERE ${cleanUmpUserExpr} = LOWER(${a}.username)))`;
-  return { __sqlFrag: true, strings: [raw], raw: [raw], args: [], toString: () => raw };
+  });
 }
 
 /**
@@ -183,13 +181,9 @@ export async function reapOrphanedKeywordsAfterUnlink(tx, actuallyUnlinkedKeywor
 
   // Clean workspace-scoped keyword overlays for keywords no longer in any folder of `wid`
   const wsUnownedRows = await tx`
-    SELECT tk.id
-    FROM tracked_keywords tk
+    SELECT tk.id FROM tracked_keywords tk
     WHERE tk.id = ANY(${cleanIds}::int[])
-      AND NOT EXISTS (
-        SELECT 1 FROM keyword_folder_items kfi
-        WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = tk.id
-      );
+      AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = tk.id);
   `;
   const wsUnownedIds = normalizePositiveIdArray((wsUnownedRows || []).map((r) => r?.id));
   if (wsUnownedIds.length > 0) {
@@ -223,33 +217,14 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
 
   // Lock candidate competitor_profiles rows in ascending PK order before checking polymorphic
   // workspace_watchlist / folder_competitor_items / workspace_creator_tracked_pins links (P1-1.1d)
-  await tx`
-    SELECT cp.id
-    FROM competitor_profiles cp
-    WHERE cp.id = ANY(${cleanIds}::int[])
-    ORDER BY cp.id ASC
-    FOR UPDATE;
-  `;
+  await tx`SELECT cp.id FROM competitor_profiles cp WHERE cp.id = ANY(${cleanIds}::int[]) ORDER BY cp.id ASC FOR UPDATE;`;
 
   const orphanRows = await tx`
-    SELECT cp.id
-    FROM competitor_profiles cp
+    SELECT cp.id FROM competitor_profiles cp
     WHERE cp.id = ANY(${cleanIds}::int[])
-      AND NOT EXISTS (
-        SELECT 1 FROM folder_competitor_items fci
-        WHERE fci.competitor_id = cp.id
-          AND fci.is_active = TRUE
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM workspace_watchlist ww
-        WHERE ww.entity_type = 'creator'
-          AND LOWER(ww.entity_key) = LOWER(cp.username)
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM workspace_creator_tracked_pins wctp
-        WHERE wctp.competitor_id = cp.id
-          AND wctp.is_active = TRUE
-      )
+      AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE)
+      AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
+      AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id AND wctp.is_active = TRUE)
       AND NOT ${creatorReferencedByActiveDiscoverySurfaceSql(tx, 'cp')}
     ORDER BY cp.id ASC;
   `;
@@ -366,72 +341,43 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
     const affectedCompetitorIds = normalizePositiveIdArray((crRows || []).map((r) => r?.id));
 
     const seedRows = await tx`
-      SELECT DISTINCT cpgs.seed_pin_id AS pin_id
-      FROM campaign_pin_graph_seeds cpgs
-      JOIN cluster_seeds cs ON cs.pin_id = cpgs.seed_pin_id
-      WHERE cpgs.workspace_id = ${wid}
+      SELECT DISTINCT cpgs.seed_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs
+      JOIN cluster_seeds cs ON cs.pin_id = cpgs.seed_pin_id WHERE cpgs.workspace_id = ${wid}
       UNION
-      SELECT DISTINCT csp.pin_id AS pin_id
-      FROM competitor_seed_pins csp
-      JOIN cluster_seeds cs ON cs.pin_id = csp.pin_id
-      WHERE csp.workspace_id = ${wid}
+      SELECT DISTINCT csp.pin_id AS pin_id FROM competitor_seed_pins csp
+      JOIN cluster_seeds cs ON cs.pin_id = csp.pin_id WHERE csp.workspace_id = ${wid}
       UNION
-      SELECT DISTINCT cs.pin_id AS pin_id
-      FROM workspace_watchlist ww
+      SELECT DISTINCT cs.pin_id AS pin_id FROM workspace_watchlist ww
       JOIN cluster_seeds cs ON LOWER(cs.pin_id) = LOWER(ww.entity_key)
-      WHERE ww.workspace_id = ${wid}
-        AND ww.entity_type = 'pin'
-        AND (ww.is_paused = FALSE OR ww.last_swept_at IS NOT NULL)
+      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND (ww.is_paused = FALSE OR ww.last_swept_at IS NOT NULL)
       UNION
-      SELECT DISTINCT ctp.pin_id AS pin_id
-      FROM campaign_tracked_pins ctp
-      JOIN cluster_seeds cs ON cs.pin_id = ctp.pin_id
-      WHERE ctp.workspace_id = ${wid}
-        AND ctp.is_active = TRUE
+      SELECT DISTINCT ctp.pin_id AS pin_id FROM campaign_tracked_pins ctp
+      JOIN cluster_seeds cs ON cs.pin_id = ctp.pin_id WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
       UNION
-      SELECT DISTINCT wnp.pin_id AS pin_id
-      FROM workspace_newborn_pins wnp
-      JOIN cluster_seeds cs ON cs.pin_id = wnp.pin_id
-      WHERE wnp.workspace_id = ${wid}
-        AND wnp.stage <> 'discarded'
+      SELECT DISTINCT wnp.pin_id AS pin_id FROM workspace_newborn_pins wnp
+      JOIN cluster_seeds cs ON cs.pin_id = wnp.pin_id WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded'
       UNION
-      SELECT DISTINCT ksp.pin_id AS pin_id
-      FROM keyword_serp_positions ksp
+      SELECT DISTINCT ksp.pin_id AS pin_id FROM keyword_serp_positions ksp
       JOIN cluster_seeds cs ON cs.pin_id = ksp.pin_id
       WHERE ksp.workspace_id = ${wid}
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        )
+        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
         AND (
           EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id)
-          OR EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi
-            JOIN keyword_folders kf ON kf.id = kfi.folder_id
-            WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid}
-          )
+          OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid})
         );
     `;
     const affectedSeedPinIds = Array.from(new Set(
       (seedRows || []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean)
     )).sort((a, b) => a.localeCompare(b));
 
-    const rows = ownerUserId !== null && ownerUserId !== undefined
-      ? await tx`
-          DELETE FROM workspaces
-          WHERE id = ${wid}
-            AND is_default = FALSE
-            AND owner_user_id = ${Number(ownerUserId)}
-            AND (SELECT COUNT(*) FROM workspaces WHERE owner_user_id = ${Number(ownerUserId)}) > 1
-          RETURNING id, name, slug;
-        `
-      : await tx`
-          DELETE FROM workspaces
-          WHERE id = ${wid}
-            AND is_default = FALSE
-            AND (SELECT COUNT(*) FROM workspaces) > 1
-          RETURNING id, name, slug;
-        `;
+    const ownerCondSql = ownerUserId !== null && ownerUserId !== undefined
+      ? tx`AND owner_user_id = ${Number(ownerUserId)} AND (SELECT COUNT(*) FROM workspaces WHERE owner_user_id = ${Number(ownerUserId)}) > 1`
+      : tx`AND (SELECT COUNT(*) FROM workspaces) > 1`;
+    const rows = await tx`
+      DELETE FROM workspaces
+      WHERE id = ${wid} AND is_default = FALSE ${ownerCondSql}
+      RETURNING id, name, slug;
+    `;
 
     const deleted = rows?.[0] || null;
     if (!deleted) return null;

@@ -13,9 +13,8 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
-import { cleanExternalDomain, STOPWORDS } from './folders-crossover-helpers.mjs';
+import { cleanExternalDomain, STOPWORDS, buildSeasonalityWave } from './folders-crossover-helpers.mjs';
 import { buildNormalizedCatalogPins } from './folders-crossover-pins.mjs';
-import { buildSeasonalityWave } from './folders-crossover-pivots.mjs';
 
 export const CROSSOVER_SCHEMA_VERSION = 10;
 
@@ -62,28 +61,19 @@ export async function buildFolderCrossoverMatrix({
   const {
     allPins, superPins, uniqueCreativePins, vacuumPinsCount, hasPerPinRepins
   } = buildNormalizedCatalogPins({
-    folder,
-    folderKeywords,
-    totalKeywords,
-    pinRows,
-    displacedRows,
-    repinWindowRows,
-    repinWindowDegraded,
-    todayUtcDate
+    folder, folderKeywords, totalKeywords, pinRows, displacedRows,
+    repinWindowRows, repinWindowDegraded, todayUtcDate
   });
 
   const distinctClusterTerms = new Set(
     (folderKeywords || []).map((k) => String(k?.keyword || '').trim().toLowerCase()).filter(Boolean)
   );
+  const tagMap = new Map();
   for (const pin of uniqueCreativePins) {
     for (const r of (pin.rankings || [])) {
       if (r?.keyword) distinctClusterTerms.add(String(r.keyword).trim().toLowerCase());
     }
     if (pin.newborn_seed_query) distinctClusterTerms.add(String(pin.newborn_seed_query).trim().toLowerCase());
-  }
-  const effectiveTotalTerms = Math.max(Number(totalKeywords) || 0, distinctClusterTerms.size, 1);
-  const tagMap = new Map();
-  for (const pin of uniqueCreativePins) {
     for (const t of (pin._canonical_tags || [])) {
       if (!t || t.length < 3 || STOPWORDS.has(t.toLowerCase())) continue;
       let rec = tagMap.get(t);
@@ -93,6 +83,7 @@ export async function buildFolderCrossoverMatrix({
       if (pin.newborn_seed_query) rec.keywords_set.add(pin.newborn_seed_query);
     }
   }
+  const effectiveTotalTerms = Math.max(Number(totalKeywords) || 0, distinctClusterTerms.size, 1);
   const isSingleTerm = effectiveTotalTerms <= 1;
   let universalTagsCount = 0;
   for (const rec of tagMap.values()) {
@@ -231,34 +222,27 @@ export async function buildFolderCrossoverMatrix({
   let matchedCreatorsCount = 0;
   let matched3dCreatorsCount = 0;
 
+  const parseFiniteOrNull = (val) => (val != null && val !== '' && Number.isFinite(Number(val)) ? Number(val) : null);
+
   for (const cp of (creatorRows || [])) {
     if (!cp?.username) continue;
-    const rawReach = cp.monthly_reach != null && cp.monthly_reach !== '' ? Number(cp.monthly_reach) : 0;
-    const rawViews = cp.profile_views != null && cp.profile_views !== '' ? Number(cp.profile_views) : 0;
-    const totalReach = Number.isFinite(rawReach) ? rawReach : 0;
-    const totalViews = Number.isFinite(rawViews) ? rawViews : 0;
-    const hasD24 = cp.delta_reach_24h != null && cp.delta_reach_24h !== '' && Number.isFinite(Number(cp.delta_reach_24h));
-    const hasV24 = cp.delta_views_24h != null && cp.delta_views_24h !== '' && Number.isFinite(Number(cp.delta_views_24h));
-    const safeD24 = hasD24 ? sanitizeStoredCeilingDelta(totalReach, cp.delta_reach_24h) : null;
-    const safeV24 = hasV24 ? sanitizeStoredCeilingDelta(totalViews, cp.delta_views_24h) : null;
+    const totalReach = parseFiniteOrNull(cp.monthly_reach) ?? 0;
+    const totalViews = parseFiniteOrNull(cp.profile_views) ?? 0;
+    const safeD24 = parseFiniteOrNull(cp.delta_reach_24h) !== null ? sanitizeStoredCeilingDelta(totalReach, cp.delta_reach_24h) : null;
+    const safeV24 = parseFiniteOrNull(cp.delta_views_24h) !== null ? sanitizeStoredCeilingDelta(totalViews, cp.delta_views_24h) : null;
     const safeD3 = computeAuthentic3dCreatorDelta(cp, totalReach, 'chs_latest_reach', 'chs_base_reach_3d', 'reach_delta_3d');
     const safeV3 = computeAuthentic3dCreatorDelta(cp, totalViews, 'chs_latest_views', 'chs_base_views_3d', 'views_delta_3d');
 
     creatorProfilesMap.set(cp.username.toLowerCase(), {
-      ...cp,
-      delta_reach_24h: safeD24,
-      reach_delta_3d: safeD3,
-      delta_views_24h: safeV24,
-      views_delta_3d: safeV3
+      ...cp, delta_reach_24h: safeD24, reach_delta_3d: safeD3, delta_views_24h: safeV24, views_delta_3d: safeV3
     });
     matchedCreatorsCount++;
-    const d24 = Number(safeD24 ?? 0);
-    if (Number.isFinite(d24) && d24 > 0) clusterReach24h += d24;
+    if (safeD24 !== null && Number(safeD24) > 0) clusterReach24h += Number(safeD24);
     if (safeD3 !== null && Number.isFinite(Number(safeD3))) {
       matched3dCreatorsCount++;
       if (Number(safeD3) > 0) clusterReach3d += Number(safeD3);
     }
-    if (Number.isFinite(totalReach) && totalReach > 0) clusterReachAll += totalReach;
+    if (totalReach > 0) clusterReachAll += totalReach;
   }
 
   const creatorMonopoly = Array.from(creatorMap.values())
@@ -284,19 +268,53 @@ export async function buildFolderCrossoverMatrix({
 
   const { seasonality } = buildSeasonalityWave({ folderKeywords });
 
-  const rocketsCount = allPins.filter((p) => p.pin_age_days != null && Number(p.pin_age_days) <= 14 && (Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0)).length;
-  const surging24hCount = allPins.filter((p) => Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0).length;
-  const activeSerpSlotsCount = allPins.reduce((sum, p) => sum + (p.is_deleted ? 0 : (p.rankings || []).filter((r) => !r.is_displaced).length), 0);
-
+  let rocketsCount = 0;
+  let surging24hCount = 0;
+  let activeSerpSlotsCount = 0;
   let validVelSum = 0;
   let validVelCount = 0;
+  let activePinsCount = 0;
+  let vaultPinsCount = 0;
+  let trackedOnlyPinsCount = 0;
+  let newbornPinsCount = 0;
+  let relatedPinsCount = 0;
+  let trackedPinsCount = 0;
+  let totalSavesAll = 0;
+  let totalRepinsAll = 0;
+  const kwCountMap = new Map();
+
   for (const p of allPins) {
     delete p._canonical_tags;
     delete p._raw_title;
+    const isSurging = Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0;
+    if (isSurging) {
+      surging24hCount++;
+      if (p.pin_age_days != null && Number(p.pin_age_days) <= 14) rocketsCount++;
+    }
+    if (!p.is_deleted) {
+      for (const r of (p.rankings || [])) { if (!r.is_displaced) activeSerpSlotsCount++; }
+    }
     if (p.daily_save_velocity !== null && p.daily_save_velocity !== undefined && Number.isFinite(Number(p.daily_save_velocity))) {
       validVelSum += Number(p.daily_save_velocity);
       validVelCount++;
     }
+    if (p.has_active_rank) activePinsCount++;
+    else if (p.has_vault_rank) vaultPinsCount++;
+    else if (p.is_tracked_pin) trackedOnlyPinsCount++;
+    if (p.is_tracked_pin) trackedPinsCount++;
+    if (p.is_newborn_tracked) newbornPinsCount++;
+    if (Array.isArray(p.tracked_sources) && p.tracked_sources.includes('related')) relatedPinsCount++;
+    totalSavesAll += Math.max(0, Number(p.save_count || 0));
+    totalRepinsAll += Math.max(0, Number(p.repin_count || 0));
+
+    const matchedKws = new Set();
+    for (const rk of (p.rankings || [])) {
+      const k = String(rk?.keyword || '').trim().toLowerCase();
+      if (k) matchedKws.add(k);
+    }
+    const seedKw = String(p.newborn_seed_query || '').trim().toLowerCase();
+    if (seedKw) matchedKws.add(seedKw);
+    for (const k of matchedKws) kwCountMap.set(k, (kwCountMap.get(k) || 0) + 1);
   }
   const avgDailyVelocity = validVelCount > 0 ? Number((validVelSum / validVelCount).toFixed(1)) : null;
 
@@ -315,47 +333,17 @@ export async function buildFolderCrossoverMatrix({
   const saves24h = sumWindowField('delta_saves_24h');
   const repins24h = sumWindowField('delta_repins_24h');
   const saves3d = sumWindowField('gains_3d');
+  const r3 = hasPerPinRepins ? sumWindowField('repins_gains_3d') : null;
+  const legR3 = repinWindowRows?.[0]?.repins_3d;
+  const repin3dTotal = r3 ? r3.total : ((legR3 != null && Number.isFinite(Number(legR3))) ? Math.round(Number(legR3)) : null);
+  const repin3dCov = r3 ? r3.coverage : (repin3dTotal != null ? allPins.length : 0);
 
-  let repin3dTotal = null;
-  let repin3dCov = 0;
-  if (hasPerPinRepins) {
-    const r3 = sumWindowField('repins_gains_3d');
-    repin3dTotal = r3.total;
-    repin3dCov = r3.coverage;
-  } else {
-    const legRow = repinWindowRows?.[0] || null;
-    const rawR3 = legRow?.repins_3d;
-    repin3dTotal = (rawR3 != null && Number.isFinite(Number(rawR3))) ? Math.round(Number(rawR3)) : null;
-    repin3dCov = repin3dTotal != null ? allPins.length : 0;
-  }
-
-  const activePinsCount = allPins.filter((p) => p.has_active_rank).length;
-  const vaultPinsCount = allPins.filter((p) => !p.has_active_rank && p.has_vault_rank).length;
-  const trackedOnlyPinsCount = allPins.filter((p) => !p.has_active_rank && !p.has_vault_rank && p.is_tracked_pin).length;
-  const newbornPinsCount = allPins.filter((p) => p.is_newborn_tracked).length;
-  const relatedPinsCount = allPins.filter((p) => Array.isArray(p.tracked_sources) && p.tracked_sources.includes('related')).length;
-
-  // Accurate untruncated counts for every campaign keyword (ranked on keyword OR newborn seed query)
-  const kwCountMap = new Map();
-  for (const p of allPins) {
-    const matchedKws = new Set();
-    for (const rk of (p.rankings || [])) {
-      const k = String(rk?.keyword || '').trim().toLowerCase();
-      if (k) matchedKws.add(k);
-    }
-    const seedKw = String(p.newborn_seed_query || '').trim().toLowerCase();
-    if (seedKw) matchedKws.add(seedKw);
-    for (const k of matchedKws) {
-      kwCountMap.set(k, (kwCountMap.get(k) || 0) + 1);
-    }
-  }
   const keywordCounts = (folderKeywords || []).map((k) => {
     const label = decodeHtmlEntities(String(k?.keyword || '').trim());
-    const norm = label.toLowerCase();
     return {
       keyword_id: Number(k?.id ?? k?.keyword_id ?? 0) || null,
       keyword: label,
-      count: kwCountMap.get(norm) || 0
+      count: kwCountMap.get(label.toLowerCase()) || 0
     };
   });
 
@@ -393,7 +381,7 @@ export async function buildFolderCrossoverMatrix({
       super_pins_count: superPins.length,
       newborn_pins_count: newbornPinsCount,
       related_pins_count: relatedPinsCount,
-      tracked_pins_count: allPins.filter((p) => p.is_tracked_pin).length,
+      tracked_pins_count: trackedPinsCount,
       vacuum_pins_count: vacuumPinsCount,
       breakout_baby_domains_count: breakoutBabyDomainsCount,
       rockets_count: rocketsCount,
@@ -434,8 +422,8 @@ export async function buildFolderCrossoverMatrix({
           repins_coverage: repin3dCov
         },
         'all': {
-          saves: Math.round(allPins.reduce((sum, p) => sum + Math.max(0, Number(p.save_count || 0)), 0)),
-          repins: Math.round(allPins.reduce((sum, p) => sum + Math.max(0, Number(p.repin_count || 0)), 0)),
+          saves: Math.round(totalSavesAll),
+          repins: Math.round(totalRepinsAll),
           saves_coverage: allPins.length,
           repins_coverage: allPins.length
         }

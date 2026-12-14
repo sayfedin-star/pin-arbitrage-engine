@@ -3,11 +3,7 @@
  *
  * Shared Prong 1 (`creator-profile-metrics`) due-eligibility predicate, valid-handle filter,
  * `trends_cache` negative-tombstone cooldown (`cache_kind = 'creator_profile_neg'`, `country = 'GL'`),
- * and `competitor_profiles.metadata.profile_metrics_attempted_at` cooldown stamping (`< 150 LOC`).
- *
- * Imported by BOTH `src/modules/fanout/fanout-due-probes.mjs` and
- * `scripts/lib/creator-profile-metrics-queries.mjs` + `scripts/creator-profile-metrics.mjs`
- * to guarantee strict 1-to-1 due-predicate parity and zero `cp.id IS NULL` / transient loops.
+ * and `competitor_profiles.metadata.profile_metrics_attempted_at` cooldown stamping.
  */
 
 import { jsonbParam } from '../../db/client.mjs';
@@ -30,6 +26,26 @@ const ISO_TS_PREFIX_RE = '^[0-9]{4}-[0-9]{2}-[0-9]{2}T';
 
 export const CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS = 24 * 3600;
 export const CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS = 60 * 60;
+
+function normalizeUniqueHandles(usernames) {
+  if (!Array.isArray(usernames) || usernames.length === 0) return [];
+  return Array.from(new Set(
+    usernames.map((u) => normalizePinterestUsername(u)).filter(Boolean).map((u) => u.slice(0, 255))
+  )).sort();
+}
+
+async function deleteTrendsCacheHandlesBatch(sql, cacheKind, usernames) {
+  if (typeof sql !== 'function') return 0;
+  const cleanUsers = normalizeUniqueHandles(usernames);
+  if (cleanUsers.length === 0) return 0;
+  await sql`
+    DELETE FROM trends_cache
+    WHERE cache_kind = ${cacheKind}
+      AND country = ${CREATOR_PROFILE_NEG_COUNTRY}
+      AND filter_key = ANY(${cleanUsers}::text[]);
+  `;
+  return cleanUsers.length;
+}
 
 /**
  * Canonical predicate excluding `Removed · 404` business tombstones from routine 20h sweeps
@@ -125,11 +141,7 @@ export async function upsertCreatorProfileNegCacheBatch(sql, entries = []) {
       : CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS;
     const prev = deduped.get(clean);
     if (!prev || ttlSeconds >= prev.ttl_seconds) {
-      deduped.set(clean, {
-        filter_key: clean.slice(0, 255),
-        payload: { status, attempted_at: attemptedAt },
-        ttl_seconds: ttlSeconds
-      });
+      deduped.set(clean, { filter_key: clean.slice(0, 255), payload: { status, attempted_at: attemptedAt }, ttl_seconds: ttlSeconds });
     }
   }
   if (deduped.size === 0) return 0;
@@ -137,22 +149,12 @@ export async function upsertCreatorProfileNegCacheBatch(sql, entries = []) {
   await sql`
     INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
     SELECT
-      ${CREATOR_PROFILE_NEG_CACHE_KIND},
-      ${CREATOR_PROFILE_NEG_COUNTRY},
-      r.filter_key,
-      r.payload,
-      NOW() + make_interval(secs => r.ttl_seconds::double precision),
-      NOW()
-    FROM jsonb_to_recordset(${jsonbParam(sql, rows)}) AS r(
-      filter_key text,
-      payload jsonb,
-      ttl_seconds double precision
-    )
+      ${CREATOR_PROFILE_NEG_CACHE_KIND}, ${CREATOR_PROFILE_NEG_COUNTRY},
+      r.filter_key, r.payload, NOW() + make_interval(secs => r.ttl_seconds::double precision), NOW()
+    FROM jsonb_to_recordset(${jsonbParam(sql, rows)}) AS r(filter_key text, payload jsonb, ttl_seconds double precision)
     WHERE r.filter_key IS NOT NULL AND r.filter_key <> ''
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
-      payload = EXCLUDED.payload,
-      expires_at = EXCLUDED.expires_at,
-      updated_at = NOW();
+      payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
   `;
   return rows.length;
 }
@@ -161,21 +163,7 @@ export async function upsertCreatorProfileNegCacheBatch(sql, entries = []) {
  * Clears any prior `'creator_profile_neg'` cooldown entries after live profile hydration succeeds.
  */
 export async function deleteCreatorProfileNegCacheBatch(sql, usernames = []) {
-  if (typeof sql !== 'function' || !Array.isArray(usernames) || usernames.length === 0) return 0;
-  const cleanUsers = Array.from(new Set(
-    usernames
-      .map((u) => normalizePinterestUsername(u))
-      .filter(Boolean)
-      .map((u) => u.slice(0, 255))
-  )).sort();
-  if (cleanUsers.length === 0) return 0;
-  await sql`
-    DELETE FROM trends_cache
-    WHERE cache_kind = ${CREATOR_PROFILE_NEG_CACHE_KIND}
-      AND country = ${CREATOR_PROFILE_NEG_COUNTRY}
-      AND filter_key = ANY(${cleanUsers}::text[]);
-  `;
-  return cleanUsers.length;
+  return deleteTrendsCacheHandlesBatch(sql, CREATOR_PROFILE_NEG_CACHE_KIND, usernames);
 }
 
 /**
@@ -205,29 +193,27 @@ export async function stampCreatorProfileAttemptedBatch(sql, competitorIds = [],
  */
 export function classifyFetchedCreatorProfile(res, fallbackHandle = '') {
   const handle = normalizePinterestUsername(res?.username || fallbackHandle) || '';
-  if (!res || typeof res !== 'object') {
-    return { handle, classification: 'transient_error', is_personal_account: false, eligible: false, shouldCache30d: false, httpStatus: null, payload: null };
-  }
+  const result = (classification, extra = {}) => ({
+    handle,
+    classification,
+    is_personal_account: classification === 'personal',
+    eligible: classification === 'business',
+    shouldCache30d: classification === 'personal' || classification === 'dead_shell' || classification === 'not_found',
+    httpStatus: 200,
+    payload: null,
+    ...extra
+  });
+  if (!res || typeof res !== 'object') return result('transient_error', { httpStatus: null });
   if (!res.ok) {
     const rawStatus = Number(res.httpStatus ?? res.status ?? 0) || null;
     if (res.notFound === true || rawStatus === 404 || rawStatus === 410 || res.error === 'user_not_found') {
       const httpStatus = rawStatus === 410 ? 410 : 404;
-      return {
-        handle,
-        classification: 'not_found',
-        is_personal_account: false,
-        eligible: false,
-        shouldCache30d: true,
+      return result('not_found', {
         httpStatus,
-        payload: {
-          handle,
-          classification: 'not_found',
-          is_personal_account: false,
-          http_status: httpStatus
-        }
-      };
+        payload: { handle, classification: 'not_found', is_personal_account: false, http_status: httpStatus }
+      });
     }
-    return { handle, classification: 'transient_error', is_personal_account: false, eligible: false, shouldCache30d: false, httpStatus: rawStatus, payload: null };
+    return result('transient_error', { httpStatus: rawStatus });
   }
 
   const monthlyReach = Number(res.monthly_reach ?? res.total_audience ?? 0) || 0;
@@ -255,19 +241,12 @@ export function classifyFetchedCreatorProfile(res, fallbackHandle = '') {
     total_boards: totalBoards
   });
 
-  if (accountType === 'personal') {
-    return { handle, classification: 'personal', is_personal_account: true, eligible: false, shouldCache30d: true, httpStatus: 200, payload: buildCachePayload('personal') };
+  if (accountType === 'personal') return result('personal', { payload: buildCachePayload('personal') });
+  if ((isZeroOrOneShellCounts && (hasNoBusinessReach || isOneOneSentinel) && followerCount <= 1) || isOneOneSentinel) {
+    return result('dead_shell', { payload: buildCachePayload('dead_shell') });
   }
-  if (
-    (isZeroOrOneShellCounts && (hasNoBusinessReach || isOneOneSentinel) && followerCount <= 1) ||
-    isOneOneSentinel
-  ) {
-    return { handle, classification: 'dead_shell', is_personal_account: false, eligible: false, shouldCache30d: true, httpStatus: 200, payload: buildCachePayload('dead_shell') };
-  }
-  if (hasNoBusinessReach) {
-    return { handle, classification: 'personal', is_personal_account: true, eligible: false, shouldCache30d: true, httpStatus: 200, payload: buildCachePayload('personal') };
-  }
-  return { handle, classification: 'business', is_personal_account: false, eligible: true, shouldCache30d: false, httpStatus: 200, payload: null };
+  if (hasNoBusinessReach) return result('personal', { payload: buildCachePayload('personal') });
+  return result('business');
 }
 
 /**
@@ -275,10 +254,8 @@ export function classifyFetchedCreatorProfile(res, fallbackHandle = '') {
  */
 export async function lookupCreatorNonBusinessCacheBatch(sql, usernames = []) {
   const result = new Map();
-  if (typeof sql !== 'function' || !Array.isArray(usernames) || usernames.length === 0) return result;
-  const cleanUsers = Array.from(new Set(
-    usernames.map((u) => normalizePinterestUsername(u)).filter(Boolean).map((u) => u.slice(0, 255))
-  )).sort();
+  if (typeof sql !== 'function') return result;
+  const cleanUsers = normalizeUniqueHandles(usernames);
   if (cleanUsers.length === 0) return result;
 
   const rows = await sql`
@@ -343,21 +320,12 @@ export async function upsertCreatorNonBusinessCacheBatch(sql, entries = []) {
   await sql`
     INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
     SELECT
-      ${CREATOR_NON_BUSINESS_CACHE_KIND},
-      ${CREATOR_PROFILE_NEG_COUNTRY},
-      r.filter_key,
-      r.payload,
-      NOW() + INTERVAL '30 days',
-      NOW()
-    FROM jsonb_to_recordset(${jsonbParam(sql, rows)}) AS r(
-      filter_key text,
-      payload jsonb
-    )
+      ${CREATOR_NON_BUSINESS_CACHE_KIND}, ${CREATOR_PROFILE_NEG_COUNTRY},
+      r.filter_key, r.payload, NOW() + INTERVAL '30 days', NOW()
+    FROM jsonb_to_recordset(${jsonbParam(sql, rows)}) AS r(filter_key text, payload jsonb)
     WHERE r.filter_key IS NOT NULL AND r.filter_key <> ''
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
-      payload = EXCLUDED.payload,
-      expires_at = EXCLUDED.expires_at,
-      updated_at = NOW();
+      payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
   `;
   return rows.length;
 }
@@ -366,16 +334,5 @@ export async function upsertCreatorNonBusinessCacheBatch(sql, entries = []) {
  * Clears `'creator_non_business'` rows when a handle proves to be a live business account.
  */
 export async function deleteCreatorNonBusinessCacheBatch(sql, usernames = []) {
-  if (typeof sql !== 'function' || !Array.isArray(usernames) || usernames.length === 0) return 0;
-  const cleanUsers = Array.from(new Set(
-    usernames.map((u) => normalizePinterestUsername(u)).filter(Boolean).map((u) => u.slice(0, 255))
-  )).sort();
-  if (cleanUsers.length === 0) return 0;
-  await sql`
-    DELETE FROM trends_cache
-    WHERE cache_kind = ${CREATOR_NON_BUSINESS_CACHE_KIND}
-      AND country = ${CREATOR_PROFILE_NEG_COUNTRY}
-      AND filter_key = ANY(${cleanUsers}::text[]);
-  `;
-  return cleanUsers.length;
+  return deleteTrendsCacheHandlesBatch(sql, CREATOR_NON_BUSINESS_CACHE_KIND, usernames);
 }

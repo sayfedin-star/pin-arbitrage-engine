@@ -7,6 +7,7 @@
  */
 
 import crypto from 'node:crypto';
+import { jsonbParam } from '../../db/client.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 
 export const MAX_INTAKE_KEYWORDS = 500;
@@ -169,4 +170,49 @@ export function buildIntakeSurfaceOverrides(raw) {
     ...(relRaw !== undefined ? { related_pin_snowball: { enabled: isOptIn(relRaw) } } : {}),
     ...(homeRaw !== undefined ? { home_feed: { enabled: isOptIn(homeRaw) } } : {})
   };
+}
+
+/**
+ * Shared SQL expression atomically merging a single `intake_batches[batchId]` entry into a
+ * `workspace_keywords.metadata` JSONB column while pruning expired (>7d) & excess (>16) entries.
+ */
+export function buildPrunedIntakeBatchesMetaSql(sql, { metaColSql, intakeBatchId, batchEntry }) {
+  return sql`jsonb_set(
+    (CASE WHEN jsonb_typeof(${metaColSql}) = 'object' THEN ${metaColSql} ELSE '{}'::jsonb END)
+      || ${jsonbParam(sql, { intake_batch_id: intakeBatchId })},
+    '{intake_batches}',
+    COALESCE(
+      (
+        SELECT jsonb_object_agg(pruned.k, pruned.v)
+        FROM (
+          SELECT e.key AS k, e.value AS v
+          FROM jsonb_each(
+            COALESCE(
+              CASE WHEN jsonb_typeof(${metaColSql}->'intake_batches') = 'object'
+                THEN ${metaColSql}->'intake_batches'
+                ELSE NULL END,
+              '{}'::jsonb
+            ) || ${jsonbParam(sql, { [intakeBatchId]: batchEntry })}
+          ) AS e(key, value)
+          WHERE jsonb_typeof(e.value) = 'object'
+            AND CASE
+              WHEN NOT (e.value ? 'created_at') THEN TRUE
+              WHEN (e.value->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+              THEN (e.value->>'created_at')::timestamptz >= NOW() - (${INTAKE_BATCH_RETENTION_DAYS}::int * INTERVAL '1 day')
+              ELSE FALSE
+            END
+          ORDER BY (
+            CASE
+              WHEN (e.value->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+              THEN (e.value->>'created_at')::timestamptz
+              ELSE NULL
+            END
+          ) DESC NULLS LAST, e.key DESC
+          LIMIT ${MAX_INTAKE_BATCHES_PER_ROW}
+        ) AS pruned
+      ),
+      '{}'::jsonb
+    ),
+    true
+  )`;
 }

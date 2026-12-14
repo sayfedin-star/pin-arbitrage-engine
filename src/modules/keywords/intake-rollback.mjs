@@ -1,30 +1,137 @@
 /**
  * src/modules/keywords/intake-rollback.mjs
  *
- * Post-commit fleet dispatch failure rollback & truthful HTTP 502/503 error helpers (`< 200 LOC`).
- * Transactional rollback implementations live in `./intake-rollback-tx.mjs` and are re-exported
- * here to preserve existing import contracts cleanly.
+ * Post-commit fleet dispatch failure rollback, workspace_keywords intake-batch stamping,
+ * and truthful HTTP 502/503 error helpers (`< 220 LOC`, 0 SCCs).
+ * Re-exports `rollbackSurgicalIntakeBatch` from `./intake-rollback-tx.mjs`.
  */
 
-import { jsonbParam } from '../../db/client.mjs';
+import { runInTx } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { createHttpError, redactSecrets } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import {
-  INTAKE_BATCH_RETENTION_DAYS,
-  MAX_INTAKE_BATCHES_PER_ROW
-} from './intake-helpers.mjs';
+import { lockTrackedKeywordsForUpdateTx } from '../workspaces/tracked-keyword-reaper.mjs';
+import { buildPrunedIntakeBatchesMetaSql } from './intake-helpers.mjs';
 import {
   normalizePositiveIds,
-  markFailedNewbornRun,
-  rollbackIntakeBatchMetadata
-} from './intake-rollback-metadata.mjs';
-import { rollbackSurgicalIntakeBatch } from './intake-rollback-tx.mjs';
+  stripTrackedKeywordBatchMetaTx,
+  rollbackSurgicalIntakeBatch
+} from './intake-rollback-tx.mjs';
 
-export {
-  markFailedNewbornRun,
-  rollbackSurgicalIntakeBatch,
-  rollbackIntakeBatchMetadata
-};
+export { rollbackSurgicalIntakeBatch };
+
+/**
+ * Marks a queued/pending/running `newborn_runs` row as `'failed'` without rolling back
+ * committed keyword/folder rows or sibling workflow batches (used on partial dispatch).
+ */
+export async function markFailedNewbornRun(sql, {
+  workspaceId = DEFAULT_WORKSPACE_ID,
+  newbornRunId = null,
+  failureMessage = ''
+} = {}) {
+  const numericRunId = Number(newbornRunId);
+  if (!sql || typeof sql !== 'function' || !Number.isInteger(numericRunId) || numericRunId <= 0) {
+    return { marked: false };
+  }
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const safeErr = redactSecrets(String(failureMessage || 'Fleet dispatch failed.')).slice(0, 1000);
+  try {
+    await sql`
+      UPDATE newborn_runs
+      SET status = 'failed',
+          progress_stage = 'failed',
+          progress_detail = COALESCE(NULLIF(progress_detail, ''), ${safeErr}),
+          error_message = COALESCE(NULLIF(error_message, ''), ${safeErr}),
+          completed_at = COALESCE(completed_at, NOW())
+      WHERE id = ${numericRunId}
+        AND workspace_id = ${wid}
+        AND status IN ('queued', 'pending', 'running');
+    `;
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn('[intake-rollback] newborn_runs mark-failed warning:', redactSecrets(err?.message || String(err)));
+  }
+  return { marked: true };
+}
+
+/**
+ * Surgically rolls back partial batch metadata stamped prior to a failed GitHub workflow
+ * dispatch for pre-existing keyword batches (`POST /api/keywords/sync { keyword_ids }`).
+ */
+export async function rollbackIntakeBatchMetadata(sql, {
+  workspaceId = DEFAULT_WORKSPACE_ID,
+  keywordIds = [],
+  intakeBatchId = null,
+  clearTrackedIntakeKey = true,
+  newbornRunId = null,
+  failureMessage = ''
+} = {}) {
+  if (!sql || typeof sql !== 'function') return { rolled_back: false };
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const cleanBatchId = typeof intakeBatchId === 'string' && intakeBatchId.trim() ? intakeBatchId.trim() : null;
+  const sortedIds = normalizePositiveIds(keywordIds);
+  const wsMetaKey = `intake_ws_${wid}`;
+
+  if (sortedIds.length > 0 && cleanBatchId) {
+    try {
+      await runInTx(sql, async (tx) => {
+        await lockTrackedKeywordsForUpdateTx(tx, sortedIds);
+        await tx`
+          SELECT wk.keyword_id FROM workspace_keywords wk
+          WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ANY(${sortedIds}::int[])
+          ORDER BY wk.keyword_id ASC FOR UPDATE;
+        `;
+
+        await tx`
+          UPDATE workspace_keywords
+          SET metadata = CASE
+                WHEN jsonb_typeof(metadata) <> 'object' THEN '{}'::jsonb
+                WHEN (metadata->>'intake_batch_id') = ${cleanBatchId}::text THEN
+                  CASE
+                    WHEN jsonb_typeof(metadata->'intake_batches') = 'object'
+                      AND ((metadata->'intake_batches') - ${cleanBatchId}::text) <> '{}'::jsonb
+                    THEN jsonb_set(
+                      metadata #- ARRAY['intake_batches', ${cleanBatchId}::text],
+                      '{intake_batch_id}',
+                      COALESCE(
+                        (
+                          SELECT to_jsonb(e.key)
+                          FROM jsonb_each((metadata->'intake_batches') - ${cleanBatchId}::text) AS e(key, value)
+                          WHERE jsonb_typeof(e.value) = 'object'
+                          ORDER BY (e.value->>'created_at') DESC NULLS LAST, e.key DESC
+                          LIMIT 1
+                        ),
+                        'null'::jsonb
+                      ),
+                      true
+                    )
+                    ELSE (metadata - 'intake_batch_id') - 'intake_batches'
+                  END
+                WHEN jsonb_typeof(metadata->'intake_batches') = 'object'
+                  AND ((metadata->'intake_batches') - ${cleanBatchId}::text) = '{}'::jsonb
+                THEN metadata - 'intake_batches'
+                WHEN jsonb_typeof(metadata->'intake_batches') = 'object'
+                THEN metadata #- ARRAY['intake_batches', ${cleanBatchId}::text]
+                ELSE metadata
+              END,
+              updated_at = NOW()
+          WHERE workspace_id = ${wid}
+            AND keyword_id = ANY(${sortedIds}::int[]);
+        `;
+
+        if (clearTrackedIntakeKey) {
+          await stripTrackedKeywordBatchMetaTx(tx, { wsMetaKey, cleanBatchId, keywordIds: sortedIds });
+        }
+      });
+    } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn('[intake-rollback] batch metadata rollback warning:', redactSecrets(err?.message || String(err)));
+    }
+  }
+
+  await markFailedNewbornRun(sql, { workspaceId: wid, newbornRunId, failureMessage });
+  return { rolled_back: true };
+}
 
 /**
  * Atomically stamps a new `intake_batch_id` + `intake_batches[batchId]` entry on existing
@@ -40,44 +147,14 @@ export async function stampWorkspaceKeywordsIntakeBatch(sql, {
   const sortedIds = normalizePositiveIds(keywordIds);
   if (!intakeBatchId || sortedIds.length === 0) return;
 
+  const mergedMetaSql = buildPrunedIntakeBatchesMetaSql(sql, {
+    metaColSql: sql`metadata`,
+    intakeBatchId,
+    batchEntry
+  });
   await sql`
     UPDATE workspace_keywords
-    SET metadata = jsonb_set(
-          (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
-            || ${jsonbParam(sql, { intake_batch_id: intakeBatchId })},
-          '{intake_batches}',
-          COALESCE(
-            (
-              SELECT jsonb_object_agg(pruned.k, pruned.v)
-              FROM (
-                SELECT e.key AS k, e.value AS v
-                FROM jsonb_each(
-                  COALESCE(
-                    CASE WHEN jsonb_typeof(metadata->'intake_batches') = 'object' THEN metadata->'intake_batches' ELSE NULL END,
-                    '{}'::jsonb
-                  ) || ${jsonbParam(sql, { [intakeBatchId]: batchEntry })}
-                ) AS e(key, value)
-                WHERE jsonb_typeof(e.value) = 'object'
-                  AND CASE
-                    WHEN NOT (e.value ? 'created_at') THEN TRUE
-                    WHEN (e.value->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
-                    THEN (e.value->>'created_at')::timestamptz >= NOW() - (${INTAKE_BATCH_RETENTION_DAYS}::int * INTERVAL '1 day')
-                    ELSE FALSE
-                  END
-                ORDER BY (
-                  CASE
-                    WHEN (e.value->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
-                    THEN (e.value->>'created_at')::timestamptz
-                    ELSE NULL
-                  END
-                ) DESC NULLS LAST, e.key DESC
-                LIMIT ${MAX_INTAKE_BATCHES_PER_ROW}
-              ) AS pruned
-            ),
-            '{}'::jsonb
-          ),
-          true
-        ),
+    SET metadata = ${mergedMetaSql},
         updated_at = NOW()
     WHERE workspace_id = ${wid}
       AND keyword_id = ANY(${sortedIds}::int[]);

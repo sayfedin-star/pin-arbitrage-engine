@@ -23,6 +23,42 @@ import {
   rollbackSurgicalIntakeBatch
 } from './intake-rollback.mjs';
 
+const ALL_INVALIDATE_SCOPES = ['keywords', 'folders', 'newborn', 'pulse', 'domains', 'creators', 'search'];
+
+async function rollbackOrInvalidateIntakeFailure(sql, {
+  wid, batchDelta, registeredKeywords, intakeBatchId,
+  priorDispatched, workflowFile, failureObj, failedPipeline, dispatchedPipeline, failedNewbornRunId = null, failureMessage = null
+}) {
+  if (priorDispatched) {
+    if (failedNewbornRunId) {
+      await markFailedNewbornRun(sql, { workspaceId: wid, newbornRunId: failedNewbornRunId, failureMessage });
+    }
+    invalidateWorkspaceCaches(wid, { scopes: ALL_INVALIDATE_SCOPES });
+    throw buildGitHubDispatchFailureError(failureObj, workflowFile, {
+      partialDispatch: true, dispatchedPipelines: [dispatchedPipeline], failedPipeline, intakeBatchId,
+      ...(failedNewbornRunId !== null ? { failedNewbornRunId } : {})
+    });
+  }
+  if (batchDelta) {
+    await rollbackSurgicalIntakeBatch(sql, { batchDelta, failedNewbornRunId });
+  } else {
+    await rollbackIntakeBatchMetadata(sql, {
+      workspaceId: wid, keywordIds: registeredKeywords.map((k) => k.id), intakeBatchId, clearTrackedIntakeKey: true,
+      ...(failedNewbornRunId !== null ? { newbornRunId: failedNewbornRunId, failureMessage } : {})
+    });
+  }
+  throw buildGitHubDispatchFailureError(failureObj, workflowFile, failedPipeline === 'keyword_fleet'
+    ? { partialDispatch: false, dispatchedPipelines: [], failedPipeline, intakeBatchId }
+    : undefined);
+}
+
+function attachPreflightWarnings(runObj, preflight) {
+  if (preflight.warnings.length > 0 && runObj && typeof runObj === 'object') {
+    runObj.preflight_warnings = preflight.warnings;
+    runObj.stripped_surfaces = preflight.stripped_surfaces;
+  }
+}
+
 export async function executeIntakeSerpAndFleetDispatch(sql, {
   useFleetDispatch,
   runExpansion,
@@ -88,28 +124,11 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
           };
         }
         if (!dispatchRes?.ok) {
-          const anyPriorDispatched = Boolean(dispatchState?.newbornWorkflowDispatched);
-          if (anyPriorDispatched) {
-            invalidateWorkspaceCaches(wid, {
-              scopes: ['keywords', 'folders', 'newborn', 'pulse', 'domains', 'creators', 'search']
-            });
-          } else {
-            if (batchDelta) {
-              await rollbackSurgicalIntakeBatch(sql, { batchDelta, failedNewbornRunId: null });
-            } else {
-              await rollbackIntakeBatchMetadata(sql, {
-                workspaceId: wid,
-                keywordIds: registeredKeywords.map((k) => k.id),
-                intakeBatchId,
-                clearTrackedIntakeKey: true
-              });
-            }
-          }
-          throw buildGitHubDispatchFailureError(dispatchRes, 'keyword-intelligence-velocity.yml', {
-            partialDispatch: anyPriorDispatched,
-            dispatchedPipelines: anyPriorDispatched ? ['newborn_fleet'] : [],
-            failedPipeline: 'keyword_fleet',
-            intakeBatchId
+          await rollbackOrInvalidateIntakeFailure(sql, {
+            wid, batchDelta, registeredKeywords, intakeBatchId,
+            priorDispatched: Boolean(dispatchState?.newbornWorkflowDispatched),
+            workflowFile: 'keyword-intelligence-velocity.yml',
+            failureObj: dispatchRes, failedPipeline: 'keyword_fleet', dispatchedPipeline: 'newborn_fleet'
           });
         }
         if (dispatchState) dispatchState.keywordWorkflowDispatched = true;
@@ -244,54 +263,20 @@ export async function executeIntakeNewbornDispatch(sql, {
           guest_dead_surfaces: preflight.guest_dead_surfaces || []
         };
       } else if (useFleetDispatch) {
-        const keywordAlreadyDispatched = Boolean(dispatchState?.keywordWorkflowDispatched);
-        const handleNewbornFleetFailure = async (failureObj, failedRunId) => {
-          const failureMsg = failureObj?.message || failureObj?.error || 'Failed to dispatch newborn-hunter.yml.';
-          if (keywordAlreadyDispatched) {
-            await markFailedNewbornRun(sql, {
-              workspaceId: wid,
-              newbornRunId: failedRunId,
-              failureMessage: failureMsg
-            });
-            invalidateWorkspaceCaches(wid, {
-              scopes: ['keywords', 'folders', 'newborn', 'pulse', 'domains', 'creators', 'search']
-            });
-            throw buildGitHubDispatchFailureError(failureObj, 'newborn-hunter.yml', {
-              partialDispatch: true,
-              dispatchedPipelines: ['keyword_fleet'],
-              failedPipeline: 'newborn_fleet',
-              intakeBatchId,
-              failedNewbornRunId: failedRunId
-            });
-          }
-          if (batchDelta) {
-            await rollbackSurgicalIntakeBatch(sql, {
-              batchDelta,
-              failedNewbornRunId: failedRunId
-            });
-          } else {
-            await rollbackIntakeBatchMetadata(sql, {
-              workspaceId: wid,
-              keywordIds: registeredKeywords.map((k) => k.id),
-              intakeBatchId,
-              clearTrackedIntakeKey: true,
-              newbornRunId: failedRunId,
-              failureMessage: failureMsg
-            });
-          }
-          throw buildGitHubDispatchFailureError(failureObj, 'newborn-hunter.yml');
-        };
+        const handleNewbornFleetFailure = (failureObj, failedRunId) => rollbackOrInvalidateIntakeFailure(sql, {
+          wid, batchDelta, registeredKeywords, intakeBatchId,
+          priorDispatched: Boolean(dispatchState?.keywordWorkflowDispatched),
+          workflowFile: 'newborn-hunter.yml', failureObj,
+          failedPipeline: 'newborn_fleet', dispatchedPipeline: 'keyword_fleet',
+          failedNewbornRunId: failedRunId,
+          failureMessage: failureObj?.message || failureObj?.error || 'Failed to dispatch newborn-hunter.yml.'
+        });
 
         try {
           newbornRun = await createFleetBackedNewbornRun(sql, {
-            runType: 'discovery',
-            seedQueries: cleanKeywords,
-            folderId,
-            workspaceId: wid,
-            settingsOverrides: preflight.sanitized_overrides,
-            env: options.env || null,
-            wsSettings: workspaceSettings,
-            verifiedFolder: folderRow
+            runType: 'discovery', seedQueries: cleanKeywords, folderId, workspaceId: wid,
+            settingsOverrides: preflight.sanitized_overrides, env: options.env || null,
+            wsSettings: workspaceSettings, verifiedFolder: folderRow
           });
         } catch (err) {
           if (isFatalPgSqlError(err)) throw err;
@@ -306,39 +291,20 @@ export async function executeIntakeNewbornDispatch(sql, {
         if (dispatchState && newbornRun && newbornRun.ok !== false && !newbornRun.skipped) {
           dispatchState.newbornWorkflowDispatched = true;
         }
-        if (preflight.warnings.length > 0 && newbornRun && typeof newbornRun === 'object') {
-          newbornRun.preflight_warnings = preflight.warnings;
-          newbornRun.stripped_surfaces = preflight.stripped_surfaces;
-        }
+        attachPreflightWarnings(newbornRun, preflight);
       } else {
         try {
           newbornRun = await runNewbornDiscovery(sql, {
-            workspaceId: wid,
-            folderId,
-            seedQueries: cleanKeywords,
-            enableRelatedPins,
-            pinGraphRules: mergedPinGraphRules,
-            settingsOverrides: preflight.sanitized_overrides,
-            env: options.env || null,
-            ctx: options.ctx || null,
-            wsSettings: workspaceSettings,
-            resolvedCookie: settingsBundle.resolvedCookie,
-            preloadedRow: settingsBundle.newbornSettings,
-            verifiedFolder: folderRow
+            workspaceId: wid, folderId, seedQueries: cleanKeywords, enableRelatedPins,
+            pinGraphRules: mergedPinGraphRules, settingsOverrides: preflight.sanitized_overrides,
+            env: options.env || null, ctx: options.ctx || null, wsSettings: workspaceSettings,
+            resolvedCookie: settingsBundle.resolvedCookie, preloadedRow: settingsBundle.newbornSettings, verifiedFolder: folderRow
           });
-          if (preflight.warnings.length > 0 && newbornRun && typeof newbornRun === 'object') {
-            newbornRun.preflight_warnings = preflight.warnings;
-            newbornRun.stripped_surfaces = preflight.stripped_surfaces;
-          }
+          attachPreflightWarnings(newbornRun, preflight);
           if (newbornRun && newbornRun.success !== false) {
             schedulePostCrawlFanout({
-              sql,
-              env: options.env || null,
-              ctx: options.ctx || null,
-              workspaceId: wid,
-              folderId,
-              source: 'intake_direct_newborn',
-              scopes: ['newborn', 'folders', 'pulse', 'pins']
+              sql, env: options.env || null, ctx: options.ctx || null, workspaceId: wid, folderId,
+              source: 'intake_direct_newborn', scopes: ['newborn', 'folders', 'pulse', 'pins']
             });
           }
         } catch (err) {

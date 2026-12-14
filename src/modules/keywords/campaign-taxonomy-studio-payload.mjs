@@ -38,15 +38,15 @@ function resolveRowFreshness(row, { refreshDays = 7, unmappedRetryDays = 30 } = 
   return fresh ? 'fresh' : 'due';
 }
 
+function toPaginationMeta(slice) {
+  return { total: slice.total, page: slice.page, limit: slice.limit, total_pages: slice.total_pages, sort: slice.sort };
+}
+
 function toSlimHierarchyNode(node) {
   return {
-    path: node.path,
-    name: node.name,
-    depth: Number(node.depth || 0),
-    term_count: Number(node.annotation_count || 0),
-    coverage_pct: Number(node.coverage_pct || 0),
-    pin_count: Number(node.pin_count || 0),
-    share_pct: Number(node.share_pct || 0),
+    path: node.path, name: node.name, depth: Number(node.depth || 0),
+    term_count: Number(node.annotation_count || 0), coverage_pct: Number(node.coverage_pct || 0),
+    pin_count: Number(node.pin_count || 0), share_pct: Number(node.share_pct || 0),
     ...(node.velocity_sum != null ? { velocity_sum: node.velocity_sum } : {})
   };
 }
@@ -235,14 +235,7 @@ function paginateRows(rows, { tree = '', q = '', sort = 'velocity', page = 1, li
   const totalPages = Math.max(1, Math.ceil(total / safeLimit));
   const clampedPage = Math.min(safePage, totalPages);
   const start = (clampedPage - 1) * safeLimit;
-  return {
-    rows: sorted.slice(start, start + safeLimit),
-    total,
-    page: clampedPage,
-    limit: safeLimit,
-    total_pages: totalPages,
-    sort: effSort
-  };
+  return { rows: sorted.slice(start, start + safeLimit), total, page: clampedPage, limit: safeLimit, total_pages: totalPages, sort: effSort };
 }
 
 /**
@@ -251,16 +244,8 @@ function paginateRows(rows, { tree = '', q = '', sort = 'velocity', page = 1, li
  * for `< 2ms` warm filtering/sorting/pagination without extra DB queries.
  */
 export function buildMasterDetailTaxonomyStudioPayload({
-  baseRows = [],
-  kwPivotRows = [],
-  taxonomyHierarchy = null,
-  pairs = [],
-  triplets = [],
-  pinMetricsByKey = null,
-  totalScopedPins = 0,
-  zeroAnnotationPinsCount = 0,
-  refreshDays = 7,
-  unmappedRetryDays = 30
+  baseRows = [], kwPivotRows = [], taxonomyHierarchy = null, pairs = [], triplets = [],
+  pinMetricsByKey = null, totalScopedPins = 0, zeroAnnotationPinsCount = 0, refreshDays = 7, unmappedRetryDays = 30
 } = {}) {
   const allRows = Array.isArray(baseRows) ? baseRows : [];
   const safeTotalPins = Math.max(0, Number(totalScopedPins || 0));
@@ -272,8 +257,7 @@ export function buildMasterDetailTaxonomyStudioPayload({
   const hierarchy_tree = {
     roots: buildBoundedHierarchyRoots(taxonomyHierarchy?.roots),
     standalone: taxonomyHierarchy?.standalone ? {
-      key: STANDALONE_TREE_KEY,
-      label: 'Standalone Interests',
+      key: STANDALONE_TREE_KEY, label: 'Standalone Interests',
       term_count: Number(taxonomyHierarchy.standalone.annotation_count || 0),
       pin_count: Number(taxonomyHierarchy.standalone.pin_count || 0),
       share_pct: Number(taxonomyHierarchy.standalone.share_pct || 0),
@@ -289,16 +273,12 @@ export function buildMasterDetailTaxonomyStudioPayload({
       const branch = resolveRowTaxonomyBranch(r);
       const vol = toNullableNumber(r.search_volume);
       return {
-        slug: r.slug,
-        label: r.label,
-        ...optionalTrackTerm(r),
+        slug: r.slug, label: r.label, ...optionalTrackTerm(r),
         ...(vol !== null ? { search_volume: vol } : {}),
-        pin_count: pc,
-        share_pct: safeTotalPins > 0 ? Math.round((pc / safeTotalPins) * 1000) / 10 : 0,
+        pin_count: pc, share_pct: safeTotalPins > 0 ? Math.round((pc / safeTotalPins) * 1000) / 10 : 0,
         ...(tomb > 0 ? { tombstoned_count: tomb } : {}),
         ...(r.daily_save_velocity != null ? { daily_save_velocity: r.daily_save_velocity } : {}),
-        ...(branch ? { branch } : {}),
-        ...(r.is_standalone ? { is_standalone: true } : {}),
+        ...(branch ? { branch } : {}), ...(r.is_standalone ? { is_standalone: true } : {}),
         freshness: resolveRowFreshness(r, { refreshDays, unmappedRetryDays }),
         ...(r.is_tracked_keyword || r.is_tracked ? { is_tracked: true } : {})
       };
@@ -319,16 +299,10 @@ export function buildMasterDetailTaxonomyStudioPayload({
       : (pc <= 5 ? 'High Vol · Low Pin Density' : (vel > 0 ? 'Rising Velocity Niche' : 'Untapped Volume'));
     const branch = resolveRowTaxonomyBranch(r);
     gapPool.set(r.slug, {
-      slug: r.slug,
-      label: r.label,
-      ...optionalTrackTerm(r),
-      search_volume: Math.round(vol),
-      pin_count: pc,
-      ...(tomb > 0 ? { tombstoned_count: tomb } : {}),
-      opportunity_score: Math.min(99, Math.max(1, score)),
-      gap_reason,
-      ...(branch ? { branch } : {}),
-      ...(r.is_standalone ? { is_standalone: true } : {})
+      slug: r.slug, label: r.label, ...optionalTrackTerm(r),
+      search_volume: Math.round(vol), pin_count: pc, ...(tomb > 0 ? { tombstoned_count: tomb } : {}),
+      opportunity_score: Math.min(99, Math.max(1, score)), gap_reason,
+      ...(branch ? { branch } : {}), ...(r.is_standalone ? { is_standalone: true } : {})
     });
   }
   const fullArbitrageGaps = Array.from(gapPool.values())
@@ -342,10 +316,7 @@ export function buildMasterDetailTaxonomyStudioPayload({
     .map((r) => {
       const tomb = Number(r.tombstoned_count || 0);
       return {
-        slug: r.slug,
-        label: r.label,
-        ...optionalTrackTerm(r),
-        pin_count: Number(r.pin_count || 0),
+        slug: r.slug, label: r.label, ...optionalTrackTerm(r), pin_count: Number(r.pin_count || 0),
         ...(tomb > 0 ? { tombstoned_count: tomb } : {}),
         ...(r.daily_save_velocity != null ? { daily_save_velocity: r.daily_save_velocity } : {}),
         taxonomy_status: r.taxonomy_status || 'pending'
@@ -353,22 +324,13 @@ export function buildMasterDetailTaxonomyStudioPayload({
     });
 
   const studioFull = {
-    hierarchy_tree,
-    fullTopInterests,
-    fullArbitrageGaps,
-    fullPairs,
-    fullTriplets,
-    fullUnmappedTerms,
+    hierarchy_tree, fullTopInterests, fullArbitrageGaps, fullPairs, fullTriplets, fullUnmappedTerms,
     zeroAnnotationPinsCount: Math.max(0, Number(zeroAnnotationPinsCount || 0)),
     unmappedCount: unmappedRows.filter((r) => r.taxonomy_status === 'unmapped').length,
     pendingCount: unmappedRows.filter((r) => r.taxonomy_status !== 'unmapped').length
   };
 
-  return {
-    category_capsules,
-    tabs: sliceMasterDetailTaxonomyStudioTabs(studioFull),
-    studioFull
-  };
+  return { category_capsules, tabs: sliceMasterDetailTaxonomyStudioTabs(studioFull), studioFull };
 }
 
 /**
@@ -426,11 +388,11 @@ export function sliceMasterDetailTaxonomyStudioTabs(studioFull, {
       terms: unmappedSlice.rows
     },
     pagination: {
-      top_interests: { total: topSlice.total, page: topSlice.page, limit: topSlice.limit, total_pages: topSlice.total_pages, sort: topSlice.sort },
-      arbitrage_gaps: { total: gapsSlice.total, page: gapsSlice.page, limit: gapsSlice.limit, total_pages: gapsSlice.total_pages, sort: gapsSlice.sort },
-      pairs: { total: pairsSlice.total, page: pairsSlice.page, limit: pairsSlice.limit, total_pages: pairsSlice.total_pages, sort: pairsSlice.sort },
-      triplets: { total: tripletsSlice.total, page: tripletsSlice.page, limit: tripletsSlice.limit, total_pages: tripletsSlice.total_pages, sort: tripletsSlice.sort },
-      unmapped_emerging: { total: unmappedSlice.total, page: unmappedSlice.page, limit: unmappedSlice.limit, total_pages: unmappedSlice.total_pages, sort: unmappedSlice.sort }
+      top_interests: toPaginationMeta(topSlice),
+      arbitrage_gaps: toPaginationMeta(gapsSlice),
+      pairs: toPaginationMeta(pairsSlice),
+      triplets: toPaginationMeta(tripletsSlice),
+      unmapped_emerging: toPaginationMeta(unmappedSlice)
     }
   };
 }

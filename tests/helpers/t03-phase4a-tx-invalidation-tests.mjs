@@ -9,10 +9,8 @@ import {
   DEFAULT_WORKSPACE_SETTINGS,
   createWorkspace
 } from '../../src/modules/workspaces/context.mjs';
-import {
-  addCampaignTrackedPins,
-  addCampaignPinGraphSeeds
-} from '../../src/modules/workspaces/tracking.mjs';
+import { addCampaignTrackedPins } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { addCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import {
   TEST_API_KEY,
   createMockSql,

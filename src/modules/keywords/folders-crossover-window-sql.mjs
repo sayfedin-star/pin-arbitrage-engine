@@ -34,6 +34,7 @@ function buildBaselineIdxLateralSql() {
   const cols = WINDOWS.map((w) => `
           (SELECT MIN(i) FROM generate_subscripts(pa.s_dates, 1) AS i WHERE pa.s_dates[i] <= (pa.s_dates[1] - make_interval(days => ${w}))::date) AS si_${w},
           (SELECT MIN(i) FROM generate_subscripts(pa.r_dates, 1) AS i WHERE pa.r_dates[i] <= (pa.r_dates[1] - make_interval(days => ${w}))::date) AS ri_${w}`).join(',');
+  // Protective OFFSET 0 fence: prevents PostgreSQL from duplicating scalar generate_subscripts subqueries across array-subscript unpack expressions.
   return `LEFT JOIN LATERAL (SELECT${cols} OFFSET 0) idx ON TRUE`;
 }
 
@@ -307,7 +308,6 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
             AND m.pin_id = fp.pin_id
             AND m.recorded_date >= GREATEST(((NOW() AT TIME ZONE 'UTC')::date - 30), COALESCE(fp.ws_anchor_date, DATE '1970-01-01'))
           ORDER BY m.recorded_date DESC
-          OFFSET 0
         ) pdm
         HAVING COUNT(*) > 0
       ) agg ON TRUE

@@ -194,46 +194,20 @@ export async function listWorkspaces(sql, { ownerUserId = null, bypassCache = fa
   const ownerKey = ownerUserId !== null && ownerUserId !== undefined ? String(Number(ownerUserId)) : 'all';
   const cacheKey = `sql:${getSqlClientTag(sql)}:owner:${ownerKey}`;
   const list = await workspacesListCache.getOrFetch(cacheKey, async () => {
-    const rows = ownerUserId !== null && ownerUserId !== undefined
-      ? await sql`
-          SELECT
-            w.id,
-            w.name,
-            w.slug,
-            w.icon,
-            w.is_default,
-            w.owner_user_id,
-            w.created_at,
-            w.updated_at,
-            COALESCE(fc.cnt, 0)::int AS campaign_count
-          FROM workspaces w
-          LEFT JOIN (
-            SELECT workspace_id, COUNT(*)::int AS cnt
-            FROM keyword_folders
-            GROUP BY workspace_id
-          ) fc ON fc.workspace_id = w.id
-          WHERE w.owner_user_id = ${Number(ownerUserId)}
-          ORDER BY w.is_default DESC, w.id ASC;
-        `
-      : await sql`
-          SELECT
-            w.id,
-            w.name,
-            w.slug,
-            w.icon,
-            w.is_default,
-            w.owner_user_id,
-            w.created_at,
-            w.updated_at,
-            COALESCE(fc.cnt, 0)::int AS campaign_count
-          FROM workspaces w
-          LEFT JOIN (
-            SELECT workspace_id, COUNT(*)::int AS cnt
-            FROM keyword_folders
-            GROUP BY workspace_id
-          ) fc ON fc.workspace_id = w.id
-          ORDER BY w.is_default DESC, w.id ASC;
-        `;
+    const ownerWhereSql = ownerUserId !== null && ownerUserId !== undefined
+      ? sql`WHERE w.owner_user_id = ${Number(ownerUserId)}`
+      : sql``;
+    const rows = await sql`
+      SELECT
+        w.id, w.name, w.slug, w.icon, w.is_default, w.owner_user_id, w.created_at, w.updated_at,
+        COALESCE(fc.cnt, 0)::int AS campaign_count
+      FROM workspaces w
+      LEFT JOIN (
+        SELECT workspace_id, COUNT(*)::int AS cnt FROM keyword_folders GROUP BY workspace_id
+      ) fc ON fc.workspace_id = w.id
+      ${ownerWhereSql}
+      ORDER BY w.is_default DESC, w.id ASC;
+    `;
 
     if (!Array.isArray(rows) || rows.length === 0) {
       return [{ ...DEFAULT_WORKSPACE_ROW, campaign_count: 0 }];
@@ -259,19 +233,15 @@ export async function getWorkspaceById(sql, workspaceId, { ownerUserId = null } 
     return wid === DEFAULT_WORKSPACE_ID ? { ...DEFAULT_WORKSPACE_ROW } : null;
   }
 
-  const rows = ownerUserId !== null && ownerUserId !== undefined
-    ? await sql`
-        SELECT id, name, slug, icon, is_default, owner_user_id, created_at, updated_at
-        FROM workspaces
-        WHERE id = ${wid} AND owner_user_id = ${Number(ownerUserId)}
-        LIMIT 1;
-      `
-    : await sql`
-        SELECT id, name, slug, icon, is_default, owner_user_id, created_at, updated_at
-        FROM workspaces
-        WHERE id = ${wid}
-        LIMIT 1;
-      `;
+  const ownerCondSql = ownerUserId !== null && ownerUserId !== undefined
+    ? sql`AND owner_user_id = ${Number(ownerUserId)}`
+    : sql``;
+  const rows = await sql`
+    SELECT id, name, slug, icon, is_default, owner_user_id, created_at, updated_at
+    FROM workspaces
+    WHERE id = ${wid} ${ownerCondSql}
+    LIMIT 1;
+  `;
   const row = rows?.[0];
   if (!row) return null;
   return {
@@ -405,25 +375,18 @@ export async function updateWorkspace(sql, workspaceId, { name, icon } = {}, { o
   if (icon !== undefined && icon !== null && typeof icon !== 'string') throw badWorkspaceReq('Workspace icon must be a string.');
   const cleanIcon = (icon !== undefined && icon !== null) ? icon.trim().slice(0, 64) : null;
 
-  const rows = ownerUserId !== null && ownerUserId !== undefined
-    ? await sql`
-        UPDATE workspaces
-        SET
-          name = COALESCE(${cleanName}, name),
-          icon = COALESCE(${cleanIcon}, icon),
-          updated_at = NOW()
-        WHERE id = ${wid} AND owner_user_id = ${Number(ownerUserId)}
-        RETURNING id, name, slug, icon, is_default, owner_user_id, created_at, updated_at;
-      `
-    : await sql`
-        UPDATE workspaces
-        SET
-          name = COALESCE(${cleanName}, name),
-          icon = COALESCE(${cleanIcon}, icon),
-          updated_at = NOW()
-        WHERE id = ${wid}
-        RETURNING id, name, slug, icon, is_default, owner_user_id, created_at, updated_at;
-      `;
+  const ownerCondSql = ownerUserId !== null && ownerUserId !== undefined
+    ? sql`AND owner_user_id = ${Number(ownerUserId)}`
+    : sql``;
+  const rows = await sql`
+    UPDATE workspaces
+    SET
+      name = COALESCE(${cleanName}, name),
+      icon = COALESCE(${cleanIcon}, icon),
+      updated_at = NOW()
+    WHERE id = ${wid} ${ownerCondSql}
+    RETURNING id, name, slug, icon, is_default, owner_user_id, created_at, updated_at;
+  `;
 
   const updated = rows?.[0];
   if (!updated) return null;
@@ -437,25 +400,17 @@ export async function updateWorkspace(sql, workspaceId, { name, icon } = {}, { o
  */
 export async function deleteWorkspace(sql, workspaceId, { ownerUserId = null } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId);
-  if (!wid) {
-    const err = new Error('Valid numeric workspace ID is required.');
-    err.status = 400;
-    throw err;
-  }
+  if (!wid) throw badWorkspaceReq('Valid numeric workspace ID is required.');
 
   const target = await getWorkspaceById(sql, wid, { ownerUserId });
   if (!target) return null;
   if (target.is_default || target.id === DEFAULT_WORKSPACE_ID) {
-    const err = new Error('Cannot delete the default workspace.');
-    err.status = 400;
-    throw err;
+    throw badWorkspaceReq('Cannot delete the default workspace.');
   }
 
   const remaining = await listWorkspaces(sql, { ownerUserId });
   if (Array.isArray(remaining) && remaining.length <= 1) {
-    const err = new Error('Cannot delete the last remaining workspace.');
-    err.status = 400;
-    throw err;
+    throw badWorkspaceReq('Cannot delete the last remaining workspace.');
   }
 
   const deleted = await deleteWorkspaceWithOrphanReap(sql, wid, { ownerUserId });

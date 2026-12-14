@@ -88,31 +88,19 @@ const TRENDS_L1_INTEREST_IDS = Object.freeze({
   art: '961238559656',
   beauty: '935541271955',
   design: '902065567321',
-  'diy-and-crafts': '934876475639',
-  diy_and_crafts: '934876475639',
   diyandcrafts: '934876475639',
   education: '922134410098',
   electronics: '960887632144',
   entertainment: '953061268473',
-  'event-planning': '941870572865',
-  event_planning: '941870572865',
   eventplanning: '941870572865',
   finance: '913207199297',
-  'food-and-drink': '918530398158',
-  'food-and-drinks': '918530398158',
-  food_and_drink: '918530398158',
-  food_and_drinks: '918530398158',
   foodanddrink: '918530398158',
+  foodanddrinks: '918530398158',
   gardening: '909983286710',
-  'lawn-and-garden': '909983286710',
-  lawn_and_garden: '909983286710',
   lawnandgarden: '909983286710',
   health: '898620064290',
-  'home-decor': '935249274030',
-  home_decor: '935249274030',
   homedecor: '935249274030',
-  'mens-fashion': '924581335376',
-  mens_fashion: '924581335376',
+  mensfashion: '924581335376',
   parenting: '920236059316',
   quotes: '948192800438',
   sport: '919812032692',
@@ -122,15 +110,14 @@ const TRENDS_L1_INTEREST_IDS = Object.freeze({
   wedding: '903260720461',
   weddings: '903260720461',
   fashion: '948967005229',
-  'womens-fashion': '948967005229',
-  womens_fashion: '948967005229'
+  womensfashion: '948967005229'
 });
 
 export function resolveTrendsL1InterestId(rawInterest) {
   const clean = String(rawInterest || '').trim().toLowerCase();
   if (!clean || clean === 'all') return null;
   if (/^\d{6,20}$/.test(clean)) return clean;
-  return TRENDS_L1_INTEREST_IDS[clean] || null;
+  return TRENDS_L1_INTEREST_IDS[clean.replace(/[-_]+/g, '')] || null;
 }
 
 export async function resolveTrendsLatestAvailableDate(router, nowMs = Date.now()) {

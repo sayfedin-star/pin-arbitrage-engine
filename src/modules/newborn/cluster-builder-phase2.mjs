@@ -1,15 +1,15 @@
 /**
  * src/modules/newborn/cluster-builder-phase2.mjs
  *
- * Phase 2 On-Demand Cluster Volume Enrichment extracted from `cluster-builder.mjs`
- * to keep every Newborn cluster module comfortably `< 485` LOC (`< 190 LOC`).
+ * Phase 2 On-Demand Cluster Volume Enrichment, Canonical Wire Sanitization,
+ * and Read Queries for Newborn Keyword Clusters (`< 300 LOC`).
  */
 
 import { sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { decodeWireTextOnce, isWireDecoded, markWireDecoded, sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
-import { sanitizeNewbornClusterWireRow } from './cluster-wire-helpers.mjs';
 import {
   normalizeClusterTerm,
   mergeClusterKeywordEntries,
@@ -19,6 +19,100 @@ import {
   enrichPredictedPeaksBatch,
   enrichKeywordsInterestVolumes
 } from './cluster-builder-enrichment.mjs';
+
+function sanitizeClusterObjectUrls(entry, urlSpecs, decodeText = true) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+  const cleaned = sanitizeWireMetadata(entry, { parseJson: false, decodeText });
+  if (!cleaned || typeof cleaned !== 'object' || Array.isArray(cleaned)) return {};
+  for (const [field, opts] of urlSpecs) {
+    if (!(field in cleaned)) continue;
+    const safeUrl = typeof cleaned[field] === 'string' ? sanitizeHttpUrl(cleaned[field], opts) : '';
+    if (safeUrl) cleaned[field] = safeUrl;
+    else delete cleaned[field];
+  }
+  return cleaned;
+}
+
+/**
+ * Recursively sanitizes `metadata`, `idea_page`, `keywords`, and `discovered_accounts`
+ * on any Newborn Keyword Cluster response row via the L0 `wire-sanitizer.mjs` SSOT.
+ */
+export function sanitizeNewbornClusterWireRow(row, { decodeText = true } = {}) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+  const already = !decodeText || isWireDecoded(row);
+  const out = { ...row };
+  for (const key of ['seed_keyword', 'l1_interest']) {
+    if (typeof out[key] === 'string') out[key] = decodeWireTextOnce(out[key], already);
+  }
+  for (const key of ['include_terms', 'exclude_terms']) {
+    if (!Array.isArray(out[key])) continue;
+    const skip = already || isWireDecoded(out[key]);
+    const mapped = out[key].map((t) => (typeof t === 'string' ? decodeWireTextOnce(t, skip) : t));
+    out[key] = decodeText ? markWireDecoded(mapped) : mapped;
+  }
+  if ('metadata' in out && out.metadata !== null && out.metadata !== undefined) {
+    const cleanMeta = sanitizeWireMetadata(out.metadata, { fallback: {}, decodeText });
+    out.metadata = (cleanMeta && typeof cleanMeta === 'object' && !Array.isArray(cleanMeta)) ? cleanMeta : {};
+  }
+  if (out.idea_page !== undefined && out.idea_page !== null) {
+    const parseJson = typeof out.idea_page === 'string';
+    if (parseJson || (typeof out.idea_page === 'object' && !Array.isArray(out.idea_page))) {
+      const cleanIdea = sanitizeWireMetadata(out.idea_page, { parseJson, fallback: {}, decodeText });
+      out.idea_page = (cleanIdea && typeof cleanIdea === 'object' && !Array.isArray(cleanIdea)) ? cleanIdea : {};
+    }
+  }
+  if (Array.isArray(out.keywords)) {
+    out.keywords = out.keywords.map((k) => sanitizeClusterObjectUrls(k, [['idea_url', { allowRelative: true }], ['image_url', undefined]], decodeText));
+  }
+  if (Array.isArray(out.discovered_accounts)) {
+    out.discovered_accounts = out.discovered_accounts.map((a) => sanitizeClusterObjectUrls(a, [['image_url', undefined], ['profile_url', { allowRelative: true }]], decodeText));
+  }
+  return decodeText ? markWireDecoded(out) : out;
+}
+
+export async function listNewbornKeywordClusters(sql, { limit = 20, workspaceId = 1, folderId = null } = {}) {
+  if (!sql || typeof sql !== 'function') return [];
+  const lim = Math.max(1, Math.min(100, Number(limit) || 20));
+  const wid = parseStrictPositiveInt(workspaceId) || 1;
+  const fid = parseStrictPositiveInt(folderId);
+  const rows = await sql`
+    SELECT
+      id, workspace_id, folder_id, seed_keyword, country, l1_interest, include_terms, exclude_terms,
+      keyword_count, enriched_count, status, last_run_id, metadata, created_at, updated_at
+    FROM newborn_keyword_clusters
+    WHERE workspace_id = ${wid}
+      AND (${fid}::int IS NULL OR folder_id = ${fid}::int)
+    ORDER BY updated_at DESC, id DESC
+    LIMIT ${lim};
+  `;
+  return (rows || []).map((r) => sanitizeNewbornClusterWireRow(r));
+}
+
+export async function getNewbornKeywordClusterById(sql, clusterId, { workspaceId = null } = {}) {
+  if (!sql || typeof sql !== 'function') return null;
+  const numericId = parseStrictPositiveInt(clusterId);
+  if (numericId === null) return null;
+  const wid = parseStrictPositiveInt(workspaceId);
+  const rows = await sql`
+    SELECT * FROM newborn_keyword_clusters
+    WHERE id = ${numericId}
+      AND (${wid}::int IS NULL OR workspace_id = ${wid}::int)
+    LIMIT 1;
+  `;
+  const row = rows?.[0] || null;
+  if (!row) return null;
+  const keywords = Array.isArray(row.keywords) ? row.keywords : [];
+  const enrichedCount = keywords.filter((k) => k.volume_enriched).length;
+  const failedVolumeCount = keywords.filter((k) => k.volume_error && !k.volume_enriched).length;
+  return sanitizeNewbornClusterWireRow({
+    ...row,
+    id: Number(row.id),
+    enriched_count: enrichedCount,
+    failed_volume_count: failedVolumeCount,
+    last_run_id: row.last_run_id ? Number(row.last_run_id) : null,
+    remaining_unenriched_count: Math.max(0, keywords.length - enrichedCount)
+  });
+}
 
 /**
  * Phase 2 (On-Demand): Enriches remaining unenriched keywords in a persisted cluster.

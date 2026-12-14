@@ -91,13 +91,9 @@ function mergeDualSerpPromotedRecords({
     existing.best_slot = slots.length > 0 ? Math.min(...slots) : existing.best_slot;
     existing.pin_id = existing.pin_id || resolvedPinId || null;
     existing.image_signature = existing.image_signature || sig || null;
-    existing.advertiser_name = existing.advertiser_name || ad.advertiser_name || null;
-    existing.promoter_username = existing.promoter_username || ad.promoter_username || null;
-    existing.title = existing.title || ad.title || null;
-    existing.domain = existing.domain || ad.domain || null;
-    existing.clean_domain = existing.clean_domain || ad.clean_domain || null;
-    existing.destination_url = existing.destination_url || ad.destination_url || null;
-    existing.image_url = existing.image_url || ad.image_url || null;
+    for (const k of ['advertiser_name', 'promoter_username', 'title', 'domain', 'clean_domain', 'destination_url', 'image_url']) {
+      existing[k] = existing[k] || ad[k] || null;
+    }
   };
 
   for (const ad of (Array.isArray(authPromoted) ? authPromoted : [])) upsertMem(ad, 'auth');
@@ -240,127 +236,26 @@ function sanitizePromotedRow(r) {
   };
 }
 
-export async function listKeywordPromotedPins(sql, keywordId, { workspaceId = null, activeOnly = false, limit = 100 } = {}) {
-  const kid = Number(keywordId);
-  if (!Number.isInteger(kid) || kid <= 0) return { keyword_id: kid, total: 0, active_count: 0, promoted_pins: [] };
-  if (workspaceId !== null && workspaceId !== undefined) {
-    await assertKeywordInWorkspace(sql, kid, workspaceId);
-  }
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const lim = Math.max(1, Math.min(250, Number(limit) || 100));
+function queryPromotedPinsPage(sql, { wid, pageCteSql, includeKeywordCol = false, orderBySql }) {
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-    wid,
-    pinIdsCteName: 'promoted_pin_ids',
-    pinIdColumn: 'pin_id',
-    anchorCteName: 'ws_pin_anchors'
+    wid, pinIdsCteName: 'promoted_pin_ids', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors'
   });
   const wsVelLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
-    pinIdExpr: 'ump.pin_id',
-    umpAlias: 'ump',
-    anchorDateCol: 'pa.anchor_date',
-    lateralAlias: 'ws_vel'
+    pinIdExpr: 'ump.pin_id', umpAlias: 'ump', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel'
   });
   const hasDossierSql = buildPromotedHasDossierSql(sql, wid);
+  const kwSelectSql = includeKeywordCol ? sql`kspp.keyword,` : sql``;
 
-  const rows = await sql`
+  return sql`
     WITH promoted_page AS MATERIALIZED (
-      SELECT
-        kspp.workspace_id, kspp.keyword_id, kspp.ad_identity_key, kspp.pin_id, kspp.image_signature,
-        kspp.last_auth_slot, kspp.last_guest_slot, kspp.best_slot,
-        kspp.ad_seen_count, kspp.is_active_latest,
-        kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,
-        kspp.title, kspp.domain, kspp.clean_domain, kspp.destination_url, kspp.image_url, kspp.dominant_color,
-        kspp.metadata, kspp.first_seen_at, kspp.last_seen_at
-      FROM keyword_serp_promoted_pins kspp
-      WHERE kspp.workspace_id = ${wid}
-        AND kspp.keyword_id = ${kid}
-        AND (${Boolean(activeOnly)} = FALSE OR kspp.is_active_latest = TRUE)
-      ORDER BY kspp.is_active_latest DESC, kspp.best_slot ASC NULLS LAST, kspp.ad_seen_count DESC, kspp.last_seen_at DESC
-      LIMIT ${lim}
+      ${pageCteSql}
     ),
     promoted_pin_ids AS (
       SELECT DISTINCT pin_id FROM promoted_page WHERE pin_id IS NOT NULL
     ),
     ${anchorsCteSql}
     SELECT
-      kspp.workspace_id, kspp.keyword_id, kspp.ad_identity_key, kspp.pin_id, kspp.image_signature,
-      kspp.last_auth_slot, kspp.last_guest_slot, kspp.best_slot,
-      kspp.ad_seen_count, kspp.is_active_latest,
-      kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,
-      kspp.title, kspp.domain, kspp.clean_domain, kspp.destination_url, kspp.image_url, kspp.dominant_color,
-      kspp.metadata, kspp.first_seen_at, kspp.last_seen_at,
-      ump.pin_id AS ump_pin_id,
-      hd.has_dossier,
-      CASE WHEN hd.has_dossier THEN ump.save_count ELSE NULL END AS save_count,
-      CASE WHEN hd.has_dossier THEN ump.repin_count ELSE NULL END AS repin_count,
-      CASE WHEN hd.has_dossier THEN ws_vel.daily_save_velocity ELSE NULL END AS daily_save_velocity,
-      CASE WHEN hd.has_dossier THEN ws_vel.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
-      CASE WHEN hd.has_dossier THEN ws_vel.delta_saves_24h ELSE NULL END AS delta_saves_24h,
-      CASE WHEN hd.has_dossier THEN ws_vel.delta_repins_24h ELSE NULL END AS delta_repins_24h
-    FROM promoted_page kspp
-    LEFT JOIN universal_master_pins ump ON kspp.pin_id IS NOT NULL AND ump.pin_id = kspp.pin_id
-    LEFT JOIN ws_pin_anchors pa ON kspp.pin_id IS NOT NULL AND pa.pin_id = kspp.pin_id
-    CROSS JOIN LATERAL (SELECT ${hasDossierSql} AS has_dossier) hd
-    ${wsVelLateralSql}
-    ORDER BY kspp.is_active_latest DESC, kspp.best_slot ASC NULLS LAST, kspp.ad_seen_count DESC, kspp.last_seen_at DESC;
-  `;
-
-  const promotedPins = (rows || []).map(sanitizePromotedRow);
-  const activeCount = promotedPins.filter((r) => r.is_active_latest).length;
-  return {
-    keyword_id: kid,
-    total: promotedPins.length,
-    active_count: activeCount,
-    promoted_pins: promotedPins
-  };
-}
-
-export async function listFolderPromotedPins(sql, folderId, { workspaceId = null, activeOnly = false, limit = 200, verifiedFolder = null } = {}) {
-  const fid = Number(folderId);
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
-  const lim = Math.max(1, Math.min(500, Number(limit) || 200));
-  const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-    wid,
-    pinIdsCteName: 'promoted_pin_ids',
-    pinIdColumn: 'pin_id',
-    anchorCteName: 'ws_pin_anchors'
-  });
-  const wsVelLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
-    pinIdExpr: 'ump.pin_id',
-    umpAlias: 'ump',
-    anchorDateCol: 'pa.anchor_date',
-    lateralAlias: 'ws_vel'
-  });
-  const hasDossierSql = buildPromotedHasDossierSql(sql, wid);
-
-  const rows = await sql`
-    WITH promoted_page AS MATERIALIZED (
-      SELECT
-        kspp.workspace_id, kspp.keyword_id, tk.keyword,
-        kspp.ad_identity_key, kspp.pin_id, kspp.image_signature,
-        kspp.last_auth_slot, kspp.last_guest_slot, kspp.best_slot,
-        kspp.ad_seen_count, kspp.is_active_latest,
-        kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,
-        kspp.title, kspp.domain, kspp.clean_domain, kspp.destination_url, kspp.image_url, kspp.dominant_color,
-        kspp.metadata, kspp.first_seen_at, kspp.last_seen_at
-      FROM keyword_folder_items kfi
-      JOIN keyword_serp_promoted_pins kspp
-        ON kspp.workspace_id = kfi.workspace_id
-       AND kspp.keyword_id = kfi.keyword_id
-      JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-      WHERE kfi.folder_id = ${fid}
-        AND kfi.workspace_id = ${wid}
-        AND (${Boolean(activeOnly)} = FALSE OR kspp.is_active_latest = TRUE)
-      ORDER BY kspp.is_active_latest DESC, kspp.ad_seen_count DESC, kspp.best_slot ASC NULLS LAST, kspp.last_seen_at DESC
-      LIMIT ${lim}
-    ),
-    promoted_pin_ids AS (
-      SELECT DISTINCT pin_id FROM promoted_page WHERE pin_id IS NOT NULL
-    ),
-    ${anchorsCteSql}
-    SELECT
-      kspp.workspace_id, kspp.keyword_id, kspp.keyword,
+      kspp.workspace_id, kspp.keyword_id, ${kwSelectSql}
       kspp.ad_identity_key, kspp.pin_id, kspp.image_signature,
       kspp.last_auth_slot, kspp.last_guest_slot, kspp.best_slot,
       kspp.ad_seen_count, kspp.is_active_latest,
@@ -380,8 +275,79 @@ export async function listFolderPromotedPins(sql, folderId, { workspaceId = null
     LEFT JOIN ws_pin_anchors pa ON kspp.pin_id IS NOT NULL AND pa.pin_id = kspp.pin_id
     CROSS JOIN LATERAL (SELECT ${hasDossierSql} AS has_dossier) hd
     ${wsVelLateralSql}
-    ORDER BY kspp.is_active_latest DESC, kspp.ad_seen_count DESC, kspp.best_slot ASC NULLS LAST, kspp.last_seen_at DESC;
+    ORDER BY ${orderBySql};
   `;
+}
+
+export async function listKeywordPromotedPins(sql, keywordId, { workspaceId = null, activeOnly = false, limit = 100 } = {}) {
+  const kid = Number(keywordId);
+  if (!Number.isInteger(kid) || kid <= 0) return { keyword_id: kid, total: 0, active_count: 0, promoted_pins: [] };
+  if (workspaceId !== null && workspaceId !== undefined) {
+    await assertKeywordInWorkspace(sql, kid, workspaceId);
+  }
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const lim = Math.max(1, Math.min(250, Number(limit) || 100));
+  const orderBySql = sql`kspp.is_active_latest DESC, kspp.best_slot ASC NULLS LAST, kspp.ad_seen_count DESC, kspp.last_seen_at DESC`;
+
+  const rows = await queryPromotedPinsPage(sql, {
+    wid,
+    orderBySql,
+    pageCteSql: sql`
+      SELECT
+        kspp.workspace_id, kspp.keyword_id, kspp.ad_identity_key, kspp.pin_id, kspp.image_signature,
+        kspp.last_auth_slot, kspp.last_guest_slot, kspp.best_slot,
+        kspp.ad_seen_count, kspp.is_active_latest,
+        kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,
+        kspp.title, kspp.domain, kspp.clean_domain, kspp.destination_url, kspp.image_url, kspp.dominant_color,
+        kspp.metadata, kspp.first_seen_at, kspp.last_seen_at
+      FROM keyword_serp_promoted_pins kspp
+      WHERE kspp.workspace_id = ${wid}
+        AND kspp.keyword_id = ${kid}
+        AND (${Boolean(activeOnly)} = FALSE OR kspp.is_active_latest = TRUE)
+      ORDER BY ${orderBySql}
+      LIMIT ${lim}`
+  });
+
+  const promotedPins = (rows || []).map(sanitizePromotedRow);
+  return {
+    keyword_id: kid,
+    total: promotedPins.length,
+    active_count: promotedPins.filter((r) => r.is_active_latest).length,
+    promoted_pins: promotedPins
+  };
+}
+
+export async function listFolderPromotedPins(sql, folderId, { workspaceId = null, activeOnly = false, limit = 200, verifiedFolder = null } = {}) {
+  const fid = Number(folderId);
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
+  const lim = Math.max(1, Math.min(500, Number(limit) || 200));
+  const orderBySql = sql`kspp.is_active_latest DESC, kspp.ad_seen_count DESC, kspp.best_slot ASC NULLS LAST, kspp.last_seen_at DESC`;
+
+  const rows = await queryPromotedPinsPage(sql, {
+    wid,
+    includeKeywordCol: true,
+    orderBySql,
+    pageCteSql: sql`
+      SELECT
+        kspp.workspace_id, kspp.keyword_id, tk.keyword,
+        kspp.ad_identity_key, kspp.pin_id, kspp.image_signature,
+        kspp.last_auth_slot, kspp.last_guest_slot, kspp.best_slot,
+        kspp.ad_seen_count, kspp.is_active_latest,
+        kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,
+        kspp.title, kspp.domain, kspp.clean_domain, kspp.destination_url, kspp.image_url, kspp.dominant_color,
+        kspp.metadata, kspp.first_seen_at, kspp.last_seen_at
+      FROM keyword_folder_items kfi
+      JOIN keyword_serp_promoted_pins kspp
+        ON kspp.workspace_id = kfi.workspace_id
+       AND kspp.keyword_id = kfi.keyword_id
+      JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+      WHERE kfi.folder_id = ${fid}
+        AND kfi.workspace_id = ${wid}
+        AND (${Boolean(activeOnly)} = FALSE OR kspp.is_active_latest = TRUE)
+      ORDER BY ${orderBySql}
+      LIMIT ${lim}`
+  });
 
   const promotedPins = (rows || []).map((r) => ({
     ...sanitizePromotedRow(r),
