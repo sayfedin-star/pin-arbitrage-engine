@@ -22,7 +22,7 @@ import {
 export async function runWorkflowChoiceEnumGuardTests() {
   assert.deepEqual(VALID_WORKFLOW_CHOICES['crawler-pipeline.yml'].crawl_mode, ['sharded_boards', 'discovery', 'refresh', 'pulse_only']);
   assert.equal(VALID_WORKFLOW_CHOICES['keyword-intelligence-velocity.yml']?.crawl_scope, undefined, 'crawl_scope is permanently retired on keyword-intelligence-velocity.yml');
-  assert.deepEqual(VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode, ['auto_cycle', 'discovery', 'watchlist_poll', 'snowball', 'db_run']);
+  assert.deepEqual(VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode, ['auto_cycle', 'discovery', 'db_run']);
   assert.deepEqual(VALID_WORKFLOW_CHOICES['related-pins-crawler.yml'].mode, ['seed_deep', 'watchlist_pins']);
 
   // Valid choices & unknown workflows pass

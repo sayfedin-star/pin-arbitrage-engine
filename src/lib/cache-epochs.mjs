@@ -12,6 +12,51 @@ export const CANONICAL_CACHE_SCOPES = Object.freeze([
   'workspaces', 'workspace_settings', 'folders', 'keywords', 'pins', 'domains', 'creators', 'pulse',
   'newborn', 'watchlist', 'taxonomy', 'search', 'trends', 'typeahead', 'visual_lens', 'url_saves'
 ]);
+const EDGE_SCOPE_PREFIX_ALIASES = Object.freeze({
+  creators: Object.freeze(['creators', 'pinarchive']),
+  pins: Object.freeze(['pins', 'pin:']),
+  visual_lens: Object.freeze(['visual_lens', 'visual']),
+  workspace_settings: Object.freeze(['workspace_settings', 'workspaces:settings', 'settings'])
+});
+const SEARCH_ENTITY_SCOPES = Object.freeze(['creators', 'domains', 'keywords', 'folders', 'pins']);
+const DIRECT_CANONICAL_DEPENDENTS = Object.freeze({
+  creators: Object.freeze(['watchlist', 'pins', 'folders', 'search']),
+  domains: Object.freeze(['folders', 'pulse', 'pins', 'search']),
+  keywords: Object.freeze(['folders', 'search']),
+  folders: Object.freeze(['search']),
+  pins: Object.freeze(['visual_lens', 'folders', 'search']),
+  watchlist: Object.freeze(['creators', 'pins', 'folders', 'search']),
+  taxonomy: Object.freeze(['folders', 'keywords', 'pins', 'trends', 'search']),
+  newborn: Object.freeze(['folders', 'pulse', 'search']),
+  settings: Object.freeze(['workspace_settings'])
+});
+
+export function getEdgePrefixesForScope(scope) {
+  const clean = String(scope || '').trim().toLowerCase();
+  if (!clean) return [];
+  return EDGE_SCOPE_PREFIX_ALIASES[clean] || [clean];
+}
+
+export function expandCanonicalDependentScopes(scopes, { folderScoped = false } = {}) {
+  const out = new Set();
+  if (!scopes) return out;
+  for (const raw of scopes) {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (!clean) continue;
+    out.add(clean);
+    const deps = DIRECT_CANONICAL_DEPENDENTS[clean];
+    if (deps) for (const d of deps) out.add(d);
+    if (!folderScoped && (clean === 'keywords' || clean === 'folders')) out.add('taxonomy');
+  }
+  if (out.has('pins')) out.add('visual_lens');
+  for (const entityScope of SEARCH_ENTITY_SCOPES) {
+    if (out.has(entityScope)) {
+      out.add('search');
+      break;
+    }
+  }
+  return out;
+}
 const MAX_TRACKED_WORKSPACES = 500;
 const MAX_SCOPES_PER_BUCKET = 64;
 const parsePositiveInt = (val) => parseStrictPositiveInt(val, { allowLeadingZeros: true });

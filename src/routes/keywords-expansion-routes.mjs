@@ -25,7 +25,12 @@ import {
   fetchPinterestTrendsPopularPins,
   fetchKeywordRelatedInterests
 } from '../modules/keywords/trends-service.mjs';
-import { cacheFolderTrends, invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import {
+  cacheFolderTrends,
+  invalidateFolderCache,
+  invalidateGlobalPulseCache,
+  invalidateWorkspaceCaches
+} from '../lib/cache-registry.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { registerKeywordsDispatchWorkflowRoute } from './keywords-dispatch-route.mjs';
@@ -273,9 +278,6 @@ export async function keywordsExpansionRoutesPlugin(app) {
       return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`, retry_after: cb.remaining_seconds, reason: cb.reason, ...(cb.host ? { host: cb.host } : {}) }, 429);
     }
     const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId, seedKeywordId, env });
-    if (result && result.success) {
-      cacheFolderTrends(term, result);
-    }
     if (result && result.success && sql && term && (!Array.isArray(result.collage_images) || result.collage_images.length === 0)) {
       const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, true, { workspaceId, env });
       if (popResult?.success) {
@@ -287,6 +289,11 @@ export async function keywordsExpansionRoutesPlugin(app) {
           result.collage_images = popResult.collage_images;
         }
       }
+    }
+    if (result && result.success) {
+      invalidateWorkspaceCaches(workspaceId, { folderId, scopes: ['trends', 'taxonomy'] });
+      await invalidateWorkspaceEdgeCache(workspaceId, 'trends', 'taxonomy').catch(() => {});
+      cacheFolderTrends(term, result, workspaceId);
     }
     return jsonResponse(result, result.success ? 200 : 400);
   });
@@ -306,9 +313,6 @@ export async function keywordsExpansionRoutesPlugin(app) {
       persistExpansions: false,
       env
     });
-    if (result && result.success) {
-      cacheFolderTrends(term, result);
-    }
     if (result && result.success && sql && term && (!Array.isArray(result.collage_images) || result.collage_images.length === 0)) {
       const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, force, {
         workspaceId,
@@ -323,6 +327,9 @@ export async function keywordsExpansionRoutesPlugin(app) {
           result.collage_images = popResult.collage_images;
         }
       }
+    }
+    if (result && result.success) {
+      cacheFolderTrends(term, result, workspaceId);
     }
     return jsonResponse(result, result.success ? 200 : 400, (result.success && !force) ? 30 : 0);
   });

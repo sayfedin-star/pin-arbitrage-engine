@@ -338,21 +338,29 @@ describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CS
     assert.equal(dispatchMd.includes('@secretCreator99'), false);
   });
 
-  it('(e) enforces permanent universal < 500 LOC, 0-CRLF, and 0-BOM gate across all scopes and exact 498/499 newline boundary', async () => {
+  it('(e) enforces permanent universal < 500 LOC, 0-CRLF, and 0-BOM gate across all code, workers, and shell scripts with exact 498/499 newline boundary', async () => {
     const makeLines = (newlineCount, exportName) =>
       `${Array.from({ length: newlineCount - 1 }, (_, i) => `const line${i} = ${i};`).join('\n')}\nexport const ${exportName} = line0;\n`;
     const passBoundary = makeLines(498, 'ok498'); // 498 newlines / 499 splitLines -> PASS
     const failBoundary = makeLines(499, 'bad499'); // 499 newlines / 500 splitLines -> FAIL
+    const shellPassBoundary = `#!/usr/bin/env bash\n${Array.from({ length: 497 }, (_, i) => `echo "ok_${i}"`).join('\n')}\n`;
+    const shellFailBoundary = `#!/usr/bin/env bash\n${Array.from({ length: 498 }, (_, i) => `echo "bad_${i}"`).join('\n')}\n`;
     const vendorLongLfOnly = `${Array.from({ length: 650 }, (_, i) => `/* vendor ${i} */`).join('\n')}\n`;
+    const migrationLongLfOnly = `${Array.from({ length: 650 }, (_, i) => `-- migration line ${i}`).join('\n')}\n`;
 
     await withTempSyntheticRepo('pae-phase5-hygiene-', {
       'src/boundary-ok.mjs': passBoundary,
       'src/boundary-fail.mjs': failBoundary,
       'scripts/script-too-big.mjs': failBoundary,
+      'scripts/boot-ok.sh': shellPassBoundary,
+      'scripts/boot-too-big.sh': shellFailBoundary,
+      'scripts/boot-crlf.sh': '#!/usr/bin/env bash\r\necho crlf\r\n',
+      'scripts/migrations/001_immutable_long.sql': migrationLongLfOnly,
+      'scripts/migrations/002_bad_crlf.sql': 'SELECT 1;\r\n',
       'public/pae-shell.js': `${Array.from({ length: 499 }, (_, i) => `var s${i} = ${i};`).join('\n')}\n`,
       'public/extra.js': `${Array.from({ length: 499 }, (_, i) => `var e${i} = ${i};`).join('\n')}\n`,
       'workers/custom/index.mjs': failBoundary,
-      'workers/wake-shield/src/index.mjs': `${Array.from({ length: 600 }, (_, i) => `const w${i} = ${i};`).join('\n')}\n`,
+      'workers/wake-shield/src/index.mjs': `${Array.from({ length: 499 }, (_, i) => `const w${i} = ${i};`).join('\n')}\n`,
       'tests/test-too-big.test.mjs': `${Array.from({ length: 499 }, (_, i) => `const t${i} = ${i};`).join('\n')}\n`,
       'src/crlf-bad.mjs': 'export const a = 1;\r\n',
       'src/bom-bad.mjs': '\uFEFFexport const b = 2;\n',
@@ -367,13 +375,18 @@ describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CS
       assert.equal(report.locViolations.some((v) => v.startsWith('src/boundary-ok.mjs')), false, '498 newlines / 499 splitLines must pass');
       assert.ok(report.locViolations.some((v) => v.startsWith('src/boundary-fail.mjs')), '499 newlines / 500 splitLines must fail');
       assert.ok(report.locViolations.some((v) => v.startsWith('scripts/script-too-big.mjs')), 'scripts/ >=500 LOC must fail');
+      assert.equal(report.locViolations.some((v) => v.startsWith('scripts/boot-ok.sh')), false, '498-line shell script must pass');
+      assert.ok(report.locViolations.some((v) => v.startsWith('scripts/boot-too-big.sh')), 'scripts/*.sh >=500 LOC must fail (zero exemptions)');
       assert.ok(report.locViolations.some((v) => v.startsWith('public/pae-shell.js')), 'public/pae-shell.js >=500 LOC must fail');
       assert.ok(report.locViolations.some((v) => v.startsWith('public/extra.js')), 'public/extra.js >=500 LOC must fail');
-      assert.ok(report.locViolations.some((v) => v.startsWith('workers/custom/index.mjs')), 'non-wake-shield workers/ >=500 LOC must fail');
+      assert.ok(report.locViolations.some((v) => v.startsWith('workers/custom/index.mjs')), 'workers/custom/ >=500 LOC must fail');
+      assert.ok(report.locViolations.some((v) => v.startsWith('workers/wake-shield/src/index.mjs')), 'workers/wake-shield/* >=500 LOC must fail (zero exemptions)');
       assert.ok(report.locViolations.some((v) => v.startsWith('tests/test-too-big.test.mjs')), 'tests/ >=500 LOC must fail');
-      assert.equal(report.locViolations.some((v) => v.includes('public/vendor/')), false, 'public/vendor/* must be exempt from LOC cap');
-      assert.equal(report.locViolations.some((v) => v.includes('workers/wake-shield/')), false, 'workers/wake-shield/* must be exempt from LOC cap');
+      assert.equal(report.locViolations.some((v) => v.includes('public/vendor/')), false, 'public/vendor/* must stay exempt from LOC cap');
+      assert.equal(report.locViolations.some((v) => v.includes('scripts/migrations/')), false, 'immutable SQL migrations must stay exempt from LOC cap');
       assert.ok(report.crlfViolations.includes('src/crlf-bad.mjs'));
+      assert.ok(report.crlfViolations.includes('scripts/boot-crlf.sh'));
+      assert.ok(report.crlfViolations.includes('scripts/migrations/002_bad_crlf.sql'));
       assert.ok(report.crlfViolations.includes('public/vendor/bad-crlf.js'));
       assert.ok(report.crlfViolations.includes('.github/workflows/bad.yml'));
       assert.ok(report.bomViolations.includes('src/bom-bad.mjs'));

@@ -10,9 +10,18 @@
 import { getSqlClient } from '../db/client.mjs';
 import {
   parseWorkspaceIdFromRequest,
-  resolveActiveWorkspaceId
+  resolveActiveWorkspaceId,
+  invalidateWorkspaceCache
 } from '../modules/workspaces/context.mjs';
-import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
+import { CANONICAL_CACHE_SCOPES } from '../lib/cache-epochs.mjs';
+import {
+  invalidateWorkspaceCaches,
+  invalidateWorkspaceSettingsBootstrapCache
+} from '../lib/cache-registry.mjs';
+import {
+  inMemoryRunProgressCache,
+  activeRunAbortControllers
+} from '../modules/newborn/run-queue-state.mjs';
 import { normalizeRawUrlPathForRouter } from '../lib/validators.mjs';
 import { sanitizeParsedJsonBody } from '../http/json-body-sanitizer.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
@@ -45,6 +54,9 @@ import { keywordsCrudRoutesPlugin } from '../routes/keywords-crud-routes.mjs';
 import { keywordsSerpRoutesPlugin } from '../routes/keywords-serp-routes.mjs';
 import { keywordsExpansionRoutesPlugin } from '../routes/keywords-expansion-routes.mjs';
 import { registerPostCrawlFanoutRoute } from '../routes/post-crawl-fanout-route.mjs';
+
+const CANONICAL_SCOPE_SET = new Set(CANONICAL_CACHE_SCOPES);
+const GLOBAL_WILDCARD_SCOPES = new Set(['global', 'all', 'all_folders', '*']);
 
 const FLEET_ROUTABLE_NEWBORN_PATHS = new Set([
   '/api/newborn/cluster/hunt',
@@ -225,47 +237,64 @@ export async function apiRoutesPlugin(app, options = {}) {
     };
   });
 
-  // Authenticated Cache Invalidation Endpoint
+  // Authenticated Cache Invalidation Endpoint (atomic multi-scope + machine all-workspaces sentinel + gated resets)
   app.post('/api/cache/invalidate', async (request) => {
     const { workspaceId, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     if (body?.scope !== undefined && body?.scope !== null && typeof body.scope !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'scope must be a string.' }, 400, -1);
     }
+    if (body?.scopes !== undefined && body?.scopes !== null) {
+      if (!Array.isArray(body.scopes) || body.scopes.some((s) => typeof s !== 'string' || !s.trim())) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'scopes must be an array of non-empty strings.' }, 400, -1);
+      }
+    }
     if (body?.event !== undefined && body?.event !== null && typeof body.event !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'event must be a string.' }, 400, -1);
     }
-    const normalizedScope = typeof body?.scope === 'string' ? body.scope.trim().toLowerCase() : '';
     const rawBodyWid = body?.workspace_id;
     const hasBodyWid = rawBodyWid !== undefined && rawBodyWid !== null && (typeof rawBodyWid !== 'string' || rawBodyWid.trim() !== '');
     let bodyWorkspaceId = null;
+    let isAllWorkspacesSentinel = false;
     if (hasBodyWid) {
-      bodyWorkspaceId = parseStrictPositiveInt(rawBodyWid);
-      if (!bodyWorkspaceId) {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer workspace_id is required.' }, 400, -1);
+      if (typeof rawBodyWid === 'string' && rawBodyWid.trim().toLowerCase() === 'all') {
+        isAllWorkspacesSentinel = true;
+      } else {
+        bodyWorkspaceId = parseStrictPositiveInt(rawBodyWid);
+        if (!bodyWorkspaceId) {
+          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer workspace_id or "all" is required.' }, 400, -1);
+        }
       }
+    } else if (searchParams?.has?.('workspace_id') && String(searchParams.get('workspace_id') || '').trim().toLowerCase() === 'all') {
+      isAllWorkspacesSentinel = true;
     }
+
     const rawCookieHeader = Array.isArray(request.headers?.cookie)
       ? request.headers.cookie.join('; ')
       : String(request.headers?.cookie || '');
+    const rawEdgeAuth = Array.isArray(request.headers?.['x-pae-edge-auth'])
+      ? request.headers['x-pae-edge-auth'].join(',')
+      : String(request.headers?.['x-pae-edge-auth'] || '');
     const isBrowserSessionCaller = (
       request.authMode === 'session'
-      || String(request.headers?.['x-pae-edge-auth'] || '').trim().toLowerCase() === 'cookie'
-      || /(?:^|;\s*)(?:pae_shield_auth|pae_session)=/i.test(rawCookieHeader)
+      || request.paeAuthMode === 'session'
+      || rawEdgeAuth.split(',').some((p) => p.trim().toLowerCase() === 'cookie')
+      || /(?:^|;)\s*(?:pae_shield_auth|pae_session)=/i.test(rawCookieHeader)
     );
-    if (isBrowserSessionCaller && bodyWorkspaceId !== null && bodyWorkspaceId !== workspaceId) {
+    if (isBrowserSessionCaller && (isAllWorkspacesSentinel || (bodyWorkspaceId !== null && bodyWorkspaceId !== workspaceId))) {
       return jsonResponse({
         success: false,
         error: 'CROSS_WORKSPACE_CACHE_FLUSH_FORBIDDEN',
         message: 'Browser session callers may only invalidate cache for their active workspace.'
       }, 403, -1);
     }
+
     const targetWorkspaceId = isBrowserSessionCaller ? workspaceId : (bodyWorkspaceId || workspaceId);
-    const hasExplicitWorkspace = Boolean(
-      request.headers?.['x-workspace-id']
+    const hasExplicitNumericWorkspace = !isAllWorkspacesSentinel && Boolean(
+      bodyWorkspaceId !== null
+      || request.headers?.['x-workspace-id']
       || /(?:^|;\s*)pae_workspace_id=\d+/i.test(rawCookieHeader)
-      || searchParams?.has?.('workspace_id')
-      || hasBodyWid
+      || (searchParams?.has?.('workspace_id') && String(searchParams.get('workspace_id') || '').trim().toLowerCase() !== 'all')
     );
     const rawFid = body?.folder_id ?? searchParams?.get('folder_id') ?? null;
     let folderId = null;
@@ -275,46 +304,90 @@ export async function apiRoutesPlugin(app, options = {}) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required.' }, 400, -1);
       }
     }
-    const isSpecificScope = Boolean(
-      normalizedScope
-      && normalizedScope !== 'global'
-      && normalizedScope !== 'all'
-      && normalizedScope !== 'all_folders'
-      && normalizedScope !== 'workspace'
-    );
+
+    const requestedScopes = [];
+    const pushScopeToken = (raw) => {
+      const tok = String(raw || '').trim().toLowerCase();
+      if (tok && !requestedScopes.includes(tok)) requestedScopes.push(tok);
+    };
+    if (typeof body?.scope === 'string') {
+      for (const part of body.scope.split(',')) pushScopeToken(part);
+    }
+    if (Array.isArray(body?.scopes)) {
+      for (const item of body.scopes) pushScopeToken(item);
+    }
+    const hasGlobalWildcard = requestedScopes.some((s) => GLOBAL_WILDCARD_SCOPES.has(s));
+    const hasWorkspaceWildcard = requestedScopes.includes('workspace');
+    const specificScopes = requestedScopes.filter((s) => !GLOBAL_WILDCARD_SCOPES.has(s) && s !== 'workspace');
+    const isSpecificScope = specificScopes.length > 0 && !hasGlobalWildcard && !hasWorkspaceWildcard;
+
     const isGlobal = isBrowserSessionCaller ? false : (
-      normalizedScope === 'global'
-      || normalizedScope === 'all'
-      || normalizedScope === 'all_folders'
-      || (normalizedScope === 'newborn' && !hasExplicitWorkspace && !folderId)
-      || (!hasExplicitWorkspace && !folderId && normalizedScope !== 'workspace')
+      isAllWorkspacesSentinel
+      || hasGlobalWildcard
+      || (!hasExplicitNumericWorkspace && !folderId && !hasWorkspaceWildcard)
     );
+
+    let regRes = null;
+    let effectiveScopes = specificScopes;
     if (isGlobal) {
-      if (isSpecificScope && normalizedScope !== 'newborn') {
-        invalidateWorkspaceCaches(null, { scopes: [normalizedScope] });
+      if (isSpecificScope) {
+        effectiveScopes = specificScopes.includes('newborn') && !specificScopes.includes('domains')
+          ? [...specificScopes, 'domains']
+          : specificScopes;
+        regRes = invalidateWorkspaceCaches(null, { scopes: effectiveScopes });
+        const nonCanonical = effectiveScopes.filter((s) => !CANONICAL_SCOPE_SET.has(s) && s !== 'settings');
+        if (nonCanonical.length > 0) await invalidateEdgeCache(...nonCanonical);
       } else {
-        invalidateWorkspaceCaches(null);
+        regRes = invalidateWorkspaceCaches(null);
         await invalidateEdgeCache();
       }
     } else if (isSpecificScope) {
-      invalidateWorkspaceCaches(targetWorkspaceId, { folderId, scopes: [normalizedScope] });
-      await invalidateWorkspaceEdgeCache(targetWorkspaceId, normalizedScope);
+      regRes = invalidateWorkspaceCaches(targetWorkspaceId, { folderId, scopes: specificScopes });
+      const nonCanonical = specificScopes.filter((s) => !CANONICAL_SCOPE_SET.has(s) && s !== 'settings');
+      if (nonCanonical.length > 0) await invalidateWorkspaceEdgeCache(targetWorkspaceId, ...nonCanonical);
     } else {
-      invalidateWorkspaceCaches(targetWorkspaceId, { folderId });
+      regRes = invalidateWorkspaceCaches(targetWorkspaceId, { folderId });
       await invalidateWorkspaceEdgeCache(targetWorkspaceId);
     }
-    const effectiveScope = isBrowserSessionCaller && (
-      normalizedScope === '' || normalizedScope === 'global' || normalizedScope === 'all' || normalizedScope === 'all_folders'
-    )
+
+    const expandedSet = new Set([...effectiveScopes, ...(regRes?.expanded_scopes || [])]);
+    const regEvictedSet = new Set(regRes?.evicted_caches || []);
+    const intersectsSettings = !isSpecificScope || hasWorkspaceWildcard || expandedSet.has('workspace_settings') || expandedSet.has('settings');
+    const intersectsWorkspaces = !isSpecificScope || hasWorkspaceWildcard || expandedSet.has('workspaces');
+    const intersectsNewborn = !isSpecificScope || expandedSet.has('newborn');
+
+    if (intersectsSettings && !regEvictedSet.has('workspaceSettingsBootstrapCache')) {
+      invalidateWorkspaceSettingsBootstrapCache(isGlobal ? null : targetWorkspaceId);
+    }
+    if (intersectsWorkspaces) {
+      invalidateWorkspaceCache();
+    }
+    if (intersectsNewborn) {
+      for (const [runId, entry] of inMemoryRunProgressCache.entries()) {
+        if (activeRunAbortControllers.has(runId)) continue;
+        if (isGlobal || Number(entry?.workspace_id) === Number(targetWorkspaceId)) {
+          inMemoryRunProgressCache.delete(runId);
+        }
+      }
+    }
+
+    const effectiveScope = isBrowserSessionCaller && (requestedScopes.length === 0 || hasGlobalWildcard)
       ? 'workspace'
-      : (body?.scope || 'all');
+      : (typeof body?.scope === 'string' && body.scope.trim()
+          ? body.scope.trim()
+          : (effectiveScopes.length === 1
+              ? effectiveScopes[0]
+              : (effectiveScopes.length > 1 ? effectiveScopes.join(',') : (hasWorkspaceWildcard ? 'workspace' : 'all'))));
+    const responseScopes = isSpecificScope ? effectiveScopes : [effectiveScope];
+
     return jsonResponse({
       success: true,
       invalidated: true,
       invalidated_all_workspaces: isGlobal,
       epoch: String(Date.now()),
       scope: effectiveScope,
-      workspace_id: targetWorkspaceId,
+      scopes: responseScopes,
+      workspace_id: isGlobal && isAllWorkspacesSentinel ? 'all' : targetWorkspaceId,
       ...(folderId ? { folder_id: folderId } : {}),
       event: body?.event || 'manual'
     });

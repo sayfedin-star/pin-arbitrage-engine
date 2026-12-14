@@ -4,14 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Execution Mode: auto_cycle (schedule/full cycle), discovery (8-surface hunt), watchlist_poll (sharded poll), snowball, or db_run (UI-dispatched sharded run)'
+        description: 'Execution Mode: auto_cycle (schedule/full cycle), discovery (8-surface hunt), or db_run (UI-dispatched sharded run)'
         required: true
         type: choice
         options:
           - auto_cycle
           - discovery
-          - watchlist_poll
-          - snowball
           - db_run
         default: 'auto_cycle'
       query:

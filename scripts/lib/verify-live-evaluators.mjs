@@ -33,11 +33,17 @@ export function formatKiB(bytes) {
   return `${(Number(bytes || 0) / 1024).toFixed(2)} KiB`;
 }
 
+const ALLOWED_READONLY_METHODS = new Set(['GET', 'HEAD']);
+
 export async function fetchReadOnly(
   baseUrl,
   pathname,
-  { apiKey, workspaceId = null, redirect = 'follow', timeoutMs = 20000, fetchImpl = globalThis.fetch } = {}
+  { apiKey, workspaceId = null, method = 'GET', redirect = 'follow', timeoutMs = 20000, fetchImpl = globalThis.fetch } = {}
 ) {
+  const verb = String(method || 'GET').trim().toUpperCase();
+  if (!ALLOWED_READONLY_METHODS.has(verb)) {
+    throw new Error(`Read-only verifier forbids HTTP method "${verb}" (strictly GET/HEAD only).`);
+  }
   const url = `${baseUrl.replace(/\/+$/, '')}${pathname}`;
   const headers = {
     Accept: 'application/json, text/html;q=0.9, text/css;q=0.8, application/javascript;q=0.8',
@@ -49,18 +55,20 @@ export async function fetchReadOnly(
     headers.Cookie = `pae_workspace_id=${workspaceId}`;
   }
   const res = await fetchImpl(url, {
-    method: 'GET',
+    method: verb,
     headers,
     redirect,
     signal: AbortSignal.timeout(timeoutMs)
   });
-  const text = await res.text();
+  const text = verb === 'HEAD' ? '' : await res.text();
   const bytes = byteLengthUtf8(text);
   let json = null;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    json = null;
+  if (verb !== 'HEAD') {
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
   }
   return {
     status: res.status,
@@ -299,6 +307,9 @@ export function formatMarkdownSummary(report) {
     `- **Timestamp**: \`${report.timestamp}\``,
     `- **Mode**: \`READ-ONLY (ZERO MUTATIONS)\``,
     `- **Deployed Commit**: \`${report.commit || 'unknown'}\``,
+    ...(Array.isArray(report.workspacesChecked) && report.workspacesChecked.length > 0
+      ? [`- **Workspaces Swept**: \`[${report.workspacesChecked.join(', ')}]\``]
+      : []),
     '',
     '| Check | Status | Details |',
     '| --- | --- | --- |'

@@ -9,6 +9,7 @@
  */
 
 import { jsonbParam } from '../db/client.mjs';
+import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
 import { redactSecrets, jsonResponse, isValidPinId, checkPinterestCircuitBreaker, invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../domain/pin-format.mjs';
@@ -227,8 +228,15 @@ export function registerWatchlistRelatedRoutes(app) {
 
   // 2. POST /api/watchlist/pins/scheduled-related/trigger
   app.post('/api/watchlist/pins/scheduled-related/trigger', async (request, reply) => {
-    const { sql, env } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    if (request.authMode !== 'api_key' || isBrowserSessionRequest(request)) {
+      return jsonResponse({
+        success: false,
+        error: 'FORBIDDEN',
+        message: 'POST /api/watchlist/pins/scheduled-related/trigger requires API-key authentication and cannot be called from a browser session.'
+      }, 403, -1);
+    }
+    const { sql, env } = request.paeApi;
     if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
 
     const body = await request.json().catch(() => ({}));

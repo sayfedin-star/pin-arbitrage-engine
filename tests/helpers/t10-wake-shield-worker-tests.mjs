@@ -52,34 +52,53 @@ export async function runWakeShieldWorkerAndDoTests() {
   assert.equal(sameSecretRes.status, 503);
   assert.equal((await sameSecretRes.json()).error, 'AUTH_MISCONFIGURED');
 
-  // 3. Cookie-authenticated proxy overwrites x-api-key with API_SECRET_KEY; past cooldownUntil & cold wake 503 cancel bodies
+  // 3. Cookie & API-key proxy overwrite x-api-key and x-pae-edge-auth; internal polls stamp shield_probe
   const validCookie = await issueShieldCookieToken(env.SHIELD_PIN);
   let capturedOriginApiKey = null;
+  let capturedEdgeAuth = null;
+  let capturedHealthEdgeAuth = null;
   let cancelledBodies = 0;
 
   await withMockedGlobalFetch(async (reqOrUrl) => {
     const req = reqOrUrl instanceof Request ? reqOrUrl : new Request(reqOrUrl);
     if (req.url.includes('/api/overview')) {
       capturedOriginApiKey = req.headers.get('x-api-key');
+      capturedEdgeAuth = req.headers.get('x-pae-edge-auth');
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }
     return new Response('{}', { status: 200 });
   }, async () => {
     const proxyRes = await wakeShieldWorker.fetch(
       new Request('https://app.hymum.com/api/overview', {
-        headers: { Cookie: `pae_shield_auth=${validCookie}`, 'x-api-key': 'spoofed-wrong-key' }
+        headers: {
+          Cookie: `pae_shield_auth=${validCookie}`,
+          'x-api-key': 'spoofed-wrong-key',
+          'x-pae-edge-auth': 'api_key'
+        }
       }),
       env,
       {}
     );
     assert.equal(proxyRes.status, 200);
     assert.equal(capturedOriginApiKey, env.API_SECRET_KEY);
+    assert.equal(capturedEdgeAuth, 'cookie');
+
+    const machineProxyRes = await wakeShieldWorker.fetch(
+      new Request('https://app.hymum.com/api/overview', {
+        headers: { 'x-api-key': env.API_SECRET_KEY, 'x-pae-edge-auth': 'cookie' }
+      }),
+      env,
+      {}
+    );
+    assert.equal(machineProxyRes.status, 200);
+    assert.equal(capturedEdgeAuth, 'api_key');
   });
 
   _resetWakeShieldState();
   await withMockedGlobalFetch(async (reqOrUrl) => {
     const req = reqOrUrl instanceof Request ? reqOrUrl : new Request(reqOrUrl);
     if (req.url.includes('/api/health')) {
+      capturedHealthEdgeAuth = req.headers.get('x-pae-edge-auth');
       return { ok: false, status: 502, bodyUsed: false, body: { cancel: async () => { cancelledBodies += 1; } } };
     }
     if (req.url.includes('/v1/machines/m_test_machine') && req.method === 'GET') {
@@ -100,13 +119,19 @@ export async function runWakeShieldWorkerAndDoTests() {
     const body = await wakeStatusRes.json();
     assert.equal(body.state, 'running');
     assert.equal(body.cooldownUntil, null);
+    assert.equal(capturedHealthEdgeAuth, 'shield_probe');
     assert.ok(cancelledBodies >= 1);
   });
 
   _resetWakeShieldState();
   let discardedTunnelBody = 0;
+  let capturedTunnelHealthEdgeAuth = null;
   await withMockedGlobalFetch(async (reqOrUrl) => {
     const req = reqOrUrl instanceof Request ? reqOrUrl : new Request(reqOrUrl);
+    if (req.url.includes('/api/health')) {
+      capturedTunnelHealthEdgeAuth = req.headers.get('x-pae-edge-auth');
+      return { ok: false, status: 502, headers: new Headers(), bodyUsed: false, body: { cancel: async () => { discardedTunnelBody += 1; } } };
+    }
     if (req.url.includes('api.instabox.sh')) {
       return new Response(JSON.stringify({ id: 'op_1', state: 'resuming', phase: 'booting' }), { status: 202 });
     }
@@ -123,6 +148,7 @@ export async function runWakeShieldWorkerAndDoTests() {
     const coldApiBody = await coldApiRes.json();
     assert.equal(coldApiBody.success, false);
     assert.equal(coldApiBody.error, 'INSTANCE_WAKING');
+    assert.equal(capturedTunnelHealthEdgeAuth, 'shield_probe');
     assert.ok(discardedTunnelBody >= 1);
   });
 

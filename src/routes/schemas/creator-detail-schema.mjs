@@ -105,14 +105,14 @@ export const CREATOR_DETAIL_200_SCHEMA = {
         additionalProperties: true,
         properties: {
           domain: { type: 'string' },
-          is_primary: { type: 'boolean' },
+          is_primary: NULLABLE_BOOL,
           is_verified_domain: NULLABLE_BOOL,
-          pin_count: { type: 'integer' },
-          share_pct: { type: 'number' },
-          total_saves: { type: 'integer' },
-          daily_saves_velocity: { type: 'number' },
+          pin_count: NULLABLE_INT,
+          share_pct: NULLABLE_NUM,
+          total_saves: NULLABLE_INT,
+          daily_saves_velocity: NULLABLE_NUM,
           delta_saves_24h: NULLABLE_NUM,
-          is_watchlisted: { type: 'boolean' },
+          is_watchlisted: NULLABLE_BOOL,
           has_domain_dossier: NULLABLE_BOOL
         }
       }
