@@ -8,11 +8,13 @@
 
 import { toNullableInt } from '../../lib/validators.mjs';
 import {
+  PINTEREST_CLAMP_VALUE,
   PINTEREST_CEILING_VALUE,
+  isPinterestClampSentinel,
   sanitizeCeilingDelta,
   sanitizeStoredCeilingDelta,
   sanitizeDestinationUrl
-} from '../../core/pinterest/index.mjs';
+} from '../../core/pinterest/pin-metrics.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { assertSafeSqlColumn } from '../../lib/sql-guards.mjs';
@@ -58,21 +60,48 @@ export function computeBoardAgeDays(boardCreatedAt) {
 }
 
 function healMonotonicSnapshots(snapshots, profile) {
+  const list = Array.isArray(snapshots) ? snapshots : [];
   const state = {
-    monthly_reach: { last: Math.max(0, Number(profile.monthly_reach || 0)), max: Number(profile.monthly_reach || 0) > PINTEREST_CEILING_VALUE ? Number(profile.monthly_reach) : 0, ceil: true },
-    profile_views: { last: Math.max(0, Number(profile.profile_views || 0)), max: Number(profile.profile_views || 0) > PINTEREST_CEILING_VALUE ? Number(profile.profile_views) : 0, ceil: true },
-    total_pins: { last: Math.max(0, Number(profile.total_pins || 0)), max: 0, ceil: false },
-    total_boards: { last: Math.max(0, Number(profile.total_boards || 0)), max: 0, ceil: false }
+    monthly_reach: { last: 0, peak: 0, ceil: true },
+    profile_views: { last: 0, peak: 0, ceil: true },
+    total_pins: { last: Math.max(0, Number(profile.total_pins || 0)), peak: 0, ceil: false },
+    total_boards: { last: Math.max(0, Number(profile.total_boards || 0)), peak: 0, ceil: false }
   };
-  for (const snap of (snapshots || [])) {
+  for (const snap of list) {
     for (const [k, st] of Object.entries(state)) {
       const v = Number(snap[k] || 0);
-      if (v <= 0 && st.last > 0) snap[k] = st.last;
-      else if (st.ceil && v === PINTEREST_CEILING_VALUE && st.max > PINTEREST_CEILING_VALUE) snap[k] = st.max;
-      else if (v > 0) { st.last = v; if (st.ceil && v > st.max) st.max = v; }
+      if (v <= 0) {
+        if (st.last > 0) snap[k] = st.last;
+      } else if (st.ceil && isPinterestClampSentinel(v)) {
+        if (st.peak > PINTEREST_CEILING_VALUE) {
+          snap[k] = st.peak;
+          st.last = st.peak;
+        } else {
+          snap[k] = PINTEREST_CEILING_VALUE;
+          st.last = PINTEREST_CEILING_VALUE;
+        }
+      } else if (st.ceil && v < PINTEREST_CLAMP_VALUE) {
+        st.peak = 0;
+        st.last = v;
+      } else {
+        st.last = v;
+        if (st.ceil && v > PINTEREST_CEILING_VALUE) st.peak = v;
+      }
     }
   }
-  return { runningMaxReach: state.monthly_reach.max, runningMaxViews: state.profile_views.max };
+  const resolveLatestUncapped = (key) => {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const v = Number(list[i]?.[key] || 0);
+      if (!Number.isFinite(v) || v <= 0 || isPinterestClampSentinel(v)) continue;
+      if (v < PINTEREST_CLAMP_VALUE) break;
+      if (v > PINTEREST_CEILING_VALUE) return v;
+    }
+    return 0;
+  };
+  return {
+    runningMaxReach: resolveLatestUncapped('monthly_reach'),
+    runningMaxViews: resolveLatestUncapped('profile_views')
+  };
 }
 
 function computeCreatorDetailSummary({ profile, profileMeta, boards, snapshots, aggStats }) {
@@ -116,7 +145,7 @@ function computeCreatorDetailSummary({ profile, profileMeta, boards, snapshots, 
   const calcDelta = (c, p, ceilingGuarded = false) => {
     const cv = Number(c) || 0;
     const pv = Number(p) || 0;
-    if (ceilingGuarded && (cv === PINTEREST_CEILING_VALUE || pv === PINTEREST_CEILING_VALUE)) return { change: 0, percent: 0 };
+    if (ceilingGuarded && (isPinterestClampSentinel(cv) || isPinterestClampSentinel(pv))) return { change: 0, percent: 0 };
     const change = ceilingGuarded ? sanitizeCeilingDelta(cv, pv, cv) : (cv - pv);
     return { change, percent: pv > 0 ? Number(((change / pv) * 100).toFixed(1)) : 0 };
   };
@@ -274,8 +303,12 @@ export function buildCreatorDetailResponse({
   aggStats
 }) {
   const { runningMaxReach, runningMaxViews } = healMonotonicSnapshots(snapshots, profile);
-  if (Number(profile.monthly_reach || 0) === PINTEREST_CEILING_VALUE && runningMaxReach > PINTEREST_CEILING_VALUE) profile.monthly_reach = runningMaxReach;
-  if (Number(profile.profile_views || 0) === PINTEREST_CEILING_VALUE && runningMaxViews > PINTEREST_CEILING_VALUE) profile.profile_views = runningMaxViews;
+  if (isPinterestClampSentinel(profile.monthly_reach)) {
+    profile.monthly_reach = runningMaxReach > PINTEREST_CEILING_VALUE ? runningMaxReach : PINTEREST_CEILING_VALUE;
+  }
+  if (isPinterestClampSentinel(profile.profile_views)) {
+    profile.profile_views = runningMaxViews > PINTEREST_CEILING_VALUE ? runningMaxViews : PINTEREST_CEILING_VALUE;
+  }
 
   const boards = formatDetailBoards(rawBoards, effectiveFullSweep);
 
@@ -311,8 +344,8 @@ export function buildCreatorDetailResponse({
     has_domain_dossier: Boolean(hasOfficialDomainDossier),
     is_removed_404: isRemoved404,
     removed_at: isRemoved404 ? (safeProfileMeta?.removed_at || safeProfileMeta?.unavailable_since || null) : null,
-    at_reach_cap: Number(summary.resolvedMonthlyReach || 0) >= PINTEREST_CEILING_VALUE,
-    at_views_cap: Number(summary.resolvedProfileViews || 0) >= PINTEREST_CEILING_VALUE,
+    at_reach_cap: isPinterestClampSentinel(summary.resolvedMonthlyReach),
+    at_views_cap: isPinterestClampSentinel(summary.resolvedProfileViews),
     total_pins: totalPinsCount,
     indexed_public_pins_count: Number(summary.totalCatalog || 0),
     curator_domain_pins_count: Number(domainEcosystem?.curator_pins || 0),

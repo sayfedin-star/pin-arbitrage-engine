@@ -353,7 +353,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
 
     const compSql = createMockSql(() => []);
     await listCompetitors(compSql, { workspaceId: 2, sort: 'delta_reach_desc' });
-    assert.match(compSql.calls[0]?.sql || '', /monthly_reach\s*>=\s*10000001/i, 'S8-8: listCompetitors must guard >= 10,000,001 ceilings');
+    assert.match(compSql.calls[0]?.sql || '', /monthly_reach\s*=\s*10000001[\s\S]*monthly_reach\s*=\s*10000000/i, 'S8-8: listCompetitors must guard exact 10,000,000 / 10,000,001 clamp sentinels while unlocking > 10,000,001');
 
     // S8-11 & Rule C: Newborn candidates exclude tombstones & sort save_velocity on anchored ws_vel
     const nbSql = createMockSql(() => []);

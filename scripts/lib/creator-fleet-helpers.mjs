@@ -5,7 +5,7 @@
  * for `scripts/creator-fleet.mjs`.
  */
 
-import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
+import { PINTEREST_CLAMP_VALUE, PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/pin-metrics.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
   activeCreatorFolderFilterSql,
@@ -34,51 +34,81 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
     await sql`
       UPDATE competitor_profiles
       SET
+        monthly_reach = CASE
+          WHEN monthly_reach = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE}
+          ELSE monthly_reach
+        END,
+        profile_views = CASE
+          WHEN profile_views = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE}
+          ELSE profile_views
+        END,
         delta_reach_24h = CASE
-          WHEN (monthly_reach = ${PINTEREST_CEILING_VALUE} AND delta_reach_24h <> 0)
-            OR (monthly_reach - delta_reach_24h) = ${PINTEREST_CEILING_VALUE}
+          WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_reach_24h <> 0)
+            OR (monthly_reach - delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
           THEN 0
           ELSE delta_reach_24h
         END,
         reach_delta_7d = CASE
-          WHEN (monthly_reach = ${PINTEREST_CEILING_VALUE} AND reach_delta_7d <> 0)
-            OR (monthly_reach - reach_delta_7d) = ${PINTEREST_CEILING_VALUE}
+          WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND reach_delta_7d <> 0)
+            OR (monthly_reach - reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
           THEN 0
           ELSE reach_delta_7d
         END,
         delta_views_24h = CASE
-          WHEN (profile_views = ${PINTEREST_CEILING_VALUE} AND delta_views_24h <> 0)
-            OR (profile_views - delta_views_24h) = ${PINTEREST_CEILING_VALUE}
+          WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_views_24h <> 0)
+            OR (profile_views - delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
           THEN 0
           ELSE delta_views_24h
         END,
         views_delta_7d = CASE
-          WHEN (profile_views = ${PINTEREST_CEILING_VALUE} AND views_delta_7d <> 0)
-            OR (profile_views - views_delta_7d) = ${PINTEREST_CEILING_VALUE}
+          WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND views_delta_7d <> 0)
+            OR (profile_views - views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
           THEN 0
           ELSE views_delta_7d
         END
       WHERE
-        (monthly_reach = ${PINTEREST_CEILING_VALUE} AND (delta_reach_24h <> 0 OR reach_delta_7d <> 0))
-        OR (monthly_reach - delta_reach_24h) = ${PINTEREST_CEILING_VALUE}
-        OR (monthly_reach - reach_delta_7d) = ${PINTEREST_CEILING_VALUE}
-        OR (profile_views = ${PINTEREST_CEILING_VALUE} AND (delta_views_24h <> 0 OR views_delta_7d <> 0))
-        OR (profile_views - delta_views_24h) = ${PINTEREST_CEILING_VALUE}
-        OR (profile_views - views_delta_7d) = ${PINTEREST_CEILING_VALUE};
+        monthly_reach = ${PINTEREST_CLAMP_VALUE}
+        OR profile_views = ${PINTEREST_CLAMP_VALUE}
+        OR (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_reach_24h <> 0 OR reach_delta_7d <> 0))
+        OR (monthly_reach - delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+        OR (monthly_reach - reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+        OR (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_views_24h <> 0 OR views_delta_7d <> 0))
+        OR (profile_views - delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+        OR (profile_views - views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE});
     `;
 
     if (includeSnapshots) {
+      const noLaterSub10mReachSql = sql`NOT EXISTS (
+        SELECT 1 FROM competitor_history_snapshots chs_drop
+        WHERE chs_drop.competitor_id = chs.competitor_id
+          AND chs_drop.recorded_date > chs.recorded_date
+          AND chs_drop.monthly_reach > 0
+          AND chs_drop.monthly_reach < ${PINTEREST_CLAMP_VALUE}
+      )`;
+      const noLaterSub10mViewsSql = sql`NOT EXISTS (
+        SELECT 1 FROM competitor_history_snapshots chs_drop
+        WHERE chs_drop.competitor_id = chs.competitor_id
+          AND chs_drop.recorded_date > chs.recorded_date
+          AND chs_drop.profile_views > 0
+          AND chs_drop.profile_views < ${PINTEREST_CLAMP_VALUE}
+      )`;
       await sql`
         UPDATE competitor_history_snapshots chs
         SET
           monthly_reach = CASE
-            WHEN (chs.monthly_reach = 0 AND cp.monthly_reach > 0)
-              OR (chs.monthly_reach = ${PINTEREST_CEILING_VALUE} AND cp.monthly_reach > ${PINTEREST_CEILING_VALUE}) THEN cp.monthly_reach
+            WHEN chs.monthly_reach = 0 AND cp.monthly_reach > 0 THEN cp.monthly_reach
+            WHEN chs.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+              AND cp.monthly_reach > ${PINTEREST_CEILING_VALUE}
+              AND ${noLaterSub10mReachSql} THEN cp.monthly_reach
+            WHEN chs.monthly_reach = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE}
             ELSE chs.monthly_reach
           END,
           profile_views = CASE
-            WHEN (chs.profile_views = 0 AND cp.profile_views > 0)
-              OR (chs.profile_views = ${PINTEREST_CEILING_VALUE} AND cp.profile_views > ${PINTEREST_CEILING_VALUE}) THEN cp.profile_views
+            WHEN chs.profile_views = 0 AND cp.profile_views > 0 THEN cp.profile_views
+            WHEN chs.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+              AND cp.profile_views > ${PINTEREST_CEILING_VALUE}
+              AND ${noLaterSub10mViewsSql} THEN cp.profile_views
+            WHEN chs.profile_views = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE}
             ELSE chs.profile_views
           END,
           total_pins = CASE WHEN chs.total_pins = 0 AND cp.total_pins > 0 THEN cp.total_pins ELSE chs.total_pins END,
@@ -91,8 +121,10 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
             OR (chs.profile_views = 0 AND cp.profile_views > 0)
             OR (chs.total_pins = 0 AND cp.total_pins > 0)
             OR (chs.total_boards = 0 AND cp.total_boards > 0)
-            OR (chs.monthly_reach = ${PINTEREST_CEILING_VALUE} AND cp.monthly_reach > ${PINTEREST_CEILING_VALUE})
-            OR (chs.profile_views = ${PINTEREST_CEILING_VALUE} AND cp.profile_views > ${PINTEREST_CEILING_VALUE})
+            OR chs.monthly_reach = ${PINTEREST_CLAMP_VALUE}
+            OR chs.profile_views = ${PINTEREST_CLAMP_VALUE}
+            OR (chs.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND cp.monthly_reach > ${PINTEREST_CEILING_VALUE} AND ${noLaterSub10mReachSql})
+            OR (chs.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND cp.profile_views > ${PINTEREST_CEILING_VALUE} AND ${noLaterSub10mViewsSql})
           );
       `;
       await sql`

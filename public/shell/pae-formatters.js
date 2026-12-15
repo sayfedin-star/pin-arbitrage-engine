@@ -13,6 +13,8 @@
   if (!win) return;
 
   var ZERO_BASELINE_GROWTH_SENTINEL = 1000000000;
+  var TEN_MILLION_CLAMP = 10000000;
+  var TEN_MILLION_SENTINEL = 10000001;
   var EM_DASH = '\u2014';
   var EN_DASH = '\u2013';
 
@@ -55,15 +57,25 @@
     var num = Number(val);
     return Number.isFinite(num) ? (Math.round(num) || 0).toLocaleString('en-US') : '0';
   }
-  function isAtMetricCap(val, explicitFlag) {
-    if (explicitFlag === true) return true;
+  function isTenMillionClampSentinel(val) {
+    if (isBlankInput(val)) return false;
+    if (typeof val === 'string') {
+      var trimmed = val.trim().toLowerCase().replace(/,/g, '');
+      if (trimmed === '10m+' || trimmed === '10.0m+' || trimmed === '10000000+' || trimmed === '10000001+') return true;
+    }
     var num = Number(val);
-    return Number.isFinite(num) && num >= 10000001;
+    return Number.isFinite(num) && (num === TEN_MILLION_CLAMP || num === TEN_MILLION_SENTINEL);
+  }
+  function isAtMetricCap(val, explicitFlag) {
+    var num = Number(val);
+    if (!isBlankInput(val) && Number.isFinite(num) && num > TEN_MILLION_SENTINEL) return false;
+    if (explicitFlag === true) return true;
+    return isTenMillionClampSentinel(val);
   }
   function formatCeilingDelta(deltaVal, metricVal, options) {
     var opts = typeof options === 'string' ? { suffix: options } : (options && typeof options === 'object' ? options : {});
     if (isAtMetricCap(metricVal, opts.atCap) || (opts.prevVal !== undefined && isAtMetricCap(opts.prevVal))) {
-      return opts.compact ? EM_DASH : (opts.capLabel || 'At 10M+ cap');
+      return opts.capLabel || EM_DASH;
     }
     return formatDelta(deltaVal, typeof opts.suffix === 'string' ? opts.suffix : '');
   }
@@ -104,9 +116,9 @@
   function formatCompactNum(val, decimals) { return formatNumber(val, { compact: true, decimals: decimals !== undefined ? decimals : 1 }); }
   function formatCeilingMetric(val, options) {
     if (isBlankInput(val)) return EM_DASH;
+    if (isTenMillionClampSentinel(val)) return '10M+';
     var num = Number(val);
     if (!Number.isFinite(num)) return EM_DASH;
-    if (num >= 10000001) return '10M+';
     var opts = options || {};
     return formatNumber(num, opts.compact ? { compact: true, decimals: opts.decimals } : undefined);
   }

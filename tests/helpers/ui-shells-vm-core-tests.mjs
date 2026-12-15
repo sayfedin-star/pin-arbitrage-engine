@@ -119,8 +119,11 @@ export async function runCoreShellAndPaletteVmTests() {
   assert.equal(shellWin.PAE.safeColor('#f0a'), '#ff00aa');
   assert.equal(shellWin.PAE.safeColor('rgb(1,2,3)', '#6366f1'), '#6366f1');
   assert.equal(shellWin.PAE.safeColor('#12345678', '#6366f1'), '#6366f1');
+  assert.equal(shellWin.PAE.formatCeilingMetric(10000000), '10M+');
   assert.equal(shellWin.PAE.formatCeilingMetric(10000001), '10M+');
-  assert.equal(shellWin.PAE.formatCeilingMetric(12500000, { compact: true }), '10M+');
+  assert.equal(shellWin.PAE.formatCeilingMetric(12500000, { compact: true }), '12.5M');
+  assert.equal(shellWin.PAE.formatCeilingMetric(60154441), '60,154,441');
+  assert.equal(shellWin.PAE.formatCeilingMetric(60154441, { compact: true }), '60.2M');
   assert.equal(shellWin.PAE.formatCeilingMetric(4200, { compact: true }), '4.2K');
   assert.equal(shellWin.PAE.formatCeilingMetric('   '), '—');
   assert.equal(shellWin.PAE.formatSignedDelta(4200, { compact: true }), '+4.2K');

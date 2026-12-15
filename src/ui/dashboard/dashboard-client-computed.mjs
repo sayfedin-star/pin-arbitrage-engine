@@ -35,8 +35,8 @@ export function getDashboardClientComputedMembers() {
             is_verified_merchant: d.is_verified_merchant === true || p.is_verified_merchant === true || c.is_verified_merchant === true,
             is_removed_404: d.is_removed_404 === true || p.is_removed_404 === true || c.is_removed_404 === true,
             removed_at: d.removed_at || p.removed_at || c.removed_at || null,
-            at_reach_cap: d.at_reach_cap === true || p.at_reach_cap === true || c.at_reach_cap === true,
-            at_views_cap: d.at_views_cap === true || p.at_views_cap === true || c.at_views_cap === true,
+            at_reach_cap: this.isAtMetricCap(p.monthly_reach ?? c.monthly_reach, d.at_reach_cap === true || p.at_reach_cap === true || c.at_reach_cap === true),
+            at_views_cap: this.isAtMetricCap(p.profile_views ?? c.profile_views, d.at_views_cap === true || p.at_views_cap === true || c.at_views_cap === true),
             last_pin_at: d.last_pin_at || p.last_pin_at || p.last_pin_date || null,
             oldest_board_at: d.oldest_board_at || p.oldest_board_at || null,
             oldest_indexed_pin_at: d.oldest_indexed_pin_at || p.oldest_indexed_pin_at || null,
@@ -105,6 +105,10 @@ export function getDashboardClientComputedMembers() {
             }
             if (sortMode === 'pins_desc') {
               return (Number(b.total_pins) || 0) - (Number(a.total_pins) || 0);
+            }
+            if (sortMode === 'boards_desc') {
+              const bDiff = (Number(b.total_boards) || 0) - (Number(a.total_boards) || 0);
+              return bDiff !== 0 ? bDiff : tieBreak(a, b);
             }
             return tieBreak(a, b);
           });
@@ -281,10 +285,13 @@ export function getDashboardClientComputedMembers() {
           const earliest = slice[slice.length - 1];
           const reachAtCap = this.isAtMetricCap(latest.monthly_reach, latest.at_reach_cap) || this.isAtMetricCap(earliest.monthly_reach, earliest.at_reach_cap);
           const viewsAtCap = this.isAtMetricCap(latest.profile_views, latest.at_views_cap) || this.isAtMetricCap(earliest.profile_views, earliest.at_views_cap);
+          const reachDiff = Number(latest.monthly_reach || 0) - Number(earliest.monthly_reach || 0);
+          const viewsDiff = Number(latest.profile_views || 0) - Number(earliest.profile_views || 0);
+          const pinsDiff = Number(latest.total_pins || 0) - Number(earliest.total_pins || 0);
           return {
-            reach: reachAtCap ? 'At 10M+ cap' : this.formatDelta(Number(latest.monthly_reach || 0) - Number(earliest.monthly_reach || 0)),
-            views: viewsAtCap ? 'At 10M+ cap' : this.formatDelta(Number(latest.profile_views || 0) - Number(earliest.profile_views || 0)),
-            pins: this.formatDelta(Number(latest.total_pins || 0) - Number(earliest.total_pins || 0))
+            reach: (reachAtCap || reachDiff === 0) ? '—' : this.formatDelta(reachDiff),
+            views: (viewsAtCap || viewsDiff === 0) ? '—' : this.formatDelta(viewsDiff),
+            pins: pinsDiff === 0 ? '—' : this.formatDelta(pinsDiff)
           };
         },
 

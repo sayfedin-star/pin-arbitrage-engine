@@ -61,6 +61,11 @@ export async function creatorsCrudRoutesPlugin(app) {
   app.get('/api/creators', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const search = searchParams.get('search') || '';
+    const rawSort = String(searchParams.get('sort') || 'gain_24h_desc').trim().toLowerCase();
+    const ALLOWED_SORTS = new Set([
+      'gain_24h_desc', 'audience_desc', 'impressions_24h_desc', 'impressions_desc', 'pins_desc', 'boards_desc'
+    ]);
+    const sort = ALLOWED_SORTS.has(rawSort) ? rawSort : 'gain_24h_desc';
     const limit = clampLimit(searchParams.get('limit'), 5000, 5000);
     const offset = Math.max(0, parseInt(searchParams.get('offset'), 10) || 0);
     const numericWid = resolveEffectiveWorkspaceId(workspaceId);
@@ -72,6 +77,7 @@ export async function creatorsCrudRoutesPlugin(app) {
       workspace_scope: 1,
       folder_id: folderCheck.folderId || 0,
       search,
+      ...(sort !== 'gain_24h_desc' ? { sort } : {}),
       limit,
       offset
     });
@@ -80,7 +86,7 @@ export async function creatorsCrudRoutesPlugin(app) {
       const data = await getCreatorCachedOrFetch(cacheKey, async () => {
         const [overview, competitors] = await Promise.all([
           getCompetitorsOverview(sql, { workspaceId: numericWid, folderId: folderCheck.folderId }),
-          listCompetitors(sql, { search, limit, offset, workspaceId: numericWid, folderId: folderCheck.folderId })
+          listCompetitors(sql, { search, sort, limit, offset, workspaceId: numericWid, folderId: folderCheck.folderId })
         ]);
         return { overview, competitors, workspace_id: numericWid, workspace_scoped: true };
       }, { ttlMs: 8000, staleMs: 30000, forceRefresh: isAuthenticatedRequest(request) && bypass });

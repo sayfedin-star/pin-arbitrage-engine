@@ -101,11 +101,14 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     const F = rig.win.PAEFormatters;
     assert.equal(F.formatNumberSafe(null), '0');
     assert.equal(F.formatNumberSafe(1420), '1,420');
+    assert.equal(F.isAtMetricCap(10_000_000), true);
     assert.equal(F.isAtMetricCap(10_000_001), true);
     assert.equal(F.isAtMetricCap(9_999_999), false);
+    assert.equal(F.isAtMetricCap(33_057_918), false);
     assert.equal(F.isAtMetricCap(500, true), true);
-    assert.equal(F.formatCeilingDelta(0, 10_000_001, { suffix: ' vs prev' }), 'At 10M+ cap');
+    assert.equal(F.formatCeilingDelta(0, 10_000_001, { suffix: ' vs prev' }), '—');
     assert.equal(F.formatCeilingDelta(250, 500_000, { suffix: ' vs prev' }), '+250 vs prev');
+    assert.equal(F.formatCeilingDelta(1_899_719, 33_057_918), '+1,899,719');
     assert.equal(F.formatUrlPinAgeLabel({ pin_count: 1, pin_age_label: '24d old' }), '24d old');
     assert.equal(F.formatUrlPinAgeLabel({ pin_count: 1, latest_pin_age_days: 19 }), '19d old');
     assert.equal(F.formatUrlPinAgeLabel({ pin_count: 3, latest_pin_age_days: 5, age_span_days: 40 }), 'Latest: 5d old · Span: 40d');
@@ -128,7 +131,7 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
   it('2. enforces Creators Directory badges, zero-404 domains, Removed · 404, Verified Merchant, pin coverage & 10M+ ceiling honesty', async () => {
     const dashHtml = getDashboardHtml();
     assert.ok(dashHtml.includes('Removed · 404'), 'SSR must render Removed · 404 badge template');
-    assert.ok(dashHtml.includes('At 10M+ cap'), 'SSR must render At 10M+ cap ceiling badge template');
+    assert.equal(/At 10M\+ cap/i.test(dashHtml), false, 'SSR must purge legacy At 10M+ cap badges across all Creators UI surfaces');
     assert.ok(dashHtml.includes('Verified Merchant'), 'Profile header must preserve corporate Verified Merchant badge');
     assert.ok(dashHtml.includes('c.has_domain_dossier === true'), 'Creators directory DOMAIN link must gate /domains/:domain strictly on has_domain_dossier === true');
     assert.ok(dashHtml.includes('c.verified_domain === true'), 'Creators directory Verified badge must gate strictly on verified_domain === true');
@@ -187,8 +190,8 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     assert.equal(rows[1].views_at_cap, true);
     assert.equal(rows[1].delta_reach, null, 'Capped snapshot must suppress misleading 0 delta_reach');
     assert.equal(rows[1].delta_views, null, 'Capped snapshot must suppress misleading 0 delta_views');
-    assert.equal(app.creatorSnapshotsNetChange.reach, 'At 10M+ cap');
-    assert.equal(app.creatorSnapshotsNetChange.views, 'At 10M+ cap');
+    assert.equal(app.creatorSnapshotsNetChange.reach, '—');
+    assert.equal(app.creatorSnapshotsNetChange.views, '—');
     assert.equal(app.creatorSnapshotsNetChange.pins, '+38');
     assert.equal(app.creatorMoMStats.reach.atCap, true);
     assert.equal(app.creatorMoMStats.views.atCap, true);
