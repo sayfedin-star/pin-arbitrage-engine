@@ -6,11 +6,21 @@
  * Node-managed `cloudflared access tcp` lifecycle wrapper (0 orphan PIDs, < 450 LOC).
  */
 
-import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import { COMPACT_MATRIX_BYTE_THRESHOLD, parseBoolFlag, resolveDynamicFleetWorkerCount } from './fleet-matrix.mjs';
+import {
+  probePgWireHandshake,
+  createDbWsTunnelServer,
+  redactTunnelSecrets
+} from './db-ws-tunnel-client.mjs';
+import {
+  resolveTunnelTransportTier,
+  runWsTunnelDaemonFromEnv,
+  runTunnelCliLauncher,
+  runManagedCloudflaredChild
+} from './db-ws-tunnel-launcher.mjs';
 
 export const MAX_TAXONOMY_SHARDS = 20;
 export const INSTABOX_WAKE_DEFAULTS = Object.freeze({
@@ -31,7 +41,6 @@ export const INSTABOX_WAKE_DEFAULTS = Object.freeze({
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5432;
-const DEFAULT_DB_HOSTNAME = 'db.hymum.com';
 const DEFAULT_PID_FILE = '/tmp/pae-cloudflared.pid';
 const SAFE_SHELL_TOKEN_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -134,15 +143,18 @@ export async function probeInstaBoxPostgresReady(opts = {}) {
   const sleepFn = typeof opts.sleepFn === 'function' ? opts.sleepFn : waitMs;
   const maxAttempts = resolvePosInt(opts.pgReadyMaxAttempts, INSTABOX_WAKE_DEFAULTS.pgReadyMaxAttempts);
   const retryDelayMs = resolveNonNegMs(opts.pgReadyRetryDelayMs, INSTABOX_WAKE_DEFAULTS.pgReadyRetryDelayMs);
-  const timeoutMs = resolvePosInt(opts.requestTimeoutMs, 20_000);
+  const timeoutMs = resolvePosInt(opts.requestTimeoutMs, 65_000);
   const pgContainer = sanitizeShellToken(opts.pgContainerName, INSTABOX_WAKE_DEFAULTS.pgContainerName);
   const pgUser = sanitizeShellToken(opts.pgUser, INSTABOX_WAKE_DEFAULTS.pgUser);
   const pgDatabase = sanitizeShellToken(opts.pgDatabase, INSTABOX_WAKE_DEFAULTS.pgDatabase);
 
   const probeCmd =
     `docker exec ${pgContainer} pg_isready -U ${pgUser} -d ${pgDatabase} >/dev/null 2>&1 ` +
-    `&& docker exec ${pgContainer} psql -U ${pgUser} -d ${pgDatabase} -tAc "SELECT 1;" 2>/dev/null | grep -qx "1"`;
-  const payload = JSON.stringify({ argv: ['bash', '-lc', probeCmd], noHistory: true, timeoutSeconds: 15 });
+    `&& docker exec ${pgContainer} psql -U ${pgUser} -d ${pgDatabase} -tAc "SELECT 1;" 2>/dev/null | grep -qx "1" ` +
+    '&& { ok=0; i=0; while [ "$i" -lt 20 ]; do ' +
+    'hc=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" "http://127.0.0.1:3000/api/health" 2>/dev/null || echo 000); ' +
+    'if [ "$hc" = "200" ]; then ok=1; break; fi; i=$((i + 1)); [ "$i" -lt 20 ] && sleep 2; done; [ "$ok" = "1" ]; }';
+  const payload = JSON.stringify({ argv: ['bash', '-lc', probeCmd], noHistory: true, timeoutSeconds: 55 });
   const execUrl = `${apiBaseUrl}/machines/${encodeURIComponent(machineId)}/exec`;
   const headers = { Authorization: `Bearer ${apiKey}`, 'X-API-Key': apiKey, 'Content-Type': 'application/json' };
 
@@ -307,7 +319,7 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
   const pgProbeOpts = {
     env, apiKey, machineId, apiBaseUrl, fetchImpl, sleepFn,
     pgReadyMaxAttempts: opts.pgReadyMaxAttempts, pgReadyRetryDelayMs: opts.pgReadyRetryDelayMs,
-    requestTimeoutMs: Math.max(requestTimeoutMs, 20_000),
+    requestTimeoutMs: Math.max(requestTimeoutMs, 65_000),
     pgContainerName: opts.pgContainerName, pgUser: opts.pgUser, pgDatabase: opts.pgDatabase
   };
   let pgProbe = await probeInstaBoxPostgresReady(pgProbeOpts);
@@ -330,22 +342,6 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
   };
 }
 
-function probeTcpPort(host, port, timeoutMs = 500) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const sock = net.connect({ host, port, timeout: timeoutMs });
-    const done = (ok) => { if (!settled) { settled = true; sock.destroy(); resolve(ok); } };
-    sock.once('connect', () => done(true));
-    sock.once('timeout', () => done(false));
-    sock.once('error', () => done(false));
-  });
-}
-
-function removePidFileSafe(pidFile) {
-  if (!pidFile) return;
-  try { fs.rmSync(pidFile, { force: true }); } catch (_) {}
-}
-
 export async function withManagedCloudflaredTunnel(fn, opts = {}) {
   if (typeof fn !== 'function') throw new TypeError('withManagedCloudflaredTunnel requires a callback function.');
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
@@ -365,74 +361,94 @@ export async function withManagedCloudflaredTunnel(fn, opts = {}) {
     });
   }
 
-  const cfClientId = String(opts.cfAccessClientId ?? env.CF_ACCESS_CLIENT_ID ?? '').trim();
-  const cfClientSecret = String(opts.cfAccessClientSecret ?? env.CF_ACCESS_CLIENT_SECRET ?? '').trim();
-  const explicitDbHost = String(opts.dbHostname ?? env.DB_HOSTNAME ?? '').trim();
-  if (!cfClientId || !cfClientSecret) return await fn({ tunnelSpawned: false, reusedExisting: false, pid: null });
+  const plan = resolveTunnelTransportTier({
+    env,
+    databaseUrl: opts.databaseUrl,
+    appPublicUrl: opts.appPublicUrl,
+    apiSecretKey: opts.apiSecretKey,
+    cfAccessClientId: opts.cfAccessClientId,
+    cfAccessClientSecret: opts.cfAccessClientSecret,
+    dbHostname: opts.dbHostname,
+    host: opts.host,
+    port: opts.port
+  });
+  if (plan.tier === 'direct') return await fn({ tunnelSpawned: false, reusedExisting: false, pid: null });
 
-  const host = String(opts.host ?? DEFAULT_HOST).trim() || DEFAULT_HOST;
-  const port = Number(opts.port ?? DEFAULT_PORT) || DEFAULT_PORT;
-  const dbHostname = explicitDbHost || DEFAULT_DB_HOSTNAME;
-  const probeFn = typeof opts.probePortFn === 'function' ? opts.probePortFn : probeTcpPort;
-  const spawnFn = typeof opts.spawnFn === 'function' ? opts.spawnFn : spawn;
-  const readyTimeoutMs = Math.max(200, Number(opts.readyTimeoutMs ?? 20_000) || 20_000);
-  const pollIntervalMs = Math.max(10, Number(opts.pollIntervalMs ?? 150) || 150);
-  const killGraceMs = Math.max(20, Number(opts.killGraceMs ?? 500) || 500);
-  const pidFile = opts.pidFile !== undefined ? opts.pidFile : (process.platform === 'win32' ? null : DEFAULT_PID_FILE);
-  if (await probeFn(host, port, 400)) return await fn({ tunnelSpawned: false, reusedExisting: true, pid: null });
+  const host = plan.target.host || DEFAULT_HOST;
+  const port = plan.target.port === 0 ? 0 : (plan.target.port || DEFAULT_PORT);
+  const probeFn = typeof opts.probePortFn === 'function' ? opts.probePortFn : probePgWireHandshake;
+  if (port > 0 && await probeFn(host, port, 400)) return await fn({ tunnelSpawned: false, reusedExisting: true, pid: null });
 
-  const childEnv = { ...env, TUNNEL_SERVICE_TOKEN_ID: cfClientId, TUNNEL_SERVICE_TOKEN_SECRET: cfClientSecret };
-  const args = ['access', 'tcp', '--hostname', dbHostname, '--url', `${host}:${port}`];
-  const child = spawnFn(String(opts.binary || 'cloudflared'), args, { env: childEnv, stdio: 'ignore' });
-  child.unref?.();
-
-  let exited = false;
-  let spawnErr = null;
-  let exitCode = null;
-  child.once('exit', (code) => { exited = true; exitCode = code; });
-  child.once('error', (err) => { exited = true; spawnErr = err; });
-  if (pidFile && child.pid) {
-    try { fs.writeFileSync(pidFile, `${child.pid}\n`, { mode: 0o600 }); } catch (_) {}
+  if (plan.tier === 'unconfigured_loopback') {
+    const isImplicitTestMockEnv = opts.env === undefined && env === process.env && (
+      String(process.env.NODE_ENV || '').trim().toLowerCase() === 'test' ||
+      String(process.env.ENVIRONMENT || '').trim().toLowerCase() === 'test'
+    );
+    if (isImplicitTestMockEnv) return await fn({ tunnelSpawned: false, reusedExisting: false, pid: null });
+    throw new Error(redactTunnelSecrets(plan.reason));
   }
 
-  const syncForceKill = () => {
-    if (!exited) { try { child.kill('SIGKILL'); } catch (_) {} }
-    removePidFileSafe(pidFile);
-  };
-  let tornDown = false;
-  const teardown = async () => {
-    if (tornDown) return;
-    tornDown = true;
-    process.off('exit', syncForceKill);
-    process.off('SIGTERM', syncForceKill);
-    process.off('SIGINT', syncForceKill);
-    if (!exited) {
-      let graceTimer = null;
-      const exitPromise = new Promise((resolve) => child.once('exit', resolve));
-      const gracePromise = new Promise((resolve) => { graceTimer = setTimeout(resolve, killGraceMs); });
-      try { child.kill('SIGTERM'); } catch (_) {}
-      if (!exited) await Promise.race([exitPromise, gracePromise]);
-      clearTimeout(graceTimer);
-      if (!exited) { try { child.kill('SIGKILL'); } catch (_) {} }
+  if (plan.tier === 'ws_bridge') {
+    const tunnel = await createDbWsTunnelServer({
+      host,
+      port,
+      appPublicUrl: plan.appPublicUrl,
+      apiSecretKey: plan.apiSecretKey,
+      ...(opts.wsTunnelOptions && typeof opts.wsTunnelOptions === 'object' ? opts.wsTunnelOptions : {})
+    });
+    try {
+      return await fn({
+        tunnelSpawned: true,
+        reusedExisting: false,
+        pid: null,
+        transport: 'ws_bridge',
+        host: tunnel.host,
+        port: tunnel.port
+      });
+    } finally {
+      await tunnel.close();
     }
-    removePidFileSafe(pidFile);
-  };
-  process.once('exit', syncForceKill);
-  process.once('SIGTERM', syncForceKill);
-  process.once('SIGINT', syncForceKill);
+  }
 
-  try {
-    const deadline = Date.now() + readyTimeoutMs;
-    let ready = false;
-    while (Date.now() < deadline) {
-      if (spawnErr) throw new Error(`cloudflared spawn failed: ${spawnErr.message}`);
-      if (exited) throw new Error(`cloudflared exited before TCP ${host}:${port} became ready (code=${exitCode}).`);
-      if (await probeFn(host, port, 400)) { ready = true; break; }
-      await waitMs(pollIntervalMs);
-    }
-    if (!ready) throw new Error(`Timed out after ${readyTimeoutMs}ms waiting for cloudflared on ${host}:${port}.`);
-    return await fn({ tunnelSpawned: true, reusedExisting: false, pid: child.pid ?? null });
-  } finally {
-    await teardown();
+  return await runManagedCloudflaredChild(fn, {
+    env,
+    host,
+    port,
+    dbHostname: plan.dbHostname,
+    cfClientId: plan.cfClientId,
+    cfClientSecret: plan.cfClientSecret,
+    probeFn,
+    ...(typeof opts.spawnFn === 'function' ? { spawnFn: opts.spawnFn } : {}),
+    binary: opts.binary || 'cloudflared',
+    readyTimeoutMs: Math.max(200, Number(opts.readyTimeoutMs ?? 20_000) || 20_000),
+    pollIntervalMs: Math.max(10, Number(opts.pollIntervalMs ?? 150) || 150),
+    killGraceMs: Math.max(20, Number(opts.killGraceMs ?? 500) || 500),
+    pidFile: opts.pidFile !== undefined ? opts.pidFile : (process.platform === 'win32' ? null : DEFAULT_PID_FILE)
+  });
+}
+
+const isDirectMain = Boolean(
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+);
+
+if (isDirectMain) {
+  if (process.env.PAE_WS_TUNNEL_DAEMON === '1') {
+    runWsTunnelDaemonFromEnv().catch((err) => {
+      console.error('[db-ws-tunnel:daemon] Fatal error:', redactTunnelSecrets(err?.message || String(err)));
+      process.exit(1);
+    });
+  } else {
+    runTunnelCliLauncher({
+      entryScriptPath: fileURLToPath(import.meta.url),
+      argv: process.argv.slice(2),
+      env: process.env,
+      ensureInstaBoxReadyFn: ensureInstaBoxMachineReady
+    })
+      .then((res) => { process.exit(res?.exitCode ?? 1); })
+      .catch((err) => {
+        console.error('[db-tunnel-cli] Fatal error:', redactTunnelSecrets(err?.message || String(err)));
+        process.exit(1);
+      });
   }
 }

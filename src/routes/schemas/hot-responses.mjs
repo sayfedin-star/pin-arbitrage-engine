@@ -37,7 +37,7 @@ export const HEALTH_RESPONSE_200_SCHEMA = openObject({
   ...propsOf(STR, ['status', 'server', 'database', 'topology', 'commit', 'timestamp']),
   ...propsOf(FLEX_OBJ, ['database_pool', 'pool']),
   uptime_seconds: NUM,
-  ...propsOf(INT, ['active_http_requests', 'seconds_since_last_request']),
+  ...propsOf(INT, ['active_http_requests', 'active_db_bridge_sockets', 'seconds_since_last_request']),
   background_queue: openObject(propsOf(INT, ['pending', 'active', 'max_pending']), { nullable: true }),
   error: NULLABLE_STR
 });
