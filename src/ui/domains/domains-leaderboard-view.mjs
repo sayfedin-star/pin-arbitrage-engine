@@ -1,5 +1,5 @@
 /**
- * Domain Radar Leaderboard View — Executive KPI Strip, 2-Tier Control Bar & 6-Column Domain Table
+ * Domain Radar Leaderboard View — Executive KPI Strip, Free-Form Filter Bar & Pure 5-Column Domain Table
  * (`src/ui/domains/domains-leaderboard-view.mjs`)
  */
 
@@ -9,10 +9,10 @@ const KPI_INTERACTIVE = 'pae-card p-4 flex flex-col gap-1 cursor-pointer transit
 const ACTIVE_RING = "border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20";
 const INACTIVE_BORDER = "border-slate-200 dark:border-slate-800";
 const FILTER_SEL = 'pae-input w-full bg-slate-50 dark:bg-slate-950 rounded-lg px-2 py-1.5 font-medium cursor-pointer';
+const THRESHOLD_INPUT = 'pae-input pae-num w-full bg-slate-50 dark:bg-slate-950 rounded-lg px-2.5 py-1.5 pr-7 font-medium';
 const SEG_BTN = 'px-2.5 py-1 rounded-lg font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
 const SEG_ON = 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs';
 const SEG_OFF = 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100';
-const ACT_ITEM = 'px-3.5 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 disabled:opacity-40 transition flex items-center justify-between cursor-pointer';
 const SORT_TH = 'py-3 px-4 font-semibold cursor-pointer hover:text-slate-900 dark:hover:text-slate-100 transition-colors';
 
 function renderDomainTypeBtn(key, label, title = '') {
@@ -23,6 +23,13 @@ function renderFilterSelect(model, ariaLabel, changeExpr, options, activeExpr = 
   const clsAttr = activeExpr ? ` :class="${activeExpr} ? 'border-slate-900 dark:border-slate-100' : ''"` : '';
   const optsHtml = options.map(([val, text]) => `<option value="${val}">${text}</option>`).join('');
   return `<div><select x-model="${model}" aria-label="${ariaLabel}" @change="${changeExpr}" class="${FILTER_SEL}"${clsAttr}>${optsHtml}</select></div>`;
+}
+
+function renderThresholdInput({ model, ariaLabel, placeholder, inputmode, clearFn, clearAriaLabel, activeExpr }) {
+  return `<div class="relative">
+          <input type="number" min="0" step="any" inputmode="${inputmode}" x-model="${model}" @input.debounce.400ms="applyThresholdFilters()" @keydown.enter.prevent="applyThresholdFilters()" placeholder="${placeholder}" aria-label="${ariaLabel}" class="${THRESHOLD_INPUT}" :class="${activeExpr} ? 'border-slate-900 dark:border-slate-100' : ''">
+          <button x-show="${activeExpr}" type="button" aria-label="${clearAriaLabel}" @click="${clearFn}()" class="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 cursor-pointer"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+        </div>`;
 }
 
 function renderDomainsLeaderboardControlsHtml() {
@@ -69,27 +76,18 @@ function renderDomainsLeaderboardControlsHtml() {
           </div>
         </div>
 
-        <div class="flex items-center gap-2" x-data="{ actionsOpen: false }" @click.away="actionsOpen = false">
-          <div class="relative">
-            <button type="button" @click="actionsOpen = !actionsOpen" :aria-expanded="actionsOpen" class="pae-btn px-3 py-1.5 font-semibold shadow-2xs">
-              <span>Actions</span>
-              <i data-lucide="chevron-down" class="w-3.5 h-3.5 transition-transform duration-150" :class="actionsOpen ? 'rotate-180' : ''" aria-hidden="true"></i>
-              <template x-if="globalEnriching || globalAdsEnriching || batchEnriching || batchAdsEnriching || exportingCsv">
-                <span class="w-2 h-2 rounded-full bg-slate-900 dark:bg-slate-100 animate-pulse" aria-hidden="true"></span>
-              </template>
+        <template x-if="scopedFolderId">
+          <div class="flex items-center gap-2">
+            <button type="button" @click="downloadDomainsCsv()" :disabled="exportingCsv || loading" class="pae-btn px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 font-semibold disabled:opacity-50" title="Export up to 10,000 matching domains to CSV">
+              <i data-lucide="download" class="w-3.5 h-3.5 pae-muted" aria-hidden="true"></i>
+              <span x-text="exportingCsv ? 'Exporting...' : 'Export CSV'">Export CSV</span>
             </button>
-
-            <div x-show="actionsOpen" x-cloak x-transition:enter="transition ease-out duration-100" x-transition:enter-start="transform opacity-0 scale-95" x-transition:enter-end="transform opacity-100 scale-100" x-transition:leave="transition ease-in duration-75" x-transition:leave-start="transform opacity-100 scale-100" x-transition:leave-end="transform opacity-0 scale-95" class="absolute right-0 mt-1.5 w-56 pae-card shadow-xl py-1.5 z-40 text-xs flex flex-col font-medium">
-              <button type="button" @click="batchEnrichVisible(); actionsOpen = false" :disabled="batchEnriching || globalEnriching" class="${ACT_ITEM}"><span>Verify Page WHOIS</span><span x-show="batchEnriching" class="inline-flex"><i data-lucide="loader-2" class="w-3 h-3 animate-spin" aria-hidden="true"></i></span></button>
-              <button type="button" @click="batchEnrichAdsVisible(); actionsOpen = false" :disabled="batchAdsEnriching || globalAdsEnriching" class="${ACT_ITEM}"><span>Scan Page Ads.txt</span><span x-show="batchAdsEnriching" class="inline-flex"><i data-lucide="loader-2" class="w-3 h-3 animate-spin" aria-hidden="true"></i></span></button>
-              <div class="h-px bg-slate-100 dark:bg-slate-800 my-1"></div>
-              <button type="button" @click="toggleGlobalEnrichment(); actionsOpen = false" class="${ACT_ITEM}"><span x-text="globalEnriching ? 'Pause Auto-Age' : 'Auto-Verify All Ages'">Auto-Verify All Ages</span><span x-show="globalEnriching" class="text-[10px] pae-muted pae-num font-bold" x-text="(globalStats.percent_complete || 0) + '%'"></span></button>
-              <button type="button" @click="toggleGlobalAdsEnrichment(); actionsOpen = false" class="${ACT_ITEM}"><span x-text="globalAdsEnriching ? 'Pause Auto-Ads' : 'Auto-Verify All Ads'">Auto-Verify All Ads</span><span x-show="globalAdsEnriching" class="text-[10px] pae-muted pae-num font-bold" x-text="(globalAdsStats.percent_complete || 0) + '%'"></span></button>
-              <div class="h-px bg-slate-100 dark:bg-slate-800 my-1"></div>
-              <button type="button" @click="downloadDomainsCsv(); actionsOpen = false" :disabled="exportingCsv" class="${ACT_ITEM}"><span x-text="exportingCsv ? 'Exporting CSV...' : 'Export CSV'">Export CSV</span><span x-show="exportingCsv" class="inline-flex"><i data-lucide="loader-2" class="w-3 h-3 animate-spin" aria-hidden="true"></i></span><span x-show="!exportingCsv" class="text-[10px] text-slate-400 pae-num">.csv</span></button>
-            </div>
+            <button type="button" @click="refreshDomains()" :disabled="refreshingRollup || loading" class="pae-btn-pri px-3 py-1.5 rounded-lg disabled:opacity-50">
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="(refreshingRollup || loading) ? 'animate-spin' : ''" aria-hidden="true"></i>
+              <span x-text="refreshingRollup ? 'Refreshing...' : 'Refresh'">Refresh</span>
+            </button>
           </div>
-        </div>
+        </template>
       </div>
 
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 items-center" :class="scopedFolderId ? 'lg:grid-cols-7' : 'lg:grid-cols-4'">
@@ -114,12 +112,24 @@ function renderDomainsLeaderboardControlsHtml() {
           ['all', 'Any Rank'], ['top3', 'Top 3'], ['top5', 'Top 5'], ['top10', 'Top 10'], ['top20', 'Top 20'],
           ['displaced', 'Displaced'], ['bleeding', 'Decaying (30%+)']
         ], "rankFilter !== 'all'")}
-        ${renderFilterSelect('savesFilter', 'Filter by cumulative saves', 'applyModularFilter()', [
-          ['all', 'Any Saves'], ['ge_500', '500+ saves'], ['ge_1k', '1k+ saves'], ['ge_5k', '5k+ saves'], ['ge_10k', '10k+ saves'], ['ge_50k', '50k+ saves']
-        ], "savesFilter !== 'all'")}
-        ${renderFilterSelect('velocityFilter', 'Filter by daily velocity', 'applyModularFilter()', [
-          ['all', 'Any Daily Velocity'], ['vel_5', '+5/d+'], ['vel_20', '+20/d+'], ['vel_50', '+50/d+'], ['vel_100', '+100/d+']
-        ], "velocityFilter !== 'all'")}
+        ${renderThresholdInput({
+          model: 'minSaves',
+          ariaLabel: 'Minimum saves',
+          placeholder: 'Min Saves',
+          inputmode: 'numeric',
+          clearFn: 'clearMinSaves',
+          clearAriaLabel: 'Clear minimum saves',
+          activeExpr: 'hasMinSavesFilter()'
+        })}
+        ${renderThresholdInput({
+          model: 'minVelocity',
+          ariaLabel: 'Minimum daily velocity',
+          placeholder: 'Min +/d',
+          inputmode: 'decimal',
+          clearFn: 'clearMinVelocity',
+          clearAriaLabel: 'Clear minimum daily velocity',
+          activeExpr: 'hasMinVelocityFilter()'
+        })}
         ${renderFilterSelect('sortBy', 'Sort domains by', 'loadDomains(true)', [
           ['visibility', 'Sort: Visibility'], ['age_asc', 'Sort: Youngest'], ['pins_count', 'Sort: Pins'], ['saves', 'Sort: Saves'],
           ['velocity', 'Sort: Total Daily Velocity'], ['avg_rank', 'Sort: Best Rank'], ['multiplier', 'Sort: Multiplier'],
@@ -141,7 +151,7 @@ export function getDomainsLeaderboardViewHtml({ hasInitialDomain = false } = {})
 
 ${renderDomainsLeaderboardControlsHtml()}
 
-    <!-- DOMAINS LEADERBOARD TABLE (6 COLUMNS) -->
+    <!-- DOMAINS LEADERBOARD TABLE (5 COLUMNS) -->
     <div class="pae-card overflow-hidden flex flex-col">
       <div class="px-5 py-4 border-b pae-border flex items-center justify-between flex-wrap gap-2">
         <div class="flex items-center gap-2">
@@ -152,46 +162,6 @@ ${renderDomainsLeaderboardControlsHtml()}
         <div class="text-xs pae-muted pae-num" x-text="'Page ' + currentPage + ' of ' + totalPages"></div>
       </div>
 
-      <template x-if="globalEnriching">
-        <div class="px-5 py-3 bg-slate-50 dark:bg-slate-950 border-b pae-border flex flex-col gap-2">
-          <div class="flex items-center justify-between text-xs pae-num flex-wrap gap-2">
-            <div class="flex items-center gap-2">
-              <i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin text-slate-600 dark:text-slate-300 shrink-0" aria-hidden="true"></i>
-              <span class="font-bold pae-text">WHOIS Verification In Progress:</span>
-              <span class="text-slate-600 dark:text-slate-300" x-text="formatNumber(globalStats.checked_domains) + ' / ' + formatNumber(globalStats.total_domains) + ' (' + (globalStats.percent_complete || 0) + '%)'"></span>
-            </div>
-            <div class="flex items-center gap-3">
-              <span class="text-slate-700 dark:text-slate-300 font-semibold" x-text="formatNumber(globalStats.resolved_domains) + ' resolved'"></span>
-              <span class="pae-muted" x-text="formatNumber(globalStats.failed_domains) + ' shielded'"></span>
-              <span class="pae-muted" x-text="formatNumber(globalStats.unchecked_domains) + ' remaining'"></span>
-              <button type="button" @click="stopGlobalEnrichment()" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold gap-1"><i data-lucide="pause" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Pause</span></button>
-            </div>
-          </div>
-          <div class="w-full bg-slate-200 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden"><div class="bg-slate-900 dark:bg-slate-100 h-full transition-all duration-500" :style="'width: ' + (globalStats.percent_complete || 0) + '%'"></div></div>
-        </div>
-      </template>
-
-      <template x-if="globalAdsEnriching">
-        <div class="px-5 py-3 bg-slate-50 dark:bg-slate-950 border-b pae-border flex flex-col gap-2">
-          <div class="flex items-center justify-between text-xs pae-num flex-wrap gap-2">
-            <div class="flex items-center gap-2">
-              <i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin text-slate-600 dark:text-slate-300 shrink-0" aria-hidden="true"></i>
-              <span class="font-bold pae-text">Ads.txt Verification In Progress:</span>
-              <span class="text-slate-600 dark:text-slate-300" x-text="formatNumber(globalAdsStats.checked_domains) + ' / ' + formatNumber(globalAdsStats.total_domains) + ' (' + (globalAdsStats.percent_complete || 0) + '%)'"></span>
-            </div>
-            <div class="flex items-center gap-2.5 flex-wrap text-slate-600 dark:text-slate-300">
-              <span x-text="formatNumber(globalAdsStats.raptive_count) + ' Raptive'"></span>
-              <span x-text="formatNumber(globalAdsStats.mediavine_count) + ' Mediavine'"></span>
-              <span x-text="formatNumber(globalAdsStats.journey_count) + ' Journey'"></span>
-              <span x-text="formatNumber(globalAdsStats.adsense_count) + ' AdSense'"></span>
-              <span class="pae-muted" x-text="formatNumber(globalAdsStats.unchecked_domains) + ' remaining'"></span>
-              <button type="button" @click="stopGlobalAdsEnrichment()" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold gap-1"><i data-lucide="pause" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Pause</span></button>
-            </div>
-          </div>
-          <div class="w-full bg-slate-200 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden"><div class="bg-slate-900 dark:bg-slate-100 h-full transition-all duration-500" :style="'width: ' + (globalAdsStats.percent_complete || 0) + '%'"></div></div>
-        </div>
-      </template>
-
       <div class="overflow-x-auto">
         <table class="w-full text-left text-xs border-collapse min-w-[980px]">
           <thead>
@@ -201,16 +171,15 @@ ${renderDomainsLeaderboardControlsHtml()}
               <th @click="toggleSortColumn('pins_count')" role="button" tabindex="0" @keydown.enter.prevent="toggleSortColumn('pins_count')" @keydown.space.prevent="toggleSortColumn('pins_count')" class="${SORT_TH}">Pins &amp; Multiplier</th>
               <th @click="toggleSortColumn('visibility')" role="button" tabindex="0" @keydown.enter.prevent="toggleSortColumn('visibility')" @keydown.space.prevent="toggleSortColumn('visibility')" class="${SORT_TH}">SERP Distribution</th>
               <th @click="toggleSortColumn('saves')" role="button" tabindex="0" @keydown.enter.prevent="toggleSortColumn('saves')" @keydown.space.prevent="toggleSortColumn('saves')" class="${SORT_TH}">Saves &amp; Total Daily Velocity</th>
-              <th class="py-3 px-4 font-semibold">Creators &amp; Actions</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100 dark:divide-slate-800/80 text-slate-700 dark:text-slate-200">
             <template x-if="loading">
-              <tr><td colspan="6" class="py-12 text-center pae-muted pae-num"><div class="inline-flex items-center gap-2"><i data-lucide="loader-2" class="w-4 h-4 animate-spin shrink-0" aria-hidden="true"></i><span>Loading domain leaderboard...</span></div></td></tr>
+              <tr><td colspan="5" class="py-12 text-center pae-muted pae-num"><div class="inline-flex items-center gap-2"><i data-lucide="loader-2" class="w-4 h-4 animate-spin shrink-0" aria-hidden="true"></i><span>Loading domain leaderboard...</span></div></td></tr>
             </template>
             <template x-if="!loading && loadError">
               <tr>
-                <td colspan="6" class="py-12 text-center pae-num">
+                <td colspan="5" class="py-12 text-center pae-num">
                   <div class="flex flex-col items-center gap-2">
                     <i data-lucide="alert-triangle" class="w-6 h-6 pae-muted" aria-hidden="true"></i>
                     <span class="font-semibold text-slate-800 dark:text-slate-200" x-text="loadError"></span>
@@ -221,7 +190,7 @@ ${renderDomainsLeaderboardControlsHtml()}
             </template>
             <template x-if="!loading && !loadError && visibleDomains().length === 0">
               <tr>
-                <td colspan="6" class="py-12 text-center pae-muted">
+                <td colspan="5" class="py-12 text-center pae-muted">
                   <div class="flex flex-col items-center gap-2">
                     <i data-lucide="search" class="w-6 h-6 text-slate-400" aria-hidden="true"></i>
                     <span class="font-semibold text-slate-700 dark:text-slate-300">No domains match the selected filters</span>

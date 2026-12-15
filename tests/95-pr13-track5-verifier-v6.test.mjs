@@ -234,13 +234,15 @@ describe('95. PR #13 Track 5 — V6 Live Read-Only Verifier Contracts & Multi-Wo
     assert.equal(failMissing3d.pass, false);
   });
 
-  it('evaluates Domain 4-KPI / 6-column contract, organic linkless KPI separation, and non-fatal rollup telemetry', () => {
+  it('evaluates Domain 4-KPI / 5-column contract, organic linkless KPI separation, and non-fatal rollup telemetry', () => {
     const domainsHtml = getDomainsPageHtml('');
     const htmlEval = evaluateDomainsPageContract(domainsHtml);
     assert.equal(htmlEval.pass, true);
     assert.equal(htmlEval.kpiCount, 4);
-    assert.equal(htmlEval.columnCount, 6);
+    assert.equal(htmlEval.columnCount, 5);
     assert.equal(evaluateDomainsPageContract('<table><thead><tr><th>Only 1</th></tr></thead></table>').pass, false);
+    const sixColHtml = domainsHtml.replace(/<\/thead>/i, '').replace(/<thead\b[^>]*>[\s\S]*$/i, '') + '<thead><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th></tr></thead>';
+    assert.equal(evaluateDomainsPageContract(sixColHtml).pass, false, 'Verifier must fail legacy 6-column leaderboard');
 
     const extRow = makeDomainRow('alpha.example');
     const linklessRow = makeDomainRow('uploaded by user');

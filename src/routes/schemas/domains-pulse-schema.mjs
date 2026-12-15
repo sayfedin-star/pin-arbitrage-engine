@@ -46,10 +46,6 @@ export const DOMAINS_LIST_200_SCHEMA = openObject({
       'daily_saves_velocity', 'avg_velocity', 'age_years', 'decay_rate_pct', 'arbitrage_score'
     ]),
     sample_accounts: NULLABLE_STR_ARRAY,
-    sample_accounts_meta: openArrayOf({
-      username: STR,
-      ...propsOf(NULLABLE_BOOL, ['is_tracked_in_workspace', 'is_personal_account', 'is_official_owner'])
-    }, { nullable: true }),
     ...propsOf(NULLABLE_STR, [
       'official_owner_username', 'official_owner_full_name', 'official_owner_source',
       'domain_created_at', 'domain_expires_at', 'age_status',

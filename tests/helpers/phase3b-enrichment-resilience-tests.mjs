@@ -90,19 +90,19 @@ export async function runWhoisMultiTierAndNullWipeTests() {
   });
   assert.deepEqual([t1.source, t1.created, trace1.length], ['verisign', '2017-05-10T00:00:00.000Z', 1]);
 
-  // Tier 1b HTTPS RDAP runs BEFORE Socket WHOIS for ccTLDs
-  const trace1b = [];
-  const t1b = await resolveDomainRegistrationDates('brand-studio.io', {
-    fetchImpl: async (url) => {
-      trace1b.push(url);
-      return new Response(JSON.stringify({
-        events: [{ eventAction: 'created', eventDate: '2019-08-01T00:00:00Z' }]
-      }), { status: 200, headers: { 'content-type': 'application/rdap+json' } });
-    },
-    queryWhoisSocketFn: async () => { trace1b.push('socket'); return null; }
-  });
-  assert.equal(t1b.source, 'https_rdap');
-  assert.equal(trace1b.includes('socket'), false, 'HTTPS RDAP primary must run before Port-43 Socket WHOIS');
+  // Tier 1a direct Identity Digital RDAP (.io) & Tier 1b rdap.org bootstrap (.se) both run BEFORE Socket WHOIS
+  for (const [dom, expectedSource] of [['brand-studio.io', 'identity_digital'], ['brand-studio.se', 'https_rdap']]) {
+    const tr = [];
+    const res = await resolveDomainRegistrationDates(dom, {
+      fetchImpl: async (url) => {
+        tr.push(url);
+        return new Response(JSON.stringify({ events: [{ eventAction: 'created', eventDate: '2019-08-01T00:00:00Z' }] }), { status: 200, headers: { 'content-type': 'application/rdap+json' } });
+      },
+      queryWhoisSocketFn: async () => { tr.push('socket'); return null; }
+    });
+    assert.equal(res.source, expectedSource);
+    assert.equal(tr.includes('socket'), false, `RDAP for ${dom} must run before Port-43 Socket WHOIS`);
+  }
 
   // Tier 2 Port-43 Socket WHOIS fallback when RDAP unavailable/redacted
   const trace2 = [];

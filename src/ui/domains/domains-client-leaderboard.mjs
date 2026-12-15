@@ -195,6 +195,47 @@ export function getDomainsClientLeaderboardMembers() {
           this.loadDomains(true);
         },
 
+        parseThresholdInput(raw) {
+          if (raw === null || raw === undefined) return null;
+          const s = String(raw).trim();
+          if (!s) return null;
+          if (!/^\\d+(?:\\.\\d+)?$/.test(s)) return undefined;
+          const n = Number(s);
+          return Number.isFinite(n) && n >= 0 ? n : undefined;
+        },
+
+        hasMinSavesFilter() {
+          return String(this.minSaves ?? '').trim() !== '';
+        },
+
+        hasMinVelocityFilter() {
+          return String(this.minVelocity ?? '').trim() !== '';
+        },
+
+        applyThresholdFilters() {
+          const parsedSaves = this.parseThresholdInput(this.minSaves);
+          const parsedVel = this.parseThresholdInput(this.minVelocity);
+          if (parsedSaves === undefined || parsedVel === undefined) {
+            this.showToast('Thresholds must be non-negative numbers (e.g. 1000 or 12.5)', 'warning');
+            return;
+          }
+          this.loadDomains(true);
+        },
+
+        clearMinSaves() {
+          if (!this.hasMinSavesFilter() && this.savesFilter === 'all') return;
+          this.minSaves = '';
+          this.savesFilter = 'all';
+          this.loadDomains(true);
+        },
+
+        clearMinVelocity() {
+          if (!this.hasMinVelocityFilter() && this.velocityFilter === 'all') return;
+          this.minVelocity = '';
+          this.velocityFilter = 'all';
+          this.loadDomains(true);
+        },
+
         buildDomainQueryParams({ page = null, limit = null, forceRefresh = false } = {}) {
           const params = new URLSearchParams({
             page: String(page != null ? page : this.currentPage),
@@ -213,8 +254,18 @@ export function getDomainsClientLeaderboardMembers() {
           if (this.selectedAdNetwork && this.selectedAdNetwork !== 'all') params.set('ad_network', this.selectedAdNetwork);
           if (this.ageFilter && this.ageFilter !== 'all') params.set('age_filter', this.ageFilter);
           if (this.rankFilter && this.rankFilter !== 'all') params.set('rank_filter', this.rankFilter);
-          if (this.savesFilter && this.savesFilter !== 'all') params.set('saves_filter', this.savesFilter);
-          if (this.velocityFilter && this.velocityFilter !== 'all') params.set('velocity_filter', this.velocityFilter);
+          const parsedMinSaves = this.parseThresholdInput(this.minSaves);
+          if (parsedMinSaves !== null && parsedMinSaves !== undefined) {
+            params.set('min_saves', String(parsedMinSaves));
+          } else if (this.savesFilter && this.savesFilter !== 'all') {
+            params.set('saves_filter', this.savesFilter);
+          }
+          const parsedMinVel = this.parseThresholdInput(this.minVelocity);
+          if (parsedMinVel !== null && parsedMinVel !== undefined) {
+            params.set('min_velocity', String(parsedMinVel));
+          } else if (this.velocityFilter && this.velocityFilter !== 'all') {
+            params.set('velocity_filter', this.velocityFilter);
+          }
           if (this.sizeFilter && this.sizeFilter !== 'all') params.set('size_filter', this.sizeFilter);
           if (this.logicMode) params.set('logic_mode', this.logicMode);
           return params;
@@ -284,7 +335,13 @@ export function getDomainsClientLeaderboardMembers() {
             const rollupOk = Boolean(res && res.ok && (!rollupData || rollupData.success !== false));
             await this.loadDomains(true, true);
             if (rollupOk && !this.loadError) {
-              this.showToast('Domain intelligence refreshed', 'success');
+              const dispatched = Boolean(rollupData && rollupData.enrichment_dispatch && rollupData.enrichment_dispatch.dispatched === true);
+              this.showToast(
+                dispatched
+                  ? 'Domain intelligence refreshed · background enrichment dispatched'
+                  : 'Domain intelligence refreshed',
+                'success'
+              );
             } else {
               this.showToast('Refresh could not complete; showing latest cached leaderboard', 'warning');
             }
@@ -310,6 +367,8 @@ export function getDomainsClientLeaderboardMembers() {
             this.domainTypeFilter !== 'all' ||
             this.ageFilter !== 'all' ||
             this.rankFilter !== 'all' ||
+            this.hasMinSavesFilter() ||
+            this.hasMinVelocityFilter() ||
             this.savesFilter !== 'all' ||
             this.velocityFilter !== 'all' ||
             this.sizeFilter !== 'all' ||
@@ -346,6 +405,8 @@ export function getDomainsClientLeaderboardMembers() {
           this.selectedAdNetwork = 'all';
           this.ageFilter = 'all';
           this.rankFilter = 'all';
+          this.minSaves = '';
+          this.minVelocity = '';
           this.savesFilter = 'all';
           this.velocityFilter = 'all';
           this.sizeFilter = 'all';

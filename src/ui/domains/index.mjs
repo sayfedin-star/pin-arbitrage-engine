@@ -35,6 +35,10 @@ export function getDomainsPageHtml(initialDomain = '', folderId = '') {
           <a href="/watchlist" class="${navBtn}"><i data-lucide="eye" class="w-3.5 h-3.5 pae-muted" aria-hidden="true"></i><span>Watchlist</span></a>
           <a href="/discover" class="${navBtn}"><i data-lucide="compass" class="w-3.5 h-3.5 pae-muted" aria-hidden="true"></i><span>Discovery</span></a>
           <a href="/campaigns" class="${navBtn}"><i data-lucide="folder-kanban" class="w-3.5 h-3.5 pae-muted" aria-hidden="true"></i><span>Campaigns</span></a>
+          <button type="button" @click="downloadDomainsCsv()" :disabled="exportingCsv || loading" class="${navBtn} disabled:opacity-50" title="Export up to 10,000 matching domains to CSV">
+            <i data-lucide="download" class="w-3.5 h-3.5 pae-muted" aria-hidden="true"></i>
+            <span x-text="exportingCsv ? 'Exporting...' : 'Export CSV'">Export CSV</span>
+          </button>
           <button type="button" @click="refreshDomains()" :disabled="refreshingRollup || loading" class="pae-btn-pri px-3.5 py-1.5 rounded-lg disabled:opacity-50">
             <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="(refreshingRollup || loading) ? 'animate-spin' : ''" aria-hidden="true"></i>
             <span x-text="refreshingRollup ? 'Refreshing...' : 'Refresh'">Refresh</span>
@@ -49,9 +53,9 @@ ${renderSharedDocumentHead({
 })}
 </head>
 <body x-cloak
-      class="pae-surface min-h-screen antialiased flex flex-col font-sans transition-colors duration-150"
+      class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150"
       x-data="domainsApp('${safeInitialDomain}'${safeFolderId ? `, '${safeFolderId}'` : ''})"
-      @keydown.escape.window="if (trackCreatorPickerOpen) closeTrackCreatorPicker(); else if (isVisualFeedModalOpen) closeVisualFeedModal(); else if (isDossierOpen) closeDossier();">
+      @keydown.escape.window="if (pinDomainPickerOpen) closePinDomainPicker(); else if (trackCreatorPickerOpen) closeTrackCreatorPicker(); else if (isVisualFeedModalOpen) closeVisualFeedModal(); else if (isDossierOpen) closeDossier();">
 
   ${renderAppSidebar({ activeNav: safeFolderId ? 'campaigns' : 'domains', refreshHandler: 'refreshDomains()' })}
 
@@ -60,7 +64,7 @@ ${renderSharedDocumentHead({
 
     ${safeFolderId ? compactHtmlFragment(renderCampaignWorkspaceHeader({ activeRoom: 'domains', folderId: safeFolderId })) : ''}
 
-    <template x-if="!scopedFolderId">
+    <template x-if="!scopedFolderId && !isDossierOpen">
       ${renderStudioSectionHeader({
         icon: 'globe',
         title: 'Domain Intelligence',
@@ -77,6 +81,8 @@ ${renderSharedDocumentHead({
 
   ${compactHtmlFragment(renderDomainsTrackCreatorModal())}
 
+  ${compactHtmlFragment(renderDomainsPinCampaignModal())}
+
   ${compactHtmlFragment(renderCreatorVisualFeedModal())}
 
 ${renderPageBootstrapScript({ initialDomain: safeInitialDomain, folderId: safeFolderId })}
@@ -87,21 +93,21 @@ ${renderClientJsScriptTag('domains')}
 
 function getDomainsStudioViewHtml({ hasInitialDomain = false } = {}) {
   return `    <!-- DEDICATED FULL-PAGE DOMAIN INTELLIGENCE STUDIO VIEW -->
-    <div x-show="isDossierOpen" x-cloak class="flex flex-col gap-5 w-full" ${hasInitialDomain ? 'style="display:flex;"' : ''}>
+    <div x-show="isDossierOpen" x-cloak class="flex flex-col gap-3 w-full" ${hasInitialDomain ? 'style="display:flex;"' : ''}>
 
 ${getDomainsStudioHeaderHtml()}
 
       <!-- Studio Content Body -->
-      <div class="flex flex-col gap-4">
+      <div class="flex flex-col gap-3">
         <template x-if="dossierLoading">
-          <div class="py-24 text-center pae-muted pae-num flex flex-col items-center justify-center gap-3">
+          <div class="py-20 text-center pae-muted pae-num flex flex-col items-center justify-center gap-3">
             <i data-lucide="loader-2" class="w-7 h-7 animate-spin text-slate-600 dark:text-slate-300" aria-hidden="true"></i>
             <span class="text-sm">Loading domain dossier...</span>
           </div>
         </template>
 
         <template x-if="!dossierLoading && !dossierData">
-          <div class="py-20 text-center flex flex-col items-center justify-center gap-4 pae-card p-8">
+          <div class="py-16 text-center flex flex-col items-center justify-center gap-4 pae-card p-8">
             <div class="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center">
               <i data-lucide="alert-triangle" class="w-6 h-6" aria-hidden="true"></i>
             </div>
@@ -117,9 +123,9 @@ ${getDomainsStudioHeaderHtml()}
         </template>
 
         <template x-if="!dossierLoading && dossierData">
-          <div class="flex flex-col gap-4">
+          <div class="flex flex-col gap-3">
             <!-- TAB 1: SERP & CONTENT HUB -->
-            <div x-show="dossierTab === 'hub'" class="space-y-3.5">
+            <div x-show="dossierTab === 'hub'" class="space-y-2.5">
 ${getDomainsStudioHubArticlesHtml()}
 ${getDomainsStudioHubPinsKeywordsHtml()}
             </div>
@@ -321,6 +327,38 @@ function renderDomainsTrackCreatorModal() {
         <button type="button" @click="closeTrackCreatorPicker()" :disabled="trackCreatorSubmitting" class="pae-btn px-3 py-1.5 font-semibold disabled:opacity-50">Cancel</button>
         <button type="button" @click="confirmTrackCreatorPicker()" :disabled="trackCreatorSubmitting || !trackCreatorPickerFolderId" class="pae-btn-pri px-3.5 py-1.5 disabled:opacity-50">
           <span x-text="trackCreatorSubmitting ? 'Tracking...' : '+ Track Creator'">+ Track Creator</span>
+        </button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderDomainsPinCampaignModal() {
+  return `  <!-- Compact Campaign Picker Modal for Unscoped Pin to Campaign -->
+  <div x-show="pinDomainPickerOpen" x-cloak class="pae-backdrop z-50 flex items-center justify-center p-4" @click="closePinDomainPicker()">
+    <div class="w-full max-w-sm pae-card shadow-2xl p-5 flex flex-col gap-4" role="dialog" aria-modal="true" aria-labelledby="domains-pin-campaign-title" @click.stop>
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <h3 id="domains-pin-campaign-title" class="text-sm font-bold pae-text tracking-tight">Pin Domain to Campaign</h3>
+          <p class="text-xs pae-muted mt-0.5 pae-num truncate" x-text="pinDomainPickerDomain"></p>
+        </div>
+        <button type="button" @click="closePinDomainPicker()" aria-label="Close pin domain picker" class="pae-icon-btn w-7 h-7 rounded-lg border-transparent bg-transparent">
+          <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="flex flex-col gap-1.5">
+        <label for="domains-pin-campaign-folder" class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Target Campaign</label>
+        <select id="domains-pin-campaign-folder" x-model="pinDomainPickerFolderId" class="pae-input w-full h-9 px-3 bg-slate-50 dark:bg-slate-950 font-medium cursor-pointer">
+          <template x-for="f in getTrackCreatorFolders()" :key="'pdp-f-' + f.id">
+            <option :value="String(f.id)" x-text="decodeHtmlEntities(f.name || ('Campaign #' + f.id))"></option>
+          </template>
+        </select>
+        <p class="text-[11px] pae-muted leading-relaxed">Pins this domain to the selected campaign so it stays tracked in that campaign&apos;s Domains room.</p>
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <button type="button" @click="closePinDomainPicker()" :disabled="pinDomainSubmitting" class="pae-btn px-3 py-1.5 font-semibold disabled:opacity-50">Cancel</button>
+        <button type="button" @click="confirmPinDomainPicker()" :disabled="pinDomainSubmitting || !pinDomainPickerFolderId" class="pae-btn-pri px-3.5 py-1.5 disabled:opacity-50">
+          <span x-text="pinDomainSubmitting ? 'Pinning...' : 'Pin to Campaign'">Pin to Campaign</span>
         </button>
       </div>
     </div>
