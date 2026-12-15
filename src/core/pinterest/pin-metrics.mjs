@@ -42,37 +42,73 @@ export function extractUsernameFromProfileUrl(profileUrl, explicitUsername = '')
   return '';
 }
 
-const MAX_METRIC_CAP = 10000000; // 10 Million
-export const PINTEREST_CEILING_VALUE = 10000001; // 10M+ unauthenticated ceiling indicator
+export const PINTEREST_CLAMP_VALUE = 10000000; // 10 Million exact public clamp
+const MAX_METRIC_CAP = PINTEREST_CLAMP_VALUE;
+export const PINTEREST_CEILING_VALUE = 10000001; // 10M+ unauthenticated ceiling sentinel
 
 /**
- * Normalizes a Pinterest reach/views metric against transient 0 drops and the
- * unauthenticated 10,000,001 (10M+) ceiling cap using ordered historical baselines.
+ * Returns true ONLY for exact ten-million clamp sentinels (`10,000,000`, `10,000,001`, or `"10M+"`).
+ * Strictly false for genuine sub-10M readings (`< 10,000,000`) and uncapped figures (`> 10,000,001`).
+ */
+export function isPinterestClampSentinel(val) {
+  if (val === null || val === undefined || val === '') return false;
+  if (typeof val === 'string') {
+    const trimmed = val.trim().toLowerCase().replace(/,/g, '');
+    if (trimmed === '10m+' || trimmed === '10.0m+' || trimmed === '10000000+' || trimmed === '10000001+') return true;
+  }
+  const n = safeNum(val);
+  return Number.isFinite(n) && (n === PINTEREST_CLAMP_VALUE || n === PINTEREST_CEILING_VALUE);
+}
+
+/**
+ * Normalizes a Pinterest reach/views metric against transient 0 drops and exact
+ * `10,000,000` / `10,000,001` (`"10M+"`) public clamp sentinels using ordered
+ * newest-to-oldest historical baselines.
+ *
+ * - Case A (incoming is exact clamp sentinel): preserves first stored uncapped `> 10,000,001`
+ *   reading while BREAKING immediately on any genuine sub-10M reading (`0 < value < 10,000,000`)
+ *   so an ancient pre-drop `> 10M` peak is never resurrected; falls back to `10,000,001`.
+ * - Case B (incoming is genuine sub-10M `0 < incoming < 10,000,000`): updates down immediately.
+ * - Case C (incoming is fresh uncapped `> 10,000,001`): persists fresh uncapped figure.
  *
  * @param {number|string|null|undefined} rawValue
  * @param {...(number|string|null|undefined)} baselines
  * @returns {number}
  */
 export function normalizeCeilingMetric(rawValue, ...baselines) {
+  const resolveFromBaselines = (startIdx = 0) => {
+    for (let i = startIdx; i < baselines.length; i++) {
+      const b = baselines[i];
+      if (isPinterestClampSentinel(b)) continue;
+      const prev = safeNum(b || 0);
+      if (!Number.isFinite(prev) || prev <= 0) continue;
+      if (prev < PINTEREST_CLAMP_VALUE) break;
+      if (prev > PINTEREST_CEILING_VALUE) return prev;
+    }
+    return PINTEREST_CEILING_VALUE;
+  };
+
+  if (isPinterestClampSentinel(rawValue)) {
+    return resolveFromBaselines(0);
+  }
+
   const raw = safeNum(rawValue || 0);
   const validRaw = Number.isFinite(raw) ? raw : 0;
-  let resolved = validRaw > 0 ? validRaw : 0;
+  if (validRaw > 0) return validRaw;
 
-  for (const b of baselines) {
+  for (let i = 0; i < baselines.length; i++) {
+    const b = baselines[i];
+    if (isPinterestClampSentinel(b)) return resolveFromBaselines(i + 1);
     const prev = safeNum(b || 0);
-    if (!Number.isFinite(prev) || prev <= 0) continue;
-    if (resolved <= 0) {
-      resolved = prev;
-    } else if (validRaw === PINTEREST_CEILING_VALUE && prev > PINTEREST_CEILING_VALUE && resolved <= PINTEREST_CEILING_VALUE) {
-      resolved = prev;
-    }
+    if (Number.isFinite(prev) && prev > 0) return prev;
   }
-  return resolved;
+  return 0;
 }
 
 /**
- * Computes a reach/views delta while suppressing false spikes/drops caused by the
- * unauthenticated 10,000,001 (10M+) ceiling sentinel.
+ * Computes a reach/views delta while suppressing false spikes/drops caused by exact
+ * `10,000,000` / `10,000,001` (`"10M+"`) clamp sentinels, while preserving true signed
+ * deltas for authentic sub-10M drops (Case B) and uncapped `> 10,000,001` changes (Case C).
  *
  * @param {number|string|null|undefined} currentValue
  * @param {number|string|null|undefined} baselineValue
@@ -80,18 +116,18 @@ export function normalizeCeilingMetric(rawValue, ...baselines) {
  * @returns {number}
  */
 export function sanitizeCeilingDelta(currentValue, baselineValue, rawValue = currentValue) {
-  const curr = safeNum(currentValue || 0);
-  const base = safeNum(baselineValue || 0);
-  const raw = safeNum(rawValue ?? curr);
-  if (!Number.isFinite(curr) || !Number.isFinite(base) || curr <= 0 || base <= 0) return 0;
-  if (raw === PINTEREST_CEILING_VALUE || curr === PINTEREST_CEILING_VALUE || base === PINTEREST_CEILING_VALUE) {
+  if (isPinterestClampSentinel(rawValue) || isPinterestClampSentinel(currentValue) || isPinterestClampSentinel(baselineValue)) {
     return 0;
   }
+  const curr = safeNum(currentValue || 0);
+  const base = safeNum(baselineValue || 0);
+  if (!Number.isFinite(curr) || !Number.isFinite(base) || curr <= 0 || base <= 0) return 0;
   return curr - base;
 }
 
 /**
- * Suppresses a persisted delta that sits at or originated from the 10,000,001 ceiling sentinel.
+ * Suppresses a persisted delta that sits at or originated from exact `10,000,000` / `10,000,001`
+ * clamp sentinels while preserving authentic uncapped `> 10,000,001` deltas.
  *
  * @param {number|string|null|undefined} metricValue
  * @param {number|string|null|undefined} deltaValue
@@ -101,7 +137,7 @@ export function sanitizeStoredCeilingDelta(metricValue, deltaValue) {
   const metric = safeNum(metricValue || 0);
   const delta = safeNum(deltaValue || 0);
   if (!Number.isFinite(metric) || !Number.isFinite(delta)) return 0;
-  if (metric === PINTEREST_CEILING_VALUE || (metric - delta) === PINTEREST_CEILING_VALUE) {
+  if (isPinterestClampSentinel(metric) || isPinterestClampSentinel(metric - delta)) {
     return 0;
   }
   return delta;
@@ -173,7 +209,9 @@ export function parseCleanMetric(val, fallback = 0, options = {}) {
   if (typeof val === 'number') {
     if (isNaN(val) || !isFinite(val)) return fallback;
     const rounded = Math.max(0, Math.round(val));
-    if (preserveCeiling && rounded === PINTEREST_CEILING_VALUE) return PINTEREST_CEILING_VALUE;
+    if (preserveCeiling && (rounded === MAX_METRIC_CAP || rounded === PINTEREST_CEILING_VALUE)) {
+      return PINTEREST_CEILING_VALUE;
+    }
     return cap ? Math.min(cap, rounded) : rounded;
   }
 
@@ -196,7 +234,7 @@ export function parseCleanMetric(val, fallback = 0, options = {}) {
     const num = parseFloat(s.slice(0, -1));
     if (isNaN(num) || !isFinite(num)) return fallback;
     const computed = Math.max(0, Math.round(num * 1000000));
-    if (hasTrailingPlus && computed === 10000000 && preserveCeiling) {
+    if (preserveCeiling && computed === MAX_METRIC_CAP) {
       return PINTEREST_CEILING_VALUE;
     }
     return cap ? Math.min(cap, computed) : computed;
@@ -212,7 +250,7 @@ export function parseCleanMetric(val, fallback = 0, options = {}) {
   const num = Number(s);
   if (isNaN(num) || !isFinite(num)) return fallback;
   const rounded = Math.max(0, Math.round(num));
-  if (preserveCeiling && (rounded === PINTEREST_CEILING_VALUE || (hasTrailingPlus && rounded === MAX_METRIC_CAP))) {
+  if (preserveCeiling && (rounded === PINTEREST_CEILING_VALUE || rounded === MAX_METRIC_CAP)) {
     return PINTEREST_CEILING_VALUE;
   }
   return cap ? Math.min(cap, rounded) : rounded;

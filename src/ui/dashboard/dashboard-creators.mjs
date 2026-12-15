@@ -27,20 +27,14 @@ function renderCreatorTabBtn(key, icon, label, countExpr = '') {
   </button>`;
 }
 
-function renderCeilingBentoCell({ label, valueExpr, capExpr, deltaExpr, subExpr }) {
+function renderCeilingBentoCell({ label, valueExpr, capExpr, deltaExpr }) {
   return `<div class="p-4 sm:p-5 flex flex-col justify-between gap-2">
-    <div class="flex items-center justify-between gap-2">
-      <span class="pae-th">${label}</span>
-      <template x-if="${capExpr}">
-        <span class="rounded-md px-1.5 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60">At 10M+ cap</span>
-      </template>
-      <template x-if="!(${capExpr}) && Number(${deltaExpr}) > 0">
-        <span class="rounded-md px-1.5 py-0.5 text-[10px] font-semibold pae-num bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400" x-text="'+' + formatNumber(${deltaExpr}) + ' 24h'"></span>
-      </template>
-    </div>
+    <span class="pae-th">${label}</span>
     <div>
       <div class="text-xl sm:text-2xl font-bold tracking-tight pae-text pae-num" x-text="${valueExpr}"></div>
-      <div class="mt-0.5 text-[11px] pae-num pae-muted" x-text="${subExpr}"></div>
+      <div class="mt-0.5 text-[11px] pae-num"
+           :class="(${capExpr}) || Number((${deltaExpr}) || 0) === 0 ? 'pae-muted' : (Number((${deltaExpr}) || 0) > 0 ? 'font-semibold text-emerald-700 dark:text-emerald-400' : 'font-semibold text-rose-600 dark:text-rose-400')"
+           x-text="(${capExpr}) || Number((${deltaExpr}) || 0) === 0 ? '—' : formatDelta(${deltaExpr})"></div>
     </div>
   </div>`;
 }
@@ -205,15 +199,13 @@ ${renderCreatorPreviewState()}
                 label: 'Total audience',
                 valueExpr: 'formatCeilingMetric(activeCreator.monthly_reach)',
                 capExpr: 'isAtMetricCap(activeCreator.monthly_reach, activeCreatorMeta.at_reach_cap)',
-                deltaExpr: 'activeCreator.delta_reach_24h ?? activeCreatorDetail?.deltas?.reach?.change ?? 0',
-                subExpr: "formatCeilingDelta(activeCreator.delta_reach_24h ?? activeCreatorDetail?.deltas?.reach?.change, activeCreator.monthly_reach, { suffix: ' vs prev', atCap: activeCreatorMeta.at_reach_cap })"
+                deltaExpr: 'activeCreator.delta_reach_24h ?? activeCreatorDetail?.deltas?.reach?.change ?? 0'
               })}
               ${renderCeilingBentoCell({
                 label: 'Impressions',
                 valueExpr: 'formatCeilingMetric(activeCreator.profile_views)',
                 capExpr: 'isAtMetricCap(activeCreator.profile_views, activeCreatorMeta.at_views_cap)',
-                deltaExpr: 'activeCreator.delta_views_24h ?? activeCreatorDetail?.deltas?.views?.change ?? 0',
-                subExpr: "formatCeilingDelta(activeCreator.delta_views_24h ?? activeCreatorDetail?.deltas?.views?.change, activeCreator.profile_views, { suffix: ' vs prev', atCap: activeCreatorMeta.at_views_cap })"
+                deltaExpr: 'activeCreator.delta_views_24h ?? activeCreatorDetail?.deltas?.views?.change ?? 0'
               })}
               <div class="p-4 sm:p-5 flex flex-col justify-between gap-2">
                 <span class="pae-th">Followers</span>

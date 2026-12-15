@@ -10,7 +10,7 @@ import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { resolveCreatorVerifiedDomains } from '../../domain/verified-domain-ownership.mjs';
-import { sanitizeStoredCeilingDelta } from '../../core/pinterest/index.mjs';
+import { isPinterestClampSentinel, sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { sanitizeCreatorProfileWire } from './competitors-seeds-and-admin.mjs';
@@ -30,8 +30,6 @@ export {
   syncCompetitorProfile
 } from './competitors-profile-sync.mjs';
 
-const PINTEREST_CEILING_VALUE = 10000001;
-
 function buildAliveCreatorPredSql(sql, alias = 'cp') {
   const p = alias ? `${alias}.` : '';
   return makeRawFrag(sql, `(
@@ -44,32 +42,46 @@ function buildAliveCreatorPredSql(sql, alias = 'cp') {
   )`);
 }
 
-function buildCeilingSafeOrderBySql(sql, alias = 'cp') {
+function buildCeilingSafeOrderBySql(sql, alias = 'cp', sort = 'gain_24h_desc') {
   const p = alias ? `${alias}.` : '';
-  return makeRawFrag(sql, `ORDER BY
-    CASE
+  const safeReachDelta = `CASE
       WHEN ${p}monthly_reach = 10000001
-        OR ${p}monthly_reach >= 10000001
-        OR (COALESCE(${p}monthly_reach, 0) - COALESCE(${p}delta_reach_24h, 0)) >= 10000001
+        OR ${p}monthly_reach = 10000000
+        OR (COALESCE(${p}monthly_reach, 0) - COALESCE(${p}delta_reach_24h, 0)) IN (10000000, 10000001)
       THEN 0
       ELSE COALESCE(${p}delta_reach_24h, 0)
-    END DESC NULLS LAST,
-    CASE
+    END`;
+  const safeViewsDelta = `CASE
       WHEN ${p}profile_views = 10000001
-        OR ${p}profile_views >= 10000001
-        OR (COALESCE(${p}profile_views, 0) - COALESCE(${p}delta_views_24h, 0)) >= 10000001
+        OR ${p}profile_views = 10000000
+        OR (COALESCE(${p}profile_views, 0) - COALESCE(${p}delta_views_24h, 0)) IN (10000000, 10000001)
       THEN 0
       ELSE COALESCE(${p}delta_views_24h, 0)
-    END DESC NULLS LAST,
+    END`;
+  const normSort = String(sort || 'gain_24h_desc').trim().toLowerCase();
+  if (normSort === 'boards_desc' || normSort === 'total_boards_desc') {
+    return makeRawFrag(sql, `ORDER BY total_boards DESC NULLS LAST, ${p}monthly_reach DESC NULLS LAST, ${p}total_pins DESC NULLS LAST`);
+  }
+  if (normSort === 'pins_desc' || normSort === 'total_pins_desc') {
+    return makeRawFrag(sql, `ORDER BY ${p}total_pins DESC NULLS LAST, ${p}monthly_reach DESC NULLS LAST`);
+  }
+  if (normSort === 'audience_desc' || normSort === 'reach_desc') {
+    return makeRawFrag(sql, `ORDER BY ${p}monthly_reach DESC NULLS LAST, ${p}total_pins DESC NULLS LAST`);
+  }
+  if (normSort === 'impressions_desc' || normSort === 'views_desc') {
+    return makeRawFrag(sql, `ORDER BY ${p}profile_views DESC NULLS LAST, ${p}monthly_reach DESC NULLS LAST`);
+  }
+  if (normSort === 'impressions_24h_desc' || normSort === 'delta_views_desc') {
+    return makeRawFrag(sql, `ORDER BY ${safeViewsDelta} DESC NULLS LAST, ${p}profile_views DESC NULLS LAST`);
+  }
+  return makeRawFrag(sql, `ORDER BY
+    ${safeReachDelta} DESC NULLS LAST,
+    ${safeViewsDelta} DESC NULLS LAST,
     ${p}monthly_reach DESC NULLS LAST`);
 }
 
 function suppressCreatorCeilingDelta(metricValue, deltaValue) {
-  const safe = sanitizeStoredCeilingDelta(metricValue, deltaValue);
-  const metric = Number(metricValue || 0);
-  if (!Number.isFinite(metric) || !Number.isFinite(safe)) return 0;
-  if (metric >= PINTEREST_CEILING_VALUE || (metric - safe) >= PINTEREST_CEILING_VALUE) return 0;
-  return safe;
+  return sanitizeStoredCeilingDelta(metricValue, deltaValue);
 }
 
 /**
@@ -197,7 +209,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
 /**
  * List tracked profiles with reach/view deltas and board stats (decoded display names & URLs)
  */
-export async function listCompetitors(sql, { search = '', limit = 1000, offset = 0, workspaceId = null, workspace_id = null, folderId = null, folder_id = null } = {}) {
+export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc', limit = 1000, offset = 0, workspaceId = null, workspace_id = null, folderId = null, folder_id = null } = {}) {
   try {
     const lim = Math.max(1, Math.min(isNaN(Number(limit)) ? 1000 : Number(limit), 5000));
     const off = Math.max(0, isNaN(Number(offset)) ? 0 : Number(offset));
@@ -211,8 +223,8 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
     const fid = Number.isInteger(Number(rawFid)) && Number(rawFid) > 0 ? Number(rawFid) : null;
     const aliveCpSql = buildAliveCreatorPredSql(sql, 'cp');
     const aliveBareSql = buildAliveCreatorPredSql(sql, '');
-    const orderByCpSql = buildCeilingSafeOrderBySql(sql, 'cp');
-    const orderByBareSql = buildCeilingSafeOrderBySql(sql, '');
+    const orderByCpSql = buildCeilingSafeOrderBySql(sql, 'cp', sort);
+    const orderByBareSql = buildCeilingSafeOrderBySql(sql, '', sort);
 
     const cpMetricsHeadSql = makeRawFrag(sql, 'cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d, cp.profile_views, cp.delta_views_24h, cp.views_delta_7d, cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d');
     const cpMetricsTailSql = makeRawFrag(sql, 'cp.delta_boards_24h, cp.boards_delta_7d, cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at');
@@ -396,8 +408,8 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
         has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
         is_removed_404: isRemoved404,
         removed_at: (typeof meta.removed_at === 'string' && meta.removed_at.trim()) ? meta.removed_at.trim() : null,
-        at_reach_cap: mReach >= PINTEREST_CEILING_VALUE,
-        at_views_cap: pViews >= PINTEREST_CEILING_VALUE,
+        at_reach_cap: isPinterestClampSentinel(mReach),
+        at_views_cap: isPinterestClampSentinel(pViews),
         has_full_sweep: Boolean(p.has_full_sweep ?? (p.tracking_mode === 'full_sweep')),
         is_watchlisted: isWatchlisted,
         watchlist_id: p.watchlist_id != null ? Number(p.watchlist_id) : null,

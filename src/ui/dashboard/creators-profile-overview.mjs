@@ -6,10 +6,10 @@ import { renderCreatorsProfileDomainsCard } from './creators-profile-domains-car
 
 function renderMoMStatCard(label, key, hasCap = false) {
   const clsExpr = hasCap
-    ? `creatorMoMStats.${key}.atCap ? 'text-amber-700 dark:text-amber-300' : (creatorMoMStats.${key}.diff > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100')`
-    : `creatorMoMStats.${key}.diff > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'`;
-  const valExpr = `((creatorMoMStats.${key}.diff > 0 ? '+' : '') + formatNumber(creatorMoMStats.${key}.diff) + ' (' + (creatorMoMStats.${key}.pct > 0 ? '+' : '') + creatorMoMStats.${key}.pct + '%)')`;
-  const textExpr = hasCap ? `creatorMoMStats.${key}.atCap ? 'At 10M+ cap' : ${valExpr}` : valExpr;
+    ? `creatorMoMStats.${key}.atCap || Number(creatorMoMStats.${key}.diff || 0) === 0 ? 'pae-muted' : (creatorMoMStats.${key}.diff > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')`
+    : `Number(creatorMoMStats.${key}.diff || 0) === 0 ? 'pae-muted' : (creatorMoMStats.${key}.diff > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')`;
+  const valExpr = `(Number(creatorMoMStats.${key}.diff || 0) === 0 ? '—' : ((creatorMoMStats.${key}.diff > 0 ? '+' : '') + formatNumber(creatorMoMStats.${key}.diff) + ' (' + (creatorMoMStats.${key}.pct > 0 ? '+' : '') + creatorMoMStats.${key}.pct + '%)'))`;
+  const textExpr = hasCap ? `creatorMoMStats.${key}.atCap ? '—' : ${valExpr}` : valExpr;
   return `<div class="pae-panel p-3">
     <div class="text-[10px] pae-muted font-semibold uppercase">${label}</div>
     <div class="text-sm font-bold mt-1 pae-num" :class="${clsExpr}" x-text="${textExpr}"></div>
@@ -20,10 +20,12 @@ function renderSnapshotCapTd(metricProp, capProp, deltaProp) {
   return `<td class="px-4 text-right" :class="creatorSnapDensity === 'comfortable' ? 'py-3.5' : 'py-2'">
     <span class="font-semibold pae-text" x-text="formatCeilingMetric(s.${metricProp})"></span>
     <template x-if="s.${capProp}">
-      <span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60">At 10M+ cap</span>
+      <span class="ml-1.5 text-[11px] pae-muted">—</span>
     </template>
     <template x-if="!s.${capProp} && s.${deltaProp} != null">
-      <span class="ml-1.5 text-[11px]" :class="Number(s.${deltaProp} || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'pae-muted'" x-text="'(' + formatDelta(s.${deltaProp}) + ')'"></span>
+      <span class="ml-1.5 text-[11px]"
+            :class="Number(s.${deltaProp} || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : (Number(s.${deltaProp} || 0) < 0 ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'pae-muted')"
+            x-text="Number(s.${deltaProp} || 0) === 0 ? '—' : formatDelta(s.${deltaProp})"></span>
     </template>
   </td>`;
 }
@@ -244,9 +246,9 @@ ${renderCreatorsProfileDomainsCard()}
                     </tr>
                     <tr class="bg-slate-100/70 dark:bg-slate-800/40 font-semibold border-t pae-border normal-case">
                       <td class="py-2 px-5 pae-text pae-num">Net Change (Page)</td>
-                      <td class="py-2 px-4 text-right pae-num text-slate-700 dark:text-slate-300" x-text="creatorSnapshotsNetChange.reach"></td>
-                      <td class="py-2 px-4 text-right pae-num text-slate-700 dark:text-slate-300" x-text="creatorSnapshotsNetChange.views"></td>
-                      <td class="py-2 px-4 text-right pae-num text-slate-700 dark:text-slate-300" x-text="creatorSnapshotsNetChange.pins"></td>
+                      <td class="py-2 px-4 text-right pae-num" :class="String(creatorSnapshotsNetChange.reach).startsWith('+') ? 'text-emerald-700 dark:text-emerald-400' : (String(creatorSnapshotsNetChange.reach).startsWith('-') ? 'text-rose-600 dark:text-rose-400' : 'pae-muted')" x-text="creatorSnapshotsNetChange.reach"></td>
+                      <td class="py-2 px-4 text-right pae-num" :class="String(creatorSnapshotsNetChange.views).startsWith('+') ? 'text-emerald-700 dark:text-emerald-400' : (String(creatorSnapshotsNetChange.views).startsWith('-') ? 'text-rose-600 dark:text-rose-400' : 'pae-muted')" x-text="creatorSnapshotsNetChange.views"></td>
+                      <td class="py-2 px-4 text-right pae-num" :class="String(creatorSnapshotsNetChange.pins).startsWith('+') ? 'text-emerald-700 dark:text-emerald-400' : (String(creatorSnapshotsNetChange.pins).startsWith('-') ? 'text-rose-600 dark:text-rose-400' : 'pae-muted')" x-text="creatorSnapshotsNetChange.pins"></td>
                       <td class="py-2 px-5"></td>
                     </tr>
                   </thead>

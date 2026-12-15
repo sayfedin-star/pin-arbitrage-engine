@@ -22,10 +22,12 @@ import {
 } from '../../src/domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
 import {
+  PINTEREST_CLAMP_VALUE,
   PINTEREST_CEILING_VALUE,
+  isPinterestClampSentinel,
   normalizeCeilingMetric,
   sanitizeCeilingDelta
-} from '../../src/core/pinterest/index.mjs';
+} from '../../src/core/pinterest/pin-metrics.mjs';
 import { buildNotDismissedInFolderSql } from '../../src/modules/newborn/provenance-sql-helpers.mjs';
 import {
   buildValidCreatorHandleWhereSql,
@@ -34,7 +36,7 @@ import {
 } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
 import { clampInt, toPositiveIntOrNull, toTimestampMs } from './fleet-matrix.mjs';
 
-export const MAX_CREATOR_METRICS_SHARDS = 6;
+export const MAX_CREATOR_METRICS_SHARDS = 20;
 const SYNC_META_KEYS = [
   'account_created_at', 'last_pin_save_time', 'pinterest_id', 'group_board_count',
   'domain_verified', 'is_verified_merchant', 'is_partner', 'has_catalog', 'video_pin_count', 'story_pin_count'
@@ -113,7 +115,7 @@ export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'm
     delta_pins_24h: deltaPins24h, pins_delta_7d: pinsDelta7d, delta_boards_24h: deltaBoards24h, boards_delta_7d: boardsDelta7d
   };
   return {
-    dead: false, ceilingSuppressed: rawReach === PINTEREST_CEILING_VALUE || rawViews === PINTEREST_CEILING_VALUE,
+    dead: false, ceilingSuppressed: isPinterestClampSentinel(rawReach) || isPinterestClampSentinel(rawViews),
     record: {
       username: cleanUser, display_name: displayName, avatar_url: avatarUrl, bio, website_url: websiteUrl,
       monthly_reach: monthlyReach, profile_views: profileViews, total_pins: totalPins, total_boards: totalBoards,
@@ -295,8 +297,12 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
   const sorted = [...records].sort((a, b) => String(a.username).localeCompare(String(b.username)));
   const force = Boolean(forceRefresh);
 
-  const cpReachExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach = ${PINTEREST_CEILING_VALUE} AND competitor_profiles.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_profiles.monthly_reach WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach ELSE competitor_profiles.monthly_reach END`;
-  const cpViewsExpr = () => sql`CASE WHEN EXCLUDED.profile_views = ${PINTEREST_CEILING_VALUE} AND competitor_profiles.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_profiles.profile_views WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views ELSE competitor_profiles.profile_views END`;
+  const cpReachExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_profiles.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_profiles.monthly_reach WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach ELSE competitor_profiles.monthly_reach END`;
+  const cpViewsExpr = () => sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_profiles.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_profiles.profile_views WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views ELSE competitor_profiles.profile_views END`;
+  const cpDeltaReach24hExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.delta_reach_24h END`;
+  const cpDeltaReach7dExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.reach_delta_7d END`;
+  const cpDeltaViews24hExpr = () => sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.delta_views_24h END`;
+  const cpDeltaViews7dExpr = () => sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.views_delta_7d END`;
   const cpMetaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_status' - 'profile_metrics_attempted_at') || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)`;
 
   const upsertedRows = await sql`
@@ -320,7 +326,12 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
       )
       SELECT
         u.username, u.display_name, u.avatar_url, u.bio, u.website_url,
-        u.monthly_reach, u.delta_reach_24h, u.reach_delta_7d, u.profile_views, u.delta_views_24h, u.views_delta_7d,
+        CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} ELSE u.monthly_reach END,
+        CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.delta_reach_24h END,
+        CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.reach_delta_7d END,
+        CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} ELSE u.profile_views END,
+        CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.delta_views_24h END,
+        CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.views_delta_7d END,
         u.total_pins, u.delta_pins_24h, u.pins_delta_7d, u.total_boards, u.delta_boards_24h, u.boards_delta_7d,
         u.follower_count, u.following_count, u.activity_status, NOW(), COALESCE(u.meta_update, '{}'::jsonb), NOW(), NOW()
       FROM incoming u
@@ -331,9 +342,9 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         bio = COALESCE(NULLIF(EXCLUDED.bio, ''), competitor_profiles.bio),
         website_url = COALESCE(NULLIF(EXCLUDED.website_url, ''), competitor_profiles.website_url),
         monthly_reach = ${cpReachExpr()},
-        delta_reach_24h = EXCLUDED.delta_reach_24h, reach_delta_7d = EXCLUDED.reach_delta_7d,
+        delta_reach_24h = ${cpDeltaReach24hExpr()}, reach_delta_7d = ${cpDeltaReach7dExpr()},
         profile_views = ${cpViewsExpr()},
-        delta_views_24h = EXCLUDED.delta_views_24h, views_delta_7d = EXCLUDED.views_delta_7d,
+        delta_views_24h = ${cpDeltaViews24hExpr()}, views_delta_7d = ${cpDeltaViews7dExpr()},
         total_pins = CASE WHEN EXCLUDED.total_pins > 0 THEN EXCLUDED.total_pins ELSE competitor_profiles.total_pins END,
         delta_pins_24h = EXCLUDED.delta_pins_24h, pins_delta_7d = EXCLUDED.pins_delta_7d,
         total_boards = CASE WHEN EXCLUDED.total_boards > 0 THEN EXCLUDED.total_boards ELSE competitor_profiles.total_boards END,
@@ -351,11 +362,11 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         OR COALESCE(NULLIF(EXCLUDED.bio, ''), competitor_profiles.bio) IS DISTINCT FROM competitor_profiles.bio
         OR COALESCE(NULLIF(EXCLUDED.website_url, ''), competitor_profiles.website_url) IS DISTINCT FROM competitor_profiles.website_url
         OR (${cpReachExpr()}) IS DISTINCT FROM competitor_profiles.monthly_reach
-        OR EXCLUDED.delta_reach_24h IS DISTINCT FROM competitor_profiles.delta_reach_24h
-        OR EXCLUDED.reach_delta_7d IS DISTINCT FROM competitor_profiles.reach_delta_7d
+        OR (${cpDeltaReach24hExpr()}) IS DISTINCT FROM competitor_profiles.delta_reach_24h
+        OR (${cpDeltaReach7dExpr()}) IS DISTINCT FROM competitor_profiles.reach_delta_7d
         OR (${cpViewsExpr()}) IS DISTINCT FROM competitor_profiles.profile_views
-        OR EXCLUDED.delta_views_24h IS DISTINCT FROM competitor_profiles.delta_views_24h
-        OR EXCLUDED.views_delta_7d IS DISTINCT FROM competitor_profiles.views_delta_7d
+        OR (${cpDeltaViews24hExpr()}) IS DISTINCT FROM competitor_profiles.delta_views_24h
+        OR (${cpDeltaViews7dExpr()}) IS DISTINCT FROM competitor_profiles.views_delta_7d
         OR (CASE WHEN EXCLUDED.total_pins > 0 THEN EXCLUDED.total_pins ELSE competitor_profiles.total_pins END) IS DISTINCT FROM competitor_profiles.total_pins
         OR EXCLUDED.delta_pins_24h IS DISTINCT FROM competitor_profiles.delta_pins_24h
         OR EXCLUDED.pins_delta_7d IS DISTINCT FROM competitor_profiles.pins_delta_7d
@@ -391,8 +402,8 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
     .sort((a, b) => a.competitor_id - b.competitor_id);
 
   if (snapRows.length > 0) {
-    const snapReachExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.monthly_reach WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach ELSE competitor_history_snapshots.monthly_reach END`;
-    const snapViewsExpr = () => sql`CASE WHEN EXCLUDED.profile_views = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.profile_views WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views ELSE competitor_history_snapshots.profile_views END`;
+    const snapReachExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_history_snapshots.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.monthly_reach WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach ELSE competitor_history_snapshots.monthly_reach END`;
+    const snapViewsExpr = () => sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_history_snapshots.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.profile_views WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views ELSE competitor_history_snapshots.profile_views END`;
 
     await sql`
       INSERT INTO competitor_history_snapshots (

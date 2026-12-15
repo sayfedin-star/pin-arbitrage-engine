@@ -13,8 +13,8 @@ import {
   pruneDeadZeroOneCreators
 } from '../../src/modules/creators/competitors-crud.mjs';
 import { syncCompetitorBoardsMetadata } from '../../src/modules/creators/boards-metadata-sync.mjs';
+import { PINTEREST_CLAMP_VALUE, PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/pin-metrics.mjs';
 import {
-  PINTEREST_CEILING_VALUE,
   randomJitterMs,
   sleep,
   fetchUserResource
@@ -143,28 +143,33 @@ export async function runPhase1ABatchPulse(
     await pulseFlushSem.run(async () => {
       try {
         await flushProfilesFn(targetSql, sortedChunk);
+        const snapReachExpr = () => targetSql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_history_snapshots.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.monthly_reach WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach ELSE competitor_history_snapshots.monthly_reach END`;
+        const snapViewsExpr = () => targetSql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_history_snapshots.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.profile_views WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views ELSE competitor_history_snapshots.profile_views END`;
         await targetSql`
           INSERT INTO competitor_history_snapshots (
             competitor_id, monthly_reach, profile_views, follower_count,
             total_pins, total_boards, recorded_date, metadata
           )
           SELECT
-            u.competitor_id, u.monthly_reach, u.profile_views, u.follower_count,
+            u.competitor_id,
+            CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} ELSE u.monthly_reach END,
+            CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} ELSE u.profile_views END,
+            u.follower_count,
             u.total_pins, u.total_boards, (NOW() AT TIME ZONE 'UTC')::date, COALESCE(u.snap_meta, '{}'::jsonb)
           FROM jsonb_to_recordset(${jsonbParam(targetSql, sortedChunk)}) AS u(
             competitor_id int, monthly_reach bigint, profile_views bigint,
             follower_count int, total_pins int, total_boards int, snap_meta jsonb
           )
           ON CONFLICT (competitor_id, recorded_date) DO UPDATE SET
-            monthly_reach = CASE WHEN EXCLUDED.monthly_reach = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.monthly_reach WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach ELSE competitor_history_snapshots.monthly_reach END,
-            profile_views = CASE WHEN EXCLUDED.profile_views = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.profile_views WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views ELSE competitor_history_snapshots.profile_views END,
+            monthly_reach = ${snapReachExpr()},
+            profile_views = ${snapViewsExpr()},
             follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END,
             total_pins = GREATEST(competitor_history_snapshots.total_pins, EXCLUDED.total_pins),
             total_boards = GREATEST(competitor_history_snapshots.total_boards, EXCLUDED.total_boards),
             metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END)
               || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)
-          WHERE competitor_history_snapshots.monthly_reach IS DISTINCT FROM EXCLUDED.monthly_reach
-            OR competitor_history_snapshots.profile_views IS DISTINCT FROM EXCLUDED.profile_views
+          WHERE (${snapReachExpr()}) IS DISTINCT FROM competitor_history_snapshots.monthly_reach
+            OR (${snapViewsExpr()}) IS DISTINCT FROM competitor_history_snapshots.profile_views
             OR competitor_history_snapshots.follower_count IS DISTINCT FROM EXCLUDED.follower_count
             OR competitor_history_snapshots.total_pins IS DISTINCT FROM EXCLUDED.total_pins
             OR competitor_history_snapshots.total_boards IS DISTINCT FROM EXCLUDED.total_boards;

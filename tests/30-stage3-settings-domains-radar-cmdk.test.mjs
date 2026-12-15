@@ -343,10 +343,11 @@ describe('30. Stage 3 — Pulse Radar Canonical /radar (Retired /pulse -> 404), 
     assert.equal(app.isPulseDegraded, true);
     assert.equal(app.errorMessage, '');
 
-    // 10M+ ceiling, save-only gain (no repin mixing), Day 1 null guard, Dual-SERP badges, canonical keyword href
+    // Track 7 exact 10M+ sentinel (10M & 10M+1 -> 10M+, >10M+1 -> true compact), save-only gain (no repin mixing), Day 1 null guard, Dual-SERP badges, canonical keyword href
     assert.equal(app.fmtNum(10000001), '10M+');
-    assert.equal(app.fmtNum(18500000), '10M+');
-    assert.equal(app.fmtNum(10000000), '10M');
+    assert.equal(app.fmtNum(10000000), '10M+');
+    assert.equal(app.fmtNum(18500000), '18.5M');
+    assert.equal(app.fmtNum(60154441), '60.2M');
     assert.equal(app.pinGain({ delta_saves_24h: 0, delta_repins_24h: 500, daily_save_velocity: 0 }), 0);
     assert.equal(app.pinGain({ delta_saves_24h: null, daily_save_velocity: null, delta_repins_24h: 500, is_day1_blocked: true }), null);
     assert.equal(app.pinGainLabel({ delta_saves_24h: null, daily_save_velocity: null, is_day1_blocked: true }), 'Day 1');
