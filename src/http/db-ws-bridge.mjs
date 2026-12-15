@@ -37,15 +37,26 @@ const DEFAULT_PG_CONNECT_TIMEOUT_MS = 5_000;
 const DEFAULT_SERVER_WATCHDOG_MS = 90_000;
 const SOCKET_KEEPALIVE_DELAY_MS = 15_000;
 
+function findHeaderValue(headers, name) {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const target = name.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(headers, target) && headers[target] !== undefined) {
+    return headers[target];
+  }
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === target && headers[key] !== undefined) return headers[key];
+  }
+  return undefined;
+}
+
 function readHeader(headers, name) {
-  if (!headers || typeof headers !== 'object') return '';
-  const val = headers[name.toLowerCase()];
+  const val = findHeaderValue(headers, name);
   if (Array.isArray(val)) return val.join(', ');
   return val !== undefined && val !== null ? String(val) : '';
 }
 
 function hasHeader(headers, name) {
-  return Boolean(headers && typeof headers === 'object' && Object.prototype.hasOwnProperty.call(headers, name.toLowerCase()) && headers[name.toLowerCase()] !== undefined);
+  return findHeaderValue(headers, name) !== undefined;
 }
 
 const resolvePosInt = (raw, fallback) => { const n = Math.trunc(Number(raw)); return Number.isFinite(n) && n >= 1 ? n : fallback; };
@@ -173,6 +184,11 @@ export function attachDbWsBridge(httpServer, {
   const touchActivity = () => { if (typeof onActivity === 'function') onActivity(); };
 
   const handleUpgrade = (req, socket, head) => {
+    if (!socket || socket.destroyed) return;
+    // Permanent baseline error listener prevents uncaught EPIPE/ECONNRESET crashes across all lifecycle phases
+    let onClientSocketError = () => { try { socket.destroy(); } catch (_) {} };
+    socket.on('error', () => onClientSocketError());
+
     const rawUrl = String(req?.url || '/');
     if (hasMalformedRequestTarget(rawUrl)) {
       rejectUpgrade(socket, 400, 'Bad Request', 'BAD_REQUEST', 'Malformed request target.');
@@ -268,16 +284,19 @@ export function attachDbWsBridge(httpServer, {
 
     const onEarlyClientClose = () => cleanup();
     socket.once('close', onEarlyClientClose);
-    socket.once('error', onEarlyClientClose);
+    onClientSocketError = () => cleanup();
 
     const pgTarget = resolveLocalPgTarget(env, { pgHost, pgPort });
     pgSocket = net.connect({ host: pgTarget.host, port: pgTarget.port });
+    let onPgSocketError = () => { try { pgSocket.destroy(); } catch (_) {} };
+    pgSocket.on('error', () => onPgSocketError());
 
     const failPreUpgrade = (reason) => {
       if (cleanedUp || upgraded) return;
       if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
       socket.off('close', onEarlyClientClose);
-      socket.off('error', onEarlyClientClose);
+      onClientSocketError = () => { try { socket.destroy(); } catch (_) {} };
+      onPgSocketError = () => { try { pgSocket.destroy(); } catch (_) {} };
       if (pgSocket && !pgSocket.destroyed) {
         try { pgSocket.destroy(); } catch (_) {}
       }
@@ -288,19 +307,19 @@ export function attachDbWsBridge(httpServer, {
       rejectUpgrade(socket, 503, 'Service Unavailable', 'DB_UNAVAILABLE', reason || 'Local PostgreSQL upstream unavailable.', 'Retry-After: 2\r\n');
     };
 
+    onPgSocketError = () => failPreUpgrade('Failed to connect to local PostgreSQL upstream.');
     connectTimer = setTimeout(() => failPreUpgrade('Timed out connecting to local PostgreSQL upstream.'), effectiveConnectTimeoutMs);
     connectTimer.unref?.();
 
-    const onPreConnectError = () => failPreUpgrade('Failed to connect to local PostgreSQL upstream.');
-    pgSocket.once('error', onPreConnectError);
-    pgSocket.once('close', onPreConnectError);
+    const onPreConnectClose = () => failPreUpgrade('Failed to connect to local PostgreSQL upstream.');
+    pgSocket.once('close', onPreConnectClose);
 
     pgSocket.once('connect', () => {
       if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
-      pgSocket.off('error', onPreConnectError);
-      pgSocket.off('close', onPreConnectError);
+      pgSocket.off('close', onPreConnectClose);
       socket.off('close', onEarlyClientClose);
-      socket.off('error', onEarlyClientClose);
+      onClientSocketError = () => cleanup();
+      onPgSocketError = () => cleanup(WS_CLOSE_CODE.INTERNAL_ERROR, 'Upstream error');
 
       if (cleanedUp || isClosing || socket.destroyed || !socket.writable) {
         cleanup();
@@ -373,10 +392,8 @@ export function attachDbWsBridge(httpServer, {
       socket.on('data', (chunk) => { if (!cleanedUp) parser.feed(chunk); });
       socket.on('close', () => cleanup());
       socket.on('end', () => cleanup());
-      socket.on('error', () => cleanup());
       pgSocket.on('close', () => cleanup(WS_CLOSE_CODE.NORMAL, 'Upstream closed'));
       pgSocket.on('end', () => cleanup(WS_CLOSE_CODE.NORMAL, 'Upstream ended'));
-      pgSocket.on('error', () => cleanup(WS_CLOSE_CODE.INTERNAL_ERROR, 'Upstream error'));
 
       // Feed pipelined bytes received alongside HTTP Upgrade BEFORE resuming socket
       if (head && head.length > 0 && !cleanedUp) parser.feed(head);

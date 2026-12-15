@@ -179,19 +179,29 @@ function dialUpstreamOnce(target, apiSecretKey, { connectTimeoutMs = DEFAULT_CON
     let headBuf = Buffer.alloc(0);
 
     const upstream = target.useTls
-      ? tls.connect({ host: target.hostname, port: target.port, servername: target.hostname, rejectUnauthorized })
+      ? tls.connect({
+        host: target.hostname,
+        port: target.port,
+        ...(net.isIP(target.hostname) === 0 ? { servername: target.hostname } : {}),
+        rejectUnauthorized
+      })
       : net.connect({ host: target.hostname, port: target.port });
 
     function finish(result) {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      let handoffErrorGuard = null;
+      if (result.ok) {
+        handoffErrorGuard = () => { try { upstream.destroy(); } catch (_) {} };
+        upstream.on('error', handoffErrorGuard);
+      }
       upstream.off('data', onHandshakeData);
       upstream.off('error', onHandshakeError);
       upstream.off('close', onHandshakeClose);
       upstream.off('end', onHandshakeClose);
       if (!result.ok) { try { upstream.destroy(); } catch (_) {} }
-      resolve(result);
+      resolve(handoffErrorGuard ? { ...result, handoffErrorGuard } : result);
     }
 
     timer = setTimeout(() => finish({ ok: false, statusCode: 0, retryable: true, reason: 'Upstream upgrade handshake timed out.' }), connectTimeoutMs);
@@ -303,7 +313,11 @@ export async function createDbWsTunnelServer({
     localSocket.pause();
     localSocket.setNoDelay(true);
     localSocket.setKeepAlive(true, SOCKET_KEEPALIVE_DELAY_MS);
-    if (closing) { localSocket.destroy(); return; }
+    if (closing) {
+      localSocket.on('error', () => { try { localSocket.destroy(); } catch (_) {} });
+      localSocket.destroy();
+      return;
+    }
 
     let cleanedUp = false;
     let closeSent = false;
@@ -341,7 +355,7 @@ export async function createDbWsTunnelServer({
       target, cleanApiKey, { connectTimeoutMs, maxRetries, retryBaseDelayMs, rejectUnauthorized },
       () => cleanedUp || closing || localSocket.destroyed
     ).then((res) => {
-      if (cleanedUp || closing || localSocket.destroyed) {
+      if (cleanedUp || closing || localSocket.destroyed || (res?.upstream && (res.upstream.destroyed || res.upstream.readableEnded))) {
         if (res?.upstream && !res.upstream.destroyed) res.upstream.destroy();
         cleanup();
         return;
@@ -353,6 +367,8 @@ export async function createDbWsTunnelServer({
       }
 
       upstream = res.upstream;
+      upstream.on('error', () => cleanup());
+      if (res.handoffErrorGuard) upstream.off('error', res.handoffErrorGuard);
       heartbeat = createWsHeartbeat({
         intervalMs: heartbeatIntervalMs,
         timeoutMs: heartbeatTimeoutMs,
@@ -398,9 +414,9 @@ export async function createDbWsTunnelServer({
       upstream.on('data', (chunk) => { if (!cleanedUp) parser.feed(chunk); });
       upstream.on('close', () => cleanup());
       upstream.on('end', () => cleanup());
-      upstream.on('error', () => cleanup());
 
       if (res.trailing && res.trailing.length > 0 && !cleanedUp) parser.feed(res.trailing);
+      if (!cleanedUp && (upstream.destroyed || upstream.readableEnded)) { cleanup(); return; }
       if (!cleanedUp && !upstream.destroyed && !localSocket.writableNeedDrain) upstream.resume();
       if (!cleanedUp && !localSocket.destroyed && !upstream.writableNeedDrain) localSocket.resume();
     }).catch(() => cleanup());

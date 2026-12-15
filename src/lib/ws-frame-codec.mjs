@@ -226,6 +226,7 @@ export class WsFrameParser {
     this.offset = 0;
     this.length = 0;
     this.inFragmentedMessage = false;
+    this.fragmentedMessageBytes = 0;
     this.closed = false;
   }
 
@@ -257,6 +258,8 @@ export class WsFrameParser {
   _failProtocol(code, reason) {
     if (this.closed) return;
     this.closed = true;
+    this.inFragmentedMessage = false;
+    this.fragmentedMessageBytes = 0;
     this.buf = EMPTY_BUF;
     this.offset = 0;
     this.length = 0;
@@ -319,23 +322,37 @@ export class WsFrameParser {
         return endPos;
       }
 
-      const maskLen = masked ? 4 : 0;
-      const frameTotal = headerLen + maskLen + payloadLen;
-      if (avail < frameTotal) break;
-
       if (!isControl) {
         if (opcode === WS_OPCODE.CONTINUATION) {
           if (!this.inFragmentedMessage) {
             this._failProtocol(WS_CLOSE_CODE.PROTOCOL_ERROR, 'Unexpected continuation frame');
             return endPos;
           }
-          if (fin) this.inFragmentedMessage = false;
-        } else {
-          if (this.inFragmentedMessage) {
-            this._failProtocol(WS_CLOSE_CODE.PROTOCOL_ERROR, 'Expected continuation frame');
+          if (this.fragmentedMessageBytes + payloadLen > this.maxFrameBytes) {
+            this._failProtocol(WS_CLOSE_CODE.MESSAGE_TOO_BIG, `Fragmented message exceeds ${this.maxFrameBytes} byte cap`);
             return endPos;
           }
-          if (!fin) this.inFragmentedMessage = true;
+        } else if (this.inFragmentedMessage) {
+          this._failProtocol(WS_CLOSE_CODE.PROTOCOL_ERROR, 'Expected continuation frame');
+          return endPos;
+        }
+      }
+
+      const maskLen = masked ? 4 : 0;
+      const frameTotal = headerLen + maskLen + payloadLen;
+      if (avail < frameTotal) break;
+
+      if (!isControl) {
+        if (opcode === WS_OPCODE.CONTINUATION) {
+          if (fin) {
+            this.inFragmentedMessage = false;
+            this.fragmentedMessageBytes = 0;
+          } else {
+            this.fragmentedMessageBytes += payloadLen;
+          }
+        } else if (!fin) {
+          this.inFragmentedMessage = true;
+          this.fragmentedMessageBytes = payloadLen;
         }
       }
 

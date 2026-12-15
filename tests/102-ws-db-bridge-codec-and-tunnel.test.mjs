@@ -52,7 +52,10 @@ import {
   startWsFrameSizeSpyProxy,
   roundTripTcpBytes
 } from './helpers/ws-db-bridge-test-helpers.mjs';
-import { runTunnelTierColdBootAndCliTests } from './helpers/ws-db-bridge-cli-tests.mjs';
+import {
+  runBridgeHardeningRegressionTests,
+  runTunnelTierColdBootAndCliTests
+} from './helpers/ws-db-bridge-cli-tests.mjs';
 
 const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex');
 const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -161,6 +164,38 @@ describe('102A. RFC 6455 Binary Frame Codec, Sticky Cursor Parser & Heartbeat Wa
     new WsFrameParser({ expectMasked: false, onProtocolError: (c) => { badCloseCode = c; } })
       .feed(encodeWsFrame(WS_OPCODE.CLOSE, Buffer.from([0x03]), { mask: false }));
     assert.equal(badCloseCode, WS_CLOSE_CODE.PROTOCOL_ERROR);
+
+    // Multi-frame continuation bomb protection: 2 MiB + 2 MiB passes; 2 MiB + 2 MiB + 1 B & 3x2.5 MiB fail fast with 1009
+    const twoMiB = Buffer.alloc(2 * 1024 * 1024, 0x41);
+    let okFragBytes = 0;
+    let okFragErr = null;
+    const okFragParser = new WsFrameParser({ expectMasked: true, onData: (b) => { okFragBytes += b.length; }, onProtocolError: (c) => { okFragErr = c; } });
+    okFragParser.feed(encodeWsFrame(WS_OPCODE.BINARY, twoMiB, { mask: true, fin: false }));
+    okFragParser.feed(encodeWsFrame(WS_OPCODE.CONTINUATION, twoMiB, { mask: true, fin: true }));
+    assert.deepEqual([okFragBytes, okFragErr], [4 * 1024 * 1024, null]);
+
+    let over1ByteErr = null;
+    const over1Parser = new WsFrameParser({ expectMasked: true, onProtocolError: (c) => { over1ByteErr = c; } });
+    over1Parser.feed(encodeWsFrame(WS_OPCODE.BINARY, twoMiB, { mask: true, fin: false }));
+    over1Parser.feed(encodeWsFrame(WS_OPCODE.CONTINUATION, twoMiB, { mask: true, fin: false }));
+    over1Parser.feed(encodeWsFrame(WS_OPCODE.CONTINUATION, Buffer.from([0x42]), { mask: true, fin: true }));
+    assert.equal(over1ByteErr, WS_CLOSE_CODE.MESSAGE_TOO_BIG);
+
+    // 2.5 MiB + header-only 2.5 MiB continuation must fail immediately with 1009 without buffering payload
+    let bombErr = null;
+    const bombParser = new WsFrameParser({ expectMasked: true, onProtocolError: (c) => { bombErr = c; } });
+    bombParser.feed(encodeWsFrame(WS_OPCODE.BINARY, Buffer.alloc(2621440, 0x55), { mask: true, fin: false }));
+    const bombHdr = Buffer.alloc(10);
+    bombHdr[0] = 0x00;
+    bombHdr[1] = 0x80 | 127;
+    bombHdr.writeBigUInt64BE(BigInt(2621440), 2);
+    bombParser.feed(bombHdr);
+    assert.equal(bombErr, WS_CLOSE_CODE.MESSAGE_TOO_BIG);
+
+    let unexpContErr = null;
+    new WsFrameParser({ expectMasked: true, onProtocolError: (c) => { unexpContErr = c; } })
+      .feed(Buffer.from([0x80, 0x80 | 4]));
+    assert.equal(unexpContErr, WS_CLOSE_CODE.PROTOCOL_ERROR);
 
     // Fast deterministic heartbeat Ping interval + dead-peer watchdog timeout
     let pingsSent = 0;
@@ -401,6 +436,7 @@ describe('102C. Loopback Client Tunnel, 2 MiB Streaming, 3-Tier Transport, Cold-
   });
 
   it('resolves 3-tier transport, enforces fail-closed loopback guard, validates single-exec cold-boot probe & zero-arg CLI daemon lifecycle', async () => {
+    await runBridgeHardeningRegressionTests();
     await runTunnelTierColdBootAndCliTests();
   });
 });

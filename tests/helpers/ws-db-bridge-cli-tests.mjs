@@ -8,10 +8,19 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import net from 'node:net';
 import path from 'node:path';
 
+import { computeWebSocketAcceptKey } from '../../src/lib/ws-frame-codec.mjs';
+import {
+  DB_BRIDGE_PATH,
+  isForbiddenBrowserUpgrade,
+  attachDbWsBridge
+} from '../../src/http/db-ws-bridge.mjs';
 import {
   probePgWireHandshake,
+  createDbWsTunnelServer,
   isLoopbackHost,
   isLoopbackDatabaseUrl,
   parseDatabaseTarget,
@@ -23,7 +32,7 @@ import {
   probeInstaBoxPostgresReady,
   withManagedCloudflaredTunnel
 } from '../../scripts/lib/taxonomy-harvester-tunnel.mjs';
-import { TEST_API_KEY, makeTestApp, readTempFileText, withTempSyntheticRepo } from './mock-harness.mjs';
+import { TEST_API_KEY, TEST_SHIELD_PIN, makeTestApp, readTempFileText, withTempSyntheticRepo } from './mock-harness.mjs';
 import { getEphemeralClosedPort, startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
 
 const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -41,6 +50,78 @@ function runZeroArgCli(scriptPath, extraEnv) {
     cp.once('error', reject);
     cp.once('exit', (code) => resolve({ code, out, err }));
   });
+}
+
+export async function runBridgeHardeningRegressionTests() {
+  // Mixed-case Origin / Sec-Fetch guard parity
+  assert.equal(isForbiddenBrowserUpgrade({ headers: { origin: 'https://a.test' } }), true);
+  assert.equal(isForbiddenBrowserUpgrade({ headers: { Origin: 'https://evil.example' } }), true);
+  assert.equal(isForbiddenBrowserUpgrade({ headers: { ORIGIN: 'https://evil.example' } }), true);
+  assert.equal(isForbiddenBrowserUpgrade({ headers: { 'Sec-Fetch-Mode': 'websocket' } }), true);
+  assert.equal(isForbiddenBrowserUpgrade({ headers: { 'x-api-key': TEST_API_KEY } }), false);
+
+  // Socket error-listener regression: early rejectUpgrade & failPreUpgrade EPIPE must never throw uncaught error
+  const fakeSrv = new EventEmitter();
+  const deadErrPort = await getEphemeralClosedPort();
+  const bridgeCtrl = attachDbWsBridge(fakeSrv, {
+    env: { API_SECRET_KEY: TEST_API_KEY, SHIELD_PIN: TEST_SHIELD_PIN },
+    pgHost: '127.0.0.1',
+    pgPort: deadErrPort
+  });
+  const makeFakeSock = () => {
+    const s = new EventEmitter();
+    s.destroyed = false;
+    s.writable = true;
+    s.pause = () => s;
+    s.destroy = () => { s.destroyed = true; s.emit('close'); };
+    s.end = (_d, cb) => { s.emit('error', Object.assign(new Error('EPIPE'), { code: 'EPIPE' })); cb?.(); };
+    return s;
+  };
+  const sEarly = makeFakeSock();
+  assert.doesNotThrow(() => fakeSrv.emit('upgrade', { method: 'GET', url: DB_BRIDGE_PATH, headers: {} }, sEarly, Buffer.alloc(0)));
+  assert.ok(sEarly.listenerCount('error') >= 1);
+  const sPre503 = makeFakeSock();
+  fakeSrv.emit('upgrade', {
+    method: 'GET',
+    url: DB_BRIDGE_PATH,
+    headers: { 'x-api-key': TEST_API_KEY, upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' }
+  }, sPre503, Buffer.alloc(0));
+  await waitMs(80);
+  assert.ok(sPre503.listenerCount('error') >= 1 && sPre503.destroyed);
+  assert.equal(bridgeCtrl.getActiveCount(), 0);
+  bridgeCtrl.detach();
+
+  // Immediate EOF after HTTP 101 & TLS IP-literal dial (zero DEP0123 IP-SNI warnings)
+  const eof101Srv = net.createServer((down) => {
+    down.once('data', (raw) => {
+      const km = /Sec-WebSocket-Key:\s*([^\r\n]+)/i.exec(raw.toString('latin1'));
+      const acc = computeWebSocketAcceptKey((km?.[1] || '').trim());
+      down.end(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acc}\r\n\r\n`);
+    });
+  });
+  await new Promise((r) => eof101Srv.listen({ host: '127.0.0.1', port: 0 }, r));
+  const eofTunnel = await createDbWsTunnelServer({
+    host: '127.0.0.1', port: 0, appPublicUrl: `http://127.0.0.1:${eof101Srv.address().port}`, apiSecretKey: TEST_API_KEY, maxRetries: 0
+  });
+  const warnings = [];
+  const onWarn = (w) => warnings.push(String(w?.code || w?.message || w));
+  process.on('warning', onWarn);
+  const deadTlsPort = await getEphemeralClosedPort();
+  const tlsIpTunnel = await createDbWsTunnelServer({
+    host: '127.0.0.1', port: 0, appPublicUrl: `https://127.0.0.1:${deadTlsPort}`, apiSecretKey: TEST_API_KEY, maxRetries: 0, connectTimeoutMs: 250, rejectUnauthorized: false
+  });
+  try {
+    assert.equal(await probePgWireHandshake('127.0.0.1', eofTunnel.port, 1_000), false);
+    await waitMs(40);
+    assert.equal(eofTunnel.getActiveConnections(), 0);
+    assert.equal(await probePgWireHandshake('127.0.0.1', tlsIpTunnel.port, 500), false);
+    assert.equal(warnings.some((w) => w.includes('DEP0123')), false, 'IP-literal TLS dial must NOT emit DEP0123 SNI warning');
+  } finally {
+    process.off('warning', onWarn);
+    await tlsIpTunnel.close();
+    await eofTunnel.close();
+    await new Promise((r) => eof101Srv.close(r));
+  }
 }
 
 export async function runTunnelTierColdBootAndCliTests() {
