@@ -5,7 +5,7 @@
  * - Fleet Runner lifecycle, keyset pagination, CLI dispatch parsers & live undici@8 dispatchers
  * - Keyword/Creator/Cluster crawlers, WS2+ cookie isolation, 429 non-tombstoning, HALF_OPEN recovery
  * - Hydrated vs unhydrated velocity & root_age_verified guards, rolling gains & Phase 1A/1B/2 sweeps
- * - Cloudflare Wake-Shield worker, ShieldRateLimiter DO, Live Read-Only verifier & board matcher
+ * - Live Read-Only verifier evaluators & board matcher
  */
 
 import { describe, it } from 'node:test';
@@ -30,18 +30,17 @@ import {
   runPhase1BWatchlistFullSweepTests,
   runPhase2TrackedPinsShardingTests
 } from './helpers/t10-phase1b-and-phase2-tests.mjs';
-import { runWakeShieldWorkerAndDoTests } from './helpers/t10-wake-shield-worker-tests.mjs';
 import {
   runLiveReadOnlyEvaluatorsTests,
   runBoardMatcherAndCreatorFleetMatrixTests
 } from './helpers/t10-verifier-and-board-matrix-tests.mjs';
 
 describe('10. Fleet Runner Lifecycle, Keyset Pagination & CLI Dispatch Parsers', () => {
-  it('enforces null-prototype parseCliFlags, safe CRLF writeGitHubOutput heredoc, cooperative AbortSignal lifecycle, activity leases, and keyset rolling-gain pagination', async () => {
+  it('enforces null-prototype parseCliFlags, safe CRLF writeGitHubOutput heredoc, cooperative AbortSignal lifecycle, and keyset rolling-gain pagination', async () => {
     await runFleetRunnerAndCliParsersTests();
   });
 
-  it('bootstraps per-origin Undici Pool dispatchers (widgets:8, www:12, trends:4, api:4) with clean close() and preserves startInstaBoxActivityLease', async () => {
+  it('bootstraps per-origin Undici Pool dispatchers (widgets:8, www:12, trends:4, api:4) with clean close()', async () => {
     await runUndiciKeepAliveDispatcherTests();
   });
 
@@ -88,11 +87,7 @@ describe('10. Crawler Workspace Isolation, 429 Non-Tombstoning & Cluster Pin Gra
   });
 });
 
-describe('10. Cloudflare Wake-Shield Worker, ShieldRateLimiter DO & Live Verifier Evaluators', () => {
-  it('enforces SHIELD_PIN isolation, AUTH_MISCONFIGURED guard, proxy x-api-key overwrite, cooldownUntil, cold wake 503 JSON, KV & DO rate limits, HEAD /logout, and renderWakingHtml', async () => {
-    await runWakeShieldWorkerAndDoTests();
-  });
-
+describe('10. Live Verifier Evaluators & Board Matcher Matrix', () => {
   it('evaluates live-readonly payloads and fails closed on empty/malformed/non-compliant PG_RO output', () => {
     runLiveReadOnlyEvaluatorsTests();
   });

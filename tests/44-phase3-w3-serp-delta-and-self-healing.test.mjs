@@ -28,7 +28,6 @@ import {
 } from '../src/modules/newborn/run-queue-state.mjs';
 import { createFleetBackedNewbornRun } from '../src/modules/newborn/run-queue-fleet.mjs';
 import { runNewbornFleetDispatch } from '../scripts/lib/newborn-fleet-dispatch.mjs';
-import { startInstaBoxActivityLease } from '../scripts/lib/fleet-lease-and-http.mjs';
 import { runFleetLifecycle } from '../scripts/lib/fleet-runner.mjs';
 import { fetchDueWatchlistPinSeeds, finalizeCrawledSeedStaging } from '../scripts/lib/cluster-intel-staging.mjs';
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
@@ -168,35 +167,8 @@ describe('44.2 Phase 3 Objective 3: Stale Newborn Run Reaper & Fleet/Stage-0 Wir
   });
 });
 
-describe('44.3 Phase 3 Objective 3: Collision-Free Lease taskId, Bounded lease.ready & Bounded PG Pool', () => {
-  it('generates collision-free <=96-char taskIds with runId/shard/pid/nonce and respects opts.taskId override', async () => {
-    const mockFetch = async () => new Response(JSON.stringify({ ok: true }), { status: 200 });
-    const sharedOpts = {
-      apiKey: 'ib-key',
-      machineId: 'm_test',
-      pid: 42,
-      env: { GITHUB_RUN_ID: '9876543210', WORKER_INDEX: '7' },
-      fetchImpl: mockFetch,
-      intervalMs: 60_000
-    };
-    const longTask = 'x'.repeat(120);
-    const leaseA = startInstaBoxActivityLease(longTask, sharedOpts);
-    const leaseB = startInstaBoxActivityLease(longTask, sharedOpts);
-    const leaseShard = startInstaBoxActivityLease('related', { ...sharedOpts, env: { GITHUB_RUN_ID: '555', SHARD_NUMBER: '3' } });
-    const leaseExplicit = startInstaBoxActivityLease('custom', { ...sharedOpts, taskId: 'explicit-task-id-99' });
-    try {
-      await Promise.all([leaseA.ready, leaseB.ready, leaseShard.ready, leaseExplicit.ready]);
-      assert.notEqual(leaseA.taskId, leaseB.taskId);
-      for (const id of [leaseA.taskId, leaseB.taskId, leaseShard.taskId]) assert.ok(id.length <= 96);
-      assert.match(leaseA.taskId, /-r9876543210-w7-p42-[0-9a-f]{8}$/);
-      assert.match(leaseShard.taskId, /-r555-w3-p42-[0-9a-f]{8}$/);
-      assert.equal(leaseExplicit.taskId, 'explicit-task-id-99');
-    } finally {
-      await Promise.all([leaseA.stop(), leaseB.stop(), leaseShard.stop(), leaseExplicit.stop()]);
-    }
-  });
-
-  it('runFleetLifecycle awaits lease.ready with bounded non-fatal timeout and defaults CLI PG pool max=2', async () => {
+describe('44.3 Phase 3 Objective 3: Bounded Lifecycle Handle & Bounded PG Pool', () => {
+  it('runFleetLifecycle awaits optional injected lease.ready with bounded non-fatal timeout and defaults CLI PG pool max=2', async () => {
     const order = [];
     await runFleetLifecycle('order-check', async () => { order.push('task_start'); }, {
       requireDb: false,

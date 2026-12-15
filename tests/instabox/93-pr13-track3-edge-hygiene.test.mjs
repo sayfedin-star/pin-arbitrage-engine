@@ -1,5 +1,5 @@
 /**
- * tests/93-pr13-track3-edge-hygiene.test.mjs
+ * tests/instabox/93-pr13-track3-edge-hygiene.test.mjs
  *
  * PR #13 Track 3 Behavioral & Hygiene Regression Suite (< 498 LOC, zero node:fs):
  *   1. 5-module acyclic ESM decomposition of `workers/wake-shield/src/` (each < 400 lines),
@@ -10,10 +10,10 @@
  *   3. Internal `shield_probe` provenance marker stamped on BOTH internal origin `/api/health`
  *      polls (wake-status poll AND tunnel-readiness poll), while rejecting client-spoofed
  *      `shield_probe` headers on direct `/api/health` requests.
- *   4. `scripts/instabox-boot-sync.sh` compacted < 465 lines, LF-only, Git executable mode
- *      `100755`, valid bash syntax (`bash -n`), and strict mode allowlist enforcement.
- *   5. Universal zero-exemption 498-LOC hygiene enforcement across `workers/wake-shield/**`
- *      and `scripts/*.sh`, while immutable SQL migrations and `public/vendor/**` stay LOC-exempt.
+ *   4. `scripts/instabox/boot-sync.sh` compacted < 465 lines, LF-only, Git executable mode
+ *      `100755`, valid bash syntax (`bash -n`), updated internal paths, and strict mode allowlist.
+ *   5. Universal zero-exemption LOC hygiene enforcement (`< 400` LOC on `workers/wake-shield/src/*.mjs`,
+ *      `< 500` LOC on `.github/actions/` and shell scripts under `scripts/`), while SQL migrations & `public/vendor/` stay LOC-exempt.
  */
 
 import { describe, it } from 'node:test';
@@ -30,26 +30,26 @@ import wakeShieldDefault, {
   renderWakingHtml,
   renderLogoutConfirmHtml,
   renderOriginTimeoutHtml
-} from '../workers/wake-shield/src/index.mjs';
-import { ShieldRateLimiter as DirectDoClass } from '../workers/wake-shield/src/rate-limiter.mjs';
+} from '../../workers/wake-shield/src/index.mjs';
+import { ShieldRateLimiter as DirectDoClass } from '../../workers/wake-shield/src/rate-limiter.mjs';
 import {
   issueShieldCookieToken as directIssueCookie,
   verifyShieldCookieToken as directVerifyCookie
-} from '../workers/wake-shield/src/crypto-auth.mjs';
+} from '../../workers/wake-shield/src/crypto-auth.mjs';
 import {
   serializeSafeJsonForScript as directSerializeJson,
   renderAuthGateHtml,
   renderWakingHtml as directRenderWaking,
   renderLogoutConfirmHtml as directRenderLogout,
   renderOriginTimeoutHtml as directRenderTimeout
-} from '../workers/wake-shield/src/templates.mjs';
+} from '../../workers/wake-shield/src/templates.mjs';
 import {
   handleWakeStatusRequest,
   forwardAuthorizedOriginRequest
-} from '../workers/wake-shield/src/origin-proxy.mjs';
-import { inspectRepositoryFileHygiene } from '../scripts/lib/dag-file-hygiene.mjs';
-import { verifyAcyclicModuleDag } from '../scripts/check-module-dag.mjs';
-import { TEST_API_KEY, TEST_SHIELD_PIN, makeTestApp, withMockedGlobalFetch, withTempSyntheticRepo } from './helpers/mock-harness.mjs';
+} from '../../workers/wake-shield/src/origin-proxy.mjs';
+import { inspectRepositoryFileHygiene } from '../../scripts/lib/dag-file-hygiene.mjs';
+import { verifyAcyclicModuleDag } from '../../scripts/check-module-dag.mjs';
+import { TEST_API_KEY, TEST_SHIELD_PIN, makeTestApp, withMockedGlobalFetch, withTempSyntheticRepo } from '../helpers/mock-harness.mjs';
 
 const WORKER_ENV = {
   SHIELD_PIN: 'track3-browser-pin-7741',
@@ -400,38 +400,47 @@ describe('93. PR #13 Track 3 — Edge Worker 5-Module Split, Provenance Stamping
     assert.equal(tunnelFlow[2].edgeAuth, 'cookie');
   });
 
-  it('4. verifies scripts/instabox-boot-sync.sh is < 465 lines, LF-only, Git mode 100755, and valid bash syntax', () => {
+  it('4. verifies scripts/instabox/boot-sync.sh is < 465 lines, LF-only, Git mode 100755, valid bash syntax, and self-consistent paths', () => {
     const hygiene = inspectRepositoryFileHygiene(process.cwd());
-    const bootCounts = hygiene.firstPartyLineCounts['scripts/instabox-boot-sync.sh'];
-    assert.ok(bootCounts, 'scripts/instabox-boot-sync.sh must be scanned under first-party LOC hygiene');
-    assert.ok(bootCounts.newlines < 465 && bootCounts.splitLines <= 465, `scripts/instabox-boot-sync.sh must be < 465 lines (got ${JSON.stringify(bootCounts)})`);
-    assert.equal(hygiene.crlfViolations.includes('scripts/instabox-boot-sync.sh'), false);
-    assert.equal(hygiene.bomViolations.includes('scripts/instabox-boot-sync.sh'), false);
+    const bootCounts = hygiene.firstPartyLineCounts['scripts/instabox/boot-sync.sh'];
+    assert.ok(bootCounts, 'scripts/instabox/boot-sync.sh must be scanned under first-party LOC hygiene');
+    assert.ok(bootCounts.newlines < 465 && bootCounts.splitLines <= 465, `scripts/instabox/boot-sync.sh must be < 465 lines (got ${JSON.stringify(bootCounts)})`);
+    assert.equal(hygiene.crlfViolations.includes('scripts/instabox/boot-sync.sh'), false);
+    assert.equal(hygiene.bomViolations.includes('scripts/instabox/boot-sync.sh'), false);
 
-    const lsOut = execFileSync('git', ['ls-files', '-s', 'scripts/instabox-boot-sync.sh'], { encoding: 'utf8' }).trim();
-    assert.match(lsOut, /^100755\s+[0-9a-f]{40,64}\s+0\tscripts\/instabox-boot-sync\.sh$/, `Expected Git mode 100755, got: ${lsOut}`);
+    const lsOut = execFileSync('git', ['ls-files', '-s', 'scripts/instabox/boot-sync.sh'], { encoding: 'utf8' }).trim();
+    assert.match(lsOut, /^100755\s+[0-9a-f]{40,64}\s+0\tscripts\/instabox\/boot-sync\.sh$/, `Expected Git mode 100755, got: ${lsOut}`);
 
     const bashBin = resolveBashExecutable();
     assert.ok(bashBin, 'Bash executable must be available for shell syntax verification');
-    const syntaxCheck = spawnSync(bashBin, ['-n', 'scripts/instabox-boot-sync.sh'], { encoding: 'utf8' });
+    const syntaxCheck = spawnSync(bashBin, ['-n', 'scripts/instabox/boot-sync.sh'], { encoding: 'utf8' });
     assert.equal(syntaxCheck.status, 0, `bash -n failed: ${syntaxCheck.stderr}`);
 
-    const uptimeCheck = spawnSync(bashBin, ['scripts/instabox-boot-sync.sh', '--check-uptime'], { encoding: 'utf8' });
+    const staleRefCheck = spawnSync(bashBin, ['-c', 'grep -n "instabox-boot-sync\\.sh" scripts/instabox/boot-sync.sh'], { encoding: 'utf8' });
+    assert.equal(staleRefCheck.status, 1, `Found stale scripts/instabox-boot-sync.sh references:\n${staleRefCheck.stdout}`);
+
+    const relocatedRefCheck = spawnSync(bashBin, ['-c', 'grep -c "scripts/instabox/boot-sync\\.sh" scripts/instabox/boot-sync.sh'], { encoding: 'utf8' });
+    assert.equal(relocatedRefCheck.status, 0);
+    assert.ok(Number(relocatedRefCheck.stdout.trim()) >= 7, 'Expected all internal self-references updated to scripts/instabox/boot-sync.sh');
+
+    const uptimeCheck = spawnSync(bashBin, ['scripts/instabox/boot-sync.sh', '--check-uptime'], { encoding: 'utf8' });
     assert.equal(uptimeCheck.status, 0, `--check-uptime failed: ${uptimeCheck.stderr}`);
 
-    const invalidMode = spawnSync(bashBin, ['scripts/instabox-boot-sync.sh', '--unknown-flag'], { encoding: 'utf8' });
+    const invalidMode = spawnSync(bashBin, ['scripts/instabox/boot-sync.sh', '--unknown-flag'], { encoding: 'utf8' });
     assert.equal(invalidMode.status, 2, 'Invalid mode must fail closed with exit code 2');
   });
 
-  it('5. enforces universal zero-exemption 498-LOC hygiene across workers/wake-shield/** and scripts/**/*.sh while keeping SQL migrations & public/vendor/** LOC-exempt', async () => {
+  it('5. enforces < 400 LOC on workers/wake-shield/src/*.mjs and < 500 LOC on .github/actions/** & scripts/**/*.sh while keeping SQL migrations & public/vendor/** LOC-exempt', async () => {
     const makeMjs = (n) => `${Array.from({ length: n }, (_, i) => `const x${i} = ${i};`).join('\n')}\n`;
     const makeSh = (n) => `#!/usr/bin/env bash\n${Array.from({ length: n - 1 }, (_, i) => `echo "${i}"`).join('\n')}\n`;
     const longSql = `${Array.from({ length: 700 }, (_, i) => `-- sql ${i}`).join('\n')}\n`;
     const longVendor = `${Array.from({ length: 700 }, (_, i) => `/* v ${i} */`).join('\n')}\n`;
 
     await withTempSyntheticRepo('pae-track3-hygiene-', {
-      'workers/wake-shield/src/ok.mjs': makeMjs(498),
-      'workers/wake-shield/src/too-big.mjs': makeMjs(499),
+      'workers/wake-shield/src/ok.mjs': makeMjs(398),
+      'workers/wake-shield/src/too-big.mjs': makeMjs(399),
+      '.github/actions/local/ok.mjs': makeMjs(498),
+      '.github/actions/local/too-big.mjs': makeMjs(499),
       'scripts/ok-hook.sh': makeSh(498),
       'scripts/too-big-hook.sh': makeSh(499),
       'scripts/nested/too-big-nested.sh': makeSh(499),
@@ -443,6 +452,8 @@ describe('93. PR #13 Track 3 — Edge Worker 5-Module Split, Provenance Stamping
       const report = inspectRepositoryFileHygiene(tmpRoot);
       assert.equal(report.locViolations.some((v) => v.startsWith('workers/wake-shield/src/ok.mjs')), false);
       assert.ok(report.locViolations.some((v) => v.startsWith('workers/wake-shield/src/too-big.mjs')));
+      assert.equal(report.locViolations.some((v) => v.startsWith('.github/actions/local/ok.mjs')), false);
+      assert.ok(report.locViolations.some((v) => v.startsWith('.github/actions/local/too-big.mjs')));
       assert.equal(report.locViolations.some((v) => v.startsWith('scripts/ok-hook.sh')), false);
       assert.ok(report.locViolations.some((v) => v.startsWith('scripts/too-big-hook.sh')));
       assert.ok(report.locViolations.some((v) => v.startsWith('scripts/nested/too-big-nested.sh')));

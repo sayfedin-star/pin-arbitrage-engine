@@ -1,16 +1,13 @@
 /**
  * scripts/lib/fleet-lease-and-http.mjs
  *
- * Extracted `.env` bootstrap, scoped per-origin Undici keep-alive `Pool` dispatcher,
- * and InstaBox Activity Lease acquisition/renewal/teardown for `fleet-runner.mjs`.
+ * Extracted `.env` bootstrap and scoped per-origin Undici keep-alive `Pool` dispatcher
+ * for `fleet-runner.mjs` (100% provider-agnostic; zero external VM/lease glue).
  */
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const DEFAULT_LEASE_RENEW_INTERVAL_MS = 240_000; // 4 minutes
-const DEFAULT_LEASE_TTL_SECONDS = 600; // 10 minutes
 const DEFAULT_ORIGIN_POOL_LIMITS = Object.freeze({
   'https://widgets.pinterest.com': 8,
   'https://www.pinterest.com': 12,
@@ -152,159 +149,4 @@ export async function bootstrapUndiciKeepAliveDispatcher(setDefaultDispatcherFn 
     console.warn('[fleet-runner] Undici keep-alive agent bootstrap warning:', err?.message || err);
   }
   return multiOriginDispatcher;
-}
-
-/**
- * Acquires, periodically renews (every 240s), and cleanly releases (on `await lease.stop()`)
- * an official InstaBox Activity Lease (`PUT` / `DELETE /v1/machines/{id}/activity-leases/{taskId}`).
- *
- * @param {string|number|object} [taskNameOrOptions='cli-worker']
- * @param {object} [maybeOptions={}]
- * @returns {{ active: boolean, taskId: string, ready: Promise<boolean>, stop: () => Promise<void> }}
- */
-export function startInstaBoxActivityLease(taskNameOrOptions = 'cli-worker', maybeOptions = {}) {
-  let rawTaskName = 'cli-worker';
-  let opts = {};
-
-  if (typeof taskNameOrOptions === 'string') {
-    rawTaskName = taskNameOrOptions;
-    opts = maybeOptions && typeof maybeOptions === 'object' ? maybeOptions : {};
-  } else if (typeof taskNameOrOptions === 'number') {
-    opts = { intervalMs: taskNameOrOptions };
-  } else if (taskNameOrOptions && typeof taskNameOrOptions === 'object') {
-    opts = taskNameOrOptions;
-    if (typeof opts.taskName === 'string') {
-      rawTaskName = opts.taskName;
-    }
-  }
-
-  const machineId = String(opts.machineId ?? process.env.INSTABOX_MACHINE_ID ?? '').trim();
-  const apiKey = String(opts.apiKey ?? process.env.INSTABOX_API_KEY ?? '').trim();
-  const fetchFn = opts.fetchImpl ?? globalThis.fetch;
-  const rawInterval = Number(opts.intervalMs ?? DEFAULT_LEASE_RENEW_INTERVAL_MS);
-  const intervalMs = Number.isFinite(rawInterval) && rawInterval > 0
-    ? Math.max(10, Math.floor(rawInterval))
-    : DEFAULT_LEASE_RENEW_INTERVAL_MS;
-  const rawTtl = Number(opts.ttlSeconds ?? DEFAULT_LEASE_TTL_SECONDS);
-  const ttlSeconds = Number.isFinite(rawTtl) && rawTtl > 0
-    ? Math.max(60, Math.floor(rawTtl))
-    : DEFAULT_LEASE_TTL_SECONDS;
-  const pid = opts.pid ?? process.pid;
-  const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
-
-  const sanitizedName = String(rawTaskName || 'cli-worker')
-    .replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'cli-worker';
-
-  const runIdRaw = String(opts.githubRunId ?? envObj?.GITHUB_RUN_ID ?? '')
-    .replace(/[^a-zA-Z0-9_-]+/g, '')
-    .slice(0, 20);
-  const shardRaw = String(opts.workerIndex ?? envObj?.WORKER_INDEX ?? envObj?.SHARD_NUMBER ?? '')
-    .replace(/[^a-zA-Z0-9_-]+/g, '')
-    .slice(0, 8);
-  const nonce = crypto.randomBytes(4).toString('hex');
-  const suffix = [
-    runIdRaw ? `r${runIdRaw}` : '',
-    shardRaw ? `w${shardRaw}` : '',
-    `p${pid}`,
-    nonce
-  ].filter(Boolean).join('-');
-  const maxNameLen = Math.max(8, 96 - 5 - suffix.length);
-  const defaultTaskId = `pae-${sanitizedName.slice(0, maxNameLen)}-${suffix}`;
-  const taskId = String(opts.taskId || defaultTaskId)
-    .replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .slice(0, 96);
-
-  if (!machineId || !apiKey || typeof fetchFn !== 'function') {
-    return {
-      active: false,
-      taskId,
-      ready: Promise.resolve(false),
-      stop: async () => {}
-    };
-  }
-
-  const leaseUrl = `https://api.instabox.sh/v1/machines/${encodeURIComponent(machineId)}/activity-leases/${encodeURIComponent(taskId)}`;
-  const authHeaders = {
-    'Authorization': `Bearer ${apiKey}`,
-    'X-API-Key': apiKey
-  };
-
-  let stopped = false;
-  let inflightRenewal = null;
-
-  const acquireOrRenew = () => {
-    if (stopped) return Promise.resolve(false);
-    if (inflightRenewal) return inflightRenewal;
-    let trackedPromise = null;
-    const req = (async () => {
-      try {
-        const res = await fetchFn(leaseUrl, {
-          method: 'PUT',
-          headers: {
-            ...authHeaders,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ ttlSeconds }),
-          signal: AbortSignal.timeout(8000)
-        });
-        if (res?.body && !res.bodyUsed) {
-          await res.body.cancel().catch(() => {});
-        }
-        if (!res?.ok) {
-          console.warn(`[fleet-runner] Activity lease PUT returned HTTP ${res?.status ?? 'unknown'} for ${taskId}`);
-          return false;
-        }
-        return true;
-      } catch (err) {
-        console.warn(`[fleet-runner] Activity lease PUT failed for ${taskId}:`, err?.message || err);
-        return false;
-      }
-    })();
-    trackedPromise = req.finally(() => {
-      if (inflightRenewal === trackedPromise) {
-        inflightRenewal = null;
-      }
-    });
-    inflightRenewal = trackedPromise;
-    return trackedPromise;
-  };
-
-  const initialPromise = acquireOrRenew();
-
-  const timer = setInterval(() => {
-    if (stopped || inflightRenewal) return;
-    acquireOrRenew().catch(() => {});
-  }, intervalMs);
-  timer.unref?.();
-
-  return {
-    active: true,
-    taskId,
-    ready: initialPromise,
-    stop: async () => {
-      if (stopped) return;
-      stopped = true;
-      clearInterval(timer);
-      await initialPromise.catch(() => {});
-      if (inflightRenewal) {
-        await inflightRenewal.catch(() => {});
-      }
-      try {
-        const res = await fetchFn(leaseUrl, {
-          method: 'DELETE',
-          headers: authHeaders,
-          signal: AbortSignal.timeout(8000)
-        });
-        if (res?.body && !res.bodyUsed) {
-          await res.body.cancel().catch(() => {});
-        }
-        if (res && !res.ok && res.status !== 404) {
-          console.warn(`[fleet-runner] Activity lease DELETE returned HTTP ${res.status} for ${taskId}`);
-        }
-      } catch (err) {
-        console.warn(`[fleet-runner] Activity lease DELETE warning for ${taskId}:`, err?.message || err);
-      }
-    }
-  };
 }

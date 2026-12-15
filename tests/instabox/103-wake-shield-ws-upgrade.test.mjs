@@ -1,5 +1,5 @@
 /**
- * tests/103-wake-shield-ws-upgrade.test.mjs
+ * tests/instabox/103-wake-shield-ws-upgrade.test.mjs
  *
  * Offline Behavioral Regression Suite for Cloudflare Edge Wake-Shield WebSocket Upgrade Hardening:
  *   1. Case-insensitive WebSocket upgrade detection, full upgrade header passthrough,
@@ -16,11 +16,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import wakeShieldDefault, { _resetWakeShieldState, issueShieldCookieToken } from '../workers/wake-shield/src/index.mjs';
-import { isWebSocketUpgradeRequest } from '../workers/wake-shield/src/origin-proxy.mjs';
-import { inspectRepositoryFileHygiene } from '../scripts/lib/dag-file-hygiene.mjs';
-import { verifyAcyclicModuleDag } from '../scripts/check-module-dag.mjs';
-import { withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import wakeShieldDefault, { _resetWakeShieldState, issueShieldCookieToken } from '../../workers/wake-shield/src/index.mjs';
+import { isWebSocketUpgradeRequest } from '../../workers/wake-shield/src/origin-proxy.mjs';
+import { inspectRepositoryFileHygiene } from '../../scripts/lib/dag-file-hygiene.mjs';
+import { verifyAcyclicModuleDag } from '../../scripts/check-module-dag.mjs';
+import { withMockedGlobalFetch } from '../helpers/mock-harness.mjs';
 
 const WORKER_ENV = {
   SHIELD_PIN: 'ws-shield-browser-pin-8842',
@@ -228,9 +228,12 @@ describe('103. Wake-Shield Edge Worker — Long-Lived WebSocket Upgrade Hardenin
     _resetWakeShieldState();
     await withSpiedTimers({}, async ({ scheduled, cleared }) => {
       let wakeCalls = 0;
-      await withMockedGlobalFetch(async (reqOrUrl) => {
-        const req = reqOrUrl instanceof Request ? reqOrUrl : new Request(reqOrUrl);
+      await withMockedGlobalFetch(async (reqOrUrl, init) => {
+        const req = reqOrUrl instanceof Request ? reqOrUrl : new Request(reqOrUrl, init);
         if (req.url.includes('api.instabox.sh')) {
+          if (req.method === 'GET') {
+            return new Response(JSON.stringify({ state: 'paused' }), { status: 200 });
+          }
           wakeCalls += 1;
           return new Response(JSON.stringify({ id: 'op_err', state: 'resuming', phase: 'booting' }), { status: 202 });
         }
@@ -257,9 +260,12 @@ describe('103. Wake-Shield Edge Worker — Long-Lived WebSocket Upgrade Hardenin
       let originCalls = 0;
       let wakeCalls = 0;
 
-      await withMockedGlobalFetch(async (reqOrUrl) => {
-        const req = reqOrUrl instanceof Request ? reqOrUrl : new Request(reqOrUrl);
+      await withMockedGlobalFetch(async (reqOrUrl, init) => {
+        const req = reqOrUrl instanceof Request ? reqOrUrl : new Request(reqOrUrl, init);
         if (req.url.includes('api.instabox.sh')) {
+          if (req.method === 'GET') {
+            return new Response(JSON.stringify({ state: 'paused' }), { status: 200 });
+          }
           wakeCalls += 1;
           return new Response(JSON.stringify({ id: 'op_hung', state: 'resuming', phase: 'booting' }), { status: 202 });
         }
@@ -295,6 +301,9 @@ describe('103. Wake-Shield Edge Worker — Long-Lived WebSocket Upgrade Hardenin
     await withMockedGlobalFetch(async (reqOrUrl, init) => {
       const req = reqOrUrl instanceof Request ? reqOrUrl : new Request(reqOrUrl, init);
       if (req.url.includes('api.instabox.sh')) {
+        if (req.method === 'GET') {
+          return new Response(JSON.stringify({ state: 'paused' }), { status: 200 });
+        }
         wakeReqs502.push({
           url: req.url,
           method: req.method,
@@ -329,9 +338,9 @@ describe('103. Wake-Shield Edge Worker — Long-Lived WebSocket Upgrade Hardenin
     });
 
     assert.deepEqual([originCalls502, healthCalls502, cancelled502, wakeReqs502.length], [1, 0, 1, 1]);
-    assert.equal(wakeReqs502[0].url, `https://api.instabox.sh/v1/machines/${WORKER_ENV.INSTABOX_MACHINE_ID}/start`);
+    assert.equal(wakeReqs502[0].url, `https://api.instabox.sh/v1/machines/${WORKER_ENV.INSTABOX_MACHINE_ID}/resume`);
     assert.equal(wakeReqs502[0].method, 'POST');
-    assert.match(wakeReqs502[0].idempotencyKey || '', new RegExp(`^wake-${WORKER_ENV.INSTABOX_MACHINE_ID}-\\d+$`));
+    assert.match(wakeReqs502[0].idempotencyKey || '', new RegExp(`^edge-wake-${WORKER_ENV.INSTABOX_MACHINE_ID}-\\d+$`));
     assert.deepEqual([wakeReqs502[0].auth, wakeReqs502[0].body], [`Bearer ${WORKER_ENV.INSTABOX_API_KEY}`, '{}']);
 
     // (b) Cold-boot 530 on non-/api/ path with ctx.waitUntil + rapid second reconnect idempotency
@@ -345,6 +354,9 @@ describe('103. Wake-Shield Edge Worker — Long-Lived WebSocket Upgrade Hardenin
     await withMockedGlobalFetch(async (reqOrUrl, init) => {
       const req = reqOrUrl instanceof Request ? reqOrUrl : new Request(reqOrUrl, init);
       if (req.url.includes('api.instabox.sh')) {
+        if (req.method === 'GET') {
+          return new Response(JSON.stringify({ state: 'stopped' }), { status: 200 });
+        }
         wakeCalls530 += 1;
         return new Response(JSON.stringify({ id: 'op_530', state: 'resuming', phase: 'booting' }), { status: 202 });
       }
@@ -427,7 +439,7 @@ describe('103. Wake-Shield Edge Worker — Long-Lived WebSocket Upgrade Hardenin
       assert.equal(hygiene.bomViolations.includes(mod), false);
     }
 
-    const thisTest = 'tests/103-wake-shield-ws-upgrade.test.mjs';
+    const thisTest = 'tests/instabox/103-wake-shield-ws-upgrade.test.mjs';
     const testCounts = hygiene.firstPartyLineCounts[thisTest];
     assert.ok(testCounts && testCounts.newlines <= 485 && testCounts.splitLines <= 485);
     assert.equal(hygiene.crlfViolations.includes(thisTest), false);

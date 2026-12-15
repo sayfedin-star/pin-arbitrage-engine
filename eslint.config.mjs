@@ -88,7 +88,20 @@ export default [
     },
     rules: sharedSafetyRules
   },
-  // 4. Shared Browser Static Runtime (public/)
+  // 4. Local GitHub Actions Node.js ESM Entrypoints (.github/actions/)
+  {
+    files: ['.github/actions/**/*.mjs', '.github/actions/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: {
+        ...globals.node,
+        ...webStandardGlobals
+      }
+    },
+    rules: sharedSafetyRules
+  },
+  // 5. Shared Browser Static Runtime (public/)
   {
     files: ['public/**/*.js'],
     languageOptions: {

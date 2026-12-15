@@ -4,11 +4,10 @@
  * Centralizes:
  * 1. .env loading via native Node.js `process.loadEnvFile()` (`./fleet-lease-and-http.mjs`)
  * 2. Undici keep-alive HTTP dispatcher bootstrap (`./fleet-lease-and-http.mjs`)
- * 3. InstaBox Activity Lease acquisition, renewal & teardown (`./fleet-lease-and-http.mjs`)
- * 4. `runFleetLifecycle(taskName, async ({ sql, lease }) => ...)` guaranteeing `lease.stop()`
- *    and `sql.end({ timeout: 3 })` in `finally` on both success and uncaught errors
- * 5. Deterministic modulo partition & dynamic shard helpers
- * 6. GitHub Actions outputs, step summaries, CLI flag parsing, and progress bars
+ * 3. `runFleetLifecycle(taskName, async ({ sql }) => ...)` guaranteeing `sql.end({ timeout: 5 })`,
+ *    optional injected lifecycle handle teardown, and Undici dispatcher cleanup in `finally`
+ * 4. Deterministic modulo partition & dynamic shard helpers
+ * 5. GitHub Actions outputs, step summaries, CLI flag parsing, and progress bars
  */
 
 import { sleepAbortable } from '../../src/utils.mjs';
@@ -16,8 +15,7 @@ import { createSqlClient } from '../../src/db/client.mjs';
 import { closeSafeExternalFetch } from '../../src/lib/net-guard.mjs';
 import {
   loadDotEnvIfPresent,
-  bootstrapUndiciKeepAliveDispatcher,
-  startInstaBoxActivityLease
+  bootstrapUndiciKeepAliveDispatcher
 } from './fleet-lease-and-http.mjs';
 import {
   DEFAULT_FLEET_WORKER_TOTAL,
@@ -38,7 +36,6 @@ import {
 export {
   loadDotEnvIfPresent,
   bootstrapUndiciKeepAliveDispatcher,
-  startInstaBoxActivityLease,
   DEFAULT_FLEET_WORKER_TOTAL,
   COMPACT_MATRIX_BYTE_THRESHOLD,
   shouldUseCompactMatrix,
@@ -73,7 +70,6 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
     sqlOptions = undefined,
     requireDb = true,
     lease: injectedLease = null,
-    leaseOptions = {},
     dispatcher: injectedDispatcher = null,
     setDefaultDispatcher = null,
     loadEnv = !isTestEnv,
@@ -99,7 +95,7 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '') || 'cli-worker';
 
-  const lease = injectedLease || startInstaBoxActivityLease(taskName, leaseOptions);
+  const lease = injectedLease || null;
   let sql = sqlClient || null;
   let cleanupPromise = null;
 

@@ -81,7 +81,7 @@ function findStronglyConnectedComponents(adj) {
 
 export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExports = true } = {}) {
   const absRoot = path.resolve(rootDir);
-  const runtimeFiles = collectMjsFiles(absRoot, ['src', 'scripts', 'workers']);
+  const runtimeFiles = collectMjsFiles(absRoot, ['src', 'scripts', 'workers', '.github/actions']);
   const testFiles = walkAllTestFiles(absRoot);
   const allGraphFiles = [...new Set([...runtimeFiles, ...testFiles])];
 
@@ -173,10 +173,11 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
   const srcPrefix = path.resolve(absRoot, 'src') + path.sep;
   const scriptsPrefix = path.resolve(absRoot, 'scripts') + path.sep;
   const workersPrefix = path.resolve(absRoot, 'workers') + path.sep;
+  const actionsPrefix = path.resolve(absRoot, '.github', 'actions') + path.sep;
   const deadExports = [];
   if (checkDeadExports) {
     for (const [filePath, declared] of [...ownExportsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      if (!filePath.startsWith(srcPrefix) && !filePath.startsWith(scriptsPrefix)) continue;
+      if (!filePath.startsWith(srcPrefix) && !filePath.startsWith(scriptsPrefix) && !filePath.startsWith(actionsPrefix)) continue;
       const used = usedByTarget.get(filePath) || new Set();
       if (used.has('*')) continue;
       const unreferenced = [...declared].filter((name) => !used.has(name));
@@ -222,7 +223,7 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     if (/\b(?:newborn_daily_anchors|newborn_rule_profiles|newborn_candidates|newborn_rookie_accounts|newborn_candidate_snapshots|keyword_guided_capsules|seed_guided_search_capsules|pa_topic_clusters_page)\b/i.test(stripped)) {
       anchorTableViolations.push(rel);
     }
-    if (rf.startsWith(srcPrefix) || rf.startsWith(scriptsPrefix) || rf.startsWith(workersPrefix)) {
+    if (rf.startsWith(srcPrefix) || rf.startsWith(scriptsPrefix) || rf.startsWith(workersPrefix) || rf.startsWith(actionsPrefix)) {
       rawJsonbViolations.push(...inspectRuntimeRawJsonbHygiene(parsed.ast, txt, rel));
     }
   }

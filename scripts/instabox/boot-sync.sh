@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/instabox-boot-sync.sh — InstaBox VM Boot-Time & Wake-Up Self-Sync Hook
+# scripts/instabox/boot-sync.sh — InstaBox VM Boot-Time & Wake-Up Self-Sync Hook
 # Privilege split: root-owned `/usr/local/sbin/pae-boot-postgres.sh` handles Docker/PG16
 # (`ExecStartPre=+...`); unprivileged APP_OWNER runs git sync, npm ci, TCP readiness wait,
 # cookie vault encryption backfill, and idempotent `node scripts/migrate.mjs` (`--boot`).
@@ -34,7 +34,7 @@ check_and_reset_uptime_epoch() {
     uptime_seconds=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
     uptime_minutes=$((uptime_seconds / 60))
     if [ "${uptime_minutes}" -ge 410 ]; then
-      echo "[instabox-boot-sync] ⏳ Machine continuous uptime is ${uptime_minutes}m (>= 410m threshold approaching 480m ceiling). External orchestrator (CI Stage 0 with active-lease check) will handle epoch reset when idle."
+      echo "[instabox-boot-sync] ⏳ Machine continuous uptime is ${uptime_minutes}m (>= 410m threshold approaching 480m ceiling). InstaBox 30m idle auto-pause manages lifecycle transitions automatically."
     else
       echo "[instabox-boot-sync] Continuous uptime is ${uptime_minutes}m (< 410m threshold). No epoch reset needed."
     fi
@@ -97,8 +97,8 @@ wait_for_postgres_tcp() {
 # Mode 1: Install root-owned PG boot helper + split systemd ExecStartPre hook
 if [ "${MODE}" = "--install-hook" ]; then
   enforce_env_permissions
-  if [ -f "${APP_DIR}/scripts/instabox-boot-sync.sh" ] && [ ! -L "${APP_DIR}/scripts/instabox-boot-sync.sh" ]; then
-    chmod +x "${APP_DIR}/scripts/instabox-boot-sync.sh" 2>/dev/null || true
+  if [ -f "${APP_DIR}/scripts/instabox/boot-sync.sh" ] && [ ! -L "${APP_DIR}/scripts/instabox/boot-sync.sh" ]; then
+    chmod +x "${APP_DIR}/scripts/instabox/boot-sync.sh" 2>/dev/null || true
   fi
 
   echo "[instabox-boot-sync] Installing root-owned PostgreSQL boot helper at ${PG_BOOT_HELPER}..."
@@ -265,7 +265,7 @@ PGBOOT_EOF
     sudo tee /etc/systemd/system/pae-server.service.d/boot-sync.conf >/dev/null <<EOF
 [Service]
 ExecStartPre=+${PG_BOOT_HELPER}
-ExecStartPre=/bin/bash ${APP_DIR}/scripts/instabox-boot-sync.sh --boot
+ExecStartPre=/bin/bash ${APP_DIR}/scripts/instabox/boot-sync.sh --boot
 EOF
     sudo systemctl daemon-reload
     echo "[instabox-boot-sync] ✅ Split systemd boot-sync hooks installed (root PG helper + unprivileged app sync)."
@@ -288,13 +288,13 @@ fi
 APP_OWNER=$(stat -c '%U' "${APP_DIR}" 2>/dev/null || echo "")
 if [ "$(id -u 2>/dev/null || echo 1)" = "0" ]; then
   if [ ! -x "${PG_BOOT_HELPER}" ]; then
-    echo "[instabox-boot-sync] ⚠️ WARNING: Root PostgreSQL boot helper ${PG_BOOT_HELPER} is not installed/executable yet. Run 'bash ${APP_DIR}/scripts/instabox-boot-sync.sh --install-hook' before the next VM reboot! Continuing with Docker restart policy + TCP readiness wait..." >&2
+    echo "[instabox-boot-sync] ⚠️ WARNING: Root PostgreSQL boot helper ${PG_BOOT_HELPER} is not installed/executable yet. Run 'bash ${APP_DIR}/scripts/instabox/boot-sync.sh --install-hook' before the next VM reboot! Continuing with Docker restart policy + TCP readiness wait..." >&2
   fi
   if [ -n "${APP_OWNER}" ] && [ "${APP_OWNER}" != "root" ]; then
     if command -v runuser >/dev/null 2>&1; then
-      exec env INSTABOX_APP_DIR="${APP_DIR}" runuser -u "${APP_OWNER}" -- /bin/bash "${APP_DIR}/scripts/instabox-boot-sync.sh" "${MODE}"
+      exec env INSTABOX_APP_DIR="${APP_DIR}" runuser -u "${APP_OWNER}" -- /bin/bash "${APP_DIR}/scripts/instabox/boot-sync.sh" "${MODE}"
     else
-      exec sudo -u "${APP_OWNER}" env INSTABOX_APP_DIR="${APP_DIR}" /bin/bash "${APP_DIR}/scripts/instabox-boot-sync.sh" "${MODE}"
+      exec sudo -u "${APP_OWNER}" env INSTABOX_APP_DIR="${APP_DIR}" /bin/bash "${APP_DIR}/scripts/instabox/boot-sync.sh" "${MODE}"
     fi
   fi
 fi
@@ -374,8 +374,8 @@ if git -c safe.directory="${APP_DIR}" fetch origin main --quiet 2>/dev/null; the
     git -c safe.directory="${APP_DIR}" clean -fd -e .env -e '.env.*' -e '*.env'
     git -c safe.directory="${APP_DIR}" checkout -f -B main origin/main
     git -c safe.directory="${APP_DIR}" reset --hard origin/main
-    if [ -f "${APP_DIR}/scripts/instabox-boot-sync.sh" ] && [ ! -L "${APP_DIR}/scripts/instabox-boot-sync.sh" ]; then
-      chmod +x "${APP_DIR}/scripts/instabox-boot-sync.sh" 2>/dev/null || true
+    if [ -f "${APP_DIR}/scripts/instabox/boot-sync.sh" ] && [ ! -L "${APP_DIR}/scripts/instabox/boot-sync.sh" ]; then
+      chmod +x "${APP_DIR}/scripts/instabox/boot-sync.sh" 2>/dev/null || true
     fi
     enforce_env_permissions
 

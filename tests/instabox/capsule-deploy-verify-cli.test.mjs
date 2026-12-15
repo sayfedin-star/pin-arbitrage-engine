@@ -1,0 +1,321 @@
+/**
+ * tests/instabox/capsule-deploy-verify-cli.test.mjs
+ *
+ * Comprehensive offline behavioral unit tests for `scripts/instabox/{deploy-and-verify,cli}.mjs`:
+ * - 100% export coverage (`evaluateRemotePgReadOnlyPayload`, `buildPreFlightCookieEnvNodeScript`,
+ *   `buildRemoteDeployScript`, `deployToInstaBox`, `verifyInstaBoxLiveReadOnly`, `VALID_SUBCOMMANDS`,
+ *   `runInstaboxCli`) with `0` dead exports and `0` `node:fs` imports.
+ * - Verifies pre-flight `.env` symlink refusal & 32-byte `COOKIE_ENCRYPTION_KEY` seeding/rotation,
+ *   atomic `scripts/instabox/boot-sync.sh --install-hook` ordering BEFORE `npm ci`/cookie/migrate,
+ *   post-start `/api/health` commit-SHA verification, remote VM `verify-live`, all 5 CLI subcommands,
+ *   subprocess `node scripts/instabox/cli.mjs` execution, and 100% self-contained bare-Node closure.
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { isBuiltin } from 'node:module';
+import path from 'node:path';
+
+import {
+  evaluateRemotePgReadOnlyPayload,
+  buildPreFlightCookieEnvNodeScript,
+  buildRemoteDeployScript,
+  deployToInstaBox,
+  verifyInstaBoxLiveReadOnly
+} from '../../scripts/instabox/deploy-and-verify.mjs';
+import {
+  VALID_SUBCOMMANDS,
+  runInstaboxCli
+} from '../../scripts/instabox/cli.mjs';
+import { inspectStaticImportClosure } from '../../scripts/lib/dag-file-hygiene.mjs';
+import {
+  TEST_ENCRYPTION_KEY_HEX,
+  TEST_PREV_ENCRYPTION_KEY_HEX,
+  readTempFileText,
+  withTempSyntheticRepo
+} from '../helpers/mock-harness.mjs';
+
+const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'content-type': 'application/json' }
+});
+
+describe('InstaBox Capsule — Deploy, Verify-Live, Unified CLI & Self-Contained Closure', () => {
+  it('1. enforces strict deploy script ordering (pre-flight -> stop/reset -> boot-sync --install-hook -> npm ci -> backfill -> migrate -> start)', () => {
+    const script = buildRemoteDeployScript({ appDir: '/data/app' });
+
+    const idxPreflight = script.indexOf('if [ ! -f "/data/app/.env" ] || [ -L "/data/app/.env" ]');
+    const idxNodeCheck = script.indexOf('COOKIE_ENCRYPTION_KEY');
+    const idxStop = script.indexOf('sudo systemctl stop pae-server');
+    const idxReset = script.indexOf('reset --hard origin/main');
+    const idxBootHook = script.indexOf('bash scripts/instabox/boot-sync.sh --install-hook');
+    const idxNpmCi = script.indexOf('npm ci --omit=dev');
+    const idxCookieBackfill = script.indexOf('node scripts/encrypt-workspace-cookies.mjs --allow-duplicates');
+    const idxMigrate = script.indexOf('node scripts/migrate.mjs');
+    const idxStart = script.indexOf('sudo systemctl start pae-server');
+
+    assert.ok(idxPreflight >= 0 && idxNodeCheck > idxPreflight);
+    assert.ok(idxStop > idxNodeCheck, 'Pre-flight .env & key check MUST execute BEFORE stopping pae-server');
+    assert.ok(idxReset > idxStop, 'git reset MUST execute after stopping pae-server');
+    assert.ok(idxBootHook > idxReset, 'boot-sync --install-hook MUST execute immediately after git reset');
+    assert.ok(idxNpmCi > idxBootHook, 'boot-sync --install-hook MUST execute BEFORE npm ci');
+    assert.ok(idxCookieBackfill > idxNpmCi, 'cookie backfill MUST execute after npm ci');
+    assert.ok(idxMigrate > idxCookieBackfill, 'migrations MUST execute after cookie backfill');
+    assert.ok(idxStart > idxMigrate, 'pae-server start MUST execute after migrations');
+    assert.equal(script.includes('scripts/instabox-boot-sync.sh'), false, 'Deploy script must not reference legacy boot-sync path');
+  });
+
+  it('2. executes pre-flight Node .env key validator behaviorally (missing key, seed, mismatch reject, and valid key rotation)', async () => {
+    await withTempSyntheticRepo('pae-ib-preflight-', {
+      '.env': 'PORT=3000\nHOST=127.0.0.1\n'
+    }, async (tmpRoot) => {
+      // Rewrite envPath to point into tmpRoot for cross-platform behavioral execution
+      const validatorSrc = buildPreFlightCookieEnvNodeScript('/data/app')
+        .replace(JSON.stringify('/data/app/.env'), JSON.stringify(path.join(tmpRoot, '.env')));
+
+      // (a) Missing key in both .env and CI -> fail closed (exit 1)
+      const failMissing = spawnSync(process.execPath, ['-e', validatorSrc], {
+        encoding: 'utf8',
+        env: { ...process.env, COOKIE_ENCRYPTION_KEY: '', COOKIE_ENCRYPTION_KEY_PREV: '' }
+      });
+      assert.equal(failMissing.status, 1);
+
+      // (b) Seed missing .env key from valid 64-hex CI secret -> exit 0 and writes key atomically
+      const seedRes = spawnSync(process.execPath, ['-e', validatorSrc], {
+        encoding: 'utf8',
+        env: { ...process.env, COOKIE_ENCRYPTION_KEY: TEST_PREV_ENCRYPTION_KEY_HEX, COOKIE_ENCRYPTION_KEY_PREV: '' }
+      });
+      assert.equal(seedRes.status, 0, seedRes.stderr);
+      const seededText = await readTempFileText(path.join(tmpRoot, '.env'));
+      assert.ok(seededText.includes(`COOKIE_ENCRYPTION_KEY=${TEST_PREV_ENCRYPTION_KEY_HEX}`));
+
+      // (c) Mismatched CI key WITHOUT matching COOKIE_ENCRYPTION_KEY_PREV -> fail closed (exit 1)
+      const mismatchRes = spawnSync(process.execPath, ['-e', validatorSrc], {
+        encoding: 'utf8',
+        env: { ...process.env, COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX, COOKIE_ENCRYPTION_KEY_PREV: '' }
+      });
+      assert.equal(mismatchRes.status, 1);
+
+      // (d) Valid key rotation WITH matching COOKIE_ENCRYPTION_KEY_PREV -> exit 0 and rotates .env
+      const rotateRes = spawnSync(process.execPath, ['-e', validatorSrc], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
+          COOKIE_ENCRYPTION_KEY_PREV: TEST_PREV_ENCRYPTION_KEY_HEX
+        }
+      });
+      assert.equal(rotateRes.status, 0, rotateRes.stderr);
+      const rotatedText = await readTempFileText(path.join(tmpRoot, '.env'));
+      assert.ok(rotatedText.includes(`COOKIE_ENCRYPTION_KEY=${TEST_ENCRYPTION_KEY_HEX}`));
+      assert.ok(rotatedText.includes(`COOKIE_ENCRYPTION_KEY_PREV=${TEST_PREV_ENCRYPTION_KEY_HEX}`));
+    });
+  });
+
+  it('3. orchestrates deployToInstaBox (VPS skip, pulse + wake + /exec deploy + SHA verify, and fail-closed error paths)', async () => {
+    const skipRes = await deployToInstaBox({ apiKey: '', env: {} });
+    assert.deepEqual([skipRes.ok, skipRes.subcommand, skipRes.skipped], [true, 'deploy', true]);
+
+    const seen = [];
+    let healthPoll = 0;
+    const okDeploy = await deployToInstaBox({
+      apiKey: 'ibk_dep',
+      machineId: 'm_dep',
+      appPublicUrl: 'https://app.example.test',
+      apiSecretKey: 'sec_dep',
+      expectedCommitSha: 'abcdef1234567890',
+      cookieEncryptionKey: TEST_ENCRYPTION_KEY_HEX,
+      execReadyDelayMs: 0,
+      healthCheckDelayMs: 0,
+      sleepFn: async () => {},
+      logger: { log() {} },
+      fetchImpl: async (url, init = {}) => {
+        const u = String(url);
+        const bodyObj = init.body ? JSON.parse(init.body) : null;
+        seen.push({ url: u, method: init.method || 'GET', bodyObj });
+        if (u === 'https://app.example.test/api/health') return jsonRes({ status: 'waking' }, 503);
+        if (u.endsWith('/machines/m_dep')) return jsonRes({ state: 'running' });
+        if (u.endsWith('/exec') && Array.isArray(bodyObj?.argv) && bodyObj.argv[0] === 'echo') {
+          return jsonRes({ exitCode: 0, stdout: 'ready\n' });
+        }
+        if (u.endsWith('/exec') && typeof bodyObj?.cmd === 'string') {
+          return jsonRes({ exitCode: 0, timedOut: false, stdout: 'deploy ok\n', stderr: '' });
+        }
+        if (u.endsWith('/exec') && Array.isArray(bodyObj?.argv) && bodyObj.argv[0] === 'curl') {
+          healthPoll += 1;
+          if (healthPoll === 1) return jsonRes({ exitCode: 0, stdout: JSON.stringify({ status: 'starting', commit: '0000000' }) });
+          return jsonRes({ exitCode: 0, stdout: JSON.stringify({ status: 'healthy', commit: 'abcdef1' }) });
+        }
+        return jsonRes({}, 404);
+      }
+    });
+    assert.deepEqual([okDeploy.ok, okDeploy.subcommand, okDeploy.deployedCommit, okDeploy.healthAttempts], [true, 'deploy', 'abcdef1', 2]);
+    const deployCall = seen.find((s) => typeof s.bodyObj?.cmd === 'string');
+    assert.equal(deployCall?.bodyObj?.env?.COOKIE_ENCRYPTION_KEY, TEST_ENCRYPTION_KEY_HEX);
+    assert.equal(deployCall?.bodyObj?.env?.COOKIE_ENCRYPTION_KEY_PREV, undefined);
+
+    // Fail-closed when remote deploy exits non-zero
+    await assert.rejects(
+      () => deployToInstaBox({
+        apiKey: 'ibk_dep',
+        machineId: 'm_dep',
+        noHealthPulse: true,
+        execReadyMaxAttempts: 1,
+        sleepFn: async () => {},
+        logger: { log() {} },
+        fetchImpl: async (url, init = {}) => {
+          const u = String(url);
+          const bodyObj = init.body ? JSON.parse(init.body) : null;
+          if (u.endsWith('/machines/m_dep')) return jsonRes({ state: 'running' });
+          if (Array.isArray(bodyObj?.argv)) return jsonRes({ exitCode: 0, stdout: 'ready' });
+          return jsonRes({ exitCode: 1, timedOut: false, stderr: 'preflight failed' });
+        }
+      }),
+      /deployment failed/i
+    );
+
+    // Fail-closed when post-start /api/health SHA does not match
+    await assert.rejects(
+      () => deployToInstaBox({
+        apiKey: 'ibk_dep',
+        machineId: 'm_dep',
+        expectedCommitSha: 'deadbeef1234',
+        noHealthPulse: true,
+        execReadyMaxAttempts: 1,
+        healthCheckMaxAttempts: 2,
+        healthCheckDelayMs: 0,
+        sleepFn: async () => {},
+        logger: { log() {} },
+        fetchImpl: async (url, init = {}) => {
+          const u = String(url);
+          const bodyObj = init.body ? JSON.parse(init.body) : null;
+          if (u.endsWith('/machines/m_dep')) return jsonRes({ state: 'running' });
+          if (Array.isArray(bodyObj?.argv) && bodyObj.argv[0] === 'curl') {
+            return jsonRes({ exitCode: 0, stdout: JSON.stringify({ status: 'healthy', commit: '1111111' }) });
+          }
+          return jsonRes({ exitCode: 0, stdout: 'ok' });
+        }
+      }),
+      /commit SHA verification failed/i
+    );
+  });
+
+  it('4. evaluates verifyInstaBoxLiveReadOnly & evaluateRemotePgReadOnlyPayload cleanly (pass & fail-closed)', async () => {
+    assert.equal(evaluateRemotePgReadOnlyPayload('').reason, 'MISSING_PG_RO_OUTPUT');
+    assert.equal(evaluateRemotePgReadOnlyPayload('{bad').reason, 'INVALID_PG_RO_JSON');
+    assert.equal(evaluateRemotePgReadOnlyPayload(JSON.stringify({ unencrypted_cookies: 1, anchors_dropped: true })).pass, false);
+    assert.equal(evaluateRemotePgReadOnlyPayload(JSON.stringify({ unencrypted_cookies: 0, anchors_dropped: true, rule_profiles_dropped: true })).pass, true);
+
+    const skipVerify = await verifyInstaBoxLiveReadOnly({ apiKey: '', env: {} });
+    assert.deepEqual([skipVerify.ok, skipVerify.subcommand, skipVerify.skipped], [true, 'verify-live', true]);
+
+    const okVerify = await verifyInstaBoxLiveReadOnly({
+      apiKey: 'ibk_ver',
+      machineId: 'm_ver',
+      expectedCommitSha: 'abcdef123456',
+      fetchImpl: async () => jsonRes({
+        exitCode: 0,
+        stdout: [
+          'HEAD=abcdef1',
+          'SERVICE=active',
+          'ERR_500=0',
+          'ERR_PG_APP=0',
+          'ERR_PG_SVC=0',
+          'PG_RO={"workspace_ids":[1],"unencrypted_cookies":0,"anchors_dropped":true,"rule_profiles_dropped":true}'
+        ].join('\n')
+      })
+    });
+    assert.deepEqual([okVerify.ok, okVerify.head, okVerify.service, okVerify.checks.every((c) => c.pass)], [true, 'abcdef1', 'active', true]);
+
+    const failVerify = await verifyInstaBoxLiveReadOnly({
+      apiKey: 'ibk_ver',
+      machineId: 'm_ver',
+      expectedCommitSha: 'abcdef123456',
+      fetchImpl: async () => jsonRes({
+        exitCode: 0,
+        stdout: [
+          'HEAD=abcdef1',
+          'SERVICE=active',
+          'ERR_500=2',
+          'ERR_PG_APP=0',
+          'ERR_PG_SVC=0',
+          'PG_RO={"unencrypted_cookies":1,"anchors_dropped":true}'
+        ].join('\n')
+      })
+    });
+    assert.equal(failVerify.ok, false);
+    assert.equal(failVerify.checks.filter((c) => !c.pass).length, 2);
+  });
+
+  it('5. dispatches all 5 CLI subcommands, executes real subprocess cli.mjs cleanly & proves 100% self-contained bare-Node closure', async () => {
+    assert.deepEqual(VALID_SUBCOMMANDS, ['wake-and-lease', 'release-lease', 'recover', 'deploy', 'verify-live']);
+
+    // Unknown subcommand -> exitCode 2 + clean JSON on stdout
+    let badOut = '';
+    const badRes = await runInstaboxCli(['bogus-cmd', '--json'], {}, { writeOut: (s) => { badOut += s; }, writeErr: () => {} });
+    assert.equal(badRes.exitCode, 2);
+    assert.equal(JSON.parse(badOut).ok, false);
+
+    // All 5 subcommands via runInstaboxCli with --json produce clean parseable JSON on stdout
+    for (const sub of VALID_SUBCOMMANDS) {
+      let stdout = '';
+      const out = await runInstaboxCli([sub, '--json'], { INSTABOX_API_KEY: '' }, {
+        writeOut: (s) => { stdout += s; },
+        writeErr: () => {}
+      });
+      assert.equal(out.exitCode, 0, `${sub} with empty apiKey must exit 0`);
+      const parsed = JSON.parse(stdout);
+      assert.deepEqual([parsed.ok, parsed.subcommand, parsed.skipped], [true, sub, true]);
+    }
+
+    // Active wake-and-lease --json via runInstaboxCli keeps stdout pure JSON (progress logs routed to stderr)
+    let activeOut = '';
+    let activeErr = '';
+    const activeCli = await runInstaboxCli(
+      ['wake-and-lease', '--machine-id=m_cli', '--ttl-seconds=1200', '--label=job1', '--json'],
+      { INSTABOX_API_KEY: 'ibk_cli' },
+      {
+        writeOut: (s) => { activeOut += s; },
+        writeErr: (s) => { activeErr += s; },
+        sleepFn: async () => {},
+        fetchImpl: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/exec')) return jsonRes({ exitCode: 0 });
+          if (u.includes('/activity-leases/')) return jsonRes({ ok: true });
+          return jsonRes({ state: 'running' });
+        }
+      }
+    );
+    assert.equal(activeCli.exitCode, 0);
+    const activeJson = JSON.parse(activeOut);
+    assert.deepEqual([activeJson.ok, activeJson.subcommand, activeJson.machineId, activeJson.state, activeJson.ttlSeconds], [true, 'wake-and-lease', 'm_cli', 'running', 1200]);
+    assert.ok(activeErr.includes('[instabox]'), 'Human logs must route to stderr when --json is enabled');
+
+    // Real subprocess invocation matching Worktree B & Wave 2 contract (`node scripts/instabox/cli.mjs <subcommand>`)
+    const subRecover = spawnSync(process.execPath, ['scripts/instabox/cli.mjs', 'recover', '--json'], {
+      encoding: 'utf8',
+      cwd: process.cwd(),
+      env: { ...process.env, INSTABOX_API_KEY: '', IB_API_KEY: '' }
+    });
+    assert.equal(subRecover.status, 0, subRecover.stderr);
+    assert.deepEqual(JSON.parse(subRecover.stdout.trim()).subcommand, 'recover');
+    assert.equal(JSON.parse(subRecover.stdout.trim()).ok, true);
+
+    const subBad = spawnSync(process.execPath, ['scripts/instabox/cli.mjs', 'nope', '--json'], {
+      encoding: 'utf8',
+      cwd: process.cwd()
+    });
+    assert.equal(subBad.status, 2);
+    assert.equal(JSON.parse(subBad.stdout.trim()).ok, false);
+
+    // Strict self-contained closure lock: 0 third-party imports & 0 imports outside scripts/instabox/
+    const closure = inspectStaticImportClosure('scripts/instabox/cli.mjs', process.cwd());
+    assert.equal(closure.ok, true, `Capsule closure failed: ${JSON.stringify(closure)}`);
+    assert.deepEqual(closure.bareThirdPartySpecifiers, []);
+    assert.deepEqual(closure.dynamicThirdPartySpecifiers, []);
+    assert.deepEqual(closure.missingRelativeImports, []);
+    assert.ok(closure.visitedFiles.every((f) => f.startsWith('scripts/instabox/')), `Unexpected external import in capsule closure: ${JSON.stringify(closure.visitedFiles)}`);
+    assert.ok(closure.builtinSpecifiers.every((s) => s.startsWith('node:') && isBuiltin(s)));
+  });
+});

@@ -1,12 +1,15 @@
 /**
- * tests/helpers/t10-wake-shield-worker-tests.mjs
+ * tests/instabox/wake-shield-worker.test.mjs
  *
- * Extracted behavioral tests for Suite 10 Part 6:
- * Cloudflare Wake-Shield worker (SHIELD_PIN isolation, AUTH_MISCONFIGURED guard,
- * proxy x-api-key overwrite, cooldownUntil, cold wake 503 JSON, KV & ShieldRateLimiter DO,
- * HEAD /logout, and renderWakingHtml).
+ * Relocated Cloudflare Wake-Shield Worker & Free-Tier Lifecycle Compliance Suite:
+ * - SHIELD_PIN isolation, AUTH_MISCONFIGURED guard, proxy x-api-key overwrite, cooldownUntil,
+ *   cold wake 503 JSON, KV & ShieldRateLimiter DO, HEAD /logout, and renderWakingHtml.
+ * - Free-Tier compliance: 60s `edge-wake-<machineId>-<bucket60s>` keys, `paused`/`suspended`
+ *   -> `/resume` (with `/start` fallback), `stopped` -> `/start`, transitional-state non-interference,
+ *   HTTP 429 Retry-After (header & JSON), and HTTP 409 operation conflict polling & cooldown.
  */
 
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import wakeShieldWorker, {
@@ -15,9 +18,15 @@ import wakeShieldWorker, {
   issueShieldCookieToken,
   renderWakingHtml
 } from '../../workers/wake-shield/src/index.mjs';
-import { withMockedGlobalFetch } from './mock-harness.mjs';
+import {
+  buildEdgeWakeIdempotencyKey,
+  triggerInstaBoxWake
+} from '../../workers/wake-shield/src/origin-proxy.mjs';
+import { parseRetryAfterSeconds } from '../../workers/wake-shield/src/crypto-auth.mjs';
+import { withMockedGlobalFetch } from '../helpers/mock-harness.mjs';
 
-export async function runWakeShieldWorkerAndDoTests() {
+describe('InstaBox Edge Wake-Shield Worker, ShieldRateLimiter DO & Free-Tier Lifecycle Compliance', () => {
+  it('enforces SHIELD_PIN isolation, AUTH_MISCONFIGURED guard, proxy overwrite, cooldownUntil, KV/DO rate limits & HEAD /logout', async () => {
   _resetWakeShieldState();
   const env = {
     SHIELD_PIN: 'pin-only-1234',
@@ -133,6 +142,9 @@ export async function runWakeShieldWorkerAndDoTests() {
       return { ok: false, status: 502, headers: new Headers(), bodyUsed: false, body: { cancel: async () => { discardedTunnelBody += 1; } } };
     }
     if (req.url.includes('api.instabox.sh')) {
+      if (req.method === 'GET') {
+        return new Response(JSON.stringify({ state: 'paused' }), { status: 200 });
+      }
       return new Response(JSON.stringify({ id: 'op_1', state: 'resuming', phase: 'booting' }), { status: 202 });
     }
     return { ok: false, status: 502, headers: new Headers(), bodyUsed: false, body: { cancel: async () => { discardedTunnelBody += 1; } } };
@@ -288,4 +300,127 @@ export async function runWakeShieldWorkerAndDoTests() {
   assert.ok(wakingHtml.includes('maxPollSec'));
   assert.ok(wakingHtml.includes('clearInterval(secTimer)'));
   _resetWakeShieldState();
-}
+  });
+
+  it('enforces Free-Tier 60s edge-wake keys, /resume + /start routing, transitional non-interference, 429 Retry-After & 409 conflict/cooldown', async () => {
+    const tBase = 1_760_000_040_000; // bucket = Math.floor(tBase / 60000)
+    assert.equal(
+      buildEdgeWakeIdempotencyKey('m_edge1', tBase),
+      `edge-wake-m_edge1-${Math.floor(tBase / 60000)}`
+    );
+    assert.equal(buildEdgeWakeIdempotencyKey('m_edge1', tBase), buildEdgeWakeIdempotencyKey('m_edge1', tBase + 15_000));
+    assert.notEqual(buildEdgeWakeIdempotencyKey('m_edge1', tBase), buildEdgeWakeIdempotencyKey('m_edge1', tBase + 60_000));
+
+    // parseRetryAfterSeconds covers numeric header, HTTP-date header, JSON fields, and cooldownUntil
+    assert.equal(parseRetryAfterSeconds('19', null, tBase), 19);
+    assert.equal(parseRetryAfterSeconds(new Date(tBase + 25_000).toUTCString(), null, tBase), 25);
+    assert.equal(parseRetryAfterSeconds(null, { error: { retry_after_seconds: 14 } }, tBase), 14);
+    assert.equal(parseRetryAfterSeconds(null, { cooldownUntil: new Date(tBase + 90_000).toISOString() }, tBase), 90);
+
+    // 1. All 5 transitional states issue ZERO wake POST calls
+    for (const st of ['pausing', 'suspending', 'stopping', 'resuming', 'starting']) {
+      _resetWakeShieldState();
+      const postUrls = [];
+      await withMockedGlobalFetch(async (url, init = {}) => {
+        const method = String(init?.method || 'GET').toUpperCase();
+        if (method === 'POST') postUrls.push(String(url));
+        return new Response(JSON.stringify({ state: st, operationId: `op_${st}` }), { status: 200 });
+      }, async () => {
+        const res = await triggerInstaBoxWake('m_trans', 'ibk_test');
+        assert.deepEqual([res.triggered, res.state, postUrls.length], [false, st, 0]);
+      });
+    }
+
+    // 2. paused & suspended use POST /resume; safe fallback to POST /start on 404/405 with SAME idempotency key
+    _resetWakeShieldState();
+    const resumeCalls = [];
+    await withMockedGlobalFetch(async (url, init = {}) => {
+      const method = String(init?.method || 'GET').toUpperCase();
+      if (method === 'GET') return new Response(JSON.stringify({ state: 'suspended' }), { status: 200 });
+      resumeCalls.push({ url: String(url), key: init?.headers?.['Idempotency-Key'] });
+      if (String(url).endsWith('/resume')) return new Response(JSON.stringify({ error: { code: 'not_found' } }), { status: 404 });
+      return new Response(JSON.stringify({ id: 'op_fb', state: 'starting' }), { status: 202 });
+    }, async () => {
+      const res = await triggerInstaBoxWake('m_fb', 'ibk_test');
+      assert.equal(res.triggered, true);
+      assert.equal(resumeCalls.length, 2);
+      assert.ok(resumeCalls[0].url.endsWith('/machines/m_fb/resume'));
+      assert.ok(resumeCalls[1].url.endsWith('/machines/m_fb/start'));
+      assert.equal(resumeCalls[0].key, resumeCalls[1].key);
+      assert.match(resumeCalls[0].key, /^edge-wake-m_fb-\d+$/);
+    });
+
+    // 3. stopped uses POST /start directly
+    _resetWakeShieldState();
+    const stopCalls = [];
+    await withMockedGlobalFetch(async (url, init = {}) => {
+      const method = String(init?.method || 'GET').toUpperCase();
+      if (method === 'GET') return new Response(JSON.stringify({ state: 'stopped' }), { status: 200 });
+      stopCalls.push(String(url));
+      return new Response(JSON.stringify({ id: 'op_st', state: 'starting' }), { status: 202 });
+    }, async () => {
+      const res = await triggerInstaBoxWake('m_stop', 'ibk_test');
+      assert.equal(res.triggered, true);
+      assert.deepEqual(stopCalls, ['https://api.instabox.sh/v1/machines/m_stop/start']);
+    });
+
+    // 4. HTTP 429 honors Retry-After header & JSON retryAfterSeconds and propagates to 503 Retry-After
+    _resetWakeShieldState();
+    const env = { SHIELD_PIN: 'pin-429-1', API_SECRET_KEY: 'sec-429-2', INSTABOX_API_KEY: 'ibk_429', INSTABOX_MACHINE_ID: 'm_429' };
+    await withMockedGlobalFetch(async (reqOrUrl, init = {}) => {
+      const req = reqOrUrl instanceof Request ? reqOrUrl : new Request(reqOrUrl, init);
+      if (req.url.includes('api.instabox.sh')) {
+        if (req.method === 'GET') return new Response(JSON.stringify({ state: 'paused' }), { status: 200 });
+        return new Response(JSON.stringify({ error: { code: 'rate_limited', retryAfterSeconds: 22 } }), {
+          status: 429, headers: { 'Retry-After': '17' }
+        });
+      }
+      return new Response('Bad Gateway', { status: 502 });
+    }, async () => {
+      const res = await wakeShieldWorker.fetch(
+        new Request('https://app.hymum.com/api/keywords', { headers: { 'x-api-key': env.API_SECRET_KEY } }),
+        env, {}
+      );
+      assert.equal(res.status, 503);
+      assert.equal(res.headers.get('Retry-After'), '22');
+      assert.equal((await res.json()).retryAfter, 22);
+    });
+
+    // 5. HTTP 409 operation conflict polls /v1/operations/{opId}?wait=2s; 409 machine_cooldown returns MACHINE_COOLDOWN
+    _resetWakeShieldState();
+    const polledOps = [];
+    await withMockedGlobalFetch(async (url, init = {}) => {
+      const method = String(init?.method || 'GET').toUpperCase();
+      if (method === 'GET' && String(url).includes('/machines/')) return new Response(JSON.stringify({ state: 'paused' }), { status: 200 });
+      if (method === 'GET' && String(url).includes('/operations/')) {
+        polledOps.push(String(url));
+        return new Response(JSON.stringify({ state: 'running', machine: { state: 'resuming', runtime: { ready: false } } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: { code: 'operation_in_progress', operationId: 'op_conflict_42' } }), { status: 409 });
+    }, async () => {
+      const res = await triggerInstaBoxWake('m_conf', 'ibk_test');
+      assert.deepEqual([res.httpStatus, res.operationId, polledOps.length], [409, 'op_conflict_42', 1]);
+      assert.ok(polledOps[0].includes('/operations/op_conflict_42?wait=2s'));
+    });
+
+    _resetWakeShieldState();
+    await withMockedGlobalFetch(async (reqOrUrl, init = {}) => {
+      const req = reqOrUrl instanceof Request ? reqOrUrl : new Request(reqOrUrl, init);
+      if (req.url.includes('api.instabox.sh')) {
+        if (req.method === 'GET') return new Response(JSON.stringify({ state: 'paused' }), { status: 200 });
+        return new Response(JSON.stringify({ error: { code: 'machine_cooldown', retryAfterSeconds: 300 } }), { status: 409 });
+      }
+      return new Response('Bad Gateway', { status: 502 });
+    }, async () => {
+      const res = await wakeShieldWorker.fetch(
+        new Request('https://app.hymum.com/api/keywords', { headers: { 'x-api-key': env.API_SECRET_KEY } }),
+        env, {}
+      );
+      assert.equal(res.status, 503);
+      assert.equal(res.headers.get('Retry-After'), '300');
+      assert.equal((await res.json()).error, 'MACHINE_COOLDOWN');
+    });
+
+    _resetWakeShieldState();
+  });
+});

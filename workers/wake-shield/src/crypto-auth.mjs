@@ -46,6 +46,45 @@ export async function cancelBodySafely(res) {
   } catch (_) {}
 }
 
+/**
+ * Parses Retry-After HTTP headers (seconds or HTTP-date), JSON retry-delay fields,
+ * and `cooldownUntil` timestamps into a positive integer number of seconds (or null).
+ */
+export function parseRetryAfterSeconds(retryAfterHeader, bodyData = null, nowMs = Date.now()) {
+  const candidates = [];
+  if (retryAfterHeader !== undefined && retryAfterHeader !== null && String(retryAfterHeader).trim() !== '') {
+    const raw = String(retryAfterHeader).trim();
+    const numeric = Number(raw);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      candidates.push(Math.ceil(numeric));
+    } else {
+      const parsedMs = Date.parse(raw);
+      if (Number.isFinite(parsedMs) && parsedMs > nowMs) {
+        candidates.push(Math.max(1, Math.ceil((parsedMs - nowMs) / 1000)));
+      }
+    }
+  }
+  if (bodyData && typeof bodyData === 'object') {
+    const errObj = bodyData.error && typeof bodyData.error === 'object' ? bodyData.error : {};
+    for (const v of [
+      bodyData.retryAfterSeconds, bodyData.retry_after_seconds, bodyData.retryAfter, bodyData.retry_after,
+      errObj.retryAfterSeconds, errObj.retry_after_seconds, errObj.retryAfter, errObj.retry_after
+    ]) {
+      if (v === undefined || v === null || v === '') continue;
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) candidates.push(Math.ceil(n));
+    }
+    for (const ts of [bodyData.cooldownUntil, bodyData.cooldown_until, errObj.cooldownUntil, errObj.cooldown_until]) {
+      if (!ts) continue;
+      const ms = Date.parse(String(ts));
+      if (Number.isFinite(ms) && ms > nowMs) {
+        candidates.push(Math.max(1, Math.ceil((ms - nowMs) / 1000)));
+      }
+    }
+  }
+  return candidates.length > 0 ? Math.max(...candidates) : null;
+}
+
 export function isSameOriginCsrfValid(request, url) {
   const reqOrigin = (request.headers.get('Origin') || '').trim();
   const rawSecFetchSite = request.headers.get('Sec-Fetch-Site');

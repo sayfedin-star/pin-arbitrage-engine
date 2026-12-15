@@ -11,7 +11,8 @@
  *      on internal `/api/health` readiness probes) to defeat provenance header spoofing.
  * 2. PROACTIVE & RESILIENT AUTO-WAKE SHIELD:
  *    - Enforces fast timeouts on origin tunnel requests and catches 502/503/504/520-530.
- *    - Wakes stopped or suspended InstaBox VMs via `POST /v1/machines/:id/start`.
+ *    - Wakes paused/suspended InstaBox VMs via `POST /v1/machines/:id/resume` (safe `/start`
+ *      fallback) and stopped VMs via `POST /v1/machines/:id/start` with 60s `edge-wake-` keys.
  */
 
 import {
