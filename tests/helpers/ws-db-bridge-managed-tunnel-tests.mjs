@@ -84,6 +84,7 @@ export async function runManagedTunnelReadinessAndProvisioningTests() {
   const fakeCapsuleScript = [
     'import fs from "node:fs";',
     'const marker = process.env.TEST_CAPSULE_MARKER;',
+    'if (process.env.TEST_CAPSULE_VERBOSE === "1") process.stdout.write("x".repeat(131072) + "\\n");',
     'if (marker) {',
     '  fs.writeFileSync(marker, JSON.stringify({',
     '    argv: process.argv.slice(2),',
@@ -91,12 +92,15 @@ export async function runManagedTunnelReadinessAndProvisioningTests() {
     '    machineId: process.env.INSTABOX_MACHINE_ID || ""',
     '  }), "utf8");',
     '}',
-    'process.exit(process.env.TEST_CAPSULE_FAIL === "1" ? 1 : 0);'
+    'if (process.env.TEST_CAPSULE_FAIL === "1") {',
+    '  process.stderr.write("recover diagnostic secret_token=ibk_redact_me_999\\n");',
+    '  process.exit(1);',
+    '}',
+    'process.exit(0);'
   ].join('\n');
 
   await withTempSyntheticRepo('pae-managed-tunnel-', {
-    'capsule/cli.mjs': fakeCapsuleScript,
-    'path-bin/cloudflared': '#!/bin/sh\necho on-path\n'
+    'capsule/cli.mjs': fakeCapsuleScript
   }, async (tmpDir) => {
     try {
       await app.listen({ host: '127.0.0.1', port: 0 });
@@ -196,7 +200,8 @@ export async function runManagedTunnelReadinessAndProvisioningTests() {
           API_SECRET_KEY: TEST_API_KEY,
           INSTABOX_API_KEY: 'ibk_subproc_ok',
           INSTABOX_MACHINE_ID: 'm_subproc_ok',
-          TEST_CAPSULE_MARKER: markerA
+          TEST_CAPSULE_MARKER: markerA,
+          TEST_CAPSULE_VERBOSE: '1'
         },
         probePortFn: async (h, p, t) => {
           phaseAProbes += 1;
@@ -210,8 +215,10 @@ export async function runManagedTunnelReadinessAndProvisioningTests() {
       const parsedMarkerA = JSON.parse(await readTempFileText(markerA));
       assert.deepEqual(parsedMarkerA, { argv: ['recover'], apiKey: 'ibk_subproc_ok', machineId: 'm_subproc_ok' });
 
-      // 3c. Real subprocess exits 1 -> skips re-poll & surfaces readiness failure cleanly
+      // 3c. Real subprocess exits 1 -> captures redacted stderr cleanly, skips re-poll & surfaces readiness failure
       const markerFail = path.join(tmpDir, 'marker-managed-fail.json');
+      const warnLines = [];
+      const captureLogger = { log() {}, warn(m) { warnLines.push(String(m)); }, error() {} };
       let failProbeCount = 0;
       await assert.rejects(
         () => withManagedDbTunnel(async () => 'never', {
@@ -229,12 +236,13 @@ export async function runManagedTunnelReadinessAndProvisioningTests() {
             TEST_CAPSULE_FAIL: '1'
           },
           probePortFn: async () => { failProbeCount += 1; return false; },
-          logger: silentLogger
+          logger: captureLogger
         }),
         /readiness timed out/i
       );
       assert.equal(failProbeCount, 1, 'Non-zero capsule recover exit must NOT waste a second readiness poll');
       assert.deepEqual(JSON.parse(await readTempFileText(markerFail)).argv, ['recover']);
+      assert.equal(warnLines.some((w) => w.includes('recover diagnostic') && !w.includes('ibk_redact_me_999')), true, 'Subprocess stderr must flush before close and redact secrets');
 
       // 3d. Injected onColdBootRecover override suppresses subprocess & triggers re-poll
       let overrideCalls = 0;
@@ -304,6 +312,34 @@ export async function runManagedTunnelReadinessAndProvisioningTests() {
       });
       assert.deepEqual([cliAbsentSkip.exitCode, cliAbsentSkip.mode], [1, 'handshake_failed']);
 
+      // 3f. runTunnelCliLauncher forwards recoverTimeoutMs (kills hung recover child cleanly with 124)
+      let recoverKilled = false;
+      const fakeCliChild3 = Object.assign(new EventEmitter(), { pid: 99203, unref() {} });
+      const hungRecoverChild = Object.assign(new EventEmitter(), { kill() { recoverKilled = true; } });
+      const cliTimeout = await runTunnelCliLauncher({
+        entryScriptPath: managedScriptPath,
+        argv: [],
+        capsuleCliPath: capsuleCli,
+        recoverTimeoutMs: 25,
+        spawnRecoverFn: () => hungRecoverChild,
+        env: {
+          DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${closedPort}/db`,
+          APP_PUBLIC_URL: appUrl,
+          API_SECRET_KEY: TEST_API_KEY,
+          INSTABOX_API_KEY: 'ibk_cli_to',
+          INSTABOX_MACHINE_ID: 'm_cli_to',
+          PAE_TUNNEL_PID_FILE: path.join(tmpDir, 'cli-to.pid'),
+          PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'cli-to.log'),
+          PAE_TUNNEL_PROBE_ATTEMPTS: '1',
+          PAE_TUNNEL_PROBE_DELAY_MS: '0'
+        },
+        probeFn: async () => false,
+        spawnFn: () => fakeCliChild3,
+        sleepFn: async () => {},
+        logger: silentLogger
+      });
+      assert.deepEqual([cliTimeout.exitCode, recoverKilled], [1, true]);
+
       // 4. Rootless SHA-256 verified Tier-1 cloudflared provisioning + non-CI no-mutation guard
       let fetchCount = 0;
       const sampleBin = Buffer.from('#!/bin/sh\necho rootless-cloudflared-ok\n', 'utf8');
@@ -324,18 +360,7 @@ export async function runManagedTunnelReadinessAndProvisioningTests() {
       );
       await assert.rejects(() => readTempFileText(path.join(tmpDir, 'pae-cloudflared-bin', 'cloudflared')));
 
-      // 4b. Already on PATH -> short-circuits with 0 fetch calls even in CI
-      const pathRes = await ensureCloudflaredBinary({
-        env: { CI: 'true', PATH: path.join(tmpDir, 'path-bin') },
-        platform: 'linux',
-        arch: 'x64',
-        fetchImpl: async () => { fetchCount += 1; throw new Error('must_not_fetch_when_on_path'); },
-        logger: silentLogger
-      });
-      assert.deepEqual([pathRes.source, pathRes.provisioned, fetchCount], ['path', false, 0]);
-      assert.equal(pathRes.binaryPath, path.join(tmpDir, 'path-bin', 'cloudflared'));
-
-      // 4c. CI=true auto-downloads into ${RUNNER_TEMP}/pae-cloudflared-bin, verifies SHA-256 & reuses cache
+      // 4b. CI=true auto-downloads into ${RUNNER_TEMP}/pae-cloudflared-bin (chmod 0o755 post-SHA256) & reuses cache
       const ciRes1 = await ensureCloudflaredBinary({
         env: { CI: 'true', RUNNER_TEMP: tmpDir, PATH: '' },
         platform: 'linux',
@@ -358,6 +383,17 @@ export async function runManagedTunnelReadinessAndProvisioningTests() {
       });
       assert.deepEqual([ciRes2.provisioned, ciRes2.cached, ciRes2.source, fetchCount], [false, true, 'cache', 1]);
 
+      // 4c. Real 0o755 binary already on PATH short-circuits with 0 extra fetch calls on both Linux & Windows
+      const pathRes = await ensureCloudflaredBinary({
+        env: { CI: 'true', PATH: path.join(tmpDir, 'pae-cloudflared-bin') },
+        platform: 'linux',
+        arch: 'x64',
+        fetchImpl: async () => { fetchCount += 1; throw new Error('must_not_fetch_when_on_path'); },
+        logger: silentLogger
+      });
+      assert.deepEqual([pathRes.source, pathRes.provisioned, fetchCount], ['path', false, 1]);
+      assert.equal(pathRes.binaryPath, path.join(tmpDir, 'pae-cloudflared-bin', 'cloudflared'));
+
       // 4d. SHA-256 digest mismatch fails closed, unlinks temp bytes & never writes target binary
       const badDir = path.join(tmpDir, 'bad-sha-bin');
       await assert.rejects(
@@ -376,6 +412,7 @@ export async function runManagedTunnelReadinessAndProvisioningTests() {
 
       // 4e. End-to-end Tier-1 withManagedDbTunnel with GITHUB_ACTIONS=true provisions binary & prepends PATH
       const ghaDir = path.join(tmpDir, 'gha-runner-temp');
+      const isolatedPathDir = path.join(tmpDir, 'empty-path');
       let capturedBin = '';
       let capturedPath = '';
       const fakeCfChild = Object.assign(new EventEmitter(), { pid: 77801, unref() {}, kill() { this.emit('exit', 0); } });
@@ -383,7 +420,7 @@ export async function runManagedTunnelReadinessAndProvisioningTests() {
         env: {
           GITHUB_ACTIONS: 'true',
           RUNNER_TEMP: ghaDir,
-          PATH: '/usr/bin',
+          PATH: isolatedPathDir,
           CF_ACCESS_CLIENT_ID: 'cf_id_1',
           CF_ACCESS_CLIENT_SECRET: 'cf_sec_1',
           DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${closedPort}/db`

@@ -23,7 +23,8 @@ const DEFAULT_DB_HOSTNAME = 'db.hymum.com';
 const DEFAULT_PROBE_ATTEMPTS = 20;
 const DEFAULT_PROBE_DELAY_MS = 2_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 1_500;
-const DEFAULT_RECOVER_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_COOLDOWN_WAIT_SEC = 1_320;
+const RECOVER_TIMEOUT_HEADROOM_SEC = 180;
 const INLINE_NODE_EVAL_LONG_RE = /^--(?:eval|print)(?:=|$)/;
 const INLINE_NODE_EVAL_SHORT_RE = /^-(?:e|p|pe|ep)(?:=|$)/;
 const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -137,12 +138,19 @@ export function resolveTunnelTransportTier({
   return { tier: 'direct', isLoopback: false, target };
 }
 
+function resolveRecoverTimeoutMs(explicitTimeoutMs, env) {
+  const fallbackMs = (DEFAULT_MAX_COOLDOWN_WAIT_SEC + RECOVER_TIMEOUT_HEADROOM_SEC) * 1000;
+  if (explicitTimeoutMs !== undefined && explicitTimeoutMs !== null && explicitTimeoutMs !== '') return resolvePosInt(explicitTimeoutMs, fallbackMs);
+  const maxCooldownSec = resolveNonNegInt(env?.INSTABOX_MAX_COOLDOWN_WAIT_SEC, DEFAULT_MAX_COOLDOWN_WAIT_SEC);
+  return Math.max(RECOVER_TIMEOUT_HEADROOM_SEC * 1000, (maxCooldownSec + RECOVER_TIMEOUT_HEADROOM_SEC) * 1000);
+}
+
 /**
  * Optional file-existence-gated capsule `recover` subprocess (`0` AST imports into `scripts/instabox/`).
  * Spawns `node <cliPath> recover` ONLY when BOTH `fs.existsSync(cliPath)` AND API credentials exist.
  */
 export async function runOptionalCapsuleRecover({
-  env = process.env, capsuleCliPath = undefined, spawnRecoverFn = spawn, timeoutMs = DEFAULT_RECOVER_TIMEOUT_MS, logger = console
+  env = process.env, capsuleCliPath = undefined, spawnRecoverFn = spawn, timeoutMs = undefined, logger = console
 } = {}) {
   const srcEnv = env && typeof env === 'object' ? env : {};
   const apiKey = String(srcEnv.INSTABOX_API_KEY || srcEnv.IB_API_KEY || '').trim();
@@ -159,9 +167,7 @@ export async function runOptionalCapsuleRecover({
     let cp;
     try {
       cp = spawnRecoverFn(process.execPath, [cliPath, 'recover'], {
-        env: { ...srcEnv, INSTABOX_API_KEY: apiKey, INSTABOX_MACHINE_ID: machineId },
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true
+        env: { ...srcEnv, INSTABOX_API_KEY: apiKey, INSTABOX_MACHINE_ID: machineId }, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true
       });
     } catch (err) {
       const msg = redactTunnelSecrets(err?.message || String(err));
@@ -169,14 +175,14 @@ export async function runOptionalCapsuleRecover({
       return done({ attempted: true, ok: false, skipped: false, reason: msg, exitCode: 1 });
     }
     if (!cp || typeof cp.once !== 'function') return done({ attempted: true, ok: false, skipped: false, reason: 'invalid_recover_child', exitCode: 1 });
-    const safeTimeout = resolvePosInt(timeoutMs, DEFAULT_RECOVER_TIMEOUT_MS);
+    cp.stdout?.resume?.();
+    const safeTimeout = resolveRecoverTimeoutMs(timeoutMs, srcEnv);
     timer = setTimeout(() => {
       try { cp.kill?.('SIGTERM'); } catch (_) {}
       logger?.warn?.(`[db-tunnel] Optional capsule recover timed out after ${safeTimeout}ms.`);
       done({ attempted: true, ok: false, skipped: false, reason: 'timeout', exitCode: 124 });
     }, safeTimeout);
     timer.unref?.();
-    cp.stderr?.on?.('data', (c) => { stderrTail = `${stderrTail}${c.toString('utf8')}`.slice(-2048); });
     cp.once('error', (err) => {
       const msg = redactTunnelSecrets(err?.message || String(err));
       logger?.warn?.(`[db-tunnel] Optional capsule recover spawn error: ${msg}`);
@@ -187,8 +193,13 @@ export async function runOptionalCapsuleRecover({
       if (exitCode !== 0 && stderrTail.trim()) logger?.warn?.(`[db-tunnel] Optional capsule recover exited ${exitCode}: ${redactTunnelSecrets(stderrTail.trim())}`);
       done({ attempted: true, ok: exitCode === 0, skipped: false, reason: exitCode === 0 ? 'recovered' : `exit_${exitCode}`, exitCode });
     };
-    cp.once('close', onFinish);
-    cp.once('exit', onFinish);
+    if (cp.stderr) {
+      cp.stderr.on('data', (c) => { stderrTail = `${stderrTail}${c.toString('utf8')}`.slice(-2048); });
+      cp.once('close', onFinish);
+    } else {
+      cp.once('close', onFinish);
+      cp.once('exit', onFinish);
+    }
   });
 }
 
@@ -235,8 +246,7 @@ export async function runWsTunnelDaemonFromEnv({ env = process.env, logger = con
 
 function resolveDefaultFilePath(overrideVal, posixDefault, winFilename) {
   const cleanOverride = String(overrideVal || '').trim();
-  if (cleanOverride) return cleanOverride;
-  return process.platform === 'win32' ? path.join(os.tmpdir(), winFilename) : posixDefault;
+  return cleanOverride || (process.platform === 'win32' ? path.join(os.tmpdir(), winFilename) : posixDefault);
 }
 
 async function pollPgWireReady(host, port, { attempts, delayMs, timeoutMs, probeFn, sleepFn, isDeadFn }) {
@@ -256,7 +266,7 @@ async function pollPgWireReady(host, port, { attempts, delayMs, timeoutMs, probe
 export async function runTunnelCliLauncher({
   entryScriptPath, argv = [], env = process.env, ensureInstaBoxReadyFn = null, ensureReadyFn = null,
   onColdBootRecover = null, ensureBinaryFn = null, capsuleCliPath = undefined, spawnRecoverFn = spawn,
-  probeFn = probePgWireHandshake, spawnFn = spawn, sleepFn = waitMs, logger = console
+  recoverTimeoutMs = undefined, probeFn = probePgWireHandshake, spawnFn = spawn, sleepFn = waitMs, logger = console
 } = {}) {
   if (Array.isArray(argv) && argv.length > 0) {
     logger.error('[db-tunnel-cli] Unexpected CLI arguments; configure tunnel strictly via environment variables.');
@@ -370,7 +380,7 @@ export async function runTunnelCliLauncher({
         shouldRepoll = true;
       }
     } else {
-      const rec = await runOptionalCapsuleRecover({ env, capsuleCliPath, spawnRecoverFn, logger });
+      const rec = await runOptionalCapsuleRecover({ env, capsuleCliPath, spawnRecoverFn, timeoutMs: recoverTimeoutMs, logger });
       shouldRepoll = Boolean(rec.attempted && rec.ok);
     }
     if (shouldRepoll) check = await pollPgWireReady(host, port, probeOpts);
@@ -412,10 +422,7 @@ export async function runManagedCloudflaredChild(fn, {
   child.once('error', (err) => { exited = true; spawnErr = err; });
   if (pidFile && child.pid) { try { fs.writeFileSync(pidFile, `${child.pid}\n`, { mode: 0o600 }); } catch (_) {} }
 
-  const syncForceKill = () => {
-    if (!exited) { try { child.kill('SIGKILL'); } catch (_) {} }
-    removeFileSafe(pidFile);
-  };
+  const syncForceKill = () => { if (!exited) { try { child.kill('SIGKILL'); } catch (_) {} } removeFileSafe(pidFile); };
   let tornDown = false;
   const teardown = async () => {
     if (tornDown) return;
@@ -463,16 +470,10 @@ export async function runManagedCloudflaredChild(fn, {
 
 if (isDirectCliExecution(import.meta.url)) {
   if (process.env.PAE_WS_TUNNEL_DAEMON === '1') {
-    runWsTunnelDaemonFromEnv().catch((err) => {
-      console.error('[db-ws-tunnel:daemon] Fatal error:', redactTunnelSecrets(err?.message || String(err)));
-      process.exit(1);
-    });
+    runWsTunnelDaemonFromEnv().catch((err) => { console.error('[db-ws-tunnel:daemon] Fatal error:', redactTunnelSecrets(err?.message || String(err))); process.exit(1); });
   } else {
     runTunnelCliLauncher({ entryScriptPath: fileURLToPath(import.meta.url), argv: process.argv.slice(2), env: process.env })
       .then((res) => { process.exit(res?.exitCode ?? 1); })
-      .catch((err) => {
-        console.error('[db-tunnel-cli] Fatal error:', redactTunnelSecrets(err?.message || String(err)));
-        process.exit(1);
-      });
+      .catch((err) => { console.error('[db-tunnel-cli] Fatal error:', redactTunnelSecrets(err?.message || String(err))); process.exit(1); });
   }
 }

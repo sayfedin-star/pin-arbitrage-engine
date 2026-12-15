@@ -135,7 +135,7 @@ function prependDirToPathEnv(env, binDir) {
  * Resolves or rootlessly provisions a SHA-256 verified `cloudflared` binary into a user-writable
  * directory (`${RUNNER_TEMP || os.tmpdir()}/pae-cloudflared-bin` by default).
  * Strictly gated so developer machines outside CI are NEVER mutated unless `installDir` or
- * `downloadUrl` is explicitly injected.
+ * `allowAutoDownload: true` is explicitly injected.
  */
 export async function ensureCloudflaredBinary({
   env = process.env,
