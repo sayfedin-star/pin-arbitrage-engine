@@ -379,16 +379,27 @@ describe('97. Track 1 — Global Light & Dark Theme Cascade Architecture, Specif
     assert.equal(resolveCascadeProperty(entries, 'color', { tag: 'button', classes: ['pae-btn', 'pae-muted'], hover: true })?.value, 'var(--p-t)');
   });
 
-  it('4. enforces Campaigns & Keywords root <body> parity, Rising Pins mutually exclusive watchlist toggle, and opaque overlay surfaces', () => {
-    for (const [label, html] of [
-      ['folders (Campaigns)', getCampaignFoldersPageHtml()],
-      ['keywords (Keywords)', getKeywordsPageHtml()]
-    ]) {
-      const bodyCls = new Set((html.match(/<body\b[^>]*class="([^"]+)"/i)?.[1] || '').trim().split(/\s+/));
+  it('4. enforces all 10 studios root <body> canvas parity, Rising Pins mutually exclusive watchlist toggle, and opaque overlay surfaces', () => {
+    const allTenStudios = [
+      ['dashboard', getDashboardHtml()],
+      ['domains', getDomainsPageHtml()],
+      ['folders', getCampaignFoldersPageHtml()],
+      ['keywords', getKeywordsPageHtml()],
+      ['login', getLoginPageHtml()],
+      ['newborn', getNewbornPageHtml()],
+      ['pin-details', getPinDetailPageHtml('1098245059167667976')],
+      ['radar', getRadarPageHtml()],
+      ['settings', getSettingsPageHtml()],
+      ['watchlist', getWatchlistPageHtml()]
+    ];
+    for (const [label, html] of allTenStudios) {
+      const bodyTag = html.match(/<body\b[^>]*>/i)?.[0] || '';
+      const bodyCls = new Set((bodyTag.match(/(?<![:\w-])class="([^"]+)"/i)?.[1] || '').trim().split(/\s+/));
       assert.equal(bodyCls.has('pae-surface'), false, `${label} <body> must NOT carry pae-surface`);
-      for (const reqCls of ['bg-slate-50', 'dark:bg-slate-950', 'text-slate-900', 'dark:text-slate-100']) {
-        assert.equal(bodyCls.has(reqCls), true, `${label} <body> must declare "${reqCls}"`);
-      }
+      assert.equal(bodyCls.has('bg-slate-50'), true, `${label} <body> must declare "bg-slate-50"`);
+      assert.equal(bodyCls.has('dark:bg-slate-950'), true, `${label} <body> must declare "dark:bg-slate-950"`);
+      const hasThemeText = bodyCls.has('pae-text') || (bodyCls.has('text-slate-900') && bodyCls.has('dark:text-slate-100'));
+      assert.equal(hasThemeText, true, `${label} <body> must declare theme foreground text (text-slate-900 + dark:text-slate-100 or pae-text)`);
     }
 
     const wlBtnTag = getRadarPageHtml().match(/<button\b[^>]*@click="toggleWatchlist\('pin',[^"]*"[^>]*>/i)?.[0] || '';

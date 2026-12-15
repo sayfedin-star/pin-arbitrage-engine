@@ -187,7 +187,7 @@ window.watchlistApp = function watchlistApp() {
       if (val === null || val === undefined || val === '') return '—';
       const n = Number(val);
       if (!Number.isFinite(n)) return '—';
-      if (n === 10000001) return '10M+';
+      if (n === 10000000 || n === 10000001) return '10M+';
       if (this.showExactNumbers) return Math.round(n).toLocaleString('en-US');
       return this.formatCompactNum(n);
     },
@@ -197,7 +197,7 @@ window.watchlistApp = function watchlistApp() {
       const d = Math.round(Number(delta));
       if (!Number.isFinite(d) || d === 0) return '';
       const m = Number(metricVal);
-      if (Number.isFinite(m) && (m === 10000001 || (m - d) === 10000001)) return '';
+      if (Number.isFinite(m) && (m === 10000000 || m === 10000001 || (m - d) === 10000000 || (m - d) === 10000001)) return '';
       const abs = Math.abs(d);
       const formatted = this.showExactNumbers ? abs.toLocaleString('en-US') : this.formatCompactNum(abs);
       return (d > 0 ? '+' : '-') + formatted;

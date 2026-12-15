@@ -40,6 +40,7 @@ import { runPhase2FeaturesPg16Tests } from './helpers/phase2-features-pg16-tests
 import { runPhase3aCreatorsDomainsPg16Tests } from './helpers/phase3a-creators-domains-pg16-tests.mjs';
 import { runPhase3bDomainIntelligencePg16Tests } from './helpers/phase3b-domain-intelligence-pg16-tests.mjs';
 import { runPhase4FreshWorkspacePg16Tests } from './helpers/phase4-fresh-workspace-pg16-tests.mjs';
+import { runV6SevenTrackPg16Tests } from './helpers/v6-seven-track-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -149,5 +150,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves Gate 11 (a/b/c): tombstoned snapshot reconciliation, Day-1 creator domain NULL velocity, and <15ms/<10ms cold PG16 EXPLAIN locks across folders, Radar 24h/3d, and direct-join workspace velocity', async () => {
     await runPg16Gate11InvariantsAndColdBenchTests(sql);
+  });
+
+  it('proves V6 7-Track Overhaul on real PG16: Zero-DDL 36/5 lock, display-parity numeric domain filters, Watchlist domain bridge + 3-tier Activity + bulk reaping, 3-case uncapped >10M+1 retention & 20-shard modulo-20 planners', async () => {
+    await runV6SevenTrackPg16Tests(sql);
   });
 });

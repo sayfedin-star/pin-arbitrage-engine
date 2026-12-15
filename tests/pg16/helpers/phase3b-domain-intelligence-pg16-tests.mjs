@@ -240,10 +240,8 @@ export async function runPhase3bDomainIntelligencePg16Tests(sql) {
         ['claimed_brand_biz', true, true, false, false]
       );
       assert.equal(claimedRow.sample_accounts[0], 'claimed_brand_biz', 'Verified owner must be prioritized at sample_accounts[0] ahead of higher-save curator');
-      const claimedMeta = claimedRow.sample_accounts_meta?.find((m) => m.username === 'claimed_brand_biz');
-      const curMeta = claimedRow.sample_accounts_meta?.find((m) => m.username === 'heavy_curator');
-      assert.deepEqual([claimedMeta?.is_tracked_in_workspace, claimedMeta?.is_personal_account, claimedMeta?.is_official_owner], [true, false, true]);
-      assert.deepEqual([curMeta?.is_tracked_in_workspace, curMeta?.is_personal_account, curMeta?.is_official_owner], [false, false, false]);
+      assert.ok(claimedRow.sample_accounts.includes('heavy_curator'), 'sample_accounts must preserve contributing curator handle');
+      assert.equal(claimedRow.sample_accounts_meta, undefined, 'Track 2 retires heavy per-row sample_accounts_meta hydration from leaderboard list');
 
       assert.deepEqual([persRow?.official_owner_username, persRow?.official_owner_is_tracked, persRow?.official_owner_is_personal], ['personal_dom_owner', false, true]);
       assert.deepEqual([etsyRow?.is_shared_host, etsyRow?.official_owner_verified, etsyRow?.official_owner_username], [true, false, null]);
