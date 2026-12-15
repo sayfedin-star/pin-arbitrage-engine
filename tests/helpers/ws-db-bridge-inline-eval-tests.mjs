@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -24,6 +25,22 @@ import {
 import { withManagedCloudflaredTunnel } from '../../scripts/lib/taxonomy-harvester-tunnel.mjs';
 import { TEST_API_KEY, makeTestApp, readTempFileText, withTempSyntheticRepo } from './mock-harness.mjs';
 import { getEphemeralClosedPort, startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
+
+const isPidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+
+function startBannerTcpServer(bannerText) {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer((sock) => {
+      sock.on('error', () => { try { sock.destroy(); } catch (_) {} });
+      sock.once('data', () => sock.end(bannerText));
+    });
+    srv.once('error', reject);
+    srv.listen({ host: '127.0.0.1', port: 0 }, () => {
+      srv.off('error', reject);
+      resolve({ port: srv.address().port, close: () => new Promise((r) => srv.close(() => r())) });
+    });
+  });
+}
 
 function runNodeSubprocess(args, extraEnv) {
   return new Promise((resolve, reject) => {
@@ -75,8 +92,15 @@ export async function runInlineEvalAndLayer3RegressionTests() {
     ['--no-warnings', '--use-system-ca'],
     ['--import', 'data:text/javascript,1'],
     ['--enable-source-maps', '--preserve-symlinks'],
+    ['--conditions=production'],
+    ['--experimental-vm-modules'],
     ['-r', './preload.mjs'],
-    ['-C', 'development'],
+    ['-C', 'production'],
+    ['-jitless'],
+    ['-maglev'],
+    ['-sparkplug'],
+    ['-predictable'],
+    ['-prof'],
     ['--eval-custom'],
     ['--printer'],
     ['--', '-e', '1'],
@@ -120,6 +144,32 @@ export async function runInlineEvalAndLayer3RegressionTests() {
       assert.match(r.out, /IMPORT_OK:function/);
       assert.equal(r.out.includes('[db-tunnel-cli]') || r.err.includes('[db-tunnel-cli]'), false);
     }
+    // PAE_WS_TUNNEL_DAEMON=1 with inline `-e` import must NEVER launch daemon or exit(1)
+    const daemonInline = await runNodeSubprocess(
+      ['--input-type=module', '-e', inlineImportCode, targetPath],
+      { ...closedLoopbackEnv, PAE_WS_TUNNEL_DAEMON: '1' }
+    );
+    assert.equal(daemonInline.code, 0, `Daemon+inline eval must not trigger daemon (${path.basename(targetPath)}): ${daemonInline.err}`);
+    assert.match(daemonInline.out, /IMPORT_OK:function/);
+    assert.equal(daemonInline.err.includes('[db-ws-tunnel:daemon]'), false);
+
+    // Valid single-dash V8 flags (-jitless, -maglev, -predictable) & Node flags MUST still launch direct CLI
+    for (const flagArgs of [
+      ['-jitless'],
+      ['-maglev'],
+      ['-predictable'],
+      ['--preserve-symlinks'],
+      ['-C', 'production'],
+      ['--conditions=production'],
+      ['--experimental-vm-modules']
+    ]) {
+      const skipRun = await runNodeSubprocess([...flagArgs, targetPath], { ...closedLoopbackEnv, SKIP_TUNNEL: 'true' });
+      assert.equal(skipRun.code, 0, `Direct CLI with ${flagArgs.join(' ')} failed: ${skipRun.err}`);
+      assert.match(skipRun.out, /\[db-tunnel-cli\] SKIP_TUNNEL=true/, `Direct CLI must trigger with ${flagArgs.join(' ')}`);
+    }
+    const daemonJitless = await runNodeSubprocess(['-jitless', targetPath], { ...closedLoopbackEnv, PAE_WS_TUNNEL_DAEMON: '1' });
+    assert.equal(daemonJitless.code, 1, `PAE_WS_TUNNEL_DAEMON=1 with -jitless must trigger daemon fail-closed (${path.basename(targetPath)})`);
+    assert.match(daemonJitless.err, /\[db-ws-tunnel:daemon\] Fatal/);
     const pRes = await runNodeSubprocess([
       '-p',
       'const u = require("node:url").pathToFileURL(require("node:path").resolve(process.argv[1])).href; ' +
@@ -164,6 +214,7 @@ export async function runInlineEvalAndLayer3RegressionTests() {
       assert.ok(Number.isInteger(directDaemonPid) && directDaemonPid > 0);
       assert.equal(await probePgWireHandshake('127.0.0.1', directPort, 2_000), true);
       try { process.kill(directDaemonPid, 'SIGTERM'); } catch (_) {}
+      for (let i = 0; i < 20 && isPidAlive(directDaemonPid); i++) await new Promise((r) => setTimeout(r, 30));
       directDaemonPid = null;
 
       // Layer 3A: Both RUNNER_TRACKING_ID and GITHUB_RUNNER_TRACKING_ID stripped on Tier 2 (ws_bridge) & Tier 1 (cf_access)
@@ -249,8 +300,78 @@ export async function runInlineEvalAndLayer3RegressionTests() {
         assert.equal(wakeUrls.some((u) => u.endsWith(`/machines/${caseOpts.machineId}`)), true);
         assert.equal(wakeUrls.some((u) => u.endsWith(`/machines/${caseOpts.machineId}/exec`)), true);
       }
+
+      // Layer 3B anti-spoof: SSH ('S'-prefixed), HTTP, and NOOP ('N'-prefixed) multi-byte banners NEVER short-circuit
+      const sshSrv = await startBannerTcpServer('SSH-2.0-OpenSSH_9.6\r\n');
+      const httpSrv = await startBannerTcpServer('HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n');
+      const noopSrv = await startBannerTcpServer('NOOP\r\n');
+      try {
+        assert.equal(await probePgWireHandshake('127.0.0.1', sshSrv.port, 400), false, 'SSH banner must not pass PG SSL probe');
+        assert.equal(await probePgWireHandshake('127.0.0.1', httpSrv.port, 400), false, 'HTTP banner must not pass PG SSL probe');
+        assert.equal(await probePgWireHandshake('127.0.0.1', noopSrv.port, 400), false, 'NOOP banner must not pass PG SSL probe');
+
+        // SSH banner on loopback target port MUST NOT short-circuit remote InstaBox VM wakeup
+        const sshWakeUrls = [];
+        await assert.rejects(
+          () => withManagedCloudflaredTunnel(async (ctx) => ctx, {
+            env: {
+              DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${sshSrv.port}/db`,
+              INSTABOX_API_KEY: 'ibk_ssh_must_still_wake',
+              INSTABOX_MACHINE_ID: 'm_ssh_no_short'
+            },
+            logger: silentLogger,
+            sleepFn: async () => {},
+            fetchImpl: async (u) => {
+              sshWakeUrls.push(String(u));
+              if (String(u).endsWith('/machines/m_ssh_no_short')) {
+                return new Response(JSON.stringify({ state: 'running' }), { status: 200, headers: { 'content-type': 'application/json' } });
+              }
+              if (String(u).endsWith('/machines/m_ssh_no_short/exec')) {
+                return new Response(JSON.stringify({ exitCode: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
+              }
+              throw new Error(`Unexpected SSH test URL: ${u}`);
+            }
+          }),
+          /loopback/i
+        );
+        assert.equal(sshWakeUrls.some((u) => u.endsWith('/machines/m_ssh_no_short')), true, 'SSH banner must NOT skip InstaBox wakeup');
+
+        // Non-loopback host MUST NOT probe local port and MUST still execute InstaBox wakeup
+        let remoteProbeCalls = 0;
+        const remoteWakeUrls = [];
+        const remoteCtx = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
+          env: {
+            DATABASE_URL: 'postgresql://pg:pw@pg.remote.example:5432/db',
+            INSTABOX_API_KEY: 'ibk_remote_must_wake',
+            INSTABOX_MACHINE_ID: 'm_remote_direct'
+          },
+          probePortFn: async () => { remoteProbeCalls += 1; return true; },
+          logger: silentLogger,
+          sleepFn: async () => {},
+          fetchImpl: async (u) => {
+            remoteWakeUrls.push(String(u));
+            if (String(u).endsWith('/machines/m_remote_direct')) {
+              return new Response(JSON.stringify({ state: 'running' }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            if (String(u).endsWith('/machines/m_remote_direct/exec')) {
+              return new Response(JSON.stringify({ exitCode: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            throw new Error(`Unexpected remote test URL: ${u}`);
+          }
+        });
+        assert.deepEqual(remoteCtx, { tunnelSpawned: false, reusedExisting: false, pid: null });
+        assert.equal(remoteProbeCalls, 0, 'Non-loopback direct host must NEVER probe local loopback');
+        assert.equal(remoteWakeUrls.some((u) => u.endsWith('/machines/m_remote_direct')), true);
+      } finally {
+        await sshSrv.close();
+        await httpSrv.close();
+        await noopSrv.close();
+      }
     } finally {
-      if (directDaemonPid) { try { process.kill(directDaemonPid, 'SIGTERM'); } catch (_) {} }
+      if (directDaemonPid) {
+        try { process.kill(directDaemonPid, 'SIGTERM'); } catch (_) {}
+        for (let i = 0; i < 20 && isPidAlive(directDaemonPid); i++) await new Promise((r) => setTimeout(r, 30));
+      }
       await app.close();
       await mockPg.close();
     }

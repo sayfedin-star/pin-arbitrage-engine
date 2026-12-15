@@ -148,7 +148,7 @@ export function probePgWireHandshake(host = '127.0.0.1', port = 5432, timeoutMs 
     timer.unref?.();
 
     sock.once('connect', () => { try { sock.write(PG_SSL_PROBE_PACKET); } catch (_) { done(false); } });
-    sock.once('data', (buf) => done(Boolean(buf && buf.length > 0 && (buf[0] === 0x4e || buf[0] === 0x53))));
+    sock.once('data', (buf) => done(Boolean(buf && buf.length === 1 && (buf[0] === 0x4e || buf[0] === 0x53))));
     sock.once('error', () => done(false));
     sock.once('end', () => done(false));
     sock.once('close', () => done(false));

@@ -24,27 +24,19 @@ const DEFAULT_PROBE_ATTEMPTS = 15;
 const DEFAULT_PROBE_DELAY_MS = 2_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 1_500;
 const INLINE_NODE_EVAL_LONG_RE = /^--(?:eval|print)(?:=|$)/;
+const INLINE_NODE_EVAL_SHORT_RE = /^-(?:e|p|pe|ep)(?:=|$)/;
 const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Detects whether Node was invoked with inline evaluation or print runtime flags
- * (`-e`, `--eval`, `-p`, `--print`, `=` forms, or combined short flags like `-pe`)
- * before any `--` option terminator.
+ * (`-e`, `--eval`, `-p`, `--print`, `=` forms, or `-pe`/`-ep`) before any `--` terminator.
  */
 export function hasInlineNodeEvalFlag(execArgv = process.execArgv) {
   if (!Array.isArray(execArgv)) return false;
   for (const rawArg of execArgv) {
     const arg = String(rawArg || '');
     if (arg === '--') break;
-    if (arg.startsWith('--')) {
-      if (INLINE_NODE_EVAL_LONG_RE.test(arg)) return true;
-      continue;
-    }
-    if (arg.startsWith('-') && arg.length >= 2) {
-      const eqIdx = arg.indexOf('=');
-      const flags = eqIdx === -1 ? arg.slice(1) : arg.slice(1, eqIdx);
-      if (/^[a-zA-Z]+$/.test(flags) && (flags.includes('e') || flags.includes('p'))) return true;
-    }
+    if (INLINE_NODE_EVAL_LONG_RE.test(arg) || INLINE_NODE_EVAL_SHORT_RE.test(arg)) return true;
   }
   return false;
 }

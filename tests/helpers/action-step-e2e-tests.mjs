@@ -149,6 +149,18 @@ export async function runCompositeActionStep1AndStep2RecoveryTests() {
   assert.equal(/node --input-type=module -e[\s\S]*?process\.argv\[1\]/.test(step1Script), false);
   assert.equal(/node --input-type=module -e[\s\S]*?process\.argv\[1\]/.test(step2Script), false);
 
+  // Step-boundary lock: extractActionStep2Scripts must NEVER bleed Step 2 env into Step 1 if Step 1 omits env
+  await withTempSyntheticRepo('pae-env-boundary-', {
+    '.github/actions/setup-instabox-db/action.yml': [
+      'runs:', '  steps:',
+      '    - name: 1. Missing Env Step', '      run: |', '        echo step1',
+      '    - name: 2. Step Two', '      env:', '        APP_PUBLIC_URL: ${{ inputs.app-public-url }}', '      run: |', '        echo step2'
+    ].join('\n') + '\n',
+    '.github/workflows/crawler-pipeline.yml': '      - if: always()\n        run: |\n          rm -f /tmp/pae-cloudflared.pid\n'
+  }, async (tmpDir) => {
+    assert.throws(() => extractActionStep2Scripts(tmpDir), /Could not extract action Step 1\/2/);
+  });
+
   const bashBin = resolveBashBin();
   const actionDirPosix = toPosixPath(path.resolve(process.cwd(), '.github', 'actions', 'setup-instabox-db'));
   const workspacePosix = toPosixPath(process.cwd());
@@ -274,49 +286,57 @@ export async function runCompositeActionStep1AndStep2RecoveryTests() {
     const preloadSrc = makeInstaboxFetchPreloadSource(`http://127.0.0.1:${step2IbSrv.port}/v1`);
 
     await withTempSyntheticRepo('pae-action-step2-rec-', { 'mock-ib-fetch.mjs': preloadSrc }, async (tmpDir) => {
-      const tunnelPort = await getEphemeralClosedPort();
-      const pidFile = path.join(tmpDir, 'step2-rec.pid');
-      const logFile = path.join(tmpDir, 'step2-rec.log');
-      const preloadUrl = pathToFileURL(path.join(tmpDir, 'mock-ib-fetch.mjs')).href;
+      try {
+        const tunnelPort = await getEphemeralClosedPort();
+        const pidFile = path.join(tmpDir, 'step2-rec.pid');
+        const logFile = path.join(tmpDir, 'step2-rec.log');
+        const preloadUrl = pathToFileURL(path.join(tmpDir, 'mock-ib-fetch.mjs')).href;
 
-      const recRes = await runBashScript(bashBin, step2Script, {
-        GITHUB_ACTION_PATH: actionDirPosix,
-        GITHUB_WORKSPACE: workspacePosix,
-        GITHUB_RUN_ID: '4203',
-        RUNNER_TRACKING_ID: 'gha-raw-runner-track-strip',
-        GITHUB_RUNNER_TRACKING_ID: 'gha-prefixed-runner-track-strip',
-        NODE_OPTIONS: `--import ${preloadUrl}`,
-        IB_API_KEY: 'ibk_step2_rec_secret',
-        IB_MACHINE_ID: 'm_step2_rec',
-        DB_HOSTNAME: '',
-        SKIP_TUNNEL: 'false',
-        CF_ACCESS_CLIENT_ID: '',
-        CF_ACCESS_CLIENT_SECRET: '',
-        APP_PUBLIC_URL: `http://127.0.0.1:${gatedBridge.port}`,
-        API_SECRET_KEY: TEST_API_KEY,
-        DATABASE_URL: `postgresql://pg:step2_rec_pw@127.0.0.1:${tunnelPort}/pin_arbitrage`,
-        PAE_TUNNEL_PID_FILE: toPosixPath(pidFile),
-        PAE_TUNNEL_LOG_FILE: toPosixPath(logFile),
-        PAE_TUNNEL_PROBE_ATTEMPTS: '10',
-        PAE_TUNNEL_PROBE_DELAY_MS: '80',
-        PAE_TUNNEL_PROBE_TIMEOUT_MS: '400',
-        PAE_WS_MAX_RETRIES: '0'
-      });
+        const recRes = await runBashScript(bashBin, step2Script, {
+          GITHUB_ACTION_PATH: actionDirPosix,
+          GITHUB_WORKSPACE: workspacePosix,
+          GITHUB_RUN_ID: '4203',
+          RUNNER_TRACKING_ID: 'gha-raw-runner-track-strip',
+          GITHUB_RUNNER_TRACKING_ID: 'gha-prefixed-runner-track-strip',
+          NODE_OPTIONS: `--import ${preloadUrl}`,
+          IB_API_KEY: 'ibk_step2_rec_secret',
+          IB_MACHINE_ID: 'm_step2_rec',
+          DB_HOSTNAME: '',
+          SKIP_TUNNEL: 'false',
+          CF_ACCESS_CLIENT_ID: '',
+          CF_ACCESS_CLIENT_SECRET: '',
+          APP_PUBLIC_URL: `http://127.0.0.1:${gatedBridge.port}`,
+          API_SECRET_KEY: TEST_API_KEY,
+          DATABASE_URL: `postgresql://pg:step2_rec_pw@127.0.0.1:${tunnelPort}/pin_arbitrage`,
+          PAE_TUNNEL_PID_FILE: toPosixPath(pidFile),
+          PAE_TUNNEL_LOG_FILE: toPosixPath(logFile),
+          PAE_TUNNEL_PROBE_ATTEMPTS: '10',
+          PAE_TUNNEL_PROBE_DELAY_MS: '80',
+          PAE_TUNNEL_PROBE_TIMEOUT_MS: '400',
+          PAE_WS_MAX_RETRIES: '0'
+        });
 
-      assert.equal(recRes.code, 0, `Step 2 emergency recovery failed:\nSTDOUT:\n${recRes.stdout}\nSTDERR:\n${recRes.stderr}`);
-      assert.match(recRes.stdout, /Initial DB bridge launch failed \(exit=1\)/);
-      assert.match(recRes.stdout, /Emergency wake recovery ready \(state=running, wakeAttempts=1, pgProbeAttempts=1\)/);
-      assert.match(recRes.stdout, /Retrying 3-tier PostgreSQL DB bridge after emergency InstaBox wake recovery/);
-      assert.equal(step2IbEvents.includes('POST /v1/machines/m_step2_rec/start'), true);
+        assert.equal(recRes.code, 0, `Step 2 emergency recovery failed:\nSTDOUT:\n${recRes.stdout}\nSTDERR:\n${recRes.stderr}`);
+        assert.match(recRes.stdout, /Initial DB bridge launch failed \(exit=1\)/);
+        assert.match(recRes.stdout, /Emergency wake recovery ready \(state=running, wakeAttempts=1, pgProbeAttempts=1\)/);
+        assert.match(recRes.stdout, /Retrying 3-tier PostgreSQL DB bridge after emergency InstaBox wake recovery/);
+        assert.equal(step2IbEvents.includes('POST /v1/machines/m_step2_rec/start'), true);
 
-      daemonPid = Number((await readTempFileText(pidFile)).trim());
-      assert.ok(Number.isInteger(daemonPid) && daemonPid > 0, 'Step 2 retry must write valid detached daemon PID');
-      assert.equal(isPidAlive(daemonPid), true, 'Recovered WS daemon must stay alive after Step 2 exits');
-      assert.equal(await probePgWireHandshake('127.0.0.1', tunnelPort, 2_000), true, 'Recovered tunnel must answer PG SSL probe');
+        daemonPid = Number((await readTempFileText(pidFile)).trim());
+        assert.ok(Number.isInteger(daemonPid) && daemonPid > 0, 'Step 2 retry must write valid detached daemon PID');
+        assert.equal(isPidAlive(daemonPid), true, 'Recovered WS daemon must stay alive after Step 2 exits');
+        assert.equal(await probePgWireHandshake('127.0.0.1', tunnelPort, 2_000), true, 'Recovered tunnel must answer PG SSL probe');
 
-      const combinedLogs = `${recRes.stdout}\n${recRes.stderr}\n${await readTempFileText(logFile)}`;
-      for (const secret of [TEST_API_KEY, 'ibk_step2_rec_secret', 'step2_rec_pw']) {
-        assert.equal(combinedLogs.includes(secret), false, `Step 2 logs must never leak ${secret}`);
+        const combinedLogs = `${recRes.stdout}\n${recRes.stderr}\n${await readTempFileText(logFile)}`;
+        for (const secret of [TEST_API_KEY, 'ibk_step2_rec_secret', 'step2_rec_pw']) {
+          assert.equal(combinedLogs.includes(secret), false, `Step 2 logs must never leak ${secret}`);
+        }
+      } finally {
+        if (daemonPid) {
+          try { process.kill(daemonPid, 'SIGTERM'); } catch (_) {}
+          for (let i = 0; i < 20 && isPidAlive(daemonPid); i++) await new Promise((r) => setTimeout(r, 30));
+          daemonPid = null;
+        }
       }
     });
   } finally {
