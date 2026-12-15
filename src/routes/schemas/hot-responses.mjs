@@ -152,19 +152,36 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
 export const WATCHLIST_GET_200_SCHEMA = openObject({
   success: BOOL,
   ...WORKSPACE_ID_INT_PROP,
-  ...propsOf(NULLABLE_STR_ARRAY, ['valid_entity_types', 'valid_sweep_modes', 'valid_creator_tracking_modes']),
+  ...propsOf(NULLABLE_STR_ARRAY, ['valid_entity_types', 'valid_sweep_modes', 'valid_creator_tracking_modes', 'watched_domains']),
   counts: openObject(propsOf(INT, ['all', 'creator', 'domain', 'pin'])),
   items: openArrayOf({
     ...WORKSPACE_ID_INT_PROP,
     ...propsOf(STR, ['entity_type', 'entity_key']),
-    ...propsOf(NULLABLE_INT, ['id', 'added_from_folder_id', 'related_count', 'pin_related_count']),
+    ...propsOf(NULLABLE_INT, [
+      'id', 'added_from_folder_id', 'competitor_id', 'related_count', 'pin_related_count',
+      'creator_total_pins', 'creator_total_boards', 'creator_follower_count',
+      'creator_delta_pins_24h', 'creator_delta_boards_24h', 'creator_activity_days',
+      'domain_total_pins'
+    ]),
     ...propsOf(NULLABLE_STR, [
       'sweep_mode', 'creator_tracking_mode', 'last_swept_at', 'next_sweep_at',
-      'notes', 'creator_display_name', 'pin_title', 'display_label',
-      'added_at', 'created_at', 'updated_at'
+      'notes', 'creator_display_name', 'creator_avatar_url', 'creator_website_url',
+      'creator_verified_domain', 'linked_watched_domain',
+      'creator_last_pin_at', 'creator_last_pin_source', 'creator_activity_bucket',
+      'creator_activity_label', 'creator_activity_status', 'creator_last_synced_at',
+      'pin_title', 'pin_image_url', 'pin_domain', 'domain_ad_network',
+      'display_label', 'added_at', 'created_at', 'updated_at'
     ]),
-    ...propsOf(NULLABLE_BOOL, ['is_paused', 'has_dossier', 'has_domain_dossier', 'is_active']),
-    ...propsOf(NULLABLE_NUM, ['creator_delta_reach_24h', 'creator_delta_views_24h']),
+    ...propsOf(NULLABLE_BOOL, ['is_paused', 'has_dossier', 'has_domain_dossier', 'is_active', 'creator_is_removed_404']),
+    ...propsOf(NULLABLE_NUM, [
+      'creator_monthly_reach', 'creator_profile_views',
+      'creator_delta_reach_24h', 'creator_delta_views_24h',
+      'creator_reach_delta_7d', 'creator_views_delta_7d',
+      'pin_save_count', 'pin_repin_count', 'pin_daily_save_velocity', 'pin_daily_repin_velocity',
+      'pin_delta_saves_24h', 'pin_delta_repins_24h',
+      'domain_total_saves', 'domain_daily_saves_velocity', 'domain_age_years'
+    ]),
+    ...propsOf(NULLABLE_STR_ARRAY, ['tags', 'creator_verified_domains', 'linked_watched_domains']),
     campaigns: FLEX_OBJ_ARRAY
   })
 });

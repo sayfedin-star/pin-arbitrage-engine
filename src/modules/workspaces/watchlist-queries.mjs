@@ -1,9 +1,14 @@
 /**
- * Workspace Watchlist Read & Velocity Query Helpers (`src/modules/workspaces/watchlist-queries.mjs`)
+ * Workspace Watchlist Read, Activity Recency, Domain Bridge & Velocity Queries
+ * (`src/modules/workspaces/watchlist-queries.mjs`)
  *
  * Extracted from `watchlist-service.mjs` (re-exported via `listWatchlist`).
+ * - Short-circuited `< 1 ms` 3-tier creator Activity recency cascade
+ *   (stored `metadata.last_pin_save_time` -> `competitor_boards.last_pinned_at` -> indexed `universal_master_pins`)
+ * - Active-workspace watched-domain bridge (`ws_domain_owners` + verified websites + indexed creator pinned URLs)
  */
 
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_TYPES,
@@ -17,6 +22,7 @@ import {
   queryWatchlistCampaignMaps,
   formatWatchlistListItem
 } from './watchlist-formatter.mjs';
+import { parseJsonMetaObj, parseValidIsoTimestamp } from './watchlist-helpers.mjs';
 
 async function queryWatchlistPinVelocities(sql, wid, rawRows) {
   const pinIds = Array.from(new Set(
@@ -62,10 +68,199 @@ async function queryWatchlistPinVelocities(sql, wid, rawRows) {
   return velMap;
 }
 
+/**
+ * Short-circuited 3-tier publishing recency resolver:
+ * 1. Zero-SQL hit on `cp.metadata->>'last_pin_save_time'`
+ * 2. Indexed `competitor_boards.last_pinned_at` ONLY for rows missing Tier 1
+ * 3. Indexed `universal_master_pins` (`idx_ump_creator_clean` / `idx_cbp_competitor_pin`) ONLY for rows missing Tier 1 & 2
+ */
+async function queryCreatorActivityTimestamps(sql, rawRows) {
+  const activityByCreator = new Map();
+  const creatorRows = (Array.isArray(rawRows) ? rawRows : [])
+    .filter((r) => String(r?.entity_type || '').toLowerCase() === 'creator' && r?.entity_key);
+  if (!sql || creatorRows.length === 0) return activityByCreator;
+
+  const missingAfterTier1 = [];
+  const seenKeys = new Set();
+  for (const r of creatorRows) {
+    const keyLower = String(r.entity_key).trim().toLowerCase();
+    if (!keyLower || seenKeys.has(keyLower)) continue;
+    seenKeys.add(keyLower);
+    const meta = parseJsonMetaObj(r.creator_metadata);
+    const metaTs = parseValidIsoTimestamp(meta.last_pin_save_time);
+    if (metaTs) {
+      activityByCreator.set(keyLower, { ts: metaTs, source: 'metadata' });
+      continue;
+    }
+    const compId = Number(r.competitor_id);
+    missingAfterTier1.push({
+      keyLower,
+      compId: Number.isInteger(compId) && compId > 0 ? compId : 0
+    });
+  }
+
+  if (missingAfterTier1.length === 0) return activityByCreator;
+
+  const tier1CompIds = Array.from(new Set(missingAfterTier1.map((x) => x.compId).filter((id) => id > 0)));
+  if (tier1CompIds.length > 0) {
+    const boardRows = await sql`
+      SELECT cb.competitor_id, MAX(cb.last_pinned_at) AS last_board_pin_at
+      FROM competitor_boards cb
+      WHERE cb.competitor_id = ANY(${tier1CompIds}::int[])
+        AND cb.last_pinned_at IS NOT NULL
+      GROUP BY cb.competitor_id;
+    `;
+    const boardTsByCompId = new Map();
+    for (const br of (Array.isArray(boardRows) ? boardRows : [])) {
+      const cid = Number(br?.competitor_id);
+      const ts = parseValidIsoTimestamp(br?.last_board_pin_at);
+      if (Number.isInteger(cid) && cid > 0 && ts) boardTsByCompId.set(cid, ts);
+    }
+    for (const entry of missingAfterTier1) {
+      if (entry.compId > 0 && boardTsByCompId.has(entry.compId)) {
+        activityByCreator.set(entry.keyLower, { ts: boardTsByCompId.get(entry.compId), source: 'boards' });
+      }
+    }
+  }
+
+  const missingAfterTier2 = missingAfterTier1.filter((entry) => !activityByCreator.has(entry.keyLower));
+  if (missingAfterTier2.length === 0) return activityByCreator;
+
+  const fallbackKeys = missingAfterTier2.map((x) => x.keyLower);
+  const fallbackCompIds = missingAfterTier2.map((x) => x.compId);
+  const pinRows = await sql`
+    SELECT
+      ck.creator_key,
+      COALESCE(
+        (
+          SELECT MAX(ump.created_at_pinterest)
+          FROM universal_master_pins ump
+          WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ck.creator_key
+            AND ump.created_at_pinterest IS NOT NULL
+        ),
+        (
+          SELECT MAX(ump2.created_at_pinterest)
+          FROM competitor_board_pins cbp2
+          JOIN universal_master_pins ump2 ON ump2.pin_id = cbp2.pin_id
+          WHERE ck.competitor_id > 0
+            AND cbp2.competitor_id = ck.competitor_id
+            AND ump2.created_at_pinterest IS NOT NULL
+        )
+      ) AS last_indexed_pin_at
+    FROM UNNEST(${fallbackKeys}::text[], ${fallbackCompIds}::int[]) AS ck(creator_key, competitor_id);
+  `;
+  for (const pr of (Array.isArray(pinRows) ? pinRows : [])) {
+    const keyLower = String(pr?.creator_key || '').trim().toLowerCase();
+    const ts = parseValidIsoTimestamp(pr?.last_indexed_pin_at);
+    if (keyLower && ts && !activityByCreator.has(keyLower)) {
+      activityByCreator.set(keyLower, { ts, source: 'indexed_pins' });
+    }
+  }
+
+  return activityByCreator;
+}
+
+/**
+ * Resolves the active workspace's watched-domain set plus creator -> watched-domain bridge links
+ * from `ws_domain_owners` cache and indexed pinned URLs (`idx_ump_creator_clean` + `idx_cbp_competitor_pin`).
+ */
+async function queryCreatorWatchedDomainBridge(sql, wid, rawRows, { cleanType, lim, off, domainCount }) {
+  const watchedDomainSet = new Set();
+  const wsOwnerDomainsByCreator = {};
+  const pinnedDomainsByCreator = new Map();
+
+  for (const r of (Array.isArray(rawRows) ? rawRows : [])) {
+    if (String(r?.entity_type || '').toLowerCase() === 'domain' && r?.entity_key) {
+      const cleanDom = normalizeExternalDomain(String(r.entity_key));
+      if (cleanDom) watchedDomainSet.add(cleanDom);
+    }
+  }
+
+  const creatorRows = (Array.isArray(rawRows) ? rawRows : [])
+    .filter((r) => String(r?.entity_type || '').toLowerCase() === 'creator' && r?.entity_key);
+  const needsFullDomainLookup = Boolean(
+    sql &&
+    creatorRows.length > 0 &&
+    (cleanType === 'creator' || off > 0 || rawRows.length >= lim || (Number(domainCount || 0) > watchedDomainSet.size))
+  );
+
+  if (needsFullDomainLookup) {
+    const domRows = await sql`
+      SELECT LOWER(TRIM(entity_key)) AS domain
+      FROM workspace_watchlist
+      WHERE workspace_id = ${wid}
+        AND entity_type = 'domain'
+        AND entity_key IS NOT NULL;
+    `;
+    for (const dr of (Array.isArray(domRows) ? domRows : [])) {
+      const cleanDom = normalizeExternalDomain(String(dr?.domain || ''));
+      if (cleanDom) watchedDomainSet.add(cleanDom);
+    }
+  }
+
+  if (!sql || creatorRows.length === 0 || watchedDomainSet.size === 0) {
+    return { watchedDomainSet, wsOwnerDomainsByCreator, pinnedDomainsByCreator };
+  }
+
+  const uniqCreators = Array.from(new Set(creatorRows.map((r) => String(r.entity_key).trim().toLowerCase()).filter(Boolean)));
+  const uniqCompIds = Array.from(new Set(creatorRows.map((r) => Number(r.competitor_id)).filter((id) => Number.isInteger(id) && id > 0)));
+  const watchedDomains = Array.from(watchedDomainSet).sort();
+  const watchedWithWww = Array.from(new Set(watchedDomains.flatMap((d) => [d, `www.${d}`])));
+
+  const [ownerCacheRows, pinMatchRows] = await Promise.all([
+    sql`
+      SELECT payload
+      FROM trends_cache
+      WHERE cache_kind = 'ws_domain_owners'
+        AND country = 'GL'
+        AND filter_key = ${String(wid)}
+        AND expires_at > NOW()
+      LIMIT 1;
+    `,
+    sql`
+      SELECT DISTINCT
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) AS creator_key,
+        REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') AS domain
+      FROM universal_master_pins ump
+      WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ANY(${uniqCreators}::text[])
+        AND ump.clean_domain IS NOT NULL
+        AND ump.clean_domain <> ''
+        AND LOWER(BTRIM(ump.clean_domain)) = ANY(${watchedWithWww}::text[])
+      UNION
+      SELECT DISTINCT
+        LOWER(cp_b.username) AS creator_key,
+        REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') AS domain
+      FROM competitor_board_pins cbp
+      JOIN competitor_profiles cp_b ON cp_b.id = cbp.competitor_id
+      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+      WHERE ${uniqCompIds.length > 0}::boolean = TRUE
+        AND cbp.competitor_id = ANY(${uniqCompIds}::int[])
+        AND ump.clean_domain IS NOT NULL
+        AND ump.clean_domain <> ''
+        AND LOWER(BTRIM(ump.clean_domain)) = ANY(${watchedWithWww}::text[]);
+    `
+  ]);
+
+  const ownerPayload = parseJsonMetaObj(ownerCacheRows?.[0]?.payload);
+  if (ownerPayload?.by_creator && typeof ownerPayload.by_creator === 'object') {
+    Object.assign(wsOwnerDomainsByCreator, ownerPayload.by_creator);
+  }
+  for (const pm of (Array.isArray(pinMatchRows) ? pinMatchRows : [])) {
+    const ck = String(pm?.creator_key || '').trim().toLowerCase();
+    const dom = normalizeExternalDomain(String(pm?.domain || ''));
+    if (!ck || !dom || !watchedDomainSet.has(dom)) continue;
+    if (!pinnedDomainsByCreator.has(ck)) pinnedDomainsByCreator.set(ck, []);
+    const list = pinnedDomainsByCreator.get(ck);
+    if (!list.includes(dom)) list.push(dom);
+  }
+
+  return { watchedDomainSet, wsOwnerDomainsByCreator, pinnedDomainsByCreator };
+}
+
 export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, entityType = null, limit = 250, offset = 0 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (!sql) {
-    return { items: [], counts: { all: 0, creator: 0, domain: 0, pin: 0 } };
+    return { items: [], counts: { all: 0, creator: 0, domain: 0, pin: 0 }, watched_domains: [] };
   }
   const cleanType = entityType && VALID_WATCHLIST_TYPES.includes(String(entityType).toLowerCase())
     ? String(entityType).toLowerCase()
@@ -79,6 +274,9 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         w.id, w.workspace_id, w.entity_type, w.entity_key, w.sweep_mode, w.is_paused,
         w.last_swept_at, w.next_sweep_at, w.notes, w.added_from_folder_id, w.created_at, w.updated_at,
         cp.id AS competitor_id, cp.display_name AS creator_display_name, cp.avatar_url AS creator_avatar_url,
+        cp.website_url AS creator_website_url, cp.metadata AS creator_metadata,
+        cp.activity_status AS creator_activity_status, cp.last_synced_at AS creator_last_synced_at,
+        cp.follower_count AS creator_follower_count,
         cp.monthly_reach AS creator_monthly_reach, cp.profile_views AS creator_profile_views, cp.total_pins AS creator_total_pins,
         CASE
           WHEN w.sweep_mode = 'full_sweep' THEN
@@ -90,6 +288,10 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         END AS creator_total_boards,
         cp.delta_reach_24h AS creator_delta_reach_24h,
         cp.delta_views_24h AS creator_delta_views_24h,
+        cp.reach_delta_7d AS creator_reach_delta_7d,
+        cp.views_delta_7d AS creator_views_delta_7d,
+        cp.delta_pins_24h AS creator_delta_pins_24h,
+        cp.delta_boards_24h AS creator_delta_boards_24h,
         (ump.pin_id IS NOT NULL) AS pin_has_dossier,
         ump.title AS pin_title,
         ump.image_url AS pin_image_url,
@@ -149,10 +351,20 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
   }
 
   const rawRows = Array.isArray(rows) ? rows : [];
-  const [campaignMaps, pinVelMap] = await Promise.all([
+  const [campaignMaps, pinVelMap, activityByCreator, bridgeInfo] = await Promise.all([
     queryWatchlistCampaignMaps(sql, wid, rawRows),
-    queryWatchlistPinVelocities(sql, wid, rawRows)
+    queryWatchlistPinVelocities(sql, wid, rawRows),
+    queryCreatorActivityTimestamps(sql, rawRows),
+    queryCreatorWatchedDomainBridge(sql, wid, rawRows, { cleanType, lim, off, domainCount: counts.domain })
   ]);
+
+  const enrichmentOpts = {
+    watchedDomainSet: bridgeInfo.watchedDomainSet,
+    wsOwnerDomainsByCreator: bridgeInfo.wsOwnerDomainsByCreator,
+    pinnedDomainsByCreator: bridgeInfo.pinnedDomainsByCreator,
+    activityByCreator
+  };
+
   const items = rawRows.map((r) => {
     const vel = String(r?.entity_type || '').toLowerCase() === 'pin' ? pinVelMap.get(String(r.entity_key || '')) : null;
     const enrichedRow = vel
@@ -164,8 +376,12 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
           pin_delta_repins_24h: vel.delta_repins_24h ?? null
         }
       : r;
-    return formatWatchlistListItem(enrichedRow, wid, campaignMaps);
+    return formatWatchlistListItem(enrichedRow, wid, campaignMaps, enrichmentOpts);
   });
 
-  return { items, counts };
+  return {
+    items,
+    counts,
+    watched_domains: Array.from(bridgeInfo.watchedDomainSet).sort()
+  };
 }

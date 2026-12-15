@@ -2,7 +2,7 @@
  * tests/helpers/phase4c-studios-behavioral-tests.mjs
  *
  * Phase 4C behavioral & Alpine VM Proxy coverage for:
- * - Watchlist 3-tab controls (`Creators`/`Domains`/`Pins`, `Next Sweep`, `Pause/Resume`, `Sync Now`, no inline Catalog Explorer)
+ * - Watchlist V6 3-tab controls (`Creators`/`Domains`/`Pins`, `Monthly Reach`, `Pause/Resume`, `Sync Now`, no `Next Sweep`/`My Accounts`/Catalog Explorer)
  * - Domains 1-click `+ Watchlist` (domain & creator) + `External Domains` vs `Linkless` filter (100% external platforms preserved)
  * - Pin Dossier Calm Slate Monochrome + 1-click `+ Watchlist` (pin, creator, domain)
  * - Radar Alpine VM Proxy audit
@@ -42,12 +42,14 @@ function makeJsonRes(body, status = 200) {
 export async function runPhase4CStudiosBehavioralTests() {
   const cmdCode = getClientJsAsset('command-palette').code;
 
-  // 1. Watchlist: 3-tab controls, Next Sweep, Pause/Resume, Sync Now (202 & 503), no inline Catalog Explorer, Alpine VM Proxy
+  // 1. Watchlist V6: 3-tab controls, Monthly Reach + Profile Views + Activity (Next Sweep / Sweep Mode / My Accounts retired), Pause/Resume, Sync Now (202 & 503), Alpine VM Proxy
   const wlHtml = getWatchlistPageHtml();
   assert.ok(wlHtml.includes('Creators') && wlHtml.includes('Domains') && wlHtml.includes('Pins'), 'Watchlist must render 3-tab directory');
-  assert.ok(wlHtml.includes('Next Sweep'), 'Watchlist must render Next Sweep column');
+  assert.ok(wlHtml.includes('Monthly Reach') && wlHtml.includes('Profile Views') && wlHtml.includes('Total Pins') && wlHtml.includes('Boards') && wlHtml.includes('Activity'), 'Watchlist must render V6 creator table columns');
+  assert.equal(/\bNext Sweep\b/i.test(wlHtml), false, 'Watchlist must retire dedicated Next Sweep column');
+  assert.equal(/\bSweep Mode\b/i.test(wlHtml), false, 'Watchlist must retire dedicated Sweep Mode column');
+  assert.equal(/\bMy Accounts\b/i.test(wlHtml), false, 'Watchlist must not include My Accounts sub-tab');
   assert.equal(/Catalog Explorer/i.test(wlHtml), false, 'Watchlist must delete legacy inline Catalog Explorer');
-  assert.equal(/\bMonthly Reach\b/i.test(wlHtml), false, 'Watchlist must replace Monthly Reach with Total audience');
 
   const wlReqs = [];
   let wlSyncStatus = 202;
@@ -65,7 +67,7 @@ export async function runPhase4CStudiosBehavioralTests() {
       if (u.startsWith('/api/watchlist/') && method === 'PATCH') {
         return makeJsonRes({ success: true, item: { id: 10, is_paused: Boolean(body?.is_paused), next_sweep_at: null } });
       }
-      if (u === '/api/creators/dispatch-crawl' && method === 'POST') {
+      if ((u === '/api/watchlist/10/sync' || u === '/api/creators/dispatch-crawl') && method === 'POST') {
         if (wlSyncStatus === 503) return makeJsonRes({ success: false, error: 'GITHUB_TOKEN_MISSING' }, 503);
         return makeJsonRes({ success: true, queued: true, dispatched: true }, 202);
       }
@@ -97,7 +99,7 @@ export async function runPhase4CStudiosBehavioralTests() {
   assert.equal(wlItem.is_paused, false);
 
   await wlApp.syncCreatorFullCatalog(wlItem);
-  assert.ok(wlReqs.some((r) => r.url === '/api/creators/dispatch-crawl' && r.body?.username === 'bakerypro' && r.body?.crawl_mode === 'full_sweep'));
+  assert.ok(wlReqs.some((r) => r.url === '/api/watchlist/10/sync' && r.body?.username === 'bakerypro' && r.body?.crawl_mode === 'full_sweep'));
   assert.equal(wlApp.syncingCreatorKeys.bakerypro, false);
   wlSyncStatus = 503;
   await wlApp.syncCreatorFullCatalog(wlItem);
