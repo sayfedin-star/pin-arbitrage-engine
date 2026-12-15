@@ -12,14 +12,28 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import path from 'node:path';
 
+import { probePgWireHandshake } from '../scripts/lib/db-ws-tunnel-client.mjs';
 import {
   evaluateActionStep1HealthGate,
+  extractActionStep2Scripts,
   validateFleetParallelismAndWakeupSpecs,
   validateWorkflowHygieneSpecs,
   verifyFleetParallelismAndWakeupHygiene,
   verifyWorkflowVaultAndDualModeHygiene
 } from '../scripts/lib/workflow-hygiene-check.mjs';
+import {
+  TEST_API_KEY,
+  makeTestApp,
+  readTempFileText,
+  withTempSyntheticRepo
+} from './helpers/mock-harness.mjs';
+import {
+  getEphemeralClosedPort,
+  startMockPgWireServer
+} from './helpers/ws-db-bridge-test-helpers.mjs';
 
 const EXPECTED_22_DB_JOBS = Object.freeze([
   'crawler-pipeline.yml:consolidate',
@@ -342,5 +356,119 @@ describe('104. Workflow WebSocket DB Bridge Hygiene, Step 1 Idle Gate & 22-Job L
     assert.equal(r5.ok, false);
     assert.ok(r5.errors.some((e) => e.includes('taxonomy-harvester.yml [job:harvest-shard]') && e.includes('API_SECRET_KEY')));
     assert.ok(r5.errors.some((e) => e.includes('taxonomy-harvester.yml [job:harvest-shard]') && e.includes('APP_PUBLIC_URL')));
+  });
+
+  it('5. executes live action.yml Step 2 bash script end-to-end against ephemeral WS bridge + PG wire responder and cleans PID via if: always() block', async () => {
+    const toPosixPath = (p) => String(p).replace(/\\/g, '/');
+    const resolveBashBin = () => {
+      if (process.platform !== 'win32') return 'bash';
+      const gitExec = spawnSync('git', ['--exec-path'], { encoding: 'utf8' });
+      const ep = String(gitExec.stdout || '').trim();
+      if (ep) return path.resolve(ep, '..', '..', '..', 'bin', 'bash.exe');
+      return 'bash';
+    };
+    const runBashScript = (bashBin, script, env) => new Promise((resolve, reject) => {
+      let stdout = '';
+      let stderr = '';
+      const cp = spawn(bashBin, ['-s'], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      cp.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
+      cp.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+      cp.once('error', reject);
+      cp.once('exit', (code) => resolve({ code, stdout, stderr }));
+      cp.stdin.end(script);
+    });
+    const isPidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+
+    const bashBin = resolveBashBin();
+    const { step2Script, pidCleanupScript } = extractActionStep2Scripts(process.cwd());
+    const actionDirPosix = toPosixPath(path.resolve(process.cwd(), '.github', 'actions', 'setup-instabox-db'));
+    const workspacePosix = toPosixPath(process.cwd());
+
+    const mockPg = await startMockPgWireServer();
+    const app = makeTestApp({ env: { DB_BRIDGE_PG_HOST: '127.0.0.1', DB_BRIDGE_PG_PORT: String(mockPg.port) } });
+    let daemonPid = null;
+
+    await withTempSyntheticRepo('pae-action-step2-', {}, async (tmpDir) => {
+      try {
+        await app.listen({ host: '127.0.0.1', port: 0 });
+        const appUrl = `http://127.0.0.1:${app.server.address().port}`;
+        const tunnelPort = await getEphemeralClosedPort();
+        const pidFile = path.join(tmpDir, 'pae-cloudflared.pid');
+        const logFile = path.join(tmpDir, 'pae-db-tunnel.log');
+        const pidFilePosix = toPosixPath(pidFile);
+        const logFilePosix = toPosixPath(logFile);
+
+        const baseEnv = {
+          GITHUB_ACTION_PATH: actionDirPosix,
+          GITHUB_WORKSPACE: workspacePosix,
+          GITHUB_RUNNER_TRACKING_ID: 'gha-step2-strip-check',
+          IB_API_KEY: '',
+          IB_MACHINE_ID: '',
+          DB_HOSTNAME: '',
+          SKIP_TUNNEL: 'false',
+          CF_ACCESS_CLIENT_ID: '',
+          CF_ACCESS_CLIENT_SECRET: '',
+          APP_PUBLIC_URL: appUrl,
+          API_SECRET_KEY: TEST_API_KEY,
+          DATABASE_URL: `postgresql://pg:step2_dsn_secret@127.0.0.1:${tunnelPort}/pin_arbitrage`,
+          PAE_TUNNEL_PID_FILE: pidFilePosix,
+          PAE_TUNNEL_LOG_FILE: logFilePosix,
+          PAE_TUNNEL_PROBE_ATTEMPTS: '15',
+          PAE_TUNNEL_PROBE_DELAY_MS: '100'
+        };
+
+        // (a) SKIP_TUNNEL=true exits 0 cleanly without spawning daemon
+        const skipRes = await runBashScript(bashBin, step2Script, { ...baseEnv, SKIP_TUNNEL: 'true' });
+        assert.equal(skipRes.code, 0, `SKIP_TUNNEL=true failed: ${skipRes.stderr}`);
+        await assert.rejects(() => readTempFileText(pidFile), 'SKIP_TUNNEL=true must not write PID file');
+
+        // (b) Live Step 2 bash execution -> zero-arg CLI -> detached daemon -> 8-byte PG SSL wire handshake
+        const okRes = await runBashScript(bashBin, step2Script, baseEnv);
+        assert.equal(okRes.code, 0, `Action Step 2 failed:\nSTDOUT:\n${okRes.stdout}\nSTDERR:\n${okRes.stderr}`);
+        daemonPid = Number((await readTempFileText(pidFile)).trim());
+        assert.ok(Number.isInteger(daemonPid) && daemonPid > 0, 'Step 2 must write valid detached daemon PID file');
+        assert.equal(isPidAlive(daemonPid), true, 'Detached WS bridge daemon must remain alive after Step 2 exits');
+        assert.equal(await probePgWireHandshake('127.0.0.1', tunnelPort, 2_000), true, 'Loopback tunnel must pass 8-byte PG SSL handshake');
+        const logTxt = await readTempFileText(logFile);
+        assert.equal(logTxt.includes(TEST_API_KEY) || logTxt.includes('step2_dsn_secret'), false, 'Daemon log must not leak secrets');
+
+        // (c) Real workflow if: always() PID cleanup block terminates daemon cleanly with 0 orphan PIDs
+        const winKillShim = process.platform === 'win32'
+          ? 'kill() { node -e \'process.kill(Number(process.argv[1]), "SIGTERM")\' "${@: -1}"; }\n'
+          : '';
+        const cleanupBlock = `${winKillShim}${pidCleanupScript.replaceAll('/tmp/pae-cloudflared.pid', pidFilePosix)}`;
+        const cleanRes = await runBashScript(bashBin, cleanupBlock, {});
+        assert.equal(cleanRes.code, 0, `PID cleanup script failed: ${cleanRes.stderr}`);
+        await assert.rejects(() => readTempFileText(pidFile), 'PID cleanup block must delete PID file');
+        for (let i = 0; i < 20 && isPidAlive(daemonPid); i++) await new Promise((r) => setTimeout(r, 50));
+        assert.equal(isPidAlive(daemonPid), false, 'PID cleanup block must leave zero orphan daemon processes');
+        daemonPid = null;
+        assert.equal(await probePgWireHandshake('127.0.0.1', tunnelPort, 300), false, 'Closed tunnel must stop listening');
+
+        // (d) Fail-closed Step 2 against unreachable bridge exits 1, redacts secrets, leaves 0 PID file
+        const deadBridgePort = await getEphemeralClosedPort();
+        const failPort = await getEphemeralClosedPort();
+        const failPid = path.join(tmpDir, 'fail.pid');
+        const failLog = path.join(tmpDir, 'fail.log');
+        const failRes = await runBashScript(bashBin, step2Script, {
+          ...baseEnv,
+          APP_PUBLIC_URL: `http://127.0.0.1:${deadBridgePort}`,
+          DATABASE_URL: `postgresql://pg:step2_fail_pw@127.0.0.1:${failPort}/pin_arbitrage`,
+          PAE_TUNNEL_PID_FILE: toPosixPath(failPid),
+          PAE_TUNNEL_LOG_FILE: toPosixPath(failLog),
+          PAE_TUNNEL_PROBE_ATTEMPTS: '2',
+          PAE_TUNNEL_PROBE_DELAY_MS: '40',
+          PAE_TUNNEL_PROBE_TIMEOUT_MS: '150',
+          PAE_WS_MAX_RETRIES: '0'
+        });
+        assert.equal(failRes.code, 1, 'Unreachable bridge must fail closed with exit 1');
+        assert.equal(failRes.stderr.includes(TEST_API_KEY) || failRes.stderr.includes('step2_fail_pw'), false, 'Stderr diagnostics must redact secrets');
+        await assert.rejects(() => readTempFileText(failPid), 'Fail-closed Step 2 must remove PID file');
+      } finally {
+        if (daemonPid) { try { process.kill(daemonPid, 'SIGTERM'); } catch (_) {} }
+        await app.close();
+        await mockPg.close();
+      }
+    });
   });
 });

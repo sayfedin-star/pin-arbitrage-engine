@@ -8,8 +8,6 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 
 import {
@@ -25,7 +23,7 @@ import {
   probeInstaBoxPostgresReady,
   withManagedCloudflaredTunnel
 } from '../../scripts/lib/taxonomy-harvester-tunnel.mjs';
-import { TEST_API_KEY, makeTestApp, readTempFileText } from './mock-harness.mjs';
+import { TEST_API_KEY, makeTestApp, readTempFileText, withTempSyntheticRepo } from './mock-harness.mjs';
 import { getEphemeralClosedPort, startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
 
 const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -86,99 +84,99 @@ export async function runTunnelTierColdBootAndCliTests() {
   // withManagedCloudflaredTunnel: Tier 2 in-process WS bridge + fail-closed loopback + pre-check reuse
   const mockPg = await startMockPgWireServer();
   const app = makeTestApp({ env: { DB_BRIDGE_PG_HOST: '127.0.0.1', DB_BRIDGE_PG_PORT: String(mockPg.port) } });
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'pae-ws-cli-'));
   let daemonPid = null;
-  try {
-    await app.listen({ host: '127.0.0.1', port: 0 });
-    const appUrl = `http://127.0.0.1:${app.server.address().port}`;
+  await withTempSyntheticRepo('pae-ws-cli-', {}, async (tmpDir) => {
+    try {
+      await app.listen({ host: '127.0.0.1', port: 0 });
+      const appUrl = `http://127.0.0.1:${app.server.address().port}`;
 
-    const closedPort = await getEphemeralClosedPort();
-    await assert.rejects(
-      () => withManagedCloudflaredTunnel(async () => 'nope', {
-        env: { DATABASE_URL: `postgresql://pg:hide_this_pw@127.0.0.1:${closedPort}/db` }
-      }),
-      (err) => /loopback/i.test(err.message) && !err.message.includes('hide_this_pw')
-    );
+      const closedPort = await getEphemeralClosedPort();
+      await assert.rejects(
+        () => withManagedCloudflaredTunnel(async () => 'nope', {
+          env: { DATABASE_URL: `postgresql://pg:hide_this_pw@127.0.0.1:${closedPort}/db` }
+        }),
+        (err) => /loopback/i.test(err.message) && !err.message.includes('hide_this_pw')
+      );
 
-    const reused = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-      env: { DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${mockPg.port}/db` }
-    });
-    assert.deepEqual(reused, { tunnelSpawned: false, reusedExisting: true, pid: null });
+      const reused = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
+        env: { DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${mockPg.port}/db` }
+      });
+      assert.deepEqual(reused, { tunnelSpawned: false, reusedExisting: true, pid: null });
 
-    let inProcPort = 0;
-    const tier2Ctx = await withManagedCloudflaredTunnel(async (ctx) => {
-      inProcPort = ctx.port;
-      assert.equal(await probePgWireHandshake('127.0.0.1', ctx.port, 2_000), true);
-      return ctx;
-    }, {
-      port: 0,
-      env: {
-        DATABASE_URL: 'postgresql://pg:pw@127.0.0.1:5432/db',
+      let inProcPort = 0;
+      const tier2Ctx = await withManagedCloudflaredTunnel(async (ctx) => {
+        inProcPort = ctx.port;
+        assert.equal(await probePgWireHandshake('127.0.0.1', ctx.port, 2_000), true);
+        return ctx;
+      }, {
+        port: 0,
+        env: {
+          DATABASE_URL: 'postgresql://pg:pw@127.0.0.1:5432/db',
+          APP_PUBLIC_URL: appUrl,
+          API_SECRET_KEY: TEST_API_KEY
+        }
+      });
+      assert.equal(tier2Ctx.tunnelSpawned, true);
+      assert.equal(tier2Ctx.transport, 'ws_bridge');
+      assert.equal(await probePgWireHandshake('127.0.0.1', inProcPort, 300), false, 'In-process WS bridge must close in finally');
+
+      // Zero-arg CLI launcher spawns detached daemon, verifies PG SSL handshake & writes PID file
+      const cliPort = await getEphemeralClosedPort();
+      const pidFile = path.join(tmpDir, 'tunnel.pid');
+      const logFile = path.join(tmpDir, 'tunnel.log');
+      const scriptPath = path.resolve(process.cwd(), 'scripts', 'lib', 'taxonomy-harvester-tunnel.mjs');
+
+      const cliOk = await runZeroArgCli(scriptPath, {
+        DATABASE_URL: `postgresql://pg:cli_secret_pw@127.0.0.1:${cliPort}/db`,
         APP_PUBLIC_URL: appUrl,
-        API_SECRET_KEY: TEST_API_KEY
-      }
-    });
-    assert.equal(tier2Ctx.tunnelSpawned, true);
-    assert.equal(tier2Ctx.transport, 'ws_bridge');
-    assert.equal(await probePgWireHandshake('127.0.0.1', inProcPort, 300), false, 'In-process WS bridge must close in finally');
+        API_SECRET_KEY: TEST_API_KEY,
+        GITHUB_RUNNER_TRACKING_ID: 'gha-track-strip-me',
+        PAE_TUNNEL_PID_FILE: pidFile,
+        PAE_TUNNEL_LOG_FILE: logFile,
+        PAE_TUNNEL_PROBE_ATTEMPTS: '10',
+        PAE_TUNNEL_PROBE_DELAY_MS: '100',
+        CF_ACCESS_CLIENT_ID: '',
+        CF_ACCESS_CLIENT_SECRET: '',
+        INSTABOX_API_KEY: '',
+        IB_API_KEY: ''
+      });
+      assert.equal(cliOk.code, 0, `Zero-arg CLI failed: ${cliOk.err}\n${cliOk.out}`);
+      daemonPid = Number((await readTempFileText(pidFile)).trim());
+      assert.ok(Number.isInteger(daemonPid) && daemonPid > 0, 'PID file must contain detached daemon PID');
+      assert.equal(await probePgWireHandshake('127.0.0.1', cliPort, 2_000), true, 'Detached CLI daemon must serve PG SSL handshake');
+      const daemonLog = await readTempFileText(logFile);
+      assert.equal(daemonLog.includes(TEST_API_KEY), false, 'Daemon log must NEVER leak API_SECRET_KEY');
 
-    // Zero-arg CLI launcher spawns detached daemon, verifies PG SSL handshake & writes PID file
-    const cliPort = await getEphemeralClosedPort();
-    const pidFile = path.join(tmpDir, 'tunnel.pid');
-    const logFile = path.join(tmpDir, 'tunnel.log');
-    const scriptPath = path.resolve(process.cwd(), 'scripts', 'lib', 'taxonomy-harvester-tunnel.mjs');
+      // Terminate detached daemon and verify fail-closed exit 1 + PID cleanup when bridge unreachable
+      try { process.kill(daemonPid, 'SIGTERM'); } catch (_) {}
+      daemonPid = null;
+      await waitMs(100);
 
-    const cliOk = await runZeroArgCli(scriptPath, {
-      DATABASE_URL: `postgresql://pg:cli_secret_pw@127.0.0.1:${cliPort}/db`,
-      APP_PUBLIC_URL: appUrl,
-      API_SECRET_KEY: TEST_API_KEY,
-      GITHUB_RUNNER_TRACKING_ID: 'gha-track-strip-me',
-      PAE_TUNNEL_PID_FILE: pidFile,
-      PAE_TUNNEL_LOG_FILE: logFile,
-      PAE_TUNNEL_PROBE_ATTEMPTS: '10',
-      PAE_TUNNEL_PROBE_DELAY_MS: '100',
-      CF_ACCESS_CLIENT_ID: '',
-      CF_ACCESS_CLIENT_SECRET: '',
-      INSTABOX_API_KEY: '',
-      IB_API_KEY: ''
-    });
-    assert.equal(cliOk.code, 0, `Zero-arg CLI failed: ${cliOk.err}\n${cliOk.out}`);
-    daemonPid = Number((await readTempFileText(pidFile)).trim());
-    assert.ok(Number.isInteger(daemonPid) && daemonPid > 0, 'PID file must contain detached daemon PID');
-    assert.equal(await probePgWireHandshake('127.0.0.1', cliPort, 2_000), true, 'Detached CLI daemon must serve PG SSL handshake');
-    const daemonLog = await readTempFileText(logFile);
-    assert.equal(daemonLog.includes(TEST_API_KEY), false, 'Daemon log must NEVER leak API_SECRET_KEY');
-
-    // Terminate detached daemon and verify fail-closed exit 1 + PID cleanup when bridge unreachable
-    try { process.kill(daemonPid, 'SIGTERM'); } catch (_) {}
-    daemonPid = null;
-    await waitMs(100);
-
-    const badPort = await getEphemeralClosedPort();
-    const badBridgePort = await getEphemeralClosedPort();
-    const failPidFile = path.join(tmpDir, 'fail.pid');
-    const failLogFile = path.join(tmpDir, 'fail.log');
-    const cliFail = await runZeroArgCli(scriptPath, {
-      DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${badPort}/db`,
-      APP_PUBLIC_URL: `http://127.0.0.1:${badBridgePort}`,
-      API_SECRET_KEY: TEST_API_KEY,
-      PAE_TUNNEL_PID_FILE: failPidFile,
-      PAE_TUNNEL_LOG_FILE: failLogFile,
-      PAE_TUNNEL_PROBE_ATTEMPTS: '2',
-      PAE_TUNNEL_PROBE_DELAY_MS: '40',
-      PAE_TUNNEL_PROBE_TIMEOUT_MS: '150',
-      PAE_WS_MAX_RETRIES: '0',
-      CF_ACCESS_CLIENT_ID: '',
-      CF_ACCESS_CLIENT_SECRET: '',
-      INSTABOX_API_KEY: '',
-      IB_API_KEY: ''
-    });
-    assert.equal(cliFail.code, 1, 'Unreachable bridge must fail closed with exit 1');
-    await assert.rejects(() => readTempFileText(failPidFile), 'Failed CLI launch must remove PID file');
-  } finally {
-    if (daemonPid) { try { process.kill(daemonPid, 'SIGTERM'); } catch (_) {} }
-    await app.close();
-    await mockPg.close();
-    await rm(tmpDir, { recursive: true, force: true });
-  }
+      const badPort = await getEphemeralClosedPort();
+      const badBridgePort = await getEphemeralClosedPort();
+      const failPidFile = path.join(tmpDir, 'fail.pid');
+      const failLogFile = path.join(tmpDir, 'fail.log');
+      const cliFail = await runZeroArgCli(scriptPath, {
+        DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${badPort}/db`,
+        APP_PUBLIC_URL: `http://127.0.0.1:${badBridgePort}`,
+        API_SECRET_KEY: TEST_API_KEY,
+        PAE_TUNNEL_PID_FILE: failPidFile,
+        PAE_TUNNEL_LOG_FILE: failLogFile,
+        PAE_TUNNEL_PROBE_ATTEMPTS: '2',
+        PAE_TUNNEL_PROBE_DELAY_MS: '40',
+        PAE_TUNNEL_PROBE_TIMEOUT_MS: '150',
+        PAE_WS_MAX_RETRIES: '0',
+        CF_ACCESS_CLIENT_ID: '',
+        CF_ACCESS_CLIENT_SECRET: '',
+        INSTABOX_API_KEY: '',
+        IB_API_KEY: ''
+      });
+      assert.equal(cliFail.code, 1, 'Unreachable bridge must fail closed with exit 1');
+      await assert.rejects(() => readTempFileText(failPidFile), 'Failed CLI launch must remove PID file');
+    } finally {
+      if (daemonPid) { try { process.kill(daemonPid, 'SIGTERM'); } catch (_) {} }
+      await app.close();
+      await mockPg.close();
+    }
+  });
 }

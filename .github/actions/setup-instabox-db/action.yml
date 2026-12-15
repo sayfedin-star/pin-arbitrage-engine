@@ -385,7 +385,11 @@ runs:
         if [ "${BRIDGE_EXIT}" -ne 0 ]; then
           echo "❌ FATAL: Remote PostgreSQL database bridge failed to respond (exit=${BRIDGE_EXIT})." >&2
           echo "--- Diagnostic Information (Redacted) ---" >&2
-          for LOG_FILE in /tmp/pae-db-tunnel.log /tmp/cloudflared.log; do
+          LOG_FILES=(/tmp/pae-db-tunnel.log /tmp/cloudflared.log)
+          if [ -n "${PAE_TUNNEL_LOG_FILE:-}" ]; then
+            LOG_FILES=("${PAE_TUNNEL_LOG_FILE}")
+          fi
+          for LOG_FILE in "${LOG_FILES[@]}"; do
             if [ -f "${LOG_FILE}" ]; then
               echo "${LOG_FILE} tail (redacted):" >&2
               tail -n 30 "${LOG_FILE}" | sed -E \
@@ -396,9 +400,10 @@ runs:
           echo "Network listening ports (5432):" >&2
           (netstat -tulpn 2>/dev/null || ss -tulpn 2>/dev/null || true) | grep 5432 >&2 || echo "Port 5432 not listening!" >&2
           echo "-----------------------------------------" >&2
-          if [ -f /tmp/pae-cloudflared.pid ]; then
-            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
-            rm -f /tmp/pae-cloudflared.pid
+          PID_FILE="${PAE_TUNNEL_PID_FILE:-/tmp/pae-cloudflared.pid}"
+          if [ -f "${PID_FILE}" ]; then
+            kill "$(cat "${PID_FILE}")" 2>/dev/null || true
+            rm -f "${PID_FILE}"
           fi
           exit 1
         fi

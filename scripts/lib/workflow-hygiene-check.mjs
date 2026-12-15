@@ -20,14 +20,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 const EXPECTED_WORKFLOWS = Object.freeze([
-  'ci.yml',
-  'crawler-pipeline.yml',
-  'creator-profile-metrics.yml',
-  'domain-intelligence.yml',
-  'keyword-intelligence-velocity.yml',
-  'newborn-hunter.yml',
-  'related-pins-crawler.yml',
-  'taxonomy-harvester.yml'
+  'ci.yml', 'crawler-pipeline.yml', 'creator-profile-metrics.yml', 'domain-intelligence.yml',
+  'keyword-intelligence-velocity.yml', 'newborn-hunter.yml', 'related-pins-crawler.yml', 'taxonomy-harvester.yml'
 ]);
 
 const ALLOWED_COOKIE_SECRET_JOBS = Object.freeze({
@@ -384,14 +378,7 @@ export function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '' } 
   for (const name of names) {
     checkSingleWorkflow(name, workflows[name], errors, stats);
   }
-  return {
-    ok: errors.length === 0,
-    workflowCount: names.length,
-    dbJobCount: stats.dbJobs.length,
-    setupActionCount: stats.setupActionCount,
-    dbJobs: stats.dbJobs,
-    errors
-  };
+  return { ok: errors.length === 0, workflowCount: names.length, dbJobCount: stats.dbJobs.length, setupActionCount: stats.setupActionCount, dbJobs: stats.dbJobs, errors };
 }
 
 export function validateFleetParallelismAndWakeupSpecs({ workflows = {}, actionYml = '' } = {}) {
@@ -439,10 +426,7 @@ function loadWorkflowFiles(rootDir) {
   const wfEntries = fs.existsSync(wfDir)
     ? fs.readdirSync(wfDir, { withFileTypes: true }).filter((e) => e.isFile() && /\.ya?ml$/i.test(e.name)).map((e) => e.name).sort()
     : [];
-  const workflows = {};
-  for (const name of wfEntries) {
-    workflows[name] = fs.readFileSync(path.join(wfDir, name), 'utf8');
-  }
+  const workflows = Object.fromEntries(wfEntries.map((name) => [name, fs.readFileSync(path.join(wfDir, name), 'utf8')]));
   const actionYml = fs.existsSync(actionPath) ? fs.readFileSync(actionPath, 'utf8') : '';
   return { workflows, actionYml };
 }
@@ -456,19 +440,37 @@ export function verifyFleetParallelismAndWakeupHygiene(rootDir = process.cwd()) 
   return result;
 }
 
+function extractYamlRunBlock(yamlText, anchorRe) {
+  const txt = String(yamlText || '');
+  const idx = txt.search(anchorRe);
+  if (idx === -1) return null;
+  const rest = txt.slice(idx);
+  const runMatch = rest.match(/\n( +)run:\s*\|\n/);
+  if (!runMatch) return null;
+  const baseIndent = runMatch[1].length + 2;
+  const lines = [];
+  for (const line of rest.slice(runMatch.index + runMatch[0].length).split('\n')) {
+    if (!line.trim()) { lines.push(''); continue; }
+    if ((line.match(/^ */)?.[0]?.length ?? 0) < baseIndent) break;
+    lines.push(line.slice(baseIndent));
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+export function extractActionStep2Scripts(rootDir = process.cwd()) {
+  const { workflows, actionYml } = loadWorkflowFiles(rootDir);
+  const step2Script = extractYamlRunBlock(actionYml, /^\s*-\s*name:\s*2\./m);
+  const pidCleanupScript = extractYamlRunBlock(workflows['crawler-pipeline.yml'] || '', /if:\s*always\(\)[\s\S]{0,160}\/tmp\/pae-cloudflared\.pid/);
+  if (!step2Script || !pidCleanupScript) throw new Error('Could not extract Step 2 or PID cleanup bash script from workflows.');
+  return { step2Script, pidCleanupScript };
+}
+
 export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
   const { workflows, actionYml } = loadWorkflowFiles(rootDir);
   const baseResult = validateWorkflowHygieneSpecs({ workflows, actionYml });
   const fleetResult = validateFleetParallelismAndWakeupSpecs({ workflows, actionYml });
   const errors = [...baseResult.errors, ...fleetResult.errors];
-  const result = {
-    ok: errors.length === 0,
-    workflowCount: baseResult.workflowCount,
-    dbJobCount: baseResult.dbJobCount,
-    setupActionCount: baseResult.setupActionCount,
-    dbJobs: baseResult.dbJobs,
-    errors
-  };
+  const result = { ok: errors.length === 0, workflowCount: baseResult.workflowCount, dbJobCount: baseResult.dbJobCount, setupActionCount: baseResult.setupActionCount, dbJobs: baseResult.dbJobs, errors };
   if (!result.ok) {
     throw new Error(`Workflow vault & dual-mode hygiene check failed:\n  - ${result.errors.join('\n  - ')}`);
   }
