@@ -234,15 +234,12 @@ export async function runPillar3B2OwnershipColdWarmAndSixSurfacesTests() {
     assert.equal(lbRes.statusCode, 200);
     assert.ok(warmedTrendsCacheCount >= 1, 'Cold leaderboard read must self-warm ws_domain_owners');
     const row = lbRes.json().domains[0];
-    // Surfaces 1 & 2 (preserved by DOMAINS_LIST_200_SCHEMA)
+    // Leaderboard preserves lightweight sample_accounts + official_owner_* while omitting heavy sample_accounts_meta
     assert.deepEqual(
       [row.official_owner_username, row.official_owner_verified, row.official_owner_is_tracked, row.official_owner_is_personal, row.sample_accounts[0]],
       ['artisan_official', true, true, false, 'artisan_official']
     );
-    const metaByHandle = Object.fromEntries((row.sample_accounts_meta || []).map((m) => [m.username, m]));
-    assert.deepEqual(metaByHandle.artisan_official, { username: 'artisan_official', is_tracked_in_workspace: true, is_personal_account: false, is_official_owner: true });
-    assert.deepEqual(metaByHandle.unenrolled_biz, { username: 'unenrolled_biz', is_tracked_in_workspace: false, is_personal_account: false, is_official_owner: false });
-    assert.deepEqual(metaByHandle.personal_fan, { username: 'personal_fan', is_tracked_in_workspace: false, is_personal_account: true, is_official_owner: false });
+    assert.equal(row.sample_accounts_meta, undefined, 'Leaderboard rows must omit heavy sample_accounts_meta hydration array');
   } finally {
     await app.close();
   }
@@ -330,9 +327,9 @@ export async function runPillar3B3SentinelFiltersAnd10kLimitTests() {
   }));
   assert.match(orFilterSql, /AS norm_velocity/i);
   assert.match(orFilterSql, /AS velocity_match/i);
-  assert.match(orFilterSql, /OR\s+\(\?\s+<>\s+'all'\s+AND\s+velocity_match\)/i);
+  assert.match(orFilterSql, /OR\s+\(\?::numeric\s+IS\s+NOT\s+NULL\s+AND\s+velocity_match\)/i);
   assert.match(orFilterSql, /THEN norm_velocity END DESC NULLS LAST/i);
-  assert.ok(orVals.includes('vel_50') && orVals.includes('ge_5k') && orVals.includes(10000));
+  assert.ok(orVals.includes(50) && orVals.includes(5000) && orVals.includes(10000));
 
   // 3. ALL 4 OTHER ROLLUP READERS normalize negative sentinel (-1) -> null while preserving 0 & positive
   // Reader #2: Pin Dossier

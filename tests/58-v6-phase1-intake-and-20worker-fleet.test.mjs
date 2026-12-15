@@ -327,7 +327,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     assert.deepEqual([posted[3].url, posted[3].body.folder_id, posted[3].body.run_serp, posted[3].body.extract_newborn_pins], ['/api/keywords/intake', null, true, true]);
   });
 
-  it('5. scales all 5 fleets dynamically across 1..20 workers (and <= 6 for Taxonomy fanout)', async () => {
+  it('5. scales all 5 fleets dynamically across 1..20 workers (including Taxonomy fanout)', async () => {
     const dynEnv = { DYNAMIC_SHARD_SIZING: 'true' };
     assert.deepEqual([
       resolveDynamicFleetWorkerCount({ itemCount: 1, effectivePinWorkload: 10, env: dynEnv }),
@@ -391,7 +391,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     assert.deepEqual([
       computeDynamicShardPlan(0).shardCount, computeDynamicShardPlan(1).shardCount,
       computeDynamicShardPlan(25).shardCount, computeDynamicShardPlan(25, { triggerSource: 'fanout' }).shardCount
-    ], [0, 1, 20, 6]);
+    ], [0, 1, 20, 20]);
     const bounded = encodeHarvestManifestBounded([{ slug: 'a', term: 'alpha' }, { slug: 'b', term: 'beta' }], { maxBytes: 10 });
     assert.deepEqual([bounded.dbFallback, bounded.manifestGzB64], [true, '']);
   });

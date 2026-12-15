@@ -1,7 +1,7 @@
 /**
  * src/modules/domains/ad-network-http.mjs
  *
- * Leaf SSRF-guarded streaming ads.txt HTTP fetcher (`< 180 LOC`, 0 SCCs) with
+ * Leaf SSRF-guarded streaming ads.txt HTTP fetcher (`< 220 LOC`, 0 SCCs) with
  * WAF mitigation header detection, 403/429/503/HTML-200 interstitial immunity,
  * clean 404/410 challenge verification, and linkless-bucket bypass.
  */
@@ -100,24 +100,18 @@ async function readBoundedTextStream(res, maxBytes = 131072) {
   }
 }
 
-/**
- * Fetches ads.txt from target domain using streaming reader with 128KB limit,
- * 6000ms timeout, 200-HTML/WAF interstitial immunity, and socket-level DNS-pinned SSRF protection.
- */
-export async function fetchAdsTxt(cleanDomain, { fetchImpl = safeExternalFetch } = {}) {
-  if (!cleanDomain) return { ok: false, status: 'failed', content: '' };
-  if (LINKLESS_DOMAIN_TOKENS.has(String(cleanDomain).trim().toLowerCase())) {
-    return { ok: false, status: KNOWN_AD_NETWORKS.ORGANIC_UNLINKED, content: '', skipped: true };
+function buildAlternateAdsHost(rawHost) {
+  const host = String(rawHost || '').trim().toLowerCase().replace(/\.+$/, '');
+  if (!host || !host.includes('.') || /^[\d.]+$/.test(host) || host.includes(':')) return null;
+  if (host.startsWith('www.')) {
+    const bare = host.slice(4);
+    return bare.includes('.') ? bare : null;
   }
+  return `www.${host}`;
+}
 
-  const targetUrl = `https://${cleanDomain}/ads.txt`;
-  const headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-    'Accept': 'text/plain, text/html;q=0.9, */*;q=0.8',
-    'Accept-Language': 'en-US,en;q=0.9',
-    'Cache-Control': 'no-cache'
-  };
-
+async function fetchAdsTxtAttempt(host, fetchImpl, headers) {
+  const targetUrl = `https://${host}/ads.txt`;
   try {
     const res = await fetchImpl(targetUrl, {
       headers,
@@ -156,11 +150,59 @@ export async function fetchAdsTxt(cleanDomain, { fetchImpl = safeExternalFetch }
     return { ok: true, status: 'resolved', content: chunks, httpStatus: res.status };
   } catch (err) {
     if (err instanceof SsrfBlockedError || err?.code === 'SSRF_BLOCKED') {
-      return { ok: false, status: 'failed', content: '', error: `Blocked unsafe target: ${err.message}` };
+      return { ok: false, status: 'failed', content: '', error: `Blocked unsafe target: ${err.message}`, _ssrfBlocked: true };
     }
-    if (err.name === 'TimeoutError' || err.name === 'AbortError') {
-      return { ok: false, status: 'failed', content: '', error: 'Timeout after 6000ms' };
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      return { ok: false, status: 'failed', content: '', error: 'Timeout after 6000ms', _networkError: true };
     }
-    return { ok: false, status: 'failed', content: '', error: err.message };
+    return { ok: false, status: 'failed', content: '', error: err?.message || 'Network error', _networkError: true };
   }
+}
+
+function stripInternalFlags(result) {
+  const { _ssrfBlocked, _networkError, ...clean } = result;
+  void _ssrfBlocked;
+  void _networkError;
+  return clean;
+}
+
+/**
+ * Fetches ads.txt from target domain using streaming reader with 128KB limit,
+ * 6000ms timeout, 200-HTML/WAF interstitial immunity, single bare<->www fallback
+ * on 404 or network/TLS errors, and socket-level DNS-pinned SSRF protection.
+ */
+export async function fetchAdsTxt(cleanDomain, { fetchImpl = safeExternalFetch } = {}) {
+  if (!cleanDomain) return { ok: false, status: 'failed', content: '' };
+  if (LINKLESS_DOMAIN_TOKENS.has(String(cleanDomain).trim().toLowerCase())) {
+    return { ok: false, status: KNOWN_AD_NETWORKS.ORGANIC_UNLINKED, content: '', skipped: true };
+  }
+
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+    'Accept': 'text/plain, text/html;q=0.9, */*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Cache-Control': 'no-cache'
+  };
+
+  const primary = await fetchAdsTxtAttempt(cleanDomain, fetchImpl, headers);
+  const shouldFallback = !primary._ssrfBlocked && (
+    (primary.status === 'not_found' && primary.httpStatus === 404) ||
+    (primary.status === 'failed' && primary._networkError === true)
+  );
+  if (!shouldFallback) return stripInternalFlags(primary);
+
+  const altHost = buildAlternateAdsHost(cleanDomain);
+  if (!altHost) return stripInternalFlags(primary);
+
+  const fallback = await fetchAdsTxtAttempt(altHost, fetchImpl, headers);
+  if (fallback.status === 'resolved' || fallback.status === 'protected') {
+    return stripInternalFlags(fallback);
+  }
+  if (primary.status === 'not_found') {
+    return stripInternalFlags(primary);
+  }
+  if (fallback.status === 'not_found') {
+    return stripInternalFlags(fallback);
+  }
+  return stripInternalFlags(fallback);
 }

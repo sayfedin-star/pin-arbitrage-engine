@@ -209,7 +209,7 @@ export function renderAppSidebar({
     return 'radar';
   })();
 
-  const activeClass = ' bg-slate-900 text-white font-semibold border-slate-900 shadow-xs dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100';
+  const activeClass = ' bg-slate-900 text-white font-semibold border-slate-900 shadow-xs hover:bg-slate-800 hover:text-white dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 dark:hover:bg-white dark:hover:text-slate-900';
   const iconActive = 'text-white dark:text-slate-900';
   const iconInactive = 'text-slate-400 dark:text-slate-500';
 

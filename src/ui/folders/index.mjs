@@ -69,7 +69,7 @@ ${renderSharedDocumentHead({
   extraStyleCss: FOLDERS_STUDIO_CSS
 })}
 </head>
-<body x-cloak class="pae-surface min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="foldersApp('${safeFolderId}'${initRoomArg})">
+<body x-cloak class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="foldersApp('${safeFolderId}'${initRoomArg})">
 
   ${renderAppSidebar({ activeNav: 'folders', refreshHandler: "activeFolderId ? (currentRoom === 'promoted' ? (invalidateBootstrap(), loadPromotedAds(true)) : (currentRoom === 'taxonomy' ? (invalidateBootstrap(), fetchCampaignTaxonomy({ resetPage: false, refresh: true })) : loadActiveFolder(true))) : loadFolders(true)" })}
 

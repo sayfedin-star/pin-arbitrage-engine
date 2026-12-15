@@ -138,7 +138,7 @@ ${renderSharedDocumentHead({
   </script>`
 })}
 </head>
-<body x-cloak class="pae-surface min-h-screen font-sans antialiased" x-data="keywordStudio()">
+<body x-cloak class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen font-sans antialiased transition-colors duration-150" x-data="keywordStudio()">
 
   ${renderAppSidebar({ activeNav: safeFolderId ? 'folders' : 'keywords', refreshHandler: safeFolderId ? 'refreshWorkspace(true)' : 'fetchKeywords(true)' })}
 

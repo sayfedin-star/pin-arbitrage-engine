@@ -158,7 +158,7 @@ function renderRadarPulsePanelHtml() {
                       </div>
                     </td>
                     <td class="px-4 py-3 text-right align-top whitespace-nowrap">
-                      <button type="button" @click="toggleWatchlist('pin', p.pin_id, decodeTitle(p.title) || ('Pin #' + p.pin_id))" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold" :class="isWatched('pin', p.pin_id) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : ''" x-text="isWatched('pin', p.pin_id) ? 'Watchlisted' : '+ Watchlist'"></button>
+                      <button type="button" @click="toggleWatchlist('pin', p.pin_id, decodeTitle(p.title) || ('Pin #' + p.pin_id))" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold" :class="isWatched('pin', p.pin_id) ? 'pae-btn-pri' : 'pae-btn'" :aria-pressed="isWatched('pin', p.pin_id) ? 'true' : 'false'" x-text="isWatched('pin', p.pin_id) ? 'Watchlisted' : '+ Watchlist'"></button>
                     </td>
                   </tr>
                 </template>

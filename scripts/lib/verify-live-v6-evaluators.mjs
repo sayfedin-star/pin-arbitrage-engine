@@ -6,7 +6,7 @@
  * - Inline SSR bootstrap UTF-8 byte caps, secret redaction, and workspace isolation
  * - 5-surface topic-pure Taxonomy Studio, Pairs & Triplets, <= 145 KiB wire cap, & retired `creators` 400
  * - Workspace Radar 24h/3d 200 & retired multi-day window 400 contract
- * - Discovery-only Domain Intelligence 4-KPI / 6-column contract, linkless separation, & non-fatal rollup telemetry
+ * - Discovery-only Domain Intelligence 4-KPI / 5-column contract, linkless separation, & non-fatal rollup telemetry
  * - Pin Dossier uncapped <= 100 visual annotations, untruncated campaign provenance, personal & removed-404 indicators
  */
 
@@ -219,7 +219,7 @@ export function evaluateDomainsPageContract(html) {
   return {
     kpiCount: kpis.length - missingKpis.length,
     columnCount, missingKpis, missingControls,
-    pass: missingKpis.length === 0 && columnCount === 6 && missingControls.length === 0
+    pass: missingKpis.length === 0 && columnCount === 5 && missingControls.length === 0
   };
 }
 

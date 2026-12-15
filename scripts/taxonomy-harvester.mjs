@@ -4,7 +4,7 @@
  *
  * Volume-Driven Dynamic 1..20 Runner Zero-Cookie Taxonomy Fleet CLI:
  * - `--stage0`: Plans due terms (ALL modes, `0` Pinterest HTTP scraping in Stage 0) and emits
- *   a bounded `< 220 KB` gzip+base64 manifest (or DB fallback) + `1..20` standalone (`<= 6` fan-out) shards.
+ *   a bounded `< 220 KB` gzip+base64 manifest (or DB fallback) + `1..20` dynamic shards across all triggers.
  * - `--from-manifest`: Stage-1 shard worker (`0` discovery SQL when manifest present, `0` DB during HTTP, cache-only write).
  * - `--finalize`: Stage-2 consolidated domain back-sync, true folder summary & VPS cache invalidation.
  */
@@ -30,6 +30,7 @@ import {
   notifyVpsCacheInvalidate
 } from './lib/taxonomy-harvester-core.mjs';
 import {
+  MAX_TAXONOMY_SHARDS,
   encodeHarvestManifestBounded,
   decodeHarvestManifest,
   computeDynamicShardPlan,
@@ -107,7 +108,7 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh,
     }
 
     const { manifestGzB64, bytes: manifestBytes, dbFallback } = encodeHarvestManifestBounded(collected.shardDue);
-    const capMax = String(triggerSource || process.env.TRIGGER_SOURCE || '').trim().toLowerCase() === 'fanout' ? 6 : 20;
+    const capMax = MAX_TAXONOMY_SHARDS;
     await emitStage0Outputs({
       dueCount, hasDue: true, ranInline: false,
       shardCount: shardPlan.shardCount, shards: shardPlan.shards, manifestGzB64

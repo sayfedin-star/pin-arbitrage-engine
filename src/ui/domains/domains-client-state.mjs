@@ -16,7 +16,6 @@ export function getDomainsClientStateMembers() {
         _sharedMultiTenantHosts: new Set(${SHARED_HOSTS_JSON}),
         scopedFolderId: scopedFolderId || '',
         activeFolder: null,
-        actionsOpen: false,
         pinnedDomains: new Set(),
         watchlistDomains: new Set(),
         watchlistCreators: new Set(),
@@ -50,6 +49,8 @@ export function getDomainsClientStateMembers() {
         selectedAdNetwork: 'all',
         ageFilter: 'all',
         rankFilter: 'all',
+        minSaves: '',
+        minVelocity: '',
         savesFilter: 'all',
         velocityFilter: 'all',
         sizeFilter: 'all',
@@ -65,6 +66,10 @@ export function getDomainsClientStateMembers() {
         trackCreatorPickerDomain: '',
         trackCreatorPickerFolderId: '',
         trackCreatorSubmitting: false,
+        pinDomainPickerOpen: false,
+        pinDomainPickerDomain: '',
+        pinDomainPickerFolderId: '',
+        pinDomainSubmitting: false,
 
         // Deep Dossier Studio State (/domains/:domain)
         isDossierOpen: Boolean(initialDomain),
@@ -90,45 +95,10 @@ export function getDomainsClientStateMembers() {
         _pinnedReqSeq: 0,
         _dossierAbortController: null,
 
-        // Age & Ad Enrichment State
+        // Single-Domain On-Demand Enrichment State
         enrichingDomains: {},
         enrichingAds: {},
-        batchEnriching: false,
-        batchProgress: { done: 0, total: 0 },
-        globalEnriching: false,
-        globalStats: {
-          total_domains: 0,
-          checked_domains: 0,
-          resolved_domains: 0,
-          failed_domains: 0,
-          unchecked_domains: 0,
-          percent_complete: 0
-        },
-        globalAdsEnriching: false,
-        globalAdsStats: {
-          total_domains: 0,
-          checked_domains: 0,
-          total_checked: 0,
-          unchecked_domains: 0,
-          percent_complete: 0,
-          raptive_count: 0,
-          mediavine_count: 0,
-          journey_count: 0,
-          ezoic_count: 0,
-          hbagency_count: 0,
-          monumetric_count: 0,
-          shemedia_count: 0,
-          freestar_count: 0,
-          playwire_count: 0,
-          snigel_count: 0,
-          adsense_count: 0,
-          affiliate_count: 0,
-          protected_count: 0,
-          failed_count: 0,
-          switched_count: 0
-        },
-        batchAdsEnriching: false,
-        batchAdsProgress: { done: 0, total: 0 },
+        refreshingDossierFacts: false,
 
         loadError: null,
         _loadDomainsAbortController: null,
@@ -153,23 +123,29 @@ export function getDomainsClientStateMembers() {
               if (typeParam === 'external' || typeParam === 'linkless') {
                 this.domainTypeFilter = typeParam;
               }
-              const rawSaves = (urlParams.get('saves_filter') || '').toLowerCase();
-              const rawVel = (urlParams.get('velocity_filter') || urlParams.get('daily_velocity') || urlParams.get('daily_velocity_filter') || '').toLowerCase();
-              const normVel = (tok) => {
-                if (tok === 'vel_5' || tok === 'ge_5') return 'vel_5';
-                if (tok === 'vel_20' || tok === 'ge_20') return 'vel_20';
-                if (tok === 'vel_50' || tok === 'ge_50') return 'vel_50';
-                if (tok === 'vel_100' || tok === 'ge_100') return 'vel_100';
-                return '';
+              const rawMinSaves = (urlParams.get('min_saves') || '').trim();
+              const rawMinVel = (urlParams.get('min_velocity') || urlParams.get('min_daily_velocity') || '').trim();
+              const rawSaves = (urlParams.get('saves_filter') || '').trim().toLowerCase();
+              const rawVel = (urlParams.get('velocity_filter') || urlParams.get('daily_velocity') || urlParams.get('daily_velocity_filter') || '').trim().toLowerCase();
+              const legacySavesMap = {
+                ge_500: '500', ge_1k: '1000', ge_5k: '5000', ge_10k: '10000',
+                ge_50k: '50000', ge_100k: '100000', ge_500k: '500000'
               };
-              const explicitVel = normVel(rawVel);
-              if (explicitVel) {
-                this.velocityFilter = explicitVel;
-              } else if (rawSaves === 'vel_5' || rawSaves === 'vel_20') {
-                this.velocityFilter = rawSaves;
+              const legacyVelMap = {
+                vel_5: '5', ge_5: '5', vel_20: '20', ge_20: '20',
+                vel_50: '50', ge_50: '50', vel_100: '100', ge_100: '100'
+              };
+              if (/^\\d+(?:\\.\\d+)?$/.test(rawMinSaves)) {
+                this.minSaves = rawMinSaves;
+              } else if (legacySavesMap[rawSaves]) {
+                this.minSaves = legacySavesMap[rawSaves];
               }
-              if (rawSaves && rawSaves !== 'all' && rawSaves !== 'vel_5' && rawSaves !== 'vel_20') {
-                this.savesFilter = rawSaves;
+              if (/^\\d+(?:\\.\\d+)?$/.test(rawMinVel)) {
+                this.minVelocity = rawMinVel;
+              } else if (legacyVelMap[rawVel]) {
+                this.minVelocity = legacyVelMap[rawVel];
+              } else if (legacyVelMap[rawSaves]) {
+                this.minVelocity = legacyVelMap[rawSaves];
               }
             } catch (_) {}
           }
@@ -207,11 +183,6 @@ export function getDomainsClientStateMembers() {
           this.fetchFolders();
           this.fetchWatchlist();
           this.loadDomains();
-
-          setTimeout(() => {
-            this.fetchGlobalEnrichStatus();
-            this.fetchGlobalAdsStatus();
-          }, 1500);
 
           if (typeof window !== 'undefined') {
             window.addEventListener('popstate', (e) => {

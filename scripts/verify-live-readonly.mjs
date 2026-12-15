@@ -136,10 +136,10 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
 
   // 4. Discovery-Only Domain Intelligence
   await checkSsr({
-    path: '/domains', label: 'GET /domains HTML (4-KPI, 6-Col Leaderboard & SSR bootstrap <= 3.5 KiB)',
+    path: '/domains', label: 'GET /domains HTML (4-KPI, 5-Col Leaderboard & SSR bootstrap <= 3.5 KiB)',
     extraHtmlCheck: (html) => {
       const ev = evaluateDomainsPageContract(html);
-      return { pass: ev.pass, detail: `kpis=${ev.kpiCount}/4, cols=${ev.columnCount}/6${ev.missingControls.length ? `, missing=${ev.missingControls.join(',')}` : ''}` };
+      return { pass: ev.pass, detail: `kpis=${ev.kpiCount}/4, cols=${ev.columnCount}/5${ev.missingControls.length ? `, missing=${ev.missingControls.join(',')}` : ''}` };
     }
   });
   const domainsAllRes = await get('/api/domains?limit=25', { workspaceId: wid });
@@ -150,7 +150,7 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
     allPayload: domainsAllRes.json, linklessPayload: domainsLinklessRes.json, linklessDossierRes, expectedWorkspaceId: wid
   });
   addCheck(
-    `${tag} GET /api/domains (4-KPI, 6-Col & Linkless Separation)`,
+    `${tag} GET /api/domains (4-KPI, 5-Col & Linkless Separation)`,
     domainsAllRes.status === 200 && domainsLinklessRes.status === 200 && evaluateDomainsPayload(domainsAllRes.json).pass && domV6.pass,
     `HTTP ${domainsAllRes.status}/${domainsLinklessRes.status}, rows=${domV6.domainsCount}/${domV6.totalRows}, externalKpi=${domV6.externalRankedTotal}, linkless=${domV6.linklessCount}${linklessDossierRes ? `, linklessDossier=HTTP${linklessDossierRes.status}` : ''}`
   );

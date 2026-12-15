@@ -191,9 +191,12 @@ export function registerWatchlistRelatedRoutes(app) {
         await upsertWatchlistSeedPinsBatch(sql, wid, sortedSeedRows.map((s) => s.pin_id), { status: 'crawled' });
       }
 
-      invalidateWorkspaceCaches(wid);
-      await invalidateWorkspaceEdgeCache(wid).catch(() => {});
-      schedulePostCrawlFanout({ sql, env, ctx, workspaceId: wid, source: 'watchlist_direct_related', scopes: ['watchlist', 'pins', 'newborn'] });
+      invalidateWorkspaceCaches(wid, { scopes: ['watchlist', 'creators', 'domains', 'pins', 'newborn'] });
+      await invalidateWorkspaceEdgeCache(
+        wid,
+        'watchlist', 'creators', 'domains:leaderboard', 'domains:dossier', 'pins', 'newborn'
+      ).catch(() => {});
+      schedulePostCrawlFanout({ sql, env, ctx, workspaceId: wid, source: 'watchlist_direct_related', scopes: ['watchlist', 'creators', 'domains', 'pins', 'newborn'] });
       return jsonResponse({
         success: true, dispatched: false, execution_mode: 'direct', mode: 'watchlist_pins',
         workspace_id: wid, seed_pin_ids: directPins, seed_count: directPins.length,

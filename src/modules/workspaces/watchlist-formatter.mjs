@@ -1,13 +1,11 @@
 /**
  * Watchlist Campaign Association Loader & Item Formatter (`src/modules/workspaces/watchlist-formatter.mjs`)
  *
- * Extracted from `watchlist-service.mjs` (`< 485 LOC` discipline):
- * - Populates `campaigns[]` accurately for ALL 3 entity types:
- *     - `pin`: `campaign_tracked_pins` + `workspace_newborn_pins` + `keyword_serp_positions` + `added_from_folder_id`
- *     - `creator`: `folder_competitor_items` + `added_from_folder_id`
- *     - `domain`: `folder_pinned_domains` + `added_from_folder_id`
- * - Emits canonical `sweep_mode` & `creator_tracking_mode` (`metrics_only` | `full_sweep` for creators; `null` for domains & pins)
- * - Keeps creator-only and pin-only fields cleanly segregated per `entity_type`
+ * Extracted from `watchlist-service.mjs` (`< 460 LOC` discipline):
+ * - Populates `campaigns[]` accurately for ALL 3 entity types (`pin`, `creator`, `domain`)
+ * - Emits canonical `sweep_mode` & `creator_tracking_mode`, Zero-DDL `#tags`,
+ *   creator <-> active-workspace watched domain bridge links, and Activity recency metadata
+ * - Preserves authentic uncapped creator metrics (`> 10,000,001`) while suppressing exact `10,000,001` deltas
  */
 
 import { toNullableNumber as parseOptionalNum } from '../../lib/validators.mjs';
@@ -16,6 +14,12 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
 import { normalizeWatchlistSweepMode } from './context.mjs';
+import {
+  parseJsonMetaObj,
+  extractHashtagsFromNotes,
+  computeCreatorActivityMeta,
+  resolveLinkedWatchedDomains
+} from './watchlist-helpers.mjs';
 
 function appendCampaign(map, key, entry) {
   if (!key || !entry || !Number.isInteger(entry.folder_id) || entry.folder_id <= 0) return;
@@ -184,7 +188,6 @@ export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
     });
   }
 
-  // Merge `added_from_folder_id` campaign association for all 3 entity types
   for (const r of rawRows) {
     const fid = Number(r?.added_from_folder_id);
     const originFolder = Number.isInteger(fid) && fid > 0 ? folderById.get(fid) : null;
@@ -208,6 +211,7 @@ export function formatWatchlistMutationRow(item, wid, fallbackMode = 'metrics_on
     ? normalizeWatchlistSweepMode(item.sweep_mode ?? item.creator_tracking_mode ?? fallbackMode)
     : null;
   const isPaused = Boolean(item.is_paused);
+  const decodedNotes = typeof item.notes === 'string' ? decodeHtmlEntities(item.notes) : '';
   return {
     id: Number(item.id),
     workspace_id: Number(item.workspace_id || wid),
@@ -216,7 +220,8 @@ export function formatWatchlistMutationRow(item, wid, fallbackMode = 'metrics_on
     sweep_mode: sweepMode,
     creator_tracking_mode: sweepMode,
     is_paused: isPaused,
-    notes: typeof item.notes === 'string' ? decodeHtmlEntities(item.notes) : '',
+    notes: decodedNotes,
+    tags: extractHashtagsFromNotes(decodedNotes),
     added_from_folder_id: item.added_from_folder_id != null ? Number(item.added_from_folder_id) : null,
     ...(item.metadata !== undefined ? { metadata: item.metadata != null ? sanitizeWireMetadata(item.metadata) : null } : {}),
     last_swept_at: (isCreator || isPin) ? (item.last_swept_at || null) : null,
@@ -228,7 +233,12 @@ export function formatWatchlistMutationRow(item, wid, fallbackMode = 'metrics_on
   };
 }
 
-export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCreator, campaignsByDomain }) {
+export function formatWatchlistListItem(
+  r,
+  wid,
+  { campaignsByPin, campaignsByCreator, campaignsByDomain },
+  { watchedDomainSet = null, wsOwnerDomainsByCreator = null, pinnedDomainsByCreator = null, activityByCreator = null } = {}
+) {
   const entityType = String(r.entity_type || '').toLowerCase();
   const entityKey = String(r.entity_key || '').trim();
   const isCreator = entityType === 'creator';
@@ -239,6 +249,7 @@ export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCre
     ? normalizeWatchlistSweepMode(r.sweep_mode ?? r.creator_tracking_mode)
     : null;
   const isPaused = Boolean(r.is_paused);
+  const decodedNotes = typeof r.notes === 'string' ? decodeHtmlEntities(r.notes) : '';
 
   const campaigns = isPin
     ? (campaignsByPin.get(entityKey) || [])
@@ -255,7 +266,8 @@ export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCre
     creator_tracking_mode: sweepMode,
     is_paused: isPaused,
     is_active: !isPaused,
-    notes: typeof r.notes === 'string' ? decodeHtmlEntities(r.notes) : '',
+    notes: decodedNotes,
+    tags: extractHashtagsFromNotes(decodedNotes),
     added_from_folder_id: r.added_from_folder_id != null ? Number(r.added_from_folder_id) : null,
     ...(r.metadata !== undefined ? { metadata: r.metadata != null ? sanitizeWireMetadata(r.metadata) : null } : {}),
     added_at: r.created_at || null,
@@ -265,14 +277,39 @@ export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCre
   };
 
   if (isCreator) {
+    const keyLower = entityKey.toLowerCase();
     const decodedCreatorName = r.creator_display_name ? decodeHtmlEntities(r.creator_display_name) : null;
     const cleanCreatorAvatar = r.creator_avatar_url
       ? (sanitizeHttpUrl(String(r.creator_avatar_url), { allowRelative: false }) || null)
       : null;
+    const cleanCreatorWebsite = r.creator_website_url
+      ? (sanitizeHttpUrl(String(r.creator_website_url), { allowRelative: false }) || null)
+      : null;
+    const creatorMeta = parseJsonMetaObj(r.creator_metadata);
     const creatorMonthlyReach = parseOptionalNum(r.creator_monthly_reach);
     const creatorProfileViews = parseOptionalNum(r.creator_profile_views);
     const rawDeltaReach = parseOptionalNum(r.creator_delta_reach_24h);
     const rawDeltaViews = parseOptionalNum(r.creator_delta_views_24h);
+    const rawReach7d = parseOptionalNum(r.creator_reach_delta_7d);
+    const rawViews7d = parseOptionalNum(r.creator_views_delta_7d);
+    const bridge = resolveLinkedWatchedDomains({
+      username: keyLower,
+      websiteUrl: cleanCreatorWebsite || '',
+      metadata: creatorMeta,
+      wsOwnerDomains: wsOwnerDomainsByCreator?.[keyLower] || [],
+      pinnedDomains: pinnedDomainsByCreator?.get(keyLower) || [],
+      watchedDomainSet: watchedDomainSet || new Set()
+    });
+    const actEntry = activityByCreator?.get(keyLower) || null;
+    const activity = computeCreatorActivityMeta(
+      actEntry?.ts ?? creatorMeta.last_pin_save_time ?? null,
+      { source: actEntry?.source ?? (creatorMeta.last_pin_save_time ? 'metadata' : null) }
+    );
+    const profStatus = String(creatorMeta.profile_status || '').trim().toLowerCase();
+    const rawActStatus = r.creator_activity_status ? String(r.creator_activity_status).trim() : null;
+    const isRemoved404 = String(rawActStatus || '').toLowerCase() === 'removed_404'
+      || ['removed_404', 'not_found', 'gone'].includes(profStatus);
+
     return {
       ...base,
       last_swept_at: r.last_swept_at || null,
@@ -280,12 +317,30 @@ export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCre
       competitor_id: r.competitor_id != null ? Number(r.competitor_id) : null,
       creator_display_name: decodedCreatorName,
       creator_avatar_url: cleanCreatorAvatar,
+      creator_website_url: cleanCreatorWebsite,
+      creator_verified_domain: bridge.verifiedDomain,
+      creator_verified_domains: bridge.verifiedDomains,
+      linked_watched_domains: bridge.linkedWatchedDomains,
+      linked_watched_domain: bridge.linkedWatchedDomain,
       creator_monthly_reach: creatorMonthlyReach,
       creator_profile_views: creatorProfileViews,
       creator_total_pins: parseOptionalNum(r.creator_total_pins),
       creator_total_boards: parseOptionalNum(r.creator_total_boards),
+      creator_follower_count: parseOptionalNum(r.creator_follower_count),
       creator_delta_reach_24h: rawDeltaReach !== null ? sanitizeStoredCeilingDelta(creatorMonthlyReach, rawDeltaReach) : null,
       creator_delta_views_24h: rawDeltaViews !== null ? sanitizeStoredCeilingDelta(creatorProfileViews, rawDeltaViews) : null,
+      creator_reach_delta_7d: rawReach7d !== null ? sanitizeStoredCeilingDelta(creatorMonthlyReach, rawReach7d) : null,
+      creator_views_delta_7d: rawViews7d !== null ? sanitizeStoredCeilingDelta(creatorProfileViews, rawViews7d) : null,
+      creator_delta_pins_24h: parseOptionalNum(r.creator_delta_pins_24h),
+      creator_delta_boards_24h: parseOptionalNum(r.creator_delta_boards_24h),
+      creator_last_pin_at: activity.last_pin_at,
+      creator_last_pin_source: activity.source,
+      creator_activity_days: activity.days,
+      creator_activity_bucket: activity.bucket,
+      creator_activity_label: activity.label,
+      creator_activity_status: rawActStatus,
+      creator_is_removed_404: isRemoved404,
+      creator_last_synced_at: r.creator_last_synced_at || null,
       display_label: decodedCreatorName || entityKey
     };
   }

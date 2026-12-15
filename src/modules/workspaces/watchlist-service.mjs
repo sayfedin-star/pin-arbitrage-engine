@@ -1,10 +1,10 @@
 /**
  * Unified Workspace Watchlist Service (`src/modules/workspaces/watchlist-service.mjs`)
  *
- * Layer-4 service:
+ * Layer-4 service (0 imports from `src/modules/creators/*`, 0 Tarjan SCC cycles):
  * - Strictly tenant-isolated `workspace_watchlist` (`creator`, `domain`, `pin`)
- * - Uses canonical `sweep_mode` (`metrics_only` | `full_sweep`), `is_paused`, `last_swept_at`, `next_sweep_at`
- * - Tracks state transitions accurately so notes-only PATCH edits never trigger spurious GHA dispatches (`F-16`)
+ * - Canonical `sweep_mode` (`metrics_only` | `full_sweep`), `is_paused`, Zero-DDL `#tags` in `notes`
+ * - Re-exports `listWatchlist` & bulk mutations (`bulkUpdateWatchlistItems`, `removeWatchlistItemsBulk`)
  * - Zero cross-tenant mutations on `competitor_profiles`
  */
 
@@ -21,29 +21,23 @@ import {
   parsePositiveWorkspaceId,
   normalizeWatchlistSweepMode
 } from './context.mjs';
-import { reapOrphanedCreatorsAfterUnlink } from './entity-lifecycle.mjs';
-import { clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
 import {
   assertPinAdmissibleInWorkspace,
   assertDomainAdmissibleInWorkspace
 } from './pin-admission-sql.mjs';
 import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
 import { formatWatchlistMutationRow } from './watchlist-formatter.mjs';
+import {
+  attachDispatchTransitionFlag,
+  reapDeletedWatchlistEntityTx,
+  bulkUpdateWatchlistItems,
+  removeWatchlistItemsBulk
+} from './watchlist-bulk.mjs';
 
 export { listWatchlist } from './watchlist-queries.mjs';
+export { bulkUpdateWatchlistItems, removeWatchlistItemsBulk };
 
 const badWatchReq = (msg, status = 400) => Object.assign(new Error(msg), { status, statusCode: status });
-
-function attachDispatchTransitionFlag(formattedRow, shouldDispatch) {
-  if (formattedRow && typeof formattedRow === 'object') {
-    Object.defineProperty(formattedRow, 'should_dispatch_full_sweep', {
-      value: Boolean(shouldDispatch),
-      enumerable: false,
-      configurable: true
-    });
-  }
-  return formattedRow;
-}
 
 export function normalizeWatchlistEntityKey(entityType, rawKey) {
   if (typeof entityType !== 'string' || (typeof rawKey !== 'string' && typeof rawKey !== 'number')) return '';
@@ -76,6 +70,26 @@ function parseWatchlistEntityInput(entityType, entityKey) {
   return { cleanType, cleanKey };
 }
 
+export async function assertCreatorNotInNonBusinessCache(sql, cleanKey) {
+  const nonBizMap = await lookupCreatorNonBusinessCacheBatch(sql, [cleanKey]);
+  const cached = nonBizMap.get(cleanKey);
+  if (!cached) return;
+  const cls = String(cached.classification || '').trim().toLowerCase();
+  if (cls === 'personal' || cached.is_personal_account === true) {
+    throw Object.assign(
+      new Error(`@${cleanKey} is a Pinterest Personal Account lacking business reach metrics and cannot be watchlisted.`),
+      { status: 422, statusCode: 422, code: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE', is_personal_account: true }
+    );
+  }
+  if (cls === 'dead_shell' || cls === 'not_found') {
+    const status = cls === 'not_found' ? 404 : 422;
+    throw Object.assign(
+      new Error(`@${cleanKey} is not an active Pinterest business account (${cls}) and cannot be watchlisted.`),
+      { status, statusCode: status, code: cls === 'not_found' ? 'CREATOR_NOT_FOUND' : 'CREATOR_NOT_ELIGIBLE' }
+    );
+  }
+}
+
 export async function upsertWatchlistItem(sql, {
   workspaceId = DEFAULT_WORKSPACE_ID,
   entityType,
@@ -84,7 +98,8 @@ export async function upsertWatchlistItem(sql, {
   creatorTrackingMode,
   isPaused,
   notes = '',
-  addedFromFolderId = null
+  addedFromFolderId = null,
+  skipNonBusinessCacheCheck = false
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const { cleanType, cleanKey } = parseWatchlistEntityInput(entityType, entityKey);
@@ -93,25 +108,8 @@ export async function upsertWatchlistItem(sql, {
     await assertPinAdmissibleInWorkspace(sql, cleanKey, wid, { throwOnMissing: true });
   } else if (cleanType === 'domain') {
     await assertDomainAdmissibleInWorkspace(sql, cleanKey, wid);
-  } else if (cleanType === 'creator') {
-    const nonBizMap = await lookupCreatorNonBusinessCacheBatch(sql, [cleanKey]);
-    const cached = nonBizMap.get(cleanKey);
-    if (cached) {
-      const cls = String(cached.classification || '').trim().toLowerCase();
-      if (cls === 'personal' || cached.is_personal_account === true) {
-        throw Object.assign(
-          new Error(`@${cleanKey} is a Pinterest Personal Account lacking business reach metrics and cannot be watchlisted.`),
-          { status: 422, statusCode: 422, code: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE' }
-        );
-      }
-      if (cls === 'dead_shell' || cls === 'not_found') {
-        const status = cls === 'not_found' ? 404 : 422;
-        throw Object.assign(
-          new Error(`@${cleanKey} is not an active Pinterest business account (${cls}) and cannot be watchlisted.`),
-          { status, statusCode: status, code: cls === 'not_found' ? 'CREATOR_NOT_FOUND' : 'CREATOR_NOT_ELIGIBLE' }
-        );
-      }
-    }
+  } else if (cleanType === 'creator' && !skipNonBusinessCacheCheck) {
+    await assertCreatorNotInNonBusinessCache(sql, cleanKey);
   }
 
   const rawMode = sweepMode !== undefined ? sweepMode : creatorTrackingMode;
@@ -127,9 +125,7 @@ export async function upsertWatchlistItem(sql, {
     const existingRows = await tx`
       SELECT id, sweep_mode, is_paused
       FROM workspace_watchlist
-      WHERE workspace_id = ${wid}
-        AND entity_type = ${cleanType}
-        AND entity_key = ${cleanKey}
+      WHERE workspace_id = ${wid} AND entity_type = ${cleanType} AND entity_key = ${cleanKey}
       LIMIT 1;
     `;
     const prev = Array.isArray(existingRows) ? existingRows[0] : null;
@@ -171,11 +167,8 @@ export async function upsertWatchlistItem(sql, {
     : (item?.sweep_mode || cleanMode);
   const formatted = formatWatchlistMutationRow(item, wid, effectiveSweepMode);
   const becameActiveFullSweep = Boolean(
-    formatted &&
-    formatted.entity_type === 'creator' &&
-    formatted.sweep_mode === 'full_sweep' &&
-    !formatted.is_paused &&
-    (!existing || existing.sweep_mode !== 'full_sweep' || existing.is_paused === true)
+    formatted && formatted.entity_type === 'creator' && formatted.sweep_mode === 'full_sweep' && !formatted.is_paused
+    && (!existing || existing.sweep_mode !== 'full_sweep' || existing.is_paused === true)
   );
   return attachDispatchTransitionFlag(formatted, becameActiveFullSweep);
 }
@@ -216,8 +209,7 @@ export async function updateWatchlistItem(sql, {
     WITH prior AS (
       SELECT id, sweep_mode AS prev_sweep_mode, is_paused AS prev_is_paused
       FROM workspace_watchlist
-      WHERE id = ${itemId}
-        AND workspace_id = ${wid}
+      WHERE id = ${itemId} AND workspace_id = ${wid}
     )
     UPDATE workspace_watchlist w
     SET
@@ -227,8 +219,7 @@ export async function updateWatchlistItem(sql, {
       added_from_folder_id = CASE WHEN ${clearFolderRef} THEN NULL ELSE w.added_from_folder_id END,
       updated_at = NOW()
     FROM prior
-    WHERE w.id = prior.id
-      AND w.workspace_id = ${wid}
+    WHERE w.id = prior.id AND w.workspace_id = ${wid}
     RETURNING w.*, prior.prev_sweep_mode, prior.prev_is_paused;
   `;
 
@@ -238,43 +229,10 @@ export async function updateWatchlistItem(sql, {
   const prevPaused = Boolean(updated.prev_is_paused);
   const formatted = formatWatchlistMutationRow(updated, wid, cleanMode || 'metrics_only');
   const transitionedToActiveFullSweep = Boolean(
-    formatted &&
-    formatted.entity_type === 'creator' &&
-    formatted.sweep_mode === 'full_sweep' &&
-    !formatted.is_paused &&
-    (
-      (cleanMode !== null && prevMode !== 'full_sweep') ||
-      (cleanIsPaused === false && prevPaused === true)
-    )
+    formatted && formatted.entity_type === 'creator' && formatted.sweep_mode === 'full_sweep' && !formatted.is_paused
+    && ((cleanMode !== null && prevMode !== 'full_sweep') || (cleanIsPaused === false && prevPaused === true))
   );
   return attachDispatchTransitionFlag(formatted, transitionedToActiveFullSweep);
-}
-
-async function reapOrphanedPinClusterSeedTx(tx, pinId) {
-  const cleanPinId = String(pinId || '').trim();
-  if (!cleanPinId) return;
-  await tx`
-    SELECT pin_id
-    FROM cluster_seeds
-    WHERE pin_id = ${cleanPinId}
-    FOR UPDATE;
-  `;
-  await tx`
-    DELETE FROM cluster_seeds cs
-    WHERE cs.pin_id = ${cleanPinId}
-      AND NOT ${clusterSeedHasAnyOwnerSql(tx, 'cs')};
-  `;
-}
-
-async function reapDeletedWatchlistEntityTx(tx, deletedRow, wid) {
-  if (!deletedRow) return;
-  const deletedType = String(deletedRow.entity_type || '').toLowerCase();
-  if (deletedType === 'creator') {
-    const [cp] = await tx`SELECT id FROM competitor_profiles WHERE LOWER(username) = LOWER(${deletedRow.entity_key}) LIMIT 1;`;
-    if (cp?.id) await reapOrphanedCreatorsAfterUnlink(tx, [Number(cp.id)], wid);
-  } else if (deletedType === 'pin') {
-    await reapOrphanedPinClusterSeedTx(tx, deletedRow.entity_key);
-  }
 }
 
 export async function removeWatchlistItem(sql, { workspaceId = DEFAULT_WORKSPACE_ID, id } = {}) {

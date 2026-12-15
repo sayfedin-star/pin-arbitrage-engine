@@ -7,7 +7,6 @@
 
 import { formatPinterestCookie } from '../../utils.mjs';
 import {
-  PINTEREST_CEILING_VALUE,
   normalizeCeilingMetric,
   sanitizeCeilingDelta
 } from '../../core/pinterest/index.mjs';
@@ -230,19 +229,16 @@ export function computeCompetitorProfileMetrics({
   const prevExistingFollowers = Number(existingProfile?.follower_count || 0);
   const prevExistingFollowing = Number(existingProfile?.following_count || 0);
 
-  let monthlyReach = normalizeCeilingMetric(rawReach, prevExistingReach);
-  let profileViews = normalizeCeilingMetric(rawViews, prevExistingViews);
-  const totalPins = rawPins > 0 ? rawPins : prevExistingPins;
-  const totalBoards = rawBoards > 0 ? rawBoards : prevExistingBoards;
-  const followers = rawFollowers > 0 ? rawFollowers : prevExistingFollowers;
-  const following = rawFollowing > 0 ? rawFollowing : prevExistingFollowing;
-
   const priorReach = Number(prior24h?.monthly_reach || 0);
   const priorViews = Number(prior24h?.profile_views || 0);
   const baselineReach = Number(baseline7d?.monthly_reach || 0);
   const baselineViews = Number(baseline7d?.profile_views || 0);
-  if (rawReach === PINTEREST_CEILING_VALUE) monthlyReach = normalizeCeilingMetric(rawReach, monthlyReach, priorReach, baselineReach);
-  if (rawViews === PINTEREST_CEILING_VALUE) profileViews = normalizeCeilingMetric(rawViews, profileViews, priorViews, baselineViews);
+  const monthlyReach = normalizeCeilingMetric(rawReach, prevExistingReach, priorReach, baselineReach);
+  const profileViews = normalizeCeilingMetric(rawViews, prevExistingViews, priorViews, baselineViews);
+  const totalPins = rawPins > 0 ? rawPins : prevExistingPins;
+  const totalBoards = rawBoards > 0 ? rawBoards : prevExistingBoards;
+  const followers = rawFollowers > 0 ? rawFollowers : prevExistingFollowers;
+  const following = rawFollowing > 0 ? rawFollowing : prevExistingFollowing;
 
   const deltaReach24h = prior24h ? sanitizeCeilingDelta(monthlyReach, priorReach, rawReach) : 0;
   const deltaViews24h = prior24h ? sanitizeCeilingDelta(profileViews, priorViews, rawViews) : 0;
