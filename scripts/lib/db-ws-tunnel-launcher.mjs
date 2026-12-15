@@ -2,8 +2,8 @@
  * scripts/lib/db-ws-tunnel-launcher.mjs
  *
  * Unified 3-Tier PostgreSQL transport resolution, detached WS tunnel daemon runner,
- * and zero-argument parent CLI launcher with fail-closed 8-byte PG SSL postcondition.
- * Imports ONLY Node built-ins + `./db-ws-tunnel-client.mjs` (0 third-party deps, 0 cycles).
+ * deadline-based PG SSL readiness poller, file-existence-gated capsule recover subprocess,
+ * and zero-argument parent CLI launcher (0 third-party deps, 0 cycles).
  */
 
 import { spawn } from 'node:child_process';
@@ -20,9 +20,10 @@ import {
 } from './db-ws-tunnel-client.mjs';
 
 const DEFAULT_DB_HOSTNAME = 'db.hymum.com';
-const DEFAULT_PROBE_ATTEMPTS = 15;
+const DEFAULT_PROBE_ATTEMPTS = 20;
 const DEFAULT_PROBE_DELAY_MS = 2_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 1_500;
+const DEFAULT_RECOVER_TIMEOUT_MS = 120_000;
 const INLINE_NODE_EVAL_LONG_RE = /^--(?:eval|print)(?:=|$)/;
 const INLINE_NODE_EVAL_SHORT_RE = /^-(?:e|p|pe|ep)(?:=|$)/;
 const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -43,8 +44,7 @@ export function hasInlineNodeEvalFlag(execArgv = process.execArgv) {
 
 /**
  * Returns `true` ONLY when `moduleUrl` is executed directly as the main Node script
- * (never when imported from inline `-e`/`--eval`/`-p`/`--print` evaluation even if
- * `process.argv[1]` coincidentally holds the module path).
+ * (never when imported from inline `-e`/`--eval`/`-p`/`--print` evaluation).
  */
 export function isDirectCliExecution(moduleUrl, { argv = process.argv, execArgv = process.execArgv } = {}) {
   if (!moduleUrl || typeof moduleUrl !== 'string' || hasInlineNodeEvalFlag(execArgv)) return false;
@@ -57,6 +57,14 @@ export function isDirectCliExecution(moduleUrl, { argv = process.argv, execArgv 
   } catch (_) {
     return false;
   }
+}
+
+/**
+ * Computes the default optional capsule CLI path (`scripts/instabox/cli.mjs`) relative to
+ * a `scripts/lib/*` module URL without introducing any static or dynamic AST import.
+ */
+export function resolveCapsuleCliPath(baseModuleUrl = import.meta.url) {
+  return path.resolve(path.dirname(fileURLToPath(baseModuleUrl)), '..', 'instabox', 'cli.mjs');
 }
 
 function resolvePosInt(raw, fallback) {
@@ -78,14 +86,16 @@ function removeFileSafe(filePath) {
 function terminatePidSafe(pid) {
   if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 'SIGTERM'); } catch (_) {} }
 }
-
+function prependPathDir(envObj, binDir) {
+  const pathKey = Object.prototype.hasOwnProperty.call(envObj, 'Path') && !Object.prototype.hasOwnProperty.call(envObj, 'PATH') ? 'Path' : 'PATH';
+  const existing = String(envObj[pathKey] || '');
+  envObj[pathKey] = existing ? `${binDir}${path.delimiter}${existing}` : binDir;
+}
 function readRedactedLogTail(logFile, maxLines = 30) {
   if (!logFile) return '';
   try {
     if (!fs.existsSync(logFile)) return '';
-    const raw = fs.readFileSync(logFile, 'utf8');
-    const lines = raw.split(/\r?\n/).filter(Boolean).slice(-maxLines);
-    return redactTunnelSecrets(lines.join('\n'));
+    return redactTunnelSecrets(fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).slice(-maxLines).join('\n'));
   } catch (_) {
     return '';
   }
@@ -93,33 +103,19 @@ function readRedactedLogTail(logFile, maxLines = 30) {
 
 /**
  * Resolves the active 3-tier PostgreSQL transport plan:
- * - Tier 1 (`cf_access`): ONLY when BOTH `CF_ACCESS_CLIENT_ID` & `CF_ACCESS_CLIENT_SECRET` are non-empty.
- * - Tier 2 (`ws_bridge`): Default zero-secret WS bridge when `DATABASE_URL` targets loopback
- *   AND `APP_PUBLIC_URL` + `API_SECRET_KEY` are configured.
- * - Fail-Closed (`unconfigured_loopback`): `DATABASE_URL` targets loopback without Tier 1 or Tier 2 creds.
- * - Tier 3 (`direct`): Unset `DATABASE_URL` (unit tests) OR external non-loopback PostgreSQL host.
+ * - Tier 1 (`cf_access`), Tier 2 (`ws_bridge`), Fail-Closed (`unconfigured_loopback`), Tier 3 (`direct`).
  */
 export function resolveTunnelTransportTier({
-  env = process.env,
-  databaseUrl = undefined,
-  appPublicUrl = undefined,
-  apiSecretKey = undefined,
-  cfAccessClientId = undefined,
-  cfAccessClientSecret = undefined,
-  dbHostname = undefined,
-  host = undefined,
-  port = undefined
+  env = process.env, databaseUrl = undefined, appPublicUrl = undefined, apiSecretKey = undefined,
+  cfAccessClientId = undefined, cfAccessClientSecret = undefined, dbHostname = undefined,
+  host = undefined, port = undefined
 } = {}) {
   const srcEnv = env && typeof env === 'object' ? env : {};
   const dsn = String(databaseUrl ?? srcEnv.DATABASE_URL ?? '').trim();
   const isLoopback = isLoopbackDatabaseUrl(dsn);
   const parsed = parseDatabaseTarget(dsn, '127.0.0.1', 5432);
   const explicitPort = port === 0 || port === '0' ? 0 : resolvePosInt(port, parsed.port || 5432);
-  const target = {
-    host: String(host ?? '').trim() || parsed.host || '127.0.0.1',
-    port: explicitPort
-  };
-
+  const target = { host: String(host ?? '').trim() || parsed.host || '127.0.0.1', port: explicitPort };
   const cfClientId = String(cfAccessClientId ?? srcEnv.CF_ACCESS_CLIENT_ID ?? '').trim();
   const cfClientSecret = String(cfAccessClientSecret ?? srcEnv.CF_ACCESS_CLIENT_SECRET ?? '').trim();
   const resolvedDbHostname = String(dbHostname ?? srcEnv.DB_HOSTNAME ?? '').trim() || DEFAULT_DB_HOSTNAME;
@@ -127,39 +123,73 @@ export function resolveTunnelTransportTier({
   const resolvedApiSecretKey = String(apiSecretKey ?? srcEnv.API_SECRET_KEY ?? '').trim();
 
   if (cfClientId && cfClientSecret) {
-    return {
-      tier: 'cf_access',
-      isLoopback,
-      target,
-      dbHostname: resolvedDbHostname,
-      cfClientId,
-      cfClientSecret
-    };
+    return { tier: 'cf_access', isLoopback, target, dbHostname: resolvedDbHostname, cfClientId, cfClientSecret };
   }
   if (isLoopback && resolvedAppPublicUrl && resolvedApiSecretKey) {
-    return {
-      tier: 'ws_bridge',
-      isLoopback: true,
-      target,
-      appPublicUrl: resolvedAppPublicUrl,
-      apiSecretKey: resolvedApiSecretKey
-    };
+    return { tier: 'ws_bridge', isLoopback: true, target, appPublicUrl: resolvedAppPublicUrl, apiSecretKey: resolvedApiSecretKey };
   }
   if (isLoopback) {
     return {
-      tier: 'unconfigured_loopback',
-      isLoopback: true,
-      target,
-      reason:
-        `DATABASE_URL targets local loopback ${target.host}:${target.port}, ` +
-        'but neither Cloudflare Access credentials nor APP_PUBLIC_URL + API_SECRET_KEY are configured.'
+      tier: 'unconfigured_loopback', isLoopback: true, target,
+      reason: `DATABASE_URL targets local loopback ${target.host}:${target.port}, but neither Cloudflare Access credentials nor APP_PUBLIC_URL + API_SECRET_KEY are configured.`
     };
   }
-  return {
-    tier: 'direct',
-    isLoopback: false,
-    target
-  };
+  return { tier: 'direct', isLoopback: false, target };
+}
+
+/**
+ * Optional file-existence-gated capsule `recover` subprocess (`0` AST imports into `scripts/instabox/`).
+ * Spawns `node <cliPath> recover` ONLY when BOTH `fs.existsSync(cliPath)` AND API credentials exist.
+ */
+export async function runOptionalCapsuleRecover({
+  env = process.env, capsuleCliPath = undefined, spawnRecoverFn = spawn, timeoutMs = DEFAULT_RECOVER_TIMEOUT_MS, logger = console
+} = {}) {
+  const srcEnv = env && typeof env === 'object' ? env : {};
+  const apiKey = String(srcEnv.INSTABOX_API_KEY || srcEnv.IB_API_KEY || '').trim();
+  const machineId = String(srcEnv.INSTABOX_MACHINE_ID || srcEnv.IB_MACHINE_ID || '').trim();
+  if (!apiKey || !machineId) return { attempted: false, ok: false, skipped: true, reason: 'missing_credentials', exitCode: null };
+  const cliPath = capsuleCliPath ? path.resolve(String(capsuleCliPath)) : resolveCapsuleCliPath(import.meta.url);
+  if (!fs.existsSync(cliPath)) return { attempted: false, ok: false, skipped: true, reason: 'capsule_cli_absent', exitCode: null };
+  logger?.log?.('[db-tunnel] Initial PG readiness failed; running optional capsule recover subprocess...');
+  return await new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    let stderrTail = '';
+    const done = (result) => { if (!settled) { settled = true; if (timer) clearTimeout(timer); resolve(result); } };
+    let cp;
+    try {
+      cp = spawnRecoverFn(process.execPath, [cliPath, 'recover'], {
+        env: { ...srcEnv, INSTABOX_API_KEY: apiKey, INSTABOX_MACHINE_ID: machineId },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true
+      });
+    } catch (err) {
+      const msg = redactTunnelSecrets(err?.message || String(err));
+      logger?.warn?.(`[db-tunnel] Optional capsule recover spawn threw: ${msg}`);
+      return done({ attempted: true, ok: false, skipped: false, reason: msg, exitCode: 1 });
+    }
+    if (!cp || typeof cp.once !== 'function') return done({ attempted: true, ok: false, skipped: false, reason: 'invalid_recover_child', exitCode: 1 });
+    const safeTimeout = resolvePosInt(timeoutMs, DEFAULT_RECOVER_TIMEOUT_MS);
+    timer = setTimeout(() => {
+      try { cp.kill?.('SIGTERM'); } catch (_) {}
+      logger?.warn?.(`[db-tunnel] Optional capsule recover timed out after ${safeTimeout}ms.`);
+      done({ attempted: true, ok: false, skipped: false, reason: 'timeout', exitCode: 124 });
+    }, safeTimeout);
+    timer.unref?.();
+    cp.stderr?.on?.('data', (c) => { stderrTail = `${stderrTail}${c.toString('utf8')}`.slice(-2048); });
+    cp.once('error', (err) => {
+      const msg = redactTunnelSecrets(err?.message || String(err));
+      logger?.warn?.(`[db-tunnel] Optional capsule recover spawn error: ${msg}`);
+      done({ attempted: true, ok: false, skipped: false, reason: msg, exitCode: 1 });
+    });
+    const onFinish = (code) => {
+      const exitCode = typeof code === 'number' ? code : 1;
+      if (exitCode !== 0 && stderrTail.trim()) logger?.warn?.(`[db-tunnel] Optional capsule recover exited ${exitCode}: ${redactTunnelSecrets(stderrTail.trim())}`);
+      done({ attempted: true, ok: exitCode === 0, skipped: false, reason: exitCode === 0 ? 'recovered' : `exit_${exitCode}`, exitCode });
+    };
+    cp.once('close', onFinish);
+    cp.once('exit', onFinish);
+  });
 }
 
 /**
@@ -171,7 +201,6 @@ export async function runWsTunnelDaemonFromEnv({ env = process.env, logger = con
   if (env === process.env && Object.prototype.hasOwnProperty.call(process.env, 'API_SECRET_KEY')) {
     delete process.env.API_SECRET_KEY;
   }
-
   const appPublicUrl = String(env.APP_PUBLIC_URL || '').trim();
   const parsed = parseDatabaseTarget(env.DATABASE_URL, '127.0.0.1', 5432);
   const host = String(env.PAE_TUNNEL_LISTEN_HOST || '').trim() || parsed.host || '127.0.0.1';
@@ -186,17 +215,8 @@ export async function runWsTunnelDaemonFromEnv({ env = process.env, logger = con
     process.exit(1);
     return null;
   }
-
   const tunnel = await createDbWsTunnelServer({
-    host,
-    port,
-    appPublicUrl,
-    apiSecretKey,
-    heartbeatIntervalMs,
-    heartbeatTimeoutMs,
-    maxRetries,
-    retryBaseDelayMs,
-    logger
+    host, port, appPublicUrl, apiSecretKey, heartbeatIntervalMs, heartbeatTimeoutMs, maxRetries, retryBaseDelayMs, logger
   });
   logger.log(`[db-ws-tunnel:daemon] Listening on ${tunnel.host}:${tunnel.port} -> ${redactTunnelSecrets(appPublicUrl)}/api/internal/db-bridge`);
 
@@ -216,24 +236,13 @@ export async function runWsTunnelDaemonFromEnv({ env = process.env, logger = con
 function resolveDefaultFilePath(overrideVal, posixDefault, winFilename) {
   const cleanOverride = String(overrideVal || '').trim();
   if (cleanOverride) return cleanOverride;
-  return process.platform === 'win32'
-    ? path.join(os.tmpdir(), winFilename)
-    : posixDefault;
+  return process.platform === 'win32' ? path.join(os.tmpdir(), winFilename) : posixDefault;
 }
 
-async function pollPgWireReady(host, port, {
-  attempts,
-  delayMs,
-  timeoutMs,
-  probeFn,
-  sleepFn,
-  isDeadFn
-}) {
+async function pollPgWireReady(host, port, { attempts, delayMs, timeoutMs, probeFn, sleepFn, isDeadFn }) {
   for (let i = 1; i <= attempts; i++) {
     if (isDeadFn?.()) return { ready: false, attempts: i, childDied: true };
-    if (await probeFn(host, port, timeoutMs)) {
-      return { ready: true, attempts: i, childDied: false };
-    }
+    if (await probeFn(host, port, timeoutMs)) return { ready: true, attempts: i, childDied: false };
     if (i < attempts && delayMs > 0) await sleepFn(delayMs);
   }
   return { ready: false, attempts, childDied: Boolean(isDeadFn?.()) };
@@ -241,19 +250,13 @@ async function pollPgWireReady(host, port, {
 
 /**
  * Deterministic zero-argument CLI parent launcher for CI & local operators.
- * Launches the selected Tier 1 (`cloudflared`) or Tier 2 (Node WS bridge) daemon detached,
- * writes `0o600` PID/log files, strips `RUNNER_TRACKING_ID` & `GITHUB_RUNNER_TRACKING_ID`, and enforces a fail-closed
- * end-to-end 8-byte PostgreSQL SSL wire handshake postcondition (with emergency InstaBox recovery).
+ * Launches Tier 1 (`cloudflared`) or Tier 2 (Node WS bridge) daemon detached, strips runner tracking IDs,
+ * and enforces an 8-byte PG SSL postcondition with optional injected or file-gated capsule recovery.
  */
 export async function runTunnelCliLauncher({
-  entryScriptPath,
-  argv = [],
-  env = process.env,
-  ensureInstaBoxReadyFn = null,
-  probeFn = probePgWireHandshake,
-  spawnFn = spawn,
-  sleepFn = waitMs,
-  logger = console
+  entryScriptPath, argv = [], env = process.env, ensureInstaBoxReadyFn = null, ensureReadyFn = null,
+  onColdBootRecover = null, ensureBinaryFn = null, capsuleCliPath = undefined, spawnRecoverFn = spawn,
+  probeFn = probePgWireHandshake, spawnFn = spawn, sleepFn = waitMs, logger = console
 } = {}) {
   if (Array.isArray(argv) && argv.length > 0) {
     logger.error('[db-tunnel-cli] Unexpected CLI arguments; configure tunnel strictly via environment variables.');
@@ -273,19 +276,14 @@ export async function runTunnelCliLauncher({
     plan.tier === 'cf_access' ? 'cloudflared.log' : 'pae-db-tunnel.log'
   );
 
-  // Pre-check: if loopback PG port already responds with 'N'/'S', reuse immediately
-  if (plan.isLoopback || plan.tier === 'cf_access') {
-    if (await probeFn(host, port, 400)) {
-      logger.log(`[db-tunnel-cli] Existing PostgreSQL listener verified on ${host}:${port} — reusing without spawning daemon.`);
-      return { exitCode: 0, mode: 'reused', host, port };
-    }
+  if ((plan.isLoopback || plan.tier === 'cf_access') && await probeFn(host, port, 400)) {
+    logger.log(`[db-tunnel-cli] Existing PostgreSQL listener verified on ${host}:${port} — reusing without spawning daemon.`);
+    return { exitCode: 0, mode: 'reused', host, port };
   }
-
   if (plan.tier === 'direct') {
     logger.log('[db-tunnel-cli] Direct non-loopback PostgreSQL mode — passing DATABASE_URL straight through.');
     return { exitCode: 0, mode: 'direct', host, port };
   }
-
   if (plan.tier === 'unconfigured_loopback') {
     logger.error(`[db-tunnel-cli] FATAL: ${redactTunnelSecrets(plan.reason)}`);
     return { exitCode: 1, mode: 'fail_closed_loopback', host, port };
@@ -306,6 +304,13 @@ export async function runTunnelCliLauncher({
     childEnv.TUNNEL_SERVICE_TOKEN_ID = plan.cfClientId;
     childEnv.TUNNEL_SERVICE_TOKEN_SECRET = plan.cfClientSecret;
     cmd = String(env.CLOUDFLARED_BIN || 'cloudflared');
+    if (typeof ensureBinaryFn === 'function') {
+      const ensured = await ensureBinaryFn({ env, binary: env.CLOUDFLARED_BIN, logger });
+      if (ensured?.binaryPath) {
+        cmd = ensured.binaryPath;
+        if (ensured.provisioned || ensured.cached) prependPathDir(childEnv, path.dirname(ensured.binaryPath));
+      }
+    }
     cmdArgs = ['access', 'tcp', '--hostname', plan.dbHostname, '--url', `${host}:${port}`];
   } else {
     childEnv.PAE_WS_TUNNEL_DAEMON = '1';
@@ -319,12 +324,7 @@ export async function runTunnelCliLauncher({
 
   let child;
   try {
-    child = spawnFn(cmd, cmdArgs, {
-      env: childEnv,
-      detached: true,
-      windowsHide: true,
-      stdio: ['ignore', logFd, logFd]
-    });
+    child = spawnFn(cmd, cmdArgs, { env: childEnv, detached: true, windowsHide: true, stdio: ['ignore', logFd, logFd] });
   } finally {
     try { fs.closeSync(logFd); } catch (_) {}
   }
@@ -342,43 +342,41 @@ export async function runTunnelCliLauncher({
     setOwnerOnlyPermissions(pidFile);
   }
 
-  const probeAttempts = resolvePosInt(env.PAE_TUNNEL_PROBE_ATTEMPTS, DEFAULT_PROBE_ATTEMPTS);
-  const probeDelayMs = resolveNonNegInt(env.PAE_TUNNEL_PROBE_DELAY_MS, DEFAULT_PROBE_DELAY_MS);
-  const probeTimeoutMs = resolvePosInt(env.PAE_TUNNEL_PROBE_TIMEOUT_MS, DEFAULT_PROBE_TIMEOUT_MS);
-  const isDeadFn = () => childExited;
-
-  const startupWaitMs = Math.min(200, probeDelayMs);
+  const probeOpts = {
+    attempts: resolvePosInt(env.PAE_TUNNEL_PROBE_ATTEMPTS, DEFAULT_PROBE_ATTEMPTS),
+    delayMs: resolveNonNegInt(env.PAE_TUNNEL_PROBE_DELAY_MS, DEFAULT_PROBE_DELAY_MS),
+    timeoutMs: resolvePosInt(env.PAE_TUNNEL_PROBE_TIMEOUT_MS, DEFAULT_PROBE_TIMEOUT_MS),
+    probeFn, sleepFn, isDeadFn: () => childExited
+  };
+  const startupWaitMs = Math.min(200, probeOpts.delayMs);
   if (startupWaitMs > 0) await sleepFn(startupWaitMs);
 
-  let check = await pollPgWireReady(host, port, {
-    attempts: probeAttempts,
-    delayMs: probeDelayMs,
-    timeoutMs: probeTimeoutMs,
-    probeFn,
-    sleepFn,
-    isDeadFn
-  });
-
-  const ibApiKey = String(env.INSTABOX_API_KEY || env.IB_API_KEY || '').trim();
-  if (!check.ready && !check.childDied && ibApiKey && typeof ensureInstaBoxReadyFn === 'function') {
-    logger.log('[db-tunnel-cli] Initial PG wire handshake probe failed; running emergency InstaBox wakeup recovery...');
-    try {
-      await ensureInstaBoxReadyFn({ env, apiKey: ibApiKey, skipWakeup: false, logger });
-    } catch (wakeErr) {
-      logger.error(`[db-tunnel-cli] Emergency InstaBox wakeup note: ${redactTunnelSecrets(wakeErr?.message || String(wakeErr))}`);
+  let check = await pollPgWireReady(host, port, probeOpts);
+  if (!check.ready && !check.childDied) {
+    const injectedRecover = typeof ensureReadyFn === 'function' ? ensureReadyFn : (typeof onColdBootRecover === 'function' ? onColdBootRecover : null);
+    let shouldRepoll = false;
+    if (injectedRecover) {
+      logger.log('[db-tunnel-cli] Initial PG wire handshake probe failed; running injected cold-boot recovery...');
+      try { shouldRepoll = (await injectedRecover({ env, host, port, tier: plan.tier, logger })) !== false; } catch (err) {
+        logger.error(`[db-tunnel-cli] Cold-boot recovery error: ${redactTunnelSecrets(err?.message || String(err))}`);
+      }
+    } else if (typeof ensureInstaBoxReadyFn === 'function') {
+      const ibApiKey = String(env.INSTABOX_API_KEY || env.IB_API_KEY || '').trim();
+      if (ibApiKey) {
+        logger.log('[db-tunnel-cli] Initial PG wire handshake probe failed; running emergency InstaBox wakeup recovery...');
+        try { await ensureInstaBoxReadyFn({ env, apiKey: ibApiKey, skipWakeup: false, logger }); } catch (wakeErr) {
+          logger.error(`[db-tunnel-cli] Emergency InstaBox wakeup note: ${redactTunnelSecrets(wakeErr?.message || String(wakeErr))}`);
+        }
+        shouldRepoll = true;
+      }
+    } else {
+      const rec = await runOptionalCapsuleRecover({ env, capsuleCliPath, spawnRecoverFn, logger });
+      shouldRepoll = Boolean(rec.attempted && rec.ok);
     }
-    check = await pollPgWireReady(host, port, {
-      attempts: probeAttempts,
-      delayMs: probeDelayMs,
-      timeoutMs: probeTimeoutMs,
-      probeFn,
-      sleepFn,
-      isDeadFn
-    });
+    if (shouldRepoll) check = await pollPgWireReady(host, port, probeOpts);
   }
 
   child.removeAllListeners?.();
-
   if (check.ready) {
     logger.log(`[db-tunnel-cli] Verified end-to-end PostgreSQL wire handshake on ${host}:${port} via ${plan.tier} (pid=${child.pid}, attempts=${check.attempts}).`);
     return { exitCode: 0, mode: plan.tier, pid: child.pid ?? null, host, port, pidFile, logFile };
@@ -389,20 +387,17 @@ export async function runTunnelCliLauncher({
   const logTail = readRedactedLogTail(logFile, 30);
   const spawnNote = spawnErr ? ` spawnError=${redactTunnelSecrets(spawnErr.message)}` : '';
   const exitNote = childExited ? ` daemonExitCode=${childExitCode}` : '';
-  logger.error(
-    `[db-tunnel-cli] FATAL: PostgreSQL SSL wire handshake failed on ${host}:${port} via ${plan.tier} after ${check.attempts} attempt(s).${spawnNote}${exitNote}`
-  );
+  logger.error(`[db-tunnel-cli] FATAL: PostgreSQL SSL wire handshake failed on ${host}:${port} via ${plan.tier} after ${check.attempts} attempt(s).${spawnNote}${exitNote}`);
   if (logTail) logger.error(`[db-tunnel-cli] Redacted daemon log tail:\n${logTail}`);
   return { exitCode: 1, mode: 'handshake_failed', pid: null, host, port, pidFile, logFile };
 }
 
 /**
- * Spawns and tears down a short-lived Tier 1 `cloudflared access tcp` child process
- * for `withManagedCloudflaredTunnel` while keeping zero orphan PIDs.
+ * Spawns and tears down a short-lived Tier 1 `cloudflared access tcp` child process with zero orphan PIDs.
  */
 export async function runManagedCloudflaredChild(fn, {
   env, host, port, dbHostname, cfClientId, cfClientSecret, probeFn,
-  spawnFn = spawn, binary = 'cloudflared',
+  spawnFn = spawn, binary = 'cloudflared', onReadyTimeout = null, sleepFn = waitMs, nowFn = Date.now,
   readyTimeoutMs = 20_000, pollIntervalMs = 150, killGraceMs = 500, pidFile = null
 }) {
   const childEnv = { ...env, TUNNEL_SERVICE_TOKEN_ID: cfClientId, TUNNEL_SERVICE_TOKEN_SECRET: cfClientSecret };
@@ -415,9 +410,7 @@ export async function runManagedCloudflaredChild(fn, {
   let exitCode = null;
   child.once('exit', (code) => { exited = true; exitCode = code; });
   child.once('error', (err) => { exited = true; spawnErr = err; });
-  if (pidFile && child.pid) {
-    try { fs.writeFileSync(pidFile, `${child.pid}\n`, { mode: 0o600 }); } catch (_) {}
-  }
+  if (pidFile && child.pid) { try { fs.writeFileSync(pidFile, `${child.pid}\n`, { mode: 0o600 }); } catch (_) {} }
 
   const syncForceKill = () => {
     if (!exited) { try { child.kill('SIGKILL'); } catch (_) {} }
@@ -445,14 +438,21 @@ export async function runManagedCloudflaredChild(fn, {
   process.once('SIGTERM', syncForceKill);
   process.once('SIGINT', syncForceKill);
 
-  try {
-    const deadline = Date.now() + readyTimeoutMs;
-    let ready = false;
-    while (Date.now() < deadline) {
+  const pollUntilReady = async () => {
+    const deadline = nowFn() + readyTimeoutMs;
+    while (nowFn() < deadline) {
       if (spawnErr) throw new Error(`cloudflared spawn failed: ${spawnErr.message}`);
       if (exited) throw new Error(`cloudflared exited before TCP ${host}:${port} became ready (code=${exitCode}).`);
-      if (await probeFn(host, port, 400)) { ready = true; break; }
-      await waitMs(pollIntervalMs);
+      if (await probeFn(host, port, 400)) return true;
+      await sleepFn(pollIntervalMs);
+    }
+    return false;
+  };
+
+  try {
+    let ready = await pollUntilReady();
+    if (!ready && !exited && !spawnErr && typeof onReadyTimeout === 'function') {
+      if (await onReadyTimeout({ host, port, env: childEnv })) ready = await pollUntilReady();
     }
     if (!ready) throw new Error(`Timed out after ${readyTimeoutMs}ms waiting for cloudflared on ${host}:${port}.`);
     return await fn({ tunnelSpawned: true, reusedExisting: false, pid: child.pid ?? null });
