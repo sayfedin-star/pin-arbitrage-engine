@@ -58,10 +58,24 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
     const goodAction = [
       "  machine-id:\n    default: ''",
       "  db-hostname:\n    default: ''",
-      "      if: inputs.cf-access-client-id != '' && inputs.cf-access-client-secret != ''",
+      '    - name: 1. Smart Guard',
       '        if [ -z "${IB_API_KEY}" ]; then exit 0; fi',
-      '        if [ -z "${CF_ACCESS_CLIENT_ID}" ] || [ -z "${CF_ACCESS_CLIENT_SECRET}" ]; then exit 0; fi',
-      '        EFFECTIVE_DB_HOSTNAME="${DB_HOSTNAME:-db.hymum.com}"'
+      '        const evalHealth = (code, raw) => {',
+      '          const h = JSON.parse(raw || "{}");',
+      '          const b = Number(h.active_db_bridge_sockets || 0);',
+      '          const m = Object.keys(h).some((k) => /bridge.*socket/i.test(k) && h[k] > 0);',
+      '          return (b > 0 || m) ? "busy:bridge" : "idle";',
+      '        };',
+      "      if: inputs.cf-access-client-id != '' && inputs.cf-access-client-secret != ''",
+      '    - name: 2. Establish Verified 3-Tier PostgreSQL DB Bridge',
+      '      env:',
+      '        APP_PUBLIC_URL: ${{ inputs.app-public-url }}',
+      '        API_SECRET_KEY: ${{ inputs.api-secret-key }}',
+      '        if [ -n "${CF_ACCESS_CLIENT_ID}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET}" ]; then',
+      '          EFFECTIVE_DB_HOSTNAME="${DB_HOSTNAME:-db.hymum.com}"',
+      '        fi',
+      '        TUNNEL_MOD_PATH="scripts/lib/taxonomy-harvester-tunnel.mjs"',
+      '        node "${TUNNEL_MOD_PATH}"'
     ].join('\n');
     const makeBaseWorkflows = () => ({
       'ci.yml': "jobs:\n  deploy_and_verify:\n    steps:\n      - run: |\n          if [ -z \"${IB_API_KEY}\" ]; then exit 0; fi\n      - name: 4. Post-Deploy Live Read-Only Verification\n        env:\n          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}\n",
@@ -71,7 +85,7 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
       'keyword-intelligence-velocity.yml': "jobs:\n  crawl-fleet:\n    steps:\n      - env:\n          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}\n",
       'newborn-hunter.yml': "jobs:\n  consolidate:\n    steps:\n      - run: '{scopes: [\"newborn\", \"pulse\", \"folders\", \"domains\", \"creators\", \"keywords\", \"search\", \"pins\"]}'\n",
       'related-pins-crawler.yml': "jobs:\n  crawl-seeds:\n    steps:\n      - env:\n          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}\n",
-      'taxonomy-harvester.yml': "jobs:\n  harvest-shard:\n    steps:\n      - if: steps.tunnel-mode.outputs.enabled == 'true'\n      - env:\n          CF_TUNNEL_ENABLED: ${{ steps.tunnel-mode.outputs.enabled }}\n  finalize-and-notify:\n    steps:\n      - if: steps.tunnel-mode.outputs.enabled == 'true'\n      - env:\n          CF_TUNNEL_ENABLED: ${{ steps.tunnel-mode.outputs.enabled }}\n"
+      'taxonomy-harvester.yml': "jobs:\n  harvest-shard:\n    steps:\n      - if: steps.tunnel-mode.outputs.enabled == 'true'\n      - env:\n          CF_TUNNEL_ENABLED: ${{ steps.tunnel-mode.outputs.enabled }}\n          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}\n          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}\n  finalize-and-notify:\n    steps:\n      - if: steps.tunnel-mode.outputs.enabled == 'true'\n      - env:\n          CF_TUNNEL_ENABLED: ${{ steps.tunnel-mode.outputs.enabled }}\n          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}\n          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}\n"
     });
     assert.equal(validateWorkflowHygieneSpecs({ workflows: makeBaseWorkflows(), actionYml: goodAction }).ok, true);
 

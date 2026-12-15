@@ -1,5 +1,5 @@
 name: 'Setup InstaBox Database Bridge'
-description: 'Wakes InstaBox VM with 120m->480m max-run guard and establishes verified Cloudflare TCP tunnel to PostgreSQL'
+description: 'Wakes InstaBox VM with 120m->480m max-run guard and establishes verified 3-tier PostgreSQL DB bridge (zero-secret WS default / optional CF Access TCP override)'
 
 inputs:
   instabox-api-key:
@@ -31,11 +31,11 @@ inputs:
     required: false
     default: ''
   app-public-url:
-    description: 'Optional public app URL for /api/health HTTP idle gate before preemptive VM suspend'
+    description: 'Public app URL for /api/health HTTP idle gate and Tier-2 WebSocket DB bridge (/api/internal/db-bridge)'
     required: false
     default: ''
   api-secret-key:
-    description: 'Optional API key for authenticated /api/health probe before preemptive VM suspend'
+    description: 'API key for authenticated /api/health probe and Tier-2 WebSocket DB bridge authentication'
     required: false
     default: ''
 
@@ -171,10 +171,24 @@ runs:
                   if (c !== "200") return `http_${c}`;
                   try {
                     const h = JSON.parse(raw || "{}");
-                    if (typeof h.active_http_requests === "number" && typeof h.seconds_since_last_request === "number") {
-                      return (h.active_http_requests === 0 && h.seconds_since_last_request >= 120)
+                    if (!h || typeof h !== "object" || Array.isArray(h)) return "missing_fields";
+                    if (
+                      typeof h.active_http_requests === "number" &&
+                      Number.isFinite(h.active_http_requests) &&
+                      typeof h.seconds_since_last_request === "number" &&
+                      Number.isFinite(h.seconds_since_last_request)
+                    ) {
+                      let bridgeSockets = (typeof h.active_db_bridge_sockets === "number" && Number.isFinite(h.active_db_bridge_sockets))
+                        ? h.active_db_bridge_sockets
+                        : 0;
+                      for (const [k, v] of Object.entries(h)) {
+                        if (/bridge.*socket/i.test(k) && typeof v === "number" && Number.isFinite(v) && v > bridgeSockets) {
+                          bridgeSockets = v;
+                        }
+                      }
+                      return (h.active_http_requests === 0 && h.seconds_since_last_request >= 120 && bridgeSockets <= 0)
                         ? "idle"
-                        : `busy:active=${h.active_http_requests},idle_s=${h.seconds_since_last_request}`;
+                        : `busy:active=${h.active_http_requests},idle_s=${h.seconds_since_last_request},bridge=${bridgeSockets}`;
                     }
                     return "missing_fields";
                   } catch (_) { return "parse_error"; }
@@ -195,8 +209,10 @@ runs:
                   const pubEval = evalHealth(process.argv[2], process.argv[3]);
                   const locEval = evalHealth(localHc, localHb);
                   let httpSt = "skipped_unreachable";
-                  if (pubEval === "idle" || (pubEval && pubEval.startsWith("busy:"))) httpSt = pubEval;
-                  else if (locEval === "idle" || (locEval && locEval.startsWith("busy:"))) httpSt = locEval;
+                  if (pubEval && pubEval.startsWith("busy:")) httpSt = pubEval;
+                  else if (locEval && locEval.startsWith("busy:")) httpSt = locEval;
+                  else if (pubEval === "idle") httpSt = pubEval;
+                  else if (locEval === "idle") httpSt = locEval;
                   else if (pubEval || locEval) httpSt = `unknown:${pubEval || locEval}`;
                   console.log(`${dbSt}|${wSt}|${httpSt}|${exitCode}`);
                 } catch (_) {
@@ -290,7 +306,7 @@ runs:
         path: ~/.cache/cloudflared
         key: ${{ runner.os }}-cloudflared-linux-amd64-2026.11.1
 
-    - name: 2. Install verified cloudflared, launch Cloudflare Access TCP Tunnel & Probe PostgreSQL
+    - name: 2. Establish Verified 3-Tier PostgreSQL DB Bridge (WS Default / CF Access TCP Override)
       shell: bash
       env:
         IB_API_KEY: ${{ inputs.instabox-api-key }}
@@ -299,80 +315,54 @@ runs:
         SKIP_TUNNEL: ${{ inputs.skip-tunnel }}
         CF_ACCESS_CLIENT_ID: ${{ inputs.cf-access-client-id }}
         CF_ACCESS_CLIENT_SECRET: ${{ inputs.cf-access-client-secret }}
+        APP_PUBLIC_URL: ${{ inputs.app-public-url }}
+        API_SECRET_KEY: ${{ inputs.api-secret-key }}
       run: |
         set -eo pipefail
-        if [ -z "${CF_ACCESS_CLIENT_ID}" ] || [ -z "${CF_ACCESS_CLIENT_SECRET}" ]; then
-          echo "24/7 dedicated VPS mode (CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET unset) — skipping cloudflared and passing DATABASE_URL directly through."
-          exit 0
-        fi
-        EFFECTIVE_DB_HOSTNAME="${DB_HOSTNAME:-db.hymum.com}"
-        CLOUDFLARED_VERSION="2026.11.1"
-        CLOUDFLARED_DEB_SHA256="744ce90be92adb361103d51c85f78646314c47e4a68bbaadfe12ab5acc16c9b6"
-        CLOUDFLARED_CACHE_DIR="${HOME}/.cache/cloudflared"
-        CLOUDFLARED_CACHE_BIN="${CLOUDFLARED_CACHE_DIR}/cloudflared-linux-amd64"
+        export INSTABOX_API_KEY="${IB_API_KEY}"
+        export INSTABOX_MACHINE_ID="${IB_MACHINE_ID}"
 
-        if ! command -v cloudflared &> /dev/null; then
-          if [ -x "${CLOUDFLARED_CACHE_BIN}" ]; then
-            echo "Restoring cached cloudflared-linux-amd64 (${CLOUDFLARED_VERSION}) binary..."
-            sudo install -m 0755 "${CLOUDFLARED_CACHE_BIN}" /usr/local/bin/cloudflared
-          else
-            echo "Downloading pinned cloudflared ${CLOUDFLARED_VERSION} (.deb) and verifying SHA-256..."
-            curl -fsSL --max-time 60 --output /tmp/cloudflared.deb "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64.deb"
-            echo "${CLOUDFLARED_DEB_SHA256}  /tmp/cloudflared.deb" | sha256sum -c -
-            sudo dpkg -i /tmp/cloudflared.deb > /dev/null 2>&1
-            rm -f /tmp/cloudflared.deb
-            mkdir -p "${CLOUDFLARED_CACHE_DIR}"
-            cp "$(command -v cloudflared)" "${CLOUDFLARED_CACHE_BIN}"
-            chmod +x "${CLOUDFLARED_CACHE_BIN}"
+        if [ -n "${CF_ACCESS_CLIENT_ID}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET}" ]; then
+          EFFECTIVE_DB_HOSTNAME="${DB_HOSTNAME:-db.hymum.com}"
+          CLOUDFLARED_VERSION="2026.11.1"
+          CLOUDFLARED_DEB_SHA256="744ce90be92adb361103d51c85f78646314c47e4a68bbaadfe12ab5acc16c9b6"
+          CLOUDFLARED_CACHE_DIR="${HOME}/.cache/cloudflared"
+          CLOUDFLARED_CACHE_BIN="${CLOUDFLARED_CACHE_DIR}/cloudflared-linux-amd64"
+
+          if ! command -v cloudflared &> /dev/null; then
+            if [ -x "${CLOUDFLARED_CACHE_BIN}" ]; then
+              echo "Restoring cached cloudflared-linux-amd64 (${CLOUDFLARED_VERSION}) binary (Tier-1 override -> ${EFFECTIVE_DB_HOSTNAME})..."
+              sudo install -m 0755 "${CLOUDFLARED_CACHE_BIN}" /usr/local/bin/cloudflared
+            else
+              echo "Downloading pinned cloudflared ${CLOUDFLARED_VERSION} (.deb) and verifying SHA-256 (Tier-1 override -> ${EFFECTIVE_DB_HOSTNAME})..."
+              curl -fsSL --max-time 60 --output /tmp/cloudflared.deb "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64.deb"
+              echo "${CLOUDFLARED_DEB_SHA256}  /tmp/cloudflared.deb" | sha256sum -c -
+              sudo dpkg -i /tmp/cloudflared.deb > /dev/null 2>&1
+              rm -f /tmp/cloudflared.deb
+              mkdir -p "${CLOUDFLARED_CACHE_DIR}"
+              cp "$(command -v cloudflared)" "${CLOUDFLARED_CACHE_BIN}"
+              chmod +x "${CLOUDFLARED_CACHE_BIN}"
+            fi
           fi
         fi
 
         if [ "${SKIP_TUNNEL}" = "true" ]; then
-          echo "Skipping persistent background cloudflared tunnel (managed per-phase by Node)."
+          echo "Skipping persistent background DB tunnel (managed per-phase by Node)."
           exit 0
         fi
 
-        # Pass Cloudflare Access Service Token via environment variables (NEVER CLI argv / ps aux)
-        CF_ACCESS_ARGS=(access tcp --hostname "${EFFECTIVE_DB_HOSTNAME}" --url 127.0.0.1:5432)
-        export TUNNEL_SERVICE_TOKEN_ID="${CF_ACCESS_CLIENT_ID}"
-        export TUNNEL_SERVICE_TOKEN_SECRET="${CF_ACCESS_CLIENT_SECRET}"
-
-        CLOUDFLARED_LOG="/tmp/cloudflared.log"
-        (umask 077 && : > "${CLOUDFLARED_LOG}")
-
-        echo "Starting Cloudflare TCP proxy to ${EFFECTIVE_DB_HOSTNAME} on 127.0.0.1:5432..."
-        cloudflared "${CF_ACCESS_ARGS[@]}" >> "${CLOUDFLARED_LOG}" 2>&1 &
-        CLOUDFLARED_PID=$!
-        (umask 077 && printf '%s\n' "${CLOUDFLARED_PID}" > /tmp/pae-cloudflared.pid)
+        TUNNEL_MOD_PATH="${GITHUB_ACTION_PATH:+${GITHUB_ACTION_PATH}/../../../scripts/lib/taxonomy-harvester-tunnel.mjs}"
+        TUNNEL_MOD_PATH="${TUNNEL_MOD_PATH:-${GITHUB_WORKSPACE:-.}/scripts/lib/taxonomy-harvester-tunnel.mjs}"
 
         set +e
-        echo "Verifying end-to-end PostgreSQL responsiveness over Cloudflare Tunnel (127.0.0.1:5432 -> ${EFFECTIVE_DB_HOSTNAME})..."
-        HANDSHAKE_OK=false
-        for i in {1..20}; do
-          if node -e '
-            const net = require("node:net");
-            const sock = net.connect({ host: "127.0.0.1", port: 5432, timeout: 1500 }, () => {
-              sock.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47]));
-            });
-            sock.on("data", (buf) => {
-              sock.destroy();
-              process.exit(buf.length > 0 && (buf[0] === 0x4e || buf[0] === 0x53) ? 0 : 1);
-            });
-            sock.on("timeout", () => { sock.destroy(); process.exit(1); });
-            sock.on("error", () => { sock.destroy(); process.exit(1); });
-          ' 2>/dev/null; then
-            echo "✅ End-to-end PostgreSQL tunnel verified and responsive on 127.0.0.1:5432 in ${i}s!"
-            HANDSHAKE_OK=true
-            exit 0
-          fi
-          sleep 1
-        done
+        echo "Launching verified 3-tier PostgreSQL DB bridge via ${TUNNEL_MOD_PATH}..."
+        node "${TUNNEL_MOD_PATH}"
+        BRIDGE_EXIT=$?
 
-        if [ "${HANDSHAKE_OK}" != "true" ] && [ -n "${IB_API_KEY}" ]; then
+        if [ "${BRIDGE_EXIT}" -ne 0 ] && [ -n "${IB_API_KEY}" ]; then
           IB_MACHINE_ID="${IB_MACHINE_ID:-m_agq2t32m5xv5joj67rqoze5h4u}"
-          echo "⚠️ Initial 20s probe failed. Running emergency InstaBox live-state wake & PG16 readiness recovery on ${IB_MACHINE_ID}..."
-          TUNNEL_MOD_PATH="${GITHUB_ACTION_PATH:+${GITHUB_ACTION_PATH}/../../../scripts/lib/taxonomy-harvester-tunnel.mjs}"
-          TUNNEL_MOD_PATH="${TUNNEL_MOD_PATH:-${GITHUB_WORKSPACE:-.}/scripts/lib/taxonomy-harvester-tunnel.mjs}"
+          export INSTABOX_MACHINE_ID="${IB_MACHINE_ID}"
+          echo "⚠️ Initial DB bridge launch failed (exit=${BRIDGE_EXIT}). Running emergency InstaBox live-state wake & PG16 readiness recovery on ${IB_MACHINE_ID}..."
           node --input-type=module -e '
             import path from "node:path";
             import { pathToFileURL } from "node:url";
@@ -387,42 +377,27 @@ runs:
             console.log(`✅ Emergency wake recovery ready (state=${res.finalState}, wakeAttempts=${res.wakeAttempts}, pgProbeAttempts=${res.pgProbeAttempts}).`);
           ' "${TUNNEL_MOD_PATH}" || true
 
-          echo "Re-probing PostgreSQL wire protocol after machine wakeup & PG16 readiness confirmation..."
-          for i in {1..15}; do
-            if node -e '
-              const net = require("node:net");
-              const sock = net.connect({ host: "127.0.0.1", port: 5432, timeout: 1500 }, () => {
-                sock.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47]));
-              });
-              sock.on("data", (buf) => {
-                sock.destroy();
-                process.exit(buf.length > 0 && (buf[0] === 0x4e || buf[0] === 0x53) ? 0 : 1);
-              });
-              sock.on("timeout", () => { sock.destroy(); process.exit(1); });
-              sock.on("error", () => { sock.destroy(); process.exit(1); });
-            ' 2>/dev/null; then
-              echo "✅ End-to-end PostgreSQL tunnel verified and responsive after wakeup retry in ${i}s!"
-              HANDSHAKE_OK=true
-              exit 0
-            fi
-            sleep 1
-          done
+          echo "Retrying 3-tier PostgreSQL DB bridge after emergency InstaBox wake recovery..."
+          node "${TUNNEL_MOD_PATH}"
+          BRIDGE_EXIT=$?
         fi
 
-        if [ "${HANDSHAKE_OK}" != "true" ]; then
-          echo "❌ FATAL: Remote PostgreSQL handshake over Cloudflare Tunnel (127.0.0.1:5432 -> ${EFFECTIVE_DB_HOSTNAME}) failed to respond."
-          echo "--- Diagnostic Information ---"
-          echo "cloudflared processes:"
-          ps -eo pid,ppid,user,stat,etime,comm | grep "[c]loudflared" || echo "No running cloudflared process found!"
-          echo "cloudflared log tail (redacted):"
-          if [ -f "${CLOUDFLARED_LOG}" ]; then
-            tail -n 30 "${CLOUDFLARED_LOG}" | sed -E 's/(CF-Access-Client-Secret|TUNNEL_SERVICE_TOKEN_SECRET|secret|token|Bearer)[[:space:]:=]+[^[:space:]"'\'',;]+/\1=[REDACTED]/gi' || true
-          fi
-          echo "Network listening ports:"
-          netstat -tulpn 2>/dev/null | grep 5432 || ss -tulpn 2>/dev/null | grep 5432 || echo "Port 5432 not listening!"
-          echo "------------------------------"
-          if [ -n "${CLOUDFLARED_PID:-}" ]; then
-            kill "${CLOUDFLARED_PID}" 2>/dev/null || true
+        if [ "${BRIDGE_EXIT}" -ne 0 ]; then
+          echo "❌ FATAL: Remote PostgreSQL database bridge failed to respond (exit=${BRIDGE_EXIT})." >&2
+          echo "--- Diagnostic Information (Redacted) ---" >&2
+          for LOG_FILE in /tmp/pae-db-tunnel.log /tmp/cloudflared.log; do
+            if [ -f "${LOG_FILE}" ]; then
+              echo "${LOG_FILE} tail (redacted):" >&2
+              tail -n 30 "${LOG_FILE}" | sed -E \
+                -e 's/(CF-Access-Client-Secret|TUNNEL_SERVICE_TOKEN_SECRET|API_SECRET_KEY|x-api-key|Authorization|secret|token|Bearer)[[:space:]:=]+[^[:space:]"'\'',;]+/\1=[REDACTED]/gi' \
+                -e 's|(postgres(ql)?://)[^[:space:]@]+@|\1[REDACTED]@|gi' >&2 || true
+            fi
+          done
+          echo "Network listening ports (5432):" >&2
+          (netstat -tulpn 2>/dev/null || ss -tulpn 2>/dev/null || true) | grep 5432 >&2 || echo "Port 5432 not listening!" >&2
+          echo "-----------------------------------------" >&2
+          if [ -f /tmp/pae-cloudflared.pid ]; then
+            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
             rm -f /tmp/pae-cloudflared.pid
           fi
           exit 1
