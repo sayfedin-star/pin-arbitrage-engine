@@ -41,6 +41,7 @@ import { runPhase3aCreatorsDomainsPg16Tests } from './helpers/phase3a-creators-d
 import { runPhase3bDomainIntelligencePg16Tests } from './helpers/phase3b-domain-intelligence-pg16-tests.mjs';
 import { runPhase4FreshWorkspacePg16Tests } from './helpers/phase4-fresh-workspace-pg16-tests.mjs';
 import { runV6SevenTrackPg16Tests } from './helpers/v6-seven-track-pg16-tests.mjs';
+import { runWsDbBridgePg16Tests } from './helpers/ws-db-bridge-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -154,5 +155,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves V6 7-Track Overhaul on real PG16: Zero-DDL 36/5 lock, display-parity numeric domain filters, Watchlist domain bridge + 3-tier Activity + bulk reaping, 3-case uncapped >10M+1 retention & 20-shard modulo-20 planners', async () => {
     await runV6SevenTrackPg16Tests(sql);
+  });
+
+  it('proves zero-dependency RFC 6455 WebSocket DB Bridge end-to-end on real PG16: 8-byte SSL handshake, 16 concurrent pooled queries, health double-lock & 2 MiB payload streaming', async () => {
+    await runWsDbBridgePg16Tests(sql, DATABASE_URL);
   });
 });

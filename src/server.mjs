@@ -35,6 +35,7 @@ import {
   registerRouteMethodTracker,
   registerInternalServerRoutes
 } from './http/server-routing-errors.mjs';
+import { attachDbWsBridge } from './http/db-ws-bridge.mjs';
 
 /**
  * Concurrency-limited, bounded in-memory background task queue (p-limit(4), maxPending=250).
@@ -187,10 +188,17 @@ export function createFastifyApp(customEnv = {}) {
   });
   app.addHook('onResponse', async (request) => { releaseActiveRequest(request); });
   app.addHook('onRequestAbort', async (request) => { releaseActiveRequest(request); });
-  const getHttpActivityStats = () => ({
-    active_http_requests: activeHttpRequests,
-    seconds_since_last_request: Math.max(0, Math.floor((activityNowFn() - lastRequestAtMs) / 1000))
-  });
+  let dbWsBridge = null;
+  const getHttpActivityStats = () => {
+    const activeBridge = dbWsBridge ? dbWsBridge.getActiveCount() : 0;
+    return {
+      active_http_requests: activeHttpRequests,
+      active_db_bridge_sockets: activeBridge,
+      seconds_since_last_request: activeBridge > 0
+        ? 0
+        : Math.max(0, Math.floor((activityNowFn() - lastRequestAtMs) / 1000))
+    };
+  };
 
   const isProcessTestRuntime = (
     Boolean(globalThis.__PAE_TEST_MODE__) ||
@@ -258,6 +266,11 @@ export function createFastifyApp(customEnv = {}) {
     if (customEnv.SESSION_HMAC_SECRET === undefined) env.SESSION_HMAC_SECRET = '';
   }
 
+  dbWsBridge = attachDbWsBridge(app.server, {
+    env,
+    onActivity: () => { lastRequestAtMs = activityNowFn(); }
+  });
+
   const configuredMaxPending = customEnv.MAX_QUEUE_PENDING ?? customEnv.QUEUE_MAX_PENDING;
   const taskQueue = customEnv.TASK_QUEUE instanceof AsyncTaskQueue
     ? customEnv.TASK_QUEUE
@@ -266,7 +279,20 @@ export function createFastifyApp(customEnv = {}) {
       : serverBackgroundTaskQueue);
   app.decorate('taskQueue', taskQueue);
 
+  app.addHook('preClose', async () => {
+    try {
+      dbWsBridge?.closeAll?.();
+    } catch (bErr) {
+      console.warn('[server.mjs preClose db-ws-bridge warning]:', bErr?.message || bErr);
+    }
+  });
+
   app.addHook('onClose', async () => {
+    try {
+      dbWsBridge?.closeAll?.();
+    } catch (bErr) {
+      console.warn('[server.mjs onClose db-ws-bridge warning]:', bErr?.message || bErr);
+    }
     try {
       await taskQueue.drain(4000);
     } catch (qErr) {

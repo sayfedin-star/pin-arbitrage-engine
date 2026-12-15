@@ -297,7 +297,10 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
     const isAuthenticated = request.authMode === 'api_key' || request.authMode === 'session';
     const rawActivity = typeof getHttpActivityStats === 'function' ? getHttpActivityStats() : null;
     const activeHttpRequests = Math.max(0, Math.trunc(Number(rawActivity?.active_http_requests) || 0));
-    const secondsSinceLastRequest = Math.max(0, Math.trunc(Number(rawActivity?.seconds_since_last_request) || 0));
+    const activeDbBridgeSockets = Math.max(0, Math.trunc(Number(rawActivity?.active_db_bridge_sockets) || 0));
+    const secondsSinceLastRequest = activeDbBridgeSockets > 0
+      ? 0
+      : Math.max(0, Math.trunc(Number(rawActivity?.seconds_since_last_request) || 0));
 
     appendVaryHeader(reply, 'Cookie, Authorization, x-api-key');
 
@@ -313,6 +316,7 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
       if (isLoopbackIp(rawPeerIp) && isLoopbackIp(request.ip) && !hasProxyHeader) {
         unauthPayload.commit = getGitCommitSha(false, env);
         unauthPayload.active_http_requests = activeHttpRequests;
+        unauthPayload.active_db_bridge_sockets = activeDbBridgeSockets;
         unauthPayload.seconds_since_last_request = secondsSinceLastRequest;
       }
       return sendNoStoreReply(reply, isHealthy ? 200 : 503, 'application/json', unauthPayload);
@@ -330,6 +334,7 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
       commit: getGitCommitSha(false, env),
       uptime_seconds: Math.floor(process.uptime()),
       active_http_requests: activeHttpRequests,
+      active_db_bridge_sockets: activeDbBridgeSockets,
       seconds_since_last_request: secondsSinceLastRequest,
       background_queue: {
         pending: taskQueue.pending,
