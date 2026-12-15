@@ -96,12 +96,16 @@ jobs:
 
       - name: 3b. Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
           machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
 
       - name: 4. Execute Fleet Orchestrator & Dispatcher
         id: dispatcher
@@ -148,6 +152,15 @@ jobs:
           fi
           export TARGET_ACCOUNT TARGET_BOARDS
           node scripts/creator-fleet.mjs --stage=dispatch
+
+      - name: 5. Safety Cleanup (Zero Orphan Tunnel PIDs)
+        if: always()
+        run: |
+          if [ -f /tmp/pae-cloudflared.pid ]; then
+            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
+            rm -f /tmp/pae-cloudflared.pid
+          fi
+          pkill -f "cloudflared access tcp" 2>/dev/null || true
 
   # ============================================================================
   # STAGE 1: Concurrent Distributed Fleet Matrix (1..20 Dynamic Workers)
@@ -196,12 +209,16 @@ jobs:
 
       - name: 4b. Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
           machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
           skip-wakeup: 'true'
 
       - name: 5. Execute Fleet Worker
@@ -254,6 +271,15 @@ jobs:
           export TARGET_ACCOUNT TARGET_BOARDS
           node scripts/creator-velocity-crawler.mjs
 
+      - name: 6. Safety Cleanup (Zero Orphan Tunnel PIDs)
+        if: always()
+        run: |
+          if [ -f /tmp/pae-cloudflared.pid ]; then
+            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
+            rm -f /tmp/pae-cloudflared.pid
+          fi
+          pkill -f "cloudflared access tcp" 2>/dev/null || true
+
   # ============================================================================
   # STAGE 2: Fleet Velocity & Report Consolidation Engine (~10s)
   # ============================================================================
@@ -288,12 +314,16 @@ jobs:
 
       - name: 3b. Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
           machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
           skip-wakeup: 'true'
 
       - name: 4. Execute Consolidation & Report Engine
@@ -365,3 +395,12 @@ jobs:
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             echo "⚠️ Non-2xx response from post-crawl fan-out (non-fatal): $(head -c 200 /tmp/post-crawl-fanout.out 2>/dev/null || true)"
           fi
+
+      - name: 6. Safety Cleanup (Zero Orphan Tunnel PIDs)
+        if: always()
+        run: |
+          if [ -f /tmp/pae-cloudflared.pid ]; then
+            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
+            rm -f /tmp/pae-cloudflared.pid
+          fi
+          pkill -f "cloudflared access tcp" 2>/dev/null || true
