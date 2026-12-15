@@ -48,6 +48,7 @@ import {
   resetWakeOrchestratorState,
   triggerInstaBoxWake,
   handleWakeStatusRequest,
+  isWebSocketUpgradeRequest,
   forwardAuthorizedOriginRequest
 } from './origin-proxy.mjs';
 
@@ -242,7 +243,7 @@ export default {
     // D. Access denied — stop here without waking or contacting origin
     if (!isAuthorized) {
       const acceptHeader = request.headers.get('accept') || '';
-      if (url.pathname.startsWith('/api/') || acceptHeader.includes('application/json')) {
+      if (url.pathname.startsWith('/api/') || isWebSocketUpgradeRequest(request) || acceptHeader.includes('application/json')) {
         return new Response(JSON.stringify({
           success: false,
           error: 'UNAUTHORIZED',

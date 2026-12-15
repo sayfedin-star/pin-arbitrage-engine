@@ -102,12 +102,16 @@ jobs:
 
       - name: 3b. Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
           machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
           skip-wakeup: ${{ inputs.skip_wakeup || 'false' }}
 
       - name: 4. Plan Due WHOIS & ads.txt Workload
@@ -172,12 +176,16 @@ jobs:
 
       - name: 3b. Connect InstaBox DB Tunnel (VM Already Awake)
         uses: ./.github/actions/setup-instabox-db
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
           machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
           skip-wakeup: 'true'
 
       - name: 4. Run Domain Intelligence Shard (WHOIS / ads.txt)
@@ -236,12 +244,16 @@ jobs:
 
       - name: 3b. Connect InstaBox DB Tunnel (VM Already Awake)
         uses: ./.github/actions/setup-instabox-db
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
           machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
           skip-wakeup: 'true'
 
       - name: 4. Recompute Domain Intelligence Rollup

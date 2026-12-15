@@ -247,6 +247,10 @@ export async function handleWakeStatusRequest({ url, machineId, apiKey, secretKe
   });
 }
 
+export function isWebSocketUpgradeRequest(request) {
+  return String(request?.headers?.get('upgrade') || '').trim().toLowerCase() === 'websocket';
+}
+
 export async function forwardAuthorizedOriginRequest({
   request,
   url,
@@ -265,19 +269,22 @@ export async function forwardAuthorizedOriginRequest({
   const acceptHeader = request.headers.get('accept') || '';
   const isApi = url.pathname.startsWith('/api/');
   const isHealthProbe = url.pathname === '/api/health';
-  const isBrowserNavigation = !isApi && (
+  const isWebSocketUpgrade = isWebSocketUpgradeRequest(request);
+  const isBrowserNavigation = !isApi && !isWebSocketUpgrade && (
     request.mode === 'navigate' ||
     acceptHeader.includes('text/html') ||
     ((methodUpper === 'GET' || methodUpper === 'HEAD') && !acceptHeader.includes('application/json'))
   );
-  const timeoutMs = isHealthProbe
-    ? HEALTH_PROBE_TIMEOUT_MS
-    : (isBrowserNavigation ? NAV_INITIAL_TIMEOUT_MS : ORIGIN_FULL_TIMEOUT_MS);
+  const timeoutMs = isWebSocketUpgrade
+    ? ORIGIN_FULL_TIMEOUT_MS
+    : (isHealthProbe ? HEALTH_PROBE_TIMEOUT_MS : (isBrowserNavigation ? NAV_INITIAL_TIMEOUT_MS : ORIGIN_FULL_TIMEOUT_MS));
 
+  const handshakeAc = new AbortController();
+  const handshakeTimer = setTimeout(() => handshakeAc.abort(), timeoutMs);
   try {
     const originRequest = new Request(request, {
       headers: originHeaders,
-      signal: AbortSignal.timeout(timeoutMs)
+      signal: handshakeAc.signal
     });
     response = await fetch(originRequest);
     if (TUNNEL_DOWN_STATUSES.has(response.status)) {
@@ -285,17 +292,19 @@ export async function forwardAuthorizedOriginRequest({
     }
   } catch (_) {
     isDown = true;
+  } finally {
+    clearTimeout(handshakeTimer);
   }
 
   if (!isDown && response) {
     return response;
   }
 
-  const vpsAwake = !isHealthProbe ? await probeOriginHealth(url.origin, secretKeyToInject) : false;
+  const vpsAwake = (!isHealthProbe && !isWebSocketUpgrade) ? await probeOriginHealth(url.origin, secretKeyToInject) : false;
 
   if (vpsAwake) {
     let effectiveTimeoutMs = timeoutMs;
-    const canRetrySafeRequest = (methodUpper === 'GET' || methodUpper === 'HEAD') && (
+    const canRetrySafeRequest = !isWebSocketUpgrade && (methodUpper === 'GET' || methodUpper === 'HEAD') && (
       !response || TUNNEL_DOWN_STATUSES.has(response.status)
     );
 
@@ -319,7 +328,7 @@ export async function forwardAuthorizedOriginRequest({
     if (response) {
       return response;
     }
-    const isJsonRequest = isApi || acceptHeader.includes('application/json');
+    const isJsonRequest = isApi || isWebSocketUpgrade || acceptHeader.includes('application/json');
     if (isJsonRequest) {
       return new Response(JSON.stringify({
         success: false,
@@ -341,7 +350,7 @@ export async function forwardAuthorizedOriginRequest({
 
   let wakeInfo = lastWakeResult;
   if (apiKey) {
-    const isHtmlVisit = !isApi && !acceptHeader.includes('application/json');
+    const isHtmlVisit = !isApi && !isWebSocketUpgrade && !acceptHeader.includes('application/json');
     if (isHtmlVisit) {
       wakeInfo = await triggerInstaBoxWake(machineId, apiKey);
     } else {
@@ -354,7 +363,7 @@ export async function forwardAuthorizedOriginRequest({
     }
   }
 
-  if (isApi || acceptHeader.includes('application/json')) {
+  if (isApi || isWebSocketUpgrade || acceptHeader.includes('application/json')) {
     const retrySec = wakeInfo?.retryAfterSeconds || 3;
     const isCooldown = wakeInfo?.errorCode === 'machine_cooldown';
     return new Response(JSON.stringify({
