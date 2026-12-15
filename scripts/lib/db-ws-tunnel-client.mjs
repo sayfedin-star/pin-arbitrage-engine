@@ -3,12 +3,13 @@
  *
  * Bare-Node zero-dependency loopback TCP -> RFC 6455 WS/WSS PostgreSQL tunnel client,
  * 8-byte PostgreSQL SSL wire handshake probe, loopback DSN detector, and secret redactor.
- * Imports ONLY Node built-ins + Layer-0 `src/lib/ws-frame-codec.mjs` (0 third-party deps).
+ * Imports ONLY Node built-ins + Layer-0 `src/lib/ws-frame-codec.mjs` & `src/lib/ci-redaction.mjs` (0 third-party deps).
  */
 
 import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
+import { redactCredentialSecrets } from '../../src/lib/ci-redaction.mjs';
 import {
   WS_OPCODE,
   WS_CLOSE_CODE,
@@ -44,15 +45,7 @@ const waitMs = (ms) => new Promise((resolve) => { const t = setTimeout(resolve, 
  * Redacts credentials, tokens, and PostgreSQL DSNs from tunnel logs and diagnostics.
  */
 export function redactTunnelSecrets(text) {
-  if (!text || typeof text !== 'string') return '';
-  return text
-    .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '[REDACTED_DATABASE_URL]')
-    .replace(/(Bearer\s+)[A-Za-z0-9_.+/=-]{8,}/gi, '$1[REDACTED_TOKEN]')
-    .replace(/\bibk_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_INSTABOX_KEY]')
-    .replace(
-      /\b((?:x-api-key|api_secret_key|api_secret_key_prev|cf_access_client_secret|cf-access-client-secret|tunnel_service_token_secret|instabox_api_key|ib_api_key|password|passwd|pwd|secret|token)\s*[=:]\s*)[^\s,;'"&]+/gi,
-      '$1[REDACTED]'
-    );
+  return redactCredentialSecrets(text);
 }
 
 /**
@@ -422,11 +415,13 @@ export async function createDbWsTunnelServer({
         expectMasked: false,
         maxFrameBytes,
         onData(payload) {
-          if (cleanedUp) return;
+          if (cleanedUp || localSocket.destroyed || !localSocket.writable) return false;
           heartbeat?.markActivity();
-          if (!localSocket.destroyed && localSocket.writable && !localSocket.write(payload) && !upstream.destroyed) {
-            upstream.pause();
+          if (!localSocket.write(payload)) {
+            if (!upstream.destroyed) upstream.pause();
+            return false;
           }
+          return true;
         },
         onPing(payload) {
           if (cleanedUp) return;
@@ -440,7 +435,13 @@ export async function createDbWsTunnelServer({
         onProtocolError(code) { cleanup(code); }
       });
 
-      localSocket.on('drain', () => { if (!cleanedUp && upstream && !upstream.destroyed) upstream.resume(); });
+      localSocket.on('drain', () => {
+        if (cleanedUp) return;
+        const canContinue = parser.resume();
+        if (canContinue && !cleanedUp && upstream && !upstream.destroyed && !localSocket.writableNeedDrain) {
+          upstream.resume();
+        }
+      });
       upstream.on('drain', () => { if (!cleanedUp && !localSocket.destroyed) localSocket.resume(); });
       localSocket.on('data', (chunk) => {
         if (cleanedUp || !upstream || upstream.destroyed || !upstream.writable) return;
@@ -452,7 +453,7 @@ export async function createDbWsTunnelServer({
 
       if (res.trailing && res.trailing.length > 0 && !cleanedUp) parser.feed(res.trailing);
       if (!cleanedUp && (upstream.destroyed || upstream.readableEnded)) { cleanup(); return; }
-      if (!cleanedUp && !upstream.destroyed && !localSocket.writableNeedDrain) upstream.resume();
+      if (!cleanedUp && !upstream.destroyed && !parser.paused && !localSocket.writableNeedDrain) upstream.resume();
       if (!cleanedUp && !localSocket.destroyed && !upstream.writableNeedDrain) localSocket.resume();
     }).catch(() => cleanup());
   });

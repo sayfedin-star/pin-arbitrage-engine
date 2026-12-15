@@ -7,6 +7,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { RESERVED_KEYWORD_ROUTE_SEGMENTS } from '../domain/keyword-slug.mjs';
+import { redactCredentialSecrets } from '../lib/ci-redaction.mjs';
 import { isValidPinId, clampLimit, normalizePath } from '../lib/validators.mjs';
 import { createEdgeCachePrimitives } from './edge-cache.mjs';
 import { appendVaryHeader } from './compression.mjs';
@@ -62,16 +63,7 @@ export const RESERVED_KEYWORD_SLUGS = RESERVED_KEYWORD_ROUTE_SEGMENTS;
 
 // Zero-Trust Security & Credential Redaction Sanitizer
 export function redactSecrets(str) {
-  if (!str || typeof str !== 'string') return '';
-  return str
-    .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '[REDACTED_DATABASE_URL]')
-    .replace(/(Bearer\s+)[A-Za-z0-9_.+/=-]{12,}/gi, '$1[REDACTED_TOKEN]')
-    .replace(/\bibk_[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_INSTABOX_KEY]')
-    .replace(/(gh[pousr]_[A-Za-z0-9_]{20,})/gi, '[REDACTED_GH_TOKEN]')
-    .replace(/(github_pat_[A-Za-z0-9_]{20,})/gi, '[REDACTED_GH_PAT]')
-    .replace(/(_pinterest_sess=)(?:"[^"]*"|'[^']*'|[^;\s"']+)/gi, '$1[REDACTED_COOKIE]')
-    .replace(/([?&](?:password|token|secret|apiKey|api_key|shield_pin|session_hmac_secret|api_secret_key_prev)=)[^&\s"']+/gi, '$1[REDACTED]')
-    .replace(/\b((?:password|passwd|pwd|shield_pin|session_hmac_secret|api_secret_key_prev|api_secret_key|admin_key|internal_ingest_key|instabox_api_key|github_token|cookie_encryption_key_prev|cookie_encryption_key|cf_access_client_secret|x-api-key)\s*[=:]\s*)[^\s,;'"&]+/gi, '$1[REDACTED]');
+  return redactCredentialSecrets(str);
 }
 
 export function getCorsHeaders(requestOrigin = null, env = {}) {

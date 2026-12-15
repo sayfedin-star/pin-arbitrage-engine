@@ -32,6 +32,65 @@ const GENERIC_DOMAIN_RE = new RegExp(
 );
 const HANDLE_TOKEN_RE = /(^|[\s([{"':,])@[a-zA-Z0-9_][a-zA-Z0-9._-]{1,63}\b/g;
 
+const SECRET_FIELD_NAMES = [
+  'password', 'passwd', 'pwd', 'secret', 'token',
+  'shield_pin', 'shield-pin',
+  'session_hmac_secret', 'session-hmac-secret',
+  'api_secret_key_prev', 'api-secret-key-prev',
+  'api_secret_key', 'api-secret-key',
+  'api_key', 'api-key', 'apikey', 'x-api-key', 'x_api_key',
+  'admin_key', 'admin-key',
+  'internal_ingest_key', 'internal-ingest-key',
+  'pae_internal_secret', 'pae-internal-secret',
+  'pin_arbitrage_secret', 'pin-arbitrage-secret',
+  'arbitrage_secret', 'arbitrage-secret',
+  'instabox_api_key', 'instabox-api-key', 'ib_api_key', 'ib-api-key',
+  'github_token', 'github-token', 'github_pat', 'github-pat', 'gh_token', 'gh-token',
+  'cookie_encryption_key_prev', 'cookie-encryption-key-prev',
+  'cookie_encryption_key', 'cookie-encryption-key',
+  'cf_access_client_id', 'cf-access-client-id',
+  'cf_access_client_secret', 'cf-access-client-secret',
+  'cf_authorization', 'cf-authorization',
+  'cf_access_jwt_assertion', 'cf-access-jwt-assertion',
+  'tunnel_service_token_id', 'tunnel-service-token-id',
+  'tunnel_service_token_secret', 'tunnel-service-token-secret',
+  'x-pae-edge-auth', 'x_pae_edge_auth',
+  'x-pae-csrf', 'x-csrf-token',
+  'pae_shield_auth', 'pae_session',
+  'pinterest_cookie_enc', 'pinterest_cookie'
+].join('|');
+
+const BEARER_TOKEN_RE = /(Bearer\s+)(?!\[REDACTED(?:_[A-Z0-9_]+)?\]|token(?:\s+(?:or|required|missing|invalid|header|must|is)\b))[^\s,;'"<>]+/gi;
+const AUTH_SCHEME_TOKEN_RE = /(\b(?:proxy-)?authorization["']?\s*[=:]\s*(?:["'])?(?:Basic|Digest|Token)\s+)(?!\[REDACTED(?:_[A-Z0-9_]+)?\])[^\s,;'"<>}]+/gi;
+const SECRET_QUERY_PARAM_RE = new RegExp(
+  `([?&](?:${SECRET_FIELD_NAMES})=)(?!\\[REDACTED(?:_[A-Z0-9_]+)?\\])[^&\\s"'<>]+`,
+  'gi'
+);
+const SECRET_KV_RE = new RegExp(
+  `\\b((?:${SECRET_FIELD_NAMES})["']?\\s*[=:]\\s*)(?!["']?\\[REDACTED(?:_[A-Z0-9_]+)?\\])(?:(["'])(?:(?!\\2)[^\\r\\n])+\\2|[^\\s,;'"&}]+)`,
+  'gi'
+);
+
+/**
+ * Pure zero-dependency credential & secret redactor shared across HTTP handlers,
+ * CI diagnostics, and the bare-Node database WebSocket tunnel/action closure.
+ */
+export function redactCredentialSecrets(str) {
+  if (!str || typeof str !== 'string') return '';
+  return str
+    .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '[REDACTED_DATABASE_URL]')
+    .replace(BEARER_TOKEN_RE, '$1[REDACTED_TOKEN]')
+    .replace(AUTH_SCHEME_TOKEN_RE, '$1[REDACTED_TOKEN]')
+    .replace(/\bibk_[A-Za-z0-9_-]{4,}\b/g, '[REDACTED_INSTABOX_KEY]')
+    .replace(/(gh[pousr]_[A-Za-z0-9_]{10,})/gi, '[REDACTED_GH_TOKEN]')
+    .replace(/(github_pat_[A-Za-z0-9_]{10,})/gi, '[REDACTED_GH_PAT]')
+    .replace(/(_pinterest_sess=)(?:"[^"]*"|'[^']*'|[^;\s"']+)/gi, '$1[REDACTED_COOKIE]')
+    .replace(SECRET_QUERY_PARAM_RE, '$1[REDACTED]')
+    .replace(SECRET_KV_RE, (_m, prefix, quote) => (
+      quote ? `${prefix}${quote}[REDACTED]${quote}` : `${prefix}[REDACTED]`
+    ));
+}
+
 function escapeRegex(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -188,7 +247,7 @@ export function redactText(text, {
   const raw = String(text ?? '');
   if (!raw || (!force && !isCiRedactionEnabled(env))) return raw;
 
-  let out = raw;
+  let out = redactCredentialSecrets(raw);
 
   const sortedKeywords = [...new Set(
     (Array.isArray(keywords) ? keywords : [])
