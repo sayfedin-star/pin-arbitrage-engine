@@ -35,8 +35,16 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
   it('scales Domain Intelligence planner & CLI across 1..20 dynamic shards with fail-closed bounds', async () => {
     assert.equal(MAX_DOMAIN_SHARDS, 20);
     assert.deepEqual(
-      [0, 1, 40, 46, 180, 450, 900, 2500].map((n) => computeDomainShardCount(n)),
-      [0, 1, 1, 2, 4, 10, 20, 20]
+      [0, -5, Number.NaN, null, undefined, 0.9].map((n) => computeDomainShardCount(n)),
+      [0, 0, 0, 0, 0, 0]
+    );
+    assert.deepEqual(
+      Array.from({ length: 19 }, (_, i) => computeDomainShardCount(i + 1)),
+      Array.from({ length: 19 }, (_, i) => i + 1)
+    );
+    assert.deepEqual(
+      [20, 25, 40, 46, 180, 200, 450, 900, 2500].map((n) => computeDomainShardCount(n)),
+      [20, 20, 20, 20, 20, 20, 20, 20, 20]
     );
 
     const arg20 = parseDomainEnrichArgs(['--mode=full', '--worker-total=20', '--worker-index=19'], {});
@@ -46,6 +54,10 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     const envArg = parseDomainEnrichArgs(['--mode=ads'], { WORKER_TOTAL: '15', WORKER_INDEX: '14' });
     assert.deepEqual([envArg.workerTotal, envArg.workerIndex], [15, 14]);
 
+    const zeroSql = createMockSql(() => [{ cnt: 0, needs_rollup: false }]);
+    const zeroPlan = await runDomainEnrichPlan(zeroSql, parseDomainEnrichArgs(['--plan', '--mode=full', '--workspace-id=1'], {}));
+    assert.deepEqual([zeroPlan.hasWork, zeroPlan.dueCount, zeroPlan.shardCount, zeroPlan.shards.length], [false, 0, 0, 0]);
+
     const bigSql = createMockSql(() => [{ cnt: 950, needs_rollup: false }]);
     const plan20 = await runDomainEnrichPlan(bigSql, parseDomainEnrichArgs(['--plan', '--mode=full', '--workspace-id=1'], {}));
     assert.deepEqual([plan20.hasWork, plan20.dueCount, plan20.shardCount, plan20.shards.length, plan20.needsRollup], [true, 950, 20, 20, true]);
@@ -53,7 +65,11 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     assert.deepEqual(plan20.shards[19], { worker_index: 19, worker_total: 20, shard_slot: 20 });
 
     const cappedPlan = await runDomainEnrichPlan(bigSql, parseDomainEnrichArgs(['--plan', '--mode=full', '--max-limit=200'], {}));
-    assert.deepEqual([cappedPlan.dueCount, cappedPlan.shardCount], [200, 5]);
+    assert.deepEqual([cappedPlan.dueCount, cappedPlan.shardCount, cappedPlan.shards.length], [200, 20, 20]);
+
+    const subCappedPlan = await runDomainEnrichPlan(bigSql, parseDomainEnrichArgs(['--plan', '--mode=full', '--max-limit=8'], {}));
+    assert.deepEqual([subCappedPlan.hasWork, subCappedPlan.dueCount, subCappedPlan.shardCount, subCappedPlan.shards.length], [true, 8, 8, 8]);
+    assert.deepEqual(subCappedPlan.shards[7], { worker_index: 7, worker_total: 8, shard_slot: 8 });
   });
 
   it('scales Taxonomy Harvester dynamically 1..20 across fanout, manual, cron & standalone triggers', () => {
@@ -84,9 +100,18 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     assert.deepEqual([liveFleet.ok, liveFleet.errors.length], [true, 0]);
 
     assert.equal(MAX_CREATOR_METRICS_SHARDS, 20);
-    assert.equal(computeCreatorMetricsShardCount(0), 0);
-    assert.equal(computeCreatorMetricsShardCount(25), 1);
-    assert.equal(computeCreatorMetricsShardCount(5000), MAX_CREATOR_METRICS_SHARDS);
+    assert.deepEqual(
+      [0, -3, Number.NaN, null, undefined, 0.5].map((n) => computeCreatorMetricsShardCount(n)),
+      [0, 0, 0, 0, 0, 0]
+    );
+    assert.deepEqual(
+      Array.from({ length: 19 }, (_, i) => computeCreatorMetricsShardCount(i + 1)),
+      Array.from({ length: 19 }, (_, i) => i + 1)
+    );
+    assert.deepEqual(
+      [20, 25, 50, 360, 600, 5000].map((n) => computeCreatorMetricsShardCount(n)),
+      [20, 20, 20, 20, 20, MAX_CREATOR_METRICS_SHARDS]
+    );
 
     // Negative synthetic regression assertions for validateFleetParallelismSpecs
     const badRes = validateFleetParallelismSpecs({

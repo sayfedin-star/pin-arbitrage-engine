@@ -244,7 +244,7 @@ export async function runPhase3bEnrichmentAndPerfPg16Tests(sql) {
     assert.deepEqual(await countDueByScopeSql(tx, ws1.id), { whoisDue: 0, adsDue: 0 }, '23h failed/protected domains must remain inside 24h cooldown');
     assert.equal((await probeDomainsDue(tx, { workspaceId: ws1.id })).has_due, false, 'probeDomainsDue(ws1) must be fresh at 23h');
     const plan23h = await runDomainEnrichPlan(tx, parseDomainEnrichArgs(['--plan', '--mode=all', `--workspace-id=${ws1.id}`], {}));
-    assert.deepEqual([plan23h.whoisDue, plan23h.adsDue, plan23h.hasWork], [0, 0, false], 'CLI --plan scoped to ws1 must see 0 due at 23h and never bleed ws2');
+    assert.deepEqual([plan23h.whoisDue, plan23h.adsDue, plan23h.hasWork, plan23h.shardCount], [0, 0, false, 0], 'CLI --plan scoped to ws1 must see 0 due at 23h and never bleed ws2');
 
     // At 25h: BOTH WHOIS failed & ads protected flip due simultaneously across due-SQL, probeDomainsDue & CLI --plan
     await tx`UPDATE public.domain_facts SET whois_checked_at = NOW() - INTERVAL '25 hours', updated_at = NOW() - INTERVAL '25 hours' WHERE domain = 'p3b4-cooldown-w.com';`;
@@ -252,7 +252,7 @@ export async function runPhase3bEnrichmentAndPerfPg16Tests(sql) {
     assert.deepEqual(await countDueByScopeSql(tx, ws1.id), { whoisDue: 1, adsDue: 1 }, '25h failed WHOIS & protected ads must both flip due');
     assert.equal((await probeDomainsDue(tx, { workspaceId: ws1.id })).has_due, true, 'probeDomainsDue(ws1) must flip due at 25h');
     const plan25h = await runDomainEnrichPlan(tx, parseDomainEnrichArgs(['--plan', '--mode=all', `--workspace-id=${ws1.id}`], {}));
-    assert.deepEqual([plan25h.whoisDue, plan25h.adsDue, plan25h.hasWork], [1, 1, true], 'CLI --plan scoped to ws1 must report 1 whoisDue & 1 adsDue at 25h');
+    assert.deepEqual([plan25h.whoisDue, plan25h.adsDue, plan25h.hasWork, plan25h.shardCount], [1, 1, true, 1], 'CLI --plan scoped to ws1 must report 1 whoisDue & 1 adsDue at 25h');
 
     // Workspace-scoped CLI runner on ws2 processes ONLY p3b4-ws2-only.com and never touches ws1
     const ranWs2Domains = [];

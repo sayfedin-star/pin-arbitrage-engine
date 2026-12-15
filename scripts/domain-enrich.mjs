@@ -47,10 +47,11 @@ const MODE_ALIASES = Object.freeze({
 });
 
 export function computeDomainShardCount(dueCount) {
-  const n = Math.max(0, Math.floor(Number(dueCount) || 0));
-  if (n === 0) return 0;
-  if (n <= 40) return 1;
-  return Math.min(MAX_DOMAIN_SHARDS, Math.max(1, Math.ceil(n / 45)));
+  const parsed = Number(dueCount);
+  if (!Number.isFinite(parsed)) return 0;
+  const n = Math.floor(parsed);
+  if (n <= 0) return 0;
+  return Math.min(MAX_DOMAIN_SHARDS, n);
 }
 
 function parseScopedIdArg(rawValue, label) {

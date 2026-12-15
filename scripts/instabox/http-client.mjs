@@ -3,7 +3,7 @@
  *
  * Self-contained L0 utilities for the InstaBox Operational Capsule (100% Node core):
  * - Deterministic 60-second time-bucketed CI idempotency keys (`ci-wake-<machineId>-<bucket60s>`)
- * - Strict `[60, 3600]` activity-lease TTL clamping
+ * - Strict `[60, 3600]` activity-lease TTL clamping & deterministic `1..64` ASCII lease-ID normalization
  * - `Retry-After` HTTP header (seconds & HTTP-date) and JSON retry-delay extraction
  * - Safe JSON HTTP client, shell-token sanitizer, commit SHA prefix matcher, and CLI arg parser
  */
@@ -16,6 +16,7 @@ export const INSTABOX_DEFAULTS = Object.freeze({
   defaultLeaseTtlSeconds: 3600,
   minLeaseTtlSeconds: 60,
   maxLeaseTtlSeconds: 3600,
+  maxLeaseIdLength: 64,
   maxCooldownWaitSec: 1320, // 22 minutes
   maxWakeAttempts: 3,
   wakeWaitSeconds: 25,
@@ -37,6 +38,10 @@ export const INSTABOX_DEFAULTS = Object.freeze({
 
 const SAFE_SHELL_TOKEN_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const SAFE_APP_DIR_RE = /^\/[a-zA-Z0-9._/-]{1,200}$/;
+const VALID_LEASE_ID_RE = /^[a-zA-Z0-9_](?:[a-zA-Z0-9_]|-(?=[a-zA-Z0-9_]))*$/;
+const LEASE_ID_HASH_LEN = 12;
+const MAX_LEASE_RUN_LEN = 20;
+const MAX_LEASE_PID_LEN = 12;
 const BOOLEAN_CLI_FLAGS = new Set(['json', 'skip-wakeup', 'skip-pg-probe', 'no-health-pulse']);
 
 export function waitMs(ms) {
@@ -77,15 +82,68 @@ export function buildCiWakeIdempotencyKey(machineId, nowMs = Date.now()) {
   return `ci-wake-${safeId}-${bucket60s}`;
 }
 
-export function generateLeaseId({ label = 'ci-job', githubRunId = '', pid = process.pid } = {}) {
-  const cleanLabel = String(label || 'ci-job')
+function sanitizeLeaseSegment(raw) {
+  return String(raw ?? '')
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'ci-job';
-  const cleanRun = String(githubRunId || '').replace(/[^a-zA-Z0-9_-]+/g, '').slice(0, 20);
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Validates InstaBox's live `1..64` character activity-lease identifier rule:
+ * ASCII `[a-zA-Z0-9_-]`, length `1..64`, no leading/trailing `-`, no consecutive `--`.
+ */
+export function isValidLeaseId(raw) {
+  if (typeof raw !== 'string') return false;
+  return raw.length >= 1 && raw.length <= INSTABOX_DEFAULTS.maxLeaseIdLength && VALID_LEASE_ID_RE.test(raw);
+}
+
+/**
+ * Deterministically normalizes an explicit caller-supplied activity-lease identifier to
+ * InstaBox's strict `1..64` character ASCII contract:
+ * - Strictly idempotent byte-for-byte for any already-valid `1..64` identifier.
+ * - Overlong raw/sanitized identifiers (`> 64`) keep a truncated sanitized prefix plus a
+ *   12-char SHA-256 hex digest of the trimmed raw input so distinct inputs never collide.
+ * - Punctuation-only or whitespace-only inputs resolve to a safe non-empty fallback.
+ */
+export function normalizeLeaseId(rawLeaseId, fallback = 'pae-lease') {
+  const maxLen = INSTABOX_DEFAULTS.maxLeaseIdLength;
+  const safeFallback = sanitizeLeaseSegment(fallback).slice(0, maxLen).replace(/-+$/g, '') || 'pae-lease';
+  const rawTrimmed = String(rawLeaseId ?? '').trim();
+  if (!rawTrimmed) return safeFallback;
+  if (isValidLeaseId(rawTrimmed)) return rawTrimmed;
+
+  const cleaned = sanitizeLeaseSegment(rawTrimmed);
+  if (rawTrimmed.length > maxLen || cleaned.length > maxLen || !cleaned) {
+    const digest = crypto.createHash('sha256').update(rawTrimmed).digest('hex').slice(0, LEASE_ID_HASH_LEN);
+    const maxPrefixLen = maxLen - 1 - LEASE_ID_HASH_LEN;
+    const prefix = cleaned.slice(0, maxPrefixLen).replace(/-+$/g, '') ||
+      safeFallback.slice(0, maxPrefixLen).replace(/-+$/g, '') ||
+      'pae';
+    return `${prefix}-${digest}`;
+  }
+  return cleaned;
+}
+
+/**
+ * Generates a collision-proof `1..64` character default activity-lease identifier:
+ * reserves exact room for `pae-` and the unique `-[r<run>-]p<pid>-<8hex>` tail suffix FIRST,
+ * then sanitizes, truncates, and trims trailing hyphens from the middle descriptive label.
+ */
+export function generateLeaseId({ label = 'ci-job', githubRunId = '', pid = process.pid } = {}) {
+  const maxLen = INSTABOX_DEFAULTS.maxLeaseIdLength;
+  const cleanRun = sanitizeLeaseSegment(githubRunId).slice(0, MAX_LEASE_RUN_LEN).replace(/-+$/g, '');
+  const rawPid = pid === undefined || pid === null ? process.pid : pid;
+  const cleanPid = sanitizeLeaseSegment(rawPid).slice(0, MAX_LEASE_PID_LEN).replace(/-+$/g, '') || '0';
   const nonce = crypto.randomBytes(4).toString('hex');
-  const suffix = [cleanRun ? `r${cleanRun}` : '', `p${pid}`, nonce].filter(Boolean).join('-');
-  const maxLabelLen = Math.max(8, 96 - 5 - suffix.length);
-  return `pae-${cleanLabel.slice(0, maxLabelLen)}-${suffix}`.slice(0, 96);
+  const suffix = [cleanRun ? `r${cleanRun}` : '', `p${cleanPid}`, nonce].filter(Boolean).join('-');
+
+  const reservedLabelLen = maxLen - 5 - suffix.length;
+  const fallbackLabel = 'ci-job'.slice(0, reservedLabelLen).replace(/-+$/g, '') ||
+    'job'.slice(0, reservedLabelLen) ||
+    'j';
+  const boundedLabel = sanitizeLeaseSegment(label).slice(0, reservedLabelLen).replace(/-+$/g, '') || fallbackLabel;
+  return `pae-${boundedLabel}-${suffix}`;
 }
 
 export function sanitizeShellToken(raw, fallback) {

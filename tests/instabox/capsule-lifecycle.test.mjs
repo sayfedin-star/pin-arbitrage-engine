@@ -8,7 +8,7 @@
  *   `stopped` -> `/start`, transitional-state non-interference (`pausing`/`suspending`/`stopping`/
  *   `resuming`/`starting`), HTTP 429 `Retry-After` (seconds, HTTP-date, JSON), HTTP 409 conflict
  *   polling & max-run cooldown waits up to `1320`s (22m), and ZERO `/suspend` or `GET /activity-leases`.
- * - Job-level activity leases (`PUT`/`DELETE`, TTL `[60, 3600]`, collision-free `<=96`-char IDs).
+ * - Job-level activity leases (`PUT`/`DELETE`, TTL `[60, 3600]`, strict `1..64`-char ASCII IDs).
  */
 
 import { describe, it } from 'node:test';
@@ -21,6 +21,8 @@ import {
   resolvePosInt,
   clampLeaseTtlSeconds,
   buildCiWakeIdempotencyKey,
+  isValidLeaseId,
+  normalizeLeaseId,
   generateLeaseId,
   sanitizeShellToken,
   sanitizeAppDir,
@@ -42,6 +44,9 @@ import {
   recoverMachine
 } from '../../scripts/instabox/lease.mjs';
 
+const STRICT_LEASE_ID_RE = /^[a-zA-Z0-9_](?:[a-zA-Z0-9_]|-(?=[a-zA-Z0-9_]))*$/;
+const isStrictLeaseId = (raw) => typeof raw === 'string' && raw.length >= 1 && raw.length <= 64 && STRICT_LEASE_ID_RE.test(raw);
+
 const jsonRes = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
   status,
   headers: { 'content-type': 'application/json', ...headers }
@@ -50,6 +55,7 @@ const jsonRes = (body, status = 200, headers = {}) => new Response(JSON.stringif
 describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level Activity Leases', () => {
   it('1. validates pure utilities: 60s ci-wake keys, [60,3600] TTL clamping, Retry-After parsing, sanitizers & CLI arg parser', async () => {
     assert.equal(INSTABOX_DEFAULTS.defaultLeaseTtlSeconds, 3600);
+    assert.equal(INSTABOX_DEFAULTS.maxLeaseIdLength, 64);
     assert.equal(INSTABOX_DEFAULTS.maxCooldownWaitSec, 1320);
 
     await waitMs(1);
@@ -75,11 +81,13 @@ describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level A
     assert.equal(keyA, keyB);
     assert.notEqual(keyA, keyNext);
 
-    // Collision-free <= 96-char lease IDs
+    // Collision-free strict 1..64-char lease IDs with intact tail
     const idA = generateLeaseId({ label: 'x'.repeat(120), githubRunId: '9876543210', pid: 42 });
     const idB = generateLeaseId({ label: 'x'.repeat(120), githubRunId: '9876543210', pid: 42 });
     assert.notEqual(idA, idB);
-    assert.ok(idA.length <= 96 && idB.length <= 96);
+    assert.ok(idA.length >= 1 && idA.length <= 64 && idB.length >= 1 && idB.length <= 64);
+    assert.equal(isValidLeaseId(idA), true);
+    assert.equal(isValidLeaseId(idB), true);
     assert.match(idA, /-r9876543210-p42-[0-9a-f]{8}$/);
 
     assert.equal(sanitizeShellToken('pae-postgres_1', 'fallback'), 'pae-postgres_1');
@@ -328,45 +336,138 @@ describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level A
       const m = init.method || 'GET';
       reqs.push({ method: m, url: u, body: init.body ? JSON.parse(init.body) : null });
       if (u.endsWith('/exec')) return jsonRes({ exitCode: 0 });
-      if (u.includes('/activity-leases/') && m === 'PUT') {
-        putTries += 1;
-        if (putTries === 1) return jsonRes({ error: { retryAfterSeconds: 2 } }, 429);
-        return jsonRes({ ok: true }, 200);
+      if (u.includes('/activity-leases/') && (m === 'PUT' || m === 'DELETE')) {
+        const rawSeg = decodeURIComponent(u.split('/activity-leases/')[1].split('?')[0]);
+        if (!isStrictLeaseId(rawSeg)) {
+          return jsonRes({ error: { code: 'invalid_lease_id', message: `Invalid leaseId length=${rawSeg.length}` } }, 400);
+        }
+        if (m === 'PUT') {
+          putTries += 1;
+          if (putTries === 1) return jsonRes({ error: { retryAfterSeconds: 2 } }, 429);
+          return jsonRes({ ok: true }, 200);
+        }
+        return jsonRes({ error: { code: 'not_found' } }, 404);
       }
-      if (u.includes('/activity-leases/') && m === 'DELETE') return jsonRes({ error: { code: 'not_found' } }, 404);
       return jsonRes({ state: 'running' });
     };
 
     const wl = await wakeAndLease({
-      apiKey: 'ibk_live',
-      machineId: 'm_lease',
-      ttlSeconds: 99999,
-      label: 'stage0-crawler',
-      fetchImpl: mockFetch,
-      sleepFn: async () => {},
-      logger: { log() {} }
+      apiKey: 'ibk_live', machineId: 'm_lease', ttlSeconds: 99999, label: 'stage0-crawler',
+      fetchImpl: mockFetch, sleepFn: async () => {}, logger: { log() {} }
     });
-    assert.deepEqual([wl.ok, wl.subcommand, wl.state, wl.ttlSeconds, wl.leaseAcquired], [true, 'wake-and-lease', 'running', 3600, true]);
-    assert.ok(wl.leaseId && wl.leaseId.length <= 96);
+    assert.deepEqual([wl.ok, wl.subcommand, wl.state, wl.ttlSeconds, wl.leaseAcquired, wl.leaseError], [true, 'wake-and-lease', 'running', 3600, true, null]);
+    assert.ok(wl.leaseId && wl.leaseId.length <= 64 && isStrictLeaseId(wl.leaseId));
     assert.equal(reqs.filter((r) => r.method === 'PUT').length, 2);
     assert.deepEqual(reqs.find((r) => r.method === 'PUT').body, { ttlSeconds: 3600, label: 'stage0-crawler' });
 
-    const rel = await releaseActivityLease({
-      apiKey: 'ibk_live',
-      machineId: 'm_lease',
-      leaseId: wl.leaseId,
-      fetchImpl: mockFetch,
-      sleepFn: async () => {}
-    });
+    const rel = await releaseActivityLease({ apiKey: 'ibk_live', machineId: 'm_lease', leaseId: wl.leaseId, fetchImpl: mockFetch, sleepFn: async () => {} });
     assert.deepEqual([rel.ok, rel.subcommand, rel.released, rel.httpStatus], [true, 'release-lease', true, 404]);
 
-    const rec = await recoverMachine({
-      apiKey: 'ibk_live',
-      machineId: 'm_lease',
-      fetchImpl: mockFetch,
-      sleepFn: async () => {},
-      logger: { log() {} }
-    });
+    const rec = await recoverMachine({ apiKey: 'ibk_live', machineId: 'm_lease', fetchImpl: mockFetch, sleepFn: async () => {}, logger: { log() {} } });
     assert.deepEqual([rec.ok, rec.subcommand, rec.state, rec.pgReady, rec.leaseId], [true, 'recover', 'running', true, null]);
+  });
+
+  it('6. enforces strict 1..64 lease-ID normalization, collision-proof clamping, concurrent-tail preservation & non-active wakeAndLease handling', async () => {
+    for (const okId of ['a', '_', '0', 'a'.repeat(64), 'pae-job_1-r99-p42-deadbeef', 'a_-b']) {
+      assert.equal(isValidLeaseId(okId), true, `Expected valid: ${okId}`);
+      assert.equal(normalizeLeaseId(okId), okId, `Must be byte-for-byte idempotent: ${okId}`);
+    }
+    for (const badId of ['', 'a'.repeat(65), '-lead', 'trail-', 'double--dash', 'has space', 'bad/slash', 'bad[1]', 123, null]) {
+      assert.equal(isValidLeaseId(badId), false, `Expected invalid: ${String(badId)}`);
+    }
+
+    assert.equal(normalizeLeaseId('  --Fleet [Prod] / Shard #1--  '), 'Fleet-Prod-Shard-1');
+    assert.equal(normalizeLeaseId(''), 'pae-lease');
+    assert.equal(normalizeLeaseId('   \t\n  '), 'pae-lease');
+    const [punctA, punctB] = [normalizeLeaseId('!!!'), normalizeLeaseId('@@@')];
+    assert.ok(isStrictLeaseId(punctA) && isStrictLeaseId(punctB) && punctA !== punctB && normalizeLeaseId(punctA) === punctA);
+
+    const shared64 = `${'fleet-shard-'.repeat(5)}abcd`;
+    assert.equal(shared64.length, 64);
+    const [overA, overB] = [normalizeLeaseId(`${shared64}-alpha`), normalizeLeaseId(`${shared64}-beta`)];
+    assert.ok(isStrictLeaseId(overA) && isStrictLeaseId(overB) && overA !== overB);
+    assert.equal(normalizeLeaseId(`${shared64}-alpha`), overA);
+    assert.equal(normalizeLeaseId(overA), overA);
+
+    const hyphenBoundary = normalizeLeaseId(`${'a'.repeat(50)}-${'b'.repeat(25)}`);
+    assert.ok(isStrictLeaseId(hyphenBoundary) && !hyphenBoundary.includes('--'));
+    const [rawOverA, rawOverB] = [normalizeLeaseId(`${'a'.repeat(30)}${'!'.repeat(40)}`), normalizeLeaseId(`${'a'.repeat(30)}${'@'.repeat(40)}`)];
+    assert.ok(isStrictLeaseId(rawOverA) && isStrictLeaseId(rawOverB) && rawOverA !== rawOverB);
+    const overPunct = normalizeLeaseId('!'.repeat(80));
+    assert.ok(isStrictLeaseId(overPunct) && normalizeLeaseId(overPunct) === overPunct);
+
+    // Default generator: 100+ char labels with punctuation/boundary hyphens + concurrent run/pid distinctness
+    const longLabel = 'Daily Pinterest Fleet Discovery [20-Shards] / Worker (Shard #19) — Prod Run #999999999999999999999999999';
+    const seenIds = new Set();
+    for (const runId of ['14829304756', '14829304757']) {
+      for (const pid of [1001, 1002]) {
+        const gen = generateLeaseId({ label: longLabel, githubRunId: runId, pid });
+        assert.ok(isStrictLeaseId(gen), `Generated invalid leaseId: ${gen}`);
+        assert.match(gen, new RegExp(`^pae-.+-r${runId}-p${pid}-[0-9a-f]{8}$`));
+        assert.equal(normalizeLeaseId(gen), gen);
+        seenIds.add(gen);
+      }
+    }
+    assert.equal(seenIds.size, 4);
+    const boundaryGen = generateLeaseId({ label: `${'a'.repeat(34)}-tail`, githubRunId: '9876543210', pid: 42 });
+    assert.ok(isStrictLeaseId(boundaryGen) && !boundaryGen.includes('--'));
+    const extremeGen = generateLeaseId({ label: '---!!!---', githubRunId: 'r'.repeat(40), pid: '9'.repeat(30) });
+    assert.ok(isStrictLeaseId(extremeGen) && extremeGen.startsWith('pae-ci-job-'));
+
+    // acquireActivityLease / releaseActivityLease normalization, empty-id preservation & non-active wakeAndLease
+    const seenUrls = [];
+    let rejectLeasePut = false;
+    const strictFetch = async (url, init = {}) => {
+      const u = String(url);
+      const m = init.method || 'GET';
+      seenUrls.push({ method: m, url: u });
+      if (u.endsWith('/exec')) return jsonRes({ exitCode: 0 });
+      if (u.includes('/activity-leases/')) {
+        const seg = decodeURIComponent(u.split('/activity-leases/')[1].split('?')[0]);
+        if (!isStrictLeaseId(seg)) return jsonRes({ error: { message: 'invalid_lease_id' } }, 400);
+        if (m === 'PUT' && rejectLeasePut) return jsonRes({ error: { message: 'lease_quota_exceeded' } }, 400);
+        return jsonRes({ ok: true }, 200);
+      }
+      return jsonRes({ state: 'running' });
+    };
+
+    // Whitespace-only leaseId -> acquire generates pae-* ID; release skips with no_lease_id & 0 HTTP calls
+    const wsAcq = await acquireActivityLease({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: '   ', label: longLabel, githubRunId: '501', pid: 77, fetchImpl: strictFetch });
+    assert.ok(wsAcq.ok && wsAcq.active && isStrictLeaseId(wsAcq.leaseId) && wsAcq.leaseId.startsWith('pae-'));
+    const beforeWsRel = seenUrls.length;
+    const wsRel = await releaseActivityLease({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: '   ', fetchImpl: strictFetch });
+    assert.deepEqual([wsRel.ok, wsRel.skipped, wsRel.reason, wsRel.leaseId, seenUrls.length], [true, true, 'no_lease_id', null, beforeWsRel]);
+
+    // Punctuation-only & overlong explicit leaseId maintain deterministic parity across acquire & release
+    for (const rawId of ['!!!', `${shared64}-alpha`, `${shared64}-beta`]) {
+      const acq = await acquireActivityLease({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: rawId, fetchImpl: strictFetch });
+      assert.ok(acq.ok && acq.active && isStrictLeaseId(acq.leaseId) && acq.leaseId === normalizeLeaseId(rawId));
+      const relRaw = await releaseActivityLease({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: rawId, fetchImpl: strictFetch });
+      const relNorm = await releaseActivityLease({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: acq.leaseId, fetchImpl: strictFetch });
+      assert.equal(relRaw.leaseId, acq.leaseId);
+      assert.equal(relNorm.leaseId, acq.leaseId);
+      assert.ok(relRaw.released && relNorm.released);
+    }
+
+    // Non-active lease response in wakeAndLease exposes leaseError cleanly and sets leaseId: null
+    rejectLeasePut = true;
+    const warnings = [];
+    const failedLeaseWake = await wakeAndLease({
+      apiKey: 'ibk_1', machineId: 'm_1', label: longLabel, fetchImpl: strictFetch, sleepFn: async () => {},
+      logger: { log() {}, warn: (msg) => warnings.push(msg) }
+    });
+    assert.deepEqual(
+      [failedLeaseWake.ok, failedLeaseWake.leaseAcquired, failedLeaseWake.leaseId, failedLeaseWake.leaseHttpStatus, failedLeaseWake.leaseError],
+      [true, false, null, 400, 'lease_quota_exceeded']
+    );
+    assert.equal(warnings.length, 1);
+
+    // Non-active HTTP 503 with empty body falls back cleanly to "HTTP 503"
+    const emptyErrWake = await wakeAndLease({
+      apiKey: 'ibk_1', machineId: 'm_1', label: 'job-503', sleepFn: async () => {}, logger: { log() {}, warn() {} },
+      fetchImpl: async (url) => String(url).endsWith('/exec') ? jsonRes({ exitCode: 0 })
+        : (String(url).includes('/activity-leases/') ? new Response('', { status: 503 }) : jsonRes({ state: 'running' }))
+    });
+    assert.deepEqual([emptyErrWake.ok, emptyErrWake.leaseAcquired, emptyErrWake.leaseId, emptyErrWake.leaseError], [true, false, null, 'HTTP 503']);
   });
 });
