@@ -48,6 +48,8 @@ runs:
         IB_API_KEY: ${{ inputs.instabox-api-key }}
         IB_MACHINE_ID: ${{ inputs.machine-id }}
         IB_SKIP_WAKEUP: ${{ inputs.skip-wakeup }}
+        APP_PUBLIC_URL: ${{ inputs.app-public-url }}
+        API_SECRET_KEY: ${{ inputs.api-secret-key }}
         HEALTH_APP_PUBLIC_URL: ${{ inputs.app-public-url }}
         HEALTH_API_SECRET_KEY: ${{ inputs.api-secret-key }}
       run: |
@@ -281,10 +283,12 @@ runs:
         # (which also registers guest /exec activity for 120m -> 240m -> 480m maxRunMinutes growth).
         TUNNEL_MOD_PATH="${GITHUB_ACTION_PATH:+${GITHUB_ACTION_PATH}/../../../scripts/lib/taxonomy-harvester-tunnel.mjs}"
         TUNNEL_MOD_PATH="${TUNNEL_MOD_PATH:-${GITHUB_WORKSPACE:-.}/scripts/lib/taxonomy-harvester-tunnel.mjs}"
-        node --input-type=module -e '
+        PAE_TUNNEL_MOD_PATH="${TUNNEL_MOD_PATH}" node --input-type=module -e '
           import path from "node:path";
           import { pathToFileURL } from "node:url";
-          const modUrl = pathToFileURL(path.resolve(process.argv[1])).href;
+          const modPath = String(process.env.PAE_TUNNEL_MOD_PATH || "").trim();
+          if (!modPath) throw new Error("PAE_TUNNEL_MOD_PATH is required.");
+          const modUrl = pathToFileURL(path.resolve(modPath)).href;
           const { ensureInstaBoxMachineReady } = await import(modUrl);
           const res = await ensureInstaBoxMachineReady({
             apiKey: process.env.IB_API_KEY,
@@ -297,7 +301,7 @@ runs:
             `woke=${res.wokeMachine}, wakeAttempts=${res.wakeAttempts}, waitedSuspendingPolls=${res.waitedSuspendingPolls}, ` +
             `pgReady=${res.pgReady}, pgProbeAttempts=${res.pgProbeAttempts}).`
           );
-        ' "${TUNNEL_MOD_PATH}" || exit 1
+        ' || exit 1
 
     - name: 1b. Restore cached cloudflared-linux-amd64 binary (2026.11.1)
       if: inputs.cf-access-client-id != '' && inputs.cf-access-client-secret != ''
@@ -363,10 +367,12 @@ runs:
           IB_MACHINE_ID="${IB_MACHINE_ID:-m_agq2t32m5xv5joj67rqoze5h4u}"
           export INSTABOX_MACHINE_ID="${IB_MACHINE_ID}"
           echo "⚠️ Initial DB bridge launch failed (exit=${BRIDGE_EXIT}). Running emergency InstaBox live-state wake & PG16 readiness recovery on ${IB_MACHINE_ID}..."
-          node --input-type=module -e '
+          PAE_TUNNEL_MOD_PATH="${TUNNEL_MOD_PATH}" node --input-type=module -e '
             import path from "node:path";
             import { pathToFileURL } from "node:url";
-            const modUrl = pathToFileURL(path.resolve(process.argv[1])).href;
+            const modPath = String(process.env.PAE_TUNNEL_MOD_PATH || "").trim();
+            if (!modPath) throw new Error("PAE_TUNNEL_MOD_PATH is required.");
+            const modUrl = pathToFileURL(path.resolve(modPath)).href;
             const { ensureInstaBoxMachineReady } = await import(modUrl);
             const res = await ensureInstaBoxMachineReady({
               apiKey: process.env.IB_API_KEY,
@@ -375,7 +381,7 @@ runs:
               githubRunId: process.env.GITHUB_RUN_ID || "0"
             });
             console.log(`✅ Emergency wake recovery ready (state=${res.finalState}, wakeAttempts=${res.wakeAttempts}, pgProbeAttempts=${res.pgProbeAttempts}).`);
-          ' "${TUNNEL_MOD_PATH}" || true
+          ' || true
 
           echo "Retrying 3-tier PostgreSQL DB bridge after emergency InstaBox wake recovery..."
           node "${TUNNEL_MOD_PATH}"

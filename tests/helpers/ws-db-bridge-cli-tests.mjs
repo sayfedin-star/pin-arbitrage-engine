@@ -211,6 +211,7 @@ export async function runTunnelTierColdBootAndCliTests() {
         DATABASE_URL: `postgresql://pg:cli_secret_pw@127.0.0.1:${cliPort}/db`,
         APP_PUBLIC_URL: appUrl,
         API_SECRET_KEY: TEST_API_KEY,
+        RUNNER_TRACKING_ID: 'gha-raw-track-strip-me',
         GITHUB_RUNNER_TRACKING_ID: 'gha-track-strip-me',
         PAE_TUNNEL_PID_FILE: pidFile,
         PAE_TUNNEL_LOG_FILE: logFile,

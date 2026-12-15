@@ -34,6 +34,7 @@ import {
   getEphemeralClosedPort,
   startMockPgWireServer
 } from './helpers/ws-db-bridge-test-helpers.mjs';
+import { runCompositeActionStep1AndStep2RecoveryTests } from './helpers/action-step-e2e-tests.mjs';
 
 const EXPECTED_22_DB_JOBS = Object.freeze([
   'crawler-pipeline.yml:consolidate',
@@ -401,6 +402,7 @@ describe('104. Workflow WebSocket DB Bridge Hygiene, Step 1 Idle Gate & 22-Job L
         const baseEnv = {
           GITHUB_ACTION_PATH: actionDirPosix,
           GITHUB_WORKSPACE: workspacePosix,
+          RUNNER_TRACKING_ID: 'gha-step2-raw-strip-check',
           GITHUB_RUNNER_TRACKING_ID: 'gha-step2-strip-check',
           IB_API_KEY: '',
           IB_MACHINE_ID: '',
@@ -470,5 +472,9 @@ describe('104. Workflow WebSocket DB Bridge Hygiene, Step 1 Idle Gate & 22-Job L
         await mockPg.close();
       }
     });
+  });
+
+  it('6. executes live action.yml Step 1 wakeup and Step 2 emergency recovery branch end-to-end without premature CLI execution', async () => {
+    await runCompositeActionStep1AndStep2RecoveryTests();
   });
 });

@@ -457,12 +457,31 @@ function extractYamlRunBlock(yamlText, anchorRe) {
   return `${lines.join('\n')}\n`;
 }
 
+function extractYamlEnvMap(yamlText, anchorRe) {
+  const idx = String(yamlText || '').search(anchorRe);
+  if (idx === -1) return null;
+  const rest = String(yamlText).slice(idx);
+  const envMatch = rest.match(/\n( +)env:\s*\n/);
+  if (!envMatch) return null;
+  const baseIndent = envMatch[1].length + 2;
+  const out = {};
+  for (const line of rest.slice(envMatch.index + envMatch[0].length).split('\n')) {
+    if (!line.trim()) continue;
+    if ((line.match(/^ */)?.[0]?.length ?? 0) < baseIndent) break;
+    const m = line.trim().match(/^([A-Za-z0-9_]+):\s*(.*)$/);
+    if (m) out[m[1]] = m[2].trim();
+  }
+  return out;
+}
+
 export function extractActionStep2Scripts(rootDir = process.cwd()) {
   const { workflows, actionYml } = loadWorkflowFiles(rootDir);
+  const step1Script = extractYamlRunBlock(actionYml, /^\s*-\s*name:\s*1\./m);
+  const step1Env = extractYamlEnvMap(actionYml, /^\s*-\s*name:\s*1\./m);
   const step2Script = extractYamlRunBlock(actionYml, /^\s*-\s*name:\s*2\./m);
   const pidCleanupScript = extractYamlRunBlock(workflows['crawler-pipeline.yml'] || '', /if:\s*always\(\)[\s\S]{0,160}\/tmp\/pae-cloudflared\.pid/);
-  if (!step2Script || !pidCleanupScript) throw new Error('Could not extract Step 2 or PID cleanup bash script from workflows.');
-  return { step2Script, pidCleanupScript };
+  if (!step1Script || !step1Env || !step2Script || !pidCleanupScript) throw new Error('Could not extract action Step 1/2 or PID cleanup scripts.');
+  return { step1Script, step1Env, step2Script, pidCleanupScript };
 }
 
 export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
@@ -471,8 +490,6 @@ export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
   const fleetResult = validateFleetParallelismAndWakeupSpecs({ workflows, actionYml });
   const errors = [...baseResult.errors, ...fleetResult.errors];
   const result = { ok: errors.length === 0, workflowCount: baseResult.workflowCount, dbJobCount: baseResult.dbJobCount, setupActionCount: baseResult.setupActionCount, dbJobs: baseResult.dbJobs, errors };
-  if (!result.ok) {
-    throw new Error(`Workflow vault & dual-mode hygiene check failed:\n  - ${result.errors.join('\n  - ')}`);
-  }
+  if (!result.ok) throw new Error(`Workflow vault & dual-mode hygiene check failed:\n  - ${result.errors.join('\n  - ')}`);
   return result;
 }

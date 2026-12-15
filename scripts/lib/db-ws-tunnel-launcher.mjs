@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   probePgWireHandshake,
   isLoopbackDatabaseUrl,
@@ -22,33 +23,68 @@ const DEFAULT_DB_HOSTNAME = 'db.hymum.com';
 const DEFAULT_PROBE_ATTEMPTS = 15;
 const DEFAULT_PROBE_DELAY_MS = 2_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 1_500;
+const INLINE_NODE_EVAL_LONG_RE = /^--(?:eval|print)(?:=|$)/;
 const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Detects whether Node was invoked with inline evaluation or print runtime flags
+ * (`-e`, `--eval`, `-p`, `--print`, `=` forms, or combined short flags like `-pe`)
+ * before any `--` option terminator.
+ */
+export function hasInlineNodeEvalFlag(execArgv = process.execArgv) {
+  if (!Array.isArray(execArgv)) return false;
+  for (const rawArg of execArgv) {
+    const arg = String(rawArg || '');
+    if (arg === '--') break;
+    if (arg.startsWith('--')) {
+      if (INLINE_NODE_EVAL_LONG_RE.test(arg)) return true;
+      continue;
+    }
+    if (arg.startsWith('-') && arg.length >= 2) {
+      const eqIdx = arg.indexOf('=');
+      const flags = eqIdx === -1 ? arg.slice(1) : arg.slice(1, eqIdx);
+      if (/^[a-zA-Z]+$/.test(flags) && (flags.includes('e') || flags.includes('p'))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns `true` ONLY when `moduleUrl` is executed directly as the main Node script
+ * (never when imported from inline `-e`/`--eval`/`-p`/`--print` evaluation even if
+ * `process.argv[1]` coincidentally holds the module path).
+ */
+export function isDirectCliExecution(moduleUrl, { argv = process.argv, execArgv = process.execArgv } = {}) {
+  if (!moduleUrl || typeof moduleUrl !== 'string' || hasInlineNodeEvalFlag(execArgv)) return false;
+  const entryArg = Array.isArray(argv) ? argv[1] : '';
+  if (!entryArg || typeof entryArg !== 'string') return false;
+  const urlsMatch = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  try {
+    if (urlsMatch(moduleUrl, pathToFileURL(path.resolve(entryArg)).href)) return true;
+    return urlsMatch(moduleUrl, pathToFileURL(fs.realpathSync(entryArg)).href);
+  } catch (_) {
+    return false;
+  }
+}
 
 function resolvePosInt(raw, fallback) {
   if (raw === undefined || raw === null || raw === '') return fallback;
   const n = Math.trunc(Number(raw));
   return Number.isFinite(n) && n >= 1 ? n : fallback;
 }
-
 function resolveNonNegInt(raw, fallback) {
   if (raw === undefined || raw === null || raw === '') return fallback;
   const n = Math.trunc(Number(raw));
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
-
 function setOwnerOnlyPermissions(filePath) {
-  if (process.platform === 'win32') return;
-  try { fs.chmodSync(filePath, 0o600); } catch (_) {}
+  if (process.platform !== 'win32') { try { fs.chmodSync(filePath, 0o600); } catch (_) {} }
 }
-
 function removeFileSafe(filePath) {
-  if (!filePath) return;
-  try { fs.rmSync(filePath, { force: true }); } catch (_) {}
+  if (filePath) { try { fs.rmSync(filePath, { force: true }); } catch (_) {} }
 }
-
 function terminatePidSafe(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return;
-  try { process.kill(pid, 'SIGTERM'); } catch (_) {}
+  if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 'SIGTERM'); } catch (_) {} }
 }
 
 function readRedactedLogTail(logFile, maxLines = 30) {
@@ -214,7 +250,7 @@ async function pollPgWireReady(host, port, {
 /**
  * Deterministic zero-argument CLI parent launcher for CI & local operators.
  * Launches the selected Tier 1 (`cloudflared`) or Tier 2 (Node WS bridge) daemon detached,
- * writes `0o600` PID/log files, strips `GITHUB_RUNNER_TRACKING_ID`, and enforces a fail-closed
+ * writes `0o600` PID/log files, strips `RUNNER_TRACKING_ID` & `GITHUB_RUNNER_TRACKING_ID`, and enforces a fail-closed
  * end-to-end 8-byte PostgreSQL SSL wire handshake postcondition (with emergency InstaBox recovery).
  */
 export async function runTunnelCliLauncher({
@@ -269,6 +305,7 @@ export async function runTunnelCliLauncher({
   const logFd = fs.openSync(logFile, 'a', 0o600);
 
   const childEnv = { ...env };
+  delete childEnv.RUNNER_TRACKING_ID;
   delete childEnv.GITHUB_RUNNER_TRACKING_ID;
 
   let cmd;
@@ -429,5 +466,21 @@ export async function runManagedCloudflaredChild(fn, {
     return await fn({ tunnelSpawned: true, reusedExisting: false, pid: child.pid ?? null });
   } finally {
     await teardown();
+  }
+}
+
+if (isDirectCliExecution(import.meta.url)) {
+  if (process.env.PAE_WS_TUNNEL_DAEMON === '1') {
+    runWsTunnelDaemonFromEnv().catch((err) => {
+      console.error('[db-ws-tunnel:daemon] Fatal error:', redactTunnelSecrets(err?.message || String(err)));
+      process.exit(1);
+    });
+  } else {
+    runTunnelCliLauncher({ entryScriptPath: fileURLToPath(import.meta.url), argv: process.argv.slice(2), env: process.env })
+      .then((res) => { process.exit(res?.exitCode ?? 1); })
+      .catch((err) => {
+        console.error('[db-tunnel-cli] Fatal error:', redactTunnelSecrets(err?.message || String(err)));
+        process.exit(1);
+      });
   }
 }

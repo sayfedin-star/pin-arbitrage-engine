@@ -56,6 +56,7 @@ import {
   runBridgeHardeningRegressionTests,
   runTunnelTierColdBootAndCliTests
 } from './helpers/ws-db-bridge-cli-tests.mjs';
+import { runInlineEvalAndLayer3RegressionTests } from './helpers/ws-db-bridge-inline-eval-tests.mjs';
 
 const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex');
 const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -438,5 +439,9 @@ describe('102C. Loopback Client Tunnel, 2 MiB Streaming, 3-Tier Transport, Cold-
   it('resolves 3-tier transport, enforces fail-closed loopback guard, validates single-exec cold-boot probe & zero-arg CLI daemon lifecycle', async () => {
     await runBridgeHardeningRegressionTests();
     await runTunnelTierColdBootAndCliTests();
+  });
+
+  it('hardens direct CLI main detection against inline eval/print flags, strips both runner tracking IDs & short-circuits active local tunnels', async () => {
+    await runInlineEvalAndLayer3RegressionTests();
   });
 });
