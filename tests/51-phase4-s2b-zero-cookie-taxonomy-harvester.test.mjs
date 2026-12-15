@@ -27,7 +27,7 @@ import { harvestTaxonomyForScope } from '../scripts/lib/taxonomy-harvester-core.
 import {
   computeDynamicShardPlan,
   encodeHarvestManifestBounded
-} from '../scripts/lib/taxonomy-harvester-tunnel.mjs';
+} from '../scripts/lib/taxonomy-manifest-planner.mjs';
 import { createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { registerPhase4S2bTaxonomyFleetTests } from './helpers/phase4-s2b-taxonomy-pg16-tests.mjs';
 

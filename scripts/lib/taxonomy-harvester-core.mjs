@@ -22,7 +22,7 @@ import {
   collectShardedGlobalDueTerms,
   stampFolderTaxonomySyncMetadata
 } from './taxonomy-harvester-queries.mjs';
-import { decodeHarvestManifest, sliceManifestForShard } from './taxonomy-harvester-tunnel.mjs';
+import { decodeHarvestManifest, sliceManifestForShard } from './taxonomy-manifest-planner.mjs';
 import {
   flushCacheEntries,
   flushDomainSyncItems,

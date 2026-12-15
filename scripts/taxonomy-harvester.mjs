@@ -33,9 +33,10 @@ import {
   MAX_TAXONOMY_SHARDS,
   encodeHarvestManifestBounded,
   decodeHarvestManifest,
-  computeDynamicShardPlan,
-  withManagedCloudflaredTunnel
-} from './lib/taxonomy-harvester-tunnel.mjs';
+  computeDynamicShardPlan
+} from './lib/taxonomy-manifest-planner.mjs';
+import { probePgWireHandshake } from './lib/db-ws-tunnel-client.mjs';
+import { withManagedDbTunnel } from './lib/db-managed-tunnel.mjs';
 
 const VALID_MODES = new Set(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync']);
 
@@ -56,13 +57,15 @@ const resolvePgPoolMax = (env = process.env) => clampInt(env?.PG_POOL_MAX, 1, 1,
 async function withShortManagedSql(applicationName, taskFn) {
   const dbUrl = process.env.DATABASE_URL;
   if (!dbUrl) throw new Error(`DATABASE_URL environment variable is required for ${applicationName}.`);
-  return await withManagedCloudflaredTunnel(async () => {
+  return await withManagedDbTunnel(async () => {
     const sql = createSqlClient(dbUrl, { applicationName: String(applicationName).slice(0, 63), max: resolvePgPoolMax() });
     try {
       return await taskFn(sql);
     } finally {
       await sql.end({ timeout: 2 }).catch(() => {});
     }
+  }, {
+    probePortFn: (host, port, timeoutMs) => probePgWireHandshake(host, port, Math.max(timeoutMs || 0, 2_500))
   });
 }
 

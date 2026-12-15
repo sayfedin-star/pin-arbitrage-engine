@@ -19,7 +19,7 @@ import {
   validateWorkflowHygieneSpecs,
   verifyWorkflowVaultAndDualModeHygiene
 } from '../scripts/lib/workflow-hygiene-check.mjs';
-import { withManagedCloudflaredTunnel } from '../scripts/lib/taxonomy-harvester-tunnel.mjs';
+import { withManagedCloudflaredTunnel } from '../scripts/lib/db-managed-tunnel.mjs';
 import {
   executePostCrawlFanout,
   FANOUT_COALESCE_WINDOW_MS,
@@ -56,41 +56,54 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
     assert.deepEqual([live.ok, live.workflowCount, live.errors.length], [true, 8, 0]);
 
     const goodAction = [
+      'inputs:',
       "  machine-id:\n    default: ''",
       "  db-hostname:\n    default: ''",
-      '    - name: 1. Smart Guard',
-      '        if [ -z "${IB_API_KEY}" ]; then exit 0; fi',
-      '        const evalHealth = (code, raw) => {',
-      '          const h = JSON.parse(raw || "{}");',
-      '          const b = Number(h.active_db_bridge_sockets || 0);',
-      '          const m = Object.keys(h).some((k) => /bridge.*socket/i.test(k) && h[k] > 0);',
-      '          return (b > 0 || m) ? "busy:bridge" : "idle";',
-      '        };',
-      "      if: inputs.cf-access-client-id != '' && inputs.cf-access-client-secret != ''",
-      '    - name: 2. Establish Verified 3-Tier PostgreSQL DB Bridge',
-      '      env:',
-      '        APP_PUBLIC_URL: ${{ inputs.app-public-url }}',
-      '        API_SECRET_KEY: ${{ inputs.api-secret-key }}',
-      '        if [ -n "${CF_ACCESS_CLIENT_ID}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET}" ]; then',
-      '          EFFECTIVE_DB_HOSTNAME="${DB_HOSTNAME:-db.hymum.com}"',
-      '        fi',
-      '        TUNNEL_MOD_PATH="scripts/lib/taxonomy-harvester-tunnel.mjs"',
-      '        node "${TUNNEL_MOD_PATH}"'
+      'runs:',
+      "  using: 'node24'",
+      "  main: 'main.mjs'",
+      "  post: 'post.mjs'",
+      "  post-if: 'always()'"
+    ].join('\n');
+    const makeBridgeStep = () => [
+      '      - name: Setup Database Bridge',
+      '        uses: ./.github/actions/setup-db-bridge',
+      '        env:',
+      '          DATABASE_URL: ${{ secrets.DATABASE_URL }}',
+      '        with:',
+      '          api-secret-key: ${{ secrets.API_SECRET_KEY }}',
+      "          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}"
     ].join('\n');
     const makeBaseWorkflows = () => ({
-      'ci.yml': "jobs:\n  deploy_and_verify:\n    steps:\n      - run: |\n          if [ -z \"${IB_API_KEY}\" ]; then exit 0; fi\n      - name: 4. Post-Deploy Live Read-Only Verification\n        env:\n          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}\n",
-      'crawler-pipeline.yml': "jobs:\n  dispatch:\n    steps:\n      - env:\n          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}\n",
-      'creator-profile-metrics.yml': "jobs:\n  notify-cache:\n    steps:\n      - run: for SCOPE in creators watchlist pins pulse; do echo $SCOPE; done\n",
-      'domain-intelligence.yml': "jobs:\n  rollup-and-notify:\n    steps:\n      - name: 5. Invalidate VPS Domains Cache\n        run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done\n",
-      'keyword-intelligence-velocity.yml': "jobs:\n  crawl-fleet:\n    steps:\n      - env:\n          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}\n",
-      'newborn-hunter.yml': "jobs:\n  consolidate:\n    steps:\n      - run: '{scopes: [\"newborn\", \"pulse\", \"folders\", \"domains\", \"creators\", \"keywords\", \"search\", \"pins\"]}'\n",
-      'related-pins-crawler.yml': "jobs:\n  crawl-seeds:\n    steps:\n      - env:\n          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}\n",
-      'taxonomy-harvester.yml': "jobs:\n  harvest-shard:\n    steps:\n      - if: steps.tunnel-mode.outputs.enabled == 'true'\n      - env:\n          CF_TUNNEL_ENABLED: ${{ steps.tunnel-mode.outputs.enabled }}\n          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}\n          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}\n  finalize-and-notify:\n    steps:\n      - if: steps.tunnel-mode.outputs.enabled == 'true'\n      - env:\n          CF_TUNNEL_ENABLED: ${{ steps.tunnel-mode.outputs.enabled }}\n          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}\n          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}\n"
+      'ci.yml': [
+        'jobs:',
+        '  deploy_and_verify:',
+        '    steps:',
+        '      - name: 3. Automated Deploy',
+        '        run: |',
+        '          if [ ! -f scripts/instabox/cli.mjs ]; then exit 0; fi',
+        '          node scripts/instabox/cli.mjs deploy',
+        '      - name: 4. Post-Deploy Live Read-Only Verification',
+        '        env:',
+        "          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}",
+        '        run: node scripts/verify-live-readonly.mjs',
+        '      - name: 5. Optional Host VM Read-Only Diagnostics',
+        '        run: |',
+        '          if [ ! -f scripts/instabox/cli.mjs ]; then exit 0; fi',
+        '          node scripts/instabox/cli.mjs verify-live'
+      ].join('\n') + '\n',
+      'crawler-pipeline.yml': `jobs:\n  dispatch:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n`,
+      'creator-profile-metrics.yml': `jobs:\n  plan-metrics:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  notify-cache:\n    runs-on: ubuntu-slim\n    steps:\n      - run: for SCOPE in creators watchlist pins pulse; do echo $SCOPE; done\n`,
+      'domain-intelligence.yml': `jobs:\n  plan-domains:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  rollup-and-notify:\n    steps:\n${makeBridgeStep()}\n      - name: 5. Invalidate VPS Domains Cache\n        run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done\n`,
+      'keyword-intelligence-velocity.yml': `jobs:\n  dispatch:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  crawl-fleet:\n    steps:\n${makeBridgeStep()}\n      - name: Run Worker\n        env:\n          COOKIE_ENCRYPTION_KEY: \${{ secrets.COOKIE_ENCRYPTION_KEY }}\n        run: node scripts/keyword-velocity-crawler.mjs\n  consolidate:\n    steps:\n${makeBridgeStep()}\n      - run: echo /api/newborn/scheduled-rehunt/trigger /api/watchlist/pins/scheduled-related/trigger\n`,
+      'newborn-hunter.yml': `on:\n  workflow_dispatch:\njobs:\n  dispatch:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  consolidate:\n    steps:\n${makeBridgeStep()}\n      - run: '{scopes: ["newborn", "pulse", "folders", "domains", "creators", "keywords", "search", "pins"]}'\n`,
+      'related-pins-crawler.yml': `on:\n  workflow_dispatch:\njobs:\n  check-seeds:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  crawl-seeds:\n    steps:\n${makeBridgeStep()}\n      - name: Crawl\n        env:\n          COOKIE_ENCRYPTION_KEY: \${{ secrets.COOKIE_ENCRYPTION_KEY }}\n        run: node scripts/cluster-intelligence.mjs --job=crawl\n`,
+      'taxonomy-harvester.yml': `jobs:\n  plan-fleet:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  harvest-shard:\n    steps:\n${makeBridgeStep()}\n      - run: node scripts/taxonomy-harvester.mjs --from-manifest\n  finalize-and-notify:\n    steps:\n${makeBridgeStep()}\n      - run: node scripts/taxonomy-harvester.mjs --finalize\n`
     });
     assert.equal(validateWorkflowHygieneSpecs({ workflows: makeBaseWorkflows(), actionYml: goodAction }).ok, true);
 
     const badWfs = makeBaseWorkflows();
-    badWfs['crawler-pipeline.yml'] += '          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}\n';
+    badWfs['crawler-pipeline.yml'] += '      - name: Bad\n        env:\n          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}\n';
     badWfs['domain-intelligence.yml'] = "env:\n  DB_HOSTNAME: 'db.hymum.com'\n" + badWfs['domain-intelligence.yml'];
     badWfs['related-pins-crawler.yml'] += '  enrich-candidates:\n    steps:\n      - env:\n          COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}\n';
     const badRes = validateWorkflowHygieneSpecs({ workflows: badWfs, actionYml: "machine-id:\n  default: 'm_bad'\n" });
@@ -98,7 +111,7 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
     assert.ok(badRes.errors.some((e) => e.includes('crawler-pipeline.yml')));
     assert.ok(badRes.errors.some((e) => e.includes('enrich-candidates')));
     assert.ok(badRes.errors.some((e) => e.includes("DB_HOSTNAME: 'db.hymum.com'")));
-    assert.ok(badRes.errors.some((e) => e.includes('setup-instabox-db/action.yml')));
+    assert.ok(badRes.errors.some((e) => e.includes('setup-db-bridge/action.yml')));
   });
 
   it('2. [VPS-2] enforces dual-mode auto-detection in withManagedCloudflaredTunnel (VPS pass-through vs CF fallback)', async () => {

@@ -128,10 +128,10 @@ const isDirectMain = Boolean(
 if (isDirectMain) {
   runInstaboxCli(process.argv.slice(2), process.env)
     .then(({ exitCode }) => {
-      process.exit(exitCode);
+      process.exitCode = exitCode;
     })
     .catch((err) => {
       process.stderr.write(`[instabox] Fatal CLI error: ${err?.message || err}\n`);
-      process.exit(1);
+      process.exitCode = 1;
     });
 }

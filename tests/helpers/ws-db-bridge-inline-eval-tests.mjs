@@ -22,7 +22,7 @@ import {
   isDirectCliExecution,
   runTunnelCliLauncher
 } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
-import { withManagedCloudflaredTunnel } from '../../scripts/lib/taxonomy-harvester-tunnel.mjs';
+import { withManagedCloudflaredTunnel } from '../../scripts/lib/db-managed-tunnel.mjs';
 import { TEST_API_KEY, makeTestApp, readTempFileText, withTempSyntheticRepo } from './mock-harness.mjs';
 import { getEphemeralClosedPort, startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
 
@@ -59,7 +59,7 @@ function runNodeSubprocess(args, extraEnv) {
 
 export async function runInlineEvalAndLayer3RegressionTests() {
   const launcherPath = path.resolve(process.cwd(), 'scripts', 'lib', 'db-ws-tunnel-launcher.mjs');
-  const tunnelPath = path.resolve(process.cwd(), 'scripts', 'lib', 'taxonomy-harvester-tunnel.mjs');
+  const tunnelPath = path.resolve(process.cwd(), 'scripts', 'lib', 'db-managed-tunnel.mjs');
   const launcherUrl = pathToFileURL(launcherPath).href;
 
   // 1. Layer 1: hasInlineNodeEvalFlag & isDirectCliExecution across all inline eval/print & `--` terminator forms
@@ -132,7 +132,7 @@ export async function runInlineEvalAndLayer3RegressionTests() {
   const inlineImportCode =
     'import path from "node:path"; import { pathToFileURL } from "node:url"; ' +
     'const m = await import(pathToFileURL(path.resolve(process.argv[1])).href); ' +
-    'console.log("IMPORT_OK:" + typeof (m.ensureInstaBoxMachineReady || m.runTunnelCliLauncher));';
+    'console.log("IMPORT_OK:" + typeof (m.withManagedDbTunnel || m.runTunnelCliLauncher));';
 
   for (const targetPath of [tunnelPath, launcherPath]) {
     for (const args of [
@@ -173,7 +173,7 @@ export async function runInlineEvalAndLayer3RegressionTests() {
     const pRes = await runNodeSubprocess([
       '-p',
       'const u = require("node:url").pathToFileURL(require("node:path").resolve(process.argv[1])).href; ' +
-      'import(u).then((m) => console.log("PRINT_IMPORT_OK:" + typeof (m.ensureInstaBoxMachineReady || m.runTunnelCliLauncher))); "DONE"',
+      'import(u).then((m) => console.log("PRINT_IMPORT_OK:" + typeof (m.withManagedDbTunnel || m.runTunnelCliLauncher))); "DONE"',
       targetPath
     ], closedLoopbackEnv);
     assert.equal(pRes.code, 0, `Inline -p import failed (${path.basename(targetPath)}): ${pRes.err}`);
@@ -248,57 +248,44 @@ export async function runInlineEvalAndLayer3RegressionTests() {
         assert.equal(Object.prototype.hasOwnProperty.call(capturedEnv, 'GITHUB_RUNNER_TRACKING_ID'), false, 'GITHUB_RUNNER_TRACKING_ID must be stripped');
       }
 
-      // Layer 3B (active listener): short-circuits BEFORE redundant remote InstaBox VM wakeup (400 ms PG SSL probe)
-      let activeWakeCalls = 0;
+      // Layer 3B (active listener): short-circuits BEFORE opening tunnel or running cold-boot recovery (400 ms PG SSL probe)
+      let activeRecoverCalls = 0;
       const recordedProbes = [];
       const shortCircuitCtx = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
         env: {
           DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${mockPg.port}/db`,
-          INSTABOX_API_KEY: 'ibk_must_not_be_called_when_active',
-          INSTABOX_MACHINE_ID: 'm_active_reuse'
+          APP_PUBLIC_URL: appUrl,
+          API_SECRET_KEY: TEST_API_KEY
         },
         probePortFn: async (h, p, t) => { recordedProbes.push([h, p, t]); return probePgWireHandshake(h, p, t); },
-        fetchImpl: async () => { activeWakeCalls += 1; throw new Error('must_not_call_instabox_when_tunnel_active'); }
+        onColdBootRecover: async () => { activeRecoverCalls += 1; throw new Error('must_not_recover_when_tunnel_active'); }
       });
       assert.deepEqual(shortCircuitCtx, { tunnelSpawned: false, reusedExisting: true, pid: null });
-      assert.equal(activeWakeCalls, 0, 'Active local loopback listener must skip redundant remote VM wakeup');
+      assert.equal(activeRecoverCalls, 0, 'Active local loopback listener must skip redundant cold-boot recovery');
       assert.deepEqual(recordedProbes, [['127.0.0.1', mockPg.port, 400]]);
 
-      // Layer 3B (closed port & port=0): full live-state wakeup + PG16 probe runs intact before opening in-process tunnel
+      // Layer 3B (closed port & port=0): opens in-process WS bridge and verifies PG wire handshake cleanly
       for (const caseOpts of [
-        { port: undefined, machineId: 'm_closed_wake' },
-        { port: 0, machineId: 'm_ephem_wake' }
+        { port: undefined },
+        { port: 0 }
       ]) {
-        const wakeUrls = [];
         let probeCalled = 0;
         const wakeCtx = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
           port: caseOpts.port,
+          wsReadyTimeoutMs: 2_000,
+          pollIntervalMs: 10,
           env: {
             DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${closedPort}/db`,
             APP_PUBLIC_URL: appUrl,
-            API_SECRET_KEY: TEST_API_KEY,
-            INSTABOX_API_KEY: 'ibk_must_wake_when_inactive',
-            INSTABOX_MACHINE_ID: caseOpts.machineId
+            API_SECRET_KEY: TEST_API_KEY
           },
           probePortFn: async (h, p, t) => { probeCalled += 1; return probePgWireHandshake(h, p, t); },
           logger: silentLogger,
-          sleepFn: async () => {},
-          fetchImpl: async (u) => {
-            wakeUrls.push(String(u));
-            if (String(u).endsWith(`/machines/${caseOpts.machineId}`)) {
-              return new Response(JSON.stringify({ state: 'running' }), { status: 200, headers: { 'content-type': 'application/json' } });
-            }
-            if (String(u).endsWith(`/machines/${caseOpts.machineId}/exec`)) {
-              return new Response(JSON.stringify({ exitCode: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
-            }
-            throw new Error(`Unexpected wake URL: ${u}`);
-          }
+          sleepFn: async () => {}
         });
         assert.equal(wakeCtx.tunnelSpawned, true);
         assert.equal(wakeCtx.transport, 'ws_bridge');
-        assert.equal(probeCalled, caseOpts.port === 0 ? 0 : 1);
-        assert.equal(wakeUrls.some((u) => u.endsWith(`/machines/${caseOpts.machineId}`)), true);
-        assert.equal(wakeUrls.some((u) => u.endsWith(`/machines/${caseOpts.machineId}/exec`)), true);
+        assert.equal(probeCalled, caseOpts.port === 0 ? 1 : 2);
       }
 
       // Layer 3B anti-spoof: SSH ('S'-prefixed), HTTP, and NOOP ('N'-prefixed) multi-byte banners NEVER short-circuit
@@ -310,58 +297,30 @@ export async function runInlineEvalAndLayer3RegressionTests() {
         assert.equal(await probePgWireHandshake('127.0.0.1', httpSrv.port, 400), false, 'HTTP banner must not pass PG SSL probe');
         assert.equal(await probePgWireHandshake('127.0.0.1', noopSrv.port, 400), false, 'NOOP banner must not pass PG SSL probe');
 
-        // SSH banner on loopback target port MUST NOT short-circuit remote InstaBox VM wakeup
-        const sshWakeUrls = [];
+        // SSH banner on loopback target port MUST NOT short-circuit fail-closed loopback validation
         await assert.rejects(
           () => withManagedCloudflaredTunnel(async (ctx) => ctx, {
             env: {
-              DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${sshSrv.port}/db`,
-              INSTABOX_API_KEY: 'ibk_ssh_must_still_wake',
-              INSTABOX_MACHINE_ID: 'm_ssh_no_short'
+              DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${sshSrv.port}/db`
             },
             logger: silentLogger,
-            sleepFn: async () => {},
-            fetchImpl: async (u) => {
-              sshWakeUrls.push(String(u));
-              if (String(u).endsWith('/machines/m_ssh_no_short')) {
-                return new Response(JSON.stringify({ state: 'running' }), { status: 200, headers: { 'content-type': 'application/json' } });
-              }
-              if (String(u).endsWith('/machines/m_ssh_no_short/exec')) {
-                return new Response(JSON.stringify({ exitCode: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
-              }
-              throw new Error(`Unexpected SSH test URL: ${u}`);
-            }
+            sleepFn: async () => {}
           }),
           /loopback/i
         );
-        assert.equal(sshWakeUrls.some((u) => u.endsWith('/machines/m_ssh_no_short')), true, 'SSH banner must NOT skip InstaBox wakeup');
 
-        // Non-loopback host MUST NOT probe local port and MUST still execute InstaBox wakeup
+        // Non-loopback host MUST NOT probe local loopback port
         let remoteProbeCalls = 0;
-        const remoteWakeUrls = [];
         const remoteCtx = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
           env: {
-            DATABASE_URL: 'postgresql://pg:pw@pg.remote.example:5432/db',
-            INSTABOX_API_KEY: 'ibk_remote_must_wake',
-            INSTABOX_MACHINE_ID: 'm_remote_direct'
+            DATABASE_URL: 'postgresql://pg:pw@pg.remote.example:5432/db'
           },
           probePortFn: async () => { remoteProbeCalls += 1; return true; },
           logger: silentLogger,
-          sleepFn: async () => {},
-          fetchImpl: async (u) => {
-            remoteWakeUrls.push(String(u));
-            if (String(u).endsWith('/machines/m_remote_direct')) {
-              return new Response(JSON.stringify({ state: 'running' }), { status: 200, headers: { 'content-type': 'application/json' } });
-            }
-            if (String(u).endsWith('/machines/m_remote_direct/exec')) {
-              return new Response(JSON.stringify({ exitCode: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
-            }
-            throw new Error(`Unexpected remote test URL: ${u}`);
-          }
+          sleepFn: async () => {}
         });
         assert.deepEqual(remoteCtx, { tunnelSpawned: false, reusedExisting: false, pid: null });
         assert.equal(remoteProbeCalls, 0, 'Non-loopback direct host must NEVER probe local loopback');
-        assert.equal(remoteWakeUrls.some((u) => u.endsWith('/machines/m_remote_direct')), true);
       } finally {
         await sshSrv.close();
         await httpSrv.close();

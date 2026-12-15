@@ -56,13 +56,13 @@ env:
 
 jobs:
   # ============================================================================
-  # STAGE 0: Schedule Evaluator, 410m Max-Run Guard & Dynamic Shard Dispatcher
+  # STAGE 0: Schedule Evaluator & Dynamic Shard Dispatcher
   # Manual / UI workflow_dispatch trigger ONLY (zero automatic schedule cron).
   # ============================================================================
   dispatch:
     name: Stage 0 - Newborn Schedule & Shard Dispatcher
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     outputs:
       matrix_tasks: ${{ steps.dispatcher.outputs.matrix_tasks }}
       effective_mode: ${{ steps.dispatcher.outputs.effective_mode }}
@@ -81,7 +81,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
@@ -94,13 +93,13 @@ jobs:
         if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
 
-      - name: 3b. Setup InstaBox DB Tunnel (410m Guard + Cloudflare Access Headers)
-        uses: ./.github/actions/setup-instabox-db
+      - name: 3b. Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
@@ -111,8 +110,6 @@ jobs:
         id: dispatcher
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           DYNAMIC_SHARD_SIZING: 'true'
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           TARGET_MODE: ${{ inputs.mode || 'auto_cycle' }}
@@ -136,15 +133,6 @@ jobs:
           fi
           export NEWBORN_QUERY
           node scripts/newborn-fleet.mjs --mode=dispatch
-
-      - name: 5. Safety Cleanup (Zero Orphan Tunnel PIDs)
-        if: always()
-        run: |
-          if [ -f /tmp/pae-cloudflared.pid ]; then
-            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
-            rm -f /tmp/pae-cloudflared.pid
-          fi
-          pkill -f "cloudflared access tcp" 2>/dev/null || true
 
   # ============================================================================
   # STAGE 1: Sharded Newborn Discovery / Watchlist Poll Fleet (Up to 20 Workers)
@@ -170,7 +158,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
@@ -183,13 +170,13 @@ jobs:
         if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
 
-      - name: 3b. Setup InstaBox DB Tunnel
-        uses: ./.github/actions/setup-instabox-db
+      - name: 3b. Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           skip-wakeup: 'true'
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
@@ -200,8 +187,6 @@ jobs:
       - name: 4. Execute Newborn Fleet Worker
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ matrix.workspace_id || needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
@@ -232,15 +217,6 @@ jobs:
           export NEWBORN_QUERY
           node scripts/newborn-fleet.mjs
 
-      - name: 5. Safety Cleanup (Zero Orphan Tunnel PIDs)
-        if: always()
-        run: |
-          if [ -f /tmp/pae-cloudflared.pid ]; then
-            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
-            rm -f /tmp/pae-cloudflared.pid
-          fi
-          pkill -f "cloudflared access tcp" 2>/dev/null || true
-
   # ============================================================================
   # STAGE 2: Telemetry Consolidation & Origin Cache Refresh
   # ============================================================================
@@ -260,7 +236,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
@@ -273,13 +248,13 @@ jobs:
         if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
 
-      - name: 3b. Setup InstaBox DB Tunnel
-        uses: ./.github/actions/setup-instabox-db
+      - name: 3b. Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           skip-wakeup: 'true'
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
@@ -290,8 +265,6 @@ jobs:
       - name: 4. Consolidate Newborn Telemetry Summary
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           WORKSPACE_ID: ${{ needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
           NEWBORN_RUN_ID: ${{ needs.dispatch.outputs.run_id || '' }}
           NEWBORN_CLUSTER_ID: ${{ needs.dispatch.outputs.cluster_id || '' }}
@@ -338,12 +311,3 @@ jobs:
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             echo "⚠️ Non-2xx response from post-crawl fan-out (non-fatal): $(head -c 200 /tmp/post-crawl-fanout.out 2>/dev/null || true)"
           fi
-
-      - name: 6. Safety Cleanup (Zero Orphan Tunnel PIDs)
-        if: always()
-        run: |
-          if [ -f /tmp/pae-cloudflared.pid ]; then
-            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
-            rm -f /tmp/pae-cloudflared.pid
-          fi
-          pkill -f "cloudflared access tcp" 2>/dev/null || true

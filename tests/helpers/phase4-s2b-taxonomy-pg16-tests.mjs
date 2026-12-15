@@ -19,9 +19,9 @@ import {
   encodeHarvestManifest,
   decodeHarvestManifest,
   sliceManifestForShard,
-  computeDynamicShardPlan,
-  withManagedCloudflaredTunnel
-} from '../../scripts/lib/taxonomy-harvester-tunnel.mjs';
+  computeDynamicShardPlan
+} from '../../scripts/lib/taxonomy-manifest-planner.mjs';
+import { withManagedCloudflaredTunnel } from '../../scripts/lib/db-managed-tunnel.mjs';
 import {
   collectPriorityTermsForScope,
   collectShardedGlobalDueTerms

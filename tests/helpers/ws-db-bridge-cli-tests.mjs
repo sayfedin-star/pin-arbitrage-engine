@@ -28,10 +28,7 @@ import {
   redactTunnelSecrets
 } from '../../scripts/lib/db-ws-tunnel-client.mjs';
 import { resolveTunnelTransportTier } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
-import {
-  probeInstaBoxPostgresReady,
-  withManagedCloudflaredTunnel
-} from '../../scripts/lib/taxonomy-harvester-tunnel.mjs';
+import { withManagedCloudflaredTunnel } from '../../scripts/lib/db-managed-tunnel.mjs';
 import { TEST_API_KEY, TEST_SHIELD_PIN, makeTestApp, readTempFileText, withTempSyntheticRepo } from './mock-harness.mjs';
 import { getEphemeralClosedPort, startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
 
@@ -143,25 +140,6 @@ export async function runTunnelTierColdBootAndCliTests() {
   assert.equal(resolveTunnelTransportTier({ env: { DATABASE_URL: 'postgresql://u:p@pg.vps.example:5432/d' } }).tier, 'direct');
   assert.equal(resolveTunnelTransportTier({ env: {} }).tier, 'direct');
 
-  // Single-exec cold-boot probe checks PG16 + local :3000/api/health 200 loop inside 1 /exec call
-  let execPayload = null;
-  let execCalls = 0;
-  const probeRes = await probeInstaBoxPostgresReady({
-    apiKey: 'ib_cold_boot_key',
-    machineId: 'm_cold_boot',
-    fetchImpl: async (_u, init) => {
-      execCalls += 1;
-      execPayload = JSON.parse(String(init.body || '{}'));
-      return new Response(JSON.stringify({ exitCode: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }
-  });
-  assert.deepEqual([probeRes.ready, execCalls], [true, 1]);
-  const cmd = execPayload.argv.join(' ');
-  assert.match(cmd, /docker exec pae-postgres pg_isready -U postgres -d pin_arbitrage/);
-  assert.match(cmd, /SELECT 1;/);
-  assert.match(cmd, /http:\/\/127\.0\.0\.1:3000\/api\/health/);
-  assert.match(cmd, /200/);
-
   // withManagedCloudflaredTunnel: Tier 2 in-process WS bridge + fail-closed loopback + pre-check reuse
   const mockPg = await startMockPgWireServer();
   const app = makeTestApp({ env: { DB_BRIDGE_PG_HOST: '127.0.0.1', DB_BRIDGE_PG_PORT: String(mockPg.port) } });
@@ -205,7 +183,7 @@ export async function runTunnelTierColdBootAndCliTests() {
       const cliPort = await getEphemeralClosedPort();
       const pidFile = path.join(tmpDir, 'tunnel.pid');
       const logFile = path.join(tmpDir, 'tunnel.log');
-      const scriptPath = path.resolve(process.cwd(), 'scripts', 'lib', 'taxonomy-harvester-tunnel.mjs');
+      const scriptPath = path.resolve(process.cwd(), 'scripts', 'lib', 'db-managed-tunnel.mjs');
 
       const cliOk = await runZeroArgCli(scriptPath, {
         DATABASE_URL: `postgresql://pg:cli_secret_pw@127.0.0.1:${cliPort}/db`,
