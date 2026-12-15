@@ -12,6 +12,7 @@ import { escapeSqlWildcards } from '../../utils.mjs';
 import { connectSafeTcpSocket, safeExternalFetch } from '../../lib/net-guard.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
+import { resolveDirectRdapEndpoint } from './rdap-registry-map.mjs';
 
 export const CRT_SH_MAX_BYTES = 2 * 1024 * 1024; // 2 MB hard cap for crt.sh JSON responses
 
@@ -278,19 +279,12 @@ export async function resolveDomainRegistrationDates(
   let ageYears = null;
   let source = null;
 
-  const tld = cleanDomain.split('.').pop().toLowerCase();
-
   // Tier 1a: Direct Authoritative Registry HTTPS RDAP (sub-second latency, zero Cloudflare blocking)
-  let directRdapUrl = null;
-  if (tld === 'com') directRdapUrl = `https://rdap.verisign.com/com/v1/domain/${encodeURIComponent(cleanDomain)}`;
-  else if (tld === 'net') directRdapUrl = `https://rdap.verisign.com/net/v1/domain/${encodeURIComponent(cleanDomain)}`;
-  else if (tld === 'org') directRdapUrl = `https://rdap.publicinterestregistry.org/rdap/domain/${encodeURIComponent(cleanDomain)}`;
-  else if (['info', 'pro', 'mobi', 'live', 'life'].includes(tld)) directRdapUrl = `https://rdap.identitydigital.services/rdap/domain/${encodeURIComponent(cleanDomain)}`;
-  else if (['app', 'dev', 'page', 'how', 'day'].includes(tld)) directRdapUrl = `https://pubapi.registry.google/rdap/domain/${encodeURIComponent(cleanDomain)}`;
+  const directRdap = resolveDirectRdapEndpoint(cleanDomain);
 
-  if (directRdapUrl) {
+  if (directRdap) {
     try {
-      const rdapRes = await fetchImpl(directRdapUrl, {
+      const rdapRes = await fetchImpl(directRdap.url, {
         headers: {
           'Accept': 'application/rdap+json, application/json',
           'User-Agent': 'Mozilla/5.0 (compatible; PinArbitrageEngine/1.0)'
@@ -306,9 +300,7 @@ export async function resolveDomainRegistrationDates(
           created = validCreated;
           updated = parseOptionalDateIso(dates.updatedAt);
           expires = parseOptionalDateIso(dates.expiresAt);
-          source = (tld === 'com' || tld === 'net')
-            ? 'verisign'
-            : (tld === 'org' ? 'pir' : (['app', 'dev', 'page', 'how', 'day'].includes(tld) ? 'google_rdap' : 'identity_digital'));
+          source = directRdap.source;
         }
       } else if (rdapRes.body && !rdapRes.bodyUsed) {
         await rdapRes.body.cancel().catch(() => {});

@@ -330,10 +330,8 @@ describe('81.4 — Domain Intelligence UI Verified Official Owner, Shared-Host H
   it('displays Claimed / Verified Owner with Quick Peek 50 ({ domain }) on independent domains and suppresses false claims on shared hosts', () => {
     const domHtml = getDomainsPageHtml();
     assert.ok(domHtml.includes('isVisualFeedModalOpen'), 'Domains page must mount shared Creator Quick Peek 50 visual feed modal');
-    assert.ok(domHtml.includes('data-testid="domain-verified-owner"'));
-    assert.ok(domHtml.includes('data-testid="domain-shared-host-badge"'));
     assert.ok(domHtml.includes('data-testid="dossier-verified-owner"'));
-    assert.ok(domHtml.includes('openCreatorVisualFeed(getVerifiedOfficialOwner(d).username, { domain: d.domain })'));
+    assert.ok(domHtml.includes('data-testid="dossier-shared-host-badge"'));
     assert.ok(domHtml.includes('openCreatorVisualFeed(getVerifiedOfficialOwner(dossierData).username, { domain: dossierDomain })'));
     assert.ok(domHtml.includes('openCreatorVisualFeed(acc.username, { domain: dossierDomain })'));
     assert.ok(

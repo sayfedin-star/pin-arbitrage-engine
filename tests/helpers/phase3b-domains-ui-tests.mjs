@@ -64,16 +64,16 @@ export function runPillar3B1StructureAndLinklessTests() {
     ['phase3b-domains-linkless-dossier', linklessHtml]
   ]);
 
-  // Strictly 4 executive KPI cards (no 5th Multi-Account card) and 6-column table
+  // Strictly 4 executive KPI cards (no 5th Multi-Account card) and pure 5-column table
   assert.ok(lbHtml.includes('Ranked Domains') && lbHtml.includes('Top-5 Share') && lbHtml.includes('Young Domains') && lbHtml.includes('Avg Pins / URL'));
-  for (const retired of ['Multi-Account', 'multi_acct', 'pbn_3', 'Sybil', 'Opportunity Score', 'arbitrage_score', 'colspan="7"', 'Primary Brand']) {
+  for (const retired of ['Multi-Account', 'multi_acct', 'pbn_3', 'Sybil', 'Opportunity Score', 'arbitrage_score', 'colspan="7"', 'colspan="6"', 'Primary Brand', 'Creators &amp; Actions']) {
     assert.equal(lbHtml.includes(retired), false, `Domains HTML must retire "${retired}"`);
   }
-  assert.equal((lbHtml.match(/colspan="6"/g) || []).length, 3, 'Loading, error, and empty rows must all use colspan="6"');
+  assert.equal((lbHtml.match(/colspan="5"/g) || []).length, 3, 'Loading, error, and empty rows must all use colspan="5"');
   const theadMatch = lbHtml.match(/<thead>[\s\S]*?<\/thead>/i);
   assert.ok(theadMatch, 'Leaderboard table must render <thead>');
   const thCount = (theadMatch[0].match(/<th\b/gi) || []).length;
-  assert.equal(thCount, 6, 'Leaderboard table must have strictly 6 <th> columns');
+  assert.equal(thCount, 5, 'Leaderboard table must have strictly 5 <th> columns');
 
   // Static Alpine template binding audit across all 4 variants
   for (const [label, html, factoryExpr, pathname] of [
@@ -277,11 +277,11 @@ export async function runPillar3B2Zero404AndCampaignPickerTests() {
   assert.equal(apiCalls.length, 2);
   assert.deepEqual(apiCalls[1].body, { username: 'direct_creator', folder_id: 42, is_active: true, add_to_watchlist: false });
 
-  // Personal account cannot be added to Watchlist and dynamic markCreatorPersonal hides Surface 4 Watchlist strictly
+  // Personal account cannot be added to Watchlist and dynamic markCreatorPersonal hides Dossier Watchlist strictly
   const domHtml = getDomainsPageHtml();
-  assert.ok(domHtml.includes('<template x-if="!isCreatorPersonal(acc.username, acc, \'account\')">'), 'Surface 4 must gate Watchlist strictly on !isCreatorPersonal');
-  assert.ok(domHtml.includes('<template x-if="!isCreatorPersonal(getVerifiedOfficialOwner(d).username, d, \'owner\')">'), 'Surface 1 must gate official owner Watchlist and Quick Peek 50 strictly on !isCreatorPersonal');
-  assert.ok(domHtml.includes('<template x-if="!isCreatorPersonal(getVerifiedOfficialOwner(dossierData).username, dossierData, \'owner\')">'), 'Surface 3 must gate official owner Watchlist and Quick Peek 50 strictly on !isCreatorPersonal');
+  assert.ok(domHtml.includes('<template x-if="!isCreatorPersonal(acc.username, acc, \'account\')">'), 'Dossier Creators tab must gate Watchlist strictly on !isCreatorPersonal');
+  assert.equal(domHtml.includes('data-testid="domain-verified-owner"'), false, 'Pure 5-column leaderboard must retire 6th-column creator cells');
+  assert.ok(domHtml.includes('<template x-if="!isCreatorPersonal(getVerifiedOfficialOwner(dossierData).username, dossierData, \'owner\')">'), 'Dossier header must gate official owner Watchlist and Quick Peek 50 strictly on !isCreatorPersonal');
   app.watchlistCreators = new Set(['dynamic_pers']);
   const dynAcc = { username: 'dynamic_pers', is_personal_account: false, is_tracked_in_workspace: false };
   assert.equal(app.isCreatorPersonal('dynamic_pers', dynAcc, 'account'), false);
@@ -333,18 +333,11 @@ export async function runPillar3B2Zero404AndCampaignPickerTests() {
 export async function runPillar3B3VelocityFilterAndDualPathCsvTests() {
   const lbHtml = getDomainsPageHtml();
 
-  // Saves dropdown omits vel_5/vel_20; independent Daily Velocity dropdown includes vel_5/20/50/100
-  const savesSelectMatch = lbHtml.match(/x-model="savesFilter"[\s\S]*?<\/select>/);
-  assert.ok(savesSelectMatch, 'Must render savesFilter select');
-  assert.equal(savesSelectMatch[0].includes('vel_5'), false, 'Saves dropdown must remove vel_5');
-  assert.equal(savesSelectMatch[0].includes('vel_20'), false, 'Saves dropdown must remove vel_20');
-  assert.ok(savesSelectMatch[0].includes('ge_500') && savesSelectMatch[0].includes('ge_50k'));
-
-  const velSelectMatch = lbHtml.match(/x-model="velocityFilter"[\s\S]*?<\/select>/);
-  assert.ok(velSelectMatch, 'Must render independent velocityFilter select');
-  for (const tok of ['Any Daily Velocity', 'vel_5', 'vel_20', 'vel_50', 'vel_100']) {
-    assert.ok(velSelectMatch[0].includes(tok), `Daily Velocity dropdown must include ${tok}`);
-  }
+  // Free-form Min Saves & Min +/d numeric threshold inputs replace legacy preset dropdowns
+  assert.equal(/x-model="savesFilter"/.test(lbHtml), false, 'Legacy savesFilter dropdown must be retired');
+  assert.equal(/x-model="velocityFilter"/.test(lbHtml), false, 'Legacy velocityFilter dropdown must be retired');
+  assert.ok(lbHtml.includes('x-model="minSaves"') && lbHtml.includes('placeholder="Min Saves"'), 'Must render free-form Min Saves numeric input');
+  assert.ok(lbHtml.includes('x-model="minVelocity"') && lbHtml.includes('placeholder="Min +/d"'), 'Must render free-form Min +/d numeric input');
 
   // Filter state wiring, legacy URL compat, hasActiveFilters, Reset, and Dual-Path CSV Export
   const fetchedUrls = [];
@@ -372,20 +365,23 @@ export async function runPillar3B3VelocityFilterAndDualPathCsvTests() {
   });
   const app = rig.appInstance;
 
-  // Legacy URL param saves_filter=vel_20 transparently normalizes to savesFilter='all' + velocityFilter='vel_20'
+  // Legacy URL param saves_filter=vel_20 transparently normalizes to minSaves='' + minVelocity='20'
   app.init();
-  assert.equal(app.savesFilter, 'all');
-  assert.equal(app.velocityFilter, 'vel_20');
+  assert.equal(app.minSaves, '');
+  assert.equal(app.minVelocity, '20');
   assert.equal(app.hasActiveFilters(), true);
-  assert.ok(fetchedUrls.some((u) => u.includes('/api/domains?') && u.includes('velocity_filter=vel_20') && !u.includes('saves_filter=vel_20')));
+  assert.ok(fetchedUrls.some((u) => u.includes('/api/domains?') && u.includes('min_velocity=20') && !u.includes('saves_filter=vel_20')));
 
   app.resetFilters();
+  assert.equal(app.minVelocity, '');
+  assert.equal(app.minSaves, '');
   assert.equal(app.velocityFilter, 'all');
   assert.equal(app.savesFilter, 'all');
   assert.equal(app.hasActiveFilters(), false);
 
-  app.velocityFilter = 'vel_50';
+  app.minVelocity = '50';
   assert.equal(app.hasActiveFilters(), true);
+  app.minVelocity = '';
 
   // Dual-Path CSV Export — Path 1: Synchronous same-tick in-memory fast-path (0 fetch, 0 await)
   const beforeSyncFetchCount = fetchedUrls.length;
@@ -424,8 +420,8 @@ export async function runPillar3B3VelocityFilterAndDualPathCsvTests() {
   app.selectedAdNetwork = 'mediavine';
   app.ageFilter = 'le_2';
   app.rankFilter = 'top10';
-  app.savesFilter = 'ge_1k';
-  app.velocityFilter = 'vel_100';
+  app.minSaves = '1000';
+  app.minVelocity = '100';
   app.sizeFilter = 'mult_ge_3';
   app.logicMode = 'or';
   app.sortBy = 'velocity';
@@ -443,7 +439,7 @@ export async function runPillar3B3VelocityFilterAndDualPathCsvTests() {
   for (const expectedParam of [
     'page=1', 'limit=10000', 'search=keto', 'domain_type=external', 'folder_id=7',
     'ad_network=mediavine', 'age_filter=le_2', 'rank_filter=top10',
-    'saves_filter=ge_1k', 'velocity_filter=vel_100', 'size_filter=mult_ge_3',
+    'min_saves=1000', 'min_velocity=100', 'size_filter=mult_ge_3',
     'logic_mode=or', 'sort=velocity'
   ]) {
     assert.ok(exportUrl.includes(expectedParam), `Async CSV export URL must forward ${expectedParam} (got: ${exportUrl})`);

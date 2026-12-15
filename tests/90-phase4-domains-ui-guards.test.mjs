@@ -157,12 +157,10 @@ describe('90.1 — Pillar 4-3.2: Template Guards Across All 6 Domain Studio Surf
 
     const lbHtml = variants[0][1];
 
-    // All 7 Quick Peek 50 triggers across the 6 surfaces MUST sit inside !isCreatorPersonal(...)
+    // All 5 Quick Peek 50 triggers across the Dossier creator surfaces MUST sit inside !isCreatorPersonal(...)
     const previewIdxs = findAllOccurrences(lbHtml, 'openCreatorVisualFeed(');
-    assert.equal(previewIdxs.length, 7, 'Domains Studio must render exactly 7 Quick Peek 50 triggers across its 6 creator surfaces');
+    assert.equal(previewIdxs.length, 5, 'Domains Studio must render exactly 5 Quick Peek 50 triggers across its Dossier creator surfaces');
     const expectedPreviewGuards = [
-      "!isCreatorPersonal(getVerifiedOfficialOwner(d).username, d, 'owner')",
-      "!isCreatorPersonal(acc, d, 'sample')",
       "!isCreatorPersonal(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')",
       "!isCreatorPersonal(p.creator_username, p, 'pin')",
       "!isCreatorPersonal(p.creator_username, p, 'pin')",
@@ -176,12 +174,10 @@ describe('90.1 — Pillar 4-3.2: Template Guards Across All 6 Domain Studio Surf
       assert.ok(btnTag.includes('type="button"') && btnTag.includes(':aria-label=') && btnTag.includes('focus-visible:ring-2'));
     }
 
-    // All 7 commercial + Track Creator triggers MUST sit inside canTrackCreatorInline(...)
+    // All 5 commercial + Track Creator triggers MUST sit inside canTrackCreatorInline(...)
     const trackIdxs = findAllOccurrences(lbHtml, 'handleTrackCreatorClick(');
-    assert.equal(trackIdxs.length, 7, 'Domains Studio must render exactly 7 inline + Track Creator triggers');
+    assert.equal(trackIdxs.length, 5, 'Domains Studio must render exactly 5 inline + Track Creator triggers');
     const expectedTrackGuards = [
-      "canTrackCreatorInline(getVerifiedOfficialOwner(d).username, d, 'owner')",
-      "canTrackCreatorInline(acc, d, 'sample')",
       "canTrackCreatorInline(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')",
       "canTrackCreatorInline(p.creator_username, p, 'pin')",
       "canTrackCreatorInline(p.creator_username, p, 'pin')",
@@ -193,11 +189,10 @@ describe('90.1 — Pillar 4-3.2: Template Guards Across All 6 Domain Studio Surf
       assert.ok(enclosing.includes(expectedTrackGuards[i]), `+ Track Creator #${i + 1} missing guard "${expectedTrackGuards[i]}"`);
     }
 
-    // All 3 creator + Watchlist toggles (Leaderboard owner, Studio header owner, Creators tab) MUST gate on !isCreatorPersonal
+    // Both creator + Watchlist toggles (Dossier header + Watch @owner, Creators tab) MUST gate on !isCreatorPersonal
     const watchIdxs = findAllOccurrences(lbHtml, 'toggleWatchlistCreator(');
-    assert.equal(watchIdxs.length, 3, 'Domains Studio must render exactly 3 creator + Watchlist toggles');
+    assert.equal(watchIdxs.length, 2, 'Domains Studio must render exactly 2 creator + Watchlist toggles');
     const expectedWatchGuards = [
-      "!isCreatorPersonal(getVerifiedOfficialOwner(d).username, d, 'owner')",
       "!isCreatorPersonal(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')",
       "!isCreatorPersonal(acc.username, acc, 'account')"
     ];

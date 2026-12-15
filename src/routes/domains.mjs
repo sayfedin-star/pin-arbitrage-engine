@@ -9,8 +9,9 @@
 import { normalizeExternalDomain } from '../domain/pin-intelligence-domain.mjs';
 import { domainIntelligenceCache } from '../lib/cache-registry.mjs';
 import { normalizeDomainType } from '../modules/domains/rollup-workspace-scope.mjs';
-import { normalizeSavesAndVelocityFilters } from '../modules/domains/domain-velocity-sentinel.mjs';
+import { parseNumericThresholdFilters } from '../modules/domains/domain-velocity-sentinel.mjs';
 import { listDomainsIntelligenceFast, refreshDomainIntelligenceRollup } from '../modules/domains/rollup-leaderboard-service.mjs';
+import { maybeAutoDispatchDomainEnrichment } from '../modules/domains/rollup-self-heal.mjs';
 import { getDomainDeepDossier } from '../modules/domains/dossier-blueprint-service.mjs';
 import { getGlobal24hPulseService } from '../modules/pulse/service.mjs';
 import { parseStrictPulseWindow } from '../modules/pulse/pulse-single-pass-helpers.mjs';
@@ -49,9 +50,9 @@ import {
 export { queryAllowedDomainSet };
 
 export async function domainsRoutesPlugin(app) {
-  // 1a. POST /api/domains/refresh-rollup (workspace-scoped)
+  // 1a. POST /api/domains/refresh-rollup (workspace-scoped + fail-open self-healing enrichment dispatch)
   app.post('/api/domains/refresh-rollup', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
+    const { sql, workspaceId, env } = request.paeApi;
     const numericWid = resolveEffectiveWorkspaceId(workspaceId);
     try {
       const refreshResult = await refreshDomainIntelligenceRollup(sql, { workspaceId: numericWid, throwOnError: true });
@@ -59,7 +60,13 @@ export async function domainsRoutesPlugin(app) {
         return apiError('ROLLUP_REFRESH_FAILED', redactSecrets(refreshResult.error || 'Rollup refresh failed'), 500, { refreshed: false });
       }
       await bustDomainCaches(numericWid);
-      return apiOk({ refreshed: true, workspace_id: numericWid, ...refreshResult }, 200, 0);
+      const enrichmentDispatch = await maybeAutoDispatchDomainEnrichment(sql, { workspaceId: numericWid, env });
+      return apiOk({
+        refreshed: true,
+        workspace_id: numericWid,
+        ...refreshResult,
+        enrichment_dispatch: enrichmentDispatch
+      }, 200, 0);
     } catch (err) {
       return apiError('INTERNAL_ERROR', redactSecrets(err.message), getErrorStatus(err, 500));
     }
@@ -72,6 +79,13 @@ export async function domainsRoutesPlugin(app) {
       const canMutateInBackground = isAuthenticatedRequest(request);
       const isForceRefresh = isBypassCacheQuery(searchParams);
       const numericWid = resolveEffectiveWorkspaceId(workspaceId);
+      const thresholdFilters = parseNumericThresholdFilters({
+        minSaves: searchParams.get('min_saves'),
+        minVelocity: searchParams.get('min_velocity') ?? searchParams.get('min_daily_velocity'),
+        savesFilter: searchParams.get('saves_filter'),
+        velocityFilter: searchParams.get('velocity_filter') || searchParams.get('daily_velocity') || searchParams.get('daily_velocity_filter'),
+        strict: true
+      });
       const [validatedFolderId, validatedKeywordId] = await Promise.all([
         validateFolderScope(sql, searchParams.get('folder_id'), numericWid),
         validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid)
@@ -84,10 +98,6 @@ export async function domainsRoutesPlugin(app) {
 
       const pinnedOnly = searchParams.get('pinned_only') === 'true' || searchParams.get('pinned_only') === '1';
       const domainType = normalizeDomainType(searchParams.get('domain_type') || searchParams.get('type') || 'all');
-      const { savesFilter, velocityFilter } = normalizeSavesAndVelocityFilters(
-        searchParams.get('saves_filter') || 'all',
-        searchParams.get('velocity_filter') || searchParams.get('daily_velocity') || searchParams.get('daily_velocity_filter') || 'all'
-      );
 
       const cacheParams = {
         workspaceId: numericWid,
@@ -101,8 +111,10 @@ export async function domainsRoutesPlugin(app) {
         adNetwork: searchParams.get('ad_network') || 'all',
         ageFilter: searchParams.get('age_filter') || 'all',
         rankFilter: searchParams.get('rank_filter') || 'all',
-        savesFilter,
-        velocityFilter,
+        savesFilter: thresholdFilters.savesFilter,
+        velocityFilter: thresholdFilters.velocityFilter,
+        minSaves: thresholdFilters.minSaves !== null ? String(thresholdFilters.minSaves) : '',
+        minVelocity: thresholdFilters.minVelocity !== null ? String(thresholdFilters.minVelocity) : '',
         sizeFilter: searchParams.get('size_filter') || 'all',
         logicMode: searchParams.get('logic_mode') || 'and',
         minPins: Number(searchParams.get('min_pins') || 1),
@@ -110,7 +122,13 @@ export async function domainsRoutesPlugin(app) {
         page: Math.max(1, Number(searchParams.get('page') || 1)),
         limit: clampLimit(searchParams.get('limit'), 50, 10000)
       };
-      const queryParams = { ...cacheParams, workspaceId: numericWid, allowBackgroundRefresh: false };
+      const queryParams = {
+        ...cacheParams,
+        minSaves: thresholdFilters.minSaves,
+        minVelocity: thresholdFilters.minVelocity,
+        workspaceId: numericWid,
+        allowBackgroundRefresh: false
+      };
       const cacheKey = buildCanonicalCacheKey('domains:leaderboard', cacheParams);
 
       const fetchDomains = async () => {

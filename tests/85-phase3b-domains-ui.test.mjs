@@ -2,9 +2,9 @@
  * tests/85-phase3b-domains-ui.test.mjs
  *
  * PAE V6 Phase 3B — Domain Intelligence Frontend Studio Verification Suite
- * (4 KPI cards, 6-column table, interactive linkless bucket, 6-surface Zero-404
- * creator lifecycle + Campaign Picker + reactive promotion, independent Daily
- * Velocity filter, and dual-path 10,000-row formula-safe CSV export).
+ * (4 KPI cards, 5-column table, interactive linkless bucket, Dossier Zero-404
+ * creator lifecycle + Campaign Picker + reactive promotion, free-form Saves &
+ * Daily Velocity thresholds, and dual-path 10,000-row formula-safe CSV export).
  */
 
 import { describe, it } from 'node:test';
@@ -15,8 +15,8 @@ import {
   runPillar3B3VelocityFilterAndDualPathCsvTests
 } from './helpers/phase3b-domains-ui-tests.mjs';
 
-describe('85.1 — Pillar 3B-1: 4-Card KPI Strip, 6-Column Leaderboard, Linkless Bucket & Alpine Audit', () => {
-  it('enforces 4 KPI cards, 6 table columns with colspan=6, < 240 KiB SSR, Alpine bindings, honest Day-1 velocity, authentic Ex-<Network>, and linkless safety', () => {
+describe('85.1 — Pillar 3B-1: 4-Card KPI Strip, 5-Column Leaderboard, Linkless Bucket & Alpine Audit', () => {
+  it('enforces 4 KPI cards, 5 table columns with colspan=5, < 240 KiB SSR, Alpine bindings, honest Day-1 velocity, authentic Ex-<Network>, and linkless safety', () => {
     runPillar3B1StructureAndLinklessTests();
   });
 });

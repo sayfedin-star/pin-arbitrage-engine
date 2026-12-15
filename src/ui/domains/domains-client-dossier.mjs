@@ -315,5 +315,83 @@ export function getDomainsClientDossierMembers() {
           if (String(urlOrSlug).startsWith('/')) {
             this.dossierExpandedArticles = { ...this.dossierExpandedArticles, [urlOrSlug]: true };
           }
+        },
+
+        hasCampaignsForPinning() {
+          if (this.scopedFolderId || this.selectedFolderId) return true;
+          return this.getTrackCreatorFolders().length > 0;
+        },
+
+        isDossierDomainPinned() {
+          const clean = this.normalizeInputDomain(this.dossierDomain || '');
+          if (!clean || this.isOrganicDomain(clean)) return false;
+          return Boolean((this.scopedFolderId || this.selectedFolderId) && this.pinnedDomains && this.pinnedDomains.has(clean));
+        },
+
+        async handlePinDossierDomainClick() {
+          const clean = this.normalizeInputDomain(this.dossierDomain || '');
+          if (!clean || this.isOrganicDomain(clean)) return false;
+          const activeFid = this.scopedFolderId || this.selectedFolderId;
+          if (activeFid) {
+            await this.togglePinDomain(clean);
+            return true;
+          }
+          let avail = this.getTrackCreatorFolders();
+          if (!avail.length && !this._foldersLoadedOnce && typeof this.fetchFolders === 'function') {
+            await this.fetchFolders();
+            avail = this.getTrackCreatorFolders();
+          }
+          if (!avail.length) {
+            this.showToast('Create a campaign first to pin domains.', 'warning');
+            return false;
+          }
+          this.pinDomainPickerDomain = clean;
+          this.pinDomainPickerFolderId = String(avail[0].id);
+          this.pinDomainPickerOpen = true;
+          this._refreshIcons();
+          return true;
+        },
+
+        closePinDomainPicker() {
+          this.pinDomainPickerOpen = false;
+          this.pinDomainPickerDomain = '';
+          this.pinDomainPickerFolderId = '';
+        },
+
+        async confirmPinDomainPicker() {
+          const clean = this.normalizeInputDomain(this.pinDomainPickerDomain || this.dossierDomain || '');
+          const fid = Number(this.pinDomainPickerFolderId || 0);
+          if (!clean || this.isOrganicDomain(clean) || !Number.isInteger(fid) || fid <= 0) {
+            this.showToast('Select a campaign to pin this domain.', 'warning');
+            return false;
+          }
+          if (this.pinDomainSubmitting) return false;
+          this.pinDomainSubmitting = true;
+          try {
+            const fetchFn = window.safeApiFetch || fetch;
+            const res = await fetchFn('/api/folders/' + encodeURIComponent(String(fid)) + '/domains', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+              body: JSON.stringify({ domain: clean })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || (data && data.success === false)) {
+              throw new Error((data && (data.message || data.error)) || ('HTTP ' + res.status));
+            }
+            if (String(this.scopedFolderId || this.selectedFolderId || '') === String(fid)) {
+              const next = new Set(this.pinnedDomains);
+              next.add(clean);
+              this.pinnedDomains = next;
+            }
+            this.showToast('Pinned ' + clean + ' to campaign', 'success');
+            this.closePinDomainPicker();
+            return true;
+          } catch (err) {
+            this.showToast('Failed to pin domain: ' + (err && err.message ? err.message : 'Unknown error'), 'error');
+            return false;
+          } finally {
+            this.pinDomainSubmitting = false;
+            this._refreshIcons();
+          }
         }`;
 }

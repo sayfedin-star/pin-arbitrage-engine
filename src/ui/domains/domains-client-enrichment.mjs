@@ -114,234 +114,66 @@ export function getDomainsClientEnrichmentMembers() {
           await this.enrichAd(this.dossierDomain, true);
         },
 
-        async _runBatchEnrichChunks({ items, chunkSize, endpoint, mapKey, progressKey, applyRecord }) {
-          const chunks = [];
-          for (let i = 0; i < items.length; i += chunkSize) {
-            chunks.push(items.slice(i, i + chunkSize).map(d => d.domain));
-          }
-          let updatedCount = 0;
-          let failedChunks = 0;
-          let authError = null;
-          for (const chunk of chunks) {
-            const nextMap = { ...this[mapKey] };
-            chunk.forEach(d => { nextMap[d] = true; });
-            this[mapKey] = nextMap;
-            try {
-              const res = await (window.safeApiFetch || fetch)(endpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ domains: chunk })
-              });
-              if (res.status === 401 || res.status === 403) {
-                authError = 'Authentication required (HTTP ' + res.status + ')';
-                failedChunks++;
-              } else if (!res.ok) {
-                failedChunks++;
-              } else {
-                const data = await res.json();
-                if (Array.isArray(data.results)) {
-                  for (const r of data.results) {
-                    if (applyRecord(r)) updatedCount++;
-                  }
-                }
-              }
-            } catch (_) {
-              failedChunks++;
-            }
-            const cleared = { ...this[mapKey] };
-            chunk.forEach(d => { delete cleared[d]; });
-            this[mapKey] = cleared;
-            this[progressKey].done = Math.min(this[progressKey].total, this[progressKey].done + chunk.length);
-            if (authError) break;
-          }
-          return { updatedCount, failedChunks, authError };
-        },
-
-        async batchEnrichVisible() {
-          const unchecked = this.visibleDomains().filter(d => d.domain && !this.isOrganicDomain(d.domain) && (!d.age_status || d.age_status === 'unchecked') && !this.enrichingDomains[d.domain]);
-          if (unchecked.length === 0) {
-            this.showToast('All visible domains on this page are already checked', 'info');
-            return;
-          }
-          this.batchEnriching = true;
-          this.batchProgress = { done: 0, total: unchecked.length };
-          this.showToast('Checking WHOIS age for ' + unchecked.length + ' visible domains...', 'info');
-          const { updatedCount, failedChunks, authError } = await this._runBatchEnrichChunks({
-            items: unchecked,
-            chunkSize: 8,
-            endpoint: '/api/domains/enrich-age',
-            mapKey: 'enrichingDomains',
-            progressKey: 'batchProgress',
-            applyRecord: (r) => this._applyAgeRecordToRow(r)
-          });
-          this.batchEnriching = false;
-          this.fetchGlobalEnrichStatus();
-          if (authError) this.showToast(authError, 'error');
-          else if (failedChunks > 0) this.showToast('Batch age check finished with ' + failedChunks + ' failed request(s). Updated ' + updatedCount + ' domains.', 'warning');
-          else this.showToast('Batch age check complete. Updated ' + updatedCount + ' domains.', 'success');
-        },
-
-        async batchEnrichAdsVisible() {
-          const unchecked = this.visibleDomains().filter(d => d.domain && !this.isOrganicDomain(d.domain) && (!d.ad_network || d.ad_network === 'unchecked') && !this.enrichingAds[d.domain]);
-          if (unchecked.length === 0) {
-            this.showToast('All visible domains on this page already have ads.txt status', 'info');
-            return;
-          }
-          this.batchAdsEnriching = true;
-          this.batchAdsProgress = { done: 0, total: unchecked.length };
-          this.showToast('Scanning ads.txt for ' + unchecked.length + ' visible domains...', 'info');
-          const { updatedCount, failedChunks, authError } = await this._runBatchEnrichChunks({
-            items: unchecked,
-            chunkSize: 6,
-            endpoint: '/api/domains/enrich-ads',
-            mapKey: 'enrichingAds',
-            progressKey: 'batchAdsProgress',
-            applyRecord: (r) => this._applyAdRecordToRow(r)
-          });
-          this.batchAdsEnriching = false;
-          this.fetchGlobalAdsStatus();
-          if (authError) this.showToast(authError, 'error');
-          else if (failedChunks > 0) this.showToast('Batch ads.txt scan finished with ' + failedChunks + ' failed request(s). Updated ' + updatedCount + ' domains.', 'warning');
-          else this.showToast('Batch ads.txt scan complete. Updated ' + updatedCount + ' domains.', 'success');
-        },
-
-        async fetchGlobalEnrichStatus() {
+        async refreshDossierFacts() {
+          const domain = this.normalizeInputDomain(this.dossierDomain || '');
+          if (!domain || this.isOrganicDomain(domain) || this.refreshingDossierFacts) return false;
+          this.refreshingDossierFacts = true;
+          this.enrichingDomains = { ...this.enrichingDomains, [domain]: true };
+          this.enrichingAds = { ...this.enrichingAds, [domain]: true };
           try {
-            const res = await (window.safeApiFetch || fetch)('/api/domains/enrich-status');
-            if (res.ok) {
-              const data = await res.json();
-              if (data.stats) this.globalStats = data.stats;
+            const res = await (window.safeApiFetch || fetch)('/api/domains/enrich', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+              body: JSON.stringify({ domain, force: true })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || (data && data.success === false)) {
+              throw new Error((data && (data.message || data.error)) || ('HTTP ' + res.status));
             }
-          } catch (_) {}
-        },
-
-        async fetchGlobalAdsStatus() {
-          try {
-            const res = await (window.safeApiFetch || fetch)('/api/domains/ads-status');
-            if (res.ok) {
-              const data = await res.json();
-              if (data.stats) this.globalAdsStats = data.stats;
-            }
-          } catch (_) {}
-        },
-
-        async _runGlobalEnrichmentLoop({ flagKey, tokenKey, statsKey, fetchStatusFn, endpoint, batchSize, concurrency, delayMs, label, applyRecord }) {
-          if (this[flagKey]) return;
-          this[flagKey] = true;
-          const runToken = (this[tokenKey] = (this[tokenKey] || 0) + 1);
-          const attempted = new Set();
-          const MAX_BATCHES = 200;
-          let iterations = 0;
-          let zeroProgressStreak = 0;
-          this.showToast('Starting background ' + label + ' verification...', 'info');
-
-          try {
-            await fetchStatusFn();
-            if (!this[flagKey] || this[tokenKey] !== runToken) return;
-            if (this[statsKey].unchecked_domains === 0) {
-              this.showToast('All domains already have ' + label + ' verified', 'success');
-              this[flagKey] = false;
-              return;
-            }
-            while (this[flagKey] && this[tokenKey] === runToken) {
-              if (++iterations > MAX_BATCHES) {
-                this[flagKey] = false;
-                this.showToast(label + ' verification paused after ' + MAX_BATCHES + ' batches. Resume anytime.', 'warning');
-                break;
+            this.invalidateBootstrap();
+            const ageInfo = data.age_info || null;
+            const adInfo = data.ad_info || null;
+            if (ageInfo) this._applyAgeRecordToRow({ domain, ...ageInfo });
+            if (adInfo) this._applyAdRecordToRow({ domain, ...adInfo });
+            if (this.dossierData && this.normalizeInputDomain(this.dossierDomain || '') === domain) {
+              const nextDossier = { ...this.dossierData };
+              if (ageInfo) {
+                nextDossier.age_info = {
+                  ...(nextDossier.age_info || {}),
+                  ...ageInfo,
+                  domain_created_at: ageInfo.domain_created_at || ageInfo.registered_at || nextDossier.age_info?.domain_created_at || null,
+                  domain_expires_at: ageInfo.domain_expires_at || ageInfo.expires_at || nextDossier.age_info?.domain_expires_at || null
+                };
+                nextDossier.needs_age_enrichment = false;
               }
-              const prevUnchecked = Number((this[statsKey] && this[statsKey].unchecked_domains) ?? 0);
-              const res = await (window.safeApiFetch || fetch)(endpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ batch_size: batchSize, concurrency, exclude_domains: Array.from(attempted).slice(-2000) })
-              });
-              if (!this[flagKey] || this[tokenKey] !== runToken) return;
-              if (!res.ok) throw new Error('HTTP ' + res.status);
-              const data = await res.json();
-              if (!this[flagKey] || this[tokenKey] !== runToken) return;
-              if (data.stats) this[statsKey] = data.stats;
-              let newlyProcessed = 0;
-              if (Array.isArray(data.results)) {
-                for (const r of data.results) {
-                  if (r && r.domain && !attempted.has(r.domain)) {
-                    attempted.add(r.domain);
-                    newlyProcessed++;
-                  }
-                  applyRecord(r);
-                }
+              if (adInfo) {
+                nextDossier.ad_info = {
+                  ...(nextDossier.ad_info || {}),
+                  ...adInfo,
+                  current_ad_network: adInfo.current_ad_network || adInfo.ad_network || nextDossier.ad_info?.current_ad_network || null
+                };
+                nextDossier.needs_ad_enrichment = false;
               }
-              const nextUnchecked = Number((this[statsKey] && this[statsKey].unchecked_domains) ?? 0);
-              zeroProgressStreak = (newlyProcessed === 0 && nextUnchecked >= prevUnchecked) ? zeroProgressStreak + 1 : 0;
-              if (data.is_complete || nextUnchecked === 0 || zeroProgressStreak >= 2) {
-                this[flagKey] = false;
-                this.showToast(
-                  zeroProgressStreak >= 2 && nextUnchecked > 0
-                    ? label + ' verification paused: remaining domains could not be checked right now'
-                    : 'All domains have ' + label + ' verified',
-                  zeroProgressStreak >= 2 && nextUnchecked > 0 ? 'warning' : 'success'
-                );
-                break;
-              }
-              await new Promise(r => setTimeout(r, delayMs));
+              this.dossierData = nextDossier;
             }
+            const ageLabel = ageInfo && ageInfo.age_years != null ? (ageInfo.age_years + 'y') : null;
+            const netLabel = adInfo ? this.getAdNetworkBadgeText(adInfo.current_ad_network || adInfo.ad_network) : null;
+            const parts = [ageLabel, netLabel].filter(Boolean);
+            this.showToast('Refreshed facts for ' + domain + (parts.length ? ': ' + parts.join(' · ') : ''), 'success');
+            return true;
           } catch (err) {
-            if (this[tokenKey] === runToken) {
-              this[flagKey] = false;
-              this.showToast(label + ' verification paused: ' + (err && err.message ? err.message : 'Unknown error'), 'error');
-            }
+            this.showToast('Failed to refresh facts for ' + domain + ': ' + (err && err.message ? err.message : 'Unknown error'), 'error');
+            return false;
+          } finally {
+            this.refreshingDossierFacts = false;
+            const nextAge = { ...this.enrichingDomains };
+            delete nextAge[domain];
+            this.enrichingDomains = nextAge;
+            const nextAds = { ...this.enrichingAds };
+            delete nextAds[domain];
+            this.enrichingAds = nextAds;
+            this._refreshIcons();
           }
-        },
-
-        toggleGlobalEnrichment() {
-          if (this.globalEnriching) this.stopGlobalEnrichment();
-          else this.startGlobalEnrichment();
-        },
-
-        startGlobalEnrichment() {
-          return this._runGlobalEnrichmentLoop({
-            flagKey: 'globalEnriching',
-            tokenKey: '_globalAgeRunToken',
-            statsKey: 'globalStats',
-            fetchStatusFn: () => this.fetchGlobalEnrichStatus(),
-            endpoint: '/api/domains/enrich-all',
-            batchSize: 25,
-            concurrency: 4,
-            delayMs: 600,
-            label: 'WHOIS age',
-            applyRecord: (r) => this._applyAgeRecordToRow(r)
-          });
-        },
-
-        stopGlobalEnrichment() {
-          this._globalAgeRunToken = (this._globalAgeRunToken || 0) + 1;
-          this.globalEnriching = false;
-          this.showToast('Age verification paused', 'info');
-        },
-
-        toggleGlobalAdsEnrichment() {
-          if (this.globalAdsEnriching) this.stopGlobalAdsEnrichment();
-          else this.startGlobalAdsEnrichment();
-        },
-
-        startGlobalAdsEnrichment() {
-          return this._runGlobalEnrichmentLoop({
-            flagKey: 'globalAdsEnriching',
-            tokenKey: '_globalAdsRunToken',
-            statsKey: 'globalAdsStats',
-            fetchStatusFn: () => this.fetchGlobalAdsStatus(),
-            endpoint: '/api/domains/enrich-ads-all',
-            batchSize: 15,
-            concurrency: 3,
-            delayMs: 800,
-            label: 'ads.txt',
-            applyRecord: (r) => this._applyAdRecordToRow(r)
-          });
-        },
-
-        stopGlobalAdsEnrichment() {
-          this._globalAdsRunToken = (this._globalAdsRunToken || 0) + 1;
-          this.globalAdsEnriching = false;
-          this.showToast('Ads verification paused', 'info');
         },
 
         getAdNetworkBadgeText(net) {

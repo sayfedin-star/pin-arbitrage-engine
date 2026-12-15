@@ -9,7 +9,7 @@ import { toNullableNumber } from '../../lib/validators.mjs';
 import { sqlFrag } from './rollup-sql-builders.mjs';
 import {
   normalizeRollupVelocity,
-  normalizeSavesAndVelocityFilters,
+  parseNumericThresholdFilters,
   sanitizeAuthenticAdSwitch
 } from './domain-velocity-sentinel.mjs';
 import { resolveCreatorStatusFlags, parseJsonArraySafe } from './domain-official-owners-pure.mjs';
@@ -24,6 +24,8 @@ export function buildModularFilterAndSortSql({
   rankFilter = 'all',
   savesFilter = 'all',
   velocityFilter = 'all',
+  minSaves = null,
+  minVelocity = null,
   sizeFilter = 'all',
   logicMode = 'and',
   sortBy = 'visibility',
@@ -32,9 +34,15 @@ export function buildModularFilterAndSortSql({
 }) {
   const srcSql = sourceCteName === 'rollup_src' ? sqlFrag`rollup_src` : sqlFrag`enriched`;
   const {
-    savesFilter: effSavesFilter,
-    velocityFilter: effVelocityFilter
-  } = normalizeSavesAndVelocityFilters(savesFilter, velocityFilter);
+    minSaves: effMinSaves,
+    minVelocity: effMinVelocity
+  } = parseNumericThresholdFilters({
+    minSaves,
+    minVelocity,
+    savesFilter,
+    velocityFilter,
+    strict: false
+  });
 
   return sqlFrag`
     modular_evaluated AS (
@@ -68,31 +76,14 @@ export function buildModularFilterAndSortSql({
           ELSE TRUE
         END AS rank_match,
         CASE
-          WHEN ${effSavesFilter} = 'ge_500' THEN (s.total_saves >= 500)
-          WHEN ${effSavesFilter} = 'ge_1k' THEN (s.total_saves >= 1000)
-          WHEN ${effSavesFilter} = 'ge_5k' THEN (s.total_saves >= 5000)
-          WHEN ${effSavesFilter} = 'ge_10k' THEN (s.total_saves >= 10000)
-          WHEN ${effSavesFilter} = 'ge_50k' THEN (s.total_saves >= 50000)
-          WHEN ${effSavesFilter} = 'ge_100k' THEN (s.total_saves >= 100000)
-          WHEN ${effSavesFilter} = 'ge_500k' THEN (s.total_saves >= 500000)
+          WHEN ${effMinSaves}::numeric IS NOT NULL THEN (COALESCE(s.total_saves, 0)::numeric >= ${effMinSaves}::numeric)
           ELSE TRUE
         END AS saves_match,
         CASE
-          WHEN ${effVelocityFilter} = 'vel_5' THEN (
+          WHEN ${effMinVelocity}::numeric IS NOT NULL THEN (
             COALESCE(s.daily_saves_velocity, s.avg_velocity) IS NOT NULL
-            AND COALESCE(s.daily_saves_velocity, s.avg_velocity) >= 5.0
-          )
-          WHEN ${effVelocityFilter} = 'vel_20' THEN (
-            COALESCE(s.daily_saves_velocity, s.avg_velocity) IS NOT NULL
-            AND COALESCE(s.daily_saves_velocity, s.avg_velocity) >= 20.0
-          )
-          WHEN ${effVelocityFilter} = 'vel_50' THEN (
-            COALESCE(s.daily_saves_velocity, s.avg_velocity) IS NOT NULL
-            AND COALESCE(s.daily_saves_velocity, s.avg_velocity) >= 50.0
-          )
-          WHEN ${effVelocityFilter} = 'vel_100' THEN (
-            COALESCE(s.daily_saves_velocity, s.avg_velocity) IS NOT NULL
-            AND COALESCE(s.daily_saves_velocity, s.avg_velocity) >= 100.0
+            AND COALESCE(s.daily_saves_velocity, s.avg_velocity) >= 0
+            AND ROUND(COALESCE(s.daily_saves_velocity, s.avg_velocity)::numeric, 1) >= ${effMinVelocity}::numeric
           )
           ELSE TRUE
         END AS velocity_match,
@@ -126,14 +117,14 @@ export function buildModularFilterAndSortSql({
           WHEN ${logicMode} = 'or' AND (
             ${ageFilter} <> 'all'
             OR ${rankFilter} <> 'all'
-            OR ${effSavesFilter} <> 'all'
-            OR ${effVelocityFilter} <> 'all'
+            OR ${effMinSaves}::numeric IS NOT NULL
+            OR ${effMinVelocity}::numeric IS NOT NULL
             OR ${sizeFilter} <> 'all'
           ) THEN (
             (${ageFilter} <> 'all' AND age_match)
             OR (${rankFilter} <> 'all' AND rank_match)
-            OR (${effSavesFilter} <> 'all' AND saves_match)
-            OR (${effVelocityFilter} <> 'all' AND velocity_match)
+            OR (${effMinSaves}::numeric IS NOT NULL AND saves_match)
+            OR (${effMinVelocity}::numeric IS NOT NULL AND velocity_match)
             OR (${sizeFilter} <> 'all' AND size_match)
           )
           ELSE (age_match AND rank_match AND saves_match AND velocity_match AND size_match)
@@ -247,15 +238,6 @@ export function formatDomainsLeaderboardResponse(rows, {
             explicitPersonal: r.official_owner_is_personal
           })
         : { is_tracked_in_workspace: null, is_personal_account: null };
-      const sampleAccountsMeta = sampleAccounts.map((handle) => {
-        const st = resolveCreatorStatusFlags(handle, creatorStatusMap);
-        return {
-          username: handle,
-          is_tracked_in_workspace: st.is_tracked_in_workspace,
-          is_personal_account: st.is_personal_account,
-          is_official_owner: Boolean(hasVerifiedOwner && ownerFields.official_owner_username === handle)
-        };
-      });
       const effectiveAdNetwork = isLinkless ? 'organic_unlinked' : (r.ad_network || 'unchecked');
       const adSwitch = isLinkless
         ? { previous_ad_network: null, ad_switched_at: null }
@@ -282,7 +264,6 @@ export function formatDomainsLeaderboardResponse(rows, {
         avg_velocity: velocityVal,
         accounts_count: Number(r.accounts_count || 0),
         sample_accounts: sampleAccounts,
-        sample_accounts_meta: sampleAccountsMeta,
         official_owner_username: ownerFields.official_owner_username,
         official_owner_full_name: ownerFields.official_owner_full_name,
         official_owner_verified: ownerFields.official_owner_verified,

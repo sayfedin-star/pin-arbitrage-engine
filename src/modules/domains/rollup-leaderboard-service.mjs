@@ -22,7 +22,7 @@ import {
 } from './rollup-sql-builders.mjs';
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
 import { buildModularFilterAndSortSql, formatDomainsLeaderboardResponse } from './rollup-filter-format.mjs';
-import { normalizeSavesAndVelocityFilters } from './domain-velocity-sentinel.mjs';
+import { parseNumericThresholdFilters } from './domain-velocity-sentinel.mjs';
 import { loadWorkspaceCreatorStatuses, parseJsonArraySafe } from './domain-official-owners-pure.mjs';
 import {
   WS_DOMAIN_OWNERS_CACHE_KIND,
@@ -36,7 +36,7 @@ export { buildDomainAggregationCtes, refreshDomainIntelligenceRollup };
 
 const MAX_DOMAIN_LIST_LIMIT = 10000;
 
-function collectCandidateCreatorHandles(rows) {
+function collectCandidateOwnerHandles(rows) {
   const handles = [];
   for (const r of (Array.isArray(rows) ? rows : [])) {
     if (!r || !r.domain) continue;
@@ -47,11 +47,6 @@ function collectCandidateCreatorHandles(rows) {
     });
     if (ownerFields.official_owner_verified && ownerFields.official_owner_username) {
       handles.push(ownerFields.official_owner_username);
-    }
-    if (Array.isArray(r.sample_accounts)) {
-      for (const acct of r.sample_accounts) {
-        if (acct) handles.push(acct);
-      }
     }
   }
   return handles;
@@ -81,7 +76,7 @@ async function hydrateRowsWithWarmOwnersAndCreatorStatuses(sql, wid, rows) {
     }
   }
 
-  const candidateHandles = collectCandidateCreatorHandles(effectiveRows);
+  const candidateHandles = collectCandidateOwnerHandles(effectiveRows);
   const creatorStatusMap = candidateHandles.length > 0
     ? await loadWorkspaceCreatorStatuses(sql, wid, candidateHandles)
     : new Map();
@@ -105,6 +100,8 @@ export async function listDomainsIntelligence(sql, {
   savesFilter = 'all',
   velocityFilter = 'all',
   dailyVelocity = undefined,
+  minSaves = null,
+  minVelocity = null,
   sizeFilter = 'all',
   logicMode = 'and',
   minPins = 1,
@@ -124,10 +121,13 @@ export async function listDomainsIntelligence(sql, {
   const off = (pNum - 1) * lim;
   const searchPattern = search ? `%${escapeSqlLike(search)}%` : null;
   const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
-  const normFilters = normalizeSavesAndVelocityFilters(
+  const normFilters = parseNumericThresholdFilters({
+    minSaves,
+    minVelocity,
     savesFilter,
-    velocityFilter !== 'all' ? velocityFilter : (dailyVelocity ?? 'all')
-  );
+    velocityFilter: velocityFilter !== 'all' ? velocityFilter : (dailyVelocity ?? 'all'),
+    strict: false
+  });
 
   const aggCtes = buildDomainAggregationCtes({
     fId,
@@ -149,6 +149,8 @@ export async function listDomainsIntelligence(sql, {
     rankFilter,
     savesFilter: normFilters.savesFilter,
     velocityFilter: normFilters.velocityFilter,
+    minSaves: normFilters.minSaves,
+    minVelocity: normFilters.minVelocity,
     sizeFilter,
     logicMode,
     sortBy,
@@ -185,7 +187,13 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
       const ageFilter = options.ageFilter || 'all';
       const rankFilter = options.rankFilter || 'all';
       const rawVel = options.velocityFilter ?? options.dailyVelocity ?? 'all';
-      const normFilters = normalizeSavesAndVelocityFilters(options.savesFilter || 'all', rawVel);
+      const normFilters = parseNumericThresholdFilters({
+        minSaves: options.minSaves ?? null,
+        minVelocity: options.minVelocity ?? null,
+        savesFilter: options.savesFilter || 'all',
+        velocityFilter: rawVel,
+        strict: false
+      });
       const sizeFilter = options.sizeFilter || 'all';
       const logicMode = options.logicMode || 'and';
       const minPins = Math.max(1, parseInt(options.minPins, 10) || 1);
@@ -304,6 +312,8 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
         rankFilter,
         savesFilter: normFilters.savesFilter,
         velocityFilter: normFilters.velocityFilter,
+        minSaves: normFilters.minSaves,
+        minVelocity: normFilters.minVelocity,
         sizeFilter,
         logicMode,
         sortBy,
