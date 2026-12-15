@@ -358,7 +358,7 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     assert.equal(rlWrites.length, 0, '429 rate limits must write 0 rows to trends_cache');
   });
 
-  it('bounds Stage-0 manifest output below 220 KB with DB fallback and honors TRIGGER_SOURCE=fanout <=6 cap', () => {
+  it('bounds Stage-0 manifest output below 220 KB with DB fallback and scales TRIGGER_SOURCE=fanout dynamically up to 20 shards', () => {
     const small = encodeHarvestManifestBounded([{ slug: 'pasta-bake', term: 'Pasta Bake' }], { maxBytes: 4096 });
     assert.equal(small.dbFallback, false);
     assert.ok(small.manifestGzB64.length > 0 && small.bytes < 4096);
@@ -371,7 +371,7 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     assert.equal(overflow.manifestGzB64, '');
     assert.ok(overflow.bytes >= 64);
 
-    assert.equal(computeDynamicShardPlan(150, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 6);
+    assert.equal(computeDynamicShardPlan(150, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 20);
     assert.equal(computeDynamicShardPlan(1, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 1);
     assert.equal(computeDynamicShardPlan(150, { env: {} }).shardCount, 20);
   });

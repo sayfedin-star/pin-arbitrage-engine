@@ -36,7 +36,7 @@ import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export function registerPhase4S2bTaxonomyFleetTests() {
   describe('51D. Stage-0 Dynamic Volume Routing & Compressed gzip+base64 Manifest Codec', () => {
-    it('routes 0->noop, 1..20 standalone sharded (0 inline), and <=6 fan-out shards accurately', () => {
+    it('routes 0->noop and scales 1..20 dynamic shards across standalone and fan-out triggers accurately', () => {
       assert.deepEqual(computeDynamicShardPlan(0), { strategy: 'noop', shardCount: 0, shards: [] });
       assert.deepEqual(computeDynamicShardPlan(1), {
         strategy: 'sharded', shardCount: 1, shards: [{ worker_index: 0, worker_total: 1, shard_slot: 1 }]
@@ -51,7 +51,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       assert.deepEqual([20, 200, 5000].map((n) => computeDynamicShardPlan(n).shardCount), [20, 20, 20]);
       assert.deepEqual(
         [1, 4, 20, 500].map((n) => computeDynamicShardPlan(n, { triggerSource: 'fanout' }).shardCount),
-        [1, 4, 6, 6]
+        [1, 4, 20, 20]
       );
     });
 

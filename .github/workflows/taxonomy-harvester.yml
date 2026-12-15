@@ -47,7 +47,7 @@ on:
         type: string
         default: 'false'
       trigger_source:
-        description: 'Dispatch origin: manual, fanout (<=6 shards), or cron (1..20 shards)'
+        description: 'Dispatch origin: manual, fanout, or cron (1..20 dynamic shards)'
         required: false
         type: choice
         options:
@@ -70,10 +70,9 @@ env:
 
 jobs:
   # ============================================================================
-  # STAGE 0: Unified Volume-Driven Fleet Planner + Inline Fast Path (ALL Modes)
+  # STAGE 0: Unified Volume-Driven Fleet Planner (ALL Modes, 1..20 Dynamic Shards)
   # - due == 0: stamp fresh summary, invalidate VPS cache, 0 shards spawned
-  # - 1..200 due: harvest inline with 0 DB during HTTP, finalize & invalidate
-  # - > 200 due: emit compressed gzip+base64 manifest + 2..20 dynamic shards
+  # - > 0 due: emit bounded gzip+base64 manifest (or DB fallback) + 1..20 shards
   # ============================================================================
   plan-fleet:
     name: Stage 0 - Plan & Route Taxonomy Fleet

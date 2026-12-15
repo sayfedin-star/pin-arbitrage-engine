@@ -59,7 +59,7 @@ env:
 
 jobs:
   # ============================================================================
-  # STAGE 0: Zero-Cookie Creator Profile Metrics Planner (1..6 Dynamic Shards)
+  # STAGE 0: Zero-Cookie Creator Profile Metrics Planner (1..20 Dynamic Shards)
   # ============================================================================
   plan-metrics:
     name: Stage 0 - Plan Creator Metrics Shards
@@ -126,7 +126,7 @@ jobs:
           pkill -f "cloudflared access tcp" 2>/dev/null || true
 
   # ============================================================================
-  # STAGE 1: Parallel 1..6 Zero-Cookie Public Profile Header Hydration Shards
+  # STAGE 1: Parallel 1..20 Zero-Cookie Public Profile Header Hydration Shards
   # ============================================================================
   sync-metrics:
     name: Metrics Shard · ${{ matrix.shard_slot }}/${{ matrix.worker_total }}
@@ -136,7 +136,7 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 20
       matrix:
         include: ${{ fromJson(needs.plan-metrics.outputs.shards) }}
     steps:
