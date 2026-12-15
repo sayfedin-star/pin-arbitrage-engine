@@ -184,9 +184,7 @@ export function evaluateActionStep1HealthGate(code, raw, { actionYml = null, roo
     ? String(actionYml)
     : fs.readFileSync(path.join(path.resolve(rootDir), '.github', 'actions', 'setup-instabox-db', 'action.yml'), 'utf8');
   const fnSrc = extractEvalHealthSource(txt);
-  if (!fnSrc) {
-    throw new Error('Could not extract Step 1 evalHealth(code, raw) from setup-instabox-db/action.yml.');
-  }
+  if (!fnSrc) throw new Error('Could not extract Step 1 evalHealth(code, raw) from setup-instabox-db/action.yml.');
   const fn = vm.runInNewContext(`(() => { ${fnSrc}\nreturn evalHealth; })()`, Object.create(null), { timeout: 250 });
   return fn(code, raw);
 }
@@ -434,9 +432,7 @@ function loadWorkflowFiles(rootDir) {
 export function verifyFleetParallelismAndWakeupHygiene(rootDir = process.cwd()) {
   const { workflows, actionYml } = loadWorkflowFiles(rootDir);
   const result = validateFleetParallelismAndWakeupSpecs({ workflows, actionYml });
-  if (!result.ok) {
-    throw new Error(`Fleet 20-shard & InstaBox wakeup hygiene check failed:\n  - ${result.errors.join('\n  - ')}`);
-  }
+  if (!result.ok) throw new Error(`Fleet 20-shard & InstaBox wakeup hygiene check failed:\n  - ${result.errors.join('\n  - ')}`);
   return result;
 }
 
@@ -457,12 +453,33 @@ function extractYamlRunBlock(yamlText, anchorRe) {
   return `${lines.join('\n')}\n`;
 }
 
+function extractYamlEnvMap(yamlText, anchorRe) {
+  const mAnchor = anchorRe.exec(String(yamlText || ''));
+  if (!mAnchor) return null;
+  const stepIndent = mAnchor[0].split('\n').pop().match(/^ */)[0].length;
+  const after = String(yamlText).slice(mAnchor.index + mAnchor[0].length);
+  const nextStep = after.search(new RegExp(`\\n {0,${stepIndent}}-\\s`));
+  const stepSlice = nextStep === -1 ? after : after.slice(0, nextStep);
+  const envMatch = stepSlice.match(new RegExp(`\\n {${stepIndent + 2}}env:\\s*\\n`));
+  if (!envMatch) return null;
+  const out = {};
+  for (const line of stepSlice.slice(envMatch.index + envMatch[0].length).split('\n')) {
+    if (!line.trim()) continue;
+    if ((line.match(/^ */)?.[0]?.length ?? 0) < stepIndent + 4) break;
+    const kv = line.trim().match(/^([A-Za-z0-9_]+):\s*(.*)$/);
+    if (kv) out[kv[1]] = kv[2].trim();
+  }
+  return out;
+}
+
 export function extractActionStep2Scripts(rootDir = process.cwd()) {
   const { workflows, actionYml } = loadWorkflowFiles(rootDir);
-  const step2Script = extractYamlRunBlock(actionYml, /^\s*-\s*name:\s*2\./m);
+  const step1Script = extractYamlRunBlock(actionYml, /^ *-\s*name:\s*1\./m);
+  const step1Env = extractYamlEnvMap(actionYml, /^ *-\s*name:\s*1\./m);
+  const step2Script = extractYamlRunBlock(actionYml, /^ *-\s*name:\s*2\./m);
   const pidCleanupScript = extractYamlRunBlock(workflows['crawler-pipeline.yml'] || '', /if:\s*always\(\)[\s\S]{0,160}\/tmp\/pae-cloudflared\.pid/);
-  if (!step2Script || !pidCleanupScript) throw new Error('Could not extract Step 2 or PID cleanup bash script from workflows.');
-  return { step2Script, pidCleanupScript };
+  if (!step1Script || !step1Env || !step2Script || !pidCleanupScript) throw new Error('Could not extract action Step 1/2 or PID cleanup scripts.');
+  return { step1Script, step1Env, step2Script, pidCleanupScript };
 }
 
 export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
@@ -471,8 +488,6 @@ export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
   const fleetResult = validateFleetParallelismAndWakeupSpecs({ workflows, actionYml });
   const errors = [...baseResult.errors, ...fleetResult.errors];
   const result = { ok: errors.length === 0, workflowCount: baseResult.workflowCount, dbJobCount: baseResult.dbJobCount, setupActionCount: baseResult.setupActionCount, dbJobs: baseResult.dbJobs, errors };
-  if (!result.ok) {
-    throw new Error(`Workflow vault & dual-mode hygiene check failed:\n  - ${result.errors.join('\n  - ')}`);
-  }
+  if (!result.ok) throw new Error(`Workflow vault & dual-mode hygiene check failed:\n  - ${result.errors.join('\n  - ')}`);
   return result;
 }

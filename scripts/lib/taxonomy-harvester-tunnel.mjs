@@ -6,16 +6,17 @@
  * Node-managed `cloudflared access tcp` lifecycle wrapper (0 orphan PIDs, < 450 LOC).
  */
 
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { COMPACT_MATRIX_BYTE_THRESHOLD, parseBoolFlag, resolveDynamicFleetWorkerCount } from './fleet-matrix.mjs';
 import {
+  isLoopbackHost,
   probePgWireHandshake,
   createDbWsTunnelServer,
   redactTunnelSecrets
 } from './db-ws-tunnel-client.mjs';
 import {
+  isDirectCliExecution,
   resolveTunnelTransportTier,
   runWsTunnelDaemonFromEnv,
   runTunnelCliLauncher,
@@ -345,6 +346,27 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
 export async function withManagedCloudflaredTunnel(fn, opts = {}) {
   if (typeof fn !== 'function') throw new TypeError('withManagedCloudflaredTunnel requires a callback function.');
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const plan = resolveTunnelTransportTier({
+    env,
+    databaseUrl: opts.databaseUrl,
+    appPublicUrl: opts.appPublicUrl,
+    apiSecretKey: opts.apiSecretKey,
+    cfAccessClientId: opts.cfAccessClientId,
+    cfAccessClientSecret: opts.cfAccessClientSecret,
+    dbHostname: opts.dbHostname,
+    host: opts.host,
+    port: opts.port
+  });
+  const host = plan.target.host || DEFAULT_HOST;
+  const port = plan.target.port === 0 ? 0 : (plan.target.port || DEFAULT_PORT);
+  const probeFn = typeof opts.probePortFn === 'function' ? opts.probePortFn : probePgWireHandshake;
+
+  // Reuse an already-active local loopback tunnel immediately BEFORE issuing
+  // redundant remote InstaBox VM wakeup & readiness calls.
+  if ((plan.isLoopback || plan.tier === 'cf_access') && isLoopbackHost(host) && port > 0 && await probeFn(host, port, 400)) {
+    return await fn({ tunnelSpawned: false, reusedExisting: true, pid: null });
+  }
+
   const instaboxApiKey = String(opts.instaboxApiKey ?? env.INSTABOX_API_KEY ?? env.IB_API_KEY ?? '').trim();
   if (instaboxApiKey) {
     const wakeOpts = opts.wakeOptions && typeof opts.wakeOptions === 'object' ? opts.wakeOptions : {};
@@ -361,23 +383,7 @@ export async function withManagedCloudflaredTunnel(fn, opts = {}) {
     });
   }
 
-  const plan = resolveTunnelTransportTier({
-    env,
-    databaseUrl: opts.databaseUrl,
-    appPublicUrl: opts.appPublicUrl,
-    apiSecretKey: opts.apiSecretKey,
-    cfAccessClientId: opts.cfAccessClientId,
-    cfAccessClientSecret: opts.cfAccessClientSecret,
-    dbHostname: opts.dbHostname,
-    host: opts.host,
-    port: opts.port
-  });
   if (plan.tier === 'direct') return await fn({ tunnelSpawned: false, reusedExisting: false, pid: null });
-
-  const host = plan.target.host || DEFAULT_HOST;
-  const port = plan.target.port === 0 ? 0 : (plan.target.port || DEFAULT_PORT);
-  const probeFn = typeof opts.probePortFn === 'function' ? opts.probePortFn : probePgWireHandshake;
-  if (port > 0 && await probeFn(host, port, 400)) return await fn({ tunnelSpawned: false, reusedExisting: true, pid: null });
 
   if (plan.tier === 'unconfigured_loopback') {
     const isImplicitTestMockEnv = opts.env === undefined && env === process.env && (
@@ -427,10 +433,7 @@ export async function withManagedCloudflaredTunnel(fn, opts = {}) {
   });
 }
 
-const isDirectMain = Boolean(
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
-);
+const isDirectMain = isDirectCliExecution(import.meta.url);
 
 if (isDirectMain) {
   if (process.env.PAE_WS_TUNNEL_DAEMON === '1') {
