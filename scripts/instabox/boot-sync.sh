@@ -33,13 +33,9 @@ check_and_reset_uptime_epoch() {
     local uptime_seconds uptime_minutes
     uptime_seconds=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
     uptime_minutes=$((uptime_seconds / 60))
-    if [ "${uptime_minutes}" -ge 410 ]; then
-      echo "[instabox-boot-sync] ⏳ Machine continuous uptime is ${uptime_minutes}m (>= 410m threshold approaching 480m ceiling). InstaBox 30m idle auto-pause manages lifecycle transitions automatically."
-    else
-      echo "[instabox-boot-sync] Continuous uptime is ${uptime_minutes}m (< 410m threshold). No epoch reset needed."
-    fi
+    echo "[instabox-boot-sync] Kernel /proc/uptime is ${uptime_minutes}m (preserved across pause/resume). InstaBox Free-plan initial continuous max-run baseline is 120m (tracked server-side with 30m idle auto-pause)."
   else
-    echo "[instabox-boot-sync] /proc/uptime not present. Non-Linux or container environment."
+    echo "[instabox-boot-sync] /proc/uptime not present. Non-Linux or container environment (InstaBox Free-plan initial max-run baseline: 120m)."
   fi
 }
 
@@ -153,7 +149,7 @@ else
 fi
 
 if [ "${needs_recreate}" -eq 1 ]; then
-  echo "[pae-boot-postgres] Launching pae-postgres with --shm-size=1g, TMPDIR=/data/tmp, and max_connections=250..."
+  echo "[pae-boot-postgres] Launching pae-postgres with --shm-size=1g, --ulimit nofile=65536:65536, TMPDIR=/data/tmp, and max_connections=250..."
   pg_pass="${POSTGRES_PASSWORD:-}"
   if [ -n "${pg_pass}" ] && command -v node >/dev/null 2>&1; then
     if ! node -e 'if (/[\r\n\0]/.test(process.env.POSTGRES_PASSWORD || "")) process.exit(1);'; then
@@ -214,6 +210,7 @@ if [ "${needs_recreate}" -eq 1 ]; then
   printf 'TMPDIR=/data/tmp\nPOSTGRES_DB=pin_arbitrage\nPOSTGRES_PASSWORD=%s\n' "${pg_pass}" > "${pg_env_file}"
 
   if ! docker run -d --name pae-postgres --restart unless-stopped --shm-size=1g \
+    --ulimit nofile=65536:65536 \
     -v /data/postgres:/var/lib/postgresql/data -v /data/tmp:/data/tmp \
     --env-file "${pg_env_file}" -p 127.0.0.1:5432:5432 \
     postgres:16-alpine -c max_connections=250; then

@@ -31,7 +31,7 @@ const PRONG_DEFS = Object.freeze([
     probe: (sql, ctx) => probeCreatorsDue(sql, ctx),
     buildInputs: ({ wid, fid }) => ({
       mode: 'due_only',
-      workspace_id: String(wid),
+      workspace_id: wid === 'all' ? 'all' : String(wid),
       ...(fid ? { folder_id: String(fid) } : {}),
       trigger_source: 'fanout'
     })
@@ -43,7 +43,7 @@ const PRONG_DEFS = Object.freeze([
     probe: (sql, ctx) => probeDomainsDue(sql, ctx),
     buildInputs: ({ wid, fid }) => ({
       mode: 'full',
-      workspace_id: String(wid),
+      workspace_id: wid === 'all' ? 'all' : String(wid),
       ...(fid ? { folder_id: String(fid) } : {}),
       trigger_source: 'fanout'
     })
@@ -54,8 +54,8 @@ const PRONG_DEFS = Object.freeze([
     selfSources: new Set(['taxonomy_harvester', 'taxonomy-harvester']),
     probe: (sql, ctx) => probeTaxonomyDue(sql, ctx),
     buildInputs: ({ wid, fid, kid }) => ({
-      mode: fid ? 'campaign_sync' : (kid ? 'keyword_sync' : 'workspace_sync'),
-      workspace_id: String(wid),
+      mode: fid ? 'campaign_sync' : (kid ? 'keyword_sync' : (wid === 'all' ? 'scheduled_due' : 'workspace_sync')),
+      workspace_id: wid === 'all' ? 'all' : String(wid),
       ...(fid ? { folder_id: String(fid) } : {}),
       ...(kid ? { keyword_id: String(kid) } : {}),
       trigger_source: 'fanout'
@@ -130,9 +130,38 @@ async function resolveAllActiveWorkspaceIds(sql) {
   }
 }
 
+async function probeGlobalWorkspacesSequential(probeFn, sql, activeWids) {
+  let lastReason = 'fresh';
+  let lastProbeErr = null;
+  for (const targetWid of activeWids) {
+    let probeVal;
+    try {
+      probeVal = (await probeFn(sql, { workspaceId: targetWid, folderId: null, keywordId: null })) || {};
+    } catch (probeErr) {
+      lastProbeErr = probeErr;
+      continue;
+    }
+    const widDue = Number(probeVal.due ?? (probeVal.has_due ? 1 : 0)) || 0;
+    if (widDue > 0) {
+      return {
+        ok: true,
+        dueCount: widDue,
+        reason: probeVal.reason || 'due',
+        matchedWorkspaceId: targetWid
+      };
+    }
+    if (probeVal.reason) lastReason = probeVal.reason;
+  }
+  if (lastProbeErr) {
+    return { ok: false, error: lastProbeErr };
+  }
+  return { ok: true, dueCount: 0, reason: lastReason, matchedWorkspaceId: null };
+}
+
 async function runWorkspaceProngFanout({
-  sql, env, wid, fid, kid, cleanSource, nowFn, coalesceWindowMs, dispatchWorkflowFn, probes
+  sql, env, wid, probeWids = null, fid, kid, cleanSource, nowFn, coalesceWindowMs, dispatchWorkflowFn, probes
 }) {
+  const isGlobal = wid === 'all';
   const getNowMs = () => (typeof nowFn === 'function' ? nowFn() : Date.now());
   const sourceLower = cleanSource.toLowerCase();
   const outcomes = {};
@@ -148,19 +177,31 @@ async function runWorkspaceProngFanout({
       outcomes[def.key] = { dispatched: false, skipped: 'self_source', due: 0, workflow: def.workflowFile };
       continue;
     }
-    const wsAllKey = `${wid}:${def.key}:all`;
-    const scopeKey = fid ? `${wid}:${def.key}:folder:${fid}` : (kid ? `${wid}:${def.key}:kw:${kid}` : wsAllKey);
+    const globalAllKey = `all:${def.key}:all`;
+    const wsAllKey = isGlobal ? globalAllKey : `${wid}:${def.key}:all`;
+    const scopeKey = isGlobal
+      ? globalAllKey
+      : (fid ? `${wid}:${def.key}:folder:${fid}` : (kid ? `${wid}:${def.key}:kw:${kid}` : wsAllKey));
+    const coverKeys = isGlobal
+      ? [globalAllKey]
+      : (scopeKey !== wsAllKey ? [scopeKey, wsAllKey, globalAllKey] : [wsAllKey, globalAllKey]);
+
     const checkNowMs = getNowMs();
-    const scopeTs = fanoutBurstWindow.get(scopeKey);
-    const allTs = scopeKey !== wsAllKey ? fanoutBurstWindow.get(wsAllKey) : undefined;
-    const lastTs = (allTs !== undefined && (scopeTs === undefined || allTs > scopeTs)) ? allTs : scopeTs;
+    let lastTs;
+    for (const k of coverKeys) {
+      const ts = fanoutBurstWindow.get(k);
+      if (ts !== undefined && (lastTs === undefined || ts > lastTs)) lastTs = ts;
+    }
     if (lastTs !== undefined && (checkNowMs - lastTs) < coalesceWindowMs) {
       outcomes[def.key] = buildCoalescedOutcome(def, coalesceWindowMs - (checkNowMs - lastTs));
       continue;
     }
 
-    const existingFlight = inFlightProngDispatches.get(scopeKey)
-      || (scopeKey !== wsAllKey ? inFlightProngDispatches.get(wsAllKey) : null);
+    let existingFlight = null;
+    for (const k of coverKeys) {
+      const f = inFlightProngDispatches.get(k);
+      if (f) { existingFlight = f; break; }
+    }
     if (existingFlight) {
       pendingProngs.push({ def, isFollower: true, flight: existingFlight });
       continue;
@@ -171,19 +212,37 @@ async function runWorkspaceProngFanout({
     inFlightProngDispatches.set(scopeKey, flight);
     flight.promise = (async () => {
       try {
-        let probeVal;
-        try {
-          probeVal = (await probeFn(sql, { workspaceId: wid, folderId: fid, keywordId: kid })) || {};
-        } catch (probeErr) {
-          return {
-            dispatched: false,
-            due: 0,
-            workflow: def.workflowFile,
-            error: redactSecrets(probeErr?.message || String(probeErr || 'probe_failed'))
-          };
+        let dueCount = 0;
+        let reason = 'fresh';
+        let matchedWorkspaceId = null;
+        if (isGlobal) {
+          const seq = await probeGlobalWorkspacesSequential(probeFn, sql, Array.isArray(probeWids) ? probeWids : []);
+          if (!seq.ok) {
+            return {
+              dispatched: false,
+              due: 0,
+              workflow: def.workflowFile,
+              error: redactSecrets(seq.error?.message || String(seq.error || 'probe_failed'))
+            };
+          }
+          dueCount = seq.dueCount;
+          reason = seq.reason;
+          matchedWorkspaceId = seq.matchedWorkspaceId;
+        } else {
+          let probeVal;
+          try {
+            probeVal = (await probeFn(sql, { workspaceId: wid, folderId: fid, keywordId: kid })) || {};
+          } catch (probeErr) {
+            return {
+              dispatched: false,
+              due: 0,
+              workflow: def.workflowFile,
+              error: redactSecrets(probeErr?.message || String(probeErr || 'probe_failed'))
+            };
+          }
+          dueCount = Number(probeVal.due ?? (probeVal.has_due ? 1 : 0)) || 0;
+          reason = probeVal.reason || (dueCount > 0 ? 'due' : 'fresh');
         }
-        const dueCount = Number(probeVal.due ?? (probeVal.has_due ? 1 : 0)) || 0;
-        const reason = probeVal.reason || (dueCount > 0 ? 'due' : 'fresh');
         if (dueCount <= 0) {
           return { dispatched: false, due: 0, reason, workflow: def.workflowFile };
         }
@@ -216,6 +275,7 @@ async function runWorkspaceProngFanout({
           reason,
           workflow: def.workflowFile,
           status: Number(res.status) || 0,
+          ...(isGlobal ? { workspace_id: 'all', ...(matchedWorkspaceId !== null ? { matched_workspace_id: matchedWorkspaceId } : {}) } : {}),
           ...(dispatched ? {} : { error: redactSecrets(res.error || res.code || 'dispatch_failed') })
         };
       } finally {
@@ -261,8 +321,8 @@ export async function executePostCrawlFanout({
   const effCoalesce = Number.isFinite(Number(coalesceWindowMs)) && Number(coalesceWindowMs) >= 0
     ? Number(coalesceWindowMs)
     : FANOUT_COALESCE_WINDOW_MS;
-  const runProngs = (wid, targetFid = fid, targetKid = kid) => runWorkspaceProngFanout({
-    sql, env, wid, fid: targetFid, kid: targetKid, cleanSource, nowFn,
+  const runProngs = (wid, targetFid = fid, targetKid = kid, probeWids = null) => runWorkspaceProngFanout({
+    sql, env, wid, probeWids, fid: targetFid, kid: targetKid, cleanSource, nowFn,
     coalesceWindowMs: effCoalesce, dispatchWorkflowFn, probes
   });
   const buildResult = ({ flushed = true, skipped = hasSql ? null : 'db_unavailable', wid = null, wids = [], targetFid = fid, targetKid = kid, epochs = null, dispatched = {} }) => ({
@@ -274,9 +334,11 @@ export async function executePostCrawlFanout({
     const epochs = flushAffectedCachesSync({ workspaceId: null, folderId: null, keywordId: null, scopes: normScopes });
     if (!hasSql) return buildResult({ targetFid: null, targetKid: null, epochs });
     const activeWids = await resolveAllActiveWorkspaceIds(sql);
-    const dispatchedByWs = {};
-    for (const wid of activeWids) dispatchedByWs[wid] = await runProngs(wid, null, null);
-    return buildResult({ wids: activeWids, targetFid: null, targetKid: null, epochs, dispatched: dispatchedByWs });
+    if (activeWids.length === 0) {
+      return buildResult({ wids: activeWids, targetFid: null, targetKid: null, epochs, dispatched: {} });
+    }
+    const dispatched = await runProngs('all', null, null, activeWids);
+    return buildResult({ wids: activeWids, targetFid: null, targetKid: null, epochs, dispatched });
   }
 
   const wids = await resolveFanoutWorkspaceIds({ sql, workspaceId: explicitWid, folderId: fid, keywordId: kid });

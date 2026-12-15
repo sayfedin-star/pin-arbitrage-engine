@@ -147,7 +147,7 @@ jobs:
     needs: [plan-fleet]
     if: needs.plan-fleet.outputs.has_due == 'true' && needs.plan-fleet.outputs.ran_inline != 'true' && needs.plan-fleet.outputs.shard_count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -188,6 +188,7 @@ jobs:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
           skip-wakeup: 'true'
+          shard-index: ${{ strategy.job-index }}
 
       - name: 4. Execute Zero-Discovery Taxonomy Shard (Manifest-Driven)
         env:
@@ -215,7 +216,7 @@ jobs:
     needs: [plan-fleet, harvest-shard]
     if: always() && !cancelled() && needs.plan-fleet.result == 'success' && needs.plan-fleet.outputs.has_due == 'true' && needs.plan-fleet.outputs.ran_inline != 'true' && needs.plan-fleet.outputs.shard_count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v5

@@ -27,6 +27,7 @@ import {
   runSetupDbBridgeBehavioralTests,
   runSetupDbBridgeSubprocessE2eTests
 } from './helpers/setup-db-bridge-e2e-tests.mjs';
+import { runSetupDbBridgeCapsuleSubprocessE2eTests } from './helpers/setup-db-bridge-capsule-subprocess-e2e-tests.mjs';
 
 const EXPECTED_22_DB_JOBS = Object.freeze([
   'crawler-pipeline.yml:consolidate',
@@ -312,7 +313,27 @@ describe('104. Node 24 setup-db-bridge Action, 22-Job Workflow Hygiene & Subproc
     assert.ok(dirtyRes.errors.some((e) => e.includes('hardcoded machine ID')));
     assert.ok(dirtyRes.errors.some((e) => e.includes('file-existence gated')));
 
-    // (d) Fleet parallelism regression check
+    // (d) Private SSH key exposure rejected across ALL synthetic & live checks + strictHardening negative regressions
+    const sshLeak = makeBaseWorkflows();
+    sshLeak['ci.yml'] = sshLeak['ci.yml'].replace(
+      'run: node scripts/verify-live-readonly.mjs',
+      '  VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}\n        run: node scripts/verify-live-readonly.mjs'
+    );
+    const sshLeakRes = validateWorkflowHygieneSpecs({ workflows: sshLeak, actionYml: goodAct });
+    assert.equal(sshLeakRes.ok, false);
+    assert.ok(sshLeakRes.errors.some((e) => e.includes('Step 4+') && e.includes('VPS_SSH_PRIVATE_KEY')));
+
+    const strictFail = validateWorkflowHygieneSpecs({ workflows: makeBaseWorkflows(), actionYml: goodAct, strictHardening: true });
+    assert.equal(strictFail.ok, false);
+    assert.ok(strictFail.errors.some((e) => e.includes('shard-index')));
+    assert.ok(strictFail.errors.some((e) => e.includes('Step 3 SSH deploy branch')));
+    assert.ok(strictFail.errors.some((e) => e.includes('VPS_DEPLOY_HOOK_URL')));
+    assert.ok(strictFail.errors.some((e) => e.includes('fail closed (else exit 1)')));
+    assert.ok(strictFail.errors.some((e) => e.includes('Step 5 verify-live must inject canonical APP_PUBLIC_URL')));
+    assert.ok(strictFail.errors.some((e) => e.includes('Stage 1 shard timeout-minutes must be >= 45')));
+    assert.ok(strictFail.errors.some((e) => e.includes('DB-connected planner/consolidation timeout-minutes must be >= 30')));
+
+    // (e) Fleet parallelism regression check
     const badPar = validateFleetParallelismSpecs({
       workflows: { 'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '1'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 5\n" },
       actionYml: goodAct
@@ -327,5 +348,9 @@ describe('104. Node 24 setup-db-bridge Action, 22-Job Workflow Hygiene & Subproc
 
   it('4. executes .github/actions/setup-db-bridge/{main,post}.mjs real child subprocesses end-to-end across all tiers (capsule-present & capsule-absent)', async () => {
     await runSetupDbBridgeSubprocessE2eTests();
+  });
+
+  it('5. verifies tunnel-first strict lease persistence & real on-disk capsule CLI subprocesses (acquire-lease, post release, recover --shard-index & fail-open 429)', async () => {
+    await runSetupDbBridgeCapsuleSubprocessE2eTests();
   });
 });

@@ -4,22 +4,24 @@
  * scripts/instabox/cli.mjs
  *
  * Unified self-contained ESM CLI entrypoint for the InstaBox Operational Capsule (100% Node core).
- * Supports exact 5 subcommands:
+ * Supports exact 6 subcommands:
  *   - `wake-and-lease`  Wake machine (Free-Tier compliant) + PG16 readiness + job activity lease
+ *   - `acquire-lease`   Lightweight best-effort activity lease (`1 PUT`, 0 machine/exec calls, fail-open)
  *   - `release-lease`   Release job activity lease (`DELETE /activity-leases/{leaseId}`)
- *   - `recover`         Cold-boot / mid-run machine recovery + PG16 readiness (22m cooldown cap)
+ *   - `recover`         Shard-staggered cold-boot / mid-run recovery + fresh lease (22m cooldown cap)
  *   - `deploy`          Wake + pre-flight `.env` guard + atomic boot-hook + deploy + SHA verify
- *   - `verify-live`     Optional read-only VM log & `BEGIN READ ONLY` PG16 diagnostics
+ *   - `verify-live`     Optional read-only VM log, `BEGIN READ ONLY` PG16 & Edge rev diagnostics
  */
 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseCliArgs } from './http-client.mjs';
-import { wakeAndLease, releaseActivityLease, recoverMachine } from './lease.mjs';
+import { parseCliArgs, redactCapsuleSecrets } from './http-client.mjs';
+import { wakeAndLease, acquireLeaseBestEffort, releaseActivityLease, recoverMachine } from './lease.mjs';
 import { deployToInstaBox, verifyInstaBoxLiveReadOnly } from './deploy-and-verify.mjs';
 
 export const VALID_SUBCOMMANDS = Object.freeze([
   'wake-and-lease',
+  'acquire-lease',
   'release-lease',
   'recover',
   'deploy',
@@ -74,10 +76,12 @@ export async function runInstaboxCli(argv = process.argv.slice(2), env = process
     skipPgProbe: cfg.skipPgProbe,
     noHealthPulse: cfg.noHealthPulse,
     githubRunId: cfg.githubRunId,
+    shardIndex: cfg.shardIndex,
     logger,
     ...(typeof deps.fetchImpl === 'function' ? { fetchImpl: deps.fetchImpl } : {}),
     ...(typeof deps.sleepFn === 'function' ? { sleepFn: deps.sleepFn } : {}),
     ...(typeof deps.nowFn === 'function' ? { nowFn: deps.nowFn } : {}),
+    ...(typeof deps.randomFn === 'function' ? { randomFn: deps.randomFn } : {}),
     ...(deps.extraOpts && typeof deps.extraOpts === 'object' ? deps.extraOpts : {})
   };
 
@@ -85,6 +89,8 @@ export async function runInstaboxCli(argv = process.argv.slice(2), env = process
     let result;
     if (cfg.subcommand === 'wake-and-lease') {
       result = await wakeAndLease(sharedOpts);
+    } else if (cfg.subcommand === 'acquire-lease') {
+      result = await acquireLeaseBestEffort(sharedOpts);
     } else if (cfg.subcommand === 'release-lease') {
       result = await releaseActivityLease(sharedOpts);
     } else if (cfg.subcommand === 'recover') {
@@ -108,6 +114,10 @@ export async function runInstaboxCli(argv = process.argv.slice(2), env = process
     }
     return { exitCode: result.ok ? 0 : 1, result };
   } catch (err) {
+    const safeErr = redactCapsuleSecrets(
+      String(err?.message || err || 'unknown_error'),
+      [cfg.apiKey, cfg.apiSecretKey, cfg.cookieEncryptionKey, cfg.cookieEncryptionKeyPrev]
+    );
     const errObj = {
       ok: false,
       subcommand: cfg.subcommand,
@@ -115,7 +125,7 @@ export async function runInstaboxCli(argv = process.argv.slice(2), env = process
       state: null,
       leaseId: cfg.leaseId || null,
       ttlSeconds: cfg.ttlSeconds,
-      error: String(err?.message || err || 'unknown_error')
+      error: safeErr
     };
     if (cfg.json) writeOut(`${JSON.stringify(errObj)}\n`);
     else writeErr(`[instabox:${cfg.subcommand}] ERROR: ${errObj.error}\n`);

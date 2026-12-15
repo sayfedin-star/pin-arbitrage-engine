@@ -408,8 +408,11 @@ describe('93. PR #13 Track 3 — Edge Worker 5-Module Split, Provenance Stamping
     assert.equal(hygiene.crlfViolations.includes('scripts/instabox/boot-sync.sh'), false);
     assert.equal(hygiene.bomViolations.includes('scripts/instabox/boot-sync.sh'), false);
 
-    const lsOut = execFileSync('git', ['ls-files', '-s', 'scripts/instabox/boot-sync.sh'], { encoding: 'utf8' }).trim();
-    assert.match(lsOut, /^100755\s+[0-9a-f]{40,64}\s+0\tscripts\/instabox\/boot-sync\.sh$/, `Expected Git mode 100755, got: ${lsOut}`);
+    const gitWorkTree = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' });
+    if (gitWorkTree.status === 0 && gitWorkTree.stdout.trim() === 'true') {
+      const lsOut = execFileSync('git', ['ls-files', '-s', 'scripts/instabox/boot-sync.sh'], { encoding: 'utf8' }).trim();
+      assert.match(lsOut, /^100755\s+[0-9a-f]{40,64}\s+0\tscripts\/instabox\/boot-sync\.sh$/, `Expected Git mode 100755, got: ${lsOut}`);
+    }
 
     const bashBin = resolveBashExecutable();
     assert.ok(bashBin, 'Bash executable must be available for shell syntax verification');

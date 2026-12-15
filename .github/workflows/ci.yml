@@ -145,22 +145,131 @@ jobs:
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           EXPECTED_COMMIT_SHA: ${{ github.sha }}
+          VPS_SSH_HOST: ${{ secrets.VPS_SSH_HOST || vars.VPS_SSH_HOST }}
+          VPS_SSH_USER: ${{ secrets.VPS_SSH_USER || vars.VPS_SSH_USER || 'root' }}
+          VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || vars.VPS_SSH_PORT || '22' }}
+          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS || vars.VPS_SSH_KNOWN_HOSTS }}
+          VPS_APP_DIR: ${{ vars.VPS_APP_DIR || secrets.VPS_APP_DIR || '/data/app' }}
+          VPS_SERVICE_NAME: ${{ vars.VPS_SERVICE_NAME || secrets.VPS_SERVICE_NAME || 'pae-server' }}
+          VPS_DEPLOY_HOOK_URL: ${{ secrets.VPS_DEPLOY_HOOK_URL }}
         run: |
-          if [ ! -f scripts/instabox/cli.mjs ]; then
-            echo "ℹ️ scripts/instabox/cli.mjs not present (dedicated 24/7 VPS mode) — skipping optional capsule deploy (no-op)."
+          set -euo pipefail
+          if [ -f scripts/instabox/cli.mjs ] && [ -n "${INSTABOX_API_KEY}" ] && [ -n "${INSTABOX_MACHINE_ID}" ]; then
+            echo "🚀 Deploying via optional InstaBox capsule CLI..."
+            node scripts/instabox/cli.mjs deploy
             exit 0
           fi
-          if [ -z "${INSTABOX_API_KEY}" ] || [ -z "${INSTABOX_MACHINE_ID}" ]; then
-            echo "ℹ️ INSTABOX_API_KEY or INSTABOX_MACHINE_ID unset (24/7 dedicated VPS mode) — skipping optional capsule deploy (no-op)."
+
+          if [ -n "${VPS_SSH_HOST}" ] && [ -n "${VPS_SSH_PRIVATE_KEY}" ]; then
+            if ! [[ "${VPS_SSH_PORT}" =~ ^[0-9]+$ ]] || [ "${VPS_SSH_PORT}" -lt 1 ] || [ "${VPS_SSH_PORT}" -gt 65535 ]; then
+              echo "❌ Invalid VPS_SSH_PORT value — aborting SSH deploy." >&2
+              exit 1
+            fi
+            if ! [[ "${VPS_APP_DIR}" =~ ^/[a-zA-Z0-9._/-]+$ ]] || [[ "${VPS_APP_DIR}" == *".."* ]]; then
+              echo "❌ Invalid VPS_APP_DIR value — must be an absolute path without '..'." >&2
+              exit 1
+            fi
+            if ! [[ "${VPS_SERVICE_NAME}" =~ ^[a-zA-Z0-9_.@-]+$ ]]; then
+              echo "❌ Invalid VPS_SERVICE_NAME value — aborting SSH deploy." >&2
+              exit 1
+            fi
+            if ! [[ "${EXPECTED_COMMIT_SHA}" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+              echo "❌ Invalid EXPECTED_COMMIT_SHA value — aborting SSH deploy." >&2
+              exit 1
+            fi
+            if [[ "${VPS_SSH_USER}" == -* ]] || [[ "${VPS_SSH_HOST}" == -* ]] || [[ "${VPS_SSH_USER}${VPS_SSH_HOST}" =~ [[:space:]] ]]; then
+              echo "❌ Invalid VPS_SSH_USER or VPS_SSH_HOST value — aborting SSH deploy." >&2
+              exit 1
+            fi
+
+            umask 077
+            TMP_BASE="${RUNNER_TEMP:-/tmp}"
+            SSH_KEY_FILE="${TMP_BASE}/pae-vps-deploy-key.$$"
+            SSH_KNOWN_HOSTS_FILE="${TMP_BASE}/pae-vps-known-hosts.$$"
+            trap 'rm -f "${SSH_KEY_FILE}" "${SSH_KNOWN_HOSTS_FILE}"' EXIT
+            printf '%s\n' "${VPS_SSH_PRIVATE_KEY}" > "${SSH_KEY_FILE}"
+            chmod 0600 "${SSH_KEY_FILE}"
+
+            SSH_OPTS=(
+              -i "${SSH_KEY_FILE}"
+              -p "${VPS_SSH_PORT}"
+              -o BatchMode=yes
+              -o ConnectTimeout=20
+              -o ServerAliveInterval=15
+              -o ServerAliveCountMax=3
+            )
+            if [ -n "${VPS_SSH_KNOWN_HOSTS}" ]; then
+              printf '%s\n' "${VPS_SSH_KNOWN_HOSTS}" > "${SSH_KNOWN_HOSTS_FILE}"
+              chmod 0600 "${SSH_KNOWN_HOSTS_FILE}"
+              SSH_OPTS+=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=${SSH_KNOWN_HOSTS_FILE}")
+            else
+              : > "${SSH_KNOWN_HOSTS_FILE}"
+              chmod 0600 "${SSH_KNOWN_HOSTS_FILE}"
+              SSH_OPTS+=(-o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=${SSH_KNOWN_HOSTS_FILE}")
+            fi
+
+            echo "🚀 Deploying commit ${EXPECTED_COMMIT_SHA} to 24/7 VPS via OpenSSH (${VPS_APP_DIR})..."
+            ssh "${SSH_OPTS[@]}" -- "${VPS_SSH_USER}@${VPS_SSH_HOST}" bash -s -- "${VPS_APP_DIR}" "${EXPECTED_COMMIT_SHA}" "${VPS_SERVICE_NAME}" <<'PAE_VPS_SSH_DEPLOY'
+            set -euo pipefail
+            APP_DIR="$1"
+            TARGET_SHA="$2"
+            SVC_NAME="$3"
+            if [ ! -f "${APP_DIR}/.env" ] || [ -L "${APP_DIR}/.env" ]; then
+              echo "FATAL: ${APP_DIR}/.env is missing or a symlink — refusing to deploy." >&2
+              exit 1
+            fi
+            cd "${APP_DIR}"
+            git -c safe.directory="${APP_DIR}" fetch --prune origin
+            if ! git -c safe.directory="${APP_DIR}" cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
+              git -c safe.directory="${APP_DIR}" fetch origin "${TARGET_SHA}"
+            fi
+            git -c safe.directory="${APP_DIR}" cat-file -e "${TARGET_SHA}^{commit}"
+            git -c safe.directory="${APP_DIR}" reset --hard HEAD
+            git -c safe.directory="${APP_DIR}" clean -fd -e .env -e '.env.*' -e '*.env'
+            git -c safe.directory="${APP_DIR}" checkout -f -B main "${TARGET_SHA}"
+            npm ci --omit=dev --no-audit --no-fund
+            node scripts/patch-postgres.mjs
+            node scripts/encrypt-workspace-cookies.mjs --allow-duplicates
+            node scripts/migrate.mjs
+            if command -v sudo >/dev/null 2>&1 && [ "$(id -u)" -ne 0 ]; then
+              sudo systemctl restart "${SVC_NAME}"
+            else
+              systemctl restart "${SVC_NAME}"
+            fi
+          PAE_VPS_SSH_DEPLOY
             exit 0
+          elif [ -n "${VPS_DEPLOY_HOOK_URL}" ]; then
+            if [ -z "${API_SECRET_KEY}" ]; then
+              echo "❌ API_SECRET_KEY secret is required to authenticate VPS_DEPLOY_HOOK_URL — aborting deploy (fail-closed)." >&2
+              exit 1
+            fi
+            echo "🚀 Deploying commit ${EXPECTED_COMMIT_SHA} to 24/7 VPS via authenticated webhook..."
+            PAYLOAD=$(jq -nc \
+              --arg sha "${EXPECTED_COMMIT_SHA}" \
+              --arg ref "${GITHUB_REF:-refs/heads/main}" \
+              --arg repo "${GITHUB_REPOSITORY:-}" \
+              '{expected_sha: $sha, commit_sha: $sha, ref: $ref, repository: $repo}')
+            curl --fail --silent --show-error --max-time 180 \
+              -X POST "${VPS_DEPLOY_HOOK_URL}" \
+              -H "Authorization: Bearer ${API_SECRET_KEY}" \
+              -H "Content-Type: application/json" \
+              -d "${PAYLOAD}"
+            exit 0
+          else
+            echo "❌ No deployment provider is configured — refusing false-green skipped deploy (fail-closed)." >&2
+            echo "Configure ONE of the following deployment providers:" >&2
+            echo "  1) InstaBox capsule: keep scripts/instabox/cli.mjs and set INSTABOX_API_KEY + INSTABOX_MACHINE_ID" >&2
+            echo "  2) Dedicated 24/7 VPS via OpenSSH: set secrets VPS_SSH_HOST + VPS_SSH_PRIVATE_KEY (optional: VPS_SSH_USER, VPS_SSH_PORT, VPS_SSH_KNOWN_HOSTS, VPS_APP_DIR, VPS_SERVICE_NAME)" >&2
+            echo "  3) Dedicated 24/7 VPS via Webhook: set secrets VPS_DEPLOY_HOOK_URL + API_SECRET_KEY" >&2
+            exit 1
           fi
-          node scripts/instabox/cli.mjs deploy
 
       - name: 4. Post-Deploy Live Read-Only Verification (ZERO MUTATIONS, Fail-Closed)
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-          EXPECTED_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+          EXPECTED_SHA: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'deploy_and_verify')) && github.sha || '' }}
         run: |
           if [ -z "${API_SECRET_KEY}" ]; then
             echo "❌ API_SECRET_KEY secret is not configured — aborting live Read-Only HTTP verification (fail-closed)."
@@ -172,7 +281,8 @@ jobs:
         env:
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
           INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
-          EXPECTED_COMMIT_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          EXPECTED_COMMIT_SHA: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'deploy_and_verify')) && github.sha || '' }}
         run: |
           if [ ! -f scripts/instabox/cli.mjs ]; then
             echo "ℹ️ scripts/instabox/cli.mjs not present (dedicated 24/7 VPS mode) — skipping optional VM diagnostics."
@@ -182,4 +292,4 @@ jobs:
             echo "ℹ️ INSTABOX_API_KEY or INSTABOX_MACHINE_ID unset — skipping optional VM diagnostics."
             exit 0
           fi
-          node scripts/instabox/cli.mjs verify-live
+          node scripts/instabox/cli.mjs verify-live --app-public-url="${APP_PUBLIC_URL}"

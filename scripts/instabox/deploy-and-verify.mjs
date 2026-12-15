@@ -12,16 +12,10 @@
  */
 
 import {
-  INSTABOX_DEFAULTS,
-  waitMs,
-  resolveNonNegMs,
-  resolvePosInt,
-  sanitizeAppDir,
-  sanitizeShellToken,
-  shaMatches,
-  buildAuthHeaders,
-  fetchInstaBoxJson
+  INSTABOX_DEFAULTS, waitMs, resolveNonNegMs, resolvePosInt, sanitizeAppDir,
+  sanitizeShellToken, shaMatches, buildAuthHeaders, fetchInstaBoxJson, redactCapsuleSecrets
 } from './http-client.mjs';
+import { WAKE_SHIELD_PROTOCOL_REV, probeWakeShieldRevision } from './probes.mjs';
 import { ensureInstaBoxMachineReady } from './lifecycle.mjs';
 
 export function evaluateRemotePgReadOnlyPayload(rawPgRo) {
@@ -225,24 +219,19 @@ export async function deployToInstaBox(opts = {}) {
 
   // Wake machine cleanly using official Free-Tier lifecycle (skip PG probe before deploy)
   const wakeRes = await ensureInstaBoxMachineReady({
-    ...opts,
-    env,
-    apiKey,
-    machineId,
-    apiBaseUrl,
-    fetchImpl,
-    sleepFn,
-    nowFn,
-    logger,
-    skipPgProbe: true
+    ...opts, env, apiKey, machineId, apiBaseUrl, fetchImpl, sleepFn, nowFn, logger, skipPgProbe: true
   });
 
   const execUrl = `${apiBaseUrl}/machines/${encodeURIComponent(machineId)}/exec`;
   const headers = buildAuthHeaders(apiKey, { 'Content-Type': 'application/json' });
+  const knownSecrets = [apiKey, apiSecretKey, cookieKey, cookieKeyPrev];
 
-  // Probe /exec agent readiness
+  // Probe /exec agent readiness — fail closed immediately if exhausted without readiness
   let agentReady = false;
   let execReadyAttempts = 0;
+  let lastProbeStatus = 0;
+  let lastProbeExitCode = -1;
+  let lastProbeDetail = '';
   for (let i = 1; i <= execReadyMaxAttempts; i++) {
     execReadyAttempts = i;
     const probeRes = await fetchInstaBoxJson(fetchImpl, execUrl, {
@@ -252,11 +241,21 @@ export async function deployToInstaBox(opts = {}) {
       timeoutMs: 20_000
     });
     const code = typeof probeRes.data?.exitCode === 'number' ? probeRes.data.exitCode : -1;
+    lastProbeStatus = probeRes.status;
+    lastProbeExitCode = code;
+    lastProbeDetail = String(probeRes.data?.stderr || probeRes.data?.error?.message || probeRes.error || probeRes.raw || '').trim();
     if (probeRes.status === 200 && code === 0) {
       agentReady = true;
       break;
     }
     if (i < execReadyMaxAttempts && execReadyDelayMs > 0) await sleepFn(execReadyDelayMs);
+  }
+  if (!agentReady) {
+    throw new Error(redactCapsuleSecrets(
+      `InstaBox /exec agent readiness failed on ${machineId} after ${execReadyAttempts} attempt(s) ` +
+      `(http=${lastProbeStatus}, exitCode=${lastProbeExitCode}${lastProbeDetail ? `, detail=${lastProbeDetail}` : ''}).`,
+      knownSecrets
+    ));
   }
 
   // Dispatch atomic remote deploy command
@@ -285,9 +284,10 @@ export async function deployToInstaBox(opts = {}) {
   const stderr = String(execRes.data?.stderr || '');
 
   if (execRes.status !== 200 || exitCode !== 0 || timedOut) {
-    throw new Error(
-      `InstaBox deployment failed on ${machineId} (http=${execRes.status}, exitCode=${exitCode}, timedOut=${timedOut}): ${stderr || execRes.error || execRes.raw}`
-    );
+    throw new Error(redactCapsuleSecrets(
+      `InstaBox deployment failed on ${machineId} (http=${execRes.status}, exitCode=${exitCode}, timedOut=${timedOut}): ${stderr || execRes.error || execRes.raw}`,
+      knownSecrets
+    ));
   }
 
   // Post-start /api/health & deployed commit-SHA verification
@@ -303,9 +303,7 @@ export async function deployToInstaBox(opts = {}) {
       timeoutMs: 20_000
     });
     let healthJson = null;
-    try {
-      healthJson = JSON.parse(String(healthExec.data?.stdout || ''));
-    } catch (_) {}
+    try { healthJson = JSON.parse(String(healthExec.data?.stdout || '')); } catch (_) {}
     const status = String(healthJson?.status || '').trim();
     const commit = String(healthJson?.commit || '').trim();
     if (status === 'healthy' && shaMatches(commit, expectedCommitSha)) {
@@ -315,27 +313,16 @@ export async function deployToInstaBox(opts = {}) {
   }
 
   if (!verifiedCommit) {
-    throw new Error(
-      `Post-deployment /api/health & commit SHA verification failed on ${machineId} (expected=${expectedCommitSha || 'valid-sha'}) after ${healthAttempts} attempt(s).`
-    );
+    throw new Error(redactCapsuleSecrets(
+      `Post-deployment /api/health & commit SHA verification failed on ${machineId} (expected=${expectedCommitSha || 'valid-sha'}) after ${healthAttempts} attempt(s).`,
+      knownSecrets
+    ));
   }
 
   return {
-    ok: true,
-    subcommand: 'deploy',
-    skipped: false,
-    machineId,
-    state: wakeRes.finalState || 'running',
-    appDir,
-    agentReady,
-    execReadyAttempts,
-    execExitCode: 0,
-    deployedCommit: verifiedCommit,
-    expectedCommitSha: expectedCommitSha || null,
-    healthAttempts,
-    stdout,
-    leaseId: null,
-    ttlSeconds: null
+    ok: true, subcommand: 'deploy', skipped: false, machineId, state: wakeRes.finalState || 'running',
+    appDir, agentReady, execReadyAttempts, execExitCode: 0, deployedCommit: verifiedCommit,
+    expectedCommitSha: expectedCommitSha || null, healthAttempts, stdout, leaseId: null, ttlSeconds: null
   };
 }
 
@@ -367,6 +354,8 @@ export async function verifyInstaBoxLiveReadOnly(opts = {}) {
   const pgUser = sanitizeShellToken(opts.pgUser ?? env.INSTABOX_PG_USER, INSTABOX_DEFAULTS.pgUser);
   const pgDatabase = sanitizeShellToken(opts.pgDatabase ?? env.INSTABOX_PG_DB, INSTABOX_DEFAULTS.pgDatabase);
   const expectedSha = String(opts.expectedCommitSha ?? opts.deployedCommit ?? env.EXPECTED_COMMIT_SHA ?? env.EXPECTED_SHA ?? '').trim();
+  const appPublicUrl = String(opts.appPublicUrl ?? env.APP_PUBLIC_URL ?? '').trim().replace(/\/+$/, '');
+  const expectedWakeShieldRev = String(opts.expectedWakeShieldRev || WAKE_SHIELD_PROTOCOL_REV).trim();
   const fetchImpl = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : globalThis.fetch;
 
   const vmCmd = [
@@ -441,20 +430,26 @@ export async function verifyInstaBoxLiveReadOnly(opts = {}) {
     }
   ];
 
+  let edgeWakeShieldRev = null;
+  if (appPublicUrl) {
+    edgeWakeShieldRev = await probeWakeShieldRevision({
+      appPublicUrl,
+      expectedRev: expectedWakeShieldRev,
+      fetchImpl
+    });
+    checks.push({
+      name: 'Edge Wake-Shield Protocol Revision (x-pae-wake-shield-rev)',
+      pass: edgeWakeShieldRev.pass,
+      detail: edgeWakeShieldRev.actualRev
+        ? `HTTP ${edgeWakeShieldRev.status}, actual=${edgeWakeShieldRev.actualRev}, expected=${edgeWakeShieldRev.expectedRev}`
+        : `HTTP ${edgeWakeShieldRev.status}, actual=missing, expected=${edgeWakeShieldRev.expectedRev}${edgeWakeShieldRev.error ? `, error=${edgeWakeShieldRev.error}` : ''}`
+    });
+  }
+
   return {
-    ok: checks.every((c) => c.pass),
-    subcommand: 'verify-live',
-    skipped: false,
-    machineId,
+    ok: checks.every((c) => c.pass), subcommand: 'verify-live', skipped: false, machineId,
     state: execOk && parsed.SERVICE === 'active' ? 'running' : 'degraded',
-    head: parsed.HEAD || '',
-    service: parsed.SERVICE || '',
-    err500,
-    errPgApp,
-    errPgSvc,
-    pgRo: pgEval.parsed,
-    checks,
-    leaseId: null,
-    ttlSeconds: null
+    head: parsed.HEAD || '', service: parsed.SERVICE || '', err500, errPgApp, errPgSvc,
+    pgRo: pgEval.parsed, edgeWakeShieldRev, checks, leaseId: null, ttlSeconds: null
   };
 }

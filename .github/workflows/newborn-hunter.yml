@@ -179,6 +179,7 @@ jobs:
           machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           skip-wakeup: 'true'
+          shard-index: ${{ strategy.job-index }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -225,7 +226,7 @@ jobs:
     needs: [dispatch, hunter-fleet]
     if: always() && !cancelled() && needs.dispatch.result == 'success' && needs.dispatch.outputs.task_count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v5

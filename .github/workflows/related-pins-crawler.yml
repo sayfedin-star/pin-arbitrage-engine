@@ -145,6 +145,7 @@ jobs:
           machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           skip-wakeup: 'true'
+          shard-index: ${{ strategy.job-index }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -178,7 +179,7 @@ jobs:
     needs: [check-seeds, crawl-seeds]
     if: always() && !cancelled() && needs.check-seeds.result == 'success' && needs.check-seeds.outputs.has_seeds == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     outputs:
       has_candidates: ${{ steps.enrich_plan.outputs.has_candidates }}
       enrich_shards: ${{ steps.enrich_plan.outputs.enrich_shards }}
@@ -266,6 +267,7 @@ jobs:
           machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           skip-wakeup: 'true'
+          shard-index: ${{ strategy.job-index }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -295,7 +297,7 @@ jobs:
     needs: [check-seeds, crawl-seeds, plan-enrich, enrich-candidates]
     if: always() && !cancelled() && needs.check-seeds.result == 'success' && needs.check-seeds.outputs.has_seeds == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:

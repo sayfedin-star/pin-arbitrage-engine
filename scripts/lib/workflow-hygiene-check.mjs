@@ -44,12 +44,33 @@ const STAGE0_TIMEOUT_JOBS = Object.freeze({
   'taxonomy-harvester.yml': 'plan-fleet'
 });
 
+const STAGE1_SHARD_JOBS = Object.freeze({
+  'crawler-pipeline.yml': new Set(['crawl-fleet']),
+  'creator-profile-metrics.yml': new Set(['sync-metrics']),
+  'domain-intelligence.yml': new Set(['enrich-domains']),
+  'keyword-intelligence-velocity.yml': new Set(['crawl-fleet']),
+  'newborn-hunter.yml': new Set(['hunter-fleet']),
+  'related-pins-crawler.yml': new Set(['crawl-seeds', 'enrich-candidates']),
+  'taxonomy-harvester.yml': new Set(['harvest-shard'])
+});
+
+const DB_COOLDOWN_30M_JOBS = Object.freeze({
+  'crawler-pipeline.yml': new Set(['consolidate']),
+  'domain-intelligence.yml': new Set(['rollup-and-notify']),
+  'keyword-intelligence-velocity.yml': new Set(['consolidate']),
+  'newborn-hunter.yml': new Set(['consolidate']),
+  'related-pins-crawler.yml': new Set(['plan-enrich', 'consolidate']),
+  'taxonomy-harvester.yml': new Set(['finalize-and-notify'])
+});
+
 const HARDCODED_MACHINE_ID_RE = /\bm_agq2t32m5xv5joj67rqoze5h4u\b/;
 const COOKIE_SECRET_REF_RE = /\bsecrets\.COOKIE_ENCRYPTION_KEY(?:_PREV)?\b/;
+const SSH_PRIVATE_KEY_REF_RE = /\bsecrets\.(?:VPS_SSH_PRIVATE_KEY|SSH_PRIVATE_KEY)\b|\bVPS_SSH_PRIVATE_KEY\b/;
 const CANONICAL_APP_URL_INLINE_RE = /vars\.APP_PUBLIC_URL\s*\|\|\s*secrets\.APP_PUBLIC_URL\s*\|\|\s*'https:\/\/app\.hymum\.com'/;
 const CANONICAL_APP_URL_EXPR_RE = /^\$\{\{\s*vars\.APP_PUBLIC_URL\s*\|\|\s*secrets\.APP_PUBLIC_URL\s*\|\|\s*'https:\/\/app\.hymum\.com'\s*\}\}$/;
 const API_SECRET_EXPR_RE = /^\$\{\{\s*secrets\.API_SECRET_KEY\s*\}\}$/;
 const DB_URL_EXPR_RE = /^\$\{\{\s*secrets\.DATABASE_URL\s*\}\}$/;
+const SHARD_INDEX_EXPR_RE = /^\$\{\{\s*strategy\.job-index\s*\}\}$/;
 const SETUP_BRIDGE_ACTION_RE = /^\s*(?:-\s*)?uses:\s*\.\/\.github\/actions\/setup-db-bridge\s*$/m;
 const LEGACY_SETUP_ACTION_RE = /\.\/\.github\/actions\/setup-instabox-db\b/;
 const MANUAL_PID_CLEANUP_RE = /\/tmp\/pae-cloudflared\.pid|pkill\s+-f\s+["']?cloudflared access tcp/;
@@ -136,7 +157,7 @@ function hasScheduleTrigger(yamlText) {
   return false;
 }
 
-function checkSetupDbBridgeActionHygiene(actionYml, errors) {
+function checkSetupDbBridgeActionHygiene(actionYml, errors, { strictHardening = false } = {}) {
   const txt = String(actionYml || '');
   if (!txt.trim()) { errors.push('setup-db-bridge/action.yml: missing or empty Node 24 action manifest.'); return; }
   if (!/^\s*using:\s*['"]?node24['"]?\s*$/m.test(txt)) errors.push("setup-db-bridge/action.yml: must declare runs.using: 'node24'.");
@@ -145,10 +166,13 @@ function checkSetupDbBridgeActionHygiene(actionYml, errors) {
   if (!/^\s*post-if:\s*['"]?always\(\)['"]?\s*$/m.test(txt)) errors.push("setup-db-bridge/action.yml: must declare runs.post-if: 'always()'.");
   if (!/machine-id:[\s\S]*?default:\s*''/m.test(txt)) errors.push("setup-db-bridge/action.yml: input `machine-id` must default to empty string ''.");
   if (!/db-hostname:[\s\S]*?default:\s*''/m.test(txt)) errors.push("setup-db-bridge/action.yml: input `db-hostname` must default to empty string ''.");
+  if (strictHardening && !/shard-index:[\s\S]*?default:\s*''/m.test(txt)) {
+    errors.push("setup-db-bridge/action.yml: input `shard-index` must default to empty string ''.");
+  }
   if (HARDCODED_MACHINE_ID_RE.test(txt)) errors.push('setup-db-bridge/action.yml: must not hardcode machine ID fallback.');
 }
 
-function checkSetupBridgeSteps(fileName, jobId, steps, hasParentDbUrl, errors, stats) {
+function checkSetupBridgeSteps(fileName, jobId, steps, hasParentDbUrl, errors, stats, { requireShardIndex = false } = {}) {
   let setupCount = 0;
   for (const stepLines of steps) {
     const stepText = stepLines.join('\n');
@@ -166,6 +190,9 @@ function checkSetupBridgeSteps(fileName, jobId, steps, hasParentDbUrl, errors, s
       }
       if (!hasYamlKeyInSection(norm, secIndent, 'env', 'DATABASE_URL', DB_URL_EXPR_RE) && !hasParentDbUrl) {
         errors.push(`${fileName} [job:${jobId}]: setup-db-bridge requires DATABASE_URL in step, job, or workflow env.`);
+      }
+      if (requireShardIndex && !hasYamlKeyInSection(norm, secIndent, 'with', 'shard-index', SHARD_INDEX_EXPR_RE)) {
+        errors.push(`${fileName} [job:${jobId}]: parallel matrix shard must wire shard-index: \${{ strategy.job-index }} on setup-db-bridge.`);
       }
     }
 
@@ -194,7 +221,7 @@ function checkJobRedundantNpmCache(fileName, jobId, steps, errors) {
   }
 }
 
-function checkCiWorkflow(jobs, errors) {
+function checkCiWorkflow(jobs, fullText, errors, { strictHardening = false } = {}) {
   const deployJob = (jobs.get('deploy_and_verify') || []).join('\n');
   if (!deployJob) { errors.push('ci.yml: missing deploy_and_verify job.'); return; }
   if (/scripts\/instabox-boot-sync\.sh/.test(deployJob)) errors.push('ci.yml: references retired scripts/instabox-boot-sync.sh path.');
@@ -206,12 +233,53 @@ function checkCiWorkflow(jobs, errors) {
   if (!/node scripts\/instabox\/cli\.mjs verify-live/.test(deployJob)) errors.push('ci.yml: optional VM diagnostics step must delegate to file-existence-gated `node scripts/instabox/cli.mjs verify-live`.');
   if (!/node scripts\/verify-live-readonly\.mjs/.test(deployJob)) errors.push('ci.yml: Step 4 must execute host-agnostic `node scripts/verify-live-readonly.mjs`.');
   const step4Idx = deployJob.indexOf('4. Post-Deploy Live Read-Only Verification');
-  if (step4Idx !== -1 && COOKIE_SECRET_REF_RE.test(deployJob.slice(step4Idx))) {
+  const step4Plus = step4Idx !== -1 ? deployJob.slice(step4Idx) : '';
+  if (step4Idx !== -1 && COOKIE_SECRET_REF_RE.test(step4Plus)) {
     errors.push('ci.yml: Step 4+ read-only verification must not expose COOKIE_ENCRYPTION_KEY* secrets.');
+  }
+  if (step4Idx !== -1 && SSH_PRIVATE_KEY_REF_RE.test(step4Plus)) {
+    errors.push('ci.yml: Step 4+ read-only verification must not expose VPS_SSH_PRIVATE_KEY secrets.');
+  }
+  if (!strictHardening) return;
+
+  if (!/\bverify_only\b/.test(fullText) || !/\bdeploy_and_verify\b/.test(fullText)) {
+    errors.push('ci.yml: workflow_dispatch must preserve both verify_only and deploy_and_verify modes.');
+  }
+  const step3Idx = deployJob.indexOf('3. Automated Deploy');
+  const step5Idx = deployJob.indexOf('5. Optional Host VM Read-Only Diagnostics');
+  const step3 = step3Idx !== -1 && step4Idx > step3Idx ? deployJob.slice(step3Idx, step4Idx) : '';
+  const step4 = step4Idx !== -1 ? deployJob.slice(step4Idx, step5Idx > step4Idx ? step5Idx : deployJob.length) : '';
+  const step5 = step5Idx !== -1 ? deployJob.slice(step5Idx) : '';
+
+  if (!step3) {
+    errors.push('ci.yml: missing Step 3 Automated Deploy block before Step 4.');
+  } else {
+    if (/^\s*(?:-\s*)?uses:/m.test(step3)) errors.push('ci.yml: Step 3 deploy must use built-in OpenSSH/curl only (0 third-party actions).');
+    if (!/\bVPS_SSH_HOST\b/.test(step3) || !/\bVPS_SSH_PRIVATE_KEY\b/.test(step3) || !/RUNNER_TEMP/.test(step3) || !/0600/.test(step3) || !/trap\s+(?:'[^']*\brm\b[^']*'|"[^"]*\brm\b[^"]*")\s+EXIT/.test(step3) || !/StrictHostKeyChecking=accept-new/.test(step3)) {
+      errors.push('ci.yml: Step 3 SSH deploy branch must use 0600 ephemeral key in RUNNER_TEMP with EXIT trap cleanup and StrictHostKeyChecking=accept-new fallback.');
+    }
+    if (!/git\b.*fetch\b/.test(step3) || !/scripts\/encrypt-workspace-cookies\.mjs/.test(step3) || !/scripts\/migrate\.mjs/.test(step3) || !/systemctl\s+restart/.test(step3)) {
+      errors.push('ci.yml: Step 3 SSH deploy branch must run atomic git fetch/checkout, cookie encryption check, migrations, and service restart.');
+    }
+    if (!/\bVPS_DEPLOY_HOOK_URL\b/.test(step3) || !/Authorization:\s*Bearer\s+\$\{?API_SECRET_KEY\}?/.test(step3) || !/curl\s+[^\n]*--fail/.test(step3)) {
+      errors.push('ci.yml: Step 3 must support authenticated POST webhook deploy (VPS_DEPLOY_HOOK_URL + Authorization: Bearer + curl --fail).');
+    }
+    if (!/\belse\b[\s\S]*\bexit\s+1\b/.test(step3) || /skipping optional capsule deploy \(no-op\)/i.test(step3)) {
+      errors.push('ci.yml: Step 3 must fail closed (else exit 1) when no deployment provider is configured.');
+    }
+  }
+  if (!/EXPECTED_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step4)) {
+    errors.push('ci.yml: Step 4 EXPECTED_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
+  }
+  if (!/APP_PUBLIC_URL:.*vars\.APP_PUBLIC_URL\s*\|\|\s*secrets\.APP_PUBLIC_URL\s*\|\|\s*'https:\/\/app\.hymum\.com'/.test(step5) || !/verify-live[^\n]*--app-public-url/.test(step5)) {
+    errors.push('ci.yml: Step 5 verify-live must inject canonical APP_PUBLIC_URL for live Wake-Shield revision drift detection.');
+  }
+  if (!/EXPECTED_COMMIT_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step5)) {
+    errors.push('ci.yml: Step 5 EXPECTED_COMMIT_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
   }
 }
 
-function checkSingleWorkflow(fileName, yamlText, errors, stats) {
+function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardening = false } = {}) {
   const text = String(yamlText || '');
   const inputCount = countWorkflowDispatchInputs(text);
   if (inputCount > 10) errors.push(`${fileName}: declares ${inputCount} workflow_dispatch inputs (max 10).`);
@@ -226,23 +294,42 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats) {
   const jobsLineIdx = allLines.findIndex((l) => /^jobs:\s*$/.test(l));
   const hasWorkflowDbUrl = hasYamlKeyInSection(jobsLineIdx === -1 ? allLines : allLines.slice(0, jobsLineIdx), 0, 'env', 'DATABASE_URL', DB_URL_EXPR_RE);
   const stage0JobId = STAGE0_TIMEOUT_JOBS[fileName] || null;
+  const stage1ShardSet = STAGE1_SHARD_JOBS[fileName] || new Set();
+  const cooldown30mSet = DB_COOLDOWN_30M_JOBS[fileName] || new Set();
+
+  if (strictHardening) {
+    for (const reqJob of [...stage1ShardSet, ...cooldown30mSet]) {
+      if (!jobs.has(reqJob)) errors.push(`${fileName}: missing expected fleet job "${reqJob}".`);
+    }
+  }
 
   for (const [jobId, jobLines] of jobs.entries()) {
     const jobText = jobLines.join('\n');
     if (COOKIE_SECRET_REF_RE.test(jobText) && !allowedJobs.has(jobId)) errors.push(`${fileName} [job:${jobId}]: forbidden COOKIE_ENCRYPTION_KEY* secret exposure.`);
+    if (SSH_PRIVATE_KEY_REF_RE.test(jobText) && !(fileName === 'ci.yml' && jobId === 'deploy_and_verify')) {
+      errors.push(`${fileName} [job:${jobId}]: forbidden VPS_SSH_PRIVATE_KEY secret exposure.`);
+    }
     for (const line of jobLines) {
       if (/^\s*if:\s*.*\bsecrets\./.test(line)) errors.push(`${fileName} [job:${jobId}]: invalid GitHub Actions syntax — secrets.* cannot be used directly in if:.`);
     }
     const { headerLines, steps } = splitJobSteps(jobLines);
     checkJobRedundantNpmCache(fileName, jobId, steps, errors);
 
+    const tmVal = Number(headerLines.join('\n').match(/^\s*timeout-minutes:\s*(\d+)\s*$/m)?.[1] || 0);
     if (stage0JobId && jobId === stage0JobId) {
-      const tmVal = Number(headerLines.join('\n').match(/^\s*timeout-minutes:\s*(\d+)\s*$/m)?.[1] || 0);
       if (tmVal < 30) errors.push(`${fileName} [job:${jobId}]: Stage 0 timeout-minutes must be >= 30 (got ${tmVal || 'unset'}) to cover 22m cooldowns.`);
+    }
+    if (strictHardening && stage1ShardSet.has(jobId) && tmVal < 45) {
+      errors.push(`${fileName} [job:${jobId}]: Stage 1 shard timeout-minutes must be >= 45 (got ${tmVal || 'unset'}).`);
+    }
+    if (strictHardening && cooldown30mSet.has(jobId) && tmVal < 30) {
+      errors.push(`${fileName} [job:${jobId}]: DB-connected planner/consolidation timeout-minutes must be >= 30 (got ${tmVal || 'unset'}).`);
     }
     if (fileName !== 'ci.yml') {
       const hasJobDbUrl = hasYamlKeyInSection(headerLines, 4, 'env', 'DATABASE_URL', DB_URL_EXPR_RE);
-      const setupCount = checkSetupBridgeSteps(fileName, jobId, steps, hasWorkflowDbUrl || hasJobDbUrl, errors, stats);
+      const setupCount = checkSetupBridgeSteps(fileName, jobId, steps, hasWorkflowDbUrl || hasJobDbUrl, errors, stats, {
+        requireShardIndex: strictHardening && stage1ShardSet.has(jobId)
+      });
       if (setupCount > 0 || /\bsecrets\.DATABASE_URL\b/.test(jobText)) {
         stats.dbJobs.push(`${fileName}:${jobId}`);
         if (setupCount === 0) errors.push(`${fileName} [job:${jobId}]: DB-connected job must invoke ./.github/actions/setup-db-bridge.`);
@@ -257,7 +344,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats) {
     }
   }
 
-  if (fileName === 'ci.yml') checkCiWorkflow(jobs, errors);
+  if (fileName === 'ci.yml') checkCiWorkflow(jobs, text, errors, { strictHardening });
   if ((fileName === 'newborn-hunter.yml' || fileName === 'related-pins-crawler.yml') && hasScheduleTrigger(text)) {
     errors.push(`${fileName}: must be manual/API workflow_dispatch ONLY (0 schedule triggers).`);
   }
@@ -288,15 +375,15 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats) {
   }
 }
 
-export function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '' } = {}) {
+export function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '', strictHardening = false } = {}) {
   const errors = [];
   const stats = { dbJobs: [], setupActionCount: 0 };
   const names = Object.keys(workflows).sort();
   if (names.length !== EXPECTED_WORKFLOWS.length || names.some((n, i) => n !== EXPECTED_WORKFLOWS[i])) {
     errors.push(`Expected exact ${EXPECTED_WORKFLOWS.length} workflows [${EXPECTED_WORKFLOWS.join(', ')}], got [${names.join(', ')}].`);
   }
-  checkSetupDbBridgeActionHygiene(actionYml, errors);
-  for (const name of names) checkSingleWorkflow(name, workflows[name], errors, stats);
+  checkSetupDbBridgeActionHygiene(actionYml, errors, { strictHardening });
+  for (const name of names) checkSingleWorkflow(name, workflows[name], errors, stats, { strictHardening });
   return { ok: errors.length === 0, workflowCount: names.length, dbJobCount: stats.dbJobs.length, setupActionCount: stats.setupActionCount, dbJobs: stats.dbJobs, errors };
 }
 
@@ -363,7 +450,7 @@ export function verifyFleetParallelismHygiene(rootDir = process.cwd()) {
 
 export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
   const { workflows, actionYml, hasMainMjs, hasPostMjs, hasLegacyAction } = loadWorkflowFiles(rootDir);
-  const baseResult = validateWorkflowHygieneSpecs({ workflows, actionYml });
+  const baseResult = validateWorkflowHygieneSpecs({ workflows, actionYml, strictHardening: true });
   const fleetResult = validateFleetParallelismSpecs({ workflows, actionYml });
   const errors = [...baseResult.errors, ...fleetResult.errors];
   if (!hasMainMjs) errors.push('.github/actions/setup-db-bridge/main.mjs: missing Node 24 action main entrypoint.');

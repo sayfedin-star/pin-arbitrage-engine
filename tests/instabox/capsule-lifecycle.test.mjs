@@ -358,13 +358,14 @@ describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level A
     assert.deepEqual([wl.ok, wl.subcommand, wl.state, wl.ttlSeconds, wl.leaseAcquired, wl.leaseError], [true, 'wake-and-lease', 'running', 3600, true, null]);
     assert.ok(wl.leaseId && wl.leaseId.length <= 64 && isStrictLeaseId(wl.leaseId));
     assert.equal(reqs.filter((r) => r.method === 'PUT').length, 2);
-    assert.deepEqual(reqs.find((r) => r.method === 'PUT').body, { ttlSeconds: 3600, label: 'stage0-crawler' });
+    assert.deepEqual(reqs.find((r) => r.method === 'PUT').body, { ttlSeconds: 3600 });
 
     const rel = await releaseActivityLease({ apiKey: 'ibk_live', machineId: 'm_lease', leaseId: wl.leaseId, fetchImpl: mockFetch, sleepFn: async () => {} });
     assert.deepEqual([rel.ok, rel.subcommand, rel.released, rel.httpStatus], [true, 'release-lease', true, 404]);
 
     const rec = await recoverMachine({ apiKey: 'ibk_live', machineId: 'm_lease', fetchImpl: mockFetch, sleepFn: async () => {}, logger: { log() {} } });
-    assert.deepEqual([rec.ok, rec.subcommand, rec.state, rec.pgReady, rec.leaseId], [true, 'recover', 'running', true, null]);
+    assert.deepEqual([rec.ok, rec.subcommand, rec.state, rec.pgReady, rec.leaseAcquired, rec.ttlSeconds], [true, 'recover', 'running', true, true, 3600]);
+    assert.ok(isStrictLeaseId(rec.leaseId), `recoverMachine must acquire a fresh 1..64 leaseId, got ${rec.leaseId}`);
   });
 
   it('6. enforces strict 1..64 lease-ID normalization, collision-proof clamping, concurrent-tail preservation & non-active wakeAndLease handling', async () => {
@@ -376,7 +377,9 @@ describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level A
       assert.equal(isValidLeaseId(badId), false, `Expected invalid: ${String(badId)}`);
     }
 
-    assert.equal(normalizeLeaseId('  --Fleet [Prod] / Shard #1--  '), 'Fleet-Prod-Shard-1');
+    const normDirty = normalizeLeaseId('  --Fleet [Prod] / Shard #1--  ');
+    assert.match(normDirty, /^Fleet-Prod-Shard-1-[0-9a-f]{12}$/);
+    assert.equal(normalizeLeaseId(normDirty), normDirty);
     assert.equal(normalizeLeaseId(''), 'pae-lease');
     assert.equal(normalizeLeaseId('   \t\n  '), 'pae-lease');
     const [punctA, punctB] = [normalizeLeaseId('!!!'), normalizeLeaseId('@@@')];
