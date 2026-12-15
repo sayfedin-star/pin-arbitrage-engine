@@ -33,7 +33,10 @@ export const INSTABOX_DEFAULTS = Object.freeze({
   execReadyMaxAttempts: 12,
   execReadyDelayMs: 3000,
   healthCheckMaxAttempts: 12,
-  healthCheckDelayMs: 3000
+  healthCheckDelayMs: 3000,
+  originHealthMaxAttempts: 3,
+  originHealthRetryDelayMs: 1000,
+  originHealthTimeoutMs: 5000
 });
 
 const SAFE_SHELL_TOKEN_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -60,6 +63,45 @@ export function resolvePosInt(raw, fallback) {
   return Number.isFinite(n) && n >= 1 ? n : fallback;
 }
 
+/**
+ * Parses an optional non-negative integer shard index (preserving explicit `0`, returning `null` when unset/invalid).
+ */
+export function parseOptionalShardIndex(raw) {
+  if (raw === undefined || raw === null || raw === true) return null;
+  const trimmed = String(raw).trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+/**
+ * Scrubs InstaBox tokens, Bearer credentials, URL passwords, sensitive env/header assignments,
+ * and explicit caller-known secrets from thrown remote error text.
+ */
+export function redactCapsuleSecrets(rawText, extraSecrets = []) {
+  let out = String(rawText ?? '');
+  if (!out) return '';
+  if (Array.isArray(extraSecrets)) {
+    for (const rawSecret of extraSecrets) {
+      const secret = String(rawSecret ?? '').trim();
+      if (secret.length < 6) continue;
+      out = out.split(secret).join('[REDACTED_SECRET]');
+      const encoded = encodeURIComponent(secret);
+      if (encoded !== secret && encoded.length >= 6) {
+        out = out.split(encoded).join('[REDACTED_SECRET]');
+      }
+    }
+  }
+  return out
+    .replace(/\bibk_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_INSTABOX_KEY]')
+    .replace(/(\bBearer\s+)[^\s,;'"`]+/gi, '$1[REDACTED]')
+    .replace(/((?:postgres(?:ql)?|https?|wss?):\/\/[^:@/\s]+:)([^@/\s]+)(@)/gi, '$1[REDACTED]$3')
+    .replace(
+      /\b((?:password|passwd|pwd|shield_pin|session_hmac_secret|api_secret_key_prev|api_secret_key|admin_key|internal_ingest_key|instabox_api_key|ib_api_key|github_token|cookie_encryption_key_prev|cookie_encryption_key|cf_access_client_secret|x-api-key|postgres_password|database_url)\s*[=:]\s*)[^\s,;'"`&]+/gi,
+      '$1[REDACTED]'
+    );
+}
+
 export function clampLeaseTtlSeconds(raw, fallback = INSTABOX_DEFAULTS.defaultLeaseTtlSeconds) {
   if (raw === undefined || raw === null || raw === '') return fallback;
   const parsed = Math.floor(Number(raw));
@@ -71,12 +113,21 @@ export function clampLeaseTtlSeconds(raw, fallback = INSTABOX_DEFAULTS.defaultLe
 }
 
 /**
- * Deterministic 60-second time-bucketed CI wake idempotency key.
- * Distinct `ci-wake-` prefix pairs with Edge Wake-Shield's `edge-wake-` prefix
- * so combined global wake starts stay strictly <= 2/min (< 3/min Free-Tier cap).
+ * Deterministic CI wake idempotency key:
+ * - Standard wakes use 60-second time buckets (`ci-wake-<machineId>-<bucket60s>`), distinct from
+ *   Edge Wake-Shield's `edge-wake-` prefix so combined starts stay strictly <= 2/min.
+ * - Post-cooldown wakes anchor directly to the `cooldownUntil` expiration epoch second
+ *   (`ci-wake-<machineId>-cd-<cooldownEpochSec>`) so staggered shards across wall-clock minute
+ *   rollovers share one single idempotency key.
  */
-export function buildCiWakeIdempotencyKey(machineId, nowMs = Date.now()) {
+export function buildCiWakeIdempotencyKey(machineId, nowMs = Date.now(), { cooldownUntilMs = null } = {}) {
   const safeId = String(machineId || INSTABOX_DEFAULTS.defaultMachineId).trim();
+  const cdMs = cooldownUntilMs === null || cooldownUntilMs === undefined || cooldownUntilMs === ''
+    ? NaN
+    : Number(cooldownUntilMs);
+  if (Number.isFinite(cdMs) && cdMs > 0) {
+    return `ci-wake-${safeId}-cd-${Math.floor(cdMs / 1000)}`;
+  }
   const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const bucket60s = Math.floor(safeNow / 60_000);
   return `ci-wake-${safeId}-${bucket60s}`;
@@ -102,9 +153,10 @@ export function isValidLeaseId(raw) {
  * Deterministically normalizes an explicit caller-supplied activity-lease identifier to
  * InstaBox's strict `1..64` character ASCII contract:
  * - Strictly idempotent byte-for-byte for any already-valid `1..64` identifier.
- * - Overlong raw/sanitized identifiers (`> 64`) keep a truncated sanitized prefix plus a
- *   12-char SHA-256 hex digest of the trimmed raw input so distinct inputs never collide.
- * - Punctuation-only or whitespace-only inputs resolve to a safe non-empty fallback.
+ * - ANY non-empty input not already satisfying `isValidLeaseId` deterministically appends a
+ *   12-char SHA-256 hex digest of the trimmed raw input within the 64-character ceiling so inputs
+ *   differing only by punctuation, whitespace, or consecutive hyphens never collide.
+ * - Empty or whitespace-only inputs resolve to a safe non-empty fallback.
  */
 export function normalizeLeaseId(rawLeaseId, fallback = 'pae-lease') {
   const maxLen = INSTABOX_DEFAULTS.maxLeaseIdLength;
@@ -114,15 +166,12 @@ export function normalizeLeaseId(rawLeaseId, fallback = 'pae-lease') {
   if (isValidLeaseId(rawTrimmed)) return rawTrimmed;
 
   const cleaned = sanitizeLeaseSegment(rawTrimmed);
-  if (rawTrimmed.length > maxLen || cleaned.length > maxLen || !cleaned) {
-    const digest = crypto.createHash('sha256').update(rawTrimmed).digest('hex').slice(0, LEASE_ID_HASH_LEN);
-    const maxPrefixLen = maxLen - 1 - LEASE_ID_HASH_LEN;
-    const prefix = cleaned.slice(0, maxPrefixLen).replace(/-+$/g, '') ||
-      safeFallback.slice(0, maxPrefixLen).replace(/-+$/g, '') ||
-      'pae';
-    return `${prefix}-${digest}`;
-  }
-  return cleaned;
+  const digest = crypto.createHash('sha256').update(rawTrimmed).digest('hex').slice(0, LEASE_ID_HASH_LEN);
+  const maxPrefixLen = maxLen - 1 - LEASE_ID_HASH_LEN;
+  const prefix = cleaned.slice(0, maxPrefixLen).replace(/-+$/g, '') ||
+    safeFallback.slice(0, maxPrefixLen).replace(/-+$/g, '') ||
+    'pae';
+  return `${prefix}-${digest}`;
 }
 
 /**
@@ -365,6 +414,7 @@ export function parseCliArgs(argv = [], env = process.env) {
     cookieEncryptionKeyPrev: pick(['cookie-encryption-key-prev'], ['COOKIE_ENCRYPTION_KEY_PREV'], ''),
     skipPgProbe: toBool(flags['skip-pg-probe']),
     noHealthPulse: toBool(flags['no-health-pulse']),
-    githubRunId: pick(['github-run-id'], ['GITHUB_RUN_ID'], '0')
+    githubRunId: pick(['github-run-id'], ['GITHUB_RUN_ID'], ''),
+    shardIndex: parseOptionalShardIndex(pick(['shard-index', 'worker-index'], ['SHARD_INDEX', 'WORKER_INDEX'], ''))
   };
 }

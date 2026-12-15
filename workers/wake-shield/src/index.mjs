@@ -18,7 +18,10 @@
 import {
   AUTH_COOKIE_NAME,
   COOKIE_MAX_AGE,
+  WAKE_SHIELD_REV_HEADER,
+  WAKE_SHIELD_PROTOCOL_REV,
   SECURITY_HEADERS,
+  withWakeShieldRevHeader,
   buildNoStoreJsonHeaders,
   buildNoStoreHtmlHeaders,
   isSameOriginCsrfValid,
@@ -55,6 +58,8 @@ import {
 
 export {
   ShieldRateLimiter,
+  WAKE_SHIELD_REV_HEADER,
+  WAKE_SHIELD_PROTOCOL_REV,
   issueShieldCookieToken,
   verifyShieldCookieToken,
   serializeSafeJsonForScript,
@@ -174,13 +179,12 @@ export default {
     const nowMs = Date.now();
 
     // Fail-closed: require explicit SHIELD_PIN or API_SECRET_KEY in Worker environment,
-    // and reject misconfigured deployments where SHIELD_PIN === API_SECRET_KEY.
-    const validPins = [];
-    if (env.SHIELD_PIN) validPins.push(String(env.SHIELD_PIN));
-    if (env.API_SECRET_KEY && !validPins.includes(String(env.API_SECRET_KEY))) {
-      validPins.push(String(env.API_SECRET_KEY));
-    }
-    const headerApiKeys = env.API_SECRET_KEY ? [String(env.API_SECRET_KEY)] : [];
+    // reject misconfigured deployments where SHIELD_PIN === API_SECRET_KEY, and strictly
+    // isolate human browser PIN auth from API_SECRET_KEY whenever SHIELD_PIN is configured.
+    const dedicatedPin = env.SHIELD_PIN ? String(env.SHIELD_PIN).trim() : '';
+    const machineApiKey = env.API_SECRET_KEY ? String(env.API_SECRET_KEY) : '';
+    const validPins = dedicatedPin ? [dedicatedPin] : (machineApiKey ? [machineApiKey] : []);
+    const headerApiKeys = machineApiKey ? [machineApiKey] : [];
     if (validPins.length === 0) {
       return new Response(JSON.stringify({
         success: false,
@@ -192,9 +196,9 @@ export default {
       });
     }
     if (
-      env.SHIELD_PIN &&
-      env.API_SECRET_KEY &&
-      (await timingSafeEqualWebCrypto(String(env.SHIELD_PIN), String(env.API_SECRET_KEY)))
+      dedicatedPin &&
+      machineApiKey &&
+      (await timingSafeEqualWebCrypto(dedicatedPin, machineApiKey))
     ) {
       return new Response(JSON.stringify({
         success: false,
@@ -281,7 +285,7 @@ export default {
     }
 
     // G. Operator authorized -> forward with unconditional provenance stamp & auto-wake fallback
-    return forwardAuthorizedOriginRequest({
+    return withWakeShieldRevHeader(await forwardAuthorizedOriginRequest({
       request,
       url,
       methodUpper,
@@ -290,6 +294,6 @@ export default {
       apiKey,
       secretKeyToInject,
       ctx
-    });
+    }));
   }
 };

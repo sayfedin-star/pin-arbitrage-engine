@@ -8,12 +8,35 @@
 
 export const AUTH_COOKIE_NAME = 'pae_shield_auth';
 export const COOKIE_MAX_AGE = 60 * 60 * 24 * 30; // 30 days (seconds)
+export const WAKE_SHIELD_REV_HEADER = 'x-pae-wake-shield-rev';
+export const WAKE_SHIELD_PROTOCOL_REV = '2026-04-ws-v2';
+
+const COOKIE_HKDF_SALT = 'pae-wake-shield:cookie-kdf-salt:v2';
+const COOKIE_HKDF_INFO = 'pae-wake-shield:browser-session-cookie-hmac:v2';
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 export const SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'strict-origin-when-cross-origin'
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  [WAKE_SHIELD_REV_HEADER]: WAKE_SHIELD_PROTOCOL_REV
 });
+
+/**
+ * Stamps the deterministic Wake-Shield protocol revision header on HTTP responses
+ * while passing through status-101 WebSocket Upgrade responses untouched.
+ */
+export function withWakeShieldRevHeader(response) {
+  if (!response || response.status === 101 || response.webSocket) return response;
+  if (response.headers?.get?.(WAKE_SHIELD_REV_HEADER) === WAKE_SHIELD_PROTOCOL_REV) return response;
+  const headers = new Headers(response.headers);
+  headers.set(WAKE_SHIELD_REV_HEADER, WAKE_SHIELD_PROTOCOL_REV);
+  return new Response(NULL_BODY_STATUSES.has(response.status) ? null : response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  });
+}
 
 const HTML_SECURITY_HEADERS = Object.freeze({
   ...SECURITY_HEADERS,
@@ -94,15 +117,32 @@ export function isSameOriginCsrfValid(request, url) {
   return originMatches && secFetchAllowed;
 }
 
-async function computeHmacSha256Hex(secret, message) {
+async function deriveShieldCookieHmacKey(secret) {
   const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey(
+  const baseKey = await crypto.subtle.importKey(
     'raw',
-    enc.encode(`${secret}:pae_shield_hmac_v1`),
-    { name: 'HMAC', hash: 'SHA-256' },
+    enc.encode(String(secret)),
+    'HKDF',
+    false,
+    ['deriveKey']
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: enc.encode(COOKIE_HKDF_SALT),
+      info: enc.encode(COOKIE_HKDF_INFO)
+    },
+    baseKey,
+    { name: 'HMAC', hash: 'SHA-256', length: 256 },
     false,
     ['sign']
   );
+}
+
+async function computeHmacSha256Hex(secret, message) {
+  const enc = new TextEncoder();
+  const key = await deriveShieldCookieHmacKey(secret);
   const sigBuf = await crypto.subtle.sign('HMAC', key, enc.encode(message));
   const sigArr = Array.from(new Uint8Array(sigBuf));
   return sigArr.map((b) => b.toString(16).padStart(2, '0')).join('');

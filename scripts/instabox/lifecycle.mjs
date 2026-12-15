@@ -18,18 +18,38 @@ import {
   waitMs,
   resolveNonNegMs,
   resolvePosInt,
+  parseOptionalShardIndex,
+  redactCapsuleSecrets,
   buildCiWakeIdempotencyKey,
   sanitizeShellToken,
   buildAuthHeaders,
   parseRetryAfterSeconds,
   fetchInstaBoxJson
 } from './http-client.mjs';
+import { computeShardJitterMs, probeOriginHttpHealth } from './probes.mjs';
 
 export const TRANSITIONAL_MACHINE_STATES = Object.freeze(
   new Set(['pausing', 'suspending', 'stopping', 'resuming', 'starting'])
 );
 const RESUME_PREFERRED_STATES = new Set(['paused', 'suspended']);
 const RESUME_FALLBACK_STATUSES = new Set([400, 404, 405, 422, 501]);
+
+function extractCooldownUntilMs(res, nowMs, fallbackWaitSec = 0) {
+  const errObj = res?.data?.error && typeof res.data.error === 'object' ? res.data.error : {};
+  for (const ts of [res?.data?.cooldownUntil, res?.data?.cooldown_until, errObj.cooldownUntil, errObj.cooldown_until]) {
+    if (!ts) continue;
+    const ms = Date.parse(String(ts));
+    if (Number.isFinite(ms) && ms > nowMs) return ms;
+  }
+  const rawHdr = res?.retryAfterHeader !== undefined && res?.retryAfterHeader !== null
+    ? String(res.retryAfterHeader).trim()
+    : '';
+  if (rawHdr && !Number.isFinite(Number(rawHdr))) {
+    const hdrMs = Date.parse(rawHdr);
+    if (Number.isFinite(hdrMs) && hdrMs > nowMs) return hdrMs;
+  }
+  return fallbackWaitSec > 0 ? nowMs + (fallbackWaitSec * 1000) : null;
+}
 
 function isCooldownResponse(res, nowMs) {
   const code = String(res?.data?.error?.code || res?.data?.code || '').toLowerCase();
@@ -147,6 +167,18 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
   const requestTimeoutMs = resolvePosInt(opts.requestTimeoutMs, 15_000);
   const opWaitTimeoutMs = resolvePosInt(opts.opWaitTimeoutMs, (wakeWaitSeconds + 10) * 1000);
   const skipPgProbe = Boolean(opts.skipPgProbe);
+  const herdJitter = Boolean(opts.herdJitter);
+  const shardIndex = opts.shardIndex !== undefined
+    ? parseOptionalShardIndex(opts.shardIndex)
+    : (parseOptionalShardIndex(env.SHARD_INDEX) ?? parseOptionalShardIndex(env.WORKER_INDEX));
+  const randomFn = typeof opts.randomFn === 'function' ? opts.randomFn : Math.random;
+  const appPublicUrl = String(opts.appPublicUrl ?? env.APP_PUBLIC_URL ?? '').trim().replace(/\/+$/, '');
+  const apiSecretKey = String(opts.apiSecretKey ?? env.API_SECRET_KEY ?? '').trim();
+  const canProbeOriginHttp = Boolean(appPublicUrl && apiSecretKey);
+  const originHealthMaxAttempts = resolvePosInt(opts.originHealthMaxAttempts, INSTABOX_DEFAULTS.originHealthMaxAttempts);
+  const originHealthRetryDelayMs = resolveNonNegMs(opts.originHealthRetryDelayMs, INSTABOX_DEFAULTS.originHealthRetryDelayMs);
+  const originHealthTimeoutMs = resolvePosInt(opts.originHealthTimeoutMs, INSTABOX_DEFAULTS.originHealthTimeoutMs);
+  const knownSecrets = [apiKey, apiSecretKey];
 
   const authHeaders = buildAuthHeaders(apiKey);
   const machineUrl = `${apiBaseUrl}/machines/${encodeURIComponent(machineId)}`;
@@ -159,13 +191,52 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
   let wakeAttempts = 0;
   let wokeMachine = false;
   let lastWakeAction = null;
+  let cooldownAnchorMs = null;
+  let originPostCooldownHealthy = false;
+  let originHealthProbeCount = 0;
+  const staggerSleepsMs = [];
+
+  const applyShardStagger = async (stageLabel) => {
+    if (!herdJitter) return 0;
+    const ms = computeShardJitterMs(shardIndex, randomFn);
+    staggerSleepsMs.push(ms);
+    if (ms > 0) {
+      logger.log(`[instabox] Staggering ${stageLabel} by ${ms}ms (shard=${shardIndex === null ? 'unspecified' : shardIndex}) for ${machineId}...`);
+      await sleepFn(ms);
+    }
+    return ms;
+  };
+
+  const probeOriginOnce = async () => {
+    if (!canProbeOriginHttp) return false;
+    originHealthProbeCount += 1;
+    return (await probeOriginHttpHealth({ appPublicUrl, apiSecretKey, fetchImpl, timeoutMs: originHealthTimeoutMs })).ready;
+  };
+
+  const handlePostCooldownWindow = async (cdMs) => {
+    cooldownAnchorMs = cdMs;
+    await applyShardStagger('post-cooldown');
+    if (herdJitter && await probeOriginOnce()) {
+      originPostCooldownHealthy = true;
+      return true;
+    }
+    return false;
+  };
+
+  const buildResult = (extra) => ({
+    skipped: false, machineId, wakeAction: lastWakeAction, wokeMachine, wakeAttempts, liveProbeCount,
+    waitedTransitionPolls, cooldownWaitedSec, rateLimitWaits, conflictPolls,
+    originPrecheckHealthy: false, originPostCooldownHealthy, originHealthProbeCount, staggerSleepsMs, shardIndex,
+    ...extra
+  });
 
   const sleepCooldownSeconds = async (waitSec, reasonLabel) => {
     if (waitSec <= 0) return;
     if (cooldownWaitedSec + waitSec > maxCooldownWaitSec) {
-      throw new Error(
-        `InstaBox machine ${machineId} ${reasonLabel} requires ${waitSec}s (cumulative ${cooldownWaitedSec + waitSec}s exceeds maxCooldownWaitSec=${maxCooldownWaitSec}s).`
-      );
+      throw new Error(redactCapsuleSecrets(
+        `InstaBox machine ${machineId} ${reasonLabel} requires ${waitSec}s (cumulative ${cooldownWaitedSec + waitSec}s exceeds maxCooldownWaitSec=${maxCooldownWaitSec}s).`,
+        knownSecrets
+      ));
     }
     logger.log(`[instabox] Waiting ${waitSec}s for ${reasonLabel} on ${machineId}...`);
     await sleepFn(waitSec * 1000);
@@ -175,11 +246,7 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
   const probeLiveState = async () => {
     for (let rateTry = 0; rateTry < 4; rateTry++) {
       liveProbeCount += 1;
-      const res = await fetchInstaBoxJson(fetchImpl, machineUrl, {
-        method: 'GET',
-        headers: authHeaders,
-        timeoutMs: requestTimeoutMs
-      });
+      const res = await fetchInstaBoxJson(fetchImpl, machineUrl, { method: 'GET', headers: authHeaders, timeoutMs: requestTimeoutMs });
       if (res.status === 429 && rateTry < 3) {
         const waitSec = parseRetryAfterSeconds(res.retryAfterHeader, res.data, nowFn()) || 5;
         rateLimitWaits += 1;
@@ -187,8 +254,7 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
         continue;
       }
       return {
-        ok: res.ok,
-        status: res.status,
+        ok: res.ok, status: res.status,
         state: String(res.data?.state || 'unknown').trim().toLowerCase() || 'unknown',
         cooldownUntil: String(res.data?.cooldownUntil || '').trim(),
         operationId: String(res.data?.operationId || res.data?.activeOperationId || res.data?.currentOperation?.id || '').trim()
@@ -221,6 +287,9 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
         const waitSec = Number.isFinite(cdMs) && cdMs > nowMs ? Math.ceil((cdMs - nowMs) / 1000) : 0;
         if (waitSec > 0) {
           await sleepCooldownSeconds(waitSec, 'max-run cooldown');
+          if (await handlePostCooldownWindow(cdMs)) {
+            return { ok: true, status: 200, state: 'running', cooldownUntil: '', operationId: '' };
+          }
           cur = await probeLiveState();
           continue;
         }
@@ -261,13 +330,11 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
     while (wakeAttempts < maxWakeAttempts && iterations < maxLoopIterations) {
       iterations += 1;
       cur = await waitOutTransitionsAndCooldown(cur);
-      if (cur.state === 'running') {
-        wokeMachine = true;
-        return cur;
-      }
+      if (originPostCooldownHealthy) return cur;
+      if (cur.state === 'running') { wokeMachine = true; return cur; }
 
       const preferResume = RESUME_PREFERRED_STATES.has(cur.state);
-      const idempKey = buildCiWakeIdempotencyKey(machineId, nowFn());
+      const idempKey = buildCiWakeIdempotencyKey(machineId, nowFn(), { cooldownUntilMs: cooldownAnchorMs });
       wakeAttempts += 1;
       const primaryAction = preferResume ? 'resume' : 'start';
       logger.log(`[instabox] Wake attempt ${wakeAttempts}/${maxWakeAttempts} via POST /${primaryAction} for ${machineId} (state=${cur.state}, key=${idempKey})...`);
@@ -291,8 +358,12 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
         const nowMs = nowFn();
         if (isCooldownResponse(wakeRes, nowMs)) {
           const waitSec = parseRetryAfterSeconds(wakeRes.retryAfterHeader, wakeRes.data, nowMs) || 60;
+          const cdMs = extractCooldownUntilMs(wakeRes, nowMs, waitSec);
           wakeAttempts -= 1;
           await sleepCooldownSeconds(waitSec, 'HTTP 409 max-run cooldown');
+          if (await handlePostCooldownWindow(cdMs)) {
+            return { ok: true, status: 200, state: 'running', cooldownUntil: '', operationId: '' };
+          }
           cur = await probeLiveState();
           continue;
         }
@@ -321,41 +392,66 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
       }
 
       cur = await probeLiveState();
-      if (cur.state === 'running') {
-        wokeMachine = true;
-        return cur;
-      }
+      if (cur.state === 'running') { wokeMachine = true; return cur; }
       if (TRANSITIONAL_MACHINE_STATES.has(cur.state)) {
         cur = await waitOutTransitionsAndCooldown(cur);
-        if (cur.state === 'running') {
-          wokeMachine = true;
-          return cur;
-        }
+        if (originPostCooldownHealthy) return cur;
+        if (cur.state === 'running') { wokeMachine = true; return cur; }
       }
-      if (wakeAttempts < maxWakeAttempts && wakeRetryDelayMs > 0) {
-        await sleepFn(wakeRetryDelayMs);
-      }
+      if (wakeAttempts < maxWakeAttempts && wakeRetryDelayMs > 0) await sleepFn(wakeRetryDelayMs);
     }
 
-    throw new Error(
-      `InstaBox machine ${machineId} failed to reach "running" state after ${wakeAttempts} wake attempt(s) (last state="${cur.state}").`
-    );
+    throw new Error(redactCapsuleSecrets(
+      `InstaBox machine ${machineId} failed to reach "running" state after ${wakeAttempts} wake attempt(s) (last state="${cur.state}").`,
+      knownSecrets
+    ));
   };
+
+  if (herdJitter) {
+    await applyShardStagger('pre-inspection');
+    if (await probeOriginOnce()) {
+      logger.log(`[instabox] Origin HTTP /api/health already healthy before inspection — 0 InstaBox API calls for ${machineId}.`);
+      return buildResult({
+        reason: 'origin_healthy_precheck', initialState: 'running', finalState: 'running',
+        pgReady: true, pgProbeAttempts: 0, readinessSource: 'origin_http', originPrecheckHealthy: true
+      });
+    }
+  }
 
   const initialMeta = await probeLiveState();
   let meta = await ensureRunning(initialMeta);
+  if (originPostCooldownHealthy) {
+    return buildResult({
+      reason: 'origin_healthy_post_cooldown', initialState: initialMeta.state, finalState: 'running',
+      pgReady: true, pgProbeAttempts: 0, readinessSource: 'origin_http'
+    });
+  }
   if (skipPgProbe) {
-    return {
-      skipped: false, reason: 'running', machineId, initialState: initialMeta.state, finalState: meta.state,
-      wakeAction: lastWakeAction, wokeMachine, wakeAttempts, liveProbeCount,
-      waitedTransitionPolls, cooldownWaitedSec, rateLimitWaits, conflictPolls,
-      pgReady: false, pgProbeAttempts: 0
-    };
+    return buildResult({
+      reason: 'running', initialState: initialMeta.state, finalState: meta.state,
+      pgReady: false, pgProbeAttempts: 0, readinessSource: 'skipped'
+    });
+  }
+
+  const pollOriginHealthReadiness = async () => {
+    if (!canProbeOriginHttp) return false;
+    for (let attempt = 1; attempt <= originHealthMaxAttempts; attempt++) {
+      if (await probeOriginOnce()) return true;
+      if (attempt < originHealthMaxAttempts && originHealthRetryDelayMs > 0) await sleepFn(originHealthRetryDelayMs);
+    }
+    return false;
+  };
+
+  if (await pollOriginHealthReadiness()) {
+    return buildResult({
+      reason: 'ready', initialState: initialMeta.state, finalState: meta.state,
+      pgReady: true, pgProbeAttempts: 0, readinessSource: 'origin_http'
+    });
   }
 
   const pgProbeOpts = {
     env, apiKey, machineId, apiBaseUrl, fetchImpl, sleepFn, nowFn,
-    pgReadyMaxAttempts: opts.pgReadyMaxAttempts,
+    pgReadyMaxAttempts: canProbeOriginHttp ? 1 : opts.pgReadyMaxAttempts,
     pgReadyRetryDelayMs: opts.pgReadyRetryDelayMs,
     requestTimeoutMs: Math.max(requestTimeoutMs, 65_000),
     pgContainerName: opts.pgContainerName,
@@ -367,19 +463,25 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
   let totalPgProbeAttempts = pgProbe.attempts;
   if (!pgProbe.ready && pgProbe.vmNotRunning) {
     logger.log(`[instabox] PG16 probe detected non-running VM state (http=${pgProbe.lastStatus}); re-waking ${machineId}...`);
+    cooldownAnchorMs = null;
     meta = await ensureRunning(await probeLiveState());
+    if (originPostCooldownHealthy || await pollOriginHealthReadiness()) {
+      return buildResult({
+        reason: 'ready', initialState: initialMeta.state, finalState: 'running',
+        pgReady: true, pgProbeAttempts: totalPgProbeAttempts, readinessSource: 'origin_http'
+      });
+    }
     pgProbe = await probeInstaBoxPostgresReady(pgProbeOpts);
     totalPgProbeAttempts += pgProbe.attempts;
   }
   if (!pgProbe.ready) {
-    throw new Error(
-      `PostgreSQL 16 readiness probe failed inside InstaBox machine ${machineId} after ${totalPgProbeAttempts} attempt(s) (http=${pgProbe.lastStatus}, exit=${pgProbe.lastExitCode}).`
-    );
+    throw new Error(redactCapsuleSecrets(
+      `PostgreSQL 16 readiness probe failed inside InstaBox machine ${machineId} after ${totalPgProbeAttempts} attempt(s) (http=${pgProbe.lastStatus}, exit=${pgProbe.lastExitCode}).`,
+      knownSecrets
+    ));
   }
-  return {
-    skipped: false, reason: 'ready', machineId, initialState: initialMeta.state, finalState: meta.state,
-    wakeAction: lastWakeAction, wokeMachine, wakeAttempts, liveProbeCount,
-    waitedTransitionPolls, cooldownWaitedSec, rateLimitWaits, conflictPolls,
-    pgReady: true, pgProbeAttempts: totalPgProbeAttempts
-  };
+  return buildResult({
+    reason: 'ready', initialState: initialMeta.state, finalState: meta.state,
+    pgReady: true, pgProbeAttempts: totalPgProbeAttempts, readinessSource: 'remote_exec'
+  });
 }

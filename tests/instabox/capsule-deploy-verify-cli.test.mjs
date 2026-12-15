@@ -7,7 +7,7 @@
  *   `runInstaboxCli`) with `0` dead exports and `0` `node:fs` imports.
  * - Verifies pre-flight `.env` symlink refusal & 32-byte `COOKIE_ENCRYPTION_KEY` seeding/rotation,
  *   atomic `scripts/instabox/boot-sync.sh --install-hook` ordering BEFORE `npm ci`/cookie/migrate,
- *   post-start `/api/health` commit-SHA verification, remote VM `verify-live`, all 5 CLI subcommands,
+ *   post-start `/api/health` commit-SHA verification, remote VM `verify-live`, all 6 CLI subcommands,
  *   subprocess `node scripts/instabox/cli.mjs` execution, and 100% self-contained bare-Node closure.
  */
 
@@ -251,8 +251,8 @@ describe('InstaBox Capsule — Deploy, Verify-Live, Unified CLI & Self-Contained
     assert.equal(failVerify.checks.filter((c) => !c.pass).length, 2);
   });
 
-  it('5. dispatches all 5 CLI subcommands, executes real subprocess cli.mjs cleanly & proves 100% self-contained bare-Node closure', async () => {
-    assert.deepEqual(VALID_SUBCOMMANDS, ['wake-and-lease', 'release-lease', 'recover', 'deploy', 'verify-live']);
+  it('5. dispatches all 6 CLI subcommands, executes real subprocess cli.mjs cleanly & proves 100% self-contained bare-Node closure', async () => {
+    assert.deepEqual(VALID_SUBCOMMANDS, ['wake-and-lease', 'acquire-lease', 'release-lease', 'recover', 'deploy', 'verify-live']);
 
     // Unknown subcommand -> exitCode 2 + clean JSON on stdout
     let badOut = '';
