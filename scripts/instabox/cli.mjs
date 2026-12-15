@@ -102,7 +102,8 @@ export async function runInstaboxCli(argv = process.argv.slice(2), env = process
       writeOut(
         `[instabox:${cfg.subcommand}] ${statusTag} ` +
         `(machine=${result.machineId || 'none'}, state=${result.state || 'n/a'}` +
-        `${result.leaseId ? `, leaseId=${result.leaseId}, ttl=${result.ttlSeconds}s` : ''})\n`
+        `${result.leaseId ? `, leaseId=${result.leaseId}, ttl=${result.ttlSeconds}s` : ''}` +
+        `${result.leaseError ? `, leaseError=${result.leaseError}` : ''})\n`
       );
     }
     return { exitCode: result.ok ? 0 : 1, result };

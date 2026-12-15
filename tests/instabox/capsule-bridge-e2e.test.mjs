@@ -36,6 +36,8 @@ import {
 
 const silentLogger = { log() {}, warn() {}, error() {} };
 const isPidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+const STRICT_LEASE_ID_RE = /^[a-zA-Z0-9_](?:[a-zA-Z0-9_]|-(?=[a-zA-Z0-9_]))*$/;
+const isStrictInstaboxLeaseId = (raw) => typeof raw === 'string' && raw.length >= 1 && raw.length <= 64 && STRICT_LEASE_ID_RE.test(raw);
 
 function parseGitHubStateToEnv(rawText) {
   const out = {};
@@ -98,16 +100,24 @@ function startMockInstaboxServer() {
           state.bridgeOpen = true;
           return send(200, { exitCode: 0, stdout: '1\n' });
         }
-        const leaseMatch = /^\/v1\/machines\/([^/]+)\/activity-leases\/([^/]+)$/.exec(url);
-        if (leaseMatch && method === 'PUT') {
-          const leaseId = decodeURIComponent(leaseMatch[2]);
-          let parsed = {};
-          try { parsed = JSON.parse(body || '{}'); } catch (_) {}
-          state.leases.set(leaseId, { active: true, ...parsed });
-          return send(200, { ok: true, leaseId });
-        }
-        if (leaseMatch && method === 'DELETE') {
-          const leaseId = decodeURIComponent(leaseMatch[2]);
+        const leaseMatch = /^\/v1\/machines\/([^/]+)\/activity-leases\/(.*)$/.exec(url.split('?')[0]);
+        if (leaseMatch && (method === 'PUT' || method === 'DELETE')) {
+          let leaseId = '';
+          try { leaseId = decodeURIComponent(leaseMatch[2]); } catch (_) { leaseId = ''; }
+          if (!isStrictInstaboxLeaseId(leaseId)) {
+            return send(400, {
+              error: {
+                code: 'invalid_lease_id',
+                message: `Invalid activity lease identifier (${leaseId.length} chars): must be 1..64 ASCII [a-zA-Z0-9_-] without leading/trailing hyphen or --`
+              }
+            });
+          }
+          if (method === 'PUT') {
+            let parsed = {};
+            try { parsed = JSON.parse(body || '{}'); } catch (_) {}
+            state.leases.set(leaseId, { active: true, ...parsed });
+            return send(200, { ok: true, leaseId });
+          }
           state.leases.set(leaseId, { ...(state.leases.get(leaseId) || {}), active: false, released: true });
           return send(200, { ok: true, released: true, leaseId });
         }
@@ -297,7 +307,7 @@ describe('InstaBox Capsule Default-Path Subprocess E2E (withManagedDbTunnel, run
         const daemonPid0 = Number(stateEnv0[`STATE_${BRIDGE_STATE_KEYS.daemonPid}`]);
         livePids.add(daemonPid0);
 
-        assert.ok(leaseId0 && leaseId0.startsWith('pae-stage0-dispatch-r7701-'), `Expected real capsule leaseId, got ${leaseId0}`);
+        assert.ok(leaseId0 && isStrictInstaboxLeaseId(leaseId0) && leaseId0.startsWith('pae-stage0-dispatch-r7701-'), `Expected valid 1..64 capsule leaseId, got ${leaseId0}`);
         assert.equal(mockIb.state.leases.get(leaseId0)?.active, true);
         assert.ok(Number.isInteger(daemonPid0) && daemonPid0 > 0 && isPidAlive(daemonPid0));
         assert.equal(await probePgWireHandshake('127.0.0.1', portStage0, 2_000), true);

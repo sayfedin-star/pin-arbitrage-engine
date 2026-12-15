@@ -36,6 +36,9 @@ import {
   withTempSyntheticRepo
 } from '../helpers/mock-harness.mjs';
 
+const STRICT_LEASE_ID_RE = /^[a-zA-Z0-9_](?:[a-zA-Z0-9_]|-(?=[a-zA-Z0-9_]))*$/;
+const isStrictLeaseId = (raw) => typeof raw === 'string' && raw.length >= 1 && raw.length <= 64 && STRICT_LEASE_ID_RE.test(raw);
+
 const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), {
   status,
   headers: { 'content-type': 'application/json' }
@@ -272,9 +275,10 @@ describe('InstaBox Capsule — Deploy, Verify-Live, Unified CLI & Self-Contained
     // Active wake-and-lease --json via runInstaboxCli keeps stdout pure JSON (progress logs routed to stderr)
     let activeOut = '';
     let activeErr = '';
+    const longCliLabel = 'Daily Pinterest Fleet [20-Shards] / Wake & Acquire Lease (Stage 0) — Production Run #98765432109876543210';
     const activeCli = await runInstaboxCli(
-      ['wake-and-lease', '--machine-id=m_cli', '--ttl-seconds=1200', '--label=job1', '--json'],
-      { INSTABOX_API_KEY: 'ibk_cli' },
+      ['wake-and-lease', '--machine-id=m_cli', '--ttl-seconds=1200', `--label=${longCliLabel}`, '--json'],
+      { INSTABOX_API_KEY: 'ibk_cli', GITHUB_RUN_ID: '445566' },
       {
         writeOut: (s) => { activeOut += s; },
         writeErr: (s) => { activeErr += s; },
@@ -282,15 +286,47 @@ describe('InstaBox Capsule — Deploy, Verify-Live, Unified CLI & Self-Contained
         fetchImpl: async (url) => {
           const u = String(url);
           if (u.endsWith('/exec')) return jsonRes({ exitCode: 0 });
-          if (u.includes('/activity-leases/')) return jsonRes({ ok: true });
+          if (u.includes('/activity-leases/')) {
+            const seg = decodeURIComponent(u.split('/activity-leases/')[1].split('?')[0]);
+            if (!isStrictLeaseId(seg)) return jsonRes({ error: { message: 'invalid_lease_id' } }, 400);
+            return jsonRes({ ok: true });
+          }
           return jsonRes({ state: 'running' });
         }
       }
     );
     assert.equal(activeCli.exitCode, 0);
     const activeJson = JSON.parse(activeOut);
-    assert.deepEqual([activeJson.ok, activeJson.subcommand, activeJson.machineId, activeJson.state, activeJson.ttlSeconds], [true, 'wake-and-lease', 'm_cli', 'running', 1200]);
+    assert.deepEqual(
+      [activeJson.ok, activeJson.subcommand, activeJson.machineId, activeJson.state, activeJson.ttlSeconds, activeJson.leaseAcquired, activeJson.leaseError],
+      [true, 'wake-and-lease', 'm_cli', 'running', 1200, true, null]
+    );
+    assert.ok(isStrictLeaseId(activeJson.leaseId), `CLI leaseId must satisfy 1..64 contract: ${activeJson.leaseId}`);
     assert.ok(activeErr.includes('[instabox]'), 'Human logs must route to stderr when --json is enabled');
+
+    // Non-active lease response via runInstaboxCli --json emits leaseId: null & clean leaseError
+    let rejectOut = '';
+    const rejectCli = await runInstaboxCli(
+      ['wake-and-lease', '--machine-id=m_cli', '--label=job-fail', '--json'],
+      { INSTABOX_API_KEY: 'ibk_cli' },
+      {
+        writeOut: (s) => { rejectOut += s; },
+        writeErr: () => {},
+        sleepFn: async () => {},
+        fetchImpl: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/exec')) return jsonRes({ exitCode: 0 });
+          if (u.includes('/activity-leases/')) return jsonRes({ error: { message: 'lease_rejected' } }, 503);
+          return jsonRes({ state: 'running' });
+        }
+      }
+    );
+    assert.equal(rejectCli.exitCode, 0);
+    const rejectJson = JSON.parse(rejectOut);
+    assert.deepEqual(
+      [rejectJson.ok, rejectJson.leaseAcquired, rejectJson.leaseId, rejectJson.leaseHttpStatus, rejectJson.leaseError],
+      [true, false, null, 503, 'lease_rejected']
+    );
 
     // Real subprocess invocation matching Worktree B & Wave 2 contract (`node scripts/instabox/cli.mjs <subcommand>`)
     const subRecover = spawnSync(process.execPath, ['scripts/instabox/cli.mjs', 'recover', '--json'], {
