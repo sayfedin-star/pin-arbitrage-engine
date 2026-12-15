@@ -200,7 +200,7 @@ export async function runDomainWhoisEnrich(sql, {
  * Mode `ads` / `ads_txt`: IAB ads.txt & publisher monetization network classification.
  * Drains the entire shard iteratively using a `seenDomains` cursor guard until
  * `candidateRows.length === 0` (or `candidateRows.length < batchSize` / `maxTotal`),
- * guaranteeing `2,500+` due domains across 4 shards converge to `postProbeDue === 0` in 1 pass.
+ * guaranteeing `2,500+` due domains across 20 shards converge to `postProbeDue === 0` in 1 pass.
  */
 export async function runDomainAdsEnrich(sql, {
   workspaceId = null,

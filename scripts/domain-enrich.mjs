@@ -3,12 +3,12 @@
 /**
  * scripts/domain-enrich.mjs
  *
- * Prong 2 Unified Zero-Cookie Domain Intelligence CLI & Dynamic Shard Planner (1..4 shards):
+ * Prong 2 Unified Zero-Cookie Domain Intelligence CLI & Dynamic Shard Planner (1..20 shards):
  *   --mode=whois        -> Multi-tier RDAP / Port-43 WHOIS / CT Log domain age verification
  *   --mode=ads|ads_txt  -> IAB ads.txt & publisher monetization network classification
  *   --mode=rollup       -> Recompute domain_intelligence_rollup
  *   --mode=all|full     -> Execute whois -> ads -> rollup sequentially (or skip rollup via --skip-rollup)
- *   --plan              -> Plan due WHOIS/ads.txt workload & emit 0..4 shards to GITHUB_OUTPUT
+ *   --plan              -> Plan due WHOIS/ads.txt workload & emit 0..20 shards to GITHUB_OUTPUT
  */
 
 import path from 'node:path';
@@ -36,7 +36,7 @@ import {
   runDomainRollupRefresh
 } from './lib/domain-enrich-runners.mjs';
 
-const MAX_DOMAIN_SHARDS = 4;
+export const MAX_DOMAIN_SHARDS = 20;
 const MODE_ALIASES = Object.freeze({
   whois: 'whois',
   ads: 'ads',
@@ -46,7 +46,7 @@ const MODE_ALIASES = Object.freeze({
   full: 'all'
 });
 
-function computeDomainShardCount(dueCount) {
+export function computeDomainShardCount(dueCount) {
   const n = Math.max(0, Math.floor(Number(dueCount) || 0));
   if (n === 0) return 0;
   if (n <= 40) return 1;
@@ -125,7 +125,7 @@ async function countDueDomainsByClause(sql, scopeCte, dueWhereFrag) {
 
 /**
  * Stage 0 Planner (`--plan`): counts due WHOIS & ads.txt domains under the unified 24-hour
- * failed/shielded cooldown and emits 0..4 shards to `GITHUB_OUTPUT`.
+ * failed/shielded cooldown and emits 0..20 shards to `GITHUB_OUTPUT`.
  */
 export async function runDomainEnrichPlan(sql, parsed) {
   let whoisDue = 0;
@@ -177,7 +177,10 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
   const env = options.env || process.env;
   const parsed = parseDomainEnrichArgs(argv, env);
   const needsExtendedTimeout = parsed.plan || parsed.mode === 'ads' || parsed.mode === 'rollup' || parsed.mode === 'all';
-  const sqlOptions = needsExtendedTimeout ? { connection: { statement_timeout: 120000 } } : undefined;
+  const poolMax = clampInt(env?.PG_POOL_MAX, 1, 1, 4);
+  const sqlOptions = needsExtendedTimeout
+    ? { max: poolMax, connection: { statement_timeout: 120000 } }
+    : { max: poolMax };
 
   return runFleetLifecycle(
     `domain-enrich-${parsed.plan ? 'plan' : parsed.mode}`,

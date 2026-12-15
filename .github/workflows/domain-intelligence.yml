@@ -65,7 +65,7 @@ env:
 
 jobs:
   # ============================================================================
-  # STAGE 0: Zero-Cookie Domain Intelligence Planner (1..4 Dynamic Shards)
+  # STAGE 0: Zero-Cookie Domain Intelligence Planner (1..20 Dynamic Shards)
   # ============================================================================
   plan-domains:
     name: Stage 0 - Plan Domain Intelligence Shards
@@ -134,7 +134,7 @@ jobs:
           pkill -f "cloudflared access tcp" 2>/dev/null || true
 
   # ============================================================================
-  # STAGE 1: Parallel 1..4 Zero-Cookie WHOIS & ads.txt Enrichment Shards
+  # STAGE 1: Parallel 1..20 Zero-Cookie WHOIS & ads.txt Enrichment Shards
   # ============================================================================
   enrich-domains:
     name: Domain Shard · ${{ matrix.shard_slot }}/${{ matrix.worker_total }}
@@ -144,7 +144,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 20
       matrix:
         include: ${{ fromJson(needs.plan-domains.outputs.shards) }}
     steps:

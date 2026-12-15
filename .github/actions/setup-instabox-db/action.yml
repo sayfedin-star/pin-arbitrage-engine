@@ -15,7 +15,7 @@ inputs:
     required: false
     default: ''
   skip-wakeup:
-    description: 'Skip InstaBox API wakeup call when Stage 0 already woke the VM'
+    description: 'Skip Stage 0 preemptive suspend guard; live VM state and PG16 readiness are always verified'
     required: false
     default: 'false'
   skip-tunnel:
@@ -42,7 +42,7 @@ inputs:
 runs:
   using: 'composite'
   steps:
-    - name: 1. Smart 120m->480m Max-Run Guard, Wakeup & Stage 0 Readiness Ping
+    - name: 1. Smart 120m->480m Max-Run Guard, Live State Wakeup & PG16 Readiness Probe
       shell: bash
       env:
         IB_API_KEY: ${{ inputs.instabox-api-key }}
@@ -56,10 +56,10 @@ runs:
           echo "24/7 dedicated VPS mode (INSTABOX_API_KEY unset) — skipping InstaBox VM wakeup (no-op)."
           exit 0
         fi
+        IB_MACHINE_ID="${IB_MACHINE_ID:-m_agq2t32m5xv5joj67rqoze5h4u}"
         if [ "${IB_SKIP_WAKEUP}" = "true" ] || [ "${SKIP_WAKEUP:-false}" = "true" ]; then
-          echo "Skipping InstaBox wakeup API call (already woken by Stage 0)."
-        elif [ -n "${IB_API_KEY}" ]; then
-          IB_MACHINE_ID="${IB_MACHINE_ID:-m_agq2t32m5xv5joj67rqoze5h4u}"
+          echo "skip-wakeup hint set — skipping Stage 0 preemptive suspend guard; enforcing live VM state probe & PG16 readiness check."
+        else
           echo "Inspecting InstaBox machine ${IB_MACHINE_ID} lifecycle state (120m->480m dynamic runtime guard)..."
           META_JSON=$(curl -s --max-time 15 "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}" \
             -H "Authorization: Bearer ${IB_API_KEY}" \
@@ -257,48 +257,31 @@ runs:
               fi
             fi
           fi
-
-          if [ "${M_STATE}" != "running" ]; then
-            IDEMP_KEY="gha-wake-${IB_MACHINE_ID}-${GITHUB_RUN_ID:-0}-$(date +%Y%m%d%H%M%S)"
-            echo "Starting/Resuming InstaBox machine: ${IB_MACHINE_ID} (Idempotency-Key: ${IDEMP_KEY})..."
-            START_RESP=$(curl -s --max-time 15 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/start" \
-              -H "Authorization: Bearer ${IB_API_KEY}" \
-              -H "X-API-Key: ${IB_API_KEY}" \
-              -H "Content-Type: application/json" \
-              -H "Idempotency-Key: ${IDEMP_KEY}" \
-              -d '{}' || echo "{}")
-
-            OP_INFO=$(node -e '
-              try {
-                const d = JSON.parse(process.argv[1] || "{}");
-                const opId = d.id || (d.error && d.error.operationId) || "";
-                const state = d.state || "";
-                const errCode = (d.error && d.error.code) || "";
-                console.log(`${opId}|${state}|${errCode}`);
-              } catch (_) {
-                console.log("||");
-              }
-            ' "${START_RESP}")
-
-            IFS='|' read -r OP_ID OP_STATE ERR_CODE <<< "${OP_INFO}"
-            echo "InstaBox start response -> opId=${OP_ID:-none}, state=${OP_STATE:-unknown}, error=${ERR_CODE:-none}"
-
-            if [ -n "${OP_ID}" ] && [ "${OP_STATE}" != "succeeded" ]; then
-              echo "Long-polling InstaBox operation ${OP_ID} (?wait=25s) until VM is ready..."
-              curl -s --max-time 35 "https://api.instabox.sh/v1/operations/${OP_ID}?wait=25s" \
-                -H "Authorization: Bearer ${IB_API_KEY}" \
-                -H "X-API-Key: ${IB_API_KEY}" > /dev/null 2>&1 || true
-            fi
-          fi
-
-          # Lightweight Stage 0 /exec echo readiness ping so InstaBox registers active guest execution
-          # (allowing natural 120m -> 240m -> 480m maxRunMinutes growth across consecutive runs)
-          curl -s --max-time 15 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/exec" \
-            -H "Authorization: Bearer ${IB_API_KEY}" \
-            -H "X-API-Key: ${IB_API_KEY}" \
-            -H "Content-Type: application/json" \
-            -d '{"argv": ["echo", "pae-stage0-active"], "noHistory": true, "timeoutSeconds": 15}' > /dev/null 2>&1 || true
         fi
+
+        # Always probe live machine state (~120ms) even when skip-wakeup is set:
+        # skip POST /start ONLY when verified "running", wait out transitional "suspending",
+        # retry up to 3x25s wake windows, and enforce mandatory in-container PG16 readiness
+        # (which also registers guest /exec activity for 120m -> 240m -> 480m maxRunMinutes growth).
+        TUNNEL_MOD_PATH="${GITHUB_ACTION_PATH:+${GITHUB_ACTION_PATH}/../../../scripts/lib/taxonomy-harvester-tunnel.mjs}"
+        TUNNEL_MOD_PATH="${TUNNEL_MOD_PATH:-${GITHUB_WORKSPACE:-.}/scripts/lib/taxonomy-harvester-tunnel.mjs}"
+        node --input-type=module -e '
+          import path from "node:path";
+          import { pathToFileURL } from "node:url";
+          const modUrl = pathToFileURL(path.resolve(process.argv[1])).href;
+          const { ensureInstaBoxMachineReady } = await import(modUrl);
+          const res = await ensureInstaBoxMachineReady({
+            apiKey: process.env.IB_API_KEY,
+            machineId: process.env.IB_MACHINE_ID,
+            skipWakeup: process.env.IB_SKIP_WAKEUP === "true" || process.env.SKIP_WAKEUP === "true",
+            githubRunId: process.env.GITHUB_RUN_ID || "0"
+          });
+          console.log(
+            `✅ InstaBox VM ${res.machineId} verified ready (initial=${res.initialState}, final=${res.finalState}, ` +
+            `woke=${res.wokeMachine}, wakeAttempts=${res.wakeAttempts}, waitedSuspendingPolls=${res.waitedSuspendingPolls}, ` +
+            `pgReady=${res.pgReady}, pgProbeAttempts=${res.pgProbeAttempts}).`
+          );
+        ' "${TUNNEL_MOD_PATH}" || exit 1
 
     - name: 1b. Restore cached cloudflared-linux-amd64 binary (2026.11.1)
       if: inputs.cf-access-client-id != '' && inputs.cf-access-client-secret != ''
@@ -387,30 +370,24 @@ runs:
 
         if [ "${HANDSHAKE_OK}" != "true" ] && [ -n "${IB_API_KEY}" ]; then
           IB_MACHINE_ID="${IB_MACHINE_ID:-m_agq2t32m5xv5joj67rqoze5h4u}"
-          echo "⚠️ Initial 20s probe failed. Attempting emergency InstaBox machine wakeup/resume on ${IB_MACHINE_ID}..."
-          RETRY_IDEMP_KEY="gha-retry-wake-${IB_MACHINE_ID}-${GITHUB_RUN_ID:-0}-$(date +%s)"
-          RETRY_START=$(curl -s --max-time 15 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/start" \
-            -H "Authorization: Bearer ${IB_API_KEY}" \
-            -H "X-API-Key: ${IB_API_KEY}" \
-            -H "Content-Type: application/json" \
-            -H "Idempotency-Key: ${RETRY_IDEMP_KEY}" \
-            -d '{}' || echo "{}")
+          echo "⚠️ Initial 20s probe failed. Running emergency InstaBox live-state wake & PG16 readiness recovery on ${IB_MACHINE_ID}..."
+          TUNNEL_MOD_PATH="${GITHUB_ACTION_PATH:+${GITHUB_ACTION_PATH}/../../../scripts/lib/taxonomy-harvester-tunnel.mjs}"
+          TUNNEL_MOD_PATH="${TUNNEL_MOD_PATH:-${GITHUB_WORKSPACE:-.}/scripts/lib/taxonomy-harvester-tunnel.mjs}"
+          node --input-type=module -e '
+            import path from "node:path";
+            import { pathToFileURL } from "node:url";
+            const modUrl = pathToFileURL(path.resolve(process.argv[1])).href;
+            const { ensureInstaBoxMachineReady } = await import(modUrl);
+            const res = await ensureInstaBoxMachineReady({
+              apiKey: process.env.IB_API_KEY,
+              machineId: process.env.IB_MACHINE_ID,
+              skipWakeup: false,
+              githubRunId: process.env.GITHUB_RUN_ID || "0"
+            });
+            console.log(`✅ Emergency wake recovery ready (state=${res.finalState}, wakeAttempts=${res.wakeAttempts}, pgProbeAttempts=${res.pgProbeAttempts}).`);
+          ' "${TUNNEL_MOD_PATH}" || true
 
-          RETRY_OP_ID=$(node -e '
-            try {
-              const d = JSON.parse(process.argv[1] || "{}");
-              console.log(d.id || (d.error && d.error.operationId) || "");
-            } catch (_) { console.log(""); }
-          ' "${RETRY_START}")
-
-          if [ -n "${RETRY_OP_ID}" ]; then
-            echo "Waiting for InstaBox resume operation ${RETRY_OP_ID} (?wait=25s)..."
-            curl -s --max-time 35 "https://api.instabox.sh/v1/operations/${RETRY_OP_ID}?wait=25s" \
-              -H "Authorization: Bearer ${IB_API_KEY}" \
-              -H "X-API-Key: ${IB_API_KEY}" > /dev/null 2>&1 || true
-          fi
-
-          echo "Re-probing PostgreSQL wire protocol after machine wakeup..."
+          echo "Re-probing PostgreSQL wire protocol after machine wakeup & PG16 readiness confirmation..."
           for i in {1..15}; do
             if node -e '
               const net = require("node:net");

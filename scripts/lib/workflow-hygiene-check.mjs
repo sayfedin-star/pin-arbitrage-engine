@@ -199,6 +199,63 @@ export function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '' } 
   return { ok: errors.length === 0, workflowCount: names.length, errors };
 }
 
+export function validateFleetParallelismAndWakeupSpecs({ workflows = {}, actionYml = '' } = {}) {
+  const errors = [];
+  const fleetMatrixTargets = [
+    ['domain-intelligence.yml', 'enrich-domains'],
+    ['creator-profile-metrics.yml', 'sync-metrics'],
+    ['taxonomy-harvester.yml', 'harvest-shard']
+  ];
+  for (const [wfName, jobName] of fleetMatrixTargets) {
+    const yamlText = String(workflows[wfName] || '');
+    const jobs = splitWorkflowJobs(yamlText);
+    const jobText = (jobs.get(jobName) || []).join('\n');
+    if (!/^\s*max-parallel:\s*20\s*$/m.test(jobText)) {
+      errors.push(`${wfName} [job:${jobName}]: expected max-parallel: 20 for full 1..20 shard fleet parallelism.`);
+    }
+    if (!/^\s*PG_POOL_MAX:\s*['"]?1['"]?\s*$/m.test(yamlText)) {
+      errors.push(`${wfName}: expected PG_POOL_MAX: '1' so 20 parallel runners stay well within PG16 250-connection ceiling.`);
+    }
+    const inputCount = countWorkflowDispatchInputs(yamlText);
+    if (inputCount > 10) {
+      errors.push(`${wfName}: declares ${inputCount} workflow_dispatch inputs (max 10).`);
+    }
+  }
+  const taxYaml = String(workflows['taxonomy-harvester.yml'] || '');
+  if (/<=\s*6\s*shards/i.test(taxYaml)) {
+    errors.push('taxonomy-harvester.yml: stale <=6 shards fanout cap documentation still present.');
+  }
+
+  const act = String(actionYml || '');
+  if (/Skipping InstaBox wakeup API call/i.test(act) || /if \[ "\$\{IB_SKIP_WAKEUP\}" = "true" \][\s\S]{0,180}\belif\s+\[ -n "\$\{IB_API_KEY\}" \]/m.test(act)) {
+    errors.push('setup-instabox-db/action.yml: must never bypass live InstaBox machine state probing when skip-wakeup is true.');
+  }
+  const ensureMatches = act.match(/\bensureInstaBoxMachineReady\b/g) || [];
+  if (ensureMatches.length < 4) {
+    errors.push('setup-instabox-db/action.yml: must invoke ensureInstaBoxMachineReady in both Step 1 and Step 2 recovery.');
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+export function verifyFleetParallelismAndWakeupHygiene(rootDir = process.cwd()) {
+  const absRoot = path.resolve(rootDir);
+  const wfDir = path.join(absRoot, '.github', 'workflows');
+  const actionPath = path.join(absRoot, '.github', 'actions', 'setup-instabox-db', 'action.yml');
+  const wfEntries = fs.existsSync(wfDir)
+    ? fs.readdirSync(wfDir, { withFileTypes: true }).filter((e) => e.isFile() && /\.ya?ml$/i.test(e.name)).map((e) => e.name).sort()
+    : [];
+  const workflows = {};
+  for (const name of wfEntries) {
+    workflows[name] = fs.readFileSync(path.join(wfDir, name), 'utf8');
+  }
+  const actionYml = fs.existsSync(actionPath) ? fs.readFileSync(actionPath, 'utf8') : '';
+  const result = validateFleetParallelismAndWakeupSpecs({ workflows, actionYml });
+  if (!result.ok) {
+    throw new Error(`Fleet 20-shard & InstaBox wakeup hygiene check failed:\n  - ${result.errors.join('\n  - ')}`);
+  }
+  return result;
+}
+
 export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
   const absRoot = path.resolve(rootDir);
   const wfDir = path.join(absRoot, '.github', 'workflows');
@@ -211,7 +268,10 @@ export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
     workflows[name] = fs.readFileSync(path.join(wfDir, name), 'utf8');
   }
   const actionYml = fs.existsSync(actionPath) ? fs.readFileSync(actionPath, 'utf8') : '';
-  const result = validateWorkflowHygieneSpecs({ workflows, actionYml });
+  const baseResult = validateWorkflowHygieneSpecs({ workflows, actionYml });
+  const fleetResult = validateFleetParallelismAndWakeupSpecs({ workflows, actionYml });
+  const errors = [...baseResult.errors, ...fleetResult.errors];
+  const result = { ok: errors.length === 0, workflowCount: baseResult.workflowCount, errors };
   if (!result.ok) {
     throw new Error(`Workflow vault & dual-mode hygiene check failed:\n  - ${result.errors.join('\n  - ')}`);
   }
