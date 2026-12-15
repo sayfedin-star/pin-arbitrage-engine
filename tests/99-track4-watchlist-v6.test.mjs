@@ -12,9 +12,9 @@ import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getWatchlistPageHtml } from '../src/ui/watchlist/index.mjs';
 import { listWatchlist } from '../src/modules/workspaces/watchlist-service.mjs';
-import { extractHashtagsFromNotes, appendHashtagToNotes, removeHashtagFromNotes } from '../src/modules/workspaces/watchlist-helpers.mjs';
+import { extractHashtagsFromNotes, appendHashtagToNotes, removeHashtagFromNotes, attachHydratedCreatorFields } from '../src/modules/workspaces/watchlist-helpers.mjs';
 import { domainIntelligenceCache, creatorIntelligenceCache, foldersListCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
-import { tripPinterestCircuitBreaker, resetPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { checkPinterestCircuitBreaker, tripPinterestCircuitBreaker, resetPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
@@ -342,15 +342,26 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
         return [{ id: 15, workspace_id: 1, entity_type: 'creator', entity_key: 'fastpulse', sweep_mode: 'metrics_only', is_paused: true }];
       }
       if (q.includes('FROM workspace_settings')) return [{ workspace_id: 1, execution_mode: 'fleet', updated_at: null }];
+      if (q.includes('SELECT id, username, display_name, monthly_reach, profile_views, follower_count, following_count, total_pins, avatar_url, updated_at')) {
+        return [{ id: 300, username: 'fastpulse', display_name: 'Fast Pulse', monthly_reach: 14800000, profile_views: 2500000, follower_count: 185000, total_pins: 2200, avatar_url: 'javascript:alert(1)' }];
+      }
       if (q.includes('SELECT id FROM competitor_profiles') || q.includes('INSERT INTO competitor_profiles')) {
         return [{
-          id: 300, username: 'fastpulse', display_name: 'Fast Pulse',
+          id: 300, username: 'fastpulse', display_name: 'Fast Pulse', avatar_url: 'javascript:alert(1)',
           monthly_reach: 14800000, profile_views: 2500000, follower_count: 185000, total_pins: 2200, total_boards: 31,
           website_url: 'https://fastpulse.co', last_synced_at: new Date().toISOString()
         }];
       }
       if (q.includes('SELECT username FROM competitor_profiles WHERE id =')) return [{ username: 'fastpulse' }];
-      if (q.includes('FROM workspace_watchlist') && q.includes('id = ANY(')) return [{ id: 15, entity_type: 'creator', entity_key: 'fastpulse', sweep_mode: 'metrics_only', is_paused: false, notes: 'old' }];
+      if (q.includes('FROM workspace_watchlist') && q.includes('id = ANY(')) {
+        if (Array.isArray(vals[1]) && vals[1].includes(17)) {
+          return [
+            { id: 15, entity_type: 'creator', entity_key: 'fastpulse', sweep_mode: 'metrics_only', is_paused: false, notes: 'old' },
+            { id: 17, entity_type: 'creator', entity_key: 'secondcreator', sweep_mode: 'metrics_only', is_paused: false, notes: '' }
+          ];
+        }
+        return [{ id: 15, entity_type: 'creator', entity_key: 'fastpulse', sweep_mode: 'metrics_only', is_paused: false, notes: 'old' }];
+      }
       if (q.includes('UPDATE workspace_watchlist')) return [{ id: 15, workspace_id: 1, entity_type: 'creator', entity_key: 'fastpulse', sweep_mode: 'metrics_only', is_paused: true, notes: 'old #q4' }];
       if (q.includes('DELETE FROM workspace_watchlist')) return [{ id: 15, workspace_id: 1, entity_type: 'creator', entity_key: 'fastpulse' }];
       return [];
@@ -392,6 +403,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
           assert.equal(body.crawl_mode, 'metrics_only');
           assert.equal(body.is_paused, true);
           assert.equal(body.monthly_reach, 14800000);
+          assert.equal(body.profile?.avatar_url, null, 'Sanitized capturedProfile must take priority over unsanitized DB pulse.profile');
           assert.equal(domainIntelligenceCache.get('ws:1:domains:leaderboard'), undefined);
           assert.equal(creatorIntelligenceCache.get('ws:1:creators:list'), undefined);
           assert.deepEqual(domainIntelligenceCache.get('ws:2:domains:leaderboard'), { ok: 2 });
@@ -427,29 +439,41 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
       }
 
       // 4. Bulk POST (add_tag) & Bulk DELETE (ids) bust WS1 Watchlist + Creators + 6h Domains without WS2 bleed
+      const ws1Hdr = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
       seedCaches();
-      const bulkTagRes = await app.inject({
-        method: 'POST', url: '/api/watchlist',
-        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
-        payload: { ids: [15], action: 'add_tag', tag: '#q4' }
-      });
-      assert.equal(bulkTagRes.statusCode, 200);
-      assert.equal(bulkTagRes.json().bulk, true);
+      const bulkTagRes = await app.inject({ method: 'POST', url: '/api/watchlist', headers: ws1Hdr, payload: { ids: [15], action: 'add_tag', tag: '#q4' } });
+      assert.deepEqual([bulkTagRes.statusCode, bulkTagRes.json().bulk], [200, true]);
       assert.equal(domainIntelligenceCache.get('ws:1:domains:leaderboard'), undefined);
       assert.deepEqual(domainIntelligenceCache.get('ws:2:domains:leaderboard'), { ok: 2 });
 
       seedCaches();
-      const bulkDelRes = await app.inject({
-        method: 'DELETE', url: '/api/watchlist',
-        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
-        payload: { ids: [15] }
-      });
-      assert.equal(bulkDelRes.statusCode, 200);
-      assert.equal(bulkDelRes.json().bulk, true);
-      assert.equal(bulkDelRes.json().removed_count, 1);
+      const bulkDelRes = await app.inject({ method: 'DELETE', url: '/api/watchlist', headers: ws1Hdr, payload: { ids: [15] } });
+      assert.deepEqual([bulkDelRes.statusCode, bulkDelRes.json().bulk, bulkDelRes.json().removed_count], [200, true, 1]);
       assert.equal(creatorIntelligenceCache.get('ws:1:creators:list'), undefined);
       assert.equal(domainIntelligenceCache.get('ws:1:domains:leaderboard'), undefined);
       assert.deepEqual(creatorIntelligenceCache.get('ws:2:creators:list'), { ok: 2 });
+
+      // 5. attachHydratedCreatorFields wire sanitization & ceiling deltas + bulk sync 429 breaker short-circuit
+      const s = attachHydratedCreatorFields({ id: 99, entity_type: 'creator', entity_key: 'crafthome' }, {
+        id: 42, display_name: 'Craft &amp; Home', avatar_url: 'javascript:alert(1)', website_url: 'javascript:alert(2)',
+        monthly_reach: 10000001, delta_reach_24h: 99999, profile_views: 60234500, delta_views_24h: 250000, metadata: { domain_verified: true }
+      });
+      assert.deepEqual(
+        [s.creator_display_name, s.display_label, s.creator_avatar_url, s.creator_website_url, s.creator_verified_domain, s.creator_delta_reach_24h, s.creator_delta_views_24h],
+        ['Craft & Home', 'Craft & Home', null, null, null, 0, 250000]
+      );
+
+      let bulkFetchCalls = 0;
+      await withMockedGlobalFetch(
+        async () => { bulkFetchCalls++; return new Response('Too Many Requests', { status: 429 }); },
+        async () => {
+          const bulkSyncRes = await app.inject({ method: 'POST', url: '/api/watchlist', headers: ws1Hdr, payload: { ids: [15, 17], action: 'sync' } });
+          const bs = bulkSyncRes.json();
+          assert.deepEqual([bulkSyncRes.statusCode, bulkFetchCalls, bs.results.length, bs.results[0].ok], [200, 1, 2, false]);
+          assert.deepEqual([bs.results[1].ok, bs.results[1].error], [false, 'CIRCUIT_BREAKER_OPEN']);
+          assert.equal((await checkPinterestCircuitBreaker(env, 'www'))?.active, true);
+        }
+      );
     } finally {
       await resetPinterestCircuitBreaker(env, 'www');
       await app.close();

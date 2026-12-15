@@ -10,6 +10,8 @@
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { resolveCreatorVerifiedDomains } from '../../domain/verified-domain-ownership.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 
 const HASHTAG_TOKEN_RE = /(?:^|[\s,;(])#([a-z0-9][a-z0-9_-]{0,31})(?=$|[\s,;.)!?])/gi;
 const TAG_VALID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -195,35 +197,46 @@ export function attachHydratedCreatorFields(item, profileRow) {
     ...(rawMeta.is_verified_merchant === undefined && profileRow.is_verified_merchant !== undefined ? { is_verified_merchant: Boolean(profileRow.is_verified_merchant) } : {}),
     ...(!rawMeta.last_pin_save_time && profileRow.last_pin_save_time ? { last_pin_save_time: profileRow.last_pin_save_time } : {})
   };
+  const decodedName = profileRow.display_name ? decodeHtmlEntities(String(profileRow.display_name)) : null;
+  const cleanAvatar = profileRow.avatar_url
+    ? (sanitizeHttpUrl(String(profileRow.avatar_url), { allowRelative: false }) || null)
+    : null;
+  const cleanWebsite = profileRow.website_url
+    ? (sanitizeHttpUrl(String(profileRow.website_url), { allowRelative: false }) || null)
+    : null;
   const bridge = resolveLinkedWatchedDomains({
     username: item.entity_key,
-    websiteUrl: profileRow.website_url || '',
+    websiteUrl: cleanWebsite || '',
     metadata: meta
   });
   const activity = computeCreatorActivityMeta(meta.last_pin_save_time || null, {
     source: meta.last_pin_save_time ? 'metadata' : null
   });
+  const monthlyReach = profileRow.monthly_reach != null ? Number(profileRow.monthly_reach) : null;
+  const profileViews = profileRow.profile_views != null ? Number(profileRow.profile_views) : null;
+  const rawDeltaReach = profileRow.delta_reach_24h != null ? Number(profileRow.delta_reach_24h) : null;
+  const rawDeltaViews = profileRow.delta_views_24h != null ? Number(profileRow.delta_views_24h) : null;
   return {
     ...item,
     competitor_id: profileRow.id != null ? Number(profileRow.id) : (item.competitor_id ?? null),
-    creator_display_name: profileRow.display_name || item.entity_key,
-    creator_avatar_url: profileRow.avatar_url || null,
-    creator_website_url: profileRow.website_url || null,
+    creator_display_name: decodedName || item.entity_key,
+    creator_avatar_url: cleanAvatar,
+    creator_website_url: cleanWebsite,
     creator_verified_domain: bridge.verifiedDomain,
     creator_verified_domains: bridge.verifiedDomains,
-    creator_monthly_reach: profileRow.monthly_reach != null ? Number(profileRow.monthly_reach) : null,
-    creator_profile_views: profileRow.profile_views != null ? Number(profileRow.profile_views) : null,
+    creator_monthly_reach: monthlyReach,
+    creator_profile_views: profileViews,
     creator_total_pins: profileRow.total_pins != null ? Number(profileRow.total_pins) : null,
     creator_total_boards: profileRow.total_boards != null ? Number(profileRow.total_boards) : null,
     creator_follower_count: profileRow.follower_count != null ? Number(profileRow.follower_count) : null,
-    creator_delta_reach_24h: profileRow.delta_reach_24h != null ? Number(profileRow.delta_reach_24h) : null,
-    creator_delta_views_24h: profileRow.delta_views_24h != null ? Number(profileRow.delta_views_24h) : null,
+    creator_delta_reach_24h: rawDeltaReach !== null ? sanitizeStoredCeilingDelta(monthlyReach, rawDeltaReach) : null,
+    creator_delta_views_24h: rawDeltaViews !== null ? sanitizeStoredCeilingDelta(profileViews, rawDeltaViews) : null,
     creator_last_pin_at: activity.last_pin_at,
     creator_last_pin_source: activity.source,
     creator_activity_days: activity.days,
     creator_activity_bucket: activity.bucket,
     creator_activity_label: activity.label,
     creator_last_synced_at: profileRow.last_synced_at || null,
-    display_label: profileRow.display_name || item.entity_key
+    display_label: decodedName || item.entity_key
   };
 }

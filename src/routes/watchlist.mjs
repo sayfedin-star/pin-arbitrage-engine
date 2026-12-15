@@ -171,7 +171,7 @@ async function runInlineZeroCookieMetricsSync(sql, workspaceId, username) {
     follower_count: pickNum(pulse.follower_count, capturedProfile.follower_count),
     total_pins: pickNum(pulse.total_pins, capturedProfile.total_pins),
     total_boards: Number(capturedProfile.total_boards || 0), website_url: capturedProfile.website_url || null,
-    profile: pulse.profile || capturedProfile
+    profile: capturedProfile || pulse.profile
   };
 }
 
@@ -195,13 +195,21 @@ async function handleBulkWatchlistPost(sql, env, ctx, reply, workspaceId, body) 
     }
 
     const results = [];
+    let breakerTripped = false;
     for (const r of metricsRows) {
+      if (breakerTripped) {
+        results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: false, error: 'CIRCUIT_BREAKER_OPEN' });
+        continue;
+      }
       try {
         const res = await runInlineZeroCookieMetricsSync(sql, workspaceId, String(r.entity_key));
         results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: true, is_paused: Boolean(r.is_paused), ...res });
       } catch (err) {
         const msg = redactSecrets(err?.message || String(err));
-        if (msg.includes('429')) await tripPinterestCircuitBreaker(env, `Rate limit in bulk watchlist sync: ${msg}`, 900, 'www').catch(() => {});
+        if (err?.status === 429 || err?.statusCode === 429 || msg.includes('429')) {
+          breakerTripped = true;
+          await tripPinterestCircuitBreaker(env, `Rate limit in bulk watchlist sync: ${msg}`, 900, 'www').catch(() => {});
+        }
         results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: false, error: msg });
       }
     }
