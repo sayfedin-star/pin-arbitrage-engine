@@ -148,14 +148,20 @@ describe('100.1 Track 7 — 3-Case Uncapped > 10,000,001 State Machine & Peak-Br
 
 describe('100.2 Track 7 — All 6+ SQL Upsert/Batch-Update Loophole Closures & MAX_CREATOR_METRICS_SHARDS = 20', () => {
   it('scales MAX_CREATOR_METRICS_SHARDS to 20 and closes clamp loopholes across all SQL upserts, batch updates, heal & sort paths', async () => {
-    // 1. MAX_CREATOR_METRICS_SHARDS = 20 scaling & shard clamping
+    // 1. MAX_CREATOR_METRICS_SHARDS = 20 direct 1..20 shard saturation & clamping
     assert.equal(MAX_CREATOR_METRICS_SHARDS, 20);
-    assert.equal(computeCreatorMetricsShardCount(0), 0);
-    assert.equal(computeCreatorMetricsShardCount(50), 1);
-    assert.equal(computeCreatorMetricsShardCount(360), 6);
-    assert.equal(computeCreatorMetricsShardCount(600), 10);
-    assert.equal(computeCreatorMetricsShardCount(1200), 20);
-    assert.equal(computeCreatorMetricsShardCount(5000), 20);
+    assert.deepEqual(
+      [0, -5, Number.NaN, null, undefined, 0.9].map((n) => computeCreatorMetricsShardCount(n)),
+      [0, 0, 0, 0, 0, 0]
+    );
+    assert.deepEqual(
+      Array.from({ length: 19 }, (_, i) => computeCreatorMetricsShardCount(i + 1)),
+      Array.from({ length: 19 }, (_, i) => i + 1)
+    );
+    assert.deepEqual(
+      [20, 25, 50, 360, 600, 1200, 5000].map((n) => computeCreatorMetricsShardCount(n)),
+      [20, 20, 20, 20, 20, 20, 20]
+    );
 
     const shardSql = createMockSql(() => []);
     await loadDueCreatorMetricsTargets(shardSql, { workspaceId: 1, workerIndex: 19, workerTotal: 20 });

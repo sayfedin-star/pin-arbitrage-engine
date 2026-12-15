@@ -42,10 +42,16 @@ import { listCompetitors } from '../../../src/modules/creators/competitors-crud.
 import {
   MAX_CREATOR_METRICS_SHARDS,
   computeCreatorMetricsShardCount,
+  countDueCreatorMetricsTargets,
   loadDueCreatorMetricsTargets,
   upsertCreatorProfileMetricsBatch
 } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
-import { MAX_DOMAIN_SHARDS, computeDomainShardCount } from '../../../scripts/domain-enrich.mjs';
+import {
+  MAX_DOMAIN_SHARDS,
+  computeDomainShardCount,
+  parseDomainEnrichArgs,
+  runDomainEnrichPlan
+} from '../../../scripts/domain-enrich.mjs';
 import { MAX_TAXONOMY_SHARDS, computeDynamicShardPlan } from '../../../scripts/lib/taxonomy-manifest-planner.mjs';
 import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
 
@@ -275,8 +281,14 @@ async function testTrack5Modulo20ShardPlanners(tx) {
   assert.equal(MAX_CREATOR_METRICS_SHARDS, 20);
   assert.equal(MAX_DOMAIN_SHARDS, 20);
   assert.equal(MAX_TAXONOMY_SHARDS, 20);
-  assert.equal(computeCreatorMetricsShardCount(1200), 20);
-  assert.equal(computeDomainShardCount(900), 20);
+  assert.deepEqual(
+    [0, -1, Number.NaN, null, 1, 8, 19, 20, 25, 50, 360, 600, 1200].map((n) => computeCreatorMetricsShardCount(n)),
+    [0, 0, 0, 0, 1, 8, 19, 20, 20, 20, 20, 20, 20]
+  );
+  assert.deepEqual(
+    [0, -1, Number.NaN, null, 1, 8, 19, 20, 25, 40, 200, 900].map((n) => computeDomainShardCount(n)),
+    [0, 0, 0, 0, 1, 8, 19, 20, 20, 20, 20, 20]
+  );
   assert.equal(computeDynamicShardPlan(2000, { triggerSource: 'fanout' }).shardCount, 20);
 
   const ws = await createWorkspace(tx, { name: 'PG16 Track5 Mod20', icon: 'cpu' });
@@ -298,6 +310,15 @@ async function testTrack5Modulo20ShardPlanners(tx) {
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mod20 tax term ${i}`}, ${slug}) RETURNING id;`;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws.id}, ${kw.id}, TRUE);`;
   }
+
+  const dueCreatorsCount = await countDueCreatorMetricsTargets(tx, { workspaceId: ws.id });
+  assert.deepEqual([dueCreatorsCount, computeCreatorMetricsShardCount(dueCreatorsCount)], [25, 20]);
+
+  const domPlan25 = await runDomainEnrichPlan(tx, parseDomainEnrichArgs(['--plan', '--mode=all', `--workspace-id=${ws.id}`], {}));
+  assert.deepEqual([domPlan25.hasWork, domPlan25.dueCount, domPlan25.shardCount, domPlan25.shards.length], [true, 25, 20, 20]);
+
+  const domPlanCap8 = await runDomainEnrichPlan(tx, parseDomainEnrichArgs(['--plan', '--mode=all', `--workspace-id=${ws.id}`, '--max-limit=8'], {}));
+  assert.deepEqual([domPlanCap8.hasWork, domPlanCap8.dueCount, domPlanCap8.shardCount, domPlanCap8.shards.length], [true, 8, 8, 8]);
 
   const assertExactPartition = async (label, expectedSet, loadShard) => {
     const seen = new Set();

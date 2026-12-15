@@ -126,10 +126,11 @@ export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'm
 }
 
 export function computeCreatorMetricsShardCount(dueCount) {
-  const n = Math.max(0, Math.floor(Number(dueCount) || 0));
-  if (n === 0) return 0;
-  if (n <= 50) return 1;
-  return Math.min(MAX_CREATOR_METRICS_SHARDS, Math.max(1, Math.ceil(n / 60)));
+  const parsed = Number(dueCount);
+  if (!Number.isFinite(parsed)) return 0;
+  const n = Math.floor(parsed);
+  if (n <= 0) return 0;
+  return Math.min(MAX_CREATOR_METRICS_SHARDS, n);
 }
 
 function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = null, includePausedWatchlist = false } = {}) {
