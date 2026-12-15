@@ -57,6 +57,8 @@ import {
   runTunnelTierColdBootAndCliTests
 } from './helpers/ws-db-bridge-cli-tests.mjs';
 import { runInlineEvalAndLayer3RegressionTests } from './helpers/ws-db-bridge-inline-eval-tests.mjs';
+import { runTaxonomyPlannerAndRetryAfterTests } from './helpers/ws-db-bridge-planner-retry-tests.mjs';
+import { runManagedTunnelReadinessAndProvisioningTests } from './helpers/ws-db-bridge-managed-tunnel-tests.mjs';
 
 const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex');
 const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -443,5 +445,13 @@ describe('102C. Loopback Client Tunnel, 2 MiB Streaming, 3-Tier Transport, Cold-
 
   it('hardens direct CLI main detection against inline eval/print flags, strips both runner tracking IDs & short-circuits active local tunnels', async () => {
     await runInlineEvalAndLayer3RegressionTests();
+  });
+
+  it('validates provider-neutral taxonomy manifest planner, pure Node-core closure & WS upgrade Retry-After clamping', async () => {
+    await runTaxonomyPlannerAndRetryAfterTests();
+  });
+
+  it('validates 40s PG SSL readiness polling, file-gated capsule recover subprocess & CI-only SHA-256 cloudflared provisioning', async () => {
+    await runManagedTunnelReadinessAndProvisioningTests();
   });
 });

@@ -27,7 +27,7 @@ import { runFolderPinPartitionMode } from '../scripts/lib/keyword-velocity-modes
 import { enforceCompactNewbornMatrix } from '../scripts/lib/newborn-fleet-dispatch-tasks.mjs';
 import { runClusterIntelligenceMain } from '../scripts/lib/cluster-intel-runner.mjs';
 import { runCreatorFleetDispatch } from '../scripts/creator-fleet.mjs';
-import { computeDynamicShardPlan, encodeHarvestManifestBounded } from '../scripts/lib/taxonomy-harvester-tunnel.mjs';
+import { computeDynamicShardPlan, encodeHarvestManifestBounded } from '../scripts/lib/taxonomy-manifest-planner.mjs';
 import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
 

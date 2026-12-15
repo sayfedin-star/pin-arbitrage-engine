@@ -188,8 +188,8 @@ ${ACCENT_CARD_BASE_CSS}
       } else if (info.state === 'running') {
         if (phaseEl) phaseEl.textContent = 'Starting Services...';
         if (bar) bar.style.width = '70%';
-      } else if (info.state === 'resuming' || info.state === 'starting') {
-        if (phaseEl) phaseEl.textContent = 'Resuming Sandbox (' + (info.phase || 'booting') + ')';
+      } else if (info.state === 'resuming' || info.state === 'starting' || info.state === 'pausing' || info.state === 'suspending' || info.state === 'stopping') {
+        if (phaseEl) phaseEl.textContent = 'Transitioning Sandbox (' + (info.phase || info.state || 'booting') + ')';
       }
     }
 

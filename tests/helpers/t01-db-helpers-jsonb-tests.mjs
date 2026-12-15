@@ -140,28 +140,37 @@ export async function runDbHelpersGuardsCacheTests() {
   await slowPromise;
   assert.equal(cache.get('k2'), 'fresh-value', 'Stale pre-forceRefresh flight must not clobber fresh entry');
 
-  // Item 2: resolveDefaultListenHost smart InstaBox-now / VPS-later default host selection
+  // Item 2: resolveDefaultListenHost 24/7 VPS loopback hardening (0.0.0.0 ONLY with explicit HOST or production INSTABOX_MACHINE_ID)
   assert.equal(
     resolveDefaultListenHost(
       undefined,
       { NODE_ENV: 'production', INSTABOX_MACHINE_ID: 'm_agq2t32m5xv5joj67rqoze5h4u' },
-      { procEnv: {}, existsSync: () => false }
+      { procEnv: {} }
     ),
     '0.0.0.0'
   );
+  // Dedicated 24/7 VPS production without INSTABOX_MACHINE_ID or HOST binds strictly 127.0.0.1 (zero /data/app/.git filesystem heuristic)
   assert.equal(
     resolveDefaultListenHost(
       undefined,
       {},
-      { procEnv: { NODE_ENV: 'production' }, existsSync: (p) => p === '/data/app/.git' }
+      { procEnv: { NODE_ENV: 'production' } }
     ),
-    '0.0.0.0'
+    '127.0.0.1'
+  );
+  assert.equal(
+    resolveDefaultListenHost(
+      undefined,
+      { NODE_ENV: 'production', INSTABOX_MACHINE_ID: '   ' },
+      { procEnv: {} }
+    ),
+    '127.0.0.1'
   );
   assert.equal(
     resolveDefaultListenHost(
       undefined,
       { NODE_ENV: 'development', INSTABOX_MACHINE_ID: 'm_agq2t32m5xv5joj67rqoze5h4u' },
-      { procEnv: {}, existsSync: () => true }
+      { procEnv: {} }
     ),
     '127.0.0.1'
   );
@@ -169,7 +178,7 @@ export async function runDbHelpersGuardsCacheTests() {
     resolveDefaultListenHost(
       undefined,
       { NODE_ENV: 'test', INSTABOX_MACHINE_ID: 'm_agq2t32m5xv5joj67rqoze5h4u' },
-      { procEnv: {}, existsSync: () => true }
+      { procEnv: {} }
     ),
     '127.0.0.1'
   );
@@ -177,15 +186,23 @@ export async function runDbHelpersGuardsCacheTests() {
     resolveDefaultListenHost(
       undefined,
       { NODE_ENV: 'production', INSTABOX_MACHINE_ID: '' },
-      { procEnv: {}, existsSync: () => false }
+      { procEnv: {} }
     ),
     '127.0.0.1'
   );
   assert.equal(
     resolveDefaultListenHost(
       undefined,
+      { NODE_ENV: 'production', HOST: '0.0.0.0' },
+      { procEnv: {} }
+    ),
+    '0.0.0.0'
+  );
+  assert.equal(
+    resolveDefaultListenHost(
+      undefined,
       { NODE_ENV: 'production', HOST: '127.0.0.1', INSTABOX_MACHINE_ID: 'm_agq2t32m5xv5joj67rqoze5h4u' },
-      { procEnv: {}, existsSync: () => true }
+      { procEnv: {} }
     ),
     '127.0.0.1'
   );
@@ -193,7 +210,7 @@ export async function runDbHelpersGuardsCacheTests() {
     resolveDefaultListenHost(
       '127.0.0.1',
       { NODE_ENV: 'production', INSTABOX_MACHINE_ID: 'm_agq2t32m5xv5joj67rqoze5h4u' },
-      { procEnv: {}, existsSync: () => true }
+      { procEnv: {} }
     ),
     '127.0.0.1'
   );

@@ -46,7 +46,7 @@ import {
   upsertCreatorProfileMetricsBatch
 } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { MAX_DOMAIN_SHARDS, computeDomainShardCount } from '../../../scripts/domain-enrich.mjs';
-import { MAX_TAXONOMY_SHARDS, computeDynamicShardPlan } from '../../../scripts/lib/taxonomy-harvester-tunnel.mjs';
+import { MAX_TAXONOMY_SHARDS, computeDynamicShardPlan } from '../../../scripts/lib/taxonomy-manifest-planner.mjs';
 import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_v6_seven_track_rollback__');

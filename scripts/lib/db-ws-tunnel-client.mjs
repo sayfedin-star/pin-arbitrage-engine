@@ -25,7 +25,7 @@ import {
 } from '../../src/lib/ws-frame-codec.mjs';
 
 export const PG_SSL_PROBE_PACKET = Buffer.from([0, 0, 0, 8, 4, 210, 22, 47]);
-
+export const DEFAULT_MAX_RETRY_AFTER_MS = 10_000;
 const DEFAULT_BRIDGE_PATH = '/api/internal/db-bridge';
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_RETRIES = 3;
@@ -33,11 +33,12 @@ const DEFAULT_RETRY_BASE_DELAY_MS = 150;
 const MAX_HANDSHAKE_HEADER_BYTES = 16 * 1024;
 const SOCKET_KEEPALIVE_DELAY_MS = 15_000;
 const CRLF_CRLF = Buffer.from('\r\n\r\n', 'latin1');
+const NON_NEG_FLOAT_RE = /^\d+(?:\.\d+)?$/;
 const TRANSIENT_NET_ERROR_CODES = new Set([
   'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN', 'ENOTFOUND', 'EHOSTUNREACH'
 ]);
 
-const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const waitMs = (ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); t.unref?.(); });
 
 /**
  * Redacts credentials, tokens, and PostgreSQL DSNs from tunnel logs and diagnostics.
@@ -126,6 +127,27 @@ export function resolveDbBridgeWsUrl(appPublicUrl, bridgePath = DEFAULT_BRIDGE_P
 export function isTransientUpgradeStatus(statusCode) {
   const s = Number(statusCode);
   return s === 502 || s === 503 || s === 504 || (s >= 520 && s <= 530);
+}
+
+/**
+ * Parses an HTTP `Retry-After` header value (integer/float seconds or HTTP-date string)
+ * into a safely clamped millisecond delay, returning `null` when absent or malformed.
+ */
+export function parseRetryAfterMs(rawValue, { nowMs = Date.now(), maxDelayMs = DEFAULT_MAX_RETRY_AFTER_MS } = {}) {
+  const clean = rawValue === undefined || rawValue === null ? '' : String(rawValue).trim();
+  if (!clean) return null;
+  const safeMax = Math.max(0, Number.isFinite(Number(maxDelayMs)) ? Number(maxDelayMs) : DEFAULT_MAX_RETRY_AFTER_MS);
+  const parseSec = (s) => {
+    const n = Number(s);
+    return NON_NEG_FLOAT_RE.test(s) && Number.isFinite(n) ? Math.min(safeMax, Math.max(0, Math.ceil(n * 1000))) : null;
+  };
+  const directSec = parseSec(clean);
+  if (directSec !== null) return directSec;
+  if (!/[a-zA-Z]{3}/.test(clean)) return clean.includes(',') ? parseSec(clean.split(',')[0].trim()) : null;
+  const targetMs = Date.parse(clean);
+  if (!Number.isFinite(targetMs)) return null;
+  const deltaMs = targetMs - nowMs;
+  return deltaMs <= 0 ? 0 : Math.min(safeMax, Math.ceil(deltaMs));
 }
 
 /**
@@ -231,7 +253,10 @@ function dialUpstreamOnce(target, apiSecretKey, { connectTimeoutMs = DEFAULT_CON
       const trailing = headBuf.subarray(hdrEnd + 4);
       if (!parsed.ok) return finish({ ok: false, statusCode: 0, retryable: false, reason: 'Malformed HTTP status line from bridge.' });
       if (parsed.statusCode !== 101) {
-        return finish({ ok: false, statusCode: parsed.statusCode, retryable: isTransientUpgradeStatus(parsed.statusCode), reason: `Bridge rejected upgrade with HTTP ${parsed.statusCode}.` });
+        return finish({
+          ok: false, statusCode: parsed.statusCode, retryable: isTransientUpgradeStatus(parsed.statusCode),
+          retryAfterRaw: parsed.headers['retry-after'] || '', reason: `Bridge rejected upgrade with HTTP ${parsed.statusCode}.`
+        });
       }
 
       const upgradeHdr = String(parsed.headers.upgrade || '').trim().toLowerCase();
@@ -268,13 +293,20 @@ function dialUpstreamOnce(target, apiSecretKey, { connectTimeoutMs = DEFAULT_CON
 async function dialUpstreamWithRetry(target, apiSecretKey, opts, isAbortedFn) {
   const maxRetries = Math.max(0, Math.trunc(Number(opts.maxRetries ?? DEFAULT_MAX_RETRIES)));
   const retryBaseDelayMs = Math.max(0, Number(opts.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS));
+  const maxRetryDelayMs = Math.max(0, Number(opts.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_AFTER_MS));
+  const sleepFn = typeof opts.sleepFn === 'function' ? opts.sleepFn : waitMs;
+  const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : Date.now;
   let lastResult = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (isAbortedFn()) return { ok: false, statusCode: 0, retryable: false, reason: 'Local client disconnected.' };
     lastResult = await dialUpstreamOnce(target, apiSecretKey, opts);
     if (lastResult.ok || !lastResult.retryable || attempt >= maxRetries) return lastResult;
-    const delayMs = retryBaseDelayMs * (2 ** attempt);
-    if (delayMs > 0) await waitMs(delayMs);
+    const retryAfterMs = lastResult.retryAfterRaw
+      ? parseRetryAfterMs(lastResult.retryAfterRaw, { nowMs: nowFn(), maxDelayMs: maxRetryDelayMs })
+      : null;
+    const expDelayMs = Math.min(maxRetryDelayMs, retryBaseDelayMs * (2 ** attempt));
+    const delayMs = retryAfterMs !== null ? retryAfterMs : expDelayMs;
+    if (delayMs > 0) await sleepFn(delayMs);
   }
   return lastResult;
 }
@@ -292,11 +324,14 @@ export async function createDbWsTunnelServer({
   connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
   maxRetries = DEFAULT_MAX_RETRIES,
   retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
+  maxRetryDelayMs = DEFAULT_MAX_RETRY_AFTER_MS,
   heartbeatIntervalMs = WS_HEARTBEAT_INTERVAL_MS,
   heartbeatTimeoutMs = WS_HEARTBEAT_TIMEOUT_MS,
   maxFrameBytes = WS_MAX_INBOUND_FRAME_BYTES,
   maxChunkBytes = WS_MAX_OUTBOUND_CHUNK_BYTES,
   rejectUnauthorized = true,
+  sleepFn = waitMs,
+  nowFn = Date.now,
   logger = null
 } = {}) {
   const cleanApiKey = String(apiSecretKey || '').trim();
@@ -352,7 +387,7 @@ export async function createDbWsTunnelServer({
     localSocket.on('error', () => cleanup(WS_CLOSE_CODE.NORMAL));
 
     dialUpstreamWithRetry(
-      target, cleanApiKey, { connectTimeoutMs, maxRetries, retryBaseDelayMs, rejectUnauthorized },
+      target, cleanApiKey, { connectTimeoutMs, maxRetries, retryBaseDelayMs, maxRetryDelayMs, rejectUnauthorized, sleepFn, nowFn },
       () => cleanedUp || closing || localSocket.destroyed
     ).then((res) => {
       if (cleanedUp || closing || localSocket.destroyed || (res?.upstream && (res.upstream.destroyed || res.upstream.readableEnded))) {

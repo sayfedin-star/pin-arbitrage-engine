@@ -13,7 +13,6 @@
  * // [INVARIANT: ZERO-WEB-FETCH-BRIDGE-HEALTH]
  */
 
-import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import { getSqlClient, getActiveSqlClient, drainSqlClient } from './db/client.mjs';
@@ -387,13 +386,13 @@ function registerGracefulShutdown(app, sqlClient = null) {
 /**
  * Resolves the default HTTP bind host:
  * - Explicit `explicitHost`, `customEnv.HOST`, or `procEnv.HOST` always wins.
- * - On InstaBox production (`INSTABOX_MACHINE_ID` or `/data/app/.git`), binds `0.0.0.0`.
- * - On dedicated Linux VPS, development, or test runtimes, defaults strictly to loopback `127.0.0.1`.
+ * - Binds `0.0.0.0` ONLY in production when explicit `INSTABOX_MACHINE_ID` is configured.
+ * - Otherwise defaults strictly to loopback `127.0.0.1` (24/7 dedicated VPS, dev, and test).
  */
 export function resolveDefaultListenHost(
   explicitHost = undefined,
   customEnv = {},
-  { procEnv = process.env, existsSync = fs.existsSync } = {}
+  { procEnv = process.env } = {}
 ) {
   const envObj = customEnv && typeof customEnv === 'object' ? customEnv : {};
   const configuredHost = explicitHost || envObj.HOST || procEnv?.HOST;
@@ -405,8 +404,8 @@ export function resolveDefaultListenHost(
   });
   const isProdEnv = !envMode.isTest && envMode.mode === 'production';
   const isInstabox = Object.prototype.hasOwnProperty.call(envObj, 'INSTABOX_MACHINE_ID')
-    ? Boolean(envObj.INSTABOX_MACHINE_ID)
-    : Boolean(procEnv?.INSTABOX_MACHINE_ID || existsSync('/data/app/.git'));
+    ? Boolean(String(envObj.INSTABOX_MACHINE_ID || '').trim())
+    : Boolean(String(procEnv?.INSTABOX_MACHINE_ID || '').trim());
 
   return (isInstabox && isProdEnv) ? '0.0.0.0' : '127.0.0.1';
 }

@@ -31,7 +31,7 @@ on:
         type: boolean
         default: false
       skip_wakeup:
-        description: 'Skip InstaBox VM wakeup API call when parent workflow already woke the VM'
+        description: 'Skip preemptive host wakeup when parent workflow already woke the origin'
         required: false
         type: string
         default: 'false'
@@ -64,7 +64,7 @@ jobs:
   plan-metrics:
     name: Stage 0 - Plan Creator Metrics Shards
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     outputs:
       has_due: ${{ steps.plan.outputs.has_due }}
       due_count: ${{ steps.plan.outputs.due_count }}
@@ -80,7 +80,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
@@ -93,13 +92,13 @@ jobs:
         if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
 
-      - name: 3b. Setup InstaBox DB Tunnel
-        uses: ./.github/actions/setup-instabox-db
+      - name: 3b. Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
@@ -111,23 +110,12 @@ jobs:
         id: plan
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           CREATOR_METRICS_MODE: ${{ github.event_name == 'schedule' && 'due_only' || (inputs.mode || 'due_only') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
           TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
         run: node scripts/creator-profile-metrics.mjs --plan
-
-      - name: 5. Safety Cleanup (Zero Orphan cloudflared PIDs)
-        if: always()
-        run: |
-          if [ -f /tmp/pae-cloudflared.pid ]; then
-            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
-            rm -f /tmp/pae-cloudflared.pid
-          fi
-          pkill -f "cloudflared access tcp" 2>/dev/null || true
 
   # ============================================================================
   # STAGE 1: Parallel 1..20 Zero-Cookie Public Profile Header Hydration Shards
@@ -153,7 +141,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
@@ -166,13 +153,13 @@ jobs:
         if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
 
-      - name: 3b. Connect InstaBox DB Tunnel (VM Already Awake)
-        uses: ./.github/actions/setup-instabox-db
+      - name: 3b. Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
@@ -183,8 +170,6 @@ jobs:
       - name: 4. Hydrate Creator Profile Metrics Shard
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           CREATOR_METRICS_MODE: ${{ github.event_name == 'schedule' && 'due_only' || (inputs.mode || 'due_only') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
@@ -193,15 +178,6 @@ jobs:
           CONCURRENCY: '6'
         run: node scripts/creator-profile-metrics.mjs --worker-index=${{ matrix.worker_index }} --worker-total=${{ matrix.worker_total }}
 
-      - name: 5. Safety Cleanup (Zero Orphan cloudflared PIDs)
-        if: always()
-        run: |
-          if [ -f /tmp/pae-cloudflared.pid ]; then
-            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
-            rm -f /tmp/pae-cloudflared.pid
-          fi
-          pkill -f "cloudflared access tcp" 2>/dev/null || true
-
   # ============================================================================
   # STAGE 2: Notify VPS Server Cache Refresh (Creators Scope)
   # ============================================================================
@@ -209,7 +185,7 @@ jobs:
     name: Stage 2 - Notify VPS Cache (Creators)
     needs: [plan-metrics, sync-metrics]
     if: always() && !cancelled() && needs.plan-metrics.result == 'success' && needs.plan-metrics.outputs.has_due == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - name: 1. Invalidate VPS Creators Cache
@@ -221,7 +197,7 @@ jobs:
             echo "API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
             exit 0
           fi
-          PAYLOAD=$(node -e 'process.stdout.write(JSON.stringify({ scopes: ["creators", "watchlist", "pins", "pulse"], event: "creator_profile_metrics" }));')
+          PAYLOAD='{"scopes":["creators","watchlist","pins","pulse"],"event":"creator_profile_metrics"}'
           HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 15 \
             -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
             -H "x-api-key: $API_SECRET_KEY" \

@@ -41,7 +41,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
@@ -59,7 +58,7 @@ jobs:
           DATABASE_URL: ''
         run: npm run check
 
-      - name: 5. Run V6 offline behavioral test suites (32 suites)
+      - name: 5. Run V6 offline behavioral test suites
         env:
           DATABASE_URL: ''
         run: npm test
@@ -92,7 +91,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
@@ -125,7 +123,7 @@ jobs:
     needs: [ verify, pg16-integration ]
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 30
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v5
@@ -136,318 +134,31 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
 
-      - name: 3. Automated Deploy to InstaBox VPS (/data/app)
+      - name: 3. Automated Deploy to Origin Host (/data/app)
         if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'deploy_and_verify')
         env:
-          IB_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          IB_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          EXPECTED_COMMIT_SHA: ${{ github.sha }}
         run: |
-          if [ -z "${IB_API_KEY}" ]; then
-            echo "ℹ️ INSTABOX_API_KEY secret is unset (24/7 dedicated VPS mode) — skipping InstaBox VM deploy step (no-op)."
+          if [ ! -f scripts/instabox/cli.mjs ]; then
+            echo "ℹ️ scripts/instabox/cli.mjs not present (dedicated 24/7 VPS mode) — skipping optional capsule deploy (no-op)."
             exit 0
           fi
-          IB_MACHINE_ID="${IB_MACHINE_ID:-m_agq2t32m5xv5joj67rqoze5h4u}"
-
-          echo "=== Layer 1: Triggering Cloudflare Wake-Shield Pulse (${APP_PUBLIC_URL}/api/health) ==="
-          if [ -n "${API_SECRET_KEY}" ]; then
-            curl -s --max-time 8 -H "x-api-key: ${API_SECRET_KEY}" "${APP_PUBLIC_URL}/api/health" >/dev/null 2>&1 || true
-          else
-            curl -s --max-time 8 "${APP_PUBLIC_URL}/api/health" >/dev/null 2>&1 || true
+          if [ -z "${INSTABOX_API_KEY}" ] || [ -z "${INSTABOX_MACHINE_ID}" ]; then
+            echo "ℹ️ INSTABOX_API_KEY or INSTABOX_MACHINE_ID unset (24/7 dedicated VPS mode) — skipping optional capsule deploy (no-op)."
+            exit 0
           fi
-
-          echo "=== Layer 1 & 2: Initiating InstaBox API Wakeup & Long-Polling for ${IB_MACHINE_ID} ==="
-          IDEMP_KEY="gha-deploy-${IB_MACHINE_ID}-$(date +%s)"
-
-          START_RESP=$(curl -s -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/start" \
-            -H "Authorization: Bearer ${IB_API_KEY}" \
-            -H "X-API-Key: ${IB_API_KEY}" \
-            -H "Content-Type: application/json" \
-            -H "Idempotency-Key: ${IDEMP_KEY}" \
-            -d '{}')
-
-          echo "Machine wake response: ${START_RESP}"
-
-          OP_ID=$(echo "${START_RESP}" | jq -r '.id // .error.operationId // empty')
-          OP_STATE=$(echo "${START_RESP}" | jq -r '.state // empty')
-
-          if [ -n "${OP_ID}" ] && [ "${OP_ID}" != "null" ] && [ "${OP_STATE}" != "succeeded" ]; then
-            for poll in 1 2 3; do
-              echo "Long-polling wake operation ${OP_ID} (poll ${poll}/3)..."
-              OP_RESP=$(curl -s -X GET "https://api.instabox.sh/v1/operations/${OP_ID}?wait=25s" \
-                -H "Authorization: Bearer ${IB_API_KEY}" \
-                -H "X-API-Key: ${IB_API_KEY}")
-              OP_STATE=$(echo "${OP_RESP}" | jq -r '.state // empty')
-              echo "Operation state: ${OP_STATE}"
-              if [ "${OP_STATE}" = "succeeded" ] || [ "${OP_STATE}" = "failed" ]; then
-                break
-              fi
-            done
-          fi
-
-          STATE=""
-          RUNTIME_READY=""
-          for i in $(seq 1 12); do
-            INFO=$(curl -s -X GET "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}" \
-              -H "Authorization: Bearer ${IB_API_KEY}" \
-              -H "X-API-Key: ${IB_API_KEY}")
-            STATE=$(echo "${INFO}" | jq -r '.state // empty')
-            RUNTIME_READY=$(echo "${INFO}" | jq -r '.runtime.ready // empty')
-            if [ "${STATE}" = "running" ]; then
-              echo "✅ Machine ${IB_MACHINE_ID} is running (runtime.ready=${RUNTIME_READY:-unknown})."
-              break
-            fi
-            echo "Attempt $i/12: Machine state is '${STATE}', waiting 4s..."
-            sleep 4
-          done
-
-          if [ "${STATE}" != "running" ]; then
-            echo "❌ Machine ${IB_MACHINE_ID} failed to reach running state (current: ${STATE})"
-            exit 1
-          fi
-
-          echo "Probing InstaBox /exec agent readiness..."
-          AGENT_READY=0
-          for i in $(seq 1 12); do
-            READY_RAW=$(curl -s -w "\n%{http_code}" -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/exec" \
-              -H "Authorization: Bearer ${IB_API_KEY}" \
-              -H "X-API-Key: ${IB_API_KEY}" \
-              -H "Content-Type: application/json" \
-              -d '{"argv": ["echo", "ready"], "noHistory": true, "timeoutSeconds": 15}')
-            READY_HTTP=$(echo "${READY_RAW}" | tail -n 1)
-            READY_BODY=$(echo "${READY_RAW}" | sed '$d')
-            READY_EXIT=$(echo "${READY_BODY}" | jq -r '.exitCode // -1' 2>/dev/null || echo "-1")
-            if [ "${READY_HTTP}" = "200" ] && [ "${READY_EXIT}" = "0" ]; then
-              echo "✅ InstaBox /exec agent is ready (attempt ${i}/12)."
-              AGENT_READY=1
-              break
-            fi
-            echo "Attempt $i/12: Waiting for /exec agent readiness (HTTP ${READY_HTTP}, exit=${READY_EXIT})..."
-            sleep 3
-          done
-
-          if [ "${AGENT_READY}" != "1" ]; then
-            echo "⚠️ Warning: /exec readiness probe did not return 200; proceeding to dispatch deploy command with full error reporting..."
-          fi
-
-          read -r -d '' DEPLOY_CMD <<'PAE_DEPLOY_EOF' || true
-          set -euo pipefail
-          if [ ! -f /data/app/.env ] || [ -L /data/app/.env ]; then
-            echo "❌ FATAL: /data/app/.env is missing or a symlink on InstaBox VM — aborting before git reset, service stop, or migrations." >&2
-            exit 1
-          fi
-          node -e '
-            const fs = require("node:fs");
-            const envPath = "/data/app/.env";
-            const stripQuotes = (s) => {
-              let v = String(s || "").trim();
-              if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) {
-                v = v.slice(1, -1).trim();
-              }
-              return v;
-            };
-            const decode32ByteKey = (rawKey) => {
-              const trimmed = stripQuotes(rawKey);
-              if (!trimmed) return null;
-              if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, "hex");
-              if (/^[A-Za-z0-9+/_-]{42,44}={0,2}$/.test(trimmed)) {
-                const norm = trimmed.replace(/-/g, "+").replace(/_/g, "/");
-                const padded = norm + "=".repeat((4 - (norm.length % 4)) % 4);
-                const decoded = Buffer.from(padded, "base64");
-                if (decoded.length === 32) return decoded;
-              }
-              return null;
-            };
-            const parseEnvMap = (rawText) => {
-              const out = {};
-              for (const line of rawText.split("\n")) {
-                const trimmed = line.trim();
-                if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) continue;
-                const idx = trimmed.indexOf("=");
-                const k = trimmed.slice(0, idx).trim();
-                let v = trimmed.slice(idx + 1).trim();
-                if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) {
-                  v = v.slice(1, -1);
-                }
-                if (k && out[k] === undefined) out[k] = v;
-              }
-              return out;
-            };
-            const writeEnvAtomic = (rawText, updates) => {
-              const lines = rawText.replace(/\r\n/g, "\n").split("\n");
-              const seen = new Set();
-              const nextLines = [];
-              for (const line of lines) {
-                const trimmed = line.trim();
-                if (trimmed && !trimmed.startsWith("#") && trimmed.includes("=")) {
-                  const k = trimmed.slice(0, trimmed.indexOf("=")).trim();
-                  if (Object.prototype.hasOwnProperty.call(updates, k)) {
-                    if (!seen.has(k)) {
-                      seen.add(k);
-                      nextLines.push(k + "=" + updates[k]);
-                    }
-                    continue;
-                  }
-                }
-                nextLines.push(line);
-              }
-              while (nextLines.length > 0 && nextLines[nextLines.length - 1] === "") nextLines.pop();
-              for (const [k, v] of Object.entries(updates)) {
-                if (!seen.has(k)) nextLines.push(k + "=" + v);
-              }
-              const tmpPath = envPath + ".tmp." + process.pid;
-              fs.writeFileSync(tmpPath, nextLines.join("\n") + "\n", { mode: 0o600 });
-              fs.chmodSync(tmpPath, 0o600);
-              fs.renameSync(tmpPath, envPath);
-            };
-            if (fs.lstatSync(envPath).isSymbolicLink()) {
-              console.error("❌ FATAL: /data/app/.env is a symlink — refusing to proceed.");
-              process.exit(1);
-            }
-            const raw = fs.readFileSync(envPath, "utf8");
-            const fileEnv = parseEnvMap(raw);
-            const rawFileKey = stripQuotes(fileEnv.COOKIE_ENCRYPTION_KEY || "");
-            const rawFilePrev = stripQuotes(fileEnv.COOKIE_ENCRYPTION_KEY_PREV || "");
-            const rawEnvKey = stripQuotes(process.env.COOKIE_ENCRYPTION_KEY || "");
-            const rawEnvPrev = stripQuotes(process.env.COOKIE_ENCRYPTION_KEY_PREV || "");
-            if (rawFilePrev && !decode32ByteKey(rawFilePrev)) {
-              console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY_PREV in /data/app/.env is not a valid 32-byte key — aborting before git reset, service stop, or migrations.");
-              process.exit(1);
-            }
-            const envPrevBuf = rawEnvPrev ? decode32ByteKey(rawEnvPrev) : null;
-            if (rawEnvPrev && !envPrevBuf) {
-              console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY_PREV from CI secret is not a valid 32-byte key — aborting before git reset, service stop, or migrations.");
-              process.exit(1);
-            }
-            if (!rawFileKey) {
-              const envKeyBuf = decode32ByteKey(rawEnvKey);
-              if (!envKeyBuf) {
-                console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY is missing or invalid in both /data/app/.env and CI secrets. Provision a valid 32-byte hex/base64 key before deploying. Aborting before git reset, service stop, or migrations.");
-                process.exit(1);
-              }
-              const updates = { COOKIE_ENCRYPTION_KEY: rawEnvKey };
-              if (rawEnvPrev) updates.COOKIE_ENCRYPTION_KEY_PREV = rawEnvPrev;
-              writeEnvAtomic(raw, updates);
-              console.log("✅ Pre-flight seeded valid 32-byte COOKIE_ENCRYPTION_KEY from CI secret into /data/app/.env (0600).");
-            } else {
-              const fileKeyBuf = decode32ByteKey(rawFileKey);
-              if (!fileKeyBuf) {
-                console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY in /data/app/.env is not a valid 32-byte key — aborting before git reset, service stop, or migrations.");
-                process.exit(1);
-              }
-              if (rawEnvKey) {
-                const envKeyBuf = decode32ByteKey(rawEnvKey);
-                if (!envKeyBuf) {
-                  console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY from CI secret is not a valid 32-byte key — aborting before git reset, service stop, or migrations.");
-                  process.exit(1);
-                }
-                if (!fileKeyBuf.equals(envKeyBuf)) {
-                  if (envPrevBuf && envPrevBuf.equals(fileKeyBuf)) {
-                    writeEnvAtomic(raw, {
-                      COOKIE_ENCRYPTION_KEY: rawEnvKey,
-                      COOKIE_ENCRYPTION_KEY_PREV: rawEnvPrev
-                    });
-                    console.log("✅ Pre-flight rotated /data/app/.env COOKIE_ENCRYPTION_KEY (matched COOKIE_ENCRYPTION_KEY_PREV, 0600).");
-                  } else {
-                    console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY in CI secret does not match /data/app/.env and COOKIE_ENCRYPTION_KEY_PREV does not match the existing VM key — aborting before git reset or service stop.");
-                    process.exit(1);
-                  }
-                } else {
-                  console.log("✅ Pre-flight verified: valid 32-byte COOKIE_ENCRYPTION_KEY matches across /data/app/.env and CI.");
-                }
-              } else {
-                console.log("✅ Pre-flight verified: valid 32-byte COOKIE_ENCRYPTION_KEY is present in /data/app/.env.");
-              }
-            }
-          '
-          git -c safe.directory=/data/app fetch origin main
-          echo "Stopping pae-server before code cutover, cookie vault encryption backfill, and migrations..."
-          sudo systemctl stop pae-server || true
-          git -c safe.directory=/data/app reset --hard HEAD
-          git -c safe.directory=/data/app clean -fd -e .env -e '.env.*' -e '*.env'
-          git -c safe.directory=/data/app checkout -f -B main origin/main
-          git -c safe.directory=/data/app reset --hard origin/main
-          (npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund)
-          node scripts/encrypt-workspace-cookies.mjs --allow-duplicates
-          node scripts/migrate.mjs
-          bash scripts/instabox-boot-sync.sh --install-hook
-          sudo systemctl start pae-server
-          PAE_DEPLOY_EOF
-          DEPLOY_PAYLOAD=$(jq -nc --arg cmd "${DEPLOY_CMD}" --arg key "${COOKIE_ENCRYPTION_KEY:-}" --arg prev "${COOKIE_ENCRYPTION_KEY_PREV:-}" '({cmd: $cmd, cwd: "/data/app", noHistory: true, timeoutSeconds: 300}) + (if (($key | length) > 0 or ($prev | length) > 0) then {env: ((if ($key | length) > 0 then {COOKIE_ENCRYPTION_KEY: $key} else {} end) + (if ($prev | length) > 0 then {COOKIE_ENCRYPTION_KEY_PREV: $prev} else {} end))} else {} end)')
-
-          echo "Executing deployment, pre-migration cookie backfill, boot-hook installation, and migration command in /data/app..."
-          EXEC_RAW=$(curl -s -w "\n%{http_code}" -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/exec" \
-            -H "Authorization: Bearer ${IB_API_KEY}" \
-            -H "X-API-Key: ${IB_API_KEY}" \
-            -H "Content-Type: application/json" \
-            -d "${DEPLOY_PAYLOAD}")
-
-          EXEC_HTTP=$(echo "${EXEC_RAW}" | tail -n 1)
-          EXEC_RESP=$(echo "${EXEC_RAW}" | sed '$d')
-
-          if [ "${EXEC_HTTP}" != "200" ]; then
-            echo "❌ InstaBox /exec API failed with HTTP ${EXEC_HTTP}: ${EXEC_RESP}"
-            exit 1
-          fi
-
-          EXIT_CODE=$(echo "${EXEC_RESP}" | jq -r '.exitCode // 1')
-          TIMED_OUT=$(echo "${EXEC_RESP}" | jq -r '.timedOut // false')
-          STDOUT=$(echo "${EXEC_RESP}" | jq -r '.stdout // empty')
-          STDERR=$(echo "${EXEC_RESP}" | jq -r '.stderr // empty')
-
-          echo "Deployment STDOUT:"
-          echo "${STDOUT}"
-          if [ "${EXIT_CODE}" != "0" ] || [ "${TIMED_OUT}" = "true" ]; then
-            echo "❌ Deployment failed with exitCode ${EXIT_CODE} (timedOut: ${TIMED_OUT})"
-            echo "STDERR: ${STDERR}"
-            exit 1
-          fi
-
-          # Post-deployment /api/health verification requiring real HEALTH_COMMIT prefix match
-          EXPECTED_SHA="${{ github.sha }}"
-          echo "Verifying health endpoint for deployed commit ${EXPECTED_SHA}..."
-          VERIFIED=0
-          for i in $(seq 1 12); do
-            sleep 3
-            HEALTH_RAW_RESP=$(curl -s -w "\n%{http_code}" -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/exec" \
-              -H "Authorization: Bearer ${IB_API_KEY}" \
-              -H "X-API-Key: ${IB_API_KEY}" \
-              -H "Content-Type: application/json" \
-              -d '{"argv": ["curl", "-s", "http://127.0.0.1:3000/api/health"], "noHistory": true, "timeoutSeconds": 15}')
-
-            HEALTH_HTTP=$(echo "${HEALTH_RAW_RESP}" | tail -n 1)
-            HEALTH_EXEC=$(echo "${HEALTH_RAW_RESP}" | sed '$d')
-            HEALTH_RAW=$(echo "${HEALTH_EXEC}" | jq -r '.stdout // empty' 2>/dev/null || echo "")
-            HEALTH_STATUS=$(echo "${HEALTH_RAW}" | jq -r '.status // empty' 2>/dev/null || echo "")
-            HEALTH_COMMIT=$(echo "${HEALTH_RAW}" | jq -r '.commit // empty' 2>/dev/null || echo "")
-
-            if [ "${HEALTH_STATUS}" = "healthy" ] && [[ "${HEALTH_COMMIT}" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
-              if [[ "${EXPECTED_SHA,,}" == "${HEALTH_COMMIT,,}"* ]] || [[ "${HEALTH_COMMIT,,}" == "${EXPECTED_SHA,,}"* ]]; then
-                echo "✅ Verified healthy service with matching deployed commit SHA (${HEALTH_COMMIT} == ${EXPECTED_SHA})!"
-                VERIFIED=1
-                break
-              fi
-            fi
-            echo "Attempt $i/12: waiting for healthy service with commit ${EXPECTED_SHA:0:7} (exec_http=${HEALTH_HTTP}, status=${HEALTH_STATUS}, commit=${HEALTH_COMMIT})..."
-          done
-
-          if [ "${VERIFIED}" != "1" ]; then
-            echo "❌ Post-deployment health & commit SHA verification failed!"
-            exit 1
-          fi
-
-          echo "✅ Production on InstaBox machine ${IB_MACHINE_ID} successfully woken, deployed, boot-hooked, migrated, and verified."
+          node scripts/instabox/cli.mjs deploy
 
       - name: 4. Post-Deploy Live Read-Only Verification (ZERO MUTATIONS, Fail-Closed)
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           EXPECTED_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
         run: |
@@ -456,3 +167,19 @@ jobs:
             exit 1
           fi
           node scripts/verify-live-readonly.mjs
+
+      - name: 5. Optional Host VM Read-Only Diagnostics
+        env:
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
+          EXPECTED_COMMIT_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+        run: |
+          if [ ! -f scripts/instabox/cli.mjs ]; then
+            echo "ℹ️ scripts/instabox/cli.mjs not present (dedicated 24/7 VPS mode) — skipping optional VM diagnostics."
+            exit 0
+          fi
+          if [ -z "${INSTABOX_API_KEY}" ] || [ -z "${INSTABOX_MACHINE_ID}" ]; then
+            echo "ℹ️ INSTABOX_API_KEY or INSTABOX_MACHINE_ID unset — skipping optional VM diagnostics."
+            exit 0
+          fi
+          node scripts/instabox/cli.mjs verify-live

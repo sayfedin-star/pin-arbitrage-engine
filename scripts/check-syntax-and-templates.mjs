@@ -4,7 +4,7 @@
  * scripts/check-syntax-and-templates.mjs
  *
  * Unified Fast Offline Static Verifier (Zero DB, Zero Network):
- * 1. Parses 100% of `.mjs` files across `src/`, `scripts/`, `workers/`, and `tests/` via Acorn.
+ * 1. Parses 100% of `.mjs` files across `src/`, `scripts/`, `workers/`, `.github/actions/`, and `tests/` via Acorn.
  * 2. Compiles inline `<script>` blocks across all 10 SSR UI page renderers via `new vm.Script`.
  * 3. Verifies balanced `<main>` / `<div>` DOM tags, Campaign Folders Room hierarchy, and
  *    Alpine.js `<template x-if>` single-root element nesting across all SSR views.
@@ -53,7 +53,7 @@ function scanMjsFiles(dir, fileList = []) {
 }
 
 function verifyAllMjsSyntax(rootDir = process.cwd()) {
-  const dirs = ['src', 'scripts', 'workers', 'tests'];
+  const dirs = ['src', 'scripts', 'workers', '.github/actions', 'tests'];
   const files = [];
   for (const d of dirs) {
     scanMjsFiles(path.join(rootDir, d), files);

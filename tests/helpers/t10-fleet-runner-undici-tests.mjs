@@ -17,7 +17,6 @@ import {
   bootstrapUndiciKeepAliveDispatcher,
   parseCliFlags,
   resolveWorkerPartition,
-  startInstaBoxActivityLease,
   writeGitHubOutput,
   runFleetLifecycle
 } from '../../scripts/lib/fleet-runner.mjs';
@@ -55,8 +54,6 @@ import {
 } from '../../src/modules/newborn/cookie-router.mjs';
 import {
   createMockSql,
-  createMockFetchRouter,
-  withMockedGlobalFetch,
   readTempFileText
 } from './mock-harness.mjs';
 
@@ -124,24 +121,6 @@ export async function runFleetRunnerAndCliParsersTests() {
   assert.equal(part.workerIndex, 3);
   assert.equal(part.workerTotal, 20);
 
-  const mockFetch = createMockFetchRouter([
-    { match: /\/activity-leases\//, status: 200, json: { ok: true } }
-  ]);
-  await withMockedGlobalFetch(mockFetch, async () => {
-    const lease = startInstaBoxActivityLease('test-crawler', {
-      apiKey: 'ib-test-key',
-      machineId: 'm_test123',
-      intervalMs: 60_000
-    });
-    await lease.ready;
-    assert.equal(lease.active, true);
-    await lease.stop();
-    await lease.stop();
-  });
-  assert.equal(startInstaBoxActivityLease('noop', { apiKey: '', machineId: '' }).active, false);
-  assert.ok(mockFetch.requests.some((r) => r.method === 'PUT' && r.url.includes('/activity-leases/')));
-  assert.ok(mockFetch.requests.some((r) => r.method === 'DELETE' && r.url.includes('/activity-leases/')));
-
   assert.deepEqual(VALID_KEYWORD_FLEET_STAGES, ['dispatch', 'consolidate']);
   assert.equal(parseKeywordFleetArgs(['--stage=dispatch']).stage, 'dispatch');
   assert.throws(() => parseKeywordFleetArgs(['--stage=invalid']));
@@ -155,8 +134,6 @@ export async function runFleetRunnerAndCliParsersTests() {
 }
 
 export async function runUndiciKeepAliveDispatcherTests() {
-  assert.equal(typeof startInstaBoxActivityLease, 'function');
-
   let registeredDispatcher = null;
   const dispatcher = await bootstrapUndiciKeepAliveDispatcher((d) => {
     registeredDispatcher = d;

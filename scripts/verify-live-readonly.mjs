@@ -18,7 +18,7 @@ import {
   evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
   evaluateCreatorsPayload, evaluateDomainsPayload, evaluateWorkspaceSettingsPayload,
   selectSecondaryWorkspaceId, selectRepresentativeKeywordId, evaluateCookieWriteOnlyPayload,
-  evaluatePgReadOnlyPayload, formatMarkdownSummary, runInstaboxReadOnlyChecks
+  evaluatePgReadOnlyPayload, formatMarkdownSummary
 } from './lib/verify-live-evaluators.mjs';
 import {
   V6_BUDGETS, extractActiveWorkspaces, selectRepresentativePinId, evaluateSsrBootstrap,
@@ -284,8 +284,6 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
 export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl = globalThis.fetch } = {}) {
   const baseUrl = String(env.APP_PUBLIC_URL || 'https://app.hymum.com').trim();
   const apiKey = String(env.API_SECRET_KEY || '').trim();
-  const instaboxKey = String(env.INSTABOX_API_KEY || '').trim();
-  const machineId = String(env.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u').trim();
   const expectedSha = String(env.EXPECTED_SHA || '').trim();
   const get = (pathname, opts = {}) => fetchReadOnly(baseUrl, pathname, { apiKey, fetchImpl, ...opts });
   if (!apiKey) throw new Error('API_SECRET_KEY environment variable is required for Read-Only live HTTP verification.');
@@ -383,8 +381,6 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
       `Only Workspace ${primarySummary?.id ?? 1} exists on live DB (ids=[${wsIds.join(',') || '1'}]); stale WS 999999 safely fell back to ws=${resolvedWs}`
     );
   }
-
-  await runInstaboxReadOnlyChecks({ instaboxKey, machineId, expectedSha, deployedCommit, addCheck });
 
   return {
     allPassed: checks.every((c) => c.pass), target: baseUrl, commit: deployedCommit,

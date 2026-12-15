@@ -20,6 +20,7 @@ import path from 'node:path';
 import { parseModuleInfo } from './dag-ast-hygiene.mjs';
 
 const MAX_FIRST_PARTY_LOC = 500;
+const MAX_WAKE_SHIELD_SRC_LOC = 400;
 const SHELL_EXT_RE = /\.sh$/i;
 const GITHUB_CONFIG_EXT_RE = /\.(?:yml|yaml|sh|sql)$/i;
 const SCRIPT_CRLF_ONLY_EXT_RE = /\.(?:yml|yaml|sql)$/i;
@@ -72,8 +73,11 @@ function inspectBufferHygiene(filePath, absRoot, { checkLoc }) {
       if (text.charCodeAt(i) === 10) newlineCount++;
     }
     splitLineCount = text.split('\n').length;
-    if (newlineCount >= MAX_FIRST_PARTY_LOC || splitLineCount >= MAX_FIRST_PARTY_LOC) {
-      locViolation = `${rel} (newlines=${newlineCount}, splitLines=${splitLineCount} >= ${MAX_FIRST_PARTY_LOC})`;
+    const locLimit = (rel.startsWith('workers/wake-shield/src/') && rel.endsWith('.mjs'))
+      ? MAX_WAKE_SHIELD_SRC_LOC
+      : MAX_FIRST_PARTY_LOC;
+    if (newlineCount >= locLimit || splitLineCount >= locLimit) {
+      locViolation = `${rel} (newlines=${newlineCount}, splitLines=${splitLineCount} >= ${locLimit})`;
     }
   }
 
@@ -89,11 +93,14 @@ export function inspectRepositoryFileHygiene(rootDir) {
   walkAllFiles(path.join(absRoot, 'scripts'), firstPartyFiles, { extRegex: SHELL_EXT_RE });
   walkCodeFiles(path.join(absRoot, 'public'), firstPartyFiles, { skipDirNames: new Set(['vendor']) });
   walkCodeFiles(path.join(absRoot, 'workers'), firstPartyFiles);
+  walkCodeFiles(path.join(absRoot, '.github', 'actions'), firstPartyFiles);
+  walkAllFiles(path.join(absRoot, '.github', 'actions'), firstPartyFiles, { extRegex: SHELL_EXT_RE });
   walkCodeFiles(path.join(absRoot, 'tests'), firstPartyFiles);
 
   const uniqueFirstParty = [...new Set(firstPartyFiles)]
     .filter((f) => !isExcludedFromLocGate(path.relative(absRoot, f).replace(/\\/g, '/')))
     .sort();
+  const firstPartySet = new Set(uniqueFirstParty);
 
   const crlfOnlyFiles = [];
   walkAllFiles(path.join(absRoot, 'public', 'vendor'), crlfOnlyFiles);
@@ -103,7 +110,7 @@ export function inspectRepositoryFileHygiene(rootDir) {
     const full = path.resolve(absRoot, rootFile);
     if (fs.existsSync(full)) crlfOnlyFiles.push(full);
   }
-  const uniqueCrlfOnly = [...new Set(crlfOnlyFiles)].sort();
+  const uniqueCrlfOnly = [...new Set(crlfOnlyFiles)].filter((f) => !firstPartySet.has(f)).sort();
 
   const locViolations = [];
   const crlfViolations = [];

@@ -57,7 +57,7 @@ jobs:
     name: Stage 0 - Plan Related Pins Seeds
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     outputs:
       has_seeds: ${{ steps.seed_check.outputs.has_seeds }}
       shards: ${{ steps.seed_check.outputs.shards }}
@@ -70,7 +70,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
       - id: nm-cache
         uses: actions/cache@v5
         with:
@@ -79,12 +78,13 @@ jobs:
       - name: Install dependencies & verify postgres patch
         if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-      - uses: ./.github/actions/setup-instabox-db
+      - name: Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
@@ -94,8 +94,6 @@ jobs:
         id: seed_check
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
@@ -108,14 +106,6 @@ jobs:
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
           export TARGET_PIN_ID
           node scripts/cluster-intelligence.mjs --job=plan-crawl
-      - name: Safety Cleanup (Zero Orphan Tunnel PIDs)
-        if: always()
-        run: |
-          if [ -f /tmp/pae-cloudflared.pid ]; then
-            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
-            rm -f /tmp/pae-cloudflared.pid
-          fi
-          pkill -f "cloudflared access tcp" 2>/dev/null || true
 
   # ============================================================================
   # JOB 1: Bookmark Crawl into candidate_graph_nodes (1..min(20, seeds))
@@ -138,7 +128,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
       - id: nm-cache
         uses: actions/cache@v5
         with:
@@ -147,12 +136,13 @@ jobs:
       - name: Install dependencies & verify postgres patch
         if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-      - uses: ./.github/actions/setup-instabox-db
+      - name: Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           skip-wakeup: 'true'
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
@@ -162,8 +152,6 @@ jobs:
       - name: Execute Job 1 Bookmark Crawl (--job=crawl)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
@@ -181,14 +169,6 @@ jobs:
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
           export TARGET_PIN_ID
           node scripts/cluster-intelligence.mjs --job=crawl
-      - name: Safety Cleanup (Zero Orphan Tunnel PIDs)
-        if: always()
-        run: |
-          if [ -f /tmp/pae-cloudflared.pid ]; then
-            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
-            rm -f /tmp/pae-cloudflared.pid
-          fi
-          pkill -f "cloudflared access tcp" 2>/dev/null || true
 
   # ============================================================================
   # STAGE 1.5: Plan Job 2 Dynamic Enrichment Shards (1..20 by candidate_pin_id)
@@ -210,7 +190,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
       - id: nm-cache
         uses: actions/cache@v5
         with:
@@ -219,12 +198,13 @@ jobs:
       - name: Install dependencies & verify postgres patch
         if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-      - uses: ./.github/actions/setup-instabox-db
+      - name: Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           skip-wakeup: 'true'
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
@@ -235,8 +215,6 @@ jobs:
         id: enrich_plan
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
@@ -249,14 +227,6 @@ jobs:
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
           export TARGET_PIN_ID
           node scripts/cluster-intelligence.mjs --job=plan-enrich
-      - name: Safety Cleanup (Zero Orphan Tunnel PIDs)
-        if: always()
-        run: |
-          if [ -f /tmp/pae-cloudflared.pid ]; then
-            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
-            rm -f /tmp/pae-cloudflared.pid
-          fi
-          pkill -f "cloudflared access tcp" 2>/dev/null || true
 
   # ============================================================================
   # JOB 2: Sharded Stage-1 Enrichment & Rule Evaluation/Staging (1..20 Workers)
@@ -279,7 +249,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
       - id: nm-cache
         uses: actions/cache@v5
         with:
@@ -288,12 +257,13 @@ jobs:
       - name: Install dependencies & verify postgres patch
         if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-      - uses: ./.github/actions/setup-instabox-db
+      - name: Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           skip-wakeup: 'true'
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
@@ -303,8 +273,6 @@ jobs:
       - name: Execute Job 2 Candidate Enrichment & Rule Staging (--job=enrich)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
@@ -318,14 +286,6 @@ jobs:
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
           export TARGET_PIN_ID
           node scripts/cluster-intelligence.mjs --job=enrich
-      - name: Safety Cleanup (Zero Orphan Tunnel PIDs)
-        if: always()
-        run: |
-          if [ -f /tmp/pae-cloudflared.pid ]; then
-            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
-            rm -f /tmp/pae-cloudflared.pid
-          fi
-          pkill -f "cloudflared access tcp" 2>/dev/null || true
 
   # ============================================================================
   # STAGE 2: Finalize Seed Statuses & Notify VPS Cache Refresh
@@ -343,7 +303,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
       - id: nm-cache
         uses: actions/cache@v5
         with:
@@ -352,12 +311,13 @@ jobs:
       - name: Install dependencies & verify postgres patch
         if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-      - uses: ./.github/actions/setup-instabox-db
+      - name: Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
           db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           skip-wakeup: 'true'
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
@@ -367,8 +327,6 @@ jobs:
       - name: Finalize Seed Crawl Statuses (--job=finalize)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
@@ -421,11 +379,3 @@ jobs:
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             echo "⚠️ Non-2xx response from post-crawl fan-out (non-fatal): $(head -c 200 /tmp/post-crawl-fanout.out 2>/dev/null || true)"
           fi
-      - name: Safety Cleanup (Zero Orphan Tunnel PIDs)
-        if: always()
-        run: |
-          if [ -f /tmp/pae-cloudflared.pid ]; then
-            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
-            rm -f /tmp/pae-cloudflared.pid
-          fi
-          pkill -f "cloudflared access tcp" 2>/dev/null || true
