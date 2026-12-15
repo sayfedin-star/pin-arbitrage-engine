@@ -35,9 +35,13 @@ inputs:
     required: false
     default: ''
   skip-wakeup:
-    description: 'Set true on worker shards to verify local DB bridge directly with 0 preemptive wake API calls'
+    description: 'Set true on worker shards to verify local DB bridge directly before optional per-job lease acquisition'
     required: false
     default: 'false'
+  shard-index:
+    description: 'Optional zero-based matrix shard index (0=leader, 1..19=staggered followers) forwarded to capsule recover'
+    required: false
+    default: ''
   skip-tunnel:
     description: 'Set true to provision Tier-1 cloudflared (if configured) without launching a background daemon'
     required: false

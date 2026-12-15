@@ -125,7 +125,7 @@ jobs:
     needs: [plan-metrics]
     if: needs.plan-metrics.outputs.has_due == 'true' && needs.plan-metrics.outputs.shard_count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -166,6 +166,7 @@ jobs:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
           skip-wakeup: 'true'
+          shard-index: ${{ strategy.job-index }}
 
       - name: 4. Hydrate Creator Profile Metrics Shard
         env:

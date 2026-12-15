@@ -158,6 +158,8 @@ export async function runOptionalCapsuleRecover({
   if (!apiKey || !machineId) return { attempted: false, ok: false, skipped: true, reason: 'missing_credentials', exitCode: null };
   const cliPath = capsuleCliPath ? path.resolve(String(capsuleCliPath)) : resolveCapsuleCliPath(import.meta.url);
   if (!fs.existsSync(cliPath)) return { attempted: false, ok: false, skipped: true, reason: 'capsule_cli_absent', exitCode: null };
+  const rawShard = [srcEnv.SHARD_INDEX, srcEnv.WORKER_INDEX].map((v) => String(v ?? '').trim()).find((v) => /^\d+$/.test(v));
+  const recoverArgs = rawShard !== undefined ? [cliPath, 'recover', `--shard-index=${rawShard}`] : [cliPath, 'recover'];
   logger?.log?.('[db-tunnel] Initial PG readiness failed; running optional capsule recover subprocess...');
   return await new Promise((resolve) => {
     let settled = false;
@@ -166,7 +168,7 @@ export async function runOptionalCapsuleRecover({
     const done = (result) => { if (!settled) { settled = true; if (timer) clearTimeout(timer); resolve(result); } };
     let cp;
     try {
-      cp = spawnRecoverFn(process.execPath, [cliPath, 'recover'], {
+      cp = spawnRecoverFn(process.execPath, recoverArgs, {
         env: { ...srcEnv, INSTABOX_API_KEY: apiKey, INSTABOX_MACHINE_ID: machineId }, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true
       });
     } catch (err) {

@@ -207,6 +207,7 @@ jobs:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
           skip-wakeup: 'true'
+          shard-index: ${{ strategy.job-index }}
 
       - name: 5. Execute Fleet Worker
         env:
@@ -264,7 +265,7 @@ jobs:
     needs: [dispatch, crawl-fleet]
     if: always() && !cancelled() && needs.dispatch.result == 'success' && needs.dispatch.outputs.task_count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v5

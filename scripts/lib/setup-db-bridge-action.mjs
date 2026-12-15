@@ -5,8 +5,8 @@
  * - Resolves GitHub runner uppercase inputs preserving hyphens FIRST (`INPUT_SKIP-WAKEUP`, etc.),
  *   then underscore `INPUT_*` fallback, then standard env vars.
  * - Persists daemon PID, PID file path, and optional lease metadata via `GITHUB_STATE` (`STATE_*` in `post`).
- * - Executes optional `scripts/instabox/cli.mjs` (`wake-and-lease`, `release-lease`, `recover`) strictly
- *   as file-existence + credential-gated child subprocesses (`0` AST imports into `scripts/instabox/`).
+ * - Executes optional `scripts/instabox/cli.mjs` (`wake-and-lease`, `acquire-lease`, `release-lease`, `recover`)
+ *   strictly as file-existence + credential-gated child subprocesses (`0` AST imports into `scripts/instabox/`).
  * - Establishes and verifies the 3-tier PostgreSQL DB bridge (Tier 1 `cloudflared`, Tier 2 WS bridge,
  *   Tier 3 direct DSN) with automatic `post` daemon termination, PID cleanup, and lease release.
  */
@@ -55,6 +55,11 @@ function parseBoolInput(raw, fallback = false) {
   return fallback;
 }
 
+function parseOptionalShardIndexInput(raw) {
+  const clean = String(raw ?? '').trim();
+  return /^\d+$/.test(clean) ? clean : '';
+}
+
 function resolveDefaultLeaseLabel(env) {
   const raw = [String(env?.GITHUB_WORKFLOW || '').trim(), String(env?.GITHUB_JOB || '').trim()].filter(Boolean).join('-') || 'setup-db-bridge';
   return raw.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'setup-db-bridge';
@@ -80,6 +85,7 @@ export function resolveBridgeActionInputs(env = process.env) {
     instaboxApiKey: readActionInput(src, 'instabox-api-key', ['INSTABOX_API_KEY', 'IB_API_KEY'], ''),
     machineId: readActionInput(src, 'machine-id', ['INSTABOX_MACHINE_ID', 'IB_MACHINE_ID'], ''),
     leaseLabel: readActionInput(src, 'lease-label', ['INSTABOX_LEASE_LABEL'], '') || resolveDefaultLeaseLabel(src),
+    shardIndex: parseOptionalShardIndexInput(readActionInput(src, 'shard-index', ['SHARD_INDEX', 'WORKER_INDEX'], '')),
     apiBaseUrl: String(src.INSTABOX_API_BASE_URL || '').trim()
   };
 }
@@ -125,6 +131,13 @@ function resolveEffectiveCapsuleCliPath(explicitPath, env) {
   if (explicitPath) return path.resolve(String(explicitPath));
   const envOverride = String(env?.PAE_CAPSULE_CLI_PATH || '').trim();
   return envOverride ? path.resolve(envOverride) : resolveCapsuleCliPath(import.meta.url);
+}
+
+/**
+ * Checks on-disk presence of the optional InstaBox capsule CLI without any AST import.
+ */
+export function hasOptionalCapsuleCli({ capsuleCliPath = undefined, env = process.env } = {}) {
+  return fs.existsSync(resolveEffectiveCapsuleCliPath(capsuleCliPath, env));
 }
 
 function resolveWakeTimeoutMs(explicitMs, env) {
@@ -225,6 +238,8 @@ function buildBridgeLauncherEnv(baseEnv, inputs) {
   };
   delete next.IB_API_KEY;
   delete next.IB_MACHINE_ID;
+  if (inputs.shardIndex !== '') next.SHARD_INDEX = inputs.shardIndex;
+  else delete next.SHARD_INDEX;
   if (inputs.apiBaseUrl) next.INSTABOX_API_BASE_URL = inputs.apiBaseUrl;
   return next;
 }
@@ -235,14 +250,16 @@ function buildBridgeLauncherEnv(baseEnv, inputs) {
  *    `node scripts/instabox/cli.mjs wake-and-lease --json` and persists `leaseId` to `GITHUB_STATE`.
  * 2. Establishes/verifies the 3-tier PostgreSQL DB bridge (Tier 1 `cloudflared`, Tier 2 WS bridge,
  *    Tier 3 direct DSN; respects `skip-tunnel`) and persists daemon PID + PID file path to `GITHUB_STATE`.
- * 3. On `skip-wakeup: true` worker shards, verifies PG wire readiness directly (`0` capsule calls
- *    when healthy), invoking optional capsule `recover` ONLY when bridge readiness fails.
+ * 3. On `skip-wakeup: true` worker shards, verifies PG wire readiness FIRST (invoking leader-staggered
+ *    capsule `recover --shard-index` ONLY if initial bridge readiness fails), and ONLY AFTER the tunnel
+ *    handshake succeeds invokes optional fail-open `acquire-lease --json`, persisting `leaseId` strictly
+ *    when `active === true` and `leaseId` is non-empty.
  */
 export async function runSetupDbBridgeMain({
   env = process.env, capsuleCliPath = undefined, spawnCapsuleFn = spawn,
   ensureBinaryFn = ensureCloudflaredBinary, launchTunnelFn = runTunnelCliLauncher,
   probeFn = undefined, spawnFn = undefined, spawnRecoverFn = undefined, sleepFn = undefined,
-  wakeTimeoutMs = undefined, recoverTimeoutMs = undefined, logger = console
+  wakeTimeoutMs = undefined, recoverTimeoutMs = undefined, acquireTimeoutMs = DEFAULT_RELEASE_TIMEOUT_MS, logger = console
 } = {}) {
   const inputs = resolveBridgeActionInputs(env);
   const stateFile = String(env?.GITHUB_STATE || '').trim();
@@ -250,6 +267,7 @@ export async function runSetupDbBridgeMain({
   const effectiveCliPath = hasOverride ? resolveEffectiveCapsuleCliPath(capsuleCliPath, env) : undefined;
 
   let wakeResult = { attempted: false, ok: true, skipped: true, reason: inputs.skipWakeup ? 'skip_wakeup' : 'not_applicable', exitCode: 0, parsed: null };
+  let leaseResult = { attempted: false, ok: true, skipped: true, reason: inputs.skipWakeup ? 'not_run' : 'wake_handled', exitCode: 0, parsed: null };
   let leaseId = '';
   let leaseMachineId = inputs.machineId;
 
@@ -267,7 +285,7 @@ export async function runSetupDbBridgeMain({
       logger
     });
     if (!wakeResult.ok) {
-      return { ok: false, exitCode: wakeResult.exitCode || 1, stage: 'wake_and_lease', mode: 'wake_failed', inputs, wakeResult, leaseId: null, pid: null, pidFile: null };
+      return { ok: false, exitCode: wakeResult.exitCode || 1, stage: 'wake_and_lease', mode: 'wake_failed', inputs, wakeResult, leaseResult, leaseId: null, pid: null, pidFile: null };
     }
     if (wakeResult.attempted && wakeResult.parsed) {
       leaseId = String(wakeResult.parsed.leaseId || '').trim();
@@ -284,7 +302,7 @@ export async function runSetupDbBridgeMain({
       logger?.log?.(`[setup-db-bridge] Optional wake-and-lease skipped (${wakeResult.reason}) — continuing in provider-neutral mode.`);
     }
   } else {
-    logger?.log?.('[setup-db-bridge] skip-wakeup=true — verifying DB bridge directly (0 preemptive wake calls).');
+    logger?.log?.('[setup-db-bridge] skip-wakeup=true — launching and verifying DB bridge first before optional per-job lease.');
   }
 
   const bridgeEnv = buildBridgeLauncherEnv(env, inputs);
@@ -300,7 +318,7 @@ export async function runSetupDbBridgeMain({
   if (inputs.skipTunnel) {
     if (plan.tier === 'cf_access') await wrappedEnsureBinary({ env: bridgeEnv, binary: bridgeEnv.CLOUDFLARED_BIN, logger });
     logger?.log?.('[setup-db-bridge] skip-tunnel=true — skipping persistent background bridge daemon.');
-    return { ok: true, exitCode: 0, stage: 'complete', mode: 'skipped', tier: plan.tier, inputs, wakeResult, leaseId: leaseId || null, pid: null, pidFile: null };
+    return { ok: true, exitCode: 0, stage: 'complete', mode: 'skipped', tier: plan.tier, inputs, wakeResult, leaseResult, leaseId: leaseId || null, pid: null, pidFile: null };
   }
 
   const managedEntryScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'db-managed-tunnel.mjs');
@@ -326,6 +344,36 @@ export async function runSetupDbBridgeMain({
   }
 
   const ok = launchRes?.exitCode === 0;
+  if (ok && inputs.skipWakeup) {
+    leaseResult = await runOptionalCapsuleSubprocess({
+      subcommand: 'acquire-lease',
+      extraArgs: inputs.leaseLabel ? [`--label=${inputs.leaseLabel}`] : [],
+      apiKey: inputs.instaboxApiKey,
+      machineId: inputs.machineId,
+      apiBaseUrl: inputs.apiBaseUrl,
+      env,
+      capsuleCliPath: effectiveCliPath,
+      spawnCapsuleFn,
+      timeoutMs: acquireTimeoutMs,
+      logger
+    });
+    if (leaseResult.attempted && leaseResult.ok && leaseResult.parsed && leaseResult.parsed.active === true) {
+      const acquiredId = typeof leaseResult.parsed.leaseId === 'string' ? leaseResult.parsed.leaseId.trim() : '';
+      if (acquiredId) {
+        leaseId = acquiredId;
+        leaseMachineId = String(leaseResult.parsed.machineId || inputs.machineId).trim();
+        writeGitHubState(stateFile, {
+          [BRIDGE_STATE_KEYS.leaseId]: leaseId,
+          [BRIDGE_STATE_KEYS.machineId]: leaseMachineId,
+          ...(inputs.apiBaseUrl ? { [BRIDGE_STATE_KEYS.apiBaseUrl]: inputs.apiBaseUrl } : {})
+        });
+        logger?.log?.(`[setup-db-bridge] Acquired per-job activity lease (machine=${leaseMachineId || 'none'}, leaseId=${leaseId}).`);
+      }
+    } else if (leaseResult.attempted) {
+      logger?.warn?.(`[setup-db-bridge] Optional acquire-lease not active (reason=${leaseResult.reason}, http=${leaseResult.parsed?.httpStatus ?? 0}) — continuing fail-open.`);
+    }
+  }
+
   return {
     ok,
     exitCode: ok ? 0 : (launchRes?.exitCode || 1),
@@ -334,6 +382,7 @@ export async function runSetupDbBridgeMain({
     tier: plan.tier,
     inputs,
     wakeResult,
+    leaseResult,
     leaseId: leaseId || null,
     pid: launchRes?.pid ?? null,
     pidFile: launchRes?.pidFile ?? null,

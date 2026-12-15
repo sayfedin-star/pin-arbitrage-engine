@@ -36,10 +36,15 @@ import {
 } from './ws-db-bridge-test-helpers.mjs';
 
 const silentLogger = { log() {}, warn() {}, error() {} };
-const isPidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+export const isPidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
 const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex');
 
-function parseGitHubStateToEnv(rawText) {
+export async function waitForPidExit(pid, attempts = 25, delayMs = 40) {
+  for (let i = 0; i < attempts && isPidAlive(pid); i++) await new Promise((r) => setTimeout(r, delayMs));
+  return !isPidAlive(pid);
+}
+
+export function parseGitHubStateToEnv(rawText) {
   const out = {};
   const lines = String(rawText || '').split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -59,11 +64,11 @@ function parseGitHubStateToEnv(rawText) {
   return out;
 }
 
-function runNodeScript(scriptPath, extraEnv) {
+export function runNodeScript(scriptPath, extraEnv, extraArgs = []) {
   return new Promise((resolve, reject) => {
     let stdout = '';
     let stderr = '';
-    const cp = spawn(process.execPath, [scriptPath], {
+    const cp = spawn(process.execPath, [scriptPath, ...extraArgs], {
       env: { ...process.env, ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -74,7 +79,7 @@ function runNodeScript(scriptPath, extraEnv) {
   });
 }
 
-function startGatedTcpProxy(targetPort, isOpenFn) {
+export function startGatedTcpProxy(targetPort, isOpenFn) {
   return new Promise((resolve, reject) => {
     const srv = net.createServer((down) => {
       down.on('error', () => { try { down.destroy(); } catch (_) {} });
@@ -110,10 +115,14 @@ function makeFakeCapsuleCliSource() {
     'const openFlag = process.env.TEST_BRIDGE_OPEN_FILE;',
     'const leaseArg = args.find((a) => a.startsWith("--lease-id=")) || "";',
     'const labelArg = args.find((a) => a.startsWith("--label=")) || "";',
+    'const shardArg = args.find((a) => a.startsWith("--shard-index=")) || "";',
+    'const pidFile = process.env.PAE_TUNNEL_PID_FILE || "";',
     'const rec = {',
     '  sub,',
     '  leaseId: leaseArg ? leaseArg.slice("--lease-id=".length) : null,',
     '  label: labelArg ? labelArg.slice("--label=".length) : null,',
+    '  shardIndex: shardArg ? shardArg.slice("--shard-index=".length) : null,',
+    '  pidFileExists: Boolean(pidFile && fs.existsSync(pidFile)),',
     '  apiKey: process.env.INSTABOX_API_KEY || "",',
     '  machineId: process.env.INSTABOX_MACHINE_ID || "",',
     '  apiBaseUrl: process.env.INSTABOX_API_BASE_URL || ""',
@@ -121,6 +130,10 @@ function makeFakeCapsuleCliSource() {
     'if (logFile) fs.appendFileSync(logFile, JSON.stringify(rec) + "\\n", "utf8");',
     'if (sub === "wake-and-lease") {',
     '  process.stdout.write(JSON.stringify({ ok: true, subcommand: "wake-and-lease", machineId: rec.machineId, state: "running", leaseId: "pae-fake-lease-42" }) + "\\n");',
+    '  process.exit(0);',
+    '}',
+    'if (sub === "acquire-lease") {',
+    '  process.stdout.write(JSON.stringify({ ok: true, subcommand: "acquire-lease", active: true, skipped: false, machineId: rec.machineId, state: null, leaseId: "pae-fake-worker-lease-7", ttlSeconds: 3600, httpStatus: 200, leaseAcquired: true, leaseError: null }) + "\\n");',
     '  process.exit(0);',
     '}',
     'if (sub === "release-lease") {',
@@ -157,6 +170,9 @@ export async function runSetupDbBridgeBehavioralTests() {
     'INPUT_INSTABOX-API-KEY': 'ibk-hyphen',
     'INPUT_MACHINE-ID': 'm-hyphen',
     'INPUT_LEASE-LABEL': 'stage0-hyphen',
+    'INPUT_SHARD-INDEX': '0',
+    INPUT_SHARD_INDEX: '5',
+    SHARD_INDEX: '9',
     DATABASE_URL: 'postgresql://pg:pw@127.0.0.1:5432/db'
   });
   assert.deepEqual(hyphenWins, {
@@ -171,6 +187,7 @@ export async function runSetupDbBridgeBehavioralTests() {
     instaboxApiKey: 'ibk-hyphen',
     machineId: 'm-hyphen',
     leaseLabel: 'stage0-hyphen',
+    shardIndex: '0',
     apiBaseUrl: ''
   });
 
@@ -179,10 +196,11 @@ export async function runSetupDbBridgeBehavioralTests() {
     INPUT_DB_HOSTNAME: 'db-under.example.test',
     DB_TUNNEL_HOSTNAME: 'db-env.example.test',
     INPUT_SKIP_WAKEUP: 'true',
+    INPUT_SHARD_INDEX: '7',
     INPUT_APP_PUBLIC_URL: 'https://under.example.test'
   });
-  assert.deepEqual([underscoreFallback.dbHostname, underscoreFallback.skipWakeup, underscoreFallback.appPublicUrl], [
-    'db-under.example.test', true, 'https://under.example.test'
+  assert.deepEqual([underscoreFallback.dbHostname, underscoreFallback.skipWakeup, underscoreFallback.appPublicUrl, underscoreFallback.shardIndex], [
+    'db-under.example.test', true, 'https://under.example.test', '7'
   ]);
 
   const envFallback = resolveBridgeActionInputs({
@@ -193,12 +211,13 @@ export async function runSetupDbBridgeBehavioralTests() {
     CF_ACCESS_CLIENT_SECRET: 'env-cf-sec',
     INSTABOX_API_KEY: 'env-ib-key',
     INSTABOX_MACHINE_ID: 'm-env-only',
+    SHARD_INDEX: '12',
     GITHUB_WORKFLOW: 'Daily Pulse',
     GITHUB_JOB: 'dispatch'
   });
   assert.deepEqual(
-    [envFallback.dbHostname, envFallback.appPublicUrl, envFallback.apiSecretKey, envFallback.cfAccessClientId, envFallback.instaboxApiKey, envFallback.machineId, envFallback.leaseLabel],
-    ['db-tun-env.example.test', 'https://env-only.example.test', 'env-key', 'env-cf-id', 'env-ib-key', 'm-env-only', 'Daily-Pulse-dispatch']
+    [envFallback.dbHostname, envFallback.appPublicUrl, envFallback.apiSecretKey, envFallback.cfAccessClientId, envFallback.instaboxApiKey, envFallback.machineId, envFallback.leaseLabel, envFallback.shardIndex],
+    ['db-tun-env.example.test', 'https://env-only.example.test', 'env-key', 'env-cf-id', 'env-ib-key', 'm-env-only', 'Daily-Pulse-dispatch', '12']
   );
 
   // 2. Direct Tier 1 (cloudflared via ensureCloudflaredBinary + GITHUB_PATH) & post cleanup (already-exited PID safe)
@@ -310,32 +329,18 @@ export async function runSetupDbBridgeSubprocessE2eTests() {
       const appUrl = `http://127.0.0.1:${app.server.address().port}`;
       const fakeCapsulePath = path.join(tmpDir, 'fake-capsule', 'cli.mjs');
       const absentCapsulePath = path.join(tmpDir, 'deleted-instabox', 'cli.mjs');
+      const baseWsEnv = { 'INPUT_API-SECRET-KEY': TEST_API_KEY, CF_ACCESS_CLIENT_ID: '', CF_ACCESS_CLIENT_SECRET: '' };
+      const readCapEvents = async (f) => (await readTempFileText(f)).trim().split(/\r?\n/).map((l) => JSON.parse(l));
 
       // Case A: Stage 0 (`INPUT_SKIP-WAKEUP=false`) WITH capsule CLI -> wake-and-lease -> GITHUB_STATE -> WS daemon -> post.mjs kills daemon, cleans PID & calls release-lease!
-      const portA = await getEphemeralClosedPort();
-      const stateA = path.join(tmpDir, 'case-a.state');
-      const pidA = path.join(tmpDir, 'case-a.pid');
-      const logA = path.join(tmpDir, 'case-a.log');
-      const capLogA = path.join(tmpDir, 'case-a-capsule.jsonl');
-
+      const [portA, stateA, pidA, capLogA] = [await getEphemeralClosedPort(), path.join(tmpDir, 'case-a.state'), path.join(tmpDir, 'case-a.pid'), path.join(tmpDir, 'case-a-capsule.jsonl')];
       const mainA = await runNodeScript(mainScript, {
-        GITHUB_STATE: stateA,
-        PAE_CAPSULE_CLI_PATH: fakeCapsulePath,
-        TEST_CAPSULE_LOG: capLogA,
-        'INPUT_SKIP-WAKEUP': 'false',
-        'INPUT_SKIP-TUNNEL': 'false',
-        'INPUT_APP-PUBLIC-URL': appUrl,
-        'INPUT_API-SECRET-KEY': TEST_API_KEY,
-        'INPUT_INSTABOX-API-KEY': 'ibk_case_a_secret',
-        'INPUT_MACHINE-ID': 'm_case_a',
-        'INPUT_LEASE-LABEL': 'stage0-e2e',
+        ...baseWsEnv, GITHUB_STATE: stateA, PAE_CAPSULE_CLI_PATH: fakeCapsulePath, TEST_CAPSULE_LOG: capLogA,
+        'INPUT_SKIP-WAKEUP': 'false', 'INPUT_SKIP-TUNNEL': 'false', 'INPUT_APP-PUBLIC-URL': appUrl,
+        'INPUT_INSTABOX-API-KEY': 'ibk_case_a_secret', 'INPUT_MACHINE-ID': 'm_case_a', 'INPUT_LEASE-LABEL': 'stage0-e2e',
         DATABASE_URL: `postgresql://pg:case_a_pw@127.0.0.1:${portA}/pin_arbitrage`,
-        PAE_TUNNEL_PID_FILE: pidA,
-        PAE_TUNNEL_LOG_FILE: logA,
-        PAE_TUNNEL_PROBE_ATTEMPTS: '15',
-        PAE_TUNNEL_PROBE_DELAY_MS: '80',
-        CF_ACCESS_CLIENT_ID: '',
-        CF_ACCESS_CLIENT_SECRET: ''
+        PAE_TUNNEL_PID_FILE: pidA, PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'case-a.log'),
+        PAE_TUNNEL_PROBE_ATTEMPTS: '15', PAE_TUNNEL_PROBE_DELAY_MS: '80'
       });
       assert.equal(mainA.code, 0, `Case A main.mjs failed:\n${mainA.stdout}\n${mainA.stderr}`);
       const stateTextA = await readTempFileText(stateA);
@@ -348,57 +353,44 @@ export async function runSetupDbBridgeSubprocessE2eTests() {
       assert.equal(await probePgWireHandshake('127.0.0.1', portA, 2_000), true, 'Case A WS tunnel must answer PG SSL probe');
 
       const postA = await runNodeScript(postScript, {
-        ...stateEnvA,
-        PAE_CAPSULE_CLI_PATH: fakeCapsulePath,
-        TEST_CAPSULE_LOG: capLogA,
-        'INPUT_INSTABOX-API-KEY': 'ibk_case_a_secret',
-        'INPUT_MACHINE-ID': 'm_case_a'
+        ...stateEnvA, PAE_CAPSULE_CLI_PATH: fakeCapsulePath, TEST_CAPSULE_LOG: capLogA,
+        'INPUT_INSTABOX-API-KEY': 'ibk_case_a_secret', 'INPUT_MACHINE-ID': 'm_case_a'
       });
       assert.equal(postA.code, 0, `Case A post.mjs failed:\n${postA.stdout}\n${postA.stderr}`);
-      for (let i = 0; i < 20 && isPidAlive(daemonPidA); i++) await new Promise((r) => setTimeout(r, 40));
-      assert.equal(isPidAlive(daemonPidA), false, 'post.mjs must terminate detached daemon');
+      assert.equal(await waitForPidExit(daemonPidA), true, 'post.mjs must terminate detached daemon');
       livePids.delete(daemonPidA);
       await assert.rejects(() => readTempFileText(pidA), 'post.mjs must remove PID file');
-      const capEventsA = (await readTempFileText(capLogA)).trim().split(/\r?\n/).map((l) => JSON.parse(l));
-      assert.deepEqual(capEventsA.map((e) => [e.sub, e.leaseId, e.label]), [
-        ['wake-and-lease', null, 'stage0-e2e'],
-        ['release-lease', 'pae-fake-lease-42', null]
+      assert.deepEqual((await readCapEvents(capLogA)).map((e) => [e.sub, e.leaseId, e.label]), [
+        ['wake-and-lease', null, 'stage0-e2e'], ['release-lease', 'pae-fake-lease-42', null]
       ]);
 
-      // Case B: Worker shard (`INPUT_SKIP-WAKEUP=true`) fast path -> 0 capsule calls; gated failure -> invokes `recover` ONLY when bridge fails
-      const portB1 = await getEphemeralClosedPort();
-      const stateB1 = path.join(tmpDir, 'case-b1.state');
-      const pidB1 = path.join(tmpDir, 'case-b1.pid');
-      const capLogB1 = path.join(tmpDir, 'case-b1-capsule.jsonl');
+      // Case B1: Worker shard (`INPUT_SKIP-WAKEUP=true`) tunnel-first -> post-tunnel `acquire-lease` -> `post.mjs` `release-lease`
+      const [portB1, stateB1, pidB1, capLogB1] = [await getEphemeralClosedPort(), path.join(tmpDir, 'case-b1.state'), path.join(tmpDir, 'case-b1.pid'), path.join(tmpDir, 'case-b1-capsule.jsonl')];
       const mainB1 = await runNodeScript(mainScript, {
-        GITHUB_STATE: stateB1,
-        PAE_CAPSULE_CLI_PATH: fakeCapsulePath,
-        TEST_CAPSULE_LOG: capLogB1,
-        'INPUT_SKIP-WAKEUP': 'true',
-        'INPUT_APP-PUBLIC-URL': appUrl,
-        'INPUT_API-SECRET-KEY': TEST_API_KEY,
-        'INPUT_INSTABOX-API-KEY': 'ibk_worker_fast',
-        'INPUT_MACHINE-ID': 'm_worker_fast',
+        ...baseWsEnv, GITHUB_STATE: stateB1, PAE_CAPSULE_CLI_PATH: fakeCapsulePath, TEST_CAPSULE_LOG: capLogB1,
+        'INPUT_SKIP-WAKEUP': 'true', 'INPUT_SHARD-INDEX': '3', 'INPUT_LEASE-LABEL': 'worker-fast', 'INPUT_APP-PUBLIC-URL': appUrl,
+        'INPUT_INSTABOX-API-KEY': 'ibk_worker_fast', 'INPUT_MACHINE-ID': 'm_worker_fast',
         DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${portB1}/pin_arbitrage`,
-        PAE_TUNNEL_PID_FILE: pidB1,
-        PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'case-b1.log'),
-        PAE_TUNNEL_PROBE_ATTEMPTS: '10',
-        PAE_TUNNEL_PROBE_DELAY_MS: '60',
-        CF_ACCESS_CLIENT_ID: '',
-        CF_ACCESS_CLIENT_SECRET: ''
+        PAE_TUNNEL_PID_FILE: pidB1, PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'case-b1.log'),
+        PAE_TUNNEL_PROBE_ATTEMPTS: '10', PAE_TUNNEL_PROBE_DELAY_MS: '60'
       });
       assert.equal(mainB1.code, 0, `Case B1 failed: ${mainB1.stderr}`);
       const stateEnvB1 = parseGitHubStateToEnv(await readTempFileText(stateB1));
       const pidValB1 = Number(stateEnvB1[`STATE_${BRIDGE_STATE_KEYS.daemonPid}`]);
       livePids.add(pidValB1);
-      await assert.rejects(() => readTempFileText(capLogB1), 'Healthy skip-wakeup worker shard must make 0 capsule calls');
-      const postB1 = await runNodeScript(postScript, { ...stateEnvB1, PAE_CAPSULE_CLI_PATH: fakeCapsulePath, TEST_CAPSULE_LOG: capLogB1 });
+      assert.equal(stateEnvB1[`STATE_${BRIDGE_STATE_KEYS.leaseId}`], 'pae-fake-worker-lease-7');
+      const postB1 = await runNodeScript(postScript, {
+        ...stateEnvB1, PAE_CAPSULE_CLI_PATH: fakeCapsulePath, TEST_CAPSULE_LOG: capLogB1,
+        'INPUT_INSTABOX-API-KEY': 'ibk_worker_fast', 'INPUT_MACHINE-ID': 'm_worker_fast'
+      });
       assert.equal(postB1.code, 0);
-      for (let i = 0; i < 20 && isPidAlive(pidValB1); i++) await new Promise((r) => setTimeout(r, 40));
-      assert.equal(isPidAlive(pidValB1), false);
+      assert.equal(await waitForPidExit(pidValB1), true);
       livePids.delete(pidValB1);
+      assert.deepEqual((await readCapEvents(capLogB1)).map((e) => [e.sub, e.leaseId, e.label, e.pidFileExists]), [
+        ['acquire-lease', null, 'worker-fast', true], ['release-lease', 'pae-fake-worker-lease-7', null, false]
+      ]);
 
-      // Gated 503 proxy flips open ONLY when fake capsule `recover` writes openFlag file
+      // Case B2: Gated 503 proxy -> `recover --shard-index=4` opens bridge -> tunnel succeeds -> `acquire-lease` -> `post.mjs` `release-lease`
       const openFlagFile = path.join(tmpDir, 'bridge-open.flag');
       let bridgeOpen = false;
       gatedProxy = await startGatedTcpProxy(app.server.address().port, () => bridgeOpen);
@@ -407,67 +399,45 @@ export async function runSetupDbBridgeSubprocessE2eTests() {
       }, 25);
       pollOpenTimer.unref?.();
       try {
-        const portB2 = await getEphemeralClosedPort();
-        const stateB2 = path.join(tmpDir, 'case-b2.state');
-        const capLogB2 = path.join(tmpDir, 'case-b2-capsule.jsonl');
+        const [portB2, stateB2, capLogB2] = [await getEphemeralClosedPort(), path.join(tmpDir, 'case-b2.state'), path.join(tmpDir, 'case-b2-capsule.jsonl')];
         const mainB2 = await runNodeScript(mainScript, {
-          GITHUB_STATE: stateB2,
-          PAE_CAPSULE_CLI_PATH: fakeCapsulePath,
-          TEST_CAPSULE_LOG: capLogB2,
-          TEST_BRIDGE_OPEN_FILE: openFlagFile,
-          'INPUT_SKIP-WAKEUP': 'true',
-          'INPUT_APP-PUBLIC-URL': `http://127.0.0.1:${gatedProxy.port}`,
-          'INPUT_API-SECRET-KEY': TEST_API_KEY,
-          'INPUT_INSTABOX-API-KEY': 'ibk_worker_rec',
-          'INPUT_MACHINE-ID': 'm_worker_rec',
+          ...baseWsEnv, GITHUB_STATE: stateB2, PAE_CAPSULE_CLI_PATH: fakeCapsulePath, TEST_CAPSULE_LOG: capLogB2,
+          TEST_BRIDGE_OPEN_FILE: openFlagFile, 'INPUT_SKIP-WAKEUP': 'true', 'INPUT_SHARD-INDEX': '4', 'INPUT_LEASE-LABEL': 'worker-rec',
+          'INPUT_APP-PUBLIC-URL': `http://127.0.0.1:${gatedProxy.port}`, 'INPUT_INSTABOX-API-KEY': 'ibk_worker_rec', 'INPUT_MACHINE-ID': 'm_worker_rec',
           DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${portB2}/pin_arbitrage`,
-          PAE_TUNNEL_PID_FILE: path.join(tmpDir, 'case-b2.pid'),
-          PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'case-b2.log'),
-          PAE_TUNNEL_PROBE_ATTEMPTS: '2',
-          PAE_TUNNEL_PROBE_DELAY_MS: '60',
-          PAE_TUNNEL_PROBE_TIMEOUT_MS: '250',
-          PAE_WS_MAX_RETRIES: '0',
-          CF_ACCESS_CLIENT_ID: '',
-          CF_ACCESS_CLIENT_SECRET: ''
+          PAE_TUNNEL_PID_FILE: path.join(tmpDir, 'case-b2.pid'), PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'case-b2.log'),
+          PAE_TUNNEL_PROBE_ATTEMPTS: '2', PAE_TUNNEL_PROBE_DELAY_MS: '60', PAE_TUNNEL_PROBE_TIMEOUT_MS: '250', PAE_WS_MAX_RETRIES: '0'
         });
         assert.equal(mainB2.code, 0, `Case B2 recovery failed:\n${mainB2.stdout}\n${mainB2.stderr}`);
         const stateEnvB2 = parseGitHubStateToEnv(await readTempFileText(stateB2));
         const pidValB2 = Number(stateEnvB2[`STATE_${BRIDGE_STATE_KEYS.daemonPid}`]);
         livePids.add(pidValB2);
-        const capEventsB2 = (await readTempFileText(capLogB2)).trim().split(/\r?\n/).map((l) => JSON.parse(l));
-        assert.deepEqual(capEventsB2.map((e) => e.sub), ['recover']);
-        const postB2 = await runNodeScript(postScript, { ...stateEnvB2, PAE_CAPSULE_CLI_PATH: fakeCapsulePath });
+        assert.equal(stateEnvB2[`STATE_${BRIDGE_STATE_KEYS.leaseId}`], 'pae-fake-worker-lease-7');
+        const postB2 = await runNodeScript(postScript, {
+          ...stateEnvB2, PAE_CAPSULE_CLI_PATH: fakeCapsulePath, TEST_CAPSULE_LOG: capLogB2,
+          'INPUT_INSTABOX-API-KEY': 'ibk_worker_rec', 'INPUT_MACHINE-ID': 'm_worker_rec'
+        });
         assert.equal(postB2.code, 0);
-        for (let i = 0; i < 20 && isPidAlive(pidValB2); i++) await new Promise((r) => setTimeout(r, 40));
-        assert.equal(isPidAlive(pidValB2), false);
+        assert.equal(await waitForPidExit(pidValB2), true);
         livePids.delete(pidValB2);
+        assert.deepEqual((await readCapEvents(capLogB2)).map((e) => [e.sub, e.shardIndex, e.leaseId]), [
+          ['recover', '4', null], ['acquire-lease', null, null], ['release-lease', null, 'pae-fake-worker-lease-7']
+        ]);
       } finally {
         clearInterval(pollOpenTimer);
       }
 
       // Case C: WITHOUT capsule CLI on disk + Tier 3 direct DSN & skip-tunnel -> 100% 24/7 VPS no-op (exit 0)
-      const stateC = path.join(tmpDir, 'case-c.state');
       const mainDirect = await runNodeScript(mainScript, {
-        GITHUB_STATE: stateC,
-        PAE_CAPSULE_CLI_PATH: absentCapsulePath,
-        'INPUT_SKIP-WAKEUP': 'false',
-        'INPUT_INSTABOX-API-KEY': 'ibk_ignored_when_absent',
-        'INPUT_MACHINE-ID': 'm_ignored_when_absent',
-        DATABASE_URL: 'postgresql://pg:pw@pg.vps.example:5432/pin_arbitrage',
-        CF_ACCESS_CLIENT_ID: '',
-        CF_ACCESS_CLIENT_SECRET: ''
+        GITHUB_STATE: path.join(tmpDir, 'case-c.state'), PAE_CAPSULE_CLI_PATH: absentCapsulePath,
+        'INPUT_SKIP-WAKEUP': 'false', 'INPUT_INSTABOX-API-KEY': 'ibk_ignored_when_absent', 'INPUT_MACHINE-ID': 'm_ignored_when_absent',
+        DATABASE_URL: 'postgresql://pg:pw@pg.vps.example:5432/pin_arbitrage', CF_ACCESS_CLIENT_ID: '', CF_ACCESS_CLIENT_SECRET: ''
       });
       assert.equal(mainDirect.code, 0, `Absent-capsule Tier 3 direct DSN failed: ${mainDirect.stderr}`);
-      const postDirect = await runNodeScript(postScript, { PAE_CAPSULE_CLI_PATH: absentCapsulePath });
-      assert.equal(postDirect.code, 0);
-
+      assert.equal((await runNodeScript(postScript, { PAE_CAPSULE_CLI_PATH: absentCapsulePath })).code, 0);
       const mainSkip = await runNodeScript(mainScript, {
-        PAE_CAPSULE_CLI_PATH: absentCapsulePath,
-        'INPUT_SKIP-WAKEUP': 'false',
-        'INPUT_SKIP-TUNNEL': 'true',
-        DATABASE_URL: 'postgresql://pg:pw@127.0.0.1:5432/pin_arbitrage',
-        CF_ACCESS_CLIENT_ID: '',
-        CF_ACCESS_CLIENT_SECRET: ''
+        PAE_CAPSULE_CLI_PATH: absentCapsulePath, 'INPUT_SKIP-WAKEUP': 'false', 'INPUT_SKIP-TUNNEL': 'true',
+        DATABASE_URL: 'postgresql://pg:pw@127.0.0.1:5432/pin_arbitrage', CF_ACCESS_CLIENT_ID: '', CF_ACCESS_CLIENT_SECRET: ''
       });
       assert.equal(mainSkip.code, 0, `skip-tunnel=true failed: ${mainSkip.stderr}`);
     } finally {

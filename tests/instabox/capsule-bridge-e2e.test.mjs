@@ -80,7 +80,7 @@ function startMockInstaboxServer() {
       req.on('end', () => {
         const method = req.method || 'GET';
         const url = req.url || '/';
-        state.events.push({ method, url, auth: req.headers['x-api-key'] || '', idemp: req.headers['idempotency-key'] || '' });
+        state.events.push({ method, url, body, auth: req.headers['x-api-key'] || '', idemp: req.headers['idempotency-key'] || '' });
         const send = (code, payload) => {
           res.writeHead(code, { 'content-type': 'application/json', connection: 'close' });
           res.end(JSON.stringify(payload));
@@ -325,7 +325,7 @@ describe('InstaBox Capsule Default-Path Subprocess E2E (withManagedDbTunnel, run
         assert.equal(mockIb.state.leases.get(leaseId0)?.released, true, 'post.mjs must invoke real release-lease DELETE endpoint');
         assert.ok(mockIb.state.events.some((e) => e.method === 'DELETE' && e.url.includes(`/activity-leases/${encodeURIComponent(leaseId0)}`)));
 
-        // (b) Worker shard (`INPUT_SKIP-WAKEUP=true`) with bridge ALREADY healthy -> strictly 0 InstaBox API calls!
+        // (b) Worker shard (`INPUT_SKIP-WAKEUP=true`) with bridge ALREADY healthy -> tunnel-first, then strictly 1 `acquire-lease` PUT (`{ ttlSeconds }`, 0 GET/resume/exec) + `post.mjs` `release-lease` DELETE!
         mockIb.reset('running', true);
         const portFast = await getEphemeralClosedPort();
         const stateFast = path.join(tmpDir, 'fast.state');
@@ -348,14 +348,27 @@ describe('InstaBox Capsule Default-Path Subprocess E2E (withManagedDbTunnel, run
         assert.equal(mainFast.code, 0, `Worker fast path failed: ${mainFast.stderr}`);
         const stateEnvFast = parseGitHubStateToEnv(await readTempFileText(stateFast));
         const pidFast = Number(stateEnvFast[`STATE_${BRIDGE_STATE_KEYS.daemonPid}`]);
+        const leaseIdFast = stateEnvFast[`STATE_${BRIDGE_STATE_KEYS.leaseId}`];
         livePids.add(pidFast);
-        assert.equal(mockIb.state.events.length, 0, 'Healthy skip-wakeup worker shard must issue 0 InstaBox API requests');
+        assert.ok(leaseIdFast && isStrictInstaboxLeaseId(leaseIdFast), `Expected valid 1..64 post-tunnel acquire-lease ID, got ${leaseIdFast}`);
+        assert.equal(mockIb.state.events.length, 1, 'Healthy skip-wakeup worker shard must issue strictly 1 post-tunnel acquire-lease PUT (0 GET/resume/exec)');
+        assert.deepEqual([mockIb.state.events[0].method, mockIb.state.events[0].url], [
+          'PUT',
+          `/v1/machines/m_fast_worker/activity-leases/${encodeURIComponent(leaseIdFast)}`
+        ]);
+        assert.deepEqual(JSON.parse(mockIb.state.events[0].body), { ttlSeconds: 3600 });
+        assert.equal(mockIb.state.leases.get(leaseIdFast)?.active, true);
         const postFast = await runNodeScript(postScript, { ...stateEnvFast, 'INPUT_INSTABOX-API-KEY': 'ibk_fast_worker', 'INPUT_MACHINE-ID': 'm_fast_worker' });
         assert.equal(postFast.code, 0);
         for (let i = 0; i < 20 && isPidAlive(pidFast); i++) await new Promise((r) => setTimeout(r, 40));
         assert.equal(isPidAlive(pidFast), false);
         livePids.delete(pidFast);
-        assert.equal(mockIb.state.events.length, 0);
+        assert.equal(mockIb.state.events.length, 2);
+        assert.deepEqual([mockIb.state.events[1].method, mockIb.state.events[1].url], [
+          'DELETE',
+          `/v1/machines/m_fast_worker/activity-leases/${encodeURIComponent(leaseIdFast)}`
+        ]);
+        assert.equal(mockIb.state.leases.get(leaseIdFast)?.released, true);
 
         // (c) Worker shard (`INPUT_SKIP-WAKEUP=true`) with bridge sleeping -> falls back to real `cli.mjs recover`!
         mockIb.reset('paused', false);
