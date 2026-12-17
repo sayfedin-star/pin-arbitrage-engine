@@ -8,7 +8,7 @@
 import { normalizeWordLemma } from '../../domain/pin-intelligence-domain.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
-import { slugifyInterestTerm } from '../keywords/trends-service.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { OFFICIAL_L1_INTERESTS } from './settings-catalogs.mjs';
 
 export const TREND_TABS = Object.freeze(['growing', 'seasonal', 'monthly', 'yearly']);

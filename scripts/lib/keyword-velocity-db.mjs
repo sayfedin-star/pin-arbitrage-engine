@@ -25,13 +25,13 @@ const UNHEALTHY_COOKIE_STATES = new Set(['expired', 'missing', 'decrypt_failed']
 /**
  * Resolves dynamic Daily Pulse SERP fetch depth for a keyword via
  * `MAX(COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25))`
- * across all active SERP campaigns containing it, clamped strictly within `[5, 100]`.
+ * across all active SERP campaigns containing it, clamped strictly within `[5, 50]`.
  */
-export async function resolveKeywordMaxSerpTopN(targetSql, keywordId, { min = 5, max = 100, workspaceId = null } = {}) {
+export async function resolveKeywordMaxSerpTopN(targetSql, keywordId, { min = 5, max = 50, workspaceId = null } = {}) {
   const kid = Number(keywordId);
   if (!targetSql || typeof targetSql !== 'function' || !kid) return null;
   const lo = Math.max(1, Number(min) || 5);
-  const hi = Math.max(lo, Number(max) || 100);
+  const hi = Math.min(50, Math.max(lo, Number(max) || 50));
   const cleanWid = toPositiveIntOrNull(workspaceId);
   const rows = await targetSql`
     SELECT MAX(top_n)::int AS max_top_n
@@ -317,7 +317,7 @@ export async function runPhase1ASerpHarvestForKeyword(
 
   for (const wid of ownerWorkspaces) {
     const dynamicMaxTopN = explicitMaxSerpPins === null
-      ? await resolveKeywordMaxSerpTopN(targetSql, keywordId, { min: 5, max: 100, workspaceId: wid })
+      ? await resolveKeywordMaxSerpTopN(targetSql, keywordId, { min: 5, max: 50, workspaceId: wid })
       : null;
     const resolvedSerpQuota = explicitMaxSerpPins !== null ? explicitMaxSerpPins : dynamicMaxTopN;
     lastDynamicMaxTopN = dynamicMaxTopN;

@@ -21,7 +21,7 @@ import {
 } from '../src/modules/keywords/trends-cache.mjs';
 import {
   clearInterestVolumeCaches, fetchPinterestInterestTaxonomyOutcome,
-  fetchPinterestInterestVolume, slugifyInterestTerm as trendsInterestSlugify
+  fetchPinterestInterestVolume
 } from '../src/modules/keywords/trends-interest.mjs';
 import { fetchKeywordRelatedInterestsWith, clearRelatedInterestsCache } from '../src/modules/keywords/trends-related-interests.mjs';
 import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
@@ -38,8 +38,6 @@ const okJson = (body, status = 200) => new Response(JSON.stringify(body), { stat
 
 describe('45A. Cross-Layer Deterministic Interest-Term Slugifier (Node <-> Shell <-> PG16)', () => {
   it('enforces 1:1 slug parity across L0, browser PAE shell, and Alpine-safe PG16 SQL expression', () => {
-    assert.equal(trendsInterestSlugify, slugifyInterestTerm);
-
     const shellRig = instantiateStudioWithShell({
       shellCode: PAE_SHELL_TEXT,
       cmdCode: getClientJsAsset('command-palette').code,

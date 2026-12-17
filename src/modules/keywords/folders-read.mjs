@@ -40,7 +40,10 @@ function resolveFolderTaxonomyFields(r, meta) {
   const folderIncludeRelated = typeof rawFolderIncRel === 'boolean' ? rawFolderIncRel : null;
   const lastSyncedRaw = meta?.taxonomy_last_synced_at;
   const taxonomyLastSyncedAt = (typeof lastSyncedRaw === 'string' && lastSyncedRaw.trim()) ? lastSyncedRaw.trim() : null;
-  const rawTaxTotal = meta?.taxonomy_sync_summary?.total;
+  const rawSqlTax = r?.taxonomy_terms_count;
+  const rawTaxTotal = (rawSqlTax !== undefined && rawSqlTax !== null && rawSqlTax !== '' && Number.isFinite(Number(rawSqlTax)))
+    ? rawSqlTax
+    : meta?.taxonomy_sync_summary?.total;
   const taxonomyTermsCount = (rawTaxTotal !== undefined && rawTaxTotal !== null && rawTaxTotal !== '' && Number.isFinite(Number(rawTaxTotal)))
     ? Math.max(0, Math.round(Number(rawTaxTotal)))
     : null;

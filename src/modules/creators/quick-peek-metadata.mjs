@@ -8,6 +8,7 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { parseJsonObject } from '../../utils.mjs';
 import { fetchUserResource } from '../../core/pinterest/index.mjs';
 import {
   decodeHtmlEntities,
@@ -23,20 +24,6 @@ import { queryWorkspaceOwnedPinIds } from '../workspaces/ownership-sql.mjs';
 import { classifyFetchedCreatorProfile } from '../fanout/creator-metrics-due-sql.mjs';
 
 const PIN_ID_RE = /^[0-9]{10,30}$/;
-
-function parseMetaObject(raw) {
-  if (!raw) return {};
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    } catch (_) {
-      return {};
-    }
-  }
-  return {};
-}
 
 async function cacheNonBusinessCreator30d(sql, handle, payloadObj) {
   if (typeof sql !== 'function' || !handle) return;
@@ -92,7 +79,7 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
         `
       ]);
       if (Array.isArray(gProfRows) && gProfRows[0]) profileRow = gProfRows[0];
-      if (Array.isArray(nbRows) && nbRows[0]) nonBizCache = parseMetaObject(nbRows[0].payload);
+      if (Array.isArray(nbRows) && nbRows[0]) nonBizCache = parseJsonObject(nbRows[0].payload, { fallback: {} });
     } catch (err) {
       if (isFatalPgSqlError(err)) throw err;
     }
@@ -153,11 +140,10 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
     }
   }
 
-  const profMeta = parseMetaObject(profileRow?.metadata);
+  const profMeta = parseJsonObject(profileRow?.metadata, { fallback: {} });
   const colStatus = String(profileRow?.profile_status || '').trim().toLowerCase();
   const isRemoved404 = Boolean(
     colStatus === 'removed_404' ||
-    profileRow?.activity_status === 'removed_404' ||
     nonBizCache?.classification === 'not_found'
   );
   const isDeadShell = !isRemoved404 && nonBizCache?.classification === 'dead_shell';

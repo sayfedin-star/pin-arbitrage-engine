@@ -12,7 +12,7 @@ import {
   normalizeHeadersToPlainObject,
   stripAllCookiesFromHeaders,
   resolveUrlCookieZone
-} from '../../src/modules/newborn/cookie-router.mjs';
+} from '../../src/core/pinterest/client-transport.mjs';
 import { buildPreparedSerpPins } from '../../src/modules/keywords/serp-crawler-enrich.mjs';
 import { stageSerpNewbornDualCapture } from '../../src/modules/keywords/serp-crawler-post.mjs';
 import { markCampaignPinGraphSeedStatus } from '../../scripts/lib/cluster-intel-campaign.mjs';

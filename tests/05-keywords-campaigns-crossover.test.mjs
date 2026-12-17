@@ -9,6 +9,15 @@
  */
 
 import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { pruneFolderPins } from '../src/modules/keywords/folders-pruning.mjs';
+import { listFolderCreatorsWithDiscovery } from '../src/modules/keywords/folders-creators.mjs';
+import {
+  getFolderDismissedCreatorHandles,
+  addFolderDismissedCreatorHandle,
+  removeFolderDismissedCreatorHandle
+} from '../src/modules/keywords/folders-creators-sql.mjs';
+import { createMockSql } from './helpers/mock-harness.mjs';
 
 import {
   runKeywordQuotasAndAnalyticsTests,
@@ -166,7 +175,7 @@ describe('05. Phase 4A.3 Closure (Stage 0 4-Source Expansion, Scoped Mode C, TT/
 });
 
 describe('05. Phase 4A.4 Closure (Multi-Workspace Keyword Lifecycle & Conflict Isolation, Cross-Workspace Switch/Dispatch Closure, Stage 2 Scoped Consolidation & Fleet Intake Fidelity)', () => {
-  it('P1-2 & P2-4: isolates POST /api/keywords & addKeyword across WS2 folders/400/404, preserves foreign paused tracked_keywords with 0 overwrites, keeps WS1 ungrouped parity, and sanitizes wire URLs', async () => {
+  it('P1-2 & P2-4: isolates POST /api/keywords & batchRegisterKeywords across WS2 folders/400/404, preserves foreign paused tracked_keywords with 0 overwrites, keeps WS1 ungrouped parity, and sanitizes wire URLs', async () => {
     await runPhase4A4WorkspaceLifecycleTests();
   });
 
@@ -188,7 +197,7 @@ describe('05. Phase 4A.5 Closure (P1-1 Unified Keyword Lifecycle, P2-5 Folder It
     await runPhase4A5UnifiedLifecycleTests();
   });
 
-  it('P2-5: prevents POST /api/folders/:id/items & direct addKeyword(autoLinkDefaultFolder=false) from polluting oldest WS2 folder #20', async () => {
+  it('P2-5: prevents POST /api/folders/:id/items & direct batchRegisterKeywords without folderId from polluting oldest WS2 folder #20', async () => {
     await runPhase4A5ExplicitFolderLinkTests();
   });
 
@@ -216,5 +225,66 @@ describe('05. Phase 4A.6 Exhaustive Closure (P1-1 Folder Items IDOR, P1-2 Enroll
 
   it('P2-3/P2-4/P2-5/P3-3: enforces canonical protocol-relative & control-char URL sanitization across all 8 keyword/folder serializers', async () => {
     await runPhase4A6WireUrlSweepTests();
+  });
+});
+
+describe('05. V6 [G1] 4-Control Pruning & Campaign Dismissed Creators', () => {
+  it('enforces pure 4-control [G1] pruning validation, daily_save_velocity IS NOT NULL, Pidgets /50 savings, and campaign_dismissed_pins', async () => {
+    const baseSql = createMockSql((q) => {
+      if (/FROM keyword_folders\b/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'G1 Camp', metadata: {} }];
+      if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/WITH membership_union AS/i.test(q)) {
+        return Array.from({ length: 51 }, (_, i) => ({
+          keyword_id: 5, kw_ids: [5], pin_id: String(900000000001 + i), daily_save_velocity: 0, is_displaced: true
+        }));
+      }
+      return [];
+    });
+    await assert.rejects(() => pruneFolderPins(baseSql, 10, { scope: 'active' }, { workspaceId: 2 }), (e) => e?.status === 400);
+    await assert.rejects(() => pruneFolderPins(baseSql, 10, { scope: 'all' }, { workspaceId: 2 }), (e) => e?.status === 400);
+    await assert.rejects(() => pruneFolderPins(baseSql, 10, { scope: 123 }, { workspaceId: 2 }), (e) => e?.status === 400);
+    await assert.rejects(() => pruneFolderPins(baseSql, 10, { scope: 'displaced', min_pin_age_days: 15 }, { workspaceId: 2 }), (e) => e?.status === 400);
+
+    const dry = await pruneFolderPins(baseSql, 10, { dry_run: true, scope: 'all_non_active' }, { workspaceId: 2 });
+    assert.deepEqual([dry.pins_affected, dry.daily_pidgets_calls_saved, dry.summary.min_days_tracked], [51, 2, 3]);
+    const candSql = baseSql.calls.find((c) => /WITH membership_union AS/i.test(c.sql)).sql;
+    assert.match(candSql, /ws_vel\.daily_save_velocity IS NOT NULL/i);
+    assert.match(candSql, /psf\.in_active_serp = FALSE/i);
+
+    const exec = await pruneFolderPins(baseSql, 10, { dry_run: false, scope: 'newborn' }, { workspaceId: 2 });
+    assert.deepEqual([exec.dry_run, exec.dismissed_pins, exec.daily_pidgets_calls_saved], [false, 51, 2]);
+    assert.ok(baseSql.calls.some((c) => /INSERT INTO public\.campaign_dismissed_pins/i.test(c.sql)));
+  });
+
+  it('filters handles in keyword_folders.metadata.dismissed_creators and updates dismissal metadata via helpers', async () => {
+    const dismissedSet = getFolderDismissedCreatorHandles({ metadata: { dismissed_creators: ['@Blocked_One', 'blocked_two'] } });
+    assert.deepEqual([...dismissedSet].sort(), ['blocked_one', 'blocked_two']);
+
+    let storedMeta = { dismissed_creators: ['blocked_one'] };
+    const sql = createMockSql((q, vals) => {
+      if (/SELECT metadata FROM keyword_folders/i.test(q)) return [{ metadata: storedMeta }];
+      if (/UPDATE keyword_folders/i.test(q)) {
+        const arr = typeof vals[0] === 'string' ? JSON.parse(vals[0]) : vals[0];
+        storedMeta = { ...storedMeta, dismissed_creators: arr };
+        return [];
+      }
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'Creators', metadata: storedMeta }];
+      if (/FROM folder_creators_serp fcs/i.test(q)) {
+        return [
+          { id: 'serp_blocked_one', competitor_id: null, username: 'blocked_one', pin_count: 4, is_linked: false, is_origin_creator: true, is_saved_by_pinner: true },
+          { id: 'serp_keep_me', competitor_id: null, username: 'keep_me', pin_count: 4, is_linked: false, is_origin_creator: true, is_saved_by_pinner: false }
+        ];
+      }
+      return [];
+    });
+
+    const added = await addFolderDismissedCreatorHandle(sql, 10, '@New_Skip', { workspaceId: 2 });
+    assert.deepEqual(added, ['blocked_one', 'new_skip']);
+    const removed = await removeFolderDismissedCreatorHandle(sql, 10, 'new_skip', { workspaceId: 2 });
+    assert.deepEqual(removed, ['blocked_one']);
+
+    const fc = await listFolderCreatorsWithDiscovery(sql, 10, { workspaceId: 2 });
+    assert.deepEqual(fc.creators.map((c) => c.username), ['keep_me']);
+    assert.deepEqual([fc.creators[0].campaign_pins_count, fc.creators[0].creator_role, fc.creators[0].total_pins], [4, 'origin', null]);
   });
 });

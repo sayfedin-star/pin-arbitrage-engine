@@ -10,10 +10,10 @@ import {
   parseTrendsGrowthPct,
   computeTrendsCurveChanges
 } from '../../core/pinterest/trends-client.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import {
   fetchPinterestInterestVolume,
-  fetchPinterestBatchVelocity,
-  slugifyInterestTerm
+  fetchPinterestBatchVelocity
 } from '../keywords/trends-service.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from '../keywords/trends-cache.mjs';
 import { normalizeSurfaceCandidatePin } from './surface-normalizers.mjs';

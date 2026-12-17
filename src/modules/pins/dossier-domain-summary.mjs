@@ -91,13 +91,11 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       (SELECT pin_watchlist_item_id FROM pin_wl) AS pin_watchlist_item_id,
       tc_sb.payload AS saved_by_non_biz_payload,
       cp_sb.profile_status AS saved_by_profile_status,
-      cp_sb.activity_status AS saved_by_activity_status,
       cp_sb.deleted_at AS saved_by_deleted_at,
       cp_sb.metadata AS saved_by_profile_metadata,
       ${creatorAttributionFlagsSql(sql, { workspaceId: effectiveWatchlistWid, cpAlias: 'cp_sb', usernameExpr: 'ph.saved_by_handle' })} AS saved_by_attr_flags,
       tc_oc.payload AS origin_creator_non_biz_payload,
       cp_oc.profile_status AS origin_creator_profile_status,
-      cp_oc.activity_status AS origin_creator_activity_status,
       cp_oc.deleted_at AS origin_creator_deleted_at,
       cp_oc.metadata AS origin_creator_profile_metadata,
       CASE
@@ -113,13 +111,11 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       cp_do.display_name AS verified_domain_owner_full_name,
       cp_do.follower_count AS verified_domain_owner_follower_count,
       cp_do.profile_status AS verified_domain_owner_profile_status,
-      cp_do.activity_status AS verified_domain_owner_activity_status,
       cp_do.deleted_at AS verified_domain_owner_deleted_at,
       cp_do.metadata AS verified_domain_owner_metadata,
       oo_h.handle AS official_owner_handle,
       tc_oo.payload AS official_owner_non_biz_payload,
       cp_oo.profile_status AS official_owner_profile_status,
-      cp_oo.activity_status AS official_owner_activity_status,
       cp_oo.deleted_at AS official_owner_deleted_at,
       cp_oo.metadata AS official_owner_profile_metadata,
       CASE
@@ -269,7 +265,6 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         dom_owner_prof.display_name,
         dom_owner_prof.follower_count,
         dom_owner_prof.profile_status,
-        dom_owner_prof.activity_status,
         dom_owner_prof.deleted_at,
         dom_owner_prof.metadata
       FROM competitor_profiles dom_owner_prof
@@ -326,11 +321,11 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       ON dir.workspace_id = ${effectiveWatchlistWid}
      AND pr.is_linkless = FALSE
      AND pr.clean_domain IS NOT NULL
-     AND dir.domain = LOWER(pr.clean_domain)
+     AND dir.domain = pr.clean_domain
     LEFT JOIN domain_facts df
       ON pr.is_linkless = FALSE
      AND pr.clean_domain IS NOT NULL
-     AND df.domain = LOWER(pr.clean_domain)
+     AND df.domain = pr.clean_domain
     LEFT JOIN LATERAL (
       SELECT COALESCE(
         jsonb_agg(

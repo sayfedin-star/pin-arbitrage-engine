@@ -13,6 +13,7 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../src/domain/pin-intelligence-titles.mjs';
+import { resolveNonSelfRootPinId } from '../../src/domain/pin-intelligence-slim.mjs';
 import { shouldSkipFreshPinEnrichment } from '../../src/domain/pin-intelligence-meta.mjs';
 import {
   isStage1AnnotationCheckSatisfied,
@@ -272,6 +273,8 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     : Number(fresh.reactions || 0);
 
   const resolvedBoardId = String(p.board_id || fresh.board_id || fresh.board?.entityId || fresh.board?.id || '').trim() || null;
+  const resolvedBoardUrl = String(p.board_url || fresh.board_url || fresh.board?.url || '').trim() || null;
+  const resolvedRootPinId = resolveNonSelfRootPinId(fresh.root_pin_id ?? p.root_pin_id ?? meta.root_pin_id, p.pin_id);
   const titleInfo = resolveRefreshedPinTitle(fresh, p, meta);
   const rawDomColor = String(fresh.dominant_color || (useUmpFields ? '' : (p.dominant_color || ''))).trim();
   const mergedVisualAnnotations = sanitizeVisualAnnotations(
@@ -290,6 +293,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     pin_id: String(p.pin_id),
     competitor_id: p.competitor_id != null ? Number(p.competitor_id) : (options.competitorId != null ? Number(options.competitorId) : null),
     board_id: resolvedBoardId,
+    board_url: resolvedBoardUrl,
     creator_username: useUmpFields ? fallbackUsername : (p.account_username || fallbackUsername || ''),
     board_name: p.board_name || fresh.board_name || fresh.board?.name || '',
     title: titleInfo.title || '',
@@ -309,7 +313,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
       : (typeof p.is_repin === 'boolean'
         ? { is_repin: p.is_repin, has_explicit_repin_flag: Boolean(p.root_age_verified === true || p.is_repin === true) }
         : {})),
-    ...(fresh.root_pin_id || p.root_pin_id ? { root_pin_id: fresh.root_pin_id || p.root_pin_id } : {}),
+    ...(resolvedRootPinId ? { root_pin_id: resolvedRootPinId } : {}),
     ...(typeof fresh.root_age_verified === 'boolean'
       ? { root_age_verified: fresh.root_age_verified }
       : (p.root_age_verified === true ? { root_age_verified: true } : {})),

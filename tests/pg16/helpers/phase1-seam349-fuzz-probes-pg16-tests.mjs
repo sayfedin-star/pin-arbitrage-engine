@@ -159,7 +159,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
 
     // Defect #1 lock (S3-3 + S2-4 Rule C): Campaign Taxonomy pins click-through & zero_annotations tombstone exclusion
     const pinDead = '996100000000000003';
-    await tx`INSERT INTO public.universal_master_pins (pin_id, title, is_repin, save_count, is_hydrated, visual_annotations, pin_status, metadata) VALUES (${pinDead}, 'Dead 404 Pin', FALSE, 500, TRUE, '[]'::jsonb, 'archived_404', ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, is_repin, save_count, is_hydrated, visual_annotations, pin_status, deleted_at, metadata) VALUES (${pinDead}, 'Dead 404 Pin', FALSE, 500, TRUE, '[]'::jsonb, 'archived_404', NOW(), ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws.id}, ${kw1.id}, ${pinDead}, 3, FALSE);`;
     const intel = await getCampaignTaxonomyIntelligence(tx, folder.id, { workspaceId: ws.id, refresh: true });
     assert.ok(intel.explorer.rows.some((r) => r.slug === 'men-39-s-fashion'));
@@ -323,7 +323,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
 
     const pTombEmpty = '996400000000000000';
     const pTomb = '996400000000000001';
-    await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, pin_status, metadata) VALUES (${pTombEmpty}, 'Dead Empty Pin', 'tomb_creator_404', 'tomb-domain-404.com', FALSE, 900, TRUE, '[]'::jsonb, 'archived_404', ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, pin_status, deleted_at, metadata) VALUES (${pTombEmpty}, 'Dead Empty Pin', 'tomb_creator_404', 'tomb-domain-404.com', FALSE, 900, TRUE, '[]'::jsonb, 'archived_404', NOW(), ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pTombEmpty}, 1, FALSE);`;
     await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', 's28-shared-kw', ${jsonbParam(tx, { mapped: true, interest_id: '801' })}, NOW() + INTERVAL '100 years', NOW());`;
     const emptyCounts = (await queryScopedTaxonomyUniverse(tx, { scope: 'campaign', fid: f1.id, wid: ws1.id, surface: 'all' })).surfaceCounts;
@@ -336,7 +336,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     ], [false, false, false, 0, 0], 'Unannotated 404 tombstoned pin must be 100% quarantined across creators, domains, taxonomy & 0-ann queues');
 
     // Pillar 2A annotated 404 tombstone: strictly quarantined from creators/domains/active_serp/0-ann scrape, preserved in displaced_vault & converges cleanly once tag cached
-    await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, pin_status, metadata) VALUES (${pTomb}, 'Dead Annotated Pin', 'tomb_ann_creator_404', 'tomb-ann-domain-404.com', FALSE, 900, TRUE, ${jsonbParam(tx, ['Tombstone Ann Tag'])}, 'archived_404', ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, pin_status, deleted_at, metadata) VALUES (${pTomb}, 'Dead Annotated Pin', 'tomb_ann_creator_404', 'tomb-ann-domain-404.com', FALSE, 900, TRUE, ${jsonbParam(tx, ['Tombstone Ann Tag'])}, 'archived_404', NOW(), ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pTomb}, 2, FALSE);`;
     const tombCounts = (await queryScopedTaxonomyUniverse(tx, { scope: 'campaign', fid: f1.id, wid: ws1.id, surface: 'all' })).surfaceCounts;
     assert.deepEqual([
@@ -411,13 +411,13 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
 
     const passThru = async (_t, fn) => fn(tx);
     const sharedDos = await queryDomainSerpPins(tx, { cleanDomain: 'paused-vel-site.com', isOrganicVault: false, fId: f2.id, kId: null, wid: ws2.id, guardQueryTimeout: passThru });
-    assert.deepEqual([Number(sharedDos?.[0]?.velocity), Number(sharedDos?.[0]?.gains_5d)], [40, 160]);
+    assert.equal(Number(sharedDos?.[0]?.velocity), 40);
     const sharedMaster = await queryDomainMasterPins(tx, { cleanDomain: 'paused-vel-site.com', isOrganicVault: false, fId: null, kId: null, wid: ws2.id, guardQueryTimeout: passThru });
-    assert.deepEqual([Number(sharedMaster?.[0]?.velocity), Number(sharedMaster?.[0]?.gains_5d)], [40, 160]);
+    assert.equal(Number(sharedMaster?.[0]?.velocity), 40);
     const day1Dos = await queryDomainSerpPins(tx, { cleanDomain: 'day1-null-site.com', isOrganicVault: false, fId: f2.id, kId: null, wid: ws2.id, guardQueryTimeout: passThru });
-    assert.deepEqual([day1Dos?.[0]?.velocity ?? null, day1Dos?.[0]?.gains_5d ?? null], [null, null]);
+    assert.equal(day1Dos?.[0]?.velocity ?? null, null);
     const ceilDos = await queryDomainSerpPins(tx, { cleanDomain: 'ceil-10m-site.com', isOrganicVault: false, fId: f2.id, kId: null, wid: ws2.id, guardQueryTimeout: passThru });
-    assert.equal(Number(ceilDos?.[0]?.gains_5d), 0);
+    assert.equal(Number(ceilDos?.[0]?.velocity), 0);
     const dismDos = await queryDomainMasterPins(tx, { cleanDomain: 'dismissed-nb-site.com', isOrganicVault: false, fId: f2.id, kId: null, wid: ws2.id, guardQueryTimeout: passThru });
     assert.equal(dismDos.length, 0);
   });

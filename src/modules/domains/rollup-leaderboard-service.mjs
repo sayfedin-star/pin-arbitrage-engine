@@ -1,16 +1,16 @@
 /**
  * src/modules/domains/rollup-leaderboard-service.mjs
  *
- * Domain Intelligence Leaderboard Public Facade (`< 310 LOC`, 0 SCCs):
- * - buildDomainAggregationCtes (re-exported from rollup-sql-builders.mjs)
+ * Domain Intelligence Leaderboard Public Facade (`< 365 LOC`, 0 SCCs):
  * - refreshDomainIntelligenceRollup (re-exported from rollup-refresh-service.mjs)
  * - listDomainsIntelligence (on-the-fly workspace-scoped CTE aggregation, up to 10,000 rows)
  * - listDomainsIntelligenceFast (fast rollup + domain_facts leaderboard with Day-0 fallback,
  *   cold-cache owner self-warming, zero-404 creator status enrichment, and up to 10,000 rows)
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { escapeSqlLike } from './whois-age-service.mjs';
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
 import {
   sqlFrag,
@@ -32,7 +32,7 @@ import {
 } from './domain-official-owners-cache.mjs';
 import { refreshDomainIntelligenceRollup } from './rollup-refresh-service.mjs';
 
-export { buildDomainAggregationCtes, refreshDomainIntelligenceRollup };
+export { refreshDomainIntelligenceRollup };
 
 const MAX_DOMAIN_LIST_LIMIT = 10000;
 
@@ -243,7 +243,7 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
             CASE WHEN r.daily_saves_velocity < 0 THEN NULL::numeric ELSE r.daily_saves_velocity END AS daily_saves_velocity,
             CASE WHEN r.avg_velocity < 0 THEN NULL::numeric ELSE r.avg_velocity END AS avg_velocity,
             r.accounts_count, r.sample_accounts,
-            r.decay_rate_pct, r.arbitrage_score
+            r.decay_rate_pct
           FROM domain_intelligence_rollup r
           WHERE r.workspace_id = ${wid}
             AND r.total_pins >= ${minPins}
@@ -350,6 +350,7 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
 
       return formatDomainsLeaderboardResponse([], { page, limit, includeCatalogOnly: true, cached: true });
     } catch (fastErr) {
+      if (isFatalPgSqlError(fastErr)) throw fastErr;
       console.warn('[listDomainsIntelligenceFast] Rollup query fallback:', fastErr.message);
       if (allowBackgroundRefresh) {
         safeWaitUntil(

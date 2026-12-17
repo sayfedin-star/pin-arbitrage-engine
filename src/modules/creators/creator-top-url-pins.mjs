@@ -5,7 +5,7 @@
  * Re-exported via `creator-top-urls.mjs` to enforce `< 485 LOC` module bounds.
  */
 
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';

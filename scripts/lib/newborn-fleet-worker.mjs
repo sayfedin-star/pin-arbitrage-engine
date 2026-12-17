@@ -5,10 +5,11 @@
  * + Executive Telemetry Summary (`<= 380 LOC`).
  */
 
-import { invalidateWorkspaceEdgeCache } from '../../src/http/security-and-response.mjs';
+import { invalidateWorkspaceEdgeCache, redactSecrets } from '../../src/http/security-and-response.mjs';
 import { jsonbParam } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
-import { runNewbornDiscovery } from '../../src/modules/newborn/orchestrator.mjs';
+import { runNewbornDiscovery } from '../../src/modules/newborn/harvester.mjs';
 import { stampAutomationRunTimestamp } from '../../src/modules/newborn/settings.mjs';
 import { advanceNewbornCadenceAfterRun } from '../../src/modules/newborn/cadence-store.mjs';
 import { getNewbornOverview } from '../../src/modules/newborn/queries.mjs';
@@ -376,10 +377,16 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
           : (Array.isArray(runRow.seed_queries) ? runRow.seed_queries : []);
         await advanceNewbornCadenceAfterRun(sql, {
           workspaceId: wid, folderId: runRow.folder_id ?? null, seedQueries: cadenceQueries, netNewPinsCount: effectiveNetNewPins, nowMs
-        }).catch((cadenceErr) => console.warn('[newborn-fleet-consolidate] advanceNewbornCadenceAfterRun warning:', cadenceErr?.message || String(cadenceErr)));
+        }).catch((cadenceErr) => {
+          if (isFatalPgSqlError(cadenceErr)) throw cadenceErr;
+          console.warn('[newborn-fleet-consolidate] advanceNewbornCadenceAfterRun warning:', redactSecrets(cadenceErr?.message || String(cadenceErr)));
+        });
       }
       await stampAutomationRunTimestamp(sql, 'discovery', new Date(nowMs).toISOString(), { workspaceId: wid })
-        .catch((stampErr) => console.warn('[newborn-fleet-consolidate] stampAutomationRunTimestamp warning:', stampErr?.message || String(stampErr)));
+        .catch((stampErr) => {
+          if (isFatalPgSqlError(stampErr)) throw stampErr;
+          console.warn('[newborn-fleet-consolidate] stampAutomationRunTimestamp warning:', redactSecrets(stampErr?.message || String(stampErr)));
+        });
       await invalidateWorkspaceEdgeCache(wid, 'newborn');
 
       consolidatedRun = {

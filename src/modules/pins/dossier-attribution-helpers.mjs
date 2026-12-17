@@ -1,12 +1,10 @@
 /**
  * src/modules/pins/dossier-attribution-helpers.mjs
  *
- * Pure Dual Attribution (`Saved by` vs `Origin Creator` vs `Official Domain Owner`),
- * Business Creator `Removed · 404` Tombstone projection (`metadata.removed_at` with
- * legacy `deleted_at` / `unavailable_since` fallback), and `domain_summary` builder.
+ * Pure Dual Attribution (`Saved by` vs `Origin Creator` vs `Official Domain Owner`)
+ * and `domain_summary` builder (`< 320 LOC`).
  */
 
-import { parseJsonObject } from '../../utils.mjs';
 import { toNullableNumber as toNullableNum, toNullableInt } from '../../lib/validators.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
@@ -17,136 +15,25 @@ import {
 } from '../../domain/verified-domain-ownership.mjs';
 import { decodeWireTextOnce, isWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
-import { repoSafeIsoDate, decodeSafeOptionalImageUrl } from './dossier-normalizers.mjs';
+import { repoSafeIsoDate } from './dossier-normalizers.mjs';
+import {
+  EMPTY_TOMBSTONE,
+  parseDualAttrJsonObj,
+  detectIsPersonalSignal,
+  resolveCreatorTombstoneStatus,
+  pickFirstTombstone,
+  buildOfficialDomainOwnerObject,
+  buildOriginCreatorObject
+} from './dossier-attribution-profile-helpers.mjs';
 
-const REMOVED_PROFILE_STATUSES = new Set(['removed_404', 'not_found', 'gone']);
-const EMPTY_TOMBSTONE = Object.freeze({ is_removed_404: false, removed_at: null });
-
-export function parseDualAttrJsonObj(raw) {
-  return parseJsonObject(raw, { fallback: null });
-}
-
-function pickFirstValidIso(...candidates) {
-  for (const val of candidates) {
-    if (!val || (typeof val === 'string' && !val.trim())) continue;
-    const iso = repoSafeIsoDate(val);
-    if (iso) return iso;
-  }
-  return null;
-}
-
-export function detectIsPersonalSignal(nonBizPayload, metaObj = null, { allowPinnerMeta = true } = {}) {
-  const nb = parseDualAttrJsonObj(nonBizPayload);
-  if (nb) {
-    if (nb.is_personal_account === true) return true;
-    const cls = String(nb.classification || '').trim().toLowerCase();
-    if (cls === 'personal' || cls === 'non_business') return true;
-    if (nb.is_personal_account === false) return false;
-  }
-  if (metaObj && typeof metaObj === 'object' && !Array.isArray(metaObj)) {
-    if (metaObj.is_personal_account === true || metaObj.is_non_business === true) return true;
-    if (allowPinnerMeta) {
-      const pinnerObj = parseDualAttrJsonObj(metaObj.pinner);
-      if (pinnerObj && (pinnerObj.is_personal_account === true || pinnerObj.is_business_account === false)) return true;
-    }
-    const cls = String(metaObj.account_classification || metaObj.classification || '').trim().toLowerCase();
-    if (cls === 'personal' || cls === 'non_business') return true;
-  }
-  return false;
-}
-
-/**
- * Resolves business creator `Removed · 404` tombstone state.
- * Reads Phase 3A canonical `metadata.removed_at` first, falling back to legacy
- * `metadata.deleted_at` and `metadata.unavailable_since`.
- */
-export function resolveCreatorTombstoneStatus(source = null, explicitMeta = null) {
-  const src = (source && typeof source === 'object' && !Array.isArray(source)) ? source : null;
-  const meta = parseDualAttrJsonObj(explicitMeta !== null && explicitMeta !== undefined ? explicitMeta : src?.metadata);
-  const actStatus = String(src?.activity_status || '').trim().toLowerCase();
-  const srcProfStatus = String(src?.profile_status || '').trim().toLowerCase();
-  const metaProfStatus = String(meta?.profile_status || '').trim().toLowerCase();
-  const isRemoved404 = Boolean(
-    src?.is_removed_404 === true ||
-    actStatus === 'removed_404' ||
-    REMOVED_PROFILE_STATUSES.has(srcProfStatus) ||
-    meta?.is_removed_404 === true ||
-    REMOVED_PROFILE_STATUSES.has(metaProfStatus)
-  );
-  if (!isRemoved404) return { ...EMPTY_TOMBSTONE };
-  return {
-    is_removed_404: true,
-    removed_at: pickFirstValidIso(
-      src?.removed_at, meta?.removed_at, meta?.deleted_at,
-      meta?.unavailable_since, src?.deleted_at, src?.unavailable_since
-    )
-  };
-}
-
-export function pickFirstTombstone(...sources) {
-  for (const src of sources) {
-    if (!src) continue;
-    const resolved = resolveCreatorTombstoneStatus(src, src.metadata);
-    if (resolved.is_removed_404) return resolved;
-  }
-  return { ...EMPTY_TOMBSTONE };
-}
-
-function buildCreatorEntityFlags({
-  is_verified_merchant = false,
-  is_tracked_in_workspace = false,
-  is_tracked = false,
-  has_creator_studio = false,
-  is_campaign_tracked = false,
-  is_watchlisted = false,
-  is_personal_account = false,
-  is_removed_404 = false,
-  profile_status = null,
-  removed_at = null
-}) {
-  const isPersonal = Boolean(is_personal_account || String(profile_status || '').toLowerCase() === 'personal');
-  const isTracked = Boolean(!isPersonal && (has_creator_studio || is_tracked_in_workspace || is_tracked || is_campaign_tracked || is_watchlisted));
-  const isRemoved = Boolean(!isPersonal && (is_removed_404 || String(profile_status || '').toLowerCase() === 'removed_404'));
-  const resolvedProfileStatus = isPersonal ? 'personal' : (isRemoved ? 'removed_404' : 'active');
-  return {
-    is_verified_merchant: Boolean(!isPersonal && is_verified_merchant),
-    has_creator_studio: Boolean(!isPersonal && (has_creator_studio || isTracked)),
-    is_campaign_tracked: Boolean(!isPersonal && is_campaign_tracked),
-    is_watchlisted: Boolean(!isPersonal && is_watchlisted),
-    account_kind: isPersonal ? 'personal' : 'business',
-    profile_status: resolvedProfileStatus,
-    is_tracked_in_workspace: isTracked,
-    is_tracked: isTracked,
-    is_personal_account: isPersonal,
-    is_removed_404: isRemoved,
-    removed_at: isRemoved ? pickFirstValidIso(removed_at) : null
-  };
-}
-
-export function buildOfficialDomainOwnerObject(opts = {}) {
-  const cleanHandle = normalizePinterestUsername(opts.username);
-  if (!cleanHandle) return null;
-  return {
-    username: cleanHandle,
-    full_name: String(opts.full_name || '').trim(),
-    follower_count: Math.max(0, Number(opts.follower_count) || 0),
-    ...buildCreatorEntityFlags(opts)
-  };
-}
-
-export function buildOriginCreatorObject(opts = {}) {
-  const cleanHandle = normalizePinterestUsername(opts.username);
-  if (!cleanHandle) return null;
-  const cleanName = typeof opts.display_name === 'string' && opts.display_name.trim() ? opts.display_name.trim() : null;
-  return {
-    username: cleanHandle,
-    display_name: cleanName,
-    profile_url: `https://www.pinterest.com/${cleanHandle}/`,
-    avatar_url: decodeSafeOptionalImageUrl(opts.avatar_url || ''),
-    follower_count: opts.follower_count !== null && opts.follower_count !== undefined ? toNullableInt(opts.follower_count) : null,
-    ...buildCreatorEntityFlags(opts)
-  };
-}
+export {
+  parseDualAttrJsonObj,
+  detectIsPersonalSignal,
+  resolveCreatorTombstoneStatus,
+  pickFirstTombstone,
+  buildOfficialDomainOwnerObject,
+  buildOriginCreatorObject
+};
 
 function pickMetaUserForHandle(mergedMeta, targetHandle, keys) {
   for (const key of keys) {
@@ -175,8 +62,8 @@ function resolveDistinctOriginCreatorPayload({ originCreatorUsername, savedByUse
     ? { ...EMPTY_TOMBSTONE }
     : pickFirstTombstone(
         matchedOriginProfile,
-        (pin?.origin_creator_profile_status || pin?.origin_creator_activity_status || pin?.origin_creator_profile_metadata)
-          ? { profile_status: pin.origin_creator_profile_status, activity_status: pin.origin_creator_activity_status, deleted_at: pin.origin_creator_deleted_at, metadata: pin.origin_creator_profile_metadata }
+        (pin?.origin_creator_profile_status || pin?.origin_creator_profile_metadata)
+          ? { profile_status: pin.origin_creator_profile_status, deleted_at: pin.origin_creator_deleted_at, metadata: pin.origin_creator_profile_metadata }
           : null,
         preOrigin
       );
@@ -262,11 +149,11 @@ function resolveOfficialDomainOwnerPayload({
     : pickFirstTombstone(
         matchesCreatorProf ? creatorProfile : null,
         matchesOriginProf ? originProfileRaw : null,
-        (matchesSqlOfficial && (pin?.official_owner_profile_status || pin?.official_owner_activity_status || pin?.official_owner_profile_metadata))
-          ? { profile_status: pin.official_owner_profile_status, activity_status: pin.official_owner_activity_status, deleted_at: pin.official_owner_deleted_at, metadata: pin.official_owner_profile_metadata }
+        (matchesSqlOfficial && (pin?.official_owner_profile_status || pin?.official_owner_profile_metadata))
+          ? { profile_status: pin.official_owner_profile_status, deleted_at: pin.official_owner_deleted_at, metadata: pin.official_owner_profile_metadata }
           : null,
-        (matchesVerifiedProf && (pin?.verified_domain_owner_profile_status || pin?.verified_domain_owner_activity_status || pin?.verified_domain_owner_metadata))
-          ? { profile_status: pin.verified_domain_owner_profile_status, activity_status: pin.verified_domain_owner_activity_status, deleted_at: pin.verified_domain_owner_deleted_at, metadata: pin.verified_domain_owner_metadata }
+        (matchesVerifiedProf && (pin?.verified_domain_owner_profile_status || pin?.verified_domain_owner_metadata))
+          ? { profile_status: pin.verified_domain_owner_profile_status, deleted_at: pin.verified_domain_owner_deleted_at, metadata: pin.verified_domain_owner_metadata }
           : null,
         matchesPre ? preOwner : null,
         (savedByUsername && ownerHandle === savedByUsername) ? savedByTombstone : null,
@@ -288,10 +175,6 @@ function resolveOfficialDomainOwnerPayload({
   });
 }
 
-/**
- * Resolves unified dual attribution (`saved_by_*` vs `origin_creator` vs `official_domain_owner`)
- * across `universal_master_pins`, `trends_cache`, and `competitor_profiles`.
- */
 function pickFirstNormalizedHandle(...candidates) {
   for (const raw of candidates) {
     const h = normalizePinterestUsername(raw);
@@ -341,8 +224,8 @@ export function computeDualAttributionPayload({ pin = null, masterRecord = null,
     : Boolean(savedByAttrFlags?.has_creator_studio || pin?.saved_by_is_tracked);
   const savedByIsTracked = Boolean(!savedByIsPersonal && (rawSavedByTracked || Boolean(matchedSaverProfile)));
 
-  const savedByStatus = (pin?.saved_by_profile_status || pin?.saved_by_activity_status || pin?.saved_by_profile_metadata)
-    ? { profile_status: pin.saved_by_profile_status, activity_status: pin.saved_by_activity_status, deleted_at: pin.saved_by_deleted_at, metadata: pin.saved_by_profile_metadata }
+  const savedByStatus = (pin?.saved_by_profile_status || pin?.saved_by_profile_metadata)
+    ? { profile_status: pin.saved_by_profile_status, deleted_at: pin.saved_by_deleted_at, metadata: pin.saved_by_profile_metadata }
     : null;
   const savedByTombstone = savedByIsPersonal
     ? { ...EMPTY_TOMBSTONE }
@@ -388,8 +271,6 @@ export function computeDualAttributionPayload({ pin = null, masterRecord = null,
 
 /**
  * Pure `domain_summary` builder locked to `#19 §6` / `#14 §7`.
- * Authoritatively nullifies rollup & WHOIS/ads telemetry when `is_linkless === true`
- * (preserving exact 12 linkless keys locked by regression suites).
  */
 export function buildDomainSummaryPayload({ pin = null, masterRecord = null, safeCreativeDestUrl = '', creatorProfile = null } = {}) {
   const explicitLinkless = pin?.is_linkless === true || (pin?.is_linkless !== false && masterRecord?.is_linkless === true);

@@ -9,9 +9,9 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
+import { formatPinterestBoardUrl } from '../../src/domain/wire-sanitizer.mjs';
 import {
-  extractPinAnnotationsDetailed,
-  formatPinterestBoardUrl
+  extractPinAnnotationsDetailed
 } from '../../src/modules/newborn/surface-normalizers.mjs';
 import { sanitizeNewbornWireMetadata } from '../../src/modules/newborn/surface-normalizers-helpers.mjs';
 import { formatNewbornWireItem } from '../../src/modules/newborn/provenance-sql-helpers.mjs';
@@ -44,7 +44,7 @@ export async function runNewbornPhase4A5WireSanitizerTests() {
   const validImg = 'https://i.pinimg.com/736x/aa/bb/cc/safe-newborn.jpg';
   const validAvatar = 'https://i.pinimg.com/280x280_RS/aa/bb/chef.jpg';
 
-  assert.equal(formatPinterestBoardUrl('java&#x09;script:alert(1)'), null);
+  assert.equal(formatPinterestBoardUrl('java&#x09;script:alert(1)'), '');
   assert.equal(formatPinterestBoardUrl('/chef/board/'), 'https://www.pinterest.com/chef/board/');
   const extractedAnns = extractPinAnnotationsDetailed({
     annotations_with_links: [
@@ -150,8 +150,8 @@ export async function runNewbornPhase4A6SanitizerAndPromoteTests() {
   const validImg = 'https://i.pinimg.com/736x/aa/bb/safe.jpg';
 
   // 1. Protocol-relative allowlist, recursive *_url/*_link/*_href, malformed JSON fallback & intraday_checkpoints recursion
-  assert.equal(formatPinterestBoardUrl('//evil.example.com/chef/board/'), null);
-  assert.equal(formatPinterestBoardUrl('//pinterest.co.evil.io/chef/board/'), null);
+  assert.equal(formatPinterestBoardUrl('//evil.example.com/chef/board/'), '');
+  assert.equal(formatPinterestBoardUrl('//pinterest.co.evil.io/chef/board/'), '');
   assert.equal(formatPinterestBoardUrl('//www.pinterest.com/chef/board/'), 'https://www.pinterest.com/chef/board/');
   assert.deepEqual(sanitizeNewbornWireMetadata('{invalid-json-javascript:alert(1)'), {});
   const nbMeta = sanitizeNewbornWireMetadata({

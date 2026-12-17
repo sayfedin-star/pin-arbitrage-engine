@@ -8,6 +8,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { extractImageSignature } from '../../domain/normalizers.mjs';
 import { redactKeyword } from '../../lib/ci-redaction.mjs';
 import {
   isPinTombstoned,
@@ -269,7 +270,7 @@ export async function persistSerpTransaction(sql, {
       if (!pid || !Number.isInteger(aRank) || aRank < 1) continue;
       dailyHistoryByKey.set(pid, {
         workspace_id: effectiveWorkspaceId, keyword_id: kid, pin_id: pid,
-        image_signature: null, auth_rank: aRank, guest_rank: null
+        image_signature: extractImageSignature(p), auth_rank: aRank, guest_rank: null
       });
     }
   }
@@ -282,7 +283,7 @@ export async function persistSerpTransaction(sql, {
       if (existing) existing.guest_rank = existing.guest_rank == null ? gRank : Math.min(existing.guest_rank, gRank);
       else dailyHistoryByKey.set(pid, {
         workspace_id: effectiveWorkspaceId, keyword_id: kid, pin_id: pid,
-        image_signature: null, auth_rank: null, guest_rank: gRank
+        image_signature: extractImageSignature(gp), auth_rank: null, guest_rank: gRank
       });
     }
     for (const ug of unresolvedGuestPins) {

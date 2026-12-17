@@ -293,12 +293,12 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
     assert.equal(fSql.calls.length, 2);
 
     for (const call of fSql.calls) {
-      assert.match(call.sql, /inbox_counts AS \([\s\S]*COUNT\(DISTINCT dfp\.pin_id\)::int AS newborn_inbox_count/i);
-      assert.match(call.sql, /wnp\.stage = 'discovered'[\s\S]*campaign_dismissed_pins/i);
+      assert.match(call.sql, /COUNT\(\*\)\s+FILTER\s*\(WHERE is_newborn_inbox\)::int AS newborn_inbox_count/i);
+      assert.match(call.sql, /wnp_inb\.stage = 'discovered'[\s\S]*campaign_dismissed_pins/i);
       assert.match(call.sql, /promoted_counts AS \([\s\S]*COUNT\(DISTINCT[\s\S]*?\)::int AS promoted_ads_count/i);
-      assert.match(call.sql, /LEFT JOIN inbox_counts ic ON ic\.folder_id = f\.id/i);
+      assert.doesNotMatch(call.sql, /\binbox_counts\s+AS\s*\(|\bdead_owned_creator_handles\b/i, 'standalone inbox_counts & dead_owned_creator_handles CTEs must be purged');
       assert.match(call.sql, /LEFT JOIN promoted_counts pc_ads ON pc_ads\.folder_id = f\.id/i);
-      assert.match(call.sql, /COALESCE\(ic\.newborn_inbox_count, 0\)::int AS newborn_inbox_count/i);
+      assert.match(call.sql, /COALESCE\(cs\.newborn_inbox_count, 0\)::int AS newborn_inbox_count/i);
       assert.match(call.sql, /COALESCE\(pc_ads\.promoted_ads_count, 0\)::int AS promoted_ads_count/i);
       assert.doesNotMatch(call.sql, /competitor_board_pins/i, 'folder_pin_sources must exclude catalog competitor_board_pins');
       assert.doesNotMatch(call.sql, /'catalog' AS item_source/i, 'folder_pin_sources must be strictly discovery-only');

@@ -219,9 +219,9 @@ export async function runWave2BPinDossierAndRelatedTests() {
 
   await loadPinSerpCampaignsAndNewborn(provSql, '990011223344', 2);
   const provSqlText = provSql.calls[1]?.sql || '';
-  assert.ok(provSqlText.includes('TRUE AS can_remove'), 'stage=discovered Newborn pins must be removable from Pin Dossier');
-  assert.ok(provSqlText.includes('JOIN tracked_keywords tk_nb') && provSqlText.includes('JOIN keyword_folder_items kfi_tk'), 'unfoldered Newborn pins must attribute campaigns via tracked keyword / root_seed_query');
-  assert.ok(provSqlText.includes('cpgs.seed_pin_id ='), 'related_seed_campaigns must match numeric cpgs.seed_pin_id directly without legacy seed: stripping');
+  assert.ok(provSqlText.includes('kfi_nb') || provSqlText.includes('cpgs_nb') || provSqlText.includes('campaign_dismissed_pins'), 'loadPinSerpCampaignsAndNewborn must enforce K1 workspace-scoped provenance');
+  assert.equal(provSqlText.includes('kf_fb.name = w.seed_query'), false, 'K1 provenance must NEVER fall back to unindexed kf_fb.name = w.seed_query');
+  assert.ok(provSqlText.includes('UNION') && provSqlText.includes('target_sig'), 'daily_serp_history and popular_pins_history must use 2-branch SARGable UNION via target_sig');
 
   // 4. Related Pins Pidgets hydration: batched update, cache invalidation, 0 pins_daily_metrics writes, 'pidgets' CB guard
   const hydSql = createMockSql((q) => {

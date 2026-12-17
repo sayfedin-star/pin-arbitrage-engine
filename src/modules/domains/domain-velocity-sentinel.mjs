@@ -18,8 +18,6 @@ const SAVES_PRESET_MIN_MAP = Object.freeze({
   ge_500k: 500000
 });
 
-const VALID_SAVES_FILTERS = new Set(['all', ...Object.keys(SAVES_PRESET_MIN_MAP)]);
-
 const VELOCITY_PRESET_MIN_MAP = Object.freeze({
   vel_5: 5,
   ge_5: 5,
@@ -119,30 +117,6 @@ export function normalizeRollupVelocity(rawValue) {
   const n = Number(rawValue);
   if (!Number.isFinite(n) || n < 0) return null;
   return n;
-}
-
-/**
- * Normalizes independent cumulative `savesFilter` and `velocityFilter` tokens.
- * Legacy tokens (`vel_5`, `vel_20`) passed via `savesFilter` normalize transparently to
- * `savesFilter = 'all'` + matching `velocityFilter`, UNLESS an explicit non-`'all'`
- * `velocityFilter` overrides it.
- */
-export function normalizeSavesAndVelocityFilters(rawSavesFilter = 'all', rawVelocityFilter = 'all') {
-  const cleanRawSaves = String(rawSavesFilter || 'all').trim().toLowerCase();
-  const cleanRawVel = String(rawVelocityFilter || 'all').trim().toLowerCase();
-  const explicitVelocity = VELOCITY_FILTER_ALIAS_MAP[cleanRawVel] || 'all';
-
-  if (Object.hasOwn(LEGACY_SAVES_VELOCITY_TOKENS, cleanRawSaves)) {
-    return {
-      savesFilter: 'all',
-      velocityFilter: explicitVelocity !== 'all' ? explicitVelocity : LEGACY_SAVES_VELOCITY_TOKENS[cleanRawSaves]
-    };
-  }
-
-  return {
-    savesFilter: VALID_SAVES_FILTERS.has(cleanRawSaves) ? cleanRawSaves : 'all',
-    velocityFilter: explicitVelocity
-  };
 }
 
 /**

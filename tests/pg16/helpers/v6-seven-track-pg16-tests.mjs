@@ -2,7 +2,7 @@
  * tests/pg16/helpers/v6-seven-track-pg16-tests.mjs
  *
  * Real PostgreSQL 16 Integration Proof for the V6 7-Track Overhaul (< 450 LOC):
- *  1. Zero-DDL lock (38 public base tables, 6 canonical migrations).
+ *  1. Zero-DDL lock (38 public base tables, canonical V6 migrations).
  *  2. Track 2: Display-parity `ROUND(..., 1)` numeric domain filters (`minSaves`, `minVelocity`,
  *     AND/OR logic, `-1` sentinel exclusion, legacy presets) across fast rollup & CTE paths.
  *  3. Track 4: Watchlist Zero-DDL watched-domain bridge (verified website + `ws_domain_owners` +
@@ -17,6 +17,7 @@
 import assert from 'node:assert/strict';
 
 import { jsonbParam } from '../../../src/db/client.mjs';
+import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import { createWorkspace } from '../../../src/modules/workspaces/context.mjs';
 import {
@@ -75,7 +76,7 @@ function makeMetricsRecord(username, reach, dReach24, dReach7, views, dViews24, 
     profile_views: views, delta_views_24h: dViews24, views_delta_7d: dViews7,
     total_pins: pins, delta_pins_24h: 0, pins_delta_7d: 0,
     total_boards: boards, delta_boards_24h: 0, boards_delta_7d: 0,
-    follower_count: 50000, following_count: 10, activity_status: 'just now',
+    follower_count: 50000, following_count: 10, profile_status: 'active',
     meta_update: {}, snap_meta: { delta_reach_24h: dReach24 }
   };
 }
@@ -87,7 +88,7 @@ function makeSyncedPayload(cleanUsername, reach, dReach24, views, dViews24, boar
     profileViews: views, deltaViews24h: dViews24, viewsDelta7d: dViews24,
     totalPins: 800, deltaPins24h: 0, pinsDelta7d: 0,
     totalBoards: boards, deltaBoards24h: 0, boardsDelta7d: 0,
-    followers: 40000, following: 5, activityStatus: 'active', metaUpdate: {}, forceRefresh: true
+    followers: 40000, following: 5, profileStatus: 'active', metaUpdate: {}, forceRefresh: true
   };
 }
 
@@ -364,7 +365,7 @@ export async function runV6SevenTrackPg16Tests(sql) {
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migration_count;
   `;
   assert.equal(Number(counts.table_count), 38, 'Zero-DDL invariant: strictly 38 public tables');
-  assert.equal(Number(counts.migration_count), 6, 'Zero-DDL invariant: strictly 6 locked migrations');
+  assert.equal(Number(counts.migration_count), CANONICAL_V6_MIGRATIONS.length, `Zero-DDL invariant: strictly ${CANONICAL_V6_MIGRATIONS.length} locked migrations`);
 
   await withRolledBackTx(sql, testTrack2DomainNumericFilters);
   await withRolledBackTx(sql, testTrack4WatchlistBridgeActivityAndBulk);

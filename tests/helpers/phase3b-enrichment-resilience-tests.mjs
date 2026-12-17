@@ -434,7 +434,9 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
   const probeQ = probeSql.calls[0].sql;
   assert.match(probeQ, /whois_checked_at[\s\S]*INTERVAL '24 hours'[\s\S]*ads_checked_at[\s\S]*INTERVAL '24 hours'/i);
   assert.equal(/whois_checked_at[^)]*60 minutes|ads_checked_at[^)]*60 minutes|INTERVAL '7 days'/i.test(probeQ), false);
-  assert.match(probeQ, /dir\.workspace_id\s*=\s*\$\d+\s+AND\s+dir\.domain\s*<>\s*'uploaded by user'/i);
+  assert.match(probeQ, /dir\.workspace_id\s*=\s*\$\d+/i);
+  assert.ok(/dir\.domain\s*<>\s*(?:'uploaded by user'|\$\d+)/i.test(probeQ) || probeSql.calls[0].values.includes('uploaded by user'));
+  assert.ok(probeSql.calls[0].values.some((v) => v === 'uploaded by user' || (Array.isArray(v) && v.includes('uploaded by user'))));
   assert.equal(/LOWER\s*\(\s*dir\.domain\s*\)/i.test(probeQ), false);
 
   // Layer (d): CLI arg validation fails closed on invalid workspace/folder IDs and preserves strict workspace scoping
@@ -477,10 +479,12 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
   await queryAllowedDomainsInWorkspace(idxSql, ['example.com'], 2);
   await checkPinBackedRollupDue(idxSql, { workspaceId: 2 });
   const eligFrag = domainFactsEligibleCteSql(idxSql, 'example.com', { workspaceId: 2 });
-  assert.match(eligFrag.text, /FROM domain_intelligence_rollup dir[\s\S]*dir\.domain <> 'uploaded by user'/i);
+  assert.match(eligFrag.text, /FROM domain_intelligence_rollup dir/i);
+  assert.ok(/dir\.domain\s*<>\s*(?:'uploaded by user'|\$\d+)/i.test(eligFrag.text));
+  assert.ok(eligFrag.values.some((v) => v === 'uploaded by user' || (Array.isArray(v) && v.includes('uploaded by user'))));
   for (const call of idxSql.calls) {
     if (/domain_intelligence_rollup/i.test(call.sql)) {
-      assert.match(call.sql, /domain\s*<>\s*'uploaded by user'/i);
+      assert.ok((/domain\s*<>\s*\$\d+/i.test(call.sql) && call.values.includes('uploaded by user')) || /domain\s*<>\s*'uploaded by user'/i.test(call.sql));
       assert.equal(/LOWER\s*\(\s*(?:[a-z_]+\.)?domain\s*\)|TRIM\s*\(\s*(?:[a-z_]+\.)?domain\s*\)/i.test(call.sql), false);
     }
   }

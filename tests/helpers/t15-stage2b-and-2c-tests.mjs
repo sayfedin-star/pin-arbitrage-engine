@@ -18,9 +18,9 @@ import { sanitizeWireMetadata } from '../../src/domain/wire-sanitizer.mjs';
 import {
   resolveUrlCookieZone,
   normalizeHeadersToPlainObject as normalizeRouterHeaders,
-  stripAllCookiesFromHeaders,
-  NewbornCookieRouter
-} from '../../src/modules/newborn/cookie-router.mjs';
+  stripAllCookiesFromHeaders
+} from '../../src/core/pinterest/client-transport.mjs';
+import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import { extractAnnotations } from '../../src/core/pinterest/pin-formatter-annotations.mjs';
 import {
   formatPin,

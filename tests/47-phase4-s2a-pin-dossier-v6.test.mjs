@@ -13,7 +13,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { slugifyInterestTerm } from '../src/domain/interest-slug.mjs';
-import { buildDominantCategoryTrees } from '../src/modules/pins/dossier-taxonomy.mjs';
 import { trackRelatedPinCandidatesBatch } from '../src/modules/pins/related-pin-tracker.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
 import {
@@ -106,7 +105,7 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
             dossier: {
               success: true, pin_id: '900000001234', watchlist: { is_watchlisted: true, item_id: 9 },
               creative: { title: 'Synced Loaf', save_count: 500, repin_count: 99, created_at_pinterest: '2026-11-25T14:05:33.000Z' },
-              seo: { dominant_category_trees: [] }, creator_summary: { is_watchlisted: false },
+              seo: { pin_category_rows: [] }, creator_summary: { is_watchlisted: false },
               domain_summary: { is_linkless: false, clean_domain: 'bakingpro.com', has_domain_dossier: true, is_watchlisted: true },
               dual_serp: { ranking_keywords: [] }, trajectory: { daily_rows: [] }, related_pins: { nodes: [], reverse_edges: [] }, campaigns: []
             }
@@ -179,22 +178,6 @@ describe('47. Phase 4 S2A — Dominant Category Tree (Zero Extra Queries), Sync 
     assert.equal(slugifyInterestTerm('Women’s Fall Outfits — 2026'), 'womens-fall-outfits-2026');
     assert.equal(slugifyInterestTerm('Men´s Éclair'), 'mens-eclair');
 
-    const grouped = buildDominantCategoryTrees({
-      visualAnnotations: ['Sourdough Bread', 'Artisan Loaf', 'Kitchen Decor'],
-      taxonomyCacheRows: [
-        { filter_key: 'sourdough-bread', payload: { seo_breadcrumbs: ['Food and Drink', 'Recipes', 'Bread'], internal_search_count: 180000 } },
-        { filter_key: 'artisan-loaf', payload: { seo_breadcrumbs: ['Food and Drink', 'Recipes', 'Bread'], internal_search_count: 90000 } },
-        { filter_key: 'kitchen-decor', payload: { seo_breadcrumbs: ['Home Decor', 'Kitchen'], internal_search_count: 450000 } }
-      ]
-    });
-    assert.equal(grouped[0].root, 'Food and Drink');
-    assert.equal(grouped[0].hit_count, 2);
-    assert.equal(grouped[0].max_search_volume, 180000);
-    assert.deepEqual(grouped[0].matched_annotations, ['Sourdough Bread', 'Artisan Loaf']);
-
-    const fallback = buildDominantCategoryTrees({ taxonomyCacheRows: [], fallbackBreadcrumbs: ['DIY', 'Woodworking'] });
-    assert.equal(fallback[0].path_text, 'DIY > Woodworking');
-
     const sql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
@@ -222,8 +205,9 @@ describe('47. Phase 4 S2A — Dominant Category Tree (Zero Extra Queries), Sync 
       assert.deepEqual(Object.keys(body).sort(), LOCKED_TOP_KEYS);
       assert.equal(body.creative.canonical_has_dossier, false);
       assert.equal(body.domain_summary.has_domain_dossier, false);
-      assert.equal(body.seo.dominant_category_trees[0].path_text, 'Food and Drink > Recipes > Bread');
-      assert.equal(body.seo.dominant_category_trees[0].hit_count, 2);
+      assert.equal('dominant_category_trees' in body.seo, false);
+      assert.ok(Array.isArray(body.seo.pin_category_rows));
+      assert.ok('best_auth_rank' in body.dual_serp && 'popular_pins_keywords' in body.dual_serp);
 
       const nonWsCalls = sql.calls.filter((c) => !/FROM workspaces w/i.test(c.sql));
       assert.equal(nonWsCalls.length, 6, `Expected EXACT 6 DB queries, got ${nonWsCalls.length}`);

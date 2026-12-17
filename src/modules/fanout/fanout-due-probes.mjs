@@ -21,13 +21,14 @@ import {
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
 import {
   canonicalExternalDomainSqlExpr,
-  eligibleExternalDomainWhereSql
-} from '../domains/domain-constants.mjs';
+  eligibleExternalDomainSql
+} from '../../domain/pin-intelligence-domain.mjs';
 import {
   sqlFrag,
   execComposedSql,
-  buildNotDismissedInFolderFrag
+  fragSqlAdapter
 } from '../domains/rollup-workspace-scope.mjs';
+import { campaignNotDismissedPinSql } from '../workspaces/campaign-scope-sql.mjs';
 import { buildWhoisDueWhereFrag, buildAdsDueWhereFrag } from '../domains/enrichment-scope-sql.mjs';
 import {
   buildValidCreatorHandleWhereSql,
@@ -43,11 +44,10 @@ import {
   buildTaxonomyAnnSlugsCtesSql,
   findFirstDueTaxonomyRow
 } from './fanout-taxonomy-due-sql.mjs';
-import { buildNotDismissedInFolderSql } from '../newborn/provenance-sql-helpers.mjs';
 
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
 const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
-const ELIGIBLE_ED_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('ed.domain')]);
+const ELIGIBLE_ED_DOMAIN_FRAG = eligibleExternalDomainSql(fragSqlAdapter, 'ed.domain');
 const fastDomainFrag = (c, fb) => { const col = sqlFrag([c]); return sqlFrag`CASE WHEN ${col} IS NOT NULL AND ${col} <> '' AND LEFT(${col}, 4) <> 'www.' AND ${col} ~ '^[a-z0-9][a-z0-9.-]*[a-z0-9]$' THEN ${col}::text ELSE ${fb} END`; };
 const FAST_UMP_DOMAIN_FRAG = fastDomainFrag('ump.clean_domain', sqlFrag([canonicalExternalDomainSqlExpr('ump.clean_domain')]));
 const FAST_FPD_DOMAIN_FRAG = fastDomainFrag('fpd.domain', sqlFrag([canonicalExternalDomainSqlExpr('fpd.domain')]));
@@ -67,7 +67,7 @@ function serpOwnershipPredSql(sql, wid, fid) {
 
 function buildCreatorSurfacePinsSql(sql, wid, fid) {
   const serpOwn = serpOwnershipPredSql(sql, wid, fid);
-  const wnpDismissedGuard = fid !== null ? sql` AND ${buildNotDismissedInFolderSql(sql, fid, 'wnp')}` : sql``;
+  const wnpDismissedGuard = fid !== null ? sql` AND ${campaignNotDismissedPinSql(sql, wid, fid, 'wnp.pin_id')}` : sql``;
   return sql`
     SELECT ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ${serpOwn}
       AND NOT EXISTS (SELECT 1 FROM ws_ignored kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
@@ -80,7 +80,7 @@ function buildDomainSurfacePinsFrag(wid, fid) {
   const serpOwn = fid !== null
     ? sqlFrag`EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid} AND kfi.keyword_id = ksp.keyword_id AND kfi.is_active = TRUE)`
     : sqlFrag`ksp.keyword_id IN (SELECT wk.keyword_id FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE UNION SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.is_active = TRUE)`;
-  const wnpDismissedGuard = fid !== null ? sqlFrag` AND ${buildNotDismissedInFolderFrag(fid, 'wnp')}` : sqlFrag``;
+  const wnpDismissedGuard = fid !== null ? sqlFrag` AND ${campaignNotDismissedPinSql(fragSqlAdapter, wid, fid, 'wnp.pin_id')}` : sqlFrag``;
   return sqlFrag`
     SELECT ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ${serpOwn}
       AND NOT EXISTS (SELECT 1 FROM ws_ignored kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)

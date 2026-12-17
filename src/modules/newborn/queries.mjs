@@ -5,6 +5,8 @@
  * Migrated 100% onto `workspace_newborn_pins JOIN universal_master_pins` (zero rookie subsystem).
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   SURFACES_CATALOG,
   OFFICIAL_L1_INTERESTS,
@@ -137,7 +139,11 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
     statsPromise,
     includeHighlights ? fetchRecentRuns() : Promise.resolve([]),
     topCandidatesPromise,
-    nextSchedulePromise.catch(() => [])
+    nextSchedulePromise.catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn('[newborn/queries] nextSchedulePromise warning:', redactSecrets(err?.message || String(err)));
+      return [];
+    })
   ]);
   const wsSettings = bundle.wsSettings;
   const [settings, cookieStatus] = await Promise.all([

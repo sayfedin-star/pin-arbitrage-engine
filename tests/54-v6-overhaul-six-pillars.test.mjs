@@ -28,7 +28,7 @@ import { buildPinCategoryRows } from '../src/modules/pins/dossier-taxonomy.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../src/modules/workspaces/seed-ownership-sql.mjs';
 import { formatPinSummary } from '../src/modules/pulse/pulse-payload-sections.mjs';
-import { enforcePulsePayloadByteBudget } from '../src/modules/pulse/pulse-budget.mjs';
+import { enforcePulsePayloadByteBudget } from '../src/modules/pulse/pulse-payload-builder.mjs';
 import { collectPriorityTermsForScope } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { DEFAULT_WORKSPACE_SETTINGS, normalizeTaxonomyInteractiveSyncLimit } from '../src/modules/workspaces/settings-helpers.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';

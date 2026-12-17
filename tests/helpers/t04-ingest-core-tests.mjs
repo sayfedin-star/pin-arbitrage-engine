@@ -11,6 +11,8 @@ import { syncPinAcrossAllFourPillars } from '../../src/modules/pins/four-pillar-
 import { prepareBatchIngestionPayload } from '../../src/modules/pins/ingest-normalizer.mjs';
 import { normalizeCandidateForMasterIngest } from '../../src/modules/keywords/campaign-enrollment.mjs';
 import { formatPin } from '../../src/core/pinterest/pins.mjs';
+import { buildRichPinMetadataPayload } from '../../src/domain/pin-intelligence-meta.mjs';
+import { normalizeSurfaceCandidatePin } from '../../src/modules/newborn/surface-normalizers.mjs';
 import { slugifyInterestTerm } from '../../src/domain/interest-slug.mjs';
 import { extractIdeaIdFromUrl } from '../../src/core/pinterest/pin-formatter-annotations.mjs';
 import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';
@@ -62,6 +64,10 @@ export async function runIngestBatchSnowflakeDedupeTests() {
   assert.ok(
     umpQuery.sql.includes("ARRAY['rich_metadata','story_pin_data','carousel_data','embed_data','native_pin_stats','pin_join_annotations','shopping_data','videos','images','raw_pin']::text[]"),
     'Upsert must strip all 10 TOAST blob keys from existing metadata'
+  );
+  assert.ok(
+    umpQuery.sql.includes("'board_id','is_product','is_video','is_repin','root_pin_id'"),
+    'Upsert must strip all 24 FORBIDDEN_UMP_METADATA_KEYS (including mirror keys) from metadata'
   );
   assert.ok(
     umpQuery.sql.includes("universal_master_pins.metadata->'reactions' <> '{}'::jsonb"),
@@ -166,7 +172,7 @@ export async function runNormalizeCandidateForMasterTests() {
   assert.ok(umpQuery);
   const persistedRow = JSON.parse(String(umpQuery.values[0]))[0];
   for (const [k, expected] of Object.entries({
-    pin_id: '523456789012345678', root_age_verified: true, root_pin_id: '523456789012345678',
+    pin_id: '523456789012345678', root_age_verified: true, root_pin_id: null, canonical_pin_id: null,
     is_repin: false, upload_provenance: 'SHARE_EXTENSION_IOS', is_linkless: true, is_carousel: true,
     has_ai_disclosure: true, board_url: 'https://www.pinterest.com/chef_origin/fall-soups/',
     pinner_username: 'chef_origin', origin_creator_username: 'chef_origin'
@@ -175,12 +181,16 @@ export async function runNormalizeCandidateForMasterTests() {
   }
   assert.equal(persistedRow.metadata?.deep_dna_checked_at, deepCheckedIso);
 
-  // formatPin infers root_age_verified=true on original non-repin pins, false on unverified repins
+  // formatPin infers root_age_verified=true on original non-repin pins (non-self root_pin_id=null), false on unverified repins
   const baseFmt = { created_at: 'Mon, 16 Nov 2026 12:00:00 +0000', origin_pinner: { username: 'origchef' }, repin_count: 20, aggregated_pin_data: { aggregated_stats: { saves: 80 } } };
-  const originalFormatted = formatPin({ ...baseFmt, id: '623456789012345678', title: 'Original Autumn Soup', is_repin: false, pinner: { username: 'origchef' } });
-  assert.deepEqual([originalFormatted.root_age_verified, originalFormatted.root_pin_id], [true, '623456789012345678']);
+  const originalFormatted = formatPin({ ...baseFmt, id: '623456789012345678', canonical_pin_id: '623456789012345678', title: 'Original Autumn Soup', is_repin: false, pinner: { username: 'origchef' } });
+  assert.deepEqual([originalFormatted.root_age_verified, originalFormatted.root_pin_id, originalFormatted.canonical_pin_id], [true, null, null]);
   const repinFormatted = formatPin({ ...baseFmt, id: '623456789012345679', title: 'Repinned Soup', is_repin: true, canonical_pin_id: '623456789012345678', pinner: { username: 'repinner1' } });
-  assert.equal(repinFormatted.root_age_verified, false);
+  assert.deepEqual([repinFormatted.root_age_verified, repinFormatted.canonical_pin_id], [false, '623456789012345678']);
+  const selfSurface = normalizeSurfaceCandidatePin({ id: '623456789012345678', canonical_pin_id: '623456789012345678', title: 'Self Surface' });
+  assert.equal(selfSurface.canonical_pin_id, null);
+  assert.equal(buildRichPinMetadataPayload({ pin_id: '623456789012345678', canonical_pin_id: '623456789012345678' }).canonical_pin_id, undefined);
+  assert.equal(buildRichPinMetadataPayload({ pin_id: '623456789012345679', canonical_pin_id: '623456789012345678' }).canonical_pin_id, '623456789012345678');
 
   // prepareBatchIngestionPayload infers root_age_verified=true ONLY with explicit is_repin=false; shallow omitted is_repin stays false
   const basePrep = { created_at_pinterest: '2026-11-16T12:00:00.000Z', save_count: 50, has_explicit_saves: true };
@@ -192,7 +202,7 @@ export async function runNormalizeCandidateForMasterTests() {
   ], { pillar: 'keyword' });
 
   const byPinId = new Map(prepared.rows.map((r) => [r.pin_id, r]));
-  assert.deepEqual([byPinId.get('723456789012345678')?.root_age_verified, byPinId.get('723456789012345678')?.root_pin_id], [true, '723456789012345678']);
+  assert.deepEqual([byPinId.get('723456789012345678')?.root_age_verified, byPinId.get('723456789012345678')?.root_pin_id], [true, null]);
   assert.equal(byPinId.get('723456789012345679')?.root_age_verified, false);
   assert.equal(byPinId.get('723456789012345680')?.root_age_verified, true);
   assert.equal(byPinId.get('723456789012345681')?.root_age_verified, false, 'Shallow grid pin with omitted is_repin must NOT infer root_age_verified=true');

@@ -391,11 +391,13 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
     assert.equal(/workspace_newborn_pins|candidate_graph_nodes/i.test(activeSerpSql), false);
 
     const vaultCovSql = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { wid: 1, fid: 5, plan: planRelOn, surface: 'displaced_vault' }));
-    assert.match(vaultCovSql, /ksp\.is_displaced\s*=\s*TRUE\s+OR\s+EXISTS[\s\S]*NOT\s+ump_s\.pin_status\s*=\s*'live'/i);
+    assert.match(vaultCovSql, /ksp\.is_displaced\s*=\s*TRUE/i);
+    assert.match(vaultCovSql, /surface_name\s*=\s*'displaced_vault'/i);
+    assert.match(vaultCovSql, /surface_name\s*=\s*'active_serp'[\s\S]*NOT\s*\([\s\S]*pin_status\s*=\s*'live'/i);
 
     const vaultScrapeSql = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { wid: 1, fid: 5, plan: planRelOn, surface: 'displaced_vault', dueForScrapeOnly: true }));
-    assert.match(vaultScrapeSql, /ksp\.is_displaced\s*=\s*TRUE\s+AND\s+EXISTS/i);
-    assert.match(vaultScrapeSql, /ump_live/i);
+    assert.match(vaultScrapeSql, /ksp\.is_displaced\s*=\s*TRUE/i);
+    assert.match(vaultScrapeSql, /pin_status\s*=\s*'live'/i);
 
     const newbornSql = await renderSqlFrag((s) => buildScopePinsUnionSql(s, { kind: 'campaign', workspaceId: 1, folderId: 5, surface: 'newborn' }));
     assert.match(newbornSql, /workspace_newborn_pins/i);
@@ -434,5 +436,18 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
       return s`WITH ${cte} SELECT * FROM ann_slugs`;
     });
     assert.equal(/ump\.is_repin\s+IS\s+NOT\s+TRUE\s+AND\s+\(ump\.metadata\s+IS\s+NULL/i.test(annVaultCte), false);
+
+    // K1 fast-path parity: related w/ !hasSeeds && !hasTracked emits WHERE FALSE (0 SERP leak), and displaced_vault coverage preserves Active SERP resurrection
+    const fpNoRelPlan = {
+      active: true, includeRelated: true, activeFolderIds: [5], activeFolderKeywordIds: [11], folderKeywordIds: [11],
+      presence: { hasIgnoredPins: false, hasDismissedPins: true, hasCrawledSeeds: false, hasNewbornPins: false, hasTrackedPins: false }
+    };
+    for (const args of [{ wid: 1, fid: 5 }, { wid: 1 }]) {
+      const fpRelSql = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { ...args, plan: fpNoRelPlan, surface: 'related' }));
+      assert.match(fpRelSql, /WHERE\s+FALSE/i);
+      assert.equal(/keyword_serp_positions/i.test(fpRelSql), false);
+      const fpVaultCov = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { ...args, plan: fpNoRelPlan, surface: 'displaced_vault' }));
+      assert.match(fpVaultCov, /ksp\.is_displaced\s*=\s*FALSE\s+OR\s+NOT\s+EXISTS\s*\([\s\S]*campaign_dismissed_pins/i);
+    }
   });
 });

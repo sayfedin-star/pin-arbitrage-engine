@@ -14,10 +14,8 @@ import {
   syncCompetitorProfile,
   trackCompetitor
 } from '../../src/modules/creators/competitors-crud.mjs';
-import {
-  deriveBrandPreviewAlias,
-  getCompetitorDetail
-} from '../../src/modules/creators/creator-detail-service.mjs';
+import { getCompetitorDetail } from '../../src/modules/creators/creator-detail-service.mjs';
+import { deriveBrandPreviewAliasForDomain } from '../../src/modules/creators/creator-verified-domains-sql.mjs';
 import { computePinStage } from '../../src/modules/creators/creator-pins-list.mjs';
 import { syncCompetitorPins } from '../../src/modules/creators/creator-ingest.mjs';
 import { qualifyPin } from '../../src/domain/normalizers.mjs';
@@ -70,7 +68,7 @@ export async function runDeadCreatorPurgeTests() {
 
   // 1b. Confirmed 404/410 on enrolled business creators is strictly non-destructive (Removed · 404 tombstone, 0 DELETEs)
   const tombSql = createMockSql((q, vals) => {
-    if (/UPDATE competitor_profiles AS cp/i.test(q) && /activity_status\s*=\s*'removed_404'/i.test(q)) {
+    if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
       return (Array.isArray(vals[2]) ? vals[2] : []).map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T00:00:00.000Z' }));
     }
     return [];
@@ -208,7 +206,7 @@ export async function runMetadataAndEntityGuardsTests() {
     delta_boards_24h: 0,
     boards_delta_7d: 0,
     follower_count: 500,
-    activity_status: 'active',
+    profile_status: 'active',
     tracking_mode: 'full',
     custom_label: '',
     meta_update: { last_mode: 'A' }
@@ -232,9 +230,9 @@ export async function runMetadataAndEntityGuardsTests() {
 }
 
 export async function runSeedsAndHelpersTests() {
-  assert.equal(deriveBrandPreviewAlias('https://www.foodstudio.com/recipes'), 'preview_foodstudio_com');
-  assert.equal(deriveBrandPreviewAlias('spiceupbites.com'), 'preview_spiceupbites_com');
-  assert.equal(deriveBrandPreviewAlias('invalid'), '');
+  assert.equal(deriveBrandPreviewAliasForDomain('https://www.foodstudio.com/recipes'), 'preview_foodstudio_com');
+  assert.equal(deriveBrandPreviewAliasForDomain('spiceupbites.com'), 'preview_spiceupbites_com');
+  assert.equal(deriveBrandPreviewAliasForDomain('invalid'), '');
 
   assert.equal(computePinStage(0.2, 0, 30), 'DORMANT');
   assert.equal(computePinStage(1.0, -5, 30), 'COOLING');

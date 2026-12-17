@@ -176,7 +176,7 @@ describe('100.2 Track 7 — All 6+ SQL Upsert/Batch-Update Loophole Closures & M
 
     // 2. SQL Path #1: trackCompetitor (competitors-profile-sync.mjs -> competitors-profile-upsert-sql.mjs)
     const trackSql = createMockSql((q) => {
-      if (/SELECT id, (?:profile_status, )?activity_status, monthly_reach/i.test(q)) return [{ id: 10, monthly_reach: 33_057_918, profile_views: 60_154_441 }];
+      if (/SELECT id, profile_status, monthly_reach/i.test(q)) return [{ id: 10, monthly_reach: 33_057_918, profile_views: 60_154_441 }];
       if (/INSERT INTO competitor_profiles/i.test(q)) return [{ id: 10, username: 'giant_track', monthly_reach: 33_057_918, profile_views: 60_154_441 }];
       return [];
     });
@@ -209,7 +209,7 @@ describe('100.2 Track 7 — All 6+ SQL Upsert/Batch-Update Loophole Closures & M
     await upsertCreatorProfileMetricsBatch(batchSql, [{
       username: 'batch_giant', display_name: 'Batch Giant', monthly_reach: 10_000_000, delta_reach_24h: 0, reach_delta_7d: 0,
       profile_views: 10_000_001, delta_views_24h: 0, views_delta_7d: 0, total_pins: 100, delta_pins_24h: 0, pins_delta_7d: 0,
-      total_boards: 12, delta_boards_24h: 0, boards_delta_7d: 0, follower_count: 1000, following_count: 50, activity_status: 'active', meta_update: {}, snap_meta: {}
+      total_boards: 12, delta_boards_24h: 0, boards_delta_7d: 0, follower_count: 1000, following_count: 50, profile_status: 'active', meta_update: {}, snap_meta: {}
     }]);
     const batchProfCall = batchSql.calls.find((c) => /INSERT INTO competitor_profiles/i.test(c.sql));
     const batchSnapCall = batchSql.calls.find((c) => /INSERT INTO competitor_history_snapshots/i.test(c.sql));
@@ -221,7 +221,7 @@ describe('100.2 Track 7 — All 6+ SQL Upsert/Batch-Update Loophole Closures & M
     await flushCreatorProfilesChunk(velCtxSql, [{
       competitor_id: 13, display_name: 'Vel Giant', monthly_reach: 10_000_000, delta_reach_24h: 0, reach_delta_7d: 0,
       profile_views: 10_000_001, delta_views_24h: 0, views_delta_7d: 0, total_pins: 200, delta_pins_24h: 0, pins_delta_7d: 0,
-      total_boards: 18, delta_boards_24h: 0, boards_delta_7d: 0, follower_count: 5000, following_count: 10, activity_status: 'active', meta_update: {}
+      total_boards: 18, delta_boards_24h: 0, boards_delta_7d: 0, follower_count: 5000, following_count: 10, profile_status: 'active', meta_update: {}
     }]);
     assertDualClampGuard(velCtxSql.calls[0].sql, velCtxSql.calls[0].values, 'flushCreatorProfilesChunk');
 

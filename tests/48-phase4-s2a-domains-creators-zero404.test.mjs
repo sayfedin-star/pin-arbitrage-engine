@@ -11,8 +11,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { buildDomainAggregationCtes } from '../src/modules/domains/rollup-sql-builders.mjs';
 import {
-  buildDomainAggregationCtes,
   listDomainsIntelligence,
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
@@ -298,8 +298,8 @@ describe('48.3 Creator Studio Total Catalog Saves & Repins KPIs + Zero-404 APIs'
     assert.equal(fListed.find((c) => c.username === 'c_two').has_domain_dossier, false);
 
     const fDisc = await listFolderCreatorsWithDiscovery(listSql, 5, { workspaceId: 2 });
-    assert.equal(fDisc.all_creators.find((c) => c.username === 'c_one').has_domain_dossier, true);
-    assert.equal(fDisc.all_creators.find((c) => c.username === 'c_two').has_domain_dossier, false);
+    assert.equal(fDisc.creators.find((c) => c.username === 'c_one').has_domain_dossier, true);
+    assert.equal(fDisc.creators.find((c) => c.username === 'c_two').has_domain_dossier, false);
 
     const topUrls = await getTopDestinationUrls(listSql, 1, { workspaceId: 2 });
     assert.equal(topUrls.urls.find((u) => u.domain === 'athleticlift.com').has_domain_dossier, false);

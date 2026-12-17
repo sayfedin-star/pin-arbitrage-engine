@@ -7,6 +7,7 @@
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { parseJsonObject } from '../../utils.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import {
@@ -23,20 +24,6 @@ import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 
 const CLEAN_CREATOR_EXPR = "LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))";
-
-function parseMetaObj(raw) {
-  if (!raw) return {};
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    try {
-      const p = JSON.parse(raw);
-      return p && typeof p === 'object' && !Array.isArray(p) ? p : {};
-    } catch (_) {
-      return {};
-    }
-  }
-  return {};
-}
 
 export function deriveBrandPreviewAliasForDomain(domain) {
   const clean = toSafePrimitiveString(domain)
@@ -67,7 +54,7 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
   const cleanUsername = normalizePinterestUsername(username);
   const safeWid = parsePositiveWorkspaceId(wid);
   const numericCompId = Number.isInteger(Number(compId)) && Number(compId) > 0 ? Number(compId) : null;
-  const meta = parseMetaObj(metadata);
+  const meta = parseJsonObject(metadata, { fallback: {} });
   const metadataClaimed = Array.isArray(meta.claimed_domains) ? meta.claimed_domains : [];
   const preResolved = resolveCreatorVerifiedDomains({
     username: cleanUsername,
@@ -183,7 +170,7 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
           LIMIT 50;
         `
       ]);
-      const cachePayload = cacheRows?.[0] ? parseMetaObj(cacheRows[0].payload) : null;
+      const cachePayload = cacheRows?.[0] ? parseJsonObject(cacheRows[0].payload, { fallback: null }) : null;
       if (Array.isArray(cachePayload?.by_creator?.[cleanUsername])) {
         cachedDomains = cachePayload.by_creator[cleanUsername];
       }

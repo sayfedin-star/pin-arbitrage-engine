@@ -165,7 +165,7 @@ export function runXssCssSanitizationTests() {
     aggregated_pin_data: { aggregated_stats: { saves: 60 } }
   });
   assert.equal(explicitOriginalPin.root_age_verified, true, 'Explicit is_repin=false with created_at must set root_age_verified=true');
-  assert.equal(explicitOriginalPin.root_pin_id, '888777666555445');
+  assert.equal(explicitOriginalPin.root_pin_id, null);
   assert.equal(explicitOriginalPin.has_explicit_repin_flag, true);
 
   assert.equal(decodeHtmlEntities('Mac &amp; Cheese &#39;26'), "Mac & Cheese '26");

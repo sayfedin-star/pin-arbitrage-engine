@@ -11,7 +11,7 @@ import { getKeywordSERPComparison } from '../../src/modules/keywords/serp-dossie
 import { runModularKeywordIntake } from '../../src/modules/keywords/intake-orchestrator.mjs';
 import { clearInterestVolumeCaches } from '../../src/modules/keywords/trends-service.mjs';
 import { querySinglePassBreakoutRadar } from '../../src/modules/pulse/pulse-single-pass-sql.mjs';
-import { mergePinIntoMap } from '../../src/modules/pulse/pulse-normalizers.mjs';
+import { sanitizeWinningPinRow } from '../../src/modules/pulse/pulse-single-pass-helpers.mjs';
 import { formatPinSummary, assemblePulsePayload } from '../../src/modules/pulse/pulse-payload-builder.mjs';
 import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
 import { runStage0KeywordExpansions } from '../../scripts/lib/keyword-fleet-expansion.mjs';
@@ -58,10 +58,8 @@ export async function runPhase4A2SerpDisplacedXssTests() {
   const radarOut = await querySinglePassBreakoutRadar(pulseQuerySql, { wid: 1, folderIdNum: null, windowParam: '24h' });
   assert.deepEqual([radarOut.winningPins[0].destination_url, radarOut.winningPins[0].title, radarOut.winningPins[0].board_name], ['', 'Pulse & Glow®', 'Home & Kitchen']);
 
-  // 3. pulse-normalizers.mjs & pulse-payload-builder.mjs
-  const pm = new Map();
-  mergePinIntoMap(pm, { pin_id: '950000000003', title: 'Creamy &amp; Tangy&#174;', board_name: 'Soups &amp; Stews', description: 'Fast &amp; Fresh', destination_url: xssUrl, domain: 'blog.com', save_count: 300 }, 'active_serp');
-  const mergedPin = pm.get('950000000003');
+  // 3. pulse-single-pass-helpers.mjs & pulse-payload-builder.mjs
+  const mergedPin = sanitizeWinningPinRow({ pin_id: '950000000003', title: 'Creamy &amp; Tangy&#174;', board_name: 'Soups &amp; Stews', description: 'Fast &amp; Fresh', destination_url: xssUrl, domain: 'blog.com', save_count: 300, is_hydrated: true });
   assert.deepEqual([mergedPin.destination_url, mergedPin.title, mergedPin.board_name, mergedPin.description], ['', 'Creamy & Tangy®', 'Soups & Stews', 'Fast & Fresh']);
 
   const summary = formatPinSummary({ pin_id: '950000000004', title: 'Herb &amp; Lemon&#174;', board_name: 'Dinner &amp; Sides', domain: 'blog.com', destination_url: xssUrl, save_count: 200 });

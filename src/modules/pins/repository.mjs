@@ -1,26 +1,19 @@
 /**
  * src/modules/pins/repository.mjs
  *
- * Layer L3 Atomic Batch Writer (`ingestPinsBatch` - Unified CTE SSOT, `< 360 LOC`).
- * Upserts `universal_master_pins` (all 13 canonical structural DNA columns, `has_explicit_repins`
- * DB guard, L0 `title_tier` ON CONFLICT healing, false `idea_pin` healing),
- * `pins_daily_metrics` (via `repository-daily-metrics.mjs`), `keyword_serp_positions`,
- * and `competitor_board_pins` in a single atomic transaction.
+ * Layer L3 Atomic Batch Writer (`ingestPinsBatch` - Unified CTE SSOT, `< 100 LOC`).
+ * Orchestrates `universal_master_pins`, `pins_daily_metrics`, `keyword_serp_positions`,
+ * `competitor_board_pins`, and K7 4-table guest signature promotion in a single transaction.
  */
 
-import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
-import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
-import { FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.mjs';
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { prepareBatchIngestionPayload } from './ingest-normalizer.mjs';
 import {
   displaceTombstonedSerpPositionsTx,
   applyLiveTombstoneOverrides
 } from './tombstone.mjs';
-import { buildUmpMetadataOnConflictSql } from './repository-helpers.mjs';
-import {
-  buildPinIngestVelocityCtesSql,
-  buildUpsertDailyMetricsCteSql
-} from './repository-daily-metrics.mjs';
+import { executeUmpUpsertBatchSql } from './repository-upsert-sql.mjs';
 import {
   upsertSerpPositionsBatch,
   upsertCompetitorBoardPinsBatch,
@@ -53,290 +46,9 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
 
   const isLiveSync = Boolean(options.isLiveSync);
   applyLiveTombstoneOverrides(pins, rows, { isLiveSync });
-  const stripForbiddenMetaFrag = makeRawSqlFragment(
-    sql,
-    `ARRAY['has_explicit_repin_flag',${[...FORBIDDEN_UMP_METADATA_KEYS, 'delta_saves_24h', 'delta_repins_24h'].map((k) => `'${k}'`).join(',')}]::text[]`
-  );
 
   const executeAtomicBatch = async (tx) => {
-    const res = rows.length > 0 ? await tx`
-      WITH ${buildPinIngestVelocityCtesSql(tx, rows)},
-      upsert_pins AS (
-        INSERT INTO universal_master_pins (
-          pin_id, creator_username, pinner_username, origin_creator_username,
-          board_id, board_name, board_slug, board_url, board_order_modified_at,
-          title, domain, clean_domain, destination_url, is_linkless,
-          image_url, description, alt_text, dominant_color, visual_annotations, created_at_pinterest,
-          save_count, repin_count, comment_count, share_count, reaction_count, is_hydrated,
-          daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h,
-          gains_5d, gains_7d, gains_10d, gains_15d,
-          is_product, is_video, is_carousel, has_ai_disclosure, is_repin,
-          creation_method, upload_provenance, image_signature, seo_noindex_reason,
-          canonical_pin_id, root_pin_id, root_age_verified,
-          first_discovered_pillar, first_discovered_at, last_scraped_at, updated_at, pin_status, deleted_at, metadata
-        )
-        SELECT
-          cb.pin_id, cb.creator_username, cb.pinner_username, cb.origin_creator_username,
-          cb.board_id, cb.board_name, cb.board_slug, cb.board_url,
-          NULLIF(TRIM(cb.board_order_modified_at), '')::timestamptz,
-          cb.title, NULLIF(BTRIM(cb.domain), ''), NULLIF(BTRIM(cb.clean_domain), ''),
-          cb.destination_url, COALESCE(cb.is_linkless, FALSE),
-          cb.image_url, cb.description, cb.alt_text, cb.dominant_color, cb.visual_annotations,
-          NULLIF(TRIM(cb.created_at_pinterest), '')::timestamptz,
-          cb.effective_save_count, cb.effective_repin_count, cb.effective_comment_count, cb.effective_share_count, cb.effective_reaction_count,
-          cb.effective_is_hydrated,
-          cb.effective_save_velocity, cb.effective_repin_velocity, cb.true_delta_saves_24h, cb.true_delta_repins_24h,
-          cb.effective_gains_5d, cb.effective_gains_7d, cb.effective_gains_10d, cb.effective_gains_15d,
-          COALESCE(cb.is_product, FALSE), COALESCE(cb.is_video, FALSE), COALESCE(cb.is_carousel, FALSE),
-          COALESCE(cb.has_ai_disclosure, FALSE), COALESCE(cb.is_repin, FALSE),
-          cb.creation_method, COALESCE(NULLIF(TRIM(cb.upload_provenance), ''), 'UNKNOWN'),
-          cb.image_signature, NULLIF(TRIM(cb.seo_noindex_reason), ''),
-          NULLIF(TRIM(cb.canonical_pin_id), ''), NULLIF(TRIM(cb.root_pin_id), ''), COALESCE(cb.root_age_verified, FALSE),
-          cb.first_discovered_pillar, NOW(),
-          CASE WHEN cb.was_live_scraped = TRUE THEN NOW() ELSE NULL END,
-          NOW(), cb.pin_status, cb.effective_deleted_at, cb.effective_metadata
-        FROM computed_batch cb
-        ORDER BY cb.pin_id ASC
-        ON CONFLICT (pin_id) DO UPDATE SET
-          creator_username = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' OR EXCLUDED.pin_status <> 'live' THEN universal_master_pins.creator_username
-            WHEN COALESCE(NULLIF(EXCLUDED.origin_creator_username, ''), NULLIF(universal_master_pins.origin_creator_username, '')) IS NOT NULL
-              THEN COALESCE(NULLIF(EXCLUDED.origin_creator_username, ''), NULLIF(universal_master_pins.origin_creator_username, ''))
-            WHEN (
-              CASE
-                WHEN COALESCE(EXCLUDED.metadata->>'has_explicit_repin_flag', '') = 'true' THEN COALESCE(EXCLUDED.is_repin, FALSE)
-                ELSE (universal_master_pins.is_repin OR COALESCE(EXCLUDED.is_repin, FALSE))
-              END
-            ) THEN NULL
-            ELSE COALESCE(
-              NULLIF(EXCLUDED.creator_username, ''),
-              NULLIF(universal_master_pins.creator_username, ''),
-              CASE
-                WHEN COALESCE(EXCLUDED.metadata->>'has_explicit_repin_flag', '') = 'true' AND COALESCE(EXCLUDED.is_repin, FALSE) = FALSE
-                  THEN COALESCE(NULLIF(EXCLUDED.pinner_username, ''), NULLIF(universal_master_pins.pinner_username, ''))
-                ELSE NULL
-              END
-            )
-          END,
-          pinner_username = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.pinner_username ELSE COALESCE(NULLIF(EXCLUDED.pinner_username, ''), universal_master_pins.pinner_username) END,
-          origin_creator_username = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.origin_creator_username ELSE COALESCE(NULLIF(EXCLUDED.origin_creator_username, ''), universal_master_pins.origin_creator_username) END,
-          board_id = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.board_id ELSE COALESCE(NULLIF(EXCLUDED.board_id, ''), universal_master_pins.board_id) END,
-          board_name = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.board_name ELSE COALESCE(NULLIF(EXCLUDED.board_name, ''), universal_master_pins.board_name) END,
-          board_slug = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.board_slug ELSE COALESCE(NULLIF(EXCLUDED.board_slug, ''), universal_master_pins.board_slug) END,
-          board_url = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.board_url ELSE COALESCE(NULLIF(EXCLUDED.board_url, ''), universal_master_pins.board_url) END,
-          board_order_modified_at = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.board_order_modified_at ELSE COALESCE(EXCLUDED.board_order_modified_at, universal_master_pins.board_order_modified_at) END,
-          title = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.title
-            WHEN EXCLUDED.title IS NOT NULL AND BTRIM(EXCLUDED.title) <> ''
-             AND EXCLUDED.title !~* '(^|\\s)(Inspiration|Idea)$'
-             AND EXCLUDED.title !~* '^(Untitled(\\s+Pin)?|Pin(\\s*#?\\s*\\w+)?|Pinterest\\s+(Visual\\s+Guide|Pin\\s+Idea))$'
-             AND (
-               universal_master_pins.title IS NULL
-               OR BTRIM(universal_master_pins.title) = ''
-               OR universal_master_pins.title ~ '^[\\s.,!?:;\\-_~|•·/\\\\()\\[\\]{}]+$'
-               OR universal_master_pins.title ~* '^(Untitled(\\s+Pin)?|Pin(\\s*#?\\s*\\w+)?|Pinterest\\s+(Visual\\s+Guide|Pin\\s+Idea))$'
-               OR universal_master_pins.title ~* '(^|\\s)(Inspiration|Idea)$'
-               OR universal_master_pins.title ~* '^(this\\s+is\\s+)?(an?\\s+)?(close[- ]?up\\s+|overhead\\s+|top[- ]?down\\s+)?(image|photo|picture|photograph|collage|screenshot|poster|infographic)\\s+(of|with|showing|featuring|depicting|containing)\\b'
-               OR universal_master_pins.title ~* '^(someone|a\\s+person|a\\s+woman|a\\s+man|hands?)\\s+(is\\s+|are\\s+)?(holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing)\\b'
-               OR (CASE WHEN (EXCLUDED.metadata->>'title_tier') ~ '^\\d+$' THEN (EXCLUDED.metadata->>'title_tier')::int ELSE 0 END)
-                  >= (CASE WHEN (universal_master_pins.metadata->>'title_tier') ~ '^\\d+$' THEN (universal_master_pins.metadata->>'title_tier')::int ELSE 0 END)
-             )
-            THEN EXCLUDED.title
-            ELSE COALESCE(NULLIF(universal_master_pins.title, ''), EXCLUDED.title)
-          END,
-          domain = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.domain
-            WHEN NULLIF(BTRIM(EXCLUDED.domain), '') IS NOT NULL
-             AND LOWER(BTRIM(EXCLUDED.domain)) NOT IN ('uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost')
-             AND LOWER(BTRIM(EXCLUDED.domain)) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
-            THEN EXCLUDED.domain
-            ELSE universal_master_pins.domain
-          END,
-          clean_domain = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.clean_domain
-            WHEN NULLIF(BTRIM(EXCLUDED.clean_domain), '') IS NOT NULL
-             AND LOWER(BTRIM(EXCLUDED.clean_domain)) NOT IN ('uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost')
-             AND LOWER(BTRIM(EXCLUDED.clean_domain)) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
-            THEN EXCLUDED.clean_domain
-            ELSE universal_master_pins.clean_domain
-          END,
-          destination_url = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.destination_url
-            ELSE COALESCE(NULLIF(BTRIM(EXCLUDED.destination_url), ''), universal_master_pins.destination_url)
-          END,
-          is_linkless = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.is_linkless
-            WHEN NULLIF(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')), '') IS NOT NULL
-             AND LOWER(COALESCE(SUBSTRING(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')) FROM '^https?://(?:www\\.)?([^/?#:\\s]+)'), '')) <> ''
-             AND LOWER(SUBSTRING(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')) FROM '^https?://(?:www\\.)?([^/?#:\\s]+)')) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
-            THEN FALSE
-            WHEN NULLIF(BTRIM(COALESCE(
-              CASE
-                WHEN NULLIF(BTRIM(EXCLUDED.clean_domain), '') IS NOT NULL
-                 AND LOWER(BTRIM(EXCLUDED.clean_domain)) NOT IN ('uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost')
-                 AND LOWER(BTRIM(EXCLUDED.clean_domain)) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
-                THEN EXCLUDED.clean_domain
-                ELSE NULL
-              END,
-              universal_master_pins.clean_domain, ''
-            )), '') IS NOT NULL THEN FALSE
-            ELSE TRUE
-          END,
-          image_url = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.image_url ELSE COALESCE(NULLIF(EXCLUDED.image_url, ''), universal_master_pins.image_url) END,
-          description = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.description ELSE COALESCE(NULLIF(EXCLUDED.description, ''), universal_master_pins.description) END,
-          alt_text = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.alt_text ELSE COALESCE(NULLIF(EXCLUDED.alt_text, ''), universal_master_pins.alt_text) END,
-          dominant_color = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.dominant_color WHEN EXCLUDED.dominant_color NOT IN ('', '#888888') THEN EXCLUDED.dominant_color ELSE universal_master_pins.dominant_color END,
-          visual_annotations = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' OR EXCLUDED.pin_status <> 'live' THEN universal_master_pins.visual_annotations WHEN jsonb_array_length(CASE WHEN jsonb_typeof(universal_master_pins.visual_annotations) = 'array' THEN universal_master_pins.visual_annotations ELSE '[]'::jsonb END) = 0 AND jsonb_array_length(COALESCE(EXCLUDED.visual_annotations, '[]'::jsonb)) > 0 THEN EXCLUDED.visual_annotations ELSE universal_master_pins.visual_annotations END,
-          created_at_pinterest = COALESCE(EXCLUDED.created_at_pinterest, universal_master_pins.created_at_pinterest),
-          save_count = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.save_count
-            WHEN COALESCE(EXCLUDED.save_count, 0) > 0 THEN EXCLUDED.save_count
-            WHEN COALESCE(universal_master_pins.save_count, 0) > 0 THEN universal_master_pins.save_count
-            ELSE COALESCE(EXCLUDED.save_count, universal_master_pins.save_count)
-          END,
-          repin_count = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.repin_count
-            WHEN COALESCE(EXCLUDED.repin_count, 0) > 0 THEN EXCLUDED.repin_count
-            WHEN COALESCE(universal_master_pins.repin_count, 0) > 0 THEN universal_master_pins.repin_count
-            ELSE COALESCE(EXCLUDED.repin_count, universal_master_pins.repin_count)
-          END,
-          comment_count = GREATEST(universal_master_pins.comment_count, EXCLUDED.comment_count),
-          share_count = GREATEST(universal_master_pins.share_count, EXCLUDED.share_count),
-          reaction_count = GREATEST(COALESCE(universal_master_pins.reaction_count, 0), COALESCE(EXCLUDED.reaction_count, 0)),
-          is_hydrated = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.is_hydrated
-            ELSE (universal_master_pins.is_hydrated OR EXCLUDED.is_hydrated OR EXCLUDED.save_count IS NOT NULL)
-          END,
-          daily_save_velocity = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::double precision ELSE COALESCE(EXCLUDED.daily_save_velocity, universal_master_pins.daily_save_velocity) END,
-          daily_repin_velocity = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::double precision ELSE COALESCE(EXCLUDED.daily_repin_velocity, universal_master_pins.daily_repin_velocity) END,
-          delta_saves_24h = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.delta_saves_24h, universal_master_pins.delta_saves_24h) END,
-          delta_repins_24h = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.delta_repins_24h, universal_master_pins.delta_repins_24h) END,
-          gains_5d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_5d, universal_master_pins.gains_5d) END,
-          gains_7d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_7d, universal_master_pins.gains_7d) END,
-          gains_10d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_10d, universal_master_pins.gains_10d) END,
-          gains_15d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_15d, universal_master_pins.gains_15d) END,
-          is_product = (universal_master_pins.is_product OR COALESCE(EXCLUDED.is_product, FALSE)),
-          is_video = (universal_master_pins.is_video OR COALESCE(EXCLUDED.is_video, FALSE)),
-          is_carousel = (universal_master_pins.is_carousel OR COALESCE(EXCLUDED.is_carousel, FALSE)),
-          has_ai_disclosure = (universal_master_pins.has_ai_disclosure OR COALESCE(EXCLUDED.has_ai_disclosure, FALSE)),
-          is_repin = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'has_explicit_repin_flag', '') = 'true' THEN COALESCE(EXCLUDED.is_repin, FALSE)
-            ELSE (universal_master_pins.is_repin OR COALESCE(EXCLUDED.is_repin, FALSE))
-          END,
-          pin_status = CASE
-            WHEN EXCLUDED.pin_status <> 'live' THEN
-              CASE WHEN universal_master_pins.pin_status = 'deleted_410' THEN 'deleted_410' ELSE EXCLUDED.pin_status END
-            WHEN EXCLUDED.last_scraped_at IS NOT NULL THEN 'live'
-            ELSE universal_master_pins.pin_status
-          END,
-          deleted_at = CASE
-            WHEN EXCLUDED.pin_status <> 'live' THEN COALESCE(universal_master_pins.deleted_at, EXCLUDED.deleted_at, NOW())
-            WHEN EXCLUDED.last_scraped_at IS NOT NULL THEN NULL
-            ELSE universal_master_pins.deleted_at
-          END,
-          creation_method = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.creation_method
-            WHEN NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL AND LOWER(TRIM(EXCLUDED.creation_method)) NOT IN ('pinterest_platform', 'unhydrated_stub') THEN EXCLUDED.creation_method
-            WHEN LOWER(TRIM(COALESCE(universal_master_pins.creation_method, ''))) = 'idea_pin'
-             AND COALESCE(EXCLUDED.is_linkless, universal_master_pins.is_linkless, FALSE) = FALSE
-             AND NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL THEN EXCLUDED.creation_method
-            WHEN LOWER(TRIM(COALESCE(universal_master_pins.creation_method, ''))) = 'unhydrated_stub' AND NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL THEN EXCLUDED.creation_method
-            ELSE COALESCE(NULLIF(universal_master_pins.creation_method, ''), EXCLUDED.creation_method)
-          END,
-          upload_provenance = CASE
-            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.upload_provenance
-            WHEN NULLIF(TRIM(EXCLUDED.upload_provenance), '') IS NOT NULL AND UPPER(TRIM(EXCLUDED.upload_provenance)) <> 'UNKNOWN' THEN EXCLUDED.upload_provenance
-            ELSE COALESCE(NULLIF(TRIM(universal_master_pins.upload_provenance), ''), 'UNKNOWN')
-          END,
-          image_signature = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.image_signature ELSE COALESCE(NULLIF(EXCLUDED.image_signature, ''), universal_master_pins.image_signature) END,
-          seo_noindex_reason = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.seo_noindex_reason ELSE COALESCE(NULLIF(EXCLUDED.seo_noindex_reason, ''), universal_master_pins.seo_noindex_reason) END,
-          canonical_pin_id = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.canonical_pin_id ELSE COALESCE(NULLIF(EXCLUDED.canonical_pin_id, ''), universal_master_pins.canonical_pin_id) END,
-          root_pin_id = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.root_pin_id ELSE COALESCE(NULLIF(EXCLUDED.root_pin_id, ''), universal_master_pins.root_pin_id) END,
-          root_age_verified = (universal_master_pins.root_age_verified OR COALESCE(EXCLUDED.root_age_verified, FALSE)),
-          metadata = ${buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripForbiddenMetaFrag })},
-          last_scraped_at = COALESCE(EXCLUDED.last_scraped_at, universal_master_pins.last_scraped_at),
-          updated_at = NOW()
-        WHERE (
-          COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true'
-          AND (
-            ${liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false })}
-            OR universal_master_pins.daily_save_velocity IS NOT NULL OR universal_master_pins.daily_repin_velocity IS NOT NULL
-            OR universal_master_pins.delta_saves_24h IS NOT NULL OR universal_master_pins.delta_repins_24h IS NOT NULL
-            OR universal_master_pins.gains_5d IS NOT NULL OR universal_master_pins.gains_7d IS NOT NULL
-            OR universal_master_pins.gains_10d IS NOT NULL OR universal_master_pins.gains_15d IS NOT NULL
-            OR COALESCE(universal_master_pins.metadata->>'is_deleted', 'false') <> 'true'
-            OR COALESCE(universal_master_pins.metadata->>'deleted_status', '') IS DISTINCT FROM COALESCE(EXCLUDED.metadata->>'deleted_status', 'archived_404')
-            OR NULLIF(BTRIM(COALESCE(universal_master_pins.metadata->>'deleted_at', '')), '') IS NULL
-            OR EXCLUDED.last_scraped_at IS NOT NULL
-          )
-        ) OR (
-          COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') <> 'true'
-          AND (
-            (EXCLUDED.last_scraped_at IS NOT NULL AND NOT ${liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false })})
-          OR (NULLIF(EXCLUDED.title, '') IS NOT NULL AND EXCLUDED.title IS DISTINCT FROM universal_master_pins.title)
-          OR (NULLIF(EXCLUDED.clean_domain, '') IS NOT NULL AND EXCLUDED.clean_domain IS DISTINCT FROM universal_master_pins.clean_domain)
-          OR (NULLIF(EXCLUDED.destination_url, '') IS NOT NULL AND EXCLUDED.destination_url IS DISTINCT FROM universal_master_pins.destination_url)
-          OR (NULLIF(EXCLUDED.image_url, '') IS NOT NULL AND EXCLUDED.image_url IS DISTINCT FROM universal_master_pins.image_url)
-          OR (NULLIF(EXCLUDED.description, '') IS NOT NULL AND EXCLUDED.description IS DISTINCT FROM universal_master_pins.description)
-          OR (NULLIF(EXCLUDED.alt_text, '') IS NOT NULL AND EXCLUDED.alt_text IS DISTINCT FROM universal_master_pins.alt_text)
-          OR (NULLIF(EXCLUDED.dominant_color, '') IS NOT NULL AND EXCLUDED.dominant_color <> '#888888' AND EXCLUDED.dominant_color IS DISTINCT FROM universal_master_pins.dominant_color)
-          OR (NULLIF(EXCLUDED.creator_username, '') IS NOT NULL AND EXCLUDED.creator_username IS DISTINCT FROM universal_master_pins.creator_username)
-          OR (NULLIF(EXCLUDED.pinner_username, '') IS NOT NULL AND EXCLUDED.pinner_username IS DISTINCT FROM universal_master_pins.pinner_username)
-          OR (NULLIF(EXCLUDED.origin_creator_username, '') IS NOT NULL AND EXCLUDED.origin_creator_username IS DISTINCT FROM universal_master_pins.origin_creator_username)
-          OR (NULLIF(EXCLUDED.board_id, '') IS NOT NULL AND EXCLUDED.board_id IS DISTINCT FROM universal_master_pins.board_id)
-          OR (NULLIF(EXCLUDED.board_name, '') IS NOT NULL AND EXCLUDED.board_name IS DISTINCT FROM universal_master_pins.board_name)
-          OR (NULLIF(EXCLUDED.board_slug, '') IS NOT NULL AND EXCLUDED.board_slug IS DISTINCT FROM universal_master_pins.board_slug)
-          OR (NULLIF(EXCLUDED.board_url, '') IS NOT NULL AND EXCLUDED.board_url IS DISTINCT FROM universal_master_pins.board_url)
-          OR (EXCLUDED.board_order_modified_at IS NOT NULL AND EXCLUDED.board_order_modified_at IS DISTINCT FROM universal_master_pins.board_order_modified_at)
-          OR (NULLIF(EXCLUDED.canonical_pin_id, '') IS NOT NULL AND EXCLUDED.canonical_pin_id IS DISTINCT FROM universal_master_pins.canonical_pin_id)
-          OR (NULLIF(EXCLUDED.root_pin_id, '') IS NOT NULL AND EXCLUDED.root_pin_id IS DISTINCT FROM universal_master_pins.root_pin_id)
-          OR (NULLIF(EXCLUDED.seo_noindex_reason, '') IS NOT NULL AND EXCLUDED.seo_noindex_reason IS DISTINCT FROM universal_master_pins.seo_noindex_reason)
-          OR (NULLIF(EXCLUDED.upload_provenance, '') IS NOT NULL AND UPPER(TRIM(EXCLUDED.upload_provenance)) <> 'UNKNOWN' AND EXCLUDED.upload_provenance IS DISTINCT FROM universal_master_pins.upload_provenance)
-          OR (EXCLUDED.root_age_verified = TRUE AND universal_master_pins.root_age_verified = FALSE)
-          OR (NULLIF(EXCLUDED.image_signature, '') IS NOT NULL AND EXCLUDED.image_signature IS DISTINCT FROM universal_master_pins.image_signature)
-          OR (EXCLUDED.is_product = TRUE AND universal_master_pins.is_product = FALSE)
-          OR (EXCLUDED.is_video = TRUE AND universal_master_pins.is_video = FALSE)
-          OR (EXCLUDED.is_repin = TRUE AND universal_master_pins.is_repin = FALSE)
-          OR (EXCLUDED.is_repin = FALSE AND universal_master_pins.is_repin = TRUE AND COALESCE(EXCLUDED.metadata->>'has_explicit_repin_flag', '') = 'true')
-          OR (EXCLUDED.pin_status <> 'live' AND universal_master_pins.pin_status = 'live')
-          OR (EXCLUDED.pin_status = 'live' AND EXCLUDED.last_scraped_at IS NOT NULL AND universal_master_pins.pin_status <> 'live')
-          OR (EXCLUDED.is_linkless = FALSE AND universal_master_pins.is_linkless = TRUE)
-          OR (EXCLUDED.is_linkless = TRUE AND universal_master_pins.is_linkless = FALSE AND NULLIF(BTRIM(COALESCE(universal_master_pins.clean_domain, universal_master_pins.destination_url, '')), '') IS NULL)
-          OR (EXCLUDED.is_carousel = TRUE AND universal_master_pins.is_carousel = FALSE)
-          OR (EXCLUDED.has_ai_disclosure = TRUE AND universal_master_pins.has_ai_disclosure = FALSE)
-          OR (LOWER(TRIM(COALESCE(universal_master_pins.creation_method, ''))) = 'idea_pin' AND COALESCE(EXCLUDED.is_linkless, FALSE) = FALSE AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)
-          OR (EXCLUDED.save_count IS NOT NULL AND (CASE WHEN COALESCE(EXCLUDED.save_count, 0) > 0 THEN EXCLUDED.save_count WHEN COALESCE(universal_master_pins.save_count, 0) > 0 THEN universal_master_pins.save_count ELSE COALESCE(EXCLUDED.save_count, universal_master_pins.save_count) END) IS DISTINCT FROM universal_master_pins.save_count)
-          OR (EXCLUDED.repin_count IS NOT NULL AND (CASE WHEN COALESCE(EXCLUDED.repin_count, 0) > 0 THEN EXCLUDED.repin_count WHEN COALESCE(universal_master_pins.repin_count, 0) > 0 THEN universal_master_pins.repin_count ELSE COALESCE(EXCLUDED.repin_count, universal_master_pins.repin_count) END) IS DISTINCT FROM universal_master_pins.repin_count)
-          OR (EXCLUDED.comment_count IS NOT NULL AND EXCLUDED.comment_count > COALESCE(universal_master_pins.comment_count, -1))
-          OR (EXCLUDED.share_count IS NOT NULL AND EXCLUDED.share_count > COALESCE(universal_master_pins.share_count, -1))
-          OR (COALESCE(EXCLUDED.reaction_count, 0) > COALESCE(universal_master_pins.reaction_count, 0))
-          OR (EXCLUDED.daily_save_velocity IS NOT NULL AND EXCLUDED.daily_save_velocity IS DISTINCT FROM universal_master_pins.daily_save_velocity)
-          OR (EXCLUDED.daily_repin_velocity IS NOT NULL AND EXCLUDED.daily_repin_velocity IS DISTINCT FROM universal_master_pins.daily_repin_velocity)
-          OR (EXCLUDED.delta_saves_24h IS NOT NULL AND EXCLUDED.delta_saves_24h IS DISTINCT FROM universal_master_pins.delta_saves_24h)
-          OR (EXCLUDED.delta_repins_24h IS NOT NULL AND EXCLUDED.delta_repins_24h IS DISTINCT FROM universal_master_pins.delta_repins_24h)
-          OR (EXCLUDED.gains_5d IS NOT NULL AND EXCLUDED.gains_5d IS DISTINCT FROM universal_master_pins.gains_5d)
-          OR (EXCLUDED.gains_7d IS NOT NULL AND EXCLUDED.gains_7d IS DISTINCT FROM universal_master_pins.gains_7d)
-          OR (EXCLUDED.gains_10d IS NOT NULL AND EXCLUDED.gains_10d IS DISTINCT FROM universal_master_pins.gains_10d)
-          OR (EXCLUDED.gains_15d IS NOT NULL AND EXCLUDED.gains_15d IS DISTINCT FROM universal_master_pins.gains_15d)
-          OR (EXCLUDED.is_hydrated = TRUE AND universal_master_pins.is_hydrated = FALSE)
-          OR (jsonb_array_length(CASE WHEN jsonb_typeof(universal_master_pins.visual_annotations) = 'array' THEN universal_master_pins.visual_annotations ELSE '[]'::jsonb END) = 0 AND jsonb_typeof(EXCLUDED.visual_annotations) = 'array' AND jsonb_array_length(EXCLUDED.visual_annotations) > 0)
-          OR (EXCLUDED.created_at_pinterest IS NOT NULL AND EXCLUDED.created_at_pinterest IS DISTINCT FROM universal_master_pins.created_at_pinterest)
-          OR (NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL AND LOWER(TRIM(EXCLUDED.creation_method)) NOT IN ('pinterest_platform', 'unhydrated_stub') AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)
-          OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
-          OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')
-          OR ((jsonb_typeof(universal_master_pins.metadata->'annotations_with_links') <> 'array' OR jsonb_array_length(universal_master_pins.metadata->'annotations_with_links') = 0) AND jsonb_typeof(EXCLUDED.metadata->'annotations_with_links') = 'array' AND jsonb_array_length(EXCLUDED.metadata->'annotations_with_links') > 0)
-          OR (NULLIF(EXCLUDED.metadata->>'repin_backfill_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'repin_backfill_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'repin_backfill_checked_at')
-          OR (EXCLUDED.metadata->'domain_official_user' IS NOT NULL AND jsonb_typeof(EXCLUDED.metadata->'domain_official_user') = 'object' AND (universal_master_pins.metadata->'domain_official_user' IS NULL OR EXCLUDED.metadata->'domain_official_user' IS DISTINCT FROM universal_master_pins.metadata->'domain_official_user'))
-          )
-        ) OR (
-          EXCLUDED.last_scraped_at IS NOT NULL
-          AND (${isLiveSync} = TRUE OR universal_master_pins.last_scraped_at IS NULL OR universal_master_pins.last_scraped_at <= NOW() - INTERVAL '15 minutes')
-        )
-        RETURNING pin_id, (xmax = 0) AS is_insert
-      ),
-      ${buildUpsertDailyMetricsCteSql(tx)}
-      SELECT pin_id, is_insert FROM upsert_pins;
-    ` : [];
+    const res = rows.length > 0 ? await executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) : [];
 
     if (!options.skipSerpUpsert && serpRows.length > 0) {
       await upsertSerpPositionsBatch(tx, serpRows);
@@ -349,7 +61,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
       await upsertCompetitorBoardPinsBatch(tx, competitorRows);
     }
     const liveRowsForPromo = rows.filter(
-      (r) => !isPinTombstoned(r) && typeof r.image_signature === 'string' && /^[0-9a-f]{32}$/.test(r.image_signature)
+      (r) => !isPinTombstoned(r) && typeof r.image_signature === 'string' && IMAGE_SIG_RE.test(r.image_signature)
     );
     if (!options.skipGuestPromotion && liveRowsForPromo.length > 0) {
       await promoteUnresolvedGuestPinsBatch(tx, liveRowsForPromo);

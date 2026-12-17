@@ -18,16 +18,15 @@ import {
   SQL_BLOCKED_CREATOR_HANDLES,
   RESERVED_PINTEREST_PATHS,
   RESERVED_PINTEREST_HANDLES,
+  LINKLESS_DOMAIN_SENTINEL,
   isValidCreatorHandle,
   normalizePinterestUsername
 } from '../src/domain/normalizers.mjs';
 import {
   PIN_TITLE_TIERS,
-  hasUnicodeAlnum,
   isAiVisionCaptionTitle,
   cleanPinTitleCandidate,
-  extractAuthenticPinTitle,
-  resolveAuthenticPinTitle
+  extractAuthenticPinTitle
 } from '../src/domain/pin-title-engine.mjs';
 import { resolveCanonicalPinTitle } from '../src/domain/pin-intelligence-titles.mjs';
 import { buildRichPinMetadataPayload } from '../src/domain/pin-intelligence-meta.mjs';
@@ -78,11 +77,11 @@ describe('35. V6 Foundation — L0 Creator Handle Hygiene & Migration 004 Parity
 });
 
 describe('35. V6 Foundation — L0 Pin Title Engine & Slim Metadata Preservation', () => {
-  it('preserves stylized Unicode byte-for-byte (#1094937728191237429) and heals dot/OCR (#916552961641395436)', () => {
+  it('preserves stylized Unicode byte-for-byte (#1094937728191237429), exposes LINKLESS_DOMAIN_SENTINEL, and heals dot/OCR (#916552961641395436)', () => {
+    assert.equal(LINKLESS_DOMAIN_SENTINEL, 'uploaded by user');
     const unicodeTitle = '𝙇𝙖𝙫𝙚𝙣𝙙𝙚𝙧 𝙃𝙤𝙣𝙚𝙮 𝙎𝙖𝙣𝙙𝙬𝙞𝙘𝙝';
-    assert.equal(hasUnicodeAlnum(unicodeTitle), true);
-    assert.equal(hasUnicodeAlnum('.'), false);
-    assert.equal(hasUnicodeAlnum('... ---'), false);
+    assert.equal(extractAuthenticPinTitle({ title: '.' }).title, '');
+    assert.equal(extractAuthenticPinTitle({ title: '... ---' }).title, '');
 
     const unicodeRes = extractAuthenticPinTitle({ pin_id: '1094937728191237429', title: unicodeTitle });
     assert.equal(unicodeRes.title, unicodeTitle, 'Stylized Unicode title must be preserved byte-for-byte');
@@ -155,7 +154,7 @@ describe('35. V6 Foundation — L0 Pin Title Engine & Slim Metadata Preservation
     assert.equal(t1Tags.title, 'Iced Coffee • Cold Brew');
     assert.equal(t1Tags.source, 'visual_tags');
 
-    assert.equal(resolveAuthenticPinTitle({ title: '.' }, { fallback: 'Fallback Pin' }), 'Fallback Pin');
+    assert.equal(extractAuthenticPinTitle({ title: '.' }).title, '');
     assert.equal(resolveCanonicalPinTitle({ id: '916552961641395436', title: '.', ocr_text: 'Holiday Punch Recipe' }), 'Holiday Punch Recipe');
 
     const meta = buildRichPinMetadataPayload({

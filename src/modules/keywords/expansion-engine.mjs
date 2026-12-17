@@ -7,6 +7,8 @@
 
 import { toNullableNumber, toNullableInt } from '../../lib/validators.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -40,6 +42,13 @@ export {
   formatCapsuleTerm,
   extractRankedGuidesFromSearchResponse
 };
+
+export function handleExpansionPersistError(label) {
+  return (err) => {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn(`[keywords/expansion-engine] Failed to persist ${label} expansions:`, redactSecrets(err?.message || String(err)));
+  };
+}
 
 /**
  * Deduplicates by `(workspace_id, seed_term, expanded_term, source_type, country)`,

@@ -21,7 +21,7 @@ import {
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
   canonicalExternalDomainSqlExpr,
   eligibleExternalDomainWhereSql
-} from './domain-constants.mjs';
+} from '../../domain/pin-intelligence-domain.mjs';
 import {
   WS_DOMAIN_OWNERS_CACHE_KIND,
   WS_DOMAIN_OWNERS_COUNTRY,
@@ -115,7 +115,7 @@ export function buildZeroPinExplicitDomainsUnionSql({
     ? sqlFrag`${wid}::int AS workspace_id, wp.domain,`
     : sqlFrag`wp.domain AS domain,`;
   const tailColsSql = isRollup
-    ? sqlFrag`'[]'::jsonb AS sample_accounts, 0::numeric AS decay_rate_pct, 0::numeric AS arbitrage_score`
+    ? sqlFrag`'[]'::jsonb AS sample_accounts, 0::numeric AS decay_rate_pct`
     : sqlFrag`ARRAY[]::text[] AS sample_accounts`;
   const notExistsSql = isRollup
     ? sqlFrag`NOT EXISTS (SELECT 1 FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid} AND REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') = wp.domain)`
@@ -388,21 +388,7 @@ export function buildDomainAggregationCtes({
         ROUND(
           (da.displaced_pins::numeric / GREATEST(1, da.active_serp_pins + da.displaced_pins)) * 100,
           1
-        ) AS decay_rate_pct,
-        ROUND(
-          (
-            (GREATEST(0.5, da.visibility_score) * LN(GREATEST(10, da.total_saves)::numeric)) /
-            GREATEST(
-              0.25,
-              COALESCE(
-                CASE WHEN df.domain_created_at IS NOT NULL THEN (EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - df.domain_created_at)) / 31557600)::numeric ELSE NULL END,
-                df.age_years,
-                2.5
-              )
-            )
-          )::numeric,
-          2
-        ) AS arbitrage_score${dynamicOwnerSelectSql}${officialOwnerSelectSql}
+        ) AS decay_rate_pct${dynamicOwnerSelectSql}${officialOwnerSelectSql}
       FROM domain_agg da
       LEFT JOIN domain_facts df ON df.domain = da.domain
       ${dynamicOwnerJoinSql}

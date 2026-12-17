@@ -36,6 +36,7 @@ import {
 import { fetchWithRetry } from '../../scripts/cluster-intelligence.mjs';
 import {
   pinterestFetch,
+  pinterestRequestJson,
   setDefaultDispatcher,
   resolveDispatcherAndFetch,
   globalPinterestCircuitBreaker,
@@ -49,9 +50,9 @@ import {
   getDefaultDispatcher
 } from '../../src/core/pinterest/client.mjs';
 import {
-  NewbornCookieRouter,
-  fetchRelatedModulesWithZoneA
-} from '../../src/modules/newborn/cookie-router.mjs';
+  buildZoneARelatedModulesHeaders
+} from '../../src/core/pinterest/client-transport.mjs';
+import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import {
   createMockSql,
   readTempFileText
@@ -238,9 +239,13 @@ export async function runUndici8LiveCompatTests() {
         assert.equal(routerRes.status, 200);
         assert.equal(routerRes.data?.path, '/router-json');
 
-        // 3. fetchRelatedModulesWithZoneA over live undici@8 dispatcher
-        const relatedRes = await fetchRelatedModulesWithZoneA(`${baseUrl}/related-zone-a`, {
-          rawCookie: '',
+        // 3. pinterestRequestJson + buildZoneARelatedModulesHeaders over live undici@8 dispatcher
+        const { headers: zoneAHdrs } = buildZoneARelatedModulesHeaders({ rawCookie: '' });
+        const relatedRes = await pinterestRequestJson(`${baseUrl}/related-zone-a`, {
+          endpointKey: 'related_modules',
+          zone: 'ZERO_COOKIE',
+          cookie: '',
+          headers: zoneAHdrs,
           circuitBreaker: liveBreaker
         });
         assert.equal(relatedRes.ok, true);

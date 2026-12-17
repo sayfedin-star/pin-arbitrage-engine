@@ -6,6 +6,8 @@
  * - Batches multi-workspace settings & watchlist COUNT(*) queries (`2` queries instead of `2*W`).
  */
 
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import {
   getNewbornSettings,
@@ -235,7 +237,11 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
       workspaceId: requestedMode === 'db_run' ? resolvedDbRunWid : requestedWid,
       nowMs,
       excludeRunId: resolvedRunId
-    }).catch(() => ({ reapedCount: 0, reapedIds: [] }));
+    }).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn('[newborn-fleet-dispatch] reapStaleNewbornRuns warning:', redactSecrets(err?.message || String(err)));
+      return { reapedCount: 0, reapedIds: [] };
+    });
   }
   const targetWorkspaceIds = requestedMode === 'db_run'
     ? (resolvedDbRunWid !== null ? [resolvedDbRunWid] : [])

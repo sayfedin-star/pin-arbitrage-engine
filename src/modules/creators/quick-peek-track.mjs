@@ -15,6 +15,7 @@
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { parseJsonObject } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
 import {
@@ -44,20 +45,6 @@ function makeErr(status, code, message) {
   return err;
 }
 
-function parseMetaObj(raw) {
-  if (!raw) return {};
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    try {
-      const p = JSON.parse(raw);
-      return p && typeof p === 'object' && !Array.isArray(p) ? p : {};
-    } catch (_) {
-      return {};
-    }
-  }
-  return {};
-}
-
 function boardUrlBelongsToCreator(boardUrl, creatorHandle) {
   const raw = toSafePrimitiveString(boardUrl).trim();
   if (!raw || !creatorHandle) return false;
@@ -72,7 +59,7 @@ function boardUrlBelongsToCreator(boardUrl, creatorHandle) {
 
 function verifyPinBelongsToCreator(pinObj, { creatorHandle, creatorBoardIds, verifiedDomainSet }) {
   if (!pinObj || typeof pinObj !== 'object' || !creatorHandle) return false;
-  const meta = parseMetaObj(pinObj.metadata);
+  const meta = parseJsonObject(pinObj.metadata, { fallback: {} });
   const pinDomain = normalizeExternalDomain(
     toSafePrimitiveString(pinObj.clean_domain || pinObj.domain || pinObj.destination_url || pinObj.link)
   );
@@ -159,7 +146,7 @@ export async function handleQuickPeekPinTrack(
   }
 
   const creatorHandle = normalizePinterestUsername(profile.username);
-  const profMeta = parseMetaObj(profile.metadata);
+  const profMeta = parseJsonObject(profile.metadata, { fallback: {} });
   const colStatus = String(profile.profile_status || '').trim().toLowerCase();
   let isPersonalAccount = Boolean(
     colStatus === 'personal' ||
@@ -177,7 +164,7 @@ export async function handleQuickPeekPinTrack(
           AND expires_at > NOW()
         LIMIT 1;
       `;
-      const nbPayload = nbRows?.[0] ? parseMetaObj(nbRows[0].payload) : null;
+      const nbPayload = nbRows?.[0] ? parseJsonObject(nbRows[0].payload, { fallback: null }) : null;
       if (nbPayload && (nbPayload.is_personal_account === true || nbPayload.classification === 'personal')) {
         isPersonalAccount = true;
       }
@@ -230,7 +217,7 @@ export async function handleQuickPeekPinTrack(
   const creatorBoardIds = new Set(
     (Array.isArray(boardRows) ? boardRows : []).map((b) => toSafePrimitiveString(b?.board_id).trim()).filter(Boolean)
   );
-  const ownersCache = ownersCacheRows?.[0] ? parseMetaObj(ownersCacheRows[0].payload) : null;
+  const ownersCache = ownersCacheRows?.[0] ? parseJsonObject(ownersCacheRows[0].payload, { fallback: null }) : null;
   const cachedDomains = Array.isArray(ownersCache?.by_creator?.[creatorHandle]) ? ownersCache.by_creator[creatorHandle] : [];
   const verifiedInfo = resolveCreatorVerifiedDomains({
     username: creatorHandle,

@@ -9,7 +9,7 @@
 import { roundTo } from '../../utils.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';

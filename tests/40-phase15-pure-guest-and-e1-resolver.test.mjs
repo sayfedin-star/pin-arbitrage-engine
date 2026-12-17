@@ -21,9 +21,9 @@ import { NewbornCookieRouter } from '../src/modules/newborn/cookie-router.mjs';
 import {
   MAX_GUEST_PIDGETS_CREATORS,
   extractTier1NestedPinId,
-  isGuestE1ItemWithinAgeWindow,
-  resolveGuestE1CandidatesZeroCookie
-} from '../src/modules/newborn/guest-e1-resolver.mjs';
+  isGuestE1ItemWithinAgeWindow
+} from '../src/modules/pins/guest-pin-resolver.mjs';
+import { resolveGuestE1CandidatesZeroCookie } from '../src/modules/newborn/surface-normalizers.mjs';
 import { harvestPinSerpWithCapsulesSurface } from '../src/modules/newborn/surface-search-boards.mjs';
 import { validateNewbornPreflightSurfaces } from '../src/modules/newborn/preflight-surfaces.mjs';
 import { executeNewbornHarvestPipeline } from '../src/modules/newborn/harvester.mjs';

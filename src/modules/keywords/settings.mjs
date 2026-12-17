@@ -1,7 +1,7 @@
 /**
  * Keyword Settings, Workspace SERP Quota Configuration & Dynamic Registration (`< 300 LOC`)
  *
- * Aligns 100% to V6 Clean-Slate `workspace_settings.default_serp_top_n` (`25`, `5..100`),
+ * Aligns 100% to V6 Clean-Slate `workspace_settings.default_serp_top_n` (`25`, `5..50`),
  * `auto_track_serp_creators` (`true`), `default_newborn_cadence_days` (`10`), and
  * workspace-scoped `keyword_folder_items.serp_top_n` / `keyword_serp_positions (workspace_id, keyword_id, pin_id)`.
  */
@@ -224,4 +224,4 @@ export async function updateKeywordSettings(sql, keywordId, settings = {}, optio
   });
 }
 
-export { addKeyword, batchRegisterKeywords, resolveKeywordBySlug } from './keyword-registration.mjs';
+export { batchRegisterKeywords, resolveKeywordBySlug } from './keyword-registration.mjs';

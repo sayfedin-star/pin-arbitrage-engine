@@ -13,7 +13,6 @@ import {
   extractDiscoveredSerpCreatorHandles,
   classifySerpCreatorProfileHeader,
   createCircuitSafeZeroCookieCreatorFetcher,
-  gateSerpDiscoveredCreatorsBeforeInsert,
   runPostSerpCreatorAutoDiscovery
 } from '../../src/modules/keywords/serp-crawler-creator-gate.mjs';
 import { runModularKeywordIntake } from '../../src/modules/keywords/intake-orchestrator.mjs';
@@ -107,84 +106,45 @@ export async function runZeroCookieSerpCreatorGateTests() {
       assert.deepEqual({ c: cls.classification, e: cls.eligible, cache: cls.shouldCache30d }, { c: 'transient_error', e: false, cache: false });
     }
 
-    // 3. gateSerpDiscoveredCreatorsBeforeInsert: skips existing & cached, enforces strict '' zero-cookie,
-    //    rejects Personal / 0/0 / 1/1 / 404 (30d GL cache), admits Business, 0 profile/watchlist inserts
+    // 3. createCircuitSafeZeroCookieCreatorFetcher: enforces strict '' zero-cookie, tracks admissions,
+    //    blocks when www CB is open, and halts remaining probes on 429
     const probeCalls = [];
-    const cacheUpserts = [];
-    const gateSql = createMockSql((q, vals) => {
-      if (q.includes('FROM competitor_profiles')) return [{ username: 'already_biz' }];
-      if (q.includes('FROM trends_cache')) {
-        return [{ filter_key: 'cached_personal', payload: { classification: 'personal', is_personal_account: true }, expires_at: '2027-01-01T00:00:00Z' }];
-      }
-      if (q.includes('INSERT INTO trends_cache')) {
-        cacheUpserts.push({ sql: q, vals });
-        return [];
-      }
-      return [];
-    });
-
-    const mockProfiles = {
-      live_biz: { ok: true, username: 'live_biz', display_name: 'Live Biz', monthly_reach: 240000, profile_views: 310000, total_pins: 180, total_boards: 14 },
-      new_personal: { ok: true, username: 'new_personal', display_name: 'Mom Pins', monthly_reach: 0, profile_views: 0, total_pins: 75, total_boards: 9, follower_count: 18, is_partner: false },
-      dead_zero: { ok: true, username: 'dead_zero', monthly_reach: 0, profile_views: 0, total_pins: 0, total_boards: 0, follower_count: 0 },
-      dead_one: { ok: true, username: 'dead_one', monthly_reach: 1, profile_views: 1, total_pins: 1, total_boards: 1, follower_count: 0 },
-      gone_404: { ok: false, status: 404, notFound: true },
-      err_503: { ok: false, status: 503 }
-    };
-
-    const gateRes = await gateSerpDiscoveredCreatorsBeforeInsert(gateSql, {
-      handles: ['already_biz', 'cached_personal', 'live_biz', 'new_personal', 'dead_zero', 'dead_one', 'gone_404', 'err_503', 'preview_skip_me'],
+    const { fetcher, getStats } = createCircuitSafeZeroCookieCreatorFetcher({
       fetchUserResourceFn: async (handle, cookieArg, opts) => {
         probeCalls.push({ handle, cookieArg, opts });
-        return mockProfiles[handle];
+        if (handle === 'live_biz') {
+          return { ok: true, username: 'live_biz', display_name: 'Live Biz', monthly_reach: 240000, profile_views: 310000, total_pins: 180, total_boards: 14 };
+        }
+        return { ok: false, status: 503 };
       }
     });
-
-    assert.deepEqual(gateRes.existing_handles, ['already_biz']);
-    assert.deepEqual(gateRes.admitted_handles, ['live_biz']);
-    assert.deepEqual(gateRes.rejected_personal, ['cached_personal', 'new_personal']);
-    assert.deepEqual(gateRes.rejected_dead_shell, ['dead_one', 'dead_zero']);
-    assert.deepEqual(gateRes.rejected_not_found, ['gone_404']);
-    assert.deepEqual(gateRes.deferred_transient, ['err_503']);
-    assert.equal(gateRes.cached_30d_count, 4);
-    assert.equal(probeCalls.length, 6, 'Must skip already_biz and cached_personal without HTTP probes');
+    const bizRes = await fetcher('live_biz', 'secret-cookie-must-be-ignored');
+    assert.equal(bizRes?.ok, true);
+    assert.equal(probeCalls.length, 1);
     assert.ok(probeCalls.every((p) => p.cookieArg === '' && p.opts?.timeoutMs === 4000), 'Every SERP gate probe must enforce strict empty zero-cookie and timeoutMs');
-    assert.equal(cacheUpserts.length, 1);
-    const cachedRows = parseJsonVal(cacheUpserts[0].vals[2]);
-    const cachedKeys = cachedRows.map((r) => r.filter_key).sort();
-    assert.deepEqual(cachedKeys, ['dead_one', 'dead_zero', 'gone_404', 'new_personal'], 'Must cache ONLY confirmed personal/dead/404 and NEVER err_503 or live_biz');
-    assert.equal(gateSql.calls.some((c) => /INSERT INTO .*competitor_profiles/i.test(c.sql)), false);
-    assert.equal(gateSql.calls.some((c) => /INSERT INTO .*workspace_watchlist/i.test(c.sql)), false);
-
-    // 4. Circuit-breaker open -> 0 probes, 0 false-positive 30d negative cache writes, all handles blocked
+    assert.equal(getStats().admitted, 1);
+    // 4. Circuit-breaker open -> 0 probes, circuit_breaker_open: true
     await tripPinterestCircuitBreaker({}, 'test_www_cooldown', 180, 'www');
     let cbProbes = 0;
-    const cbSql = createMockSql(() => []);
-    const cbRes = await gateSerpDiscoveredCreatorsBeforeInsert(cbSql, {
-      handles: ['cb_biz_a', 'cb_biz_b'],
+    const { fetcher: cbFetcher, getStats: getCbStats } = createCircuitSafeZeroCookieCreatorFetcher({
       fetchUserResourceFn: async () => { cbProbes += 1; return { ok: true, monthly_reach: 99000, profile_views: 99000 }; }
     });
+    const cbRes = await cbFetcher('cb_biz_a');
     assert.equal(cbProbes, 0);
-    assert.deepEqual(cbRes.admitted_handles, []);
-    assert.deepEqual(cbRes.deferred_transient, ['cb_biz_a', 'cb_biz_b']);
-    assert.equal(cbRes.cached_30d_count, 0);
-    assert.equal(cbRes.stats.circuit_breaker_blocked, 2);
-    assert.equal(cbSql.calls.some((c) => /INSERT INTO trends_cache/i.test(c.sql)), false);
+    assert.equal(cbRes?.circuit_breaker_open, true);
+    assert.equal(getCbStats().circuit_breaker_blocked, 1);
     resetPinterestCircuitBreaker('www');
 
-    // 5. Mid-batch HTTP 429 immediately halts remaining probes, trips www CB, writes 0 30d cache
+    // 5. Mid-batch HTTP 429 immediately halts remaining probes and trips www CB
     let rlProbes = 0;
-    const rlSql = createMockSql(() => []);
-    const rlRes = await gateSerpDiscoveredCreatorsBeforeInsert(rlSql, {
-      handles: ['rl_a', 'rl_b', 'rl_c', 'rl_d'],
-      concurrency: 1,
+    const { fetcher: rlFetcher, getStats: getRlStats } = createCircuitSafeZeroCookieCreatorFetcher({
       fetchUserResourceFn: async () => { rlProbes += 1; return { ok: false, status: 429, rate_limited: true }; }
     });
+    await rlFetcher('rl_a');
+    const rlSecond = await rlFetcher('rl_b');
     assert.equal(rlProbes, 1, 'Mid-batch 429 must immediately short-circuit remaining handles');
-    assert.equal(rlRes.stats.batch_halted_status, 429);
-    assert.deepEqual(rlRes.admitted_handles, []);
-    assert.deepEqual(rlRes.deferred_transient, ['rl_a', 'rl_b', 'rl_c', 'rl_d']);
-    assert.equal(rlRes.cached_30d_count, 0);
+    assert.equal(rlSecond?.batch_halted, true);
+    assert.equal(getRlStats().batch_halted_status, 429);
     assert.equal(Boolean((await checkPinterestCircuitBreaker({}, 'www'))?.active), true);
     resetPinterestCircuitBreaker('www');
 
@@ -462,7 +422,7 @@ export async function runFreshWorkspaceColdStartAndLegacyContractTests() {
   }
 
   // 3. Section 1.2 legacy settings & creator-seed contract preservation
-  assert.equal(clampSerpTopN(150, 25), 100);
+  assert.equal(clampSerpTopN(150, 25), 50);
   assert.equal(resolveEffectiveSerpQuota({ folderMaxPins: 40, keywordTargetPins: 25, appSettings: { default_serp_top_n: 20 } }), 40);
   const appSettings = await getAppSettings(createMockSql(() => []), { workspaceId: 4 });
   assert.deepEqual(

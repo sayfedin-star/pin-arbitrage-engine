@@ -18,7 +18,6 @@ import {
   normalizeVisualAnnotations,
   mergeLinkedAnnotations
 } from './dossier-normalizers.mjs';
-import { buildDominantCategoryTrees } from './dossier-taxonomy.mjs';
 
 function safeCanonicalPinId(v) {
   const s = toSafePrimitiveString(v).trim();
@@ -50,9 +49,7 @@ export function extractCreativeAndSeoFields({
   snapMeta,
   hubSerpRows,
   creativeTitle,
-  creativeDescription,
-  taxonomyCacheRows = null,
-  visualAnnotations = []
+  creativeDescription
 }) {
   const resolveMeta = (m) => (m && typeof m === 'object' && !Array.isArray(m) && isWireDecoded(m) ? m : sanitizeDossierSnapMeta(m));
   const allMetas = [
@@ -110,11 +107,6 @@ export function extractCreativeAndSeoFields({
   const cleanDesc = toSafePrimitiveString(creativeDescription || '').trim();
 
   const categoryBreadcrumbs = normalizeCategoryBreadcrumbs(snapMeta.category_breadcrumbs);
-  const dominantCategoryTrees = buildDominantCategoryTrees({
-    taxonomyCacheRows,
-    visualAnnotations,
-    fallbackBreadcrumbs: categoryBreadcrumbs
-  });
 
   const seo = {
     is_indexed_google: !noindexReason,
@@ -123,7 +115,6 @@ export function extractCreativeAndSeoFields({
     seo_title: (rawSeoTitle && rawSeoTitle !== cleanTitle) ? rawSeoTitle : null,
     seo_description: (rawSeoDesc && !isRedundantOrTruncatedSeoDescription(rawSeoDesc, cleanDesc)) ? stripLeadingSeoDatePrefix(rawSeoDesc) || null : null,
     category_breadcrumbs: categoryBreadcrumbs,
-    dominant_category_trees: dominantCategoryTrees,
     related_interests: seoRelatedInterests.length > 0
       ? seoRelatedInterests
       : (Array.isArray(snapMeta.seo_related_interests) ? snapMeta.seo_related_interests : []),
@@ -186,16 +177,33 @@ export function buildDetailedAnnotations({ finalVisualAnnotations, masterTags, n
 
 export function normalizeCampaignRows(trackedCampaignRows = []) {
   return (Array.isArray(trackedCampaignRows) ? trackedCampaignRows : []).map((row) => {
-    const membershipType = (toSafePrimitiveString(row.membership_type) || 'tracked').trim().toLowerCase();
+    const surfaceType = toSafePrimitiveString(row.surface_type).trim().toLowerCase();
+    const sourceType = (toSafePrimitiveString(row.source_type) || 'manual').trim().toLowerCase();
+    const stage = row.stage ? toSafePrimitiveString(row.stage).trim().toLowerCase() : null;
+    const parentSeedPinId = (row.parent_seed_pin_id || row.seed_pin_id)
+      ? toSafePrimitiveString(row.parent_seed_pin_id || row.seed_pin_id).trim()
+      : null;
+    const rawMemType = toSafePrimitiveString(row.membership_type).trim().toLowerCase();
+    let membershipType = rawMemType;
+    if (!membershipType) {
+      if (surfaceType === 'active_serp' || surfaceType === 'displaced_vault') membershipType = 'cluster_serp';
+      else if (surfaceType === 'newborn') membershipType = stage === 'promoted' ? 'newborn_promoted' : 'newborn';
+      else if (surfaceType === 'related') membershipType = parentSeedPinId ? 'related_child' : 'related_seed';
+      else membershipType = 'tracked';
+    }
     const canRemove = row.can_remove !== undefined && row.can_remove !== null
       ? Boolean(row.can_remove)
       : membershipType !== 'cluster_serp';
-    const seedQuery = row.seed_query ? decodeOptionalText(row.seed_query).trim() : null;
+    const rawQuery = row.seed_query ?? row.keyword ?? null;
+    const seedQuery = rawQuery ? decodeOptionalText(rawQuery).trim() : null;
+    const discoverySurface = row.discovery_surface
+      ? toSafePrimitiveString(row.discovery_surface).trim()
+      : (surfaceType === 'newborn' && row.source_ref ? toSafePrimitiveString(row.source_ref).trim() : null);
     return {
       folder_id: Number(row.folder_id),
       folder_name: row.folder_name ? decodeOptionalText(row.folder_name) : `Campaign #${row.folder_id}`,
       folder_color: row.folder_color || null,
-      source_type: (toSafePrimitiveString(row.source_type) || 'manual').trim().toLowerCase(),
+      source_type: sourceType,
       source_ref: row.source_ref ? toSafePrimitiveString(row.source_ref).trim() : null,
       source_query: seedQuery,
       membership_type: membershipType,
@@ -203,9 +211,9 @@ export function normalizeCampaignRows(trackedCampaignRows = []) {
       keyword_count: row.keyword_count != null ? Number(row.keyword_count) : 0,
       best_rank: row.best_rank != null ? Number(row.best_rank) : null,
       seed_query: seedQuery,
-      discovery_surface: row.discovery_surface ? toSafePrimitiveString(row.discovery_surface).trim() : null,
-      parent_seed_pin_id: row.parent_seed_pin_id ? toSafePrimitiveString(row.parent_seed_pin_id).trim() : null,
-      stage: row.stage ? toSafePrimitiveString(row.stage).trim().toLowerCase() : null,
+      discovery_surface: discoverySurface,
+      parent_seed_pin_id: parentSeedPinId,
+      stage,
       added_at: repoSafeIsoDate(row.added_at),
       notes: row.notes ? decodeOptionalText(row.notes) : null
     };

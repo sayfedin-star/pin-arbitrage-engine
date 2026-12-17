@@ -30,7 +30,7 @@ import {
   fetchKeywordRelatedInterestsWith
 } from './trends-related-interests.mjs';
 
-export { normalizeTrendCountry, PINTEREST_FANOUT_CONCURRENCY, slugifyInterestTerm };
+export { normalizeTrendCountry, PINTEREST_FANOUT_CONCURRENCY };
 
 const interestCache = registerWorkspaceCache(
   'interestTaxonomyMemoryCache',

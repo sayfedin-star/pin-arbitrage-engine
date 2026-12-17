@@ -11,6 +11,7 @@ import { sanitizeDestinationUrl } from '../../core/pinterest/index.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { ingestPinsBatch as repoIngestPinsBatch } from '../pins/repository.mjs';
 import { pruneDeadZeroOneCreators } from './competitors-seeds-repo.mjs';
@@ -109,7 +110,7 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
       dominant_color: p.dominant_color || null,
       image_signature: p.image_signature || null,
       visual_annotations: Array.isArray(p.visual_annotations) ? p.visual_annotations.slice(0, MAX_VISUAL_ANNOTATION_TAGS) : (p.visual_annotations || null),
-      canonical_pin_id: p.canonical_pin_id || null,
+      canonical_pin_id: resolveNonSelfRootPinId(p.canonical_pin_id, pinId),
       save_count: rawSaves,
       repin_count: rawRepins,
       comment_count: p.comment_count != null ? Number(p.comment_count) : (p.comments != null ? Number(p.comments) : null),

@@ -19,7 +19,7 @@ import { persistInterestExpansions, persistTrendsExpansions } from './expansion-
 import { buildCanonicalTaxonomyChain } from './taxonomy-service.mjs';
 import {
   PINTEREST_FANOUT_CONCURRENCY, normalizeTrendCountry, clearInterestVolumeCaches,
-  slugifyInterestTerm, fetchPinterestInterestVolume, fetchKeywordRelatedInterests, fetchPinterestTrendsCollage
+  fetchPinterestInterestVolume, fetchKeywordRelatedInterests, fetchPinterestTrendsCollage
 } from './trends-interest.mjs';
 import {
   sanitizePopularPinsList, backfillCollageImagesFromPopularPins,
@@ -29,7 +29,7 @@ import {
 
 export {
   PINTEREST_FANOUT_CONCURRENCY, normalizeTrendCountry, clearInterestVolumeCaches,
-  slugifyInterestTerm, fetchPinterestInterestVolume, fetchKeywordRelatedInterests,
+  fetchPinterestInterestVolume, fetchKeywordRelatedInterests,
   fetchPinterestTrendsPopularPins
 };
 
@@ -205,7 +205,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           force: false,
           skipCacheWrite: skipCacheWrite || readOnly,
           signal: options?.signal || null
-        }).catch(() => []);
+        }).catch(logNonFatalPg('trends_collage heal failed', []));
         const healedImages = backfillCollageImagesFromPopularPins(healedRaw, [], 9);
         if (healedImages.length > 0) {
           cachedPayload = { ...cachedPayload, collage_images: healedImages };
@@ -232,7 +232,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
   }
 
   const cacheKey = `${cleanTerm}_${safeCountry}`;
-  const { value, cached } = await trendsCache.getOrFetchWithMeta(
+  let { value, cached } = await trendsCache.getOrFetchWithMeta(
     cacheKey,
     async () => {
       try {
@@ -366,7 +366,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         keywordId: options.seedKeywordId, country: safeCountry, term: value.term || cleanTerm
       }).catch(logNonFatalPg('popular pins history load failed', []));
       if (Array.isArray(histPins) && histPins.length > 0) {
-        value.popular_pins = histPins;
+        value = { ...value, popular_pins: histPins };
       }
     }
 

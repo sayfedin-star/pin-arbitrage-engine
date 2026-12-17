@@ -7,6 +7,7 @@
  *   in RT 2 and returning canonical `#19 §6` payload or `{ success: false, error }`.
  */
 
+import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { pinDossierCache } from '../../lib/cache-registry.mjs';
@@ -21,19 +22,6 @@ import {
 import { buildUnifiedDossier } from './dossier-builder.mjs';
 
 export { synthesizeCanonicalMasterRecord };
-
-const sqlInstanceTags = new WeakMap();
-let nextSqlInstanceTag = 1;
-
-function getSqlInstanceTag(sql) {
-  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
-  let tag = sqlInstanceTags.get(sql);
-  if (!tag) {
-    tag = nextSqlInstanceTag++;
-    sqlInstanceTags.set(sql, tag);
-  }
-  return tag;
-}
 
 function synthesizeGraphCandidatePinRow(cgnRow, cleanPinId) {
   if (!cgnRow) return null;

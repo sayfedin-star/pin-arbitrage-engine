@@ -2,7 +2,7 @@
  * tests/pg16/helpers/phase2-features-pg16-tests.mjs
  *
  * Real PostgreSQL 16 Integration Suite for PAE V6 Phase 2 (Pillars 2A-2D) (< 485 LOC, 0 node:fs):
- *  1. Default PG16 JIT off (`SHOW jit === 'off'`) & sacred schema lock (38 tables, 4 functions, 6 migrations)
+ *  1. Default PG16 JIT off (`SHOW jit === 'off'`) & sacred schema lock (38 tables, 4 functions, CANONICAL_V6_MIGRATIONS.length)
  *  2. Pillar 2A: 404/410 tombstone law + Displaced Vault routing, 5-surface unified taxonomy,
  *     9-tag Apriori Pairs & Triplets, 1:1 Pin Inspector all-slugs intersection, 0 Watchlist/Creator/Ad bleed,
  *     and 3-tier Include-Related persistence
@@ -15,6 +15,7 @@
 import assert from 'node:assert/strict';
 
 import { jsonbParam } from '../../../src/db/client.mjs';
+import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../../../src/modules/pins/annotations-recheck.mjs';
 import { getCampaignTaxonomyIntelligence, getCampaignTaxonomyPins } from '../../../src/modules/keywords/campaign-taxonomy-service.mjs';
@@ -61,7 +62,7 @@ async function createIsolatedWs(tx, slug, targets = {}) {
 }
 
 export async function runPhase2FeaturesPg16Tests(sql) {
-  // 1. Default PG16 JIT off & Sacred Schema Lock (38 tables, 4 functions, 6 migrations)
+  // 1. Default PG16 JIT off & Sacred Schema Lock (38 tables, 4 functions, canonical migrations)
   const [jitRow] = await sql`SHOW jit;`;
   assert.equal(String(jitRow?.jit || '').toLowerCase(), 'off', 'createSqlClient must default PostgreSQL session jit=off');
 
@@ -83,7 +84,7 @@ export async function runPhase2FeaturesPg16Tests(sql) {
       );
   `;
   const [migCnt] = await sql`SELECT COUNT(*)::int AS cnt FROM public.schema_migrations;`;
-  assert.deepEqual([tblCnt.cnt, fnCnt.cnt, migCnt.cnt], [38, 4, 6], 'Sacred Zero-DDL Phase 2 lock: 38 tables / 4 functions / 6 migrations');
+  assert.deepEqual([tblCnt.cnt, fnCnt.cnt, migCnt.cnt], [38, 4, CANONICAL_V6_MIGRATIONS.length], `Sacred Zero-DDL Phase 2 lock: 38 tables / 4 functions / ${CANONICAL_V6_MIGRATIONS.length} migrations`);
 
   // 2. Pillar 2A: Tombstones, 5-Surface Unified Taxonomy, 9-Tag Pairs & Triplets, 1:1 Inspector & Include-Related
   await withRolledBackTx(sql, async (tx) => {

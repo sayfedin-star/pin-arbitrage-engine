@@ -10,10 +10,11 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence-titles.mjs';
-import { sumReactionBreakdown } from '../../domain/pin-intelligence-slim.mjs';
+import { sumReactionBreakdown, resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
+  LINKLESS_DOMAIN_SENTINEL,
   toSafePrimitiveString,
   deriveIsLinkless
 } from '../../domain/normalizers.mjs';
@@ -109,8 +110,9 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
       [p.domain, p.link_domain, p.clean_domain, meta.domain, meta.clean_domain, rm.domain, rm.clean_domain],
       safeDestUrl
     );
+  const effectiveDomain = resolvedDomain.toLowerCase() === LINKLESS_DOMAIN_SENTINEL ? '' : resolvedDomain;
   const isLinkless = deriveIsLinkless({
-    domain: resolvedDomain,
+    domain: effectiveDomain,
     destination_url: safeDestUrl
   });
   const hasAiDisclosure = Boolean(
@@ -119,16 +121,17 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
     ?? rm.has_ai_disclosure ?? false
   );
 
+  const cleanPinId = cleanNullableText(extraCtx?.pinId ?? extractCanonicalNumericPinId(p), 64);
   const seoNoindexReason = cleanNullableText(
     p.seo_noindex_reason ?? p.seoNoindexReason ?? meta.seo_noindex_reason ?? rm.seo_noindex_reason
   );
-  const canonicalPinId = cleanNullableText(
-    p.canonical_pin_id ?? p.canonicalPinId ?? meta.canonical_pin_id ?? rm.canonical_pin_id,
-    64
+  const canonicalPinId = resolveNonSelfRootPinId(
+    cleanNullableText(p.canonical_pin_id ?? p.canonicalPinId ?? meta.canonical_pin_id ?? rm.canonical_pin_id, 64),
+    cleanPinId
   );
-  const rootPinId = cleanNullableText(
-    p.root_pin_id ?? p.rootPinId ?? meta.root_pin_id ?? rm.root_pin_id,
-    64
+  const rootPinId = resolveNonSelfRootPinId(
+    cleanNullableText(p.root_pin_id ?? p.rootPinId ?? meta.root_pin_id ?? rm.root_pin_id, 64),
+    cleanPinId
   );
   const rawUploadProv = cleanNullableText(
     p.upload_provenance ?? p.uploadProvenance ?? meta.upload_provenance ?? rm.upload_provenance,
@@ -165,7 +168,6 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
     ?? resolveUsernameFromObjOrStr(rm.origin_pinner)
   );
 
-  const cleanPinId = cleanNullableText(extraCtx?.pinId ?? extractCanonicalNumericPinId(p), 64);
   const cleanCreatedAtIso = extraCtx?.createdAtIso
     ?? safeParseIsoTimestamp(p.created_at_pinterest || p.created_at || meta.created_at_pinterest || meta.created_at || rm.created_at_pinterest);
   const hasDistinctOriginUser = Boolean(
@@ -205,7 +207,7 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
     );
     rootAgeVerified = inferredRootVerified;
   }
-  const resolvedRootPinId = rootPinId || (inferredRootVerified ? cleanPinId : null);
+  const resolvedRootPinId = resolveNonSelfRootPinId(rootPinId, cleanPinId);
 
   return {
     is_repin: isRepin,

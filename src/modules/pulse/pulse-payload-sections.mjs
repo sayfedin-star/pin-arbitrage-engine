@@ -9,7 +9,7 @@
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { isAggregatedClusterPin } from '../../domain/pin-intelligence-meta.mjs';
-import { PINTEREST_INTERNAL_HOST_RE } from '../domains/domain-constants.mjs';
+import { PINTEREST_INTERNAL_HOST_RE } from '../../domain/pin-intelligence-domain.mjs';
 import {
   decodeWireTextOnce,
   isWireDecoded,
@@ -228,6 +228,8 @@ export function formatPinSummary(p) {
     ...((isVaultSurge || isDisplaced) && lastKnownRank !== null ? { last_known_rank: lastKnownRank } : {}),
     ...(cleanFolders.length > 0 ? { campaigns: cleanFolders.slice(0, 3), campaigns_count: cleanFolders.length } : {}),
     ...(discoverySurface ? { discovery_surface: discoverySurface } : {}),
+    ...(typeof p.has_creator_studio === 'boolean' ? { has_creator_studio: p.has_creator_studio } : {}),
+    ...(p.profile_status ? { profile_status: p.profile_status } : {}),
     ...(isVaultSurge ? { is_vault_surge: true } : {}),
     ...(isDisplaced ? { is_displaced: true } : {}),
     ...(overlapCount > 1 ? { overlap_count: overlapCount } : {}),

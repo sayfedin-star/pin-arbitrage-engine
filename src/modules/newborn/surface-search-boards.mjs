@@ -7,7 +7,7 @@
 
 import { isValidPinId } from '../../http/security-and-response.mjs';
 import { extractRankedGuidesFromSearchResponse } from '../keywords/expansion-engine.mjs';
-import { extractPwsInitialProps, collectPinsFromSsrTree } from './cookie-router.mjs';
+import { extractPwsInitialProps, collectPinsFromSsrTree } from '../../core/pinterest/index.mjs';
 import {
   extractBookmark,
   normalizeSurfaceCandidatePin,

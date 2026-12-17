@@ -9,6 +9,7 @@
 import { parseJsonObject } from '../../src/utils.mjs';
 import { clampSerpTopN } from '../../src/lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
+import { buildCampaignPinMembershipUnionSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
 import {
   activeSerpCampaignFilterSql,
   activeVelocityCampaignFilterSql,
@@ -232,30 +233,38 @@ async function fetchFolderKeywordsForDispatch(sql, {
 export async function fetchFolderExistingPinCount(sql, { folderId, workspaceId = null } = {}) {
   if (typeof sql !== 'function' || !folderId) return 0;
   const wid = toPositiveIntOrNull(workspaceId);
+  const fpSubquery = wid !== null
+    ? buildCampaignPinMembershipUnionSql(sql, { fid: folderId, wid, surface: 'all', includeRelated: true })
+    : sql`
+        SELECT ksp.pin_id
+        FROM keyword_serp_positions ksp
+        JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id
+        JOIN keyword_folders kf ON kf.id = kfi.folder_id
+        WHERE kfi.folder_id = ${folderId}
+          AND kfi.is_active = TRUE
+          AND ksp.workspace_id = kf.workspace_id
+        UNION
+        SELECT ctp.pin_id
+        FROM campaign_tracked_pins ctp
+        WHERE ctp.folder_id = ${folderId}
+          AND ctp.is_active = TRUE
+          AND NOT EXISTS (
+            SELECT 1 FROM campaign_dismissed_pins cdp
+            WHERE cdp.workspace_id = ctp.workspace_id AND cdp.folder_id = ctp.folder_id AND cdp.pin_id = ctp.pin_id
+          )
+        UNION
+        SELECT wnp.pin_id
+        FROM workspace_newborn_pins wnp
+        WHERE wnp.folder_id = ${folderId}
+          AND wnp.stage <> 'discarded'
+          AND NOT EXISTS (
+            SELECT 1 FROM campaign_dismissed_pins cdp
+            WHERE cdp.workspace_id = wnp.workspace_id AND cdp.folder_id = wnp.folder_id AND cdp.pin_id = wnp.pin_id
+          )
+      `;
   const rows = await sql`
     SELECT COUNT(DISTINCT fp.pin_id)::int AS total
-    FROM (
-      SELECT ksp.pin_id
-      FROM keyword_serp_positions ksp
-      JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id
-      JOIN keyword_folders kf ON kf.id = kfi.folder_id
-      WHERE kfi.folder_id = ${folderId}
-        AND kfi.is_active = TRUE
-        AND ksp.workspace_id = kf.workspace_id
-        AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}::int)
-      UNION
-      SELECT ctp.pin_id
-      FROM campaign_tracked_pins ctp
-      WHERE ctp.folder_id = ${folderId}
-        AND ctp.is_active = TRUE
-        AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid}::int)
-      UNION
-      SELECT wnp.pin_id
-      FROM workspace_newborn_pins wnp
-      WHERE wnp.folder_id = ${folderId}
-        AND wnp.stage <> 'discarded'
-        AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid}::int)
-    ) fp
+    FROM (${fpSubquery}) fp
     LEFT JOIN universal_master_pins ump ON ump.pin_id = fp.pin_id
     WHERE ${liveMasterPinPredicateSql(sql, 'ump')};
   `;

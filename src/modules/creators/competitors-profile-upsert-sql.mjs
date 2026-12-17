@@ -151,7 +151,6 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
   boardsDelta7d,
   followers,
   following,
-  activityStatus,
   metaUpdate,
   forceRefresh
 }) {
@@ -171,7 +170,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         profile_views, delta_views_24h, views_delta_7d,
         total_pins, delta_pins_24h, pins_delta_7d,
         total_boards, delta_boards_24h, boards_delta_7d,
-        follower_count, following_count, activity_status,
+        follower_count, following_count,
         metadata, profile_status, deleted_at, last_synced_at, created_at, updated_at
       ) VALUES (
         ${cleanUsername}, ${displayName}, ${avatarUrl}, ${decodedBio}, ${decodedWebsite},
@@ -179,7 +178,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         ${profileViews}, ${deltaViews24h}, ${viewsDelta7d},
         ${totalPins}, ${deltaPins24h}, ${pinsDelta7d},
         ${totalBoards}, ${deltaBoards24h}, ${boardsDelta7d},
-        ${followers}, ${following}, ${activityStatus},
+        ${followers}, ${following},
         ${jsonbParam(sql, metaUpdate)}, 'active', NULL, NOW(), NOW(), NOW()
       )
       ON CONFLICT (username) DO UPDATE SET
@@ -203,7 +202,6 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         following_count = CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END,
         profile_status = 'active',
         deleted_at = NULL,
-        activity_status = ${activityStatus},
         metadata = ${metaExpr()},
         last_synced_at = NOW(),
         updated_at = NOW()
@@ -228,7 +226,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         OR EXCLUDED.boards_delta_7d IS DISTINCT FROM competitor_profiles.boards_delta_7d
         OR (CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END) IS DISTINCT FROM competitor_profiles.follower_count
         OR (CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END) IS DISTINCT FROM competitor_profiles.following_count
-        OR ${activityStatus} IS DISTINCT FROM competitor_profiles.activity_status
+        OR competitor_profiles.profile_status IS DISTINCT FROM 'active'
         OR (${metaExpr()}) IS DISTINCT FROM competitor_profiles.metadata
       RETURNING
         id, username, display_name, avatar_url, bio, website_url,
@@ -237,7 +235,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         follower_count, following_count,
         total_pins, pins_delta_7d, delta_pins_24h,
         total_boards, boards_delta_7d, delta_boards_24h,
-        profile_status, deleted_at, activity_status,
+        profile_status, deleted_at,
         metadata,
         last_synced_at, created_at, updated_at
     )
@@ -250,7 +248,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
       cp.follower_count, cp.following_count,
       cp.total_pins, cp.pins_delta_7d, cp.delta_pins_24h,
       cp.total_boards, cp.boards_delta_7d, cp.delta_boards_24h,
-      cp.profile_status, cp.deleted_at, cp.activity_status,
+      cp.profile_status, cp.deleted_at,
       cp.metadata,
       cp.last_synced_at, cp.created_at, cp.updated_at
     FROM competitor_profiles cp

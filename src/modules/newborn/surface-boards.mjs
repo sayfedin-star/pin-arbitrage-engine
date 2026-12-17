@@ -5,8 +5,8 @@
  */
 
 import { parseCleanMetric, safeString } from '../../core/pinterest/pins.mjs';
+import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
 import {
-  formatPinterestBoardUrl,
   boardMatchesSeedQuery,
   parseBoardPath,
   extractBookmark,
@@ -96,7 +96,8 @@ export async function harvestFreshBoardsSurface(
       const boardName = safeString(item.name || 'Untitled Board');
       if (!boardMatchesSeedQuery(boardName, parsedPath.board_slug || '', cleanQuery)) continue;
 
-      const fullUrl = formatPinterestBoardUrl(rawUrl, parsedPath.owner_username || '', parsedPath.board_slug || '') || '';
+      const fallbackPath = (parsedPath.owner_username && parsedPath.board_slug) ? `/${parsedPath.owner_username}/${parsedPath.board_slug}/` : '';
+      const fullUrl = formatPinterestBoardUrl(rawUrl || fallbackPath);
       if (!freshBoardsMap.has(boardId)) {
         freshBoardsMap.set(boardId, {
           board_id: boardId,

@@ -131,7 +131,9 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
       ump.save_count, ump.repin_count, ump.daily_save_velocity,
       ump.created_at_pinterest, ump.creation_method,
       ump.is_hydrated, ump.is_hydrated AS is_deep_hydrated,
-      ump.last_scraped_at, ump.visual_annotations, ump.image_signature, ump.metadata, ump.title, COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url,
+      ump.last_scraped_at, ump.visual_annotations, ump.image_signature,
+      ump.board_id, ump.board_url, ump.is_repin, ump.root_age_verified, ump.root_pin_id,
+      ump.metadata, ump.title, COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url,
       ksp.crawled_at, ksp.updated_at, ksp.is_displaced,
       CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN ump.save_count ELSE NULL END AS baseline_day_saves,
       CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date ELSE NULL END AS baseline_day_date

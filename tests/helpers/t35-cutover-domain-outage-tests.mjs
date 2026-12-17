@@ -11,11 +11,11 @@
 
 import assert from 'node:assert/strict';
 
-import { IMAGE_SIG_RE } from '../../src/domain/pin-intelligence-domain.mjs';
 import {
+  IMAGE_SIG_RE,
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
   PINTEREST_INTERNAL_HOST_RE
-} from '../../src/modules/domains/domain-constants.mjs';
+} from '../../src/domain/pin-intelligence-domain.mjs';
 import {
   enrichMissingDomainsBatch,
   enrichNextUncheckedBatch

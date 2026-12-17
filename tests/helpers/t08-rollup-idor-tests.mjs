@@ -8,9 +8,9 @@
 
 import assert from 'node:assert/strict';
 
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../src/modules/domains/domain-constants.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../src/domain/pin-intelligence-domain.mjs';
+import { buildDomainAggregationCtes } from '../../src/modules/domains/rollup-sql-builders.mjs';
 import {
-  buildDomainAggregationCtes,
   listDomainsIntelligence,
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
@@ -105,7 +105,6 @@ export async function runFastLeaderboardAndIdorTests() {
     global_top10_slots: 48,
     top5_global_slots: 30,
     baby_giants_count: 0,
-    multi_account_domains_count: 8,
     global_avg_multiplier: 2.5
   }));
 
@@ -291,7 +290,7 @@ export async function runFastLeaderboardAndIdorTests() {
   // Workspace-scoped getDomainDeepDossier master query uses workspace_newborn_pins + workspace_creator_tracked_pins (0 newborn_candidates)
   const wsMasterSql = createMockSql(() => []);
   await getDomainDeepDossier(wsMasterSql, 'ws1-serp-blog.com', { workspaceId: 2, fastPath: true });
-  const umpCall = wsMasterSql.calls.find((c) => c.sql.includes('WITH ws_pin_scope AS'));
+  const umpCall = wsMasterSql.calls.find((c) => /WITH\s+ws_pin_scope\s+AS/i.test(c.sql));
   assert.ok(umpCall, 'Must query universal_master_pins when folderId/keywordId are null');
   assert.ok(umpCall.sql.includes('FROM workspace_newborn_pins wnp'), 'Must scope via workspace_newborn_pins');
   assert.ok(umpCall.sql.includes('FROM workspace_creator_tracked_pins wctp'), 'Must scope via workspace_creator_tracked_pins');
@@ -303,14 +302,14 @@ export async function runIgnoredPinsScopingTests() {
   const folderScopedSql = createMockSql(() => []);
   await listDomainsIntelligence(folderScopedSql, { workspaceId: 2, folderId: 7, limit: 25 });
   const folderAggCall = folderScopedSql.calls.find(
-    (c) => c.sql.includes('FROM keyword_serp_positions ksp') && c.sql.includes('campaign_tracked_pins ctp')
+    (c) => (c.sql.includes('FROM keyword_serp_positions ksp') || c.sql.includes('JOIN keyword_serp_positions ksp')) && c.sql.includes('campaign_tracked_pins ctp')
   );
   assert.ok(folderAggCall, 'Folder-scoped listDomainsIntelligence must execute scoped_pins aggregation query');
   assert.ok(
-    folderAggCall.sql.includes('kip.workspace_id = ksp.workspace_id') &&
+    (folderAggCall.sql.includes('kip.workspace_id = ksp.workspace_id') || /kip\.workspace_id\s*=\s*\$\d+/.test(folderAggCall.sql)) &&
     folderAggCall.sql.includes('ksp.workspace_id =') &&
     folderAggCall.values.includes(2),
-    'Folder-scoped listDomainsIntelligence must scope keyword_ignored_pins via kip.workspace_id = ksp.workspace_id for workspaceId=2'
+    'Folder-scoped listDomainsIntelligence must scope keyword_ignored_pins by workspaceId=2'
   );
 
   const unfilteredSql = createMockSql(() => []);

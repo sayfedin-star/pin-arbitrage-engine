@@ -58,14 +58,14 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
     // Canonical metadata.removed_at precedence + legacy metadata.deleted_at & unavailable_since fallback
     assert.deepEqual(
       resolveCreatorTombstoneStatus({
-        activity_status: 'removed_404',
+        profile_status: 'removed_404',
         metadata: { profile_status: 'removed_404', removed_at: '2026-12-10T08:00:00.000Z', deleted_at: '2026-11-01T00:00:00.000Z' }
       }),
       { is_removed_404: true, removed_at: '2026-12-10T08:00:00.000Z' }
     );
     assert.deepEqual(
       resolveCreatorTombstoneStatus({
-        activity_status: 'removed_404',
+        profile_status: 'removed_404',
         metadata: { deleted_at: '2026-11-15T12:00:00.000Z' }
       }),
       { is_removed_404: true, removed_at: '2026-11-15T12:00:00.000Z' }
@@ -78,7 +78,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
     );
     assert.deepEqual(
       resolveCreatorTombstoneStatus({
-        activity_status: 'active',
+        profile_status: 'active',
         metadata: { profile_status: 'active', deleted_at: '2026-09-01T00:00:00.000Z' }
       }),
       { is_removed_404: false, removed_at: null }
@@ -101,14 +101,14 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
           is_linkless: false,
           save_count: 420,
           saved_by_is_tracked: true,
-          saved_by_activity_status: 'removed_404',
+          saved_by_profile_status: 'removed_404',
           saved_by_profile_metadata: { profile_status: 'removed_404', removed_at: '2026-12-12T06:00:00.000Z' },
           origin_creator_is_tracked: true,
-          origin_creator_activity_status: 'removed_404',
+          origin_creator_profile_status: 'removed_404',
           origin_creator_profile_metadata: { profile_status: 'removed_404', deleted_at: '2026-11-20T04:00:00.000Z' },
           official_owner_handle: 'gone_domain_owner',
           official_owner_is_tracked: false,
-          official_owner_activity_status: 'removed_404',
+          official_owner_profile_status: 'removed_404',
           official_owner_profile_metadata: { profile_status: 'not_found', unavailable_since: '2026-10-10T02:00:00.000Z' },
           metadata: {
             domain_official_user: { username: 'gone_domain_owner', full_name: 'Gone Brand', follower_count: 55000 }
@@ -120,7 +120,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
           id: 801,
           username: 'gone_saver_biz',
           display_name: 'Gone Saver Co',
-          activity_status: 'removed_404',
+          profile_status: 'removed_404',
           monthly_reach: 12000,
           profile_views: 30000,
           follower_count: 1500,
@@ -143,14 +143,15 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
       await app.close();
     }
 
-    // Master SQL selects all three creator activity_status columns via uq_cp_lower_username joins
+    // Master SQL selects all three creator profile_status columns via uq_cp_lower_username joins + SARGable domain joins
     const masterSql = createMockSql(() => []);
     await loadPinMasterAndDomainSummary(masterSql, '880000000301', 1);
     const masterQ = masterSql.calls[0]?.sql || '';
-    assert.ok(masterQ.includes('cp_sb.activity_status AS saved_by_activity_status'));
-    assert.ok(masterQ.includes('cp_oc.activity_status AS origin_creator_activity_status'));
-    assert.ok(masterQ.includes('cp_oo.activity_status AS official_owner_activity_status'));
-    assert.ok(masterQ.includes('cp_do.activity_status AS verified_domain_owner_activity_status'));
+    assert.ok(masterQ.includes('cp_sb.profile_status AS saved_by_profile_status'));
+    assert.ok(masterQ.includes('cp_oc.profile_status AS origin_creator_profile_status'));
+    assert.ok(masterQ.includes('cp_oo.profile_status AS official_owner_profile_status'));
+    assert.ok(masterQ.includes('cp_do.profile_status AS verified_domain_owner_profile_status'));
+    assert.ok(masterQ.includes('dir.domain = pr.clean_domain') && masterQ.includes('df.domain = pr.clean_domain'));
 
     // Personal saver does NOT inherit removed_404 from tombstoned official domain owner
     const dualOnly = computeDualAttributionPayload({
@@ -159,7 +160,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
         saved_by_non_biz_payload: { is_personal_account: true },
         clean_domain: 'gonebrand.com',
         official_owner_handle: 'gone_domain_owner',
-        official_owner_activity_status: 'removed_404',
+        official_owner_profile_status: 'removed_404',
         official_owner_profile_metadata: { removed_at: '2026-12-08T00:00:00.000Z' },
         metadata: { domain_official_user: { username: 'gone_domain_owner', full_name: 'Gone Brand' } }
       },

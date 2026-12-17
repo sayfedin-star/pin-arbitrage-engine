@@ -16,7 +16,8 @@ import {
   slimVisualObjects,
   slimAnnotationsWithLinks,
   slimSeoRelatedInterests,
-  capTextAtWordBoundary
+  capTextAtWordBoundary,
+  resolveNonSelfRootPinId
 } from './pin-intelligence-slim.mjs';
 
 export const DEEP_DNA_RECHECK_WINDOW_MS = 7 * 86_400_000;
@@ -24,17 +25,14 @@ export const DEEP_DNA_RECHECK_WINDOW_MS = 7 * 86_400_000;
 export const FORBIDDEN_UMP_METADATA_KEYS = Object.freeze([
   'save_count', 'repin_count', 'comment_count', 'reaction_count', 'share_count',
   'is_new', 'prev_rank', 'rank_delta', 'daily_save_velocity', 'daily_repin_velocity',
-  'saves_24h_delta', 'saves_3d_delta', 'saves_7d_delta'
-]);
-
-const VOLATILE_DUPLICATE_META_KEYS = Object.freeze([
-  ...FORBIDDEN_UMP_METADATA_KEYS,
-  'delta_saves_24h', 'delta_repins_24h'
+  'saves_24h_delta', 'saves_3d_delta', 'saves_7d_delta', 'delta_saves_24h', 'delta_repins_24h',
+  'board_url', 'image_signature', 'method', 'creation_method',
+  'board_id', 'is_product', 'is_video', 'is_repin', 'root_pin_id'
 ]);
 
 export function stripForbiddenPinMetadataKeys(meta) {
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return {};
-  for (const key of VOLATILE_DUPLICATE_META_KEYS) {
+  for (const key of FORBIDDEN_UMP_METADATA_KEYS) {
     delete meta[key];
   }
   return meta;
@@ -46,10 +44,10 @@ const BLOATED_METADATA_BLOB_KEYS = [
 ];
 
 const TREASURE_META_KEYS = [
-  'is_repin', 'native_creator', 'origin_pinner', 'via_pinner', 'domain_official_user',
-  'creator_id', 'creator_full_name', 'creator_follower_count', 'creator_is_verified_merchant', 'board_id',
-  'board_url', 'board_category', 'board_pin_count', 'board_follower_count', 'board_is_collaborative',
-  'board_collaborated_by', 'board_order_modified_at', 'image_signature', 'image_dimensions', 'aspect_ratio',
+  'native_creator', 'origin_pinner', 'via_pinner', 'domain_official_user',
+  'creator_id', 'creator_full_name', 'creator_follower_count', 'creator_is_verified_merchant',
+  'board_category', 'board_pin_count', 'board_follower_count', 'board_is_collaborative',
+  'board_collaborated_by', 'board_order_modified_at', 'image_dimensions', 'aspect_ratio',
   'seo_canonical_domain', 'seo_breadcrumbs', 'seo_noindex_reason', 'visibility', 'is_go_linkless',
   'is_whitelisted_for_tried_it', 'is_promoted', 'is_eligible_for_pdp', 'category_breadcrumbs', 'top_interest_id',
   'canonical_pin_id', 'tracked_link', 'utm_link', 'shopping_flags',
@@ -107,13 +105,11 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
     pin.is_hydrated === false ||
     toSafePrimitiveString(pin.creation_method || pin.method).trim().toLowerCase() === 'unhydrated_stub';
 
-  merged.creation_method = resolvedMethod;
-  merged.method = resolvedMethod;
-  merged.is_product = isUnhydratedStub
+  const isProduct = isUnhydratedStub
     ? Boolean(base.is_product || incomingMeta.is_product || pin.is_product)
     : Boolean(pin.is_product ?? incomingMeta.is_product ?? base.is_product ?? false);
   const pinHasVideo = hasValidVideoSignal(pin);
-  merged.is_video = isUnhydratedStub
+  const isVideo = isUnhydratedStub
     ? Boolean(base.is_video || incomingMeta.is_video || pinHasVideo)
     : Boolean(pin.is_video ?? incomingMeta.is_video ?? (pinHasVideo || base.is_video) ?? false);
 
@@ -127,9 +123,16 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
 
   merged.reactions = reactionsObj;
 
+  const selfPinId = pin.pin_id || pin.id || '';
   for (const key of TREASURE_META_KEYS) {
     const val = pin[key] !== undefined ? pin[key] : incomingMeta[key];
     if (key === 'is_deleted') continue;
+    if (key === 'canonical_pin_id') {
+      const safeCanon = resolveNonSelfRootPinId(val ?? merged.canonical_pin_id, selfPinId);
+      if (safeCanon) merged.canonical_pin_id = safeCanon;
+      else delete merged.canonical_pin_id;
+      continue;
+    }
     if (val !== undefined && val !== null && val !== '') {
       if (Array.isArray(val) && val.length === 0) continue;
       if (isPlainRecord(val) && Object.keys(val).length === 0) continue;
@@ -175,19 +178,22 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
     merged.title_tier = Math.round(rawTitleTier);
   }
 
-  const formatProbe = { ...merged, ...pin, metadata: { ...merged, ...incomingMeta } };
+  const formatProbe = {
+    ...merged,
+    ...pin,
+    is_product: isProduct,
+    is_video: isVideo,
+    creation_method: resolvedMethod,
+    method: resolvedMethod,
+    metadata: { ...merged, ...incomingMeta }
+  };
   const trueIdeaPin = isTrueIdeaPin(formatProbe);
   if (trueIdeaPin) {
     merged.is_idea_pin = true;
   } else {
     delete merged.is_idea_pin;
     if (toSafePrimitiveString(merged.format).trim().toUpperCase() === 'IDEA PIN') {
-      merged.format = resolveCanonicalPinFormat({ ...formatProbe, is_video: merged.is_video, is_product: merged.is_product, is_idea_pin: false });
-    }
-    if (['idea_pin', 'story_pin'].includes(toSafePrimitiveString(merged.creation_method).trim().toLowerCase())) {
-      const scrubbedMethod = merged.is_video ? 'video' : 'pinterest_platform';
-      merged.creation_method = scrubbedMethod;
-      merged.method = scrubbedMethod;
+      merged.format = resolveCanonicalPinFormat({ ...formatProbe, is_video: isVideo, is_product: isProduct, is_idea_pin: false });
     }
   }
 

@@ -11,6 +11,7 @@
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
+import { clampSerpTopN } from '../../lib/validators.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { campaignNotDismissedPinSql } from './campaign-scope-sql.mjs';
 import {
@@ -27,15 +28,12 @@ import {
 } from './workspace-velocity-sql.mjs';
 
 async function resolveEffectiveCampaignSerpTopN(sql, folder, workspaceId) {
-  if (folder?.serp_top_n !== null && folder?.serp_top_n !== undefined && folder?.serp_top_n !== '') {
-    const parsed = Math.round(Number(folder.serp_top_n));
-    if (Number.isFinite(parsed) && parsed >= 5) {
-      return Math.min(100, Math.max(5, parsed));
-    }
+  const folderTopN = clampSerpTopN(folder?.serp_top_n, null, { allowNull: true });
+  if (folderTopN !== null) {
+    return folderTopN;
   }
   const settings = await getWorkspaceSettings(sql, workspaceId);
-  const wsDefault = Math.round(Number(settings?.default_serp_top_n ?? 25));
-  return Number.isFinite(wsDefault) ? Math.min(100, Math.max(5, wsDefault)) : 25;
+  return clampSerpTopN(settings?.default_serp_top_n, 25);
 }
 
 const CEIL = 10000001;

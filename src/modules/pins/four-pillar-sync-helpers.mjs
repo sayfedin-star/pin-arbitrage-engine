@@ -12,6 +12,7 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence-titles.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { normalizeCanonicalCreationMethod } from '../../domain/normalizers.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
 import { extractCanonicalUmpFields, safeParseIsoTimestamp } from './ingest-normalizer.mjs';
@@ -63,7 +64,7 @@ function buildSyncMetadataPayload(
     seo_title: scrapedPin.seo_title || scrapedPin.alt_text || '',
     seo_description: scrapedPin.seo_description || scrapedPin.description || '',
     seo_canonical_url: scrapedPin.seo_canonical_url || scrapedPin.canonical_url || '',
-    canonical_pin_id: scrapedPin.canonical_pin_id || scrapedPin.canonicalPinId || '',
+    canonical_pin_id: resolveNonSelfRootPinId(scrapedPin.canonical_pin_id || scrapedPin.canonicalPinId, scrapedPin.pin_id || scrapedPin.id) || '',
     seo_related_interests: Array.isArray(scrapedPin.seo_related_interests) ? scrapedPin.seo_related_interests : (scrapedPin.related_interests || []),
     rich_metadata: scrapedPin.rich_metadata || scrapedPin.richMetadata || null,
     image_signature: scrapedPin.image_signature || scrapedPin.imageSignature || null,

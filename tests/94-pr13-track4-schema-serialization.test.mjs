@@ -57,16 +57,16 @@ function createParityApp(routes) {
 }
 
 describe('94. PR #13 Track 4 — PIN_DOSSIER_200_SCHEMA Nullability & Hook-to-Wire Parity (10 Fields)', () => {
-  it('declares nullable union types on all 10 hardened pin dossier fields while preserving additionalProperties: true', () => {
+  it('declares nullable union types on all hardened pin dossier fields while preserving additionalProperties: true', () => {
     const creativeProps = PIN_DOSSIER_200_SCHEMA.properties.creative.properties;
-    const treeProps = PIN_DOSSIER_200_SCHEMA.properties.seo.properties.dominant_category_trees.items.properties;
+    const dualProps = PIN_DOSSIER_200_SCHEMA.properties.dual_serp.properties;
     const creatorProps = PIN_DOSSIER_200_SCHEMA.properties.creator_summary.properties;
     const relatedProps = PIN_DOSSIER_200_SCHEMA.properties.related_pins.properties;
 
     assert.equal(PIN_DOSSIER_200_SCHEMA.additionalProperties, true);
     assert.equal(PIN_DOSSIER_200_SCHEMA.properties.creative.additionalProperties, true);
     assert.equal(PIN_DOSSIER_200_SCHEMA.properties.seo.additionalProperties, true);
-    assert.equal(PIN_DOSSIER_200_SCHEMA.properties.seo.properties.dominant_category_trees.items.additionalProperties, true);
+    assert.equal(PIN_DOSSIER_200_SCHEMA.properties.dual_serp.additionalProperties, true);
     assert.equal(PIN_DOSSIER_200_SCHEMA.properties.creator_summary.additionalProperties, true);
     assert.equal(PIN_DOSSIER_200_SCHEMA.properties.related_pins.additionalProperties, true);
 
@@ -76,7 +76,12 @@ describe('94. PR #13 Track 4 — PIN_DOSSIER_200_SCHEMA Nullability & Hook-to-Wi
     assert.deepStrictEqual(creatorProps.watchlist_status, { type: ['string', 'null'] });
     assert.deepStrictEqual(relatedProps.seed_status, { type: ['string', 'null'] });
     assert.deepStrictEqual(relatedProps.launch_url, { type: ['string', 'null'] });
-    assert.deepStrictEqual(treeProps.max_search_volume, { type: ['number', 'null'] });
+    assert.deepStrictEqual(dualProps.best_auth_rank, { type: ['integer', 'null'] });
+    assert.deepStrictEqual(dualProps.best_guest_rank, { type: ['integer', 'null'] });
+    assert.equal(dualProps.daily_serp_history.type, 'array');
+    assert.equal(dualProps.popular_pins_history.type, 'array');
+    assert.equal(dualProps.popular_pins_keywords.type, 'array');
+    assert.equal('dominant_category_trees' in (PIN_DOSSIER_200_SCHEMA.properties.seo.properties || {}), false);
   });
 
   it('preserves strict null (0 empty-string/zero/false coercion) on partial dossiers and exact values on populated & builder dossiers', async () => {
@@ -94,11 +99,11 @@ describe('94. PR #13 Track 4 — PIN_DOSSIER_200_SCHEMA Nullability & Hook-to-Wi
       seo: {
         is_indexed_google: false, noindex_reason: null, canonical_url: null, seo_title: null, seo_description: null,
         category_breadcrumbs: [],
-        dominant_category_trees: [{
-          root: 'Home Decor', path: ['Home Decor', 'Lighting'], path_text: 'Home Decor > Lighting',
-          matched_annotations: ['pendant light'], hit_count: 1, max_search_volume: null, extra_tree_flag: true
-        }],
         pin_category_rows: [], related_interests: [], visual_objects: []
+      },
+      dual_serp: {
+        best_auth_rank: null, best_guest_rank: null,
+        daily_serp_history: [], popular_pins_history: [], popular_pins_keywords: []
       },
       creator_summary: {
         competitor_id: null, username: null, watchlist_status: null,
@@ -134,11 +139,13 @@ describe('94. PR #13 Track 4 — PIN_DOSSIER_200_SCHEMA Nullability & Hook-to-Wi
         canonical_url: 'https://www.pinterest.com/pin/900000000102/',
         seo_title: 'Minimalist Linen Pendant Lamp', seo_description: 'Warm dining room lighting ideas.',
         category_breadcrumbs: ['Home Decor', { name: 'Lighting', url: 'https://www.pinterest.com/ideas/lighting/901/' }],
-        dominant_category_trees: [{
-          root: 'Home Decor', path: ['Home Decor', 'Lighting'], path_text: 'Home Decor > Lighting',
-          matched_annotations: ['pendant light', 'linen shade'], hit_count: 2, max_search_volume: 64200
-        }],
         pin_category_rows: [], related_interests: [], visual_objects: []
+      },
+      dual_serp: {
+        best_auth_rank: 3, best_guest_rank: 5,
+        daily_serp_history: [{ keyword_id: 42, rank_position: 3, folder_id: 7 }],
+        popular_pins_history: [],
+        popular_pins_keywords: [{ keyword_id: 42, keyword: 'pendant lamp', folder_id: 7, country: 'US', best_slot_rank: 2 }]
       },
       creator_summary: {
         competitor_id: 19, username: 'lightingstudio', watchlist_status: 'full_sweep',
@@ -178,10 +185,10 @@ describe('94. PR #13 Track 4 — PIN_DOSSIER_200_SCHEMA Nullability & Hook-to-Wi
       assert.strictEqual(partial.wire.creator_summary.watchlist_status, null);
       assert.strictEqual(partial.wire.related_pins.seed_status, null);
       assert.strictEqual(partial.wire.related_pins.launch_url, null);
-      assert.strictEqual(partial.wire.seo.dominant_category_trees[0].max_search_volume, null);
+      assert.strictEqual(partial.wire.dual_serp.best_auth_rank, null);
+      assert.strictEqual(partial.wire.dual_serp.best_guest_rank, null);
       assert.equal(partial.wire.creative.extra_dynamic_field, 'preserved-by-additionalProperties');
-      assert.equal(partial.wire.seo.dominant_category_trees[0].extra_tree_flag, true);
-      assert.equal(partial.rawPayload.includes('"max_search_volume":null'), true);
+      assert.equal(partial.rawPayload.includes('"best_auth_rank":null'), true);
       assert.equal(partial.rawPayload.includes('"watchlist_status":null'), true);
       assert.equal(partial.rawPayload.includes('"seed_status":null'), true);
       assert.equal(partial.rawPayload.includes('"launch_url":null'), true);
@@ -191,7 +198,8 @@ describe('94. PR #13 Track 4 — PIN_DOSSIER_200_SCHEMA Nullability & Hook-to-Wi
       assert.deepStrictEqual(populated.wire, populated.preSerialized);
       assert.equal(populated.rawPayload.includes('[object Object]'), false);
       assert.equal(populated.wire.creative.title, 'Minimalist Linen Pendant Lamp');
-      assert.equal(populated.wire.seo.dominant_category_trees[0].max_search_volume, 64200);
+      assert.equal(populated.wire.dual_serp.best_auth_rank, 3);
+      assert.equal(populated.wire.dual_serp.popular_pins_keywords[0].keyword, 'pendant lamp');
       assert.equal(populated.wire.creator_summary.watchlist_status, 'full_sweep');
       assert.equal(populated.wire.related_pins.seed_status, 'seeded');
       assert.equal(populated.wire.related_pins.launch_url, '/api/pins/900000000102/related-pins/crawl');

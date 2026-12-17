@@ -9,6 +9,7 @@
  */
 
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { creatorIsPersonalSql } from '../workspaces/entity-status-sql.mjs';
 import {
   buildCampaignPinMembershipUnionSql,
   promotedCreativeKeySql
@@ -206,8 +207,7 @@ export async function queryFolderOverviewAuxCounts(sql, fid, wid) {
         JOIN competitor_profiles cp ON cp.id = fci.competitor_id
         WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
           AND fci.is_active = TRUE
-          AND COALESCE(cp.profile_status, 'active') <> 'personal'
-          AND (cp.last_synced_at IS NULL OR COALESCE(cp.profile_status, cp.activity_status, '') = 'removed_404' OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
+          AND NOT COALESCE(${creatorIsPersonalSql(sql, { cpAlias: 'cp' })}, FALSE)
       ), 0)::int AS creator_count;
   `;
   const row = Array.isArray(rows) ? rows[0] : null;

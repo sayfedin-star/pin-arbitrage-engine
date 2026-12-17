@@ -24,7 +24,8 @@ export const CANONICAL_V6_MIGRATIONS = Object.freeze([
   Object.freeze({ version: '003', name: 'related_engine_and_guest_discovery' }),
   Object.freeze({ version: '004', name: 'v6_watchlist_boards_and_studio_hygiene' }),
   Object.freeze({ version: '005', name: 'v6_phase3_scale_and_rate_guard' }),
-  Object.freeze({ version: '006', name: 'v6_campaign_kernels_and_serp_history' })
+  Object.freeze({ version: '006', name: 'v6_campaign_kernels_and_serp_history' }),
+  Object.freeze({ version: '007', name: 'v6_schema_hardening_and_sargability' })
 ]);
 
 export function isAppliedMapCanonicalV6(appliedMap, knownFiles = null) {
@@ -274,6 +275,27 @@ export async function isV6CleanSlateSchemaPresent(sql) {
 }
 
 export async function runCleanSlateRetirementCleanup(txOrSql, migration, { reset = false } = {}) {
+  const version = String(migration?.version || '').trim().toLowerCase();
+  if (version === '006' && reset !== true) {
+    // Historical 006 reads `competitor_profiles.activity_status`, which 007 drops.
+    // On `--force` replay after 007, restore a temporary default column inside 006's tx so 006 succeeds before 007 drops it again.
+    const compatSql = `DO $$
+BEGIN
+  IF to_regclass('public.competitor_profiles') IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'competitor_profiles' AND column_name = 'activity_status'
+    ) THEN
+    ALTER TABLE public.competitor_profiles ADD COLUMN activity_status VARCHAR(64) DEFAULT 'active';
+  END IF;
+END $$`;
+    if (typeof txOrSql.unsafe === 'function') {
+      await txOrSql.unsafe(compatSql);
+    } else {
+      await txOrSql(compatSql);
+    }
+    return 1;
+  }
   if (!isCleanSlateBaselineMigration(migration)) return 0;
   const sqlBlock = buildCleanSlatePurgeDoBlock({ forceReset: Boolean(reset) });
   if (typeof txOrSql.unsafe === 'function') {

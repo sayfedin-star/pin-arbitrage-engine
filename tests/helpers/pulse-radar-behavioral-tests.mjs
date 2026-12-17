@@ -13,9 +13,9 @@ import { invalidateGlobalPulseCache, pulseMemoryCache } from '../../src/lib/cach
 import {
   safeNullableNum,
   fastParseIsoDateMs,
-  makeActivePinSortComparator,
-  mergePinIntoMap
+  makeActivePinSortComparator
 } from '../../src/modules/pulse/pulse-normalizers.mjs';
+import { sanitizeWinningPinRow } from '../../src/modules/pulse/pulse-single-pass-helpers.mjs';
 import { querySinglePassBreakoutRadar } from '../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import {
   formatPinSummary,
@@ -53,15 +53,14 @@ export async function runPulseServiceAndNormalizerTests() {
   const radarSql = createMockSql(() => []);
   await querySinglePassBreakoutRadar(radarSql, { wid: 1, folderIdNum: 13, windowParam: '24h' });
   const radarCall = radarSql.calls.find((c) => !/SET LOCAL jit/i.test(c.sql));
-  assert.ok(radarCall.sql.includes("THEN 'uploaded by user'"));
+  assert.ok(radarCall.sql.includes("THEN 'uploaded by user'") || radarCall.values.includes('uploaded by user'));
   assert.equal(radarCall.sql.includes("'Uploaded by user'"), false);
   assert.ok(/ump\.is_hydrated/i.test(radarCall.sql));
 
-  const pinMap = new Map();
-  mergePinIntoMap(pinMap, { pin_id: '100000000002', save_count: 0, is_hydrated: true }, 'active_serp');
-  mergePinIntoMap(pinMap, { pin_id: '100000000003', save_count: 0, db_is_hydrated: false }, 'active_serp');
-  assert.equal(pinMap.get('100000000002').db_is_hydrated, true);
-  assert.equal(pinMap.get('100000000003').db_is_hydrated, false);
+  const hydratedRow = sanitizeWinningPinRow({ pin_id: '100000000002', save_count: 0, is_hydrated: true });
+  const unhydratedSummary = formatPinSummary({ pin_id: '100000000003', save_count: null, repin_count: 15, is_hydrated: false });
+  assert.equal(hydratedRow.is_hydrated, true);
+  assert.equal(unhydratedSummary.save_count, null);
 
   const verbosePins = [{ pin_id: '123456789012345', title: 'Boho Living Room', description: 'A'.repeat(400), raw_html: 'B'.repeat(400) }];
   stripVerbosePinFields(verbosePins);

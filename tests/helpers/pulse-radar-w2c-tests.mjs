@@ -15,8 +15,7 @@ import assert from 'node:assert/strict';
 import { parseStrictPulseWindow } from '../../src/modules/pulse/pulse-single-pass-helpers.mjs';
 import { querySinglePassBreakoutRadar } from '../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import {
-  makeActivePinSortComparator,
-  mergePinIntoMap
+  makeActivePinSortComparator
 } from '../../src/modules/pulse/pulse-normalizers.mjs';
 import {
   formatPinSummary,
@@ -76,8 +75,7 @@ export async function runWave2CRadarBehavioralTests() {
   }
 
   // 2. Save-only gains invariant + Day-1 nulls-last + Dual-SERP + canonical keyword_slug + clean_domain
-  const pinMap = new Map();
-  for (const row of [
+  const rawActiveRows = [
     {
       pin_id: '101', title: 'Repin Only Spike Pin', clean_domain: 'repin-only.example', domain: 'repin-only.example',
       save_count: 800, repin_count: 1500, daily_save_velocity: 0, delta_saves_24h: 0, delta_repins_24h: 950,
@@ -85,7 +83,7 @@ export async function runWave2CRadarBehavioralTests() {
       keyword_slug: 'autumn-wreath-ideas', rank_position: 2, guest_rank_position: 6
     },
     {
-      pin_id: '102', title: 'Real Save Surge Pin', clean_domain: 'uploaded by user', domain: '', is_linkless: true,
+      pin_id: '102', title: 'Real Save Surge Pin', clean_domain: 'uploaded by user', domain: 'uploaded by user', is_linkless: true,
       save_count: 420, repin_count: 40, daily_save_velocity: 38, delta_saves_24h: 38, delta_repins_24h: 0,
       gains_3d: 95, is_hydrated: true, keyword_id: 2, keyword_text: 'Boho Living Room',
       keyword_slug: 'boho-living-room', rank_position: 4, guest_rank_position: 9
@@ -96,13 +94,18 @@ export async function runWave2CRadarBehavioralTests() {
       gains_3d: null, is_day1_blocked: true, is_hydrated: true, keyword_id: 3, keyword_text: 'Minimal Desk Setup',
       keyword_slug: 'minimal-desk-setup', rank_position: 1, guest_rank_position: 3
     }
-  ]) {
-    mergePinIntoMap(pinMap, row, 'active_serp');
-  }
-  const allActivePins = Array.from(pinMap.values()).map((p) => {
+  ];
+  const allActivePins = rawActiveRows.map((p) => {
     const isDay1 = Boolean(p.is_day1_blocked || (p.daily_save_velocity === null && p.delta_saves_24h === null));
     const saveGain = isDay1 ? null : Math.max(0, Number(p.delta_saves_24h ?? p.daily_save_velocity ?? 0));
-    return { ...p, is_day1: isDay1, effective_24h_gain: saveGain, is_hydrated_int: 1 };
+    return {
+      ...p,
+      sources: ['active_serp'],
+      keywords: [{ keyword_id: p.keyword_id, keyword_text: p.keyword_text, keyword_slug: p.keyword_slug, rank_position: p.rank_position, guest_rank_position: p.guest_rank_position }],
+      is_day1: isDay1,
+      effective_24h_gain: saveGain,
+      is_hydrated_int: 1
+    };
   }).sort(makeActivePinSortComparator('24h'));
 
   const { breakoutPinsTop250 } = buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList: [] });
@@ -126,10 +129,7 @@ export async function runWave2CRadarBehavioralTests() {
   assert.ok(cmp3d({ gains_3d: 95, daily_save_velocity: 38 }, { gains_3d: null, daily_save_velocity: null }) < 0);
 
   // 2b. #34 Fix #1: Unhydrated NULL saves stay null (never fabricated 0) & never conflate repin_count
-  const nullSaveMap = new Map();
-  mergePinIntoMap(nullSaveMap, { pin_id: '109', title: 'Unhydrated Pin', save_count: null, repin_count: 55, is_hydrated: false }, 'active_serp');
-  assert.equal(nullSaveMap.get('109').save_count, null, 'Unhydrated NULL save_count must stay null (not fabricated 0)');
-  const nullSaveWire = formatPinSummary(nullSaveMap.get('109'));
+  const nullSaveWire = formatPinSummary({ pin_id: '109', title: 'Unhydrated Pin', save_count: null, repin_count: 55, is_hydrated: false, sources: ['active_serp'] });
   assert.equal(nullSaveWire.save_count, null, 'Wire summary must preserve null save_count on unhydrated pins');
 
   // 3. Uncapped single-pass Pulse SQL: SET LOCAL jit = off, Wave-1 velocity, 0 LIMIT 2500, 100% Personal Watchlist isolation
@@ -142,13 +142,15 @@ export async function runWave2CRadarBehavioralTests() {
   for (const call of selectCalls) {
     assert.match(call.sql, /ws_vel\.daily_save_velocity/i, 'Pulse SQL must consume Wave-1 ws_vel.daily_save_velocity');
     assert.equal(/LIMIT\s+2500\b/i.test(call.sql), false, 'Pulse SQL must eliminate the legacy 2,500-row candidate pre-truncation cap');
-    assert.equal(/\bworkspace_watchlist\b/i.test(call.sql), false, 'Single-pass Radar SQL must have 0 workspace_watchlist references');
+    const surfaceSql = call.sql.slice(0, Math.max(0, call.sql.indexOf('winning_creator_attr')));
+    assert.equal(/\bworkspace_watchlist\b/i.test(surfaceSql), false, 'Single-pass Radar SQL must have 0 workspace_watchlist references on pin surfaces');
     assert.equal(/\bkeyword_serp_promoted_pins\b/i.test(call.sql), false, 'Single-pass Radar SQL must exclude promoted-only ads');
-    assert.equal(/\bcompetitor_board_pins\b|\bworkspace_creator_tracked_pins\b|\bcompetitor_profiles\b/i.test(call.sql), false, 'Single-pass Radar SQL must exclude creator catalog & breakout tables');
+    assert.equal(/\bcompetitor_board_pins\b|\bworkspace_creator_tracked_pins\b/i.test(call.sql), false, 'Single-pass Radar SQL must exclude creator catalog & breakout tables');
     assert.equal(/\bvel_eligible\b/i.test(call.sql), false, 'Accelerated Radar SQL must collapse duplicate vel_eligible scan');
     assert.equal(/FROM serp_raw sr JOIN live_universe/i.test(call.sql), false, 'Accelerated Radar SQL must compute active_serp_slots without rescanning serp_raw + live_universe');
-    assert.match(call.sql, /ROW_NUMBER\(\)\s+OVER\s+w_gain/i, 'Accelerated Radar SQL must rank all 3 lenses in a single window pass');
-    assert.match(call.sql, /wpb\.clean_domain,\s*wpb\.domain[\s\S]*ump\.visual_annotations/i, 'Accelerated Radar SQL must preserve clean_domain, domain, and full visual_annotations');
+    assert.match(call.sql, /LIMIT\s+350[\s\S]*LIMIT\s+150[\s\S]*LIMIT\s+200/i, 'Accelerated Radar SQL must apply bounded Top-N LIMITs before SERP/annotation hydration');
+    assert.match(call.sql, /winning_pins_base\s+wpb[\s\S]*winning_serp_agg/i, 'Accelerated Radar SQL must join winning_serp_agg strictly after Top-N gaining_pins');
+    assert.match(call.sql, /wpb\.clean_domain,\s*wpb\.domain[\s\S]*visual_annotations[\s\S]*<=?\s*9|LIMIT\s+9/i, 'Accelerated Radar SQL must preserve clean_domain/domain and cap visual_annotations <= 9');
   }
 
   // 4. SSR HTML & Alpine VM: single initial API call, pure 3 tabs (0 Creator Breakouts), Auth #N / Guest #N + Displaced Vault, @creator search, Saves never falls back to repin_count

@@ -29,7 +29,7 @@ export const DOMAINS_LIST_200_SCHEMA = openObject({
   ...PAGINATION_META_PROPERTIES,
   total_domains: NULLABLE_INT,
   overview: openObject({
-    ...propsOf(NULLABLE_INT, ['total_domains', 'baby_giants_count', 'multi_account_count']),
+    ...propsOf(NULLABLE_INT, ['total_domains', 'baby_giants_count']),
     ...propsOf(NULLABLE_NUM, ['top5_monopoly_pct', 'avg_pins_per_url'])
   }, { nullable: true }),
   missing_age_domains: NULLABLE_STR_ARRAY,
@@ -43,7 +43,7 @@ export const DOMAINS_LIST_200_SCHEMA = openObject({
     ]),
     ...propsOf(NULLABLE_NUM, [
       'pins_per_url', 'avg_rank', 'visibility_score', 'avg_saves',
-      'daily_saves_velocity', 'avg_velocity', 'age_years', 'decay_rate_pct', 'arbitrage_score'
+      'daily_saves_velocity', 'avg_velocity', 'age_years', 'decay_rate_pct'
     ]),
     sample_accounts: NULLABLE_STR_ARRAY,
     ...propsOf(NULLABLE_STR, [

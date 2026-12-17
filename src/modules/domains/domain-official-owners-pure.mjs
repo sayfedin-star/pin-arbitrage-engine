@@ -261,7 +261,6 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
         th.handle,
         tc.payload AS non_business_payload,
         cp.id AS competitor_id,
-        cp.activity_status,
         cp.profile_status,
         cp.deleted_at,
         cp.last_synced_at,
@@ -270,7 +269,6 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
         cp.metadata AS profile_metadata,
         (
           cp.id IS NOT NULL
-          AND COALESCE(cp.activity_status, '') <> 'removed_404'
           AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404')
           AND cp.deleted_at IS NULL
           AND (
@@ -327,7 +325,6 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
     );
     const isRemoved = Boolean(
       r.profile_status === 'removed_404' ||
-      r.activity_status === 'removed_404' ||
       r.deleted_at != null
     );
     const isTracked = Boolean(!isPersonal && !isRemoved && (r.is_enrolled_active_business === true || r.is_tracked_in_workspace === true));

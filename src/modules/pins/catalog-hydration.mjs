@@ -2,7 +2,7 @@
  * src/modules/pins/catalog-hydration.mjs
  *
  * Canonical Zero-Cookie PinResource Details Normalizer & Non-Destructive
- * Master Catalog (`universal_master_pins`) Batch Upsert Helper (`< 240 LOC`).
+ * Master Catalog (`universal_master_pins`) Batch Upsert Helper (`< 360 LOC`).
  * ZERO COOKIES, ZERO DDL, preserves non-null live velocities/deltas/gains.
  */
 
@@ -222,9 +222,15 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
     });
     totalUpserted += tombRes.tombstonedCount;
   }
-  const stripMetaFrag = makeRawSqlFragment(
+  const baseStripKeys = Array.from(new Set([
+    'rich_metadata', 'story_pin_data', 'carousel_data', 'embed_data', 'native_pin_stats',
+    'pin_join_annotations', 'shopping_data', 'videos', 'images', 'raw_pin',
+    ...FORBIDDEN_UMP_METADATA_KEYS
+  ]));
+  const insertStripMetaFrag = makeRawSqlFragment(tx, `ARRAY[${baseStripKeys.map((k) => `'${k}'`).join(',')}]::text[]`);
+  const conflictStripMetaFrag = makeRawSqlFragment(
     tx,
-    `ARRAY['has_explicit_repin_flag',${[...FORBIDDEN_UMP_METADATA_KEYS, 'delta_saves_24h', 'delta_repins_24h'].map((k) => `'${k}'`).join(',')}]::text[]`
+    `ARRAY[${['has_explicit_repin_flag', ...baseStripKeys].map((k) => `'${k}'`).join(',')}]::text[]`
   );
   for (let i = 0; i < rows.length; i += 250) {
     const chunk = rows.slice(i, i + 250);
@@ -256,7 +262,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           creator_username, pinner_username, origin_creator_username, board_id, board_name, board_url, image_signature,
           COALESCE(is_video, FALSE), COALESCE(is_carousel, FALSE), COALESCE(is_product, FALSE),
           COALESCE(is_repin, FALSE), COALESCE(is_hydrated, FALSE), 'related', NOW(), NOW(), 'live',
-          (COALESCE(metadata_patch, '{}'::jsonb) - ${stripMetaFrag})
+          (COALESCE(metadata_patch, '{}'::jsonb) - ${insertStripMetaFrag})
         FROM incoming
         ON CONFLICT (pin_id) DO UPDATE SET
           title = CASE WHEN NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}) THEN EXCLUDED.title ELSE universal_master_pins.title END,
@@ -291,8 +297,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           END,
           is_hydrated = COALESCE(universal_master_pins.is_hydrated, FALSE) OR COALESCE(EXCLUDED.is_hydrated, FALSE),
           metadata = (
-            ((CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END) - ${stripMetaFrag})
-            || ((CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END) - ${stripMetaFrag})
+            ((CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END) - ${conflictStripMetaFrag})
+            || ((CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END) - ${conflictStripMetaFrag})
             || CASE
                  WHEN jsonb_typeof(universal_master_pins.metadata->'annotations_with_links') = 'array'
                    AND jsonb_array_length(universal_master_pins.metadata->'annotations_with_links') > 0
@@ -319,9 +325,13 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
            OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
            OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')
            OR (EXCLUDED.metadata->'domain_official_user' IS DISTINCT FROM universal_master_pins.metadata->'domain_official_user' AND EXCLUDED.metadata->'domain_official_user' IS NOT NULL))
-        RETURNING 1
-      ) SELECT COUNT(*)::int AS cnt FROM upserted;
+        RETURNING pin_id, (xmax = 0 AND metadata ? 'has_explicit_repin_flag') AS needs_flag_clean
+      ) SELECT COUNT(*)::int AS cnt, COALESCE(ARRAY_AGG(pin_id) FILTER (WHERE needs_flag_clean), ARRAY[]::text[]) AS clean_ids FROM upserted;
     `;
+    const cleanIds = Array.isArray(res?.[0]?.clean_ids) ? res[0].clean_ids.filter(Boolean) : [];
+    if (cleanIds.length > 0) {
+      await tx`UPDATE universal_master_pins SET metadata = metadata - 'has_explicit_repin_flag' WHERE pin_id = ANY(${cleanIds}::text[]);`;
+    }
     totalUpserted += Number(res?.[0]?.cnt || 0);
   }
   return totalUpserted;

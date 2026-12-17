@@ -5,6 +5,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { parseJsonObject } from '../../utils.mjs';
 import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -96,18 +97,7 @@ function parseOptionalBoolean(patch, key, fallback) {
   return typeof val === 'boolean' ? val : Boolean(fallback);
 }
 
-function parseJsonObjectSafe(raw) {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw === 'string' && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw);
-      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
-    } catch (_) {
-      return {};
-    }
-  }
-  return {};
-}
+const parseJsonObjectSafe = (raw) => parseJsonObject(raw, { fallback: {} });
 
 function clampInt(val, fallback, min, max, { requireNumericOrString = false } = {}) {
   if (val === undefined || val === null || val === '' || typeof val === 'boolean') return fallback;
@@ -141,7 +131,7 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     max_pin_age_days: clampInt(row.max_pin_age_days, fb.max_pin_age_days ?? 30, 1, 3650),
     min_repin_count: clampInt(row.min_repin_count, fb.min_repin_count ?? 1500, 0, 10_000_000),
     min_save_count: clampInt(row.min_save_count, fb.min_save_count ?? 0, 0, 10_000_000),
-    default_serp_top_n: clampInt(row.default_serp_top_n, fb.default_serp_top_n ?? 25, 5, 100),
+    default_serp_top_n: clampInt(row.default_serp_top_n, fb.default_serp_top_n ?? 25, 5, 50),
     auto_track_serp_creators: pickBool('auto_track_serp_creators', true),
     guest_only_discovery: pickBool('guest_only_discovery', false),
     default_newborn_cadence_days: normalizeNewbornCadenceDays(row.default_newborn_cadence_days, fb.default_newborn_cadence_days ?? 10),
@@ -275,7 +265,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const maxPinAgeDays = clamp(patch.max_pin_age_days ?? patch.keyword_settings?.breakout_max_pin_age_days, current.max_pin_age_days, 1, 3650);
   const minRepinCount = clamp(patch.min_repin_count, current.min_repin_count, 0, 10_000_000);
   const minSaveCount = clamp(patch.min_save_count, current.min_save_count, 0, 10_000_000);
-  const defaultSerpTopN = clamp(patch.default_serp_top_n, current.default_serp_top_n, 5, 100);
+  const defaultSerpTopN = clamp(patch.default_serp_top_n, current.default_serp_top_n, 5, 50);
   const autoTrackSerpCreators = parseOptionalBoolean(patch, 'auto_track_serp_creators', current.auto_track_serp_creators ?? true);
   const guestOnlyDiscovery = parseOptionalBoolean(patch, 'guest_only_discovery', current.guest_only_discovery ?? false);
   const defaultNewbornCadenceDays = normalizeNewbornCadenceDays(patch.default_newborn_cadence_days, current.default_newborn_cadence_days ?? 10);

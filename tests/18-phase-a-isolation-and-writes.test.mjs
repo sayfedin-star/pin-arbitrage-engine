@@ -60,7 +60,7 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
           { id: 102, username: 'serp_dead_day1', is_watchlisted: false }
         ];
       }
-      if (/UPDATE competitor_profiles AS cp/i.test(q) && /activity_status\s*=\s*'removed_404'/i.test(q)) {
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
         assert.match(q, /last_synced_at\s*=\s*NOW\(\)/i);
         assert.match(q, /delta_reach_24h\s*=\s*0/i);
         assert.match(q, /CASE\s+WHEN\s+jsonb_typeof\(cp\.metadata\)\s*=\s*'object'/i);
@@ -148,7 +148,7 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
       competitor_id: 42, display_name: 'Chef', avatar_url: '', bio: 'Vegan chef', website_url: 'https://chef.example.com',
       monthly_reach: 1000, delta_reach_24h: 0, reach_delta_7d: 0, profile_views: 500, delta_views_24h: 0, views_delta_7d: 0,
       total_pins: 50, delta_pins_24h: 0, pins_delta_7d: 0, total_boards: 5, delta_boards_24h: 0, boards_delta_7d: 0,
-      follower_count: 100, following_count: 77, activity_status: 'active', meta_update: {}
+      follower_count: 100, following_count: 77, profile_status: 'active', meta_update: {}
     }]);
     const w4Call = captured.find((c) => /UPDATE competitor_profiles AS cp/i.test(c.q));
     assert.ok(w4Call);

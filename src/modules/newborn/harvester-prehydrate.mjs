@@ -7,6 +7,7 @@
  */
 
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -165,7 +166,7 @@ export async function preHydrateCandidatesFromDb(sql, {
         age_days: ageDays,
         ...(dbRepins !== null ? { repin_count: dbRepins, has_explicit_repins: true } : {}),
         ...(dbSaves !== null ? { save_count: dbSaves, has_explicit_saves: true } : {}),
-        root_pin_id: r.root_pin_id || wnpMeta.root_pin_id || undefined,
+        root_pin_id: resolveNonSelfRootPinId(r.root_pin_id || wnpMeta.root_pin_id, pid) || undefined,
         root_age_verified: resolveRootPin ? rootVerified : true,
         visual_annotations: anns,
         raw_creation_method: r.creation_method || null,

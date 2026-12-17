@@ -22,7 +22,7 @@ import {
   buildPrunedIntakeBatchesMetaSql
 } from './intake-helpers.mjs';
 
-export const DEFAULT_SERP_QUOTA = 25;
+const DEFAULT_SERP_QUOTA = 25;
 
 export function projectSafeSharedKeyword(row) {
   return {

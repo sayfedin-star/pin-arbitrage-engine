@@ -6,7 +6,7 @@
 
 import { roundTo } from '../../utils.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { formatPinterestBoardUrl } from './surface-normalizers-helpers.mjs';
+import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'your', 'you', 'are', 'was',
@@ -193,7 +193,7 @@ export function buildNewbornCrossoverMatrix(candidates = [], { limit = 30 } = {}
       if (!term || term.length < 2 || seenForPin.has(term)) continue;
       seenForPin.add(term);
 
-      const ideaUrl = annObj?.url ? formatPinterestBoardUrl(annObj.url) : null;
+      const ideaUrl = annObj?.url ? (formatPinterestBoardUrl(annObj.url) || null) : null;
       const ideaId = annObj?.idea_id ? String(annObj.idea_id).trim() : (ideaUrl?.match(/\/ideas\/[^/]+\/(\d+)/)?.[1] || null);
 
       let bucket = termBuckets.get(term);

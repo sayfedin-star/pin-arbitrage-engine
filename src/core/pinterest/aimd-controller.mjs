@@ -5,6 +5,8 @@
  * Concurrency Controller for Pinterest Origins (abortable queue, zero L3/L4 imports).
  */
 
+import { sleepAbortable } from '../../utils.mjs';
+
 const DEFAULT_HOST = 'www.pinterest.com';
 const HEALTHY_WINDOW_SIZE = 20;
 const P95_LATENCY_CEILING_MS = 1500;
@@ -32,34 +34,6 @@ const HOST_ALIASES = Object.freeze({
   api: 'api.pinterest.com',
   'api.pinterest.com': 'api.pinterest.com'
 });
-
-function sleepAbortable(ms, signal = null) {
-  const delay = Math.max(0, Math.round(Number(ms) || 0));
-  if (delay === 0) return Promise.resolve();
-  if (signal?.aborted) {
-    return Promise.reject(signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
-  }
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let onAbort = null;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, delay);
-    if (signal) {
-      onAbort = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-  });
-}
 
 function computeP95(samples) {
   if (!Array.isArray(samples) || samples.length === 0) return 0;

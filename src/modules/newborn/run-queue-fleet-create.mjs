@@ -227,6 +227,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
       SET status = 'failed', progress_stage = 'failed', progress_detail = ${safeErr}, error_message = ${safeErr}, completed_at = NOW()
       WHERE id = ${runRowId};
     `.catch((dbErr) => {
+      if (isFatalPgSqlError(dbErr)) throw dbErr;
       console.error(`[newborn/run-queue-fleet] Failed to mark run #${runRowId} failed:`, redactSecrets(dbErr?.message || String(dbErr)));
     });
 

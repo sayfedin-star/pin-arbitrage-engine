@@ -4,13 +4,13 @@
  * Dedicated Ad Network & Monetization Intelligence Engine
  *
  * Thin public barrel & batch/stats orchestrator:
- *   domain-constants.mjs -> ad-network-parser.mjs -> ad-network-fetcher.mjs -> ad-network-service.mjs
+ *   pin-intelligence-domain.mjs -> ad-network-parser.mjs -> ad-network-fetcher.mjs -> ad-network-service.mjs
  */
 
 import { sleep } from '../../core/pinterest/index.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
 import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,

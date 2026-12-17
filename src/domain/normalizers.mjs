@@ -451,6 +451,7 @@ export function qualifyPin(pin, rules = DEFAULT_QUALIFICATION_RULES) {
 }
 
 export {
+  LINKLESS_DOMAIN_SENTINEL,
   isOrganicLinklessDomain,
   deriveIsLinkless,
   extractImageSignature

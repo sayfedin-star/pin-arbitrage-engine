@@ -68,6 +68,7 @@ function buildCollageEntries(collageImages = [], term = '', maxCount = MAX_COLLA
       pin_id: resolvedPinId || '',
       ...(resolvedPinId ? { resolved_pin_id: resolvedPinId } : {}),
       ...(sig ? { image_signature: sig } : {}),
+      ...(hist?.times_seen != null ? { times_seen: Number(hist.times_seen) } : {}),
       title: decodedTerm ? `${decodedTerm} Trend Pin` : 'Pinterest Trend Pin',
       image_url: img,
       link: resolvedPinId ? `/pin/${resolvedPinId}` : searchLink,
@@ -126,6 +127,7 @@ export function sanitizePopularPinsList(pins, { decodeText = true, term = '' } =
       pin_id: resolvedPinId || '',
       ...(resolvedPinId ? { resolved_pin_id: resolvedPinId } : {}),
       ...(sig ? { image_signature: sig } : {}),
+      ...(pin.times_seen != null && Number.isFinite(Number(pin.times_seen)) ? { times_seen: Number(pin.times_seen) } : {}),
       title,
       image_url: img,
       link: resolvedPinId ? `/pin/${resolvedPinId}` : buildSearchLinkForTerm(linkTerm, { decodeText: false }),
@@ -144,10 +146,15 @@ export function buildEffectivePopularPins(popularPins = [], collageImages = [], 
   const resolvedByUrl = new Map();
   for (const p of (Array.isArray(popularPins) ? popularPins : [])) {
     const img = sanitizePinimg736xUrl(p?.image_url ?? p?.image ?? '');
+    if (!img) continue;
     const rpid = p?.resolved_pin_id != null ? String(p.resolved_pin_id).trim() : '';
-    if (img && SNOWFLAKE_PIN_ID_RE.test(rpid)) {
-      resolvedByUrl.set(img, { resolved_pin_id: rpid, image_signature: extractImageSignature(null, img) || p?.image_signature || '' });
-    }
+    const cleanRpid = SNOWFLAKE_PIN_ID_RE.test(rpid) ? rpid : '';
+    const sig = extractImageSignature(null, img) || (IMAGE_SIG_RE.test(String(p?.image_signature || '').trim()) ? String(p.image_signature).trim().toLowerCase() : '');
+    resolvedByUrl.set(img, {
+      resolved_pin_id: cleanRpid,
+      image_signature: sig,
+      ...(p?.times_seen != null ? { times_seen: Number(p.times_seen) } : {})
+    });
   }
   const images = backfillCollageImagesFromPopularPins(collageImages, popularPins, MAX_COLLAGE_IMAGES);
   return buildCollageEntries(images, term, MAX_COLLAGE_IMAGES, { decodeText, resolvedByUrl });
@@ -197,30 +204,41 @@ export async function syncPopularPinsHistory(sql, { keywordId = null, term = '',
     }
   }
 
-  const upsertRows = staged.map((s) => ({
-    slot_rank: s.slot_rank,
-    image_url: s.image_url,
-    image_signature: s.image_signature || null,
-    resolved_pin_id: sigToPinId.get(s.image_signature) || null
-  }));
-  await sql`
-    INSERT INTO keyword_popular_pins_history (
-      keyword_id, country, recorded_date, slot_rank,
-      image_signature, image_url, resolved_pin_id, recorded_at
-    )
-    SELECT
-      ${kid}, ${safeCountry}, (NOW() AT TIME ZONE 'UTC')::date, u.slot_rank,
-      NULLIF(u.image_signature, ''), u.image_url, NULLIF(u.resolved_pin_id, ''), NOW()
-    FROM jsonb_to_recordset(${jsonbParam(sql, upsertRows)}) AS u(
-      slot_rank int, image_signature text, image_url text, resolved_pin_id text
-    )
-    ORDER BY u.slot_rank ASC
-    ON CONFLICT (keyword_id, country, recorded_date, slot_rank) DO UPDATE SET
-      image_signature = EXCLUDED.image_signature,
-      image_url = EXCLUDED.image_url,
-      resolved_pin_id = COALESCE(EXCLUDED.resolved_pin_id, keyword_popular_pins_history.resolved_pin_id),
-      recorded_at = NOW();
-  `.catch((err) => { if (isRethrowablePgError(err)) throw err; });
+  const upsertRows = staged
+    .filter((s) => IMAGE_SIG_RE.test(s.image_signature))
+    .map((s) => ({
+      slot_rank: s.slot_rank,
+      image_url: s.image_url,
+      image_signature: s.image_signature,
+      resolved_pin_id: sigToPinId.get(s.image_signature) || null
+    }));
+  if (upsertRows.length > 0) {
+    await sql`
+      INSERT INTO keyword_popular_pins_history (
+        keyword_id, country, recorded_date, slot_rank,
+        image_signature, image_url, resolved_pin_id, recorded_at
+      )
+      SELECT
+        ${kid}, ${safeCountry}, (NOW() AT TIME ZONE 'UTC')::date, u.slot_rank,
+        NULLIF(u.image_signature, ''), u.image_url, NULLIF(u.resolved_pin_id, ''), NOW()
+      FROM jsonb_to_recordset(${jsonbParam(sql, upsertRows)}) AS u(
+        slot_rank int, image_signature text, image_url text, resolved_pin_id text
+      )
+      ORDER BY u.slot_rank ASC
+      ON CONFLICT (keyword_id, country, recorded_date, slot_rank) DO UPDATE SET
+        image_signature = EXCLUDED.image_signature,
+        image_url = EXCLUDED.image_url,
+        resolved_pin_id = COALESCE(
+          EXCLUDED.resolved_pin_id,
+          CASE
+            WHEN keyword_popular_pins_history.image_signature = EXCLUDED.image_signature
+            THEN keyword_popular_pins_history.resolved_pin_id
+            ELSE NULL
+          END
+        ),
+        recorded_at = NOW();
+    `.catch((err) => { if (isRethrowablePgError(err)) throw err; });
+  }
 
   const resolvedByUrl = new Map();
   for (const r of upsertRows) {
@@ -240,17 +258,27 @@ export async function loadKeywordPopularPinsHistory(sql, { keywordId, country = 
       WHERE keyword_id = ${kid}
       ORDER BY (country = ${safeCountry}) DESC, recorded_date DESC, recorded_at DESC
       LIMIT 1
+    ),
+    seen_counts AS (
+      SELECT image_signature, COUNT(DISTINCT recorded_date)::int AS times_seen
+      FROM keyword_popular_pins_history
+      WHERE keyword_id = ${kid}
+        AND image_signature IS NOT NULL
+      GROUP BY image_signature
     )
     SELECT
       kpph.slot_rank,
       kpph.recorded_date,
       kpph.image_signature,
       kpph.image_url,
+      COALESCE(sc.times_seen, 1)::int AS times_seen,
       COALESCE(ump.pin_id, ump_sig.pin_id) AS resolved_pin_id
     FROM keyword_popular_pins_history kpph
     JOIN latest_snap ls
       ON ls.country = kpph.country
      AND ls.recorded_date = kpph.recorded_date
+    LEFT JOIN seen_counts sc
+      ON sc.image_signature = kpph.image_signature
     LEFT JOIN universal_master_pins ump
       ON ump.pin_id = kpph.resolved_pin_id
      AND ${liveMasterPinPredicateSql(sql, 'ump')}
@@ -279,8 +307,9 @@ export async function loadKeywordPopularPinsHistory(sql, { keywordId, country = 
     const resolvedPid = SNOWFLAKE_PIN_ID_RE.test(rawPid) ? rawPid : '';
     return markWireDecoded({
       pin_id: resolvedPid || '',
-      ...(resolvedPid ? { resolved_pin_id: resolvedPid } : {}),
-      ...(sig ? { image_signature: sig } : {}),
+      resolved_pin_id: resolvedPid || null,
+      image_signature: sig || null,
+      times_seen: Math.max(1, Number(r.times_seen || 1)),
       title: cleanTerm ? `${cleanTerm} Trend Pin` : 'Pinterest Trend Pin',
       image_url: img,
       link: resolvedPid ? `/pin/${resolvedPid}` : searchLink,

@@ -11,8 +11,10 @@ function toSafeString(value) {
   return '';
 }
 
+export const LINKLESS_DOMAIN_SENTINEL = 'uploaded by user';
+
 const ORGANIC_LINKLESS_DOMAIN_SET = new Set([
-  'uploaded by user',
+  LINKLESS_DOMAIN_SENTINEL,
   'uploaded-by-user',
   'uploaded by pinner',
   'organic',

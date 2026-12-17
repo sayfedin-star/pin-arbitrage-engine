@@ -71,7 +71,7 @@ export async function syncCompetitorPins(
 
   const safeId = isNaN(numericId) ? -1 : numericId;
   const [profile] = await sql`
-    SELECT id, username, monthly_reach, profile_views, last_synced_at, profile_status, deleted_at, activity_status
+    SELECT id, username, monthly_reach, profile_views, last_synced_at, profile_status, deleted_at
     FROM competitor_profiles
     WHERE id = ${safeId} OR LOWER(username) = ${cleanUsername}
     LIMIT 1;
@@ -81,13 +81,7 @@ export async function syncCompetitorPins(
   if (profile?.id && profileStatusCol === 'personal') {
     return { ok: false, is_personal_account: true, profile_status: 'personal', username: cleanUsername, pages_crawled: 0, total_fetched: 0, reason: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE' };
   }
-  if (
-    profile?.id &&
-    (
-      profileStatusCol === 'removed_404' ||
-      String(profile?.activity_status || '').trim().toLowerCase() === 'removed_404'
-    )
-  ) {
+  if (profile?.id && profileStatusCol === 'removed_404') {
     return {
       ok: true,
       pruned: false,

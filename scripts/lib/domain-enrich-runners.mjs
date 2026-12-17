@@ -11,19 +11,25 @@ import {
   getDatabaseMonetizationStats,
   AD_NETWORK_DISPLAY_CONFIG
 } from '../../src/modules/domains/ad-network-service.mjs';
-import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
+import {
+  normalizeExternalDomain,
+  canonicalExternalDomainSqlExpr,
+  eligibleExternalDomainWhereSql
+} from '../../src/domain/pin-intelligence-domain.mjs';
+import { LINKLESS_DOMAIN_SENTINEL } from '../../src/domain/normalizers.mjs';
 import { parseStrictPositiveInt } from '../../src/lib/validators.mjs';
 import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../src/lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../src/lib/live-pin-sql.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { buildCampaignPinMembershipUnionSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
 import {
-  canonicalExternalDomainSqlExpr,
-  eligibleExternalDomainWhereSql
-} from '../../src/modules/domains/domain-constants.mjs';
+  creatorNotPersonalStatusSql,
+  creatorNotRemoved404StatusSql
+} from '../../src/modules/workspaces/entity-status-sql.mjs';
 import {
   sqlFrag,
-  execComposedSql,
-  buildNotDismissedInFolderFrag
+  fragSqlAdapter,
+  execComposedSql
 } from '../../src/modules/domains/rollup-workspace-scope.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,
@@ -36,6 +42,7 @@ import { renderProgressBar } from './fleet-runner.mjs';
 import { redactDomain, redactText } from '../../src/lib/ci-redaction.mjs';
 
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
+const WCTP_K2_CREATOR_FRAG = sqlFrag`(${creatorNotPersonalStatusSql(fragSqlAdapter, 'cp')} AND ${creatorNotRemoved404StatusSql(fragSqlAdapter, 'cp')})`;
 const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
 const UMP_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ump.clean_domain')]);
 const ELIGIBLE_ED_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('ed.domain')]);
@@ -48,70 +55,102 @@ const ELIGIBLE_ED_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('ed.doma
 export async function checkPinBackedRollupDue(sql, { workspaceId = null, folderId = null } = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
   const fid = parseStrictPositiveInt(folderId);
-  const serpOwn = fid !== null
-    ? sqlFrag`EXISTS (
-        SELECT 1 FROM keyword_folder_items kfi
-        WHERE kfi.workspace_id = ksp.workspace_id
-          AND kfi.folder_id = ${fid}
-          AND kfi.keyword_id = ksp.keyword_id
-          AND kfi.is_active = TRUE
-      )`
-    : sqlFrag`(
-        EXISTS (
-          SELECT 1 FROM workspace_keywords wk
-          WHERE wk.workspace_id = ksp.workspace_id
-            AND wk.keyword_id = ksp.keyword_id
-            AND wk.is_active = TRUE
-        )
-        OR EXISTS (
+  let surfacePinsFrag;
+  if (fid !== null && wid !== null) {
+    const k1Union = buildCampaignPinMembershipUnionSql(fragSqlAdapter, {
+      fid, wid, surface: 'all', includeRelated: true
+    });
+    surfacePinsFrag = sqlFrag`
+      SELECT ${wid}::int AS workspace_id, cpm.pin_id
+      FROM (${k1Union}) cpm
+      UNION ALL
+      SELECT ww.workspace_id, ww.entity_key AS pin_id
+      FROM workspace_watchlist ww
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+      WHERE ww.workspace_id = ${wid}
+        AND ww.entity_type = 'pin'
+        AND ww.is_paused = FALSE
+        AND ww.added_from_folder_id = ${fid}
+        AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
+      UNION ALL
+      SELECT wctp.workspace_id, wctp.pin_id
+      FROM workspace_creator_tracked_pins wctp
+      JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
+      WHERE wctp.workspace_id = ${wid}
+        AND wctp.is_active = TRUE
+        AND wctp.source_folder_id = ${fid}
+        AND ${WCTP_K2_CREATOR_FRAG}
+        AND ${WCTP_WATCHLIST_GUARD_FRAG}
+    `;
+  } else {
+    const serpOwn = fid !== null
+      ? sqlFrag`EXISTS (
           SELECT 1 FROM keyword_folder_items kfi
           WHERE kfi.workspace_id = ksp.workspace_id
+            AND kfi.folder_id = ${fid}
             AND kfi.keyword_id = ksp.keyword_id
             AND kfi.is_active = TRUE
+        )`
+      : sqlFrag`(
+          EXISTS (
+            SELECT 1 FROM workspace_keywords wk
+            WHERE wk.workspace_id = ksp.workspace_id
+              AND wk.keyword_id = ksp.keyword_id
+              AND wk.is_active = TRUE
+          )
+          OR EXISTS (
+            SELECT 1 FROM keyword_folder_items kfi
+            WHERE kfi.workspace_id = ksp.workspace_id
+              AND kfi.keyword_id = ksp.keyword_id
+              AND kfi.is_active = TRUE
+          )
+        )`;
+    const wnpDismissedGuard = fid !== null
+      ? sqlFrag` AND NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = wnp.workspace_id AND cdp.folder_id = ${fid} AND cdp.pin_id = wnp.pin_id)`
+      : sqlFrag``;
+    surfacePinsFrag = sqlFrag`
+      SELECT ksp.workspace_id, ksp.pin_id
+      FROM keyword_serp_positions ksp
+      WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
+        AND ${serpOwn}
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.workspace_id = ksp.workspace_id
+            AND kip.keyword_id = ksp.keyword_id
+            AND kip.pin_id = ksp.pin_id
         )
-      )`;
-  const wnpDismissedGuard = fid !== null ? sqlFrag` AND ${buildNotDismissedInFolderFrag(fid, 'wnp')}` : sqlFrag``;
-  const surfacePinsFrag = sqlFrag`
-    SELECT ksp.workspace_id, ksp.pin_id
-    FROM keyword_serp_positions ksp
-    WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
-      AND ${serpOwn}
-      AND NOT EXISTS (
-        SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.workspace_id = ksp.workspace_id
-          AND kip.keyword_id = ksp.keyword_id
-          AND kip.pin_id = ksp.pin_id
-      )
-    UNION ALL
-    SELECT ctp.workspace_id, ctp.pin_id
-    FROM campaign_tracked_pins ctp
-    WHERE (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
-      AND ctp.is_active = TRUE
-      AND (${fid}::int IS NULL OR ctp.folder_id = ${fid})
-    UNION ALL
-    SELECT wnp.workspace_id, wnp.pin_id
-    FROM workspace_newborn_pins wnp
-    WHERE (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
-      AND COALESCE(wnp.stage, '') <> 'discarded'
-      AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})${wnpDismissedGuard}
-    UNION ALL
-    SELECT ww.workspace_id, ww.entity_key AS pin_id
-    FROM workspace_watchlist ww
-    LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-    WHERE (${wid}::int IS NULL OR ww.workspace_id = ${wid})
-      AND ww.entity_type = 'pin'
-      AND ww.is_paused = FALSE
-      AND (${fid}::int IS NULL OR ww.added_from_folder_id = ${fid})
-      AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-    UNION ALL
-    SELECT wctp.workspace_id, wctp.pin_id
-    FROM workspace_creator_tracked_pins wctp
-    JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-    WHERE (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
-      AND wctp.is_active = TRUE
-      AND (${fid}::int IS NULL OR wctp.source_folder_id = ${fid})
-      AND ${WCTP_WATCHLIST_GUARD_FRAG}
-  `;
+      UNION ALL
+      SELECT ctp.workspace_id, ctp.pin_id
+      FROM campaign_tracked_pins ctp
+      WHERE (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
+        AND ctp.is_active = TRUE
+        AND (${fid}::int IS NULL OR ctp.folder_id = ${fid})
+      UNION ALL
+      SELECT wnp.workspace_id, wnp.pin_id
+      FROM workspace_newborn_pins wnp
+      WHERE (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
+        AND COALESCE(wnp.stage, '') <> 'discarded'
+        AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})${wnpDismissedGuard}
+      UNION ALL
+      SELECT ww.workspace_id, ww.entity_key AS pin_id
+      FROM workspace_watchlist ww
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+      WHERE (${wid}::int IS NULL OR ww.workspace_id = ${wid})
+        AND ww.entity_type = 'pin'
+        AND ww.is_paused = FALSE
+        AND (${fid}::int IS NULL OR ww.added_from_folder_id = ${fid})
+        AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
+      UNION ALL
+      SELECT wctp.workspace_id, wctp.pin_id
+      FROM workspace_creator_tracked_pins wctp
+      JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
+      WHERE (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
+        AND wctp.is_active = TRUE
+        AND (${fid}::int IS NULL OR wctp.source_folder_id = ${fid})
+        AND ${WCTP_K2_CREATOR_FRAG}
+        AND ${WCTP_WATCHLIST_GUARD_FRAG}
+    `;
+  }
   const queryFrag = sqlFrag`
     WITH surface_pins AS MATERIALIZED (
       SELECT DISTINCT sp_raw.workspace_id, sp_raw.pin_id
@@ -133,7 +172,7 @@ export async function checkPinBackedRollupDue(sql, { workspaceId = null, folderI
       SELECT 1
       FROM ext_domains ed
       LEFT JOIN domain_intelligence_rollup dir
-        ON dir.workspace_id = ed.workspace_id AND dir.domain = ed.domain AND dir.domain <> 'uploaded by user'
+        ON dir.workspace_id = ed.workspace_id AND dir.domain = ed.domain AND dir.domain <> ${LINKLESS_DOMAIN_SENTINEL}
       WHERE ed.has_pin = TRUE
         AND ${ELIGIBLE_ED_DOMAIN_FRAG}
         AND (dir.domain IS NULL OR dir.refreshed_at < NOW() - INTERVAL '60 minutes')

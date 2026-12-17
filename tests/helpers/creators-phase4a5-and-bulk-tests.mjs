@@ -211,8 +211,8 @@ export async function runPhase4A6BulkAndAutoDiscoverTests() {
     }
     if (q.includes('WITH all_folder_pins AS') && q.includes('FROM folder_creators_serp fcs')) {
       return [
-        { id: '101', competitor_id: 101, username: 'tab_xss_creator', display_name: 'Tab XSS', avatar_url: XSS.tab, monthly_reach: 5000, profile_views: 10000, is_linked: true, pin_count: 3 },
-        { id: '103', competitor_id: 103, username: 'safe_pin_creator', display_name: 'Safe Pin', avatar_url: XSS.safePinProtoRel, monthly_reach: 5000, profile_views: 10000, is_linked: true, pin_count: 2 }
+        { id: '101', competitor_id: 101, username: 'tab_xss_creator', display_name: 'Tab XSS', avatar_url: XSS.tab, monthly_reach: 5000, profile_views: 10000, is_linked: true, pin_count: 3, campaign_pins_count: 3, is_origin_creator: true, is_saved_by_pinner: true },
+        { id: '103', competitor_id: 103, username: 'safe_pin_creator', display_name: 'Safe Pin', avatar_url: XSS.safePinProtoRel, monthly_reach: 5000, profile_views: 10000, is_linked: true, pin_count: 2, campaign_pins_count: 2, is_origin_creator: false, is_saved_by_pinner: true }
       ];
     }
     return [];
@@ -228,11 +228,13 @@ export async function runPhase4A6BulkAndAutoDiscoverTests() {
 
   const listedCreators = await listFolderCreators(folderCreatorsSql, 22, { workspaceId: 2 });
   const listCreatorsQuery = folderCreatorsSql.calls.find((c) => c.sql.includes('FROM folder_competitor_items fci') && c.sql.includes('ORDER BY fci.added_at DESC'));
-  assert.ok(listCreatorsQuery && /cp\.last_synced_at IS NULL/i.test(listCreatorsQuery.sql));
+  assert.ok(listCreatorsQuery && /creator_non_business/i.test(listCreatorsQuery.sql) && /profile_status/i.test(listCreatorsQuery.sql));
+  assert.equal(/activity_status/i.test(listCreatorsQuery.sql), false);
   assert.deepEqual(listedCreators.map((c) => c.avatar_url), [null, null, XSS.expectedSafePinUrl]);
 
   const discoveredCreators = await listFolderCreatorsWithDiscovery(folderCreatorsSql, 22, { workspaceId: 2 });
-  assert.deepEqual(discoveredCreators.all_creators.map((c) => c.avatar_url), [null, XSS.expectedSafePinUrl]);
+  assert.equal('all_creators' in discoveredCreators, false, 'Contract 12: must drop all_creators');
+  assert.deepEqual(discoveredCreators.creators.map((c) => c.avatar_url), [null, XSS.expectedSafePinUrl]);
   assert.equal(XSS.dangerousRe.test(JSON.stringify(listedCreators)), false);
   assert.equal(XSS.dangerousRe.test(JSON.stringify(discoveredCreators)), false);
 }

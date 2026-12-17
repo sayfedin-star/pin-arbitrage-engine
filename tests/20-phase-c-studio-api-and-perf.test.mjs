@@ -370,12 +370,13 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
       await pulseApp.close();
     }
 
-    // getFolder parallel Promise.all + workspace-scoped dead_owned_creator_handles
+    // getFolder parallel Promise.all + V6 K2 creatorIsPersonalSql & eligibleExternalDomainSql
     const folderSql = createMockSql(() => []);
     assert.equal(await getFolder(folderSql, 99, { workspaceId: 2 }), null);
     assert.equal(folderSql.calls.length, 2, 'getFolder must run querySingleFolderWithCounts and queryFolderItems in parallel');
-    const folderQuery = folderSql.calls.find((c) => /dead_owned_creator_handles/i.test(c.sql));
-    assert.ok(folderQuery && /LOWER\(TRIM\(BOTH FROM REPLACE\(COALESCE\(cp\.username, ''\), '@', ''\)\)\) IN \(SELECT creator_key FROM folder_pins/i.test(folderQuery.sql), 'dead_owned_creator_handles must scope strictly to normalized folder_pins handles');
+    const folderQuery = folderSql.calls.find((c) => /discovered_creator_counts/i.test(c.sql));
+    assert.ok(folderQuery && /creator_non_business/i.test(folderQuery.sql), 'discovered_creator_counts must exclude personal accounts via K2 creatorIsPersonalSql');
+    assert.equal(/dead_owned_creator_handles|inbox_counts\s+AS/i.test(folderQuery.sql), false, 'getFolder must eliminate legacy dead_owned_creator_handles and standalone inbox_counts CTEs');
 
     // listNewbornCandidates bounded Wave-1 workspace-velocity-sql One-Time Filter LATERAL
     const nbSql = createMockSql(() => []);

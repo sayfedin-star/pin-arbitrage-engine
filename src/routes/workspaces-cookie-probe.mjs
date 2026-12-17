@@ -13,7 +13,7 @@ import {
   withWorkspaceAuthSessionLease,
   persistVaultCookieExpired,
   persistVaultCookieValid
-} from '../modules/workspaces/auth-session-lease.mjs';
+} from '../modules/workspaces/auth-session-guard.mjs';
 import { normalizePinGraphRules } from '../modules/workspaces/context.mjs';
 import { normalizePinterestCookie } from '../utils.mjs';
 

@@ -138,7 +138,6 @@ export function buildModularFilterAndSortSql({
         COALESCE(SUM(top10_pins) FILTER (WHERE LOWER(domain) <> 'uploaded by user'), 0)::int AS global_top10_slots,
         COALESCE(SUM(CASE WHEN LOWER(domain) <> 'uploaded by user' AND top5_rn <= 5 THEN top10_pins ELSE 0 END), 0)::int AS top5_global_slots,
         COUNT(*) FILTER (WHERE LOWER(domain) <> 'uploaded by user' AND age_years IS NOT NULL AND age_years <= 2.0 AND (top10_pins >= 1 OR total_saves >= 1000))::int AS baby_giants_count,
-        COUNT(*) FILTER (WHERE LOWER(domain) <> 'uploaded by user' AND accounts_count >= 2)::int AS multi_account_domains_count,
         ROUND(AVG(pins_per_url) FILTER (WHERE LOWER(domain) <> 'uploaded by user'), 2) AS global_avg_multiplier
       FROM modular_filtered
     ),
@@ -155,7 +154,6 @@ export function buildModularFilterAndSortSql({
         CASE WHEN ${sortBy} = 'velocity' THEN norm_velocity END DESC NULLS LAST,
         CASE WHEN ${sortBy} = 'age_asc' THEN age_days END ASC NULLS LAST,
         CASE WHEN ${sortBy} = 'age_desc' THEN age_days END DESC NULLS LAST,
-        CASE WHEN ${sortBy} = 'arbitrage_score' THEN arbitrage_score END DESC NULLS LAST,
         CASE WHEN ${sortBy} = 'multiplier' THEN pins_per_url END DESC NULLS LAST,
         visibility_score DESC, total_saves DESC, domain ASC
       LIMIT ${limit} OFFSET ${offset}
@@ -167,7 +165,6 @@ export function buildModularFilterAndSortSql({
       s.global_top10_slots,
       s.top5_global_slots,
       s.baby_giants_count,
-      s.multi_account_domains_count,
       s.global_avg_multiplier
     FROM modular_stats s
     LEFT JOIN modular_page p ON TRUE
@@ -202,16 +199,12 @@ export function formatDomainsLeaderboardResponse(rows, {
   const globalAvgMultiplier = statsRow?.global_avg_multiplier != null
     ? Number(statsRow.global_avg_multiplier)
     : null;
-  const passiveMultiAccountCount = Number(
-    statsRow?.multi_account_domains_count ?? statsRow?.multi_account_count ?? statsRow?.multiAccountDomains ?? 0
-  );
 
   const payload = {
     overview: {
       total_domains: externalRankedTotal,
       top5_monopoly_pct: top5MonopolyPct,
       baby_giants_count: Number(statsRow?.baby_giants_count || 0),
-      multi_account_count: Number.isFinite(passiveMultiAccountCount) ? passiveMultiAccountCount : 0,
       avg_pins_per_url: globalAvgMultiplier != null && Number.isFinite(globalAvgMultiplier) ? globalAvgMultiplier : null
     },
     domains: dataRows.map((r) => {
@@ -283,8 +276,7 @@ export function formatDomainsLeaderboardResponse(rows, {
         ad_switched_at: adSwitch.ad_switched_at,
         ad_network_history: isLinkless ? [] : (Array.isArray(r.ad_network_history) ? r.ad_network_history : []),
         ads_txt_status: isLinkless ? 'organic_unlinked' : (r.ads_txt_status || 'pending'),
-        decay_rate_pct: Number(r.decay_rate_pct || 0),
-        arbitrage_score: Number(r.arbitrage_score || 0)
+        decay_rate_pct: Number(r.decay_rate_pct || 0)
       };
     }),
     missing_age_domains: dataRows

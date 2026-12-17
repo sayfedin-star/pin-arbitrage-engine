@@ -36,7 +36,7 @@ import {
   pickBestConstituentTaxonomy
 } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
 import { getKeywordTaxonomyIntelligence } from '../src/modules/keywords/keyword-taxonomy-service.mjs';
-import { mergePinIntoMap, sortByRankAsc } from '../src/modules/pulse/pulse-normalizers.mjs';
+import { sortByRankAsc } from '../src/modules/pulse/pulse-normalizers.mjs';
 import { formatPinSummary } from '../src/modules/pulse/pulse-payload-sections.mjs';
 import { trackRelatedPinCandidatesBatch } from '../src/modules/pins/related-pin-tracker.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
@@ -273,18 +273,11 @@ describe('55.3 — Pillar 3: Unified Taxonomy Studio, Full-Phrase Modifiers, 0-O
 
 describe('55.4 — Pillar 4: Dual-SERP Radar Rank Formatting, 0 Rank Collisions & Verified-Only keyword_slug', () => {
   it('formats Auth/Dual/Guest/Vault ranks accurately, avoids rank cross-contamination, and restricts keyword_slug to keyword_id > 0', () => {
-    const pinMap = new Map();
-    mergePinIntoMap(pinMap, { pin_id: '940000000001', keyword_id: 10, keyword_text: 'Auth Only', keyword_slug: 'auth-only', rank_position: 1, save_count: 500, daily_save_velocity: 10 }, 'active_serp');
-    mergePinIntoMap(pinMap, { pin_id: '940000000002', keyword_id: 11, keyword_text: 'Dual Rank', keyword_slug: 'dual-rank', rank_position: 4, guest_rank_position: 1, save_count: 600, daily_save_velocity: 12 }, 'active_serp');
-    mergePinIntoMap(pinMap, { pin_id: '940000000003', keyword_id: 12, keyword_text: 'Guest Only', keyword_slug: 'guest-only', rank_position: null, guest_rank_position: 1, save_count: 700, daily_save_velocity: 15 }, 'active_serp');
-    mergePinIntoMap(pinMap, { pin_id: '940000000004', keyword_id: 13, keyword_text: 'Vault Pin', keyword_slug: 'vault-pin', rank_position: 1, last_known_rank: 13, is_displaced: true, save_count: 800, daily_save_velocity: 18 }, 'vault_surge');
-    mergePinIntoMap(pinMap, { pin_id: '940000000005', keyword_id: null, keyword_text: 'Seed Query Only', keyword_slug: 'seed-query-only', save_count: 400, daily_save_velocity: 9 }, 'campaign_tracked');
-
-    const p1 = formatPinSummary(pinMap.get('940000000001'));
-    const p2 = formatPinSummary(pinMap.get('940000000002'));
-    const p3 = formatPinSummary(pinMap.get('940000000003'));
-    const p4 = formatPinSummary(pinMap.get('940000000004'));
-    const p5 = formatPinSummary(pinMap.get('940000000005'));
+    const p1 = formatPinSummary({ pin_id: '940000000001', keyword_id: 10, keyword_text: 'Auth Only', keyword_slug: 'auth-only', rank_position: 1, save_count: 500, daily_save_velocity: 10, sources: ['active_serp'] });
+    const p2 = formatPinSummary({ pin_id: '940000000002', keyword_id: 11, keyword_text: 'Dual Rank', keyword_slug: 'dual-rank', rank_position: 4, guest_rank_position: 1, save_count: 600, daily_save_velocity: 12, sources: ['active_serp'] });
+    const p3 = formatPinSummary({ pin_id: '940000000003', keyword_id: 12, keyword_text: 'Guest Only', keyword_slug: 'guest-only', rank_position: null, guest_rank_position: 1, save_count: 700, daily_save_velocity: 15, sources: ['active_serp'] });
+    const p4 = formatPinSummary({ pin_id: '940000000004', keyword_id: 13, keyword_text: 'Vault Pin', keyword_slug: 'vault-pin', rank_position: null, last_known_rank: 13, is_displaced: true, save_count: 800, daily_save_velocity: 18, sources: ['vault_surge'] });
+    const p5 = formatPinSummary({ pin_id: '940000000005', keyword_id: null, keyword_text: 'Seed Query Only', keyword_slug: 'seed-query-only', save_count: 400, daily_save_velocity: 9, sources: ['campaign_tracked'] });
 
     assert.equal(p3.rank_position, null, 'Guest-only pin must not collide into Auth rank_position');
     assert.equal(p3.guest_rank_position, 1);

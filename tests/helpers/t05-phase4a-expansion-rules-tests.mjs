@@ -33,7 +33,7 @@ import {
   stripAllCookiesFromHeaders,
   ENDPOINT_BOUNDARY_RULES,
   resolveUrlCookieZone
-} from '../../src/modules/newborn/cookie-router.mjs';
+} from '../../src/core/pinterest/client-transport.mjs';
 import { stageSerpNewbornDualCapture } from '../../src/modules/keywords/serp-crawler-post.mjs';
 import { createFolder, updateFolder } from '../../src/modules/keywords/folders-crud.mjs';
 import {
@@ -207,7 +207,7 @@ export async function runSmartRelatedPinsRulesTests() {
 
 export async function runModularKeywordIntakeControlsTests() {
   assert.equal(clampSerpTopN(null, 20, { allowNull: true }), null);
-  assert.equal(clampSerpTopN(250, 20), 100);
+  assert.equal(clampSerpTopN(250, 20), 50);
   assert.equal(clampSerpTopN(2, 20), 5);
 
   const folderSql = createMockSql((q) => {

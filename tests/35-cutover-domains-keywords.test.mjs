@@ -285,7 +285,7 @@ describe('P2-02: getAppSettings & serp-crawler Partial-Preload Fix', () => {
       if (q.includes('FROM workspace_settings')) {
         return [{
           workspace_id: 2,
-          default_serp_top_n: 60,
+          default_serp_top_n: 50,
           auto_track_serp_creators: false,
           default_newborn_cadence_days: 14,
           max_pin_age_days: 45,
@@ -301,7 +301,7 @@ describe('P2-02: getAppSettings & serp-crawler Partial-Preload Fix', () => {
 
     const preCookie = { workspaceId: 2, rawCookie: '_auth=1; _pinterest_sess=abc123456789', hasCookie: true, decryptFailed: false };
     const settings = await getAppSettings(sql, { workspaceId: 2, resolvedCookie: preCookie });
-    assert.equal(settings.default_serp_top_n, 60);
+    assert.equal(settings.default_serp_top_n, 50);
     assert.equal(settings.auto_track_serp_creators, false);
     assert.equal(settings.default_newborn_cadence_days, 14);
     assert.equal(settings.execution_mode, 'direct');

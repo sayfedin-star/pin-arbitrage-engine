@@ -19,7 +19,9 @@ import {
 import {
   normalizeCleanDomain,
   normalizeExternalDomain,
-  normalizeWordLemma
+  normalizeWordLemma,
+  PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
+  isPinterestInternalDomain
 } from '../../src/domain/pin-intelligence-domain.mjs';
 import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence-titles.mjs';
 import {
@@ -27,16 +29,12 @@ import {
   shouldSkipFreshPinEnrichment
 } from '../../src/domain/pin-intelligence-meta.mjs';
 import {
-  PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
-  isPinterestInternalDomain
-} from '../../src/modules/domains/domain-constants.mjs';
-import { normalizePinterestCookie } from '../../src/utils.mjs';
-import {
   COOKIE_ZONES,
   ENDPOINT_BOUNDARY_RULES,
-  resolveUrlCookieZone,
-  NewbornCookieRouter
-} from '../../src/modules/newborn/cookie-router.mjs';
+  resolveUrlCookieZone
+} from '../../src/core/pinterest/client-transport.mjs';
+import { normalizePinterestCookie } from '../../src/utils.mjs';
+import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import { loadFixtureText, createMockFetchRouter, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export async function runFetchPinHybridPrimaryTests() {

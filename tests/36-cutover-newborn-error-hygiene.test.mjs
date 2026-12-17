@@ -28,7 +28,9 @@ import {
   buildNewbornDedupeKey,
   clearNewbornInflightRunsForTest
 } from '../src/modules/newborn/run-queue.mjs';
-import { runNewbornDiscovery } from '../src/modules/newborn/orchestrator.mjs';
+import { runNewbornDiscovery } from '../src/modules/newborn/harvester.mjs';
+import { getNewbornOverview } from '../src/modules/newborn/queries.mjs';
+import { triggerDueNewbornRehunts } from '../src/modules/newborn/rehunt-scheduler.mjs';
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
 import { runClusterIntelligenceLifecycle } from '../scripts/cluster-intelligence.mjs';
 import { createMockSql, createMockFetchRouter } from './helpers/mock-harness.mjs';
@@ -430,5 +432,19 @@ describe('36. P2-07 Auxiliary SQL Error Hygiene (harvester-finalize, enrichment,
         else process.env[k] = v;
       }
     }
+  });
+
+  it('rethrows SQLSTATE 42P01 in getNewbornOverview (nextSchedulePromise) and triggerDueNewbornRehunts (reapStaleNewbornRuns)', async () => {
+    const overviewSql = createMockSql((q) => {
+      if (/SELECT MIN\(newborn_next_hunt_at\)/i.test(q)) throw makePgErr('42P01', 'relation "keyword_folders" does not exist');
+      return [];
+    });
+    await assert.rejects(() => getNewbornOverview(overviewSql, {}, { workspaceId: 1 }), { code: '42P01' });
+
+    const rehuntSql = createMockSql((q) => {
+      if (/UPDATE newborn_runs/i.test(q)) throw makePgErr('42P01', 'relation "newborn_runs" does not exist');
+      return [];
+    });
+    await assert.rejects(() => triggerDueNewbornRehunts(rehuntSql, { workspaceId: 1 }), { code: '42P01' });
   });
 });

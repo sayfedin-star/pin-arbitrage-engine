@@ -15,16 +15,14 @@ import assert from 'node:assert/strict';
 
 import {
   normalizeRollupVelocity,
-  normalizeSavesAndVelocityFilters,
   sanitizeAuthenticAdSwitch
 } from '../../src/modules/domains/domain-velocity-sentinel.mjs';
 import {
-  buildDomainAggregationCtes,
   listDomainsIntelligence,
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
 } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
-import { buildDomainAdWhereSql } from '../../src/modules/domains/rollup-sql-builders.mjs';
+import { buildDomainAdWhereSql, buildDomainAggregationCtes } from '../../src/modules/domains/rollup-sql-builders.mjs';
 import { warmWorkspaceDomainOwnersCache } from '../../src/modules/domains/domain-official-owners-cache.mjs';
 import {
   buildModularFilterAndSortSql,
@@ -63,7 +61,7 @@ function flattenFrag(frag) {
 export async function runPillar3B1KpisLinklessAndSwitchesTests() {
   const sharedStats = {
     total_filtered_domains: 3, external_ranked_domains: 2, global_top10_slots: 10,
-    top5_global_slots: 10, baby_giants_count: 1, multiAccountDomains: 7, global_avg_multiplier: 3.25
+    top5_global_slots: 10, baby_giants_count: 1, global_avg_multiplier: 3.25
   };
   const lb = formatDomainsLeaderboardResponse([
     { domain: 'uploaded by user', total_pins: 80, unique_urls: 5, pins_per_url: 16, top10_pins: 40, total_saves: 45000, daily_saves_velocity: -1, avg_velocity: -1, ad_network: 'unmonetized', previous_ad_network: 'ezoic', ad_switched_at: '2026-01-01T00:00:00Z', ...sharedStats },
@@ -73,7 +71,7 @@ export async function runPillar3B1KpisLinklessAndSwitchesTests() {
 
   assert.deepEqual(
     [lb.overview.total_domains, lb.overview.top5_monopoly_pct, lb.overview.baby_giants_count, lb.overview.avg_pins_per_url, lb.overview.multi_account_count],
-    [2, 100, 1, 3.25, 7]
+    [2, 100, 1, 3.25, undefined]
   );
 
   const linkless = lb.domains.find((d) => d.domain === 'uploaded by user');
@@ -309,10 +307,10 @@ export async function runPillar3B3SentinelFiltersAnd10kLimitTests() {
     [normalizeRollupVelocity(-1), normalizeRollupVelocity('-1.00'), normalizeRollupVelocity(null), normalizeRollupVelocity(0), normalizeRollupVelocity('14.50')],
     [null, null, null, 0, 14.5]
   );
-  assert.deepEqual(normalizeSavesAndVelocityFilters('vel_5', 'all'), { savesFilter: 'all', velocityFilter: 'vel_5' });
-  assert.deepEqual(normalizeSavesAndVelocityFilters('vel_20', 'all'), { savesFilter: 'all', velocityFilter: 'vel_20' });
-  assert.deepEqual(normalizeSavesAndVelocityFilters('vel_5', 'vel_100'), { savesFilter: 'all', velocityFilter: 'vel_100' });
-  assert.deepEqual(normalizeSavesAndVelocityFilters('ge_10k', 'ge_50'), { savesFilter: 'ge_10k', velocityFilter: 'vel_50' });
+  assert.deepEqual(
+    [normalizeRollupVelocity('0'), normalizeRollupVelocity(undefined), normalizeRollupVelocity('25.25')],
+    [0, null, 25.25]
+  );
 
   // 2. Rollup materialization emits -1 sentinel; modular filter wires velocity_match into symmetric AND/OR + NULLS LAST sort
   const refreshSql = createMockSql(() => []);

@@ -1,0 +1,225 @@
+/**
+ * src/modules/keywords/folders-read-counters-sql.mjs
+ *
+ * Modular K1 + K2 + L0 Campaign Header Counter CTE Builders (`< 240 LOC`, 0 SCCs).
+ * Extracted from `folders-read-sql.mjs`: computes pin counts (including folded `newborn_inbox_count`),
+ * K1 + L0 `eligibleExternalDomainSql` `domain_count`, K1 + K2 `creatorIsPersonalSql` `discovered_creator_count`,
+ * and Taxonomy-scoped (`ord <= 9`) `taxonomy_terms_count`.
+ */
+
+import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
+import {
+  canonicalExternalDomainSql,
+  eligibleExternalDomainSql
+} from '../../domain/pin-intelligence-domain.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
+import { creatorIsPersonalSql } from '../workspaces/entity-status-sql.mjs';
+import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
+
+export function buildFolderScopedHeaderCtesSql(sql, { wid, isSingle, fid, projectId }) {
+  const scopedWhereSql = isSingle
+    ? sql`f_sf.id = ${fid} AND f_sf.workspace_id = ${wid}`
+    : sql`f_sf.project_id = ${projectId} AND f_sf.workspace_id = ${wid}`;
+  const notPersonalCpSql = creatorIsPersonalSql(sql, { cpAlias: 'cp' });
+
+  return sql`
+    scoped_folders AS (
+      SELECT
+        f_sf.id,
+        COALESCE(
+          CASE WHEN jsonb_typeof(f_sf.metadata) = 'object' AND jsonb_typeof(f_sf.metadata->'taxonomy_scope_include_related') = 'boolean'
+            THEN (f_sf.metadata->>'taxonomy_scope_include_related')::boolean ELSE NULL END,
+          CASE WHEN jsonb_typeof(ws_sf.extraction_targets) = 'object' AND jsonb_typeof(ws_sf.extraction_targets->'taxonomy_scope_include_related') = 'boolean'
+            THEN (ws_sf.extraction_targets->>'taxonomy_scope_include_related')::boolean ELSE NULL END,
+          TRUE
+        ) AS include_related
+      FROM keyword_folders f_sf
+      LEFT JOIN workspace_settings ws_sf ON ws_sf.workspace_id = f_sf.workspace_id
+      WHERE ${scopedWhereSql}
+    ),
+    kw_counts AS (
+      SELECT kfi.folder_id, COUNT(kfi.keyword_id)::int AS keyword_count
+      FROM keyword_folder_items kfi JOIN scoped_folders sf ON sf.id = kfi.folder_id
+      WHERE ${isSingle ? sql`kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}` : sql`kfi.workspace_id = ${wid}`}
+      GROUP BY kfi.folder_id
+    ),
+    creator_counts AS (
+      SELECT fci.folder_id, COUNT(fci.competitor_id)::int AS creator_count
+      FROM folder_competitor_items fci
+      JOIN scoped_folders sf ON sf.id = fci.folder_id
+      JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+      WHERE ${isSingle ? sql`fci.folder_id = ${fid} AND fci.workspace_id = ${wid}` : sql`fci.workspace_id = ${wid}`}
+        AND fci.is_active = TRUE
+        AND NOT COALESCE(${notPersonalCpSql}, FALSE)
+      GROUP BY fci.folder_id
+    ),
+    pinned_counts AS (
+      SELECT fpd.folder_id, COUNT(fpd.id)::int AS pinned_domain_count
+      FROM folder_pinned_domains fpd JOIN scoped_folders sf ON sf.id = fpd.folder_id
+      WHERE ${isSingle ? sql`fpd.folder_id = ${fid} AND fpd.workspace_id = ${wid}` : sql`fpd.workspace_id = ${wid}`}
+      GROUP BY fpd.folder_id
+    )
+  `;
+}
+
+export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const membershipUnionSql = buildCampaignPinMembershipUnionSql(sql, {
+    wid,
+    scopedFoldersCte: 'scoped_folders',
+    surface: 'all',
+    includeRelated: true
+  });
+  const canonicalFpDomainSql = canonicalExternalDomainSql(sql, 'fp_d.clean_domain');
+  const canonicalPinnedDomainSql = canonicalExternalDomainSql(sql, 'fpd.domain');
+  const eligibleDomainSql = eligibleExternalDomainSql(sql, 'd.domain');
+  const isPersonalHandleSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_p', handleExpr: 'comb.clean_username' });
+  const isPersonalFciSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_fci', handleExpr: 'cp_fci.username' });
+  const tagSlugSql = interestSlugPgExprSql(sql, 'raw_tags.raw_tag');
+  const fciScopeSql = isSingle
+    ? sql`fci.folder_id = ${fid} AND fci.workspace_id = ${wid}`
+    : sql`fci.workspace_id = ${wid}`;
+  const fpdScopeSql = isSingle
+    ? sql`fpd.folder_id = ${fid} AND fpd.workspace_id = ${wid}`
+    : sql`fpd.workspace_id = ${wid}`;
+
+  return sql`
+    folder_pin_sources AS (
+      ${membershipUnionSql}
+    ),
+    dedup_folder_pins AS (
+      SELECT
+        fps.folder_id,
+        fps.pin_id,
+        BOOL_OR(fps.surface_name = 'active_serp') AS has_active,
+        BOOL_OR(fps.surface_name = 'displaced_vault') AS has_vault,
+        BOOL_OR(fps.surface_name IN ('newborn', 'related', 'tracked')) AS has_tracked,
+        BOOL_OR(fps.surface_name <> 'related') AS has_non_related,
+        BOOL_OR(fps.surface_name = 'related') AS has_related
+      FROM folder_pin_sources fps
+      WHERE fps.pin_id IS NOT NULL
+      GROUP BY fps.folder_id, fps.pin_id
+    ),
+    folder_pins AS MATERIALIZED (
+      SELECT
+        dfp.folder_id,
+        dfp.pin_id,
+        dfp.has_active AS raw_has_active,
+        dfp.has_vault AS raw_has_vault,
+        (dfp.has_active AND (${livePinSql})) AS has_active,
+        dfp.has_tracked,
+        (dfp.has_non_related OR (dfp.has_related AND sf.include_related)) AS in_taxonomy_scope,
+        (wnp_inb.pin_id IS NOT NULL) AS is_newborn_inbox,
+        CASE
+          WHEN ump.clean_domain IS NOT NULL AND BTRIM(ump.clean_domain) <> '' AND COALESCE(ump.is_linkless, FALSE) = FALSE
+            THEN ump.clean_domain
+          ELSE NULL::text
+        END AS raw_clean_domain,
+        NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))), '') AS creator_key,
+        ump.visual_annotations
+      FROM dedup_folder_pins dfp
+      JOIN scoped_folders sf ON sf.id = dfp.folder_id
+      JOIN universal_master_pins ump ON ump.pin_id = dfp.pin_id
+      LEFT JOIN workspace_newborn_pins wnp_inb
+        ON wnp_inb.workspace_id = ${wid}
+       AND wnp_inb.pin_id = dfp.pin_id
+       AND wnp_inb.stage = 'discovered'
+    ),
+    pin_counts AS (
+      SELECT folder_id,
+        COUNT(*) FILTER (WHERE raw_has_active OR raw_has_vault OR has_tracked)::int AS unique_pins_count,
+        COUNT(*) FILTER (WHERE has_active)::int AS active_pins_count,
+        COUNT(*) FILTER (WHERE NOT has_active AND (raw_has_vault OR raw_has_active))::int AS vault_pins_count,
+        COUNT(*) FILTER (WHERE NOT raw_has_active AND NOT raw_has_vault AND has_tracked)::int AS tracked_only_pins_count,
+        COUNT(*) FILTER (WHERE is_newborn_inbox)::int AS newborn_inbox_count
+      FROM folder_pins
+      GROUP BY folder_id
+    ),
+    domain_counts AS (
+      SELECT d.folder_id, COUNT(DISTINCT d.domain)::int AS domain_count
+      FROM (
+        SELECT fp_d.folder_id, ${canonicalFpDomainSql} AS domain
+        FROM (
+          SELECT DISTINCT fp.folder_id, fp.raw_clean_domain AS clean_domain
+          FROM folder_pins fp
+          WHERE fp.raw_clean_domain IS NOT NULL
+          OFFSET 0
+        ) fp_d
+        UNION
+        SELECT fpd.folder_id, ${canonicalPinnedDomainSql} AS domain
+        FROM folder_pinned_domains fpd
+        JOIN scoped_folders sf ON sf.id = fpd.folder_id
+        WHERE ${fpdScopeSql}
+          AND fpd.domain IS NOT NULL AND BTRIM(fpd.domain) <> ''
+      ) d
+      WHERE d.domain IS NOT NULL
+        AND ${eligibleDomainSql}
+      GROUP BY d.folder_id
+    ),
+    discovered_creator_counts AS (
+      SELECT comb.folder_id, COUNT(DISTINCT comb.clean_username)::int AS discovered_creator_count
+      FROM (
+        SELECT fp.folder_id, fp.creator_key AS clean_username
+        FROM folder_pins fp
+        WHERE fp.creator_key IS NOT NULL
+          AND fp.creator_key NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
+        UNION
+        SELECT fci.folder_id, NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp_fci.username, ''), '@', ''))), '') AS clean_username
+        FROM folder_competitor_items fci
+        JOIN scoped_folders sf ON sf.id = fci.folder_id
+        JOIN competitor_profiles cp_fci ON cp_fci.id = fci.competitor_id
+        WHERE ${fciScopeSql}
+          AND fci.is_active = TRUE
+          AND NOT COALESCE(${isPersonalFciSql}, FALSE)
+          AND cp_fci.username IS NOT NULL AND BTRIM(cp_fci.username) <> ''
+      ) comb
+      LEFT JOIN competitor_profiles cp_p
+        ON LOWER(cp_p.username) = comb.clean_username
+       AND ${workspaceOwnsCreatorSql(sql, wid, 'cp_p')}
+      WHERE comb.clean_username IS NOT NULL
+        AND NOT COALESCE(${isPersonalHandleSql}, FALSE)
+      GROUP BY comb.folder_id
+    ),
+    taxonomy_term_counts AS (
+      SELECT
+        raw_tags.folder_id,
+        COUNT(DISTINCT NULLIF(${tagSlugSql}, ''))::int AS taxonomy_terms_count
+      FROM (
+        SELECT DISTINCT
+          fp.folder_id,
+          CASE
+            WHEN jsonb_typeof(va.elem) = 'string' THEN BTRIM(va.elem #>> '{}')
+            WHEN jsonb_typeof(va.elem) = 'object' AND jsonb_typeof(va.elem->'name') = 'string' THEN BTRIM(va.elem->>'name')
+            ELSE NULL
+          END AS raw_tag
+        FROM folder_pins fp
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(fp.visual_annotations) = 'array' THEN fp.visual_annotations ELSE '[]'::jsonb END
+        ) WITH ORDINALITY AS va(elem, ord)
+        WHERE fp.in_taxonomy_scope = TRUE
+          AND va.ord <= 9
+        OFFSET 0
+      ) raw_tags
+      WHERE raw_tags.raw_tag IS NOT NULL AND raw_tags.raw_tag <> ''
+      GROUP BY raw_tags.folder_id
+    ),
+    combined_summary AS (
+      SELECT
+        sf.id AS folder_id,
+        COALESCE(pc.unique_pins_count, 0)::int AS unique_pins_count,
+        COALESCE(pc.active_pins_count, 0)::int AS active_pins_count,
+        COALESCE(pc.vault_pins_count, 0)::int AS vault_pins_count,
+        COALESCE(pc.tracked_only_pins_count, 0)::int AS tracked_only_pins_count,
+        COALESCE(pc.newborn_inbox_count, 0)::int AS newborn_inbox_count,
+        COALESCE(dc.domain_count, 0)::int AS domain_count,
+        COALESCE(dcc.discovered_creator_count, 0)::int AS discovered_creator_count,
+        COALESCE(ttc.taxonomy_terms_count, 0)::int AS taxonomy_terms_count
+      FROM scoped_folders sf
+      LEFT JOIN pin_counts pc ON pc.folder_id = sf.id
+      LEFT JOIN domain_counts dc ON dc.folder_id = sf.id
+      LEFT JOIN discovered_creator_counts dcc ON dcc.folder_id = sf.id
+      LEFT JOIN taxonomy_term_counts ttc ON ttc.folder_id = sf.id
+    )
+  `;
+}

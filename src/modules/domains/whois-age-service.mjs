@@ -5,14 +5,14 @@
  * and Batch Enrichment Pipeline.
  *
  * Thin public barrel & batch/stats orchestrator:
- *   domain-constants.mjs -> whois-transport.mjs -> whois-resolver.mjs -> whois-age-service.mjs
+ *   pin-intelligence-domain.mjs -> whois-transport.mjs -> whois-resolver.mjs -> whois-age-service.mjs
  */
 
 import { sleep } from '../../core/pinterest/index.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
 import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,

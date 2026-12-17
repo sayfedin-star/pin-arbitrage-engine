@@ -140,7 +140,7 @@ export async function runPhase4DualAttributionZeroBleedTests() {
     avatar_url: 'https://i.pinimg.com/280x280/millionaire.jpg',
     website_url: 'https://millionairebrand.com/',
     bio: 'Official 10M+ audience commercial brand',
-    activity_status: 'active',
+    profile_status: 'active',
     is_watchlisted: true,
     is_paused: false,
     watchlist_status: 'full_sweep',
@@ -186,10 +186,10 @@ export async function runPhase4DualAttributionZeroBleedTests() {
         saved_by_non_biz_payload: { classification: 'personal', is_personal_account: true },
         saved_by_is_tracked: true,
         origin_creator_is_tracked: true,
-        origin_creator_activity_status: 'active',
+        origin_creator_profile_status: 'active',
         official_owner_handle: 'sallysbaking',
         official_owner_is_tracked: true,
-        official_owner_activity_status: 'active',
+        official_owner_profile_status: 'active',
         metadata: {
           creator_is_verified_merchant: true,
           pinner: { username: 'sarah_personal_repinner', full_name: 'Sarah Repins', image_small_url: 'https://i.pinimg.com/75x75/sarah.jpg' },
@@ -340,7 +340,7 @@ export async function runPhase4DualAttributionZeroBleedTests() {
     avatar_url: 'https://i.pinimg.com/280x280/curator.jpg',
     website_url: 'https://curatorstudio.com/',
     bio: 'Curator bio',
-    activity_status: 'active',
+    profile_status: 'active',
     is_watchlisted: false,
     is_paused: false,
     watchlist_status: 'not_watched',
@@ -356,7 +356,7 @@ export async function runPhase4DualAttributionZeroBleedTests() {
       display_name: 'Millionaire Brand HQ',
       avatar_url: 'https://i.pinimg.com/280x280/millionaire.jpg',
       follower_count: 1200000,
-      activity_status: 'removed_404',
+      profile_status: 'removed_404',
       metadata: { profile_status: 'removed_404', removed_at: '2026-12-11T00:00:00.000Z', is_verified_merchant: true }
     }
   };
@@ -386,7 +386,7 @@ export async function runPhase4DualAttributionZeroBleedTests() {
   const provSql = createMockSql(() => []);
   await loadPinCreatorProfileRow(provSql, '880000000202', 2, 2);
   const creatorQ = provSql.calls[0]?.sql || '';
-  assert.ok(creatorQ.includes('cp.activity_status'), 'loadPinCreatorProfileRow must select cp.activity_status');
+  assert.ok(creatorQ.includes('cp.profile_status'), 'loadPinCreatorProfileRow must select cp.profile_status');
   assert.ok(creatorQ.includes('origin_creator_profile'), 'loadPinCreatorProfileRow must project distinct origin_creator_profile');
   assert.equal(creatorQ.includes("metadata->'domain_official_user'"), false, 'matched_creator must never fallback to domain_official_user');
   const p1Idx = creatorQ.indexOf('pinner_username');

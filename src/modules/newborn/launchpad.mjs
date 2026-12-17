@@ -5,14 +5,15 @@
  * Backed cleanly by `trends_cache`, `workspace_newborn_pins`, and `keyword_expansions`.
  */
 
+import { invalidateWorkspaceEdgeCache } from '../../http/security-and-response.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { invalidateWorkspaceEdgeCache, redactSecrets } from '../../http/security-and-response.mjs';
 import { withWorkspaceAuthSessionLease } from '../workspaces/auth-session-guard.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from '../keywords/trends-cache.mjs';
 import {
   persistTrendsExpansions,
   persistTypeaheadExpansions,
-  persistInterestExpansions
+  persistInterestExpansions,
+  handleExpansionPersistError
 } from '../keywords/expansion-engine.mjs';
 import { buildRelatedPinsStatus, getWorkspaceSettingsBundle } from '../workspaces/context.mjs';
 import {
@@ -35,13 +36,6 @@ import { sanitizeNewbornWireMetadata } from './surface-normalizers-helpers.mjs';
 function sanitizeLaunchpadTrendItem(item) {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
   return sanitizeNewbornWireMetadata(item);
-}
-
-function handleExpansionPersistError(label) {
-  return (err) => {
-    if (isFatalPgSqlError(err)) throw err;
-    console.warn(`[newborn/launchpad] Failed to persist ${label} expansions:`, redactSecrets(err?.message || String(err)));
-  };
 }
 
 export { fetchNewbornCandidateAccounts } from './launchpad-accounts.mjs';
@@ -206,7 +200,7 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
         requestJson: async (url, reqOpts = {}) => {
           const res = await router.requestJson(url, reqOpts);
           if (Number(res?.status || 0) === 429 && !(router?._authState?.cooldownUntilMs > Date.now())) {
-            await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 180, reason: 'launchpad_429' }).catch(() => {});
+            await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 180, reason: 'launchpad_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
           }
           return res;
         }

@@ -18,7 +18,6 @@ import {
   isWireDecoded,
   markWireDecoded,
   sanitizeHttpUrl,
-  formatPinterestBoardUrl as formatCanonicalPinterestBoardUrl,
   sanitizeWireMetadata
 } from '../../domain/wire-sanitizer.mjs';
 
@@ -48,19 +47,6 @@ export function extractUsernameFromProfileUrl(profileUrl = '', explicitUsername 
 export function sanitizeNewbornOptionalUrl(raw) {
   if (!raw || typeof raw !== 'string') return null;
   return sanitizeHttpUrl(raw, { allowRelative: false }) || null;
-}
-
-export function formatPinterestBoardUrl(rawUrl = '', ownerUsername = '', boardSlug = '') {
-  const raw = safeString(rawUrl || '').trim();
-  if (raw) {
-    return formatCanonicalPinterestBoardUrl(raw) || null;
-  }
-  const owner = extractUsernameFromProfileUrl('', ownerUsername);
-  const slug = safeString(boardSlug || '').trim().replace(/^\/+|\/+$/g, '');
-  if (owner && slug) {
-    return formatCanonicalPinterestBoardUrl(`/${owner}/${slug}/`) || null;
-  }
-  return null;
 }
 
 export function sanitizeNewbornWireMetadata(raw) {

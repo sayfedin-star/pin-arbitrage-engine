@@ -15,8 +15,12 @@ import {
   withMockedGlobalFetch,
   withTempSyntheticRepo
 } from './mock-harness.mjs';
-import { isBaseSearchBoardsUrl, resolveEffectiveZoneForUrl } from '../../src/core/pinterest/client-transport.mjs';
-import { COOKIE_ZONES, resolveUrlCookieZone } from '../../src/modules/newborn/cookie-router.mjs';
+import {
+  COOKIE_ZONES,
+  isBaseSearchBoardsUrl,
+  resolveEffectiveZoneForUrl,
+  resolveUrlCookieZone
+} from '../../src/core/pinterest/client-transport.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../../src/modules/creators/tracked-pins-repo.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { activeRunAbortControllers, newbornBackgroundQueue } from '../../src/modules/newborn/run-queue-state.mjs';

@@ -5,7 +5,8 @@
  * and Bounded `NewbornRunQueue` Singleton (`< 500 LOC`).
  */
 
-import { registerDrainableQueue } from '../../http/security-and-response.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { redactSecrets, registerDrainableQueue } from '../../http/security-and-response.mjs';
 
 export const ACTIVE_RUN_STATUSES = new Set(['queued', 'running']);
 export const TERMINAL_RUN_STATUSES = new Set(['completed', 'partial', 'partial_rate_limited', 'cancelled', 'failed']);
@@ -236,7 +237,10 @@ export class NewbornRunQueue {
           SET status = 'cancelled', progress_stage = 'cancelled',
               progress_detail = 'Cancelled during server shutdown.', completed_at = COALESCE(completed_at, NOW())
           WHERE id = ANY(${ids}::bigint[]) AND status IN ('queued', 'running');
-        `.catch(() => {});
+        `.catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          console.warn('[newborn/run-queue-state] shutdown run cancel DB warning:', redactSecrets(err?.message || String(err)));
+        });
       }
     }
   }

@@ -17,7 +17,6 @@ import { STANDALONE_TREE_KEY, classifyInterestHierarchy, matchesTaxonomyBranch, 
 import { buildCanonicalTaxonomyChain } from '../src/modules/keywords/taxonomy-service.mjs';
 import { getCampaignTaxonomyIntelligence } from '../src/modules/keywords/campaign-taxonomy-service.mjs';
 import { getKeywordSERPComparison } from '../src/modules/keywords/serp-dossier-service.mjs';
-import { buildDominantCategoryTrees } from '../src/modules/pins/dossier-taxonomy.mjs';
 import { isInterestTaxonomyFresh, setInterestTaxonomyCacheEntry, setInterestTaxonomyCacheBatch } from '../src/modules/keywords/trends-cache.mjs';
 import { clearInterestVolumeCaches, fetchPinterestInterestTaxonomyOutcome } from '../src/modules/keywords/trends-interest.mjs';
 import { collectPriorityTermsForScope, collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
@@ -180,18 +179,7 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
     kw.taxStudioInspectBranch({ path: 'Food > Lunch', name: 'Lunch' });
     assert.deepEqual([kw.taxStudioInspector.active, kw.taxStudioInspector.tree], [true, 'Food > Lunch']);
 
-    // Pin Dossier hierarchical branch dominance + exact 6 DB queries & 13 locked keys
-    const domTrees = buildDominantCategoryTrees({
-      visualAnnotations: ['Wrap Recipes', 'Chicken Wraps', 'Solo Idea', 'Ghost Tag'],
-      taxonomyCacheRows: [
-        { filter_key: 'wrap-recipes', payload: { mapped: true, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Wrap Recipes'], internal_search_count: 120000 } },
-        { filter_key: 'chicken-wraps', payload: { mapped: true, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Chicken Wraps'], internal_search_count: 95000 } },
-        { filter_key: 'solo-idea', payload: { mapped: true, seo_breadcrumbs: ['Solo Idea'], internal_search_count: 500000 } },
-        { filter_key: 'ghost-tag', payload: { mapped: false, seo_breadcrumbs: ['Ghost', 'Branch'], internal_search_count: 999999 } }
-      ]
-    });
-    assert.deepEqual([domTrees.length, domTrees[0].path_text, domTrees[0].hit_count, domTrees[0].max_search_volume], [1, 'Food > Meal Planning > Lunch', 2, 120000]);
-
+    // Pin Dossier exact 6 DB queries & 13 locked keys (legacy dominant_category_trees purged)
     const pinSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return TWO_WS;
       if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
@@ -214,7 +202,8 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
       const rPin = await pinApp.inject({ method: 'GET', url: '/api/pins/900000005555', headers: H(1) });
       assert.equal(rPin.statusCode, 200);
       assert.deepEqual(Object.keys(rPin.json()).sort(), LOCKED_DOSSIER_KEYS);
-      assert.equal(rPin.json().seo.dominant_category_trees[0].path_text, 'Food > Meal Planning > Lunch');
+      assert.equal('dominant_category_trees' in rPin.json().seo, false);
+      assert.equal(rPin.json().seo.pin_category_rows.length, 2);
       assert.equal(pinSql.calls.filter((c) => !/FROM workspaces w/i.test(c.sql)).length, 6);
     } finally { await pinApp.close(); }
   });

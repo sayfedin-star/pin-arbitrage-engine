@@ -7,6 +7,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { parseJsonObject } from '../../utils.mjs';
 import { assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import {
   RESERVED_PINTEREST_HANDLES,
@@ -55,15 +56,13 @@ export function creatorNotRemoved404Sql(sql, cpAlias = 'cp') {
   const a = assertSafeTableAlias(cpAlias);
   if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
     const profCol = sql.unsafe(`${a}.profile_status`);
-    const actCol = sql.unsafe(`${a}.activity_status`);
     const metaCol = sql.unsafe(`${a}.metadata`);
     return sql`(
       COALESCE(${profCol}, 'active') <> 'removed_404'
-      AND COALESCE(${actCol}, 'active') <> 'removed_404'
       AND COALESCE(${metaCol}->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone')
     )`;
   }
-  const raw = `(COALESCE(${a}.profile_status, 'active') <> 'removed_404' AND COALESCE(${a}.activity_status, 'active') <> 'removed_404' AND COALESCE(${a}.metadata->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone'))`;
+  const raw = `(COALESCE(${a}.profile_status, 'active') <> 'removed_404' AND COALESCE(${a}.metadata->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone'))`;
   return makeRawSqlFragment(null, raw);
 }
 
@@ -276,15 +275,7 @@ export async function lookupCreatorNonBusinessCacheBatch(sql, usernames = []) {
   for (const r of (Array.isArray(rows) ? rows : [])) {
     const key = normalizePinterestUsername(r?.filter_key);
     if (!key) continue;
-    const rawPayload = r?.payload;
-    let payload = {};
-    if (rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) payload = rawPayload;
-    else if (typeof rawPayload === 'string' && rawPayload.trim()) {
-      try {
-        const parsed = JSON.parse(rawPayload);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payload = parsed;
-      } catch (_) {}
-    }
+    const payload = parseJsonObject(r?.payload, { fallback: {} });
     result.set(key, { ...payload, handle: payload.handle || key, expires_at: r?.expires_at || null });
   }
   return result;

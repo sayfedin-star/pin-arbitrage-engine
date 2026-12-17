@@ -8,9 +8,9 @@
 
 import assert from 'node:assert/strict';
 
+import { formatPinterestBoardUrl } from '../../src/domain/wire-sanitizer.mjs';
 import {
-  normalizeSurfaceCandidatePin,
-  formatPinterestBoardUrl
+  normalizeSurfaceCandidatePin
 } from '../../src/modules/newborn/surface-normalizers.mjs';
 import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import {
@@ -19,7 +19,7 @@ import {
 } from '../../src/modules/newborn/surface-hydrators.mjs';
 import {
   runNewbornDiscovery
-} from '../../src/modules/newborn/orchestrator.mjs';
+} from '../../src/modules/newborn/harvester.mjs';
 import {
   isNewbornCampaignBlocked,
   runNewbornFleetDispatch
@@ -195,8 +195,8 @@ export async function runNewbornPhase4A1XssTests() {
   const dataUrl = '&#100;ata:text/html,<script>alert(1)</script>';
 
   // 1. formatPinterestBoardUrl rejects entity-encoded javascript:/data: schemes and preserves safe URLs
-  assert.equal(formatPinterestBoardUrl(xssUrl), null, 'formatPinterestBoardUrl must reject entity-encoded javascript: URL');
-  assert.equal(formatPinterestBoardUrl(dataUrl), null, 'formatPinterestBoardUrl must reject entity-encoded data: URL');
+  assert.equal(formatPinterestBoardUrl(xssUrl), '', 'formatPinterestBoardUrl must reject entity-encoded javascript: URL');
+  assert.equal(formatPinterestBoardUrl(dataUrl), '', 'formatPinterestBoardUrl must reject entity-encoded data: URL');
   assert.equal(formatPinterestBoardUrl('https://www.pinterest.com/chef/cozy-pasta/'), 'https://www.pinterest.com/chef/cozy-pasta/');
   assert.equal(formatPinterestBoardUrl('/chef/cozy-pasta'), 'https://www.pinterest.com/chef/cozy-pasta/');
 

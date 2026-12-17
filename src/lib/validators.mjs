@@ -331,7 +331,7 @@ export function parseStrictPositiveInt(raw, { allowLeadingZeros = false } = {}) 
 }
 
 /**
- * Clamps a SERP Top-N quota into `[5, 100]` with configurable fallback or null passthrough.
+ * Clamps a SERP Top-N quota into `[5, 50]` with configurable fallback or null passthrough.
  */
 export function clampSerpTopN(value, fallback = 25, { allowNull = false } = {}) {
   if (value === null || value === undefined || value === '') {
@@ -341,5 +341,5 @@ export function clampSerpTopN(value, fallback = 25, { allowNull = false } = {}) 
   if (parsed === null || parsed <= 0) {
     return allowNull ? null : fallback;
   }
-  return Math.max(5, Math.min(100, Math.round(parsed)));
+  return Math.max(5, Math.min(50, Math.round(parsed)));
 }

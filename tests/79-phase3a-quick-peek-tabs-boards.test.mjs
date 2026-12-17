@@ -297,7 +297,7 @@ describe('79.4 Verified Domains (1 -> N), @amazon Law, 4-Tab Parity & Overview H
       if (q.includes('FROM target cp')) {
         return [{
           id: 90, username: 'amazon', display_name: 'Amazon', website_url: 'https://www.amazon.com/',
-          monthly_reach: 10000001, profile_views: 10000001, total_pins: 738, activity_status: 'removed_404',
+          monthly_reach: 10000001, profile_views: 10000001, total_pins: 738, profile_status: 'removed_404',
           metadata: { domain_verified: true, is_verified_merchant: true, last_pin_save_time: '2026-02-10T10:00:00.000Z', removed_at: '2026-03-01T00:00:00.000Z' },
           _ws_has_full_sweep: true, _ws_is_watchlisted: true, _ws_watchlist_mode: 'full_sweep'
         }];

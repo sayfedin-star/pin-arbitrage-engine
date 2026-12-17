@@ -341,6 +341,27 @@ export function buildBaseXhrHeaders({ sourceUrl = '/', handler = 'www/index.js',
   };
 }
 
+export function buildZoneARelatedModulesHeaders({ pinId = '', rawCookie = '', extraHeaders = {} } = {}) {
+  const cleanPinId = String(pinId || '').trim();
+  const sourceUrl = cleanPinId ? `/pin/${cleanPinId}/` : '/';
+  const guestHeaders = stripAllCookiesFromHeaders(buildBaseXhrHeaders({
+    sourceUrl,
+    handler: 'www/pin/[id].js',
+    referer: `${PINTEREST_ORIGIN}${sourceUrl}`,
+    extraHeaders: {
+      Origin: PINTEREST_ORIGIN,
+      'Screen-Dpr': '1',
+      ...normalizeHeadersToPlainObject(extraHeaders)
+    }
+  }));
+  const authCookie = formatPinterestAuthCookie(rawCookie);
+  return {
+    headers: authCookie ? { ...guestHeaders, Cookie: authCookie } : { ...guestHeaders },
+    guestHeaders,
+    usedAuthCookie: Boolean(authCookie)
+  };
+}
+
 export function extractRetryAfterHeader(res) {
   return res?.headers?.get?.('retry-after') ?? null;
 }

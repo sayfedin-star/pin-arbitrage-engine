@@ -429,7 +429,10 @@ export async function runClusterIntelligenceMain({
         await sqlWithRetry(() => sql`
           UPDATE cluster_seeds SET crawl_lease_token = NULL, crawl_lease_until = NULL
           WHERE pin_id = ${seed.pin_id} AND crawl_lease_token = ${leaseToken};
-        `).catch((relErr) => console.warn('[RowLease] Release warning:', redactSecrets(relErr?.message || String(relErr))));
+        `).catch((relErr) => {
+          if (isFatalPgSqlError(relErr)) throw relErr;
+          console.warn('[RowLease] Release warning:', redactSecrets(relErr?.message || String(relErr)));
+        });
       }
     }
   }

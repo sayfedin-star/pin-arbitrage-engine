@@ -89,8 +89,14 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
       storedBoard = { ...storedBoard, name: vals[2], description: meta?.description || '', metadata: meta };
       return [];
     }
-    if (/FROM competitor_boards/i.test(q)) return [structuredClone(storedBoard)];
-    if (/FROM universal_master_pins/i.test(q)) {
+    if (/WITH ws_serp AS/i.test(q)) {
+      return [{
+        serp_json: [{ keyword_id: 50, keyword_name: DBL, rank_position: 2, is_displaced: false, crawled_at: new Date().toISOString() }],
+        campaigns_json: [],
+        newborn_json: null
+      }];
+    }
+    if (/WITH pin_row AS/i.test(q) || (/FROM universal_master_pins/i.test(q) && !/FROM competitor_boards/i.test(q))) {
       return [{
         pin_id: '980000000555',
         title: DBL,
@@ -104,13 +110,7 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
         metadata: {}
       }];
     }
-    if (/WITH ws_serp AS/i.test(q)) {
-      return [{
-        serp_json: [{ keyword_id: 50, keyword_name: DBL, rank_position: 2, is_displaced: false, crawled_at: new Date().toISOString() }],
-        campaigns_json: [],
-        newborn_json: null
-      }];
-    }
+    if (/FROM competitor_boards/i.test(q)) return [structuredClone(storedBoard)];
     if (/FROM keyword_serp_positions ksp[\s\S]*LEFT JOIN tracked_keywords tk/i.test(q)) {
       return [{ keyword_id: 50, keyword_name: DBL, rank_position: 2, is_displaced: false, crawled_at: new Date().toISOString() }];
     }

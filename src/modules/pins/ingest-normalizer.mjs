@@ -14,6 +14,7 @@ import {
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence-titles.mjs';
 import { buildRichPinMetadataPayload, stripForbiddenPinMetadataKeys } from '../../domain/pin-intelligence-meta.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { resolveCanonicalDeletedStatus } from './tombstone.mjs';
 import {
   qualifyPin,
@@ -53,7 +54,7 @@ const parsePosInt = (v) => parseStrictPositiveInt(v);
 
 const NON_NEG_GAINS = new Set(['delta_saves_24h', 'delta_repins_24h']);
 const GAIN_COLS = ['delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d'];
-const UMP_TEXT_COLS = ['seo_noindex_reason', 'canonical_pin_id', 'root_pin_id', 'board_url', 'board_order_modified_at', 'pinner_username', 'origin_creator_username'];
+const UMP_TEXT_COLS = ['seo_noindex_reason', 'board_url', 'board_order_modified_at', 'pinner_username', 'origin_creator_username'];
 
 function mergeDuplicateMasterRow(existing, p, ctx) {
   const { pid, destUrl, cleanDomain, domainRaw, cleanAccount, boardId, boardName, boardSlug } = ctx;
@@ -140,11 +141,12 @@ function mergeDuplicateMasterRow(existing, p, ctx) {
   if (!existing.created_at_pinterest && (p.created_at_pinterest || p.created_at)) {
     existing.created_at_pinterest = safeParseIsoTimestamp(p.created_at_pinterest || p.created_at);
   }
-  const incSig = extractImageSignature(p, incImage) || extractImageSignature(richMeta);
+  const incSig = extractImageSignature(p, incImage) || extractImageSignature(p.metadata);
   if (!existing.image_signature && incSig) existing.image_signature = incSig;
 
   existing.is_repin = mergedIsRepin;
-  if (existing.is_repin && existing.root_pin_id === pid) existing.root_pin_id = canon.root_pin_id && canon.root_pin_id !== pid ? canon.root_pin_id : null;
+  existing.root_pin_id = resolveNonSelfRootPinId(existing.root_pin_id, pid) || resolveNonSelfRootPinId(canon.root_pin_id, pid);
+  existing.canonical_pin_id = resolveNonSelfRootPinId(existing.canonical_pin_id, pid) || resolveNonSelfRootPinId(canon.canonical_pin_id, pid);
   existing.root_age_verified = existing.is_repin
     ? Boolean((existing.root_age_verified && existing.root_pin_id && existing.root_pin_id !== pid) || canon.root_age_verified)
     : Boolean(existing.root_age_verified || canon.root_age_verified);
@@ -161,8 +163,8 @@ function mergeDuplicateMasterRow(existing, p, ctx) {
     && incomingMethod && incomingMethod.toLowerCase() !== 'unhydrated_stub') {
     existing.creation_method = incomingMethod;
   }
-  existing.is_product = Boolean(existing.is_product || p.is_product || richMeta.is_product);
-  existing.is_video = Boolean(existing.is_video || p.is_video || richMeta.is_video);
+  existing.is_product = Boolean(existing.is_product || p.is_product || p.metadata?.is_product);
+  existing.is_video = Boolean(existing.is_video || p.is_video || p.metadata?.is_video || hasValidVideoSignal(p));
   const delStatus = mergedDeleted
     ? resolveCanonicalDeletedStatus(p, { prevStatus: existing.pin_status || existing.metadata?.deleted_status })
     : 'live';
@@ -173,7 +175,6 @@ function mergeDuplicateMasterRow(existing, p, ctx) {
   existing.deleted_at = delAt;
   existing.metadata = stripForbiddenPinMetadataKeys({
     ...richMeta,
-    ...(authoritativeNotRepin ? { is_repin: false } : {}),
     ...(mergedDeleted ? {
       is_deleted: true,
       deleted_status: delStatus,
@@ -198,7 +199,10 @@ function buildInitialMasterRow(p, { pid, destUrl, cleanDomain, cleanAccount, boa
   const formatProbe = { ...p, destination_url: destUrl, domain: cleanDomain, clean_domain: cleanDomain, is_linkless: canon.is_linkless, is_carousel: canon.is_carousel, metadata: richMeta };
   const isVideo = hasValidVideoSignal(formatProbe);
   const isIdea = isTrueIdeaPin(formatProbe);
-  const rawCanonMethod = normalizeCanonicalCreationMethod(p.creation_method || richMeta.creation_method, { isHydrated: true }) || 'pinterest_platform';
+  const rawCanonMethod = normalizeCanonicalCreationMethod(
+    p.creation_method || p.method || p.metadata?.creation_method || p.metadata?.method,
+    { isHydrated: true }
+  ) || 'pinterest_platform';
   const resolvedCreationMethod = resolveCreationMethodForPin(rawCanonMethod, isIdea, isVideo);
   const scrubbedMetaFmt = (!isIdea && toSafePrimitiveString(richMeta.format).trim().toUpperCase() === 'IDEA PIN')
     ? resolveCanonicalPinFormat({ ...formatProbe, is_video: isVideo, is_idea_pin: false })
@@ -218,7 +222,6 @@ function buildInitialMasterRow(p, { pid, destUrl, cleanDomain, cleanAccount, boa
       : {}),
     ...(titleInfo.title_tier > 0 ? { title_tier: titleInfo.title_tier } : {}),
     ...(titleInfo.auto_alt_text && !richMeta.auto_alt_text ? { auto_alt_text: titleInfo.auto_alt_text } : {}),
-    ...(resolvedCreationMethod !== rawCanonMethod ? { creation_method: resolvedCreationMethod, method: resolvedCreationMethod } : {}),
     ...(scrubbedMetaFmt ? { format: scrubbedMetaFmt } : {}),
     ...(isIdea ? { is_idea_pin: true } : {})
   });
@@ -262,10 +265,10 @@ function buildInitialMasterRow(p, { pid, destUrl, cleanDomain, cleanAccount, boa
         : ((sig.saveCount !== null && velNum !== null && velNum > 0) ? velNum : null)),
     daily_repin_velocity: sig.isDeleted ? null : (sig.repinCount !== null ? parseStrictFiniteMetric(p.daily_repin_velocity) : null),
     ...parsedGains,
-    is_product: Boolean(p.is_product || richMeta.is_product),
+    is_product: Boolean(p.is_product ?? p.metadata?.is_product),
     is_video: isVideo,
     creation_method: resolvedCreationMethod,
-    image_signature: extractImageSignature(p, imageUrl) || extractImageSignature(richMeta) || null,
+    image_signature: extractImageSignature(p, imageUrl) || extractImageSignature(p.metadata) || null,
     ...canon,
     pinner_username: resolvedPinnerUsername,
     first_discovered_pillar: pillar,

@@ -8,6 +8,7 @@
  */
 
 import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
+import { isOrganicLinklessDomain, LINKLESS_DOMAIN_SENTINEL } from '../../src/domain/normalizers.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
 import { extractCreatorAndLinkMeta } from '../../src/modules/related-pins/graph-writer.mjs';
 import {
@@ -67,10 +68,10 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
 
   const rawDomain = cleanString(pin.domain) || cleanString(pin.link_domain?.id) || cleanString(pin.link);
   const cleanDomain = creatorLinkMeta.clean_domain || normalizeExternalDomain(rawDomain) || null;
-  const normalizedRawDomain = rawDomain && !['uploaded by user', 'uploaded-by-user', 'organic'].includes(rawDomain.toLowerCase())
+  const normalizedRawDomain = rawDomain && !isOrganicLinklessDomain(rawDomain)
     ? rawDomain.toLowerCase()
     : '';
-  const domain = cleanDomain || normalizedRawDomain || 'uploaded by user';
+  const domain = cleanDomain || normalizedRawDomain || LINKLESS_DOMAIN_SENTINEL;
 
   const rawColor = cleanString(pin.dominant_color);
   const dominantColor = (rawColor && rawColor.toLowerCase() !== '#888888') ? rawColor : null;

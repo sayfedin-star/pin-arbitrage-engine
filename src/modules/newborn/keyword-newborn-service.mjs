@@ -160,7 +160,7 @@ export async function listKeywordNewbornPins(sql, options = {}) {
   const win = resolveKeywordNewbornUtcWindow(options.window, nowMs);
   const stage = parseEnumParam(options.stage, 'all', VALID_STAGES, 'stage');
   const sort = parseEnumParam(options.sort, 'recent', VALID_SORTS, 'sort');
-  const limit = Math.min(300, Math.max(1, Number(options.limit) || 100));
+  const limit = Math.min(1000, Math.max(1, Number(options.limit) || 100));
   const offset = Math.max(0, Number.parseInt(options.offset, 10) || 0);
 
   const { kid, wid, rawKeyword } = await loadOwnedKeyword(sql, options.keywordId ?? options.keyword_id, options.workspaceId ?? options.workspace_id);

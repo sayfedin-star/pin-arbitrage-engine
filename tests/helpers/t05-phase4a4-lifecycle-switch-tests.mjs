@@ -6,7 +6,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { addKeyword } from '../../src/modules/keywords/settings.mjs';
+import { batchRegisterKeywords } from '../../src/modules/keywords/settings.mjs';
 import { slimSerpPinMetadata, getKeywordDisplacedPins } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
 import { listKeywords } from '../../src/modules/keywords/serp-dossier-service.mjs';
 import { listFolderCreatorsWithDiscovery } from '../../src/modules/keywords/folders-creators.mjs';
@@ -67,10 +67,10 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
     assert.ok(ws2NoFolderSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(702)));
   });
 
-  // 3. Existing WS1 keyword added by WS2 -> 0 tracked_keywords mutations, strips private fields, links workspace_keywords & WS2 folder_items
+  // 3. Existing WS1 keyword registered by WS2 -> 0 tracked_keywords mutations, strips private fields, links workspace_keywords & WS2 folder_items
   const collisionSql = createMockSql((q) => {
-    if (/FROM keyword_folders WHERE workspace_id =/i.test(q)) return [{ id: 205 }];
-    if (/SELECT id, keyword, canonical_keyword, category\s+FROM tracked_keywords/i.test(q)) {
+    if (/FROM keyword_folders\b/i.test(q) && /WHERE id =/i.test(q)) return [{ id: 205, workspace_id: 2 }];
+    if (/FROM tracked_keywords/i.test(q)) {
       return [{
         id: 501, keyword: 'ws1 paused soup', canonical_keyword: 'ws1-paused-soup', category: 'Food',
         target_pin_count: 25, inspection_mode: 'top_pins', is_active: false,
@@ -79,15 +79,13 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
     }
     return [];
   });
-  const collided = await addKeyword(
-    collisionSql,
-    { keyword: 'WS1 Paused Soup', target_pin_count: 60, inspection_mode: 'full_catalog', workspaceId: 2 },
-    { workspaceId: 2, requireWorkspaceOwnership: true, autoLinkDefaultFolder: true }
-  );
+  const [collided] = await batchRegisterKeywords(collisionSql, {
+    keywords: ['WS1 Paused Soup'], folderId: 205, target_pin_count: 60, workspaceId: 2
+  });
   assert.deepEqual([collided.id, collided.top_pin_title, collided.top_pin_image, collided.avg_daily_velocity], [501, undefined, undefined, undefined]);
   assert.equal(collisionSql.calls.some((c) => /INSERT INTO tracked_keywords|UPDATE tracked_keywords/i.test(c.sql)), false, 'Cross-tenant collision must perform 0 tracked_keywords writes');
-  assert.ok(collisionSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(2) && c.values.includes(501)));
-  assert.ok(collisionSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(205) && c.values.includes(501) && c.values.includes(60)));
+  assert.ok(collisionSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(2)));
+  assert.ok(collisionSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(205) && c.values.includes(50)));
 
   // 4. WS1 ungrouped visibility + XSS wire URL sanitization across listKeywords, getKeywordDisplacedPins, getFolderCreators, status & delete
   const xss = '&#106;avascript:alert(1)';
@@ -118,7 +116,8 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
   assert.deepEqual([dispXss.pins[0].image_url, dispXss.pins[0].metadata?.pinner?.image_small_url], ['', undefined]);
 
   const fc = await listFolderCreatorsWithDiscovery(ws1ReadSql, 10, { workspaceId: 1 });
-  assert.deepEqual([fc.all_creators[0].avatar_url, fc.all_creators[0].display_name], [null, 'Chef & Co']);
+  assert.equal('all_creators' in fc, false, 'Contract 12: must drop all_creators');
+  assert.deepEqual([fc.creators[0].avatar_url, fc.creators[0].display_name], [null, 'Chef & Co']);
 
   // Standalone workspace_keywords status toggle & delete succeed cleanly in V6
   const ungroupedSql = createMockSql((q) => {

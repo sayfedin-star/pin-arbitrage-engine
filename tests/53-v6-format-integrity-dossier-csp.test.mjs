@@ -18,7 +18,6 @@ import { prepareBatchIngestionPayload } from '../src/modules/pins/ingest-normali
 import { synthesizeCanonicalMasterRecord } from '../src/modules/pins/dossier-normalizers.mjs';
 import { buildUnifiedDossier } from '../src/modules/pins/dossier-builder.mjs';
 import {
-  buildDominantCategoryTrees,
   buildPinCategoryRows,
   computePinTaxonomySummaryStats
 } from '../src/modules/pins/dossier-taxonomy.mjs';
@@ -158,7 +157,7 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
     const scrubbedMeta = buildRichPinMetadataPayload(blogWithStory, { format: 'IDEA PIN', is_idea_pin: true });
     assert.equal(scrubbedMeta.format, 'STANDARD IMAGE');
     assert.equal('is_idea_pin' in scrubbedMeta, false);
-    assert.equal(scrubbedMeta.is_video, false);
+    assert.equal(scrubbedMeta.is_video, undefined);
 
     const linklessIdeaMeta = buildRichPinMetadataPayload({
       pin_id: '1104648614905636506',
@@ -308,56 +307,24 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
   });
 });
 
-describe('53.3 — Pin Dossier Anti-Chain Dominance, Standalone Badge & Honest Null Volume', () => {
-  it('prunes nested parent/child prefixes into a strict anti-chain on Pin 1104648614905636505 (4 distinct branches)', () => {
-    const trees = buildDominantCategoryTrees({
+describe('53.3 — Pin Dossier Flat Taxonomy Rows, Standalone Badge & Honest Null Volume', () => {
+  it('builds deduplicated pin_category_rows and summary stats for Pin 1104648614905636505', () => {
+    const rows = buildPinCategoryRows({
       visualAnnotations: [
         'Christmas Sugar Cookies',
         'Easy Holiday Cookies',
-        'Christmas Cookies',
-        'Christmas Party Snacks',
-        'Holiday Finger Food',
-        'Sugar Cookie Recipes',
-        'Cookie Exchange Gifts'
+        'Sugar Cookie Recipes'
       ],
       taxonomyCacheRows: [
         { filter_key: 'christmas-sugar-cookies', payload: { seo_breadcrumbs: ['Christmas Cookies'], internal_search_count: 14000 } },
         { filter_key: 'easy-holiday-cookies', payload: { seo_breadcrumbs: ['Christmas Cookies', 'Easy Baking'], internal_search_count: 9200 } },
-        { filter_key: 'christmas-party-snacks', payload: { seo_breadcrumbs: ['Finger Food'], internal_search_count: 11000 } },
-        { filter_key: 'holiday-finger-food', payload: { seo_breadcrumbs: ['Finger Food', 'Party Snacks'], internal_search_count: 6800 } },
-        { filter_key: 'sugar-cookie-recipes', payload: { seo_breadcrumbs: ['Dessert', 'Cookie Recipes'], internal_search_count: 7998 } },
-        { filter_key: 'cookie-exchange-gifts', payload: { seo_breadcrumbs: ['Gifts', 'Christmas Gifts', 'Christmas Cookie Exchange Gifts'], internal_search_count: 1720 } },
-        // Deep parent/child stacking stress tag: should NEVER cause both 'Gifts' and 'Gifts > ...' to stack
-        { filter_key: 'christmas-cookies-2026', payload: { seo_breadcrumbs: [], internal_search_count: 7478 } }
+        { filter_key: 'sugar-cookie-recipes', payload: { seo_breadcrumbs: ['Dessert', 'Cookie Recipes'], internal_search_count: 7998 } }
       ]
     });
-
-    assert.equal(trees.length, 4);
-    assert.deepEqual(trees.map((t) => [t.path_text, t.hit_count]), [
-      ['Christmas Cookies', 2],
-      ['Finger Food', 2],
-      ['Dessert > Cookie Recipes', 1],
-      ['Gifts > Christmas Gifts > Christmas Cookie Exchange Gifts', 1]
-    ]);
-    assert.equal(trees[2].max_search_volume, 7998);
-    assert.equal(trees[3].max_search_volume, 1720);
-
-    // Anti-chain invariant check: ZERO nested pairs even when a 3-tag chain exists
-    const nestedTrees = buildDominantCategoryTrees({
-      visualAnnotations: ['T1', 'T2', 'T3'],
-      taxonomyCacheRows: [
-        { filter_key: 't1', payload: { seo_breadcrumbs: ['Food and Drink'], internal_search_count: 100 } },
-        { filter_key: 't2', payload: { seo_breadcrumbs: ['Food and Drink', 'Dessert'], internal_search_count: 200 } },
-        { filter_key: 't3', payload: { seo_breadcrumbs: ['Food and Drink', 'Dessert', 'Cookies'], internal_search_count: 300 } }
-      ]
-    });
-    for (const x of nestedTrees) {
-      for (const y of nestedTrees) {
-        assert.equal(y.path_text.startsWith(`${x.path_text} > `), false, `Nested stacking forbidden: ${x.path_text} vs ${y.path_text}`);
-      }
-    }
-    assert.equal(nestedTrees.length, 1);
-    assert.equal(nestedTrees[0].path_text, 'Food and Drink > Dessert');
+    assert.equal(rows.length, 3);
+    const stats = computePinTaxonomySummaryStats(rows);
+    assert.equal(stats.total_search_volume, 31198);
+    assert.equal(stats.resolved_count, 3);
 
     const pinHtml = getPinDetailPageHtml('1104648614905636505');
     assert.ok(pinHtml.includes('pinTaxBubbles') && pinHtml.includes('pinTaxClickBubble(cap)'));

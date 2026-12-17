@@ -7,14 +7,14 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
-import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { redactSecrets } from '../../http/security-and-response.mjs';
+import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
 import { withWorkspaceAuthSessionLease } from '../workspaces/auth-session-guard.mjs';
 import {
   persistSearchRankedGuides,
   persistInterestExpansions,
-  persistTrendsExpansions
+  persistTrendsExpansions,
+  handleExpansionPersistError
 } from '../keywords/expansion-engine.mjs';
 import {
   resolveIdeaPageIntelligence,
@@ -29,7 +29,7 @@ import {
   harvestIdeasHubSurface,
   harvestHomeFeedSurface
 } from './surface-search-boards.mjs';
-import { resolveGuestE1CandidatesZeroCookie } from './guest-e1-resolver.mjs';
+import { resolveGuestE1CandidatesZeroCookie } from './surface-normalizers.mjs';
 
 export function isAbortError(err, signal = null) {
   return Boolean(signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
@@ -41,13 +41,6 @@ export function isRateLimitError(err) {
     err?.name === 'CircuitBreakerOpenError' ||
     err?.code === 'CIRCUIT_BREAKER_OPEN'
   );
-}
-
-function handleExpansionPersistError(label) {
-  return (err) => {
-    if (isFatalPgSqlError(err)) throw err;
-    console.warn(`[newborn/harvester] Failed to persist ${label} expansions:`, redactSecrets(err?.message || String(err)));
-  };
 }
 
 /**
@@ -96,7 +89,7 @@ export async function runDiscoverySurfacePaths({
           requestJson: async (url, reqOpts = {}) => {
             const res = await router.requestJson(url, reqOpts);
             if (Number(res?.status || 0) === 429 && !(router?._authState?.cooldownUntilMs > Date.now())) {
-              await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 180, reason: 'newborn_zone_a_429' }).catch(() => {});
+              await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 180, reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
               zoneADisabledReason = 'cooldown_active';
             }
             return res;
@@ -107,7 +100,7 @@ export async function runDiscoverySurfacePaths({
           return { bursted: true };
         } catch (err) {
           if (isRateLimitError(err) || Number(err?.httpStatus ?? err?.status ?? 0) === 429) {
-            await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 180), reason: 'newborn_zone_a_429' }).catch(() => {});
+            await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 180), reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
             zoneADisabledReason = 'cooldown_active';
           }
           throw err;

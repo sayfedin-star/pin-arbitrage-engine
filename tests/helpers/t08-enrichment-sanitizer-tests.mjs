@@ -9,11 +9,11 @@
 
 import assert from 'node:assert/strict';
 
-import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
 import {
+  normalizeExternalDomain,
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
   isPinterestInternalDomain
-} from '../../src/modules/domains/domain-constants.mjs';
+} from '../../src/domain/pin-intelligence-domain.mjs';
 import {
   KNOWN_AD_NETWORKS,
   parseAdsTxtContent,

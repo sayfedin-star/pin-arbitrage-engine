@@ -194,7 +194,7 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
       : sql`AND ke.folder_id IS NULL`);
   const expPromise = sql`
     SELECT ke.expanded_term AS term FROM keyword_expansions ke
-    LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = LOWER(TRIM(${interestSlugPgExprSql(sql, 'ke.expanded_term')}))
+    LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${interestSlugPgExprSql(sql, 'ke.expanded_term')}
     WHERE ke.workspace_id = ${wid} ${expScopeClause} AND ke.routing_status <> 'dismissed' AND ${activeDueSql}
     ORDER BY ke.expansion_score DESC LIMIT ${expLimit};`;
 
@@ -217,7 +217,7 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
       FROM pin_tags WHERE slug_val <> '' GROUP BY slug_val HAVING COUNT(DISTINCT pin_id) >= ${effectiveMinPins}
     )
     SELECT gt.slug, gt.term, gt.pin_count, gt.velocity_sum, gt.max_saves
-    FROM grouped_tags gt LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = LOWER(TRIM(gt.slug))
+    FROM grouped_tags gt LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = gt.slug
     WHERE ${annDueSql}
     ORDER BY (gt.pin_count >= 2) DESC, CASE WHEN gt.pin_count >= 2 THEN gt.pin_count ELSE 0 END DESC,
              CASE WHEN gt.pin_count >= 2 THEN gt.velocity_sum ELSE 0 END DESC, gt.max_saves DESC LIMIT ${annLimit};`;
@@ -341,7 +341,7 @@ export async function queryFolderTaxonomyTotals(sql, { workspaceId, folderId, in
                   WHEN ${crumbLenSql} = 0 THEN TRUE
                   WHEN ${crumbLenSql} = 1 THEN (${firstCrumbSlugSql} = vs.slug)
                   ELSE FALSE END AS is_standalone
-      FROM valid_slugs vs LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = LOWER(TRIM(vs.slug))
+      FROM valid_slugs vs LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = vs.slug
     )
     SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE is_mapped)::int AS mapped, COUNT(*) FILTER (WHERE is_standalone)::int AS standalone,
            COUNT(*) FILTER (WHERE is_unmapped)::int AS unmapped, COUNT(*) FILTER (WHERE is_pending)::int AS pending FROM classified;`;

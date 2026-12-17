@@ -10,9 +10,8 @@
 
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { sanitizeWireAnnotations, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
+import { sanitizeWireAnnotations, sanitizeWireMetadata, formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
 import {
-  formatPinterestBoardUrl,
   sanitizeNewbornOptionalUrl,
   sanitizeNewbornWireMetadata,
   sanitizePromotedDestinationsWire
@@ -108,9 +107,9 @@ export function enrichCandidateRow(row) {
     ...(row.promoted_destinations !== undefined ? { promoted_destinations: sanitizePromotedDestinationsWire(row.promoted_destinations) } : {}),
     board_name: row.board_name != null ? decodeHtmlEntities(row.board_name) : row.board_name,
     discovery_board_name: row.discovery_board_name != null ? decodeHtmlEntities(row.discovery_board_name) : null,
-    discovery_board_url: formatPinterestBoardUrl(row.discovery_board_url || ''),
+    discovery_board_url: formatPinterestBoardUrl(row.discovery_board_url || '') || null,
     pin_board_name: row.pin_board_name != null ? decodeHtmlEntities(row.pin_board_name) : null,
-    pin_board_url: formatPinterestBoardUrl(row.pin_board_url || ''),
+    pin_board_url: formatPinterestBoardUrl(row.pin_board_url || '') || null,
     visual_annotations: Array.isArray(row.visual_annotations) ? sanitizeWireAnnotations(row.visual_annotations) : [],
     discovered_surfaces: cleanSurfaces,
     run_surfaces: rawRunSurfaces.filter((s) => s && String(s).toLowerCase() !== 'pin_resource'),
@@ -118,7 +117,7 @@ export function enrichCandidateRow(row) {
     effective_surface: runSurface || cleanSurfaces[0] || row.first_surface || null,
     matched_queries: matchedQueries,
     cluster_hit_count: matchedQueries.length,
-    board_url: formatPinterestBoardUrl(row.board_url || ''),
+    board_url: formatPinterestBoardUrl(row.board_url || '') || null,
     daily_save_velocity: dailySaveVelocity,
     daily_repin_velocity: dailyRepinVelocity,
     save_per_day: dailySaveVelocity,

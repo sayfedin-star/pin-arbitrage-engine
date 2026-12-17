@@ -1,0 +1,136 @@
+/**
+ * src/modules/domains/dossier-blueprint-scope-sql.mjs
+ *
+ * Scoped pin-universe & column-projection SQL fragments for Domain Deep Dossier (`< 160 LOC`).
+ * Extracted from `src/modules/domains/dossier-blueprint-queries.mjs`.
+ */
+
+import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mjs';
+import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
+import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
+import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../workspaces/entity-status-sql.mjs';
+import { sqlFrag, fragSqlAdapter } from './rollup-workspace-scope.mjs';
+
+const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
+const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
+
+export function buildDossierUmpColumnsSql(activeSurfaceExpr) {
+  return sqlFrag`
+    ump.title,
+    ump.description,
+    ump.destination_url,
+    ump.image_url,
+    COALESCE(ump.creator_username, '') AS creator_username,
+    ump.board_name,
+    ump.save_count::bigint AS saves,
+    ump.repin_count::bigint AS repins,
+    ump.comment_count::int AS comments,
+    ump.share_count::int AS shares,
+    ump.reaction_count::int AS reactions,
+    ump.url_global_saves::bigint AS url_global_saves,
+    COALESCE(ump.is_hydrated, FALSE) AS is_hydrated,
+    ${activeSurfaceExpr} AS is_active_surface,
+    CASE WHEN ws_vel.daily_save_velocity IS NOT NULL THEN ws_vel.daily_save_velocity::numeric ELSE NULL::numeric END AS velocity,
+    CASE WHEN ws_vel.daily_repin_velocity IS NOT NULL THEN ws_vel.daily_repin_velocity::numeric ELSE NULL::numeric END AS repin_velocity,
+    CASE WHEN ws_vel.delta_saves_24h IS NOT NULL THEN ws_vel.delta_saves_24h::bigint ELSE NULL::bigint END AS delta_saves_24h,
+    CASE WHEN ws_vel.delta_repins_24h IS NOT NULL THEN ws_vel.delta_repins_24h::bigint ELSE NULL::bigint END AS delta_repins_24h,
+    ump.gains_5d::bigint AS gains_5d,
+    ump.gains_7d::bigint AS gains_7d,
+    ump.gains_10d::bigint AS gains_10d,
+    ump.gains_15d::bigint AS gains_15d,
+    ump.dominant_color,
+    COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
+    ump.created_at_pinterest,
+    ump.first_discovered_at,
+    ump.creation_method,
+    ump.is_video,
+    ump.alt_text,
+    COALESCE(ump.metadata->>'aspect_ratio', '2:3') AS aspect_ratio,
+    ump.metadata->'domain_official_user' AS domain_official_user
+  `;
+}
+
+export function buildDomainMatchWhereSql(cleanDomain, isOrganicVault) {
+  const wwwDomain = `www.${cleanDomain}`;
+  return sqlFrag`
+    ${LIVE_UMP_FRAG}
+    AND ump.deleted_at IS NULL
+    AND (
+      (NOT ${isOrganicVault}::boolean AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain IN (${cleanDomain}, ${wwwDomain}))
+      OR (${isOrganicVault}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
+    )
+  `;
+}
+
+export function buildWsPinScopeCteSql(wid) {
+  return sqlFrag`
+    ws_pin_scope AS MATERIALIZED (
+      SELECT
+        combined.pin_id,
+        BOOL_OR(combined.is_active_surface) AS is_active_surface,
+        MIN(combined.entry_ts) AS ws_anchor_ts,
+        (MIN(combined.entry_ts) AT TIME ZONE 'UTC')::date AS anchor_date
+      FROM (
+        SELECT ctp.pin_id, TRUE AS is_active_surface, ctp.added_at AS entry_ts
+        FROM campaign_tracked_pins ctp
+        WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
+        UNION ALL
+        SELECT ww.entity_key AS pin_id, TRUE AS is_active_surface, ww.created_at AS entry_ts
+        FROM workspace_watchlist ww
+        WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin'
+        UNION ALL
+        SELECT wnp.pin_id, TRUE AS is_active_surface, wnp.first_seen_at AS entry_ts
+        FROM workspace_newborn_pins wnp
+        WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded'
+        UNION ALL
+        SELECT wctp.pin_id, TRUE AS is_active_surface, wctp.enrolled_at AS entry_ts
+        FROM workspace_creator_tracked_pins wctp
+        JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
+        WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
+          AND ${creatorNotPersonalStatusSql(fragSqlAdapter, 'cp')}
+          AND ${creatorNotRemoved404StatusSql(fragSqlAdapter, 'cp')}
+          AND cp.deleted_at IS NULL
+          AND ${WCTP_WATCHLIST_GUARD_FRAG}
+        UNION ALL
+        SELECT ksp_ws.pin_id, TRUE AS is_active_surface, ksp_ws.first_seen_at AS entry_ts
+        FROM keyword_serp_positions ksp_ws
+        WHERE ksp_ws.workspace_id = ${wid}
+          AND (
+            EXISTS (SELECT 1 FROM workspace_keywords wk_ws WHERE wk_ws.workspace_id = ${wid} AND wk_ws.keyword_id = ksp_ws.keyword_id)
+            OR EXISTS (
+              SELECT 1 FROM keyword_folder_items kfi_ws
+              JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
+              WHERE kfi_ws.keyword_id = ksp_ws.keyword_id AND kf_ws.workspace_id = ${wid}
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip_ws
+            WHERE kip_ws.workspace_id = ${wid} AND kip_ws.keyword_id = ksp_ws.keyword_id AND kip_ws.pin_id = ksp_ws.pin_id
+          )
+      ) combined
+      GROUP BY combined.pin_id
+    )
+  `;
+}
+
+export function buildFolderPinScopeCteSql(fId, wid) {
+  const k1Union = buildCampaignPinMembershipUnionSql(fragSqlAdapter, {
+    fid: fId,
+    wid,
+    surface: 'all',
+    includeRelated: true,
+    includeTrackedSearch: true
+  });
+  return sqlFrag`
+    folder_pin_scope AS MATERIALIZED (
+      SELECT
+        m.pin_id,
+        TRUE AS is_active_surface,
+        MIN(m.anchor_ts) AS ws_anchor_ts,
+        (MIN(m.anchor_ts) AT TIME ZONE 'UTC')::date AS anchor_date
+      FROM (${k1Union}) m
+      WHERE m.surface_name IN ('newborn', 'related', 'tracked')
+      GROUP BY m.pin_id
+    )
+  `;
+}

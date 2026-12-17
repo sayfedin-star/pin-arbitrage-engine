@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 
 import {
   validateNonEmptyDecryptedCookie,
-  acquireWorkspaceAuthLease
+  withWorkspaceAuthSessionLease
 } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { deleteCompetitor } from '../../src/modules/creators/competitors-seeds-and-admin.mjs';
 import { persistCompetitorSyncArtifacts } from '../../src/modules/creators/competitors-sync-persist.mjs';
@@ -68,15 +68,15 @@ export async function runWave2CCreatorsBehavioralTests() {
   const goodCheck = validateNonEmptyDecryptedCookie('_pinterest_sess=valid_session_token_value_12345; csrftoken=abcdef123456');
   assert.equal(goodCheck.ok, true);
 
+  const encCheck = validateNonEmptyDecryptedCookie('enc:v1:unencrypted_cipher');
+  assert.equal(encCheck.ok, false, 'Un-decrypted enc:v1: cookie must fail closed');
+  assert.equal(encCheck.reason, 'encrypted_cookie_not_decrypted');
+
   const leaseSql = createMockSql(() => []);
-  const deniedLease = await acquireWorkspaceAuthLease(leaseSql, 2, {
-    requireCookie: true,
-    cookie: 'enc:v1:unencrypted_cipher'
-  });
-  assert.equal(deniedLease.acquired, false, 'Un-decrypted enc:v1: cookie must fail closed in acquireWorkspaceAuthLease');
-  assert.equal(deniedLease.reason, 'invalid_cookie');
-  assert.equal(deniedLease.cookieReason, 'encrypted_cookie_not_decrypted');
-  assert.equal(leaseSql.calls.length, 0, 'Invalid cookie must short-circuit with 0 DB queries');
+  const deniedLease = await withWorkspaceAuthSessionLease(leaseSql, 0, async () => ({ ok: true }));
+  assert.equal(deniedLease.acquired, false, 'Invalid workspace id must fail closed in withWorkspaceAuthSessionLease');
+  assert.equal(deniedLease.reason, 'invalid_args');
+  assert.equal(leaseSql.calls.length, 0, 'Invalid lease args must short-circuit with 0 DB queries');
 
   // 2. Zero-cookie POST /api/creators/boards/sync-metadata works for metrics_only without 403 or full_sweep upgrade
   const syncMetaSql = createMockSql((q) => {

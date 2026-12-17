@@ -348,7 +348,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     const selectPulseCalls = pulseSql.calls.filter((c) => !/SET LOCAL jit/i.test(c.sql));
     assert.equal(selectPulseCalls.length, 1);
     const radar3dSql = selectPulseCalls[0]?.sql || '';
-    assert.match(radar3dSql, /LAG\(r3\.save_count\)/i, 'S8-8: Pulse 3d must inspect per-step hydration jumps via LAG()');
+    assert.match(radar3dSql, /\bLAG\s*\(/i, 'S8-8: Pulse 3d must inspect per-step hydration jumps via window LAG()');
     assert.match(radar3dSql, /10000001/, 'S8-8: Pulse 3d must guard >= 10,000,001 ceilings');
     assert.match(radar3dSql, /ump\.pin_status\s*=\s*'live'/i, 'S8-8/Kernel 2: Pulse breakout/KPI queries must exclude tombstoned pins');
 

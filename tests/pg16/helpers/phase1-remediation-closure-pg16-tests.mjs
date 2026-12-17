@@ -130,8 +130,8 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
     ];
     for (const [pid, meta, saves, repins, dom, dest, pinStatus] of rows) {
       await tx`
-        INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, creation_method, created_at_pinterest, visual_annotations, pin_status, metadata)
-        VALUES (${pid}, 'Cand', ${saves}, ${repins}, TRUE, 'pinterest_platform', ${createdAt}::timestamptz, ${jsonbParam(tx, [])}, ${pinStatus}, ${jsonbParam(tx, meta)});
+        INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, creation_method, created_at_pinterest, visual_annotations, pin_status, deleted_at, metadata)
+        VALUES (${pid}, 'Cand', ${saves}, ${repins}, TRUE, 'pinterest_platform', ${createdAt}::timestamptz, ${jsonbParam(tx, [])}, ${pinStatus}, ${pinStatus === 'live' ? null : createdAt}::timestamptz, ${jsonbParam(tx, meta)});
       `;
       await tx`
         INSERT INTO public.candidate_graph_nodes (seed_pin_id, candidate_pin_id, title, saves, repins, domain, destination_url, pin_created_at)

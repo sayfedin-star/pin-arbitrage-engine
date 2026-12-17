@@ -5,7 +5,7 @@
  * Single persistence authority for HTTP 404/410 confirmed master-pin tombstones:
  * - Atomically nulls all 8 live velocity & rolling gain columns on `universal_master_pins`
  * - Strips heavy dead bloat keys from `metadata` (including duplicated flat `visual_annotations`)
- *   while strictly preserving `annotations_with_links` (clickable idea links up to 100 tags)
+ *   while strictly preserving `annotations_with_links` (clickable idea links up to 9 tags)
  * - Monotonically preserves any existing first-deletion `metadata->>'deleted_at'` timestamp
  *   and `deleted_410` status while stamping fresh `last_scraped_at = NOW()` + `updated_at = NOW()`
  * - Atomically displaces active `keyword_serp_positions` rows into the Displaced Vault

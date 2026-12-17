@@ -161,6 +161,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
       ws_vel.is_day1_blocked, ksp.vacuum_opportunity_score,
       COALESCE(ump.alt_text, '') AS seo_alt_text, COALESCE(ump.visual_annotations, '[]'::jsonb) AS annotations,
       COALESCE(NULLIF(ump.dominant_color, ''), '#888888') AS dominant_color, ump.created_at_pinterest,
+      COALESCE(ump.is_product, FALSE) AS is_product, COALESCE(ump.is_video, FALSE) AS is_video,
       COALESCE(NULLIF(ump.creation_method, ''), 'pinterest_platform') AS creation_method,
       ump.last_scraped_at, COALESCE(ump.metadata, '{}'::jsonb) AS metadata, ksp.updated_at AS created_at
     FROM displaced_ksp ksp
@@ -186,6 +187,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
       TRUE AS is_day1_blocked, NULL::double precision AS vacuum_opportunity_score,
       ''::text AS seo_alt_text, '[]'::jsonb AS annotations,
       COALESCE(NULLIF(ksgu.dominant_color, ''), '#888888') AS dominant_color, NULL::timestamptz AS created_at_pinterest,
+      FALSE AS is_product, FALSE AS is_video,
       'pinterest_platform'::text AS creation_method, ksgu.last_seen_at AS last_scraped_at,
       '{}'::jsonb AS metadata, ksgu.updated_at AS created_at
     FROM keyword_serp_guest_unresolved ksgu

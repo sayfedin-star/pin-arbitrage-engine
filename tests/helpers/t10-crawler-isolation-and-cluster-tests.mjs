@@ -61,6 +61,9 @@ export async function runKeywordCrawlerIsolationAnd429Tests() {
     });
 
     assert.equal(await resolveKeywordMaxSerpTopN(sql, 42), 35);
+    assert.equal(await resolveKeywordMaxSerpTopN(createMockSql(() => [{ max_top_n: 95 }]), 42), 50);
+    assert.equal(await resolveKeywordMaxSerpTopN(createMockSql(() => [{ max_top_n: 95 }]), 42, { min: 5, max: 100 }), 50);
+    assert.equal(await resolveKeywordMaxSerpTopN(createMockSql(() => [{ max_top_n: 2 }]), 42), 5);
 
     const ws2Cookie = await resolveSerpCookieForKeyword(sql, 42, {
       defaultCookie: '_pinterest_sess=ws1GlobalMustNotLeak; _auth=1'

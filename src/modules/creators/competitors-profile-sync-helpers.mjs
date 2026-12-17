@@ -55,7 +55,7 @@ export async function pruneOrReportDeadCreator(
         unlinked_only: false,
         tombstoned: true,
         is_removed_404: true,
-        activity_status: 'removed_404',
+        profile_status: 'removed_404',
         removed_at: removedAt,
         username,
         status: resolvedHttpStatus,
@@ -209,26 +209,14 @@ export function computeCompetitorProfileMetrics({
   }
 
   const prevProfileStatus = String(existingProfile?.profile_status || '').trim().toLowerCase();
-  const wasRemoved404 = (
-    prevProfileStatus === 'removed_404' ||
-    String(existingProfile?.activity_status || '').trim().toLowerCase() === 'removed_404'
-  );
+  const wasRemoved404 = prevProfileStatus === 'removed_404';
 
-  let activityStatus = 'just now';
   if (wasRemoved404) {
     const nowIso = new Date().toISOString();
-    activityStatus = 'active';
     metaUpdate.profile_status = 'active';
     metaUpdate.removed_at = null;
     metaUpdate.http_status = 200;
     metaUpdate.restored_at = nowIso;
-  } else if (res.last_pin_save_time) {
-    const diffMs = Date.now() - new Date(res.last_pin_save_time).getTime();
-    if (!isNaN(diffMs) && diffMs > 0) {
-      const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
-      const diffDays = Math.floor(diffHours / 24);
-      activityStatus = diffDays >= 1 ? `${diffDays}d ago` : (diffHours >= 1 ? `${diffHours}h ago` : 'just now');
-    }
   }
 
   return {
@@ -236,6 +224,6 @@ export function computeCompetitorProfileMetrics({
     monthlyReach, profileViews, totalPins, totalBoards, followers, following,
     deltaReach24h, deltaViews24h, deltaPins24h, deltaBoards24h,
     reachDelta7d, viewsDelta7d, pinsDelta7d, boardsDelta7d,
-    metaUpdate, activityStatus
+    metaUpdate
   };
 }

@@ -2,26 +2,8 @@
  * scripts/lib/cluster-intel-scoring.mjs
  *
  * Pure text normalization, RecGPT sequence-role classification,
- * retrieval provenance detection, color centroid quantization, and NLP token scoring.
+ * and retrieval provenance detection.
  */
-
-import { roundTo } from './fleet-matrix.mjs';
-
-const STOP_WORDS = new Set([
-  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'are', 'was',
-  'were', 'will', 'would', 'can', 'could', 'should', 'about', 'into', 'over',
-  'after', 'how', 'what', 'when', 'where', 'why', 'who', 'which', 'best',
-  'easy', 'make', 'made', 'simple', 'quick', 'your', 'you', 'our', 'all',
-  'any', 'each', 'more', 'most', 'just', 'only', 'very', 'too', 'also',
-  'than', 'then', 'now', 'here', 'there', 'they', 'them', 'their', 'she',
-  'her', 'him', 'his', 'its', 'not', 'nor', 'but', 'out', 'down', 'off',
-  'through', 'under', 'between', 'during', 'without', 'shown', 'show',
-  'shows', 'showing', 'instructions', 'instruction', 'advertisement', 'ad',
-  'displayed', 'display', 'photo', 'photos', 'picture', 'pictures', 'image',
-  'images', 'video', 'videos', 'pin', 'pins', 'ideas', 'idea', 'guide',
-  'tutorial', 'read', 'click', 'link', 'page', 'post', 'view', 'check',
-  'background', 'close', 'overhead'
-]);
 
 export function cleanString(val) {
   if (typeof val === 'string') return val.trim();
@@ -96,79 +78,4 @@ export function classifySequenceRole(title = '', description = '', ocrText = '')
   if (isActionableGuide) return 'ACTIONABLE_PILLAR_GUIDE';
   if (isInspirationCuration) return 'INSPIRATION_CURATION';
   return 'NAVBOOST_CO_VISITOR';
-}
-
-function quantizeHex(hex) {
-  if (!hex || typeof hex !== 'string') return null;
-  const clean = hex.replace('#', '').toLowerCase();
-  if (clean.length < 6 || clean === '888888') return null;
-  const r = parseInt(clean.substring(0, 2), 16);
-  const g = parseInt(clean.substring(2, 4), 16);
-  const b = parseInt(clean.substring(4, 6), 16);
-  if (isNaN(r) || isNaN(g) || isNaN(b)) return null;
-  const step = 40;
-  const qr = Math.min(255, Math.round(r / step) * step).toString(16).padStart(2, '0');
-  const qg = Math.min(255, Math.round(g / step) * step).toString(16).padStart(2, '0');
-  const qb = Math.min(255, Math.round(b / step) * step).toString(16).padStart(2, '0');
-  return `#${qr}${qg}${qb}`;
-}
-
-export function computeColorCentroids(candidates) {
-  if (candidates.length === 0) return [];
-  const clusters = new Map();
-  let validCount = 0;
-  for (const c of candidates) {
-    if (!c.dominant_color || typeof c.dominant_color !== 'string') continue;
-    const raw = c.dominant_color.trim().toLowerCase();
-    if (!raw || raw === '#888888') continue;
-    const bucket = quantizeHex(raw);
-    if (!bucket) continue;
-    validCount++;
-    if (!clusters.has(bucket)) clusters.set(bucket, { hex: raw, count: 0 });
-    clusters.get(bucket).count++;
-  }
-
-  const denom = validCount > 0 ? validCount : candidates.length;
-  return Array.from(clusters.values())
-    .map((c) => ({
-      color: c.hex,
-      count: c.count,
-      percentage: roundTo((c.count / denom) * 100, 1)
-    }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 10);
-}
-
-export function computeHighSaveTokens(candidates) {
-  if (candidates.length === 0) return [];
-  const tokenMap = new Map();
-
-  for (const candidate of candidates) {
-    const text = `${candidate.title || ''} ${candidate.ocr_text || ''}`.toLowerCase();
-    const rawTokens = text.split(/[^a-z0-9]+/);
-    const seenInDoc = new Set();
-    const saves = Number(candidate.saves || 0);
-    const saveRate = Number(candidate.save_rate || 0);
-    const docWeight = saveRate > 0 ? saveRate : roundTo(Math.log10(Math.max(saves, 10)) * 20, 2);
-
-    for (const raw of rawTokens) {
-      if (raw.length < 3 || /^\d+$/.test(raw) || STOP_WORDS.has(raw)) continue;
-      if (!tokenMap.has(raw)) tokenMap.set(raw, { tf: 0, weighted_score: 0 });
-      const stat = tokenMap.get(raw);
-      stat.tf += 1;
-      if (!seenInDoc.has(raw)) {
-        stat.weighted_score += docWeight;
-        seenInDoc.add(raw);
-      }
-    }
-  }
-
-  return Array.from(tokenMap.entries())
-    .map(([token, data]) => ({
-      token,
-      tf: data.tf,
-      weighted_score: roundTo(data.weighted_score, 2)
-    }))
-    .sort((a, b) => b.weighted_score - a.weighted_score)
-    .slice(0, 25);
 }

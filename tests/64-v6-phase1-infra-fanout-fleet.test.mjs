@@ -39,7 +39,11 @@ import {
   parseStrictWorkflowBoolean,
   dispatchGitHubWorkflow
 } from '../src/http/github-workflow.mjs';
-import { fetchRelatedModulesWithZoneA } from '../src/modules/newborn/cookie-router.mjs';
+import {
+  buildZoneARelatedModulesHeaders
+} from '../src/core/pinterest/client-transport.mjs';
+import { pinterestRequestJson } from '../src/core/pinterest/index.mjs';
+import { createWorkspacePinterestAuthHooks } from '../src/modules/workspaces/auth-session-guard.mjs';
 import {
   TEST_API_KEY,
   createMockSql,
@@ -442,28 +446,31 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
       await app.close();
     }
 
-    // CV-3: fetchRelatedModulesWithZoneA passes sql, workspaceId & cookieSource so PG16 auth counters/cooldowns update
+    // CV-3: pinterestRequestJson + buildZoneARelatedModulesHeaders + authHooks update PG16 auth counters/cooldowns
+    const url64 = 'https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D';
+    const cookie64 = '_pinterest_sess=abc; csrftoken=xyz; _auth=1';
+    const { headers: hdrs64 } = buildZoneARelatedModulesHeaders({ pinId: '100000000001', rawCookie: cookie64 });
     const telSql = createMockSql(() => []);
-    const res200 = await fetchRelatedModulesWithZoneA('https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D', {
-      pinId: '100000000001',
-      sql: telSql,
-      workspaceId: 2,
-      rawCookie: '_pinterest_sess=abc; csrftoken=xyz; _auth=1',
-      cookieSource: 'workspace:2:vault',
+    const res200 = await pinterestRequestJson(url64, {
+      endpointKey: 'related_pin_feed',
+      cookie: cookie64,
+      headers: hdrs64,
       skipCircuitBreaker: true,
+      allowGuestRetry: false,
+      authHooks: createWorkspacePinterestAuthHooks({ sql: telSql, workspaceId: 2, cookieSource: 'workspace:2:vault' }),
       fetchImpl: async () => new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
     });
     assert.equal(res200.ok, true);
     assert.ok(telSql.calls.some((c) => /UPDATE\s+workspace_settings[\s\S]*auth_daily_requests/i.test(c.sql)), '200 auth response must record workspace auth request telemetry');
 
     const cdSql = createMockSql(() => []);
-    const res429 = await fetchRelatedModulesWithZoneA('https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D', {
-      pinId: '100000000001',
-      sql: cdSql,
-      workspaceId: 2,
-      rawCookie: '_pinterest_sess=abc; csrftoken=xyz; _auth=1',
-      cookieSource: 'workspace:2:vault',
+    const res429 = await pinterestRequestJson(url64, {
+      endpointKey: 'related_pin_feed',
+      cookie: cookie64,
+      headers: hdrs64,
       skipCircuitBreaker: true,
+      allowGuestRetry: false,
+      authHooks: createWorkspacePinterestAuthHooks({ sql: cdSql, workspaceId: 2, cookieSource: 'workspace:2:vault' }),
       fetchImpl: async () => new Response('rate limited', { status: 429, headers: { 'retry-after': '120' } })
     });
     assert.equal(res429.status, 429);

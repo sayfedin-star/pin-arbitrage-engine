@@ -12,7 +12,8 @@ import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   canonicalExternalDomainSql,
   eligibleExternalDomainSql
-} from './domain-constants.mjs';
+} from '../../domain/pin-intelligence-domain.mjs';
+import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../workspaces/entity-status-sql.mjs';
 
 function normalizedAdmittedPinDomainSql(sql, umpAlias = 'ump') {
   const a = assertSafeTableAlias(umpAlias);
@@ -27,6 +28,8 @@ function normalizedAdmittedPinDomainSql(sql, umpAlias = 'ump') {
  * without a leading `WITH`, ready to compose inside any `WITH ...` statement.
  */
 export function buildWorkspaceAdmittedPinsCtesSql(sql, wid) {
+  const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
+  const notRemovedSql = creatorNotRemoved404StatusSql(sql, 'cp');
   return sql`
     ws_owned_keywords AS (
       SELECT wk.keyword_id
@@ -47,7 +50,8 @@ export function buildWorkspaceAdmittedPinsCtesSql(sql, wid) {
       FROM workspace_watchlist ww
       JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww.entity_key)
       WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
-        AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404')
+        AND ${notPersonalSql}
+        AND ${notRemovedSql}
         AND cp.deleted_at IS NULL
     ),
     ws_admitted_pins AS MATERIALIZED (

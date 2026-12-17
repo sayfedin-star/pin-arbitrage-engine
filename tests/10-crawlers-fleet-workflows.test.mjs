@@ -44,7 +44,7 @@ describe('10. Fleet Runner Lifecycle, Keyset Pagination & CLI Dispatch Parsers',
     await runUndiciKeepAliveDispatcherTests();
   });
 
-  it('executes live undici@8 Pool/Agent requests across pinterestFetch, NewbornCookieRouter, fetchRelatedModulesWithZoneA, and fetchWithRetry without ABI errors and clears default dispatcher on teardown', async () => {
+  it('executes live undici@8 Pool/Agent requests across pinterestFetch, NewbornCookieRouter, buildZoneARelatedModulesHeaders, and fetchWithRetry without ABI errors and clears default dispatcher on teardown', async () => {
     await runUndici8LiveCompatTests();
   });
 });

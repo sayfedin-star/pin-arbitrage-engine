@@ -11,10 +11,10 @@
  * - Authentic resolved-to-resolved `Ex-<Network>` guard on monetization info
  */
 
-import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { isPinterestInternalDomain, normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
-import { isPinterestInternalDomain } from './domain-constants.mjs';
 import {
   resolveDomainOwnerFields,
   readDossierDomainOwnerSignals
@@ -106,6 +106,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
         : Promise.all([
             fetchAndCacheDomainAge(sql, cleanDomain, { fastPath: false, workspaceId: wid }),
             fetchAndCacheDomainAdNetwork(sql, cleanDomain, { fastPath: false, workspaceId: wid }).catch((err) => {
+              if (isFatalPgSqlError(err)) throw err;
               console.warn(`[getDomainDeepDossier] Ad-network lookup failed for ${cleanDomain}:`, err?.message || err);
               return null;
             })

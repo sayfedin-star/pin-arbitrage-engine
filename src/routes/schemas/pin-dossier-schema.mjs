@@ -17,8 +17,7 @@ import {
   FLEX_OBJ,
   OPEN_OBJ_ARRAY,
   propsOf,
-  openObject,
-  openArrayOf
+  openObject
 } from './shared-primitives.mjs';
 
 const SHARED_OWNER_ACTOR_PROPS = {
@@ -76,14 +75,6 @@ export const PIN_DOSSIER_200_SCHEMA = openObject({
     is_indexed_google: BOOL,
     ...propsOf(NULLABLE_STR, ['noindex_reason', 'canonical_url', 'seo_title', 'seo_description']),
     category_breadcrumbs: { type: 'array', items: { type: ['string', 'object', 'null'], additionalProperties: true } },
-    dominant_category_trees: openArrayOf({
-      root: STR,
-      path: STR_ARRAY,
-      path_text: STR,
-      matched_annotations: STR_ARRAY,
-      hit_count: INT,
-      max_search_volume: NULLABLE_NUM
-    }),
     pin_category_rows: OPEN_OBJ_ARRAY,
     related_interests: { type: 'array' },
     visual_objects: { type: 'array' }
@@ -124,8 +115,13 @@ export const PIN_DOSSIER_200_SCHEMA = openObject({
   }),
   dual_serp: openObject({
     highest_rank: NULLABLE_INT,
+    best_auth_rank: NULLABLE_INT,
+    best_guest_rank: NULLABLE_INT,
     ...propsOf(INT, ['active_count', 'displaced_count']),
-    ranking_keywords: OPEN_OBJ_ARRAY
+    ranking_keywords: OPEN_OBJ_ARRAY,
+    daily_serp_history: OPEN_OBJ_ARRAY,
+    popular_pins_history: OPEN_OBJ_ARRAY,
+    popular_pins_keywords: OPEN_OBJ_ARRAY
   }),
   trajectory: openObject({
     order: STR,

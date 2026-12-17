@@ -6,16 +6,11 @@
  */
 
 import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
-import { jsonbParam } from '../../src/db/client.mjs';
-import { buildZoneARelatedModulesHeaders } from '../../src/modules/newborn/cookie-router.mjs';
+import { buildZoneARelatedModulesHeaders } from '../../src/core/pinterest/client-transport.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { upsertCandidateGraphEdges } from '../../src/modules/related-pins/graph-writer.mjs';
 import { upsertKeywordExpansionsBatch } from '../../src/modules/keywords/expansion-engine.mjs';
 import { createZoneASeedAuthState } from './cluster-intel-http.mjs';
-import {
-  computeColorCentroids,
-  computeHighSaveTokens
-} from './cluster-intel-scoring.mjs';
 import {
   resolveSeedEngineMode,
   crawlSeedRelatedPages
@@ -250,14 +245,9 @@ export async function crawlSeed(sql, seed, {
   }
 
   // Rule A (S2-1): Compute cluster_arbitrage_metrics strictly AFTER dead-edge 404/410 pruning!
-  const fallbackHighSaveTokens = computeHighSaveTokens(allCandidates);
-  const activeHighSaveTokens = skipEnrich
-    ? fallbackHighSaveTokens
-    : await reloadPostEnrichmentCandidates(sql, {
-        pinId,
-        allCandidates,
-        fallbackHighSaveTokens
-      });
+  if (!skipEnrich) {
+    await reloadPostEnrichmentCandidates(sql, { pinId, allCandidates });
+  }
 
   const liveTotalCandidates = allCandidates.length;
   authoritativeCandidateCounts = await resolveAuthoritativeCandidateCounts(sql, {
@@ -265,11 +255,6 @@ export async function crawlSeed(sql, seed, {
     allCandidates,
     authoritativeCandidateCounts
   });
-  const productCount = allCandidates.filter((c) => c.is_product).length;
-  const commercialGapRatio = liveTotalCandidates > 0
-    ? Number((((liveTotalCandidates - productCount) / liveTotalCandidates) * 100).toFixed(2))
-    : 100.00;
-  const centroids = computeColorCentroids(allCandidates);
 
   // Engine-agnostic live Fresh Pins (<= 30d) computed post-enrichment & post-404-pruning
   const liveFreshCandidateCount = countFreshCandidates30d(allCandidates);
@@ -287,8 +272,7 @@ export async function crawlSeed(sql, seed, {
   await insertMetricsSql`
     INSERT INTO cluster_arbitrage_metrics (
       seed_pin_id, total_candidates, recgpt_count, navboost_count,
-      randomwalk_count, two_tower_count, fresh_candidate_count, product_count,
-      commercial_gap_ratio, winning_color_centroids, high_save_tokens,
+      randomwalk_count, two_tower_count, fresh_candidate_count,
       analyzed_at
     ) VALUES (
       ${pinId},
@@ -298,10 +282,6 @@ export async function crawlSeed(sql, seed, {
       ${authoritativeCandidateCounts.randomwalk_count},
       ${authoritativeCandidateCounts.two_tower_count},
       ${liveFreshCandidateCount},
-      ${productCount},
-      ${commercialGapRatio},
-      ${jsonbParam(sql, centroids)},
-      ${jsonbParam(sql, activeHighSaveTokens)},
       NOW()
     );
   `;

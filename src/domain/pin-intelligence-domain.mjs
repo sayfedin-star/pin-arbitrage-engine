@@ -1,9 +1,11 @@
 /**
  * src/domain/pin-intelligence-domain.mjs
  *
- * Canonical domain normalization and English word lemmatizer leaf (`< 300 LOC`).
+ * Canonical domain normalization, visibility SQL predicates, and English word lemmatizer leaf.
  * Re-exported via `src/domain/pin-intelligence.mjs`.
  */
+
+import { assertSafeSqlColumn, makeRawSqlFragment } from '../lib/sql-guards.mjs';
 
 /**
  * Canonical 32-char lowercase hex Pinterest image signature (MD5/content hash from pinimg URLs).
@@ -16,9 +18,12 @@ export const EXTERNAL_FQDN_REGEX_SOURCE = '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\
 export const BLOCKED_TLD_REGEX_SOURCE = '(^|\\.)(local|internal|lan|home|corp|test|example|invalid|arpa|onion|localhost)$';
 export const PINTEREST_INTERNAL_REGEX_SOURCE = '(^|\\.)(pinterest\\.([a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pinimg\\.([a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pin\\.it)$';
 
+export const PINTEREST_INTERNAL_DOMAIN_SQL_REGEX = PINTEREST_INTERNAL_REGEX_SOURCE;
+export const PINTEREST_INTERNAL_HOST_RE = new RegExp(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, 'i');
+
 const EXTERNAL_FQDN_RE = new RegExp(EXTERNAL_FQDN_REGEX_SOURCE);
 const BLOCKED_TLD_RE = new RegExp(BLOCKED_TLD_REGEX_SOURCE, 'i');
-const PINTEREST_INTERNAL_RE = new RegExp(PINTEREST_INTERNAL_REGEX_SOURCE, 'i');
+const PINTEREST_INTERNAL_RE = PINTEREST_INTERNAL_HOST_RE;
 
 export const PLACEHOLDER_DOMAIN_LIST = Object.freeze([
   'uploaded by user',
@@ -32,6 +37,67 @@ export const PLACEHOLDER_DOMAIN_LIST = Object.freeze([
   'undefined',
   'localhost'
 ]);
+
+const FORBIDDEN_DOMAIN_SQL_EXPR_RE = /[;\r\n\0]|--|\/\*|\*\/|\$[a-zA-Z0-9_$]/;
+const SAFE_DOMAIN_SQL_EXPR_RE = /^[a-zA-Z0-9_.\s(),':/?#@*+\-[\]^\\$]+$/;
+const SQL_PLACEHOLDER_IN_CLAUSE = PLACEHOLDER_DOMAIN_LIST
+  .map((token) => `'${token.replace(/'/g, "''")}'`)
+  .join(', ');
+const BLOCKED_TLD_LIST = Object.freeze(
+  (BLOCKED_TLD_REGEX_SOURCE.match(/\(([a-z|]+)\)\$$/)?.[1] || '')
+    .split('|')
+    .filter(Boolean)
+);
+if (BLOCKED_TLD_LIST.length === 0) {
+  throw new Error('BLOCKED_TLD_REGEX_SOURCE must end with a (tld|...)$ alternation');
+}
+const BLOCKED_TLD_SQL_IN_CLAUSE = BLOCKED_TLD_LIST.map((tld) => `'${tld}'`).join(', ');
+
+function assertSafeDomainSqlExpr(exprSql) {
+  const expr = String(exprSql || '').trim();
+  if (!expr || FORBIDDEN_DOMAIN_SQL_EXPR_RE.test(expr) || !SAFE_DOMAIN_SQL_EXPR_RE.test(expr)) {
+    throw new TypeError(`Invalid SQL expression for domain predicate: ${JSON.stringify(exprSql)}`);
+  }
+  return expr;
+}
+
+export function isPinterestInternalDomain(rawInput) {
+  if (rawInput === null || rawInput === undefined || rawInput === '') return false;
+  const clean = extractCandidateHostname(typeof rawInput === 'string' ? rawInput : String(rawInput));
+  if (!clean) return false;
+  return PINTEREST_INTERNAL_HOST_RE.test(clean);
+}
+
+export function canonicalExternalDomainSqlExpr(colExpr) {
+  const col = assertSafeSqlColumn(colExpr);
+  return `REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(BTRIM(COALESCE(${col}, ''), E' \\t\\r\\n\\f')), '^https?://', ''), '[/?#].*$', ''), '^.*@', ''), ':[0-9]*$', ''), '\\.+$', ''), '^www\\.', '')`;
+}
+
+export function eligibleExternalDomainWhereSql(canonicalExpr = 'domain') {
+  const expr = assertSafeDomainSqlExpr(canonicalExpr);
+  const tld = `SPLIT_PART(${expr}, '.', -1)`;
+  const fastFqdn = `POSITION('.' IN ${expr}) > 1 AND TRANSLATE(${expr}, 'abcdefghijklmnopqrstuvwxyz0123456789.-', '') = '' AND LEFT(${expr}, 1) <> '-' AND RIGHT(${expr}, 1) NOT IN ('.', '-') AND POSITION('..' IN ${expr}) = 0 AND POSITION('.-' IN ${expr}) = 0 AND POSITION('-.' IN ${expr}) = 0 AND LENGTH(${tld}) >= 2 AND TRANSLATE(${tld}, 'abcdefghijklmnopqrstuvwxyz', '') = ''`;
+  const fqdn = `(CASE WHEN LENGTH(${expr}) <= 63 AND POSITION('xn--' IN ${expr}) = 0 THEN (${fastFqdn}) ELSE ${expr} ~ '${EXTERNAL_FQDN_REGEX_SOURCE}' END)`;
+  return `(${expr} IS NOT NULL AND ${expr} <> '' AND LENGTH(${expr}) <= 253 AND ${expr} NOT IN (${SQL_PLACEHOLDER_IN_CLAUSE}) AND ${fqdn} AND NOT (${tld} IN (${BLOCKED_TLD_SQL_IN_CLAUSE}) AND ${expr} ~* '${BLOCKED_TLD_REGEX_SOURCE}') AND NOT (POSITION('pin' IN ${expr}) > 0 AND ${expr} ~* '${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}'))`;
+}
+
+export function canonicalExternalDomainSql(sql, colExpr) {
+  return makeRawSqlFragment(sql, canonicalExternalDomainSqlExpr(colExpr));
+}
+
+export function eligibleExternalDomainSql(sql, canonicalExpr = 'domain') {
+  const expr = assertSafeDomainSqlExpr(canonicalExpr);
+  if (typeof sql === 'function') {
+    const e = makeRawSqlFragment(sql, expr);
+    const tld = makeRawSqlFragment(sql, `SPLIT_PART(${expr}, '.', -1)`);
+    const fastFqdn = makeRawSqlFragment(
+      sql,
+      `POSITION('.' IN ${expr}) > 1 AND TRANSLATE(${expr}, 'abcdefghijklmnopqrstuvwxyz0123456789.-', '') = '' AND LEFT(${expr}, 1) <> '-' AND RIGHT(${expr}, 1) NOT IN ('.', '-') AND POSITION('..' IN ${expr}) = 0 AND POSITION('.-' IN ${expr}) = 0 AND POSITION('-.' IN ${expr}) = 0 AND LENGTH(SPLIT_PART(${expr}, '.', -1)) >= 2 AND TRANSLATE(SPLIT_PART(${expr}, '.', -1), 'abcdefghijklmnopqrstuvwxyz', '') = ''`
+    );
+    return sql`(${e} IS NOT NULL AND ${e} <> '' AND LENGTH(${e}) <= 253 AND NOT (${e} = ANY(${PLACEHOLDER_DOMAIN_LIST}::text[])) AND (CASE WHEN LENGTH(${e}) <= 63 AND POSITION('xn--' IN ${e}) = 0 THEN (${fastFqdn}) ELSE ${e} ~ ${EXTERNAL_FQDN_REGEX_SOURCE} END) AND NOT (${tld} = ANY(${BLOCKED_TLD_LIST}::text[]) AND ${e} ~* ${BLOCKED_TLD_REGEX_SOURCE}) AND NOT (POSITION('pin' IN ${e}) > 0 AND ${e} ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}))`;
+  }
+  return makeRawSqlFragment(null, eligibleExternalDomainWhereSql(expr));
+}
 
 const PLACEHOLDER_DOMAIN_TOKENS = new Set(PLACEHOLDER_DOMAIN_LIST);
 

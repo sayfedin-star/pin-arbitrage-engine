@@ -21,7 +21,7 @@
 import { safeString } from '../../core/pinterest/pins.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
 import { extractImageSignature } from '../../domain/normalizers.mjs';
-import { extractPwsInitialProps, collectPinsFromSsrTree } from './cookie-router.mjs';
+import { extractPwsInitialProps, collectPinsFromSsrTree } from '../../core/pinterest/pin-ssr-tree.mjs';
 import {
   extractBookmark,
   normalizeSurfaceCandidatePin,

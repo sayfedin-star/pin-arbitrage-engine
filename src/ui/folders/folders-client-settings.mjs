@@ -33,12 +33,9 @@ export function getFoldersClientSettingsMembers() {
         prunePreviewResult: null,
         pruneForm: {
           scope: 'displaced',
+          min_days_tracked: 3,
+          max_daily_save_velocity: 0,
           min_pin_age_days: 30,
-          min_folder_age_days: '',
-          max_saves: 5,
-          max_repins: '',
-          max_daily_velocity: 0,
-          skip_rising_velocity: true,
           keyword_ids: []
         },
 
@@ -398,17 +395,18 @@ export function getFoldersClientSettingsMembers() {
           const parseOptNum = (v) => (v === '' || v === null || v === undefined ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
           const rawMinAge = parseOptInt(this.pruneForm.min_pin_age_days);
           const safeMinAge = Math.max(30, rawMinAge === null ? 30 : rawMinAge);
+          const rawDaysTracked = parseOptInt(this.pruneForm.min_days_tracked);
+          const safeDaysTracked = Math.max(0, rawDaysTracked === null ? 3 : rawDaysTracked);
+          const rawMaxVel = parseOptNum(this.pruneForm.max_daily_save_velocity);
+          const safeMaxVel = Math.max(0, rawMaxVel === null ? 0 : rawMaxVel);
           const selectedIds = Array.isArray(this.pruneForm.keyword_ids) ? this.pruneForm.keyword_ids.map(Number).filter(Boolean) : [];
           return {
             dry_run: Boolean(dryRun),
             ...(selectedIds.length > 0 ? { keyword_ids: selectedIds } : {}),
             scope: this.pruneForm.scope || 'displaced',
-            min_pin_age_days: safeMinAge,
-            min_folder_age_days: parseOptInt(this.pruneForm.min_folder_age_days),
-            max_saves: parseOptInt(this.pruneForm.max_saves),
-            max_repins: parseOptInt(this.pruneForm.max_repins),
-            max_daily_velocity: parseOptNum(this.pruneForm.max_daily_velocity),
-            skip_rising_velocity: Boolean(this.pruneForm.skip_rising_velocity)
+            min_days_tracked: safeDaysTracked,
+            max_daily_save_velocity: safeMaxVel,
+            min_pin_age_days: safeMinAge
           };
         },
 

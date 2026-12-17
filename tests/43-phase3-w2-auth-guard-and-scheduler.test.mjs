@@ -15,14 +15,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { AimdConcurrencyController } from '../src/core/pinterest/aimd-controller.mjs';
-import { resolveEffectiveZoneForUrl } from '../src/core/pinterest/client-transport.mjs';
+import { COOKIE_ZONES, resolveEffectiveZoneForUrl, resolveUrlCookieZone } from '../src/core/pinterest/client-transport.mjs';
 import { pinterestFetch, PinterestCircuitBreaker } from '../src/core/pinterest/client.mjs';
-import { COOKIE_ZONES, resolveUrlCookieZone, NewbornCookieRouter } from '../src/modules/newborn/cookie-router.mjs';
-import { persistVaultCookieValid } from '../src/modules/workspaces/auth-session-lease.mjs';
+import { NewbornCookieRouter } from '../src/modules/newborn/cookie-router.mjs';
 import {
-  acquireWorkspaceAuthLease,
-  releaseWorkspaceAuthLease,
-  recordWorkspaceAuthRequest,
+  withWorkspaceAuthSessionLease,
+  persistVaultCookieValid,
   recordWorkspaceAuthCooldown,
   getWorkspaceAuthGuardState
 } from '../src/modules/workspaces/auth-session-guard.mjs';
@@ -103,41 +101,47 @@ describe('43. Phase 3 W2 — Zero-Cookie URL Parity & www_auth AIMD Isolation', 
 
 describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker Zero-Cookie Discipline', () => {
   it('enforces lease, cooldown, unhealthy-cookie, daily-budget, release-owner, and 42703 graceful degradation in auth-session-guard.mjs', async () => {
-    const nowMs = Date.parse('2026-12-10T02:00:00.000Z');
-    const futureIso = new Date(nowMs + 120_000).toISOString();
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    const futureIso = new Date(Date.now() + 120_000).toISOString();
 
     const okSql = createMockSql((q) => {
       if (/UPDATE workspace_settings[\s\S]*auth_lease_owner = \$/i.test(q) && /RETURNING/i.test(q)) {
-        return [{ cookie_health: 'valid', auth_lease_owner: 'worker-a', auth_lease_until: futureIso, auth_cooldown_until: null, auth_daily_date: '2026-12-10', auth_daily_requests: 12 }];
+        return [{ cookie_health: 'valid', auth_lease_owner: 'worker-a', auth_lease_until: futureIso, auth_cooldown_until: null, auth_daily_date: todayUtc, auth_daily_requests: 12 }];
       }
+      if (/auth_daily_requests/i.test(q)) return [{ auth_daily_date: todayUtc, auth_daily_requests: 13 }];
       return /auth_lease_owner = NULL/i.test(q) ? [{ workspace_id: 2 }] : [];
     });
-    const acq = await acquireWorkspaceAuthLease(okSql, 2, { ownerId: 'worker-a', ttlSeconds: 45, nowMs });
-    assert.deepEqual([acq.acquired, acq.dailyRequests], [true, 12]);
-    assert.equal((await releaseWorkspaceAuthLease(okSql, 2, 'worker-a')).released, true);
-    assert.ok(okSql.calls.some((c) => /AND auth_lease_owner = \$/i.test(c.sql) && c.values.includes('worker-a')));
+    const leaseOut = await withWorkspaceAuthSessionLease(okSql, 2, async (ctx) => {
+      await ctx.authHooks.onAuthSuccess();
+      return { ok: true, dailyRequests: ctx.dailyRequests };
+    }, { ownerId: 'worker-a', ttlSeconds: 45, maxWaitMs: 0 });
+    assert.deepEqual([leaseOut.acquired, leaseOut.dailyRequests], [true, 12]);
+    assert.ok(okSql.calls.some((c) => /auth_lease_owner = NULL/i.test(c.sql) && /AND auth_lease_owner = \$/i.test(c.sql) && c.values.includes('worker-a')));
+    assert.ok(okSql.calls.some((c) => /auth_daily_requests/i.test(c.sql)));
+    await persistVaultCookieValid(okSql, 2, 'workspace:2:pinterest_cookie_enc');
+    assert.ok(okSql.calls.some((c) => /cookie_health = 'valid'/i.test(c.sql)));
 
     for (const [reason, row] of [
-      ['lease_busy', { cookie_health: 'valid', auth_lease_owner: 'other-w', auth_lease_until: futureIso, auth_cooldown_until: null, auth_daily_date: '2026-12-10', auth_daily_requests: 5 }],
-      ['cooldown_active', { cookie_health: 'valid', auth_lease_owner: null, auth_lease_until: null, auth_cooldown_until: futureIso, auth_daily_date: '2026-12-10', auth_daily_requests: 5 }],
-      ['cookie_unhealthy', { cookie_health: 'expired', auth_lease_owner: null, auth_lease_until: null, auth_cooldown_until: null, auth_daily_date: '2026-12-10', auth_daily_requests: 5 }],
-      ['daily_budget_exhausted', { cookie_health: 'valid', auth_lease_owner: null, auth_lease_until: null, auth_cooldown_until: null, auth_daily_date: '2026-12-10', auth_daily_requests: 1200 }]
+      ['lease_busy', { cookie_health: 'valid', auth_lease_owner: 'other-w', auth_lease_until: futureIso, auth_cooldown_until: null, auth_daily_date: todayUtc, auth_daily_requests: 5 }],
+      ['cooldown_active', { cookie_health: 'valid', auth_lease_owner: null, auth_lease_until: null, auth_cooldown_until: futureIso, auth_daily_date: todayUtc, auth_daily_requests: 5 }],
+      ['cookie_unhealthy', { cookie_health: 'expired', auth_lease_owner: null, auth_lease_until: null, auth_cooldown_until: null, auth_daily_date: todayUtc, auth_daily_requests: 5 }],
+      ['daily_budget_exhausted', { cookie_health: 'valid', auth_lease_owner: null, auth_lease_until: null, auth_cooldown_until: null, auth_daily_date: todayUtc, auth_daily_requests: 1200 }]
     ]) {
       const denySql = createMockSql((q) => (/SELECT[\s\S]*FROM workspace_settings/i.test(q) ? [row] : []));
-      const res = await acquireWorkspaceAuthLease(denySql, 2, { ownerId: 'worker-b', maxDailyRequests: 1200, nowMs });
+      const res = await withWorkspaceAuthSessionLease(denySql, 2, async () => ({ ok: true }), { ownerId: 'worker-b', maxDailyRequests: 1200, maxWaitMs: 0 });
       assert.deepEqual([res.acquired, res.reason], [false, reason]);
     }
 
-    const writeSql = createMockSql((q) => (/auth_daily_requests/i.test(q) ? [{ auth_daily_date: '2026-12-10', auth_daily_requests: 42 }] : [{ auth_cooldown_until: futureIso }]));
-    assert.equal((await recordWorkspaceAuthRequest(writeSql, 2, { count: 2 })).dailyRequests, 42);
+    const writeSql = createMockSql((q) => (/auth_cooldown_until/i.test(q) ? [{ auth_cooldown_until: futureIso }] : []));
     assert.equal((await recordWorkspaceAuthCooldown(writeSql, 2, { status: 429, retryAfterSec: 240, reason: 'test_429' })).ok, true);
     assert.equal(/cookie_health/i.test(writeSql.calls.find((c) => /auth_cooldown_until/i.test(c.sql)).sql), false);
 
     const missingColSql = createMockSql(() => { throw Object.assign(new Error('column "auth_cooldown_until" does not exist'), { code: '42703' }); });
-    assert.deepEqual([(await acquireWorkspaceAuthLease(missingColSql, 2, { ownerId: 'w1', nowMs })).degraded, (await getWorkspaceAuthGuardState(missingColSql, 2, { nowMs })).degraded], [true, true]);
+    const degradedLease = await withWorkspaceAuthSessionLease(missingColSql, 2, async (ctx) => ({ degraded: ctx.degraded }), { ownerId: 'w1', maxWaitMs: 0 });
+    assert.deepEqual([degradedLease.degraded, (await getWorkspaceAuthGuardState(missingColSql, 2)).degraded], [true, true]);
 
     const syntaxErrSql = createMockSql(() => { throw Object.assign(new Error('syntax error near FROM'), { code: '42601' }); });
-    await assert.rejects(() => getWorkspaceAuthGuardState(syntaxErrSql, 2, { nowMs }), (e) => e.code === '42601');
+    await assert.rejects(() => getWorkspaceAuthGuardState(syntaxErrSql, 2), (e) => e.code === '42601');
   });
 
   it('shards Auth SERP across all 20 active workers alongside 20 ZERO_COOKIE workers in keyword-fleet-dispatch.mjs', async () => {

@@ -6,13 +6,14 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import {
   invalidateWorkspaceEdgeCache,
   isValidPinId,
   redactSecrets
 } from '../../http/security-and-response.mjs';
-import { runNewbornDiscovery } from './orchestrator.mjs';
+import { runNewbornDiscovery } from './harvester.mjs';
 import { schedulePostCrawlFanout } from '../fanout/post-crawl-fanout.mjs';
 import {
   resolveVerifiedFolder,
@@ -60,7 +61,10 @@ async function markNewbornRunCancelled(sql, runRowId) {
     SET status = 'cancelled', progress_stage = 'cancelled', progress_detail = 'Cancelled by operator.',
         error_message = NULL, completed_at = COALESCE(completed_at, NOW())
     WHERE id = ${runRowId};
-  `.catch(() => {});
+  `.catch((err) => {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn('[newborn/run-queue] markNewbornRunCancelled DB error:', redactSecrets(err?.message || String(err)));
+  });
   setInMemoryRunProgress(runRowId, {
     status: 'cancelled', progress_stage: 'cancelled', progress_detail: 'Cancelled by operator.',
     error_message: null, completed_at: new Date().toISOString(), telemetry: { stop_reason: 'operator_cancelled' }
@@ -74,7 +78,10 @@ async function markNewbornRunFailed(sql, runRowId, safeErrMsg, { activeOnly = fa
     SET status = 'failed', progress_stage = 'failed', progress_detail = ${safeErrMsg},
         error_message = ${safeErrMsg}, completed_at = COALESCE(completed_at, NOW())
     WHERE id = ${runRowId} ${statusCond};
-  `.catch(() => {});
+  `.catch((err) => {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn('[newborn/run-queue] markNewbornRunFailed DB error:', redactSecrets(err?.message || String(err)));
+  });
   if (!onlyIfCached || inMemoryRunProgressCache.has(runRowId)) {
     setInMemoryRunProgress(runRowId, {
       status: 'failed', progress_stage: 'failed', progress_detail: safeErrMsg,
@@ -324,7 +331,10 @@ export async function enqueueNewbornRun(sql, options = {}) {
             error_message = CASE WHEN cancel_requested_at IS NOT NULL OR ${finishedCleanly} THEN error_message ELSE COALESCE(error_message, 'Run terminated unexpectedly') END,
             completed_at = COALESCE(completed_at, NOW())
           WHERE id = ${runRowId} AND status IN ('queued', 'running');
-        `.catch(() => {});
+        `.catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          console.warn('[newborn/run-queue] finally status sweep DB error:', redactSecrets(err?.message || String(err)));
+        });
 
         const currentCached = inMemoryRunProgressCache.get(runRowId);
         if (currentCached && ACTIVE_RUN_STATUSES.has(currentCached.status)) {

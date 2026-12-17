@@ -22,9 +22,9 @@ import {
   enforceCookieZoneHeaders,
   isBaseSearchBoardsUrl,
   normalizeHeadersToPlainObject,
-  resolveEffectiveZoneForUrl
+  resolveEffectiveZoneForUrl,
+  resolveUrlCookieZone
 } from '../../src/core/pinterest/client-transport.mjs';
-import { resolveUrlCookieZone } from '../../src/modules/newborn/cookie-router.mjs';
 import { extractPinAnnotationsDetailed } from '../../src/modules/newborn/surface-normalizers-helpers.mjs';
 import { extractAnnotations } from '../../src/core/pinterest/pin-formatter-annotations.mjs';
 import { formatPin } from '../../src/core/pinterest/pin-formatter.mjs';

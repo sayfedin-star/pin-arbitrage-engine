@@ -6,7 +6,10 @@
  */
 
 import { Semaphore, sleepAbortable } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import {
   resolveCanonicalDeletedStatus,
   tombstoneMasterPins
@@ -128,7 +131,10 @@ export async function runPinHydrationBatch(
             ctx.sql,
             { pin_id: cand.pin_id, status: hyd.status, deleted_status: deletedStatus, deleted_at: deletedAt },
             { deletedAt, displaceSerp: true }
-          ).catch(() => {});
+          ).catch((err) => {
+            if (isFatalPgSqlError(err)) throw err;
+            console.warn('[harvester-hydration] tombstoneMasterPins warning:', redactSecrets(err?.message || String(err)));
+          });
         }
         hydratedDone++;
         funnel.hydrated_pins++;
@@ -163,10 +169,10 @@ export async function runPinHydrationBatch(
           const rootId = hydratedPinWithDna.root_pin_id;
           const mergedRoot = mergeCandidatePinRecords(
             candidateMap.get(rootId),
-            mergeCandidatePinRecords(existingCand, { ...hydratedPinWithDna, pin_id: rootId, root_pin_id: rootId, unwrapped_from_repin_id: cand.pin_id })
+            mergeCandidatePinRecords(existingCand, { ...hydratedPinWithDna, pin_id: rootId, root_pin_id: resolveNonSelfRootPinId(rootId, rootId), unwrapped_from_repin_id: cand.pin_id })
           );
           mergedRoot.pin_id = rootId;
-          mergedRoot.root_pin_id = rootId;
+          mergedRoot.root_pin_id = resolveNonSelfRootPinId(rootId, rootId);
           mergedRoot.root_age_verified = true;
           if (stage1MetaPatch.deep_dna_checked_at) mergedRoot.deep_dna_checked_at = stage1MetaPatch.deep_dna_checked_at;
           if (stage1MetaPatch.empty_annotation_retried_at) mergedRoot.empty_annotation_retried_at = stage1MetaPatch.empty_annotation_retried_at;

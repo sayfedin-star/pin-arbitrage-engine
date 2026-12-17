@@ -13,7 +13,7 @@ import { calculateFolderCrossover } from '../../src/modules/keywords/folders-cro
 import { buildFolderCrossoverMatrix } from '../../src/modules/keywords/folders-crossover-builders.mjs';
 import { invalidateFolderCache } from '../../src/lib/cache-registry.mjs';
 import { normalizeFolderMetadata, cleanExternalDomain, isLinklessVacuumDomain, extractAuthenticRowGains } from '../../src/modules/keywords/folders-crossover-helpers.mjs';
-import { isAliveFolderCreatorRow, getPruningCandidates } from '../../src/modules/keywords/folders-crud.mjs';
+import { pruneFolderPins } from '../../src/modules/keywords/folders-crud.mjs';
 import { PINTEREST_FANOUT_CONCURRENCY, clearInterestVolumeCaches, normalizeTrendCountry } from '../../src/modules/keywords/trends-service.mjs';
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
 import { fetchLiveRelatedPinsPageOnePreview } from '../../src/modules/related-pins/live-preview.mjs';
@@ -112,7 +112,6 @@ export async function runFolderCrossoverAccountingParityTests() {
   const safeNum = (v, fb = 0) => (Number.isFinite(Number(v)) ? Number(v) : fb);
   const gains = extractAuthenticRowGains({ delta_saves_24h: 35, gains_3d: 95, gains_5d: 140, gains_7d: 210, gains_10d: 260, gains_15d: 320 }, safeNum);
   assert.deepEqual([gains.gains_24h, gains.gains_3d, gains.gains_7d], [35, 95, 210]);
-  assert.deepEqual([isAliveFolderCreatorRow({ monthly_reach: 12000, profile_views: 50000 }), isAliveFolderCreatorRow({ monthly_reach: 0, profile_views: 0, is_synced: true })], [true, false]);
 
   const emptySql = createMockSql(() => []);
   const pinRows = [
@@ -160,8 +159,14 @@ export async function runFolderCrossoverAccountingParityTests() {
   assert.deepEqual([ws1Fetches, ws2Fetches], [1, 2]);
   invalidateFolderCache(8813, 1); invalidateFolderCache(8813, 2);
 
-  const pruneSql = createMockSql(() => [{ keyword_id: 101, pin_id: '999888777666555', save_count: 1, is_displaced: true }]);
-  assert.equal((await getPruningCandidates(pruneSql, 10, { scope: 'displaced', maxSaves: 5 })).length, 1);
+  const pruneSql = createMockSql((q) => {
+    if (/FROM keyword_folders\b/i.test(q)) return [{ id: 10, workspace_id: 1, name: 'F10', metadata: {} }];
+    return [{ keyword_id: 101, kw_ids: [101], pin_id: '999888777666555', daily_save_velocity: 0, is_displaced: true }];
+  });
+  const dryRes = await pruneFolderPins(pruneSql, 10, {
+    dry_run: true, scope: 'displaced', min_days_tracked: 3, max_daily_save_velocity: 0, min_pin_age_days: 30
+  }, { workspaceId: 1 });
+  assert.deepEqual([dryRes.pins_affected, dryRes.daily_pidgets_calls_saved], [1, 1]);
 }
 
 export async function runCampaignTrackingWorkspaceIsolationTests() {

@@ -124,7 +124,7 @@ export function resolveDossierMasterAndSerp({ pin, serpRows, newbornContextRow, 
       created_at_pinterest: topRow.created_at_pinterest || null,
       creation_method: resolvedHubMethod,
       visual_annotations: Array.from(unionSet),
-      metadata: markWireDecoded({ creation_method: resolvedHubMethod, method: resolvedHubMethod })
+      metadata: markWireDecoded({})
     });
   }
 
@@ -161,7 +161,10 @@ export function resolveDossierMasterAndSerp({ pin, serpRows, newbornContextRow, 
       masterRecord.created_at_pinterest = sanitizedMasterMeta.created_at_pinterest || hubSerpRows[0]?.created_at_pinterest || null;
     }
     masterRecord.creation_method = resolvedCreationMethod;
-    masterRecord.metadata = markWireDecoded({ ...sanitizedMasterMeta, creation_method: resolvedCreationMethod, method: resolvedCreationMethod });
+    const cleanMeta = { ...sanitizedMasterMeta };
+    delete cleanMeta.creation_method;
+    delete cleanMeta.method;
+    masterRecord.metadata = markWireDecoded(cleanMeta);
   }
 
   const finalVisualAnnotations = Array.from(unionSet)

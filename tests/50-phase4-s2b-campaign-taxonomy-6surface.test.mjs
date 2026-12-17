@@ -18,6 +18,7 @@ import { sliceCampaignExplorerRows } from '../src/modules/keywords/campaign-taxo
 import { campaignTaxonomyCache, campaignTaxonomyPinsCache, keywordTaxonomyCache, invalidateFolderCache, invalidateWorkspaceCaches } from '../src/lib/cache-registry.mjs';
 import { getLeanInterestTaxonomyCacheEntries } from '../src/modules/keywords/trends-cache.mjs';
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
+import { calculateFolderCrossover } from '../src/modules/keywords/folders-crossover.mjs';
 import { getCampaignTaxonomyIntelligence, getCampaignTaxonomyPins } from '../src/modules/keywords/campaign-taxonomy-service.mjs';
 import { getKeywordTaxonomyIntelligence } from '../src/modules/keywords/keyword-taxonomy-service.mjs';
 import { buildMasterDetailTaxonomyStudioPayload } from '../src/modules/keywords/campaign-taxonomy-studio-payload.mjs';
@@ -432,5 +433,32 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     assert.ok(kwRelQ.includes("wnp.crossover_blueprint->>'primary_keyword'"), 'Keyword Taxonomy Newborn SQL must match crossover_blueprint primary_keyword');
     const flatArrParams = kwParamsLog[kwRelIdx].filter((p) => Array.isArray(p)).flat();
     assert.ok(flatArrParams.includes('easy sheet pan dinner') && flatArrParams.includes('sheet pan dinner') && flatArrParams.includes('quick sheet pan meals'), 'Keyword Taxonomy SQL must bind seed, canonical_keyword, and linked expansions');
+  });
+
+  it('[G2] keeps Campaign Overview Related pins intact when taxonomy_scope_include_related = false', async () => {
+    invalidateWorkspaceCaches(1);
+    const overviewQueries = [];
+    const sql = createMockSql((q) => {
+      overviewQueries.push(q);
+      if (/FROM keyword_folders kf/i.test(q)) {
+        return [{ id: 12, workspace_id: 1, name: 'Test Camp', metadata: { taxonomy_scope_include_related: false }, ws_extraction_targets: {} }];
+      }
+      if (/FROM keyword_folder_items i/i.test(q)) return [];
+      if (/pin_graph_seeds_count/i.test(q)) return [{ pin_graph_seeds_count: 1, promoted_ads_count: 0, pinned_domain_count: 0, creator_count: 0 }];
+      if (/FROM\s*\(\s*SELECT DISTINCT/i.test(q) || /AS cnt\b/i.test(q)) return [{ cnt: 1 }];
+      if (/WITH membership_union AS/i.test(q)) {
+        return [{
+          pin_id: '800100200300', title: 'Related Overview Pin', domain: 'blog.example',
+          save_count: 120, pin_status: 'live', is_deleted: false,
+          surfaces: ['related'], is_tracked_pin: true, tracked_sources: ['related'],
+          has_active_rank: false, has_vault_rank: false, rankings: [], matched_keywords: []
+        }];
+      }
+      return [];
+    });
+    const ov = await calculateFolderCrossover(sql, 12, { workspaceId: 1 });
+    assert.ok(overviewQueries.some((q) => /FROM campaign_pin_graph_seeds/i.test(q)), 'Overview membership SQL must still include campaign_pin_graph_seeds');
+    assert.equal(ov.summary.related_pins_count, 1);
+    assert.equal(ov.summary.scope_counts.related_only, 1);
   });
 });
