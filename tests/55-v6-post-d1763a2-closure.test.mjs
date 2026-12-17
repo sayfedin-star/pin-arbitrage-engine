@@ -151,7 +151,7 @@ describe('55.2 — Pillar 2: Campaign Header Declutter, Stable campTaxTotalUniqu
     const sql = createMockSql(() => [{ all_count: 100, active_serp_count: 50, displaced_vault_count: 10, newborn_count: 20, related_count: 20, zero_annotation_pins_count: 0 }]);
     const { surfaceCounts: counts } = await queryScopedTaxonomyUniverse(sql, { scope: 'campaign', fid: 12, wid: 1, surface: 'all' });
     assert.equal(counts.all, 100);
-    assert.ok(sql.calls.some((c) => /COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(c.sql)));
+    assert.equal(sql.calls.some((c) => /COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(c.sql)), false, 'Kernel 1 Global Repin Liberation removes is_repin exclusion');
 
     // Client stability of campTaxTotalUniqueSlugs across surface switches
     const rig = makeRig('folders', "foldersApp('12', 'taxonomy')", '/campaigns/12/taxonomy', async (url) => {

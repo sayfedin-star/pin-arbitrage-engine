@@ -14,13 +14,14 @@ import {
   normalizeRelatedPinEngineMode,
   VALID_RELATED_PIN_ENGINE_MODES
 } from '../modules/workspaces/context.mjs';
-import { fetchVisualSearchLens } from '../modules/keywords/serp-visual-lens.mjs';
+import { fetchLiveRelatedPinsPageOnePreview } from '../modules/related-pins/live-preview.mjs';
 import { loadPinRelatedPinsContext } from '../modules/pins/dossier-related.mjs';
 import { hydrateRelatedPinCandidatesPidgets } from '../modules/pins/related-pin-hydrator.mjs';
 import { trackRelatedPinCandidatesBatch } from '../modules/pins/related-pin-tracker.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 import { invalidatePinMutationCaches } from './pins-helpers.mjs';
+import { sanitizeWireMetadata } from '../domain/wire-sanitizer.mjs';
 import {
   jsonResponse,
   clampLimit,
@@ -44,6 +45,18 @@ async function readRouteBody(request) {
   return typeof request.json === 'function' ? await request.json().catch(() => ({})) : {};
 }
 
+function sanitizeLivePreviewPayload(preview) {
+  if (!preview || typeof preview !== 'object') return preview;
+  const cleaned = sanitizeWireMetadata(preview, { parseJson: false, decodeText: false, keepEmptyUrlStrings: true });
+  if (typeof preview.seed_deep_launch_url === 'string' && /^\/api\/pins\/\d+\/related-pins\/crawl$/.test(preview.seed_deep_launch_url)) {
+    cleaned.seed_deep_launch_url = preview.seed_deep_launch_url;
+  }
+  if (typeof preview.related_pins_url === 'string' && /^\/api\/pins\/\d+\/related-pins$/.test(preview.related_pins_url)) {
+    cleaned.related_pins_url = preview.related_pins_url;
+  }
+  return cleaned;
+}
+
 export function registerPinRelatedRoutes(app) {
   // GET /api/pins/:pin_id/related-pins
   app.get('/api/pins/:pin_id/related-pins', async (request, reply) => {
@@ -59,7 +72,7 @@ export function registerPinRelatedRoutes(app) {
     }
     try {
       await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
-      const limit = clampLimit(searchParams.get('limit'), 60, 500);
+      const limit = clampLimit(searchParams.get('limit'), 10, 500);
       const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0);
       const wantPreview = searchParams.get('preview') === 'true' || searchParams.get('live') === 'true';
       if (wantPreview) {
@@ -76,6 +89,10 @@ export function registerPinRelatedRoutes(app) {
           linkFilter: searchParams.get('link_filter') || searchParams.get('linkFilter') || 'all',
           fresh30d: searchParams.get('fresh_30d') === 'true' || searchParams.get('fresh30d') === 'true',
           trackedOnly: searchParams.get('tracked_only') === 'true' || searchParams.get('trackedOnly') === 'true',
+          minAgeDays: searchParams.get('min_age_days') ?? searchParams.get('minAgeDays') ?? null,
+          maxAgeDays: searchParams.get('max_age_days') ?? searchParams.get('maxAgeDays') ?? null,
+          minSaves: searchParams.get('min_saves') ?? searchParams.get('minSaves') ?? null,
+          minRepins: searchParams.get('min_repins') ?? searchParams.get('minRepins') ?? null,
           search: searchParams.get('q') || searchParams.get('search') || ''
         }),
         getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: wantPreview, env })
@@ -83,11 +100,14 @@ export function registerPinRelatedRoutes(app) {
       const engineMode = normalizeRelatedPinEngineMode(rawEngineParam || bundle?.wsSettings?.pin_graph_rules?.engine_mode, 'seo_pure');
       let livePreview = null;
       if (wantPreview) {
-        livePreview = await fetchVisualSearchLens(sql, pinId, bundle?.resolvedCookie?.rawCookie || '', env, {
+        const rawPreview = await fetchLiveRelatedPinsPageOnePreview(pinId, {
+          sql,
           workspaceId: effectiveWid,
-          refresh: searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true',
+          cookie: bundle?.resolvedCookie?.rawCookie || '',
+          cookieSource: bundle?.resolvedCookie?.source || 'none',
           engineMode
         });
+        livePreview = sanitizeLivePreviewPayload(rawPreview);
       }
       return jsonResponse({
         success: true,
@@ -186,11 +206,14 @@ export function registerPinRelatedRoutes(app) {
         }
         const authBundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: true, env }).catch(() => bundle);
         const engineMode = normalizeRelatedPinEngineMode(body?.engine_mode || authBundle?.wsSettings?.pin_graph_rules?.engine_mode, 'seo_pure');
-        const preview = await fetchVisualSearchLens(sql, pinId, authBundle?.resolvedCookie?.rawCookie || '', env, {
+        const rawPreview = await fetchLiveRelatedPinsPageOnePreview(pinId, {
+          sql,
           workspaceId: effectiveWid,
-          refresh: true,
+          cookie: authBundle?.resolvedCookie?.rawCookie || '',
+          cookieSource: authBundle?.resolvedCookie?.source || 'none',
           engineMode
         });
+        const preview = sanitizeLivePreviewPayload(rawPreview);
         await invalidatePinMutationCaches(pinId, effectiveWid);
         schedulePostCrawlFanout({
           sql, env, ctx, workspaceId: effectiveWid,

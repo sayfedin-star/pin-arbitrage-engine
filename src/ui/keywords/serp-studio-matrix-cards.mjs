@@ -11,18 +11,18 @@ export function renderSerpStudioMatrixCards() {
   return `        <!-- VIEW MODE 2: CARDS VIEW -->
         <template x-if="!isDetailsLoading && filteredPins && filteredPins.length > 0 && viewMode === 'cards'">
           <div class="p-5 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
-            <template x-for="pin in paginatedPins" :key="pin.pin_id">
-              <div :data-pin-id="pin.pin_id" tabindex="0" role="button"
-                   @click="openPinInspector(pin)"
-                   @keydown.enter.prevent="openPinInspector(pin)"
-                   @keydown.space.prevent="openPinInspector(pin)"
+            <template x-for="(pin, idx) in paginatedPins" :key="pin.pin_id || ('sig-' + (pin.image_signature || idx))">
+              <div :data-pin-id="pin.pin_id || ('sig-' + (pin.image_signature || idx))" tabindex="0" role="button"
+                   @click="if (pin.pin_id) openPinInspector(pin)"
+                   @keydown.enter.prevent="if (pin.pin_id) openPinInspector(pin)"
+                   @keydown.space.prevent="if (pin.pin_id) openPinInspector(pin)"
                    class="p-4 rounded-2xl kw-w hover:border-slate-400 dark:hover:border-slate-600 transition group cursor-pointer flex flex-col justify-between gap-3 kw-rf">
 
                 <div class="space-y-3">
-                  <a :href="getPinDossierUrl(pin)" @click.stop :aria-label="'Open Pin ' + pin.pin_id"
+                  <a :href="pin.pin_id ? getPinDossierUrl(pin) : (safeUrl(pin.destination_url) || '#')" @click.stop :aria-label="pin.pin_id ? ('Open Pin ' + pin.pin_id) : 'Open destination link'"
                      @mouseenter="openHoverPreview(pin.image_url, pin.title, getPrimaryRankLabel(pin), $event)"
                      @mouseleave="closeHoverPreview()"
-                     class="block relative rounded-xl overflow-hidden aspect-[2/3] max-h-56 bg-slate-200 dark:bg-slate-800" title="Open Dedicated Pin Intelligence">
+                     class="block relative rounded-xl overflow-hidden aspect-[2/3] max-h-56 bg-slate-200 dark:bg-slate-800" :title="pin.pin_id ? 'Open Dedicated Pin Intelligence' : 'Unresolved Guest Pin'">
                     <template x-if="pin.image_url">
                       <img :src="resolvePinImageUrl(pin.image_url, '236x')" alt="" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                     </template>
@@ -51,8 +51,8 @@ export function renderSerpStudioMatrixCards() {
                   </a>
 
                   <div class="space-y-1">
-                    <a :href="getPinDossierUrl(pin)" @click.stop class="text-xs font-semibold kw-i hover:underline line-clamp-2 leading-snug block" title="Open Dedicated Pin Intelligence" x-text="decodeText(pin.title || 'Untitled Pin')"></a>
-                    <div class="flex items-center flex-wrap gap-1.5 text-[10px] kw-n"><a :href="externalPinterestPinUrl(pin.pin_id)" @click.stop target="_blank" rel="noopener noreferrer" class="kw-m hover:underline truncate kw-rf rounded" title="Open on Pinterest" x-text="'#' + pin.pin_id"></a><template x-if="pin.is_deleted||pin.metadata?.is_deleted"><span class="px-1.5 rounded text-[9px] font-semibold kw-rose shrink-0">Removed · 404</span></template>
+                    <a :href="pin.pin_id ? getPinDossierUrl(pin) : (safeUrl(pin.destination_url) || '#')" @click.stop class="text-xs font-semibold kw-i hover:underline line-clamp-2 leading-snug block" :title="pin.pin_id ? 'Open Dedicated Pin Intelligence' : 'Unresolved Guest Pin'" x-text="decodeText(pin.title || 'Untitled Pin')"></a>
+                    <div class="flex items-center flex-wrap gap-1.5 text-[10px] kw-n"><template x-if="pin.pin_id"><a :href="externalPinterestPinUrl(pin.pin_id)" @click.stop target="_blank" rel="noopener noreferrer" class="kw-m hover:underline truncate kw-rf rounded" title="Open on Pinterest" x-text="'#' + pin.pin_id"></a></template><template x-if="!pin.pin_id"><span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-amb shrink-0">Unresolved Guest</span></template><template x-if="pin.is_deleted||pin.metadata?.is_deleted"><span class="px-1.5 rounded text-[9px] font-semibold kw-rose shrink-0">Removed · 404</span></template>
                       <span class="px-1.5 py-0.2 rounded text-[9px] kw-n border kw-p shrink-0" x-text="formatPinCreationMethod(pin)"></span>
                       <template x-if="formatNewbornAge(pin) || formatPinAge(pin)">
                         <span class="inline-flex items-center gap-0.5 kw-m text-[9px] shrink-0" :title="'Created: ' + formatPinCreated(pin)">
@@ -94,7 +94,6 @@ export function renderSerpStudioMatrixCards() {
                           <button type="button" @click="dismissNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" aria-label="Dismiss newborn pin" title="Dismiss" class="${CARD_ACT} disabled:opacity-50"><i data-lucide="x" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
                         </div>
                       </template>
-                      <button type="button" @click="openVisualLens(pin)" aria-label="Visual similarity lens" class="${CARD_ACT}" title="Visual Lens"><i data-lucide="camera" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
                     </div>
                   </div>
                 </div>
@@ -116,8 +115,8 @@ export function renderSerpStudioMatrixFooter() {
                 <span> - </span>
                 <span class="font-semibold kw-i" x-text="pinRangeEnd"></span>
                 <span> of </span>
-                <span class="font-semibold kw-i" x-text="filteredPins.length"></span>
-                <template x-if="serpScope === 'displaced' && totalDisplacedCount > displacedVaultPins.length">
+                <span class="font-semibold kw-i" x-text="effectivePinTotalCount"></span>
+                <template x-if="serpScope === 'displaced' && !isServerDisplacedPaging && totalDisplacedCount > displacedVaultPins.length">
                   <span class="font-semibold ml-1" x-text="'(' + totalDisplacedCount + ' in vault)'"></span>
                 </template>
                 <template x-if="serpScope === 'all' && totalCatalogCount > allCombinedPins.length">
@@ -130,7 +129,7 @@ export function renderSerpStudioMatrixFooter() {
                 <span class="px-2 py-0.5 rounded-full kw-p font-semibold font-sans" x-text="selectedPinIds.length + ' selected'"></span>
               </template>
 
-              <template x-if="(serpScope === 'displaced' || serpScope === 'all') && totalDisplacedCount > displacedVaultPins.length">
+              <template x-if="!isServerDisplacedPaging && (serpScope === 'displaced' || serpScope === 'all') && totalDisplacedCount > displacedVaultPins.length">
                 <button type="button" @click="loadMoreDisplacedPins()" :disabled="isLoadingMoreDisplaced"
                         class="px-2.5 py-1 rounded-lg kw-n font-semibold text-[11px] kw-btn inline-flex items-center gap-1.5 disabled:opacity-50 kw-rf">
                   <i data-lucide="download" class="w-3 h-3" :class="isLoadingMoreDisplaced ? 'animate-bounce' : ''" aria-hidden="true"></i>

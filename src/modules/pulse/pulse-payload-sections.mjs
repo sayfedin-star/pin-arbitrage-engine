@@ -271,7 +271,6 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList = [], win
 
   for (let i = 0; i < allActivePins.length; i++) {
     const p = allActivePins[i];
-    if (p.is_repin === true) continue;
     const hasGain = pinHasPositiveSaveGain(p);
     if (p.is_hydrated_int === 1 && hasGain && hydratedPins.length < 500) {
       hydratedPins.push(p);
@@ -316,7 +315,7 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList = [], win
   for (let i = 0; i < paPinsList.length; i++) {
     if (breakoutPinsTop250.length >= 250) break;
     const p = paPinsList[i];
-    if (p.is_repin === true || p.is_hydrated_int !== 1 || !pinHasPositiveSaveGain(p)) continue;
+    if (p.is_hydrated_int !== 1 || !pinHasPositiveSaveGain(p)) continue;
     const cKey = getCanonicalCreativeKey(p);
     if (!seenBreakoutIds.has(p.pin_id) && (!cKey || !seenCreativeKeys.has(cKey))) {
       seenBreakoutIds.add(p.pin_id);

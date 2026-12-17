@@ -1,7 +1,7 @@
 /**
  * scripts/lib/keyword-fleet-consolidate.mjs
  *
- * Stage 2 Fleet Velocity, Cache Purge (Visual Lens + Trends Cache),
+ * Stage 2 Fleet Velocity, Cache Purge (Trends Cache),
  * Retention Pruning & Executive Report Consolidator.
  */
 
@@ -406,7 +406,8 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
         keyword_serp_guest_unresolved, keyword_serp_promoted_pins, tracked_keywords,
         campaign_tracked_pins, competitor_profiles, competitor_board_pins,
         competitor_boards, competitor_history_snapshots, workspace_newborn_pins,
-        keyword_expansions, trends_cache, pin_visual_search_cache;
+        keyword_expansions, trends_cache, keyword_serp_daily_history,
+        keyword_popular_pins_history, campaign_dismissed_pins;
     `.catch((err) => console.warn('  [!] ANALYZE live tables warning:', err.message));
   } catch (anErr) {
     console.warn('[!] Hub ANALYZE non-fatal warning:', anErr.message);

@@ -12,6 +12,7 @@
 import { Semaphore, sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
+import { withWorkspaceAuthSessionLease } from '../workspaces/auth-session-guard.mjs';
 import { fetchKeywordTypeahead } from '../keywords/typeahead.mjs';
 import {
   extractRankedGuidesFromSearchResponse,
@@ -130,9 +131,33 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
 
   const router = options.router || new NewbornCookieRouter({
     rawCookie: '',
+    sql,
+    workspaceId: wid,
     ...(options.routerOptions || {}),
     ...(fetchImpl ? { fetchImpl } : {})
   });
+  const fetchBubblesWithLease = async () => {
+    if (!router?.canUseAuthSession || typeof sql !== 'function') {
+      return fetchLiveSearchBubblesForSeed(router, seedKeyword);
+    }
+    let bubblesOut = [];
+    const leaseRes = await withWorkspaceAuthSessionLease(sql, wid, async () => {
+      bubblesOut = await fetchLiveSearchBubblesForSeed(router, seedKeyword);
+      return { bursted: true };
+    }, {
+      mode: options.leaseMode === 'fleet' ? 'fleet' : 'interactive',
+      ...(options.leaseOptions && typeof options.leaseOptions === 'object' ? options.leaseOptions : {}),
+      onFallback: (deny) => deny
+    });
+    if (!leaseRes?.acquired) {
+      return fetchLiveSearchBubblesForSeed({
+        ...router,
+        canUseAuthSession: false,
+        requestJson: (u, o = {}) => router.requestJson(u, { ...o, zone: 'ZERO_COOKIE' })
+      }, seedKeyword);
+    }
+    return bubblesOut;
+  };
 
   const startedAtMs = Date.now();
   const [latestDate, wsSettings] = await Promise.all([
@@ -167,7 +192,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
       ))
     ),
     resolveIdeaPageIntelligence(seedKeyword, { router, country }).catch(() => null),
-    fetchLiveSearchBubblesForSeed(router, seedKeyword),
+    fetchBubblesWithLease(),
     sql && typeof sql === 'function'
       ? listKeywordExpansions(sql, {
           workspaceId: wid,

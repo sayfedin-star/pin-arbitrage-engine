@@ -153,6 +153,7 @@ async function runWorker(sql, cfg) {
   const buffer = [];
   const deadExisting = [];
   const tombstone404Existing = [];
+  const personalExistingIds = [];
   const nonBusinessCacheEntries = [];
   const negCacheEntries = [];
   const transientExistingIds = [];
@@ -192,14 +193,19 @@ async function runWorker(sql, cfg) {
         return;
       }
 
-      if (!acc.id) {
-        const classified = classifyFetchedCreatorProfile(res, acc.username);
-        if (!classified.eligible) {
-          deadNewSkipped += 1;
-          if (classified.shouldCache30d) nonBusinessCacheEntries.push(classified);
-          recordNeg(acc.username, classified.classification || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
-          return;
-        }
+      const classified = !acc.id ? classifyFetchedCreatorProfile(res, acc.username) : classifyFetchedCreatorProfile(res, acc.username);
+      if (classified.classification === 'personal') {
+        if (acc.id) personalExistingIds.push(acc.id);
+        else deadNewSkipped += 1;
+        nonBusinessCacheEntries.push(classified);
+        recordNeg(acc.username, 'personal', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
+        return;
+      }
+      if (!acc.id && !classified.eligible) {
+        deadNewSkipped += 1;
+        if (classified.shouldCache30d) nonBusinessCacheEntries.push(classified);
+        recordNeg(acc.username, classified.classification || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
+        return;
       }
 
       const hist = acc.id ? (historyMap.get(acc.id) || {}) : {};
@@ -227,6 +233,13 @@ async function runWorker(sql, cfg) {
 
   if (buffer.length > 0) await flushChunk(buffer.splice(0, buffer.length));
 
+  if (personalExistingIds.length > 0) {
+    await sql`
+      UPDATE competitor_profiles
+      SET profile_status = 'personal', last_synced_at = NOW(), updated_at = NOW()
+      WHERE id = ANY(${[...new Set(personalExistingIds)]}::int[]);
+    `;
+  }
   const tombStats = await markCompetitorRemoved404(sql, { entries: tombstone404Existing });
   const pruneStats = await pruneDeadEntriesWatchlistSafe(sql, deadExisting);
   for (const pruned of pruneStats.deletedHandles) {

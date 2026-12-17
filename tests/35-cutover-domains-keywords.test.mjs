@@ -35,7 +35,6 @@ import {
   fetchPinterestInterestVolume
 } from '../src/modules/keywords/trends-interest.mjs';
 import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
-import { invalidateCachedVisualSearchMatches } from '../src/modules/keywords/visual-lens-cache.mjs';
 import {
   fetchFolderExistingPinCount,
   fetchKeywordExistingPinCount
@@ -358,13 +357,6 @@ describe('P2-07: Keyword/Trends Helper Error Hygiene', () => {
     assert.equal(miss.hit, false);
     assert.equal(readWarns.length, 1);
     assert.equal(readWarns[0].includes('supersecret'), false, 'Warning must redact secrets');
-
-    await assert.rejects(() => invalidateCachedVisualSearchMatches(syntaxSql, '123456789012', 1), (e) => e.code === '42601');
-    const { messages: visWarns } = await captureConsoleWarn(() =>
-      invalidateCachedVisualSearchMatches(transientSql, '123456789012', 1)
-    );
-    assert.equal(visWarns.length, 1);
-    assert.equal(visWarns[0].includes('supersecret'), false);
 
     await assert.rejects(() => fetchFolderExistingPinCount(transientSql, { folderId: 5, workspaceId: 1 }), /timeout connecting/);
     await assert.rejects(() => fetchKeywordExistingPinCount(transientSql, { keywordId: 7, workspaceId: 1 }), /timeout connecting/);

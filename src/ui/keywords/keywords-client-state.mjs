@@ -23,11 +23,10 @@ export function getKeywordsClientStateMembers() {
         isFoldersLoading: false,
         dashboardSearch: '',
         dashboardFolderFilter: 'ALL',
-        dashboardCategoryFilter: 'ALL',
         dashboardStatusFilter: 'ALL',
         dashboardSort: 'total_pins',
         dashboardPage: 1,
-        dashboardPageSize: 25,
+        dashboardPageSize: 10,
         selectedKeywordIds: [],
         isBulkLoading: false,
         syncingKeywordId: null,
@@ -133,7 +132,7 @@ export function getKeywordsClientStateMembers() {
         formatFilter: 'ALL',
         pinSort: 'rank',
         pinPage: 1,
-        pinPageSize: 25,
+        pinPageSize: 10,
         selectedPinIds: [],
         isExtractingRelatedBulk: false,
         isKeywordSwitcherOpen: false,
@@ -146,6 +145,11 @@ export function getKeywordsClientStateMembers() {
 
         // Displaced Vault state
         displacedPins: [],
+        displacedFilter: 'all',
+        displacedLoadedFromVaultApi: false,
+        displacedAllTotal: 0,
+        displacedResolvedTotal: 0,
+        displacedUnresolvedTotal: 0,
         totalDisplacedCountServer: 0,
         displacedOffset: 0,
         isDisplacedLoading: false,
@@ -182,22 +186,6 @@ export function getKeywordsClientStateMembers() {
         trajectoryRange: '14d',
         _dossierReqCounter: 0,
         _dossierAbortController: null,
-
-        // Visual Lens Modal
-        isVisualLensModalOpen: false,
-        visualLensPin: null,
-        visualLensResults: [],
-        visualLensMeta: {
-          source_mode: '',
-          related_graph_count: 0,
-          cached: false,
-          seed_deep_launch_url: '',
-          related_pins_url: ''
-        },
-        isVisualLensLoading: false,
-        visualLensError: '',
-        isLaunchingRelatedGraph: false,
-        relatedGraphLaunchStatus: '',
 
         // Promoted Ads Tab state
         promotedPins: [],

@@ -10,12 +10,11 @@ import { parseStrictPositiveInt } from './validators.mjs';
 
 export const CANONICAL_CACHE_SCOPES = Object.freeze([
   'workspaces', 'workspace_settings', 'folders', 'keywords', 'pins', 'domains', 'creators', 'pulse',
-  'newborn', 'watchlist', 'taxonomy', 'search', 'trends', 'typeahead', 'visual_lens', 'url_saves'
+  'newborn', 'watchlist', 'taxonomy', 'search', 'trends', 'typeahead', 'url_saves'
 ]);
 const EDGE_SCOPE_PREFIX_ALIASES = Object.freeze({
   creators: Object.freeze(['creators', 'pinarchive']),
   pins: Object.freeze(['pins', 'pin:']),
-  visual_lens: Object.freeze(['visual_lens', 'visual']),
   workspace_settings: Object.freeze(['workspace_settings', 'workspaces:settings', 'settings'])
 });
 const SEARCH_ENTITY_SCOPES = Object.freeze(['creators', 'domains', 'keywords', 'folders', 'pins']);
@@ -24,7 +23,7 @@ const DIRECT_CANONICAL_DEPENDENTS = Object.freeze({
   domains: Object.freeze(['folders', 'pulse', 'pins', 'search']),
   keywords: Object.freeze(['folders', 'search']),
   folders: Object.freeze(['search']),
-  pins: Object.freeze(['visual_lens', 'folders', 'search']),
+  pins: Object.freeze(['folders', 'search']),
   watchlist: Object.freeze(['creators', 'pins', 'folders', 'search']),
   taxonomy: Object.freeze(['folders', 'keywords', 'pins', 'trends', 'search']),
   newborn: Object.freeze(['folders', 'pulse', 'search']),
@@ -48,7 +47,6 @@ export function expandCanonicalDependentScopes(scopes, { folderScoped = false } 
     if (deps) for (const d of deps) out.add(d);
     if (!folderScoped && (clean === 'keywords' || clean === 'folders')) out.add('taxonomy');
   }
-  if (out.has('pins')) out.add('visual_lens');
   for (const entityScope of SEARCH_ENTITY_SCOPES) {
     if (out.has(entityScope)) {
       out.add('search');

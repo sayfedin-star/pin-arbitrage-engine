@@ -14,7 +14,10 @@
  */
 
 import { toIsoOrNull } from '../../utils.mjs';
-import { formatTagTitleCase } from '../../domain/pin-intelligence-titles.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  formatTagTitleCase
+} from '../../domain/pin-intelligence-titles.mjs';
 import { interestSlugPgExprSql, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
@@ -37,7 +40,7 @@ import {
 } from './taxonomy-sql-shared.mjs';
 import { resolveTaxonomyPinProvenance, sanitizeFallbackDomain } from './campaign-taxonomy-helpers.mjs';
 
-const MAX_INSPECTOR_TAGS = 100;
+const MAX_INSPECTOR_TAGS = MAX_VISUAL_ANNOTATION_TAGS;
 
 function buildScopeSurfaceFilterSql(sql, effSurface) {
   if (effSurface === 'active_serp') return sql`cp.in_active_serp`;
@@ -89,7 +92,7 @@ function buildClassifiedPinsCtesSql(sql, { unionSql, includeKwIds = true }) {
              pr.raw_auth_rank, pr.raw_guest_rank, pr.raw_displaced_rank
       FROM pin_raw pr
       LEFT JOIN universal_master_pins ump ON ump.pin_id = pr.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND (NOT ${isTombExpr} OR ${hasAnnSql})
+      WHERE (NOT ${isTombExpr} OR ${hasAnnSql})
     )
   `;
 }
@@ -116,9 +119,10 @@ function buildScopedPinUmpFieldsSql(sql, velExprSql) {
     COALESCE(ump.is_video, cgn_fb.is_video, FALSE) AS is_video,
     COALESCE(ump.is_product, cgn_fb.is_product, FALSE) AS is_product,
     ump.creation_method,
+    NULLIF(LOWER(BTRIM(ump.image_signature)), '') AS image_signature,
     CASE WHEN sp.is_tombstoned THEN NULL::double precision ELSE ${velExprSql} END AS daily_save_velocity,
     CASE WHEN sp.is_tombstoned THEN FALSE ELSE COALESCE(ws_vel.is_day1_blocked, FALSE) END AS is_day1_blocked,
-    CASE WHEN sp.is_tombstoned THEN LOWER(BTRIM(COALESCE(NULLIF(ump.metadata->>'deleted_status', ''), NULLIF(ump.metadata->>'status', ''), 'archived_404'))) ELSE NULL::text END AS deleted_status,
+    CASE WHEN sp.is_tombstoned THEN LOWER(BTRIM(COALESCE(NULLIF(ump.pin_status, 'live'), NULLIF(ump.metadata->>'deleted_status', ''), NULLIF(ump.metadata->>'status', ''), 'archived_404'))) ELSE NULL::text END AS deleted_status,
     CASE WHEN sp.is_tombstoned THEN NULLIF(BTRIM(COALESCE(ump.metadata->>'deleted_at', '')), '') ELSE NULL::text END AS deleted_at,
     COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations`;
 }
@@ -172,7 +176,7 @@ export async function queryScopedTaxonomyUniverse(sql, {
            NULL::text AS title, NULL::text AS image_url, NULL::text AS domain, NULL::text AS destination_url,
            NULL::bigint AS save_count, NULL::bigint AS repin_count,
            NULL::timestamptz AS created_at_pinterest, NULL::timestamptz AS last_scraped_at, NULL::timestamptz AS updated_at,
-           NULL::text AS creator_username, FALSE AS is_video, FALSE AS is_product, NULL::text AS creation_method,
+           NULL::text AS creator_username, FALSE AS is_video, FALSE AS is_product, NULL::text AS creation_method, NULL::text AS image_signature,
            NULL::double precision AS daily_save_velocity, FALSE AS is_day1_blocked,
            NULL::text AS deleted_status, NULL::text AS deleted_at, '[]'::jsonb AS visual_annotations
     FROM surface_summary ss
@@ -300,11 +304,18 @@ export async function queryScopedTaxonomyMatchingPins(sql, {
                   CROSS JOIN LATERAL (SELECT LOWER(BTRIM(t_raw.term)) AS raw_tag) t WHERE t_raw.term IS NOT NULL
                 ) m WHERE m.slug = ANY(${cleanSlugs}::text[])) = ${cleanSlugs.length}`)));
 
+  const effectiveVelOrderSql = sql`(CASE WHEN sp.is_tombstoned THEN NULL::double precision ELSE ${velExprSql} END)`;
   const orderBySql = cleanSort === 'saves'
-    ? sql`COALESCE(ump.save_count, cgn_fb.saves) DESC NULLS LAST, daily_save_velocity DESC NULLS LAST, sp.pin_id ASC`
+    ? sql`COALESCE(ump.save_count, cgn_fb.saves) DESC NULLS LAST, ${effectiveVelOrderSql} DESC NULLS LAST, sp.pin_id ASC`
     : (cleanSort === 'age'
-      ? sql`COALESCE(ump.created_at_pinterest, cgn_fb.pin_created_at) DESC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, daily_save_velocity DESC NULLS LAST, sp.pin_id ASC`
-      : sql`daily_save_velocity DESC NULLS LAST, COALESCE(ump.save_count, cgn_fb.saves) DESC NULLS LAST, sp.pin_id ASC`);
+      ? sql`COALESCE(ump.created_at_pinterest, cgn_fb.pin_created_at) DESC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, ${effectiveVelOrderSql} DESC NULLS LAST, sp.pin_id ASC`
+      : sql`${effectiveVelOrderSql} DESC NULLS LAST, COALESCE(ump.save_count, cgn_fb.saves) DESC NULLS LAST, sp.pin_id ASC`);
+
+  const outerOrderBySql = cleanSort === 'saves'
+    ? sql`mp.save_count DESC NULLS LAST, mp.daily_save_velocity DESC NULLS LAST, mp.pin_id ASC`
+    : (cleanSort === 'age'
+      ? sql`mp.created_at_pinterest DESC NULLS LAST, mp.daily_save_velocity DESC NULLS LAST, mp.pin_id ASC`
+      : sql`mp.daily_save_velocity DESC NULLS LAST, mp.save_count DESC NULLS LAST, mp.pin_id ASC`);
 
   const pinFieldsSql = buildScopedPinUmpFieldsSql(sql, velExprSql);
   const surfacesExprSql = buildSurfacesArrayExprSql(sql);
@@ -319,16 +330,29 @@ export async function queryScopedTaxonomyMatchingPins(sql, {
              ${surfacesExprSql} AS surfaces
       FROM classified_pins cp WHERE ${activeFilterSql}
     ),
-    ${velCteSql}
-    SELECT sp.pin_id, sp.best_rank AS rank_position, sp.guest_rank_position, sp.displaced_rank, sp.surfaces, sp.is_tombstoned,
-           ${pinFieldsSql},
+    ${velCteSql},
+    deduped_pins AS (
+      SELECT sp.pin_id, sp.best_rank AS rank_position, sp.guest_rank_position, sp.displaced_rank, sp.surfaces, sp.is_tombstoned,
+             ${pinFieldsSql},
+             ROW_NUMBER() OVER (
+               PARTITION BY COALESCE(NULLIF(LOWER(BTRIM(ump.image_signature)), ''), sp.pin_id)
+               ORDER BY ${orderBySql}
+             ) AS _sig_rn
+      FROM scoped_pins sp
+      LEFT JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
+      ${cgnFbSql}
+      ${velJoinSql}
+      WHERE ${tagFilterSql}
+    )
+    SELECT mp.pin_id, mp.rank_position, mp.guest_rank_position, mp.displaced_rank, mp.surfaces, mp.is_tombstoned,
+           mp.title, mp.image_url, mp.domain, mp.destination_url, mp.save_count, mp.repin_count,
+           mp.created_at_pinterest, mp.last_scraped_at, mp.updated_at, mp.creator_username,
+           mp.is_video, mp.is_product, mp.creation_method, mp.image_signature,
+           mp.daily_save_velocity, mp.is_day1_blocked, mp.deleted_status, mp.deleted_at, mp.visual_annotations,
            COUNT(*) OVER()::int AS total_matching
-    FROM scoped_pins sp
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-    ${cgnFbSql}
-    ${velJoinSql}
-    WHERE ${tagFilterSql}
-    ORDER BY ${orderBySql}
+    FROM deduped_pins mp
+    WHERE mp._sig_rn = 1
+    ORDER BY ${outerOrderBySql}
     LIMIT ${safeLimit} OFFSET ${safeOffset};
   `);
 }
@@ -377,6 +401,7 @@ export function formatScopedTaxonomyPinCard(r, { fid = null, matchSlugSet = null
 
   return {
     pin_id: pid,
+    image_signature: toSafePrimitiveString(r?.image_signature || '').trim().toLowerCase() || null,
     title: r?.title != null ? decodeHtmlEntities(String(r.title)) : `Pin #${pid}`,
     image_url: sanitizeHttpUrl(toSafePrimitiveString(r?.image_url || '')) || '',
     domain: cleanDomain,

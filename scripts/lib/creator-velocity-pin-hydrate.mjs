@@ -186,10 +186,13 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
     }
     if (fetchRes?.ok && fetchRes?.pin) {
       if (fresh) {
-        const mergedIsRepin = Boolean(fresh.is_repin === true || fetchRes.pin.is_repin === true);
-        const hasExplicitRepin = Boolean(fresh.has_explicit_repin_flag || fetchRes.pin.has_explicit_repin_flag || mergedIsRepin);
+        const hasAuthPinResRepin = pinResourceChecked && typeof fresh.is_repin === 'boolean';
+        const mergedIsRepin = hasAuthPinResRepin
+          ? fresh.is_repin
+          : (typeof fetchRes.pin.is_repin === 'boolean' ? fetchRes.pin.is_repin : fresh.is_repin);
+        const hasExplicitRepin = typeof mergedIsRepin === 'boolean';
         const mergedRootPinId = fresh.root_pin_id || fetchRes.pin.root_pin_id || null;
-        const mergedRootAgeVerified = mergedIsRepin
+        const mergedRootAgeVerified = mergedIsRepin === true
           ? Boolean((fresh.root_age_verified === true || fetchRes.pin.root_age_verified === true) && mergedRootPinId)
           : Boolean(fresh.root_age_verified === true || fetchRes.pin.root_age_verified === true);
         fresh = {

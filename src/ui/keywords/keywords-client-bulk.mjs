@@ -232,6 +232,9 @@ export function getKeywordsClientBulkMembers() {
           const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
           if (bootFolders !== null) {
             this.folders = this._freezeRows(bootFolders);
+            if (this.intakeForm && !this.intakeForm.folder_id && this.folders.length > 0) {
+              this.intakeForm.folder_id = this.activeFolderId ? String(this.activeFolderId) : String(this.folders[0].id);
+            }
             return;
           }
           this.isFoldersLoading = true;
@@ -240,6 +243,9 @@ export function getKeywordsClientBulkMembers() {
             if (res.ok) {
               const data = await res.json();
               this.folders = this._freezeRows(Array.isArray(data) ? data : (data.folders || []));
+              if (this.intakeForm && !this.intakeForm.folder_id && this.folders.length > 0) {
+                this.intakeForm.folder_id = this.activeFolderId ? String(this.activeFolderId) : String(this.folders[0].id);
+              }
             }
           } catch (err) {
             console.error('fetchFolders error:', err);

@@ -144,6 +144,27 @@ export function buildCreatorPinVelocityGateCtesSql(sql, {
     AND NOT (ump_va.daily_save_velocity IS NULL AND ump_va.daily_repin_velocity IS NULL AND ump_va.delta_saves_24h IS NULL AND ump_va.delta_repins_24h IS NULL)
   )`);
 
+  const pinAnchorsFromSql = smallTargetSet
+    ? sql`
+      FROM pin_admission_anchors pa
+      JOIN LATERAL (
+        SELECT
+          ump_va.first_discovered_at, ump_va.last_scraped_at, ump_va.created_at_pinterest,
+          ump_va.save_count, ump_va.repin_count,
+          ump_va.daily_save_velocity, ump_va.delta_saves_24h,
+          ump_va.daily_repin_velocity, ump_va.delta_repins_24h
+        FROM universal_master_pins ump_va
+        WHERE ump_va.pin_id = pa.pin_id
+          AND ${liveUmpVaFrag}
+        LIMIT 1
+      ) ump_va ON TRUE
+      WHERE pa.anchor_date IS NOT NULL`
+    : sql`
+      FROM pin_admission_anchors pa
+      JOIN universal_master_pins ump_va ON ump_va.pin_id = pa.pin_id
+      WHERE ${liveUmpVaFrag}
+        AND pa.anchor_date IS NOT NULL`;
+
   return sql`
     ${pinAnchorsCteSql},
     pin_anchors AS MATERIALIZED (
@@ -154,10 +175,7 @@ export function buildCreatorPinVelocityGateCtesSql(sql, {
         ump_va.daily_save_velocity, ump_va.delta_saves_24h,
         ump_va.daily_repin_velocity, ump_va.delta_repins_24h,
         ${tier1PredFrag} AS is_tier1
-      FROM pin_admission_anchors pa
-      JOIN universal_master_pins ump_va ON ump_va.pin_id = pa.pin_id
-      WHERE ${liveUmpVaFrag}
-        AND pa.anchor_date IS NOT NULL
+      ${pinAnchorsFromSql}
     ),
     pin_velocity_gate AS (
       SELECT

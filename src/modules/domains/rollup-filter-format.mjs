@@ -29,7 +29,7 @@ export function buildModularFilterAndSortSql({
   sizeFilter = 'all',
   logicMode = 'and',
   sortBy = 'visibility',
-  limit = 50,
+  limit = 10,
   offset = 0
 }) {
   const srcSql = sourceCteName === 'rollup_src' ? sqlFrag`rollup_src` : sqlFrag`enriched`;

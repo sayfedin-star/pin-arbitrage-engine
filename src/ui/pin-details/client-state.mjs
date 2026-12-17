@@ -29,13 +29,13 @@ ${getPinDetailsClientTaxonomyMembers()},
             const raw = (typeof window !== 'undefined' && window.location && window.location.search)
               ? String(new URLSearchParams(window.location.search).get('tab') || '').trim().toLowerCase()
               : '';
-            const aliases = { intelligence: 'intelligence', ledger: 'ledger', snapshots: 'ledger', rankings: 'rankings', serp: 'rankings', related: 'related', related_pins: 'related' };
+            const aliases = { intelligence: 'intelligence', ledger: 'ledger', snapshots: 'ledger', rankings: 'rankings', serp: 'rankings', trends: 'rankings', related: 'related', related_pins: 'related' };
             return aliases[raw] || 'intelligence';
           } catch (_) { return 'intelligence'; }
         })(),
         tabOrder: ['intelligence', 'ledger', 'rankings', 'related'],
         _resolveTabAlias(raw) {
-          const aliases = { intelligence: 'intelligence', ledger: 'ledger', snapshots: 'ledger', rankings: 'rankings', serp: 'rankings', related: 'related', related_pins: 'related' };
+          const aliases = { intelligence: 'intelligence', ledger: 'ledger', snapshots: 'ledger', rankings: 'rankings', serp: 'rankings', trends: 'rankings', related: 'related', related_pins: 'related' };
           return aliases[String(raw || '').trim().toLowerCase()] || '';
         },
         onTabKeydown(event, idx) {
@@ -91,10 +91,7 @@ ${getPinDetailsClientTaxonomyMembers()},
         _campaignFoldersPromise: null,
         trackedCampaigns: [],
         annotationsIntelOpen: false,
-        annotationsIntelLoading: false,
-        annotationsIntelError: '',
-        annotationsIntelData: null,
-        annotationsIntelPinId: null,
+        kwShowAll: false,
         selectedKeywordFilter: 'ALL',
         expandedDays: {},
         searchKeywordInput: '',
@@ -176,6 +173,7 @@ ${getPinDetailsClientTaxonomyMembers()},
         },
 
         buildKeywordHref(term) {
+          if (typeof window !== 'undefined' && window.PAE?.nav?.keywordHref) return window.PAE.nav.keywordHref(term);
           return window.PAE.keywordHref(term);
         },
 

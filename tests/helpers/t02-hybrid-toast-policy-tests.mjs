@@ -156,11 +156,11 @@ export function runReactionsToastAndLemmatizationTests() {
   );
   assert.equal(meta.existing_key, 'keep-me');
   assert.deepEqual(meta.reactions, { '1': 12, '13': 8, '5': 3 });
-  assert.equal(meta.reaction_count, 23);
+  assert.equal('reaction_count' in meta, false, 'Forbidden duplicate reaction_count key must be stripped from UMP metadata');
   assert.equal('raw_pin' in meta, false, 'TOAST bloat raw_pin must be pruned');
   assert.equal('story_pin_data' in meta, false, 'TOAST bloat story_pin_data must be pruned');
   assert.equal('videos' in meta, false, 'TOAST bloat videos must be pruned');
-  assert.equal(buildRichPinMetadataPayload({ pin_id: '123456789012', reaction_counts: null }).reaction_count, 0);
+  assert.equal('reaction_count' in buildRichPinMetadataPayload({ pin_id: '123456789012', reaction_counts: null }), false);
 
   const nowMs = Date.parse('2026-11-20T12:00:00Z');
   const freshPin = {

@@ -3,7 +3,7 @@
  *
  * Zero-Trust Machine-Only RFC 6455 WebSocket-to-PostgreSQL Raw HTTP Upgrade Bridge.
  * Attached strictly to `app.server.on('upgrade', ...)` (NEVER registered as a Fastify route,
- * preserving the exact 177 primary non-HEAD HTTP route contract).
+ * preserving the exact 175 primary non-HEAD HTTP route contract).
  */
 
 import net from 'node:net';

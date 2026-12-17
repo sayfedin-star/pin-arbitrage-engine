@@ -121,7 +121,7 @@ export async function recheckPinAnnotationsZeroCookie({
       ok: false,
       status,
       rate_limited: false,
-      ...(isConfirmed404 ? { confirmed_deleted: true, is_deleted: true, deleted_status: deletedStatus } : {}),
+      ...(isConfirmed404 ? { confirmed_deleted: true, is_deleted: true, deleted_status: deletedStatus, pin_status: deletedStatus } : {}),
       error: envRes?.error || 'PinResource did not return a valid pin payload.'
     };
   }

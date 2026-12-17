@@ -8,9 +8,8 @@
 
 import { assertCompetitorInWorkspace, assertCompetitorsInWorkspace } from '../modules/creators/competitors-crud.mjs';
 import { isCreatorFolderMetadataPaused } from '../lib/sql-guards.mjs';
-import { assertFolderInWorkspace, resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
+import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
-import { validateNonEmptyDecryptedCookie } from '../modules/workspaces/auth-session-guard.mjs';
 import {
   creatorIntelligenceCache,
   invalidateFolderCache,
@@ -258,20 +257,6 @@ export async function resolveCreatorBatchOrSingleTargets(sql, body, searchParams
   const own = await checkCreatorOwnership(sql, singleResolved, numericWid);
   if (!own.ok) return { ok: false, response: jsonResponse(own.payload, own.status) };
   return { ok: true, isBatch: false, singleResolved, owned: own.owned };
-}
-
-export async function resolveWorkspaceCookieForCreators(sql, workspaceId, env, { requireAuth = false } = {}) {
-  const numericWid = resolveEffectiveWorkspaceId(workspaceId);
-  const resolved = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env });
-  const check = validateNonEmptyDecryptedCookie(resolved);
-  if (check.ok) return check.rawCookie;
-  if (requireAuth) {
-    const err = new Error(`Valid non-empty decrypted Pinterest session cookie is required (${check.reason}).`);
-    err.status = resolved?.decryptFailed ? 503 : 400;
-    err.code = resolved?.decryptFailed ? 'COOKIE_DECRYPT_FAILED' : 'INVALID_AUTH_COOKIE';
-    throw err;
-  }
-  return '';
 }
 
 export async function getCreatorCachedOrFetch(cacheKey, fetcher, { ttlMs = 20_000, staleMs = 60_000, forceRefresh = false } = {}) {

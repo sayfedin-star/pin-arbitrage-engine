@@ -114,7 +114,6 @@ function buildUnrolledDomainPinExistsSql(sql, wid) {
       FROM universal_master_pins ump
       WHERE ump.clean_domain IN (u.domain, 'www.' || u.domain)
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-        AND COALESCE(ump.is_repin, FALSE) = FALSE
         AND COALESCE(ump.is_linkless, FALSE) = FALSE
         AND ${livePinSql}
         AND (
@@ -235,7 +234,7 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folder
       folder_all_domains AS (
         SELECT (${FAST_UMP_DOMAIN_FRAG}) AS domain, SUM(fpu.vis)::bigint AS visibility_score, SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
         FROM folder_pin_universe fpu JOIN universal_master_pins ump ON ump.pin_id = fpu.pin_id
-        WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' GROUP BY 1
+        WHERE ${LIVE_UMP_FRAG} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' GROUP BY 1
         UNION ALL SELECT (${FAST_FPD_DOMAIN_FRAG}) AS domain, 1::bigint, 0::bigint FROM folder_pinned_domains fpd
           WHERE fpd.folder_id = ${fid} AND (${wid}::int IS NULL OR fpd.workspace_id = ${wid}) AND fpd.domain IS NOT NULL
         UNION ALL SELECT (${FAST_WW_DOMAIN_FRAG}) AS domain, 1::bigint, 0::bigint FROM workspace_watchlist ww LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
@@ -266,7 +265,7 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folder
       ws_pin_domains AS MATERIALIZED (
         SELECT (${FAST_UMP_DOMAIN_FRAG}) AS domain, SUM(wpu.vis)::bigint AS visibility_score, SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
         FROM ws_pin_universe wpu JOIN universal_master_pins ump ON ump.pin_id = wpu.pin_id
-        WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' GROUP BY 1
+        WHERE ${LIVE_UMP_FRAG} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' GROUP BY 1
       ),
       ws_all_domains AS (
         SELECT domain, visibility_score, total_saves FROM ws_pin_domains
@@ -293,7 +292,7 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folder
              SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
       FROM universal_master_pins ump
       LEFT JOIN global_pin_vis gpv ON gpv.pin_id = ump.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
+      WHERE ${LIVE_UMP_FRAG} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
         AND (
           EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.pin_id = ump.pin_id)
           OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
@@ -418,12 +417,12 @@ export function domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId = null
   return sql`
     WITH eligible AS (
       SELECT 1 AS ok
-      WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain IN (${cleanDomain}, ${wwwDomain}) AND COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql})
+      WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain IN (${cleanDomain}, ${wwwDomain}) AND ${livePinSql})
       OR EXISTS (SELECT 1 FROM domain_facts WHERE domain = ${cleanDomain})
       OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
       OR EXISTS (SELECT 1 FROM folder_pinned_domains fpd WHERE fpd.domain IS NOT NULL AND ${canonFpdSql} = ${cleanDomain})
       OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL AND ${canonWwSql} = ${cleanDomain})
-      OR EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql} AND ${canonUmpSql} = ${cleanDomain})
+      OR EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ${livePinSql} AND ${canonUmpSql} = ${cleanDomain})
     )`;
 }
 

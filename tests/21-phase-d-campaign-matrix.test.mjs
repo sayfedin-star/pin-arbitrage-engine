@@ -49,13 +49,14 @@ describe('21. Phase D — Deflated v10 Overview Matrix, Clone Dedup & Server Que
       folderKeywords: [{ id: 1, keyword: 'casserole' }],
       totalKeywords: 1,
       pinRows: [
-        { pin_id: '9001', title: "Dolly Parton's 5-Ingredient Casserole", domain: 'theferventmama.com', image_url: 'https://i.pinimg.com/736x/aa/bb/cc/clone_aaa11111.jpg', save_count: 800, daily_save_velocity: 70, visual_annotations: ['Crockpot Dish', 'Bake Casserole', 'Potluck Supper'], rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: 1, is_displaced: false }] },
-        { pin_id: '9002', title: "Dolly Parton's 5-Ingredient Casserole", domain: 'theferventmama.com', image_url: 'https://i.pinimg.com/736x/dd/ee/ff/clone_bbb22222.jpg', save_count: 734, daily_save_velocity: 64, visual_annotations: ['Crockpot Dish', 'Bake Casserole', 'Potluck Supper'], rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: 2, is_displaced: false }] }
+        { pin_id: '9001', title: "Dolly Parton's 5-Ingredient Casserole", domain: 'theferventmama.com', image_url: 'https://i.pinimg.com/736x/aa/bb/cc/clone_aaa11111.jpg', image_signature: 'sig_clone_a', save_count: 800, daily_save_velocity: 70, visual_annotations: ['Crockpot Dish', 'Bake Casserole', 'Potluck Supper'], rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: 1, is_displaced: false }] },
+        { pin_id: '9002', title: "Dolly Parton's 5-Ingredient Casserole", domain: 'theferventmama.com', image_url: 'https://i.pinimg.com/736x/dd/ee/ff/clone_bbb22222.jpg', image_signature: 'sig_clone_b', save_count: 734, daily_save_velocity: 64, visual_annotations: ['Crockpot Dish', 'Bake Casserole', 'Potluck Supper'], rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: 2, is_displaced: false }] },
+        { pin_id: '9003', title: 'Same Image Clone Casserole', domain: 'otherblog.com', image_url: 'https://i.pinimg.com/736x/aa/bb/cc/clone_aaa11111.jpg', image_signature: 'sig_clone_a', save_count: 200, daily_save_velocity: 10, visual_annotations: ['Crockpot Dish'], rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: 3, is_displaced: false }] }
       ],
       displacedRows: [], repinWindowRows: [], workspaceId: 1
     });
     assert.equal(cloneMatrix._crossover_schema_v, 10);
-    assert.equal(cloneMatrix.summary.unique_creative_pins_count, 1);
+    assert.equal(cloneMatrix.summary.unique_creative_pins_count, 2);
     assert.equal('tag_pairs' in cloneMatrix, false, 'v10 matrix must omit retired tag_pairs');
     assert.equal('tag_triplets' in cloneMatrix, false, 'v10 matrix must omit retired tag_triplets');
 
@@ -245,7 +246,7 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     const html = getCampaignFoldersPageHtml('42', 'crossover');
     assert.ok(html.includes('role="tablist"') && html.includes('role="tab"') && html.includes(':aria-selected') && html.includes('focus-visible:ring-2'));
     assert.ok(html.includes("onHeaderTabClick($event, 'taxonomy')") && html.includes('formatPinCreationMethod('));
-    assert.ok(html.includes('/taxonomy?tab=pairs'), 'Campaign Overview must deep-link to Taxonomy Pairs & Triplets tab');
+    assert.equal(html.includes('/taxonomy?tab=pairs'), false, 'Campaign Overview omits retired middle Winning Tag Pairs promo banner');
     assert.ok(html.includes('24h &amp; 3d windows'), 'Stale 7d copy must be updated to 24h & 3d windows');
     assert.equal(html.includes('24h &amp; 7d'), false, 'Stale 24h & 7d copy must be absent');
     assert.equal(html.includes("sp.format || 'Standard Image'"), false, 'Campaign pin row must omit Standard Image pill clutter');
@@ -312,7 +313,7 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
       assert.equal(okRes.statusCode, 200);
       const emptyCross = okRes.json().crossover;
       assert.equal(emptyCross._crossover_schema_v, 10);
-      assert.ok(emptyCross.pagination && emptyCross.pagination.page === 1 && emptyCross.pagination.page_size === 25);
+      assert.ok(emptyCross.pagination && emptyCross.pagination.page === 1 && emptyCross.pagination.page_size === 10);
       for (const removedKey of ['tag_pairs', 'tag_triplets', 'tag_bridges', 'guided_pivots', 'topic_cluster_blueprint', 'pulse_analytics']) {
         assert.equal(removedKey in emptyCross, false, `Empty-folder crossover v10 must omit ${removedKey}`);
       }
@@ -372,6 +373,6 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     assert.ok(/^\s*WITH folder_pins AS\s*\(/i.test(captured), 'Must start with WITH folder_pins AS');
     assert.ok(captured.includes("wnp.metadata ? 'root_seed_query'"), 'Must match metadata root_seed_query');
     assert.ok(captured.includes("wnp.crossover_blueprint ? 'primary_keyword'"), 'Must match crossover_blueprint primary_keyword');
-    assert.ok(captured.includes('FROM newborn_run_candidates nrc_prov'), 'Must include newborn_run_candidates provenance');
+    assert.ok(captured.includes('FROM newborn_run_candidates nrc_cs'), 'Must include newborn_run_candidates provenance');
   });
 });

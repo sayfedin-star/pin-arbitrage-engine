@@ -21,6 +21,7 @@ import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { withDbRetry } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import {
@@ -317,6 +318,7 @@ export async function runSingleAccountSwarm(
     FROM competitor_board_pins cbp
     JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
     WHERE cbp.competitor_id = ${targetId}
+      AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
       AND (${matchedBoardIds}::text[] IS NULL OR cbp.board_id = ANY(${matchedBoardIds}::text[]))
       AND cbp.pin_id IS NOT NULL AND cbp.pin_id <> ''
       AND ${shardModSql(targetSql, 'cbp.pin_id', workerIndex, workerTotal)}

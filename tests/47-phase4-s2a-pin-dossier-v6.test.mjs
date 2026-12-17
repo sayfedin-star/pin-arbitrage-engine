@@ -72,7 +72,7 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
 
     assert.ok(pinHtml.includes('aria-label="Download HD image"'));
     assert.ok(pinHtml.includes('id="pin-tech-specs-popover"') && pinHtml.includes(':aria-expanded="techSpecsOpen'));
-    assert.ok(pinHtml.includes('grid grid-cols-2 gap-2') && pinHtml.includes('triggerRefreshRepins()') && pinHtml.includes('triggerLiveDeepSync()'));
+    assert.ok(pinHtml.includes('Sync Live Pin') && pinHtml.includes('triggerLiveDeepSync()'));
 
     assert.equal((pinHtml.match(/data-testid="creator-db-metrics"/g) || []).length, 1);
     assert.equal((pinHtml.match(/data-testid="pin-campaign-provenance"/g) || []).length, 1);
@@ -234,7 +234,7 @@ describe('47. Phase 4 S2A — Dominant Category Tree (Zero Extra Queries), Sync 
       assert.equal(/competitor_board_pins/i.test(domainDossierSql), false, 'has_domain_dossier must exclude competitor_board_pins');
 
       const relCall = nonWsCalls.find((c) => /WITH ws_seeds AS/i.test(c.sql));
-      assert.ok(relCall && relCall.values.includes(250), 'dossier-reader must load up to 250 related pin nodes');
+      assert.ok(relCall && relCall.values.includes(10), 'dossier-reader must load 10 related pin nodes by default');
     } finally { await app.close(); }
   });
 
@@ -278,7 +278,7 @@ describe('47. Phase 4 S2A — Dominant Category Tree (Zero Extra Queries), Sync 
 });
 
 describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Zero-404 & Zero-IDOR 1-Click + Track', () => {
-  it('supports Related Pins 500 max cap, sort/link/engine/search filters, 25-per-page pagination, and in-place + Track state flip', async () => {
+  it('supports Related Pins 500 max cap, sort/link/engine/search filters, 10-per-page pagination, and in-place + Track state flip', async () => {
     const capSql = createMockSql(() => []);
     await loadPinRelatedPinsContext(capSql, '900000001234', { workspaceId: 2, limit: 999 });
     const limitCall = capSql.calls.find((c) => /WITH ws_seeds AS/i.test(c.sql));
@@ -314,11 +314,11 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
     }));
     app.dossier = { related_pins: { total_related_pins: 30, nodes, reverse_edges: [] } };
 
-    assert.equal(app.getRelatedTotalPages(), 2);
-    assert.equal(app.getPaginatedRelatedNodes().length, 25);
-    assert.equal(app.getRelatedPageSummary(), 'Showing 1–25 of 30 extracted pins');
+    assert.equal(app.getRelatedTotalPages(), 3);
+    assert.equal(app.getPaginatedRelatedNodes().length, 10);
+    assert.equal(app.getRelatedPageSummary(), 'Showing 1–10 of 30 extracted pins');
     app.nextRelatedPage();
-    assert.equal(app.getPaginatedRelatedNodes().length, 5);
+    assert.equal(app.getPaginatedRelatedNodes().length, 10);
     app.prevRelatedPage();
     assert.equal(app.relatedPage, 1);
 
@@ -347,24 +347,25 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
     const targetNode = nodes[1];
     assert.equal(targetNode.has_dossier, false);
     app.relatedTargetFolderId = 'none';
+    trackCalls.length = 0;
     await app.trackRelatedPin(targetNode);
     assert.deepEqual([trackCalls[0].url, trackCalls[0].body.watchlist_only, targetNode.has_dossier, targetNode.is_watchlisted], ['/api/pins/900000001234/related-pins/track', true, true, true]);
 
-    // P2-1: auto-hydrate remaining related pins when total_related_pins > initial 250 nodes (and 0 extra fetches when complete)
+    // Server-side 10-per-page Related Pins pagination (0 eager background 500-node auto-fetch on _applyDossierData)
     const relPageUrls = [];
     const relRig = makePinRig('900000001234', async (url) => {
       relPageUrls.push(String(url));
-      return okJson({ success: true, nodes: [{ pin_id: '910000000000' }, { pin_id: '910000000250' }, { pin_id: '910000000251' }] });
+      return okJson({ success: true, total_related_pins: 25, nodes: Array.from({ length: 10 }, (_, idx) => ({ pin_id: String(910000000010 + idx) })) });
     });
     const relApp = relRig.appInstance;
-    relApp._applyDossierData({ related_pins: { total_related_pins: 2, nodes: [{ pin_id: '910000000000' }, { pin_id: '910000000001' }] } });
-    assert.equal(relPageUrls.length, 0, 'Complete related_pins payload must trigger 0 extra requests');
-    const first250 = Array.from({ length: 250 }, (_, idx) => ({ pin_id: String(910000000000 + idx) }));
-    relApp._applyDossierData({ related_pins: { total_related_pins: 252, nodes: first250 } });
+    const first10 = Array.from({ length: 10 }, (_, idx) => ({ pin_id: String(910000000000 + idx) }));
+    relApp._applyDossierData({ related_pins: { total_related_pins: 25, nodes: first10 } });
     await new Promise((r) => setTimeout(r, 10));
+    assert.equal(relPageUrls.length, 0, '_applyDossierData must fire 0 unrequested eager background fetches');
+    await relApp.loadRelatedPinsServerPage(2);
     assert.equal(relPageUrls.length, 1);
-    assert.ok(relPageUrls[0].includes('/api/pins/900000001234/related-pins?limit=500&offset=250'));
-    assert.equal(relApp.dossier.related_pins.nodes.length, 252, 'Must deduplicate overlapping pin_id and append rows 251..252');
+    assert.ok(relPageUrls[0].includes('/api/pins/900000001234/related-pins?limit=10&offset=10'));
+    assert.deepEqual([relApp.relatedPage, relApp.dossier.related_pins.nodes.length], [2, 10]);
   });
 
   it('enforces Zero-IDOR ownership, 400 validation, safe hydration fallback, and atomic UMP+metrics+watchlist persistence on POST /api/pins/:pin_id/related-pins/track', async () => {

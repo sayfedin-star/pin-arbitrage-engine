@@ -100,7 +100,7 @@ export function getSettingsSecondaryCardsHtml() {
           <div class="pae-panel p-3.5 flex items-start justify-between gap-3">
             <div class="space-y-1 min-w-0">
               <label for="set-tax-scope-related" class="block text-xs font-semibold pae-text cursor-pointer">Include Related Pins in Scope</label>
-              <p class="text-[11px] pae-muted leading-relaxed">Harvest annotations from crawled Related Pins alongside SERP, Vault, Newborn, and Tracked pins. Repins and catalog-only board pins stay excluded.</p>
+              <p class="text-[11px] pae-muted leading-relaxed">Harvest annotations from crawled Related Pins alongside Search, Vault, Newborn, and Tracked pins. Catalog-only board pins stay excluded.</p>
             </div>
             <div class="flex items-center gap-2 shrink-0 pt-0.5">
               <span class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border" :class="form.taxonomy_scope_include_related ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'" x-text="form.taxonomy_scope_include_related ? 'ON' : 'OFF'">ON</span>
@@ -136,7 +136,7 @@ export function getSettingsSecondaryCardsHtml() {
           'settings-card-cookie-title',
           'key-round',
           'Session Cookie Vault (Write-Only)',
-          'Encrypted at rest and never echoed back. Enables authenticated deep-scroll surfaces when valid.',
+          'Encrypted at rest and never displayed again. Enables authenticated deep-scroll surfaces when valid.',
           `<span class="self-start sm:self-auto px-2.5 py-1 rounded-lg border text-[11px] font-mono font-semibold" :class="cookieHealth === 'valid' ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400' : (cookieHealth === 'untested' ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300' : ((cookieHealth === 'expired' || cookieHealth === 'decrypt_failed') ? 'bg-slate-900 dark:bg-slate-100 border-slate-900 dark:border-slate-100 text-white dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'))" x-text="cookieHealth === 'valid' ? 'Valid (Verified Active)' : (cookieHealth === 'untested' ? 'Saved — Untested' : (cookieHealth === 'expired' ? 'Expired / Rejected' : (cookieHealth === 'decrypt_failed' ? 'Decrypt Failed' : 'Missing (Guest Mode)')))"></span>`
         )}
 

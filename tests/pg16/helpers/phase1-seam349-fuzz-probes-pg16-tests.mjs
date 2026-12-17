@@ -159,7 +159,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
 
     // Defect #1 lock (S3-3 + S2-4 Rule C): Campaign Taxonomy pins click-through & zero_annotations tombstone exclusion
     const pinDead = '996100000000000003';
-    await tx`INSERT INTO public.universal_master_pins (pin_id, title, is_repin, save_count, is_hydrated, visual_annotations, metadata) VALUES (${pinDead}, 'Dead 404 Pin', FALSE, 500, TRUE, '[]'::jsonb, ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, is_repin, save_count, is_hydrated, visual_annotations, pin_status, metadata) VALUES (${pinDead}, 'Dead 404 Pin', FALSE, 500, TRUE, '[]'::jsonb, 'archived_404', ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws.id}, ${kw1.id}, ${pinDead}, 3, FALSE);`;
     const intel = await getCampaignTaxonomyIntelligence(tx, folder.id, { workspaceId: ws.id, refresh: true });
     assert.ok(intel.explorer.rows.some((r) => r.slug === 'men-39-s-fashion'));
@@ -304,8 +304,8 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
       adsTotal += aRes.processed;
     }
     await refreshDomainIntelligenceRollup(tx, { workspaceId: ws.id });
-    assert.deepEqual([whoisTotal, adsTotal], [2503, 2503], 'All 4 shards must drain 2,500 + 3 valid tricky domains');
-    const [invalidFacts] = await tx`SELECT COUNT(*)::int AS cnt FROM public.domain_facts WHERE domain = ANY(${['my_blog.com', '1.2.3.4', 'foo.local', 'foo.test', 'pin.it', 'pinterest.com', 'uploaded by user', 'repin-only-site.com']}::text[]);`;
+    assert.deepEqual([whoisTotal, adsTotal], [2504, 2504], 'All 4 shards must drain 2,500 + 4 valid tricky domains');
+    const [invalidFacts] = await tx`SELECT COUNT(*)::int AS cnt FROM public.domain_facts WHERE domain = ANY(${['my_blog.com', '1.2.3.4', 'foo.local', 'foo.test', 'pin.it', 'pinterest.com', 'uploaded by user']}::text[]);`;
     assert.equal(Number(invalidFacts.cnt), 0);
     assert.deepEqual(await probeDomainsDue(tx, { workspaceId: ws.id }), { due: 0, has_due: false, reason: 'fresh' });
     assert.equal(await checkPinBackedRollupDue(tx, { workspaceId: ws.id }), false);
@@ -323,7 +323,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
 
     const pTombEmpty = '996400000000000000';
     const pTomb = '996400000000000001';
-    await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, metadata) VALUES (${pTombEmpty}, 'Dead Empty Pin', 'tomb_creator_404', 'tomb-domain-404.com', FALSE, 900, TRUE, '[]'::jsonb, ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, pin_status, metadata) VALUES (${pTombEmpty}, 'Dead Empty Pin', 'tomb_creator_404', 'tomb-domain-404.com', FALSE, 900, TRUE, '[]'::jsonb, 'archived_404', ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pTombEmpty}, 1, FALSE);`;
     await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', 's28-shared-kw', ${jsonbParam(tx, { mapped: true, interest_id: '801' })}, NOW() + INTERVAL '100 years', NOW());`;
     const emptyCounts = (await queryScopedTaxonomyUniverse(tx, { scope: 'campaign', fid: f1.id, wid: ws1.id, surface: 'all' })).surfaceCounts;
@@ -336,7 +336,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     ], [false, false, false, 0, 0], 'Unannotated 404 tombstoned pin must be 100% quarantined across creators, domains, taxonomy & 0-ann queues');
 
     // Pillar 2A annotated 404 tombstone: strictly quarantined from creators/domains/active_serp/0-ann scrape, preserved in displaced_vault & converges cleanly once tag cached
-    await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, metadata) VALUES (${pTomb}, 'Dead Annotated Pin', 'tomb_ann_creator_404', 'tomb-ann-domain-404.com', FALSE, 900, TRUE, ${jsonbParam(tx, ['Tombstone Ann Tag'])}, ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, pin_status, metadata) VALUES (${pTomb}, 'Dead Annotated Pin', 'tomb_ann_creator_404', 'tomb-ann-domain-404.com', FALSE, 900, TRUE, ${jsonbParam(tx, ['Tombstone Ann Tag'])}, 'archived_404', ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pTomb}, 2, FALSE);`;
     const tombCounts = (await queryScopedTaxonomyUniverse(tx, { scope: 'campaign', fid: f1.id, wid: ws1.id, surface: 'all' })).surfaceCounts;
     assert.deepEqual([
@@ -401,6 +401,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
              (${ws2.id}, ${kw.id}, ${pCeil}, 3, FALSE, NOW() - INTERVAL '6 days');
     `;
     await tx`INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, folder_id, stage, metadata) VALUES (${ws2.id}, ${pDism}, ${f2.id}, 'discovered', ${jsonbParam(tx, { dismissed_folder_ids: [f2.id] })});`;
+    await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${ws2.id}, ${f2.id}, ${pDism});`;
 
     const domList = await listDomainsIntelligence(tx, { workspaceId: ws2.id, folderId: f2.id, limit: 20 });
     const byDom = Object.fromEntries((domList.domains || []).map((d) => [d.domain, d]));

@@ -1,13 +1,12 @@
 /**
  * src/routes/keywords-serp-routes.mjs
  *
- * Native Fastify Route Plugin for Keyword SERP Read, Visual Lens, Displaced Pins,
+ * Native Fastify Route Plugin for Keyword SERP Read, Displaced Pins,
  * Promoted Ads, Keyword Newborn & Scoped Taxonomy Engine.
  */
 
 import {
   listKeywordPromotedPins,
-  fetchVisualSearchLens,
   getKeywordSERPComparison
 } from '../modules/keywords/serp-dossier-service.mjs';
 import { resolveKeywordBySlug } from '../modules/keywords/settings.mjs';
@@ -23,12 +22,6 @@ import {
 import { parseOptionalTaxonomyBool } from '../modules/keywords/taxonomy-sql-shared.mjs';
 import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-core.mjs';
 import { listKeywordNewbornPins, extractKeywordNewbornPins } from '../modules/newborn/keyword-newborn-service.mjs';
-import {
-  getWorkspaceSettingsBundle,
-  normalizeRelatedPinEngineMode,
-  VALID_RELATED_PIN_ENGINE_MODES
-} from '../modules/workspaces/context.mjs';
-import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
   jsonResponse,
@@ -40,8 +33,7 @@ import {
 import {
   executeTaxonomySyncRoute,
   parsePaginationParams,
-  sendRateLimitedResponse,
-  validatePinIdParam
+  sendRateLimitedResponse
 } from './route-helpers.mjs';
 
 function handleScopedKeywordError(err) {
@@ -83,27 +75,6 @@ function parseKeywordTaxonomyCommonParams(request) {
 }
 
 export async function keywordsSerpRoutesPlugin(app) {
-  // 1. GET /api/keywords/visual-search
-  app.get('/api/keywords/visual-search', async (request) => {
-    const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const pinCheck = validatePinIdParam(searchParams.get('pin_id'), { cacheSeconds: -1, message: 'Valid numeric pin_id (10-30 digits) is required.' });
-    if (!pinCheck.ok) return pinCheck.response;
-    try {
-      await assertPinVisibleWithAnchor(sql, pinCheck.pinId, workspaceId);
-      const rawEngineParam = String(searchParams.get('engine_mode') || '').trim().toLowerCase();
-      if (rawEngineParam && !VALID_RELATED_PIN_ENGINE_MODES.includes(rawEngineParam)) {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}` }, 400, -1);
-      }
-      const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
-      const bundle = await getWorkspaceSettingsBundle(sql, workspaceId, { includeCookieEnc: true, env });
-      const engineMode = normalizeRelatedPinEngineMode(rawEngineParam || bundle?.wsSettings?.pin_graph_rules?.engine_mode, 'seo_pure');
-      const result = await fetchVisualSearchLens(sql, pinCheck.pinId, bundle?.resolvedCookie?.rawCookie || '', env, { workspaceId, refresh, engineMode });
-      return jsonResponse(result, result.success ? 200 : 500, refresh ? -1 : 15);
-    } catch (err) {
-      return handleScopedKeywordError(err);
-    }
-  });
-
   // 3. GET /api/keywords/serp-compare
   app.get('/api/keywords/serp-compare', async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
@@ -141,13 +112,14 @@ export async function keywordsSerpRoutesPlugin(app) {
     const keywordId = parseStrictPositiveInt(searchParams.get('keyword_id'));
     if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
     const status = searchParams.get('status') || 'ALL';
-    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 500, maxLimit: 500 });
-    const cacheKey = buildCanonicalCacheKey('keywords:displaced', { workspace_id: workspaceId, keyword_id: keywordId, status, limit, offset });
+    const filter = String(searchParams.get('filter') || searchParams.get('vault_filter') || 'all').trim().toLowerCase();
+    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 10, maxLimit: 500 });
+    const cacheKey = buildCanonicalCacheKey('keywords:displaced', { workspace_id: workspaceId, keyword_id: keywordId, status, filter, limit, offset });
     const forceRefresh = searchParams.get('refresh') === 'true';
     try {
       const result = await getCachedOrFetch(
         cacheKey,
-        () => getKeywordDisplacedPins(sql, keywordId, { status, limit, offset, env, forceRefresh, workspaceId }),
+        () => getKeywordDisplacedPins(sql, keywordId, { status, filter, limit, offset, env, forceRefresh, workspaceId }),
         30000, 120000, { forceRefresh }
       );
       return jsonResponse(result, 200, 15);

@@ -7,6 +7,8 @@
  * - Remove Creator confirmation modal with Personal Watchlist isolation opt-in (`renderRemoveCreatorModal`)
  */
 
+import { renderCreatorActionBar, renderExpandableTextClamp } from '../shared/ssr-primitives.mjs';
+
 export function renderCreatorPreviewState() {
   const avatarExpr = 'safeImg(creatorPreviewState.creator?.avatar_url || creatorPreviewState.creator?.image_medium_url || creatorPreviewState.creator?.image_xlarge_url)';
   return `      <!-- VIEW B-PREVIEW: UNENROLLED / PERSONAL ACCOUNT PREVIEW & NOT-FOUND -->
@@ -20,31 +22,23 @@ export function renderCreatorPreviewState() {
             </button>
 
             <div class="flex items-center gap-2 flex-wrap">
-              <template x-if="creatorPreviewState.status === 'preview'">
-                <button type="button" @click="openCreatorVisualFeed(creatorPreviewState.username)" class="pae-btn h-9 px-3 font-semibold">
-                  <i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                  <span>Quick Peek 50</span>
-                </button>
-              </template>
-              <a :href="externalPinterestProfileUrl(creatorPreviewState.username)" target="_blank" rel="noopener noreferrer" class="pae-btn h-9 px-3 font-semibold">
-                <span>Pinterest</span>
-                <i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i>
-              </a>
-              <template x-if="creatorPreviewState.status === 'preview' && !creatorPreviewState.is_personal_account && creatorPreviewState.can_track_creator">
-                <div class="inline-flex items-center gap-1.5 flex-wrap">
-                  <template x-if="getVisualFeedFolders().length > 0">
-                    <select x-model="previewTrackFolderId" aria-label="Target campaign" class="pae-input h-9 px-2.5 font-medium max-w-[180px]">
-                      <template x-for="f in getVisualFeedFolders()" :key="'prev-f-' + f.id">
-                        <option :value="String(f.id)" x-text="decodeText(f.name || ('Campaign #' + f.id))"></option>
-                      </template>
-                    </select>
+              <template x-if="creatorPreviewState.status === 'preview' && !creatorPreviewState.is_personal_account && creatorPreviewState.can_track_creator && getVisualFeedFolders().length > 0">
+                <select x-model="previewTrackFolderId" aria-label="Target campaign" class="pae-input h-9 px-2.5 font-medium max-w-[180px]">
+                  <template x-for="f in getVisualFeedFolders()" :key="'prev-f-' + f.id">
+                    <option :value="String(f.id)" x-text="decodeText(f.name || ('Campaign #' + f.id))"></option>
                   </template>
-                  <button type="button" @click="enrollPreviewCreator()" :disabled="isEnrollingPreviewCreator" class="pae-btn-pri h-9 px-4 disabled:opacity-50">
-                    <i data-lucide="user-plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                    <span x-text="isEnrollingPreviewCreator ? 'Enrolling...' : '+ Track Creator'">+ Track Creator</span>
-                  </button>
-                </div>
+                </select>
               </template>
+              ${renderCreatorActionBar({
+                handleExpr: 'creatorPreviewState.username',
+                isPersonalExpr: "Boolean(creatorPreviewState.is_personal_account || creatorPreviewState.status !== 'preview')",
+                isTrackedExpr: "Boolean(creatorPreviewState.is_tracked_in_workspace || !creatorPreviewState.can_track_creator || creatorPreviewState.status !== 'preview')",
+                canStudioExpr: "Boolean(creatorPreviewState.status === 'preview' && !creatorPreviewState.is_personal_account && creatorPreviewState.is_tracked_in_workspace)",
+                quickPeekClick: 'openCreatorVisualFeed(creatorPreviewState.username)',
+                trackClick: 'enrollPreviewCreator()',
+                btnClass: 'pae-btn h-9 px-3 font-semibold',
+                primaryBtnClass: 'pae-btn-pri h-9 px-4'
+              })}
             </div>
           </div>
 
@@ -84,7 +78,15 @@ export function renderCreatorPreviewState() {
                       </template>
                     </div>
                     <template x-if="creatorPreviewState.creator?.bio">
-                      <p class="text-xs pae-muted max-w-2xl line-clamp-2" x-text="decodeText(creatorPreviewState.creator.bio)"></p>
+                      <div class="max-w-2xl">
+                        ${renderExpandableTextClamp({
+                          textExpr: 'decodeText(creatorPreviewState.creator.bio)',
+                          lines: 2,
+                          threshold: 140,
+                          stateVar: 'previewBioExpanded',
+                          className: 'text-xs pae-muted leading-relaxed'
+                        })}
+                      </div>
                     </template>
                   </div>
                 </div>

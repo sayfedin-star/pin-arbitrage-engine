@@ -7,6 +7,7 @@
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import {
   decodeHtmlEntities,
@@ -121,6 +122,7 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
               END AS official_user
             FROM universal_master_pins ump
             WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ${cleanUsername}
+              AND ${liveMasterPinPredicateSql(sql, 'ump')}
           ),
           creator_board_claimed AS MATERIALIZED (
             SELECT DISTINCT cp.norm_domain AS claimed_domain
@@ -139,6 +141,7 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
             FROM universal_master_pins ump
             WHERE EXISTS (SELECT 1 FROM board_only_pin_ids)
               AND ump.pin_id = ANY(ARRAY(SELECT pin_id FROM board_only_pin_ids))
+              AND ${liveMasterPinPredicateSql(sql, 'ump')}
               AND ump.clean_domain IS NOT NULL
               AND ump.clean_domain <> ''
               AND NOT (REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') = ANY(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]))

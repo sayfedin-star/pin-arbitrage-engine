@@ -31,13 +31,13 @@ const LOCKED_TOP_KEYS = [
 ];
 
 export async function runPhase4Untruncated100TagsTests() {
-  const tags105 = Array.from({ length: 105 }, (_, i) => `Craft Signal ${String(i + 1).padStart(3, '0')}`);
-  const linked105 = tags105.map((name, i) => ({
+  const tags12 = Array.from({ length: 12 }, (_, i) => `Craft Signal ${String(i + 1).padStart(3, '0')}`);
+  const linked12 = tags12.map((name, i) => ({
     name,
     idea_id: String(8000000 + i),
     url: `https://www.pinterest.com/ideas/craft-signal-${String(i + 1).padStart(3, '0')}/${8000000 + i}/`
   }));
-  const taxRows100 = tags105.slice(0, 100).map((name, i) => ({
+  const taxRows9 = tags12.slice(0, 9).map((name, i) => ({
     filter_key: `craft-signal-${String(i + 1).padStart(3, '0')}`,
     payload: {
       mapped: true,
@@ -47,7 +47,7 @@ export async function runPhase4Untruncated100TagsTests() {
       seo_breadcrumbs: ['DIY and Crafts', 'Handmade', name]
     }
   }));
-  const objects100 = tags105.slice(0, 100).map((label) => ({ label }));
+  const objects12 = tags12.map((label) => ({ label }));
 
   const sql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
@@ -55,7 +55,7 @@ export async function runPhase4Untruncated100TagsTests() {
     if (/WITH pin_row AS/i.test(q)) {
       return [{
         pin_id: '880000000100',
-        title: 'Full 100-Tag Pin',
+        title: 'Kernel 5 9-Tag Pin',
         clean_domain: 'craftstudio.com',
         domain: 'craftstudio.com',
         destination_url: 'https://craftstudio.com/guide',
@@ -63,12 +63,12 @@ export async function runPhase4Untruncated100TagsTests() {
         save_count: 1200,
         repin_count: 140,
         is_hydrated: true,
-        visual_annotations: tags105,
-        taxonomy_cache_rows: taxRows100,
+        visual_annotations: tags12,
+        taxonomy_cache_rows: taxRows9,
         metadata: {
-          annotations_with_links: linked105,
-          seo_related_interests: tags105.slice(0, 100),
-          visual_objects: objects100,
+          annotations_with_links: linked12,
+          seo_related_interests: tags12,
+          visual_objects: objects12,
           deep_dna_checked_at: '2026-12-10T00:00:00.000Z'
         }
       }];
@@ -76,8 +76,8 @@ export async function runPhase4Untruncated100TagsTests() {
     if (/FROM universal_master_pins ump/i.test(q) && /newborn_metadata/i.test(q)) {
       return [{
         pin_id: '880000000100',
-        visual_annotations: tags105,
-        metadata: { annotations_with_links: linked105 },
+        visual_annotations: tags12,
+        metadata: { annotations_with_links: linked12 },
         newborn_metadata: {}
       }];
     }
@@ -102,13 +102,15 @@ export async function runPhase4Untruncated100TagsTests() {
     assert.equal(res1.statusCode, 200, res1.body);
     const body = res1.json();
     assert.deepEqual(Object.keys(body).sort(), LOCKED_TOP_KEYS);
-    assert.equal(body.creative.visual_annotations.length, 100, 'visual_annotations must preserve all 100 tags through PIN_DOSSIER_200_SCHEMA');
-    assert.equal(body.creative.visual_annotations_detailed.length, 100);
-    assert.equal(body.creative.visual_annotations_detailed[99].idea_id, '8000099');
-    assert.equal(body.seo.pin_category_rows.length, 100);
-    assert.equal(body.seo.pin_category_rows[99].taxonomy_status, 'mapped');
-    assert.equal(body.seo.related_interests.length, 100);
-    assert.equal(body.seo.visual_objects.length, 100);
+    assert.equal(body.creative.visual_annotations.length, 9, 'visual_annotations must enforce Kernel 5 <= 9 ceiling in PinResource order');
+    assert.equal(body.creative.visual_annotations_detailed.length, 9);
+    assert.equal(body.creative.visual_annotations_detailed[8].idea_id, '8000008');
+    assert.equal(body.seo.pin_category_rows.length, 9);
+    assert.equal(body.seo.pin_category_rows[8].taxonomy_status, 'mapped');
+    assert.ok(Array.isArray(body.seo.winning_tag_pairs));
+    assert.ok(Array.isArray(body.seo.winning_tag_triplets));
+    assert.equal(body.seo.related_interests.length, 12);
+    assert.equal(body.seo.visual_objects.length, 12);
     assert.equal(body.domain_summary.clean_domain, 'craftstudio.com');
 
     const nonWsCalls = sql.calls.filter((c) => !/FROM workspaces w/i.test(c.sql));
@@ -124,12 +126,7 @@ export async function runPhase4Untruncated100TagsTests() {
     assert.equal(res304.statusCode, 304, 'Matching If-None-Match must return 304 Not Modified');
 
     const intelRes = await app.inject({ method: 'GET', url: '/api/pins/880000000100/annotations-intel', headers: WS_HDR(1) });
-    assert.equal(intelRes.statusCode, 200, intelRes.body);
-    const intelBody = intelRes.json();
-    assert.deepEqual(
-      [intelBody.checked_count, intelBody.resolved_count, intelBody.total_stored_count, intelBody.capped, intelBody.annotations.length],
-      [100, 100, 100, false, 100]
-    );
+    assert.equal(intelRes.statusCode, 404, 'Retired /annotations-intel route must return 404');
   } finally {
     await app.close();
   }
@@ -279,6 +276,11 @@ export async function runPhase4DualAttributionZeroBleedTests() {
       is_verified_merchant: true,
       is_tracked_in_workspace: true,
       is_tracked: true,
+      has_creator_studio: true,
+      is_campaign_tracked: false,
+      is_watchlisted: false,
+      account_kind: 'business',
+      profile_status: 'active',
       is_personal_account: false,
       is_removed_404: false,
       removed_at: null
@@ -291,6 +293,11 @@ export async function runPhase4DualAttributionZeroBleedTests() {
       is_verified_merchant: true,
       is_tracked_in_workspace: true,
       is_tracked: true,
+      has_creator_studio: true,
+      is_campaign_tracked: false,
+      is_watchlisted: false,
+      account_kind: 'business',
+      profile_status: 'active',
       is_personal_account: false,
       is_removed_404: false,
       removed_at: null

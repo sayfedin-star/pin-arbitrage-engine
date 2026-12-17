@@ -5,15 +5,12 @@
  * and ceiling-safe delta computation helpers extracted from `competitors-profile-sync.mjs`.
  */
 
-import { formatPinterestCookie } from '../../utils.mjs';
 import {
   normalizeCeilingMetric,
   sanitizeCeilingDelta
 } from '../../core/pinterest/index.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/context.mjs';
-import { validateNonEmptyDecryptedCookie } from '../workspaces/auth-session-guard.mjs';
 import { decodeOptionalUrl } from './creator-detail-helpers.mjs';
 import {
   markCompetitorRemoved404,
@@ -119,49 +116,6 @@ export async function pruneOrReportDeadCreator(
     profile_views: Number(profileViews || 0),
     reason: reasonCode
   };
-}
-
-export async function resolveCompetitorSyncCookie(sql, cookie, options = {}) {
-  let resolvedCookie = '';
-  const requireAuthCookie = options.requireAuthCookie === true;
-  if (cookie !== undefined && cookie !== null) {
-    const rawSupplied = typeof cookie === 'string' ? cookie.trim() : '';
-    if (rawSupplied !== '' || requireAuthCookie) {
-      const check = validateNonEmptyDecryptedCookie(cookie);
-      if (!check.ok) {
-        const err = new Error(`Invalid Pinterest session cookie (${check.reason}).`);
-        err.status = 400;
-        err.code = 'INVALID_AUTH_COOKIE';
-        err.cookieReason = check.reason;
-        throw err;
-      }
-      resolvedCookie = check.rawCookie;
-    }
-  } else {
-    const active = await resolveActivePinterestCookie(sql, {
-      workspaceId: options.workspaceId || DEFAULT_WORKSPACE_ID,
-      env: options.env || null
-    });
-    if (active?.decryptFailed) {
-      const err = new Error('Workspace Pinterest session cookie failed decryption.');
-      err.status = 503;
-      err.code = 'COOKIE_DECRYPT_FAILED';
-      err.cookieReason = 'decrypt_failed';
-      throw err;
-    }
-    if (active?.hasCookie || requireAuthCookie) {
-      const check = validateNonEmptyDecryptedCookie(active);
-      if (!check.ok) {
-        const err = new Error(`Valid non-empty decrypted Pinterest session cookie is required (${check.reason}).`);
-        err.status = 400;
-        err.code = 'INVALID_AUTH_COOKIE';
-        err.cookieReason = check.reason;
-        throw err;
-      }
-      resolvedCookie = check.rawCookie;
-    }
-  }
-  return resolvedCookie ? formatPinterestCookie(resolvedCookie) : '';
 }
 
 export async function loadCompetitorHistoryBaselines(sql, competitorId) {

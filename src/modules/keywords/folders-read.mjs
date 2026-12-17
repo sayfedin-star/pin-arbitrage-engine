@@ -9,6 +9,7 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { foldersListCache, folderDetailCache } from '../../lib/cache-registry.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { parseJsonObject } from '../../utils.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import {
@@ -210,6 +211,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
 }
 
 async function queryFolderItems(sql, { fid, wid }) {
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   return await sql`
     SELECT
       i.id AS folder_item_id, i.folder_id, i.keyword_id, i.notes, i.added_at,
@@ -226,8 +228,10 @@ async function queryFolderItems(sql, { fid, wid }) {
     LEFT JOIN (
       SELECT ksp.keyword_id, COUNT(*)::int AS cnt
       FROM keyword_serp_positions ksp
+      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.workspace_id = ${wid}
         AND ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+        AND ${livePinSql}
         AND ksp.keyword_id IN (SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid})
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip

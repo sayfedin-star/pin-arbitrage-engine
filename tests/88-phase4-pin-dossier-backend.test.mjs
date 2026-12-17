@@ -203,16 +203,16 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
       assert.equal(tSql.calls.length, 0, `Transient status ${transientCase.status} must execute 0 DB writes`);
     }
 
-    // 3. Valid 100-tag recheck + 7-day empty-annotation retry progression with 0 pins_daily_metrics writes
-    const tags100 = Array.from({ length: 100 }, (_, i) => `Vision Tag ${String(i + 1).padStart(3, '0')}`);
+    // 3. Valid 9-tag Kernel 5 ceiling recheck + 7-day empty-annotation retry progression with 0 pins_daily_metrics writes
+    const tags12 = Array.from({ length: 12 }, (_, i) => `Vision Tag ${String(i + 1).padStart(3, '0')}`);
     const okSql = createMockSql((q) => (/SELECT visual_annotations/i.test(q) ? [{ visual_annotations: [], metadata: {} }] : []));
-    const ok100 = await recheckPinAnnotationsZeroCookie({
+    const ok9 = await recheckPinAnnotationsZeroCookie({
       sql: okSql,
       pinId: '880000000401',
       workspaceId: 1,
-      fetchPinResourceFn: async () => ({ ok: true, status: 200, pin: { id: '880000000401', visual_annotations: tags100 } })
+      fetchPinResourceFn: async () => ({ ok: true, status: 200, pin: { id: '880000000401', visual_annotations: tags12 } })
     });
-    assert.deepEqual([ok100.ok, ok100.annotations_count, ok100.found_new_annotations], [true, 100, true]);
+    assert.deepEqual([ok9.ok, ok9.annotations_count, ok9.found_new_annotations], [true, 9, true]);
     assert.equal(okSql.calls.some((c) => /pins_daily_metrics/i.test(c.sql)), false);
 
     const retryDay0 = '2026-12-01T00:00:00.000Z';

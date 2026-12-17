@@ -187,10 +187,9 @@ export async function planSeedDedupAndReuse(sql, {
 
   const normalizedSeeds = new Map();
   for (const item of (Array.isArray(seedPins) ? seedPins : [])) {
-    const rawPid = typeof item === 'string'
+    const pid = typeof item === 'string'
       ? item.trim()
       : String(item?.pin_id || item?.seed_pin_id || '').trim();
-    const pid = rawPid.replace(/^seed:/i, '').trim();
     if (!isValidPinId(pid) || normalizedSeeds.has(pid)) continue;
     normalizedSeeds.set(pid, typeof item === 'string'
       ? { pin_id: pid, label: `Pin ${pid}`, is_competitor: false }
@@ -217,18 +216,18 @@ export async function planSeedDedupAndReuse(sql, {
   const freshRows = typeof sql === 'function'
     ? await sql`
         WITH seed_history AS (
-          SELECT REGEXP_REPLACE(cpgs.seed_pin_id, '^seed:', '') AS pin_id, MAX(cpgs.last_crawled_at) AS last_crawled_at
+          SELECT cpgs.seed_pin_id AS pin_id, MAX(cpgs.last_crawled_at) AS last_crawled_at
           FROM campaign_pin_graph_seeds cpgs
           WHERE cpgs.workspace_id = ${wid}
             AND cpgs.status = 'crawled'
-            AND REGEXP_REPLACE(cpgs.seed_pin_id, '^seed:', '') = ANY(${allSeedIds}::text[])
+            AND cpgs.seed_pin_id = ANY(${allSeedIds}::text[])
             AND cpgs.last_crawled_at IS NOT NULL
             AND cpgs.last_crawled_at >= NOW() - make_interval(days => ${dedupDays}::int)
             AND EXISTS (
               SELECT 1 FROM candidate_graph_nodes cgn_chk
-              WHERE cgn_chk.seed_pin_id = REGEXP_REPLACE(cpgs.seed_pin_id, '^seed:', '')
+              WHERE cgn_chk.seed_pin_id = cpgs.seed_pin_id
             )
-          GROUP BY REGEXP_REPLACE(cpgs.seed_pin_id, '^seed:', '')
+          GROUP BY cpgs.seed_pin_id
           UNION ALL
           SELECT csp.pin_id, MAX(csp.last_crawled_at) AS last_crawled_at
           FROM competitor_seed_pins csp

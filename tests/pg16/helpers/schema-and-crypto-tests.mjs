@@ -37,7 +37,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
         WHERE n.nspname = 'public' AND NOT t.tgisinternal
       ) AS trg_names;
   `;
-  assert.equal(Number(inventory.table_count), 36, `Expected strictly 36 public base tables, got ${inventory.table_count}`);
+  assert.equal(Number(inventory.table_count), 38, `Expected strictly 38 public base tables, got ${inventory.table_count}`);
   assert.equal(Number(inventory.matview_count), 0, `Expected 0 materialized views, got ${inventory.matview_count}`);
   assert.deepEqual(
     inventory.fn_names || [],
@@ -61,7 +61,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.newborn_candidates') AS nb_cand_tbl,
       to_regclass('public.newborn_rookie_accounts') AS nb_rookie_tbl,
       to_regclass('public.keyword_guided_capsules') AS kw_caps_tbl,
-      to_regclass('public.seed_guided_search_capsules') AS seed_caps_tbl;
+      to_regclass('public.seed_guided_search_capsules') AS seed_caps_tbl,
+      to_regclass('public.pin_visual_search_cache') AS visual_cache_tbl;
   `;
   assert.equal(dropped.mv_pulse, null, 'mv_pulse_24h_summary must not exist in clean schema');
   assert.equal(dropped.nb_snaps, null, 'newborn_candidate_snapshots must not exist in clean schema');
@@ -73,11 +74,15 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(dropped.nb_rookie_tbl, null, 'newborn_rookie_accounts must not exist in clean schema');
   assert.equal(dropped.kw_caps_tbl, null, 'keyword_guided_capsules must not exist in clean schema');
   assert.equal(dropped.seed_caps_tbl, null, 'seed_guided_search_capsules must not exist in clean schema');
+  assert.equal(dropped.visual_cache_tbl, null, 'pin_visual_search_cache must be dropped in 006');
 
   const [created] = await sql`
     SELECT
       to_regclass('public.workspace_newborn_pins') AS wnp,
       to_regclass('public.workspace_creator_tracked_pins') AS wctp,
+      to_regclass('public.keyword_serp_daily_history') AS ksdh,
+      to_regclass('public.keyword_popular_pins_history') AS kpph,
+      to_regclass('public.campaign_dismissed_pins') AS cdp,
       to_regclass('public.keyword_expansions') AS ke,
       to_regclass('public.trends_cache') AS tc,
       to_regclass('public.idx_ww_creator_sweep_due') AS idx_ww_sweep,
@@ -101,6 +106,9 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   `;
   assert.ok(created.wnp, 'workspace_newborn_pins must exist');
   assert.ok(created.wctp, 'workspace_creator_tracked_pins must exist');
+  assert.ok(created.ksdh, '006 keyword_serp_daily_history must exist');
+  assert.ok(created.kpph, '006 keyword_popular_pins_history must exist');
+  assert.ok(created.cdp, '006 campaign_dismissed_pins must exist');
   assert.ok(created.ke, 'keyword_expansions must exist');
   assert.ok(created.tc, 'trends_cache must exist');
   assert.ok(created.idx_ww_sweep, 'idx_ww_creator_sweep_due must exist');

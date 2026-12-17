@@ -45,7 +45,7 @@ export function getDashboardClientStateMembers() {
         competitorFilter: 'all',
         competitorSearch: '',
         competitorPage: 1,
-        competitorPageSize: 50,
+        competitorPageSize: 10,
         competitorSort: 'gain_24h_desc',
 
         // Watchlist Lookup Maps (lowercase key -> item)
@@ -168,7 +168,7 @@ export function getDashboardClientStateMembers() {
         boardPinsSort: 'saves_desc',
         boardPinsViewMode: 'grid',
         boardPinsPage: 1,
-        boardPinsPageSize: 24,
+        boardPinsPageSize: 10,
         isLoadingBoardPins: false,
 
         // Pin Navigation State
@@ -211,8 +211,41 @@ export function getDashboardClientStateMembers() {
           return Boolean(ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0)));
         },
 
+        getCreatorActionHref(creatorOrHandle, subPath) {
+          if (subPath) return this.creatorProfileHref(creatorOrHandle, subPath);
+          const isObj = Boolean(creatorOrHandle && typeof creatorOrHandle === 'object');
+          const handle = this.cleanHandle(isObj ? (creatorOrHandle.username || creatorOrHandle.handle || '') : creatorOrHandle);
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
+            return window.PAE.nav.creatorHref(creatorOrHandle, {
+              folderId: this.scopedFolderId || this.folderFilter || null,
+              tracked: isObj ? Boolean(creatorOrHandle.is_tracked || creatorOrHandle.is_linked || creatorOrHandle.competitor_id || creatorOrHandle.is_watchlisted) : true,
+              is_personal_account: isObj ? Boolean(creatorOrHandle.is_personal_account || creatorOrHandle.profile_status === 'personal') : false
+            });
+          }
+          return this.creatorProfileHref(handle);
+        },
+
+        isCreatorExternalLink(creatorOrHandle) {
+          const href = this.getCreatorActionHref(creatorOrHandle);
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.isExternal === 'function') {
+            return window.PAE.nav.isExternal(href);
+          }
+          return /^https?:\\/\\//i.test(String(href || ''));
+        },
+
+        getDomainActionHref(domOrObj, hasDossier) {
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
+            return window.PAE.nav.domainHref(domOrObj, {
+              folderId: this.scopedFolderId || this.folderFilter || null,
+              hasDossier: Boolean(hasDossier)
+            });
+          }
+          const dom = typeof domOrObj === 'object' && domOrObj ? String(domOrObj.domain || '') : String(domOrObj || '');
+          return hasDossier ? ('/domains/' + encodeURIComponent(dom)) : (dom ? ('https://' + dom) : '#');
+        },
+
         onCreatorLinkClick(ev, creator) {
-          if (this._isModifiedNavClick(ev)) return;
+          if (this._isModifiedNavClick(ev) || this.isCreatorExternalLink(creator)) return;
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           this.openCreatorDossier(creator);
         },
@@ -229,7 +262,12 @@ export function getDashboardClientStateMembers() {
           this.openPinPage(pin);
         },
 
-        getKeywordHref(kwOrObj) { return this.keywordHref(kwOrObj); },
+        getKeywordHref(kwOrObj) {
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.keywordHref === 'function') {
+            return window.PAE.nav.keywordHref(kwOrObj, { folderId: this.scopedFolderId || this.folderFilter || null });
+          }
+          return this.keywordHref(kwOrObj);
+        },
 
         _handleFleetResponse(res, data, actionLabel) {
           if (res.status === 202 || data?.accepted || data?.queued || data?.dispatched) {

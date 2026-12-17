@@ -17,8 +17,11 @@ import { extractCreationMethodAndMedia } from '../src/core/pinterest/pin-formatt
 import { prepareBatchIngestionPayload } from '../src/modules/pins/ingest-normalizer.mjs';
 import { synthesizeCanonicalMasterRecord } from '../src/modules/pins/dossier-normalizers.mjs';
 import { buildUnifiedDossier } from '../src/modules/pins/dossier-builder.mjs';
-import { buildDominantCategoryTrees } from '../src/modules/pins/dossier-taxonomy.mjs';
-import { resolveAnnotationsIntel } from '../src/modules/pins/annotations-intel.mjs';
+import {
+  buildDominantCategoryTrees,
+  buildPinCategoryRows,
+  computePinTaxonomySummaryStats
+} from '../src/modules/pins/dossier-taxonomy.mjs';
 import { fetchPinterestInterestTaxonomyOutcome, clearInterestVolumeCaches } from '../src/modules/keywords/trends-interest.mjs';
 import { resolveCanonicalMediaFormat } from '../src/modules/keywords/folders-crossover-helpers.mjs';
 import { formatDisplacedPinRow } from '../src/modules/keywords/displaced-helpers.mjs';
@@ -382,32 +385,25 @@ describe('53.3 — Pin Dossier Anti-Chain Dominance, Standalone Badge & Honest N
       assert.equal(explicitZero.data.has_explicit_volume, true);
     });
 
-    const intel = await resolveAnnotationsIntel({
-      annotations: [
-        { name: 'Christmas Cookies 2026', idea_id: null, url: null },
-        { name: 'easy-xmas-cookies', idea_id: null, url: null },
-        { name: 'Explicit Zero Term', idea_id: null, url: null }
-      ],
-      fetchInterestFn: async (term) => {
-        if (term === 'Christmas Cookies 2026') {
-          return { success: true, id: '945678901', url_name: 'christmas-cookies-2026', internal_search_count: 7478, has_explicit_volume: true, seo_breadcrumbs: [] };
-        }
-        if (term === 'easy-xmas-cookies') {
-          return { success: true, id: '911111', url_name: 'easy-xmas-cookies', internal_search_count: 0, has_explicit_volume: false, seo_breadcrumbs: [] };
-        }
-        return { success: true, id: '922222', url_name: 'explicit-zero-term', internal_search_count: 0, has_explicit_volume: true, seo_breadcrumbs: [] };
-      }
+    const pinCategoryRows = buildPinCategoryRows({
+      visualAnnotations: ['Christmas Cookies 2026', 'easy-xmas-cookies', 'Explicit Zero Term'],
+      taxonomyCacheRows: [
+        { filter_key: 'christmas-cookies-2026', payload: { id: '945678901', url_name: 'christmas-cookies-2026', internal_search_count: 7478, has_explicit_volume: true, seo_breadcrumbs: [] } },
+        { filter_key: 'easy-xmas-cookies', payload: { id: '911111', url_name: 'easy-xmas-cookies', internal_search_count: 0, has_explicit_volume: false, seo_breadcrumbs: [] } },
+        { filter_key: 'explicit-zero-term', payload: { id: '922222', url_name: 'explicit-zero-term', internal_search_count: 0, has_explicit_volume: true, seo_breadcrumbs: [] } }
+      ]
     });
-
-    const standalone = intel.annotations.find((a) => a.annotation === 'Christmas Cookies 2026');
-    const unindexed = intel.annotations.find((a) => a.annotation === 'easy-xmas-cookies');
-    const zeroRow = intel.annotations.find((a) => a.annotation === 'Explicit Zero Term');
-    assert.equal(standalone.is_standalone, true);
-    assert.equal(standalone.standalone_url, 'https://www.pinterest.com/ideas/christmas-cookies-2026/945678901/');
+    const stats = computePinTaxonomySummaryStats(pinCategoryRows);
+    const standalone = pinCategoryRows.find((a) => a.term === 'Christmas Cookies 2026');
+    const unindexed = pinCategoryRows.find((a) => a.term === 'easy-xmas-cookies');
+    const zeroRow = pinCategoryRows.find((a) => a.term === 'Explicit Zero Term');
+    assert.equal(standalone.taxonomy_status, 'mapped');
+    assert.equal(standalone.breadcrumbs.length, 0);
+    assert.equal(standalone.idea_url, 'https://www.pinterest.com/ideas/christmas-cookies-2026/945678901/');
     assert.equal(standalone.search_volume, 7478);
     assert.equal(unindexed.search_volume, null, 'Legacy unverified 0 must become null (-> — in UI)');
     assert.equal(zeroRow.search_volume, 0, 'Explicit Pinterest 0 must stay numeric 0');
-    assert.equal(intel.total_search_volume, 7478);
+    assert.equal(stats.total_search_volume, 7478);
   });
 });
 

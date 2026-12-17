@@ -10,6 +10,7 @@ import { PINTEREST_CLAMP_VALUE, PINTEREST_CEILING_VALUE } from '../../core/pinte
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 
 /**
  * Persists the daily creator snapshot (with optional pin saves/repins rollups)
@@ -34,7 +35,8 @@ export async function persistCompetitorSyncArtifacts(sql, {
         SELECT COALESCE(SUM(ump.save_count), 0)::bigint AS total_saves, COALESCE(SUM(ump.repin_count), 0)::bigint AS total_repins
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-        WHERE cbp.competitor_id = ${updated.id};
+        WHERE cbp.competitor_id = ${updated.id}
+          AND ${liveMasterPinPredicateSql(sql, 'ump')};
       `;
       if (agg) {
         pinAgg.total_saves = Number(agg.total_saves || 0);

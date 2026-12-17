@@ -107,7 +107,7 @@ export async function listDomainsIntelligence(sql, {
   minPins = 1,
   sortBy = 'visibility',
   page = 1,
-  limit = 50,
+  limit = 10,
   allowedDomains = null
 } = {}) {
   const fId = folderId && !isNaN(Number(folderId)) ? Number(folderId) : null;
@@ -117,7 +117,7 @@ export async function listDomainsIntelligence(sql, {
   const pNum = Math.max(1, parseInt(page, 10) || 1);
   const allowedCount = Array.isArray(allowedDomains) ? allowedDomains.filter(Boolean).length : 0;
   const maxLim = allowedCount > 0 ? Math.min(20000, Math.max(MAX_DOMAIN_LIST_LIMIT, allowedCount)) : MAX_DOMAIN_LIST_LIMIT;
-  const lim = Math.max(1, Math.min(parseInt(limit, 10) || 50, maxLim));
+  const lim = Math.max(1, Math.min(parseInt(limit, 10) || 10, maxLim));
   const off = (pNum - 1) * lim;
   const searchPattern = search ? `%${escapeSqlLike(search)}%` : null;
   const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
@@ -210,7 +210,7 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
       const maxLim = normalizedAllowed.length > 0
         ? Math.min(20000, Math.max(MAX_DOMAIN_LIST_LIMIT, normalizedAllowed.length))
         : MAX_DOMAIN_LIST_LIMIT;
-      const limit = Math.max(1, Math.min(parseInt(options.limit, 10) || 50, maxLim));
+      const limit = Math.max(1, Math.min(parseInt(options.limit, 10) || 10, maxLim));
       const offset = (page - 1) * limit;
       const searchPattern = search ? `%${escapeSqlLike(search.toLowerCase())}%` : null;
       const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();

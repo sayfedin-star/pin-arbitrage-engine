@@ -168,8 +168,7 @@ export async function runPhase4BContractRegressions() {
   assert.equal(kwCalls.filter((c) => c.url.startsWith('/api/pins/100')).length, 1, 'changeTrajectoryRange must slice locally with 0 extra fetches');
   assert.deepEqual(Array.from(kw.visibleTrajectoryRows(), (r) => r.snapshot_date), ['2026-12-01', '2026-12-02']);
 
-  await kw.openVisualLens({ pin_id: '100' });
-  assert.ok(kwCalls.some((c) => c.url === '/api/keywords/visual-search?pin_id=100'));
+  assert.equal(typeof kw.openVisualLens, 'undefined', 'V6 retires standalone Visual Lens modal on keywords studio');
 
   kw.intakeForm.keywordsText = 'boho lamp';
   kw.intakeForm.capsule_mode = 'smart_compound';

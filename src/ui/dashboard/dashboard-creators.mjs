@@ -7,6 +7,7 @@ import { renderCreatorsLedgerView } from './creators-ledger-view.mjs';
 import { renderCreatorsProfileOverview } from './creators-profile-overview.mjs';
 import { renderCreatorsProfilePins } from './creators-profile-pins.mjs';
 import { renderCreatorsProfileUrls, renderCreatorsProfileBoards } from './creators-profile-boards.mjs';
+import { renderExpandableTextClamp } from '../shared/ssr-primitives.mjs';
 import {
   renderCreatorPreviewState,
   renderCreatorsAssignModal,
@@ -185,7 +186,15 @@ ${renderCreatorPreviewState()}
                   </div>
 
                   <template x-if="activeCreatorDetail?.profile?.bio">
-                    <p class="text-xs pae-muted pt-0.5 max-w-2xl line-clamp-2" x-text="decodeText(activeCreatorDetail.profile.bio)"></p>
+                    <div class="pt-0.5 max-w-2xl">
+                      ${renderExpandableTextClamp({
+                        textExpr: 'decodeText(activeCreatorDetail.profile.bio)',
+                        lines: 2,
+                        threshold: 140,
+                        stateVar: 'bioExpanded',
+                        className: 'text-xs pae-muted leading-relaxed'
+                      })}
+                    </div>
                   </template>
                 </div>
               </div>

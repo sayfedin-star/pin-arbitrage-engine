@@ -5,9 +5,7 @@
  * `keyword_serp_guest_unresolved` Holding Pen & Guest Displacement Persistence (`< 450 LOC`).
  */
 
-import { jsonbParam } from '../../db/client.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
-import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   decodeHtmlEntities,
   extractImageSignature,
@@ -16,6 +14,7 @@ import {
 } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/index.mjs';
+import { resolveGuestPinsFourTier } from '../pins/guest-pin-resolver.mjs';
 import { isCommercialOrAdPin, normalizeHostFromUrlOrDomain } from './displaced-helpers.mjs';
 import { extractPinTitle } from './analytics.mjs';
 
@@ -194,30 +193,9 @@ function stripPromotedAdMarkers(rawItem) {
   return cleaned;
 }
 
-function pickBestAuthMatch(matches, candidate) {
-  if (!Array.isArray(matches) || matches.length === 0) return null;
-  if (matches.length === 1) return matches[0];
-  const candDom = String(candidate.clean_domain || '').toLowerCase();
-  const candCreator = String(candidate.creator_username || '').toLowerCase();
-  const candDest = String(candidate.destination_url || '');
-  const ranked = [...matches].sort((a, b) => {
-    const aDomCr = (candDom && candCreator && a.clean_domain === candDom && a.creator_username === candCreator) ? 1 : 0;
-    const bDomCr = (candDom && candCreator && b.clean_domain === candDom && b.creator_username === candCreator) ? 1 : 0;
-    if (aDomCr !== bDomCr) return bDomCr - aDomCr;
-    const aDest = (candDest && a.destination_url === candDest) ? 1 : 0;
-    const bDest = (candDest && b.destination_url === candDest) ? 1 : 0;
-    if (aDest !== bDest) return bDest - aDest;
-    if (a.save_count !== b.save_count) return b.save_count - a.save_count;
-    return a.pin_id.localeCompare(b.pin_id);
-  });
-  return ranked[0];
-}
-
 /**
- * Resolves Guest `e1_*` candidates deterministically:
- *  - Tier 1: Auth pass in-memory signature dictionary (0 HTTP, 0 SQL; preserves `numeric_pin_id` + `raw_item`)
- *  - Tier 2: Indexed `universal_master_pins(image_signature)` lookup with multi-signal tie-breaking
- *  - Tier 3: Residual unmatched 32-hex signatures staged in `keyword_serp_guest_unresolved`
+ * Resolves Guest `e1_*` candidates deterministically via M1 4-Tier `resolveGuestPinsFourTier`:
+ *  - Direct numeric + Tier 0 Auth dict + Tier 1 Nested ID + Tier 2 PG16 `image_signature` + Tier 3 Pidgets
  */
 export async function resolveGuestCandidatesWithMultiSignal(sql, {
   workspaceId = 1,
@@ -227,123 +205,54 @@ export async function resolveGuestCandidatesWithMultiSignal(sql, {
   ignoredPinSet = new Set(),
   excludeIgnoredPins = true
 } = {}) {
-  const resolvedGuestPins = [];
-  const unresolvedGuestPins = [];
-  const signatureToPinId = new Map();
-  const needsDbLookup = [];
-  const resolvedByPinId = new Set();
+  const {
+    resolvedPins,
+    unresolvedPins,
+    signatureToPinId,
+    stats: tierStats
+  } = await resolveGuestPinsFourTier(guestCandidates, {
+    sql,
+    workspaceId,
+    keywordId,
+    authSignatureDict,
+    ignoredPinSet,
+    excludeIgnoredPins,
+    allowPidgetsWithoutRouter: true,
+    persistTier4: false
+  });
 
-  let tier1Resolved = 0;
-  let tier2Resolved = 0;
   let directNumeric = 0;
-
-  for (const cand of guestCandidates) {
-    if (cand.numeric_pin_id) {
-      if (excludeIgnoredPins && ignoredPinSet.has(cand.numeric_pin_id)) continue;
-      if (!resolvedByPinId.has(cand.numeric_pin_id)) {
-        resolvedByPinId.add(cand.numeric_pin_id);
-        resolvedGuestPins.push({ ...cand, pin_id: cand.numeric_pin_id, resolution_tier: 'direct_numeric' });
-        if (cand.image_signature) signatureToPinId.set(cand.image_signature, cand.numeric_pin_id);
-        directNumeric++;
-      }
-      continue;
-    }
-
-    const sig = cand.image_signature;
-    if (sig && authSignatureDict instanceof Map && authSignatureDict.has(sig)) {
-      const best = pickBestAuthMatch(authSignatureDict.get(sig), cand);
-      if (best && !(excludeIgnoredPins && ignoredPinSet.has(best.pin_id)) && !resolvedByPinId.has(best.pin_id)) {
-        resolvedByPinId.add(best.pin_id);
-        const resolvedRawItem = best.raw_item
-          ? stripPromotedAdMarkers(best.raw_item)
-          : (cand.raw_item ? { ...cand.raw_item, id: best.pin_id } : null);
-        resolvedGuestPins.push({
-          ...cand,
-          pin_id: best.pin_id,
-          numeric_pin_id: best.pin_id,
-          raw_item: resolvedRawItem,
-          resolution_tier: 'auth_page1_sig'
-        });
-        signatureToPinId.set(sig, best.pin_id);
-        tier1Resolved++;
-        continue;
-      }
-    }
-    if (sig && IMAGE_SIG_RE.test(sig)) {
-      needsDbLookup.push(cand);
-    }
-  }
-
-  if (needsDbLookup.length > 0 && typeof sql === 'function') {
-    const lookupPayload = needsDbLookup
-      .map((c) => ({
-        image_signature: c.image_signature,
-        clean_domain: c.clean_domain || '',
-        creator_username: c.creator_username || '',
-        destination_url: c.destination_url || ''
-      }))
-      .sort((a, b) => a.image_signature.localeCompare(b.image_signature));
-
-    const dbMatches = await sql`
-      SELECT DISTINCT ON (g.image_signature)
-        g.image_signature,
-        ump.pin_id
-      FROM jsonb_to_recordset(${jsonbParam(sql, lookupPayload)}) AS g(
-        image_signature text,
-        clean_domain text,
-        creator_username text,
-        destination_url text
-      )
-      JOIN universal_master_pins ump
-        ON ump.image_signature = g.image_signature
-       AND ump.image_signature IS NOT NULL
-       AND ump.image_signature <> ''
-       AND ${liveMasterPinPredicateSql(sql, 'ump')}
-      LEFT JOIN keyword_serp_positions ksp_cur
-        ON ksp_cur.workspace_id = ${workspaceId}
-       AND ksp_cur.keyword_id = ${keywordId}
-       AND ksp_cur.pin_id = ump.pin_id
-      ORDER BY
-        g.image_signature ASC,
-        (ksp_cur.pin_id IS NOT NULL) DESC,
-        (g.clean_domain <> '' AND LOWER(COALESCE(ump.clean_domain, '')) = LOWER(g.clean_domain)
-          AND g.creator_username <> '' AND LOWER(COALESCE(ump.creator_username, '')) = LOWER(g.creator_username)) DESC,
-        (g.destination_url <> '' AND ump.destination_url IS NOT NULL AND ump.destination_url = g.destination_url) DESC,
-        COALESCE(ump.save_count, -1) DESC,
-        ump.is_hydrated DESC,
-        ump.pin_id ASC;
-    `;
-
-    const dbSigMap = new Map((dbMatches || []).map((r) => [String(r.image_signature).toLowerCase(), String(r.pin_id)]));
-    for (const cand of needsDbLookup) {
-      const matchedPid = dbSigMap.get(cand.image_signature);
-      if (matchedPid) {
-        if (excludeIgnoredPins && ignoredPinSet.has(matchedPid)) continue;
-        if (!resolvedByPinId.has(matchedPid)) {
-          resolvedByPinId.add(matchedPid);
-          resolvedGuestPins.push({ ...cand, pin_id: matchedPid, resolution_tier: 'ump_signature_index' });
-          signatureToPinId.set(cand.image_signature, matchedPid);
-          tier2Resolved++;
-        }
-      } else {
-        unresolvedGuestPins.push(cand);
-      }
-    }
-  } else {
-    for (const cand of needsDbLookup) unresolvedGuestPins.push(cand);
-  }
+  const resolvedGuestPins = resolvedPins.map((p) => {
+    const tier = p.resolution_tier;
+    if (tier === 'direct_numeric') directNumeric += 1;
+    const mappedTier = tier === 'tier0_auth_dict'
+      ? 'auth_page1_sig'
+      : (tier === 'tier2_ump_sig' ? 'ump_signature_index' : tier);
+    const cleanedRawItem = tier === 'tier0_auth_dict' && p.raw_item
+      ? stripPromotedAdMarkers(p.raw_item)
+      : p.raw_item;
+    return {
+      ...p,
+      raw_item: cleanedRawItem,
+      resolution_tier: mappedTier
+    };
+  });
 
   return {
     resolvedGuestPins,
-    unresolvedGuestPins,
+    unresolvedGuestPins: unresolvedPins,
     signatureToPinId,
     stats: {
       total_guest_organic: guestCandidates.length,
       direct_numeric: directNumeric,
-      tier1_auth_sig_resolved: tier1Resolved,
-      tier2_db_sig_resolved: tier2Resolved,
+      tier0_auth_dict_resolved: tierStats.tier0_auth_dict_resolved,
+      tier1_nested_resolved: tierStats.tier1_nested_resolved,
+      tier2_ump_sig_resolved: tierStats.tier2_ump_sig_resolved,
+      tier3_pidgets_resolved: tierStats.tier3_pidgets_resolved,
+      tier1_auth_sig_resolved: tierStats.tier0_auth_dict_resolved,
+      tier2_db_sig_resolved: tierStats.tier2_ump_sig_resolved,
       resolved_count: resolvedGuestPins.length,
-      unresolved_count: unresolvedGuestPins.length
+      unresolved_count: unresolvedPins.length
     }
   };
 }

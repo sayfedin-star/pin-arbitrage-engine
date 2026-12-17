@@ -18,6 +18,7 @@ import {
   isSharedMultiTenantHost
 } from '../../domain/verified-domain-ownership.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
@@ -118,6 +119,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         WHERE ${effectiveFullSweep} = TRUE
           AND cbp.competitor_id = ${numericId}
           AND ump.pin_id ~ '^[0-9]{10,30}$'
+          AND ${liveMasterPinPredicateSql(sql, 'ump')}
         UNION ALL
         SELECT
           ump.pin_id, ump.destination_url, ump.clean_domain, ump.domain,
@@ -125,6 +127,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
           ump.created_at_pinterest, ump.is_product, 1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+          AND ${liveMasterPinPredicateSql(sql, 'ump')}
           AND ${visiblePinFilterSql}
           AND (
             (${cleanUsername} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername})
@@ -150,6 +153,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
       FROM universal_master_pins ump
       WHERE ${includeCuratorsInQuery} = TRUE
         AND ump.pin_id ~ '^[0-9]{10,30}$'
+        AND ${liveMasterPinPredicateSql(sql, 'ump')}
         AND ump.clean_domain IS NOT NULL
         AND ump.clean_domain <> ''
         AND ump.clean_domain = ANY(${verifiedDomains}::text[])

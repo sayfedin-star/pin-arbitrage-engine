@@ -9,6 +9,7 @@ import { fetchBoardsResource } from '../../core/pinterest/index.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { decodeWireBoardVase, decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
+import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
 import { getCompetitorBoards, recomputeBoardTotalsAndGains } from './boards-read-and-detail.mjs';
 import { getOrSyncBoardDetail } from './boards-detail.mjs';
 import {
@@ -44,9 +45,14 @@ export async function syncCompetitorBoards(sql, competitorId, username, cookie =
   }
 
   if (cleanUsername && isNaN(numericId) && (opts.autoCreate || opts.generateIfEmpty)) {
+    const nonBiz = await lookupCreatorNonBusinessCacheBatch(sql, [cleanUsername]);
+    const cached = nonBiz.get(cleanUsername);
+    if (cached && (String(cached.classification || '').toLowerCase() === 'personal' || cached.is_personal_account === true)) {
+      throw Object.assign(new Error(`@${cleanUsername} is a Pinterest Personal Account lacking business reach metrics.`), { status: 422, statusCode: 422, code: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE' });
+    }
     const [c] = await sql`
-      INSERT INTO competitor_profiles (username, display_name, updated_at)
-      VALUES (${cleanUsername}, ${cleanUsername}, NOW())
+      INSERT INTO competitor_profiles (username, display_name, profile_status, updated_at)
+      VALUES (${cleanUsername}, ${cleanUsername}, 'active', NOW())
       ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
       RETURNING id, username;
     `;

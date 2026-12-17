@@ -316,9 +316,9 @@ export async function runPillar3B2Zero404AndCampaignPickerTests() {
   assert.deepEqual(Array.from(app.filteredDossierArticles(), (a) => a.clean_slug), ['/zero-art', '/null-art']);
   assert.deepEqual(Array.from(app.filteredDossierKeywords(), (k) => k.keyword_name), ['kw-zero', 'kw-null']);
 
-  // Canonical %20-safe keyword links & Cmd+Click preservation
-  assert.equal(app.getKeywordHref('boho bedroom lamp'), '/keywords/boho-bedroom-lamp');
-  assert.equal(app.getKeywordHref('boho%20bedroom%20lamp'), '/keywords/boho-bedroom-lamp');
+  // Canonical %20-safe keyword links (preserving folder_id=42 context) & Cmd+Click preservation
+  assert.equal(app.getKeywordHref('boho bedroom lamp'), '/keywords/boho-bedroom-lamp?folder_id=42');
+  assert.equal(app.getKeywordHref('boho%20bedroom%20lamp'), '/keywords/boho-bedroom-lamp?folder_id=42');
   let openedDossier = 0;
   let prevented = 0;
   app.openDossier = () => { openedDossier++; };

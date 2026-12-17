@@ -9,6 +9,9 @@
  * - `--finalize`: Stage-2 consolidated domain back-sync, true folder summary & VPS cache invalidation.
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createSqlClient } from '../src/db/client.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/client.mjs';
 import { clampInt, parseBoolFlag } from './lib/fleet-matrix.mjs';
@@ -36,9 +39,11 @@ import {
   computeDynamicShardPlan
 } from './lib/taxonomy-manifest-planner.mjs';
 import { probePgWireHandshake } from './lib/db-ws-tunnel-client.mjs';
-import { withManagedDbTunnel } from './lib/db-managed-tunnel.mjs';
+import { resolveTunnelTransportTier, runTunnelCliLauncher } from './lib/db-ws-tunnel-launcher.mjs';
+import { ensureCloudflaredBinary } from './lib/db-cloudflared-binary.mjs';
 
 const VALID_MODES = new Set(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync']);
+const TUNNEL_LAUNCHER_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'lib/db-ws-tunnel-launcher.mjs');
 
 function parseOptionalBoundedInt(raw, minValue, label) {
   if (raw === undefined || raw === null) return null;
@@ -54,19 +59,65 @@ const parseOptionalPosInt = (raw) => parseOptionalBoundedInt(raw, 1, 'positive i
 const parseOptionalNonNegInt = (raw) => parseOptionalBoundedInt(raw, 0, 'non-negative integer');
 const resolvePgPoolMax = (env = process.env) => clampInt(env?.PG_POOL_MAX, 1, 1, 4);
 
+async function ensureDbBridgeForRun(dbUrl) {
+  const plan = resolveTunnelTransportTier({ env: process.env, databaseUrl: dbUrl });
+  if (plan.tier === 'direct') return { pid: null, pidFile: null };
+
+  const isTestEnv = (
+    String(process.env.NODE_ENV || '').trim().toLowerCase() === 'test' ||
+    String(process.env.ENVIRONMENT || '').trim().toLowerCase() === 'test' ||
+    Boolean(process.env.NODE_TEST_CONTEXT)
+  );
+
+  let targetHost = '127.0.0.1';
+  let targetPort = 5432;
+  try {
+    const parsed = new URL(dbUrl);
+    if (parsed.hostname) targetHost = parsed.hostname;
+    if (parsed.port) targetPort = Number(parsed.port) || 5432;
+  } catch (_) {}
+
+  if (await probePgWireHandshake(targetHost, targetPort, 2_500)) {
+    return { pid: null, pidFile: null };
+  }
+  if (plan.tier === 'unconfigured_loopback' && isTestEnv) {
+    return { pid: null, pidFile: null };
+  }
+
+  const launched = await runTunnelCliLauncher({
+    entryScriptPath: TUNNEL_LAUNCHER_PATH,
+    argv: [],
+    env: {
+      ...process.env,
+      DATABASE_URL: dbUrl,
+      PAE_TUNNEL_LISTEN_HOST: targetHost,
+      PAE_TUNNEL_LISTEN_PORT: String(targetPort)
+    },
+    ensureBinaryFn: ensureCloudflaredBinary,
+    probeFn: (host, port, timeoutMs) => probePgWireHandshake(host, port, Math.max(timeoutMs || 0, 2_500))
+  });
+  if (!launched || launched.exitCode !== 0) {
+    throw new Error(`DB bridge startup failed for ${targetHost}:${targetPort} (mode=${launched?.mode || 'unknown'}).`);
+  }
+  return { pid: launched.pid ?? null, pidFile: launched.pidFile ?? null };
+}
+
 async function withShortManagedSql(applicationName, taskFn) {
   const dbUrl = process.env.DATABASE_URL;
   if (!dbUrl) throw new Error(`DATABASE_URL environment variable is required for ${applicationName}.`);
-  return await withManagedDbTunnel(async () => {
-    const sql = createSqlClient(dbUrl, { applicationName: String(applicationName).slice(0, 63), max: resolvePgPoolMax() });
-    try {
-      return await taskFn(sql);
-    } finally {
-      await sql.end({ timeout: 2 }).catch(() => {});
+  const bridge = await ensureDbBridgeForRun(dbUrl);
+  const sql = createSqlClient(dbUrl, { applicationName: String(applicationName).slice(0, 63), max: resolvePgPoolMax() });
+  try {
+    return await taskFn(sql);
+  } finally {
+    await sql.end({ timeout: 2 }).catch(() => {});
+    if (bridge.pid) {
+      try { process.kill(bridge.pid, 'SIGTERM'); } catch (_) {}
     }
-  }, {
-    probePortFn: (host, port, timeoutMs) => probePgWireHandshake(host, port, Math.max(timeoutMs || 0, 2_500))
-  });
+    if (bridge.pidFile) {
+      try { fs.rmSync(bridge.pidFile, { force: true }); } catch (_) {}
+    }
+  }
 }
 
 async function emitStage0Outputs({ dueCount, hasDue, ranInline, shardCount, shards, manifestGzB64 }) {

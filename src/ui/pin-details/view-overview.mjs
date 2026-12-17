@@ -7,7 +7,6 @@
 import { renderPdIcon } from '../shared/svg-icons.mjs';
 
 export function getPinDetailsOverviewHtml() {
-  const okChip = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900 font-semibold';
   const warnChip = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg chip-rose text-rose-600 dark:text-rose-400 border font-semibold';
   const metaChip = 'pae-badge rounded-lg px-2.5 py-1 font-mono text-[11px]';
   const tfOn = 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs';
@@ -16,68 +15,31 @@ export function getPinDetailsOverviewHtml() {
       <!-- Executive Status & Creative Card -->
       <div class="pae-card p-5 sm:p-6 space-y-4">
 
-        <!-- Semantic Green/Red Status Chips (Icon + Short Label, Zero-404 Canonical Link) -->
-        <div class="flex items-center gap-2 flex-wrap text-xs">
-          <template x-if="!dossier?.creative?.is_repin && dossier?.creative?.is_canonical_root !== false">
-            <span class="${okChip}">
-              ${renderPdIcon('shield')}
-              <span>Original</span>
-            </span>
-          </template>
-          <template x-if="(dossier?.creative?.is_repin || dossier?.creative?.is_canonical_root === false) && !isCanonicalRoot() && canonicalPinId()">
-            <a
-              :href="getCanonicalPinHref()"
-              :target="canonicalHasDossier() ? null : '_blank'"
-              :rel="canonicalHasDossier() ? null : 'noopener noreferrer'"
-              class="${warnChip} chip-rose-link transition pd-f"
-              :title="canonicalHasDossier() ? ('Open canonical pin #' + canonicalPinId()) : ('Open canonical pin #' + canonicalPinId() + ' on Pinterest')"
-            >
-              ${renderPdIcon('repeat')}
-              <span class="pae-num" x-text="'Repin · #' + canonicalPinId()"></span>
-            </a>
-          </template>
-          <template x-if="(dossier?.creative?.is_repin || dossier?.creative?.is_canonical_root === false) && (isCanonicalRoot() || !canonicalPinId())">
-            <span class="${warnChip}">
-              ${renderPdIcon('repeat')}
-              <span>Repin</span>
-            </span>
-          </template>
-
-          <template x-if="!dossier?.creative?.is_linkless && dossier?.creative?.destination_url">
-            <span class="${okChip}">
-              ${renderPdIcon('link')}
-              <span>Direct Link</span>
-            </span>
-          </template>
-          <template x-if="dossier?.creative?.is_linkless || !dossier?.creative?.destination_url">
-            <span class="${warnChip}">
-              ${renderPdIcon('unlink')}
-              <span>Linkless</span>
-            </span>
-          </template>
-
-          <template x-if="dossier?.seo?.is_indexed_google">
-            <span class="${okChip}">
-              ${renderPdIcon('globe')}
-              <span>Google Indexed</span>
-            </span>
-          </template>
-          <template x-if="dossier?.seo && !dossier.seo.is_indexed_google">
-            <span class="${warnChip}">
-              ${renderPdIcon('ban')}
-              <span x-text="dossier?.seo?.noindex_reason ? ('Noindex · ' + dossier.seo.noindex_reason) : 'Not Indexed'"></span>
-            </span>
-          </template>
-          <template x-if="dossier?.creative?.is_deleted"><span class="${warnChip}">${renderPdIcon('ban')}<span>Removed · 404</span></span></template>
-
-          <template x-if="dossier?.creative?.has_ai_disclosure"><span class="${metaChip}"><span>AI Disclosure</span></span></template>
-          <template x-if="dossier?.creative?.is_carousel"><span class="${metaChip}"><span>Carousel</span></span></template>
-          <template x-if="dossier?.creative?.root_age_verified"><span class="${metaChip}"><span>Root Age Verified</span></span></template>
-        </div>
-
-        <!-- Creative Title & Description -->
+        <!-- Creative Title + (i) Technical Specs Popover (Media Format & Resolution Only) & Description -->
         <div class="space-y-2">
-          <h1 class="text-xl sm:text-2xl font-bold tracking-tight pae-text leading-tight" x-text="decodeText(dossier?.creative?.title || ('Pin #' + pinId))"></h1>
+          <div class="flex items-start justify-between gap-2">
+            <h1 class="text-xl sm:text-2xl font-bold tracking-tight pae-text leading-tight" x-text="decodeText(dossier?.creative?.title || ('Pin #' + pinId))"></h1>
+            <div class="flex items-center gap-1.5 shrink-0 pt-0.5">
+              <template x-if="dossier?.creative?.is_deleted"><span class="${warnChip} text-xs">${renderPdIcon('ban')}<span>Removed · 404</span></span></template>
+              <template x-if="dossier?.creative?.has_ai_disclosure"><span class="${metaChip}"><span>AI Disclosure</span></span></template>
+              <div class="relative" @mouseenter="openTechSpecsPopover()" @mouseleave="closeTechSpecsPopoverIfNotPinned()" @keydown.escape="closeTechSpecsPopover()" @click.outside="closeTechSpecsPopover()">
+                <button type="button" @click="toggleTechSpecsPopover()" @focus="openTechSpecsPopover()" :aria-expanded="techSpecsOpen ? 'true' : 'false'" aria-controls="pin-tech-specs-popover" aria-label="Technical specs" title="Technical specs" class="pae-icon-btn h-7 w-7 rounded-lg">
+                  <i data-lucide="info" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                </button>
+                <div id="pin-tech-specs-popover" role="region" aria-label="Technical specifications" x-show="techSpecsOpen" x-cloak class="absolute right-0 mt-1.5 w-60 z-30 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl space-y-2 text-[11px]">
+                  <div class="pd-lbl border-b pd-div pb-1.5">Technical Specs</div>
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="pd-m">Media Format</span>
+                    <span class="font-mono tabular-nums text-slate-800 dark:text-slate-200" x-text="getMediaFormatLabel()"></span>
+                  </div>
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="pd-m">Resolution &amp; Aspect</span>
+                    <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="getResolutionRatioText()"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
           <template x-if="dossier?.creative?.description">
             <p class="text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-sans font-normal" x-text="decodeText(dossier.creative.description)"></p>
           </template>
@@ -187,74 +149,97 @@ export function getPinDetailsOverviewHtml() {
           </template>
 
           <div id="annotations-intel-panel" x-show="annotationsIntelOpen && activeLiveTags().length > 0" class="pae-panel mt-2 overflow-hidden" x-cloak>
-            <div x-show="annotationsIntelLoading" class="p-3.5 space-y-2.5 animate-pulse" aria-busy="true" aria-label="Loading annotations intelligence">
-              <div class="h-4 w-48 rounded bg-slate-200 dark:bg-slate-800"></div>
-              <div class="h-8 w-full rounded bg-slate-200/70 dark:bg-slate-800/70"></div>
-              <div class="h-8 w-full rounded bg-slate-200/70 dark:bg-slate-800/70"></div>
-            </div>
-
-            <div x-show="!annotationsIntelLoading && annotationsIntelError" class="p-4 flex items-center justify-between gap-3 text-xs">
-              <span class="text-slate-700 dark:text-slate-300 truncate" x-text="annotationsIntelError"></span>
-              <button type="button" @click="loadAnnotationsIntel(true)" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold">Retry</button>
-            </div>
-
-            <div x-show="!annotationsIntelLoading && !annotationsIntelError && annotationsIntelData">
-              <div class="px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap border-b pae-border bg-slate-50 dark:bg-slate-900">
-                <div class="flex items-center gap-2 text-xs flex-wrap">
-                  <span class="text-[11px] font-medium pae-muted">Total Search Volume</span>
-                  <span class="pae-num font-bold text-sm pae-text" x-text="formatNumber(pinTaxFilteredIntelVolume())"></span>
-                  <span class="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
-                  <span class="pae-num text-[11px] pae-muted" x-text="formatAnnotationsIntelSummary()"></span>
-                </div>
-                <div class="flex items-center gap-1.5 shrink-0">
-                  <button type="button" @click="copyAllAnnotations()" class="pae-btn px-2.5 py-1 rounded-lg text-[11px]">Copy All</button>
-                  <button type="button" @click="loadAnnotationsIntel(true)" :disabled="annotationsIntelLoading" class="pae-btn px-2 py-1 rounded-lg text-[11px] disabled:opacity-50">Refresh</button>
-                </div>
+            <div class="px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap border-b pae-border bg-slate-50 dark:bg-slate-900">
+              <div class="flex items-center gap-2 text-xs flex-wrap">
+                <span class="text-[11px] font-medium pae-muted">Total Search Volume</span>
+                <span class="pae-num font-bold text-sm pae-text" x-text="formatNumber(pinTaxFilteredIntelVolume())"></span>
+                <span class="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
+                <span class="pae-num text-[11px] pae-muted" x-text="formatAnnotationsIntelSummary()"></span>
               </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" @click="copyAllAnnotations()" class="pae-btn px-2.5 py-1 rounded-lg text-[11px]">Copy All</button>
+              </div>
+            </div>
 
-              <div class="overflow-x-auto">
-                <table class="w-full text-left text-[11.5px] border-collapse">
-                  <thead class="bg-slate-100/70 dark:bg-slate-900 border-b pae-border pae-th text-[10px]">
-                    <tr>
-                      <th class="px-3 py-2 font-semibold whitespace-nowrap">Annotation</th>
-                      <th class="px-3 py-2 font-semibold text-right whitespace-nowrap">Search Volume</th>
-                      <th class="px-3 py-2 font-semibold whitespace-nowrap w-full">Category Tree</th>
-                      <th class="px-3 py-2 font-semibold text-right whitespace-nowrap">Link</th>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-[11.5px] border-collapse">
+                <thead class="bg-slate-100/70 dark:bg-slate-900 border-b pae-border pae-th text-[10px]">
+                  <tr>
+                    <th class="px-3 py-2 font-semibold whitespace-nowrap">Annotation (&le; 9)</th>
+                    <th class="px-3 py-2 font-semibold text-right whitespace-nowrap">Search Volume</th>
+                    <th class="px-3 py-2 font-semibold whitespace-nowrap w-full">Category Tree</th>
+                    <th class="px-3 py-2 font-semibold text-right whitespace-nowrap">Link</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-200/70 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                  <template x-for="row in filteredAnnotationsIntelRows()" :key="row.annotation">
+                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
+                      <td class="px-3 py-2 font-medium pae-text whitespace-nowrap max-w-[240px] truncate" x-text="decodeText(row.annotation)"></td>
+                      <td class="px-3 py-2 text-right pae-num font-semibold whitespace-nowrap">
+                        <span :class="(row.search_volume !== null && row.search_volume !== undefined) ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'" x-text="(row.search_volume !== null && row.search_volume !== undefined) ? formatNumber(row.search_volume) : formatPinTaxVolume(row.search_volume, row.taxonomy_status, Boolean(row.is_standalone || row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length) || row.mapped))"></span>
+                      </td>
+                      <td class="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-snug break-words">
+                        <template x-if="row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)">
+                          <span x-text="row.category_tree_text || row.category_tree.join(' > ')"></span>
+                        </template>
+                        <template x-if="!(row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)) && row.is_standalone">
+                          <a :href="safeUrl(row.link)" target="_blank" rel="noopener noreferrer" class="pae-badge rounded-md text-[10px] font-semibold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors pd-f" title="Standalone Pinterest Interest">Standalone</a>
+                        </template>
+                        <template x-if="!(row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)) && !row.is_standalone">
+                          <span class="pae-muted">&mdash;</span>
+                        </template>
+                      </td>
+                      <td class="px-3 py-2 text-right whitespace-nowrap">
+                        <a :href="safeUrl(row.link)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center w-6 h-6 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors" :aria-label="'Open ' + row.annotation + ' on Pinterest Ideas'">
+                          ${renderPdIcon('ext')}
+                        </a>
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody class="divide-y divide-slate-200/70 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                    <template x-for="row in filteredAnnotationsIntelRows()" :key="row.annotation + '_' + (row.annotation_id || '')">
-                      <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
-                        <td class="px-3 py-2 font-medium pae-text whitespace-nowrap max-w-[240px] truncate" x-text="decodeText(row.annotation)"></td>
-                        <td class="px-3 py-2 text-right pae-num font-semibold whitespace-nowrap">
-                          <span :class="(row.search_volume !== null && row.search_volume !== undefined) ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'" x-text="(row.search_volume !== null && row.search_volume !== undefined) ? formatNumber(row.search_volume) : formatPinTaxVolume(row.search_volume, row.taxonomy_status, Boolean(row.is_standalone || row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length) || row.mapped))"></span>
-                        </td>
-                        <td class="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-snug break-words">
-                          <template x-if="row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)">
-                            <span x-text="row.category_tree_text || row.category_tree.join(' > ')"></span>
-                          </template>
-                          <template x-if="!(row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)) && row.is_standalone">
-                            <a :href="safeUrl(row.standalone_url || row.link)" target="_blank" rel="noopener noreferrer" class="pae-badge rounded-md text-[10px] font-semibold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors pd-f" title="Standalone Pinterest Interest">Standalone</a>
-                          </template>
-                          <template x-if="!(row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)) && !row.is_standalone">
-                            <span class="pae-muted">&mdash;</span>
-                          </template>
-                        </td>
-                        <td class="px-3 py-2 text-right whitespace-nowrap">
-                          <a :href="safeUrl(row.link)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center w-6 h-6 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors" :aria-label="'Open ' + row.annotation + ' on Pinterest Ideas'">
-                            ${renderPdIcon('ext')}
-                          </a>
-                        </td>
-                      </tr>
-                    </template>
-                    <template x-if="filteredAnnotationsIntelRows().length === 0">
-                      <tr>
-                        <td colspan="4" class="px-3 py-4 text-center text-xs pae-muted" x-text="pinTaxTreeFilter ? 'No inspected annotations match the selected category branch.' : 'No stored annotations available to inspect for this pin.'"></td>
-                      </tr>
-                    </template>
-                  </tbody>
-                </table>
+                  </template>
+                  <template x-if="filteredAnnotationsIntelRows().length === 0">
+                    <tr>
+                      <td colspan="4" class="px-3 py-4 text-center text-xs pae-muted" x-text="pinTaxTreeFilter ? 'No stored annotations match the selected category branch.' : 'No stored annotations available for this pin.'"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Inline Winning Tag Pairs & Triplets (support >= 2 workspace pins) -->
+            <div class="px-3.5 py-2.5 border-t pae-border bg-slate-50/70 dark:bg-slate-950/60 space-y-2 text-[11px]" data-testid="pin-winning-tag-combos">
+              <div class="flex items-center justify-between gap-2">
+                <span class="pae-th text-[10px]">Winning Tag Pairs &amp; Triplets</span>
+                <span class="pae-num pae-muted text-[10px]">support &ge; 2 pins</span>
               </div>
+              <template x-if="(dossier?.seo?.winning_tag_pairs || []).length > 0 || (dossier?.seo?.winning_tag_triplets || []).length > 0">
+                <div class="space-y-1.5">
+                  <template x-if="(dossier?.seo?.winning_tag_pairs || []).length > 0">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <span class="text-[10px] font-mono uppercase pae-muted mr-1">Pairs</span>
+                      <template x-for="pair in (dossier?.seo?.winning_tag_pairs || [])" :key="(pair.tags || []).join('|')">
+                        <span class="pae-badge rounded-md inline-flex items-center gap-1.5">
+                          <span x-text="(pair.tags || []).join(' + ')"></span>
+                          <span class="pae-num font-semibold text-emerald-700 dark:text-emerald-400" x-text="pair.support + ' pins'"></span>
+                        </span>
+                      </template>
+                    </div>
+                  </template>
+                  <template x-if="(dossier?.seo?.winning_tag_triplets || []).length > 0">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <span class="text-[10px] font-mono uppercase pae-muted mr-1">Triplets</span>
+                      <template x-for="tri in (dossier?.seo?.winning_tag_triplets || [])" :key="(tri.tags || []).join('|')">
+                        <span class="pae-badge rounded-md inline-flex items-center gap-1.5">
+                          <span x-text="(tri.tags || []).join(' + ')"></span>
+                          <span class="pae-num font-semibold text-emerald-700 dark:text-emerald-400" x-text="tri.support + ' pins'"></span>
+                        </span>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+              </template>
+              <template x-if="(dossier?.seo?.winning_tag_pairs || []).length === 0 && (dossier?.seo?.winning_tag_triplets || []).length === 0">
+                <div class="pae-muted">No workspace tag pairs or triplets with support &ge; 2 pins detected yet for these annotations.</div>
+              </template>
             </div>
           </div>
         </div>

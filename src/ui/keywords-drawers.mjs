@@ -11,7 +11,6 @@ import {
   renderPinDossierTextBlock,
   renderPinDossierKpiGrid
 } from './pin-dossier-drawer.mjs';
-import { getKeywordsLensAndFolderModalsHtml } from './keywords/keywords-lens-modals.mjs';
 
 const COPY_BTN = 'px-2 py-1 rounded-lg text-[11px] font-medium kw-btn kw-rf';
 const HDR_NAV = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-btn disabled:opacity-40 kw-rf';
@@ -139,9 +138,6 @@ export function getKeywordDrawersAndModalsHtml() {
                 <span class="kw-m">Created:</span><span class="font-semibold kw-i" x-text="formatPinCreated(_p())"></span>
                 <template x-if="formatPinAge(_p())"><span class="text-[10px] kw-m" x-text="'('+formatPinAge(_p())+')'"></span></template>
               </div>
-              <template x-if="dossierData?.seo?.is_indexed_google!==undefined">
-                <div class="px-2.5 py-1 rounded-lg font-semibold kw-p"><span x-text="dossierData.seo.is_indexed_google?'Google Indexed':'Google Noindex'"></span></div>
-              </template>
             </div>
           </div>
 
@@ -195,14 +191,9 @@ export function getKeywordDrawersAndModalsHtml() {
             </div>
           </div>
 
-          <div class="pt-1">
-            <button type="button" @click="openVisualLens(_p())" class="w-full py-2.5 rounded-xl kw-pri text-xs font-semibold inline-flex items-center justify-center gap-2 kw-rf"><i data-lucide="camera" class="w-4 h-4" aria-hidden="true"></i><span>Visual Similarity Lens</span></button>
-          </div>
     `
   });
 
   return `  ${pinInspectorDrawerHtml}
-
-${getKeywordsLensAndFolderModalsHtml()}
 `;
 }

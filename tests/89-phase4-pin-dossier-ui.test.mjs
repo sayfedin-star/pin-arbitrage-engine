@@ -58,10 +58,17 @@ describe('89.1 — Pin Dossier Bare Byte Ceiling (<= 172,000 B), Single-Button-P
     assert.ok(intelHtml.includes('data-testid="origin-creator-card"'));
     assert.ok(pinHtml.includes('data-testid="pin-track-creator-modal"'));
 
-    // Every Quick Peek 50 trigger on Pin Dossier attribution cards is wrapped in a non-personal guard
-    assert.ok(intelHtml.includes('<template x-if="!isSavedByPersonalAccount()"><button type="button" @click="openCreatorVisualFeed(getSavedByUsername()'));
-    assert.ok(intelHtml.includes('<template x-if="!getDistinctOriginCreator()?.is_personal_account"><button type="button" @click="openCreatorVisualFeed(getDistinctOriginCreator().username'));
-    assert.ok(intelHtml.includes('<template x-if="!getOfficialDomainOwner()?.is_personal_account"><button type="button" @click="openCreatorVisualFeed(getOfficialDomainOwner().username'));
+    // Every Quick Peek 50 trigger on Pin Dossier attribution cards is wrapped in renderCreatorActionBar non-personal guard
+    assert.ok(intelHtml.includes('<template x-if="!(isSavedByPersonalAccount())"><button type="button" @click="openCreatorVisualFeed(getSavedByUsername()'));
+    assert.ok(intelHtml.includes('<template x-if="!(getDistinctOriginCreator()?.is_personal_account)"><button type="button" @click="openCreatorVisualFeed(getDistinctOriginCreator().username'));
+    assert.ok(intelHtml.includes('<template x-if="!(getOfficialDomainOwner()?.is_personal_account)"><button type="button" @click="openCreatorVisualFeed(getOfficialDomainOwner().username'));
+
+    // Unified Sync Live Pin, Google Indexed removal, 3-role attribution cards & 10/25/50 Related pagination
+    assert.ok(pinHtml.includes('triggerLiveDeepSync()') && pinHtml.includes('Sync Live Pin'));
+    assert.equal(pinHtml.includes('Google Indexed'), false);
+    assert.ok(intelHtml.includes('Saved by') && intelHtml.includes('Origin Creator') && intelHtml.includes('Official Domain Owner · Claimed'));
+    assert.ok(intelHtml.includes('getCreatorProfileUrlFor(') && intelHtml.includes('externalPinterestProfileUrl('));
+    assert.ok(pinHtml.includes('value="10"') && pinHtml.includes('value="25"') && pinHtml.includes('value="50"'));
 
     // Removed · 404 inline red badges on Saved by, Origin Creator & Official Domain Owner
     assert.ok(intelHtml.includes('data-testid="saved-by-removed-404-badge"'));
@@ -120,18 +127,18 @@ describe('89.2 — Pillar 4-2.1: Untruncated 100-Tag Visual Annotations, SEO Lea
     });
     const app = rig.appInstance;
 
-    // 100 tags rendered across activeLiveTags, visibleLiveTags, taxonomy bubbles, and copyAllAnnotations
-    const tags100 = Array.from({ length: 100 }, (_, i) => `Artisan Tag ${i + 1}`);
+    // Kernel 5: <= 9 tags rendered across activeLiveTags, visibleLiveTags, taxonomy bubbles
+    const tags12 = Array.from({ length: 12 }, (_, i) => `Artisan Tag ${i + 1}`);
     app._applyDossierData({
       success: true,
       pin_id: '900000001234',
       creative: {
-        title: '100-Tag Pin',
-        visual_annotations: tags100,
+        title: '9-Tag Kernel 5 Pin',
+        visual_annotations: tags12,
         deep_dna_checked_at: '2026-12-08T00:00:00.000Z'
       },
       seo: {
-        pin_category_rows: tags100.map((term, i) => ({
+        pin_category_rows: tags12.slice(0, 9).map((term, i) => ({
           term,
           recurrence_count: 1,
           taxonomy_status: 'mapped',
@@ -140,9 +147,9 @@ describe('89.2 — Pillar 4-2.1: Untruncated 100-Tag Visual Annotations, SEO Lea
         }))
       }
     });
-    assert.equal(app.activeLiveTags().length, 100);
-    assert.equal(app.visibleLiveTags().length, 100);
-    assert.equal(app.pinTaxBubbles[0].tag_count, 100);
+    assert.equal(app.activeLiveTags().length, 9);
+    assert.equal(app.visibleLiveTags().length, 9);
+    assert.equal(app.pinTaxBubbles[0].tag_count, 9);
     assert.ok(app.formatVisionTagsStage1Status().startsWith('Stage-1 checked '));
 
     // 0-tag Stage-1 lifecycle statuses: unchecked -> 7d pending -> 7d eligible -> 7d retry completed

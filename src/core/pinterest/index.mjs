@@ -9,7 +9,6 @@ export {
   CANONICAL_FINGERPRINT,
   formatPinterestAuthCookie,
   getStandardPinterestHeaders,
-  PINTEREST_PAGE_HEADERS,
   randomJitterMs,
   sleep,
   CircuitBreakerOpenError,
@@ -20,8 +19,14 @@ export {
   resolvePinterestCircuitBreaker,
   resolveDispatcherAndFetch,
   setDefaultDispatcher,
-  pinterestFetch
+  pinterestFetch,
+  pinterestRequestJson
 } from './client.mjs';
+
+export {
+  extractPwsInitialProps,
+  collectPinsFromSsrTree
+} from './pin-ssr-tree.mjs';
 
 export {
   AimdConcurrencyController,

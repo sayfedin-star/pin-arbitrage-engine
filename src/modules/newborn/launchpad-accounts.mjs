@@ -7,6 +7,7 @@
 
 import { Semaphore, sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { invalidateWorkspaceEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
@@ -67,6 +68,7 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
     JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
     WHERE wnp.workspace_id = ${wid}
       AND wnp.pin_id = ANY(${cleanIds}::text[])
+      AND ${liveMasterPinPredicateSql(sql, 'ump')}
     ORDER BY wnp.pin_id ASC;
   `;
 
@@ -85,6 +87,8 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
   const fetchImpl = routerOptions.fetchImpl || (typeof env?.NEWBORN_FETCH_IMPL === 'function' ? env.NEWBORN_FETCH_IMPL : undefined);
   const router = new NewbornCookieRouter({
     rawCookie: '',
+    sql,
+    workspaceId: wid,
     ...routerOptions,
     ...(fetchImpl ? { fetchImpl } : {})
   });

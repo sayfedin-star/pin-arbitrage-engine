@@ -35,7 +35,6 @@ import {
   domainIntelligenceCache,
   creatorIntelligenceCache,
   searchAutocompleteCache,
-  visualLensCache,
   pulseMemoryCache,
   workspacesListCache,
   workspaceSettingsBootstrapCache
@@ -386,11 +385,11 @@ describe('PR #13 Track 1 — Atomic Multi-Scope Cache Invalidation, Epoch Cohere
     await invalidateEdgeCache();
 
     const expectations = [
-      { scope: 'creators', expectedDeps: ['creators', 'watchlist', 'pins', 'folders', 'visual_lens', 'search'] },
-      { scope: 'domains', expectedDeps: ['domains', 'folders', 'pulse', 'pins', 'visual_lens', 'search'] },
+      { scope: 'creators', expectedDeps: ['creators', 'watchlist', 'pins', 'folders', 'search'] },
+      { scope: 'domains', expectedDeps: ['domains', 'folders', 'pulse', 'pins', 'search'] },
       { scope: 'keywords', expectedDeps: ['keywords', 'folders', 'taxonomy', 'search'] },
       { scope: 'folders', expectedDeps: ['folders', 'taxonomy', 'search'] },
-      { scope: 'pins', expectedDeps: ['pins', 'visual_lens', 'folders', 'search'] }
+      { scope: 'pins', expectedDeps: ['pins', 'folders', 'search'] }
     ];
 
     let ws1SearchEdgeFetches = 0;
@@ -400,7 +399,6 @@ describe('PR #13 Track 1 — Atomic Multi-Scope Cache Invalidation, Epoch Cohere
         _resetCacheEpochsForTest();
         searchAutocompleteCache.set('ws:1:search:oak', { ws: 1 });
         searchAutocompleteCache.set('ws:2:search:oak', { ws: 2 });
-        visualLensCache.set('ws:1:pin:777', { ws: 1 });
         crossoverCache.set('ws:1:folder:9', { ws: 1 });
         pulseMemoryCache.set('ws:1:pulse:all:24h', { ws: 1 });
         campaignTaxonomyCache.set('ws:1:folder:9:tax', { ws: 1 });

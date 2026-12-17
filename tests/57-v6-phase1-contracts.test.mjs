@@ -32,16 +32,16 @@ import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-
 import { TEST_API_KEY, TEST_SHIELD_PIN, createMockSql, makeTestApp, loginTestSession, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
 describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
-  it('1. enforces 100-tag MAX_VISUAL_ANNOTATION_TAGS default and invalid maxItems fallback', () => {
-    assert.equal(MAX_VISUAL_ANNOTATION_TAGS, 100);
-    const rawTags = Array.from({ length: 125 }, (_, i) => `Decor Tag ${i + 1}`);
+  it('1. enforces 9-tag MAX_VISUAL_ANNOTATION_TAGS default and invalid maxItems fallback', () => {
+    assert.equal(MAX_VISUAL_ANNOTATION_TAGS, 9);
+    const rawTags = Array.from({ length: 20 }, (_, i) => `Decor Tag ${i + 1}`);
     const sanitized = sanitizeVisualAnnotations(rawTags);
-    assert.deepEqual([sanitized.length, sanitized[0], sanitized[99]], [100, 'Decor Tag 1', 'Decor Tag 100']);
+    assert.deepEqual([sanitized.length, sanitized[0], sanitized[8]], [9, 'Decor Tag 1', 'Decor Tag 9']);
     assert.deepEqual([
       sanitizeVisualAnnotations(rawTags, { maxItems: 0 }).length,
       sanitizeVisualAnnotations(rawTags, { maxItems: Number.NaN }).length,
-      sanitizeVisualAnnotations(rawTags, { maxItems: 12 }).length
-    ], [100, 100, 12]);
+      sanitizeVisualAnnotations(rawTags, { maxItems: 5 }).length
+    ], [9, 9, 5]);
   });
 
   it('2. lazily creates default safe fetch agent and closes idempotently', async () => {

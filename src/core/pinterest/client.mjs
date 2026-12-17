@@ -2,340 +2,282 @@
  * src/core/pinterest/client.mjs
  *
  * Canonical Core Pinterest Two-Zone Client, 4-Host Isolated Circuit Breakers,
- * Live AIMD Concurrency Gating & Undici-ABI-Safe Per-Origin Dispatcher Resolver.
- * Maintains zero static dependency on `undici` so edge bundles remain lightweight.
- *
- * Two-Zone Cookie Hygiene:
- * - ZERO_COOKIE (default): strips ALL Cookie and X-CSRFToken headers completely.
- * - AUTH_COOKIE (Zone-A opt-in): preserves `_auth=1` session tokens via `formatPinterestAuthCookie`,
- *   omits Cookie cleanly when empty, and never trips IP-ban breakers or AIMD on HTTP 401/412.
+ * Live AIMD Concurrency Gating, Undici-ABI-Safe Per-Origin Dispatcher Resolver,
+ * and Unified `pinterestFetch` / `pinterestRequestJson` (`< 420 LOC`, zero SQL / `src/modules/`).
  */
 
-import {
-  CircuitBreaker,
-  CircuitBreakerOpenError,
-  globalPinterestCircuitBreaker
-} from '../../lib/circuit-breaker.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { globalPinterestAimdController } from './aimd-controller.mjs';
 import {
-  globalPidgetsCircuitBreaker,
-  globalTrendsCircuitBreaker,
-  globalPinterestApiCircuitBreaker,
-  resolvePinterestCircuitBreaker,
-  formatPinterestAuthCookie,
-  CANONICAL_FINGERPRINT,
-  PINTEREST_PAGE_HEADERS,
-  getStandardPinterestHeaders,
-  getPinterestXhrHeaders,
-  randomJitterMs,
-  sleep,
-  exponentialBackoffWithFullJitter,
-  parseRetryAfterSeconds,
-  resolveEffectiveZoneForUrl,
-  normalizeHeadersToPlainObject,
-  isTimeoutError,
-  mergeHeadersCaseInsensitive,
-  enforceCookieZoneHeaders,
-  isTrendsTermImagesUrl,
-  isPidgetsWidgetHostUrl
+  PinterestCircuitBreaker, CircuitBreakerOpenError, globalPinterestCircuitBreaker
+} from './circuit-breaker-hosts.mjs';
+import {
+  COOKIE_ZONES, ENDPOINT_BOUNDARY_RULES, CANONICAL_FINGERPRINT,
+  globalPidgetsCircuitBreaker, globalTrendsCircuitBreaker, globalPinterestApiCircuitBreaker,
+  resolvePinterestCircuitBreaker, isBreakerExemptResponse, isTimeoutError,
+  formatPinterestAuthCookie, getStandardPinterestHeaders, getPinterestXhrHeaders,
+  buildBaseXhrHeaders, extractRetryAfterHeader, stripAllCookiesFromHeaders,
+  resolveUrlCookieZone, randomJitterMs, sleep, exponentialBackoffWithFullJitter,
+  parseRetryAfterSeconds, resolveEffectiveZoneForUrl, normalizeHeadersToPlainObject,
+  mergeHeadersCaseInsensitive, enforceCookieZoneHeaders
 } from './client-transport.mjs';
 
 const INITIAL_GLOBAL_FETCH = globalThis.fetch;
 
 export {
-  CircuitBreaker as PinterestCircuitBreaker,
-  CircuitBreakerOpenError,
-  globalPinterestCircuitBreaker,
-  globalPidgetsCircuitBreaker,
-  globalTrendsCircuitBreaker,
-  globalPinterestApiCircuitBreaker,
-  resolvePinterestCircuitBreaker,
-  formatPinterestAuthCookie,
-  CANONICAL_FINGERPRINT,
-  PINTEREST_PAGE_HEADERS,
-  getStandardPinterestHeaders,
-  getPinterestXhrHeaders,
-  randomJitterMs,
-  sleep,
-  exponentialBackoffWithFullJitter,
-  parseRetryAfterSeconds
+  PinterestCircuitBreaker, CircuitBreakerOpenError,
+  globalPinterestCircuitBreaker, globalPidgetsCircuitBreaker,
+  globalTrendsCircuitBreaker, globalPinterestApiCircuitBreaker,
+  resolvePinterestCircuitBreaker, formatPinterestAuthCookie,
+  CANONICAL_FINGERPRINT, getStandardPinterestHeaders, getPinterestXhrHeaders,
+  randomJitterMs, sleep, exponentialBackoffWithFullJitter, parseRetryAfterSeconds
 };
 
 let globalDefaultDispatcher = null;
-
-export function setDefaultDispatcher(dispatcher) {
-  globalDefaultDispatcher = dispatcher;
-}
-
+export function setDefaultDispatcher(dispatcher) { globalDefaultDispatcher = dispatcher; }
 export function getDefaultDispatcher(url = null) {
-  if (
-    globalDefaultDispatcher &&
-    url &&
-    typeof globalDefaultDispatcher.getDispatcherForOrigin === 'function'
-  ) {
+  if (globalDefaultDispatcher && url && typeof globalDefaultDispatcher.getDispatcherForOrigin === 'function') {
     return globalDefaultDispatcher.getDispatcherForOrigin(url);
   }
   return globalDefaultDispatcher;
 }
 
-/**
- * Resolves the ABI-matched `{ fetchFn, effectiveDispatcher }` pair for a URL.
- * Guarantees `undici@8` `Pool`/`Agent` dispatchers always execute via their paired
- * `undici.fetch` (never crashing Node's bundled `globalThis.fetch` with
- * `invalid onRequestStart method`), while always honoring explicit `fetchImpl`
- * overrides and mocked `globalThis.fetch` in unit tests.
- */
 export function resolveDispatcherAndFetch(url, { dispatcher = undefined, fetchImpl = undefined } = {}) {
   const rawDispatcher = dispatcher !== undefined ? dispatcher : globalDefaultDispatcher;
-  const effectiveDispatcher = (
-    rawDispatcher &&
-    typeof rawDispatcher.getDispatcherForOrigin === 'function'
-  )
+  const effectiveDispatcher = (rawDispatcher && typeof rawDispatcher.getDispatcherForOrigin === 'function')
     ? rawDispatcher.getDispatcherForOrigin(url)
     : rawDispatcher;
-
-  const hasCustomFetchImpl = (
-    typeof fetchImpl === 'function' &&
-    fetchImpl !== INITIAL_GLOBAL_FETCH &&
-    fetchImpl !== globalThis.fetch
-  );
-  const isGlobalFetchMocked = globalThis.fetch !== INITIAL_GLOBAL_FETCH;
-
-  if (hasCustomFetchImpl) {
-    return { fetchFn: fetchImpl, effectiveDispatcher };
-  }
-  if (isGlobalFetchMocked) {
-    return { fetchFn: globalThis.fetch, effectiveDispatcher: null };
-  }
-  if (effectiveDispatcher && typeof effectiveDispatcher.fetch === 'function') {
-    return { fetchFn: effectiveDispatcher.fetch, effectiveDispatcher };
-  }
-  if (rawDispatcher && typeof rawDispatcher.fetch === 'function') {
-    return { fetchFn: rawDispatcher.fetch, effectiveDispatcher };
-  }
+  const hasCustomFetchImpl = typeof fetchImpl === 'function' && fetchImpl !== INITIAL_GLOBAL_FETCH && fetchImpl !== globalThis.fetch;
+  if (hasCustomFetchImpl) return { fetchFn: fetchImpl, effectiveDispatcher };
+  if (globalThis.fetch !== INITIAL_GLOBAL_FETCH) return { fetchFn: globalThis.fetch, effectiveDispatcher: null };
+  if (effectiveDispatcher && typeof effectiveDispatcher.fetch === 'function') return { fetchFn: effectiveDispatcher.fetch, effectiveDispatcher };
+  if (rawDispatcher && typeof rawDispatcher.fetch === 'function') return { fetchFn: rawDispatcher.fetch, effectiveDispatcher };
   return { fetchFn: globalThis.fetch, effectiveDispatcher };
 }
 
-/**
- * Resilient zone-enforced fetcher for Pinterest endpoints.
- * Enforces ZERO_COOKIE / AUTH_COOKIE rules (including strict ZERO_COOKIE stripping of
- * Cookie and X-CSRFToken on public resources), gates live concurrency via per-host AIMD,
- * auto-routes per-host CircuitBreakers with RAII HALF_OPEN probe cleanup,
- * propagates Retry-After headers, and pairs per-origin Undici pools with their matching fetch.
- *
- * @param {string} url
- * @param {object} [options]
- * @returns {Promise<Response>}
- */
+async function applyAuthHooksAfterResponse(response, { url, authHooks, authState }) {
+  const status = Number(response?.status || 0);
+  const retryAfter = extractRetryAfterHeader(response);
+  if (status === 401) {
+    if (authState) { authState.degraded = true; authState.degradedReason = 'HTTP_401'; authState.consecutive412Count = 0; }
+    await authHooks?.onAuthExpired?.({ status: 401, reason: 'HTTP 401 session expired', url });
+  } else if (status === 412) {
+    if (typeof authHooks?.onAuthFailure === 'function') {
+      const hookRes = await authHooks.onAuthFailure({ status: 412, url, retryAfter });
+      if (hookRes?.tripped && !hookRes?.handledExpiry) {
+        await authHooks?.onAuthExpired?.({ status: 412, reason: 'HTTP 412 login required (3 consecutive)', url });
+      }
+    } else if (authState) {
+      authState.consecutive412Count = (authState.consecutive412Count || 0) + 1;
+      if (authState.consecutive412Count >= 3) {
+        authState.degraded = true;
+        authState.degradedReason = 'HTTP_412';
+        await authHooks?.onAuthExpired?.({ status: 412, reason: 'HTTP 412 login required (3 consecutive)', url });
+      }
+    }
+  } else if ((status === 429 || status === 403) && !isBreakerExemptResponse(url, status, 'AUTH_COOKIE')) {
+    const retryAfterSec = parseRetryAfterSeconds(retryAfter, 180);
+    if (authState) authState.cooldownUntilMs = Math.max(authState.cooldownUntilMs || 0, Date.now() + (retryAfterSec * 1000));
+    await authHooks?.onAuthCooldown?.({ status, retryAfterSec, retryAfter, url });
+  } else if (status >= 200 && status < 300) {
+    if (authState) authState.consecutive412Count = 0;
+    await authHooks?.onAuthSuccess?.({ status, url });
+  }
+}
+
+function buildTimeoutControl(effectiveTimeoutMs, callerSignal) {
+  if (typeof AbortSignal?.timeout === 'function') {
+    const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
+    if (!callerSignal) return { signal: timeoutSignal, cleanup() {} };
+    if (typeof AbortSignal?.any === 'function') return { signal: AbortSignal.any([callerSignal, timeoutSignal]), cleanup() {} };
+  }
+  const controller = new AbortController();
+  const fallbackTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), effectiveTimeoutMs);
+  if (typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
+  let externalAbortListener = null;
+  if (callerSignal) {
+    externalAbortListener = () => controller.abort(callerSignal.reason);
+    callerSignal.addEventListener('abort', externalAbortListener, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cleanup() {
+      clearTimeout(fallbackTimer);
+      if (callerSignal && externalAbortListener) callerSignal.removeEventListener('abort', externalAbortListener);
+    }
+  };
+}
+
+function isDispatcherMismatchError(err) {
+  return Boolean(
+    err?.name === 'InvalidArgumentError' || err?.code === 'UND_ERR_INVALID_ARG' ||
+    err?.cause?.name === 'InvalidArgumentError' || err?.cause?.code === 'UND_ERR_INVALID_ARG' ||
+    String(err?.message || '').toLowerCase().includes('invalid dispatcher') ||
+    String(err?.cause?.message || '').toLowerCase().includes('invalid dispatcher')
+  );
+}
+
 export async function pinterestFetch(url, options = {}) {
   const {
-    timeoutMs: rawTimeoutMs = 15000,
-    signal: callerSignal,
-    circuitBreaker = undefined,
-    dispatcher = undefined,
-    skipCircuitBreaker = false,
-    zone = 'ZERO_COOKIE',
-    cookie = '',
-    headers: incomingHeaders = {},
-    aimdController = globalPinterestAimdController,
-    ...restInit
+    timeoutMs: rawTimeoutMs = 15000, signal: callerSignal, circuitBreaker = undefined,
+    dispatcher = undefined, fetchImpl = undefined, skipCircuitBreaker = false,
+    zone = 'ZERO_COOKIE', cookie = '', headers: incomingHeaders = {},
+    aimdController = globalPinterestAimdController, authHooks = null, authState = null, ...restInit
   } = options;
 
   const effectiveZone = resolveEffectiveZoneForUrl(url, zone);
   const parsedTimeout = Number(rawTimeoutMs);
-  const effectiveTimeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0
-    ? Math.min(60000, Math.max(500, Math.round(parsedTimeout)))
-    : 15000;
+  const effectiveTimeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? Math.min(60000, Math.max(500, Math.round(parsedTimeout))) : 15000;
+  if (callerSignal?.aborted) throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
 
-  if (callerSignal?.aborted) {
-    throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
-  }
-
-  // 1. Auto-route per-host Circuit Breaker (preserve explicit null to disable breaker)
-  const resolvedBreaker = circuitBreaker === undefined
-    ? resolvePinterestCircuitBreaker(url)
-    : circuitBreaker;
+  const resolvedBreaker = circuitBreaker === undefined ? resolvePinterestCircuitBreaker(url) : circuitBreaker;
   const activeBreaker = (!skipCircuitBreaker && resolvedBreaker) ? resolvedBreaker : null;
+  if (activeBreaker?.isOpen?.()) throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
 
-  // Non-mutating fast pre-check before entering AIMD concurrency queue
-  if (activeBreaker && typeof activeBreaker.isOpen === 'function' && activeBreaker.isOpen()) {
-    throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
-  }
-
-  // 2. Normalize Headers & strictly enforce ZERO_COOKIE / AUTH_COOKIE zone rules
-  const outgoingHeaders = enforceCookieZoneHeaders(
-    mergeHeadersCaseInsensitive({}, normalizeHeadersToPlainObject(incomingHeaders)),
-    { zone: effectiveZone, cookie, url, method: restInit.method }
-  );
-  const hasAuthCookieHeader = Boolean(
-    effectiveZone === 'AUTH_COOKIE' &&
-    Object.keys(outgoingHeaders).some((k) => k.toLowerCase() === 'cookie' && String(outgoingHeaders[k] || '').trim().length > 0)
-  );
-  const aimdLane = aimdController?.resolveAimdLane
-    ? aimdController.resolveAimdLane(url, hasAuthCookieHeader)
-    : url;
+  const outgoingHeaders = enforceCookieZoneHeaders(mergeHeadersCaseInsensitive({}, normalizeHeadersToPlainObject(incomingHeaders)), { zone: effectiveZone, cookie, url, method: restInit.method });
+  const hasAuthCookieHeader = Boolean(effectiveZone === 'AUTH_COOKIE' && Object.keys(outgoingHeaders).some((k) => k.toLowerCase() === 'cookie' && String(outgoingHeaders[k] || '').trim().length > 0));
+  const aimdLane = aimdController?.resolveAimdLane ? aimdController.resolveAimdLane(url, hasAuthCookieHeader) : url;
 
   const execNetwork = async () => {
-    if (callerSignal?.aborted) {
-      throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
-    }
-
-    if (aimdLane === 'www_auth' && aimdController?.paceAuthRequest) {
-      await aimdController.paceAuthRequest(aimdLane, { signal: callerSignal });
-    }
-
-    // Acquire breaker permit AFTER AIMD slot is granted (prevents starving HALF_OPEN probes)
-    if (activeBreaker && !activeBreaker.canExecute()) {
-      throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
-    }
+    if (callerSignal?.aborted) throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
+    if (aimdLane === 'www_auth' && aimdController?.paceAuthRequest) await aimdController.paceAuthRequest(aimdLane, { signal: callerSignal });
+    if (activeBreaker && !activeBreaker.canExecute()) throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
 
     let probeSettled = false;
-    let signal = callerSignal;
-    let fallbackTimer = null;
-    let externalAbortListener = null;
-
+    const { signal, cleanup } = buildTimeoutControl(effectiveTimeoutMs, callerSignal);
     try {
-      // Composable Timeout + External AbortSignal Guard started inside AIMD slot (true wire timeout)
-      if (typeof AbortSignal?.timeout === 'function') {
-        const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
-        if (callerSignal && typeof AbortSignal?.any === 'function') {
-          signal = AbortSignal.any([callerSignal, timeoutSignal]);
-        } else if (!callerSignal) {
-          signal = timeoutSignal;
-        } else {
-          const controller = new AbortController();
-          fallbackTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), effectiveTimeoutMs);
-          if (typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
-          externalAbortListener = () => controller.abort(callerSignal.reason);
-          callerSignal.addEventListener('abort', externalAbortListener, { once: true });
-          signal = controller.signal;
-        }
-      } else {
-        const controller = new AbortController();
-        fallbackTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), effectiveTimeoutMs);
-        if (typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
-        if (callerSignal) {
-          externalAbortListener = () => controller.abort(callerSignal.reason);
-          callerSignal.addEventListener('abort', externalAbortListener, { once: true });
-        }
-        signal = controller.signal;
-      }
-
       const rawDispatcher = dispatcher !== undefined ? dispatcher : globalDefaultDispatcher;
-      const { fetchFn, effectiveDispatcher } = resolveDispatcherAndFetch(url, { dispatcher });
-
-      const fetchOpts = {
-        ...restInit,
-        headers: outgoingHeaders,
-        signal,
-        ...(effectiveDispatcher ? { dispatcher: effectiveDispatcher } : {})
-      };
-
+      const { fetchFn, effectiveDispatcher } = resolveDispatcherAndFetch(url, { dispatcher, fetchImpl });
+      const fetchOpts = { ...restInit, headers: outgoingHeaders, signal, ...(effectiveDispatcher ? { dispatcher: effectiveDispatcher } : {}) };
       const startedAt = Date.now();
 
       const recordResponseOutcome = (response) => {
         probeSettled = true;
         const elapsedMs = Math.max(0, Date.now() - startedAt);
         const status = Number(response?.status || 0);
-
-        // AUTH_COOKIE 401/412 are session-state signals, NEVER IP-ban or AIMD throttle events
-        if (effectiveZone === 'AUTH_COOKIE' && (status === 401 || status === 412)) {
-          activeBreaker?.releaseProbe?.();
-          return;
-        }
-
-        // Trends `/term_images/` HTTP 403 is a CSRF challenge, NEVER a globalTrendsCircuitBreaker IP-ban
-        if (status === 403 && isTrendsTermImagesUrl(url)) {
-          activeBreaker?.releaseProbe?.();
-          return;
-        }
-
-        // Public-widget Pidgets host (`widgets.pinterest.com`) HTTP 403 signals an isolated
-        // private/widget-restricted profile, board, or section — NEVER an IP-ban, AIMD throttle,
-        // or global public-widget circuit-breaker trip.
-        if (status === 403 && isPidgetsWidgetHostUrl(url)) {
-          activeBreaker?.releaseProbe?.();
-          return;
-        }
-
+        if (isBreakerExemptResponse(url, status, effectiveZone)) { activeBreaker?.releaseProbe?.(); return; }
         if (status === 429 || status === 403 || status >= 500) {
-          const retryAfterHeader = response.headers?.get?.('retry-after') ?? null;
-          activeBreaker?.recordFailure?.(status, null, retryAfterHeader);
+          activeBreaker?.recordFailure?.(status, null, extractRetryAfterHeader(response));
           aimdController?.recordFailure?.(aimdLane, status);
-        } else if (status >= 200 && status < 300) {
+        } else if ((status >= 200 && status < 300) || status === 404) {
           activeBreaker?.recordSuccess?.();
-          aimdController?.recordSuccess?.(aimdLane, elapsedMs, status);
-        } else if (status === 404) {
-          activeBreaker?.recordSuccess?.();
+          if (status < 300) aimdController?.recordSuccess?.(aimdLane, elapsedMs, status);
         } else {
           activeBreaker?.releaseProbe?.();
         }
       };
 
-      try {
-        const response = await fetchFn(url, fetchOpts);
-        recordResponseOutcome(response);
-        return response;
-      } catch (err) {
-        if (callerSignal?.aborted) {
-          probeSettled = true;
-          activeBreaker?.releaseProbe?.();
-          throw err;
-        }
+      const runWithResponse = async (res) => {
+        recordResponseOutcome(res);
+        if (hasAuthCookieHeader && (authHooks || authState)) await applyAuthHooksAfterResponse(res, { url, authHooks, authState });
+        return res;
+      };
 
-        // Retry local Undici dispatcher mismatch BEFORE recording failure on the Pinterest circuit breaker
-        const isDispatcherMismatch = effectiveDispatcher && (
-          err?.name === 'InvalidArgumentError' ||
-          err?.code === 'UND_ERR_INVALID_ARG' ||
-          err?.cause?.name === 'InvalidArgumentError' ||
-          err?.cause?.code === 'UND_ERR_INVALID_ARG' ||
-          String(err?.message || '').toLowerCase().includes('invalid dispatcher') ||
-          String(err?.cause?.message || '').toLowerCase().includes('invalid dispatcher')
-        );
-        if (isDispatcherMismatch) {
-          if (rawDispatcher === globalDefaultDispatcher) {
-            globalDefaultDispatcher = null;
-          }
+      try {
+        return await runWithResponse(await fetchFn(url, fetchOpts));
+      } catch (err) {
+        if (callerSignal?.aborted) { probeSettled = true; activeBreaker?.releaseProbe?.(); throw err; }
+        if (effectiveDispatcher && isDispatcherMismatchError(err)) {
+          if (rawDispatcher === globalDefaultDispatcher) globalDefaultDispatcher = null;
           try {
-            const retryResponse = await globalThis.fetch(url, { ...restInit, headers: outgoingHeaders, signal });
-            recordResponseOutcome(retryResponse);
-            return retryResponse;
+            return await runWithResponse(await globalThis.fetch(url, { ...restInit, headers: outgoingHeaders, signal }));
           } catch (retryErr) {
-            if (callerSignal?.aborted) {
-              probeSettled = true;
-              activeBreaker?.releaseProbe?.();
-            } else {
-              if (isTimeoutError(retryErr)) {
-                aimdController?.recordFailure?.(aimdLane, 'TIMEOUT');
-              }
-              probeSettled = true;
-              activeBreaker?.recordFailure?.(null, retryErr);
-            }
+            probeSettled = true;
+            if (callerSignal?.aborted) activeBreaker?.releaseProbe?.();
+            else { if (isTimeoutError(retryErr)) aimdController?.recordFailure?.(aimdLane, 'TIMEOUT'); activeBreaker?.recordFailure?.(null, retryErr); }
             throw retryErr;
           }
         }
-
-        if (isTimeoutError(err)) {
-          aimdController?.recordFailure?.(aimdLane, 'TIMEOUT');
-        }
+        if (isTimeoutError(err)) aimdController?.recordFailure?.(aimdLane, 'TIMEOUT');
         probeSettled = true;
         activeBreaker?.recordFailure?.(null, err);
         throw err;
       }
     } finally {
-      if (!probeSettled) {
-        activeBreaker?.releaseProbe?.();
-      }
-      if (fallbackTimer !== null) {
-        clearTimeout(fallbackTimer);
-      }
-      if (callerSignal && externalAbortListener) {
-        callerSignal.removeEventListener('abort', externalAbortListener);
-      }
+      if (!probeSettled) activeBreaker?.releaseProbe?.();
+      cleanup();
     }
   };
 
-  return aimdController
-    ? await aimdController.run(aimdLane, execNetwork, callerSignal)
-    : await execNetwork();
+  return aimdController ? await aimdController.run(aimdLane, execNetwork, callerSignal) : await execNetwork();
+}
+
+function buildRequestJsonHeaders({ explicitHeaders, isDocumentHtml, rule, sourceUrl, handler, referer, extraHeaders }) {
+  const normExtra = normalizeHeadersToPlainObject(extraHeaders, { skipNullValues: true, stringifyPlainValues: true });
+  if (explicitHeaders) return normalizeHeadersToPlainObject(explicitHeaders, { skipNullValues: true, stringifyPlainValues: true });
+  if (isDocumentHtml) {
+    return getStandardPinterestHeaders({
+      zone: 'ZERO_COOKIE', referer: referer || '',
+      extraHeaders: {
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+        'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'none',
+        'Sec-Fetch-User': '?1', 'upgrade-insecure-requests': '1', 'Cache-Control': 'no-cache', ...normExtra
+      }
+    });
+  }
+  if (rule === ENDPOINT_BOUNDARY_RULES.trends_api) {
+    return getStandardPinterestHeaders({
+      zone: 'ZERO_COOKIE', referer: referer || 'https://trends.pinterest.com/',
+      extraHeaders: { Accept: 'application/json, text/plain, */*', ...(rule.extraHeaders || {}), ...normExtra }
+    });
+  }
+  return buildBaseXhrHeaders({ sourceUrl, handler, referer, extraHeaders: { ...(rule.extraHeaders || {}), ...normExtra } });
+}
+
+export async function pinterestRequestJson(url, options = {}) {
+  const {
+    endpointKey = '', zone = undefined, cookie = '', headers: explicitHeaders = null,
+    sourceUrl = '/', handler = 'www/index.js', referer = null, extraHeaders = {},
+    isDocumentHtml = false, method = 'GET', body = undefined, timeoutMs = 8000, signal = null,
+    circuitBreaker = undefined, skipCircuitBreaker = false, aimdController = globalPinterestAimdController,
+    dispatcher = undefined, fetchImpl = undefined, allowGuestRetry = undefined, authHooks = null, authState = null
+  } = options;
+
+  const rule = resolveUrlCookieZone(url, endpointKey);
+  const effectiveRuleZone = String(zone || '').trim().toUpperCase() === 'ZERO_COOKIE' ? COOKIE_ZONES.ZERO_COOKIE : rule.zone;
+  const effectiveAllowGuestRetry = allowGuestRetry !== undefined ? Boolean(allowGuestRetry) : Boolean(rule.allowGuestRetry);
+  const baseHeaders = buildRequestJsonHeaders({ explicitHeaders, isDocumentHtml, rule, sourceUrl, handler, referer, extraHeaders });
+  const netOpts = { method, ...(body !== undefined ? { body } : {}), timeoutMs, signal, circuitBreaker, skipCircuitBreaker, aimdController, dispatcher, fetchImpl };
+  const fail = (status, resZone, usedAuthCookie, extra = {}) => ({ ok: false, status, zone: resZone, usedAuthCookie, retryAfter: null, breakerRecorded: true, data: null, error: `HTTP_${status}`, ...extra });
+  const okResp = async (res, resZone, usedAuthCookie, extra = {}) => ({ ok: true, status: res.status, zone: resZone, usedAuthCookie, retryAfter: extractRetryAfterHeader(res), breakerRecorded: true, data: isDocumentHtml ? await res.text() : await res.json(), ...extra });
+  const drain = async (res) => { if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {}); };
+
+  const execGuest = async (extra = {}) => {
+    const res = await pinterestFetch(url, { ...netOpts, zone: 'ZERO_COOKIE', cookie: '', headers: stripAllCookiesFromHeaders(baseHeaders) });
+    const retryAfter = extractRetryAfterHeader(res);
+    if (!res.ok) {
+      await drain(res);
+      return fail(res.status, COOKIE_ZONES.ZERO_COOKIE, false, { ...extra, retryAfter, ...(res.status === 412 || res.status === 401 ? { authRequiredFallback: true, authRequired: true } : {}) });
+    }
+    return await okResp(res, COOKIE_ZONES.ZERO_COOKIE, false, extra);
+  };
+
+  if (effectiveRuleZone === COOKIE_ZONES.ZERO_COOKIE) return await execGuest();
+
+  const formattedCookie = formatPinterestAuthCookie(cookie);
+  const guardRes = authHooks?.beforeAuthRequest ? await authHooks.beforeAuthRequest({ url, hasCookie: Boolean(formattedCookie) }) : null;
+  const cooldownBlocked = Boolean(guardRes?.blocked || (authState?.cooldownUntilMs > Date.now()));
+  if (!formattedCookie || authState?.degraded || authHooks?.getState?.()?.degraded || cooldownBlocked) {
+    if (rule.requiresAuthCookie && !effectiveAllowGuestRetry) {
+      return fail(guardRes?.status || (cooldownBlocked ? 429 : 412), COOKIE_ZONES.AUTH_SESSION, false, {
+        skippedAuthOnly: true, authRequiredFallback: true, authRequired: !cooldownBlocked, breakerRecorded: false,
+        error: guardRes?.reason || authState?.degradedReason || (formattedCookie ? 'AUTH_SESSION_EXPIRED_412' : 'NO_AUTH_COOKIE_CONFIGURED')
+      });
+    }
+    return await execGuest({ fallbackFromAuth: true, usedGuestFallback: true });
+  }
+
+  const res = await pinterestFetch(url, { ...netOpts, zone: 'AUTH_COOKIE', cookie: formattedCookie, headers: stripAllCookiesFromHeaders(baseHeaders), authHooks, authState });
+  const retryAfter = extractRetryAfterHeader(res);
+  if (res.status === 401 || res.status === 412) {
+    await drain(res);
+    if (effectiveAllowGuestRetry) {
+      const retryOut = await execGuest({ fallbackFromAuth: true, usedGuestFallback: true });
+      return retryOut.ok ? retryOut : fail(retryOut.status, COOKIE_ZONES.ZERO_COOKIE, false, { authRequiredFallback: true, authRequired: retryOut.status === 401 || retryOut.status === 412, usedGuestFallback: true, retryAfter: retryOut.retryAfter });
+    }
+    const degradedNow = Boolean(authState?.degraded || authHooks?.getState?.()?.degraded);
+    return fail(res.status, COOKIE_ZONES.AUTH_SESSION, true, { authRequiredFallback: true, authRequired: true, breakerRecorded: false, retryAfter, error: redactSecrets(`Session cookie rejected with HTTP ${res.status}${degradedNow ? '; degraded to guest surfaces.' : ' (transient).'}`) });
+  }
+  if (!res.ok) { await drain(res); return fail(res.status, COOKIE_ZONES.AUTH_SESSION, true, { retryAfter }); }
+  return await okResp(res, COOKIE_ZONES.AUTH_SESSION, true);
 }

@@ -124,8 +124,7 @@ export async function checkPinBackedRollupDue(sql, { workspaceId = null, folderI
         TRUE AS has_pin
       FROM surface_pins sp
       JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
-        AND ${LIVE_UMP_FRAG}
+      WHERE ${LIVE_UMP_FRAG}
         AND ump.clean_domain IS NOT NULL
         AND ump.clean_domain <> ''
       GROUP BY 1, 2

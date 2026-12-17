@@ -58,7 +58,6 @@ function renderKeywordsDashboardTableHtml() {
                       <div class="space-y-1">
                         <span class="font-semibold kw-i group-hover:underline text-sm capitalize block leading-snug" x-text="decodeText(kw.keyword)"></span>
                         <div class="flex flex-wrap items-center gap-1.5">
-                          <span class="px-1.5 py-0.5 rounded text-[10px] kw-n font-medium kw-p" x-text="decodeText(kw.category || 'General')"></span>
                           <span class="px-1.5 py-0.5 rounded text-[10px] kw-n font-medium kw-w kw-m" x-text="'Vol: ' + formatKeywordSearchVolume(kw)"></span>
                           <template x-for="f in getKeywordFolders(kw)" :key="f.id">
                             <button type="button" @click.stop="activeFolderId ? (String(f.id) !== String(activeFolderId) ? (window.location.href = '/campaigns/' + encodeURIComponent(f.id) + '/keywords') : null) : filterByFolder(f.id)"
@@ -76,10 +75,10 @@ function renderKeywordsDashboardTableHtml() {
                       </div>
                     </td>
                     <td x-show="visibleColumns.total_pins" class="py-3 px-3 kw-n">
-                      <div class="space-y-1.5 min-w-[120px]">
-                        <div class="flex items-center justify-between text-[11px]">
-                          <div class="flex items-center gap-1"><span class="font-semibold kw-i" x-text="(kw.active_pins_count ?? 0) + ' Act'"></span><span class="kw-m">&middot;</span><span class="kw-m" x-text="(kw.displaced_pins_count || 0) + ' Vault'"></span></div>
-                          <span class="text-[10px] kw-m" x-text="formatNumber(getKeywordTotalPins(kw))"></span>
+                      <div class="space-y-1.5 min-w-[136px]">
+                        <div class="flex items-center justify-between gap-2 text-[11px]">
+                          <div class="flex items-center gap-1 whitespace-nowrap"><span class="font-semibold kw-i" x-text="(kw.active_pins_count ?? 0) + ' Act'"></span><span class="kw-m">&middot;</span><span class="kw-m" x-text="(kw.displaced_pins_count || 0) + ' Vault'"></span></div>
+                          <span class="text-[10px] kw-m whitespace-nowrap" x-text="'· ' + formatNumber(getKeywordTotalPins(kw)) + ' Total'"></span>
                         </div>
                         <div class="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden flex"><div class="bg-slate-900 dark:bg-slate-100 h-full" :style="{ width: getActiveSerpPercentage(kw) + '%' }"></div></div>
                       </div>
@@ -115,7 +114,7 @@ function renderKeywordsDashboardTableHtml() {
             <div class="flex flex-wrap items-center gap-3 kw-m text-[11px]">
               <span x-text="'Showing ' + dashboardRangeStart + '–' + dashboardRangeEnd + ' of ' + filteredDashboardKeywords.length + ' keywords'"></span>
               <select x-model="dashboardPageSize" @change="dashboardPage = 1" aria-label="Keywords per page" class="px-2 py-0.5 rounded-md kw-s kw-t text-[11px] cursor-pointer kw-rf">
-                <option :value="10">10 / page</option><option :value="25">25 / page</option><option :value="50">50 / page</option><option :value="100">100 / page</option>
+                <option :value="10">10 / page</option><option :value="25">25 / page</option><option :value="50">50 / page</option>
               </select>
             </div>
             <template x-if="dashboardTotalPages > 1">
@@ -206,20 +205,15 @@ export function getKeywordsDashboardViewHtml() {
           <div class="flex flex-wrap items-center gap-2 flex-1">
             <div class="relative flex-1 min-w-[220px] max-w-sm">
               <i data-lucide="search" class="w-3.5 h-3.5 kw-m absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-              <input type="text" x-model="dashboardSearch" @input="dashboardPage = 1" aria-label="Search keywords, categories, or campaigns" placeholder="Search keywords, categories, or campaigns..." class="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg kw-inp placeholder:text-slate-400 kw-rf">
+              <input type="text" x-model="dashboardSearch" @input="dashboardPage = 1" aria-label="Search keywords or campaigns" placeholder="Search keywords or campaigns..." class="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg kw-inp placeholder:text-slate-400 kw-rf">
               <button type="button" x-show="dashboardSearch" @click="dashboardSearch = ''; dashboardPage = 1" aria-label="Clear search" class="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-6 h-6 rounded kw-ico kw-rf"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
             </div>
             <template x-if="!activeFolderId">
               <select x-model="dashboardFolderFilter" @change="dashboardPage = 1" aria-label="Filter by campaign" class="${FILTER_SEL}">
                 <option value="ALL">All Campaigns</option>
-                <option value="UNASSIGNED">Unassigned</option>
                 <template x-for="f in folders" :key="f.id"><option :value="f.id" x-text="decodeText(f.name) + ' (' + getFolderKeywordCount(f) + ')'"></option></template>
               </select>
             </template>
-            <select x-model="dashboardCategoryFilter" @change="dashboardPage = 1" aria-label="Filter by category" class="${FILTER_SEL}">
-              <option value="ALL">All Categories</option>
-              <template x-for="cat in uniqueCategories" :key="cat"><option :value="cat" x-text="cat"></option></template>
-            </select>
             <select x-model="dashboardStatusFilter" @change="dashboardPage = 1" aria-label="Filter by status" class="${FILTER_SEL}">
               <option value="ALL">All Statuses</option><option value="ACTIVE">Active Only</option><option value="PAUSED">Paused Only</option>
             </select>

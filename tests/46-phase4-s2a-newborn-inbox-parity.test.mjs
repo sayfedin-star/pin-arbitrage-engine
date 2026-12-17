@@ -293,9 +293,9 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
     assert.equal(fSql.calls.length, 2);
 
     for (const call of fSql.calls) {
-      assert.match(call.sql, /inbox_counts AS \([\s\S]*COUNT\(DISTINCT pin_id\)::int AS newborn_inbox_count/i);
-      assert.match(call.sql, /wnp\.folder_id IS NULL[\s\S]*wnp\.stage = 'discovered'/i);
-      assert.match(call.sql, /promoted_counts AS \([\s\S]*COUNT\(\*\)::int AS promoted_ads_count/i);
+      assert.match(call.sql, /inbox_counts AS \([\s\S]*COUNT\(DISTINCT dfp\.pin_id\)::int AS newborn_inbox_count/i);
+      assert.match(call.sql, /wnp\.stage = 'discovered'[\s\S]*campaign_dismissed_pins/i);
+      assert.match(call.sql, /promoted_counts AS \([\s\S]*COUNT\(DISTINCT[\s\S]*?\)::int AS promoted_ads_count/i);
       assert.match(call.sql, /LEFT JOIN inbox_counts ic ON ic\.folder_id = f\.id/i);
       assert.match(call.sql, /LEFT JOIN promoted_counts pc_ads ON pc_ads\.folder_id = f\.id/i);
       assert.match(call.sql, /COALESCE\(ic\.newborn_inbox_count, 0\)::int AS newborn_inbox_count/i);
@@ -303,7 +303,7 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
       assert.doesNotMatch(call.sql, /competitor_board_pins/i, 'folder_pin_sources must exclude catalog competitor_board_pins');
       assert.doesNotMatch(call.sql, /'catalog' AS item_source/i, 'folder_pin_sources must be strictly discovery-only');
       assert.doesNotMatch(call.sql, /\bnkc_prov\.seed_query\b/i);
-      assert.match(call.sql, /\bnkc_prov\.seed_keyword\b/i);
+      assert.match(call.sql, /\bnkc_cs\.seed_keyword\b/i);
     }
 
     const app = makeTestApp({ sql: fSql });

@@ -18,7 +18,7 @@ import { AimdConcurrencyController } from '../src/core/pinterest/aimd-controller
 import { resolveEffectiveZoneForUrl } from '../src/core/pinterest/client-transport.mjs';
 import { pinterestFetch, PinterestCircuitBreaker } from '../src/core/pinterest/client.mjs';
 import { COOKIE_ZONES, resolveUrlCookieZone, NewbornCookieRouter } from '../src/modules/newborn/cookie-router.mjs';
-import { persistVaultCookieValid } from '../src/modules/newborn/cookie-router-ssr.mjs';
+import { persistVaultCookieValid } from '../src/modules/workspaces/auth-session-lease.mjs';
 import {
   acquireWorkspaceAuthLease,
   releaseWorkspaceAuthLease,
@@ -190,12 +190,20 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
       assert.deepEqual([r3.cookie, r3.authBlockedReason], ['', 'cooldown_active']);
 
       cooldownActive = false;
-      const seenCookies = [];
+      const seenHarvest = [];
       await runPhase1ASerpHarvestForKeyword(ttlSql, 55, {
         explicitWorkspaceId: 2, explicitMaxSerpPins: 25, leaseToken: 'tok-1234', nowMs: t0,
-        crawlFn: async (_s, _k, opts) => { seenCookies.push(opts.cookie); return { success: true }; }
+        crawlFn: async (_s, _k, opts) => { seenHarvest.push({ cookie: opts.cookie, authLeaseMode: opts.authLeaseMode }); return { success: true }; }
       });
-      assert.deepEqual(seenCookies, [RAW_AUTH_COOKIE]);
+      assert.deepEqual(seenHarvest, [{ cookie: RAW_AUTH_COOKIE, authLeaseMode: 'fleet' }]);
+      await withMockedGlobalFetch(async () => okJson({ resource_response: { data: { results: [] } } }), async () => {
+        await executeDualSerpPasses(ttlSql, {
+          workspaceId: 2, keywordId: 55, keywordText: 'cozy mug', query: 'cozy%20mug',
+          rawCookie: RAW_AUTH_COOKIE, targetCount: 25, maxPages: 1,
+          excludePromoted: true, excludeBoardsAndSuggestions: true, excludeIgnoredPins: true,
+          ignoredPinSet: new Set(), skipGuestPass: true
+        });
+      });
       assert.ok(ttlSql.calls.some((c) => /auth_lease_owner = NULL/i.test(c.sql)));
     } finally {
       if (prevKey === undefined) delete process.env.COOKIE_ENCRYPTION_KEY;

@@ -22,7 +22,6 @@ import {
   isDirectCliExecution,
   runTunnelCliLauncher
 } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
-import { withManagedCloudflaredTunnel } from '../../scripts/lib/db-managed-tunnel.mjs';
 import { TEST_API_KEY, makeTestApp, readTempFileText, withTempSyntheticRepo } from './mock-harness.mjs';
 import { getEphemeralClosedPort, startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
 
@@ -59,7 +58,7 @@ function runNodeSubprocess(args, extraEnv) {
 
 export async function runInlineEvalAndLayer3RegressionTests() {
   const launcherPath = path.resolve(process.cwd(), 'scripts', 'lib', 'db-ws-tunnel-launcher.mjs');
-  const tunnelPath = path.resolve(process.cwd(), 'scripts', 'lib', 'db-managed-tunnel.mjs');
+  const otherPath = path.resolve(process.cwd(), 'scripts', 'lib', 'db-cloudflared-binary.mjs');
   const launcherUrl = pathToFileURL(launcherPath).href;
 
   // 1. Layer 1: hasInlineNodeEvalFlag & isDirectCliExecution across all inline eval/print & `--` terminator forms
@@ -116,7 +115,7 @@ export async function runInlineEvalAndLayer3RegressionTests() {
     );
   }
   assert.equal(isDirectCliExecution(launcherUrl, { argv: [process.execPath], execArgv: [] }), false);
-  assert.equal(isDirectCliExecution(launcherUrl, { argv: [process.execPath, tunnelPath], execArgv: [] }), false);
+  assert.equal(isDirectCliExecution(launcherUrl, { argv: [process.execPath, otherPath], execArgv: [] }), false);
 
   // 2. Layer 1 real Node subprocess proof: inline -e / --eval=... / -p dynamic import NEVER triggers CLI launcher
   const closedPort = await getEphemeralClosedPort();
@@ -134,7 +133,7 @@ export async function runInlineEvalAndLayer3RegressionTests() {
     'const m = await import(pathToFileURL(path.resolve(process.argv[1])).href); ' +
     'console.log("IMPORT_OK:" + typeof (m.withManagedDbTunnel || m.runTunnelCliLauncher));';
 
-  for (const targetPath of [tunnelPath, launcherPath]) {
+  for (const targetPath of [launcherPath]) {
     for (const args of [
       ['--input-type=module', '-e', inlineImportCode, targetPath],
       ['--input-type=module', `--eval=${inlineImportCode}`, targetPath]
@@ -251,42 +250,21 @@ export async function runInlineEvalAndLayer3RegressionTests() {
       // Layer 3B (active listener): short-circuits BEFORE opening tunnel or running cold-boot recovery (400 ms PG SSL probe)
       let activeRecoverCalls = 0;
       const recordedProbes = [];
-      const shortCircuitCtx = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
+      const shortCircuitCtx = await runTunnelCliLauncher({
+        entryScriptPath: launcherPath,
+        argv: [],
         env: {
           DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${mockPg.port}/db`,
           APP_PUBLIC_URL: appUrl,
           API_SECRET_KEY: TEST_API_KEY
         },
-        probePortFn: async (h, p, t) => { recordedProbes.push([h, p, t]); return probePgWireHandshake(h, p, t); },
-        onColdBootRecover: async () => { activeRecoverCalls += 1; throw new Error('must_not_recover_when_tunnel_active'); }
+        probeFn: async (h, p, t) => { recordedProbes.push([h, p, t]); return probePgWireHandshake(h, p, t); },
+        onColdBootRecover: async () => { activeRecoverCalls += 1; throw new Error('must_not_recover_when_tunnel_active'); },
+        logger: silentLogger
       });
-      assert.deepEqual(shortCircuitCtx, { tunnelSpawned: false, reusedExisting: true, pid: null });
+      assert.deepEqual([shortCircuitCtx.exitCode, shortCircuitCtx.mode], [0, 'reused']);
       assert.equal(activeRecoverCalls, 0, 'Active local loopback listener must skip redundant cold-boot recovery');
       assert.deepEqual(recordedProbes, [['127.0.0.1', mockPg.port, 400]]);
-
-      // Layer 3B (closed port & port=0): opens in-process WS bridge and verifies PG wire handshake cleanly
-      for (const caseOpts of [
-        { port: undefined },
-        { port: 0 }
-      ]) {
-        let probeCalled = 0;
-        const wakeCtx = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-          port: caseOpts.port,
-          wsReadyTimeoutMs: 2_000,
-          pollIntervalMs: 10,
-          env: {
-            DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${closedPort}/db`,
-            APP_PUBLIC_URL: appUrl,
-            API_SECRET_KEY: TEST_API_KEY
-          },
-          probePortFn: async (h, p, t) => { probeCalled += 1; return probePgWireHandshake(h, p, t); },
-          logger: silentLogger,
-          sleepFn: async () => {}
-        });
-        assert.equal(wakeCtx.tunnelSpawned, true);
-        assert.equal(wakeCtx.transport, 'ws_bridge');
-        assert.equal(probeCalled, caseOpts.port === 0 ? 1 : 2);
-      }
 
       // Layer 3B anti-spoof: SSH ('S'-prefixed), HTTP, and NOOP ('N'-prefixed) multi-byte banners NEVER short-circuit
       const sshSrv = await startBannerTcpServer('SSH-2.0-OpenSSH_9.6\r\n');
@@ -298,28 +276,26 @@ export async function runInlineEvalAndLayer3RegressionTests() {
         assert.equal(await probePgWireHandshake('127.0.0.1', noopSrv.port, 400), false, 'NOOP banner must not pass PG SSL probe');
 
         // SSH banner on loopback target port MUST NOT short-circuit fail-closed loopback validation
-        await assert.rejects(
-          () => withManagedCloudflaredTunnel(async (ctx) => ctx, {
-            env: {
-              DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${sshSrv.port}/db`
-            },
-            logger: silentLogger,
-            sleepFn: async () => {}
-          }),
-          /loopback/i
-        );
-
-        // Non-loopback host MUST NOT probe local loopback port
-        let remoteProbeCalls = 0;
-        const remoteCtx = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-          env: {
-            DATABASE_URL: 'postgresql://pg:pw@pg.remote.example:5432/db'
-          },
-          probePortFn: async () => { remoteProbeCalls += 1; return true; },
+        const sshFail = await runTunnelCliLauncher({
+          entryScriptPath: launcherPath,
+          argv: [],
+          env: { DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${sshSrv.port}/db` },
           logger: silentLogger,
           sleepFn: async () => {}
         });
-        assert.deepEqual(remoteCtx, { tunnelSpawned: false, reusedExisting: false, pid: null });
+        assert.deepEqual([sshFail.exitCode, sshFail.mode], [1, 'fail_closed_loopback']);
+
+        // Non-loopback host MUST NOT probe local loopback port
+        let remoteProbeCalls = 0;
+        const remoteCtx = await runTunnelCliLauncher({
+          entryScriptPath: launcherPath,
+          argv: [],
+          env: { DATABASE_URL: 'postgresql://pg:pw@pg.remote.example:5432/db' },
+          probeFn: async () => { remoteProbeCalls += 1; return true; },
+          logger: silentLogger,
+          sleepFn: async () => {}
+        });
+        assert.deepEqual([remoteCtx.exitCode, remoteCtx.mode], [0, 'direct']);
         assert.equal(remoteProbeCalls, 0, 'Non-loopback direct host must NEVER probe local loopback');
       } finally {
         await sshSrv.close();

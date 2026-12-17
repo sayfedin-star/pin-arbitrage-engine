@@ -13,6 +13,7 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import {
@@ -232,6 +233,7 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
   if (!inflight) {
     inflight = (async () => {
       const admittedCtes = buildWorkspaceAdmittedPinsCtesSql(sql, wid);
+      const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
       const cpDomSql = canonicalExternalDomainSql(sql, 'cp.website_url');
       const umpDomSql = canonicalExternalDomainSql(sql, 'ump.clean_domain');
       const signalRows = await sql`
@@ -248,7 +250,7 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
             ump.metadata->'domain_official_user' AS official_user
           FROM ws_admitted_pins wap
           JOIN universal_master_pins ump ON ump.pin_id = wap.pin_id
-          WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+          WHERE ${livePinSql}
             AND COALESCE(ump.is_linkless, FALSE) = FALSE
             AND ump.clean_domain IS NOT NULL
             AND ump.clean_domain <> ''

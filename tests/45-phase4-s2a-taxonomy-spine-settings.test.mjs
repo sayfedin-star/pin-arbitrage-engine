@@ -24,7 +24,6 @@ import {
   fetchPinterestInterestVolume, slugifyInterestTerm as trendsInterestSlugify
 } from '../src/modules/keywords/trends-interest.mjs';
 import { fetchKeywordRelatedInterestsWith, clearRelatedInterestsCache } from '../src/modules/keywords/trends-related-interests.mjs';
-import { fetchPinAnnotationsIntel } from '../src/modules/pins/annotations-intel.mjs';
 import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
 import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
 import { DEFAULT_WORKSPACE_SETTINGS, VALID_TAXONOMY_REFRESH_DAYS, normalizeTaxonomyRefreshDays } from '../src/modules/workspaces/context.mjs';
@@ -412,21 +411,5 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
     for (const c of relOptsSeen) {
       assert.deepEqual([c.sql === relSql, c.refreshDays, c.skipCacheWrite, c.persistExpansions], [true, 14, true, false]);
     }
-
-    const annOptsSeen = [];
-    const annSql = createMockSql((q) => {
-      if (/FROM universal_master_pins ump/i.test(q)) return [{ pin_id: '900000001234', visual_annotations: ['Keto Dinner'], metadata: {}, newborn_metadata: {} }];
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, extraction_targets: { taxonomy_refresh_days: 30 } }];
-      return [];
-    });
-    await fetchPinAnnotationsIntel({
-      sql: annSql, pinId: '900000001234', workspaceId: 2,
-      fetchInterestFn: async (term, opts) => {
-        annOptsSeen.push({ term, sql: opts?.sql, refreshDays: opts?.refreshDays, persistExpansions: opts?.persistExpansions });
-        return { success: true, id: '9201', url_name: 'keto-dinner', internal_search_count: 80000, seo_breadcrumbs: ['Food'] };
-      }
-    });
-    assert.equal(annOptsSeen.length, 1);
-    assert.deepEqual([annOptsSeen[0].sql === annSql, annOptsSeen[0].refreshDays, annOptsSeen[0].persistExpansions], [true, 30, false]);
   });
 });

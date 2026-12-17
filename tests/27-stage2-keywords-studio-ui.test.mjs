@@ -64,7 +64,6 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
       assert.ok(html.includes('SERP Movement'), `[${label}] must render inline SERP Movement bar`);
       assert.ok(html.includes('Promoted Ads'), `[${label}] must render Promoted Ads tab`);
       assert.ok(html.includes('Guest Gems'), `[${label}] must render Guest Gems filter`);
-      assert.ok(html.includes('Launch Related Pins Graph'), `[${label}] must render Launch Related Pins Graph CTA`);
     }
 
     const kwAsset = getClientJsAsset('keywords');
@@ -311,70 +310,11 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     assert.equal(kw.annotationPopover.open, false);
   });
 
-  it('wires Hybrid Camera Lens preview (?refresh=true) + 1-click Launch Related Pins Graph (202/409/503), retires avg_daily_velocity, preserves Day-1 —, and persists pa_theme', async () => {
-    const reqs = [];
-    let launchStatus = 202;
-    const rig = createKeywordsVmRig({
-      fetchImpl: async (url, opts = {}) => {
-        const u = String(url);
-        const method = String(opts.method || 'GET').toUpperCase();
-        const body = opts.body ? JSON.parse(opts.body) : null;
-        reqs.push({ url: u, method, body });
-        if (u.startsWith('/api/keywords/visual-search')) {
-          return makeJsonResponse({
-            success: true,
-            pin_id: '1098245059167667976',
-            source_mode: u.includes('refresh=true') ? 'related_modules_auth_preview' : 'candidate_graph_nodes',
-            related_graph_count: 18,
-            cached: !u.includes('refresh=true'),
-            seed_deep_launch_url: '/api/pins/1098245059167667976/related-pins/crawl',
-            related_pins_url: '/api/pins/1098245059167667976/related-pins',
-            matches: [{ pin_id: '2098245059167667976', title: 'Related Clone', save_count: 320 }]
-          });
-        }
-        if (u === '/api/pins/1098245059167667976/related-pins/crawl' && method === 'POST') {
-          if (launchStatus === 409) return makeJsonResponse({ success: false, error: 'ALREADY_QUEUED', message: 'Already queued' }, 409);
-          if (launchStatus === 503) return makeJsonResponse({ success: false, error: 'GITHUB_TOKEN_MISSING', message: 'Missing automation credentials' }, 503);
-          return makeJsonResponse({ success: true, dispatched: true, mode: 'seed_deep' }, 202);
-        }
-        return makeJsonResponse({ success: true });
-      }
-    });
-
+  it('retires avg_daily_velocity, preserves Day-1 —, and persists pa_theme', async () => {
+    const rig = createKeywordsVmRig();
     const kw = rig.appInstance;
-    kw.activeFolderId = 42;
-    const seedPin = { pin_id: '1098245059167667976', title: 'Seed Pin' };
 
-    // 8. Hybrid Camera Lens preview + refresh + 1-click Launch Related Pins Graph
-    await kw.openVisualLens(seedPin);
-    assert.equal(kw.isVisualLensModalOpen, true);
-    assert.equal(kw.visualLensResults.length, 1);
-    assert.equal(kw.visualLensMeta.source_mode, 'candidate_graph_nodes');
-    assert.equal(kw.visualLensMeta.related_graph_count, 18);
-    assert.equal(kw.visualLensMeta.cached, true);
-    assert.equal(kw.formatVisualLensSource(kw.visualLensMeta.source_mode), 'Related Graph Cache');
-
-    await kw.openVisualLens(seedPin, true);
-    assert.ok(reqs.some((r) => r.url === '/api/keywords/visual-search?pin_id=1098245059167667976&refresh=true'));
-    assert.equal(kw.visualLensMeta.source_mode, 'related_modules_auth_preview');
-    assert.equal(kw.formatVisualLensSource(kw.visualLensMeta.source_mode), 'Live Auth Preview');
-
-    await kw.launchRelatedPinsGraph();
-    const postReq = reqs.find((r) => r.url === '/api/pins/1098245059167667976/related-pins/crawl' && r.method === 'POST');
-    assert.ok(postReq, 'launchRelatedPinsGraph must POST /api/pins/:pin_id/related-pins/crawl');
-    assert.equal(postReq.body.folder_id, 42);
-    assert.equal(kw.relatedGraphLaunchStatus, 'queued');
-    assert.equal(kw.isLaunchingRelatedGraph, false);
-
-    launchStatus = 409;
-    await kw.launchRelatedPinsGraph();
-    assert.equal(kw.isLaunchingRelatedGraph, false);
-
-    launchStatus = 503;
-    await kw.launchRelatedPinsGraph();
-    assert.equal(kw.isLaunchingRelatedGraph, false);
-
-    // 9. Retired avg_daily_velocity, Search Volume replacement, Day-1 — velocity & pa_theme persistence
+    // Retired avg_daily_velocity, Search Volume replacement, Day-1 — velocity & pa_theme persistence
     assert.equal(kw.averageFleetVelocity, undefined);
     assert.equal(kw.getKeywordVelocity, undefined);
 

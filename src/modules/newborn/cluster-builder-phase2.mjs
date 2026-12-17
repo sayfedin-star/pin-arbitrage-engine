@@ -151,6 +151,8 @@ export async function enrichClusterRemainingVolumes(sql, clusterId, options = {}
     (typeof options.env?.NEWBORN_FETCH_IMPL === 'function' ? options.env.NEWBORN_FETCH_IMPL : undefined);
   const router = options.router || new NewbornCookieRouter({
     rawCookie: '',
+    sql,
+    workspaceId: wid,
     ...(options.routerOptions || {}),
     ...(fetchImpl ? { fetchImpl } : {})
   });

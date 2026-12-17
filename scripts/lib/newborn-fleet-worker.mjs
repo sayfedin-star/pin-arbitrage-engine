@@ -52,6 +52,7 @@ async function runShardedOrDirectDiscovery(sql, {
   workerTotal = 1,
   emptyReturnExtra = {},
   routerOptions,
+  leaseOptions = {},
   signal,
   nowMs,
   env
@@ -67,6 +68,8 @@ async function runShardedOrDirectDiscovery(sql, {
     folderId,
     rootSeedQuery,
     routerOptions,
+    leaseMode: 'fleet',
+    leaseOptions,
     wsSettings,
     resolvedCookie: settingsBundle?.resolvedCookie || null,
     preloadedRow: settingsBundle?.newbornSettings,
@@ -130,6 +133,7 @@ export async function runNewbornFleetWorker({
   parsedArgs,
   env = process.env,
   routerOptions = {},
+  leaseOptions = {},
   signal = null,
   nowMs = Date.now()
 }) {
@@ -200,6 +204,7 @@ export async function runNewbornFleetWorker({
       workerTotal: effectiveTotal,
       emptyReturnExtra: { run_id: runId },
       routerOptions: effectiveRouterOpts,
+      leaseOptions,
       signal,
       nowMs,
       env
@@ -226,6 +231,7 @@ export async function runNewbornFleetWorker({
     workerTotal,
     emptyReturnExtra: { workspace_id: wid },
     routerOptions: effectiveRouterOpts,
+    leaseOptions,
     signal,
     nowMs,
     env

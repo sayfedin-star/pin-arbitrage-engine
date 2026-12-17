@@ -149,7 +149,6 @@ export function getTaxonomyStudioInspectorClientMembers() {
           this.taxStudioTabPage = 1;
           if (cap.kind === 'unmapped') {
             this.taxStudioBranchFilter = '';
-            this.taxStudioActiveTab = 'unmapped';
             this.taxStudioInspector = { active: true, key: 'branch:__unmapped_emerging__', title: 'Unmapped & Emerging', breadcrumbs: ['Taxonomy', 'Unmapped & Emerging'], trackTerm: '', mode: 'unmapped', tags: [], tree: '__unmapped_emerging__' };
             this.taxStudioLoadPins({ resetPage: true });
             return;
@@ -247,7 +246,17 @@ export function getTaxonomyStudioInspectorClientMembers() {
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success !== false) {
               const rawPins = Array.isArray(data.pins) ? data.pins : [];
-              const pins = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(rawPins) : rawPins;
+              const seenSig = new Set();
+              const dedupedRaw = [];
+              for (let i = 0; i < rawPins.length; i++) {
+                const p = rawPins[i];
+                const sig = p && p.image_signature ? String(p.image_signature).trim().toLowerCase() : '';
+                const dKey = sig || String(p?.pin_id || i);
+                if (seenSig.has(dKey)) continue;
+                seenSig.add(dKey);
+                dedupedRaw.push(p);
+              }
+              const pins = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(dedupedRaw) : dedupedRaw;
               const total = Number(data.total ?? pins.length);
               store.pins.set(fullUrl, { pins, total });
               this.taxStudioPins = pins;
@@ -332,7 +341,7 @@ export function getTaxonomyStudioInspectorClientMembers() {
         taxStudioPinTags(pin) {
           const raw = Array.isArray(pin?.visual_annotations) ? pin.visual_annotations : [];
           const out = [];
-          for (let i = 0; i < raw.length && out.length < 100; i++) {
+          for (let i = 0; i < raw.length && out.length < 9; i++) {
             const it = raw[i];
             const txt = typeof it === 'string' ? it.trim() : String(it?.name || it?.label || it?.term || '').trim();
             if (txt) out.push(this.decodeText(txt));
@@ -343,5 +352,13 @@ export function getTaxonomyStudioInspectorClientMembers() {
         taxStudioSetPinsSort(sort) { this.taxStudioPinsSort = sort || 'velocity'; this.taxStudioLoadPins({ resetPage: true }); },
         taxStudioSetPinsPage(page) { const safe = Math.max(1, Math.min(this.taxStudioPinsTotalPages || 1, Number(page) || 1)); if (safe === this.taxStudioPinsPage) return; this.taxStudioPinsPage = safe; this.taxStudioLoadPins({ resetPage: false }); },
         taxStudioPinThumb(pin) { const raw = String(pin?.image_url || '').trim(); if (!raw) return ''; return typeof this.resolvePinImageUrl === 'function' ? this.resolvePinImageUrl(raw, '236x') : raw; },
-        taxStudioPinHref(pin) { const pid = String(pin?.pin_id || '').trim(); if (!pid) return '#'; const fid = this.activeFolder?.id || this.activeFolderId || ''; return '/pin/' + encodeURIComponent(pid) + (fid ? ('?folder_id=' + encodeURIComponent(fid)) : ''); }`;
+        taxStudioPinHref(pin) {
+          const fid = this.activeFolder?.id || this.activeFolderId || '';
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function') {
+            return window.PAE.nav.pinHref(pin, { folder_id: fid });
+          }
+          const pid = String(pin?.pin_id || '').trim();
+          if (!pid) return '#';
+          return '/pin/' + encodeURIComponent(pid) + (fid ? ('?folder_id=' + encodeURIComponent(fid)) : '');
+        }`;
 }

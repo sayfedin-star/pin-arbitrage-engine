@@ -114,60 +114,6 @@ export function getKeywordsClientUiHelpersMembers() {
           this.expandedPinTagIds = {};
         },
 
-        formatVisualLensSource(mode) {
-          const m = String(mode || '').trim().toLowerCase();
-          if (m === 'visual_cache') return 'Cached Preview';
-          if (m === 'candidate_graph_nodes') return 'Related Graph Cache';
-          if (m === 'related_modules_auth_preview') return 'Live Auth Preview';
-          if (m === 'related_modules_guest_preview') return 'Live Guest Preview';
-          return 'Hybrid Preview';
-        },
-
-        async launchRelatedPinsGraph(pin = null) {
-          const targetPin = pin || this.visualLensPin;
-          if (!targetPin?.pin_id || this.isLaunchingRelatedGraph) return;
-          this.isLaunchingRelatedGraph = true;
-          try {
-            const url = this.visualLensMeta?.seed_deep_launch_url
-              || ('/api/pins/' + encodeURIComponent(targetPin.pin_id) + '/related-pins/crawl');
-            const res = await (window.apiFetch || fetch)(this.getApiUrl(url), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                folder_id: this.activeFolderId || null,
-                max_pages: Number(this.appSettings?.pin_graph_rules?.max_pages || 20),
-                force_recrawl: false
-              })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (res.status === 200 || res.status === 202) {
-              this.relatedGraphLaunchStatus = 'queued';
-              const skipped = Number(data?.skipped_fresh_count || 0);
-              const queuedCount = Number(data?.dispatched_count ?? data?.seed_count ?? 1);
-              this.showToast(
-                skipped > 0 && queuedCount === 0
-                  ? (data?.message || ('Pin ' + targetPin.pin_id + ' was already crawled within 14 days.'))
-                  : ('Related Pins Graph crawl queued for Pin ' + targetPin.pin_id + '.'),
-                skipped > 0 && queuedCount === 0 ? 'info' : 'success'
-              );
-              return;
-            }
-            if (res.status === 409) {
-              this.showToast(data?.message || 'Related Pins Graph crawl is already queued for this pin.', 'warning');
-              return;
-            }
-            if (res.status === 503) {
-              this.showToast(data?.message || 'Related Pins Graph dispatch is unavailable because automation credentials are not configured.', 'error');
-              return;
-            }
-            throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-          } catch (err) {
-            this.showToast('Failed to launch Related Pins Graph: ' + err.message, 'error');
-          } finally {
-            this.isLaunchingRelatedGraph = false;
-          }
-        },
-
         serpTabBtnClass(tab) {
           return this.activeTab === tab
             ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs'
@@ -258,24 +204,31 @@ export function getKeywordsClientUiHelpersMembers() {
 
         get effectivePinPageSize() {
           const n = Number(this.pinPageSize);
-          return (Number.isFinite(n) && n > 0) ? Math.min(100, Math.max(10, Math.floor(n))) : 25;
+          return (Number.isFinite(n) && n > 0) ? Math.min(50, Math.max(10, Math.floor(n))) : 10;
+        },
+        get isServerDisplacedPaging() {
+          return this.serpScope === 'displaced' && Boolean(this.displacedLoadedFromVaultApi);
+        },
+        get effectivePinTotalCount() {
+          return this.isServerDisplacedPaging ? Math.max(this.filteredPins.length, Number(this.totalDisplacedCountServer || 0)) : this.filteredPins.length;
         },
         get pinTotalPages() {
-          return Math.max(1, Math.ceil(this.filteredPins.length / this.effectivePinPageSize));
+          return Math.max(1, Math.ceil(this.effectivePinTotalCount / this.effectivePinPageSize));
         },
         get effectivePinPage() { return Math.min(Math.max(1, Number(this.pinPage) || 1), this.pinTotalPages); },
         get pinRangeStart() {
-          const total = this.filteredPins.length;
+          const total = this.effectivePinTotalCount;
           if (total === 0) return 0;
           return ((this.effectivePinPage - 1) * this.effectivePinPageSize) + 1;
         },
         get pinRangeEnd() {
-          const total = this.filteredPins.length;
+          const total = this.effectivePinTotalCount;
           if (total === 0) return 0;
           return Math.min(this.effectivePinPage * this.effectivePinPageSize, total);
         },
         get paginatedPins() {
           const list = this.filteredPins;
+          if (this.isServerDisplacedPaging) return list;
           const size = this.effectivePinPageSize;
           const start = (this.effectivePinPage - 1) * size;
           return list.slice(start, start + size);
@@ -293,7 +246,17 @@ export function getKeywordsClientUiHelpersMembers() {
         },
         setPinPage(p) {
           const num = Number(p);
-          if (Number.isFinite(num)) this.pinPage = Math.min(Math.max(1, num), this.pinTotalPages);
+          if (!Number.isFinite(num)) return;
+          this.pinPage = Math.min(Math.max(1, num), this.pinTotalPages);
+          if (this.serpScope === 'displaced' && this.selectedKeyword?.id) {
+            this.fetchDisplacedPins(this.selectedKeyword.id, { page: this.pinPage });
+          }
+        },
+        onPinPageSizeChange() {
+          this.pinPage = 1;
+          if (this.serpScope === 'displaced' && this.selectedKeyword?.id) {
+            this.fetchDisplacedPins(this.selectedKeyword.id, { page: 1 });
+          }
         },
         getPinGlobalIndex(idx) {
           return ((this.effectivePinPage - 1) * this.effectivePinPageSize) + idx;

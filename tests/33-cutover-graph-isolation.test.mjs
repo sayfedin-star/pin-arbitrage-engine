@@ -18,7 +18,7 @@ import { addCampaignPinGraphSeeds } from '../src/modules/workspaces/pin-graph-se
 import { planSeedDedupAndReuse } from '../src/modules/related-pins/rule-evaluator.mjs';
 import { evaluateSeedDedupBeforeCrawl } from '../scripts/lib/cluster-intel-campaign.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
-import { fetchVisualSearchLens } from '../src/modules/keywords/serp-visual-lens.mjs';
+import { fetchLiveRelatedPinsPageOnePreview } from '../src/modules/related-pins/live-preview.mjs';
 
 const WORKSPACES_FIXTURE = [
   { id: 1, name: 'WS1 Primary', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -329,33 +329,29 @@ describe('33. Cutover P1-05 & P2-04 — Related-Graph Trajectory Anchor & Visual
     }
   });
 
-  it('P2-04: removes cgn.extracted_at >= cpgs.created_at bypass from Visual Search candidate_graph_nodes gate', async () => {
-    const cgnQueries = [];
+  it('P2-04: retired GET /api/keywords/visual-search returns 404 and live-preview runs SQL-free without touching candidate_graph_nodes or pin_visual_search_cache', async () => {
     const sql = createMockSql((q) => {
-      if (/FROM candidate_graph_nodes cgn/i.test(q)) {
-        cgnQueries.push(q);
-        return /COUNT\(\*\)/i.test(q) ? [{ total: 0 }] : [];
-      }
-      if (/FROM universal_master_pins/i.test(q)) {
-        return [{ pin_id: '900000000930', title: 'Queued WS2 Pin', image_url: 'https://i.pinimg.com/ok.jpg', domain: 'shop.example', save_count: 100 }];
-      }
+      if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       return [];
     });
 
-    const lens = await withMockedGlobalFetch(
-      async () => new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200, headers: { 'content-type': 'application/json' } }),
-      () => fetchVisualSearchLens(sql, '900000000930', null, null, { workspaceId: 2 })
-    );
+    const preview = await fetchLiveRelatedPinsPageOnePreview('900000000930', {
+      sql,
+      workspaceId: 2,
+      cookie: '',
+      engineMode: 'personalized',
+      fetchImpl: async () => new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
+    });
+    assert.equal(preview.success, true);
+    assert.deepEqual(preview.matches, []);
+    assert.equal(sql.calls.length, 0, 'SQL-free live-preview must never touch pin_visual_search_cache or candidate_graph_nodes');
 
-    assert.equal(lens.success, true);
-    assert.equal(lens.related_graph_count, 0);
-    assert.deepEqual(lens.matches, []);
-    assert.ok(cgnQueries.length >= 2, 'Visual lens Stage 2 must query candidate_graph_nodes rows and count');
-    for (const q of cgnQueries) {
-      assert.match(q, /FROM campaign_pin_graph_seeds cpgs[\s\S]*cpgs\.workspace_id = \$\d+[\s\S]*cpgs\.status = 'crawled'/i);
-      assert.match(q, /FROM competitor_seed_pins csp[\s\S]*csp\.workspace_id = \$\d+[\s\S]*csp\.last_crawled_at IS NOT NULL/i);
-      assert.match(q, /FROM workspace_watchlist ww_g[\s\S]*ww_g\.entity_type = 'pin'[\s\S]*ww_g\.last_swept_at IS NOT NULL/i);
-      assert.doesNotMatch(q, /cgn\.extracted_at\s*>=\s*cpgs\.created_at/i, 'Queued cpgs rows must never bypass crawled gate via cgn.extracted_at >= cpgs.created_at');
+    const app = makeTestApp({ sql });
+    try {
+      const res = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=900000000930', headers: WS_HEADERS(2) });
+      assert.equal(res.statusCode, 404);
+    } finally {
+      await app.close();
     }
   });
 });

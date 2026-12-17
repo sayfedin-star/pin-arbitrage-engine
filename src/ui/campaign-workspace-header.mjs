@@ -18,20 +18,20 @@ import { requestContextStorage } from '../http/security-and-response.mjs';
 const HUNT_ENABLED_TITLE = 'Launch an immediate Newborn discovery hunt for active campaign keywords';
 const HUNT_DISABLED_TITLE = 'Newborn discovery crawl is disabled for this campaign. Enable it in Campaign Settings to run a hunt.';
 
-function resolveSsrNewbornDisabled(folder, folderIdStr) {
-  if (folder && typeof folder === 'object' && typeof folder.newborn_crawl_enabled === 'boolean') {
-    return folder.newborn_crawl_enabled === false;
-  }
+function resolveSsrBootstrapFolder(folder, folderIdStr) {
+  if (folder && typeof folder === 'object') return folder;
   const fid = String(folderIdStr || '').trim();
-  if (!fid) return false;
+  if (!fid) return null;
   const bootFolders = requestContextStorage?.getStore?.()?.ssrBootstrap?.slices?.folders?.folders;
   if (Array.isArray(bootFolders)) {
-    const matched = bootFolders.find((item) => item && String(item.id) === fid);
-    if (matched && typeof matched.newborn_crawl_enabled === 'boolean') {
-      return matched.newborn_crawl_enabled === false;
-    }
+    return bootFolders.find((item) => item && String(item.id) === fid) || null;
   }
-  return false;
+  return null;
+}
+
+function resolveSsrNewbornDisabled(folder, folderIdStr) {
+  const matched = resolveSsrBootstrapFolder(folder, folderIdStr);
+  return Boolean(matched && typeof matched.newborn_crawl_enabled === 'boolean' && matched.newborn_crawl_enabled === false);
 }
 
 const escapeAttrJs = (str) => String(str ?? '')
@@ -42,7 +42,9 @@ const escapeAttrJs = (str) => String(str ?? '')
   .replace(/>/g, '\\x3e')
   .replace(/&/g, '\\x26')
   .replace(/\n/g, '\\n')
-  .replace(/\r/g, '\\r');
+  .replace(/\r/g, '\\r')
+  .replace(/\u2028/g, '\\u2028')
+  .replace(/\u2029/g, '\\u2029');
 
 const TAB_BASE = 'flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-medium transition border-b-2 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
 const TAB_INACTIVE = 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700';
@@ -103,12 +105,20 @@ const CAMPAIGN_TABS = [
     label: 'Domains',
     badgeExpr: "typeof activeFolder!=='undefined'&&activeFolder?.domain_count!=null?(activeFolder.domain_count+(activeFolder.pinned_domain_count?' ('+activeFolder.pinned_domain_count+' pinned)':'')):(typeof totalDomains!=='undefined'&&totalDomains?totalDomains:0)",
     extraClick: "if(typeof closeDossier==='function'&&typeof isDossierOpen!=='undefined'&&isDossierOpen){$event.preventDefault();closeDossier();}"
+  },
+  {
+    key: 'newborn',
+    subPath: '/discover',
+    spaRoom: null,
+    icon: 'compass',
+    label: 'Discover'
   }
 ];
 
 function normalizeHeaderRoom(activeRoom) {
   const r = String(activeRoom || 'crossover').trim().toLowerCase();
   if (r === 'promoted-ads' || r === 'promoted') return 'promoted';
+  if (r === 'discover' || r === 'newborn') return 'newborn';
   return r || 'crossover';
 }
 
@@ -150,15 +160,16 @@ export function renderCampaignWorkspaceHeader({
 } = {}) {
   const isSpa = String(mode || 'ssr').trim().toLowerCase() === 'spa';
   const cleanFolderIdRaw = String(folderId || '').trim();
+  const effectiveFolder = resolveSsrBootstrapFolder(folder, cleanFolderIdRaw);
   const cleanFolderId = escapeHtml(cleanFolderIdRaw);
   const jsCleanFolderId = escapeAttrJs(cleanFolderIdRaw);
-  const folderNameRaw = folder?.name || 'Campaign Workspace';
-  const folderDescRaw = folder?.description || 'Campaign cluster for Pinterest search and velocity intelligence';
+  const folderNameRaw = effectiveFolder?.name || 'Campaign Workspace';
+  const folderDescRaw = effectiveFolder?.description || 'Campaign cluster for Pinterest search and velocity intelligence';
   const folderName = escapeHtml(folderNameRaw);
   const jsFolderName = escapeAttrJs(folderNameRaw);
   const folderDesc = escapeHtml(folderDescRaw);
   const jsFolderDesc = escapeAttrJs(folderDescRaw);
-  const folderDateRaw = folder?.created_at ? new Date(folder.created_at).toLocaleDateString() : '';
+  const folderDateRaw = effectiveFolder?.created_at ? new Date(effectiveFolder.created_at).toLocaleDateString() : '';
   const folderDate = escapeHtml(folderDateRaw);
   const jsFolderDate = escapeAttrJs(folderDateRaw);
 
@@ -243,10 +254,10 @@ export function renderCampaignWorkspaceHeader({
   const settingsBtnInactive = '';
   const settingsHrefAttr = (!isSpa && hasStaticId) ? '' : `:href="'/campaigns/' + ${folderIdExpr} + '/settings'" `;
   const settingsActionHtml = isSpa
-    ? `<button type="button" @click="onHeaderTabClick($event, 'settings')" :aria-current="currentRoom === 'settings' ? 'page' : null" aria-label="Campaign settings" title="Campaign Settings" class="${settingsBtnBase}" :class="currentRoom === 'settings' ? '${settingsBtnActive}' : ''">
+    ? `<a ${settingsHrefAttr}href="/campaigns/${cleanFolderId}/settings" :aria-current="currentRoom === 'settings' ? 'page' : null" aria-label="Campaign settings" title="Campaign Settings" class="${settingsBtnBase}" :class="currentRoom === 'settings' ? '${settingsBtnActive}' : ''">
           <i data-lucide="sliders" class="w-3.5 h-3.5" :class="currentRoom === 'settings' ? 'text-white dark:text-slate-900' : 'text-slate-500 dark:text-slate-400'" aria-hidden="true"></i>
           <span>Settings</span>
-        </button>`
+        </a>`
     : `<a ${settingsHrefAttr}href="/campaigns/${cleanFolderId}/settings"${isSettings ? ' aria-current="page"' : ''} aria-label="Campaign settings" title="Campaign Settings" class="${settingsBtnBase}${isSettings ? ` ${settingsBtnActive}` : settingsBtnInactive}">
           <i data-lucide="sliders" class="w-3.5 h-3.5 ${isSettings ? 'text-white dark:text-slate-900' : 'pae-muted'}" aria-hidden="true"></i>
           <span>Settings</span>

@@ -2,7 +2,7 @@
  * tests/pg16/helpers/phase1-fanout-and-antiloop-pg16-tests.mjs
  *
  * Real PostgreSQL 16 Integration & <10ms EXPLAIN SLA Suite for Phase 1 (1A-1E):
- *  1. Sacred Schema Lock (36 public base tables, 0 matviews, 4 functions, 3 triggers)
+ *  1. Sacred Schema Lock (38 public base tables, 0 matviews, 4 functions, 3 triggers)
  *  2. Warmed <10ms EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on all 3 fan-out due-probes
  *  3. Prong 1 Anti-Loop & Reaper 1-to-1 Parity + trends_cache creator_profile_neg TTL
  *  4. Prong 2 Unified 24-Hour Failed/Shielded Cooldown & 14-Day Resolved Refresh Parity (probeDomainsDue vs domain-enrich scope SQL)
@@ -122,7 +122,7 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
       (SELECT ARRAY_AGG(t.tgname ORDER BY t.tgname) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS trg_names;
   `;
-  assert.deepEqual([schemaLock.info_tables, schemaLock.pg_tables_cnt, schemaLock.matviews_cnt], [36, 36, 0]);
+  assert.deepEqual([schemaLock.info_tables, schemaLock.pg_tables_cnt, schemaLock.matviews_cnt], [38, 38, 0]);
   assert.deepEqual(schemaLock.fn_names || [], ['pae_extract_annotation_tags', 'pae_sync_canonical_keyword', 'pae_sync_clean_domain', 'trg_normalize_pinned_domain']);
   assert.deepEqual(schemaLock.trg_names || [], ['trg_fpd_normalize_domain', 'trg_tk_sync_canonical_keyword', 'trg_ump_sync_clean_domain']);
 

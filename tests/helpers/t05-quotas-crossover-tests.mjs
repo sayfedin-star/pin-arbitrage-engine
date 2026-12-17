@@ -16,7 +16,7 @@ import { normalizeFolderMetadata, cleanExternalDomain, isLinklessVacuumDomain, e
 import { isAliveFolderCreatorRow, getPruningCandidates } from '../../src/modules/keywords/folders-crud.mjs';
 import { PINTEREST_FANOUT_CONCURRENCY, clearInterestVolumeCaches, normalizeTrendCountry } from '../../src/modules/keywords/trends-service.mjs';
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
-import { setCachedVisualSearchMatches, getCachedVisualSearchMatches } from '../../src/modules/keywords/visual-lens-cache.mjs';
+import { fetchLiveRelatedPinsPageOnePreview } from '../../src/modules/related-pins/live-preview.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { runKeywordFleetConsolidate } from '../../scripts/keyword-fleet.mjs';
 import { bulkCreateClusterSeedsService } from '../../src/modules/related-pins/seed-writer.mjs';
@@ -87,19 +87,17 @@ export async function runTypeaheadAndVisualLensCacheTests() {
   r6.suggestions.push({ query: 'mutated' });
   assert.equal((await fetchKeywordTypeahead('wave6typeaheadtest', { count: 6, fetchImpl: fakeFetch })).suggestions.length, 6, 'Typeahead cache must return cloned results');
 
-  let savedVisualRow = null;
-  const visualSql = createMockSql((q, vals) => {
-    if (/INSERT INTO pin_visual_search_cache/i.test(q)) {
-      const jsonArg = vals.find((v) => typeof v === 'string' && v.trim().startsWith('['));
-      savedVisualRow = { matches: JSON.parse(jsonArg || '[]'), created_at: new Date(), expires_at: new Date(Date.now() + 3600_000) };
-      return [];
-    }
-    if (/SELECT matches/i.test(q)) return savedVisualRow ? [savedVisualRow] : [];
-    return [];
+  const previewSql = createMockSql(() => []);
+  const preview = await fetchLiveRelatedPinsPageOnePreview('888000111222', {
+    sql: previewSql,
+    workspaceId: 1,
+    cookie: '',
+    engineMode: 'personalized',
+    fetchImpl: async () => new Response(JSON.stringify({
+      resource_response: { data: [{ id: '111000222333', title: 'Preview Pin', images: { '736x': { url: 'https://i.pinimg.com/736x/a/b/c/111.jpg' } } }] }
+    }), { status: 200 })
   });
-  assert.equal(await setCachedVisualSearchMatches(visualSql, '888000111222', [{ pin_id: '111' }], 7, { workspaceId: 1 }, { pin_id: '888000111222', title: 'Seed Title' }), true);
-  const cachedVisual = await getCachedVisualSearchMatches(visualSql, '888000111222', { workspaceId: 1 });
-  assert.deepEqual([cachedVisual.matches.length, cachedVisual.seed_pin?.title], [1, 'Seed Title']);
+  assert.deepEqual([preview.ok, preview.matches.length, previewSql.calls.length], [true, 1, 0]);
 }
 
 export async function runFolderCrossoverAccountingParityTests() {

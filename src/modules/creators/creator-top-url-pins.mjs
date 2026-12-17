@@ -9,6 +9,7 @@ import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
@@ -121,6 +122,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
       LEFT JOIN public.competitor_board_pins cbp
         ON ${effectiveFullSweep} = TRUE AND cbp.pin_id = ump.pin_id AND cbp.competitor_id = ${numericId}
       WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+        AND ${liveMasterPinPredicateSql(sql, 'ump')}
         AND COALESCE(ump.destination_url, '') <> ''
         AND NOT (
           COALESCE(

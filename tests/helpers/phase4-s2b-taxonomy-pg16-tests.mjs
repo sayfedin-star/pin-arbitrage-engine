@@ -7,7 +7,7 @@
  * - Stage-1 `--from-manifest` (`0` discovery SQL, `0` DB during HTTP, cache-only write)
  * - Stage-2 consolidated `--finalize` domain back-sync, true folder totals & VPS invalidate
  * - Differentiated `7d` active vs `60d` pin annotation cooldowns (`0` delay on `pending`) & uncapped `campaign_sync`
- * - Deterministic `withManagedCloudflaredTunnel` lifecycle (`0` orphan PIDs)
+ * - Deterministic `resolveTunnelTransportTier` & `runTunnelCliLauncher` lifecycle (`0` legacy `db-managed-tunnel`)
  * (< 445 LOC, 0 node:fs).
  */
 
@@ -21,7 +21,10 @@ import {
   sliceManifestForShard,
   computeDynamicShardPlan
 } from '../../scripts/lib/taxonomy-manifest-planner.mjs';
-import { withManagedCloudflaredTunnel } from '../../scripts/lib/db-managed-tunnel.mjs';
+import {
+  resolveTunnelTransportTier,
+  runTunnelCliLauncher
+} from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
 import {
   collectPriorityTermsForScope,
   collectShardedGlobalDueTerms
@@ -374,93 +377,58 @@ export function registerPhase4S2bTaxonomyFleetTests() {
     });
   });
 
-  describe('51G. Deterministic withManagedCloudflaredTunnel Lifecycle (0 Orphan PIDs)', () => {
-    it('skips spawn without CF_ACCESS_CLIENT_ID or when port is open, spawns securely, and escalates SIGTERM->SIGKILL on teardown', async () => {
-      let spawnCount = 0;
-      const noCf = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-        env: {},
-        spawnFn: () => { spawnCount += 1; throw new Error('must not spawn'); }
-      });
-      assert.deepEqual(noCf, { tunnelSpawned: false, reusedExisting: false, pid: null });
-      assert.equal(spawnCount, 0);
+  describe('51G. Deterministic db-ws-tunnel-launcher Transport & Lifecycle', () => {
+    it('resolves CF/WS/Direct tiers cleanly, skips with SKIP_TUNNEL=true, reuses open ports, and keeps secrets out of CLI argv', async () => {
+      const noLog = { log() {}, warn() {}, error() {} };
+      assert.equal(resolveTunnelTransportTier({ env: { DATABASE_URL: 'postgres://u:p@db.remote:5432/app' } }).tier, 'direct');
+      assert.equal(resolveTunnelTransportTier({ env: { DATABASE_URL: 'postgres://u:p@127.0.0.1:5432/app' } }).tier, 'unconfigured_loopback');
+      assert.equal(resolveTunnelTransportTier({ env: { DATABASE_URL: 'postgres://u:p@127.0.0.1:5432/app', APP_PUBLIC_URL: 'https://app.example', API_SECRET_KEY: 'sk' } }).tier, 'ws_bridge');
+      assert.equal(resolveTunnelTransportTier({ env: { CF_ACCESS_CLIENT_ID: 'cid', CF_ACCESS_CLIENT_SECRET: 'csec' } }).tier, 'cf_access');
 
-      const reused = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-        env: { CF_ACCESS_CLIENT_ID: 'cid', CF_ACCESS_CLIENT_SECRET: 'csec' },
-        probePortFn: async () => true,
-        spawnFn: () => { spawnCount += 1; throw new Error('must not spawn when already open'); }
+      let spawns = 0;
+      const skipped = await runTunnelCliLauncher({
+        argv: [],
+        env: { SKIP_TUNNEL: 'true' },
+        spawnFn: () => { spawns += 1; throw new Error('must not spawn'); },
+        logger: noLog
       });
-      assert.deepEqual(reused, { tunnelSpawned: false, reusedExisting: true, pid: null });
-      assert.equal(spawnCount, 0);
+      assert.deepEqual([skipped.exitCode, skipped.mode, spawns], [0, 'skipped', 0]);
 
-      // Cold port -> spawns with env-only secrets, waits until ready, kills with SIGTERM cleanly
-      const signals1 = [];
-      let unrefCalled = false;
+      const reused = await runTunnelCliLauncher({
+        argv: [],
+        env: { DATABASE_URL: 'postgres://u:p@127.0.0.1:5432/app', CF_ACCESS_CLIENT_ID: 'cid', CF_ACCESS_CLIENT_SECRET: 'csec' },
+        probeFn: async () => true,
+        spawnFn: () => { spawns += 1; throw new Error('must not spawn when already open'); },
+        logger: noLog
+      });
+      assert.deepEqual([reused.exitCode, reused.mode, spawns], [0, 'reused', 0]);
+
+      const badArgs = await runTunnelCliLauncher({ argv: ['--unexpected'], env: {}, logger: noLog });
+      assert.deepEqual([badArgs.exitCode, badArgs.mode], [2, 'invalid_args']);
+
       let capturedSpawn = null;
-      let probeCalls = 0;
-      const fakeChild1 = Object.assign(new EventEmitter(), {
-        pid: 42424,
-        unref() { unrefCalled = true; },
-        kill(sig) { signals1.push(sig); this.emit('exit', 0); }
+      let probeCount = 0;
+      const fakeChild = Object.assign(new EventEmitter(), { pid: 42424, unref() {}, kill() {} });
+      const started = await runTunnelCliLauncher({
+        argv: [],
+        env: {
+          DATABASE_URL: 'postgres://u:p@127.0.0.1:15432/app',
+          DB_HOSTNAME: 'pg-custom.example.com',
+          CF_ACCESS_CLIENT_ID: 'cf-id-abc',
+          CF_ACCESS_CLIENT_SECRET: 'cf-secret-xyz',
+          PAE_TUNNEL_PROBE_ATTEMPTS: '3',
+          PAE_TUNNEL_PROBE_DELAY_MS: '0'
+        },
+        probeFn: async () => { probeCount += 1; return probeCount >= 2; },
+        sleepFn: async () => {},
+        spawnFn: (bin, args, opts) => { capturedSpawn = { bin, args, env: opts.env }; return fakeChild; },
+        logger: noLog
       });
-      const res1 = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-        env: { CF_ACCESS_CLIENT_ID: 'cf-id-abc', CF_ACCESS_CLIENT_SECRET: 'cf-secret-xyz' },
-        pidFile: null,
-        pollIntervalMs: 10,
-        killGraceMs: 40,
-        probePortFn: async () => { probeCalls += 1; return probeCalls >= 2; },
-        spawnFn: (bin, args, spawnOpts) => {
-          capturedSpawn = { bin, args, env: spawnOpts.env };
-          return fakeChild1;
-        }
-      });
-      assert.deepEqual(res1, { tunnelSpawned: true, reusedExisting: false, pid: 42424 });
-      assert.equal(unrefCalled, true);
+      assert.deepEqual([started.exitCode, started.mode, started.pid], [0, 'cf_access', 42424]);
       assert.equal(capturedSpawn.args.join(' ').includes('cf-secret-xyz'), false, 'Secrets must NEVER appear in CLI argv');
+      assert.equal(capturedSpawn.args.includes('pg-custom.example.com'), true);
       assert.equal(capturedSpawn.env.TUNNEL_SERVICE_TOKEN_ID, 'cf-id-abc');
       assert.equal(capturedSpawn.env.TUNNEL_SERVICE_TOKEN_SECRET, 'cf-secret-xyz');
-      assert.deepEqual(signals1, ['SIGTERM']);
-
-      // Stubborn child ignoring SIGTERM + callback throws -> escalates SIGTERM -> SIGKILL in finally!
-      const signals2 = [];
-      let probeCalls2 = 0;
-      const stubbornChild = Object.assign(new EventEmitter(), {
-        pid: 52525,
-        unref() {},
-        kill(sig) { signals2.push(sig); }
-      });
-      await assert.rejects(
-        () => withManagedCloudflaredTunnel(async () => { throw new Error('boom_in_db'); }, {
-          env: { CF_ACCESS_CLIENT_ID: 'cf-id', CF_ACCESS_CLIENT_SECRET: 'cf-sec' },
-          pidFile: null,
-          pollIntervalMs: 10,
-          killGraceMs: 30,
-          probePortFn: async () => { probeCalls2 += 1; return probeCalls2 >= 2; },
-          spawnFn: () => stubbornChild
-        }),
-        /boom_in_db/
-      );
-      assert.deepEqual(signals2, ['SIGTERM', 'SIGKILL'], 'Stubborn cloudflared child must be force-killed with SIGKILL');
-
-      // Dual-mode VPS pass-through (VPS-2): DB_HOSTNAME without both CF_ACCESS_* secrets skips cloudflared completely
-      let passThroughSpawns = 0;
-      const resPass = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-        env: { DB_HOSTNAME: 'db.hymum.com' }, pidFile: null,
-        spawnFn: () => { passThroughSpawns += 1; throw new Error('must not spawn without CF_ACCESS credentials'); }
-      });
-      assert.deepEqual([resPass, passThroughSpawns], [{ tunnelSpawned: false, reusedExisting: false, pid: null }, 0]);
-
-      // Both CF_ACCESS_* secrets + custom DB_HOSTNAME -> spawns authenticated cloudflared targeting custom host
-      let customProbe = 0;
-      let customSpawn = null;
-      const customSignals = [];
-      const customChild = Object.assign(new EventEmitter(), { pid: 62626, unref() {}, kill(sig) { customSignals.push(sig); this.emit('exit', 0); } });
-      const resCustom = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-        env: { CF_ACCESS_CLIENT_ID: 'cf-id-2', CF_ACCESS_CLIENT_SECRET: 'cf-sec-2', DB_HOSTNAME: 'pg-custom.example.com' },
-        pidFile: null, pollIntervalMs: 10, killGraceMs: 40,
-        probePortFn: async () => { customProbe += 1; return customProbe >= 2; },
-        spawnFn: (bin, args, spawnOpts) => { customSpawn = { bin, args, env: spawnOpts.env }; return customChild; }
-      });
-      assert.deepEqual([resCustom, customSpawn.args.includes('pg-custom.example.com'), customSpawn.env.TUNNEL_SERVICE_TOKEN_ID, customSignals], [{ tunnelSpawned: true, reusedExisting: false, pid: 62626 }, true, 'cf-id-2', ['SIGTERM']]);
     });
   });
 }

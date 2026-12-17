@@ -14,6 +14,7 @@
 import { sleep, randomJitterMs } from '../../src/core/pinterest/index.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { withWorkspaceAuthSessionLease } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { normalizeRelatedPinEngineMode } from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
   RELATED_ENGINE_KEYS,
@@ -67,6 +68,11 @@ export async function resolveSeedEngineMode(sql, seed, seedWorkspaceId, env = pr
  * and `guidedSearchCapsulesMap`.
  */
 export async function crawlSeedRelatedPages({
+  sql = null,
+  workspaceId = null,
+  cookieSource = '',
+  leaseMode = 'fleet',
+  leaseOptions = null,
   pinId,
   engineMode = 'seo_pure',
   maxPages = 20,
@@ -80,8 +86,10 @@ export async function crawlSeedRelatedPages({
   skipDelay = false,
   env = process.env
 }) {
+  const cleanPinId = String(pinId || '').trim();
   const cleanEngineMode = normalizeRelatedPinEngineMode(engineMode, 'seo_pure');
-  const hasValidAuth = Boolean(usedAuthCookie && !seedAuthState?.degraded);
+  const cooldownActiveOnStart = Boolean(seedAuthState?.cooldownUntilMs > Date.now());
+  const hasValidAuth = Boolean(usedAuthCookie && !seedAuthState?.degraded && !cooldownActiveOnStart);
   const engineSequence = hasValidAuth
     ? resolveRelatedEngineSequence(cleanEngineMode)
     : [RELATED_ENGINE_KEYS.PERSONALIZED];
@@ -90,7 +98,7 @@ export async function crawlSeedRelatedPages({
     : { [RELATED_ENGINE_KEYS.PERSONALIZED]: Math.max(1, Number(maxPages) || 1) };
 
   if (!hasValidAuth && cleanEngineMode !== 'personalized') {
-    console.log(`[*] RelatedPinFeedResource (${cleanEngineMode}) requires valid Zone-A auth cookie for seed ${pinId}; degrading cleanly to RelatedModulesResource (Guest Mode).`);
+    console.log(`[*] RelatedPinFeedResource (${cleanEngineMode}) requires valid Zone-A auth cookie for seed ${cleanPinId}; degrading cleanly to RelatedModulesResource (Guest Mode).`);
   }
 
   const candidatesMap = new Map();
@@ -101,6 +109,62 @@ export async function crawlSeedRelatedPages({
   const enginesUsed = [];
   let totalPagesFetched = 0;
   let forceGuestFallback = !hasValidAuth;
+
+  if (!/^\d{10,30}$/.test(cleanPinId)) {
+    return {
+      engineMode: cleanEngineMode, enginesUsed, totalPagesFetched, candidatesMap,
+      authoritativeCandidateCounts, utilitySnapshot, guidedSearchCapsulesMap
+    };
+  }
+
+  const cooldownAwareSleep = async (ms) => {
+    if (seedAuthState?.cooldownUntilMs > Date.now()) {
+      throw Object.assign(new Error('HTTP error 429: Zone-A auth cooldown'), {
+        httpStatus: 429, rateLimited: true, noRetry: true, skipCircuitBreaker: true
+      });
+    }
+    await sleep(ms);
+  };
+  const fetchPageWithLease = async (targetUrl, useAuthHeaders, isSeoPure) => {
+    const baseOpts = {
+      signal, authState: seedAuthState, allowGuestFallback: !isSeoPure,
+      sleepImpl: cooldownAwareSleep,
+      ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}),
+      ...(dispatcher ? { dispatcher } : {})
+    };
+    if (!useAuthHeaders || typeof sql !== 'function' || !workspaceId) {
+      return fetchWithRetry(targetUrl, useAuthHeaders ? baseHeaders : guestHeaders, 3, baseOpts);
+    }
+    let pagePayload;
+    const leaseRes = await withWorkspaceAuthSessionLease(sql, workspaceId, async () => {
+      pagePayload = await fetchWithRetry(targetUrl, baseHeaders, 3, baseOpts);
+      return { bursted: true };
+    }, {
+      mode: leaseMode === 'interactive' ? 'interactive' : 'fleet',
+      cookieSource: cookieSource || `workspace:${workspaceId}:pinterest_cookie_enc`,
+      signal,
+      ...(leaseOptions && typeof leaseOptions === 'object' ? leaseOptions : {}),
+      onFallback: (deny) => deny
+    });
+    if (!leaseRes?.acquired) {
+      forceGuestFallback = true;
+      if (leaseRes?.reason === 'cookie_unhealthy' && seedAuthState) {
+        seedAuthState.degraded = true;
+        seedAuthState.degradedReason = leaseRes.cookieHealth || 'cookie_unhealthy';
+      } else if (leaseRes?.reason === 'cooldown_active' && seedAuthState) {
+        const parsedCd = leaseRes.cooldownUntil ? Date.parse(leaseRes.cooldownUntil) : NaN;
+        seedAuthState.cooldownUntilMs = Math.max(seedAuthState.cooldownUntilMs || 0, Number.isFinite(parsedCd) ? parsedCd : (Date.now() + 60_000));
+      }
+      if (isSeoPure) {
+        throw Object.assign(new Error(`Zone-A lease unavailable (${leaseRes?.reason || 'lease_busy'})`), {
+          authRequired: leaseRes?.reason !== 'cooldown_active',
+          rateLimited: leaseRes?.reason === 'cooldown_active'
+        });
+      }
+      return fetchWithRetry(targetUrl, guestHeaders, 3, baseOpts);
+    }
+    return pagePayload;
+  };
 
   for (let idx = 0; idx < engineSequence.length; idx++) {
     const engineKey = engineSequence[idx];
@@ -130,23 +194,21 @@ export async function crawlSeedRelatedPages({
       console.log(`[*] [${engineLabel} Page ${page}/${engineMaxPages}] Requesting for seed ${pinId}...`);
 
       const targetUrl = isSeoPure
-        ? buildRelatedPinFeedUrl(pinId, { bookmark, pageSize: 25 })
-        : buildRelatedModulesUrl(pinId, { bookmark, pageSize: 24 });
+        ? buildRelatedPinFeedUrl(cleanPinId, { bookmark, pageSize: 25 })
+        : buildRelatedModulesUrl(cleanPinId, { bookmark, pageSize: 24 });
 
       let responseData;
       try {
-        const useAuthHeaders = isSeoPure || (!forceGuestFallback && usedAuthCookie && !seedAuthState?.degraded && hasValidAuth);
-        const pageHeaders = useAuthHeaders ? baseHeaders : guestHeaders;
-        responseData = await fetchWithRetry(targetUrl, pageHeaders, 3, {
-          signal,
-          authState: seedAuthState,
-          allowGuestFallback: !isSeoPure,
-          ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}),
-          ...(dispatcher ? { dispatcher } : {})
-        });
+        const useAuthHeaders = isSeoPure || (!forceGuestFallback && usedAuthCookie && !seedAuthState?.degraded && !(seedAuthState?.cooldownUntilMs > Date.now()) && hasValidAuth);
+        responseData = await fetchPageWithLease(targetUrl, useAuthHeaders, isSeoPure);
       } catch (err) {
-        if (isSeoPure && err?.authRequired) seoAuthFailed = true;
-        console.error(`[-] Failed to fetch ${engineLabel} page ${page} for seed ${pinId}: ${redactSecrets(err?.message || String(err))}`);
+        if (err?.rateLimited || err?.httpStatus === 429 || seedAuthState?.cooldownUntilMs > Date.now()) {
+          forceGuestFallback = true;
+          if (isSeoPure) seoAuthFailed = true;
+        } else if (isSeoPure && err?.authRequired) {
+          seoAuthFailed = true;
+        }
+        console.error(`[-] Failed to fetch ${engineLabel} page ${page} for seed ${cleanPinId}: ${redactSecrets(err?.message || String(err))}`);
         break;
       }
 

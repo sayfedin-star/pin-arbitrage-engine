@@ -30,17 +30,17 @@ export function renderSerpStudioMatrixTab() {
           </div>
         </div>
 
-        <template x-if="isDetailsLoading || (serpScope === 'newborn' && isNewbornLoading && filteredPins.length === 0)">
+        <template x-if="isDetailsLoading || (serpScope === 'newborn' && isNewbornLoading && filteredPins.length === 0) || (serpScope === 'displaced' && isDisplacedLoading && filteredPins.length === 0)">
           <div class="py-16 text-center space-y-2.5">
             <div class="w-10 h-10 rounded-xl kw-p mx-auto flex items-center justify-center">
               <i data-lucide="loader-2" class="w-5 h-5 animate-spin" aria-hidden="true"></i>
             </div>
-            <p class="text-sm font-semibold kw-i" x-text="serpScope === 'newborn' ? 'Loading Newborn Discoveries...' : 'Loading SERP Report...'"></p>
+            <p class="text-sm font-semibold kw-i" x-text="serpScope === 'newborn' ? 'Loading Newborn Discoveries...' : (serpScope === 'displaced' ? 'Loading Displaced Vault...' : 'Loading SERP Report...')"></p>
             <p class="text-xs kw-m kw-n">Calculating rank movement and 24h velocity baselines</p>
           </div>
         </template>
 
-        <template x-if="!isDetailsLoading && !(serpScope === 'newborn' && isNewbornLoading) && (!filteredPins || filteredPins.length === 0) && !((serpScope === 'guest_only' || serpScope === 'guest_gems') && filteredUnresolvedGuestPins.length > 0)">
+        <template x-if="!isDetailsLoading && !(serpScope === 'newborn' && isNewbornLoading) && !(serpScope === 'displaced' && isDisplacedLoading) && (!filteredPins || filteredPins.length === 0) && !((serpScope === 'guest_only' || serpScope === 'guest_gems') && filteredUnresolvedGuestPins.length > 0)">
           <div class="py-16 text-center space-y-3 max-w-md mx-auto p-4">
             <div class="w-10 h-10 rounded-xl kw-p mx-auto flex items-center justify-center">
               <i data-lucide="search" class="w-5 h-5" aria-hidden="true"></i>
@@ -86,7 +86,7 @@ export function renderSerpStudioMatrixTab() {
                 </tr>
               </thead>
               <tbody class="divide-y kw-d text-xs">
-                <template x-for="(pin, idx) in paginatedPins" :key="pin.pin_id">
+                <template x-for="(pin, idx) in paginatedPins" :key="pin.pin_id || ('sig-' + (pin.image_signature || idx))">
                   ${renderPinRowTemplate({
                     pinVar: 'pin',
                     indexVar: 'idx',
@@ -104,21 +104,21 @@ export function renderSerpStudioMatrixTab() {
                     showRepins: true,
                     showAge: false,
                     showActions: false,
-                    onRowClick: 'openPinInspector(pin)',
+                    onRowClick: 'if (pin.pin_id) openPinInspector(pin)',
                     rowClass: 'hover:bg-slate-50 dark:hover:bg-slate-800/40 transition group cursor-pointer',
                     checkboxHtml: `
                     <td class="py-3 px-3 text-center" @click.stop>
-                      <input type="checkbox" aria-label="Select pin" :checked="isPinSelected(pin.pin_id)" @click="togglePinSelection(pin.pin_id)"
-                             class="w-3.5 h-3.5 rounded">
+                      <input type="checkbox" aria-label="Select pin" :disabled="!pin.pin_id" :checked="pin.pin_id && isPinSelected(pin.pin_id)" @click="if (pin.pin_id) togglePinSelection(pin.pin_id)"
+                             class="w-3.5 h-3.5 rounded disabled:opacity-40">
                     </td>`,
                     thumbHtml: `
                     <td class="py-3 px-3">
-                      <a :href="getPinDossierUrl(pin)" @click.stop :aria-label="'Open Pin ' + pin.pin_id"
+                      <a :href="pin.pin_id ? getPinDossierUrl(pin) : (safeUrl(pin.destination_url) || '#')" @click.stop :aria-label="pin.pin_id ? ('Open Pin ' + pin.pin_id) : 'Open destination link'"
                          @mouseenter="openHoverPreview(pin.image_url, pin.title, getPrimaryRankLabel(pin), $event)"
                          @mouseleave="closeHoverPreview()"
                          @focus="openHoverPreview(pin.image_url, pin.title, getPrimaryRankLabel(pin), $event)"
                          @blur="closeHoverPreview()"
-                         class="relative group/img shrink-0 block kw-rf rounded-lg" title="Open Dedicated Pin Intelligence">
+                         class="relative group/img shrink-0 block kw-rf rounded-lg" :title="pin.pin_id ? 'Open Dedicated Pin Intelligence' : 'Unresolved Guest Pin'">
                         <template x-if="pin.image_url">
                           <img :src="resolvePinImageUrl(pin.image_url, '236x')" alt="" loading="lazy" class="w-10 h-14 rounded-lg object-cover border kw-b group-hover/img:scale-105 transition" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                         </template>
@@ -130,9 +130,10 @@ export function renderSerpStudioMatrixTab() {
                     titleHtml: `
                     <td class="py-3 px-4 min-w-[260px]">
                       <div class="space-y-1">
-                        <a :href="getPinDossierUrl(pin)" @click.stop class="font-semibold kw-i hover:underline line-clamp-2 block" x-text="decodeText(pin.title || 'Untitled Pin')"></a>
+                        <a :href="pin.pin_id ? getPinDossierUrl(pin) : (safeUrl(pin.destination_url) || '#')" @click.stop class="font-semibold kw-i hover:underline line-clamp-2 block" x-text="decodeText(pin.title || 'Untitled Pin')"></a>
                         <div class="flex items-center flex-wrap gap-1.5 text-[10px] kw-m kw-n">
-                          <a :href="externalPinterestPinUrl(pin.pin_id)" @click.stop target="_blank" rel="noopener noreferrer" class="hover:underline truncate kw-rf rounded" title="Open on Pinterest" x-text="'#' + pin.pin_id"></a>
+                          <template x-if="pin.pin_id"><a :href="externalPinterestPinUrl(pin.pin_id)" @click.stop target="_blank" rel="noopener noreferrer" class="hover:underline truncate kw-rf rounded" title="Open on Pinterest" x-text="'#' + pin.pin_id"></a></template>
+                          <template x-if="!pin.pin_id"><span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-amb shrink-0">Unresolved Guest</span></template>
                           <template x-if="pin.is_newborn"><span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-em shrink-0">NEWBORN</span></template><template x-if="pin.is_deleted||pin.metadata?.is_deleted"><span class="px-1.5 rounded text-[9px] font-semibold kw-rose shrink-0">Removed · 404</span></template>
                           <template x-if="pin.is_related || pin.surface === 'related' || pin.source === 'related'">
                             <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-p shrink-0">Related</span>
@@ -144,7 +145,6 @@ export function renderSerpStudioMatrixTab() {
                               <span x-text="formatNewbornAge(pin) || formatPinCreated(pin)"></span>
                             </span>
                           </template>
-                          <button type="button" @click.stop="openVisualLens(pin)" aria-label="Visual similarity lens" title="Visual Similarity Lens" class="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] kw-btn kw-rf"><i data-lucide="camera" class="w-2.5 h-2.5" aria-hidden="true"></i><span>Lens</span></button>
                           <template x-if="pin.is_newborn">
                             <span class="inline-flex items-center gap-1" @click.stop>
                               <button type="button" @click="trackNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" :aria-label="isNewbornPinTracked(pin) ? 'Untrack newborn pin' : 'Track newborn pin'" class="px-1.5 py-0.2 rounded text-[9px] font-semibold cursor-pointer disabled:opacity-50 kw-rf" :class="isNewbornPinTracked(pin) ? 'kw-sky' : 'kw-em'" x-text="isNewbornPinTracked(pin) ? 'Tracked' : 'Track'"></button>
@@ -193,9 +193,9 @@ export function renderSerpStudioMatrixTab() {
                           </div>
                           <div class="flex flex-wrap items-center gap-1 text-[9px]">
                             <template x-if="pin.rank_position == null && pin.guest_rank_position != null"><span class="px-1 py-0.2 rounded kw-sky">Guest Gem</span></template>
-                            <template x-if="pin.metadata?.is_new"><span class="px-1 py-0.2 rounded kw-p">NEW</span></template>
-                            <template x-if="!pin.metadata?.is_new && getPinRankMovement(pin) > 0"><span class="text-emerald-700 dark:text-emerald-400 font-semibold" x-text="'+' + getPinRankMovement(pin)"></span></template>
-                            <template x-if="!pin.metadata?.is_new && getPinRankMovement(pin) < 0"><span class="kw-m" x-text="String(getPinRankMovement(pin))"></span></template>
+                            <template x-if="pin.prev_rank_position == null && pin.prev_guest_rank_position == null && (pin.rank_position != null || pin.guest_rank_position != null)"><span class="px-1 py-0.2 rounded kw-p">NEW</span></template>
+                            <template x-if="(pin.prev_rank_position != null || pin.prev_guest_rank_position != null) && getPinRankMovement(pin) > 0"><span class="text-emerald-700 dark:text-emerald-400 font-semibold" x-text="'+' + getPinRankMovement(pin)"></span></template>
+                            <template x-if="(pin.prev_rank_position != null || pin.prev_guest_rank_position != null) && getPinRankMovement(pin) < 0"><span class="kw-m" x-text="String(getPinRankMovement(pin))"></span></template>
                             <template x-if="pin.guest_seen_count > 0 && pin.guest_rank_position != null"><span class="kw-m" x-text="pin.guest_seen_count + 'd'"></span></template>
                             <template x-if="pin.guest_rank_position == null && pin.last_known_guest_rank != null"><span class="kw-m" x-text="'Prev G#' + pin.last_known_guest_rank"></span></template>
                           </div>
@@ -207,7 +207,7 @@ export function renderSerpStudioMatrixTab() {
                             <span class="px-2 py-0.5 rounded-lg kw-p text-xs" x-text="'#' + (pin.catalog_rank || (effectiveSerpTopN + (getPinGlobalIndex(idx) + 1)))"></span>
                             <span class="px-1.5 py-0.5 rounded-md kw-p text-[10px]" x-text="'Was #' + (pin.last_known_rank ?? pin.last_known_guest_rank ?? pin.rank_position ?? '?')"></span>
                           </div>
-                          <span class="text-[9px]" :class="pin.is_deleted?'px-1 rounded font-semibold kw-rose w-fit':'kw-m'" x-text="pin.is_deleted?'Removed · 404':('Vault · '+(pin.status||'displaced'))"></span>
+                          <span class="text-[9px]" :class="pin.is_deleted?'px-1 rounded font-semibold kw-rose w-fit':(pin.is_unresolved_guest?'px-1 rounded font-semibold kw-amb w-fit':'kw-m')" x-text="pin.is_deleted?'Removed · 404':(pin.is_unresolved_guest?'Unresolved Guest':('Vault · '+(pin.status||'displaced')))"></span>
                         </div>
                       </template>
                     </td>`,
@@ -370,13 +370,33 @@ function renderSerpStudioToolbar() {
             <option value="saves">Sort: Saves</option>
             <option value="age">Sort: Newest First</option>
           </select>
-          <select x-model="pinPageSize" @change="pinPage = 1" aria-label="Pins per page" class="${SEL_CLS} kw-n">
+          <select x-model.number="pinPageSize" @change="onPinPageSizeChange()" aria-label="Pins per page" class="${SEL_CLS} kw-n">
             <option :value="10">10 / page</option>
             <option :value="25">25 / page</option>
             <option :value="50">50 / page</option>
-            <option :value="100">100 / page</option>
           </select>
         </div>
+      </div>
+
+      <!-- Inline Displaced Vault Filter Pills (Visible when serpScope === 'displaced') -->
+      <div x-show="activeTab === 'serp' && serpScope === 'displaced'" x-cloak class="px-4 sm:px-6 py-2.5 border-b kw-b kw-s flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Displaced Vault filter">
+          <button type="button" @click="setDisplacedFilter('all')" class="${NB_PILL} inline-flex items-center gap-1.5 cursor-pointer" :class="displacedFilter === 'all' ? 'kw-pri font-semibold' : 'kw-btn'">
+            <span>All Displaced</span>
+            <span class="px-1.5 py-0.2 rounded-full text-[10px]" x-text="displacedAllTotal || totalDisplacedCount">0</span>
+          </button>
+          <button type="button" @click="setDisplacedFilter('resolved')" class="${NB_PILL} inline-flex items-center gap-1.5 cursor-pointer" :class="displacedFilter === 'resolved' ? 'kw-pri font-semibold' : 'kw-btn'">
+            <span>Resolved Pins</span>
+            <span class="px-1.5 py-0.2 rounded-full text-[10px]" x-text="displacedResolvedTotal">0</span>
+          </button>
+          <button type="button" @click="setDisplacedFilter('unresolved')" class="${NB_PILL} inline-flex items-center gap-1.5 cursor-pointer" :class="displacedFilter === 'unresolved' ? 'kw-pri font-semibold' : 'kw-btn'">
+            <span>Unresolved Guest</span>
+            <span class="px-1.5 py-0.2 rounded-full text-[10px]" x-text="displacedUnresolvedTotal">0</span>
+          </button>
+        </div>
+        <button type="button" @click="fetchDisplacedPins(selectedKeyword?.id, { page: effectivePinPage })" :disabled="isDisplacedLoading || !selectedKeyword?.id" class="px-2.5 py-1.5 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-1.5 disabled:opacity-50 kw-rf">
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isDisplacedLoading ? 'animate-spin' : ''" aria-hidden="true"></i><span>Refresh Vault</span>
+        </button>
       </div>
 
       <!-- Inline Newborn Controls (Visible when serpScope === 'newborn') -->

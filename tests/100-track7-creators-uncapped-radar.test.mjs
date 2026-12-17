@@ -176,7 +176,7 @@ describe('100.2 Track 7 — All 6+ SQL Upsert/Batch-Update Loophole Closures & M
 
     // 2. SQL Path #1: trackCompetitor (competitors-profile-sync.mjs -> competitors-profile-upsert-sql.mjs)
     const trackSql = createMockSql((q) => {
-      if (/SELECT id, activity_status, monthly_reach/i.test(q)) return [{ id: 10, monthly_reach: 33_057_918, profile_views: 60_154_441 }];
+      if (/SELECT id, (?:profile_status, )?activity_status, monthly_reach/i.test(q)) return [{ id: 10, monthly_reach: 33_057_918, profile_views: 60_154_441 }];
       if (/INSERT INTO competitor_profiles/i.test(q)) return [{ id: 10, username: 'giant_track', monthly_reach: 33_057_918, profile_views: 60_154_441 }];
       return [];
     });

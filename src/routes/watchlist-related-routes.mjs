@@ -21,7 +21,7 @@ import { isTrueIdeaPin, hasValidVideoSignal } from '../domain/pin-format.mjs';
 import { extractCanonicalNumericPinId } from '../core/pinterest/index.mjs';
 import { getWorkspaceSettingsBundle, normalizeRelatedPinEngineMode } from '../modules/workspaces/context.mjs';
 import { normalizeWatchlistPinsRelatedLimit } from '../modules/workspaces/settings-helpers.mjs';
-import { fetchLiveRelatedPinsPreview } from '../modules/keywords/visual-lens-live.mjs';
+import { fetchLiveRelatedPinsPageOnePreview } from '../modules/related-pins/live-preview.mjs';
 import { extractCreatorAndLinkMeta, upsertCandidateGraphEdges } from '../modules/related-pins/graph-writer.mjs';
 import { launchWatchlistPinsRelatedFleet, drainStrandedCampaignGraphSeeds } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
@@ -67,14 +67,20 @@ function parseExplicitPinIds(body) {
   return { explicit: true, invalid: false, pinIds: parsed.pinIds.slice(0, 50) };
 }
 
-async function fetchWatchlistRelatedDirect(directPins, { cookie = '', engineMode = 'seo_pure' } = {}) {
+async function fetchWatchlistRelatedDirect(directPins, { sql = null, workspaceId = '', cookie = '', cookieSource = 'none', engineMode = 'seo_pure' } = {}) {
   const allEdges = [];
   const succeededSeeds = [];
   const results = [];
   let totalDiscovered = 0;
 
   for (const seedPinId of directPins) {
-    const preview = await fetchLiveRelatedPinsPreview(seedPinId, { cookie, engineMode });
+    const preview = await fetchLiveRelatedPinsPageOnePreview(seedPinId, {
+      sql,
+      workspaceId,
+      cookie,
+      cookieSource,
+      engineMode
+    });
     const edges = (preview?.items || []).map((item) => buildDirectCandidateEdge(seedPinId, item)).filter(Boolean);
     const cleanPreview = Boolean(preview && !preview.error && !preview.rateLimited && preview.sourceMode !== 'related_pin_feed_auth_required');
     if (edges.length > 0) allEdges.push(...edges);
@@ -174,7 +180,10 @@ export function registerWatchlistRelatedRoutes(app) {
       const engineMode = normalizeRelatedPinEngineMode(wsSettings?.pin_graph_rules?.engine_mode, 'seo_pure');
       const directPins = targetPinIds.slice(0, 10);
       const { allEdges, succeededSeeds, totalDiscovered, results } = await fetchWatchlistRelatedDirect(directPins, {
+        sql,
+        workspaceId: wid,
         cookie: fullBundle?.resolvedCookie?.rawCookie || '',
+        cookieSource: fullBundle?.resolvedCookie?.source || 'none',
         engineMode
       });
 

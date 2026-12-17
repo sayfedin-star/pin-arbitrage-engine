@@ -59,6 +59,8 @@ export async function markCompetitorRemoved404(sql, {
     const updated = await sql`
       UPDATE competitor_profiles AS cp
       SET
+        profile_status = 'removed_404',
+        deleted_at = COALESCE(cp.deleted_at, NOW()),
         activity_status = 'removed_404',
         delta_reach_24h = 0,
         delta_views_24h = 0,

@@ -14,6 +14,7 @@ import {
   liveMasterPinPredicateSql
 } from '../../lib/live-pin-sql.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
+import { upsertSerpDailyHistoryBatch } from '../pins/batch-writer-joins.mjs';
 import { tombstoneMasterPins } from '../pins/tombstone.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
 import { persistSearchRankedGuides } from './expansion-engine.mjs';
@@ -150,10 +151,12 @@ export async function persistSerpTransaction(sql, {
     txBatch.push((db) => db`
       INSERT INTO keyword_serp_positions (
         workspace_id, keyword_id, pin_id, rank_position, prev_rank_position,
+        best_auth_rank, best_auth_rank_at,
         is_displaced, last_known_rank, auth_last_seen_at, crawled_at, updated_at
       )
       SELECT
         ${effectiveWorkspaceId}, ${kid}, u.pin_id, u.rank_position, u.prev_rank_position,
+        u.rank_position, COALESCE(u.crawled_at::timestamptz, NOW()),
         FALSE, u.rank_position, COALESCE(u.crawled_at::timestamptz, NOW()), u.crawled_at::timestamptz, NOW()
       FROM jsonb_to_recordset(${jsonbParam(db, liveHubSerpPayload)}) AS u(
         pin_id text, rank_position int, prev_rank_position int, crawled_at text
@@ -177,6 +180,15 @@ export async function persistSerpTransaction(sql, {
           ELSE COALESCE(keyword_serp_positions.prev_rank_position, EXCLUDED.prev_rank_position)
         END,
         rank_position = EXCLUDED.rank_position,
+        best_auth_rank = CASE
+          WHEN keyword_serp_positions.best_auth_rank IS NULL THEN EXCLUDED.best_auth_rank
+          ELSE LEAST(keyword_serp_positions.best_auth_rank, EXCLUDED.best_auth_rank)
+        END,
+        best_auth_rank_at = CASE
+          WHEN keyword_serp_positions.best_auth_rank IS NULL OR EXCLUDED.best_auth_rank < keyword_serp_positions.best_auth_rank
+          THEN COALESCE(EXCLUDED.crawled_at, NOW())
+          ELSE keyword_serp_positions.best_auth_rank_at
+        END,
         is_displaced = FALSE,
         displaced_date = NULL,
         last_known_rank = EXCLUDED.rank_position,
@@ -247,6 +259,48 @@ export async function persistSerpTransaction(sql, {
       minRequiredForEviction: guestMinRequiredForEviction,
       guestIncomplete
     }));
+  }
+
+  const dailyHistoryByKey = new Map();
+  if (authPassRan && !isSuspectedIncompleteCrawl) {
+    for (const p of livePreparedPins) {
+      const pid = String(p?.pin_id || '').trim();
+      const aRank = Number(p?.rank_position);
+      if (!pid || !Number.isInteger(aRank) || aRank < 1) continue;
+      dailyHistoryByKey.set(pid, {
+        workspace_id: effectiveWorkspaceId, keyword_id: kid, pin_id: pid,
+        image_signature: null, auth_rank: aRank, guest_rank: null
+      });
+    }
+  }
+  if (guestPassRan) {
+    for (const gp of liveResolvedGuestPins) {
+      const pid = String(gp?.pin_id || '').trim();
+      const gRank = Number(gp?.guest_rank_position);
+      if (!pid || !Number.isInteger(gRank) || gRank < 1) continue;
+      const existing = dailyHistoryByKey.get(pid);
+      if (existing) existing.guest_rank = existing.guest_rank == null ? gRank : Math.min(existing.guest_rank, gRank);
+      else dailyHistoryByKey.set(pid, {
+        workspace_id: effectiveWorkspaceId, keyword_id: kid, pin_id: pid,
+        image_signature: null, auth_rank: null, guest_rank: gRank
+      });
+    }
+    for (const ug of unresolvedGuestPins) {
+      const sig = String(ug?.image_signature || '').trim().toLowerCase();
+      const gRank = Number(ug?.guest_rank_position);
+      if (!/^[0-9a-f]{32}$/.test(sig) || !Number.isInteger(gRank) || gRank < 1) continue;
+      const key = `sig:${sig}`;
+      const existing = dailyHistoryByKey.get(key);
+      if (existing) existing.guest_rank = Math.min(existing.guest_rank, gRank);
+      else dailyHistoryByKey.set(key, {
+        workspace_id: effectiveWorkspaceId, keyword_id: kid, pin_id: null,
+        image_signature: sig, auth_rank: null, guest_rank: gRank
+      });
+    }
+  }
+  const dailyHistoryRows = Array.from(dailyHistoryByKey.values());
+  if (dailyHistoryRows.length > 0) {
+    txBatch.push((db) => upsertSerpDailyHistoryBatch(db, dailyHistoryRows));
   }
 
   // Always displace any tombstoned active Auth/Guest SERP rows cleanly into Displaced Vault (`Was #N`)

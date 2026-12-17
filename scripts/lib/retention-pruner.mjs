@@ -13,7 +13,6 @@
  *   or permanent `'interest_taxonomy'` dictionary rows in `trends_cache` (exempted in `purgeExpiredTrendsCache`).
  */
 
-import { purgeExpiredVisualCache } from '../../src/modules/keywords/visual-lens-cache.mjs';
 import { purgeExpiredTrendsCache } from '../../src/modules/keywords/trends-cache.mjs';
 import {
   INTAKE_BATCH_RETENTION_DAYS,
@@ -23,7 +22,6 @@ import {
 export const RETENTION_DEFAULTS = Object.freeze({
   batchSize: 5000,
   maxBatchesPerTable: 20,
-  visualCacheBatchLimit: 10_000,
   pdmRetentionDays: 95,
   serpDisplacedDays: 60,
   guestUnresolvedDisplacedDays: 45,
@@ -57,7 +55,6 @@ async function runBatchedDelete(runOneBatch, { batchSize, maxBatchesPerTable, la
 export async function runTelemetryRetentionPruner(sql, options = {}) {
   const batchSize = Math.max(1, Math.min(20_000, Number(options.batchSize) || RETENTION_DEFAULTS.batchSize));
   const maxBatchesPerTable = Math.max(1, Math.min(100, Number(options.maxBatchesPerTable) || RETENTION_DEFAULTS.maxBatchesPerTable));
-  const visualCacheBatchLimit = Math.max(100, Number(options.visualCacheBatchLimit) || RETENTION_DEFAULTS.visualCacheBatchLimit);
   const pdmDays = Math.max(30, Number(options.pdmRetentionDays) || RETENTION_DEFAULTS.pdmRetentionDays);
   const serpDisplacedDays = Math.max(14, Number(options.serpDisplacedDays) || RETENTION_DEFAULTS.serpDisplacedDays);
   const guestUnresolvedDays = Math.max(14, Number(options.guestUnresolvedDisplacedDays) || RETENTION_DEFAULTS.guestUnresolvedDisplacedDays);
@@ -66,14 +63,6 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
   const compSnapsDays = Math.max(30, Number(options.competitorSnapshotsDays) || RETENTION_DEFAULTS.competitorSnapshotsDays);
   const intakeBatchDays = Math.max(1, Number(options.intakeBatchRetentionDays) || RETENTION_DEFAULTS.intakeBatchRetentionDays);
   const maxIntakeBatches = Math.max(1, Math.min(64, Number(options.maxIntakeBatchesPerRow) || RETENTION_DEFAULTS.maxIntakeBatchesPerRow));
-
-  let visualCachePurged = 0;
-  try {
-    visualCachePurged = Number(await purgeExpiredVisualCache(sql, visualCacheBatchLimit)) || 0;
-    if (visualCachePurged > 0) console.log(`  ✓ Purged ${visualCachePurged} expired visual search cache entries.`);
-  } catch (err) {
-    console.warn('[retention-pruner] visual cache warning:', err?.message || String(err));
-  }
 
   let trendsCachePurged = 0;
   try {
@@ -341,7 +330,6 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
   );
 
   const summary = {
-    visual_cache: visualCachePurged,
     trends_cache: trendsCachePurged,
     pins_daily_metrics: pdmRes.deleted,
     keyword_serp_positions: kspRes.deleted,

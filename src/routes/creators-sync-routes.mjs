@@ -33,7 +33,6 @@ import {
   invalidateCreatorsCache,
   isFolderPausedForCreators,
   resolveCreatorBatchOrSingleTargets,
-  resolveWorkspaceCookieForCreators,
   validateOptionalFolderParam
 } from './creators-route-helpers.mjs';
 import {
@@ -87,10 +86,9 @@ async function executeDirectCreatorCrawl({
   const targets = dedupeDirectCrawlTargets(resolvedTargets);
 
   if (dispatchMode === 'pulse_only') {
-    const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
     try {
       if (targets.length === 1) {
-        const result = await quickPulseCreator(sql, targets[0].id, cookie, { workspaceId: numericWid, pulseOnly: true });
+        const result = await quickPulseCreator(sql, targets[0].id, '', { workspaceId: numericWid, pulseOnly: true });
         await invalidateCreatorsCache(numericWid);
         schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_pulse', scopes: ['creators', 'watchlist', 'pins'] });
         return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', ...result });
@@ -99,7 +97,7 @@ async function executeDirectCreatorCrawl({
       const batchSkipBoardsMeta = body.sync_boards !== true;
       for (const t of targets) {
         try {
-          const r = await quickPulseCreator(sql, t.id, cookie, {
+          const r = await quickPulseCreator(sql, t.id, '', {
             workspaceId: numericWid,
             pulseOnly: true,
             syncCompetitorProfileFn: (s, u, c, o) => syncCompetitorProfile(s, u, c, { ...o, skipBoardsMetadata: batchSkipBoardsMeta })
@@ -126,7 +124,6 @@ async function executeDirectCreatorCrawl({
   }
 
   if (targetBoardsInfo.hasTargetBoards) {
-    const wsCookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
     try {
       const primary = targets[0];
       const numericPrimaryId = Number.isInteger(Number(primary.id)) && Number(primary.id) > 0 ? Number(primary.id) : null;
@@ -158,7 +155,7 @@ async function executeDirectCreatorCrawl({
           forceRefresh: true,
           allowScrape: true,
           readOnly: false,
-          cookie: wsCookie,
+          cookie: '',
           workspaceId: numericWid,
           hasFullSweep: true
         });

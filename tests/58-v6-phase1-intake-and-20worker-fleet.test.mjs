@@ -273,8 +273,10 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     assert.ok(sqlRet.calls.some((c) => /UPDATE\s+tracked_keywords/i.test(c.sql) && /\^intake_ws_\[1-9\]\[0-9\]\*\$/i.test(c.sql) && c.values.includes(7)));
   });
 
-  it('4. verifies non-header UI callers (Ungrouped null, Taxonomy Studio -> intake, Discovery Studio reset)', async () => {
-    assert.match(getKeywordsIntakeModalHtml(), /<option value="">Ungrouped \(Workspace-Level\)<\/option>/);
+  it('4. verifies non-header UI callers (no Ungrouped option in Keywords intake, Taxonomy Studio -> intake, Discovery Studio reset)', async () => {
+    const intakeModalHtml = getKeywordsIntakeModalHtml();
+    assert.equal(/Ungrouped \(Workspace-Level\)/i.test(intakeModalHtml), false, 'Keywords intake modal must remove Ungrouped option');
+    assert.match(intakeModalHtml, /Create a campaign \(\+ New\)/i);
     assert.match(getNewbornSettingsAndModalsHtml(), /Ungrouped/i);
 
     const posted = [];

@@ -155,16 +155,12 @@ function getPinDetailsBodyHtml(safePinId) {
             </template>
           </div>
         </template>
-        <template x-if="!isCreatorContext() && originSource !== 'folder' && originSource !== 'domain' && originSource !== 'radar' && originSource !== 'discover'">
+        <template x-if="!isCreatorContext() && originSource !== 'folder' && originSource !== 'domain' && originSource !== 'radar' && originSource !== 'discover' && originKeyword">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
             <a href="/keywords" class="pae-muted hover:text-slate-900 dark:hover:text-white">Keywords</a>
-            <template x-if="originKeyword">
-              <span class="flex items-center gap-1.5 truncate">
-                <span class="text-slate-400 dark:text-slate-600">/</span>
-                <a :href="buildKeywordHref(originKeyword)" class="pae-text hover:underline font-medium truncate" x-text="decodeText(originKeyword)"></a>
-              </span>
-            </template>
+            <span class="text-slate-400 dark:text-slate-600">/</span>
+            <a :href="buildKeywordHref(originKeyword)" class="pae-text hover:underline font-medium truncate" x-text="decodeText(originKeyword)"></a>
           </div>
         </template>
         <span class="text-slate-400 dark:text-slate-600 shrink-0">/</span>
@@ -246,7 +242,7 @@ function getPinDetailsBodyHtml(safePinId) {
                 <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'ledger' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="filteredDays().length"></span>
               </button>
               <button type="button" id="pin-tab-rankings" role="tab" aria-controls="pin-panel-rankings" :aria-selected="activeTab === 'rankings' ? 'true' : 'false'" :tabindex="activeTab === 'rankings' ? 0 : -1" @click="activeTab = 'rankings'" @keydown="onTabKeydown($event, 2)" class="pd-tab pd-f" :class="activeTab === 'rankings' ? 'pd-tab-on' : 'pd-tab-off'">
-                <i data-lucide="search" class="w-3.5 h-3.5" aria-hidden="true"></i><span>SERP Rankings</span>
+                <i data-lucide="search" class="w-3.5 h-3.5" aria-hidden="true"></i><span>SERP &amp; Trend Rankings</span>
                 <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'rankings' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="dossier?.dual_serp?.ranking_keywords?.length || 0"></span>
               </button>
               <button type="button" id="pin-tab-related" role="tab" aria-controls="pin-panel-related" :aria-selected="activeTab === 'related' ? 'true' : 'false'" :tabindex="activeTab === 'related' ? 0 : -1" @click="activeTab = 'related'" @keydown="onTabKeydown($event, 3)" class="pd-tab pd-f" :class="activeTab === 'related' ? 'pd-tab-on' : 'pd-tab-off'">

@@ -18,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redactTunnelSecrets } from './db-ws-tunnel-client.mjs';
 import { resolveCapsuleCliPath, resolveTunnelTransportTier, runTunnelCliLauncher } from './db-ws-tunnel-launcher.mjs';
-import { ensureCloudflaredBinary } from './db-managed-tunnel.mjs';
+import { ensureCloudflaredBinary } from './db-cloudflared-binary.mjs';
 
 export const BRIDGE_STATE_KEYS = Object.freeze({
   daemonPid: 'PAE_BRIDGE_DAEMON_PID',
@@ -321,9 +321,9 @@ export async function runSetupDbBridgeMain({
     return { ok: true, exitCode: 0, stage: 'complete', mode: 'skipped', tier: plan.tier, inputs, wakeResult, leaseResult, leaseId: leaseId || null, pid: null, pidFile: null };
   }
 
-  const managedEntryScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'db-managed-tunnel.mjs');
+  const launcherEntryScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'db-ws-tunnel-launcher.mjs');
   const launchRes = await launchTunnelFn({
-    entryScriptPath: managedEntryScript,
+    entryScriptPath: launcherEntryScript,
     argv: [],
     env: bridgeEnv,
     ensureBinaryFn: wrappedEnsureBinary,

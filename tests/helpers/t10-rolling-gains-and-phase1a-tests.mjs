@@ -226,7 +226,7 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
     assert.equal(/LTRIM\(BTRIM\(creator_username\)/i.test(call.sql), false, 'creator-fleet SQL must use REPLACE(COALESCE(creator_username, ...)) matching idx_ump_creator_clean');
   }
   assert.ok(
-    fleetSql.calls.some((c) => c.sql.includes("LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')))")),
+    fleetSql.calls.some((c) => /LOWER\(TRIM\(BOTH FROM REPLACE\(COALESCE\((?:ump\.)?creator_username, ''\), '@', ''\)\)\)/.test(c.sql)),
     'creator-fleet consolidate queries must align with idx_ump_creator_clean'
   );
 

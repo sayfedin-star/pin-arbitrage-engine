@@ -1,129 +1,88 @@
 /**
  * src/modules/pins/batch-writer-joins.mjs
  *
- * Child FK join-table atomic upserts (`keyword_serp_positions` workspace-scoped Dual-SERP
- * and `competitor_board_pins`) invoked strictly AFTER `universal_master_pins` upsert inside `ingestPinsBatch`.
- * Extracted from src/modules/pins/repository.mjs.
+ * Child FK join-table atomic upserts (`keyword_serp_positions` workspace-scoped Dual-SERP,
+ * `keyword_serp_daily_history`, `competitor_board_pins`, and Atomic Same-Day Guest Promotion)
+ * (`Layer 3`, `< 420 LOC`).
  */
 
 import { jsonbParam } from '../../db/client.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 
+const SNOWFLAKE_RE = /^\d{10,30}$/;
+
 /**
  * Upserts workspace-scoped SERP positions (`keyword_serp_positions (workspace_id, keyword_id, pin_id)`)
- * inside an active batch transaction while preserving Dual-SERP constraints.
+ * maintaining Dual-SERP constraints and monotonic `best_auth_rank`/`best_guest_rank`.
  */
 export async function upsertSerpPositionsBatch(tx, serpRows) {
   await tx`
     WITH incoming AS (
       SELECT DISTINCT ON (u.workspace_id, u.keyword_id, u.pin_id)
-        u.workspace_id,
-        u.keyword_id,
-        u.pin_id,
+        u.workspace_id, u.keyword_id, u.pin_id,
         CASE WHEN COALESCE(u.is_displaced, FALSE) THEN NULL ELSE u.rank_position END AS eff_rank,
         CASE WHEN COALESCE(u.is_displaced, FALSE) THEN NULL ELSE u.guest_rank_position END AS eff_guest_rank,
         COALESCE(u.is_displaced, FALSE) AS raw_displaced,
-        u.last_known_rank,
-        u.last_known_guest_rank,
-        u.vacuum_opportunity_score,
+        u.last_known_rank, u.last_known_guest_rank, u.vacuum_opportunity_score,
         COALESCE(u.was_live_scraped, FALSE) AS was_live_scraped,
         COALESCE(u.is_cached_carryover, FALSE) AS is_cached_carryover
       FROM jsonb_to_recordset(${jsonbParam(tx, serpRows)}) AS u(
-        workspace_id int,
-        pin_id text,
-        keyword_id int,
-        rank_position int,
-        guest_rank_position int,
-        is_displaced boolean,
-        last_known_rank int,
-        last_known_guest_rank int,
-        vacuum_opportunity_score double precision,
-        was_live_scraped boolean,
-        is_cached_carryover boolean
+        workspace_id int, pin_id text, keyword_id int, rank_position int, guest_rank_position int,
+        is_displaced boolean, last_known_rank int, last_known_guest_rank int,
+        vacuum_opportunity_score double precision, was_live_scraped boolean, is_cached_carryover boolean
       )
-      WHERE u.workspace_id IS NOT NULL AND u.workspace_id > 0
-        AND u.keyword_id IS NOT NULL AND u.keyword_id > 0
+      WHERE u.workspace_id IS NOT NULL AND u.workspace_id > 0 AND u.keyword_id IS NOT NULL AND u.keyword_id > 0
       ORDER BY u.workspace_id ASC, u.keyword_id ASC, u.pin_id ASC
     ),
     prepared AS (
       SELECT
-        inc.workspace_id,
-        inc.keyword_id,
-        inc.pin_id,
-        inc.eff_rank,
-        inc.eff_guest_rank,
+        inc.workspace_id, inc.keyword_id, inc.pin_id, inc.eff_rank, inc.eff_guest_rank,
         (inc.eff_rank IS NULL AND inc.eff_guest_rank IS NULL) AS ins_is_displaced,
-        COALESCE(
-          inc.last_known_rank,
-          inc.eff_rank,
-          CASE WHEN inc.raw_displaced THEN COALESCE(k_ex.rank_position, k_ex.last_known_rank) ELSE NULL END
-        ) AS eff_last_known_rank,
-        COALESCE(
-          inc.last_known_guest_rank,
-          inc.eff_guest_rank,
-          CASE WHEN inc.raw_displaced THEN COALESCE(k_ex.guest_rank_position, k_ex.last_known_guest_rank) ELSE NULL END
-        ) AS eff_last_known_guest_rank,
+        COALESCE(inc.last_known_rank, inc.eff_rank, CASE WHEN inc.raw_displaced THEN COALESCE(k_ex.rank_position, k_ex.last_known_rank) ELSE NULL END) AS eff_last_known_rank,
+        COALESCE(inc.last_known_guest_rank, inc.eff_guest_rank, CASE WHEN inc.raw_displaced THEN COALESCE(k_ex.guest_rank_position, k_ex.last_known_guest_rank) ELSE NULL END) AS eff_last_known_guest_rank,
         inc.vacuum_opportunity_score,
         CASE
-          WHEN inc.is_cached_carryover = TRUE AND inc.was_live_scraped = FALSE
-           AND k_ex.pin_id IS NOT NULL
+          WHEN inc.is_cached_carryover = TRUE AND inc.was_live_scraped = FALSE AND k_ex.pin_id IS NOT NULL
            AND k_ex.is_displaced IS NOT DISTINCT FROM (inc.eff_rank IS NULL AND COALESCE(inc.eff_guest_rank, k_ex.guest_rank_position) IS NULL)
            AND k_ex.rank_position IS NOT DISTINCT FROM inc.eff_rank
            AND k_ex.guest_rank_position IS NOT DISTINCT FROM COALESCE(inc.eff_guest_rank, k_ex.guest_rank_position)
           THEN k_ex.crawled_at ELSE NOW()
         END AS eff_crawled_at
       FROM incoming inc
-      LEFT JOIN keyword_serp_positions k_ex
-        ON k_ex.workspace_id = inc.workspace_id
-       AND k_ex.keyword_id = inc.keyword_id
-       AND k_ex.pin_id = inc.pin_id
+      LEFT JOIN keyword_serp_positions k_ex ON k_ex.workspace_id = inc.workspace_id AND k_ex.keyword_id = inc.keyword_id AND k_ex.pin_id = inc.pin_id
       WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = inc.pin_id)
     )
     INSERT INTO keyword_serp_positions (
-      workspace_id, keyword_id, pin_id,
-      rank_position, guest_rank_position,
-      is_displaced, displaced_date,
-      last_known_rank, last_known_guest_rank,
+      workspace_id, keyword_id, pin_id, rank_position, guest_rank_position,
+      best_auth_rank, best_auth_rank_at, best_guest_rank, best_guest_rank_at,
+      is_displaced, displaced_date, last_known_rank, last_known_guest_rank,
       vacuum_opportunity_score, prev_rank_position, prev_guest_rank_position,
-      auth_last_seen_at, guest_last_seen_at,
-      crawled_at, updated_at
+      auth_last_seen_at, guest_last_seen_at, crawled_at, updated_at
     )
     SELECT
-      p.workspace_id, p.keyword_id, p.pin_id,
-      p.eff_rank, p.eff_guest_rank,
-      p.ins_is_displaced,
-      CASE WHEN p.ins_is_displaced THEN NOW() ELSE NULL END,
-      p.eff_last_known_rank, p.eff_last_known_guest_rank,
-      p.vacuum_opportunity_score, NULL, NULL,
+      p.workspace_id, p.keyword_id, p.pin_id, p.eff_rank, p.eff_guest_rank,
+      LEAST(p.eff_rank, p.eff_last_known_rank),
+      CASE WHEN LEAST(p.eff_rank, p.eff_last_known_rank) IS NOT NULL THEN p.eff_crawled_at ELSE NULL END,
+      LEAST(p.eff_guest_rank, p.eff_last_known_guest_rank),
+      CASE WHEN LEAST(p.eff_guest_rank, p.eff_last_known_guest_rank) IS NOT NULL THEN p.eff_crawled_at ELSE NULL END,
+      p.ins_is_displaced, CASE WHEN p.ins_is_displaced THEN NOW() ELSE NULL END,
+      p.eff_last_known_rank, p.eff_last_known_guest_rank, p.vacuum_opportunity_score, NULL, NULL,
       CASE WHEN p.eff_rank IS NOT NULL THEN p.eff_crawled_at ELSE NULL END,
       CASE WHEN p.eff_guest_rank IS NOT NULL THEN p.eff_crawled_at ELSE NULL END,
       p.eff_crawled_at, NOW()
     FROM prepared p
-    WHERE p.eff_rank >= 1
-       OR p.eff_guest_rank >= 1
-       OR p.eff_last_known_rank >= 1
-       OR p.eff_last_known_guest_rank >= 1
+    WHERE p.eff_rank >= 1 OR p.eff_guest_rank >= 1 OR p.eff_last_known_rank >= 1 OR p.eff_last_known_guest_rank >= 1
     ORDER BY p.workspace_id ASC, p.keyword_id ASC, p.pin_id ASC
     ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
       prev_rank_position = CASE
-        WHEN EXCLUDED.rank_position IS NOT NULL
-          AND keyword_serp_positions.rank_position IS NOT NULL
-          AND (
-            keyword_serp_positions.auth_last_seen_at IS NULL
-            OR (keyword_serp_positions.auth_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-          )
-        THEN keyword_serp_positions.rank_position
-        ELSE keyword_serp_positions.prev_rank_position
+        WHEN EXCLUDED.rank_position IS NOT NULL AND keyword_serp_positions.rank_position IS NOT NULL
+          AND (keyword_serp_positions.auth_last_seen_at IS NULL OR (keyword_serp_positions.auth_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date)
+        THEN keyword_serp_positions.rank_position ELSE keyword_serp_positions.prev_rank_position
       END,
       prev_guest_rank_position = CASE
-        WHEN EXCLUDED.guest_rank_position IS NOT NULL
-          AND keyword_serp_positions.guest_rank_position IS NOT NULL
-          AND (
-            keyword_serp_positions.guest_last_seen_at IS NULL
-            OR (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-          )
-        THEN keyword_serp_positions.guest_rank_position
-        ELSE keyword_serp_positions.prev_guest_rank_position
+        WHEN EXCLUDED.guest_rank_position IS NOT NULL AND keyword_serp_positions.guest_rank_position IS NOT NULL
+          AND (keyword_serp_positions.guest_last_seen_at IS NULL OR (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date)
+        THEN keyword_serp_positions.guest_rank_position ELSE keyword_serp_positions.prev_guest_rank_position
       END,
       rank_position = EXCLUDED.rank_position,
       guest_rank_position = COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position),
@@ -134,56 +93,35 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
       END,
       last_known_rank = COALESCE(EXCLUDED.last_known_rank, EXCLUDED.rank_position, keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank),
       last_known_guest_rank = COALESCE(EXCLUDED.last_known_guest_rank, EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position, keyword_serp_positions.last_known_guest_rank),
+      best_auth_rank = LEAST(keyword_serp_positions.best_auth_rank, EXCLUDED.best_auth_rank),
+      best_auth_rank_at = CASE
+        WHEN EXCLUDED.best_auth_rank IS NOT NULL AND (keyword_serp_positions.best_auth_rank IS NULL OR EXCLUDED.best_auth_rank < keyword_serp_positions.best_auth_rank)
+        THEN COALESCE(EXCLUDED.best_auth_rank_at, NOW()) ELSE keyword_serp_positions.best_auth_rank_at
+      END,
+      best_guest_rank = LEAST(keyword_serp_positions.best_guest_rank, EXCLUDED.best_guest_rank),
+      best_guest_rank_at = CASE
+        WHEN EXCLUDED.best_guest_rank IS NOT NULL AND (keyword_serp_positions.best_guest_rank IS NULL OR EXCLUDED.best_guest_rank < keyword_serp_positions.best_guest_rank)
+        THEN COALESCE(EXCLUDED.best_guest_rank_at, NOW()) ELSE keyword_serp_positions.best_guest_rank_at
+      END,
       vacuum_opportunity_score = COALESCE(EXCLUDED.vacuum_opportunity_score, keyword_serp_positions.vacuum_opportunity_score),
-      auth_last_seen_at = CASE
-        WHEN EXCLUDED.rank_position IS NOT NULL THEN COALESCE(EXCLUDED.crawled_at, NOW())
-        ELSE keyword_serp_positions.auth_last_seen_at
-      END,
-      guest_last_seen_at = CASE
-        WHEN EXCLUDED.guest_rank_position IS NOT NULL THEN COALESCE(EXCLUDED.crawled_at, NOW())
-        ELSE keyword_serp_positions.guest_last_seen_at
-      END,
+      auth_last_seen_at = CASE WHEN EXCLUDED.rank_position IS NOT NULL THEN COALESCE(EXCLUDED.crawled_at, NOW()) ELSE keyword_serp_positions.auth_last_seen_at END,
+      guest_last_seen_at = CASE WHEN EXCLUDED.guest_rank_position IS NOT NULL THEN COALESCE(EXCLUDED.crawled_at, NOW()) ELSE keyword_serp_positions.guest_last_seen_at END,
       crawled_at = COALESCE(EXCLUDED.crawled_at, keyword_serp_positions.crawled_at),
       updated_at = NOW()
     WHERE (EXCLUDED.rank_position IS NULL AND COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS NULL) IS DISTINCT FROM keyword_serp_positions.is_displaced
       OR EXCLUDED.rank_position IS DISTINCT FROM keyword_serp_positions.rank_position
       OR COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS DISTINCT FROM keyword_serp_positions.guest_rank_position
-      OR (CASE
-        WHEN EXCLUDED.rank_position IS NOT NULL OR COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS NOT NULL THEN NULL
-        ELSE COALESCE(keyword_serp_positions.displaced_date, EXCLUDED.displaced_date, NOW())
-      END) IS DISTINCT FROM keyword_serp_positions.displaced_date
+      OR (CASE WHEN EXCLUDED.rank_position IS NOT NULL OR COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS NOT NULL THEN NULL ELSE COALESCE(keyword_serp_positions.displaced_date, EXCLUDED.displaced_date, NOW()) END) IS DISTINCT FROM keyword_serp_positions.displaced_date
       OR COALESCE(EXCLUDED.last_known_rank, EXCLUDED.rank_position, keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank) IS DISTINCT FROM keyword_serp_positions.last_known_rank
       OR COALESCE(EXCLUDED.last_known_guest_rank, EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position, keyword_serp_positions.last_known_guest_rank) IS DISTINCT FROM keyword_serp_positions.last_known_guest_rank
       OR COALESCE(EXCLUDED.vacuum_opportunity_score, keyword_serp_positions.vacuum_opportunity_score) IS DISTINCT FROM keyword_serp_positions.vacuum_opportunity_score
-      OR (CASE
-        WHEN EXCLUDED.rank_position IS NOT NULL
-          AND keyword_serp_positions.rank_position IS NOT NULL
-          AND (
-            keyword_serp_positions.auth_last_seen_at IS NULL
-            OR (keyword_serp_positions.auth_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-          )
-        THEN keyword_serp_positions.rank_position
-        ELSE keyword_serp_positions.prev_rank_position
-      END) IS DISTINCT FROM keyword_serp_positions.prev_rank_position
-      OR (CASE
-        WHEN EXCLUDED.guest_rank_position IS NOT NULL
-          AND keyword_serp_positions.guest_rank_position IS NOT NULL
-          AND (
-            keyword_serp_positions.guest_last_seen_at IS NULL
-            OR (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-          )
-        THEN keyword_serp_positions.guest_rank_position
-        ELSE keyword_serp_positions.prev_guest_rank_position
-      END) IS DISTINCT FROM keyword_serp_positions.prev_guest_rank_position
+      OR (CASE WHEN EXCLUDED.rank_position IS NOT NULL AND keyword_serp_positions.rank_position IS NOT NULL AND (keyword_serp_positions.auth_last_seen_at IS NULL OR (keyword_serp_positions.auth_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date) THEN keyword_serp_positions.rank_position ELSE keyword_serp_positions.prev_rank_position END) IS DISTINCT FROM keyword_serp_positions.prev_rank_position
+      OR (CASE WHEN EXCLUDED.guest_rank_position IS NOT NULL AND keyword_serp_positions.guest_rank_position IS NOT NULL AND (keyword_serp_positions.guest_last_seen_at IS NULL OR (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date) THEN keyword_serp_positions.guest_rank_position ELSE keyword_serp_positions.prev_guest_rank_position END) IS DISTINCT FROM keyword_serp_positions.prev_guest_rank_position
       OR (EXCLUDED.rank_position IS NOT NULL AND keyword_serp_positions.auth_last_seen_at IS NULL)
       OR (EXCLUDED.guest_rank_position IS NOT NULL AND keyword_serp_positions.guest_last_seen_at IS NULL)
-      OR (
-        EXCLUDED.crawled_at IS DISTINCT FROM keyword_serp_positions.crawled_at
-        AND (
-          keyword_serp_positions.crawled_at IS NULL
-          OR keyword_serp_positions.crawled_at <= NOW() - INTERVAL '15 minutes'
-        )
-      );
+      OR (EXCLUDED.best_auth_rank IS NOT NULL AND (keyword_serp_positions.best_auth_rank IS NULL OR EXCLUDED.best_auth_rank < keyword_serp_positions.best_auth_rank))
+      OR (EXCLUDED.best_guest_rank IS NOT NULL AND (keyword_serp_positions.best_guest_rank IS NULL OR EXCLUDED.best_guest_rank < keyword_serp_positions.best_guest_rank))
+      OR (EXCLUDED.crawled_at IS DISTINCT FROM keyword_serp_positions.crawled_at AND (keyword_serp_positions.crawled_at IS NULL OR keyword_serp_positions.crawled_at <= NOW() - INTERVAL '15 minutes'));
   `;
 }
 
@@ -195,9 +133,7 @@ export async function upsertCompetitorBoardPinsBatch(tx, competitorRows) {
     INSERT INTO competitor_board_pins (competitor_id, board_id, pin_id, discovered_at)
     SELECT DISTINCT ON (u.competitor_id, COALESCE(u.board_id, ''), u.pin_id)
       u.competitor_id, COALESCE(u.board_id, ''), u.pin_id, NOW()
-    FROM jsonb_to_recordset(${jsonbParam(tx, competitorRows)}) AS u(
-      pin_id text, competitor_id int, board_id text
-    )
+    FROM jsonb_to_recordset(${jsonbParam(tx, competitorRows)}) AS u(pin_id text, competitor_id int, board_id text)
     WHERE u.competitor_id IS NOT NULL AND u.competitor_id > 0
       AND EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = u.pin_id)
     ORDER BY u.competitor_id ASC, COALESCE(u.board_id, '') ASC, u.pin_id ASC
@@ -206,9 +142,13 @@ export async function upsertCompetitorBoardPinsBatch(tx, competitorRows) {
 }
 
 /**
- * Automatically promotes matching `keyword_serp_guest_unresolved` rows into
- * `keyword_serp_positions` whenever numeric Snowflake pins with 32-hex `image_signature`
- * enter `universal_master_pins`. Uses deterministic multi-signal tie-breaking.
+ * Atomic Same-Day Guest Promotion CTE:
+ * 1. Promotes matching `keyword_serp_guest_unresolved` rows into `keyword_serp_positions`
+ *    (maintaining monotonic `best_guest_rank`)
+ * 2. Deletes promoted `'sig:' || image_signature` rows from `keyword_serp_daily_history`
+ * 3. Upserts/merges bare numeric `pin_id` rows into `keyword_serp_daily_history` via
+ *    `LEAST(guest_rank)` / `LEAST(auth_rank)` in the same transaction
+ * 4. Deletes promoted rows from `keyword_serp_guest_unresolved`
  */
 export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
   if (typeof tx !== 'function' || !Array.isArray(pins) || pins.length === 0) return [];
@@ -216,7 +156,7 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
   for (const p of pins) {
     const pid = String(p?.pin_id || '').trim();
     const sig = String(p?.image_signature || '').trim().toLowerCase();
-    if (!pid || !IMAGE_SIG_RE.test(sig)) continue;
+    if (!SNOWFLAKE_RE.test(pid) || !IMAGE_SIG_RE.test(sig)) continue;
     const key = `${sig}:${pid}`;
     if (!sigByPair.has(key)) {
       sigByPair.set(key, {
@@ -256,28 +196,18 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
   return await tx`
     WITH locked_unresolved AS (
       SELECT lk.workspace_id, lk.keyword_id, lk.image_signature
-      FROM jsonb_to_recordset(${jsonbParam(tx, lockedKeys)}) AS lk(
-        workspace_id int,
-        keyword_id int,
-        image_signature text
-      )
+      FROM jsonb_to_recordset(${jsonbParam(tx, lockedKeys)}) AS lk(workspace_id int, keyword_id int, image_signature text)
       ORDER BY lk.workspace_id ASC, lk.keyword_id ASC, lk.image_signature ASC
     ),
     incoming_sigs AS (
       SELECT DISTINCT ON (s.image_signature, s.pin_id)
-        s.image_signature,
-        s.pin_id,
+        s.image_signature, s.pin_id,
         LOWER(COALESCE(s.clean_domain, '')) AS clean_domain,
         LOWER(COALESCE(s.creator_username, '')) AS creator_username,
         COALESCE(s.destination_url, '') AS destination_url,
         COALESCE(s.save_count, -1) AS save_count
       FROM jsonb_to_recordset(${jsonbParam(tx, deduped)}) AS s(
-        image_signature text,
-        pin_id text,
-        clean_domain text,
-        creator_username text,
-        destination_url text,
-        save_count bigint
+        image_signature text, pin_id text, clean_domain text, creator_username text, destination_url text, save_count bigint
       )
       WHERE s.image_signature ~ '^[0-9a-f]{32}$'
         AND EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = s.pin_id)
@@ -285,75 +215,44 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
     ),
     matched_unresolved AS (
       SELECT DISTINCT ON (u.workspace_id, u.keyword_id, u.image_signature)
-        u.workspace_id,
-        u.keyword_id,
-        u.image_signature,
-        inc.pin_id,
-        u.guest_rank_position,
-        u.prev_guest_rank_position,
-        u.last_known_guest_rank,
-        u.guest_seen_count,
-        u.is_displaced,
-        u.displaced_date,
-        u.first_seen_at,
-        u.last_seen_at
+        u.workspace_id, u.keyword_id, u.image_signature, inc.pin_id,
+        u.guest_rank_position, u.prev_guest_rank_position, u.last_known_guest_rank,
+        u.guest_seen_count, u.is_displaced, u.displaced_date, u.first_seen_at, u.last_seen_at
       FROM keyword_serp_guest_unresolved u
-      JOIN locked_unresolved lu
-        ON lu.workspace_id = u.workspace_id
-       AND lu.keyword_id = u.keyword_id
-       AND lu.image_signature = u.image_signature
+      JOIN locked_unresolved lu ON lu.workspace_id = u.workspace_id AND lu.keyword_id = u.keyword_id AND lu.image_signature = u.image_signature
       JOIN incoming_sigs inc ON inc.image_signature = u.image_signature
-      LEFT JOIN keyword_serp_positions ksp_cur
-        ON ksp_cur.workspace_id = u.workspace_id
-       AND ksp_cur.keyword_id = u.keyword_id
-       AND ksp_cur.pin_id = inc.pin_id
-      WHERE NOT EXISTS (
-        SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.workspace_id = u.workspace_id
-          AND kip.keyword_id = u.keyword_id
-          AND kip.pin_id = inc.pin_id
-      )
-      ORDER BY
-        u.workspace_id ASC,
-        u.keyword_id ASC,
-        u.image_signature ASC,
+      LEFT JOIN keyword_serp_positions ksp_cur ON ksp_cur.workspace_id = u.workspace_id AND ksp_cur.keyword_id = u.keyword_id AND ksp_cur.pin_id = inc.pin_id
+      WHERE NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = u.workspace_id AND kip.keyword_id = u.keyword_id AND kip.pin_id = inc.pin_id)
+      ORDER BY u.workspace_id ASC, u.keyword_id ASC, u.image_signature ASC,
         (ksp_cur.pin_id IS NOT NULL) DESC,
-        (inc.clean_domain <> '' AND inc.clean_domain = LOWER(COALESCE(u.clean_domain, ''))
-          AND inc.creator_username <> '' AND inc.creator_username = LOWER(COALESCE(u.creator_username, ''))) DESC,
+        (inc.clean_domain <> '' AND inc.clean_domain = LOWER(COALESCE(u.clean_domain, '')) AND inc.creator_username <> '' AND inc.creator_username = LOWER(COALESCE(u.creator_username, ''))) DESC,
         (inc.destination_url <> '' AND inc.destination_url = COALESCE(u.destination_url, '')) DESC,
-        inc.save_count DESC,
-        inc.pin_id ASC
+        inc.save_count DESC, inc.pin_id ASC
     ),
     deduped_promotions AS (
       SELECT DISTINCT ON (workspace_id, keyword_id, pin_id)
-        workspace_id, keyword_id, pin_id,
+        workspace_id, keyword_id, pin_id, image_signature,
         guest_rank_position, prev_guest_rank_position, last_known_guest_rank,
         guest_seen_count, is_displaced, displaced_date, first_seen_at, last_seen_at
       FROM matched_unresolved
-      ORDER BY workspace_id ASC, keyword_id ASC, pin_id ASC,
-        guest_rank_position ASC NULLS LAST, last_known_guest_rank ASC NULLS LAST
+      ORDER BY workspace_id ASC, keyword_id ASC, pin_id ASC, guest_rank_position ASC NULLS LAST, last_known_guest_rank ASC NULLS LAST
     ),
     upserted AS (
       INSERT INTO keyword_serp_positions (
-        workspace_id, keyword_id, pin_id,
-        rank_position, guest_rank_position, prev_guest_rank_position, last_known_guest_rank,
-        guest_seen_count, guest_first_seen_at, guest_last_seen_at,
+        workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, prev_guest_rank_position, last_known_guest_rank,
+        best_guest_rank, best_guest_rank_at, guest_seen_count, guest_first_seen_at, guest_last_seen_at,
         is_displaced, displaced_date, first_seen_at, crawled_at, updated_at
       )
       SELECT
-        dp.workspace_id, dp.keyword_id, dp.pin_id,
-        NULL,
+        dp.workspace_id, dp.keyword_id, dp.pin_id, NULL,
         CASE WHEN dp.is_displaced THEN NULL ELSE dp.guest_rank_position END,
-        dp.prev_guest_rank_position,
-        COALESCE(dp.last_known_guest_rank, dp.guest_rank_position),
-        GREATEST(1, COALESCE(dp.guest_seen_count, 1)),
-        dp.first_seen_at,
-        dp.last_seen_at,
+        dp.prev_guest_rank_position, COALESCE(dp.last_known_guest_rank, dp.guest_rank_position),
+        LEAST(dp.guest_rank_position, dp.last_known_guest_rank),
+        CASE WHEN LEAST(dp.guest_rank_position, dp.last_known_guest_rank) IS NOT NULL THEN dp.last_seen_at ELSE NULL END,
+        GREATEST(1, COALESCE(dp.guest_seen_count, 1)), dp.first_seen_at, dp.last_seen_at,
         (dp.is_displaced OR dp.guest_rank_position IS NULL),
         CASE WHEN (dp.is_displaced OR dp.guest_rank_position IS NULL) THEN COALESCE(dp.displaced_date, NOW()) ELSE NULL END,
-        dp.first_seen_at,
-        dp.last_seen_at,
-        NOW()
+        dp.first_seen_at, dp.last_seen_at, NOW()
       FROM deduped_promotions dp
       WHERE dp.guest_rank_position >= 1 OR dp.last_known_guest_rank >= 1
       ORDER BY dp.workspace_id ASC, dp.keyword_id ASC, dp.pin_id ASC
@@ -361,6 +260,11 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
         guest_rank_position = COALESCE(keyword_serp_positions.guest_rank_position, EXCLUDED.guest_rank_position),
         prev_guest_rank_position = COALESCE(keyword_serp_positions.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position),
         last_known_guest_rank = COALESCE(keyword_serp_positions.last_known_guest_rank, EXCLUDED.last_known_guest_rank),
+        best_guest_rank = LEAST(keyword_serp_positions.best_guest_rank, EXCLUDED.best_guest_rank),
+        best_guest_rank_at = CASE
+          WHEN EXCLUDED.best_guest_rank IS NOT NULL AND (keyword_serp_positions.best_guest_rank IS NULL OR EXCLUDED.best_guest_rank < keyword_serp_positions.best_guest_rank)
+          THEN COALESCE(EXCLUDED.best_guest_rank_at, NOW()) ELSE keyword_serp_positions.best_guest_rank_at
+        END,
         guest_seen_count = CASE
           WHEN keyword_serp_positions.guest_last_seen_at IS NULL THEN GREATEST(keyword_serp_positions.guest_seen_count, EXCLUDED.guest_seen_count)
           WHEN (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date = (EXCLUDED.guest_last_seen_at AT TIME ZONE 'UTC')::date
@@ -377,12 +281,108 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
         first_seen_at = LEAST(keyword_serp_positions.first_seen_at, EXCLUDED.first_seen_at),
         updated_at = NOW()
       RETURNING workspace_id, keyword_id, pin_id
+    ),
+    deleted_sig_history AS (
+      DELETE FROM keyword_serp_daily_history ksdh
+      USING matched_unresolved mu
+      WHERE ksdh.workspace_id = mu.workspace_id AND ksdh.keyword_id = mu.keyword_id
+        AND ksdh.entity_key = ('sig:' || mu.image_signature)
+      RETURNING ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, mu.pin_id,
+        ksdh.image_signature, ksdh.auth_rank, ksdh.guest_rank, ksdh.recorded_at
+    ),
+    promoted_history_rows AS (
+      SELECT workspace_id, keyword_id, recorded_date, pin_id,
+        MAX(image_signature) AS image_signature, MIN(auth_rank)::smallint AS auth_rank,
+        MIN(guest_rank)::smallint AS guest_rank, MAX(recorded_at) AS recorded_at
+      FROM (
+        SELECT workspace_id, keyword_id, recorded_date, pin_id, image_signature, auth_rank, guest_rank, recorded_at FROM deleted_sig_history
+        UNION ALL
+        SELECT dp.workspace_id, dp.keyword_id,
+          COALESCE((dp.last_seen_at AT TIME ZONE 'UTC')::date, (NOW() AT TIME ZONE 'UTC')::date) AS recorded_date,
+          dp.pin_id, dp.image_signature, NULL::smallint AS auth_rank,
+          LEAST(dp.guest_rank_position, dp.last_known_guest_rank)::smallint AS guest_rank,
+          COALESCE(dp.last_seen_at, NOW()) AS recorded_at
+        FROM deduped_promotions dp
+        WHERE LEAST(dp.guest_rank_position, dp.last_known_guest_rank) >= 1
+          AND COALESCE((dp.last_seen_at AT TIME ZONE 'UTC')::date, (NOW() AT TIME ZONE 'UTC')::date) = (NOW() AT TIME ZONE 'UTC')::date
+      ) raw_hist
+      GROUP BY workspace_id, keyword_id, recorded_date, pin_id
+    ),
+    upserted_history AS (
+      INSERT INTO keyword_serp_daily_history (
+        workspace_id, keyword_id, recorded_date, entity_key, pin_id, image_signature, auth_rank, guest_rank, recorded_at
+      )
+      SELECT ph.workspace_id, ph.keyword_id, ph.recorded_date, ph.pin_id, ph.pin_id,
+        ph.image_signature, ph.auth_rank, ph.guest_rank, ph.recorded_at
+      FROM promoted_history_rows ph
+      ORDER BY ph.workspace_id ASC, ph.keyword_id ASC, ph.recorded_date ASC, ph.pin_id ASC
+      ON CONFLICT (workspace_id, keyword_id, recorded_date, entity_key) DO UPDATE SET
+        pin_id = COALESCE(keyword_serp_daily_history.pin_id, EXCLUDED.pin_id),
+        image_signature = COALESCE(keyword_serp_daily_history.image_signature, EXCLUDED.image_signature),
+        guest_rank = LEAST(keyword_serp_daily_history.guest_rank, EXCLUDED.guest_rank),
+        auth_rank = LEAST(keyword_serp_daily_history.auth_rank, EXCLUDED.auth_rank),
+        recorded_at = GREATEST(keyword_serp_daily_history.recorded_at, EXCLUDED.recorded_at)
     )
     DELETE FROM keyword_serp_guest_unresolved u
     USING matched_unresolved mu
-    WHERE u.workspace_id = mu.workspace_id
-      AND u.keyword_id = mu.keyword_id
-      AND u.image_signature = mu.image_signature
+    WHERE u.workspace_id = mu.workspace_id AND u.keyword_id = mu.keyword_id AND u.image_signature = mu.image_signature
     RETURNING u.workspace_id, u.keyword_id, u.image_signature;
   `;
+}
+
+/**
+ * Upserts Dual-SERP daily snapshots into `keyword_serp_daily_history`
+ * using bare numeric `pin_id` (or `'sig:' || image_signature` for unresolved Guest).
+ */
+export async function upsertSerpDailyHistoryBatch(tx, rows = []) {
+  if (typeof tx !== 'function' || !Array.isArray(rows) || rows.length === 0) return 0;
+  const byKey = new Map();
+  for (const r of rows) {
+    const wid = Number(r?.workspace_id);
+    const kid = Number(r?.keyword_id);
+    if (!Number.isInteger(wid) || wid <= 0 || !Number.isInteger(kid) || kid <= 0) continue;
+    const rawPin = String(r?.pin_id || '').trim();
+    const pinId = SNOWFLAKE_RE.test(rawPin) ? rawPin : null;
+    const rawSig = String(r?.image_signature || '').trim().toLowerCase();
+    const sig = IMAGE_SIG_RE.test(rawSig) ? rawSig : null;
+    const entityKey = pinId || (sig ? `sig:${sig}` : null);
+    if (!entityKey) continue;
+    const recDate = typeof r?.recorded_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.recorded_date.trim()) ? r.recorded_date.trim() : null;
+    const aRank = Number.isInteger(Number(r?.auth_rank)) && Number(r.auth_rank) >= 1 ? Number(r.auth_rank) : null;
+    const gRank = Number.isInteger(Number(r?.guest_rank)) && Number(r.guest_rank) >= 1 ? Number(r.guest_rank) : null;
+    if (aRank === null && gRank === null) continue;
+    const mapKey = `${wid}:${kid}:${recDate || ''}:${entityKey}`;
+    const prev = byKey.get(mapKey);
+    if (!prev) {
+      byKey.set(mapKey, { workspace_id: wid, keyword_id: kid, recorded_date: recDate, entity_key: entityKey, pin_id: pinId, image_signature: sig, auth_rank: aRank, guest_rank: gRank });
+    } else {
+      if (aRank !== null) prev.auth_rank = prev.auth_rank === null ? aRank : Math.min(prev.auth_rank, aRank);
+      if (gRank !== null) prev.guest_rank = prev.guest_rank === null ? gRank : Math.min(prev.guest_rank, gRank);
+      prev.pin_id = prev.pin_id || pinId;
+      prev.image_signature = prev.image_signature || sig;
+    }
+  }
+  const deduped = Array.from(byKey.values()).sort(
+    (a, b) => (a.workspace_id - b.workspace_id) || (a.keyword_id - b.keyword_id) || String(a.recorded_date || '').localeCompare(String(b.recorded_date || '')) || a.entity_key.localeCompare(b.entity_key)
+  );
+  if (deduped.length === 0) return 0;
+  await tx`
+    INSERT INTO keyword_serp_daily_history (
+      workspace_id, keyword_id, recorded_date, entity_key, pin_id, image_signature, auth_rank, guest_rank, recorded_at
+    )
+    SELECT u.workspace_id, u.keyword_id,
+      COALESCE(NULLIF(BTRIM(u.recorded_date), '')::date, (NOW() AT TIME ZONE 'UTC')::date),
+      u.entity_key, u.pin_id, u.image_signature, u.auth_rank, u.guest_rank, NOW()
+    FROM jsonb_to_recordset(${jsonbParam(tx, deduped)}) AS u(
+      workspace_id int, keyword_id int, recorded_date text, entity_key text, pin_id text, image_signature text, auth_rank int, guest_rank int
+    )
+    ORDER BY u.workspace_id ASC, u.keyword_id ASC, u.recorded_date ASC NULLS LAST, u.entity_key ASC
+    ON CONFLICT (workspace_id, keyword_id, recorded_date, entity_key) DO UPDATE SET
+      pin_id = COALESCE(keyword_serp_daily_history.pin_id, EXCLUDED.pin_id),
+      image_signature = COALESCE(keyword_serp_daily_history.image_signature, EXCLUDED.image_signature),
+      auth_rank = LEAST(keyword_serp_daily_history.auth_rank, EXCLUDED.auth_rank),
+      guest_rank = LEAST(keyword_serp_daily_history.guest_rank, EXCLUDED.guest_rank),
+      recorded_at = NOW();
+  `;
+  return deduped.length;
 }

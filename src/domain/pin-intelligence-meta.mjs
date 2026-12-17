@@ -13,7 +13,6 @@ import { extractCanonicalAnnotations } from './pin-intelligence-titles.mjs';
 import { isRedundantOrTruncatedSeoDescription } from './pin-title-engine.mjs';
 import {
   normalizeReactionBreakdownObject,
-  sumReactionBreakdown,
   slimVisualObjects,
   slimAnnotationsWithLinks,
   slimSeoRelatedInterests,
@@ -21,6 +20,25 @@ import {
 } from './pin-intelligence-slim.mjs';
 
 export const DEEP_DNA_RECHECK_WINDOW_MS = 7 * 86_400_000;
+
+export const FORBIDDEN_UMP_METADATA_KEYS = Object.freeze([
+  'save_count', 'repin_count', 'comment_count', 'reaction_count', 'share_count',
+  'is_new', 'prev_rank', 'rank_delta', 'daily_save_velocity', 'daily_repin_velocity',
+  'saves_24h_delta', 'saves_3d_delta', 'saves_7d_delta'
+]);
+
+const VOLATILE_DUPLICATE_META_KEYS = Object.freeze([
+  ...FORBIDDEN_UMP_METADATA_KEYS,
+  'delta_saves_24h', 'delta_repins_24h'
+]);
+
+export function stripForbiddenPinMetadataKeys(meta) {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return {};
+  for (const key of VOLATILE_DUPLICATE_META_KEYS) {
+    delete meta[key];
+  }
+  return meta;
+}
 
 const BLOATED_METADATA_BLOB_KEYS = [
   'rich_metadata', 'story_pin_data', 'carousel_data', 'embed_data', 'native_pin_stats',
@@ -68,10 +86,6 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
     if (v !== undefined) merged[k] = v;
   }
 
-  const assignIfDefined = (key, val) => {
-    if (val !== undefined && val !== null && val !== '') merged[key] = val;
-  };
-
   const candidateMethods = [
     pin.creation_method, pin.method, pin.scrape_method,
     incomingMeta.creation_method, incomingMeta.method, base.creation_method, base.method
@@ -111,34 +125,7 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
     normalizeReactionBreakdownObject(base.reactions) ||
     {};
 
-  const candidateReactionTotals = [
-    pin.total_reaction_count,
-    pin.reaction_count,
-    typeof pin.reactions === 'number' ? pin.reactions : null,
-    incomingMeta.reaction_count,
-    typeof incomingMeta.reactions === 'number' ? incomingMeta.reactions : null,
-    sumReactionBreakdown(reactionsObj) || null,
-    base.reaction_count,
-    typeof base.reactions === 'number' ? base.reactions : null
-  ];
-  let resolvedReactionCount = 0;
-  for (const cand of candidateReactionTotals) {
-    const n = toFiniteNumOrNull(cand);
-    if (n !== null && n >= 0) {
-      resolvedReactionCount = Math.round(n);
-      break;
-    }
-  }
   merged.reactions = reactionsObj;
-  merged.reaction_count = resolvedReactionCount;
-
-  assignIfDefined('save_count', pin.save_count ?? pin.saves);
-  assignIfDefined('repin_count', pin.repin_count ?? pin.repins);
-  assignIfDefined('comment_count', pin.comment_count ?? pin.comments);
-  assignIfDefined('share_count', pin.share_count ?? pin.shares);
-  assignIfDefined('daily_save_velocity', pin.daily_save_velocity ?? pin.velocity);
-  assignIfDefined('delta_saves_24h', pin.delta_saves_24h);
-  assignIfDefined('delta_repins_24h', pin.delta_repins_24h);
 
   for (const key of TREASURE_META_KEYS) {
     const val = pin[key] !== undefined ? pin[key] : incomingMeta[key];
@@ -159,7 +146,8 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   if (slimVisual) merged.visual_objects = slimVisual;
   else delete merged.visual_objects;
 
-  const slimAnnLinks = slimAnnotationsWithLinks(pin.annotations_with_links ?? incomingMeta.annotations_with_links ?? merged.annotations_with_links);
+  const existingAnnLinks = slimAnnotationsWithLinks(base.annotations_with_links);
+  const slimAnnLinks = existingAnnLinks || slimAnnotationsWithLinks(pin.annotations_with_links ?? incomingMeta.annotations_with_links ?? merged.annotations_with_links);
   if (slimAnnLinks) merged.annotations_with_links = slimAnnLinks;
   else delete merged.annotations_with_links;
 
@@ -206,6 +194,7 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   for (const blobKey of BLOATED_METADATA_BLOB_KEYS) {
     delete merged[blobKey];
   }
+  stripForbiddenPinMetadataKeys(merged);
 
   const topTitle = typeof pin.title === 'string' ? pin.title.trim() : '';
   const topDesc = typeof pin.description === 'string' ? pin.description.trim() : '';

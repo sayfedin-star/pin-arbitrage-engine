@@ -12,6 +12,7 @@
 
 import { sleepAbortable } from '../../src/utils.mjs';
 import { createSqlClient } from '../../src/db/client.mjs';
+import { setDefaultDispatcher as defaultSetPinterestDispatcher } from '../../src/core/pinterest/client.mjs';
 import { closeSafeExternalFetch } from '../../src/lib/net-guard.mjs';
 import {
   loadDotEnvIfPresent,
@@ -71,7 +72,8 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
     requireDb = true,
     lease: injectedLease = null,
     dispatcher: injectedDispatcher = null,
-    setDefaultDispatcher = null,
+    setDefaultDispatcher: rawSetDefaultDispatcher = undefined,
+    enableHttpKeepAlive = true,
     loadEnv = !isTestEnv,
     createSqlClientFn = createSqlClient,
     worker: workerOptions = {},
@@ -79,6 +81,10 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
     exitOnSignal = !isTestEnv,
     onSignal = null
   } = options;
+
+  const setDefaultDispatcher = rawSetDefaultDispatcher !== undefined
+    ? rawSetDefaultDispatcher
+    : ((!isTestEnv && enableHttpKeepAlive !== false) ? defaultSetPinterestDispatcher : null);
 
   const shouldLoadEnv = options.loadEnv !== undefined ? Boolean(options.loadEnv) : Boolean(loadEnv);
   if (shouldLoadEnv) {

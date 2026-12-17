@@ -63,11 +63,11 @@ describe('50A. 12-Col Horizontal Capsule Rail, SSR Budget, Micro-Leaf Rollup & L
     const taxBytes = Buffer.byteLength(taxonomyHtml, 'utf8');
     assert.ok(taxBytes < 215 * 1024, `/campaigns/:id/taxonomy HTML (${(taxBytes / 1024).toFixed(2)} KiB) must stay < 215 KiB`);
     assert.equal(overviewHtml.includes('dominant_colors') || taxonomyHtml.includes('dominant_colors'), false);
-    for (const tok of ['id="campaign-taxonomy-studio"', 'Taxonomy Studio', 'Include Related Pins in Scope', 'Sync Now', 'Category Capsules', "taxStudioActiveTab === 'tree'", "taxStudioActiveTab === 'top'", "taxStudioActiveTab === 'gaps'", "taxStudioActiveTab === 'pairs'", "taxStudioActiveTab === 'unmapped'", '0-Annotation Pins', 'Sticky Taxonomy Pin Inspector']) {
+    for (const tok of ['id="campaign-taxonomy-studio"', 'Taxonomy Studio', 'Include Related Pins in Scope', 'Sync Now', 'Category Capsules', "taxStudioActiveTab === 'tree'", "taxStudioActiveTab === 'top'", "taxStudioActiveTab === 'pairs'", '0-tag live pins', 'Sticky Taxonomy Pin Inspector']) {
       assert.ok(taxonomyHtml.includes(tok), `Expected SSR HTML to contain ${tok}`);
     }
     const foldersBundle = getClientJsAsset('folders').code;
-    for (const lbl of ['Hierarchy Tree', 'Top Interests', 'Arbitrage Gaps', 'Pairs & Triplets', 'Unmapped & Emerging', 'Active Search Results', 'Displaced Vault', 'Related Pins']) {
+    for (const lbl of ['Hierarchy Tree', 'Top Interests', 'Pairs & Triplets', 'Active Search Results', 'Displaced Vault', 'Related Pins']) {
       assert.ok(foldersBundle.includes(lbl), `Expected folders client bundle to include ${lbl}`);
     }
     assert.equal(taxonomyHtml.includes('campTaxTreeMode') || taxonomyHtml.includes('campTaxFlatTreeNodes'), false, '4-col vertical tree sidebar must be removed');
@@ -401,7 +401,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     assert.ok(taxHtml.includes('Filter terms…') && taxHtml.includes("'Syncing…'"));
   });
 
-  it('strips ^seed: prefixes in Campaign & Keyword Taxonomy SQL and propagates linkedQueries + primary_keyword in Keyword Taxonomy', async () => {
+  it('joins campaign_pin_graph_seeds directly without ^seed: wrappers and propagates linkedQueries + primary_keyword in Keyword Taxonomy', async () => {
     invalidateWorkspaceCaches(1);
     const campSqlLog = [];
     const campSql = makeBaseTaxSql((q) => {
@@ -409,9 +409,9 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
       if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', all_count: 1, active_serp_count: 0, displaced_vault_count: 0, newborn_count: 0, related_count: 1, zero_annotation_pins_count: 0 }];
     });
     await getCampaignTaxonomyIntelligence(campSql, 12, { workspaceId: 1, surface: 'related', includeRelated: true });
-    const SEED_FRAGS = ["REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '')", "REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '')", "REGEXP_REPLACE(COALESCE(ctp.source_ref, ''), '^seed:', '')"];
     const campRelQ = campSqlLog.find((q) => /FROM campaign_pin_graph_seeds cpgs/i.test(q)) || '';
-    for (const frag of SEED_FRAGS) assert.ok(campRelQ.includes(frag));
+    assert.ok(campRelQ.includes('cpgs.seed_pin_id'), 'Campaign Taxonomy must join campaign_pin_graph_seeds directly');
+    assert.equal(campRelQ.includes("'^seed:'"), false, 'Kernel 1 removes legacy ^seed: regex wrappers');
 
     const kwSqlLog = [];
     const kwParamsLog = [];
@@ -427,7 +427,8 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     const kwRelIdx = kwSqlLog.findIndex((q) => /FROM campaign_pin_graph_seeds cpgs/i.test(q));
     assert.ok(kwRelIdx >= 0, 'Expected Keyword Taxonomy SQL to include campaign_pin_graph_seeds');
     const kwRelQ = kwSqlLog[kwRelIdx];
-    for (const frag of SEED_FRAGS) assert.ok(kwRelQ.includes(frag));
+    assert.ok(kwRelQ.includes('cpgs.seed_pin_id'));
+    assert.equal(kwRelQ.includes("'^seed:'"), false);
     assert.ok(kwRelQ.includes("wnp.crossover_blueprint->>'primary_keyword'"), 'Keyword Taxonomy Newborn SQL must match crossover_blueprint primary_keyword');
     const flatArrParams = kwParamsLog[kwRelIdx].filter((p) => Array.isArray(p)).flat();
     assert.ok(flatArrParams.includes('easy sheet pan dinner') && flatArrParams.includes('sheet pan dinner') && flatArrParams.includes('quick sheet pan meals'), 'Keyword Taxonomy SQL must bind seed, canonical_keyword, and linked expansions');

@@ -7,6 +7,8 @@
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, safeString } from './pin-metrics.mjs';
 
+const MAX_CANONICAL_ANNOTATIONS = 9;
+
 /**
  * Normalizes any text-like value, decodes HTML entities in a single pass,
  * and strips control characters / outer whitespace.
@@ -158,7 +160,7 @@ export function extractAnnotations(pin) {
     }
   }
 
-  const annotations = Array.from(annotationsMap.values());
+  const annotations = Array.from(annotationsMap.values()).slice(0, MAX_CANONICAL_ANNOTATIONS);
   const annotationsWithLinks = annotations.filter((a) => Boolean(a.url || a.idea_id));
 
   return { annotations, annotationsWithLinks, hasLinkedAnnotations };

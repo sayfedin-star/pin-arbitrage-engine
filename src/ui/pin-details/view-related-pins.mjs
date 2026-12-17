@@ -4,12 +4,12 @@
  */
 
 import { renderPdIcon } from '../shared/svg-icons.mjs';
+import { renderPaginationBar } from '../shared/ssr-primitives.mjs';
 
 const NUM_IN = 'pae-input h-7 w-20 px-2 rounded-lg text-[11px] pae-num placeholder-slate-400';
 const LINK_BTN = 'px-2.5 py-1 rounded-lg transition cursor-pointer pd-f';
 const LINK_ON = 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold';
 const LINK_OFF = 'pae-muted hover:text-slate-900 dark:hover:text-white';
-const PAGE_BTN = 'pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-40';
 
 export function getPinDetailsRelatedPinsHtml() {
   return `
@@ -76,12 +76,12 @@ export function getPinDetailsRelatedPinsHtml() {
           </template>
 
           <!-- V6 Composable Filters, Multi-Select Bar & Server-Sorted Table -->
-          <template x-if="getAllRelatedNodes().length > 0">
+          <template x-if="getAllRelatedNodes().length > 0 || hasActiveRelatedFilters() || Number(dossier?.related_pins?.total_related_pins || 0) > 0">
             <div class="space-y-3">
               <div class="p-3.5 pd-card space-y-3 text-xs">
                 <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
                   <div class="flex items-center gap-2 flex-wrap">
-                    <input type="text" x-model="relatedSearchQuery" @input="relatedPage = 1" aria-label="Search related pins" placeholder="Search title, domain, OCR..." class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs pd-i placeholder-slate-500 dark:placeholder-slate-400 focus:outline-none w-48 sm:w-56 pd-f" />
+                    <input type="text" x-model="relatedSearchQuery" @input.debounce.300ms="onRelatedSortOrFilterChange()" aria-label="Search related pins" placeholder="Search title, domain, OCR..." class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs pd-i placeholder-slate-500 dark:placeholder-slate-400 focus:outline-none w-48 sm:w-56 pd-f" />
                     <div class="inline-flex items-center p-0.5 rounded-xl border pd-div bg-slate-100 dark:bg-slate-950 text-[11px] font-medium" role="group" aria-label="Link status filter">
                       <button type="button" @click="relatedLinkFilter = 'all'; onRelatedSortOrFilterChange()" class="${LINK_BTN}" :class="relatedLinkFilter === 'all' ? '${LINK_ON}' : '${LINK_OFF}'">All</button>
                       <button type="button" @click="relatedLinkFilter = 'linked'; onRelatedSortOrFilterChange()" class="${LINK_BTN}" :class="(relatedLinkFilter === 'linked' || relatedLinkFilter === 'direct') ? '${LINK_ON}' : '${LINK_OFF}'">Linked</button>
@@ -89,7 +89,7 @@ export function getPinDetailsRelatedPinsHtml() {
                     </div>
                   </div>
                   <div class="flex items-center gap-2 flex-wrap">
-                    <span class="pd-pill font-mono tabular-nums text-[11px]" x-text="formatNumber(getFilteredRelatedNodes().length) + ' matching'"></span>
+                    <span class="pd-pill font-mono tabular-nums text-[11px]" x-text="formatNumber(_getRelatedEffectiveTotal()) + ' matching'"></span>
                     <template x-if="hasActiveRelatedFilters()">
                       <button type="button" @click="resetRelatedFilters()" class="text-[11px] font-semibold pd-m hover:underline cursor-pointer rounded px-1 pd-f">Reset</button>
                     </template>
@@ -114,9 +114,9 @@ export function getPinDetailsRelatedPinsHtml() {
                       </template>
                     </div>
                     <div class="inline-flex items-center gap-1 ml-1">
-                      <input type="number" min="0" x-model="relatedMinAgeDays" @input="relatedAgeMinStrict = false; relatedPage = 1" aria-label="Minimum age in days" placeholder="Min (d)" class="${NUM_IN}" />
+                      <input type="number" min="0" x-model="relatedMinAgeDays" @input.debounce.300ms="relatedAgeMinStrict = false; onRelatedSortOrFilterChange()" aria-label="Minimum age in days" placeholder="Min (d)" class="${NUM_IN}" />
                       <span class="text-slate-400" aria-hidden="true">&ndash;</span>
-                      <input type="number" min="0" x-model="relatedMaxAgeDays" @input="relatedPage = 1" aria-label="Maximum age in days" placeholder="Max (d)" class="${NUM_IN}" />
+                      <input type="number" min="0" x-model="relatedMaxAgeDays" @input.debounce.300ms="onRelatedSortOrFilterChange()" aria-label="Maximum age in days" placeholder="Max (d)" class="${NUM_IN}" />
                     </div>
                   </div>
                   <div class="flex flex-col xl:flex-row xl:items-center gap-2 xl:gap-6">
@@ -127,7 +127,7 @@ export function getPinDetailsRelatedPinsHtml() {
                           <button type="button" @click="setRelatedMinSavesPreset(p[0])" :aria-pressed="String(relatedMinSaves || '') === p[0] ? 'true' : 'false'" :class="String(relatedMinSaves || '') === p[0] ? 'pd-chip pd-chip-on pd-f' : 'pd-chip pd-f'" x-text="p[1]"></button>
                         </template>
                       </div>
-                      <input type="number" min="0" x-model="relatedMinSaves" @input="relatedPage = 1" aria-label="Custom minimum saves" placeholder="Custom" class="${NUM_IN}" />
+                      <input type="number" min="0" x-model="relatedMinSaves" @input.debounce.300ms="onRelatedSortOrFilterChange()" aria-label="Custom minimum saves" placeholder="Custom" class="${NUM_IN}" />
                     </div>
                     <div class="flex items-center gap-1.5 flex-wrap">
                       <span class="pd-lbl w-16 shrink-0">Min Re-pins</span>
@@ -136,7 +136,7 @@ export function getPinDetailsRelatedPinsHtml() {
                           <button type="button" @click="setRelatedMinRepinsPreset(p[0])" :aria-pressed="String(relatedMinRepins || '') === p[0] ? 'true' : 'false'" :class="String(relatedMinRepins || '') === p[0] ? 'pd-chip pd-chip-on pd-f' : 'pd-chip pd-f'" x-text="p[1]"></button>
                         </template>
                       </div>
-                      <input type="number" min="0" x-model="relatedMinRepins" @input="relatedPage = 1" aria-label="Custom minimum re-pins" placeholder="Custom" class="${NUM_IN}" />
+                      <input type="number" min="0" x-model="relatedMinRepins" @input.debounce.300ms="onRelatedSortOrFilterChange()" aria-label="Custom minimum re-pins" placeholder="Custom" class="${NUM_IN}" />
                     </div>
                   </div>
                 </div>
@@ -249,15 +249,21 @@ export function getPinDetailsRelatedPinsHtml() {
                   </table>
                 </div>
 
-                <!-- Pagination Footer (25 per page) -->
-                <div class="px-4 py-2.5 border-t pd-div bg-slate-50/70 dark:bg-slate-950/60 flex items-center justify-between gap-2 text-xs">
-                  <span class="font-mono tabular-nums text-[11px] pd-m" x-text="getRelatedPageSummary()"></span>
-                  <div class="flex items-center gap-1.5">
-                    <button type="button" @click="prevRelatedPage()" :disabled="relatedPage <= 1 || isLoadingRelatedPage" class="${PAGE_BTN}">Prev</button>
-                    <span class="font-mono tabular-nums text-[11px] pd-m px-1.5" x-text="'Page ' + Math.min(relatedPage, getRelatedTotalPages()) + ' / ' + getRelatedTotalPages()"></span>
-                    <button type="button" @click="nextRelatedPage()" :disabled="relatedPage >= getRelatedTotalPages() || isLoadingRelatedPage" class="${PAGE_BTN}">Next</button>
-                  </div>
-                </div>
+                <!-- Server-Paginated Footer (10 / 25 / 50 per page) -->
+                ${renderPaginationBar({
+                  summaryExpr: 'getRelatedPageSummary()',
+                  pageExpr: 'relatedPage',
+                  totalPagesExpr: 'getRelatedTotalPages()',
+                  pagePrefix: 'Page ',
+                  prevClick: 'prevRelatedPage()',
+                  nextClick: 'nextRelatedPage()',
+                  prevLabel: 'Prev',
+                  limitModel: 'relatedPageSize',
+                  limitChange: 'onRelatedPageSizeChange()',
+                  limitAriaLabel: 'Related pins per page',
+                  limits: [10, 25, 50],
+                  className: 'px-4 py-2.5 border-t pd-div bg-slate-50/70 dark:bg-slate-950/60'
+                })}
               </div>
             </div>
           </template>

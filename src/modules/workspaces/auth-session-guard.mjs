@@ -12,6 +12,15 @@
 import { toTimestampMs as parseTsMs } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import {
+  withWorkspaceAuthSessionLease,
+  createWorkspacePinterestAuthHooks
+} from './auth-session-lease.mjs';
+
+export {
+  withWorkspaceAuthSessionLease,
+  createWorkspacePinterestAuthHooks
+};
 
 const DEFAULT_LEASE_TTL_SEC = 45;
 const DEFAULT_MAX_DAILY_REQUESTS = 1200;

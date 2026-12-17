@@ -1,10 +1,9 @@
 /**
- * SERP Studio — Tab 3: Taxonomy & Trend Intelligence in Locked 5-Row Vertical Layout Order A
- * Row 1: 52-Week Interest Over Time + Related Trends (8 cols) | Merged Audience Age & Gender (4 cols)
- * Row 2: Full-Width 12-Col Horizontal Sub-Niche Capsule Rail, Unified Explorer & Paginated Branch Pins
- * Row 3: Shared Master-Detail Visual Annotations & Intent Matrix (0 Colors, 24h Velocity default sort)
- * Row 4: Official 9-Pin Popular Pins (/736x/, Collage default + Full 736x toggle, 0 /pin/:id links)
- * Row 5: Page-1 Freshness & Saves Benchmarks | Domain & Creator Dominance
+ * SERP Studio — Tab 3: Taxonomy & Trend Intelligence in Locked 4-Block Order:
+ * 1. Taxonomy Studio
+ * 2. Domain & Creator Dominance + Page-1 Benchmarks
+ * 3. 52-Week Search Interest + Audience
+ * 4. Popular Pins (backed by keyword_popular_pins_history with Tier-2 /pin/:id links)
  */
 import { compactHtmlFragment } from '../shared-head.mjs';
 import { renderTaxonomyStudioHtml } from '../shared/taxonomy-studio-view.mjs';
@@ -105,12 +104,12 @@ function renderIntelTrendsAndAudienceRow() {
 }
 
 function renderIntelPopularPinsRow() {
-  return `        <!-- ROW 4: OFFICIAL 9-PIN POPULAR PINS (/736x/, COLLAGE DEFAULT + FULL 736x TOGGLE, 0 /pin/:id LINKS) -->
-        <section class="p-5 rounded-2xl kw-w space-y-4" aria-label="Official 9-Pin Popular Pins">
+  return `        <!-- BLOCK 4: POPULAR PINS (keyword_popular_pins_history + Tier-2 image_signature /pin/:id links) -->
+        <section class="p-5 rounded-2xl kw-w space-y-4" aria-label="Popular Pins">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b kw-b">
             <div class="space-y-0.5">
               <div class="flex items-center gap-2"><h3 class="text-sm font-bold kw-i tracking-tight">Popular Pins</h3><span class="px-2 py-0.5 rounded-full text-[10px] kw-n font-semibold kw-p" x-text="effectivePopularPins.length + ' pins · 736x'"></span></div>
-              <p class="text-xs kw-m">Official Pinterest Trends visual collage sourced from /736x/ term imagery.</p>
+              <p class="text-xs kw-m">Official Pinterest Trends collage resolved against live Pin Intelligence dossiers.</p>
             </div>
             <div class="flex items-center gap-2 shrink-0">
               <div class="inline-flex rounded-xl kw-s p-1 text-xs">
@@ -126,9 +125,9 @@ function renderIntelPopularPinsRow() {
           <template x-if="popularPinsView === 'collage' && effectivePopularPins.length > 0">
             <div class="grid grid-cols-3 sm:grid-cols-5 gap-1.5 rounded-2xl overflow-hidden border kw-b bg-slate-200 dark:bg-slate-800 p-1.5">
               <template x-for="(p, idx) in effectivePopularPins.slice(0, 9)" :key="p.key">
-                <a :href="p.pinterest_url" target="_blank" rel="noopener noreferrer" :aria-label="'Search Pinterest for ' + p.title" class="group relative overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-900 cursor-pointer kw-rf aspect-[2/3] block" :class="idx === 0 ? 'kw-collage-lead' : ''">
+                <a :href="p.pin_id ? getPinDossierUrl(p) : p.pinterest_url" :target="p.pin_id ? '_self' : '_blank'" :rel="p.pin_id ? null : 'noopener noreferrer'" :aria-label="p.pin_id ? ('Open Pin ' + p.pin_id + ' dossier') : ('Search Pinterest for ' + p.title)" class="group relative overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-900 cursor-pointer kw-rf aspect-[2/3] block" :class="idx === 0 ? 'kw-collage-lead' : ''">
                   <template x-if="p.hd_url"><img :src="p.hd_url" :alt="p.title" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" loading="lazy" referrerpolicy="no-referrer" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
-                  <div class="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent text-white flex items-center justify-between gap-1 text-[10px] kw-n"><span class="font-semibold truncate" x-text="'#' + (idx + 1)"></span><i data-lucide="external-link" class="w-3 h-3 shrink-0 opacity-80" aria-hidden="true"></i></div>
+                  <div class="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent text-white flex items-center justify-between gap-1 text-[10px] kw-n"><span class="font-semibold truncate" x-text="p.pin_id ? ('#' + (idx + 1) + ' · Pin') : ('#' + (idx + 1))"></span><i :data-lucide="p.pin_id ? 'arrow-up-right' : 'external-link'" class="w-3 h-3 shrink-0 opacity-80" aria-hidden="true"></i></div>
                 </a>
               </template>
             </div>
@@ -136,14 +135,14 @@ function renderIntelPopularPinsRow() {
           <template x-if="popularPinsView === 'full' && effectivePopularPins.length > 0">
             <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
               <template x-for="(p, idx) in effectivePopularPins.slice(0, 9)" :key="p.key">
-                <a :href="p.pinterest_url" target="_blank" rel="noopener noreferrer" class="group relative rounded-2xl kw-s hover:border-slate-400 dark:hover:border-slate-600 transition overflow-hidden flex flex-col justify-between cursor-pointer kw-rf">
+                <a :href="p.pin_id ? getPinDossierUrl(p) : p.pinterest_url" :target="p.pin_id ? '_self' : '_blank'" :rel="p.pin_id ? null : 'noopener noreferrer'" class="group relative rounded-2xl kw-s hover:border-slate-400 dark:hover:border-slate-600 transition overflow-hidden flex flex-col justify-between cursor-pointer kw-rf">
                   <div class="relative w-full aspect-[2/3] bg-slate-100 dark:bg-slate-950 flex items-center justify-center overflow-hidden p-2">
                     <template x-if="p.hd_url"><img :src="p.hd_url" :alt="p.title" class="w-full h-full object-contain rounded-xl group-hover:scale-[1.02] transition duration-300" loading="lazy" referrerpolicy="no-referrer" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
                     <span class="absolute top-3 left-3 px-2 py-0.5 rounded-lg bg-slate-950/80 text-white kw-n font-semibold text-xs" x-text="'#' + (idx + 1)"></span>
                   </div>
                   <div class="p-3 border-t kw-b flex items-center justify-between gap-2 text-xs">
-                    <div class="min-w-0"><p class="font-semibold kw-i truncate" x-text="p.title"></p><span class="text-[10px] kw-n kw-m truncate block">Pinterest Trends · 736x</span></div>
-                    <span class="${ICON_LINK} shrink-0"><i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
+                    <div class="min-w-0"><p class="font-semibold kw-i truncate" x-text="p.title"></p><span class="text-[10px] kw-n kw-m truncate block" x-text="p.pin_id ? ('Dossier #' + p.pin_id) : 'Pinterest Trends · 736x'"></span></div>
+                    <span class="${ICON_LINK} shrink-0"><i :data-lucide="p.pin_id ? 'arrow-up-right' : 'external-link'" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
                   </div>
                 </a>
               </template>
@@ -152,15 +151,8 @@ function renderIntelPopularPinsRow() {
         </section>`;
 }
 
-export function renderSerpStudioIntelligenceTab() {
-  return compactHtmlFragment(`      <div x-show="activeTab === 'intelligence'" class="p-4 sm:p-6 space-y-5">
-
-${renderIntelTrendsAndAudienceRow()}
-
-${renderTaxonomyStudioHtml({ context: 'keyword' })}
-
-${renderIntelPopularPinsRow()}
-
+function renderIntelBenchmarksAndDominanceRow() {
+  return `        <!-- BLOCK 2: DOMAIN & CREATOR DOMINANCE + PAGE-1 BENCHMARKS -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
 
           <section class="kw-bento-6 ${CARD}" aria-label="Page-1 Freshness and Saves Benchmarks">
@@ -252,7 +244,19 @@ ${renderIntelPopularPinsRow()}
             </template>
           </section>
 
-        </div>
+        </div>`;
+}
+
+export function renderSerpStudioIntelligenceTab() {
+  return compactHtmlFragment(`      <div x-show="activeTab === 'intelligence'" class="p-4 sm:p-6 space-y-5">
+
+${renderTaxonomyStudioHtml({ context: 'keyword' })}
+
+${renderIntelBenchmarksAndDominanceRow()}
+
+${renderIntelTrendsAndAudienceRow()}
+
+${renderIntelPopularPinsRow()}
 
       </div>`);
 }

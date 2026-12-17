@@ -10,6 +10,8 @@ import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
 import {
   fetchUserActivityPinsResource,
   sanitizeDestinationUrl,
@@ -121,7 +123,7 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
       image_url: p.image_url || '',
       dominant_color: p.dominant_color || null,
       image_signature: p.image_signature || null,
-      visual_annotations: p.visual_annotations || null,
+      visual_annotations: Array.isArray(p.visual_annotations) ? p.visual_annotations.slice(0, MAX_VISUAL_ANNOTATION_TAGS) : (p.visual_annotations || null),
       canonical_pin_id: p.canonical_pin_id || null,
       save_count: rawSaves,
       repin_count: rawRepins,
@@ -219,16 +221,21 @@ export async function syncCompetitorPins(
 
   const safeId = isNaN(numericId) ? -1 : numericId;
   const [profile] = await sql`
-    SELECT id, username, monthly_reach, profile_views, last_synced_at, activity_status, metadata
+    SELECT id, username, monthly_reach, profile_views, last_synced_at, profile_status, activity_status, metadata
     FROM competitor_profiles
     WHERE id = ${safeId} OR LOWER(username) = ${cleanUsername}
     LIMIT 1;
   `;
 
+  const profileStatusCol = String(profile?.profile_status || '').trim().toLowerCase();
   const profileStatus = String(profile?.metadata?.profile_status || '').trim().toLowerCase();
+  if (profile?.id && profileStatusCol === 'personal') {
+    return { ok: false, is_personal_account: true, profile_status: 'personal', username: cleanUsername, pages_crawled: 0, total_fetched: 0, reason: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE' };
+  }
   if (
     profile?.id &&
     (
+      profileStatusCol === 'removed_404' ||
       String(profile?.activity_status || '').trim().toLowerCase() === 'removed_404' ||
       profileStatus === 'removed_404' ||
       profileStatus === 'not_found' ||
@@ -440,6 +447,7 @@ export async function syncCompetitorPins(
         FROM competitor_board_pins cbp
         JOIN universal_master_pins cp ON cp.pin_id = cbp.pin_id
         WHERE cbp.competitor_id = ${numericId}
+          AND ${liveMasterPinPredicateSql(sql, 'cp')}
           AND cp.board_name IS NOT NULL
           AND trim(cp.board_name) <> ''
           AND NOT EXISTS (

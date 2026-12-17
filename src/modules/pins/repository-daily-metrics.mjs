@@ -7,12 +7,28 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
-import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+
+function normalizeMetricBatchRows(rows) {
+  return (Array.isArray(rows) ? rows : []).map((r) => {
+    if (!r || typeof r !== 'object') return r;
+    const rawStatus = String(r.pin_status || '').trim().toLowerCase();
+    const fallbackStatus = String(r.metadata?.deleted_status || r.deleted_status || 'archived_404').trim().toLowerCase();
+    const resolved = (rawStatus === 'archived_404' || rawStatus === 'deleted_404' || rawStatus === 'deleted_410')
+      ? rawStatus
+      : (isPinTombstoned(r)
+        ? ((fallbackStatus === 'archived_404' || fallbackStatus === 'deleted_404' || fallbackStatus === 'deleted_410') ? fallbackStatus : 'archived_404')
+        : 'live');
+    if (r.pin_status === resolved) return r;
+    return { ...r, pin_status: resolved };
+  });
+}
 
 export function buildPinIngestVelocityCtesSql(tx, rows) {
+  const safeRows = normalizeMetricBatchRows(rows);
   return tx`
       raw_batch AS (
-        SELECT * FROM jsonb_to_recordset(${jsonbParam(tx, rows)}) AS u(
+        SELECT * FROM jsonb_to_recordset(${jsonbParam(tx, safeRows)}) AS u(
           pin_id text, creator_username text, pinner_username text, origin_creator_username text,
           board_id text, board_name text, board_slug text, board_url text, board_order_modified_at text,
           title text, title_tier int, domain text, clean_domain text, destination_url text, is_linkless boolean,
@@ -24,14 +40,32 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           delta_saves_24h bigint, delta_repins_24h bigint,
           gains_5d bigint, gains_7d bigint, gains_10d bigint, gains_15d bigint,
           is_product boolean, is_video boolean, is_carousel boolean, has_ai_disclosure boolean, is_repin boolean,
+          has_explicit_repin_flag boolean,
           creation_method text, upload_provenance text, image_signature text, seo_noindex_reason text,
           canonical_pin_id text, root_pin_id text, root_age_verified boolean,
-          first_discovered_pillar text, was_live_scraped boolean, is_cached_carryover boolean, metadata jsonb
+          first_discovered_pillar text, was_live_scraped boolean, is_cached_carryover boolean,
+          pin_status text, deleted_at text, metadata jsonb
         )
       ),
       evaluated_batch AS (
         SELECT
-          rb.*,
+          rb.pin_id, rb.creator_username, rb.pinner_username, rb.origin_creator_username,
+          rb.board_id, rb.board_name, rb.board_slug, rb.board_url, rb.board_order_modified_at,
+          rb.title, rb.title_tier, rb.domain, rb.clean_domain, rb.destination_url, rb.is_linkless,
+          rb.image_url, rb.description, rb.alt_text, rb.dominant_color,
+          rb.visual_annotations, rb.created_at_pinterest,
+          rb.save_count, rb.repin_count, rb.has_explicit_repins,
+          rb.comment_count, rb.share_count, rb.reaction_count,
+          rb.is_hydrated, rb.daily_save_velocity, rb.daily_repin_velocity,
+          rb.delta_saves_24h, rb.delta_repins_24h,
+          rb.gains_5d, rb.gains_7d, rb.gains_10d, rb.gains_15d,
+          rb.is_product, rb.is_video, rb.is_carousel, rb.has_ai_disclosure, rb.is_repin,
+          rb.has_explicit_repin_flag,
+          rb.creation_method, rb.upload_provenance, rb.image_signature, rb.seo_noindex_reason,
+          rb.canonical_pin_id, rb.root_pin_id, rb.root_age_verified,
+          rb.first_discovered_pillar, rb.was_live_scraped, rb.is_cached_carryover,
+          rb.pin_status AS raw_pin_status, rb.deleted_at AS raw_deleted_at,
+          rb.metadata, rb.safe_repin_count, rb.recorded_date,
           (
             NOT ${liveMasterPinPredicateSql(tx, 'rb', { hasVelocityColumn: false })}
             OR (
@@ -40,8 +74,13 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
               AND NOT (rb.was_live_scraped = TRUE AND COALESCE(rb.is_cached_carryover, FALSE) = FALSE)
             )
           ) AS is_confirmed_deleted,
-          CASE WHEN jsonb_typeof(ump_prev.metadata) = 'object' THEN NULLIF(BTRIM(ump_prev.metadata->>'deleted_at'), '') ELSE NULL END AS prev_deleted_at,
+          COALESCE(
+            CASE WHEN ump_prev.deleted_at IS NOT NULL THEN to_char(ump_prev.deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ELSE NULL END,
+            CASE WHEN jsonb_typeof(ump_prev.metadata) = 'object' THEN NULLIF(BTRIM(ump_prev.metadata->>'deleted_at'), '') ELSE NULL END
+          ) AS prev_deleted_at,
           CASE
+            WHEN ump_prev.pin_status IN ('archived_404', 'deleted_404', 'deleted_410')
+            THEN ump_prev.pin_status
             WHEN jsonb_typeof(ump_prev.metadata) = 'object'
               AND COALESCE(ump_prev.metadata->>'deleted_status', '') IN ('archived_404', 'deleted_404', 'deleted_410')
             THEN ump_prev.metadata->>'deleted_status'
@@ -128,6 +167,29 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
       ),
       computed_batch AS (
         SELECT eb.*,
+          CASE
+            WHEN eb.is_confirmed_deleted = TRUE THEN
+              CASE
+                WHEN eb.raw_pin_status = 'deleted_410' OR eb.prev_deleted_status = 'deleted_410'
+                  OR (jsonb_typeof(eb.metadata) = 'object' AND COALESCE(eb.metadata->>'deleted_status', eb.metadata->>'status', '') = 'deleted_410')
+                THEN 'deleted_410'
+                WHEN eb.raw_pin_status IN ('deleted_404', 'archived_404') THEN eb.raw_pin_status
+                WHEN eb.prev_deleted_status IN ('deleted_404', 'archived_404') THEN eb.prev_deleted_status
+                WHEN jsonb_typeof(eb.metadata) = 'object' AND COALESCE(eb.metadata->>'deleted_status', '') IN ('deleted_404', 'archived_404') THEN eb.metadata->>'deleted_status'
+                ELSE 'archived_404'
+              END
+            ELSE 'live'
+          END AS pin_status,
+          CASE
+            WHEN eb.is_confirmed_deleted = TRUE THEN
+              COALESCE(
+                CASE WHEN NULLIF(BTRIM(eb.prev_deleted_at), '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN NULLIF(BTRIM(eb.prev_deleted_at), '')::timestamptz ELSE NULL END,
+                CASE WHEN NULLIF(BTRIM(eb.raw_deleted_at), '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN NULLIF(BTRIM(eb.raw_deleted_at), '')::timestamptz ELSE NULL END,
+                CASE WHEN jsonb_typeof(eb.metadata) = 'object' AND NULLIF(BTRIM(eb.metadata->>'deleted_at'), '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN (eb.metadata->>'deleted_at')::timestamptz ELSE NULL END,
+                NOW()
+              )
+            ELSE NULL::timestamptz
+          END AS effective_deleted_at,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.save_count END AS effective_save_count,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.safe_repin_count END AS effective_repin_count,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::int ELSE eb.comment_count END AS effective_comment_count,
@@ -160,7 +222,10 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
                   to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
                 )
               )
-            ELSE COALESCE(eb.metadata, '{}'::jsonb)
+            ELSE (
+              COALESCE(eb.metadata, '{}'::jsonb)
+              || CASE WHEN COALESCE(eb.has_explicit_repin_flag, FALSE) = TRUE THEN '{"has_explicit_repin_flag":true}'::jsonb ELSE '{}'::jsonb END
+            )
           END AS effective_metadata,
           CASE
             WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision

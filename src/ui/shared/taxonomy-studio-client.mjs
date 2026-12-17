@@ -19,9 +19,7 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
         taxStudioTabs: [
           { key: 'tree', label: 'Hierarchy Tree' },
           { key: 'top', label: 'Top Interests' },
-          { key: 'gaps', label: 'Arbitrage Gaps' },
-          { key: 'pairs', label: 'Pairs & Triplets' },
-          { key: 'unmapped', label: 'Unmapped & Emerging' }
+          { key: 'pairs', label: 'Winning Tag Pairs & Triplets' }
         ],
         taxStudioSurface: 'all',
         taxStudioIncludeRelated: true,
@@ -129,7 +127,7 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
             const t = String(qp.get('tab') || '').trim().toLowerCase();
             if (t === 'pairs') { this.taxStudioActiveTab = 'pairs'; this.taxStudioPairsMode = 'pairs'; }
             else if (t === 'triplets') { this.taxStudioActiveTab = 'pairs'; this.taxStudioPairsMode = 'triplets'; }
-            else if (['tree', 'top', 'gaps', 'unmapped'].includes(t)) { this.taxStudioActiveTab = t; }
+            else if (t === 'tree' || t === 'top') { this.taxStudioActiveTab = t; }
           } catch (_) {}
         },
 

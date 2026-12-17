@@ -225,8 +225,8 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts 
     SELECT DISTINCT ON (cbp.pin_id)
       cbp.pin_id,
       ${standaloneUmpColsSql(targetSql)},
-      COALESCE(ump.last_scraped_at, cbp.updated_at) AS crawled_at,
-      cbp.updated_at AS updated_at,
+      COALESCE(ump.last_scraped_at, cbp.discovered_at) AS crawled_at,
+      cbp.discovered_at AS updated_at,
       FALSE AS is_displaced,
       TRUE AS is_full_sweep_board_pin,
       ${standaloneBaselineColsSql(targetSql)}
@@ -244,7 +244,7 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts 
       AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
       AND ${shardModSql(targetSql, 'cbp.pin_id', wIdx, wTotal)}
       AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
-    ORDER BY cbp.pin_id ASC, cbp.updated_at DESC;
+    ORDER BY cbp.pin_id ASC, cbp.discovered_at DESC;
   `;
 }
 

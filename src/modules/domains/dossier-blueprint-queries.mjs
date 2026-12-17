@@ -68,8 +68,7 @@ function buildDossierUmpColumnsSql(anchorExpr, activeSurfaceExpr) {
 function buildDomainMatchWhereSql(cleanDomain, isOrganicVault) {
   const wwwDomain = `www.${cleanDomain}`;
   return sqlFrag`
-    COALESCE(ump.is_repin, FALSE) = FALSE
-    AND ${LIVE_UMP_FRAG}
+    ${LIVE_UMP_FRAG}
     AND (
       (NOT ${isOrganicVault}::boolean AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain IN (${cleanDomain}, ${wwwDomain}))
       OR (${isOrganicVault}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
@@ -366,8 +365,7 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
         COUNT(DISTINCT ksp.pin_id)::int AS pins_count
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
-        AND ${livePinSql}
+      WHERE ${livePinSql}
         AND lower(TRIM(BOTH FROM replace((COALESCE(ump.creator_username, ''::character varying))::text, '@'::text, ''::text))) = ANY(${cleanUsernames}::text[])
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
         AND ump.clean_domain <> ${cleanDomain}

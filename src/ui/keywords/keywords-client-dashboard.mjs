@@ -24,21 +24,13 @@ export function getKeywordsClientDashboardMembers() {
           if (q) {
             list = list.filter(k => {
               const kwMatch = String(k.keyword || '').toLowerCase().includes(q);
-              const catMatch = String(k.category || '').toLowerCase().includes(q);
               const fMatch = this.getKeywordFolders(k).some(f => String(f.name || '').toLowerCase().includes(q));
-              return kwMatch || catMatch || fMatch;
+              return kwMatch || fMatch;
             });
           }
           if (!this.activeFolderId && this.dashboardFolderFilter !== 'ALL') {
-            if (this.dashboardFolderFilter === 'UNASSIGNED') {
-              list = list.filter(k => this.getKeywordFolders(k).length === 0);
-            } else {
-              const targetId = Number(this.dashboardFolderFilter);
-              list = list.filter(k => this.getKeywordFolders(k).some(f => Number(f.id) === targetId));
-            }
-          }
-          if (this.dashboardCategoryFilter !== 'ALL') {
-            list = list.filter(k => String(k.category || 'Uncategorized') === this.dashboardCategoryFilter);
+            const targetId = Number(this.dashboardFolderFilter);
+            list = list.filter(k => this.getKeywordFolders(k).some(f => Number(f.id) === targetId));
           }
           if (this.dashboardStatusFilter === 'ACTIVE') {
             list = list.filter(k => k.is_active !== false);
@@ -58,7 +50,7 @@ export function getKeywordsClientDashboardMembers() {
 
         get effectiveDashboardPageSize() {
           const n = Number(this.dashboardPageSize);
-          return (Number.isFinite(n) && n > 0) ? Math.min(100, Math.max(10, Math.floor(n))) : 25;
+          return (Number.isFinite(n) && n > 0) ? Math.min(50, Math.max(10, Math.floor(n))) : 10;
         },
 
         get dashboardTotalPages() {
@@ -189,11 +181,6 @@ export function getKeywordsClientDashboardMembers() {
 
         get knownVolumeKeywordsCount() {
           return (this.keywords || []).filter(k => k?.search_volume !== null && k?.search_volume !== undefined && k?.search_volume !== '' && Number.isFinite(Number(k.search_volume))).length;
-        },
-
-        get uniqueCategories() {
-          const set = new Set((this.keywords || []).map(k => String(k.category || 'Uncategorized')));
-          return Array.from(set).sort();
         },
 
         get nightlySyncCountdown() {

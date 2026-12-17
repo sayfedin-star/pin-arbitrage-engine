@@ -179,8 +179,9 @@ export async function runPhaseARemediationSparseGainsAndDeleteTests() {
   assert.ok(spanMatches.length >= 3, 'All 3 SQL surfaces (campaign-tracking, creator-tracked, folders-crossover) must gate gains_W by MAX-MIN post-anchor span');
   const repinWinQuery = spanQueries.find((q) => /WITH folder_pins AS/i.test(q) && /pin_baselines AS/i.test(q));
   assert.ok(repinWinQuery);
-  assert.match(repinWinQuery, /LEFT JOIN workspace_newborn_pins wnp/i, 'folders-crossover repinWindowRows ctp branch must align anchor with workspace_newborn_pins');
-  assert.match(repinWinQuery, /LEAST\(ctp\.added_at,\s*COALESCE\(wnp\.first_seen_at,\s*ctp\.added_at\)\)/i);
+  assert.match(repinWinQuery, /FROM workspace_newborn_pins wnp/i, 'folders-crossover repinWindowRows must use Kernel 1 newborn anchor branch');
+  assert.match(repinWinQuery, /FROM campaign_tracked_pins ctp/i, 'folders-crossover repinWindowRows must include tracked pins branch');
+  assert.match(repinWinQuery, /ws_pin_anchors/i, 'folders-crossover repinWindowRows must align anchor via ws_pin_anchors MIN(anchor_ts)');
 
   // 4. deletePinAtomicallyInWorkspace deletes keyword_serp_promoted_pins (workspace-scoped when shared, global when sole owner)
   const runDeleteProbe = async (otherWsCount) => {

@@ -96,15 +96,25 @@ function buildCreatorEntityFlags({
   is_verified_merchant = false,
   is_tracked_in_workspace = false,
   is_tracked = false,
+  has_creator_studio = false,
+  is_campaign_tracked = false,
+  is_watchlisted = false,
   is_personal_account = false,
   is_removed_404 = false,
+  profile_status = null,
   removed_at = null
 }) {
-  const isPersonal = Boolean(is_personal_account);
-  const isTracked = Boolean(!isPersonal && (is_tracked_in_workspace || is_tracked));
-  const isRemoved = Boolean(!isPersonal && is_removed_404);
+  const isPersonal = Boolean(is_personal_account || String(profile_status || '').toLowerCase() === 'personal');
+  const isTracked = Boolean(!isPersonal && (has_creator_studio || is_tracked_in_workspace || is_tracked || is_campaign_tracked || is_watchlisted));
+  const isRemoved = Boolean(!isPersonal && (is_removed_404 || String(profile_status || '').toLowerCase() === 'removed_404'));
+  const resolvedProfileStatus = isPersonal ? 'personal' : (isRemoved ? 'removed_404' : 'active');
   return {
     is_verified_merchant: Boolean(!isPersonal && is_verified_merchant),
+    has_creator_studio: Boolean(!isPersonal && (has_creator_studio || isTracked)),
+    is_campaign_tracked: Boolean(!isPersonal && is_campaign_tracked),
+    is_watchlisted: Boolean(!isPersonal && is_watchlisted),
+    account_kind: isPersonal ? 'personal' : 'business',
+    profile_status: resolvedProfileStatus,
     is_tracked_in_workspace: isTracked,
     is_tracked: isTracked,
     is_personal_account: isPersonal,
@@ -152,20 +162,21 @@ function resolveDistinctOriginCreatorPayload({ originCreatorUsername, savedByUse
   if (!originCreatorUsername || originCreatorUsername === savedByUsername) return null;
   const preRaw = parseDualAttrJsonObj(precomputed?.origin_creator);
   const preOrigin = (preRaw && normalizePinterestUsername(preRaw.username) === originCreatorUsername) ? preRaw : null;
+  const originAttrFlags = parseDualAttrJsonObj(pin?.origin_creator_attr_flags);
   const originMeta = pickMetaUserForHandle(mergedMeta, originCreatorUsername, ['native_creator', 'origin_pinner']);
   const originIsPersonal = (preOrigin && typeof preOrigin.is_personal_account === 'boolean')
     ? preOrigin.is_personal_account
-    : detectIsPersonalSignal(pin?.origin_creator_non_biz_payload, originMeta, { allowPinnerMeta: false });
+    : Boolean(originAttrFlags?.profile_status === 'personal' || detectIsPersonalSignal(pin?.origin_creator_non_biz_payload, originMeta, { allowPinnerMeta: false }));
   const rawTracked = (preOrigin && typeof preOrigin.is_tracked_in_workspace === 'boolean')
     ? preOrigin.is_tracked_in_workspace
-    : (typeof pin?.origin_creator_is_tracked === 'boolean' ? pin.origin_creator_is_tracked : false);
+    : Boolean(originAttrFlags?.has_creator_studio || pin?.origin_creator_is_tracked);
   const isTracked = Boolean(!originIsPersonal && (rawTracked || Boolean(matchedOriginProfile)));
   const tombstone = originIsPersonal
     ? { ...EMPTY_TOMBSTONE }
     : pickFirstTombstone(
         matchedOriginProfile,
-        (pin?.origin_creator_activity_status || pin?.origin_creator_profile_metadata)
-          ? { activity_status: pin.origin_creator_activity_status, metadata: pin.origin_creator_profile_metadata }
+        (pin?.origin_creator_profile_status || pin?.origin_creator_activity_status || pin?.origin_creator_profile_metadata)
+          ? { profile_status: pin.origin_creator_profile_status, activity_status: pin.origin_creator_activity_status, deleted_at: pin.origin_creator_deleted_at, metadata: pin.origin_creator_profile_metadata }
           : null,
         preOrigin
       );
@@ -176,6 +187,9 @@ function resolveDistinctOriginCreatorPayload({ originCreatorUsername, savedByUse
     avatar_url: matchedOriginProfile?.avatar_url || preOrigin?.avatar_url || originMeta?.image_url || originMeta?.image_medium_url || originMeta?.image_small_url || null,
     follower_count: matchedOriginProfile?.follower_count ?? preOrigin?.follower_count ?? originMeta?.follower_count ?? null,
     is_verified_merchant: Boolean(matchedOriginProfile?.metadata?.is_verified_merchant || preOrigin?.is_verified_merchant || originMeta?.is_verified_merchant),
+    has_creator_studio: Boolean(originAttrFlags?.has_creator_studio || isTracked),
+    is_campaign_tracked: Boolean(originAttrFlags?.is_campaign_tracked ?? preOrigin?.is_campaign_tracked),
+    is_watchlisted: Boolean(originAttrFlags?.is_watchlisted ?? preOrigin?.is_watchlisted),
     is_tracked_in_workspace: isTracked,
     is_personal_account: originIsPersonal,
     is_removed_404: tombstone.is_removed_404,
@@ -221,22 +235,23 @@ function resolveOfficialDomainOwnerPayload({
   const matchesSqlOfficial = Boolean(normalizePinterestUsername(pin?.official_owner_handle) === ownerHandle);
   const matchesVerifiedProf = Boolean(normalizePinterestUsername(pin?.verified_domain_owner_username) === ownerHandle);
   const preOwner = precomputed?.official_domain_owner;
+  const officialAttrFlags = parseDualAttrJsonObj(pin?.official_owner_attr_flags);
   const matchesPre = Boolean(preOwner && normalizePinterestUsername(preOwner.username) === ownerHandle);
   const matchesCreatorProf = Boolean(profileIsOwned && profileHandle === ownerHandle);
   const matchesOriginProf = Boolean(originProfileRaw && originProfileRaw.id != null && originProfileHandle === ownerHandle);
 
   const isPersonalAcct = (matchesPre && typeof preOwner.is_personal_account === 'boolean')
     ? preOwner.is_personal_account
-    : (matchesSqlOfficial && pin?.official_owner_non_biz_payload)
-        ? detectIsPersonalSignal(pin.official_owner_non_biz_payload, null, { allowPinnerMeta: false })
+    : (matchesSqlOfficial && (officialAttrFlags?.profile_status === 'personal' || pin?.official_owner_non_biz_payload))
+        ? (officialAttrFlags?.profile_status === 'personal' || detectIsPersonalSignal(pin.official_owner_non_biz_payload, null, { allowPinnerMeta: false }))
         : (savedByUsername && ownerHandle === savedByUsername
             ? savedByIsPersonal
             : (originCreator && originCreator.username === ownerHandle ? originCreator.is_personal_account : false));
 
   const rawIsTracked = (matchesPre && typeof preOwner.is_tracked_in_workspace === 'boolean')
     ? preOwner.is_tracked_in_workspace
-    : (matchesSqlOfficial && typeof pin?.official_owner_is_tracked === 'boolean')
-        ? pin.official_owner_is_tracked
+    : (matchesSqlOfficial && (officialAttrFlags || typeof pin?.official_owner_is_tracked === 'boolean'))
+        ? Boolean(officialAttrFlags?.has_creator_studio || pin?.official_owner_is_tracked)
         : (savedByUsername && ownerHandle === savedByUsername
             ? savedByIsTracked
             : (originCreator && originCreator.username === ownerHandle ? originCreator.is_tracked_in_workspace : false));
@@ -247,11 +262,11 @@ function resolveOfficialDomainOwnerPayload({
     : pickFirstTombstone(
         matchesCreatorProf ? creatorProfile : null,
         matchesOriginProf ? originProfileRaw : null,
-        (matchesSqlOfficial && (pin?.official_owner_activity_status || pin?.official_owner_profile_metadata))
-          ? { activity_status: pin.official_owner_activity_status, metadata: pin.official_owner_profile_metadata }
+        (matchesSqlOfficial && (pin?.official_owner_profile_status || pin?.official_owner_activity_status || pin?.official_owner_profile_metadata))
+          ? { profile_status: pin.official_owner_profile_status, activity_status: pin.official_owner_activity_status, deleted_at: pin.official_owner_deleted_at, metadata: pin.official_owner_profile_metadata }
           : null,
-        (matchesVerifiedProf && (pin?.verified_domain_owner_activity_status || pin?.verified_domain_owner_metadata))
-          ? { activity_status: pin.verified_domain_owner_activity_status, metadata: pin.verified_domain_owner_metadata }
+        (matchesVerifiedProf && (pin?.verified_domain_owner_profile_status || pin?.verified_domain_owner_activity_status || pin?.verified_domain_owner_metadata))
+          ? { profile_status: pin.verified_domain_owner_profile_status, activity_status: pin.verified_domain_owner_activity_status, deleted_at: pin.verified_domain_owner_deleted_at, metadata: pin.verified_domain_owner_metadata }
           : null,
         matchesPre ? preOwner : null,
         (savedByUsername && ownerHandle === savedByUsername) ? savedByTombstone : null,
@@ -263,6 +278,9 @@ function resolveOfficialDomainOwnerPayload({
     full_name: resolvedOwner.full_name || '',
     follower_count: resolvedOwner.follower_count ?? 0,
     is_verified_merchant: Boolean(resolvedOwner.is_verified_merchant),
+    has_creator_studio: Boolean(officialAttrFlags?.has_creator_studio || isTrackedInWs),
+    is_campaign_tracked: Boolean(officialAttrFlags?.is_campaign_tracked ?? preOwner?.is_campaign_tracked),
+    is_watchlisted: Boolean(officialAttrFlags?.is_watchlisted ?? preOwner?.is_watchlisted),
     is_tracked_in_workspace: isTrackedInWs,
     is_personal_account: isPersonalAcct,
     is_removed_404: ownerTombstone.is_removed_404,
@@ -314,16 +332,17 @@ export function computeDualAttributionPayload({ pin = null, masterRecord = null,
     ? originProfileRaw
     : ((profileIsOwned && originCreatorUsername && profileHandle === originCreatorUsername) ? creatorProfile : null);
 
+  const savedByAttrFlags = parseDualAttrJsonObj(pin?.saved_by_attr_flags);
   const savedByIsPersonal = (precomputed && typeof precomputed.saved_by_is_personal === 'boolean')
     ? precomputed.saved_by_is_personal
-    : detectIsPersonalSignal(pin?.saved_by_non_biz_payload, mergedMeta);
+    : Boolean(savedByAttrFlags?.profile_status === 'personal' || detectIsPersonalSignal(pin?.saved_by_non_biz_payload, mergedMeta));
   const rawSavedByTracked = (precomputed && typeof precomputed.saved_by_is_tracked === 'boolean')
     ? precomputed.saved_by_is_tracked
-    : Boolean(pin?.saved_by_is_tracked);
+    : Boolean(savedByAttrFlags?.has_creator_studio || pin?.saved_by_is_tracked);
   const savedByIsTracked = Boolean(!savedByIsPersonal && (rawSavedByTracked || Boolean(matchedSaverProfile)));
 
-  const savedByStatus = (pin?.saved_by_activity_status || pin?.saved_by_profile_metadata)
-    ? { activity_status: pin.saved_by_activity_status, metadata: pin.saved_by_profile_metadata }
+  const savedByStatus = (pin?.saved_by_profile_status || pin?.saved_by_activity_status || pin?.saved_by_profile_metadata)
+    ? { profile_status: pin.saved_by_profile_status, activity_status: pin.saved_by_activity_status, deleted_at: pin.saved_by_deleted_at, metadata: pin.saved_by_profile_metadata }
     : null;
   const savedByTombstone = savedByIsPersonal
     ? { ...EMPTY_TOMBSTONE }
@@ -354,6 +373,9 @@ export function computeDualAttributionPayload({ pin = null, masterRecord = null,
     saved_by_username: savedByUsername,
     saved_by_is_personal: savedByIsPersonal,
     saved_by_is_tracked: savedByIsTracked,
+    saved_by_has_creator_studio: Boolean(!savedByIsPersonal && (savedByAttrFlags?.has_creator_studio || savedByIsTracked)),
+    saved_by_is_campaign_tracked: Boolean(!savedByIsPersonal && (savedByAttrFlags?.is_campaign_tracked ?? precomputed?.saved_by_is_campaign_tracked)),
+    saved_by_is_watchlisted: Boolean(!savedByIsPersonal && (savedByAttrFlags?.is_watchlisted ?? precomputed?.saved_by_is_watchlisted)),
     saved_by_is_removed_404: savedByTombstone.is_removed_404,
     saved_by_removed_at: savedByTombstone.removed_at,
     origin_creator_username: originCreatorUsername,

@@ -228,7 +228,6 @@ ${renderCreatorsProfileDomainsCard()}
                     <option value="10">10 rows</option>
                     <option value="25">25 rows</option>
                     <option value="50">50 rows</option>
-                    <option value="100">100 rows</option>
                   </select>
                   <span class="pae-badge pae-num px-2.5 py-1 rounded-lg text-xs font-semibold" x-text="activeCreatorSnapshots.length + ' snapshots'"></span>
                 </div>

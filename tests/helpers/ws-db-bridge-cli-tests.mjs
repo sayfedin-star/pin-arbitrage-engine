@@ -27,8 +27,7 @@ import {
   resolveDbBridgeWsUrl,
   redactTunnelSecrets
 } from '../../scripts/lib/db-ws-tunnel-client.mjs';
-import { resolveTunnelTransportTier } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
-import { withManagedCloudflaredTunnel } from '../../scripts/lib/db-managed-tunnel.mjs';
+import { resolveTunnelTransportTier, runTunnelCliLauncher } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
 import { TEST_API_KEY, TEST_SHIELD_PIN, makeTestApp, readTempFileText, withTempSyntheticRepo } from './mock-harness.mjs';
 import { getEphemeralClosedPort, startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
 
@@ -140,7 +139,7 @@ export async function runTunnelTierColdBootAndCliTests() {
   assert.equal(resolveTunnelTransportTier({ env: { DATABASE_URL: 'postgresql://u:p@pg.vps.example:5432/d' } }).tier, 'direct');
   assert.equal(resolveTunnelTransportTier({ env: {} }).tier, 'direct');
 
-  // withManagedCloudflaredTunnel: Tier 2 in-process WS bridge + fail-closed loopback + pre-check reuse
+  // runTunnelCliLauncher: fail-closed loopback + active-listener reuse + detached daemon & fail-closed cleanup
   const mockPg = await startMockPgWireServer();
   const app = makeTestApp({ env: { DB_BRIDGE_PG_HOST: '127.0.0.1', DB_BRIDGE_PG_PORT: String(mockPg.port) } });
   let daemonPid = null;
@@ -148,42 +147,31 @@ export async function runTunnelTierColdBootAndCliTests() {
     try {
       await app.listen({ host: '127.0.0.1', port: 0 });
       const appUrl = `http://127.0.0.1:${app.server.address().port}`;
+      const launcherPath = path.resolve(process.cwd(), 'scripts', 'lib', 'db-ws-tunnel-launcher.mjs');
+      const silentLogger = { log() {}, error() {} };
 
       const closedPort = await getEphemeralClosedPort();
-      await assert.rejects(
-        () => withManagedCloudflaredTunnel(async () => 'nope', {
-          env: { DATABASE_URL: `postgresql://pg:hide_this_pw@127.0.0.1:${closedPort}/db` }
-        }),
-        (err) => /loopback/i.test(err.message) && !err.message.includes('hide_this_pw')
-      );
-
-      const reused = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-        env: { DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${mockPg.port}/db` }
+      const unconfRes = await runTunnelCliLauncher({
+        entryScriptPath: launcherPath,
+        argv: [],
+        env: { DATABASE_URL: `postgresql://pg:hide_this_pw@127.0.0.1:${closedPort}/db` },
+        logger: silentLogger
       });
-      assert.deepEqual(reused, { tunnelSpawned: false, reusedExisting: true, pid: null });
+      assert.deepEqual([unconfRes.exitCode, unconfRes.mode], [1, 'fail_closed_loopback']);
 
-      let inProcPort = 0;
-      const tier2Ctx = await withManagedCloudflaredTunnel(async (ctx) => {
-        inProcPort = ctx.port;
-        assert.equal(await probePgWireHandshake('127.0.0.1', ctx.port, 2_000), true);
-        return ctx;
-      }, {
-        port: 0,
-        env: {
-          DATABASE_URL: 'postgresql://pg:pw@127.0.0.1:5432/db',
-          APP_PUBLIC_URL: appUrl,
-          API_SECRET_KEY: TEST_API_KEY
-        }
+      const reused = await runTunnelCliLauncher({
+        entryScriptPath: launcherPath,
+        argv: [],
+        env: { DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${mockPg.port}/db` },
+        logger: silentLogger
       });
-      assert.equal(tier2Ctx.tunnelSpawned, true);
-      assert.equal(tier2Ctx.transport, 'ws_bridge');
-      assert.equal(await probePgWireHandshake('127.0.0.1', inProcPort, 300), false, 'In-process WS bridge must close in finally');
+      assert.deepEqual([reused.exitCode, reused.mode], [0, 'reused']);
 
       // Zero-arg CLI launcher spawns detached daemon, verifies PG SSL handshake & writes PID file
       const cliPort = await getEphemeralClosedPort();
       const pidFile = path.join(tmpDir, 'tunnel.pid');
       const logFile = path.join(tmpDir, 'tunnel.log');
-      const scriptPath = path.resolve(process.cwd(), 'scripts', 'lib', 'db-managed-tunnel.mjs');
+      const scriptPath = launcherPath;
 
       const cliOk = await runZeroArgCli(scriptPath, {
         DATABASE_URL: `postgresql://pg:cli_secret_pw@127.0.0.1:${cliPort}/db`,

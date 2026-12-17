@@ -38,7 +38,7 @@ export function getDomainsClientStateMembers() {
         totalDomains: 0,
         currentPage: 1,
         totalPages: 1,
-        limit: 50,
+        limit: 10,
         exportingCsv: false,
 
         // Filters

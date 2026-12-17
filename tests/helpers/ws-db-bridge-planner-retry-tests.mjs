@@ -35,7 +35,7 @@ export async function runTaxonomyPlannerAndRetryAfterTests() {
   // 1. Pure built-in Node core transitive closure verification (0 third-party deps, 0 instabox AST imports)
   for (const modPath of [
     'scripts/lib/taxonomy-manifest-planner.mjs',
-    'scripts/lib/db-managed-tunnel.mjs',
+    'scripts/lib/db-cloudflared-binary.mjs',
     'scripts/lib/db-ws-tunnel-launcher.mjs',
     'scripts/lib/db-ws-tunnel-client.mjs'
   ]) {

@@ -2,7 +2,7 @@
  * tests/instabox/capsule-bridge-e2e.test.mjs
  *
  * Real Un-Overridden Default-Path Subprocess E2E Proof for the InstaBox Operational Capsule:
- * Proves that `withManagedDbTunnel` / `withManagedCloudflaredTunnel`, `runTunnelCliLauncher`,
+ * Proves that `runTunnelCliLauncher`
  * and `.github/actions/setup-db-bridge/{main,post}.mjs` resolve the REAL default on-disk
  * `scripts/instabox/cli.mjs` path (zero `capsuleCliPath` or `PAE_CAPSULE_CLI_PATH` overrides!)
  * and execute `wake-and-lease`, `release-lease`, and `recover` cleanly against a local
@@ -18,10 +18,6 @@ import path from 'node:path';
 
 import { probePgWireHandshake } from '../../scripts/lib/db-ws-tunnel-client.mjs';
 import { runTunnelCliLauncher } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
-import {
-  withManagedDbTunnel,
-  withManagedCloudflaredTunnel
-} from '../../scripts/lib/db-managed-tunnel.mjs';
 import { BRIDGE_STATE_KEYS } from '../../scripts/lib/setup-db-bridge-action.mjs';
 import {
   TEST_API_KEY,
@@ -170,12 +166,12 @@ function startGatedTcpProxy(targetPort, isOpenFn) {
   });
 }
 
-describe('InstaBox Capsule Default-Path Subprocess E2E (withManagedDbTunnel, runTunnelCliLauncher & setup-db-bridge)', () => {
-  it('1. resolves real on-disk scripts/instabox/cli.mjs for withManagedDbTunnel & runTunnelCliLauncher cold-boot `recover`', async () => {
+describe('InstaBox Capsule Default-Path Subprocess E2E (runTunnelCliLauncher & setup-db-bridge)', () => {
+  it('1. resolves real on-disk scripts/instabox/cli.mjs for runTunnelCliLauncher cold-boot `recover`', async () => {
     const mockIb = await startMockInstaboxServer();
     const mockPg = await startMockPgWireServer();
     const app = makeTestApp({ env: { DB_BRIDGE_PG_HOST: '127.0.0.1', DB_BRIDGE_PG_PORT: String(mockPg.port) } });
-    const managedEntry = path.resolve(process.cwd(), 'scripts', 'lib', 'db-managed-tunnel.mjs');
+    const launcherEntry = path.resolve(process.cwd(), 'scripts', 'lib', 'db-ws-tunnel-launcher.mjs');
     let proxy = null;
     let launcherPid = null;
 
@@ -184,44 +180,13 @@ describe('InstaBox Capsule Default-Path Subprocess E2E (withManagedDbTunnel, run
         await app.listen({ host: '127.0.0.1', port: 0 });
         proxy = await startGatedTcpProxy(app.server.address().port, () => mockIb.state.bridgeOpen);
 
-        // (a) withManagedCloudflaredTunnel / withManagedDbTunnel (ZERO capsuleCliPath override!)
-        mockIb.reset('paused', false);
-        assert.equal(withManagedCloudflaredTunnel, withManagedDbTunnel);
-        const closedPort1 = await getEphemeralClosedPort();
-        const managedCtx = await withManagedDbTunnel(async (ctx) => {
-          assert.equal(await probePgWireHandshake('127.0.0.1', ctx.port, 2_000), true);
-          return ctx;
-        }, {
-          port: 0,
-          wsReadyTimeoutMs: 250,
-          recoverReadyTimeoutMs: 4_000,
-          pollIntervalMs: 40,
-          probeTimeoutMs: 200,
-          wsTunnelOptions: { maxRetries: 0 },
-          env: {
-            DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${closedPort1}/pin_arbitrage`,
-            APP_PUBLIC_URL: `http://127.0.0.1:${proxy.port}`,
-            API_SECRET_KEY: TEST_API_KEY,
-            INSTABOX_API_KEY: 'ibk_real_default_managed',
-            INSTABOX_MACHINE_ID: 'm_real_managed',
-            INSTABOX_API_BASE_URL: mockIb.baseUrl
-          },
-          logger: silentLogger
-        });
-
-        assert.deepEqual([managedCtx.tunnelSpawned, managedCtx.transport], [true, 'ws_bridge']);
-        assert.ok(mockIb.state.events.some((e) => e.method === 'POST' && e.url === '/v1/machines/m_real_managed/resume'));
-        assert.ok(mockIb.state.events.some((e) => e.method === 'POST' && e.url === '/v1/machines/m_real_managed/exec'));
-        const resumeEvt1 = mockIb.state.events.find((e) => e.url.endsWith('/resume'));
-        assert.match(resumeEvt1.idemp, /^ci-wake-m_real_managed-\d+$/);
-
-        // (b) runTunnelCliLauncher (ZERO capsuleCliPath override!) -> spawns detached daemon -> initial probe fails -> runs real cli.mjs recover -> succeeds
+        // runTunnelCliLauncher (ZERO capsuleCliPath override!) -> spawns detached daemon -> initial probe fails -> runs real cli.mjs recover -> succeeds
         mockIb.reset('paused', false);
         const closedPort2 = await getEphemeralClosedPort();
         const pidFile = path.join(tmpDir, 'launcher.pid');
         const logFile = path.join(tmpDir, 'launcher.log');
         const cliRes = await runTunnelCliLauncher({
-          entryScriptPath: managedEntry,
+          entryScriptPath: launcherEntry,
           argv: [],
           env: {
             DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${closedPort2}/pin_arbitrage`,

@@ -192,13 +192,15 @@ export async function reapOrphanedKeywordsAfterUnlink(tx, actuallyUnlinkedKeywor
     await tx`DELETE FROM keyword_serp_guest_unresolved WHERE workspace_id = ${wid} AND keyword_id = ANY(${wsUnownedIds}::int[]);`;
     await tx`DELETE FROM keyword_serp_promoted_pins WHERE workspace_id = ${wid} AND keyword_id = ANY(${wsUnownedIds}::int[]);`;
     await tx`DELETE FROM keyword_ignored_pins WHERE workspace_id = ${wid} AND keyword_id = ANY(${wsUnownedIds}::int[]);`;
+    await tx`DELETE FROM keyword_serp_daily_history WHERE workspace_id = ${wid} AND keyword_id = ANY(${wsUnownedIds}::int[]);`;
     await tx`DELETE FROM keyword_expansions WHERE workspace_id = ${wid} AND seed_keyword_id = ANY(${wsUnownedIds}::int[]);`;
   }
 
-  // Reap global tracked_keywords rows left with 0 references across ALL 9 referencing FK tables
-  const orphanIds = await findUnreferencedTrackedKeywordIdsTx(tx, cleanIds);
+  // Reap global tracked_keywords rows left with 0 workspace/SERP/expansion references under FOR UPDATE
+  const orphanIds = await findUnreferencedTrackedKeywordIdsTx(tx, cleanIds, { ignorePopularPinsHistory: true });
   if (orphanIds.length === 0) return [];
 
+  await tx`DELETE FROM keyword_popular_pins_history WHERE keyword_id = ANY(${orphanIds}::int[]);`;
   await tx`UPDATE keyword_expansions SET seed_keyword_id = NULL WHERE seed_keyword_id = ANY(${orphanIds}::int[]) AND workspace_id <> ${wid};`;
   const deletedIds = await reapUnreferencedTrackedKeywordsTx(tx, orphanIds, { alreadyLocked: true, useUnaliasedDelete: true });
   return deletedIds.length > 0 ? deletedIds : orphanIds;

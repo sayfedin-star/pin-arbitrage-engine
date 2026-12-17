@@ -2,13 +2,15 @@
  * src/modules/pins/ingest-normalizer-fields.mjs
  *
  * Layer L3 Pure Metric Parsers, Visual Annotation Extractors, and Canonical 13-Column
- * UMP Field Normalizers extracted from `src/modules/pins/ingest-normalizer.mjs` (`< 240 LOC`).
+ * UMP Field Normalizers extracted from `src/modules/pins/ingest-normalizer.mjs` (`< 420 LOC`).
  */
 
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence-titles.mjs';
+import { sumReactionBreakdown } from '../../domain/pin-intelligence-slim.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
@@ -18,6 +20,7 @@ import {
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractDomainOfficialUser, normalizeDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
+import { UNHYDRATED_GRID_REPIN_RESOURCES } from '../../core/pinterest/pin-formatter-helpers.mjs';
 
 export function parseStrictNonNegMetric(raw, explicitFlag) {
   if (raw === null || raw === undefined || raw === '' || (typeof raw !== 'number' && typeof raw !== 'string')) return null;
@@ -169,13 +172,25 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
     originCreatorUsername && pinnerUsername && originCreatorUsername.toLowerCase() !== pinnerUsername.toLowerCase()
   );
   const hasDistinctRootPin = Boolean(rootPinId && cleanPinId && rootPinId !== cleanPinId);
-  const isRepin = Boolean(
-    extraCtx?.existingIsRepin || p.is_repin === true || p.isRepin === true
-    || meta.is_repin === true || rm.is_repin === true || hasDistinctOriginUser || hasDistinctRootPin
-  );
   const hasExplicitNotRepin = (
-    p.is_repin === false || p.isRepin === false || meta.is_repin === false || rm.is_repin === false
+    p.is_repin === false || p.isRepin === false || meta.is_repin === false
   ) && p.has_explicit_repin_flag !== false && meta.has_explicit_repin_flag !== false;
+  const isAuthoritativePinResource = Boolean(
+    p.pin_resource_checked === true || p._pin_resource_checked === true
+    || p.pinResourceChecked === true || p._source === 'PinResource'
+    || (hasExplicitNotRepin && (p.has_explicit_repin_flag === true || meta.has_explicit_repin_flag === true))
+  );
+  const hasExplicitRepin = p.is_repin === true || p.isRepin === true || meta.is_repin === true;
+  const isRepin = hasExplicitNotRepin
+    ? Boolean(!isAuthoritativePinResource && (hasDistinctOriginUser || hasDistinctRootPin))
+    : Boolean(
+        hasExplicitRepin
+        || (!isAuthoritativePinResource && extraCtx?.existingIsRepin)
+        || (!isAuthoritativePinResource && rm.is_repin === true)
+        || hasDistinctOriginUser
+        || hasDistinctRootPin
+      );
+  const hasExplicitRepinFlag = Boolean(hasExplicitNotRepin || hasExplicitRepin || isAuthoritativePinResource);
   const rawExplicitRoot = p.root_age_verified ?? p.rootAgeVerified;
   const metaExplicitRoot = meta.root_age_verified ?? meta.rootAgeVerified ?? rm.root_age_verified;
   let inferredRootVerified = false;
@@ -194,6 +209,7 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
 
   return {
     is_repin: isRepin,
+    has_explicit_repin_flag: hasExplicitRepinFlag,
     seo_noindex_reason: seoNoindexReason,
     canonical_pin_id: canonicalPinId,
     root_pin_id: resolvedRootPinId,
@@ -210,12 +226,25 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
 }
 
 export function resolveReactionCount(p, richMeta) {
+  const reactionsObj = richMeta?.reactions && typeof richMeta.reactions === 'object' && !Array.isArray(richMeta.reactions)
+    ? richMeta.reactions
+    : null;
+  const breakdownSum = reactionsObj && Object.keys(reactionsObj).length > 0
+    ? sumReactionBreakdown(reactionsObj)
+    : null;
   return parseStrictNonNegMetric(
-    p.reaction_count ?? (richMeta.reaction_count > 0 || Object.keys(richMeta.reactions || {}).length > 0 ? richMeta.reaction_count : null)
+    p?.total_reaction_count
+    ?? p?.reaction_count
+    ?? (typeof p?.reactions === 'number' ? p.reactions : null)
+    ?? p?.metadata?.reaction_count
+    ?? breakdownSum
   );
 }
 
 export function isConfirmedDeletedPin(p = {}, richMeta = {}) {
+  if (p?.is_missing === true && p?.confirmed_deleted !== true) return false;
+  const src = String(p?._source ?? p?.source ?? '').trim().toLowerCase();
+  if (src === 'pidgets' && p?.confirmed_deleted !== true) return false;
   const meta = (p?.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata)) ? p.metadata : {};
   const rawStatus = Number(p?.status ?? p?.http_status ?? meta?.http_status ?? 0);
   return Boolean(
@@ -241,4 +270,103 @@ export function extractVisualAnnotations(p) {
   const sanitized = sanitizeVisualAnnotations(rawAnns, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
   if (sanitized.length > 0) return sanitized;
   return sanitizeVisualAnnotations(p.visual_style_tags, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
+}
+
+const primNum = (v) => ((typeof v === 'number' || typeof v === 'string') && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+
+export function resolveCreationMethodForPin(rawMethod, isIdea, isVideo) {
+  const lower = toSafePrimitiveString(rawMethod).trim().toLowerCase();
+  if ((lower === 'idea_pin' || lower === 'story_pin') && !isIdea) {
+    return isVideo ? 'video' : 'pinterest_platform';
+  }
+  return rawMethod;
+}
+
+/**
+ * Resolves explicit/unhydrated save & repin metrics, tombstone status, and live-scrape flags
+ * shared by both initial row creation and duplicate-row monotonic merging.
+ */
+export function extractIncomingMetricSignals(p, richMeta) {
+  const effSaves = p.has_explicit_saves !== undefined ? p.has_explicit_saves : (p.is_hydrated === false ? false : undefined);
+  const srcTag = String(p._source || p.resource || '');
+  const isPidgetsRepin = p._repin_source === 'pidgets';
+  const isUnhydratedRepinSrc = Boolean(p._repin_unhydrated === true || UNHYDRATED_GRID_REPIN_RESOURCES.has(srcTag));
+  let effRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
+  if (!isPidgetsRepin && isUnhydratedRepinSrc) effRepins = false;
+
+  const isDeleted = isConfirmedDeletedPin(p, richMeta);
+  const saveCount = isDeleted ? null : parseStrictNonNegMetric(p.save_count ?? p.saves, effSaves);
+  const repinCount = isDeleted ? null : parseStrictNonNegMetric(p.repin_count ?? p.repins, effRepins);
+  const hasExplicitRepins = Boolean(
+    repinCount !== null && (repinCount > 0 || isPidgetsRepin || (!isUnhydratedRepinSrc && effRepins !== false))
+  );
+  const isCachedCarryover = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
+  const wasLiveScraped = isDeleted
+    ? false
+    : (p.was_live_scraped !== undefined
+      ? Boolean(p.was_live_scraped) && saveCount !== null
+      : Boolean(!isCachedCarryover && saveCount !== null));
+
+  return { isDeleted, saveCount, repinCount, hasExplicitRepins, isCachedCarryover, wasLiveScraped };
+}
+
+export function mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId, wid }) {
+  const workspaceId = parseStrictPositiveInt(wid);
+  if (!workspaceId) return;
+  const posRank = (v) => { const n = primNum(v); return n !== null && n >= 1 ? Math.round(n) : null; };
+  const [inRank, inGuest, inLast, inLastGuest] = [
+    posRank(p.rank_position), posRank(p.guest_rank_position),
+    posRank(p.last_known_rank), posRank(p.last_known_guest_rank)
+  ];
+  const rawDisplaced = Boolean(p.is_displaced);
+  const effRank = rawDisplaced ? null : inRank;
+  const effGuestRank = rawDisplaced ? null : inGuest;
+  const effLastKnown = inLast ?? (rawDisplaced ? inRank : effRank);
+  const effLastKnownGuest = inLastGuest ?? (rawDisplaced ? inGuest : effGuestRank);
+  if (!(kwId && kwId > 0 && (effRank !== null || effLastKnown !== null || effGuestRank !== null || effLastKnownGuest !== null))) return;
+
+  const serpKey = `${workspaceId}:${kwId}:${pid}`;
+  const existingSerp = serpPositionDedupMap.get(serpKey);
+  const serpIsCached = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
+  const serpWasLive = p.was_live_scraped !== undefined ? Boolean(p.was_live_scraped) : !serpIsCached;
+  const catalogRankNum = primNum(p.catalog_rank);
+  const vacuumScoreNum = primNum(p.vacuum_opportunity_score);
+  if (!existingSerp) {
+    serpPositionDedupMap.set(serpKey, {
+      workspace_id: workspaceId,
+      pin_id: pid,
+      keyword_id: kwId,
+      rank_position: effRank,
+      guest_rank_position: effGuestRank,
+      is_displaced: effRank === null && effGuestRank === null,
+      last_known_rank: effLastKnown,
+      last_known_guest_rank: effLastKnownGuest,
+      catalog_rank: catalogRankNum !== null ? catalogRankNum : effRank,
+      vacuum_opportunity_score: vacuumScoreNum,
+      was_live_scraped: serpWasLive,
+      is_cached_carryover: serpIsCached && !serpWasLive
+    });
+    return;
+  }
+  existingSerp.was_live_scraped = Boolean(existingSerp.was_live_scraped || serpWasLive);
+  existingSerp.is_cached_carryover = Boolean(existingSerp.is_cached_carryover && serpIsCached && !existingSerp.was_live_scraped);
+  if (effRank !== null && (existingSerp.rank_position === null || effRank < existingSerp.rank_position)) {
+    existingSerp.rank_position = effRank;
+    if (catalogRankNum !== null) existingSerp.catalog_rank = catalogRankNum;
+  }
+  if (effGuestRank !== null && (existingSerp.guest_rank_position === null || effGuestRank < existingSerp.guest_rank_position)) {
+    existingSerp.guest_rank_position = effGuestRank;
+  }
+  if (effLastKnown !== null && existingSerp.last_known_rank === null) existingSerp.last_known_rank = effLastKnown;
+  if (effLastKnownGuest !== null && existingSerp.last_known_guest_rank === null) existingSerp.last_known_guest_rank = effLastKnownGuest;
+  if (vacuumScoreNum !== null) existingSerp.vacuum_opportunity_score = vacuumScoreNum;
+  existingSerp.is_displaced = existingSerp.rank_position === null && existingSerp.guest_rank_position === null;
+}
+
+export function mergeCompetitorBoardRow(competitorBoardDedupMap, p, { pid, competitorId, boardId }) {
+  if (!(competitorId && competitorId > 0)) return;
+  const cKey = `${competitorId}:${boardId || ''}:${pid}`;
+  if (!competitorBoardDedupMap.has(cKey)) {
+    competitorBoardDedupMap.set(cKey, { pin_id: pid, competitor_id: competitorId, board_id: boardId, rank_position: primNum(p.rank_position) });
+  }
 }

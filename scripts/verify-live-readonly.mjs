@@ -194,20 +194,27 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
   );
   const targetFolderId = (Array.isArray(foldersList) && Number(foldersList[0]?.id) > 0) ? Number(foldersList[0].id) : null;
   await checkSsr({
-    path: '/campaigns', label: 'GET /campaigns HTML (< 215 KiB & V6 /settings inheritance)',
-    maxHtmlBytes: BYTE_BUDGETS.foldersHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.folders, requiredSubstrings: ['Inherited from /settings']
+    path: '/campaigns', label: 'GET /campaigns HTML (< 215 KiB & V6 /settings link)',
+    maxHtmlBytes: BYTE_BUDGETS.foldersHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.folders, requiredSubstrings: ['Campaign Directory', '/settings']
   });
   const scopeTargetId = targetFolderId ?? 1;
   await checkSsr({
     path: `/campaigns/${scopeTargetId}?scope=newborn`, label: `GET /campaigns/${scopeTargetId}?scope=newborn (Canonical 200 OK)`,
-    maxHtmlBytes: BYTE_BUDGETS.foldersHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.folders, requiredSubstrings: ['Inherited from /settings']
+    maxHtmlBytes: BYTE_BUDGETS.foldersHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.folders,
+    requiredSubstrings: ['Cluster Velocity Rollup', `href="/campaigns/${scopeTargetId}/settings"`]
   });
 
   let candidatesRes;
   if (targetFolderId !== null) {
     await checkSsr({
-      path: `/campaigns/${targetFolderId}`, label: `GET /campaigns/${targetFolderId} HTML (< 215 KiB & V6 /settings inheritance)`,
-      maxHtmlBytes: BYTE_BUDGETS.foldersHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.folders, requiredSubstrings: ['Inherited from /settings']
+      path: `/campaigns/${targetFolderId}`, label: `GET /campaigns/${targetFolderId} HTML (< 215 KiB & V6 /settings link)`,
+      maxHtmlBytes: BYTE_BUDGETS.foldersHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.folders,
+      requiredSubstrings: ['Cluster Velocity Rollup', `href="/campaigns/${targetFolderId}/settings"`]
+    });
+    await checkSsr({
+      path: `/campaigns/${targetFolderId}/settings`, label: `GET /campaigns/${targetFolderId}/settings HTML (< 215 KiB & V6 /settings inheritance)`,
+      maxHtmlBytes: BYTE_BUDGETS.foldersHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.folders,
+      requiredSubstrings: ['Inherited from /settings']
     });
     await checkSsr({
       path: `/campaigns/${targetFolderId}/discover`, label: `GET /campaigns/${targetFolderId}/discover HTML (< 225 KiB & Open in Discovery Studio)`,

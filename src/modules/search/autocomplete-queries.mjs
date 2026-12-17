@@ -117,7 +117,7 @@ export async function queryAutocompleteFolders(sql, { wid, projectId, norm, lim 
  * Matches `/api/domains` workspace coverage:
  * `domain_intelligence_rollup` UNION live workspace SERP + active `campaign_tracked_pins` +
  * non-discarded `workspace_newborn_pins` + active `full_sweep` Creator catalog pins +
- * pinned/watchlisted domains (strictly excluding repins and Pinterest internal hosts).
+ * pinned/watchlisted domains (liberating repins while excluding Pinterest internal hosts).
  */
 export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
   return await sql`
@@ -188,8 +188,7 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
           END AS resolved_domain
         FROM dedup_pins dp
         JOIN universal_master_pins ump ON ump.pin_id = dp.pin_id
-        WHERE COALESCE(ump.is_repin, FALSE) = FALSE
-          AND ${liveMasterPinPredicateSql(sql, 'ump')}
+        WHERE ${liveMasterPinPredicateSql(sql, 'ump')}
       ) sub
       WHERE NOT (SELECT ready FROM rollup_ready)
         AND resolved_domain IS NOT NULL
@@ -279,8 +278,7 @@ export async function queryAutocompletePins(sql, { wid, norm, lim }) {
     WITH candidate_pins AS MATERIALIZED (
       SELECT ump.pin_id, ump.title, ump.clean_domain, ump.save_count
       FROM universal_master_pins ump
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
-        AND (LOWER(COALESCE(ump.title, '')) || ' ' || LOWER(COALESCE(ump.clean_domain, ''))) LIKE ${norm.matchPattern} ESCAPE '\\'
+      WHERE (LOWER(COALESCE(ump.title, '')) || ' ' || LOWER(COALESCE(ump.clean_domain, ''))) LIKE ${norm.matchPattern} ESCAPE '\\'
         AND (
           LOWER(COALESCE(ump.title, '')) LIKE ${norm.matchPattern} ESCAPE '\\'
           OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${norm.matchPattern} ESCAPE '\\'
@@ -291,7 +289,7 @@ export async function queryAutocompletePins(sql, { wid, norm, lim }) {
       WHERE ${isNumericQuery} = TRUE
         AND (
           ump.pin_id = ${norm.raw}
-          OR (COALESCE(ump.is_repin, FALSE) = FALSE AND ump.pin_id LIKE ${norm.prefixPattern} ESCAPE '\\')
+          OR ump.pin_id LIKE ${norm.prefixPattern} ESCAPE '\\'
         )
     ),
     active_kw AS MATERIALIZED (

@@ -60,7 +60,7 @@ export function getSettingsCoreCardsHtml() {
           </div>
           <div>
             <h2 id="settings-card-discovery-title" class="text-sm font-semibold pae-text">Global Discovery &amp; SERP Defaults</h2>
-            <p class="text-xs pae-muted">Default qualification thresholds, daily SERP depth, capsule mode, and surface extraction budgets.</p>
+            <p class="text-xs pae-muted">Default qualification thresholds, SERP depth, capsule mode, and surface extraction targets.</p>
           </div>
         </div>
 
@@ -133,7 +133,7 @@ export function getSettingsCoreCardsHtml() {
           ${renderToggleCard({
             id: 'set-auto-track-creators',
             title: 'Auto-Track SERP Creators',
-            desc: 'Automatically link active SERP creators into Campaign Creators for daily metrics-only tracking without adding them to your Watchlist. Dead (0, 0) and (1, 1) accounts are pruned automatically while keeping their pins.',
+            desc: 'Automatically link active SERP creators into Campaign Creators for daily metrics-only tracking without adding them to Watchlist. Inactive (0, 0) and (1, 1) accounts are pruned automatically while retaining their pins.',
             model: 'form.auto_track_serp_creators',
             defaultOn: true,
             pad: 'p-3.5'
@@ -162,7 +162,7 @@ export function getSettingsCoreCardsHtml() {
                   x-text="days === 0 ? 'Once' : (days + 'd')"></button>
               </template>
             </div>
-            <p class="text-[11px] pae-muted">Periodic re-hunt schedule inherited by campaigns unless overridden.</p>
+            <p class="text-[11px] pae-muted">Default re-hunt schedule inherited by campaigns unless overridden.</p>
           </div>
         </div>
 
@@ -195,7 +195,7 @@ export function getSettingsCoreCardsHtml() {
             ${renderToggleCard({
               id: 'set-wl-daily-metrics',
               title: 'Daily Metrics Polling',
-              desc: 'Poll daily metrics for Watchlist creators, pins, and domains. Items in active campaigns remain tracked and all Watchlist entries stay saved.',
+              desc: 'Poll daily metrics for Watchlist creators, pins, and domains. Campaign items remain tracked and all Watchlist entries stay saved.',
               model: 'form.watchlist_daily_metrics_enabled',
               defaultOn: true
             })}

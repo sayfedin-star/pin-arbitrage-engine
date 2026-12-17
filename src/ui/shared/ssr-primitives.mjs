@@ -2,7 +2,8 @@
  * Shared SSR UI Primitives (`src/ui/shared/ssr-primitives.mjs`)
  *
  * Reusable Calm Slate server-rendered builders for studio shells, table headers,
- * standardized 10|25|50|100 pagination bars, empty states, and dialog backdrops.
+ * standardized 10|25|50 pagination bars, creator action bars / attribution cards,
+ * expandable text clamps, empty states, and dialog backdrops.
  */
 
 export function renderStudioMainOpen(extraClass = '') {
@@ -60,7 +61,7 @@ export function renderPaginationBar({
   limitModel = '',
   limitChange = '',
   limitAriaLabel = 'Rows per page',
-  limits = [10, 25, 50, 100],
+  limits = [10, 25, 50],
   className = 'px-5 py-3 border-t pae-border bg-slate-50 dark:bg-slate-950/60'
 } = {}) {
   const showAttr = showExpr ? ` x-show="${showExpr}"` : '';
@@ -93,5 +94,118 @@ export function renderEmptyState({
     <div class="text-sm font-semibold pae-text">${title}</div>
     ${subtitle ? `<p class="text-xs pae-muted max-w-md mx-auto">${subtitle}</p>` : ''}
     ${actionHtml ? `<div class="pt-1">${actionHtml}</div>` : ''}
+  </div>`;
+}
+
+/**
+ * Shared Zero-404 Creator Action Bar (Quick Peek 50, + Track Creator, + Watchlist, Creator Studio / Pinterest).
+ * Enforces single-root `<template x-if>` elements and WCAG-AA keyboard focus rings.
+ */
+export function renderCreatorActionBar({
+  handleExpr = "''",
+  isPersonalExpr = 'false',
+  isTrackedExpr = 'false',
+  canStudioExpr = '',
+  isWatchlistedExpr = 'false',
+  watchlistBusyExpr = 'false',
+  quickPeekClick = '',
+  trackClick = '',
+  watchlistClick = '',
+  studioHrefExpr = '',
+  externalHrefExpr = '',
+  btnClass = 'pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold',
+  primaryBtnClass = 'pae-btn-pri px-2.5 py-1 rounded-lg text-[11px]',
+  trackTestId = '',
+  watchlistTestId = '',
+  className = 'flex items-center gap-1.5 flex-wrap justify-end'
+} = {}) {
+  const studioCheck = canStudioExpr || `(!(${isPersonalExpr}) && (${isTrackedExpr}))`;
+  const studioHref = studioHrefExpr || `(window.PAE?.nav?.creatorHref ? window.PAE.nav.creatorHref(${handleExpr}, { tracked: true, is_personal_account: false }) : ('/creators/@' + encodeURIComponent(${handleExpr})))`;
+  const externalHref = externalHrefExpr || `(window.PAE?.nav?.creatorHref ? window.PAE.nav.creatorHref(${handleExpr}, { external: true }) : ('https://www.pinterest.com/' + encodeURIComponent(${handleExpr}) + '/'))`;
+  const trackAttr = trackTestId ? ` data-testid="${trackTestId}"` : '';
+  const wlAttr = watchlistTestId ? ` data-testid="${watchlistTestId}"` : '';
+
+  const quickPeekBtn = quickPeekClick
+    ? `<template x-if="!(${isPersonalExpr})"><button type="button" @click="${quickPeekClick}" title="Quick Peek 50 latest pins" class="${btnClass}"><i data-lucide="grid-2x2" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Quick Peek 50</span></button></template>`
+    : '';
+  const trackBtn = trackClick
+    ? `<template x-if="!(${isPersonalExpr}) && !(${isTrackedExpr})"><button type="button"${trackAttr} @click="${trackClick}" class="${primaryBtnClass}">+ Track Creator</button></template>`
+    : '';
+  const wlBtn = watchlistClick
+    ? `<template x-if="!(${isPersonalExpr}) || (${isWatchlistedExpr})"><button type="button"${wlAttr} @click="${watchlistClick}" :disabled="${watchlistBusyExpr}" :aria-pressed="(${isWatchlistedExpr}) ? 'true' : 'false'" :class="(${isWatchlistedExpr}) ? '${primaryBtnClass}' : '${btnClass}'" class="disabled:opacity-50" x-text="(${watchlistBusyExpr}) ? 'Saving...' : ((${isWatchlistedExpr}) ? 'Watching' : '+ Watchlist')"></button></template>`
+    : '';
+
+  return `<div class="${className}">
+    ${quickPeekBtn}
+    ${trackBtn}
+    ${wlBtn}
+    <template x-if="${studioCheck}"><a :href="${studioHref}" class="${btnClass}"><span>Creator Studio</span><i data-lucide="arrow-up-right" class="w-3 h-3 shrink-0" aria-hidden="true"></i></a></template>
+    <template x-if="!(${studioCheck})"><a :href="${externalHref}" target="_blank" rel="noopener noreferrer" class="${btnClass}"><span>Pinterest</span><i data-lucide="external-link" class="w-3 h-3 shrink-0" aria-hidden="true"></i></a></template>
+  </div>`;
+}
+
+/**
+ * Shared Creator Attribution Card builder for Saved By, Origin Creator, and Official Domain Owner roles.
+ */
+export function renderCreatorAttributionCard({
+  roleLabel = 'Creator',
+  roleBadgeClass = 'pae-badge text-[10px] font-semibold',
+  avatarExpr = '',
+  displayNameExpr = "''",
+  handleExpr = "''",
+  badgesHtml = '',
+  metaHtml = '',
+  actionBarHtml = '',
+  bodyHtml = '',
+  containerClass = 'pae-panel p-3.5 space-y-2.5 text-xs',
+  testId = ''
+} = {}) {
+  const testAttr = testId ? ` data-testid="${testId}"` : '';
+  const avatarSlot = avatarExpr
+    ? `<div class="shrink-0">
+        <template x-if="${avatarExpr}"><img :src="safeUrl(${avatarExpr})" :alt="${displayNameExpr}" loading="lazy" class="w-9 h-9 rounded-full object-cover border pae-border bg-slate-100 dark:bg-slate-800" /></template>
+        <template x-if="!(${avatarExpr})"><div class="w-9 h-9 rounded-full border pae-border bg-slate-100 dark:bg-slate-800 pae-muted font-semibold text-xs flex items-center justify-center uppercase" x-text="((${handleExpr}) || '?').slice(0, 1)"></div></template>
+      </div>`
+    : '';
+  return `<div${testAttr} class="${containerClass}">
+    <div class="flex items-start justify-between gap-3 flex-wrap">
+      <div class="flex items-center gap-2.5 min-w-0">
+        ${avatarSlot}
+        <div class="min-w-0 space-y-1">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="${roleBadgeClass}">${roleLabel}</span>
+            ${badgesHtml}
+          </div>
+          <div class="flex items-center gap-2 flex-wrap text-[11px]">
+            <span class="font-semibold pae-text truncate" x-text="${displayNameExpr}"></span>
+            <template x-if="${handleExpr}"><span class="font-mono pae-muted" x-text="'@' + (${handleExpr})"></span></template>
+            ${metaHtml}
+          </div>
+        </div>
+      </div>
+      ${actionBarHtml ? `<div class="shrink-0">${actionBarHtml}</div>` : ''}
+    </div>
+    ${bodyHtml}
+  </div>`;
+}
+
+/**
+ * Reusable expandable text clamp (`See more` / `See less`) using Tailwind `line-clamp-*`.
+ */
+export function renderExpandableTextClamp({
+  textExpr = "''",
+  lines = 3,
+  threshold = 180,
+  showToggleExpr = '',
+  stateVar = 'expanded',
+  className = 'text-xs text-slate-600 dark:text-slate-300 leading-relaxed',
+  buttonClass = 'mt-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400'
+} = {}) {
+  const safeLines = Math.max(1, Math.min(6, Math.round(Number(lines) || 3)));
+  const safeThreshold = Math.max(20, Math.round(Number(threshold) || 180));
+  const toggleShow = showToggleExpr || `String(${textExpr} || '').length > ${safeThreshold}`;
+  return `<div x-data="{ ${stateVar}: false }">
+    <p class="${className}" :class="${stateVar} ? '' : 'line-clamp-${safeLines}'" x-text="${textExpr}"></p>
+    <button type="button" x-show="${toggleShow}" x-cloak @click="${stateVar} = !${stateVar}" :aria-expanded="${stateVar} ? 'true' : 'false'" class="${buttonClass}" x-text="${stateVar} ? 'See less' : 'See more'"></button>
   </div>`;
 }

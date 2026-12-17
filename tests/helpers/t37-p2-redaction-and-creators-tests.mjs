@@ -118,7 +118,7 @@ export async function runCreatorAuxFatalPgRethrowTests() {
   const coverFatalSql = createMockSql((q) => {
     if (/SELECT id FROM competitor_profiles/i.test(q)) return [{ id: 10 }];
     if (/FROM competitor_boards cb/i.test(q)) return [{ id: 1, competitor_id: 10, board_id: 'b1', name: 'Salads', pin_count: 5, metadata: {} }];
-    if (/SELECT DISTINCT ON \(LOWER\(TRIM\(board_name\)\)\)/i.test(q)) throw colErr();
+    if (/SELECT DISTINCT ON \(LOWER\(TRIM\((?:ump\.)?board_name\)\)\)/i.test(q)) throw colErr();
     return [];
   });
   await assert.rejects(

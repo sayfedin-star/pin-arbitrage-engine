@@ -224,7 +224,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     const runGuestPass = options.skip_guest_pass !== true;
     const {
-      authFetchRes, authPassAttempted, authPassSucceeded,
+      authFetchRes, authPassAttempted, authPassSucceeded, authBusyDegraded, authLeaseReason,
       guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution
     } = await executeDualSerpPasses(sql, {
       workspaceId: effectiveWorkspaceId,
@@ -241,7 +241,9 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       skipTopEnrich: Boolean(options.skip_top_enrich),
       skipGuestPass: !runGuestPass,
       sharedGuestFetchResult: options.sharedGuestFetchResult || null,
-      onHeartbeat: renewLeaseHeartbeat
+      onHeartbeat: renewLeaseHeartbeat,
+      authLeaseMode: options.authLeaseMode === 'interactive' ? 'interactive' : 'fleet',
+      ...(options.authLeaseMaxWaitMs !== undefined ? { authLeaseMaxWaitMs: options.authLeaseMaxWaitMs } : {})
     });
 
     const allDiscoveredNumericIds = new Set([
@@ -366,7 +368,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     });
 
     const hubSerpPayload = preparedPins.map((p) => ({
-      pin_id: p.pin_id, rank_position: p.rank_position, prev_rank_position: p.metadata?.prev_rank ?? p.rank_position, crawled_at: p.crawled_at || null
+      pin_id: p.pin_id, rank_position: p.rank_position, prev_rank_position: p._prev_rank ?? p.metadata?.prev_rank ?? p.rank_position, crawled_at: p.crawled_at || null
     }));
 
     const hasCampaignFolders = Boolean(keywordRow.has_any_campaign_folder);
@@ -419,6 +421,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       ...(creatorDiscoveryResult ? { creator_discovery: creatorDiscoveryResult } : {}),
       mode: authPassSucceeded && guestPassSucceeded ? 'dual' : (authPassSucceeded ? 'auth_only' : 'guest_only'),
       auth_expired: Boolean(authFetchRes?.authExpired),
+      auth_busy_degraded: Boolean(authBusyDegraded),
+      ...(authLeaseReason ? { auth_lease_reason: authLeaseReason } : {}),
       keyword: keywordRow.keyword,
       crawled_pins: crawledCount,
       guest_pins_count: guestResolution.resolvedGuestPins.length,

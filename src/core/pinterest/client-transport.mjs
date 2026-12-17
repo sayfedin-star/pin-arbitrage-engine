@@ -1,59 +1,70 @@
 /**
  * src/core/pinterest/client-transport.mjs
  *
- * Per-host Circuit Breakers, Two-Zone Cookie/CSRF Header Sanitization,
- * Strict Zero-Cookie Endpoint Enforcement, and Jitter/Backoff Primitives.
+ * Layer-2 Pure Transport Primitives (`0` SQL or `src/modules/` imports):
+ * Two-Zone Cookie/CSRF Header Sanitization, Strict Zero-Cookie Endpoint Boundary Rules,
+ * Trends Double-Submit CSRF, and Jitter/Backoff Primitives (`< 420 LOC`).
  */
 
 import crypto from 'node:crypto';
 import { normalizePinterestCookie } from '../../utils.mjs';
 import {
-  globalPinterestCircuitBreaker,
   globalPidgetsCircuitBreaker,
   globalTrendsCircuitBreaker,
-  globalPinterestApiCircuitBreaker
-} from '../../lib/circuit-breaker.mjs';
+  globalPinterestApiCircuitBreaker,
+  isTrendsTermImagesUrl,
+  isPidgetsWidgetHostUrl,
+  isBreakerExemptResponse,
+  isTimeoutError,
+  resolvePinterestCircuitBreaker
+} from './circuit-breaker-hosts.mjs';
 
 export {
   globalPidgetsCircuitBreaker,
   globalTrendsCircuitBreaker,
-  globalPinterestApiCircuitBreaker
+  globalPinterestApiCircuitBreaker,
+  isTrendsTermImagesUrl,
+  isPidgetsWidgetHostUrl,
+  isBreakerExemptResponse,
+  isTimeoutError,
+  resolvePinterestCircuitBreaker
 };
 
 const PINTEREST_ORIGIN = 'https://www.pinterest.com';
 const TRENDS_ORIGIN = 'https://trends.pinterest.com';
-
-export function isTrendsTermImagesUrl(url) {
-  try {
-    const parsed = new URL(String(url || ''));
-    const host = parsed.hostname.toLowerCase();
-    return (host === 'trends.pinterest.com' || host.startsWith('trends.')) && /\/+term_images(?:\/|$)/i.test(parsed.pathname);
-  } catch (_) {
-    return /^https?:\/\/trends\.pinterest\.com\/+term_images(?:\/|\?|#|$)/i.test(String(url || ''));
-  }
-}
-
-export function isPidgetsWidgetHostUrl(url) {
-  try {
-    const host = new URL(String(url || '')).hostname.toLowerCase();
-    return host === 'widgets.pinterest.com' || host.startsWith('widgets.');
-  } catch (_) {
-    return String(url || '').toLowerCase().includes('widgets.pinterest.com');
-  }
-}
-
-function isTrendsPostRequest(url, method) {
-  if (String(method || 'GET').trim().toUpperCase() !== 'POST') return false;
-  try {
-    return new URL(String(url || '')).hostname.toLowerCase() === 'trends.pinterest.com';
-  } catch (_) {
-    return /^https?:\/\/trends\.pinterest\.com(?:\/|\?|#|$)/i.test(String(url || ''));
-  }
-}
-
+const TRENDS_HOST_RE = /^https?:\/\/trends\.pinterest\.com(?:\/|\?|#|$)/i;
 const PUBLIC_SSR_HTML_URL_RE = /^https?:\/\/(?!api\.|widgets\.)(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/+(?!\/|resource(?:\/|$)|api(?:\/|$)|v1(?:\/|$)|v3(?:\/|$)|_)/i;
 
-const STRICT_ZERO_COOKIE_URL_PATTERNS = [
+export const COOKIE_ZONES = Object.freeze({
+  AUTH_SESSION: 'auth_session',
+  ZERO_COOKIE: 'zero_cookie'
+});
+
+const STRICT_ZERO = Object.freeze({ zone: COOKIE_ZONES.ZERO_COOKIE, strictZeroCookie: true });
+
+export const ENDPOINT_BOUNDARY_RULES = Object.freeze({
+  related_pin_feed: Object.freeze({ zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: true }),
+  related_modules: Object.freeze({ zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: true }),
+  search_pins: Object.freeze({ zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: true, requiresAuthCookie: false }),
+  board_more_ideas: Object.freeze({ zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: true }),
+  best_pins_ideas: Object.freeze({ zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: false }),
+  search_tab_ideas: Object.freeze({ zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: false }),
+  home_feed: Object.freeze({ zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: true }),
+  pin_resource: STRICT_ZERO,
+  pidgets: STRICT_ZERO,
+  user_resource: STRICT_ZERO,
+  user_activity_pins: STRICT_ZERO,
+  boards_resource: STRICT_ZERO,
+  board_feed: STRICT_ZERO,
+  board_sections: STRICT_ZERO,
+  advanced_typeahead: STRICT_ZERO,
+  search_boards: STRICT_ZERO,
+  interest_resource: STRICT_ZERO,
+  trends_api: Object.freeze({ zone: COOKIE_ZONES.ZERO_COOKIE, strictZeroCookie: true, extraHeaders: Object.freeze({ 'x-new-site': 'true' }) }),
+  ssr_page_zero_cookie: STRICT_ZERO
+});
+
+export const STRICT_ZERO_COOKIE_URL_PATTERNS = Object.freeze([
   /\/+resource\/+UserActivityPinsResource\b/i,
   /\/+resource\/+BoardsResource\b/i,
   /\/+resource\/+BoardResource\/+get\b/i,
@@ -67,39 +78,20 @@ const STRICT_ZERO_COOKIE_URL_PATTERNS = [
   /api\.pinterest\.com\/+url_shortener\//i,
   /\/+v1\/+urls\/+count\.json\b/i,
   /\.rss(?:\?|#|$)/i,
-  /^https?:\/\/trends\.pinterest\.com(?:\/|\?|#|$)/i,
+  TRENDS_HOST_RE,
   /^https?:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/+pin\/+[0-9]+(?:\/|\?|#|$)/i,
   PUBLIC_SSR_HTML_URL_RE
-];
+]);
 
-/**
- * Routes any Pinterest URL to its isolated per-host CircuitBreaker singleton.
- */
-export function resolvePinterestCircuitBreaker(url) {
+function isTrendsPostRequest(url, method) {
+  if (String(method || 'GET').trim().toUpperCase() !== 'POST') return false;
   try {
-    const hostname = new URL(String(url || '')).hostname.toLowerCase();
-    if (hostname === 'widgets.pinterest.com' || hostname.startsWith('widgets.')) {
-      return globalPidgetsCircuitBreaker;
-    }
-    if (hostname === 'trends.pinterest.com' || hostname.startsWith('trends.')) {
-      return globalTrendsCircuitBreaker;
-    }
-    if (hostname === 'api.pinterest.com' || hostname.startsWith('api.')) {
-      return globalPinterestApiCircuitBreaker;
-    }
+    return new URL(String(url || '')).hostname.toLowerCase() === 'trends.pinterest.com';
   } catch (_) {
-    const raw = String(url || '').toLowerCase();
-    if (raw.includes('widgets.pinterest.com')) return globalPidgetsCircuitBreaker;
-    if (raw.includes('trends.pinterest.com')) return globalTrendsCircuitBreaker;
-    if (raw.includes('api.pinterest.com')) return globalPinterestApiCircuitBreaker;
+    return /^https?:\/\/trends\.pinterest\.com(?:\/|\?|#|$)/i.test(String(url || ''));
   }
-  return globalPinterestCircuitBreaker;
 }
 
-/**
- * Formats a raw session token or cookie string for Zone-A AUTH_COOKIE endpoints (`_auth=1`).
- * Returns '' if empty/whitespace or no session tokens remain.
- */
 export function formatPinterestAuthCookie(rawCookie) {
   if (!rawCookie || typeof rawCookie !== 'string') return '';
   const trimmed = rawCookie.trim();
@@ -130,27 +122,43 @@ export function isBaseSearchBoardsUrl(url) {
       try { return decodeURIComponent(m); } catch (_) { return m; }
     })
     .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
-  return /"scope"\s*:\s*"boards"/i.test(decoded)
-    || /[?&]scope=boards(?=[&#]|$)/i.test(decoded);
+  return /"scope"\s*:\s*"boards"/i.test(decoded) || /[?&]scope=boards(?=[&#]|$)/i.test(decoded);
 }
 
-/**
- * Enforces strict ZERO_COOKIE routing for public Pinterest resources that must never
- * receive session cookies or CSRF tokens (`UserActivityPinsResource`, `BoardsResource`,
- * `BoardFeedResource`, `BoardSectionsResource`, `AdvancedTypeaheadResource`, `PinResource`,
- * `UserResource`, and Pidgets endpoints).
- */
 export function resolveEffectiveZoneForUrl(url, rawZone = 'ZERO_COOKIE') {
   const urlStr = String(url || '');
   for (const pattern of STRICT_ZERO_COOKIE_URL_PATTERNS) {
-    if (pattern.test(urlStr)) {
-      return 'ZERO_COOKIE';
-    }
+    if (pattern.test(urlStr)) return 'ZERO_COOKIE';
   }
-  if (isBaseSearchBoardsUrl(urlStr)) {
-    return 'ZERO_COOKIE';
-  }
+  if (isBaseSearchBoardsUrl(urlStr)) return 'ZERO_COOKIE';
   return normalizeZone(rawZone);
+}
+
+export function resolveUrlCookieZone(urlStr, endpointHint = '') {
+  const u = String(urlStr || '');
+  if (TRENDS_HOST_RE.test(u)) return ENDPOINT_BOUNDARY_RULES.trends_api;
+  if (/PinResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.pin_resource;
+  if (/widgets\.pinterest\.com\/+v3\/+pidgets/i.test(u)) return ENDPOINT_BOUNDARY_RULES.pidgets;
+  if (/UserActivityPinsResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.user_activity_pins;
+  if (/UserResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.user_resource;
+  if (/BoardSectionsResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.board_sections;
+  if (/BoardsResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.boards_resource;
+  if (/\/+resource\/+BoardResource\/+get\b/i.test(u)) return ENDPOINT_BOUNDARY_RULES.board_feed;
+  if (/BoardFeedResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.board_feed;
+  if (/AdvancedTypeaheadResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.advanced_typeahead;
+  if (/InterestResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.interest_resource;
+  if (STRICT_ZERO_COOKIE_URL_PATTERNS.some((re) => re.test(u))) return ENDPOINT_BOUNDARY_RULES.ssr_page_zero_cookie;
+  if (isBaseSearchBoardsUrl(u)) return ENDPOINT_BOUNDARY_RULES.search_boards;
+
+  if (endpointHint && ENDPOINT_BOUNDARY_RULES[endpointHint]) return ENDPOINT_BOUNDARY_RULES[endpointHint];
+  if (/BaseSearchResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.search_pins;
+  if (/RelatedPinFeedResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.related_pin_feed;
+  if (/RelatedModulesResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.related_modules;
+  if (/BestPinsFeedAltResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.best_pins_ideas;
+  if (/SearchTabResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.search_tab_ideas;
+  if (/UserHomefeedResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.home_feed;
+  if (/BoardContentRecommendationResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.board_more_ideas;
+  return ENDPOINT_BOUNDARY_RULES.ssr_page_zero_cookie;
 }
 
 const isHeadersLike = (input) => Boolean(
@@ -160,16 +168,6 @@ const isHeadersLike = (input) => Boolean(
 
 const isForbiddenHeaderKey = (k) => k === '__proto__' || k === 'constructor' || k === 'prototype';
 
-export function isTimeoutError(err) {
-  return Boolean(
-    err?.name === 'TimeoutError' ||
-    err?.name === 'AbortError' ||
-    err?.code === 'ETIMEDOUT' ||
-    err?.code === 'UND_ERR_CONNECT_TIMEOUT' ||
-    String(err?.message || '').toLowerCase().includes('timeout')
-  );
-}
-
 export function normalizeHeadersToPlainObject(
   input,
   { skipNullValues = false, stringifyPlainValues = false } = {}
@@ -177,20 +175,16 @@ export function normalizeHeadersToPlainObject(
   const out = {};
   if (!input) return out;
   if (isHeadersLike(input)) {
+    const pushEntry = (key, value) => {
+      if (skipNullValues && (key === undefined || key === null || value === undefined || value === null)) return;
+      const k = String(key);
+      if (isForbiddenHeaderKey(k)) return;
+      out[k] = String(value ?? '');
+    };
     if (typeof input.entries === 'function') {
-      for (const [key, value] of input.entries()) {
-        if (skipNullValues && (key === undefined || key === null || value === undefined || value === null)) continue;
-        const k = String(key);
-        if (isForbiddenHeaderKey(k)) continue;
-        out[k] = String(value ?? '');
-      }
+      for (const [key, value] of input.entries()) pushEntry(key, value);
     } else {
-      input.forEach((value, key) => {
-        if (skipNullValues && (key === undefined || key === null || value === undefined || value === null)) return;
-        const k = String(key);
-        if (isForbiddenHeaderKey(k)) return;
-        out[k] = String(value ?? '');
-      });
+      input.forEach((value, key) => pushEntry(key, value));
     }
     return out;
   }
@@ -229,15 +223,17 @@ export function mergeHeadersCaseInsensitive(target, incoming) {
   return target;
 }
 
-/**
- * Enforces Two-Zone header hygiene:
- * - ZERO_COOKIE: first strips 100% of caller-supplied `cookie` and `x-csrftoken` headers
- *   case-insensitively so workspace Vault cookies (`_pinterest_sess`) can NEVER leak.
- *   Strictly for `POST` requests targeting `trends.pinterest.com` (e.g. `/term_images/`),
- *   synthesizes a fresh random 32-char hex double-submit CSRF token and sets ONLY
- *   `Cookie: csrftoken=<32hex>`, `X-CSRFToken: <32hex>`, `Origin`, and `Referer`.
- * - AUTH_COOKIE: formats `_auth=1` session cookie cleanly, omitting Cookie when empty.
- */
+export function stripAllCookiesFromHeaders(headers = {}) {
+  const clean = normalizeHeadersToPlainObject(headers, { skipNullValues: true, stringifyPlainValues: true });
+  for (const key of Object.keys(clean)) {
+    const lower = key.toLowerCase();
+    if (lower === 'cookie' || lower === 'x-csrftoken') {
+      delete clean[key];
+    }
+  }
+  return clean;
+}
+
 export function enforceCookieZoneHeaders(headersObj, { zone = 'ZERO_COOKIE', cookie = '', url = '', method = '' } = {}) {
   const target = normalizeHeadersToPlainObject(headersObj);
   const effectiveZone = normalizeZone(zone);
@@ -257,15 +253,11 @@ export function enforceCookieZoneHeaders(headersObj, { zone = 'ZERO_COOKIE', coo
 
   if (effectiveZone === 'AUTH_COOKIE') {
     const authCookie = formatPinterestAuthCookie(rawCookie);
-    if (authCookie) {
-      target['Cookie'] = authCookie;
-    }
+    if (authCookie) target['Cookie'] = authCookie;
   } else if (isTrendsPostRequest(url, method)) {
     for (const key of Object.keys(target)) {
       const lower = key.toLowerCase();
-      if (lower === 'origin' || lower === 'referer') {
-        delete target[key];
-      }
+      if (lower === 'origin' || lower === 'referer') delete target[key];
     }
     const csrfToken = crypto.randomBytes(16).toString('hex');
     target['Cookie'] = `csrftoken=${csrfToken}`;
@@ -277,14 +269,12 @@ export function enforceCookieZoneHeaders(headersObj, { zone = 'ZERO_COOKIE', coo
   return target;
 }
 
-/**
- * Returns standard Pinterest request headers with Client-Hints, fingerprint parity,
- * and strict two-zone cookie/CSRF hygiene.
- */
 export function getStandardPinterestHeaders({
   cookie = '',
   referer = `${PINTEREST_ORIGIN}/`,
   zone = 'ZERO_COOKIE',
+  url = '',
+  method = '',
   extra = {},
   extraHeaders = {}
 } = {}) {
@@ -303,43 +293,12 @@ export function getStandardPinterestHeaders({
     'priority': 'u=0, i'
   };
 
-  if (referer && typeof referer === 'string') {
-    headers['Referer'] = referer;
-  }
-
-  // Merge extra + extraHeaders FIRST so neither can smuggle cookies or CSRF into ZERO_COOKIE
-  if (extra) {
-    mergeHeadersCaseInsensitive(headers, extra);
-  }
-  if (extraHeaders) {
-    mergeHeadersCaseInsensitive(headers, extraHeaders);
-  }
-
-  return enforceCookieZoneHeaders(headers, { zone, cookie });
+  if (referer && typeof referer === 'string') headers['Referer'] = referer;
+  if (extra) mergeHeadersCaseInsensitive(headers, extra);
+  if (extraHeaders) mergeHeadersCaseInsensitive(headers, extraHeaders);
+  return enforceCookieZoneHeaders(headers, { zone, cookie, url, method });
 }
 
-/**
- * Page document navigation headers for full HTML fetches.
- */
-export const PINTEREST_PAGE_HEADERS = {
-  'User-Agent': CANONICAL_FINGERPRINT.USER_AGENT,
-  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-  'Accept-Language': 'en-US,en;q=0.9',
-  'Sec-Ch-Ua': `"Google Chrome";v="${CANONICAL_FINGERPRINT.CHROME_MAJOR}", "Chromium";v="${CANONICAL_FINGERPRINT.CHROME_MAJOR}", "Not_A Brand";v="24"`,
-  'Sec-Ch-Ua-Mobile': '?0',
-  'Sec-Ch-Ua-Platform': '"Windows"',
-  'Sec-Fetch-Dest': 'document',
-  'Sec-Fetch-Mode': 'navigate',
-  'Sec-Fetch-Site': 'none',
-  'Sec-Fetch-User': '?1',
-  'priority': 'u=0, i',
-  'upgrade-insecure-requests': '1',
-  'Cache-Control': 'no-cache'
-};
-
-/**
- * Returns Pinterest XHR headers for internal resource endpoints.
- */
 export function getPinterestXhrHeaders(username = '', activeCookie = '', options = {}) {
   const cleanUser = String(username || '').replace(/^@/, '').trim();
   const src = options.sourceUrl || (cleanUser ? `/${cleanUser}/_created/` : '/');
@@ -356,6 +315,34 @@ export function getPinterestXhrHeaders(username = '', activeCookie = '', options
       ...normalizeHeadersToPlainObject(options.extraHeaders)
     }
   });
+}
+
+export function buildBaseXhrHeaders({ sourceUrl = '/', handler = 'www/index.js', referer = null, extraHeaders = {} } = {}) {
+  const cleanSource = sourceUrl.startsWith('/') ? sourceUrl : `/${sourceUrl}`;
+  const normalizedExtra = normalizeHeadersToPlainObject(extraHeaders, { skipNullValues: true, stringifyPlainValues: true });
+  return {
+    'User-Agent': CANONICAL_FINGERPRINT.USER_AGENT,
+    'X-App-Version': CANONICAL_FINGERPRINT.APP_VERSION,
+    'Accept': 'application/json, text/javascript, */*, q=0.01',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'X-Requested-With': 'XMLHttpRequest',
+    'X-Pinterest-AppState': 'active',
+    'X-Pinterest-PWS-Handler': handler,
+    'X-Pinterest-Source-Url': cleanSource,
+    'Referer': referer || `${PINTEREST_ORIGIN}${cleanSource}`,
+    'Sec-Ch-Ua': `"Google Chrome";v="${CANONICAL_FINGERPRINT.CHROME_MAJOR}", "Chromium";v="${CANONICAL_FINGERPRINT.CHROME_MAJOR}", "Not_A Brand";v="24"`,
+    'Sec-Ch-Ua-Mobile': '?0',
+    'Sec-Ch-Ua-Platform': '"Windows"',
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'same-origin',
+    'priority': 'u=0, i',
+    ...normalizedExtra
+  };
+}
+
+export function extractRetryAfterHeader(res) {
+  return res?.headers?.get?.('retry-after') ?? null;
 }
 
 export function randomJitterMs(min = 2500, max = 4000) {

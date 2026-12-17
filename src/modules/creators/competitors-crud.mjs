@@ -33,11 +33,16 @@ export {
 function buildAliveCreatorPredSql(sql, alias = 'cp') {
   const p = alias ? `${alias}.` : '';
   return makeRawFrag(sql, `(
-    ${p}last_synced_at IS NULL
-    OR COALESCE(${p}activity_status, '') = 'removed_404'
-    OR (
-      (COALESCE(${p}monthly_reach, 0) > 0 OR COALESCE(${p}profile_views, 0) > 0)
-      AND NOT (COALESCE(${p}monthly_reach, 0) = 1 AND COALESCE(${p}profile_views, 0) = 1)
+    COALESCE(${p}profile_status, 'active') <> 'personal'
+    AND NOT (jsonb_typeof(${p}metadata) = 'object' AND COALESCE(${p}metadata->>'is_personal_account', 'false') = 'true')
+    AND (
+      ${p}last_synced_at IS NULL
+      OR COALESCE(${p}profile_status, '') = 'removed_404'
+      OR COALESCE(${p}activity_status, '') = 'removed_404'
+      OR (
+        (COALESCE(${p}monthly_reach, 0) > 0 OR COALESCE(${p}profile_views, 0) > 0)
+        AND NOT (COALESCE(${p}monthly_reach, 0) = 1 AND COALESCE(${p}profile_views, 0) = 1)
+      )
     )
   )`);
 }
@@ -227,7 +232,7 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
     const orderByBareSql = buildCeilingSafeOrderBySql(sql, '', sort);
 
     const cpMetricsHeadSql = makeRawFrag(sql, 'cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d, cp.profile_views, cp.delta_views_24h, cp.views_delta_7d, cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d');
-    const cpMetricsTailSql = makeRawFrag(sql, 'cp.delta_boards_24h, cp.boards_delta_7d, cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at');
+    const cpMetricsTailSql = makeRawFrag(sql, 'cp.delta_boards_24h, cp.boards_delta_7d, cp.follower_count, cp.profile_status, cp.deleted_at, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at');
     const nonGroupBoardPredSql = makeRawFrag(sql, "COALESCE(LOWER(cb.metadata->>'is_group_board'), 'false') <> 'true' AND COALESCE(LOWER(cb.metadata->>'is_collaborative'), 'false') <> 'true'");
     const cpSearchWhereSql = sql`(${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')`;
 
@@ -334,7 +339,7 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
               '[]'::json AS campaigns,
               monthly_reach, delta_reach_24h, reach_delta_7d, profile_views, delta_views_24h, views_delta_7d,
               total_pins, delta_pins_24h, pins_delta_7d, total_boards, delta_boards_24h, boards_delta_7d,
-              follower_count, activity_status, last_synced_at, updated_at, created_at
+              follower_count, profile_status, deleted_at, activity_status, last_synced_at, updated_at, created_at
             FROM competitor_profiles
             WHERE (${searchPattern}::text IS NULL OR LOWER(username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
               AND ${aliveBareSql}
@@ -382,8 +387,8 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
       const mReach = Number(p.monthly_reach || 0);
       const pViews = Number(p.profile_views || 0);
       const isWatchlisted = Boolean(p.is_watchlisted);
-      const profStatus = String(meta.profile_status || '').trim().toLowerCase();
-      const isRemoved404 = String(p.activity_status || '').trim().toLowerCase() === 'removed_404' || ['removed_404', 'not_found', 'gone'].includes(profStatus);
+      const profStatus = String(p.profile_status || meta.profile_status || '').trim().toLowerCase();
+      const isRemoved404 = profStatus === 'removed_404' || String(p.activity_status || '').trim().toLowerCase() === 'removed_404' || ['removed_404', 'not_found', 'gone'].includes(profStatus);
       const rawCamps = Array.isArray(p.campaigns) ? p.campaigns : [];
       const campaigns = rawCamps
         .filter((c) => c && Number.isInteger(Number(c.folder_id)) && Number(c.folder_id) > 0)
@@ -406,8 +411,10 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
         is_bio_shared_host: vd.isBioSharedHost,
         is_verified_merchant: vd.isVerifiedMerchant,
         has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
+        profile_status: isRemoved404 ? 'removed_404' : (profStatus === 'personal' ? 'personal' : 'active'),
+        is_personal_account: profStatus === 'personal',
         is_removed_404: isRemoved404,
-        removed_at: (typeof meta.removed_at === 'string' && meta.removed_at.trim()) ? meta.removed_at.trim() : null,
+        removed_at: p.deleted_at || ((typeof meta.removed_at === 'string' && meta.removed_at.trim()) ? meta.removed_at.trim() : null),
         at_reach_cap: isPinterestClampSentinel(mReach),
         at_views_cap: isPinterestClampSentinel(pViews),
         has_full_sweep: Boolean(p.has_full_sweep ?? (p.tracking_mode === 'full_sweep')),

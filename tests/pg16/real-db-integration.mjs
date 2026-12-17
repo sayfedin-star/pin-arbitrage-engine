@@ -56,13 +56,13 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
   before(async () => {
     sql = createSqlClient(DATABASE_URL, { max: 4, applicationName: 'pae-pg16-test' });
     const pass1 = await runMigrations({ sqlClient: sql });
-    assert.equal(pass1.total, 5, `Expected exactly 5 canonical migrations, got ${pass1.total}`);
+    assert.equal(pass1.total, 6, `Expected exactly 6 canonical migrations, got ${pass1.total}`);
     // Verify 2nd pass on injected sqlClient is strictly idempotent
     const pass2 = await runMigrations({ sqlClient: sql });
     assert.equal(pass2.applied, 0, '2nd migration pass must apply 0 migrations');
     // Verify --force replay is 100% idempotent on already-migrated schema
     const passForce = await runMigrations({ sqlClient: sql, force: true });
-    assert.equal(passForce.applied, 5, '--force replay must re-apply canonical migrations cleanly');
+    assert.equal(passForce.applied, 6, '--force replay must re-apply canonical migrations cleanly');
     const pass3 = await runMigrations({ sqlClient: sql });
     assert.equal(pass3.applied, 0, 'Post-force pass must apply 0 migrations');
   });
@@ -77,7 +77,7 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     await runPg16LegacyV4PurgeTests(sql);
   });
 
-  it('omits dropped legacy & transitional objects, creates all 36 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
+  it('omits dropped legacy & transitional objects, creates all 38 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
     await runPg16SchemaAndCryptoTests(sql);
   });
 
@@ -133,7 +133,7 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     await runWave2aFoundationsPg16Tests(sql);
   });
 
-  it('proves Phase 2 (Pillars 2A-2D): default PG16 JIT off, 36/4/5 sacred lock, 5-surface taxonomy + 100-tag Apriori + 404 preservation, <15ms 3-tab Radar + 304 ETag, and v10 paginated Campaign Overview + bulk dismiss + unified Pin Graph Seeds', async () => {
+  it('proves Phase 2 (Pillars 2A-2D): default PG16 JIT off, 38/4/6 sacred lock, 5-surface taxonomy + 9-tag Apriori + 404 preservation, <15ms 3-tab Radar + 304 ETag, and v10 paginated Campaign Overview + bulk dismiss + unified Pin Graph Seeds', async () => {
     await runPhase2FeaturesPg16Tests(sql);
   });
 
@@ -153,7 +153,7 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     await runPg16Gate11InvariantsAndColdBenchTests(sql);
   });
 
-  it('proves V6 7-Track Overhaul on real PG16: Zero-DDL 36/5 lock, display-parity numeric domain filters, Watchlist domain bridge + 3-tier Activity + bulk reaping, 3-case uncapped >10M+1 retention & 20-shard modulo-20 planners', async () => {
+  it('proves V6 7-Track Overhaul on real PG16: Zero-DDL 38/6 lock, display-parity numeric domain filters, Watchlist domain bridge + 3-tier Activity + bulk reaping, 3-case uncapped >10M+1 retention & 20-shard modulo-20 planners', async () => {
     await runV6SevenTrackPg16Tests(sql);
   });
 

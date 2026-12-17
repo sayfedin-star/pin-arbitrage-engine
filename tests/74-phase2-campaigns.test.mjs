@@ -94,11 +94,11 @@ describe('74. Pillar 2C — Server-Paginated Overview v10 (< 65 KiB), Weak ETag 
         const res1 = await app.inject({ method: 'GET', url: '/api/folders/74/crossover', headers: WS_HEADERS });
         assert.equal(res1.statusCode, 200);
         const wireBytes = Buffer.byteLength(res1.body, 'utf8');
-        assert.ok(wireBytes < 65 * 1024, `25-pin page (${wireBytes} B) must stay strictly < 65 KiB`);
+        assert.ok(wireBytes < 65 * 1024, `10-pin page (${wireBytes} B) must stay strictly < 65 KiB`);
         const body1 = res1.json().crossover;
         assert.deepEqual(
           [body1._crossover_schema_v, body1.all_pins.length, body1.pagination.total, body1.pagination.total_pages, body1.summary.pin_graph_seeds_count, body1.folder.pin_graph_seeds_count, baseDbLoads],
-          [10, 25, 220, 9, 7, 7, 1]
+          [10, 10, 220, 22, 7, 7, 1]
         );
         for (const retired of ['tag_pairs', 'tag_triplets', 'super_pins']) assert.equal(retired in body1, false);
 
@@ -390,19 +390,17 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
       'Shared PAE.confirmDeleteFolder must invalidate bootstrap BEFORE navigating to /campaigns');
   });
 
-  it('collapses triple pin-source scans with TOAST-safe live predicate, excludes dismissed_folder_ids, and rethrows PG 42703 in crossover', async () => {
+  it('uses Kernel 1 5-surface membership with campaign_dismissed_pins, Kernel 2 pin_status = live, no is_repin exclusion, and rethrows PG 42703 in crossover', async () => {
     const readSql = createMockSql(() => []);
     await queryFoldersListWithCounts(readSql, { projectId: 1, wid: 1 });
     await querySingleFolderWithCounts(readSql, { fid: 88, wid: 1 });
     for (const c of readSql.calls) {
-      const wnpBranches = (c.sql.match(/FROM\s+workspace_newborn_pins\s+wnp/gi) || []).length;
-      const dismissGuards = (c.sql.match(/NOT\s+COALESCE\([\s\S]*?jsonb_typeof\(wnp\.metadata->'dismissed_folder_ids'\)\s*=\s*'array'[\s\S]*?,\s*FALSE\s*\)/gi) || []).length;
-      assert.equal(/NOT\s*\(\s*jsonb_typeof\(wnp\.metadata\)/i.test(c.sql), false, 'Must wrap dismissed_folder_ids guard in NOT COALESCE(..., FALSE) for PG 3VL NULL safety');
-      assert.equal(wnpBranches, 2, `Triple scan must collapse to single 2-branch workspace_newborn_pins pass (got ${wnpBranches})`);
-      assert.equal(dismissGuards, wnpBranches, `Every workspace_newborn_pins branch (${wnpBranches}) must have 3VL NULL-safe dismissed_folder_ids guard (${dismissGuards})`);
-      assert.equal((c.sql.match(/JOIN\s+keyword_serp_positions\s+ksp/gi) || []).length, 1, 'Must scan keyword_serp_positions once');
-      assert.equal((c.sql.match(/FROM\s+campaign_tracked_pins\s+ctp/gi) || []).length, 1, 'Must scan campaign_tracked_pins once');
-      assert.match(c.sql, /pg_column_size\(ump\.metadata\)\s*>\s*1024/i, 'Must include TOAST-safe live-pin fast path');
+      assert.match(c.sql, /campaign_dismissed_pins\s+cdp/i, 'Must filter dismissed pins via campaign_dismissed_pins');
+      assert.equal(/COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(c.sql), false, 'Kernel 1 Global Repin Liberation must omit is_repin exclusion');
+      assert.match(c.sql, /FROM\s+workspace_newborn_pins\s+wnp/i);
+      assert.match(c.sql, /JOIN\s+keyword_serp_positions\s+ksp/i);
+      assert.match(c.sql, /FROM\s+campaign_tracked_pins\s+ctp/i);
+      assert.match(c.sql, /ump\.pin_status\s*=\s*'live'/i, 'Must enforce Kernel 2 live-pin predicate');
     }
     const pgErr = Object.assign(new Error('column does not exist'), { code: '42703' });
     for (const failRe of [/FROM pins_daily_metrics m/i, /FROM domain_facts/i, /FROM competitor_profiles cp/i]) {

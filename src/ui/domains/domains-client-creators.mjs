@@ -41,6 +41,12 @@ export function getDomainsClientCreatorsMembers() {
 
         getDomainDossierHref(domain) {
           const clean = this.normalizeInputDomain(domain);
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
+            return window.PAE.nav.domainHref(clean || '', {
+              campaignScoped: Boolean(this.scopedFolderId),
+              folder_id: this.scopedFolderId || ''
+            });
+          }
           if (!clean) return this.getBaseStudioPath();
           return this.getBaseStudioPath() + '/' + encodeURIComponent(clean);
         },

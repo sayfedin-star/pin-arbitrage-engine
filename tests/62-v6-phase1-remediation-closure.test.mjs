@@ -262,7 +262,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     assert.deepEqual([modeBRes.taskCount, modeBRes.paused, modeBRes.blocked, modeBRes.expansionSummary], [0, true, true, null]);
   });
 
-  it('4. locks P1-07 404/410 archival vs 429/5xx safety and P2-07 100-tag extraction across 3 surfaces + limit:3 title fallback', async () => {
+  it('4. locks P1-07 404/410 archival vs 429/5xx safety and P2-07 9-tag extraction across 3 surfaces + limit:3 title fallback', async () => {
     const cands = [
       { candidate_pin_id: '500000000001', title: '', ump_metadata: { is_deleted: true } },
       { candidate_pin_id: '500000000002', title: '', ump_metadata: { deleted_status: 'archived_404' } },
@@ -299,26 +299,26 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     assert.ok(pruneCall, 'S2-1: confirmed 404/410 candidates must prune dead edges from candidate_graph_nodes');
     assert.equal(enrichSql.calls.filter((c) => /UPDATE\s+candidate_graph_nodes/i.test(c.sql)).length, 0);
 
-    // P2-07: 100 canonical tags across pin-intelligence-titles, analytics & folders-crossover-pins + limit:3 title fallback
-    const tags115 = Array.from({ length: 115 }, (_, i) => `ceramic motif ${String(i + 1).padStart(3, '0')}`);
-    const extracted = extractCanonicalAnnotations(tags115);
-    assert.deepEqual([extracted.length, extracted[0], extracted[99]], [100, 'ceramic motif 001', 'ceramic motif 100']);
-    const synthTitle = resolveCanonicalPinTitle({ title: '', visual_annotations: tags115 });
+    // P2-07: 9 canonical tags across pin-intelligence-titles, analytics & folders-crossover-pins + limit:3 title fallback
+    const tags25 = Array.from({ length: 25 }, (_, i) => `ceramic motif ${String(i + 1).padStart(3, '0')}`);
+    const extracted = extractCanonicalAnnotations(tags25);
+    assert.deepEqual([extracted.length, extracted[0], extracted[8]], [9, 'ceramic motif 001', 'ceramic motif 009']);
+    const synthTitle = resolveCanonicalPinTitle({ title: '', visual_annotations: tags25 });
     assert.equal(synthTitle.split('•').map((s) => s.trim()).length, 3, 'Synthetic title fallback must keep limit: 3');
 
     const analyticsSummary = calculateKeywordIntelligenceSummary([
-      { pin_id: '1', rank_position: 1, title: 'Decor 1', save_count: 100, visual_annotations: tags115 },
-      { pin_id: '2', rank_position: 2, title: 'Decor 2', save_count: 120, visual_annotations: ['ceramic motif 100'] }
+      { pin_id: '1', rank_position: 1, title: 'Decor 1', save_count: 100, visual_annotations: tags25 },
+      { pin_id: '2', rank_position: 2, title: 'Decor 2', save_count: 120, visual_annotations: ['ceramic motif 009'] }
     ]);
-    assert.equal(analyticsSummary.visual_annotations[0]?.tag, 'ceramic motif 100', 'analytics.mjs must extract tag #100 (not capped at 20)');
+    assert.equal(analyticsSummary.visual_annotations[0]?.tag, 'ceramic motif 009', 'analytics.mjs must extract tag #9');
     assert.equal(analyticsSummary.visual_annotations[0]?.count, 2);
 
     const { allPins } = buildNormalizedCatalogPins({
       folder: { id: 7, name: 'Decor' }, folderKeywords: [{ id: 1, keyword: 'decor' }], totalKeywords: 1,
-      pinRows: [{ pin_id: '600000000001', keyword_id: 1, keyword_text: 'decor', rank_position: 1, title: 'Decor Pin', save_count: 100, visual_annotations: tags115 }],
+      pinRows: [{ pin_id: '600000000001', keyword_id: 1, keyword_text: 'decor', rank_position: 1, title: 'Decor Pin', save_count: 100, visual_annotations: tags25 }],
       displacedRows: [], repinWindowRows: []
     });
-    assert.equal(allPins[0]._canonical_tags.length, 100, 'folders-crossover-pins.mjs must extract up to 100 canonical tags');
+    assert.equal(allPins[0]._canonical_tags.length, 9, 'folders-crossover-pins.mjs must extract up to 9 canonical tags');
   });
 
   it('5. locks InstaBox-free crawlers, P2-05 isolated finally teardown & P2-09 taxonomy-harvester PG_POOL_MAX', async () => {

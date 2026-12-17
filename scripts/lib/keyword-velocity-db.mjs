@@ -11,15 +11,10 @@ import {
   isTransientPgConnectionError,
   isStatementTimeoutError
 } from '../../src/db/client.mjs';
-import { sleep } from '../../src/core/pinterest/client-transport.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { fetchSerpSearchPages } from '../../src/modules/keywords/serp-crawler-fetch.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
-import {
-  acquireWorkspaceAuthLease,
-  releaseWorkspaceAuthLease,
-  getWorkspaceAuthGuardState
-} from '../../src/modules/workspaces/auth-session-guard.mjs';
+import { getWorkspaceAuthGuardState } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
@@ -266,7 +261,7 @@ export async function runPhase1ASerpHarvestForKeyword(
     explicitWorkspaceId = null,
     cookieCache = null,
     resolveWorkspaceCookie = false,
-    leaseRetryDelayMs = 800,
+    authLeaseMode = 'fleet',
     nowMs = Date.now()
   } = {}
 ) {
@@ -337,43 +332,19 @@ export async function runPhase1ASerpHarvestForKeyword(
         })
       : { cookie: String(cookie).trim(), workspaceId: wid };
 
-    let effectiveCookie = cookieResolution.cookie || '';
-    const authOwnerId = leaseToken
-      ? `serp-ws${wid}-${String(leaseToken).slice(0, 32)}`
-      : `serp-ws${wid}-p${process.pid}-${Date.now().toString(36)}`;
-    let heldAuthLease = false;
-
-    if (effectiveCookie && typeof targetSql === 'function') {
-      let leaseRes = await acquireWorkspaceAuthLease(targetSql, wid, { ownerId: authOwnerId, ttlSeconds: 45, nowMs });
-      if (!leaseRes.acquired && leaseRes.reason === 'lease_busy' && leaseRetryDelayMs > 0) {
-        await sleep(leaseRetryDelayMs);
-        leaseRes = await acquireWorkspaceAuthLease(targetSql, wid, { ownerId: authOwnerId, ttlSeconds: 45, nowMs: Date.now() });
-      }
-      if (leaseRes.acquired) {
-        heldAuthLease = !leaseRes.degraded;
-      } else {
-        effectiveCookie = '';
-      }
-    }
-
+    const effectiveCookie = cookieResolution.cookie || '';
     const canReuseSharedGuest = Boolean(sharedGuestFetchResult) && (resolvedSerpQuota === null || resolvedSerpQuota <= 25);
-    let crawlRes;
-    try {
-      crawlRes = await crawlFn(targetSql, keywordId, {
-        cookie: effectiveCookie,
-        workspaceId: wid,
-        ...(fid !== null ? { folderId: fid } : {}),
-        ...(resolvedSerpQuota !== null ? { max_serp_pins: resolvedSerpQuota } : {}),
-        ...(canReuseSharedGuest ? { sharedGuestFetchResult } : {}),
-        skip_top_enrich: true,
-        force: true,
-        ...(leaseToken ? { lease_token: leaseToken } : {})
-      });
-    } finally {
-      if (heldAuthLease) {
-        await releaseWorkspaceAuthLease(targetSql, wid, authOwnerId).catch(() => {});
-      }
-    }
+    const crawlRes = await crawlFn(targetSql, keywordId, {
+      cookie: effectiveCookie,
+      workspaceId: wid,
+      ...(fid !== null ? { folderId: fid } : {}),
+      ...(resolvedSerpQuota !== null ? { max_serp_pins: resolvedSerpQuota } : {}),
+      ...(canReuseSharedGuest ? { sharedGuestFetchResult } : {}),
+      authLeaseMode,
+      skip_top_enrich: true,
+      force: true,
+      ...(leaseToken ? { lease_token: leaseToken } : {})
+    });
 
     let syncRes = { campaigns: 0, synced: 0 };
     let syncWarning = null;

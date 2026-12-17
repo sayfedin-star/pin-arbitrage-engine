@@ -22,47 +22,15 @@ export function getPinDetailsLeftRailHtml() {
             <button type="button" @click="downloadHdAsset(dossier?.creative?.image_url, { pinId, notifyOnError: true })" aria-label="Download HD image" title="Download HD image" class="${cornerBtnCls}">
               <i data-lucide="download" class="w-3.5 h-3.5" aria-hidden="true"></i>
             </button>
-            <div class="relative" @mouseenter="openTechSpecsPopover()" @mouseleave="closeTechSpecsPopoverIfNotPinned()" @keydown.escape="closeTechSpecsPopover()" @click.outside="closeTechSpecsPopover()">
-              <button type="button" @click="toggleTechSpecsPopover()" @focus="openTechSpecsPopover()" :aria-expanded="techSpecsOpen ? 'true' : 'false'" aria-controls="pin-tech-specs-popover" aria-label="Technical specs" title="Technical specs" class="${cornerBtnCls}">
-                <i data-lucide="info" class="w-3.5 h-3.5" aria-hidden="true"></i>
-              </button>
-              <div id="pin-tech-specs-popover" role="region" aria-label="Technical specifications" x-show="techSpecsOpen" x-cloak class="absolute right-0 mt-1.5 w-64 z-30 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl space-y-2 text-[11px]">
-                <div class="pd-lbl border-b pd-div pb-1.5">Technical Specs</div>
-                <div class="flex items-center justify-between gap-2">
-                  <span class="pd-m">Media Format</span>
-                  <span class="font-mono tabular-nums text-slate-800 dark:text-slate-200" x-text="getMediaFormatLabel()"></span>
-                </div>
-                <div class="flex items-center justify-between gap-2">
-                  <span class="pd-m">Resolution &amp; Aspect</span>
-                  <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="getResolutionRatioText()"></span>
-                </div>
-                <div class="flex items-center justify-between gap-2 pt-1.5 border-t pd-div">
-                  <span class="pd-m">Perceptual Hash</span>
-                  <template x-if="dossier?.creative?.image_signature">
-                    <button type="button" @click="copyText(dossier.creative.image_signature, 'Perceptual Hash')" class="font-mono tabular-nums text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer pd-f rounded px-1" aria-label="Copy perceptual image hash" title="Copy perceptual hash">
-                      <span x-text="(dossier.creative.image_signature || '').slice(0, 12) + '...'"></span>
-                      ${renderPdIcon('copy', 'w-3 h-3 pd-m')}
-                    </button>
-                  </template>
-                  <template x-if="!dossier?.creative?.image_signature"><span class="font-mono pd-m">&mdash;</span></template>
-                </div>
-              </div>
-            </div>
           </div>
         </div>
 
-        <!-- 50% / 50% Action Row: [Refresh Repins] | [Sync Pin] -->
+        <!-- Unified Parallel Sync Live Pin Button (PinResource + Pidgets + URL Global Saves) -->
         <div class="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 rounded-b-2xl">
-          <div class="grid grid-cols-2 gap-2">
-            <button type="button" @click="triggerRefreshRepins()" :disabled="isSyncingRepins || isSyncing" class="pae-btn h-9 px-2.5 font-semibold shadow-2xs disabled:opacity-50" title="Refresh repin count">
-              <i data-lucide="repeat-2" :class="isSyncingRepins ? 'animate-spin' : ''" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-              <span class="truncate" x-text="isSyncingRepins ? 'Refreshing...' : 'Refresh Repins'">Refresh Repins</span>
-            </button>
-            <button type="button" @click="triggerLiveDeepSync()" :disabled="isSyncing || isSyncingRepins" class="pae-btn-pri h-9 px-2.5 shadow-xs disabled:opacity-50" title="Sync live metrics and metadata for this pin">
-              <i data-lucide="refresh-cw" :class="isSyncing ? 'animate-spin' : ''" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-              <span class="truncate" x-text="isSyncing ? 'Syncing...' : 'Sync Pin'">Sync Pin</span>
-            </button>
-          </div>
+          <button type="button" @click="triggerLiveDeepSync()" :disabled="isSyncing" class="w-full pae-btn-pri h-9 px-3 shadow-xs disabled:opacity-50" title="Sync live metrics, annotations, and article saves in parallel">
+            <i data-lucide="refresh-cw" :class="isSyncing ? 'animate-spin' : ''" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+            <span class="truncate" x-text="isSyncing ? 'Syncing Live Pin...' : 'Sync Live Pin'">Sync Live Pin</span>
+          </button>
         </div>
       </div>
 
@@ -107,6 +75,40 @@ export function getPinDetailsLeftRailHtml() {
         <div class="flex items-center justify-between gap-2">
           <span class="pd-m shrink-0">Creation Method</span>
           <span class="px-2 py-0.5 rounded-md text-[10.5px] font-semibold border" :class="getCreationMethodBadgeClass()" x-text="formatCreationMethodLabel()"></span>
+        </div>
+
+        <div class="flex items-center justify-between gap-2">
+          <span class="pd-m shrink-0">Image Signature</span>
+          <template x-if="dossier?.creative?.image_signature">
+            <button type="button" @click="copyText(dossier.creative.image_signature, 'Image Signature')" class="font-mono tabular-nums text-[11px] text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer pd-f rounded px-1" aria-label="Copy image signature hash" :title="dossier.creative.image_signature">
+              <span x-text="(dossier.creative.image_signature || '').slice(0, 12) + '...'"></span>
+              ${renderPdIcon('copy', 'w-3 h-3 pd-m')}
+            </button>
+          </template>
+          <template x-if="!dossier?.creative?.image_signature"><span class="font-mono pd-m">&mdash;</span></template>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 border-t pd-div pt-2.5">
+          <span class="pd-m shrink-0">Origin</span>
+          <div class="flex items-center gap-1.5 flex-wrap justify-end">
+            <span class="pd-pill font-semibold" :class="(!dossier?.creative?.is_repin && dossier?.creative?.is_canonical_root !== false) ? 'pd-ok' : ''" x-text="(!dossier?.creative?.is_repin && dossier?.creative?.is_canonical_root !== false) ? 'Original' : 'Repin'"></span>
+            <template x-if="dossier?.creative?.root_pin_id">
+              <a :href="pinDossierHref(dossier.creative.root_pin_id)" class="font-mono text-[10.5px] text-slate-700 dark:text-slate-300 hover:underline pd-f rounded px-1" x-text="'Root #' + dossier.creative.root_pin_id"></a>
+            </template>
+            <template x-if="!dossier?.creative?.root_pin_id && dossier?.creative?.earliest_sibling_pin_id">
+              <a :href="pinDossierHref(dossier.creative.earliest_sibling_pin_id)" class="font-mono text-[10.5px] text-slate-700 dark:text-slate-300 hover:underline pd-f rounded px-1" x-text="'Earliest Sibling #' + dossier.creative.earliest_sibling_pin_id"></a>
+            </template>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between gap-2">
+          <span class="pd-m shrink-0">Outbound</span>
+          <span class="pd-pill font-semibold" :class="(!dossier?.creative?.is_linkless && dossier?.creative?.destination_url) ? 'pd-ok' : ''" x-text="(!dossier?.creative?.is_linkless && dossier?.creative?.destination_url) ? 'Direct Link' : 'Linkless'"></span>
+        </div>
+
+        <div class="flex items-center justify-between gap-2">
+          <span class="pd-m shrink-0">Verified Root</span>
+          <span class="pd-pill font-semibold" :class="dossier?.creative?.root_age_verified ? 'pd-ok' : ''" x-text="dossier?.creative?.root_age_verified ? 'Verified' : 'Unverified'"></span>
         </div>
 
         <div class="flex items-start justify-between gap-2 border-t pd-div pt-2.5">
@@ -175,10 +177,15 @@ export function getPinDetailsLeftRailHtml() {
           </template>
 
           <template x-if="(dossier?.dual_serp?.ranking_keywords || []).length > 0">
-            <div class="space-y-1">
-              <div class="pd-lbl" x-text="'Dual-SERP Keywords (' + dossier.dual_serp.ranking_keywords.length + ')'"></div>
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <div class="pd-lbl" x-text="'Dual-SERP Keywords (' + dossier.dual_serp.ranking_keywords.length + ')'"></div>
+                <template x-if="(dossier?.dual_serp?.ranking_keywords || []).length > 2">
+                  <button type="button" @click="kwShowAll = !kwShowAll" :aria-expanded="kwShowAll ? 'true' : 'false'" class="text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline cursor-pointer pd-f rounded px-1" x-text="kwShowAll ? 'See less' : 'See more'"></button>
+                </template>
+              </div>
               <div class="flex flex-wrap gap-1">
-                <template x-for="kw in (dossier?.dual_serp?.ranking_keywords || [])" :key="kw.keyword_id || kw.keyword">
+                <template x-for="kw in (dossier?.dual_serp?.ranking_keywords || []).slice(0, kwShowAll ? 999 : 2)" :key="kw.keyword_id || kw.keyword">
                   <a :href="buildKeywordHref(kw.keyword)" class="pd-btn pd-btn-m pd-f text-[10.5px] font-normal max-w-full flex-wrap text-left">
                     <span class="break-words" x-text="decodeText(kw.keyword)"></span>
                     <span class="font-mono tabular-nums font-semibold pd-i shrink-0" x-text="formatKeywordRankBadge(kw, true)"></span>

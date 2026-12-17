@@ -62,7 +62,9 @@ export function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan }) {
 
 export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScopeDays, plan, tagSlugSql, sampleLimit = null, surface = 'all' }) {
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const pinLiveGuardSql = surface === 'active_serp' ? sql` AND ${livePinSql}` : sql``;
+  const pinLiveGuardSql = surface === 'active_serp'
+    ? sql` AND ${livePinSql}`
+    : sql` AND (${livePinSql} OR (ump.pin_status IN ('archived_404', 'deleted_404') AND jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 0))`;
   const umpRawAnnSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
   const dvaRawAnnSql = rawJsonbAnnotationTermsSql(sql, 'dva.va');
   const uniqueDays = Array.from(new Set(annScopeDays.map((d) => Number(d) || plan.minAnnMappedDays)));
@@ -79,7 +81,7 @@ export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, 
         FROM distinct_scope_pins dsp
         JOIN universal_master_pins ump ON ump.pin_id = dsp.pin_id
         CROSS JOIN LATERAL ${umpRawAnnSql} AS tag_txt
-        WHERE ump.is_repin IS NOT TRUE${pinLiveGuardSql}
+        WHERE TRUE${pinLiveGuardSql}
           AND ump.visual_annotations IS NOT NULL AND pg_column_size(ump.visual_annotations) > 8
           AND tag_txt.term IS NOT NULL AND LENGTH(BTRIM(tag_txt.term)) >= 2
       ),
@@ -127,7 +129,7 @@ export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, 
       SELECT ump.visual_annotations AS va${vaExtraColSql}
       FROM distinct_scoped_pins sp
       JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-      WHERE ump.is_repin IS NOT TRUE${pinLiveGuardSql}
+      WHERE TRUE${pinLiveGuardSql}
         AND ump.visual_annotations IS NOT NULL AND pg_column_size(ump.visual_annotations) > 8
       GROUP BY ump.visual_annotations
     ),

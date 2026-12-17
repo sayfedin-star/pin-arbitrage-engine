@@ -73,7 +73,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
       'S8-10: unconsolidated NULL master velocity must trigger needs_ws_escalation to pins_daily_metrics'
     );
     assert.match(latSql, /AS\s+is_tombstoned/i, 'Rule B: lateral SQL must compute is_tombstoned from LIVE_MASTER_PIN_PREDICATE_SQL');
-    assert.match(escalMatch[1], /archived_404/i, 'Rule B: tombstoned pins must suppress needs_ws_escalation to bypass pdm reads');
+    assert.match(escalMatch[1], /ump\.pin_status\s*=\s*'live'/i, 'Kernel 2: tombstoned pins must suppress needs_ws_escalation to bypass pdm reads');
     assert.match(
       latSql,
       /WHEN\s+ws_gate\.is_tombstoned\s+OR\s+ws_gate\.is_day1_blocked\s+THEN\s+NULL::double\s+precision/i,
@@ -98,11 +98,11 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     assert.equal(sql.calls.length, 2);
     const [aggSql, winSql] = sql.calls.map((c) => c.sql);
 
-    // S8-13 & S8-14 parity across BOTH queries
+    // S8-13 & S8-14 parity across BOTH queries (Kernel 1: Global Repin Liberation + campaign_dismissed_pins)
     for (const [name, q] of [['aggregated', aggSql], ['window', winSql]]) {
-      assert.match(q, /COALESCE\(ump(?:_fp)?\.is_repin,\s*FALSE\)\s*=\s*FALSE/i, `S8-13: ${name} query must exclude repins`);
+      assert.equal(/COALESCE\(ump(?:_fp)?\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(q), false, `Kernel 1: ${name} query must not exclude repins`);
       assert.match(q, /wnp\.crossover_blueprint\s*\?\s*'primary_keyword'/i, `S8-14: ${name} query must match crossover_blueprint ? 'primary_keyword'`);
-      assert.match(q, /dismissed_folder_ids/i, `S8-14: ${name} query must enforce buildNotDismissedInFolderSql`);
+      assert.match(q, /campaign_dismissed_pins/i, `Kernel 1: ${name} query must enforce campaign_dismissed_pins exclusion`);
     }
 
     // S8-1(a,b,c) window SQL locks (backward PK lateral scan + unsorted array unpacking + generate_subscripts baseline check)
@@ -271,7 +271,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     assert.match(gateSql, /UNION\s+ALL/i, 'S8-4: pin_velocity_gate must implement Two-Tier fast-path + escalated UNION ALL');
     assert.match(gateSql, /pdm_va\.save_count\s+IS\s+NOT\s+NULL\s+OR\s+pdm_va\.repin_count\s+IS\s+NOT\s+NULL/i, 'S8-4: repin-only pins must not be clobbered');
     assert.match(gateSql, /AS\s+ws_daily_save_velocity[\s\S]*AS\s+ws_daily_repin_velocity/i);
-    assert.match(gateSql, /archived_404/i, 'Rule B: pin_velocity_gate must exclude tombstones via LIVE_MASTER_PIN_PREDICATE_SQL');
+    assert.match(gateSql, /ump_va\.pin_status\s*=\s*'live'/i, 'Kernel 2: pin_anchors/velocity_gate must exclude tombstones via LIVE_MASTER_PIN_PREDICATE_SQL');
 
     const res = await listCompetitorAccountPins(sql, 6, { workspaceId: 2, sort: 'saves_desc', limit: 50, page: 1 });
     assert.equal(res.pins.length, 1);
@@ -314,7 +314,8 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     assert.equal(campRes[0].deleted_status, 'archived_404');
     assert.equal(campRes[0].daily_save_velocity, null);
     const campQuery = campSql.calls.find((c) => /FROM campaign_tracked_pins ctp/i.test(c.sql))?.sql || '';
-    assert.match(campQuery, /COALESCE\(ump_f\.is_repin,\s*FALSE\)\s*=\s*FALSE/i, 'S8-6: campaign tracked pins must exclude repins');
+    assert.equal(/COALESCE\(ump_f\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(campQuery), false, 'Kernel 1: campaign tracked pins must liberate repins');
+    assert.match(campQuery, /campaign_dismissed_pins/i, 'Kernel 1: campaign tracked pins must enforce campaign_dismissed_pins');
     assert.match(campQuery, /pdm\.save_count\s+IS\s+NOT\s+NULL/i, 'S8-6: campaign tracked pins must filter NULL save_count');
     assert.match(campQuery, /ws_gains_5d[\s\S]*ws_gains_15d/i, 'S8-6: campaign tracked pins must recompute post-anchor window deltas');
 
@@ -349,7 +350,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     const radar3dSql = selectPulseCalls[0]?.sql || '';
     assert.match(radar3dSql, /LAG\(r3\.save_count\)/i, 'S8-8: Pulse 3d must inspect per-step hydration jumps via LAG()');
     assert.match(radar3dSql, /10000001/, 'S8-8: Pulse 3d must guard >= 10,000,001 ceilings');
-    assert.match(radar3dSql, /archived_404/i, 'S8-8/Rule B: Pulse breakout/KPI queries must exclude tombstoned pins');
+    assert.match(radar3dSql, /ump\.pin_status\s*=\s*'live'/i, 'S8-8/Kernel 2: Pulse breakout/KPI queries must exclude tombstoned pins');
 
     const compSql = createMockSql(() => []);
     await listCompetitors(compSql, { workspaceId: 2, sort: 'delta_reach_desc' });
@@ -359,7 +360,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     const nbSql = createMockSql(() => []);
     await listNewbornCandidates(nbSql, { workspace_id: 2, sort: 'save_velocity', limit: 25 });
     const nbQuery = nbSql.calls[0]?.sql || '';
-    assert.match(nbQuery, /archived_404/i, 'Rule C: Newborn candidate feed must exclude tombstoned pins');
+    assert.match(nbQuery, /ump\.pin_status\s*=\s*'live'/i, 'Rule C/Kernel 2: Newborn candidate feed must exclude tombstoned pins');
     assert.match(nbQuery, /ORDER\s+BY\s+ws_vel\.daily_save_velocity\s+DESC\s+NULLS\s+LAST/i, 'S8-11: Newborn save_velocity sort must sort on anchored ws_vel');
     assert.ok(nbQuery.indexOf('ws_nb_anchors AS') < nbQuery.indexOf('ORDER BY ws_vel.daily_save_velocity'), 'S8-11: velocity sort must anchor BEFORE ORDER BY/LIMIT');
   });

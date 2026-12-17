@@ -13,6 +13,7 @@
 import { sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
@@ -218,7 +219,7 @@ export async function upsertStagedCandidatesBatch(
       board_url: formatPinterestBoardUrl(c.pin_board_url || c.board_url || c.discovery_board_url || '')
     });
     const hasLiveSaves = masterRecord.save_count !== null && masterRecord.save_count !== undefined && Number.isFinite(Number(masterRecord.save_count));
-    const isConfirmedDeleted = c.is_deleted === true || c.metadata?.is_deleted === true;
+    const isConfirmedDeleted = isPinTombstoned(c);
     if (isWatchlistPoll && c.was_live_scraped === true && hasLiveSaves && !isConfirmedDeleted) {
       masterRecord.was_live_scraped = true;
     } else {

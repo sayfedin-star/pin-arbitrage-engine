@@ -23,7 +23,8 @@ import {
 } from './trends-interest.mjs';
 import {
   sanitizePopularPinsList, backfillCollageImagesFromPopularPins,
-  buildEffectivePopularPins, fetchPinterestTrendsPopularPins
+  buildEffectivePopularPins, fetchPinterestTrendsPopularPins,
+  syncPopularPinsHistory, loadKeywordPopularPinsHistory
 } from './trends-popular-pins.mjs';
 
 export {
@@ -215,6 +216,17 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           }
         }
       }
+      if (options?.seedKeywordId && Array.isArray(cachedPayload.collage_images) && cachedPayload.collage_images.length > 0 && !readOnly && !skipCacheWrite) {
+        await syncPopularPinsHistory(sql, {
+          keywordId: options.seedKeywordId, term: cleanTerm, country: safeCountry, collageImages: cachedPayload.collage_images
+        }).catch(logNonFatalPg('popular pins history sync failed'));
+      }
+      if (options?.seedKeywordId) {
+        const histPins = await loadKeywordPopularPinsHistory(sql, {
+          keywordId: options.seedKeywordId, country: safeCountry, term: cachedPayload.term || cleanTerm
+        }).catch(logNonFatalPg('popular pins history load failed', []));
+        if (Array.isArray(histPins) && histPins.length > 0) cachedPayload = { ...cachedPayload, popular_pins: histPins };
+      }
       return { ...sanitizeTrendsPayload(cachedPayload), cached: true, cache_source: 'trends_cache' };
     }
   }
@@ -338,6 +350,22 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
       await setTrendsCacheEntry(sql, {
         cacheKind: 'term_trends', country: safeCountry, filterKey: cleanTerm, payload: value, ttlSeconds: 21600
       }).catch(logNonFatalPg('trends_cache write failed'));
+      if (!readOnly && Array.isArray(value.collage_images) && value.collage_images.length > 0) {
+        await syncPopularPinsHistory(sql, {
+          keywordId: options.seedKeywordId ?? null,
+          term: value.term || cleanTerm,
+          country: safeCountry,
+          collageImages: value.collage_images
+        }).catch(logNonFatalPg('popular pins history sync failed'));
+      }
+    }
+    if (options?.seedKeywordId) {
+      const histPins = await loadKeywordPopularPinsHistory(sql, {
+        keywordId: options.seedKeywordId, country: safeCountry, term: value.term || cleanTerm
+      }).catch(logNonFatalPg('popular pins history load failed', []));
+      if (Array.isArray(histPins) && histPins.length > 0) {
+        value.popular_pins = histPins;
+      }
     }
 
     const syncedVol = Math.round(Number(value.exact_volume || 0));

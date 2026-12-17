@@ -84,6 +84,10 @@ export function buildRankingKeywordsFromSerp(hubSerpRows = [], kwMap = new Map()
         displaced_date: repoSafeIsoDate(sc.displaced_date),
         guest_seen_count: Math.max(0, toNullableInt(sc.guest_seen_count) ?? 0),
         vacuum_opportunity_score: toNullableNum(sc.vacuum_opportunity_score),
+        best_auth_rank: pickFirstPositiveRank(sc.best_auth_rank, authPos, lastKnownAuth),
+        best_auth_rank_at: repoSafeIsoDate(sc.best_auth_rank_at),
+        best_guest_rank: pickFirstPositiveRank(sc.best_guest_rank, guestPos, lastKnownGuest),
+        best_guest_rank_at: repoSafeIsoDate(sc.best_guest_rank_at),
         first_seen_at: repoSafeIsoDate(sc.first_seen_at),
         crawled_at: repoSafeIsoDate(sc.crawled_at || sc.updated_at)
       };
@@ -148,6 +152,9 @@ function resolveMatchedOriginCreator({
     follower_count: followerCount,
     is_verified_merchant: isVerifiedMerchant,
     is_tracked_in_workspace: isTracked,
+    has_creator_studio: Boolean(!isPersonal && (preOrigin?.has_creator_studio || isTracked)),
+    is_campaign_tracked: Boolean(!isPersonal && preOrigin?.is_campaign_tracked),
+    is_watchlisted: Boolean(!isPersonal && preOrigin?.is_watchlisted),
     is_personal_account: isPersonal,
     is_removed_404: tombstone.is_removed_404,
     removed_at: tombstone.removed_at
@@ -233,6 +240,9 @@ function resolveCreatorSummaryDualAttribution({
           full_name: String(pre.full_name || '').trim(),
           follower_count: Math.max(0, Number(pre.follower_count) || 0),
           is_verified_merchant: Boolean(pre.is_verified_merchant),
+          has_creator_studio: Boolean(pre.has_creator_studio || pre.is_tracked_in_workspace || pre.is_tracked || matchesCreatorProf || matchesOriginProf),
+          is_campaign_tracked: Boolean(pre.is_campaign_tracked),
+          is_watchlisted: Boolean(pre.is_watchlisted),
           is_tracked_in_workspace: Boolean(pre.is_tracked_in_workspace || pre.is_tracked || matchesCreatorProf || matchesOriginProf),
           is_personal_account: ownerIsPersonal,
           is_removed_404: ownerTomb.is_removed_404,

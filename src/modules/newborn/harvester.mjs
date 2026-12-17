@@ -8,6 +8,7 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import {
@@ -53,7 +54,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     seedQueries = [], seedPinIds = [], seedBoards = [], folderId = null,
     clusterId = null, workspaceId = null, existingRunId = null, settingsOverrides = null,
     sourceKeywordId = null, rootSeedQuery = null,
-    rawCookieOverride = null, routerOptions = {}, runType = 'discovery',
+    rawCookieOverride = null, routerOptions = {}, leaseMode = 'fleet', leaseOptions = {}, runType = 'discovery',
     enableRelatedPins = false, nowMs = Date.now(), signal = null, shardMode = false,
     shardIndex = 0, shardTotal = 1, onProgress = null, onAutoPromotePins = null,
     wsSettings: preloadedWsSettings = null, resolvedCookie: preloadedResolvedCookie = null,
@@ -305,6 +306,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     if (!state.cancelledTriggered) {
       await runDiscoverySurfacePaths({
         sql, router, settings, settingsOverrides, options, wid, numericFolderId, numericClusterId,
+        leaseMode, leaseOptions, cookieSource: router.cookieSource || '',
         cleanSeeds, cleanSeedBoards, hasExplicitIntent, isShardMode, numericShardIndex, nowMs, signal,
         funnel, candidateMap, activeQueryPool, discoveredCapsules, discoveredTrends, freshBoardsDiscovered,
         surfacesExecuted, surfaceDiagnostics, ingestCandidate, reportProgress, state
@@ -330,7 +332,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     const evaluateQualifiedWinners = (list) => list
       .filter((c) => {
         if (!c || c.qualified !== true || !c.created_at_pinterest) return false;
-        if (c.is_deleted === true || c.metadata?.is_deleted === true) return false;
+        if (isPinTombstoned(c)) return false;
         if (c.root_age_verified === false || c.repin_root_unverified === true) return false;
         const age = c.age_days != null ? Number(c.age_days) : NaN;
         return Number.isFinite(age) && age >= minAge && age <= maxAge;

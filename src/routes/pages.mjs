@@ -295,7 +295,10 @@ export async function pagesRoutesPlugin(app, options = {}) {
     if (room === 'keywords') return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml('', '', folderId), 'campaign_keywords');
     if (room === 'creators') return sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml(folderId), 'creators');
     if (room === 'domains') return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml('', folderId), 'domains');
-    if (room === 'promoted-ads' || room === 'promoted' || room === 'taxonomy' || room === 'settings') {
+    if (room === 'settings') {
+      return sendHtmlPage(req, rep, async () => (await import('../ui/folders/index.mjs')).getCampaignSettingsPageHtml(folderId), 'campaign_detail');
+    }
+    if (room === 'promoted-ads' || room === 'promoted' || room === 'taxonomy') {
       const activeRoom = room === 'promoted-ads' ? 'promoted' : room;
       return sendHtmlPage(req, rep, async () => (await import('../ui/folders/index.mjs')).getCampaignFoldersPageHtml(folderId, activeRoom), 'campaign_detail');
     }

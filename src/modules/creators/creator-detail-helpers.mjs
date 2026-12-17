@@ -324,10 +324,20 @@ export function buildCreatorDetailResponse({
   const verifiedDomains = Array.isArray(verifiedInfo?.verifiedDomains) ? verifiedInfo.verifiedDomains : [];
   const primaryVerifiedDomain = verifiedInfo?.primaryVerifiedDomain || null;
   const bioDomain = verifiedInfo?.bioDomain || (decodedWebsiteUrl ? decodedWebsiteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase().replace(/^www\./, '') : null);
+  const profStatusCol = String(profile.profile_status || '').trim().toLowerCase();
   const isRemoved404 = Boolean(
+    profStatusCol === 'removed_404' ||
     profile.activity_status === 'removed_404' ||
     ['removed_404', 'not_found', 'gone'].includes(String(safeProfileMeta?.profile_status || '').toLowerCase())
   );
+  const isPersonalAccount = Boolean(
+    !isRemoved404 && (
+      profStatusCol === 'personal' ||
+      safeProfileMeta?.is_personal_account === true ||
+      String(safeProfileMeta?.account_classification || '').toLowerCase() === 'personal'
+    )
+  );
+  const resolvedProfileStatus = isRemoved404 ? 'removed_404' : (isPersonalAccount ? 'personal' : 'active');
   const activeCampaigns = Array.isArray(campaigns) ? campaigns : [];
   const totalPinsCount = Number(profile.total_pins || (effectiveFullSweep ? summary.totalCatalog : 0) || 0);
   const sharedMetaFlags = {
@@ -342,8 +352,10 @@ export function buildCreatorDetailResponse({
     is_bio_shared_host: Boolean(verifiedInfo?.isBioSharedHost),
     is_verified_merchant: Boolean(verifiedInfo?.isVerifiedMerchant ?? safeProfileMeta?.is_verified_merchant),
     has_domain_dossier: Boolean(hasOfficialDomainDossier),
+    profile_status: resolvedProfileStatus,
+    is_personal_account: isPersonalAccount,
     is_removed_404: isRemoved404,
-    removed_at: isRemoved404 ? (safeProfileMeta?.removed_at || safeProfileMeta?.unavailable_since || null) : null,
+    removed_at: isRemoved404 ? (profile.deleted_at || safeProfileMeta?.removed_at || safeProfileMeta?.unavailable_since || null) : null,
     at_reach_cap: isPinterestClampSentinel(summary.resolvedMonthlyReach),
     at_views_cap: isPinterestClampSentinel(summary.resolvedProfileViews),
     total_pins: totalPinsCount,

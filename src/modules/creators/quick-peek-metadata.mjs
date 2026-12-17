@@ -154,7 +154,9 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
   }
 
   const profMeta = parseMetaObject(profileRow?.metadata);
+  const colStatus = String(profileRow?.profile_status || '').trim().toLowerCase();
   const isRemoved404 = Boolean(
+    colStatus === 'removed_404' ||
     profileRow?.activity_status === 'removed_404' ||
     ['removed_404', 'not_found', 'gone'].includes(String(profMeta.profile_status || '').toLowerCase()) ||
     nonBizCache?.classification === 'not_found'
@@ -162,6 +164,7 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
   const isDeadShell = !isRemoved404 && nonBizCache?.classification === 'dead_shell';
   const isPersonalAccount = Boolean(
     !isRemoved404 && (
+      colStatus === 'personal' ||
       profMeta.is_personal_account === true ||
       String(profMeta.account_classification || '').toLowerCase() === 'personal' ||
       nonBizCache?.is_personal_account === true ||

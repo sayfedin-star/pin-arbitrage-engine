@@ -186,6 +186,7 @@ export async function enrichSerpPinsDeepDna({
       }
       if (enrichedRepins !== null && (enrichedRepins > 0 || scraped.has_explicit_repins === true)) p.repin_count = enrichedRepins;
       if (enrichedCommentsNum !== null && Number.isFinite(enrichedCommentsNum) && enrichedCommentsNum >= 0) p.comment_count = enrichedCommentsNum;
+      p.share_count = enrichedShares;
       const scrapedTitle = String(scraped.title || scraped.seo_title || '').trim();
       if (scrapedTitle && !isSyntheticPinTitle(scrapedTitle) && (!p.title || isSyntheticPinTitle(p.title))) p.title = scrapedTitle;
       if (scraped.created_at_pinterest || scraped.created_at) p.created_at_pinterest = scraped.created_at_pinterest || scraped.created_at;
@@ -210,7 +211,6 @@ export async function enrichSerpPinsDeepDna({
       }
       if (p.metadata) {
         p.metadata.is_deep_hydrated = true;
-        p.metadata.share_count = enrichedShares;
         if (typeof scraped.is_repin === 'boolean') p.metadata.is_repin = scraped.is_repin;
         if (scraped.root_pin_id) p.metadata.root_pin_id = scraped.root_pin_id;
         if (typeof scraped.root_age_verified === 'boolean') p.metadata.root_age_verified = scraped.root_age_verified;

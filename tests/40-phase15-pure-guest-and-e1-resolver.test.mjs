@@ -35,7 +35,7 @@ import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
 import { getNewbornPageHtml } from '../src/ui/newborn/index.mjs';
-import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
+import { getCampaignSettingsPageHtml } from '../src/ui/folders/index.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import {
   assertAlpineTemplateBindings,
@@ -74,7 +74,7 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
     for (const [label, html, assetKey, factoryExpr, pathname] of [
       ['settings', getSettingsPageHtml(), 'settings', 'window.settingsApp()', '/settings'],
       ['newborn', getNewbornPageHtml(), 'newborn', "newbornStudioApp('', 'trends')", '/discover'],
-      ['folders', getCampaignFoldersPageHtml('', 'settings'), 'folders', "foldersApp('', 'settings')", '/campaigns']
+      ['folders', getCampaignSettingsPageHtml('1'), 'folders', "foldersApp('1', 'settings')", '/campaigns/1/settings']
     ]) {
       const rig = instantiateStudioWithShell({
         shellCode: PAE_SHELL_TEXT,
@@ -100,7 +100,7 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
     assert.ok(settingsHtml.includes('SEO Pure Match (RelatedPinFeed)'));
     assert.ok(settingsHtml.includes('Auto-pivots when Search ON'));
     assert.ok(getNewbornPageHtml().includes('guestOnlyDiscovery'));
-    assert.ok(getCampaignFoldersPageHtml('', 'settings').includes('id="room5-pg-engine-mode"'));
+    assert.ok(getCampaignSettingsPageHtml('1').includes('id="room5-pg-engine-mode"'));
 
     // Fastify hot-responses wire schema + 400 validation + Vault cookie preservation
     let storedGuestOnly = false;

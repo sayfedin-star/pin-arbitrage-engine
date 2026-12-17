@@ -157,18 +157,32 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
 
   let resourceEnv = null;
   let resourcePin = null;
+  let pidgetsPin = null;
   if (/^\d{10,30}$/.test(pinId)) {
-    try {
-      resourceEnv = await fetchPinFromPinResource(pinId, { returnEnvelope: true });
+    const runPidgets = cleanMode !== 'quick';
+    const [resourceSettled, pidgetsSettled] = await Promise.allSettled([
+      fetchPinFromPinResource(pinId, { returnEnvelope: true }),
+      runPidgets ? fetchPinsBatchFromPidgets([pinId]) : Promise.resolve(null)
+    ]);
+    if (resourceSettled.status === 'fulfilled') {
+      resourceEnv = resourceSettled.value;
       if (resourceEnv?.rate_limited || Number(resourceEnv?.status) === 429) {
         return rateLimitOutcome(resourceEnv?.retryAfter, resourceEnv?.error || 'Pinterest rate limited (HTTP 429).');
       }
       if (resourceEnv?.ok && resourceEnv.pin) resourcePin = resourceEnv.pin;
-    } catch (resourceErr) {
+    } else {
+      const resourceErr = resourceSettled.reason;
       if (Number(resourceErr?.status) === 429 || resourceErr?.code === 'CIRCUIT_BREAKER_OPEN') {
         return rateLimitOutcome(resourceErr?.remainingSeconds ?? resourceErr?.retryAfter ?? resourceErr?.retry_after, resourceErr?.message || 'Pinterest rate limited (HTTP 429).');
       }
       console.warn(`[pins.sync] PinResource primary warning for pin ${pinId}:`, resourceErr?.message || resourceErr);
+    }
+    if (runPidgets && pidgetsSettled.status === 'fulfilled') {
+      const pidgetsMap = pidgetsSettled.value;
+      const pPin = pidgetsMap instanceof Map ? pidgetsMap.get(pinId) : null;
+      if (pPin && !pPin.is_missing && !pPin.is_transient_error && !pPin.rate_limited) {
+        pidgetsPin = pPin;
+      }
     }
   }
 
@@ -186,6 +200,20 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
     };
   }
 
+  if (resourcePin && pidgetsPin) {
+    if (pidgetsPin.repin_count !== null && pidgetsPin.repin_count !== undefined && !resourcePin._has_explicit_repins) {
+      resourcePin.repin_count = pidgetsPin.repin_count;
+      resourcePin._has_explicit_repins = true;
+      resourcePin.has_explicit_repins = true;
+      resourcePin._repin_source = 'pidgets';
+    }
+    if (pidgetsPin.save_count !== null && pidgetsPin.save_count !== undefined && !resourcePin._has_explicit_saves && pidgetsPin.has_explicit_saves) {
+      resourcePin.save_count = pidgetsPin.save_count;
+      resourcePin._has_explicit_saves = true;
+      resourcePin.has_explicit_saves = true;
+    }
+  }
+
   if (resourcePin && (resourcePin._has_explicit_saves || resourcePin._has_explicit_repins || resourcePin.has_explicit_saves || resourcePin.has_explicit_repins)) {
     return { ok: true, mode: 'deep', pin: resourcePin };
   }
@@ -196,6 +224,19 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
   const pinResult = await fetchPinFromPinterest(pinId);
   if (pinResult?.ok && pinResult.pin) {
     const resolvedPin = pinResult.pin;
+    if (pidgetsPin) {
+      if (pidgetsPin.repin_count !== null && pidgetsPin.repin_count !== undefined && !resolvedPin._has_explicit_repins) {
+        resolvedPin.repin_count = pidgetsPin.repin_count;
+        resolvedPin._has_explicit_repins = true;
+        resolvedPin.has_explicit_repins = true;
+        resolvedPin._repin_source = 'pidgets';
+      }
+      if (pidgetsPin.save_count !== null && pidgetsPin.save_count !== undefined && !resolvedPin._has_explicit_saves && pidgetsPin.has_explicit_saves) {
+        resolvedPin.save_count = pidgetsPin.save_count;
+        resolvedPin._has_explicit_saves = true;
+        resolvedPin.has_explicit_saves = true;
+      }
+    }
     if (resourcePin) {
       if (
         Array.isArray(resourcePin.annotations) && resourcePin.annotations.length > 0
@@ -252,19 +293,22 @@ export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
     `;
     await tx`DELETE FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${effectiveWid} AND kip.pin_id = ${pinId};`;
     await tx`DELETE FROM keyword_serp_positions WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
+    await tx`DELETE FROM keyword_serp_daily_history WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM keyword_serp_promoted_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
-    await tx`DELETE FROM pin_visual_search_cache WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
+    await tx`DELETE FROM campaign_dismissed_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM competitor_seed_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
 
     if (isSoleOwner) {
       await tx`DELETE FROM universal_master_pins WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM pins_daily_metrics WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM keyword_serp_positions WHERE pin_id = ${pinId};`;
+      await tx`DELETE FROM keyword_serp_daily_history WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM keyword_serp_promoted_pins WHERE pin_id = ${pinId};`;
+      await tx`DELETE FROM keyword_ignored_pins WHERE pin_id = ${pinId};`;
+      await tx`DELETE FROM campaign_dismissed_pins WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM competitor_board_pins WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ${pinId} OR seed_pin_id = ${pinId};`;
       await tx`DELETE FROM cluster_seeds WHERE pin_id = ${pinId};`;
-      await tx`DELETE FROM pin_visual_search_cache WHERE pin_id = ${pinId};`;
     }
 
     const removedCompIds = (Array.isArray(unlinkedCreators) ? unlinkedCreators : [])

@@ -205,7 +205,7 @@ export async function probeDomainsDue(sql, { workspaceId, folderId = null } = {}
           CROSS JOIN LATERAL (SELECT (${FAST_UMP_DOMAIN_FRAG}) AS domain FROM (VALUES (1)) _v(x) OFFSET 0) ed
           LEFT JOIN domain_facts df ON df.domain = ed.domain
           LEFT JOIN ws_dir dir ON dir.domain = ed.domain
-          WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
+          WHERE ${LIVE_UMP_FRAG} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
             AND CASE WHEN ((dir.domain IS NULL OR dir.refreshed_at < NOW() - INTERVAL '60 minutes') OR (${whoisDueFrag}) OR (${adsDueFrag})) THEN ${ELIGIBLE_ED_DOMAIN_FRAG} ELSE FALSE END
         )
       ) ext_domains

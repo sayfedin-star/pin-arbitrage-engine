@@ -192,16 +192,16 @@ describe('73B. Annotated 404/410 Tombstoned Pin Inclusion, Live-Only Velocity & 
   });
 });
 
-describe('73C. 100-Tag Apriori Mining, Lexical Dedup & Cold/Warm Latency Budgets (< 35ms / < 15ms / < 10ms scaled)', () => {
-  it('mines tag #95 + tag #100 (zero 8/12-tag truncation), suppresses lexical subsets, and hits latency targets', async () => {
-    const specialTags = { 0: 'Dinner', 1: 'Easy Dinner', 2: 'Easy Chicken Dinner', 94: 'Copper Skillet', 99: 'Cast Iron' };
-    const deepAnns = Array.from({ length: 100 }, (_, idx) => specialTags[idx] ?? `Unique Filler ${idx}`);
+describe('73C. 9-Tag Apriori Mining, Lexical Dedup & Cold/Warm Latency Budgets (< 35ms / < 15ms / < 10ms scaled)', () => {
+  it('mines up to 9 canonical tags per pin, suppresses lexical subsets, and hits latency targets', async () => {
+    const specialTags = { 0: 'Dinner', 1: 'Easy Dinner', 2: 'Easy Chicken Dinner', 7: 'Copper Skillet', 8: 'Cast Iron' };
+    const deepAnns = Array.from({ length: 15 }, (_, idx) => specialTags[idx] ?? `Unique Filler ${idx}`);
     const deepPins = [
       { pin_id: '101', save_count: 100, daily_save_velocity: 10, domain: 'a.com', kw_ids: [1], visual_annotations: deepAnns },
       { pin_id: '102', save_count: 200, daily_save_velocity: 14, domain: 'b.com', kw_ids: [1, 2], visual_annotations: deepAnns }
     ];
     const deepMined = indexAndMineScopedPins(deepPins, { totalScopedPins: 2, includeKwCount: true });
-    assert.equal(deepMined.singleTags.length, 100);
+    assert.equal(deepMined.singleTags.length, 9);
     assert.ok(deepMined.rawPairs.some((p) => p.slugs.includes('copper-skillet') && p.slugs.includes('cast-iron')));
     assert.equal(deepMined.rawPairs.some((p) => p.slugs.includes('dinner') && p.slugs.includes('easy-dinner')), false);
     assert.equal(deepMined.rawPairs.some((p) => p.slugs.includes('easy-dinner') && p.slugs.includes('easy-chicken-dinner')), false);
@@ -273,12 +273,12 @@ describe('73C. 100-Tag Apriori Mining, Lexical Dedup & Cold/Warm Latency Budgets
   });
 });
 
-describe('73D. 1:1 Pin Inspector Parity (Warm & Cold Fallback), All 100 Tags, Creation Method & Removed · 404', () => {
-  it('matches clicked single-term, pair & triplet counts 1:1 and renders all 100 tags without 12-tag truncation', async () => {
+describe('73D. 1:1 Pin Inspector Parity (Warm & Cold Fallback), 9-Tag Cap, Creation Method & Removed · 404', () => {
+  it('matches clicked single-term, pair & triplet counts 1:1 and enforces 9-tag cap', async () => {
     invalidateFolderCache();
-    const hundredTags = Array.from({ length: 100 }, (_, i) => `Artisan Tag ${i + 1}`);
+    const fifteenTags = Array.from({ length: 15 }, (_, i) => `Artisan Tag ${i + 1}`);
     const pinsData = [
-      { row_kind: 'pin', pin_id: '920000000001', surfaces: ['active_serp'], is_tombstoned: false, rank_position: 1, title: 'Live Pin 100 Tags', domain: 'studio.example', save_count: 420, daily_save_velocity: 15, creation_method: 'api', last_scraped_at: '2026-12-10T08:00:00Z', visual_annotations: hundredTags },
+      { row_kind: 'pin', pin_id: '920000000001', surfaces: ['active_serp'], is_tombstoned: false, rank_position: 1, title: 'Live Pin 9 Tags', domain: 'studio.example', save_count: 420, daily_save_velocity: 15, creation_method: 'api', last_scraped_at: '2026-12-10T08:00:00Z', visual_annotations: fifteenTags },
       { row_kind: 'pin', pin_id: '920000000002', surfaces: ['displaced_vault'], is_tombstoned: true, displaced_rank: 5, title: 'Removed Pin', domain: 'old.example', save_count: 910, daily_save_velocity: null, deleted_status: 'archived_404', deleted_at: '2026-12-09T00:00:00Z', last_scraped_at: '2026-12-09T12:00:00Z', creation_method: 'web', visual_annotations: ['Artisan Tag 1', 'Artisan Tag 2', 'Artisan Tag 3'] }
     ];
     const sql = makeTaxMockSql({
@@ -302,21 +302,21 @@ describe('73D. 1:1 Pin Inspector Parity (Warm & Cold Fallback), All 100 Tags, Cr
     assert.deepEqual([termPins.total, pairPins.total, tripPins.total], [2, 2, 2]);
     assert.equal(sql.calls.slice(callsBeforeWarmPins).filter((c) => /COUNT\(\*\) OVER/.test(c.sql)).length, 0);
 
-    // Pin Card assertions: 100 unique tags, Creation Method, Removed · 404, Last Synced
+    // Pin Card assertions: 9 canonical tags, Creation Method, Removed · 404, Last Synced
     const liveCard = tripPins.pins.find((p) => p.pin_id === '920000000001');
     const tombCard = tripPins.pins.find((p) => p.pin_id === '920000000002');
-    assert.deepEqual([liveCard.visual_annotations.length, liveCard.creation_method, liveCard.is_tombstoned, liveCard.last_synced_at], [100, 'api', false, '2026-12-10T08:00:00.000Z']);
+    assert.deepEqual([liveCard.visual_annotations.length, liveCard.creation_method, liveCard.is_tombstoned, liveCard.last_synced_at], [9, 'api', false, '2026-12-10T08:00:00.000Z']);
     assert.deepEqual([tombCard.is_tombstoned, tombCard.deleted_status, tombCard.daily_save_velocity, tombCard.creation_method, tombCard.last_synced_at], [true, 'archived_404', null, 'web', '2026-12-09T12:00:00.000Z']);
 
-    // Cold-cache fallback uses normalized slug SQL + direct formatter retains 100 tags + Keyword cold parity
+    // Cold-cache fallback uses normalized slug SQL + direct formatter enforces 9 tags + Keyword cold parity
     invalidateFolderCache(44, 1);
     const coldPins = await getCampaignTaxonomyPins(sql, 44, { workspaceId: 1, surface: 'all', tags: ['artisan-tag-1', 'artisan-tag-2'], mode: 'all' });
     assert.equal(coldPins.total, 2);
     const coldSql = sql.calls.filter((c) => /COUNT\(\*\) OVER/.test(c.sql)).pop().sql;
     assert.equal(coldSql.includes('pae_extract_annotation_tags'), false);
     assert.match(coldSql, /ANY\(\$\d+::text\[\]\)/i);
-    const formatted = formatScopedTaxonomyPinCard({ pin_id: '999', visual_annotations: hundredTags.map((t) => ({ name: t })), creation_method: 'mobile', last_scraped_at: '2026-12-11T00:00:00Z' });
-    assert.deepEqual([formatted.visual_annotations.length, formatted.creation_method], [100, 'mobile']);
+    const formatted = formatScopedTaxonomyPinCard({ pin_id: '999', visual_annotations: fifteenTags.map((t) => ({ name: t })), creation_method: 'mobile', last_scraped_at: '2026-12-11T00:00:00Z' });
+    assert.deepEqual([formatted.visual_annotations.length, formatted.creation_method], [9, 'mobile']);
 
     invalidateKeywordTaxonomyCache(1, 77);
     const kwPinSql = makeTaxMockSql({ kw: { keyword_id: 77, term: 'artisan', slug: 'artisan' }, matchingPins: pinsData.map((p) => ({ ...p, total_matching: 2 })) });
@@ -335,9 +335,13 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
     const stressPins = Array.from({ length: 25 }, (_, p) => ({
       row_kind: 'pin', pin_id: String(850000000000 + p), kw_ids: [1, 2], surfaces: ['active_serp'], is_tombstoned: false,
       title: `Stress Pin ${p}`, domain: `site${p}.example`, save_count: 500 + p, daily_save_velocity: 10 + p,
-      visual_annotations: p < 20
-        ? [...Array.from({ length: 20 }, (_, j) => fatTags[(p * 2 + j) % 45]), ...fatTags.slice(50 + p * 80, 50 + (p + 1) * 80)]
-        : [...Array.from({ length: 30 }, (_, j) => fatTags[(p * 3 + j) % 45]), ...fatTags.slice(1650 + (p - 20) * 70, 1650 + (p - 19) * 70)]
+      visual_annotations: p < 2
+        ? fatTags.slice(0, 9)
+        : (p < 4
+          ? fatTags.slice(9, 18)
+          : (p < 10
+            ? fatTags.slice(1940 + (p - 4) * 9, 1940 + (p - 3) * 9)
+            : fatTags.slice(18 + (p - 10) * 9, 18 + (p - 9) * 9)))
     }));
     let breadcrumbDepth = 4;
     const stressSql = makeTaxMockSql({
@@ -402,6 +406,7 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
     await fv.taxStudioToggleIncludeRelated();
     const folderPatch = campFetches.find((c) => c.method === 'PATCH' && c.url.includes('/api/folders/12'));
     assert.ok(folderPatch && folderPatch.body.taxonomy_scope_include_related === false && folderPatch.body.metadata?.taxonomy_scope_include_related === false);
+    fRig.doc.getElementById = (id) => (id === 'pins-table-section' ? {} : null);
     fv.currentRoom = 'crossover';
     fv.openTaxonomyPairsTab();
     assert.deepEqual([fv.currentRoom, fv.taxStudioActiveTab, fv.taxStudioPairsMode], ['taxonomy', 'pairs', 'pairs']);

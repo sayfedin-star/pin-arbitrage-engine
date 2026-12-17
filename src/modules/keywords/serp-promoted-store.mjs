@@ -16,7 +16,31 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
+import { promotedCreativeKeySql } from '../workspaces/campaign-scope-sql.mjs';
 import { assertKeywordInWorkspace } from './displaced-and-tombstones.mjs';
+
+const AD_MATCH_REASON_LABELS = Object.freeze({
+  '1': 'Promoted Ad',
+  '2': 'Sponsored Pin',
+  '3': 'Shopping Ad',
+  promoted: 'Promoted Ad',
+  sponsored: 'Sponsored Pin',
+  shopping_ad: 'Shopping Ad',
+  shopping: 'Shopping Ad',
+  carousel: 'Carousel Ad',
+  video_ad: 'Video Ad',
+  serp_ad: 'SERP Ad',
+  domain_match: 'Domain Match'
+});
+
+function formatAdMatchReasonLabel(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return 'Promoted Ad';
+  const key = s.toLowerCase();
+  if (AD_MATCH_REASON_LABELS[key]) return AD_MATCH_REASON_LABELS[key];
+  if (/^\d+$/.test(s)) return 'Promoted Ad';
+  return s.replace(/[_-]+/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
+}
 
 /**
  * Unifies Auth + Guest Page-1 promoted records so the same ad seen across both modes
@@ -64,7 +88,7 @@ function mergeDualSerpPromotedRecords({
         best_slot: slot,
         advertiser_name: ad.advertiser_name || null,
         promoter_username: ad.promoter_username || null,
-        ad_match_reason: ad.ad_match_reason || 'promoted',
+        ad_match_reason: formatAdMatchReasonLabel(ad.ad_match_reason),
         title: ad.title || null,
         domain: ad.domain || null,
         clean_domain: ad.clean_domain || null,
@@ -209,14 +233,17 @@ function buildPromotedHasDossierSql(sql, wid) {
 }
 
 function sanitizePromotedRow(r) {
-  const { ump_pin_id: umpPinId, ...rest } = (r && typeof r === 'object') ? r : {};
+  const { ump_pin_id: umpPinId, sig_matched_pin_id: _sigPinId, creative_key: creativeKey, ...rest } = (r && typeof r === 'object') ? r : {};
   const cleanPinId = rest.pin_id && /^\d{10,30}$/.test(String(rest.pin_id).trim()) ? String(rest.pin_id).trim() : null;
   const hasDossier = Boolean(cleanPinId && (rest.has_dossier === true || (rest.has_dossier === undefined && Boolean(umpPinId))));
   const safeDest = rest.destination_url ? (sanitizeDestinationUrl(toSafePrimitiveString(rest.destination_url)) || '') : '';
   const externalHref = cleanPinId ? `https://www.pinterest.com/pin/${cleanPinId}/` : (safeDest || null);
   return {
     ...rest,
+    ...(creativeKey ? { creative_key: creativeKey } : {}),
     pin_id: cleanPinId,
+    ad_match_reason_raw: rest.ad_match_reason != null ? String(rest.ad_match_reason) : null,
+    ad_match_reason: formatAdMatchReasonLabel(rest.ad_match_reason),
     title: rest.title != null ? decodeHtmlEntities(String(rest.title)) : null,
     advertiser_name: rest.advertiser_name != null ? decodeHtmlEntities(String(rest.advertiser_name)) : null,
     destination_url: safeDest,
@@ -256,13 +283,15 @@ function queryPromotedPinsPage(sql, { wid, pageCteSql, includeKeywordCol = false
     ${anchorsCteSql}
     SELECT
       kspp.workspace_id, kspp.keyword_id, ${kwSelectSql}
-      kspp.ad_identity_key, kspp.pin_id, kspp.image_signature,
+      kspp.ad_identity_key, kspp.pin_id,
+      COALESCE(NULLIF(kspp.image_signature, ''), ump.image_signature, ump_sig.image_signature) AS image_signature,
       kspp.last_auth_slot, kspp.last_guest_slot, kspp.best_slot,
       kspp.ad_seen_count, kspp.is_active_latest,
       kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,
       kspp.title, kspp.domain, kspp.clean_domain, kspp.destination_url, kspp.image_url, kspp.dominant_color,
       kspp.metadata, kspp.first_seen_at, kspp.last_seen_at,
       ump.pin_id AS ump_pin_id,
+      ump_sig.pin_id AS sig_matched_pin_id,
       hd.has_dossier,
       CASE WHEN hd.has_dossier THEN ump.save_count ELSE NULL END AS save_count,
       CASE WHEN hd.has_dossier THEN ump.repin_count ELSE NULL END AS repin_count,
@@ -272,6 +301,15 @@ function queryPromotedPinsPage(sql, { wid, pageCteSql, includeKeywordCol = false
       CASE WHEN hd.has_dossier THEN ws_vel.delta_repins_24h ELSE NULL END AS delta_repins_24h
     FROM promoted_page kspp
     LEFT JOIN universal_master_pins ump ON kspp.pin_id IS NOT NULL AND ump.pin_id = kspp.pin_id
+    LEFT JOIN LATERAL (
+      SELECT ump_s.pin_id, ump_s.image_signature
+      FROM universal_master_pins ump_s
+      WHERE kspp.pin_id IS NULL
+        AND kspp.image_signature IS NOT NULL
+        AND ump_s.image_signature = kspp.image_signature
+      ORDER BY ump_s.save_count DESC NULLS LAST
+      LIMIT 1
+    ) ump_sig ON TRUE
     LEFT JOIN ws_pin_anchors pa ON kspp.pin_id IS NOT NULL AND pa.pin_id = kspp.pin_id
     CROSS JOIN LATERAL (SELECT ${hasDossierSql} AS has_dossier) hd
     ${wsVelLateralSql}
@@ -317,18 +355,34 @@ export async function listKeywordPromotedPins(sql, keywordId, { workspaceId = nu
   };
 }
 
-export async function listFolderPromotedPins(sql, folderId, { workspaceId = null, activeOnly = false, limit = 200, verifiedFolder = null } = {}) {
+function resolvePromotedOrderSql(sql, sort) {
+  const s = String(sort || 'active').toLowerCase().trim();
+  if (s === 'seen') return sql`kspp.ad_seen_count DESC, kspp.is_active_latest DESC, kspp.best_slot ASC NULLS LAST`;
+  if (s === 'slot') return sql`kspp.best_slot ASC NULLS LAST, kspp.ad_seen_count DESC, kspp.is_active_latest DESC`;
+  if (s === 'recent') return sql`kspp.last_seen_at DESC, kspp.is_active_latest DESC`;
+  return sql`kspp.is_active_latest DESC, kspp.ad_seen_count DESC, kspp.best_slot ASC NULLS LAST, kspp.last_seen_at DESC`;
+}
+
+export async function listFolderPromotedPins(sql, folderId, {
+  workspaceId = null, activeOnly = false, page = 1, pageSize = null, limit = null,
+  q = '', domain = '', keyword = '', sort = 'active', verifiedFolder = null
+} = {}) {
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
-  const lim = Math.max(1, Math.min(500, Number(limit) || 200));
-  const orderBySql = sql`kspp.is_active_latest DESC, kspp.ad_seen_count DESC, kspp.best_slot ASC NULLS LAST, kspp.last_seen_at DESC`;
+  const rawPageSize = pageSize ?? limit ?? 10;
+  const safeSize = [10, 25, 50].includes(Number(rawPageSize))
+    ? Number(rawPageSize)
+    : Math.max(1, Math.min(200, Number(rawPageSize) || 10));
+  let safePage = Math.max(1, Math.trunc(Number(page) || 1));
+  const cleanQ = String(q || '').trim().toLowerCase();
+  const qLike = cleanQ ? `%${cleanQ}%` : '';
+  const cleanDomainFilter = String(domain || '').trim().toLowerCase();
+  const cleanKeywordFilter = String(keyword || '').trim().toLowerCase();
+  const orderBySql = resolvePromotedOrderSql(sql, sort);
 
-  const rows = await queryPromotedPinsPage(sql, {
-    wid,
-    includeKeywordCol: true,
-    orderBySql,
-    pageCteSql: sql`
+  const buildScopedAdsCteSql = () => sql`
+    scoped_raw AS (
       SELECT
         kspp.workspace_id, kspp.keyword_id, tk.keyword,
         kspp.ad_identity_key, kspp.pin_id, kspp.image_signature,
@@ -336,7 +390,8 @@ export async function listFolderPromotedPins(sql, folderId, { workspaceId = null
         kspp.ad_seen_count, kspp.is_active_latest,
         kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,
         kspp.title, kspp.domain, kspp.clean_domain, kspp.destination_url, kspp.image_url, kspp.dominant_color,
-        kspp.metadata, kspp.first_seen_at, kspp.last_seen_at
+        kspp.metadata, kspp.first_seen_at, kspp.last_seen_at,
+        ${promotedCreativeKeySql(sql, 'kspp')} AS creative_key
       FROM keyword_folder_items kfi
       JOIN keyword_serp_promoted_pins kspp
         ON kspp.workspace_id = kfi.workspace_id
@@ -345,22 +400,84 @@ export async function listFolderPromotedPins(sql, folderId, { workspaceId = null
       WHERE kfi.folder_id = ${fid}
         AND kfi.workspace_id = ${wid}
         AND (${Boolean(activeOnly)} = FALSE OR kspp.is_active_latest = TRUE)
+    ),
+    deduped_ads AS (
+      SELECT DISTINCT ON (creative_key) *
+      FROM scoped_raw
+      ORDER BY creative_key, is_active_latest DESC, ad_seen_count DESC, best_slot ASC NULLS LAST, last_seen_at DESC
+    ),
+    filtered_ads AS (
+      SELECT *
+      FROM deduped_ads da
+      WHERE (${qLike} = '' OR (
+        COALESCE(da.title, '') ILIKE ${qLike}
+        OR COALESCE(da.advertiser_name, '') ILIKE ${qLike}
+        OR COALESCE(da.promoter_username, '') ILIKE ${qLike}
+        OR COALESCE(da.clean_domain, da.domain, '') ILIKE ${qLike}
+        OR COALESCE(da.keyword, '') ILIKE ${qLike}
+        OR COALESCE(da.pin_id, '') ILIKE ${qLike}
+      ))
+      AND (${cleanDomainFilter} = '' OR LOWER(COALESCE(da.clean_domain, da.domain, '')) = ${cleanDomainFilter})
+      AND (${cleanKeywordFilter} = '' OR LOWER(COALESCE(da.keyword, '')) = ${cleanKeywordFilter})
+    )`;
+
+  const summaryRows = await sql`
+    WITH ${buildScopedAdsCteSql()}
+    SELECT
+      (SELECT COUNT(*)::int FROM deduped_ads) AS unfiltered_total,
+      (SELECT COUNT(*) FILTER (WHERE is_active_latest = TRUE)::int FROM deduped_ads) AS active_count,
+      (SELECT COUNT(DISTINCT NULLIF(LOWER(COALESCE(NULLIF(clean_domain, ''), NULLIF(advertiser_name, ''), NULLIF(promoter_username, ''), '')), ''))::int FROM deduped_ads) AS unique_advertisers,
+      (SELECT COUNT(DISTINCT keyword_id)::int FROM scoped_raw) AS keywords_with_ads,
+      (SELECT COUNT(*)::int FROM filtered_ads) AS filtered_total,
+      (SELECT COALESCE(ARRAY_AGG(DISTINCT NULLIF(LOWER(COALESCE(NULLIF(clean_domain, ''), domain, '')), '') ORDER BY NULLIF(LOWER(COALESCE(NULLIF(clean_domain, ''), domain, '')), '')), ARRAY[]::text[]) FROM deduped_ads) AS domain_options,
+      (SELECT COALESCE(ARRAY_AGG(DISTINCT keyword ORDER BY keyword), ARRAY[]::text[]) FROM scoped_raw WHERE COALESCE(keyword, '') <> '') AS keyword_options;
+  `;
+  const summary = summaryRows?.[0] || {};
+  const filteredTotal = Number(summary.filtered_total || 0);
+  const totalPages = Math.max(1, Math.ceil(filteredTotal / safeSize));
+  if (safePage > totalPages) safePage = totalPages;
+  const offset = (safePage - 1) * safeSize;
+
+  const rows = filteredTotal > 0 ? await queryPromotedPinsPage(sql, {
+    wid,
+    includeKeywordCol: true,
+    orderBySql,
+    pageCteSql: sql`
+      WITH ${buildScopedAdsCteSql()}
+      SELECT
+        kspp.workspace_id, kspp.keyword_id, kspp.keyword,
+        kspp.ad_identity_key, kspp.pin_id, kspp.image_signature,
+        kspp.last_auth_slot, kspp.last_guest_slot, kspp.best_slot,
+        kspp.ad_seen_count, kspp.is_active_latest,
+        kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,
+        kspp.title, kspp.domain, kspp.clean_domain, kspp.destination_url, kspp.image_url, kspp.dominant_color,
+        kspp.metadata, kspp.first_seen_at, kspp.last_seen_at
+      FROM filtered_ads kspp
       ORDER BY ${orderBySql}
-      LIMIT ${lim}`
-  });
+      LIMIT ${safeSize} OFFSET ${offset}`
+  }) : [];
 
   const promotedPins = (rows || []).map((r) => ({
     ...sanitizePromotedRow(r),
     keyword: r.keyword != null ? decodeHtmlEntities(String(r.keyword)) : ''
   }));
-  const advertisers = new Set(promotedPins.map((p) => (p.clean_domain || p.advertiser_name || p.promoter_username || '').toLowerCase()).filter(Boolean));
-  const keywordsWithAds = new Set(promotedPins.map((p) => p.keyword_id));
+  const domainOptions = (Array.isArray(summary.domain_options) ? summary.domain_options : []).filter(Boolean);
+  const keywordOptions = (Array.isArray(summary.keyword_options) ? summary.keyword_options : []).map((k) => decodeHtmlEntities(String(k || ''))).filter(Boolean);
   return {
     folder_id: fid,
-    total: promotedPins.length,
-    active_count: promotedPins.filter((p) => p.is_active_latest).length,
-    unique_advertisers: advertisers.size,
-    keywords_with_ads: keywordsWithAds.size,
+    total: filteredTotal,
+    unfiltered_total: Number(summary.unfiltered_total || 0),
+    active_count: Number(summary.active_count || 0),
+    unique_advertisers: Number(summary.unique_advertisers || 0),
+    keywords_with_ads: Number(summary.keywords_with_ads || 0),
+    domain_options: domainOptions,
+    keyword_options: keywordOptions,
+    pagination: {
+      page: safePage,
+      page_size: safeSize,
+      total_items: filteredTotal,
+      total_pages: totalPages
+    },
     promoted_pins: promotedPins
   };
 }

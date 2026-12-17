@@ -424,6 +424,12 @@ export function getDomainsClientLeaderboardMembers() {
           }
         },
 
+        setDomainsPageSize(size) {
+          const n = Number(size);
+          this.limit = (n === 10 || n === 25 || n === 50) ? n : 10;
+          this.loadDomains(true);
+        },
+
         async fetchPinnedDomains(folderId = null) {
           const reqSeq = ++this._pinnedReqSeq;
           const targetFid = folderId !== null ? folderId : (this.scopedFolderId || this.selectedFolderId);

@@ -10,6 +10,7 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
@@ -68,6 +69,7 @@ export async function recomputeBoardTotalsAndGains(sql, competitorId, boardId) {
       JOIN public.universal_master_pins ump ON ump.pin_id = cbp.pin_id
       WHERE cbp.competitor_id = ${numericId}
         AND cbp.board_id = ${cleanBoardId}
+        AND ${liveMasterPinPredicateSql(sql, 'ump')}
     )
     UPDATE public.competitor_boards cb
     SET
@@ -200,6 +202,7 @@ export async function getCompetitorBoards(sql, competitorId, {
   const rawBoardVelGateSql = effectiveFullSweep ? buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'vel_pin_scope' }) : null;
   const board24hVelGateSql = effectiveFullSweep ? buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'vel_pin_scope' }) : null;
   const wsVisibleUmpSql = !effectiveFullSweep && wid !== null ? workspaceOwnsVisiblePinSql(sql, wid, 'ump') : sql`TRUE`;
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
 
   const [storedBoards, rawBoards, boardDynamicRows, board24hRows, wsMetricsBoardRows] = await Promise.all([
     sql`
@@ -220,6 +223,7 @@ export async function getCompetitorBoards(sql, competitorId, {
             JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
             WHERE NOT EXISTS (SELECT 1 FROM competitor_boards cb_ex WHERE cb_ex.competitor_id = ${numericId})
               AND cbp.competitor_id = ${numericId}
+              AND ${liveUmpSql}
               AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
           ),
           vel_pin_scope AS MATERIALIZED (
@@ -259,6 +263,7 @@ export async function getCompetitorBoards(sql, competitorId, {
           FROM competitor_board_pins cbp
           JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
           WHERE cbp.competitor_id = ${numericId}
+            AND ${liveUmpSql}
           GROUP BY cbp.board_id;
         `
       : Promise.resolve([]),
@@ -269,6 +274,7 @@ export async function getCompetitorBoards(sql, competitorId, {
             FROM competitor_board_pins cbp
             JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
             WHERE cbp.competitor_id = ${numericId}
+              AND ${liveUmpSql}
               AND COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0) > 0
               AND COALESCE(ump.save_count, 0) < 10000001
           ),
@@ -298,6 +304,7 @@ export async function getCompetitorBoards(sql, competitorId, {
             COUNT(*) FILTER (WHERE ump.repin_count IS NOT NULL)::int AS repin_hydrated_count
           FROM universal_master_pins ump
           WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ${cleanUser}
+            AND ${liveUmpSql}
             AND ump.board_id IS NOT NULL
             AND ump.board_id <> ''
             AND ${wsVisibleUmpSql}
@@ -459,13 +466,14 @@ export async function getCompetitorBoards(sql, competitorId, {
   if (boardsNeedingCover.length > 0 && cleanUser) {
     try {
       const pinCovers = await sql`
-        SELECT DISTINCT ON (LOWER(TRIM(board_name)))
-          LOWER(TRIM(board_name)) AS b_name,
-          image_url
-        FROM universal_master_pins
-        WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) = ${cleanUser}
-          AND image_url IS NOT NULL AND image_url <> ''
-        ORDER BY LOWER(TRIM(board_name)), save_count DESC NULLS LAST;
+        SELECT DISTINCT ON (LOWER(TRIM(ump.board_name)))
+          LOWER(TRIM(ump.board_name)) AS b_name,
+          ump.image_url
+        FROM universal_master_pins ump
+        WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUser}
+          AND ${liveUmpSql}
+          AND ump.image_url IS NOT NULL AND ump.image_url <> ''
+        ORDER BY LOWER(TRIM(ump.board_name)), ump.save_count DESC NULLS LAST;
       `;
       const coverMap = new Map();
       for (const row of (Array.isArray(pinCovers) ? pinCovers : [])) {

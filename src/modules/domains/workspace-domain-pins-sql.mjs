@@ -116,7 +116,6 @@ export function buildWorkspaceOwnedExternalDomainsUnionSql(sql, wid) {
       SELECT (${normPinDomSql}) AS domain
       FROM universal_master_pins ump
       WHERE ump.pin_id = wp.pin_id
-        AND COALESCE(ump.is_repin, FALSE) = FALSE
         AND COALESCE(ump.is_linkless, FALSE) = FALSE
         AND ${livePinSql}
         AND COALESCE(ump.clean_domain, ump.domain, '') <> ''

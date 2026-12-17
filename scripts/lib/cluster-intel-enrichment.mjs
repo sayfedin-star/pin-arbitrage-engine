@@ -87,7 +87,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
         WHERE cgn.seed_pin_id = ${seedPinId}
           ${candShardSql ? dbSql`AND ${candShardSql}` : dbSql``}
-          AND ${liveMasterPinPredicateSql(dbSql, 'ump')}
+          AND (ump.pin_id IS NULL OR ${liveMasterPinPredicateSql(dbSql, 'ump')})
           AND (
             cgn.repins IS NULL
             OR cgn.saves IS NULL

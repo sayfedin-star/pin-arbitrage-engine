@@ -280,11 +280,11 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
     const deadPin = '880300000002';
     const livePin = '880300000003';
     await tx`
-      INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, metadata)
+      INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, pin_status, metadata)
       VALUES
-        (${seed}, 'Seed C', 900, 80, TRUE, '{}'::jsonb),
-        (${deadPin}, 'Dead Pool Pin', 5000, 400, TRUE, '{"is_deleted":true,"deleted_status":"archived_404"}'::jsonb),
-        (${livePin}, 'Live Pool Pin', 700, 50, TRUE, '{}'::jsonb);
+        (${seed}, 'Seed C', 900, 80, TRUE, 'live', '{}'::jsonb),
+        (${deadPin}, 'Dead Pool Pin', 5000, 400, TRUE, 'archived_404', '{"is_deleted":true,"deleted_status":"archived_404"}'::jsonb),
+        (${livePin}, 'Live Pool Pin', 700, 50, TRUE, 'live', '{}'::jsonb);
     `;
     await tx`INSERT INTO public.cluster_seeds (pin_id, label, last_crawled_at) VALUES (${seed}, 'Seed C', NOW());`;
     await tx`INSERT INTO public.campaign_pin_graph_seeds (workspace_id, folder_id, seed_pin_id, status, last_crawled_at) VALUES (${ws.id}, ${folder.id}, ${seed}, 'crawled', NOW());`;

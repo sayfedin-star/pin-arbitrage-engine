@@ -268,7 +268,14 @@ export async function syncPinAcrossAllFourPillars({
     }
   }
 
-  const refreshedDossier = await fetchUniversalPinDossierFn({ sql: dbSql, pinId: cleanPinId, workspaceId, ctx, env });
+  const refreshedDossier = await fetchUniversalPinDossierFn({
+    sql: dbSql,
+    pinId: cleanPinId,
+    workspaceId,
+    ctx,
+    env,
+    bypassCache: true
+  });
 
   return {
     success: true,

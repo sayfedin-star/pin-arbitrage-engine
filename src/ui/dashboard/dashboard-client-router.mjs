@@ -401,6 +401,12 @@ export function getDashboardClientRouterMembers() {
         },
 
         getPinActionHref(pin) {
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function') {
+            return window.PAE.nav.pinHref(pin, {
+              folderId: this.scopedFolderId || this.folderFilter || null,
+              hasDossier: this.hasPinDossier(pin)
+            });
+          }
           const pinId = typeof pin === 'object' && pin !== null ? String(pin.pin_id || pin.id || '') : String(pin || '');
           if (!pinId) return '#';
           return this.hasPinDossier(pin)
@@ -440,7 +446,7 @@ export function getDashboardClientRouterMembers() {
           this.activePinId = pinId;
           this.activePinDossier = typeof pinOrId === 'object' ? { ...pinOrId, pin_id: pinId } : { pin_id: pinId };
           if (typeof window !== 'undefined') {
-            window.location.href = '/pin/' + encodeURIComponent(pinId);
+            window.location.href = this.getPinActionHref(pinOrId);
           }
         },
 

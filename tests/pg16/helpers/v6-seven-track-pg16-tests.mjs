@@ -2,7 +2,7 @@
  * tests/pg16/helpers/v6-seven-track-pg16-tests.mjs
  *
  * Real PostgreSQL 16 Integration Proof for the V6 7-Track Overhaul (< 450 LOC):
- *  1. Zero-DDL lock (36 public base tables, 5 canonical migrations).
+ *  1. Zero-DDL lock (38 public base tables, 6 canonical migrations).
  *  2. Track 2: Display-parity `ROUND(..., 1)` numeric domain filters (`minSaves`, `minVelocity`,
  *     AND/OR logic, `-1` sentinel exclusion, legacy presets) across fast rollup & CTE paths.
  *  3. Track 4: Watchlist Zero-DDL watched-domain bridge (verified website + `ws_domain_owners` +
@@ -362,8 +362,8 @@ export async function runV6SevenTrackPg16Tests(sql) {
       (SELECT COUNT(*)::int FROM pg_tables WHERE schemaname = 'public') AS table_count,
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migration_count;
   `;
-  assert.equal(Number(counts.table_count), 36, 'Zero-DDL invariant: strictly 36 public tables');
-  assert.equal(Number(counts.migration_count), 5, 'Zero-DDL invariant: strictly 5 locked migrations');
+  assert.equal(Number(counts.table_count), 38, 'Zero-DDL invariant: strictly 38 public tables');
+  assert.equal(Number(counts.migration_count), 6, 'Zero-DDL invariant: strictly 6 locked migrations');
 
   await withRolledBackTx(sql, testTrack2DomainNumericFilters);
   await withRolledBackTx(sql, testTrack4WatchlistBridgeActivityAndBulk);
