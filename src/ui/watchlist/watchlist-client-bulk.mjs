@@ -21,10 +21,97 @@ export function getWatchlistClientBulkJs() {
       else this.selectedCreatorIds = clean;
     },
 
-    _getVisibleRowsForTab(tab) {
+    get totalCreatorPages() {
+      const sz = Math.max(1, Number(this.creatorPageSize) || 10);
+      return Math.max(1, Math.ceil(this.filteredCreators.length / sz));
+    },
+
+    get paginatedCreators() {
+      const sz = Math.max(1, Number(this.creatorPageSize) || 10);
+      const page = Math.min(Math.max(1, Number(this.creatorPage) || 1), this.totalCreatorPages);
+      return this.filteredCreators.slice((page - 1) * sz, page * sz);
+    },
+
+    get totalDomainPages() {
+      const sz = Math.max(1, Number(this.domainPageSize) || 10);
+      return Math.max(1, Math.ceil(this.filteredDomains.length / sz));
+    },
+
+    get paginatedDomains() {
+      const sz = Math.max(1, Number(this.domainPageSize) || 10);
+      const page = Math.min(Math.max(1, Number(this.domainPage) || 1), this.totalDomainPages);
+      return this.filteredDomains.slice((page - 1) * sz, page * sz);
+    },
+
+    get totalPinPages() {
+      const sz = Math.max(1, Number(this.pinPageSize) || 10);
+      return Math.max(1, Math.ceil(this.filteredPins.length / sz));
+    },
+
+    get paginatedPins() {
+      const sz = Math.max(1, Number(this.pinPageSize) || 10);
+      const page = Math.min(Math.max(1, Number(this.pinPage) || 1), this.totalPinPages);
+      return this.filteredPins.slice((page - 1) * sz, page * sz);
+    },
+
+    watchlistCreatorMeta(item) {
+      const handle = String(item?.entity_key || '').replace(/^@+/, '').trim();
+      const hasStudio = Boolean(item && item.competitor_id && item.creator_profile_status !== 'personal');
+      const opts = {
+        tracked: hasStudio,
+        has_creator_studio: hasStudio,
+        profile_status: item?.creator_profile_status || null
+      };
+      if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorLinkMeta === 'function') {
+        return window.PAE.nav.creatorLinkMeta(handle, opts);
+      }
+      const href = hasStudio ? ('/creators/@' + encodeURIComponent(handle)) : ('https://www.pinterest.com/' + encodeURIComponent(handle) + '/');
+      return { href, isExternal: !hasStudio, target: hasStudio ? null : '_blank', rel: hasStudio ? null : 'noopener noreferrer' };
+    },
+
+    watchlistCreatorExternalHref(username) {
+      if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
+        return window.PAE.nav.creatorHref(username, { external: true });
+      }
+      return this.externalPinterestProfileUrl(username);
+    },
+
+    watchlistDomainHref(domain) {
+      const dom = String(domain || '').trim();
+      if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
+        return window.PAE.nav.domainHref(dom);
+      }
+      return dom ? ('/domains/' + encodeURIComponent(dom)) : '#';
+    },
+
+    watchlistPinHref(item, queryObj = null) {
+      const hasDossier = Boolean(item && (item.pin_has_dossier ?? item.has_dossier));
+      const pinId = String(item?.entity_key || item?.pin_id || '').trim();
+      if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function') {
+        return window.PAE.nav.pinHref(pinId, {
+          hasDossier,
+          ...(queryObj ? { query: queryObj } : {})
+        });
+      }
+      if (!pinId) return '#';
+      if (!hasDossier) return 'https://www.pinterest.com/pin/' + encodeURIComponent(pinId) + '/';
+      return '/pin/' + encodeURIComponent(pinId) + (queryObj && queryObj.tab ? ('?tab=' + encodeURIComponent(queryObj.tab)) : '');
+    },
+
+    watchlistPinIsExternal(item) {
+      return !Boolean(item && (item.pin_has_dossier ?? item.has_dossier));
+    },
+
+    _getFilteredRowsForTab(tab) {
       if (tab === 'domain') return this.filteredDomains;
       if (tab === 'pin') return this.filteredPins;
       return this.filteredCreators;
+    },
+
+    _getVisibleRowsForTab(tab) {
+      if (tab === 'domain') return this.paginatedDomains;
+      if (tab === 'pin') return this.paginatedPins;
+      return this.paginatedCreators;
     },
 
     isRowSelected(tab, id) {
@@ -212,8 +299,8 @@ export function getWatchlistClientBulkJs() {
 
     exportSelectedWatchlistCsv(tab) {
       const selSet = new Set(this.getSelectedIdsForTab(tab).map((x) => String(x)));
-      const visible = this._getVisibleRowsForTab(tab);
-      const rows = selSet.size > 0 ? visible.filter((r) => selSet.has(String(r.id))) : visible;
+      const filtered = this._getFilteredRowsForTab(tab);
+      const rows = selSet.size > 0 ? filtered.filter((r) => selSet.has(String(r.id))) : filtered;
       if (!rows.length) {
         this.showToast('No rows available to export', 'info');
         return;

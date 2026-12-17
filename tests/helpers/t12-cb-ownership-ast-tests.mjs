@@ -140,10 +140,11 @@ export async function runPhase4A8RuleProfileAndOwnershipTests() {
     assert.equal((await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ settings: [1] }) })).statusCode, 400);
     assert.equal((await app.inject({ method: 'PATCH', url: '/api/newborn/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ settings: [1] }) })).statusCode, 404);
 
-    // P2-4: Foreign pin sync (404), foreign creator ID on POST /api/creators (404), foreign expansion route (404)
+    // P2-4: Foreign pin sync (404), foreign creator ID on POST /api/creators (404), missing campaign on expansions/route (400), foreign expansion route (404)
     assert.equal((await app.inject({ method: 'POST', url: '/api/pins/900000000111/sync', headers: WS_HEADERS(2), payload: '{}' })).statusCode, 404);
     assert.equal((await app.inject({ method: 'POST', url: '/api/creators', headers: WS_HEADERS(2), payload: JSON.stringify({ creator_id: 77, username: 'actual_chef' }) })).statusCode, 404);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/expansions/route', headers: WS_HEADERS(2), payload: JSON.stringify({ expansion_ids: [55] }) })).statusCode, 404);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/expansions/route', headers: WS_HEADERS(2), payload: JSON.stringify({ expansion_ids: [55] }) })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/expansions/route', headers: WS_HEADERS(2), payload: JSON.stringify({ expansion_ids: [55], folder_id: 20 }) })).statusCode, 404);
 
     // P2-6: Targeted DELETE /api/newborn/runs supports run_id / run_ids / folder_id and rejects bad IDs (400) / foreign folder (404)
     assert.equal((await app.inject({ method: 'DELETE', url: '/api/newborn/runs?run_id=bad', headers: WS_HEADERS(2) })).statusCode, 400);

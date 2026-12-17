@@ -168,7 +168,10 @@ function formatCreatorPinsListPayload({
         is_vault_serp: Boolean(r.is_vault_serp),
         is_tracked: Boolean(r.is_tracked),
         is_deleted: Boolean(r.is_deleted),
-        deleted_status: r.deleted_status || null
+        is_removed_404: Boolean(r.is_deleted),
+        pin_status: r.pin_status || (r.is_deleted ? 'archived_404' : 'live'),
+        deleted_at: r.deleted_at || null,
+        deleted_status: (r.pin_status && r.pin_status !== 'live') ? r.pin_status : (r.deleted_status || (r.is_deleted ? 'archived_404' : null))
       };
     }),
     total,

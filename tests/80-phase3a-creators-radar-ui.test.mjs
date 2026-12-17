@@ -91,13 +91,15 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     }
     assert.ok(dashHtml.includes('24h velocity refresh'), 'Daily Velocity Pool must use 24h velocity refresh copy');
 
-    // Canonical /creators/@handle links (zero legacy /@handle hrefs in ledger or router pushState)
-    assert.ok(dashHtml.includes(':href="creatorProfileHref(c.username)"'), 'Creators ledger must use canonical creatorProfileHref');
+    // Canonical /creators/@handle links (delegated to window.PAE.nav via getCreatorActionHref, zero legacy /@handle hrefs)
+    assert.ok(dashHtml.includes(':href="getCreatorActionHref(c)"'), 'Creators ledger must use canonical getCreatorActionHref');
     assert.equal(dashHtml.includes(":href=\"'/@' +"), false, 'Creators ledger must not emit legacy /@handle hrefs');
     assert.equal(dashCode.includes("targetPath = '/@'"), false, 'Dashboard router must emit canonical /creators/@handle URLs');
 
     // Live shell formatter verification + Alpine binding audit
     const { rig, app } = makeDashboardRig();
+    assert.equal(app.getCreatorActionHref({ username: '@artisan_baker', is_tracked: true }), '/creators/@artisan_baker');
+    assert.equal(app.getCreatorActionHref({ username: 'mom_pin', is_personal_account: true }), 'https://www.pinterest.com/mom_pin/');
     const F = rig.win.PAEFormatters;
     assert.equal(F.formatNumberSafe(null), '0');
     assert.equal(F.formatNumberSafe(1420), '1,420');

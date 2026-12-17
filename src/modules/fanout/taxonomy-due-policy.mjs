@@ -176,7 +176,7 @@ export function buildSerpSurfaceConditionSql(sql, surface, { dueForScrapeOnly = 
   return sql`(ksp.is_displaced = TRUE OR ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)`;
 }
 
-export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = null, explicitIncludeRelated = undefined } = {}) {
+export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = null, explicitIncludeRelated = undefined, includeStandalone: _ignoredIncludeStandalone = false } = {}) {
   const activeFolderFilter = activeCampaignFolderFilterSql(sql, 'kf');
   const presenceSql = presenceSelectSql(sql, wid);
   const buildSinglePlan = (policy, scopeKey, isFolder = false, presence = null) => (policy.refreshDays === 0
@@ -225,10 +225,6 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
 
   const [wsRows, folderRows] = await Promise.all([
     sql`SELECT ws.extraction_targets AS ws_targets,
-               (SELECT COALESCE(ARRAY_AGG(wk.keyword_id), ARRAY[]::int[])
-                FROM workspace_keywords wk
-                WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE
-                  AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id)) AS standalone_keyword_ids,
                ${presenceSql}
         FROM workspace_settings ws WHERE ws.workspace_id = ${wid} LIMIT 1;`,
     sql`SELECT kf.id AS folder_id, kf.metadata AS folder_meta,
@@ -238,7 +234,6 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
   const wsRow = Array.isArray(wsRows) ? wsRows[0] : null;
   if (isBareDueStubRow(wsRow, ['ws_targets'])) return buildSinglePlan(resolveTaxonomyScopePolicy(null, null, { explicitIncludeRelated }), 0, false);
   const presence = readPresenceFlags(wsRow);
-  const standaloneKeywordIds = parsePositiveIntIds(wsRow?.standalone_keyword_ids);
   const wsPolicy = resolveTaxonomyScopePolicy(null, wsRow?.ws_targets ?? null, { explicitIncludeRelated });
   const includeStandalone = wsPolicy.refreshDays > 0;
   const activeFolderIds = [];
@@ -272,7 +267,6 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
     active: true, reason: 'ok', includeStandalone, wsPolicy, activeFolderIds, activeFolderRefreshDays, activeFolderRelatedIds,
     standaloneIncludeRelated, presence,
     ...(hasFolderKwIds && activeFolderIds.length > 0 ? { activeFolderKeywordIds: Array.from(activeFolderKwIdSet) } : {}),
-    ...(standaloneKeywordIds !== null ? { standaloneKeywordIds } : {}),
     scopeAnnDaysMap, minKwRefreshDays: minKwRefreshDays || 7, minAnnMappedDays: minAnnMappedDays || 60,
     unmappedRetryDays: wsPolicy.unmappedRetryDays, minAnnotationPins: wsPolicy.minAnnotationPins,
     includeRelated: standaloneIncludeRelated || activeFolderRelatedIds.length > 0
@@ -401,14 +395,7 @@ export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, pl
     }
   }
   if (plan?.includeStandalone) {
-    const hasStandaloneKws = Array.isArray(plan.standaloneKeywordIds);
     const wsCoreParts = [];
-    if ((wantSerp || (wantRelated && standaloneRel)) && (!hasStandaloneKws || plan.standaloneKeywordIds.length > 0)) {
-      const wsSerpCond = effSurf === 'related' ? sql`TRUE` : serpCondSql;
-      wsCoreParts.push(hasStandaloneKws
-        ? buildFlatSerpKwBranchSql(sql, { scopeKeySql: sql`0::int`, wid, keywordIds: plan.standaloneKeywordIds, condSql: wsSerpCond, notIgnoredSql })
-        : sql`(SELECT 0::int AS scope_key, ksp.pin_id FROM workspace_keywords wk JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND ${wsSerpCond} AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`);
-    }
     if ((wantNewborn || (wantRelated && standaloneRel)) && hasNewborn) {
       wsCoreParts.push(buildNewbornPinsBranchSql(sql, { scopeKeySql: sql`0::int`, wid, extraCondSql: sql`wnp.folder_id IS NULL` }));
     }

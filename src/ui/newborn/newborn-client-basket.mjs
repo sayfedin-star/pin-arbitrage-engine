@@ -100,13 +100,28 @@ export function getNewbornClientBasketJs() {
           this.campaignModalFromCluster = this._areKeywordsFromActiveCluster(clean);
           const defaultSeedName = this.decodeText(this.activeCluster?.seed_keyword || this.huntInput || clean[0] || 'New Campaign').trim();
           this.basketCampaignForm.newName = defaultSeedName.slice(0, 60);
+          const folders = Array.isArray(this.foldersList) ? this.foldersList : [];
           if (this.scopedFolderId) {
             this.basketCampaignForm.mode = 'existing';
             this.basketCampaignForm.existingFolderId = String(this.scopedFolderId);
-          } else if (!this.basketCampaignForm.existingFolderId && this.foldersList.length > 0) {
-            this.basketCampaignForm.existingFolderId = String(this.foldersList[0].id);
+          } else if (folders.length > 0) {
+            this.basketCampaignForm.mode = 'existing';
+            const cur = String(this.basketCampaignForm.existingFolderId || '').trim();
+            const exists = cur && folders.some((f) => String(f.id) === cur);
+            this.basketCampaignForm.existingFolderId = exists ? cur : String(folders[0].id);
+          } else {
+            this.basketCampaignForm.mode = 'new';
+            this.basketCampaignForm.existingFolderId = '';
           }
           this.basketCampaignModalOpen = true;
+        },
+
+        isBasketCampaignFormValid() {
+          if (this.basketCampaignForm.mode === 'new') {
+            return Boolean(String(this.basketCampaignForm.newName || '').trim());
+          }
+          const fid = Number(this.basketCampaignForm.existingFolderId);
+          return Number.isInteger(fid) && fid > 0;
         },
 
         openBasketCampaignModal() {
@@ -145,9 +160,13 @@ export function getNewbornClientBasketJs() {
               if (!createdId) throw new Error('Failed to create target campaign.');
               folderId = createdId;
               await this.loadFoldersList();
-            } else if (this.basketCampaignForm.mode === 'existing') {
+            } else {
               const rawExisting = String(this.basketCampaignForm.existingFolderId || '').trim();
-              folderId = rawExisting ? Number(rawExisting) : null;
+              const parsedId = rawExisting ? Number(rawExisting) : 0;
+              if (!Number.isInteger(parsedId) || parsedId <= 0) {
+                throw new Error('Select a target campaign before saving.');
+              }
+              folderId = parsedId;
             }
             const extractNewborn = Boolean(this.basketCampaignForm.extractNewbornPins !== false);
             const alreadyExpandedInCluster = this._areKeywordsFromActiveCluster(keywords);
@@ -181,7 +200,7 @@ export function getNewbornClientBasketJs() {
             const shouldClearBasket = this.campaignModalFromBasket === true;
             this.campaignModalKeywords = [];
             if (shouldClearBasket) this.clearBasket();
-            this.toast('Queued intake for ' + keywords.length + ' keyword(s)' + (folderId ? ' in Campaign' : ' (Ungrouped)'), 'success');
+            this.toast('Queued intake for ' + keywords.length + ' keyword(s) in Campaign', 'success');
           } catch (err) {
             this.toast('Campaign save failed: ' + err.message, 'error');
           } finally {

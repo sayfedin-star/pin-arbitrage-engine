@@ -251,6 +251,7 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
           FROM ws_admitted_pins wap
           JOIN universal_master_pins ump ON ump.pin_id = wap.pin_id
           WHERE ${livePinSql}
+            AND ump.deleted_at IS NULL
             AND COALESCE(ump.is_linkless, FALSE) = FALSE
             AND ump.clean_domain IS NOT NULL
             AND ump.clean_domain <> ''

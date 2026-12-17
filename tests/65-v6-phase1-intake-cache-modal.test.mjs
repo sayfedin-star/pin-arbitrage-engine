@@ -108,6 +108,13 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
       await withMockedGlobalFetch(partFetch, async () => {
         for (const [url, payload] of [
           ['/api/keywords', { keyword: 'oak shelf' }], ['/api/keywords/intake', { keywords: ['oak bench'] }],
+          ['/api/keywords/expansions/route', { expansion_ids: [301], routing_status: 'tracked_keyword' }]
+        ]) {
+          const r400 = await app.inject({ method: 'POST', url, headers: AUTH_HDR, payload });
+          assert.deepEqual([r400.statusCode, r400.json().code], [400, 'CAMPAIGN_REQUIRED']);
+        }
+        for (const [url, payload] of [
+          ['/api/keywords', { keyword: 'oak shelf', folder_id: 7 }], ['/api/keywords/intake', { keywords: ['oak bench'], folder_id: 7 }],
           ['/api/folders/7/items', { keywords: ['oak mirror'] }],
           ['/api/keywords/expansions/route', { expansion_ids: [301], routing_status: 'tracked_keyword', folder_id: 7 }]
         ]) {
@@ -128,10 +135,11 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     // S6-4: intake-orchestrator parses '0'/'false'/'FALSE' booleans cleanly
     const zeroDispatchSql = createMockSql((q, vals) => {
       if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25, execution_mode: 'fleet', pin_graph_rules: {}, extraction_targets: {} }];
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Camp 7', metadata: {} }];
       if (/INSERT INTO tracked_keywords/i.test(q)) return JSON.parse(vals.find((v) => typeof v === 'string' && v.trim().startsWith('[')) || '[]').map((x) => ({ id: 701, keyword: x.keyword, canonical_keyword: 'bool-check', category: 'General', metadata: {}, was_inserted: true }));
       return [];
     });
-    const boolRes = await runModularKeywordIntake(zeroDispatchSql, { workspaceId: 1, keywords: ['bool check'], run_expansion: '0', run_serp: 'FALSE', extract_newborn_pins: ' false ', env: {} });
+    const boolRes = await runModularKeywordIntake(zeroDispatchSql, { workspaceId: 1, folderId: 7, keywords: ['bool check'], run_expansion: '0', run_serp: 'FALSE', extract_newborn_pins: ' false ', env: {} });
     assert.deepEqual([boolRes.expansions_summary.enabled, boolRes.serp_results.length, boolRes.newborn_run], [false, 0, null]);
   });
 

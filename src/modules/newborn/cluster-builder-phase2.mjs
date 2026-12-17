@@ -207,7 +207,8 @@ export async function enrichClusterRemainingVolumes(sql, clusterId, options = {}
 
   const reMerged = mergeClusterKeywordEntries(currentKeywords, {
     excludeTerms: Array.isArray(existing.exclude_terms) ? existing.exclude_terms : [],
-    decodeText: false
+    decodeText: false,
+    l1Interest: existing.l1_interest || 'all'
   });
   let updatedIdeaPage = existing.idea_page && typeof existing.idea_page === 'object' ? existing.idea_page : {};
   const seedTerm = normalizeClusterTerm(existing.seed_keyword);

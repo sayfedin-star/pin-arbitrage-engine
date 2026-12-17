@@ -21,6 +21,15 @@ import {
   resolveLinkedWatchedDomains
 } from './watchlist-helpers.mjs';
 
+function parseValidIsoTimestamp(raw) {
+  if (!raw) return null;
+  if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? raw.toISOString() : null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
 function appendCampaign(map, key, entry) {
   if (!key || !entry || !Number.isInteger(entry.folder_id) || entry.folder_id <= 0) return;
   if (!map.has(key)) map.set(key, []);
@@ -305,10 +314,19 @@ export function formatWatchlistListItem(
       actEntry?.ts ?? creatorMeta.last_pin_save_time ?? null,
       { source: actEntry?.source ?? (creatorMeta.last_pin_save_time ? 'metadata' : null) }
     );
-    const profStatus = String(creatorMeta.profile_status || '').trim().toLowerCase();
+    const rawProfileStatusCol = r.creator_profile_status != null ? String(r.creator_profile_status).trim().toLowerCase() : '';
+    const hasIndexedProfileStatus = rawProfileStatusCol === 'active' || rawProfileStatusCol === 'personal' || rawProfileStatusCol === 'removed_404';
+    const legacyMetaStatus = String(creatorMeta.profile_status || '').trim().toLowerCase();
     const rawActStatus = r.creator_activity_status ? String(r.creator_activity_status).trim() : null;
-    const isRemoved404 = String(rawActStatus || '').toLowerCase() === 'removed_404'
-      || ['removed_404', 'not_found', 'gone'].includes(profStatus);
+    const isRemoved404 = hasIndexedProfileStatus
+      ? (rawProfileStatusCol === 'removed_404' || String(rawActStatus || '').toLowerCase() === 'removed_404')
+      : (String(rawActStatus || '').toLowerCase() === 'removed_404' || ['removed_404', 'not_found', 'gone'].includes(legacyMetaStatus));
+    const creatorProfileStatus = isRemoved404
+      ? 'removed_404'
+      : (rawProfileStatusCol === 'personal' ? 'personal' : (rawProfileStatusCol || (r.competitor_id != null ? 'active' : null)));
+    const creatorDeletedAt = isRemoved404
+      ? parseValidIsoTimestamp(r.creator_deleted_at || creatorMeta.removed_at || creatorMeta.unavailable_since || null)
+      : parseValidIsoTimestamp(r.creator_deleted_at || null);
 
     return {
       ...base,
@@ -327,18 +345,20 @@ export function formatWatchlistListItem(
       creator_total_pins: parseOptionalNum(r.creator_total_pins),
       creator_total_boards: parseOptionalNum(r.creator_total_boards),
       creator_follower_count: parseOptionalNum(r.creator_follower_count),
-      creator_delta_reach_24h: rawDeltaReach !== null ? sanitizeStoredCeilingDelta(creatorMonthlyReach, rawDeltaReach) : null,
-      creator_delta_views_24h: rawDeltaViews !== null ? sanitizeStoredCeilingDelta(creatorProfileViews, rawDeltaViews) : null,
-      creator_reach_delta_7d: rawReach7d !== null ? sanitizeStoredCeilingDelta(creatorMonthlyReach, rawReach7d) : null,
-      creator_views_delta_7d: rawViews7d !== null ? sanitizeStoredCeilingDelta(creatorProfileViews, rawViews7d) : null,
-      creator_delta_pins_24h: parseOptionalNum(r.creator_delta_pins_24h),
-      creator_delta_boards_24h: parseOptionalNum(r.creator_delta_boards_24h),
+      creator_delta_reach_24h: isRemoved404 ? null : (rawDeltaReach !== null ? sanitizeStoredCeilingDelta(creatorMonthlyReach, rawDeltaReach) : null),
+      creator_delta_views_24h: isRemoved404 ? null : (rawDeltaViews !== null ? sanitizeStoredCeilingDelta(creatorProfileViews, rawDeltaViews) : null),
+      creator_reach_delta_7d: isRemoved404 ? null : (rawReach7d !== null ? sanitizeStoredCeilingDelta(creatorMonthlyReach, rawReach7d) : null),
+      creator_views_delta_7d: isRemoved404 ? null : (rawViews7d !== null ? sanitizeStoredCeilingDelta(creatorProfileViews, rawViews7d) : null),
+      creator_delta_pins_24h: isRemoved404 ? null : parseOptionalNum(r.creator_delta_pins_24h),
+      creator_delta_boards_24h: isRemoved404 ? null : parseOptionalNum(r.creator_delta_boards_24h),
       creator_last_pin_at: activity.last_pin_at,
       creator_last_pin_source: activity.source,
       creator_activity_days: activity.days,
       creator_activity_bucket: activity.bucket,
       creator_activity_label: activity.label,
       creator_activity_status: rawActStatus,
+      creator_profile_status: creatorProfileStatus,
+      creator_deleted_at: creatorDeletedAt,
       creator_is_removed_404: isRemoved404,
       creator_last_synced_at: r.creator_last_synced_at || null,
       display_label: decodedCreatorName || entityKey
@@ -357,20 +377,31 @@ export function formatWatchlistListItem(
     const hasDossier = r.pin_has_dossier !== undefined
       ? Boolean(r.pin_has_dossier)
       : Boolean(r.has_dossier !== undefined ? r.has_dossier : (r.pin_title != null || r.pin_save_count != null || r.pin_image_url != null));
+    const rawPinStatus = r.pin_status != null ? String(r.pin_status).trim().toLowerCase() : '';
+    const pinIsRemoved404 = Boolean(
+      (rawPinStatus && rawPinStatus !== 'live') ||
+      r.pin_is_removed_404 === true ||
+      (!rawPinStatus && r.pin_deleted_at != null)
+    );
+    const pinStatus = rawPinStatus || (pinIsRemoved404 ? 'archived_404' : (hasDossier ? 'live' : null));
+    const pinDeletedAt = pinIsRemoved404 ? parseValidIsoTimestamp(r.pin_deleted_at || null) : null;
     return {
       ...base,
       has_dossier: hasDossier,
       last_swept_at: lastSweptAt,
       related_count: relatedCount,
       pin_related_count: relatedCount,
+      pin_status: pinStatus,
+      pin_deleted_at: pinDeletedAt,
+      pin_is_removed_404: pinIsRemoved404,
       pin_title: decodedTitle,
       pin_image_url: cleanPinImage,
       pin_save_count: parseOptionalNum(r.pin_save_count),
       pin_repin_count: parseOptionalNum(r.pin_repin_count),
-      pin_daily_save_velocity: parseOptionalNum(r.pin_daily_save_velocity),
-      pin_daily_repin_velocity: parseOptionalNum(r.pin_daily_repin_velocity),
-      pin_delta_saves_24h: parseOptionalNum(r.pin_delta_saves_24h),
-      pin_delta_repins_24h: parseOptionalNum(r.pin_delta_repins_24h),
+      pin_daily_save_velocity: pinIsRemoved404 ? null : parseOptionalNum(r.pin_daily_save_velocity),
+      pin_daily_repin_velocity: pinIsRemoved404 ? null : parseOptionalNum(r.pin_daily_repin_velocity),
+      pin_delta_saves_24h: pinIsRemoved404 ? null : parseOptionalNum(r.pin_delta_saves_24h),
+      pin_delta_repins_24h: pinIsRemoved404 ? null : parseOptionalNum(r.pin_delta_repins_24h),
       pin_domain: r.pin_domain || '',
       display_label: decodedTitle || entityKey
     };

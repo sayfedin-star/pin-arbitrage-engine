@@ -6,9 +6,19 @@
  */
 
 import { toNullableNumber, toNullableInt } from '../../lib/validators.mjs';
-import { jsonbParam } from '../../db/client.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { MAX_INTAKE_KEYWORDS } from './intake-helpers.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  parsePositiveWorkspaceId,
+  invalidateWorkspaceCache
+} from '../workspaces/context.mjs';
+import {
+  MAX_INTAKE_KEYWORDS,
+  parseCampaignSelectionInputs,
+  createCampaignRequiredError,
+  findOrCreateCampaignFolderTx
+} from './intake-helpers.mjs';
 import {
   VALID_EXPANSION_SOURCE_TYPES,
   SOURCE_TYPE_SET,
@@ -261,7 +271,7 @@ export async function listKeywordExpansions(sql, {
 
 export async function routeKeywordExpansions(sql, {
   workspaceId = DEFAULT_WORKSPACE_ID, expansionIds = [], routingStatus = 'tracked_keyword',
-  folderId = null, trackedKeywordId = null, env = null, ctx = null,
+  folderId = null, newFolderName = null, new_folder_name = null, trackedKeywordId = null, env = null, ctx = null,
   runKeywordIntakeFn = null, intakeOptions = null
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -278,7 +288,15 @@ export async function routeKeywordExpansions(sql, {
   )).sort((a, b) => a - b);
   if (ids.length === 0) return { updated_count: 0 };
 
-  const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  const { parsedFolderId: fid, cleanNewFolderName } = parseCampaignSelectionInputs({
+    folderId,
+    new_folder_name: new_folder_name ?? newFolderName ?? intakeOptions?.new_folder_name ?? intakeOptions?.newFolderName ?? null
+  });
+  if (status === 'tracked_keyword' && !fid && !cleanNewFolderName) {
+    throw createCampaignRequiredError(
+      'Campaign selection is required when routing expansions as tracked_keyword: provide a valid folder_id or a non-empty new_folder_name.'
+    );
+  }
   const kwId = Number.isInteger(Number(trackedKeywordId)) && Number(trackedKeywordId) > 0 ? Number(trackedKeywordId) : null;
 
   const ownedRows = await sql`
@@ -298,7 +316,6 @@ export async function routeKeywordExpansions(sql, {
     const termEntries = ownedRows.map((row) => ({
       id: Number(row.id),
       term: cleanTermText(row.expanded_term || '', 240).toLowerCase(),
-      folderId: Number.isInteger(Number(row.folder_id)) && Number(row.folder_id) > 0 ? Number(row.folder_id) : null,
       country: row.country ? normalizeCountryCode(row.country) : null
     }));
     const uniqueTerms = Array.from(new Set(termEntries.map((e) => e.term).filter((t) => t.length >= 2)));
@@ -308,11 +325,6 @@ export async function routeKeywordExpansions(sql, {
       err.code = 'BAD_REQUEST';
       throw err;
     }
-    const distinctFids = new Set(termEntries.map((e) => e.folderId));
-    const sharedExpansionFolderId = (distinctFids.size === 1 && !distinctFids.has(null))
-      ? Array.from(distinctFids)[0]
-      : null;
-    const targetFolderId = fid ?? sharedExpansionFolderId ?? null;
     const distinctCountries = new Set(termEntries.map((e) => e.country).filter(Boolean));
     const sharedCountry = distinctCountries.size === 1 ? Array.from(distinctCountries)[0] : 'US';
     const targetCountry = intakeOptions?.country || sharedCountry || 'US';
@@ -322,12 +334,17 @@ export async function routeKeywordExpansions(sql, {
       ...(intakeOptions && typeof intakeOptions === 'object' ? intakeOptions : {}),
       keywords: uniqueTerms,
       workspaceId: wid,
-      folderId: targetFolderId,
-      folder_id: targetFolderId,
+      folderId: fid,
+      folder_id: fid,
+      ...(cleanNewFolderName ? { new_folder_name: cleanNewFolderName } : {}),
       country: targetCountry,
       env,
       ctx
     });
+
+    const effectiveFolderId = fid ?? (Number.isInteger(Number(intakeResult?.folder_id)) && Number(intakeResult.folder_id) > 0
+      ? Number(intakeResult.folder_id)
+      : null);
 
     const kwByLower = new Map();
     const kwBySlug = new Map();
@@ -350,7 +367,7 @@ export async function routeKeywordExpansions(sql, {
       UPDATE keyword_expansions ke
       SET
         routing_status = ${status},
-        folder_id = COALESCE(${targetFolderId}::int, ke.folder_id),
+        folder_id = COALESCE(${effectiveFolderId}::int, ke.folder_id),
         tracked_keyword_id = COALESCE(u.tracked_keyword_id, ${kwId}::int, ke.tracked_keyword_id),
         updated_at = NOW()
       FROM jsonb_to_recordset(${jsonbParam(sql, rowUpdates)}) AS u(id bigint, tracked_keyword_id int)
@@ -363,22 +380,38 @@ export async function routeKeywordExpansions(sql, {
     ));
     return {
       updated_count: Array.isArray(updated) && updated.length > 0 ? updated.length : rowUpdates.length,
-      folder_id: targetFolderId,
+      folder_id: effectiveFolderId,
       tracked_keyword_ids: trackedKeywordIds,
       intake: intakeResult
     };
   }
 
-  const updated = await sql`
-    UPDATE keyword_expansions
-    SET
-      routing_status = ${status},
-      folder_id = COALESCE(${fid}::int, folder_id),
-      tracked_keyword_id = COALESCE(${kwId}::int, tracked_keyword_id),
-      updated_at = NOW()
-    WHERE workspace_id = ${wid}
-      AND id = ANY(${ids}::bigint[])
-    RETURNING id;
-  `;
-  return { updated_count: Array.isArray(updated) ? updated.length : 0 };
+  let effectiveFid = fid;
+  let createdFolder = false;
+  const updated = await runInTx(sql, async (tx) => {
+    if (status === 'tracked_keyword' && !effectiveFid && cleanNewFolderName) {
+      const folderRes = await findOrCreateCampaignFolderTx(tx, { workspaceId: wid, name: cleanNewFolderName });
+      effectiveFid = Number(folderRes.folder.id);
+      createdFolder = folderRes.created;
+    }
+    return await tx`
+      UPDATE keyword_expansions
+      SET
+        routing_status = ${status},
+        folder_id = COALESCE(${effectiveFid}::int, folder_id),
+        tracked_keyword_id = COALESCE(${kwId}::int, tracked_keyword_id),
+        updated_at = NOW()
+      WHERE workspace_id = ${wid}
+        AND id = ANY(${ids}::bigint[])
+      RETURNING id;
+    `;
+  });
+  if (createdFolder && effectiveFid) {
+    invalidateFolderCache(effectiveFid, wid);
+    invalidateWorkspaceCache(sql);
+  }
+  return {
+    updated_count: Array.isArray(updated) ? updated.length : 0,
+    ...(effectiveFid !== null ? { folder_id: effectiveFid } : {})
+  };
 }

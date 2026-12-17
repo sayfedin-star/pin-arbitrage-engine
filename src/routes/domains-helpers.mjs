@@ -88,7 +88,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
         END AS dom
       FROM workspace_watchlist ww
       JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
-      WHERE ww.workspace_id = ${numericWid} AND ww.entity_type = 'pin' AND ${livePinSql};
+      WHERE ww.workspace_id = ${numericWid} AND ww.entity_type = 'pin' AND ${livePinSql} AND ump.deleted_at IS NULL;
     `),
     runSafe('folder_pinned_domains', sql`
       SELECT DISTINCT LOWER(TRIM(fpd.domain)) AS dom
@@ -105,7 +105,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
         END AS dom
       FROM campaign_tracked_pins ctp
       JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
-      WHERE ctp.workspace_id = ${numericWid} AND ctp.is_active = TRUE AND ${livePinSql};
+      WHERE ctp.workspace_id = ${numericWid} AND ctp.is_active = TRUE AND ${livePinSql} AND ump.deleted_at IS NULL;
     `),
     runSafe('keyword_serp_positions', sql`
       SELECT DISTINCT
@@ -118,6 +118,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.workspace_id = ${numericWid}
         AND ${livePinSql}
+        AND ump.deleted_at IS NULL
         AND (
           EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${numericWid})
           OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${numericWid} AND wk.keyword_id = ksp.keyword_id)
@@ -133,7 +134,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
         END AS dom
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      WHERE wnp.workspace_id = ${numericWid} AND wnp.stage <> 'discarded' AND ${livePinSql};
+      WHERE wnp.workspace_id = ${numericWid} AND wnp.stage <> 'discarded' AND ${livePinSql} AND ump.deleted_at IS NULL;
     `),
     runSafe('workspace_creator_tracked_pins', sql`
       SELECT DISTINCT
@@ -144,7 +145,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
         END AS dom
       FROM workspace_creator_tracked_pins wctp
       JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
-      WHERE wctp.workspace_id = ${numericWid} AND wctp.is_active = TRUE AND ${livePinSql};
+      WHERE wctp.workspace_id = ${numericWid} AND wctp.is_active = TRUE AND ${livePinSql} AND ump.deleted_at IS NULL;
     `)
   ]);
 
@@ -185,6 +186,7 @@ export async function queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDoma
       OR EXISTS (
         SELECT 1 FROM universal_master_pins ump
         WHERE ${livePinSql}
+          AND ump.deleted_at IS NULL
           AND (
             (${isOrganic}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
             OR (${!isOrganic}::boolean AND ump.clean_domain IN (${targetDomain}, ${wwwDomain}))

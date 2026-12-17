@@ -203,7 +203,7 @@ function getDomainsStudioSecondaryTabsHtml() {
                         <a :href="getCreatorHref(acc.username)" class="${actBtn} bg-slate-100 dark:bg-slate-800 pae-num gap-1"><span>Profile</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
                       </template>
                       <template x-if="isCreatorExternalNav(acc.username, acc, 'account')">
-                        <a :href="externalPinterestProfileUrl(acc.username)" target="_blank" rel="noopener noreferrer" class="${actBtn} bg-slate-100 dark:bg-slate-800 pae-num gap-1"><span>Pinterest</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                        <a :href="getCreatorNavHref(acc.username, acc, 'account')" target="_blank" rel="noopener noreferrer" class="${actBtn} bg-slate-100 dark:bg-slate-800 pae-num gap-1"><span>Pinterest</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
                       </template>
                     </div>
                   </div>
@@ -212,7 +212,7 @@ function getDomainsStudioSecondaryTabsHtml() {
                     <div class="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-1.5 flex-wrap text-xs pae-num">
                       <span class="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 font-semibold"><i data-lucide="git-fork" class="w-3.5 h-3.5 shrink-0 text-slate-500" aria-hidden="true"></i><span>Sister Domains:</span></span>
                       <template x-for="sd in acc.sister_domains" :key="sd.domain">
-                        <span class="pae-badge px-2 text-xs font-normal" x-text="sd.domain + ' (' + sd.pins_count + ' pins)'"></span>
+                        <a :href="getDomainDossierHref(sd.domain)" @click.stop="onOpenDossierLinkClick($event, sd.domain)" class="pae-badge px-2 text-xs font-normal hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" x-text="sd.domain + ' (' + sd.pins_count + ' pins)'"></a>
                       </template>
                     </div>
                   </template>

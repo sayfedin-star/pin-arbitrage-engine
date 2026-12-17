@@ -133,7 +133,7 @@ export function getSettingsCoreCardsHtml() {
           ${renderToggleCard({
             id: 'set-auto-track-creators',
             title: 'Auto-Track SERP Creators',
-            desc: 'Automatically link active SERP creators into Campaign Creators for daily metrics-only tracking without adding them to Watchlist. Inactive (0, 0) and (1, 1) accounts are pruned automatically while retaining their pins.',
+            desc: 'Automatically link active SERP creators into Campaign Creators for daily metrics-only tracking without adding them to Watchlist. Personal accounts and (0, 0) / (1, 1) shells are gated before insert while retaining their pins; tracked 404 accounts are preserved as Removed · 404 tombstones.',
             model: 'form.auto_track_serp_creators',
             defaultOn: true,
             pad: 'p-3.5'
@@ -280,7 +280,7 @@ export function getSettingsCoreCardsHtml() {
               <option value="personalized">Personalized Graph (RelatedModules)</option>
               <option value="both">Dual Merge (SEO + Personalized)</option>
             </select>
-            <p id="pg-engine-mode-hint" class="text-[11px] pae-muted mt-1">SEO Pure Match prioritizes higher external-link density and cleaner topical overlap across Related Pins, Visual Lens, and Deep Graph crawls.</p>
+            <p id="pg-engine-mode-hint" class="text-[11px] pae-muted mt-1">SEO Pure Match prioritizes higher external-link density and cleaner topical overlap across Related Pins and Deep Graph crawls.</p>
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -302,7 +302,7 @@ export function getSettingsCoreCardsHtml() {
                 <option value="all">All Thresholds (AND)</option>
                 <option value="any">Any Threshold (OR)</option>
               </select>
-              <p id="pg-match-mode-hint" class="text-[10px] pae-muted mt-1">Default AND: Max Pin Age AND Min Saves AND Min Re-pins.</p>
+              <p id="pg-match-mode-hint" class="text-[10px] pae-muted mt-1" x-text="form.pin_graph_rules.match_mode === 'any' ? 'Requires EITHER Min Saves OR Min Re-pins (Max Pin Age &amp; Linkless gates always apply).' : 'Requires BOTH Min Saves AND Min Re-pins (within Max Pin Age &amp; Linkless gates).'">Requires BOTH Min Saves AND Min Re-pins (within Max Pin Age &amp; Linkless gates).</p>
             </div>
             <div>
               <label for="pg-max-pages" class="${LBL}">Max Graph Pages</label>

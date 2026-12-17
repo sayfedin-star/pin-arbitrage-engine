@@ -1,6 +1,6 @@
 /**
  * Keywords Client App — SERP Pin Formatting, Scope Deduplication, Filtering,
- * Visual Lens, Downloads & SVG Trajectory Helpers (<= 430 LOC)
+ * Visual Tags, Clipboard & SVG Trajectory Helpers (<= 430 LOC)
  */
 
 export function getKeywordsClientSerpFilterMembers() {

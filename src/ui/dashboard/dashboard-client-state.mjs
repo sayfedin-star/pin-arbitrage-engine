@@ -212,17 +212,31 @@ export function getDashboardClientStateMembers() {
         },
 
         getCreatorActionHref(creatorOrHandle, subPath) {
-          if (subPath) return this.creatorProfileHref(creatorOrHandle, subPath);
           const isObj = Boolean(creatorOrHandle && typeof creatorOrHandle === 'object');
           const handle = this.cleanHandle(isObj ? (creatorOrHandle.username || creatorOrHandle.handle || '') : creatorOrHandle);
           if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
+            const isPersonal = isObj ? Boolean(creatorOrHandle.is_personal_account || creatorOrHandle.profile_status === 'personal') : false;
+            const isTracked = isObj
+              ? Boolean(
+                  !isPersonal && (
+                    creatorOrHandle.is_tracked ||
+                    creatorOrHandle.is_linked ||
+                    creatorOrHandle.competitor_id ||
+                    creatorOrHandle.is_watchlisted ||
+                    creatorOrHandle.has_creator_studio
+                  )
+                )
+              : true;
             return window.PAE.nav.creatorHref(creatorOrHandle, {
               folderId: this.scopedFolderId || this.folderFilter || null,
-              tracked: isObj ? Boolean(creatorOrHandle.is_tracked || creatorOrHandle.is_linked || creatorOrHandle.competitor_id || creatorOrHandle.is_watchlisted) : true,
-              is_personal_account: isObj ? Boolean(creatorOrHandle.is_personal_account || creatorOrHandle.profile_status === 'personal') : false
+              subPath: subPath || '',
+              tracked: isTracked,
+              has_creator_studio: isTracked,
+              is_personal_account: isPersonal,
+              profile_status: isObj ? (creatorOrHandle.profile_status || null) : null
             });
           }
-          return this.creatorProfileHref(handle);
+          return this.creatorProfileHref(handle, subPath);
         },
 
         isCreatorExternalLink(creatorOrHandle) {
@@ -234,13 +248,17 @@ export function getDashboardClientStateMembers() {
         },
 
         getDomainActionHref(domOrObj, hasDossier) {
+          const dom = typeof domOrObj === 'object' && domOrObj ? String(domOrObj.clean_domain || domOrObj.domain || '') : String(domOrObj || '');
+          if (hasDossier === false) {
+            return dom ? this.safeUrl('https://' + dom.replace(/^https?:\\/\\//i, '')) : '#';
+          }
           if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
             return window.PAE.nav.domainHref(domOrObj, {
               folderId: this.scopedFolderId || this.folderFilter || null,
+              campaignScoped: Boolean(this.scopedFolderId),
               hasDossier: Boolean(hasDossier)
             });
           }
-          const dom = typeof domOrObj === 'object' && domOrObj ? String(domOrObj.domain || '') : String(domOrObj || '');
           return hasDossier ? ('/domains/' + encodeURIComponent(dom)) : (dom ? ('https://' + dom) : '#');
         },
 

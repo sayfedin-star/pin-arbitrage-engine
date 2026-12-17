@@ -350,8 +350,8 @@ ${renderIdeaPageStripHtml()}
       <div role="tablist" aria-label="Discovery Studio tabs" class="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border pae-border self-start flex-wrap">
         ${renderStudioTab('trends', 'trending-up', 'Trends Explorer')}
         ${renderStudioTab('cluster', 'network', '4-Source Cluster Builder', `<template x-if="activeCluster"><span class="px-1.5 py-0.5 rounded text-[10px] pae-num bg-slate-200/80 dark:bg-slate-700 text-slate-800 dark:text-slate-100" x-text="activeCluster.keyword_count || (activeCluster.keywords || []).length"></span></template>`)}
-        ${renderStudioTab('results', 'sparkles', 'Golden Pins Results', `<span class="px-1.5 py-0.5 rounded text-[10px] pae-num bg-slate-200/80 dark:bg-slate-700 text-slate-800 dark:text-slate-100" x-text="candidatesTotal"></span>`)}
-        ${renderStudioTab('history', 'history', 'Past Hunts', `<span class="px-1.5 py-0.5 rounded text-[10px] pae-num bg-slate-200/80 dark:bg-slate-700 text-slate-800 dark:text-slate-100" x-text="runs.length"></span>`)}
+        ${renderStudioTab('results', 'sparkles', 'Golden Pins Results', `<span class="px-1.5 py-0.5 rounded text-[10px] pae-num bg-slate-200/80 dark:bg-slate-700 text-slate-800 dark:text-slate-100" x-text="formatNullableCount(candidatesLoaded ? candidatesTotal : (overview?.counts?.golden_pins_count ?? null))"></span>`)}
+        ${renderStudioTab('history', 'history', 'Past Hunts', `<span class="px-1.5 py-0.5 rounded text-[10px] pae-num bg-slate-200/80 dark:bg-slate-700 text-slate-800 dark:text-slate-100" x-text="formatNullableCount(runsLoaded ? runsTotal : null)"></span>`)}
       </div>
 
       <div class="flex items-center gap-3 flex-wrap text-xs pae-num pae-muted">
@@ -360,8 +360,8 @@ ${renderIdeaPageStripHtml()}
                 class="disabled:opacity-50 cursor-pointer hover:text-slate-900 dark:hover:text-slate-100">
           Basket: <strong class="pae-text" x-text="clusterBasket.length"></strong>
         </button>
-        <span>Golden Pins: <strong class="pae-text" x-text="formatNullableCount(overview?.counts?.golden_pins_count ?? candidatesTotal)"></strong></span>
-        <span>No Link: <strong class="pae-text" x-text="formatNullableCount(overview?.counts?.linkless_vacuum_count ?? 0)"></strong></span>
+        <span>Golden Pins: <strong class="pae-text" x-text="formatNullableCount(overview?.counts?.golden_pins_count ?? (candidatesLoaded ? candidatesTotal : null))"></strong></span>
+        <span>No Link: <strong class="pae-text" x-text="formatNullableCount(overview?.counts?.linkless_vacuum_count ?? null)"></strong></span>
       </div>
     </div>
   `;

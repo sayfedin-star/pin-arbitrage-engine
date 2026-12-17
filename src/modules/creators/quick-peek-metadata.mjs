@@ -158,7 +158,6 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
   const isRemoved404 = Boolean(
     colStatus === 'removed_404' ||
     profileRow?.activity_status === 'removed_404' ||
-    ['removed_404', 'not_found', 'gone'].includes(String(profMeta.profile_status || '').toLowerCase()) ||
     nonBizCache?.classification === 'not_found'
   );
   const isDeadShell = !isRemoved404 && nonBizCache?.classification === 'dead_shell';

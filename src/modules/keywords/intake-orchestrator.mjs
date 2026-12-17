@@ -9,14 +9,16 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
+import { runInTx } from '../../db/client.mjs';
+import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
   getWorkspaceSettingsBundle,
   parsePositiveWorkspaceId,
-  buildRelatedPinsStatus
+  buildRelatedPinsStatus,
+  invalidateWorkspaceCache
 } from '../workspaces/context.mjs';
-import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { mergeCampaignPinGraphRules } from '../related-pins/rule-evaluator.mjs';
 import { batchRegisterKeywords, clampSerpTopN } from './settings.mjs';
 import { fetchKeywordTypeahead } from './typeahead.mjs';
@@ -35,7 +37,11 @@ import { checkPinterestCircuitBreaker, createHttpError } from '../../http/securi
 import {
   normalizeIntakeKeywordList,
   generateIntakeBatchId,
-  resolveEnabledOverride
+  resolveEnabledOverride,
+  parseCampaignSelectionInputs,
+  createCampaignRequiredError,
+  findCampaignFolderByName,
+  findOrCreateCampaignFolderTx
 } from './intake-helpers.mjs';
 import {
   executeIntakeSerpAndFleetDispatch,
@@ -73,16 +79,21 @@ export async function runModularKeywordIntake(sql, options = {}) {
     throw createHttpError(400, 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).', { code: 'BAD_REQUEST' });
   }
 
-  const rawFolderId = options.folderId ?? options.folder_id ?? null;
+  const { parsedFolderId, cleanNewFolderName } = parseCampaignSelectionInputs(options);
+  if (!parsedFolderId && !cleanNewFolderName) {
+    throw createCampaignRequiredError('Campaign selection is required: provide a valid folder_id or a non-empty new_folder_name.');
+  }
   let folderId = null;
   let folderRow = null;
-  if (rawFolderId !== null && rawFolderId !== undefined && (typeof rawFolderId !== 'string' || rawFolderId.trim() !== '')) {
-    const parsedFid = parseStrictPositiveInt(rawFolderId);
-    if (!parsedFid) {
-      throw createHttpError(400, 'Valid positive integer folder_id is required.', { code: 'BAD_REQUEST' });
-    }
-    folderRow = await assertFolderInWorkspace(sql, parsedFid, wid);
+  if (parsedFolderId !== null) {
+    folderRow = await assertFolderInWorkspace(sql, parsedFolderId, wid);
     folderId = Number(folderRow.id);
+  } else if (cleanNewFolderName) {
+    const existingFolder = await findCampaignFolderByName(sql, wid, cleanNewFolderName);
+    if (existingFolder?.id) {
+      folderRow = existingFolder;
+      folderId = Number(existingFolder.id);
+    }
   }
 
   const runExpansion = parseIntakeBooleanFlag(options.run_expansion, true);
@@ -162,19 +173,32 @@ export async function runModularKeywordIntake(sql, options = {}) {
   const intakePatch = shouldPrepareFleetBatch
     ? { [`intake_ws_${wid}`]: { country: safeCountry, run_expansion: Boolean(runExpansion) } }
     : null;
-  const registeredKeywords = await batchRegisterKeywords(sql, {
-    keywords: cleanKeywords,
-    category,
-    target_pin_count: effectiveSerpTopN,
-    workspaceId: wid,
-    folderId,
-    intakeBatchId,
-    intakeBatchMeta: shouldPrepareFleetBatch
-      ? { country: safeCountry, run_expansion: Boolean(runExpansion), folder_id: folderId, serp_top_n: effectiveSerpTopN }
-      : null,
-    trackedIntakePatch: intakePatch,
-    verifiedFolder: folderRow
+  let createdNewFolder = false;
+  const registeredKeywords = await runInTx(sql, async (tx) => {
+    if (folderId === null && cleanNewFolderName) {
+      const folderRes = await findOrCreateCampaignFolderTx(tx, { workspaceId: wid, name: cleanNewFolderName });
+      folderRow = folderRes.folder;
+      folderId = Number(folderRow.id);
+      createdNewFolder = folderRes.created;
+    }
+    return await batchRegisterKeywords(tx, {
+      keywords: cleanKeywords,
+      category,
+      target_pin_count: effectiveSerpTopN,
+      workspaceId: wid,
+      folderId,
+      intakeBatchId,
+      intakeBatchMeta: shouldPrepareFleetBatch
+        ? { country: safeCountry, run_expansion: Boolean(runExpansion), folder_id: folderId, serp_top_n: effectiveSerpTopN }
+        : null,
+      trackedIntakePatch: intakePatch,
+      verifiedFolder: folderRow
+    });
   });
+  if (createdNewFolder && folderId) {
+    invalidateFolderCache(folderId, wid);
+    invalidateWorkspaceCache(sql);
+  }
 
   const linkedToFolderCount = folderId ? registeredKeywords.length : 0;
 

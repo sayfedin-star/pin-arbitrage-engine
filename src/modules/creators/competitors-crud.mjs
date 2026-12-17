@@ -387,8 +387,8 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
       const mReach = Number(p.monthly_reach || 0);
       const pViews = Number(p.profile_views || 0);
       const isWatchlisted = Boolean(p.is_watchlisted);
-      const profStatus = String(p.profile_status || meta.profile_status || '').trim().toLowerCase();
-      const isRemoved404 = profStatus === 'removed_404' || String(p.activity_status || '').trim().toLowerCase() === 'removed_404' || ['removed_404', 'not_found', 'gone'].includes(profStatus);
+      const profStatus = String(p.profile_status || '').trim().toLowerCase();
+      const isRemoved404 = profStatus === 'removed_404' || String(p.activity_status || '').trim().toLowerCase() === 'removed_404';
       const rawCamps = Array.isArray(p.campaigns) ? p.campaigns : [];
       const campaigns = rawCamps
         .filter((c) => c && Number.isInteger(Number(c.folder_id)) && Number(c.folder_id) > 0)

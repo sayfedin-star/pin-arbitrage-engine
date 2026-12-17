@@ -42,10 +42,10 @@ function makeJsonRes(body, status = 200) {
 export async function runPhase4CStudiosBehavioralTests() {
   const cmdCode = getClientJsAsset('command-palette').code;
 
-  // 1. Watchlist V6: 3-tab controls, Monthly Reach + Profile Views + Activity (Next Sweep / Sweep Mode / My Accounts retired), Pause/Resume, Sync Now (202 & 503), Alpine VM Proxy
+  // 1. Watchlist V6: 3-tab controls, Total audience + Impressions + Activity (Next Sweep / Sweep Mode / My Accounts retired), Pause/Resume, Sync Now (202 & 503), Alpine VM Proxy
   const wlHtml = getWatchlistPageHtml();
   assert.ok(wlHtml.includes('Creators') && wlHtml.includes('Domains') && wlHtml.includes('Pins'), 'Watchlist must render 3-tab directory');
-  assert.ok(wlHtml.includes('Monthly Reach') && wlHtml.includes('Profile Views') && wlHtml.includes('Total Pins') && wlHtml.includes('Boards') && wlHtml.includes('Activity'), 'Watchlist must render V6 creator table columns');
+  assert.ok(wlHtml.includes('Total audience') && wlHtml.includes('Impressions') && wlHtml.includes('Total Pins') && wlHtml.includes('Boards') && wlHtml.includes('Activity'), 'Watchlist must render V6 creator table columns');
   assert.equal(/\bNext Sweep\b/i.test(wlHtml), false, 'Watchlist must retire dedicated Next Sweep column');
   assert.equal(/\bSweep Mode\b/i.test(wlHtml), false, 'Watchlist must retire dedicated Sweep Mode column');
   assert.equal(/\bMy Accounts\b/i.test(wlHtml), false, 'Watchlist must not include My Accounts sub-tab');

@@ -221,7 +221,7 @@ function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr,
              ${URL_NO_SCHEME_FRAG} AS url_no_scheme
       FROM scoped_pins scoped
       JOIN universal_master_pins ump ON ump.pin_id = scoped.pin_id
-      WHERE ${LIVE_UMP_FRAG} ${whereTailSql}
+      WHERE ${LIVE_UMP_FRAG} AND ump.deleted_at IS NULL ${whereTailSql}
     ),
     distinct_domains AS MATERIALIZED (
       SELECT d.raw_clean_domain, ed.domain
@@ -416,7 +416,10 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
     SELECT wctp.pin_id, NULL::int, FALSE, FALSE, TRUE, wctp.enrolled_at
     FROM workspace_creator_tracked_pins wctp
     JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-    WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE AND ${WCTP_WATCHLIST_GUARD_FRAG}
+    WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
+      AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404')
+      AND cp.deleted_at IS NULL
+      AND ${WCTP_WATCHLIST_GUARD_FRAG}
     UNION ALL
     SELECT ww.entity_key AS pin_id, NULL::int, FALSE, FALSE, TRUE, ww.created_at
     FROM workspace_watchlist ww

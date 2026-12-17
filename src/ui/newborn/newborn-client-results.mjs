@@ -15,6 +15,9 @@ export function getNewbornClientResultsJs() {
           });
           if (this.scopedFolderId) params.set('folder_id', this.scopedFolderId);
           if (this.activeRunId) params.set('run_id', String(this.activeRunId));
+          if (this.filters.ageScope !== 'all' && typeof this.getActiveMaxPinAgeDays === 'function') {
+            params.set('max_age_days', String(this.getActiveMaxPinAgeDays()));
+          }
           if (this.filters.linkFilter && this.filters.linkFilter !== 'all') params.set('link_filter', this.filters.linkFilter);
           if (this.filters.surface) params.set('surface', this.filters.surface);
           if (this.filters.repinFilter) params.set('repin_filter', this.filters.repinFilter);
@@ -35,6 +38,7 @@ export function getNewbornClientResultsJs() {
               ? window.PAE.freezeRows(rawCandidates)
               : rawCandidates;
             this.candidatesTotal = Number(data?.total ?? this.candidates.length);
+            this.candidatesLoaded = true;
           } catch (err) {
             if (err && err.name !== 'AbortError') {
               this.toast('Failed to load Golden Pins: ' + err.message, 'error');
@@ -56,6 +60,13 @@ export function getNewbornClientResultsJs() {
           if (this.filters.linkFilter === clean) return;
           this.filters.linkFilter = clean;
           this.filters.linklessOnly = clean === 'linkless';
+          this.onCandidateFilterChange();
+        },
+
+        setAgeScope(mode) {
+          const clean = mode === 'all' ? 'all' : 'fresh';
+          if (this.filters.ageScope === clean) return;
+          this.filters.ageScope = clean;
           this.onCandidateFilterChange();
         },
 
@@ -103,7 +114,27 @@ export function getNewbornClientResultsJs() {
         },
 
         changeCandidatesPageSize() {
+          const n = Number(this.candidatesPageSize);
+          this.candidatesPageSize = (n === 10 || n === 25 || n === 50) ? n : 10;
           this.loadCandidates(true);
+        },
+
+        getCandidatesCurrentPage() {
+          const size = Math.max(1, Number(this.candidatesPageSize) || 10);
+          return Math.floor(Math.max(0, Number(this.candidatesOffset) || 0) / size) + 1;
+        },
+
+        getCandidatesTotalPages() {
+          const size = Math.max(1, Number(this.candidatesPageSize) || 10);
+          return Math.max(1, Math.ceil((Number(this.candidatesTotal) || 0) / size));
+        },
+
+        setCandidatesPage(nextPage) {
+          const size = Math.max(1, Number(this.candidatesPageSize) || 10);
+          const totalPages = this.getCandidatesTotalPages();
+          const safe = Math.max(1, Math.min(totalPages, Math.floor(Number(nextPage) || 1)));
+          this.candidatesOffset = (safe - 1) * size;
+          this.loadCandidates(false);
         },
 
         togglePinSelection(pinId) {
@@ -178,28 +209,59 @@ export function getNewbornClientResultsJs() {
           const ids = Array.from(new Set((Array.isArray(pinIds) ? pinIds : [pinIds]).filter(Boolean)));
           if (ids.length === 0) return;
           this.promotePinIds = ids;
-          this.promoteForm.folderId = this.scopedFolderId || this.targetCampaignFolderId || '';
+          this.promoteForm.newFolderName = '';
+          this.promoteForm.folderId = this.scopedFolderId || this.targetCampaignFolderId || (this.foldersList[0]?.id ? String(this.foldersList[0].id) : '');
+          if (this.promoteForm.promoteKeyword && !this.promoteForm.folderId) {
+            this.promoteForm.folderId = '__create_new__';
+          }
           this.promoteModalOpen = true;
         },
 
+        onPromoteKeywordToggle() {
+          if (this.promoteForm.promoteKeyword && !this.promoteForm.folderId) {
+            this.promoteForm.folderId = this.scopedFolderId || this.targetCampaignFolderId || (this.foldersList[0]?.id ? String(this.foldersList[0].id) : '__create_new__');
+          }
+        },
+
+        isPromoteFormValid() {
+          if (this.promoteForm.folderId === '__create_new__') {
+            return Boolean(String(this.promoteForm.newFolderName || '').trim());
+          }
+          if (this.promoteForm.promoteKeyword) {
+            const fid = Number(this.promoteForm.folderId);
+            return Number.isInteger(fid) && fid > 0;
+          }
+          return true;
+        },
+
         async submitPromotePins() {
-          if (this.promotePinIds.length === 0 || this.isPromoting) return;
+          if (this.promotePinIds.length === 0 || this.isPromoting || !this.isPromoteFormValid()) return;
           this.isPromoting = true;
           try {
-            const folderId = this.promoteForm.folderId && this.promoteForm.folderId !== '__create_new__'
+            const isCreateNew = this.promoteForm.folderId === '__create_new__';
+            const folderId = (!isCreateNew && this.promoteForm.folderId)
               ? Number(this.promoteForm.folderId)
               : null;
+            const newFolderName = isCreateNew ? String(this.promoteForm.newFolderName || '').trim() : '';
             await this.apiJson('/api/newborn/promote', {
               method: 'POST',
               body: JSON.stringify({
                 pin_ids: this.promotePinIds,
                 ...(folderId ? { folder_id: folderId } : {}),
+                ...(newFolderName ? { new_folder_name: newFolderName } : {}),
                 promote_to_daily_ssot: Boolean(this.promoteForm.promoteToDailySsot),
                 promote_top_annotation_as_keyword: Boolean(this.promoteForm.promoteKeyword)
               })
             });
             this.promoteModalOpen = false;
+            this.promoteForm.newFolderName = '';
             this.selectedPinIds = [];
+            if (newFolderName) {
+              if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+                window.PAE.invalidateBootstrap('folders');
+              }
+              await this.loadFoldersList();
+            }
             await this.loadCandidates(false);
             this.toast('Enrolled ' + this.promotePinIds.length + ' pin(s) in daily tracking', 'success');
           } catch (err) {
@@ -251,6 +313,10 @@ export function getNewbornClientResultsJs() {
 
         handleCampaignDropdownChange(target, value) {
           if (value !== '__create_new__') return;
+          if (target === 'promote') {
+            this.promoteForm.newFolderName = '';
+            return;
+          }
           this.quickCampaignTarget = target;
           this.quickCampaignName = '';
           this.quickCampaignModalOpen = true;

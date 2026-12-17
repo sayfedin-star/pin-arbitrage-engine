@@ -126,6 +126,13 @@ export function enrichCandidateRow(row) {
     delta_saves_24h: deltaSaves24h,
     delta_repins_24h: deltaRepins24h,
     last_polled_at: row.last_polled_at || null,
+    caught_age_days: toNullableNumber(row.caught_age_days),
+    creator_has_studio: Boolean(row.creator_has_studio ?? (row.competitor_id && row.creator_profile_status !== 'personal')),
+    creator_profile_status: row.creator_profile_status ?? null,
+    creator_domain_verified: Boolean(
+      row.creator_domain_verified ??
+      (meta.domain_verified === true || meta.creator_domain_verified === true)
+    ),
     effective_creator_followers: row.effective_creator_followers ?? meta.effective_creator_followers ?? meta.pinner_followers ?? null,
     pinner_followers: row.pinner_followers ?? meta.pinner_followers ?? null,
     pinner_pin_count: row.pinner_pin_count ?? meta.pinner_pin_count ?? meta.creator_pin_count ?? null,

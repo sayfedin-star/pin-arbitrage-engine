@@ -166,7 +166,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                     <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
                       <td class="py-3 px-4 font-sans">
                         <template x-if="!isCreatorExternalLink(c)">
-                          <a :href="creatorProfileHref(c.username)" @click="onCreatorLinkClick($event, c)" class="flex items-center gap-3 group min-w-0">
+                          <a :href="getCreatorActionHref(c)" @click="onCreatorLinkClick($event, c)" class="flex items-center gap-3 group min-w-0">
                             ${creatorIdentityInner(false)}
                           </a>
                         </template>

@@ -124,11 +124,11 @@ export function renderCreatorPreviewState() {
                           </div>
                         </div>
                         <div class="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
-                          <a :href="safeUrl('https://www.pinterest.com/pin/' + encodeURIComponent(p.pin_id || p.id) + '/')" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold pae-text hover:underline line-clamp-2" x-text="decodeText(p.title || 'Untitled Pin')"></a>
+                          <a :href="getPinActionHref({ ...p, has_dossier: p.in_workspace_db === true })" :target="p.in_workspace_db === true ? null : '_blank'" :rel="p.in_workspace_db === true ? null : 'noopener noreferrer'" class="text-xs font-semibold pae-text hover:underline line-clamp-2" x-text="decodeText(p.title || 'Untitled Pin')"></a>
                           <div class="flex items-center justify-between text-[10px] font-mono pae-muted">
                             <span class="truncate max-w-[110px]" x-text="p.domain || 'Pinterest'"></span>
-                            <template x-if="p.in_workspace_db === true"><a :href="pinDossierHref(p)" class="text-slate-700 dark:text-slate-300 hover:underline font-semibold">Dossier</a></template>
-                            <template x-if="p.in_workspace_db !== true"><a :href="safeUrl('https://www.pinterest.com/pin/' + encodeURIComponent(p.pin_id || p.id) + '/')" target="_blank" rel="noopener noreferrer" class="hover:underline">Pinterest</a></template>
+                            <template x-if="p.in_workspace_db === true"><a :href="getPinActionHref(p)" class="text-slate-700 dark:text-slate-300 hover:underline font-semibold">Dossier</a></template>
+                            <template x-if="p.in_workspace_db !== true"><a :href="getPinActionHref({ ...p, has_dossier: false })" target="_blank" rel="noopener noreferrer" class="hover:underline">Pinterest</a></template>
                           </div>
                         </div>
                       </div>

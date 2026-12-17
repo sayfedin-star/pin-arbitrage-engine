@@ -231,6 +231,7 @@ export function getNewbornClientTrendsJs() {
             this.trendsFeedLoaded = true;
             this.trendsFeedCacheInsufficient = Boolean(data?.cache_insufficient === true || this.trendsFeedItems.length === 0);
             this.trendsPage = 1;
+            if (typeof this._autoHydrateVisibleTrendsPage === 'function') this._autoHydrateVisibleTrendsPage();
           } catch (err) {
             if (err && err.name !== 'AbortError') {
               this.toast('Trends feed fetch failed: ' + err.message, 'error');
@@ -267,6 +268,7 @@ export function getNewbornClientTrendsJs() {
             this.trendsFeedLoaded = true;
             this.trendsFeedCacheInsufficient = Boolean(data?.cache_insufficient === true);
             this.trendsPage = 1;
+            if (typeof this._autoHydrateVisibleTrendsPage === 'function') this._autoHydrateVisibleTrendsPage();
             if (!opts || !opts.silentToast) {
               this.toast('Loaded ' + this.trendsFeedItems.length + ' Pinterest trends', 'success');
             }

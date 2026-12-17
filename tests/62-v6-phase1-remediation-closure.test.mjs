@@ -202,12 +202,13 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     assert.deepEqual({ ...kwCtx.intakeForm.surfaces }, { search: true, boards: true, idea_page: true, related_pins: false });
     assert.deepEqual([posted[0].url, posted[0].body.keywords, posted[0].body.run_expansion, posted[0].body.run_serp, posted[0].body.extract_newborn_pins], ['/api/keywords/intake', ['ceramic bowl'], true, true, true]);
 
-    // P1-05: POST /api/keywords/sync { keyword: 'rustic-vase' } registers EXACTLY 1 normalized keyword ('rustic vase'), never 2
+    // P1-05: POST /api/keywords/sync { keyword: 'rustic-vase' } requires campaign (400), and with folder_id registers EXACTLY 1 normalized keyword ('rustic vase'), never 2
     const sqlSync = makeSyncRouteSql({ execMode: 'fleet', existingTracked: false });
     const appSync = makeTestApp({ sql: sqlSync, env: GH_ENV });
     try {
+      assert.equal((await appSync.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { keyword: 'rustic-vase' } })).statusCode, 400);
       await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
-        const res = await appSync.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { keyword: 'rustic-vase' } });
+        const res = await appSync.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { keyword: 'rustic-vase', folder_id: 7 } });
         assert.equal(res.statusCode, 202);
         const insCall = sqlSync.calls.find((c) => /INSERT\s+INTO\s+tracked_keywords/i.test(c.sql));
         const inserted = JSON.parse(insCall.values.find((v) => typeof v === 'string' && v.trim().startsWith('[')));

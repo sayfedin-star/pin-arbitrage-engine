@@ -69,6 +69,7 @@ function buildDomainMatchWhereSql(cleanDomain, isOrganicVault) {
   const wwwDomain = `www.${cleanDomain}`;
   return sqlFrag`
     ${LIVE_UMP_FRAG}
+    AND ump.deleted_at IS NULL
     AND (
       (NOT ${isOrganicVault}::boolean AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain IN (${cleanDomain}, ${wwwDomain}))
       OR (${isOrganicVault}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
@@ -219,7 +220,10 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
           SELECT wctp.pin_id, TRUE AS is_active_surface, wctp.enrolled_at AS entry_ts
           FROM workspace_creator_tracked_pins wctp
           JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-          WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE AND ${WCTP_WATCHLIST_GUARD_FRAG}
+          WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
+            AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404')
+            AND cp.deleted_at IS NULL
+            AND ${WCTP_WATCHLIST_GUARD_FRAG}
           UNION ALL
           SELECT ksp_ws.pin_id, TRUE AS is_active_surface, ksp_ws.first_seen_at AS entry_ts
           FROM keyword_serp_positions ksp_ws
@@ -366,6 +370,7 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ${livePinSql}
+        AND ump.deleted_at IS NULL
         AND lower(TRIM(BOTH FROM replace((COALESCE(ump.creator_username, ''::character varying))::text, '@'::text, ''::text))) = ANY(${cleanUsernames}::text[])
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
         AND ump.clean_domain <> ${cleanDomain}

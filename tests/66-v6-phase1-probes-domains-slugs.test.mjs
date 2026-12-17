@@ -148,7 +148,7 @@ describe('66B. Single-Pass Slugification, Browser Studio Parity & Taxonomy S8-2 
     // 1. Harvester SQL uses single-pass rawJsonbAnnotationTermsSql + live pin predicate, and single-pass JS slug
     const harvSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return [{ workspace_id: 1, ws_targets: { taxonomy_refresh_days: 7, taxonomy_min_annotation_pins: 1 } }];
-      if (/FROM keyword_folders/i.test(q)) return [];
+      if (/FROM keyword_folders/i.test(q)) return [{ folder_id: 1, workspace_id: 1, name: 'Default Campaign', metadata: {} }];
       if (/FROM pin_tags WHERE slug_val/i.test(q)) return [{ term: "men&amp;#39;s fashion", slug: 'men-39-s-fashion', pin_count: 2 }];
       if (/JOIN tracked_keywords tk/i.test(q)) return [{ id: 1, term: 'Thermomix&trade; recipes' }, { id: 2, term: 'caf&amp;#233;' }];
       return [];

@@ -136,7 +136,7 @@ export async function handleQuickPeekPinTrack(
 
   const profRows = await sql`
     SELECT
-      cp.id, cp.username, cp.website_url, cp.metadata,
+      cp.id, cp.username, cp.website_url, cp.profile_status, cp.deleted_at, cp.metadata,
       (
         EXISTS (
           SELECT 1 FROM folder_competitor_items fci
@@ -160,7 +160,9 @@ export async function handleQuickPeekPinTrack(
 
   const creatorHandle = normalizePinterestUsername(profile.username);
   const profMeta = parseMetaObj(profile.metadata);
+  const colStatus = String(profile.profile_status || '').trim().toLowerCase();
   let isPersonalAccount = Boolean(
+    colStatus === 'personal' ||
     profMeta.is_personal_account === true ||
     String(profMeta.account_classification || '').toLowerCase() === 'personal'
   );

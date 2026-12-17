@@ -214,22 +214,38 @@ export async function runNewbornPhase4A6SanitizerAndPromoteTests() {
   assert.equal(/javascript:|&#106;/i.test(JSON.stringify(lpFeed)), false);
   assert.deepEqual([lpFeed.trends[0].image_url, lpFeed.trends[0].popular_pins[0].image_url, lpFeed.trends[0].popular_pins[1].image_url], [undefined, undefined, validImg]);
 
-  // 5. Folder-less WS2 POST /api/newborn/promote succeeds via standalone workspace_keywords
+  // 5. Folder-less WS2 POST /api/newborn/promote: 400 CAMPAIGN_REQUIRED when keyword promotion lacks campaign; pin-only & new_folder_name succeed
   const ws2NoFolderSql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/FROM workspace_newborn_pins wnp/i.test(q)) {
       return [{ workspace_id: 2, pin_id: '900000000010', stage: 'discovered', seed_query: 'ws2 orphan keyword', title: 'WS2 Pin', visual_annotations: ['ws2 orphan keyword'], metadata: {} }];
     }
+    if (/INSERT INTO keyword_folders/i.test(q)) return [{ id: 702, name: 'WS2 Breakout Camp', workspace_id: 2, metadata: {} }];
     if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 951, keyword: 'ws2 orphan keyword', category: 'Newborn Breakout' }];
     if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 952 }];
     return [];
   });
   await withApp({ sql: ws2NoFolderSql, env: GH_ENV }, async (promoteApp) => {
-    const res = await withMockedGlobalFetch(
+    const res400 = await promoteApp.inject({
+      method: 'POST', url: '/api/newborn/promote', headers: wsHeaders(2),
+      payload: JSON.stringify({ pin_ids: ['900000000010'], promote_top_annotation_as_keyword: true, keyword: 'ws2 orphan keyword' })
+    });
+    assert.deepEqual([res400.statusCode, res400.json().code], [400, 'CAMPAIGN_REQUIRED']);
+
+    const pinOnlyRes = await promoteApp.inject({
+      method: 'POST', url: '/api/newborn/promote', headers: wsHeaders(2),
+      payload: JSON.stringify({ pin_ids: ['900000000010'] })
+    });
+    assert.deepEqual([pinOnlyRes.statusCode, pinOnlyRes.json().success], [200, true]);
+
+    const resNewFolder = await withMockedGlobalFetch(
       async () => new Response(null, { status: 204 }),
-      () => promoteApp.inject({ method: 'POST', url: '/api/newborn/promote', headers: wsHeaders(2), payload: JSON.stringify({ pin_ids: ['900000000010'], promote_top_annotation_as_keyword: true, keyword: 'ws2 orphan keyword' }) })
+      () => promoteApp.inject({
+        method: 'POST', url: '/api/newborn/promote', headers: wsHeaders(2),
+        payload: JSON.stringify({ pin_ids: ['900000000010'], promote_top_annotation_as_keyword: true, keyword: 'ws2 orphan keyword', new_folder_name: 'WS2 Breakout Camp' })
+      })
     );
-    assert.deepEqual([res.statusCode, res.json().success], [200, true]);
+    assert.deepEqual([resNewFolder.statusCode, resNewFolder.json().success], [200, true]);
   });
 }
 

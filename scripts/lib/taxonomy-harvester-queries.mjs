@@ -52,7 +52,7 @@ function joinUnionSql(sql, parts) {
   return acc;
 }
 
-export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, triggerSource = '' } = {}) {
+export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, triggerSource = '', includeStandalone: _ignoredIncludeStandalone = false } = {}) {
   const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase() || 'scheduled_due';
   const isAutomatedDue = isAutomatedDueMode(cleanMode, triggerSource);
   const wid = toPositiveIntOrNull(workspaceId);
@@ -107,9 +107,7 @@ export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', worksp
         WHERE (${wid}::int IS NULL OR kf.workspace_id = ${wid}) AND ${activeFilterSql} ORDER BY kf.workspace_id ASC, kf.id ASC;`,
     sql`SELECT w.id AS workspace_id, ws.extraction_targets AS ws_targets FROM workspaces w LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id
         WHERE (${wid}::int IS NULL OR w.id = ${wid}) AND (
-          EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = w.id AND wk.is_active = TRUE
-            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = w.id AND kfi.keyword_id = wk.keyword_id))
-          OR EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.workspace_id = w.id AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')
+          EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.workspace_id = w.id AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')
           OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = w.id AND wnp.folder_id IS NULL AND COALESCE(wnp.stage, '') <> 'discarded')
         ) ORDER BY w.id ASC;`
   ]);
@@ -156,12 +154,10 @@ export function buildScopePinsUnionSql(sql, scope) {
     return sql`SELECT DISTINCT camp_mem.pin_id FROM (${unionSql}) camp_mem WHERE camp_mem.pin_id IS NOT NULL`;
   }
 
-  const wsSerp = (applySurf) => sql`SELECT ksp.pin_id FROM workspace_keywords wk JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE ${surfClause(applySurf)} AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id) AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
   const wsNbPart = sql`SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NULL AND COALESCE(wnp.stage, '') <> 'discarded'`;
-  if (!wantRelated) return joinUnionSql(sql, [...(wantSerp ? [wsSerp(true)] : []), ...(wantNewborn ? [wsNbPart] : [])]);
-  const wsSeedCoreSql = joinUnionSql(sql, [wsSerp(false), wsNbPart]);
-  const wsRelPart = sql`SELECT cgn.candidate_pin_id AS pin_id FROM (${wsSeedCoreSql}) ws_seeds JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = ws_seeds.pin_id WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = ws_seeds.pin_id AND cs.last_crawled_at IS NOT NULL)`;
-  return effSurf === 'related' ? wsRelPart : joinUnionSql(sql, [wsSeedCoreSql, wsRelPart]);
+  if (!wantRelated) return joinUnionSql(sql, wantNewborn ? [wsNbPart] : []);
+  const wsRelPart = sql`SELECT cgn.candidate_pin_id AS pin_id FROM (${wsNbPart}) ws_seeds JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = ws_seeds.pin_id WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = ws_seeds.pin_id AND cs.last_crawled_at IS NOT NULL)`;
+  return effSurf === 'related' ? wsRelPart : joinUnionSql(sql, [wsNbPart, wsRelPart]);
 }
 
 export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, limit = 5000, mode = null, triggerSource = '', minAnnotationPins = null } = {}) {
@@ -189,7 +185,7 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
     ? sql`SELECT id, keyword AS term FROM tracked_keywords WHERE id = ${kid};`
     : (kind === 'campaign' && fid
       ? sql`SELECT tk.id, tk.keyword AS term FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} ORDER BY tk.search_volume DESC NULLS LAST, tk.id ASC;`
-      : sql`SELECT tk.id, tk.keyword AS term FROM workspace_keywords wk JOIN tracked_keywords tk ON tk.id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id) ORDER BY tk.id ASC;`);
+      : Promise.resolve([]));
 
   const expScopeClause = kind === 'keyword' && kid
     ? sql`AND ke.seed_keyword_id = ${kid}`

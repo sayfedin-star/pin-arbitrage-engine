@@ -23,7 +23,7 @@ export {
 };
 
 const DEFAULT_LEASE_TTL_SEC = 45;
-const DEFAULT_MAX_DAILY_REQUESTS = 1200;
+export const DEFAULT_MAX_DAILY_REQUESTS = 1200;
 const DEFAULT_COOLDOWN_SEC = 180;
 const UNHEALTHY_COOKIE_STATES = new Set(['expired', 'missing', 'decrypt_failed']);
 const ENCRYPTED_COOKIE_PREFIX_RE = /^enc:v\d+:/i;
@@ -96,7 +96,10 @@ function toDateStrOrNull(raw) {
     return Number.isFinite(ms) ? raw.toISOString().slice(0, 10) : null;
   }
   const s = String(raw).trim();
-  return s ? s.slice(0, 10) : null;
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const ms = toTimestampMs(s);
+  return ms > 0 ? new Date(ms).toISOString().slice(0, 10) : null;
 }
 
 function clampInt(raw, fallback, min, max) {
@@ -145,6 +148,36 @@ function formatGuardStateRow(wid, row, nowMs) {
     cooldownActive: Boolean(cooldownUntilMs > nowMs),
     cooldownRemainingSec: cooldownUntilMs > nowMs ? Math.ceil((cooldownUntilMs - nowMs) / 1000) : 0,
     dailyDate: dailyDateStr, dailyRequests, degraded: false
+  };
+}
+
+/**
+ * Derives read-only Zone-A Guard telemetry (`0` secret/cookie bytes) from
+ * `workspace_settings` (`auth_daily_requests`, `auth_daily_date`, `auth_cooldown_until`, `auth_lease_until`).
+ */
+export function buildZoneAGuardTelemetry(
+  row = null,
+  { nowMs = Date.now(), dailyCap = DEFAULT_MAX_DAILY_REQUESTS } = {}
+) {
+  const safeCap = Number.isFinite(Number(dailyCap)) && Number(dailyCap) > 0
+    ? Math.floor(Number(dailyCap))
+    : DEFAULT_MAX_DAILY_REQUESTS;
+  const todayUtc = new Date(nowMs).toISOString().slice(0, 10);
+  const dailyDate = row ? toDateStrOrNull(row.auth_daily_date) : null;
+  const rawDaily = row ? Number(row.auth_daily_requests) : 0;
+  const dailyRequests = (dailyDate && dailyDate === todayUtc && Number.isFinite(rawDaily) && rawDaily > 0)
+    ? Math.floor(rawDaily)
+    : 0;
+  const cooldownUntil = row ? toIsoOrNull(row.auth_cooldown_until) : null;
+  const cooldownMs = row ? toTimestampMs(row.auth_cooldown_until) : 0;
+  const leaseUntilMs = row ? toTimestampMs(row.auth_lease_until) : 0;
+  return {
+    daily_requests: dailyRequests,
+    daily_cap: safeCap,
+    daily_date: dailyDate,
+    cooldown_until: cooldownUntil,
+    is_cooling_down: Boolean(cooldownMs > nowMs),
+    lease_active: Boolean(leaseUntilMs > nowMs)
   };
 }
 

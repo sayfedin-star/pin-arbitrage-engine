@@ -203,6 +203,10 @@ export async function enrichKeywordsInterestVolumes(
       const interestId = hasValidResponseId ? rawInterestId : String(knownId).trim();
       let searchCount = Number(data.internal_search_count ?? data.search_count ?? 0);
       let urlName = String(data.url_name || slug).trim();
+      const rawBreadcrumbs = Array.isArray(data.seo_breadcrumbs)
+        ? data.seo_breadcrumbs.map((b) => String(b?.name || b || '').trim()).filter(Boolean)
+        : [];
+      if (rawBreadcrumbs.length > 0) row.seo_breadcrumbs = rawBreadcrumbs;
 
       if (interestId && interestId !== '0') {
         row.interest_id = interestId;
@@ -217,6 +221,9 @@ export async function enrichKeywordsInterestVolumes(
           if (fallbackIdea?.found && Number.isFinite(fbVol) && fbVol > 0) {
             searchCount = fbVol;
             if (fallbackIdea.url_name) urlName = String(fallbackIdea.url_name).trim();
+            if (Array.isArray(fallbackIdea.seo_breadcrumbs) && fallbackIdea.seo_breadcrumbs.length > 0) {
+              row.seo_breadcrumbs = fallbackIdea.seo_breadcrumbs;
+            }
             if (fallbackIdea.id && /^\d+$/.test(String(fallbackIdea.id)) && String(fallbackIdea.id) !== '0') {
               row.interest_id = String(fallbackIdea.id);
               row.idea_url = `https://www.pinterest.com/ideas/${encodeURIComponent(urlName)}/${encodeURIComponent(row.interest_id)}/`;

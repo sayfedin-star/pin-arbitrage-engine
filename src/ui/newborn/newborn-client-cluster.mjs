@@ -360,7 +360,7 @@ export function getNewbornClientClusterJs() {
 
         setClusterPageSize(nextSize) {
           const n = Number(nextSize);
-          this.clusterPageSize = (n === 10 || n === 25 || n === 50 || n === 100) ? n : 10;
+          this.clusterPageSize = (n === 10 || n === 25 || n === 50) ? n : 10;
           this.clusterPage = 1;
         },
 

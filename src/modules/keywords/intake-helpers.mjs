@@ -8,9 +8,11 @@
 
 import crypto from 'node:crypto';
 import { jsonbParam } from '../../db/client.mjs';
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 
 export const MAX_INTAKE_KEYWORDS = 500;
+const MAX_CAMPAIGN_NAME_LENGTH = 255;
 export const INTAKE_BATCH_RETENTION_DAYS = 7;
 export const MAX_INTAKE_BATCHES_PER_ROW = 16;
 const INTAKE_BATCH_ID_RE = /^intake_ws_([1-9]\d*)_[a-zA-Z0-9_-]{4,64}$/;
@@ -215,4 +217,91 @@ export function buildPrunedIntakeBatchesMetaSql(sql, { metaColSql, intakeBatchId
     ),
     true
   )`;
+}
+
+function normalizeFolderSummaryRow(row, fallbackWid) {
+  if (!row || typeof row !== 'object') return null;
+  return {
+    ...row,
+    id: Number(row.id),
+    name: row.name,
+    workspace_id: Number(row.workspace_id ?? fallbackWid),
+    serp_top_n: row.serp_top_n === undefined ? null : row.serp_top_n,
+    serp_crawl_enabled: row.serp_crawl_enabled ?? true,
+    newborn_crawl_enabled: row.newborn_crawl_enabled ?? true,
+    velocity_tracking_enabled: row.velocity_tracking_enabled ?? true,
+    pin_graph_rules: row.pin_graph_rules && typeof row.pin_graph_rules === 'object' ? row.pin_graph_rules : {},
+    metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {}
+  };
+}
+
+export function parseCampaignSelectionInputs(input = {}) {
+  const rawFolderId = input?.folderId ?? input?.folder_id ?? input?.promote_to_campaign_folder_id ?? null;
+  const hasFolderIdInput = rawFolderId !== null && rawFolderId !== undefined && (typeof rawFolderId !== 'string' || rawFolderId.trim() !== '');
+  let parsedFolderId = null;
+  if (hasFolderIdInput) {
+    parsedFolderId = parseStrictPositiveInt(rawFolderId);
+    if (!parsedFolderId) {
+      throw createHttpError(400, 'Valid positive integer folder_id is required.', { code: 'BAD_REQUEST' });
+    }
+  }
+  const rawNewFolderName = input?.new_folder_name ?? input?.newFolderName ?? null;
+  if (rawNewFolderName !== null && rawNewFolderName !== undefined && typeof rawNewFolderName !== 'string') {
+    throw createHttpError(400, 'new_folder_name must be a string.', { code: 'BAD_REQUEST' });
+  }
+  const cleanNewFolderName = typeof rawNewFolderName === 'string' ? rawNewFolderName.trim() : '';
+  if (cleanNewFolderName.length > MAX_CAMPAIGN_NAME_LENGTH) {
+    throw createHttpError(400, `Campaign name must be ${MAX_CAMPAIGN_NAME_LENGTH} characters or fewer.`, { code: 'BAD_REQUEST' });
+  }
+  return { parsedFolderId, cleanNewFolderName };
+}
+
+export function createCampaignRequiredError(message = 'Campaign selection is required: provide a valid folder_id or a non-empty new_folder_name.') {
+  return createHttpError(400, message, { code: 'CAMPAIGN_REQUIRED' });
+}
+
+export async function findCampaignFolderByName(sql, workspaceId, folderName) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  const cleanName = typeof folderName === 'string' ? folderName.trim() : '';
+  if (!wid || !cleanName || typeof sql !== 'function') return null;
+  const rows = await sql`
+    SELECT id, name, workspace_id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled, pin_graph_rules, metadata
+    FROM keyword_folders
+    WHERE workspace_id = ${wid} AND LOWER(BTRIM(name)) = LOWER(${cleanName})
+    ORDER BY id ASC
+    LIMIT 1;
+  `;
+  return rows?.[0]?.id ? normalizeFolderSummaryRow(rows[0], wid) : null;
+}
+
+export async function findOrCreateCampaignFolderTx(tx, { workspaceId, name } = {}) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  const cleanName = typeof name === 'string' ? name.trim() : '';
+  if (!wid || !cleanName || typeof tx !== 'function') {
+    throw createCampaignRequiredError();
+  }
+  if (cleanName.length > MAX_CAMPAIGN_NAME_LENGTH) {
+    throw createHttpError(400, `Campaign name must be ${MAX_CAMPAIGN_NAME_LENGTH} characters or fewer.`, { code: 'BAD_REQUEST' });
+  }
+  const existingRows = await tx`
+    SELECT id, name, workspace_id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled, pin_graph_rules, metadata
+    FROM keyword_folders
+    WHERE workspace_id = ${wid} AND LOWER(BTRIM(name)) = LOWER(${cleanName})
+    ORDER BY id ASC
+    LIMIT 1
+    FOR UPDATE;
+  `;
+  if (existingRows?.[0]?.id) {
+    return { folder: normalizeFolderSummaryRow(existingRows[0], wid), created: false };
+  }
+  const insertedRows = await tx`
+    INSERT INTO keyword_folders (name, workspace_id, metadata, created_at, updated_at)
+    VALUES (${cleanName}, ${wid}, ${jsonbParam(tx, { status: 'active' })}, NOW(), NOW())
+    RETURNING id, name, workspace_id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled, pin_graph_rules, metadata;
+  `;
+  const created = insertedRows?.[0] || null;
+  if (!created?.id) {
+    throw createHttpError(500, 'Failed to create campaign folder.', { code: 'FOLDER_CREATE_FAILED' });
+  }
+  return { folder: normalizeFolderSummaryRow(created, wid), created: true };
 }

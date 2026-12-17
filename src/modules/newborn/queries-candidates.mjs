@@ -68,7 +68,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
   const searchPattern = rawSearch ? `%${escapeSqlWildcards(rawSearch)}%` : null;
 
   const sort = String(filters.sort || 'repins').trim().toLowerCase();
-  const limit = Math.min(500, Math.max(1, Number(filters.limit) || 50));
+  const limit = Math.min(500, Math.max(1, Number(filters.limit) || 10));
   const offset = Math.max(0, Number(filters.offset) || 0);
 
   if (folderId !== null) await assertFolderInWorkspace(sql, folderId, wid);
@@ -144,7 +144,10 @@ export async function listNewbornCandidates(sql, filters = {}) {
     ump.board_name AS pin_board_name, ump.board_url AS pin_board_url,
     CASE WHEN ump.created_at_pinterest IS NOT NULL
       THEN GREATEST(0.05, ROUND((EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)::numeric, 1))::double precision
-      ELSE NULL END AS age_days
+      ELSE NULL END AS age_days,
+    CASE WHEN wnp.first_seen_at IS NOT NULL AND ump.created_at_pinterest IS NOT NULL
+      THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (wnp.first_seen_at - ump.created_at_pinterest)) / 86400.0))::int
+      ELSE NULL END AS caught_age_days
   `;
 
   const listQueryPromise = isVelocitySort
@@ -201,12 +204,20 @@ export async function listNewbornCandidates(sql, filters = {}) {
           pn.daily_repin_velocity,
           pn.delta_saves_24h,
           pn.delta_repins_24h,
-          pn._sort_ord
+          pn._sort_ord,
+          (cp.id IS NOT NULL AND COALESCE(cp.profile_status, 'active') <> 'personal') AS creator_has_studio,
+          cp.profile_status AS creator_profile_status,
+          (
+            COALESCE(cp.metadata->>'domain_verified', '') = 'true'
+            OR COALESCE(ump.metadata->>'domain_verified', '') = 'true'
+            OR COALESCE(ump.metadata->>'creator_domain_verified', '') = 'true'
+          ) AS creator_domain_verified
           ${runCols}
         FROM paged_nb pn
         JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = pn.pin_id
         JOIN universal_master_pins ump ON ump.pin_id = pn.pin_id
         ${runJoin}
+        LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username))
         ORDER BY pn._sort_ord ASC;
       `
     : sql`
@@ -239,9 +250,17 @@ export async function listNewbornCandidates(sql, filters = {}) {
           ws_vel.daily_save_velocity,
           ws_vel.daily_repin_velocity,
           ws_vel.delta_saves_24h,
-          ws_vel.delta_repins_24h
+          ws_vel.delta_repins_24h,
+          (cp.id IS NOT NULL AND COALESCE(cp.profile_status, 'active') <> 'personal') AS creator_has_studio,
+          cp.profile_status AS creator_profile_status,
+          (
+            COALESCE(cp.metadata->>'domain_verified', '') = 'true'
+            OR COALESCE(ump_v.metadata->>'domain_verified', '') = 'true'
+            OR COALESCE(ump_v.metadata->>'creator_domain_verified', '') = 'true'
+          ) AS creator_domain_verified
         FROM paged_candidates pc
         JOIN universal_master_pins ump_v ON ump_v.pin_id = pc.pin_id
+        LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(pc.effective_creator_username)
         LEFT JOIN ws_nb_anchors pa ON pa.pin_id = pc.pin_id
         ${buildWorkspaceDailyVelocityLateralSql(sql, {
           pinIdExpr: 'pc.pin_id',

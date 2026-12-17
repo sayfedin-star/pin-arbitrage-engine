@@ -110,6 +110,14 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
     ...propsOf(STR, ['preview', 'zone_routing_mode', 'source']),
     ...propsOf(STR_ARRAY, ['auth_surfaces_unlocked', 'zero_cookie_surfaces'])
   }, { nullable: true }),
+  zone_a_guard: closedObject({
+    daily_requests: INT,
+    daily_cap: INT,
+    daily_date: NULLABLE_STR,
+    cooldown_until: NULLABLE_STR,
+    is_cooling_down: BOOL,
+    lease_active: BOOL
+  }, { nullable: true }),
   surfaces_catalog: closedArrayOf({
     ...propsOf(STR, ['id', 'label', 'endpoint', 'cookie_zone']),
     ...propsOf(BOOL, ['guest_fallback_supported', 'default_enabled']),
@@ -169,10 +177,11 @@ export const WATCHLIST_GET_200_SCHEMA = openObject({
       'creator_verified_domain', 'linked_watched_domain',
       'creator_last_pin_at', 'creator_last_pin_source', 'creator_activity_bucket',
       'creator_activity_label', 'creator_activity_status', 'creator_last_synced_at',
-      'pin_title', 'pin_image_url', 'pin_domain', 'domain_ad_network',
+      'creator_profile_status', 'creator_deleted_at',
+      'pin_title', 'pin_image_url', 'pin_domain', 'pin_status', 'pin_deleted_at', 'domain_ad_network',
       'display_label', 'added_at', 'created_at', 'updated_at'
     ]),
-    ...propsOf(NULLABLE_BOOL, ['is_paused', 'has_dossier', 'has_domain_dossier', 'is_active', 'creator_is_removed_404']),
+    ...propsOf(NULLABLE_BOOL, ['is_paused', 'has_dossier', 'has_domain_dossier', 'is_active', 'creator_is_removed_404', 'pin_is_removed_404']),
     ...propsOf(NULLABLE_NUM, [
       'creator_monthly_reach', 'creator_profile_views',
       'creator_delta_reach_24h', 'creator_delta_views_24h',

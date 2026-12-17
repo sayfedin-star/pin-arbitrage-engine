@@ -1,5 +1,5 @@
 /**
- * Keywords Client App — SERP Columns Picker, Floating Overlays, Visual Lens Launch & Compact Class Helpers (< 260 LOC)
+ * Keywords Client App — SERP Columns Picker, Floating Overlays & Compact Class Helpers (< 260 LOC)
  */
 export function getKeywordsClientUiHelpersMembers() {
   return `        toggleSerpColumn(key) {

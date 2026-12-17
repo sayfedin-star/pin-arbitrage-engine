@@ -268,7 +268,7 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
       assert.equal(tRes.json().popular_pins.length, 1, 'Non-image/non-pinimg garbage entries must be filtered out');
       assert.equal(tRes.json().popular_pins[0].pin_id, '');
       assert.equal(tRes.json().popular_pins[0].image_url, 'https://i.pinimg.com/736x/b.jpg');
-      assert.equal(tRes.json().popular_pins[0].link, 'https://www.pinterest.com/search/pins/?q=test');
+      assert.equal(tRes.json().popular_pins[0].link, 'https://www.pinterest.com/search/pins/?q=test-kw');
 
       const kwRes = await app.inject({ method: 'GET', url: '/api/keywords', headers: WS_HEADERS(1) });
       assert.equal(kwRes.statusCode, 200);

@@ -47,6 +47,8 @@ export function buildWorkspaceAdmittedPinsCtesSql(sql, wid) {
       FROM workspace_watchlist ww
       JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww.entity_key)
       WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
+        AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404')
+        AND cp.deleted_at IS NULL
     ),
     ws_admitted_pins AS MATERIALIZED (
       SELECT ww_p.entity_key AS pin_id
@@ -118,6 +120,7 @@ export function buildWorkspaceOwnedExternalDomainsUnionSql(sql, wid) {
       WHERE ump.pin_id = wp.pin_id
         AND COALESCE(ump.is_linkless, FALSE) = FALSE
         AND ${livePinSql}
+        AND ump.deleted_at IS NULL
         AND COALESCE(ump.clean_domain, ump.domain, '') <> ''
       -- Protective OFFSET 0 fence: prevents PostgreSQL from pushing regex normalization below DISTINCT aggregation or duplicating scalar subqueries.
       OFFSET 0

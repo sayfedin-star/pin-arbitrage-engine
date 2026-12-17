@@ -208,15 +208,10 @@ export function computeCompetitorProfileMetrics({
     if (res[k] !== undefined && res[k] !== null && res[k] !== '') metaUpdate[k] = res[k];
   }
 
-  const prevMeta = (existingProfile?.metadata && typeof existingProfile.metadata === 'object' && !Array.isArray(existingProfile.metadata))
-    ? existingProfile.metadata
-    : {};
-  const prevProfileStatus = String(prevMeta.profile_status || '').trim().toLowerCase();
+  const prevProfileStatus = String(existingProfile?.profile_status || '').trim().toLowerCase();
   const wasRemoved404 = (
-    String(existingProfile?.activity_status || '').trim().toLowerCase() === 'removed_404' ||
     prevProfileStatus === 'removed_404' ||
-    prevProfileStatus === 'not_found' ||
-    prevProfileStatus === 'gone'
+    String(existingProfile?.activity_status || '').trim().toLowerCase() === 'removed_404'
   );
 
   let activityStatus = 'just now';

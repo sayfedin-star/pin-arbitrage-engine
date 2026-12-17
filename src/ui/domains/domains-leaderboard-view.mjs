@@ -76,18 +76,16 @@ function renderDomainsLeaderboardControlsHtml() {
           </div>
         </div>
 
-        <template x-if="scopedFolderId">
-          <div class="flex items-center gap-2">
-            <button type="button" @click="downloadDomainsCsv()" :disabled="exportingCsv || loading" class="pae-btn px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 font-semibold disabled:opacity-50" title="Export up to 10,000 matching domains to CSV">
-              <i data-lucide="download" class="w-3.5 h-3.5 pae-muted" aria-hidden="true"></i>
-              <span x-text="exportingCsv ? 'Exporting...' : 'Export CSV'">Export CSV</span>
-            </button>
-            <button type="button" @click="refreshDomains()" :disabled="refreshingRollup || loading" class="pae-btn-pri px-3 py-1.5 rounded-lg disabled:opacity-50">
-              <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="(refreshingRollup || loading) ? 'animate-spin' : ''" aria-hidden="true"></i>
-              <span x-text="refreshingRollup ? 'Refreshing...' : 'Refresh'">Refresh</span>
-            </button>
-          </div>
-        </template>
+        <div class="flex items-center gap-2">
+          <button type="button" @click="downloadDomainsCsv()" :disabled="exportingCsv || loading" class="pae-btn px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 font-semibold disabled:opacity-50" title="Export up to 10,000 matching domains to CSV">
+            <i data-lucide="download" class="w-3.5 h-3.5 pae-muted" aria-hidden="true"></i>
+            <span x-text="exportingCsv ? 'Exporting...' : 'Export CSV'">Export CSV</span>
+          </button>
+          <button type="button" @click="refreshDomains()" :disabled="refreshingRollup || loading" class="pae-btn-pri px-3 py-1.5 rounded-lg disabled:opacity-50">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="(refreshingRollup || loading) ? 'animate-spin' : ''" aria-hidden="true"></i>
+            <span x-text="refreshingRollup ? 'Refreshing...' : 'Refresh'">Refresh</span>
+          </button>
+        </div>
       </div>
 
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 items-center" :class="scopedFolderId ? 'lg:grid-cols-7' : 'lg:grid-cols-4'">

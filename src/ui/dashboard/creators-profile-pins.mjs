@@ -1,7 +1,7 @@
 /**
  * Account Studio — Tab 2: Account Pins (`All Account Pins` ⟷ `Tracked Daily`)
  * Consolidates `All Account Pins` power filter table + revived `Tracked Daily` panel
- * (`7D GAIN`, `Auto Top-20` vs `Manual +Track`, bulk untrack, 10|25|50|100 pagination).
+ * (`7D GAIN`, `Auto Top-20` vs `Manual +Track`, bulk untrack, 10|25|50 pagination).
  */
 import { renderStudioTh, renderPaginationBar } from '../shared/ssr-primitives.mjs';
 

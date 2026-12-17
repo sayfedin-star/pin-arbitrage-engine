@@ -37,6 +37,10 @@ import {
   decryptWorkspaceCookieValue,
   formatResolvedActiveCookie
 } from './cookie-vault.mjs';
+import {
+  DEFAULT_MAX_DAILY_REQUESTS,
+  buildZoneAGuardTelemetry
+} from './auth-session-guard.mjs';
 
 const VALID_EXECUTION_MODES = new Set(['auto', 'direct', 'fleet']);
 
@@ -166,7 +170,9 @@ const BASE_SETTINGS_SELECT_COLS = [
   'watchlist_pins_auto_related_enabled', 'watchlist_pins_related_limit',
   'execution_mode', 'extraction_targets', 'pin_graph_rules',
   "(pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie",
-  'cookie_health', 'cookie_checked_at', 'cookie_last_error', 'updated_at'
+  'cookie_health', 'cookie_checked_at', 'cookie_last_error',
+  'auth_daily_requests', 'auth_daily_date', 'auth_cooldown_until', 'auth_lease_until',
+  'updated_at'
 ];
 
 async function selectWorkspaceSettingsRow(sql, wid, { includeNewborn = false, includeCookieEnc = false } = {}) {
@@ -185,7 +191,8 @@ async function selectWorkspaceSettingsRow(sql, wid, { includeNewborn = false, in
           watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
           execution_mode, extraction_targets, pin_graph_rules,
           (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
-          cookie_health, cookie_checked_at, cookie_last_error, updated_at
+          cookie_health, cookie_checked_at, cookie_last_error,
+          auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until, updated_at
         FROM workspace_settings
         WHERE workspace_id = ${wid}
         LIMIT 1;
@@ -223,7 +230,8 @@ export async function getWorkspaceSettingsBundle(
       newbornSettings: includeNewborn ? null : undefined,
       resolvedCookie: includeCookieEnc
         ? formatResolvedActiveCookie({ rawCookie: '', source: 'none', decryptFailed: false }, wid)
-        : null
+        : null,
+      zoneAGuard: buildZoneAGuardTelemetry(null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
     };
   }
 
@@ -246,8 +254,9 @@ export async function getWorkspaceSettingsBundle(
   const resolvedCookie = includeCookieEnc
     ? formatResolvedActiveCookie(decryptWorkspaceCookieValue(row?.pinterest_cookie_enc, wid, { env }), wid)
     : null;
+  const zoneAGuard = buildZoneAGuardTelemetry(row || null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS });
 
-  return { wsSettings, newbornSettings, resolvedCookie };
+  return { wsSettings, newbornSettings, resolvedCookie, zoneAGuard };
 }
 
 /**
@@ -352,7 +361,8 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
       execution_mode, extraction_targets, pin_graph_rules,
       (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
-      cookie_health, cookie_checked_at, cookie_last_error, updated_at;
+      cookie_health, cookie_checked_at, cookie_last_error,
+      auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until, updated_at;
   `;
 
   invalidateWorkspaceCaches(wid, { scopes: ['workspace_settings', 'folders'] });

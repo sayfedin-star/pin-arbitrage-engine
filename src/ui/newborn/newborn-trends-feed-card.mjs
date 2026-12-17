@@ -277,7 +277,6 @@ export function getNewbornTrendsFeedCardHtml() {
                   <option value="10">10 / page</option>
                   <option value="25">25 / page</option>
                   <option value="50">50 / page</option>
-                  <option value="100">100 / page</option>
                 </select>
                 <button type="button" @click="prevTrendsPage()" :disabled="getSafeTrendsPage() <= 1" class="pae-btn px-2.5 py-1 rounded-lg font-semibold disabled:opacity-40">Prev</button>
                 <template x-for="pg in buildPaginationItems(getSafeTrendsPage(), getTrendsTotalPages())" :key="'tp-' + pg.key">

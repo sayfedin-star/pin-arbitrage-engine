@@ -17,7 +17,7 @@ import {
   normalizeTaxonomyAnnotationCooldownDays, normalizeTaxonomyUnmappedRetryDays, normalizeTaxonomyDailyHarvestLimit,
   normalizeTaxonomyInteractiveSyncLimit, normalizeTaxonomyMinAnnotationPins, normalizeTaxonomyScopeIncludeRelated,
   normalizeEmptyAnnotationRetryEnabled, normalizeEmptyAnnotationRetryDays, normalizeDefaultCapsuleMode,
-  buildRelatedPinsStatus, getWorkspaceSettingsBundle
+  buildRelatedPinsStatus, getWorkspaceSettingsBundle, buildZoneAGuardTelemetry
 } from '../modules/workspaces/context.mjs';
 import {
   SURFACES_CATALOG, VALID_UPLOAD_PROVENANCE, OFFICIAL_L1_INTERESTS,
@@ -124,9 +124,11 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
   };
   const { pinterest_cookie_enc: _e, newborn_settings: _n, rawCookie: _r, cookie: _c, ...safeRaw } = isPlainObj(rawSettings) ? rawSettings : {};
   const settings = { ...safeRaw, workspace_id: parsePositiveWorkspaceId(safeRaw.workspace_id) || numericWid, ...projected };
+  const zoneAGuard = bundle.zoneAGuard || buildZoneAGuardTelemetry(null);
   return {
     success: true, workspace_id: numericWid, ...projected,
     pin_graph_rules: settings.pin_graph_rules || null, schedule, cookie_status: cookieStatus,
+    zone_a_guard: zoneAGuard,
     surfaces_catalog: SURFACES_CATALOG, valid_upload_provenance: VALID_UPLOAD_PROVENANCE,
     l1_interests_catalog: OFFICIAL_L1_INTERESTS, supported_trend_types: SUPPORTED_TREND_TYPES,
     supported_countries: SUPPORTED_TREND_COUNTRIES,

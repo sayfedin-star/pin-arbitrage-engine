@@ -9,11 +9,91 @@ import { normalizeWordLemma } from '../../domain/pin-intelligence-domain.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { slugifyInterestTerm } from '../keywords/trends-service.mjs';
+import { OFFICIAL_L1_INTERESTS } from './settings-catalogs.mjs';
 
 export const TREND_TABS = Object.freeze(['growing', 'seasonal', 'monthly', 'yearly']);
 
-const FOOD_SUFFIXES = Object.freeze(['recipes', 'ideas', 'easy', 'healthy']);
 const DEFAULT_SUFFIXES = Object.freeze(['ideas', 'easy', 'aesthetic', 'diy']);
+
+const L1_MODIFIERS_BY_SLUG = Object.freeze({
+  animals: ['ideas', 'care', 'cute', 'tips'],
+  architecture: ['design', 'modern', 'ideas', 'plans'],
+  art: ['drawing', 'painting', 'ideas', 'aesthetic'],
+  beauty: ['makeup', 'skincare', 'ideas', 'tutorial'],
+  design: ['graphic', 'layout', 'ideas', 'inspiration'],
+  'diy-and-crafts': ['diy', 'crafts', 'easy', 'tutorial'],
+  education: ['study', 'worksheets', 'ideas', 'tips'],
+  entertainment: ['movies', 'ideas', 'aesthetic', 'memes'],
+  'event-planning': ['party', 'decor', 'ideas', 'checklist'],
+  finance: ['budget', 'saving', 'tips', 'planner'],
+  'food-and-drink': ['recipes', 'ideas', 'easy', 'healthy'],
+  gardening: ['garden', 'plants', 'ideas', 'tips'],
+  health: ['workout', 'wellness', 'healthy', 'tips'],
+  'home-decor': ['decor', 'ideas', 'aesthetic', 'diy'],
+  'mens-fashion': ['outfits', 'style', 'casual', 'streetwear'],
+  parenting: ['activities', 'tips', 'ideas', 'toddler'],
+  quotes: ['quotes', 'aesthetic', 'short', 'inspirational'],
+  sport: ['training', 'workouts', 'gear', 'drills'],
+  travel: ['itinerary', 'places', 'guide', 'aesthetic'],
+  vehicles: ['custom', 'build', 'interior', 'aesthetic'],
+  weddings: ['wedding', 'decor', 'dresses', 'ideas'],
+  'womens-fashion': ['outfits', 'aesthetic', 'casual', 'style']
+});
+
+const L1_ALIAS_TO_SLUG = (() => {
+  const map = new Map();
+  const normKey = (v) => toSafePrimitiveString(v)
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  for (const item of OFFICIAL_L1_INTERESTS) {
+    const slug = String(item.slug || '').trim().toLowerCase();
+    if (!slug) continue;
+    map.set(slug, slug);
+    map.set(slug.replace(/-/g, '_'), slug);
+    map.set(normKey(item.label), slug);
+  }
+  const aliases = [
+    ['food-and-drinks', 'food-and-drink'], ['918530398158', 'food-and-drink'],
+    ['sports', 'sport'], ['919812032692', 'sport'],
+    ['lawn-and-garden', 'gardening'], ['909983286710', 'gardening'],
+    ['wedding', 'weddings'], ['903260720461', 'weddings'],
+    ['fashion', 'womens-fashion'], ['948967005229', 'womens-fashion'],
+    ['925056443165', 'animals'], ['918105274631', 'architecture'], ['961238559656', 'art'],
+    ['935541271955', 'beauty'], ['902065567321', 'design'], ['934876475639', 'diy-and-crafts'],
+    ['922134410098', 'education'], ['953061268473', 'entertainment'], ['941870572865', 'event-planning'],
+    ['913207199297', 'finance'], ['898620064290', 'health'], ['935249274030', 'home-decor'],
+    ['924581335376', 'mens-fashion'], ['920236059316', 'parenting'], ['948192800438', 'quotes'],
+    ['908182459161', 'travel'], ['918093243960', 'vehicles']
+  ];
+  for (const [alias, target] of aliases) map.set(alias, target);
+  return map;
+})();
+
+export function resolveCanonicalL1Slug(rawInterest) {
+  const clean = toSafePrimitiveString(rawInterest)
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!clean || clean === 'all') return null;
+  return L1_ALIAS_TO_SLUG.get(clean) || null;
+}
+
+function hasL1InterestConflict(entry, selectedL1) {
+  const targetSlug = resolveCanonicalL1Slug(selectedL1);
+  if (!targetSlug) return false;
+  const crumbs = Array.isArray(entry?.seo_breadcrumbs) ? entry.seo_breadcrumbs : [];
+  const candidates = [crumbs[0], entry?.l1_interest, entry?.trends_l1_interest];
+  for (const raw of candidates) {
+    const resolved = resolveCanonicalL1Slug(raw);
+    if (resolved && resolved !== targetSlug) return true;
+  }
+  return false;
+}
 
 const SEMANTIC_STOP_WORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'for', 'of', 'in', 'on', 'to', 'with', 'at', 'by', 'from',
@@ -55,10 +135,12 @@ export function hasSeedSemanticOverlap(seedKeyword, candidateKeyword) {
 export function buildTypeaheadExpansionQueries(seedKeyword, l1Interest = 'all') {
   const seed = normalizeClusterTerm(seedKeyword);
   if (!seed) return [];
-  const cleanInterest = toSafePrimitiveString(l1Interest || 'all').trim().toLowerCase() || 'all';
-  const isFoodContext = ['food-and-drink', 'food-and-drinks', 'food_and_drink', 'food_and_drinks', '918530398158'].includes(cleanInterest) ||
-    /\b(soup|recipe|recipes|dinner|lunch|breakfast|meal|chicken|pasta|salad|cake|bake|baking|crockpot|air fryer|smoothie|dessert)\b/i.test(seed);
-  const suffixes = isFoodContext ? FOOD_SUFFIXES : DEFAULT_SUFFIXES;
+  const resolvedSlug = resolveCanonicalL1Slug(l1Interest);
+  const isFoodContext = resolvedSlug === 'food-and-drink' ||
+    (!resolvedSlug && /\b(soup|recipe|recipes|dinner|lunch|breakfast|meal|chicken|pasta|salad|cake|bake|baking|crockpot|air fryer|smoothie|dessert)\b/i.test(seed));
+  const suffixes = (resolvedSlug && L1_MODIFIERS_BY_SLUG[resolvedSlug])
+    ? L1_MODIFIERS_BY_SLUG[resolvedSlug]
+    : (isFoodContext ? L1_MODIFIERS_BY_SLUG['food-and-drink'] : DEFAULT_SUFFIXES);
   const queries = [seed];
   for (const sfx of suffixes) {
     if (!seed.includes(sfx)) {
@@ -72,7 +154,7 @@ export function buildTypeaheadExpansionQueries(seedKeyword, l1Interest = 'all') 
  * Pure deduplicator & scorer that merges keyword records from Trends, Typeahead,
  * Idea Page Related Interests, and Seed into unified Keyword Explorer rows.
  */
-export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], decodeText = true } = {}) {
+export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], decodeText = true, l1Interest = 'all' } = {}) {
   const excludeList = (Array.isArray(excludeTerms) ? excludeTerms : String(excludeTerms || '').split(','))
     .map(normalizeClusterTerm)
     .filter(Boolean);
@@ -109,6 +191,7 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
         predicted_90d_growth: null,
         is_predicted_peak_rising: false,
         l1_interest: null,
+        seo_breadcrumbs: [],
         volume_enriched: false,
         volume_rechecked_v2: false,
         volume_error: false,
@@ -152,14 +235,26 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
       entry.is_search_bubble = true;
     }
 
+    const incomingSourcesList = incomingSources.map((s) => String(s || '').trim().toLowerCase());
+    const incomingIsOfficialTrends = raw.growth_source === 'top_trends_filtered' ||
+      (raw.growth_source !== 'prefix_match' && incomingSourcesList.includes('trends'));
     const incomingIsLive = raw.from_cache !== true;
     const mergeGrowthPriority = (field) => {
       if (raw[field] === null || raw[field] === undefined || !Number.isFinite(Number(raw[field]))) return;
       const val = Math.round(Number(raw[field]));
       const prev = entry[field];
+      const prevOfficial = Boolean(entry._officialGrowth?.[field]);
       const prevLive = Boolean(entry._liveGrowth?.[field]);
       if (prev === null || prev === undefined) {
         entry[field] = val;
+        entry._officialGrowth = { ...(entry._officialGrowth || {}), [field]: incomingIsOfficialTrends };
+        entry._liveGrowth = { ...(entry._liveGrowth || {}), [field]: incomingIsLive };
+      } else if (prevOfficial && !incomingIsOfficialTrends) {
+        // Never overwrite non-null official top_trends_filtered growth with prefix_match artifacts
+        return;
+      } else if (!prevOfficial && incomingIsOfficialTrends) {
+        entry[field] = val;
+        entry._officialGrowth = { ...(entry._officialGrowth || {}), [field]: true };
         entry._liveGrowth = { ...(entry._liveGrowth || {}), [field]: incomingIsLive };
       } else if (incomingIsLive && !prevLive) {
         entry[field] = Math.max(prev, val);
@@ -194,7 +289,12 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
       entry.is_predicted_peak_rising = true;
       entry.has_prediction = true;
     }
-    if (raw.l1_interest && !entry.l1_interest) entry.l1_interest = String(raw.l1_interest).trim().toLowerCase();
+    if (raw.l1_interest && (!entry.l1_interest || raw.l1_interest_from_cache === true)) {
+      entry.l1_interest = String(raw.l1_interest).trim().toLowerCase();
+    }
+    if (Array.isArray(raw.seo_breadcrumbs) && raw.seo_breadcrumbs.length > 0 && (!Array.isArray(entry.seo_breadcrumbs) || entry.seo_breadcrumbs.length === 0)) {
+      entry.seo_breadcrumbs = raw.seo_breadcrumbs.map((b) => toSafePrimitiveString(b).trim()).filter(Boolean);
+    }
     if (raw.volume_enriched === true) {
       entry.volume_enriched = true;
       entry.volume_error = false;
@@ -214,7 +314,12 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
     }
   }
 
-  const results = Array.from(byTerm.values()).map((row) => {
+  const targetL1Slug = resolveCanonicalL1Slug(l1Interest);
+  const results = [];
+  for (const row of byTerm.values()) {
+    if (targetL1Slug && !row.sources.includes('seed') && hasL1InterestConflict(row, targetL1Slug)) {
+      continue;
+    }
     const volScore = row.volume && row.volume > 0 ? Math.min(45, Math.log10(row.volume + 10) * 7.5) : 0;
     const momBonus = row.monthly_change != null ? Math.max(-10, Math.min(25, row.monthly_change * 0.25)) : 0;
     const wowBonus = row.weekly_change != null ? Math.max(-5, Math.min(12, row.weekly_change * 0.3)) : 0;
@@ -227,10 +332,11 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
     row.cluster_score = Math.round(Math.max(0, Math.min(100, volScore + momBonus + wowBonus + sourceBonus + taxonomyBonus + relatedBonus + bubbleBonus + peakBonus + rankBonus)) * 10) / 10;
     delete row._ta_rank;
     delete row._liveGrowth;
+    delete row._officialGrowth;
     delete row._livePredPeak;
     delete row._livePredGrowth;
-    return row;
-  });
+    results.push(row);
+  }
 
   results.sort((a, b) => {
     const aHasVol = a.volume !== null && a.volume > 0 ? 1 : 0;

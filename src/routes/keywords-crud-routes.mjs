@@ -71,6 +71,7 @@ function handleKeywordScopedErr(err, reply = null) {
     return jsonResponse({
       success: false,
       error: err.code || (status === 409 ? 'KEYWORD_SHARED' : (status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+      ...(err?.code ? { code: err.code } : {}),
       message: redactSecrets(err.message)
     }, status);
   }
@@ -166,7 +167,8 @@ export async function keywordsCrudRoutesPlugin(app) {
       const result = await runModularKeywordIntake(sql, {
         ...body,
         workspaceId: numericWid,
-        ...(includePrimaryKeyword ? { folder_id: body?.folder_id ?? body?.folderId ?? null } : {}),
+        folder_id: body?.folder_id ?? body?.folderId ?? null,
+        new_folder_name: body?.new_folder_name ?? body?.newFolderName ?? null,
         env,
         ctx
       });

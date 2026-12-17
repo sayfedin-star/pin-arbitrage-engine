@@ -309,6 +309,7 @@ async function testTrack5Modulo20ShardPlanners(tx) {
     await tx`INSERT INTO public.folder_pinned_domains (folder_id, workspace_id, domain) VALUES (${folder.id}, ${ws.id}, ${domain});`;
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mod20 tax term ${i}`}, ${slug}) RETURNING id;`;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws.id}, ${kw.id}, TRUE);`;
+    await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${folder.id}, ${ws.id}, ${kw.id}, TRUE);`;
   }
 
   const dueCreatorsCount = await countDueCreatorMetricsTargets(tx, { workspaceId: ws.id });

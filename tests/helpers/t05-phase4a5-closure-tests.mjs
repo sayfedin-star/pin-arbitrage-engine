@@ -38,9 +38,12 @@ export async function runSharedKeyword409AndPruneTests() {
   assert.ok(b1Sql.calls.some((c) => c.sql.includes('INSERT INTO workspace_keywords') && c.values.includes(2) && c.values.includes(101)));
   assert.equal(b1Sql.calls.some((c) => c.sql.includes('INSERT INTO keyword_folder_items')), false);
 
-  // POST /api/keywords/sync with WS2 in fleet mode without GITHUB_TOKEN -> 503 GITHUB_TOKEN_MISSING
+  // POST /api/keywords/sync with unknown WS2 slug: 400 CAMPAIGN_REQUIRED without campaign, 503 GITHUB_TOKEN_MISSING with valid WS2 folder
   const noFolderSql = createMockSql((q, vals) => {
     if (q.includes('FROM workspaces w')) return TWO_WS;
+    if (q.includes('FROM keyword_folders')) {
+      return Number(vals[0]) === 202 && Number(vals[1]) === 2 ? [{ id: 202, workspace_id: 2, name: 'WS2 Camp', metadata: {} }] : [];
+    }
     if (q.includes('FROM tracked_keywords tk') && q.includes('kf.workspace_id =')) {
       return Number(vals[vals.length - 1]) === 1 ? [{ id: 101, keyword: 'ws1 soup' }] : [];
     }
@@ -48,7 +51,9 @@ export async function runSharedKeyword409AndPruneTests() {
     return [];
   });
   await withApp({ sql: noFolderSql }, async (app) => {
-    const syncWs2Res = await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: wsHeaders(2), payload: { slug: 'ws1-soup' } });
+    const syncNoCamp = await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: wsHeaders(2), payload: { slug: 'ws1-soup' } });
+    assert.deepEqual([syncNoCamp.statusCode, syncNoCamp.json().error], [400, 'CAMPAIGN_REQUIRED']);
+    const syncWs2Res = await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: wsHeaders(2), payload: { slug: 'ws1-soup', folder_id: 202 } });
     assert.deepEqual([syncWs2Res.statusCode, syncWs2Res.json().error], [503, 'GITHUB_TOKEN_MISSING']);
   });
 

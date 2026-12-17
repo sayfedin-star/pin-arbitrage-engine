@@ -35,7 +35,7 @@ function getNewbornPastHuntsHtml() {
           <div class="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
             <i data-lucide="history" class="w-4 h-4 pae-muted" aria-hidden="true"></i>
             <span>Past Hunts</span>
-            <span class="pae-badge pae-num rounded-md bg-white dark:bg-slate-900" x-text="runs.length"></span>
+            <span class="pae-badge pae-num rounded-md bg-white dark:bg-slate-900" x-text="formatNullableCount(runsLoaded ? runsTotal : null)"></span>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <template x-if="selectedRunIds.length > 0">
@@ -62,7 +62,8 @@ function getNewbornPastHuntsHtml() {
         </template>
 
         <template x-if="runs.length > 0">
-          <table class="w-full text-left border-collapse">
+          <div>
+            <table class="w-full text-left border-collapse">
             <thead>
               <tr class="border-b pae-border">
                 <th class="py-3 pl-4 pr-2 w-8">
@@ -118,6 +119,30 @@ function getNewbornPastHuntsHtml() {
               </template>
             </tbody>
           </table>
+          <div class="border-t pae-border bg-slate-50 dark:bg-slate-950 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <span class="pae-num pae-muted" x-text="getRunsPageRangeText()"></span>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <select :value="runsPageSize" @change="setRunsPageSize($event.target.value)" aria-label="Hunts per page" class="pae-input px-2 py-1 rounded-lg font-mono mr-1">
+                <option value="10">10 / page</option>
+                <option value="25">25 / page</option>
+                <option value="50">50 / page</option>
+              </select>
+              <button type="button" @click="prevRunsPage()" :disabled="getSafeRunsPage() <= 1" class="pae-btn px-2.5 py-1 rounded-lg font-semibold disabled:opacity-40">Prev</button>
+              <template x-for="pg in buildPaginationItems(getSafeRunsPage(), getRunsTotalPages())" :key="'hp-' + pg.key">
+                <div class="inline-flex">
+                  <template x-if="pg.isEllipsis"><span class="px-1.5 py-1 font-mono text-slate-400 select-none">...</span></template>
+                  <template x-if="!pg.isEllipsis">
+                    <button type="button" @click="setRunsPage(pg.page)" :aria-current="getSafeRunsPage() === pg.page ? 'page' : null"
+                            class="min-w-[28px] px-2 py-1 rounded-lg border pae-num text-xs font-semibold transition-colors cursor-pointer"
+                            :class="getSafeRunsPage() === pg.page ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                            x-text="pg.label"></button>
+                  </template>
+                </div>
+              </template>
+              <button type="button" @click="nextRunsPage()" :disabled="getSafeRunsPage() >= getRunsTotalPages()" class="pae-btn px-2.5 py-1 rounded-lg font-semibold disabled:opacity-40">Next</button>
+            </div>
+          </div>
+          </div>
         </template>
       </section>
     </template>

@@ -150,8 +150,8 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
           if (mRes.ok) {
             const data = await mRes.json();
             if (Array.isArray(data) && data.length > 0) {
-              const exact = data.find((x) => String(x.term || '').trim().toLowerCase() === mTerm) || data[0];
-              const parsed = parseItemVelocity(exact);
+              const exact = data.find((x) => String(x?.term || '').trim().toLowerCase() === mTerm) || null;
+              const parsed = exact ? parseItemVelocity(exact) : null;
               if (parsed) {
                 velocityCache.set(`${mTerm}_${safeCountry}`, parsed, { epochSnapshot: batchEpoch });
                 localMap.set(mTerm, parsed);
@@ -262,9 +262,11 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         let matchedTerm = cleanTerm;
         const prefixData = await readSettledJson(prefixRes);
         if (Array.isArray(prefixData) && prefixData.length > 0) {
-          const exact = prefixData.find((p) => p.term?.toLowerCase() === cleanTerm) || prefixData[0];
-          primaryCounts = Array.isArray(exact.counts) ? exact.counts : [];
-          matchedTerm = exact.term || cleanTerm;
+          const exact = prefixData.find((p) => String(p?.term || '').trim().toLowerCase() === cleanTerm) || null;
+          if (exact) {
+            primaryCounts = Array.isArray(exact.counts) ? exact.counts : [];
+            matchedTerm = String(exact.term || '').trim() || cleanTerm;
+          }
         }
 
         let relatedTrends = [];
@@ -276,7 +278,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
             hasPrediction: Boolean(r.hasPrediction)
           }));
           if (primaryCounts.length === 0) {
-            const exactInRelated = relatedData.find((r) => r.term?.toLowerCase() === cleanTerm);
+            const exactInRelated = relatedData.find((r) => String(r?.term || '').trim().toLowerCase() === cleanTerm);
             if (exactInRelated && Array.isArray(exactInRelated.counts)) primaryCounts = exactInRelated.counts;
           }
         }

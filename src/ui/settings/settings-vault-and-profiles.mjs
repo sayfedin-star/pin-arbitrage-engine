@@ -100,7 +100,7 @@ export function getSettingsSecondaryCardsHtml() {
           <div class="pae-panel p-3.5 flex items-start justify-between gap-3">
             <div class="space-y-1 min-w-0">
               <label for="set-tax-scope-related" class="block text-xs font-semibold pae-text cursor-pointer">Include Related Pins in Scope</label>
-              <p class="text-[11px] pae-muted leading-relaxed">Harvest annotations from crawled Related Pins alongside Search, Vault, Newborn, and Tracked pins. Catalog-only board pins stay excluded.</p>
+              <p class="text-[11px] pae-muted leading-relaxed">Harvest annotations from crawled Related Pins alongside Search, Vault, Newborn, and Tracked pins. Competitor catalog-only board pins and Personal Watchlist pins stay excluded.</p>
             </div>
             <div class="flex items-center gap-2 shrink-0 pt-0.5">
               <span class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border" :class="form.taxonomy_scope_include_related ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'" x-text="form.taxonomy_scope_include_related ? 'ON' : 'OFF'">ON</span>
@@ -151,6 +151,19 @@ export function getSettingsSecondaryCardsHtml() {
           </div>
         </template>
 
+        <div class="pae-panel px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs" role="status" aria-label="Zone-A Guard telemetry">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-semibold pae-text">Zone-A Guard</span>
+            <span class="pae-num pae-muted" x-text="formatNumberSafe(zoneAGuard.daily_requests || 0) + ' / ' + formatNumberSafe(zoneAGuard.daily_cap || 1200) + ' daily requests'">0 / 1,200 daily requests</span>
+            <template x-if="zoneAGuard.lease_active">
+              <span class="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-700 dark:text-slate-300">Lease active</span>
+            </template>
+          </div>
+          <span class="px-2 py-0.5 rounded-md border text-[11px] font-mono font-semibold"
+                :class="zoneAGuard.is_cooling_down ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300' : 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400'"
+                x-text="zoneAGuard.is_cooling_down ? ('Cooling down until ' + formatZoneACooldownUntil(zoneAGuard.cooldown_until)) : 'Ready'">Ready</span>
+        </div>
+
         <div class="space-y-3">
           <label for="zone-a-cookie-input" class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Paste Pinterest Session Cookie (_pinterest_sess or full Cookie header)</label>
           <textarea id="zone-a-cookie-input" rows="3" x-model="cookieInput" autocomplete="off" spellcheck="false" placeholder="Paste raw Pinterest session cookie to store or rotate. Stored values are never displayed..." class="pae-input w-full px-3 py-2 font-mono bg-slate-50 dark:bg-slate-950"></textarea>
@@ -196,7 +209,10 @@ export function getSettingsSecondaryCardsHtml() {
                     <span class="pae-num text-[10px] pae-muted" x-text="'#' + ws.id"></span>
                     <template x-if="Number(ws.id) === Number(workspaceId)"><span class="px-2 py-0.5 rounded bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[10px] font-mono font-semibold uppercase">Active</span></template>
                     <template x-if="ws.is_default"><span class="pae-badge rounded px-1.5 text-[10px] font-mono">Default</span></template>
-                    <span class="text-[11px] pae-num pae-muted" x-text="(ws.campaign_count || 0) + ' campaigns'"></span>
+                    <span class="text-[11px] pae-num pae-muted" x-text="Number(ws.campaign_count || 0) === 1 ? '1 campaign' : (Number(ws.campaign_count || 0) + ' campaigns')"></span>
+                    <template x-if="ws.created_at">
+                      <span class="text-[11px] pae-num pae-muted" x-text="formatWorkspaceCreatedAt(ws.created_at)"></span>
+                    </template>
                   </div>
                 </template>
               </div>
@@ -205,7 +221,7 @@ export function getSettingsSecondaryCardsHtml() {
                   <button type="button" @click="switchActiveWorkspace(ws.id)" :disabled="isSwitchingWorkspace" class="pae-btn-pri px-2.5 py-1 rounded-lg text-[11px] disabled:opacity-50">Switch</button>
                 </template>
                 <button type="button" @click="startRenameWorkspace(ws)" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold">Rename</button>
-                <button type="button" @click="deleteWorkspaceItem(ws)" :disabled="Boolean(ws.is_default) || Number(ws.id) === 1 || workspaces.length <= 1" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-40">Delete</button>
+                <button type="button" @click="deleteWorkspaceItem(ws)" :disabled="isWorkspaceDeleteDisabled(ws)" :title="workspaceDeleteTooltip(ws)" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed">Delete</button>
               </div>
             </div>
           </template>

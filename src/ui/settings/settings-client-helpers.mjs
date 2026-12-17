@@ -61,6 +61,15 @@ export function getSettingsClientConstantsAndDefaultsJs() {
       engine_mode: 'seo_pure'
     }
   });
+
+  const buildDefaultZoneAGuard = () => ({
+    daily_requests: 0,
+    daily_cap: 1200,
+    daily_date: null,
+    cooldown_until: null,
+    is_cooling_down: false,
+    lease_active: false
+  });
   `;
 }
 
@@ -98,6 +107,38 @@ export function getSettingsClientFormHelpersJs() {
       const perBoard = Number(this.form.extraction_targets?.boards?.target_pins_per_board) || 100;
       const pages = Math.max(1, Math.ceil(perBoard / 250));
       return '~' + pages + (pages === 1 ? ' pg' : ' pgs');
+    },
+
+    formatWorkspaceCreatedAt(raw) {
+      if (!raw) return '';
+      const lbl = typeof this.formatLocaleDate === 'function' ? this.formatLocaleDate(raw, '') : '';
+      if (lbl && lbl !== '\u2014') return 'Created ' + lbl;
+      const d = new Date(raw);
+      return Number.isNaN(d.getTime()) ? '' : ('Created ' + d.toISOString().slice(0, 10));
+    },
+
+    formatZoneACooldownUntil(iso) {
+      if (!iso) return 'shortly';
+      const lbl = typeof this.formatShortTimestamp === 'function' ? this.formatShortTimestamp(iso) : '';
+      if (lbl && lbl !== '\u2014') return lbl;
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? String(iso) : d.toISOString().slice(11, 16) + ' UTC';
+    },
+
+    isWorkspaceDeleteDisabled(ws) {
+      if (!ws) return true;
+      return Boolean(ws.is_default)
+        || Number(ws.id) === 1
+        || Number(ws.id) === Number(this.workspaceId)
+        || (Array.isArray(this.workspaces) && this.workspaces.length <= 1);
+    },
+
+    workspaceDeleteTooltip(ws) {
+      if (!ws) return '';
+      if (Boolean(ws.is_default) || Number(ws.id) === 1) return 'Default Workspace #1 cannot be deleted';
+      if (Number(ws.id) === Number(this.workspaceId)) return 'Switch to another workspace before deleting the active workspace';
+      if (Array.isArray(this.workspaces) && this.workspaces.length <= 1) return 'Cannot delete the only remaining workspace';
+      return 'Delete workspace';
     },
 
     resetDefaults() {

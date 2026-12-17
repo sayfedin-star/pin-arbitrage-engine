@@ -120,7 +120,7 @@ export async function domainsRoutesPlugin(app) {
         minPins: Number(searchParams.get('min_pins') || 1),
         sortBy: searchParams.get('sort') || 'visibility',
         page: Math.max(1, Number(searchParams.get('page') || 1)),
-        limit: clampLimit(searchParams.get('limit'), 50, 10000)
+        limit: clampLimit(searchParams.get('limit'), 10, 10000)
       };
       const queryParams = {
         ...cacheParams,
@@ -136,7 +136,7 @@ export async function domainsRoutesPlugin(app) {
         if (pinnedOnly && (!pinnedDomainSet || pinnedDomainSet.size === 0)) {
           return buildEmptyDomainsResponse({
             page: Math.max(1, Number(cacheParams.page) || 1),
-            limit: Math.max(1, Number(cacheParams.limit) || 50),
+            limit: Math.max(1, Number(cacheParams.limit) || 10),
             workspaceId: numericWid,
             workspaceScoped: true,
             pinnedScoped: true

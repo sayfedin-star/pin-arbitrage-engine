@@ -310,7 +310,7 @@ export function parseCreatorAllPinsQueryParams(searchParams, { workspaceId, idOr
     link_filter: searchParams.get('link_filter') || searchParams.get('link_state') || 'all',
     sort: searchParams.get('sort') || 'saves_desc',
     page: Number(searchParams.get('page') || 1),
-    limit: clampLimit(searchParams.get('limit'), 50, 1000),
+    limit: clampLimit(searchParams.get('limit'), 10, 1000),
     qualified_only: searchParams.get('qualified_only') === 'true',
     product_only: searchParams.get('product_only') === 'true',
     articles_only: searchParams.get('articles_only') === 'true',

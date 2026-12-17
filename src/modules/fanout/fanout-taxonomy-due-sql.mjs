@@ -11,7 +11,7 @@ import {
 } from '../../lib/live-pin-sql.mjs';
 import { isTaxonomyCandidateDue } from './taxonomy-due-policy.mjs';
 
-export function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan }) {
+export function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan, includeStandalone: _ignoredIncludeStandalone = false }) {
   const hasExp = plan.presence?.hasExpansions !== false;
   if (fid !== null) {
     const base = sql`(SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid})`;
@@ -41,17 +41,8 @@ export function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan }) {
       );
     }
   }
-  if (plan.includeStandalone) {
-    if (!Array.isArray(plan.standaloneKeywordIds) || plan.standaloneKeywordIds.length > 0) {
-      parts.push(Array.isArray(plan.standaloneKeywordIds)
-        ? (plan.standaloneKeywordIds.length === 1
-          ? sql`(SELECT tk.keyword AS term, ${wsDays}::int AS eff_days FROM tracked_keywords tk WHERE tk.id = ${plan.standaloneKeywordIds[0]})`
-          : sql`(SELECT tk.keyword AS term, ${wsDays}::int AS eff_days FROM tracked_keywords tk WHERE tk.id = ANY(${plan.standaloneKeywordIds}::int[]))`)
-        : sql`(SELECT tk.keyword AS term, ${wsDays}::int AS eff_days FROM workspace_keywords wk JOIN tracked_keywords tk ON tk.id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id))`);
-    }
-    if (hasExp) {
-      parts.push(sql`(SELECT ke.expanded_term AS term, ${wsDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')`);
-    }
+  if (plan.includeStandalone && hasExp) {
+    parts.push(sql`(SELECT ke.expanded_term AS term, ${wsDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')`);
   }
   let unionSql = parts.length > 0 ? parts[0] : sql`(SELECT NULL::varchar(255) AS term, ${wsDays}::int AS eff_days WHERE FALSE)`;
   for (let i = 1; i < parts.length; i += 1) unionSql = sql`${unionSql} UNION ALL ${parts[i]}`;

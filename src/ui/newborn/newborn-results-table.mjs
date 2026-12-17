@@ -44,8 +44,17 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                 ${linkBtn('linked', 'Has Link')}
               </div>
 
+              <div class="inline-flex items-center rounded-lg border pae-border bg-slate-100 dark:bg-slate-950 p-0.5 text-xs" role="group" aria-label="Filter by pin age scope">
+                <button type="button" @click="setAgeScope('fresh')" class="px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer"
+                        :class="filters.ageScope !== 'all' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'text-slate-600 dark:text-slate-400'"
+                        x-text="'Fresh (<= ' + getActiveMaxPinAgeDays() + 'd)'">Fresh (&lt;= Max Age)</button>
+                <button type="button" @click="setAgeScope('all')" class="px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer"
+                        :class="filters.ageScope === 'all' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'text-slate-600 dark:text-slate-400'">All Historical Catches</button>
+              </div>
+
               <select x-model="filters.surface" @change="onCandidateFilterChange()" aria-label="Filter by discovery source" class="pae-input px-2 py-1 rounded-lg cursor-pointer">
                 <option value="">Source: All</option>
+                <option value="serp_dual_capture">SERP Dual Capture</option>
                 <option value="pin_serp_capsules">Search</option>
                 <option value="boards">Boards</option>
                 <option value="ideas_feeds">Idea Page</option>
@@ -167,25 +176,29 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                             </template>
                           </button>
                           <div class="min-w-0 space-y-1">
-                            <button type="button" @click="openDossier(pin.pin_id)" class="text-left font-semibold pae-text hover:underline line-clamp-2 leading-snug cursor-pointer"
-                                    x-text="decodeText(pin.title || ('Pin #' + pin.pin_id))"></button>
+                            <a :href="buildPinNavHref(pin)" class="block text-left font-semibold pae-text hover:underline line-clamp-2 leading-snug"
+                               x-text="decodeText(pin.title || ('Pin #' + pin.pin_id))"></a>
                             <div class="flex items-center gap-1.5 flex-wrap">
                               <template x-if="pin.is_linkless">
-                                <span class="pae-badge rounded px-1.5 text-[10px] font-mono font-semibold">No Link</span>
+                                <a :href="buildDomainNavHref('uploaded by user')" class="pae-badge rounded px-1.5 text-[10px] font-mono font-semibold hover:underline">No Link</a>
                               </template>
                               <template x-if="!pin.is_linkless && pin.clean_domain">
-                                <a :href="safeUrl(pin.destination_url || ('https://' + encodeURIComponent(String(pin.clean_domain || '').trim())))" target="_blank" rel="noopener noreferrer"
+                                <a :href="buildDomainNavHref(pin)"
                                    class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:underline text-[11px] font-mono truncate max-w-[170px]"
                                    x-text="pin.clean_domain"></a>
                               </template>
-                              <a :href="buildPinDetailsHref(pin.pin_id)" class="text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300 hover:underline">Dossier</a>
-                              <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(pin.pin_id) + '/'" target="_blank" rel="noopener noreferrer" class="text-[11px] font-mono pae-muted hover:underline">Pinterest</a>
+                              <a :href="buildPinNavHref(pin, { external: true })" target="_blank" rel="noopener noreferrer"
+                                 class="inline-flex items-center gap-0.5 text-[11px] font-mono pae-muted hover:underline"
+                                 :aria-label="'Open pin #' + pin.pin_id + ' on Pinterest'">
+                                <span x-text="'#' + pin.pin_id"></span>
+                                <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
+                              </a>
                             </div>
                           </div>
                         </div>
                       </td>
                       <td class="py-3 px-2.5 whitespace-nowrap">
-                        <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 pae-text text-xs pae-num font-semibold" x-text="formatRootAge(pin.age_days)"></span>
+                        <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 pae-text text-xs pae-num font-semibold" x-text="formatCandidateAgeDisplay(pin)"></span>
                         <div class="text-[10px] pae-num pae-muted mt-1" x-text="formatUtcDateOnly(pin.created_at_pinterest) || '—'"></div>
                       </td>
                       <td class="py-3 px-2.5 whitespace-nowrap pae-num">
@@ -228,19 +241,39 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                         </template>
                       </td>
                       <td class="py-3 px-2.5 whitespace-nowrap">
-                        <template x-if="pin.creator_monthly_reach != null || pin.creator_profile_views != null">
-                          <div class="space-y-0.5 max-w-[130px]">
-                            <div class="font-semibold text-slate-800 dark:text-slate-200 truncate" x-text="pin.effective_creator_username ? ('@' + pin.effective_creator_username) : 'Creator'"></div>
-                            <div class="text-[11px] pae-num text-slate-700 dark:text-slate-300" x-text="'Audience: ' + formatReach(pin.creator_monthly_reach)"></div>
-                            <div class="text-[10px] pae-num pae-muted" x-text="'Impr: ' + formatReach(pin.creator_profile_views)"></div>
+                        <template x-if="pin.effective_creator_username">
+                          <div class="space-y-0.5 max-w-[155px]">
+                            <div class="flex items-center gap-1 flex-wrap">
+                              <a :href="buildCreatorNavMeta(pin).href" :target="buildCreatorNavMeta(pin).target" :rel="buildCreatorNavMeta(pin).rel"
+                                 class="inline-flex items-center gap-0.5 font-semibold text-slate-800 dark:text-slate-200 hover:underline truncate max-w-[130px]">
+                                <span x-text="'@' + pin.effective_creator_username"></span>
+                                <template x-if="buildCreatorNavMeta(pin).isExternal">
+                                  <i data-lucide="arrow-up-right" class="w-3 h-3 shrink-0 opacity-70" aria-hidden="true"></i>
+                                </template>
+                              </a>
+                              <template x-if="pin.creator_domain_verified">
+                                <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 text-[10px] font-semibold shrink-0">&#10003; Claimed</span>
+                              </template>
+                            </div>
+                            <template x-if="pin.creator_monthly_reach != null || pin.creator_profile_views != null">
+                              <div class="space-y-0.5">
+                                <div class="text-[11px] pae-num text-slate-700 dark:text-slate-300" x-text="'Audience: ' + formatReach(pin.creator_monthly_reach)"></div>
+                                <div class="text-[10px] pae-num pae-muted" x-text="'Impr: ' + formatReach(pin.creator_profile_views)"></div>
+                              </div>
+                            </template>
                           </div>
                         </template>
-                        <template x-if="pin.creator_monthly_reach == null && pin.creator_profile_views == null">
-                          <span class="text-[11px] font-mono pae-muted" x-text="pin.effective_creator_username ? ('@' + pin.effective_creator_username) : '—'"></span>
+                        <template x-if="!pin.effective_creator_username">
+                          <span class="text-[11px] font-mono pae-muted">—</span>
                         </template>
                       </td>
                       <td class="py-3 pl-2 pr-4 text-right whitespace-nowrap">
                         <div class="inline-flex items-center justify-end gap-1.5">
+                          <template x-if="pin.effective_creator_username && pin.creator_profile_status !== 'personal' && pin.creator_profile_status !== 'removed_404'">
+                            <button type="button" @click="openCreatorVisualFeed(pin.effective_creator_username, { pinId: pin.pin_id, domain: pin.clean_domain || '' })"
+                                    title="Quick Peek 50" :aria-label="'Quick Peek 50 pins for @' + pin.effective_creator_username"
+                                    class="pae-icon-btn w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800"><i data-lucide="eye" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
+                          </template>
                           <button type="button" @click="scrollRelatedPins([pin.pin_id])" title="Scroll Related Pins" aria-label="Scroll Related Pins"
                                   class="pae-icon-btn w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800"><i data-lucide="git-branch" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
                           <button type="button" @click="openPromoteModal([pin.pin_id])" title="Track Daily" aria-label="Track Daily"
@@ -260,14 +293,25 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
             </div>
             <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-t pae-border bg-slate-50 dark:bg-slate-950 text-xs pae-muted">
               <span class="pae-num" x-text="'Showing ' + candidatesRangeStart() + '–' + candidatesRangeEnd() + ' of ' + candidatesTotal"></span>
-              <div class="flex items-center gap-2">
-                <select x-model.number="candidatesPageSize" @change="changeCandidatesPageSize()" aria-label="Rows per page" class="pae-input px-2 py-1 rounded-lg">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <select x-model.number="candidatesPageSize" @change="changeCandidatesPageSize()" aria-label="Rows per page" class="pae-input px-2 py-1 rounded-lg font-mono mr-1">
+                  <option value="10">10 / page</option>
+                  <option value="25">25 / page</option>
                   <option value="50">50 / page</option>
-                  <option value="100">100 / page</option>
-                  <option value="200">200 / page</option>
                 </select>
-                <button type="button" @click="prevCandidatesPage()" :disabled="!hasPrevCandidatesPage()" class="pae-btn px-2.5 py-1 rounded-lg disabled:opacity-40">Prev</button>
-                <button type="button" @click="nextCandidatesPage()" :disabled="!hasNextCandidatesPage()" class="pae-btn px-2.5 py-1 rounded-lg disabled:opacity-40">Next</button>
+                <button type="button" @click="prevCandidatesPage()" :disabled="!hasPrevCandidatesPage()" class="pae-btn px-2.5 py-1 rounded-lg font-semibold disabled:opacity-40">Prev</button>
+                <template x-for="pg in buildPaginationItems(getCandidatesCurrentPage(), getCandidatesTotalPages())" :key="'gp-' + pg.key">
+                  <div class="inline-flex">
+                    <template x-if="pg.isEllipsis"><span class="px-1.5 py-1 font-mono text-slate-400 select-none">...</span></template>
+                    <template x-if="!pg.isEllipsis">
+                      <button type="button" @click="setCandidatesPage(pg.page)" :aria-current="getCandidatesCurrentPage() === pg.page ? 'page' : null"
+                              class="min-w-[28px] px-2 py-1 rounded-lg border pae-num text-xs font-semibold transition-colors cursor-pointer"
+                              :class="getCandidatesCurrentPage() === pg.page ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                              x-text="pg.label"></button>
+                    </template>
+                  </div>
+                </template>
+                <button type="button" @click="nextCandidatesPage()" :disabled="!hasNextCandidatesPage()" class="pae-btn px-2.5 py-1 rounded-lg font-semibold disabled:opacity-40">Next</button>
               </div>
             </div>
           </div>

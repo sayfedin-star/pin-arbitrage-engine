@@ -53,10 +53,23 @@ export function getDomainsClientDossierFilterMembers() {
           return list;
         },
 
-        paginatedDossierPins() { const start = (this.dossierPinsPage - 1) * this.dossierPinsPerPage; return this.filteredDossierPins().slice(start, start + this.dossierPinsPerPage); },
-        totalDossierPinsPages() { return Math.max(1, Math.ceil(this.filteredDossierPins().length / this.dossierPinsPerPage)); },
+        paginatedDossierPins() {
+          const rows = this.filteredDossierPins();
+          const size = Number(this.dossierPinsPerPage) || 10;
+          const totalPages = Math.max(1, Math.ceil(rows.length / size));
+          const page = Math.min(Math.max(1, Number(this.dossierPinsPage) || 1), totalPages);
+          const start = (page - 1) * size;
+          return rows.slice(start, start + size);
+        },
+        totalDossierPinsPages() { return Math.max(1, Math.ceil(this.filteredDossierPins().length / (Number(this.dossierPinsPerPage) || 10))); },
         prevDossierPinsPage() { if (this.dossierPinsPage > 1) this.dossierPinsPage--; },
         nextDossierPinsPage() { if (this.dossierPinsPage < this.totalDossierPinsPages()) this.dossierPinsPage++; },
+        setDossierPinsPageSize(size) {
+          const n = Number(size);
+          this.dossierPinsPerPage = (n === 10 || n === 25 || n === 50) ? n : 10;
+          this.dossierPinsPage = 1;
+          this._refreshIcons();
+        },
 
         filteredDossierArticles() {
           const isOrganic = Boolean(this.dossierData?.summary?.is_organic_vault);
@@ -112,10 +125,23 @@ export function getDomainsClientDossierFilterMembers() {
           return list;
         },
 
-        paginatedDossierArticles() { const start = (this.dossierArticlesPage - 1) * this.dossierArticlesPerPage; return this.filteredDossierArticles().slice(start, start + this.dossierArticlesPerPage); },
-        totalDossierArticlesPages() { return Math.max(1, Math.ceil(this.filteredDossierArticles().length / this.dossierArticlesPerPage)); },
+        paginatedDossierArticles() {
+          const rows = this.filteredDossierArticles();
+          const size = Number(this.dossierArticlesPerPage) || 10;
+          const totalPages = Math.max(1, Math.ceil(rows.length / size));
+          const page = Math.min(Math.max(1, Number(this.dossierArticlesPage) || 1), totalPages);
+          const start = (page - 1) * size;
+          return rows.slice(start, start + size);
+        },
+        totalDossierArticlesPages() { return Math.max(1, Math.ceil(this.filteredDossierArticles().length / (Number(this.dossierArticlesPerPage) || 10))); },
         prevDossierArticlesPage() { if (this.dossierArticlesPage > 1) this.dossierArticlesPage--; },
         nextDossierArticlesPage() { if (this.dossierArticlesPage < this.totalDossierArticlesPages()) this.dossierArticlesPage++; },
+        setDossierArticlesPageSize(size) {
+          const n = Number(size);
+          this.dossierArticlesPerPage = (n === 10 || n === 25 || n === 50) ? n : 10;
+          this.dossierArticlesPage = 1;
+          this._refreshIcons();
+        },
 
         filteredDossierAccounts() {
           let list = Array.isArray(this.dossierData?.accounts) ? [...this.dossierData.accounts] : [];

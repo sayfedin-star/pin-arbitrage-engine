@@ -382,7 +382,17 @@ describe('48.4 Watchlist & Cmd+K Zero-404 Navigation', () => {
     assert.equal(wl.items.find((i) => i.entity_key === 'athleticlift.com').has_domain_dossier, true);
 
     const wlHtml = getWatchlistPageHtml();
-    assert.ok(wlHtml.includes('item.has_dossier !== false'), 'Watchlist UI must gate /pin/:id links on item.has_dossier !== false');
+    assert.ok(wlHtml.includes('watchlistPinHref(item)') && wlHtml.includes('watchlistPinIsExternal(item)'), 'Watchlist UI must gate /pin/:id links via watchlistPinHref / watchlistPinIsExternal');
+    const wlRig = instantiateStudioWithShell({
+      shellCode: PAE_SHELL_TEXT,
+      cmdCode: getClientJsAsset('command-palette').code,
+      studioCode: getClientJsAsset('watchlist').code,
+      factoryExpr: 'window.watchlistApp()',
+      pathname: '/watchlist'
+    });
+    assert.equal(wlRig.appInstance.watchlistPinHref({ entity_key: '111111111111', has_dossier: true }), '/pin/111111111111');
+    assert.equal(wlRig.appInstance.watchlistPinHref({ entity_key: '222222222222', has_dossier: false }), 'https://www.pinterest.com/pin/222222222222/');
+    assert.equal(wlRig.appInstance.watchlistPinIsExternal({ entity_key: '222222222222', has_dossier: false }), true);
 
     // Autocomplete pins exact numeric match SQL verification
     const pinAcSql = createMockSql(() => []);

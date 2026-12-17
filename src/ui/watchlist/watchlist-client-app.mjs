@@ -49,6 +49,12 @@ window.watchlistApp = function watchlistApp() {
     creatorTagFilter: 'all',
     creatorSortBy: 'monthly_reach',
     creatorSortDir: 'desc',
+    creatorPage: 1,
+    creatorPageSize: 10,
+    domainPage: 1,
+    domainPageSize: 10,
+    pinPage: 1,
+    pinPageSize: 10,
     showExactNumbers: false,
     openMenuKey: '',
 
@@ -115,6 +121,9 @@ window.watchlistApp = function watchlistApp() {
         this.$watch('showAddCreatorModal', refresh);
         this.$watch('showAddDomainModal', refresh);
         this.$watch('isVisualFeedModalOpen', refresh);
+        this.$watch('searchQuery', () => { this.creatorPage = 1; this.domainPage = 1; this.pinPage = 1; });
+        this.$watch('creatorActivityFilter', () => { this.creatorPage = 1; });
+        this.$watch('creatorTagFilter', () => { this.creatorPage = 1; });
       }
     },
 
@@ -127,16 +136,21 @@ window.watchlistApp = function watchlistApp() {
     setActiveTab(tab) {
       this.activeTab = tabMap[String(tab || '').toLowerCase()] || 'creator';
       this.openMenuKey = '';
+      this.creatorPage = 1;
+      this.domainPage = 1;
+      this.pinPage = 1;
     },
 
     setCreatorSegment(seg) {
       this.creatorSegment = seg || 'all';
+      this.creatorPage = 1;
     },
 
     toggleCreatorTagFilter(tag) {
       const clean = String(tag || '').trim().toLowerCase().replace(/^#+/, '');
       if (!clean) return;
       this.creatorTagFilter = this.creatorTagFilter === clean ? 'all' : clean;
+      this.creatorPage = 1;
     },
 
     toggleCreatorSort(col) {
@@ -146,6 +160,7 @@ window.watchlistApp = function watchlistApp() {
         this.creatorSortBy = col;
         this.creatorSortDir = col === 'activity' ? 'asc' : 'desc';
       }
+      this.creatorPage = 1;
     },
 
     resetCreatorFilters() {
@@ -153,6 +168,7 @@ window.watchlistApp = function watchlistApp() {
       this.creatorActivityFilter = 'all';
       this.creatorTagFilter = 'all';
       this.searchQuery = '';
+      this.creatorPage = 1;
     },
 
     toggleRowMenu(key) {
@@ -219,7 +235,7 @@ window.watchlistApp = function watchlistApp() {
     },
 
     creatorGrowth24h(item) {
-      if (!item) return null;
+      if (!item || item.creator_is_removed_404 === true || item.creator_profile_status === 'removed_404') return null;
       const raw = item.creator_delta_reach_24h ?? item.delta_reach_24h ?? item.delta_audience_24h ?? null;
       if (raw === null || raw === undefined || raw === '') return null;
       const n = Number(raw);
@@ -240,7 +256,7 @@ window.watchlistApp = function watchlistApp() {
     },
 
     savedPinVelocity(item) {
-      if (!item) return null;
+      if (!item || item.pin_is_removed_404 === true || (item.pin_status && item.pin_status !== 'live')) return null;
       const raw24 = item.pin_delta_saves_24h;
       if (raw24 !== null && raw24 !== undefined && raw24 !== '') {
         const d24 = Number(raw24);
@@ -255,7 +271,7 @@ window.watchlistApp = function watchlistApp() {
     },
 
     savedPinRepinDelta(item) {
-      if (!item) return null;
+      if (!item || item.pin_is_removed_404 === true || (item.pin_status && item.pin_status !== 'live')) return null;
       const raw24 = item.pin_delta_repins_24h;
       if (raw24 !== null && raw24 !== undefined && raw24 !== '') {
         const d24 = Number(raw24);
@@ -392,7 +408,7 @@ window.watchlistApp = function watchlistApp() {
         if (dr !== null) totals.delta_reach_24h += dr;
         const views = Number(it.creator_profile_views);
         if (Number.isFinite(views) && views > 0) totals.profile_views += (views === 10000001 ? 10000000 : views);
-        const dv = Number(it.creator_delta_views_24h);
+        const dv = it.creator_is_removed_404 === true ? NaN : Number(it.creator_delta_views_24h);
         if (Number.isFinite(dv)) totals.delta_views_24h += Math.round(dv);
         const pins = Number(it.creator_total_pins);
         if (Number.isFinite(pins) && pins > 0) totals.total_pins += pins;

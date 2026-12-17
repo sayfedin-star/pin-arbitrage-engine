@@ -62,6 +62,9 @@ export function getNewbornClientFormattersJs() {
 
         formatSurfaceLabel(surface) {
           const map = {
+            serp_dual_capture: 'SERP Dual Capture',
+            growing_trends: 'Growing Trends',
+            zero_query_popular: 'Popular Pins',
             pin_serp_capsules: 'Search',
             boards: 'Boards',
             board_more_ideas: 'Boards',
@@ -72,6 +75,20 @@ export function getNewbornClientFormattersJs() {
             related_pin_snowball: 'Related Pins'
           };
           return map[String(surface || '').toLowerCase()] || String(surface || 'Discovery');
+        },
+
+        formatCandidateAgeDisplay(pin) {
+          const base = this.formatRootAge(pin?.age_days);
+          if (!pin || pin.age_days == null || !Number.isFinite(Number(pin.age_days))) return base;
+          const maxAge = typeof this.getActiveMaxPinAgeDays === 'function' ? this.getActiveMaxPinAgeDays() : 30;
+          const ageDays = Number(pin.age_days);
+          const caughtDays = pin.caught_age_days != null && Number.isFinite(Number(pin.caught_age_days))
+            ? Math.max(0, Math.round(Number(pin.caught_age_days)))
+            : null;
+          if (ageDays > maxAge && caughtDays !== null) {
+            return Math.round(ageDays) + 'd (Caught at ' + caughtDays + 'd)';
+          }
+          return base;
         },
 
         formatCreationMethodLabel(method, pin = null) {
@@ -171,6 +188,58 @@ export function getNewbornClientFormattersJs() {
 
         buildKeywordHref(rawTerm) {
           return window.PAE.keywordHref(this.decodeText(rawTerm || '').trim());
+        },
+
+        buildPinNavHref(pin, opts = {}) {
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function') {
+            return window.PAE.nav.pinHref(pin, {
+              ...(this.scopedFolderId ? { folder_id: this.scopedFolderId } : {}),
+              ...(opts || {})
+            });
+          }
+          const pid = typeof pin === 'object' ? (pin?.pin_id || '') : pin;
+          return opts?.external ? ('https://www.pinterest.com/pin/' + encodeURIComponent(pid) + '/') : this.buildPinDetailsHref(pid);
+        },
+
+        buildDomainNavHref(pin) {
+          const target = (pin && typeof pin === 'object')
+            ? (pin.is_linkless && !pin.clean_domain ? 'uploaded by user' : (pin.clean_domain || pin.domain || pin.destination_url || ''))
+            : pin;
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
+            return window.PAE.nav.domainHref(target, {
+              campaignScoped: Boolean(this.scopedFolderId),
+              ...(this.scopedFolderId ? { folder_id: this.scopedFolderId } : {})
+            });
+          }
+          const dom = String(target || '').trim();
+          return dom ? ('/domains/' + encodeURIComponent(dom)) : '/domains';
+        },
+
+        buildCreatorNavMeta(pin) {
+          const username = pin?.effective_creator_username || pin?.origin_creator_username || pin?.pinner_username || pin?.creator_username || '';
+          if (!username) return { href: '#', isExternal: false, target: null, rel: null };
+          const hasStudio = Boolean(pin?.creator_has_studio);
+          const navOpts = {
+            tracked: hasStudio,
+            has_creator_studio: hasStudio,
+            profile_status: pin?.creator_profile_status || null,
+            ...(this.scopedFolderId ? { folder_id: this.scopedFolderId } : {})
+          };
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorLinkMeta === 'function') {
+            return window.PAE.nav.creatorLinkMeta(username, navOpts);
+          }
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
+            const href = window.PAE.nav.creatorHref(username, navOpts);
+            const ext = /^https?:\/\//i.test(href);
+            return { href, isExternal: ext, target: ext ? '_blank' : null, rel: ext ? 'noopener noreferrer' : null };
+          }
+          const clean = String(username).replace(/^@+/, '').trim();
+          return {
+            href: 'https://www.pinterest.com/' + encodeURIComponent(clean) + '/',
+            isExternal: true,
+            target: '_blank',
+            rel: 'noopener noreferrer'
+          };
         },
 
         buildPinDetailsHref(pinId) {
