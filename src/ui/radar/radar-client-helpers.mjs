@@ -91,7 +91,42 @@ export function getRadarWatchlistAndFilterMembers() {
 
           pinKeywordHref(p) {
             var slug = this.pinKeywordSlug(p);
+            if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.keywordHref === 'function') {
+              return slug ? window.PAE.nav.keywordHref(slug, { folder_id: this.scopedFolderId || '' }) : '/keywords';
+            }
             return slug ? (typeof this.keywordHref === 'function' ? this.keywordHref(slug) : ('/keywords/' + encodeURIComponent(slug))) : '/keywords';
+          },
+
+          pinDossierHref(p) {
+            var pid = String((p && p.pin_id) || '').trim();
+            if (!pid) return '#';
+            if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function') {
+              return window.PAE.nav.pinHref(p, { folder_id: this.scopedFolderId || '' });
+            }
+            return '/pin/' + encodeURIComponent(pid) + (this.scopedFolderId ? ('?folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
+          },
+
+          pinDomainHref(domain) {
+            var clean = domain ? String(domain).trim() : 'uploaded by user';
+            if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
+              return window.PAE.nav.domainHref(clean, {
+                campaignScoped: Boolean(this.scopedFolderId),
+                folder_id: this.scopedFolderId || ''
+              });
+            }
+            if (this.scopedFolderId) {
+              return '/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/domains/' + encodeURIComponent(clean);
+            }
+            return '/domains/' + encodeURIComponent(clean);
+          },
+
+          pinCreatorHref(p) {
+            var handle = this.cleanHandle(p && p.creator_username);
+            if (!handle) return '/creators';
+            if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
+              return window.PAE.nav.creatorHref(p, { folder_id: this.scopedFolderId || '' });
+            }
+            return '/creators/@' + encodeURIComponent(handle);
           },
 
           _posRank(raw) {

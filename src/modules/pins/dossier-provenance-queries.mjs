@@ -52,7 +52,7 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
     WITH matched_creator AS (
       SELECT
         cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url, cp.bio,
-        cp.activity_status,
+        cp.profile_status, cp.activity_status, cp.deleted_at,
         (ww_c.id IS NOT NULL) AS is_watchlisted,
         COALESCE(ww_c.is_paused, FALSE) AS is_paused,
         CASE
@@ -157,7 +157,7 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
     )
     SELECT
       mc.id, mc.username, mc.display_name, mc.avatar_url, mc.website_url, mc.bio,
-      mc.activity_status, mc.is_watchlisted, mc.is_paused, mc.watchlist_status,
+      mc.profile_status, mc.activity_status, mc.deleted_at, mc.is_watchlisted, mc.is_paused, mc.watchlist_status,
       mc.monthly_reach, mc.delta_reach_24h, mc.profile_views, mc.delta_views_24h,
       mc.total_pins, mc.delta_pins_24h, mc.total_boards, mc.delta_boards_24h,
       mc.follower_count, mc.following_count, mc.delta_followers_24h,
@@ -173,7 +173,8 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
       SELECT jsonb_build_object(
         'id', cp_oc.id, 'username', cp_oc.username, 'display_name', cp_oc.display_name,
         'avatar_url', cp_oc.avatar_url, 'follower_count', cp_oc.follower_count,
-        'activity_status', cp_oc.activity_status, 'metadata', cp_oc.metadata
+        'profile_status', cp_oc.profile_status, 'activity_status', cp_oc.activity_status,
+        'deleted_at', cp_oc.deleted_at, 'metadata', cp_oc.metadata
       ) AS profile_json
       FROM public.universal_master_pins ump_oc
       JOIN public.competitor_profiles cp_oc ON LOWER(cp_oc.username) = ${sql.unsafe(ORIGIN_PROFILE_HANDLE_SQL)}
@@ -204,6 +205,7 @@ export async function loadPinSerpCampaignsAndNewborn(sql, cleanPinId, cleanWid, 
         ksp.guest_rank_position, ksp.prev_guest_rank_position, ksp.last_known_guest_rank,
         ksp.serp_presence, ksp.guest_seen_count, ksp.is_displaced,
         ksp.last_known_rank, ksp.displaced_date, ksp.vacuum_opportunity_score,
+        ksp.best_auth_rank, ksp.best_auth_rank_at, ksp.best_guest_rank, ksp.best_guest_rank_at,
         ksp.first_seen_at, COALESCE(ksp.crawled_at, ksp.updated_at) AS crawled_at,
         ksp.updated_at, ksp.workspace_id
       FROM keyword_serp_positions ksp
@@ -301,18 +303,18 @@ export async function loadPinSerpCampaignsAndNewborn(sql, cleanPinId, cleanWid, 
         SELECT cpgs.folder_id, cpgs.workspace_id, NULL::text AS parent_seed_pin_id,
           COALESCE(cpgs.last_crawled_at, cpgs.created_at) AS added_at, 0 AS priority
         FROM campaign_pin_graph_seeds cpgs
-        WHERE REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') = ${cleanPinId}
+        WHERE cpgs.seed_pin_id = ${cleanPinId}
           AND (${cleanWid}::int IS NULL OR cpgs.workspace_id = ${cleanWid})
         UNION ALL
         SELECT cpgs.folder_id, cpgs.workspace_id,
-          REGEXP_REPLACE(COALESCE(cgn_p.seed_pin_id, ''), '^seed:', '') AS parent_seed_pin_id,
+          cgn_p.seed_pin_id AS parent_seed_pin_id,
           COALESCE(cgn_p.extracted_at, cpgs.last_crawled_at, cpgs.created_at) AS added_at, 1 AS priority
         FROM candidate_graph_nodes cgn_p
         JOIN campaign_pin_graph_seeds cpgs
-          ON REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') = REGEXP_REPLACE(COALESCE(cgn_p.seed_pin_id, ''), '^seed:', '')
+          ON cpgs.seed_pin_id = cgn_p.seed_pin_id
           AND (${cleanWid}::int IS NULL OR cpgs.workspace_id = ${cleanWid})
         WHERE cgn_p.candidate_pin_id = ${cleanPinId}
-          AND REGEXP_REPLACE(COALESCE(cgn_p.seed_pin_id, ''), '^seed:', '') <> ${cleanPinId}
+          AND cgn_p.seed_pin_id <> ${cleanPinId}
       ) rs
       JOIN keyword_folders kf ON kf.id = rs.folder_id AND kf.workspace_id = rs.workspace_id
       WHERE (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid})
@@ -404,21 +406,68 @@ export async function loadPinSerpCampaignsAndNewborn(sql, cleanPinId, cleanWid, 
       WHERE wnp.pin_id = ${cleanPinId} AND (${cleanWid}::int IS NULL OR wnp.workspace_id = ${cleanWid})
       ORDER BY wnp.promoted_at DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST
       LIMIT 1
+    ),
+    daily_serp_hist AS (
+      SELECT
+        ksdh.keyword_id, tk_d.keyword AS keyword_name, ksdh.recorded_date::text AS recorded_date,
+        ksdh.auth_rank, ksdh.guest_rank, ksdh.pin_id, ksdh.image_signature, ksdh.recorded_at
+      FROM keyword_serp_daily_history ksdh
+      LEFT JOIN tracked_keywords tk_d ON tk_d.id = ksdh.keyword_id
+      LEFT JOIN universal_master_pins ump_dh ON ump_dh.pin_id = ${cleanPinId}
+      WHERE (${cleanWid}::int IS NULL OR ksdh.workspace_id = ${cleanWid})
+        AND (
+          ksdh.pin_id = ${cleanPinId}
+          OR (ump_dh.image_signature IS NOT NULL AND ksdh.image_signature = ump_dh.image_signature)
+        )
+      ORDER BY ksdh.recorded_date DESC, COALESCE(ksdh.auth_rank, ksdh.guest_rank) ASC NULLS LAST
+      LIMIT 120
+    ),
+    popular_pins_hist AS (
+      SELECT
+        kpph.keyword_id, tk_p.keyword AS keyword_name, kpph.country, kpph.recorded_date::text AS recorded_date,
+        kpph.slot_rank, kpph.image_signature, kpph.resolved_pin_id, kpph.recorded_at
+      FROM keyword_popular_pins_history kpph
+      LEFT JOIN tracked_keywords tk_p ON tk_p.id = kpph.keyword_id
+      LEFT JOIN universal_master_pins ump_ph ON ump_ph.pin_id = ${cleanPinId}
+      WHERE (
+          kpph.resolved_pin_id = ${cleanPinId}
+          OR (ump_ph.image_signature IS NOT NULL AND kpph.image_signature = ump_ph.image_signature)
+        )
+        AND (${cleanWid}::int IS NULL OR EXISTS (
+          SELECT 1 FROM keyword_folder_items kfi_p JOIN keyword_folders kf_p ON kf_p.id = kfi_p.folder_id
+          WHERE kfi_p.keyword_id = kpph.keyword_id AND kfi_p.workspace_id = ${cleanWid} AND kf_p.workspace_id = ${cleanWid}
+        ) OR EXISTS (
+          SELECT 1 FROM workspace_keywords wk_p WHERE wk_p.workspace_id = ${cleanWid} AND wk_p.keyword_id = kpph.keyword_id
+        ))
+      ORDER BY kpph.recorded_date DESC, kpph.slot_rank ASC
+      LIMIT 120
     )
     SELECT
       COALESCE((SELECT jsonb_agg(to_jsonb(ws) ORDER BY ws.is_displaced ASC, COALESCE(ws.rank_position, ws.guest_rank_position) ASC NULLS LAST, ws.keyword_id ASC) FROM ws_serp ws), '[]'::jsonb) AS serp_json,
       COALESCE((SELECT jsonb_agg(to_jsonb(ac) ORDER BY ac.can_remove DESC, ac.added_at DESC NULLS LAST, ac.folder_id ASC) FROM all_campaigns ac), '[]'::jsonb) AS campaigns_json,
-      (SELECT to_jsonb(nc) FROM newborn_ctx nc LIMIT 1) AS newborn_json;
+      (SELECT to_jsonb(nc) FROM newborn_ctx nc LIMIT 1) AS newborn_json,
+      COALESCE((SELECT jsonb_agg(to_jsonb(dsh) ORDER BY dsh.recorded_date DESC, COALESCE(dsh.auth_rank, dsh.guest_rank) ASC NULLS LAST) FROM daily_serp_hist dsh), '[]'::jsonb) AS daily_serp_history_json,
+      COALESCE((SELECT jsonb_agg(to_jsonb(pph) ORDER BY pph.recorded_date DESC, pph.slot_rank ASC) FROM popular_pins_hist pph), '[]'::jsonb) AS popular_pins_history_json;
   `.catch((err) => {
     if (typeof captureDbErr === 'function') captureDbErr(err);
     return [];
   });
 
   const row = Array.isArray(rows) ? (rows[0] || null) : null;
-  if (!row) return { serpRows: [], trackedCampaignRows: [], newbornContextRow: null };
+  if (!row) {
+    return {
+      serpRows: [],
+      trackedCampaignRows: [],
+      newbornContextRow: null,
+      dailySerpHistoryRows: [],
+      popularPinsHistoryRows: []
+    };
+  }
   return {
     serpRows: parseJsonArray(row.serp_json),
     trackedCampaignRows: parseJsonArray(row.campaigns_json),
-    newbornContextRow: parseJsonObject(row.newborn_json)
+    newbornContextRow: parseJsonObject(row.newborn_json),
+    dailySerpHistoryRows: parseJsonArray(row.daily_serp_history_json),
+    popularPinsHistoryRows: parseJsonArray(row.popular_pins_history_json)
   };
 }

@@ -3,14 +3,16 @@
  *
  * Extracted read-time query leaf from `campaign-tracking-service.mjs` (`< 300 LOC`, 0 SCCs)
  * providing workspace-anchored velocity & post-anchor rolling-gain projections for Campaign
- * Tracked Pins (`S8-6`), repin exclusion, `>= 10,000,001` ceiling guards, and historical
- * `404` visibility with `is_deleted: true` and `NULL` live velocity/gains.
+ * Tracked Pins, Kernel 1 `campaign_dismissed_pins` exclusion (with Active Top-N SERP
+ * auto-resurrection), Global Repin Liberation (`0` `is_repin` filter), `>= 10,000,001`
+ * ceiling guards, and historical `404`/`410` visibility (`pin_status = 'live'`).
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+import { campaignNotDismissedPinSql } from './campaign-scope-sql.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
@@ -23,7 +25,6 @@ import {
   buildWorkspaceDailyVelocityLateralSql,
   buildSaveHydrationJumpPredSql
 } from './workspace-velocity-sql.mjs';
-import { buildNotDismissedInFolderSql } from '../newborn/provenance-sql-helpers.mjs';
 
 async function resolveEffectiveCampaignSerpTopN(sql, folder, workspaceId) {
   if (folder?.serp_top_n !== null && folder?.serp_top_n !== undefined && folder?.serp_top_n !== '') {
@@ -115,7 +116,7 @@ function buildCampaignGainSelectSql(sql) {
 }
 
 function buildActiveCampaignTrackedFromWhereSql(sql, { fid, wid }) {
-  const notDismissedSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
+  const notDismissedSql = campaignNotDismissedPinSql(sql, wid, 'ctp.folder_id', 'ctp.pin_id');
   return sql`
     FROM campaign_tracked_pins ctp
     LEFT JOIN universal_master_pins ump_f ON ump_f.pin_id = ctp.pin_id
@@ -125,8 +126,25 @@ function buildActiveCampaignTrackedFromWhereSql(sql, { fid, wid }) {
     WHERE ctp.folder_id = ${fid}
       AND ctp.workspace_id = ${wid}
       AND ctp.is_active = TRUE
-      AND COALESCE(ump_f.is_repin, FALSE) = FALSE
-      AND (wnp.pin_id IS NULL OR ${notDismissedSql})`;
+      AND (
+        ${notDismissedSql}
+        OR EXISTS (
+          SELECT 1
+          FROM keyword_folder_items kfi_as
+          JOIN keyword_serp_positions ksp_as
+            ON ksp_as.workspace_id = ${wid}
+           AND ksp_as.keyword_id = kfi_as.keyword_id
+           AND ksp_as.pin_id = ctp.pin_id
+          WHERE kfi_as.folder_id = ${fid}
+            AND kfi_as.workspace_id = ${wid}
+            AND ksp_as.is_displaced = FALSE
+            AND (ksp_as.rank_position >= 1 OR ksp_as.guest_rank_position >= 1)
+            AND NOT EXISTS (
+              SELECT 1 FROM keyword_ignored_pins kip_as
+              WHERE kip_as.workspace_id = ${wid} AND kip_as.keyword_id = ksp_as.keyword_id AND kip_as.pin_id = ksp_as.pin_id
+            )
+        )
+      )`;
 }
 
 /**
@@ -160,7 +178,7 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
         (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date AS anchor_date,
         ump_f.title, ump_f.board_name, ump_f.image_url, ump_f.clean_domain, ump_f.domain,
         ump_f.destination_url, ump_f.creator_username, ump_f.save_count, ump_f.repin_count,
-        ump_f.metadata, ump_f.created_at_pinterest, ump_f.last_scraped_at, ump_f.first_discovered_at,
+        ump_f.metadata, ump_f.pin_status, ump_f.deleted_at, ump_f.created_at_pinterest, ump_f.last_scraped_at, ump_f.first_discovered_at,
         ump_f.delta_saves_24h, ump_f.delta_repins_24h, ump_f.daily_save_velocity, ump_f.daily_repin_velocity,
         ump_f.gains_5d, ump_f.gains_7d, ump_f.gains_10d, ump_f.gains_15d
       ${baseFromWhereSql}
@@ -174,7 +192,11 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
       p.title, p.board_name, p.image_url, COALESCE(p.clean_domain, p.domain, '') AS domain,
       p.destination_url, p.creator_username, p.save_count, p.repin_count,
       ws_vel.is_tombstoned AS is_deleted,
-      CASE WHEN ws_vel.is_tombstoned AND jsonb_typeof(p.metadata) = 'object' THEN p.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
+      CASE
+        WHEN ws_vel.is_tombstoned AND p.pin_status IS NOT NULL AND p.pin_status <> 'live' THEN p.pin_status
+        WHEN ws_vel.is_tombstoned AND jsonb_typeof(p.metadata) = 'object' THEN p.metadata->>'deleted_status'
+        ELSE NULL
+      END AS deleted_status,
       ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity, ws_vel.delta_saves_24h, ws_vel.delta_repins_24h,
       ${gainsSelectSql},
       p.created_at_pinterest, p.last_scraped_at

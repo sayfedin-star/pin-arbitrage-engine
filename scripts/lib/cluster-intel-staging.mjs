@@ -41,10 +41,9 @@ export async function stampWatchlistPinLastSwept(dbSql, workspaceId, pinId) {
 
 async function stampCompletedSeedOwnership(dbSql, workspaceId, pinId, label = '') {
   const wid = parsePositiveWorkspaceId(workspaceId);
-  const cleanPinId = String(pinId || '').trim().replace(/^seed:/i, '').trim();
-  if (!wid || !cleanPinId || typeof dbSql !== 'function') return;
+  const cleanPinId = String(pinId || '').trim();
+  if (!wid || !/^\d{10,30}$/.test(cleanPinId) || typeof dbSql !== 'function') return;
   const cleanLabel = String(label || `Pin ${cleanPinId}`).slice(0, 250);
-  const prefixedPinId = `seed:${cleanPinId}`;
   try {
     await dbSql`
       INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity, last_crawled_at, created_at)
@@ -63,7 +62,7 @@ async function stampCompletedSeedOwnership(dbSql, workspaceId, pinId, label = ''
       SET status = 'crawled',
           last_crawled_at = NOW()
       WHERE workspace_id = ${wid}
-        AND seed_pin_id IN (${cleanPinId}, ${prefixedPinId});
+        AND seed_pin_id = ${cleanPinId};
     `;
     await dbSql`
       UPDATE competitor_seed_pins
@@ -122,7 +121,7 @@ export async function fetchDueWatchlistPinSeeds(dbSql, {
   const list = Array.isArray(rows) ? rows : [];
   for (const r of list) {
     const pid = String(r.pin_id || '').trim();
-    if (!pid) continue;
+    if (!/^\d{10,30}$/.test(pid)) continue;
     await dbSql`
       INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
       VALUES (${pid}, ${String(r.label || `Watchlist Pin ${pid}`).slice(0, 250)}, false, 0)
@@ -174,7 +173,7 @@ async function persistQualifiedStandaloneRelatedCatalog(dbSql, {
   if (!dbSql || typeof dbSql !== 'function' || !Array.isArray(candidates) || candidates.length === 0) {
     return 0;
   }
-  const cleanSeedId = String(seedPinId || '').trim().replace(/^seed:/i, '').trim();
+  const cleanSeedId = String(seedPinId || '').trim();
   if (!isValidPinId(cleanSeedId)) return 0;
   const mergedRules = mergeCampaignPinGraphRules(workspaceRules || {}, rules || {});
   const qualByPin = new Map();

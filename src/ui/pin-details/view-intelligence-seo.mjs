@@ -23,8 +23,8 @@ export function getPinDetailsIntelligenceSeoRowHtml() {
                     </div>`).join('');
 
   return `
-            <!-- ROW 2 LEFT (5/12): COMPACT NON-EMPTY-ONLY SEO & SIGNALS (Untruncated 100-Tag Fidelity) -->
-            <section data-testid="pin-seo-signals" class="xl:col-span-5 p-5 pd-card space-y-3 text-xs">
+            <!-- ROW 2 LEFT (6/12): COMPACT NON-EMPTY-ONLY SEO & SIGNALS (Untruncated 100-Tag Fidelity) -->
+            <section data-testid="pin-seo-signals" class="xl:col-span-6 p-5 pd-card space-y-3 text-xs">
               <div class="flex items-center justify-between border-b pd-div pb-2">
                 <span class="pd-lbl">SEO &amp; Signals</span>
               </div>
@@ -86,17 +86,27 @@ export function getPinDetailsIntelligenceSeoRowHtml() {
               </div>
             </section>
 
-            <!-- ROW 2 RIGHT (7/12): REACTIONS & CREATIVE SIGNALS (Single-Responsibility) -->
-            <section class="xl:col-span-7 p-5 pd-card flex flex-col justify-between gap-4 text-xs">
+            <!-- ROW 2 RIGHT (6/12): ENGAGEMENT & REACTIONS (Single-Responsibility) -->
+            <section class="xl:col-span-6 p-5 pd-card flex flex-col justify-between gap-4 text-xs">
               <div class="space-y-3">
                 <div class="flex items-center justify-between gap-2 border-b pd-div pb-2">
-                  <span class="pd-lbl">Reactions &amp; Creative Signals</span>
+                  <span class="pd-lbl">Engagement &amp; Reactions</span>
+                  <template x-if="dossier?.creative?.pin_share_of_article_saves != null">
+                    <span class="pd-pill pd-ok font-mono tabular-nums text-[10px]" x-text="dossier.creative.pin_share_of_article_saves + '% Share of Article Saves'"></span>
+                  </template>
                 </div>
 
                 <div class="pd-well overflow-hidden">
                   <div class="grid grid-cols-5 divide-x divide-slate-200 dark:divide-slate-800 text-center">${reactionCellsHtml}
                   </div>
                 </div>
+
+                <template x-if="dossier?.creative?.pin_share_of_article_saves != null">
+                  <div class="pd-well px-3 py-2.5 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                    <span class="pd-m">Pin Share of Article Saves</span>
+                    <span class="font-bold pd-i" x-text="dossier.creative.pin_share_of_article_saves + '% (' + formatNumber(dossier?.creative?.save_count) + ' / ' + formatNumber(dossier?.creative?.url_global_saves) + ')'"></span>
+                  </div>
+                </template>
               </div>
             </section>`;
 }

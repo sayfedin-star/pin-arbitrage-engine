@@ -17,6 +17,10 @@ import {
   DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import {
+  creatorAttributionFlagsSql,
+  creatorNotPersonalStatusSql
+} from '../workspaces/entity-status-sql.mjs';
+import {
   addWorkspaceDismissedCreatorHandle,
   parseStrictPositiveInt,
   reapOrphanedCreatorsAfterUnlink,
@@ -109,18 +113,24 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null, ve
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
 
+  const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
+  const attributionSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'cp.username' });
+
   const rows = await sql`
     SELECT
       fci.id AS folder_item_id, fci.folder_id, fci.competitor_id, fci.added_at,
       cp.username, cp.display_name, cp.avatar_url, cp.website_url, cp.monthly_reach, cp.profile_views,
-      cp.total_pins, cp.total_boards, cp.follower_count, cp.activity_status, cp.last_synced_at
+      cp.total_pins, cp.total_boards, cp.follower_count, cp.profile_status, cp.deleted_at, cp.activity_status, cp.last_synced_at,
+      ${attributionSql} AS creator_attribution
     FROM folder_competitor_items fci
     JOIN competitor_profiles cp ON cp.id = fci.competitor_id
     WHERE fci.folder_id = ${fid}
       AND fci.workspace_id = ${wid}
       AND fci.is_active = TRUE
+      AND ${notPersonalSql}
       AND (
         cp.last_synced_at IS NULL
+        OR COALESCE(cp.profile_status, '') = 'removed_404'
         OR COALESCE(cp.activity_status, '') = 'removed_404'
         OR (
           (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
@@ -131,7 +141,8 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null, ve
   `;
 
   const filtered = (rows || [])
-    .filter((r) => isValidCreatorHandle(r?.username) && (
+    .filter((r) => isValidCreatorHandle(r?.username) && String(r?.profile_status || '').toLowerCase() !== 'personal' && (
+      String(r?.profile_status || '').toLowerCase() === 'removed_404' ||
       String(r?.activity_status || '').toLowerCase() === 'removed_404' ||
       isAliveFolderCreatorRow({ ...r, is_linked: true })
     ));
@@ -145,8 +156,14 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null, ve
   return filtered.map((r) => {
     const safeWebsite = sanitizeDestinationUrl(r.website_url) || null;
     const normDom = normalizeExternalDomain(safeWebsite || '');
+    const attr = (r.creator_attribution && typeof r.creator_attribution === 'object') ? r.creator_attribution : null;
+    const profStatus = String(attr?.profile_status || r.profile_status || (String(r.activity_status || '').toLowerCase() === 'removed_404' ? 'removed_404' : 'active')).toLowerCase();
     return {
       ...r,
+      profile_status: profStatus,
+      is_personal_account: profStatus === 'personal',
+      is_removed_404: profStatus === 'removed_404',
+      removed_at: r.deleted_at || null,
       website_url: safeWebsite,
       has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
       avatar_url: sanitizeHttpUrl(r.avatar_url) || null,
@@ -172,8 +189,11 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
     if (!cleanUser) {
       throw createHttpError(400, 'Valid Pinterest creator username is required.');
     }
-    const [existing] = await sql`SELECT id FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`;
+    const [existing] = await sql`SELECT id, profile_status FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`;
     if (existing) {
+      if (String(existing.profile_status || '').toLowerCase() === 'personal') {
+        throw createHttpError(422, `@${cleanUser} is a Pinterest Personal Account lacking business reach metrics and cannot be tracked.`, { code: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE' });
+      }
       competitorId = existing.id;
     } else if (tracked === false) {
       await addWorkspaceDismissedCreatorHandle(sql, wid, cleanUser);
@@ -186,10 +206,10 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
       }
       const [created] = await sql`
         INSERT INTO competitor_profiles (
-          username, display_name, metadata, created_at, updated_at
+          username, display_name, profile_status, metadata, created_at, updated_at
         )
         VALUES (
-          ${cleanUser}, ${cleanUser}, '{}'::jsonb, NOW(), NOW()
+          ${cleanUser}, ${cleanUser}, 'active', '{}'::jsonb, NOW(), NOW()
         )
         ON CONFLICT (username) DO NOTHING
         RETURNING id;

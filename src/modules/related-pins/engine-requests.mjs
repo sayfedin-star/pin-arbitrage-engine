@@ -4,7 +4,7 @@
  * Canonical Related Pins Engine Request & Dual-Merge Planner (SSOT, `< 160 LOC`).
  * Powers all 3 Related Pins execution paths:
  *   1. Newborn Related Pin Snowball (`surface-social-snowball.mjs`)
- *   2. Pin Dossier / Visual Search Lens live preview (`visual-lens-live.mjs`)
+ *   2. Pin Dossier live preview (`live-preview.mjs`)
  *   3. Deep Related Pins Graph Crawlers (`cluster-intel-pages.mjs` & `account-related-crawler.mjs`)
  *
  * Enforces:

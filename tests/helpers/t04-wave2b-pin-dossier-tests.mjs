@@ -113,8 +113,8 @@ export async function runWave2BPinDossierAndRelatedTests() {
   const dmFrag = buildUpsertDailyMetricsCteSql(dmSql);
   const dmText = String(dmFrag?.text || dmSql.calls.map((c) => c.sql).join('\n') || '');
   assert.ok(
-    dmText.includes('WHERE cb.save_count IS NOT NULL') && dmText.includes("is_deleted"),
-    'upsert_daily CTE must require non-null save_count and block confirmed-deleted pins'
+    dmText.includes('WHERE cb.save_count IS NOT NULL') && dmText.includes("cb.pin_status = 'live'"),
+    'upsert_daily CTE must require non-null save_count and block confirmed-deleted pins via pin_status = live'
   );
 
   // 2. SSR /pin/:id byte budget (< 180 KiB target, hard gate < 195 KiB), sprite, Vision Tags empty state, no Blueprint
@@ -168,15 +168,15 @@ export async function runWave2BPinDossierAndRelatedTests() {
   assert.ok(relSqlText.includes('ws_rel_anchors') && relSqlText.includes('ws_vel.daily_save_velocity'), 'dossier-related must compute sort_velocity from Wave-1 ws_vel');
   assert.equal(relSqlText.includes('/ GREATEST(1.0'), false, 'dossier-related SQL must NEVER divide saves by age_days');
 
-  // Client Related Pins: zero lifetime-average fabrication AND full >500-node server pagination + search q forwarding
+  // Client Related Pins: zero lifetime-average fabrication AND 10/page server-side pagination + search q forwarding
   const fetchedUrls = [];
   const mockFetch = async (url) => {
     const u = String(url);
     fetchedUrls.push(u);
     const parsed = new URL(u, 'http://localhost');
     const off = Number(parsed.searchParams.get('offset') || 0);
-    const count = off === 0 ? 500 : 120;
-    const batch = Array.from({ length: count }, (_, idx) => ({ pin_id: String(700000000000 + off + idx), save_count: 100 }));
+    const lim = Number(parsed.searchParams.get('limit') || 10);
+    const batch = Array.from({ length: lim }, (_, idx) => ({ pin_id: String(700000000000 + off + idx), save_count: 100 }));
     return new Response(JSON.stringify({ success: true, total_related_pins: 620, filtered_total: 620, nodes: batch }), { status: 200 });
   };
   const relatedCtrl = vm.runInNewContext(`({ ${getPinDetailsClientRelatedMembers()} })`, {
@@ -186,6 +186,7 @@ export async function runWave2BPinDossierAndRelatedTests() {
   });
   relatedCtrl.pinId = '990011223344';
   relatedCtrl.dossier = { related_pins: { nodes: [], total_related_pins: 0 } };
+  assert.equal(relatedCtrl.relatedPageSize, 10, 'Related Pins default page size must be 10/page');
   assert.equal(
     relatedCtrl.getRelatedNodeVelocity({ save_count: 5000, age_days: 5, daily_save_velocity: null, is_day1_baseline: false }),
     null,
@@ -198,10 +199,13 @@ export async function runWave2BPinDossierAndRelatedTests() {
   relatedCtrl.relatedSearchQuery = 'chicken';
   relatedCtrl.relatedSortBy = 'saves';
   await relatedCtrl.loadRelatedPinsServerPage(1);
-  assert.equal(fetchedUrls.length, 2, '>500-node graph must fetch both offset=0 and offset=500 pages without truncating');
-  assert.ok(fetchedUrls[0].includes('q=chicken') && fetchedUrls[0].includes('offset=0'));
-  assert.ok(fetchedUrls[1].includes('q=chicken') && fetchedUrls[1].includes('offset=500'));
-  assert.equal(relatedCtrl.dossier.related_pins.nodes.length, 620, 'all 620 nodes must be retained across pages');
+  await relatedCtrl.loadRelatedPinsServerPage(2);
+  assert.equal(fetchedUrls.length, 2, 'Page 1 & Page 2 server requests must both execute');
+  assert.ok(fetchedUrls[0].includes('q=chicken') && fetchedUrls[0].includes('limit=10') && fetchedUrls[0].includes('offset=0'));
+  assert.ok(fetchedUrls[1].includes('q=chicken') && fetchedUrls[1].includes('limit=10') && fetchedUrls[1].includes('offset=10'));
+  assert.equal(relatedCtrl.getRelatedTotalPages(), 62);
+  assert.equal(relatedCtrl.getPaginatedRelatedNodes().length, 10);
+  assert.equal(relatedCtrl.getPaginatedRelatedNodes()[0].pin_id, '700000000010');
 
   // Pin Dossier Creator card uses Wave-1 ws_creator_anchors + ws_vel; Campaign Provenance allows discovered Newborn removal, keyword-matched unfoldered Newborn, & ^seed: stripping
   const provSql = createMockSql(() => []);
@@ -217,7 +221,7 @@ export async function runWave2BPinDossierAndRelatedTests() {
   const provSqlText = provSql.calls[1]?.sql || '';
   assert.ok(provSqlText.includes('TRUE AS can_remove'), 'stage=discovered Newborn pins must be removable from Pin Dossier');
   assert.ok(provSqlText.includes('JOIN tracked_keywords tk_nb') && provSqlText.includes('JOIN keyword_folder_items kfi_tk'), 'unfoldered Newborn pins must attribute campaigns via tracked keyword / root_seed_query');
-  assert.ok(provSqlText.includes("REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') ="), 'related_seed_campaigns must strip ^seed: prefix on cpgs.seed_pin_id');
+  assert.ok(provSqlText.includes('cpgs.seed_pin_id ='), 'related_seed_campaigns must match numeric cpgs.seed_pin_id directly without legacy seed: stripping');
 
   // 4. Related Pins Pidgets hydration: batched update, cache invalidation, 0 pins_daily_metrics writes, 'pidgets' CB guard
   const hydSql = createMockSql((q) => {

@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
-import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
+import { getCampaignFoldersPageHtml, getCampaignSettingsPageHtml } from '../src/ui/folders/index.mjs';
 import { getFoldersSettingsViewHtml } from '../src/ui/folders/folders-settings-view.mjs';
 import { BYTE_BUDGETS, byteLengthUtf8 } from '../scripts/lib/verify-live-evaluators.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
@@ -66,7 +66,7 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
       ['campaign-folders-ui (crossover)', getCampaignFoldersPageHtml('42', 'crossover')],
       ['campaign-folders-ui (taxonomy)', getCampaignFoldersPageHtml('42', 'taxonomy')],
       ['campaign-folders-ui (promoted)', getCampaignFoldersPageHtml('42', 'promoted')],
-      ['campaign-folders-ui (settings)', getCampaignFoldersPageHtml('42', 'settings')]
+      ['campaign-folders-ui (settings)', getCampaignSettingsPageHtml('42')]
     ];
 
     assertPhase4BV5HtmlHygiene(variants);
@@ -78,6 +78,7 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
     }
 
     const promotedHtml = variants[3][1];
+    const settingsPageHtml = variants[4][1];
     const overviewTabIdx = promotedHtml.indexOf('href="/campaigns/42"');
     const promotedTabIdx = promotedHtml.indexOf('href="/campaigns/42/promoted-ads"');
     const keywordsTabIdx = promotedHtml.indexOf('href="/campaigns/42/keywords"');
@@ -87,10 +88,11 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
       'Campaign header must order Overview -> Promoted Ads -> Keywords -> Taxonomy');
     assert.ok(promotedHtml.includes('data-lucide="megaphone"'));
     assert.ok(promotedHtml.includes('Promoted Ads Archive'));
-    assert.ok(promotedHtml.includes('Periodic Re-Hunt Cadence'));
-    assert.ok(promotedHtml.includes('Auto-Track SERP Creators'));
+    assert.equal(promotedHtml.includes('Periodic Re-Hunt Cadence'), false, 'Kernel 3 separates Settings room from Overview/Promoted');
+    assert.ok(settingsPageHtml.includes('Periodic Re-Hunt Cadence'));
+    assert.ok(settingsPageHtml.includes('Auto-Track SERP Creators'));
     assert.ok(promotedHtml.includes('Hunt Newborn Now'));
-    assert.ok(promotedHtml.includes('Run Fleet Audit'));
+    assert.ok(settingsPageHtml.includes('Run Fleet Audit'));
     const settingsHtml = getFoldersSettingsViewHtml();
     assert.equal((promotedHtml.match(/triggerNewbornHuntNow\(/g) || []).length, 1, 'Duplicate Hunt Newborn Now button inside Settings must be removed');
     assert.equal(settingsHtml.includes('confirmDeleteFolder'), false, 'Duplicate Delete Campaign button inside Settings must be removed');
@@ -176,7 +178,8 @@ describe('28. Stage 2 Campaign Studio — Promoted Ads Tab & Safe Outbound Rende
     assert.equal(app.promotedAdsTotal, null, 'promotedAdsTotal must initialize to null until loaded');
 
     await app.init();
-    assert.equal(calls.some((u) => u.includes('/api/folders/42/promoted-ads?limit=200')), true);
+    assert.equal(calls.some((u) => u.includes('/api/folders/42/promoted-ads?page=1&page_size=10')), true);
+    assert.equal(calls.some((u) => u.includes('limit=200')), false, 'Promoted Ads must retire LIMIT 200 cap');
     assert.equal(calls.some((u) => u.includes('/crossover')), false, 'Promoted room must not run heavy crossover fetch');
     assert.equal(app.promotedAdsTotal, 2);
     assert.equal(app.promotedAdsActiveCount, 1);
@@ -197,7 +200,7 @@ describe('28. Stage 2 Campaign Studio — Promoted Ads Tab & Safe Outbound Rende
 
     app.promotedAdsFilter.activeOnly = true;
     await app.loadPromotedAds(true);
-    assert.equal(calls.some((u) => u.includes('/api/folders/42/promoted-ads?limit=200&active_only=true')), true);
+    assert.equal(calls.some((u) => u.includes('/api/folders/42/promoted-ads?page=1&page_size=10') && u.includes('active_only=true')), true);
     assert.equal(app.promotedAds.length, 1);
     assert.equal(app.promotedAdsTotal, 2, 'Toggling active_only must not overwrite overall promotedAdsTotal badge');
 

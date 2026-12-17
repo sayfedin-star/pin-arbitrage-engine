@@ -62,7 +62,7 @@ export function renderCreatorsProfileDomainsCard() {
                         <span x-show="!isDomainWatchlisted(activeCreatorMeta.domain)" class="inline-flex items-center gap-1"><i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Watchlist Domain</span></span>
                       </button>
                       <template x-if="hasOfficialDomainInStudio()">
-                        <a :href="'/domains/' + encodeURIComponent(activeCreatorMeta.domain)" class="pae-btn-pri px-3 py-1.5"><span>Domain Studio</span><i data-lucide="arrow-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
+                        <a :href="getDomainActionHref(activeCreatorMeta.domain, true)" class="pae-btn-pri px-3 py-1.5"><span>Domain Studio</span><i data-lucide="arrow-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
                       </template>
                       <template x-if="!hasOfficialDomainInStudio()">
                         <a :href="safeUrl(activeCreatorMeta.website_url)" target="_blank" rel="noopener noreferrer" class="pae-btn px-3 py-1.5 font-semibold"><span>Visit website</span><i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
@@ -137,7 +137,7 @@ export function renderCreatorsProfileDomainsCard() {
                                 <span x-show="!(d.is_watchlisted || isDomainWatchlisted(d.domain))" class="inline-flex items-center gap-1"><i data-lucide="plus" class="w-3 h-3" aria-hidden="true"></i><span>Watchlist</span></span>
                               </button>
                               <template x-if="d.has_domain_dossier === true || d.is_watchlisted || isDomainWatchlisted(d.domain)">
-                                <a :href="'/domains/' + encodeURIComponent(d.domain)" class="pae-btn gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap"><span>Inspect</span><i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                                <a :href="getDomainActionHref(d.domain, true)" class="pae-btn gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap"><span>Inspect</span><i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i></a>
                               </template>
                               <template x-if="!(d.has_domain_dossier === true || d.is_watchlisted || isDomainWatchlisted(d.domain))">
                                 <a :href="safeUrl('https://' + d.domain)" target="_blank" rel="noopener noreferrer" class="pae-btn gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap"><span>Visit</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>

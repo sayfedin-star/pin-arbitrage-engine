@@ -88,13 +88,16 @@ export {
   resolveActivePinterestCookie
 } from './cookie-vault.mjs';
 
+export { buildZoneAGuardTelemetry } from './auth-session-guard.mjs';
+
 const DEFAULT_WORKSPACE_ROW = Object.freeze({
   id: DEFAULT_WORKSPACE_ID,
   name: 'Default Workspace',
   slug: 'default',
   icon: 'briefcase',
   is_default: true,
-  owner_user_id: null
+  owner_user_id: null,
+  created_at: null
 });
 
 function readCookieValue(cookieHeader, name) {

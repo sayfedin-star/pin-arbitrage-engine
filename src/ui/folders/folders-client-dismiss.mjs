@@ -157,6 +157,37 @@ export function getFoldersClientDismissMembers() {
           } catch (err) {
             this.showToast('Failed to dismiss pin: ' + err.message, 'error');
           }
+        },
+
+        getPinSurfaceBadges(sp) {
+          if (!sp || typeof sp !== 'object') return [];
+          const rawSurfaces = Array.isArray(sp.surfaces) && sp.surfaces.length > 0
+            ? sp.surfaces
+            : [
+                ...(sp.has_active_rank ? ['active_serp'] : []),
+                ...(!sp.has_active_rank && sp.has_vault_rank ? ['displaced_vault'] : []),
+                ...(sp.is_newborn_tracked ? ['newborn_radar'] : []),
+                ...((Array.isArray(sp.tracked_sources) && sp.tracked_sources.includes('related')) ? ['pin_graph'] : []),
+                ...((Array.isArray(sp.tracked_sources) && (sp.tracked_sources.includes('search') || sp.tracked_sources.includes('manual'))) ? ['tracked'] : [])
+              ];
+          const metaMap = {
+            active_serp: { label: 'Active SERP', cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800' },
+            displaced_vault: { label: 'Vault', cls: 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700' },
+            newborn_radar: { label: 'Newborn Radar', cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800' },
+            pin_graph: { label: 'Pin Graph', cls: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200 dark:border-sky-800' },
+            creator_feed: { label: 'Creator Feed', cls: 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800' },
+            tracked: { label: 'Tracked', cls: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700' }
+          };
+          const out = [];
+          const seen = new Set();
+          for (const raw of rawSurfaces) {
+            const key = String(raw || '').trim().toLowerCase();
+            if (!key || seen.has(key) || !metaMap[key]) continue;
+            seen.add(key);
+            const suffix = (key === 'newborn_radar' && sp.newborn_seed_query) ? (' · ' + this.decodeText(sp.newborn_seed_query)) : '';
+            out.push({ key, label: metaMap[key].label + suffix, cls: metaMap[key].cls });
+          }
+          return out;
         }`;
 }
 
@@ -169,14 +200,36 @@ export function getFoldersClientPromotedMembers() {
         promotedAdsActiveCount: null,
         promotedAdsUniqueAdvertisers: 0,
         promotedAdsKeywordsWithAds: 0,
+        promotedAdsPage: 1,
+        promotedAdsPageSize: 10,
+        promotedAdsPagination: { page: 1, page_size: 10, total_items: 0, total_pages: 1 },
+        _promotedServerPaginated: false,
+        promotedDomainOptions: [],
+        promotedKeywordOptions: [],
         promotedAdsFilter: { q: '', domain: 'all', keyword: 'all', activeOnly: false, sort: 'seen_desc' },
+
+        _mapPromotedSortParam(sort) {
+          if (sort === 'slot_asc') return 'slot';
+          if (sort === 'recent_desc') return 'recent';
+          if (sort === 'seen_desc') return 'seen';
+          return 'active';
+        },
 
         async loadPromotedAds(forceReload = false) {
           if (!this.activeFolderId || (this.promotedAdsLoading && !forceReload)) return;
           this.promotedAdsLoading = true;
           try {
+            const f = this.promotedAdsFilter || {};
+            const ps = [10, 25, 50].includes(Number(this.promotedAdsPageSize)) ? Number(this.promotedAdsPageSize) : 10;
+            const pg = Math.max(1, parseInt(this.promotedAdsPage, 10) || 1);
             const url = this._buildUrl('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/promoted-ads', {
-              limit: 200, active_only: this.promotedAdsFilter.activeOnly ? 'true' : ''
+              page: pg,
+              page_size: ps,
+              q: String(f.q || '').trim(),
+              domain: f.domain && f.domain !== 'all' ? f.domain : '',
+              keyword: f.keyword && f.keyword !== 'all' ? f.keyword : '',
+              sort: this._mapPromotedSortParam(f.sort),
+              active_only: f.activeOnly ? 'true' : ''
             });
             const res = await this._apiJson(url);
             if (res.ok) {
@@ -187,10 +240,21 @@ export function getFoldersClientPromotedMembers() {
               this.promotedAdsActiveCount = data.active_count != null ? Number(data.active_count) : items.filter((p) => Boolean(p.is_active_latest)).length;
               this.promotedAdsUniqueAdvertisers = Number(data.unique_advertisers ?? 0);
               this.promotedAdsKeywordsWithAds = Number(data.keywords_with_ads ?? 0);
-              if (!this.promotedAdsFilter.activeOnly) {
-                const totalCount = data.total != null ? Number(data.total) : items.length;
-                this.promotedAdsTotal = totalCount;
-                if (this.activeFolder) this.activeFolder = { ...this.activeFolder, promoted_ads_count: totalCount };
+              if (Array.isArray(data.domain_options)) this.promotedDomainOptions = data.domain_options;
+              if (Array.isArray(data.keyword_options)) this.promotedKeywordOptions = data.keyword_options;
+              if (data.pagination && typeof data.pagination === 'object') {
+                this._promotedServerPaginated = true;
+                this.promotedAdsPagination = { ...data.pagination };
+                this.promotedAdsPage = Math.max(1, Number(data.pagination.page || 1));
+              } else {
+                this._promotedServerPaginated = false;
+                const total = data.total != null ? Number(data.total) : items.length;
+                this.promotedAdsPagination = { page: pg, page_size: ps, total_items: total, total_pages: Math.max(1, Math.ceil(total / ps)) };
+              }
+              const headerTotal = data.unfiltered_total != null ? Number(data.unfiltered_total) : (data.total != null ? Number(data.total) : items.length);
+              if (!f.activeOnly) {
+                this.promotedAdsTotal = headerTotal;
+                if (this.activeFolder) this.activeFolder = { ...this.activeFolder, promoted_ads_count: headerTotal };
               }
             } else {
               this.showToast(res.error || 'Failed to load promoted ads', 'error');
@@ -203,7 +267,36 @@ export function getFoldersClientPromotedMembers() {
           }
         },
 
+        promotedAdsTotalPages() {
+          if (this._promotedServerPaginated) return Math.max(1, Number(this.promotedAdsPagination?.total_pages || 1));
+          const ps = Math.max(1, Number(this.promotedAdsPageSize || 10));
+          return Math.max(1, Math.ceil((this.promotedAds || []).length / ps));
+        },
+
+        setPromotedPageSize(size) {
+          const n = Number(size);
+          this.promotedAdsPageSize = [10, 25, 50].includes(n) ? n : 10;
+          this.promotedAdsPage = 1;
+          this.loadPromotedAds(true);
+        },
+
+        goToPromotedPage(nextPage) {
+          const maxP = this.promotedAdsTotalPages();
+          const target = Math.min(maxP, Math.max(1, parseInt(nextPage, 10) || 1));
+          if (target === this.promotedAdsPage && this._promotedServerPaginated) return;
+          this.promotedAdsPage = target;
+          this.loadPromotedAds(true);
+        },
+
+        onPromotedFilterChange() {
+          this.promotedAdsPage = 1;
+          this.loadPromotedAds(true);
+        },
+
         getPromotedDomainOptions() {
+          if (Array.isArray(this.promotedDomainOptions) && this.promotedDomainOptions.length > 0) {
+            return this.promotedDomainOptions;
+          }
           const set = new Set();
           for (const ad of (this.promotedAds || [])) {
             const d = String(ad?.clean_domain || ad?.domain || '').trim().toLowerCase();
@@ -213,6 +306,9 @@ export function getFoldersClientPromotedMembers() {
         },
 
         getPromotedKeywordOptions() {
+          if (Array.isArray(this.promotedKeywordOptions) && this.promotedKeywordOptions.length > 0) {
+            return this.promotedKeywordOptions;
+          }
           const set = new Set();
           for (const ad of (this.promotedAds || [])) {
             const kw = String(ad?.keyword || '').trim();
@@ -222,6 +318,7 @@ export function getFoldersClientPromotedMembers() {
         },
 
         getFilteredPromotedAds() {
+          if (this._promotedServerPaginated) return Array.isArray(this.promotedAds) ? this.promotedAds : [];
           const f = this.promotedAdsFilter || {};
           const q = String(f.q || '').trim().toLowerCase();
           const domain = String(f.domain || 'all').trim().toLowerCase();
@@ -262,8 +359,8 @@ export function getFoldersClientPromotedMembers() {
         },
 
         resetPromotedFilters() {
-          const wasActiveOnly = Boolean(this.promotedAdsFilter?.activeOnly);
           this.promotedAdsFilter = { q: '', domain: 'all', keyword: 'all', activeOnly: false, sort: 'seen_desc' };
-          if (wasActiveOnly) this.loadPromotedAds(true);
+          this.promotedAdsPage = 1;
+          this.loadPromotedAds(true);
         }`;
 }

@@ -170,7 +170,7 @@ async function loadRawPinDossierRows(
     loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effectiveWatchlistWid, captureDbErr),
     loadPinRelatedPinsContext(sql, cleanPinId, {
       workspaceId: effectiveWatchlistWid,
-      limit: 250,
+      limit: 10,
       includeCandidateFallback: true,
       captureDbErr
     })
@@ -191,6 +191,8 @@ async function loadRawPinDossierRows(
     watchlistRow: masterAndDomain?.watchlistRow || null,
     trajectoryRows: Array.isArray(trajectoryRows) ? trajectoryRows : [],
     serpRows: Array.isArray(serpCampaignsNewborn?.serpRows) ? serpCampaignsNewborn.serpRows : [],
+    dailySerpHistoryRows: Array.isArray(serpCampaignsNewborn?.dailySerpHistoryRows) ? serpCampaignsNewborn.dailySerpHistoryRows : [],
+    popularPinsHistoryRows: Array.isArray(serpCampaignsNewborn?.popularPinsHistoryRows) ? serpCampaignsNewborn.popularPinsHistoryRows : [],
     trackedCampaignRows: Array.isArray(serpCampaignsNewborn?.trackedCampaignRows) ? serpCampaignsNewborn.trackedCampaignRows : [],
     newbornContextRow: serpCampaignsNewborn?.newbornContextRow || null,
     creatorProfile,

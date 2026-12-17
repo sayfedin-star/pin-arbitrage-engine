@@ -238,7 +238,9 @@ export function getPinDetailsClientTaxonomyMembers() {
         },
 
         pinTaxFilteredIntelVolume() {
-          if (!this.pinTaxTreeFilter) return Number(this.annotationsIntelData?.total_search_volume || 0);
+          if (!this.pinTaxTreeFilter && this.dossier?.seo?.total_search_volume !== undefined) {
+            return Number(this.dossier.seo.total_search_volume || 0);
+          }
           return this.filteredAnnotationsIntelRows().reduce((acc, r) => acc + (this._pinTaxParseVol(r?.search_volume) ?? 0), 0);
         }`;
 }

@@ -4,8 +4,8 @@
  * Unified Master-Detail Taxonomy Studio Payload Builder & Server-Cached Tab Slicer
  * (`< 485 LOC`, `< 125 KiB` hard UTF-8 wire lock including 2,000-term fat-breadcrumb stress).
  *
- * Replaces retired Cross-Surface Matrix with first-class "Pairs & Triplets" primary tab
- * (2-Tag Pairs & 3-Tag Triplets mined across all up to 100 tags/pin) and routes Category
+ * Structured with 3 primary tabs (Hierarchy Tree, Top Interests, Winning Tag Pairs & Triplets)
+ * (2-Tag Pairs & 3-Tag Triplets with support >= 2 pins mined across up to 9 canonical tags/pin) and routes Category
  * Capsule filtering, search queries, sorting, and pagination directly against server-cached
  * full snapshots (`< 2ms` warm, 0 extra DB queries).
  */

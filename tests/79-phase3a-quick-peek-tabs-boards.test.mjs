@@ -429,8 +429,8 @@ describe('79.6 Scalable (competitor_id, board_id) Board Rollups & Zero-Cookie Pr
   });
 });
 
-describe('79.7 /pin/:id Dual Attribution, "Pidgets" Route Purge & Exact 177/149 Route Lock', () => {
-  it('separates saved_by vs official_domain_owner, rejects shared hosts, purges "Pidgets" errors, and preserves 177/149 routes', async () => {
+describe('79.7 /pin/:id Dual Attribution, "Pidgets" Route Purge & Exact 175/147 Route Lock', () => {
+  it('separates saved_by vs official_domain_owner, rejects shared hosts, purges "Pidgets" errors, and preserves 175/147 routes', async () => {
     const dualSql = createMockSql((q) => (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')
       ? [{
           pin_id: '700000000001', title: 'Lemon Pasta', pinner_username: 'sarah_personal', creator_username: 'sarah_personal',
@@ -476,8 +476,8 @@ describe('79.7 /pin/:id Dual Attribution, "Pidgets" Route Purge & Exact 177/149 
     try {
       await app.ready();
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
-      assert.equal(mountedRoutes.size + 1, 177);
-      assert.equal(apiRoutes.length + 1, 149);
+      assert.equal(mountedRoutes.size + 1, 175);
+      assert.equal(apiRoutes.length + 1, 147);
       await tripPinterestCircuitBreaker(env, 'cb test', 60, 'pidgets');
       const cbRes = await app.inject({ method: 'POST', url: '/api/pins/700000000001/related-pins/hydrate', headers: WS_HEADERS(1), payload: { limit: 10 } });
       assert.equal(cbRes.statusCode, 429);

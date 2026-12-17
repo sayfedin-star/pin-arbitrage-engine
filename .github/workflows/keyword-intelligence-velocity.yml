@@ -304,7 +304,7 @@ jobs:
           skip-wakeup: 'true'
 
       - name: 4. Execute Consolidation & Report Engine
-        if: needs.dispatch.outputs.task_count != '0'
+        if: always() && !cancelled() && needs.dispatch.outputs.task_count != '0'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
@@ -435,3 +435,9 @@ jobs:
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             echo "⚠️ Non-2xx response from watchlist-pins scheduled-related trigger (non-fatal): $(head -c 200 /tmp/watchlist-pins-related.out 2>/dev/null || true)"
           fi
+
+      - name: 10. Fail if Stage 1 Fleet Crawl Failed
+        if: always() && !cancelled() && needs.crawl-fleet.result != 'success' && needs.crawl-fleet.result != 'skipped'
+        run: |
+          echo "❌ Stage 1 crawl-fleet ended with status: ${{ needs.crawl-fleet.result }}"
+          exit 1

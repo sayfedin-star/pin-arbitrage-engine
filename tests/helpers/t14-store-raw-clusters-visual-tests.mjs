@@ -156,24 +156,12 @@ export async function runPhase4A10ClustersStoreRawTests() {
 
 export async function runPhase4A10VisualTrendsStoreRawTests() {
   clearInterestVolumeCaches();
-  const visualDbCache = new Map();
   const trendsCacheStore = new Map();
 
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
     if (/WITH visible_links/i.test(q)) {
       return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
-    }
-    if (/FROM pin_visual_search_cache/i.test(q)) {
-      const pid = vals.length >= 2 ? String(vals[1]) : String(vals[0]);
-      const hit = visualDbCache.get(pid);
-      return hit ? [{ matches: structuredClone(hit), updated_at: new Date().toISOString() }] : [];
-    }
-    if (/INSERT INTO pin_visual_search_cache/i.test(q)) {
-      const pid = vals.length >= 3 ? String(vals[1]) : String(vals[0]);
-      const payload = vals.length >= 3 ? vals[2] : vals[1];
-      visualDbCache.set(pid, structuredClone(unwrapJsonb(payload)));
-      return [];
     }
     if (/FROM universal_master_pins/i.test(q)) {
       const pid = String(vals[0] || '');
@@ -247,25 +235,13 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
       }
       return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
     }, async () => {
-      // 1. Visual Search: fresh -> L1 hit -> DB cache hit (seeded RAW for distinct pin ID; explicit personalized mode for guest RelatedModulesResource)
-      const vFresh = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=980000000001&engine_mode=personalized', headers: WS_HEADERS(1) });
-      assert.equal(vFresh.statusCode, 200, vFresh.body);
-      assert.equal(vFresh.json().seed_pin.title, ONCE);
-      assert.equal(vFresh.json().matches[0].title, ONCE);
-      assert.equal(visualDbCache.get('980000000001')[0].title, DBL, 'Visual search DB cache must persist RAW title');
+      // 1. Retired Visual Search returns 404; Live Related Preview decodes exact 1x
+      const vRetired = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=980000000001&engine_mode=personalized', headers: WS_HEADERS(1) });
+      assert.equal(vRetired.statusCode, 404, vRetired.body);
 
-      const vL1 = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=980000000001&engine_mode=personalized', headers: WS_HEADERS(1) });
-      assert.equal(vL1.statusCode, 200);
-      assert.equal(vL1.json().cached, true);
-      assert.equal(vL1.json().seed_pin.title, ONCE);
-      assert.equal(vL1.json().matches[0].title, ONCE);
-
-      visualDbCache.set('980000000002', structuredClone(visualDbCache.get('980000000001')));
-      const vDb = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=980000000002&engine_mode=personalized', headers: WS_HEADERS(1) });
-      assert.equal(vDb.statusCode, 200);
-      assert.equal(vDb.json().cached, true);
-      assert.equal(vDb.json().seed_pin.title, ONCE);
-      assert.equal(vDb.json().matches[0].title, ONCE);
+      const livePrev = await app.inject({ method: 'GET', url: '/api/pins/980000000001/related-pins?preview=true&engine_mode=personalized', headers: WS_HEADERS(1) });
+      assert.equal(livePrev.statusCode, 200, livePrev.body);
+      assert.equal(livePrev.json().live_preview.matches[0].title, ONCE);
 
       // 2. Trends POST /refresh -> GET (Store-Raw in trends_cache + Zero-Cookie term_images 736x collage filtering)
       const tPost = await app.inject({
@@ -305,10 +281,8 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
       assert.equal(relRes.json().main.category_tree, ONCE);
       assert.equal(relRes.json().related_interests[0].annotation, ONCE);
 
-      const annRes = await app.inject({ method: 'GET', url: '/api/pins/980000000001/annotations-intel?force=1', headers: WS_HEADERS(1) });
-      assert.equal(annRes.statusCode, 200, annRes.body);
-      assert.equal(annRes.json().annotations[0].category_tree[0], ONCE);
-      assert.equal(annRes.json().annotations[0].category_tree_text, ONCE);
+      const annRetired = await app.inject({ method: 'GET', url: '/api/pins/980000000001/annotations-intel?force=1', headers: WS_HEADERS(1) });
+      assert.equal(annRetired.statusCode, 404, annRetired.body);
 
       const ideaRes = await app.inject({ method: 'GET', url: '/api/newborn/idea-intelligence?q=cozy+decor', headers: WS_HEADERS(1) });
       assert.equal(ideaRes.statusCode, 200);

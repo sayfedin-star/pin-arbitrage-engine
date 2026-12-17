@@ -137,8 +137,8 @@ describe('71.2 — Uncapped Single-Pass SQL Isolation, Active Keyword Provenance
       assert.equal(/\bworkspace_watchlist\b/i.test(sqlText), false, `${win}: 100% Personal Watchlist isolation`);
       assert.equal(/\bkeyword_serp_promoted_pins\b/i.test(sqlText), false, `${win}: 0 promoted ads`);
       assert.equal(/\bcompetitor_board_pins\b|\bworkspace_creator_tracked_pins\b|\bcompetitor_profiles\b/i.test(sqlText), false, `${win}: 0 creator catalog/breakout tables`);
-      assert.match(sqlText, /archived_404[\s\S]*deleted_404[\s\S]*deleted_410/i);
-      assert.match(sqlText, /COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE/i);
+      assert.match(sqlText, /ump\.pin_status\s*=\s*'live'/i);
+      assert.equal(/COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(sqlText), false, `${win}: Kernel 1 Global Repin Liberation omits is_repin filter`);
       assert.match(sqlText, /active_keywords AS MATERIALIZED/i);
       assert.match(sqlText, /kfi\.is_active\s*=\s*TRUE/i);
       assert.match(sqlText, /wk_off\.is_active\s*=\s*FALSE/i);
@@ -270,7 +270,7 @@ describe('71.4 — Pure 3-Tab Radar UI, Auth/Guest Pills + Displaced Vault, @Cre
     assert.ok(html.includes("'Auth #' + pinAuthRank(p)"));
     assert.ok(html.includes("'Guest #' + pinGuestRank(p)"));
     assert.ok(html.includes('Displaced Vault'));
-    assert.ok(html.includes('/creators/@'));
+    assert.ok(html.includes('pinCreatorHref(p)'));
     assert.ok(html.includes('pinSurgePctLabel(p)'));
 
     const radarJs = getClientJsAsset('radar').code;

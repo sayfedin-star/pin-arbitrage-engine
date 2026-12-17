@@ -139,8 +139,9 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     const appNoTok = makeTestApp({ sql: sqlNoTok, env: NO_GH_ENV });
     try {
       assert.equal((await appNoTok.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: [] } })).statusCode, 400);
-      assert.equal((await appNoTok.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: Array.from({ length: 501 }, (_, i) => `kw ${i + 1}`) } })).statusCode, 400);
-      const r503 = await appNoTok.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['oak bench'] } });
+      assert.equal((await appNoTok.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['oak bench'] } })).statusCode, 400);
+      assert.equal((await appNoTok.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: Array.from({ length: 501 }, (_, i) => `kw ${i + 1}`), folder_id: 7 } })).statusCode, 400);
+      const r503 = await appNoTok.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['oak bench'], folder_id: 7 } });
       assert.deepEqual([r503.statusCode, r503.json().error], [503, 'GITHUB_TOKEN_MISSING']);
       assert.equal(sqlNoTok.calls.filter((c) => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(c.sql)).length, 0);
     } finally { await appNoTok.close(); }
@@ -149,7 +150,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     const app500 = makeTestApp({ sql: sql500, env: GH_ENV });
     try {
       await withMockedGlobalFetch(makeGhFetchRouter(), async () => {
-        const res = await app500.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: Array.from({ length: 500 }, (_, i) => `niche term ${i + 1}`) } });
+        const res = await app500.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: Array.from({ length: 500 }, (_, i) => `niche term ${i + 1}`), folder_id: 7 } });
         assert.equal(res.statusCode, 200);
         const body = res.json();
         assert.deepEqual([body.keywords.length, body.expansions_summary.enabled, body.serp_results[0].dispatched, body.newborn_run.ok, body.newborn_run.execution_mode, body.related_pins_status.match_mode], [500, true, true, true, 'fleet', 'all']);
@@ -170,10 +171,12 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     ];
     try {
       await withMockedGlobalFetch(fetchOk, async () => {
-        // Legacy POST /api/keywords -> intake SSOT with folder_id: null (0 oldest-folder auto-link)
-        const rLegacy = await appOk.inject({ method: 'POST', url: '/api/keywords', headers: AUTH_HDR, payload: { keyword: 'ceramic bowl' } });
-        assert.deepEqual([rLegacy.statusCode, rLegacy.json().folder_id, rLegacy.json().keyword.keyword], [200, null, 'ceramic bowl']);
-        assert.equal(sqlOk.calls.filter((c) => /INSERT\s+INTO\s+keyword_folder_items/i.test(c.sql)).length, 0);
+        // Legacy POST /api/keywords -> rejects missing campaign (400 CAMPAIGN_REQUIRED), links folder_id when supplied
+        const rLegacy400 = await appOk.inject({ method: 'POST', url: '/api/keywords', headers: AUTH_HDR, payload: { keyword: 'ceramic bowl' } });
+        assert.deepEqual([rLegacy400.statusCode, rLegacy400.json().code], [400, 'CAMPAIGN_REQUIRED']);
+        const rLegacy = await appOk.inject({ method: 'POST', url: '/api/keywords', headers: AUTH_HDR, payload: { keyword: 'ceramic bowl', folder_id: 7 } });
+        assert.deepEqual([rLegacy.statusCode, rLegacy.json().folder_id, rLegacy.json().keyword.keyword], [200, 7, 'ceramic bowl']);
+        assert.equal(sqlOk.calls.filter((c) => /INSERT\s+INTO\s+keyword_folder_items/i.test(c.sql)).length, 1);
 
         // POST /api/folders/7/items: raw keywords[] -> intake vs keyword_ids/keyword_id -> token-free linking
         const rFolderKw = await appOk.inject({ method: 'POST', url: '/api/folders/7/items', headers: AUTH_HDR, payload: { keywords: ['linen throw'] } });
@@ -181,15 +184,17 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
         assert.equal((await appFree.inject({ method: 'POST', url: '/api/folders/7/items', headers: AUTH_HDR, payload: { keyword_ids: [11] } })).statusCode, 200);
         assert.equal((await appFree.inject({ method: 'POST', url: '/api/folders/7/items', headers: AUTH_HDR, payload: { keyword_id: 12 } })).statusCode, 200);
 
-        // POST /api/keywords/sync unknown slug -> intake without oldest-folder auto-link; 501 batch -> 400
+        // POST /api/keywords/sync unknown slug -> 400 CAMPAIGN_REQUIRED without folder_id; links folder_id when provided; 501 batch -> 400
+        assert.equal((await appOk.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { slug: 'rustic-vase' } })).statusCode, 400);
         const kfiBeforeSync = sqlOk.calls.filter((c) => /INSERT\s+INTO\s+keyword_folder_items/i.test(c.sql)).length;
-        const rSync = await appOk.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { slug: 'rustic-vase' } });
-        assert.deepEqual([rSync.statusCode, rSync.json().queued, rSync.json().dispatched, rSync.json().keyword, rSync.json().folder_id], [202, true, true, 'rustic vase', null]);
-        assert.equal(sqlOk.calls.filter((c) => /INSERT\s+INTO\s+keyword_folder_items/i.test(c.sql)).length, kfiBeforeSync);
+        const rSync = await appOk.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { slug: 'rustic-vase', folder_id: 7 } });
+        assert.deepEqual([rSync.statusCode, rSync.json().queued, rSync.json().dispatched, rSync.json().keyword, rSync.json().folder_id], [202, true, true, 'rustic vase', 7]);
+        assert.equal(sqlOk.calls.filter((c) => /INSERT\s+INTO\s+keyword_folder_items/i.test(c.sql)).length, kfiBeforeSync + 1);
         assert.equal((await appOk.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { keyword_ids: Array.from({ length: 501 }, (_, i) => i + 1) } })).statusCode, 400);
 
-        // POST /api/keywords/expansions/route: tracked_keyword preflight-before-mutate vs dismissed token-free
-        assert.equal((await appUntracked.inject({ method: 'POST', url: '/api/keywords/expansions/route', headers: AUTH_HDR, payload: { expansion_ids: [301], routing_status: 'tracked_keyword' } })).statusCode, 503);
+        // POST /api/keywords/expansions/route: tracked_keyword enforces 400 CAMPAIGN_REQUIRED then 503 preflight-before-mutate vs dismissed token-free
+        assert.equal((await appUntracked.inject({ method: 'POST', url: '/api/keywords/expansions/route', headers: AUTH_HDR, payload: { expansion_ids: [301], routing_status: 'tracked_keyword' } })).statusCode, 400);
+        assert.equal((await appUntracked.inject({ method: 'POST', url: '/api/keywords/expansions/route', headers: AUTH_HDR, payload: { expansion_ids: [301], routing_status: 'tracked_keyword', folder_id: 7 } })).statusCode, 503);
         assert.equal(sqlUntracked.calls.filter((c) => /UPDATE\s+keyword_expansions/i.test(c.sql)).length, 0);
         assert.equal((await appFree.inject({ method: 'POST', url: '/api/keywords/expansions/route', headers: AUTH_HDR, payload: { expansion_ids: [301], routing_status: 'dismissed' } })).statusCode, 200);
         assert.equal((await appOk.inject({ method: 'POST', url: '/api/keywords/expansions/route', headers: AUTH_HDR, payload: { expansion_ids: [301], routing_status: 'tracked_keyword', folder_id: 7 } })).statusCode, 200);
@@ -273,9 +278,11 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     assert.ok(sqlRet.calls.some((c) => /UPDATE\s+tracked_keywords/i.test(c.sql) && /\^intake_ws_\[1-9\]\[0-9\]\*\$/i.test(c.sql) && c.values.includes(7)));
   });
 
-  it('4. verifies non-header UI callers (Ungrouped null, Taxonomy Studio -> intake, Discovery Studio reset)', async () => {
-    assert.match(getKeywordsIntakeModalHtml(), /<option value="">Ungrouped \(Workspace-Level\)<\/option>/);
-    assert.match(getNewbornSettingsAndModalsHtml(), /Ungrouped/i);
+  it('4. verifies non-header UI callers (no Ungrouped option in Keywords intake, Taxonomy Studio -> intake, Discovery Studio reset)', async () => {
+    const intakeModalHtml = getKeywordsIntakeModalHtml();
+    assert.equal(/Ungrouped \(Workspace-Level\)/i.test(intakeModalHtml), false, 'Keywords intake modal must remove Ungrouped option');
+    assert.match(intakeModalHtml, /Create a campaign \(\+ New\)/i);
+    assert.equal(/Ungrouped/i.test(getNewbornSettingsAndModalsHtml()), false, 'Discovery Studio modals must remove Ungrouped mode/option');
 
     const posted = [];
     const mockFetch = async (url, init = {}) => {
@@ -321,10 +328,9 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
       ${getNewbornClientBasketJs()}
     })`, { mockFetch });
     nbCtx.openBasketCampaignModal();
-    assert.deepEqual([nbCtx.basketCampaignForm.trackTopNDaily, nbCtx.basketCampaignForm.extractNewbornPins], [true, true]);
-    nbCtx.basketCampaignForm.mode = 'ungrouped';
+    assert.deepEqual([nbCtx.basketCampaignForm.mode, nbCtx.basketCampaignForm.existingFolderId, nbCtx.basketCampaignForm.trackTopNDaily, nbCtx.basketCampaignForm.extractNewbornPins], ['existing', '7', true, true]);
     await nbCtx.submitBasketToCampaign();
-    assert.deepEqual([posted[3].url, posted[3].body.folder_id, posted[3].body.run_serp, posted[3].body.extract_newborn_pins], ['/api/keywords/intake', null, true, true]);
+    assert.deepEqual([posted[3].url, posted[3].body.folder_id, posted[3].body.run_serp, posted[3].body.extract_newborn_pins], ['/api/keywords/intake', 7, true, true]);
   });
 
   it('5. scales all 5 fleets dynamically across 1..20 workers (including Taxonomy fanout)', async () => {

@@ -76,10 +76,10 @@ function buildFatBreadcrumbTaxonomyFixtures(termCount = 2000) {
     }
   }
 
-  // Pack all 2,000 unique fat-breadcrumb tags across 40 pins (up to 100 tags/pin, overlapping so Apriori mines pairs/triplets)
-  const pinRows = Array.from({ length: 40 }, (_, p) => {
-    const chunkStart = (p % 20) * 100;
-    const tags = labels.slice(chunkStart, Math.min(termCount, chunkStart + 100));
+  // Pack all 2,000 unique fat-breadcrumb tags across 225 pins (9 tags/pin aligned to MAX_VISUAL_ANNOTATION_TAGS = 9)
+  const pinRows = Array.from({ length: 225 }, (_, p) => {
+    const chunkStart = (p * 9) % termCount;
+    const tags = labels.slice(chunkStart, Math.min(termCount, chunkStart + 9));
     return {
       row_kind: 'pin',
       pin_id: String(860000000000 + p),

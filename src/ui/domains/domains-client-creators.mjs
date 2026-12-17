@@ -41,6 +41,12 @@ export function getDomainsClientCreatorsMembers() {
 
         getDomainDossierHref(domain) {
           const clean = this.normalizeInputDomain(domain);
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
+            return window.PAE.nav.domainHref(clean || '', {
+              campaignScoped: Boolean(this.scopedFolderId),
+              folder_id: this.scopedFolderId || ''
+            });
+          }
           if (!clean) return this.getBaseStudioPath();
           return this.getBaseStudioPath() + '/' + encodeURIComponent(clean);
         },
@@ -187,24 +193,38 @@ export function getDomainsClientCreatorsMembers() {
           }
           const isPersonal = Boolean((this.personalCreatorsMap && this.personalCreatorsMap[key]) || rawPersonal === true);
           const isEnrolled = !isPersonal && Boolean((this.enrolledCreatorsMap && this.enrolledCreatorsMap[key]) || rawTracked === true);
+          const rawProfileStatus = (contextObj && typeof contextObj === 'object')
+            ? (contextObj.creator_profile_status ?? contextObj.profile_status ?? contextObj.official_owner_profile_status ?? null)
+            : null;
+          const profileStatus = isPersonal ? 'personal' : (rawProfileStatus || (isEnrolled ? 'active' : null));
           return {
             username: key,
             is_enrolled: isEnrolled,
             is_personal_account: isPersonal,
+            profile_status: profileStatus,
             can_track: Boolean(!isPersonal && !isEnrolled)
           };
         },
 
-        getCreatorNavHref(username, contextObj = null, mode = 'pin') {
+        getCreatorNavMeta(username, contextObj = null, mode = 'pin') {
           const state = this.resolveCreatorLifecycle(username, contextObj, mode);
-          if (!state.username) return 'https://www.pinterest.com/';
-          return state.is_enrolled ? this.getCreatorHref(username) : this.externalPinterestProfileUrl(username);
+          if (!state.username) return { href: 'https://www.pinterest.com/', isExternal: true, target: '_blank', rel: 'noopener noreferrer' };
+          const nav = typeof window !== 'undefined' && window.PAE && window.PAE.nav;
+          if (nav && typeof nav.creatorLinkMeta === 'function') {
+            return nav.creatorLinkMeta(state.username, {
+              tracked: state.is_enrolled,
+              has_creator_studio: state.is_enrolled,
+              is_personal_account: state.is_personal_account,
+              profile_status: state.profile_status,
+              folder_id: this.scopedFolderId || ''
+            });
+          }
+          const href = state.is_enrolled ? this.getCreatorHref(state.username) : this.externalPinterestProfileUrl(state.username);
+          const isExternal = !state.is_enrolled;
+          return { href, isExternal, target: isExternal ? '_blank' : null, rel: isExternal ? 'noopener noreferrer' : null };
         },
-
-        isCreatorExternalNav(username, contextObj = null, mode = 'pin') {
-          const state = this.resolveCreatorLifecycle(username, contextObj, mode);
-          return !state.is_enrolled;
-        },
+        getCreatorNavHref(username, contextObj = null, mode = 'pin') { return this.getCreatorNavMeta(username, contextObj, mode).href; },
+        isCreatorExternalNav(username, contextObj = null, mode = 'pin') { return this.getCreatorNavMeta(username, contextObj, mode).isExternal; },
 
         isCreatorPersonal(username, contextObj = null, mode = 'pin') {
           return this.resolveCreatorLifecycle(username, contextObj, mode).is_personal_account;

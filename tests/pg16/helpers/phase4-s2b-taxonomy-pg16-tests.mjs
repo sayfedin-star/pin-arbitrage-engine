@@ -285,7 +285,7 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   `;
   const kw2Comp = await getKeywordSERPComparison(sql, kw2.id, null, { workspaceId: 1 });
   assert.equal(kw2Comp.current_pins.find((p) => p.pin_id === pinOwnedDossier)?.has_domain_dossier, true, 'Discovery-owned public domain must stamp has_domain_dossier=true');
-  assert.equal(kw2Comp.current_pins.find((p) => p.pin_id === pinRepinOnly)?.has_domain_dossier, false, 'Repin-only domain must stamp has_domain_dossier=false');
+  assert.equal(kw2Comp.current_pins.find((p) => p.pin_id === pinRepinOnly)?.has_domain_dossier, true, 'Global Repin Liberation: repin public domain in SERP stamps has_domain_dossier=true');
   assert.equal(kw2Comp.current_pins.find((p) => p.pin_id === pinInternalHost)?.has_domain_dossier, false, 'Internal pin.it host must stamp has_domain_dossier=false');
 
   // 5. Real PG16 Per-Campaign `taxonomy_refresh_days` + `reset_taxonomy_refresh_days`

@@ -12,6 +12,7 @@ import { isPinterestInternalDomain, PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { sanitizeHttpUrl, sanitizeDestinationUrl, sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
 import { creatorHasFullSweepModeSql, buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
@@ -167,7 +168,10 @@ function formatCreatorPinsListPayload({
         is_vault_serp: Boolean(r.is_vault_serp),
         is_tracked: Boolean(r.is_tracked),
         is_deleted: Boolean(r.is_deleted),
-        deleted_status: r.deleted_status || null
+        is_removed_404: Boolean(r.is_deleted),
+        pin_status: r.pin_status || (r.is_deleted ? 'archived_404' : 'live'),
+        deleted_at: r.deleted_at || null,
+        deleted_status: (r.pin_status && r.pin_status !== 'live') ? r.pin_status : (r.deleted_status || (r.is_deleted ? 'archived_404' : null))
       };
     }),
     total,
@@ -227,6 +231,7 @@ async function fetchCreatorPinsFacetsAndTotals(sql, {
     OR (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
   )`;
 
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const rows = await sql`
     WITH direct_pins AS MATERIALIZED (
       SELECT DISTINCT ON (pin_id) pin_id, board_name, clean_domain, save_count, ump_vel
@@ -235,12 +240,13 @@ async function fetchCreatorPinsFacetsAndTotals(sql, {
           ${sql.unsafe(CEILING_GUARD_VEL_SQL)} AS ump_vel, 0 AS src_priority
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-        WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
+        WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$' AND ${liveUmpSql}
         UNION ALL
         SELECT ump.pin_id, ump.board_name, ump.clean_domain, ump.save_count,
           ${sql.unsafe(CEILING_GUARD_VEL_SQL)} AS ump_vel, 1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+          AND ${liveUmpSql}
           AND ${visibleUmpSql}
           AND (
             (${normCreatorUser} <> '' AND ${sql.unsafe(NORM_UMP_CREATOR_SQL)} = ${normCreatorUser})
@@ -262,6 +268,7 @@ async function fetchCreatorPinsFacetsAndTotals(sql, {
       FROM universal_master_pins ump
       WHERE ${hasVerifiedDomains} = TRUE
         AND ump.pin_id ~ '^[0-9]{10,30}$'
+        AND ${liveUmpSql}
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
         AND ump.clean_domain = ANY(${safeVerifiedDomains}::text[])
         AND ${visibleUmpSql}

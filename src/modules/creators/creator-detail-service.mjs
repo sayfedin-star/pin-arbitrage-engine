@@ -9,6 +9,8 @@
 import { isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import {
   formatCreatorDetailDomains,
@@ -98,12 +100,16 @@ async function fetchProfileRowForDetail(sql, { numericId, cleanUsername, wid, ge
   }
 
   if (!profile && generateIfEmpty && resolvedUsername && isNaN(resolvedId)) {
-    [profile] = await sql`
-      INSERT INTO competitor_profiles (username, display_name, updated_at)
-      VALUES (${resolvedUsername}, ${resolvedUsername}, NOW())
-      ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
-      RETURNING *;
-    `;
+    const nonBiz = await lookupCreatorNonBusinessCacheBatch(sql, [resolvedUsername]);
+    const cached = nonBiz.get(resolvedUsername);
+    if (!cached || (String(cached.classification || '').toLowerCase() !== 'personal' && cached.is_personal_account !== true)) {
+      [profile] = await sql`
+        INSERT INTO competitor_profiles (username, display_name, profile_status, updated_at)
+        VALUES (${resolvedUsername}, ${resolvedUsername}, 'active', NOW())
+        ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
+        RETURNING *;
+      `;
+    }
   }
   return { profile, cleanUsername: resolvedUsername };
 }
@@ -131,7 +137,7 @@ async function fetchCreatorBoardsForDetail(sql, { compId, normUser, fallbackUser
       COALESCE(SUM(COALESCE(ump.repin_count, 0)), 0)::bigint AS total_repins,
       MAX(ump.created_at_pinterest) AS last_pinned_at, NULL::timestamptz AS board_created_at
     FROM competitor_board_pins cbp JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-    WHERE cbp.competitor_id = ${compId} AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
+    WHERE cbp.competitor_id = ${compId} AND ${liveMasterPinPredicateSql(sql, 'ump')} AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
     GROUP BY name ORDER BY pin_count DESC NULLS LAST;
   `;
   return (Array.isArray(rawBoards) ? rawBoards : []).map((b, idx) => ({

@@ -52,7 +52,7 @@ function isUnmockedOfflineTestMode(env) {
 async function bustAllWorkspaceStudioCaches(workspaceId, pinId = null) {
   const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
   invalidateWorkspaceCaches(effectiveWid, { scopes: ['watchlist', 'creators', 'domains', 'pins', 'folders', 'pulse', 'search'] });
-  if (pinId) invalidateWorkspaceCaches(effectiveWid, { pinId, scopes: ['pins', 'visual_lens'] });
+  if (pinId) invalidateWorkspaceCaches(effectiveWid, { pinId, scopes: ['pins'] });
   domainIntelligenceCache.invalidateWorkspace(effectiveWid, '');
   creatorIntelligenceCache.invalidateWorkspace(effectiveWid, '');
   invalidateFolderCache(null, effectiveWid);

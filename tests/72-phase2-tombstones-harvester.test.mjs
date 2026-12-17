@@ -139,7 +139,7 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
     const batchUpsert = batchSql.calls.find((c) => /INSERT\s+INTO\s+universal_master_pins/i.test(c.sql));
     assert.equal(unwrapJsonParam(batchUpsert.values[0])[0].was_live_scraped, true, 'Confirmed 404 batch row must force was_live_scraped=true');
     assert.match(batchUpsert.sql, /OR\s+EXCLUDED\.last_scraped_at\s+IS\s+NOT\s+NULL/i);
-    assert.match(batchUpsert.sql, /WHEN\s+COALESCE\(EXCLUDED\.metadata->>'is_deleted',\s*'false'\)\s*=\s*'true'\s+THEN\s+universal_master_pins\.creator_username/i);
+    assert.match(batchUpsert.sql, /WHEN\s+COALESCE\(EXCLUDED\.metadata->>'is_deleted',\s*'false'\)\s*=\s*'true'\s+OR\s+EXCLUDED\.pin_status\s*<>\s*'live'\s+THEN\s+universal_master_pins\.creator_username/i);
     assert.ok(batchSql.calls.some((c) => /UPDATE\s+keyword_serp_positions[\s\S]*is_displaced\s*=\s*TRUE/i.test(c.sql)));
   });
 
@@ -184,7 +184,7 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
     );
     const catLiveIns = catSql.calls.find((c) => /INSERT\s+INTO\s+universal_master_pins/i.test(c.sql));
     assert.deepEqual(unwrapJsonParam(catLiveIns.values[0]).map((r) => r.pin_id), ['720000000005']);
-    assert.match(catLiveIns.sql, /WHERE[\s\S]*is_deleted/i);
+    assert.match(catLiveIns.sql, /WHERE[\s\S]*pin_status\s*=\s*'live'/i);
 
     // C. displaceTombstonedSerpPositionsTx edge cases
     const dispSql = createMockSql(() => []);
@@ -387,11 +387,11 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
 
     const activeSerpSql = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { wid: 1, fid: 5, plan: planRelOn, surface: 'active_serp' }));
     assert.match(activeSerpSql, /ksp\.is_displaced\s*=\s*FALSE/i);
-    assert.match(activeSerpSql, /archived_404/i);
+    assert.match(activeSerpSql, /pin_status\s*=\s*'live'/i);
     assert.equal(/workspace_newborn_pins|candidate_graph_nodes/i.test(activeSerpSql), false);
 
     const vaultCovSql = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { wid: 1, fid: 5, plan: planRelOn, surface: 'displaced_vault' }));
-    assert.match(vaultCovSql, /ksp\.is_displaced\s*=\s*TRUE\s+OR\s+EXISTS[\s\S]*NOT\s+\(/i);
+    assert.match(vaultCovSql, /ksp\.is_displaced\s*=\s*TRUE\s+OR\s+EXISTS[\s\S]*NOT\s+ump_s\.pin_status\s*=\s*'live'/i);
 
     const vaultScrapeSql = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { wid: 1, fid: 5, plan: planRelOn, surface: 'displaced_vault', dueForScrapeOnly: true }));
     assert.match(vaultScrapeSql, /ksp\.is_displaced\s*=\s*TRUE\s+AND\s+EXISTS/i);
@@ -405,7 +405,7 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
     const relatedOnSql = await renderSqlFrag((s) => buildScopePinsUnionSql(s, { kind: 'campaign', workspaceId: 1, folderId: 5, includeRelated: true, surface: 'related' }));
     assert.match(relatedOnSql, /ctp\.source_type\s*=\s*'related'/i);
     assert.match(relatedOnSql, /campaign_pin_graph_seeds/i);
-    assert.match(relatedOnSql, /\^seed:/i);
+    assert.equal(/\^seed:/i.test(relatedOnSql), false);
 
     const relatedOffSql = await renderSqlFrag((s) => buildScopePinsUnionSql(s, { kind: 'campaign', workspaceId: 1, folderId: 5, includeRelated: false, surface: 'related' }));
     assert.match(relatedOffSql, /WHERE\s+FALSE/i);
@@ -421,7 +421,8 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
 
     const totalsActiveSql = createMockSql(() => [{ total: 0, mapped: 0, standalone: 0, unmapped: 0, pending: 0 }]);
     await queryFolderTaxonomyTotals(totalsActiveSql, { workspaceId: 1, folderId: 5, surface: 'active_serp' });
-    assert.match(totalsActiveSql.calls[0].sql, /COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE\s+AND\s+\(ump\.metadata\s+IS\s+NULL[\s\S]*archived_404/i);
+    assert.match(totalsActiveSql.calls[0].sql, /ump\.pin_status\s*=\s*'live'/i);
+    assert.equal(/COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(totalsActiveSql.calls[0].sql), false);
     assertPureTopicSql(totalsActiveSql.calls[0].sql, 'queryFolderTaxonomyTotals(active_serp)');
 
     const mockSql = createMockSql(() => []);

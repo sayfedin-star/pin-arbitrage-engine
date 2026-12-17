@@ -7,7 +7,9 @@
  */
 
 import { parseJsonArray } from '../../utils.mjs';
+import { isCleanAnnotationName } from '../../core/pinterest/pin-formatter-annotations.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, formatTagTitleCase } from '../../domain/pin-intelligence-titles.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
@@ -336,8 +338,9 @@ export function buildPinCategoryRows({
   };
 
   for (const rawTerm of (Array.isArray(visualAnnotations) ? visualAnnotations : [])) {
+    if (rows.length >= MAX_VISUAL_ANNOTATION_TAGS) break;
     const term = decodeHtmlEntities(toSafePrimitiveString(rawTerm)).trim();
-    if (!term) continue;
+    if (!term || !isCleanAnnotationName(term)) continue;
     const slug = slugifyInterestTerm(term) || term.toLowerCase();
     if (seenSlugs.has(slug)) continue;
     seenSlugs.add(slug);
@@ -345,14 +348,122 @@ export function buildPinCategoryRows({
   }
 
   for (const [slug, cached] of cacheBySlug.entries()) {
+    if (rows.length >= MAX_VISUAL_ANNOTATION_TAGS) break;
     if (seenSlugs.has(slug)) continue;
     const term = decodeHtmlEntities(toSafePrimitiveString(
       cached.payload.annotation || cached.payload.key || cached.payload.name || cached.entry.filter_key || ''
     )).trim();
-    if (!term) continue;
+    if (!term || !isCleanAnnotationName(term)) continue;
     seenSlugs.add(slug);
     rows.push(buildRow(term, slug, cached));
   }
 
-  return rows;
+  return rows.slice(0, MAX_VISUAL_ANNOTATION_TAGS);
+}
+
+export function computePinTaxonomySummaryStats(pinCategoryRows = []) {
+  const rows = Array.isArray(pinCategoryRows) ? pinCategoryRows : [];
+  let totalSearchVolume = 0;
+  let resolvedCount = 0;
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    if (r.taxonomy_status === 'mapped') resolvedCount += 1;
+    const vol = Number(r.search_volume);
+    if (Number.isFinite(vol) && vol > 0) totalSearchVolume += Math.round(vol);
+  }
+  return { total_search_volume: totalSearchVolume, resolved_count: resolvedCount };
+}
+
+function extractNormalizedTagMap(rawAnnotations) {
+  const map = new Map();
+  for (const item of parseJsonArray(rawAnnotations)) {
+    const raw = typeof item === 'string'
+      ? item
+      : toSafePrimitiveString(item?.name || item?.label || item?.tag || item?.term || '');
+    const clean = decodeHtmlEntities(toSafePrimitiveString(raw)).trim();
+    if (!clean || !isCleanAnnotationName(clean)) continue;
+    const slug = slugifyInterestTerm(clean);
+    if (slug && !map.has(slug)) map.set(slug, formatTagTitleCase(clean) || clean);
+  }
+  return map;
+}
+
+/**
+ * Mines inline Winning Tag Pairs & Triplets (`support >= 2` pins) across the pin's
+ * `<= 9` canonical visual annotations and co-occurring workspace pins.
+ */
+export function buildPinTagCooccurrencePairsAndTriplets({
+  pinId = '',
+  visualAnnotations = [],
+  siblingTagRows = null
+} = {}) {
+  const baseTags = [];
+  const baseBySlug = new Map();
+  for (const rawTerm of (Array.isArray(visualAnnotations) ? visualAnnotations : [])) {
+    if (baseTags.length >= MAX_VISUAL_ANNOTATION_TAGS) break;
+    const clean = decodeHtmlEntities(toSafePrimitiveString(rawTerm)).trim();
+    if (!clean || !isCleanAnnotationName(clean)) continue;
+    const slug = slugifyInterestTerm(clean);
+    if (!slug || baseBySlug.has(slug)) continue;
+    const label = formatTagTitleCase(clean) || clean;
+    baseBySlug.set(slug, label);
+    baseTags.push({ slug, label });
+  }
+  if (baseTags.length < 2) return { winning_tag_pairs: [], winning_tag_triplets: [] };
+
+  const pairCounts = new Map();
+  const tripletCounts = new Map();
+  const seenPins = new Set();
+  const bumpSet = (pinKey, slugSet) => {
+    const cleanPin = String(pinKey || '').trim();
+    if (!cleanPin || seenPins.has(cleanPin)) return;
+    seenPins.add(cleanPin);
+    const present = baseTags.filter((t) => slugSet.has(t.slug));
+    if (present.length < 2) return;
+    for (let i = 0; i < present.length; i += 1) {
+      for (let j = i + 1; j < present.length; j += 1) {
+        const a = present[i];
+        const b = present[j];
+        const key = a.slug < b.slug ? `${a.slug}||${b.slug}` : `${b.slug}||${a.slug}`;
+        const prev = pairCounts.get(key) || {
+          tags: a.slug < b.slug ? [a.label, b.label] : [b.label, a.label],
+          slugs: a.slug < b.slug ? [a.slug, b.slug] : [b.slug, a.slug],
+          support: 0
+        };
+        prev.support += 1;
+        pairCounts.set(key, prev);
+        for (let k = j + 1; k < present.length; k += 1) {
+          const c = present[k];
+          const sorted = [a, b, c].sort((x, y) => x.slug.localeCompare(y.slug));
+          const tKey = `${sorted[0].slug}||${sorted[1].slug}||${sorted[2].slug}`;
+          const tPrev = tripletCounts.get(tKey) || {
+            tags: sorted.map((x) => x.label),
+            slugs: sorted.map((x) => x.slug),
+            support: 0
+          };
+          tPrev.support += 1;
+          tripletCounts.set(tKey, tPrev);
+        }
+      }
+    }
+  };
+
+  bumpSet(pinId || '__self__', new Set(baseTags.map((t) => t.slug)));
+  for (const sib of parseJsonArray(siblingTagRows)) {
+    if (!sib || typeof sib !== 'object') continue;
+    const sibId = toSafePrimitiveString(sib.pin_id || '').trim();
+    if (!sibId || (pinId && sibId === String(pinId).trim())) continue;
+    const tagMap = extractNormalizedTagMap(sib.visual_annotations);
+    if (tagMap.size > 0) bumpSet(sibId, new Set(tagMap.keys()));
+  }
+
+  const winning_tag_pairs = Array.from(pairCounts.values())
+    .filter((p) => p.support >= 2)
+    .sort((a, b) => (b.support - a.support) || a.tags[0].localeCompare(b.tags[0]) || a.tags[1].localeCompare(b.tags[1]))
+    .slice(0, 12);
+  const winning_tag_triplets = Array.from(tripletCounts.values())
+    .filter((t) => t.support >= 2)
+    .sort((a, b) => (b.support - a.support) || a.tags[0].localeCompare(b.tags[0]))
+    .slice(0, 8);
+  return { winning_tag_pairs, winning_tag_triplets };
 }

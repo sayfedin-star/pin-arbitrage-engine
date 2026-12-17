@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ensureCloudflaredBinary } from './db-cloudflared-binary.mjs';
 import {
   probePgWireHandshake,
   isLoopbackDatabaseUrl,
@@ -209,7 +210,7 @@ export async function runOptionalCapsuleRecover({
  * Detached background daemon entrypoint (`PAE_WS_TUNNEL_DAEMON=1`).
  * Captures `API_SECRET_KEY` into a local constant and immediately scrubs `process.env.API_SECRET_KEY`.
  */
-export async function runWsTunnelDaemonFromEnv({ env = process.env, logger = console } = {}) {
+async function runWsTunnelDaemonFromEnv({ env = process.env, logger = console } = {}) {
   const apiSecretKey = String(env.API_SECRET_KEY || '').trim();
   if (env === process.env && Object.prototype.hasOwnProperty.call(process.env, 'API_SECRET_KEY')) {
     delete process.env.API_SECRET_KEY;
@@ -404,77 +405,11 @@ export async function runTunnelCliLauncher({
   return { exitCode: 1, mode: 'handshake_failed', pid: null, host, port, pidFile, logFile };
 }
 
-/**
- * Spawns and tears down a short-lived Tier 1 `cloudflared access tcp` child process with zero orphan PIDs.
- */
-export async function runManagedCloudflaredChild(fn, {
-  env, host, port, dbHostname, cfClientId, cfClientSecret, probeFn,
-  spawnFn = spawn, binary = 'cloudflared', onReadyTimeout = null, sleepFn = waitMs, nowFn = Date.now,
-  readyTimeoutMs = 20_000, pollIntervalMs = 150, killGraceMs = 500, pidFile = null
-}) {
-  const childEnv = { ...env, TUNNEL_SERVICE_TOKEN_ID: cfClientId, TUNNEL_SERVICE_TOKEN_SECRET: cfClientSecret };
-  const args = ['access', 'tcp', '--hostname', dbHostname, '--url', `${host}:${port}`];
-  const child = spawnFn(String(binary || 'cloudflared'), args, { env: childEnv, stdio: 'ignore' });
-  child.unref?.();
-
-  let exited = false;
-  let spawnErr = null;
-  let exitCode = null;
-  child.once('exit', (code) => { exited = true; exitCode = code; });
-  child.once('error', (err) => { exited = true; spawnErr = err; });
-  if (pidFile && child.pid) { try { fs.writeFileSync(pidFile, `${child.pid}\n`, { mode: 0o600 }); } catch (_) {} }
-
-  const syncForceKill = () => { if (!exited) { try { child.kill('SIGKILL'); } catch (_) {} } removeFileSafe(pidFile); };
-  let tornDown = false;
-  const teardown = async () => {
-    if (tornDown) return;
-    tornDown = true;
-    process.off('exit', syncForceKill);
-    process.off('SIGTERM', syncForceKill);
-    process.off('SIGINT', syncForceKill);
-    if (!exited) {
-      let graceTimer = null;
-      const exitPromise = new Promise((resolve) => child.once('exit', resolve));
-      const gracePromise = new Promise((resolve) => { graceTimer = setTimeout(resolve, killGraceMs); });
-      try { child.kill('SIGTERM'); } catch (_) {}
-      if (!exited) await Promise.race([exitPromise, gracePromise]);
-      clearTimeout(graceTimer);
-      if (!exited) { try { child.kill('SIGKILL'); } catch (_) {} }
-    }
-    removeFileSafe(pidFile);
-  };
-  process.once('exit', syncForceKill);
-  process.once('SIGTERM', syncForceKill);
-  process.once('SIGINT', syncForceKill);
-
-  const pollUntilReady = async () => {
-    const deadline = nowFn() + readyTimeoutMs;
-    while (nowFn() < deadline) {
-      if (spawnErr) throw new Error(`cloudflared spawn failed: ${spawnErr.message}`);
-      if (exited) throw new Error(`cloudflared exited before TCP ${host}:${port} became ready (code=${exitCode}).`);
-      if (await probeFn(host, port, 400)) return true;
-      await sleepFn(pollIntervalMs);
-    }
-    return false;
-  };
-
-  try {
-    let ready = await pollUntilReady();
-    if (!ready && !exited && !spawnErr && typeof onReadyTimeout === 'function') {
-      if (await onReadyTimeout({ host, port, env: childEnv })) ready = await pollUntilReady();
-    }
-    if (!ready) throw new Error(`Timed out after ${readyTimeoutMs}ms waiting for cloudflared on ${host}:${port}.`);
-    return await fn({ tunnelSpawned: true, reusedExisting: false, pid: child.pid ?? null });
-  } finally {
-    await teardown();
-  }
-}
-
 if (isDirectCliExecution(import.meta.url)) {
   if (process.env.PAE_WS_TUNNEL_DAEMON === '1') {
     runWsTunnelDaemonFromEnv().catch((err) => { console.error('[db-ws-tunnel:daemon] Fatal error:', redactTunnelSecrets(err?.message || String(err))); process.exit(1); });
   } else {
-    runTunnelCliLauncher({ entryScriptPath: fileURLToPath(import.meta.url), argv: process.argv.slice(2), env: process.env })
+    runTunnelCliLauncher({ entryScriptPath: fileURLToPath(import.meta.url), argv: process.argv.slice(2), env: process.env, ensureBinaryFn: ensureCloudflaredBinary })
       .then((res) => { process.exit(res?.exitCode ?? 1); })
       .catch((err) => { console.error('[db-tunnel-cli] Fatal error:', redactTunnelSecrets(err?.message || String(err))); process.exit(1); });
   }

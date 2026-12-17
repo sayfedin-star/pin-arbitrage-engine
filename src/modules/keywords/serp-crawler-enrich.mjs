@@ -266,7 +266,8 @@ export function buildPreparedSerpPins({
     });
 
     preparedPins.push({
-      pin_id: pinId, rank_position: rank, title: finalTitle, description, alt_text: altText,
+      pin_id: pinId, rank_position: rank, _prev_rank: prevRank, _rank_delta: rankDelta, _is_new: isNew,
+      title: finalTitle, description, alt_text: altText,
       domain, destination_url: destinationUrl, image_url: imageUrl,
       image_signature: extractImageSignature(item, imageUrl),
       creator_username: pinner?.username || null, pinner_username: pinner?.username || null,
@@ -278,9 +279,9 @@ export function buildPreparedSerpPins({
       created_at_pinterest: createdAt, creation_method: method, dominant_color: item.dominant_color || '#888888',
       visual_annotations: visualAnnotations, crawled_at: crawlNowIso,
       metadata: {
-        description, creation_method: method, prev_rank: prevRank, rank_delta: rankDelta,
+        description, creation_method: method,
         baseline_snapshot_id: immediateData?.snapshotId ?? null, baseline_date: resolvedBaselineDateStr,
-        baseline_repins: baseRepinsForPin, is_new: isNew,
+        baseline_repins: baseRepinsForPin,
         prev_save_count: baselineMap.has(pinId) ? baseSavesForPin : (immediateData ? immediateData.saves : confirmedSaves),
         format, aspect_ratio: aspectRatio, aspect_ratio_tier: aspectRatioTier,
         velocity_tier: classifyVelocityTier(velocity),
@@ -292,7 +293,7 @@ export function buildPreparedSerpPins({
           )
         ),
         breakout_score: Math.round(((confirmedSaves || 0) / Math.max(1, pinAgeDays ?? 7)) * 10),
-        pin_age_days: pinAgeDays, pinner, reactions: reactionsObj, reaction_count: reactionCount,
+        pin_age_days: pinAgeDays, pinner, reactions: reactionsObj,
         ...optionalFields,
         board_name: boardName, alt_text: altText, is_deep_hydrated: false
       }

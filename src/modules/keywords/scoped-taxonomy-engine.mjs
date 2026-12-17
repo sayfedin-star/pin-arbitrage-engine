@@ -206,6 +206,22 @@ export async function getScopedTaxonomyIntelligence(sql, {
   return (isCamp && includeAll === true) ? wirePayload : enforceTaxonomyWireBudget(wirePayload, { tab, pairsMode });
 }
 
+function dedupPinRecordsByImageSignature(records) {
+  const list = Array.isArray(records) ? records : [];
+  if (list.length <= 1) return list;
+  const seen = new Set();
+  const out = [];
+  for (const r of list) {
+    const pid = String(r?.pin_id || '').trim();
+    const rawSig = r?.image_signature != null ? String(r.image_signature).trim().toLowerCase() : '';
+    const key = rawSig || pid;
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push(r);
+  }
+  return out;
+}
+
 export async function getScopedTaxonomyPins(sql, {
   scope = 'campaign', folderId = null, keywordId = null, workspaceId = DEFAULT_WORKSPACE_ID,
   surface = 'all', includeRelated = null, tags = [], tree = '', branch = '', standalone = false,
@@ -283,7 +299,7 @@ export async function getScopedTaxonomyPins(sql, {
 
     if (cachedBase && Array.isArray(cachedBase.pinRecords) && cachedBase.slugToPinIdxs instanceof Map) {
       const matched = matchPinsFromCachedIndex(cachedBase, { queryTags, queryMode, isZeroAnnMode });
-      const sorted = sortPinRecordsInMemory(matched, cleanSort);
+      const sorted = dedupPinRecordsByImageSignature(sortPinRecordsInMemory(matched, cleanSort));
       const pins = sorted.slice(safeOffset, safeOffset + safeLimit).map((r) => formatScopedTaxonomyPinCard(r, { fid, matchSlugSet, mode: queryMode }));
       return wrapResult(pins, sorted.length, outMode);
     }
@@ -301,8 +317,9 @@ export async function getScopedTaxonomyPins(sql, {
       surface: cleanSurface, includeRelated: effRel,
       tags: queryTags, mode: queryMode, limit: safeLimit, offset: safeOffset, sort: cleanSort
     });
-    const pins = (Array.isArray(rows) ? rows : []).map((r) => formatScopedTaxonomyPinCard(r, { fid, matchSlugSet, mode: queryMode }));
-    const rawTotal = rows.length > 0 ? toNullableNumber(rows[0]?.total_matching) : 0;
+    const dedupedRows = dedupPinRecordsByImageSignature(rows);
+    const pins = dedupedRows.map((r) => formatScopedTaxonomyPinCard(r, { fid, matchSlugSet, mode: queryMode }));
+    const rawTotal = Array.isArray(rows) && rows.length > 0 ? toNullableNumber(rows[0]?.total_matching) : 0;
     const total = rawTotal !== null ? Math.max(pins.length, Math.trunc(rawTotal)) : pins.length;
     return wrapResult(pins, total, outMode);
   }, { forceRefresh: Boolean(refresh) });

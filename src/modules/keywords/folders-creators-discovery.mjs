@@ -14,13 +14,18 @@ import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs'
 import { sanitizeStoredCeilingDelta } from '../creators/competitors-crud.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { getWorkspaceDismissedCreatorHandles } from '../workspaces/entity-lifecycle.mjs';
+import {
+  creatorAttributionFlagsSql,
+  creatorNotPersonalStatusSql,
+  creatorNotRemoved404StatusSql
+} from '../workspaces/entity-status-sql.mjs';
 import { resolveEffectiveAutoTrackSerpCreators, workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import {
   CREATOR_NON_BUSINESS_CACHE_KIND,
   classifyFetchedCreatorProfile,
-  creatorNotRemoved404Sql,
   upsertCreatorNonBusinessCacheBatch
 } from '../fanout/creator-metrics-due-sql.mjs';
 import {
@@ -56,6 +61,8 @@ function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles
   const handleFilterSql = filterValidHandles
     ? validUmpCreatorHandlePredSql(sql)
     : sql`ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''`;
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const liveUmpVelSql = liveMasterPinPredicateSql(sql, 'ump_v');
 
   return sql`all_folder_pins AS MATERIALIZED (
       SELECT kfi.folder_id, ksp.keyword_id, ksp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username,
@@ -64,6 +71,7 @@ function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
+        AND ${liveUmpSql}
         AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
         AND ${handleFilterSql}
       UNION ALL
@@ -72,6 +80,7 @@ function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles
       FROM campaign_tracked_pins ctp
       JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
+        AND ${liveUmpSql}
         AND ${handleFilterSql}
     ),
     folder_pin_ids AS (
@@ -81,7 +90,7 @@ function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles
     folder_pin_velocities AS (
       SELECT fpi.pin_id, ws_vel.daily_save_velocity
       FROM folder_pin_ids fpi
-      JOIN universal_master_pins ump_v ON ump_v.pin_id = fpi.pin_id
+      JOIN universal_master_pins ump_v ON ump_v.pin_id = fpi.pin_id AND ${liveUmpVelSql}
       LEFT JOIN ws_pin_anchors pa ON pa.pin_id = fpi.pin_id
       ${discVelLatSql}
     ),
@@ -105,11 +114,13 @@ function buildActiveSerpCreatorHandlesSql(sql, folderWid, kid, excludedHandles, 
   const notExistingSql = excludeExistingProfiles
     ? sql`AND NOT EXISTS (SELECT 1 FROM competitor_profiles cp_ex WHERE LOWER(cp_ex.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))`
     : sql``;
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   return sql`
     SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username
     FROM keyword_serp_positions ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
     WHERE ksp.workspace_id = ${folderWid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced IS FALSE
+      AND ${liveUmpSql}
       AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${folderWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
       AND ${validUmpCreatorHandlePredSql(sql, excludedHandles)}
       ${notExistingSql}
@@ -123,19 +134,37 @@ function buildActiveSerpCreatorHandlesSql(sql, folderWid, kid, excludedHandles, 
   `;
 }
 
-export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScope = 'high_signal', workspaceId = null, verifiedFolder: preVerifiedFolder = null } = {}) {
+export async function listFolderCreatorsWithDiscovery(sql, folderId, {
+  vaultScope = 'high_signal',
+  workspaceId = null,
+  verifiedFolder: preVerifiedFolder = null,
+  page = 1,
+  limit = 10
+} = {}) {
   const fid = Number(folderId);
-  if (!fid) return { linked_creators: [], discovered_creators: [], all_creators: [], auto_discovered: [], auto_discover_creators: true, vault_scope: vaultScope, totals: { ...EMPTY_TOTALS } };
+  const safeLimit = [10, 25, 50].includes(Number(limit)) ? Number(limit) : 10;
+  const safePage = Math.max(1, Math.trunc(Number(page) || 1));
+  if (!fid) {
+    return {
+      linked_creators: [], discovered_creators: [], all_creators: [], paginated_creators: [], auto_discovered: [],
+      auto_discover_creators: true, vault_scope: vaultScope,
+      pagination: { page: safePage, limit: safeLimit, total: 0, total_pages: 1 },
+      totals: { ...EMPTY_TOTALS }
+    };
+  }
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const verifiedFolder = await resolveVerifiedFolder(sql, fid, wid, preVerifiedFolder);
 
   const profileMetricColsSql = sql`cp.display_name, cp.avatar_url, cp.website_url, COALESCE(cp.monthly_reach, 0)::bigint AS monthly_reach, COALESCE(cp.profile_views, 0)::bigint AS profile_views,
-    COALESCE(cp.total_pins, 0)::int AS total_pins, COALESCE(cp.total_boards, 0)::int AS total_boards, cp.follower_count, cp.activity_status, cp.last_synced_at,
+    COALESCE(cp.total_pins, 0)::int AS total_pins, COALESCE(cp.total_boards, 0)::int AS total_boards, cp.follower_count, cp.profile_status, cp.deleted_at, cp.activity_status, cp.last_synced_at,
     COALESCE(fci.tracking_mode, 'metrics_only') AS tracking_mode, COALESCE(fci.custom_label, '') AS custom_label,
     (ww.id IS NOT NULL) AS is_watchlisted, ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode, COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
     COALESCE(cp.delta_reach_24h, 0)::bigint AS delta_reach_24h, COALESCE(cp.reach_delta_7d, 0)::bigint AS reach_delta_7d, COALESCE(cp.delta_views_24h, 0)::bigint AS delta_views_24h,
     COALESCE(cp.views_delta_7d, 0)::bigint AS views_delta_7d, COALESCE(cp.delta_pins_24h, 0)::int AS delta_pins_24h, COALESCE(cp.delta_boards_24h, 0)::int AS delta_boards_24h,
     COALESCE(cp.pins_delta_7d, 0)::int AS pins_delta_7d, COALESCE(cp.boards_delta_7d, 0)::int AS boards_delta_7d`;
+  const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
+  const fcsAttrSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'fcs.clean_username' });
+  const cpAttrSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'cp.username' });
 
   const rows = await sql`
     WITH ${buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles: true })},
@@ -145,13 +174,14 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
     SELECT COALESCE(cp.id::text, 'serp_' || fcs.clean_username) AS id, cp.id AS competitor_id, fcs.clean_username AS username,
       fcs.pin_count, fcs.active_pin_count, fcs.vault_pin_count, fcs.has_active_pins, fcs.has_vault_pins, fcs.top_pin_saves, fcs.max_velocity,
       ${profileMetricColsSql},
+      ${fcsAttrSql} AS creator_attribution,
       COALESCE(fci.source, CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE 'discovered' END) AS discovery_source,
       (fci.id IS NOT NULL) AS is_linked, (fci.id IS NOT NULL) AS is_tracked, (fci.id IS NULL) AS auto_discovered
     FROM folder_creators_serp fcs
     LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = fcs.clean_username AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
     LEFT JOIN folder_competitor_items fci ON fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.competitor_id = cp.id AND fci.is_active = TRUE
     LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = fcs.clean_username
-    WHERE cp.id IS NULL OR cp.last_synced_at IS NULL OR COALESCE(cp.activity_status, '') = 'removed_404' OR ${aliveBusinessMetricsPredSql(sql)}
+    WHERE (cp.id IS NULL OR (${notPersonalSql} AND (cp.last_synced_at IS NULL OR COALESCE(cp.profile_status, '') = 'removed_404' OR COALESCE(cp.activity_status, '') = 'removed_404' OR ${aliveBusinessMetricsPredSql(sql)})))
     ORDER BY (fci.id IS NOT NULL) DESC, fcs.pin_count DESC, COALESCE(cp.monthly_reach, 0) DESC;
   `;
 
@@ -162,22 +192,29 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       COALESCE(ac.has_active_pins, FALSE) AS has_active_pins, COALESCE(ac.has_vault_pins, FALSE) AS has_vault_pins, COALESCE(ac.top_pin_saves, 0)::bigint AS top_pin_saves,
       COALESCE(ac.max_velocity, 0)::numeric AS max_velocity,
       ${profileMetricColsSql},
+      ${cpAttrSql} AS creator_attribution,
       COALESCE(fci.source, 'manual') AS discovery_source,
       TRUE AS is_linked, TRUE AS is_tracked, FALSE AS auto_discovered
     FROM folder_competitor_items fci JOIN competitor_profiles cp ON cp.id = fci.competitor_id
     LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
     LEFT JOIN aggregated_creators ac ON ac.clean_username = LOWER(cp.username)
     WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
-      AND (cp.last_synced_at IS NULL OR COALESCE(cp.activity_status, '') = 'removed_404' OR ${aliveBusinessMetricsPredSql(sql)});
+      AND ${notPersonalSql}
+      AND (cp.last_synced_at IS NULL OR COALESCE(cp.profile_status, '') = 'removed_404' OR COALESCE(cp.activity_status, '') = 'removed_404' OR ${aliveBusinessMetricsPredSql(sql)});
   `;
 
   const existingUsernames = new Set((rows || []).map((r) => (r.username || '').toLowerCase()));
   const filteredRows = [...(rows || []), ...(linkedItems || []).filter((r) => !existingUsernames.has((r.username || '').toLowerCase()))]
-    .filter((r) => isValidCreatorHandle(r?.username) && (
-      String(r?.activity_status || '').toLowerCase() === 'removed_404' ||
-      (r && r.competitor_id == null && r.last_synced_at == null) ||
-      isAliveFolderCreatorRow(r)
-    ));
+    .filter((r) => {
+      const pStatus = String(r?.creator_attribution?.profile_status || r?.profile_status || '').toLowerCase();
+      if (pStatus === 'personal') return false;
+      return isValidCreatorHandle(r?.username) && (
+        pStatus === 'removed_404' ||
+        String(r?.activity_status || '').toLowerCase() === 'removed_404' ||
+        (r && r.competitor_id == null && r.last_synced_at == null) ||
+        isAliveFolderCreatorRow(r)
+      );
+    });
   const candidateDomains = Array.from(new Set(
     filteredRows.map((r) => normalizeExternalDomain(sanitizeDestinationUrl(r.website_url) || '')).filter(Boolean)
   ));
@@ -186,8 +223,13 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
     const [monthlyReach, profileViews, pinsDelta7d, deltaPins24h] = [Number(r.monthly_reach || 0), Number(r.profile_views || 0), Number(r.pins_delta_7d || 0), Number(r.delta_pins_24h || 0)];
     const safeWebsite = sanitizeDestinationUrl(r.website_url) || null;
     const normDom = normalizeExternalDomain(safeWebsite || '');
+    const attr = (r.creator_attribution && typeof r.creator_attribution === 'object') ? r.creator_attribution : null;
+    const profStatus = String(attr?.profile_status || r.profile_status || (String(r.activity_status || '').toLowerCase() === 'removed_404' ? 'removed_404' : 'active')).toLowerCase();
     return {
       ...r, website_url: safeWebsite, has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
+      profile_status: profStatus, is_personal_account: profStatus === 'personal',
+      is_removed_404: profStatus === 'removed_404' || String(r.activity_status || '').toLowerCase() === 'removed_404',
+      removed_at: r.deleted_at || null,
       avatar_url: sanitizeHttpUrl(r.avatar_url) || null, display_name: r.display_name ? decodeHtmlEntities(String(r.display_name)) : r.username,
       is_watchlisted: Boolean(r.is_watchlisted),
       watchlist_id: r.watchlist_id != null ? Number(r.watchlist_id) : null,
@@ -209,9 +251,13 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
   const cadenceRows = nonAgg.filter((r) => r.pins_per_day !== null && r.pins_per_day > 0);
   const sum = (arr, k) => arr.reduce((s, r) => s + Number(r[k] || 0), 0);
   const deltaReach = sum(allRows, 'delta_reach_24h');
+  const totalPages = Math.max(1, Math.ceil(allRows.length / safeLimit));
+  const clampedPage = Math.min(safePage, totalPages);
+  const paginatedCreators = allRows.slice((clampedPage - 1) * safeLimit, clampedPage * safeLimit);
   return {
-    linked_creators: linked, discovered_creators: discovered, all_creators: allRows, auto_discovered: discovered,
+    linked_creators: linked, discovered_creators: discovered, all_creators: allRows, paginated_creators: paginatedCreators, auto_discovered: discovered,
     auto_discover_creators: normalizeFolderMetadata(verifiedFolder?.metadata).auto_discover_creators !== false, vault_scope: vaultScope,
+    pagination: { page: clampedPage, limit: safeLimit, total: allRows.length, total_pages: totalPages },
     totals: {
       total_linked: linked.length, total_discovered: discovered.length, total_creators: allRows.length,
       combined_audience: sum(allRows, 'monthly_reach'), combined_impressions: sum(allRows, 'profile_views'), combined_pins: sum(allRows, 'total_pins'),
@@ -278,12 +324,13 @@ export async function autoDiscoverFolderCreatorsForKeyword(
 
     const excludedHandles = Array.from(new Set([...baseExcluded, ...probeBlockedHandles]));
     const customLabel = `SERP Auto • ${folder.name || 'Folder ' + fid}`;
-    const notRemoved404Sql = creatorNotRemoved404Sql(sql, 'cp');
+    const notRemoved404Sql = creatorNotRemoved404StatusSql(sql, 'cp');
+    const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
     const linked = await sql`
       WITH ranked_creators AS (${buildActiveSerpCreatorHandlesSql(sql, folderWid, kid, excludedHandles)}),
       ensured_profiles AS (
-        INSERT INTO competitor_profiles (username, display_name, created_at, updated_at)
-        SELECT rc.username, rc.username, NOW(), NOW()
+        INSERT INTO competitor_profiles (username, display_name, profile_status, created_at, updated_at)
+        SELECT rc.username, rc.username, 'active', NOW(), NOW()
         FROM ranked_creators rc
         WHERE NOT EXISTS (SELECT 1 FROM competitor_profiles cp_ex WHERE LOWER(cp_ex.username) = rc.username)
         ORDER BY rc.username ASC
@@ -295,7 +342,7 @@ export async function autoDiscoverFolderCreatorsForKeyword(
         UNION
         SELECT cp.id, cp.username FROM competitor_profiles cp
         JOIN ranked_creators rc ON LOWER(cp.username) = rc.username
-        WHERE ${notRemoved404Sql} AND (cp.last_synced_at IS NULL OR ${aliveBusinessMetricsPredSql(sql)})
+        WHERE ${notRemoved404Sql} AND ${notPersonalSql} AND (cp.last_synced_at IS NULL OR ${aliveBusinessMetricsPredSql(sql)})
       )
       INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, custom_label, is_active, source, added_at)
       SELECT ${fid}, ${folderWid}, atp.id, 'metrics_only', ${customLabel}, TRUE, 'serp_auto', NOW()

@@ -237,8 +237,8 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
     immediateMap: new Map(), baselineMap: new Map(), baselineSnapshotDate: null,
     globalSavesMap: new Map(), globalRepinsMap: new Map()
   });
-  assert.equal(prep45.preparedPins[0].visual_annotations.length, 45);
-  assert.equal(buildCachedCarryoverRecord({ pin_id: '991122334477', visual_annotations: tags45, metadata: {} }, null, { save_count: 10, repin_count: 2, comment_count: 0, share_count: 0 }).visual_annotations.length, 45);
+  assert.equal(prep45.preparedPins[0].visual_annotations.length, 9);
+  assert.equal(buildCachedCarryoverRecord({ pin_id: '991122334477', visual_annotations: tags45, metadata: {} }, null, { save_count: 10, repin_count: 2, comment_count: 0, share_count: 0 }).visual_annotations.length, 9);
 
   const deepPin = { pin_id: '991122334488', metadata: {} };
   await enrichSerpPinsDeepDna({

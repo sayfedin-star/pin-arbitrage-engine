@@ -25,8 +25,20 @@ function parseMetadataObject(raw) {
   return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : null;
 }
 
+function hasNonEmptyTimestamp(val) {
+  if (val instanceof Date) return !Number.isNaN(val.getTime());
+  return typeof val === 'string' && val.trim().length > 0;
+}
+
 function isObjectTombstoned(obj) {
   if (!obj) return false;
+  const pinStatus = String(obj.pin_status ?? '').trim().toLowerCase();
+  if (pinStatus && TOMBSTONED_STATUSES.has(pinStatus)) {
+    return true;
+  }
+  if (hasNonEmptyTimestamp(obj.deleted_at)) {
+    return true;
+  }
   if (obj.is_deleted === true || String(obj.is_deleted ?? '').trim().toLowerCase() === 'true') {
     return true;
   }
@@ -39,19 +51,12 @@ function isObjectTombstoned(obj) {
 }
 
 /**
- * Pure PostgreSQL boolean predicate matching non-tombstoned master pin rows.
- * Rejects `'archived_404'`, `'deleted_404'`, `'deleted_410'` identically on BOTH `deleted_status`
- * and `status` (lowercased + trimmed), while preserving `pg_column_size <= 16` and defaulting
- * `hasVelocityColumn = true` for `pg_column_size > 1024` PGLZ/TOAST fast-path skips on persisted
- * `universal_master_pins` reads. Write-time/ingest guards MUST pass `{ hasVelocityColumn: false }`.
+ * Pure PostgreSQL boolean predicate matching live non-tombstoned master pin rows
+ * via indexed `universal_master_pins.pin_status = 'live'`.
  */
-export function LIVE_MASTER_PIN_PREDICATE_SQL(alias = 'ump', { hasVelocityColumn = true } = {}) {
+export function LIVE_MASTER_PIN_PREDICATE_SQL(alias = 'ump', _opts = {}) {
   const a = assertSafeTableAlias(alias);
-  const m = `${a}.metadata`;
-  const toastSkip = hasVelocityColumn
-    ? ` OR (pg_column_size(${m}) > 1024 AND ${a}.daily_save_velocity IS NOT NULL)`
-    : '';
-  return `(${m} IS NULL OR pg_column_size(${m}) <= 16${toastSkip} OR NOT (${m} ?| ARRAY['is_deleted', 'deleted_status', 'status']) OR CASE WHEN jsonb_typeof(${m}) = 'object' THEN (LOWER(BTRIM(COALESCE(${m}->>'is_deleted', 'false'))) <> 'true' AND LOWER(BTRIM(COALESCE(${m}->>'deleted_status', ''))) NOT IN ('archived_404', 'deleted_404', 'deleted_410') AND LOWER(BTRIM(COALESCE(${m}->>'status', ''))) NOT IN ('archived_404', 'deleted_404', 'deleted_410')) ELSE TRUE END)`;
+  return `${a}.pin_status = 'live'`;
 }
 
 /**

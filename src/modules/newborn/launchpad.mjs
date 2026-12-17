@@ -7,6 +7,7 @@
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { invalidateWorkspaceEdgeCache, redactSecrets } from '../../http/security-and-response.mjs';
+import { withWorkspaceAuthSessionLease } from '../workspaces/auth-session-guard.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from '../keywords/trends-cache.mjs';
 import {
   persistTrendsExpansions,
@@ -185,11 +186,52 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
     : await resolveNewbornRawCookie(sql, env || routerOptions.env || {}, { workspaceId: wid, resolvedCookie: bundle.resolvedCookie });
   const router = new NewbornCookieRouter({
     ...routerOptions,
+    sql,
+    workspaceId: wid,
     rawCookie: guestOnly ? '' : resolvedCookie.rawCookie,
     cookieSource: guestOnly ? 'guest_only_mode' : (resolvedCookie.source || '')
   });
 
   const fetchLimit = 100;
+  let authBusyDegraded = false;
+  const runZeroQueryBurst = async () => {
+    if (!router.canUseAuthSession || typeof sql !== 'function') {
+      return harvestZeroQueryFn(router, { country: resolvedCountry });
+    }
+    let zqOut;
+    const leaseRes = await withWorkspaceAuthSessionLease(sql, wid, async (leaseCtx) => {
+      const leasedRouter = {
+        ...router,
+        canUseAuthSession: router.canUseAuthSession,
+        requestJson: async (url, reqOpts = {}) => {
+          const res = await router.requestJson(url, reqOpts);
+          if (Number(res?.status || 0) === 429 && !(router?._authState?.cooldownUntilMs > Date.now())) {
+            await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 180, reason: 'launchpad_429' }).catch(() => {});
+          }
+          return res;
+        }
+      };
+      zqOut = await harvestZeroQueryFn(leasedRouter, { country: resolvedCountry });
+      return { bursted: true };
+    }, {
+      mode: options.leaseMode === 'fleet' ? 'fleet' : 'interactive',
+      cookieSource: resolvedCookie.source || `workspace:${wid}:pinterest_cookie_enc`,
+      ...(options.leaseOptions && typeof options.leaseOptions === 'object' ? options.leaseOptions : {}),
+      onFallback: (deny) => deny
+    });
+    if (!leaseRes?.acquired) {
+      authBusyDegraded = Boolean(leaseRes?.auth_busy_degraded || leaseRes?.reason === 'lease_busy');
+      const guestRouter = new NewbornCookieRouter({
+        ...routerOptions,
+        sql,
+        workspaceId: wid,
+        rawCookie: '',
+        cookieSource: 'guest_lease_fallback'
+      });
+      return harvestZeroQueryFn(guestRouter, { country: resolvedCountry });
+    }
+    return zqOut;
+  };
   const [trendsRes, zeroQueryRes] = await Promise.all([
     harvestTrendsFn(router, {
       sql, country: resolvedCountry, trendType: resolvedType, l1Interest: resolvedInterest, limit: fetchLimit,
@@ -197,7 +239,7 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
       includeTerms: filters.include_terms, excludeTerms: filters.exclude_terms,
       fetch90dForecast: true, skipCache: true
     }),
-    harvestZeroQueryFn(router, { country: resolvedCountry })
+    runZeroQueryBurst()
   ]);
 
   const allTrends = mergeOverlappingTrendRows(Array.isArray(trendsRes.trends) ? trendsRes.trends : []);
@@ -244,6 +286,7 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
     trends: allTrends.slice(0, resolvedLimit).map(sanitizeLaunchpadTrendItem),
     popular_terms: popularTerms, ideas_for_you_terms: ideasForYouTerms,
     zero_query_used_guest_fallback: Boolean(zeroQueryRes.used_guest_fallback),
+    ...(authBusyDegraded ? { auth_busy_degraded: true } : {}),
     related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
     router_telemetry: router.getRedactedTelemetry(), cached_at: nowIso
   };
@@ -290,6 +333,8 @@ export async function getNewbornIdeaPageIntelligence(term, {
   const fetchImpl = routerOptions.fetchImpl || (typeof env?.NEWBORN_FETCH_IMPL === 'function' ? env.NEWBORN_FETCH_IMPL : undefined);
   const router = new NewbornCookieRouter({
     rawCookie: '',
+    sql,
+    workspaceId,
     ...routerOptions,
     ...(fetchImpl ? { fetchImpl } : {})
   });

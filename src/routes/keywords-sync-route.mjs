@@ -368,6 +368,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
       ...(crawlPages !== undefined ? { crawl_pages: crawlPages } : {}),
       ...(maxPins !== undefined && maxPins !== null && maxPins !== '' ? { max_pins: maxPins } : {}),
       skip_top_enrich: body.skip_top_enrich === true,
+      authLeaseMode: 'interactive',
       env,
       ctx
     });
@@ -405,10 +406,12 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
       success: syncSucceeded,
       status: syncSucceeded ? 'success' : 'failed',
       keyword_id: keywordId,
+      auth_busy_degraded: Boolean(res?.auth_busy_degraded),
       result: {
         ...res,
         success: syncSucceeded,
         status: syncSucceeded ? 'completed' : 'failed',
+        auth_busy_degraded: Boolean(res?.auth_busy_degraded),
         crawled_pins: Number(res?.crawled_pins ?? res?.pins_collected ?? 0),
         message: res?.message || (syncSucceeded ? 'Synchronized successfully' : (res?.error || 'SERP synchronization failed'))
       }

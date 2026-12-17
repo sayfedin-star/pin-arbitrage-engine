@@ -169,6 +169,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         min_pin_age_days: body.min_pin_age_days, minPinAgeDays: body.minPinAgeDays,
         max_saves: body.max_saves, maxSaves: body.maxSaves,
         max_repins: body.max_repins, maxRepins: body.maxRepins,
+        max_daily_velocity: body.max_daily_velocity, maxDailyVelocity: body.maxDailyVelocity,
         skip_rising_velocity: body.skip_rising_velocity, skipRisingVelocity: body.skipRisingVelocity
       }, { env, ctx, workspaceId, verifiedFolder: own.folderRow });
     } catch (err) {

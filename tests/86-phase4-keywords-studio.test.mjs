@@ -65,8 +65,8 @@ describe('86.1 — Keyword Studio Byte Ceilings, Single-Button Cleanup, Click Ru
       // Retired residual 24h pace delta sub-badges in SERP matrix table rows & cards
       assert.equal(html.includes('getPaceDelta('), false, `[${label}] residual 24h pace delta sub-badges must be removed from SERP matrix`);
 
-      // Universal click rule: Pin Title -> internal Pin Dossier (/pin/:id), #PinID -> external Pinterest new tab
-      assert.ok(html.includes('<a :href="getPinDossierUrl(pin)" @click.stop class="font-semibold kw-i hover:underline'), `[${label}] table Pin Title must open internal Pin Dossier`);
+      // Universal click rule: Pin Title -> internal Pin Dossier (/pin/:id) or external URL fallback, #PinID -> external Pinterest new tab
+      assert.ok(html.includes('<a :href="pin.pin_id ? getPinDossierUrl(pin) : (safeUrl(pin.destination_url) || \'#\')" @click.stop class="font-semibold kw-i hover:underline'), `[${label}] table Pin Title must open internal Pin Dossier`);
       assert.ok(
         html.includes('<a :href="externalPinterestPinUrl(pin.pin_id)" @click.stop target="_blank" rel="noopener noreferrer" class="hover:underline truncate kw-rf rounded" title="Open on Pinterest" x-text="\'#\' + pin.pin_id"></a>'),
         `[${label}] table #PinID must open external Pinterest page in a new tab`
@@ -77,16 +77,17 @@ describe('86.1 — Keyword Studio Byte Ceilings, Single-Button Cleanup, Click Ru
       );
       assert.equal(html.includes("x-text=\"'ID: ' + pin.pin_id\""), false, `[${label}] legacy internal ID: link must be replaced by external #PinID`);
 
-      // Bounded pagination selects (strictly 10, 25, 50, 100 — zero unbounded All options)
+      // Bounded pagination selects (strictly 10, 25, 50 — zero 100 or unbounded All options)
       assert.equal(html.includes('<option value="all">'), false, `[${label}] pagination selects must have 0 unbounded value="all" options`);
       assert.equal(html.includes('>All Pins</option>'), false, `[${label}] SERP pagination select must not include All Pins option`);
+      assert.equal(html.includes('>100 / page</option>'), false, `[${label}] pagination selects must retire 100 / page`);
       assert.ok(
-        html.includes('<option :value="10">10 / page</option><option :value="25">25 / page</option><option :value="50">50 / page</option><option :value="100">100 / page</option>'),
-        `[${label}] overview pagination select must strictly expose 10/25/50/100`
+        html.includes('<option :value="10">10 / page</option><option :value="25">25 / page</option><option :value="50">50 / page</option>'),
+        `[${label}] overview pagination select must strictly expose 10/25/50`
       );
       assert.ok(
-        html.includes('<select x-model="pinPageSize" @change="pinPage = 1"') && html.includes('<option :value="10">10 / page</option>') && html.includes('<option :value="100">100 / page</option>'),
-        `[${label}] SERP pagination select must strictly expose 10/25/50/100`
+        html.includes('<select x-model.number="pinPageSize" @change="onPinPageSizeChange()"') && html.includes('<option :value="10">10 / page</option>') && html.includes('<option :value="50">50 / page</option>'),
+        `[${label}] SERP pagination select must strictly expose 10/25/50`
       );
 
       // Compiled Tailwind bounded-height scrollable containers on Domain & Creator Dominance lists

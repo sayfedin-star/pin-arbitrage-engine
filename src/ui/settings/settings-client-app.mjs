@@ -62,6 +62,7 @@ ${getSettingsClientConstantsAndDefaultsJs()}
     cookieInput: '',
     isSavingCookie: false,
     isTestingCookie: false,
+    zoneAGuard: buildDefaultZoneAGuard(),
 
     workspaces: [],
     newWorkspaceName: '',
@@ -88,8 +89,23 @@ ${getSettingsClientFormHelpersJs()},
       this._refreshIcons();
     },
 
+    _applyZoneAGuard(guard) {
+      if (!guard || typeof guard !== 'object') return;
+      const cap = Number(guard.daily_cap);
+      const reqs = Number(guard.daily_requests);
+      this.zoneAGuard = {
+        daily_requests: Number.isFinite(reqs) && reqs >= 0 ? Math.floor(reqs) : 0,
+        daily_cap: Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : 1200,
+        daily_date: guard.daily_date ? String(guard.daily_date) : null,
+        cooldown_until: guard.cooldown_until ? String(guard.cooldown_until) : null,
+        is_cooling_down: Boolean(guard.is_cooling_down),
+        lease_active: Boolean(guard.lease_active)
+      };
+    },
+
     _applyCookiePayload(data, mode) {
       const cData = data || {};
+      this._applyZoneAGuard(cData.zone_a_guard);
       if (mode !== 'test' && (cData.misconfigured || cData.cookie_health === 'decrypt_failed')) {
         this.cookieHealth = 'decrypt_failed';
         this.hasCookie = false;
@@ -140,6 +156,7 @@ ${getSettingsClientFormHelpersJs()},
         const sData = settingsRes.data || {};
         this.workspaceId = Number(sData.workspace_id || 1);
         this._hydrateSettingsForm(sData.settings || {}, sData);
+        this._applyZoneAGuard(sData.zone_a_guard);
         this._applyCookiePayload(cookieRes.data, 'load');
 
         if (wData && Array.isArray(wData.workspaces)) {
@@ -165,6 +182,7 @@ ${getSettingsClientFormHelpersJs()},
         if (res.data.settings && typeof res.data.settings === 'object') {
           this._hydrateSettingsForm(res.data.settings, res.data);
         }
+        this._applyZoneAGuard(res.data.zone_a_guard);
         if (this.cookieHealth !== 'decrypt_failed') {
           this.cookieZoneMode = this.form.guest_only_discovery
             ? 'pure_guest_discovery_override'
@@ -360,8 +378,12 @@ ${getSettingsClientFormHelpersJs()},
       }
     },
 
+    async deleteWorkspace(ws) {
+      return this.deleteWorkspaceItem(ws);
+    },
+
     async deleteWorkspaceItem(ws) {
-      if (!ws || !ws.id || ws.is_default || Number(ws.id) === 1 || this.workspaces.length <= 1) return;
+      if (this.isWorkspaceDeleteDisabled(ws)) return;
       const confirmed = await this.confirmAction({
         title: 'Delete Workspace',
         message: 'Delete workspace "' + this.decodeText(ws.name || ('#' + ws.id)) + '" and its scoped campaigns? This cannot be undone.',

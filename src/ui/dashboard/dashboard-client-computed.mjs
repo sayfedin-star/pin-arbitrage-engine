@@ -116,13 +116,13 @@ export function getDashboardClientComputedMembers() {
 
         get totalCompetitorPages() {
           const list = this.filteredCompetitors || [];
-          const size = this.competitorPageSize || 50;
+          const size = this.competitorPageSize || 10;
           return Math.max(1, Math.ceil(list.length / size));
         },
 
         get paginatedCompetitors() {
           const list = this.filteredCompetitors || [];
-          const size = this.competitorPageSize || 50;
+          const size = this.competitorPageSize || 10;
           const page = Math.min(Math.max(1, this.competitorPage || 1), this.totalCompetitorPages);
           const start = (page - 1) * size;
           return list.slice(start, start + size);
@@ -441,7 +441,7 @@ export function getDashboardClientComputedMembers() {
 
         get paginatedBoardPins() {
           const list = this.filteredBoardPins;
-          const sz = this.boardPinsPageSize || 24;
+          const sz = this.boardPinsPageSize || 10;
           const start = (this.boardPinsPage - 1) * sz;
           return list.slice(start, start + sz);
         },
@@ -455,7 +455,7 @@ export function getDashboardClientComputedMembers() {
         },
 
         get boardPinsTotalPages() {
-          return Math.max(1, Math.ceil((this.filteredBoardPins.length || 0) / (this.boardPinsPageSize || 24)));
+          return Math.max(1, Math.ceil((this.filteredBoardPins.length || 0) / (this.boardPinsPageSize || 10)));
         },
 
         get boardTotalSaves() {

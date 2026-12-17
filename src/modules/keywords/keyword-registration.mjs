@@ -206,7 +206,7 @@ export async function resolveKeywordBySlug(sql, slug, autoCreate = false, option
   const [existing] = wid !== null
     ? await sql`
         SELECT tk.*, wk.last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at,
-               wk.last_crawl_status, wk.top_pin_id, wk.top_pin_title, wk.top_pin_image, wk.popular_pins,
+               wk.last_crawl_status, wk.top_pin_id, wk.top_pin_title, wk.top_pin_image,
                COALESCE(
                  (SELECT BOOL_OR(kfi_a.is_active) FROM keyword_folder_items kfi_a WHERE kfi_a.workspace_id = ${wid} AND kfi_a.keyword_id = tk.id),
                  wk.is_active,

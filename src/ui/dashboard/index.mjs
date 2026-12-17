@@ -212,6 +212,9 @@ function getDashboardBoardViewHtml() {
         pagePrefix: 'Page ',
         prevClick: 'boardPinsPage = Math.max(1, boardPinsPage - 1)',
         nextClick: 'boardPinsPage = boardPinsPage + 1',
+        limitModel: 'boardPinsPageSize',
+        limitChange: 'boardPinsPage = 1',
+        limitAriaLabel: 'Board pins rows per page',
         className: 'pae-card px-5 py-3'
       })}
     </div>`;

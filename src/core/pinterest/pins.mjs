@@ -30,7 +30,7 @@ export {
 } from './pin-html-extractor.mjs';
 
 import {
-  PINTEREST_PAGE_HEADERS,
+  getStandardPinterestHeaders,
   getPinterestXhrHeaders,
   getDefaultDispatcher,
   pinterestFetch,
@@ -360,7 +360,19 @@ export async function fetchPinFromPinterest(pinId, cookieOrOptions = null, maybe
     const hasExplicitBreaker = 'circuitBreaker' in opts;
 
     const res = await pinterestFetch(url, {
-      headers: { ...PINTEREST_PAGE_HEADERS },
+      headers: getStandardPinterestHeaders({
+        zone: 'ZERO_COOKIE',
+        referer: '',
+        extraHeaders: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+          'Sec-Fetch-Dest': 'document',
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Site': 'none',
+          'Sec-Fetch-User': '?1',
+          'upgrade-insecure-requests': '1',
+          'Cache-Control': 'no-cache'
+        }
+      }),
       zone: 'ZERO_COOKIE',
       redirect: 'follow',
       timeoutMs,

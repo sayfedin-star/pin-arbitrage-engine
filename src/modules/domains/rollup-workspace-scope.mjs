@@ -6,7 +6,7 @@
  * pin-universe CTE builder (`buildWorkspaceScopedRawOccurrencesSql`).
  *
  * Enforces:
- * - Strict third-party repin exclusion (`COALESCE(ump.is_repin, FALSE) = FALSE`) & live-pin quarantine (`S2-3`)
+ * - Kernel 1 Global Repin Liberation (all live pins eligible) & live-pin quarantine (`pin_status = 'live'`) (`S2-3`)
  * - Canonical external FQDN + IDN punycode normalization (`S9-1`/`S9-2`) + hydrated linkless `'uploaded by user'`
  * - Protective `OFFSET 0` planner fence on `distinct_domains` lateral normalization
  * - Paused-keyword fallback velocity anchor (`COALESCE(pa.anchor_date, scoped.anchor_date)`), Day-1 `NULL`
@@ -221,7 +221,7 @@ function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr,
              ${URL_NO_SCHEME_FRAG} AS url_no_scheme
       FROM scoped_pins scoped
       JOIN universal_master_pins ump ON ump.pin_id = scoped.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG} ${whereTailSql}
+      WHERE ${LIVE_UMP_FRAG} AND ump.deleted_at IS NULL ${whereTailSql}
     ),
     distinct_domains AS MATERIALIZED (
       SELECT d.raw_clean_domain, ed.domain
@@ -284,7 +284,10 @@ function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr,
   `;
 }
 
-function wrapCombinedScopedUnion(unionBodySql) {
+function wrapCombinedScopedUnion(unionBodySql, { wid = null, fId = null } = {}) {
+  const dismissedGuard = fId !== null
+    ? sqlFrag`WHERE NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.folder_id = ${fId} AND (${wid}::int IS NULL OR cdp.workspace_id = ${wid}) AND cdp.pin_id = combined.pin_id)`
+    : sqlFrag``;
   return sqlFrag`
     SELECT
       combined.pin_id,
@@ -295,6 +298,7 @@ function wrapCombinedScopedUnion(unionBodySql) {
       MIN(combined.entry_ts) AS ws_anchor_ts,
       (MIN(combined.entry_ts) AT TIME ZONE 'UTC')::date AS anchor_date
     FROM (${unionBodySql}) combined
+    ${dismissedGuard}
     GROUP BY combined.pin_id
     ORDER BY combined.pin_id
   `;
@@ -379,7 +383,7 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         AND COALESCE(wnp.stage, '') <> 'discarded'
         AND ${notDismissedFrag}
         AND ${pillar} NOT IN ('serp', 'displaced')
-    `);
+    `, { wid, fId });
     return buildProjectedPinSelectSql(scopedSubquery, {
       wid,
       keywordIdExpr: sqlFrag`NULL::int`,
@@ -412,7 +416,10 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
     SELECT wctp.pin_id, NULL::int, FALSE, FALSE, TRUE, wctp.enrolled_at
     FROM workspace_creator_tracked_pins wctp
     JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-    WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE AND ${WCTP_WATCHLIST_GUARD_FRAG}
+    WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
+      AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404')
+      AND cp.deleted_at IS NULL
+      AND ${WCTP_WATCHLIST_GUARD_FRAG}
     UNION ALL
     SELECT ww.entity_key AS pin_id, NULL::int, FALSE, FALSE, TRUE, ww.created_at
     FROM workspace_watchlist ww

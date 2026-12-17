@@ -103,7 +103,7 @@ describe('32. Stage A UI Fixes — F-04 Sparklines Batching & F-05 SERP/Dashboar
       "@click=\"pinSearch = ''; pinPage = 1\"",
       'x-model="formatFilter" @change="pinPage = 1"',
       'x-model="pinSort" @change="pinPage = 1"',
-      'x-model="pinPageSize" @change="pinPage = 1"',
+      'x-model.number="pinPageSize" @change="onPinPageSizeChange()"',
       'x-model="dashboardSearch" @input="dashboardPage = 1"',
       'x-model="dashboardPageSize" @change="dashboardPage = 1"'
     ]) {
@@ -218,17 +218,6 @@ describe('32. Stage A UI Fixes — F-06 All 7 Gated Async Flows & F-08 Promoted 
     queue.promoted[0].resolve(okJson({ promoted_pins: [{ ad_identity_key: 'stale-ad', is_active_latest: true }], total: 5, active_count: 5 }));
     await pr1;
     assert.deepEqual(Array.from(kw.promotedPins, (a) => a.ad_identity_key), ['new-ad']);
-
-    // 5. openVisualLens out-of-order (seed_deep_launch_url stays Pin B)
-    const vlA = kw.openVisualLens({ pin_id: 'pinA', title: 'Pin A' });
-    const vlB = kw.openVisualLens({ pin_id: 'pinB', title: 'Pin B' });
-    assert.equal(signals.visualLens[0]?.aborted, true);
-    queue.visualLens[1].resolve(okJson({ seed_pin: { pin_id: 'pinB' }, matches: [{ pin_id: 'matchB' }], seed_deep_launch_url: '/api/pins/pinB/related-pins/crawl' }));
-    await vlB;
-    queue.visualLens[0].resolve(okJson({ seed_pin: { pin_id: 'pinA' }, matches: [{ pin_id: 'matchA' }], seed_deep_launch_url: '/api/pins/pinA/related-pins/crawl' }));
-    await vlA;
-    assert.equal(kw.visualLensPin.pin_id, 'pinB');
-    assert.equal(kw.visualLensMeta.seed_deep_launch_url, '/api/pins/pinB/related-pins/crawl');
 
     // 6. hydratePinUrlGlobalSaves raced across nextInspectorPin()
     kw.selectedKeywordDetails = { current_pins: [{ pin_id: 'pinA', rank_position: 1 }, { pin_id: 'pinB', rank_position: 2 }] };

@@ -91,7 +91,7 @@ function renderSerpStudioHeader() {
                 </ol>
               </template>
               <template x-if="taxonomyBreadcrumbs.length === 0">
-                <span class="inline-block px-2.5 py-0.5 rounded-full text-[10px] kw-n font-medium kw-p" x-text="decodeText(selectedKeyword?.category || 'Organic Search')"></span>
+                <span class="text-[11px] kw-n kw-m">Taxonomy pending sync</span>
               </template>
             </nav>
           </div>
@@ -144,9 +144,6 @@ function renderSerpStudioHeader() {
           <span class="inline-flex items-center gap-1.5 font-semibold kw-t"><i data-lucide="activity" class="w-3.5 h-3.5 kw-m" aria-hidden="true"></i><span>SERP Movement</span></span>
           <span class="px-2 py-0.5 rounded-lg kw-pri kw-n font-bold" x-text="serpMovementRatioLabel">0/25</span>
           <span class="text-[11px] kw-n kw-m">Auth</span>
-          <template x-if="dualSerpSummary.guestGemsTotal > 0">
-            <button type="button" @click="setStudioTab('serp'); setSerpScope('guest_only')" class="px-2 py-0.5 rounded-md kw-sky cursor-pointer kw-n text-[11px] font-semibold kw-rf" x-text="'+' + dualSerpSummary.guestGemsTotal + ' Guest Gems'"></button>
-          </template>
           <span class="h-3.5 w-px bg-slate-200 dark:bg-slate-800 hidden sm:inline-block"></span>
           <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md kw-em kw-n text-[11px] font-semibold" title="Climbed"><i data-lucide="arrow-up" class="w-3 h-3" aria-hidden="true"></i><span x-text="selectedKeywordDetails?.stats?.climbed || 0"></span></span>
           <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md kw-p kw-n text-[11px] font-semibold" title="Dropped"><i data-lucide="arrow-down" class="w-3 h-3" aria-hidden="true"></i><span x-text="selectedKeywordDetails?.stats?.dropped || 0"></span></span>

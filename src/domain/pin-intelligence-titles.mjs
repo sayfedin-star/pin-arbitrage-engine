@@ -10,26 +10,16 @@ import { toSafePrimitiveString } from './normalizers.mjs';
 import { normalizeWordLemma } from './pin-intelligence-domain.mjs';
 import { extractAuthenticPinTitle } from './pin-title-engine.mjs';
 
-const ANNOTATION_STOPWORDS = new Set([
-  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'you', 'are', 'was',
-  'were', 'have', 'has', 'had', 'not', 'but', 'what', 'all', 'can', 'her', 'his',
-  'one', 'our', 'out', 'day', 'get', 'make', 'made', 'how', 'who', 'why', 'when',
-  'where', 'which', 'their', 'there', 'been', 'will', 'would', 'could', 'should',
-  'about', 'into', 'over', 'after', 'under', 'between', 'through', 'during', 'before',
-  'some', 'such', 'than', 'too', 'very', 'just', 'more', 'most', 'other', 'new',
-  'best', 'easy', 'quick', 'simple', 'great', 'good', 'free', 'pinterest', 'pin',
-  'pins', 'board', 'boards', 'image', 'images', 'photo', 'photos', 'picture', 'pictures',
-  'visit', 'site', 'website', 'link', 'click', 'read', 'blog', 'post', 'article',
-  'page', 'view', 'discover', 'explore', 'find', 'save', 'share', 'follow', 'http',
-  'https', 'www', 'com', 'org', 'net', 'html', 'php', 'null', 'undefined', 'none',
-  'not_given', 'not-given', 'not given'
+const SENTINEL_GARBAGE_TAGS = new Set([
+  'null', 'undefined', 'none', 'not_given', 'not-given', 'not given', 'object object'
 ]);
 
 const ANNOTATION_TAG_CACHE = new Map();
 const TITLE_ASCII_BUF = typeof Buffer !== 'undefined' ? Buffer.allocUnsafe(512) : null;
 
 export const CORRUPTED_OBJECT_STRING_RE = /^\[object\s+[^\]]+\]$/i;
-export const MAX_VISUAL_ANNOTATION_TAGS = 100;
+export const MAX_VISUAL_ANNOTATION_TAGS = 9;
+export const MAX_CANONICAL_ANNOTATIONS = 9;
 
 export function normalizeAnnotationTag(rawTag, { lemmatize = false } = {}) {
   if (!rawTag) return '';
@@ -50,7 +40,7 @@ export function normalizeAnnotationTag(rawTag, { lemmatize = false } = {}) {
     .trim()
     .toLowerCase();
 
-  if (!cleaned || cleaned.length < 2 || cleaned.length > 65 || /^\d+$/.test(cleaned) || ANNOTATION_STOPWORDS.has(cleaned) || cleaned === 'object object') {
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 65 || /^\d+$/.test(cleaned) || SENTINEL_GARBAGE_TAGS.has(cleaned)) {
     if (ANNOTATION_TAG_CACHE.size < 30000) ANNOTATION_TAG_CACHE.set(cacheKey, '');
     return '';
   }
@@ -65,7 +55,7 @@ export function normalizeAnnotationTag(rawTag, { lemmatize = false } = {}) {
   if (lemmatize) {
     const lemmas = tokens
       .map((t) => normalizeWordLemma(t))
-      .filter((t) => t.length >= 2 && !ANNOTATION_STOPWORDS.has(t));
+      .filter(Boolean);
     result = lemmas.join(' ').trim();
   } else {
     result = tokens.join(' ').trim();
@@ -139,7 +129,7 @@ export function sanitizeVisualAnnotations(rawInput, { maxItems = MAX_VISUAL_ANNO
 
   const seenLower = new Set();
   const out = [];
-  const cap = Math.max(1, Number(maxItems) || MAX_VISUAL_ANNOTATION_TAGS);
+  const cap = Math.max(1, Math.min(MAX_VISUAL_ANNOTATION_TAGS, Math.trunc(Number(maxItems)) || MAX_VISUAL_ANNOTATION_TAGS));
 
   for (const item of list) {
     if (item == null) continue;
@@ -173,7 +163,8 @@ export function sanitizeVisualAnnotations(rawInput, { maxItems = MAX_VISUAL_ANNO
   return out;
 }
 
-export function extractCanonicalAnnotations(rawInput, { lemmatizeDedupe = true, titleCase = false, limit = MAX_VISUAL_ANNOTATION_TAGS } = {}) {
+export function extractCanonicalAnnotations(rawInput, { lemmatizeDedupe = true, titleCase = false, limit = MAX_CANONICAL_ANNOTATIONS } = {}) {
+  const cap = Math.max(1, Math.min(MAX_CANONICAL_ANNOTATIONS, Math.trunc(Number(limit)) || MAX_CANONICAL_ANNOTATIONS));
   if (!rawInput) return [];
 
   let list = [];
@@ -211,7 +202,7 @@ export function extractCanonicalAnnotations(rawInput, { lemmatizeDedupe = true, 
     if (seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
     output.push(titleCase ? formatTagTitleCase(norm) : norm);
-    if (output.length >= limit) break;
+    if (output.length >= cap) break;
   }
 
   return output;

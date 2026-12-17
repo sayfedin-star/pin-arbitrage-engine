@@ -92,15 +92,10 @@ describe('63A. Live-Pin Tombstone & Raw JSONB Annotation SSOT (src/lib/live-pin-
     const mockSql = createMockSql(() => []);
     const rawDefault = LIVE_MASTER_PIN_PREDICATE_SQL();
     const rawCustom = LIVE_MASTER_PIN_PREDICATE_SQL('p2');
-    assert.ok(rawDefault.includes("jsonb_typeof(ump.metadata) = 'object'"));
-    assert.ok(rawDefault.includes("ump.metadata->>'is_deleted'") && rawDefault.includes("<> 'true'"));
-    assert.ok(rawDefault.includes("NOT IN ('archived_404', 'deleted_404', 'deleted_410')"));
-    assert.ok(rawDefault.includes("LOWER(BTRIM(COALESCE(ump.metadata->>'deleted_status', ''))) NOT IN ('archived_404', 'deleted_404', 'deleted_410')"));
-    assert.ok(rawDefault.includes("LOWER(BTRIM(COALESCE(ump.metadata->>'status', ''))) NOT IN ('archived_404', 'deleted_404', 'deleted_410')"));
-    assert.ok(rawDefault.includes('pg_column_size(ump.metadata) > 1024 AND ump.daily_save_velocity IS NOT NULL'), 'Default predicate enables velocity TOAST skip');
+    assert.equal(rawDefault, "ump.pin_status = 'live'");
+    assert.equal(rawCustom, "p2.pin_status = 'live'");
     const rawWriteGuard = LIVE_MASTER_PIN_PREDICATE_SQL('ump', { hasVelocityColumn: false });
-    assert.equal(rawWriteGuard.includes('pg_column_size(ump.metadata) > 1024'), false, 'Explicit hasVelocityColumn=false disables TOAST skip for write guards');
-    assert.ok(rawCustom.includes('p2.metadata->>\'deleted_status\'') && rawCustom.includes('p2.metadata->>\'status\''));
+    assert.equal(rawWriteGuard, "ump.pin_status = 'live'");
 
     const liveFrag = liveMasterPinPredicateSql(mockSql, 'ump');
     assert.equal(liveFrag.text, rawDefault);
@@ -114,8 +109,12 @@ describe('63A. Live-Pin Tombstone & Raw JSONB Annotation SSOT (src/lib/live-pin-
     }
   });
 
-  it('detects tombstoned pins across object, nested metadata, and JSON-stringified shapes and merges cleanly', () => {
+  it('detects tombstoned pins across pin_status, deleted_at, object, nested metadata, and JSON-stringified shapes and merges cleanly', () => {
     for (const dead of [
+      { pin_status: 'archived_404' },
+      { pin_status: 'deleted_404' },
+      { pin_status: 'deleted_410' },
+      { deleted_at: '2026-12-10T00:00:00.000Z' },
       { is_deleted: true },
       { is_deleted: 'true' },
       { is_deleted: ' TRUE ' },

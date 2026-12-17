@@ -7,7 +7,7 @@
 
 import { parseStrictFiniteNumber as toFiniteNumOrNull } from '../lib/validators.mjs';
 import { toSafePrimitiveString } from './normalizers.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS } from './pin-intelligence-titles.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, MAX_CANONICAL_ANNOTATIONS } from './pin-intelligence-titles.mjs';
 
 const isForbiddenKey = (k) => k === '__proto__' || k === 'constructor' || k === 'prototype';
 
@@ -60,17 +60,21 @@ export function slimVisualObjects(list) {
 export function slimAnnotationsWithLinks(list) {
   if (!Array.isArray(list) || list.length === 0) return null;
   const out = [];
+  const seen = new Set();
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const name = toSafePrimitiveString(item.name || item.label).trim().slice(0, 80);
-    if (!name) continue;
+    if (!name || name.length < 2 || /^\[object\s+[^\]]+\]$/i.test(name)) continue;
+    const lower = name.toLowerCase();
+    if (lower === 'not-given' || lower === 'not given' || lower === 'null' || lower === 'undefined' || seen.has(lower)) continue;
+    seen.add(lower);
     const entry = { name };
     const ideaId = toSafePrimitiveString(item.idea_id).trim();
     if (ideaId) entry.idea_id = ideaId.slice(0, 64);
     const url = toSafePrimitiveString(item.url).trim();
     if (url) entry.url = url.slice(0, 240);
     out.push(entry);
-    if (out.length >= MAX_VISUAL_ANNOTATION_TAGS) break;
+    if (out.length >= MAX_CANONICAL_ANNOTATIONS) break;
   }
   return out.length > 0 ? out : null;
 }

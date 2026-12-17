@@ -114,9 +114,9 @@ function buildUnrolledDomainPinExistsSql(sql, wid) {
       FROM universal_master_pins ump
       WHERE ump.clean_domain IN (u.domain, 'www.' || u.domain)
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-        AND COALESCE(ump.is_repin, FALSE) = FALSE
         AND COALESCE(ump.is_linkless, FALSE) = FALSE
         AND ${livePinSql}
+        AND ump.deleted_at IS NULL
         AND (
           EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${wid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = ump.pin_id)
           OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.pin_id = ump.pin_id AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE)
@@ -139,6 +139,8 @@ function buildUnrolledDomainPinExistsSql(sql, wid) {
                   SELECT 1 FROM workspace_watchlist ww_c
                   JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_c.entity_key)
                   WHERE ww_c.workspace_id = ${wid} AND ww_c.entity_type = 'creator' AND cp.id = wctp.competitor_id
+                    AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404')
+                    AND cp.deleted_at IS NULL
                 )
               )
           )
@@ -228,14 +230,15 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folder
         UNION ALL SELECT ctp.pin_id, 1::bigint AS vis FROM campaign_tracked_pins ctp WHERE ctp.folder_id = ${fid} AND ctp.is_active = TRUE AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
         UNION ALL SELECT wnp.pin_id, 1::bigint AS vis FROM workspace_newborn_pins wnp WHERE wnp.folder_id = ${fid} AND wnp.stage <> 'discarded' AND ${wnpNotDismissed} AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
         UNION ALL SELECT wctp.pin_id, 1::bigint AS vis FROM workspace_creator_tracked_pins wctp JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-          WHERE wctp.source_folder_id = ${fid} AND wctp.is_active = TRUE AND (${wid}::int IS NULL OR wctp.workspace_id = ${wid}) AND ${WCTP_WATCHLIST_GUARD_FRAG}
+          WHERE wctp.source_folder_id = ${fid} AND wctp.is_active = TRUE AND (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
+            AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404') AND cp.deleted_at IS NULL AND ${WCTP_WATCHLIST_GUARD_FRAG}
         UNION ALL SELECT ww.entity_key AS pin_id, 1::bigint AS vis FROM workspace_watchlist ww LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
           WHERE ww.added_from_folder_id = ${fid} AND ww.entity_type = 'pin' AND ww.is_paused = FALSE AND (${wid}::int IS NULL OR ww.workspace_id = ${wid}) AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
       ),
       folder_all_domains AS (
         SELECT (${FAST_UMP_DOMAIN_FRAG}) AS domain, SUM(fpu.vis)::bigint AS visibility_score, SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
         FROM folder_pin_universe fpu JOIN universal_master_pins ump ON ump.pin_id = fpu.pin_id
-        WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' GROUP BY 1
+        WHERE ${LIVE_UMP_FRAG} AND ump.deleted_at IS NULL AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' GROUP BY 1
         UNION ALL SELECT (${FAST_FPD_DOMAIN_FRAG}) AS domain, 1::bigint, 0::bigint FROM folder_pinned_domains fpd
           WHERE fpd.folder_id = ${fid} AND (${wid}::int IS NULL OR fpd.workspace_id = ${wid}) AND fpd.domain IS NOT NULL
         UNION ALL SELECT (${FAST_WW_DOMAIN_FRAG}) AS domain, 1::bigint, 0::bigint FROM workspace_watchlist ww LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
@@ -259,14 +262,15 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folder
         UNION ALL SELECT ctp.pin_id, 1::bigint AS vis FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
         UNION ALL SELECT wnp.pin_id, 1::bigint AS vis FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded'
         UNION ALL SELECT wctp.pin_id, 1::bigint AS vis FROM workspace_creator_tracked_pins wctp JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-          WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE AND ${WCTP_WATCHLIST_GUARD_FRAG}
+          WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
+            AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404') AND cp.deleted_at IS NULL AND ${WCTP_WATCHLIST_GUARD_FRAG}
         UNION ALL SELECT ww.entity_key AS pin_id, 1::bigint AS vis FROM workspace_watchlist ww LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
           WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.is_paused = FALSE AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
       ),
       ws_pin_domains AS MATERIALIZED (
         SELECT (${FAST_UMP_DOMAIN_FRAG}) AS domain, SUM(wpu.vis)::bigint AS visibility_score, SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
         FROM ws_pin_universe wpu JOIN universal_master_pins ump ON ump.pin_id = wpu.pin_id
-        WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' GROUP BY 1
+        WHERE ${LIVE_UMP_FRAG} AND ump.deleted_at IS NULL AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' GROUP BY 1
       ),
       ws_all_domains AS (
         SELECT domain, visibility_score, total_saves FROM ws_pin_domains
@@ -293,14 +297,15 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folder
              SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
       FROM universal_master_pins ump
       LEFT JOIN global_pin_vis gpv ON gpv.pin_id = ump.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
+      WHERE ${LIVE_UMP_FRAG} AND ump.deleted_at IS NULL AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
         AND (
           EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.pin_id = ump.pin_id)
           OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
           OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
           OR EXISTS (
             SELECT 1 FROM workspace_creator_tracked_pins wctp JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-            WHERE wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE AND ${WCTP_WATCHLIST_GUARD_FRAG}
+            WHERE wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE
+              AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404') AND cp.deleted_at IS NULL AND ${WCTP_WATCHLIST_GUARD_FRAG}
           )
           OR EXISTS (
             SELECT 1 FROM workspace_watchlist ww
@@ -418,12 +423,12 @@ export function domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId = null
   return sql`
     WITH eligible AS (
       SELECT 1 AS ok
-      WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain IN (${cleanDomain}, ${wwwDomain}) AND COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql})
+      WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain IN (${cleanDomain}, ${wwwDomain}) AND ${livePinSql} AND ump.deleted_at IS NULL)
       OR EXISTS (SELECT 1 FROM domain_facts WHERE domain = ${cleanDomain})
       OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
       OR EXISTS (SELECT 1 FROM folder_pinned_domains fpd WHERE fpd.domain IS NOT NULL AND ${canonFpdSql} = ${cleanDomain})
       OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL AND ${canonWwSql} = ${cleanDomain})
-      OR EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql} AND ${canonUmpSql} = ${cleanDomain})
+      OR EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ${livePinSql} AND ump.deleted_at IS NULL AND ${canonUmpSql} = ${cleanDomain})
     )`;
 }
 

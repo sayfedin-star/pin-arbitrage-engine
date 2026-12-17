@@ -187,7 +187,6 @@ export async function runWave2bHttpConditionalRevalidationTests() {
     // 1. All Tier 3 JSON routes (schema-serialized + read-only catalog/intel) emit Weak ETag + Vary + 304
     const tier3JsonUrls = [
       '/api/pins/900000001234',
-      '/api/pins/900000001234/annotations-intel',
       '/api/creators',
       '/api/creators/detail?id=55',
       '/api/newborn/overview',
@@ -365,15 +364,17 @@ export async function runWave2bTierIsolationAndRetiredAliasTests() {
   try {
     await app.ready();
 
-    // 1. Exact mounted route counts: 177 non-HEAD total (149 JSON API, 21 SSR HTML, 7 Static)
+    // 1. Exact mounted route counts: 175 non-HEAD total (147 JSON API, 21 SSR HTML, 7 Static)
     // Note: GET /api/health is registered before app.addHook('onRoute'), so include it explicitly & verify live 200
     const allNonHead = new Set([...mountedNonHead, 'GET /api/health']);
     const apiRoutes = [...allNonHead].filter((r) => r.includes(' /api/'));
     const staticRoutes = [...allNonHead].filter((r) => /^GET (?:\/pae-shell\.js|\/vendor\/|\/assets\/js\/|\/favicon\.|\/robots\.txt)/.test(r));
     const ssrRoutes = [...allNonHead].filter((r) => !r.includes(' /api/') && !staticRoutes.includes(r));
     assert.ok(allNonHead.has('POST /api/folders/:id/tracked-pins/dismiss'), 'Phase 2C bulk dismiss route must be mounted');
-    assert.equal(allNonHead.size, 177, `Expected 177 total non-HEAD routes, got ${allNonHead.size}`);
-    assert.equal(apiRoutes.length, 149, `Expected 149 JSON API routes, got ${apiRoutes.length}`);
+    assert.equal(allNonHead.has('GET /api/keywords/visual-search'), false, 'Retired visual-search must not be mounted');
+    assert.equal(allNonHead.has('GET /api/pins/:pin_id/annotations-intel'), false, 'Retired annotations-intel must not be mounted');
+    assert.equal(allNonHead.size, 175, `Expected 175 total non-HEAD routes, got ${allNonHead.size}`);
+    assert.equal(apiRoutes.length, 147, `Expected 147 JSON API routes, got ${apiRoutes.length}`);
     assert.equal(ssrRoutes.length, 21, `Expected 21 SSR HTML routes, got ${ssrRoutes.length}`);
     assert.equal(staticRoutes.length, 7, `Expected 7 Static routes, got ${staticRoutes.length}`);
 

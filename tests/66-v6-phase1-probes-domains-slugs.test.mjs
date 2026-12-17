@@ -81,13 +81,13 @@ describe('66A. Non-Starving Probes, Precedence & Live-Pin Quarantine (S4-1/2/5/6
 
     assert.equal(/LIMIT\s+250/i.test(creatorQ), false, 'probeCreatorsDue must remove LIMIT 250 starvation');
     assert.match(creatorQ, /surface_pins AS MATERIALIZED/i);
-    assert.match(creatorQ, /deleted_status/i, 'probeCreatorsDue must enforce live-pin quarantine');
+    assert.match(creatorQ, /ump\.pin_status\s*=\s*'live'/i, 'probeCreatorsDue must enforce live-pin quarantine');
     assert.match(creatorQ, /fci\.is_active = TRUE/i);
     assert.match(creatorQ, /COALESCE\(ww\.is_paused, FALSE\) = FALSE/i);
 
     assert.equal(/LIMIT\s+250/i.test(domainQ), false, 'probeDomainsDue must remove LIMIT 250 starvation');
     assert.match(domainQ, /surface_pins AS MATERIALIZED/i, 'S4-5: probeDomainsDue must materialize surface_pins');
-    assert.match(domainQ, /deleted_status/i, 'probeDomainsDue must enforce live-pin quarantine');
+    assert.match(domainQ, /ump\.pin_status\s*=\s*'live'/i, 'probeDomainsDue must enforce live-pin quarantine');
     assert.match(domainQ, /dismissed_folder_ids/i, 'S8-14: folder-scoped probeDomainsDue must exclude dismissed newborn pins');
     assert.match(domainQ, /xn--/i, 'S9-1: probeDomainsDue must enforce unified FQDN + IDN punycode predicate');
 
@@ -124,7 +124,7 @@ describe('66A. Non-Starving Probes, Precedence & Live-Pin Quarantine (S4-1/2/5/6
       assert.match(c.sql, /wctp\.is_active = TRUE/i);
       assert.match(c.sql, /kfi\.is_active = TRUE/i);
       assert.match(c.sql, /wk\.is_active = TRUE/i);
-      assert.match(c.sql, /deleted_status/i);
+      assert.match(c.sql, /ump\.pin_status\s*=\s*'live'/i);
     }
   });
 });
@@ -148,7 +148,7 @@ describe('66B. Single-Pass Slugification, Browser Studio Parity & Taxonomy S8-2 
     // 1. Harvester SQL uses single-pass rawJsonbAnnotationTermsSql + live pin predicate, and single-pass JS slug
     const harvSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return [{ workspace_id: 1, ws_targets: { taxonomy_refresh_days: 7, taxonomy_min_annotation_pins: 1 } }];
-      if (/FROM keyword_folders/i.test(q)) return [];
+      if (/FROM keyword_folders/i.test(q)) return [{ folder_id: 1, workspace_id: 1, name: 'Default Campaign', metadata: {} }];
       if (/FROM pin_tags WHERE slug_val/i.test(q)) return [{ term: "men&amp;#39;s fashion", slug: 'men-39-s-fashion', pin_count: 2 }];
       if (/JOIN tracked_keywords tk/i.test(q)) return [{ id: 1, term: 'Thermomix&trade; recipes' }, { id: 2, term: 'caf&amp;#233;' }];
       return [];
@@ -157,7 +157,7 @@ describe('66B. Single-Pass Slugification, Browser Studio Parity & Taxonomy S8-2 
     assert.deepEqual(due.shardDue.map((d) => d.slug).sort(), ['caf-233', 'men-39-s-fashion', 'thermomixtm-recipes']);
     const harvSqlText = harvSql.calls.map((c) => c.sql).join('\n');
     assert.equal(/pae_extract_annotation_tags/i.test(harvSqlText), false, 'Harvester must not call double-decoding pae_extract_annotation_tags');
-    assert.match(harvSqlText, /deleted_status/i, 'Harvester must apply live-pin quarantine');
+    assert.match(harvSqlText, /ump\.pin_status\s*=\s*'live'/i, 'Harvester must apply live-pin quarantine');
 
     // 2. taxonomy-service single-pass slugification on smuggled entity
     const taxSvcSql = createMockSql((q) => {
@@ -309,7 +309,7 @@ describe('66C. Domain Write Validation, Iterative Shard Draining, Raw-Count WHOI
     const chkSql = createMockSql(() => [{ needs_rollup: false }]);
     await checkPinBackedRollupDue(chkSql, { workspaceId: 1, folderId: 7 });
     assert.match(chkSql.calls[0].sql, /surface_pins AS MATERIALIZED/i);
-    assert.match(chkSql.calls[0].sql, /deleted_status/i);
+    assert.match(chkSql.calls[0].sql, /ump\.pin_status\s*=\s*'live'/i);
     assert.match(chkSql.calls[0].sql, /dismissed_folder_ids/i);
   });
 
@@ -350,7 +350,7 @@ describe('66D. Domain Velocity Anchoring, Day-1 NULL, 10M+ Ceiling & Folder Dism
       workspaceId: 3, fId: 11, kId: null, referenceTime: '2026-05-01T00:00:00Z', forRollupRefresh: false
     }));
     assert.match(scopeSql, /resolved_anchor/i, 'S8-5: paused keyword fallback uses resolved_anchor');
-    assert.match(scopeSql, /deleted_status/i, 'S2-3: domain scope quarantines tombstoned pins');
+    assert.match(scopeSql, /ump\.pin_status\s*=\s*'live'/i, 'S2-3: domain scope quarantines tombstoned pins');
     assert.match(scopeSql, /dismissed_folder_ids/i, 'S8-14: folder-scoped domains exclude dismissed newborn pins');
     assert.match(scopeSql, /xn--/i, 'S9-1: rollup workspace scope enforces unified FQDN + IDN predicate');
 
@@ -360,7 +360,7 @@ describe('66D. Domain Velocity Anchoring, Day-1 NULL, 10M+ Ceiling & Folder Dism
     await queryDomainMasterPins(dosSql, { cleanDomain: 'example.com', isOrganicVault: false, fId: 11, kId: null, wid: 3, guardQueryTimeout: passThru });
     const dosJoined = dosSql.calls.map((c) => c.sql).join('\n');
     assert.match(dosJoined, /resolved_anchor/i, 'S8-5: dossier queries fall back to scoped anchor for paused keywords');
-    assert.match(dosJoined, /deleted_status/i, 'S2-3: dossier queries enforce live-pin quarantine');
+    assert.match(dosJoined, /ump\.pin_status\s*=\s*'live'/i, 'S2-3: dossier queries enforce live-pin quarantine');
     assert.match(dosJoined, /dismissed_folder_ids/i, 'S8-14: folder-scoped dossier excludes dismissed newborn pins');
   });
 });

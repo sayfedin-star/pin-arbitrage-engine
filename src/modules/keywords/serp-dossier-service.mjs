@@ -1,7 +1,6 @@
 /**
  * Keyword Dual-SERP Read, Promoted Ads & Taxonomy Comparison Service (`< 430 LOC`)
- * Re-exports `fetchVisualSearchLens` (`./serp-visual-lens.mjs`)
- * and `listKeywordPromotedPins` (`./serp-promoted-store.mjs`).
+ * Re-exports `listKeywordPromotedPins` (`./serp-promoted-store.mjs`).
  */
 
 import {
@@ -27,9 +26,9 @@ import {
 } from './serp-dossier-list.mjs';
 import { listKeywordPromotedPins } from './serp-promoted-store.mjs';
 import { buildCanonicalTaxonomyChain } from './taxonomy-service.mjs';
+import { loadKeywordPopularPinsHistory } from './trends-popular-pins.mjs';
 
 export { listKeywords, listKeywordPromotedPins };
-export { fetchVisualSearchLens } from './serp-visual-lens.mjs';
 
 async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
@@ -49,7 +48,9 @@ async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
       SELECT
         ksp.pin_id, ksp.keyword_id,
         ksp.rank_position, ksp.prev_rank_position, ksp.last_known_rank,
+        ksp.best_auth_rank, ksp.best_auth_rank_at,
         ksp.guest_rank_position, ksp.prev_guest_rank_position, ksp.last_known_guest_rank,
+        ksp.best_guest_rank, ksp.best_guest_rank_at,
         ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at,
         ksp.serp_presence, ksp.first_seen_at, ksp.crawled_at, ksp.updated_at,
         ksp.is_displaced, ksp.vacuum_opportunity_score
@@ -67,10 +68,13 @@ async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
     SELECT
       ksp.pin_id, ksp.keyword_id,
       ksp.rank_position, ksp.prev_rank_position, ksp.last_known_rank,
+      ksp.best_auth_rank, ksp.best_auth_rank_at,
       ksp.guest_rank_position, ksp.prev_guest_rank_position, ksp.last_known_guest_rank,
+      ksp.best_guest_rank, ksp.best_guest_rank_at,
       ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at,
       ksp.serp_presence, ksp.first_seen_at,
       ump.title, COALESCE(ump.clean_domain, '') AS domain, ump.destination_url, ump.image_url,
+      ump.pin_status, ump.deleted_at,
       ump.is_linkless, ump.is_video, ump.is_product,
       ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
       ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity,
@@ -171,7 +175,8 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
 
   const [
     keywordRows, activeCatalogPins, displacedResultRaw, guides, displacedCountRow,
-    unresolvedGuestPins, promotedResult, promotedCountRow, newbornResult, rawExpansions
+    unresolvedGuestPins, promotedResult, promotedCountRow, newbornResult, rawExpansions,
+    popularPinsHistory
   ] = await Promise.all([
     actualKeyword ? Promise.resolve([actualKeyword]) : sql`
       SELECT tk.id, tk.keyword, tk.category, tk.interest_id, tk.search_volume, tk.seo_breadcrumbs, tk.taxonomy_checked_at,
@@ -192,12 +197,15 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
       WHERE tk.id = ${kid};
     `,
     queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }),
-    getKeywordDisplacedPins(sql, kid, { limit: 500, env, workspaceId }),
+    getKeywordDisplacedPins(sql, kid, { limit: 500, filter: 'resolved', env, workspaceId }),
     getKeywordGuides(sql, kid, { workspaceId }),
     sql`
-      SELECT COUNT(*)::int AS total FROM keyword_serp_positions
-      WHERE workspace_id = ${wid} AND keyword_id = ${kid} AND is_displaced = TRUE
-        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = keyword_serp_positions.pin_id);
+      SELECT COUNT(*)::int AS total
+      FROM keyword_serp_positions ksp
+      WHERE ksp.workspace_id = ${wid}
+        AND ksp.keyword_id = ${kid}
+        AND ksp.is_displaced = TRUE
+        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id);
     `,
     getKeywordUnresolvedGuestPins(sql, { wid, kid }),
     listKeywordPromotedPins(sql, kid, { workspaceId: wid, activeOnly: true, limit: 25 }),
@@ -210,6 +218,8 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     listKeywordNewbornPins(sql, { workspaceId: wid, keywordId: kid, window: 'all', stage: 'all', sort: 'saves', limit: 150, offset: 0 })
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return null; }),
     queryKeywordExpansions(sql, { wid, kid })
+      .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),
+    loadKeywordPopularPinsHistory(sql, { keywordId: kid, term: actualKeyword?.keyword || '' })
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; })
   ]);
 
@@ -220,6 +230,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
   });
   const keyword = {
     ...sanitizeKeywordSummaryRow(rawKeyword),
+    popular_pins: Array.isArray(popularPinsHistory) ? popularPinsHistory : [],
     interest_id: rawKeyword.interest_id || null,
     search_volume: rawKeyword.search_volume != null ? Number(rawKeyword.search_volume) : null,
     taxonomy_checked_at: rawKeyword.taxonomy_checked_at || null,
@@ -296,7 +307,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     const safeSeoTitle = p.seo_title ? decodeWireTextOnce(p.seo_title, isWireDecoded(p)) : (meta.seo_title ? decodeWireTextOnce(meta.seo_title, metaDec) : '');
     p.title = derivePinTitle(p.title, p.destination_url, keyword.keyword, safeBoard, meta.visual_annotations, safeDesc, safeAlt, safeSeoTitle);
 
-    const authMovement = (p.prev_rank_position != null && p.rank_position != null) ? (p.prev_rank_position - p.rank_position) : Number(meta.rank_delta || 0);
+    const authMovement = (p.prev_rank_position != null && p.rank_position != null) ? (p.prev_rank_position - p.rank_position) : 0;
     const guestMovement = (p.prev_guest_rank_position != null && p.guest_rank_position != null) ? (p.prev_guest_rank_position - p.guest_rank_position) : 0;
     p.rank_movement = p.rank_position != null ? authMovement : null;
     p.guest_rank_movement = p.guest_rank_position != null ? guestMovement : null;
@@ -311,7 +322,8 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     }
 
     const effectiveDelta = p.rank_position != null ? authMovement : guestMovement;
-    if (meta.is_new) newEntries++;
+    const isNewEntry = p.prev_rank_position == null && p.prev_guest_rank_position == null;
+    if (isNewEntry) newEntries++;
     else if (effectiveDelta > 0) climbed++;
     else if (effectiveDelta < 0) dropped++;
     else stable++;
@@ -351,6 +363,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     promoted_pins: promotedPins, promoted_count: promotedTotalCount,
     newborn_count: newbornCount, newborn_stage_counts: newbornStageCounts, newborn_pins: newbornPins,
     expansions, dual_serp_stats: dualSerpStats, dropped_out_pins: droppedOutPins,
+    popular_pins: Array.isArray(popularPinsHistory) ? popularPinsHistory : [],
     total_displaced_count: totalDisplacedCount, total_catalog_pins_count: totalCatalogPinsCount,
     core_anchors: coreAnchors, guides, intelligence,
     velocity_chart: { points: sparklinePoints, explosive: explosiveCount, trending: trendingCount, steady: steadyCount, stagnant: stagnantCount },

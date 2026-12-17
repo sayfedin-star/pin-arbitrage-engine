@@ -77,12 +77,14 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
       workspaceId: 2, keywordId: 44, guestCandidates: candidates, authSignatureDict: authDict
     }));
 
-    assert.equal(outboundCalls.length, 0, 'Guest e1 resolver must make strictly 0 outbound HTTP / Pidgets calls');
-    assert.equal(umpSql.calls.length, 1, 'Only non-auth e1 candidates query universal_master_pins');
+    assert.equal(outboundCalls.length, 0, 'Guest e1 resolver must make strictly 0 outbound HTTP / Pidgets calls when no unresolved creator_username exists');
+    assert.equal(umpSql.calls.length, 2, 'Tier 2 queries universal_master_pins then keyword_popular_pins_history for remaining unresolved signatures');
     assert.match(umpSql.calls[0].sql, /JOIN universal_master_pins ump[\s\S]*ump\.image_signature = g\.image_signature/i);
+    assert.match(umpSql.calls[1].sql, /FROM keyword_popular_pins_history kpph/i);
     assert.deepEqual(resolution.stats, {
-      total_guest_organic: 4, direct_numeric: 1, tier1_auth_sig_resolved: 1,
-      tier2_db_sig_resolved: 1, resolved_count: 3, unresolved_count: 1
+      total_guest_organic: 4, direct_numeric: 1,
+      tier0_auth_dict_resolved: 1, tier1_nested_resolved: 0, tier2_ump_sig_resolved: 1, tier3_pidgets_resolved: 0,
+      tier1_auth_sig_resolved: 1, tier2_db_sig_resolved: 1, resolved_count: 3, unresolved_count: 1
     });
     const byTier = Object.fromEntries(resolution.resolvedGuestPins.map((p) => [p.resolution_tier, p]));
     assert.equal(byTier.direct_numeric.pin_id, '200000000000201');

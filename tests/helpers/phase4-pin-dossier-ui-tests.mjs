@@ -271,23 +271,6 @@ export async function runStrictModeShallowFreezeTests() {
       const u = String(url);
       const body = opts.body ? JSON.parse(opts.body) : null;
       calls.push({ url: u, method: opts.method || 'GET', body });
-      if (u.includes('/annotations-intel')) {
-        return makeJsonResponse({
-          success: true,
-          checked_count: 100,
-          total_stored_count: 110,
-          capped: true,
-          total_search_volume: 550000,
-          annotations: Array.from({ length: 100 }, (_, i) => ({
-            annotation: `Visual Tag ${i + 1}`,
-            annotation_id: String(1000 + i),
-            search_volume: (100 - i) * 100,
-            category_tree: ['Food', 'Baking'],
-            category_tree_text: 'Food > Baking',
-            link: `https://www.pinterest.com/ideas/tag-${i + 1}/${1000 + i}/`
-          }))
-        });
-      }
       if (u.includes('/related-pins/track')) {
         const ids = body.candidate_pin_ids || [body.candidate_pin_id];
         return makeJsonResponse({
@@ -321,8 +304,21 @@ export async function runStrictModeShallowFreezeTests() {
       title: 'Frozen Row Test',
       destination_url: 'https://baker.example/pie',
       save_count: 500,
-      visual_annotations: Array.from({ length: 100 }, (_, i) => `Visual Tag ${i + 1}`),
-      visual_annotations_detailed: Array.from({ length: 100 }, (_, i) => ({ name: `Visual Tag ${i + 1}`, is_live: true }))
+      visual_annotations: Array.from({ length: 12 }, (_, i) => `Visual Tag ${i + 1}`),
+      visual_annotations_detailed: Array.from({ length: 12 }, (_, i) => ({ name: `Visual Tag ${i + 1}`, is_live: true }))
+    },
+    seo: {
+      pin_category_rows: Array.from({ length: 12 }, (_, i) => ({
+        term: `Visual Tag ${i + 1}`,
+        idea_id: String(1000 + i),
+        search_volume: (12 - i) * 100,
+        taxonomy_status: 'mapped',
+        breadcrumbs: ['Food', 'Baking'],
+        idea_url: `https://www.pinterest.com/ideas/tag-${i + 1}/${1000 + i}/`
+      })),
+      resolved_count: 9,
+      winning_tag_pairs: [{ pair: 'Visual Tag 1 + Visual Tag 2', weight: 12 }],
+      winning_tag_triplets: [{ triplet: 'Visual Tag 1 + Visual Tag 2 + Visual Tag 3', weight: 10 }]
     },
     creator_summary: { saved_by_username: 'baker_co', saved_by_is_personal: false, saved_by_is_tracked: false },
     domain_summary: { is_linkless: false, clean_domain: 'baker.example', facts: null },
@@ -364,16 +360,16 @@ export async function runStrictModeShallowFreezeTests() {
   assert.equal(app.dossier.related_pins.nodes[0]._visual_tags_preview.length, 5);
   assert.equal(app.dossier.related_pins.nodes[0]._visual_tags_extra_count, 1);
   assert.equal(app.dossier.related_pins.nodes[0]._has_visual_tags, true);
-  assert.equal(app.dossier.creative._live_tags_count, 100);
+  assert.equal(app.dossier.creative._live_tags_count, 12);
+  assert.equal(app.activeLiveTags().length, 9);
   assert.equal(app.dossier.creative._has_live_tags, true);
 
-  // 3. Annotation inspection rows shallow-frozen + 100-tag untruncated summary (0 "top 15")
-  await app.loadAnnotationsIntel(false);
-  assert.equal(app.annotationsIntelRows().length, 100);
-  assert.equal(Object.isFrozen(app.annotationsIntelData.annotations), true);
-  assert.equal(Object.isFrozen(app.annotationsIntelData.annotations[0]), true);
-  assert.equal(app.annotationsIntelData.annotations[0]._has_category_tree, true);
-  assert.equal(app.formatAnnotationsIntelSummary(), '100 checked (top 100)');
+  // 3. Inline SEO annotation rows (Kernel 5 <= 9) + winning tag pairs/triplets under strict mode
+  assert.equal(app.annotationsIntelRows().length, 9);
+  assert.equal(app.annotationsIntelRows()[0].category_tree_text, 'Food > Baking');
+  assert.equal(app.dossier.seo.winning_tag_pairs.length, 1);
+  assert.equal(app.dossier.seo.winning_tag_triplets.length, 1);
+  assert.equal(app.formatAnnotationsIntelSummary(), '9 of 9 mapped');
 
   // 4. Post-fetch mutations on mutable summaries succeed under strict mode
   await app.hydrateUrlGlobalSaves('https://baker.example/pie', '900000001234');

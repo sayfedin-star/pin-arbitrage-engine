@@ -237,11 +237,9 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
       const gInter = await app.inject({ method: 'GET', url: '/api/creators/related-pins/intersections?competitor_id=10&min_overlap=1', headers: WS_HEADERS(1) });
       assert.equal(gInter.statusCode, 404);
 
-      // 3. Visual Search HTML fallback seed_pin.title exact 1x (never 2x)
+      // 3. Retired Visual Search returns 404 (replaced by inline dossier + live-preview)
       const vRes = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=970000000099', headers: WS_HEADERS(1) });
-      assert.equal(vRes.statusCode, 200);
-      assert.equal(vRes.json().seed_pin.title, ONCE);
-      assert.equal(vRes.json().matches[0].title, ONCE);
+      assert.equal(vRes.statusCode, 404);
 
       // 4. Newborn cluster key / l1_interest / include_terms / exclude_terms exact 1x
       const cRes = await app.inject({ method: 'GET', url: '/api/newborn/clusters/5', headers: WS_HEADERS(1) });
@@ -270,7 +268,7 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
       assert.equal(tRes.json().popular_pins.length, 1, 'Non-image/non-pinimg garbage entries must be filtered out');
       assert.equal(tRes.json().popular_pins[0].pin_id, '');
       assert.equal(tRes.json().popular_pins[0].image_url, 'https://i.pinimg.com/736x/b.jpg');
-      assert.equal(tRes.json().popular_pins[0].link, 'https://www.pinterest.com/search/pins/?q=test');
+      assert.equal(tRes.json().popular_pins[0].link, 'https://www.pinterest.com/search/pins/?q=test-kw');
 
       const kwRes = await app.inject({ method: 'GET', url: '/api/keywords', headers: WS_HEADERS(1) });
       assert.equal(kwRes.statusCode, 200);

@@ -12,7 +12,7 @@ import {
 } from '../../lib/cache-registry.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
-import { buildNotDismissedInFolderSql } from '../newborn/provenance-sql-helpers.mjs';
+import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import { formatFolderRow } from './folders-read.mjs';
 import {
   CROSSOVER_SCHEMA_VERSION,
@@ -174,18 +174,14 @@ async function _executeFolderCrossover(sql, fid, wid) {
     }))
   };
 
+  const includeRelated = safeFolder.effective_taxonomy_scope_include_related !== false;
   let activeTrackedPinsCount = 0;
   if (totalKeywords === 0) {
-    const notDismissedNbSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
+    const unionSql = buildCampaignPinMembershipUnionSql(sql, { fid, wid, surface: 'all', includeRelated });
     const [cntRow] = await sql`
       SELECT COUNT(*)::int AS cnt
-      FROM (
-        SELECT pin_id FROM campaign_tracked_pins
-        WHERE folder_id = ${fid} AND workspace_id = ${wid} AND is_active = TRUE
-        UNION
-        SELECT wnp.pin_id FROM workspace_newborn_pins wnp
-        WHERE wnp.folder_id = ${fid} AND wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ${notDismissedNbSql}
-      ) active_campaign_pins;
+      FROM (${unionSql}) active_campaign_pins
+      WHERE pin_id IS NOT NULL;
     `;
     activeTrackedPinsCount = Number(cntRow?.cnt || 0);
   }
@@ -251,8 +247,8 @@ async function _executeFolderCrossover(sql, fid, wid) {
   // 2. Query aggregated pins and anchored post-anchor metrics in parallel
   let repinWindowDegraded = false;
   let [pinRows, repinWindowRows] = await Promise.all([
-    queryAggregatedFolderPins(sql, fid, wid),
-    queryAnchoredPinWindowMetrics(sql, fid, wid).catch((err) => {
+    queryAggregatedFolderPins(sql, fid, wid, { includeRelated }),
+    queryAnchoredPinWindowMetrics(sql, fid, wid, { includeRelated }).catch((err) => {
       if (isPgProgrammingError(err)) throw err;
       repinWindowDegraded = true;
       console.warn(`[calculateFolderCrossover] Anchored window metrics warning for folder ${fid}:`, err?.message || err);

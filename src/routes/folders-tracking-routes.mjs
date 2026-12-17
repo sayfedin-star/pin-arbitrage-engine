@@ -153,10 +153,16 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
     const { sql, workspaceId, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
+    const rawPageSize = searchParams.get('page_size') ?? searchParams.get('limit') ?? '10';
     const result = await listFolderPromotedPins(sql, own.folderId, {
       workspaceId,
       activeOnly: searchParams.get('active_only') === 'true',
-      limit: Math.max(1, Math.min(500, Number(searchParams.get('limit') || 200))),
+      page: Math.max(1, Number(searchParams.get('page') || 1)),
+      pageSize: Math.max(1, Math.min(200, Number(rawPageSize) || 10)),
+      q: searchParams.get('q') || '',
+      domain: searchParams.get('domain') || '',
+      keyword: searchParams.get('keyword') || '',
+      sort: searchParams.get('sort') || 'active',
       verifiedFolder: own.folderRow
     });
     return jsonResponse({ success: true, workspace_id: workspaceId, ...result }, 200, 15);

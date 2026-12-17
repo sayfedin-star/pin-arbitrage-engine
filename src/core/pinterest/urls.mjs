@@ -8,7 +8,7 @@
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { PINTEREST_PAGE_HEADERS, getDefaultDispatcher, pinterestFetch } from './client.mjs';
+import { getStandardPinterestHeaders, getDefaultDispatcher, pinterestFetch } from './client.mjs';
 
 const MAX_COUNT_JSON_BYTES = 2 * 1024 * 1024;
 const URL_SAVES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -148,9 +148,7 @@ export async function fetchUrlGlobalSaves(rawUrl, options = {}) {
     try {
       const res = await pinterestFetch(endpoint, {
         zone: 'ZERO_COOKIE',
-        headers: {
-          ...PINTEREST_PAGE_HEADERS
-        },
+        headers: getStandardPinterestHeaders({ zone: 'ZERO_COOKIE', referer: '' }),
         timeoutMs,
         signal: options.signal,
         ...(options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {}),
@@ -243,9 +241,7 @@ export async function resolvePinterestShortlink(inputUrlOrSlug, options = {}) {
     const res = await pinterestFetch(endpoint, {
       method: 'GET',
       zone: 'ZERO_COOKIE',
-      headers: {
-        ...PINTEREST_PAGE_HEADERS
-      },
+      headers: getStandardPinterestHeaders({ zone: 'ZERO_COOKIE', referer: '' }),
       redirect: 'manual',
       timeoutMs,
       signal: options.signal,

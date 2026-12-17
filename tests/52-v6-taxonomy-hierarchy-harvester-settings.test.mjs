@@ -231,7 +231,7 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
       { forceRefresh: false, limit: 1500, mode: 'scheduled_due' }
     );
     const annQ = preLimitSql.calls.find((c) => /FROM grouped_tags gt/i.test(c.sql));
-    assert.ok(annQ && annQ.sql.includes('LEFT JOIN trends_cache tc') && annQ.sql.indexOf('tc.filter_key IS NULL') < annQ.sql.indexOf('LIMIT'));
+    assert.ok(annQ && annQ.sql.includes('LEFT JOIN trends_cache tc') && annQ.sql.indexOf('tc.filter_key IS NULL') < annQ.sql.lastIndexOf('LIMIT'));
     assert.ok(annQ.sql.includes('HAVING COUNT(DISTINCT pin_id) >='));
     assert.deepEqual(plRes.due.map((d) => d.slug), ['deep-term-1501']);
 

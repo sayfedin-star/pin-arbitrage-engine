@@ -290,18 +290,44 @@ export function getDomainsClientDossierMembers() {
         },
 
         getKeywordHref(slugOrTerm) {
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.keywordHref === 'function') {
+            return window.PAE.nav.keywordHref(slugOrTerm, { folder_id: this.scopedFolderId || this.selectedFolderId || '' });
+          }
           return this.keywordHref(slugOrTerm);
         },
 
         getCreatorHref(username) {
-          return this.creatorProfileHref(username);
+          const clean = this.cleanHandle(username);
+          if (!clean) return '/creators';
+          const isPers = typeof this.isCreatorPersonal === 'function' ? this.isCreatorPersonal(clean) : false;
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
+            return window.PAE.nav.creatorHref(clean, {
+              tracked: !isPers,
+              has_creator_studio: !isPers,
+              is_personal_account: isPers,
+              profile_status: isPers ? 'personal' : 'active',
+              folder_id: this.scopedFolderId || ''
+            });
+          }
+          return this.creatorProfileHref(clean);
         },
 
         getPinInspectUrl(pinId) {
           const dom = encodeURIComponent(this.dossierDomain || '');
-          const fid = this.scopedFolderId ? encodeURIComponent(this.scopedFolderId) : '';
-          const ret = encodeURIComponent(fid ? ('/campaigns/' + fid + '/domains/' + dom) : ('/domains/' + dom));
-          return this.safeUrl('/pin/' + encodeURIComponent(String(pinId || '')) + '?domain=' + dom + (fid ? '&folder_id=' + fid : '') + '&return_url=' + ret);
+          const fid = this.scopedFolderId ? String(this.scopedFolderId) : '';
+          const ret = encodeURIComponent(fid ? ('/campaigns/' + encodeURIComponent(fid) + '/domains/' + dom) : ('/domains/' + dom));
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function') {
+            return this.safeUrl(window.PAE.nav.pinHref(pinId, { folder_id: fid, query: { domain: this.dossierDomain || '', return_url: decodeURIComponent(ret) } }));
+          }
+          return this.safeUrl('/pin/' + encodeURIComponent(String(pinId || '')) + '?domain=' + dom + (fid ? '&folder_id=' + encodeURIComponent(fid) : '') + '&return_url=' + ret);
+        },
+
+        getPinExternalUrl(pinId) {
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function') {
+            return this.safeUrl(window.PAE.nav.pinHref(pinId, { external: true }));
+          }
+          const clean = String(pinId || '').trim();
+          return clean ? ('https://www.pinterest.com/pin/' + encodeURIComponent(clean) + '/') : '#';
         },
 
         filterToArticle(urlOrSlug) {

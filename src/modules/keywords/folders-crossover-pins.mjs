@@ -15,7 +15,6 @@ import {
   derivePinTitle,
   normalizeTagLemma,
   STOPWORDS,
-  cleanExternalDomain,
   isLinklessVacuumDomain,
   extractAuthenticRowGains,
   parseUtcDateStr,
@@ -78,29 +77,19 @@ function deduplicateCreativeClusterPins(pinsList) {
   const sorted = (pinsList || []).slice().sort((a, b) => comparePinsByVel(a, b, false));
 
   const byImg = new Map();
-  const byTitleDom = new Map();
-  const byLongTitle = new Map();
   const clusterMembers = new Map();
   const uniqueList = [];
 
   for (const p of sorted) {
+    const cleanSig = String(p.image_signature || '').trim().toLowerCase();
     const rawImg = String(p.image_url || '').trim().toLowerCase().split('?')[0];
     const imgSeg = rawImg ? (rawImg.split('/').pop() || '').replace(/\.[a-z0-9]+$/i, '') : '';
-    const imgSig = imgSeg.length >= 8 ? `img:${imgSeg}` : '';
+    const imgSig = /^[0-9a-f]{32}$/.test(cleanSig) ? `sig:${cleanSig}` : (imgSeg.length >= 8 ? `img:${imgSeg}` : '');
 
-    const cleanDom = cleanExternalDomain(p.domain) || String(p.domain || '').toLowerCase().replace(/^www\./, '').trim();
-    const normTitle = String(p._raw_title || p.title || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-    const hasRealTitle = normTitle.length >= 4 && normTitle !== 'untitled' && normTitle !== 'untitled pin' && !isSyntheticPinTitle(normTitle);
-    const titleDomSig = (hasRealTitle && cleanDom) ? `td:${normTitle}|${cleanDom}` : '';
-    const titleWordCount = hasRealTitle ? normTitle.split(' ').length : 0;
-    const longTitleSig = (hasRealTitle && titleWordCount >= 3 && normTitle.length >= 14) ? `lt:${normTitle}` : '';
-
-    const existing = (imgSig && byImg.get(imgSig)) || (titleDomSig && byTitleDom.get(titleDomSig)) || (longTitleSig && byLongTitle.get(longTitleSig)) || null;
+    const existing = (imgSig && byImg.get(imgSig)) || null;
     if (existing) {
       existing.repin_clones_count = (existing.repin_clones_count || 0) + 1;
       if (imgSig && !byImg.has(imgSig)) byImg.set(imgSig, existing);
-      if (titleDomSig && !byTitleDom.has(titleDomSig)) byTitleDom.set(titleDomSig, existing);
-      if (longTitleSig && !byLongTitle.has(longTitleSig)) byLongTitle.set(longTitleSig, existing);
 
       const seenKw = new Set((existing.rankings || []).map((r) => r.keyword));
       for (const r of (p.rankings || [])) {
@@ -140,8 +129,6 @@ function deduplicateCreativeClusterPins(pinsList) {
     };
     clusterMembers.set(cloned, [p]);
     if (imgSig) byImg.set(imgSig, cloned);
-    if (titleDomSig) byTitleDom.set(titleDomSig, cloned);
-    if (longTitleSig) byLongTitle.set(longTitleSig, cloned);
     uniqueList.push(cloned);
   }
   for (const [rep, members] of clusterMembers.entries()) {
@@ -175,15 +162,18 @@ export function buildNormalizedCatalogPins({
     if (!pid) continue;
 
     const rowRankings = parseRowRankings(row);
+    const rowSurfaces = Array.isArray(row.surfaces)
+      ? row.surfaces.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
+      : [];
     const rowTrackedSources = Array.isArray(row.tracked_sources)
       ? row.tracked_sources.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
       : [];
-    const rowIsNewbornTracked = Boolean(row.is_newborn_tracked || rowTrackedSources.includes('newborn'));
-    const rowIsTrackedPin = Boolean(row.is_tracked_pin || rowIsNewbornTracked || rowTrackedSources.length > 0);
+    const rowIsNewbornTracked = Boolean(row.is_newborn_tracked || rowTrackedSources.includes('newborn') || rowSurfaces.includes('newborn'));
+    const rowIsTrackedPin = Boolean(row.is_tracked_pin || rowIsNewbornTracked || rowTrackedSources.length > 0 || rowSurfaces.some((s) => s === 'newborn' || s === 'related' || s === 'tracked'));
     const rowNewbornSeedQuery = row.newborn_seed_query ? decodeHtmlEntities(String(row.newborn_seed_query).trim()) : null;
     const rowCreatorSourceRef = row.creator_source_ref ? String(row.creator_source_ref).trim().replace(/^@+/, '') : null;
     const rowRelatedSourceRef = row.related_source_ref ? String(row.related_source_ref).trim() : null;
-    if (rowRankings.length === 0 && !rowIsTrackedPin) continue;
+    if (rowRankings.length === 0 && !rowIsTrackedPin && rowSurfaces.length === 0) continue;
 
     const meta = typeof row.metadata === 'object' && row.metadata !== null ? row.metadata : {};
     const rawVisualAnnotations = Array.isArray(row.visual_annotations) && row.visual_annotations.length > 0
@@ -220,6 +210,9 @@ export function buildNormalizedCatalogPins({
       const safeImageUrl = sanitizeHttpUrl(String(row.image_url || meta.image_url || ''));
       pinMap.set(pid, {
         pin_id: pid, _raw_title: authenticTitle, title: authenticTitle,
+        image_signature: row.image_signature || meta.image_signature || null,
+        is_repin: row.is_repin === true,
+        surfaces: rowSurfaces,
         is_deleted: rowIsDeleted, deleted_status: rowDeletedStatus,
         seo_title: decodeHtmlEntities(row.seo_title || meta.seo_title || ''),
         image_url: safeImageUrl,
@@ -263,6 +256,7 @@ export function buildNormalizedCatalogPins({
       if (!existingPin.newborn_seed_query && rowNewbornSeedQuery) existingPin.newborn_seed_query = rowNewbornSeedQuery;
       if (!existingPin.creator_source_ref && rowCreatorSourceRef) existingPin.creator_source_ref = rowCreatorSourceRef;
       if (!existingPin.related_source_ref && rowRelatedSourceRef) existingPin.related_source_ref = rowRelatedSourceRef;
+      if (rowSurfaces.length > 0) existingPin.surfaces = Array.from(new Set([...(existingPin.surfaces || []), ...rowSurfaces]));
       if (rowTrackedSources.length > 0) existingPin.tracked_sources = Array.from(new Set([...(existingPin.tracked_sources || []), ...rowTrackedSources]));
       const incomingTitle = decodeHtmlEntities(String(row.title || meta.title || '').trim());
       if (!existingPin._raw_title && !isSyntheticPinTitle(incomingTitle)) { existingPin._raw_title = incomingTitle; existingPin.title = incomingTitle; }
@@ -371,7 +365,14 @@ export function buildNormalizedCatalogPins({
     if ((p.tracked_sources || []).includes('related')) provenanceSources.push('related');
     if ((p.tracked_sources || []).includes('search') || (p.tracked_sources || []).includes('manual')) provenanceSources.push('manual');
     p.provenance_sources = provenanceSources;
-    p.can_remove_tracked = Boolean(!p.has_active_rank && (p.is_tracked_pin || p.is_newborn_tracked || (p.tracked_sources && p.tracked_sources.length > 0)));
+    const derivedSurfaces = new Set(Array.isArray(p.surfaces) ? p.surfaces : []);
+    if (p.has_active_rank) derivedSurfaces.add('active_serp');
+    if (p.has_vault_rank) derivedSurfaces.add('displaced_vault');
+    if (p.is_newborn_tracked || (p.tracked_sources || []).includes('newborn')) derivedSurfaces.add('newborn');
+    if ((p.tracked_sources || []).includes('related')) derivedSurfaces.add('related');
+    if ((p.tracked_sources || []).includes('search') || (p.tracked_sources || []).includes('manual')) derivedSurfaces.add('tracked');
+    p.surfaces = Array.from(derivedSurfaces);
+    p.can_remove_tracked = Boolean(!p.has_active_rank && (p.has_vault_rank || p.is_tracked_pin || p.is_newborn_tracked || (p.tracked_sources && p.tracked_sources.length > 0) || p.surfaces.some((s) => s !== 'active_serp')));
     p.overlap_count = p.rankings.length;
     p.overlap_percentage = totalKeywords > 0 ? Math.round((p.overlap_count / safeTotalKeywords) * 100) : 0;
     p.is_super_pin = p.overlap_count >= minSuperOverlap && p.overlap_count >= 1 && p.rankings.every((r) => r.is_displaced || (Number.isFinite(r.rank_position) && r.rank_position >= 1));

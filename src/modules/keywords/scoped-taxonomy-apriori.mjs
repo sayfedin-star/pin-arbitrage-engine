@@ -8,7 +8,10 @@
  * downward-closure L2/L3 Apriori mining to `./scoped-taxonomy-apriori-kernels.mjs`.
  */
 
-import { formatTagTitleCase } from '../../domain/pin-intelligence-titles.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  formatTagTitleCase
+} from '../../domain/pin-intelligence-titles.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
@@ -21,7 +24,7 @@ import {
   materializePairsAndMineTriplets
 } from './scoped-taxonomy-apriori-kernels.mjs';
 
-const MAX_TAGS_PER_PIN = 100;
+const MAX_TAGS_PER_PIN = MAX_VISUAL_ANNOTATION_TAGS;
 
 function trimFast(s) {
   const len = s.length;
@@ -215,7 +218,8 @@ function extractScopedPinIndex(rows, includeKwCount) {
     const rawTitle = r?.title != null ? String(r.title) : '';
     const titleSlug = rawTitle ? slugifyInterestTerm(rawTitle) : '';
     pinProjections[i] = { pin_idx: pinIdx, title_slug: titleSlug, tag_slugs: uSlugs, saves, vel, is_tombstoned: isTomb };
-    pinRecords[i] = { ...r, pin_id: pid, is_tombstoned: isTomb, daily_save_velocity: vel, save_count: saves, _slugs: uSlugs, _titleSlug: titleSlug };
+    const imgSig = r?.image_signature != null ? String(r.image_signature).trim().toLowerCase() : '';
+    pinRecords[i] = { ...r, pin_id: pid, image_signature: imgSig || null, is_tombstoned: isTomb, daily_save_velocity: vel, save_count: saves, _slugs: uSlugs, _titleSlug: titleSlug };
   }
 
   return {

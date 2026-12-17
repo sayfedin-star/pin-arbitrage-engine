@@ -6,7 +6,7 @@
  */
 
 import {
-  PINTEREST_PAGE_HEADERS,
+  getStandardPinterestHeaders,
   getDefaultDispatcher,
   globalPinterestCircuitBreaker,
   pinterestFetch
@@ -100,7 +100,11 @@ export async function fetchCreatorRssXml(cleanUsername, options = {}) {
   const rssUrl = `https://www.pinterest.com/${encodeURIComponent(cleanUsername)}/feed.rss`;
   const res = await pinterestFetch(rssUrl, {
     zone: 'ZERO_COOKIE',
-    headers: { ...PINTEREST_PAGE_HEADERS },
+    headers: getStandardPinterestHeaders({
+      zone: 'ZERO_COOKIE',
+      referer: '',
+      extraHeaders: { Accept: 'application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.8' }
+    }),
     timeoutMs: options.timeoutMs || 8000,
     signal: options.signal,
     circuitBreaker: wwwBreaker,
@@ -124,7 +128,11 @@ export async function fetchBoardRssPubDates(username, boardSlug, options = {}) {
   try {
     const res = await pinterestFetch(url, {
       zone: 'ZERO_COOKIE',
-      headers: { ...PINTEREST_PAGE_HEADERS },
+      headers: getStandardPinterestHeaders({
+        zone: 'ZERO_COOKIE',
+        referer: '',
+        extraHeaders: { Accept: 'application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.8' }
+      }),
       timeoutMs: options.timeoutMs || 8000,
       signal: options.signal,
       dispatcher: options.dispatcher || getDefaultDispatcher(url),

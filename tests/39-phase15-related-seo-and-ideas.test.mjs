@@ -23,7 +23,7 @@ import {
   planNewbornFleetShards,
   resolveShardAssignmentForWorker
 } from '../src/modules/newborn/fleet-work-units.mjs';
-import { fetchVisualSearchLens } from '../src/modules/keywords/serp-visual-lens.mjs';
+import { fetchLiveRelatedPinsPageOnePreview } from '../src/modules/related-pins/live-preview.mjs';
 import { computeDualEnginePageBudgets } from '../src/modules/related-pins/engine-requests.mjs';
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
 import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
@@ -101,7 +101,7 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
     assert.equal(res412.status, 412);
     assert.equal(breaker.failures, 0, 'HTTP 412 must never trip host circuit breaker');
 
-    // Path 1: Visual Search Lens live preview (`seo_pure`, `personalized`, `both`)
+    // Path 1: SQL-free Related Pins Live Preview (`seo_pure`, `personalized`, `both`)
     const lensFetch = async (url) => {
       const u = String(url);
       assert.equal(u.includes('gated'), false);
@@ -111,22 +111,22 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
       return okJson({ resource_response: { data: [makePin('300000000002', 'Lens Overlap'), makePin('300000000003', 'Lens Graph Match')] } });
     };
     const emptySql = createMockSql(() => []);
-    const lensSeo = await fetchVisualSearchLens(emptySql, '100000000001', '_pinterest_sess=ok; _auth=1', null, {
-      workspaceId: 1, refresh: true, engineMode: 'seo_pure', fetchImpl: lensFetch
+    const lensSeo = await fetchLiveRelatedPinsPageOnePreview('100000000001', {
+      sql: emptySql, workspaceId: 1, cookie: '_pinterest_sess=ok; _auth=1', engineMode: 'seo_pure', fetchImpl: lensFetch
     });
     assert.equal(lensSeo.engine_mode, 'seo_pure');
     assert.equal(lensSeo.source_mode, 'related_pin_feed_seo_preview');
     assert.deepEqual(lensSeo.matches.map((m) => m.pin_id), ['300000000001', '300000000002']);
 
-    const lensPers = await fetchVisualSearchLens(emptySql, '100000000001', '_pinterest_sess=ok; _auth=1', null, {
-      workspaceId: 1, refresh: true, engineMode: 'personalized', fetchImpl: lensFetch
+    const lensPers = await fetchLiveRelatedPinsPageOnePreview('100000000001', {
+      sql: emptySql, workspaceId: 1, cookie: '_pinterest_sess=ok; _auth=1', engineMode: 'personalized', fetchImpl: lensFetch
     });
     assert.equal(lensPers.engine_mode, 'personalized');
     assert.equal(lensPers.source_mode, 'related_modules_auth_preview');
     assert.deepEqual(lensPers.matches.map((m) => m.pin_id), ['300000000002', '300000000003']);
 
-    const lensBoth = await fetchVisualSearchLens(emptySql, '100000000001', '_pinterest_sess=ok; _auth=1', null, {
-      workspaceId: 1, refresh: true, engineMode: 'both', fetchImpl: lensFetch
+    const lensBoth = await fetchLiveRelatedPinsPageOnePreview('100000000001', {
+      sql: emptySql, workspaceId: 1, cookie: '_pinterest_sess=ok; _auth=1', engineMode: 'both', fetchImpl: lensFetch
     });
     assert.equal(lensBoth.engine_mode, 'both');
     assert.equal(lensBoth.source_mode, 'related_dual_merge_preview');
@@ -139,11 +139,22 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
       env: { COOKIE_ENCRYPTION_KEY: testEncKey }
     });
     const crawlUrls = [];
-    const mockCrawlSql = createMockSql((q) => (
-      q.includes('FROM workspace_settings')
-        ? [{ workspace_id: 1, pinterest_cookie_enc: encWs1Cookie, cookie_health: 'valid', pin_graph_rules: { engine_mode: 'both' } }]
-        : []
-    ));
+    const mockCrawlSql = createMockSql((q, vals) => {
+      if (q.includes('UPDATE workspace_settings') && q.includes('RETURNING')) {
+        return [{
+          cookie_health: 'valid',
+          auth_lease_owner: vals[0] || 'test-owner',
+          auth_lease_until: new Date(Date.now() + 15000).toISOString(),
+          auth_cooldown_until: null,
+          auth_daily_date: new Date().toISOString().slice(0, 10),
+          auth_daily_requests: 0
+        }];
+      }
+      if (q.includes('FROM workspace_settings')) {
+        return [{ workspace_id: 1, pinterest_cookie_enc: encWs1Cookie, cookie_health: 'valid', pin_graph_rules: { engine_mode: 'both' } }];
+      }
+      return [];
+    });
     const crawlRes = await crawlSeed(mockCrawlSql, {
       pin_id: '100000000001',
       workspace_id: 1,
@@ -172,9 +183,10 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
     // guest_only_discovery=true blocks Vault cookie in crawlSeed, and invalid ?engine_mode returns 400
     assert.deepEqual(computeDualEnginePageBudgets('both', 2), { related_pin_feed: 1, related_modules: 1 });
     const dummyAuthUrls = [];
-    const lensDummyAuth = await fetchVisualSearchLens(emptySql, '100000000001', '_auth=0', null, {
+    const lensDummyAuth = await fetchLiveRelatedPinsPageOnePreview('100000000001', {
+      sql: emptySql,
       workspaceId: 1,
-      refresh: true,
+      cookie: '_auth=0',
       engineMode: 'seo_pure',
       fetchImpl: async (url) => {
         dummyAuthUrls.push(String(url));
@@ -187,11 +199,22 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
     // Phase 1.6 P0-1 isolation: guest_only_discovery=true is strictly Discovery-scoped and MUST NOT
     // strip the workspace Vault cookie from Related Pins Graph Crawlers (crawlSeed).
     const guestCrawlHeaders = [];
-    const guestCrawlSql = createMockSql((q) => (
-      q.includes('FROM workspace_settings')
-        ? [{ workspace_id: 1, guest_only_discovery: true, pinterest_cookie_enc: encWs1Cookie, cookie_health: 'valid', pin_graph_rules: { engine_mode: 'seo_pure' } }]
-        : []
-    ));
+    const guestCrawlSql = createMockSql((q, vals) => {
+      if (q.includes('UPDATE workspace_settings') && q.includes('RETURNING')) {
+        return [{
+          cookie_health: 'valid',
+          auth_lease_owner: vals[0] || 'test-owner',
+          auth_lease_until: new Date(Date.now() + 15000).toISOString(),
+          auth_cooldown_until: null,
+          auth_daily_date: new Date().toISOString().slice(0, 10),
+          auth_daily_requests: 0
+        }];
+      }
+      if (q.includes('FROM workspace_settings')) {
+        return [{ workspace_id: 1, guest_only_discovery: true, pinterest_cookie_enc: encWs1Cookie, cookie_health: 'valid', pin_graph_rules: { engine_mode: 'seo_pure' } }];
+      }
+      return [];
+    });
     await crawlSeed(guestCrawlSql, {
       pin_id: '100000000001',
       workspace_id: 1,

@@ -6,11 +6,11 @@
  * - Instant search, All Activity recency dropdown, All #Tags dropdown, # Full exact-integer toggle
  * - Contextual Bulk Action Bar (Sync Selected, Set Mode: M, Set Mode: F, Pause / Resume, Add #Tag, Export CSV, Remove, Clear)
  * - Columns: Checkbox, Profile (avatar, name, @handle, M/F badge, inline SVG Paused badge, #tags, linked watched-domain chip),
- *   sortable Monthly Reach, Profile Views, Total Pins, Boards (uncapped > 10M + green/red deltas), Activity pill, 2-icon Actions
+ *   sortable Total audience, Impressions, Total Pins, Boards (uncapped > 10M + green/red deltas), Activity pill, 2-icon Actions
  * - Totals (N) footer row aggregating visible filtered accounts
  */
 
-import { renderStudioTh, renderEmptyState } from '../shared/ssr-primitives.mjs';
+import { renderStudioTh, renderEmptyState, renderPaginationBar } from '../shared/ssr-primitives.mjs';
 import { renderWatchlistSvg } from './watchlist-svg-icons.mjs';
 
 function renderSegmentPill(key, label, countExpr) {
@@ -25,7 +25,10 @@ function renderSegmentPill(key, label, countExpr) {
 function renderCreatorMetricTd({ valueExpr, deltaExpr, metricRawExpr }) {
   return `<td class="px-3 py-2.5 text-right whitespace-nowrap">
     <div class="pae-num font-semibold pae-text" x-text="${valueExpr}"></div>
-    <template x-if="formatWatchlistDelta(${deltaExpr}, ${metricRawExpr}) !== ''">
+    <template x-if="item.creator_is_removed_404 === true">
+      <div class="pae-num text-[10px] font-semibold mt-0.5 pae-muted">—</div>
+    </template>
+    <template x-if="item.creator_is_removed_404 !== true && formatWatchlistDelta(${deltaExpr}, ${metricRawExpr}) !== ''">
       <div class="pae-num text-[10px] font-semibold mt-0.5"
            :class="Number(${deltaExpr}) > 0 ? 'text-emerald-700 dark:text-emerald-400' : (Number(${deltaExpr}) < 0 ? 'text-rose-600 dark:text-rose-400' : 'pae-muted')"
            x-text="formatWatchlistDelta(${deltaExpr}, ${metricRawExpr})"></div>
@@ -109,8 +112,8 @@ export function renderWatchlistCreatorsTabHtml() {
                     <input type="checkbox" :checked="isAllVisibleSelected('creator')" @change="toggleSelectAllVisible('creator')" aria-label="Select all visible creators" class="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-700 accent-slate-900 dark:accent-slate-100 cursor-pointer" />
                   </th>
                   ${renderStudioTh({ label: 'Profile', className: 'px-3 py-2.5' })}
-                  ${renderStudioTh({ label: 'Monthly Reach', align: 'right', className: 'px-3 py-2.5', clickExpr: "toggleCreatorSort('monthly_reach')", sortIconExpr: "paeGetSortIndicator(creatorSortBy, creatorSortDir, 'monthly_reach')" })}
-                  ${renderStudioTh({ label: 'Profile Views', align: 'right', className: 'px-3 py-2.5', clickExpr: "toggleCreatorSort('profile_views')", sortIconExpr: "paeGetSortIndicator(creatorSortBy, creatorSortDir, 'profile_views')" })}
+                  ${renderStudioTh({ label: 'Total audience', align: 'right', className: 'px-3 py-2.5', clickExpr: "toggleCreatorSort('monthly_reach')", sortIconExpr: "paeGetSortIndicator(creatorSortBy, creatorSortDir, 'monthly_reach')" })}
+                  ${renderStudioTh({ label: 'Impressions', align: 'right', className: 'px-3 py-2.5', clickExpr: "toggleCreatorSort('profile_views')", sortIconExpr: "paeGetSortIndicator(creatorSortBy, creatorSortDir, 'profile_views')" })}
                   ${renderStudioTh({ label: 'Total Pins', align: 'right', className: 'px-3 py-2.5', clickExpr: "toggleCreatorSort('total_pins')", sortIconExpr: "paeGetSortIndicator(creatorSortBy, creatorSortDir, 'total_pins')" })}
                   ${renderStudioTh({ label: 'Boards', align: 'right', className: 'px-3 py-2.5', clickExpr: "toggleCreatorSort('total_boards')", sortIconExpr: "paeGetSortIndicator(creatorSortBy, creatorSortDir, 'total_boards')" })}
                   ${renderStudioTh({ label: 'Activity', align: 'center', className: 'px-3 py-2.5', clickExpr: "toggleCreatorSort('activity')", sortIconExpr: "paeGetSortIndicator(creatorSortBy, creatorSortDir, 'activity')" })}
@@ -118,7 +121,7 @@ export function renderWatchlistCreatorsTabHtml() {
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                <template x-for="item in filteredCreators" :key="item.id">
+                <template x-for="item in paginatedCreators" :key="item.id">
                   <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition" :class="item.is_paused ? 'opacity-70' : ''">
                     <td class="px-3 py-2.5 align-top">
                       <input type="checkbox" :checked="isRowSelected('creator', item.id)" @change="toggleRowSelection('creator', item.id)" :aria-label="'Select @' + item.entity_key" class="mt-1 w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-700 accent-slate-900 dark:accent-slate-100 cursor-pointer" />
@@ -133,11 +136,17 @@ export function renderWatchlistCreatorsTabHtml() {
                         </template>
                         <div class="min-w-0 space-y-1">
                           <div class="flex items-center gap-1.5 flex-wrap">
-                            <a :href="'/creators/@' + encodeURIComponent(item.entity_key)" class="font-semibold pae-text hover:underline truncate max-w-[180px]" x-text="decodeTitle(item.creator_display_name || item.entity_key)"></a>
+                            <a :href="watchlistCreatorMeta(item).href" :target="watchlistCreatorMeta(item).target" :rel="watchlistCreatorMeta(item).rel" class="font-semibold pae-text hover:underline truncate max-w-[180px]" x-text="decodeTitle(item.creator_display_name || item.entity_key)"></a>
                             <span class="inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold leading-none shrink-0"
                                   :class="isFullSweep(item) ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700'"
                                   :title="isFullSweep(item) ? 'Full Sweep (F)' : 'Metrics Only (M)'"
                                   x-text="isFullSweep(item) ? 'F' : 'M'"></span>
+                            <template x-if="item.creator_is_removed_404 === true">
+                              <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-600 dark:text-rose-400 border shrink-0"
+                                    style="background:rgba(225,29,72,.08);border-color:rgba(225,29,72,.35)"
+                                    :title="item.creator_deleted_at ? ('Removed ' + formatShortDate(item.creator_deleted_at)) : 'Account returned 404'"
+                                    x-text="item.creator_deleted_at ? ('Removed · 404 · ' + formatShortDate(item.creator_deleted_at)) : 'Removed · 404'"></span>
+                            </template>
                             <template x-if="item.is_paused">
                               <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60 shrink-0" title="Scheduled sweeps paused">
                                 ${pauseSvg}
@@ -146,7 +155,7 @@ export function renderWatchlistCreatorsTabHtml() {
                             </template>
                           </div>
                           <div class="flex items-center gap-1.5 flex-wrap text-[11px]">
-                            <a :href="'/creators/@' + encodeURIComponent(item.entity_key)" class="font-mono pae-muted hover:underline truncate max-w-[160px]" x-text="'@' + item.entity_key"></a>
+                            <a :href="watchlistCreatorMeta(item).href" :target="watchlistCreatorMeta(item).target" :rel="watchlistCreatorMeta(item).rel" class="font-mono pae-muted hover:underline truncate max-w-[160px]" x-text="'@' + item.entity_key"></a>
                             <template x-for="tag in getItemTags(item)" :key="item.id + '-t-' + tag">
                               <button type="button" @click="toggleCreatorTagFilter(tag)" class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer" x-text="'#' + tag"></button>
                             </template>
@@ -154,7 +163,7 @@ export function renderWatchlistCreatorsTabHtml() {
                           <template x-if="Array.isArray(item.linked_watched_domains) && item.linked_watched_domains.length > 0">
                             <div class="flex flex-wrap items-center gap-1 pt-0.5">
                               <template x-for="dom in item.linked_watched_domains" :key="item.id + '-d-' + dom">
-                                <a :href="'/domains/' + encodeURIComponent(dom)" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/70 hover:underline truncate max-w-[200px]" :title="'Linked watched domain: ' + dom">
+                                <a :href="watchlistDomainHref(dom)" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/70 hover:underline truncate max-w-[200px]" :title="'Linked watched domain: ' + dom">
                                   ${linkSvg}
                                   <span class="truncate" x-text="dom"></span>
                                 </a>
@@ -201,10 +210,12 @@ export function renderWatchlistCreatorsTabHtml() {
                             <button type="button" role="menuitem" @click="closeRowMenu(); togglePauseCreator(item)" :disabled="Boolean(togglingPauseIds[item.id])" class="${menuItem}">
                               <span x-text="item.is_paused ? 'Resume' : 'Pause'"></span>
                             </button>
-                            <a role="menuitem" :href="'/creators/@' + encodeURIComponent(item.entity_key)" @click="closeRowMenu()" class="${menuItem}">
-                              <span>Open Account Studio</span>
-                            </a>
-                            <a role="menuitem" :href="externalPinterestProfileUrl(item.entity_key)" target="_blank" rel="noopener noreferrer" @click="closeRowMenu()" class="${menuItem}">
+                            <template x-if="!watchlistCreatorMeta(item).isExternal">
+                              <a role="menuitem" :href="watchlistCreatorMeta(item).href" @click="closeRowMenu()" class="${menuItem}">
+                                <span>Open Account Studio</span>
+                              </a>
+                            </template>
+                            <a role="menuitem" :href="watchlistCreatorExternalHref(item.entity_key)" target="_blank" rel="noopener noreferrer" @click="closeRowMenu()" class="${menuItem}">
                               <span>Open on Pinterest</span>
                             </a>
                             <div class="border-t pae-border my-1"></div>
@@ -244,6 +255,20 @@ export function renderWatchlistCreatorsTabHtml() {
               </template>
             </table>
           </div>
+
+          ${renderPaginationBar({
+            showExpr: 'filteredCreators.length > 0',
+            summaryExpr: "'Showing ' + (((creatorPage - 1) * creatorPageSize) + 1) + '–' + Math.min(creatorPage * creatorPageSize, filteredCreators.length) + ' of ' + fmtNum(filteredCreators.length)",
+            pageExpr: 'creatorPage',
+            totalPagesExpr: 'totalCreatorPages',
+            prevClick: 'creatorPage = Math.max(1, creatorPage - 1)',
+            nextClick: 'creatorPage = Math.min(totalCreatorPages, creatorPage + 1)',
+            limitModel: 'creatorPageSize',
+            limitChange: 'creatorPage = 1',
+            limitAriaLabel: 'Creators rows per page',
+            limits: [10, 25, 50],
+            className: 'px-4 py-3 border-t pae-border bg-slate-50 dark:bg-slate-950/60 rounded-b-2xl'
+          })}
 
           <template x-if="!isLoading && filteredCreators.length === 0 && (counts.creator || 0) > 0">
             ${renderEmptyState({ icon: 'search', title: 'No watched creators match your filters', actionHtml: '<button type="button" @click="resetCreatorFilters()" class="pae-btn px-3 py-1.5 rounded-lg font-semibold">Reset Filters</button>' })}

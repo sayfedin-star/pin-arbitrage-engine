@@ -131,7 +131,7 @@ export function getDomainsStudioHubArticlesHtml() {
                                               <template x-if="p.is_vulnerable"><span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">Vulnerable</span></template>
                                             </div>
                                             <div class="flex items-center gap-2 text-[10px] pae-num pae-muted mt-0.5 flex-wrap">
-                                              <span x-text="'#' + p.pin_id"></span>
+                                              <a :href="getPinExternalUrl(p.pin_id)" target="_blank" rel="noopener noreferrer" @click.stop class="inline-flex items-center gap-0.5 hover:text-slate-900 dark:hover:text-slate-100 hover:underline" :title="'Open Pin #' + p.pin_id + ' on Pinterest'"><span x-text="'#' + p.pin_id"></span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
                                               <template x-if="p.dominant_color && p.dominant_color.toLowerCase() !== '#888888'"><span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full border border-slate-400/40" :style="'background-color: ' + safeColor(p.dominant_color, '#64748b')"></span><span x-text="p.dominant_color"></span></span></template>
                                               <template x-if="p.creation_method"><span x-text="'· ' + p.creation_method"></span></template>
                                               <template x-if="p.first_seen_at"><span x-text="'· Seen ' + String(p.first_seen_at).slice(0, 10)"></span></template>
@@ -202,9 +202,16 @@ export function getDomainsStudioHubArticlesHtml() {
                   </div>
                 </template>
 
-                <template x-if="totalDossierArticlesPages() > 1">
-                  <div class="flex items-center justify-between border-t pae-border pt-3 px-1 text-xs pae-num">
-                    <span class="pae-muted">Showing <span class="font-bold text-slate-800 dark:text-slate-200" x-text="((dossierArticlesPage - 1) * dossierArticlesPerPage) + 1"></span> - <span class="font-bold text-slate-800 dark:text-slate-200" x-text="Math.min(dossierArticlesPage * dossierArticlesPerPage, filteredDossierArticles().length)"></span> of <span class="font-bold text-slate-800 dark:text-slate-200" x-text="filteredDossierArticles().length"></span> articles</span>
+                <template x-if="filteredDossierArticles().length > 0">
+                  <div class="flex items-center justify-between flex-wrap gap-2 border-t pae-border pt-3 px-1 text-xs pae-num">
+                    <div class="flex items-center gap-3">
+                      <span class="pae-muted">Showing <span class="font-bold text-slate-800 dark:text-slate-200" x-text="((dossierArticlesPage - 1) * dossierArticlesPerPage) + 1"></span> - <span class="font-bold text-slate-800 dark:text-slate-200" x-text="Math.min(dossierArticlesPage * dossierArticlesPerPage, filteredDossierArticles().length)"></span> of <span class="font-bold text-slate-800 dark:text-slate-200" x-text="filteredDossierArticles().length"></span> articles</span>
+                      <select x-model.number="dossierArticlesPerPage" @change="setDossierArticlesPageSize($event.target.value)" aria-label="Rows per page" class="pae-input py-1 px-2 rounded-lg text-[11px] bg-slate-50 dark:bg-slate-950 cursor-pointer">
+                        <option :value="10">10 / page</option>
+                        <option :value="25">25 / page</option>
+                        <option :value="50">50 / page</option>
+                      </select>
+                    </div>
                     <div class="flex items-center gap-1.5">
                       <button type="button" @click="prevDossierArticlesPage()" :disabled="dossierArticlesPage <= 1" class="pae-btn px-2.5 py-1 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed">Prev</button>
                       <span class="px-2 py-1 pae-muted">Page <span class="font-bold pae-text" x-text="dossierArticlesPage"></span> / <span x-text="totalDossierArticlesPages()"></span></span>

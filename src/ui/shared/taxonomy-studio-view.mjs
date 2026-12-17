@@ -51,7 +51,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
             <span x-show="(taxStudioTelemetry.due_count || 0) > 0" :class="taxStudioWarnCls" x-text="formatNumber(taxStudioTelemetry.due_count || 0) + ' due'"></span>
             <span class="px-2 py-0.5 rounded-md text-[10px] kw-n kw-w kw-m" x-text="taxStudioHeaderModeText()"></span>
           </div>
-          <p class="text-xs kw-m">Category velocity, arbitrage gaps, 100-tag co-occurring pairs &amp; triplets, and matching pins across topic-pure surfaces.</p>
+          <p class="text-xs kw-m">Category velocity, 9-tag co-occurring pairs &amp; triplets, and matching pins across topic-pure surfaces.</p>
         </div>
         <div class="flex items-center gap-2.5 flex-wrap shrink-0">
           <button type="button" role="switch" :aria-checked="taxStudioIncludeRelated ? 'true' : 'false'" @click="taxStudioToggleIncludeRelated()" :disabled="taxStudioLoading" class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl kw-w text-xs kw-t cursor-pointer disabled:opacity-50 ${F}">
@@ -78,7 +78,10 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
         <div class="flex items-center gap-1.5 text-[10px] kw-n uppercase tracking-wider kw-m">
           <span>Category Capsules</span><span class="px-1.5 rounded kw-p kw-t" x-text="taxStudioCapsules.length"></span><span class="hidden sm:inline">· Unique-pin velocity</span>
         </div>
-        <button type="button" x-show="taxStudioBranchFilter" x-cloak @click="taxStudioClearBranchFilter()" class="text-[11px] font-semibold kw-t underline cursor-pointer ${F}">Clear filter</button>
+        <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" x-show="taxStudioZeroAnnotationCount > 0" x-cloak @click="taxStudioInspectZeroAnnotations()" class="text-[11px] font-medium kw-m hover:kw-t underline cursor-pointer ${F}" x-text="formatNumber(taxStudioZeroAnnotationCount) + ' 0-tag live pins'"></button>
+          <button type="button" x-show="taxStudioBranchFilter" x-cloak @click="taxStudioClearBranchFilter()" class="text-[11px] font-semibold kw-t underline cursor-pointer ${F}">Clear filter</button>
+        </div>
       </div>
       <div x-show="taxStudioLoading" class="flex items-center gap-2 flex-wrap animate-pulse"><template x-for="i in 6" :key="i"><div class="h-7 w-32 rounded-full kw-p"></div></template></div>
       <div x-show="!taxStudioLoading && taxStudioCapsules.length > 0" class="flex items-center gap-1.5 flex-wrap">
@@ -164,29 +167,6 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
           </table>
         </div>
 
-        <div x-show="taxStudioActiveTab === 'gaps'" class="overflow-x-auto max-h-[600px] overflow-y-auto">
-          <table class="w-full text-left border-collapse text-xs">
-            <thead class="sticky top-0 z-10 kw-w border-b kw-b text-[10px] font-semibold uppercase tracking-wider kw-m">
-              <tr><th scope="col" class="${TH}">Arbitrage Opportunity</th><th scope="col" class="${THR}">Score</th><th scope="col" class="${THR}">Volume</th><th scope="col" class="${THR}">Pins</th><th scope="col" class="${THR}">Action</th></tr>
-            </thead>
-            <tbody class="${TBODY}">
-              <template x-for="gap in taxStudioFilteredGaps" :key="gap.slug">
-                <tr @click="taxStudioInspectTerm(gap)" :class="taxStudioRowCls('term:' + gap.slug)" class="cursor-pointer">
-                  <td class="${TH}">
-                    <div class="font-semibold kw-i" x-text="decodeText(gap.label)"></div>
-                    <div class="flex items-center gap-1.5 flex-wrap mt-0.5"><span :class="taxStudioOkCls" x-text="gap.gap_reason"></span><span class="text-[10px] kw-m truncate max-w-[180px]" x-text="gap.branch || ''"></span></div>
-                  </td>
-                  <td class="${TDR} font-bold kw-i" x-text="gap.opportunity_score"></td>
-                  <td class="${TDR} font-semibold kw-i" x-text="formatNumber(gap.search_volume || 0)"></td>
-                  <td class="${TDR} kw-t"><span x-text="formatNumber(gap.pin_count || 0)"></span><span x-show="gap.tombstoned_count" class="ml-1" :class="taxStudio404Cls" x-text="gap.tombstoned_count + ' · 404'"></span></td>
-                  <td class="${TDR}"><button type="button" @click.stop="taxStudioTrackTerm(gap.track_term || gap.label)" class="${TRK}">+ Track</button></td>
-                </tr>
-              </template>
-              <tr x-show="!taxStudioLoading && taxStudioFilteredGaps.length === 0"><td colspan="5" class="p-8 text-center text-xs kw-m">No high-volume arbitrage gaps detected yet.</td></tr>
-            </tbody>
-          </table>
-        </div>
-
         <div x-show="taxStudioActiveTab === 'pairs'" class="flex flex-col max-h-[600px]">
           <div class="px-3.5 py-2 kw-w border-b kw-b flex items-center justify-between gap-2 flex-wrap">
             <div role="tablist" aria-label="Tuple size" class="inline-flex items-center gap-1">
@@ -221,35 +201,6 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
                   </tr>
                 </template>
                 <tr x-show="!taxStudioLoading && taxStudioActiveTuples.length === 0"><td colspan="6" class="p-8 text-center text-xs kw-m" x-text="taxStudioEmptyTuplesText()"></td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div x-show="taxStudioActiveTab === 'unmapped'" class="p-3.5 space-y-3.5 max-h-[600px] overflow-y-auto">
-          <div class="p-3.5 rounded-xl kw-w flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div class="space-y-0.5">
-              <div class="flex items-center gap-2"><span class="text-xs font-bold kw-i">0-Annotation Pins</span><span class="px-2 py-0.5 rounded-md text-[10px] kw-n font-semibold kw-p kw-i" x-text="formatNumber(taxStudioZeroAnnotationCount)"></span></div>
-              <p class="text-[11px] kw-m">Live scoped pins with zero visual annotations yet — tombstoned pins excluded.</p>
-            </div>
-            <button type="button" @click="taxStudioInspectZeroAnnotations()" :disabled="taxStudioZeroAnnotationCount <= 0" class="px-3 py-1.5 rounded-lg kw-btn disabled:opacity-40 text-xs font-semibold shrink-0 ${F}">Inspect 0-Annotation Pins</button>
-          </div>
-          <div class="overflow-x-auto rounded-xl border kw-b">
-            <table class="w-full text-left border-collapse text-xs">
-              <thead class="kw-w border-b kw-b text-[10px] font-semibold uppercase tracking-wider kw-m">
-                <tr><th scope="col" class="${TH}">Unmapped / Emerging Term</th><th scope="col" class="${THR}">State</th><th scope="col" class="${THR}">Pins</th><th scope="col" class="${THR}">24h Vel</th><th scope="col" class="${THR}">Action</th></tr>
-              </thead>
-              <tbody class="${TBODY}">
-                <template x-for="u in taxStudioFilteredUnmapped" :key="u.slug">
-                  <tr @click="taxStudioInspectTerm(u)" :class="taxStudioRowCls('term:' + u.slug)" class="cursor-pointer">
-                    <td class="${TH} font-semibold kw-i" x-text="decodeText(u.label)"></td>
-                    <td class="${TDR}"><span class="px-1.5 py-0.5 rounded text-[10px] capitalize kw-p kw-m" x-text="u.taxonomy_status"></span></td>
-                    <td class="${TDR} kw-t"><span x-text="formatNumber(u.pin_count || 0)"></span><span x-show="u.tombstoned_count" class="ml-1" :class="taxStudio404Cls" x-text="u.tombstoned_count + ' · 404'"></span></td>
-                    <td class="${TDR}"><span class="px-1.5 py-0.5 rounded text-[10px] font-semibold" :class="taxStudioVelCls(u.daily_save_velocity)" x-text="taxStudioFormatVel(u.daily_save_velocity)"></span></td>
-                    <td class="${TDR}"><button type="button" @click.stop="taxStudioTrackTerm(u.track_term || u.label)" class="${TRK}">+ Track</button></td>
-                  </tr>
-                </template>
-                <tr x-show="!taxStudioLoading && taxStudioFilteredUnmapped.length === 0"><td colspan="5" class="p-6 text-center text-xs kw-m">All active annotation terms are mapped.</td></tr>
               </tbody>
             </table>
           </div>
@@ -290,8 +241,8 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
 
         <div class="p-3.5 max-h-[540px] overflow-y-auto space-y-2.5">
           <div x-show="!taxStudioInspector.active" class="py-12 px-4 text-center space-y-1.5">
-            <p class="text-xs font-semibold kw-i">Select any category, interest, gap, pair, or triplet</p>
-            <p class="text-[11px] kw-m">Matching pins load lazily with exact 1:1 tag counts and all pin tags.</p>
+            <p class="text-xs font-semibold kw-i">Select any category, interest, pair, or triplet</p>
+            <p class="text-[11px] kw-m">Matching pins load lazily with deduplicated creatives and up to 9 canonical tags.</p>
           </div>
           <div x-show="taxStudioInspector.active && taxStudioPinsLoading" class="space-y-2 animate-pulse"><template x-for="i in 4" :key="i"><div class="h-20 rounded-xl kw-p"></div></template></div>
           <div x-show="taxStudioInspector.active && !taxStudioPinsLoading && taxStudioPins.length > 0" class="space-y-2">
@@ -313,7 +264,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
                     <span class="px-1.5 rounded kw-p kw-m" x-text="taxStudioFormatCreationMethod(pin)"></span>
                   </div>
                   <div class="flex items-center justify-between gap-2 text-[10px] kw-n">
-                    <span class="kw-m truncate" x-text="(pin.domain || 'pinterest.com') + taxStudioFormatPinSynced(pin)"></span>
+                    <span class="kw-m truncate" x-text="(pin.domain || 'uploaded by user') + taxStudioFormatPinSynced(pin)"></span>
                     <a :href="taxStudioPinHref(pin)" class="kw-t hover:underline font-semibold shrink-0 ${F}">Dossier &rarr;</a>
                   </div>
                   <div x-show="taxStudioPinTags(pin).length > 0" class="flex items-center gap-1 flex-wrap max-h-20 overflow-y-auto pt-1">

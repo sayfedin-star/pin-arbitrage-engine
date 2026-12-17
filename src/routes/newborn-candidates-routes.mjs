@@ -96,7 +96,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const errRes = await guardOwnership(sql, searchParams, workspaceId);
     if (errRes) return errRes;
-    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 50, maxLimit: 500 });
+    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 10, maxLimit: 500 });
     const filters = {
       workspace_id: workspaceId,
       run_id: searchParams.get('run_id') || null,
@@ -136,7 +136,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const errRes = await guardOwnership(sql, searchParams, workspaceId);
     if (errRes) return errRes;
-    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 50, maxLimit: 500 });
+    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 10, maxLimit: 500 });
     const data = await listNewbornDailyCatch(sql, { workspaceId, folderId: searchParams.get('folder_id') || null, limit, offset });
     return jsonResponse({ success: true, ...data }, 200, 15);
   });
@@ -236,25 +236,42 @@ export async function newbornCandidatesRoutesPlugin(app) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Provide at least one valid "pin_ids" entry to promote.' }, 400, -1);
     }
     const nonStrOpt = (v) => v !== undefined && v !== null && typeof v !== 'string';
-    if (nonStrOpt(body?.source) || nonStrOpt(body?.notes) || nonStrOpt(body?.keyword) || nonStrOpt(body?.destinations?.keyword)) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'source, notes, and keyword must be strings.' }, 400, -1);
+    if (
+      nonStrOpt(body?.source) ||
+      nonStrOpt(body?.notes) ||
+      nonStrOpt(body?.keyword) ||
+      nonStrOpt(body?.destinations?.keyword) ||
+      nonStrOpt(body?.new_folder_name) ||
+      nonStrOpt(body?.newFolderName) ||
+      nonStrOpt(body?.destinations?.new_folder_name)
+    ) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'source, notes, keyword, and new_folder_name must be strings.' }, 400, -1);
     }
     if (nonStrOpt(body?.execution_mode)) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400, -1);
     }
     const explicitExecMode = typeof body?.execution_mode === 'string' && body.execution_mode.trim() ? body.execution_mode.trim() : null;
+    const rawNewFolderName = body?.new_folder_name ?? body?.newFolderName ?? body?.destinations?.new_folder_name ?? null;
+    const cleanNewFolderName = typeof rawNewFolderName === 'string' && rawNewFolderName.trim() ? rawNewFolderName.trim() : null;
+    const resolvedDestinations = body?.destinations
+      ? {
+          ...body.destinations,
+          ...(cleanNewFolderName ? { new_folder_name: cleanNewFolderName } : {})
+        }
+      : {
+          promote_to_daily_ssot: body?.promote_to_daily_ssot !== false,
+          promote_to_campaign_folder_id: body?.folder_id ?? body?.folderId ?? body?.promote_to_campaign_folder_id ?? null,
+          ...(cleanNewFolderName ? { new_folder_name: cleanNewFolderName } : {}),
+          promote_top_annotation_as_keyword: Boolean(body?.promote_top_annotation_as_keyword || body?.keyword),
+          keyword: body?.keyword || null,
+          promote_to_cluster_seeds: Boolean(body?.promote_to_cluster_seeds)
+        };
 
     let pinsResult;
     try {
       pinsResult = await promoteNewbornCandidates(sql, {
         pinIds, workspaceId,
-        destinations: body?.destinations || {
-          promote_to_daily_ssot: body?.promote_to_daily_ssot !== false,
-          promote_to_campaign_folder_id: body?.folder_id ?? body?.folderId ?? body?.promote_to_campaign_folder_id ?? null,
-          promote_top_annotation_as_keyword: Boolean(body?.promote_top_annotation_as_keyword || body?.keyword),
-          keyword: body?.keyword || null,
-          promote_to_cluster_seeds: Boolean(body?.promote_to_cluster_seeds)
-        },
+        destinations: resolvedDestinations,
         source: body?.source || 'manual',
         notes: body?.notes || '',
         executionMode: explicitExecMode,
@@ -269,7 +286,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
       if (status === 400 || status === 404 || status === 409 || status === 502 || status === 503) {
         const defaultCode = status === 400 ? 'BAD_REQUEST' : (status === 404 ? 'NOT_FOUND' : (status === 409 ? 'CONFLICT' : (status === 503 ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_DISPATCH_FAILED')));
         return jsonResponse({
-          success: false, error: err.code || defaultCode, message: redactSecrets(err.message),
+          success: false, error: err.code || defaultCode, ...(err?.code ? { code: err.code } : {}), message: redactSecrets(err.message),
           ...(err.partial_dispatch ? { partial_dispatch: true } : {})
         }, status, -1);
       }

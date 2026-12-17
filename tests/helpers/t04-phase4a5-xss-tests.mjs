@@ -22,7 +22,7 @@ import {
   sanitizeDossierSnapMeta
 } from '../../src/modules/pins/dossier-normalizers.mjs';
 import { assertPinVisibleWithAnchor } from '../../src/modules/workspaces/ownership-sql.mjs';
-import { buildIdeasLink } from '../../src/modules/pins/annotations-intel.mjs';
+import { buildPinCategoryRows } from '../../src/modules/pins/dossier-taxonomy.mjs';
 import {
   TEST_API_KEY,
   loadFixtureText,
@@ -81,8 +81,8 @@ export async function runPinSyncPrimaryResourceTests() {
         assert.equal(syncRes.statusCode, 200);
         assert.equal(syncRes.json().synced, true);
       });
-      assert.equal(mockPrimaryFetch.requests.length, 1, 'POST /api/pins/:id/sync must stop after 1 PinResource/get call when explicit metrics exist');
-      assert.match(mockPrimaryFetch.requests[0].url, /PinResource\/get/i);
+      assert.ok(mockPrimaryFetch.requests.some((r) => /PinResource\/get/i.test(r.url)), 'POST /api/pins/:id/sync must call PinResource/get');
+      assert.ok(mockPrimaryFetch.requests.some((r) => /widgets\.pinterest\.com\/v3\/pidgets\/pins\/info/i.test(r.url)), 'POST /api/pins/:id/sync must run Pidgets in parallel');
       assert.equal(
         mockPrimaryFetch.requests.some((r) => /\/pin\/123456789012345678\/?$/i.test(r.url)),
         false,
@@ -125,8 +125,10 @@ export async function runPinSyncPrimaryResourceTests() {
         assert.equal(syncRes.json().synced, true);
       });
       assert.ok(mockFallbackFetch.requests.length >= 2, 'Missing explicit metrics must trigger SSR HTML fallback');
-      assert.match(mockFallbackFetch.requests[0].url, /PinResource\/get/i, 'PinResource/get must execute PRIMARY before SSR HTML');
-      assert.match(mockFallbackFetch.requests[1].url, /\/pin\/223456789012345678\/?$/i, 'SSR HTML must execute AFTER PinResource/get as fallback');
+      const pinResIdx = mockFallbackFetch.requests.findIndex((r) => /PinResource\/get/i.test(r.url));
+      const ssrIdx = mockFallbackFetch.requests.findIndex((r) => /\/pin\/223456789012345678\/?$/i.test(r.url));
+      assert.ok(pinResIdx >= 0, 'PinResource/get must execute');
+      assert.ok(ssrIdx > pinResIdx, 'SSR HTML must execute AFTER PinResource/get as fallback');
     } finally {
       await appFallback.close();
     }
@@ -328,10 +330,15 @@ export async function runPhase4A5PinXssSanitizationTests() {
   assert.equal(metaWithCheckpoints.intraday_checkpoints[0].metadata.thumbnail_url, undefined);
   assert.equal(metaWithCheckpoints.intraday_checkpoints[0].metadata.board_url, '/chef/ok/');
 
-  const badIdeaLink = buildIdeasLink({ fallbackUrl: '&#106;avascript:alert(1)', term: 'boho decor' });
-  assert.equal(/javascript:/i.test(badIdeaLink), false);
-  assert.match(badIdeaLink, /^https:\/\/www\.pinterest\.com\/ideas\/boho-decor\//);
-  assert.equal(buildIdeasLink({ fallbackUrl: '/ideas/boho\\evil/', term: 'boho' }).includes('\\'), false);
+  const catRows = buildPinCategoryRows({
+    visualAnnotations: ['boho decor', 'boho'],
+    detailedAnnotations: [
+      { name: 'boho decor', url: '&#106;avascript:alert(1)' },
+      { name: 'boho', url: '/ideas/boho\\evil/' }
+    ]
+  });
+  assert.equal(/javascript:|\\/i.test(JSON.stringify(catRows)), false);
+  assert.equal(catRows.find((r) => r.term === 'boho decor')?.idea_url, 'https://www.pinterest.com/ideas/boho-decor/');
 
   // V6 symmetric ownership branches in ownership-sql.mjs & dossier-reader.mjs
   const ws1DossierSql = createMockSql((q) => {

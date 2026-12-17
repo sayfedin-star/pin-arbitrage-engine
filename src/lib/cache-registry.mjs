@@ -122,7 +122,7 @@ export function getWorkspaceCacheRegistryStats() {
 }
 
 // ============================================================================
-// 2. Canonical Registered Process-Local Caches (21 Named Caches + Cooldowns)
+// 2. Canonical Registered Process-Local Caches (20 Named Caches + Cooldowns)
 // ============================================================================
 
 export const CROSSOVER_TTL_MS = 10 * 60 * 1000;
@@ -155,7 +155,6 @@ export const folderForceRefreshCooldown = reg('folderForceRefreshCooldown', { ma
 export const trendsCache = reg('trendsCache', { maxEntries: 300, defaultTtlMs: 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
 export const relatedInterestsCache = reg('relatedInterestsCache', { maxEntries: 200, defaultTtlMs: 2 * 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
 export const typeaheadCache = reg('typeaheadCache', { maxEntries: 500, defaultTtlMs: 15 * 60 * 1000 }, { scope: 'typeahead', workspaceScoped: false });
-export const visualLensCache = reg('visualLensCache', { maxEntries: 500, defaultTtlMs: 15 * 60 * 1000 }, { scope: 'visual_lens', epochScopes: ['visual_lens', 'pins'], workspaceScoped: true, pinScoped: true });
 function resolvePulseKeyEpochScopes(key) {
   const m = /^ws:\d+:pulse:([^:]+):/.exec(String(key || ''));
   if (m && m[1] !== 'all') {
@@ -322,14 +321,13 @@ export function invalidateWorkspaceCaches(
     evictMatchedRegistryEntry(entry, { wid, fid, kid, pid, globalEvictedScopes, evicted, epochScopes });
   }
 
-  // Expand dependent scopes (search autocomplete, visual_lens, watchlist, taxonomy) for canonical invalidations
+  // Expand dependent scopes (search autocomplete, watchlist, taxonomy) for canonical invalidations
   if (hasCanonicalRequestedScope && epochScopes) {
     for (const dep of expandCanonicalDependentScopes(epochScopes, { folderScoped: isFolderScoped })) {
       epochScopes.add(dep);
     }
     const secondaryScopes = new Set();
     if (epochScopes.has('search')) secondaryScopes.add('search');
-    if (epochScopes.has('visual_lens')) secondaryScopes.add('visual_lens');
     if (secondaryScopes.size > 0 && unmatchedEntries.length > 0) {
       for (let i = unmatchedEntries.length - 1; i >= 0; i--) {
         if (secondaryScopes.has(unmatchedEntries[i].scope)) {

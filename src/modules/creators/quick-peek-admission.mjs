@@ -12,6 +12,7 @@
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   normalizePinterestUsername,
   toSafePrimitiveString
@@ -171,6 +172,7 @@ async function step2CheckPinContext(sql, wid, cleanHandle, cleanPinId, getWsDoma
       ump.metadata
     FROM universal_master_pins ump
     WHERE ump.pin_id = ${cleanPinId}
+      AND ${liveMasterPinPredicateSql(sql, 'ump')}
       AND (
         ${workspaceOwnsVisiblePinSql(sql, wid, 'ump')}
         OR EXISTS (${visLinks})
@@ -224,6 +226,7 @@ async function step3CheckDomainContext(sql, wid, cleanHandle, cleanDomain, getWs
     WHERE ump.clean_domain IS NOT NULL
       AND ump.clean_domain <> ''
       AND ump.clean_domain = ${cleanDomain}
+      AND ${liveMasterPinPredicateSql(sql, 'ump')}
       AND ${workspaceOwnsVisiblePinSql(sql, wid, 'ump')}
     LIMIT 25;
   `;
@@ -255,6 +258,7 @@ async function step5CheckIndexedCreatorVisibility(sql, wid, cleanHandle) {
         SELECT 1
         FROM universal_master_pins ump
         WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ${cleanHandle}
+          AND ${liveMasterPinPredicateSql(sql, 'ump')}
           AND ${workspaceOwnsVisiblePinSql(sql, wid, 'ump')}
         LIMIT 1
       )

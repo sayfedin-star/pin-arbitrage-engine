@@ -2,20 +2,17 @@
  * src/modules/keywords/folders-crossover-window-sql.mjs
  *
  * Extracted workspace-anchored rolling window SQL leaf from `folders-crossover-sql.mjs`
- * (`< 260 LOC`, 0 SCCs) computing 24h velocity & 3d rolling-gain metrics with:
- * - 1-to-1 pin-set parity (`is_repin = FALSE`, `crossover_blueprint ? 'primary_keyword'`, `notDismissed`)
+ * (`< 280 LOC`, 0 SCCs) computing 24h velocity & 3d rolling-gain metrics with:
+ * - Kernel 1 5-surface parity (`buildCampaignPinMembershipUnionSql`, Global Repin Liberation)
  * - Independent per-metric `[1]`/`[2]` non-null indexing (immune to NULL on latest date)
  * - True pre-window baseline date checks (`base_metric_date <= latest_metric_date - make_interval(days => W)`)
  * - Canonical hydration-jump Rules 1-5, daily gap normalization, 25,000 daily cap,
- *   unconditional `>= 10,000,001` ceiling flags, and tombstone velocity/gain nulling.
+ *   unconditional `>= 10,000,001` ceiling flags, and Kernel 2 `pin_status = 'live'` tombstone checks.
  */
 
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
-import {
-  buildNewbornRunProvenanceExistsSql,
-  buildNotDismissedInFolderSql
-} from '../newborn/provenance-sql-helpers.mjs';
+import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildSaveHydrationJumpPredSql,
@@ -155,13 +152,13 @@ function buildFinalWindowColsSql() {
       END AS ws_daily_repin_velocity,${winCols}`;
 }
 
-export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
-  const nbProvSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
-    lowerKeywordSql: sql`fk_q.kw_lower`,
-    keywordIdSql: sql`fk_q.keyword_id`,
-    useRunAliases: false
+export async function queryAnchoredPinWindowMetrics(sql, fid, wid, { includeRelated = true } = {}) {
+  const membershipUnionSql = buildCampaignPinMembershipUnionSql(sql, {
+    fid,
+    wid,
+    surface: 'all',
+    includeRelated
   });
-  const notDismissedSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
     pinIdsCteName: 'folder_pins',
@@ -176,64 +173,11 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
 
   return await sql`
     WITH folder_pins AS (
-      WITH folder_kws AS MATERIALIZED (
-        SELECT kfi_q.keyword_id, LOWER(BTRIM(tk_q.keyword)) AS kw_lower
-        FROM keyword_folder_items kfi_q
-        JOIN tracked_keywords tk_q ON tk_q.id = kfi_q.keyword_id
-        WHERE kfi_q.folder_id = ${fid}
-          AND kfi_q.workspace_id = ${wid}
-      ),
-      raw_folder_pins AS MATERIALIZED (
-        SELECT raw_fp.pin_id, (MIN(raw_fp.anchor_ts) AT TIME ZONE 'UTC')::date AS local_anchor_date
-        FROM (
-          SELECT c.pin_id, c.first_seen_at AS anchor_ts
-          FROM folder_kws fk_s
-          JOIN keyword_serp_positions c ON c.workspace_id = ${wid} AND c.keyword_id = fk_s.keyword_id
-          WHERE (
-              (c.is_displaced IS FALSE AND (
-                (c.rank_position IS NOT NULL AND c.rank_position >= 1)
-                OR (c.guest_rank_position IS NOT NULL AND c.guest_rank_position >= 1)
-              ))
-              OR c.is_displaced IS TRUE
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.workspace_id = ${wid} AND kip.keyword_id = c.keyword_id AND kip.pin_id = c.pin_id
-            )
-          UNION ALL
-          SELECT ctp.pin_id, LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AS anchor_ts
-          FROM campaign_tracked_pins ctp
-          LEFT JOIN workspace_newborn_pins wnp
-            ON wnp.workspace_id = ctp.workspace_id AND wnp.pin_id = ctp.pin_id
-          WHERE ctp.folder_id = ${fid}
-            AND ctp.workspace_id = ${wid}
-            AND ctp.is_active = TRUE
-            AND (wnp.pin_id IS NULL OR ${notDismissedSql})
-          UNION ALL
-          SELECT wnp.pin_id, wnp.first_seen_at AS anchor_ts
-          FROM workspace_newborn_pins wnp
-          WHERE wnp.workspace_id = ${wid}
-            AND COALESCE(wnp.stage, '') <> 'discarded'
-            AND ${notDismissedSql}
-            AND (
-              wnp.folder_id = ${fid}
-              OR (
-                wnp.folder_id IS NULL
-                AND EXISTS (
-                  SELECT 1
-                  FROM folder_kws fk_q
-                  WHERE (
-                    (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = fk_q.keyword_id)
-                    OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = fk_q.kw_lower)
-                    OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = fk_q.kw_lower)
-                    OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = fk_q.kw_lower)
-                    OR ${nbProvSql}
-                  )
-                )
-              )
-            )
-        ) raw_fp
-        GROUP BY raw_fp.pin_id
+      WITH raw_folder_pins AS MATERIALIZED (
+        SELECT u.pin_id, (MIN(u.anchor_ts) AT TIME ZONE 'UTC')::date AS local_anchor_date
+        FROM (${membershipUnionSql}) u
+        WHERE u.pin_id IS NOT NULL
+        GROUP BY u.pin_id
       )
       SELECT
         raw_fp.pin_id,
@@ -244,7 +188,6 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
         ${isTombstonedFrag} AS is_tombstoned
       FROM raw_folder_pins raw_fp
       JOIN universal_master_pins ump ON ump.pin_id = raw_fp.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
       ORDER BY raw_fp.pin_id ASC
     ),
     ${anchorsCteSql},

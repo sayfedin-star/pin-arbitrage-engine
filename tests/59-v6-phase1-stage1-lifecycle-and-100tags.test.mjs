@@ -11,6 +11,7 @@ import vm from 'node:vm';
 
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
+  MAX_CANONICAL_ANNOTATIONS,
   sanitizeVisualAnnotations
 } from '../src/domain/pin-intelligence-titles.mjs';
 import { buildRichPinMetadataPayload } from '../src/domain/pin-intelligence-meta.mjs';
@@ -31,7 +32,7 @@ import { ingestPinsBatch } from '../src/modules/pins/repository.mjs';
 import {
   prepareFourPillarSyncInput, applyExistingStage1MetaPatch
 } from '../src/modules/pins/four-pillar-sync-helpers.mjs';
-import { MAX_ANNOTATIONS_CAP, extractStoredPinAnnotations } from '../src/modules/pins/annotations-intel-helpers.mjs';
+import { buildPinCategoryRows } from '../src/modules/pins/dossier-taxonomy.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../src/modules/pins/annotations-recheck.mjs';
 import { buildUnifiedDossier } from '../src/modules/pins/dossier-builder.mjs';
 import { normalizeNewbornSettings } from '../src/modules/newborn/settings.mjs';
@@ -158,7 +159,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
     ]);
     const deadRow = norm.rows.find((p) => p.pin_id === '200000000001');
     const stubRow = norm.rows.find((p) => p.pin_id === '200000000002');
-    assert.deepEqual([deadRow.was_live_scraped, deadRow.save_count, deadRow.metadata.deleted_status, deadRow.metadata.is_deleted], [false, null, 'archived_404', true]);
+    assert.deepEqual([deadRow.was_live_scraped, deadRow.save_count, deadRow.metadata.deleted_status, deadRow.metadata.is_deleted], [false, null, 'deleted_410', true]);
     assert.deepEqual([stubRow.was_live_scraped, stubRow.save_count, stubRow.is_hydrated], [false, null, false]);
 
     const ingestSql = createMockSql(() => []);
@@ -169,7 +170,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
     assert.ok(upsertDaily);
     assert.match(upsertDaily.sql, /WHERE\s+cb\.save_count\s+IS\s+NOT\s+NULL/i);
     assert.match(upsertDaily.sql, /COALESCE\(cb\.is_confirmed_deleted,\s*FALSE\)\s*=\s*FALSE/i);
-    assert.match(upsertDaily.sql, /cb\.metadata->>'deleted_status'[\s\S]*NOT IN \('archived_404', 'deleted_404', 'deleted_410'\)/i);
+    assert.match(upsertDaily.sql, /cb\.pin_status\s*=\s*'live'/i);
   });
 
   it('3. enforces 7-day empty-annotation retry cooldown and preserves empty_annotation_retried_at across pipelines', async () => {
@@ -237,47 +238,49 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
     assert.equal(dossier.creative.empty_annotation_retried_at, day8Iso);
   });
 
-  it('4. enforces MAX_VISUAL_ANNOTATION_TAGS=100 (110 -> 100) across all pipelines and renders untruncated SSR SEO lists', () => {
-    assert.deepEqual([MAX_VISUAL_ANNOTATION_TAGS, MAX_ANNOTATIONS_CAP], [100, 100]);
-    const tags110 = Array.from({ length: 110 }, (_, i) => `Style Tag ${String(i + 1).padStart(3, '0')}`);
-    const linked110 = tags110.map((name, i) => ({ name, idea_id: String(900000 + i), url: `https://www.pinterest.com/ideas/tag-${i + 1}/${900000 + i}/` }));
-    const objs110 = tags110.map((label) => ({ label }));
+  it('4. enforces MAX_VISUAL_ANNOTATION_TAGS=9 (Write-Once, exact PinResource order, 0 stopword deletion) across all pipelines', () => {
+    assert.deepEqual([MAX_VISUAL_ANNOTATION_TAGS, MAX_CANONICAL_ANNOTATIONS], [9, 9]);
+    const tags20 = Array.from({ length: 20 }, (_, i) => `Style Tag ${String(i + 1).padStart(3, '0')}`);
+    const linked20 = tags20.map((name, i) => ({ name, idea_id: String(900000 + i), url: `https://www.pinterest.com/ideas/tag-${i + 1}/${900000 + i}/` }));
+    const objs20 = tags20.map((label) => ({ label }));
 
-    assert.equal(sanitizeVisualAnnotations(tags110).length, 100);
-    assert.equal(slimVisualObjects(objs110).length, 100);
-    assert.equal(slimAnnotationsWithLinks(linked110).length, 100);
-    assert.equal(slimSeoRelatedInterests(tags110).length, 100);
+    assert.equal(sanitizeVisualAnnotations(tags20).length, 9);
+    assert.equal(slimVisualObjects(objs20).length, 9);
+    assert.equal(slimAnnotationsWithLinks(linked20).length, 9);
+    assert.equal(slimSeoRelatedInterests(tags20).length, 9);
 
     const richMeta = buildRichPinMetadataPayload({
-      pin_id: '400000000001', visual_annotations: tags110, visual_objects: objs110,
-      annotations_with_links: linked110, seo_related_interests: tags110
+      pin_id: '400000000001', visual_annotations: tags20, visual_objects: objs20,
+      annotations_with_links: linked20, seo_related_interests: tags20
     });
     assert.deepEqual([
       richMeta.visual_objects.length, richMeta.annotations_with_links.length, richMeta.seo_related_interests.length
-    ], [100, 100, 100]);
+    ], [9, 9, 9]);
 
+    // Write-Once: once visual_annotations are populated, incoming updates preserve original 9 in exact order
     const normBatch = prepareBatchIngestionPayload([
-      { pin_id: '400000000001', save_count: 50, visual_annotations: tags110.slice(0, 60) },
-      { pin_id: '400000000001', save_count: 55, visual_annotations: tags110.slice(55) }
+      { pin_id: '400000000001', save_count: 50, visual_annotations: tags20.slice(0, 9) },
+      { pin_id: '400000000001', save_count: 55, visual_annotations: tags20.slice(9) }
     ]);
-    assert.equal(normBatch.rows[0].visual_annotations.length, 100);
+    assert.equal(normBatch.rows[0].visual_annotations.length, 9);
+    assert.deepEqual(normBatch.rows[0].visual_annotations, tags20.slice(0, 9));
 
-    assert.equal(normalizeCandidateForMasterIngest({ pin_id: '400000000001', save_count: 50, visual_annotations: tags110 }).visual_annotations.length, 100);
-    assert.equal(normalizePinResourceDetails({ pin_id: '400000000001', visual_annotations: tags110, save_count: 50 }).annotations.length, 100);
-    assert.equal(prepareFourPillarSyncInput({ pin_id: '400000000001', save_count: 50, visual_annotations: tags110, annotations_with_links: linked110 }, '400000000001').syncAnnotations.length, 100);
+    assert.equal(normalizeCandidateForMasterIngest({ pin_id: '400000000001', save_count: 50, visual_annotations: tags20 }).visual_annotations.length, 9);
+    assert.equal(normalizePinResourceDetails({ pin_id: '400000000001', visual_annotations: tags20, save_count: 50 }).annotations.length, 9);
+    assert.equal(prepareFourPillarSyncInput({ pin_id: '400000000001', save_count: 50, visual_annotations: tags20, annotations_with_links: linked20 }, '400000000001').syncAnnotations.length, 9);
 
-    const stored = extractStoredPinAnnotations({ visual_annotations: tags110, metadata: { annotations_with_links: linked110 } });
-    assert.deepEqual([stored.items.length, stored.totalStoredCount, stored.capped], [100, 110, true]);
+    const catRows = buildPinCategoryRows({ visualAnnotations: tags20, detailedAnnotations: linked20 });
+    assert.equal(catRows.length, 9);
 
     const dossier = buildUnifiedDossier({
       cleanPinId: '400000000001',
-      pin: { pin_id: '400000000001', title: 'Tagged Pin', save_count: 50, visual_annotations: tags110, metadata: { annotations_with_links: linked110 } }
+      pin: { pin_id: '400000000001', title: 'Tagged Pin', save_count: 50, visual_annotations: tags20, metadata: { annotations_with_links: linked20 } }
     });
-    assert.equal(dossier.creative.visual_annotations.length, 100);
+    assert.equal(dossier.creative.visual_annotations.length, 9);
 
-    const pidgetsPin = buildPidgetsEnrichedPin({ pin_id: '400000000001', visual_annotations: tags110, metadata: {} }, { save_count: 60 });
-    const carryoverPin = buildCachedCarryoverRecord({ pin_id: '400000000001', visual_annotations: tags110, metadata: {} }, null, { save_count: 60, repin_count: 10, comment_count: 0, share_count: 0 });
-    assert.deepEqual([pidgetsPin.visual_annotations.length, carryoverPin.visual_annotations.length], [100, 100]);
+    const pidgetsPin = buildPidgetsEnrichedPin({ pin_id: '400000000001', visual_annotations: tags20, metadata: {} }, { save_count: 60 });
+    const carryoverPin = buildCachedCarryoverRecord({ pin_id: '400000000001', visual_annotations: tags20, metadata: {} }, null, { save_count: 60, repin_count: 10, comment_count: 0, share_count: 0 });
+    assert.deepEqual([pidgetsPin.visual_annotations.length, carryoverPin.visual_annotations.length], [9, 9]);
 
     // Phase 4 removed legacy .slice(0, 8) badge truncation on related_interests & visual_objects
     const intelHtml = getPinDetailsIntelligenceHtml();

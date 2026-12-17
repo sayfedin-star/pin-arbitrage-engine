@@ -81,11 +81,11 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
     WITH upserted AS (
       INSERT INTO competitor_profiles (
         username, display_name,
-        monthly_reach, profile_views, last_synced_at, metadata, updated_at
+        monthly_reach, profile_views, last_synced_at, metadata, profile_status, deleted_at, updated_at
       ) VALUES (
         ${cleanUsername}, ${insertDisplayName},
         ${boundReach}, ${boundViews}, CASE WHEN ${hasSyncedTelemetry} THEN NOW() ELSE NULL END,
-        ${jsonbParam(sql, insertMetaPayload)}, NOW()
+        ${jsonbParam(sql, insertMetaPayload)}, 'active', NULL, NOW()
       )
       ON CONFLICT (username) DO UPDATE SET
         display_name = COALESCE(NULLIF(${explicitDisplayName}, ''), competitor_profiles.display_name),
@@ -93,6 +93,15 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
         delta_reach_24h = ${deltaReach24hExpr()},
         profile_views = ${viewsExpr()},
         delta_views_24h = ${deltaViews24hExpr()},
+        profile_status = CASE
+          WHEN ${hasSyncedTelemetry} AND competitor_profiles.profile_status = 'removed_404' THEN 'active'
+          WHEN competitor_profiles.profile_status = 'personal' THEN 'active'
+          ELSE COALESCE(NULLIF(competitor_profiles.profile_status, ''), 'active')
+        END,
+        deleted_at = CASE
+          WHEN ${hasSyncedTelemetry} AND competitor_profiles.profile_status = 'removed_404' THEN NULL
+          ELSE competitor_profiles.deleted_at
+        END,
         last_synced_at = COALESCE(EXCLUDED.last_synced_at, competitor_profiles.last_synced_at),
         metadata = ${metaExpr()},
         updated_at = NOW()
@@ -163,7 +172,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         total_pins, delta_pins_24h, pins_delta_7d,
         total_boards, delta_boards_24h, boards_delta_7d,
         follower_count, following_count, activity_status,
-        last_synced_at, metadata, created_at, updated_at
+        metadata, profile_status, deleted_at, last_synced_at, created_at, updated_at
       ) VALUES (
         ${cleanUsername}, ${displayName}, ${avatarUrl}, ${decodedBio}, ${decodedWebsite},
         ${monthlyReach}, ${deltaReach24h}, ${reachDelta7d},
@@ -171,7 +180,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         ${totalPins}, ${deltaPins24h}, ${pinsDelta7d},
         ${totalBoards}, ${deltaBoards24h}, ${boardsDelta7d},
         ${followers}, ${following}, ${activityStatus},
-        NOW(), ${jsonbParam(sql, metaUpdate)}, NOW(), NOW()
+        ${jsonbParam(sql, metaUpdate)}, 'active', NULL, NOW(), NOW(), NOW()
       )
       ON CONFLICT (username) DO UPDATE SET
         display_name = EXCLUDED.display_name,
@@ -192,6 +201,8 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         boards_delta_7d = EXCLUDED.boards_delta_7d,
         follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END,
         following_count = CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END,
+        profile_status = 'active',
+        deleted_at = NULL,
         activity_status = ${activityStatus},
         metadata = ${metaExpr()},
         last_synced_at = NOW(),
@@ -226,7 +237,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         follower_count, following_count,
         total_pins, pins_delta_7d, delta_pins_24h,
         total_boards, boards_delta_7d, delta_boards_24h,
-        activity_status,
+        profile_status, deleted_at, activity_status,
         metadata,
         last_synced_at, created_at, updated_at
     )
@@ -239,7 +250,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
       cp.follower_count, cp.following_count,
       cp.total_pins, cp.pins_delta_7d, cp.delta_pins_24h,
       cp.total_boards, cp.boards_delta_7d, cp.delta_boards_24h,
-      cp.activity_status,
+      cp.profile_status, cp.deleted_at, cp.activity_status,
       cp.metadata,
       cp.last_synced_at, cp.created_at, cp.updated_at
     FROM competitor_profiles cp

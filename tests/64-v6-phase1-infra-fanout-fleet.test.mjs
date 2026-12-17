@@ -19,7 +19,10 @@ import {
   validateWorkflowHygieneSpecs,
   verifyWorkflowVaultAndDualModeHygiene
 } from '../scripts/lib/workflow-hygiene-check.mjs';
-import { withManagedCloudflaredTunnel } from '../scripts/lib/db-managed-tunnel.mjs';
+import {
+  resolveTunnelTransportTier,
+  runTunnelCliLauncher
+} from '../scripts/lib/db-ws-tunnel-launcher.mjs';
 import {
   executePostCrawlFanout,
   FANOUT_COALESCE_WINDOW_MS,
@@ -36,7 +39,7 @@ import {
   parseStrictWorkflowBoolean,
   dispatchGitHubWorkflow
 } from '../src/http/github-workflow.mjs';
-import { fetchRelatedModulesWithZoneA } from '../src/modules/newborn/cookie-router-related.mjs';
+import { fetchRelatedModulesWithZoneA } from '../src/modules/newborn/cookie-router.mjs';
 import {
   TEST_API_KEY,
   createMockSql,
@@ -114,34 +117,39 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
     assert.ok(badRes.errors.some((e) => e.includes('setup-db-bridge/action.yml')));
   });
 
-  it('2. [VPS-2] enforces dual-mode auto-detection in withManagedCloudflaredTunnel (VPS pass-through vs CF fallback)', async () => {
-    let spawns = 0;
-    const noSecretsWithHost = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-      env: { DB_HOSTNAME: 'db.hymum.com' },
-      spawnFn: () => { spawns += 1; throw new Error('must not spawn'); }
-    });
-    const halfSecret = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-      env: { CF_ACCESS_CLIENT_ID: 'only-id', DB_HOSTNAME: 'db.hymum.com' },
-      spawnFn: () => { spawns += 1; throw new Error('must not spawn'); }
-    });
-    assert.deepEqual([noSecretsWithHost.tunnelSpawned, halfSecret.tunnelSpawned, spawns], [false, false, 0]);
+  it('2. [VPS-2] enforces dual-mode transport resolution & CF Access fallback in db-ws-tunnel-launcher', async () => {
+    assert.equal(resolveTunnelTransportTier({ env: { DATABASE_URL: 'postgresql://pg:pw@db.hymum.com:5432/db' } }).tier, 'direct');
+    assert.equal(
+      resolveTunnelTransportTier({ env: { DATABASE_URL: 'postgresql://pg:pw@127.0.0.1:5432/db', CF_ACCESS_CLIENT_ID: 'only-id', DB_HOSTNAME: 'db.hymum.com' } }).tier,
+      'unconfigured_loopback'
+    );
 
     let probeCalls = 0;
+    let spawnBin = '';
     let spawnArgs = null;
     const child = Object.assign(new EventEmitter(), {
       pid: 77701,
       unref() {},
       kill() { this.emit('exit', 0); }
     });
-    const autoDefaultHost = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-      env: { CF_ACCESS_CLIENT_ID: 'cid', CF_ACCESS_CLIENT_SECRET: 'csec', DB_HOSTNAME: '' },
-      pidFile: null,
-      pollIntervalMs: 5,
-      killGraceMs: 20,
-      probePortFn: async () => { probeCalls += 1; return probeCalls >= 2; },
-      spawnFn: (_bin, args) => { spawnArgs = args; return child; }
+    const autoDefaultHost = await runTunnelCliLauncher({
+      entryScriptPath: 'scripts/lib/db-ws-tunnel-launcher.mjs',
+      argv: [],
+      env: {
+        DATABASE_URL: 'postgresql://pg:pw@127.0.0.1:5432/db',
+        CF_ACCESS_CLIENT_ID: 'cid',
+        CF_ACCESS_CLIENT_SECRET: 'csec',
+        DB_HOSTNAME: '',
+        PAE_TUNNEL_PROBE_ATTEMPTS: '3',
+        PAE_TUNNEL_PROBE_DELAY_MS: '0'
+      },
+      probeFn: async () => { probeCalls += 1; return probeCalls >= 2; },
+      spawnFn: (bin, args) => { spawnBin = bin; spawnArgs = args; return child; },
+      sleepFn: async () => {},
+      logger: { log() {}, error() {} }
     });
-    assert.deepEqual([autoDefaultHost.tunnelSpawned, autoDefaultHost.pid], [true, 77701]);
+    assert.deepEqual([autoDefaultHost.exitCode, autoDefaultHost.mode, autoDefaultHost.pid], [0, 'cf_access', 77701]);
+    assert.equal(spawnBin, 'cloudflared');
     assert.equal(spawnArgs.includes('db.hymum.com'), true, 'Empty DB_HOSTNAME with CF secrets falls back to db.hymum.com');
   });
 

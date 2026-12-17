@@ -38,7 +38,8 @@ import {
   resolveWorkspaceRawCookie,
   saveWorkspaceCookie,
   clearWorkspaceCookie,
-  resolveActivePinterestCookie
+  resolveActivePinterestCookie,
+  buildZoneAGuardTelemetry
 } from '../modules/workspaces/context.mjs';
 import { WORKSPACES_LIST_200_SCHEMA, WORKSPACE_SETTINGS_200_SCHEMA } from './schemas/hot-responses.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
@@ -80,6 +81,7 @@ function buildCookieStatusEnvelope({
   lastError = null,
   includePreview = true,
   zoneRoutingMode = null,
+  zoneAGuard = null,
   extra = null
 }) {
   return {
@@ -93,7 +95,8 @@ function buildCookieStatusEnvelope({
     cookie_checked_at: checkedAt,
     cookie_last_error: lastError,
     ...(includePreview ? { preview: hasCookie ? '[CONFIGURED]' : '' } : {}),
-    zone_routing_mode: zoneRoutingMode || computeWorkspaceZoneRoutingMode({ hasCookie, cookieHealth, guestOnlyDiscovery: Boolean(guestOnlyDiscovery) })
+    zone_routing_mode: zoneRoutingMode || computeWorkspaceZoneRoutingMode({ hasCookie, cookieHealth, guestOnlyDiscovery: Boolean(guestOnlyDiscovery) }),
+    ...(zoneAGuard ? { zone_a_guard: zoneAGuard } : {})
   };
 }
 
@@ -178,6 +181,7 @@ export async function workspacesRoutesPlugin(app) {
     const { sql, workspaceId, env } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
     const wsStatus = await getWorkspaceCookieStatus(sql, workspaceId);
+    const zoneAGuard = wsStatus?.zone_a_guard || buildZoneAGuardTelemetry(null);
     const wsResolved = await resolveWorkspaceRawCookie(sql, workspaceId, { env });
     if (wsResolved.decryptFailed) {
       return jsonResponse(buildCookieStatusEnvelope({
@@ -188,6 +192,7 @@ export async function workspacesRoutesPlugin(app) {
         checkedAt: wsStatus?.cookie_checked_at || null,
         lastError: wsResolved.errorCode || wsStatus?.cookie_last_error || 'SECRET_DECRYPT_FAILED',
         zoneRoutingMode: 'misconfigured_cookie_vault',
+        zoneAGuard,
         extra: { misconfigured: true, status: 'misconfigured', error_code: wsResolved.errorCode || 'SECRET_DECRYPT_FAILED' }
       }), 200, -1);
     }
@@ -199,7 +204,8 @@ export async function workspacesRoutesPlugin(app) {
       guestOnlyDiscovery: Boolean(wsStatus?.guest_only_discovery === true),
       cookieHealth,
       checkedAt: wsStatus?.cookie_checked_at || null,
-      lastError: wsStatus?.cookie_last_error || null
+      lastError: wsStatus?.cookie_last_error || null,
+      zoneAGuard
     }), 200, -1);
   });
 
@@ -327,6 +333,34 @@ export async function workspacesRoutesPlugin(app) {
     const resolved = resolveWorkspacePathId(request.params?.id);
     if (resolved.response) return resolved.response;
     const targetId = resolved.id;
+    if (Number(targetId) === DEFAULT_WORKSPACE_ID) {
+      return jsonResponse({
+        success: false,
+        error: 'CANNOT_DELETE_DEFAULT_WORKSPACE',
+        code: 'CANNOT_DELETE_DEFAULT_WORKSPACE',
+        message: 'Default Workspace #1 cannot be deleted.'
+      }, 400);
+    }
+    const target = await getWorkspaceById(sql, targetId);
+    if (!target) {
+      return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${targetId} not found.` }, 404);
+    }
+    if (target.is_default || Number(target.id) === DEFAULT_WORKSPACE_ID) {
+      return jsonResponse({
+        success: false,
+        error: 'CANNOT_DELETE_DEFAULT_WORKSPACE',
+        code: 'CANNOT_DELETE_DEFAULT_WORKSPACE',
+        message: 'Default Workspace #1 cannot be deleted.'
+      }, 400);
+    }
+    if (Number(targetId) === Number(workspaceId)) {
+      return jsonResponse({
+        success: false,
+        error: 'CANNOT_DELETE_ACTIVE_WORKSPACE',
+        code: 'CANNOT_DELETE_ACTIVE_WORKSPACE',
+        message: 'Switch to another workspace before deleting the active workspace.'
+      }, 409);
+    }
     const deleted = await deleteWorkspace(sql, targetId);
     if (!deleted) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${targetId} not found.` }, 404);
     if (targetId === workspaceId) {

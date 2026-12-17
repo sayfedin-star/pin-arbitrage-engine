@@ -19,6 +19,8 @@ import {
   resolveVerifiedFolder,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { campaignNotDismissedPinSql } from '../workspaces/campaign-scope-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -27,6 +29,26 @@ import {
   parseOptionalNonNegativeInt,
   parseOptionalBoolean
 } from './folders-crud-helpers.mjs';
+
+const MIN_PRUNE_PIN_AGE_DAYS = 30;
+
+function parseOptionalNonNegativeNumber(raw, fieldName) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) {
+    throw createHttpError(400, `${fieldName} must be a non-negative number`);
+  }
+  return num;
+}
+
+function resolveValidatedMinPinAgeDays(rawValue, defaultDays = MIN_PRUNE_PIN_AGE_DAYS) {
+  const parsed = parseOptionalNonNegativeInt(rawValue, 'min_pin_age_days');
+  if (parsed === null) return defaultDays;
+  if (parsed < MIN_PRUNE_PIN_AGE_DAYS) {
+    throw createHttpError(400, `min_pin_age_days must be at least ${MIN_PRUNE_PIN_AGE_DAYS} days`);
+  }
+  return parsed;
+}
 
 export async function pinDomainToFolder(sql, folderId, domain, notes = '', { workspaceId = null, verifiedFolder = null } = {}) {
   const fid = Number(folderId);
@@ -117,7 +139,8 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
 
   const {
     keywordIds = [], scope = 'displaced', minFolderAgeDays = null, minPinAgeDays = null,
-    maxSaves = null, maxRepins = null, skipRisingVelocity = true, skip_rising_velocity,
+    maxSaves = null, maxRepins = null, maxDailyVelocity = null, max_daily_velocity,
+    skipRisingVelocity = true, skip_rising_velocity,
     workspaceId = null, _folderVerified = false, verifiedFolder = null
   } = options;
 
@@ -136,9 +159,13 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
     throw createHttpError(400, 'Invalid pruning scope. Allowed values: displaced, active, all');
   }
   const resolvedMinFolderAge = parseOptionalNonNegativeInt(minFolderAgeDays, 'min_folder_age_days');
-  const resolvedMinPinAge = parseOptionalNonNegativeInt(minPinAgeDays, 'min_pin_age_days');
+  const resolvedMinPinAge = resolveValidatedMinPinAgeDays(minPinAgeDays, MIN_PRUNE_PIN_AGE_DAYS);
   const resolvedMaxSaves = parseOptionalNonNegativeInt(maxSaves, 'max_saves');
   const resolvedMaxRepins = parseOptionalNonNegativeInt(maxRepins, 'max_repins');
+  const resolvedMaxDailyVelocity = parseOptionalNonNegativeNumber(
+    max_daily_velocity !== undefined ? max_daily_velocity : maxDailyVelocity,
+    'max_daily_velocity'
+  );
   const resolvedSkipRising = parseOptionalBoolean(skip_rising_velocity !== undefined ? skip_rising_velocity : skipRisingVelocity, true);
 
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
@@ -167,11 +194,13 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE i.folder_id = ${fid}
         AND i.workspace_id = ${wid}
+        AND ${liveMasterPinPredicateSql(sql, 'ump')}
         AND (${validKids.length === 0} OR i.keyword_id = ANY(${validKids}::int[]))
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
+        AND ${campaignNotDismissedPinSql(sql, wid, 'i.folder_id', 'ksp.pin_id')}
         AND (
           (${targetScope} = 'all') OR
           (${targetScope} = 'displaced' AND ksp.is_displaced = TRUE) OR
@@ -179,7 +208,7 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
         )
         AND (${resolvedMaxSaves === null} OR (ump.save_count IS NOT NULL AND ump.save_count <= ${resolvedMaxSaves}))
         AND (${resolvedMaxRepins === null} OR (ump.repin_count IS NOT NULL AND ump.repin_count <= ${resolvedMaxRepins}))
-        AND (${resolvedMinPinAge === null} OR ${resolvedMinPinAge <= 0} OR (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest <= NOW() - (${resolvedMinPinAge} || ' days')::interval))
+        AND (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest <= NOW() - (${resolvedMinPinAge} || ' days')::interval)
         AND (${resolvedMinFolderAge === null} OR ${resolvedMinFolderAge <= 0} OR (COALESCE(ksp.first_seen_at, i.added_at) <= NOW() - (${resolvedMinFolderAge} || ' days')::interval))
     ),
     candidate_pin_ids AS (
@@ -194,7 +223,8 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
     JOIN universal_master_pins ump_v ON ump_v.pin_id = cr.pin_id
     LEFT JOIN ws_pin_anchors pa ON pa.pin_id = cr.pin_id
     ${velocityLateralSql}
-    WHERE (${!resolvedSkipRising} OR COALESCE(ws_vel.daily_save_velocity, 0) <= 0);
+    WHERE (${!resolvedSkipRising} OR COALESCE(ws_vel.daily_save_velocity, 0) <= 0)
+      AND (${resolvedMaxDailyVelocity === null} OR COALESCE(ws_vel.daily_save_velocity, 0) <= ${resolvedMaxDailyVelocity});
   `;
 }
 
@@ -218,9 +248,13 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
     throw createHttpError(400, 'Invalid pruning scope. Allowed values: displaced, active, all');
   }
   const resolvedMinFolderAge = parseOptionalNonNegativeInt(options.min_folder_age_days ?? options.minFolderAgeDays, 'min_folder_age_days');
-  const resolvedMinPinAge = parseOptionalNonNegativeInt(options.min_pin_age_days ?? options.minPinAgeDays, 'min_pin_age_days');
+  const resolvedMinPinAge = resolveValidatedMinPinAgeDays(options.min_pin_age_days ?? options.minPinAgeDays, MIN_PRUNE_PIN_AGE_DAYS);
   const resolvedMaxSaves = parseOptionalNonNegativeInt(options.max_saves ?? options.maxSaves, 'max_saves');
   const resolvedMaxRepins = parseOptionalNonNegativeInt(options.max_repins ?? options.maxRepins, 'max_repins');
+  const resolvedMaxDailyVelocity = parseOptionalNonNegativeNumber(
+    options.max_daily_velocity !== undefined ? options.max_daily_velocity : options.maxDailyVelocity,
+    'max_daily_velocity'
+  );
   const resolvedSkipRising = parseOptionalBoolean(
     options.skip_rising_velocity !== undefined ? options.skip_rising_velocity : (options.skipRisingVelocity ?? true),
     true
@@ -229,13 +263,19 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
   const candidates = await getPruningCandidates(sql, fid, {
     keywordIds: validKids, scope: targetScope, minFolderAgeDays: resolvedMinFolderAge,
     minPinAgeDays: resolvedMinPinAge, maxSaves: resolvedMaxSaves, maxRepins: resolvedMaxRepins,
+    maxDailyVelocity: resolvedMaxDailyVelocity,
     skipRisingVelocity: resolvedSkipRising, workspaceId: wid, _folderVerified: true
   });
+
+  const uniqueAffectedPins = new Set(candidates.map((c) => String(c.pin_id || '').trim()).filter(Boolean)).size;
+  const dailyPidgetsCallsSaved = uniqueAffectedPins;
 
   if (isDryRun) {
     return {
       success: true, dry_run: true, dryRun: true,
       matched_count: candidates.length, candidates_count: candidates.length,
+      pins_affected: uniqueAffectedPins,
+      daily_pidgets_calls_saved: dailyPidgetsCallsSaved,
       sample_pins: candidates.slice(0, 30).map((pin) => ({
         ...pin,
         title: pin?.title != null ? decodeHtmlEntities(String(pin.title)) : pin?.title,
@@ -247,7 +287,10 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
         min_pin_age_days: resolvedMinPinAge, minPinAgeDays: resolvedMinPinAge,
         max_saves: resolvedMaxSaves, maxSaves: resolvedMaxSaves,
         max_repins: resolvedMaxRepins, maxRepins: resolvedMaxRepins,
-        skip_rising_velocity: resolvedSkipRising
+        max_daily_velocity: resolvedMaxDailyVelocity, maxDailyVelocity: resolvedMaxDailyVelocity,
+        skip_rising_velocity: resolvedSkipRising,
+        pins_affected: uniqueAffectedPins,
+        daily_pidgets_calls_saved: dailyPidgetsCallsSaved
       }
     };
   }
@@ -255,7 +298,8 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
   if (candidates.length === 0) {
     return {
       success: true, dry_run: false, dryRun: false, matched_count: 0,
-      candidates_count: 0, pruned_count: 0, pruned_pins: 0, untracked_campaign_pins: 0
+      candidates_count: 0, pins_affected: 0, daily_pidgets_calls_saved: 0,
+      pruned_count: 0, pruned_pins: 0, untracked_campaign_pins: 0, dismissed_pins: 0
     };
   }
 
@@ -286,6 +330,17 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
     }
 
     if (uniquePinIds.length > 0) {
+      const dismissiblePinIds = uniquePinIds.filter((pid) => /^[0-9]{10,30}$/.test(pid));
+      if (dismissiblePinIds.length > 0) {
+        await tx`
+          INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id, dismissed_source, dismissed_at)
+          SELECT ${wid}, ${fid}, pid, 'smart_pruning', NOW()
+          FROM UNNEST(${dismissiblePinIds}::text[]) AS t(pid)
+          ON CONFLICT (workspace_id, folder_id, pin_id) DO UPDATE SET
+            dismissed_source = EXCLUDED.dismissed_source,
+            dismissed_at = NOW();
+        `;
+      }
       const untrackedRows = await tx`
         DELETE FROM campaign_tracked_pins ctp
         WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid}
@@ -313,6 +368,9 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
   return {
     success: true, dry_run: false, dryRun: false,
     matched_count: uniquePairs.length, candidates_count: uniquePairs.length,
+    pins_affected: uniqueAffectedPins,
+    daily_pidgets_calls_saved: dailyPidgetsCallsSaved,
+    dismissed_pins: uniquePinIds.filter((pid) => /^[0-9]{10,30}$/.test(pid)).length,
     pruned_count: deletedCount, pruned_pins: deletedUniquePinsCount,
     untracked_campaign_pins: untrackedCampaignPins
   };

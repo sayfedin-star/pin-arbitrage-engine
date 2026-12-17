@@ -125,6 +125,7 @@ function computeSeriesGrowthPct(curr, past) {
 /**
  * Computes WoW (`len >= 2`), MoM (`len >= 5`), and YoY (`len >= 48`) percentages
  * from a Pinterest Trends weekly `counts` array.
+ * Anchors at `endIdx = len - 2` when the trailing bucket is an unclosed `0` week (`len >= 3 && arr[len - 1] === 0 && arr[len - 2] > 0`).
  */
 export function computeTrendsCurveChanges(counts = []) {
   const arr = Array.isArray(counts) ? counts : [];
@@ -132,11 +133,19 @@ export function computeTrendsCurveChanges(counts = []) {
   if (len === 0) {
     return { weekly_change: null, monthly_change: null, yearly_change: null };
   }
-  const currVal = arr[len - 1];
+  const hasTrailingUnclosedZero =
+    len >= 3 &&
+    arr[len - 1] !== null &&
+    arr[len - 1] !== undefined &&
+    arr[len - 1] !== '' &&
+    Number(arr[len - 1]) === 0 &&
+    Number(arr[len - 2]) > 0;
+  const endIdx = hasTrailingUnclosedZero ? (len - 2) : (len - 1);
+  const currVal = arr[endIdx];
   return {
-    weekly_change: len >= 2 ? computeSeriesGrowthPct(currVal, arr[len - 2]) : null,
-    monthly_change: len >= 5 ? computeSeriesGrowthPct(currVal, arr[len - 5]) : null,
-    yearly_change: len >= 48 ? computeSeriesGrowthPct(currVal, arr[0]) : null
+    weekly_change: endIdx >= 1 ? computeSeriesGrowthPct(currVal, arr[endIdx - 1]) : null,
+    monthly_change: endIdx >= 4 ? computeSeriesGrowthPct(currVal, arr[endIdx - 4]) : null,
+    yearly_change: len >= 48 && endIdx >= 47 ? computeSeriesGrowthPct(currVal, arr[0]) : null
   };
 }
 

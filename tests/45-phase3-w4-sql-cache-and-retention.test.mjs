@@ -2,7 +2,7 @@
  * tests/45-phase3-w4-sql-cache-and-retention.test.mjs
  *
  * Objective 4.1 Behavioral Suite:
- * 1. Canonical Migration 005 & CANONICAL_V6_MIGRATIONS (length 5, 0 new tables, trigram GIN indexes)
+ * 1. Canonical Migration 006 & CANONICAL_V6_MIGRATIONS (length 6, 3 new tables, pin_visual_search_cache dropped)
  * 2. Hot UI SQL acceleration contracts (Q12a/b/c, Q1a, Q2, Q3b, Q3c, Q4, Q6a, Q7, Q10, Q11a, Q11b)
  * 3. Advisory-locked domain rollup (single set_config + pg_try_advisory_xact_lock, contention skip)
  * 4. candidate_graph_nodes HOT preservation & graph-writer-normalize extraction
@@ -45,18 +45,21 @@ import { RETENTION_DEFAULTS, runTelemetryRetentionPruner } from '../scripts/lib/
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
 import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
 
-describe('45.1 Migration 005 & CANONICAL_V6_MIGRATIONS Contract', () => {
-  it('registers 005_v6_phase3_scale_and_rate_guard canonically and enforces LF-only 0-new-table DDL', async () => {
-    assert.equal(CANONICAL_V6_MIGRATIONS.length, 5);
+describe('45.1 Migration 005/006 & CANONICAL_V6_MIGRATIONS Contract', () => {
+  it('registers 005 and 006 canonically and enforces LF-only DDL', async () => {
+    assert.equal(CANONICAL_V6_MIGRATIONS.length, 6);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS[4], { version: '005', name: 'v6_phase3_scale_and_rate_guard' });
+    assert.deepEqual(CANONICAL_V6_MIGRATIONS[5], { version: '006', name: 'v6_campaign_kernels_and_serp_history' });
 
     const appliedMap = new Map(CANONICAL_V6_MIGRATIONS.map((m) => [m.version, { version: m.version, name: m.name }]));
     assert.equal(isAppliedMapCanonicalV6(appliedMap), true);
 
     const files = getMigrationFiles();
-    assert.equal(files.length, 5);
+    assert.equal(files.length, 6);
     const mig005 = files[4];
+    const mig006 = files[5];
     assert.equal(mig005.filename, '005_v6_phase3_scale_and_rate_guard.sql');
+    assert.equal(mig006.filename, '006_v6_campaign_kernels_and_serp_history.sql');
 
     const raw = await loadMigrationBytes('005_v6_phase3_scale_and_rate_guard.sql');
     assert.equal(raw.filter((b) => b === 13).length, 0, '005 must have 0 CR bytes');
@@ -297,7 +300,7 @@ describe('45.5 Batched Telemetry Retention Pruner & Global-Sweep Gating', () => 
   it('prunes in LIMIT batches while strictly preserving Day-1 MIN(recorded_date) baseline and runs ONLY on global sweep', async () => {
     assert.equal(RETENTION_DEFAULTS.batchSize, 5000);
     assert.equal(RETENTION_DEFAULTS.pdmRetentionDays, 95);
-    assert.equal(RETENTION_DEFAULTS.visualCacheBatchLimit, 10_000);
+    assert.equal('visualCacheBatchLimit' in RETENTION_DEFAULTS, false);
 
     let pdmBatchCalls = 0;
     const pruneSql = createMockSql((q) => {

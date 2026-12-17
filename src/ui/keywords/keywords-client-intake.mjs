@@ -12,8 +12,9 @@ export function getKeywordsClientIntakeMembers() {
             related_pins: Boolean(et.related_pins?.enabled ?? et.related?.enabled),
             ...(alwaysIncludeHomeFeed || et.home_feed !== undefined ? { home_feed: Boolean(et.home_feed?.enabled) } : {})
           };
+          const firstFolderId = Array.isArray(this.folders) && this.folders.length > 0 && this.folders[0]?.id ? String(this.folders[0].id) : '';
           return {
-            folder_id: this.activeFolderId ? String(this.activeFolderId) : '',
+            folder_id: this.activeFolderId ? String(this.activeFolderId) : firstFolderId,
             serp_top_n: Math.min(100, Math.max(5, defaultTopN || 25)),
             trackingMode: 'newborn_and_serp',
             run_expansion: true,

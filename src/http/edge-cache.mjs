@@ -23,8 +23,7 @@ export function mapEdgePrefixToRegistryScopes(prefix) {
   if (clean.startsWith('domains')) return ['domains'];
   if (clean.startsWith('creators') || clean.startsWith('pinarchive')) return ['creators'];
   if (clean.startsWith('search:autocomplete') || clean.startsWith('search')) return ['search'];
-  if (clean.startsWith('pins') || clean.startsWith('pin:')) return ['pins', 'visual_lens'];
-  if (clean.startsWith('visual')) return ['visual_lens'];
+  if (clean.startsWith('pins') || clean.startsWith('pin:')) return ['pins'];
   if (clean.startsWith('keywords')) return ['keywords'];
   if (clean.startsWith('folders')) return ['folders'];
   if (clean.startsWith('pulse')) return ['pulse'];

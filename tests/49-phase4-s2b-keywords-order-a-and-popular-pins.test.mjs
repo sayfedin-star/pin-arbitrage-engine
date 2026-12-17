@@ -55,14 +55,18 @@ describe('49A. Keyword Studio 3-Tab Order A SSR Structure, Legacy Deep-Links & S
       assert.ok(html.includes('id="keyword-taxonomy-studio"') && html.includes('Include Related Pins in Scope'), 'Tab 3 must render unified Master-Detail Taxonomy Studio');
       assert.ok(html.includes('Switch Keyword') && html.includes('extractSelectedPinsRelated()'), 'Must render Switch Keyword selector and bulk Extract Related Pins toolbar');
 
-      // Unified Order A vertical sequence inside Tab 3
-      const idxR1 = html.indexOf('52-Week Interest Over Time');
-      const idxR1Aud = html.indexOf('Audience Age &amp; Gender');
+      // Locked 4-block vertical sequence inside Tab 3:
+      // 1. Taxonomy Studio -> 2. Freshness + Dominance -> 3. Trends + Audience -> 4. Popular Pins
       const idxStudio = html.indexOf('id="keyword-taxonomy-studio"');
-      const idxPop = html.indexOf('Official 9-Pin Popular Pins');
       const idxFresh = html.indexOf('Page-1 Freshness &amp; Saves Benchmarks');
       const idxDom = html.indexOf('Domain &amp; Creator Dominance');
-      assert.ok(idxR1 > 0 && idxR1 < idxR1Aud && idxR1Aud < idxStudio && idxStudio < idxPop && idxPop < idxFresh && idxFresh < idxDom, 'Tab 3 must render in unified Master-Detail sequence');
+      const idxR1 = html.indexOf('52-Week Interest Over Time');
+      const idxR1Aud = html.indexOf('Audience Age &amp; Gender');
+      const idxPop = html.indexOf('>Popular Pins<');
+      assert.ok(
+        idxStudio > 0 && idxStudio < idxFresh && idxFresh < idxDom && idxDom < idxR1 && idxR1 < idxR1Aud && idxR1Aud < idxPop,
+        'Tab 3 must render in locked 4-block order: Taxonomy Studio -> Benchmarks+Dominance -> Trends+Audience -> Popular Pins'
+      );
     }
 
     const rig = createKwRig();
@@ -370,7 +374,10 @@ describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted 
     const promotedSql = createMockSql((q) => {
       if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM keyword_folders/i.test(q)) return [{ id: 9, workspace_id: 1, name: 'Lunch Ops', metadata: {} }];
-      if (/FROM keyword_serp_promoted_pins kspp|JOIN keyword_serp_promoted_pins kspp/i.test(q)) {
+      if (/unfiltered_total/i.test(q)) {
+        return [{ unfiltered_total: 2, active_count: 1, unique_advertisers: 2, keywords_with_ads: 2, filtered_total: 2, domain_options: ['bentoco.example', 'extad.example'], keyword_options: ['easy lunch ideas'] }];
+      }
+      if (/FROM promoted_page kspp/i.test(q) || (/FROM keyword_serp_promoted_pins kspp/i.test(q) && !/scoped_raw/i.test(q))) {
         assert.ok(q.includes('LEFT JOIN universal_master_pins ump'), 'Must LEFT JOIN universal_master_pins for dossier telemetry');
         return [
           {

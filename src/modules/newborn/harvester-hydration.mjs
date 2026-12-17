@@ -6,6 +6,7 @@
  */
 
 import { Semaphore, sleepAbortable } from '../../utils.mjs';
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   resolveCanonicalDeletedStatus,
   tombstoneMasterPins
@@ -99,7 +100,7 @@ export async function runPinHydrationBatch(
         const deletedStatus = resolveCanonicalDeletedStatus(hyd, {
           prevStatus: existingCand?.metadata?.deleted_status || null
         });
-        const delPatch = { is_deleted: true, deleted_status: deletedStatus, deleted_at: deletedAt };
+        const delPatch = { pin_status: deletedStatus, is_deleted: true, deleted_status: deletedStatus, deleted_at: deletedAt };
         const existingDeletedAt = typeof existingCand?.metadata?.deleted_at === 'string' && existingCand.metadata.deleted_at.trim()
           ? existingCand.metadata.deleted_at.trim()
           : '';
@@ -331,7 +332,7 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
     .map((c) => candidateMap.get(c.pin_id))
     .filter(Boolean)
     .filter((c) => {
-      if (c.is_deleted === true || c.metadata?.is_deleted === true) return false;
+      if (isPinTombstoned(c)) return false;
       const stage1Satisfied = isStage1AnnotationCheckSatisfied({
         visualAnnotations: c.visual_annotations,
         metadata: c.metadata,

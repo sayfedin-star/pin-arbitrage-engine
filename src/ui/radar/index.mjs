@@ -53,12 +53,12 @@ function renderRadarPulsePanelHtml() {
                     <td class="px-4 py-3 max-w-lg">
                       <div class="flex items-start gap-3">
                         <template x-if="safeImg(p.image_url)">
-                          <a :href="'/pin/' + encodeURIComponent(p.pin_id)" class="shrink-0 block rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                          <a :href="pinDossierHref(p)" class="shrink-0 block rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                             <img :src="safeImg(p.image_url)" alt="" loading="lazy" referrerpolicy="no-referrer" class="w-10 h-12 object-cover" />
                           </a>
                         </template>
                         <div class="min-w-0 space-y-1">
-                          <a :href="'/pin/' + encodeURIComponent(p.pin_id)" class="font-semibold pae-text hover:underline line-clamp-2 rounded" x-text="decodeTitle(p.title) || ('Pin #' + p.pin_id)"></a>
+                          <a :href="pinDossierHref(p)" class="font-semibold pae-text hover:underline line-clamp-2 rounded" x-text="decodeTitle(p.title) || ('Pin #' + p.pin_id)"></a>
                           <div class="flex items-center gap-1.5 flex-wrap text-[11px] pae-num">
                             <template x-if="pinKeywordSlug(p)">
                               <a :href="pinKeywordHref(p)" class="font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:underline truncate max-w-[220px] rounded" x-text="pinKeywordLabel(p)"></a>
@@ -122,7 +122,7 @@ function renderRadarPulsePanelHtml() {
                                 <span class="${pillCls} truncate max-w-[150px]" x-text="ann"></span>
                               </template>
                               <template x-if="pinUnloadedAnnotationsCount(p) > 0">
-                                <a :href="'/pin/' + encodeURIComponent(p.pin_id)" class="text-[10px] font-mono pae-muted hover:underline" x-text="'+' + pinUnloadedAnnotationsCount(p) + ' more in dossier'"></a>
+                                <a :href="pinDossierHref(p)" class="text-[10px] font-mono pae-muted hover:underline" x-text="'+' + pinUnloadedAnnotationsCount(p) + ' more in dossier'"></a>
                               </template>
                             </div>
                           </template>
@@ -132,15 +132,15 @@ function renderRadarPulsePanelHtml() {
                     <td class="px-4 py-3 align-top">
                       <div class="flex flex-col gap-1 items-start">
                         <template x-if="pinExternalDomain(p)">
-                          <a :href="'/domains/' + encodeURIComponent(pinExternalDomain(p))" class="font-mono font-medium pae-text hover:underline truncate max-w-[180px] rounded" x-text="pinExternalDomain(p)"></a>
+                          <a :href="pinDomainHref(pinExternalDomain(p))" class="font-mono font-medium pae-text hover:underline truncate max-w-[180px] rounded" x-text="pinExternalDomain(p)"></a>
                         </template>
                         <template x-if="!pinExternalDomain(p)">
-                          <a href="/domains/uploaded%20by%20user" class="font-mono pae-muted hover:underline rounded">uploaded by user</a>
+                          <a :href="pinDomainHref('uploaded by user')" class="font-mono pae-muted hover:underline rounded">uploaded by user</a>
                         </template>
                         <div class="flex items-center gap-1.5 flex-wrap">
                           <span class="${pillCls} font-mono" title="Creation method" x-text="formatCreationMethodLabel(p)"></span>
                           <template x-if="cleanHandle(p.creator_username)">
-                            <a :href="'/creators/@' + encodeURIComponent(cleanHandle(p.creator_username))" class="font-mono text-[10px] pae-muted hover:text-slate-900 dark:hover:text-slate-100 hover:underline truncate max-w-[140px] rounded" x-text="'@' + cleanHandle(p.creator_username)"></a>
+                            <a :href="pinCreatorHref(p)" class="font-mono text-[10px] pae-muted hover:text-slate-900 dark:hover:text-slate-100 hover:underline truncate max-w-[140px] rounded" x-text="'@' + cleanHandle(p.creator_username)"></a>
                           </template>
                         </div>
                       </div>

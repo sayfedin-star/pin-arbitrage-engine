@@ -11,7 +11,7 @@ import {
 } from '../../lib/live-pin-sql.mjs';
 import { isTaxonomyCandidateDue } from './taxonomy-due-policy.mjs';
 
-export function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan }) {
+export function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan, includeStandalone: _ignoredIncludeStandalone = false }) {
   const hasExp = plan.presence?.hasExpansions !== false;
   if (fid !== null) {
     const base = sql`(SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid})`;
@@ -41,17 +41,8 @@ export function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan }) {
       );
     }
   }
-  if (plan.includeStandalone) {
-    if (!Array.isArray(plan.standaloneKeywordIds) || plan.standaloneKeywordIds.length > 0) {
-      parts.push(Array.isArray(plan.standaloneKeywordIds)
-        ? (plan.standaloneKeywordIds.length === 1
-          ? sql`(SELECT tk.keyword AS term, ${wsDays}::int AS eff_days FROM tracked_keywords tk WHERE tk.id = ${plan.standaloneKeywordIds[0]})`
-          : sql`(SELECT tk.keyword AS term, ${wsDays}::int AS eff_days FROM tracked_keywords tk WHERE tk.id = ANY(${plan.standaloneKeywordIds}::int[]))`)
-        : sql`(SELECT tk.keyword AS term, ${wsDays}::int AS eff_days FROM workspace_keywords wk JOIN tracked_keywords tk ON tk.id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id))`);
-    }
-    if (hasExp) {
-      parts.push(sql`(SELECT ke.expanded_term AS term, ${wsDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')`);
-    }
+  if (plan.includeStandalone && hasExp) {
+    parts.push(sql`(SELECT ke.expanded_term AS term, ${wsDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')`);
   }
   let unionSql = parts.length > 0 ? parts[0] : sql`(SELECT NULL::varchar(255) AS term, ${wsDays}::int AS eff_days WHERE FALSE)`;
   for (let i = 1; i < parts.length; i += 1) unionSql = sql`${unionSql} UNION ALL ${parts[i]}`;
@@ -62,7 +53,9 @@ export function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan }) {
 
 export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScopeDays, plan, tagSlugSql, sampleLimit = null, surface = 'all' }) {
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const pinLiveGuardSql = surface === 'active_serp' ? sql` AND ${livePinSql}` : sql``;
+  const pinLiveGuardSql = surface === 'active_serp'
+    ? sql` AND ${livePinSql}`
+    : sql` AND (${livePinSql} OR (ump.pin_status IN ('archived_404', 'deleted_404') AND jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 0))`;
   const umpRawAnnSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
   const dvaRawAnnSql = rawJsonbAnnotationTermsSql(sql, 'dva.va');
   const uniqueDays = Array.from(new Set(annScopeDays.map((d) => Number(d) || plan.minAnnMappedDays)));
@@ -79,7 +72,7 @@ export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, 
         FROM distinct_scope_pins dsp
         JOIN universal_master_pins ump ON ump.pin_id = dsp.pin_id
         CROSS JOIN LATERAL ${umpRawAnnSql} AS tag_txt
-        WHERE ump.is_repin IS NOT TRUE${pinLiveGuardSql}
+        WHERE TRUE${pinLiveGuardSql}
           AND ump.visual_annotations IS NOT NULL AND pg_column_size(ump.visual_annotations) > 8
           AND tag_txt.term IS NOT NULL AND LENGTH(BTRIM(tag_txt.term)) >= 2
       ),
@@ -127,7 +120,7 @@ export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, 
       SELECT ump.visual_annotations AS va${vaExtraColSql}
       FROM distinct_scoped_pins sp
       JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-      WHERE ump.is_repin IS NOT TRUE${pinLiveGuardSql}
+      WHERE TRUE${pinLiveGuardSql}
         AND ump.visual_annotations IS NOT NULL AND pg_column_size(ump.visual_annotations) > 8
       GROUP BY ump.visual_annotations
     ),

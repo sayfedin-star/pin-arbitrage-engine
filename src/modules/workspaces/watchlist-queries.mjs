@@ -53,10 +53,11 @@ async function queryWatchlistPinVelocities(sql, wid, rawRows) {
     ${pinAnchorsCte}
     SELECT
       ump.pin_id,
-      ws_vel.daily_save_velocity,
-      ws_vel.daily_repin_velocity,
-      ws_vel.delta_saves_24h,
-      ws_vel.delta_repins_24h
+      ump.pin_status,
+      CASE WHEN ump.pin_status = 'live' THEN ws_vel.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+      CASE WHEN ump.pin_status = 'live' THEN ws_vel.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
+      CASE WHEN ump.pin_status = 'live' THEN ws_vel.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+      CASE WHEN ump.pin_status = 'live' THEN ws_vel.delta_repins_24h ELSE NULL END AS delta_repins_24h
     FROM wl_pin_ids wp
     JOIN universal_master_pins ump ON ump.pin_id = wp.pin_id
     LEFT JOIN wl_pin_anchors wpa ON wpa.pin_id = ump.pin_id
@@ -276,6 +277,7 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         cp.id AS competitor_id, cp.display_name AS creator_display_name, cp.avatar_url AS creator_avatar_url,
         cp.website_url AS creator_website_url, cp.metadata AS creator_metadata,
         cp.activity_status AS creator_activity_status, cp.last_synced_at AS creator_last_synced_at,
+        cp.profile_status AS creator_profile_status, cp.deleted_at AS creator_deleted_at,
         cp.follower_count AS creator_follower_count,
         cp.monthly_reach AS creator_monthly_reach, cp.profile_views AS creator_profile_views, cp.total_pins AS creator_total_pins,
         CASE
@@ -293,6 +295,8 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         cp.delta_pins_24h AS creator_delta_pins_24h,
         cp.delta_boards_24h AS creator_delta_boards_24h,
         (ump.pin_id IS NOT NULL) AS pin_has_dossier,
+        ump.pin_status AS pin_status,
+        ump.deleted_at AS pin_deleted_at,
         ump.title AS pin_title,
         ump.image_url AS pin_image_url,
         ump.save_count AS pin_save_count,

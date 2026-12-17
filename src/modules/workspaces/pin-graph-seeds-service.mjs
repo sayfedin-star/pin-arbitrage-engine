@@ -3,8 +3,8 @@
  *
  * Layer-4 service split from `workspaces/tracking.mjs` managing `campaign_pin_graph_seeds`.
  * Unifies explicit manual campaign graph seeds with automatic crawled `cluster_seeds` linked
- * to the campaign's pins (normalizing leading `seed:` prefixes 1:1 with unified counts),
- * always hydrates full master-pin metadata even when queued, and auto-upgrades manual status
+ * to the campaign's pins (storing pure numeric `10..30`-digit Snowflake `pin_id`s 1:1 with
+ * unified counts), always hydrates full master-pin metadata even when queued, and auto-upgrades manual status
  * to `'crawled'` whenever `cluster_seeds` confirms a completed crawl timestamp.
  */
 
@@ -115,8 +115,8 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
   // Defensive JS-side normalization & deduplication (guarantees 1:1 parity even on mock SQL rows)
   const deduped = new Map();
   for (const r of (Array.isArray(rows) ? rows : [])) {
-    const cleanPinId = String(r?.seed_pin_id || '').trim().replace(/^seed:/i, '').trim();
-    if (!cleanPinId) continue;
+    const cleanPinId = String(r?.seed_pin_id || '').trim();
+    if (!/^[0-9]{10,30}$/.test(cleanPinId)) continue;
     const isManual = r?.is_manual !== undefined && r?.is_manual !== null
       ? Boolean(r.is_manual)
       : String(r?.seed_origin || '').trim().toLowerCase() !== 'automatic';
@@ -175,7 +175,7 @@ export async function addCampaignPinGraphSeeds(sql, { folderId, workspaceId, pin
   const cleanPinIds = Array.from(
     new Set(
       (Array.isArray(pinIds) ? pinIds : [pinIds])
-        .map((id) => String(id || '').trim().replace(/^seed:/i, '').trim())
+        .map((id) => String(id || '').trim())
         .filter((id) => /^[0-9]{10,30}$/.test(id))
     )
   ).sort((a, b) => a.localeCompare(b));
@@ -231,7 +231,10 @@ export async function removeCampaignPinGraphSeed(sql, { folderId, workspaceId, p
   await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanPinId = String(pinId || '').trim().replace(/^seed:/i, '').trim();
+  const cleanPinId = String(pinId || '').trim();
+  if (!/^[0-9]{10,30}$/.test(cleanPinId)) {
+    return { removed: 0, reaped_cluster_seed: false, seed_pin_id: cleanPinId };
+  }
 
   const out = await runInTx(sql, async (tx) => {
     await tx`SELECT pin_id FROM cluster_seeds WHERE pin_id = ${cleanPinId} FOR UPDATE;`;
@@ -240,7 +243,7 @@ export async function removeCampaignPinGraphSeed(sql, { folderId, workspaceId, p
       DELETE FROM campaign_pin_graph_seeds
       WHERE folder_id = ${fid}
         AND workspace_id = ${wid}
-        AND seed_pin_id IN (${cleanPinId}, ${`seed:${cleanPinId}`})
+        AND seed_pin_id = ${cleanPinId}
       RETURNING seed_pin_id;
     `;
     const removed = Array.isArray(deleted) ? deleted.length : 0;

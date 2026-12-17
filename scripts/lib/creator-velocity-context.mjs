@@ -291,6 +291,14 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       total_boards = GREATEST(cp.total_boards, COALESCE(u.total_boards, 0)), delta_boards_24h = u.delta_boards_24h, boards_delta_7d = u.boards_delta_7d,
       follower_count = CASE WHEN u.follower_count > 0 THEN u.follower_count ELSE cp.follower_count END,
       following_count = GREATEST(cp.following_count, COALESCE(u.following_count, 0)),
+      profile_status = CASE
+        WHEN COALESCE(u.meta_update->>'profile_status', '') = 'personal' THEN 'personal'
+        ELSE 'active'
+      END,
+      deleted_at = CASE
+        WHEN COALESCE(u.meta_update->>'profile_status', '') = 'removed_404' THEN cp.deleted_at
+        ELSE NULL
+      END,
       activity_status = COALESCE(NULLIF(u.activity_status, ''), cp.activity_status),
       metadata = ((CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END) - 'profile_status') || (CASE WHEN jsonb_typeof(u.meta_update) = 'object' THEN u.meta_update ELSE '{}'::jsonb END),
       last_synced_at = NOW(), updated_at = NOW()

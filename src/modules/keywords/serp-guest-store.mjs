@@ -40,12 +40,14 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
       INSERT INTO keyword_serp_positions (
         workspace_id, keyword_id, pin_id,
         rank_position, guest_rank_position, prev_guest_rank_position, last_known_guest_rank,
+        best_guest_rank, best_guest_rank_at,
         guest_seen_count, guest_first_seen_at, guest_last_seen_at,
         is_displaced, displaced_date, crawled_at, updated_at
       )
       SELECT
         ${workspaceId}, ${keywordId}, u.pin_id,
         NULL, u.guest_rank_position, u.guest_rank_position, u.guest_rank_position,
+        u.guest_rank_position, NOW(),
         1, NOW(), NOW(),
         FALSE, NULL, NOW(), NOW()
       FROM jsonb_to_recordset(${jsonbParam(tx, dedupResolved)}) AS u(
@@ -71,6 +73,15 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
         END,
         guest_rank_position = EXCLUDED.guest_rank_position,
         last_known_guest_rank = EXCLUDED.guest_rank_position,
+        best_guest_rank = CASE
+          WHEN keyword_serp_positions.best_guest_rank IS NULL THEN EXCLUDED.best_guest_rank
+          ELSE LEAST(keyword_serp_positions.best_guest_rank, EXCLUDED.best_guest_rank)
+        END,
+        best_guest_rank_at = CASE
+          WHEN keyword_serp_positions.best_guest_rank IS NULL OR EXCLUDED.best_guest_rank < keyword_serp_positions.best_guest_rank
+          THEN NOW()
+          ELSE keyword_serp_positions.best_guest_rank_at
+        END,
         guest_seen_count = CASE
           WHEN keyword_serp_positions.guest_last_seen_at IS NULL
             OR (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date

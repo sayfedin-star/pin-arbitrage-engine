@@ -88,7 +88,7 @@ export function getFoldersClientCoreMembers() {
 
         getPromotedHref(ad) {
           if (!ad) return '#';
-          if (this.isPromotedDossier(ad)) return '/pin/' + encodeURIComponent(ad.pin_id) + '?folder_id=' + encodeURIComponent(this.activeFolderId || '');
+          if (this.isPromotedDossier(ad)) return this.pinHref(ad.pin_id);
           const fallbackPin = this.isValidPinId(ad.pin_id) ? ('https://www.pinterest.com/pin/' + encodeURIComponent(ad.pin_id) + '/') : '';
           return this.safeUrl(ad.external_href || ad.destination_url || fallbackPin);
         },
@@ -163,6 +163,16 @@ export function getFoldersClientCoreMembers() {
         switchRoom(room, opts = {}) {
           const raw = String(room || 'crossover').trim().toLowerCase();
           const target = raw === 'settings' ? 'settings' : (raw === 'taxonomy' ? 'taxonomy' : ((raw === 'promoted' || raw === 'promoted-ads') ? 'promoted' : 'crossover'));
+          if (this.activeFolderId && typeof document !== 'undefined') {
+            const hasSettingsDom = Boolean(document.getElementById('room5-folder-name'));
+            const hasStudioDom = Boolean(document.getElementById('pins-table-section'));
+            const needsFullNav = (target === 'settings' && !hasSettingsDom) || (target !== 'settings' && !hasStudioDom);
+            if (needsFullNav && typeof window !== 'undefined' && window.location) {
+              const suffix = target === 'promoted' ? '/promoted-ads' : (target === 'taxonomy' ? '/taxonomy' : (target === 'settings' ? '/settings' : ''));
+              window.location.assign('/campaigns/' + encodeURIComponent(this.activeFolderId) + suffix + (typeof opts.query === 'string' ? opts.query : ''));
+              return;
+            }
+          }
           this.currentRoom = target;
           if (opts.pushState !== false && this.activeFolderId && typeof window !== 'undefined' && window.history && typeof window.history.pushState === 'function') {
             const suffix = target === 'promoted' ? '/promoted-ads' : (target === 'taxonomy' ? '/taxonomy' : (target === 'settings' ? '/settings' : ''));

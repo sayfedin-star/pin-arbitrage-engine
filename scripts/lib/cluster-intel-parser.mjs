@@ -25,7 +25,7 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
   if (!pin || typeof pin !== 'object') return null;
 
   const candidatePinId = String(pin.id || pin.pin_id || '').trim();
-  if (!candidatePinId || candidatePinId === String(seedPinId) || candidatePinId.startsWith('-') || !/^\d+$/.test(candidatePinId)) {
+  if (!candidatePinId || candidatePinId === String(seedPinId) || candidatePinId.startsWith('-') || !/^\d{10,30}$/.test(candidatePinId)) {
     return null;
   }
 
@@ -296,7 +296,7 @@ export function extractPinsFromEntity(item) {
   const attachMeta = (p) => {
     if (p && typeof p === 'object' && !isContainerOrHeader(p)) {
       const pId = String(p.id || p.pin_id || '').trim();
-      if (pId && !pId.startsWith('-') && /^\d+$/.test(pId)) {
+      if (pId && !pId.startsWith('-') && /^\d{10,30}$/.test(pId)) {
         if (!p._parent_module && moduleMarker) p._parent_module = moduleMarker;
         pins.push(p);
       }
@@ -308,7 +308,7 @@ export function extractPinsFromEntity(item) {
   if (Array.isArray(item.items)) for (const p of item.items) attachMeta(p);
 
   const rawId = String(item.id || item.pin_id || '').trim();
-  if (!isContainerOrHeader(item) && rawId && !rawId.startsWith('-') && /^\d+$/.test(rawId)) {
+  if (!isContainerOrHeader(item) && rawId && !rawId.startsWith('-') && /^\d{10,30}$/.test(rawId)) {
     const hasMedia = Boolean(item.images || item.videos || item.story_pin_data || item.image_large_url || item.image_medium_url);
     if (item.type === 'pin' || hasMedia) attachMeta(item);
   }

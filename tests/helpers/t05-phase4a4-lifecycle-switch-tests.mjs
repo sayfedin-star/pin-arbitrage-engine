@@ -44,21 +44,27 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
     assert.equal((await postKw({ keyword: '   ' })).statusCode, 400);
   });
 
-  // 2. V6 symmetric workspace_keywords: WS2 with 0 folders succeeds on POST /api/keywords by registering into workspace_keywords
+  // 2. Session 2 CAMPAIGN_REQUIRED: POST /api/keywords without folder_id/new_folder_name returns 400 CAMPAIGN_REQUIRED (0 writes); new_folder_name creates & links campaign
   const ws2NoFolderSql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return TWO_WS;
+    if (/INSERT INTO keyword_folders/i.test(q)) return [{ id: 702, name: 'WS2 Auto Camp', workspace_id: 2, metadata: {} }];
     if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 502, keyword: 'orphan ws2 kw', canonical_keyword: 'orphan-ws2-kw', category: 'General' }];
     if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 503 }];
     return [];
   });
   await withApp({ sql: ws2NoFolderSql, env: GH_ENV }, async (app) => {
-    const noFolder200 = await withMockedGlobalFetch(
+    const noCamp400 = await app.inject({ method: 'POST', url: '/api/keywords', headers: wsHeaders(2), payload: JSON.stringify({ keyword: 'orphan ws2 kw' }) });
+    assert.deepEqual([noCamp400.statusCode, noCamp400.json().code], [400, 'CAMPAIGN_REQUIRED']);
+    assert.equal(ws2NoFolderSql.calls.filter((c) => /INSERT INTO tracked_keywords|INSERT INTO workspace_keywords/i.test(c.sql)).length, 0);
+
+    const newCamp200 = await withMockedGlobalFetch(
       async () => new Response(null, { status: 204 }),
-      () => app.inject({ method: 'POST', url: '/api/keywords', headers: wsHeaders(2), payload: JSON.stringify({ keyword: 'orphan ws2 kw' }) })
+      () => app.inject({ method: 'POST', url: '/api/keywords', headers: wsHeaders(2), payload: JSON.stringify({ keyword: 'orphan ws2 kw', new_folder_name: 'WS2 Auto Camp' }) })
     );
-    assert.equal(noFolder200.statusCode, 200);
-    assert.equal(noFolder200.json().folder_id, null, 'POST /api/keywords without folder_id must stay ungrouped (0 oldest-folder auto-link)');
+    assert.equal(newCamp200.statusCode, 200);
+    assert.equal(newCamp200.json().folder_id, 702);
     assert.ok(ws2NoFolderSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(2)));
+    assert.ok(ws2NoFolderSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(702)));
   });
 
   // 3. Existing WS1 keyword added by WS2 -> 0 tracked_keywords mutations, strips private fields, links workspace_keywords & WS2 folder_items
@@ -232,11 +238,15 @@ export async function runPhase4A4FleetIntakeFidelityTests() {
     }
     return [];
   });
+  await assert.rejects(
+    () => runModularKeywordIntake(intakeSql, { workspaceId: 2, keywords: ['uk tea set'], country: 'GB', run_expansion: false, run_serp: true, env: GH_ENV }),
+    (err) => err?.status === 400 && err?.code === 'CAMPAIGN_REQUIRED'
+  );
   const intakeOut = await withMockedGlobalFetch(
     async () => new Response(null, { status: 204 }),
-    () => runModularKeywordIntake(intakeSql, { workspaceId: 2, keywords: ['uk tea set'], country: 'GB', run_expansion: false, run_serp: true, env: GH_ENV })
+    () => runModularKeywordIntake(intakeSql, { workspaceId: 2, folderId: 202, keywords: ['uk tea set'], country: 'GB', run_expansion: false, run_serp: true, env: GH_ENV })
   );
-  assert.equal(intakeOut.folder_id, null, 'V6 WS2 intake without folder_id keeps standalone workspace_keywords without auto-attaching random folder');
+  assert.equal(intakeOut.folder_id, 202, 'runModularKeywordIntake links explicitly supplied campaign folderId');
   assert.deepEqual(stampedMetadata, { intake_ws_2: { country: 'GB', run_expansion: false } });
 
   // 2. Stage 0 reads intake_ws_2 -> skips expansion when run_expansion=false; runs with country='GB' when run_expansion=true

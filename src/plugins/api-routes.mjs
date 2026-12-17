@@ -72,10 +72,8 @@ const FLEET_ROUTABLE_NEWBORN_PATHS = new Set([
 function isPinterestOutboundProxyGet(method, pathname) {
   if (method !== 'GET') return false;
   return (
-    pathname === '/api/keywords/visual-search' ||
     pathname === '/api/urls/global-saves' ||
     pathname === '/api/pins/resolve-shortlink' ||
-    /^\/api\/pins\/[^/]+\/annotations-intel$/.test(pathname) ||
     /^\/api\/boards\/[^/]+\/sections$/.test(pathname) ||
     /^\/api\/creators\/[^/]+\/latest-pins$/.test(pathname) ||
     /^\/api\/creators\/[^/]+\/boards\/[^/]+\/latest-pins$/.test(pathname) ||

@@ -82,20 +82,14 @@ export async function runWave2bClientRevalidationAndBootstrapTests() {
 
   const pinApp = pinRig.appInstance;
   await pinApp.loadDossier(false);
-  await pinApp.loadAnnotationsIntel(false);
 
   const normalDossierCall = pinCalls.find((c) => c.url === '/api/pins/900000001234');
-  const normalIntelCall = pinCalls.find((c) => c.url === '/api/pins/900000001234/annotations-intel');
   assert.ok(normalDossierCall, 'Normal loadDossier() must call /api/pins/:id with 0 _ts/_t query params');
-  assert.ok(normalIntelCall, 'Normal loadAnnotationsIntel() must call /annotations-intel with 0 _ts/_t query params');
-  for (const c of [normalDossierCall, normalIntelCall]) {
-    assert.equal(/[?&](?:_ts|_t|refresh)=/i.test(c.url), false, `Normal Pin Dossier read must emit 0 cache-busters: ${c.url}`);
-    assert.notEqual(c.cache, 'no-store', `Normal Pin Dossier read must NOT pass cache: 'no-store'`);
-    assert.equal(c.headers['cache-control'], undefined, 'Normal Pin Dossier read must emit 0 Cache-Control header');
-    assert.equal(c.headers.pragma, undefined, 'Normal Pin Dossier read must emit 0 Pragma header');
-  }
+  assert.equal(/[?&](?:_ts|_t|refresh)=/i.test(normalDossierCall.url), false, `Normal Pin Dossier read must emit 0 cache-busters: ${normalDossierCall.url}`);
+  assert.notEqual(normalDossierCall.cache, 'no-store', `Normal Pin Dossier read must NOT pass cache: 'no-store'`);
+  assert.equal(normalDossierCall.headers['cache-control'], undefined, 'Normal Pin Dossier read must emit 0 Cache-Control header');
+  assert.equal(normalDossierCall.headers.pragma, undefined, 'Normal Pin Dossier read must emit 0 Pragma header');
   assert.equal(Object.isFrozen(pinApp.dossier.trajectory.daily_rows), true, 'Pin Dossier daily_rows must be frozen');
-  assert.equal(Object.isFrozen(pinApp.annotationsIntelData.annotations), true, 'Pin Dossier annotations must be frozen');
 
   // Concurrent boot components share folders bootstrap idempotently (0 /api/folders?lite=true requests)
   await pinApp.openV4CampaignModal();
@@ -108,12 +102,6 @@ export async function runWave2bClientRevalidationAndBootstrapTests() {
   assert.equal(pinRig.win.PAE.getBootstrapSlice('folders'), null, 'Manual loadDossier(true) must invalidate bootstrap');
   const forceDossierCall = pinCalls.find((c) => c.url.startsWith('/api/pins/900000001234?') && c.url.includes('refresh=true'));
   assert.ok(forceDossierCall && forceDossierCall.cache === 'no-store' && forceDossierCall.headers['cache-control'] === 'no-cache');
-
-  pinRig.win.__PAE_SSR_BOOTSTRAP__ = { v: 1, workspace_id: 1, slices: { folders: { success: true, folders: [{ id: 7, name: 'Restored' }] } } };
-  await pinApp.loadAnnotationsIntel(true);
-  assert.equal(pinRig.win.PAE.getBootstrapSlice('folders'), null, 'Manual loadAnnotationsIntel(true) must invalidate bootstrap');
-  const forceIntelCall = pinCalls.find((c) => c.url.includes('/annotations-intel?') && c.url.includes('refresh=true'));
-  assert.ok(forceIntelCall && forceIntelCall.cache === 'no-store' && forceIntelCall.headers['cache-control'] === 'no-cache');
 
   // 2. Domains normal loadDomains() vs manual refreshDomains() hygiene
   const domCalls = [];

@@ -14,7 +14,7 @@ import { getDashboardHtml } from '../../src/ui/dashboard/index.mjs';
 import { getKeywordsPageHtml } from '../../src/ui/keywords/index.mjs';
 import { getDomainsPageHtml } from '../../src/ui/domains/index.mjs';
 import { getPinDetailPageHtml } from '../../src/ui/pin-details/index.mjs';
-import { getCampaignFoldersPageHtml } from '../../src/ui/folders/index.mjs';
+import { getCampaignFoldersPageHtml, getCampaignSettingsPageHtml } from '../../src/ui/folders/index.mjs';
 import { getNewbornPageHtml } from '../../src/ui/newborn/index.mjs';
 import { getWatchlistPageHtml } from '../../src/ui/watchlist/index.mjs';
 import { getSettingsPageHtml } from '../../src/ui/settings/index.mjs';
@@ -31,7 +31,6 @@ import {
   trendsCache,
   relatedInterestsCache,
   typeaheadCache,
-  visualLensCache,
   pulseMemoryCache,
   pinDossierCache,
   domainIntelligenceCache,
@@ -194,7 +193,7 @@ export async function runFastifySsrAndAssetHttpTests() {
     const customRegCache = registerWorkspaceCache('w1bTestCache', new TtlSingleflightCache({ maxEntries: 20 }), { scope: 'custom', workspaceScoped: true });
     const allTenantCaches = [
       crossoverCache, campaignTaxonomyCache, campaignTaxonomyPinsCache,
-      keywordTaxonomyCache, keywordTaxonomyPinsCache, visualLensCache,
+      keywordTaxonomyCache, keywordTaxonomyPinsCache,
       pulseMemoryCache, pinDossierCache, domainIntelligenceCache,
       creatorIntelligenceCache, searchAutocompleteCache, customRegCache
     ];
@@ -273,7 +272,7 @@ export async function runStaticAndDagGateTests() {
   const staticRes = await runSyntaxAndTemplateChecks(process.cwd());
   assert.ok(staticRes && staticRes.mjsCount >= 160);
   assert.equal(staticRes.clientAssetCount, 10);
-  assert.equal(staticRes.ssrViews, 16, 'Expected strictly 16 active SSR views including campaign taxonomy, settings, and login page');
+  assert.equal(staticRes.ssrViews, 17, 'Expected strictly 17 active SSR views including campaign taxonomy, settings, and login page');
 
   const allSsrViews = [
     ['dashboard-ui', getDashboardHtml('test_folder_123')],
@@ -283,6 +282,7 @@ export async function runStaticAndDagGateTests() {
     ['campaign-folders-ui', getCampaignFoldersPageHtml()],
     ['campaign-folders-ui (taxonomy)', getCampaignFoldersPageHtml('test_folder_123', 'taxonomy')],
     ['campaign-folders-ui (settings)', getCampaignFoldersPageHtml('test_folder_123', 'settings')],
+    ['campaign-settings-ui', getCampaignSettingsPageHtml('test_folder_123')],
     ['domains-ui', getDomainsPageHtml('example.com')],
     ['newborn-ui', getNewbornPageHtml()],
     ['newborn-ui (folder-scoped)', getNewbornPageHtml('test_folder_123')],
@@ -293,7 +293,7 @@ export async function runStaticAndDagGateTests() {
     ['settings-ui', getSettingsPageHtml()],
     ['login-ui', getLoginPageHtml()]
   ];
-  assert.equal(allSsrViews.length, 16);
+  assert.equal(allSsrViews.length, 17);
   for (const [label, html] of allSsrViews) {
     assert.equal(typeof html, 'string');
     assert.ok(html.length > 100, `Rendered SSR view ${label} must be non-empty`);

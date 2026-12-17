@@ -115,9 +115,7 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
     const forcedClause = buildCreatorPhase2FreshnessClause(forceSql, { forceRefresh: true });
     await forceSql`SELECT 1 FROM universal_master_pins p WHERE ${forcedClause};`;
     const forcedText = forceSql.calls[0]?.sql || '';
-    assert.match(forcedText, /archived_404/i);
-    assert.match(forcedText, /deleted_410/i);
-    assert.match(forcedText, /is_deleted/i);
+    assert.match(forcedText, /p\.pin_status\s*=\s*'live'/i);
 
     const mockSql = createMockSql(() => []);
 
@@ -141,8 +139,7 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
     await fetchNewbornInboxPinsForWorker(mockSql, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
     assert.equal(mockSql.calls.length, 3);
     for (const c of mockSql.calls) {
-      assert.match(c.sql, /archived_404/i, 'All 3 standalone velocity pools must exclude tombstoned pins');
-      assert.match(c.sql, /deleted_410/i);
+      assert.match(c.sql, /ump\.pin_status\s*=\s*'live'/i, 'All 3 standalone velocity pools must exclude tombstoned pins');
     }
 
     assert.equal(

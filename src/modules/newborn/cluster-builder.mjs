@@ -11,7 +11,9 @@
 
 import { Semaphore, sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
+import { withWorkspaceAuthSessionLease } from '../workspaces/auth-session-guard.mjs';
 import { fetchKeywordTypeahead } from '../keywords/typeahead.mjs';
 import {
   extractRankedGuidesFromSearchResponse,
@@ -34,7 +36,8 @@ import {
   buildTypeaheadExpansionQueries,
   mergeClusterKeywordEntries,
   resolveInterestLookupTarget,
-  buildFallbackSeedIdeaPage
+  buildFallbackSeedIdeaPage,
+  resolveCanonicalL1Slug
 } from './cluster-builder-scoring.mjs';
 import {
   enrichPredictedPeaksBatch,
@@ -130,9 +133,33 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
 
   const router = options.router || new NewbornCookieRouter({
     rawCookie: '',
+    sql,
+    workspaceId: wid,
     ...(options.routerOptions || {}),
     ...(fetchImpl ? { fetchImpl } : {})
   });
+  const fetchBubblesWithLease = async () => {
+    if (!router?.canUseAuthSession || typeof sql !== 'function') {
+      return fetchLiveSearchBubblesForSeed(router, seedKeyword);
+    }
+    let bubblesOut = [];
+    const leaseRes = await withWorkspaceAuthSessionLease(sql, wid, async () => {
+      bubblesOut = await fetchLiveSearchBubblesForSeed(router, seedKeyword);
+      return { bursted: true };
+    }, {
+      mode: options.leaseMode === 'fleet' ? 'fleet' : 'interactive',
+      ...(options.leaseOptions && typeof options.leaseOptions === 'object' ? options.leaseOptions : {}),
+      onFallback: (deny) => deny
+    });
+    if (!leaseRes?.acquired) {
+      return fetchLiveSearchBubblesForSeed({
+        ...router,
+        canUseAuthSession: false,
+        requestJson: (u, o = {}) => router.requestJson(u, { ...o, zone: 'ZERO_COOKIE' })
+      }, seedKeyword);
+    }
+    return bubblesOut;
+  };
 
   const startedAtMs = Date.now();
   const [latestDate, wsSettings] = await Promise.all([
@@ -167,7 +194,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
       ))
     ),
     resolveIdeaPageIntelligence(seedKeyword, { router, country }).catch(() => null),
-    fetchLiveSearchBubblesForSeed(router, seedKeyword),
+    fetchBubblesWithLease(),
     sql && typeof sql === 'function'
       ? listKeywordExpansions(sql, {
           workspaceId: wid,
@@ -182,9 +209,11 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
   const rawEntries = [{
     keyword: seedKeyword,
     source: 'seed',
+    growth_source: 'prefix_match',
     volume: ideaPageRes?.found ? ideaPageRes.internal_search_count : null,
     interest_id: ideaPageRes?.found ? ideaPageRes.id : null,
     idea_url: ideaPageRes?.found ? ideaPageRes.idea_url : null,
+    seo_breadcrumbs: Array.isArray(ideaPageRes?.seo_breadcrumbs) ? ideaPageRes.seo_breadcrumbs : [],
     has_taxonomy: Boolean(ideaPageRes?.found),
     weekly_change: ideaPageRes?.weekly_change ?? null,
     monthly_change: ideaPageRes?.monthly_change ?? null,
@@ -203,6 +232,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
       rawEntries.push({
         keyword: tr.term,
         source: 'trends',
+        growth_source: 'top_trends_filtered',
         trend_type: tabName,
         from_cache: tabFromCache || tr.from_cache === true,
         l1_interest: tr.l1_interest || (l1Interest !== 'all' ? l1Interest : null),
@@ -291,7 +321,28 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
     });
   }
 
-  let mergedKeywords = mergeClusterKeywordEntries(rawEntries, { excludeTerms, decodeText: false });
+  const targetL1Slug = resolveCanonicalL1Slug(l1Interest);
+  if (targetL1Slug && sql && typeof sql === 'function') {
+    const candidateTerms = Array.from(new Set(rawEntries.map((r) => normalizeClusterTerm(r?.keyword)).filter(Boolean)));
+    if (candidateTerms.length > 0) {
+      const cacheL1Rows = await sql`
+        SELECT filter_key, COALESCE(NULLIF(payload->>'l1_interest', ''), payload->'category_tree'->>0, payload->'seo_breadcrumbs'->>0) AS cached_l1
+        FROM trends_cache
+        WHERE cache_kind = 'term_trends' AND country = ${country}
+          AND filter_key = ANY(${candidateTerms}::text[]) AND expires_at > NOW();
+      `.catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+        return [];
+      });
+      for (const cr of (Array.isArray(cacheL1Rows) ? cacheL1Rows : [])) {
+        const k = normalizeClusterTerm(cr?.filter_key);
+        const l1 = String(cr?.cached_l1 || '').trim();
+        if (k && l1) rawEntries.push({ keyword: k, l1_interest: l1, l1_interest_from_cache: true });
+      }
+    }
+  }
+
+  let mergedKeywords = mergeClusterKeywordEntries(rawEntries, { excludeTerms, decodeText: false, l1Interest });
   const toEnrichVolume = mergedKeywords.filter((k) => !k.volume_enriched).slice(0, enrichLimit);
   const discoveredRelatedFromTop = [];
 
@@ -300,7 +351,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
     enrichKeywordsInterestVolumes(router, toEnrichVolume, { discoveredRelatedOut: discoveredRelatedFromTop, seedKeyword, country })
   ]);
 
-  mergedKeywords = mergeClusterKeywordEntries([...mergedKeywords, ...discoveredRelatedFromTop], { excludeTerms, decodeText: false });
+  mergedKeywords = mergeClusterKeywordEntries([...mergedKeywords, ...discoveredRelatedFromTop], { excludeTerms, decodeText: false, l1Interest });
 
   const discoveredAccounts = Array.from(discoveredAccountsMap.values());
   const enrichedCount = mergedKeywords.filter((k) => k.volume_enriched).length;

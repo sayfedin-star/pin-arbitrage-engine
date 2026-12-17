@@ -233,7 +233,39 @@ export function getFoldersClientHelperMembers() {
         campTaxPillCls(active) { return active ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'; },
         radioBtnCls(active) { return active ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'; },
         windowDeltaCls(val, allowAll = true) { if (val === null || val === undefined) return 'text-slate-500 dark:text-slate-400'; return ((!allowAll || this.selectedTimeWindow !== 'all') && Number(val) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'; },
-        pinHref(pinId) { const fid = this.activeFolder?.id || this.activeFolderId || ''; return '/pin/' + encodeURIComponent(String(pinId || '')) + (fid ? ('?folder_id=' + encodeURIComponent(String(fid))) : ''); },
+        pinHref(pinId, opts) {
+          const fid = this.activeFolder?.id || this.activeFolderId || '';
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function') {
+            return window.PAE.nav.pinHref(pinId, { folder_id: fid || undefined, ...(opts && typeof opts === 'object' ? opts : {}) });
+          }
+          return '/pin/' + encodeURIComponent(String(pinId || '')) + (fid ? ('?folder_id=' + encodeURIComponent(String(fid))) : '');
+        },
+        creatorHref(handleOrObj, opts) {
+          const fid = this.activeFolder?.id || this.activeFolderId || '';
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
+            return window.PAE.nav.creatorHref(handleOrObj, { folder_id: fid || undefined, ...(opts && typeof opts === 'object' ? opts : {}) });
+          }
+          const h = typeof handleOrObj === 'object' && handleOrObj !== null ? (handleOrObj.creator_username || handleOrObj.username || '') : String(handleOrObj || '');
+          const clean = String(h || '').replace(/^@+/, '').trim();
+          return clean ? ('https://www.pinterest.com/' + encodeURIComponent(clean) + '/') : '/creators';
+        },
+        domainHref(domainOrObj, opts) {
+          const fid = this.activeFolder?.id || this.activeFolderId || '';
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
+            return window.PAE.nav.domainHref(domainOrObj, { folder_id: fid || undefined, campaignScoped: Boolean(fid), ...(opts && typeof opts === 'object' ? opts : {}) });
+          }
+          const d = typeof domainOrObj === 'object' && domainOrObj !== null ? (domainOrObj.clean_domain || domainOrObj.domain || '') : String(domainOrObj || '');
+          return d ? ('/domains/' + encodeURIComponent(String(d).trim().toLowerCase())) : '/domains';
+        },
+        keywordHref(kwOrObj, opts) {
+          const fid = this.activeFolder?.id || this.activeFolderId || '';
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.keywordHref === 'function') {
+            return window.PAE.nav.keywordHref(kwOrObj, { folder_id: fid || undefined, ...(opts && typeof opts === 'object' ? opts : {}) });
+          }
+          const raw = typeof kwOrObj === 'object' && kwOrObj !== null ? (kwOrObj.canonical_keyword || kwOrObj.slug || kwOrObj.keyword || '') : String(kwOrObj || '');
+          const slug = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+          return slug ? ('/keywords/' + encodeURIComponent(slug)) : '/keywords';
+        },
         vaLabel(va) { return (typeof va === 'object' && va !== null) ? String(va.name || va.tag || va.label || va.term || '') : String(va || ''); },
 
         scopePinCount(key) {

@@ -4,7 +4,6 @@
  * Universal Pin Intelligence & Mutation Native Fastify Route Plugin:
  * - Related pins routes (`./pins-related-routes.mjs`)
  * - GET /api/pins/resolve-shortlink
- * - GET /api/pins/:pin_id/annotations-intel
  * - GET /api/pins/:pin_id
  * - DELETE /api/pins/:pin_id/snapshots/:snapshot_id
  * - POST /api/pins/:pin_id/sync
@@ -14,18 +13,14 @@
 
 import { tombstoneMasterPins } from '../modules/pins/tombstone.mjs';
 import { fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
-import { fetchPinAnnotationsIntel } from '../modules/pins/annotations-intel.mjs';
 import { syncPinAcrossAllFourPillars } from '../modules/pins/four-pillar-sync.mjs';
 import { deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
 import { resolvePinterestShortlink } from '../core/pinterest/index.mjs';
 import { sanitizeHttpUrl } from '../domain/wire-sanitizer.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS } from '../domain/pin-intelligence-titles.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
-import { pinDossierCache } from '../lib/cache-registry.mjs';
-import { hasForceRefreshQuery } from '../http/conditional-cache.mjs';
 import {
   apiOk,
   apiError,
@@ -39,7 +34,6 @@ import { PIN_DOSSIER_200_SCHEMA } from './schemas/pin-dossier-schema.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import {
   assertPinVisibleOrError,
-  getSqlInstanceTag,
   isPlainObj,
   resolveEffectiveWorkspaceId,
   sendRateLimitedResponse,
@@ -275,45 +269,6 @@ export async function pinsRoutesPlugin(app) {
       });
     } catch (err) {
       return apiError('SHORTLINK_RESOLUTION_ERROR', redactSecrets(err?.message || String(err)), 500, { pin_id: null });
-    }
-  });
-
-  // 2B. GET /api/pins/:pin_id/annotations-intel
-  app.get('/api/pins/:pin_id/annotations-intel', async (request) => {
-    const { sql, workspaceId, env, ctx } = request.paeApi;
-    const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
-    const pinCheck = validatePinIdParam(request.params?.pin_id);
-    if (!pinCheck.ok) return pinCheck.response;
-    const { pinId } = pinCheck;
-    const vis = await assertPinVisibleOrError(sql, pinId, effectiveWid);
-    if (!vis.ok) return vis.response;
-
-    try {
-      const force = hasForceRefreshQuery(request);
-      const cacheKey = `ws:${effectiveWid}:ann-intel:${pinId}:sql:${getSqlInstanceTag(sql)}`;
-      const fetchAnnotations = async () => {
-        const fresh = await fetchPinAnnotationsIntel({
-          sql, pinId, workspaceId: effectiveWid, force, concurrency: 4,
-          maxItems: MAX_VISUAL_ANNOTATION_TAGS, overallTimeoutMs: 10500, perRequestTimeoutMs: 3500, env,
-          ...(typeof env?.FETCH_INTEREST_VOLUME === 'function' ? { fetchInterestFn: env.FETCH_INTEREST_VOLUME } : {})
-        });
-        if (fresh?.found && (force || Number(fresh.payload?.fetched_live || fresh.payload?.fresh_fetched || 0) > 0)) {
-          schedulePostCrawlFanout({ sql, env, ctx, workspaceId: effectiveWid, source: 'pin_annotations_intel', scopes: ['pins', 'taxonomy'] });
-        }
-        return fresh;
-      };
-      const result = force
-        ? await fetchAnnotations()
-        : await pinDossierCache.getOrFetch(cacheKey, fetchAnnotations, {
-            ttlMs: 30_000,
-            shouldCache: (val) => Boolean(val && val.found && val.payload && val.payload.success !== false)
-          });
-      if (!result.found) {
-        return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Pin not found for pin_id: ${pinId}`, pin_id: pinId }, 404, 0);
-      }
-      return jsonResponse(result.payload, 200, force ? 0 : 15);
-    } catch (err) {
-      return jsonResponse({ success: false, error: 'ANNOTATIONS_INTEL_ERROR', message: redactSecrets(err.message), pin_id: pinId }, 500, 0);
     }
   });
 

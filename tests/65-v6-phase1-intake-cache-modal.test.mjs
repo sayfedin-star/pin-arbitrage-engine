@@ -24,15 +24,14 @@ import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
 import {
   crossoverCache, campaignTaxonomyCache, campaignTaxonomyPinsCache, keywordTaxonomyCache, keywordTaxonomyPinsCache,
   folderTrendsCache, folderForceRefreshCooldown, trendsCache, relatedInterestsCache, typeaheadCache,
-  visualLensCache, pulseMemoryCache, pulseForceRefreshCooldown, pinDossierCache, domainIntelligenceCache,
-  creatorIntelligenceCache, searchAutocompleteCache, invalidateWorkspaceCaches, bumpWorkspaceScopeEpoch,
+  pulseMemoryCache, pulseForceRefreshCooldown, pinDossierCache, domainIntelligenceCache,
+  creatorIntelligenceCache, searchAutocompleteCache, foldersListCache, workspacesListCache,
+  invalidateWorkspaceCaches, bumpWorkspaceScopeEpoch,
   getWorkspaceScopeEpoch, getCacheEpochSnapshot, getWorkspaceCacheRegistryStats, _resetCacheEpochsForTest
 } from '../src/lib/cache-registry.mjs';
 import { buildCanonicalCacheKey, getCachedOrFetch } from '../src/http/security-and-response.mjs';
 import { bustDomainCaches } from '../src/routes/domains-helpers.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from '../src/modules/keywords/trends-cache.mjs';
-import { fetchVisualSearchLens } from '../src/modules/keywords/serp-visual-lens.mjs';
-import { setCachedVisualSearchMatches, getCachedVisualSearchMatches } from '../src/modules/keywords/visual-lens-cache.mjs';
 import { fetchTrendsTermImages, clearTrendsTermImagesCache } from '../src/core/pinterest/trends-client.mjs';
 import { fetchPinterestInterestTaxonomyOutcome, clearInterestVolumeCaches } from '../src/modules/keywords/trends-interest.mjs';
 import { fetchPinterestBatchVelocity } from '../src/modules/keywords/trends-service.mjs';
@@ -41,7 +40,7 @@ import { getGlobal24hPulseService } from '../src/modules/pulse/service.mjs';
 import { getKeywordsClientIntakeMembers } from '../src/ui/keywords/keywords-client-intake.mjs';
 import { getKeywordsClientSerpMembers } from '../src/ui/keywords/keywords-client-serp.mjs';
 import { getKeywordsIntakeModalHtml } from '../src/ui/keywords/keywords-intake-modal.mjs';
-import { getKeywordsLensAndFolderModalsHtml } from '../src/ui/keywords/keywords-lens-modals.mjs';
+import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
 
 const AUTH_HDR = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
@@ -109,6 +108,13 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
       await withMockedGlobalFetch(partFetch, async () => {
         for (const [url, payload] of [
           ['/api/keywords', { keyword: 'oak shelf' }], ['/api/keywords/intake', { keywords: ['oak bench'] }],
+          ['/api/keywords/expansions/route', { expansion_ids: [301], routing_status: 'tracked_keyword' }]
+        ]) {
+          const r400 = await app.inject({ method: 'POST', url, headers: AUTH_HDR, payload });
+          assert.deepEqual([r400.statusCode, r400.json().code], [400, 'CAMPAIGN_REQUIRED']);
+        }
+        for (const [url, payload] of [
+          ['/api/keywords', { keyword: 'oak shelf', folder_id: 7 }], ['/api/keywords/intake', { keywords: ['oak bench'], folder_id: 7 }],
           ['/api/folders/7/items', { keywords: ['oak mirror'] }],
           ['/api/keywords/expansions/route', { expansion_ids: [301], routing_status: 'tracked_keyword', folder_id: 7 }]
         ]) {
@@ -129,10 +135,11 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     // S6-4: intake-orchestrator parses '0'/'false'/'FALSE' booleans cleanly
     const zeroDispatchSql = createMockSql((q, vals) => {
       if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25, execution_mode: 'fleet', pin_graph_rules: {}, extraction_targets: {} }];
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Camp 7', metadata: {} }];
       if (/INSERT INTO tracked_keywords/i.test(q)) return JSON.parse(vals.find((v) => typeof v === 'string' && v.trim().startsWith('[')) || '[]').map((x) => ({ id: 701, keyword: x.keyword, canonical_keyword: 'bool-check', category: 'General', metadata: {}, was_inserted: true }));
       return [];
     });
-    const boolRes = await runModularKeywordIntake(zeroDispatchSql, { workspaceId: 1, keywords: ['bool check'], run_expansion: '0', run_serp: 'FALSE', extract_newborn_pins: ' false ', env: {} });
+    const boolRes = await runModularKeywordIntake(zeroDispatchSql, { workspaceId: 1, folderId: 7, keywords: ['bool check'], run_expansion: '0', run_serp: 'FALSE', extract_newborn_pins: ' false ', env: {} });
     assert.deepEqual([boolRes.expansions_summary.enabled, boolRes.serp_results.length, boolRes.newborn_run], [false, 0, null]);
   });
 
@@ -142,17 +149,16 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     let passed = 0;
     const pass = (ok, label) => { assert.ok(ok, label); passed += 1; };
 
-    // #1..#17: 4-step deterministic async races across all 17 core registered caches
+    // #1..#16: 4-step deterministic async races across all 16 core registered caches (visualLensCache retired)
     for (const [cache, key, scope] of [
       [crossoverCache, 'ws:1:folder:5', 'folders'], [campaignTaxonomyCache, 'ws:1:folder:5:tax', 'taxonomy'],
       [campaignTaxonomyPinsCache, 'ws:1:folder:5:pins', 'taxonomy'], [keywordTaxonomyCache, 'ws:1:kw:9:tax', 'taxonomy'],
       [keywordTaxonomyPinsCache, 'ws:1:kw:9:pins', 'taxonomy'], [folderTrendsCache, 'oak_trends', 'trends'],
       [folderForceRefreshCooldown, 'ws:1:folder:5', 'folders'], [trendsCache, 'oak_US', 'trends'],
       [relatedInterestsCache, 'oak_related', 'trends'], [typeaheadCache, 'oak_ta', 'typeahead'],
-      [visualLensCache, 'ws:1:seo_pure:1001', 'visual_lens'], [pulseMemoryCache, 'ws:1:pulse:all:24h:0', 'pulse'],
-      [pulseForceRefreshCooldown, 'ws:1:pulse:all:24h:0', 'pulse'], [pinDossierCache, 'ws:1:pin:1001', 'pins'],
-      [domainIntelligenceCache, 'ws:1:domain:a.com', 'domains'], [creatorIntelligenceCache, 'ws:1:creator:chef', 'creators'],
-      [searchAutocompleteCache, 'ws:1:search:oak', 'search']
+      [pulseMemoryCache, 'ws:1:pulse:all:24h:0', 'pulse'], [pulseForceRefreshCooldown, 'ws:1:pulse:all:24h:0', 'pulse'],
+      [pinDossierCache, 'ws:1:pin:1001', 'pins'], [domainIntelligenceCache, 'ws:1:domain:a.com', 'domains'],
+      [creatorIntelligenceCache, 'ws:1:creator:chef', 'creators'], [searchAutocompleteCache, 'ws:1:search:oak', 'search']
     ]) {
       const gate = mkDeferred();
       const staleP = cache.getOrFetch(key, async () => { await gate.promise; return { v: 'stale' }; });
@@ -175,33 +181,22 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     await reqA;
     pass((await resolveActiveWorkspaceId(wsSql, { headers: { 'x-workspace-id': '2' } })) === 2 && wsCalls === 2, 'S7-1 workspace gen race');
 
-    // #19 & #20: S7-2 visualLensCache DB hydration race + registered seedPinMemoryCache pin eviction
-    const vlGate = mkDeferred();
-    let vlPhase = 0;
-    const vlSql = createMockSql((q) => {
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, pin_graph_rules: { engine_mode: 'seo_pure' } }];
-      if (/FROM pin_visual_search_cache/i.test(q)) {
-        vlPhase += 1;
-        const row = (t) => [{ matches: [{ pin_id: '2001', title: t, image_url: 'https://i.pinimg.com/736x/a.jpg', provenance: 'related_pin_feed_seo_preview', engine_mode: 'seo_pure' }] }];
-        return vlPhase === 1 ? vlGate.promise.then(() => row('STALE_VL')) : row('FRESH_VL');
-      }
-      if (/FROM universal_master_pins/i.test(q)) return [{ pin_id: '1001', title: 'Seed', image_url: 'https://i.pinimg.com/736x/s.jpg', domain: 'ex.com', save_count: 10 }];
-      return /SELECT COUNT\(\*\)/i.test(q) ? [{ total: 1 }] : [];
-    });
-    const vlStaleP = fetchVisualSearchLens(vlSql, '1001', '', null, { workspaceId: 1, engineMode: 'seo_pure' });
-    invalidateWorkspaceCaches(1, { scopes: ['visual_lens'] });
-    const vlFresh = await fetchVisualSearchLens(vlSql, '1001', '', null, { workspaceId: 1, engineMode: 'seo_pure' });
-    vlGate.resolve();
-    await vlStaleP;
-    pass(vlFresh.matches[0]?.title === 'FRESH_VL' && visualLensCache.get('ws:1:seo_pure:1001')?.matches?.[0]?.title === 'FRESH_VL', 'S7-2a visualLens race');
+    // #19 & #20: S7-2 foldersListCache & workspacesListCache isolation + 20-cache registry count check
+    foldersListCache.set('ws:1:list:default', [{ id: 1 }]);
+    foldersListCache.set('ws:2:list:default', [{ id: 2 }]);
+    invalidateWorkspaceCaches(1, { scopes: ['folders'] });
+    pass(foldersListCache.get('ws:1:list:default') === undefined && foldersListCache.get('ws:2:list:default')?.[0]?.id === 2, 'S7-2a foldersListCache');
 
-    await setCachedVisualSearchMatches(null, '1001', [{ pin_id: '2001' }], 7, { workspaceId: 1 }, { pin_id: '1001', title: 'WS1 Seed' });
-    await setCachedVisualSearchMatches(null, '1001', [{ pin_id: '2001' }], 7, { workspaceId: 2 }, { pin_id: '1001', title: 'WS2 Seed' });
-    invalidateWorkspaceCaches(1, { scopes: ['pins'] });
-    const seedSql = createMockSql((q) => (/FROM pin_visual_search_cache/i.test(q) ? [{ matches: [{ pin_id: '2001' }] }] : []));
-    const seedWs1 = await getCachedVisualSearchMatches(seedSql, '1001', { workspaceId: 1 });
-    const seedWs2 = await getCachedVisualSearchMatches(seedSql, '1001', { workspaceId: 2 });
-    pass(seedWs1?.seed_pin === null && seedWs2?.seed_pin?.title === 'WS2 Seed' && Boolean(getWorkspaceCacheRegistryStats().caches.seedPinMemoryCache), 'S7-2b seedPinMemoryCache');
+    workspacesListCache.set('all', [{ id: 1 }, { id: 2 }]);
+    invalidateWorkspaceCaches(1, { scopes: ['workspaces'] });
+    const regCaches = getWorkspaceCacheRegistryStats().caches;
+    const core20 = [
+      'crossoverCache', 'campaignTaxonomyCache', 'campaignTaxonomyPinsCache', 'keywordTaxonomyCache', 'keywordTaxonomyPinsCache',
+      'folderTrendsCache', 'folderForceRefreshCooldown', 'trendsCache', 'relatedInterestsCache', 'typeaheadCache',
+      'pulseMemoryCache', 'pulseForceRefreshCooldown', 'pinDossierCache', 'domainIntelligenceCache', 'creatorIntelligenceCache',
+      'searchAutocompleteCache', 'workspacesListCache', 'workspaceSettingsBootstrapCache', 'foldersListCache', 'folderDetailCache'
+    ];
+    pass(workspacesListCache.get('all') === undefined && core20.every((k) => k in regCaches) && !('visualLensCache' in regCaches), 'S7-2b 20-cache registry');
 
     // #21 & #22: S7-3 6h edgeCache keywords:hub evicted on 'taxonomy' & read-hit external epoch verification
     const edgeKey1 = buildCanonicalCacheKey('keywords:hub', { workspace_id: 1 });
@@ -335,13 +330,13 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     await pStaleP;
     pass(pulseForceRefreshCooldown.has('ws:1:pulse:all:24h:0') === false, 'S7-6g pulseForceRefreshCooldown external epoch');
 
-    assert.equal(passed, 35, `Expected deterministic 35/35 cache-epoch suite pass, got ${passed}/35`);
+    assert.equal(passed, 34, `Expected deterministic 34/34 cache-epoch suite pass, got ${passed}/34`);
     _resetCacheEpochsForTest();
   });
 
   it('3. Seam 6: verifies hoisted intake modal & SERP navigation guards in real node:vm (S6-1..S6-4)', async () => {
     assert.match(getKeywordsIntakeModalHtml(), /:disabled="intakeSubmitting"/);
-    assert.match(getKeywordsLensAndFolderModalsHtml(), /z-\[60\][\s\S]*stopImmediatePropagation\(\)/);
+    assert.match(getKeywordsPageHtml(), /isCreateFolderModalOpen[\s\S]*z-\[60\][\s\S]*stopImmediatePropagation\(\)/);
 
     const posted = [];
     const expGates = [];

@@ -9,6 +9,8 @@
  * 5. Quick Create Campaign Modal
  */
 
+import { renderCreatorVisualFeedModal } from '../shared/creator-visual-feed-modal.mjs';
+
 function renderRibbonMetricCell(label, valueExpr, extraClass = 'pae-text', dynamicClass = '') {
   return `<div class="p-2.5">
     <div class="text-[10px] font-sans uppercase pae-muted">${label}</div>
@@ -146,24 +148,31 @@ export function getNewbornSettingsAndModalsHtml() {
               </div>
             </label>
             <label class="pae-panel flex items-start gap-2.5 p-3 cursor-pointer">
-              <input type="checkbox" x-model="promoteForm.promoteKeyword" class="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500" />
+              <input type="checkbox" x-model="promoteForm.promoteKeyword" @change="onPromoteKeywordToggle()" class="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500" />
               <div>
                 <div class="font-semibold pae-text">Track Top Annotation as Keyword</div>
                 <div class="text-[11px] pae-muted">Adds the primary pin annotation to tracked keywords.</div>
               </div>
             </label>
             <label class="block space-y-1">
-              <span class="font-semibold text-slate-700 dark:text-slate-200">Campaign Folder (Optional)</span>
+              <span class="font-semibold text-slate-700 dark:text-slate-200" x-text="promoteForm.promoteKeyword ? 'Campaign Folder (Required for Keyword)' : 'Campaign Folder (Optional)'"></span>
               <select x-model="promoteForm.folderId" @change="handleCampaignDropdownChange('promote', $event.target.value)" class="pae-input w-full px-3 py-2">
-                <option value="">Ungrouped (Workspace-Level)</option>
+                <template x-if="!promoteForm.promoteKeyword"><option value="">Pin-only (no campaign)</option></template>
+                <template x-if="promoteForm.promoteKeyword"><option value="" disabled>Select a campaign...</option></template>
                 <template x-for="f in foldersList" :key="f.id"><option :value="String(f.id)" x-text="decodeText(f.name)"></option></template>
                 <option value="__create_new__">+ Create New Campaign...</option>
               </select>
             </label>
+            <template x-if="promoteForm.folderId === '__create_new__'">
+              <label class="block space-y-1">
+                <span class="font-semibold text-slate-700 dark:text-slate-200">New Campaign Name</span>
+                <input type="text" required x-model="promoteForm.newFolderName" placeholder="e.g. Seasonal Trends" class="pae-input w-full px-3 py-2" />
+              </label>
+            </template>
           </div>
           <div class="flex items-center justify-end gap-2 pt-2 border-t pae-border">
             <button type="button" @click="promoteModalOpen = false" class="pae-btn px-3.5 py-2 bg-transparent font-semibold">Cancel</button>
-            <button type="button" @click="submitPromotePins()" :disabled="isPromoting" class="pae-btn-pri px-4 py-2 disabled:opacity-60" x-text="isPromoting ? 'Enrolling...' : 'Start Tracking'"></button>
+            <button type="button" @click="submitPromotePins()" :disabled="isPromoting || !isPromoteFormValid()" class="pae-btn-pri px-4 py-2 disabled:opacity-60" x-text="isPromoting ? 'Enrolling...' : 'Start Tracking'"></button>
           </div>
         </div>
       </div>
@@ -193,9 +202,8 @@ export function getNewbornSettingsAndModalsHtml() {
           </div>
           <div class="space-y-3 text-xs">
             <div class="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border pae-border w-full">
-              ${modeTab('new', 'Create New')}
               ${modeTab('existing', 'Existing Campaign')}
-              ${modeTab('ungrouped', 'Ungrouped', "; basketCampaignForm.existingFolderId = ''")}
+              ${modeTab('new', 'Create New')}
             </div>
             <template x-if="basketCampaignForm.mode === 'new'">
               <label class="block space-y-1">
@@ -207,13 +215,10 @@ export function getNewbornSettingsAndModalsHtml() {
               <label class="block space-y-1">
                 <span class="font-semibold text-slate-700 dark:text-slate-200">Select Campaign</span>
                 <select x-model="basketCampaignForm.existingFolderId" class="pae-input w-full px-3 py-2">
-                  <option value="">Ungrouped (Workspace-Level)</option>
+                  <option value="" disabled>Select a campaign...</option>
                   <template x-for="f in foldersList" :key="f.id"><option :value="String(f.id)" x-text="decodeText(f.name)"></option></template>
                 </select>
               </label>
-            </template>
-            <template x-if="basketCampaignForm.mode === 'ungrouped'">
-              <p class="pae-panel p-2.5 text-[11px] pae-muted">Ungrouped (Workspace-Level): launches intake directly in this workspace without linking to a campaign folder.</p>
             </template>
             <label class="pae-panel flex items-center justify-between gap-2 p-2.5 cursor-pointer">
               <div class="flex items-center gap-2">
@@ -243,7 +248,7 @@ export function getNewbornSettingsAndModalsHtml() {
           </div>
           <div class="flex items-center justify-end gap-2 pt-2 border-t pae-border">
             <button type="button" @click="basketCampaignModalOpen = false" class="pae-btn px-3.5 py-2 bg-transparent font-semibold">Cancel</button>
-            <button type="submit" :disabled="isSubmittingBasketCampaign" class="pae-btn-pri px-4 py-2 disabled:opacity-60" x-text="isSubmittingBasketCampaign ? 'Saving...' : 'Save to Campaign'"></button>
+            <button type="submit" :disabled="isSubmittingBasketCampaign || !isBasketCampaignFormValid()" class="pae-btn-pri px-4 py-2 disabled:opacity-60" x-text="isSubmittingBasketCampaign ? 'Saving...' : 'Save to Campaign'"></button>
           </div>
         </form>
       </div>
@@ -271,5 +276,6 @@ export function getNewbornSettingsAndModalsHtml() {
         </form>
       </div>
     </template>
+    ${renderCreatorVisualFeedModal()}
   `;
 }

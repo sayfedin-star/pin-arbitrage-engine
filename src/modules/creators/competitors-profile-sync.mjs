@@ -5,6 +5,7 @@
  * zero-tolerance (0, 0) & (1, 1) dead-account Ingest Gate and HTML entity decoding.
  */
 
+import { jsonbParam } from '../../db/client.mjs';
 import { fetchUserResource } from '../../core/pinterest/index.mjs';
 import { normalizeCeilingMetric } from '../../core/pinterest/pin-metrics.mjs';
 import {
@@ -19,7 +20,6 @@ import {
 import {
   makeTransientCreatorVerificationError,
   pruneOrReportDeadCreator,
-  resolveCompetitorSyncCookie,
   loadCompetitorHistoryBaselines,
   computeCompetitorProfileMetrics
 } from './competitors-profile-sync-helpers.mjs';
@@ -65,7 +65,11 @@ export async function trackCompetitor(
   if (cleanUsername.startsWith('__system_')) throw new Error('Reserved system profile.');
 
   const parsedTrackWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
-  const [existing] = await sql`SELECT id, activity_status, monthly_reach, profile_views, metadata FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+  const [existing] = await sql`SELECT id, profile_status, activity_status, monthly_reach, profile_views, metadata FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+
+  if (existing?.id && String(existing.profile_status || '').trim().toLowerCase() === 'personal' && !fetchLive) {
+    throw makePersonalAccountRejectionError(cleanUsername);
+  }
 
   if (!existing?.id && !fetchLive) {
     const negCacheMap = await lookupCreatorNonBusinessCacheBatch(sql, [cleanUsername]);
@@ -99,6 +103,16 @@ export async function trackCompetitor(
       liveHttpStatus = classified.httpStatus || 404;
     } else if (classified.classification === 'personal') {
       await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+      if (existing?.id) {
+        await sql`
+          UPDATE competitor_profiles
+          SET profile_status = 'personal',
+              updated_at = NOW(),
+              metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+                || ${jsonbParam(sql, { profile_status: 'personal', is_personal_account: true, account_classification: 'personal' })}
+          WHERE id = ${existing.id};
+        `;
+      }
       throw makePersonalAccountRejectionError(cleanUsername);
     } else if (classified.classification === 'dead_shell') {
       if (!existing?.id) await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
@@ -192,7 +206,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     SELECT id,
            avatar_url, display_name, bio, website_url, monthly_reach, profile_views,
            total_pins, total_boards, follower_count, following_count,
-           activity_status, metadata
+           profile_status, deleted_at, activity_status, metadata
     FROM competitor_profiles
     WHERE LOWER(username) = ${cleanUsername}
     LIMIT 1;
@@ -205,12 +219,11 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     options.sweepMode === 'metrics_only'
   );
 
-  const formattedCookie = await resolveCompetitorSyncCookie(sql, cookie, options);
   const rawSyncWid = options.workspaceId ?? options.workspace_id ?? null;
   const parsedSyncWid = Number.isInteger(Number(rawSyncWid)) && Number(rawSyncWid) > 0 ? Number(rawSyncWid) : null;
 
   const fetchUserFn = typeof options.fetchUserResource === 'function' ? options.fetchUserResource : fetchUserResource;
-  const res = await fetchUserFn(cleanUsername, formattedCookie);
+  const res = await fetchUserFn(cleanUsername, '');
   if (!res.ok) {
     const rawStatus = Number(res.httpStatus ?? res.status ?? 0);
     if (res.notFound === true || rawStatus === 404 || rawStatus === 410) {
@@ -242,33 +255,43 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
   const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
 
-  if (!existingProfile?.id) {
-    const classified = classifyFetchedCreatorProfile(res, cleanUsername);
-    if (classified.classification === 'personal') {
-      await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
-      return {
-        pruned: true,
-        deleted: true,
-        unlinked_only: false,
-        is_personal_account: true,
-        classification: 'personal',
-        username: cleanUsername,
-        monthly_reach: rawReach,
-        profile_views: rawViews,
-        reason: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE'
-      };
+  const classified = classifyFetchedCreatorProfile(res, cleanUsername);
+  if (classified.classification === 'personal') {
+    await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+    if (existingProfile?.id) {
+      await sql`
+        UPDATE competitor_profiles
+        SET profile_status = 'personal',
+            last_synced_at = NOW(),
+            updated_at = NOW(),
+            metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+              || ${jsonbParam(sql, { profile_status: 'personal', is_personal_account: true, account_classification: 'personal' })}
+        WHERE id = ${existingProfile.id};
+      `;
     }
-    if (classified.classification === 'dead_shell') {
-      await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
-      return pruneOrReportDeadCreator(sql, {
-        existingId: null,
-        username: cleanUsername,
-        workspaceId: parsedSyncWid,
-        deadReason: 'inactive',
-        monthlyReach: rawReach,
-        profileViews: rawViews
-      });
-    }
+    return {
+      pruned: !existingProfile?.id,
+      deleted: !existingProfile?.id,
+      unlinked_only: false,
+      is_personal_account: true,
+      profile_status: 'personal',
+      classification: 'personal',
+      username: cleanUsername,
+      monthly_reach: rawReach,
+      profile_views: rawViews,
+      reason: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE'
+    };
+  }
+  if (!existingProfile?.id && classified.classification === 'dead_shell') {
+    await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+    return pruneOrReportDeadCreator(sql, {
+      existingId: null,
+      username: cleanUsername,
+      workspaceId: parsedSyncWid,
+      deadReason: 'inactive',
+      monthlyReach: rawReach,
+      profileViews: rawViews
+    });
   }
 
   // Single-strike dead-account gate for live (0,0)/(1,1) shells: protects watchlisted & removed_404 rows.

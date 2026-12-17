@@ -117,6 +117,34 @@ function renderKeywordsModalsHtml() {
         </div>
       </div>
     </div>
+  </div>
+
+  <div x-show="isCreateFolderModalOpen" x-cloak class="fixed inset-0 z-[60] flex items-center justify-center p-4" @keydown.escape.window="if (isCreateFolderModalOpen) { $event.stopImmediatePropagation(); isCreateFolderModalOpen = false; }">
+    <div x-show="isCreateFolderModalOpen" @click="isCreateFolderModalOpen = false" class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"></div>
+    <div x-show="isCreateFolderModalOpen" class="relative w-full max-w-md kw-s rounded-2xl shadow-2xl p-6 space-y-4 z-10" role="dialog" aria-modal="true" aria-label="Create Campaign">
+      <div class="flex items-center justify-between pb-3 border-b kw-b">
+        <div class="flex items-center gap-2"><i data-lucide="folder-plus" class="w-4 h-4 kw-t" aria-hidden="true"></i><h3 class="text-sm font-semibold kw-i">Create Campaign</h3></div>
+        <button type="button" @click="isCreateFolderModalOpen = false" aria-label="Close modal" class="${closeBtn}"><i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i></button>
+      </div>
+      <div class="space-y-3 text-xs">
+        <div><label for="kw-create-campaign-name" class="block font-medium kw-t mb-1">Campaign Name</label><input id="kw-create-campaign-name" type="text" x-model="newFolder.name" placeholder="e.g. Autumn Dinners & Casseroles" class="w-full px-3 py-2 rounded-xl kw-inp kw-rf"></div>
+        <div><label for="kw-create-campaign-desc" class="block font-medium kw-t mb-1">Description (Optional)</label><textarea id="kw-create-campaign-desc" x-model="newFolder.description" rows="2" placeholder="Niche focus or publishing notes..." class="w-full px-3 py-2 rounded-xl kw-inp kw-rf"></textarea></div>
+        <div>
+          <span class="block font-medium kw-t mb-1.5">Tag Color</span>
+          <div class="flex items-center gap-2">
+            <template x-for="c in ['#0f172a', '#334155', '#475569', '#64748b', '#94a3b8']" :key="c">
+              <button type="button" @click="newFolder.color = c" aria-label="Select campaign color" class="w-6 h-6 rounded-full transition flex items-center justify-center cursor-pointer border kw-rf" :class="newFolder.color === c ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-slate-100 dark:ring-offset-slate-900 border-white' : 'border-transparent'" :style="{ backgroundColor: safeColor(c, '#334155') }">
+                <span x-show="newFolder.color === c" class="inline-flex"><i data-lucide="check" class="w-3 h-3 text-white" aria-hidden="true"></i></span>
+              </button>
+            </template>
+          </div>
+        </div>
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-3 border-t kw-b">
+        <button type="button" @click="isCreateFolderModalOpen = false" class="px-4 py-2 rounded-xl text-xs font-medium kw-btn kw-rf">Cancel</button>
+        <button type="button" @click="saveNewCampaignFolder()" :disabled="!newFolder.name?.trim()" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri disabled:opacity-50 kw-rf">Create Campaign</button>
+      </div>
+    </div>
   </div>`;
 }
 

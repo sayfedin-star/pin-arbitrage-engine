@@ -148,7 +148,7 @@ function parsePositiveIntIds(arr) {
 }
 
 function buildClusterSeedCandidatesBranchSql(sql, { scopeKeySql, seedMatchSql }) {
-  return sql`(SELECT ${scopeKeySql} AS scope_key, cgn.candidate_pin_id AS pin_id FROM cluster_seeds cs JOIN candidate_graph_nodes cgn ON REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '') = cs.pin_id WHERE cs.last_crawled_at IS NOT NULL AND ${seedMatchSql})`;
+  return sql`(SELECT ${scopeKeySql} AS scope_key, cgn.candidate_pin_id AS pin_id FROM cluster_seeds cs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cs.pin_id WHERE cs.last_crawled_at IS NOT NULL AND ${seedMatchSql})`;
 }
 
 function buildNewbornPinsBranchSql(sql, { scopeKeySql, wid, extraCondSql }) {
@@ -160,7 +160,7 @@ function buildTrackedPinsBranchSql(sql, { scopeKeySql, wid, folderCondSql, srcCo
 }
 
 function buildGraphSeedCandidatesBranchSql(sql, { scopeKeySql, wid, folderFilterSql }) {
-  return sql`(SELECT ${scopeKeySql} AS scope_key, cgn.candidate_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs JOIN candidate_graph_nodes cgn ON REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '') = REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') WHERE ${folderFilterSql} AND cpgs.workspace_id = ${wid} AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_c WHERE cs_c.pin_id = REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') AND cs_c.last_crawled_at IS NOT NULL)))`;
+  return sql`(SELECT ${scopeKeySql} AS scope_key, cgn.candidate_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id WHERE ${folderFilterSql} AND cpgs.workspace_id = ${wid} AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_c WHERE cs_c.pin_id = cpgs.seed_pin_id AND cs_c.last_crawled_at IS NOT NULL)))`;
 }
 
 export function buildSerpSurfaceConditionSql(sql, surface, { dueForScrapeOnly = false } = {}) {
@@ -176,7 +176,7 @@ export function buildSerpSurfaceConditionSql(sql, surface, { dueForScrapeOnly = 
   return sql`(ksp.is_displaced = TRUE OR ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)`;
 }
 
-export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = null, explicitIncludeRelated = undefined } = {}) {
+export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = null, explicitIncludeRelated = undefined, includeStandalone: _ignoredIncludeStandalone = false } = {}) {
   const activeFolderFilter = activeCampaignFolderFilterSql(sql, 'kf');
   const presenceSql = presenceSelectSql(sql, wid);
   const buildSinglePlan = (policy, scopeKey, isFolder = false, presence = null) => (policy.refreshDays === 0
@@ -225,10 +225,6 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
 
   const [wsRows, folderRows] = await Promise.all([
     sql`SELECT ws.extraction_targets AS ws_targets,
-               (SELECT COALESCE(ARRAY_AGG(wk.keyword_id), ARRAY[]::int[])
-                FROM workspace_keywords wk
-                WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE
-                  AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id)) AS standalone_keyword_ids,
                ${presenceSql}
         FROM workspace_settings ws WHERE ws.workspace_id = ${wid} LIMIT 1;`,
     sql`SELECT kf.id AS folder_id, kf.metadata AS folder_meta,
@@ -238,7 +234,6 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
   const wsRow = Array.isArray(wsRows) ? wsRows[0] : null;
   if (isBareDueStubRow(wsRow, ['ws_targets'])) return buildSinglePlan(resolveTaxonomyScopePolicy(null, null, { explicitIncludeRelated }), 0, false);
   const presence = readPresenceFlags(wsRow);
-  const standaloneKeywordIds = parsePositiveIntIds(wsRow?.standalone_keyword_ids);
   const wsPolicy = resolveTaxonomyScopePolicy(null, wsRow?.ws_targets ?? null, { explicitIncludeRelated });
   const includeStandalone = wsPolicy.refreshDays > 0;
   const activeFolderIds = [];
@@ -272,7 +267,6 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
     active: true, reason: 'ok', includeStandalone, wsPolicy, activeFolderIds, activeFolderRefreshDays, activeFolderRelatedIds,
     standaloneIncludeRelated, presence,
     ...(hasFolderKwIds && activeFolderIds.length > 0 ? { activeFolderKeywordIds: Array.from(activeFolderKwIdSet) } : {}),
-    ...(standaloneKeywordIds !== null ? { standaloneKeywordIds } : {}),
     scopeAnnDaysMap, minKwRefreshDays: minKwRefreshDays || 7, minAnnMappedDays: minAnnMappedDays || 60,
     unmappedRetryDays: wsPolicy.unmappedRetryDays, minAnnotationPins: wsPolicy.minAnnotationPins,
     includeRelated: standaloneIncludeRelated || activeFolderRelatedIds.length > 0
@@ -295,7 +289,7 @@ export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, pl
     ? sql`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kwExpr} AND kip.pin_id = ${pinExpr})`
     : sql`TRUE`);
   const wrapIfDueOnly = (innerSql) => (!dueForScrapeOnly ? innerSql
-    : sql`SELECT raw_sp.scope_key, raw_sp.pin_id FROM (${innerSql}) raw_sp JOIN universal_master_pins ump_live ON ump_live.pin_id = raw_sp.pin_id WHERE COALESCE(ump_live.is_repin, FALSE) = FALSE AND ${liveMasterPinPredicateSql(sql, 'ump_live')}`);
+    : sql`SELECT raw_sp.scope_key, raw_sp.pin_id FROM (${innerSql}) raw_sp JOIN universal_master_pins ump_live ON ump_live.pin_id = raw_sp.pin_id WHERE ${liveMasterPinPredicateSql(sql, 'ump_live')}`);
 
   if (fid !== null) {
     const nbOwnSql = buildFolderNewbornOwnershipSql(sql, wid, fid);
@@ -346,8 +340,8 @@ export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, pl
       ? sql`(SELECT 0::int AS scope_key, cgn.candidate_pin_id AS pin_id
           FROM (SELECT DISTINCT kc.pin_id FROM kw_core kc
             WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = kc.pin_id AND cs.last_crawled_at IS NOT NULL)
-               OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id IN (kc.pin_id, 'seed:' || kc.pin_id) AND cpgs.status = 'crawled')) kw_seeds
-          JOIN candidate_graph_nodes cgn ON REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '') = kw_seeds.pin_id)`
+               OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = kc.pin_id AND cpgs.status = 'crawled')) kw_seeds
+          JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = kw_seeds.pin_id)`
       : null;
     const outParts = effSurf === 'related' ? (relBranch ? [relBranch] : []) : [sql`SELECT scope_key, pin_id FROM kw_core`, ...(relBranch ? [relBranch] : [])];
     return wrapIfDueOnly(sql`WITH kw_core AS MATERIALIZED (${joinUnionAllSql(sql, kwSeedParts)}) ${joinUnionAllSql(sql, outParts)}`);
@@ -390,7 +384,7 @@ export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, pl
       ctes.push(sql`f_core AS (${joinUnionAllSql(sql, fCoreParts)})`);
       fRelParts.push(
         buildGraphSeedCandidatesBranchSql(sql, { scopeKeySql: sql`cpgs.folder_id`, wid, folderFilterSql: sql`cpgs.folder_id = ANY(${relatedFolderIds}::int[])` }),
-        sql`(SELECT fc.scope_key, cgn.candidate_pin_id AS pin_id FROM cluster_seeds cs JOIN candidate_graph_nodes cgn ON REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '') = cs.pin_id JOIN (SELECT DISTINCT scope_key, pin_id FROM f_core WHERE scope_key = ANY(${relatedFolderIds}::int[])) fc ON fc.pin_id = cs.pin_id WHERE cs.last_crawled_at IS NOT NULL)`
+        sql`(SELECT fc.scope_key, cgn.candidate_pin_id AS pin_id FROM cluster_seeds cs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cs.pin_id JOIN (SELECT DISTINCT scope_key, pin_id FROM f_core WHERE scope_key = ANY(${relatedFolderIds}::int[])) fc ON fc.pin_id = cs.pin_id WHERE cs.last_crawled_at IS NOT NULL)`
       );
       if (effSurf !== 'related') parts.push(sql`SELECT scope_key, pin_id FROM f_core`);
       parts.push(...fRelParts);
@@ -401,14 +395,7 @@ export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, pl
     }
   }
   if (plan?.includeStandalone) {
-    const hasStandaloneKws = Array.isArray(plan.standaloneKeywordIds);
     const wsCoreParts = [];
-    if ((wantSerp || (wantRelated && standaloneRel)) && (!hasStandaloneKws || plan.standaloneKeywordIds.length > 0)) {
-      const wsSerpCond = effSurf === 'related' ? sql`TRUE` : serpCondSql;
-      wsCoreParts.push(hasStandaloneKws
-        ? buildFlatSerpKwBranchSql(sql, { scopeKeySql: sql`0::int`, wid, keywordIds: plan.standaloneKeywordIds, condSql: wsSerpCond, notIgnoredSql })
-        : sql`(SELECT 0::int AS scope_key, ksp.pin_id FROM workspace_keywords wk JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND ${wsSerpCond} AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`);
-    }
     if ((wantNewborn || (wantRelated && standaloneRel)) && hasNewborn) {
       wsCoreParts.push(buildNewbornPinsBranchSql(sql, { scopeKeySql: sql`0::int`, wid, extraCondSql: sql`wnp.folder_id IS NULL` }));
     }

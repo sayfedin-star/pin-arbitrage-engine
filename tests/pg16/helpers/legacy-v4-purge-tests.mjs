@@ -149,15 +149,15 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(cookiePrePass2.total, 0);
   assert.equal(cookiePrePass2.skippedLegacySchema, true, 'Legacy V4 schema_migrations must skip cookie decryption before wipe');
 
-  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 36-table V6
+  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 38-table V6
   const purgePass = await runMigrations({ sqlClient: sql });
-  assert.equal(purgePass.applied, 5, 'Legacy V4 DB must apply 001..005 canonical migrations');
+  assert.equal(purgePass.applied, 6, 'Legacy V4 DB must apply 001..006 canonical migrations');
   assert.equal(purgePass.skipped, 0);
-  assert.equal(purgePass.total, 5);
+  assert.equal(purgePass.total, 6);
 
   // 4. Assert 0 stale schema_migrations rows, 0 V4 rows, 0 retired objects, and pg_trgm intact
   const migRows = await sql`SELECT version, name, checksum FROM public.schema_migrations ORDER BY version ASC;`;
-  assert.equal(migRows.length, 5, 'schema_migrations must contain strictly 5 canonical V6 rows after V4 purge');
+  assert.equal(migRows.length, 6, 'schema_migrations must contain strictly 6 canonical V6 rows after V4 purge');
   assert.deepEqual(
     migRows.map((r) => [r.version, r.name]),
     [
@@ -165,7 +165,8 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       ['002', 'workspace_settings_watchlist_and_defaults'],
       ['003', 'related_engine_and_guest_discovery'],
       ['004', 'v6_watchlist_boards_and_studio_hygiene'],
-      ['005', 'v6_phase3_scale_and_rate_guard']
+      ['005', 'v6_phase3_scale_and_rate_guard'],
+      ['006', 'v6_campaign_kernels_and_serp_history']
     ]
   );
 
@@ -187,7 +188,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       to_regclass('public.idx_ump_search_trgm') AS idx_ump_search_trgm,
       to_regclass('public.idx_ump_visual_annotations_tags_gin') AS idx_ump_visual_tags_gin;
   `;
-  assert.equal(Number(counts.table_count), 36, `Expected strictly 36 canonical V6 tables, got ${counts.table_count}`);
+  assert.equal(Number(counts.table_count), 38, `Expected strictly 38 canonical V6 tables, got ${counts.table_count}`);
   assert.equal(Number(counts.matview_count), 0, 'Expected 0 materialized views after V4 purge');
   assert.equal(Number(counts.view_count), 0, 'Expected 0 legacy views after V4 purge');
   assert.equal(Number(counts.ump_rows), 0, 'Expected 0 V4 carryover rows in universal_master_pins');
@@ -227,7 +228,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   // 5. Re-running migrate.mjs a second time must be a fast idempotent no-op
   const noopPass = await runMigrations({ sqlClient: sql });
   assert.equal(noopPass.applied, 0, '2nd runMigrations pass after V4 purge must apply 0');
-  assert.equal(noopPass.skipped, 5, '2nd runMigrations pass after V4 purge must skip 001..005');
+  assert.equal(noopPass.skipped, 6, '2nd runMigrations pass after V4 purge must skip 001..006');
 
   // 6. Verify --force on healthy V6 DB preserves V6 data & guarded constraint/index DDL passes cleanly
   const [markerFolder] = await sql`
@@ -237,7 +238,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   `;
   try {
     const forcePass = await runMigrations({ sqlClient: sql, force: true });
-    assert.equal(forcePass.applied, 5, '--force on V6 must re-apply 001..005 idempotently');
+    assert.equal(forcePass.applied, 6, '--force on V6 must re-apply 001..006 idempotently');
     const [survived] = await sql`SELECT id, name FROM public.keyword_folders WHERE id = ${markerFolder.id};`;
     assert.equal(survived?.name, 'V6 Force Preservation Marker', '--force on healthy V6 DB must NOT wipe data');
   } finally {
@@ -299,6 +300,11 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   `;
   assert.ok(backfilledSerp?.auth_last_seen_at, '005 must backfill keyword_serp_positions.auth_last_seen_at from crawled_at');
   assert.equal(new Date(backfilledSerp.auth_last_seen_at).toISOString(), new Date(backfilledSerp.crawled_at).toISOString());
+
+  // Complete forward migration to 006 before running Session-1 kernel SQL smoke checks
+  const upgrade006Pass = await runMigrations({ sqlClient: sql });
+  assert.equal(upgrade006Pass.skipped, 5, 'Live 005->006 upgrade must skip 001..005');
+  assert.equal(upgrade006Pass.applied, 1, 'Live 005->006 upgrade must apply ONLY 006');
 
   // 8. PG16 Retention Pruner Day-1 Anchor Baseline Preservation + Expired Row Pruning Proof
   await sql`

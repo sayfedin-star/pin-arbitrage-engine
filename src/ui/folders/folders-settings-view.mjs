@@ -20,8 +20,8 @@ function renderPeerToggle(id, ariaLabel, model) {
 }
 
 export function getFoldersSettingsViewHtml() {
-  return `      <!-- ROOM 5 VIEW: Simplified 3-Switch Campaign Settings & Smart Bulk Pin Pruning -->
-      <div x-show="currentRoom === 'settings'" class="space-y-6" x-cloak>
+  return `      <!-- CAMPAIGN SETTINGS & SMART BULK PIN PRUNING (/campaigns/:id/settings) -->
+      <div class="space-y-6">
         <div class="pae-card p-6">
           <div class="flex items-center justify-between flex-wrap gap-4 pb-5 border-b pae-border">
             <div>
@@ -200,6 +200,23 @@ export function getFoldersSettingsViewHtml() {
                   <option value="30">Every 30 days (30d)</option>
                 </select>
                 <div class="text-[10px] pae-num pae-muted" x-text="'Last taxonomy sync: ' + formatScheduleTimestamp(activeFolder?.taxonomy_last_synced_at, 'Not synced yet')"></div>
+
+                <div class="pt-3 border-t pae-border space-y-2">
+                  <div class="flex items-center justify-between flex-wrap gap-2">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span id="room5-scope-related-label" class="text-xs font-medium text-slate-700 dark:text-slate-300">Include Related Pins in Scope</span>
+                      <span class="${INHERIT_BADGE}" x-text="isTaxonomyScopeIncludeRelatedInherited() ? 'Inherited from /settings' : 'Custom Override'"></span>
+                      <button type="button" x-show="!isTaxonomyScopeIncludeRelatedInherited()" @click="setTaxonomyScopeIncludeRelatedMode('inherit')" class="text-[10px] font-semibold pae-text underline cursor-pointer">Reset</button>
+                    </div>
+                    <span class="px-2 py-0.5 rounded text-[10px] pae-num font-semibold border" :class="getEffectiveTaxonomyScopeIncludeRelated() ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'" x-text="getEffectiveTaxonomyScopeIncludeRelated() ? 'Effective: ON' : 'Effective: OFF'"></span>
+                  </div>
+                  <p class="text-[11px] pae-muted">Include Related Pin Graph discoveries in campaign pin membership and visual taxonomy rollups.</p>
+                  <div role="radiogroup" aria-labelledby="room5-scope-related-label" class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border pae-border">
+                    <button type="button" role="radio" :aria-checked="folderSettings.taxonomy_scope_include_related_mode === 'inherit' ? 'true' : 'false'" @click="setTaxonomyScopeIncludeRelatedMode('inherit')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.taxonomy_scope_include_related_mode === 'inherit')" x-text="'Inherit (' + (workspaceSettingsDefaults.taxonomy_scope_include_related !== false ? 'ON' : 'OFF') + ')'"></button>
+                    <button type="button" role="radio" :aria-checked="folderSettings.taxonomy_scope_include_related_mode === 'on' ? 'true' : 'false'" @click="setTaxonomyScopeIncludeRelatedMode('on')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.taxonomy_scope_include_related_mode === 'on')">Force ON</button>
+                    <button type="button" role="radio" :aria-checked="folderSettings.taxonomy_scope_include_related_mode === 'off' ? 'true' : 'false'" @click="setTaxonomyScopeIncludeRelatedMode('off')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.taxonomy_scope_include_related_mode === 'off')">Force OFF</button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -224,10 +241,11 @@ export function getFoldersSettingsViewHtml() {
                 </div>
 
                 <div class="grid grid-cols-2 gap-2.5 text-xs">
-                  <div><label for="room5-prune-min-age" class="text-[10px] uppercase font-mono pae-muted">Min Pin Age (Days)</label><input id="room5-prune-min-age" type="number" x-model="pruneForm.min_pin_age_days" @input="invalidatePrunePreview()" min="0" placeholder="30" class="${PRUNE_NUM}"></div>
+                  <div><label for="room5-prune-min-age" class="text-[10px] uppercase font-mono pae-muted">Min Pin Age (&gt;= 30d)</label><input id="room5-prune-min-age" type="number" x-model="pruneForm.min_pin_age_days" @input="invalidatePrunePreview()" min="30" placeholder="30" class="${PRUNE_NUM}"></div>
                   <div><label for="room5-prune-max-saves" class="text-[10px] uppercase font-mono pae-muted">Max Saves</label><input id="room5-prune-max-saves" type="number" x-model="pruneForm.max_saves" @input="invalidatePrunePreview()" min="0" placeholder="5" class="${PRUNE_NUM}"></div>
                   <div><label for="room5-prune-min-folder-age" class="text-[10px] uppercase font-mono pae-muted">Min Days in Campaign</label><input id="room5-prune-min-folder-age" type="number" x-model="pruneForm.min_folder_age_days" @input="invalidatePrunePreview()" min="0" placeholder="Any" class="${PRUNE_NUM}"></div>
                   <div><label for="room5-prune-max-repins" class="text-[10px] uppercase font-mono pae-muted">Max Repins</label><input id="room5-prune-max-repins" type="number" x-model="pruneForm.max_repins" @input="invalidatePrunePreview()" min="0" placeholder="Any" class="${PRUNE_NUM}"></div>
+                  <div class="col-span-2"><label for="room5-prune-max-velocity" class="text-[10px] uppercase font-mono pae-muted">Max Daily Velocity (saves/day)</label><input id="room5-prune-max-velocity" type="number" x-model="pruneForm.max_daily_velocity" @input="invalidatePrunePreview()" min="0" step="0.5" placeholder="0" class="${PRUNE_NUM}"></div>
                 </div>
 
                 <label for="room5-prune-skip-rising" class="flex items-center justify-between text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-0.5">
@@ -250,15 +268,21 @@ export function getFoldersSettingsViewHtml() {
                 </template>
 
                 <div x-show="prunePreviewResult" x-cloak class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border pae-border text-xs font-mono space-y-2">
-                  <div class="flex items-center justify-between text-slate-700 dark:text-slate-300">
-                    <span>Candidates matched:</span>
-                    <span class="font-bold tabular-nums pae-text" x-text="prunePreviewResult?.candidates_count ?? prunePreviewResult?.matched_count ?? 0"></span>
+                  <div class="grid grid-cols-2 gap-2 text-slate-700 dark:text-slate-300">
+                    <div class="flex items-center justify-between gap-1">
+                      <span>Pins affected:</span>
+                      <span class="font-bold tabular-nums pae-text" x-text="prunePreviewResult?.pins_affected ?? prunePreviewResult?.candidates_count ?? prunePreviewResult?.matched_count ?? 0"></span>
+                    </div>
+                    <div class="flex items-center justify-between gap-1">
+                      <span>Daily Pidgets saved:</span>
+                      <span class="font-bold tabular-nums text-emerald-700 dark:text-emerald-400" x-text="formatNumber(prunePreviewResult?.daily_pidgets_calls_saved ?? prunePreviewResult?.pins_affected ?? prunePreviewResult?.candidates_count ?? 0) + '/d'"></span>
+                    </div>
                   </div>
                   <template x-if="(prunePreviewResult?.sample_pins || []).length > 0">
                     <div class="border-t pae-border pt-2 max-h-36 overflow-y-auto space-y-1 text-[11px]">
                       <template x-for="sp in (prunePreviewResult?.sample_pins || []).slice(0, 15)" :key="sp.keyword_id + ':' + sp.pin_id">
                         <div class="flex items-center justify-between gap-2 py-0.5">
-                          <a :href="'/pin/' + sp.pin_id + '?folder_id=' + encodeURIComponent(activeFolder?.id || activeFolderId || '')" class="truncate pae-text hover:underline font-sans" x-text="decodeText(sp.title || ('Pin #' + sp.pin_id))"></a>
+                          <a :href="pinHref(sp.pin_id)" class="truncate pae-text hover:underline font-sans" x-text="decodeText(sp.title || ('Pin #' + sp.pin_id))"></a>
                           <span class="shrink-0 tabular-nums text-[10px] pae-muted" x-text="(sp.save_count ?? '—') + 's · ' + (sp.repin_count ?? '—') + 'r'"></span>
                         </div>
                       </template>

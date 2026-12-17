@@ -1,6 +1,6 @@
 /**
  * Keywords Client App — SERP Pin Formatting, Scope Deduplication, Filtering,
- * Visual Lens, Downloads & SVG Trajectory Helpers (<= 430 LOC)
+ * Visual Tags, Clipboard & SVG Trajectory Helpers (<= 430 LOC)
  */
 
 export function getKeywordsClientSerpFilterMembers() {
@@ -26,7 +26,7 @@ export function getKeywordsClientSerpFilterMembers() {
             if (!clean) continue;
             const k = clean.toLowerCase();
             if (!seen.has(k)) { seen.add(k); out.push(clean); }
-            if (out.length >= 100) break;
+            if (out.length >= 9) break;
           }
           return out;
         },
@@ -35,7 +35,7 @@ export function getKeywordsClientSerpFilterMembers() {
           if (!pin || typeof pin !== 'object') return pin;
           const base = overrides ? { ...pin, ...overrides } : { ...pin };
           if (base.visual_annotations || base.metadata?.visual_annotations || base.annotations || base.metadata?.annotations) delete base._cachedVisualTags;
-          const tags = this.getPinVisualTags(base).slice(0, 100);
+          const tags = this.getPinVisualTags(base).slice(0, 9);
           base._cachedVisualTags = Object.freeze(tags);
           base._hasVisualTags = tags.length > 0;
           base._cachedVisualTagsSlice = Object.freeze(tags.slice(0, 1));
@@ -231,45 +231,7 @@ export function getKeywordsClientSerpFilterMembers() {
 }
 
 export function getKeywordsClientInspectorMembers() {
-  return `        async openVisualLens(pin, refresh = false) {
-          if (!pin?.pin_id) return;
-          const req = this._getReqGate('visualLens').next();
-          this.visualLensPin = pin;
-          if (!refresh) this.visualLensResults = this._freezeRows([]);
-          this.visualLensError = '';
-          this.relatedGraphLaunchStatus = '';
-          const basePinUrl = '/api/pins/' + encodeURIComponent(pin.pin_id) + '/related-pins';
-          this.visualLensMeta = { source_mode: '', related_graph_count: 0, cached: false, seed_deep_launch_url: basePinUrl + '/crawl', related_pins_url: basePinUrl };
-          this.isVisualLensModalOpen = true;
-          this.isVisualLensLoading = true;
-          try {
-            const qs = 'pin_id=' + encodeURIComponent(pin.pin_id) + (refresh ? '&refresh=true' : '');
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/visual-search?' + qs), req.signal ? { signal: req.signal } : undefined);
-            if (!req.isCurrent()) return;
-            const data = await res.json().catch(() => ({}));
-            if (!req.isCurrent()) return;
-            if (!res.ok) throw new Error(data.error || data.message || ('HTTP ' + res.status));
-            this.visualLensResults = this._freezeRows(data.matches || data.results || data.pins || []);
-            if (data.seed_pin && typeof data.seed_pin === 'object') this.visualLensPin = { ...pin, ...data.seed_pin };
-            this.visualLensMeta = {
-              source_mode: data.source_mode || '', related_graph_count: Number(data.related_graph_count || 0), cached: Boolean(data.cached),
-              seed_deep_launch_url: data.seed_deep_launch_url || (basePinUrl + '/crawl'), related_pins_url: data.related_pins_url || basePinUrl
-            };
-          } catch (err) {
-            if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
-            this.visualLensError = err.message || 'Visual similarity scan failed.';
-          } finally {
-            if (req.isCurrent()) this.isVisualLensLoading = false;
-          }
-        },
-
-        closeVisualLens() {
-          this._abortReqGate('visualLens');
-          this.isVisualLensLoading = false;
-          this.isVisualLensModalOpen = false;
-        },
-
-        _normalizeInspectorCopy(raw) {
+  return `        _normalizeInspectorCopy(raw) {
           return raw == null ? '' : this.decodeText(String(raw)).replace(/\\s+/g, ' ').trim().toLowerCase();
         },
 

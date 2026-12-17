@@ -10,6 +10,7 @@ import { Semaphore } from '../../utils.mjs';
 import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { withWorkspaceAuthSessionLease } from '../workspaces/auth-session-guard.mjs';
 import {
   persistSearchRankedGuides,
   persistInterestExpansions,
@@ -54,6 +55,7 @@ function handleExpansionPersistError(label) {
  */
 export async function runDiscoverySurfacePaths({
   sql, router, settings, settingsOverrides, options, wid, numericFolderId, numericClusterId,
+  leaseMode = 'fleet', leaseOptions = {}, cookieSource = '',
   cleanSeeds, cleanSeedBoards, hasExplicitIntent, isShardMode, numericShardIndex, nowMs, signal,
   funnel, candidateMap, activeQueryPool, discoveredCapsules, discoveredTrends, freshBoardsDiscovered,
   surfacesExecuted, surfaceDiagnostics = {}, ingestCandidate, reportProgress, state
@@ -61,6 +63,73 @@ export async function runDiscoverySurfacePaths({
   const surfacesCfg = settings.discovery.surfaces;
   let discoveryHalted = false;
   const guestE1Queue = [];
+  const denyReasonsDisableZoneA = new Set(['cookie_unhealthy', 'cooldown_active', 'daily_budget_exhausted']);
+  const zoneASem = new Semaphore(1);
+  let zoneADisabledReason = null;
+  const guestRouterView = {
+    ...router,
+    canUseAuthSession: false,
+    effectiveMode: 'guest_fallback_lease',
+    pidgetsBreaker: router?.pidgetsBreaker,
+    discoveryBreaker: router?.discoveryBreaker,
+    trendsBreaker: router?.trendsBreaker,
+    apiBreaker: router?.apiBreaker,
+    requestJson: (url, reqOpts = {}) => router.requestJson(url, { ...reqOpts, zone: 'ZERO_COOKIE' })
+  };
+  const runZoneABurst = async (burstFn) => {
+    if (!router?.canUseAuthSession || zoneADisabledReason || typeof sql !== 'function' || !wid) {
+      return burstFn(router?.canUseAuthSession && !zoneADisabledReason ? router : guestRouterView);
+    }
+    return zoneASem.run(async () => {
+      if (!router.canUseAuthSession || zoneADisabledReason) {
+        return burstFn(guestRouterView);
+      }
+      let burstResult;
+      const leaseRes = await withWorkspaceAuthSessionLease(sql, wid, async (leaseCtx) => {
+        const leasedRouter = {
+          ...router,
+          canUseAuthSession: router.canUseAuthSession,
+          pidgetsBreaker: router?.pidgetsBreaker,
+          discoveryBreaker: router?.discoveryBreaker,
+          trendsBreaker: router?.trendsBreaker,
+          apiBreaker: router?.apiBreaker,
+          requestJson: async (url, reqOpts = {}) => {
+            const res = await router.requestJson(url, reqOpts);
+            if (Number(res?.status || 0) === 429 && !(router?._authState?.cooldownUntilMs > Date.now())) {
+              await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 180, reason: 'newborn_zone_a_429' }).catch(() => {});
+              zoneADisabledReason = 'cooldown_active';
+            }
+            return res;
+          }
+        };
+        try {
+          burstResult = await burstFn(leasedRouter);
+          return { bursted: true };
+        } catch (err) {
+          if (isRateLimitError(err) || Number(err?.httpStatus ?? err?.status ?? 0) === 429) {
+            await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 180), reason: 'newborn_zone_a_429' }).catch(() => {});
+            zoneADisabledReason = 'cooldown_active';
+          }
+          throw err;
+        }
+      }, {
+        mode: leaseMode === 'interactive' ? 'interactive' : 'fleet',
+        cookieSource: cookieSource || router?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`,
+        signal,
+        ...(leaseOptions && typeof leaseOptions === 'object' ? leaseOptions : {}),
+        onFallback: (deny) => deny
+      });
+      if (!leaseRes?.acquired) {
+        if (denyReasonsDisableZoneA.has(leaseRes?.reason)) zoneADisabledReason = leaseRes.reason;
+        if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
+          surfaceDiagnostics.auth_lease_fallback = leaseRes?.reason || 'lease_busy';
+          if (leaseRes?.auth_busy_degraded) surfaceDiagnostics.auth_busy_degraded = true;
+        }
+        return burstFn(guestRouterView);
+      }
+      return burstResult;
+    });
+  };
   const ingestPinsWithRoot = (pins, rawRoot) => {
     const rootQ = String(rawRoot || '').trim().toLowerCase();
     for (const p of (pins || [])) {
@@ -109,7 +178,7 @@ export async function runDiscoverySurfacePaths({
       }
 
       if (surfacesCfg.zero_query_popular?.enabled && !signal?.aborted) {
-        const zqRes = await harvestZeroQueryPopularSurface(router, { country: settings.discovery.country });
+        const zqRes = await runZoneABurst((activeRouter) => harvestZeroQueryPopularSurface(activeRouter, { country: settings.discovery.country }));
         surfacesExecuted.push('zero_query_popular');
         for (const p of (zqRes.pins || [])) ingestCandidate(p);
         if (activeQueryPool.size === 0) {
@@ -149,7 +218,7 @@ export async function runDiscoverySurfacePaths({
         for (const q of searchQueriesToRun) {
           if (signal?.aborted || discoveryHalted) break;
           let serpPagesReported = 0;
-          const serpRes = await harvestPinSerpWithCapsulesSurface(router, q, {
+          const serpRes = await runZoneABurst((activeRouter) => harvestPinSerpWithCapsulesSurface(activeRouter, q, {
             maxPages: surfacesCfg.pin_serp_capsules.max_pages,
             pageSize: 25,
             targetPins: surfacesCfg.pin_serp_capsules.target_pins ?? null,
@@ -161,7 +230,7 @@ export async function runDiscoverySurfacePaths({
               funnel.scrolled_pins = candidateMap.size;
               await reportProgress('harvesting', `1. Deep-scrolling Search (page ${pagesFetched}, ${candidateMap.size} pins scrolled)…`, Math.min(30, 12 + Math.round(pagesFetched * 0.4)), { scrolled_pins: candidateMap.size, candidates_discovered: candidateMap.size });
             }
-          });
+          }));
           funnel.pages_scrolled += Math.max(0, Number(serpRes.pages_fetched || 0) - serpPagesReported);
           ingestPinsWithRoot(serpRes.pins, q);
           const discoveredGuides = serpRes.ranked_guides || serpRes.capsules || [];
@@ -245,22 +314,30 @@ export async function runDiscoverySurfacePaths({
 
         if (surfacesCfg.board_more_ideas?.enabled && !signal?.aborted && !discoveryHalted) {
           const moreIdeasTargetPins = Number(surfacesCfg.board_more_ideas.target_pins_per_board ?? surfacesCfg.fresh_boards?.target_pins_per_board ?? 100) || 100;
-          if (router.canUseAuthSession) {
-            surfacesExecuted.push('board_more_ideas');
-            const moreIdeasPageSize = Math.max(10, Math.min(50, Number(surfacesCfg.board_more_ideas.page_size) || 25));
-            const moreIdeasMaxPages = Math.max(1, Math.min(80, Math.ceil(moreIdeasTargetPins / 25)));
-            let authSkippedMoreIdeas = false;
-            await Promise.all(boardsToExpand.map((board) => boardSem.run(async () => {
-              if (authSkippedMoreIdeas || signal?.aborted || discoveryHalted) return;
-              const bmiRes = await harvestBoardMoreIdeasSurface(router, board, {
-                maxPages: moreIdeasMaxPages, pageSize: moreIdeasPageSize, targetPins: moreIdeasTargetPins, signal
-              });
-              if (!surfacesCfg.board_feed?.enabled) funnel.boards_scanned++;
-              funnel.pages_scrolled += Number(bmiRes.pages_fetched || 0);
-              ingestPinsWithRoot(bmiRes.pins, board?.seed_query);
-              if (bmiRes.skipped_auth_only) authSkippedMoreIdeas = true;
-            })));
-          } else if (!surfacesCfg.board_feed?.enabled) {
+          let fellBackToGuest = !router.canUseAuthSession || Boolean(zoneADisabledReason);
+          if (!fellBackToGuest) {
+            await runZoneABurst(async (activeRouter) => {
+              if (!activeRouter.canUseAuthSession) {
+                fellBackToGuest = true;
+                return;
+              }
+              surfacesExecuted.push('board_more_ideas');
+              const moreIdeasPageSize = Math.max(10, Math.min(50, Number(surfacesCfg.board_more_ideas.page_size) || 25));
+              const moreIdeasMaxPages = Math.max(1, Math.min(80, Math.ceil(moreIdeasTargetPins / 25)));
+              let authSkippedMoreIdeas = false;
+              await Promise.all(boardsToExpand.map((board) => boardSem.run(async () => {
+                if (authSkippedMoreIdeas || signal?.aborted || discoveryHalted) return;
+                const bmiRes = await harvestBoardMoreIdeasSurface(activeRouter, board, {
+                  maxPages: moreIdeasMaxPages, pageSize: moreIdeasPageSize, targetPins: moreIdeasTargetPins, signal
+                });
+                if (!surfacesCfg.board_feed?.enabled) funnel.boards_scanned++;
+                funnel.pages_scrolled += Number(bmiRes.pages_fetched || 0);
+                ingestPinsWithRoot(bmiRes.pins, board?.seed_query);
+                if (bmiRes.skipped_auth_only) authSkippedMoreIdeas = true;
+              })));
+            });
+          }
+          if (fellBackToGuest && !surfacesCfg.board_feed?.enabled && !signal?.aborted && !discoveryHalted) {
             await runBoardFeedBatch({
               maxPages: Math.max(1, Math.min(20, Math.ceil(moreIdeasTargetPins / 100) + 1)),
               pageSize: 250,
@@ -288,14 +365,14 @@ export async function runDiscoverySurfacePaths({
           if (signal?.aborted || discoveryHalted) break;
           const rootTerm = String(interestTerms[i] || '').trim().toLowerCase();
           const localIdeaE1 = [];
-          const idRes = await harvestIdeasHubSurface(router, interestTerms[i], {
+          const idRes = await runZoneABurst((activeRouter) => harvestIdeasHubSurface(activeRouter, interestTerms[i], {
             maxPages: surfacesCfg.ideas_feeds.max_pages,
             targetPins: surfacesCfg.ideas_feeds.target_pins ?? null,
             preResolvedInterest: (state.runIdeaPage?.found && state.runIdeaPage.term === rootTerm) ? state.runIdeaPage : null,
             coveredSearchQueries,
             collectGuestE1: localIdeaE1,
             signal
-          });
+          }));
           for (const e1 of localIdeaE1) {
             const e1Seed = String(e1?.seed_query || '').trim().toLowerCase();
             if (rootTerm && e1Seed && !e1RootBySeedQuery.has(e1Seed)) e1RootBySeedQuery.set(e1Seed, rootTerm);
@@ -319,10 +396,10 @@ export async function runDiscoverySurfacePaths({
       surfacesExecuted.push('home_feed');
       pathTasks.push(runPathGuard(async () => {
         if (signal?.aborted || discoveryHalted) return;
-        const hfRes = await harvestHomeFeedSurface(router, {
+        const hfRes = await runZoneABurst((activeRouter) => harvestHomeFeedSurface(activeRouter, {
           maxPages: surfacesCfg.home_feed.max_pages, pageSize: surfacesCfg.home_feed.page_size || 50,
           targetPins: surfacesCfg.home_feed.target_pins ?? 250, seedQuery: cleanSeeds[0] || 'home feed', signal
-        });
+        }));
         funnel.pages_scrolled += Number(hfRes.pages_fetched || 0);
         for (const p of (hfRes.pins || [])) ingestCandidate(p);
       }));

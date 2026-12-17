@@ -18,6 +18,10 @@ import {
   parsePositiveWorkspaceId,
   normalizePinGraphRules
 } from './settings-helpers.mjs';
+import {
+  DEFAULT_MAX_DAILY_REQUESTS,
+  buildZoneAGuardTelemetry
+} from './auth-session-guard.mjs';
 
 /**
  * Returns strictly redacted Zone-A cookie status for a workspace.
@@ -34,7 +38,8 @@ export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSP
       preview: '',
       cookie_health: 'missing',
       cookie_checked_at: null,
-      cookie_last_error: null
+      cookie_last_error: null,
+      zone_a_guard: buildZoneAGuardTelemetry(null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
     };
   }
   const [row] = await sql`
@@ -44,6 +49,10 @@ export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSP
       cookie_health,
       cookie_checked_at,
       cookie_last_error,
+      auth_daily_requests,
+      auth_daily_date,
+      auth_cooldown_until,
+      auth_lease_until,
       updated_at
     FROM workspace_settings
     WHERE workspace_id = ${wid}
@@ -59,6 +68,7 @@ export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSP
     cookie_health: row?.cookie_health || (hasCookie ? 'untested' : 'missing'),
     cookie_checked_at: row?.cookie_checked_at || null,
     cookie_last_error: row?.cookie_last_error || null,
+    zone_a_guard: buildZoneAGuardTelemetry(row || null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS }),
     updated_at: row?.updated_at || null
   };
 }

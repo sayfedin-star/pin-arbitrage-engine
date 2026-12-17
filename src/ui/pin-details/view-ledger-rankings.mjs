@@ -63,7 +63,6 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                     <th class="py-3 px-4 text-right">Repins</th>
                     <th class="py-3 px-4 text-right">Repin Vel</th>
                     <th class="py-3 px-4">SERP Rankings</th>
-                    <th class="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <template x-for="(day, dIdx) in filteredDays()" :key="getDayRowKey(day)">
@@ -154,27 +153,15 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                           </template>
                         </div>
                       </td>
-
-                      <td class="py-3 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          @click="day.is_intraday_checkpoint && day.snapshot_id ? requestDeleteSnapshot(day.snapshot_id, day.snapshot_date) : requestDeleteDay(day.snapshot_date)"
-                          class="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white transition cursor-pointer pd-f"
-                          aria-label="Remove snapshot row"
-                          title="Remove this snapshot row"
-                        >
-                          ${renderPdIcon('trash', 'w-3.5 h-3.5')}
-                        </button>
-                      </td>
                     </tr>
 
-                    <!-- Accordion Sub-Drawer: Keywords for this Day -->
+                    <!-- Accordion Sub-Drawer: Read-Only Keywords for this Day -->
                     <tr x-show="isDayExpanded(getDayRowKey(day))" class="bg-slate-50/80 dark:bg-slate-950/50">
-                      <td colspan="8" class="p-4 border-t pd-div">
+                      <td colspan="7" class="p-4 border-t pd-div">
                         <div class="space-y-3">
                           <div class="flex items-center justify-between text-xs">
                             <span class="font-semibold pd-m">SERP Keywords for <span class="font-mono pd-i" x-text="day.snapshot_date + (formatSnapshotTime(day) ? (' ' + formatSnapshotTime(day)) : '')"></span></span>
-                            <span class="pd-m font-mono text-[11px]" x-text="(day.ranking_keywords || []).length + ' keywords indexed'"></span>
+                            <span class="pd-m font-mono text-[11px]" x-text="(day.ranking_keywords || []).length > 0 ? ((day.ranking_keywords || []).length + ' SERP rank' + ((day.ranking_keywords || []).length === 1 ? '' : 's')) : 'Metrics snapshot'"></span>
                           </div>
 
                           <template x-if="filteredKeywordsForDay(day).length > 0">
@@ -186,7 +173,6 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                                     <th class="py-2 px-3">Rank</th>
                                     <th class="py-2 px-3">SERP Tier</th>
                                     <th class="py-2 px-3 text-center">24h Movement</th>
-                                    <th class="py-2 px-3 text-right">Remove</th>
                                   </tr>
                                 </thead>
                                 <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
@@ -215,17 +201,6 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                                           <span class="pd-pill">New</span>
                                         </template>
                                       </td>
-                                      <td class="py-2 px-3 text-right">
-                                        <button
-                                          type="button"
-                                          @click="requestDeleteSerpBadge(kw, day.snapshot_date)"
-                                          class="p-1 rounded pd-m transition cursor-pointer"
-                                          aria-label="Remove keyword ranking"
-                                          title="Remove keyword ranking"
-                                        >
-                                          ${renderPdIcon('x', 'w-3.5 h-3.5')}
-                                        </button>
-                                      </td>
                                     </tr>
                                   </template>
                                 </tbody>
@@ -233,7 +208,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                             </div>
                           </template>
                           <template x-if="filteredKeywordsForDay(day).length === 0">
-                            <div data-testid="ledger-day-zero-keywords" class="rounded-xl border border-dashed pd-div bg-white dark:bg-slate-900 px-3 py-2 text-[11px] pd-m">No indexed SERP keywords recorded for this snapshot.</div>
+                            <div data-testid="ledger-day-zero-keywords" class="rounded-xl border border-dashed pd-div bg-white dark:bg-slate-900 px-3 py-2 text-[11px] pd-m">No SERP rank delta recorded on this snapshot date.</div>
                           </template>
                         </div>
                       </td>
@@ -243,7 +218,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                 <template x-if="filteredDays().length === 0">
                   <tbody>
                     <tr>
-                      <td colspan="8" class="py-8 px-4 text-center text-xs pd-m">
+                      <td colspan="7" class="py-8 px-4 text-center text-xs pd-m">
                         No historical snapshot entries match the current timeframe or keyword filter.
                       </td>
                     </tr>
@@ -254,7 +229,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
           </div>
         </div>
 
-        <!-- TAB 3: DUAL-SERP RANKINGS -->
+        <!-- TAB 3: SERP & TREND RANKINGS -->
         <div
           id="pin-panel-rankings"
           role="tabpanel"
@@ -267,6 +242,12 @@ export function getPinDetailsLedgerAndRankingsHtml() {
               <span class="pd-m font-medium">Ranked Keywords:</span>
               <span class="font-mono tabular-nums font-semibold pd-i" x-text="dossier?.dual_serp?.ranking_keywords?.length || 0"></span>
               <span class="pd-m font-mono text-[11px]" x-text="'· ' + getSerpFootprintSummary()"></span>
+              <template x-if="dossier?.dual_serp?.best_auth_rank != null">
+                <span class="pd-pill pd-ok font-mono tabular-nums" x-text="'Best Auth #' + dossier.dual_serp.best_auth_rank"></span>
+              </template>
+              <template x-if="dossier?.dual_serp?.best_guest_rank != null">
+                <span class="pd-pill font-mono tabular-nums" x-text="'Best Guest #' + dossier.dual_serp.best_guest_rank"></span>
+              </template>
             </div>
 
             <div class="flex items-center gap-2">
@@ -308,8 +289,18 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                       <td class="py-3 px-4 whitespace-nowrap">
                         <span class="px-2 py-0.5 rounded-md text-[10px] font-mono uppercase tracking-wider border" :class="getSerpPresenceClass(kw)" x-text="formatSerpPresenceLabel(kw)"></span>
                       </td>
-                      <td class="py-3 px-4 text-right font-mono tabular-nums font-semibold pd-i whitespace-nowrap" x-text="kw.rank_position != null ? ('#' + kw.rank_position) : (kw.last_known_rank != null ? ('Vault #' + kw.last_known_rank) : '—')"></td>
-                      <td class="py-3 px-4 text-right font-mono tabular-nums font-semibold pd-m whitespace-nowrap" x-text="kw.guest_rank_position != null ? ('#' + kw.guest_rank_position) : (kw.last_known_guest_rank != null ? ('Vault #' + kw.last_known_guest_rank) : '—')"></td>
+                      <td class="py-3 px-4 text-right font-mono tabular-nums font-semibold pd-i whitespace-nowrap">
+                        <span x-text="kw.rank_position != null ? ('#' + kw.rank_position) : (kw.last_known_rank != null ? ('Vault #' + kw.last_known_rank) : '—')"></span>
+                        <template x-if="kw.best_auth_rank != null">
+                          <span class="ml-1 text-[10px] pd-m" x-text="'(best #' + kw.best_auth_rank + ')'"></span>
+                        </template>
+                      </td>
+                      <td class="py-3 px-4 text-right font-mono tabular-nums font-semibold pd-m whitespace-nowrap">
+                        <span x-text="kw.guest_rank_position != null ? ('#' + kw.guest_rank_position) : (kw.last_known_guest_rank != null ? ('Vault #' + kw.last_known_guest_rank) : '—')"></span>
+                        <template x-if="kw.best_guest_rank != null">
+                          <span class="ml-1 text-[10px] pd-m" x-text="'(best #' + kw.best_guest_rank + ')'"></span>
+                        </template>
+                      </td>
                       <td class="py-3 px-4 text-right font-mono tabular-nums pd-m whitespace-nowrap" x-text="kw.guest_seen_count > 0 ? (kw.guest_seen_count + 'x') : '—'"></td>
                       <td class="py-3 px-4 text-right font-mono tabular-nums pd-m whitespace-nowrap" x-text="kw.vacuum_opportunity_score != null ? Number(kw.vacuum_opportunity_score).toFixed(0) : '—'"></td>
                       <td class="py-3 px-4 font-mono tabular-nums text-[11px] pd-m whitespace-nowrap" x-text="formatShortDate(kw.first_seen_at)"></td>
@@ -321,6 +312,78 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                         No keyword SERP rankings match your search filter.
                       </td>
                     </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Dual-SERP Daily History (keyword_serp_daily_history) -->
+          <div class="pd-card overflow-hidden">
+            <div class="px-4 py-3 border-b pd-div flex items-center justify-between text-xs">
+              <span class="pd-lbl">Daily Dual-SERP Rank History</span>
+              <span class="font-mono tabular-nums text-[11px] pd-m" x-text="(dossier?.dual_serp?.daily_serp_history || []).length + ' entries'"></span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-xs">
+                <thead>
+                  <tr class="border-b pd-div bg-slate-50 dark:bg-slate-950/60 pd-m font-mono text-[10.5px] uppercase tracking-wider">
+                    <th class="py-2.5 px-4">Date</th>
+                    <th class="py-2.5 px-4">Keyword</th>
+                    <th class="py-2.5 px-4 text-right">Auth Rank</th>
+                    <th class="py-2.5 px-4 text-right">Guest Rank</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                  <template x-for="(dsh, idx) in (dossier?.dual_serp?.daily_serp_history || [])" :key="(dsh.recorded_date || '') + '_' + (dsh.keyword_id || idx)">
+                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition">
+                      <td class="py-2.5 px-4 font-mono tabular-nums pd-i whitespace-nowrap" x-text="dsh.recorded_date || '—'"></td>
+                      <td class="py-2.5 px-4 font-medium pd-i">
+                        <template x-if="dsh.keyword"><a :href="buildKeywordHref(dsh.keyword)" class="hover:underline" x-text="decodeText(dsh.keyword)"></a></template>
+                        <template x-if="!dsh.keyword"><span class="pd-m" x-text="'Keyword #' + (dsh.keyword_id || '')"></span></template>
+                      </td>
+                      <td class="py-2.5 px-4 text-right font-mono tabular-nums font-semibold pd-i whitespace-nowrap" x-text="dsh.auth_rank != null ? ('#' + dsh.auth_rank) : '—'"></td>
+                      <td class="py-2.5 px-4 text-right font-mono tabular-nums pd-m whitespace-nowrap" x-text="dsh.guest_rank != null ? ('#' + dsh.guest_rank) : '—'"></td>
+                    </tr>
+                  </template>
+                  <template x-if="(dossier?.dual_serp?.daily_serp_history || []).length === 0">
+                    <tr><td colspan="4" class="py-6 px-4 text-center text-xs pd-m">No daily Dual-SERP rank history recorded yet.</td></tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Popular Pins Trend History (keyword_popular_pins_history) -->
+          <div class="pd-card overflow-hidden">
+            <div class="px-4 py-3 border-b pd-div flex items-center justify-between text-xs">
+              <span class="pd-lbl">Popular Pins Trend History</span>
+              <span class="font-mono tabular-nums text-[11px] pd-m" x-text="(dossier?.dual_serp?.popular_pins_history || []).length + ' entries'"></span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-xs">
+                <thead>
+                  <tr class="border-b pd-div bg-slate-50 dark:bg-slate-950/60 pd-m font-mono text-[10.5px] uppercase tracking-wider">
+                    <th class="py-2.5 px-4">Date</th>
+                    <th class="py-2.5 px-4">Keyword</th>
+                    <th class="py-2.5 px-4">Country</th>
+                    <th class="py-2.5 px-4 text-right">Trend Slot</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                  <template x-for="(pph, idx) in (dossier?.dual_serp?.popular_pins_history || [])" :key="(pph.recorded_date || '') + '_' + (pph.keyword_id || idx) + '_' + (pph.slot_rank || idx)">
+                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition">
+                      <td class="py-2.5 px-4 font-mono tabular-nums pd-i whitespace-nowrap" x-text="pph.recorded_date || '—'"></td>
+                      <td class="py-2.5 px-4 font-medium pd-i">
+                        <template x-if="pph.keyword"><a :href="buildKeywordHref(pph.keyword)" class="hover:underline" x-text="decodeText(pph.keyword)"></a></template>
+                        <template x-if="!pph.keyword"><span class="pd-m" x-text="'Keyword #' + (pph.keyword_id || '')"></span></template>
+                      </td>
+                      <td class="py-2.5 px-4 font-mono pd-m whitespace-nowrap" x-text="pph.country || 'US'"></td>
+                      <td class="py-2.5 px-4 text-right font-mono tabular-nums font-semibold pd-i whitespace-nowrap" x-text="pph.slot_rank != null ? ('Slot #' + pph.slot_rank) : '—'"></td>
+                    </tr>
+                  </template>
+                  <template x-if="(dossier?.dual_serp?.popular_pins_history || []).length === 0">
+                    <tr><td colspan="4" class="py-6 px-4 text-center text-xs pd-m">No Popular Pins trend appearances recorded yet for this pin.</td></tr>
                   </template>
                 </tbody>
               </table>

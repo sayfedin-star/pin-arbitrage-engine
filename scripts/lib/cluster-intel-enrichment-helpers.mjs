@@ -7,6 +7,7 @@
 
 import { fetchPinFromPinResource } from '../../src/core/pinterest/index.mjs';
 import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../../src/domain/pin-intelligence-titles.mjs';
 import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
@@ -167,9 +168,10 @@ export function buildEnrichedCandidateRecords({
     )
   );
   const isStage1Verified = Boolean(pinResourceChecked || sourceObj?.pin_resource_checked === true);
-  const anns = Array.isArray(sourceObj?.visual_annotations)
+  const anns = (Array.isArray(sourceObj?.visual_annotations)
     ? sourceObj.visual_annotations
-    : (Array.isArray(sourceObj?.annotations) ? sourceObj.annotations : []);
+    : (Array.isArray(sourceObj?.annotations) ? sourceObj.annotations : [])
+  ).slice(0, MAX_VISUAL_ANNOTATION_TAGS);
 
   const enrichedRow = {
     seed_pin_id: String(seedPinId),
@@ -190,6 +192,8 @@ export function buildEnrichedCandidateRecords({
 
   const catalogRow = {
     ...(sourceObj && typeof sourceObj === 'object' ? sourceObj : {}),
+    ...(Array.isArray(sourceObj?.visual_annotations) ? { visual_annotations: sourceObj.visual_annotations.slice(0, MAX_VISUAL_ANNOTATION_TAGS) } : {}),
+    ...(Array.isArray(sourceObj?.annotations) ? { annotations: sourceObj.annotations.slice(0, MAX_VISUAL_ANNOTATION_TAGS) } : {}),
     pin_id: String(candidate.candidate_pin_id),
     title: healedTitle || (candidate.title && !isAiVisionCaptionTitle(candidate.title) ? candidate.title : null),
     destination_url: destinationUrl || null,

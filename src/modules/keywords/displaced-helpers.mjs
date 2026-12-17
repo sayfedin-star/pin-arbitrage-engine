@@ -163,8 +163,8 @@ export function slimSerpPinMetadata(rawMeta) {
   const slim = {};
   const scalarKeys = [
     'pin_age_days', 'format', 'aspect_ratio', 'aspect_ratio_tier',
-    'is_new', 'rank_delta', 'prev_rank', 'baseline_date',
-    'is_deleted', 'deleted_status', 'deleted_at', 'status', 'raw_saves', 'repin_count', 'is_idea_pin',
+    'baseline_date',
+    'is_deleted', 'deleted_status', 'deleted_at', 'status', 'raw_saves', 'is_idea_pin',
     'board_name', 'creation_method', 'method', 'created_at', 'created_at_pinterest'
   ];
   for (const k of scalarKeys) {

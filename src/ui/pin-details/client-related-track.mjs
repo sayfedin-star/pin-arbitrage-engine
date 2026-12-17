@@ -117,56 +117,6 @@ export function getPinDetailsClientRelatedTrackMembers() {
 
         isTrackingRelatedPin(pinIdVal) { const k = String(pinIdVal || '').trim(); return Boolean(k && this.trackingRelatedPinIds[k]); },
 
-        async hydrateRemainingRelatedPins(expectedPinId = null) {
-          const targetPinId = expectedPinId || this.pinId;
-          const rel = this.dossier?.related_pins;
-          const total = Number(rel?.total_related_pins || 0);
-          const existing = Array.isArray(rel?.nodes) ? rel.nodes : [];
-          if (!targetPinId || existing.length >= total) return;
-          const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-          if (!fetcher) return;
-          this._relatedHydrateSeq = (this._relatedHydrateSeq || 0) + 1;
-          const seq = this._relatedHydrateSeq;
-          const seenIds = new Set(existing.map((n) => String(n?.pin_id || n?.candidate_pin_id || '')).filter(Boolean));
-          let offset = existing.length;
-          for (let page = 0; page < 10 && offset < total; page++) {
-            try {
-              const res = await fetcher('/api/pins/' + encodeURIComponent(targetPinId) + '/related-pins?limit=500&offset=' + offset);
-              if (seq !== this._relatedHydrateSeq || targetPinId !== this.pinId || !this.dossier?.related_pins) return;
-              if (!res || !res.ok) break;
-              const pageData = await res.json().catch(() => null);
-              if (seq !== this._relatedHydrateSeq || targetPinId !== this.pinId || !this.dossier?.related_pins) return;
-              if (pageData?.summary && typeof pageData.summary === 'object') {
-                this.dossier.related_pins.summary = pageData.summary;
-              }
-              const batch = Array.isArray(pageData?.nodes)
-                ? pageData.nodes
-                : (Array.isArray(pageData?.related_pins) ? pageData.related_pins : []);
-              if (batch.length === 0) break;
-              const added = [];
-              for (const n of batch) {
-                const pid = String(n?.pin_id || n?.candidate_pin_id || '').trim();
-                if (!pid || seenIds.has(pid)) continue;
-                seenIds.add(pid);
-                added.push(n);
-              }
-              if (added.length > 0) {
-                const prepAdded = typeof this._prepareRelatedNodes === 'function' ? this._prepareRelatedNodes(added) : added;
-                const merged = [...(this.dossier.related_pins.nodes || []), ...prepAdded];
-                this.dossier.related_pins.nodes = typeof this._freezeLeafRows === 'function'
-                  ? this._freezeLeafRows(merged)
-                  : ((typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
-                    ? window.PAE.freezeRows(merged)
-                    : merged);
-              }
-              offset += batch.length;
-              if (batch.length < 500) break;
-            } catch (_) {
-              break;
-            }
-          }
-        },
-
         async trackRelatedPin(node) {
           const cid = String(node?.pin_id || node?.candidate_pin_id || '').trim();
           if (!cid || !this.pinId || this.trackingRelatedPinIds[cid]) return;

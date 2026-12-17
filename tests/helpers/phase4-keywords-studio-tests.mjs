@@ -41,9 +41,9 @@ export function runBoundedPaginationTests() {
   }));
 
   for (const [rawSize, expected] of [
-    [10, 10], ['10', 10], [25, 25], ['25', 25], [50, 50], ['50', 50], [100, 100], ['100', 100],
-    ['all', 25], ['ALL', 25], [0, 25], ['0', 25], [-5, 25], ['', 25], [NaN, 25], [Infinity, 25],
-    [5, 10], [150, 100], [9999, 100], ['9999', 100]
+    [10, 10], ['10', 10], [25, 25], ['25', 25], [50, 50], ['50', 50],
+    ['all', 10], ['ALL', 10], [0, 10], ['0', 10], [-5, 10], ['', 10], [NaN, 10], [Infinity, 10],
+    [5, 10], [100, 50], [150, 50], [9999, 50], ['9999', 50]
   ]) {
     kw.dashboardPageSize = rawSize;
     kw.dashboardPage = 1;
@@ -54,9 +54,9 @@ export function runBoundedPaginationTests() {
     assert.equal(kw.dashboardRangeEnd, expected);
   }
 
-  kw.dashboardPageSize = 100;
-  kw.dashboardPage = 2;
-  assert.deepEqual([kw.effectiveDashboardPage, kw.dashboardRangeStart, kw.dashboardRangeEnd, kw.paginatedDashboardKeywords.length], [2, 101, 140, 40]);
+  kw.dashboardPageSize = 50;
+  kw.dashboardPage = 3;
+  assert.deepEqual([kw.effectiveDashboardPage, kw.dashboardRangeStart, kw.dashboardRangeEnd, kw.paginatedDashboardKeywords.length], [3, 101, 140, 40]);
 
   // SERP matrix pagination (135 pins)
   kw.selectedKeywordDetails = {
@@ -69,9 +69,9 @@ export function runBoundedPaginationTests() {
   kw.rebuildPinCaches();
 
   for (const [rawSize, expected] of [
-    [10, 10], ['10', 10], [25, 25], [50, 50], [100, 100],
-    ['all', 25], [0, 25], [-1, 25], [NaN, 25], [Infinity, 25],
-    [3, 10], [500, 100], [9999, 100]
+    [10, 10], ['10', 10], [25, 25], [50, 50],
+    ['all', 10], [0, 10], [-1, 10], [NaN, 10], [Infinity, 10],
+    [3, 10], [100, 50], [500, 50], [9999, 50]
   ]) {
     kw.pinPageSize = rawSize;
     kw.pinPage = 1;
@@ -90,8 +90,8 @@ export function runBoundedPaginationTests() {
 export function runUncappedTagsAndDominanceTests() {
   const kw = createPhase4KeywordsRig().appInstance;
 
-  // 115 raw visual annotations -> capped cleanly at 100 (never sliced at 14!)
-  const tags115 = Array.from({ length: 115 }, (_, i) => `SignalTag${String(i + 1).padStart(3, '0')}`);
+  // 15 raw visual annotations -> capped cleanly at 9 canonical annotations
+  const tags15 = Array.from({ length: 15 }, (_, i) => `SignalTag${String(i + 1).padStart(3, '0')}`);
   const pins = Array.from({ length: 15 }, (_, i) => ({
     pin_id: String(800000000001 + i),
     rank_position: i + 1,
@@ -101,7 +101,7 @@ export function runUncappedTagsAndDominanceTests() {
     destination_url: `https://brand${String(i + 1).padStart(2, '0')}.example/post-${i + 1}`,
     has_domain_dossier: i % 2 === 0,
     creator_username: i < 12 ? `creator_${String(i + 1).padStart(2, '0')}` : 'creator_01',
-    visual_annotations: i === 0 ? tags115 : [`SignalTag001`, `SignalTag100`, `ExtraTag${i}`]
+    visual_annotations: i === 0 ? tags15 : ['SignalTag001', 'SignalTag009', `ExtraTag${i}`]
   }));
 
   kw.selectedKeywordDetails = { current_pins: pins };
@@ -111,24 +111,24 @@ export function runUncappedTagsAndDominanceTests() {
   assert.equal(Object.isFrozen(firstCached), true, 'Cached pin record must be shallow-frozen');
   assert.equal(Object.isFrozen(firstCached._cachedVisualTags), true, 'Precomputed _cachedVisualTags must be frozen');
   assert.equal(Object.isFrozen(firstCached._cachedVisualTagsSlice), true, 'Precomputed _cachedVisualTagsSlice must be frozen');
-  assert.equal(firstCached._cachedVisualTags.length, 100, 'Must preserve up to 100 visual tags per pin');
+  assert.equal(firstCached._cachedVisualTags.length, 9, 'Must preserve up to 9 canonical visual tags per pin');
   assert.equal(firstCached._hasVisualTags, true);
   assert.deepEqual(Array.from(firstCached._cachedVisualTagsSlice), ['SignalTag001']);
-  assert.equal(firstCached._extraTagsCount, 99);
+  assert.equal(firstCached._extraTagsCount, 8);
 
-  // SERP Intelligence visual signals must honor tag #15..#100 (no artificial 14-tag cap!)
+  // SERP Intelligence visual signals enforce 9-tag cap (tag #9 included, #10+ excluded)
   const intel = kw.serpIntelV6;
-  const sig15 = intel.signals.find((s) => s.tag === 'SignalTag015');
-  const sig100 = intel.signals.find((s) => s.tag === 'SignalTag100');
-  const sig101 = intel.signals.find((s) => s.tag === 'SignalTag101');
-  assert.ok(sig15 && sig15.count === 1, 'Tag #15 must be included in SERP visual signal aggregation');
-  assert.ok(sig100 && sig100.count === 15, 'Tag #100 must be aggregated across all 15 pins');
-  assert.equal(sig101, undefined, 'Tags beyond 100 per pin must be cleanly capped at 100');
+  const sig05 = intel.signals.find((s) => s.tag === 'SignalTag005');
+  const sig09 = intel.signals.find((s) => s.tag === 'SignalTag009');
+  const sig10 = intel.signals.find((s) => s.tag === 'SignalTag010');
+  assert.ok(sig05 && sig05.count === 1, 'Tag #5 must be included in SERP visual signal aggregation');
+  assert.ok(sig09 && sig09.count === 15, 'Tag #9 must be aggregated across all 15 pins');
+  assert.equal(sig10, undefined, 'Tags beyond 9 per pin must be cleanly capped at 9');
 
-  // Annotation popover must expose remaining 99 tags
+  // Annotation popover must expose remaining 8 tags
   kw.openAnnotationPopover(firstCached);
-  assert.equal(kw.annotationPopover.tags.length, 99);
-  assert.equal(kw.annotationPopover.tags[98], 'SignalTag100');
+  assert.equal(kw.annotationPopover.tags.length, 8);
+  assert.equal(kw.annotationPopover.tags[7], 'SignalTag009');
   kw.closeAnnotationPopover();
 
   // Uncapped Domain & Creator Dominance lists (all 15 domains & all 12 creators, not sliced to 6)
@@ -268,9 +268,4 @@ export async function runStrictFreezeAndOptimisticUpdateTests() {
   await kw.trackNewbornPin(kw.newbornPins[0]);
   assert.equal(kw.newbornPins[0].stage, 'watchlist');
   assert.equal(Object.isFrozen(kw.newbornPins[0]), true);
-
-  // 5. Visual lens matches frozen
-  await kw.openVisualLens(kw.filteredPins[0]);
-  assert.equal(Object.isFrozen(kw.visualLensResults), true);
-  assert.equal(Object.isFrozen(kw.visualLensResults[0]), true);
 }

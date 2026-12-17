@@ -1,42 +1,38 @@
 /**
  * src/modules/keywords/folders-read-sql.mjs
  *
- * Shared folder-level pin & domain summary CTE core (`queryFoldersSummaryCore`)
- * backing both `queryFoldersListWithCounts` and `querySingleFolderWithCounts` with
- * exact domain-count parity across `/api/folders/:id`, `/api/domains?folder_id=`, and `/api/pulse/24h`.
+ * Shared folder-level pin, promoted-ad, seed & domain summary CTE core (`queryFoldersSummaryCore`)
+ * powered by Kernel 1 (`campaign-scope-sql.mjs`: 5-surface membership, `campaign_dismissed_pins`,
+ * Global Repin Liberation, `PROMOTED_CREATIVE_KEY_SQL` 1-to-1 parity) and Kernel 2 (`pin_status = 'live'`).
  */
 
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import {
+  buildCampaignPinMembershipUnionSql,
+  promotedCreativeKeySql
+} from '../workspaces/campaign-scope-sql.mjs';
+import { buildCampaignUnifiedSeedCountsCteSql } from '../workspaces/seed-ownership-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
-import { buildNewbornRunProvenanceExistsSql } from '../newborn/provenance-sql-helpers.mjs';
 
 async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null }) {
   const isSingle = fid !== null && fid !== undefined;
   const scopedWhereSql = isSingle
-    ? sql`id = ${fid} AND workspace_id = ${wid}`
-    : sql`project_id = ${projectId} AND workspace_id = ${wid}`;
+    ? sql`f_sf.id = ${fid} AND f_sf.workspace_id = ${wid}`
+    : sql`f_sf.project_id = ${projectId} AND f_sf.workspace_id = ${wid}`;
 
-  const inboxProvSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
-    lowerKeywordSql: sql`LOWER(BTRIM(tk.keyword))`,
-    keywordIdSql: sql`kfi.keyword_id`,
-    useRunAliases: false
-  });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const notDismissedForFolderSql = sql`
-    NOT COALESCE(
-      wnp.metadata IS NOT NULL
-      AND pg_column_size(wnp.metadata) > 16
-      AND wnp.metadata ? 'dismissed_folder_ids'
-      AND jsonb_typeof(wnp.metadata) = 'object'
-      AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
-      AND (
-        (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id)
-        OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text)
-      ),
-      FALSE
-    )
-  `;
+  const membershipUnionSql = buildCampaignPinMembershipUnionSql(sql, {
+    wid,
+    scopedFoldersCte: 'scoped_folders',
+    surface: 'all',
+    includeRelated: true
+  });
+  const seedCountsCteSql = buildCampaignUnifiedSeedCountsCteSql(sql, wid, {
+    foldersCteName: 'scoped_folders',
+    cteName: 'seed_counts'
+  });
+  const creativeKeySql = promotedCreativeKeySql(sql, 'kspp');
 
   const selectHeadSql = isSingle
     ? sql`f.*,
@@ -72,7 +68,18 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
 
   return await sql`
     WITH scoped_folders AS (
-      SELECT id FROM keyword_folders WHERE ${scopedWhereSql}
+      SELECT
+        f_sf.id,
+        COALESCE(
+          CASE WHEN jsonb_typeof(f_sf.metadata) = 'object' AND jsonb_typeof(f_sf.metadata->'taxonomy_scope_include_related') = 'boolean'
+            THEN (f_sf.metadata->>'taxonomy_scope_include_related')::boolean ELSE NULL END,
+          CASE WHEN jsonb_typeof(ws_sf.extraction_targets) = 'object' AND jsonb_typeof(ws_sf.extraction_targets->'taxonomy_scope_include_related') = 'boolean'
+            THEN (ws_sf.extraction_targets->>'taxonomy_scope_include_related')::boolean ELSE NULL END,
+          TRUE
+        ) AS include_related
+      FROM keyword_folders f_sf
+      LEFT JOIN workspace_settings ws_sf ON ws_sf.workspace_id = f_sf.workspace_id
+      WHERE ${scopedWhereSql}
     ),
     kw_counts AS (
       SELECT kfi.folder_id, COUNT(kfi.keyword_id)::int AS keyword_count
@@ -87,7 +94,8 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       JOIN competitor_profiles cp ON cp.id = fci.competitor_id
       WHERE ${isSingle ? sql`fci.folder_id = ${fid} AND fci.workspace_id = ${wid}` : sql`fci.workspace_id = ${wid}`}
         AND fci.is_active = TRUE
-        AND (cp.last_synced_at IS NULL OR COALESCE(cp.activity_status, '') = 'removed_404' OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
+        AND COALESCE(cp.profile_status, 'active') <> 'personal'
+        AND (cp.last_synced_at IS NULL OR COALESCE(cp.profile_status, cp.activity_status, '') = 'removed_404' OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
       GROUP BY fci.folder_id
     ),
     pinned_counts AS (
@@ -96,71 +104,20 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       WHERE ${isSingle ? sql`fpd.folder_id = ${fid} AND fpd.workspace_id = ${wid}` : sql`fpd.workspace_id = ${wid}`}
       GROUP BY fpd.folder_id
     ),
-    -- Single-pass pin-source scan reused across pin/entity counts, newborn inbox counts, and auto pin-graph seed counts
     folder_pin_sources AS (
-      SELECT kfi.folder_id, ksp.pin_id,
-        CASE
-          WHEN ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) THEN 'active'
-          WHEN ksp.is_displaced = TRUE THEN 'vault'
-          ELSE 'other'
-        END AS item_source,
-        FALSE AS is_inbox,
-        TRUE AS is_seed_eligible
-      FROM keyword_folder_items kfi
-      JOIN scoped_folders sf ON sf.id = kfi.folder_id
-      JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
-      WHERE ${isSingle ? sql`kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}` : sql`kfi.workspace_id = ${wid}`}
-        AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        )
-      UNION ALL
-      SELECT ctp.folder_id, ctp.pin_id, 'tracked' AS item_source, FALSE AS is_inbox, TRUE AS is_seed_eligible
-      FROM campaign_tracked_pins ctp JOIN scoped_folders sf ON sf.id = ctp.folder_id
-      WHERE ${isSingle ? sql`ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid}` : sql`ctp.workspace_id = ${wid}`}
-        AND ctp.is_active = TRUE
-      UNION ALL
-      SELECT kfi.folder_id, wnp.pin_id, 'tracked' AS item_source,
-        (wnp.stage = 'discovered') AS is_inbox,
-        (
-          (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
-          OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk.keyword)))
-          OR (pg_column_size(wnp.metadata) > 16 AND wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(BTRIM(tk.keyword)))
-        ) AS is_seed_eligible
-      FROM workspace_newborn_pins wnp
-      JOIN keyword_folder_items kfi ON kfi.workspace_id = wnp.workspace_id
-      JOIN scoped_folders sf ON sf.id = kfi.folder_id
-      JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-      WHERE wnp.workspace_id = ${wid}
-        AND wnp.folder_id IS NULL
-        AND COALESCE(wnp.stage, '') <> 'discarded'
-        AND ${isSingle ? sql`kfi.folder_id = ${fid} AND ` : sql``}${notDismissedForFolderSql}
-        AND (
-          (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
-          OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk.keyword)))
-          OR (pg_column_size(wnp.metadata) > 16 AND wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(BTRIM(tk.keyword)))
-          OR ${inboxProvSql}
-        )
-      UNION ALL
-      SELECT wnp.folder_id, wnp.pin_id, 'tracked' AS item_source,
-        (wnp.stage = 'discovered') AS is_inbox,
-        TRUE AS is_seed_eligible
-      FROM workspace_newborn_pins wnp JOIN scoped_folders sf ON sf.id = wnp.folder_id
-      WHERE ${isSingle ? sql`wnp.folder_id = ${fid} AND wnp.workspace_id = ${wid}` : sql`wnp.workspace_id = ${wid} AND wnp.folder_id IS NOT NULL`}
-        AND COALESCE(wnp.stage, '') <> 'discarded'
-        AND ${notDismissedForFolderSql}
+      ${membershipUnionSql}
     ),
     dedup_folder_pins AS (
       SELECT
         fps.folder_id,
         fps.pin_id,
-        BOOL_OR(fps.item_source = 'active') AS has_active,
-        BOOL_OR(fps.item_source = 'vault') AS has_vault,
-        BOOL_OR(fps.item_source = 'tracked') AS has_tracked,
-        BOOL_OR(fps.is_inbox) AS is_inbox,
-        BOOL_OR(fps.is_seed_eligible) AS is_seed_eligible
+        BOOL_OR(fps.surface_name = 'active_serp') AS has_active,
+        BOOL_OR(fps.surface_name = 'displaced_vault') AS has_vault,
+        BOOL_OR(fps.surface_name IN ('newborn', 'related', 'tracked')) AS has_tracked
       FROM folder_pin_sources fps
+      JOIN scoped_folders sf_rel ON sf_rel.id = fps.folder_id
+      WHERE fps.pin_id IS NOT NULL
+        AND (fps.surface_name <> 'related' OR sf_rel.include_related = TRUE)
       GROUP BY fps.folder_id, fps.pin_id
     ),
     folder_pins AS MATERIALIZED (
@@ -169,20 +126,7 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
         dfp.pin_id,
         dfp.has_active AS raw_has_active,
         dfp.has_vault AS raw_has_vault,
-        CASE
-          WHEN NOT dfp.has_active THEN FALSE
-          WHEN pg_column_size(ump.metadata) > 1024 AND (
-            ump.daily_save_velocity IS NOT NULL
-            OR ump.daily_repin_velocity IS NOT NULL
-            OR ump.delta_saves_24h IS NOT NULL
-            OR ump.delta_repins_24h IS NOT NULL
-            OR ump.gains_5d IS NOT NULL
-            OR ump.gains_7d IS NOT NULL
-            OR ump.gains_10d IS NOT NULL
-            OR ump.gains_15d IS NOT NULL
-          ) THEN TRUE
-          ELSE (${livePinSql})
-        END AS has_active,
+        (dfp.has_active AND (${livePinSql})) AS has_active,
         dfp.has_tracked,
         CASE
           WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
@@ -192,14 +136,14 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
         LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM dedup_folder_pins dfp
       JOIN universal_master_pins ump ON ump.pin_id = dfp.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
     ),
     dead_owned_creator_handles AS (
       SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) AS clean_username
       FROM competitor_profiles cp
       WHERE cp.username IS NOT NULL AND BTRIM(cp.username) <> ''
         AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
-        AND COALESCE(cp.activity_status, 'active') <> 'removed_404'
+        AND COALESCE(cp.profile_status, 'active') <> 'personal'
+        AND COALESCE(cp.profile_status, cp.activity_status, 'active') <> 'removed_404'
         AND (
           LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) IN (SELECT creator_key FROM folder_pins WHERE creator_key <> '')
           OR cp.id IN (SELECT fci.competitor_id FROM folder_competitor_items fci JOIN scoped_folders sf ON sf.id = fci.folder_id WHERE ${isSingle ? sql`fci.folder_id = ${fid} AND fci.workspace_id = ${wid}` : sql`fci.workspace_id = ${wid}`} AND fci.is_active = TRUE)
@@ -246,7 +190,9 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
         JOIN scoped_folders sf ON sf.id = fci.folder_id
         JOIN competitor_profiles cp ON cp.id = fci.competitor_id
         WHERE ${isSingle ? sql`fci.folder_id = ${fid} AND fci.workspace_id = ${wid}` : sql`fci.workspace_id = ${wid}`}
-          AND fci.is_active = TRUE AND cp.username IS NOT NULL AND cp.username <> ''
+          AND fci.is_active = TRUE
+          AND COALESCE(cp.profile_status, 'active') <> 'personal'
+          AND cp.username IS NOT NULL AND cp.username <> ''
       ) comb
       LEFT JOIN dead_owned_creator_handles dch ON dch.clean_username = comb.clean_username
       GROUP BY comb.folder_id
@@ -263,13 +209,20 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       FROM pin_counts pc FULL OUTER JOIN entity_counts ec ON ec.folder_id = pc.folder_id
     ),
     inbox_counts AS (
-      SELECT folder_id, COUNT(DISTINCT pin_id)::int AS newborn_inbox_count
-      FROM dedup_folder_pins
-      WHERE is_inbox
-      GROUP BY folder_id
+      SELECT dfp.folder_id, COUNT(DISTINCT dfp.pin_id)::int AS newborn_inbox_count
+      FROM dedup_folder_pins dfp
+      JOIN workspace_newborn_pins wnp
+        ON wnp.workspace_id = ${wid}
+       AND wnp.pin_id = dfp.pin_id
+       AND wnp.stage = 'discovered'
+      WHERE NOT EXISTS (
+        SELECT 1 FROM campaign_dismissed_pins cdp
+        WHERE cdp.workspace_id = ${wid} AND cdp.folder_id = dfp.folder_id AND cdp.pin_id = dfp.pin_id
+      )
+      GROUP BY dfp.folder_id
     ),
     promoted_counts AS (
-      SELECT kfi.folder_id, COUNT(*)::int AS promoted_ads_count
+      SELECT kfi.folder_id, COUNT(DISTINCT ${creativeKeySql})::int AS promoted_ads_count
       FROM keyword_folder_items kfi
       JOIN scoped_folders sf ON sf.id = kfi.folder_id
       JOIN keyword_serp_promoted_pins kspp
@@ -278,31 +231,7 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       WHERE ${isSingle ? sql`kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}` : sql`kfi.workspace_id = ${wid}`}
       GROUP BY kfi.folder_id
     ),
-    seed_counts AS (
-      SELECT u.folder_id, COUNT(DISTINCT u.seed_pin_id)::int AS pin_graph_seeds_count
-      FROM (
-        SELECT
-          s.folder_id,
-          REGEXP_REPLACE(COALESCE(s.seed_pin_id, ''), '^seed:', '', 'i') AS seed_pin_id
-        FROM campaign_pin_graph_seeds s
-        JOIN scoped_folders sf ON sf.id = s.folder_id
-        WHERE ${isSingle ? sql`s.folder_id = ${fid} AND s.workspace_id = ${wid}` : sql`s.workspace_id = ${wid}`}
-        UNION ALL
-        SELECT
-          dfp.folder_id,
-          dfp.pin_id AS seed_pin_id
-        FROM dedup_folder_pins dfp
-        WHERE dfp.is_seed_eligible
-          AND EXISTS (
-            SELECT 1
-            FROM cluster_seeds cs
-            WHERE cs.last_crawled_at IS NOT NULL
-              AND cs.pin_id IN (dfp.pin_id, 'seed:' || dfp.pin_id, 'SEED:' || dfp.pin_id)
-          )
-      ) u
-      WHERE u.seed_pin_id <> ''
-      GROUP BY u.folder_id
-    )
+    ${seedCountsCteSql}
     SELECT
       ${selectHeadSql},
       COALESCE(kw.keyword_count, 0) AS keyword_count,

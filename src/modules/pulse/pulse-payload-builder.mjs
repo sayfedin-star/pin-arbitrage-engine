@@ -70,7 +70,6 @@ export function computePulseActiveCoverage({ allActivePins = [], activeSerpRows 
   const liveDomains = new Set();
   for (let i = 0; i < allActivePins.length; i++) {
     const p = allActivePins[i];
-    if (p.is_repin === true) continue;
     const hasRankedOrTrackedSurface = Array.isArray(p.sources) && (
       p.sources.includes('active_serp') ||
       p.sources.includes('campaign_tracked') ||

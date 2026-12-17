@@ -35,7 +35,7 @@ const SCOPE_PREDICATES = Object.freeze({
   related_only: (p) => Array.isArray(p.tracked_sources) && p.tracked_sources.includes('related')
 });
 
-const DEFAULT_PAGE_SIZE = 25;
+const DEFAULT_PAGE_SIZE = 10;
 const MAX_PAGE_SIZE = 100;
 const MAX_WIRE_TAGS = 15;
 const MAX_WIRE_RANKINGS = 12;
@@ -281,6 +281,8 @@ function projectLeanOverviewPin(pin) {
     can_remove_tracked: Boolean(pin.can_remove_tracked),
     tracked_sources: Array.isArray(pin.tracked_sources) ? pin.tracked_sources : [],
     provenance_sources: Array.isArray(pin.provenance_sources) ? pin.provenance_sources : [],
+    surfaces: Array.isArray(pin.surfaces) ? pin.surfaces : [],
+    is_repin: Boolean(pin.is_repin),
     ...(pin.newborn_seed_query ? { newborn_seed_query: pin.newborn_seed_query } : {}),
     overlap_count: Number(pin.overlap_count || 0),
     overlap_percentage: Number(pin.overlap_percentage || 0),
@@ -307,7 +309,14 @@ function projectLeanWireFolder(folder) {
         keyword: it.keyword || ''
       }))
     : undefined;
-  return { ...rest, ...(leanItems !== undefined ? { items: leanItems } : {}), metadata: leanMeta };
+  return {
+    ...rest,
+    ...(rest.effective_taxonomy_scope_include_related !== undefined
+      ? { effective_taxonomy_scope_include_related: rest.effective_taxonomy_scope_include_related }
+      : {}),
+    ...(leanItems !== undefined ? { items: leanItems } : {}),
+    metadata: leanMeta
+  };
 }
 
 /**

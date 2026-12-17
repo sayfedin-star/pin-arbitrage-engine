@@ -8,7 +8,7 @@
  * - Zero creator-only sub-tabs or `#Tags` filters on Domains or Pins
  */
 
-import { renderStudioTh, renderEmptyState } from '../shared/ssr-primitives.mjs';
+import { renderStudioTh, renderEmptyState, renderPaginationBar } from '../shared/ssr-primitives.mjs';
 import { renderWatchlistSvg } from './watchlist-svg-icons.mjs';
 
 function renderTabBulkBar(tabKey, selectedExpr, label) {
@@ -62,13 +62,13 @@ export function renderWatchlistDomainsTabHtml() {
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                <template x-for="item in filteredDomains" :key="item.id">
+                <template x-for="item in paginatedDomains" :key="item.id">
                   <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
                     <td class="px-3 py-2.5">
                       <input type="checkbox" :checked="isRowSelected('domain', item.id)" @change="toggleRowSelection('domain', item.id)" :aria-label="'Select ' + item.entity_key" class="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-700 accent-slate-900 dark:accent-slate-100 cursor-pointer" />
                     </td>
                     <td class="px-3 py-2.5">
-                      <a :href="'/domains/' + encodeURIComponent(item.entity_key)" class="font-mono font-semibold pae-text hover:underline" x-text="item.entity_key"></a>
+                      <a :href="watchlistDomainHref(item.entity_key)" class="font-mono font-semibold pae-text hover:underline" x-text="item.entity_key"></a>
                       <template x-if="item.notes">
                         <div class="text-[11px] pae-muted truncate max-w-xs mt-0.5" x-text="decodeTitle(item.notes)"></div>
                       </template>
@@ -84,7 +84,7 @@ export function renderWatchlistDomainsTabHtml() {
                     <td class="px-3 py-2.5 text-right pae-num pae-muted whitespace-nowrap" x-text="item.domain_age_years == null ? '—' : (Number(item.domain_age_years).toFixed(1) + 'y')"></td>
                     <td class="px-3 py-2.5 text-right whitespace-nowrap">
                       <div class="inline-flex items-center justify-end gap-1 relative" @keydown.escape.window="closeRowMenu()">
-                        <a :href="'/domains/' + encodeURIComponent(item.entity_key)" class="pae-icon-btn w-7 h-7 rounded-lg" title="Inspect Domain Dossier" :aria-label="'Inspect ' + item.entity_key">
+                        <a :href="watchlistDomainHref(item.entity_key)" class="pae-icon-btn w-7 h-7 rounded-lg" title="Inspect Domain Dossier" :aria-label="'Inspect ' + item.entity_key">
                           ${arrowSvg}
                         </a>
                         <button type="button" @click.stop="toggleRowMenu('domain:' + item.id)"
@@ -95,7 +95,7 @@ export function renderWatchlistDomainsTabHtml() {
                         </button>
                         <template x-if="openMenuKey === ('domain:' + item.id)">
                           <div role="menu" @click.away="closeRowMenu()" class="pae-card absolute right-0 top-full mt-1 w-48 p-1.5 shadow-xl z-40 space-y-0.5 text-left">
-                            <a role="menuitem" :href="'/domains/' + encodeURIComponent(item.entity_key)" @click="closeRowMenu()" class="${menuItem}">Inspect Domain Dossier</a>
+                            <a role="menuitem" :href="watchlistDomainHref(item.entity_key)" @click="closeRowMenu()" class="${menuItem}">Inspect Domain Dossier</a>
                             <a role="menuitem" :href="'https://' + encodeURIComponent(item.entity_key)" target="_blank" rel="noopener noreferrer" @click="closeRowMenu()" class="${menuItem}">Open Website</a>
                             <button type="button" role="menuitem" @click="closeRowMenu(); openEditNotesModal(item)" class="${menuItem}">Edit Notes</button>
                             <div class="border-t pae-border my-1"></div>
@@ -109,6 +109,19 @@ export function renderWatchlistDomainsTabHtml() {
               </tbody>
             </table>
           </div>
+          ${renderPaginationBar({
+            showExpr: 'filteredDomains.length > 0',
+            summaryExpr: "'Showing ' + (((domainPage - 1) * domainPageSize) + 1) + '–' + Math.min(domainPage * domainPageSize, filteredDomains.length) + ' of ' + fmtNum(filteredDomains.length)",
+            pageExpr: 'domainPage',
+            totalPagesExpr: 'totalDomainPages',
+            prevClick: 'domainPage = Math.max(1, domainPage - 1)',
+            nextClick: 'domainPage = Math.min(totalDomainPages, domainPage + 1)',
+            limitModel: 'domainPageSize',
+            limitChange: 'domainPage = 1',
+            limitAriaLabel: 'Domains rows per page',
+            limits: [10, 25, 50],
+            className: 'px-4 py-3 border-t pae-border bg-slate-50 dark:bg-slate-950/60 rounded-b-2xl'
+          })}
           <template x-if="!isLoading && filteredDomains.length === 0 && (counts.domain || 0) > 0 && searchQuery.trim()">
             ${renderEmptyState({ icon: 'search', title: 'No watched domains match your filter', actionHtml: '<button type="button" @click="searchQuery = \'\'" class="pae-btn px-3 py-1.5 rounded-lg font-semibold">Clear Search</button>' })}
           </template>
@@ -177,14 +190,14 @@ export function renderWatchlistPinsTabHtml() {
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                <template x-for="item in filteredPins" :key="item.id">
+                <template x-for="item in paginatedPins" :key="item.id">
                   <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
                     <td class="px-3 py-2.5 align-top">
                       <input type="checkbox" :checked="isRowSelected('pin', item.id)" @change="toggleRowSelection('pin', item.id)" :aria-label="'Select Pin ' + item.entity_key" class="mt-2 w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-700 accent-slate-900 dark:accent-slate-100 cursor-pointer" />
                     </td>
                     <td class="px-3 py-2.5 max-w-md">
                       <div class="flex items-center gap-3">
-                        <a :href="item.has_dossier !== false ? ('/pin/' + encodeURIComponent(item.entity_key)) : ('https://www.pinterest.com/pin/' + encodeURIComponent(item.entity_key) + '/')" :target="item.has_dossier !== false ? null : '_blank'" :rel="item.has_dossier !== false ? null : 'noopener noreferrer'" class="shrink-0 block hover:opacity-90 transition" :aria-label="item.has_dossier !== false ? ('Inspect Pin ' + item.entity_key) : ('Open Pin ' + item.entity_key + ' on Pinterest')">
+                        <a :href="watchlistPinHref(item)" :target="watchlistPinIsExternal(item) ? '_blank' : null" :rel="watchlistPinIsExternal(item) ? 'noopener noreferrer' : null" class="shrink-0 block hover:opacity-90 transition" :aria-label="!watchlistPinIsExternal(item) ? ('Inspect Pin ' + item.entity_key) : ('Open Pin ' + item.entity_key + ' on Pinterest')">
                           <template x-if="safeImg(item.pin_image_url)">
                             <img :src="safeImg(item.pin_image_url)" alt="" loading="lazy" referrerpolicy="no-referrer" class="w-10 h-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700" />
                           </template>
@@ -193,7 +206,15 @@ export function renderWatchlistPinsTabHtml() {
                           </template>
                         </a>
                         <div class="min-w-0">
-                          <a :href="item.has_dossier !== false ? ('/pin/' + encodeURIComponent(item.entity_key)) : ('https://www.pinterest.com/pin/' + encodeURIComponent(item.entity_key) + '/')" :target="item.has_dossier !== false ? null : '_blank'" :rel="item.has_dossier !== false ? null : 'noopener noreferrer'" class="font-semibold pae-text hover:underline line-clamp-2" x-text="decodeTitle(item.pin_title) || ('Pin #' + item.entity_key)"></a>
+                          <div class="flex items-start gap-1.5 flex-wrap">
+                            <a :href="watchlistPinHref(item)" :target="watchlistPinIsExternal(item) ? '_blank' : null" :rel="watchlistPinIsExternal(item) ? 'noopener noreferrer' : null" class="font-semibold pae-text hover:underline line-clamp-2" x-text="decodeTitle(item.pin_title) || ('Pin #' + item.entity_key)"></a>
+                            <template x-if="item.pin_is_removed_404 === true">
+                              <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-600 dark:text-rose-400 border shrink-0"
+                                    style="background:rgba(225,29,72,.08);border-color:rgba(225,29,72,.35)"
+                                    :title="item.pin_deleted_at ? ('Removed ' + formatShortDate(item.pin_deleted_at)) : 'Pin returned 404'"
+                                    x-text="item.pin_deleted_at ? ('Removed · 404 · ' + formatShortDate(item.pin_deleted_at)) : 'Removed · 404'"></span>
+                            </template>
+                          </div>
                           <div class="text-[11px] font-mono pae-muted" x-text="item.entity_key"></div>
                         </div>
                       </div>
@@ -213,7 +234,7 @@ export function renderWatchlistPinsTabHtml() {
                     </td>
                     <td class="px-3 py-2.5 text-right pae-num whitespace-nowrap">
                       <template x-if="(item.related_count || 0) > 0">
-                        <a :href="item.has_dossier !== false ? ('/pin/' + encodeURIComponent(item.entity_key) + '?tab=related') : ('https://www.pinterest.com/pin/' + encodeURIComponent(item.entity_key) + '/')" :target="item.has_dossier !== false ? null : '_blank'" :rel="item.has_dossier !== false ? null : 'noopener noreferrer'" class="pae-badge gap-1 px-2 text-[11px] pae-text hover:bg-slate-200 dark:hover:bg-slate-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" :aria-label="'Inspect ' + item.related_count + ' related pins for Pin ' + item.entity_key">
+                        <a :href="watchlistPinHref(item, { tab: 'related' })" :target="watchlistPinIsExternal(item) ? '_blank' : null" :rel="watchlistPinIsExternal(item) ? 'noopener noreferrer' : null" class="pae-badge gap-1 px-2 text-[11px] pae-text hover:bg-slate-200 dark:hover:bg-slate-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" :aria-label="'Inspect ' + item.related_count + ' related pins for Pin ' + item.entity_key">
                           <span x-text="fmtNum(item.related_count)"></span>
                           ${arrowSvg}
                         </a>
@@ -249,7 +270,7 @@ export function renderWatchlistPinsTabHtml() {
                           <div role="menu" @click.away="closeRowMenu()" class="pae-card absolute right-0 top-full mt-1 w-48 p-1.5 shadow-xl z-40 space-y-0.5 text-left">
                             <button type="button" role="menuitem" @click="closeRowMenu(); extractWatchlistPinRelated(item)" :disabled="Boolean(extractingPinKeys[item.entity_key])" class="${menuItem}" x-text="extractingPinKeys[item.entity_key] ? 'Extracting...' : 'Extract Related Pins'"></button>
                             <button type="button" role="menuitem" @click="closeRowMenu(); openPinCampaignModal(item)" class="${menuItem}">Assign to Campaign</button>
-                            <a role="menuitem" :href="item.has_dossier !== false ? ('/pin/' + encodeURIComponent(item.entity_key)) : ('https://www.pinterest.com/pin/' + encodeURIComponent(item.entity_key) + '/')" :target="item.has_dossier !== false ? null : '_blank'" :rel="item.has_dossier !== false ? null : 'noopener noreferrer'" @click="closeRowMenu()" class="${menuItem}" x-text="item.has_dossier !== false ? 'Open Pin Dossier' : 'Open on Pinterest'"></a>
+                            <a role="menuitem" :href="watchlistPinHref(item)" :target="watchlistPinIsExternal(item) ? '_blank' : null" :rel="watchlistPinIsExternal(item) ? 'noopener noreferrer' : null" @click="closeRowMenu()" class="${menuItem}" x-text="watchlistPinIsExternal(item) ? 'Open on Pinterest' : 'Open Pin Dossier'"></a>
                             <div class="border-t pae-border my-1"></div>
                             <button type="button" role="menuitem" @click="closeRowMenu(); removeWatchlistItem(item)" :disabled="Boolean(removingIds[item.id])" class="w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition cursor-pointer">Remove</button>
                           </div>
@@ -261,6 +282,19 @@ export function renderWatchlistPinsTabHtml() {
               </tbody>
             </table>
           </div>
+          ${renderPaginationBar({
+            showExpr: 'filteredPins.length > 0',
+            summaryExpr: "'Showing ' + (((pinPage - 1) * pinPageSize) + 1) + '–' + Math.min(pinPage * pinPageSize, filteredPins.length) + ' of ' + fmtNum(filteredPins.length)",
+            pageExpr: 'pinPage',
+            totalPagesExpr: 'totalPinPages',
+            prevClick: 'pinPage = Math.max(1, pinPage - 1)',
+            nextClick: 'pinPage = Math.min(totalPinPages, pinPage + 1)',
+            limitModel: 'pinPageSize',
+            limitChange: 'pinPage = 1',
+            limitAriaLabel: 'Pins rows per page',
+            limits: [10, 25, 50],
+            className: 'px-4 py-3 border-t pae-border bg-slate-50 dark:bg-slate-950/60 rounded-b-2xl'
+          })}
           <template x-if="!isLoading && filteredPins.length === 0">
             ${renderEmptyState({ icon: 'bookmark', title: 'No saved pins yet in this workspace', subtitle: 'Watchlist breakout pins from <a href="/radar" class="pae-text font-semibold underline">Radar</a> or <a href="/discover" class="pae-text font-semibold underline">Discover</a>.' })}
           </template>

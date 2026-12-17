@@ -14,7 +14,6 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactText } from '../src/lib/ci-redaction.mjs';
 import { parseSmartHuntInput } from '../src/modules/newborn/surface-normalizers.mjs';
@@ -204,7 +203,7 @@ async function executeNewbornFleetCli(argv = process.argv.slice(2), options = {}
 
   return await runFleetLifecycle(
     `newborn-fleet-${parsedArgs.mode}`,
-    async ({ sql, signal }) => {
+    async ({ sql, dispatcher, signal }) => {
       if (parsedArgs.mode === 'dispatch') {
         return await runNewbornFleetDispatch({
           sql,
@@ -225,13 +224,15 @@ async function executeNewbornFleetCli(argv = process.argv.slice(2), options = {}
         sql,
         parsedArgs,
         env,
-        routerOptions: options.routerOptions || {},
+        routerOptions: { ...(dispatcher ? { dispatcher } : {}), ...(options.routerOptions || {}) },
+        leaseOptions: options.leaseOptions || {},
         signal,
         nowMs: options.nowMs ?? Date.now()
       });
     },
     {
-      setDefaultDispatcher: options.setDefaultDispatcher !== undefined ? options.setDefaultDispatcher : setDefaultDispatcher,
+      ...(options.setDefaultDispatcher !== undefined ? { setDefaultDispatcher: options.setDefaultDispatcher } : {}),
+      ...(options.enableHttpKeepAlive !== undefined ? { enableHttpKeepAlive: options.enableHttpKeepAlive } : {}),
       sqlClient: options.sqlClient || null,
       lease: options.lease || null,
       leaseOptions: options.leaseOptions || {},

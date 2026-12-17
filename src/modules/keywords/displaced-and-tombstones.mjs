@@ -5,6 +5,8 @@
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -101,121 +103,119 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
   const kid = Number(keywordId);
   if (!kid) throw new Error('Valid keyword ID is required');
 
-  const { limit = 500, offset = 0, status = 'ALL', workspaceId = null } = options;
+  const { limit = 10, offset = 0, status = 'ALL', filter = 'all', vault_filter = null, workspaceId = null } = options;
   if (workspaceId !== null && workspaceId !== undefined) {
     await assertKeywordInWorkspace(sql, kid, workspaceId);
   }
   const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
   const cleanStatus = String(status || 'ALL').trim();
+  const rawFilter = String(vault_filter || filter || 'all').trim().toLowerCase();
+  const vaultFilter = (rawFilter === 'resolved' || rawFilter === 'unresolved') ? rawFilter : 'all';
   if (cleanStatus && cleanStatus !== 'ALL' && cleanStatus !== 'displaced_active') {
     return {
-      success: true,
-      keyword_id: kid,
-      total: 0,
-      pins: []
+      success: true, keyword_id: kid, filter: vaultFilter,
+      total: 0, all_total: 0, resolved_total: 0, unresolved_total: 0,
+      limit: 10, offset: 0, page: 1, total_pages: 1, pins: []
     };
   }
-  const lim = Math.min(500, Math.max(1, Number(limit) || 500));
+  const lim = Math.min(500, Math.max(1, Number(limit) || 10));
   const off = Math.max(0, Number(offset) || 0);
 
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-    wid,
-    pinIdsCteName: 'displaced_ksp',
-    pinIdColumn: 'pin_id',
-    anchorCteName: 'ws_pin_anchors'
+    wid, pinIdsCteName: 'displaced_ksp', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors'
   });
   const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
-    pinIdExpr: 'ksp.pin_id',
-    umpAlias: 'ump',
-    anchorDateCol: 'resolved_anchor.anchor_date',
-    lateralAlias: 'ws_vel'
+    pinIdExpr: 'ksp.pin_id', umpAlias: 'ump', anchorDateCol: 'resolved_anchor.anchor_date', lateralAlias: 'ws_vel'
   });
-  const [rawRows, cntRows, activeStatsRows] = await Promise.all([
+
+  const resolvedQuery = () => sql`
+    WITH displaced_ksp AS (
+      SELECT
+        ksp.keyword_id, ksp.pin_id, ksp.last_known_rank, ksp.last_known_guest_rank,
+        ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at,
+        ksp.serp_presence, ksp.first_seen_at, ksp.displaced_date,
+        ksp.vacuum_opportunity_score, ksp.updated_at
+      FROM keyword_serp_positions ksp
+      WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced = TRUE
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
+        )
+      ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST
+      ${vaultFilter === 'resolved' ? sql`LIMIT ${lim} OFFSET ${off}` : sql``}
+    ),
+    ${anchorsCteSql}
+    SELECT
+      'resolved'::text AS vault_kind, ksp.keyword_id, ksp.pin_id, NULL::text AS image_signature,
+      ump.title, COALESCE(ump.clean_domain, '') AS domain, ump.destination_url, ump.image_url,
+      ump.creator_username, ump.board_name, ksp.last_known_rank, ksp.last_known_guest_rank,
+      ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at, ksp.serp_presence,
+      ksp.first_seen_at, ksp.displaced_date, 'displaced_active' AS status, ump.pin_status, ump.deleted_at,
+      ump.save_count AS current_saves, ump.save_count, ump.repin_count AS current_repins, ump.repin_count,
+      ump.comment_count AS current_comments, ump.comment_count, ump.share_count AS current_shares, ump.share_count,
+      CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+      CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.daily_save_velocity ELSE NULL END AS calculated_daily_velocity,
+      CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
+      CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+      CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.delta_repins_24h ELSE NULL END AS delta_repins_24h,
+      ws_vel.is_day1_blocked, ksp.vacuum_opportunity_score,
+      COALESCE(ump.alt_text, '') AS seo_alt_text, COALESCE(ump.visual_annotations, '[]'::jsonb) AS annotations,
+      COALESCE(NULLIF(ump.dominant_color, ''), '#888888') AS dominant_color, ump.created_at_pinterest,
+      COALESCE(NULLIF(ump.creation_method, ''), 'pinterest_platform') AS creation_method,
+      ump.last_scraped_at, COALESCE(ump.metadata, '{}'::jsonb) AS metadata, ksp.updated_at AS created_at
+    FROM displaced_ksp ksp
+    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+    LEFT JOIN ws_pin_anchors pa ON pa.pin_id = ksp.pin_id
+    LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (ksp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
+    ${velLateralSql}
+    ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST;
+  `;
+
+  const unresolvedQuery = () => sql`
+    SELECT
+      'unresolved'::text AS vault_kind, ksgu.keyword_id, NULL::text AS pin_id, ksgu.image_signature,
+      ksgu.title, COALESCE(ksgu.clean_domain, ksgu.domain, '') AS domain, ksgu.destination_url, ksgu.image_url,
+      ksgu.creator_username, ksgu.board_name, NULL::int AS last_known_rank, ksgu.last_known_guest_rank,
+      ksgu.guest_seen_count, ksgu.first_seen_at AS guest_first_seen_at, ksgu.last_seen_at AS guest_last_seen_at,
+      'guest_unresolved'::text AS serp_presence, ksgu.first_seen_at, ksgu.displaced_date,
+      'displaced_active'::text AS status, 'live'::text AS pin_status,
+      ksgu.save_count AS current_saves, ksgu.save_count, ksgu.repin_count AS current_repins, ksgu.repin_count,
+      NULL::int AS current_comments, NULL::int AS comment_count, NULL::int AS current_shares, NULL::int AS share_count,
+      NULL::double precision AS daily_save_velocity, NULL::double precision AS calculated_daily_velocity,
+      NULL::double precision AS daily_repin_velocity, NULL::int AS delta_saves_24h, NULL::int AS delta_repins_24h,
+      TRUE AS is_day1_blocked, NULL::double precision AS vacuum_opportunity_score,
+      ''::text AS seo_alt_text, '[]'::jsonb AS annotations,
+      COALESCE(NULLIF(ksgu.dominant_color, ''), '#888888') AS dominant_color, NULL::timestamptz AS created_at_pinterest,
+      'pinterest_platform'::text AS creation_method, ksgu.last_seen_at AS last_scraped_at,
+      '{}'::jsonb AS metadata, ksgu.updated_at AS created_at
+    FROM keyword_serp_guest_unresolved ksgu
+    WHERE ksgu.workspace_id = ${wid} AND ksgu.keyword_id = ${kid} AND ksgu.is_displaced = TRUE
+    ORDER BY ksgu.displaced_date DESC NULLS LAST, ksgu.last_known_guest_rank ASC NULLS LAST
+    ${vaultFilter === 'unresolved' ? sql`LIMIT ${lim} OFFSET ${off}` : sql``};
+  `;
+
+  const [resolvedRowsRaw, unresolvedRowsRaw, cntRows, activeStatsRows] = await Promise.all([
+    vaultFilter === 'unresolved' ? Promise.resolve([]) : resolvedQuery(),
+    vaultFilter === 'resolved' ? Promise.resolve([]) : unresolvedQuery(),
     sql`
-      WITH displaced_ksp AS (
-        SELECT
-          ksp.keyword_id,
-          ksp.pin_id,
-          ksp.last_known_rank,
-          ksp.last_known_guest_rank,
-          ksp.guest_seen_count,
-          ksp.guest_first_seen_at,
-          ksp.guest_last_seen_at,
-          ksp.serp_presence,
-          ksp.first_seen_at,
-          ksp.displaced_date,
-          ksp.vacuum_opportunity_score,
-          ksp.updated_at
+      WITH displaced_union AS (
+        SELECT 'resolved'::text AS kind
         FROM keyword_serp_positions ksp
-        WHERE ksp.workspace_id = ${wid}
-          AND ksp.keyword_id = ${kid}
-          AND ksp.is_displaced = TRUE
+        WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced = TRUE
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
           )
-        ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST
-        LIMIT ${lim} OFFSET ${off}
-      ),
-      ${anchorsCteSql}
+        UNION ALL
+        SELECT 'unresolved'::text AS kind
+        FROM keyword_serp_guest_unresolved ksgu
+        WHERE ksgu.workspace_id = ${wid} AND ksgu.keyword_id = ${kid} AND ksgu.is_displaced = TRUE
+      )
       SELECT
-        ksp.keyword_id,
-        ksp.pin_id,
-        ump.title,
-        COALESCE(ump.clean_domain, '') AS domain,
-        ump.destination_url,
-        ump.image_url,
-        ump.creator_username,
-        ump.board_name,
-        ksp.last_known_rank,
-        ksp.last_known_guest_rank,
-        ksp.guest_seen_count,
-        ksp.guest_first_seen_at,
-        ksp.guest_last_seen_at,
-        ksp.serp_presence,
-        ksp.first_seen_at,
-        ksp.displaced_date,
-        'displaced_active' AS status,
-        ump.save_count AS current_saves,
-        ump.save_count,
-        ump.repin_count AS current_repins,
-        ump.repin_count,
-        ump.comment_count AS current_comments,
-        ump.comment_count,
-        ump.share_count AS current_shares,
-        ump.share_count,
-        CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.daily_save_velocity ELSE NULL END AS daily_save_velocity,
-        CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.daily_save_velocity ELSE NULL END AS calculated_daily_velocity,
-        CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
-        CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.delta_saves_24h ELSE NULL END AS delta_saves_24h,
-        CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.delta_repins_24h ELSE NULL END AS delta_repins_24h,
-        ws_vel.is_day1_blocked,
-        ksp.vacuum_opportunity_score,
-        COALESCE(ump.alt_text, '') AS seo_alt_text,
-        COALESCE(ump.visual_annotations, '[]'::jsonb) AS annotations,
-        COALESCE(NULLIF(ump.dominant_color, ''), '#888888') AS dominant_color,
-        ump.created_at_pinterest,
-        COALESCE(NULLIF(ump.creation_method, ''), 'pinterest_platform') AS creation_method,
-        ump.last_scraped_at,
-        COALESCE(ump.metadata, '{}'::jsonb) AS metadata,
-        ksp.updated_at AS created_at
-      FROM displaced_ksp ksp
-      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = ksp.pin_id
-      LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (ksp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
-      ${velLateralSql}
-      ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST;
-    `,
-    sql`
-      SELECT COUNT(*)::int AS total
-      FROM keyword_serp_positions ksp
-      WHERE ksp.workspace_id = ${wid}
-        AND ksp.keyword_id = ${kid}
-        AND ksp.is_displaced = TRUE
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
-        );
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE kind = 'resolved')::int AS resolved_total,
+        COUNT(*) FILTER (WHERE kind = 'unresolved')::int AS unresolved_total
+      FROM displaced_union;
     `,
     sql`
       SELECT
@@ -223,29 +223,46 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         COUNT(*) FILTER (WHERE ump.is_linkless = TRUE OR ump.clean_domain IS NULL)::int AS domainless_top10
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE ksp.workspace_id = ${wid}
-        AND ksp.keyword_id = ${kid}
-        AND ksp.is_displaced = FALSE
+      WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced = FALSE
         AND (ksp.rank_position <= 10 OR ksp.guest_rank_position <= 10)
         AND ${liveMasterPinPredicateSql(sql, 'ump')};
     `
   ]);
 
-  const rows = Array.isArray(rawRows) ? rawRows : [];
-  const cntRow = cntRows?.[0];
   const activeStatsRow = activeStatsRows?.[0];
-
   const medianTop10Saves = Math.max(100, Number(activeStatsRow?.median_saves || 500));
   const domainlessTop10Count = Math.max(0, Number(activeStatsRow?.domainless_top10 || 0));
 
-  for (const pin of rows) {
-    formatDisplacedPinRow(pin, { domainlessTop10Count, medianTop10Saves });
-  }
+  const resolvedRows = (Array.isArray(resolvedRowsRaw) ? resolvedRowsRaw : []).map((pin) => {
+    const out = { ...pin, vault_kind: 'resolved', is_unresolved_guest: false };
+    formatDisplacedPinRow(out, { domainlessTop10Count, medianTop10Saves });
+    return out;
+  });
+  const unresolvedRows = (Array.isArray(unresolvedRowsRaw) ? unresolvedRowsRaw : []).map((u) => ({
+    ...u, vault_kind: 'unresolved', is_unresolved_guest: true, is_deleted: false, deleted_status: null,
+    title: u.title != null ? decodeHtmlEntities(String(u.title)) : '',
+    board_name: u.board_name != null ? decodeHtmlEntities(String(u.board_name)) : '',
+    destination_url: sanitizeHttpUrl(toSafePrimitiveString(u.destination_url)),
+    image_url: sanitizeHttpUrl(toSafePrimitiveString(u.image_url)),
+    save_count: u.save_count != null ? Number(u.save_count) : null,
+    repin_count: u.repin_count != null ? Number(u.repin_count) : null,
+    guest_seen_count: Number(u.guest_seen_count || 1)
+  }));
+
+  const rows = vaultFilter === 'resolved'
+    ? resolvedRows
+    : (vaultFilter === 'unresolved' ? unresolvedRows : [...resolvedRows, ...unresolvedRows].slice(off, off + lim));
+
+  const cntRow = cntRows?.[0] || {};
+  const resolvedTotal = Number(cntRow.resolved_total ?? resolvedRows.length);
+  const unresolvedTotal = Number(cntRow.unresolved_total ?? unresolvedRows.length);
+  const allTotal = Number(cntRow.total ?? (resolvedTotal + unresolvedTotal));
+  const selectedTotal = vaultFilter === 'resolved' ? resolvedTotal : (vaultFilter === 'unresolved' ? unresolvedTotal : allTotal);
 
   return {
-    success: true,
-    keyword_id: kid,
-    total: cntRow?.total || rows.length,
+    success: true, keyword_id: kid, filter: vaultFilter,
+    total: selectedTotal, all_total: allTotal, resolved_total: resolvedTotal, unresolved_total: unresolvedTotal,
+    limit: lim, offset: off, page: Math.floor(off / lim) + 1, total_pages: Math.max(1, Math.ceil(selectedTotal / lim)),
     pins: rows
   };
 }

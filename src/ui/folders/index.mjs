@@ -38,19 +38,15 @@ export function getCampaignFoldersPageHtml(folderId = '', initialRoom = '') {
   const rawId = String(folderId || '').trim();
   const safeFolderId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const cleanRoom = String(initialRoom || '').trim().toLowerCase();
-  const activeRoom = cleanRoom === 'settings'
-    ? 'settings'
-    : (cleanRoom === 'taxonomy'
-      ? 'taxonomy'
-      : ((cleanRoom === 'promoted' || cleanRoom === 'promoted-ads') ? 'promoted' : 'crossover'));
+  const activeRoom = cleanRoom === 'taxonomy'
+    ? 'taxonomy'
+    : ((cleanRoom === 'promoted' || cleanRoom === 'promoted-ads') ? 'promoted' : 'crossover');
 
-  const pageTitle = activeRoom === 'settings'
-    ? 'Campaign Settings & Pruning | Pin Arbitrage Engine'
-    : (activeRoom === 'taxonomy'
-      ? 'Campaign Taxonomy & Intelligence | Pin Arbitrage Engine'
-      : (activeRoom === 'promoted'
-        ? 'Campaign Promoted Ads | Pin Arbitrage Engine'
-        : 'Campaigns & Crossover Studio | Pin Arbitrage Engine'));
+  const pageTitle = activeRoom === 'taxonomy'
+    ? 'Campaign Taxonomy & Intelligence | Pin Arbitrage Engine'
+    : (activeRoom === 'promoted'
+      ? 'Campaign Promoted Ads | Pin Arbitrage Engine'
+      : 'Campaigns & Crossover Studio | Pin Arbitrage Engine');
 
   const initRoomArg = activeRoom !== 'crossover' ? `, '${activeRoom}'` : '';
   const navBtn = 'pae-btn px-3 py-1.5 rounded-lg space-x-1.5';
@@ -99,6 +95,36 @@ ${renderClientJsScriptTag('folders')}
 </html>`;
 }
 
+export function getCampaignSettingsPageHtml(folderId = '') {
+  const safeFolderId = String(folderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+${renderSharedDocumentHead({
+  title: 'Campaign Settings & Pruning | Pin Arbitrage Engine',
+  referrerPolicy: 'same-origin',
+  extraStyleCss: FOLDERS_STUDIO_CSS
+})}
+</head>
+<body x-cloak class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="foldersApp('${safeFolderId}', 'settings')">
+
+  ${renderAppSidebar({ activeNav: 'folders', refreshHandler: 'loadActiveFolder(true)' })}
+
+  ${renderStudioMainOpen()}
+    <div class="flex flex-col gap-6">
+      ${renderCampaignWorkspaceHeader({ activeRoom: 'settings', folderId: safeFolderId, mode: 'ssr' })}
+${compactHtmlFragment(getFoldersSettingsViewHtml())}
+    </div>
+  </main>
+
+  ${compactHtmlFragment(getFoldersModalsHtml())}
+
+${renderPageBootstrapScript({ folderId: safeFolderId, initialRoom: 'settings' })}
+${renderClientJsScriptTag('folders')}
+</body>
+</html>`;
+}
+
 function getFoldersStudioViewHtml({ activeRoom = 'crossover', safeFolderId = '' } = {}) {
   return `    <!-- VIEW A: STUDIO VIEW (/campaigns/:id) -->
     <div x-show="activeFolderId" class="flex flex-col gap-6" x-cloak>
@@ -106,8 +132,8 @@ function getFoldersStudioViewHtml({ activeRoom = 'crossover', safeFolderId = '' 
       <!-- Shared Campaign Workspace Header -->
       ${renderCampaignWorkspaceHeader({ activeRoom, folderId: safeFolderId, mode: 'spa' })}
 
-      <!-- Room 1 Content (Overview Crossover, Promoted Ads & Taxonomy Studio) -->
-      <div x-show="currentRoom !== 'settings'" class="flex flex-col gap-6">
+      <!-- Overview Crossover, Promoted Ads & Taxonomy Studio -->
+      <div class="flex flex-col gap-6">
         <div x-show="currentRoom !== 'promoted' && currentRoom !== 'taxonomy'" class="flex flex-col gap-6">
 ${getFoldersCrossoverTableHtml()}
         </div>
@@ -118,8 +144,6 @@ ${getFoldersPromotedViewHtml()}
 ${renderTaxonomyStudioHtml({ context: 'campaign' })}
         </div>
       </div>
-
-${getFoldersSettingsViewHtml()}
 
     </div>`;
 }
@@ -145,7 +169,7 @@ function getFoldersPromotedViewHtml() {
             </div>
             <div class="flex items-center gap-2 shrink-0">
               <label for="promoted-filter-active" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border pae-border bg-slate-50 dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
-                <input id="promoted-filter-active" type="checkbox" x-model="promotedAdsFilter.activeOnly" @change="loadPromotedAds(true)" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-400 cursor-pointer">
+                <input id="promoted-filter-active" type="checkbox" x-model="promotedAdsFilter.activeOnly" @change="onPromotedFilterChange()" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-400 cursor-pointer">
                 <span>Active Latest Only</span>
               </label>
               <button type="button" @click="loadPromotedAds(true)" :disabled="promotedAdsLoading" class="pae-btn px-3 py-1.5 rounded-lg disabled:opacity-50">
@@ -158,25 +182,25 @@ function getFoldersPromotedViewHtml() {
           <div class="pt-3 border-t pae-border grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             <div>
               <label for="promoted-filter-search" class="${flbl}">Search</label>
-              <input id="promoted-filter-search" type="search" x-model="promotedAdsFilter.q" placeholder="Ad title, advertiser, domain, keyword..." class="${finp}">
+              <input id="promoted-filter-search" type="search" x-model="promotedAdsFilter.q" @input.debounce.250ms="onPromotedFilterChange()" placeholder="Ad title, advertiser, domain, keyword..." class="${finp}">
             </div>
             <div>
               <label for="promoted-filter-domain" class="${flbl}">Advertiser Domain</label>
-              <select id="promoted-filter-domain" x-model="promotedAdsFilter.domain" class="${finp} font-mono cursor-pointer">
+              <select id="promoted-filter-domain" x-model="promotedAdsFilter.domain" @change="onPromotedFilterChange()" class="${finp} font-mono cursor-pointer">
                 <option value="all">All Domains</option>
                 <template x-for="dom in getPromotedDomainOptions()" :key="dom"><option :value="dom" x-text="dom"></option></template>
               </select>
             </div>
             <div>
               <label for="promoted-filter-keyword" class="${flbl}">Matched Keyword</label>
-              <select id="promoted-filter-keyword" x-model="promotedAdsFilter.keyword" class="${finp} cursor-pointer">
+              <select id="promoted-filter-keyword" x-model="promotedAdsFilter.keyword" @change="onPromotedFilterChange()" class="${finp} cursor-pointer">
                 <option value="all">All Keywords</option>
                 <template x-for="kw in getPromotedKeywordOptions()" :key="kw"><option :value="String(kw || '').toLowerCase()" x-text="decodeText(kw)"></option></template>
               </select>
             </div>
             <div>
               <label for="promoted-filter-sort" class="${flbl}">Sort</label>
-              <select id="promoted-filter-sort" x-model="promotedAdsFilter.sort" class="${finp} font-mono cursor-pointer">
+              <select id="promoted-filter-sort" x-model="promotedAdsFilter.sort" @change="onPromotedFilterChange()" class="${finp} font-mono cursor-pointer">
                 <option value="seen_desc">Most Seen Days</option>
                 <option value="slot_asc">Best SERP Slot</option>
                 <option value="recent_desc">Most Recently Seen</option>
@@ -218,8 +242,8 @@ function getFoldersPromotedViewHtml() {
                             <div class="font-semibold pae-text truncate" x-text="decodeText(ad.title || ad.advertiser_name || ('Sponsored Ad ' + ad.ad_identity_key))"></div>
                           </template>
                           <div class="flex items-center gap-1.5 flex-wrap pae-num text-[10px] pae-muted">
-                            <span x-text="ad.pin_id ? ('#' + ad.pin_id) : ad.ad_identity_key"></span>
-                            <span class="pae-badge py-0.25 text-[10px]" x-text="ad.ad_match_reason || 'promoted'"></span>
+                            <span x-text="ad.pin_id ? ('#' + ad.pin_id) : (ad.image_signature ? ('sig:' + ad.image_signature.slice(0, 8)) : ad.ad_identity_key)"></span>
+                            <span class="pae-badge py-0.25 text-[10px]" x-text="ad.ad_match_reason || 'Promoted Ad'"></span>
                             <template x-if="isPromotedDossier(ad)">
                               <a :href="getPromotedHref(ad)" class="px-1.5 py-0.25 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold hover:opacity-80 inline-flex items-center gap-0.5">
                                 <span>Dossier</span><i data-lucide="arrow-up-right" class="w-2.5 h-2.5" aria-hidden="true"></i>
@@ -235,13 +259,14 @@ function getFoldersPromotedViewHtml() {
                       </div>
                     </td>
                     <td class="p-3 font-sans">
-                      <a :href="ad.keyword ? ('/keywords/' + encodeURIComponent(ad.keyword)) : '/keywords'" class="pae-badge px-2 text-[11px] font-medium hover:underline max-w-[180px] truncate" x-text="decodeText(ad.keyword || ('Keyword #' + ad.keyword_id))"></a>
+                      <a :href="keywordHref(ad.keyword)" class="pae-badge px-2 text-[11px] font-medium hover:underline max-w-[180px] truncate" x-text="decodeText(ad.keyword || ('Keyword #' + ad.keyword_id))"></a>
                     </td>
                     <td class="p-3 font-sans">
                       <div class="flex flex-col gap-0.5 max-w-[190px]">
                         <span class="font-medium pae-text truncate" x-text="decodeText(ad.advertiser_name || (ad.promoter_username ? '@' + ad.promoter_username : 'Unknown Advertiser'))"></span>
                         <div class="flex items-center gap-1.5 font-mono text-[11px] pae-muted truncate">
-                          <span class="truncate" x-text="ad.clean_domain || ad.domain || '—'"></span>
+                          <a x-show="ad.clean_domain || ad.domain" :href="domainHref(ad)" class="truncate hover:underline" x-text="ad.clean_domain || ad.domain || '—'"></a>
+                          <span x-show="!(ad.clean_domain || ad.domain)">&mdash;</span>
                           <template x-if="ad.destination_url && safeUrl(ad.destination_url) !== '#'">
                             <a :href="safeUrl(ad.destination_url)" target="_blank" rel="noopener noreferrer" aria-label="Open advertiser destination URL" class="text-sky-700 dark:text-sky-400 hover:underline shrink-0 inline-flex items-center"><i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i></a>
                           </template>
@@ -285,6 +310,19 @@ function getFoldersPromotedViewHtml() {
                 </tr>
               </tbody>
             </table>
+          </div>
+          <div class="flex items-center justify-between p-3 border-t pae-border bg-slate-50 dark:bg-slate-950 text-xs pae-num" x-show="(promotedAdsPagination?.total_items || getFilteredPromotedAds().length) > 0">
+            <div class="flex items-center gap-2.5">
+              <span class="pae-muted hidden sm:inline" x-text="'Showing ' + ((promotedAdsPagination?.total_items || getFilteredPromotedAds().length) ? ((promotedAdsPage - 1) * promotedAdsPageSize + 1) : 0) + '–' + Math.min(promotedAdsPage * promotedAdsPageSize, promotedAdsPagination?.total_items || getFilteredPromotedAds().length) + ' of ' + formatNumber(promotedAdsPagination?.total_items || getFilteredPromotedAds().length)"></span>
+              <select x-model.number="promotedAdsPageSize" @change="setPromotedPageSize(promotedAdsPageSize)" aria-label="Promoted ads per page" class="pae-input py-0.5 px-1.5 rounded text-[11px] cursor-pointer">
+                <option :value="10">10 / page</option><option :value="25">25 / page</option><option :value="50">50 / page</option>
+              </select>
+            </div>
+            <div class="flex items-center gap-1.5 ml-auto sm:ml-0">
+              <button type="button" :disabled="promotedAdsPage <= 1 || promotedAdsLoading" @click="goToPromotedPage(promotedAdsPage - 1)" class="pae-btn px-2.5 py-1 rounded-lg disabled:opacity-40">Prev</button>
+              <span class="pae-muted px-1" x-text="promotedAdsPage + ' / ' + promotedAdsTotalPages()"></span>
+              <button type="button" :disabled="promotedAdsPage >= promotedAdsTotalPages() || promotedAdsLoading" @click="goToPromotedPage(promotedAdsPage + 1)" class="pae-btn px-2.5 py-1 rounded-lg disabled:opacity-40">Next</button>
+            </div>
           </div>
         </section>
 

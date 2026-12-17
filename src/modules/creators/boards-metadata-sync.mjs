@@ -14,6 +14,7 @@ import { runInTx, jsonbParam } from '../../db/client.mjs';
 import { fetchBoardsResource } from '../../core/pinterest/creators-boards.mjs';
 import { normalizePinterestUsername, decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
+import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
 
 const BASELINE_MAX_PAGES = 20;
 const DELTA_MAX_PAGES = 4;
@@ -71,16 +72,24 @@ export async function syncCompetitorBoardsMetadata(
 
   if (!numericId || !cleanUser || effectiveIsBaseline === null) {
     let [profile] = numericId
-      ? await sql`SELECT id, username, boards_baseline_indexed_at FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`
+      ? await sql`SELECT id, username, profile_status, boards_baseline_indexed_at FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`
       : (cleanUser
-        ? await sql`SELECT id, username, boards_baseline_indexed_at FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`
+        ? await sql`SELECT id, username, profile_status, boards_baseline_indexed_at FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`
         : []);
+    if (String(profile?.profile_status || '').toLowerCase() === 'personal') {
+      return { ok: false, error: 'personal_account_not_eligible', is_personal_account: true, fetched_count: 0, synced_count: 0 };
+    }
     if (!profile?.id && autoCreate && cleanUser) {
+      const nonBiz = await lookupCreatorNonBusinessCacheBatch(sql, [cleanUser]);
+      const cached = nonBiz.get(cleanUser);
+      if (cached && (String(cached.classification || '').toLowerCase() === 'personal' || cached.is_personal_account === true)) {
+        return { ok: false, error: 'personal_account_not_eligible', is_personal_account: true, fetched_count: 0, synced_count: 0 };
+      }
       [profile] = await sql`
-        INSERT INTO competitor_profiles (username, display_name, updated_at)
-        VALUES (${cleanUser}, ${cleanUser}, NOW())
+        INSERT INTO competitor_profiles (username, display_name, profile_status, updated_at)
+        VALUES (${cleanUser}, ${cleanUser}, 'active', NOW())
         ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
-        RETURNING id, username, boards_baseline_indexed_at;
+        RETURNING id, username, profile_status, boards_baseline_indexed_at;
       `;
     }
     if (!profile?.id) return { ok: false, error: 'competitor_not_found', fetched_count: 0, synced_count: 0 };

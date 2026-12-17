@@ -143,7 +143,7 @@ export async function runRemainingStudiosVmTests(_shellWin) {
   const scopedDomApp = vm.runInContext("domainsApp('example.com', '12')", domCtx);
   scopedDomApp.selectedFolderId = '99';
   assert.equal(scopedDomApp.scopedFolderId, '12', 'C-09.4: scopedFolderId and selectedFolderId must stay separate');
-  assert.ok(scopedDomApp.getPinInspectUrl('555').includes('folder_id=12'));
+  assert.ok(scopedDomApp.getPinInspectUrl('555000000001').includes('folder_id=12'));
   domApp.dossierData = {
     accounts: [
       { username: 'a1', role: 'primary_publisher', role_label: 'Official', sister_domains: [] },

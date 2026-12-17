@@ -400,7 +400,7 @@ describe('54.5 — Pillar 6: Workspace Radar Rising Pins Studio 10-Row Paginatio
   it('enforces 10-row pagination + resets across all 4 Rising Pins views, rich pin intelligence links, and < 900 KiB Pulse budget', () => {
     const radarHtml = getRadarPageHtml();
     assert.ok(Buffer.byteLength(radarHtml, 'utf8') < 195 * 1024);
-    assert.ok(radarHtml.includes('pinKeywordHref(p)') && radarHtml.includes('/campaigns/') && radarHtml.includes('/domains/') && radarHtml.includes('/creators/@'));
+    assert.ok(radarHtml.includes('pinKeywordHref(p)') && radarHtml.includes('/campaigns/') && radarHtml.includes('pinDomainHref(') && radarHtml.includes('pinCreatorHref(p)'));
 
     // Pulse payload formatter always emits creation_method (including pinterest_platform) & stays < 900 KiB for 500 pins
     const raw500 = Array.from({ length: 500 }, (_, i) => formatPinSummary({

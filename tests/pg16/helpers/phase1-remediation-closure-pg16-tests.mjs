@@ -120,18 +120,18 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, is_hydrated, creation_method) VALUES (${seed}, 'Seed', TRUE, 'pinterest_platform');`;
     await tx`INSERT INTO public.cluster_seeds (pin_id, label, last_crawled_at) VALUES (${seed}, 'Stage1 Seed', NOW());`;
     const rows = [
-      [p.emptyTs, { deep_dna_checked_at: '' }, 100, 20, 'ok-site.com', 'https://ok-site.com/1'],
-      [p.badTs, { deep_dna_checked_at: 'not-a-date' }, 100, 20, 'ok-site.com', 'https://ok-site.com/2'],
-      [p.age5d, { deep_dna_checked_at: fiveDaysAgo }, 100, 20, 'ok-site.com', 'https://ok-site.com/3'],
-      [p.delFlag, { is_deleted: true }, null, null, null, null],
-      [p.arch404, { deleted_status: 'archived_404' }, null, null, null, null],
-      [p.live404, {}, null, null, null, null],
-      [p.live429, {}, null, null, null, null]
+      [p.emptyTs, { deep_dna_checked_at: '' }, 100, 20, 'ok-site.com', 'https://ok-site.com/1', 'live'],
+      [p.badTs, { deep_dna_checked_at: 'not-a-date' }, 100, 20, 'ok-site.com', 'https://ok-site.com/2', 'live'],
+      [p.age5d, { deep_dna_checked_at: fiveDaysAgo }, 100, 20, 'ok-site.com', 'https://ok-site.com/3', 'live'],
+      [p.delFlag, { is_deleted: true }, null, null, null, null, 'deleted_404'],
+      [p.arch404, { deleted_status: 'archived_404' }, null, null, null, null, 'archived_404'],
+      [p.live404, {}, null, null, null, null, 'live'],
+      [p.live429, {}, null, null, null, null, 'live']
     ];
-    for (const [pid, meta, saves, repins, dom, dest] of rows) {
+    for (const [pid, meta, saves, repins, dom, dest, pinStatus] of rows) {
       await tx`
-        INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, creation_method, created_at_pinterest, visual_annotations, metadata)
-        VALUES (${pid}, 'Cand', ${saves}, ${repins}, TRUE, 'pinterest_platform', ${createdAt}::timestamptz, ${jsonbParam(tx, [])}, ${jsonbParam(tx, meta)});
+        INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, creation_method, created_at_pinterest, visual_annotations, pin_status, metadata)
+        VALUES (${pid}, 'Cand', ${saves}, ${repins}, TRUE, 'pinterest_platform', ${createdAt}::timestamptz, ${jsonbParam(tx, [])}, ${pinStatus}, ${jsonbParam(tx, meta)});
       `;
       await tx`
         INSERT INTO public.candidate_graph_nodes (seed_pin_id, candidate_pin_id, title, saves, repins, domain, destination_url, pin_created_at)

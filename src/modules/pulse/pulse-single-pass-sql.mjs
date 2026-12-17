@@ -233,7 +233,7 @@ export function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, w
       LEFT JOIN workspace_newborn_pins wnp
         ON wnp.workspace_id = ${safeWid} AND wnp.pin_id = b.pin_id AND COALESCE(wnp.stage, '') <> 'discarded'
        AND (${notUmpDay1Sql})${anchorExtraJoinsSql}
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG}
+      WHERE ${LIVE_UMP_FRAG}
     )${is3d ? RECENT_3D_PDM_CTE_FRAG : sqlFrag``},
     ${gainingPinsCteSql},
     winning_pins_base AS MATERIALIZED (

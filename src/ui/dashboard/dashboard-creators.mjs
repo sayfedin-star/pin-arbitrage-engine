@@ -7,6 +7,7 @@ import { renderCreatorsLedgerView } from './creators-ledger-view.mjs';
 import { renderCreatorsProfileOverview } from './creators-profile-overview.mjs';
 import { renderCreatorsProfilePins } from './creators-profile-pins.mjs';
 import { renderCreatorsProfileUrls, renderCreatorsProfileBoards } from './creators-profile-boards.mjs';
+import { renderExpandableTextClamp } from '../shared/ssr-primitives.mjs';
 import {
   renderCreatorPreviewState,
   renderCreatorsAssignModal,
@@ -72,7 +73,7 @@ ${renderCreatorPreviewState()}
                 <span>Quick Peek 50</span>
               </button>
 
-              <a :href="externalPinterestProfileUrl(activeCreator.username)" target="_blank" rel="noopener noreferrer" class="pae-btn h-9 px-3 font-semibold">
+              <a :href="(window.PAE && window.PAE.nav && window.PAE.nav.creatorHref) ? window.PAE.nav.creatorHref(activeCreator.username, { external: true }) : externalPinterestProfileUrl(activeCreator.username)" target="_blank" rel="noopener noreferrer" class="pae-btn h-9 px-3 font-semibold">
                 <span>Pinterest</span>
                 <i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i>
               </a>
@@ -157,7 +158,7 @@ ${renderCreatorPreviewState()}
                       </span>
                     </template>
                     <template x-if="activeCreatorMeta.domain && hasOfficialDomainInStudio()">
-                      <a :href="'/domains/' + encodeURIComponent(activeCreatorMeta.domain)" class="pae-badge pae-num rounded-lg px-2.5 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
+                      <a :href="getDomainActionHref(activeCreatorMeta.domain, true)" class="pae-badge pae-num rounded-lg px-2.5 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
                         <i data-lucide="globe" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
                         <span x-text="activeCreatorMeta.domain"></span>
                         <span x-show="activeCreatorMeta.verified_domain" class="text-emerald-700 dark:text-emerald-400 font-semibold">· Verified</span>
@@ -185,7 +186,15 @@ ${renderCreatorPreviewState()}
                   </div>
 
                   <template x-if="activeCreatorDetail?.profile?.bio">
-                    <p class="text-xs pae-muted pt-0.5 max-w-2xl line-clamp-2" x-text="decodeText(activeCreatorDetail.profile.bio)"></p>
+                    <div class="pt-0.5 max-w-2xl">
+                      ${renderExpandableTextClamp({
+                        textExpr: 'decodeText(activeCreatorDetail.profile.bio)',
+                        lines: 2,
+                        threshold: 140,
+                        stateVar: 'bioExpanded',
+                        className: 'text-xs pae-muted leading-relaxed'
+                      })}
+                    </div>
                   </template>
                 </div>
               </div>

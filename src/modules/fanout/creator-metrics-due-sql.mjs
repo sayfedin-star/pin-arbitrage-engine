@@ -54,14 +54,16 @@ async function deleteTrendsCacheHandlesBatch(sql, cacheKind, usernames) {
 export function creatorNotRemoved404Sql(sql, cpAlias = 'cp') {
   const a = assertSafeTableAlias(cpAlias);
   if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
+    const profCol = sql.unsafe(`${a}.profile_status`);
     const actCol = sql.unsafe(`${a}.activity_status`);
     const metaCol = sql.unsafe(`${a}.metadata`);
     return sql`(
-      COALESCE(${actCol}, 'active') <> 'removed_404'
+      COALESCE(${profCol}, 'active') <> 'removed_404'
+      AND COALESCE(${actCol}, 'active') <> 'removed_404'
       AND COALESCE(${metaCol}->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone')
     )`;
   }
-  const raw = `(COALESCE(${a}.activity_status, 'active') <> 'removed_404' AND COALESCE(${a}.metadata->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone'))`;
+  const raw = `(COALESCE(${a}.profile_status, 'active') <> 'removed_404' AND COALESCE(${a}.activity_status, 'active') <> 'removed_404' AND COALESCE(${a}.metadata->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone'))`;
   return makeRawSqlFragment(null, raw);
 }
 
@@ -93,8 +95,13 @@ export function buildCreatorProfileDueWhereSql(sql, { forceRefresh = false } = {
         ${notRemovedSql}
         AND (
           cp.id IS NULL
-          OR cp.last_synced_at IS NULL
-          OR cp.last_synced_at <= NOW() - make_interval(hours => ${CREATOR_METRICS_DUE_HOURS})
+          OR (
+            COALESCE(cp.profile_status, 'active') <> 'personal'
+            AND (
+              cp.last_synced_at IS NULL
+              OR cp.last_synced_at <= NOW() - make_interval(hours => ${CREATOR_METRICS_DUE_HOURS})
+            )
+          )
         )
       ) THEN (
         (

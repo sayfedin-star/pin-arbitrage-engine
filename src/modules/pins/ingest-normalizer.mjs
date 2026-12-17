@@ -13,7 +13,8 @@ import {
   isSyntheticGarbageTitle,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence-titles.mjs';
-import { buildRichPinMetadataPayload } from '../../domain/pin-intelligence-meta.mjs';
+import { buildRichPinMetadataPayload, stripForbiddenPinMetadataKeys } from '../../domain/pin-intelligence-meta.mjs';
+import { resolveCanonicalDeletedStatus } from './tombstone.mjs';
 import {
   qualifyPin,
   decodeHtmlEntities,
@@ -26,7 +27,6 @@ import {
 import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
-import { UNHYDRATED_GRID_REPIN_RESOURCES } from '../../core/pinterest/pin-formatter-helpers.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
 import {
   parseStrictNonNegMetric,
@@ -39,53 +39,21 @@ import {
   resolveReactionCount,
   isConfirmedDeletedPin,
   extractNormalizedDomainOfficialUser,
-  extractVisualAnnotations
+  extractVisualAnnotations,
+  resolveCreationMethodForPin,
+  extractIncomingMetricSignals,
+  mergeSerpPositionRow,
+  mergeCompetitorBoardRow
 } from './ingest-normalizer-fields.mjs';
 
 export { safeParseIsoTimestamp, extractCanonicalUmpFields };
 
 const maxMetric = (cur, inc) => (cur != null ? Math.max(Number(cur), inc) : inc);
-const primNum = (v) => ((typeof v === 'number' || typeof v === 'string') && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
 const parsePosInt = (v) => parseStrictPositiveInt(v);
 
 const NON_NEG_GAINS = new Set(['delta_saves_24h', 'delta_repins_24h']);
 const GAIN_COLS = ['delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d'];
 const UMP_TEXT_COLS = ['seo_noindex_reason', 'canonical_pin_id', 'root_pin_id', 'board_url', 'board_order_modified_at', 'pinner_username', 'origin_creator_username'];
-function resolveCreationMethodForPin(rawMethod, isIdea, isVideo) {
-  const lower = toSafePrimitiveString(rawMethod).trim().toLowerCase();
-  if ((lower === 'idea_pin' || lower === 'story_pin') && !isIdea) {
-    return isVideo ? 'video' : 'pinterest_platform';
-  }
-  return rawMethod;
-}
-
-/**
- * Resolves explicit/unhydrated save & repin metrics, tombstone status, and live-scrape flags
- * shared by both initial row creation and duplicate-row monotonic merging.
- */
-function extractIncomingMetricSignals(p, richMeta) {
-  const effSaves = p.has_explicit_saves !== undefined ? p.has_explicit_saves : (p.is_hydrated === false ? false : undefined);
-  const srcTag = String(p._source || p.resource || '');
-  const isPidgetsRepin = p._repin_source === 'pidgets';
-  const isUnhydratedRepinSrc = Boolean(p._repin_unhydrated === true || UNHYDRATED_GRID_REPIN_RESOURCES.has(srcTag));
-  let effRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
-  if (!isPidgetsRepin && isUnhydratedRepinSrc) effRepins = false;
-
-  const isDeleted = isConfirmedDeletedPin(p, richMeta);
-  const saveCount = isDeleted ? null : parseStrictNonNegMetric(p.save_count ?? p.saves, effSaves);
-  const repinCount = isDeleted ? null : parseStrictNonNegMetric(p.repin_count ?? p.repins, effRepins);
-  const hasExplicitRepins = Boolean(
-    repinCount !== null && (repinCount > 0 || isPidgetsRepin || (!isUnhydratedRepinSrc && effRepins !== false))
-  );
-  const isCachedCarryover = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
-  const wasLiveScraped = isDeleted
-    ? false
-    : (p.was_live_scraped !== undefined
-      ? Boolean(p.was_live_scraped) && saveCount !== null
-      : Boolean(!isCachedCarryover && saveCount !== null));
-
-  return { isDeleted, saveCount, repinCount, hasExplicitRepins, isCachedCarryover, wasLiveScraped };
-}
 
 function mergeDuplicateMasterRow(existing, p, ctx) {
   const { pid, destUrl, cleanDomain, domainRaw, cleanAccount, boardId, boardName, boardSlug } = ctx;
@@ -147,23 +115,27 @@ function mergeDuplicateMasterRow(existing, p, ctx) {
   const safeDomain = safeCleanDomain || (domainRaw && !isOrganicLinklessDomain(domainRaw) ? domainRaw : null);
   if ((!existing.clean_domain || isOrganicLinklessDomain(existing.clean_domain)) && safeCleanDomain) existing.clean_domain = safeCleanDomain;
   if ((!existing.domain || isOrganicLinklessDomain(existing.domain)) && safeDomain) existing.domain = safeDomain;
-  const mergedIsRepin = Boolean(existing.is_repin || canon.is_repin);
+  const authoritativeNotRepin = Boolean(canon.has_explicit_repin_flag && canon.is_repin === false);
+  const mergedIsRepin = authoritativeNotRepin
+    ? false
+    : (existing.has_explicit_repin_flag && existing.is_repin === false && !canon.has_explicit_repin_flag
+      ? false
+      : Boolean(existing.is_repin || canon.is_repin));
+  if (canon.has_explicit_repin_flag) existing.has_explicit_repin_flag = true;
   const incHandle = cleanHandle(p.creator_username || p.account_username || cleanAccount);
   const mergedOrigin = existing.origin_creator_username || canon.origin_creator_username || null;
   if (mergedIsRepin) {
     existing.pinner_username = existing.pinner_username || canon.pinner_username || incHandle || existing.creator_username || null;
     existing.creator_username = mergedOrigin;
-  } else if (!existing.creator_username && incHandle) {
-    existing.creator_username = incHandle;
+  } else {
+    const resolvedCreator = incHandle || mergedOrigin || existing.creator_username || existing.pinner_username || null;
+    if (resolvedCreator) existing.creator_username = resolvedCreator;
   }
   const incColor = toSafePrimitiveString(p.dominant_color || p.dominantColor).trim();
   if ((!existing.dominant_color || existing.dominant_color === '#888888') && incColor) existing.dominant_color = incColor;
   const incAnns = extractVisualAnnotations(p);
-  if (incAnns.length > 0) {
-    existing.visual_annotations = sanitizeVisualAnnotations(
-      [...(Array.isArray(existing.visual_annotations) ? existing.visual_annotations : []), ...incAnns],
-      { maxItems: MAX_VISUAL_ANNOTATION_TAGS }
-    );
+  if ((!Array.isArray(existing.visual_annotations) || existing.visual_annotations.length === 0) && incAnns.length > 0) {
+    existing.visual_annotations = sanitizeVisualAnnotations(incAnns, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
   }
   if (!existing.created_at_pinterest && (p.created_at_pinterest || p.created_at)) {
     existing.created_at_pinterest = safeParseIsoTimestamp(p.created_at_pinterest || p.created_at);
@@ -191,76 +163,24 @@ function mergeDuplicateMasterRow(existing, p, ctx) {
   }
   existing.is_product = Boolean(existing.is_product || p.is_product || richMeta.is_product);
   existing.is_video = Boolean(existing.is_video || p.is_video || richMeta.is_video);
-  existing.metadata = {
+  const delStatus = mergedDeleted
+    ? resolveCanonicalDeletedStatus(p, { prevStatus: existing.pin_status || existing.metadata?.deleted_status })
+    : 'live';
+  const delAt = mergedDeleted
+    ? (existing.deleted_at || safeParseIsoTimestamp(p.deleted_at || p.metadata?.deleted_at || richMeta.deleted_at || existing.metadata?.deleted_at) || new Date().toISOString())
+    : null;
+  existing.pin_status = delStatus;
+  existing.deleted_at = delAt;
+  existing.metadata = stripForbiddenPinMetadataKeys({
     ...richMeta,
+    ...(authoritativeNotRepin ? { is_repin: false } : {}),
     ...(mergedDeleted ? {
       is_deleted: true,
-      deleted_status: 'archived_404',
-      deleted_at: safeParseIsoTimestamp(p.deleted_at || p.metadata?.deleted_at || richMeta.deleted_at || existing.metadata?.deleted_at) || new Date().toISOString()
+      deleted_status: delStatus,
+      deleted_at: delAt
     } : {}),
     ...(Number(existing.title_tier || 0) > 0 ? { title_tier: Number(existing.title_tier) } : {})
-  };
-}
-
-function mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId, wid }) {
-  const workspaceId = parsePosInt(wid);
-  if (!workspaceId) return;
-  const posRank = (v) => { const n = primNum(v); return n !== null && n >= 1 ? Math.round(n) : null; };
-  const [inRank, inGuest, inLast, inLastGuest] = [
-    posRank(p.rank_position), posRank(p.guest_rank_position),
-    posRank(p.last_known_rank), posRank(p.last_known_guest_rank)
-  ];
-  const rawDisplaced = Boolean(p.is_displaced);
-  const effRank = rawDisplaced ? null : inRank;
-  const effGuestRank = rawDisplaced ? null : inGuest;
-  const effLastKnown = inLast ?? (rawDisplaced ? inRank : effRank);
-  const effLastKnownGuest = inLastGuest ?? (rawDisplaced ? inGuest : effGuestRank);
-  if (!(kwId && kwId > 0 && (effRank !== null || effLastKnown !== null || effGuestRank !== null || effLastKnownGuest !== null))) return;
-
-  const serpKey = `${workspaceId}:${kwId}:${pid}`;
-  const existingSerp = serpPositionDedupMap.get(serpKey);
-  const serpIsCached = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
-  const serpWasLive = p.was_live_scraped !== undefined ? Boolean(p.was_live_scraped) : !serpIsCached;
-  const catalogRankNum = primNum(p.catalog_rank);
-  const vacuumScoreNum = primNum(p.vacuum_opportunity_score);
-  if (!existingSerp) {
-    serpPositionDedupMap.set(serpKey, {
-      workspace_id: workspaceId,
-      pin_id: pid,
-      keyword_id: kwId,
-      rank_position: effRank,
-      guest_rank_position: effGuestRank,
-      is_displaced: effRank === null && effGuestRank === null,
-      last_known_rank: effLastKnown,
-      last_known_guest_rank: effLastKnownGuest,
-      catalog_rank: catalogRankNum !== null ? catalogRankNum : effRank,
-      vacuum_opportunity_score: vacuumScoreNum,
-      was_live_scraped: serpWasLive,
-      is_cached_carryover: serpIsCached && !serpWasLive
-    });
-    return;
-  }
-  existingSerp.was_live_scraped = Boolean(existingSerp.was_live_scraped || serpWasLive);
-  existingSerp.is_cached_carryover = Boolean(existingSerp.is_cached_carryover && serpIsCached && !existingSerp.was_live_scraped);
-  if (effRank !== null && (existingSerp.rank_position === null || effRank < existingSerp.rank_position)) {
-    existingSerp.rank_position = effRank;
-    if (catalogRankNum !== null) existingSerp.catalog_rank = catalogRankNum;
-  }
-  if (effGuestRank !== null && (existingSerp.guest_rank_position === null || effGuestRank < existingSerp.guest_rank_position)) {
-    existingSerp.guest_rank_position = effGuestRank;
-  }
-  if (effLastKnown !== null && existingSerp.last_known_rank === null) existingSerp.last_known_rank = effLastKnown;
-  if (effLastKnownGuest !== null && existingSerp.last_known_guest_rank === null) existingSerp.last_known_guest_rank = effLastKnownGuest;
-  if (vacuumScoreNum !== null) existingSerp.vacuum_opportunity_score = vacuumScoreNum;
-  existingSerp.is_displaced = existingSerp.rank_position === null && existingSerp.guest_rank_position === null;
-}
-
-function mergeCompetitorBoardRow(competitorBoardDedupMap, p, { pid, competitorId, boardId }) {
-  if (!(competitorId && competitorId > 0)) return;
-  const cKey = `${competitorId}:${boardId || ''}:${pid}`;
-  if (!competitorBoardDedupMap.has(cKey)) {
-    competitorBoardDedupMap.set(cKey, { pin_id: pid, competitor_id: competitorId, board_id: boardId, rank_position: primNum(p.rank_position) });
-  }
+  });
 }
 
 function buildInitialMasterRow(p, { pid, destUrl, cleanDomain, cleanAccount, boardId, boardName, boardSlug, pillar }) {
@@ -284,20 +204,24 @@ function buildInitialMasterRow(p, { pid, destUrl, cleanDomain, cleanAccount, boa
     ? resolveCanonicalPinFormat({ ...formatProbe, is_video: isVideo, is_idea_pin: false })
     : null;
   const normalizedOfficialUser = extractNormalizedDomainOfficialUser(p, richMeta);
-  const enrichedMeta = {
+  const initialDeletedStatus = sig.isDeleted ? resolveCanonicalDeletedStatus(p, { fallback: 'archived_404' }) : 'live';
+  const initialDeletedAt = sig.isDeleted
+    ? (safeParseIsoTimestamp(p.deleted_at || p.metadata?.deleted_at || richMeta.deleted_at) || new Date().toISOString())
+    : null;
+  const enrichedMeta = stripForbiddenPinMetadataKeys({
     ...richMeta,
     ...(normalizedOfficialUser ? { domain_official_user: normalizedOfficialUser } : {}),
     ...(p.deep_dna_checked_at && !richMeta.deep_dna_checked_at ? { deep_dna_checked_at: p.deep_dna_checked_at } : {}),
     ...(p.empty_annotation_retried_at && !richMeta.empty_annotation_retried_at ? { empty_annotation_retried_at: p.empty_annotation_retried_at } : {}),
     ...(sig.isDeleted
-      ? buildCanonicalTombstoneMetadata({}, safeParseIsoTimestamp(p.deleted_at || p.metadata?.deleted_at || richMeta.deleted_at) || new Date().toISOString())
+      ? buildCanonicalTombstoneMetadata({}, initialDeletedAt, { deletedStatus: initialDeletedStatus })
       : {}),
     ...(titleInfo.title_tier > 0 ? { title_tier: titleInfo.title_tier } : {}),
     ...(titleInfo.auto_alt_text && !richMeta.auto_alt_text ? { auto_alt_text: titleInfo.auto_alt_text } : {}),
     ...(resolvedCreationMethod !== rawCanonMethod ? { creation_method: resolvedCreationMethod, method: resolvedCreationMethod } : {}),
     ...(scrubbedMetaFmt ? { format: scrubbedMetaFmt } : {}),
     ...(isIdea ? { is_idea_pin: true } : {})
-  };
+  });
   if (!isIdea) delete enrichedMeta.is_idea_pin;
   if (!normalizedOfficialUser) delete enrichedMeta.domain_official_user;
 
@@ -347,6 +271,8 @@ function buildInitialMasterRow(p, { pid, destUrl, cleanDomain, cleanAccount, boa
     first_discovered_pillar: pillar,
     was_live_scraped: sig.wasLiveScraped,
     is_cached_carryover: sig.isCachedCarryover,
+    pin_status: initialDeletedStatus,
+    deleted_at: initialDeletedAt,
     metadata: enrichedMeta
   };
 }

@@ -7,7 +7,7 @@
  * - Compact inline SERP Movement (`25/25`) & Dual-SERP telemetry
  * - Dual-SERP `Auth` / `Guest` / `Newborn` rank badges & `Guest Gems` (`guest_only` + `unresolved_guest_pins`)
  * - `Promoted Ads` tab (`GET /api/keywords/promoted`) with workspace-visible Dossier telemetry & Zero-404 links
- * - Official 9-Pin `/736x/` Popular Pins (0 `/pin/:id` links)
+ * - Official 9-Pin `/736x/` Popular Pins (`keyword_popular_pins_history` with Tier-2 `/pin/:id` links)
  */
 export function getKeywordsClientStudioV6Members() {
   return `        get effectiveSerpTopN() {
@@ -371,34 +371,54 @@ export function getKeywordsClientStudioV6Members() {
 
         get effectivePopularPins() {
           const td = this.trendsData;
-          if (!td || typeof td !== 'object') return [];
-          const termLabel = this.decodeText(td.term || this.selectedKeyword?.keyword || this.activeKeywordQuery || 'Popular Pin');
+          const kwPop = Array.isArray(this.selectedKeywordDetails?.popular_pins) ? this.selectedKeywordDetails.popular_pins : [];
+          const tdPop = Array.isArray(td?.popular_pins) ? td.popular_pins : [];
+          const rawPop = tdPop.length > 0 ? tdPop : kwPop;
+          const collageImgs = Array.isArray(td?.collage_images) ? td.collage_images.filter(Boolean) : [];
+          if (rawPop.length === 0 && collageImgs.length === 0) return [];
+          const termLabel = this.decodeText(td?.term || this.selectedKeyword?.keyword || this.activeKeywordQuery || 'Popular Pin');
           const searchUrl = 'https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(termLabel);
-          const collageImgs = Array.isArray(td.collage_images) ? td.collage_images.filter(Boolean) : [];
-          const rawPop = Array.isArray(td.popular_pins) ? td.popular_pins : [];
+          const metaByUrl = new Map();
           const urls = [];
           const seen = new Set();
-          const pushImg = (raw) => {
-            if (!raw || typeof raw !== 'string') return;
-            const hdUrl = this.safeImg(this.trendHdUrl(raw)) || this.safeImg(raw);
-            if (!hdUrl || seen.has(hdUrl)) return;
-            seen.add(hdUrl);
-            urls.push(hdUrl);
+          const pushEntry = (rawUrl, entry = null) => {
+            if (!rawUrl || typeof rawUrl !== 'string') return;
+            const hdUrl = this.safeImg(this.trendHdUrl(rawUrl)) || this.safeImg(rawUrl);
+            if (!hdUrl) return;
+            const candPid = String(entry?.resolved_pin_id || entry?.pin_id || '').trim();
+            const validPid = this.isValidPinId(candPid) ? candPid : '';
+            const sig = String(entry?.image_signature || '').trim().toLowerCase();
+            if (entry && !metaByUrl.has(hdUrl)) metaByUrl.set(hdUrl, { pin_id: validPid, image_signature: sig, title: entry?.title || '' });
+            else if (validPid && metaByUrl.has(hdUrl) && !metaByUrl.get(hdUrl).pin_id) metaByUrl.get(hdUrl).pin_id = validPid;
+            if (!seen.has(hdUrl)) {
+              seen.add(hdUrl);
+              urls.push(hdUrl);
+            }
           };
-          for (const img of collageImgs) pushImg(img);
-          for (const p of rawPop) pushImg(p?.image_url || p?.image || p?.images?.['736x']?.url || p?.images?.orig?.url || '');
-          return urls.slice(0, 9).map((hdUrl, idx) => ({
-            key: 'pop-' + idx + '-' + hdUrl,
-            pin_id: '',
-            title: termLabel + ' #' + (idx + 1),
-            image_url: hdUrl,
-            hd_url: hdUrl,
-            pinterest_url: searchUrl
-          }));
+          for (const p of rawPop) pushEntry(p?.image_url || p?.image || p?.images?.['736x']?.url || p?.images?.orig?.url || '', p);
+          for (const img of collageImgs) pushEntry(img, null);
+          return urls.slice(0, 9).map((hdUrl, idx) => {
+            const meta = metaByUrl.get(hdUrl) || {};
+            const pinId = meta.pin_id || '';
+            return {
+              key: 'pop-' + idx + '-' + hdUrl,
+              pin_id: pinId,
+              resolved_pin_id: pinId || null,
+              image_signature: meta.image_signature || '',
+              title: meta.title || (termLabel + ' #' + (idx + 1)),
+              image_url: hdUrl,
+              hd_url: hdUrl,
+              pinterest_url: pinId ? ('/pin/' + encodeURIComponent(pinId)) : searchUrl
+            };
+          });
         },
 
         inspectPopularPin(p) {
           if (!p) return;
+          if (p.pin_id && this.isValidPinId(p.pin_id) && typeof window !== 'undefined') {
+            window.location.href = this.getPinDossierUrl(p);
+            return;
+          }
           const safe = this.safeUrl(p.pinterest_url || '');
           if (typeof window !== 'undefined' && /^https?:\\/\\//i.test(safe) && typeof window.open === 'function') {
             window.open(safe, '_blank', 'noopener,noreferrer');

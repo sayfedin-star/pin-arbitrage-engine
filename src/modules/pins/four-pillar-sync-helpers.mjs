@@ -88,7 +88,6 @@ function buildSyncMetadataPayload(
     metaToStore[k] = v;
   }
 
-  if (syncAnnotations.length > 0) metaToStore.visual_annotations = syncAnnotations;
   if (cleanLinkedAnnotations.length > 0) metaToStore.annotations_with_links = cleanLinkedAnnotations;
   const isVerifiedPinResource = Boolean(
     scrapedPin.pin_resource_checked === true ||

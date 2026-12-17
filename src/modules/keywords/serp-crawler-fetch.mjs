@@ -14,6 +14,7 @@ import { parseRetryAfterSeconds } from '../../core/pinterest/client-transport.mj
 import { extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isCommercialOrAdPin, extractPromotedPinRecord } from './displaced-helpers.mjs';
 import { extractRankedGuidesFromSearchResponse } from './expansion-engine.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 
 const serpAuth412Counts = new Map();
 
@@ -39,7 +40,8 @@ export async function fetchSerpSearchPages({
   excludeIgnoredPins = true,
   ignoredPinSet = new Set(),
   skipTopEnrich = false,
-  onHeartbeat = null
+  onHeartbeat = null,
+  authHooks = null
 }) {
   const cleanCookie = typeof rawCookie === 'string' ? rawCookie.trim() : '';
   const requestedMode = mode === 'guest' ? 'guest' : (mode === 'auth' ? 'auth' : (cleanCookie ? 'auth' : 'guest'));
@@ -99,6 +101,7 @@ export async function fetchSerpSearchPages({
         zone: activeZone,
         cookie: useAuthZone ? cleanCookie : '',
         headers,
+        ...(useAuthZone && authHooks ? { authHooks } : {}),
         signal: AbortSignal.timeout(8000)
       });
       lastHttpStatus = res.status;
@@ -273,7 +276,8 @@ export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingI
       COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations
     FROM keyword_serp_positions ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced = FALSE;
+    WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced = FALSE
+      AND ${liveMasterPinPredicateSql(sql, 'ump')};
   `;
 
   // Separate active Auth snapshots (`rank_position >= 1`) from active Guest snapshots (`guest_rank_position >= 1`)

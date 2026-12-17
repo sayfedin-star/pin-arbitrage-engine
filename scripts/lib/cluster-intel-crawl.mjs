@@ -116,10 +116,15 @@ export async function crawlSeed(sql, seed, {
   fetchImpl = undefined,
   skipDelay = false,
   skipEnrich = false,
+  leaseMode = 'fleet',
+  leaseOptions = null,
   env = process.env
 } = {}) {
   const runWithRetry = typeof sqlWithRetry === 'function' ? sqlWithRetry : (fn) => fn();
-  const pinId = String(seed.pin_id);
+  const pinId = String(seed.pin_id || '').trim();
+  if (!/^\d{10,30}$/.test(pinId)) {
+    throw new RangeError(`crawlSeed requires a numeric 10..30-digit pin_id (got ${JSON.stringify(pinId)}).`);
+  }
   console.log('\n======================================================');
   console.log(`[*] Harvesting cluster for Seed Pin: ${pinId} (${redactFolder(seed.label || 'No label', { id: seed.folder_id, env })})`);
   console.log('======================================================');
@@ -168,6 +173,11 @@ export async function crawlSeed(sql, seed, {
   console.log(`[*] Related Pins Engine Routing (ws=${seedWorkspaceId}, mode=${engineMode}): ${usedAuthCookie ? 'Zone-A Authenticated (_auth=1)' : 'Guest Fallback (Zero-Cookie)'}`);
 
   const crawlPagesResult = await crawlSeedRelatedPages({
+    sql,
+    workspaceId: seedWorkspaceId,
+    cookieSource: resolvedCookieInfo?.source || '',
+    leaseMode,
+    leaseOptions,
     pinId,
     engineMode,
     maxPages,

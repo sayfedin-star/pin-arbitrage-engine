@@ -7,7 +7,7 @@
  * - 5-surface topic-pure Taxonomy Studio, Pairs & Triplets, <= 145 KiB wire cap, & retired `creators` 400
  * - Workspace Radar 24h/3d 200 & retired multi-day window 400 contract
  * - Discovery-only Domain Intelligence 4-KPI / 5-column contract, linkless separation, & non-fatal rollup telemetry
- * - Pin Dossier uncapped <= 100 visual annotations, untruncated campaign provenance, personal & removed-404 indicators
+ * - Pin Dossier capped <= 9 visual annotations, untruncated campaign provenance, personal & removed-404 indicators
  */
 
 import { byteLengthUtf8, formatKiB, evaluatePulsePayload } from './verify-live-evaluators.mjs';
@@ -16,7 +16,7 @@ export const V6_BUDGETS = Object.freeze({
   ssrBootstrapStandardMaxBytes: 3584,
   ssrBootstrapDiscoverMaxBytes: 7168,
   taxonomyWireMaxBytes: 145 * 1024, // 148,480 UTF-8 bytes
-  pinDossierMaxVisualAnnotations: 100
+  pinDossierMaxVisualAnnotations: 9
 });
 
 export const CANONICAL_TAXONOMY_SURFACES = Object.freeze([

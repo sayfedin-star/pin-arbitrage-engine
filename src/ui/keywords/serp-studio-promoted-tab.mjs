@@ -68,6 +68,7 @@ export function renderSerpStudioPromotedTab() {
                     <template x-if="ad.best_slot != null"><span class="px-1.5 py-0.5 rounded kw-pri font-semibold" x-text="'Best #' + ad.best_slot"></span></template>
                     <template x-if="ad.last_auth_slot != null"><span class="px-1.5 py-0.5 rounded kw-p" x-text="'Auth #' + ad.last_auth_slot"></span></template>
                     <template x-if="ad.last_guest_slot != null"><span class="px-1.5 py-0.5 rounded kw-sky" x-text="'Guest #' + ad.last_guest_slot"></span></template>
+                    <template x-if="ad.ad_match_reason"><span class="px-1.5 py-0.5 rounded kw-p" x-text="ad.ad_match_reason"></span></template>
                     <template x-if="promotedAdHasDossier(ad)">
                       <a :href="promotedAdInternalHref(ad)" class="px-1.5 py-0.5 rounded kw-em font-semibold hover:underline kw-rf" title="Open workspace Pin Dossier">Dossier</a>
                     </template>

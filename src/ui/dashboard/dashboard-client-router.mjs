@@ -133,7 +133,9 @@ export function getDashboardClientRouterMembers() {
             const cleanUser = this.cleanHandle(first);
             this.currentTab = 'creators_archive';
             if ((second === 'pin' || second === 'pins') && third) {
-              window.location.href = '/pin/' + encodeURIComponent(third) + '?creator=' + encodeURIComponent(cleanUser.toLowerCase());
+              window.location.href = (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function')
+                ? window.PAE.nav.pinHref(third, { query: { creator: cleanUser.toLowerCase() } })
+                : ('/pin/' + encodeURIComponent(third) + '?creator=' + encodeURIComponent(cleanUser.toLowerCase()));
               return;
             }
             if (second && CREATOR_SUB_TABS[second.toLowerCase()]) {
@@ -261,7 +263,9 @@ export function getDashboardClientRouterMembers() {
             if (updateHistory) {
               const subSeg = this.activeCreatorTab === 'top_urls' ? 'links'
                 : (this.activeCreatorTab === 'all_pins' ? 'all-pins' : (this.activeCreatorTab === 'boards' ? 'boards' : ''));
-              const targetPath = this.creatorProfileHref(handle, subSeg);
+              const targetPath = (window.PAE?.nav?.creatorHref)
+                ? window.PAE.nav.creatorHref(handle, { tracked: true, has_creator_studio: true, subPath: subSeg })
+                : this.creatorProfileHref(handle, subSeg);
               if (window.location.pathname !== targetPath) {
                 window.history.pushState({ creator: handle, tab: this.activeCreatorTab }, '', targetPath);
               }
@@ -346,7 +350,9 @@ export function getDashboardClientRouterMembers() {
           if (this.activeCreator) {
             const cleanU = this.cleanHandle(this.activeCreator.username).toLowerCase();
             const subSeg = nextTab === 'top_urls' ? 'links' : (nextTab === 'all_pins' ? 'all-pins' : (nextTab === 'boards' ? 'boards' : ''));
-            const targetPath = this.creatorProfileHref(cleanU, subSeg);
+            const targetPath = (window.PAE?.nav?.creatorHref)
+              ? window.PAE.nav.creatorHref(cleanU, { tracked: true, has_creator_studio: true, subPath: subSeg })
+              : this.creatorProfileHref(cleanU, subSeg);
             if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
               window.history.pushState({ creator: cleanU, tab: nextTab }, '', targetPath);
             }
@@ -401,6 +407,12 @@ export function getDashboardClientRouterMembers() {
         },
 
         getPinActionHref(pin) {
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function') {
+            return window.PAE.nav.pinHref(pin, {
+              folderId: this.scopedFolderId || this.folderFilter || null,
+              hasDossier: this.hasPinDossier(pin)
+            });
+          }
           const pinId = typeof pin === 'object' && pin !== null ? String(pin.pin_id || pin.id || '') : String(pin || '');
           if (!pinId) return '#';
           return this.hasPinDossier(pin)
@@ -440,7 +452,7 @@ export function getDashboardClientRouterMembers() {
           this.activePinId = pinId;
           this.activePinDossier = typeof pinOrId === 'object' ? { ...pinOrId, pin_id: pinId } : { pin_id: pinId };
           if (typeof window !== 'undefined') {
-            window.location.href = '/pin/' + encodeURIComponent(pinId);
+            window.location.href = this.getPinActionHref(pinOrId);
           }
         },
 

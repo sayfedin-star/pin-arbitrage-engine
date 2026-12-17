@@ -407,7 +407,7 @@ describe('81.5 — 100% "Pidgets" Jargon Purge Across Owned UIs', () => {
     const domJs = getClientJsAsset('domains').code;
     const drawersHtml = getKeywordDrawersAndModalsHtml();
 
-    assert.ok(pinHtml.includes('title="Refresh repin count"'), 'Left rail must use clean repin refresh title');
+    assert.ok(pinHtml.includes('title="Sync live metrics, annotations, and article saves in parallel"'), 'Left rail must use clean unified Sync Live Pin title');
     assert.ok(pinHtml.includes('title="Hydrate visible related pins"'), 'Related pins must use clean hydration title');
     assert.ok(pinJs.includes("this.showToast('Refreshing repins...')"), 'Repin refresh toast must omit Pidgets');
     assert.ok(pinJs.includes('Public preview rate limit active.'), 'Rate limit toast must say Public preview rate limit active.');

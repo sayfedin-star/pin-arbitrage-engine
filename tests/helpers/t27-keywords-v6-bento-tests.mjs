@@ -114,10 +114,10 @@ export async function runKeywordsV6RatioAndPopularPinsTests(createRig) {
 
   const pop = kw.effectivePopularPins;
   assert.equal(pop.length, 2);
-  assert.equal(pop[0].pin_id, '', 'Clean-Slate Popular Pins must emit empty pin_id (0 /pin/:id links)');
+  assert.equal(pop[0].pin_id, '900111222333', 'Popular Pins with resolved pin_id opens internal /pin/:id dossier');
   assert.equal(pop[0].hd_url, 'https://i.pinimg.com/736x/11/22/33.jpg');
   assert.equal(pop[1].hd_url, 'https://i.pinimg.com/736x/44/55/66.jpg');
-  assert.equal(pop[0].pinterest_url, 'https://www.pinterest.com/search/pins/?q=boho%20lamp');
+  assert.equal(pop[0].pinterest_url, '/pin/900111222333');
 
   assert.equal(kw.popularPinsView, 'collage', 'Popular Pins default view must be collage');
   for (const mode of ['full', 'collage']) {
@@ -129,13 +129,15 @@ export async function runKeywordsV6RatioAndPopularPinsTests(createRig) {
   let openedUrl = '';
   rig.win.open = (u) => { openedUrl = String(u || ''); };
   kw.inspectPopularPin(pop[0]);
-  assert.equal(kw.isPinDrawerOpen, false, 'Popular Pins must NEVER open internal /pin/:id drawer');
-  assert.equal(openedUrl, 'https://www.pinterest.com/search/pins/?q=boho%20lamp');
+  assert.equal(kw.isPinDrawerOpen, false);
+  assert.match(String(rig.win.location.href || ''), /\/pin\/900111222333/);
 
   kw.trendsData = { term: 'boho lamp', popular_pins: [], collage_images: ['https://i.pinimg.com/236x/aa/bb/cc.jpg'] };
   assert.equal(kw.effectivePopularPins.length, 1);
   assert.equal(kw.effectivePopularPins[0].hd_url, 'https://i.pinimg.com/736x/aa/bb/cc.jpg');
   assert.equal(kw.effectivePopularPins[0].pin_id, '');
+  kw.inspectPopularPin(kw.effectivePopularPins[0]);
+  assert.equal(openedUrl, 'https://www.pinterest.com/search/pins/?q=boho%20lamp');
 
   // 3. Memoized cachedTrajectorySvg returns stable object reference across repeated reads
   kw.dossierData = {
@@ -328,7 +330,7 @@ export function runKeywordsV6IntelBentoTests(createRig) {
   assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['1', '2']);
   kw.activeVisualTagPair = null;
 
-  assert.deepEqual(Array.from(kw.taxStudioTabs, (t) => t.key), ['tree', 'top', 'gaps', 'pairs', 'unmapped']);
+  assert.deepEqual(Array.from(kw.taxStudioTabs, (t) => t.key), ['tree', 'top', 'pairs']);
   assert.equal(kw.taxStudioTabs.some((t) => /color/i.test(t.key) || /color/i.test(t.label)), false);
   assert.ok(intel1.signals.some((s) => s.tag === 'Boho Decor' && s.count === 3));
 

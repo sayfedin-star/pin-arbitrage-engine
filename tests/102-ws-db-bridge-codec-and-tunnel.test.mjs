@@ -219,8 +219,8 @@ describe('102A. RFC 6455 Binary Frame Codec, Sticky Cursor Parser & Heartbeat Wa
   });
 });
 
-describe('102B. Zero-Trust Server HTTP Upgrade Bridge, 177-Route Lock & Health Double-Lock', () => {
-  it('enforces 403 browser/cookie/Origin/Sec-Fetch, 401/503 auth fail-closed, 400 WS headers, 404 normal HTTP & 177 route count', async () => {
+describe('102B. Zero-Trust Server HTTP Upgrade Bridge, 175-Route Lock & Health Double-Lock', () => {
+  it('enforces 403 browser/cookie/Origin/Sec-Fetch, 401/503 auth fail-closed, 400 WS headers, 404 normal HTTP & 175 route count', async () => {
     assert.equal(DB_BRIDGE_PATH, '/api/internal/db-bridge');
     assert.equal(DEFAULT_MAX_BRIDGE_SOCKETS, 160);
     assert.deepEqual(resolveLocalPgTarget({ DATABASE_URL: 'postgresql://u:p@127.0.0.1:5439/db' }), { host: '127.0.0.1', port: 5439 });
@@ -238,7 +238,7 @@ describe('102B. Zero-Trust Server HTTP Upgrade Bridge, 177-Route Lock & Health D
     try {
       await app.listen({ host: '127.0.0.1', port: 0 });
       const appPort = app.server.address().port;
-      assert.equal(mountedRoutes.size + 1, 177, 'DB bridge must NOT register a Fastify route (exact 177 routes)');
+      assert.equal(mountedRoutes.size + 1, 175, 'DB bridge must NOT register a Fastify route (exact 175 routes)');
       assert.equal((await app.inject({ method: 'GET', url: DB_BRIDGE_PATH, headers: { 'x-api-key': TEST_API_KEY } })).statusCode, 404);
 
       for (const hdrs of [

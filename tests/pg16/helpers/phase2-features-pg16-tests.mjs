@@ -2,9 +2,9 @@
  * tests/pg16/helpers/phase2-features-pg16-tests.mjs
  *
  * Real PostgreSQL 16 Integration Suite for PAE V6 Phase 2 (Pillars 2A-2D) (< 485 LOC, 0 node:fs):
- *  1. Default PG16 JIT off (`SHOW jit === 'off'`) & sacred schema lock (36 tables, 4 functions, 5 migrations)
+ *  1. Default PG16 JIT off (`SHOW jit === 'off'`) & sacred schema lock (38 tables, 4 functions, 6 migrations)
  *  2. Pillar 2A: 404/410 tombstone law + Displaced Vault routing, 5-surface unified taxonomy,
- *     100-tag Apriori Pairs & Triplets, 1:1 Pin Inspector all-slugs intersection, 0 Watchlist/Creator/Ad bleed,
+ *     9-tag Apriori Pairs & Triplets, 1:1 Pin Inspector all-slugs intersection, 0 Watchlist/Creator/Ad bleed,
  *     and 3-tier Include-Related persistence
  *  3. Pillar 2B: 3-tab 24h/3d Breakout Radar single-pass SQL (< 15ms cold, 0 JIT), 30d Fresh Rockets,
  *     uncapped 3d Vault Surges with flat 24h velocity, save-only gains, and deterministic HTTP 304 Weak ETag
@@ -61,7 +61,7 @@ async function createIsolatedWs(tx, slug, targets = {}) {
 }
 
 export async function runPhase2FeaturesPg16Tests(sql) {
-  // 1. Default PG16 JIT off & Sacred Schema Lock (36 tables, 4 functions, 5 migrations)
+  // 1. Default PG16 JIT off & Sacred Schema Lock (38 tables, 4 functions, 6 migrations)
   const [jitRow] = await sql`SHOW jit;`;
   assert.equal(String(jitRow?.jit || '').toLowerCase(), 'off', 'createSqlClient must default PostgreSQL session jit=off');
 
@@ -83,9 +83,9 @@ export async function runPhase2FeaturesPg16Tests(sql) {
       );
   `;
   const [migCnt] = await sql`SELECT COUNT(*)::int AS cnt FROM public.schema_migrations;`;
-  assert.deepEqual([tblCnt.cnt, fnCnt.cnt, migCnt.cnt], [36, 4, 5], 'Sacred Zero-DDL Phase 2 lock: 36 tables / 4 functions / 5 migrations');
+  assert.deepEqual([tblCnt.cnt, fnCnt.cnt, migCnt.cnt], [38, 4, 6], 'Sacred Zero-DDL Phase 2 lock: 38 tables / 4 functions / 6 migrations');
 
-  // 2. Pillar 2A: Tombstones, 5-Surface Unified Taxonomy, 100-Tag Pairs & Triplets, 1:1 Inspector & Include-Related
+  // 2. Pillar 2A: Tombstones, 5-Surface Unified Taxonomy, 9-Tag Pairs & Triplets, 1:1 Inspector & Include-Related
   await withRolledBackTx(sql, async (tx) => {
     const ws = await createIsolatedWs(tx, 'p2a-taxonomy', { taxonomy_refresh_days: 7, taxonomy_scope_include_related: true });
     invalidateWorkspaceCaches(ws.id);
@@ -94,10 +94,10 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws.id}, ${kw.id}, TRUE);`;
     await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${folder.id}, ${ws.id}, ${kw.id}, TRUE);`;
 
-    const hundredTags = Array.from({ length: 100 }, (_, i) => {
-      if (i === 94) return 'Handcrafted Stoneware';
-      if (i === 97) return 'Wabi Sabi Mug';
-      if (i === 99) return 'Minimalist Ceramic';
+    const nineTags = Array.from({ length: 9 }, (_, i) => {
+      if (i === 6) return 'Handcrafted Stoneware';
+      if (i === 7) return 'Wabi Sabi Mug';
+      if (i === 8) return 'Minimalist Ceramic';
       return `Ceramic Craft Tag ${String(i + 1).padStart(3, '0')}`;
     });
     const [pLive1, pLive2, pDead404, pRelated, pWlNoise, pCrNoise, pAdNoise] = [
@@ -110,8 +110,8 @@ export async function runPhase2FeaturesPg16Tests(sql) {
         daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h,
         gains_5d, gains_7d, gains_10d, gains_15d, first_discovered_at, last_scraped_at, visual_annotations
       ) VALUES
-        (${pLive1}, 'Live Stoneware 1', 'pottery.example', FALSE, 1200, 90, TRUE, 30, 5, 30, 5, 100, 120, 150, 200, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, hundredTags)}),
-        (${pLive2}, 'Live Stoneware 2', 'clay.example', FALSE, 900, 60, TRUE, 20, 4, 20, 4, 80, 90, 110, 140, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, hundredTags)}),
+        (${pLive1}, 'Live Stoneware 1', 'pottery.example', FALSE, 1200, 90, TRUE, 30, 5, 30, 5, 100, 120, 150, 200, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, nineTags)}),
+        (${pLive2}, 'Live Stoneware 2', 'clay.example', FALSE, 900, 60, TRUE, 20, 4, 20, 4, 80, 90, 110, 140, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, nineTags)}),
         (${pDead404}, 'Annotated 404 Mug', 'archive.example', FALSE, 1850, 110, TRUE, 45, 9, 45, 9, 120, 160, 200, 250, NOW() - INTERVAL '10 days', NOW() - INTERVAL '2 days', ${jsonbParam(tx, ['Handcrafted Stoneware', 'Wabi Sabi Mug', 'Minimalist Ceramic'])}),
         (${pRelated}, 'Related Kiln Bowl', 'kiln.example', FALSE, 640, 40, TRUE, 14, 2, 14, 2, 40, 55, 70, 90, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, ['Related Kiln Glaze'])}),
         (${pWlNoise}, 'Watchlist Noise', 'wl.example', FALSE, 5000, 200, TRUE, 99, 10, 99, 10, 300, 400, 500, 600, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, ['Watchlist Bleed Tag'])}),
@@ -187,15 +187,15 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     const trip95_98_100 = campTax.tabs.pairs_triplets.triplets.find((t) =>
       t.slugs.includes('handcrafted-stoneware') && t.slugs.includes('wabi-sabi-mug') && t.slugs.includes('minimalist-ceramic')
     );
-    assert.ok(pair95_100 && pair95_100.pin_count === 3 && pair95_100.tombstoned_count === 1, '100-tag Apriori must mine tag #95 + #100 including annotated 404 pin');
-    assert.ok(trip95_98_100 && trip95_98_100.pin_count === 3 && trip95_98_100.tombstoned_count === 1, '100-tag Apriori must mine 3-tag triplet #95+#98+#100');
+    assert.ok(pair95_100 && pair95_100.pin_count === 3 && pair95_100.tombstoned_count === 1, '9-tag Apriori must mine tag #7 + #9 including annotated 404 pin');
+    assert.ok(trip95_98_100 && trip95_98_100.pin_count === 3 && trip95_98_100.tombstoned_count === 1, '9-tag Apriori must mine 3-tag triplet #7+#8+#9');
     assert.equal(Number(trip95_98_100.velocity_avg), 25, 'Live-only velocity_avg must average 30 & 20 (=25), excluding tombstoned null');
 
     const insp = await getCampaignTaxonomyPins(tx, folder.id, {
       workspaceId: ws.id, surface: 'all', tags: ['Handcrafted Stoneware', 'Wabi Sabi Mug', 'Minimalist Ceramic'], mode: 'all'
     });
     assert.equal(insp.total, trip95_98_100.pin_count, '1:1 Pin Inspector count must match mined triplet pin_count');
-    assert.equal(insp.pins.find((p) => p.pin_id === pLive1)?.visual_annotations?.length, 100, 'Pin Inspector must return all 100 unique tags without 12-tag truncation');
+    assert.equal(insp.pins.find((p) => p.pin_id === pLive1)?.visual_annotations?.length, 9, 'Pin Inspector must return all 9 canonical tags');
     assert.equal(insp.pins.find((p) => p.pin_id === pDead404)?.is_tombstoned, true);
 
     // Keyword scope + Include-Related persistence via folder.metadata
@@ -361,7 +361,7 @@ export async function runPhase2FeaturesPg16Tests(sql) {
         (${compB.id}, 410000, (NOW() AT TIME ZONE 'UTC')::date - 7);
     `;
 
-    // Unified Pin Graph Seeds: 1 manual queued + 1 manual upgraded to crawled + 1 automatic crawled with legacy 'seed:' prefix
+    // Unified Pin Graph Seeds: 1 manual queued + 1 manual upgraded to crawled + 1 automatic crawled (bare numeric ID)
     await tx`
       INSERT INTO public.campaign_pin_graph_seeds (folder_id, workspace_id, seed_pin_id, source_type, status)
       VALUES (${fMain.id}, ${ws.id}, ${pSeedQueued}, 'manual', 'queued'), (${fMain.id}, ${ws.id}, ${pActive1}, 'manual', 'queued');
@@ -370,7 +370,7 @@ export async function runPhase2FeaturesPg16Tests(sql) {
       INSERT INTO public.cluster_seeds (pin_id, label, last_crawled_at)
       VALUES
         (${pActive1}, 'Manual Crawled Upgrade', NOW() - INTERVAL '1 day'),
-        (${`seed:${pSeedAuto}`}, 'Auto Seed Prefixed', NOW() - INTERVAL '2 days'),
+        (${pSeedAuto}, 'Auto Seed Numeric', NOW() - INTERVAL '2 days'),
         (${pNbOnlySeed}, 'Auto Seed Newborn Only', NOW() - INTERVAL '2 days');
     `;
     await tx`INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active) VALUES (${fMain.id}, ${ws.id}, ${pSeedAuto}, 'related', TRUE);`;
@@ -410,8 +410,10 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     });
     assert.deepEqual([bulkRes.dismissed_count, bulkRes.active_search_skipped_count], [3, 1]);
     const [nbAfter] = await tx`SELECT stage, metadata FROM public.workspace_newborn_pins WHERE workspace_id = ${ws.id} AND pin_id = ${pNbDismiss};`;
+    const cdpRows = await tx`SELECT pin_id FROM public.campaign_dismissed_pins WHERE workspace_id = ${ws.id} AND folder_id = ${fMain.id} ORDER BY pin_id ASC;`;
     assert.equal(nbAfter.stage, 'discovered', 'Campaign dismiss must never globally set stage=discarded');
     assert.ok(Array.isArray(nbAfter.metadata?.dismissed_folder_ids) && nbAfter.metadata.dismissed_folder_ids.includes(fMain.id));
+    assert.deepEqual(cdpRows.map((r) => r.pin_id), [pNbDismiss, pRelDismiss, pNbOnlySeed].sort(), 'campaign_dismissed_pins must persist dismissed campaign pins');
     const [wlStill] = await tx`SELECT COUNT(*)::int AS cnt FROM public.workspace_watchlist WHERE workspace_id = ${ws.id} AND entity_key = ${pNbDismiss};`;
     const [sibStill] = await tx`SELECT is_active FROM public.campaign_tracked_pins WHERE folder_id = ${fSib.id} AND workspace_id = ${ws.id} AND pin_id = ${pRelDismiss};`;
     assert.deepEqual([wlStill.cnt, sibStill.is_active], [1, true], 'Campaign dismiss must leave workspace_watchlist and sibling campaigns untouched');

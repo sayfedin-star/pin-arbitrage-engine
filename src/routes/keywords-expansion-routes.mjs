@@ -65,9 +65,12 @@ const INTAKE_OPTION_KEYS = [
   'capsule_mode', 'force'
 ];
 
-async function hydrateTrendsCollageFallback(sql, result, term, country, force, { workspaceId, env }) {
-  if (!result?.success || !sql || !term || (Array.isArray(result.collage_images) && result.collage_images.length > 0)) return;
-  const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, force, { workspaceId, env });
+async function hydrateTrendsCollageFallback(sql, result, term, country, force, { workspaceId, keywordId = null, env }) {
+  if (!result?.success || !sql || !term) return;
+  const hasExisting = Array.isArray(result.collage_images) && result.collage_images.length > 0;
+  if (hasExisting && Array.isArray(result.popular_pins) && result.popular_pins.some((p) => p?.resolved_pin_id)) return;
+  if (hasExisting && !keywordId) return;
+  const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, force && !hasExisting, { workspaceId, keywordId, env });
   if (!popResult?.success) return;
   if (Array.isArray(popResult.popular_pins) && popResult.popular_pins.length > 0) {
     result.popular_pins = popResult.popular_pins;
@@ -117,8 +120,16 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const body = await request.json().catch(() => ({}));
     const cookieErr = rejectForbiddenClientCookie(body);
     if (cookieErr) return cookieErr;
-    const fRes = await resolveOptionalScopedId(body.folder_id ?? null, 'folder_id', assertFolderInWorkspace, sql, workspaceId);
+    const fRes = await resolveOptionalScopedId(body.folder_id ?? body.folderId ?? null, 'folder_id', assertFolderInWorkspace, sql, workspaceId);
     if (!fRes.ok) return fRes.response;
+    const rawNewFolderName = body.new_folder_name ?? body.newFolderName ?? null;
+    if (rawNewFolderName !== null && rawNewFolderName !== undefined && typeof rawNewFolderName !== 'string') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'new_folder_name must be a string.' }, 400);
+    }
+    const newFolderName = typeof rawNewFolderName === 'string' && rawNewFolderName.trim() ? rawNewFolderName.trim() : null;
+    if (newFolderName && newFolderName.length > 255) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Campaign name must be 255 characters or fewer.' }, 400);
+    }
     const rawExpIds = body.expansion_ids !== undefined ? body.expansion_ids : body.ids;
     if (Array.isArray(rawExpIds) && rawExpIds.length > MAX_INTAKE_KEYWORDS) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Routing expansions is limited to at most ${MAX_INTAKE_KEYWORDS} items per request.` }, 400);
@@ -132,6 +143,14 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const routingStatus = EXPANSION_ACTION_MAP[rawActionVal.trim().toLowerCase()] || 'tracked_keyword';
     const kwRes = await resolveOptionalScopedId(body.tracked_keyword_id, 'tracked_keyword_id', assertKeywordInWorkspace, sql, workspaceId);
     if (!kwRes.ok) return kwRes.response;
+    if (routingStatus === 'tracked_keyword' && !fRes.id && !newFolderName) {
+      return jsonResponse({
+        success: false,
+        error: 'CAMPAIGN_REQUIRED',
+        code: 'CAMPAIGN_REQUIRED',
+        message: 'Campaign selection is required when routing expansions as tracked_keyword: provide a valid folder_id or a non-empty new_folder_name.'
+      }, 400);
+    }
 
     let intakeOptions = null;
     if (routingStatus === 'tracked_keyword') {
@@ -139,10 +158,12 @@ export async function keywordsExpansionRoutesPlugin(app) {
       for (const k of INTAKE_OPTION_KEYS) {
         if (body[k] !== undefined) intakeOptions[k] = body[k];
       }
+      if (newFolderName) intakeOptions.new_folder_name = newFolderName;
     }
     try {
       const result = await routeKeywordExpansions(sql, {
-        workspaceId, folderId: fRes.id, expansionIds: parsedExp.ids, routingStatus, trackedKeywordId: kwRes.id,
+        workspaceId, folderId: fRes.id, new_folder_name: newFolderName,
+        expansionIds: parsedExp.ids, routingStatus, trackedKeywordId: kwRes.id,
         env, ctx,
         runKeywordIntakeFn: routingStatus === 'tracked_keyword' ? runModularKeywordIntake : null,
         intakeOptions
@@ -160,6 +181,9 @@ export async function keywordsExpansionRoutesPlugin(app) {
       }
       if ((err?.status ?? err?.statusCode) === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
         return sendPinterestCircuitBreakerResponse({ remaining_seconds: err.retryAfter, reason: err.reason }, reply);
+      }
+      if (err?.code === 'CAMPAIGN_REQUIRED') {
+        return jsonResponse({ success: false, error: 'CAMPAIGN_REQUIRED', code: 'CAMPAIGN_REQUIRED', message: redactSecrets(err.message) }, 400);
       }
       return handleScopedHttpError(err, [400, 404, 409, 502, 503]);
     }
@@ -219,7 +243,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
     if (cb?.active) return sendRateLimitedResponse(reply, cb);
 
     const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId: fRes.id, seedKeywordId: kwRes.id, env });
-    await hydrateTrendsCollageFallback(sql, result, term, country, true, { workspaceId, env });
+    await hydrateTrendsCollageFallback(sql, result, term, country, true, { workspaceId, keywordId: kwRes.id, env });
     if (result?.success) {
       invalidateWorkspaceCaches(workspaceId, { folderId: fRes.id, scopes: ['trends', 'taxonomy'] });
       await invalidateWorkspaceEdgeCache(workspaceId, 'trends', 'taxonomy').catch(() => {});
@@ -234,9 +258,12 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
     const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
     if (!country) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: INVALID_COUNTRY_MSG }, 400);
+    const rawKwId = searchParams.get('keyword_id') ?? searchParams.get('keywordId');
+    const kwRes = await resolveOptionalScopedId(rawKwId, 'keyword_id', assertKeywordInWorkspace, sql, workspaceId);
+    if (!kwRes.ok) return kwRes.response;
     const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
-    const result = await fetchPinterestTrends(term, country, force, { sql, workspaceId, persistExpansions: false, env });
-    await hydrateTrendsCollageFallback(sql, result, term, country, force, { workspaceId, env });
+    const result = await fetchPinterestTrends(term, country, force, { sql, workspaceId, seedKeywordId: kwRes.id, persistExpansions: false, env });
+    await hydrateTrendsCollageFallback(sql, result, term, country, force, { workspaceId, keywordId: kwRes.id, env });
     if (result?.success) cacheFolderTrends(term, result, workspaceId);
     return jsonResponse(result, result.success ? 200 : 400, (result.success && !force) ? 30 : 0);
   });
@@ -247,9 +274,12 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
     const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
     if (!country) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: INVALID_COUNTRY_MSG }, 400);
+    const rawKwId = searchParams.get('keyword_id') ?? searchParams.get('keywordId');
+    const kwRes = await resolveOptionalScopedId(rawKwId, 'keyword_id', assertKeywordInWorkspace, sql, workspaceId);
+    if (!kwRes.ok) return kwRes.response;
     const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
     if (!term) return jsonResponse({ error: 'term is required' }, 400);
-    const result = await fetchPinterestTrendsPopularPins(sql, term, country, force, { workspaceId, env });
+    const result = await fetchPinterestTrendsPopularPins(sql, term, country, force, { workspaceId, keywordId: kwRes.id, env });
     return jsonResponse(result, result.success ? 200 : 400, (result.success && !force) ? 30 : 0);
   });
 

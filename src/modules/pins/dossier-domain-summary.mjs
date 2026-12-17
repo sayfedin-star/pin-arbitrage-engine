@@ -8,8 +8,11 @@
  * into ONE fail-closed SQL roundtrip.
  */
 
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
+import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
+import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import {
   buildDomainSummaryPayload,
   computeDualAttributionPayload,
@@ -46,6 +49,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         gains_5d, gains_7d, gains_10d, gains_15d,
         is_product, is_video, is_carousel, has_ai_disclosure, creation_method, upload_provenance,
         image_signature, seo_noindex_reason, is_repin, canonical_pin_id, root_pin_id, root_age_verified,
+        pin_status, deleted_at,
         COALESCE(metadata, '{}'::jsonb) AS metadata
       FROM universal_master_pins
       WHERE pin_id = ${cleanPinId}
@@ -86,51 +90,21 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       pr.*,
       (SELECT pin_watchlist_item_id FROM pin_wl) AS pin_watchlist_item_id,
       tc_sb.payload AS saved_by_non_biz_payload,
+      cp_sb.profile_status AS saved_by_profile_status,
       cp_sb.activity_status AS saved_by_activity_status,
+      cp_sb.deleted_at AS saved_by_deleted_at,
       cp_sb.metadata AS saved_by_profile_metadata,
-      CASE
-        WHEN ph.saved_by_handle IS NOT NULL THEN (
-          EXISTS (
-            SELECT 1
-            FROM folder_competitor_items fci_sb
-            JOIN competitor_profiles sb_prof ON sb_prof.id = fci_sb.competitor_id
-            WHERE fci_sb.workspace_id = ${effectiveWatchlistWid}
-              AND fci_sb.is_active = TRUE
-              AND LOWER(sb_prof.username) = ph.saved_by_handle
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM workspace_watchlist ww_sb
-            WHERE ww_sb.workspace_id = ${effectiveWatchlistWid}
-              AND ww_sb.entity_type = 'creator'
-              AND LOWER(ww_sb.entity_key) = ph.saved_by_handle
-          )
-        )
-        ELSE FALSE
-      END AS saved_by_is_tracked,
+      ${creatorAttributionFlagsSql(sql, { workspaceId: effectiveWatchlistWid, cpAlias: 'cp_sb', usernameExpr: 'ph.saved_by_handle' })} AS saved_by_attr_flags,
       tc_oc.payload AS origin_creator_non_biz_payload,
+      cp_oc.profile_status AS origin_creator_profile_status,
       cp_oc.activity_status AS origin_creator_activity_status,
+      cp_oc.deleted_at AS origin_creator_deleted_at,
       cp_oc.metadata AS origin_creator_profile_metadata,
       CASE
-        WHEN ph.origin_creator_handle IS NOT NULL AND ph.origin_creator_handle IS DISTINCT FROM ph.saved_by_handle THEN (
-          EXISTS (
-            SELECT 1
-            FROM folder_competitor_items fci_oc
-            JOIN competitor_profiles oc_prof ON oc_prof.id = fci_oc.competitor_id
-            WHERE fci_oc.workspace_id = ${effectiveWatchlistWid}
-              AND fci_oc.is_active = TRUE
-              AND LOWER(oc_prof.username) = ph.origin_creator_handle
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM workspace_watchlist ww_oc
-            WHERE ww_oc.workspace_id = ${effectiveWatchlistWid}
-              AND ww_oc.entity_type = 'creator'
-              AND LOWER(ww_oc.entity_key) = ph.origin_creator_handle
-          )
-        )
-        ELSE FALSE
-      END AS origin_creator_is_tracked,
+        WHEN ph.origin_creator_handle IS NOT NULL AND ph.origin_creator_handle IS DISTINCT FROM ph.saved_by_handle
+        THEN ${creatorAttributionFlagsSql(sql, { workspaceId: effectiveWatchlistWid, cpAlias: 'cp_oc', usernameExpr: 'ph.origin_creator_handle' })}
+        ELSE NULL
+      END AS origin_creator_attr_flags,
       CASE
         WHEN ph.clean_domain_lower IS NOT NULL THEN tc_wdo.payload->'by_domain'->ph.clean_domain_lower
         ELSE NULL
@@ -138,32 +112,33 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       cp_do.username AS verified_domain_owner_username,
       cp_do.display_name AS verified_domain_owner_full_name,
       cp_do.follower_count AS verified_domain_owner_follower_count,
+      cp_do.profile_status AS verified_domain_owner_profile_status,
       cp_do.activity_status AS verified_domain_owner_activity_status,
+      cp_do.deleted_at AS verified_domain_owner_deleted_at,
       cp_do.metadata AS verified_domain_owner_metadata,
       oo_h.handle AS official_owner_handle,
       tc_oo.payload AS official_owner_non_biz_payload,
+      cp_oo.profile_status AS official_owner_profile_status,
       cp_oo.activity_status AS official_owner_activity_status,
+      cp_oo.deleted_at AS official_owner_deleted_at,
       cp_oo.metadata AS official_owner_profile_metadata,
       CASE
-        WHEN oo_h.handle IS NOT NULL THEN (
-          EXISTS (
-            SELECT 1
-            FROM folder_competitor_items fci_oo
-            JOIN competitor_profiles oo_prof ON oo_prof.id = fci_oo.competitor_id
-            WHERE fci_oo.workspace_id = ${effectiveWatchlistWid}
-              AND fci_oo.is_active = TRUE
-              AND LOWER(oo_prof.username) = oo_h.handle
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM workspace_watchlist ww_oo
-            WHERE ww_oo.workspace_id = ${effectiveWatchlistWid}
-              AND ww_oo.entity_type = 'creator'
-              AND LOWER(ww_oo.entity_key) = oo_h.handle
-          )
-        )
-        ELSE FALSE
-      END AS official_owner_is_tracked,
+        WHEN oo_h.handle IS NOT NULL
+        THEN ${creatorAttributionFlagsSql(sql, { workspaceId: effectiveWatchlistWid, cpAlias: 'cp_oo', usernameExpr: 'oo_h.handle' })}
+        ELSE NULL
+      END AS official_owner_attr_flags,
+      (
+        SELECT ump_sib.pin_id
+        FROM universal_master_pins ump_sib
+        WHERE pr.root_pin_id IS NULL
+          AND pr.image_signature IS NOT NULL
+          AND BTRIM(pr.image_signature) <> ''
+          AND ump_sib.image_signature = pr.image_signature
+          AND ump_sib.pin_id <> pr.pin_id
+          AND ${liveMasterPinPredicateSql(sql, 'ump_sib')}
+        ORDER BY ump_sib.created_at_pinterest ASC NULLS LAST, ump_sib.first_discovered_at ASC NULLS LAST, ump_sib.pin_id ASC
+        LIMIT 1
+      ) AS earliest_sibling_pin_id,
       CASE
         WHEN pr.is_linkless = FALSE AND pr.clean_domain IS NOT NULL THEN EXISTS (
           SELECT 1 FROM workspace_watchlist ww_d
@@ -189,8 +164,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
           )
           OR EXISTS (
             SELECT 1 FROM universal_master_pins ump_d
-            WHERE COALESCE(ump_d.is_repin, FALSE) = FALSE
-              AND ump_d.clean_domain IS NOT NULL
+            WHERE ump_d.clean_domain IS NOT NULL
               AND LOWER(ump_d.clean_domain) = LOWER(pr.clean_domain)
               AND (
                 EXISTS (SELECT 1 FROM workspace_watchlist ww_pd WHERE ww_pd.workspace_id = ${effectiveWatchlistWid} AND ww_pd.entity_type = 'pin' AND LOWER(ww_pd.entity_key) = LOWER(ump_d.pin_id))
@@ -241,6 +215,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         ELSE FALSE
       END AS canonical_has_dossier,
       COALESCE(tax_cache.taxonomy_cache_rows, '[]'::jsonb) AS taxonomy_cache_rows,
+      COALESCE(sib_tags.sibling_tag_rows, '[]'::jsonb) AS sibling_tag_rows,
       dir.total_pins AS dir_total_pins,
       dir.active_serp_pins AS dir_active_serp_pins,
       dir.catalog_only_pins AS dir_catalog_only_pins,
@@ -293,7 +268,9 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         dom_owner_prof.username,
         dom_owner_prof.display_name,
         dom_owner_prof.follower_count,
+        dom_owner_prof.profile_status,
         dom_owner_prof.activity_status,
+        dom_owner_prof.deleted_at,
         dom_owner_prof.metadata
       FROM competitor_profiles dom_owner_prof
       WHERE ph.clean_domain_lower IS NOT NULL
@@ -377,6 +354,34 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
           )
         )
     ) tax_cache ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT COALESCE(
+        jsonb_agg(jsonb_build_object('pin_id', sib_t.pin_id, 'visual_annotations', sib_t.visual_annotations)),
+        '[]'::jsonb
+      ) AS sibling_tag_rows
+      FROM (
+        SELECT ump_t.pin_id, ump_t.visual_annotations
+        FROM universal_master_pins ump_t
+        WHERE pr.pin_id IS NOT NULL
+          AND ump_t.pin_id <> pr.pin_id
+          AND ${liveMasterPinPredicateSql(sql, 'ump_t')}
+          AND jsonb_typeof(pr.visual_annotations) = 'array'
+          AND jsonb_array_length(pr.visual_annotations) > 0
+          AND jsonb_typeof(ump_t.visual_annotations) = 'array'
+          AND jsonb_array_length(ump_t.visual_annotations) > 0
+          AND ${workspaceOwnsVisiblePinSql(sql, effectiveWatchlistWid, 'ump_t')}
+          AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements(pr.visual_annotations) AS p_ann(elem)
+            WHERE LOWER(CASE WHEN jsonb_typeof(p_ann.elem) = 'string' THEN p_ann.elem #>> '{}' ELSE COALESCE(p_ann.elem->>'name', p_ann.elem->>'label', '') END)
+              = ANY(ARRAY(
+                SELECT LOWER(CASE WHEN jsonb_typeof(u_ann.elem) = 'string' THEN u_ann.elem #>> '{}' ELSE COALESCE(u_ann.elem->>'name', u_ann.elem->>'label', '') END)
+                FROM jsonb_array_elements(ump_t.visual_annotations) AS u_ann(elem)
+              ))
+          )
+        ORDER BY ump_t.save_count DESC NULLS LAST, ump_t.pin_id ASC
+        LIMIT 250
+      ) sib_t
+    ) sib_tags ON TRUE
     LIMIT 1;
   `.catch((err) => {
     if (typeof captureDbErr === 'function') captureDbErr(err);

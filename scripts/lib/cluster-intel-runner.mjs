@@ -77,9 +77,10 @@ async function resolveSeedsQueue({
     if (rawIds.length === 0) return { seeds: [], emptyForShard: true, effectiveShardTot };
   }
 
-  if (rawIds.length > 0) {
-    for (let i = 0; i < rawIds.length; i += 25) {
-      await Promise.all(rawIds.slice(i, i + 25).map((cleanId) => sqlWithRetry(() => sql`
+  const cleanRawIds = rawIds.filter((id) => /^\d{10,30}$/.test(String(id || '').trim()));
+  if (cleanRawIds.length > 0) {
+    for (let i = 0; i < cleanRawIds.length; i += 25) {
+      await Promise.all(cleanRawIds.slice(i, i + 25).map((cleanId) => sqlWithRetry(() => sql`
         INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
         VALUES (${cleanId}, 'Target Pin Override', false, 0)
         ON CONFLICT (pin_id) DO NOTHING;
@@ -87,14 +88,14 @@ async function resolveSeedsQueue({
     }
     const existing = await sqlWithRetry(() => sql`
       SELECT pin_id, label, is_competitor, velocity, last_crawled_at
-      FROM cluster_seeds WHERE pin_id = ANY(${rawIds});
+      FROM cluster_seeds WHERE pin_id = ANY(${cleanRawIds});
     `);
     const existingMap = new Map((existing || []).map((s) => [String(s.pin_id), s]));
     const matchedCampaignSeeds = crawlMode === 'watchlist_pins'
       ? []
       : await fetchQueuedCampaignPinGraphSeeds(sql, {
-          pinIds: rawIds, workspaceId: workspaceFilterId, folderId: folderFilterId,
-          includeAllStatuses: true, limit: Math.min(500, Math.max(20, rawIds.length * 5))
+          pinIds: cleanRawIds, workspaceId: workspaceFilterId, folderId: folderFilterId,
+          includeAllStatuses: true, limit: Math.min(500, Math.max(20, cleanRawIds.length * 5))
         });
     const campaignLinksByPin = new Map();
     for (const cs of matchedCampaignSeeds) {
@@ -103,7 +104,7 @@ async function resolveSeedsQueue({
       campaignLinksByPin.set(cs.pin_id, list);
     }
     return {
-      seeds: buildTargetPinSeeds(rawIds, { existingMap, campaignLinksByPin, workspaceFilterId, folderFilterId }),
+      seeds: buildTargetPinSeeds(cleanRawIds, { existingMap, campaignLinksByPin, workspaceFilterId, folderFilterId }),
       emptyForShard: false,
       effectiveShardTot
     };
@@ -140,6 +141,7 @@ async function resolveSeedsQueue({
   if (campaignSeeds.length > 0) {
     const existingByPin = new Map(seedsToProcess.map((s) => [String(s.pin_id), s]));
     for (const cs of campaignSeeds) {
+      if (!/^\d{10,30}$/.test(String(cs.pin_id || '').trim())) continue;
       await sqlWithRetry(() => sql`
         INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
         VALUES (${cs.pin_id}, ${cs.label}, false, 0)
@@ -324,7 +326,7 @@ export async function runClusterIntelligenceMain({
             cgn.seed_pin_id,
             COALESCE(
               ${workspaceFilterId}::int,
-              (SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id IN (cgn.seed_pin_id, 'seed:' || cgn.seed_pin_id) ORDER BY cpgs.created_at ASC LIMIT 1),
+              (SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id ORDER BY cpgs.created_at ASC LIMIT 1),
               (SELECT csp.workspace_id FROM competitor_seed_pins csp WHERE csp.pin_id = cgn.seed_pin_id ORDER BY csp.created_at ASC LIMIT 1),
               (SELECT ww.workspace_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(cgn.seed_pin_id) ORDER BY ww.created_at ASC LIMIT 1),
               (SELECT ctp.workspace_id FROM campaign_tracked_pins ctp WHERE ctp.pin_id = cgn.seed_pin_id AND ctp.is_active = TRUE ORDER BY ctp.added_at ASC LIMIT 1)

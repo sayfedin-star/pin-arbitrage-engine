@@ -2,7 +2,7 @@
  * tests/pg16/helpers/phase3a-creators-domains-pg16-tests.mjs
  *
  * Real PostgreSQL 16.16 Integration & EXPLAIN (ANALYZE, BUFFERS) SLA Suite for Phase 3A (Pillar 3A-6.2):
- *  0. Sacred Schema Lock (36 tables, 0 matviews, 4 non-ext functions, 3 triggers, 5 migrations, jit=off)
+ *  0. Sacred Schema Lock (38 tables, 0 matviews, 4 non-ext functions, 3 triggers, 6 migrations, jit=off)
  *  A. Bidirectional Verified Domain Ownership (1->N) & @amazon Second-Order Guard on PG16
  *  B. <1ms Day-0 Context & <3ms Indexed Quick Peek 50 Admission (0 UMP Seq Scans, 0 JIT)
  *  C. Role-Safe Atomic +Track (chk_wctp_enrollment_source), Tracked Daily 7D Gains & <5ms Creator Pin Queries
@@ -70,7 +70,7 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
        JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS triggers,
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migrations;
   `;
-  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [36, 0, 4, 3, 5], 'Sacred schema lock: 36/0/4/3/5');
+  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [38, 0, 4, 3, 6], 'Sacred schema lock: 38/0/4/3/6');
 
   // A. Bidirectional Verified Domain Ownership (1->N) & @amazon Second-Order Guard on PG16
   await withRolledBackTx(sql, async (tx) => {

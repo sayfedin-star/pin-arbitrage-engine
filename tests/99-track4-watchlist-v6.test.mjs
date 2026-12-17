@@ -36,7 +36,7 @@ describe('99. Track 4 — Watchlist V6 UI Canvas, 3-Tab Studio, VM & <120 KiB SS
     assert.equal(/\bMy Accounts\b|\bSweep Mode\b|\bNext Sweep\b/i.test(html), false);
     assert.ok(html.includes('Watched Domains') && html.includes('Metrics (M)') && html.includes('Full Sweep (F)') && html.includes('Paused'));
     assert.ok(html.includes('All Activity') && html.includes('All #Tags') && html.includes('# Full'));
-    assert.ok(html.includes('Monthly Reach') && html.includes('Profile Views') && html.includes('Total Pins') && html.includes('Boards') && html.includes('Activity'));
+    assert.ok(html.includes('Total audience') && html.includes('Impressions') && html.includes('Total Pins') && html.includes('Boards') && html.includes('Activity'));
     assert.equal(/\bx-html\b|\binnerHTML\b|:data-lucide=/.test(html), false);
     assert.equal(/\p{Extended_Pictographic}/u.test(html), false, 'Zero raw Unicode emojis');
 

@@ -428,7 +428,7 @@ describe('24. Stage 1 — P2-1.1a/b, P2-1.2b (Domains) & P2-1.2c (Folders Read S
     const fReadSql = createMockSql(() => []);
     await queryFoldersListWithCounts(fReadSql, { projectId: 1, wid: 2 });
     const fQuery = fReadSql.calls[0].sql;
-    assert.match(fQuery, /WITH scoped_folders AS \([\s\S]*WHERE project_id = \$1[\s\S]*AND workspace_id = \$2/i);
+    assert.match(fQuery, /WITH scoped_folders AS \([\s\S]*WHERE (?:f_sf\.)?project_id = \$1[\s\S]*AND (?:f_sf\.)?workspace_id = \$2/i);
     assert.match(fQuery, /kw_counts AS \([\s\S]*JOIN scoped_folders sf ON sf\.id = kfi\.folder_id/i);
     assert.match(fQuery, /folder_pin_sources AS \([\s\S]*JOIN scoped_folders sf ON sf\.id = kfi\.folder_id/i);
   });

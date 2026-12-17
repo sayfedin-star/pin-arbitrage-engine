@@ -55,8 +55,9 @@ export async function assertRunInWorkspace(sql, runId, workspaceId = 1) {
 /**
  * Lists recent execution runs from `newborn_runs`, scoped by active `workspaceId`.
  */
-export async function listNewbornRuns(sql, { limit = 30, folderId = null, workspaceId = 1 } = {}) {
-  const clamped = Math.min(100, Math.max(1, Number(limit) || 30));
+export async function listNewbornRuns(sql, { limit = 10, offset = 0, folderId = null, workspaceId = 1 } = {}) {
+  const clamped = Math.min(100, Math.max(1, Number(limit) || 10));
+  const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
   const numericFolderId = parseStrictPositiveInt(folderId);
   const wid = parseStrictPositiveInt(workspaceId) || 1;
 
@@ -66,9 +67,25 @@ export async function listNewbornRuns(sql, { limit = 30, folderId = null, worksp
     WHERE workspace_id = ${wid}
       AND (${numericFolderId}::int IS NULL OR folder_id = ${numericFolderId})
     ORDER BY started_at DESC
-    LIMIT ${clamped};
+    LIMIT ${clamped}
+    OFFSET ${safeOffset};
   `;
   return (rows || []).map(sanitizeNewbornRunRow);
+}
+
+/**
+ * Counts execution runs in `newborn_runs` for the active `workspaceId` (and optional `folderId`).
+ */
+export async function countNewbornRuns(sql, { folderId = null, workspaceId = 1 } = {}) {
+  const numericFolderId = parseStrictPositiveInt(folderId);
+  const wid = parseStrictPositiveInt(workspaceId) || 1;
+  const rows = await sql`
+    SELECT COUNT(*)::int AS total
+    FROM newborn_runs
+    WHERE workspace_id = ${wid}
+      AND (${numericFolderId}::int IS NULL OR folder_id = ${numericFolderId});
+  `;
+  return Number(rows?.[0]?.total || 0);
 }
 
 async function pruneOrphanCandidatesAfterRunDelete(tx, targetPinIds = [], wid = 1) {

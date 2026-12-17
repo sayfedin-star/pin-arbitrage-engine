@@ -8,9 +8,8 @@
 
 import { assertCompetitorInWorkspace, assertCompetitorsInWorkspace } from '../modules/creators/competitors-crud.mjs';
 import { isCreatorFolderMetadataPaused } from '../lib/sql-guards.mjs';
-import { assertFolderInWorkspace, resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
+import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
-import { validateNonEmptyDecryptedCookie } from '../modules/workspaces/auth-session-guard.mjs';
 import {
   creatorIntelligenceCache,
   invalidateFolderCache,
@@ -260,20 +259,6 @@ export async function resolveCreatorBatchOrSingleTargets(sql, body, searchParams
   return { ok: true, isBatch: false, singleResolved, owned: own.owned };
 }
 
-export async function resolveWorkspaceCookieForCreators(sql, workspaceId, env, { requireAuth = false } = {}) {
-  const numericWid = resolveEffectiveWorkspaceId(workspaceId);
-  const resolved = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env });
-  const check = validateNonEmptyDecryptedCookie(resolved);
-  if (check.ok) return check.rawCookie;
-  if (requireAuth) {
-    const err = new Error(`Valid non-empty decrypted Pinterest session cookie is required (${check.reason}).`);
-    err.status = resolved?.decryptFailed ? 503 : 400;
-    err.code = resolved?.decryptFailed ? 'COOKIE_DECRYPT_FAILED' : 'INVALID_AUTH_COOKIE';
-    throw err;
-  }
-  return '';
-}
-
 export async function getCreatorCachedOrFetch(cacheKey, fetcher, { ttlMs = 20_000, staleMs = 60_000, forceRefresh = false } = {}) {
   return await creatorIntelligenceCache.getOrFetch(cacheKey, fetcher, {
     ttlMs,
@@ -325,7 +310,7 @@ export function parseCreatorAllPinsQueryParams(searchParams, { workspaceId, idOr
     link_filter: searchParams.get('link_filter') || searchParams.get('link_state') || 'all',
     sort: searchParams.get('sort') || 'saves_desc',
     page: Number(searchParams.get('page') || 1),
-    limit: clampLimit(searchParams.get('limit'), 50, 1000),
+    limit: clampLimit(searchParams.get('limit'), 10, 1000),
     qualified_only: searchParams.get('qualified_only') === 'true',
     product_only: searchParams.get('product_only') === 'true',
     articles_only: searchParams.get('articles_only') === 'true',

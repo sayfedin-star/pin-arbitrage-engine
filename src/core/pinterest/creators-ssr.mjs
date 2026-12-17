@@ -6,7 +6,7 @@
  */
 
 import {
-  PINTEREST_PAGE_HEADERS,
+  getStandardPinterestHeaders,
   getDefaultDispatcher,
   pinterestFetch
 } from './client.mjs';
@@ -34,7 +34,19 @@ export async function fetchUserProfileUnauth(username, options = {}) {
   try {
     const url = `https://www.pinterest.com/${encodeURIComponent(cleanUser)}/`;
     const res = await pinterestFetch(url, {
-      headers: PINTEREST_PAGE_HEADERS,
+      headers: getStandardPinterestHeaders({
+        zone: 'ZERO_COOKIE',
+        referer: '',
+        extraHeaders: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+          'Sec-Fetch-Dest': 'document',
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Site': 'none',
+          'Sec-Fetch-User': '?1',
+          'upgrade-insecure-requests': '1',
+          'Cache-Control': 'no-cache'
+        }
+      }),
       zone: 'ZERO_COOKIE',
       redirect: 'follow',
       timeoutMs,
@@ -190,7 +202,19 @@ export async function fetchBoardDetailUnauth(username, boardSlugOrName, options 
   const url = `https://www.pinterest.com/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanSlug)}/`;
   try {
     const res = await pinterestFetch(url, {
-      headers: PINTEREST_PAGE_HEADERS,
+      headers: getStandardPinterestHeaders({
+        zone: 'ZERO_COOKIE',
+        referer: '',
+        extraHeaders: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+          'Sec-Fetch-Dest': 'document',
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Site': 'none',
+          'Sec-Fetch-User': '?1',
+          'upgrade-insecure-requests': '1',
+          'Cache-Control': 'no-cache'
+        }
+      }),
       zone: 'ZERO_COOKIE',
       redirect: 'follow',
       timeoutMs,

@@ -25,7 +25,28 @@ function renderLedgerMetricTd({ valueExpr, capExpr, deltaExpr, primaryTone = 'pa
 
 export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
   const filterBtn = (key, label) =>
-    `<button type="button" @click="competitorFilter = '${key}'" class="px-3 py-1.5 rounded-lg transition cursor-pointer" :class="competitorFilter === '${key}' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">${label}</button>`;
+    `<button type="button" @click="competitorFilter = '${key}'; competitorPage = 1" class="px-3 py-1.5 rounded-lg transition cursor-pointer" :class="competitorFilter === '${key}' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">${label}</button>`;
+  const creatorIdentityInner = (external = false) => `<template x-if="safeImg(c.avatar_url)">
+                            <img :src="safeImg(c.avatar_url)" alt="" loading="lazy" class="w-8 h-8 rounded-full object-cover border pae-border shrink-0" />
+                          </template>
+                          <template x-if="!safeImg(c.avatar_url)">
+                            <div class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border pae-border flex items-center justify-center font-semibold text-xs shrink-0" x-text="cleanHandle(c.username).slice(0, 1).toUpperCase() || '?'"></div>
+                          </template>
+                          <div class="min-w-0">
+                            <div class="flex items-center gap-1.5 min-w-0">
+                              <span class="font-semibold pae-text group-hover:underline truncate max-w-[200px]" x-text="decodeText(c.display_name || cleanHandle(c.username))"></span>
+                              <template x-if="c.is_removed_404 === true">
+                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-600 dark:text-rose-400 border shrink-0"
+                                      style="background:rgba(225,29,72,.08);border-color:rgba(225,29,72,.35)"
+                                      :title="c.removed_at ? ('Removed ' + formatLocaleDate(c.removed_at)) : 'Account returned 404'"
+                                      x-text="c.removed_at ? ('Removed · 404 · ' + formatLocaleDate(c.removed_at)) : 'Removed · 404'"></span>
+                              </template>
+                            </div>
+                            <div class="mt-0.5 flex items-center gap-1 min-w-0">
+                              <span class="text-[11px] pae-num pae-muted truncate block max-w-[180px]" x-text="'@' + cleanHandle(c.username)"></span>
+                              ${external ? INLINE_EXTERNAL_LINK_SVG : ''}
+                            </div>
+                          </div>`;
   const verifiedChip = `<template x-if="c.verified_domain === true"><span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 shrink-0">${INLINE_VERIFIED_CHECK_SVG}<span>Verified</span></span></template>`;
 
   return `      <!-- VIEW A: CALM CREATORS RADAR -->
@@ -111,7 +132,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                     </template>
                   </select>
                 </template>
-                <select x-model="competitorSort" aria-label="Sort creators" class="pae-input h-9 px-3 cursor-pointer">
+                <select x-model="competitorSort" @change="competitorPage = 1" aria-label="Sort creators" class="pae-input h-9 px-3 cursor-pointer">
                   <option value="gain_24h_desc">24h Audience Gain ↓</option>
                   <option value="audience_desc">Total Audience ↓</option>
                   <option value="impressions_24h_desc">24h Impressions Delta ↓</option>
@@ -121,7 +142,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                 </select>
                 <div class="relative w-full sm:w-56">
                   <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true"></i>
-                  <input type="text" x-model.debounce.150ms="competitorSearch" aria-label="Search creators" placeholder="Search handle, name, domain..." class="pae-input w-full h-9 pl-8 pr-3" />
+                  <input type="text" x-model.debounce.150ms="competitorSearch" @input="competitorPage = 1" aria-label="Search creators" placeholder="Search handle, name, domain..." class="pae-input w-full h-9 pl-8 pr-3" />
                 </div>
                 <span class="pae-badge pae-num px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap" x-text="formatNumber(filteredCompetitors.length) + ' creators'"></span>
               </div>
@@ -144,28 +165,16 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                   <template x-for="c in paginatedCompetitors" :key="getCreatorSelectionKey(c) || ('creator_' + (c.username || 'unknown'))">
                     <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
                       <td class="py-3 px-4 font-sans">
-                        <a :href="creatorProfileHref(c.username)" @click="onCreatorLinkClick($event, c)" class="flex items-center gap-3 group min-w-0">
-                          <template x-if="safeImg(c.avatar_url)">
-                            <img :src="safeImg(c.avatar_url)" alt="" loading="lazy" class="w-8 h-8 rounded-full object-cover border pae-border shrink-0" />
-                          </template>
-                          <template x-if="!safeImg(c.avatar_url)">
-                            <div class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border pae-border flex items-center justify-center font-semibold text-xs shrink-0" x-text="cleanHandle(c.username).slice(0, 1).toUpperCase() || '?'"></div>
-                          </template>
-                          <div class="min-w-0">
-                            <div class="flex items-center gap-1.5 min-w-0">
-                              <span class="font-semibold pae-text group-hover:underline truncate max-w-[200px]" x-text="decodeText(c.display_name || cleanHandle(c.username))"></span>
-                              <template x-if="c.is_removed_404 === true">
-                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-600 dark:text-rose-400 border shrink-0"
-                                      style="background:rgba(225,29,72,.08);border-color:rgba(225,29,72,.35)"
-                                      :title="c.removed_at ? ('Removed ' + formatLocaleDate(c.removed_at)) : 'Account returned 404'"
-                                      x-text="c.removed_at ? ('Removed · 404 · ' + formatLocaleDate(c.removed_at)) : 'Removed · 404'"></span>
-                              </template>
-                            </div>
-                            <div class="mt-0.5 min-w-0">
-                              <span class="text-[11px] pae-num pae-muted truncate block max-w-[180px]" x-text="'@' + cleanHandle(c.username)"></span>
-                            </div>
-                          </div>
-                        </a>
+                        <template x-if="!isCreatorExternalLink(c)">
+                          <a :href="getCreatorActionHref(c)" @click="onCreatorLinkClick($event, c)" class="flex items-center gap-3 group min-w-0">
+                            ${creatorIdentityInner(false)}
+                          </a>
+                        </template>
+                        <template x-if="isCreatorExternalLink(c)">
+                          <a :href="getCreatorActionHref(c)" target="_blank" rel="noopener noreferrer" class="flex items-center gap-3 group min-w-0">
+                            ${creatorIdentityInner(true)}
+                          </a>
+                        </template>
                       </td>
 
                       ${renderLedgerMetricTd({ valueExpr: 'formatCeilingMetric(c.monthly_reach)', capExpr: 'isAtMetricCap(c.monthly_reach, c.at_reach_cap)', deltaExpr: 'c.delta_reach_24h ?? c.delta_24h ?? 0', primaryTone: 'pae-text' })}
@@ -177,7 +186,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                       <td class="py-3 px-3">
                         <template x-if="extractCreatorDomain(c) && c.has_domain_dossier === true">
                           <div class="flex flex-col items-start gap-1 max-w-[220px]">
-                            <a :href="'/domains/' + encodeURIComponent(extractCreatorDomain(c))" class="text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:underline truncate max-w-full" x-text="extractCreatorDomain(c)"></a>
+                            <a :href="getDomainActionHref(extractCreatorDomain(c), true)" class="text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:underline truncate max-w-full" x-text="extractCreatorDomain(c)"></a>
                             ${verifiedChip}
                           </div>
                         </template>
@@ -237,6 +246,9 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
               totalPagesExpr: 'totalCompetitorPages',
               prevClick: 'competitorPage = Math.max(1, competitorPage - 1)',
               nextClick: 'competitorPage = Math.min(totalCompetitorPages, competitorPage + 1)',
+              limitModel: 'competitorPageSize',
+              limitChange: 'competitorPage = 1',
+              limitAriaLabel: 'Creators per page',
               className: 'px-4 py-3 border-t pae-border bg-slate-50 dark:bg-slate-950/60'
             })}
           </div>

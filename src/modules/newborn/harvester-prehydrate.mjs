@@ -6,6 +6,7 @@
  * Re-exported by `src/modules/newborn/harvester-db.mjs`.
  */
 
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -94,7 +95,7 @@ export async function preHydrateCandidatesFromDb(sql, {
   try {
     const [umpRows, wnpRows] = await Promise.all([
       sql`
-        SELECT pin_id, created_at_pinterest, visual_annotations, creation_method, upload_provenance,
+        SELECT pin_id, pin_status, deleted_at, created_at_pinterest, visual_annotations, creation_method, upload_provenance,
                save_count, repin_count, share_count, comment_count, reaction_count, is_hydrated, is_repin,
                board_id, board_name, board_url, root_pin_id, root_age_verified,
                pinner_username, origin_creator_username, metadata
@@ -129,7 +130,7 @@ export async function preHydrateCandidatesFromDb(sql, {
       const cur = candidateMap.get(pid);
       if (!cur) continue;
       const umpMeta = r.metadata && typeof r.metadata === 'object' ? r.metadata : {};
-      if (umpMeta.is_deleted === true) {
+      if (isPinTombstoned({ pin_status: r.pin_status, deleted_at: r.deleted_at, metadata: umpMeta })) {
         candidateMap.delete(pid);
         continue;
       }

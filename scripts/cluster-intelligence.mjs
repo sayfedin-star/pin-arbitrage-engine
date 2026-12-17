@@ -11,7 +11,6 @@
 
 import { fileURLToPath } from 'node:url';
 import { createSqlClient } from '../src/db/client.mjs';
-import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { evaluatePinGraphCandidateRules } from '../src/modules/related-pins/rule-evaluator.mjs';
 import { runFleetLifecycle } from './lib/fleet-runner.mjs';
@@ -143,7 +142,10 @@ export async function runClusterIntelligenceLifecycle(runFn = main, options = {}
       sqlClient: options.sqlClient || null,
       sqlOptions: { applicationName: 'pae-cluster-intelligence' },
       lease: options.lease || null,
-      setDefaultDispatcher: (!isTestEnv && !hasInjectedHandles) ? setDefaultDispatcher : null,
+      ...(options.setDefaultDispatcher !== undefined
+        ? { setDefaultDispatcher: options.setDefaultDispatcher }
+        : (hasInjectedHandles ? { setDefaultDispatcher: null } : {})),
+      enableHttpKeepAlive: options.enableHttpKeepAlive ?? !hasInjectedHandles,
       loadEnv: !isTestEnv && !hasInjectedHandles,
       registerSignalHandlers: !hasInjectedHandles
     }

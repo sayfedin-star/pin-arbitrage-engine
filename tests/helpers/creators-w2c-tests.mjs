@@ -350,6 +350,9 @@ export async function runWave2CCreatorsBehavioralTests() {
   assert.equal(navCalls, 0, 'Modified/middle clicks on Creator/Pin <a> links must never be hijacked');
   assert.equal(prevented, 0);
   vm.onCreatorLinkClick({ button: 0, preventDefault: () => { prevented += 1; } }, { username: 'baker' });
+  assert.equal(navCalls, 0, 'Untracked creator links must remain external without SPA interception');
+  assert.equal(prevented, 0);
+  vm.onCreatorLinkClick({ button: 0, preventDefault: () => { prevented += 1; } }, { id: 10, competitor_id: 10, username: 'baker', is_tracked: true });
   assert.equal(navCalls, 1);
   assert.equal(prevented, 1);
 }

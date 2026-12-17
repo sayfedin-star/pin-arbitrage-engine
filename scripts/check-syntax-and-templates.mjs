@@ -20,7 +20,7 @@ import * as acorn from 'acorn';
 import { getDashboardHtml } from '../src/ui/dashboard/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
-import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
+import { getCampaignFoldersPageHtml, getCampaignSettingsPageHtml } from '../src/ui/folders/index.mjs';
 import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
 import { getNewbornPageHtml } from '../src/ui/newborn/index.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
@@ -258,8 +258,8 @@ function validateShellAssets(rootDir) {
         .map((entry) => entry.name)
         .sort()
     : [];
-  if (shellFiles.length !== 6) {
-    throw new Error(`FAIL [shell-asset]: Expected 6 public/shell/*.js modules (got ${shellFiles.length}).`);
+  if (shellFiles.length !== 7) {
+    throw new Error(`FAIL [shell-asset]: Expected 7 public/shell/*.js modules (got ${shellFiles.length}).`);
   }
   for (const fileName of shellFiles) {
     const fullPath = path.join(shellDir, fileName);
@@ -310,35 +310,60 @@ function verifyReferencedClientAssetTags(name, html) {
 
 function verifyCampaignFoldersHierarchy(html, label) {
   const foldersRoot = parseHtmlElementTree(html);
-  const room5 = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom === 'settings'")[0];
-  const room1 = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom !== 'settings'")[0];
+  const embeddedSettings = findNodes(foldersRoot, (n) => {
+    const xs = n.attrs?.['x-show'] || '';
+    return xs === "currentRoom === 'settings'" || xs === "currentRoom !== 'settings'";
+  });
+  if (embeddedSettings.length > 0) {
+    throw new Error(`FAIL [${label}]: Embedded settings room markup must not exist in Campaign Folders page.`);
+  }
+
+  const room1 = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom !== 'promoted' && currentRoom !== 'taxonomy'")[0];
+  const roomPromoted = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom === 'promoted'")[0];
+  const roomTaxonomy = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom === 'taxonomy'")[0];
   const viewA = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === 'activeFolderId')[0];
   const viewB = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === '!activeFolderId')[0];
 
-  if (!room5 || !room1 || !viewA || !viewB) {
-    throw new Error(`FAIL [${label}]: Missing Room 1, Room 5, VIEW A, or VIEW B container.`);
+  if (!room1 || !roomPromoted || !roomTaxonomy || !viewA || !viewB) {
+    throw new Error(`FAIL [${label}]: Missing Room 1, Promoted, Taxonomy, VIEW A, or VIEW B container.`);
   }
 
-  const room5Ancestors = [];
-  let curr = room5.parent;
-  while (curr && curr.tag !== 'ROOT') {
-    room5Ancestors.push(curr);
-    curr = curr.parent;
+  for (const [roomName, roomNode] of [['Room 1', room1], ['Promoted', roomPromoted], ['Taxonomy', roomTaxonomy]]) {
+    const ancestors = [];
+    let curr = roomNode.parent;
+    while (curr && curr.tag !== 'ROOT') {
+      ancestors.push(curr);
+      curr = curr.parent;
+    }
+    const xShowAncestors = ancestors.filter((a) => a.attrs && a.attrs['x-show']);
+    if (xShowAncestors.length !== 1 || xShowAncestors[0].attrs['x-show'] !== 'activeFolderId') {
+      throw new Error(
+        `FAIL [${label}]: ${roomName} x-show ancestors are [${xShowAncestors.map((a) => a.attrs['x-show']).join(', ')}]; expected ['activeFolderId'].`
+      );
+    }
+    if (!ancestors.includes(viewA) || ancestors.includes(viewB)) {
+      throw new Error(`FAIL [${label}]: ${roomName} must be inside VIEW A and outside VIEW B.`);
+    }
   }
-  const room5XShowAncestors = room5Ancestors.filter((a) => a.attrs && a.attrs['x-show']);
-  if (room5XShowAncestors.length !== 1 || room5XShowAncestors[0].attrs['x-show'] !== 'activeFolderId') {
-    throw new Error(
-      `FAIL [${label}]: Room 5 x-show ancestors are [${room5XShowAncestors.map((a) => a.attrs['x-show']).join(', ')}]; expected ['activeFolderId'].`
-    );
-  }
-  if (room5Ancestors.includes(room1)) {
-    throw new Error(`FAIL [${label}]: Room 5 must not be nested inside Room 1.`);
-  }
-  if (room1.parent !== viewA || room5.parent !== viewA) {
-    throw new Error(`FAIL [${label}]: Room 1 and Room 5 must be direct children of VIEW A.`);
+  if (room1.parent !== roomPromoted.parent || room1.parent !== roomTaxonomy.parent) {
+    throw new Error(`FAIL [${label}]: Room 1, Promoted, and Taxonomy must share the same parent container inside VIEW A.`);
   }
   if (viewA.parent !== viewB.parent) {
     throw new Error(`FAIL [${label}]: VIEW A and VIEW B must share the same parent container.`);
+  }
+}
+
+function verifyCampaignSettingsPage(html, label) {
+  const settingsRoot = parseHtmlElementTree(html);
+  const forbiddenViews = findNodes(settingsRoot, (n) => {
+    const xs = n.attrs?.['x-show'] || '';
+    return xs === 'activeFolderId' || xs === '!activeFolderId' || xs === "currentRoom === 'promoted'" || xs === "currentRoom === 'taxonomy'";
+  });
+  if (forbiddenViews.length > 0) {
+    throw new Error(`FAIL [${label}]: Dedicated Campaign Settings SSR page must not embed Overview/Hub/Promoted/Taxonomy views.`);
+  }
+  if (!html.includes("foldersApp('test_folder_123', 'settings')") || !html.includes('Campaign Settings &amp; Pruning')) {
+    throw new Error(`FAIL [${label}]: Missing Campaign Settings SSR initialization or heading.`);
   }
 }
 
@@ -352,15 +377,17 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
   // 1B. Validate syntax of all extracted content-hashed client JS assets via vm.Script + Acorn
   const clientAssetCount = validateExtractedClientJsAssets();
 
-  // 2. Render all 10 SSR UI page renderers (16 active variants including folder-scoped, taxonomy & settings views) with zero DB/network
-  const foldersSettingsHtml = getCampaignFoldersPageHtml('test_folder_123', 'settings');
+  // 2. Render all 10 SSR UI page renderers (17 active variants including folder-scoped, taxonomy & settings views) with zero DB/network
+  const foldersOverviewHtml = getCampaignFoldersPageHtml('test_folder_123');
   const foldersTaxonomyHtml = getCampaignFoldersPageHtml('test_folder_123', 'taxonomy');
+  const foldersSettingsHtml = getCampaignSettingsPageHtml('test_folder_123');
   const ssrPages = [
     ['dashboard-ui', getDashboardHtml('test_folder_123')],
     ['keywords-ui', getKeywordsPageHtml()],
     ['keywords-ui (folder-scoped)', getKeywordsPageHtml('', '', 'test_folder_123')],
     ['pin-details-ui', getPinDetailPageHtml('1098245059167667976')],
     ['campaign-folders-ui', getCampaignFoldersPageHtml()],
+    ['campaign-folders-ui (overview)', foldersOverviewHtml],
     ['campaign-folders-ui (taxonomy)', foldersTaxonomyHtml],
     ['campaign-folders-ui (settings)', foldersSettingsHtml],
     ['domains-ui', getDomainsPageHtml('example.com')],
@@ -386,9 +413,10 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
     totalXIfTemplates += verifyAlpineTemplateXIfSingleRoot(tree, label);
   }
 
-  // 4. Verify Campaign Folders Room 1 / Room 5 / VIEW A / VIEW B sibling & ancestor hierarchy (settings & taxonomy views)
-  verifyCampaignFoldersHierarchy(foldersSettingsHtml, 'campaign-folders-ui (settings)');
+  // 4. Verify Campaign Folders Overview/Taxonomy hierarchy and dedicated Campaign Settings SSR page
+  verifyCampaignFoldersHierarchy(foldersOverviewHtml, 'campaign-folders-ui (overview)');
   verifyCampaignFoldersHierarchy(foldersTaxonomyHtml, 'campaign-folders-ui (taxonomy)');
+  verifyCampaignSettingsPage(foldersSettingsHtml, 'campaign-folders-ui (settings)');
 
   // 5. Verify GitHub Workflow Zero-Secret Vault Isolation & Dual-Mode VPS/InstaBox Hygiene
   const wfHygiene = verifyWorkflowVaultAndDualModeHygiene(rootDir);

@@ -221,14 +221,89 @@ export function getNewbornClientHuntsJs() {
           try {
             const params = new URLSearchParams();
             if (this.scopedFolderId) params.set('folder_id', this.scopedFolderId);
-            const qs = params.toString() ? ('?' + params.toString()) : '';
+            const ovQs = params.toString() ? ('?' + params.toString()) : '';
+            const size = (this.runsPageSize === 10 || this.runsPageSize === 25 || this.runsPageSize === 50) ? this.runsPageSize : 10;
+            const page = Math.max(1, Math.floor(Number(this.runsPage) || 1));
+            params.set('limit', String(size));
+            params.set('offset', String((page - 1) * size));
             const [ovRes, runsRes] = await Promise.all([
-              this.apiJson('/api/newborn/overview' + qs).catch(() => null),
-              this.apiJson('/api/newborn/runs' + (qs ? (qs + '&limit=40') : '?limit=40')).catch(() => null)
+              this.apiJson('/api/newborn/overview' + ovQs).catch(() => null),
+              this.apiJson('/api/newborn/runs?' + params.toString()).catch(() => null)
             ]);
             if (ovRes?.data) this.overview = ovRes.data;
-            if (runsRes?.data && Array.isArray(runsRes.data.runs)) this.runs = runsRes.data.runs;
+            if (runsRes?.data && Array.isArray(runsRes.data.runs)) {
+              this.runs = runsRes.data.runs;
+              this.runsTotal = Number(runsRes.data.total ?? this.runs.length);
+              this.runsLoaded = true;
+            }
           } catch (_) {}
+        },
+
+        async loadRunsPage(resetPage = false) {
+          if (resetPage === true) this.runsPage = 1;
+          try {
+            const params = new URLSearchParams();
+            if (this.scopedFolderId) params.set('folder_id', this.scopedFolderId);
+            const size = (this.runsPageSize === 10 || this.runsPageSize === 25 || this.runsPageSize === 50) ? this.runsPageSize : 10;
+            const page = Math.max(1, Math.min(this.getRunsTotalPages(), Math.floor(Number(this.runsPage) || 1)));
+            this.runsPage = page;
+            params.set('limit', String(size));
+            params.set('offset', String((page - 1) * size));
+            const { data } = await this.apiJson('/api/newborn/runs?' + params.toString(), {
+              signal: this._nextAbortSignal('runs')
+            });
+            if (data && Array.isArray(data.runs)) {
+              this.runs = data.runs;
+              this.runsTotal = Number(data.total ?? this.runs.length);
+              this.runsLoaded = true;
+            }
+          } catch (err) {
+            if (err && err.name !== 'AbortError') {
+              this.toast('Failed to load past hunts: ' + err.message, 'error');
+            }
+          }
+        },
+
+        getRunsTotalPages() {
+          const size = Math.max(1, Number(this.runsPageSize) || 10);
+          return Math.max(1, Math.ceil((Number(this.runsTotal) || this.runs.length || 0) / size));
+        },
+
+        getSafeRunsPage() {
+          return Math.max(1, Math.min(this.getRunsTotalPages(), Math.floor(Number(this.runsPage) || 1)));
+        },
+
+        getRunsPageRangeText() {
+          const total = Number(this.runsTotal ?? this.runs.length ?? 0);
+          const size = Math.max(1, Number(this.runsPageSize) || 10);
+          const page = this.getSafeRunsPage();
+          if (total === 0) return 'Showing 0 of 0';
+          const start = (page - 1) * size + 1;
+          const end = Math.min(total, start + this.runs.length - 1);
+          return 'Showing ' + start + '–' + Math.max(start, end) + ' of ' + total;
+        },
+
+        setRunsPage(nextPage) {
+          const next = Math.max(1, Math.min(this.getRunsTotalPages(), Math.floor(Number(nextPage) || 1)));
+          if (next === this.runsPage) return;
+          this.runsPage = next;
+          this.loadRunsPage(false);
+        },
+
+        prevRunsPage() {
+          if (this.getSafeRunsPage() <= 1) return;
+          this.setRunsPage(this.getSafeRunsPage() - 1);
+        },
+
+        nextRunsPage() {
+          if (this.getSafeRunsPage() >= this.getRunsTotalPages()) return;
+          this.setRunsPage(this.getSafeRunsPage() + 1);
+        },
+
+        setRunsPageSize(nextSize) {
+          const n = Number(nextSize);
+          this.runsPageSize = (n === 10 || n === 25 || n === 50) ? n : 10;
+          this.loadRunsPage(true);
         },
 
         async selectPastRun(run) {

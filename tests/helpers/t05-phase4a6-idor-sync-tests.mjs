@@ -11,7 +11,8 @@ import { ensureFolderKeywordsLinkedTx } from '../../src/modules/keywords/campaig
 import { listKeywordExpansions } from '../../src/modules/keywords/expansion-engine.mjs';
 import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { getKeywordDisplacedPins } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
-import { listKeywords, getKeywordSERPComparison, fetchVisualSearchLens } from '../../src/modules/keywords/serp-dossier-service.mjs';
+import { listKeywords, getKeywordSERPComparison } from '../../src/modules/keywords/serp-dossier-service.mjs';
+import { fetchLiveRelatedPinsPageOnePreview } from '../../src/modules/related-pins/live-preview.mjs';
 import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
 import { buildFolderCrossoverMatrix } from '../../src/modules/keywords/folders-crossover-builders.mjs';
 import { getFolder, pruneFolderPins } from '../../src/modules/keywords/folders-crud.mjs';
@@ -144,7 +145,7 @@ export async function runPhase4A6ImplicitSyncAndExpansionTests() {
         const pop = trendsBody.popular_pins?.[0];
         assert.ok(pop);
         assert.deepEqual([pop.pin_id, pop.source, pop.image_url, pop.link], ['', 'trends_collage', 'https://i.pinimg.com/736x/ok/autumn.jpg', 'https://www.pinterest.com/search/pins/?q=autumn']);
-        assert.equal(syncImplicitSql.calls.some((c) => /popular_pins/i.test(c.sql)), false, 'Trends route must not read legacy workspace_keywords.popular_pins');
+        assert.equal(syncImplicitSql.calls.some((c) => /workspace_keywords\.popular_pins|FROM\s+workspace_keywords[\s\S]*\bpopular_pins\b/i.test(c.sql)), false, 'Trends route must not read legacy workspace_keywords.popular_pins');
       }
     );
   });
@@ -214,20 +215,34 @@ export async function runPhase4A6WireUrlSweepTests() {
   const pruneDry = await pruneFolderPins(folderReadSql, 10, { dry_run: true, max_saves: 10 }, { workspaceId: 1 });
   assert.deepEqual([pruneDry.sample_pins[0].title, pruneDry.sample_pins[0].image_url], ['Prune & Pin', '']);
 
-  // 5. serp-visual-lens (fetchVisualSearchLens): sanitizes DB cache hit AND subsequent L1 cache hit
-  const lensSql = createMockSql((q) => {
-    if (/FROM pin_visual_search_cache/i.test(q)) {
-      return [{ matches: [{ pin_id: '900000000104', title: 'Lens &amp; Match', image_url: evilProto, destination_url: xssCtrl }], updated_at: new Date().toISOString() }];
-    }
-    if (/FROM universal_master_pins/i.test(q)) {
-      return [{ pin_id: '900000000199', title: 'Seed &amp; Pin', image_url: xssCtrl, domain: 'example.com', save_count: 50 }];
-    }
-    return [];
+  // 5. live-preview (fetchLiveRelatedPinsPageOnePreview): SQL-free & sanitizes XSS URLs + decodes HTML entities
+  const previewSql = createMockSql(() => []);
+  const previewOut = await fetchLiveRelatedPinsPageOnePreview('900000000199', {
+    sql: previewSql,
+    workspaceId: 1,
+    cookie: '',
+    engineMode: 'personalized',
+    fetchImpl: async () => jsonRes({
+      resource_response: {
+        data: [{
+          id: '900000000104',
+          title: 'Preview &amp; Match',
+          images: { '736x': { url: goodCdn } },
+          link: xssCtrl
+        }, {
+          id: '900000000105',
+          title: 'Bad Image',
+          images: { '736x': { url: evilProto } },
+          link: 'https://example.com/safe'
+        }]
+      }
+    })
   });
-  const lensDbHit = await fetchVisualSearchLens(lensSql, '900000000199', null, null);
-  assert.deepEqual([lensDbHit.seed_pin.title, lensDbHit.seed_pin.image_url, lensDbHit.matches[0].title, lensDbHit.matches[0].image_url, lensDbHit.matches[0].destination_url], ['Seed & Pin', null, 'Lens & Match', '', '']);
-  const lensL1Hit = await fetchVisualSearchLens(lensSql, '900000000199', null, null);
-  assert.deepEqual([lensL1Hit.seed_pin.image_url, lensL1Hit.matches[0].image_url], [null, '']);
+  assertNoDanger(previewOut.matches, 'fetchLiveRelatedPinsPageOnePreview.matches must emit 0 dangerous URLs');
+  assert.deepEqual(
+    [previewOut.matches.length, previewOut.matches[0].title, previewOut.matches[0].image_url, previewOut.matches[0].destination_url, previewSql.calls.length],
+    [1, 'Preview & Match', goodCdnHttps, '', 0]
+  );
 
   // 6. expansion-engine (listKeywordExpansions)
   const expReadSql = createMockSql(() => [

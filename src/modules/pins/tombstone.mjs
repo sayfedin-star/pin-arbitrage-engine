@@ -14,6 +14,7 @@
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
+import { FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.mjs';
 
 const SNOWFLAKE_RE = /^\d{10,30}$/;
 const TOMBSTONE_STATUS_SET = new Set(['archived_404', 'deleted_404', 'deleted_410']);
@@ -23,7 +24,14 @@ export const TOMBSTONE_STRIP_METADATA_KEYS = Object.freeze([
   'native_pin_stats', 'pin_join_annotations', 'shopping_data', 'videos', 'images', 'raw_pin'
 ]);
 
-const TOMBSTONE_STRIP_KEYS_LITERAL = `ARRAY[${TOMBSTONE_STRIP_METADATA_KEYS.map((k) => `'${k}'`).join(',')}]::text[]`;
+const TOMBSTONE_STRIP_KEYS_LITERAL = `ARRAY[${[...TOMBSTONE_STRIP_METADATA_KEYS, ...FORBIDDEN_UMP_METADATA_KEYS].map((k) => `'${k}'`).join(',')}]::text[]`;
+
+function isPidgetsMissingOnly(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  if (obj.is_missing === true && obj.confirmed_deleted !== true) return true;
+  const src = String(obj._source ?? obj.source ?? '').trim().toLowerCase();
+  return Boolean(src === 'pidgets' && obj.confirmed_deleted !== true);
+}
 
 /**
  * Zero-parameter SQL fragment emitting the canonical `text[]` array of heavy metadata
@@ -44,6 +52,7 @@ export function resolveCanonicalDeletedStatus(input = {}, { fallback = 'archived
   const patch = (obj.metadata_patch && typeof obj.metadata_patch === 'object' && !Array.isArray(obj.metadata_patch)) ? obj.metadata_patch : {};
   const rawHttp = Number(obj.status ?? obj.http_status ?? obj.statusCode ?? meta.http_status ?? extra.http_status ?? 0);
   const explicitCandidates = [
+    obj.pin_status, meta.pin_status, extra.pin_status, patch.pin_status,
     obj.deleted_status, meta.deleted_status, extra.deleted_status, patch.deleted_status,
     obj.status, meta.status, extra.status, patch.status
   ].map((v) => String(v ?? '').trim().toLowerCase());
@@ -108,6 +117,7 @@ export function applyLiveTombstoneOverrides(pins = [], rows = [], { isLiveSync =
   const overrides = new Map();
   for (const p of (Array.isArray(pins) ? pins : [])) {
     if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
+    if (isPidgetsMissingOnly(p)) continue;
     const rawHttp = Number(p.status ?? p.http_status ?? p.metadata?.http_status ?? 0);
     if (!isPinTombstoned(p) && p.confirmed_deleted !== true && rawHttp !== 404 && rawHttp !== 410) continue;
     const rawId = String(p.pin_id ?? p.id ?? '').trim();
@@ -124,11 +134,17 @@ export function applyLiveTombstoneOverrides(pins = [], rows = [], { isLiveSync =
     if (isPinTombstoned(r)) {
       const ov = overrides.get(r.pin_id);
       if (ov?.wasLiveScraped || !r.is_cached_carryover) r.was_live_scraped = true;
-      if (ov?.deletedStatus && r.metadata && typeof r.metadata === 'object') {
-        r.metadata.deleted_status = ov.deletedStatus;
+      const effStatus = ov?.deletedStatus || resolveCanonicalDeletedStatus(r);
+      r.pin_status = effStatus;
+      r.deleted_at = r.deleted_at || r.metadata?.deleted_at || new Date().toISOString();
+      if (r.metadata && typeof r.metadata === 'object') {
+        r.metadata.deleted_status = effStatus;
+        r.metadata.deleted_at = r.metadata.deleted_at || r.deleted_at;
       }
     } else if (isLiveSync && !r.is_cached_carryover) {
       r.was_live_scraped = true;
+      r.pin_status = 'live';
+      r.deleted_at = null;
     }
   }
 }
@@ -144,18 +160,20 @@ function normalizeTombstoneEntries(entries, { defaultStatus = null, defaultDelet
     const obj = (typeof item === 'string' || typeof item === 'number')
       ? { pin_id: String(item) }
       : (item && typeof item === 'object' && !Array.isArray(item) ? item : null);
-    if (!obj) continue;
+    if (!obj || isPidgetsMissingOnly(obj)) continue;
     const pid = String(obj.pin_id ?? obj.id ?? obj.candidate_pin_id ?? '').trim();
     if (!SNOWFLAKE_RE.test(pid)) continue;
     const prev = byId.get(pid);
-    const prevStatus = prev?.meta_patch?.deleted_status || defaultStatus || null;
+    const prevStatus = prev?.pin_status || prev?.meta_patch?.deleted_status || defaultStatus || null;
     const deletedStatus = resolveCanonicalDeletedStatus(obj, { prevStatus });
     const rawDelAt = obj.metadata_patch?.deleted_at || obj.meta_patch?.deleted_at || obj.metadata?.deleted_at || obj.extra_meta?.deleted_at || obj.deleted_at;
     const resolvedDelAt = (typeof rawDelAt === 'string' && rawDelAt.trim())
       ? rawDelAt.trim()
-      : (prev?.meta_patch?.deleted_at || fallbackIso);
+      : (prev?.deleted_at || prev?.meta_patch?.deleted_at || fallbackIso);
     byId.set(pid, {
       pin_id: pid,
+      pin_status: deletedStatus,
+      deleted_at: resolvedDelAt,
       meta_patch: buildCanonicalTombstoneMetadata({}, resolvedDelAt, { deletedStatus })
     });
   }
@@ -211,6 +229,22 @@ export async function tombstoneMasterPins(sql, entries, options = {}) {
         WITH updated AS (
           UPDATE universal_master_pins
           SET
+            pin_status = CASE
+              WHEN universal_master_pins.pin_status = 'deleted_410'
+                OR (jsonb_typeof(metadata) = 'object' AND LOWER(BTRIM(COALESCE(metadata->>'deleted_status', ''))) = 'deleted_410')
+                THEN 'deleted_410'
+              ELSE ${entry.pin_status}
+            END,
+            deleted_at = COALESCE(
+              universal_master_pins.deleted_at,
+              CASE
+                WHEN jsonb_typeof(metadata) = 'object' AND NULLIF(BTRIM(metadata->>'deleted_at'), '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                  THEN (metadata->>'deleted_at')::timestamptz
+                ELSE NULL
+              END,
+              ${entry.deleted_at}::timestamptz,
+              NOW()
+            ),
             daily_save_velocity = NULL,
             daily_repin_velocity = NULL,
             delta_saves_24h = NULL,
@@ -219,6 +253,14 @@ export async function tombstoneMasterPins(sql, entries, options = {}) {
             gains_7d = NULL,
             gains_10d = NULL,
             gains_15d = NULL,
+            visual_annotations = CASE
+              WHEN jsonb_typeof(visual_annotations) = 'array' AND jsonb_array_length(visual_annotations) > 9
+                THEN COALESCE((
+                  SELECT jsonb_agg(elem ORDER BY ord)
+                  FROM (SELECT elem, ord FROM jsonb_array_elements(visual_annotations) WITH ORDINALITY AS t(elem, ord) WHERE ord <= 9) va_cap
+                ), '[]'::jsonb)
+              ELSE visual_annotations
+            END,
             metadata = (
               (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
               - ${stripKeysFrag}
@@ -230,7 +272,8 @@ export async function tombstoneMasterPins(sql, entries, options = {}) {
                    ELSE '{}'::jsonb
                  END
               || CASE
-                   WHEN jsonb_typeof(metadata) = 'object' AND LOWER(BTRIM(COALESCE(metadata->>'deleted_status', ''))) = 'deleted_410'
+                   WHEN universal_master_pins.pin_status = 'deleted_410'
+                     OR (jsonb_typeof(metadata) = 'object' AND LOWER(BTRIM(COALESCE(metadata->>'deleted_status', ''))) = 'deleted_410')
                      THEN jsonb_build_object('deleted_status', 'deleted_410')
                    ELSE '{}'::jsonb
                  END,
@@ -253,6 +296,25 @@ export async function tombstoneMasterPins(sql, entries, options = {}) {
         WITH updated AS (
           UPDATE universal_master_pins ump
           SET
+            pin_status = CASE
+              WHEN ump.pin_status = 'deleted_410'
+                OR (jsonb_typeof(ump.metadata) = 'object' AND LOWER(BTRIM(COALESCE(ump.metadata->>'deleted_status', ''))) = 'deleted_410')
+                THEN 'deleted_410'
+              ELSE CASE
+                WHEN x.pin_status IN ('archived_404', 'deleted_404', 'deleted_410') THEN x.pin_status
+                ELSE 'archived_404'
+              END
+            END,
+            deleted_at = COALESCE(
+              ump.deleted_at,
+              CASE
+                WHEN jsonb_typeof(ump.metadata) = 'object' AND NULLIF(BTRIM(ump.metadata->>'deleted_at'), '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                  THEN (ump.metadata->>'deleted_at')::timestamptz
+                ELSE NULL
+              END,
+              NULLIF(BTRIM(x.deleted_at), '')::timestamptz,
+              NOW()
+            ),
             daily_save_velocity = NULL,
             daily_repin_velocity = NULL,
             delta_saves_24h = NULL,
@@ -261,6 +323,14 @@ export async function tombstoneMasterPins(sql, entries, options = {}) {
             gains_7d = NULL,
             gains_10d = NULL,
             gains_15d = NULL,
+            visual_annotations = CASE
+              WHEN jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 9
+                THEN COALESCE((
+                  SELECT jsonb_agg(elem ORDER BY ord)
+                  FROM (SELECT elem, ord FROM jsonb_array_elements(ump.visual_annotations) WITH ORDINALITY AS t(elem, ord) WHERE ord <= 9) va_cap
+                ), '[]'::jsonb)
+              ELSE ump.visual_annotations
+            END,
             metadata = (
               (CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata ELSE '{}'::jsonb END)
               - ${stripKeysFrag}
@@ -272,13 +342,14 @@ export async function tombstoneMasterPins(sql, entries, options = {}) {
                    ELSE '{}'::jsonb
                  END
               || CASE
-                   WHEN jsonb_typeof(ump.metadata) = 'object' AND LOWER(BTRIM(COALESCE(ump.metadata->>'deleted_status', ''))) = 'deleted_410'
+                   WHEN ump.pin_status = 'deleted_410'
+                     OR (jsonb_typeof(ump.metadata) = 'object' AND LOWER(BTRIM(COALESCE(ump.metadata->>'deleted_status', ''))) = 'deleted_410')
                      THEN jsonb_build_object('deleted_status', 'deleted_410')
                    ELSE '{}'::jsonb
                  END,
             last_scraped_at = NOW(),
             updated_at = NOW()
-          FROM jsonb_to_recordset(${jsonbParam(tx, chunk)}) AS x(pin_id text, meta_patch jsonb)
+          FROM jsonb_to_recordset(${jsonbParam(tx, chunk)}) AS x(pin_id text, pin_status text, deleted_at text, meta_patch jsonb)
           WHERE ump.pin_id = x.pin_id
             AND x.pin_id ~ '^[0-9]{10,30}$'
             AND jsonb_typeof(COALESCE(x.meta_patch, '{}'::jsonb)) = 'object'

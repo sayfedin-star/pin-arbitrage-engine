@@ -207,7 +207,8 @@ function buildNarrowFastQuerySql(sql, ctx) {
       ${productFrag} AS is_product,
       (${liveUmpOutSql} AND (COALESCE(p.save_count, 0) >= 100 OR (p._pvg_pin_id IS NOT NULL AND NOT COALESCE(p.has_save_ceiling, FALSE) AND COALESCE(p.save_count, 0) < 10000001 AND COALESCE(p.ws_daily_save_velocity, 0) >= 3.5))) AS is_qualified,
       (NOT ${liveUmpOutSql}) AS is_deleted,
-      CASE WHEN jsonb_typeof(ump_out.metadata) = 'object' THEN ump_out.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
+      ump_out.pin_status, ump_out.deleted_at,
+      CASE WHEN ump_out.pin_status IS NOT NULL AND ump_out.pin_status <> 'live' THEN ump_out.pin_status ELSE NULL END AS deleted_status,
       p._page_ord, ft.full_count,
       ${serpSummaryColsFrag},
       (p.pin_id IS NOT NULL AND EXISTS (
@@ -281,8 +282,8 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         ${numericId}::int AS competitor_id, cbp_d.board_id, cbp_d.pin_id, cb.name AS cb_board_name,
         ump.title, ump.description, ump.clean_domain, ump.domain, ump.destination_url, ump.board_name, ump.board_slug,
         ump.save_count, ump.repin_count, ump.comment_count, ump.created_at_pinterest, ump.first_discovered_at,
-        ump.is_product, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted,
-        CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status
+        ump.is_product, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted, ump.pin_status, ump.deleted_at,
+        CASE WHEN ump.pin_status IS NOT NULL AND ump.pin_status <> 'live' THEN ump.pin_status ELSE NULL END AS deleted_status
       FROM (
         SELECT DISTINCT ON (cbp.pin_id) cbp.pin_id, cbp.board_id
         FROM competitor_board_pins cbp
@@ -301,8 +302,8 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         ${numericId}::int AS competitor_id, ump.board_id, ump.pin_id, NULL::text AS cb_board_name,
         ump.title, ump.description, ump.clean_domain, ump.domain, ump.destination_url, ump.board_name, ump.board_slug,
         ump.save_count, ump.repin_count, ump.comment_count, ump.created_at_pinterest, ump.first_discovered_at,
-        ump.is_product, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted,
-        CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status
+        ump.is_product, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted, ump.pin_status, ump.deleted_at,
+        CASE WHEN ump.pin_status IS NOT NULL AND ump.pin_status <> 'live' THEN ump.pin_status ELSE NULL END AS deleted_status
       FROM universal_master_pins ump
       JOIN ws_vis ON ws_vis.pin_id = ump.pin_id
       WHERE ${snowflakeFrag} AND ${idMatchSql}
@@ -317,7 +318,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         COALESCE(dp.cb_board_name, dp.board_name, '') AS board_name, dp.board_slug,
         COALESCE(dp.save_count, 0)::bigint AS save_count, dp.repin_count::bigint AS repin_count,
         COALESCE(dp.comment_count, 0)::int AS comment_count, COALESCE(dp.is_linkless, FALSE) AS is_linkless,
-        dp.created_at_pinterest, dp.first_discovered_at AS first_seen_at, dp.is_deleted, dp.deleted_status,
+        dp.created_at_pinterest, dp.first_discovered_at AS first_seen_at, dp.is_deleted, dp.pin_status, dp.deleted_at, dp.deleted_status,
         ${dpProductFrag} AS is_product
       FROM direct_pins dp
       WHERE ${activeScope} <> 'curators'
@@ -334,8 +335,8 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         COALESCE(ump.save_count, 0)::bigint AS save_count, ump.repin_count::bigint AS repin_count,
         COALESCE(ump.comment_count, 0)::int AS comment_count, COALESCE(ump.is_linkless, FALSE) AS is_linkless,
         ump.created_at_pinterest, ump.first_discovered_at AS first_seen_at,
-        (NOT ${liveUmpSql}) AS is_deleted,
-        CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
+        (NOT ${liveUmpSql}) AS is_deleted, ump.pin_status, ump.deleted_at,
+        CASE WHEN ump.pin_status IS NOT NULL AND ump.pin_status <> 'live' THEN ump.pin_status ELSE NULL END AS deleted_status,
         ${umpProductFrag} AS is_product
       FROM universal_master_pins ump
       JOIN (${wsVisSql}) ws_cur ON ws_cur.pin_id = ump.pin_id
@@ -401,7 +402,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
       ${annotationsOutFrag},
       '{}'::jsonb AS reactions, COALESCE(ump_out.alt_text, '') AS alt_text,
       p.created_at_pinterest, p.first_seen_at, ump_out.updated_at AS last_seen_at,
-      p.is_product, p.is_qualified, p.is_deleted, p.deleted_status, p._page_ord, ft.full_count,
+      p.is_product, p.is_qualified, p.is_deleted, p.pin_status, p.deleted_at, p.deleted_status, p._page_ord, ft.full_count,
       ${serpSummaryColsFrag},
       (p.pin_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM public.workspace_creator_tracked_pins wctp

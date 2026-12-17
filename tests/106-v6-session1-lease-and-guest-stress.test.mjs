@@ -1,0 +1,413 @@
+/**
+ * tests/106-v6-session1-lease-and-guest-stress.test.mjs
+ *
+ * Milestone 4 Adversarial Stress & Regression Suite (Session 1 Core Unification):
+ *   1. 20-shard `withWorkspaceAuthSessionLease(..., { mode: 'fleet' })` serialization & 429 fast-exit
+ *   2. `mode: 'interactive'` 4s fallback cap & `fetchLiveRelatedPinsPageOnePreview` Zone-B Guest fallback
+ *   3. 4-Tier Guest Resolver (`0 -> 1 -> 2 -> 3 -> 4`) & Atomic Same-Day Promotion CTE
+ *   4. Session-1 invariants: 9-tag Write-Once, 13 forbidden metadata keys, non-latching `is_repin`,
+ *      and Pidgets `is_missing: true` never tombstoning a pin
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { CircuitBreaker } from '../src/lib/circuit-breaker.mjs';
+import { pinterestRequestJson } from '../src/core/pinterest/client.mjs';
+import { extractAnnotations } from '../src/core/pinterest/pin-formatter-annotations.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  MAX_CANONICAL_ANNOTATIONS,
+  sanitizeVisualAnnotations
+} from '../src/domain/pin-intelligence-titles.mjs';
+import {
+  FORBIDDEN_UMP_METADATA_KEYS,
+  buildRichPinMetadataPayload
+} from '../src/domain/pin-intelligence-meta.mjs';
+import { withWorkspaceAuthSessionLease } from '../src/modules/workspaces/auth-session-lease.mjs';
+import { fetchLiveRelatedPinsPageOnePreview } from '../src/modules/related-pins/live-preview.mjs';
+import {
+  MAX_GUEST_PIDGETS_CREATORS,
+  extractTier1NestedPinId,
+  resolveGuestPinsFourTier
+} from '../src/modules/pins/guest-pin-resolver.mjs';
+import { promoteUnresolvedGuestPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
+import { prepareBatchIngestionPayload } from '../src/modules/pins/ingest-normalizer.mjs';
+import { normalizePinResourceDetails } from '../src/modules/pins/catalog-hydration.mjs';
+import { isConfirmedDeletedPin } from '../src/modules/pins/ingest-normalizer-fields.mjs';
+import { applyLiveTombstoneOverrides, tombstoneMasterPins } from '../src/modules/pins/tombstone.mjs';
+import { createMockSql } from './helpers/mock-harness.mjs';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const UNHEALTHY = new Set(['expired', 'missing', 'decrypt_failed']);
+const utcToday = () => new Date().toISOString().slice(0, 10);
+
+function createLeaseStateMachineSql(initialRow = {}) {
+  const rows = new Map();
+  const baseRow = (wid) => ({
+    workspace_id: wid, cookie_health: 'valid', auth_lease_owner: null, auth_lease_until: null,
+    auth_cooldown_until: null, auth_daily_date: utcToday(), auth_daily_requests: 0, ...initialRow
+  });
+  rows.set(Number(initialRow.workspace_id || 1), baseRow(Number(initialRow.workspace_id || 1)));
+
+  const getRow = (wid) => {
+    const id = Number(wid || 1);
+    if (!rows.has(id)) rows.set(id, baseRow(id));
+    return rows.get(id);
+  };
+
+  const sql = createMockSql((text, params) => {
+    const q = text.replace(/\s+/g, ' ').trim();
+    const now = Date.now();
+    const today = utcToday();
+
+    if (/^UPDATE workspace_settings SET auth_lease_owner = \$1/i.test(q) && /RETURNING cookie_health/i.test(q)) {
+      const [owner, ttlSec, wid, maxDaily] = [String(params[0]), Number(params[1]), Number(params[2]), Number(params[3])];
+      const row = getRow(wid);
+      const health = String(row.cookie_health || 'untested').trim().toLowerCase();
+      const cdMs = row.auth_cooldown_until ? Date.parse(row.auth_cooldown_until) : 0;
+      const leaseUntilMs = row.auth_lease_until ? Date.parse(row.auth_lease_until) : 0;
+      const daily = row.auth_daily_date === today ? Number(row.auth_daily_requests || 0) : 0;
+      const leaseFree = !row.auth_lease_owner || row.auth_lease_owner === owner || !leaseUntilMs || leaseUntilMs <= now;
+      if (UNHEALTHY.has(health) || (cdMs > now) || daily >= maxDaily || !leaseFree) return [];
+      row.auth_lease_owner = owner;
+      row.auth_lease_until = new Date(now + ttlSec * 1000).toISOString();
+      row.auth_daily_date = today;
+      row.auth_daily_requests = daily;
+      return [{ ...row }];
+    }
+
+    if (/^SELECT cookie_health, auth_lease_owner, auth_lease_until, auth_cooldown_until/i.test(q)) {
+      const row = rows.get(Number(params[0]));
+      return row ? [{ ...row }] : [];
+    }
+
+    if (/^UPDATE workspace_settings SET auth_cooldown_until = GREATEST/i.test(q)) {
+      const [sec, wid] = [Number(params[0]), Number(params[1])];
+      const row = getRow(wid);
+      const prevCd = row.auth_cooldown_until ? Date.parse(row.auth_cooldown_until) : 0;
+      row.auth_cooldown_until = new Date(Math.max(prevCd, now, now + sec * 1000)).toISOString();
+      row.auth_lease_owner = null;
+      row.auth_lease_until = null;
+      return [{ auth_cooldown_until: row.auth_cooldown_until }];
+    }
+
+    if (/^UPDATE workspace_settings SET auth_lease_owner = NULL, auth_lease_until = NULL/i.test(q)) {
+      const row = getRow(params[0]);
+      if (row.auth_lease_owner === String(params[1])) { row.auth_lease_owner = null; row.auth_lease_until = null; }
+      return [];
+    }
+
+    if (/^UPDATE workspace_settings SET auth_daily_date =/i.test(q)) {
+      const [count, wid] = [Number(params[0]), Number(params[2])];
+      const row = getRow(wid);
+      row.auth_daily_requests = row.auth_daily_date === today ? Number(row.auth_daily_requests || 0) + count : count;
+      row.auth_daily_date = today;
+      return [];
+    }
+
+    if (/^UPDATE workspace_settings SET cookie_health = 'expired'/i.test(q)) {
+      getRow(params[1]).cookie_health = 'expired';
+      return [];
+    }
+
+    if (/^UPDATE workspace_settings SET cookie_health = 'valid'/i.test(q)) {
+      const row = getRow(params[0]);
+      if (row.cookie_health === 'untested' || row.cookie_health === 'expired') row.cookie_health = 'valid';
+      return [];
+    }
+
+    return [];
+  });
+
+  return { sql, getRow };
+}
+
+describe('106. V6 Session 1 Adversarial Lease, Fallback, 4-Tier Guest & Invariant Stress', () => {
+  it('1. 20 concurrent fleet shards serialize strictly (maxConcurrentActiveZoneA === 1, 0 false Guest drops)', async () => {
+    const { sql, getRow } = createLeaseStateMachineSql({ workspace_id: 1, cookie_health: 'valid' });
+    let activeZoneA = 0;
+    let maxConcurrentActiveZoneA = 0;
+    let guestDrops = 0;
+
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, idx) => withWorkspaceAuthSessionLease(sql, 1, async (ctx) => {
+        activeZoneA += 1;
+        if (activeZoneA > maxConcurrentActiveZoneA) maxConcurrentActiveZoneA = activeZoneA;
+        await sleep(8);
+        await ctx.authHooks.onAuthSuccess();
+        activeZoneA -= 1;
+        return { shard: idx, ok: true };
+      }, { mode: 'fleet', ownerId: `shard-${idx}`, pollMinMs: 8, pollMaxMs: 16 }))
+    );
+
+    for (const r of results) if (!r?.acquired || r?.auth_busy_degraded) guestDrops += 1;
+
+    assert.equal(maxConcurrentActiveZoneA, 1);
+    assert.equal(guestDrops, 0);
+    assert.equal(results.filter((r) => r.ok && r.acquired).length, 20);
+    assert.equal(getRow(1).auth_daily_requests, 20);
+    assert.equal(getRow(1).auth_lease_owner, null);
+  });
+
+  it('2. 20-shard fleet HTTP 429 propagates auth_cooldown_until, releases lease, and remaining shards fast-exit < 1.5s with 0 extra Zone-A calls', async () => {
+    const { sql, getRow } = createLeaseStateMachineSql({ workspace_id: 1, cookie_health: 'valid' });
+    const isolatedBreaker = new CircuitBreaker('test_429_isolated', { failureThreshold: 99, resetTimeoutMs: 60_000 });
+    let zoneACalls = 0;
+    const t0 = performance.now();
+
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, idx) => withWorkspaceAuthSessionLease(sql, 1, async (ctx) => {
+        zoneACalls += 1;
+        const res = await pinterestRequestJson('https://www.pinterest.com/resource/BaseSearchResource/get/', {
+          endpointKey: 'search_pins', cookie: 'csrftoken=tok123; _pinterest_sess=sess123',
+          allowGuestRetry: false, authHooks: ctx.authHooks, circuitBreaker: isolatedBreaker, aimdController: null,
+          fetchImpl: async () => new Response('{}', { status: 429, headers: { 'retry-after': '120' } })
+        });
+        return { shard: idx, status: res.status };
+      }, { mode: 'fleet', ownerId: `fleet429-${idx}` }))
+    );
+
+    const elapsedMs = performance.now() - t0;
+    const acquiredCount = results.filter((r) => r?.acquired === true).length;
+    const fastExited = results.filter((r) => r?.acquired === false && r?.reason === 'cooldown_active');
+
+    assert.equal(acquiredCount, 1);
+    assert.equal(zoneACalls, 1, 'Zero additional Zone-A calls after 429 cooldown');
+    assert.equal(fastExited.length, 19);
+    assert.ok(fastExited.every((r) => r.auth_busy_degraded === false));
+    assert.ok(elapsedMs < 1500, `Expected < 1500ms fast-exit, got ${elapsedMs.toFixed(1)}ms`);
+    assert.equal(getRow(1).auth_lease_owner, null);
+    assert.ok(Date.parse(getRow(1).auth_cooldown_until) > Date.now() + 90_000);
+  });
+
+  it('3. mode: "interactive" & fetchLiveRelatedPinsPageOnePreview enforce real 4s cap -> Guest fallback with auth_busy_degraded: true', async () => {
+    const { sql } = createLeaseStateMachineSql({ workspace_id: 1, cookie_health: 'valid' });
+    let releaseHolder;
+    const holderReady = new Promise((resolve) => { releaseHolder = resolve; });
+    let holderAcquiredResolve;
+    const holderAcquired = new Promise((resolve) => { holderAcquiredResolve = resolve; });
+    const bgPromise = withWorkspaceAuthSessionLease(sql, 1, async () => {
+      holderAcquiredResolve();
+      await holderReady;
+      return { bgDone: true };
+    }, { mode: 'fleet', ownerId: 'bg-holder', ttlSeconds: 20 });
+    await holderAcquired;
+
+    const previewFetchCalls = [];
+    const t0 = performance.now();
+    const [directInteractive, livePreview] = await Promise.all([
+      withWorkspaceAuthSessionLease(sql, 1, async () => ({ shouldNotRun: true }), { mode: 'interactive' }),
+      fetchLiveRelatedPinsPageOnePreview('555111222333', {
+        sql, workspaceId: 1, cookie: 'csrftoken=tok; _pinterest_sess=sess', engineMode: 'seo_pure',
+        fetchImpl: async (url, init) => {
+          previewFetchCalls.push({ url: String(url), cookie: init?.headers?.Cookie || init?.headers?.cookie || '' });
+          return new Response(JSON.stringify({
+            resource_response: {
+              data: [{
+                id: '666111222333', title: 'Guest Fallback Pin', domain: 'example.org',
+                link: 'https://example.org/craft',
+                images: { '736x': { url: 'https://i.pinimg.com/736x/aa/bb/cc/aabbccddeeff00112233445566778899.jpg' } }
+              }]
+            }
+          }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+      })
+    ]);
+    const elapsedMs = performance.now() - t0;
+
+    releaseHolder();
+    await bgPromise;
+
+    assert.equal(directInteractive.acquired, false);
+    assert.equal(directInteractive.reason, 'lease_busy');
+    assert.equal(directInteractive.auth_busy_degraded, true);
+    assert.ok(directInteractive.waitedMs >= 3900 && directInteractive.waitedMs <= 4500, `waitedMs=${directInteractive.waitedMs}`);
+    assert.ok(elapsedMs <= 4500, `Interactive fallback exceeded 4.5s (${elapsedMs.toFixed(1)}ms)`);
+
+    assert.equal(livePreview.ok, true);
+    assert.equal(livePreview.auth_busy_degraded, true);
+    assert.equal(livePreview.degraded_fallback, true);
+    assert.equal(livePreview.sourceMode, 'related_modules_guest_fallback');
+    assert.equal(livePreview.matches.length, 1);
+    assert.equal(livePreview.matches[0].pin_id, '666111222333');
+    assert.equal(previewFetchCalls.length, 1);
+    assert.equal(previewFetchCalls[0].cookie, '', 'Guest fallback must send zero cookies');
+  });
+
+  it('4. 4-Tier Guest Resolver (0 -> 1 -> 2 -> 3 -> 4), Pidgets deduplication/Semaphore(4) & Same-Day Promotion CTE', async () => {
+    const sigT0 = '10101010101010101010101010101010';
+    const sigT2Ump = '20202020202020202020202020202020';
+    const sigT2Pop = '30303030303030303030303030303030';
+    const sigT4 = '40404040404040404040404040404040';
+
+    // Tier 1 ID-blocking check: reject videos.id, board.id, pinner.id; accept valid parent_pin.id
+    assert.equal(extractTier1NestedPinId({
+      videos: { id: '111000000001' },
+      board: { id: '111000000002' },
+      pinner: { id: '111000000003' },
+      seo_url: '/pin/111000000001/',
+      story_pin_data: { metadata: { root_pin_id: '111000000002' } },
+      origin_pin: { id: '111000000003' }
+    }), null);
+    assert.equal(extractTier1NestedPinId({
+      videos: { id: '111000000001' },
+      story_pin_data: { parent_pin: { id: '222000000009' } }
+    }), '222000000009');
+
+    const mockSql = createMockSql((text) => {
+      if (/FROM jsonb_to_recordset[\s\S]*JOIN universal_master_pins ump/i.test(text)) return [{ image_signature: sigT2Ump, pin_id: '333000000001' }];
+      if (/FROM keyword_popular_pins_history kpph/i.test(text)) return [{ image_signature: sigT2Pop, pin_id: '333000000002' }];
+      return [];
+    });
+
+    let activePidgets = 0, maxConcurrentPidgets = 0;
+    const pidgetsCreatorsCalled = [], tier3Entries = [];
+    for (let i = 0; i < 28; i++) {
+      const sig = `aa${i.toString(16).padStart(2, '0')}`.padEnd(32, 'b');
+      tier3Entries.push({
+        rawPin: { id: `e1_${i}`, image_signature: sig, pinner: { username: `creator_${String(i).padStart(2, '0')}` }, images: { '736x': { url: `https://i.pinimg.com/736x/aa/bb/cc/${sig}.jpg` } } },
+        guest_rank_position: 10 + i
+      });
+    }
+    const sigDupCreator = 'cc99'.padEnd(32, 'd');
+    tier3Entries.push({
+      rawPin: { id: 'e1_dup', image_signature: sigDupCreator, pinner: { username: 'creator_00' }, images: { '736x': { url: `https://i.pinimg.com/736x/aa/bb/cc/${sigDupCreator}.jpg` } } },
+      guest_rank_position: 45
+    });
+
+    const entries = [
+      { rawPin: { id: 'e1_t0', image_signature: sigT0, images: { '736x': { url: `https://i.pinimg.com/736x/10/10/10/${sigT0}.jpg` } } }, guest_rank_position: 1 },
+      { rawPin: { id: 'e1_t1', story_pin_data: { parent_pin: { id: '222000000009' } }, videos: { id: '999000000001' } }, guest_rank_position: 2 },
+      { rawPin: { id: 'e1_t2a', image_signature: sigT2Ump, images: { '736x': { url: `https://i.pinimg.com/736x/20/20/20/${sigT2Ump}.jpg` } } }, guest_rank_position: 3 },
+      { rawPin: { id: 'e1_t2b', image_signature: sigT2Pop, images: { '736x': { url: `https://i.pinimg.com/736x/30/30/30/${sigT2Pop}.jpg` } } }, guest_rank_position: 4 },
+      ...tier3Entries,
+      { rawPin: { id: 'e1_t4', image_signature: sigT4, images: { '736x': { url: `https://i.pinimg.com/736x/40/40/40/${sigT4}.jpg` } } }, guest_rank_position: 50 }
+    ];
+
+    const isolatedPidgetsBreaker = new CircuitBreaker('test_pidgets_4tier', { failureThreshold: 50 });
+    const res = await resolveGuestPinsFourTier(entries, {
+      sql: mockSql, workspaceId: 1, keywordId: 42, persistTier4: true, maxPidgetsCreators: MAX_GUEST_PIDGETS_CREATORS,
+      rawAuthResults: [{ id: '100000000001', type: 'pin', image_signature: sigT0, images: { '736x': { url: `https://i.pinimg.com/736x/10/10/10/${sigT0}.jpg` } } }],
+      router: {
+        pidgetsBreaker: isolatedPidgetsBreaker,
+        async requestJson(url) {
+          activePidgets += 1;
+          if (activePidgets > maxConcurrentPidgets) maxConcurrentPidgets = activePidgets;
+          await sleep(5);
+          activePidgets -= 1;
+          const m = url.match(/\/users\/([^/]+)\/pins\//);
+          const uname = m ? decodeURIComponent(m[1]) : '';
+          pidgetsCreatorsCalled.push(uname);
+          if (uname === 'creator_00') {
+            return {
+              ok: true,
+              data: { data: { pins: [
+                { id: '444000000001', repin_count: 77, images: { '736x': { url: `https://i.pinimg.com/736x/aa/bb/cc/${tier3Entries[0].rawPin.image_signature}.jpg` } } },
+                { id: '444000000002', repin_count: 88, images: { '736x': { url: `https://i.pinimg.com/736x/aa/bb/cc/${sigDupCreator}.jpg` } } }
+              ] } }
+            };
+          }
+          return { ok: true, data: { data: { pins: [] } } };
+        }
+      }
+    });
+
+    assert.equal(MAX_GUEST_PIDGETS_CREATORS, 25);
+    assert.equal(res.stats.tier0_auth_dict_resolved, 1);
+    assert.equal(res.stats.tier1_nested_resolved, 1);
+    assert.equal(res.stats.tier2_ump_sig_resolved, 2);
+    assert.equal(res.stats.tier3_pidgets_resolved, 2);
+    assert.equal(res.stats.pidgets_creators_queried, 25);
+    assert.equal(pidgetsCreatorsCalled.filter((u) => u === 'creator_00').length, 1);
+    assert.ok(maxConcurrentPidgets >= 1 && maxConcurrentPidgets <= 4, `Semaphore(4) violated: ${maxConcurrentPidgets}`);
+
+    const pidgetsResolved = res.resolvedPins.filter((p) => p.resolution_tier === 'tier3_pidgets');
+    assert.equal(pidgetsResolved.length, 2);
+    assert.ok(pidgetsResolved.every((p) => p._repin_source === 'pidgets'));
+
+    const histTier4Sql = mockSql.calls.find((c) => /INSERT INTO keyword_serp_daily_history/i.test(c.sql));
+    assert.ok(histTier4Sql && /'sig:' \|\| u\.image_signature/i.test(histTier4Sql.sql));
+
+    // Verify Atomic Same-Day Promotion CTE SQL structure
+    const promoSql = createMockSql((text) => (
+      /FOR UPDATE SKIP LOCKED/i.test(text)
+        ? [{ workspace_id: 1, keyword_id: 42, image_signature: sigT4 }]
+        : [{ workspace_id: 1, keyword_id: 42, image_signature: sigT4 }]
+    ));
+    const promoOut = await promoteUnresolvedGuestPinsBatch(promoSql, [{ pin_id: '555000000099', image_signature: sigT4 }]);
+    assert.equal(promoOut.length, 1);
+    const cteCall = promoSql.calls.find((c) => /deleted_sig_history AS/i.test(c.sql));
+    assert.ok(cteCall);
+    assert.match(cteCall.sql, /DELETE FROM keyword_serp_daily_history ksdh/i);
+    assert.match(cteCall.sql, /LEAST\(keyword_serp_daily_history\.guest_rank, EXCLUDED\.guest_rank\)/i);
+    assert.match(cteCall.sql, /LEAST\(keyword_serp_daily_history\.auth_rank, EXCLUDED\.auth_rank\)/i);
+    assert.match(cteCall.sql, /DELETE FROM keyword_serp_guest_unresolved/i);
+  });
+
+  it('5. Enforces 9-tag Write-Once (0 stopword deletion), 13 forbidden keys stripped, non-latching is_repin & Pidgets is_missing guard', async () => {
+    assert.equal(MAX_VISUAL_ANNOTATION_TAGS, 9);
+    assert.equal(MAX_CANONICAL_ANNOTATIONS, 9);
+    assert.equal(FORBIDDEN_UMP_METADATA_KEYS.length, 13);
+
+    // 11 tags containing stopwords ('for', 'and', 'with', 'the', 'in') -> exact first 9 preserved in PinResource order
+    const stopwordTags = [
+      { name: 'Ideas For Living Room', url: '/ideas/living/1001/' },
+      { name: 'Oak And Linen', url: '/ideas/oak/1002/' },
+      { name: 'Decor With Plants', url: '/ideas/plants/1003/' },
+      { name: 'The Minimalist Home', url: '/ideas/min/1004/' },
+      { name: 'Style In Kitchen', url: '/ideas/kit/1005/' },
+      { name: 'Tag Six', url: '/ideas/six/1006/' },
+      { name: 'Tag Seven', url: '/ideas/seven/1007/' },
+      { name: 'Tag Eight', url: '/ideas/eight/1008/' },
+      { name: 'Tag Nine', url: '/ideas/nine/1009/' },
+      { name: 'Tag Ten', url: '/ideas/ten/1010/' },
+      { name: 'Tag Eleven', url: '/ideas/eleven/1011/' }
+    ];
+    const extracted = extractAnnotations({ pin_join: { annotations_with_links: stopwordTags } });
+    assert.equal(extracted.annotations.length, 9);
+    assert.equal(extracted.annotationsWithLinks.length, 9);
+    assert.deepEqual(extracted.annotations.map((a) => a.name), stopwordTags.slice(0, 9).map((t) => t.name));
+    assert.equal(sanitizeVisualAnnotations(stopwordTags).length, 9);
+
+    // 13 forbidden metadata keys stripped
+    const pollutedMeta = Object.fromEntries(FORBIDDEN_UMP_METADATA_KEYS.map((k, i) => [k, i + 1]));
+    const builtMeta = buildRichPinMetadataPayload({
+      pin_id: '777000000001',
+      metadata: { ...pollutedMeta, annotations_with_links: stopwordTags }
+    });
+    for (const fk of FORBIDDEN_UMP_METADATA_KEYS) {
+      assert.equal(Object.hasOwn(builtMeta, fk), false, `Forbidden key leaked: ${fk}`);
+    }
+    assert.equal(builtMeta.annotations_with_links.length, 9);
+
+    // Non-latching is_repin on authoritative PinResource preserving creator_username
+    const hydrated = normalizePinResourceDetails({
+      id: '777000000002',
+      is_repin: false,
+      creator_username: 'original_creator',
+      pinner_username: 'original_creator',
+      saves: 120,
+      repins: 10
+    });
+    assert.equal(hydrated.has_explicit_repin_flag, true);
+    const batch = prepareBatchIngestionPayload([
+      { pin_id: '777000000002', is_repin: true, pinner_username: 'repinner_a', saves: 50 },
+      { ...hydrated, _source: 'PinResource', pin_resource_checked: true }
+    ]);
+    assert.equal(batch.rows.length, 1);
+    assert.equal(batch.rows[0].is_repin, false);
+    assert.equal(batch.rows[0].creator_username, 'original_creator');
+
+    // Pidgets is_missing: true alone NEVER tombstones a pin
+    const pidgetsMissing = { pin_id: '777000000003', is_missing: true, _source: 'pidgets', saves: 10 };
+    assert.equal(isConfirmedDeletedPin(pidgetsMissing), false);
+    const normRows = [{ pin_id: '777000000003', pin_status: 'live', metadata: {} }];
+    applyLiveTombstoneOverrides([pidgetsMissing], normRows);
+    assert.equal(normRows[0].pin_status, 'live');
+    const tombSql = createMockSql(() => []);
+    const tombRes = await tombstoneMasterPins(tombSql, [pidgetsMissing]);
+    assert.equal(tombRes.tombstonedCount, 0);
+    assert.equal(tombSql.calls.length, 0);
+  });
+});

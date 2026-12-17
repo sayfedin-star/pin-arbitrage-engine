@@ -68,10 +68,10 @@ export function renderCreatorsProfileUrls() {
                               <button type="button" @click="toggleUrlPinsPreview(item)" class="font-semibold pae-text hover:underline truncate max-w-[260px] block text-left cursor-pointer" :title="item.sample_url || item.clean_slug" x-text="item.clean_slug"></button>
                               <div class="flex items-center gap-2 mt-0.5 text-[11px] pae-num pae-muted">
                                 <template x-if="item.domain && (item.has_domain_dossier === true || item.is_domain_watchlisted || isDomainWatchlisted(item.domain))">
-                                  <a :href="'/domains/' + encodeURIComponent(item.domain)" class="hover:text-slate-900 dark:hover:text-slate-100 hover:underline" x-text="item.domain"></a>
+                                  <a :href="getDomainActionHref(item.domain, true)" class="hover:text-slate-900 dark:hover:text-slate-100 hover:underline" x-text="item.domain"></a>
                                 </template>
                                 <template x-if="item.domain && !(item.has_domain_dossier === true || item.is_domain_watchlisted || isDomainWatchlisted(item.domain))">
-                                  <a :href="safeUrl('https://' + item.domain)" target="_blank" rel="noopener noreferrer" class="hover:text-slate-900 dark:hover:text-slate-100 hover:underline" x-text="item.domain"></a>
+                                  <a :href="getDomainActionHref(item.domain, false)" target="_blank" rel="noopener noreferrer" class="hover:text-slate-900 dark:hover:text-slate-100 hover:underline" x-text="item.domain"></a>
                                 </template>
                                 <template x-if="item.sample_url">
                                   <a :href="safeUrl(item.sample_url)" target="_blank" rel="noopener noreferrer" aria-label="Open article URL" class="hover:text-slate-900 dark:hover:text-slate-100 inline-flex items-center"><i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i></a>
@@ -110,10 +110,10 @@ export function renderCreatorsProfileUrls() {
                               <span x-show="!(item.is_domain_watchlisted || isDomainWatchlisted(item.domain))" class="inline-flex items-center gap-1"><i data-lucide="plus" class="w-3 h-3" aria-hidden="true"></i><span>Watchlist Domain</span></span>
                             </button>
                             <template x-if="item.domain && (item.has_domain_dossier === true || item.is_domain_watchlisted || isDomainWatchlisted(item.domain))">
-                              <a :href="'/domains/' + encodeURIComponent(item.domain || '')" class="pae-btn gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap"><span>Domain</span><i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                              <a :href="getDomainActionHref(item.domain, true)" class="pae-btn gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap"><span>Domain</span><i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i></a>
                             </template>
                             <template x-if="item.domain && !(item.has_domain_dossier === true || item.is_domain_watchlisted || isDomainWatchlisted(item.domain))">
-                              <a :href="safeUrl('https://' + item.domain)" target="_blank" rel="noopener noreferrer" class="pae-btn gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap"><span>Visit</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                              <a :href="getDomainActionHref(item.domain, false)" target="_blank" rel="noopener noreferrer" class="pae-btn gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap"><span>Visit</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
                             </template>
                           </div>
                         </td>

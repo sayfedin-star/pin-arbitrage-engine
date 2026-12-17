@@ -138,7 +138,7 @@ function normalizeSinglePassWinningPins(rawRows, windowParam, nowMs) {
   const activeCreators = new Set();
 
   for (const row of (Array.isArray(rawRows) ? rawRows : [])) {
-    if (!row || row.pin_id == null || row.is_repin === true) continue;
+    if (!row || row.pin_id == null) continue;
     if (row.is_hydrated === false) continue;
 
     const dailyVel = safeNullableNum(row.daily_save_velocity);
@@ -227,7 +227,7 @@ function normalizeSinglePassWinningPins(rawRows, windowParam, nowMs) {
       repin_count: repinCount,
       is_hydrated: true,
       is_hydrated_int: 1,
-      is_repin: false,
+      is_repin: Boolean(row.is_repin),
       daily_save_velocity: dailyVel,
       delta_saves_24h: deltaSaves24h,
       delta_repins_24h: deltaRepins24h,

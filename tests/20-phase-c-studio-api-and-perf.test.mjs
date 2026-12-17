@@ -139,7 +139,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     assert.ok(trackedCalls.length >= 2 && trackedCalls.every((c) => c.sql.includes('source_folder_id =') && c.values.includes(12)), 'tracked-pins must filter by source_folder_id');
   });
 
-  it('separates www vs pidgets CBs on latest-pins, unlocks zero-cookie board latest-pins in metrics_only, and mounts exact 177 total / 149 /api/* routes', async () => {
+  it('separates www vs pidgets CBs on latest-pins, unlocks zero-cookie board latest-pins in metrics_only, and mounts exact 175 total / 147 /api/* routes', async () => {
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/creator_workspaces/i.test(q)) {
@@ -173,7 +173,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     resetPinterestCircuitBreaker();
     try {
       await app.ready();
-      // Route count check: 177 total non-HEAD / 149 /api/* (onRoute after makeTestApp sees 176 + 1 pre-registered GET /api/health)
+      // Route count check: 175 total non-HEAD / 147 /api/* (onRoute after makeTestApp sees 174 + 1 pre-registered GET /api/health)
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
       for (const r of [
         'GET /api/creators/:username/boards/:boardId/latest-pins', 'POST /api/domains/enrich',
@@ -195,8 +195,8 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
       ]) assert.equal(mountedRoutes.has(retired), false, `Retired ${retired} must be removed`);
       const healthRes = await app.inject({ method: 'GET', url: '/api/health', headers: WS_HEADERS(1) });
       assert.equal(healthRes.statusCode, 200, 'Pre-registered GET /api/health must return 200');
-      assert.equal(mountedRoutes.size + 1, 177, `Expected exact 177 mounted non-HEAD routes (Phase 2), got ${mountedRoutes.size + 1}`);
-      assert.equal(apiRoutes.length + 1, 149, `Expected exact 149 mounted /api/* routes (Phase 2), got ${apiRoutes.length + 1}`);
+      assert.equal(mountedRoutes.size + 1, 175, `Expected exact 175 mounted non-HEAD routes (Session 1), got ${mountedRoutes.size + 1}`);
+      assert.equal(apiRoutes.length + 1, 147, `Expected exact 147 mounted /api/* routes (Session 1), got ${apiRoutes.length + 1}`);
 
       // A. Board latest-pins happy path (full_sweep + metrics_only + group-board owner URL parsing + pin_id dedup)
       const boardFetchUrls = [];

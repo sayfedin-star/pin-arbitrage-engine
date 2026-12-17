@@ -10,7 +10,7 @@ import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { buildRelatedPinsStatus, getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
-import { sanitizeNewbornRunRow, listNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
+import { sanitizeNewbornRunRow, listNewbornRuns, countNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
 import { getNewbornRunById, cancelNewbornRun, enqueueNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
 import { triggerDueNewbornRehunts, validateNewbornPreflightSurfaces } from '../modules/newborn/rehunt-scheduler.mjs';
 import { jsonResponse, clampLimit, redactSecrets, checkPinterestCircuitBreaker } from '../http/security-and-response.mjs';
@@ -20,7 +20,7 @@ import {
   sendDirectModeCircuitBreaker, handleNewbornRouteError, validateNewbornQueryOwnership,
   assertOptionalSettingsPlainObject, parseDeleteNewbornRunsTarget
 } from './newborn-helpers.mjs';
-import { guardMachineOnlyRoute, parseOptionalPositiveIntField } from './route-helpers.mjs';
+import { guardMachineOnlyRoute, parseOptionalPositiveIntField, parsePaginationParams } from './route-helpers.mjs';
 import { registerNewbornClusterRoutes } from './newborn-cluster-routes.mjs';
 
 const invalidRunIdResp = (rawRunId) => jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid run ID "${rawRunId}". Expected a positive integer.` }, 400, -1);
@@ -122,12 +122,13 @@ export async function newbornRunsRoutesPlugin(app) {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
     if (!ownership.ok) return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    const runs = await listNewbornRuns(sql, {
-      limit: clampLimit(searchParams.get('limit'), 30, 100),
-      folderId: searchParams.get('folder_id') || null,
-      workspaceId
-    });
-    return jsonResponse({ success: true, runs }, 200, 5);
+    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 10, maxLimit: 100 });
+    const folderId = searchParams.get('folder_id') || null;
+    const [runs, total] = await Promise.all([
+      listNewbornRuns(sql, { limit, offset, folderId, workspaceId }),
+      countNewbornRuns(sql, { folderId, workspaceId })
+    ]);
+    return jsonResponse({ success: true, runs, total, limit, offset }, 200, 5);
   });
 
   app.delete('/api/newborn/runs', async (request) => {

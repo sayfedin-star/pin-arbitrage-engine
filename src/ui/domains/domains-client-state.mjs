@@ -38,7 +38,7 @@ export function getDomainsClientStateMembers() {
         totalDomains: 0,
         currentPage: 1,
         totalPages: 1,
-        limit: 50,
+        limit: 10,
         exportingCsv: false,
 
         // Filters
@@ -88,9 +88,9 @@ export function getDomainsClientStateMembers() {
         dossierSort: 'saves',
         dossierStatusFilter: 'all', // 'all' | 'active' | 'displaced'
         dossierPinsPage: 1,
-        dossierPinsPerPage: 25,
+        dossierPinsPerPage: 10,
         dossierArticlesPage: 1,
-        dossierArticlesPerPage: 15,
+        dossierArticlesPerPage: 10,
         _dossierReqSeq: 0,
         _pinnedReqSeq: 0,
         _dossierAbortController: null,

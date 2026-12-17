@@ -24,8 +24,8 @@ export function getFoldersClientPinsMembers() {
         scopeFilter: 'all',
         sortBy: 'velocity_desc',
         currentPage: 1,
-        pageSize: 25,
-        crossoverPagination: { page: 1, page_size: 25, total: 0, total_filtered: 0, total_pages: 1, has_prev: false, has_next: false },
+        pageSize: 10,
+        crossoverPagination: { page: 1, page_size: 10, total: 0, total_filtered: 0, total_pages: 1, has_prev: false, has_next: false },
         _crossoverServerPaginated: false,
         _crossoverBooted: false,
         _crossoverReqSeq: 0,
@@ -154,7 +154,7 @@ export function getFoldersClientPinsMembers() {
         buildCrossoverQueryString({ refresh = false, pageOverride = null } = {}) {
           const params = new URLSearchParams();
           const pg = Math.max(1, parseInt(pageOverride ?? this.currentPage, 10) || 1);
-          const ps = [10, 25, 50, 100].includes(Number(this.pageSize)) ? Number(this.pageSize) : 25;
+          const ps = [10, 25, 50].includes(Number(this.pageSize)) ? Number(this.pageSize) : 10;
           const win = ['24h', '3d', 'all'].includes(this.selectedTimeWindow) ? this.selectedTimeWindow : '24h';
           params.set('page', String(pg));
           params.set('page_size', String(ps));
@@ -222,7 +222,7 @@ export function getFoldersClientPinsMembers() {
               } else {
                 this._crossoverServerPaginated = false;
                 const len = (rawCross.all_pins || []).length;
-                const ps = Math.max(1, Number(this.pageSize || 25));
+                const ps = Math.max(1, Number(this.pageSize || 10));
                 this.crossoverPagination = { page: this.currentPage, page_size: ps, total: len, total_filtered: len, total_pages: Math.max(1, Math.ceil(len / ps)), has_prev: this.currentPage > 1, has_next: false };
               }
             }
@@ -304,7 +304,7 @@ export function getFoldersClientPinsMembers() {
 
         setPageSize(size) {
           const n = Number(size);
-          this.pageSize = [10, 25, 50, 100].includes(n) ? n : 25;
+          this.pageSize = [10, 25, 50].includes(n) ? n : 10;
           this._triggerServerFilterReload(true);
         },
 
@@ -373,14 +373,14 @@ export function getFoldersClientPinsMembers() {
         totalPages() {
           if (this._crossoverServerPaginated) return Math.max(1, Number(this.crossoverPagination?.total_pages || 1));
           const total = this.filteredPinsList().length;
-          const ps = Math.max(1, parseInt(this.pageSize, 10) || 25);
+          const ps = Math.max(1, parseInt(this.pageSize, 10) || 10);
           return Math.max(1, Math.ceil(total / ps));
         },
 
         paginatedPins() {
           if (this._crossoverServerPaginated) return Array.isArray(this.crossoverData?.all_pins) ? this.crossoverData.all_pins : [];
           const list = this.filteredPinsList();
-          const ps = Math.max(1, parseInt(this.pageSize, 10) || 25);
+          const ps = Math.max(1, parseInt(this.pageSize, 10) || 10);
           const maxPage = Math.max(1, Math.ceil(list.length / ps));
           let page = parseInt(this.currentPage, 10);
           if (!page || isNaN(page) || page < 1) page = 1;

@@ -84,7 +84,7 @@ function makeDomainRow(domain, overrides = {}) {
 }
 
 function makeValidDossierPayload(overrides = {}) {
-  const tags = Array.from({ length: 45 }, (_, i) => `Vision Tag ${i + 1}`);
+  const tags = Array.from({ length: 9 }, (_, i) => `Vision Tag ${i + 1}`);
   return {
     success: true,
     pin_id: '1098245059167667976',
@@ -293,27 +293,27 @@ describe('95. PR #13 Track 5 — V6 Live Read-Only Verifier Contracts & Multi-Wo
     }
   });
 
-  it('evaluates Pin Dossier <= 100 visual annotations, untruncated campaign provenance, personal-account & removed-404 indicators', () => {
+  it('evaluates Pin Dossier <= 9 visual annotations, untruncated campaign provenance, personal-account & removed-404 indicators', () => {
     const pinHtml = getPinDetailPageHtml(TRACK5_POPULATED_PIN_ID);
     assert.equal(evaluatePinDossierHtmlContract(pinHtml).pass, true);
     assert.equal(evaluatePinDossierHtmlContract('<div>incomplete</div>').pass, false);
 
-    // 100-tag uncapped delivery + 6 untruncated campaigns -> PASS
-    const tags100 = Array.from({ length: 100 }, (_, i) => `Tag ${i + 1}`);
+    // 9-tag canonical delivery + 6 untruncated campaigns -> PASS
+    const tags9 = Array.from({ length: 9 }, (_, i) => `Tag ${i + 1}`);
     const campaigns6 = Array.from({ length: 6 }, (_, i) => ({ folder_id: i + 1, folder_name: `Campaign ${i + 1}`, source_type: 'manual', membership_type: 'tracked' }));
     const maxDossier = makeValidDossierPayload({
-      creative: { ...makeValidDossierPayload().creative, visual_annotations: tags100, visual_annotations_detailed: tags100.map((name) => ({ name, is_live: true })) },
+      creative: { ...makeValidDossierPayload().creative, visual_annotations: tags9, visual_annotations_detailed: tags9.map((name) => ({ name, is_live: true })) },
       campaigns: campaigns6
     });
-    assert.equal(evaluatePinDossierV6Contract(maxDossier, { expectedMinAnnotations: 100, expectedMinCampaigns: 6 }).pass, true);
+    assert.equal(evaluatePinDossierV6Contract(maxDossier, { expectedMinAnnotations: 9, expectedMinCampaigns: 6 }).pass, true);
 
-    // > 100 tags OR truncated visual_annotations_detailed OR campaigns_truncated -> FAIL
-    const over100 = makeValidDossierPayload({
-      creative: { ...makeValidDossierPayload().creative, visual_annotations: [...tags100, 'Tag 101'], visual_annotations_detailed: [...tags100, 'Tag 101'].map((name) => ({ name })) }
+    // > 9 tags OR truncated visual_annotations_detailed OR campaigns_truncated -> FAIL
+    const over9 = makeValidDossierPayload({
+      creative: { ...makeValidDossierPayload().creative, visual_annotations: [...tags9, 'Tag 10'], visual_annotations_detailed: [...tags9, 'Tag 10'].map((name) => ({ name })) }
     });
-    assert.equal(evaluatePinDossierV6Contract(over100).pass, false);
+    assert.equal(evaluatePinDossierV6Contract(over9).pass, false);
     const truncatedDetailed = makeValidDossierPayload({
-      creative: { ...makeValidDossierPayload().creative, visual_annotations: tags100, visual_annotations_detailed: tags100.slice(0, 20).map((name) => ({ name })) }
+      creative: { ...makeValidDossierPayload().creative, visual_annotations: tags9, visual_annotations_detailed: tags9.slice(0, 5).map((name) => ({ name })) }
     });
     assert.equal(evaluatePinDossierV6Contract(truncatedDetailed).pass, false);
     assert.equal(evaluatePinDossierV6Contract(makeValidDossierPayload({ campaigns_truncated: true })).pass, false);
@@ -399,7 +399,7 @@ describe('95. PR #13 Track 5 — V6 Live Read-Only Verifier Contracts & Multi-Wo
       assert.equal(ws2Summary?.domainEnrichment, 'empty');
 
       assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes('/api/folders/11/taxonomy') && c.pass));
-      assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes(`/api/pins/${TRACK5_POPULATED_PIN_ID}`) && c.detail.includes('annotations=65, campaigns=4') && c.pass));
+      assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes(`/api/pins/${TRACK5_POPULATED_PIN_ID}`) && c.detail.includes('annotations=9, campaigns=4') && c.pass));
       assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes('Linkless Separation') && c.detail.includes('rows=2/2, externalKpi=1, linkless=1, linklessDossier=HTTP200') && c.pass));
       assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes('Diagnostic Telemetry') && c.detail.includes('state=partial') && c.pass));
       assert.ok(report.checks.some((c) => c.name.includes('[WS2]') && c.name.includes('Empty Fresh DB WS2') && c.pass));

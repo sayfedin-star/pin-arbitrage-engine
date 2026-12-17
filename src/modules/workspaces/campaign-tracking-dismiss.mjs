@@ -96,6 +96,8 @@ async function executeAtomicCampaignDismiss(sql, {
   let skippedActiveSearchIds = [];
   let deactivatedRows = [];
   let folderDismissedPinIds = [];
+  let campaignDismissedPinIds = [];
+  const dismissedSource = cleanSource || 'manual';
 
   await runInTx(sql, async (tx) => {
     const activeSearchSet = await queryActiveSearchCampaignPinIdsTx(tx, { fid, wid, sortedPinIds });
@@ -152,11 +154,50 @@ async function executeAtomicCampaignDismiss(sql, {
     folderDismissedPinIds = Array.from(
       new Set((Array.isArray(nbUpdated) ? nbUpdated : []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean))
     ).sort((a, b) => a.localeCompare(b));
+
+    const alreadyMatched = Array.from(new Set([...deactivatedPinIds, ...folderDismissedPinIds]))
+      .filter((pid) => VALID_NUMERIC_PIN_RE.test(pid))
+      .sort((a, b) => a.localeCompare(b));
+    const numericEligible = eligiblePinIds
+      .filter((pid) => VALID_NUMERIC_PIN_RE.test(pid))
+      .sort((a, b) => a.localeCompare(b));
+
+    if (numericEligible.length > 0) {
+      const cdpRows = await tx`
+        INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id, dismissed_source, dismissed_at)
+        SELECT ${wid}, ${fid}, p_id, ${dismissedSource}, NOW()
+        FROM UNNEST(${numericEligible}::text[]) AS p_id
+        WHERE p_id ~ '^[0-9]{10,30}$'
+          AND (
+            p_id = ANY(${alreadyMatched}::text[])
+            OR EXISTS (
+              SELECT 1 FROM keyword_folder_items kfi_d
+              JOIN keyword_serp_positions ksp_d
+                ON ksp_d.workspace_id = ${wid} AND ksp_d.keyword_id = kfi_d.keyword_id AND ksp_d.pin_id = p_id
+              WHERE kfi_d.folder_id = ${fid} AND kfi_d.workspace_id = ${wid} AND ksp_d.is_displaced = TRUE
+            )
+            OR EXISTS (
+              SELECT 1 FROM campaign_pin_graph_seeds cpgs_d
+              JOIN candidate_graph_nodes cgn_d ON cgn_d.seed_pin_id = cpgs_d.seed_pin_id
+              WHERE cpgs_d.folder_id = ${fid} AND cpgs_d.workspace_id = ${wid} AND cgn_d.candidate_pin_id = p_id
+            )
+          )
+        ORDER BY p_id ASC
+        ON CONFLICT (workspace_id, folder_id, pin_id) DO UPDATE SET
+          dismissed_source = EXCLUDED.dismissed_source,
+          dismissed_at = NOW()
+        RETURNING pin_id;
+      `;
+      campaignDismissedPinIds = Array.from(
+        new Set((Array.isArray(cdpRows) ? cdpRows : []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b));
+    }
   });
 
   const dismissedSet = new Set([
     ...deactivatedRows.map((r) => String(r?.pin_id || '').trim()).filter(Boolean),
-    ...folderDismissedPinIds
+    ...folderDismissedPinIds,
+    ...campaignDismissedPinIds
   ]);
   const dismissedPinIds = sortedPinIds.filter((pid) => dismissedSet.has(pid));
   const skippedSet = new Set(skippedActiveSearchIds);

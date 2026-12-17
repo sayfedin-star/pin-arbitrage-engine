@@ -47,21 +47,34 @@ export function buildEmptyRelatedPinsContext(cleanPinId) {
  */
 export async function loadPinRelatedPinsContext(sql, pinId, {
   workspaceId = DEFAULT_WORKSPACE_ID,
-  limit = 60,
+  limit = 10,
   offset = 0,
   sort = 'extracted',
   dir = 'desc',
   linkFilter = 'all',
   fresh30d = false,
   trackedOnly = false,
+  minAgeDays = null,
+  maxAgeDays = null,
+  minSaves = null,
+  minRepins = null,
   search = '',
   includeCandidateFallback = false,
   captureDbErr = null
 } = {}) {
   const cleanPinId = String(pinId || '').trim();
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const clampedLimit = Math.max(1, Math.min(500, Number(limit) || 60));
+  const clampedLimit = Math.max(1, Math.min(500, Number(limit) || 10));
   const clampedOffset = Math.max(0, Number(offset) || 0);
+  const parseOptNum = (v) => {
+    if (v === null || v === undefined || String(v).trim() === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  const cleanMinAgeDays = parseOptNum(minAgeDays);
+  const cleanMaxAgeDays = parseOptNum(maxAgeDays);
+  const cleanMinSaves = parseOptNum(minSaves) !== null ? Math.trunc(parseOptNum(minSaves)) : null;
+  const cleanMinRepins = parseOptNum(minRepins) !== null ? Math.trunc(parseOptNum(minRepins)) : null;
   const { sort: cleanSort, dir: cleanDir } = normalizeRelatedSort(sort, dir);
   const rawLink = String(linkFilter || 'all').trim().toLowerCase();
   const cleanLinkFilter = ['linked', 'linkless'].includes(rawLink) ? rawLink : 'all';
@@ -208,6 +221,10 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
             OR (${cleanLinkFilter}::text = 'linkless' AND is_linkless))
           AND (${Boolean(fresh30d)}::boolean = FALSE OR pin_created_at >= NOW() - INTERVAL '30 days' OR (pin_created_at IS NULL AND age_days IS NOT NULL AND age_days <= 30))
           AND (${Boolean(trackedOnly)}::boolean = FALSE OR is_tracked = TRUE)
+          AND (${cleanMinAgeDays}::numeric IS NULL OR age_days >= ${cleanMinAgeDays}::numeric)
+          AND (${cleanMaxAgeDays}::numeric IS NULL OR age_days <= ${cleanMaxAgeDays}::numeric)
+          AND (${cleanMinSaves}::bigint IS NULL OR COALESCE(save_count, 0) >= ${cleanMinSaves}::bigint)
+          AND (${cleanMinRepins}::bigint IS NULL OR COALESCE(repin_count, 0) >= ${cleanMinRepins}::bigint)
           AND (${likePattern}::text IS NULL
             OR COALESCE(title, '') ILIKE ${likePattern}
             OR COALESCE(domain, '') ILIKE ${likePattern}

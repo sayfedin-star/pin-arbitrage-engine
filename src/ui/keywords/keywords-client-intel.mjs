@@ -80,9 +80,6 @@ export function getKeywordsClientIntelMembers() {
           let stdCount = 0; let vidCount = 0; let prodCount = 0; let ideaCount = 0;
           let directCount = 0; let linklessCount = 0;
           const domMap = new Map(); const creatorMap = new Map(); const tagMap = new Map();
-          const modMap = new Map();
-          const stopWords = new Set(['the','and','for','with','your','that','this','from','into','over','easy','best','ideas','idea','pins','pinterest','how','make','tips','guide','more','very','all','are','you','our','top','new']);
-          const seedWords = new Set(String(this.selectedKeyword?.keyword || this.activeKeywordQuery || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
 
           for (const pin of pins) {
             const ageDays = this._pinLiveAgeDays(pin, nowMs);
@@ -106,7 +103,7 @@ export function getKeywordsClientIntelMembers() {
             const repins = (rawRepins !== null && rawRepins !== undefined && rawRepins !== '' && Number.isFinite(Number(rawRepins))) ? Number(rawRepins) : null;
             if (repins !== null) repinsArr.push(repins);
             const rawVel = pin?.daily_save_velocity;
-            const vel = (rawVel !== null && rawVel !== undefined && rawVel !== '' && Number.isFinite(Number(rawVel))) ? Number(rawVel) : null;
+            if (rawVel !== null && rawVel !== undefined && rawVel !== '' && Number.isFinite(Number(rawVel))) { void rawVel; }
 
             if (this._hasDirectOutbound(pin)) directCount++; else linklessCount++;
 
@@ -142,7 +139,7 @@ export function getKeywordsClientIntelMembers() {
               creatorMap.set(creatorKey, cur);
             }
 
-            const tags = this.getPinVisualTags(pin).slice(0, 100);
+            const tags = this.getPinVisualTags(pin).slice(0, 9);
             const seenPinTag = new Set();
             for (const t of tags) {
               const lk = t.toLowerCase();
@@ -151,20 +148,6 @@ export function getKeywordsClientIntelMembers() {
               const existing = tagMap.get(lk) || { tag: t, key: lk, count: 0 };
               existing.count++;
               tagMap.set(lk, existing);
-            }
-
-            // Title intent modifier extraction
-            const titleTokens = this.decodeText(pin?.title || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3 && !/^\\d+$/.test(w) && !stopWords.has(w) && !seedWords.has(w));
-            const seenMod = new Set();
-            for (const w of titleTokens) {
-              if (seenMod.has(w)) continue;
-              seenMod.add(w);
-              const rec = modMap.get(w) || { term: w, pin_count: 0, total_saves: 0, saves_n: 0, vel_sum: 0, vel_n: 0, pins: [] };
-              rec.pin_count++;
-              if (saves !== null) { rec.total_saves += saves; rec.saves_n++; }
-              if (vel !== null) { rec.vel_sum += vel; rec.vel_n++; }
-              if (rec.pins.length < 24) rec.pins.push(pin);
-              modMap.set(w, rec);
             }
           }
 
@@ -195,24 +178,10 @@ export function getKeywordsClientIntelMembers() {
           })).sort((a, b) => b.pinCount - a.pinCount || (b.avgSaves || 0) - (a.avgSaves || 0));
 
           const signals = Array.from(tagMap.values()).map(s => ({ ...s, sharePct: pctOf(s.count) })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
-          const intentModifiers = Array.from(modMap.values())
-            .filter(m => m.pin_count >= 2)
-            .map(m => ({
-              key: 'mod:' + m.term,
-              label: m.term.charAt(0).toUpperCase() + m.term.slice(1),
-              tags: [m.term],
-              pin_count: m.pin_count,
-              avg_saves: m.saves_n > 0 ? Math.round(m.total_saves / m.saves_n) : null,
-              daily_save_velocity: m.vel_n > 0 ? Number(m.vel_sum.toFixed(1)) : null,
-              pins: m.pins
-            }))
-            .sort((a, b) => ((b.daily_save_velocity ?? -Infinity) - (a.daily_save_velocity ?? -Infinity)) || (b.pin_count - a.pin_count))
-            .slice(0, 40);
 
           const frozenDomains = this._freezeRows(allDomains);
           const frozenCreators = this._freezeRows(allCreators);
           const frozenSignals = this._freezeRows(signals);
-          const frozenModifiers = this._freezeRows(intentModifiers);
 
           return {
             total,
@@ -261,8 +230,7 @@ export function getKeywordsClientIntelMembers() {
               repeatedDomains: frozenDomains.filter(d => d.pinCount > 1).length,
               uniqueCreators: frozenCreators.length
             },
-            signals: frozenSignals,
-            intentModifiers: frozenModifiers
+            signals: frozenSignals
           };
         },
 

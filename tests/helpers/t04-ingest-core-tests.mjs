@@ -11,16 +11,14 @@ import { syncPinAcrossAllFourPillars } from '../../src/modules/pins/four-pillar-
 import { prepareBatchIngestionPayload } from '../../src/modules/pins/ingest-normalizer.mjs';
 import { normalizeCandidateForMasterIngest } from '../../src/modules/keywords/campaign-enrollment.mjs';
 import { formatPin } from '../../src/core/pinterest/pins.mjs';
-import { slugifyInterestTerm } from '../../src/modules/keywords/trends-service.mjs';
+import { slugifyInterestTerm } from '../../src/domain/interest-slug.mjs';
+import { extractIdeaIdFromUrl } from '../../src/core/pinterest/pin-formatter-annotations.mjs';
+import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';
 import {
-  extractIdeaIdFromUrl,
-  extractSlugFromIdeaUrl,
-  extractStoredPinAnnotations,
-  formatFeedUpdateTime,
-  buildIdeasLink,
-  resolveAnnotationsIntel,
-  fetchPinAnnotationsIntel
-} from '../../src/modules/pins/annotations-intel.mjs';
+  buildPinCategoryRows,
+  computePinTaxonomySummaryStats,
+  buildPinTagCooccurrencePairsAndTriplets
+} from '../../src/modules/pins/dossier-taxonomy.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
 const makeUmpInsertSql = (pinId) => createMockSql((q) => {
@@ -221,41 +219,49 @@ export async function runNormalizeCandidateForMasterTests() {
 export async function runIdeaUrlAndAnnotationSlugTests() {
   const sampleUrl = 'https://www.pinterest.com/ideas/boho-living-room/912345678/';
   assert.equal(extractIdeaIdFromUrl(sampleUrl), '912345678');
-  assert.equal(extractSlugFromIdeaUrl(sampleUrl), 'boho-living-room');
   assert.equal(slugifyInterestTerm('Boho Living Room!'), 'boho-living-room');
-  assert.equal(buildIdeasLink({ urlName: 'boho-living-room', annotationId: '912345678', term: 'Boho Living Room' }), sampleUrl);
-  assert.equal(formatFeedUpdateTime('2026-11-15T12:00:00Z'), 'Nov 15, 2026');
-  assert.equal(formatFeedUpdateTime('1970-01-01T00:00:00Z'), null);
-  assert.equal(formatFeedUpdateTime(null), null);
 
-  const stored = extractStoredPinAnnotations({
-    visual_annotations: ['Boho Living Room'],
-    metadata: { annotations_with_links: { 'Boho Living Room': sampleUrl } }
+  // Inline dossier-taxonomy.mjs replaces retired annotations-intel.mjs (<= 9 canonical annotations + pairs/triplets)
+  const catRows = buildPinCategoryRows({
+    visualAnnotations: ['Boho &amp; Modern Living', 'Cozy &amp; Warm', 'Home Decor'],
+    detailedAnnotations: [{ name: 'Cozy &amp; Warm', url: 'https://www.pinterest.com/ideas/cozy-warm/987654321/' }],
+    taxonomyCacheRows: [
+      { filter_key: 'boho-modern-living', payload: { id: '912345678', url_name: 'boho-modern-living', internal_search_count: 15000, seo_breadcrumbs: ['Home Decor'] } },
+      { filter_key: 'cozy-warm', payload: { id: '987654321', url_name: 'cozy-warm', internal_search_count: 4200, seo_breadcrumbs: ['Home Decor'] } }
+    ]
   });
-  assert.ok(Array.isArray(stored.items) && stored.items.length >= 1);
-  assert.equal(stored.items[0].idea_id, '912345678');
-  const intel = await resolveAnnotationsIntel({
-    annotations: stored.items,
-    fetchInterestFn: async () => ({ success: true, id: '912345678', url_name: 'boho-living-room', internal_search_count: 15000, seo_breadcrumbs: ['Home Decor'] })
-  });
-  assert.ok(intel && Array.isArray(intel.annotations));
-  assert.deepEqual([intel.resolved_count, intel.total_search_volume], [1, 15000]);
+  assert.deepEqual(catRows.map((r) => r.term), ['Boho & Modern Living', 'Cozy & Warm', 'Home Decor']);
+  assert.equal(catRows[0].idea_url, 'https://www.pinterest.com/ideas/boho-modern-living/912345678/');
+  assert.deepEqual(computePinTaxonomySummaryStats(catRows), { total_search_volume: 19200, resolved_count: 2 });
 
-  // fetchPinAnnotationsIntel reads universal_master_pins + workspace_newborn_pins (0 newborn_candidates) and decodes HTML entities
-  const annSql = createMockSql(() => [{
-    pin_id: '888777666555444', visual_annotations: ['Boho &amp; Modern Living'], metadata: {},
-    newborn_metadata: { annotations_with_links: [{ name: 'Cozy &amp; Warm', url: 'https://www.pinterest.com/ideas/cozy-warm/987654321/' }] }
-  }]);
-  const fetchedIntel = await fetchPinAnnotationsIntel({
-    sql: annSql, pinId: '888777666555444', workspaceId: 2,
-    fetchInterestFn: async (term) => ({ success: true, id: '987654321', url_name: slugifyInterestTerm(term), internal_search_count: 4200, seo_breadcrumbs: ['Home Decor'] })
+  const cooc = buildPinTagCooccurrencePairsAndTriplets({
+    pinId: '888777666555444',
+    visualAnnotations: ['Boho Living', 'Cozy Warm', 'Home Decor'],
+    siblingTagRows: [{ pin_id: '888777666555445', visual_annotations: ['Boho Living', 'Cozy Warm', 'Home Decor'] }]
   });
-  assert.equal(fetchedIntel.found, true);
-  assert.deepEqual(fetchedIntel.payload.annotations.map((a) => a.annotation), ['Boho & Modern Living', 'Cozy & Warm']);
-  assert.ok(
-    annSql.calls[0].sql.includes('workspace_newborn_pins') && !/\bnewborn_candidates\b/i.test(annSql.calls[0].sql),
-    'fetchPinAnnotationsIntel must query workspace_newborn_pins and never newborn_candidates'
-  );
+  assert.equal(cooc.winning_tag_pairs.length, 3);
+  assert.equal(cooc.winning_tag_triplets.length, 1);
+  assert.equal(cooc.winning_tag_triplets[0].support, 2);
+
+  const dossier = buildUnifiedDossier({
+    cleanPinId: '888777666555444',
+    pin: {
+      pin_id: '888777666555444', title: 'Boho Living Pin', save_count: 100,
+      visual_annotations: ['Boho &amp; Modern Living', 'Cozy &amp; Warm'],
+      sibling_tag_rows: [{ pin_id: '888777666555445', visual_annotations: ['Boho &amp; Modern Living', 'Cozy &amp; Warm'] }]
+    }
+  });
+  assert.equal(dossier.seo.winning_tag_pairs.length, 1);
+  assert.equal(dossier.seo.winning_tag_pairs[0].support, 2);
+
+  // Retired GET /api/pins/:pin_id/annotations-intel returns 404 NOT_FOUND
+  const retiredApp = makeTestApp({ sql: createMockSql(() => []) });
+  try {
+    const res = await retiredApp.inject({ method: 'GET', url: '/api/pins/888777666555444/annotations-intel', headers: { 'x-api-key': TEST_API_KEY } });
+    assert.equal(res.statusCode, 404);
+  } finally {
+    await retiredApp.close();
+  }
 }
 
 export async function runInternalIngestAuthTests() {

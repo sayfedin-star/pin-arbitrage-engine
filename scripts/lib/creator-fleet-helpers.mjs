@@ -13,7 +13,9 @@ import {
   watchlistCreatorActivePredicateSql,
   trackedCreatorPinWatchlistGuardSql
 } from '../../src/lib/sql-guards.mjs';
-import { creatorNotRemoved404Sql } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
+import { creatorNotRemoved404Sql, lookupCreatorNonBusinessCacheBatch } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
@@ -342,11 +344,14 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
 
 export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { workspaceId = null, env = process.env } = {}) {
   let [accRow] = await sql`
-    SELECT id, username, display_name, monthly_reach, profile_views, total_pins
+    SELECT id, username, display_name, monthly_reach, profile_views, total_pins, profile_status
     FROM competitor_profiles
     WHERE LOWER(LTRIM(BTRIM(username), '@')) = LOWER(${cleanTargetAccount})
     LIMIT 1;
   `;
+  if (accRow && String(accRow.profile_status || '').toLowerCase() === 'personal') {
+    return { paused: true, is_personal_account: true, accRow };
+  }
 
   if (accRow) {
     const wwRows = await sql`
@@ -378,10 +383,16 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
     return { paused: false, accRow };
   }
 
+  const nonBiz = await lookupCreatorNonBusinessCacheBatch(sql, [cleanTargetAccount]);
+  const cached = nonBiz.get(cleanTargetAccount);
+  if (cached && (String(cached.classification || '').toLowerCase() === 'personal' || cached.is_personal_account === true)) {
+    return { paused: true, is_personal_account: true, accRow: null };
+  }
+
   console.log(`  [+] Auto-registering new creator profile: ${redactCreator(cleanTargetAccount, { env })}...`);
   [accRow] = await sql`
-    INSERT INTO competitor_profiles (username, display_name, created_at, updated_at)
-    VALUES (${cleanTargetAccount}, ${cleanTargetAccount}, NOW(), NOW())
+    INSERT INTO competitor_profiles (username, display_name, profile_status, created_at, updated_at)
+    VALUES (${cleanTargetAccount}, ${cleanTargetAccount}, 'active', NOW(), NOW())
     ON CONFLICT (username) DO UPDATE SET
       updated_at = NOW()
     RETURNING id, username, display_name, monthly_reach, profile_views, total_pins;
@@ -392,11 +403,13 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
 export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
   const targetAccounts = parseTargetAccountsCsv(targetAccount);
   const hasTargets = targetAccounts.length > 0;
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
   return sql`
     WITH winners_agg AS (
-      SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) AS account_username, COUNT(*)::int AS qualified_winners
-      FROM universal_master_pins
-      WHERE is_hydrated = TRUE AND (COALESCE(save_count, 0) >= 500 OR COALESCE(daily_save_velocity, 0) >= 5)
+      SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS account_username, COUNT(*)::int AS qualified_winners
+      FROM universal_master_pins ump
+      WHERE ${liveUmpSql} AND ump.is_hydrated = TRUE AND (COALESCE(ump.save_count, 0) >= 500 OR COALESCE(ump.daily_save_velocity, 0) >= 5)
       GROUP BY 1
     ),
     catalog_agg AS (
@@ -432,7 +445,8 @@ export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
     FROM competitor_profiles cp
     LEFT JOIN winners_agg wa ON wa.account_username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', '')))
     LEFT JOIN catalog_agg ca ON ca.competitor_id = cp.id
-    WHERE (${!hasTargets} OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = ANY(${targetAccounts}::text[]))
+    WHERE ${notPersonalSql}
+      AND (${!hasTargets} OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = ANY(${targetAccounts}::text[]))
     ORDER BY cp.monthly_reach DESC NULLS LAST, cp.id ASC;
   `;
 }
@@ -442,21 +456,22 @@ export async function queryConsolidateTopRisingPins(sql, targetAccount = '') {
   const hasTargets = targetAccounts.length > 0;
   return sql`
     SELECT
-      pin_id,
-      creator_username AS account_username,
-      title,
-      domain,
-      destination_url AS link,
-      save_count AS saves,
-      repin_count AS repins,
-      daily_save_velocity AS velocity,
-      updated_at AS last_updated_at
-    FROM universal_master_pins
-    WHERE (${!hasTargets} OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) = ANY(${targetAccounts}::text[]))
-      AND daily_save_velocity > 0
-      AND COALESCE(save_count, 0) < ${PINTEREST_CEILING_VALUE}
-      AND updated_at >= NOW() - INTERVAL '48 hours'
-    ORDER BY daily_save_velocity DESC NULLS LAST
+      ump.pin_id,
+      ump.creator_username AS account_username,
+      ump.title,
+      ump.domain,
+      ump.destination_url AS link,
+      ump.save_count AS saves,
+      ump.repin_count AS repins,
+      ump.daily_save_velocity AS velocity,
+      ump.updated_at AS last_updated_at
+    FROM universal_master_pins ump
+    WHERE ${liveMasterPinPredicateSql(sql, 'ump')}
+      AND (${!hasTargets} OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${targetAccounts}::text[]))
+      AND ump.daily_save_velocity > 0
+      AND COALESCE(ump.save_count, 0) < ${PINTEREST_CEILING_VALUE}
+      AND ump.updated_at >= NOW() - INTERVAL '48 hours'
+    ORDER BY ump.daily_save_velocity DESC NULLS LAST
     LIMIT 10;
   `;
 }

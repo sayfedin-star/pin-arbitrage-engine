@@ -262,6 +262,8 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
         tc.payload AS non_business_payload,
         cp.id AS competitor_id,
         cp.activity_status,
+        cp.profile_status,
+        cp.deleted_at,
         cp.last_synced_at,
         cp.monthly_reach,
         cp.profile_views,
@@ -269,6 +271,8 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
         (
           cp.id IS NOT NULL
           AND COALESCE(cp.activity_status, '') <> 'removed_404'
+          AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404')
+          AND cp.deleted_at IS NULL
           AND (
             cp.last_synced_at IS NULL
             OR (
@@ -317,10 +321,16 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
     const meta = parseJsonObjectSafe(r.profile_metadata);
     const isPersonal = Boolean(
       r.is_personal_account === true ||
+      r.profile_status === 'personal' ||
       isPersonalNonBusinessPayload(r.non_business_payload) ||
       meta?.is_personal_account === true
     );
-    const isTracked = Boolean(!isPersonal && (r.is_enrolled_active_business === true || r.is_tracked_in_workspace === true));
+    const isRemoved = Boolean(
+      r.profile_status === 'removed_404' ||
+      r.activity_status === 'removed_404' ||
+      r.deleted_at != null
+    );
+    const isTracked = Boolean(!isPersonal && !isRemoved && (r.is_enrolled_active_business === true || r.is_tracked_in_workspace === true));
     statusMap.set(handle, { is_tracked_in_workspace: isTracked, is_personal_account: isPersonal });
   }
 

@@ -12,6 +12,9 @@ export function getNewbornClientStateJs() {
           toastMethodName: 'toast',
           refreshIconsMethodName: 'refreshIcons'
         }),
+        ...(typeof window !== 'undefined' && window.PAE && typeof window.PAE.createVisualFeedMixin === 'function'
+          ? window.PAE.createVisualFeedMixin({ toastMethodName: 'toast' })
+          : {}),
         scopedFolderId: scopedFolderId || '',
         activeFolder: null,
         isSidebarCollapsed: false,
@@ -75,6 +78,8 @@ export function getNewbornClientStateJs() {
         isEnrichingTrendsPage: false,
         isHydratingSparklines: false,
         _trendsHydrationInFlight: 0,
+        _autoHydrateTimerId: null,
+        _autoHydrateSeq: 0,
         trendsFeedLoaded: false,
         trendsFeedCacheInsufficient: false,
         isLoadingTrendsFeed: false,
@@ -109,7 +114,7 @@ export function getNewbornClientStateJs() {
         basketCampaignModalOpen: false,
         isSubmittingBasketCampaign: false,
         basketCampaignForm: {
-          mode: 'new',
+          mode: 'existing',
           newName: '',
           existingFolderId: '',
           serpTopN: 25,
@@ -119,14 +124,26 @@ export function getNewbornClientStateJs() {
         },
 
         // Tab 3: Golden Pins Results & Modals
-        overview: null,
+        overview: (() => {
+          const slice = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('discover_counts')
+            : (typeof window !== 'undefined' ? (window.__PAE_SSR_BOOTSTRAP__?.slices?.discover_counts ?? null) : null);
+          if (!slice || typeof slice !== 'object') return null;
+          return {
+            counts: {
+              golden_pins_count: slice.golden_pins_count ?? null,
+              linkless_vacuum_count: slice.linkless_vacuum_count ?? null
+            }
+          };
+        })(),
         candidates: [],
         candidatesTotal: 0,
-        candidatesPageSize: 100,
+        candidatesLoaded: false,
+        candidatesPageSize: 10,
         candidatesOffset: 0,
         isExportingCsv: false,
         selectedPinIds: [],
-        filters: { linkFilter: 'all', linklessOnly: false, surface: '', repinFilter: '', annotation: '', search: '', sort: 'repins' },
+        filters: { linkFilter: 'all', linklessOnly: false, ageScope: 'fresh', surface: '', repinFilter: '', annotation: '', search: '', sort: 'repins' },
         expandedPinAnnotations: {},
         pullingAccountPins: {},
         isPullingBulkAccounts: false,
@@ -136,7 +153,7 @@ export function getNewbornClientStateJs() {
         promoteModalOpen: false,
         promotePinIds: [],
         isPromoting: false,
-        promoteForm: { promoteToDailySsot: true, promoteKeyword: false, folderId: '' },
+        promoteForm: { promoteToDailySsot: true, promoteKeyword: false, folderId: '', newFolderName: '' },
         foldersList: [],
         targetCampaignFolderId: '',
         isSendingToCampaign: false,
@@ -155,6 +172,10 @@ export function getNewbornClientStateJs() {
         _pollTargetRunId: null,
         cancellingRun: false,
         runs: [],
+        runsPage: 1,
+        runsPageSize: 10,
+        runsTotal: 0,
+        runsLoaded: false,
         selectedRunIds: [],
         isBulkDeletingRuns: false,
         deletingRunId: null,
@@ -243,6 +264,7 @@ export function getNewbornClientStateJs() {
         },
 
         handleEscapeKey() {
+          if (this.isVisualFeedModalOpen && typeof this.closeVisualFeedModal === 'function') { this.closeVisualFeedModal(); return; }
           if (this.pinTargetsPopoverOpen) { this.pinTargetsPopoverOpen = false; return; }
           if (this.trendsFilterPopover) { this.trendsFilterPopover = ''; return; }
           if (this.clusterFilterPopover) { this.clusterFilterPopover = ''; return; }
@@ -251,6 +273,15 @@ export function getNewbornClientStateJs() {
           if (this.promoteModalOpen) { this.promoteModalOpen = false; return; }
           if (this.runDetailsModalOpen) { this.runDetailsModalOpen = false; return; }
           if (this.dossierOpen) { this.dossierOpen = false; }
+        },
+
+        getActiveMaxPinAgeDays() {
+          const raw = this.activeFolder?.max_pin_age_days ??
+            this.activeFolder?.pin_graph_rules?.max_pin_age_days ??
+            this.workspaceSettings?.max_pin_age_days ??
+            30;
+          const n = Number(raw);
+          return Number.isFinite(n) && n > 0 ? Math.round(n) : 30;
         },
 
         getActiveSurfacesCount() {
