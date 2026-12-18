@@ -45,20 +45,25 @@ export function getDashboardClientCreatorsMembers() {
 
         async loadFolders(forceRefresh = false) {
           try {
+            const applyFolders = (list) => {
+              this.foldersList = list || [];
+              if (this.scopedFolderId) {
+                const matched = this.foldersList.find(f => String(f.id) === String(this.scopedFolderId)) || null;
+                if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : { ...matched };
+                this.folderFilter = String(this.scopedFolderId);
+              }
+            };
             let data = (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
               ? window.PAE.getBootstrapSlice('folders')
               : null;
-            if (!data || !Array.isArray(data.folders)) {
-              const res = await (window.safeApiFetch || fetch)('/api/folders?lite=true');
-              if (!res.ok) return;
-              data = await res.json();
+            if (data && Array.isArray(data.folders)) {
+              applyFolders(data.folders);
+              if (!data.partial) return;
             }
-            this.foldersList = data.folders || [];
-            if (this.scopedFolderId) {
-              const matched = this.foldersList.find(f => String(f.id) === String(this.scopedFolderId)) || null;
-              if (matched) this.activeFolder = { ...matched };
-              this.folderFilter = String(this.scopedFolderId);
-            }
+            const res = await (window.safeApiFetch || fetch)('/api/folders?lite=true');
+            if (!res.ok) return;
+            data = await res.json();
+            applyFolders(data.folders || []);
           } catch (_) {}
         },
 

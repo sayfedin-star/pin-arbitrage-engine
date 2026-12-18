@@ -23,9 +23,9 @@ import { recheckPinAnnotationsZeroCookie } from '../src/modules/pins/annotations
 import { PIN_DOSSIER_200_SCHEMA } from '../src/routes/schemas/pin-dossier-schema.mjs';
 import {
   checkPinterestCircuitBreaker,
-  tripPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker
+  tripPinterestCircuitBreaker
 } from '../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import { createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import {
   WORKSPACES_FIXTURE,
@@ -263,7 +263,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
       assert.equal(cbBlockedHttp.statusCode, 429);
       assert.equal(cbBlockedHttp.headers['x-circuit-breaker'], 'OPEN');
 
-      await resetPinterestCircuitBreaker(env, 'www');
+      await resetPinterestCircuitBreakerForTest('www');
       routeFetchStatus = 503;
       const res503 = await app.inject({ method: 'POST', url: '/api/pins/880000000401/annotations/recheck', headers: WS_HDR(1) });
       assert.equal(res503.statusCode, 503);
@@ -274,7 +274,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
       assert.equal(res429.statusCode, 429);
       assert.equal(Boolean((await checkPinterestCircuitBreaker(env, 'www'))?.active), true, 'Upstream 429 must trip www circuit breaker');
     } finally {
-      await resetPinterestCircuitBreaker(env, 'www');
+      await resetPinterestCircuitBreakerForTest('www');
       await app.close();
     }
 

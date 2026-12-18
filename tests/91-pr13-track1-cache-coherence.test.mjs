@@ -16,21 +16,20 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  CSRF_HEADER_NAME,
-  _resetLoginRateLimiterForTest
-} from '../src/http/auth-gate.mjs';
+import { CSRF_HEADER_NAME } from '../src/http/auth-gate.mjs';
+import { _resetLoginRateLimiterForTest } from '../src/http/client-ip.mjs';
 import {
   getCachedOrFetch,
   invalidateEdgeCache
 } from '../src/http/security-and-response.mjs';
 import {
-  invalidateWorkspaceCaches,
   getWorkspaceScopeEpoch,
-  _resetCacheEpochsForTest,
+  _resetCacheEpochsForTest
+} from '../src/lib/cache-epochs.mjs';
+import {
+  invalidateWorkspaceCaches,
+  scopedTaxonomyCache,
   crossoverCache,
-  campaignTaxonomyCache,
-  keywordTaxonomyCache,
   pinDossierCache,
   domainIntelligenceCache,
   creatorIntelligenceCache,
@@ -385,11 +384,11 @@ describe('PR #13 Track 1 — Atomic Multi-Scope Cache Invalidation, Epoch Cohere
     await invalidateEdgeCache();
 
     const expectations = [
-      { scope: 'creators', expectedDeps: ['creators', 'watchlist', 'pins', 'folders', 'search'] },
-      { scope: 'domains', expectedDeps: ['domains', 'folders', 'pulse', 'pins', 'search'] },
-      { scope: 'keywords', expectedDeps: ['keywords', 'folders', 'taxonomy', 'search'] },
-      { scope: 'folders', expectedDeps: ['folders', 'taxonomy', 'search'] },
-      { scope: 'pins', expectedDeps: ['pins', 'folders', 'search'] }
+      { scope: 'creators', expectedDeps: ['creators', 'watchlist', 'pins', 'folders', 'search', 'taxonomy', 'keywords', 'trends'] },
+      { scope: 'domains', expectedDeps: ['domains', 'folders', 'pulse', 'pins', 'search', 'taxonomy', 'keywords', 'trends'] },
+      { scope: 'keywords', expectedDeps: ['keywords', 'folders', 'search', 'taxonomy', 'pins', 'trends'] },
+      { scope: 'folders', expectedDeps: ['folders', 'search', 'taxonomy', 'keywords', 'pins', 'trends'] },
+      { scope: 'pins', expectedDeps: ['pins', 'folders', 'search', 'taxonomy', 'keywords', 'trends'] }
     ];
 
     let ws1SearchEdgeFetches = 0;
@@ -401,9 +400,9 @@ describe('PR #13 Track 1 — Atomic Multi-Scope Cache Invalidation, Epoch Cohere
         searchAutocompleteCache.set('ws:2:search:oak', { ws: 2 });
         crossoverCache.set('ws:1:folder:9', { ws: 1 });
         pulseMemoryCache.set('ws:1:pulse:all:24h', { ws: 1 });
-        campaignTaxonomyCache.set('ws:1:folder:9:tax', { ws: 1 });
+        scopedTaxonomyCache.set('ws:1:folder:9:tax', { ws: 1 });
         pinDossierCache.set('ws:1:pin:777', { ws: 1 });
-        keywordTaxonomyCache.set('ws:1:kw:9:tax', { ws: 1 });
+        scopedTaxonomyCache.set('ws:1:kw:9:tax', { ws: 1 });
 
         await getCachedOrFetch('ws:1:search:autocomplete?q=oak', async () => ({ v: ++ws1SearchEdgeFetches }), 60_000, 60_000);
         await getCachedOrFetch('ws:2:search:autocomplete?q=oak', async () => ({ v: ++ws2SearchEdgeFetches }), 60_000, 60_000);
@@ -432,6 +431,19 @@ describe('PR #13 Track 1 — Atomic Multi-Scope Cache Invalidation, Epoch Cohere
         assert.equal(ws1SearchEdgeFetches, preWs1Edge + 1, `${scope} must evict WS1 search HTTP edge cache`);
         assert.equal(ws2SearchEdgeFetches, preWs2Edge, `${scope} must preserve WS2 search HTTP edge cache`);
       }
+
+      // Folder-scoped invalidation preserves taxonomy isolation (folderScoped=true)
+      _resetCacheEpochsForTest();
+      scopedTaxonomyCache.set('ws:1:folder:9:tax', { f: 9 });
+      scopedTaxonomyCache.set('ws:1:folder:10:tax', { f: 10 });
+      scopedTaxonomyCache.set('ws:1:kw:9:tax', { k: 9 });
+      const preTaxEp = getWorkspaceScopeEpoch(1, 'taxonomy');
+      const folderInv = invalidateWorkspaceCaches(1, { folderId: 9, scopes: ['folders'] });
+      assert.equal(folderInv.expanded_scopes.includes('taxonomy'), false, 'folderScoped invalidation must isolate taxonomy');
+      assert.equal(getWorkspaceScopeEpoch(1, 'taxonomy'), preTaxEp);
+      assert.equal(scopedTaxonomyCache.get('ws:1:folder:9:tax'), undefined);
+      assert.deepEqual(scopedTaxonomyCache.get('ws:1:folder:10:tax'), { f: 10 });
+      assert.deepEqual(scopedTaxonomyCache.get('ws:1:kw:9:tax'), { k: 9 });
     } finally {
       invalidateWorkspaceCaches(null);
       await invalidateEdgeCache();

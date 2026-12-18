@@ -18,7 +18,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
-import { CLIENT_JS_ASSET_NAMES, getClientJsAsset } from '../src/ui/client-assets.mjs';
+import { getClientJsAsset, listClientJsAssets } from '../src/ui/client-assets.mjs';
 import { getDashboardHtml } from '../src/ui/dashboard/index.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { renderCreatorVisualFeedModal } from '../src/ui/shared/creator-visual-feed-modal.mjs';
@@ -57,7 +57,7 @@ function makeDashboardRig({ fetchImpl, pathname = '/creators' } = {}) {
 
 describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs & Hygiene', () => {
   it('1. consolidates formatters into pae-formatters.js, purges Pidgets, enforces /creators/@handle & SSR caps', () => {
-    assert.equal(CLIENT_JS_ASSET_NAMES.length, 10, 'Client bundles must remain strictly 10');
+    assert.equal(listClientJsAssets().length, 10, 'Client bundles must remain strictly 10');
 
     const dashHtml = getDashboardHtml();
     const dashFolderHtml = getDashboardHtml('42');

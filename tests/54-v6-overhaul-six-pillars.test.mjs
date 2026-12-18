@@ -27,9 +27,8 @@ import { sanitizeSeoDescriptionText } from '../src/modules/pins/dossier-normaliz
 import { buildPinCategoryRows } from '../src/modules/pins/dossier-taxonomy.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../src/modules/workspaces/seed-ownership-sql.mjs';
-import { formatPinSummary } from '../src/modules/pulse/pulse-payload-sections.mjs';
-import { enforcePulsePayloadByteBudget } from '../src/modules/pulse/pulse-payload-builder.mjs';
-import { collectPriorityTermsForScope } from '../scripts/lib/taxonomy-harvester-queries.mjs';
+import { assemblePulsePayload, buildBreakoutAndSurgeFeeds } from '../src/modules/pulse/pulse-payload-builder.mjs';
+import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { DEFAULT_WORKSPACE_SETTINGS, normalizeTaxonomyInteractiveSyncLimit } from '../src/modules/workspaces/settings-helpers.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
@@ -152,13 +151,16 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
     const mockTerms = Array.from({ length: 720 }, (_, i) => ({
       slug: `kw-term-${i}`, term: `kw term ${i}`, pin_count: 2, velocity_sum: 20, max_saves: 1000 - i
     }));
-    const qSql = createMockSql((q) => (/FROM grouped_tags/i.test(q) ? mockTerms : []));
-    const collected = await collectPriorityTermsForScope(
-      qSql,
-      { kind: 'keyword', workspaceId: 1, keywordId: 42 },
-      { mode: 'keyword_sync', limit: 5000 }
-    );
-    assert.equal(collected.due.length, 720, 'keyword_sync must not truncate at legacy 500-term ceiling');
+    const qSql = createMockSql((q) => {
+      if (/FROM tracked_keywords tk/i.test(q)) {
+        return [{ keyword_id: 42, keyword: 'kw term', workspace_id: 1, ws_targets: {}, folder_meta: null }];
+      }
+      return /FROM grouped_tags/i.test(q) ? mockTerms : [];
+    });
+    const collected = await collectShardedGlobalDueTerms(qSql, {
+      mode: 'keyword_sync', workspaceId: 1, keywordId: 42
+    });
+    assert.equal(collected.shardDue.length, 720, 'keyword_sync must not truncate at legacy 500-term ceiling');
   });
 });
 
@@ -403,42 +405,38 @@ describe('54.5 — Pillar 6: Workspace Radar Rising Pins Studio 10-Row Paginatio
     assert.ok(radarHtml.includes('pinKeywordHref(p)') && radarHtml.includes('/campaigns/') && radarHtml.includes('pinDomainHref(') && radarHtml.includes('pinCreatorHref(p)'));
 
     // Pulse payload formatter always emits creation_method (including pinterest_platform) & stays < 900 KiB for 500 pins
-    const raw500 = Array.from({ length: 500 }, (_, i) => formatPinSummary({
-      pin_id: String(930000000000 + i),
-      title: `Breakout Dinner Pin ${i}`,
-      domain: `foodsite${i % 20}.example`,
-      destination_url: `https://foodsite${i % 20}.example/recipe-${i}`,
-      save_count: 2000 + i * 5,
-      daily_save_velocity: 40 + (i % 50),
-      pin_age_days: (i % 25) + 1,
+    const rawInputs = Array.from({ length: 500 }, (_, i) => ({
+      pin_id: String(930000000000 + i), is_hydrated_int: 1, effective_24h_gain: 40 + (i % 50), is_vault_only: i >= 350,
+      title: `Breakout Dinner Pin ${i}`, domain: `foodsite${i % 20}.example`,
+      destination_url: `https://foodsite${i % 20}.example/recipe-${i}`, save_count: 2000 + i * 5,
+      daily_save_velocity: 40 + (i % 50), pin_age_days: (i % 25) + 1,
       creation_method: i % 2 === 0 ? 'pinterest_platform' : 'uploaded',
-      keyword_id: 77,
-      keyword_text: 'Easy Dinner Ideas',
-      keyword_slug: 'easy-dinner-ideas',
-      rank_position: (i % 15) + 1,
-      rank_climb_24h: 3,
-      overlap_count: 4,
+      keyword_id: 77, keyword_text: 'Easy Dinner Ideas', keyword_slug: 'easy-dinner-ideas',
+      rank_position: (i % 15) + 1, rank_climb_24h: 3, overlap_count: 4,
       folders: [{ id: 10, name: 'Dinner Q4' }, { id: 11, name: 'Meal Prep' }],
       discovery_surface: i % 3 === 0 ? 'newborn' : 'serp',
       visual_annotations: ['Dinner', 'Quick Meals', 'Sheet Pan', 'Family Food', 'Extra Tag']
     }));
+    const feeds = buildBreakoutAndSurgeFeeds({ allActivePins: rawInputs, windowParam: '24h' });
+    const raw500 = feeds.breakoutPinsTop250;
     assert.equal(raw500[0].creation_method, 'pinterest_platform');
     assert.equal(raw500[0].keyword_slug, 'easy-dinner-ideas');
     assert.equal(raw500[0].campaigns.length, 2);
-    const unverifiedSeed = formatPinSummary({
-      pin_id: '930000999999',
-      title: 'Unverified Seed Pin',
-      save_count: 500,
-      daily_save_velocity: 12,
-      keyword_text: 'Unowned Seed Query',
-      keyword_slug: 'unowned-seed-query'
+    const unverifiedFeeds = buildBreakoutAndSurgeFeeds({
+      allActivePins: [{
+        pin_id: '930000999999', is_hydrated_int: 1, effective_24h_gain: 12, title: 'Unverified Seed Pin',
+        save_count: 500, daily_save_velocity: 12, keyword_text: 'Unowned Seed Query', keyword_slug: 'unowned-seed-query'
+      }],
+      windowParam: '24h'
     });
-    assert.equal(unverifiedSeed.keyword_slug, undefined, 'Missing keyword_id must omit keyword_slug to prevent dead links');
-    const budgeted = enforcePulsePayloadByteBudget({
-      success: true, window: '24h',
-      breakout_pins: raw500.slice(0, 200),
-      fresh_rockets: raw500.slice(200, 350),
-      vault_surges: raw500.slice(350, 500)
+    assert.equal(unverifiedFeeds.breakoutPinsTop250[0].keyword_slug, undefined, 'Missing keyword_id must omit keyword_slug to prevent dead links');
+    const budgeted = assemblePulsePayload({
+      folderId: null, windowParam: '24h', totalActivePinsCount: 500, totalActiveSerpSlots: 500,
+      pinsGainingCount: 500, totalSavesVelocity: 25000, totalRepinsDelta: 0,
+      freshRocketCount: feeds.freshRocketPinsTop100.length, domainlessViralTotalCount: 0,
+      vaultSurgeTotalCount: feeds.vaultSurgePinsFormatted.length, liveDomainCount: 20, matviewKpis: null,
+      breakoutPinsTop250: feeds.breakoutPinsTop250, freshRocketPinsTop100: feeds.freshRocketPinsTop100,
+      vaultSurgePinsFormatted: feeds.vaultSurgePinsFormatted
     });
     const pulseBytes = Buffer.byteLength(JSON.stringify(budgeted), 'utf8');
     assert.ok(pulseBytes < 900 * 1024, `500-pin Pulse payload (${(pulseBytes / 1024).toFixed(1)} KiB) must stay < 900 KiB`);

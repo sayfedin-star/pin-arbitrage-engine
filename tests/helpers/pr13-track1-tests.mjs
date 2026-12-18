@@ -14,13 +14,13 @@ import assert from 'node:assert/strict';
 
 import { getCachedOrFetch, invalidateEdgeCache } from '../../src/http/security-and-response.mjs';
 import {
-  invalidateWorkspaceCaches,
   getWorkspaceScopeEpoch,
-  _resetCacheEpochsForTest,
-  folderTrendsCache,
+  _resetCacheEpochsForTest
+} from '../../src/lib/cache-epochs.mjs';
+import {
+  invalidateWorkspaceCaches,
   trendsCache,
-  campaignTaxonomyCache,
-  keywordTaxonomyCache,
+  scopedTaxonomyCache,
   pinDossierCache,
   foldersListCache,
   workspaceSettingsBootstrapCache
@@ -28,7 +28,7 @@ import {
 import { getCachedWorkspaceSettingsBootstrap } from '../../src/routes/workspaces-settings-payload.mjs';
 import {
   persistUrlGlobalSavesWriteBack,
-  _resetBatchGlobalSavesRateLimit
+  _resetBatchGlobalSavesRateLimitForTest
 } from '../../src/routes/urls-global-saves-guards.mjs';
 import { notifyVpsCacheInvalidate } from '../../scripts/lib/taxonomy-harvester-sync.mjs';
 import { verifyWorkflowVaultAndDualModeHygiene } from '../../scripts/lib/workflow-hygiene-check.mjs';
@@ -187,12 +187,12 @@ export async function runTrendsAndTaxonomyCoherenceTests() {
   let ws2TaxEdge = 0;
 
   const seedTrendsAndTax = async () => {
-    folderTrendsCache.set('ws:1:stale term', { old: true });
     trendsCache.set('cozy kitchen_US', { old: true });
-    campaignTaxonomyCache.set('ws:1:folder:10:tax', { ws: 1 });
-    campaignTaxonomyCache.set('ws:2:folder:20:tax', { ws: 2 });
-    keywordTaxonomyCache.set('ws:1:kw:5:tax', { ws: 1 });
-    keywordTaxonomyCache.set('ws:2:kw:6:tax', { ws: 2 });
+    scopedTaxonomyCache.set('ws:1:folder:10:tax', { ws: 1, f: 10 });
+    scopedTaxonomyCache.set('ws:1:folder:11:tax', { ws: 1, f: 11 });
+    scopedTaxonomyCache.set('ws:2:folder:20:tax', { ws: 2 });
+    scopedTaxonomyCache.set('ws:1:kw:5:tax', { ws: 1 });
+    scopedTaxonomyCache.set('ws:2:kw:6:tax', { ws: 2 });
     await getCachedOrFetch('ws:1:trends:cozy', async () => ({ v: ++ws1TrendsEdge }), 60_000, 60_000);
     await getCachedOrFetch('ws:1:taxonomy:folder:10', async () => ({ v: ++ws1TaxEdge }), 60_000, 60_000);
     await getCachedOrFetch('ws:2:taxonomy:folder:20', async () => ({ v: ++ws2TaxEdge }), 60_000, 60_000);
@@ -232,15 +232,14 @@ export async function runTrendsAndTaxonomyCoherenceTests() {
       assert.equal(res.statusCode, 200);
       assert.equal(res.json().success, true);
     });
-    assert.ok(folderTrendsCache.get('ws:1:cozy kitchen'), 'trends/refresh must store workspace-scoped ws:1:<term>');
-    assert.equal(folderTrendsCache.get('cozy kitchen'), undefined, 'trends/refresh must not write unprefixed key');
-    assert.equal(campaignTaxonomyCache.get('ws:1:folder:10:tax'), undefined);
-    assert.equal(keywordTaxonomyCache.get('ws:1:kw:5:tax'), undefined);
-    assert.deepEqual(campaignTaxonomyCache.get('ws:2:folder:20:tax'), { ws: 2 });
+    assert.equal(trendsCache.get('cozy kitchen_US'), undefined, 'trends/refresh must evict stale trendsCache');
+    assert.equal(scopedTaxonomyCache.get('ws:1:folder:10:tax'), undefined);
+    assert.equal(scopedTaxonomyCache.get('ws:1:kw:5:tax'), undefined);
+    assert.deepEqual(scopedTaxonomyCache.get('ws:2:folder:20:tax'), { ws: 2 });
     await probeEdgeCounters();
     assert.deepEqual([ws1TrendsEdge, ws1TaxEdge, ws2TaxEdge], [preTrEdge + 1, preTaxEdge + 1, preWs2Edge]);
 
-    // 2. PATCH /api/folders/:id toggling taxonomy_scope_include_related -> evicts trends & taxonomy (preserving WS2)
+    // 2. PATCH /api/folders/:id toggling taxonomy_scope_include_related -> evicts targeted folder & trends while isolating sibling WS1 folder/keyword & WS2
     await seedTrendsAndTax();
     const [preFTr, preFTax, preFWs2] = [ws1TrendsEdge, ws1TaxEdge, ws2TaxEdge];
     const fPatchRes = await app.inject({
@@ -248,12 +247,14 @@ export async function runTrendsAndTaxonomyCoherenceTests() {
       payload: { taxonomy_scope_include_related: false }
     });
     assert.equal(fPatchRes.statusCode, 200);
-    assert.deepEqual([campaignTaxonomyCache.get('ws:1:folder:10:tax'), keywordTaxonomyCache.get('ws:1:kw:5:tax'), trendsCache.get('cozy kitchen_US')], [undefined, undefined, undefined]);
-    assert.deepEqual(campaignTaxonomyCache.get('ws:2:folder:20:tax'), { ws: 2 });
+    assert.deepEqual([scopedTaxonomyCache.get('ws:1:folder:10:tax'), trendsCache.get('cozy kitchen_US')], [undefined, undefined]);
+    assert.deepEqual(scopedTaxonomyCache.get('ws:1:folder:11:tax'), { ws: 1, f: 11 }, 'Folder-scoped taxonomy toggle must isolate sibling WS1 campaign');
+    assert.deepEqual(scopedTaxonomyCache.get('ws:1:kw:5:tax'), { ws: 1 }, 'Folder-scoped taxonomy toggle must isolate WS1 keyword taxonomy');
+    assert.deepEqual(scopedTaxonomyCache.get('ws:2:folder:20:tax'), { ws: 2 });
     await probeEdgeCounters();
     assert.deepEqual([ws1TrendsEdge, ws1TaxEdge, ws2TaxEdge], [preFTr + 1, preFTax + 1, preFWs2]);
 
-    // 3. PATCH /api/workspaces/settings toggling taxonomy_scope_include_related -> evicts trends & taxonomy (preserving WS2)
+    // 3. PATCH /api/workspaces/settings toggling taxonomy_scope_include_related -> evicts all WS1 trends & taxonomy (preserving WS2)
     await seedTrendsAndTax();
     workspaceSettingsBootstrapCache.set('ws:2:keep', { ok: 2 });
     state.wsTaxIncRel[1] = false;
@@ -263,8 +264,8 @@ export async function runTrendsAndTaxonomyCoherenceTests() {
       payload: { taxonomy_scope_include_related: false }
     });
     assert.equal(wsPatchRes.statusCode, 200);
-    assert.deepEqual([campaignTaxonomyCache.get('ws:1:folder:10:tax'), keywordTaxonomyCache.get('ws:1:kw:5:tax'), trendsCache.get('cozy kitchen_US')], [undefined, undefined, undefined]);
-    assert.deepEqual(campaignTaxonomyCache.get('ws:2:folder:20:tax'), { ws: 2 });
+    assert.deepEqual([scopedTaxonomyCache.get('ws:1:folder:10:tax'), scopedTaxonomyCache.get('ws:1:folder:11:tax'), scopedTaxonomyCache.get('ws:1:kw:5:tax'), trendsCache.get('cozy kitchen_US')], [undefined, undefined, undefined, undefined]);
+    assert.deepEqual(scopedTaxonomyCache.get('ws:2:folder:20:tax'), { ws: 2 });
     assert.deepEqual(workspaceSettingsBootstrapCache.get('ws:2:keep'), { ok: 2 });
     await probeEdgeCounters();
     assert.deepEqual([ws1TrendsEdge, ws1TaxEdge, ws2TaxEdge], [preWsTr + 1, preWsTax + 1, preWs2]);
@@ -277,7 +278,7 @@ export async function runTrendsAndTaxonomyCoherenceTests() {
 
 export async function runZeroStampedeGlobalSavesTests() {
   _resetCacheEpochsForTest();
-  _resetBatchGlobalSavesRateLimit();
+  _resetBatchGlobalSavesRateLimitForTest();
   invalidateWorkspaceCaches(null);
 
   let returningRows = [];
@@ -321,8 +322,8 @@ export async function runZeroStampedeGlobalSavesTests() {
     pinDossierCache.set('ws:1:pin:1001', { saves: 10 });
     pinDossierCache.set('ws:2:pin:1001', { saves: 10 });
     pinDossierCache.set('ws:2:pin:9999', { saves: 99 });
-    keywordTaxonomyCache.set('ws:1:kw:10', { v: 1 });
-    keywordTaxonomyCache.set('ws:2:kw:20', { v: 2 });
+    scopedTaxonomyCache.set('ws:1:kw:10', { v: 1 });
+    scopedTaxonomyCache.set('ws:2:kw:20', { v: 2 });
     await getCachedOrFetch('ws:1:pins:list', async () => ({ v: ++ws1PinsEdge }), 60_000, 60_000);
     await getCachedOrFetch('ws:1:keywords:list', async () => ({ v: ++ws1KwEdge }), 60_000, 60_000);
     await getCachedOrFetch('ws:2:pins:list', async () => ({ v: ++ws2PinsEdge }), 60_000, 60_000);
@@ -343,7 +344,7 @@ export async function runZeroStampedeGlobalSavesTests() {
     });
     await Promise.all(bgPromises.splice(0));
     assert.deepEqual(pinDossierCache.get('ws:1:pin:1001'), { saves: 10 }, '0 increased rows must cause ZERO pinDossierCache churn');
-    assert.deepEqual(keywordTaxonomyCache.get('ws:1:kw:10'), { v: 1 }, '0 increased rows must cause ZERO keyword churn');
+    assert.deepEqual(scopedTaxonomyCache.get('ws:1:kw:10'), { v: 1 }, '0 increased rows must cause ZERO keyword churn');
     assert.deepEqual([getWorkspaceScopeEpoch(1, 'pins'), getWorkspaceScopeEpoch(1, 'keywords')], [pinsEpBefore, kwEpBefore]);
     await getCachedOrFetch('ws:1:pins:list', async () => ({ v: ++ws1PinsEdge }), 60_000, 60_000);
     await getCachedOrFetch('ws:1:keywords:list', async () => ({ v: ++ws1KwEdge }), 60_000, 60_000);
@@ -365,8 +366,8 @@ export async function runZeroStampedeGlobalSavesTests() {
     assert.equal(pinDossierCache.get('ws:1:pin:1001'), undefined);
     assert.equal(pinDossierCache.get('ws:2:pin:1001'), undefined);
     assert.deepEqual(pinDossierCache.get('ws:2:pin:9999'), { saves: 99 });
-    assert.equal(keywordTaxonomyCache.get('ws:1:kw:10'), undefined);
-    assert.deepEqual(keywordTaxonomyCache.get('ws:2:kw:20'), { v: 2 });
+    assert.equal(scopedTaxonomyCache.get('ws:1:kw:10'), undefined);
+    assert.deepEqual(scopedTaxonomyCache.get('ws:2:kw:20'), { v: 2 });
     assert.ok(getWorkspaceScopeEpoch(1, 'pins') > pinsEpBefore && getWorkspaceScopeEpoch(1, 'keywords') > kwEpBefore);
     await getCachedOrFetch('ws:1:pins:list', async () => ({ v: ++ws1PinsEdge }), 60_000, 60_000);
     await getCachedOrFetch('ws:1:keywords:list', async () => ({ v: ++ws1KwEdge }), 60_000, 60_000);

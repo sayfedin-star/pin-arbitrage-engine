@@ -23,8 +23,6 @@ import { runDiscoverySurfacePaths } from './harvester-surfaces.mjs';
 import { runPinHydrationBatch, enrichAndScoreCandidates, hydrateOptInCreators } from './harvester-hydration.mjs';
 import { finalizeHarvestPipeline, recordHarvestPipelineFailure } from './harvester-finalize.mjs';
 
-export { applyWorkspaceExtractionTargetsToSettings };
-
 /**
  * Executes the complete Multi-Surface Newborn Discovery + Hydration + Snowball + Staging Pipeline.
  */

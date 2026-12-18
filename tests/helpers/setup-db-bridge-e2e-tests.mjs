@@ -18,12 +18,17 @@ import path from 'node:path';
 
 import { probePgWireHandshake } from '../../scripts/lib/db-ws-tunnel-client.mjs';
 import {
-  BRIDGE_STATE_KEYS,
-  resolveBridgeActionInputs,
-  writeGitHubState,
   runSetupDbBridgeMain,
   runSetupDbBridgePost
 } from '../../scripts/lib/setup-db-bridge-action.mjs';
+
+const BRIDGE_STATE_KEYS = Object.freeze({
+  daemonPid: 'PAE_BRIDGE_DAEMON_PID',
+  pidFile: 'PAE_BRIDGE_PID_FILE',
+  leaseId: 'PAE_BRIDGE_LEASE_ID',
+  machineId: 'PAE_BRIDGE_MACHINE_ID',
+  apiBaseUrl: 'PAE_BRIDGE_API_BASE_URL'
+});
 import {
   TEST_API_KEY,
   makeTestApp,
@@ -150,32 +155,36 @@ function makeFakeCapsuleCliSource() {
 }
 
 export async function runSetupDbBridgeBehavioralTests() {
-  // 1. Runner uppercase hyphenated INPUT_* precedence -> underscore INPUT_* -> standard env
-  const hyphenWins = resolveBridgeActionInputs({
-    'INPUT_SKIP-WAKEUP': 'true',
-    INPUT_SKIP_WAKEUP: 'false',
-    SKIP_WAKEUP: 'false',
-    'INPUT_SKIP-TUNNEL': 'true',
-    INPUT_SKIP_TUNNEL: 'false',
-    'INPUT_APP-PUBLIC-URL': 'https://hyphen.example.test',
-    INPUT_APP_PUBLIC_URL: 'https://underscore.example.test',
-    APP_PUBLIC_URL: 'https://env.example.test',
-    'INPUT_API-SECRET-KEY': 'sec-hyphen',
-    INPUT_API_SECRET_KEY: 'sec-underscore',
-    'INPUT_DB-HOSTNAME': 'db-hyphen.example.test',
-    INPUT_DB_HOSTNAME: 'db-underscore.example.test',
-    DB_TUNNEL_HOSTNAME: 'db-tunnel-env.example.test',
-    'INPUT_CF-ACCESS-CLIENT-ID': 'cf-id-hyphen',
-    'INPUT_CF-ACCESS-CLIENT-SECRET': 'cf-sec-hyphen',
-    'INPUT_INSTABOX-API-KEY': 'ibk-hyphen',
-    'INPUT_MACHINE-ID': 'm-hyphen',
-    'INPUT_LEASE-LABEL': 'stage0-hyphen',
-    'INPUT_SHARD-INDEX': '0',
-    INPUT_SHARD_INDEX: '5',
-    SHARD_INDEX: '9',
-    DATABASE_URL: 'postgresql://pg:pw@127.0.0.1:5432/db'
+  // 1. Runner uppercase hyphenated INPUT_* precedence -> underscore INPUT_* -> standard env via runSetupDbBridgeMain
+  const hyphenMain = await runSetupDbBridgeMain({
+    env: {
+      'INPUT_SKIP-WAKEUP': 'true',
+      INPUT_SKIP_WAKEUP: 'false',
+      SKIP_WAKEUP: 'false',
+      'INPUT_SKIP-TUNNEL': 'true',
+      INPUT_SKIP_TUNNEL: 'false',
+      'INPUT_APP-PUBLIC-URL': 'https://hyphen.example.test',
+      INPUT_APP_PUBLIC_URL: 'https://underscore.example.test',
+      APP_PUBLIC_URL: 'https://env.example.test',
+      'INPUT_API-SECRET-KEY': 'sec-hyphen',
+      INPUT_API_SECRET_KEY: 'sec-underscore',
+      'INPUT_DB-HOSTNAME': 'db-hyphen.example.test',
+      INPUT_DB_HOSTNAME: 'db-underscore.example.test',
+      DB_TUNNEL_HOSTNAME: 'db-tunnel-env.example.test',
+      'INPUT_CF-ACCESS-CLIENT-ID': 'cf-id-hyphen',
+      'INPUT_CF-ACCESS-CLIENT-SECRET': 'cf-sec-hyphen',
+      'INPUT_INSTABOX-API-KEY': 'ibk-hyphen',
+      'INPUT_MACHINE-ID': 'm-hyphen',
+      'INPUT_LEASE-LABEL': 'stage0-hyphen',
+      'INPUT_SHARD-INDEX': '0',
+      INPUT_SHARD_INDEX: '5',
+      SHARD_INDEX: '9',
+      DATABASE_URL: 'postgresql://pg:pw@127.0.0.1:5432/db'
+    },
+    ensureBinaryFn: async () => ({}),
+    logger: silentLogger
   });
-  assert.deepEqual(hyphenWins, {
+  assert.deepEqual(hyphenMain.inputs, {
     skipWakeup: true,
     skipTunnel: true,
     appPublicUrl: 'https://hyphen.example.test',
@@ -191,30 +200,42 @@ export async function runSetupDbBridgeBehavioralTests() {
     apiBaseUrl: ''
   });
 
-  const underscoreFallback = resolveBridgeActionInputs({
-    'INPUT_DB-HOSTNAME': '',
-    INPUT_DB_HOSTNAME: 'db-under.example.test',
-    DB_TUNNEL_HOSTNAME: 'db-env.example.test',
-    INPUT_SKIP_WAKEUP: 'true',
-    INPUT_SHARD_INDEX: '7',
-    INPUT_APP_PUBLIC_URL: 'https://under.example.test'
-  });
+  const underscoreFallback = (await runSetupDbBridgeMain({
+    env: {
+      'INPUT_DB-HOSTNAME': '',
+      INPUT_DB_HOSTNAME: 'db-under.example.test',
+      DB_TUNNEL_HOSTNAME: 'db-env.example.test',
+      'INPUT_SKIP-TUNNEL': 'true',
+      INPUT_SKIP_WAKEUP: 'true',
+      'INPUT_SHARD-INDEX': '',
+      INPUT_SHARD_INDEX: '7',
+      INPUT_APP_PUBLIC_URL: 'https://under.example.test'
+    },
+    ensureBinaryFn: async () => ({}),
+    logger: silentLogger
+  })).inputs;
   assert.deepEqual([underscoreFallback.dbHostname, underscoreFallback.skipWakeup, underscoreFallback.appPublicUrl, underscoreFallback.shardIndex], [
     'db-under.example.test', true, 'https://under.example.test', '7'
   ]);
 
-  const envFallback = resolveBridgeActionInputs({
-    DB_TUNNEL_HOSTNAME: 'db-tun-env.example.test',
-    APP_PUBLIC_URL: 'https://env-only.example.test',
-    API_SECRET_KEY: 'env-key',
-    CF_ACCESS_CLIENT_ID: 'env-cf-id',
-    CF_ACCESS_CLIENT_SECRET: 'env-cf-sec',
-    INSTABOX_API_KEY: 'env-ib-key',
-    INSTABOX_MACHINE_ID: 'm-env-only',
-    SHARD_INDEX: '12',
-    GITHUB_WORKFLOW: 'Daily Pulse',
-    GITHUB_JOB: 'dispatch'
-  });
+  const envFallback = (await runSetupDbBridgeMain({
+    env: {
+      'INPUT_SKIP-TUNNEL': 'true',
+      'INPUT_SKIP-WAKEUP': 'true',
+      DB_TUNNEL_HOSTNAME: 'db-tun-env.example.test',
+      APP_PUBLIC_URL: 'https://env-only.example.test',
+      API_SECRET_KEY: 'env-key',
+      CF_ACCESS_CLIENT_ID: 'env-cf-id',
+      CF_ACCESS_CLIENT_SECRET: 'env-cf-sec',
+      INSTABOX_API_KEY: 'env-ib-key',
+      INSTABOX_MACHINE_ID: 'm-env-only',
+      SHARD_INDEX: '12',
+      GITHUB_WORKFLOW: 'Daily Pulse',
+      GITHUB_JOB: 'dispatch'
+    },
+    ensureBinaryFn: async () => ({}),
+    logger: silentLogger
+  })).inputs;
   assert.deepEqual(
     [envFallback.dbHostname, envFallback.appPublicUrl, envFallback.apiSecretKey, envFallback.cfAccessClientId, envFallback.instaboxApiKey, envFallback.machineId, envFallback.leaseLabel, envFallback.shardIndex],
     ['db-tun-env.example.test', 'https://env-only.example.test', 'env-key', 'env-cf-id', 'env-ib-key', 'm-env-only', 'Daily-Pulse-dispatch', '12']
@@ -222,16 +243,11 @@ export async function runSetupDbBridgeBehavioralTests() {
 
   // 2. Direct Tier 1 (cloudflared via ensureCloudflaredBinary + GITHUB_PATH) & post cleanup (already-exited PID safe)
   await withTempSyntheticRepo('pae-bridge-tier1-', {}, async (tmpDir) => {
-    const stateFile = path.join(tmpDir, 'github.state');
     const ghPathFile = path.join(tmpDir, 'github.path');
     const pidFile = path.join(tmpDir, 't1.pid');
     const logFile = path.join(tmpDir, 't1.log');
     const sampleBin = Buffer.from('#!/bin/sh\necho cf-ok\n', 'utf8');
     const sampleSha = sha256Hex(sampleBin);
-
-    assert.equal(writeGitHubState(stateFile, { MULTILINE_TEST: 'a\nb' }), true);
-    const parsedMulti = parseGitHubStateToEnv(await readTempFileText(stateFile));
-    assert.equal(parsedMulti.STATE_MULTILINE_TEST, 'a\nb');
 
     const t1StateFile = path.join(tmpDir, 'tier1.state');
     let spawnedCmd = '';

@@ -25,7 +25,6 @@ import {
   runNewbornFleetDispatch
 } from '../../scripts/lib/newborn-fleet-dispatch.mjs';
 import {
-  AimdConcurrencyController,
   globalPinterestCircuitBreaker,
   globalTrendsCircuitBreaker,
   globalPinterestApiCircuitBreaker,
@@ -34,7 +33,6 @@ import {
 import { normalizeCandidateForMasterIngest } from '../../src/modules/keywords/campaign-enrollment.mjs';
 import { prepareBatchIngestionPayload } from '../../src/modules/pins/ingest-normalizer.mjs';
 import {
-  PinterestCircuitBreaker,
   globalPidgetsCircuitBreaker
 } from '../../src/core/pinterest/client.mjs';
 import {
@@ -85,23 +83,23 @@ export async function runNewbornCookieRouterAndAimdTests() {
 
     // 2. HTTP 401 -> immediate cookie_health='expired' without tripping breaker
     const sql401 = createMockSql(() => []);
-    const breaker401 = new PinterestCircuitBreaker({ failureThreshold: 1, baseCooldownMs: 60_000 });
+    globalPinterestCircuitBreaker.reset();
     const router401 = new NewbornCookieRouter({
       rawCookie: '_pinterest_sess=vaultTok401; csrftoken=csrf401; _auth=1',
-      sql: sql401, workspaceId: 2, cookieSource: 'workspace:2', discoveryBreaker: breaker401, dispatcher: null,
+      sql: sql401, workspaceId: 2, cookieSource: 'workspace:2', discoveryBreaker: globalPinterestCircuitBreaker, dispatcher: null,
       fetchImpl: async () => new Response('Unauthorized', { status: 401 })
     });
     const res401 = await router401.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
     assert.equal(res401.status, 401);
-    assert.equal(breaker401.getState().state, 'CLOSED');
+    assert.equal(globalPinterestCircuitBreaker.getState().state, 'CLOSED');
     assert.ok(sql401.calls.some((c) => /UPDATE\s+workspace_settings/i.test(c.sql) && /cookie_health\s*=\s*'expired'/i.test(c.sql) && c.values.includes(2)));
 
     // 3. 3 consecutive 412s -> expired on 3rd without tripping breaker
     const sql412 = createMockSql(() => []);
-    const breaker412 = new PinterestCircuitBreaker({ failureThreshold: 1, baseCooldownMs: 60_000 });
+    globalPinterestCircuitBreaker.reset();
     const router412 = new NewbornCookieRouter({
       rawCookie: '_pinterest_sess=vaultTok412; csrftoken=csrf412; _auth=1',
-      sql: sql412, workspaceId: 3, cookieSource: 'workspace:3', discoveryBreaker: breaker412, dispatcher: null,
+      sql: sql412, workspaceId: 3, cookieSource: 'workspace:3', discoveryBreaker: globalPinterestCircuitBreaker, dispatcher: null,
       fetchImpl: async () => new Response('Precondition Failed', { status: 412 })
     });
     const hasExpired412 = () => sql412.calls.some((c) => /UPDATE\s+workspace_settings/i.test(c.sql) && /cookie_health\s*=\s*'expired'/i.test(c.sql) && c.values.includes(3));
@@ -111,14 +109,15 @@ export async function runNewbornCookieRouterAndAimdTests() {
     assert.equal(hasExpired412(), false);
     await router412.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
     assert.equal(hasExpired412(), true);
-    assert.equal(breaker412.getState().state, 'CLOSED');
+    assert.equal(globalPinterestCircuitBreaker.getState().state, 'CLOSED');
 
     // 4. Verified 200 auth -> untested->valid once
     const sqlValid = createMockSql(() => []);
+    globalPinterestCircuitBreaker.reset();
     const routerValid = new NewbornCookieRouter({
       rawCookie: '_pinterest_sess=vaultTok200; csrftoken=csrf200; _auth=1',
       sql: sqlValid, workspaceId: 4, cookieSource: 'workspace:4',
-      discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 3, baseCooldownMs: 60_000 }),
+      discoveryBreaker: globalPinterestCircuitBreaker,
       dispatcher: null,
       fetchImpl: async () => new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
     });
@@ -156,16 +155,16 @@ export async function runNewbornCookieRouterAndAimdTests() {
     const prepared = prepareBatchIngestionPayload([normalized], { pillar: 'newborn' });
     assert.equal(prepared.rows[0].root_age_verified, true);
 
-    const routerAimd = new AimdConcurrencyController();
-    routerAimd.recordFailure('www.pinterest.com', 429);
-    const limit = routerAimd.getLimit('www.pinterest.com');
+    globalPinterestAimdController.reset();
+    globalPinterestAimdController.recordFailure('www.pinterest.com', 429);
+    const limit = globalPinterestAimdController.getLimit('www.pinterest.com');
     assert.equal(limit, 2);
 
     let inFlight = 0;
     let peakInFlight = 0;
     const gatedRouter = new NewbornCookieRouter({
-      rawCookie: '', aimdController: routerAimd,
-      discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 }),
+      rawCookie: '', aimdController: globalPinterestAimdController,
+      discoveryBreaker: globalPinterestCircuitBreaker,
       dispatcher: null,
       fetchImpl: async () => {
         inFlight += 1;
@@ -180,7 +179,7 @@ export async function runNewbornCookieRouterAndAimdTests() {
     );
     assert.equal(results.every((r) => r.ok === true), true);
     assert.ok(peakInFlight >= 1 && peakInFlight <= limit);
-    assert.equal(routerAimd.getSnapshot()['www.pinterest.com'].inFlight, 0);
+    assert.equal(globalPinterestAimdController.getSnapshot()['www.pinterest.com'].inFlight, 0);
   } finally {
     globalPinterestCircuitBreaker.reset();
     globalPidgetsCircuitBreaker.reset();

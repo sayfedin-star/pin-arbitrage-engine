@@ -83,7 +83,6 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       COALESCE(cs.unique_pins_count, 0) AS total_unique_pins,
       COALESCE(cs.active_pins_count, 0) AS active_pins_count,
       COALESCE(cs.vault_pins_count, 0) AS vault_pins_count,
-      COALESCE(cs.tracked_only_pins_count, 0) AS tracked_only_pins_count,
       COALESCE(cs.discovered_creator_count, 0) AS discovered_creator_count,
       ${selectTailSql}
     FROM keyword_folders f

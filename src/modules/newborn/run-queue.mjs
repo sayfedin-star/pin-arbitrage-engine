@@ -27,10 +27,7 @@ import {
   inMemoryRunProgressCache,
   activeRunAbortControllers,
   setInMemoryRunProgress,
-  NewbornRunQueue,
   newbornBackgroundQueue,
-  getInMemoryRunProgress,
-  clearNewbornInflightRunsForTest,
   buildNewbornDedupeKey,
   assertClusterInWorkspace
 } from './run-queue-state.mjs';
@@ -41,15 +38,6 @@ import {
 } from './run-queue-fleet.mjs';
 
 export {
-  inflightNewbornRuns,
-  inMemoryRunProgressCache,
-  activeRunAbortControllers,
-  setInMemoryRunProgress,
-  NewbornRunQueue,
-  newbornBackgroundQueue,
-  getInMemoryRunProgress,
-  clearNewbornInflightRunsForTest,
-  buildNewbornDedupeKey,
   getNewbornRunById,
   cancelNewbornRun,
   createFleetBackedNewbornRun

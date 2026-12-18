@@ -7,7 +7,6 @@
  */
 
 import { clampSerpTopN } from '../../lib/validators.mjs';
-import { runInTx } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
@@ -15,8 +14,6 @@ import {
   getWorkspaceSettingsBundle,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
-import { updateKeywordNewbornCadenceOverride } from '../newborn/cadence-store.mjs';
-import { assertKeywordInWorkspace } from './displaced-and-tombstones.mjs';
 
 const MIN_SERP_QUOTA = 5;
 const MAX_SERP_QUOTA = 2000;
@@ -126,102 +123,6 @@ export async function getAppSettings(
     pin_graph_rules: pinGraphRules,
     has_pinterest_cookie: Boolean(cookieState?.hasCookie)
   };
-}
-
-/**
- * Updates workspace-scoped keyword SERP quota (`keyword_folder_items.serp_top_n`)
- * and atomically demotes excess active auth ranks for `(workspace_id, keyword_id)` to Displaced Vault.
- */
-export async function updateKeywordSettings(sql, keywordId, settings = {}, options = {}) {
-  const kid = Number(keywordId);
-  if (!kid) throw new Error('Valid keyword ID is required');
-  const rawWorkspaceId = options?.workspaceId ?? settings?.workspaceId ?? settings?.workspace_id ?? null;
-  const wid = parsePositiveWorkspaceId(rawWorkspaceId) || DEFAULT_WORKSPACE_ID;
-  if (rawWorkspaceId !== null && rawWorkspaceId !== undefined) {
-    await assertKeywordInWorkspace(sql, kid, wid);
-  }
-  const hasExplicitSerpTopN = settings.serp_top_n !== undefined && settings.serp_top_n !== null && settings.serp_top_n !== '';
-  const clearSerpTopN = Object.prototype.hasOwnProperty.call(settings, 'serp_top_n') && settings.serp_top_n === null;
-  const hasExplicitPins = settings.target_pin_count !== undefined && settings.target_pin_count !== null && settings.target_pin_count !== '';
-  if (hasExplicitSerpTopN && typeof settings.serp_top_n !== 'number' && typeof settings.serp_top_n !== 'string') {
-    throw Object.assign(new Error('serp_top_n must be a positive number.'), { status: 400, statusCode: 400 });
-  }
-  if (hasExplicitPins && typeof settings.target_pin_count !== 'number' && typeof settings.target_pin_count !== 'string') {
-    throw Object.assign(new Error('target_pin_count must be a positive number.'), { status: 400, statusCode: 400 });
-  }
-  const pinCount = hasExplicitSerpTopN
-    ? clampSerpTopN(settings.serp_top_n, DEFAULT_SERP_QUOTA)
-    : (hasExplicitPins ? clampSerpTopN(settings.target_pin_count, DEFAULT_SERP_QUOTA) : null);
-
-  const hasCadenceOverride = Object.prototype.hasOwnProperty.call(settings, 'newborn_cadence_override_days') || settings.reset_newborn_cadence_override_days === true;
-  const rawCadenceOverride = settings.reset_newborn_cadence_override_days === true ? null : settings.newborn_cadence_override_days;
-  const targetFolderId = Number.isInteger(Number(settings.folder_id ?? options?.folderId)) && Number(settings.folder_id ?? options?.folderId) > 0
-    ? Number(settings.folder_id ?? options?.folderId)
-    : null;
-
-  return await runInTx(sql, async (tx) => {
-    if (pinCount !== null) {
-      await tx`
-        UPDATE keyword_folder_items
-        SET serp_top_n = ${pinCount}
-        WHERE workspace_id = ${wid} AND keyword_id = ${kid};
-      `;
-      await tx`
-        UPDATE keyword_serp_positions ksp
-        SET
-          last_known_rank = CASE WHEN ksp.rank_position > ${pinCount} THEN COALESCE(ksp.rank_position, ksp.last_known_rank) ELSE ksp.last_known_rank END,
-          rank_position = CASE WHEN ksp.rank_position > ${pinCount} THEN NULL ELSE ksp.rank_position END,
-          last_known_guest_rank = CASE WHEN ksp.guest_rank_position > ${pinCount} THEN COALESCE(ksp.guest_rank_position, ksp.last_known_guest_rank) ELSE ksp.last_known_guest_rank END,
-          guest_rank_position = CASE WHEN ksp.guest_rank_position > ${pinCount} THEN NULL ELSE ksp.guest_rank_position END,
-          is_displaced = (
-            (CASE WHEN ksp.rank_position > ${pinCount} THEN NULL ELSE ksp.rank_position END) IS NULL
-            AND (CASE WHEN ksp.guest_rank_position > ${pinCount} THEN NULL ELSE ksp.guest_rank_position END) IS NULL
-          ),
-          displaced_date = CASE
-            WHEN (CASE WHEN ksp.rank_position > ${pinCount} THEN NULL ELSE ksp.rank_position END) IS NULL
-             AND (CASE WHEN ksp.guest_rank_position > ${pinCount} THEN NULL ELSE ksp.guest_rank_position END) IS NULL
-            THEN COALESCE(ksp.displaced_date, NOW())
-            ELSE NULL
-          END,
-          updated_at = NOW()
-        WHERE ksp.workspace_id = ${wid}
-          AND ksp.keyword_id = ${kid}
-          AND ksp.is_displaced = FALSE
-          AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position > ${pinCount})
-            OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position > ${pinCount}));
-      `;
-    } else if (clearSerpTopN) {
-      await tx`
-        UPDATE keyword_folder_items
-        SET serp_top_n = NULL
-        WHERE workspace_id = ${wid} AND keyword_id = ${kid};
-      `;
-    }
-    let cadenceRes = null;
-    if (hasCadenceOverride) {
-      cadenceRes = await updateKeywordNewbornCadenceOverride(tx, {
-        workspaceId: wid,
-        keywordId: kid,
-        folderId: targetFolderId,
-        cadenceDays: rawCadenceOverride
-      });
-    }
-    const [row] = await tx`
-      SELECT id, keyword, canonical_keyword, category
-      FROM tracked_keywords
-      WHERE id = ${kid}
-      LIMIT 1;
-    `;
-    const resolvedTopN = clearSerpTopN ? null : (pinCount ?? DEFAULT_SERP_QUOTA);
-    return row
-      ? {
-        ...row,
-        serp_top_n: resolvedTopN,
-        target_pin_count: resolvedTopN ?? DEFAULT_SERP_QUOTA,
-        ...(cadenceRes ? { newborn_cadence_override_days: cadenceRes.newborn_cadence_override_days } : {})
-      }
-      : null;
-  });
 }
 
 export { batchRegisterKeywords, resolveKeywordBySlug } from './keyword-registration.mjs';

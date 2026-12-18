@@ -34,13 +34,10 @@ import {
 } from './dossier-blueprint-queries.mjs';
 import { consolidateDomainPins } from './dossier-blueprint-aggregators.mjs';
 import {
-  detectMarketingAngle,
   buildVisualDnaProfile,
   buildMoneyUrlsAndFinalizePins,
   buildKeywordMonopolyMatrix
 } from './dossier-blueprint-matrices.mjs';
-
-export { detectMarketingAngle };
 
 function sanitizeDossierAdInfo(adInfo, isOrganicVault) {
   if (isOrganicVault || !adInfo || typeof adInfo !== 'object') return adInfo;

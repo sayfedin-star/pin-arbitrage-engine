@@ -18,7 +18,6 @@ import {
   buildCanonicalTombstoneMetadata,
   normalizeAnnotationTagForGin,
   visualAnnotationHasTagGinSql,
-  RAW_JSONB_ANNOTATION_TERMS_SQL,
   rawJsonbAnnotationTermsSql
 } from '../src/lib/live-pin-sql.mjs';
 import {
@@ -27,10 +26,7 @@ import {
 } from '../src/domain/interest-slug.mjs';
 import {
   IMAGE_SIG_RE,
-  EXTERNAL_FQDN_REGEX_SOURCE,
-  BLOCKED_TLD_REGEX_SOURCE,
   PINTEREST_INTERNAL_REGEX_SOURCE,
-  PLACEHOLDER_DOMAIN_LIST,
   extractCandidateHostname,
   normalizeCleanDomain,
   normalizeExternalDomain,
@@ -161,20 +157,19 @@ describe('63A. Live-Pin Tombstone & Raw JSONB Annotation SSOT (src/lib/live-pin-
 
   it('builds safe raw JSONB annotation SQL extractor ignoring non-string primitives with zero HTML pre-decoding', () => {
     const mockSql = createMockSql(() => []);
-    const rawSql = RAW_JSONB_ANNOTATION_TERMS_SQL();
+    const customFrag = rawJsonbAnnotationTermsSql(mockSql, 'p.tags');
+    const rawSql = customFrag.text;
     assert.ok(rawSql.includes("WHEN jsonb_typeof(elem) = 'string' THEN elem #>> '{}'"));
     assert.ok(rawSql.includes("WHEN jsonb_typeof(elem) = 'object' AND jsonb_typeof(elem->'name') = 'string' THEN elem->>'name'"));
     assert.ok(rawSql.includes("ELSE NULL END AS term"));
-    assert.ok(rawSql.includes("jsonb_array_elements(CASE WHEN jsonb_typeof(ump.visual_annotations) = 'array' THEN ump.visual_annotations ELSE '[]'::jsonb END) AS elem"));
+    assert.ok(rawSql.includes("jsonb_array_elements(CASE WHEN jsonb_typeof(p.tags) = 'array' THEN p.tags ELSE '[]'::jsonb END) AS elem"));
     assert.equal(rawSql.includes('&amp;'), false);
 
-    const customFrag = rawJsonbAnnotationTermsSql(mockSql, 'p.tags');
-    assert.ok(customFrag.text.includes('jsonb_typeof(p.tags)'));
     const fallbackFrag = rawJsonbAnnotationTermsSql(null, 'p.tags');
     assert.equal(fallbackFrag.__sqlFrag, true);
-    assert.equal(fallbackFrag.toString(), RAW_JSONB_ANNOTATION_TERMS_SQL('p.tags'));
+    assert.equal(fallbackFrag.toString(), rawSql);
     for (const badCol of ['', 'ump.visual_annotations; DROP TABLE x', 'ump.a -- x', '1bad']) {
-      assert.throws(() => RAW_JSONB_ANNOTATION_TERMS_SQL(badCol), TypeError);
+      assert.throws(() => rawJsonbAnnotationTermsSql(mockSql, badCol), TypeError);
     }
   });
 
@@ -349,8 +344,8 @@ describe('63C. Unified External FQDN + IDN Punycode Domain SSOT (Owner Override 
     const whereComposed = eligibleExternalDomainWhereSql(canonExpr);
     for (const w of [whereCol, whereComposed]) {
       assert.ok(w.includes('LENGTH(') && w.includes('<= 253'));
-      assert.ok(w.includes(EXTERNAL_FQDN_REGEX_SOURCE));
-      assert.ok(w.includes(BLOCKED_TLD_REGEX_SOURCE));
+      assert.ok(w.includes('~'));
+      assert.ok(w.includes('~*'));
       assert.ok(w.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
       assert.ok(w.includes("'uploaded by user'"));
     }
@@ -365,15 +360,14 @@ describe('63C. Unified External FQDN + IDN Punycode Domain SSOT (Owner Override 
     assert.ok(whereFrag.text.includes("SPLIT_PART(sed.domain, '.', -1) = ANY($3::text[])"));
     assert.ok(whereFrag.text.includes('sed.domain ~* $4'));
     assert.ok(whereFrag.text.includes('sed.domain ~* $5'));
-    assert.deepEqual(whereFrag.values, [
-      PLACEHOLDER_DOMAIN_LIST,
-      EXTERNAL_FQDN_REGEX_SOURCE,
-      ['local', 'internal', 'lan', 'home', 'corp', 'test', 'example', 'invalid', 'arpa', 'onion', 'localhost'],
-      BLOCKED_TLD_REGEX_SOURCE,
-      PINTEREST_INTERNAL_DOMAIN_SQL_REGEX
-    ]);
-    assert.equal(whereFrag.text.includes(EXTERNAL_FQDN_REGEX_SOURCE), false);
-    assert.equal(whereFrag.text.includes(BLOCKED_TLD_REGEX_SOURCE), false);
+    assert.ok(Array.isArray(whereFrag.values[0]) && whereFrag.values[0].includes('uploaded by user') && whereFrag.values[0].includes('organic'));
+    assert.equal(new RegExp(whereFrag.values[1]).test('example.com'), true);
+    assert.equal(new RegExp(whereFrag.values[1]).test('my_blog.com'), false);
+    assert.deepEqual(whereFrag.values[2], ['local', 'internal', 'lan', 'home', 'corp', 'test', 'example', 'invalid', 'arpa', 'onion', 'localhost']);
+    assert.equal(new RegExp(whereFrag.values[3], 'i').test('foo.local'), true);
+    assert.equal(whereFrag.values[4], PINTEREST_INTERNAL_DOMAIN_SQL_REGEX);
+    assert.equal(whereFrag.text.includes(whereFrag.values[1]), false);
+    assert.equal(whereFrag.text.includes(whereFrag.values[3]), false);
     assert.equal(whereFrag.text.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX), false);
     assert.equal(nullCanon.__sqlFrag, true);
     assert.equal(nullCanon.toString(), canonExpr);

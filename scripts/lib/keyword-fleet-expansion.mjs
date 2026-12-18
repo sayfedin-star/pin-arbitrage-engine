@@ -22,7 +22,7 @@ import {
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../../src/lib/ci-redaction.mjs';
 
-export async function runStage0KeywordExpansions(
+async function runStage0KeywordExpansions(
   sql,
   { keywords = [], workspaceId = null, folderId = null, country = 'US', force = false } = {}
 ) {

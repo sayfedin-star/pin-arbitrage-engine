@@ -23,23 +23,12 @@ import {
 } from '../http/security-and-response.mjs';
 import { pinDossierCache } from '../lib/cache-registry.mjs';
 import {
-  BATCH_GLOBAL_SAVES_MAX_KEYS,
-  _resetBatchGlobalSavesRateLimit,
-  _getBatchGlobalSavesRateStoreStats,
   verifySameOriginBrowserOrApiRequest,
   enforceBatchGlobalSavesRateLimit,
   queryDbCachedUrlGlobalSaves,
   persistUrlGlobalSavesWriteBack,
   reconcileArticleUrlGlobalSaves
 } from './urls-global-saves-guards.mjs';
-
-export {
-  BATCH_GLOBAL_SAVES_MAX_KEYS,
-  _resetBatchGlobalSavesRateLimit,
-  _getBatchGlobalSavesRateStoreStats,
-  verifySameOriginBrowserOrApiRequest,
-  enforceBatchGlobalSavesRateLimit
-};
 
 /**
  * Native Fastify plugin registering `GET /api/urls/global-saves` and `POST /api/urls/batch-global-saves`.

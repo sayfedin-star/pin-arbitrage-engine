@@ -24,9 +24,8 @@ import {
 } from '../http/security-and-response.mjs';
 import { matchesIfNoneMatch } from '../http/conditional-cache.mjs';
 import { resolveAndAttachSsrBootstrap } from './ssr-bootstrap.mjs';
-import { PAE_SHELL_BUF, PAE_SHELL_ETAG, PAE_SHELL_VERSION } from '../ui/shell-asset.mjs';
+import { PAE_SHELL_BUF, PAE_SHELL_ETAG, PAE_SHELL_VERSION, getVendorAsset } from '../ui/shell-asset.mjs';
 import { getClientJsAsset } from '../ui/client-assets.mjs';
-import { getVendorAsset } from '../ui/vendor-assets.mjs';
 
 const CLIENT_JS_FILE_RE = /^([a-z0-9-]+)\.js$/i;
 const FAVICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0f172a"/><circle cx="16" cy="13" r="4.5" fill="none" stroke="#ffffff" stroke-width="2.2"/><path d="M16 17.5V25M12 21h8" stroke="#94a3b8" stroke-width="2" stroke-linecap="round"/></svg>';

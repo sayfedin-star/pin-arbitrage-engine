@@ -36,7 +36,6 @@ import {
 
 export {
   loadDotEnvIfPresent,
-  bootstrapUndiciKeepAliveDispatcher,
   DEFAULT_FLEET_WORKER_TOTAL,
   COMPACT_MATRIX_BYTE_THRESHOLD,
   shouldUseCompactMatrix,

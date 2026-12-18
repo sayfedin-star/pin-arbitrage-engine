@@ -11,11 +11,12 @@ import assert from 'node:assert/strict';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
-import { clearInterestVolumeCaches, fetchPinterestTrends, fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-service.mjs';
+import { fetchPinterestTrends, fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-service.mjs';
+import { clearInterestVolumeCachesForTest } from '../src/modules/keywords/trends-interest.mjs';
 import { sanitizePopularPinsList } from '../src/modules/keywords/trends-popular-pins.mjs';
 import { listKeywordPromotedPins, listFolderPromotedPins } from '../src/modules/keywords/serp-promoted-store.mjs';
 import { getKeywordSERPComparison } from '../src/modules/keywords/serp-dossier-service.mjs';
-import { runStage0KeywordExpansions } from '../scripts/lib/keyword-fleet-expansion.mjs';
+import { runStage1ExpansionSlice } from '../scripts/lib/keyword-fleet-expansion.mjs';
 import { createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
@@ -296,7 +297,7 @@ describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extra
 
 describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted Ads has_dossier Symmetry', () => {
   it('heals empty cached collage_images via Zero-Cookie term_images, back-syncs fresh volume, and enables includeCollage in fleet', async () => {
-    clearInterestVolumeCaches();
+    clearInterestVolumeCachesForTest();
     const writes = [];
     const sql = createMockSql((q, vals) => {
       if (/FROM trends_cache/i.test(q) && vals[0] === 'term_trends') {
@@ -343,7 +344,7 @@ describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted 
       if (String(url).includes('term_images')) return okJson({ 'fleet lunch': ['https://i.pinimg.com/236x/11/22/33/f.jpg'] });
       if (String(url).includes('trends.pinterest.com')) return okJson([{ term: 'fleet lunch', counts: [50, 75] }]);
       return okJson({ resource_response: { data: {} } });
-    }, () => runStage0KeywordExpansions(sql, { keywords: [{ id: 1, keyword: 'fleet lunch' }], workspaceId: 1, force: true }));
+    }, () => runStage1ExpansionSlice(sql, { expansionKeywords: [{ id: 1, keyword: 'fleet lunch' }], workspaceId: 1, force: true }));
     assert.ok(fleetUrls.some((u) => u.includes('trends.pinterest.com/term_images/')), 'Fleet Stage-0 must fetch term_images (includeCollage: true)');
 
     const popDirect = await fetchPinterestTrendsPopularPins(null, 'fleet lunch', 'US', true, {

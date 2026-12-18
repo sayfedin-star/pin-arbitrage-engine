@@ -15,18 +15,17 @@ import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '.
 import { buildRichPinMetadataPayload } from '../src/domain/pin-intelligence-meta.mjs';
 import { extractCreationMethodAndMedia } from '../src/core/pinterest/pin-formatter-helpers.mjs';
 import { prepareBatchIngestionPayload } from '../src/modules/pins/ingest-normalizer.mjs';
-import { synthesizeCanonicalMasterRecord } from '../src/modules/pins/dossier-normalizers.mjs';
 import { buildUnifiedDossier } from '../src/modules/pins/dossier-builder.mjs';
 import {
   buildPinCategoryRows,
   computePinTaxonomySummaryStats
 } from '../src/modules/pins/dossier-taxonomy.mjs';
-import { fetchPinterestInterestTaxonomyOutcome, clearInterestVolumeCaches } from '../src/modules/keywords/trends-interest.mjs';
+import { fetchPinterestInterestTaxonomyOutcome, clearInterestVolumeCachesForTest } from '../src/modules/keywords/trends-interest.mjs';
 import { resolveCanonicalMediaFormat } from '../src/modules/keywords/folders-crossover-helpers.mjs';
 import { formatDisplacedPinRow } from '../src/modules/keywords/displaced-helpers.mjs';
 import { normalizeSurfaceCandidatePin } from '../src/modules/newborn/surface-normalizers.mjs';
 import { classifyPinProvenance } from '../src/modules/newborn/intelligence.mjs';
-import { HTML_HEADERS } from '../src/http/security-and-response.mjs';
+import { buildPageHtmlHeaders } from '../src/http/security-and-response.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { renderPinRowTemplate } from '../src/ui/pin-row.mjs';
@@ -172,11 +171,6 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
     assert.equal(batch.rows[0].is_video, false);
     assert.notEqual(batch.rows[0].creation_method, 'idea_pin');
     assert.equal(batch.rows[0].metadata.format, 'STANDARD IMAGE');
-
-    const synth = synthesizeCanonicalMasterRecord({ pin: { ...blogWithStory, is_linkless: false, clean_domain: 'bakingblog.com', destination_url: 'https://bakingblog.com/cookies', metadata: { format: 'IDEA PIN', creation_method: 'idea_pin' } } });
-    assert.equal(synth.is_idea_pin, false);
-    assert.equal(synth.is_video, false);
-    assert.equal(synth.metadata.format, 'STANDARD IMAGE');
 
     const dossier = buildUnifiedDossier({
       pin: { ...blogWithStory, is_linkless: false, clean_domain: 'bakingblog.com', destination_url: 'https://bakingblog.com/cookies', save_count: 120, metadata: { format: 'IDEA PIN', creation_method: 'idea_pin' } },
@@ -333,7 +327,7 @@ describe('53.3 — Pin Dossier Flat Taxonomy Rows, Standalone Badge & Honest Nul
   });
 
   it('emits Standalone badge metadata on Christmas Cookies 2026 and honest null volume vs explicit 0', async () => {
-    clearInterestVolumeCaches();
+    clearInterestVolumeCachesForTest();
     await withMockedGlobalFetch(async (url) => {
       const u = String(url);
       if (u.includes('easy-xmas-cookies')) {
@@ -376,7 +370,7 @@ describe('53.3 — Pin Dossier Flat Taxonomy Rows, Standalone Badge & Honest Nul
 
 describe('53.4 — Cloudflare RUM CSP', () => {
   it('permits Cloudflare RUM origins in CSP while preserving strict self-first directives', () => {
-    const csp = String(HTML_HEADERS['Content-Security-Policy'] || '');
+    const csp = String(buildPageHtmlHeaders()['Content-Security-Policy'] || '');
     assert.match(csp, /script-src 'self' 'unsafe-inline' 'unsafe-eval' https:\/\/static\.cloudflareinsights\.com;/);
     assert.match(csp, /connect-src 'self' https:\/\/cloudflareinsights\.com https:\/\/static\.cloudflareinsights\.com;/);
     assert.equal(csp.includes('cdn.tailwindcss.com'), false);

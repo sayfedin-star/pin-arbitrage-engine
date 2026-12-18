@@ -22,18 +22,20 @@ import {
 import { executeDualSerpPasses } from '../src/modules/keywords/serp-crawler-dual.mjs';
 import {
   POST_CRAWL_FANOUT_PATH,
-  FANOUT_COALESCE_WINDOW_MS,
   executePostCrawlFanout,
   _resetFanoutBurstWindowForTest
 } from '../src/modules/fanout/post-crawl-fanout.mjs';
 import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
 import {
-  crossoverCache, campaignTaxonomyCache, keywordTaxonomyCache, pulseMemoryCache,
+  getWorkspaceScopeEpoch, isStaleAgainstEpoch, _resetCacheEpochsForTest
+} from '../src/lib/cache-epochs.mjs';
+import {
+  crossoverCache, scopedTaxonomyCache, pulseMemoryCache,
   creatorIntelligenceCache, pinDossierCache, trendsCache,
-  invalidateWorkspaceCaches, getWorkspaceScopeEpoch, isStaleAgainstEpoch, _resetCacheEpochsForTest
+  invalidateWorkspaceCaches
 } from '../src/lib/cache-registry.mjs';
-import { mapEdgePrefixToRegistryScopes } from '../src/http/edge-cache.mjs';
-import { VALID_WORKFLOW_CHOICES, validateWorkflowChoiceInputs, dispatchGitHubWorkflow } from '../src/http/github-workflow.mjs';
+import { getCachedOrFetch, invalidateEdgeCache, invalidateWorkspaceEdgeCache } from '../src/http/security-and-response.mjs';
+import { validateWorkflowChoiceInputs, dispatchGitHubWorkflow } from '../src/http/github-workflow.mjs';
 import { TEST_API_KEY, TEST_SHIELD_PIN, createMockSql, makeTestApp, loginTestSession, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
 const SIG_AUTH = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
@@ -120,7 +122,6 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
   it('2. enforces POST /api/cache/post-crawl-fanout auth, validation, folder/multi-WS resolution, sync flush, 20s coalescing & parallel selective dispatch', async () => {
     _resetCacheEpochsForTest();
     _resetFanoutBurstWindowForTest();
-    assert.equal(FANOUT_COALESCE_WINDOW_MS, 20_000);
 
     const ghDispatches = [];
     const multiWsSql = createMockSql((q, values) => {
@@ -197,9 +198,9 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
       );
 
       // Multi-workspace keyword_id resolution (keyword_id=77 -> ws [1, 3])
-      keywordTaxonomyCache.set('ws:1:kw:77:tax', { ws: 1 });
-      keywordTaxonomyCache.set('ws:3:kw:77:tax', { ws: 3 });
-      keywordTaxonomyCache.set('ws:9:kw:77:tax', { ws: 9 });
+      scopedTaxonomyCache.set('ws:1:kw:77:tax', { ws: 1 });
+      scopedTaxonomyCache.set('ws:3:kw:77:tax', { ws: 3 });
+      scopedTaxonomyCache.set('ws:9:kw:77:tax', { ws: 9 });
       await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
         const multiRes = await app.inject({
           method: 'POST', url: POST_CRAWL_FANOUT_PATH,
@@ -209,14 +210,14 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
         assert.equal(multiRes.statusCode, 200);
         const body = multiRes.json();
         assert.deepEqual(body.workspace_ids, [1, 3]);
-        assert.deepEqual([keywordTaxonomyCache.get('ws:1:kw:77:tax'), keywordTaxonomyCache.get('ws:3:kw:77:tax')], [undefined, undefined]);
-        assert.deepEqual(keywordTaxonomyCache.get('ws:9:kw:77:tax'), { ws: 9 });
+        assert.deepEqual([scopedTaxonomyCache.get('ws:1:kw:77:tax'), scopedTaxonomyCache.get('ws:3:kw:77:tax')], [undefined, undefined]);
+        assert.deepEqual(scopedTaxonomyCache.get('ws:9:kw:77:tax'), { ws: 9 });
         assert.ok(body.epochs['1'].scopes.keywords >= 1 && body.epochs['3'].scopes.keywords >= 1 && getWorkspaceScopeEpoch(9, 'keywords') === 0);
       });
     } finally {
       await app.close();
       crossoverCache.delete('ws:9:folder:12');
-      keywordTaxonomyCache.delete('ws:9:kw:77:tax');
+      scopedTaxonomyCache.delete('ws:9:kw:77:tax');
     }
 
     // Parallel dispatch concurrency + 20s per-(workspaceId, prong) burst coalescing + due>0 filter
@@ -287,14 +288,17 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
     _resetCacheEpochsForTest();
   });
 
-  it('3. prevents stale in-flight cache poisoning across taxonomy/newborn/watchlist epoch bumps and maps edge prefixes', async () => {
+  it('3. prevents stale in-flight cache poisoning across taxonomy/newborn/watchlist epoch bumps and invalidates edge prefixes', async () => {
     _resetCacheEpochsForTest();
 
-    assert.deepEqual(
-      ['newborn', 'newborn:inbox', 'ws:3:newborn:runs', 'watchlist', 'watchlist:creators', 'ws:4:watchlist:pins', 'taxonomy', 'taxonomy:tree', 'ws:5:taxonomy:campaign']
-        .map((p) => mapEdgePrefixToRegistryScopes(p)),
-      [['newborn'], ['newborn'], ['newborn'], ['watchlist'], ['watchlist'], ['watchlist'], ['taxonomy'], ['taxonomy'], ['taxonomy']]
-    );
+    let edgeHits = 0;
+    for (const prefix of ['newborn:inbox', 'watchlist:creators', 'taxonomy:tree']) {
+      await getCachedOrFetch(`ws:3:${prefix}`, async () => ({ v: ++edgeHits }), 60_000, 60_000);
+      await invalidateWorkspaceEdgeCache(3, prefix);
+      await getCachedOrFetch(`ws:3:${prefix}`, async () => ({ v: ++edgeHits }), 60_000, 60_000);
+    }
+    assert.equal(edgeHits, 6);
+    await invalidateEdgeCache();
 
     for (const scope of ['taxonomy', 'newborn', 'watchlist']) {
       const cache = new TtlSingleflightCache({ maxEntries: 32, scope });
@@ -327,12 +331,12 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
     }
 
     // Registered caches evict strictly for target workspace & new scope
-    campaignTaxonomyCache.set('ws:1:folder:5:tax', { ws: 1 });
-    campaignTaxonomyCache.set('ws:2:folder:5:tax', { ws: 2 });
-    keywordTaxonomyCache.set('ws:1:kw:9:tax', { ws: 1 });
+    scopedTaxonomyCache.set('ws:1:folder:5:tax', { ws: 1 });
+    scopedTaxonomyCache.set('ws:2:folder:5:tax', { ws: 2 });
+    scopedTaxonomyCache.set('ws:1:kw:9:tax', { ws: 1 });
     trendsCache.set('autumn-decor', { v: 1 });
     invalidateWorkspaceCaches(1, { scopes: ['taxonomy'] });
-    assert.deepEqual([campaignTaxonomyCache.get('ws:1:folder:5:tax'), keywordTaxonomyCache.get('ws:1:kw:9:tax'), trendsCache.get('autumn-decor'), campaignTaxonomyCache.get('ws:2:folder:5:tax')], [undefined, undefined, undefined, { ws: 2 }]);
+    assert.deepEqual([scopedTaxonomyCache.get('ws:1:folder:5:tax'), scopedTaxonomyCache.get('ws:1:kw:9:tax'), trendsCache.get('autumn-decor'), scopedTaxonomyCache.get('ws:2:folder:5:tax')], [undefined, undefined, undefined, { ws: 2 }]);
 
     pulseMemoryCache.set('ws:1:pulse:all:top', { ws: 1 });
     pulseMemoryCache.set('ws:2:pulse:all:top', { ws: 2 });
@@ -345,7 +349,7 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
     invalidateWorkspaceCaches(1, { scopes: ['watchlist'] });
     assert.deepEqual([creatorIntelligenceCache.get('ws:1:creator:chef'), pinDossierCache.get('ws:1:pin:999'), creatorIntelligenceCache.get('ws:2:creator:chef')], [undefined, undefined, { ws: 2 }]);
 
-    campaignTaxonomyCache.delete('ws:2:folder:5:tax');
+    scopedTaxonomyCache.delete('ws:2:folder:5:tax');
     pulseMemoryCache.delete('ws:2:pulse:all:top');
     creatorIntelligenceCache.delete('ws:2:creator:chef');
     _resetCacheEpochsForTest();
@@ -363,9 +367,13 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
     ];
 
     assert.equal(validCases.length, 7);
-    assert.deepEqual([...VALID_WORKFLOW_CHOICES['crawler-pipeline.yml'].crawl_mode], ['sharded_boards', 'discovery', 'refresh', 'pulse_only']);
-    assert.deepEqual([...VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode], ['auto_cycle', 'discovery', 'db_run']);
-    assert.deepEqual([...VALID_WORKFLOW_CHOICES['related-pins-crawler.yml'].mode], ['seed_deep', 'watchlist_pins']);
+    for (const [wf, key, choices] of [
+      ['crawler-pipeline.yml', 'crawl_mode', ['sharded_boards', 'discovery', 'refresh', 'pulse_only']],
+      ['newborn-hunter.yml', 'mode', ['auto_cycle', 'discovery', 'db_run']],
+      ['related-pins-crawler.yml', 'mode', ['seed_deep', 'watchlist_pins']]
+    ]) {
+      for (const c of choices) assert.equal(validateWorkflowChoiceInputs(wf, { [key]: c }).ok, true);
+    }
 
     const envGh = { GITHUB_TOKEN: 'ghp_contract_test_token', GITHUB_REPOSITORY: 'owner/repo' };
     let outboundGhCount = 0;

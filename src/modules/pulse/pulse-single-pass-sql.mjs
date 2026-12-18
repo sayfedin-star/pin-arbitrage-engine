@@ -31,7 +31,7 @@ const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
 /**
  * Builds the accelerated single-pass Breakout Radar SQL query for `24h` or `3d`.
  */
-export function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowParam = '24h' } = {}) {
+function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowParam = '24h' } = {}) {
   const safeWid = Number.isInteger(Number(wid)) && Number(wid) > 0 ? Number(wid) : 1;
   const safeFid = (folderIdNum !== null && folderIdNum !== undefined && Number.isInteger(Number(folderIdNum)) && Number(folderIdNum) > 0)
     ? Number(folderIdNum)

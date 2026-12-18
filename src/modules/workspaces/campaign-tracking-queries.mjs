@@ -148,7 +148,7 @@ function buildActiveCampaignTrackedFromWhereSql(sql, { fid, wid }) {
 /**
  * Lists tracked pins for a Campaign, enriched with live `universal_master_pins` metrics and decoded HTML entities.
  */
-export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sourceType = null, limit = 250, offset = 0, verifiedFolder = null } = {}) {
+async function listCampaignTrackedPins(sql, { folderId, workspaceId, sourceType = null, limit = 250, offset = 0, verifiedFolder = null } = {}) {
   await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;

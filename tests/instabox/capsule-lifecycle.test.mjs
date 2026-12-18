@@ -21,7 +21,6 @@ import {
   resolvePosInt,
   clampLeaseTtlSeconds,
   buildCiWakeIdempotencyKey,
-  isValidLeaseId,
   normalizeLeaseId,
   generateLeaseId,
   sanitizeShellToken,
@@ -32,17 +31,15 @@ import {
   fetchInstaBoxJson,
   parseCliArgs
 } from '../../scripts/instabox/http-client.mjs';
+import { ensureInstaBoxMachineReady } from '../../scripts/instabox/lifecycle.mjs';
 import {
-  TRANSITIONAL_MACHINE_STATES,
-  probeInstaBoxPostgresReady,
-  ensureInstaBoxMachineReady
-} from '../../scripts/instabox/lifecycle.mjs';
-import {
-  acquireActivityLease,
+  acquireLeaseBestEffort,
   releaseActivityLease,
   wakeAndLease,
   recoverMachine
 } from '../../scripts/instabox/lease.mjs';
+
+const TRANSITIONAL_MACHINE_STATES = ['pausing', 'suspending', 'stopping', 'resuming', 'starting'];
 
 const STRICT_LEASE_ID_RE = /^[a-zA-Z0-9_](?:[a-zA-Z0-9_]|-(?=[a-zA-Z0-9_]))*$/;
 const isStrictLeaseId = (raw) => typeof raw === 'string' && raw.length >= 1 && raw.length <= 64 && STRICT_LEASE_ID_RE.test(raw);
@@ -86,8 +83,8 @@ describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level A
     const idB = generateLeaseId({ label: 'x'.repeat(120), githubRunId: '9876543210', pid: 42 });
     assert.notEqual(idA, idB);
     assert.ok(idA.length >= 1 && idA.length <= 64 && idB.length >= 1 && idB.length <= 64);
-    assert.equal(isValidLeaseId(idA), true);
-    assert.equal(isValidLeaseId(idB), true);
+    assert.equal(isStrictLeaseId(idA), true);
+    assert.equal(isStrictLeaseId(idB), true);
     assert.match(idA, /-r9876543210-p42-[0-9a-f]{8}$/);
 
     assert.equal(sanitizeShellToken('pae-postgres_1', 'fallback'), 'pae-postgres_1');
@@ -129,9 +126,6 @@ describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level A
   it('2. skips cleanly on 24/7 VPS (no apiKey), skips wake when already running, and waits out all 5 transitional states with 0 conflicting wakes', async () => {
     const noKeyRes = await ensureInstaBoxMachineReady({ apiKey: '', env: {} });
     assert.deepEqual([noKeyRes.skipped, noKeyRes.reason, noKeyRes.liveProbeCount], [true, 'no_api_key', 0]);
-
-    const noKeyPg = await probeInstaBoxPostgresReady({ apiKey: '', env: {} });
-    assert.deepEqual([noKeyPg.ready, noKeyPg.skipped], [false, true]);
 
     // Already running -> 0 wake POSTs, runs PG16 exec probe
     const runningReqs = [];
@@ -321,7 +315,7 @@ describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level A
 
   it('5. manages job-level activity leases (PUT/DELETE, TTL [60,3600], 429 retry, 404 idempotent delete) plus wakeAndLease & recoverMachine', async () => {
     // No-op without apiKey
-    const noopLease = await acquireActivityLease({ apiKey: '', env: {} });
+    const noopLease = await acquireLeaseBestEffort({ apiKey: '', env: {} });
     assert.deepEqual([noopLease.ok, noopLease.active, noopLease.skipped], [true, false, true]);
     const noopRelease = await releaseActivityLease({ apiKey: '', env: {} });
     assert.deepEqual([noopRelease.ok, noopRelease.skipped, noopRelease.reason], [true, true, 'no_api_key']);
@@ -370,11 +364,11 @@ describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level A
 
   it('6. enforces strict 1..64 lease-ID normalization, collision-proof clamping, concurrent-tail preservation & non-active wakeAndLease handling', async () => {
     for (const okId of ['a', '_', '0', 'a'.repeat(64), 'pae-job_1-r99-p42-deadbeef', 'a_-b']) {
-      assert.equal(isValidLeaseId(okId), true, `Expected valid: ${okId}`);
+      assert.equal(isStrictLeaseId(okId), true, `Expected valid: ${okId}`);
       assert.equal(normalizeLeaseId(okId), okId, `Must be byte-for-byte idempotent: ${okId}`);
     }
     for (const badId of ['', 'a'.repeat(65), '-lead', 'trail-', 'double--dash', 'has space', 'bad/slash', 'bad[1]', 123, null]) {
-      assert.equal(isValidLeaseId(badId), false, `Expected invalid: ${String(badId)}`);
+      assert.equal(isStrictLeaseId(badId), false, `Expected invalid: ${String(badId)}`);
     }
 
     const normDirty = normalizeLeaseId('  --Fleet [Prod] / Shard #1--  ');
@@ -435,7 +429,7 @@ describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level A
     };
 
     // Whitespace-only leaseId -> acquire generates pae-* ID; release skips with no_lease_id & 0 HTTP calls
-    const wsAcq = await acquireActivityLease({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: '   ', label: longLabel, githubRunId: '501', pid: 77, fetchImpl: strictFetch });
+    const wsAcq = await acquireLeaseBestEffort({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: '   ', label: longLabel, githubRunId: '501', pid: 77, fetchImpl: strictFetch });
     assert.ok(wsAcq.ok && wsAcq.active && isStrictLeaseId(wsAcq.leaseId) && wsAcq.leaseId.startsWith('pae-'));
     const beforeWsRel = seenUrls.length;
     const wsRel = await releaseActivityLease({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: '   ', fetchImpl: strictFetch });
@@ -443,7 +437,7 @@ describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level A
 
     // Punctuation-only & overlong explicit leaseId maintain deterministic parity across acquire & release
     for (const rawId of ['!!!', `${shared64}-alpha`, `${shared64}-beta`]) {
-      const acq = await acquireActivityLease({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: rawId, fetchImpl: strictFetch });
+      const acq = await acquireLeaseBestEffort({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: rawId, fetchImpl: strictFetch });
       assert.ok(acq.ok && acq.active && isStrictLeaseId(acq.leaseId) && acq.leaseId === normalizeLeaseId(rawId));
       const relRaw = await releaseActivityLease({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: rawId, fetchImpl: strictFetch });
       const relNorm = await releaseActivityLease({ apiKey: 'ibk_1', machineId: 'm_1', leaseId: acq.leaseId, fetchImpl: strictFetch });

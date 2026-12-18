@@ -12,15 +12,15 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { slugifyInterestTerm, interestSlugPgExprSql } from '../src/domain/interest-slug.mjs';
-import { enforceCookieZoneHeaders, isTrendsTermImagesUrl } from '../src/core/pinterest/client-transport.mjs';
-import { pinterestFetch, PinterestCircuitBreaker, CircuitBreakerOpenError } from '../src/core/pinterest/client.mjs';
+import { enforceCookieZoneHeaders } from '../src/core/pinterest/client-transport.mjs';
+import { pinterestFetch, globalTrendsCircuitBreaker, CircuitBreakerOpenError } from '../src/core/pinterest/client.mjs';
 import { clearTrendsTermImagesCache, fetchTrendsTermImages } from '../src/core/pinterest/trends-client.mjs';
 import {
   INTEREST_TAXONOMY_CACHE_KIND, purgeExpiredTrendsCache, isInterestTaxonomyFresh,
   getInterestTaxonomyCacheEntry, getInterestTaxonomyCacheEntries, setInterestTaxonomyCacheEntry
 } from '../src/modules/keywords/trends-cache.mjs';
 import {
-  clearInterestVolumeCaches, fetchPinterestInterestTaxonomyOutcome,
+  clearInterestVolumeCachesForTest, fetchPinterestInterestTaxonomyOutcome,
   fetchPinterestInterestVolume
 } from '../src/modules/keywords/trends-interest.mjs';
 import { fetchKeywordRelatedInterestsWith, clearRelatedInterestsCache } from '../src/modules/keywords/trends-related-interests.mjs';
@@ -130,7 +130,7 @@ describe('45B. Permanent interest_taxonomy Storage, Freshness & Strict Anti-Pois
   });
 
   it('stores mapped & definitively unmapped terms while NEVER poisoning cache or overwriting stale rows on transient errors', async () => {
-    clearInterestVolumeCaches();
+    clearInterestVolumeCachesForTest();
     const cacheRows = new Map();
     let cacheWrites = 0;
     let kwUpdates = 0;
@@ -231,9 +231,6 @@ describe('45B. Permanent interest_taxonomy Storage, Freshness & Strict Anti-Pois
 
 describe('45C. Zero-Cookie POST trends.pinterest.com/term_images/ CSRF Transport & 403 Breaker Exemption', () => {
   it('strips Vault cookies first, synthesizes random 32-hex CSRF pair strictly on Trends POST, and never trips breaker on term_images 403', async () => {
-    assert.equal(isTrendsTermImagesUrl('https://trends.pinterest.com/term_images/'), true);
-    assert.equal(isTrendsTermImagesUrl('https://trends.pinterest.com/prefix_match/?query=tea'), false);
-
     const h1 = enforceCookieZoneHeaders(
       { Cookie: '_pinterest_sess=SECRET_VAULT; _auth=1', 'x-csrftoken': 'spoofed', origin: 'https://evil.example' },
       { zone: 'ZERO_COOKIE', cookie: '_pinterest_sess=ARG_LEAK', url: 'https://trends.pinterest.com/term_images/', method: 'POST' }
@@ -279,15 +276,19 @@ describe('45C. Zero-Cookie POST trends.pinterest.com/term_images/ CSRF Transport
     assert.equal(captured[0].headers['Referer'], 'https://trends.pinterest.com/');
 
     clearTrendsTermImagesCache();
-    const realBreaker = new PinterestCircuitBreaker({ failureThreshold: 2, baseCooldownMs: 60_000 });
-    await withMockedGlobalFetch(async (_url, init) => {
-      assert.match(init.headers['X-CSRFToken'], /^[a-f0-9]{32}$/);
-      assert.equal(init.headers['Cookie'], `csrftoken=${init.headers['X-CSRFToken']}`);
-      return okJson({ 'cozy kitchen': ['https://i.pinimg.com/236x/aa/bb/cc.jpg'] });
-    }, async () => {
-      assert.deepEqual(await fetchTrendsTermImages('cozy kitchen', 'US', { force: true }), ['https://i.pinimg.com/736x/aa/bb/cc.jpg']);
-    });
-    assert.equal(realBreaker.isOpen(), false);
+    globalTrendsCircuitBreaker.reset();
+    try {
+      await withMockedGlobalFetch(async (_url, init) => {
+        assert.match(init.headers['X-CSRFToken'], /^[a-f0-9]{32}$/);
+        assert.equal(init.headers['Cookie'], `csrftoken=${init.headers['X-CSRFToken']}`);
+        return okJson({ 'cozy kitchen': ['https://i.pinimg.com/236x/aa/bb/cc.jpg'] });
+      }, async () => {
+        assert.deepEqual(await fetchTrendsTermImages('cozy kitchen', 'US', { force: true }), ['https://i.pinimg.com/736x/aa/bb/cc.jpg']);
+      });
+      assert.equal(globalTrendsCircuitBreaker.isOpen(), false);
+    } finally {
+      globalTrendsCircuitBreaker.reset();
+    }
   });
 });
 

@@ -32,10 +32,8 @@ import {
 import {
   TREND_TABS,
   normalizeClusterTerm,
-  hasSeedSemanticOverlap,
   buildTypeaheadExpansionQueries,
   mergeClusterKeywordEntries,
-  resolveInterestLookupTarget,
   buildFallbackSeedIdeaPage,
   resolveCanonicalL1Slug
 } from './cluster-builder-scoring.mjs';
@@ -46,11 +44,6 @@ import {
 } from './cluster-builder-enrichment.mjs';
 
 export {
-  normalizeClusterTerm,
-  hasSeedSemanticOverlap,
-  buildTypeaheadExpansionQueries,
-  mergeClusterKeywordEntries,
-  resolveInterestLookupTarget,
   listNewbornKeywordClusters,
   getNewbornKeywordClusterById,
   enrichClusterRemainingVolumes

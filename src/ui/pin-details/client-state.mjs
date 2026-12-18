@@ -221,7 +221,7 @@ ${getPinDetailsClientTaxonomyMembers()},
           }
           const bootFolders = this.getBootstrapSlice('folders');
           const hydratedFolders = Array.isArray(bootFolders?.folders) ? bootFolders.folders : (Array.isArray(bootFolders) ? bootFolders : null);
-          if (hydratedFolders !== null) {
+          if (hydratedFolders !== null && !bootFolders?.partial) {
             this.v4CampaignFolders = hydratedFolders;
             this.relatedCampaignOptionsLoaded = true;
           }

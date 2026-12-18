@@ -26,6 +26,10 @@ import {
   evaluateDomainsPageContract, evaluateDomainsV6Contract, evaluateDomainEnrichmentTelemetry,
   evaluatePinDossierHtmlContract, evaluatePinDossierV6Contract
 } from './lib/verify-live-v6-evaluators.mjs';
+import {
+  evaluateCampaignHeaderRoomParity, evaluateWirePayloadCap,
+  evaluateBannedLegacyDomTokens, evaluateZeroSelfRefPins
+} from './lib/verify-live-v6-parity.mjs';
 
 export {
   shaMatches, evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
@@ -49,55 +53,46 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
       ? evaluateHtmlBudgetsAndSymbols({ path: routePath, html: res.text, maxBytes: maxHtmlBytes, forbiddenSymbols, requiredSubstrings })
       : { pass: true, kib: formatKiB(res.bytes), foundForbidden: [], missingRequired: [] };
     const boot = evaluateSsrBootstrap({ html: res.text, route: routePath, maxBytes: bootstrapCap, expectedWorkspaceId: wid });
+    const domEval = evaluateBannedLegacyDomTokens(res.text);
     const extra = extraHtmlCheck ? extraHtmlCheck(res.text) : { pass: true, detail: '' };
     const detail = [
       `HTTP ${res.status}`, h.kib, fmtBoot(boot),
       ...(h.foundForbidden.length ? [`forbidden=${h.foundForbidden.join(',')}`] : []),
       ...(h.missingRequired.length ? [`missing=${h.missingRequired.join(',')}`] : []),
+      ...(domEval.detail ? [domEval.detail] : []),
       ...(extra.detail ? [extra.detail] : [])
     ].join(', ');
-    addCheck(`${tag} ${label}`, res.status === 200 && h.pass && boot.pass && extra.pass, detail);
+    addCheck(`${tag} ${label}`, res.status === 200 && h.pass && boot.pass && domEval.pass && extra.pass, detail);
     return res;
   };
 
   const checkTaxonomyEndpoint = async (basePath) => {
     const taxRes = await get(`${basePath}?surface=all`, { workspaceId: wid });
     const taxEval = evaluateTaxonomyV6Contract(taxRes.json, taxRes.bytes, { expectedWorkspaceId: wid });
+    const wireCap = evaluateWirePayloadCap(taxRes.bytes, { label: 'taxonomy' });
     const rejRes = await get(`${basePath}?surface=creators`, { workspaceId: wid });
     const rejEval = evaluateTaxonomyRetiredSurfaceRejection(rejRes.status, rejRes.json);
     addCheck(
-      `${tag} GET ${basePath} (5-Surface, Pairs/Triplets <= 145 KiB & creators->400)`,
-      taxRes.status === 200 && taxEval.pass && rejEval.pass,
+      `${tag} GET ${basePath} (5-Surface, Pairs/Triplets < 65 KiB & creators->400)`,
+      taxRes.status === 200 && taxEval.pass && wireCap.pass && rejEval.pass,
       `all=HTTP${taxRes.status}(${taxEval.kib}, pairs=${taxEval.pairsTotal}, triplets=${taxEval.tripletsTotal}), creators=HTTP${rejRes.status}`
     );
+    return taxRes;
   };
 
   // 1. Settings & Zone-A Cookie Vault
   const wsSettingsRes = await get('/api/workspaces/settings', { workspaceId: wid });
   const wsSettingsEval = evaluateWorkspaceSettingsPayload(wsSettingsRes.json);
-  addCheck(
-    `${tag} GET /api/workspaces/settings (SSOT defaults & isolation)`,
-    wsSettingsRes.status === 200 && wsSettingsEval.pass && Number(wsSettingsRes.json?.workspace_id) === wid,
-    `HTTP ${wsSettingsRes.status}, ws=${wsSettingsEval.workspaceId}, min_repins=${wsSettingsEval.minRepins}, max_boards=${wsSettingsEval.maxBoards}`
-  );
-
+  addCheck(`${tag} GET /api/workspaces/settings (SSOT defaults & isolation)`, wsSettingsRes.status === 200 && wsSettingsEval.pass && Number(wsSettingsRes.json?.workspace_id) === wid, `HTTP ${wsSettingsRes.status}, ws=${wsSettingsEval.workspaceId}, min_repins=${wsSettingsEval.minRepins}, max_boards=${wsSettingsEval.maxBoards}`);
   const settingsPage = await get('/settings', { workspaceId: wid });
   const settingsBoot = evaluateSsrBootstrap({ html: settingsPage.text, route: '/settings', expectedWorkspaceId: wid });
+  const settingsDom = evaluateBannedLegacyDomTokens(settingsPage.text);
   const cookieApi = await get('/api/workspaces/cookie', { workspaceId: wid });
   const cookieEval = evaluateCookieWriteOnlyPayload(cookieApi.json);
-  addCheck(
-    `${tag} GET /settings & /api/workspaces/cookie (Zone A Write-Only)`,
-    settingsPage.status === 200 && settingsBoot.pass && cookieApi.status === 200 && cookieEval.pass && Number(cookieApi.json?.workspace_id ?? wid) === wid,
-    `HTML HTTP ${settingsPage.status} (${fmtBoot(settingsBoot)}), API HTTP ${cookieApi.status}, has_cookie=${cookieEval.hasCookie}, mode=${cookieEval.zoneRoutingMode}, leaked=${cookieEval.leakedSecret}`
-  );
+  addCheck(`${tag} GET /settings & /api/workspaces/cookie (Zone A Write-Only)`, settingsPage.status === 200 && settingsBoot.pass && settingsDom.pass && cookieApi.status === 200 && cookieEval.pass && Number(cookieApi.json?.workspace_id ?? wid) === wid, `HTML HTTP ${settingsPage.status} (${fmtBoot(settingsBoot)}${settingsDom.detail ? `, ${settingsDom.detail}` : ''}), API HTTP ${cookieApi.status}, has_cookie=${cookieEval.hasCookie}, mode=${cookieEval.zoneRoutingMode}, leaked=${cookieEval.leakedSecret}`);
 
-  // 2. Workspace Radar (/radar + 24h/3d 200 + retired multi-day windows 400)
-  await checkSsr({
-    path: '/radar', label: 'GET /radar HTML (< 150 KiB, SSR bootstrap <= 3.5 KiB & zero dead tabs)',
-    maxHtmlBytes: BYTE_BUDGETS.radarHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.radar, requiredSubstrings: ['Rising Pins Studio', '24h', '3d']
-  });
-  const pulse24h = await get('/api/pulse/24h', { workspaceId: wid });
-  const pulse3d = await get('/api/pulse/3d', { workspaceId: wid });
+  await checkSsr({ path: '/radar', label: 'GET /radar HTML (< 150 KiB, SSR bootstrap <= 3.5 KiB & zero dead tabs)', maxHtmlBytes: BYTE_BUDGETS.radarHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.radar, requiredSubstrings: ['Rising Pins Studio', '24h', '3d'] });
+  const [pulse24h, pulse3d] = await Promise.all([get('/api/pulse/24h', { workspaceId: wid }), get('/api/pulse/3d', { workspaceId: wid })]);
   const retiredWins = isPrimary ? RETIRED_PULSE_WINDOWS : ['7d', '30d'];
   const retiredResponses = [];
   for (const win of retiredWins) {
@@ -111,18 +106,9 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
     ],
     retiredResponses
   });
-  addCheck(
-    `${tag} GET /api/pulse/{24h,3d} (200) & retired {${retiredWins.join(',')}} (400)`,
-    radarEval.pass,
-    `valid=[${radarEval.validResults.map((v) => `${v.window}:HTTP${v.status}(${v.kib},n=${v.samples})`).join(', ')}], retired=[${radarEval.retiredResults.map((r) => `${r.window}:HTTP${r.status}`).join(', ')}]`
-  );
+  addCheck(`${tag} GET /api/pulse/{24h,3d} (200) & retired {${retiredWins.join(',')}} (400)`, radarEval.pass, `valid=[${radarEval.validResults.map((v) => `${v.window}:HTTP${v.status}(${v.kib},n=${v.samples})`).join(', ')}], retired=[${radarEval.retiredResults.map((r) => `${r.window}:HTTP${r.status}`).join(', ')}]`);
 
-  // 3. Discovery Studio (/discover + /api/newborn/launchpad)
-  await checkSsr({
-    path: '/discover', label: 'GET /discover HTML (< 225 KiB, SSR bootstrap <= 7 KiB & zero dead symbols)',
-    maxHtmlBytes: BYTE_BUDGETS.discoverHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.discover,
-    requiredSubstrings: ['Workspace Defaults'], bootstrapCap: V6_BUDGETS.ssrBootstrapDiscoverMaxBytes
-  });
+  await checkSsr({ path: '/discover', label: 'GET /discover HTML (< 225 KiB, SSR bootstrap <= 7 KiB & zero dead symbols)', maxHtmlBytes: BYTE_BUDGETS.discoverHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.discover, requiredSubstrings: ['Workspace Defaults'], bootstrapCap: V6_BUDGETS.ssrBootstrapDiscoverMaxBytes });
   const lpLimits = isPrimary ? [50, 75, 100] : [50];
   const lpDetails = [];
   let lpOk = true;
@@ -134,7 +120,6 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
   }
   addCheck(`${tag} GET /api/newborn/launchpad (${lpLimits.join('/')} Trends)`, lpOk, lpDetails.join(', '));
 
-  // 4. Discovery-Only Domain Intelligence
   await checkSsr({
     path: '/domains', label: 'GET /domains HTML (4-KPI, 5-Col Leaderboard & SSR bootstrap <= 3.5 KiB)',
     extraHtmlCheck: (html) => {
@@ -142,46 +127,24 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
       return { pass: ev.pass, detail: `kpis=${ev.kpiCount}/4, cols=${ev.columnCount}/5${ev.missingControls.length ? `, missing=${ev.missingControls.join(',')}` : ''}` };
     }
   });
-  const domainsAllRes = await get('/api/domains?limit=25', { workspaceId: wid });
-  const domainsLinklessRes = await get('/api/domains?domain_type=linkless&limit=25', { workspaceId: wid });
+  const [domainsAllRes, domainsLinklessRes] = await Promise.all([get('/api/domains?limit=25', { workspaceId: wid }), get('/api/domains?domain_type=linkless&limit=25', { workspaceId: wid })]);
   const hasLinkless = domainsLinklessRes.status === 200 && Array.isArray(domainsLinklessRes.json?.domains) && domainsLinklessRes.json.domains.length > 0;
   const linklessDossierRes = hasLinkless ? await get('/api/domains/dossier?domain=uploaded%20by%20user', { workspaceId: wid }) : null;
-  const domV6 = evaluateDomainsV6Contract({
-    allPayload: domainsAllRes.json, linklessPayload: domainsLinklessRes.json, linklessDossierRes, expectedWorkspaceId: wid
-  });
-  addCheck(
-    `${tag} GET /api/domains (4-KPI, 5-Col & Linkless Separation)`,
-    domainsAllRes.status === 200 && domainsLinklessRes.status === 200 && evaluateDomainsPayload(domainsAllRes.json).pass && domV6.pass,
-    `HTTP ${domainsAllRes.status}/${domainsLinklessRes.status}, rows=${domV6.domainsCount}/${domV6.totalRows}, externalKpi=${domV6.externalRankedTotal}, linkless=${domV6.linklessCount}${linklessDossierRes ? `, linklessDossier=HTTP${linklessDossierRes.status}` : ''}`
-  );
+  const domV6 = evaluateDomainsV6Contract({ allPayload: domainsAllRes.json, linklessPayload: domainsLinklessRes.json, linklessDossierRes, expectedWorkspaceId: wid });
+  addCheck(`${tag} GET /api/domains (4-KPI, 5-Col & Linkless Separation)`, domainsAllRes.status === 200 && domainsLinklessRes.status === 200 && evaluateDomainsPayload(domainsAllRes.json).pass && domV6.pass, `HTTP ${domainsAllRes.status}/${domainsLinklessRes.status}, rows=${domV6.domainsCount}/${domV6.totalRows}, externalKpi=${domV6.externalRankedTotal}, linkless=${domV6.linklessCount}${linklessDossierRes ? `, linklessDossier=HTTP${linklessDossierRes.status}` : ''}`);
 
-  const [whoisStatusRes, adsStatusRes] = await Promise.all([
-    get('/api/domains/enrich-status', { workspaceId: wid }),
-    get('/api/domains/ads-status', { workspaceId: wid })
-  ]);
+  const [whoisStatusRes, adsStatusRes] = await Promise.all([get('/api/domains/enrich-status', { workspaceId: wid }), get('/api/domains/ads-status', { workspaceId: wid })]);
   const enrichTelemetry = evaluateDomainEnrichmentTelemetry({ domainsPayload: domainsAllRes.json, whoisStatusRes, adsStatusRes });
   addCheck(`${tag} Domain Enrichment Rollup Coverage (Diagnostic Telemetry)`, enrichTelemetry.pass, enrichTelemetry.detail, enrichTelemetry.telemetry);
 
-  // 5. Creators & Watchlist
   const creatorsRes = await get('/api/creators', { workspaceId: wid });
   const creatorsEval = evaluateCreatorsPayload(creatorsRes.json);
-  addCheck(
-    `${tag} GET /api/creators (Creator Hub & catalog pins)`,
-    creatorsRes.status === 200 && creatorsEval.pass,
-    `HTTP ${creatorsRes.status}, creators=${creatorsEval.competitorsCount}, pins=${creatorsEval.pinsTracked}, audience=${creatorsEval.audience}`
-  );
-  await checkSsr({
-    path: '/creators', label: 'GET /creators HTML (V6 Creator Hub 200 OK)', maxHtmlBytes: 300 * 1024,
-    requiredSubstrings: ['Creators Radar', 'All Creators', '24h Surges', 'Watchlisted'], redirect: 'manual'
-  });
-  const watchlistPage = await get('/watchlist', { workspaceId: wid });
+  addCheck(`${tag} GET /api/creators (Creator Hub & catalog pins)`, creatorsRes.status === 200 && creatorsEval.pass, `HTTP ${creatorsRes.status}, creators=${creatorsEval.competitorsCount}, pins=${creatorsEval.pinsTracked}, audience=${creatorsEval.audience}`);
+  await checkSsr({ path: '/creators', label: 'GET /creators HTML (V6 Creator Hub 200 OK)', maxHtmlBytes: 300 * 1024, requiredSubstrings: ['Creators Radar', 'All Creators', '24h Surges', 'Watchlisted'], redirect: 'manual' });
+  const [watchlistPage, watchlistApi] = await Promise.all([get('/watchlist', { workspaceId: wid }), get('/api/watchlist', { workspaceId: wid })]);
   const watchlistBoot = evaluateSsrBootstrap({ html: watchlistPage.text, route: '/watchlist', expectedWorkspaceId: wid });
-  const watchlistApi = await get('/api/watchlist', { workspaceId: wid });
-  addCheck(
-    `${tag} GET /watchlist & /api/watchlist`,
-    watchlistPage.status === 200 && watchlistBoot.pass && watchlistApi.status === 200 && Boolean(watchlistApi.json?.success),
-    `HTML HTTP ${watchlistPage.status} (${formatKiB(watchlistPage.bytes)}, ${fmtBoot(watchlistBoot)}), API HTTP ${watchlistApi.status}, items=${Array.isArray(watchlistApi.json?.items) ? watchlistApi.json.items.length : 'n/a'}`
-  );
+  const watchlistDom = evaluateBannedLegacyDomTokens(watchlistPage.text);
+  addCheck(`${tag} GET /watchlist & /api/watchlist`, watchlistPage.status === 200 && watchlistBoot.pass && watchlistDom.pass && watchlistApi.status === 200 && Boolean(watchlistApi.json?.success), `HTML HTTP ${watchlistPage.status} (${formatKiB(watchlistPage.bytes)}, ${fmtBoot(watchlistBoot)}${watchlistDom.detail ? `, ${watchlistDom.detail}` : ''}), API HTTP ${watchlistApi.status}, items=${Array.isArray(watchlistApi.json?.items) ? watchlistApi.json.items.length : 'n/a'}`);
 
   // 6. Campaigns, Newborn Candidates & 5-Surface Taxonomy Studio
   const foldersRes = await get('/api/folders', { workspaceId: wid });
@@ -205,6 +168,7 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
   });
 
   let candidatesRes;
+  let crossoverRes = null;
   if (targetFolderId !== null) {
     await checkSsr({
       path: `/campaigns/${targetFolderId}`, label: `GET /campaigns/${targetFolderId} HTML (< 215 KiB & V6 /settings link)`,
@@ -221,7 +185,7 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
       maxHtmlBytes: BYTE_BUDGETS.discoverHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.discover,
       requiredSubstrings: ['Open in Discovery Studio'], bootstrapCap: V6_BUDGETS.ssrBootstrapDiscoverMaxBytes
     });
-    await checkTaxonomyEndpoint(`/api/folders/${targetFolderId}/taxonomy`);
+    const taxRes = await checkTaxonomyEndpoint(`/api/folders/${targetFolderId}/taxonomy`);
     candidatesRes = await get(`/api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered`, { workspaceId: wid });
     const cands = Array.isArray(candidatesRes.json?.candidates) ? candidatesRes.json.candidates : null;
     const ownedOk = Array.isArray(cands) && cands.every((c) => Number(c?.workspace_id ?? wid) === wid && (c?.folder_id == null || Number(c.folder_id) === targetFolderId));
@@ -229,6 +193,38 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
       `${tag} GET /api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered (WS${wid} scoped ownership)`,
       candidatesRes.status === 200 && ownedOk,
       `HTTP ${candidatesRes.status}, candidates=${cands ? cands.length : -1}, folder_id=${targetFolderId}`
+    );
+    const [folderDetailRes, folderKeywordsRes, cxRes, promotedAdsRes, folderCreatorsRes, campaignDomainsRes, folderPinnedDomainsRes] = await Promise.all([
+      get(`/api/folders/${targetFolderId}`, { workspaceId: wid }),
+      get(`/api/keywords?folder_id=${targetFolderId}&limit=25`, { workspaceId: wid }),
+      get(`/api/folders/${targetFolderId}/crossover?limit=25`, { workspaceId: wid }),
+      get(`/api/folders/${targetFolderId}/promoted-ads?limit=25`, { workspaceId: wid }),
+      get(`/api/folders/${targetFolderId}/creators?limit=25`, { workspaceId: wid }),
+      get(`/api/domains?folder_id=${targetFolderId}&limit=25`, { workspaceId: wid }),
+      get(`/api/folders/${targetFolderId}/domains?limit=25`, { workspaceId: wid })
+    ]);
+    crossoverRes = cxRes;
+    const parityEval = evaluateCampaignHeaderRoomParity({
+      folderPayload: folderDetailRes.json,
+      rooms: {
+        keywords: folderKeywordsRes, crossover: cxRes, promotedAds: promotedAdsRes,
+        taxonomy: taxRes, creators: folderCreatorsRes, domains: campaignDomainsRes,
+        pinnedDomains: folderPinnedDomainsRes, newbornInbox: candidatesRes
+      }
+    });
+    addCheck(`${tag} Campaign Header vs Room Counts Parity (Folder ${targetFolderId})`, parityEval.pass, parityEval.detail);
+    const wireChecks = [
+      evaluateWirePayloadCap(cxRes.bytes, { label: 'crossover' }),
+      evaluateWirePayloadCap(promotedAdsRes.bytes, { label: 'promotedAds' }),
+      evaluateWirePayloadCap(folderCreatorsRes.bytes, { label: 'creators' }),
+      evaluateWirePayloadCap(campaignDomainsRes.bytes, { label: 'domains' }),
+      evaluateWirePayloadCap(folderPinnedDomainsRes.bytes, { label: 'pinnedDomains' }),
+      evaluateWirePayloadCap(candidatesRes.bytes, { label: 'candidates' })
+    ];
+    addCheck(
+      `${tag} Slimmed Room Wire Payloads < 65 KiB (Folder ${targetFolderId})`,
+      wireChecks.every((w) => w.pass),
+      wireChecks.map((w) => `${w.label}=${w.kib}`).join(', ')
     );
   } else {
     candidatesRes = await get('/api/newborn/candidates?stage=discovered', { workspaceId: wid });
@@ -269,8 +265,10 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
       return { pass: ev.pass, detail: ev.missingMarkers.length ? `missing=${ev.missingMarkers.join(',')}` : 'markers=ok' };
     }
   });
+  let pinApiPayload = null;
   if (repPinId !== null) {
     const pinApiRes = await get(`/api/pins/${repPinId}`, { workspaceId: wid });
+    pinApiPayload = pinApiRes.json;
     const pinEval = evaluatePinDossierV6Contract(pinApiRes.json);
     addCheck(
       `${tag} GET /api/pins/${repPinId} (V6 Dossier <= 100 annotations, provenance & indicators)`,
@@ -280,6 +278,17 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
   } else {
     addCheck(`${tag} GET /api/pins/:id (Empty Fresh DB WS${wid})`, true, `0 discovered pins in WS${wid}; live dossier API probe skipped cleanly`);
   }
+
+  const zeroSelfRefEvals = [pulse24h.json, pulse3d.json, crossoverRes?.json, candidatesRes?.json, pinApiPayload]
+    .filter(Boolean)
+    .map((p) => evaluateZeroSelfRefPins(p));
+  const totalInspectedPins = zeroSelfRefEvals.reduce((sum, e) => sum + e.inspectedCount, 0);
+  const failedSelfRef = zeroSelfRefEvals.filter((e) => !e.pass);
+  addCheck(
+    `${tag} Zero Self-Ref Pins & Forbidden UMP Metadata Keys`,
+    failedSelfRef.length === 0,
+    failedSelfRef.length === 0 ? `inspected=${totalInspectedPins}, selfRef=0, forbiddenMetaKeys=0` : failedSelfRef.map((e) => e.detail).join(' | ')
+  );
 
   return {
     id: wid, name: ws.name, hasCookie: cookieEval.hasCookie,

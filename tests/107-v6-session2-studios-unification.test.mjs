@@ -18,10 +18,19 @@ import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
 import { getDashboardHtml } from '../src/ui/dashboard/index.mjs';
 import { getWatchlistPageHtml } from '../src/ui/watchlist/index.mjs';
 import { computeTrendsCurveChanges } from '../src/core/pinterest/trends-client.mjs';
-import { clearInterestVolumeCaches, fetchPinterestBatchVelocity, fetchPinterestTrends } from '../src/modules/keywords/trends-service.mjs';
+import { clearInterestVolumeCachesForTest } from '../src/modules/keywords/trends-interest.mjs';
+import { fetchPinterestBatchVelocity, fetchPinterestTrends } from '../src/modules/keywords/trends-service.mjs';
 import { OFFICIAL_L1_INTERESTS } from '../src/modules/newborn/settings-catalogs.mjs';
 import { buildTypeaheadExpansionQueries, mergeClusterKeywordEntries } from '../src/modules/newborn/cluster-builder-scoring.mjs';
 import { listWatchlist } from '../src/modules/workspaces/watchlist-service.mjs';
+import {
+  workspacesListCache,
+  discoverCountsCache,
+  scopedTaxonomyCache,
+  crossoverCache,
+  pinDossierCache,
+  foldersListCache
+} from '../src/lib/cache-registry.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
@@ -69,7 +78,7 @@ describe('107A. Global CAMPAIGN_REQUIRED Write Lock, Atomic new_folder_name & UI
     try {
       for (const [url, payload] of [
         ['/api/keywords/intake', { keywords: ['oak bench'] }],
-        ['/api/keywords', { keyword: 'oak shelf' }],
+        ['/api/keywords/intake', { keyword: 'oak shelf' }],
         ['/api/keywords/expansions/route', { expansion_ids: [301], routing_status: 'tracked_keyword' }],
         ['/api/newborn/promote', { pin_ids: ['900000000077'], promote_top_annotation_as_keyword: true, keyword: 'cozy bench' }]
       ]) {
@@ -84,7 +93,7 @@ describe('107A. Global CAMPAIGN_REQUIRED Write Lock, Atomic new_folder_name & UI
       assert.deepEqual([pinOnly.statusCode, pinOnly.json().success], [200, true]);
 
       await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
-        const byNew = await app.inject({ method: 'POST', url: '/api/keywords', headers: AUTH(1), payload: { keyword: 'linen ottoman', new_folder_name: 'Spring Living' } });
+        const byNew = await app.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH(1), payload: { keyword: 'linen ottoman', new_folder_name: 'Spring Living' } });
         assert.equal(byNew.statusCode, 200);
         assert.equal(byNew.json().folder_id, 80);
         assert.ok(sql.calls.some((c) => /INSERT INTO keyword_folders/i.test(c.sql)));
@@ -115,7 +124,7 @@ describe('107B. 52-Week Trend Curve Accuracy, Exact prefix_match & 22-L1 Cluster
       [100, 100]
     );
 
-    clearInterestVolumeCaches();
+    clearInterestVolumeCachesForTest();
     await withMockedGlobalFetch(async (url) => {
       const u = String(url);
       if (u.includes('prefix_match')) return okJson([{ term: 'unrelated match', counts: [10, 90] }]);
@@ -366,5 +375,78 @@ describe('107E. Watchlist Dead Velocity Nulling, Removed · 404 Badges, Copy & 3
     assert.equal(vm.creatorGrowth24h(wlRes.items[0]), null);
     assert.equal(vm.watchlistCreatorMeta({ entity_key: 'personal_mom', competitor_id: 9, creator_profile_status: 'personal' }).href, 'https://www.pinterest.com/personal_mom/');
     assert.equal(vm.watchlistCreatorMeta({ entity_key: 'studio_pro', competitor_id: 9, creator_profile_status: 'active' }).href, '/creators/@studio_pro');
+  });
+});
+
+describe('107F. Mutation Route Process-Local & Workspace Cache Invalidations (Section 4.2.3)', () => {
+  it('invalidates workspace-scoped caches on workspaces, newborn, keywords, and watchlist-related mutations with 0 WS2 bleed', async () => {
+    let runStatus = 'running';
+    const sql = createMockSql((q) => {
+      if (/FROM workspaces\b/i.test(q)) {
+        return [
+          { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
+          { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
+      if (/INSERT INTO workspaces\b/i.test(q)) return [{ id: 3, name: 'WS3 Cache Test', slug: 'ws3-cache', icon: 'rocket', is_default: false }];
+      if (/UPDATE workspaces\b/i.test(q)) return [{ id: 1, name: 'Default Renamed', slug: 'default', icon: 'briefcase', is_default: true }];
+      if (/FROM keyword_folders\b/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Camp 7', serp_crawl_enabled: true, newborn_crawl_enabled: true, metadata: {} }];
+      if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 1, execution_mode: 'fleet', watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 10, pin_graph_rules: {}, newborn_settings: {}, extraction_targets: {} }];
+      if (/FROM workspace_watchlist\b/i.test(q)) return [{ entity_key: '900000000001' }];
+      if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/FROM tracked_keywords\b/i.test(q)) return [{ id: 400, keyword: 'oak bench', canonical_keyword: 'oak-bench' }];
+      if (/INSERT INTO newborn_keyword_clusters\b/i.test(q)) return [{ id: 81, created_at: '2026-12-01T00:00:00Z' }];
+      if (/INSERT INTO newborn_runs\b/i.test(q)) return [{ id: 92, status: 'queued', workspace_id: 1, folder_id: 7 }];
+      if (/FROM newborn_runs\b/i.test(q)) return [{ id: 91, workspace_id: 1, folder_id: 7, status: runStatus, pids: [] }];
+      if (/UPDATE newborn_runs\b/i.test(q)) { runStatus = 'cancelled'; return [{ id: 91, status: 'cancelled' }]; }
+      if (/DELETE FROM newborn_runs\b/i.test(q)) return [{ id: 91 }];
+      return [];
+    });
+    const app = makeTestApp({ sql, env: GH_ENV });
+    try {
+      await withMockedGlobalFetch(async () => okJson({ resource_response: { data: { items: [], results: [] } } }, 200), async () => {
+        workspacesListCache.set('workspaces:list', { stale: true });
+        assert.equal((await app.inject({ method: 'POST', url: '/api/workspaces', headers: AUTH(1), payload: { name: 'WS3 Cache Test' } })).statusCode, 201);
+        assert.equal(workspacesListCache.get('workspaces:list'), undefined);
+
+        workspacesListCache.set('workspaces:list', { stale: true });
+        assert.equal((await app.inject({ method: 'PATCH', url: '/api/workspaces/1', headers: AUTH(1), payload: { name: 'Default Renamed' } })).statusCode, 200);
+        assert.equal(workspacesListCache.get('workspaces:list'), undefined);
+
+        discoverCountsCache.set('ws:1:discover-counts:7:p', { c: 1 });
+        discoverCountsCache.set('ws:2:discover-counts:9:p', { c: 2 });
+        scopedTaxonomyCache.set('ws:1:folder:7:tax', { t: 1 });
+        assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/cluster/build', headers: AUTH(1), payload: { seed_keyword: 'oak bench', folder_id: 7 } })).statusCode, 200);
+        assert.equal(discoverCountsCache.get('ws:1:discover-counts:7:p'), undefined);
+        assert.equal(scopedTaxonomyCache.get('ws:1:folder:7:tax'), undefined);
+        assert.deepEqual(discoverCountsCache.get('ws:2:discover-counts:9:p'), { c: 2 });
+
+        crossoverCache.set('ws:1:folder:7:cx', { ok: 1 });
+        crossoverCache.set('ws:2:folder:9:cx', { ok: 2 });
+        assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/runs/91/cancel', headers: AUTH(1) })).statusCode, 200);
+        assert.equal(crossoverCache.get('ws:1:folder:7:cx'), undefined);
+        assert.deepEqual(crossoverCache.get('ws:2:folder:9:cx'), { ok: 2 });
+
+        discoverCountsCache.set('ws:1:discover-counts:7:p', { c: 1 });
+        assert.equal((await app.inject({ method: 'DELETE', url: '/api/newborn/runs', headers: AUTH(1), payload: { run_id: 91 } })).statusCode, 200);
+        assert.equal(discoverCountsCache.get('ws:1:discover-counts:7:p'), undefined);
+
+        pinDossierCache.set('ws:1:pin:900000000001:dossier', { p: 1 });
+        pinDossierCache.set('ws:2:pin:900000000001:dossier', { p: 2 });
+        foldersListCache.set('ws:1:folders:list', { f: 1 });
+        assert.equal((await app.inject({ method: 'POST', url: '/api/watchlist/pins/scheduled-related/trigger', headers: AUTH(1), payload: { force: true } })).statusCode, 200);
+        assert.equal(pinDossierCache.get('ws:1:pin:900000000001:dossier'), undefined);
+        assert.equal(foldersListCache.get('ws:1:folders:list'), undefined);
+        assert.deepEqual(pinDossierCache.get('ws:2:pin:900000000001:dossier'), { p: 2 });
+
+        scopedTaxonomyCache.set('ws:1:kw:400:tax', { k: 1 });
+        scopedTaxonomyCache.set('ws:2:kw:400:tax', { k: 2 });
+        assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/400/newborn/extract', headers: AUTH(1), payload: { execution_mode: 'fleet', folder_id: 7 } })).statusCode, 202);
+        assert.equal(scopedTaxonomyCache.get('ws:1:kw:400:tax'), undefined);
+        assert.deepEqual(scopedTaxonomyCache.get('ws:2:kw:400:tax'), { k: 2 });
+      });
+    } finally {
+      await app.close();
+    }
   });
 });

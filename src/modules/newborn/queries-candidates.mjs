@@ -293,25 +293,6 @@ export async function listNewbornCandidates(sql, filters = {}) {
 }
 
 /**
- * Lists Zero-Cost Daily Page-1 Newborn Catch entries (`serp_dual_capture`) for the active workspace.
- */
-export async function listNewbornDailyCatch(sql, {
-  workspaceId = 1,
-  folderId = null,
-  limit = 50,
-  offset = 0
-} = {}) {
-  return await listNewbornCandidates(sql, {
-    workspace_id: workspaceId,
-    folder_id: folderId,
-    surface: 'serp_dual_capture',
-    sort: 'recent',
-    limit,
-    offset
-  });
-}
-
-/**
  * Updates the staging lifecycle stage (`discovered`, `watchlist`, `discarded`) in `workspace_newborn_pins`.
  */
 export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { workspaceId = 1 } = {}) {
@@ -364,25 +345,4 @@ export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { work
     pin_ids: (updated || []).map((r) => r.pin_id),
     stage: cleanStage
   };
-}
-
-/**
- * Deletes candidate(s) from `workspace_newborn_pins`.
- */
-export async function deleteNewbornCandidate(sql, pinIds, { workspaceId = 1 } = {}) {
-  const wid = parseStrictPositiveInt(workspaceId) || 1;
-  const cleanIds = Array.from(new Set(
-    (Array.isArray(pinIds) ? pinIds : [pinIds]).map((id) => String(id || '').trim()).filter(isValidPinId)
-  )).sort((a, b) => a.localeCompare(b));
-  if (cleanIds.length === 0) return { deleted: 0 };
-
-  const res = await sql`
-    DELETE FROM workspace_newborn_pins
-    WHERE workspace_id = ${wid}
-      AND pin_id = ANY(${cleanIds}::text[])
-    RETURNING pin_id;
-  `;
-  invalidateWorkspaceCaches(wid, { scopes: ['folders', 'newborn'] });
-  await invalidateEdgeCache(`ws:${wid}:newborn`, `ws:${wid}:folders`);
-  return { deleted: Array.isArray(res) ? res.length : 0 };
 }

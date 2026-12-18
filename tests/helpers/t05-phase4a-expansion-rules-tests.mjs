@@ -7,7 +7,6 @@
 import assert from 'node:assert/strict';
 import { clampSerpTopN } from '../../src/modules/keywords/settings.mjs';
 import {
-  VALID_EXPANSION_SOURCE_TYPES,
   formatCapsuleTerm,
   extractRankedGuidesFromSearchResponse,
   persistSearchRankedGuides,
@@ -34,18 +33,14 @@ import {
   ENDPOINT_BOUNDARY_RULES,
   resolveUrlCookieZone
 } from '../../src/core/pinterest/client-transport.mjs';
-import { stageSerpNewbornDualCapture } from '../../src/modules/keywords/serp-crawler-post.mjs';
+import { stageSerpNewbornDualCapture } from '../../src/modules/keywords/serp-newborn-capture.mjs';
 import { createFolder, updateFolder } from '../../src/modules/keywords/folders-crud.mjs';
-import {
-  clearInterestVolumeCaches,
-  fetchPinterestInterestVolume
-} from '../../src/modules/keywords/trends-service.mjs';
+import { clearInterestVolumeCachesForTest } from '../../src/modules/keywords/trends-interest.mjs';
+import { fetchPinterestInterestVolume } from '../../src/modules/keywords/trends-service.mjs';
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
 import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export async function runZeroCookieExpansionCapsulesTests() {
-  assert.ok(VALID_EXPANSION_SOURCE_TYPES.includes('serp_capsule'));
-  assert.ok(VALID_EXPANSION_SOURCE_TYPES.includes('pin_graph_capsule'));
   assert.equal(formatCapsuleTerm('air fryer chicken', { display: 'chicken recipes' }, 'smart_compound'), 'air fryer chicken recipes');
   assert.equal(formatCapsuleTerm('high protein', { display: 'quick dinner' }, 'smart_compound'), 'high protein quick dinner');
   assert.equal(formatCapsuleTerm('air fryer chicken', { display: 'chicken recipes' }, 'raw_capsule'), 'chicken recipes');
@@ -116,7 +111,7 @@ export async function runZeroCookieExpansionCapsulesTests() {
     pivot_full_name: `Pasta Style ${i + 1}`,
     pivot_url: `/ideas/pasta-style-${i + 1}/${8000 + i}/`
   }));
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
   const interestOut = await withMockedGlobalFetch(
     async () => new Response(JSON.stringify({
       resource_response: {

@@ -25,7 +25,7 @@ import {
   mergeOverlappingTrendRows
 } from './surface-trends-constants.mjs';
 
-export { resolveTrendsL1InterestId, resolveTrendsLatestAvailableDate, mergeOverlappingTrendRows };
+export { resolveTrendsLatestAvailableDate, mergeOverlappingTrendRows };
 
 const TRENDS_API_OPTS = Object.freeze({
   endpointKey: 'trends_api',

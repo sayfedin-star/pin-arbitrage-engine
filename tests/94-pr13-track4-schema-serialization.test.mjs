@@ -429,4 +429,43 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
       await app.close();
     }
   });
+
+  it('aligns FOLDER_DETAIL_200_SCHEMA with canonical header_counts and removes retired tracked_only_pins_count', async () => {
+    const folderProps = FOLDER_DETAIL_200_SCHEMA.properties.folder.properties;
+    assert.equal('tracked_only_pins_count' in folderProps, false);
+    assert.deepStrictEqual(folderProps.header_counts.type, ['object', 'null']);
+    const hcKeys = [
+      'unique_pins_count', 'promoted_ads_count', 'keyword_count', 'taxonomy_terms_count',
+      'discovered_creator_count', 'domain_count', 'pinned_domain_count',
+      'newborn_inbox_count', 'pin_graph_seeds_count'
+    ];
+    for (const k of hcKeys) {
+      assert.ok(folderProps.header_counts.properties[k], `header_counts.${k} must be declared`);
+    }
+    const sampleFolder = {
+      success: true,
+      folder: {
+        id: 11,
+        workspace_id: 1,
+        name: 'Autumn Decor',
+        header_counts: {
+          unique_pins_count: 42, promoted_ads_count: 3, keyword_count: 5, taxonomy_terms_count: 9,
+          discovered_creator_count: 7, domain_count: 12, pinned_domain_count: 2,
+          newborn_inbox_count: 4, pin_graph_seeds_count: 6
+        },
+        items: []
+      }
+    };
+    const { app, injectParity } = createParityApp([
+      { url: '/folder-detail-hc', schema: FOLDER_DETAIL_200_SCHEMA, handler: async () => sampleFolder }
+    ]);
+    try {
+      const res = await injectParity('/folder-detail-hc');
+      assert.equal(res.statusCode, 200);
+      assert.deepStrictEqual(res.wire, res.preSerialized);
+      assert.equal(res.wire.folder.header_counts.unique_pins_count, 42);
+    } finally {
+      await app.close();
+    }
+  });
 });

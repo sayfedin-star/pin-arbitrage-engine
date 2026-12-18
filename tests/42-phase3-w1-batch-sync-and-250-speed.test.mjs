@@ -13,14 +13,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { fetchBoardsResource, fetchBoardFeedResource } from '../src/core/pinterest/creators-boards.mjs';
-import { PinterestCircuitBreaker } from '../src/core/pinterest/client.mjs';
-import { checkPinterestCircuitBreaker, resetPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { checkPinterestCircuitBreaker, resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import { syncCompetitorBoardPins, syncAllCompetitorBoardPins } from '../src/modules/creators/boards-pins-sync.mjs';
 import { harvestFreshBoardsSurface, harvestBoardFeedSurface } from '../src/modules/newborn/surface-boards.mjs';
 import { DEFAULT_NEWBORN_SETTINGS, normalizeNewbornSettings } from '../src/modules/newborn/settings-defaults.mjs';
 import { runCreatorFleetDispatch, runCreatorFleetConsolidate } from '../scripts/creator-fleet.mjs';
 import { runMultiAccountBatchWorker, runPhase1ABatchPulse } from '../scripts/creator-velocity-crawler.mjs';
-import { filterOwnerLockedNightlyBoardTargets } from '../scripts/lib/creator-velocity-board-gate.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
@@ -249,28 +247,32 @@ describe('42-W1.2 — Bulk Keyword Sync Single-Dispatch (API + UI Client)', () =
 
 describe('42-W1.3 — 250 Zero-Cookie Ceilings, Cumulative Rank Offset & Partial-Page Guards', () => {
   it('uses page_size 250 on BoardsResource/BoardFeedResource/Newborn board_feed, keeps BaseSearchResource at 25, and fixes cumulative rank offsets', async () => {
-    const breaker = new PinterestCircuitBreaker({ failureThreshold: 10, baseCooldownMs: 60_000 });
+    resetPinterestCircuitBreakerForTest();
     const captured = [];
     let boardsPage = 0;
 
-    await withMockedGlobalFetch(async (url) => {
-      const u = new URL(String(url));
-      captured.push({ path: u.pathname, pageSize: JSON.parse(u.searchParams.get('data') || '{}')?.options?.page_size });
-      if (u.pathname.includes('BoardsResource')) {
-        boardsPage++;
-        const payload = boardsPage === 1
-          ? { bookmark: 'bm_empty_1', data: [{ id: '1001', type: 'board', name: 'Board 1', url: '/u/b1/' }] }
-          : { bookmark: `bm_empty_${boardsPage + 1}`, data: [] };
-        return new Response(JSON.stringify({ resource_response: payload }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ resource_response: { bookmark: null, data: [{ id: '900000000001', title: 'Pin 1' }] } }), { status: 200 });
-    }, async () => {
-      const bRes = await fetchBoardsResource('speedchef', '', 10, { sleepMs: 0, circuitBreaker: breaker });
-      assert.equal(bRes.ok, true);
-      assert.equal(bRes.boards.length, 1);
-      assert.equal(boardsPage, 3);
-      assert.equal((await fetchBoardFeedResource('1001', '/speedchef/b1/', null, '', { circuitBreaker: breaker })).ok, true);
-    });
+    try {
+      await withMockedGlobalFetch(async (url) => {
+        const u = new URL(String(url));
+        captured.push({ path: u.pathname, pageSize: JSON.parse(u.searchParams.get('data') || '{}')?.options?.page_size });
+        if (u.pathname.includes('BoardsResource')) {
+          boardsPage++;
+          const payload = boardsPage === 1
+            ? { bookmark: 'bm_empty_1', data: [{ id: '1001', type: 'board', name: 'Board 1', url: '/u/b1/' }] }
+            : { bookmark: `bm_empty_${boardsPage + 1}`, data: [] };
+          return new Response(JSON.stringify({ resource_response: payload }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ resource_response: { bookmark: null, data: [{ id: '900000000001', title: 'Pin 1' }] } }), { status: 200 });
+      }, async () => {
+        const bRes = await fetchBoardsResource('speedchef', '', 10, { sleepMs: 0 });
+        assert.equal(bRes.ok, true);
+        assert.equal(bRes.boards.length, 1);
+        assert.equal(boardsPage, 3);
+        assert.equal((await fetchBoardFeedResource('1001', '/speedchef/b1/', null, '', {})).ok, true);
+      });
+    } finally {
+      resetPinterestCircuitBreakerForTest();
+    }
 
     assert.equal(captured.find((c) => c.path.includes('BoardsResource')).pageSize, 250);
     assert.equal(captured.find((c) => c.path.includes('BoardFeedResource')).pageSize, 250);
@@ -332,13 +334,6 @@ describe('42-W1.3 — 250 Zero-Cookie Ceilings, Cumulative Rank Offset & Partial
 describe('42-W1.4 — Owner-Locked Nightly Board Sync Quota Rule', () => {
   it('excludes serp_auto creators in nightly Phase 1A via bare ww.is_paused = FALSE while allowing manual targeted pulses', async () => {
     const gateSql = createMockSql((q) => (/FROM public\.competitor_profiles cp/i.test(q) && /workspace_watchlist ww/i.test(q) ? [{ id: 1 }, { id: 2 }] : []));
-    const eligible = await filterOwnerLockedNightlyBoardTargets(gateSql, [1, 2, 3], { workspaceId: 2 });
-    assert.deepEqual([...eligible].sort((a, b) => a - b), [1, 2]);
-    const gateQuery = gateSql.calls[0]?.sql || '';
-    assert.match(gateQuery, /ww\.is_paused\s*=\s*FALSE/i);
-    assert.equal(/COALESCE\(\s*ww\.is_paused/i.test(gateQuery), false);
-    assert.match(gateQuery, /LOWER\(COALESCE\(fci\.tracking_mode,\s*''\)\)\s*=\s*'full_sweep'/i);
-
     const accounts = [
       { id: 1, username: 'watchlisted_chef', monthly_reach: 10000, profile_views: 20000 },
       { id: 2, username: 'fullsweep_folder_chef', monthly_reach: 10000, profile_views: 20000 },
@@ -351,6 +346,10 @@ describe('42-W1.4 — Owner-Locked Nightly Board Sync Quota Rule', () => {
       flushProfilesFn: async () => {},
       syncBoardsMetadataFn: async (_s, { competitorId }) => { nightlySynced.push(competitorId); return { ok: true }; }
     });
+    const gateQuery = gateSql.calls.find((c) => /FROM public\.competitor_profiles cp/i.test(c.sql))?.sql || '';
+    assert.match(gateQuery, /ww\.is_paused\s*=\s*FALSE/i);
+    assert.equal(/COALESCE\(\s*ww\.is_paused/i.test(gateQuery), false);
+    assert.match(gateQuery, /LOWER\(COALESCE\(fci\.tracking_mode,\s*''\)\)\s*=\s*'full_sweep'/i);
     assert.deepEqual(nightlySynced.sort((a, b) => a - b), [1, 2]);
     assert.equal(nightlyRes.boardsSyncedCount, 2);
     assert.equal(nightlyRes.skippedBoardsCount, 1);
@@ -370,7 +369,7 @@ describe('42-W1.4 — Owner-Locked Nightly Board Sync Quota Rule', () => {
 
 describe('42-W1.5 — RSS www Degradation Isolation Across Multi-Board Pidgets Fan-Out', () => {
   it('isolates www RSS 429 on Board #1, disables RSS for Boards #2-3, keeps pidgets breaker closed, and persists Pidgets pins for all 3 boards', async () => {
-    resetPinterestCircuitBreaker();
+    resetPinterestCircuitBreakerForTest();
     const boards = [
       { board_id: 'b1', name: 'Board One', url: '/isochef/board-one/', pin_count: 10, section_count: 1 },
       { board_id: 'b2', name: 'Board Two', url: '/isochef/board-two/', pin_count: 10, section_count: 1 },
@@ -400,7 +399,7 @@ describe('42-W1.5 — RSS www Degradation Isolation Across Multi-Board Pidgets F
       assert.equal((await checkPinterestCircuitBreaker({}, 'www'))?.active, true);
       assert.equal(await checkPinterestCircuitBreaker({}, 'pidgets'), null);
     } finally {
-      resetPinterestCircuitBreaker();
+      resetPinterestCircuitBreakerForTest();
     }
   });
 });

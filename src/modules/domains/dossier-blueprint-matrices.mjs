@@ -112,7 +112,7 @@ export function computePinAgeDays(dateVal) {
 /**
  * Detects marketing angle and search intent based on title, keywords, and visual annotations.
  */
-export function detectMarketingAngle({ title = '', keywords = [], annotations = [], alreadyDecoded = false } = {}) {
+function detectMarketingAngle({ title = '', keywords = [], annotations = [], alreadyDecoded = false } = {}) {
   const normAnnotations = Array.isArray(annotations) ? unpackVisualAnnotations(annotations, alreadyDecoded) : [];
   const decodedTitle = decodeWireTextOnce(title || '', alreadyDecoded);
   const decodedKeywords = Array.isArray(keywords) ? keywords.map((k) => decodeWireTextOnce(k || '', alreadyDecoded)).join(' ') : '';

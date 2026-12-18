@@ -5,7 +5,6 @@
  * - POST /api/domains/enrich (SSRF-safe WHOIS + ads.txt, workspace domain OR `pin_id` repin dossier auth)
  * - POST /api/domains/enrich-age, POST /api/domains/enrich-ads
  * - GET /api/domains/ads-status, GET /api/domains/enrich-status
- * - POST /api/domains/enrich-all, POST /api/domains/enrich-ads-all
  */
 
 import { jsonbParam } from '../db/client.mjs';
@@ -14,14 +13,12 @@ import { normalizeExternalDomain } from '../domain/pin-intelligence-domain.mjs';
 import {
   fetchAndCacheDomainAdNetwork,
   enrichMissingAdNetworksBatch,
-  getDatabaseMonetizationStats,
-  enrichNextUncheckedAdsBatch
+  getDatabaseMonetizationStats
 } from '../modules/domains/ad-network-service.mjs';
 import {
   fetchAndCacheDomainAge,
   enrichMissingDomainsBatch,
-  getDatabaseEnrichmentStats,
-  enrichNextUncheckedBatch
+  getDatabaseEnrichmentStats
 } from '../modules/domains/whois-age-service.mjs';
 import { queryAllowedDomainsInWorkspace } from '../modules/domains/enrichment-scope-sql.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
@@ -286,25 +283,6 @@ export function registerDomainEnrichmentRoutes(app) {
     }
   };
 
-  const runBatchAllRoute = (fn, defBatch, defConc, maxConc) => async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const numericWid = resolveEffectiveWorkspaceId(workspaceId);
-    try {
-      const body = await request.json().catch(() => ({}));
-      const result = await fn(sql, {
-        workspaceId: numericWid,
-        batchSize: Math.max(1, Math.min(safeInt(body.batch_size, defBatch), 50)),
-        concurrency: Math.max(1, Math.min(safeInt(body.concurrency, defConc), maxConc)),
-        forceRefresh: Boolean(body.force),
-        excludeDomains: Array.isArray(body.exclude_domains) ? body.exclude_domains.slice(0, 5000) : []
-      });
-      await bustDomainCaches(numericWid);
-      return jsonResponse({ success: true, workspace_id: numericWid, ...result });
-    } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
-    }
-  };
-
   app.post('/api/domains/enrich-age', runEnrichRoute({
     defaultBatchLimit: 50, batchFn: enrichMissingDomainsBatch, singleFn: fetchAndCacheDomainAge, singleKey: 'age_info'
   }));
@@ -313,6 +291,4 @@ export function registerDomainEnrichmentRoutes(app) {
   }));
   app.get('/api/domains/ads-status', runStatusRoute(getDatabaseMonetizationStats));
   app.get('/api/domains/enrich-status', runStatusRoute(getDatabaseEnrichmentStats));
-  app.post('/api/domains/enrich-all', runBatchAllRoute(enrichNextUncheckedBatch, 20, 3, 5));
-  app.post('/api/domains/enrich-ads-all', runBatchAllRoute(enrichNextUncheckedAdsBatch, 15, 2, 4));
 }

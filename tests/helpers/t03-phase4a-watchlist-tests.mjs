@@ -13,10 +13,8 @@ import {
   removeWatchlistItemByEntity
 } from '../../src/modules/workspaces/watchlist-service.mjs';
 import { crossoverCache, pulseMemoryCache } from '../../src/lib/cache-registry.mjs';
-import {
-  tripPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker
-} from '../../src/http/security-and-response.mjs';
+import { tripPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
 export async function runWatchlistSweepModeAndDecodeTests() {
@@ -214,7 +212,7 @@ export async function runWatchlistSweepModeAndDecodeTests() {
       assert.equal(sweepCbRes.statusCode, 429);
       assert.equal(sweepCbRes.headers['x-circuit-breaker'], 'OPEN');
     } finally {
-      resetPinterestCircuitBreaker();
+      resetPinterestCircuitBreakerForTest();
     }
   } finally {
     await app.close();

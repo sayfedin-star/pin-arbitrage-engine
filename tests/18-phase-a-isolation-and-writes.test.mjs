@@ -22,7 +22,6 @@ import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-se
 import { persistCompetitorSyncArtifacts } from '../src/modules/creators/competitors-sync-persist.mjs';
 import { purgeDeadCreatorsImmediate } from '../scripts/lib/creator-velocity-phase1a.mjs';
 import { updateCreatorPhase1Metadata, flushCreatorProfilesChunk } from '../scripts/lib/creator-velocity-context.mjs';
-import { updateKeywordNewbornCadenceOverride } from '../src/modules/newborn/cadence-store.mjs';
 import { assertPinVisibleWithAnchor } from '../src/modules/workspaces/ownership-sql.mjs';
 import {
   assertPinSoleOwnerForDestructiveOp,
@@ -104,14 +103,11 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
     assert.deepEqual(tombstones[0], { basePatch: { profile_status: 'removed_404', http_status: 404 }, ids: [101, 102] });
   });
 
-  it('W2, W3 & W4: namespaces phase1_runs, preserves catalog rollups in pulse_only, enforces monotonic GREATEST counters, and wires following_count & newborn_cadence_override_days', async () => {
+  it('W2, W3 & W4: namespaces phase1_runs, preserves catalog rollups in pulse_only, enforces monotonic GREATEST counters, and wires following_count', async () => {
     const captured = [];
     const sql = createMockSql((q, vals) => {
       captured.push({ q, vals });
       if (/FROM competitor_board_pins cbp/i.test(q)) return [{ total_saves: 5000, total_repins: 1200 }];
-      if (/UPDATE keyword_folder_items kfi/i.test(q)) {
-        return [{ id: 1, folder_id: 20, newborn_last_hunted_at: '2026-12-01T00:00:00.000Z', newborn_empty_cycles: 0 }];
-      }
       return [];
     });
 
@@ -157,12 +153,6 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
     assert.match(w4Call.q, /following_count = GREATEST\(cp\.following_count/i);
     assert.match(w4Call.q, /bio = COALESCE\(NULLIF\(u\.bio/i);
     assert.match(w4Call.q, /website_url = COALESCE\(NULLIF\(u\.website_url/i);
-
-    // Wired column #2: keyword_folder_items.newborn_cadence_override_days
-    captured.length = 0;
-    const cadRes = await updateKeywordNewbornCadenceOverride(sql, { workspaceId: 2, keywordId: 50, folderId: 20, cadenceDays: 14 });
-    assert.equal(cadRes.newborn_cadence_override_days, 14);
-    assert.ok(captured.some((c) => /UPDATE keyword_folder_items kfi[\s\S]*SET newborn_cadence_override_days =/i.test(c.q)));
   });
 
   it('closes promoteUnresolvedGuestPinsBatch deadlock with ordered FOR UPDATE SKIP LOCKED', async () => {
@@ -297,8 +287,8 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
       assert.equal(globalPinDeleted, false, 'Shared pin DELETE must unlink only and never purge universal_master_pins');
 
       const delSnap = await app.inject({ method: 'DELETE', url: '/api/pins/900000000555/snapshots/2026-12-01', headers: WS_HEADERS(2) });
-      assert.equal(delSnap.statusCode, 409);
-      assert.equal(delSnap.json().error, 'PIN_SNAPSHOT_SHARED');
+      assert.equal(delSnap.statusCode, 404);
+      assert.equal(delSnap.json().error, 'NOT_FOUND');
     } finally {
       await app.close();
     }

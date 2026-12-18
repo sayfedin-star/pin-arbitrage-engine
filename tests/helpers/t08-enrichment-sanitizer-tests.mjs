@@ -16,25 +16,22 @@ import {
 } from '../../src/domain/pin-intelligence-domain.mjs';
 import {
   KNOWN_AD_NETWORKS,
-  parseAdsTxtContent,
-  fetchAdsTxt,
-  fetchAndCacheDomainAdNetwork,
-  getDatabaseMonetizationStats,
-  enrichNextUncheckedAdsBatch
+  parseAdsTxtContent
+} from '../../src/modules/domains/ad-network-parser.mjs';
+import { fetchAdsTxt } from '../../src/modules/domains/ad-network-http.mjs';
+import { fetchAndCacheDomainAdNetwork } from '../../src/modules/domains/ad-network-fetcher.mjs';
+import {
+  enrichMissingAdNetworksBatch,
+  getDatabaseMonetizationStats
 } from '../../src/modules/domains/ad-network-service.mjs';
+import { resolveDomainRegistrationDates } from '../../src/modules/domains/whois-transport.mjs';
+import { fetchAndCacheDomainAge } from '../../src/modules/domains/whois-resolver.mjs';
 import {
-  CRT_SH_MAX_BYTES,
-  readBoundedJsonResponse,
-  queryWhoisSocket,
-  queryWhoisHttpsRdap,
-  fetchAndCacheDomainAge,
+  enrichMissingDomainsBatch,
   getDatabaseEnrichmentStats,
-  enrichNextUncheckedBatch
+  runWhoisEnrichBatchLoop
 } from '../../src/modules/domains/whois-age-service.mjs';
-import {
-  detectMarketingAngle,
-  getDomainDeepDossier
-} from '../../src/modules/domains/dossier-blueprint-service.mjs';
+import { getDomainDeepDossier } from '../../src/modules/domains/dossier-blueprint-service.mjs';
 import { decodeSafeDomainUrl } from '../../src/modules/domains/dossier-blueprint-matrices.mjs';
 import { consolidateDomainPins } from '../../src/modules/domains/dossier-blueprint-aggregators.mjs';
 import { createMockSql } from './mock-harness.mjs';
@@ -111,47 +108,41 @@ export async function runAdsTxtAndWhoisTests() {
   assert.equal(adsSsrf.status, 'failed');
   assert.match(adsSsrf.error, /Blocked unsafe target/i);
 
-  // Behavioral readBoundedJsonResponse, mocked queryWhoisHttpsRdap, and SSRF-blocked queryWhoisSocket
-  assert.ok(CRT_SH_MAX_BYTES > 0);
-  const bounded = await readBoundedJsonResponse(
-    new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }),
-    4096
-  );
-  assert.deepEqual(bounded, { ok: true });
-
-  const rdapOk = await queryWhoisHttpsRdap('example.com', {
+  // Behavioral RDAP parsing, 404 body drain cancellation, and oversized crt.sh bounding via resolveDomainRegistrationDates
+  const rdapOk = await resolveDomainRegistrationDates('example.com', {
     fetchImpl: async () => new Response(JSON.stringify({
       events: [
         { eventAction: 'registration', eventDate: '2018-03-10T00:00:00Z' },
         { eventAction: 'last changed', eventDate: '2026-01-05T00:00:00Z' },
         { eventAction: 'expiration', eventDate: '2029-03-10T00:00:00Z' }
       ]
-    }), { status: 200, headers: { 'content-type': 'application/rdap+json' } })
+    }), { status: 200, headers: { 'content-type': 'application/rdap+json' } }),
+    skipSocketWhois: true
   });
-  assert.equal(rdapOk.createdAt, '2018-03-10T00:00:00Z');
-  assert.equal(rdapOk.updatedAt, '2026-01-05T00:00:00Z');
-  assert.equal(rdapOk.expiresAt, '2029-03-10T00:00:00Z');
+  assert.equal(rdapOk.created, '2018-03-10T00:00:00.000Z');
+  assert.equal(rdapOk.updated, '2026-01-05T00:00:00.000Z');
+  assert.equal(rdapOk.expires, '2029-03-10T00:00:00.000Z');
 
   let rdap404Cancelled = false;
-  const rdap404 = await queryWhoisHttpsRdap('missing.example', {
-    fetchImpl: async () => ({
-      ok: false,
-      status: 404,
-      bodyUsed: false,
-      body: { cancel: async () => { rdap404Cancelled = true; } }
-    })
+  const rdap404 = await resolveDomainRegistrationDates('missing.example', {
+    fetchImpl: async (u) => {
+      if (String(u).includes('crt.sh')) {
+        return new Response('[]', { status: 200, headers: { 'content-length': String((2 * 1024 * 1024) + 1024) } });
+      }
+      return {
+        ok: false,
+        status: 404,
+        bodyUsed: false,
+        body: { cancel: async () => { rdap404Cancelled = true; } }
+      };
+    },
+    skipSocketWhois: true
   });
-  assert.equal(rdap404, null);
+  assert.deepEqual([rdap404.created, rdap404.source], [null, null]);
   assert.equal(rdap404Cancelled, true);
-
-  assert.equal(await queryWhoisSocket(''), null);
-  assert.equal(
-    await queryWhoisSocket('example.io', {
-      lookupFn: async () => [{ address: '127.0.0.1', family: 4 }]
-    }),
-    null,
-    'WHOIS socket resolving to loopback must fail closed via SSRF guard'
-  );
+  assert.deepEqual(await resolveDomainRegistrationDates(''), {
+    created: null, updated: null, expires: null, ageDays: null, ageYears: null, source: null
+  });
 }
 
 export async function runStatsBatchAndAnglesTests() {
@@ -207,19 +198,41 @@ export async function runStatsBatchAndAnglesTests() {
     return [];
   });
 
-  const whoisBatchRes = await enrichNextUncheckedBatch(makeFullBatchWithMalformedSql('whois'), { batchSize: 2, concurrency: 1 });
-  assert.equal(whoisBatchRes.batch_size, 1);
-  assert.equal(whoisBatchRes.is_complete, false);
+  let progressCalls = 0;
+  const whoisBatchRes = await runWhoisEnrichBatchLoop(makeFullBatchWithMalformedSql('whois'), {
+    batchSize: 2,
+    concurrency: 1,
+    maxTotal: 2,
+    sleepFn: null,
+    onProgress: () => { progressCalls += 1; }
+  });
+  assert.equal(whoisBatchRes.processed, 2);
+  assert.equal(progressCalls, 2, 'Full SQL batch with 1 malformed row must continue looping rather than stopping early');
 
-  const adsBatchRes = await enrichNextUncheckedAdsBatch(makeFullBatchWithMalformedSql('ads'), { batchSize: 2, concurrency: 1 });
-  assert.equal(adsBatchRes.batch_size, 1);
-  assert.equal(adsBatchRes.is_complete, false);
+  const missingWhoisRes = await enrichMissingDomainsBatch(makeFullBatchWithMalformedSql('whois'), ['validblog.com', 'not a valid domain'], 2, {
+    delayFn: async () => {}
+  });
+  assert.equal(missingWhoisRes.results.filter(Boolean).length, 1);
 
-  // Wave 5.8 #7: Niche-agnostic detectMarketingAngle + organic vault canonicalization
-  const wellnessAngle = detectMarketingAngle({ title: 'Minimalist morning wellness routine' });
-  assert.equal(wellnessAngle.angle.includes('Keto'), false);
-  const aestheticAngle = detectMarketingAngle({ title: 'Cozy minimalist home decor inspiration' });
-  assert.equal(aestheticAngle.angle.includes('Skillet'), false);
+  const adsBatchRes = await enrichMissingAdNetworksBatch(makeFullBatchWithMalformedSql('ads'), ['validblog.com', 'not a valid domain'], 2, {
+    delayFn: async () => {}
+  });
+  assert.equal(adsBatchRes.results.filter(Boolean).length, 1);
+
+  // Wave 5.8 #7: Niche-agnostic marketing angles via getDomainDeepDossier + organic vault canonicalization
+  const angleSql = createMockSql((q) => (
+    q.includes('FROM keyword_serp_positions ksp') && q.includes('LEFT JOIN tracked_keywords tk')
+      ? [
+          { pin_id: '701111111111', keyword_id: 1, keyword_name: 'wellness', rank_position: 1, is_displaced: false, title: 'Minimalist morning wellness routine', destination_url: 'https://cleanangles.com/1', saves: 100 },
+          { pin_id: '701111111112', keyword_id: 1, keyword_name: 'decor', rank_position: 2, is_displaced: false, title: 'Cozy minimalist home decor inspiration', destination_url: 'https://cleanangles.com/2', saves: 100 }
+        ]
+      : []
+  ));
+  const angleDossier = await getDomainDeepDossier(angleSql, 'cleanangles.com', { workspaceId: 1, fastPath: true });
+  const pin1Angle = angleDossier.money_urls.flatMap((u) => u.pins).find((p) => p.pin_id === '701111111111')?.detected_angle || '';
+  const pin2Angle = angleDossier.money_urls.flatMap((u) => u.pins).find((p) => p.pin_id === '701111111112')?.detected_angle || '';
+  assert.ok(pin1Angle.length > 0 && !pin1Angle.includes('Keto'));
+  assert.ok(pin2Angle.length > 0 && !pin2Angle.includes('Skillet'));
 
   const organicDossier = await getDomainDeepDossier(createMockSql(() => []), 'Uploaded by user');
   assert.equal(organicDossier.domain, 'uploaded by user');

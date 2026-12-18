@@ -10,7 +10,7 @@ import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { buildUnifiedCategoryTrees, resolveRowTaxonomyBranch } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
-import { campaignTaxonomyCache } from '../../lib/cache-registry.mjs';
+import { scopedTaxonomyCache } from '../../lib/cache-registry.mjs';
 import {
   normalizeTaxonomyRefreshDays,
   normalizeTaxonomyUnmappedRetryDays,
@@ -20,7 +20,7 @@ import { getLeanInterestTaxonomyCacheEntries, isInterestTaxonomyFresh, isPgProgr
 import { formatFolderRow } from './folders-read.mjs';
 import { round1, buildTaxonomyEntrySummary } from './taxonomy-sql-shared.mjs';
 import {
-  parseWsTargetsObj, cmpVel, formatTaxFields, pickBestConstituentTaxonomy, toLeanWireCategoryTree, toLeanExplorerRow,
+  parseWsTargetsObj, cmpVel, formatTaxFields, pickBestConstituentTaxonomy,
   resolveDomainRowTaxonomySummary, resolveFullPhraseAndModifierChip, computePhrasePinMetrics
 } from './campaign-taxonomy-helpers.mjs';
 import { indexAndMineScopedPins } from './scoped-taxonomy-apriori.mjs';
@@ -47,7 +47,7 @@ function collectTupleDirectLookupSlugs(rawPairs, rawTriplets, { maxPairs = 120, 
  * Mined 2-Tag Pair & 3-Tag Triplet Taxonomy Enrichment with Honest Anchor Volume
  * (`direct` mapped phrase vs `constituent` peak-tag fallback vs `none`).
  */
-export function formatMinedTuplesWithTaxonomy(rawTuples, taxSummaryBySlug, { totalScopedPins = 0, tupleSize = 2, includeKwCount = false } = {}) {
+function formatMinedTuplesWithTaxonomy(rawTuples, taxSummaryBySlug, { totalScopedPins = 0, tupleSize = 2, includeKwCount = false } = {}) {
   const safeTotal = Math.max(0, Number(totalScopedPins || 0));
   const prefix = tupleSize === 3 ? 'triplet' : 'pair';
   return (Array.isArray(rawTuples) ? rawTuples : []).map((rec) => {
@@ -312,7 +312,7 @@ export async function computeScopedTaxonomyBaseState(sql, {
   const treeInputRows = mined.pinMetricsByKey.size > 0
     ? baseRows.map((row) => ({ ...row, pin_keys: pinKeysBySlug.get(row.slug) || [] }))
     : baseRows;
-  const { category_trees, taxonomy_hierarchy } = buildUnifiedCategoryTrees(treeInputRows, {
+  const { taxonomy_hierarchy } = buildUnifiedCategoryTrees(treeInputRows, {
     pinMetricsByKey: mined.pinMetricsByKey, totalScopedPins, maxRoots: 60
   });
 
@@ -330,13 +330,13 @@ export async function computeScopedTaxonomyBaseState(sql, {
   const totalVel24h = validVels.length > 0 ? round1(validVels.reduce((s, v) => s + Math.max(0, v), 0)) : null;
 
   const studio = buildMasterDetailTaxonomyStudioPayload({
-    baseRows: treeInputRows, kwPivotRows, taxonomyHierarchy: taxonomy_hierarchy, pairs, triplets,
-    pinMetricsByKey: mined.pinMetricsByKey, totalScopedPins, zeroAnnotationPinsCount,
+    baseRows: treeInputRows, taxonomyHierarchy: taxonomy_hierarchy, pairs, triplets,
+    pinMetricsByKey: mined.pinMetricsByKey, totalScopedPins,
     refreshDays: effRefreshDays, unmappedRetryDays: scopeCfg.unmappedRetryDays
   });
 
   const cachedAllTotalSlugs = (isCamp && cleanSurface !== 'all')
-    ? campaignTaxonomyCache.get(buildScopedBaseCacheKey({ scope: 'campaign', wid, fid, kid: null, cleanSurface: 'all', includeRelated }))?.telemetry?.campaign_total_unique_slugs
+    ? scopedTaxonomyCache.get(buildScopedBaseCacheKey({ scope: 'campaign', wid, fid, kid: null, cleanSurface: 'all', includeRelated }))?.telemetry?.campaign_total_unique_slugs
     : null;
   const campaignTotalUniqueSlugs = Number.isInteger(cachedAllTotalSlugs) ? cachedAllTotalSlugs : baseRows.length;
 
@@ -376,10 +376,8 @@ export async function computeScopedTaxonomyBaseState(sql, {
       interactive_sync_limit: scopeCfg.interactiveSyncLimit
     },
     category_capsules: studio.category_capsules,
-    category_trees: category_trees.slice(0, 60).map(toLeanWireCategoryTree),
     studioFull: studio.studioFull,
     baseRows,
-    leanRows: baseRows.map(toLeanExplorerRow),
     slugToPinIdxs: mined.slugToPinIdxs,
     pinRecords: mined.pinRecords,
     zeroAnnotationPinIdxs: mined.zeroAnnotationPinIdxs,

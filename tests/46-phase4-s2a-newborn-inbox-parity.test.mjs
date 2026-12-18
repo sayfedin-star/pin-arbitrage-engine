@@ -15,7 +15,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { executeNewbornHarvestPipeline } from '../src/modules/newborn/harvester.mjs';
+import { executeNewbornHarvestPipeline } from '../src/modules/newborn/harvester-pipeline.mjs';
 import { upsertStagedCandidatesBatch } from '../src/modules/newborn/harvester-db.mjs';
 import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
 import { buildFolderNewbornOwnershipSql } from '../src/modules/newborn/provenance-sql-helpers.mjs';
@@ -27,7 +27,7 @@ import {
 } from '../src/modules/keywords/folders-read-sql.mjs';
 import { renderCampaignWorkspaceHeader } from '../src/ui/campaign-workspace-header.mjs';
 import { runNewbornFleetWorker } from '../scripts/lib/newborn-fleet-worker.mjs';
-import { PinterestCircuitBreaker } from '../src/core/pinterest/client.mjs';
+import { globalPinterestCircuitBreaker, globalPidgetsCircuitBreaker } from '../src/core/pinterest/client.mjs';
 import { TEST_API_KEY, createMockSql, createMockFetchRouter, makeTestApp } from './helpers/mock-harness.mjs';
 
 const WORKSPACES = [
@@ -40,10 +40,14 @@ const unwrapJsonb = (val) => {
   return typeof raw === 'string' ? JSON.parse(raw) : raw;
 };
 const decodeAttr = (raw) => String(raw || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
-const makeBreakers = () => ({
-  discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 }),
-  pidgetsBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
-});
+const makeBreakers = () => {
+  globalPinterestCircuitBreaker.reset();
+  globalPidgetsCircuitBreaker.reset();
+  return {
+    discoveryBreaker: globalPinterestCircuitBreaker,
+    pidgetsBreaker: globalPidgetsCircuitBreaker
+  };
+};
 
 function evalHeaderBadge(html, suffix, scope) {
   const m = html.match(new RegExp(`href="/campaigns/13${suffix}"[\\s\\S]*?x-text="([^"]+)"`));

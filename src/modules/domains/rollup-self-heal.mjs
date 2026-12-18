@@ -15,7 +15,7 @@ import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
 import { buildWhoisDueWhereFrag, buildAdsDueWhereFrag } from './enrichment-scope-sql.mjs';
 
-export const ROLLUP_SELF_HEAL_COOLDOWN_MS = 60_000;
+const ROLLUP_SELF_HEAL_COOLDOWN_MS = 60_000;
 const DOMAIN_WORKFLOW_FILE = 'domain-intelligence.yml';
 const DEFAULT_GITHUB_REPO = 'sayfedin-star/pin-arbitrage-engine';
 
@@ -42,7 +42,7 @@ function isAutomatedTestMode(env) {
  * in `NODE_ENV === 'test'`, NEVER falls back to ambient `process.env.GITHUB_TOKEN`
  * (including copies spread into `env` by `createFastifyApp`).
  */
-export function resolveSelfHealWorkflowAuth(env = null) {
+function resolveSelfHealWorkflowAuth(env = null) {
   const procEnv = (typeof process !== 'undefined' && process?.env) ? process.env : {};
   const ambientToken = String(procEnv.GITHUB_TOKEN || '').trim();
   const hasAppToken = Boolean(env && typeof env === 'object' && Object.prototype.hasOwnProperty.call(env, 'GITHUB_TOKEN'));
@@ -73,7 +73,7 @@ export function resolveSelfHealWorkflowAuth(env = null) {
  * Indexed probe checking whether `workspaceId` has at least one external domain
  * with missing or stale due WHOIS / ads.txt facts.
  */
-export async function probeWorkspaceDomainFactsDue(sql, workspaceId) {
+async function probeWorkspaceDomainFactsDue(sql, workspaceId) {
   const wid = parseStrictPositiveInt(workspaceId);
   if (typeof sql !== 'function' || !wid) return { hasDue: false, reason: 'invalid_workspace' };
   const whoisDueFrag = buildWhoisDueWhereFrag({ forceRefresh: false });

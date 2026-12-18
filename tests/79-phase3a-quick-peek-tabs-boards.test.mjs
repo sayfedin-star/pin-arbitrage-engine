@@ -12,7 +12,7 @@ import { parseRssItemsXml } from '../src/core/pinterest/creators-rss.mjs';
 import { fetchCreatorLatestPinsPidgets } from '../src/core/pinterest/creators-pidgets.mjs';
 import { fetchPinsBatchFromPidgets } from '../src/core/pinterest/pin-pidgets.mjs';
 import { globalPidgetsCircuitBreaker } from '../src/core/pinterest/client.mjs';
-import { STORY_PIN_EPOCH_MS, decodeStoryPinCreatedAt } from '../src/domain/normalizers.mjs';
+import { decodeStoryPinCreatedAt } from '../src/domain/normalizers.mjs';
 import { syncBoardPidgetsAndSectionsStage } from '../src/modules/creators/boards-pins-hydrate.mjs';
 import { admitQuickPeekCreator } from '../src/modules/creators/quick-peek-admission.mjs';
 import { resolveQuickPeekCreatorMetadata, annotateQuickPeekPins } from '../src/modules/creators/quick-peek-metadata.mjs';
@@ -24,13 +24,14 @@ import { listCreatorTrackedPins } from '../src/modules/creators/tracked-pins-rep
 import { getCompetitorBoards } from '../src/modules/creators/boards-read-and-detail.mjs';
 import { fetchUniversalPinDossier } from '../src/modules/pins/dossier-reader.mjs';
 import { resolveLivePinForSync } from '../src/routes/pins-helpers.mjs';
-import { tripPinterestCircuitBreaker, resetPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { tripPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 
 const WS_HEADERS = (wid = 1) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
 const STORY_OFFSET = 90_000_000_000n;
 const SAMPLE_STORY_ID = String((STORY_OFFSET << 25n) | 777n);
-const EXPECTED_STORY_ISO = new Date(Number(STORY_OFFSET + STORY_PIN_EPOCH_MS)).toISOString();
+const EXPECTED_STORY_ISO = new Date(Number(STORY_OFFSET + 1674432000000n)).toISOString();
 
 async function withStubbedFetch(handler, fn) {
   const orig = globalThis.fetch;
@@ -429,8 +430,8 @@ describe('79.6 Scalable (competitor_id, board_id) Board Rollups & Zero-Cookie Pr
   });
 });
 
-describe('79.7 /pin/:id Dual Attribution, "Pidgets" Route Purge & Exact 175/147 Route Lock', () => {
-  it('separates saved_by vs official_domain_owner, rejects shared hosts, purges "Pidgets" errors, and preserves 175/147 routes', async () => {
+describe('79.7 /pin/:id Dual Attribution, "Pidgets" Route Purge & Retired Route / Bridge Isolation', () => {
+  it('separates saved_by vs official_domain_owner, rejects shared hosts, purges "Pidgets" errors, and preserves live vs retired route contract', async () => {
     const dualSql = createMockSql((q) => (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')
       ? [{
           pin_id: '700000000001', title: 'Lemon Pasta', pinner_username: 'sarah_personal', creator_username: 'sarah_personal',
@@ -476,14 +477,17 @@ describe('79.7 /pin/:id Dual Attribution, "Pidgets" Route Purge & Exact 175/147 
     try {
       await app.ready();
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
-      assert.equal(mountedRoutes.size + 1, 175);
-      assert.equal(apiRoutes.length + 1, 147);
+      assert.equal(mountedRoutes.has('GET /api/workspaces'), true);
+      assert.equal(apiRoutes.some((r) => r.includes('/api/internal/db-bridge')), false);
+      assert.equal(mountedRoutes.has('POST /api/pins/:pin_id/related-pins/track-batch'), false);
+      assert.equal(mountedRoutes.has('POST /api/newborn/fleet-dispatch'), false);
+      assert.equal(mountedRoutes.has('GET /api/keywords/trends/popular-pins'), false);
       await tripPinterestCircuitBreaker(env, 'cb test', 60, 'pidgets');
       const cbRes = await app.inject({ method: 'POST', url: '/api/pins/700000000001/related-pins/hydrate', headers: WS_HEADERS(1), payload: { limit: 10 } });
       assert.equal(cbRes.statusCode, 429);
       assert.equal(/pidgets/i.test(String(cbRes.json().message || '')), false);
     } finally {
-      await resetPinterestCircuitBreaker(env, 'pidgets');
+      await resetPinterestCircuitBreakerForTest('pidgets');
       await app.close();
     }
   });

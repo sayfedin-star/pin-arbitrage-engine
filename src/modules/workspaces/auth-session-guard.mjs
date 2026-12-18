@@ -33,53 +33,12 @@ import {
 
 export { DEFAULT_MAX_DAILY_REQUESTS };
 
-const ENCRYPTED_COOKIE_PREFIX_RE = /^enc:v\d+:/i;
-const CONTROL_CHAR_RE = /[\r\n\0]/;
-
 function makeLeaseOwner(ownerId) {
   const raw = String(ownerId || '').trim();
   if (raw) return raw.slice(0, 96);
   const runId = String(process.env.GITHUB_RUN_ID || 'local').trim();
   const worker = String(process.env.WORKER_INDEX ?? process.env.SHARD_NUMBER ?? '0').trim();
   return `pae-auth-${runId}-w${worker}-p${process.pid}-${crypto.randomBytes(4).toString('hex')}`.slice(0, 96);
-}
-
-/**
- * Validates that a resolved or raw Pinterest session cookie is genuinely decrypted,
- * non-empty, free of header-injection control characters, and contains a non-empty token.
- */
-export function validateNonEmptyDecryptedCookie(cookieInput) {
-  const fail = (reason) => ({ ok: false, reason, rawCookie: '' });
-  if (cookieInput && typeof cookieInput === 'object') {
-    if (cookieInput.decryptFailed === true) return fail('decrypt_failed');
-    return validateNonEmptyDecryptedCookie(cookieInput.rawCookie ?? cookieInput.formattedCookie ?? '');
-  }
-  if (typeof cookieInput !== 'string') return fail('empty_cookie');
-  const trimmed = cookieInput.trim();
-  if (!trimmed) return fail('empty_cookie');
-  if (CONTROL_CHAR_RE.test(trimmed)) return fail('invalid_cookie_chars');
-  if (ENCRYPTED_COOKIE_PREFIX_RE.test(trimmed)) return fail('encrypted_cookie_not_decrypted');
-  if (trimmed.includes('=')) {
-    const parts = trimmed.split(';').map((p) => p.trim()).filter(Boolean);
-    let hasSessKey = false;
-    let hasValidSessValue = false;
-    let hasAnySubstantialToken = false;
-    for (const part of parts) {
-      const eqIdx = part.indexOf('=');
-      if (eqIdx === -1) continue;
-      const key = part.slice(0, eqIdx).trim().toLowerCase();
-      const val = part.slice(eqIdx + 1).trim();
-      if (key === '_pinterest_sess') {
-        hasSessKey = true;
-        if (val.length > 10) hasValidSessValue = true;
-      }
-      if (val.length > 10) hasAnySubstantialToken = true;
-    }
-    if ((hasSessKey && !hasValidSessValue) || !hasAnySubstantialToken) return fail('empty_session_token');
-  } else if (trimmed.length <= 10) {
-    return fail('cookie_too_short');
-  }
-  return { ok: true, reason: 'valid', rawCookie: trimmed };
 }
 
 /**

@@ -11,11 +11,11 @@ import assert from 'node:assert/strict';
 
 import { createSqlClient, jsonbParam } from '../src/db/client.mjs';
 import { shardModSql, activeCampaignFolderFilterSql } from '../src/lib/sql-guards.mjs';
-import { CircuitBreaker } from '../src/lib/circuit-breaker.mjs';
-import { AimdConcurrencyController } from '../src/core/pinterest/aimd-controller.mjs';
-import { _resetLoginRateLimiterForTest } from '../src/http/auth-gate.mjs';
+import { getPinterestCircuitBreaker, resetAllPinterestCircuitBreakers } from '../src/lib/circuit-breaker.mjs';
+import { globalPinterestAimdController } from '../src/core/pinterest/aimd-controller.mjs';
+import { _resetLoginRateLimiterForTest } from '../src/http/client-ip.mjs';
 import { validateWorkflowChoiceInputs, dispatchGitHubWorkflow } from '../src/http/github-workflow.mjs';
-import { verifySameOriginBrowserOrApiRequest, _resetBatchGlobalSavesRateLimit } from '../src/routes/urls-global-saves.mjs';
+import { verifySameOriginBrowserOrApiRequest, _resetBatchGlobalSavesRateLimitForTest } from '../src/routes/urls-global-saves-guards.mjs';
 import { upsertCandidateGraphEdges } from '../src/modules/related-pins/graph-writer.mjs';
 import { createSqlRetryContext, createZoneASeedAuthState, fetchWithRetry } from '../scripts/lib/cluster-intel-http.mjs';
 import { parseNewbornFleetArgs } from '../scripts/newborn-fleet.mjs';
@@ -86,7 +86,7 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
   });
 
   it('P1-1: POST /api/urls/batch-global-saves allows TLS-terminated reverse proxy (Origin: https://host -> http://host) and rejects foreign Origin (403)', async () => {
-    _resetBatchGlobalSavesRateLimit();
+    _resetBatchGlobalSavesRateLimitForTest();
     _resetLoginRateLimiterForTest();
 
     const proxyOk = verifySameOriginBrowserOrApiRequest({
@@ -174,7 +174,7 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
     } finally {
       await app.close();
       _resetLoginRateLimiterForTest();
-      _resetBatchGlobalSavesRateLimit();
+      _resetBatchGlobalSavesRateLimitForTest();
     }
   });
 
@@ -265,8 +265,10 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
 
     // Case A: 401 immediately persists expired & sticky-degrades page 2+ to ZERO_COOKIE
     const sql401 = createMockSql(() => []);
-    const breaker401 = new CircuitBreaker({ failureThreshold: 2 });
-    const aimd401 = new AimdConcurrencyController();
+    resetAllPinterestCircuitBreakers();
+    globalPinterestAimdController.reset();
+    const breaker401 = getPinterestCircuitBreaker('www');
+    const aimd401 = globalPinterestAimdController;
     const state401 = createZoneASeedAuthState({
       sql: sql401,
       workspaceId: 2,
@@ -307,8 +309,10 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
 
     // Case B: 3 consecutive 412s persist expired on the 3rd & sticky-degrade page 4+
     const sql412 = createMockSql(() => []);
-    const breaker412 = new CircuitBreaker({ failureThreshold: 2 });
-    const aimd412 = new AimdConcurrencyController();
+    resetAllPinterestCircuitBreakers();
+    globalPinterestAimdController.reset();
+    const breaker412 = getPinterestCircuitBreaker('www');
+    const aimd412 = globalPinterestAimdController;
     const state412 = createZoneASeedAuthState({
       sql: sql412,
       workspaceId: 3,
@@ -343,6 +347,8 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
     assert.equal(aimd412.getSnapshot()['www.pinterest.com'].totalThrottles, 0, '412 must not trip AIMD');
     const expiredWrites412 = sql412.calls.filter((c) => /cookie_health\s*=\s*'expired'/i.test(c.sql));
     assert.equal(expiredWrites412.length, 1);
+    resetAllPinterestCircuitBreakers();
+    globalPinterestAimdController.reset();
   });
 
   it('P2: public /robots.txt & favicons return 200, /api/auth/login malformed bodies return 400 with 0 strike burn, workflow guards & UTC flush parity hold', async () => {

@@ -31,7 +31,6 @@ import {
   getErrorStatus,
   validateFolderScope,
   validateKeywordScope,
-  queryAllowedDomainSet,
   queryIsDomainAllowedInWorkspace,
   queryPinnedDomainSet,
   buildEmptyDomainsResponse,
@@ -46,8 +45,6 @@ import {
   isTruthyQueryVal,
   resolveEffectiveWorkspaceId
 } from './route-helpers.mjs';
-
-export { queryAllowedDomainSet };
 
 export async function domainsRoutesPlugin(app) {
   // 1a. POST /api/domains/refresh-rollup (workspace-scoped + fail-open self-healing enrichment dispatch)

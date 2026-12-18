@@ -77,6 +77,7 @@ describe('96. Bare-Node Post-Deploy Live Read-Only Verifier Import Closure', () 
       'scripts/lib/fleet-matrix.mjs',
       'scripts/lib/verify-live-evaluators.mjs',
       'scripts/lib/verify-live-v6-evaluators.mjs',
+      'scripts/lib/verify-live-v6-parity.mjs',
       'src/utils.mjs'
     ]) {
       assert.ok(closure.visitedFiles.includes(expectedFile), `Expected ${expectedFile} in static closure`);

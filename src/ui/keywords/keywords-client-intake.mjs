@@ -325,7 +325,16 @@ export function getKeywordsClientIntakeMembers() {
             } else {
               this.showToast('Intake queued for ' + keywords.length + ' keyword(s) via background fleet.', 'success');
             }
+            window.PAE?.invalidateBootstrap?.('folders');
             await Promise.all([this.fetchKeywords(true), this.fetchFolders()]);
+            if (payload.folder_id) {
+              const sameAsActive = this.activeFolderId && String(payload.folder_id) === String(this.activeFolderId);
+              if (typeof this._emitHeaderCountsForFolder === 'function') {
+                this._emitHeaderCountsForFolder(payload.folder_id, sameAsActive ? (this.keywords || []).length : null, data?.folder || null);
+              } else {
+                window.PAE?.emitCampaignCountsUpdated?.({ folder_id: payload.folder_id, refresh: true });
+              }
+            }
             // S6-3: Rehydrate untracked /keywords/:slug route once the active keyword is tracked
             if (this.selectedKeyword && !this.selectedKeyword.id && this.selectedKeyword.keyword) {
               const targetNorm = String(this.selectedKeyword.keyword || '').trim().toLowerCase();

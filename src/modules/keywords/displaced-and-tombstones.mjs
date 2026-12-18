@@ -14,14 +14,12 @@ import {
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import {
   sanitizeVisualAnnotationsWire,
-  computeVacuumOpportunityScore,
   slimSerpPinMetadata,
   formatDisplacedPinRow
 } from './displaced-helpers.mjs';
 
 export {
   sanitizeVisualAnnotationsWire,
-  computeVacuumOpportunityScore,
   slimSerpPinMetadata
 };
 

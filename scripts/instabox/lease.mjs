@@ -18,7 +18,6 @@ import {
 } from './http-client.mjs';
 import { ensureInstaBoxMachineReady } from './lifecycle.mjs';
 
-export { normalizeLeaseId };
 
 function extractLeaseHttpError(res, extraSecrets = []) {
   if (typeof res?.data?.error === 'string' && res.data.error.trim()) {
@@ -34,7 +33,7 @@ function extractLeaseHttpError(res, extraSecrets = []) {
  * TTL defaults to 3600s and is strictly clamped to `[60, 3600]`.
  * Lease identifiers strictly enforce InstaBox's `1..64` character ASCII contract.
  */
-export async function acquireActivityLease(opts = {}) {
+async function acquireActivityLease(opts = {}) {
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const apiKey = String(opts.apiKey ?? env.INSTABOX_API_KEY ?? env.IB_API_KEY ?? '').trim();
   const machineId = String(opts.machineId ?? env.INSTABOX_MACHINE_ID ?? env.IB_MACHINE_ID ?? '').trim() || INSTABOX_DEFAULTS.defaultMachineId;

@@ -19,9 +19,9 @@ import {
   getCompetitorBoards,
   syncCompetitorBoards,
   syncCompetitorBoardPins,
-  syncAllCompetitorBoardPins,
-  recomputeBoardTotalsAndGains
+  syncAllCompetitorBoardPins
 } from '../../src/modules/creators/boards-service.mjs';
+import { recomputeBoardTotalsAndGains } from '../../src/modules/creators/boards-read-and-detail.mjs';
 import {
   autoEnrollCreatorTrackedPinsBatch,
   enrollCreatorTrackedPinsByIds,

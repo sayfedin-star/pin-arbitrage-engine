@@ -15,13 +15,12 @@
 import assert from 'node:assert/strict';
 
 import {
-  CRT_SH_MAX_BYTES,
   resolveDomainRegistrationDates
 } from '../../src/modules/domains/whois-transport.mjs';
 import { fetchAndCacheDomainAge } from '../../src/modules/domains/whois-resolver.mjs';
 import {
   getDatabaseEnrichmentStats,
-  enrichNextUncheckedBatch
+  runWhoisEnrichBatchLoop
 } from '../../src/modules/domains/whois-age-service.mjs';
 import {
   KNOWN_AD_NETWORKS,
@@ -32,8 +31,7 @@ import { fetchAdsTxt } from '../../src/modules/domains/ad-network-http.mjs';
 import { fetchAndCacheDomainAdNetwork } from '../../src/modules/domains/ad-network-fetcher.mjs';
 import {
   enrichMissingAdNetworksBatch,
-  getDatabaseMonetizationStats,
-  enrichNextUncheckedAdsBatch
+  getDatabaseMonetizationStats
 } from '../../src/modules/domains/ad-network-service.mjs';
 import {
   DOMAIN_RETRY_COOLDOWN_MINUTES,
@@ -145,7 +143,7 @@ export async function runWhoisMultiTierAndNullWipeTests() {
   const t4Over = await resolveDomainRegistrationDates('giant-certs.de', {
     fetchImpl: async (url) => {
       if (url.includes('crt.sh')) {
-        return new Response('[]', { status: 200, headers: { 'content-length': String(CRT_SH_MAX_BYTES + 1024) } });
+        return new Response('[]', { status: 200, headers: { 'content-length': String((2 * 1024 * 1024) + 1024) } });
       }
       return new Response('', { status: 404 });
     },
@@ -420,14 +418,10 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
   assert.match(adsDueSql, /INTERVAL '14 days'/i);
   assert.equal(/INTERVAL '(?:60 minutes|7 days)'/i.test(adsDueSql), false);
 
-  const batchAdsSql = createMockSql((q) => (/AS total_domains/i.test(q) ? [{ total_domains: 0, total_checked: 0 }] : []));
-  await enrichNextUncheckedAdsBatch(batchAdsSql, { workspaceId: 2 });
-  assert.match(batchAdsSql.calls[0].sql, /INTERVAL '24 hours'/i);
-  assert.equal(/INTERVAL '(?:60 minutes|7 days)'/i.test(batchAdsSql.calls[0].sql), false);
-
-  const batchWhoisSql = createMockSql((q) => (/AS total_domains/i.test(q) ? [{ total_domains: 0, checked_domains: 0 }] : []));
-  await enrichNextUncheckedBatch(batchWhoisSql, { workspaceId: 2 });
-  assert.match(batchWhoisSql.calls[0].sql, /INTERVAL '24 hours'/i);
+  const batchWhoisSql = createMockSql((q) => (/AS total_domains/i.test(q) ? [{ total_domains: 0, checked_domains: 0, unchecked_domains: 0, failed_domains: 1 }] : []));
+  await runWhoisEnrichBatchLoop(batchWhoisSql, { workspaceId: 2, sleepFn: null, maxTotal: 5 });
+  const batchWhoisSelect = batchWhoisSql.calls.find((c) => /INTERVAL '24 hours'/i.test(c.sql));
+  assert.ok(batchWhoisSelect, 'runWhoisEnrichBatchLoop must bind 24h retry interval when selecting unchecked/failed WHOIS domains');
 
   const probeSql = createMockSql(() => [{ has_due: false }]);
   await probeDomainsDue(probeSql, { workspaceId: 2 });

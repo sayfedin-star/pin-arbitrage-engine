@@ -138,6 +138,7 @@ export function getFoldersClientCoreMembers() {
           const bootFolders = window.PAE.getBootstrapSlice('folders');
           if (bootFolders && Array.isArray(bootFolders.folders)) {
             this.foldersList = bootFolders.folders;
+            this._foldersListPartial = Boolean(bootFolders.partial);
             if (this.activeFolderId) {
               const matched = bootFolders.folders.find((f) => String(f.id) === String(this.activeFolderId));
               if (matched) {
@@ -269,7 +270,7 @@ export function getFoldersClientCoreMembers() {
         },
 
         ensureFoldersListLoaded() {
-          if ((this.foldersList && this.foldersList.length > 0) || this.foldersLoading) return;
+          if ((this.foldersList && this.foldersList.length > 0 && !this._foldersListPartial) || this.foldersLoading) return;
           this.loadFolders(false).catch(() => {});
         },
 
@@ -277,8 +278,9 @@ export function getFoldersClientCoreMembers() {
           if (forceRefresh === true && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') window.PAE.invalidateBootstrap();
           if (this.activeFolderId && !forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function') {
             const bootFolders = window.PAE.getBootstrapSlice('folders');
-            if (bootFolders && Array.isArray(bootFolders.folders)) {
+            if (bootFolders && Array.isArray(bootFolders.folders) && !bootFolders.partial) {
               this.foldersList = bootFolders.folders;
+              this._foldersListPartial = false;
               const matched = this.foldersList.find((f) => String(f.id) === String(this.activeFolderId));
               if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
               if (!this.foldersList.length && this.activeFolder) this.foldersList = [this.activeFolder];
@@ -296,6 +298,7 @@ export function getFoldersClientCoreMembers() {
             if (res.aborted || (signal && signal.aborted)) return;
             if (res.ok) {
               this.foldersList = res.data.folders || [];
+              this._foldersListPartial = false;
               if (this.activeFolderId) {
                 const matched = this.foldersList.find((f) => String(f.id) === String(this.activeFolderId));
                 if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;

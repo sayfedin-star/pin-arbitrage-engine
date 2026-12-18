@@ -20,21 +20,11 @@ import {
   runDomainCandidateBatch,
   runNextUncheckedDomainBatch
 } from './enrichment-scope-sql.mjs';
-import {
-  CRT_SH_MAX_BYTES,
-  readBoundedJsonResponse,
-  escapeSqlLike,
-  queryWhoisSocket,
-  queryWhoisHttpsRdap
-} from './whois-transport.mjs';
+import { escapeSqlLike } from './whois-transport.mjs';
 import { fetchAndCacheDomainAge } from './whois-resolver.mjs';
 
 export {
-  CRT_SH_MAX_BYTES,
-  readBoundedJsonResponse,
   escapeSqlLike,
-  queryWhoisSocket,
-  queryWhoisHttpsRdap,
   fetchAndCacheDomainAge
 };
 
@@ -157,7 +147,7 @@ export async function getDatabaseEnrichmentStats(sql, { workspaceId = null, thro
  * Selects domains ordered by visibility_score DESC and total_saves DESC,
  * resolves them using the multi-tier engine and persists into shared `domain_facts (domain)`.
  */
-export async function enrichNextUncheckedBatch(sql, {
+async function enrichNextUncheckedBatch(sql, {
   workspaceId = null,
   folderId = null,
   batchSize = 20,
@@ -235,7 +225,8 @@ export async function runWhoisEnrichBatchLoop(sql, {
   onStartStats = null,
   onProgress = null,
   getStatsFn = getDatabaseEnrichmentStats,
-  enrichBatchFn = enrichNextUncheckedBatch
+  enrichBatchFn = enrichNextUncheckedBatch,
+  fetchAgeFn = fetchAndCacheDomainAge
 } = {}) {
   const startStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
   if (startStats?.error) {
@@ -269,7 +260,8 @@ export async function runWhoisEnrichBatchLoop(sql, {
       workerTotal,
       batchSize: effectiveBatchSize,
       concurrency,
-      excludeDomains: Array.from(seenDomains)
+      excludeDomains: Array.from(seenDomains),
+      fetchAgeFn
     });
     const rawCandidateCount = Number(
       batchRes?.raw_candidate_count !== undefined

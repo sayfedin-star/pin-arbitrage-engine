@@ -7,7 +7,8 @@
 
 import { randomBytes } from 'node:crypto';
 import net from 'node:net';
-import { PG_SSL_PROBE_PACKET } from '../../scripts/lib/db-ws-tunnel-client.mjs';
+
+const PG_SSL_PROBE_PACKET = Buffer.from([0x00, 0x00, 0x00, 0x08, 0x04, 0xd2, 0x16, 0x2f]);
 
 const CRLF_CRLF = Buffer.from('\r\n\r\n', 'latin1');
 

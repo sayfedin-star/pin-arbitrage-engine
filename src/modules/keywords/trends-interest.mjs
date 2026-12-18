@@ -25,12 +25,11 @@ import {
 } from './trends-cache.mjs';
 import { persistInterestExpansions } from './expansion-engine.mjs';
 import {
-  PINTEREST_FANOUT_CONCURRENCY,
   clearRelatedInterestsCache,
   fetchKeywordRelatedInterestsWith
 } from './trends-related-interests.mjs';
 
-export { normalizeTrendCountry, PINTEREST_FANOUT_CONCURRENCY };
+export { normalizeTrendCountry };
 
 const interestCache = registerWorkspaceCache(
   'interestTaxonomyMemoryCache',
@@ -45,7 +44,7 @@ const interestNegativeCache = registerWorkspaceCache(
 );
 const DEFAULT_INTEREST_TIMEOUT_MS = 3500;
 
-export function clearInterestVolumeCaches() {
+export function clearInterestVolumeCachesForTest() {
   interestCache.clear();
   interestNegativeCache.clear();
   clearRelatedInterestsCache();

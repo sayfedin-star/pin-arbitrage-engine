@@ -21,16 +21,12 @@ import {
   FLEX_OBJ,
   FLEX_OBJ_ARRAY,
   WORKSPACE_ID_INT_PROP,
-  API_ERROR_RESPONSE_SCHEMA,
-  API_ERROR_RESPONSES,
   propsOf,
   openObject,
   closedObject,
   openArrayOf,
   closedArrayOf
 } from './shared-primitives.mjs';
-
-export { API_ERROR_RESPONSE_SCHEMA, API_ERROR_RESPONSES };
 
 export const HEALTH_RESPONSE_200_SCHEMA = openObject({
   success: BOOL,
@@ -205,8 +201,13 @@ export const FOLDER_DETAIL_200_SCHEMA = openObject({
       'taxonomy_terms_count', 'keyword_count', 'item_count', 'creator_count',
       'discovered_creator_count', 'pinned_domain_count', 'domain_count', 'pin_count',
       'unique_pins_count', 'total_unique_pins', 'active_pins_count', 'vault_pins_count',
-      'tracked_only_pins_count', 'newborn_inbox_count', 'promoted_ads_count', 'pin_graph_seeds_count'
+      'newborn_inbox_count', 'promoted_ads_count', 'pin_graph_seeds_count'
     ]),
+    header_counts: openObject(propsOf(NULLABLE_INT, [
+      'unique_pins_count', 'promoted_ads_count', 'keyword_count', 'taxonomy_terms_count',
+      'discovered_creator_count', 'domain_count', 'pinned_domain_count',
+      'newborn_inbox_count', 'pin_graph_seeds_count'
+    ]), { nullable: true }),
     ...propsOf(NULLABLE_STR, [
       'name', 'description', 'color', 'icon', 'newborn_last_hunted_at',
       'newborn_next_hunt_at', 'taxonomy_last_synced_at'

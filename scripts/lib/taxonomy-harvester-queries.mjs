@@ -121,7 +121,7 @@ export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', worksp
   return { scopes, skippedManual };
 }
 
-export function buildScopePinsUnionSql(sql, scope) {
+function buildScopePinsUnionSql(sql, scope) {
   const { kind, workspaceId: wid, folderId: fid, keywordId: kid, keywordText = '', includeRelated = true, surface = 'all' } = scope;
   const effSurf = requireValidSurface(surface);
   const wantSerp = effSurf === 'all' || effSurf === 'active_serp' || effSurf === 'displaced_vault';
@@ -160,7 +160,7 @@ export function buildScopePinsUnionSql(sql, scope) {
   return effSurf === 'related' ? wsRelPart : joinUnionSql(sql, [wsNbPart, wsRelPart]);
 }
 
-export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, limit = 5000, mode = null, triggerSource = '', minAnnotationPins = null } = {}) {
+async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, limit = 5000, mode = null, triggerSource = '', minAnnotationPins = null } = {}) {
   const safeLimit = clampInt(Number(limit) || 5000, 5000, 1, 5000);
   const cleanMode = String(mode || '').trim().toLowerCase();
   const isAutomatedDue = isAutomatedDueMode(cleanMode, triggerSource);

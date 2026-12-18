@@ -59,7 +59,7 @@ export function resolveLivePinAgeDays(pin, nowMs = Date.now()) {
  * Classifies a pin into canonical V6 format (`product`, `video`, `idea_pin`, `standard_image`)
  * and `isLinkless`, using `isTrueIdeaPin` so direct-outbound pins are NEVER counted as Idea Pins.
  */
-export function classifySerpPinFormat(pin) {
+function classifySerpPinFormat(pin) {
   const meta = pin?._meta && typeof pin._meta === 'object' ? pin._meta : (pin?.metadata && typeof pin.metadata === 'object' ? pin.metadata : {});
   const domainStr = toSafePrimitiveString(pin?.domain || pin?.clean_domain || '').trim();
   const destStr = toSafePrimitiveString(pin?.destination_url || pin?.link || '').trim();

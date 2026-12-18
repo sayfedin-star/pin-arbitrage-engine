@@ -144,7 +144,7 @@ function sanitizeLeaseSegment(raw) {
  * Validates InstaBox's live `1..64` character activity-lease identifier rule:
  * ASCII `[a-zA-Z0-9_-]`, length `1..64`, no leading/trailing `-`, no consecutive `--`.
  */
-export function isValidLeaseId(raw) {
+function isValidLeaseId(raw) {
   if (typeof raw !== 'string') return false;
   return raw.length >= 1 && raw.length <= INSTABOX_DEFAULTS.maxLeaseIdLength && VALID_LEASE_ID_RE.test(raw);
 }

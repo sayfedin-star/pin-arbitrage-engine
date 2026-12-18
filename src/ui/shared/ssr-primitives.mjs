@@ -167,6 +167,10 @@ export function renderCreatorAttributionCard({
         <template x-if="!(${avatarExpr})"><div class="w-9 h-9 rounded-full border pae-border bg-slate-100 dark:bg-slate-800 pae-muted font-semibold text-xs flex items-center justify-center uppercase" x-text="((${handleExpr}) || '?').slice(0, 1)"></div></template>
       </div>`
     : '';
+  const normNameExpr = `String((${displayNameExpr}) ?? '').trim().replace(/^@+/, '').toLowerCase()`;
+  const normHandleExpr = `String((${handleExpr}) ?? '').trim().replace(/^@+/, '').toLowerCase()`;
+  const cleanHandleExpr = `String((${handleExpr}) ?? '').trim().replace(/^@+/, '')`;
+  const showHandleExpr = `(${normHandleExpr}) !== '' && (${normNameExpr}) !== (${normHandleExpr})`;
   return `<div${testAttr} class="${containerClass}">
     <div class="flex items-start justify-between gap-3 flex-wrap">
       <div class="flex items-center gap-2.5 min-w-0">
@@ -178,7 +182,7 @@ export function renderCreatorAttributionCard({
           </div>
           <div class="flex items-center gap-2 flex-wrap text-[11px]">
             <span class="font-semibold pae-text truncate" x-text="${displayNameExpr}"></span>
-            <template x-if="${handleExpr}"><span class="font-mono pae-muted" x-text="'@' + (${handleExpr})"></span></template>
+            <template x-if="${showHandleExpr}"><span class="font-mono pae-muted" x-text="'@' + (${cleanHandleExpr})"></span></template>
             ${metaHtml}
           </div>
         </div>

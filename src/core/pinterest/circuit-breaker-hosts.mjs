@@ -7,7 +7,6 @@
  */
 
 import {
-  CircuitBreaker,
   CircuitBreakerOpenError,
   globalPinterestCircuitBreaker,
   globalPidgetsCircuitBreaker,
@@ -16,7 +15,6 @@ import {
 } from '../../lib/circuit-breaker.mjs';
 
 export {
-  CircuitBreaker as PinterestCircuitBreaker,
   CircuitBreakerOpenError,
   globalPinterestCircuitBreaker,
   globalPidgetsCircuitBreaker,
@@ -24,7 +22,7 @@ export {
   globalPinterestApiCircuitBreaker
 };
 
-export function isTrendsTermImagesUrl(url) {
+function isTrendsTermImagesUrl(url) {
   try {
     const parsed = new URL(String(url || ''));
     const host = parsed.hostname.toLowerCase();
@@ -34,7 +32,7 @@ export function isTrendsTermImagesUrl(url) {
   }
 }
 
-export function isPidgetsWidgetHostUrl(url) {
+function isPidgetsWidgetHostUrl(url) {
   try {
     const host = new URL(String(url || '')).hostname.toLowerCase();
     return host === 'widgets.pinterest.com' || host.startsWith('widgets.');

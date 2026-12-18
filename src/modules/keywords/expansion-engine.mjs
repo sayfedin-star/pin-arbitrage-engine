@@ -22,7 +22,6 @@ import {
   findOrCreateCampaignFolderTx
 } from './intake-helpers.mjs';
 import {
-  VALID_EXPANSION_SOURCE_TYPES,
   SOURCE_TYPE_SET,
   ROUTING_STATUS_SET,
   cleanTermText,
@@ -38,7 +37,6 @@ import {
 } from './expansion-mappers.mjs';
 
 export {
-  VALID_EXPANSION_SOURCE_TYPES,
   formatCapsuleTerm,
   extractRankedGuidesFromSearchResponse
 };

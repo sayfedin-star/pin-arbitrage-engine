@@ -14,7 +14,7 @@
 
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 
-export const ENCRYPTED_SECRET_PREFIX = 'enc:v1:';
+const ENCRYPTED_SECRET_PREFIX = 'enc:v1:';
 const IV_LENGTH_BYTES = 12;
 const AUTH_TAG_LENGTH_BYTES = 16;
 const KEY_LENGTH_BYTES = 32;
@@ -56,7 +56,7 @@ export function isEncryptedSecret(value) {
  * Decodes a 32-byte encryption key from 64-char hex or base64/base64url.
  * Throws a 500 error if non-empty input does not decode cleanly to 32 bytes.
  */
-export function parseEncryptionKey(rawKey) {
+function parseEncryptionKey(rawKey) {
   if (rawKey === null || rawKey === undefined) return null;
   const trimmed = String(rawKey).trim();
   if (!trimmed) return null;

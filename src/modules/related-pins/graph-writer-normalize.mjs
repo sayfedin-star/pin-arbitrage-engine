@@ -26,13 +26,6 @@ function suppressDuplicateOrAiOcr(rawOcr, title) {
 }
 
 /**
- * Normalize a Pinterest creator handle for case-insensitive, `@`-stripped comparison.
- */
-export function normalizeCreatorHandle(username) {
-  return String(username || '').trim().replace(/^@+/, '').trim().toLowerCase();
-}
-
-/**
  * Extract creator attribution, destination URL, and cleaned domain from a raw Pinterest pin payload.
  */
 export function extractCreatorAndLinkMeta(rawPin, { rawText = false } = {}) {
@@ -83,7 +76,7 @@ function parseNullableInt(val) {
  * Normalize a raw candidate graph edge into a canonical `candidate_graph_nodes` payload record.
  * Preserves `saves = null` when explicit saves are omitted and strips AI captions from `title`/`ocr_text`.
  */
-export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawText = false } = {}) {
+function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawText = false } = {}) {
   if (!edge || typeof edge !== 'object') return null;
 
   const seedPinId = String(edge.seed_pin_id || defaultSeedPinId || '').trim();

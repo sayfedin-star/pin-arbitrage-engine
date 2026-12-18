@@ -15,11 +15,11 @@ import { byteLengthUtf8, formatKiB, evaluatePulsePayload } from './verify-live-e
 export const V6_BUDGETS = Object.freeze({
   ssrBootstrapStandardMaxBytes: 3584,
   ssrBootstrapDiscoverMaxBytes: 7168,
-  taxonomyWireMaxBytes: 145 * 1024, // 148,480 UTF-8 bytes
+  taxonomyWireMaxBytes: 65 * 1024, // 66,560 UTF-8 bytes
   pinDossierMaxVisualAnnotations: 9
 });
 
-export const CANONICAL_TAXONOMY_SURFACES = Object.freeze([
+const CANONICAL_TAXONOMY_SURFACES = Object.freeze([
   'all', 'active_serp', 'displaced_vault', 'newborn', 'related'
 ]);
 
@@ -155,7 +155,7 @@ export function evaluateSsrBootstrap({ html, route = '/', maxBytes = V6_BUDGETS.
 
 export function evaluateTaxonomyV6Contract(payload, rawBytes, { expectedWorkspaceId = null, expectedSurface = 'all' } = {}) {
   const bytes = Number(rawBytes || 0);
-  const withinBudget = bytes <= V6_BUDGETS.taxonomyWireMaxBytes;
+  const withinBudget = bytes < V6_BUDGETS.taxonomyWireMaxBytes;
   const surface = String(payload?.surface || '').trim().toLowerCase();
   const validSurface = SURFACE_SET.has(surface) && (!expectedSurface || surface === expectedSurface);
   const counts = payload?.surface_counts && typeof payload.surface_counts === 'object' ? payload.surface_counts : null;

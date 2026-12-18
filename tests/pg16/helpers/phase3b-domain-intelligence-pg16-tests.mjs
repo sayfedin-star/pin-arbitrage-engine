@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 import { jsonbParam } from '../../../src/db/client.mjs';
 import { domainIntelligenceCache, invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import {
-  listDomainsIntelligence,
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
 } from '../../../src/modules/domains/rollup-leaderboard-service.mjs';
@@ -330,15 +329,16 @@ export async function runPhase3bDomainIntelligencePg16Tests(sql) {
     assert.ok(byDom['p3b3-rocket.com'][0] >= 50, 'Measured rising rollup must store positive velocity');
 
     // Reader 1: Leaderboard Fast & Live (NULLS LAST sorting + sentinel normalization)
-    for (const [label, res] of [
-      ['fast', await listDomainsIntelligenceFast(tx, { workspaceId: ws.id, sortBy: 'velocity', allowBackgroundRefresh: false })],
-      ['live', await listDomainsIntelligence(tx, { workspaceId: ws.id, sortBy: 'velocity' })]
-    ]) {
+    const fastRes = await listDomainsIntelligenceFast(tx, { workspaceId: ws.id, sortBy: 'velocity', allowBackgroundRefresh: false });
+    await tx`DELETE FROM public.domain_intelligence_rollup WHERE workspace_id = ${ws.id};`;
+    const liveRes = await listDomainsIntelligenceFast(tx, { workspaceId: ws.id, sortBy: 'velocity', allowBackgroundRefresh: false });
+    for (const [label, res] of [['fast', fastRes], ['live', liveRes]]) {
       assert.deepEqual(res.domains.map((d) => d.domain), ['p3b3-rocket.com', 'p3b3-flat0.com', 'p3b3-day1.com'], `${label} sortBy=velocity must place unmeasured NULLS LAST`);
       assert.equal(res.domains[1].daily_saves_velocity, 0, `${label} measured 0 must remain 0`);
       assert.equal(res.domains[2].daily_saves_velocity, null, `${label} -1 sentinel must normalize to null`);
       assert.equal(res.domains[2].avg_velocity, null, `${label} -1 avg_velocity must normalize to null`);
     }
+    await refreshDomainIntelligenceRollup(tx, { workspaceId: ws.id, throwOnError: true });
 
     // Reader 2: Pin Dossier domain_summary
     const { pin: pinDay1Row } = await loadPinMasterAndDomainSummary(tx, pDay1, ws.id);

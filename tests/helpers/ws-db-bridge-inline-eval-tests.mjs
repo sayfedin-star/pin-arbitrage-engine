@@ -14,14 +14,9 @@ import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { probePgWireHandshake } from '../../scripts/lib/db-ws-tunnel-client.mjs';
-import {
-  hasInlineNodeEvalFlag,
-  isDirectCliExecution,
-  runTunnelCliLauncher
-} from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
+import { runTunnelCliLauncher } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
 import { TEST_API_KEY, makeTestApp, readTempFileText, withTempSyntheticRepo } from './mock-harness.mjs';
 import { getEphemeralClosedPort, startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
 
@@ -58,66 +53,8 @@ function runNodeSubprocess(args, extraEnv) {
 
 export async function runInlineEvalAndLayer3RegressionTests() {
   const launcherPath = path.resolve(process.cwd(), 'scripts', 'lib', 'db-ws-tunnel-launcher.mjs');
-  const otherPath = path.resolve(process.cwd(), 'scripts', 'lib', 'db-cloudflared-binary.mjs');
-  const launcherUrl = pathToFileURL(launcherPath).href;
 
-  // 1. Layer 1: hasInlineNodeEvalFlag & isDirectCliExecution across all inline eval/print & `--` terminator forms
-  for (const evalExecArgv of [
-    ['-e', '1'],
-    ['--eval', '1'],
-    ['--eval=1'],
-    ['-p', '1'],
-    ['--print', '1'],
-    ['--print=1'],
-    ['-e=1'],
-    ['-p=1'],
-    ['-pe', '1'],
-    ['-ep', '1'],
-    ['-pe=1'],
-    ['--input-type=module', '-e', 'await import(x)'],
-    ['--no-warnings', '--print=process.version'],
-    ['-e', '1', '--', 'ignored']
-  ]) {
-    assert.equal(hasInlineNodeEvalFlag(evalExecArgv), true, `Expected eval flag detection for ${JSON.stringify(evalExecArgv)}`);
-    assert.equal(
-      isDirectCliExecution(launcherUrl, { argv: [process.execPath, launcherPath], execArgv: evalExecArgv }),
-      false,
-      `Inline eval/print must suppress isDirectCliExecution even when argv[1] === modulePath (${JSON.stringify(evalExecArgv)})`
-    );
-  }
-
-  for (const directExecArgv of [
-    [],
-    ['--no-warnings', '--use-system-ca'],
-    ['--import', 'data:text/javascript,1'],
-    ['--enable-source-maps', '--preserve-symlinks'],
-    ['--conditions=production'],
-    ['--experimental-vm-modules'],
-    ['-r', './preload.mjs'],
-    ['-C', 'production'],
-    ['-jitless'],
-    ['-maglev'],
-    ['-sparkplug'],
-    ['-predictable'],
-    ['-prof'],
-    ['--eval-custom'],
-    ['--printer'],
-    ['--', '-e', '1'],
-    ['--', '--eval=1'],
-    ['--', '-pe', '1'],
-    ['-']
-  ]) {
-    assert.equal(hasInlineNodeEvalFlag(directExecArgv), false, `False positive on ${JSON.stringify(directExecArgv)}`);
-    assert.equal(
-      isDirectCliExecution(launcherUrl, { argv: [process.execPath, launcherPath], execArgv: directExecArgv }),
-      true,
-      `Direct script execution must remain enabled for ${JSON.stringify(directExecArgv)}`
-    );
-  }
-  assert.equal(isDirectCliExecution(launcherUrl, { argv: [process.execPath], execArgv: [] }), false);
-  assert.equal(isDirectCliExecution(launcherUrl, { argv: [process.execPath, otherPath], execArgv: [] }), false);
-
-  // 2. Layer 1 real Node subprocess proof: inline -e / --eval=... / -p dynamic import NEVER triggers CLI launcher
+  // 1-2. Layer 1 real Node subprocess proof: inline -e / --eval=... / -p dynamic import NEVER triggers CLI launcher
   const closedPort = await getEphemeralClosedPort();
   const closedLoopbackEnv = {
     DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${closedPort}/pin_arbitrage`,

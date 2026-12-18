@@ -84,7 +84,9 @@ export function getKeywordsClientBulkMembers() {
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
             this.showToast('Deleted ' + this.selectedKeywordIds.length + ' keyword(s).', 'success');
             this.clearSelectedKeywords();
-            await this.fetchKeywords(true);
+            window.PAE?.invalidateBootstrap?.('folders');
+            await Promise.all([this.fetchKeywords(true), this.fetchFolders()]);
+            if (this.activeFolderId) this._emitHeaderCountsForFolder(this.activeFolderId, (this.keywords || []).length, data?.folder || null);
           } catch (err) {
             this.showToast('Bulk delete failed: ' + err.message, 'error');
           } finally {
@@ -108,7 +110,9 @@ export function getKeywordsClientBulkMembers() {
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
             this.showToast('Removed keyword from campaign.', 'success');
-            await this.fetchKeywords(true);
+            window.PAE?.invalidateBootstrap?.('folders');
+            await Promise.all([this.fetchKeywords(true), this.fetchFolders()]);
+            this._emitHeaderCountsForFolder(this.activeFolderId, (this.keywords || []).length, data?.folder || null);
           } catch (err) {
             this.showToast('Remove failed: ' + err.message, 'error');
           }
@@ -138,7 +142,9 @@ export function getKeywordsClientBulkMembers() {
             }
             this.showToast('Removed ' + removedCount + ' keyword(s) from campaign.', 'success');
             this.clearSelectedKeywords();
-            await this.fetchKeywords(true);
+            window.PAE?.invalidateBootstrap?.('folders');
+            await Promise.all([this.fetchKeywords(true), this.fetchFolders()]);
+            this._emitHeaderCountsForFolder(this.activeFolderId, (this.keywords || []).length);
           } catch (err) {
             this.showToast('Remove failed: ' + err.message, 'error');
           } finally {
@@ -166,10 +172,14 @@ export function getKeywordsClientBulkMembers() {
             );
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
+            const targetFid = this.bulkTargetFolderId;
             this.showToast('Added ' + this.selectedKeywordIds.length + ' keyword(s) to campaign.', 'success');
             this.isBulkFolderModalOpen = false;
             this.clearSelectedKeywords();
+            window.PAE?.invalidateBootstrap?.('folders');
             await Promise.all([this.fetchKeywords(true), this.fetchFolders()]);
+            const sameAsActive = this.activeFolderId && String(targetFid) === String(this.activeFolderId);
+            this._emitHeaderCountsForFolder(targetFid, sameAsActive ? (this.keywords || []).length : null, data?.folder || null);
           } catch (err) {
             this.showToast('Failed to add to campaign: ' + err.message, 'error');
           } finally {
@@ -220,6 +230,11 @@ export function getKeywordsClientBulkMembers() {
             this.keywords = this._freezeRows((this.keywords || []).filter(k => k.id !== id));
             if (this.selectedKeyword?.id === id) this.switchToDashboard();
             this.showToast('Keyword deleted.', 'success');
+            window.PAE?.invalidateBootstrap?.('folders');
+            if (this.activeFolderId) {
+              await this.fetchFolders();
+              this._emitHeaderCountsForFolder(this.activeFolderId, (this.keywords || []).length, data?.folder || null);
+            }
           } catch (err) {
             this.showToast('Delete failed: ' + err.message, 'error');
           }
@@ -235,7 +250,7 @@ export function getKeywordsClientBulkMembers() {
             if (this.intakeForm && !this.intakeForm.folder_id && this.folders.length > 0) {
               this.intakeForm.folder_id = this.activeFolderId ? String(this.activeFolderId) : String(this.folders[0].id);
             }
-            return;
+            if (!boot?.partial) return;
           }
           this.isFoldersLoading = true;
           try {
@@ -322,11 +337,30 @@ export function getKeywordsClientBulkMembers() {
               : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keyword_ids: [this.selectedKeyword.id] }) });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-            await this.fetchCurrentKeywordFolders();
-            await this.fetchFolders();
+            window.PAE?.invalidateBootstrap?.('folders');
+            await Promise.all([this.fetchCurrentKeywordFolders(), this.fetchFolders()]);
+            const sameAsActive = this.activeFolderId && String(folderId) === String(this.activeFolderId);
+            this._emitHeaderCountsForFolder(folderId, sameAsActive ? (this.keywords || []).length : null, data?.folder || null);
             this.showToast(exists ? 'Removed from campaign.' : 'Added to campaign.', 'success');
           } catch (err) {
             this.showToast('Campaign update failed: ' + err.message, 'error');
           }
+        },
+
+        _emitHeaderCountsForFolder(folderId, kwCountOverride = null, serverFolder = null) {
+          const fid = folderId != null ? String(folderId).trim() : '';
+          if (!fid || typeof window === 'undefined' || !window.PAE || typeof window.PAE.emitCampaignCountsUpdated !== 'function') return;
+          const matched = serverFolder || (this.folders || []).find(f => String(f?.id) === fid) || null;
+          const kwCount = kwCountOverride !== null ? Number(kwCountOverride) : (matched?.header_counts?.keyword_count ?? matched?.keyword_count);
+          const headerCounts = {
+            ...(matched?.header_counts && typeof matched.header_counts === 'object' ? matched.header_counts : {}),
+            ...(Number.isFinite(Number(kwCount)) ? { keyword_count: Number(kwCount) } : {})
+          };
+          window.PAE.emitCampaignCountsUpdated({
+            folder_id: fid,
+            ...(matched ? { folder: matched } : {}),
+            header_counts: headerCounts,
+            refresh: true
+          });
         }`;
 }

@@ -87,7 +87,7 @@ async function hydrateRowsWithWarmOwnersAndCreatorStatuses(sql, wid, rows) {
 /**
  * Top-Level Executive KPIs + Paginated Domain Leaderboard (on-the-fly workspace-scoped CTE aggregation).
  */
-export async function listDomainsIntelligence(sql, {
+async function listDomainsIntelligence(sql, {
   search = '',
   folderId = null,
   keywordId = null,

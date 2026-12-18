@@ -16,7 +16,7 @@ import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from './fanout-due-probes.mjs';
 
 export const POST_CRAWL_FANOUT_PATH = '/api/cache/post-crawl-fanout';
-export const FANOUT_COALESCE_WINDOW_MS = 20_000;
+const FANOUT_COALESCE_WINDOW_MS = 20_000;
 
 const MAX_BURST_ENTRIES = 2000;
 const parsePosInt = (val) => parseStrictPositiveInt(val, { allowLeadingZeros: true });

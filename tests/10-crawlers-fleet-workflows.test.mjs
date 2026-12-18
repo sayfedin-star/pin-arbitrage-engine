@@ -70,7 +70,7 @@ describe('10. Crawler Workspace Isolation, 429 Non-Tombstoning & Cluster Pin Gra
     await runHydratedVelocityAndSerpGuardTests();
   });
 
-  it('propagates newborn (<=14d) 3-snapshot rolling gains (0->35->35 => gains_5d=35) across refreshRollingWindowGainsBatch, flushToUnifiedPostgres, and reconcilePinMetricsAfterSnapshotDelete', async () => {
+  it('propagates newborn (<=14d) 3-snapshot rolling gains (0->35->35 => gains_5d=35) across refreshRollingWindowGainsBatch and flushToUnifiedPostgres', async () => {
     await runNewbornRollingGainsPropagationTests();
   });
 

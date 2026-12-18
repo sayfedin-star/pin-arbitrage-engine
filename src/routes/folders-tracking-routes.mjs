@@ -6,8 +6,6 @@
  */
 
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
-import { invalidateFolderCache } from '../lib/cache-registry.mjs';
-import { invalidateKeywordTaxonomyCache } from '../modules/keywords/keyword-taxonomy-service.mjs';
 import {
   addCampaignTrackedPins,
   getCampaignTrackedPinsSummary,
@@ -25,7 +23,6 @@ import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-d
 import { buildHuntOverridesFromBody } from './newborn-helpers.mjs';
 import {
   jsonResponse,
-  invalidateWorkspaceEdgeCache,
   handleScopedHttpError,
   redactSecrets
 } from '../http/security-and-response.mjs';
@@ -38,12 +35,7 @@ const hasBadPrimList = (v) => v !== undefined && v !== null && (Array.isArray(v)
 
 export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCaches, requireOwnedFolder }) {
   const bustFolderTrackingCaches = async (workspaceId, folderId) => {
-    invalidateFolderCache(folderId, workspaceId);
-    invalidateKeywordTaxonomyCache(workspaceId);
-    await Promise.all([
-      Promise.resolve(invalidateFolderCrossCaches(workspaceId, folderId)).catch(() => {}),
-      Promise.resolve(invalidateWorkspaceEdgeCache(workspaceId, 'pins', 'folders', 'newborn', 'search:autocomplete', 'watchlist')).catch(() => {})
-    ]);
+    await Promise.resolve(invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true, includeTaxonomy: true })).catch(() => {});
   };
 
   // 4. Tracked pins: /api/folders/:id/tracked-pins/*

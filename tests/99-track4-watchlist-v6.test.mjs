@@ -15,7 +15,8 @@ import { listWatchlist } from '../src/modules/workspaces/watchlist-service.mjs';
 import { WATCHLIST_GET_200_SCHEMA } from '../src/routes/schemas/hot-responses.mjs';
 import { extractHashtagsFromNotes, appendHashtagToNotes, removeHashtagFromNotes, attachHydratedCreatorFields } from '../src/modules/workspaces/watchlist-helpers.mjs';
 import { domainIntelligenceCache, creatorIntelligenceCache, foldersListCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
-import { checkPinterestCircuitBreaker, tripPinterestCircuitBreaker, resetPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { checkPinterestCircuitBreaker, tripPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
@@ -436,7 +437,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
         assert.equal(cbRes.headers['x-circuit-breaker'], 'OPEN');
         assert.ok(Number(cbRes.headers['retry-after']) >= 1);
       } finally {
-        await resetPinterestCircuitBreaker(env, 'www');
+        await resetPinterestCircuitBreakerForTest('www');
       }
 
       // 4. Bulk POST (add_tag) & Bulk DELETE (ids) bust WS1 Watchlist + Creators + 6h Domains without WS2 bleed
@@ -485,7 +486,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
       assert.deepEqual([k2Wl.items[0].creator_is_personal, k2Wl.items[0].has_creator_studio], [false, true]);
       assert.match(k2WlSql.calls[0].sql, /dir\.domain = w\.entity_key[\s\S]*df\.domain = w\.entity_key/i);
     } finally {
-      await resetPinterestCircuitBreaker(env, 'www');
+      await resetPinterestCircuitBreakerForTest('www');
       await app.close();
     }
   });

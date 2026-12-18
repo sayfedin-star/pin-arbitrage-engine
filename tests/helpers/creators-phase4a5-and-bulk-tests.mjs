@@ -24,7 +24,7 @@ import {
   autoDiscoverFolderCreatorsForKeyword
 } from '../../src/modules/keywords/folders-creators.mjs';
 import { upsertWatchlistItem } from '../../src/modules/workspaces/watchlist-service.mjs';
-import { listCampaignTrackedPins } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
@@ -332,7 +332,7 @@ export async function runPhase4A6WireSweepTests() {
     return [];
   });
 
-  const campTracked = await listCampaignTrackedPins(sweepSql, { folderId: 10, workspaceId: 1 });
+  const campTracked = (await getCampaignTrackedPinsSummary(sweepSql, { folderId: 10, workspaceId: 1 })).items;
   assert.deepEqual(campTracked.map((r) => [r.image_url, r.destination_url]), [[null, null], [null, null], [XSS.expectedSafePinUrl, 'https://example.com/recipe']]);
 
   const campSeeds = await listCampaignPinGraphSeeds(sweepSql, { folderId: 10, workspaceId: 1 });

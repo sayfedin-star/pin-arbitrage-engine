@@ -17,10 +17,8 @@ import {
   withTempSyntheticRepo
 } from './mock-harness.mjs';
 import { resolveEffectiveZoneForUrl } from '../../src/core/pinterest/client-transport.mjs';
-import {
-  tripPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker
-} from '../../src/http/security-and-response.mjs';
+import { tripPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
 import { dispatchGitHubWorkflow } from '../../src/http/github-workflow.mjs';
 import { verifyAcyclicModuleDag } from '../../scripts/check-module-dag.mjs';
 import {
@@ -85,8 +83,7 @@ export async function runPhase4A8CircuitBreakerAndWorkflowTests() {
     assert.equal(crDisp.json().error, 'GITHUB_TOKEN_MISSING');
 
     const nbDisp = await app.inject({ method: 'POST', url: '/api/newborn/fleet-dispatch', headers: WS_HEADERS(1), payload: JSON.stringify({ seed_keyword: 'pasta' }) });
-    assert.equal(nbDisp.statusCode, 503);
-    assert.equal(nbDisp.json().error, 'GITHUB_TOKEN_MISSING');
+    assert.equal(nbDisp.statusCode, 404);
 
     // P2-2: dispatchGitHubWorkflow forwards clean ref in JSON body
     let sentBody = null;
@@ -103,7 +100,7 @@ export async function runPhase4A8CircuitBreakerAndWorkflowTests() {
       assert.equal(sentBody?.ref, 'feat/v5-clean-slate');
     });
   } finally {
-    resetPinterestCircuitBreaker();
+    resetPinterestCircuitBreakerForTest();
     await app.close();
   }
 }

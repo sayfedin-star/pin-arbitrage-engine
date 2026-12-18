@@ -48,7 +48,7 @@ const NEWBORN_SURFACE_ALIAS_GROUPS = new Map([
   ['growing_trends', NEWBORN_TRENDS_SURFACES]
 ]);
 
-export function expandNewbornSurfaceFilter(rawSurface) {
+function expandNewbornSurfaceFilter(rawSurface) {
   if (rawSurface === null || rawSurface === undefined) return [];
   if (typeof rawSurface !== 'string' && typeof rawSurface !== 'number') return [];
   const normalized = String(rawSurface).trim().toLowerCase();

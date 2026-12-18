@@ -20,10 +20,10 @@ import { countDueCreatorMetricsTargets } from '../../../scripts/lib/creator-prof
 import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
 import { queryScopedTaxonomyUniverse } from '../../../src/modules/keywords/scoped-taxonomy-sql.mjs';
 import { indexAndMineScopedPins } from '../../../src/modules/keywords/scoped-taxonomy-apriori.mjs';
-import { getCampaignTaxonomyIntelligence, getCampaignTaxonomyPins } from '../../../src/modules/keywords/campaign-taxonomy-service.mjs';
+import { getScopedTaxonomyIntelligence, getScopedTaxonomyPins } from '../../../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import { domainFactsEligibleCteSql } from '../../../src/modules/domains/enrichment-scope-sql.mjs';
-import { enrichNextUncheckedBatch, runWhoisEnrichBatchLoop } from '../../../src/modules/domains/whois-age-service.mjs';
-import { listDomainsIntelligence, refreshDomainIntelligenceRollup } from '../../../src/modules/domains/rollup-leaderboard-service.mjs';
+import { runWhoisEnrichBatchLoop } from '../../../src/modules/domains/whois-age-service.mjs';
+import { listDomainsIntelligenceFast, refreshDomainIntelligenceRollup } from '../../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { queryDomainSerpPins, queryDomainMasterPins } from '../../../src/modules/domains/dossier-blueprint-queries.mjs';
 import { checkPinBackedRollupDue, runDomainAdsEnrich } from '../../../scripts/lib/domain-enrich-runners.mjs';
 import {
@@ -161,17 +161,18 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     const pinDead = '996100000000000003';
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, is_repin, save_count, is_hydrated, visual_annotations, pin_status, deleted_at, metadata) VALUES (${pinDead}, 'Dead 404 Pin', FALSE, 500, TRUE, '[]'::jsonb, 'archived_404', NOW(), ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws.id}, ${kw1.id}, ${pinDead}, 3, FALSE);`;
-    const intel = await getCampaignTaxonomyIntelligence(tx, folder.id, { workspaceId: ws.id, refresh: true });
-    assert.ok(intel.explorer.rows.some((r) => r.slug === 'men-39-s-fashion'));
+    const intel = await getScopedTaxonomyIntelligence(tx, { scope: 'campaign', folderId: folder.id, workspaceId: ws.id, refresh: true });
+    assert.ok(intel.tabs.top_interests.some((r) => r.slug === 'men-39-s-fashion'));
+    assert.equal('explorer' in intel || 'category_trees' in intel, false);
     assert.equal(intel.telemetry.zero_annotation_pins_count, 1);
-    const hitPins = await getCampaignTaxonomyPins(tx, folder.id, { workspaceId: ws.id, tags: ['men-39-s-fashion'], refresh: true });
+    const hitPins = await getScopedTaxonomyPins(tx, { scope: 'campaign', folderId: folder.id, workspaceId: ws.id, tags: ['men-39-s-fashion'], refresh: true });
     assert.deepEqual(hitPins.pins.map((p) => p.pin_id), [pinObj]);
     assert.deepEqual(hitPins.pins[0].matching_tags, ["Men&#39;s Fashion"]);
-    assert.equal((await getCampaignTaxonomyPins(tx, folder.id, { workspaceId: ws.id, tags: ['mens-fashion'], refresh: true })).pins.length, 0);
-    assert.equal((await getCampaignTaxonomyPins(tx, folder.id, { workspaceId: ws.id, tags: ['12345'], refresh: true })).pins.length, 0);
-    const zeroPins = await getCampaignTaxonomyPins(tx, folder.id, { workspaceId: ws.id, mode: 'zero_annotations', refresh: true });
+    assert.equal((await getScopedTaxonomyPins(tx, { scope: 'campaign', folderId: folder.id, workspaceId: ws.id, tags: ['mens-fashion'], refresh: true })).pins.length, 0);
+    assert.equal((await getScopedTaxonomyPins(tx, { scope: 'campaign', folderId: folder.id, workspaceId: ws.id, tags: ['12345'], refresh: true })).pins.length, 0);
+    const zeroPins = await getScopedTaxonomyPins(tx, { scope: 'campaign', folderId: folder.id, workspaceId: ws.id, mode: 'zero_annotations', refresh: true });
     assert.deepEqual(zeroPins.pins.map((p) => p.pin_id), [pinPrim], 'S2-4 Rule C: zero_annotations must exclude 404 tombstone and include only live non-string-primitive pin');
-    const allModePins = await getCampaignTaxonomyPins(tx, folder.id, { workspaceId: ws.id, mode: 'all', refresh: true });
+    const allModePins = await getScopedTaxonomyPins(tx, { scope: 'campaign', folderId: folder.id, workspaceId: ws.id, mode: 'all', refresh: true });
     assert.equal(allModePins.pins.some((p) => p.pin_id === pinDead), false, 'S2-4 Rule C: mode=all must exclude 404 tombstone');
   });
 
@@ -294,7 +295,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     for (let s = 0; s < 4; s += 1) {
       const wRes = await runWhoisEnrichBatchLoop(tx, {
         workspaceId: ws.id, workerIndex: s, workerTotal: 4, batchSize: 50, concurrency: 5, sleepFn: null,
-        enrichBatchFn: (db, opts) => enrichNextUncheckedBatch(db, { ...opts, fetchAgeFn: mockWhoisUpsert })
+        fetchAgeFn: mockWhoisUpsert
       });
       whoisTotal += wRes.processed;
       const aRes = await runDomainAdsEnrich(tx, {
@@ -403,7 +404,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     await tx`INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, folder_id, stage, metadata) VALUES (${ws2.id}, ${pDism}, ${f2.id}, 'discovered', ${jsonbParam(tx, { dismissed_folder_ids: [f2.id] })});`;
     await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${ws2.id}, ${f2.id}, ${pDism});`;
 
-    const domList = await listDomainsIntelligence(tx, { workspaceId: ws2.id, folderId: f2.id, limit: 20 });
+    const domList = await listDomainsIntelligenceFast(tx, { workspaceId: ws2.id, folderId: f2.id, limit: 20 });
     const byDom = Object.fromEntries((domList.domains || []).map((d) => [d.domain, d]));
     assert.equal(byDom['dismissed-nb-site.com'], undefined);
     assert.equal(Number(byDom['paused-vel-site.com']?.avg_velocity), 40);

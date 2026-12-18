@@ -19,13 +19,13 @@ import { extractImageSignature, RESERVED_PINTEREST_PATHS, toSafePrimitiveString 
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { extractCanonicalNumericPinId, globalPidgetsCircuitBreaker, pinterestRequestJson } from '../../core/pinterest/index.mjs';
 
-export const MAX_GUEST_PIDGETS_CREATORS = 25;
+const MAX_GUEST_PIDGETS_CREATORS = 25;
 const SNOWFLAKE_PIN_ID_RE = /^\d{10,30}$/;
 const SEO_URL_PIN_RE = /\/pin\/(\d{10,30})(?:\/|\?|#|$)/;
 const SAFE_CREATOR_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/i;
 const MS_PER_DAY = 86_400_000;
 
-export function extractTier1NestedPinId(rawPin) {
+function extractTier1NestedPinId(rawPin) {
   if (!rawPin || typeof rawPin !== 'object') return null;
   const blocked = new Set();
   for (const val of [
@@ -44,7 +44,7 @@ export function extractTier1NestedPinId(rawPin) {
   return null;
 }
 
-export function isGuestE1ItemWithinAgeWindow(rawPin, maxAgeDays = 30, nowMs = Date.now()) {
+function isGuestE1ItemWithinAgeWindow(rawPin, maxAgeDays = 30, nowMs = Date.now()) {
   const cap = Number(maxAgeDays);
   if (!Number.isFinite(cap) || cap <= 0) return true;
   const rawDate = rawPin?.created_at || rawPin?.story_pin_data?.metadata?.pin_created_at || null;

@@ -18,7 +18,6 @@ import {
   purgeDeadCreatorsImmediate,
   runPhase1ABatchPulse
 } from '../../scripts/creator-velocity-crawler.mjs';
-import { reconcilePinMetricsAfterSnapshotDelete } from '../../src/modules/pins/snapshot-service.mjs';
 import { createMockSql } from './mock-harness.mjs';
 
 export async function runNewbornRollingGainsPropagationTests() {
@@ -98,63 +97,6 @@ export async function runNewbornRollingGainsPropagationTests() {
   const flushRows = JSON.parse(String(flushIngestCall.values[0]));
   assert.equal(flushRows[0]?.pin_id, '97000000000002');
   assert.equal(flushRows[0]?.gains_5d, 35, 'flushToUnifiedPostgres must pass gains_5d === 35 into ingestPinsBatch');
-
-  // 3. reconcilePinMetricsAfterSnapshotDelete: computes daily_save_velocity === 35 on Day 1 and gains_5d === 35 on universal_master_pins
-  const reconcileSql = createMockSql((q) => {
-    if (/FROM pins_daily_metrics/i.test(q)) {
-      return [
-        {
-          recorded_date: '2026-11-20',
-          is_hydrated: true,
-          save_count: 35,
-          repin_count: 8,
-          comment_count: 0,
-          share_count: 0,
-          daily_save_velocity: 0,
-          daily_repin_velocity: 0,
-          created_at_pinterest: newbornCreatedAt
-        },
-        {
-          recorded_date: '2026-11-16',
-          is_hydrated: true,
-          save_count: 35,
-          repin_count: 6,
-          comment_count: 0,
-          share_count: 0,
-          daily_save_velocity: 0,
-          daily_repin_velocity: 0,
-          created_at_pinterest: null
-        },
-        {
-          recorded_date: '2026-11-15',
-          is_hydrated: true,
-          save_count: 0,
-          repin_count: 0,
-          comment_count: 0,
-          share_count: 0,
-          daily_save_velocity: 0,
-          daily_repin_velocity: 0,
-          created_at_pinterest: null
-        }
-      ];
-    }
-    return [];
-  });
-
-  await reconcilePinMetricsAfterSnapshotDelete({ sql: reconcileSql, pinId: '97000000000003' });
-
-  const pdmUpdateCall = reconcileSql.calls.find((c) => /UPDATE pins_daily_metrics pdm/i.test(c.sql));
-  assert.ok(pdmUpdateCall, 'reconcilePinMetricsAfterSnapshotDelete must update bridged daily velocities');
-  const pdmBatch = JSON.parse(String(pdmUpdateCall.values[0]));
-  const day1Entry = pdmBatch.find((r) => r.recorded_date === '2026-11-16');
-  assert.equal(day1Entry?.daily_save_velocity, 35, 'Day 1 (2026-11-16) recomputed daily_save_velocity must equal 35');
-
-  const umpReconcileCall = reconcileSql.calls.find((c) => /UPDATE universal_master_pins/i.test(c.sql));
-  assert.ok(umpReconcileCall, 'reconcilePinMetricsAfterSnapshotDelete must update universal_master_pins');
-  const gains5dMatch = umpReconcileCall.sql.match(/gains_5d\s*=\s*\$(\d+)/i);
-  assert.ok(gains5dMatch, 'UPDATE universal_master_pins must bind gains_5d');
-  const reconciledGains5d = umpReconcileCall.values[Number(gains5dMatch[1]) - 1];
-  assert.equal(reconciledGains5d, 35, 'reconcilePinMetricsAfterSnapshotDelete must persist gains_5d === 35 on universal_master_pins');
 }
 
 export async function runCreatorFleetAndPhase1APurgeTests() {

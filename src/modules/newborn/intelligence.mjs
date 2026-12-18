@@ -79,7 +79,7 @@ export function classifyPinProvenance(pin = {}) {
  * Computes age, daily repin/save velocities, effective origin creator attribution,
  * and `outlier_ratio = saves / GREATEST(follower_count, 50)`.
  */
-export function computeCandidateMetrics(candidate = {}, nowMs = Date.now()) {
+function computeCandidateMetrics(candidate = {}, nowMs = Date.now()) {
   let ageDays = (candidate.age_days !== null && candidate.age_days !== undefined && Number.isFinite(Number(candidate.age_days)))
     ? Math.max(0.05, Number(candidate.age_days))
     : null;
@@ -148,7 +148,7 @@ export function computeCandidateMetrics(candidate = {}, nowMs = Date.now()) {
 /**
  * Evaluates a Newborn candidate pin against dynamic Qualification & Provenance settings.
  */
-export function evaluateCandidateQualification(candidate = {}, rawSettings = DEFAULT_NEWBORN_SETTINGS, { nowMs = Date.now() } = {}) {
+function evaluateCandidateQualification(candidate = {}, rawSettings = DEFAULT_NEWBORN_SETTINGS, { nowMs = Date.now() } = {}) {
   const settings = rawSettings?.qualification ? rawSettings : normalizeNewbornSettings(rawSettings);
   const qual = settings.qualification;
   const provCfg = qual.provenance || DEFAULT_NEWBORN_SETTINGS.qualification.provenance;

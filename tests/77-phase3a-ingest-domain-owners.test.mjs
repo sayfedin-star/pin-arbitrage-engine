@@ -30,13 +30,12 @@ import { hydrateUserZeroCookie } from '../src/modules/newborn/surface-hydrators.
 import { upsertStagedCandidatesBatch } from '../src/modules/newborn/harvester-db.mjs';
 import {
   extractCreatorAndLinkMeta,
-  normalizeCandidateGraphEdge,
   deduplicateAndSortCandidateEdges
 } from '../src/modules/related-pins/graph-writer-normalize.mjs';
 import {
   WS_DOMAIN_OWNERS_CACHE_KIND,
   WS_DOMAIN_OWNERS_COUNTRY,
-  buildWorkspaceDomainOwnersPayload,
+  persistWorkspaceDomainOwnersTx,
   resolveDomainOwnerFields,
   prioritizeSampleAccounts
 } from '../src/modules/domains/domain-official-owners-cache.mjs';
@@ -246,11 +245,9 @@ describe('77.3 Newborn, Campaign Enrollment, Related Pins & UserResource domain_
       link_domain: { id: 'minimalistbaker.com', official_user: { username: '@MinimalistBaker', full_name: 'Minimalist Baker', follower_count: 820000, is_verified_merchant: true } }
     });
     assert.deepEqual(relMeta.domain_official_user, { username: 'minimalistbaker', full_name: 'Minimalist Baker', follower_count: 820000, is_verified_merchant: true });
-    const edge = normalizeCandidateGraphEdge({ seed_pin_id: '77300000000010', candidate_pin_id: '77300000000011', title: 'Fudgy Brownies', ...relMeta });
-    assert.deepEqual(edge.domain_official_user, relMeta.domain_official_user);
     const deduped = deduplicateAndSortCandidateEdges([
       { seed_pin_id: '77300000000010', candidate_pin_id: '77300000000011', title: 'Fudgy Brownies', saves: 200 },
-      { ...edge, saves: 150 }
+      { seed_pin_id: '77300000000010', candidate_pin_id: '77300000000011', title: 'Fudgy Brownies', saves: 150, ...relMeta }
     ]);
     assert.equal(deduped[0].domain_official_user.username, 'minimalistbaker');
   });
@@ -292,22 +289,32 @@ describe('77.4 Master Batch Ingest Normalization & Cooldown-Bypassing ON CONFLIC
 
 describe('77.5 Workspace ws_domain_owners 1->N Materialization, Shared-Host Rejection & Sample Accounts', () => {
   it('materializes 1->N by_creator & by_domain in trends_cache, rejects @amazon shared hosts, and prioritizes sample_accounts[0]', async () => {
-    const purePayload = buildWorkspaceDomainOwnersPayload({
-      domains: ['sallysbakingaddiction.com', 'sallyscookies.com', 'minimalistbaker.com', 'amazon.com', 'a.co', 'etsy.com', 'linktr.ee', 'shop.myshopify.com', 'baking.blogspot.com'],
-      pinOfficialRows: [
-        { domain: 'sallysbakingaddiction.com', official_user: SALLY_OWNER },
-        { domain: 'sallyscookies.com', official_user: SALLY_OWNER },
-        { domain: 'amazon.com', official_user: AMAZON_OWNER },
-        { domain: 'a.co', official_user: AMAZON_OWNER }
-      ],
-      profileVerifiedRows: [
-        { username: 'minimalistbaker', display_name: 'Minimalist Baker', website_url: 'https://www.minimalistbaker.com/', follower_count: 820000, metadata: { domain_verified: true, is_verified_merchant: true } },
-        { username: 'string_bool_imposter', display_name: 'Imposter', website_url: 'https://stringbool.example/', follower_count: 900000, metadata: { domain_verified: 'true' } },
-        { username: 'amazon', display_name: 'Amazon', website_url: 'https://www.amazon.com/', follower_count: 5000000, metadata: { domain_verified: true, is_verified_merchant: true } },
-        { username: 'etsy_seller', display_name: 'Etsy Seller', website_url: 'https://www.etsy.com/shop/test', follower_count: 12000, metadata: { domain_verified: true } }
-      ],
-      updatedAt: '2026-12-13T08:00:00.000Z'
-    });
+    const pureSql = createMockSql(() => []);
+    const purePayload = await persistWorkspaceDomainOwnersTx(pureSql, 5, [
+      { domain: 'sallysbakingaddiction.com', pin_official_users: [SALLY_OWNER], profile_verified_owners: [] },
+      { domain: 'sallyscookies.com', pin_official_users: [SALLY_OWNER], profile_verified_owners: [] },
+      {
+        domain: 'minimalistbaker.com',
+        pin_official_users: [],
+        profile_verified_owners: [{ username: 'minimalistbaker', display_name: 'Minimalist Baker', website_url: 'https://www.minimalistbaker.com/', follower_count: 820000, metadata: { domain_verified: true, is_verified_merchant: true } }]
+      },
+      {
+        domain: 'stringbool.example',
+        pin_official_users: [],
+        profile_verified_owners: [{ username: 'string_bool_imposter', display_name: 'Imposter', website_url: 'https://stringbool.example/', follower_count: 900000, metadata: { domain_verified: 'true' } }]
+      },
+      {
+        domain: 'amazon.com',
+        pin_official_users: [AMAZON_OWNER],
+        profile_verified_owners: [{ username: 'amazon', display_name: 'Amazon', website_url: 'https://www.amazon.com/', follower_count: 5000000, metadata: { domain_verified: true, is_verified_merchant: true } }]
+      },
+      { domain: 'a.co', pin_official_users: [AMAZON_OWNER], profile_verified_owners: [] },
+      {
+        domain: 'etsy.com',
+        pin_official_users: [],
+        profile_verified_owners: [{ username: 'etsy_seller', display_name: 'Etsy Seller', website_url: 'https://www.etsy.com/shop/test', follower_count: 12000, metadata: { domain_verified: true } }]
+      }
+    ], { referenceTime: '2026-12-13T08:00:00.000Z' });
     assert.deepEqual(Object.keys(purePayload.by_domain).sort(), ['minimalistbaker.com', 'sallysbakingaddiction.com', 'sallyscookies.com']);
     assert.equal(purePayload.by_domain['stringbool.example'], undefined, 'String domain_verified="true" must be rejected');
     assert.deepEqual(purePayload.by_creator, { minimalistbaker: ['minimalistbaker.com'], sallysbaking: ['sallysbakingaddiction.com', 'sallyscookies.com'] });

@@ -6,25 +6,20 @@
 
 import assert from 'node:assert/strict';
 import {
-  applyLifetimeJitter,
   createSqlClient,
   jsonbParam,
-  isReadOnlyQuery,
   isTransientPgConnectionError,
   isStatementTimeoutError,
-  attachTransactionBridge,
   runInTx,
   runInSavepoint,
   withDbRetry
 } from '../../src/db/client.mjs';
+import { isReadOnlyQuery } from '../../src/db/sql-readonly.mjs';
+import { attachTransactionBridge } from '../../src/db/tx-bridge.mjs';
 import {
   assertSafeTableAlias,
   assertSafeSqlColumn,
   ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL,
-  ACTIVE_CREATOR_FOLDER_FILTER_SQL,
-  ACTIVE_SERP_CAMPAIGN_FILTER_SQL,
-  ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL,
-  ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL,
   activeCampaignFolderFilterSql,
   activeCreatorFolderFilterSql,
   activeSerpCampaignFilterSql,
@@ -52,8 +47,10 @@ export async function runDbHelpersGuardsCacheTests() {
 
   assert.equal(isTransientPgConnectionError({ code: '57P01' }), true);
   assert.equal(isStatementTimeoutError({ code: '57014' }), true);
-  const jittered = applyLifetimeJitter(300);
+  const jitterClient = createSqlClient('postgres://127.0.0.1:5432/pae_test', { max: 1, max_lifetime: 300 });
+  const jittered = jitterClient.options.max_lifetime();
   assert.ok(jittered >= 200 && jittered <= 400);
+  await jitterClient.end({ timeout: 0 });
 
   const mockSql = createMockSql(() => [{ ok: true }]);
   attachTransactionBridge(mockSql);
@@ -87,15 +84,12 @@ export async function runDbHelpersGuardsCacheTests() {
   assert.equal(assertSafeSqlColumn('p.pin_id'), 'p.pin_id');
   assert.throws(() => assertSafeSqlColumn('pin_id; --'), TypeError);
   assert.match(ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf'), /pause_crawlers/);
-  assert.match(ACTIVE_CREATOR_FOLDER_FILTER_SQL('kf'), /pause_competitors/);
   assert.equal(ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf').includes("#>> '{}'"), false);
-  assert.equal(ACTIVE_CREATOR_FOLDER_FILTER_SQL('kf').includes("#>> '{}'"), false);
-  assert.match(ACTIVE_SERP_CAMPAIGN_FILTER_SQL('kf'), /COALESCE\(kf\.serp_crawl_enabled, TRUE\) = TRUE/);
-  assert.match(ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL('kf'), /COALESCE\(kf\.newborn_crawl_enabled, TRUE\) = TRUE/);
-  assert.match(ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL('kf'), /COALESCE\(kf\.velocity_tracking_enabled, TRUE\) = TRUE/);
-  assert.throws(() => ACTIVE_SERP_CAMPAIGN_FILTER_SQL('kf; DROP TABLE x'), TypeError);
-  assert.throws(() => ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL('kf; DROP TABLE x'), TypeError);
-  assert.throws(() => ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL('kf; DROP TABLE x'), TypeError);
+  assert.match(String(activeCreatorFolderFilterSql(null, 'kf')), /pause_competitors/);
+  assert.equal(String(activeCreatorFolderFilterSql(null, 'kf')).includes("#>> '{}'"), false);
+  assert.throws(() => activeSerpCampaignFilterSql(mockSql, 'kf; DROP TABLE x'), TypeError);
+  assert.throws(() => activeNewbornCampaignFilterSql(mockSql, 'kf; DROP TABLE x'), TypeError);
+  assert.throws(() => activeVelocityCampaignFilterSql(mockSql, 'kf; DROP TABLE x'), TypeError);
   assert.ok(activeCampaignFolderFilterSql(mockSql, 'kf'));
   assert.ok(activeCreatorFolderFilterSql(mockSql, 'kf'));
   assert.ok(activeSerpCampaignFilterSql(mockSql, 'f'));

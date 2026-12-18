@@ -62,7 +62,7 @@ function isTimeoutSignal(statusOrReason) {
   return false;
 }
 
-export class AimdConcurrencyController {
+class AimdConcurrencyController {
   constructor(options = {}) {
     this.healthyWindowSize = Math.max(1, Number(options.healthyWindowSize) || HEALTHY_WINDOW_SIZE);
     this.p95ThresholdMs = Math.max(1, Number(options.p95ThresholdMs) || P95_LATENCY_CEILING_MS);

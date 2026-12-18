@@ -16,16 +16,13 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 
-import {
-  CSRF_HEADER_NAME,
-  _resetLoginRateLimiterForTest,
-  isTrustedProxyPeerIp,
-  getTrustedClientIp
-} from '../src/http/auth-gate.mjs';
+import { CSRF_HEADER_NAME } from '../src/http/auth-gate.mjs';
+import { _resetLoginRateLimiterForTest, getTrustedClientIp } from '../src/http/client-ip.mjs';
 import { getCachedOrFetch } from '../src/http/security-and-response.mjs';
 import { crossoverCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
-import { createPinnedSafeFetch, stripCrossOriginRedirectHeaders } from '../src/lib/net-guard.mjs';
+import { SsrfBlockedError, safeExternalFetch, closeSafeExternalFetch, validateSafeExternalUrl } from '../src/lib/net-guard.mjs';
 import { fetchUrlGlobalSaves } from '../src/core/pinterest/urls.mjs';
 import { buildHuntOverridesFromBody } from '../src/routes/newborn-helpers.mjs';
 import { createFastifyApp } from '../src/server.mjs';
@@ -44,20 +41,16 @@ const WORKSPACES_MOCK = [
 
 describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Hardening', () => {
   it('1. trusts CF-Connecting-IP strictly behind trusted proxy + CF signal, isolates login lockouts, and caps login at 16 KiB', async () => {
-    assert.equal(isTrustedProxyPeerIp('127.0.0.1', {}), true);
-    assert.equal(isTrustedProxyPeerIp('::1', {}), true);
-    assert.equal(isTrustedProxyPeerIp('::ffff:127.0.0.1', {}), true);
-    assert.equal(isTrustedProxyPeerIp('203.0.113.55', {}), false);
-    assert.equal(isTrustedProxyPeerIp('not-an-ip', {}), false);
-    assert.equal(isTrustedProxyPeerIp('10.20.1.5', { TRUSTED_PROXY_CIDRS: '10.20.0.0/16' }), true);
-    assert.equal(isTrustedProxyPeerIp('::ffff:10.20.1.5', { TRUSTED_PROXY_CIDRS: '10.20.0.0/16' }), true);
-    assert.equal(isTrustedProxyPeerIp('127.0.0.1', { TRUSTED_PROXY_CIDRS: '10.20.0.0/16' }), false);
-
     const mkReq = (remoteAddress, headers = {}, ip = remoteAddress) => ({
       ip, socket: { remoteAddress }, raw: { socket: { remoteAddress } }, headers
     });
     assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55', 'cf-ray': '8abc-CDG' }), {}), '203.0.113.55');
+    assert.equal(getTrustedClientIp(mkReq('::1', { 'cf-connecting-ip': '203.0.113.56', 'cf-ray': '8abc-CDG' }), {}), '203.0.113.56');
     assert.equal(getTrustedClientIp(mkReq('::ffff:127.0.0.1', { 'cf-connecting-ip': '2001:db8::42', 'cf-ray': '8abc-CDG' }), {}), '2001:db8::42');
+    assert.equal(getTrustedClientIp(mkReq('203.0.113.55', { 'cf-connecting-ip': '198.51.100.2', 'cf-ray': '8abc-CDG' }), {}), '203.0.113.55');
+    assert.equal(getTrustedClientIp(mkReq('10.20.1.5', { 'cf-connecting-ip': '203.0.113.77', 'cf-ray': '8abc-CDG' }), { TRUSTED_PROXY_CIDRS: '10.20.0.0/16' }), '203.0.113.77');
+    assert.equal(getTrustedClientIp(mkReq('::ffff:10.20.1.5', { 'cf-connecting-ip': '203.0.113.78', 'cf-ray': '8abc-CDG' }), { TRUSTED_PROXY_CIDRS: '10.20.0.0/16' }), '203.0.113.78');
+    assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.79', 'cf-ray': '8abc-CDG' }), { TRUSTED_PROXY_CIDRS: '10.20.0.0/16' }), '127.0.0.1');
     assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55' }), {}), '127.0.0.1');
     assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55' }), { TRUST_CLOUDFLARE_HEADER: '1' }), '203.0.113.55');
     assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55', 'cf-ray': '8abc-CDG' }), { TRUST_CLOUDFLARE_HEADER: '0' }), '127.0.0.1');
@@ -260,44 +253,20 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
     }
   });
 
-  it('6. handles tuple headers across cross-origin redirects and applies default 15_000 ms timeout in net-guard', async () => {
-    const tuples = [
-      ['Authorization', 'Bearer secret'], ['Cookie', 'sid=1'], ['Proxy-Authorization', 'Basic x'],
-      ['x-api-key', 'k'], ['Accept', 'text/plain'], ['X-Custom', 'keep']
-    ];
-    assert.deepEqual(stripCrossOriginRedirectHeaders(tuples, 'https://a.example.org', 'https://a.example.org'), tuples);
-    assert.deepEqual(
-      stripCrossOriginRedirectHeaders(tuples, 'https://a.example.org', 'https://b.example.org'),
-      [['Accept', 'text/plain'], ['X-Custom', 'keep']]
-    );
-
-    const seen = [];
-    const safeFetch = createPinnedSafeFetch({
-      lookupFn: async () => [{ address: '1.1.1.1', family: 4 }],
-      fetchFn: async (url, init) => {
-        seen.push({ url, headers: init.headers, signal: init.signal });
-        if (url.startsWith('https://origin-a.example.org')) {
-          return new Response(null, { status: 302, headers: { location: 'https://origin-b.example.org/final' } });
-        }
-        return new Response('ok', { status: 200 });
-      }
-    });
+  it('6. enforces SSRF blocking via safeExternalFetch and validateSafeExternalUrl across loopback/redirect/metadata targets', async () => {
+    await closeSafeExternalFetch();
+    assert.equal(validateSafeExternalUrl('https://169.254.169.254/latest/meta-data/').safe, false);
+    assert.equal(validateSafeExternalUrl('https://example.com/ads.txt').safe, true);
+    await assert.rejects(() => safeExternalFetch('http://127.0.0.1/ssrf-check'), SsrfBlockedError);
+    await assert.rejects(() => safeExternalFetch('http://169.254.169.254/latest/meta-data/'), SsrfBlockedError);
+    const srv = http.createServer((_req, res) => { res.writeHead(200); res.end('ok'); });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
     try {
-      const res = await safeFetch('https://origin-a.example.org/start', { headers: [['Authorization', 'Bearer sec'], ['X-Keep', 'yes']] });
-      assert.equal(res.status, 200);
-      assert.equal(seen.length, 2);
-      assert.ok(seen[0].signal instanceof AbortSignal);
-      assert.deepEqual(seen[1].headers, [['X-Keep', 'yes']]);
-
-      seen.length = 0;
-      await safeFetch('https://origin-b.example.org/zero-timeout', { timeoutMs: 0 });
-      assert.ok(seen[0].signal instanceof AbortSignal);
-
-      seen.length = 0;
-      await safeFetch('https://origin-b.example.org/no-timeout', { disableTimeout: true });
-      assert.equal(seen[0].signal, undefined);
+      const port = srv.address().port;
+      await assert.rejects(() => safeExternalFetch(`http://127.0.0.1:${port}/ads.txt`), SsrfBlockedError);
     } finally {
-      await safeFetch.close();
+      await new Promise((resolve) => srv.close(resolve));
+      await closeSafeExternalFetch();
     }
   });
 

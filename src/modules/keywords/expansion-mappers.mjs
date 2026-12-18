@@ -9,7 +9,7 @@ import { toNullableNumber, toNullableInt } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 
-export const VALID_EXPANSION_SOURCE_TYPES = Object.freeze([
+const VALID_EXPANSION_SOURCE_TYPES = Object.freeze([
   'serp_capsule',
   'pin_graph_capsule',
   'seo_related_interest',

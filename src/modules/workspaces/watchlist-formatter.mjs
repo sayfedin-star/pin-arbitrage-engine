@@ -20,9 +20,6 @@ import {
   computeCreatorActivityMeta,
   resolveLinkedWatchedDomains
 } from './watchlist-helpers.mjs';
-import { queryWatchlistCampaignMaps } from './watchlist-campaign-maps.mjs';
-
-export { queryWatchlistCampaignMaps };
 
 function parseValidIsoTimestamp(raw) {
   if (!raw) return null;

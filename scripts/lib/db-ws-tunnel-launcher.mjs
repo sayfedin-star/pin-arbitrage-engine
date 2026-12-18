@@ -34,7 +34,7 @@ const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * Detects whether Node was invoked with inline evaluation or print runtime flags
  * (`-e`, `--eval`, `-p`, `--print`, `=` forms, or `-pe`/`-ep`) before any `--` terminator.
  */
-export function hasInlineNodeEvalFlag(execArgv = process.execArgv) {
+function hasInlineNodeEvalFlag(execArgv = process.execArgv) {
   if (!Array.isArray(execArgv)) return false;
   for (const rawArg of execArgv) {
     const arg = String(rawArg || '');
@@ -48,7 +48,7 @@ export function hasInlineNodeEvalFlag(execArgv = process.execArgv) {
  * Returns `true` ONLY when `moduleUrl` is executed directly as the main Node script
  * (never when imported from inline `-e`/`--eval`/`-p`/`--print` evaluation).
  */
-export function isDirectCliExecution(moduleUrl, { argv = process.argv, execArgv = process.execArgv } = {}) {
+function isDirectCliExecution(moduleUrl, { argv = process.argv, execArgv = process.execArgv } = {}) {
   if (!moduleUrl || typeof moduleUrl !== 'string' || hasInlineNodeEvalFlag(execArgv)) return false;
   const entryArg = Array.isArray(argv) ? argv[1] : '';
   if (!entryArg || typeof entryArg !== 'string') return false;
@@ -150,7 +150,7 @@ function resolveRecoverTimeoutMs(explicitTimeoutMs, env) {
  * Optional file-existence-gated capsule `recover` subprocess (`0` AST imports into `scripts/instabox/`).
  * Spawns `node <cliPath> recover` ONLY when BOTH `fs.existsSync(cliPath)` AND API credentials exist.
  */
-export async function runOptionalCapsuleRecover({
+async function runOptionalCapsuleRecover({
   env = process.env, capsuleCliPath = undefined, spawnRecoverFn = spawn, timeoutMs = undefined, logger = console
 } = {}) {
   const srcEnv = env && typeof env === 'object' ? env : {};

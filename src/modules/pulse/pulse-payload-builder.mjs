@@ -6,16 +6,14 @@
 import { PULSE_MAX_PAYLOAD_BYTES } from '../../lib/cache-registry.mjs';
 import { PINTEREST_INTERNAL_HOST_RE } from '../../domain/pin-intelligence-domain.mjs';
 import {
-  formatPinSummary,
   buildBreakoutAndSurgeFeeds
 } from './pulse-payload-sections.mjs';
 
 export {
-  formatPinSummary,
   buildBreakoutAndSurgeFeeds
 };
 
-export function stripVerbosePinFields(items) {
+function stripVerbosePinFields(items) {
   if (!Array.isArray(items)) return;
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
@@ -42,7 +40,7 @@ export function stripVerbosePinFields(items) {
 /**
  * Programmatically enforces the `< 900 KB` JSON byte budget on `/api/pulse/24h` payloads.
  */
-export function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYLOAD_BYTES) {
+function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYLOAD_BYTES) {
   if (!payload || typeof payload !== 'object') return payload;
   const limit = Math.max(1024, Number(maxBytes) || PULSE_MAX_PAYLOAD_BYTES);
 

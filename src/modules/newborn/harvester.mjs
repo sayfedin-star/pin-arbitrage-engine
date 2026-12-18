@@ -14,12 +14,9 @@ import {
   getWorkspaceSettings
 } from '../workspaces/context.mjs';
 import {
-  executeNewbornHarvestPipeline,
-  applyWorkspaceExtractionTargetsToSettings
+  executeNewbornHarvestPipeline
 } from './harvester-pipeline.mjs';
 import { promoteNewbornCandidates } from './promotions.mjs';
-
-export { executeNewbornHarvestPipeline, applyWorkspaceExtractionTargetsToSettings };
 
 async function assertNewbornCrawlEnabledForFolder(sql, folderId, workspaceId, verifiedFolder = null) {
   const numericFolderId = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;

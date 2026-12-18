@@ -31,7 +31,7 @@ import {
   RESERVED_PINTEREST_HANDLES, SQL_BLOCKED_CREATOR_HANDLES, INVALID_CREATOR_HANDLE_PREFIXES, isValidCreatorHandle
 } from '../src/domain/normalizers.mjs';
 import { buildValidCreatorHandleWhereSql } from '../src/modules/fanout/creator-metrics-due-sql.mjs';
-import { reconcilePinMetricsAfterSnapshotDelete } from '../src/modules/pins/snapshot-reconcile.mjs';
+import { calculateDailyVelocity } from '../src/lib/math-scoring.mjs';
 import { computeFourPillarSyncVelocities } from '../src/modules/pins/four-pillar-sync-helpers.mjs';
 import { extractAuthenticRowGains, applyFailClosedPinAnchoring } from '../src/modules/keywords/folders-crossover-helpers.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
@@ -362,19 +362,24 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     }
     assert.equal(isValidCreatorHandle('studio.ceramic-1'), true);
 
-    // P2-12: snapshot-reconcile suppresses >= 10,000,001 (both 10,000,001 and 10,500,000) on latest & baseline saves/repins
+    // P2-12: calculateDailyVelocity & computeFourPillarSyncVelocities suppress >= 10,000,001 on both endpoints (10,000,001 & 10,500,000)
     for (const [prevS, curS, prevR, curR] of [
       [10_000_001, 10_005_000, 10_000_001, 10_002_000],
       [9_999_000, 10_500_000, 9_999_000, 10_500_000],
       [10_500_000, 10_505_000, 10_500_000, 10_501_000]
     ]) {
-      const recSql = createMockSql((q) => (/FROM\s+pins_daily_metrics/i.test(q) ? [
-        { recorded_date: '2026-12-10', is_hydrated: true, save_count: prevS, repin_count: prevR, created_at_pinterest: '2026-01-01T00:00:00.000Z' },
-        { recorded_date: '2026-12-11', is_hydrated: true, save_count: curS, repin_count: curR, created_at_pinterest: '2026-01-01T00:00:00.000Z' }
-      ] : []));
-      await reconcilePinMetricsAfterSnapshotDelete({ sql: recSql, pinId: '700000000001' });
-      const umpUpd = recSql.calls.find((c) => /UPDATE\s+universal_master_pins/i.test(c.sql));
-      assert.deepEqual([umpUpd.values[3], umpUpd.values[4]], [0, 0], `P2-12 must suppress (${prevS}->${curS}, ${prevR}->${curR}) to 0`);
+      assert.equal(calculateDailyVelocity({
+        currentSaves: curS, baselineSaves: prevS,
+        currentRepins: curR, baselineRepins: prevR,
+        currentDate: '2026-12-11', baselineDate: '2026-12-10', prevIsHydrated: true
+      }), 0, `P2-12 calculateDailyVelocity must suppress save transition ${prevS}->${curS} to 0`);
+      const velS = computeFourPillarSyncVelocities({
+        nowDate: new Date('2026-12-11T12:00:00.000Z'), todayUtcStr: '2026-12-11',
+        baselineSaves: prevS, baselineDate: '2026-12-10', baselineIsHydrated: true, baselineRepins: 20,
+        newSaves: curS, hasExplicitScrapedSaves: true, newRepins: 25,
+        cleanCreatedAtIso: '2026-01-01T00:00:00.000Z', targetRows: [], displacedRows: []
+      });
+      assert.deepEqual([velS.syncVelocityVal, velS.syncSavesDelta], [0, 0], `P2-12 must suppress saves ${prevS}->${curS}`);
     }
 
     // P2-13: four-pillar-sync-helpers suppresses >= 10,000,001 on both newRepins & baselineRepins (10,000,001 & 10,500,000)

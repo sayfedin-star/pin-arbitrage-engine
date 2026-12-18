@@ -139,7 +139,7 @@ export function sanitizeVisualAnnotationsWire(raw) {
 /**
  * Calculates continuous Decay- & Competition-Adjusted SERP Vacuum Opportunity Score (0..100).
  */
-export function computeVacuumOpportunityScore({
+function computeVacuumOpportunityScore({
   lastKnownRank = 30,
   domainlessTop10Count = 0,
   saveCount = 0,

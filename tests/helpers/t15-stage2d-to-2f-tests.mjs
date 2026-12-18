@@ -16,7 +16,7 @@ import {
   withMockedGlobalFetch
 } from './mock-harness.mjs';
 import { sanitizeWireMetadata } from '../../src/domain/wire-sanitizer.mjs';
-import { sanitizeParsedJsonBody } from '../../src/http/json-body-sanitizer.mjs';
+import { sanitizeParsedJsonBody } from '../../src/http/security-and-response.mjs';
 import { prepareBatchIngestionPayload } from '../../src/modules/pins/ingest-normalizer.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { formatPin } from '../../src/core/pinterest/pin-formatter.mjs';
@@ -87,7 +87,8 @@ export async function runPhase4A11NewP21All24RoutesTests() {
         ['POST', '/api/folders/20/domains', { domain: coerceObj }, 400],
         ['POST', '/api/folders/20/domains', { domain: 'example.com', notes: coerceObj }, 400],
         ['POST', '/api/folders/20/prune-pins', { scope: coerceObj, dry_run: true }, 400],
-        ['POST', '/api/keywords', { keyword: coerceObj }, 400],
+        ['POST', '/api/keywords', { keyword: coerceObj }, 405],
+        ['POST', '/api/keywords/intake', { keyword: coerceObj }, 400],
         ['DELETE', '/api/keywords', { id: coerceObj }, 400],
         ['DELETE', '/api/keywords', { keyword: coerceObj }, 400],
         ['DELETE', '/api/keywords', { keyword: plainObj }, 400],
@@ -98,7 +99,9 @@ export async function runPhase4A11NewP21All24RoutesTests() {
         ['POST', '/api/newborn/promote', { pin_ids: [coerceObj] }, 400],
         ['POST', '/api/newborn/candidates/stage', { pin_ids: [coerceObj], stage: 'discovered' }, 400],
         ['POST', '/api/newborn/candidates/stage', { pin_ids: ['900000000001'], stage: coerceObj }, 400],
-        ['PATCH', '/api/newborn/candidates/900000000001', { stage: coerceObj }, 400],
+        ['PATCH', '/api/newborn/candidates/900000000001', { stage: coerceObj }, 404],
+        ['POST', '/api/newborn/candidates/900000000001/fetch-account', {}, 404],
+        ['POST', '/api/newborn/promote', { pin_ids: ['900000000001'], folder_id: coerceObj }, 400],
         ['POST', '/api/newborn/candidates/fetch-accounts', { pin_ids: [coerceObj] }, 400],
         ['POST', '/api/domains/enrich-age', { domain: coerceObj }, 400],
         ['POST', '/api/domains/enrich-ads', { domain: coerceObj }, 400],

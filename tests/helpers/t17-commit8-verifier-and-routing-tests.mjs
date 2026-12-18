@@ -181,12 +181,14 @@ function makePopulatedV5DbSql() {
     if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
       const fid = Number(vals[0]);
       const wid = Number(vals[1] ?? 1);
-      if (fid === 7 && wid === 1) return [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', metadata: {} }];
+      if (fid === 7 && wid === 1) {
+        return [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', metadata: {}, taxonomy_terms_count: 0, domain_count: 1, pinned_domain_count: 1, newborn_inbox_count: 0 }];
+      }
       return [];
     }
     if (q.includes('FROM keyword_folders')) {
       return reqWid === 1
-        ? [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', description: '', color: '#334155', metadata: {}, keyword_count: 2 }]
+        ? [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', description: '', color: '#334155', metadata: {}, keyword_count: 2, taxonomy_terms_count: 0, domain_count: 1, pinned_domain_count: 1, newborn_inbox_count: 0 }]
         : [];
     }
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {

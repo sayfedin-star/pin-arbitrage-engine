@@ -36,7 +36,6 @@ import {
 export {
   WS_DOMAIN_OWNERS_CACHE_KIND,
   WS_DOMAIN_OWNERS_COUNTRY,
-  buildWorkspaceDomainOwnersPayload,
   resolveDomainOwnerFields,
   prioritizeSampleAccounts
 };

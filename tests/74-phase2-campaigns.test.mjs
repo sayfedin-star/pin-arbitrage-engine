@@ -416,4 +416,60 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
       await assert.rejects(() => calculateFolderCrossover(badSql, 89, { workspaceId: 1, refresh: true }), { code: '42703' });
     }
   });
+
+  it('[B5] binds @pae:campaign-counts-updated.window, prefers activeFolder.header_counts, locks cross-campaign bleed, and emits counts on keyword mutations', async () => {
+    const hdrHtml = renderCampaignWorkspaceHeader({ activeRoom: 'keywords', folderId: '42' });
+    assert.ok(hdrHtml.includes('@pae:campaign-counts-updated.window='), 'Campaign header must listen for pae:campaign-counts-updated');
+    assert.ok(hdrHtml.includes('activeFolder?.header_counts?.keyword_count'), 'Campaign header must prefer canonical activeFolder.header_counts');
+
+    const dispatched = [];
+    const rig = instantiateStudioWithShell({
+      shellCode: PAE_SHELL_TEXT,
+      cmdCode: getClientJsAsset('command-palette').code,
+      studioCode: getClientJsAsset('keywords').code,
+      factoryExpr: 'keywordStudio()',
+      pathname: '/campaigns/42/keywords',
+      fetchImpl: async (url, opts = {}) => {
+        const u = String(url);
+        const method = String(opts.method || 'GET').toUpperCase();
+        if (u.startsWith('/api/keywords/intake') && method === 'POST') return makeJsonRes({ success: true, keywords: [{ id: 101, keyword: 'new kw' }] });
+        if (u.startsWith('/api/folders/42/items') && method === 'DELETE') return makeJsonRes({ success: true });
+        if (u.startsWith('/api/folders/99/items') && method === 'POST') return makeJsonRes({ success: true });
+        if (u.startsWith('/api/keywords') && method === 'GET') return makeJsonRes({ success: true, keywords: [{ id: 101, keyword: 'new kw' }, { id: 102, keyword: 'second kw' }] });
+        if (u.startsWith('/api/folders?lite=true')) return makeJsonRes({ success: true, folders: [{ id: 42, name: 'Camp 42', header_counts: { keyword_count: 2 } }, { id: 99, name: 'Camp 99', header_counts: { keyword_count: 8 } }] });
+        return makeJsonRes({ success: true });
+      }
+    });
+    rig.win.dispatchEvent = (ev) => dispatched.push(ev);
+    rig.win.__PAE_ACTIVE_WORKSPACE_ID__ = 1;
+    rig.win.__PAE_SSR_BOOTSTRAP__ = { v: 1, workspace_id: 1, slices: { folders: { folders: [{ id: 42, keyword_count: 1 }] } } };
+
+    const kwApp = rig.appInstance;
+    kwApp.activeFolderId = 42;
+    kwApp.folders = [{ id: 42, name: 'Camp 42', keyword_count: 1, header_counts: { keyword_count: 1 } }];
+    kwApp.confirmAction = async () => true;
+    kwApp.intakeForm.folder_id = '42';
+    kwApp.intakeForm.keywordsText = 'new kw';
+    await kwApp.submitKeywordIntake();
+    assert.equal(rig.win.PAE.getBootstrapSlice('folders'), null, 'Intake must invalidate folders bootstrap slice');
+    assert.ok(dispatched.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '42'), 'Intake must emit pae:campaign-counts-updated');
+
+    // Cross-campaign lock on Campaign Header (folder 42 rejects folder 99 events, accepts folder 42)
+    const camp42Ctx = { activeFolderId: 42, activeFolder: { id: 42, keyword_count: 2, header_counts: { keyword_count: 2 } }, foldersList: [{ id: 42, keyword_count: 2 }] };
+    assert.equal(rig.win.PAE.applyCampaignCountsEvent(camp42Ctx, { folder_id: 99, header_counts: { keyword_count: 999 } }), false);
+    assert.equal(camp42Ctx.activeFolder.header_counts.keyword_count, 2, 'Mismatched folder_id must NEVER bleed into active campaign header');
+    assert.equal(rig.win.PAE.applyCampaignCountsEvent(camp42Ctx, { folder_id: 42, header_counts: { keyword_count: 5 } }), true);
+    assert.equal(camp42Ctx.activeFolder.header_counts.keyword_count, 5);
+    assert.equal(camp42Ctx.foldersList[0].keyword_count, 5);
+
+    dispatched.length = 0;
+    await kwApp.removeKeywordFromActiveFolder({ id: 101, keyword: 'new kw' });
+    assert.ok(dispatched.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '42'), 'Folder item delete must emit event');
+
+    dispatched.length = 0;
+    kwApp.selectedKeywordIds = [102];
+    kwApp.bulkTargetFolderId = '99';
+    await kwApp.commitBulkFolder();
+    assert.ok(dispatched.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '99'), 'Bulk folder assignment must emit event for target folder');
+  });
 });

@@ -20,16 +20,12 @@ import {
   fetchSectionPinsPidgets
 } from '../../src/core/pinterest/index.mjs';
 import {
-  PinterestCircuitBreaker,
   getPinterestXhrHeaders,
-  exponentialBackoffWithFullJitter
+  globalPinterestCircuitBreaker
 } from '../../src/core/pinterest/client.mjs';
 import { createMockFetchRouter, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export async function runZeroCookieCsrfHygieneTests() {
-  const backoff = exponentialBackoffWithFullJitter(2, 100, 1000);
-  assert.ok(Number.isFinite(backoff) && backoff >= 0 && backoff <= 1000);
-
   const stdHeaders = getStandardPinterestHeaders({
     zone: 'ZERO_COOKIE',
     cookie: '_pinterest_sess=leakA; csrftoken=csrfA; _auth=1',
@@ -54,25 +50,29 @@ export async function runZeroCookieCsrfHygieneTests() {
     'https://www.pinterest.com/resource/AdvancedTypeaheadResource/get/?data=%7B%7D'
   ];
   const sent = [];
-  const breaker = new PinterestCircuitBreaker({ failureThreshold: 10, baseCooldownMs: 60_000 });
-  await withMockedGlobalFetch(async (url, init) => {
-    sent.push({ url: String(url), headers: { ...(init?.headers || {}) } });
-    return new Response('{"ok":true}', { status: 200 });
-  }, async () => {
-    for (const targetUrl of strictZeroUrls) {
-      const res = await pinterestFetch(targetUrl, {
-        zone: 'AUTH_COOKIE',
-        cookie: '_pinterest_sess=mustStrip; csrftoken=stripCsrf; _auth=1',
-        headers: {
-          Cookie: '_pinterest_sess=smuggled',
-          'X-CSRFToken': 'smuggledCsrf1',
-          'x-csrftoken': 'smuggledCsrf2'
-        },
-        circuitBreaker: breaker
-      });
-      assert.equal(res.status, 200);
-    }
-  });
+  globalPinterestCircuitBreaker.reset();
+  try {
+    await withMockedGlobalFetch(async (url, init) => {
+      sent.push({ url: String(url), headers: { ...(init?.headers || {}) } });
+      return new Response('{"ok":true}', { status: 200 });
+    }, async () => {
+      for (const targetUrl of strictZeroUrls) {
+        const res = await pinterestFetch(targetUrl, {
+          zone: 'AUTH_COOKIE',
+          cookie: '_pinterest_sess=mustStrip; csrftoken=stripCsrf; _auth=1',
+          headers: {
+            Cookie: '_pinterest_sess=smuggled',
+            'X-CSRFToken': 'smuggledCsrf1',
+            'x-csrftoken': 'smuggledCsrf2'
+          },
+          circuitBreaker: globalPinterestCircuitBreaker
+        });
+        assert.equal(res.status, 200);
+      }
+    });
+  } finally {
+    globalPinterestCircuitBreaker.reset();
+  }
 
   assert.equal(sent.length, strictZeroUrls.length);
   for (const req of sent) {
@@ -86,9 +86,14 @@ export async function runZeroInlineRetriesCreatorsTests() {
   const verifySingleCall = async (statusCode, fn) => {
     const mock = createMockFetchRouter([{ match: () => true, status: statusCode, text: `HTTP ${statusCode}` }]);
     let out = null;
-    await withMockedGlobalFetch(mock, async () => {
-      out = await fn(new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 }));
-    });
+    globalPinterestCircuitBreaker.reset();
+    try {
+      await withMockedGlobalFetch(mock, async () => {
+        out = await fn(globalPinterestCircuitBreaker);
+      });
+    } finally {
+      globalPinterestCircuitBreaker.reset();
+    }
     assert.equal(mock.requests.length, 1, `HTTP ${statusCode} must trigger strictly 1 fetch call (zero inline retry)`);
     assert.equal(out.ok, false);
     assert.equal(out.status, statusCode);
@@ -136,25 +141,29 @@ export async function runIncremental250xUserActivityTests() {
     }
   ];
 
-  const breaker = new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 });
+  globalPinterestCircuitBreaker.reset();
   let incRes = null;
-  await withMockedGlobalFetch(async (url) => {
-    capturedUrls.push(String(url));
-    const payload = pages[callIdx++] || { bookmark: null, data: [] };
-    return new Response(JSON.stringify({ resource_response: payload }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' }
+  try {
+    await withMockedGlobalFetch(async (url) => {
+      capturedUrls.push(String(url));
+      const payload = pages[callIdx++] || { bookmark: null, data: [] };
+      return new Response(JSON.stringify({ resource_response: payload }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }, async () => {
+      incRes = await fetchUserActivityPinsResource('fastsyncuser', {
+        maxPages: 5,
+        stopBeforeTimestamp: cutoffIso,
+        knownPinIds: new Set(['200000000004', '200000000005']),
+        earlyStopStreak: 2,
+        sleepMs: 0,
+        circuitBreaker: globalPinterestCircuitBreaker
+      });
     });
-  }, async () => {
-    incRes = await fetchUserActivityPinsResource('fastsyncuser', {
-      maxPages: 5,
-      stopBeforeTimestamp: cutoffIso,
-      knownPinIds: new Set(['200000000004', '200000000005']),
-      earlyStopStreak: 2,
-      sleepMs: 0,
-      circuitBreaker: breaker
-    });
-  });
+  } finally {
+    globalPinterestCircuitBreaker.reset();
+  }
 
   assert.equal(incRes.ok, true);
   assert.equal(incRes.pages_fetched, 2);
@@ -182,21 +191,26 @@ export async function runIncremental250xUserActivityTests() {
       }
     }
   ]);
-  await withMockedGlobalFetch(singleMock, async () => {
-    const singleRes = await fetchUserActivityPinsResource('fastsyncuser', 'bm_prev', '_pinterest_sess=ignored', { circuitBreaker: breaker });
-    assert.equal(singleRes.ok, true);
-    assert.equal(singleRes.pages_fetched, 1);
-    assert.equal(singleRes.stopped_incremental, false);
-    assert.equal(singleRes.nextBookmark, 'bm_next');
-    assert.equal(singleRes.pins.length, 1);
-  });
+  globalPinterestCircuitBreaker.reset();
+  try {
+    await withMockedGlobalFetch(singleMock, async () => {
+      const singleRes = await fetchUserActivityPinsResource('fastsyncuser', 'bm_prev', '_pinterest_sess=ignored', { circuitBreaker: globalPinterestCircuitBreaker });
+      assert.equal(singleRes.ok, true);
+      assert.equal(singleRes.pages_fetched, 1);
+      assert.equal(singleRes.stopped_incremental, false);
+      assert.equal(singleRes.nextBookmark, 'bm_next');
+      assert.equal(singleRes.pins.length, 1);
+    });
+  } finally {
+    globalPinterestCircuitBreaker.reset();
+  }
   const legacyData = JSON.parse(new URL(singleMock.requests[0].url).searchParams.get('data'));
   assert.deepEqual(legacyData.options.bookmarks, ['bm_prev']);
   assert.equal(legacyData.options.page_size, 250);
 }
 
 export async function runZeroCookieBoardPidgetsRssTests() {
-  const breaker = new PinterestCircuitBreaker({ failureThreshold: 10, baseCooldownMs: 60_000 });
+  globalPinterestCircuitBreaker.reset();
   const mock = createMockFetchRouter([
     {
       match: /widgets\.pinterest\.com\/v3\/pidgets\/boards\/chefone\/mac-and-cheese\/pins\//i,
@@ -325,55 +339,59 @@ export async function runZeroCookieBoardPidgetsRssTests() {
     }
   ]);
 
-  await withMockedGlobalFetch(mock, async () => {
-    const boardPins = await fetchBoardPinsPidgets('@ChefOne', 'mac-and-cheese', { circuitBreaker: breaker });
-    assert.equal(boardPins.ok, true);
-    assert.equal(boardPins.total, 2);
-    assert.equal(boardPins.board.name, "Mac & Cheese '26");
-    assert.equal(boardPins.board.description, 'Best "Baked" Bowls');
-    assert.equal(boardPins.pins[0].title, 'Creamy Mac & Cheese');
-    assert.equal(boardPins.pins[0].description, "Chef's favorite \u2014 fast!");
-    assert.equal(boardPins.pins[0].destination_url, 'https://recipes.example.com/mac?utm_source=pin&step=2');
-    assert.equal(boardPins.pins[0].save_count, 410);
-    assert.equal(boardPins.pins[0].repin_count, 95);
-    assert.equal(boardPins.pins[0].creator_username, 'chefone');
-    assert.equal(boardPins.pins[1].destination_url, '', 'HTML-encoded javascript: URI must be decoded then rejected');
+  try {
+    await withMockedGlobalFetch(mock, async () => {
+      const boardPins = await fetchBoardPinsPidgets('@ChefOne', 'mac-and-cheese', { circuitBreaker: globalPinterestCircuitBreaker });
+      assert.equal(boardPins.ok, true);
+      assert.equal(boardPins.total, 2);
+      assert.equal(boardPins.board.name, "Mac & Cheese '26");
+      assert.equal(boardPins.board.description, 'Best "Baked" Bowls');
+      assert.equal(boardPins.pins[0].title, 'Creamy Mac & Cheese');
+      assert.equal(boardPins.pins[0].description, "Chef's favorite \u2014 fast!");
+      assert.equal(boardPins.pins[0].destination_url, 'https://recipes.example.com/mac?utm_source=pin&step=2');
+      assert.equal(boardPins.pins[0].save_count, 410);
+      assert.equal(boardPins.pins[0].repin_count, 95);
+      assert.equal(boardPins.pins[0].creator_username, 'chefone');
+      assert.equal(boardPins.pins[1].destination_url, '', 'HTML-encoded javascript: URI must be decoded then rejected');
 
-    const rssRes = await fetchBoardRssPubDates('ChefOne', 'mac-and-cheese', { circuitBreaker: breaker });
-    assert.equal(rssRes.ok, true);
-    assert.equal(rssRes.pubDatesByPinId instanceof Map, true);
-    assert.equal(rssRes.pubDatesByPinId.get('300000000001'), '2026-11-10T08:30:00.000Z');
-    assert.equal(rssRes.pubDatesByPinId.get('300000000002'), '2026-11-19T14:15:00.000Z');
-    assert.equal(rssRes.latestPubDate, '2026-11-19T14:15:00.000Z');
+      const rssRes = await fetchBoardRssPubDates('ChefOne', 'mac-and-cheese', { circuitBreaker: globalPinterestCircuitBreaker });
+      assert.equal(rssRes.ok, true);
+      assert.equal(rssRes.pubDatesByPinId instanceof Map, true);
+      assert.equal(rssRes.pubDatesByPinId.get('300000000001'), '2026-11-10T08:30:00.000Z');
+      assert.equal(rssRes.pubDatesByPinId.get('300000000002'), '2026-11-19T14:15:00.000Z');
+      assert.equal(rssRes.latestPubDate, '2026-11-19T14:15:00.000Z');
 
-    const secRes = await fetchSectionPinsPidgets('888999000', { circuitBreaker: breaker });
-    assert.equal(secRes.ok, true);
-    assert.equal(secRes.total, 1);
-    assert.equal(secRes.pins[0].title, 'Baked & Crispy');
-    assert.equal(secRes.pins[0].destination_url, 'https://recipes.example.com/sec?a=1&b=2');
-    assert.equal(secRes.pins[0].is_video, true);
+      const secRes = await fetchSectionPinsPidgets('888999000', { circuitBreaker: globalPinterestCircuitBreaker });
+      assert.equal(secRes.ok, true);
+      assert.equal(secRes.total, 1);
+      assert.equal(secRes.pins[0].title, 'Baked & Crispy');
+      assert.equal(secRes.pins[0].destination_url, 'https://recipes.example.com/sec?a=1&b=2');
+      assert.equal(secRes.pins[0].is_video, true);
 
-    const boardsRes = await fetchBoardsResource('chefone', '', 1, { circuitBreaker: breaker });
-    assert.equal(boardsRes.ok, true);
-    assert.equal(boardsRes.boards[0].name, 'Dinner & Sides');
-    assert.equal(boardsRes.boards[0].description, 'Quick & Cozy');
-    assert.equal(boardsRes.boards[0].board_vase[0].text, 'Pasta & Cheese');
-    assert.equal(boardsRes.boards[0].board_created_at, '2026-03-02T09:00:00.000Z');
-    assert.equal(boardsRes.boards[0].section_count, 4);
-    assert.equal(boardsRes.boards[1].board_created_at, null, 'Missing item.created_at must remain null, never NOW()');
+      const boardsRes = await fetchBoardsResource('chefone', '', 1, { circuitBreaker: globalPinterestCircuitBreaker });
+      assert.equal(boardsRes.ok, true);
+      assert.equal(boardsRes.boards[0].name, 'Dinner & Sides');
+      assert.equal(boardsRes.boards[0].description, 'Quick & Cozy');
+      assert.equal(boardsRes.boards[0].board_vase[0].text, 'Pasta & Cheese');
+      assert.equal(boardsRes.boards[0].board_created_at, '2026-03-02T09:00:00.000Z');
+      assert.equal(boardsRes.boards[0].section_count, 4);
+      assert.equal(boardsRes.boards[1].board_created_at, null, 'Missing item.created_at must remain null, never NOW()');
 
-    const userRes = await fetchUserResource('chefone', '', { circuitBreaker: breaker });
-    assert.equal(userRes.ok, true);
-    assert.equal(userRes.display_name, "Chef & Co 'Kitchen'");
-    assert.equal(userRes.bio, 'Quick & Easy Meals');
-    assert.equal(userRes.website_url, 'https://chefone.example.com/?ref=pin&v=2');
+      const userRes = await fetchUserResource('chefone', '', { circuitBreaker: globalPinterestCircuitBreaker });
+      assert.equal(userRes.ok, true);
+      assert.equal(userRes.display_name, "Chef & Co 'Kitchen'");
+      assert.equal(userRes.bio, 'Quick & Easy Meals');
+      assert.equal(userRes.website_url, 'https://chefone.example.com/?ref=pin&v=2');
 
-    const latestRes = await fetchCreatorLatestPinsPidgets('chefone', { circuitBreaker: breaker });
-    assert.equal(latestRes.ok, true);
-    assert.equal(latestRes.user.full_name, 'Chef & Co');
-    assert.equal(latestRes.pins[0].title, 'Soup & Bread');
-    assert.equal(latestRes.pins[0].destination_url, 'https://chefone.example.com/soup?a=1&b=2');
-  });
+      const latestRes = await fetchCreatorLatestPinsPidgets('chefone', { circuitBreaker: globalPinterestCircuitBreaker });
+      assert.equal(latestRes.ok, true);
+      assert.equal(latestRes.user.full_name, 'Chef & Co');
+      assert.equal(latestRes.pins[0].title, 'Soup & Bread');
+      assert.equal(latestRes.pins[0].destination_url, 'https://chefone.example.com/soup?a=1&b=2');
+    });
+  } finally {
+    globalPinterestCircuitBreaker.reset();
+  }
 
   for (const req of mock.requests) {
     const lowerKeys = Object.keys(req.headers || {}).map((k) => k.toLowerCase());

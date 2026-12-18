@@ -94,7 +94,7 @@ export function ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(alias = 'kf') {
  * Pure SQL predicate string checking creator folder pause/block flags:
  * `status` NOT IN ('paused', 'archived'), `pause_competitors`, `block_fleet`, `block_gha_fleet`.
  */
-export function ACTIVE_CREATOR_FOLDER_FILTER_SQL(alias = 'kf') {
+function ACTIVE_CREATOR_FOLDER_FILTER_SQL(alias = 'kf') {
   const a = assertSafeTableAlias(alias);
   return `(
     LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'status')}, 'active')) NOT IN ('paused', 'archived')
@@ -104,12 +104,12 @@ export function ACTIVE_CREATOR_FOLDER_FILTER_SQL(alias = 'kf') {
   )`;
 }
 
-export function ACTIVE_SERP_CAMPAIGN_FILTER_SQL(alias = 'kf') {
+function ACTIVE_SERP_CAMPAIGN_FILTER_SQL(alias = 'kf') {
   const a = assertSafeTableAlias(alias);
   return `(${ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(a)} AND COALESCE(${a}.serp_crawl_enabled, TRUE) = TRUE)`;
 }
 
-export function ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL(alias = 'kf') {
+function ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL(alias = 'kf') {
   const a = assertSafeTableAlias(alias);
   return `(${ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(a)} AND COALESCE(${a}.newborn_crawl_enabled, TRUE) = TRUE AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'pause_newborn')}, 'false')) <> 'true')`;
 }
@@ -163,7 +163,7 @@ export function isNewbornFolderPaused(folderRow) {
   return pauseNewborn || isCampaignFolderMetadataPaused(m);
 }
 
-export function ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL(alias = 'kf') {
+function ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL(alias = 'kf') {
   const a = assertSafeTableAlias(alias);
   return `(${ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(a)} AND COALESCE(${a}.velocity_tracking_enabled, TRUE) = TRUE)`;
 }

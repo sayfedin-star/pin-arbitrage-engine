@@ -45,17 +45,16 @@ export function runQuickPinDrawerGuardTests() {
     html.includes('<template x-if="!a.op"><button type="button" @click="typeof openCreatorVisualFeed'),
     'Quick Pin Drawer must hide Official Domain Owner Quick Peek 50 for Personal Accounts'
   );
-  assert.ok(html.includes('_pr(a.sv,a.st)') && html.includes('_pr(a.ow.username,a.ot)'));
+  assert.equal(/\b_isSh\b/.test(html), false, 'Quick Pin Drawer must not emit inline _isSh script');
+  assert.ok(html.includes('window.PAE.pinDossierAttribution(') && html.includes('a.sv_href') && html.includes('a.ow_href'));
 
-  const xDataMatch = html.match(/x-data="([^"]+)"/);
-  assert.ok(xDataMatch, 'renderPinDossierAttribution must emit self-contained x-data');
-  const scope = vm.runInNewContext(`(${xDataMatch[1]})`, {
-    creatorProfileHref: (u) => `/creators/@${u}`,
-    externalPinterestProfileUrl: (u) => `https://www.pinterest.com/${u}/`
-  });
+  const shellWin = { window: null };
+  shellWin.window = shellWin;
+  shellWin.globalThis = shellWin;
+  vm.runInNewContext(PAE_SHELL_TEXT, shellWin);
 
   // 1. Personal repinner + unenrolled business official owner -> BOTH route externally, zero identity bleed
-  const attrPersonal = scope._attr(
+  const attrPersonal = shellWin.PAE.pinDossierAttribution(
     {
       pin_id: '880011',
       creator_summary: {
@@ -85,11 +84,11 @@ export function runQuickPinDrawerGuardTests() {
   assert.equal(attrPersonal.ps, true);
   assert.equal(attrPersonal.st, false);
   assert.equal(attrPersonal.ot, false);
-  assert.equal(scope._pr(attrPersonal.sv, attrPersonal.st), 'https://www.pinterest.com/sarah_personal/');
-  assert.equal(scope._pr(attrPersonal.ow.username, attrPersonal.ot), 'https://www.pinterest.com/brand_kitchen/');
+  assert.equal(attrPersonal.sv_href, 'https://www.pinterest.com/sarah_personal/');
+  assert.equal(attrPersonal.ow_href, 'https://www.pinterest.com/brand_kitchen/');
 
   // 2. Unenrolled business saver + enrolled business official owner -> saver external, owner internal
-  const attrMixed = scope._attr(
+  const attrMixed = shellWin.PAE.pinDossierAttribution(
     {
       pin_id: '880012',
       creator_summary: {
@@ -108,11 +107,11 @@ export function runQuickPinDrawerGuardTests() {
     { pin_id: '880012', domain: 'trackedowner.com' }
   );
   assert.deepEqual([attrMixed.ps, attrMixed.st, attrMixed.op, attrMixed.ot], [false, false, false, true]);
-  assert.equal(scope._pr(attrMixed.sv, attrMixed.st), 'https://www.pinterest.com/unenrolled_biz/');
-  assert.equal(scope._pr(attrMixed.ow.username, attrMixed.ot), '/creators/@tracked_owner');
+  assert.equal(attrMixed.sv_href, 'https://www.pinterest.com/unenrolled_biz/');
+  assert.equal(attrMixed.ow_href, '/creators/@tracked_owner');
 
   // 3. Personal official owner even if marked tracked -> personal guard wins
-  const attrPersonalOwner = scope._attr(
+  const attrPersonalOwner = shellWin.PAE.pinDossierAttribution(
     {
       pin_id: '880013',
       creator_summary: {
@@ -130,8 +129,8 @@ export function runQuickPinDrawerGuardTests() {
     { pin_id: '880013' }
   );
   assert.deepEqual([attrPersonalOwner.st, attrPersonalOwner.op, attrPersonalOwner.ot], [true, true, false]);
-  assert.equal(scope._pr(attrPersonalOwner.sv, attrPersonalOwner.st), '/creators/@tracked_biz');
-  assert.equal(scope._pr(attrPersonalOwner.ow.username, attrPersonalOwner.ot), 'https://www.pinterest.com/personal_owner/');
+  assert.equal(attrPersonalOwner.sv_href, '/creators/@tracked_biz');
+  assert.equal(attrPersonalOwner.ow_href, 'https://www.pinterest.com/personal_owner/');
 }
 
 export async function runTrackCreatorAnd422FlipTests() {

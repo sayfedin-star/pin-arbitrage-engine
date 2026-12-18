@@ -61,7 +61,7 @@ const posRank = (v) => {
  * Formats compact pin summary preserving 100% of Pulse UI & Blueprint fields (< 900 KB wire budget).
  * Memoized on p._summary [Wave 5A Wire-Budget Optimization]
  */
-export function formatPinSummary(p) {
+function formatPinSummary(p) {
   if (p._summary) return p._summary;
   const already = isWireDecoded(p);
   const rawAnns = Array.isArray(p.cleanAnnotations)

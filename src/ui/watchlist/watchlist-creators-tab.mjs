@@ -11,7 +11,7 @@
  */
 
 import { renderStudioTh, renderEmptyState, renderPaginationBar } from '../shared/ssr-primitives.mjs';
-import { renderWatchlistSvg } from './watchlist-svg-icons.mjs';
+import { renderSvgIcon } from '../shared/svg-icons.mjs';
 
 function renderSegmentPill(key, label, countExpr) {
   return `<button type="button" @click="setCreatorSegment('${key}')" :aria-pressed="creatorSegment === '${key}' ? 'true' : 'false'"
@@ -37,11 +37,11 @@ function renderCreatorMetricTd({ valueExpr, deltaExpr, metricRawExpr }) {
 }
 
 export function renderWatchlistCreatorsTabHtml() {
-  const eyeSvg = renderWatchlistSvg('eye', 'w-3.5 h-3.5');
-  const ellipsisSvg = renderWatchlistSvg('ellipsis', 'w-3.5 h-3.5');
-  const pauseSvg = renderWatchlistSvg('pause', 'w-2.5 h-2.5 shrink-0');
-  const linkSvg = renderWatchlistSvg('link', 'w-2.5 h-2.5 shrink-0');
-  const searchSvg = renderWatchlistSvg('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none');
+  const eyeSvg = renderSvgIcon('eye', { className: 'w-3.5 h-3.5' });
+  const ellipsisSvg = renderSvgIcon('ellipsis', { className: 'w-3.5 h-3.5' });
+  const pauseSvg = renderSvgIcon('pause', { className: 'w-2.5 h-2.5 shrink-0' });
+  const linkSvg = renderSvgIcon('link', { className: 'w-2.5 h-2.5 shrink-0' });
+  const searchSvg = renderSvgIcon('search', { className: 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none' });
   const bulkBtn = 'pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-50';
   const menuItem = 'w-full text-left px-3 py-1.5 rounded-lg text-xs font-medium pae-text hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer flex items-center justify-between gap-2';
 

@@ -375,7 +375,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   }
 }
 
-export function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '', strictHardening = false } = {}) {
+function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '', strictHardening = false } = {}) {
   const errors = [];
   const stats = { dbJobs: [], setupActionCount: 0 };
   const names = Object.keys(workflows).sort();
@@ -387,7 +387,7 @@ export function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '', s
   return { ok: errors.length === 0, workflowCount: names.length, dbJobCount: stats.dbJobs.length, setupActionCount: stats.setupActionCount, dbJobs: stats.dbJobs, errors };
 }
 
-export function validateFleetParallelismSpecs({ workflows = {}, actionYml = '' } = {}) {
+function validateFleetParallelismSpecs({ workflows = {}, actionYml = '' } = {}) {
   const errors = [];
   for (const [wfName, jobName] of [
     ['domain-intelligence.yml', 'enrich-domains'],
@@ -439,13 +439,6 @@ function loadWorkflowFiles(rootDir) {
     hasPostMjs: fs.existsSync(path.join(actionDir, 'post.mjs')),
     hasLegacyAction: fs.existsSync(legacyActionPath)
   };
-}
-
-export function verifyFleetParallelismHygiene(rootDir = process.cwd()) {
-  const { workflows, actionYml } = loadWorkflowFiles(rootDir);
-  const result = validateFleetParallelismSpecs({ workflows, actionYml });
-  if (!result.ok) throw new Error(`Fleet 20-shard parallelism hygiene check failed:\n  - ${result.errors.join('\n  - ')}`);
-  return result;
 }
 
 export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {

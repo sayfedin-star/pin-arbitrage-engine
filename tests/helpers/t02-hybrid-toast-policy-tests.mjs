@@ -13,7 +13,6 @@ import {
   fetchPinHybrid
 } from '../../src/core/pinterest/index.mjs';
 import {
-  PinterestCircuitBreaker,
   globalPidgetsCircuitBreaker
 } from '../../src/core/pinterest/client.mjs';
 import {
@@ -66,7 +65,7 @@ export async function runFetchPinHybridPrimaryTests() {
     ]);
     await withMockedGlobalFetch(mockPrimary, async () => {
       const res = await fetchPinHybrid('100000000001', {
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
+        circuitBreaker: globalPinterestCircuitBreaker
       });
       assert.equal(res.ok, true);
       const pin = res.data || res.pin;
@@ -102,7 +101,7 @@ export async function runFetchPinHybridPrimaryTests() {
     ]);
     await withMockedGlobalFetch(mockFallback, async () => {
       const res = await fetchPinHybrid('100000000002', {
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
+        circuitBreaker: globalPinterestCircuitBreaker
       });
       assert.equal(res.ok, true);
       const pin = res.data || res.pin;
@@ -119,7 +118,7 @@ export async function runFetchPinHybridPrimaryTests() {
     ]);
     await withMockedGlobalFetch(mock429, async () => {
       const res = await fetchPinHybrid('100000000003', {
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
+        circuitBreaker: globalPinterestCircuitBreaker
       });
       assert.equal(res.ok, false);
       assert.equal(res.status, 429);

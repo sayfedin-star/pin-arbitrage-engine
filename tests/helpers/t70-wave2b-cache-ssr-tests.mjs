@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
 import { invalidateEdgeCache } from '../../src/http/security-and-response.mjs';
-import { invalidateWorkspaceCaches } from '../../src/lib/cache-registry.mjs';
+import { discoverCountsCache, invalidateFolderCache, invalidateWorkspaceCaches } from '../../src/lib/cache-registry.mjs';
 import { getCachedWorkspaceSettingsBootstrap } from '../../src/routes/workspaces-settings-payload.mjs';
 import { renderSharedDocumentHead } from '../../src/ui/shared-head.mjs';
 import { getDashboardHtml } from '../../src/ui/dashboard/index.mjs';
@@ -391,16 +391,74 @@ export async function runWave2bSsrBootstrapHydrationTests() {
       assert.equal(res.statusCode, 200);
       const byteLen = Buffer.byteLength(res.body, 'utf8');
       assert.ok(byteLen < maxBytes, `35-folder stress ${url} (${byteLen} B) must stay < ${maxBytes} B`);
-      if (url === '/pin/900000001234' || url === '/campaigns/1/keywords') {
+      if (url === '/pin/900000001234' || url === '/campaigns/1/keywords' || url === '/campaigns/1') {
         const bootBlock = extractInlineScriptBlocks(res.body).find((b) => b.includes('window.__PAE_SSR_BOOTSTRAP__'));
+        assert.ok(bootBlock && Buffer.byteLength(`<script>${bootBlock}</script>`, 'utf8') <= 3584, `${url} must stay <= 3,584 B under 35f stress`);
         const sb = { window: {} };
         new vm.Script(bootBlock).runInNewContext(sb);
-        assert.ok(sb.window.__PAE_SSR_BOOTSTRAP__.slices.workspaces, `${url} must keep workspaces slice under 35f cap`);
-        assert.equal(sb.window.__PAE_SSR_BOOTSTRAP__.slices.folders, undefined, `${url} must omit overflowing 35-folder slice to honor 3.5 KiB inline cap`);
+        const sl = sb.window.__PAE_SSR_BOOTSTRAP__.slices;
+        assert.ok(sl.workspaces && sl.folders, `${url} must retain workspaces and bounded folders slices under 35f stress`);
+        assert.equal(sl.folders.partial, true);
+        assert.equal(sl.folders.total_folders, 35);
+        if (url.startsWith('/campaigns/1')) {
+          assert.ok(sl.workspace_settings, `${url} must retain workspace_settings under 35f stress`);
+          assert.equal(sl.folders.folders[0]?.id, 1, `${url} must prioritize active folder first in bounded folders slice`);
+        }
       }
     }
   } finally {
     invalidateWorkspaceCaches(null);
     await stressApp.close();
   }
+
+  // 5. Active folder SSR emits header_counts + taxonomy_terms_count <= 3,584 B with all 3 slices, and queryDiscoverCounts decouples onto discoverCountsCache + K1/K2
+  invalidateWorkspaceCaches(null);
+  const campSqlCalls = [];
+  const campSql = createMockSql((q) => {
+    campSqlCalls.push(q);
+    if (/FROM workspaces w/i.test(q)) return [{ id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
+    if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25, min_repin_count: 5, min_save_count: 10, max_pin_age_days: 30, extraction_targets: {}, pin_graph_rules: {}, has_cookie: false }];
+    if (/FROM keyword_folders\b/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Boho Kitchen', color: '#334155', icon: 'folder', keyword_count: 4, unique_pins_count: 18, promoted_ads_count: 3, taxonomy_terms_count: 9, creator_count: 2, discovered_creator_count: 2, domain_count: 5, pinned_domain_count: 1, newborn_inbox_count: 4, pin_graph_seeds_count: 6, metadata: {} }];
+    if (/FROM keyword_folder_items\b/i.test(q)) return [{ id: 1, keyword_id: 1, keyword: 'k1' }, { id: 2, keyword_id: 2, keyword: 'k2' }, { id: 3, keyword_id: 3, keyword: 'k3' }, { id: 4, keyword_id: 4, keyword: 'k4' }];
+    if (/golden_pins_count/i.test(q)) return [{ golden_pins_count: 11, linkless_vacuum_count: 5 }];
+    return [];
+  });
+  const campApp = makeTestApp({ sql: campSql });
+  try {
+    for (const url of ['/campaigns/7', '/campaigns/7/keywords']) {
+      const r = await campApp.inject({ method: 'GET', url, headers: auth });
+      assert.equal(r.statusCode, 200);
+      const bootBlock = extractInlineScriptBlocks(r.body).find((b) => b.includes('window.__PAE_SSR_BOOTSTRAP__'));
+      assert.ok(bootBlock && Buffer.byteLength(`<script>${bootBlock}</script>`, 'utf8') <= 3584, `${url} SSR bootstrap must stay <= 3,584 B`);
+      const sb = { window: {} };
+      new vm.Script(bootBlock).runInNewContext(sb);
+      const slices = sb.window.__PAE_SSR_BOOTSTRAP__.slices;
+      assert.ok(slices.workspaces && slices.folders && slices.workspace_settings, `${url} must keep all 3 slices under 3,584 B`);
+      const activeF = slices.folders.folders.find((f) => f.id === 7);
+      assert.equal(activeF.header_counts.taxonomy_terms_count, 9);
+      assert.equal('tracked_only_pins_count' in activeF, false);
+      assert.equal('taxonomy_terms_count' in activeF, false, 'Active folder bootstrap must not duplicate header_counts at top level');
+      assert.equal('unique_pins_count' in activeF, false, 'Active folder bootstrap must not duplicate unique_pins_count at top level');
+      assert.deepEqual({ ...activeF.header_counts }, { unique_pins_count: 18, promoted_ads_count: 3, keyword_count: 4, taxonomy_terms_count: 9, discovered_creator_count: 2, domain_count: 5, pinned_domain_count: 1, newborn_inbox_count: 4, pin_graph_seeds_count: 6 });
+    }
+
+    const discBefore = campSqlCalls.length;
+    const discRes1 = await campApp.inject({ method: 'GET', url: '/campaigns/7/discover', headers: auth });
+    assert.equal(discRes1.statusCode, 200);
+    const discBootBlock = extractInlineScriptBlocks(discRes1.body).find((b) => b.includes('window.__PAE_SSR_BOOTSTRAP__'));
+    const discSb = { window: {} };
+    new vm.Script(discBootBlock).runInNewContext(discSb);
+    assert.deepEqual({ ...discSb.window.__PAE_SSR_BOOTSTRAP__.slices.discover_counts }, { golden_pins_count: 11, linkless_vacuum_count: 5 });
+    const discSql = campSqlCalls.slice(discBefore).find((q) => /golden_pins_count/i.test(q)) || '';
+    assert.ok(discSql.includes("ump.pin_status = 'live'") && discSql.includes('campaign_dismissed_pins'), 'queryDiscoverCounts must enforce K2 liveMasterPinPredicateSql & K1 campaignNotDismissedPinSql');
+    const warmCountBefore = campSqlCalls.length;
+    assert.equal((await campApp.inject({ method: 'GET', url: '/campaigns/7/discover', headers: auth })).statusCode, 200);
+    assert.equal(campSqlCalls.length, warmCountBefore, 'Warm campaign_discover bootstrap must execute 0 extra SQL');
+    assert.ok(Array.from(discoverCountsCache.keys()).some((k) => k.startsWith('ws:1:discover-counts:7:')));
+    invalidateFolderCache(7, 1);
+    assert.equal(Array.from(discoverCountsCache.keys()).some((k) => k.startsWith('ws:1:discover-counts:7:')), false, 'invalidateFolderCache must evict folder discoverCountsCache');
+  } finally {
+    await campApp.close();
+  }
+  invalidateWorkspaceCaches(null);
 }

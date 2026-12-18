@@ -42,7 +42,6 @@ export {
   parseBoardPath,
   parseSmartHuntInput,
   extractBookmark,
-  extractPinAnnotationsDetailed,
   mergeCandidatePinRecords
 };
 

@@ -230,7 +230,7 @@ async function fetchFolderKeywordsForDispatch(sql, {
   ]);
 }
 
-export async function fetchFolderExistingPinCount(sql, { folderId, workspaceId = null } = {}) {
+async function fetchFolderExistingPinCount(sql, { folderId, workspaceId = null } = {}) {
   if (typeof sql !== 'function' || !folderId) return 0;
   const wid = toPositiveIntOrNull(workspaceId);
   const fpSubquery = wid !== null

@@ -48,7 +48,7 @@ export function extractPinTitle(item, fallbackQuery = '') {
 /**
  * Helper to calculate numeric median of an array.
  */
-export function calculateMedian(arr) {
+function calculateMedian(arr) {
   if (!arr || arr.length === 0) return 0;
   const sorted = [...arr].filter((n) => typeof n === 'number' && !isNaN(n)).sort((a, b) => a - b);
   if (sorted.length === 0) return 0;

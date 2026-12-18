@@ -23,7 +23,7 @@ import { encryptSecret, decryptSecret, buildWorkspaceCookieAad } from '../../../
 import { queryAutocompleteKeywords, queryAutocompleteDomains, queryAutocompletePins } from '../../../src/modules/search/autocomplete-queries.mjs';
 import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { queryFoldersListWithCounts } from '../../../src/modules/keywords/folders-read-sql.mjs';
-import { listCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
 import { listKeywordNewbornPins } from '../../../src/modules/newborn/keyword-newborn-service.mjs';
 import { listCompetitors } from '../../../src/modules/creators/competitors-crud.mjs';
@@ -328,7 +328,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
     queryAutocompletePins(sql, { wid: 1, norm: normSmoke, lim: 5 }),
     querySinglePassBreakoutRadar(sql, { wid: 1, folderIdNum: null, windowParam: '24h' }),
     queryFoldersListWithCounts(sql, { projectId: 'default', wid: 1 }),
-    listCampaignTrackedPins(sql, { folderId: smokeFolder.id, workspaceId: 1 }),
+    getCampaignTrackedPinsSummary(sql, { folderId: smokeFolder.id, workspaceId: 1 }),
     listFolderCreatorsWithDiscovery(sql, smokeFolder.id, { workspaceId: 1 }),
     listKeywordNewbornPins(sql, { keywordId: kwSeed.id, workspaceId: 1, sort: 'recent' }),
     listCompetitors(sql, { workspaceId: 1 }),
@@ -339,7 +339,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   ]);
   assert.equal(kwHits.length, 1);
   assert.ok(Array.isArray(domHits) && Array.isArray(pinHits) && pinHits.length === 1);
-  assert.ok(kpiRes && Array.isArray(folderRes) && Array.isArray(ctpRes) && Array.isArray(fcRes.creators));
+  assert.ok(kpiRes && Array.isArray(folderRes) && Array.isArray(ctpRes?.items) && Array.isArray(fcRes.creators));
   assert.ok(nbRes.success && Array.isArray(compRes) && Array.isArray(wlRes.items) && domSumRes.pin && relRes && rollupRes.success);
 
   // Verify candidate_graph_nodes HOT preservation: unchanged re-upsert preserves extracted_at

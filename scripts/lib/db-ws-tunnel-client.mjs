@@ -25,8 +25,8 @@ import {
   createWsHeartbeat
 } from '../../src/lib/ws-frame-codec.mjs';
 
-export const PG_SSL_PROBE_PACKET = Buffer.from([0, 0, 0, 8, 4, 210, 22, 47]);
-export const DEFAULT_MAX_RETRY_AFTER_MS = 10_000;
+const PG_SSL_PROBE_PACKET = Buffer.from([0, 0, 0, 8, 4, 210, 22, 47]);
+const DEFAULT_MAX_RETRY_AFTER_MS = 10_000;
 const DEFAULT_BRIDGE_PATH = '/api/internal/db-bridge';
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_RETRIES = 3;
@@ -51,7 +51,7 @@ export function redactTunnelSecrets(text) {
 /**
  * Returns true if `host` refers to a local loopback interface (`127.0.0.0/8`, `localhost`, `::1`).
  */
-export function isLoopbackHost(rawHost) {
+function isLoopbackHost(rawHost) {
   if (typeof rawHost !== 'string') return false;
   const h = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!h) return false;
@@ -91,7 +91,7 @@ export function parseDatabaseTarget(dsn, fallbackHost = '127.0.0.1', fallbackPor
 /**
  * Normalizes `APP_PUBLIC_URL` into upstream TCP/TLS dial parameters targeting `/api/internal/db-bridge`.
  */
-export function resolveDbBridgeWsUrl(appPublicUrl, bridgePath = DEFAULT_BRIDGE_PATH) {
+function resolveDbBridgeWsUrl(appPublicUrl, bridgePath = DEFAULT_BRIDGE_PATH) {
   const raw = String(appPublicUrl || '').trim();
   if (!raw) throw new Error('APP_PUBLIC_URL is required to open the WebSocket database bridge.');
   let parsed;
@@ -117,7 +117,7 @@ export function resolveDbBridgeWsUrl(appPublicUrl, bridgePath = DEFAULT_BRIDGE_P
  * Returns true if an HTTP status code represents a transient Cloudflare/origin edge failure
  * eligible for automatic retry (`502`, `503`, `504`, `520..530`).
  */
-export function isTransientUpgradeStatus(statusCode) {
+function isTransientUpgradeStatus(statusCode) {
   const s = Number(statusCode);
   return s === 502 || s === 503 || s === 504 || (s >= 520 && s <= 530);
 }
@@ -126,7 +126,7 @@ export function isTransientUpgradeStatus(statusCode) {
  * Parses an HTTP `Retry-After` header value (integer/float seconds or HTTP-date string)
  * into a safely clamped millisecond delay, returning `null` when absent or malformed.
  */
-export function parseRetryAfterMs(rawValue, { nowMs = Date.now(), maxDelayMs = DEFAULT_MAX_RETRY_AFTER_MS } = {}) {
+function parseRetryAfterMs(rawValue, { nowMs = Date.now(), maxDelayMs = DEFAULT_MAX_RETRY_AFTER_MS } = {}) {
   const clean = rawValue === undefined || rawValue === null ? '' : String(rawValue).trim();
   if (!clean) return null;
   const safeMax = Math.max(0, Number.isFinite(Number(maxDelayMs)) ? Number(maxDelayMs) : DEFAULT_MAX_RETRY_AFTER_MS);

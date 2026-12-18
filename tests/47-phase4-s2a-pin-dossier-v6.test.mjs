@@ -20,7 +20,7 @@ import {
   globalPinterestApiCircuitBreaker, globalPinterestAimdController
 } from '../src/core/pinterest/index.mjs';
 import { globalPidgetsCircuitBreaker } from '../src/core/pinterest/client.mjs';
-import { resetPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import { renderAppSidebar } from '../src/ui/app-sidebar.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
@@ -37,7 +37,7 @@ const LOCKED_TOP_KEYS = [
 ];
 
 function resetAllBreakers() {
-  resetPinterestCircuitBreaker();
+  resetPinterestCircuitBreakerForTest();
   globalPinterestCircuitBreaker.reset();
   globalPidgetsCircuitBreaker.reset();
   globalTrendsCircuitBreaker.reset();

@@ -18,7 +18,6 @@ import {
   makeActivePinSortComparator
 } from '../../src/modules/pulse/pulse-normalizers.mjs';
 import {
-  formatPinSummary,
   buildBreakoutAndSurgeFeeds
 } from '../../src/modules/pulse/pulse-payload-sections.mjs';
 import { getRadarPageHtml } from '../../src/ui/radar/index.mjs';
@@ -129,8 +128,11 @@ export async function runWave2CRadarBehavioralTests() {
   assert.ok(cmp3d({ gains_3d: 95, daily_save_velocity: 38 }, { gains_3d: null, daily_save_velocity: null }) < 0);
 
   // 2b. #34 Fix #1: Unhydrated NULL saves stay null (never fabricated 0) & never conflate repin_count
-  const nullSaveWire = formatPinSummary({ pin_id: '109', title: 'Unhydrated Pin', save_count: null, repin_count: 55, is_hydrated: false, sources: ['active_serp'] });
-  assert.equal(nullSaveWire.save_count, null, 'Wire summary must preserve null save_count on unhydrated pins');
+  const { breakoutPinsTop250: nullSaveFeeds } = buildBreakoutAndSurgeFeeds({
+    allActivePins: [{ pin_id: '109', title: 'Unhydrated Pin', save_count: null, repin_count: 55, is_hydrated: false, is_hydrated_int: 1, effective_24h_gain: 5, sources: ['active_serp'] }],
+    paPinsList: []
+  });
+  assert.equal(nullSaveFeeds[0].save_count, null, 'Wire summary must preserve null save_count on unhydrated pins');
 
   // 3. Uncapped single-pass Pulse SQL: SET LOCAL jit = off, Wave-1 velocity, 0 LIMIT 2500, 100% Personal Watchlist isolation
   const sqlSpy = createMockSql(() => []);

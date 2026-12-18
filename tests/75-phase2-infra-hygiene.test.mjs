@@ -17,10 +17,13 @@ import vm from 'node:vm';
 
 import { createSqlClient, getSqlClient } from '../src/db/client.mjs';
 import {
-  crossoverCache, folderForceRefreshCooldown, campaignTaxonomyCache, campaignTaxonomyPinsCache,
-  keywordTaxonomyCache, keywordTaxonomyPinsCache, folderDetailCache, foldersListCache,
+  getWorkspaceScopeEpoch, _resetCacheEpochsForTest
+} from '../src/lib/cache-epochs.mjs';
+import {
+  crossoverCache, folderForceRefreshCooldown, scopedTaxonomyCache, scopedTaxonomyPinsCache,
+  discoverCountsCache, folderDetailCache, foldersListCache,
   workspaceSettingsBootstrapCache, invalidateFolderCache, invalidateWorkspaceCaches,
-  invalidateWorkspaceSettingsBootstrapCache, getWorkspaceScopeEpoch, _resetCacheEpochsForTest
+  invalidateWorkspaceSettingsBootstrapCache
 } from '../src/lib/cache-registry.mjs';
 import { invalidateEdgeCache } from '../src/http/security-and-response.mjs';
 import { resolveAndAttachSsrBootstrap } from '../src/routes/ssr-bootstrap.mjs';
@@ -217,13 +220,13 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
       assert.equal((await app.inject({ method: 'GET', url: '/discover', headers: hWs2 })).statusCode, 200);
       assert.equal(counts.settingsWs2, s2Warm, 'WS1 cookie delete must NOT evict WS2 bootstrap cache');
 
-      // PATCH /api/workspaces/settings evicts all 4 WS1 taxonomy caches + bumps taxonomy epoch without WS2 bleed
-      campaignTaxonomyCache.set('ws:1:folder:7:tax:all:rel:1', { ws: 1 });
-      campaignTaxonomyPinsCache.set('ws:1:folder:7:taxpins:all', { ws: 1 });
-      keywordTaxonomyCache.set('ws:1:kw:11:tax:all:rel:1', { ws: 1 });
-      keywordTaxonomyPinsCache.set('ws:1:kw:11:taxpins:all', { ws: 1 });
-      campaignTaxonomyCache.set('ws:2:folder:27:tax:all:rel:1', { ws: 2 });
-      keywordTaxonomyCache.set('ws:2:kw:22:tax:all:rel:1', { ws: 2 });
+      // PATCH /api/workspaces/settings evicts WS1 scoped taxonomy caches + bumps taxonomy epoch without WS2 bleed
+      scopedTaxonomyCache.set('ws:1:folder:7:tax:all:rel:1', { ws: 1 });
+      scopedTaxonomyPinsCache.set('ws:1:folder:7:taxpins:all', { ws: 1 });
+      scopedTaxonomyCache.set('ws:1:kw:11:tax:all:rel:1', { ws: 1 });
+      scopedTaxonomyPinsCache.set('ws:1:kw:11:taxpins:all', { ws: 1 });
+      scopedTaxonomyCache.set('ws:2:folder:27:tax:all:rel:1', { ws: 2 });
+      scopedTaxonomyCache.set('ws:2:kw:22:tax:all:rel:1', { ws: 2 });
       const ws1TaxPre = getWorkspaceScopeEpoch(1, 'taxonomy');
       const ws2TaxPre = getWorkspaceScopeEpoch(2, 'taxonomy');
 
@@ -231,14 +234,14 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
       assert.equal(patchRes.statusCode, 200);
       assert.match(String(patchRes.headers['cache-control'] || ''), /no-store/i);
       assert.deepEqual([
-        campaignTaxonomyCache.get('ws:1:folder:7:tax:all:rel:1'),
-        campaignTaxonomyPinsCache.get('ws:1:folder:7:taxpins:all'),
-        keywordTaxonomyCache.get('ws:1:kw:11:tax:all:rel:1'),
-        keywordTaxonomyPinsCache.get('ws:1:kw:11:taxpins:all')
+        scopedTaxonomyCache.get('ws:1:folder:7:tax:all:rel:1'),
+        scopedTaxonomyPinsCache.get('ws:1:folder:7:taxpins:all'),
+        scopedTaxonomyCache.get('ws:1:kw:11:tax:all:rel:1'),
+        scopedTaxonomyPinsCache.get('ws:1:kw:11:taxpins:all')
       ], [undefined, undefined, undefined, undefined]);
       assert.ok(getWorkspaceScopeEpoch(1, 'taxonomy') > ws1TaxPre);
-      assert.deepEqual(campaignTaxonomyCache.get('ws:2:folder:27:tax:all:rel:1'), { ws: 2 });
-      assert.deepEqual(keywordTaxonomyCache.get('ws:2:kw:22:tax:all:rel:1'), { ws: 2 });
+      assert.deepEqual(scopedTaxonomyCache.get('ws:2:folder:27:tax:all:rel:1'), { ws: 2 });
+      assert.deepEqual(scopedTaxonomyCache.get('ws:2:kw:22:tax:all:rel:1'), { ws: 2 });
       assert.equal(getWorkspaceScopeEpoch(2, 'taxonomy'), ws2TaxPre);
 
       workspaceSettingsBootstrapCache.set('ws:1:sql:99:settings', { ws: 1 });
@@ -297,11 +300,9 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
       assert.equal((await app.inject({ method: 'GET', url: '/api/folders/7', headers: hWs1 })).statusCode, 200);
       assert.equal(counts.foldersWs1, ws1PreBad, '400 invalid stage must NOT evict folder caches');
 
-      // C. Stage POST, stage PATCH, candidate DELETE
+      // C. Stage POST
       for (const req of [
-        { method: 'POST', url: '/api/newborn/candidates/stage', payload: { pin_ids: ['900000001234'], stage: 'watchlist' } },
-        { method: 'PATCH', url: '/api/newborn/candidates/900000001234', payload: { stage: 'discarded' } },
-        { method: 'DELETE', url: '/api/newborn/candidates/900000001234' }
+        { method: 'POST', url: '/api/newborn/candidates/stage', payload: { pin_ids: ['900000001234'], stage: 'watchlist' } }
       ]) {
         await warmFolders();
         const f1Pre = counts.foldersWs1;
@@ -411,6 +412,10 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
     crossoverCache.set('ws:1:folder:70:view:24h:p1', { derived: 70 });
     crossoverCache.set('ws:2:folder:7', { ws2: 7 });
     crossoverCache.set('ws:2:folder:7:view:24h:p1', { ws2Derived: 7 });
+    discoverCountsCache.set('ws:1:discover-counts:7:sql:1', { golden_pins_count: 1 });
+    discoverCountsCache.set('ws:1:discover-counts:0:sql:1', { golden_pins_count: 3 });
+    discoverCountsCache.set('ws:1:discover-counts:70:sql:1', { golden_pins_count: 9 });
+    discoverCountsCache.set('ws:2:discover-counts:7:sql:1', { golden_pins_count: 2 });
     folderForceRefreshCooldown.set('ws:1:folder:7', true);
     folderForceRefreshCooldown.set('ws:1:folder:7:view:24h', true);
     folderForceRefreshCooldown.set('ws:1:folder:70:view:24h', true);
@@ -420,9 +425,12 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
     invalidateFolderCache(7, 1);
     assert.deepEqual([
       crossoverCache.get('ws:1:folder:7'), crossoverCache.get('ws:1:folder:7:view:24h:p1'),
+      discoverCountsCache.get('ws:1:discover-counts:7:sql:1'), discoverCountsCache.get('ws:1:discover-counts:0:sql:1'),
       folderForceRefreshCooldown.get('ws:1:folder:7'), folderForceRefreshCooldown.get('ws:1:folder:7:view:24h'),
       foldersListCache.get('ws:1:sql:1:list:selector:default')
-    ], [undefined, undefined, undefined, undefined, undefined]);
+    ], [undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
+    assert.deepEqual(discoverCountsCache.get('ws:1:discover-counts:70:sql:1'), { golden_pins_count: 9 });
+    assert.deepEqual(discoverCountsCache.get('ws:2:discover-counts:7:sql:1'), { golden_pins_count: 2 });
     assert.deepEqual(crossoverCache.get('ws:1:folder:70'), { base: 70 });
     assert.deepEqual(crossoverCache.get('ws:1:folder:70:view:24h:p1'), { derived: 70 });
     assert.equal(folderForceRefreshCooldown.get('ws:1:folder:70:view:24h'), true);

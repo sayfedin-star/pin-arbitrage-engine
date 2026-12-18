@@ -33,7 +33,6 @@ import {
 
 export {
   DEFAULT_WORKSPACE_ID,
-  WORKSPACE_COOKIE_NAME,
   VALID_TRACKING_SOURCES,
   VALID_WATCHLIST_TYPES,
   VALID_WATCHLIST_SWEEP_MODES,
@@ -164,7 +163,7 @@ export function buildWorkspaceCookieHeader(workspaceId, { secure = false } = {})
 /**
  * Converts a workspace name into a clean lowercase URL-safe slug.
  */
-export function slugifyWorkspaceName(name) {
+function slugifyWorkspaceName(name) {
   const base = String(name || '')
     .trim()
     .toLowerCase()

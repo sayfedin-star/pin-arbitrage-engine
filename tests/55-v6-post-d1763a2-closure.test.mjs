@@ -35,9 +35,9 @@ import {
   resolveTaxonomyPinProvenance,
   pickBestConstituentTaxonomy
 } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
-import { getKeywordTaxonomyIntelligence } from '../src/modules/keywords/keyword-taxonomy-service.mjs';
+import { getScopedTaxonomyIntelligence } from '../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import { sortByRankAsc } from '../src/modules/pulse/pulse-normalizers.mjs';
-import { formatPinSummary } from '../src/modules/pulse/pulse-payload-sections.mjs';
+import { buildBreakoutAndSurgeFeeds } from '../src/modules/pulse/pulse-payload-sections.mjs';
 import { trackRelatedPinCandidatesBatch } from '../src/modules/pins/related-pin-tracker.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
 import { buildUnifiedDossier } from '../src/modules/pins/dossier-builder.mjs';
@@ -273,11 +273,15 @@ describe('55.3 — Pillar 3: Unified Taxonomy Studio, Full-Phrase Modifiers, 0-O
 
 describe('55.4 — Pillar 4: Dual-SERP Radar Rank Formatting, 0 Rank Collisions & Verified-Only keyword_slug', () => {
   it('formats Auth/Dual/Guest/Vault ranks accurately, avoids rank cross-contamination, and restricts keyword_slug to keyword_id > 0', () => {
-    const p1 = formatPinSummary({ pin_id: '940000000001', keyword_id: 10, keyword_text: 'Auth Only', keyword_slug: 'auth-only', rank_position: 1, save_count: 500, daily_save_velocity: 10, sources: ['active_serp'] });
-    const p2 = formatPinSummary({ pin_id: '940000000002', keyword_id: 11, keyword_text: 'Dual Rank', keyword_slug: 'dual-rank', rank_position: 4, guest_rank_position: 1, save_count: 600, daily_save_velocity: 12, sources: ['active_serp'] });
-    const p3 = formatPinSummary({ pin_id: '940000000003', keyword_id: 12, keyword_text: 'Guest Only', keyword_slug: 'guest-only', rank_position: null, guest_rank_position: 1, save_count: 700, daily_save_velocity: 15, sources: ['active_serp'] });
-    const p4 = formatPinSummary({ pin_id: '940000000004', keyword_id: 13, keyword_text: 'Vault Pin', keyword_slug: 'vault-pin', rank_position: null, last_known_rank: 13, is_displaced: true, save_count: 800, daily_save_velocity: 18, sources: ['vault_surge'] });
-    const p5 = formatPinSummary({ pin_id: '940000000005', keyword_id: null, keyword_text: 'Seed Query Only', keyword_slug: 'seed-query-only', save_count: 400, daily_save_velocity: 9, sources: ['campaign_tracked'] });
+    const [p1, p2, p3, p4, p5] = buildBreakoutAndSurgeFeeds({
+      allActivePins: [
+        { pin_id: '940000000001', keyword_id: 10, keyword_text: 'Auth Only', keyword_slug: 'auth-only', rank_position: 1, save_count: 500, daily_save_velocity: 10, sources: ['active_serp'], is_hydrated_int: 1, effective_24h_gain: 10 },
+        { pin_id: '940000000002', keyword_id: 11, keyword_text: 'Dual Rank', keyword_slug: 'dual-rank', rank_position: 4, guest_rank_position: 1, save_count: 600, daily_save_velocity: 12, sources: ['active_serp'], is_hydrated_int: 1, effective_24h_gain: 10 },
+        { pin_id: '940000000003', keyword_id: 12, keyword_text: 'Guest Only', keyword_slug: 'guest-only', rank_position: null, guest_rank_position: 1, save_count: 700, daily_save_velocity: 15, sources: ['active_serp'], is_hydrated_int: 1, effective_24h_gain: 10 },
+        { pin_id: '940000000004', keyword_id: 13, keyword_text: 'Vault Pin', keyword_slug: 'vault-pin', rank_position: null, last_known_rank: 13, is_displaced: true, save_count: 800, daily_save_velocity: 18, sources: ['vault_surge'], is_hydrated_int: 1, effective_24h_gain: 10 },
+        { pin_id: '940000000005', keyword_id: null, keyword_text: 'Seed Query Only', keyword_slug: 'seed-query-only', save_count: 400, daily_save_velocity: 9, sources: ['campaign_tracked'], is_hydrated_int: 1, effective_24h_gain: 10 }
+      ]
+    }).breakoutPinsTop250;
 
     assert.equal(p3.rank_position, null, 'Guest-only pin must not collide into Auth rank_position');
     assert.equal(p3.guest_rank_position, 1);
@@ -331,14 +335,14 @@ describe('55.5 — Pillar 5: Single-Plus Track, Campaign-Aware Tracking, Cache I
     assert.deepEqual(tracked.enrolled_campaigns, [{ folder_id: 19, name: 'Dinner Q4' }]);
     assert.ok(sql.calls.some((c) => /INSERT INTO campaign_tracked_pins/i.test(c.sql)) && !sql.calls.some((c) => /INSERT INTO workspace_watchlist/i.test(c.sql)));
 
-    // Unified cache invalidation (invalidateKeywordTaxonomyCache + workspace edge prefixes)
+    // Unified cache invalidation (scopedTaxonomyCache + workspace edge prefixes)
     let kwTaxCalls = 0;
     const kwSql = createMockSql((q) => {
       if (/WITH kw_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM tracked_keywords tk/i.test(q)) { kwTaxCalls += 1; return [{ id: 88, keyword: 'pasta', canonical_keyword: 'pasta', term: 'pasta', slug: 'pasta' }]; }
       return [];
     });
-    await getKeywordTaxonomyIntelligence(kwSql, 88, { workspaceId: 2, surface: 'all' });
+    await getScopedTaxonomyIntelligence(kwSql, { scope: 'keyword', keywordId: 88, workspaceId: 2, surface: 'all' });
     const callsAfterWarm = kwTaxCalls;
     const edgeHits = new Map();
     for (const pfx of ['pins', 'folders', 'newborn', 'search:autocomplete']) {
@@ -349,8 +353,8 @@ describe('55.5 — Pillar 5: Single-Plus Track, Campaign-Aware Tracking, Cache I
       await getCachedOrFetch(`ws:2:${pfx}:probe`, async () => { edgeHits.set(pfx, (edgeHits.get(pfx) || 0) + 1); return { ok: true }; }, 60);
       assert.equal(edgeHits.get(pfx), 2, `Prefix ${pfx} must be invalidated`);
     }
-    await getKeywordTaxonomyIntelligence(kwSql, 88, { workspaceId: 2, surface: 'all' });
-    assert.ok(kwTaxCalls > callsAfterWarm, 'invalidateKeywordTaxonomyCache must force fresh query');
+    await getScopedTaxonomyIntelligence(kwSql, { scope: 'keyword', keywordId: 88, workspaceId: 2, surface: 'all' });
+    assert.ok(kwTaxCalls > callsAfterWarm, 'invalidatePinMutationCaches must evict scopedTaxonomyCache and force fresh query');
 
     // Passive "is/are shown in/on" AI vision caption rejection across title & OCR
     const passiveCap = 'A ceramic bowl of soup is shown on a wooden kitchen table';

@@ -26,6 +26,7 @@ import {
   checkPinterestCircuitBreaker
 } from '../http/security-and-response.mjs';
 import {
+  bustNewbornMutationCaches,
   deepMergePlain,
   buildHuntOverridesFromBody,
   computeEstimatedPinBudget,
@@ -100,6 +101,11 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         routerOptions: buildRouterOpts(env),
         env
       });
+      await bustNewbornMutationCaches(workspaceId, {
+        folderId: folderRow ? folderRow.id : null,
+        scopes: ['newborn', 'trends', 'folders'],
+        edgePrefixes: ['newborn', 'trends', 'folders']
+      });
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
@@ -157,6 +163,11 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         routerOptions: buildRouterOpts(env),
         env
       });
+      await bustNewbornMutationCaches(workspaceId, {
+        folderId: folderRow ? folderRow.id : null,
+        scopes: ['newborn', 'trends', 'folders'],
+        edgePrefixes: ['newborn', 'trends', 'folders']
+      });
       return jsonResponse({ success: true, cluster, related_pins_status: cluster.related_pins_status }, 200, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
@@ -181,6 +192,11 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         retryErrorsOnly: Boolean(body?.retry_errors ?? body?.retryErrors),
         routerOptions: buildRouterOpts(env),
         env
+      });
+      await bustNewbornMutationCaches(workspaceId, {
+        folderId: clusterRow?.folder_id ?? null,
+        scopes: ['newborn', 'trends', 'folders'],
+        edgePrefixes: ['newborn', 'trends', 'folders']
       });
       return jsonResponse({ success: true, cluster }, 200, -1);
     } catch (err) {

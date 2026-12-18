@@ -9,7 +9,7 @@
 import { decodeHtmlEntities, toSafePrimitiveString } from './normalizers.mjs';
 import { safeDecodeUriParam } from './keyword-slug.mjs';
 
-export const PIN_TITLE_TIERS = Object.freeze({
+const PIN_TITLE_TIERS = Object.freeze({
   EXPLICIT_TITLE: 5,
   RICH_OR_SEO_TITLE: 4,
   RSS_OR_HTML_TITLE: 3,

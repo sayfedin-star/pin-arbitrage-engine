@@ -35,7 +35,7 @@ function parseEnumParam(raw, fallback, allowedSet, label) {
   return effective.trim().toLowerCase();
 }
 
-export function resolveKeywordNewbornUtcWindow(windowParam = 'all', nowMs = Date.now()) {
+function resolveKeywordNewbornUtcWindow(windowParam = 'all', nowMs = Date.now()) {
   let norm = 'all';
   if (windowParam !== null && windowParam !== undefined && windowParam !== '') {
     if (typeof windowParam !== 'string') {

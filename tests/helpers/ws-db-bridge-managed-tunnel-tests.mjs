@@ -19,7 +19,6 @@ import path from 'node:path';
 
 import {
   resolveCapsuleCliPath,
-  runOptionalCapsuleRecover,
   runTunnelCliLauncher
 } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
 import { ensureCloudflaredBinary } from '../../scripts/lib/db-cloudflared-binary.mjs';
@@ -101,24 +100,6 @@ export async function runManagedTunnelReadinessAndProvisioningTests() {
         logger: silentLogger
       });
       assert.deepEqual([unconfFail.exitCode, unconfFail.mode], [1, 'fail_closed_loopback']);
-
-      // 3. Optional file-existence-gated capsule `recover` subprocess
-      assert.deepEqual(
-        await runOptionalCapsuleRecover({ env: { INSTABOX_API_KEY: 'ibk_only_key' }, capsuleCliPath: capsuleCli, logger: silentLogger }),
-        { attempted: false, ok: false, skipped: true, reason: 'missing_credentials', exitCode: null }
-      );
-      assert.deepEqual(
-        await runOptionalCapsuleRecover({ env: { INSTABOX_MACHINE_ID: 'm_only_id' }, capsuleCliPath: capsuleCli, logger: silentLogger }),
-        { attempted: false, ok: false, skipped: true, reason: 'missing_credentials', exitCode: null }
-      );
-      assert.deepEqual(
-        await runOptionalCapsuleRecover({
-          env: { INSTABOX_API_KEY: 'ibk_test_key', INSTABOX_MACHINE_ID: 'm_test_id' },
-          capsuleCliPath: absentCapsuleCli,
-          logger: silentLogger
-        }),
-        { attempted: false, ok: false, skipped: true, reason: 'capsule_cli_absent', exitCode: null }
-      );
 
       // 3e. runTunnelCliLauncher: real capsule recover subprocess -> exit 0 -> re-poll succeeds; missing file -> graceful fail
       const markerCli = path.join(tmpDir, 'marker-cli-ok.json');

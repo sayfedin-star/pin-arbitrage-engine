@@ -17,14 +17,12 @@ import {
   buildWorkspaceDailyVelocityLateralSql
 } from '../../../src/modules/workspaces/workspace-velocity-sql.mjs';
 import { tombstoneMasterPins } from '../../../src/modules/pins/tombstone.mjs';
-import { reconcilePinMetricsAfterSnapshotDelete } from '../../../src/modules/pins/snapshot-reconcile.mjs';
 import {
   queryCreatorDetailMetricsAndDomains,
   formatCreatorDetailDomains
 } from '../../../src/modules/creators/creator-detail-domains.mjs';
 import { querySingleFolderWithCounts } from '../../../src/modules/keywords/folders-read-sql.mjs';
-import { execComposedSql } from '../../../src/modules/domains/rollup-workspace-scope.mjs';
-import { buildSinglePassBreakoutRadarSql } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
+import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import {
   measurePg16CpuScale,
   runWarmedExplain,
@@ -196,11 +194,6 @@ export async function runPg16Gate11InvariantsAndColdBenchTests(sql) {
     `;
 
     await tombstoneMasterPins(tx, [{ pin_id: pinTomb, status: 404 }], { inTransaction: true, displaceSerp: false });
-    await tx`
-      DELETE FROM public.pins_daily_metrics
-      WHERE pin_id = ${pinTomb} AND recorded_date = (NOW() AT TIME ZONE 'UTC')::date - 1;
-    `;
-    await reconcilePinMetricsAfterSnapshotDelete({ sql: tx, pinId: pinTomb });
 
     const [afterRow] = await tx`
       SELECT daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h,
@@ -366,11 +359,10 @@ export async function runPg16Gate11InvariantsAndColdBenchTests(sql) {
 
     // (c2) Breakout Radar single-pass SQL (24h AND 3d) on 500 SERP pins (< 15ms * cpuScale, 0 O(N*M) Nested Loops)
     for (const win of ['24h', '3d']) {
-      const { query } = buildSinglePassBreakoutRadarSql({ wid: ws.id, folderIdNum: null, windowParam: win });
-      const radarExplain = await runWarmedExplain(
-        (opts) => execComposedSql(tx, [`EXPLAIN (${opts})\n`, ''], query),
-        { warmup: 0, samples: 3 }
-      );
+      const radarCap = [];
+      await querySinglePassBreakoutRadar(createExplainRecorder(tx, radarCap), { wid: ws.id, folderIdNum: null, windowParam: win });
+      const radarEntry = radarCap.find((e) => !String(e.strings?.[0] || '').includes('SET LOCAL'));
+      const radarExplain = await runWarmedCapturedExplain(tx, radarEntry, { warmup: 0, samples: 3 });
       assertExplainPerfLock(radarExplain, {
         label: `gate11c.breakoutRadar500(${win})`,
         cpuScale,

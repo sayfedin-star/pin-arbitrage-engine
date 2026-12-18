@@ -12,7 +12,6 @@ import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { pinDossierCache } from '../../lib/cache-registry.mjs';
 import { resolvePinWorkspaceAnchorDate } from '../workspaces/ownership-sql.mjs';
-import { synthesizeCanonicalMasterRecord } from './dossier-normalizers.mjs';
 import { loadPinMasterAndDomainSummary } from './dossier-domain-summary.mjs';
 import { loadPinRelatedPinsContext } from './dossier-related.mjs';
 import {
@@ -20,8 +19,6 @@ import {
   loadPinSerpCampaignsAndNewborn
 } from './dossier-provenance-queries.mjs';
 import { buildUnifiedDossier } from './dossier-builder.mjs';
-
-export { synthesizeCanonicalMasterRecord };
 
 function synthesizeGraphCandidatePinRow(cgnRow, cleanPinId) {
   if (!cgnRow) return null;

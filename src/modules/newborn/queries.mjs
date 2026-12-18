@@ -45,9 +45,7 @@ export {
 
 export {
   listNewbornCandidates,
-  listNewbornDailyCatch,
-  updateNewbornCandidateStage,
-  deleteNewbornCandidate
+  updateNewbornCandidateStage
 } from './queries-candidates.mjs';
 
 /**

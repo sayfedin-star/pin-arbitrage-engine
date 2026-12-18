@@ -271,7 +271,7 @@ ${getSettingsClientFormHelpersJs()},
     async _loadWorkspacesSlice(forceRefresh = false) {
       if (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function') {
         const bootWs = window.PAE.getBootstrapSlice('workspaces');
-        if (bootWs && Array.isArray(bootWs.workspaces) && bootWs.workspaces.length > 0) return bootWs;
+        if (bootWs && Array.isArray(bootWs.workspaces) && bootWs.workspaces.length > 0 && !bootWs.partial) return bootWs;
       }
       const res = await reqJson('/api/workspaces').catch(() => null);
       return res && res.ok ? res.data : null;

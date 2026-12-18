@@ -14,21 +14,21 @@ import {
   resolveUrlCookieZone
 } from '../../src/core/pinterest/client-transport.mjs';
 import { buildPreparedSerpPins } from '../../src/modules/keywords/serp-crawler-enrich.mjs';
-import { stageSerpNewbornDualCapture } from '../../src/modules/keywords/serp-crawler-post.mjs';
+import { stageSerpNewbornDualCapture } from '../../src/modules/keywords/serp-newborn-capture.mjs';
 import { markCampaignPinGraphSeedStatus } from '../../scripts/lib/cluster-intel-campaign.mjs';
 import { detectEngineProvenance } from '../../scripts/lib/cluster-intel-scoring.mjs';
 import {
   extractCreatorAndLinkMeta,
-  normalizeCandidateGraphEdge,
   upsertCandidateGraphEdges
 } from '../../src/modules/related-pins/graph-writer.mjs';
+import { deduplicateAndSortCandidateEdges } from '../../src/modules/related-pins/graph-writer-normalize.mjs';
 import { buildFolderCrossoverMatrix } from '../../src/modules/keywords/folders-crossover-builders.mjs';
 import { sanitizePopularPinsList } from '../../src/modules/keywords/trends-popular-pins.mjs';
 import { runModularKeywordIntake } from '../../src/modules/keywords/intake-orchestrator.mjs';
 import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
 import { runGlobalKeywordSweepMode } from '../../scripts/lib/keyword-velocity-mode-a.mjs';
+import { clearInterestVolumeCachesForTest } from '../../src/modules/keywords/trends-interest.mjs';
 import {
-  clearInterestVolumeCaches,
   fetchPinterestTrends,
   fetchPinterestTrendsPopularPins
 } from '../../src/modules/keywords/trends-service.mjs';
@@ -96,11 +96,11 @@ export async function runPhase4A1XssUrlRejectionTests() {
   const meta = extractCreatorAndLinkMeta({ link: xssUrl, pinner: { username: '@TestChef', full_name: 'Baker &amp; Sons&#174;' } });
   assert.deepEqual([meta.destination_url, meta.creator_name], ['', 'Baker & Sons®']);
 
-  const normEdge = normalizeCandidateGraphEdge({
+  const [normEdge] = deduplicateAndSortCandidateEdges([{
     seed_pin_id: '910000000001', candidate_pin_id: '920000000002',
     title: 'Pasta &amp; Basil&#174;', creator_name: 'Chef &amp; Co', ocr_text: 'Fresh &amp; Fast',
     destination_url: xssMixed, age_days: null
-  });
+  }]);
   assert.deepEqual(
     [normEdge.destination_url, normEdge.title, normEdge.creator_name, normEdge.ocr_text, normEdge.age_days],
     ['', 'Pasta & Basil®', 'Chef & Co', 'Fresh & Fast', null]
@@ -312,7 +312,7 @@ export async function runPhase4A1SwitchesAndEgressTests() {
     return [];
   });
   const fetchUrls = [];
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
   const intakeFleetOut = await withMockedGlobalFetch(
     async (url) => {
       const u = String(url);
@@ -333,7 +333,7 @@ export async function runPhase4A1SwitchesAndEgressTests() {
   );
   assert.equal(fetchUrls.length > 0 && fetchUrls.every((u) => u.includes('api.github.com')), true);
 
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
   const intakeDirectOut = await withMockedGlobalFetch(
     async (url) => {
       const u = String(url);

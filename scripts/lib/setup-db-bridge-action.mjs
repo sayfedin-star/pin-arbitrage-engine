@@ -20,7 +20,7 @@ import { redactTunnelSecrets } from './db-ws-tunnel-client.mjs';
 import { resolveCapsuleCliPath, resolveTunnelTransportTier, runTunnelCliLauncher } from './db-ws-tunnel-launcher.mjs';
 import { ensureCloudflaredBinary } from './db-cloudflared-binary.mjs';
 
-export const BRIDGE_STATE_KEYS = Object.freeze({
+const BRIDGE_STATE_KEYS = Object.freeze({
   daemonPid: 'PAE_BRIDGE_DAEMON_PID',
   pidFile: 'PAE_BRIDGE_PID_FILE',
   leaseId: 'PAE_BRIDGE_LEASE_ID',
@@ -71,7 +71,7 @@ function resolveDefaultLeaseLabel(env) {
  * 2. `INPUT_<UPPER_UNDERSCORE>` fallback
  * 3. Standard environment variables (`APP_PUBLIC_URL`, `API_SECRET_KEY`, `DATABASE_URL`, etc.)
  */
-export function resolveBridgeActionInputs(env = process.env) {
+function resolveBridgeActionInputs(env = process.env) {
   const src = env && typeof env === 'object' ? env : {};
   return {
     skipWakeup: parseBoolInput(readActionInput(src, 'skip-wakeup', ['SKIP_WAKEUP', 'IB_SKIP_WAKEUP'], 'false'), false),
@@ -93,7 +93,7 @@ export function resolveBridgeActionInputs(env = process.env) {
 /**
  * Appends key/value entries to the GitHub Actions `GITHUB_STATE` file safely.
  */
-export function writeGitHubState(stateFilePath, entries = {}) {
+function writeGitHubState(stateFilePath, entries = {}) {
   const target = String(stateFilePath || '').trim();
   if (!target || !entries || typeof entries !== 'object') return false;
   const chunks = [];
@@ -131,13 +131,6 @@ function resolveEffectiveCapsuleCliPath(explicitPath, env) {
   if (explicitPath) return path.resolve(String(explicitPath));
   const envOverride = String(env?.PAE_CAPSULE_CLI_PATH || '').trim();
   return envOverride ? path.resolve(envOverride) : resolveCapsuleCliPath(import.meta.url);
-}
-
-/**
- * Checks on-disk presence of the optional InstaBox capsule CLI without any AST import.
- */
-export function hasOptionalCapsuleCli({ capsuleCliPath = undefined, env = process.env } = {}) {
-  return fs.existsSync(resolveEffectiveCapsuleCliPath(capsuleCliPath, env));
 }
 
 function resolveWakeTimeoutMs(explicitMs, env) {

@@ -6,52 +6,15 @@
  * Imports ONLY built-in Node core modules + `./fleet-matrix.mjs` (0 third-party deps).
  */
 
-import net from 'node:net';
 import zlib from 'node:zlib';
 import { COMPACT_MATRIX_BYTE_THRESHOLD, resolveDynamicFleetWorkerCount } from './fleet-matrix.mjs';
 
 export const MAX_TAXONOMY_SHARDS = 20;
 
-const DEFAULT_HOST = '127.0.0.1';
-const DEFAULT_PORT = 5432;
-const DEFAULT_TCP_TIMEOUT_MS = 5_000;
-const DEFAULT_TCP_POLL_INTERVAL_MS = 100;
-const DEFAULT_TCP_ATTEMPT_TIMEOUT_MS = 400;
-
-const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function isLoopbackEndpointHost(rawHost) {
-  if (typeof rawHost !== 'string') return false;
-  const h = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!h) return false;
-  if (h === 'localhost' || h === '::1' || h === '::ffff:127.0.0.1') return true;
-  return net.isIPv4(h) && h.startsWith('127.');
-}
-
-function probeTcpConnectOnce(host, port, timeoutMs = DEFAULT_TCP_ATTEMPT_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    let settled = false;
-    let timer = null;
-    const sock = net.connect({ host, port });
-    const done = (ok) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      try { sock.destroy(); } catch (_) {}
-      resolve(ok);
-    };
-    timer = setTimeout(() => done(false), Math.max(50, Number(timeoutMs) || DEFAULT_TCP_ATTEMPT_TIMEOUT_MS));
-    timer.unref?.();
-    sock.once('connect', () => done(true));
-    sock.once('error', () => done(false));
-    sock.once('close', () => done(false));
-  });
-}
-
 /**
  * Encodes due taxonomy terms as a deduplicated gzip+base64 compact manifest string.
  */
-export function encodeHarvestManifest(dueTerms = []) {
+function encodeHarvestManifest(dueTerms = []) {
   if (!Array.isArray(dueTerms) || dueTerms.length === 0) return '';
   const pairs = [];
   const seen = new Set();
@@ -127,73 +90,4 @@ export function computeDynamicShardPlan(dueCount, { maxShards = null, env = proc
     shard_slot: idx + 1
   }));
   return { strategy: 'sharded', shardCount, shards };
-}
-
-/**
- * Parses a PostgreSQL `DATABASE_URL` into `{ host, port, isLoopback, database }` with safe fallbacks.
- */
-export function parseDatabaseEndpoint(databaseUrl, fallbackOrOpts = undefined, fallbackPortArg = undefined) {
-  const isObj = fallbackOrOpts && typeof fallbackOrOpts === 'object';
-  const fallbackHost = String(isObj ? (fallbackOrOpts.fallbackHost ?? DEFAULT_HOST) : (fallbackOrOpts ?? DEFAULT_HOST)).trim() || DEFAULT_HOST;
-  const rawFallbackPort = isObj ? fallbackOrOpts.fallbackPort : fallbackPortArg;
-  const fallbackPort = Number.isInteger(Number(rawFallbackPort)) && Number(rawFallbackPort) >= 1 && Number(rawFallbackPort) <= 65535
-    ? Number(rawFallbackPort)
-    : DEFAULT_PORT;
-
-  const clean = String(databaseUrl || '').trim();
-  let host = fallbackHost;
-  let port = fallbackPort;
-  let database = '';
-  if (clean) {
-    try {
-      const parsed = new URL(clean);
-      if (parsed.hostname) host = parsed.hostname.replace(/^\[|\]$/g, '');
-      if (parsed.port) {
-        const p = Number(parsed.port);
-        if (Number.isInteger(p) && p >= 1 && p <= 65535) port = p;
-      }
-      if (parsed.pathname) database = parsed.pathname.replace(/^\/+/, '').trim();
-    } catch (_) {}
-  }
-  const finalHost = host || fallbackHost;
-  return {
-    host: finalHost,
-    port,
-    isLoopback: isLoopbackEndpointHost(finalHost),
-    database
-  };
-}
-
-/**
- * Polls a local TCP endpoint until it accepts connections or `timeoutMs` expires.
- */
-export async function waitForLocalTcpPort(host = DEFAULT_HOST, port = DEFAULT_PORT, {
-  timeoutMs = DEFAULT_TCP_TIMEOUT_MS,
-  pollIntervalMs = DEFAULT_TCP_POLL_INTERVAL_MS,
-  attemptTimeoutMs = DEFAULT_TCP_ATTEMPT_TIMEOUT_MS,
-  probeFn = null,
-  sleepFn = null,
-  nowFn = Date.now
-} = {}) {
-  const targetHost = String(host || DEFAULT_HOST).trim() || DEFAULT_HOST;
-  const targetPort = Number.isInteger(Number(port)) && Number(port) >= 1 && Number(port) <= 65535 ? Number(port) : DEFAULT_PORT;
-  const budgetMs = Math.max(0, Number.isFinite(Number(timeoutMs)) ? Number(timeoutMs) : DEFAULT_TCP_TIMEOUT_MS);
-  const intervalMs = Math.max(0, Number.isFinite(Number(pollIntervalMs)) ? Number(pollIntervalMs) : DEFAULT_TCP_POLL_INTERVAL_MS);
-  const perAttemptMs = Math.max(50, Number.isFinite(Number(attemptTimeoutMs)) ? Number(attemptTimeoutMs) : DEFAULT_TCP_ATTEMPT_TIMEOUT_MS);
-  const probe = typeof probeFn === 'function' ? probeFn : probeTcpConnectOnce;
-  const sleep = typeof sleepFn === 'function' ? sleepFn : waitMs;
-  const deadline = nowFn() + budgetMs;
-
-  let attempts = 0;
-  while (true) {
-    attempts += 1;
-    const remBefore = deadline - nowFn();
-    const effectiveAttemptMs = budgetMs > 0 ? Math.max(50, Math.min(perAttemptMs, Math.max(50, remBefore))) : perAttemptMs;
-    if (await probe(targetHost, targetPort, effectiveAttemptMs)) return true;
-    const remaining = deadline - nowFn();
-    if (remaining <= 0) return false;
-    const waitDur = Math.min(intervalMs, remaining);
-    if (waitDur > 0) await sleep(waitDur);
-    else if (attempts >= 1000) return false;
-  }
 }

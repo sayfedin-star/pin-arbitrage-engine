@@ -66,7 +66,7 @@ export function buildTrendsApiHeaders(extraHeaders = {}) {
  * Non-colliding sentinel returned ONLY for zero-baseline infinite jumps (`0 -> positive` / `Infinity`,
  * rendered as `+10,000%+`). Finite percentages (including `>= 10,000%`, e.g. `+28,400%`) never collide.
  */
-export const ZERO_BASELINE_GROWTH_SENTINEL = 1000000000;
+const ZERO_BASELINE_GROWTH_SENTINEL = 1000000000;
 
 /**
  * Parses a Pinterest Trends growth ratio object (`{ value, type }`) or direct percentage value.

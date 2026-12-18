@@ -15,7 +15,7 @@ import {
   campaignNotDismissedPinSql
 } from '../workspaces/campaign-scope-sql.mjs';
 
-export const CANONICAL_TAXONOMY_SURFACES = Object.freeze([
+const CANONICAL_TAXONOMY_SURFACES = Object.freeze([
   'all', 'active_serp', 'displaced_vault', 'newborn', 'related'
 ]);
 

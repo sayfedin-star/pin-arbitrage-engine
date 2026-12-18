@@ -26,9 +26,9 @@ import { POST_CRAWL_FANOUT_PATH, executePostCrawlFanout } from '../modules/fanou
 import { normalizeRawUrlPathForRouter, parseStrictPositiveInt } from '../lib/validators.mjs';
 import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
 import { buildCircuitBreakerErrorPayload } from '../http/circuit-breaker-guard.mjs';
-import { sanitizeParsedJsonBody } from '../http/json-body-sanitizer.mjs';
 import {
   requestContextStorage,
+  sanitizeParsedJsonBody,
   checkPinterestCircuitBreaker,
   getCorsHeaders,
   jsonResponse,
@@ -78,7 +78,6 @@ function isPinterestOutboundProxyGet(method, pathname) {
     /^\/api\/creators\/[^/]+\/latest-pins$/.test(pathname) ||
     /^\/api\/creators\/[^/]+\/boards\/[^/]+\/latest-pins$/.test(pathname) ||
     pathname === '/api/keywords/trends' ||
-    pathname === '/api/keywords/trends/popular-pins' ||
     pathname === '/api/keywords/related-interests' ||
     pathname === '/api/keywords/typeahead' ||
     pathname === '/api/newborn/idea-intelligence'
@@ -86,7 +85,7 @@ function isPinterestOutboundProxyGet(method, pathname) {
 }
 
 function resolveOutboundCircuitBreakerHost(pathname) {
-  if (pathname === '/api/keywords/trends' || pathname === '/api/keywords/trends/popular-pins') {
+  if (pathname === '/api/keywords/trends') {
     return 'trends';
   }
   if (
@@ -191,7 +190,6 @@ export async function apiRoutesPlugin(app, options = {}) {
     const isProxyGet = isPinterestOutboundProxyGet(method, pathname);
     const isCrawlerEndpoint =
       (NEWBORN_CRAWLER_PATHS.has(pathname) && !FLEET_ROUTABLE_NEWBORN_PATHS.has(pathname)) ||
-      /^\/api\/newborn\/candidates\/[^/]+\/fetch-account$/.test(pathname) ||
       /^\/api\/pins\/[^/]+\/related-pins\/hydrate$/.test(pathname) ||
       isProxyGet;
 

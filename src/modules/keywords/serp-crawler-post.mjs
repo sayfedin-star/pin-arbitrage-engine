@@ -23,8 +23,6 @@ import { persistGuestSerpAndUnresolvedTx } from './serp-guest-store.mjs';
 import { persistSerpPromotedPinsTx } from './serp-promoted-store.mjs';
 import { stageSerpNewbornDualCapture } from './serp-newborn-capture.mjs';
 
-export { stageSerpNewbornDualCapture };
-
 /**
  * Executes the atomic Dual-SERP persistence transaction:
  * 1. `ingestPinsBatch` (`universal_master_pins` + `pins_daily_metrics` + unresolved guest auto-promotion)

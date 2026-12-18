@@ -12,7 +12,6 @@ export {
   PINTEREST_CEILING_VALUE,
   normalizeCeilingMetric,
   sanitizeCeilingDelta,
-  sanitizeStoredCeilingDelta,
   sanitizeDestinationUrl,
   normalizeDomain,
   safeString,
@@ -24,10 +23,6 @@ export {
   findPinInTree,
   formatPin
 } from './pin-formatter.mjs';
-
-export {
-  extractPinFromHtml
-} from './pin-html-extractor.mjs';
 
 import {
   getStandardPinterestHeaders,

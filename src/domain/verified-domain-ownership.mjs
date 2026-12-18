@@ -99,7 +99,7 @@ export const SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY = Object.freeze([
   'pin.it'
 ]);
 
-export const SHARED_MULTI_TENANT_HOSTS = Object.freeze(new Set(SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY));
+const SHARED_MULTI_TENANT_HOSTS = Object.freeze(new Set(SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY));
 
 const PINTEREST_INTERNAL_HOST_RE = new RegExp(PINTEREST_INTERNAL_REGEX_SOURCE, 'i');
 const REGIONAL_SHARED_HOST_RE = /(?:^|\.)(?:amazon|blogspot|ebay|pinterest)\.[a-z]{2,3}(?:\.[a-z]{2})?$/;

@@ -14,9 +14,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { AimdConcurrencyController } from '../src/core/pinterest/aimd-controller.mjs';
+import { globalPinterestAimdController } from '../src/core/pinterest/aimd-controller.mjs';
 import { COOKIE_ZONES, resolveEffectiveZoneForUrl, resolveUrlCookieZone } from '../src/core/pinterest/client-transport.mjs';
-import { pinterestFetch, PinterestCircuitBreaker } from '../src/core/pinterest/client.mjs';
+import { pinterestFetch, globalPinterestCircuitBreaker } from '../src/core/pinterest/client.mjs';
 import { NewbornCookieRouter } from '../src/modules/newborn/cookie-router.mjs';
 import {
   withWorkspaceAuthSessionLease,
@@ -69,33 +69,39 @@ describe('43. Phase 3 W2 — Zero-Cookie URL Parity & www_auth AIMD Isolation', 
   });
 
   it('isolates www_auth (2/1/3) from www (4/1/8) in AimdConcurrencyController and paces AUTH_COOKIE www calls', async () => {
-    const aimd = new AimdConcurrencyController();
-    assert.deepEqual([aimd.getLimit('www'), aimd.getLimit('www_auth')], [4, 2]);
-    assert.equal(aimd.resolveAimdLane('https://www.pinterest.com/resource/BaseSearchResource/get/', true), 'www_auth');
-    assert.equal(aimd.resolveAimdLane('https://www.pinterest.com/resource/BaseSearchResource/get/', false), 'www.pinterest.com');
-
-    aimd.recordFailure('www_auth', 429);
-    assert.deepEqual([aimd.getLimit('www_auth'), aimd.getLimit('www')], [1, 4]);
-    for (let i = 0; i < 60; i++) aimd.recordSuccess('www_auth', 120, 200);
-    assert.equal(aimd.getLimit('www_auth'), 3);
-
-    const sleeps = [];
-    const spySleep = async (ms) => { sleeps.push(ms); };
+    const aimd = globalPinterestAimdController;
     aimd.reset();
-    await aimd.paceAuthRequest('www.pinterest.com', { sleepFn: spySleep });
-    assert.equal(sleeps.length, 0);
-    await aimd.paceAuthRequest('www_auth', { sleepFn: spySleep, randomFn: () => 0.5 });
-    await aimd.paceAuthRequest('www_auth', { sleepFn: spySleep, randomFn: () => 0.5 });
-    assert.equal(sleeps.length, 1);
-    assert.ok(sleeps[0] >= 150 && sleeps[0] <= 350, `Expected 150..350ms auth jitter, got ${sleeps[0]}`);
+    globalPinterestCircuitBreaker.reset();
+    try {
+      assert.deepEqual([aimd.getLimit('www'), aimd.getLimit('www_auth')], [4, 2]);
+      assert.equal(aimd.resolveAimdLane('https://www.pinterest.com/resource/BaseSearchResource/get/', true), 'www_auth');
+      assert.equal(aimd.resolveAimdLane('https://www.pinterest.com/resource/BaseSearchResource/get/', false), 'www.pinterest.com');
 
-    const liveAimd = new AimdConcurrencyController();
-    const breaker = new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 });
-    await withMockedGlobalFetch(async () => okJson({ ok: true }), async () => {
-      await pinterestFetch('https://www.pinterest.com/resource/BaseSearchResource/get/?data=%7B%7D', { zone: 'AUTH_COOKIE', cookie: RAW_AUTH_COOKIE, circuitBreaker: breaker, aimdController: liveAimd });
-      await pinterestFetch('https://www.pinterest.com/resource/PinResource/get/?data=%7B%7D', { zone: 'AUTH_COOKIE', cookie: RAW_AUTH_COOKIE, circuitBreaker: breaker, aimdController: liveAimd });
-    });
-    assert.deepEqual([liveAimd.getSnapshot().www_auth.totalSuccess, liveAimd.getSnapshot()['www.pinterest.com'].totalSuccess], [1, 1]);
+      aimd.recordFailure('www_auth', 429);
+      assert.deepEqual([aimd.getLimit('www_auth'), aimd.getLimit('www')], [1, 4]);
+      for (let i = 0; i < 60; i++) aimd.recordSuccess('www_auth', 120, 200);
+      assert.equal(aimd.getLimit('www_auth'), 3);
+
+      const sleeps = [];
+      const spySleep = async (ms) => { sleeps.push(ms); };
+      aimd.reset();
+      await aimd.paceAuthRequest('www.pinterest.com', { sleepFn: spySleep });
+      assert.equal(sleeps.length, 0);
+      await aimd.paceAuthRequest('www_auth', { sleepFn: spySleep, randomFn: () => 0.5 });
+      await aimd.paceAuthRequest('www_auth', { sleepFn: spySleep, randomFn: () => 0.5 });
+      assert.equal(sleeps.length, 1);
+      assert.ok(sleeps[0] >= 150 && sleeps[0] <= 350, `Expected 150..350ms auth jitter, got ${sleeps[0]}`);
+
+      aimd.reset();
+      await withMockedGlobalFetch(async () => okJson({ ok: true }), async () => {
+        await pinterestFetch('https://www.pinterest.com/resource/BaseSearchResource/get/?data=%7B%7D', { zone: 'AUTH_COOKIE', cookie: RAW_AUTH_COOKIE, circuitBreaker: globalPinterestCircuitBreaker, aimdController: aimd });
+        await pinterestFetch('https://www.pinterest.com/resource/PinResource/get/?data=%7B%7D', { zone: 'AUTH_COOKIE', cookie: RAW_AUTH_COOKIE, circuitBreaker: globalPinterestCircuitBreaker, aimdController: aimd });
+      });
+      assert.deepEqual([aimd.getSnapshot().www_auth.totalSuccess, aimd.getSnapshot()['www.pinterest.com'].totalSuccess], [1, 1]);
+    } finally {
+      aimd.reset();
+      globalPinterestCircuitBreaker.reset();
+    }
   });
 });
 
@@ -215,24 +221,31 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
     }
 
     const ciSql = createMockSql(() => [{ auth_cooldown_until: new Date(Date.now() + 180_000).toISOString(), auth_daily_date: '2026-12-10', auth_daily_requests: 1 }]);
-    const ciAimd = new AimdConcurrencyController();
-    const ciState = createZoneASeedAuthState({ sql: ciSql, workspaceId: 2, cookieSource: 'workspace:2:pinterest_cookie_enc' });
-    const ciBreaker = new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 });
-    let callN = 0;
-    await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=1', { Cookie: RAW_AUTH_COOKIE }, 2, {
-      authState: ciState, circuitBreaker: ciBreaker, aimdController: ciAimd, sleepImpl: async () => {},
-      fetchImpl: async () => (++callN === 1 ? new Response('429', { status: 429, headers: { 'retry-after': '120' } }) : okJson({ resource_response: { data: [] } }))
-    });
-    assert.ok(ciSql.calls.some((c) => /auth_cooldown_until/i.test(c.sql)));
-    assert.ok(ciSql.calls.some((c) => /auth_daily_requests/i.test(c.sql)));
-    assert.deepEqual([ciAimd.getSnapshot().www_auth.totalThrottles, ciAimd.getSnapshot()['www.pinterest.com'].totalThrottles], [1, 0]);
+    const ciAimd = globalPinterestAimdController;
+    const ciBreaker = globalPinterestCircuitBreaker;
+    ciAimd.reset();
+    ciBreaker.reset();
+    try {
+      const ciState = createZoneASeedAuthState({ sql: ciSql, workspaceId: 2, cookieSource: 'workspace:2:pinterest_cookie_enc' });
+      let callN = 0;
+      await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=1', { Cookie: RAW_AUTH_COOKIE }, 2, {
+        authState: ciState, circuitBreaker: ciBreaker, aimdController: ciAimd, sleepImpl: async () => {},
+        fetchImpl: async () => (++callN === 1 ? new Response('429', { status: 429, headers: { 'retry-after': '120' } }) : okJson({ resource_response: { data: [] } }))
+      });
+      assert.ok(ciSql.calls.some((c) => /auth_cooldown_until/i.test(c.sql)));
+      assert.ok(ciSql.calls.some((c) => /auth_daily_requests/i.test(c.sql)));
+      assert.deepEqual([ciAimd.getSnapshot().www_auth.totalThrottles, ciAimd.getSnapshot()['www.pinterest.com'].totalThrottles], [1, 0]);
 
-    const seenAfter = [];
-    await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=2', { Cookie: RAW_AUTH_COOKIE }, 1, {
-      authState: ciState, circuitBreaker: ciBreaker, aimdController: ciAimd, sleepImpl: async () => {},
-      fetchImpl: async (_u, init) => { seenAfter.push(Boolean(init?.headers?.Cookie)); return okJson({ resource_response: { data: [] } }); }
-    });
-    assert.deepEqual(seenAfter, [false]);
+      const seenAfter = [];
+      await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=2', { Cookie: RAW_AUTH_COOKIE }, 1, {
+        authState: ciState, circuitBreaker: ciBreaker, aimdController: ciAimd, sleepImpl: async () => {},
+        fetchImpl: async (_u, init) => { seenAfter.push(Boolean(init?.headers?.Cookie)); return okJson({ resource_response: { data: [] } }); }
+      });
+      assert.deepEqual(seenAfter, [false]);
+    } finally {
+      ciAimd.reset();
+      ciBreaker.reset();
+    }
   });
 });
 

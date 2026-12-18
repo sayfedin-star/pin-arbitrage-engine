@@ -23,7 +23,7 @@ import {
 } from '../src/modules/search/autocomplete-queries.mjs';
 import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { queryFoldersListWithCounts, querySingleFolderWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
-import { listCampaignTrackedPins } from '../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary } from '../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listFolderCreatorsWithDiscovery, autoDiscoverFolderCreatorsForKeyword } from '../src/modules/keywords/folders-creators-discovery.mjs';
 import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
 import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
@@ -33,15 +33,13 @@ import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.m
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
 import {
   upsertCandidateGraphEdges,
-  normalizeCreatorHandle,
-  extractCreatorAndLinkMeta,
-  normalizeCandidateGraphEdge,
-  deduplicateAndSortCandidateEdges
+  extractCreatorAndLinkMeta
 } from '../src/modules/related-pins/graph-writer.mjs';
+import { deduplicateAndSortCandidateEdges } from '../src/modules/related-pins/graph-writer-normalize.mjs';
 import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
 import { createEdgeCachePrimitives } from '../src/http/edge-cache.mjs';
-import { crossoverCache, folderTrendsCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
-import { RETENTION_DEFAULTS, runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { crossoverCache, scopedTaxonomyCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
+import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
 import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
 
@@ -151,8 +149,8 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
   it('Q3b/Q3c/Q4/Q6a/Q7/Q10/Q11a/Q11b use indexable joins, pre-lateral paging, and One-Time Filters', async () => {
     // Q3b
     const q3bSql = createMockSql((q) => (/FROM keyword_folders/i.test(q) ? [{ id: 2, workspace_id: 1, name: 'F' }] : []));
-    await listCampaignTrackedPins(q3bSql, { folderId: 2, workspaceId: 1 });
-    const q3b = q3bSql.calls.find((c) => /FROM campaign_tracked_pins ctp/i.test(c.sql)).sql;
+    await getCampaignTrackedPinsSummary(q3bSql, { folderId: 2, workspaceId: 1 });
+    const q3b = q3bSql.calls.find((c) => /WITH paged_ctp AS/i.test(c.sql)).sql;
     assert.match(q3b, /WITH paged_ctp AS/i);
     assert.match(q3b, /ws_pin_anchors/i);
     assert.match(q3b, /ws_gate\.needs_ws_escalation/i);
@@ -248,18 +246,16 @@ describe('45.3 Advisory-Locked Rollup & candidate_graph_nodes HOT Hygiene', () =
   });
 
   it('omits extracted_at mutation on cgn conflict updates, gates with IS DISTINCT FROM, and preserves normalize exports', async () => {
-    assert.equal(normalizeCreatorHandle('  @TestCreator '), 'testcreator');
-    const meta = extractCreatorAndLinkMeta({ pinner: { username: '@chef', full_name: 'Chef &amp; Co' }, link: 'https://food.example.com/a' });
+    const meta = extractCreatorAndLinkMeta({ pinner: { username: '  @chef ', full_name: 'Chef &amp; Co' }, link: 'https://food.example.com/a' });
     assert.equal(meta.creator_username, 'chef');
     assert.equal(meta.clean_domain, 'food.example.com');
-    const norm = normalizeCandidateGraphEdge({ seed_pin_id: '100000000001', candidate_pin_id: '200000000002', title: 'Good Pin', saves: 50 });
-    assert.equal(norm.saves, 50);
     const deduped = deduplicateAndSortCandidateEdges([
-      { seed_pin_id: '100000000001', candidate_pin_id: '200000000002', saves: 10 },
-      { seed_pin_id: '100000000001', candidate_pin_id: '200000000002', saves: 90 }
+      { seed_pin_id: '100000000001', candidate_pin_id: '200000000002', title: 'Good Pin', saves: 10 },
+      { seed_pin_id: '100000000001', candidate_pin_id: '200000000002', title: 'Good Pin', saves: 90 }
     ]);
     assert.equal(deduped.length, 1);
     assert.equal(deduped[0].saves, 90);
+    assert.equal(deduped[0].title, 'Good Pin');
 
     for (const mode of ['deep', 'quick']) {
       const sql = createMockSql(() => []);
@@ -308,7 +304,7 @@ describe('45.4 TtlSingleflightCache maxBytes Accounting & LRU Byte Eviction', ()
 
     // Configured production cache caps
     assert.equal(crossoverCache.maxBytes, 32 * 1024 * 1024);
-    assert.equal(folderTrendsCache.maxBytes, 16 * 1024 * 1024);
+    assert.equal(scopedTaxonomyCache.maxBytes, 32 * 1024 * 1024);
     assert.equal(pulseMemoryCache.maxBytes, 24 * 1024 * 1024);
     const edge = createEdgeCachePrimitives({ requestContextStorage: null, redactSecrets: (s) => s, safeWaitUntil: () => {} });
     assert.equal(typeof edge.getCachedOrFetch, 'function');
@@ -317,9 +313,11 @@ describe('45.4 TtlSingleflightCache maxBytes Accounting & LRU Byte Eviction', ()
 
 describe('45.5 Batched Telemetry Retention Pruner & Global-Sweep Gating', () => {
   it('prunes in LIMIT batches while strictly preserving Day-1 MIN(recorded_date) baseline and runs ONLY on global sweep', async () => {
-    assert.equal(RETENTION_DEFAULTS.batchSize, 5000);
-    assert.equal(RETENTION_DEFAULTS.pdmRetentionDays, 95);
-    assert.equal('visualCacheBatchLimit' in RETENTION_DEFAULTS, false);
+    const defaultSql = createMockSql(() => []);
+    await runTelemetryRetentionPruner(defaultSql, {});
+    const defaultPdmCall = defaultSql.calls.find((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql));
+    assert.equal(defaultPdmCall.values.includes(5000), true);
+    assert.equal(defaultPdmCall.values.includes(95), true);
 
     let pdmBatchCalls = 0;
     const pruneSql = createMockSql((q) => {

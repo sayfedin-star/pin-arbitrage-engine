@@ -19,12 +19,8 @@ import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/p
 import { extractDomainOfficialUser, normalizeDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import {
-  resolveCanonicalDeletedStatus,
-  displaceTombstonedSerpPositionsTx,
   tombstoneMasterPins
 } from './tombstone.mjs';
-
-export { resolveCanonicalDeletedStatus, displaceTombstonedSerpPositionsTx };
 
 const PLACEHOLDER_PIN_TITLE_RE = /^Pin\s+#?\d+$/i;
 const PLACEHOLDER_PIN_TITLE_SQL_RE = '^Pin[[:space:]]+#?[0-9]+$';

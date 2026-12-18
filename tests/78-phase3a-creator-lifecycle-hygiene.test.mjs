@@ -24,7 +24,7 @@ import * as creatorIngestMod from '../src/modules/creators/creator-ingest.mjs';
 import { autoDiscoverFolderCreatorsForKeyword, linkCreatorToFolder, unlinkCreatorFromFolder } from '../src/modules/keywords/folders-creators.mjs';
 import { listFoldersLite } from '../src/modules/keywords/folders-read.mjs';
 import { queryFolderOverviewAuxCounts } from '../src/modules/keywords/folders-crossover-sql.mjs';
-import { queryWatchlistCampaignMaps } from '../src/modules/workspaces/watchlist-formatter.mjs';
+import { queryWatchlistCampaignMaps } from '../src/modules/workspaces/watchlist-campaign-maps.mjs';
 import { upsertWatchlistItem } from '../src/modules/workspaces/watchlist-service.mjs';
 import { buildWorkspaceAdmittedPinsCtesSql } from '../src/modules/domains/workspace-domain-pins-sql.mjs';
 import { assertFullSweepOrUpgrade } from '../src/routes/creators-dispatch-helpers.mjs';

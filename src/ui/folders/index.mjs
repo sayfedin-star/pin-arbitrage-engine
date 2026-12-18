@@ -160,7 +160,7 @@ function getFoldersPromotedViewHtml() {
             <div>
               <div class="flex items-center gap-2.5 flex-wrap">
                 <h2 class="text-base font-bold pae-text tracking-tight">Promoted Ads Archive</h2>
-                <span class="px-2 py-0.5 rounded-md text-[11px] pae-num font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900" x-text="formatNumber(promotedAdsTotal ?? activeFolder?.promoted_ads_count ?? 0) + ' captured'"></span>
+                <span class="px-2 py-0.5 rounded-md text-[11px] pae-num font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900" x-text="formatNumber(promotedAdsTotal ?? activeFolder?.header_counts?.promoted_ads_count ?? activeFolder?.promoted_ads_count ?? 0) + ' captured'"></span>
                 <span class="px-2 py-0.5 rounded-md text-[11px] pae-num bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800" x-text="formatNumber(promotedAdsActiveCount ?? 0) + ' active latest'"></span>
                 <span class="pae-badge px-2 text-[11px] pae-num" x-text="formatNumber(promotedAdsUniqueAdvertisers) + ' advertisers'"></span>
                 <span class="pae-badge px-2 text-[11px] pae-num" x-text="formatNumber(promotedAdsKeywordsWithAds) + ' keywords'"></span>

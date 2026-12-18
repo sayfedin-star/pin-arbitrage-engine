@@ -18,20 +18,19 @@ import { jsonbParam } from '../../../src/db/client.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../../../src/modules/pins/annotations-recheck.mjs';
-import { getCampaignTaxonomyIntelligence, getCampaignTaxonomyPins } from '../../../src/modules/keywords/campaign-taxonomy-service.mjs';
-import { getKeywordTaxonomyIntelligence } from '../../../src/modules/keywords/keyword-taxonomy-service.mjs';
+import { getScopedTaxonomyIntelligence, getScopedTaxonomyPins } from '../../../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import { updateFolder, getFolder } from '../../../src/modules/keywords/folders-crud.mjs';
 import { listFolderSelectors } from '../../../src/modules/keywords/folders-read.mjs';
 import { calculateFolderCrossover } from '../../../src/modules/keywords/folders-crossover.mjs';
 import { removeCampaignTrackedPin, bulkDismissCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../../../src/modules/workspaces/pin-graph-seeds-service.mjs';
-import { buildSinglePassBreakoutRadarSql } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
-import { execComposedSql } from '../../../src/modules/domains/rollup-workspace-scope.mjs';
+import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { getGlobal24hPulseService } from '../../../src/modules/pulse/service.mjs';
 import { TEST_API_KEY, makeTestApp } from '../../helpers/mock-harness.mjs';
 import {
   measurePg16CpuScale,
-  runWarmedExplain,
+  createExplainRecorder,
+  runWarmedCapturedExplain,
   assertExplainPerfLock
 } from './pg16-bench-utils.mjs';
 
@@ -174,15 +173,17 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     const [tombSerp] = await tx`SELECT is_displaced, rank_position, last_known_rank FROM public.keyword_serp_positions WHERE workspace_id = ${ws.id} AND keyword_id = ${kw.id} AND pin_id = ${pDead404};`;
     assert.deepEqual([tombSerp.is_displaced, tombSerp.rank_position, tombSerp.last_known_rank], [true, null, 3], '404 must displace active SERP pin to Displaced Vault');
 
-    const campTax = await getCampaignTaxonomyIntelligence(tx, folder.id, { workspaceId: ws.id, surface: 'all', tab: 'pairs', pairsMode: 'triplets', refresh: true });
+    const campTax = await getScopedTaxonomyIntelligence(tx, { scope: 'campaign', folderId: folder.id, workspaceId: ws.id, surface: 'all', tab: 'pairs', pairsMode: 'triplets', refresh: true });
     assert.deepEqual(
       Object.keys(campTax.surface_counts).filter((k) => !k.endsWith('_count') && k !== 'total_unique_slugs').sort(),
       ['active_serp', 'all', 'displaced_vault', 'newborn', 'related']
     );
     assert.equal('creators' in campTax.surface_counts || 'promoted_ads' in campTax.surface_counts || 'organic_serp' in campTax.surface_counts, false);
+    assert.equal('explorer' in campTax || 'category_trees' in campTax || campTax.tabs.arbitrage_gaps !== undefined || campTax.tabs.unmapped_emerging !== undefined, false);
+    assert.ok(Buffer.byteLength(JSON.stringify(campTax), 'utf8') < 65 * 1024, 'Scoped taxonomy payload must stay strictly < 65 KiB');
     assert.deepEqual([campTax.surface_counts.all, campTax.surface_counts.active_serp, campTax.surface_counts.displaced_vault, campTax.surface_counts.related, campTax.surface_counts.tombstoned_annotated_pins_count, campTax.surface_counts.zero_annotation_pins_count], [4, 2, 1, 1, 1, 0]);
     for (const bleed of ['watchlist-bleed-tag', 'creator-bleed-tag', 'promoted-ad-bleed-tag']) {
-      assert.equal(campTax.explorer.rows.some((r) => r.slug === bleed), false, `Retired surface bleed detected: ${bleed}`);
+      assert.equal(campTax.tabs.top_interests.some((r) => r.slug === bleed), false, `Retired surface bleed detected: ${bleed}`);
     }
     const pair95_100 = campTax.tabs.pairs_triplets.pairs.find((p) => p.slugs.includes('handcrafted-stoneware') && p.slugs.includes('minimalist-ceramic'));
     const trip95_98_100 = campTax.tabs.pairs_triplets.triplets.find((t) =>
@@ -192,8 +193,9 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     assert.ok(trip95_98_100 && trip95_98_100.pin_count === 3 && trip95_98_100.tombstoned_count === 1, '9-tag Apriori must mine 3-tag triplet #7+#8+#9');
     assert.equal(Number(trip95_98_100.velocity_avg), 25, 'Live-only velocity_avg must average 30 & 20 (=25), excluding tombstoned null');
 
-    const insp = await getCampaignTaxonomyPins(tx, folder.id, {
-      workspaceId: ws.id, surface: 'all', tags: ['Handcrafted Stoneware', 'Wabi Sabi Mug', 'Minimalist Ceramic'], mode: 'all'
+    const insp = await getScopedTaxonomyPins(tx, {
+      scope: 'campaign', folderId: folder.id, workspaceId: ws.id, surface: 'all',
+      tags: ['Handcrafted Stoneware', 'Wabi Sabi Mug', 'Minimalist Ceramic'], mode: 'all'
     });
     assert.equal(insp.total, trip95_98_100.pin_count, '1:1 Pin Inspector count must match mined triplet pin_count');
     assert.equal(insp.pins.find((p) => p.pin_id === pLive1)?.visual_annotations?.length, 9, 'Pin Inspector must return all 9 canonical tags');
@@ -201,9 +203,9 @@ export async function runPhase2FeaturesPg16Tests(sql) {
 
     // Keyword scope + Include-Related persistence via folder.metadata
     await updateFolder(tx, folder.id, { workspaceId: ws.id, taxonomy_scope_include_related: false });
-    const campNoRel = await getCampaignTaxonomyIntelligence(tx, folder.id, { workspaceId: ws.id, surface: 'all', refresh: true });
+    const campNoRel = await getScopedTaxonomyIntelligence(tx, { scope: 'campaign', folderId: folder.id, workspaceId: ws.id, surface: 'all', refresh: true });
     assert.deepEqual([campNoRel.include_related, campNoRel.include_related_source, campNoRel.surface_counts.related], [false, 'campaign_folder', 0]);
-    const kwTax = await getKeywordTaxonomyIntelligence(tx, kw.id, { workspaceId: ws.id, folderId: folder.id, surface: 'all', refresh: true });
+    const kwTax = await getScopedTaxonomyIntelligence(tx, { scope: 'keyword', keywordId: kw.id, workspaceId: ws.id, folderId: folder.id, surface: 'all', refresh: true });
     assert.equal(kwTax.include_related, false, 'Keyword taxonomy scoped to folder must inherit folder include_related=false');
     invalidateWorkspaceCaches(ws.id);
   });
@@ -265,11 +267,11 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     // EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) single-pass 3d Radar SQL (< 15ms * cpuScale, 0 JIT)
     await tx`SET LOCAL jit = off;`;
     const { cpuScale } = await measurePg16CpuScale(tx);
-    const { query } = buildSinglePassBreakoutRadarSql({ wid: ws.id, folderIdNum: null, windowParam: '3d' });
-    const radarRes = await runWarmedExplain(
-      (opts) => execComposedSql(tx, [`EXPLAIN (${opts})\n`, ''], query),
-      { warmup: 1, samples: 5 }
-    );
+    const radarCap = [];
+    await querySinglePassBreakoutRadar(createExplainRecorder(tx, radarCap), { wid: ws.id, folderIdNum: null, windowParam: '3d' });
+    const radarQ = radarCap.find((c) => /WITH active_campaigns/i.test(c.strings.join(' ')));
+    assert.ok(radarQ, 'querySinglePassBreakoutRadar must emit single-pass Breakout Radar SQL');
+    const radarRes = await runWarmedCapturedExplain(tx, radarQ, { warmup: 1, samples: 5 });
     assertExplainPerfLock(radarRes, {
       label: 'phase2.breakoutRadar3d',
       cpuScale,
@@ -393,6 +395,8 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     const autoSeed = seeds.find((s) => s.seed_pin_id === pSeedAuto);
     assert.deepEqual([autoSeed?.is_manual, autoSeed?.can_remove, autoSeed?.status], [false, false, 'crawled']);
     const folderDet = await getFolder(tx, fMain.id, { workspaceId: ws.id, bypassCache: true });
+    assert.equal('tracked_only_pins_count' in folderDet, false);
+    assert.ok(folderDet.header_counts && typeof folderDet.header_counts.taxonomy_terms_count === 'number');
     assert.deepEqual([folderDet.newborn_inbox_count, folderDet.unique_pins_count], [2, overview.summary.total_unique_pins],
       'Non-dismissed newborn pins (metadata={}) must be counted in getFolder newborn_inbox_count & unique_pins_count');
     const selectors = await listFolderSelectors(tx, { workspaceId: ws.id });

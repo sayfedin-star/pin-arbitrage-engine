@@ -9,7 +9,7 @@
  */
 
 import { renderStudioTh, renderEmptyState, renderPaginationBar } from '../shared/ssr-primitives.mjs';
-import { renderWatchlistSvg } from './watchlist-svg-icons.mjs';
+import { renderSvgIcon } from '../shared/svg-icons.mjs';
 
 function renderTabBulkBar(tabKey, selectedExpr, label) {
   const btn = 'pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-50';
@@ -26,9 +26,9 @@ function renderTabBulkBar(tabKey, selectedExpr, label) {
 }
 
 export function renderWatchlistDomainsTabHtml() {
-  const arrowSvg = renderWatchlistSvg('arrow-up-right', 'w-3.5 h-3.5');
-  const ellipsisSvg = renderWatchlistSvg('ellipsis', 'w-3.5 h-3.5');
-  const searchSvg = renderWatchlistSvg('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none');
+  const arrowSvg = renderSvgIcon('arrow-up-right', { className: 'w-3.5 h-3.5' });
+  const ellipsisSvg = renderSvgIcon('ellipsis', { className: 'w-3.5 h-3.5' });
+  const searchSvg = renderSvgIcon('search', { className: 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none' });
   const menuItem = 'w-full text-left px-3 py-1.5 rounded-lg text-xs font-medium pae-text hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer block';
 
   return `      <!-- TAB 2: DOMAINS -->
@@ -138,10 +138,10 @@ export function renderWatchlistDomainsTabHtml() {
 }
 
 export function renderWatchlistPinsTabHtml() {
-  const branchSvg = renderWatchlistSvg('git-branch', 'w-3.5 h-3.5');
-  const ellipsisSvg = renderWatchlistSvg('ellipsis', 'w-3.5 h-3.5');
-  const arrowSvg = renderWatchlistSvg('arrow-up-right', 'w-3 h-3');
-  const searchSvg = renderWatchlistSvg('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none');
+  const branchSvg = renderSvgIcon('git-branch', { className: 'w-3.5 h-3.5' });
+  const ellipsisSvg = renderSvgIcon('ellipsis', { className: 'w-3.5 h-3.5' });
+  const arrowSvg = renderSvgIcon('arrow-up-right', { className: 'w-3 h-3' });
+  const searchSvg = renderSvgIcon('search', { className: 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none' });
   const menuItem = 'w-full text-left px-3 py-1.5 rounded-lg text-xs font-medium pae-text hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer block';
 
   return `      <!-- TAB 3: PINS -->

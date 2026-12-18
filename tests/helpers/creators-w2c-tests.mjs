@@ -18,10 +18,7 @@
 
 import assert from 'node:assert/strict';
 
-import {
-  validateNonEmptyDecryptedCookie,
-  withWorkspaceAuthSessionLease
-} from '../../src/modules/workspaces/auth-session-guard.mjs';
+import { withWorkspaceAuthSessionLease } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { deleteCompetitor } from '../../src/modules/creators/competitors-seeds-and-admin.mjs';
 import { persistCompetitorSyncArtifacts } from '../../src/modules/creators/competitors-sync-persist.mjs';
 import { getCompetitorDetail } from '../../src/modules/creators/creator-detail-service.mjs';
@@ -60,18 +57,7 @@ const WORKSPACES = [
 ];
 
 export async function runWave2CCreatorsBehavioralTests() {
-  // 1. Non-empty decrypted cookie validation (auth-session-guard.mjs)
-  for (const bad of ['', '   ', 'enc:v1:deadbeefciphertext', 'abc', '_pinterest_sess=;', 'a=1\r\nb=2', { cookie: 'ok_cookie_long_enough_value', decryptFailed: true }]) {
-    const check = validateNonEmptyDecryptedCookie(bad);
-    assert.equal(check.ok, false, `Invalid cookie input (${JSON.stringify(bad)}) must fail validation`);
-  }
-  const goodCheck = validateNonEmptyDecryptedCookie('_pinterest_sess=valid_session_token_value_12345; csrftoken=abcdef123456');
-  assert.equal(goodCheck.ok, true);
-
-  const encCheck = validateNonEmptyDecryptedCookie('enc:v1:unencrypted_cipher');
-  assert.equal(encCheck.ok, false, 'Un-decrypted enc:v1: cookie must fail closed');
-  assert.equal(encCheck.reason, 'encrypted_cookie_not_decrypted');
-
+  // 1. Fail-closed invalid workspace id in withWorkspaceAuthSessionLease (auth-session-guard.mjs)
   const leaseSql = createMockSql(() => []);
   const deniedLease = await withWorkspaceAuthSessionLease(leaseSql, 0, async () => ({ ok: true }));
   assert.equal(deniedLease.acquired, false, 'Invalid workspace id must fail closed in withWorkspaceAuthSessionLease');

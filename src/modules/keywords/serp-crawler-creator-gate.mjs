@@ -32,35 +32,11 @@ const DEFAULT_SERP_CREATOR_GATE_MAX_PROBES = 25;
 const DEFAULT_SERP_CREATOR_GATE_TIMEOUT_MS = 4000;
 
 /**
- * Extracts normalized, valid, deduplicated Pinterest creator handles from SERP pins.
- */
-export function extractDiscoveredSerpCreatorHandles(pins = []) {
-  if (!Array.isArray(pins) || pins.length === 0) return [];
-  const handles = new Set();
-  for (const pin of pins) {
-    if (!pin || typeof pin !== 'object') continue;
-    const candidates = [
-      pin.creator_username,
-      pin.origin_creator_username,
-      pin.pinner_username,
-      pin.metadata?.pinner?.username
-    ];
-    for (const raw of candidates) {
-      const clean = normalizePinterestUsername(raw);
-      if (clean && isValidCreatorHandle(clean)) {
-        handles.add(clean);
-      }
-    }
-  }
-  return Array.from(handles).sort();
-}
-
-/**
  * Classifies a zero-cookie SERP creator profile header response using the canonical
  * classifier with an explicit transient rate-limit / circuit-breaker / 5xx guard so
  * transient upstream failures NEVER write false-positive 30-day negative cache entries.
  */
-export function classifySerpCreatorProfileHeader(res, fallbackHandle = '') {
+function classifySerpCreatorProfileHeader(res, fallbackHandle = '') {
   const handle = normalizePinterestUsername(res?.username || fallbackHandle) || '';
   if (!res || typeof res !== 'object') {
     return {
@@ -100,7 +76,7 @@ export function classifySerpCreatorProfileHeader(res, fallbackHandle = '') {
  * Wraps `fetchUserResourceFn` in a strict zero-cookie, circuit-breaker-guarded,
  * probe-capped, batch-halt-safe fetcher for post-SERP creator gate probes.
  */
-export function createCircuitSafeZeroCookieCreatorFetcher({
+function createCircuitSafeZeroCookieCreatorFetcher({
   env = null,
   fetchUserResourceFn = fetchUserResource,
   maxProbes = DEFAULT_SERP_CREATOR_GATE_MAX_PROBES,

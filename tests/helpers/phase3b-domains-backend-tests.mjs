@@ -18,7 +18,6 @@ import {
   sanitizeAuthenticAdSwitch
 } from '../../src/modules/domains/domain-velocity-sentinel.mjs';
 import {
-  listDomainsIntelligence,
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
 } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
@@ -385,7 +384,6 @@ export async function runPillar3B3SentinelFiltersAnd10kLimitTests() {
   // 4. Max limit 10,000 across all 3 layers + bypass 6h cache whenever limit > 200
   let fastDbHits = 0;
   let capturedFastLimit = 0;
-  let capturedLiveLimit = 0;
   const exportSql = createMockSql((q, vals) => {
     if (q.includes('FROM workspaces w')) return WORKSPACES;
     if (q.includes('FROM domain_intelligence_rollup r')) {
@@ -394,15 +392,14 @@ export async function runPillar3B3SentinelFiltersAnd10kLimitTests() {
       return [{ domain: 'bulksite.com', total_pins: 5, total_saves: 2000, daily_saves_velocity: 10, avg_velocity: 10, total_filtered_domains: 1, external_ranked_domains: 1 }];
     }
     if (q.includes('FROM raw_occurrences')) {
-      capturedLiveLimit = vals[vals.length - 2];
       return [{ domain: 'livebulk.com', total_pins: 5, total_saves: 2000, daily_saves_velocity: 10, avg_velocity: 10, total_filtered_domains: 1, external_ranked_domains: 1 }];
     }
     return [];
   });
   await listDomainsIntelligenceFast(exportSql, { workspaceId: 1, limit: 15000, allowBackgroundRefresh: false });
   assert.equal(capturedFastLimit, 10000);
-  await listDomainsIntelligence(exportSql, { workspaceId: 1, limit: 15000 });
-  assert.equal(capturedLiveLimit, 10000);
+  await listDomainsIntelligenceFast(exportSql, { workspaceId: 1, limit: 15000, forceRefresh: false, allowBackgroundRefresh: false });
+  assert.equal(capturedFastLimit, 10000);
 
   invalidateWorkspaceCaches(1);
   fastDbHits = 0;

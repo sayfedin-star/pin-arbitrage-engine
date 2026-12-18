@@ -291,7 +291,8 @@ export function getNewbornClientResultsJs() {
           const applyFolders = (list) => {
             this.foldersList = Array.isArray(list) ? list : [];
             if (this.scopedFolderId) {
-              this.activeFolder = this.foldersList.find((f) => String(f.id) === String(this.scopedFolderId)) || null;
+              const matched = this.foldersList.find((f) => String(f.id) === String(this.scopedFolderId)) || null;
+              if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
             }
             if (!this.targetCampaignFolderId && this.foldersList.length > 0) {
               this.targetCampaignFolderId = String(this.foldersList[0].id);
@@ -303,7 +304,7 @@ export function getNewbornClientResultsJs() {
           const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
           if (bootFolders !== null) {
             applyFolders(bootFolders);
-            return;
+            if (!boot?.partial) return;
           }
           try {
             const { data } = await this.apiJson('/api/folders?lite=true');

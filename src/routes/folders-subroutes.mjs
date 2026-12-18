@@ -21,9 +21,9 @@ import {
   toggleFolderCreatorTracking
 } from '../modules/keywords/folders-crud.mjs';
 import {
-  getCampaignTaxonomyIntelligence,
-  getCampaignTaxonomyPins
-} from '../modules/keywords/campaign-taxonomy-service.mjs';
+  getScopedTaxonomyIntelligence,
+  getScopedTaxonomyPins
+} from '../modules/keywords/scoped-taxonomy-engine.mjs';
 import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-core.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { assertKeywordsInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
@@ -306,7 +306,9 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const incRelRes = parseOptionalStrictBoolQuery(searchParams.get('include_related'), 'include_related');
     if (!incRelRes.ok) return incRelRes.response;
     try {
-      const payload = await getCampaignTaxonomyIntelligence(sql, own.folderId, {
+      const payload = await getScopedTaxonomyIntelligence(sql, {
+        scope: 'campaign',
+        folderId: own.folderId,
         workspaceId,
         surface: searchParams.get('surface') || 'all',
         includeRelated: incRelRes.value,
@@ -341,7 +343,9 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       ? searchParams.getAll('tags').flatMap((v) => String(v || '').split(/[|,]+/))
       : String(searchParams.get('tags') || '').split(/[|,]+/);
     try {
-      const payload = await getCampaignTaxonomyPins(sql, own.folderId, {
+      const payload = await getScopedTaxonomyPins(sql, {
+        scope: 'campaign',
+        folderId: own.folderId,
         workspaceId,
         surface: searchParams.get('surface') || 'all',
         includeRelated: incRelRes.value,

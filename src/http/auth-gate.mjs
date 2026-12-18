@@ -9,8 +9,6 @@ import { hasMalformedRequestTarget, normalizeRawUrlPathForRouter, sanitizeReques
 export {
   LOGIN_MAX_FAILURES,
   LOGIN_LOCKOUT_WINDOW_MS,
-  _resetLoginRateLimiterForTest,
-  isTrustedProxyPeerIp,
   getTrustedClientIp,
   checkLoginRateLimit,
   recordLoginFailure,
@@ -18,9 +16,9 @@ export {
 } from './client-ip.mjs';
 
 export const SESSION_COOKIE_NAME = 'pae_session';
-export const EDGE_SHIELD_COOKIE_NAME = 'pae_shield_auth';
-export const EDGE_AUTH_HEADER_NAME = 'x-pae-edge-auth';
-export const EDGE_AUTH_COOKIE_MARKER = 'cookie';
+const EDGE_SHIELD_COOKIE_NAME = 'pae_shield_auth';
+const EDGE_AUTH_HEADER_NAME = 'x-pae-edge-auth';
+const EDGE_AUTH_COOKIE_MARKER = 'cookie';
 export const CSRF_HEADER_NAME = 'x-csrf-token';
 export const CSRF_META_NAME = 'csrf-token';
 export const SESSION_MAX_AGE_SEC = 604800; // 7 days
@@ -236,33 +234,6 @@ export function verifyMachineApiKey(request, env = {}, precomputedConfig = null)
   const matchPrimary = config.primaryApiKey ? timingSafeEqualStr(incomingToken, config.primaryApiKey) : false;
   const matchPrev = config.prevApiKey ? timingSafeEqualStr(incomingToken, config.prevApiKey) : false;
   return { provided: true, matched: matchPrimary || matchPrev, usedPrevKey: !matchPrimary && matchPrev };
-}
-
-export function verifyApiAuthentication(request, env = {}) {
-  const reqUrl = String(request?.url || request?.raw?.url || '/');
-  const qIdx = reqUrl.indexOf('?');
-  if (qIdx !== -1 && hasForbiddenQueryApiKey(new URLSearchParams(reqUrl.slice(qIdx + 1)))) {
-    const msg = 'Passing API keys in URL query string is deprecated and forbidden. Use x-api-key or Authorization header.';
-    return { authorized: false, status: 401, reason: msg, payload: { success: false, error: 'UNAUTHORIZED', message: msg } };
-  }
-
-  const config = inspectAuthConfig(env);
-  if (config.misconfigured) {
-    const payload = { success: false, error: 'AUTH_MISCONFIGURED', message: config.misconfiguredReason };
-    return { authorized: false, status: 503, reason: payload.message, payload };
-  }
-  if (!config.primaryApiKey && config.envMode.isExplicitNonProd) {
-    return { authorized: true };
-  }
-
-  const keyRes = verifyMachineApiKey(request, env, config);
-  if (keyRes.provided) {
-    const payload = keyRes.matched ? null : { success: false, error: 'UNAUTHORIZED', message: 'Unauthorized: Invalid authentication token.' };
-    return { authorized: keyRes.matched, status: keyRes.matched ? 200 : 401, reason: payload?.message || null, payload };
-  }
-
-  const msg = 'Missing authentication credentials (Bearer token or x-api-key required).';
-  return { authorized: false, status: 401, reason: msg, payload: { success: false, error: 'UNAUTHORIZED', message: msg } };
 }
 
 function readCookieFromHeader(cookieHeader, targetName) {

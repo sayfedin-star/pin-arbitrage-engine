@@ -5,8 +5,7 @@
  * Tailwind CSS, reduced-motion rules, cached `/pae-shell.js` runtime, and local Lucide + Alpine).
  */
 
-import { PAE_SHELL_VERSION } from './shell-asset.mjs';
-import { getVendorAssetUrl } from './vendor-assets.mjs';
+import { PAE_SHELL_VERSION, getVendorAssetUrl } from './shell-asset.mjs';
 import { serializeSafeJsonForInlineScript } from './client-assets.mjs';
 import { requestContextStorage } from '../http/security-and-response.mjs';
 

@@ -82,7 +82,7 @@ export function setInMemoryRunProgress(runId, patch = {}) {
   return nextEntry;
 }
 
-export class NewbornRunQueue {
+class NewbornRunQueue {
   constructor(concurrency = 2, maxPending = 30) {
     this.concurrency = Math.max(1, Number(concurrency) || 2);
     this.maxPending = Math.max(1, Number(maxPending) || 30);

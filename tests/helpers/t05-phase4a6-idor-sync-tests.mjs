@@ -16,8 +16,8 @@ import { fetchLiveRelatedPinsPageOnePreview } from '../../src/modules/related-pi
 import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
 import { buildFolderCrossoverMatrix } from '../../src/modules/keywords/folders-crossover-builders.mjs';
 import { getFolder, pruneFolderPins } from '../../src/modules/keywords/folders-crud.mjs';
+import { clearInterestVolumeCachesForTest } from '../../src/modules/keywords/trends-interest.mjs';
 import {
-  clearInterestVolumeCaches,
   fetchPinterestTrendsPopularPins,
   fetchPinterestTrends,
   fetchKeywordRelatedInterests
@@ -291,7 +291,7 @@ export async function runPhase4A6WireUrlSweepTests() {
   assert.deepEqual([cmpSan.keyword.top_pin_title, cmpSan.keyword.top_pin_image], ['Soup & Bread', '']);
 
   // 9. #82 Regression: trends_cache.payload, ideas_pivots, related-interests, collage_images & popular_pins
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
   const cachedTrendsSql = createMockSql((q) => {
     if (/FROM trends_cache/i.test(q) && /cache_kind\s*=\s*'term_images'/i.test(q)) {
       return [{ payload: { images: [xssCtrl, evilProto, goodCdn] }, expires_at: new Date(Date.now() + 600_000).toISOString() }];
@@ -324,7 +324,7 @@ export async function runPhase4A6WireUrlSweepTests() {
   assertNoDanger(popLive);
   assert.deepEqual([popLive.source, popLive.popular_pins.length, popLive.popular_pins[0].pin_id, popLive.popular_pins[0].image_url, popLive.popular_pins[0].link], ['trends_collage', 1, '', goodCdnHttps, 'https://www.pinterest.com/search/pins/?q=live%20xss']);
 
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
   const relIntOut = await withMockedGlobalFetch(
     async () => jsonRes({
       resource_response: {

@@ -7,9 +7,9 @@
 import assert from 'node:assert/strict';
 import {
   CSRF_HEADER_NAME,
-  CSRF_META_NAME,
-  _resetLoginRateLimiterForTest
+  CSRF_META_NAME
 } from '../../src/http/auth-gate.mjs';
+import { _resetLoginRateLimiterForTest } from '../../src/http/client-ip.mjs';
 import {
   TEST_SHIELD_PIN,
   createMockSql,

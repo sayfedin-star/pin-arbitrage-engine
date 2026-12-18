@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 
 import { getGlobal24hPulseService } from '../src/modules/pulse/service.mjs';
-import { buildSinglePassBreakoutRadarSql, querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
+import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { PULSE_24H_200_SCHEMA } from '../src/routes/schemas/domains-pulse-schema.mjs';
 import { invalidateGlobalPulseCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
@@ -126,8 +126,6 @@ describe('71.1 — Strict 24h | 3d Windows, Schema Retirement & Pure 3-Lens Part
 describe('71.2 — Uncapped Single-Pass SQL Isolation, Active Keyword Provenance & 3d Vault Surge Hygiene', () => {
   it('verifies SQL invariants for 24h and 3d (0 LIMIT 2500, 0 Watchlist/Ads/Creator Catalog, live non-tombstoned, active keywords)', async () => {
     for (const win of ['24h', '3d']) {
-      const built = buildSinglePassBreakoutRadarSql({ wid: 3, folderIdNum: null, windowParam: win });
-      assert.equal(built.window, win);
       const txSpy = createMockSql(() => []);
       await querySinglePassBreakoutRadar(txSpy, { wid: 3, folderIdNum: null, windowParam: win });
       assert.equal(txSpy.calls.length, 2, `${win}: must run SET LOCAL jit = off + 1 single-pass query`);

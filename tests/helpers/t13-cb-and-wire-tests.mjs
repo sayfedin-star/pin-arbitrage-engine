@@ -16,7 +16,8 @@ import {
 } from './mock-harness.mjs';
 import { decodeHtmlEntities, normalizeCanonicalCreationMethod, normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import { decodeWireTextOnce, sanitizeWireMetadata } from '../../src/domain/wire-sanitizer.mjs';
-import { tripPinterestCircuitBreaker, resetPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
+import { tripPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
 import { dispatchGitHubWorkflow } from '../../src/http/github-workflow.mjs';
 
 export const WS_HEADERS = (wid = 1) => ({
@@ -148,7 +149,7 @@ export async function runPhase4A9CircuitBreakerTests() {
       assert.equal(dispatchedRef, 'main');
     });
   } finally {
-    resetPinterestCircuitBreaker();
+    resetPinterestCircuitBreakerForTest();
     await app.close();
   }
 }
@@ -280,7 +281,7 @@ export async function runPhase4A9OutboundJsonbSweepTests() {
     assert.equal(pdList[1].url, undefined);
 
     const singleCand = await app.inject({ method: 'GET', url: '/api/newborn/candidates/900000000950', headers: WS_HEADERS(1) });
-    assert.equal(singleCand.statusCode, 405, 'Retired GET /api/newborn/candidates/:pin_id must return 405 in Phase E1');
+    assert.equal(singleCand.statusCode, 404, 'Retired GET /api/newborn/candidates/:pin_id must return 404');
     assert.equal(singleCand.json().success, false);
 
     const inbox = await app.inject({ method: 'GET', url: '/api/folders/10/newborn-inbox', headers: WS_HEADERS(1) });

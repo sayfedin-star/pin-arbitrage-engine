@@ -171,11 +171,13 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     ];
     try {
       await withMockedGlobalFetch(fetchOk, async () => {
-        // Legacy POST /api/keywords -> rejects missing campaign (400 CAMPAIGN_REQUIRED), links folder_id when supplied
-        const rLegacy400 = await appOk.inject({ method: 'POST', url: '/api/keywords', headers: AUTH_HDR, payload: { keyword: 'ceramic bowl' } });
+        // Retired POST /api/keywords returns 405 Method Not Allowed (GET/DELETE remain mounted on /api/keywords); canonical POST /api/keywords/intake rejects missing campaign (400 CAMPAIGN_REQUIRED)
+        const rRetiredLegacy = await appOk.inject({ method: 'POST', url: '/api/keywords', headers: AUTH_HDR, payload: { keyword: 'ceramic bowl', folder_id: 7 } });
+        assert.equal(rRetiredLegacy.statusCode, 405);
+        const rLegacy400 = await appOk.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keyword: 'ceramic bowl' } });
         assert.deepEqual([rLegacy400.statusCode, rLegacy400.json().code], [400, 'CAMPAIGN_REQUIRED']);
-        const rLegacy = await appOk.inject({ method: 'POST', url: '/api/keywords', headers: AUTH_HDR, payload: { keyword: 'ceramic bowl', folder_id: 7 } });
-        assert.deepEqual([rLegacy.statusCode, rLegacy.json().folder_id, rLegacy.json().keyword.keyword], [200, 7, 'ceramic bowl']);
+        const rLegacy = await appOk.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keyword: 'ceramic bowl', folder_id: 7 } });
+        assert.deepEqual([rLegacy.statusCode, rLegacy.json().folder_id, rLegacy.json().keywords[0].keyword], [200, 7, 'ceramic bowl']);
         assert.equal(sqlOk.calls.filter((c) => /INSERT\s+INTO\s+keyword_folder_items/i.test(c.sql)).length, 1);
 
         // POST /api/folders/7/items: raw keywords[] -> intake vs keyword_ids/keyword_id -> token-free linking

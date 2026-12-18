@@ -15,20 +15,16 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 
-import {
-  validateWorkflowHygieneSpecs,
-  verifyWorkflowVaultAndDualModeHygiene
-} from '../scripts/lib/workflow-hygiene-check.mjs';
+import { verifyWorkflowVaultAndDualModeHygiene } from '../scripts/lib/workflow-hygiene-check.mjs';
 import {
   resolveTunnelTransportTier,
   runTunnelCliLauncher
 } from '../scripts/lib/db-ws-tunnel-launcher.mjs';
 import {
   executePostCrawlFanout,
-  FANOUT_COALESCE_WINDOW_MS,
   _resetFanoutBurstWindowForTest
 } from '../src/modules/fanout/post-crawl-fanout.mjs';
-import { _resetCacheEpochsForTest } from '../src/lib/cache-registry.mjs';
+import { _resetCacheEpochsForTest } from '../src/lib/cache-epochs.mjs';
 import { createFleetBackedNewbornRun } from '../src/modules/newborn/run-queue-fleet-create.mjs';
 import { runKeywordFleetDispatch } from '../scripts/lib/keyword-fleet-dispatch.mjs';
 import { readWorkerRuntimeConfig } from '../scripts/keyword-velocity-crawler.mjs';
@@ -48,7 +44,8 @@ import {
   TEST_API_KEY,
   createMockSql,
   makeTestApp,
-  withMockedGlobalFetch
+  withMockedGlobalFetch,
+  withTempSyntheticRepo
 } from './helpers/mock-harness.mjs';
 
 const mkDeferred = () => {
@@ -58,67 +55,44 @@ const mkDeferred = () => {
 };
 
 describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Singleflight Fan-Out & >40-Kw Fleet', () => {
-  it('1. [CV-1/CV-2/VPS-1..3/S7-5] verifies live repo workflow hygiene and rejects synthetic regressions', () => {
+  it('1. [CV-1/CV-2/VPS-1..3/S7-5] verifies live repo workflow hygiene and rejects synthetic regressions', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.deepEqual([live.ok, live.workflowCount, live.errors.length], [true, 8, 0]);
 
-    const goodAction = [
-      'inputs:',
-      "  machine-id:\n    default: ''",
-      "  db-hostname:\n    default: ''",
-      'runs:',
-      "  using: 'node24'",
-      "  main: 'main.mjs'",
-      "  post: 'post.mjs'",
-      "  post-if: 'always()'"
-    ].join('\n');
-    const makeBridgeStep = () => [
-      '      - name: Setup Database Bridge',
-      '        uses: ./.github/actions/setup-db-bridge',
-      '        env:',
-      '          DATABASE_URL: ${{ secrets.DATABASE_URL }}',
-      '        with:',
-      '          api-secret-key: ${{ secrets.API_SECRET_KEY }}',
-      "          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}"
+    const mkBridge = () => [
+      '      - uses: ./.github/actions/setup-db-bridge',
+      '        env:\n          DATABASE_URL: ${{ secrets.DATABASE_URL }}',
+      "        with:\n          api-secret-key: ${{ secrets.API_SECRET_KEY }}\n          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}"
     ].join('\n');
     const makeBaseWorkflows = () => ({
-      'ci.yml': [
-        'jobs:',
-        '  deploy_and_verify:',
-        '    steps:',
-        '      - name: 3. Automated Deploy',
-        '        run: |',
-        '          if [ ! -f scripts/instabox/cli.mjs ]; then exit 0; fi',
-        '          node scripts/instabox/cli.mjs deploy',
-        '      - name: 4. Post-Deploy Live Read-Only Verification',
-        '        env:',
-        "          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}",
-        '        run: node scripts/verify-live-readonly.mjs',
-        '      - name: 5. Optional Host VM Read-Only Diagnostics',
-        '        run: |',
-        '          if [ ! -f scripts/instabox/cli.mjs ]; then exit 0; fi',
-        '          node scripts/instabox/cli.mjs verify-live'
-      ].join('\n') + '\n',
-      'crawler-pipeline.yml': `jobs:\n  dispatch:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n`,
-      'creator-profile-metrics.yml': `jobs:\n  plan-metrics:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  notify-cache:\n    runs-on: ubuntu-slim\n    steps:\n      - run: for SCOPE in creators watchlist pins pulse; do echo $SCOPE; done\n`,
-      'domain-intelligence.yml': `jobs:\n  plan-domains:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  rollup-and-notify:\n    steps:\n${makeBridgeStep()}\n      - name: 5. Invalidate VPS Domains Cache\n        run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done\n`,
-      'keyword-intelligence-velocity.yml': `jobs:\n  dispatch:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  crawl-fleet:\n    steps:\n${makeBridgeStep()}\n      - name: Run Worker\n        env:\n          COOKIE_ENCRYPTION_KEY: \${{ secrets.COOKIE_ENCRYPTION_KEY }}\n        run: node scripts/keyword-velocity-crawler.mjs\n  consolidate:\n    steps:\n${makeBridgeStep()}\n      - run: echo /api/newborn/scheduled-rehunt/trigger /api/watchlist/pins/scheduled-related/trigger\n`,
-      'newborn-hunter.yml': `on:\n  workflow_dispatch:\njobs:\n  dispatch:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  consolidate:\n    steps:\n${makeBridgeStep()}\n      - run: '{scopes: ["newborn", "pulse", "folders", "domains", "creators", "keywords", "search", "pins"]}'\n`,
-      'related-pins-crawler.yml': `on:\n  workflow_dispatch:\njobs:\n  check-seeds:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  crawl-seeds:\n    steps:\n${makeBridgeStep()}\n      - name: Crawl\n        env:\n          COOKIE_ENCRYPTION_KEY: \${{ secrets.COOKIE_ENCRYPTION_KEY }}\n        run: node scripts/cluster-intelligence.mjs --job=crawl\n`,
-      'taxonomy-harvester.yml': `jobs:\n  plan-fleet:\n    timeout-minutes: 30\n    steps:\n${makeBridgeStep()}\n  harvest-shard:\n    steps:\n${makeBridgeStep()}\n      - run: node scripts/taxonomy-harvester.mjs --from-manifest\n  finalize-and-notify:\n    steps:\n${makeBridgeStep()}\n      - run: node scripts/taxonomy-harvester.mjs --finalize\n`
+      'ci.yml': "jobs:\n  deploy_and_verify:\n    steps:\n      - name: 3. Automated Deploy\n        run: |\n          if [ ! -f scripts/instabox/cli.mjs ]; then exit 0; fi\n          node scripts/instabox/cli.mjs deploy\n      - name: 4. Post-Deploy Live Read-Only Verification\n        env:\n          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}\n        run: node scripts/verify-live-readonly.mjs\n      - name: 5. Optional Host VM Read-Only Diagnostics\n        run: |\n          if [ ! -f scripts/instabox/cli.mjs ]; then exit 0; fi\n          node scripts/instabox/cli.mjs verify-live\n",
+      'crawler-pipeline.yml': `jobs:\n  dispatch:\n    timeout-minutes: 30\n    steps:\n${mkBridge()}\n  crawl-fleet:\n    strategy:\n      max-parallel: 20\n    steps:\n${mkBridge()}\n`,
+      'creator-profile-metrics.yml': `env:\n  PG_POOL_MAX: '1'\njobs:\n  plan-metrics:\n    timeout-minutes: 30\n    steps:\n${mkBridge()}\n  sync-metrics:\n    strategy:\n      max-parallel: 20\n    steps:\n${mkBridge()}\n  notify-cache:\n    runs-on: ubuntu-slim\n    steps:\n      - run: for SCOPE in creators watchlist pins pulse; do echo $SCOPE; done\n`,
+      'domain-intelligence.yml': `env:\n  PG_POOL_MAX: '1'\njobs:\n  plan-domains:\n    timeout-minutes: 30\n    steps:\n${mkBridge()}\n  enrich-domains:\n    strategy:\n      max-parallel: 20\n    steps:\n${mkBridge()}\n  rollup-and-notify:\n    steps:\n${mkBridge()}\n      - name: 5. Invalidate VPS Domains Cache\n        run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done\n`,
+      'keyword-intelligence-velocity.yml': `jobs:\n  dispatch:\n    timeout-minutes: 30\n    steps:\n${mkBridge()}\n  crawl-fleet:\n    strategy:\n      max-parallel: 20\n    steps:\n${mkBridge()}\n      - env:\n          COOKIE_ENCRYPTION_KEY: \${{ secrets.COOKIE_ENCRYPTION_KEY }}\n        run: node scripts/keyword-velocity-crawler.mjs\n  consolidate:\n    steps:\n${mkBridge()}\n      - run: echo /api/newborn/scheduled-rehunt/trigger /api/watchlist/pins/scheduled-related/trigger\n`,
+      'newborn-hunter.yml': `on:\n  workflow_dispatch:\njobs:\n  dispatch:\n    timeout-minutes: 30\n    steps:\n${mkBridge()}\n  hunter-fleet:\n    strategy:\n      max-parallel: 20\n    steps:\n${mkBridge()}\n  consolidate:\n    steps:\n${mkBridge()}\n      - run: '{scopes: ["newborn", "pulse", "folders", "domains", "creators", "keywords", "search", "pins"]}'\n`,
+      'related-pins-crawler.yml': `on:\n  workflow_dispatch:\njobs:\n  check-seeds:\n    timeout-minutes: 30\n    steps:\n${mkBridge()}\n  crawl-seeds:\n    strategy:\n      max-parallel: 20\n    steps:\n${mkBridge()}\n      - env:\n          COOKIE_ENCRYPTION_KEY: \${{ secrets.COOKIE_ENCRYPTION_KEY }}\n        run: node scripts/cluster-intelligence.mjs --job=crawl\n  enrich-candidates:\n    strategy:\n      max-parallel: 20\n    steps:\n${mkBridge()}\n`,
+      'taxonomy-harvester.yml': `env:\n  PG_POOL_MAX: '1'\njobs:\n  plan-fleet:\n    timeout-minutes: 30\n    steps:\n${mkBridge()}\n  harvest-shard:\n    strategy:\n      max-parallel: 20\n    steps:\n${mkBridge()}\n      - run: node scripts/taxonomy-harvester.mjs --from-manifest\n  finalize-and-notify:\n    steps:\n${mkBridge()}\n      - run: node scripts/taxonomy-harvester.mjs --finalize\n`
     });
-    assert.equal(validateWorkflowHygieneSpecs({ workflows: makeBaseWorkflows(), actionYml: goodAction }).ok, true);
+    const toRepoFiles = (wfs, actionYml) => ({
+      '.github/actions/setup-db-bridge/action.yml': actionYml,
+      '.github/actions/setup-db-bridge/main.mjs': 'export {};\n',
+      '.github/actions/setup-db-bridge/post.mjs': 'export {};\n',
+      ...Object.fromEntries(Object.entries(wfs).map(([k, v]) => [`.github/workflows/${k}`, v]))
+    });
 
     const badWfs = makeBaseWorkflows();
     badWfs['crawler-pipeline.yml'] += '      - name: Bad\n        env:\n          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}\n';
     badWfs['domain-intelligence.yml'] = "env:\n  DB_HOSTNAME: 'db.hymum.com'\n" + badWfs['domain-intelligence.yml'];
-    badWfs['related-pins-crawler.yml'] += '  enrich-candidates:\n    steps:\n      - env:\n          COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}\n';
-    const badRes = validateWorkflowHygieneSpecs({ workflows: badWfs, actionYml: "machine-id:\n  default: 'm_bad'\n" });
-    assert.equal(badRes.ok, false);
-    assert.ok(badRes.errors.some((e) => e.includes('crawler-pipeline.yml')));
-    assert.ok(badRes.errors.some((e) => e.includes('enrich-candidates')));
-    assert.ok(badRes.errors.some((e) => e.includes("DB_HOSTNAME: 'db.hymum.com'")));
-    assert.ok(badRes.errors.some((e) => e.includes('setup-db-bridge/action.yml')));
+    badWfs['related-pins-crawler.yml'] += '      - env:\n          COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}\n';
+    await withTempSyntheticRepo('pae-wf-bad-', toRepoFiles(badWfs, "machine-id:\n  default: 'm_bad'\n"), async (tmpRoot) => {
+      assert.throws(() => verifyWorkflowVaultAndDualModeHygiene(tmpRoot), (err) => (
+        err.message.includes('crawler-pipeline.yml') &&
+        err.message.includes('enrich-candidates') &&
+        err.message.includes("DB_HOSTNAME: 'db.hymum.com'") &&
+        err.message.includes('setup-db-bridge/action.yml')
+      ));
+    });
   });
 
   it('2. [VPS-2] enforces dual-mode transport resolution & CF Access fallback in db-ws-tunnel-launcher', async () => {
@@ -187,7 +161,6 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
         source: 'keyword_fleet',
         dispatchWorkflowFn: slowDispatch,
         nowFn: () => clockMs,
-        coalesceWindowMs: FANOUT_COALESCE_WINDOW_MS,
         probes: dueProbes
       }))
     );

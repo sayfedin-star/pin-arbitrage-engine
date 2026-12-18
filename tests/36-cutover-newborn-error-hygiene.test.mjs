@@ -21,13 +21,13 @@ import { buildNewbornKeywordCluster } from '../src/modules/newborn/cluster-build
 import { persistClusterExpansions } from '../src/modules/newborn/cluster-builder-enrichment.mjs';
 import { finalizeHarvestPipeline } from '../src/modules/newborn/harvester-finalize.mjs';
 import { refreshNewbornLaunchpadFeed, getNewbornIdeaPageIntelligence } from '../src/modules/newborn/launchpad.mjs';
+import { enqueueNewbornRun } from '../src/modules/newborn/run-queue.mjs';
 import {
-  enqueueNewbornRun,
   inflightNewbornRuns,
   inMemoryRunProgressCache,
   buildNewbornDedupeKey,
   clearNewbornInflightRunsForTest
-} from '../src/modules/newborn/run-queue.mjs';
+} from '../src/modules/newborn/run-queue-state.mjs';
 import { runNewbornDiscovery } from '../src/modules/newborn/harvester.mjs';
 import { getNewbornOverview } from '../src/modules/newborn/queries.mjs';
 import { triggerDueNewbornRehunts } from '../src/modules/newborn/rehunt-scheduler.mjs';

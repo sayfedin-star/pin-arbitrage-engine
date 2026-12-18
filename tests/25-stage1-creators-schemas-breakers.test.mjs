@@ -36,9 +36,9 @@ import { invalidateGlobalPulseCache } from '../src/lib/cache-registry.mjs';
 import {
   checkPinterestCircuitBreaker,
   tripPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker,
   invalidateEdgeCache
 } from '../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import { PIN_DOSSIER_200_SCHEMA } from '../src/routes/schemas/pin-dossier-schema.mjs';
 import { syncCompetitorBoardPins } from '../src/modules/creators/boards-pins-sync.mjs';
 
@@ -129,7 +129,7 @@ describe('25. Stage 1 — P0-1.2a PG16 Schema Coercion (All 8 Routes) & P2-1.2a 
 
 describe('25. Stage 1 — P1-1.2a/b Circuit-Breaker Host Isolation (api / pidgets / www)', () => {
   it('P1-1.2a: isolates api.pinterest.com routes strictly on the "api" breaker (zero cross-contamination from pidgets/www)', async () => {
-    resetPinterestCircuitBreaker();
+    resetPinterestCircuitBreakerForTest();
     const sql = createMockSql((q) => (/FROM workspaces w/i.test(q) ? STAGE1_WORKSPACES : []));
     const app = makeTestApp({ sql });
     let outbound = 0;
@@ -159,7 +159,7 @@ describe('25. Stage 1 — P1-1.2a/b Circuit-Breaker Host Isolation (api / pidget
         assert.equal(r3.statusCode, 200);
         assert.equal(r3.json().pin_id, '123456789012');
 
-        resetPinterestCircuitBreaker();
+        resetPinterestCircuitBreakerForTest();
         const outboundBeforeOpen = outbound;
         await tripPinterestCircuitBreaker({}, 'api_down', 120, 'api');
 
@@ -178,13 +178,13 @@ describe('25. Stage 1 — P1-1.2a/b Circuit-Breaker Host Isolation (api / pidget
         assert.equal(outbound, outboundBeforeOpen, 'Zero outbound calls allowed when api CB is OPEN');
       });
     } finally {
-      resetPinterestCircuitBreaker();
+      resetPinterestCircuitBreakerForTest();
       await app.close();
     }
   });
 
   it('P1-1.2b: direct board crawl pidgets 429 trips ONLY "pidgets" breaker (never cross-trips "www")', async () => {
-    resetPinterestCircuitBreaker();
+    resetPinterestCircuitBreakerForTest();
     const sql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return STAGE1_WORKSPACES;
       if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
@@ -214,7 +214,7 @@ describe('25. Stage 1 — P1-1.2a/b Circuit-Breaker Host Isolation (api / pidget
         assert.equal(await checkPinterestCircuitBreaker({}, 'www'), null, 'pidgets 429 must NEVER cross-trip www CB');
       });
 
-      resetPinterestCircuitBreaker();
+      resetPinterestCircuitBreakerForTest();
       const secSyncRes = await syncCompetitorBoardPins(sql, 10, 'chef_rl', {
         board_id: '555666777', name: 'Dinner', url: '/chef_rl/dinner/', section_count: 1
       }, {
@@ -229,7 +229,7 @@ describe('25. Stage 1 — P1-1.2a/b Circuit-Breaker Host Isolation (api / pidget
       assert.equal((await checkPinterestCircuitBreaker({}, 'pidgets'))?.active, true);
       assert.equal(await checkPinterestCircuitBreaker({}, 'www'), null);
     } finally {
-      resetPinterestCircuitBreaker();
+      resetPinterestCircuitBreakerForTest();
       await app.close();
     }
   });

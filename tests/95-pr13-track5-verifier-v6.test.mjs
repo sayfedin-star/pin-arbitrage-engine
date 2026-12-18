@@ -14,7 +14,6 @@ import { runLiveReadOnlyVerification } from '../scripts/verify-live-readonly.mjs
 import { fetchReadOnly, formatMarkdownSummary } from '../scripts/lib/verify-live-evaluators.mjs';
 import {
   V6_BUDGETS,
-  CANONICAL_TAXONOMY_SURFACES,
   extractActiveWorkspaces,
   selectRepresentativePinId,
   evaluateSsrBootstrap,
@@ -27,6 +26,12 @@ import {
   evaluatePinDossierHtmlContract,
   evaluatePinDossierV6Contract
 } from '../scripts/lib/verify-live-v6-evaluators.mjs';
+import {
+  evaluateCampaignHeaderRoomParity,
+  evaluateWirePayloadCap,
+  evaluateBannedLegacyDomTokens,
+  evaluateZeroSelfRefPins
+} from '../scripts/lib/verify-live-v6-parity.mjs';
 import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { invalidateEdgeCache } from '../src/http/security-and-response.mjs';
@@ -40,19 +45,9 @@ function makeBootstrapHtml(bootstrapObj, activeWid = 1, extraHtml = '') {
 
 function makeValidTaxonomyPayload(overrides = {}) {
   return {
-    success: true,
-    workspace_id: 1,
-    surface: 'all',
+    success: true, workspace_id: 1, surface: 'all',
     surface_counts: { all: 20, active_serp: 12, displaced_vault: 3, newborn: 2, related: 3 },
-    tabs: {
-      pairs_triplets: {
-        active_mode: 'pairs',
-        pairs: [{ key: 'a|b', label: 'A + B', pin_count: 5 }],
-        pairs_total: 1,
-        triplets: [{ key: 'a|b|c', label: 'A + B + C', pin_count: 3 }],
-        triplets_total: 1
-      }
-    },
+    tabs: { pairs_triplets: { active_mode: 'pairs', pairs: [{ key: 'a|b', label: 'A + B', pin_count: 5 }], pairs_total: 1, triplets: [{ key: 'a|b|c', label: 'A + B + C', pin_count: 3 }], triplets_total: 1 } },
     ...overrides
   };
 }
@@ -60,26 +55,12 @@ function makeValidTaxonomyPayload(overrides = {}) {
 function makeDomainRow(domain, overrides = {}) {
   const linkless = domain === 'uploaded by user';
   return {
-    domain,
-    total_pins: 10,
-    unique_urls: linkless ? 0 : 5,
-    pins_per_url: linkless ? null : 2.0,
-    active_serp_pins: 4,
-    top3_pins: 1,
-    top10_pins: 3,
-    displaced_pins: 1,
-    visibility_score: 64,
-    total_saves: 2400,
-    daily_saves_velocity: 11.5,
-    avg_velocity: 11.5,
-    accounts_count: 1,
-    sample_accounts: ['creator_one'],
-    age_days: linkless ? null : 400,
-    age_years: linkless ? null : 1.1,
-    age_status: linkless ? 'organic_unlinked' : 'resolved',
-    ad_network: linkless ? 'organic_unlinked' : 'mediavine',
-    ads_txt_status: linkless ? 'organic_unlinked' : 'verified',
-    ...overrides
+    domain, total_pins: 10, unique_urls: linkless ? 0 : 5, pins_per_url: linkless ? null : 2.0,
+    active_serp_pins: 4, top3_pins: 1, top10_pins: 3, displaced_pins: 1, visibility_score: 64,
+    total_saves: 2400, daily_saves_velocity: 11.5, avg_velocity: 11.5, accounts_count: 1, sample_accounts: ['creator_one'],
+    age_days: linkless ? null : 400, age_years: linkless ? null : 1.1,
+    age_status: linkless ? 'organic_unlinked' : 'resolved', ad_network: linkless ? 'organic_unlinked' : 'mediavine',
+    ads_txt_status: linkless ? 'organic_unlinked' : 'verified', ...overrides
   };
 }
 
@@ -177,13 +158,12 @@ describe('95. PR #13 Track 5 — V6 Live Read-Only Verifier Contracts & Multi-Wo
     assert.equal(evaluateSsrBootstrap({ html: '<html><body>no bootstrap</body></html>', route: '/radar', expectedWorkspaceId: 1 }).pass, false);
   });
 
-  it('evaluates Taxonomy 5-surface purity, Pairs & Triplets, 145 KiB wire cap, and retired creators 400 rejection', () => {
-    assert.deepEqual([...CANONICAL_TAXONOMY_SURFACES], ['all', 'active_serp', 'displaced_vault', 'newborn', 'related']);
-    assert.equal(V6_BUDGETS.taxonomyWireMaxBytes, 148480);
+  it('evaluates Taxonomy 5-surface purity, Pairs & Triplets, 65 KiB wire cap, and retired creators 400 rejection', () => {
+    assert.equal(V6_BUDGETS.taxonomyWireMaxBytes, 65 * 1024);
 
     const valid = makeValidTaxonomyPayload();
-    assert.equal(evaluateTaxonomyV6Contract(valid, 148480, { expectedWorkspaceId: 1 }).pass, true);
-    assert.equal(evaluateTaxonomyV6Contract(valid, 148481, { expectedWorkspaceId: 1 }).pass, false, 'Must fail strictly above 145 KiB');
+    assert.equal(evaluateTaxonomyV6Contract(valid, 65 * 1024 - 1, { expectedWorkspaceId: 1 }).pass, true);
+    assert.equal(evaluateTaxonomyV6Contract(valid, 65 * 1024, { expectedWorkspaceId: 1 }).pass, false, 'Must fail at or above strict < 65 KiB wire cap');
 
     const withCreatorsCount = makeValidTaxonomyPayload({ surface_counts: { ...valid.surface_counts, creators: 4 } });
     assert.equal(evaluateTaxonomyV6Contract(withCreatorsCount, 4096).pass, false, 'Must fail if retired creators key appears in surface_counts');
@@ -348,11 +328,83 @@ describe('95. PR #13 Track 5 — V6 Live Read-Only Verifier Contracts & Multi-Wo
     assert.equal(selectRepresentativePinId({ watchlistPayload: { items: [{ entity_type: 'pin', entity_key: '987654321012' }] } }), '987654321012');
   });
 
+  it('evaluates V6 Campaign Header parity, <65 KB wire cap, banned legacy DOM tokens (/\\b_isSh\\b/), and zero self-ref/UMP metadata keys', () => {
+    const folderPayload = {
+      folder: {
+        id: 11,
+        header_counts: {
+          keyword_count: 2, unique_pins_count: 14, promoted_ads_count: 1, taxonomy_terms_count: 5,
+          discovered_creator_count: 3, domain_count: 2, pinned_domain_count: 1, newborn_inbox_count: 1
+        }
+      }
+    };
+    const matchingRooms = {
+      keywords: { status: 200, json: { keywords: [{ id: 1 }, { id: 2 }] } },
+      crossover: { status: 200, json: { crossover: { summary: { total_unique_pins: 14 } } } },
+      promotedAds: { status: 200, json: { total: 1 } },
+      taxonomy: { status: 200, json: { telemetry: { campaign_total_unique_slugs: 5 } } },
+      creators: { status: 200, json: { totals: { total_discovered: 3 } } },
+      domains: { status: 200, json: { total_domains: 2, overview: { total_domains: 2 } } },
+      pinnedDomains: { status: 200, json: { pinned_domains: [{ domain: 'pinned.example' }] } },
+      newbornInbox: { status: 200, json: { total: 1 } }
+    };
+    assert.equal(evaluateCampaignHeaderRoomParity({ folderPayload, rooms: matchingRooms }).pass, true);
+    const badPromoted = evaluateCampaignHeaderRoomParity({ folderPayload, rooms: { ...matchingRooms, promotedAds: { status: 200, json: { total: 9 } } } });
+    assert.equal(badPromoted.pass, false);
+    assert.equal(badPromoted.mismatches[0].room, 'promotedAds');
+    const badDomains = evaluateCampaignHeaderRoomParity({ folderPayload, rooms: { ...matchingRooms, domains: { status: 200, json: { total_domains: 1, overview: { total_domains: 1 } } } } });
+    assert.equal(badDomains.pass, false);
+    assert.equal(badDomains.mismatches[0].room, 'domains');
+    const badPinned = evaluateCampaignHeaderRoomParity({ folderPayload, rooms: { ...matchingRooms, pinnedDomains: { status: 200, json: { pinned_domains: [{ domain: 'a.com' }, { domain: 'b.com' }] } } } });
+    assert.equal(badPinned.pass, false);
+    assert.equal(badPinned.mismatches[0].room, 'pinnedDomains');
+    const badKeywords = evaluateCampaignHeaderRoomParity({ folderPayload, rooms: { ...matchingRooms, keywords: { status: 200, json: { folder: { header_counts: { keyword_count: 2 }, items: [{ id: 1 }] } } } } });
+    assert.equal(badKeywords.pass, false);
+    assert.equal(badKeywords.mismatches[0].room, 'keywords');
+
+    assert.equal(evaluateWirePayloadCap(65 * 1024 - 1, { label: 'cx' }).pass, true);
+    assert.equal(evaluateWirePayloadCap(65 * 1024, { label: 'cx' }).pass, false);
+    assert.equal(evaluateWirePayloadCap({ pad: 'x'.repeat(67_000) }).pass, false);
+
+    assert.equal(evaluateBannedLegacyDomTokens('<script>const fn = _isSharedMultiTenantHost;</script>').pass, true);
+    for (const tok of [
+      'Monthly Reach', 'Profile Views', 'Visual Lens', 'Ungrouped', 'UNASSIGNED',
+      'all_creators', 'min_folder_age_days', 'max_daily_velocity', 'skip_rising_velocity', 'tracked_only_pins_count', '_isSh'
+    ]) {
+      const ev = evaluateBannedLegacyDomTokens(`<div>${tok}</div>`);
+      assert.equal(ev.pass, false, `Expected banned DOM token failure for ${tok}`);
+      assert.ok(ev.foundTokens.includes(tok));
+    }
+
+    assert.equal(evaluateZeroSelfRefPins({ pins: [{ pin_id: '1001', root_pin_id: '999', canonical_pin_id: '888', metadata: { seo_title: 'Clean Pin' } }] }).pass, true);
+    assert.equal(evaluateZeroSelfRefPins({ pins: [{ pin_id: '1001', root_pin_id: '1001', metadata: {} }] }).pass, false);
+    assert.equal(evaluateZeroSelfRefPins({ pins: [{ pin_id: '1001', canonical_pin_id: '1001', metadata: {} }] }).pass, false);
+    assert.equal(evaluateZeroSelfRefPins({ pins: [{ pin_id: '1001', metadata: { save_count: 10, daily_save_velocity: 2.5 } }] }).pass, false);
+    assert.equal(evaluateZeroSelfRefPins({ breakout_pins: [{ pin_id: '2001', root_pin_id: '2001', metadata: {} }] }).pass, false);
+    assert.equal(evaluateZeroSelfRefPins({ fresh_rocket_pins: [{ pin_id: '2002', metadata: { daily_save_velocity: 5 } }] }).pass, false);
+    assert.equal(evaluateZeroSelfRefPins({ vault_surge_pins: [{ pin_id: '2003', canonical_pin_id: '2003', metadata: {} }] }).pass, false);
+    assert.equal(evaluateZeroSelfRefPins({ crossover: { pins: [{ pin_id: '2004', root_pin_id: '2004', metadata: {} }] } }).pass, false);
+    assert.equal(evaluateZeroSelfRefPins({ crossover: { pins: [{ pin_id: '2005', metadata: { repin_count: 99 } }] } }).pass, false);
+    assert.equal(evaluateZeroSelfRefPins({ self_ref_pins_count: 1 }).pass, false);
+  });
+
   it('executes full dynamic multi-workspace V6 read-only sweep over loopback 127.0.0.1:0 (populated auth WS1 + empty cookie-less WS2)', async () => {
     invalidateWorkspaceCaches();
     await invalidateEdgeCache();
+    const baseSql = buildMultiWorkspaceV6MockSql();
+    const v6LoopbackSql = new Proxy(baseSql, {
+      apply(target, thisArg, args) {
+        const res = Reflect.apply(target, thisArg, args);
+        const q = Array.isArray(args[0]) ? args[0].join(' ? ') : '';
+        if (!/FROM keyword_folders/i.test(q) || typeof res?.then !== 'function') return res;
+        const mapped = res.then((rows) => (Array.isArray(rows)
+          ? rows.map((r) => ({ ...r, taxonomy_terms_count: r.taxonomy_terms_count ?? 0, newborn_inbox_count: r.newborn_inbox_count ?? 0 }))
+          : rows));
+        return Object.assign(mapped, res);
+      }
+    });
     const app = makeTestApp({
-      sql: buildMultiWorkspaceV6MockSql(),
+      sql: v6LoopbackSql,
       env: { APP_COMMIT_SHA: 'abcdef1234567', COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }
     });
     const recordedCalls = [];

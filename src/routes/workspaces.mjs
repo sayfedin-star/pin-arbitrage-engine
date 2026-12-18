@@ -39,7 +39,8 @@ import {
   saveWorkspaceCookie,
   clearWorkspaceCookie,
   resolveActivePinterestCookie,
-  buildZoneAGuardTelemetry
+  buildZoneAGuardTelemetry,
+  invalidateWorkspaceCache
 } from '../modules/workspaces/context.mjs';
 import { WORKSPACES_LIST_200_SCHEMA, WORKSPACE_SETTINGS_200_SCHEMA } from './schemas/hot-responses.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
@@ -135,6 +136,8 @@ export async function workspacesRoutesPlugin(app) {
     const { sql } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     const created = await createWorkspace(sql, { name: body.name, icon: body.icon });
+    invalidateWorkspaceCache(sql);
+    invalidateWorkspaceCaches(null, { scopes: ['workspaces'] });
     await invalidateEdgeCache('workspaces');
     return jsonResponse({ success: true, workspace: created }, 201);
   });
@@ -324,6 +327,8 @@ export async function workspacesRoutesPlugin(app) {
     const body = await request.json().catch(() => ({}));
     const updated = await updateWorkspace(sql, resolved.id, { name: body.name, icon: body.icon });
     if (!updated) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${resolved.id} not found.` }, 404);
+    invalidateWorkspaceCache(sql);
+    invalidateWorkspaceCaches(resolved.id, { scopes: ['workspaces'] });
     await invalidateEdgeCache('workspaces');
     return jsonResponse({ success: true, workspace: updated });
   });

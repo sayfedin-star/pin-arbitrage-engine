@@ -15,7 +15,7 @@ import { promisify } from 'node:util';
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 const gzipAsync = promisify(zlib.gzip);
 
-export const COMPRESSION_THRESHOLD_BYTES = 1024;
+const COMPRESSION_THRESHOLD_BYTES = 1024;
 
 const COMPRESSIBLE_MIME_SET = new Set([
   'text/html',
@@ -31,7 +31,7 @@ const precompressedStaticCache = new WeakMap();
  * Registers pre-compressed `br` and `gzip` Buffers for a static in-memory Buffer singleton.
  * Keyed via WeakMap by Buffer reference so zero memory leaks can ever occur.
  */
-export function registerPrecompressedBuffer(rawBuf, compressed = {}) {
+function registerPrecompressedBuffer(rawBuf, compressed = {}) {
   if (!Buffer.isBuffer(rawBuf)) return;
   precompressedStaticCache.set(rawBuf, {
     br: Buffer.isBuffer(compressed.br) ? compressed.br : null,
@@ -80,7 +80,7 @@ export function isCompressibleContentType(contentTypeHeader) {
  * RFC 9110 §12.5.3 Accept-Encoding negotiation supporting `br` and `gzip` with q-values.
  * Prefers `br` over `gzip` on equal quality weights and respects `q=0` exclusions.
  */
-export function negotiateEncoding(acceptEncodingHeader) {
+function negotiateEncoding(acceptEncodingHeader) {
   if (!acceptEncodingHeader || typeof acceptEncodingHeader !== 'string') return null;
 
   let brQ = null;
@@ -176,7 +176,7 @@ export function appendVaryHeader(reply, token) {
 /**
  * Compresses a Buffer asynchronously on the libuv threadpool using `br` or `gzip`.
  */
-export async function compressBuffer(buf, encoding) {
+async function compressBuffer(buf, encoding) {
   if (encoding === 'br') {
     return await brotliCompressAsync(buf, {
       params: {

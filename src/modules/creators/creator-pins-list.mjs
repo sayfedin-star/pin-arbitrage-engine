@@ -17,7 +17,7 @@ import { resolveCreatorVerifiedDomainsFromDb } from './creator-verified-domains-
 import { queryCreatorPinsListRows } from './creator-pins-list-sql.mjs';
 import { fetchCreatorPinsFacetsAndTotals } from './creator-pins-list-facets.mjs';
 
-export function computePinStage(velocity, deltaSaves = 0, ageDays = null) {
+function computePinStage(velocity, deltaSaves = 0, ageDays = null) {
   if (velocity < 0.5) return 'DORMANT';
   if (deltaSaves < 0 && velocity < 2) return 'COOLING';
   if (ageDays !== null && ageDays !== undefined && ageDays <= 14) return 'NEW';

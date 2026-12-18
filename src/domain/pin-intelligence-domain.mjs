@@ -14,8 +14,8 @@ export const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
 
 const MAX_FQDN_LENGTH = 253;
 
-export const EXTERNAL_FQDN_REGEX_SOURCE = '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])$';
-export const BLOCKED_TLD_REGEX_SOURCE = '(^|\\.)(local|internal|lan|home|corp|test|example|invalid|arpa|onion|localhost)$';
+const EXTERNAL_FQDN_REGEX_SOURCE = '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])$';
+const BLOCKED_TLD_REGEX_SOURCE = '(^|\\.)(local|internal|lan|home|corp|test|example|invalid|arpa|onion|localhost)$';
 export const PINTEREST_INTERNAL_REGEX_SOURCE = '(^|\\.)(pinterest\\.([a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pinimg\\.([a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pin\\.it)$';
 
 export const PINTEREST_INTERNAL_DOMAIN_SQL_REGEX = PINTEREST_INTERNAL_REGEX_SOURCE;
@@ -25,7 +25,7 @@ const EXTERNAL_FQDN_RE = new RegExp(EXTERNAL_FQDN_REGEX_SOURCE);
 const BLOCKED_TLD_RE = new RegExp(BLOCKED_TLD_REGEX_SOURCE, 'i');
 const PINTEREST_INTERNAL_RE = PINTEREST_INTERNAL_HOST_RE;
 
-export const PLACEHOLDER_DOMAIN_LIST = Object.freeze([
+const PLACEHOLDER_DOMAIN_LIST = Object.freeze([
   'uploaded by user',
   'uploaded by pinner',
   'uploaded-by-user',

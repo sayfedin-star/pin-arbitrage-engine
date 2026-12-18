@@ -12,7 +12,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { CircuitBreaker } from '../src/lib/circuit-breaker.mjs';
+import { getPinterestCircuitBreaker, resetAllPinterestCircuitBreakers } from '../src/lib/circuit-breaker.mjs';
 import { pinterestRequestJson } from '../src/core/pinterest/client.mjs';
 import { extractAnnotations } from '../src/core/pinterest/pin-formatter-annotations.mjs';
 import {
@@ -26,11 +26,7 @@ import {
 } from '../src/domain/pin-intelligence-meta.mjs';
 import { withWorkspaceAuthSessionLease } from '../src/modules/workspaces/auth-session-guard.mjs';
 import { fetchLiveRelatedPinsPageOnePreview } from '../src/modules/related-pins/live-preview.mjs';
-import {
-  MAX_GUEST_PIDGETS_CREATORS,
-  extractTier1NestedPinId,
-  resolveGuestPinsFourTier
-} from '../src/modules/pins/guest-pin-resolver.mjs';
+import { resolveGuestPinsFourTier } from '../src/modules/pins/guest-pin-resolver.mjs';
 import { promoteUnresolvedGuestPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
 import { prepareBatchIngestionPayload } from '../src/modules/pins/ingest-normalizer.mjs';
 import { normalizePinResourceDetails, upsertMasterCatalogNonDestructiveTx } from '../src/modules/pins/catalog-hydration.mjs';
@@ -152,33 +148,38 @@ describe('106. V6 Session 1 Adversarial Lease, Fallback, 4-Tier Guest & Invarian
 
   it('2. 20-shard fleet HTTP 429 propagates auth_cooldown_until, releases lease, and remaining shards fast-exit < 1.5s with 0 extra Zone-A calls', async () => {
     const { sql, getRow } = createLeaseStateMachineSql({ workspace_id: 1, cookie_health: 'valid' });
-    const isolatedBreaker = new CircuitBreaker('test_429_isolated', { failureThreshold: 99, resetTimeoutMs: 60_000 });
+    resetAllPinterestCircuitBreakers();
+    const isolatedBreaker = getPinterestCircuitBreaker('www');
     let zoneACalls = 0;
     const t0 = performance.now();
 
-    const results = await Promise.all(
-      Array.from({ length: 20 }, (_, idx) => withWorkspaceAuthSessionLease(sql, 1, async (ctx) => {
-        zoneACalls += 1;
-        const res = await pinterestRequestJson('https://www.pinterest.com/resource/BaseSearchResource/get/', {
-          endpointKey: 'search_pins', cookie: 'csrftoken=tok123; _pinterest_sess=sess123',
-          allowGuestRetry: false, authHooks: ctx.authHooks, circuitBreaker: isolatedBreaker, aimdController: null,
-          fetchImpl: async () => new Response('{}', { status: 429, headers: { 'retry-after': '120' } })
-        });
-        return { shard: idx, status: res.status };
-      }, { mode: 'fleet', ownerId: `fleet429-${idx}` }))
-    );
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 20 }, (_, idx) => withWorkspaceAuthSessionLease(sql, 1, async (ctx) => {
+          zoneACalls += 1;
+          const res = await pinterestRequestJson('https://www.pinterest.com/resource/BaseSearchResource/get/', {
+            endpointKey: 'search_pins', cookie: 'csrftoken=tok123; _pinterest_sess=sess123',
+            allowGuestRetry: false, authHooks: ctx.authHooks, circuitBreaker: isolatedBreaker, aimdController: null,
+            fetchImpl: async () => new Response('{}', { status: 429, headers: { 'retry-after': '120' } })
+          });
+          return { shard: idx, status: res.status };
+        }, { mode: 'fleet', ownerId: `fleet429-${idx}` }))
+      );
 
-    const elapsedMs = performance.now() - t0;
-    const acquiredCount = results.filter((r) => r?.acquired === true).length;
-    const fastExited = results.filter((r) => r?.acquired === false && r?.reason === 'cooldown_active');
+      const elapsedMs = performance.now() - t0;
+      const acquiredCount = results.filter((r) => r?.acquired === true).length;
+      const fastExited = results.filter((r) => r?.acquired === false && r?.reason === 'cooldown_active');
 
-    assert.equal(acquiredCount, 1);
-    assert.equal(zoneACalls, 1, 'Zero additional Zone-A calls after 429 cooldown');
-    assert.equal(fastExited.length, 19);
-    assert.ok(fastExited.every((r) => r.auth_busy_degraded === false));
-    assert.ok(elapsedMs < 1500, `Expected < 1500ms fast-exit, got ${elapsedMs.toFixed(1)}ms`);
-    assert.equal(getRow(1).auth_lease_owner, null);
-    assert.ok(Date.parse(getRow(1).auth_cooldown_until) > Date.now() + 90_000);
+      assert.equal(acquiredCount, 1);
+      assert.equal(zoneACalls, 1, 'Zero additional Zone-A calls after 429 cooldown');
+      assert.equal(fastExited.length, 19);
+      assert.ok(fastExited.every((r) => r.auth_busy_degraded === false));
+      assert.ok(elapsedMs < 1500, `Expected < 1500ms fast-exit, got ${elapsedMs.toFixed(1)}ms`);
+      assert.equal(getRow(1).auth_lease_owner, null);
+      assert.ok(Date.parse(getRow(1).auth_cooldown_until) > Date.now() + 90_000);
+    } finally {
+      resetAllPinterestCircuitBreakers();
+    }
   });
 
   it('3. mode: "interactive" & fetchLiveRelatedPinsPageOnePreview enforce real 4s cap -> Guest fallback with auth_busy_degraded: true', async () => {
@@ -241,20 +242,6 @@ describe('106. V6 Session 1 Adversarial Lease, Fallback, 4-Tier Guest & Invarian
     const sigT2Pop = '30303030303030303030303030303030';
     const sigT4 = '40404040404040404040404040404040';
 
-    // Tier 1 ID-blocking check: reject videos.id, board.id, pinner.id; accept valid parent_pin.id
-    assert.equal(extractTier1NestedPinId({
-      videos: { id: '111000000001' },
-      board: { id: '111000000002' },
-      pinner: { id: '111000000003' },
-      seo_url: '/pin/111000000001/',
-      story_pin_data: { metadata: { root_pin_id: '111000000002' } },
-      origin_pin: { id: '111000000003' }
-    }), null);
-    assert.equal(extractTier1NestedPinId({
-      videos: { id: '111000000001' },
-      story_pin_data: { parent_pin: { id: '222000000009' } }
-    }), '222000000009');
-
     const mockSql = createMockSql((text) => {
       if (/FROM jsonb_to_recordset[\s\S]*JOIN universal_master_pins ump/i.test(text)) return [{ image_signature: sigT2Ump, pin_id: '333000000001' }];
       if (/FROM keyword_popular_pins_history kpph/i.test(text)) return [{ image_signature: sigT2Pop, pin_id: '333000000002' }];
@@ -278,16 +265,29 @@ describe('106. V6 Session 1 Adversarial Lease, Fallback, 4-Tier Guest & Invarian
 
     const entries = [
       { rawPin: { id: 'e1_t0', image_signature: sigT0, images: { '736x': { url: `https://i.pinimg.com/736x/10/10/10/${sigT0}.jpg` } } }, guest_rank_position: 1 },
-      { rawPin: { id: 'e1_t1', story_pin_data: { parent_pin: { id: '222000000009' } }, videos: { id: '999000000001' } }, guest_rank_position: 2 },
-      { rawPin: { id: 'e1_t2a', image_signature: sigT2Ump, images: { '736x': { url: `https://i.pinimg.com/736x/20/20/20/${sigT2Ump}.jpg` } } }, guest_rank_position: 3 },
-      { rawPin: { id: 'e1_t2b', image_signature: sigT2Pop, images: { '736x': { url: `https://i.pinimg.com/736x/30/30/30/${sigT2Pop}.jpg` } } }, guest_rank_position: 4 },
+      {
+        rawPin: {
+          id: 'e1_t1_blocked_ids',
+          videos: { id: '111000000001' },
+          board: { id: '111000000002' },
+          pinner: { id: '111000000003' },
+          seo_url: '/pin/111000000001/',
+          story_pin_data: { metadata: { root_pin_id: '111000000002' } },
+          origin_pin: { id: '111000000003' }
+        },
+        guest_rank_position: 2
+      },
+      { rawPin: { id: 'e1_t1', story_pin_data: { parent_pin: { id: '222000000009' } }, videos: { id: '999000000001' } }, guest_rank_position: 3 },
+      { rawPin: { id: 'e1_t2a', image_signature: sigT2Ump, images: { '736x': { url: `https://i.pinimg.com/736x/20/20/20/${sigT2Ump}.jpg` } } }, guest_rank_position: 4 },
+      { rawPin: { id: 'e1_t2b', image_signature: sigT2Pop, images: { '736x': { url: `https://i.pinimg.com/736x/30/30/30/${sigT2Pop}.jpg` } } }, guest_rank_position: 5 },
       ...tier3Entries,
       { rawPin: { id: 'e1_t4', image_signature: sigT4, images: { '736x': { url: `https://i.pinimg.com/736x/40/40/40/${sigT4}.jpg` } } }, guest_rank_position: 50 }
     ];
 
-    const isolatedPidgetsBreaker = new CircuitBreaker('test_pidgets_4tier', { failureThreshold: 50 });
+    resetAllPinterestCircuitBreakers();
+    const isolatedPidgetsBreaker = getPinterestCircuitBreaker('pidgets');
     const res = await resolveGuestPinsFourTier(entries, {
-      sql: mockSql, workspaceId: 1, keywordId: 42, persistTier4: true, maxPidgetsCreators: MAX_GUEST_PIDGETS_CREATORS,
+      sql: mockSql, workspaceId: 1, keywordId: 42, persistTier4: true,
       rawAuthResults: [{ id: '100000000001', type: 'pin', image_signature: sigT0, images: { '736x': { url: `https://i.pinimg.com/736x/10/10/10/${sigT0}.jpg` } } }],
       router: {
         pidgetsBreaker: isolatedPidgetsBreaker,
@@ -313,9 +313,10 @@ describe('106. V6 Session 1 Adversarial Lease, Fallback, 4-Tier Guest & Invarian
       }
     });
 
-    assert.equal(MAX_GUEST_PIDGETS_CREATORS, 25);
     assert.equal(res.stats.tier0_auth_dict_resolved, 1);
     assert.equal(res.stats.tier1_nested_resolved, 1);
+    assert.ok(res.resolvedPins.some((p) => p.pin_id === '222000000009' && p.resolution_tier === 'tier1_nested_id'));
+    assert.equal(res.resolvedPins.some((p) => ['111000000001', '111000000002', '111000000003'].includes(p.pin_id)), false);
     assert.equal(res.stats.tier2_ump_sig_resolved, 2);
     assert.equal(res.stats.tier3_pidgets_resolved, 2);
     assert.equal(res.stats.pidgets_creators_queried, 25);

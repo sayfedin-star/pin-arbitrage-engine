@@ -57,6 +57,32 @@ function resolveFolderTaxonomyFields(r, meta) {
   };
 }
 
+function buildCanonicalHeaderCounts(row, taxFields, overrides = {}) {
+  const uniquePins = Number(overrides.unique_pins_count ?? row?.unique_pins_count ?? row?.pin_count ?? 0);
+  const promotedAds = Number(overrides.promoted_ads_count ?? row?.promoted_ads_count ?? 0);
+  const keywordCount = Number(overrides.keyword_count ?? row?.keyword_count ?? 0);
+  const rawTaxTerms = taxFields?.taxonomy_terms_count ?? row?.taxonomy_terms_count;
+  const taxonomyTermsCount = rawTaxTerms !== null && rawTaxTerms !== undefined && Number.isFinite(Number(rawTaxTerms))
+    ? Number(rawTaxTerms)
+    : null;
+  const discoveredCreators = Number(overrides.discovered_creator_count ?? row?.discovered_creator_count ?? 0);
+  const domainCount = Number(overrides.domain_count ?? row?.domain_count ?? 0);
+  const pinnedDomainCount = Number(overrides.pinned_domain_count ?? row?.pinned_domain_count ?? 0);
+  const newbornInboxCount = Number(overrides.newborn_inbox_count ?? row?.newborn_inbox_count ?? 0);
+  const pinGraphSeedsCount = Number(overrides.pin_graph_seeds_count ?? row?.pin_graph_seeds_count ?? 0);
+  return {
+    unique_pins_count: uniquePins,
+    promoted_ads_count: promotedAds,
+    keyword_count: keywordCount,
+    taxonomy_terms_count: taxonomyTermsCount,
+    discovered_creator_count: discoveredCreators,
+    domain_count: domainCount,
+    pinned_domain_count: pinnedDomainCount,
+    newborn_inbox_count: newbornInboxCount,
+    pin_graph_seeds_count: pinGraphSeedsCount
+  };
+}
+
 export function formatFolderRow(r, wid) {
   const { ws_extraction_targets: _wsExt, ...rest } = (r && typeof r === 'object') ? r : {};
   const rawTopN = rest.serp_top_n !== undefined && rest.serp_top_n !== null ? Number(rest.serp_top_n) : null;
@@ -193,21 +219,27 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
   const cacheKey = `ws:${wid}:sql:${getSqlInstanceTag(sql)}:list:full:${cleanProject}`;
   const list = await foldersListCache.getOrFetch(cacheKey, async () => {
     const rows = await queryFoldersListWithCounts(sql, { projectId: cleanProject, wid });
-    return (rows || []).map((r) => ({
-      ...formatFolderRow(r, wid),
-      keyword_count: Number(r.keyword_count || 0),
-      creator_count: Number(r.creator_count || 0),
-      pinned_domain_count: Number(r.pinned_domain_count || 0),
-      domain_count: Number(r.domain_count || 0),
-      pin_count: Number(r.pin_count || r.unique_pins_count || 0),
-      unique_pins_count: Number(r.unique_pins_count || r.pin_count || 0),
-      total_unique_pins: Number(r.total_unique_pins || r.pin_count || 0),
-      active_pins_count: Number(r.active_pins_count || 0),
-      vault_pins_count: Number(r.vault_pins_count || 0),
-      tracked_only_pins_count: Number(r.tracked_only_pins_count || 0),
-      discovered_creator_count: Number(r.discovered_creator_count || 0),
-      pin_graph_seeds_count: Number(r.pin_graph_seeds_count || 0)
-    }));
+    return (rows || []).map((r) => {
+      const formatted = formatFolderRow(r, wid);
+      const headerCounts = buildCanonicalHeaderCounts(r, formatted);
+      return {
+        ...formatted,
+        keyword_count: headerCounts.keyword_count,
+        creator_count: Number(r.creator_count || 0),
+        pinned_domain_count: headerCounts.pinned_domain_count,
+        domain_count: headerCounts.domain_count,
+        pin_count: Number(r.pin_count || r.unique_pins_count || 0),
+        unique_pins_count: headerCounts.unique_pins_count,
+        total_unique_pins: Number(r.total_unique_pins || r.pin_count || 0),
+        active_pins_count: Number(r.active_pins_count || 0),
+        vault_pins_count: Number(r.vault_pins_count || 0),
+        discovered_creator_count: headerCounts.discovered_creator_count,
+        newborn_inbox_count: headerCounts.newborn_inbox_count,
+        promoted_ads_count: headerCounts.promoted_ads_count,
+        pin_graph_seeds_count: headerCounts.pin_graph_seeds_count,
+        header_counts: headerCounts
+      };
+    });
   }, { ttlMs: 30_000, forceRefresh: bypassCache });
 
   return Array.isArray(list) ? list.map((f) => ({ ...f })) : [];
@@ -273,22 +305,24 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
         }))
       : [];
     const resolvedCount = Array.isArray(items) ? safeItems.length : Number(folder.keyword_count ?? folder.item_count ?? 0);
+    const formatted = formatFolderRow(folder, wid);
+    const headerCounts = buildCanonicalHeaderCounts(folder, formatted, { keyword_count: resolvedCount });
     return {
-      ...formatFolderRow(folder, wid),
+      ...formatted,
       keyword_count: resolvedCount,
       creator_count: Number(folder.creator_count || 0),
-      pinned_domain_count: Number(folder.pinned_domain_count || 0),
-      domain_count: Number(folder.domain_count || 0),
+      pinned_domain_count: headerCounts.pinned_domain_count,
+      domain_count: headerCounts.domain_count,
       pin_count: Number(folder.pin_count || folder.unique_pins_count || 0),
-      unique_pins_count: Number(folder.unique_pins_count || folder.pin_count || 0),
+      unique_pins_count: headerCounts.unique_pins_count,
       total_unique_pins: Number(folder.total_unique_pins || folder.pin_count || 0),
       active_pins_count: Number(folder.active_pins_count || 0),
       vault_pins_count: Number(folder.vault_pins_count || 0),
-      tracked_only_pins_count: Number(folder.tracked_only_pins_count || 0),
-      discovered_creator_count: Number(folder.discovered_creator_count || 0),
-      newborn_inbox_count: Number(folder.newborn_inbox_count || 0),
-      promoted_ads_count: Number(folder.promoted_ads_count || 0),
-      pin_graph_seeds_count: Number(folder.pin_graph_seeds_count || 0),
+      discovered_creator_count: headerCounts.discovered_creator_count,
+      newborn_inbox_count: headerCounts.newborn_inbox_count,
+      promoted_ads_count: headerCounts.promoted_ads_count,
+      pin_graph_seeds_count: headerCounts.pin_graph_seeds_count,
+      header_counts: headerCounts,
       item_count: resolvedCount,
       items: safeItems
     };

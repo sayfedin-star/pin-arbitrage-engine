@@ -5,53 +5,11 @@
  */
 
 import assert from 'node:assert/strict';
-import {
-  fetchUniversalPinDossier,
-  synthesizeCanonicalMasterRecord
-} from '../../src/modules/pins/dossier-reader.mjs';
-import {
-  recordDeletedSnapshotTombstone,
-  reconcilePinMetricsAfterSnapshotDelete,
-  deletePinSnapshotByTarget
-} from '../../src/modules/pins/snapshot-service.mjs';
+import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
 import { assertPinVisibleWithAnchor } from '../../src/modules/workspaces/ownership-sql.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
 export async function runUniversalDossierSynthesisTests() {
-  const record = synthesizeCanonicalMasterRecord({
-    cleanPinId: '444555666777888',
-    pin: {
-      pin_id: '444555666777888',
-      title: 'Pasta &amp; Garlic',
-      description: 'Chef&#39;s &ldquo;Secret&rdquo; Sauce',
-      alt_text: 'Quick &amp; Easy Dinner',
-      board_name: 'Dinner &amp; Sides',
-      destination_url: 'https://amazon.com/dp/B01?a=1&amp;b=2',
-      visual_annotations: ['Mac &amp; Cheese', { name: 'Garlic &amp; Herb' }],
-      save_count: 250,
-      repin_count: 45,
-      clean_domain: 'amazon.com'
-    }
-  });
-  assert.equal(record.pin_id, '444555666777888');
-  assert.equal(record.title, 'Pasta & Garlic');
-  assert.equal(record.description, 'Chef\'s \u201CSecret\u201D Sauce');
-  assert.equal(record.alt_text, 'Quick & Easy Dinner');
-  assert.equal(record.board_name, 'Dinner & Sides');
-  assert.equal(record.destination_url, 'https://amazon.com/dp/B01?a=1&b=2');
-  assert.deepEqual(record.visual_annotations, ['Mac & Cheese', 'Garlic & Herb']);
-
-  // Encoded javascript: URI must be rejected AFTER decodeHtmlEntities
-  const unsafeRecord = synthesizeCanonicalMasterRecord({
-    cleanPinId: '444555666777889',
-    pin: {
-      pin_id: '444555666777889',
-      title: 'XSS Probe',
-      destination_url: '&#106;avascript:alert(1)'
-    }
-  });
-  assert.equal(unsafeRecord.destination_url, '');
-
   const sqlOwned = createMockSql((q) => {
     if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-11-18T00:00:00Z' }];
     if (q.includes('WITH other_ws_links')) return [{ other_workspace_count: 0 }];
@@ -145,6 +103,18 @@ export async function runUniversalDossierSynthesisTests() {
     'dossier-reader SQL must NEVER reference newborn_candidates or account_type'
   );
 
+  // Encoded javascript: destination_url is rejected after decodeHtmlEntities inside fetchUniversalPinDossier
+  const unsafeSql = createMockSql((q) => {
+    if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-11-18T00:00:00Z' }];
+    if (q.includes('WITH other_ws_links')) return [{ other_workspace_count: 0 }];
+    if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
+      return [{ pin_id: '444555666777889', title: 'XSS Probe', destination_url: '&#106;avascript:alert(1)', metadata: {} }];
+    }
+    return [];
+  });
+  const unsafeDossier = await fetchUniversalPinDossier({ sql: unsafeSql, pinId: '444555666777889', workspaceId: 1 });
+  assert.equal(unsafeDossier.creative.destination_url, '');
+
   const sqlUnowned = createMockSql((q) => {
     if (q.includes('WITH visible_links')) return [{ owned: false, anchor_ts: null }];
     return [];
@@ -153,53 +123,6 @@ export async function runUniversalDossierSynthesisTests() {
     () => assertPinVisibleWithAnchor(sqlUnowned, '444555666777888', 2),
     (err) => err.status === 404
   );
-
-  const tombSql = createMockSql((q) => {
-    if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00Z' }];
-    if (q.includes('WITH caller_links AS')) return [{ owned: true, other_workspace_count: 0 }];
-    return [{ recorded_date: '2026-01-01', save_count: 200, repin_count: 40 }];
-  });
-  await recordDeletedSnapshotTombstone({ sql: tombSql, pinId: '444555666777888', targetDate: '2026-01-02' });
-  await reconcilePinMetricsAfterSnapshotDelete({ sql: tombSql, pinId: '444555666777888' });
-  const delOut = await deletePinSnapshotByTarget({ sql: tombSql, pinId: '444555666777888', workspaceId: 1, rawTarget: '2026-01-02' });
-  assert.ok(delOut);
-
-  // Tombstoned snapshot reconciliation: evaluates full metadata without velocity fast-path skip,
-  // keeps ALL 8 live velocity/gain columns strictly NULL while reconciling counts and preserving linked annotations.
-  const deadRecSql = createMockSql((q) => {
-    if (/FROM\s+pins_daily_metrics/i.test(q)) {
-      return [
-        { recorded_date: '2026-12-09', is_hydrated: true, save_count: 100, repin_count: 20, created_at_pinterest: '2026-01-01T00:00:00.000Z' },
-        { recorded_date: '2026-12-10', is_hydrated: true, save_count: 150, repin_count: 35, created_at_pinterest: '2026-01-01T00:00:00.000Z' }
-      ];
-    }
-    if (/FROM\s+universal_master_pins\s+ump/i.test(q)) {
-      return [{
-        is_tombstoned: true,
-        metadata: {
-          is_deleted: true,
-          deleted_status: 'archived_404',
-          deleted_at: '2026-12-11T00:00:00.000Z',
-          annotations_with_links: [{ name: 'Ceramic Mug', idea_id: '777', url: '/ideas/ceramic-mug/777/' }]
-        }
-      }];
-    }
-    return [];
-  });
-  await reconcilePinMetricsAfterSnapshotDelete({ sql: deadRecSql, pinId: '444555666777889' });
-  const statusProbeCall = deadRecSql.calls.find((c) => /FROM\s+universal_master_pins\s+ump/i.test(c.sql));
-  assert.ok(statusProbeCall, 'snapshot-reconcile must inspect full master-pin tombstone metadata before writing');
-  assert.equal(/pg_column_size\([^)]+\)\s*>\s*1024/i.test(statusProbeCall.sql), false, 'snapshot-reconcile must disable velocity fast-path skip (hasVelocityColumn: false)');
-  const deadUmpUpd = deadRecSql.calls.find((c) => /UPDATE\s+universal_master_pins/i.test(c.sql));
-  assert.ok(deadUmpUpd, 'snapshot-reconcile must still reconcile historical save_count/repin_count on tombstoned pin');
-  assert.equal(deadUmpUpd.values[1], 150, 'historical save_count must still reconcile to 150');
-  assert.equal(deadUmpUpd.values[2], 35, 'historical repin_count must still reconcile to 35');
-  assert.deepEqual(
-    deadUmpUpd.values.slice(3, 11),
-    [null, null, null, null, null, null, null, null],
-    'tombstoned snapshot reconciliation must keep all 8 velocity & rolling gain columns strictly NULL'
-  );
-  assert.equal(/\bmetadata\s*=/i.test(deadUmpUpd.sql), false, 'snapshot-reconcile UPDATE must not mutate metadata or strip annotations_with_links');
 }
 
 export async function runDossierWorkspaceDeleteGuardsTests() {
@@ -285,14 +208,13 @@ export async function runDossierWorkspaceDeleteGuardsTests() {
       'DELETE /api/pins/:id must NEVER query dropped newborn_candidates or newborn_candidate_snapshots'
     );
 
-    // Canonical pin snapshot delete fails closed with 409 PIN_SNAPSHOT_SHARED; retired aliases return 404
-    const snap409 = await app.inject({
+    // Retired snapshot delete route and legacy aliases all return 404
+    const snapRetired = await app.inject({
       method: 'DELETE',
       url: '/api/pins/1098245059167667976/snapshots/2026-11-10',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
     });
-    assert.equal(snap409.statusCode, 409);
-    assert.equal(snap409.json().error, 'PIN_SNAPSHOT_SHARED');
+    assert.equal(snapRetired.statusCode, 404);
 
     const dmRetired = await app.inject({
       method: 'DELETE',

@@ -12,17 +12,12 @@ import { chunkArray } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { clusterSeedHasAnyOwnerSql } from '../workspaces/seed-ownership-sql.mjs';
 import {
-  normalizeCreatorHandle,
   extractCreatorAndLinkMeta,
-  normalizeCandidateGraphEdge,
   deduplicateAndSortCandidateEdges
 } from './graph-writer-normalize.mjs';
 
 export {
-  normalizeCreatorHandle,
-  extractCreatorAndLinkMeta,
-  normalizeCandidateGraphEdge,
-  deduplicateAndSortCandidateEdges
+  extractCreatorAndLinkMeta
 };
 
 const AI_VISION_SQL_RE =

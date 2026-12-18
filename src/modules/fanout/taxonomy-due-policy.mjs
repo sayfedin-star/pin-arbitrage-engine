@@ -25,14 +25,12 @@ import {
 } from '../workspaces/settings-helpers.mjs';
 import { isInterestTaxonomyFresh } from '../keywords/trends-cache.mjs';
 import {
-  CANONICAL_TAXONOMY_SURFACES,
   normalizeTaxonomySurface,
   buildSerpSurfaceConditionSql,
   buildTaxonomyProbePinsSql
 } from './taxonomy-due-scope-sql.mjs';
 
 export {
-  CANONICAL_TAXONOMY_SURFACES,
   normalizeTaxonomySurface,
   buildSerpSurfaceConditionSql,
   buildTaxonomyProbePinsSql

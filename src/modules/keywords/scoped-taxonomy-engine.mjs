@@ -10,10 +10,8 @@ import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normaliz
 import { STANDALONE_TREE_KEY, matchesTaxonomyBranch, resolveRowTaxonomyBranch } from '../../domain/taxonomy-tree.mjs';
 import { parseStrictPositiveInt, toNullableNumber } from '../../lib/validators.mjs';
 import {
-  campaignTaxonomyCache,
-  campaignTaxonomyPinsCache,
-  keywordTaxonomyCache,
-  keywordTaxonomyPinsCache
+  scopedTaxonomyCache,
+  scopedTaxonomyPinsCache
 } from '../../lib/cache-registry.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId, resolveVerifiedFolder } from '../workspaces/context.mjs';
@@ -23,7 +21,7 @@ import {
   normalizeTaxonomySurfaceParam,
   parseOptionalTaxonomyBool
 } from './taxonomy-sql-shared.mjs';
-import { normalizeTreeParam, sliceCampaignExplorerRows } from './campaign-taxonomy-helpers.mjs';
+import { normalizeTreeParam } from './campaign-taxonomy-helpers.mjs';
 import {
   queryScopedKeywordsAndPivots,
   queryScopedTaxonomyMatchingPins,
@@ -39,6 +37,8 @@ import {
 
 const VALID_PINS_SORTS = new Set(['velocity', 'saves', 'age']);
 const VALID_PINS_MODES = new Set(['all', 'tags', 'any', 'modifier', 'zero_annotations', 'unmapped']);
+const CAMPAIGN_TAXONOMY_TTL_MS = 5 * 60 * 1000;
+const KEYWORD_TAXONOMY_TTL_MS = 3 * 60 * 1000;
 
 function resolveValidatedIncludeRelatedParam(raw) {
   const parsed = parseOptionalTaxonomyBool(raw);
@@ -56,10 +56,8 @@ function assertValidSurfaceParam(surface) {
   return norm.surface;
 }
 
-function getScopeCaches(scope) {
-  return scope === 'campaign'
-    ? { baseCache: campaignTaxonomyCache, pinsCache: campaignTaxonomyPinsCache }
-    : { baseCache: keywordTaxonomyCache, pinsCache: keywordTaxonomyPinsCache };
+function getScopeCacheTtlMs(scope) {
+  return scope === 'keyword' ? KEYWORD_TAXONOMY_TTL_MS : CAMPAIGN_TAXONOMY_TTL_MS;
 }
 
 async function resolveScopeTarget(sql, { scope, folderId, keywordId, workspaceId, verifiedFolder }) {
@@ -161,28 +159,25 @@ function matchPinsFromCachedIndex(baseState, { queryTags, queryMode, isZeroAnnMo
 
 export async function getScopedTaxonomyIntelligence(sql, {
   scope = 'campaign', folderId = null, keywordId = null, workspaceId = DEFAULT_WORKSPACE_ID,
-  surface = 'all', includeRelated = null, tree = '', q = '', sort = 'velocity', page = 1, limit = 25,
+  surface = 'all', includeRelated = null, tree = '', q = '',
   tab = '', tabPage = 1, tabLimit = 25, tabSort = '', pairsMode = 'pairs',
-  refresh = false, includeAll = false, verifiedFolder = null
+  refresh = false, verifiedFolder = null
 } = {}) {
   const { isCamp, wid, fid, kid, folderRow } = await resolveScopeTarget(sql, { scope, folderId, keywordId, workspaceId, verifiedFolder });
   const cleanSurface = assertValidSurfaceParam(surface);
   const explicitRel = resolveValidatedIncludeRelatedParam(includeRelated);
   const scopeCfg = await resolveScopedTaxonomyConfig(sql, { wid, folderRow, explicitIncludeRelated: explicitRel });
-  const { baseCache } = getScopeCaches(scope);
+  const ttlMs = getScopeCacheTtlMs(scope);
   const cacheKey = buildScopedBaseCacheKey({ scope, wid, fid, kid, cleanSurface, includeRelated: scopeCfg.includeRelated });
 
-  const baseState = await baseCache.getOrFetch(
+  const baseState = await scopedTaxonomyCache.getOrFetch(
     cacheKey,
     async () => await computeScopedTaxonomyBaseState(sql, {
       scope, fid, kid, wid, cleanSurface, includeRelated: scopeCfg.includeRelated, folderRow, scopeCfg
     }),
-    { forceRefresh: Boolean(refresh) }
+    { forceRefresh: Boolean(refresh), ttlMs }
   );
 
-  const explorer = sliceCampaignExplorerRows(baseState.baseRows, {
-    tree, q, sort, page, limit, includeAll: isCamp && includeAll === true, leanRows: baseState.leanRows
-  });
   const tabs = sliceMasterDetailTaxonomyStudioTabs(baseState.studioFull, {
     tree, q, tab, tabPage, tabLimit, tabSort, pairsMode
   });
@@ -199,11 +194,9 @@ export async function getScopedTaxonomyIntelligence(sql, {
     telemetry: { ...baseState.telemetry, include_related_source: scopeCfg.includeRelatedSource },
     category_capsules: baseState.category_capsules,
     tabs,
-    category_trees: baseState.category_trees,
-    explorer,
     ...(isCamp ? {} : { last_updated_at: baseState.last_updated_at })
   };
-  return (isCamp && includeAll === true) ? wirePayload : enforceTaxonomyWireBudget(wirePayload, { tab, pairsMode });
+  return enforceTaxonomyWireBudget(wirePayload, { tab, pairsMode });
 }
 
 function dedupPinRecordsByImageSignature(records) {
@@ -257,7 +250,7 @@ export async function getScopedTaxonomyPins(sql, {
     : (isUnmappedMode ? 'unmapped'
       : (rawCleanTags.length > 0 ? `tags:${cleanMode}:${[...tagSlugs].sort().join(',')}`
         : (rawCleanTerm ? `term:${cleanMode}:${termSlug}` : (isTreeMode ? `tree:${cleanTree.toLowerCase()}` : 'all'))));
-  const { baseCache, pinsCache } = getScopeCaches(scope);
+  const ttlMs = getScopeCacheTtlMs(scope);
   const baseCacheKey = buildScopedBaseCacheKey({ scope, wid, fid, kid, cleanSurface, includeRelated: effRel });
   const pinsCacheKey = isCamp
     ? `ws:${wid}:folder:${fid}:taxpins:${cleanSurface}:rel:${effRel ? 1 : 0}:${filterKey}:s:${cleanSort}:p:${safePage}:l:${safeLimit}`
@@ -267,15 +260,15 @@ export async function getScopedTaxonomyPins(sql, {
     ? { success: true, folder_id: fid, workspace_id: wid, surface: cleanSurface, include_related: effRel, ...(cleanTree ? { tree: cleanTree } : {}), tags: cleanTags, mode: outMode, sort: cleanSort, total, page: safePage, limit: safeLimit, total_pages: Math.max(1, Math.ceil(total / safeLimit)), pins }
     : { success: true, keyword_id: kid, surface: cleanSurface, include_related: effRel, mode: outMode, total, limit: safeLimit, offset: safeOffset, pins });
 
-  return await pinsCache.getOrFetch(pinsCacheKey, async () => {
-    let cachedBase = !refresh ? baseCache.get(baseCacheKey) : null;
+  return await scopedTaxonomyPinsCache.getOrFetch(pinsCacheKey, async () => {
+    let cachedBase = !refresh ? scopedTaxonomyCache.get(baseCacheKey) : null;
     if (!cachedBase && (isUnmappedMode || isTreeMode)) {
-      cachedBase = await baseCache.getOrFetch(
+      cachedBase = await scopedTaxonomyCache.getOrFetch(
         baseCacheKey,
         async () => await computeScopedTaxonomyBaseState(sql, {
           scope, fid, kid, wid, cleanSurface, includeRelated: effRel, folderRow, scopeCfg
         }),
-        { forceRefresh: Boolean(refresh) }
+        { forceRefresh: Boolean(refresh), ttlMs }
       );
     }
 
@@ -322,5 +315,5 @@ export async function getScopedTaxonomyPins(sql, {
     const rawTotal = Array.isArray(rows) && rows.length > 0 ? toNullableNumber(rows[0]?.total_matching) : 0;
     const total = rawTotal !== null ? Math.max(pins.length, Math.trunc(rawTotal)) : pins.length;
     return wrapResult(pins, total, outMode);
-  }, { forceRefresh: Boolean(refresh) });
+  }, { forceRefresh: Boolean(refresh), ttlMs });
 }

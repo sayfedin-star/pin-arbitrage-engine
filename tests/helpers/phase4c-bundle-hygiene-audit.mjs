@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import * as acorn from 'acorn';
 
-import { CLIENT_JS_ASSET_NAMES, listClientJsAssets } from '../../src/ui/client-assets.mjs';
+import { listClientJsAssets } from '../../src/ui/client-assets.mjs';
 import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
 import { getDashboardHtml } from '../../src/ui/dashboard/index.mjs';
 import { getKeywordsPageHtml } from '../../src/ui/keywords/index.mjs';
@@ -154,7 +154,6 @@ export function inspectBundleAstHygiene(code, label) {
 
 export function runPhase4CBundleAndSsrHygieneAudits() {
   // 1. Exact 10 client JS asset bundles registered
-  assert.equal(CLIENT_JS_ASSET_NAMES.length, 10, 'Expected strictly 10 registered client JS asset names');
   const assets = listClientJsAssets();
   assert.equal(assets.length, 10, 'Expected strictly 10 built client JS assets');
 

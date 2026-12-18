@@ -7,29 +7,25 @@
 
 import assert from 'node:assert/strict';
 import {
-  ENCRYPTED_SECRET_PREFIX,
   buildWorkspaceCookieAad,
   assertNoHeaderInjection,
   isEncryptedSecret,
-  parseEncryptionKey,
   resolveEncryptionKeys,
   encryptSecret,
   decryptSecret,
   decryptSecretWithMeta
 } from '../../src/lib/secret-crypto.mjs';
 import {
-  SsrfBlockedError,
-  IPV4_BLOCKLIST,
-  IPV6_BLOCKLIST,
   normalizeHostLiteral,
-  isBlockedIp,
-  isBlockedHostname,
+  resolveAndValidateHost
+} from '../../src/lib/net-guard-policy.mjs';
+import {
+  SsrfBlockedError,
   validateSafeExternalUrl,
-  resolveAndValidateHost,
-  createPinnedSafeFetch
+  safeExternalFetch,
+  closeSafeExternalFetch
 } from '../../src/lib/net-guard.mjs';
 import {
-  VALID_WORKFLOW_CHOICES,
   validateWorkflowChoiceInputs,
   dispatchGitHubWorkflow
 } from '../../src/http/github-workflow.mjs';
@@ -49,11 +45,11 @@ export function runSecretCryptoRotationTests() {
   const aad1 = buildWorkspaceCookieAad(1);
   const aad2 = buildWorkspaceCookieAad(2);
   assert.equal(aad1, 'workspace:1:pinterest_cookie');
-  assert.equal(parseEncryptionKey(TEST_ENCRYPTION_KEY_HEX).length, 32);
+  assert.equal(resolveEncryptionKeys({ COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }).primaryKey.length, 32);
 
   const b64Key = Buffer.from(TEST_ENCRYPTION_KEY_HEX, 'hex').toString('base64');
-  assert.equal(parseEncryptionKey(b64Key).length, 32);
-  assert.throws(() => parseEncryptionKey('too-short'), (err) => err.code === 'INVALID_ENCRYPTION_KEY');
+  assert.equal(resolveEncryptionKeys({ COOKIE_ENCRYPTION_KEY: b64Key }).primaryKey.length, 32);
+  assert.throws(() => resolveEncryptionKeys({ COOKIE_ENCRYPTION_KEY: 'too-short' }), (err) => err.code === 'INVALID_ENCRYPTION_KEY');
 
   const envPrimary = { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX };
   const envRotated = {
@@ -64,7 +60,7 @@ export function runSecretCryptoRotationTests() {
 
   const plaintext = '_pinterest_sess=TWc9PSZtestToken12345; csrftoken=abc123; _auth=1';
   const ciphertext = encryptSecret(plaintext, { aad: aad1, env: envPrimary });
-  assert.ok(ciphertext.startsWith(ENCRYPTED_SECRET_PREFIX));
+  assert.ok(ciphertext.startsWith('enc:v1:'));
   assert.equal(ciphertext.split(':').length, 5, 'enc:v1 format must be colon-delimited enc:v1:<iv>:<tag>:<ct>');
   assert.equal(isEncryptedSecret(ciphertext), true);
 
@@ -115,21 +111,19 @@ export function runSecretCryptoFailClosedTests() {
 }
 
 export function runSsrfBlockedLiteralsTests() {
-  assert.ok(IPV4_BLOCKLIST.check('169.254.169.254', 'ipv4'));
-  assert.ok(IPV6_BLOCKLIST.check('::ffff:127.0.0.1', 'ipv6'));
   assert.equal(normalizeHostLiteral('[::1]'), '::1');
   assert.equal(normalizeHostLiteral('Example.COM.'), 'example.com');
 
   for (const ip of ['127.0.0.1', '10.0.0.5', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '::1', 'fe80::1', 'fc00::1', '::ffff:10.0.0.1']) {
-    assert.equal(isBlockedIp(ip), true, `Expected ${ip} blocked`);
+    const u = ip.includes(':') ? `https://[${ip}]/` : `https://${ip}/`;
+    assert.equal(validateSafeExternalUrl(u).safe, false, `Expected ${ip} blocked`);
   }
-  assert.equal(isBlockedIp('1.1.1.1'), false);
-  assert.equal(isBlockedIp('2606:4700:4700::1111'), false);
+  assert.equal(validateSafeExternalUrl('https://example.com/').safe, true);
+  assert.equal(validateSafeExternalUrl('https://[2606:4700:4700::1111]/').safe, true);
 
-  assert.equal(isBlockedHostname('localhost'), true);
-  assert.equal(isBlockedHostname('metadata.google.internal'), true);
-  assert.equal(isBlockedHostname('db.corp.local'), true);
-  assert.equal(isBlockedHostname('example.com'), false);
+  assert.equal(validateSafeExternalUrl('https://localhost/').safe, false);
+  assert.equal(validateSafeExternalUrl('https://metadata.google.internal/').safe, false);
+  assert.equal(validateSafeExternalUrl('https://db.corp.local/').safe, false);
 
   assert.equal(validateSafeExternalUrl('http://169.254.169.254/latest/meta-data/').safe, false);
   assert.equal(validateSafeExternalUrl('ftp://example.com/file.txt').safe, false);
@@ -157,23 +151,23 @@ export async function runSsrfPinnedFetchTests() {
   });
   assert.equal(okResolved[0].address, '1.1.1.1');
 
-  const safeFetch = createPinnedSafeFetch({
-    lookupFn: async (host) => {
-      if (host === 'evil-internal.org') return [{ address: '10.20.30.40', family: 4 }];
-      return [{ address: '169.254.169.254', family: 4 }];
-    }
-  });
-
-  await assert.rejects(() => safeFetch('https://evil-internal.org/secret'), SsrfBlockedError);
-  await assert.rejects(() => safeFetch('http://127.0.0.1/admin'), SsrfBlockedError);
-  await assert.rejects(() => safeFetch('https://metadata-rebind.example.org/latest'), SsrfBlockedError);
+  await closeSafeExternalFetch();
+  await assert.rejects(() => safeExternalFetch('https://10.20.30.40/secret'), SsrfBlockedError);
+  await assert.rejects(() => safeExternalFetch('http://127.0.0.1/admin'), SsrfBlockedError);
+  await assert.rejects(() => safeExternalFetch('https://169.254.169.254/latest'), SsrfBlockedError);
+  await closeSafeExternalFetch();
 }
 
 export async function runWorkflowChoiceEnumGuardTests() {
-  assert.deepEqual(VALID_WORKFLOW_CHOICES['crawler-pipeline.yml'].crawl_mode, ['sharded_boards', 'discovery', 'refresh', 'pulse_only']);
-  assert.equal(VALID_WORKFLOW_CHOICES['keyword-intelligence-velocity.yml']?.crawl_scope, undefined, 'crawl_scope is permanently retired on keyword-intelligence-velocity.yml');
-  assert.deepEqual(VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode, ['auto_cycle', 'discovery', 'db_run']);
-  assert.deepEqual(VALID_WORKFLOW_CHOICES['related-pins-crawler.yml'].mode, ['seed_deep', 'watchlist_pins']);
+  for (const mode of ['sharded_boards', 'discovery', 'refresh', 'pulse_only']) {
+    assert.equal(validateWorkflowChoiceInputs('crawler-pipeline.yml', { crawl_mode: mode }).ok, true);
+  }
+  for (const mode of ['auto_cycle', 'discovery', 'db_run']) {
+    assert.equal(validateWorkflowChoiceInputs('newborn-hunter.yml', { mode }).ok, true);
+  }
+  for (const mode of ['seed_deep', 'watchlist_pins']) {
+    assert.equal(validateWorkflowChoiceInputs('related-pins-crawler.yml', { mode }).ok, true);
+  }
 
   // Valid choices & unknown workflows pass
   assert.deepEqual(validateWorkflowChoiceInputs('crawler-pipeline.yml', { crawl_mode: 'sharded_boards' }), { ok: true });

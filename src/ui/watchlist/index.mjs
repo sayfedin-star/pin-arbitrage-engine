@@ -9,7 +9,7 @@
 import { renderAppSidebar } from '../app-sidebar.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 import { renderPageBootstrapScript, renderClientJsScriptTag } from '../client-assets.mjs';
-import { renderWatchlistSvg } from './watchlist-svg-icons.mjs';
+import { renderSvgIcon } from '../shared/svg-icons.mjs';
 import { renderWatchlistCreatorsTabHtml } from './watchlist-creators-tab.mjs';
 import { renderWatchlistDomainsTabHtml, renderWatchlistPinsTabHtml } from './watchlist-domains-pins-tabs.mjs';
 import { renderWatchlistModalsHtml } from './watchlist-modals.mjs';
@@ -27,7 +27,7 @@ function renderWatchlistTabBtn(tabKey, svgName, label) {
   return `<button type="button" role="tab" :aria-selected="activeTab === '${tabKey}' ? 'true' : 'false'" @click="setActiveTab('${tabKey}')"
     class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
     :class="activeTab === '${tabKey}' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-2xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
-    ${renderWatchlistSvg(svgName, 'w-3.5 h-3.5')}
+    ${renderSvgIcon(svgName, { className: 'w-3.5 h-3.5' })}
     <span>${label}</span>
     <span class="pae-num text-[11px] opacity-80" x-text="'(' + (counts.${tabKey} || 0) + ')'">(0)</span>
   </button>`;
@@ -36,8 +36,8 @@ function renderWatchlistTabBtn(tabKey, svgName, label) {
 export function getWatchlistPageHtml(initialTab = 'creator') {
   const normalized = String(initialTab || '').trim().toLowerCase();
   const safeTab = TAB_ALIAS_MAP[normalized] || 'creator';
-  const userPlusSvg = renderWatchlistSvg('user-plus', 'w-3.5 h-3.5');
-  const globeSvg = renderWatchlistSvg('globe', 'w-3.5 h-3.5');
+  const userPlusSvg = renderSvgIcon('user-plus', { className: 'w-3.5 h-3.5' });
+  const globeSvg = renderSvgIcon('globe', { className: 'w-3.5 h-3.5' });
 
   return `<!DOCTYPE html>
 <html lang="en">

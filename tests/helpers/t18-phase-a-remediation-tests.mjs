@@ -18,7 +18,7 @@ import { getTopDestinationUrls } from '../../src/modules/creators/creator-top-ur
 import { getTopDestinationUrlPins } from '../../src/modules/creators/creator-top-url-pins.mjs';
 import { bulkEnrollTrackedPins } from '../../src/modules/creators/tracked-pins-service.mjs';
 import { listCreatorTrackedPins } from '../../src/modules/creators/tracked-pins-repo.mjs';
-import { listCampaignTrackedPins } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { calculateFolderCrossover } from '../../src/modules/keywords/folders-crossover.mjs';
 import { workspaceOwnsVisiblePinSql } from '../../src/modules/workspaces/pin-admission-sql.mjs';
 import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';
@@ -171,7 +171,7 @@ export async function runPhaseARemediationSparseGainsAndDeleteTests() {
     if (/FROM keyword_folder_items i/i.test(q)) return [{ id: 50, keyword: 'pasta', category: 'Food', target_pin_count: 25, metadata: {} }];
     return [];
   });
-  await listCampaignTrackedPins(spanSql, { folderId: 20, workspaceId: 2 });
+  await getCampaignTrackedPinsSummary(spanSql, { folderId: 20, workspaceId: 2 });
   await listCreatorTrackedPins(spanSql, { workspaceId: 2, competitorId: 10 });
   await calculateFolderCrossover(spanSql, 20, { workspaceId: 2, refresh: true });
 

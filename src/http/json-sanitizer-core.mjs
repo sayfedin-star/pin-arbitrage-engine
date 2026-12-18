@@ -1,12 +1,9 @@
 /**
- * src/http/json-body-sanitizer.mjs
+ * src/http/json-sanitizer-core.mjs
  *
- * Pure zero-dependency leaf sanitizing parsed HTTP JSON request bodies (`< 55 LOC`).
+ * Pure zero-dependency leaf sanitizing parsed HTTP JSON request bodies (`< 40 LOC`).
  * Strips own prototype-pollution keys (`__proto__`, `constructor`, `prototype`) and
- * non-function own coercion-shadowing keys (`toString`, `valueOf`, `toLocaleString`)
- * so hostile objects such as `{"toString":1,"valueOf":1}` become harmless `{}` plain
- * objects (still rejected by scalar validators with 400, never throwing `TypeError:
- * Cannot convert object to primitive value` -> HTTP 500).
+ * non-function own coercion-shadowing keys (`toString`, `valueOf`, `toLocaleString`).
  */
 
 const FORBIDDEN_OWN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);

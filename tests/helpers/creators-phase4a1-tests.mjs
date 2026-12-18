@@ -28,7 +28,7 @@ import {
   listCreatorTrackedPins
 } from '../../src/modules/creators/tracked-pins-repo.mjs';
 import { globalPinterestCircuitBreaker } from '../../src/lib/circuit-breaker.mjs';
-import { resetPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
 const WORKSPACES_1_2 = [
@@ -38,7 +38,7 @@ const WORKSPACES_1_2 = [
 
 function resetBreakers() {
   globalPinterestCircuitBreaker.reset();
-  resetPinterestCircuitBreaker();
+  resetPinterestCircuitBreakerForTest();
 }
 
 export async function runPhase4A1GuardsTests() {

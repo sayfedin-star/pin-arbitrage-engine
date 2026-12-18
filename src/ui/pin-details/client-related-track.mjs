@@ -20,7 +20,7 @@ export function getPinDetailsClientRelatedTrackMembers() {
             ? window.PAE.getBootstrapSlice('folders')
             : null;
           const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
-          if (bootFolders !== null) {
+          if (bootFolders !== null && !boot?.partial) {
             this.v4CampaignFolders = bootFolders;
             this.relatedCampaignOptionsLoaded = true;
             return;

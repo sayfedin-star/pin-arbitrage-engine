@@ -162,11 +162,14 @@ export async function runPatchPostgresIdempotencyTests() {
 
 export async function runVerifyAcyclicDagGuardTests() {
   await withTempSyntheticRepo('pae-dag-clean-', {
+    'src/server.mjs': "import { runClean } from './clean.mjs';\nexport const serverTag = runClean;\n",
     'src/clean.mjs': [
       'export function runClean(sql, val) {',
       "  return sql`SELECT COALESCE(metadata, '{}'::jsonb), COALESCE(tags, '[]'::jsonb), ${val}`;",
-      '}'
+      '}',
+      'export function resetCleanForTest() {}'
     ].join('\n'),
+    'src/worker-used.mjs': 'export function edgeHelper() { return 1; }\n',
     'scripts/worker.mjs': [
       "import { runClean } from '../src/clean.mjs';",
       'export function exec(sql) {',
@@ -174,7 +177,13 @@ export async function runVerifyAcyclicDagGuardTests() {
       '  return [runClean(sql, { a: 1 }), q];',
       '}'
     ].join('\n'),
-    'tests/worker.test.mjs': "import { exec } from '../scripts/worker.mjs';\nvoid exec;\n"
+    'scripts/instabox/cli.mjs': 'export function runInstaboxCli() { return 0; }\n',
+    'workers/wake-shield/src/index.mjs': [
+      "import { edgeHelper } from '../../../src/worker-used.mjs';",
+      'export default { fetch() { return edgeHelper(); } };',
+      'export class HibernationGuard {}'
+    ].join('\n'),
+    'tests/worker.test.mjs': "import { exec } from '../scripts/worker.mjs';\nimport { resetCleanForTest } from '../src/clean.mjs';\nvoid [exec, resetCleanForTest];\n"
   }, async (rootDir) => {
     const report = verifyAcyclicModuleDag(rootDir);
     assert.equal(report.ok, true);
@@ -182,13 +191,22 @@ export async function runVerifyAcyclicDagGuardTests() {
     assert.equal(report.totalDeadExportCount, 0);
   });
 
-  await withTempSyntheticRepo('pae-dag-script-dead-', {
-    'scripts/dead-script.mjs': 'export function unusedScriptExport() { return 1; }\n'
+  await withTempSyntheticRepo('pae-dag-strict-dead-', {
+    'src/test-only-helper.mjs': 'export function onlyImportedInTest() { return 1; }\n',
+    'scripts/lib/dead-helper.mjs': 'export function unusedLibExport() { return 2; }\n',
+    '.github/actions/setup-db-bridge/helper.mjs': 'export const unusedActionConst = 3;\n',
+    'tests/dead-usage.test.mjs': [
+      "import { onlyImportedInTest } from '../src/test-only-helper.mjs';",
+      "import { unusedLibExport } from '../scripts/lib/dead-helper.mjs';",
+      'void [onlyImportedInTest, unusedLibExport];'
+    ].join('\n')
   }, async (rootDir) => {
     const report = verifyAcyclicModuleDag(rootDir);
     assert.equal(report.ok, false);
-    assert.equal(report.totalDeadExportCount, 1);
-    assert.ok(report.deadExports.some((e) => e.file === 'scripts/dead-script.mjs' && e.exports.includes('unusedScriptExport')));
+    assert.equal(report.totalDeadExportCount, 3);
+    assert.ok(report.deadExports.some((e) => e.file === 'src/test-only-helper.mjs' && e.exports.includes('onlyImportedInTest')));
+    assert.ok(report.deadExports.some((e) => e.file === 'scripts/lib/dead-helper.mjs' && e.exports.includes('unusedLibExport')));
+    assert.ok(report.deadExports.some((e) => e.file === '.github/actions/setup-db-bridge/helper.mjs' && e.exports.includes('unusedActionConst')));
   });
 
   await withTempSyntheticRepo('pae-dag-bad-', {

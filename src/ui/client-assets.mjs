@@ -289,7 +289,7 @@ const ASSET_PROVIDERS = new Map([
 
 const assetCache = new Map();
 
-export const CLIENT_JS_ASSET_NAMES = Array.from(ASSET_PROVIDERS.keys());
+const CLIENT_JS_ASSET_NAMES = Array.from(ASSET_PROVIDERS.keys());
 
 /**
  * Lazily builds, validates (pure JS without `<script>` wrappers), hashes (SHA-256),

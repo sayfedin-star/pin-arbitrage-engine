@@ -13,10 +13,9 @@ import assert from 'node:assert/strict';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
-import { PINTEREST_CEILING_VALUE, sanitizeCeilingDelta, sanitizeStoredCeilingDelta } from '../src/core/pinterest/index.mjs';
+import { PINTEREST_CEILING_VALUE, sanitizeCeilingDelta, sanitizeStoredCeilingDelta } from '../src/core/pinterest/pin-metrics.mjs';
 import { invalidateWorkspaceCaches } from '../src/lib/cache-registry.mjs';
-import { getCampaignTaxonomyIntelligence } from '../src/modules/keywords/campaign-taxonomy-service.mjs';
-import { getKeywordTaxonomyIntelligence } from '../src/modules/keywords/keyword-taxonomy-service.mjs';
+import { getScopedTaxonomyIntelligence } from '../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
 import { getCompetitorDetail } from '../src/modules/creators/creator-detail-service.mjs';
 import { formatWatchlistListItem } from '../src/modules/workspaces/watchlist-formatter.mjs';
@@ -134,8 +133,8 @@ function countHierarchyNodes(roots) {
   return count;
 }
 
-describe('56A. P0 Fat-Breadcrumb 2,000-Term Campaign & Keyword Taxonomy Wire Budget (< 125 KiB)', () => {
-  it('keeps BOTH Campaign and Keyword Taxonomy responses strictly < 125 KiB with lean category_trees & explorer.rows', async () => {
+describe('56A. P0 Fat-Breadcrumb 2,000-Term Campaign & Keyword Taxonomy Wire Budget (< 65 KiB)', () => {
+  it('keeps BOTH Campaign and Keyword Taxonomy responses strictly < 65 KiB with dead wire payloads stripped', async () => {
     invalidateWorkspaceCaches(1);
     const { pinRows, trendsCacheRows, expansions } = buildFatBreadcrumbTaxonomyFixtures(2000);
     const sql = createMockSql((q) => {
@@ -151,33 +150,19 @@ describe('56A. P0 Fat-Breadcrumb 2,000-Term Campaign & Keyword Taxonomy Wire Bud
       return [];
     });
 
-    const campPayload = await getCampaignTaxonomyIntelligence(sql, 2, { workspaceId: 1, surface: 'all', refresh: true });
-    const kwPayload = await getKeywordTaxonomyIntelligence(sql, 23, { workspaceId: 1, surface: 'all', refresh: true });
+    const campPayload = await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: 2, workspaceId: 1, surface: 'all', refresh: true });
+    const kwPayload = await getScopedTaxonomyIntelligence(sql, { scope: 'keyword', keywordId: 23, workspaceId: 1, surface: 'all', refresh: true });
 
     for (const [label, payload] of [['campaign', campPayload], ['keyword', kwPayload]]) {
       const json = JSON.stringify(payload);
       const bytes = Buffer.byteLength(json, 'utf8');
-      assert.ok(bytes < 125 * 1024, `${label} 2,000-term fat-breadcrumb taxonomy (${(bytes / 1024).toFixed(2)} KiB) must stay strictly < 125 KiB`);
-      assert.equal(evaluateTaxonomyPayload(payload, bytes).pass, true, `${label} must pass live < 150 KiB evaluator`);
-
-      assert.ok(payload.category_trees.length > 0 && payload.category_trees.length <= 60);
-      for (const ct of payload.category_trees) {
-        assert.deepEqual(Object.keys(ct).sort(), ['annotation_count', 'category_tree', 'max_search_volume', 'pin_count', 'velocity_sum']);
-        assert.equal('category_tree_links' in ct, false);
-        assert.equal('sample_tags' in ct, false);
-      }
-
-      assert.equal(payload.explorer.rows.length, 25);
-      for (const row of payload.explorer.rows) {
-        assert.deepEqual(
-          Object.keys(row).sort(),
-          ['category_tree', 'daily_save_velocity', 'is_tracked_keyword', 'key', 'label', 'pin_count', 'search_volume', 'slug', 'source_type']
-        );
-        assert.equal('category_tree_links' in row, false);
-        assert.equal('display_links' in row, false);
-        assert.equal('surface_breakdown' in row, false);
-        assert.equal('tags' in row, false);
-      }
+      assert.ok(bytes < 65 * 1024, `${label} 2,000-term fat-breadcrumb taxonomy (${(bytes / 1024).toFixed(2)} KiB) must stay strictly < 65 KiB`);
+      assert.equal(evaluateTaxonomyPayload(payload, bytes).pass, true, `${label} must pass live wire evaluator`);
+      assert.equal('category_trees' in payload, false, `${label} must strip category_trees`);
+      assert.equal('explorer' in payload, false, `${label} must strip explorer`);
+      assert.equal(payload.tabs.arbitrage_gaps, undefined, `${label} must strip tabs.arbitrage_gaps`);
+      assert.equal(payload.tabs.unmapped_emerging, undefined, `${label} must strip tabs.unmapped_emerging`);
+      assert.equal(typeof payload.telemetry.zero_annotation_pins_count, 'number');
 
       const treeNodes = countHierarchyNodes(payload.tabs.hierarchy_tree.roots);
       assert.ok(treeNodes > 0 && treeNodes <= 120, `${label} hierarchy_tree nodes (${treeNodes}) must stay bounded <= 120`);
@@ -192,8 +177,8 @@ describe('56A. P0 Fat-Breadcrumb 2,000-Term Campaign & Keyword Taxonomy Wire Bud
       const rKw = await app.inject({ method: 'GET', url: '/api/keywords/23/taxonomy?surface=all', headers });
       assert.equal(rCamp.statusCode, 200);
       assert.equal(rKw.statusCode, 200);
-      assert.ok(Buffer.byteLength(rCamp.body, 'utf8') < 125 * 1024);
-      assert.ok(Buffer.byteLength(rKw.body, 'utf8') < 125 * 1024);
+      assert.ok(Buffer.byteLength(rCamp.body, 'utf8') < 65 * 1024);
+      assert.ok(Buffer.byteLength(rKw.body, 'utf8') < 65 * 1024);
     } finally {
       invalidateWorkspaceCaches(1);
       await app.close();

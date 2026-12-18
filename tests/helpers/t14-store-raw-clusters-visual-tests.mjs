@@ -14,7 +14,7 @@ import {
   createMockSql,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
-import { clearInterestVolumeCaches } from '../../src/modules/keywords/trends-interest.mjs';
+import { clearInterestVolumeCachesForTest } from '../../src/modules/keywords/trends-interest.mjs';
 import {
   WORKSPACES_FIXTURE,
   WS_HEADERS,
@@ -24,7 +24,7 @@ import {
 } from './t14-targets-and-immunity-tests.mjs';
 
 export async function runPhase4A10ClustersStoreRawTests() {
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
   let storedCluster = null;
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
@@ -155,7 +155,7 @@ export async function runPhase4A10ClustersStoreRawTests() {
 }
 
 export async function runPhase4A10VisualTrendsStoreRawTests() {
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
   const trendsCacheStore = new Map();
 
   const sql = createMockSql((q, vals) => {

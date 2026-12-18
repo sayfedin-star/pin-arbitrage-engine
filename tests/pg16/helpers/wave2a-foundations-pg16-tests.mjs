@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 
 import { jsonbParam } from '../../../src/db/client.mjs';
 import { buildWorkspaceCookieAad, encryptSecret } from '../../../src/lib/secret-crypto.mjs';
-import { _resetCacheEpochsForTest } from '../../../src/lib/cache-registry.mjs';
+import { _resetCacheEpochsForTest } from '../../../src/lib/cache-epochs.mjs';
 import { ingestPinsBatch } from '../../../src/modules/pins/repository.mjs';
 import { syncPinAcrossAllFourPillars } from '../../../src/modules/pins/four-pillar-sync.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../../../src/modules/pins/annotations-recheck.mjs';
@@ -21,7 +21,7 @@ import { fetchAndCacheDomainAge } from '../../../src/modules/domains/whois-resol
 import { fetchAndCacheDomainAdNetwork } from '../../../src/modules/domains/ad-network-fetcher.mjs';
 import { queryDomainsWithDossierSet, queryAllowedDomainsInWorkspace } from '../../../src/modules/domains/enrichment-scope-sql.mjs';
 import { setTrendsCacheEntry, setInterestTaxonomyCacheEntry, setInterestTaxonomyCacheBatch } from '../../../src/modules/keywords/trends-cache.mjs';
-import { getCampaignTaxonomyPins } from '../../../src/modules/keywords/campaign-taxonomy-service.mjs';
+import { getScopedTaxonomyPins } from '../../../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import { ensureFolderKeywordsLinkedTx } from '../../../src/modules/keywords/campaign-enrollment.mjs';
 import { listNewbornCandidates } from '../../../src/modules/newborn/queries-candidates.mjs';
 import { listCompetitors } from '../../../src/modules/creators/competitors-crud.mjs';
@@ -327,8 +327,8 @@ export async function runWave2aFoundationsPg16Tests(sql) {
       forbidSeqScanTables: ['universal_master_pins']
     });
 
-    const slugPins = await getCampaignTaxonomyPins(tx, folder.id, { workspaceId: ws.id, tags: ['one-pot-pasta'], mode: 'all', refresh: true });
-    const modPins = await getCampaignTaxonomyPins(tx, folder.id, { workspaceId: ws.id, tags: ['pasta'], mode: 'modifier', refresh: true });
+    const slugPins = await getScopedTaxonomyPins(tx, { scope: 'campaign', folderId: folder.id, workspaceId: ws.id, tags: ['one-pot-pasta'], mode: 'all', refresh: true });
+    const modPins = await getScopedTaxonomyPins(tx, { scope: 'campaign', folderId: folder.id, workspaceId: ws.id, tags: ['pasta'], mode: 'modifier', refresh: true });
     assert.deepEqual([slugPins.pins.map((p) => p.pin_id), modPins.pins.map((p) => p.pin_id)], [[pastaPin], [pastaPin]]);
   });
 

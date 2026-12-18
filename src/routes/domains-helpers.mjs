@@ -59,107 +59,6 @@ export const validateKeywordScope = (sql, rawKeywordId, numericWid) =>
   validateScopedEntityId(sql, rawKeywordId, numericWid, 'keyword_id', assertKeywordInWorkspace);
 
 /**
- * Resolves the exact set of normalized domains owned by `numericWid` across discovery-only V6 surfaces
- * (excludes third-party repins and full_sweep creator board catalogs; keeps explicit watchlist & pinned domains).
- */
-export async function queryAllowedDomainSet(sql, numericWid) {
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const runSafe = async (label, promise) => {
-    try {
-      return await promise;
-    } catch (err) {
-      console.warn(`[domains-route] ${label} query error:`, redactSecrets(err?.message || String(err)));
-      throw err;
-    }
-  };
-
-  const results = await Promise.all([
-    runSafe('workspace_watchlist', sql`
-      SELECT LOWER(TRIM(entity_key)) AS dom
-      FROM workspace_watchlist
-      WHERE workspace_id = ${numericWid} AND entity_type = 'domain' AND entity_key IS NOT NULL;
-    `),
-    runSafe('workspace_watchlist_pins', sql`
-      SELECT DISTINCT
-        CASE
-          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
-          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
-          ELSE NULL
-        END AS dom
-      FROM workspace_watchlist ww
-      JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
-      WHERE ww.workspace_id = ${numericWid} AND ww.entity_type = 'pin' AND ${livePinSql} AND ump.deleted_at IS NULL;
-    `),
-    runSafe('folder_pinned_domains', sql`
-      SELECT DISTINCT LOWER(TRIM(fpd.domain)) AS dom
-      FROM folder_pinned_domains fpd
-      JOIN keyword_folders kf ON kf.id = fpd.folder_id
-      WHERE kf.workspace_id = ${numericWid} AND fpd.domain IS NOT NULL;
-    `),
-    runSafe('campaign_tracked_pins', sql`
-      SELECT DISTINCT
-        CASE
-          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
-          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
-          ELSE NULL
-        END AS dom
-      FROM campaign_tracked_pins ctp
-      JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
-      WHERE ctp.workspace_id = ${numericWid} AND ctp.is_active = TRUE AND ${livePinSql} AND ump.deleted_at IS NULL;
-    `),
-    runSafe('keyword_serp_positions', sql`
-      SELECT DISTINCT
-        CASE
-          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
-          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
-          ELSE NULL
-        END AS dom
-      FROM keyword_serp_positions ksp
-      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE ksp.workspace_id = ${numericWid}
-        AND ${livePinSql}
-        AND ump.deleted_at IS NULL
-        AND (
-          EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${numericWid})
-          OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${numericWid} AND wk.keyword_id = ksp.keyword_id)
-        )
-        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${numericWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id);
-    `),
-    runSafe('workspace_newborn_pins', sql`
-      SELECT DISTINCT
-        CASE
-          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
-          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
-          ELSE NULL
-        END AS dom
-      FROM workspace_newborn_pins wnp
-      JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      WHERE wnp.workspace_id = ${numericWid} AND wnp.stage <> 'discarded' AND ${livePinSql} AND ump.deleted_at IS NULL;
-    `),
-    runSafe('workspace_creator_tracked_pins', sql`
-      SELECT DISTINCT
-        CASE
-          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
-          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
-          ELSE NULL
-        END AS dom
-      FROM workspace_creator_tracked_pins wctp
-      JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
-      WHERE wctp.workspace_id = ${numericWid} AND wctp.is_active = TRUE AND ${livePinSql} AND ump.deleted_at IS NULL;
-    `)
-  ]);
-
-  const allowed = new Set();
-  for (const list of results) {
-    for (const r of (list || [])) {
-      const d = normalizeDomainKey(r?.dom);
-      if (d) allowed.add(d);
-    }
-  }
-  return allowed;
-}
-
-/**
  * Single-query membership probe verifying whether `cleanDomain` belongs to `numericWid`
  * across all 7 discovery-only V6 surfaces (excludes creator full_sweep `competitor_board_pins`).
  */
@@ -241,7 +140,7 @@ export async function queryPinnedDomainSet(sql, numericWid, validatedFolderId) {
 
 export function buildEmptyDomainsResponse({ page, limit, workspaceId, workspaceScoped, pinnedScoped = false }) {
   return {
-    overview: { total_domains: 0, top5_monopoly_pct: 0, baby_giants_count: 0, multi_account_count: 0, avg_pins_per_url: null },
+    overview: { total_domains: 0, top5_monopoly_pct: 0, baby_giants_count: 0, avg_pins_per_url: null },
     domains: [],
     missing_age_domains: [],
     missing_ad_domains: [],

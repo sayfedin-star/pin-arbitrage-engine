@@ -42,7 +42,7 @@ export async function tripPinterestCircuitBreaker(
   breaker.trip(reason, cooldownMs);
 }
 
-export function resetPinterestCircuitBreaker(host = null) {
+export function resetPinterestCircuitBreakerForTest(host = null) {
   if (host) {
     getPinterestCircuitBreaker(host).reset();
     return;

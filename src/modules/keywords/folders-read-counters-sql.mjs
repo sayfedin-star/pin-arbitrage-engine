@@ -131,7 +131,6 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
         COUNT(*) FILTER (WHERE raw_has_active OR raw_has_vault OR has_tracked)::int AS unique_pins_count,
         COUNT(*) FILTER (WHERE has_active)::int AS active_pins_count,
         COUNT(*) FILTER (WHERE NOT has_active AND (raw_has_vault OR raw_has_active))::int AS vault_pins_count,
-        COUNT(*) FILTER (WHERE NOT raw_has_active AND NOT raw_has_vault AND has_tracked)::int AS tracked_only_pins_count,
         COUNT(*) FILTER (WHERE is_newborn_inbox)::int AS newborn_inbox_count
       FROM folder_pins
       GROUP BY folder_id
@@ -210,7 +209,6 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
         COALESCE(pc.unique_pins_count, 0)::int AS unique_pins_count,
         COALESCE(pc.active_pins_count, 0)::int AS active_pins_count,
         COALESCE(pc.vault_pins_count, 0)::int AS vault_pins_count,
-        COALESCE(pc.tracked_only_pins_count, 0)::int AS tracked_only_pins_count,
         COALESCE(pc.newborn_inbox_count, 0)::int AS newborn_inbox_count,
         COALESCE(dc.domain_count, 0)::int AS domain_count,
         COALESCE(dcc.discovered_creator_count, 0)::int AS discovered_creator_count,

@@ -36,20 +36,31 @@ export function getEdgePrefixesForScope(scope) {
   return EDGE_SCOPE_PREFIX_ALIASES[clean] || [clean];
 }
 
-export function expandCanonicalDependentScopes(scopes, { folderScoped = false } = {}) {
+export function expandCanonicalDependentScopes(scopes, { folderScoped = false, keywordScoped = false } = {}) {
   const out = new Set();
   if (!scopes) return out;
-  for (const raw of scopes) {
-    const clean = String(raw || '').trim().toLowerCase();
-    if (!clean) continue;
+  const queue = [];
+  const enqueue = (scope) => {
+    const clean = String(scope || '').trim().toLowerCase();
+    if (!clean || out.has(clean)) return;
     out.add(clean);
+    queue.push(clean);
+  };
+  const input = typeof scopes === 'string' ? scopes.split(',') : scopes;
+  for (const raw of input) enqueue(raw);
+  for (let i = 0; i < queue.length; i += 1) {
+    const clean = queue[i];
     const deps = DIRECT_CANONICAL_DEPENDENTS[clean];
-    if (deps) for (const d of deps) out.add(d);
-    if (!folderScoped && (clean === 'keywords' || clean === 'folders')) out.add('taxonomy');
+    if (deps) {
+      for (const d of deps) enqueue(d);
+    }
+    if (!folderScoped && !keywordScoped && (clean === 'keywords' || clean === 'folders')) {
+      enqueue('taxonomy');
+    }
   }
   for (const entityScope of SEARCH_ENTITY_SCOPES) {
     if (out.has(entityScope)) {
-      out.add('search');
+      enqueue('search');
       break;
     }
   }

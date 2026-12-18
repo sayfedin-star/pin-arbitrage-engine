@@ -12,8 +12,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  persistSerpTransaction,
-  stageSerpNewbornDualCapture as reExportedStageCapture
+  persistSerpTransaction
 } from '../src/modules/keywords/serp-crawler-post.mjs';
 import { stageSerpNewbornDualCapture } from '../src/modules/keywords/serp-newborn-capture.mjs';
 import { persistGuestSerpAndUnresolvedTx } from '../src/modules/keywords/serp-guest-store.mjs';
@@ -48,8 +47,8 @@ const TWO_WORKSPACES = [
 ];
 
 describe('44.1 Phase 3 Objective 3: 24h UTC-Day SERP Rank Delta Guard (All 4 ON CONFLICT Sites)', () => {
-  it('re-exports stageSerpNewbornDualCapture cleanly and guards Site 1 (Auth), Sites 2 & 3 (Guest/Unresolved) & Site 4 (Batch)', async () => {
-    assert.equal(reExportedStageCapture, stageSerpNewbornDualCapture);
+  it('guards Site 1 (Auth), Sites 2 & 3 (Guest/Unresolved) & Site 4 (Batch)', async () => {
+    assert.equal(typeof stageSerpNewbornDualCapture, 'function');
 
     // Site 1: persistSerpTransaction Auth ON CONFLICT guard
     const authSql = createMockSql(() => []);

@@ -21,7 +21,6 @@ import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mj
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import { createWorkspace } from '../../../src/modules/workspaces/context.mjs';
 import {
-  listDomainsIntelligence,
   listDomainsIntelligenceFast
 } from '../../../src/modules/domains/rollup-leaderboard-service.mjs';
 import {
@@ -131,7 +130,7 @@ async function testTrack2DomainNumericFilters(tx) {
     VALUES ('998877665501', 'CTE Pin', 'cte-domain.com', 'cte-domain.com', 'https://cte-domain.com/p1', 1500);
   `;
   await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws.id}, ${kw.id}, '998877665501', 2, FALSE);`;
-  const cteRes = await listDomainsIntelligence(tx, { workspaceId: ws.id, minSaves: 1000 });
+  const cteRes = await listDomainsIntelligenceFast(tx, { workspaceId: ws.id, minSaves: 1000, pillar: 'serp', allowBackgroundRefresh: false });
   assert.deepEqual(cteRes.domains.map((d) => d.domain), ['cte-domain.com']);
 }
 

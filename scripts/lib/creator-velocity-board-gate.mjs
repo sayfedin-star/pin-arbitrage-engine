@@ -18,7 +18,7 @@ import { sleep, randomJitterMs } from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 
-export async function filterOwnerLockedNightlyBoardTargets(targetSql, targetIds = [], { workspaceId = null } = {}) {
+async function filterOwnerLockedNightlyBoardTargets(targetSql, targetIds = [], { workspaceId = null } = {}) {
   const cleanIds = [...new Set(
     (Array.isArray(targetIds) ? targetIds : [])
       .map((id) => Number(id))

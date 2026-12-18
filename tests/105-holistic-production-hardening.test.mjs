@@ -12,16 +12,15 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 
-import { WS_OPCODE, WS_CLOSE_CODE, WS_PARSER_SHRINK_THRESHOLD_BYTES, WsFrameParser as DirectWsFrameParser } from '../src/lib/ws-frame-parser.mjs';
+import { WS_OPCODE, WS_CLOSE_CODE, WsFrameParser as DirectWsFrameParser } from '../src/lib/ws-frame-parser.mjs';
 import { WS_HEARTBEAT_INTERVAL_MS, WS_HEARTBEAT_TIMEOUT_MS, encodeWsFrame, encodeWsCloseFrame, WsFrameParser } from '../src/lib/ws-frame-codec.mjs';
-import { DEFAULT_SERVER_PING_INTERVAL_MS, DEFAULT_SERVER_WATCHDOG_MS } from '../src/http/db-ws-bridge.mjs';
 import { createDbWsTunnelServer, redactTunnelSecrets } from '../scripts/lib/db-ws-tunnel-client.mjs';
-import { createSqlClient, resolveSqlSslOption } from '../src/db/client.mjs';
+import { createSqlClient } from '../src/db/client.mjs';
 import { redactCredentialSecrets, redactText } from '../src/lib/ci-redaction.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { validateWorkflowChoiceInputs } from '../src/http/github-workflow.mjs';
-import { FANOUT_COALESCE_WINDOW_MS, executePostCrawlFanout, _resetFanoutBurstWindowForTest } from '../src/modules/fanout/post-crawl-fanout.mjs';
-import { _resetCacheEpochsForTest } from '../src/lib/cache-registry.mjs';
+import { executePostCrawlFanout, _resetFanoutBurstWindowForTest } from '../src/modules/fanout/post-crawl-fanout.mjs';
+import { _resetCacheEpochsForTest } from '../src/lib/cache-epochs.mjs';
 import { inspectStaticImportClosure } from '../scripts/lib/dag-file-hygiene.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import { startMockPgWireServer, sendRawUpgradeRequest, roundTripTcpBytes } from './helpers/ws-db-bridge-test-helpers.mjs';
@@ -30,10 +29,11 @@ const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex');
 const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
 const mkDeferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
+const WS_SHRINK_CAP_BYTES = 65_536;
+
 describe('105A. Mid-Chunk WebSocket Backpressure Pause/Resume & 64 KiB Buffer Shrinking', () => {
   it('pauses mid-chunk on onData()===false without dropping or double-unmasking frames and resumes FIFO on drain', () => {
     assert.equal(WsFrameParser, DirectWsFrameParser);
-    assert.equal(WS_PARSER_SHRINK_THRESHOLD_BYTES, 65_536);
 
     const payloads = Array.from({ length: 6 }, (_, i) => randomBytes(1024 + i * 257));
     const chunkA = Buffer.concat([
@@ -88,7 +88,7 @@ describe('105A. Mid-Chunk WebSocket Backpressure Pause/Resume & 64 KiB Buffer Sh
     const parser = new WsFrameParser({ expectMasked: true, onData: (b) => { out.push(b); } });
 
     parser.feed(bigFrame.subarray(0, 70_000));
-    assert.ok(parser.buf.length > WS_PARSER_SHRINK_THRESHOLD_BYTES);
+    assert.ok(parser.buf.length > WS_SHRINK_CAP_BYTES);
     parser.feed(bigFrame.subarray(70_000));
     assert.deepEqual([out.length, sha256Hex(out[0]), parser.buf.length], [1, sha256Hex(bigPayload), 0]);
 
@@ -105,7 +105,7 @@ describe('105A. Mid-Chunk WebSocket Backpressure Pause/Resume & 64 KiB Buffer Sh
       onData(b) { resumedOut.push(b); return resumedOut.length > 1; }
     });
     assert.equal(pausedParser.feed(coalesced), false);
-    assert.ok(pausedParser.buf.length > WS_PARSER_SHRINK_THRESHOLD_BYTES);
+    assert.ok(pausedParser.buf.length > WS_SHRINK_CAP_BYTES);
     assert.equal(pausedParser.resume(), true);
     assert.deepEqual([resumedOut.length, sha256Hex(Buffer.concat(resumedOut)), pausedParser.buf.length], [
       3, sha256Hex(Buffer.concat([p1, p2, p3])), 0
@@ -136,10 +136,7 @@ describe('105A. Mid-Chunk WebSocket Backpressure Pause/Resume & 64 KiB Buffer Sh
 
 describe('105B. Server-Side 25s RFC 6455 Ping Heartbeat & 45s Dead-Peer Reaping', () => {
   it('defaults to 25s Ping + 45s watchdog, keeps Pong-responding idle tunnels alive, and reaps dead peers promptly', async () => {
-    assert.deepEqual(
-      [DEFAULT_SERVER_PING_INTERVAL_MS, DEFAULT_SERVER_WATCHDOG_MS, WS_HEARTBEAT_INTERVAL_MS, WS_HEARTBEAT_TIMEOUT_MS],
-      [25_000, 45_000, 25_000, 45_000]
-    );
+    assert.deepEqual([WS_HEARTBEAT_INTERVAL_MS, WS_HEARTBEAT_TIMEOUT_MS], [25_000, 45_000]);
 
     const mockPg = await startMockPgWireServer();
     const app = makeTestApp({
@@ -197,42 +194,28 @@ describe('105B. Server-Side 25s RFC 6455 Ping Heartbeat & 45s Dead-Peer Reaping'
 
 describe('105C. Non-Loopback PostgreSQL TLS Guard & Comprehensive Secret Redaction', () => {
   it('enforces TLS require on non-loopback PostgreSQL hosts while honoring sslmode=disable, explicit SSL, and loopback exemption', async () => {
-    assert.deepEqual([
-      resolveSqlSslOption('postgres://u:p@db.internal.example:5432/pae'),
-      resolveSqlSslOption('postgres://u:p@10.0.0.5:5432/pae'),
-      resolveSqlSslOption('postgres://u:p@[2001:db8::1]:5432/pae'),
-      resolveSqlSslOption('postgres://u:p@127.0.0.1:5432,db.internal.example:5432/pae'),
-      resolveSqlSslOption('postgres://u:p@db.internal.example:5432/pae?sslmode=disable'),
-      resolveSqlSslOption('postgres://u:p@db.internal.example:5432/pae?SSLMODE=DISABLE'),
-      resolveSqlSslOption('postgres://u:p@db.internal.example:5432/pae?ssl=false'),
-      resolveSqlSslOption('postgres://u:p@db.internal.example:5432/pae', { ssl: false }),
-      resolveSqlSslOption('postgres://u:p@db.internal.example:5432/pae', { ssl: 'verify-full' }),
-      resolveSqlSslOption('postgres://u:p@127.0.0.1:5432/pae'),
-      resolveSqlSslOption('postgres://u:p@127.10.20.30:5432/pae'),
-      resolveSqlSslOption('postgres://u:p@localhost:5432/pae'),
-      resolveSqlSslOption('postgres://u:p@[::1]:5432/pae'),
-      resolveSqlSslOption('postgres://u:p@[::ffff:127.0.0.1]:5432/pae')
-    ], [
-      'require', 'require', 'require', 'require',
-      false, false, false, false, 'verify-full',
-      undefined, undefined, undefined, undefined, undefined
-    ]);
-
     const clients = [
       createSqlClient('postgres://u:p@db.internal.example:5432/pae', { max: 1 }),
       createSqlClient('postgres://u:p@10.0.0.5:5432/pae', { max: 1 }),
+      createSqlClient('postgres://u:p@[2001:db8::1]:5432/pae', { max: 1 }),
+      createSqlClient('postgres://u:p@127.0.0.1:5432,db.internal.example:5432/pae', { max: 1 }),
       createSqlClient('postgres://u:p@db.internal.example:5432/pae?sslmode=disable', { max: 1 }),
+      createSqlClient('postgres://u:p@db.internal.example:5432/pae?SSLMODE=DISABLE', { max: 1 }),
+      createSqlClient('postgres://u:p@db.internal.example:5432/pae?ssl=false', { max: 1 }),
       createSqlClient('postgres://u:p@db.internal.example:5432/pae?sslmode=verify-full', { max: 1 }),
       createSqlClient('postgres://u:p@db.internal.example:5432/pae', { max: 1, ssl: false }),
+      createSqlClient('postgres://u:p@db.internal.example:5432/pae', { max: 1, ssl: 'verify-full' }),
       createSqlClient('postgres://u:p@db.internal.example:5432/pae', { max: 1, ssl: { rejectUnauthorized: true } }),
       createSqlClient('postgres://u:p@127.0.0.1:5432/pae', { max: 1 }),
+      createSqlClient('postgres://u:p@127.10.20.30:5432/pae', { max: 1 }),
       createSqlClient('postgres://u:p@localhost:5432/pae', { max: 1 }),
-      createSqlClient('postgres://u:p@[::1]:5432/pae', { max: 1 })
+      createSqlClient('postgres://u:p@[::1]:5432/pae', { max: 1 }),
+      createSqlClient('postgres://u:p@[::ffff:127.0.0.1]:5432/pae', { max: 1 })
     ];
     try {
       assert.deepEqual(
         clients.map((c) => c.options.ssl),
-        ['require', 'require', false, 'verify-full', false, { rejectUnauthorized: true }, false, false, false]
+        ['require', 'require', 'require', 'require', false, false, false, 'verify-full', false, 'verify-full', { rejectUnauthorized: true }, false, false, false, false, false]
       );
     } finally {
       await Promise.all(clients.map((c) => c.end({ timeout: 1 }).catch(() => {})));
@@ -310,7 +293,7 @@ describe('105D. Unified Global All-Workspace Post-Crawl Fanout Coalescing', () =
 
     const globalRes = await executePostCrawlFanout({
       sql: activeWsSql, env: ghEnv, workspaceId: null, folderId: null, keywordId: null,
-      source: 'keyword_fleet', nowFn: () => clockMs, coalesceWindowMs: FANOUT_COALESCE_WINDOW_MS,
+      source: 'keyword_fleet', nowFn: () => clockMs,
       dispatchWorkflowFn: async (_env, opts) => { dispatches.push(opts); return { ok: true, status: 204 }; },
       probes: {
         creators: async (_sql, { workspaceId }) => {

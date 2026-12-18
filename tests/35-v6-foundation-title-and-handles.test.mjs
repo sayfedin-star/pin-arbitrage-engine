@@ -23,7 +23,6 @@ import {
   normalizePinterestUsername
 } from '../src/domain/normalizers.mjs';
 import {
-  PIN_TITLE_TIERS,
   isAiVisionCaptionTitle,
   cleanPinTitleCandidate,
   extractAuthenticPinTitle
@@ -85,7 +84,7 @@ describe('35. V6 Foundation — L0 Pin Title Engine & Slim Metadata Preservation
 
     const unicodeRes = extractAuthenticPinTitle({ pin_id: '1094937728191237429', title: unicodeTitle });
     assert.equal(unicodeRes.title, unicodeTitle, 'Stylized Unicode title must be preserved byte-for-byte');
-    assert.equal(unicodeRes.title_tier, PIN_TITLE_TIERS.EXPLICIT_TITLE);
+    assert.equal(unicodeRes.title_tier, 5);
     assert.equal(unicodeRes.source, 'title');
 
     const ocrRes = extractAuthenticPinTitle({
@@ -94,7 +93,7 @@ describe('35. V6 Foundation — L0 Pin Title Engine & Slim Metadata Preservation
       ocr_text: 'christmas punch recipe with 2 cups orange juice and cranberry juice'
     });
     assert.equal(ocrRes.title, 'christmas punch recipe with 2 cups orange juice and cranberry juice');
-    assert.equal(ocrRes.title_tier, PIN_TITLE_TIERS.OCR_OR_DESC_HEADLINE);
+    assert.equal(ocrRes.title_tier, 2);
     assert.equal(ocrRes.source, 'ocr_text');
   });
 
@@ -126,7 +125,7 @@ describe('35. V6 Foundation — L0 Pin Title Engine & Slim Metadata Preservation
       metadata: { seo_title: 'Creamy Garlic Parmesan Pasta | TastyBlog' }
     });
     assert.equal(t4.title, 'Creamy Garlic Parmesan Pasta');
-    assert.equal(t4.title_tier, PIN_TITLE_TIERS.RICH_OR_SEO_TITLE);
+    assert.equal(t4.title_tier, 4);
     assert.equal(t4.source, 'seo_title');
 
     const t3 = extractAuthenticPinTitle({
@@ -134,7 +133,7 @@ describe('35. V6 Foundation — L0 Pin Title Engine & Slim Metadata Preservation
       rss_title: '25 Easy Summer Salads | Pinterest'
     });
     assert.equal(t3.title, '25 Easy Summer Salads');
-    assert.equal(t3.title_tier, PIN_TITLE_TIERS.RSS_OR_HTML_TITLE);
+    assert.equal(t3.title_tier, 3);
     assert.equal(t3.source, 'rss_title');
     assert.equal(t3.auto_alt_text, 'a poster with text about summer salads');
 
@@ -144,7 +143,7 @@ describe('35. V6 Foundation — L0 Pin Title Engine & Slim Metadata Preservation
       destination_url: 'https://example.com/recipes/crispy-garlic-potatoes/'
     });
     assert.equal(t1Slug.title, 'Crispy Garlic Potatoes');
-    assert.equal(t1Slug.title_tier, PIN_TITLE_TIERS.SLUG_OR_TAGS);
+    assert.equal(t1Slug.title_tier, 1);
     assert.equal(t1Slug.source, 'url_slug');
 
     const t1Tags = extractAuthenticPinTitle(

@@ -17,8 +17,9 @@ import { jsonbParam } from '../../db/client.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry, isPgProgrammingError } from './trends-cache.mjs';
 import { persistInterestExpansions, persistTrendsExpansions } from './expansion-engine.mjs';
 import { buildCanonicalTaxonomyChain } from './taxonomy-service.mjs';
+import { PINTEREST_FANOUT_CONCURRENCY } from './trends-related-interests.mjs';
 import {
-  PINTEREST_FANOUT_CONCURRENCY, normalizeTrendCountry, clearInterestVolumeCaches,
+  normalizeTrendCountry,
   fetchPinterestInterestVolume, fetchKeywordRelatedInterests, fetchPinterestTrendsCollage
 } from './trends-interest.mjs';
 import {
@@ -28,7 +29,7 @@ import {
 } from './trends-popular-pins.mjs';
 
 export {
-  PINTEREST_FANOUT_CONCURRENCY, normalizeTrendCountry, clearInterestVolumeCaches,
+  normalizeTrendCountry,
   fetchPinterestInterestVolume, fetchKeywordRelatedInterests,
   fetchPinterestTrendsPopularPins
 };

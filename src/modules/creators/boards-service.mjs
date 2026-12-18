@@ -10,14 +10,14 @@ import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { decodeWireBoardVase, decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
-import { getCompetitorBoards, recomputeBoardTotalsAndGains } from './boards-read-and-detail.mjs';
+import { getCompetitorBoards } from './boards-read-and-detail.mjs';
 import { getOrSyncBoardDetail } from './boards-detail.mjs';
 import {
   syncCompetitorBoardPins,
   syncAllCompetitorBoardPins as runAllCompetitorBoardPins
 } from './boards-pins-sync.mjs';
 
-export { getCompetitorBoards, getOrSyncBoardDetail, recomputeBoardTotalsAndGains, syncCompetitorBoardPins };
+export { getCompetitorBoards, getOrSyncBoardDetail, syncCompetitorBoardPins };
 
 /**
  * Sync boards for a creator from zero-cookie Pinterest `BoardsResource`.

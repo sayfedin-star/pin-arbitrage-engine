@@ -19,16 +19,16 @@ import { timingSafeEqualStr, resolveRuntimeEnvMode } from '../http/security-and-
 
 const BATCH_GLOBAL_SAVES_WINDOW_MS = 60_000;
 const BATCH_GLOBAL_SAVES_MAX_REQUESTS = 20;
-export const BATCH_GLOBAL_SAVES_MAX_KEYS = 2000;
+const BATCH_GLOBAL_SAVES_MAX_KEYS = 2000;
 const batchGlobalSavesRateStore = new Map();
 
 const md5Hex = (str) => crypto.createHash('md5').update(String(str)).digest('hex');
 
-export function _resetBatchGlobalSavesRateLimit() {
+export function _resetBatchGlobalSavesRateLimitForTest() {
   batchGlobalSavesRateStore.clear();
 }
 
-export function _getBatchGlobalSavesRateStoreStats() {
+export function _getBatchGlobalSavesRateStoreStatsForTest() {
   let maxBucketLength = 0;
   for (const timestamps of batchGlobalSavesRateStore.values()) {
     if (Array.isArray(timestamps) && timestamps.length > maxBucketLength) maxBucketLength = timestamps.length;

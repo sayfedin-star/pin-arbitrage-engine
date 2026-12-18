@@ -31,10 +31,8 @@ import {
 import { resolveEffectiveNewbornSettings } from '../../src/modules/newborn/settings.mjs';
 import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import { getSettingsPageHtml } from '../../src/ui/settings/index.mjs';
-import {
-  tripPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker
-} from '../../src/http/security-and-response.mjs';
+import { tripPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export async function runWave2BWatchlistAndSettingsTests() {
@@ -152,7 +150,7 @@ export async function runWave2BWatchlistAndSettingsTests() {
     assert.equal(cbRes.statusCode, 429, 'direct-mode watchlist sync with open www circuit breaker must return 429 (not 503)');
     assert.equal(cbRes.headers['x-circuit-breaker'], 'OPEN');
     assert.ok(Number(cbRes.headers['retry-after']) >= 1, '429 response must include Retry-After from remaining_seconds');
-    await resetPinterestCircuitBreaker(syncEnv, 'www');
+    await resetPinterestCircuitBreakerForTest('www');
 
     // Direct execution_mode with closed CB queues direct full sweep for paused creator without requiring GITHUB_PAT
     const directOnlyApp = makeTestApp({ sql: syncSql, env: {} });
@@ -172,7 +170,7 @@ export async function runWave2BWatchlistAndSettingsTests() {
       await directOnlyApp.close();
     }
   } finally {
-    await resetPinterestCircuitBreaker(syncEnv, 'www');
+    await resetPinterestCircuitBreakerForTest('www');
     await syncApp.close();
   }
 

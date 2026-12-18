@@ -19,7 +19,7 @@ import { FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.
 const SNOWFLAKE_RE = /^\d{10,30}$/;
 const TOMBSTONE_STATUS_SET = new Set(['archived_404', 'deleted_404', 'deleted_410']);
 
-export const TOMBSTONE_STRIP_METADATA_KEYS = Object.freeze([
+const TOMBSTONE_STRIP_METADATA_KEYS = Object.freeze([
   'visual_annotations', 'rich_metadata', 'story_pin_data', 'carousel_data', 'embed_data',
   'native_pin_stats', 'pin_join_annotations', 'shopping_data', 'videos', 'images', 'raw_pin'
 ]);

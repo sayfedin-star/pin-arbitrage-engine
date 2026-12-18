@@ -26,7 +26,8 @@ import { fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-
 import { computeWorkspaceZoneRoutingMode, normalizePinGraphRules } from '../src/modules/workspaces/settings-helpers.mjs';
 import { sanitizeFolderPinGraphRules } from '../src/modules/keywords/folders-crud-helpers.mjs';
 import { mergeCampaignPinGraphRules } from '../src/modules/related-pins/rule-evaluator.mjs';
-import { upsertCandidateGraphEdges, deduplicateAndSortCandidateEdges } from '../src/modules/related-pins/graph-writer.mjs';
+import { upsertCandidateGraphEdges } from '../src/modules/related-pins/graph-writer.mjs';
+import { deduplicateAndSortCandidateEdges } from '../src/modules/related-pins/graph-writer-normalize.mjs';
 import { parsePinCandidate } from '../scripts/lib/cluster-intel-parser.mjs';
 import { enrichCandidatesWithPinMetrics } from '../scripts/lib/cluster-intel-enrichment.mjs';
 import { evaluateStandaloneSeedDedup, finalizeCrawledSeedStaging } from '../scripts/lib/cluster-intel-staging.mjs';

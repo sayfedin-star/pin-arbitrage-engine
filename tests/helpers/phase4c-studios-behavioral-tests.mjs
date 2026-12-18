@@ -25,7 +25,7 @@ import { listWatchlist } from '../../src/modules/workspaces/watchlist-service.mj
 import { listCompetitorAccountPins } from '../../src/modules/creators/creator-pins-list.mjs';
 import { getTrackedPinsForCreator } from '../../src/modules/creators/tracked-pins-service.mjs';
 import { getTopDestinationUrlPins } from '../../src/modules/creators/creator-top-urls.mjs';
-import { resolveCreatorUrl, searchMultiEntityAutocomplete } from '../../src/modules/search/autocomplete-service.mjs';
+import { searchMultiEntityAutocomplete } from '../../src/modules/search/autocomplete-service.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 import {
   assertAlpineTemplateBindings,
@@ -374,11 +374,15 @@ export async function runPhase4CStudiosBehavioralTests() {
   const drillCall = topUrlPinsSql.calls.find((c) => c.sql.includes('WITH matched AS'));
   assert.ok(drillCall && drillCall.sql.includes("IN ('ecosystem', 'curators')"), 'top-urls/pins must honor ecosystem/curators scope');
 
-  assert.equal(resolveCreatorUrl(''), '/creators');
-  assert.equal(resolveCreatorUrl('radar'), '/creators/@radar');
-  const acSql = createMockSql((q) => (q.includes('FROM keyword_folders kf')
-    ? [{ id: 5, name: 'Chicken Dinner', color: '#475569', icon: 'folder', keyword_count: 3 }]
-    : []));
-  const acOut = await searchMultiEntityAutocomplete(acSql, { query: 'chicken', types: 'folders', workspaceId: 1 });
+  const acSql = createMockSql((q) => {
+    if (q.includes('FROM competitor_profiles')) {
+      return [{ id: 2, username: 'radar', display_name: 'Radar Creator', monthly_reach: 12000, follower_count: 800 }];
+    }
+    return q.includes('FROM keyword_folders kf')
+      ? [{ id: 5, name: 'Chicken Dinner', color: '#475569', icon: 'folder', keyword_count: 3 }]
+      : [];
+  });
+  const acOut = await searchMultiEntityAutocomplete(acSql, { query: 'radar', types: 'folders,creators', workspaceId: 1 });
   assert.equal(acOut.entities.folders[0]?.url, '/campaigns/5', 'Autocomplete campaigns must link to /campaigns/:id');
+  assert.equal(acOut.entities.creators[0]?.url, '/creators/@radar', 'Autocomplete creators must link to /creators/@username');
 }

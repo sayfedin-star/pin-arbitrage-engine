@@ -31,12 +31,11 @@ import {
 } from '../src/modules/keywords/trends-cache.mjs';
 import { fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-popular-pins.mjs';
 import {
-  clearInterestVolumeCaches,
+  clearInterestVolumeCachesForTest,
   fetchPinterestInterestVolume
 } from '../src/modules/keywords/trends-interest.mjs';
 import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
 import {
-  fetchFolderExistingPinCount,
   fetchKeywordExistingPinCount
 } from '../scripts/lib/keyword-fleet-dispatch-folder-queries.mjs';
 import {
@@ -237,13 +236,13 @@ describe('P1-07: Trends PG DB-Error Rethrow & Zero-Cookie Isolation', () => {
           const rPop = await app2.inject({
             method: 'GET', url: '/api/keywords/trends/popular-pins?term=cozy+decor&country=US', headers: WS_HEADERS(1)
           });
-          assert.equal(rPop.statusCode, 503, 'Transient PG error on term_images cache read must surface as 503 DB_UNAVAILABLE');
-          assert.equal(rPop.json().error, 'DB_UNAVAILABLE');
+          assert.equal(rPop.statusCode, 404, 'Retired GET /api/keywords/trends/popular-pins must return 404');
 
           const rTrends = await app2.inject({
             method: 'GET', url: '/api/keywords/trends?term=cozy+decor&country=US', headers: WS_HEADERS(1)
           });
           assert.equal(rTrends.statusCode, 503, 'Transient PG error on fallback popular-pins read in GET /api/keywords/trends must surface as 503');
+          assert.equal(rTrends.json().error, 'DB_UNAVAILABLE');
           assert.equal(getPopErrSql.calls.some((c) => /workspace_settings|workspace_keywords/i.test(c.sql)), false);
         }
       );
@@ -358,10 +357,9 @@ describe('P2-07: Keyword/Trends Helper Error Hygiene', () => {
     assert.equal(readWarns.length, 1);
     assert.equal(readWarns[0].includes('supersecret'), false, 'Warning must redact secrets');
 
-    await assert.rejects(() => fetchFolderExistingPinCount(transientSql, { folderId: 5, workspaceId: 1 }), /timeout connecting/);
     await assert.rejects(() => fetchKeywordExistingPinCount(transientSql, { keywordId: 7, workspaceId: 1 }), /timeout connecting/);
 
-    clearInterestVolumeCaches();
+    clearInterestVolumeCachesForTest();
     await withMockedGlobalFetch(
       async () => new Response(JSON.stringify({ resource_response: { data: {} } }), { status: 404 }),
       async () => {
@@ -372,7 +370,7 @@ describe('P2-07: Keyword/Trends Helper Error Hygiene', () => {
       }
     );
 
-    clearInterestVolumeCaches();
+    clearInterestVolumeCachesForTest();
     await withMockedGlobalFetch(
       async () => new Response(JSON.stringify({
         resource_response: {

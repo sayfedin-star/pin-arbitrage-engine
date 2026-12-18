@@ -20,7 +20,7 @@ export class SsrfBlockedError extends Error {
 
 // Separate IPv4 and IPv6 BlockLists so `::ffff:0:0/96` blocks all IPv4-mapped IPv6
 // literals without causing Node's BlockList.check(ipv4, 'ipv4') to reject public IPv4s.
-export const IPV4_BLOCKLIST = new net.BlockList();
+const IPV4_BLOCKLIST = new net.BlockList();
 IPV4_BLOCKLIST.addSubnet('0.0.0.0', 8, 'ipv4');         // "This" network (RFC 1122)
 IPV4_BLOCKLIST.addSubnet('10.0.0.0', 8, 'ipv4');        // Private-Use (RFC 1918)
 IPV4_BLOCKLIST.addSubnet('100.64.0.0', 10, 'ipv4');     // CGNAT Shared Space (RFC 6598)
@@ -37,7 +37,7 @@ IPV4_BLOCKLIST.addSubnet('203.0.113.0', 24, 'ipv4');    // TEST-NET-3 Documentat
 IPV4_BLOCKLIST.addSubnet('224.0.0.0', 4, 'ipv4');       // Multicast (RFC 5771)
 IPV4_BLOCKLIST.addSubnet('240.0.0.0', 4, 'ipv4');       // Reserved & Broadcast 255.255.255.255
 
-export const IPV6_BLOCKLIST = new net.BlockList();
+const IPV6_BLOCKLIST = new net.BlockList();
 IPV6_BLOCKLIST.addAddress('::', 'ipv6');                // Unspecified (RFC 4291)
 IPV6_BLOCKLIST.addAddress('::1', 'ipv6');               // Loopback (RFC 4291)
 IPV6_BLOCKLIST.addSubnet('::', 96, 'ipv6');             // Deprecated IPv4-compatible IPv6
@@ -92,7 +92,7 @@ export function normalizeHostLiteral(rawHost) {
  * Checks whether an IPv4 or IPv6 literal is private, loopback, link-local, CGNAT,
  * NAT64, 6to4, Teredo, IPv4-mapped IPv6, multicast, reserved, or malformed.
  */
-export function isBlockedIp(rawIp) {
+function isBlockedIp(rawIp) {
   if (!rawIp || typeof rawIp !== 'string') return true;
   const cleaned = rawIp.trim().replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
   if (!cleaned) return true;
@@ -110,7 +110,7 @@ export function isBlockedIp(rawIp) {
 /**
  * Checks whether a hostname is internal, single-label, or uses a blocked local/reserved TLD.
  */
-export function isBlockedHostname(rawHost) {
+function isBlockedHostname(rawHost) {
   const host = normalizeHostLiteral(rawHost);
   if (!host) return true;
 

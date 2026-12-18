@@ -13,20 +13,16 @@ import net from 'node:net';
 import path from 'node:path';
 
 import { computeWebSocketAcceptKey } from '../../src/lib/ws-frame-codec.mjs';
-import {
-  DB_BRIDGE_PATH,
-  isForbiddenBrowserUpgrade,
-  attachDbWsBridge
-} from '../../src/http/db-ws-bridge.mjs';
+import { attachDbWsBridge } from '../../src/http/db-ws-bridge.mjs';
 import {
   probePgWireHandshake,
   createDbWsTunnelServer,
-  isLoopbackHost,
   isLoopbackDatabaseUrl,
   parseDatabaseTarget,
-  resolveDbBridgeWsUrl,
   redactTunnelSecrets
 } from '../../scripts/lib/db-ws-tunnel-client.mjs';
+
+const DB_BRIDGE_PATH = '/api/internal/db-bridge';
 import { resolveTunnelTransportTier, runTunnelCliLauncher } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
 import { TEST_API_KEY, TEST_SHIELD_PIN, makeTestApp, readTempFileText, withTempSyntheticRepo } from './mock-harness.mjs';
 import { getEphemeralClosedPort, startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
@@ -49,14 +45,7 @@ function runZeroArgCli(scriptPath, extraEnv) {
 }
 
 export async function runBridgeHardeningRegressionTests() {
-  // Mixed-case Origin / Sec-Fetch guard parity
-  assert.equal(isForbiddenBrowserUpgrade({ headers: { origin: 'https://a.test' } }), true);
-  assert.equal(isForbiddenBrowserUpgrade({ headers: { Origin: 'https://evil.example' } }), true);
-  assert.equal(isForbiddenBrowserUpgrade({ headers: { ORIGIN: 'https://evil.example' } }), true);
-  assert.equal(isForbiddenBrowserUpgrade({ headers: { 'Sec-Fetch-Mode': 'websocket' } }), true);
-  assert.equal(isForbiddenBrowserUpgrade({ headers: { 'x-api-key': TEST_API_KEY } }), false);
-
-  // Socket error-listener regression: early rejectUpgrade & failPreUpgrade EPIPE must never throw uncaught error
+  // Socket error-listener & Origin/Sec-Fetch upgrade rejection behavior via attachDbWsBridge
   const fakeSrv = new EventEmitter();
   const deadErrPort = await getEphemeralClosedPort();
   const bridgeCtrl = attachDbWsBridge(fakeSrv, {
@@ -68,11 +57,21 @@ export async function runBridgeHardeningRegressionTests() {
     const s = new EventEmitter();
     s.destroyed = false;
     s.writable = true;
+    s.written = '';
     s.pause = () => s;
     s.destroy = () => { s.destroyed = true; s.emit('close'); };
-    s.end = (_d, cb) => { s.emit('error', Object.assign(new Error('EPIPE'), { code: 'EPIPE' })); cb?.(); };
+    s.end = (d, cb) => { if (d) s.written += String(d); s.emit('error', Object.assign(new Error('EPIPE'), { code: 'EPIPE' })); cb?.(); };
     return s;
   };
+  for (const badHeaders of [
+    { origin: 'https://a.test', 'x-api-key': TEST_API_KEY },
+    { Origin: 'https://evil.example', 'x-api-key': TEST_API_KEY },
+    { 'Sec-Fetch-Mode': 'websocket', 'x-api-key': TEST_API_KEY }
+  ]) {
+    const sBrowser = makeFakeSock();
+    fakeSrv.emit('upgrade', { method: 'GET', url: DB_BRIDGE_PATH, headers: badHeaders }, sBrowser, Buffer.alloc(0));
+    assert.ok(sBrowser.written.includes('403') || sBrowser.destroyed, 'Browser Origin / Sec-Fetch upgrade must be rejected');
+  }
   const sEarly = makeFakeSock();
   assert.doesNotThrow(() => fakeSrv.emit('upgrade', { method: 'GET', url: DB_BRIDGE_PATH, headers: {} }, sEarly, Buffer.alloc(0)));
   assert.ok(sEarly.listenerCount('error') >= 1);
@@ -121,16 +120,13 @@ export async function runBridgeHardeningRegressionTests() {
 }
 
 export async function runTunnelTierColdBootAndCliTests() {
-  assert.deepEqual(
-    ['127.0.0.1', '127.10.20.30', 'localhost', '::1', '[::1]', 'db.example.com'].map((h) => isLoopbackHost(h)),
-    [true, true, true, true, true, false]
-  );
   assert.equal(isLoopbackDatabaseUrl('postgresql://u:p@127.0.0.1:5432/db'), true);
+  assert.equal(isLoopbackDatabaseUrl('postgresql://u:p@127.10.20.30:5432/db'), true);
+  assert.equal(isLoopbackDatabaseUrl('postgresql://u:p@localhost:5432/db'), true);
   assert.equal(isLoopbackDatabaseUrl('postgresql://u:p@[::1]:5432/db'), true);
   assert.equal(isLoopbackDatabaseUrl('postgresql://u:p@db.internal.example:5432/db'), false);
   assert.equal(isLoopbackDatabaseUrl(''), false);
   assert.deepEqual(parseDatabaseTarget('postgresql://u:p@127.0.0.1:5544/db'), { host: '127.0.0.1', port: 5544 });
-  assert.equal(resolveDbBridgeWsUrl('https://app.hymum.com').useTls, true);
   assert.equal(redactTunnelSecrets('err postgresql://pg:supersecret@127.0.0.1:5432/db x-api-key=tok_999').includes('supersecret'), false);
 
   assert.equal(resolveTunnelTransportTier({ env: { CF_ACCESS_CLIENT_ID: 'id', CF_ACCESS_CLIENT_SECRET: 'sec' } }).tier, 'cf_access');

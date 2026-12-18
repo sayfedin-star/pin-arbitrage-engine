@@ -25,7 +25,6 @@ import {
 } from '../src/modules/keywords/folders-read.mjs';
 import { getFoldersForKeyword } from '../src/modules/keywords/folders-pruning.mjs';
 import {
-  expandNewbornSurfaceFilter,
   buildNewbornSurfaceWhereSql
 } from '../src/modules/newborn/queries-candidates-helpers.mjs';
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
@@ -201,39 +200,35 @@ describe('31. Stage A Backend — F-01a: Cross-Workspace Creator Count K2 Parity
 });
 
 describe('31. Stage A Backend — F-02: Shared Newborn Surface Group Expander', () => {
-  it('expands every canonical surface alias group safely and ignores empty/all/hostile inputs', () => {
+  it('expands every canonical surface alias group safely in buildNewbornSurfaceWhereSql and ignores empty/all/hostile inputs', () => {
+    const sql = createMockSql();
     const expectedBoards = ['boards', 'fresh_boards', 'board_more_ideas', 'board_feed'];
-    assert.deepEqual(expandNewbornSurfaceFilter('boards'), expectedBoards);
-    assert.deepEqual(expandNewbornSurfaceFilter('fresh_boards'), expectedBoards);
-    assert.deepEqual(expandNewbornSurfaceFilter('board_more_ideas'), expectedBoards);
-    assert.deepEqual(expandNewbornSurfaceFilter('  BOARDS  '), expectedBoards);
-
-    assert.deepEqual(expandNewbornSurfaceFilter('search'), ['search', 'pin_serp_capsules']);
-    assert.deepEqual(expandNewbornSurfaceFilter('pin_serp_capsules'), ['search', 'pin_serp_capsules']);
-    assert.deepEqual(expandNewbornSurfaceFilter('idea_page'), ['idea_page', 'ideas_feeds']);
-    assert.deepEqual(expandNewbornSurfaceFilter('ideas_feeds'), ['idea_page', 'ideas_feeds']);
-    assert.deepEqual(expandNewbornSurfaceFilter('related_pins'), ['related_pins', 'related_pin_snowball']);
-    assert.deepEqual(expandNewbornSurfaceFilter('related_pin_snowball'), ['related_pins', 'related_pin_snowball']);
-    assert.deepEqual(expandNewbornSurfaceFilter('trends'), ['trends', 'growing_trends']);
-    assert.deepEqual(expandNewbornSurfaceFilter('growing_trends'), ['trends', 'growing_trends']);
-
-    assert.deepEqual(expandNewbornSurfaceFilter('serp_dual_capture'), ['serp_dual_capture']);
-    assert.deepEqual(expandNewbornSurfaceFilter('board_feed'), ['board_feed']);
-    assert.deepEqual(expandNewbornSurfaceFilter('home_feed'), ['home_feed']);
-    assert.deepEqual(expandNewbornSurfaceFilter('zero_query_popular'), ['zero_query_popular']);
+    for (const alias of ['boards', 'fresh_boards', 'board_more_ideas', '  BOARDS  ']) {
+      assert.deepEqual(buildNewbornSurfaceWhereSql(sql, alias).values, [expectedBoards, expectedBoards]);
+    }
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'search').values[0], ['search', 'pin_serp_capsules']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'pin_serp_capsules').values[0], ['search', 'pin_serp_capsules']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'idea_page').values[0], ['idea_page', 'ideas_feeds']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'ideas_feeds').values[0], ['idea_page', 'ideas_feeds']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'related_pins').values[0], ['related_pins', 'related_pin_snowball']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'related_pin_snowball').values[0], ['related_pins', 'related_pin_snowball']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'trends').values[0], ['trends', 'growing_trends']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'growing_trends').values[0], ['trends', 'growing_trends']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'serp_dual_capture').values[0], ['serp_dual_capture']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'board_feed').values[0], ['board_feed']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'home_feed').values[0], ['home_feed']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'zero_query_popular').values[0], ['zero_query_popular']);
 
     // Empty, 'all', and hostile non-primitive inputs
     for (const empty of [null, undefined, '', '   ', 'all', 'ALL', {}, [], true]) {
-      assert.deepEqual(expandNewbornSurfaceFilter(empty), []);
+      const f = buildNewbornSurfaceWhereSql(sql, empty);
+      assert.equal(f.text.trim(), 'TRUE');
+      assert.deepEqual(f.values, []);
     }
-    // Prototype-key safety & immutability
-    assert.deepEqual(expandNewbornSurfaceFilter('toString'), ['tostring']);
-    assert.deepEqual(expandNewbornSurfaceFilter('constructor'), ['constructor']);
-    assert.deepEqual(expandNewbornSurfaceFilter('__proto__'), ['__proto__']);
-
-    const mutated = expandNewbornSurfaceFilter('boards');
-    mutated.push('injected');
-    assert.deepEqual(expandNewbornSurfaceFilter('boards'), expectedBoards);
+    // Prototype-key safety
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'toString').values[0], ['tostring']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, 'constructor').values[0], ['constructor']);
+    assert.deepEqual(buildNewbornSurfaceWhereSql(sql, '__proto__').values[0], ['__proto__']);
   });
 
   it('builds parameterized ANY + ?| SQL predicates with optional nrc run alias', () => {
