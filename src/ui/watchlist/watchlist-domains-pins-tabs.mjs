@@ -215,11 +215,23 @@ export function renderWatchlistPinsTabHtml() {
                                     x-text="item.pin_deleted_at ? ('Removed · 404 · ' + formatShortDate(item.pin_deleted_at)) : 'Removed · 404'"></span>
                             </template>
                           </div>
-                          <div class="text-[11px] font-mono pae-muted" x-text="item.entity_key"></div>
+                          <div class="flex items-center gap-1.5 flex-wrap text-[11px] font-mono pae-muted">
+                            <span x-text="item.entity_key"></span>
+                            <template x-if="item.pin_creation_method || item.creation_method">
+                              <span class="pae-badge py-0.25 text-[9px] font-sans" x-text="formatPinCreationMethod(item.pin_creation_method || item.creation_method)"></span>
+                            </template>
+                          </div>
                         </div>
                       </div>
                     </td>
-                    <td class="px-3 py-2.5 font-mono pae-muted" x-text="item.pin_domain || 'Uploaded by user'"></td>
+                    <td class="px-3 py-2.5 font-mono">
+                      <template x-if="!isOrganicDomain(item.pin_domain)">
+                        <a :href="watchlistDomainHref(item.pin_domain)" class="pae-text hover:underline" x-text="item.pin_domain"></a>
+                      </template>
+                      <template x-if="isOrganicDomain(item.pin_domain)">
+                        <span class="pae-muted">Uploaded by user</span>
+                      </template>
+                    </td>
                     <td class="px-3 py-2.5 text-right pae-num font-semibold pae-text" x-text="item.pin_save_count == null ? '—' : formatWatchlistMetric(item.pin_save_count)"></td>
                     <td class="px-3 py-2.5 text-right pae-num text-slate-700 dark:text-slate-300" x-text="item.pin_repin_count == null ? '—' : formatWatchlistMetric(item.pin_repin_count)"></td>
                     <td class="px-3 py-2.5 text-right whitespace-nowrap">

@@ -195,15 +195,6 @@ export function getNewbornClientTrendsJs() {
           return null;
         },
 
-        formatTrendDeltaPct(val) {
-          const fmt = (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatTrendDeltaPct === 'function')
-            ? window.PAEFormatters.formatTrendDeltaPct
-            : ((typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatTrendDeltaPct === 'function')
-              ? window.PAE.formatTrendDeltaPct
-              : null);
-          return fmt ? fmt(val) : '—';
-        },
-
         async loadTrendsFeed() {
           if (this.isLoadingTrendsFeed) return;
           const seq = ++this._trendsFeedSeq;

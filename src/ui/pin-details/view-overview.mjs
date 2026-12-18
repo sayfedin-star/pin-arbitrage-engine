@@ -15,29 +15,13 @@ export function getPinDetailsOverviewHtml() {
       <!-- Executive Status & Creative Card -->
       <div class="pae-card p-5 sm:p-6 space-y-4">
 
-        <!-- Creative Title + (i) Technical Specs Popover (Media Format & Resolution Only) & Description -->
+        <!-- Creative Title + Status Badges & Description -->
         <div class="space-y-2">
           <div class="flex items-start justify-between gap-2">
             <h1 class="text-xl sm:text-2xl font-bold tracking-tight pae-text leading-tight" x-text="decodeText(dossier?.creative?.title || ('Pin #' + pinId))"></h1>
             <div class="flex items-center gap-1.5 shrink-0 pt-0.5">
               <template x-if="dossier?.creative?.is_deleted"><span class="${warnChip} text-xs">${renderPdIcon('ban')}<span>Removed · 404</span></span></template>
               <template x-if="dossier?.creative?.has_ai_disclosure"><span class="${metaChip}"><span>AI Disclosure</span></span></template>
-              <div class="relative" @mouseenter="openTechSpecsPopover()" @mouseleave="closeTechSpecsPopoverIfNotPinned()" @keydown.escape="closeTechSpecsPopover()" @click.outside="closeTechSpecsPopover()">
-                <button type="button" @click="toggleTechSpecsPopover()" @focus="openTechSpecsPopover()" :aria-expanded="techSpecsOpen ? 'true' : 'false'" aria-controls="pin-tech-specs-popover" aria-label="Technical specs" title="Technical specs" class="pae-icon-btn h-7 w-7 rounded-lg">
-                  <i data-lucide="info" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                </button>
-                <div id="pin-tech-specs-popover" role="region" aria-label="Technical specifications" x-show="techSpecsOpen" x-cloak class="absolute right-0 mt-1.5 w-60 z-30 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl space-y-2 text-[11px]">
-                  <div class="pd-lbl border-b pd-div pb-1.5">Technical Specs</div>
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="pd-m">Media Format</span>
-                    <span class="font-mono tabular-nums text-slate-800 dark:text-slate-200" x-text="getMediaFormatLabel()"></span>
-                  </div>
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="pd-m">Resolution &amp; Aspect</span>
-                    <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="getResolutionRatioText()"></span>
-                  </div>
-                </div>
-              </div>
             </div>
           </div>
           <template x-if="dossier?.creative?.description">
@@ -148,11 +132,43 @@ export function getPinDetailsOverviewHtml() {
             </div>
           </template>
 
+          <!-- Open Winning Tag Pairs & Triplets (support >= 2 workspace pins) -->
+          <template x-if="(dossier?.seo?.winning_tag_pairs || []).length > 0 || (dossier?.seo?.winning_tag_triplets || []).length > 0">
+            <div class="pae-panel px-3.5 py-2.5 space-y-2 text-[11px]" data-testid="pin-winning-tag-combos">
+              <div class="flex items-center justify-between gap-2">
+                <span class="pae-th text-[10px]">Winning Tag Pairs &amp; Triplets</span>
+                <span class="pae-num pae-muted text-[10px]">support &ge; 2 pins</span>
+              </div>
+              <template x-if="(dossier?.seo?.winning_tag_pairs || []).length > 0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="text-[10px] font-mono uppercase pae-muted mr-1">Pairs</span>
+                  <template x-for="pair in (dossier?.seo?.winning_tag_pairs || [])" :key="(pair.tags || []).join('|')">
+                    <span class="pae-badge rounded-md inline-flex items-center gap-1.5">
+                      <span x-text="(pair.tags || []).join(' + ')"></span>
+                      <span class="pae-num font-semibold text-emerald-700 dark:text-emerald-400" x-text="pair.support + ' pins'"></span>
+                    </span>
+                  </template>
+                </div>
+              </template>
+              <template x-if="(dossier?.seo?.winning_tag_triplets || []).length > 0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="text-[10px] font-mono uppercase pae-muted mr-1">Triplets</span>
+                  <template x-for="tri in (dossier?.seo?.winning_tag_triplets || [])" :key="(tri.tags || []).join('|')">
+                    <span class="pae-badge rounded-md inline-flex items-center gap-1.5">
+                      <span x-text="(tri.tags || []).join(' + ')"></span>
+                      <span class="pae-num font-semibold text-emerald-700 dark:text-emerald-400" x-text="tri.support + ' pins'"></span>
+                    </span>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </template>
+
           <div id="annotations-intel-panel" x-show="annotationsIntelOpen && activeLiveTags().length > 0" class="pae-panel mt-2 overflow-hidden" x-cloak>
             <div class="px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap border-b pae-border bg-slate-50 dark:bg-slate-900">
               <div class="flex items-center gap-2 text-xs flex-wrap">
                 <span class="text-[11px] font-medium pae-muted">Total Search Volume</span>
-                <span class="pae-num font-bold text-sm pae-text" x-text="formatNumber(pinTaxFilteredIntelVolume())"></span>
+                <span class="pae-num font-bold text-sm pae-text" x-text="formatKeywordSearchVolume(pinTaxFilteredIntelVolume())"></span>
                 <span class="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
                 <span class="pae-num text-[11px] pae-muted" x-text="formatAnnotationsIntelSummary()"></span>
               </div>
@@ -176,7 +192,7 @@ export function getPinDetailsOverviewHtml() {
                     <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
                       <td class="px-3 py-2 font-medium pae-text whitespace-nowrap max-w-[240px] truncate" x-text="decodeText(row.annotation)"></td>
                       <td class="px-3 py-2 text-right pae-num font-semibold whitespace-nowrap">
-                        <span :class="(row.search_volume !== null && row.search_volume !== undefined) ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'" x-text="(row.search_volume !== null && row.search_volume !== undefined) ? formatNumber(row.search_volume) : formatPinTaxVolume(row.search_volume, row.taxonomy_status, Boolean(row.is_standalone || row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length) || row.mapped))"></span>
+                        <span :class="(row.search_volume !== null && row.search_volume !== undefined) ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'" x-text="(row.search_volume !== null && row.search_volume !== undefined) ? formatKeywordSearchVolume(row.search_volume) : formatPinTaxVolume(row.search_volume, row.taxonomy_status, Boolean(row.is_standalone || row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length) || row.mapped))"></span>
                       </td>
                       <td class="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-snug break-words">
                         <template x-if="row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)">
@@ -203,43 +219,6 @@ export function getPinDetailsOverviewHtml() {
                   </template>
                 </tbody>
               </table>
-            </div>
-
-            <!-- Inline Winning Tag Pairs & Triplets (support >= 2 workspace pins) -->
-            <div class="px-3.5 py-2.5 border-t pae-border bg-slate-50/70 dark:bg-slate-950/60 space-y-2 text-[11px]" data-testid="pin-winning-tag-combos">
-              <div class="flex items-center justify-between gap-2">
-                <span class="pae-th text-[10px]">Winning Tag Pairs &amp; Triplets</span>
-                <span class="pae-num pae-muted text-[10px]">support &ge; 2 pins</span>
-              </div>
-              <template x-if="(dossier?.seo?.winning_tag_pairs || []).length > 0 || (dossier?.seo?.winning_tag_triplets || []).length > 0">
-                <div class="space-y-1.5">
-                  <template x-if="(dossier?.seo?.winning_tag_pairs || []).length > 0">
-                    <div class="flex items-center gap-1.5 flex-wrap">
-                      <span class="text-[10px] font-mono uppercase pae-muted mr-1">Pairs</span>
-                      <template x-for="pair in (dossier?.seo?.winning_tag_pairs || [])" :key="(pair.tags || []).join('|')">
-                        <span class="pae-badge rounded-md inline-flex items-center gap-1.5">
-                          <span x-text="(pair.tags || []).join(' + ')"></span>
-                          <span class="pae-num font-semibold text-emerald-700 dark:text-emerald-400" x-text="pair.support + ' pins'"></span>
-                        </span>
-                      </template>
-                    </div>
-                  </template>
-                  <template x-if="(dossier?.seo?.winning_tag_triplets || []).length > 0">
-                    <div class="flex items-center gap-1.5 flex-wrap">
-                      <span class="text-[10px] font-mono uppercase pae-muted mr-1">Triplets</span>
-                      <template x-for="tri in (dossier?.seo?.winning_tag_triplets || [])" :key="(tri.tags || []).join('|')">
-                        <span class="pae-badge rounded-md inline-flex items-center gap-1.5">
-                          <span x-text="(tri.tags || []).join(' + ')"></span>
-                          <span class="pae-num font-semibold text-emerald-700 dark:text-emerald-400" x-text="tri.support + ' pins'"></span>
-                        </span>
-                      </template>
-                    </div>
-                  </template>
-                </div>
-              </template>
-              <template x-if="(dossier?.seo?.winning_tag_pairs || []).length === 0 && (dossier?.seo?.winning_tag_triplets || []).length === 0">
-                <div class="pae-muted">No workspace tag pairs or triplets with support &ge; 2 pins detected yet for these annotations.</div>
-              </template>
             </div>
           </div>
         </div>

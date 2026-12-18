@@ -153,6 +153,10 @@ export function getPinDetailsClientRelatedTrackMembers() {
               if (Array.isArray(this.relatedSelectedIds) && this.relatedSelectedIds.includes(cid)) {
                 this.relatedSelectedIds = this.relatedSelectedIds.filter((id) => id !== cid);
               }
+              const trackedFid = Number(reqPayload.folder_id);
+              if (Number.isInteger(trackedFid) && trackedFid > 0 && typeof window !== 'undefined') {
+                window.PAE?.emitCampaignCountsUpdated?.({ folder_id: trackedFid });
+              }
               const destMsg = data?.folder_name
                 ? (' tracked in ' + data.folder_name + '.')
                 : (data?.is_watchlisted || data?.destination === 'watchlist' ? ' added to Personal Watchlist.' : ' tracked.');
@@ -239,7 +243,8 @@ export function getPinDetailsClientRelatedTrackMembers() {
           const trackedSet = new Set(nodes.filter((n) => this.isRelatedNodeTracked(n)).map((n) => this.getRelatedNodeId(n)));
           const targets = Array.from(new Set((Array.isArray(this.relatedSelectedIds) ? this.relatedSelectedIds : []).map((x) => String(x || '').trim()).filter((id) => id && !trackedSet.has(id))));
           if (!targets.length) { this.relatedSelectedIds = []; return this.showToast('All selected pins are already tracked.'); }
-          if (!this._buildRelatedTrackPayload({ candidate_pin_ids: targets.slice(0, 1) })) {
+          const bulkPayloadCheck = this._buildRelatedTrackPayload({ candidate_pin_ids: targets.slice(0, 1) });
+          if (!bulkPayloadCheck) {
             if (typeof this.ensureRelatedCampaignFoldersLoaded === 'function') this.ensureRelatedCampaignFoldersLoaded();
             return this.showToast('Select a destination campaign or Personal Watchlist before tracking.', 'warning');
           }
@@ -275,6 +280,10 @@ export function getPinDetailsClientRelatedTrackMembers() {
                 this.dossier.related_pins.summary.tracked_count = updatedNodes.filter((n) => this.isRelatedNodeTracked(n)).length;
               }
               this.relatedSelectedIds = (this.relatedSelectedIds || []).filter((id) => !enrolledIds.has(id));
+              const trackedFid = Number(bulkPayloadCheck.folder_id);
+              if (Number.isInteger(trackedFid) && trackedFid > 0 && typeof window !== 'undefined') {
+                window.PAE?.emitCampaignCountsUpdated?.({ folder_id: trackedFid });
+              }
               if (!hadError) {
                 const extra = alreadyCount > 0 ? (' (' + alreadyCount + ' already tracked)') : '';
                 const destHint = lastData?.folder_name ? (' in ' + lastData.folder_name) : (lastData?.destination === 'watchlist' ? ' in Personal Watchlist' : '');

@@ -360,21 +360,37 @@ describe('107E. Watchlist Dead Velocity Nulling, Removed · 404 Badges, Copy & 3
 
     const wlHtml = getWatchlistPageHtml();
     assert.ok(wlHtml.includes('Total audience') && wlHtml.includes('Impressions') && wlHtml.includes('Removed · 404'));
+    assert.ok(wlHtml.includes('isOrganicDomain(item.pin_domain)') && wlHtml.includes('watchlistDomainHref(item.pin_domain)') && wlHtml.includes('Uploaded by user'));
+    assert.ok(wlHtml.includes('item.pin_creation_method || item.creation_method') && wlHtml.includes('formatPinCreationMethod('));
     assert.equal(/Monthly Reach|Profile Views/i.test(wlHtml), false);
 
+    const emittedB5 = [];
     const wlRig = instantiateStudioWithShell({
       shellCode: PAE_SHELL_TEXT,
       cmdCode: getClientJsAsset('command-palette').code,
       studioCode: getClientJsAsset('watchlist').code,
       factoryExpr: 'window.watchlistApp()',
-      pathname: '/watchlist'
+      pathname: '/watchlist',
+      fetchImpl: async () => okJson({ success: true })
     });
+    const origEmit = wlRig.win.PAE.emitCampaignCountsUpdated;
+    wlRig.win.PAE.emitCampaignCountsUpdated = (detail) => { emittedB5.push(detail); return origEmit(detail); };
     const vm = wlRig.appInstance;
     assert.deepEqual([vm.creatorPageSize, vm.domainPageSize, vm.pinPageSize], [10, 10, 10]);
     assert.equal(vm.savedPinVelocity(wlRes.items[1]), null);
     assert.equal(vm.creatorGrowth24h(wlRes.items[0]), null);
     assert.equal(vm.watchlistCreatorMeta({ entity_key: 'personal_mom', competitor_id: 9, creator_profile_status: 'personal' }).href, 'https://www.pinterest.com/personal_mom/');
+    assert.deepEqual(
+      [vm.watchlistCreatorMeta({ entity_key: 'pers_flag', competitor_id: 9, creator_is_personal: true, has_creator_studio: true }).isExternal, vm.watchlistCreatorMeta({ entity_key: 'no_studio', competitor_id: 9, has_creator_studio: false }).isExternal],
+      [true, true]
+    );
     assert.equal(vm.watchlistCreatorMeta({ entity_key: 'studio_pro', competitor_id: 9, creator_profile_status: 'active' }).href, '/creators/@studio_pro');
+    assert.equal(vm.watchlistCreatorMeta({ entity_key: 'explicit_studio', has_creator_studio: true }).href, '/creators/@explicit_studio');
+    assert.deepEqual([vm.isOrganicDomain('Uploaded by user'), vm.isOrganicDomain('alpha-bakes.com'), vm.formatPinCreationMethod('tailwind')], [true, false, 'Tailwind']);
+    const pinTarget = { id: 2, entity_type: 'pin', entity_key: '111111111111', campaigns: [] };
+    await vm.assignSavedPinToFolder(pinTarget, { id: 7, name: 'Camp 7', color: '#475569' });
+    await vm.removeSavedPinFromFolder(pinTarget, { id: 7, name: 'Camp 7', color: '#475569' });
+    assert.deepEqual(emittedB5.map((d) => d?.folder_id), [7, 7]);
   });
 });
 

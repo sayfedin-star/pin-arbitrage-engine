@@ -330,6 +330,7 @@ export async function runWave2bShellSentinelFreezeAndPrefetchTests() {
   standaloneNbSandbox.globalThis = standaloneNbSandbox.window;
   vm.runInNewContext(PAE_SHELL_TEXT, standaloneNbSandbox);
   const standaloneNb = vm.runInNewContext(`({ ${getNewbornClientTrendsJs()} })`, standaloneNbSandbox);
+  assert.equal(standaloneNb.formatTrendDeltaPct, undefined, 'newborn-client-trends must rely on createStudioBaseMethods without shadowing');
   assert.equal(getNewbornClientTrendsJs().includes('1000000000'), false, 'newborn-client-trends must delegate zero-baseline sentinel to shared PAEFormatters');
 
   const F = kwRig.win.PAEFormatters;
@@ -342,7 +343,6 @@ export async function runWave2bShellSentinelFreezeAndPrefetchTests() {
     assert.equal(kwRig.appInstance.formatSignedPct(sentinel), '+10,000%+');
     assert.equal(nbRig.appInstance.formatTrendDeltaPct(sentinel), '+10,000%+');
     assert.equal(rdRig.appInstance.fmtSigned(sentinel), '+10,000%+');
-    assert.equal(standaloneNb.formatTrendDeltaPct(sentinel), '+10,000%+');
   }
   assert.equal(kwRig.appInstance.hasSignedPct(Infinity), true);
   assert.equal(F.formatSignedPct(1450), '+1,450%', 'Must never clamp at +999%');

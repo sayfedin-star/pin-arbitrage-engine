@@ -424,7 +424,10 @@ describe('81.5 — 100% "Pidgets" Jargon Purge Across Owned UIs', () => {
 
     assert.ok(pinHtml.includes('title="Sync live metrics, annotations, and article saves in parallel"'), 'Left rail must use clean unified Sync Live Pin title');
     assert.ok(pinHtml.includes('title="Hydrate visible related pins"'), 'Related pins must use clean hydration title');
-    assert.ok(pinJs.includes("this.showToast('Refreshing repins...')"), 'Repin refresh toast must omit Pidgets');
+    const purgeApp = makeRig('pin-details', "pinDetailApp('900000001234')", '/pin/900000001234').appInstance;
+    assert.equal(purgeApp.triggerRefreshRepins, undefined, 'Legacy triggerRefreshRepins must be purged');
+    assert.equal(purgeApp.triggerPidgetsRepinSync, undefined, 'Legacy triggerPidgetsRepinSync must be purged');
+    assert.equal(purgeApp.isSyncingRepins, undefined, 'Legacy write-never isSyncingRepins must be purged');
     assert.ok(pinJs.includes('Public preview rate limit active.'), 'Rate limit toast must say Public preview rate limit active.');
     assert.ok(pinJs.includes("' related pins.'"), 'Hydration toast must omit via Pidgets');
 

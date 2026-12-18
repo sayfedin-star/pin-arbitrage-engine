@@ -109,7 +109,9 @@ describe('53.1 — Pure L0 isTrueIdeaPin, hasValidVideoSignal & resolveCanonical
     const app = rig.appInstance;
     app.dossier = { creative: { ...outbound, is_linkless: false, clean_domain: 'foodblog.com' } };
     assert.equal(app.getMediaFormatLabel(), 'Standard Image');
-    assert.equal(app.formatCreationMethodLabel(), 'Pinterest Platform');
+    assert.equal(app.formatCreationMethodLabel, undefined);
+    assert.equal(app.formatPinCreationMethod(app.dossier?.creative), 'Pinterest Platform');
+    assert.equal(app.formatPinCreationMethod({ creation_method: 'tailwind' }), 'Tailwind');
 
     app.dossier = { creative: { ...linklessIdea } };
     assert.equal(app.getMediaFormatLabel(), 'Idea Pin');
@@ -252,8 +254,13 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
       factoryExpr: 'newbornStudioApp()',
       pathname: '/discover'
     });
-    assert.notEqual(nbRig.appInstance.formatCreationMethodLabel('idea_pin', blogWithStory), 'Idea Pin');
-    assert.equal(nbRig.appInstance.formatCreationMethodLabel('idea_pin', { is_linkless: true, is_idea_pin: true }), 'Idea Pin');
+    assert.equal(nbRig.appInstance.formatCreationMethodLabel, undefined);
+    assert.equal(nbRig.appInstance.getPinCanonicalFormat, undefined);
+    assert.equal(nbRig.appInstance.formatPinCreationMethod('idea_pin'), 'Pinterest Platform');
+    assert.equal(nbRig.appInstance.formatPinCreationMethod('tailwind'), 'Tailwind');
+    assert.equal(nbRig.appInstance.formatPinMethod('idea_pin', blogWithStory), 'Standard');
+    assert.equal(nbRig.appInstance.formatPinMethod('idea_pin', { is_linkless: true, is_idea_pin: true }), 'Idea Pin');
+    assert.equal(nbRig.win.PAE.resolvePinFormat({ is_linkless: true, is_idea_pin: true }, { style: 'title' }), 'Idea Pin');
   });
 
   it('prevents empty {} videos/story_pin_data from setting is_video:true on Watchlist Related Pins direct extraction', async () => {

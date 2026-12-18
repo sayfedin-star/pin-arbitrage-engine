@@ -277,6 +277,9 @@ describe('71.4 — Pure 3-Tab Radar UI, Auth/Guest Pills + Displaced Vault, @Cre
     assert.ok(html.includes("'Guest #' + pinGuestRank(p)"));
     assert.ok(html.includes('Displaced Vault'));
     assert.ok(html.includes('pinCreatorHref(p)'));
+    assert.ok(html.includes("window.PAE?.nav?.isExternal?.(pinCreatorHref(p)) ? '_blank' : null"));
+    assert.ok(html.includes("window.PAE?.nav?.isExternal?.(pinCreatorHref(p)) ? 'noopener noreferrer' : null"));
+    assert.ok(html.includes('formatPinCreationMethod(p)') && !html.includes('formatCreationMethodLabel'));
     assert.ok(html.includes('pinSurgePctLabel(p)'));
 
     const radarJs = getClientJsAsset('radar').code;
@@ -323,7 +326,15 @@ describe('71.4 — Pure 3-Tab Radar UI, Auth/Guest Pills + Displaced Vault, @Cre
     assert.deepEqual([app.pinAuthRank(dualPin), app.pinGuestRank(dualPin), app.isPinDisplaced(dualPin)], [3, 7, false]);
     assert.deepEqual([app.pinAuthRank(guestOnlyPin), app.pinGuestRank(guestOnlyPin), app.isPinDisplaced(guestOnlyPin)], [null, 2, false]);
     assert.deepEqual([app.pinAuthRank(displacedPin), app.pinGuestRank(displacedPin), app.isPinDisplaced(displacedPin)], [null, null, true]);
-    assert.deepEqual([app.pinLastKnownRankLabel(displacedPin), app.pinRankLabel(displacedPin)], ['Was #9', 'Was #9']);
+    assert.equal(app.pinLastKnownRankLabel(displacedPin), 'Was #9');
+    assert.deepEqual([app.pinRankLabel, app.pinRankNum, app.pinVaultRankLabel, app.formatCreationMethodLabel], [undefined, undefined, undefined, undefined]);
+    assert.equal(app.formatPinCreationMethod({ creation_method: 'tailwind' }), 'Tailwind');
+    assert.equal(app.formatPinCreationMethod({ creation_method: 'pinterest_platform' }), 'Pinterest Platform');
+    assert.deepEqual([app.isOrganicDomain('uploaded by user'), app.isOrganicDomain('kitchen.example')], [true, false]);
+    const extCreatorHref = app.pinCreatorHref({ creator_username: 'personal_user', profile_status: 'personal' });
+    const intCreatorHref = app.pinCreatorHref({ creator_username: 'tracked_biz', has_creator_studio: true });
+    assert.deepEqual([extCreatorHref, rig.win.PAE.nav.isExternal(extCreatorHref)], ['https://www.pinterest.com/personal_user/', true]);
+    assert.deepEqual([intCreatorHref, rig.win.PAE.nav.isExternal(intCreatorHref)], ['/creators/@tracked_biz', false]);
 
     for (const [q, expectedId] of [['@sourdough_chef', '710100000001'], ['sourdough_chef', '710100000001'], ['@@PASTA_QUEEN', '710100000002'], ['Weeknight Pasta', '710100000002'], ['710100000003', '710100000003']]) {
       app.searchQuery = q;

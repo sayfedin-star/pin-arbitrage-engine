@@ -316,8 +316,8 @@ export async function runStrictModeShallowFreezeTests() {
         idea_url: `https://www.pinterest.com/ideas/tag-${i + 1}/${1000 + i}/`
       })),
       resolved_count: 9,
-      winning_tag_pairs: [{ pair: 'Visual Tag 1 + Visual Tag 2', weight: 12 }],
-      winning_tag_triplets: [{ triplet: 'Visual Tag 1 + Visual Tag 2 + Visual Tag 3', weight: 10 }]
+      winning_tag_pairs: [{ tags: ['Visual Tag 1', 'Visual Tag 2'], slugs: ['visual-tag-1', 'visual-tag-2'], support: 12 }],
+      winning_tag_triplets: [{ tags: ['Visual Tag 1', 'Visual Tag 2', 'Visual Tag 3'], slugs: ['visual-tag-1', 'visual-tag-2', 'visual-tag-3'], support: 10 }]
     },
     creator_summary: { saved_by_username: 'baker_co', saved_by_is_personal: false, saved_by_is_tracked: false },
     domain_summary: { is_linkless: false, clean_domain: 'baker.example', facts: null },

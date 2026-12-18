@@ -21,7 +21,6 @@ export function getPinDetailsClientRelatedMembers() {
         relatedSelectedIds: [],
         isBulkTrackingRelated: false,
         relatedHydratingPidgets: false,
-        isLoadingRelatedPage: false,
         _relatedLoadSeq: 0,
         _relatedServerPaged: false,
         _relatedServerFiltered: false,
@@ -49,11 +48,10 @@ export function getPinDetailsClientRelatedMembers() {
           const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
           if (!fetcher) return;
           const seq = ++this._relatedLoadSeq;
-          const pageSize = Math.max(10, Math.min(100, Number(this.relatedPageSize) || 10));
+          const pageSize = Math.max(10, Math.min(50, Number(this.relatedPageSize) || 10));
           const safePage = Math.max(1, Number(page) || 1);
           const offset = (safePage - 1) * pageSize;
           const cleanQuery = String(this.relatedSearchQuery || '').trim();
-          this.isLoadingRelatedPage = true;
           try {
             const params = new URLSearchParams();
             params.set('limit', String(pageSize));
@@ -82,10 +80,7 @@ export function getPinDetailsClientRelatedMembers() {
             if (data.total_related_pins !== undefined) this.dossier.related_pins.total_related_pins = Number(data.total_related_pins || 0);
             if (data.filtered_total !== undefined) this.dossier.related_pins.filtered_total = Number(data.filtered_total || 0);
             this.relatedPage = safePage;
-          } catch (_) {
-          } finally {
-            if (seq === this._relatedLoadSeq) this.isLoadingRelatedPage = false;
-          }
+          } catch (_) {}
         },
 
         async hydrateRelatedPinsPidgets() {

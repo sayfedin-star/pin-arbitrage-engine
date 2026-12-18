@@ -360,6 +360,18 @@ export function getPinDetailsLedgerAndRankingsHtml() {
               <span class="pd-lbl">Popular Pins Trend History</span>
               <span class="font-mono tabular-nums text-[11px] pd-m" x-text="(dossier?.dual_serp?.popular_pins_history || []).length + ' entries'"></span>
             </div>
+            <template x-if="(dossier?.dual_serp?.popular_pins_keywords || []).length > 0">
+              <div class="px-4 py-2.5 border-b pd-div bg-slate-50/50 dark:bg-slate-950/30 flex items-center gap-1.5 flex-wrap text-[11px]" data-testid="popular-pins-keywords-summary">
+                <span class="pd-lbl mr-1">Trend Keywords</span>
+                <template x-for="pk in (dossier?.dual_serp?.popular_pins_keywords || [])" :key="pk.keyword_id || pk.keyword">
+                  <a :href="buildKeywordHref(pk.keyword)" class="pd-btn pd-btn-m pd-f text-[10.5px] font-normal">
+                    <span class="font-medium pd-i" x-text="decodeText(pk.keyword || ('Keyword #' + (pk.keyword_id || '')))"></span>
+                    <span class="font-mono tabular-nums font-semibold pd-pos" x-text="pk.best_slot_rank != null ? ('Slot #' + pk.best_slot_rank) : 'Slot —'"></span>
+                    <span class="font-mono tabular-nums pd-m" x-text="(pk.appearances_count || 1) + 'x'"></span>
+                  </a>
+                </template>
+              </div>
+            </template>
             <div class="overflow-x-auto">
               <table class="w-full text-left text-xs">
                 <thead>

@@ -81,7 +81,7 @@ export function getSettingsCoreCardsHtml() {
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
           <div>
-            <label for="set-top-n" class="${LBL} mb-1.5">Default SERP Top N (5–100)</label>
+            <label for="set-top-n" class="${LBL} mb-1.5">Default SERP Top N (5–50)</label>
             <div class="flex items-center gap-1.5 mb-2 flex-wrap">
               <template x-for="n in [10, 20, 25, 30, 50]" :key="n">
                 <button
@@ -93,7 +93,7 @@ export function getSettingsCoreCardsHtml() {
                   x-text="'Top ' + n"></button>
               </template>
             </div>
-            <input id="set-top-n" type="number" min="5" max="100" x-model.number="form.default_serp_top_n" class="${NUM_INPUT}" />
+            <input id="set-top-n" type="number" min="5" max="50" x-model.number="form.default_serp_top_n" class="${NUM_INPUT}" />
           </div>
 
           <div>

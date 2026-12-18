@@ -7,8 +7,8 @@
 export function getPinDetailsClientTaxonomyMembers() {
   return `        PIN_TAX_STANDALONE_KEY: '__standalone__',
         PIN_TAX_NEEDS_SYNC_KEY: '__needs_sync__',
-        pinTaxTreeFilter: '', pinTaxBreadcrumbs: [], pinTaxBubbles: [], pinTaxActiveBranch: null,
-        pinTaxVisibleTags: [], pinTaxTotalTagCount: 0, pinTaxHasHierarchy: false, pinTaxFilterVersion: 0, _pinTaxInstKey: () => 0,
+        pinTaxTreeFilter: '', pinTaxBreadcrumbs: [], pinTaxBubbles: [],
+        pinTaxVisibleTags: [], pinTaxHasHierarchy: false, pinTaxFilterVersion: 0, _pinTaxInstKey: () => 0,
 
         _pinTaxGetStore: (() => {
           const wm = new WeakMap(); const fallback = {};
@@ -159,7 +159,6 @@ export function getPinDetailsClientTaxonomyMembers() {
           const roots = Array.from(rootKeys).map((rk) => finalize(nodeMap.get(rk))).sort(cmp);
           const standalone = stBucket.recurrenceSum > 0 ? { path: this.PIN_TAX_STANDALONE_KEY, name: 'Standalone', depth: 0, tag_count: Math.max(stBucket.termKeys.size, stBucket.recurrenceSum), max_search_volume: stBucket.maxVol, taxonomy_status: 'mapped', child_count: 0, children: [], termKeys: stBucket.termKeys, termSlugs: stBucket.termSlugs } : null;
           Object.assign(st, { pinId: nextPinId, roots, nodeMap: finalMap, standalone, unmappedTerms, unmappedSlugs, pendingTerms, pendingSlugs, liveTags });
-          this.pinTaxTotalTagCount = liveTags.length;
           this.pinTaxHasHierarchy = Boolean(roots.length > 0 || standalone || unmappedTerms.size > 0 || pendingTerms.size > 0);
           if (prevPinId !== nextPinId || (this.pinTaxTreeFilter && !this._pinTaxHasBranch(st, this.pinTaxTreeFilter))) this.pinTaxTreeFilter = '';
           this._pinTaxRecomputeView();
@@ -181,19 +180,18 @@ export function getPinDetailsClientTaxonomyMembers() {
           const needsSyncCnt = st.pendingTerms.size + st.unmappedTerms.size;
           const needsSyncLbl = this._pinTaxNeedsSyncLabel(st.pendingTerms.size, st.unmappedTerms.size);
           if (!tf) {
-            this.pinTaxBreadcrumbs = []; this.pinTaxActiveBranch = null;
+            this.pinTaxBreadcrumbs = [];
             const caps = st.roots.map((r) => this._pinTaxToBubble(r, false));
             if (st.standalone) caps.push(this._pinTaxToBubble(st.standalone, true));
             if (needsSyncCnt > 0) caps.push({ path: this.PIN_TAX_NEEDS_SYNC_KEY, name: needsSyncLbl, depth: 0, tag_count: needsSyncCnt, max_search_volume: null, taxonomy_status: st.pendingTerms.size > 0 ? 'pending' : 'unmapped', status_label: needsSyncLbl, child_count: 0, is_standalone: false, is_needs_sync: true });
             this.pinTaxBubbles = caps; st.activeTermKeys = null; st.activeTermSlugs = null; this.pinTaxVisibleTags = st.liveTags;
           } else if (tf === this.PIN_TAX_STANDALONE_KEY && st.standalone) {
             this.pinTaxBreadcrumbs = [{ name: 'Standalone', path: this.PIN_TAX_STANDALONE_KEY, isCurrent: true }];
-            this.pinTaxActiveBranch = this._pinTaxToBubble(st.standalone, true); this.pinTaxBubbles = [];
+            this.pinTaxBubbles = [];
             st.activeTermKeys = st.standalone.termKeys; st.activeTermSlugs = st.standalone.termSlugs;
             this.pinTaxVisibleTags = st.standalone.termKeys.size > 0 ? st.liveTags.filter((t) => st.standalone.termKeys.has(t._key) || st.standalone.termSlugs.has(t._slug)) : st.liveTags;
           } else if (tf === this.PIN_TAX_NEEDS_SYNC_KEY && needsSyncCnt > 0) {
             this.pinTaxBreadcrumbs = [{ name: needsSyncLbl, path: this.PIN_TAX_NEEDS_SYNC_KEY, isCurrent: true }];
-            this.pinTaxActiveBranch = { path: this.PIN_TAX_NEEDS_SYNC_KEY, name: needsSyncLbl, tag_count: needsSyncCnt, max_search_volume: null, is_needs_sync: true };
             this.pinTaxBubbles = [];
             st.activeTermKeys = new Set([...st.unmappedTerms, ...st.pendingTerms]);
             st.activeTermSlugs = new Set([...st.unmappedSlugs, ...st.pendingSlugs]);
@@ -202,7 +200,6 @@ export function getPinDetailsClientTaxonomyMembers() {
             const node = st.nodeMap.get(tf.toLowerCase()) || null;
             const segs = this._pinTaxSplitSegs(node ? node.path : tf);
             this.pinTaxBreadcrumbs = segs.map((name, idx) => ({ name, path: segs.slice(0, idx + 1).join(' > '), isCurrent: idx === segs.length - 1 }));
-            this.pinTaxActiveBranch = node ? this._pinTaxToBubble(node, false) : null;
             this.pinTaxBubbles = node ? node.children.map((c) => this._pinTaxToBubble(c, false)) : [];
             st.activeTermKeys = node ? node.termKeys : null; st.activeTermSlugs = node ? node.termSlugs : null;
             this.pinTaxVisibleTags = (node && node.termKeys.size > 0) ? st.liveTags.filter((t) => node.termKeys.has(t._key) || node.termSlugs.has(t._slug)) : st.liveTags;

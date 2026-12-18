@@ -63,7 +63,7 @@ export function getNewbornSettingsAndModalsHtml() {
                 <div class="pae-panel p-3.5 space-y-2 text-xs">
                   <div class="flex justify-between gap-2"><span class="pae-muted">Created (UTC)</span><span class="pae-num pae-text" x-text="formatShortTimestamp(dossierData.creative.created_at_pinterest)"></span></div>
                   <div class="flex justify-between gap-2"><span class="pae-muted">Destination</span><span class="font-mono pae-text truncate max-w-[240px]" x-text="dossierData?.domain_summary?.is_linkless ? 'Uploaded by user' : (dossierData?.domain_summary?.display_label || dossierData?.domain_summary?.clean_domain || '—')"></span></div>
-                  <div class="flex justify-between gap-2"><span class="pae-muted">Creation Method</span><span class="pae-text" x-text="formatCreationMethodLabel(dossierData.creative.creation_method) || '—'"></span></div>
+                  <div class="flex justify-between gap-2"><span class="pae-muted">Creation Method</span><span class="pae-text" x-text="formatPinCreationMethod(dossierData?.creative)"></span></div>
                   <div class="pt-2 border-t pae-border flex items-center justify-between gap-2">
                     <div class="pae-num text-slate-700 dark:text-slate-300"
                          x-text="dossierData?.creator_summary?.total_audience != null ? ('@' + (dossierData?.creator_summary?.username || 'creator') + ' · Audience: ' + formatReach(dossierData.creator_summary.total_audience)) : 'Account reach not pulled'"></div>
@@ -243,7 +243,7 @@ export function getNewbornSettingsAndModalsHtml() {
             </div>
             <label class="inline-flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
               <input type="checkbox" x-model="basketCampaignForm.trackTopNDaily" class="rounded border-slate-300 dark:border-slate-700 text-slate-900" />
-              <span x-text="'Track Top ' + (basketCampaignForm.serpTopN || 25) + ' SERP Daily'">Track Top 25 SERP Daily</span>
+              <span x-text="'Track Top ' + Math.min(50, Math.max(5, Number(basketCampaignForm.serpTopN || 25) || 25)) + ' SERP Daily'">Track Top 25 SERP Daily</span>
             </label>
           </div>
           <div class="flex items-center justify-end gap-2 pt-2 border-t pae-border">

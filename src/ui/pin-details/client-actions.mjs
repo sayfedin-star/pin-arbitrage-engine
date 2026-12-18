@@ -4,8 +4,7 @@
  */
 
 export function getPinDetailsClientActionsMembers() {
-  return `        isSyncingRepins: false,
-        isEnrichingDomain: false,
+  return `        isEnrichingDomain: false,
         isRecheckingAnnotations: false,
 
         _applyDossierData(data) {
@@ -181,7 +180,7 @@ export function getPinDetailsClientActionsMembers() {
         },
 
         async triggerLiveDeepSync() {
-          if (this.isSyncing || this.isSyncingRepins || !this.pinId) return;
+          if (this.isSyncing || !this.pinId) return;
           this.isSyncing = true;
           this.showToast('Syncing live pin telemetry...');
           try {
@@ -218,47 +217,6 @@ export function getPinDetailsClientActionsMembers() {
           } finally {
             this.isSyncing = false;
           }
-        },
-
-        async triggerRefreshRepins() {
-          if (this.isSyncingRepins || this.isSyncing || !this.pinId) return;
-          this.isSyncingRepins = true;
-          this.showToast('Refreshing repins...');
-          try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/sync', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ mode: 'repins' })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success !== false) {
-              const hasFullDossier = Boolean(
-                data?.dossier && data.dossier.success === true && data.dossier.pin_id && data.dossier.creative && !this.originKeywordId
-              );
-              if (hasFullDossier) {
-                this._applyDossierData(data.dossier);
-              } else {
-                await this.loadDossier(true, true);
-              }
-              const repinsVal = this.dossier?.creative?.repin_count ?? data?.pin?.repin_count;
-              const repLabel = repinsVal != null ? (this.formatNumber(repinsVal) + ' repins') : 'repins updated';
-              this.showToast('Pin #' + this.pinId + ' refreshed (' + repLabel + ').');
-            } else if (res.status === 429) {
-              const waitHint = data?.retry_after ? (' Retry in ' + data.retry_after + 's.') : '';
-              this.showToast(data?.message || ('Public preview rate limit active.' + waitHint), 'error');
-            } else {
-              this.showToast(data?.message || data?.error || ('Repin refresh failed (HTTP ' + res.status + ')'), 'error');
-            }
-          } catch (err) {
-            this.showToast('Repin refresh error: ' + err.message, 'error');
-          } finally {
-            this.isSyncingRepins = false;
-          }
-        },
-
-        async triggerPidgetsRepinSync() {
-          return this.triggerRefreshRepins();
         },
 
         async enrichPinDomain(force = false) {

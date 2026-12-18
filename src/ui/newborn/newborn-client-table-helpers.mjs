@@ -307,7 +307,6 @@ export function getNewbornClientTableHelpersJs() {
               while (queue.length > 0) {
                 const item = queue.shift();
                 if (!item) break;
-                this._trendsHydrationInFlight++;
                 try {
                   const params = new URLSearchParams({
                     term: item.term,
@@ -333,8 +332,6 @@ export function getNewbornClientTableHelpersJs() {
                   });
                 } catch (_) {
                   patchCache(item.key, { loading: false, done: true });
-                } finally {
-                  this._trendsHydrationInFlight = Math.max(0, this._trendsHydrationInFlight - 1);
                 }
               }
             });

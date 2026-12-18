@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 
 import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
+import { getNewbornPageHtml } from '../../src/ui/newborn/index.mjs';
 import { instantiateStudioWithShell } from './ui-shell-alpine-audit.mjs';
 
 function makeJsonRes(body, status = 200) {
@@ -102,6 +103,7 @@ export async function runDiscoverClusterAndDockTests() {
   });
 
   const vmApp = rig.appInstance;
+  assert.ok(getNewbornPageHtml('', 'cluster').includes('formatKeywordSearchVolume(kw.volume)'), 'Cluster table must render search volume via formatKeywordSearchVolume');
 
   // 1. Cluster Builder: default 10 / page numbered pagination across 34 pages
   vmApp.clusterForm.seed_keyword = 'soup';

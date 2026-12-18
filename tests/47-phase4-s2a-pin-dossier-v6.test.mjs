@@ -71,6 +71,7 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
 
     assert.ok(pinHtml.includes('aria-label="Download HD image"'));
     assert.ok(pinHtml.includes('id="pin-tech-specs-popover"') && pinHtml.includes(':aria-expanded="techSpecsOpen'));
+    assert.ok(pinHtml.includes('id="pin-tech-specs-popover"') && pinHtml.includes('Dominant Color'));
     assert.ok(pinHtml.includes('Sync Live Pin') && pinHtml.includes('triggerLiveDeepSync()'));
 
     assert.equal((pinHtml.match(/data-testid="creator-db-metrics"/g) || []).length, 1);
@@ -133,17 +134,18 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
     assert.equal(app.formatPublishedUtc(null), '—');
 
     app.dossier = {
-      creative: { canonical_pin_id: '777777777777', is_canonical_root: false, canonical_has_dossier: false, destination_url: 'https://newblog.example/post' },
+      creative: { destination_url: 'https://newblog.example/post' },
       domain_summary: { is_linkless: false, clean_domain: 'newblog.example', has_domain_dossier: false }
     };
-    assert.equal(app.getCanonicalPinHref(), 'https://www.pinterest.com/pin/777777777777/');
+    assert.equal(app.getCanonicalPinHref, undefined);
+    assert.equal(app.isCanonicalRoot, undefined);
+    assert.equal(app.canonicalPinId, undefined);
+    assert.equal(app.canonicalHasDossier, undefined);
     assert.equal(app.getDomainProfileUrl(), 'https://newblog.example/post');
     assert.equal(app.getDomainHrefFor('newblog.example'), 'https://newblog.example/post');
     assert.equal(app.getDomainHrefFor('other.example'), 'https://other.example');
 
-    app.dossier.creative.canonical_has_dossier = true;
     app.dossier.domain_summary.has_domain_dossier = true;
-    assert.equal(app.getCanonicalPinHref(), '/pin/777777777777');
     assert.equal(app.getDomainProfileUrl(), '/domains/newblog.example');
     assert.equal(app.getDomainHrefFor('newblog.example'), '/domains/newblog.example');
 
@@ -152,10 +154,13 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
     assert.equal(syncReqs[0].body.mode, 'deep');
     assert.equal(app.dossier.creative.save_count, 500);
 
+    assert.equal(app.triggerRefreshRepins, undefined);
+    assert.equal(app.triggerPidgetsRepinSync, undefined);
+    assert.equal(app.isSyncingRepins, undefined);
     syncReqs.length = 0;
     returnInlineDossier = false;
-    await app.triggerRefreshRepins();
-    assert.equal(syncReqs[0].body.mode, 'repins');
+    await app.triggerLiveDeepSync();
+    assert.equal(syncReqs[0].body.mode, 'deep');
     assert.equal(syncReqs.filter((r) => r.method === 'GET' && r.url.startsWith('/api/pins/900000001234')).length, 1);
 
     syncReqs.length = 0;
@@ -350,6 +355,10 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
     assert.equal(relPageUrls.length, 1);
     assert.ok(relPageUrls[0].includes('/api/pins/900000001234/related-pins?limit=10&offset=10'));
     assert.deepEqual([relApp.relatedPage, relApp.dossier.related_pins.nodes.length], [2, 10]);
+
+    relApp.relatedPageSize = 100;
+    await relApp.loadRelatedPinsServerPage(1);
+    assert.ok(relPageUrls[1].includes('limit=50&offset=0'), 'Related Pins server page size must clamp strictly to <= 50');
   });
 
   it('enforces Zero-IDOR ownership, 400 validation, safe hydration fallback, and atomic UMP+metrics+watchlist persistence on POST /api/pins/:pin_id/related-pins/track', async () => {

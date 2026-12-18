@@ -72,11 +72,6 @@ export function getPinDetailsClientCampaignsMembers() {
           return this.uniqueTrackedCampaigns.length > 0;
         },
 
-        get campaignButtonLabel() {
-          const count = this.uniqueTrackedCampaigns.length;
-          return count > 0 ? ('Campaigns (' + count + ')') : 'Campaigns';
-        },
-
         isFolderAssigned(folderId) {
           const fid = Number(folderId);
           if (!Number.isInteger(fid) || fid <= 0) return false;
@@ -159,6 +154,9 @@ export function getPinDetailsClientCampaignsMembers() {
                   this.dossier.campaigns = [...this.trackedCampaigns];
                 }
               }
+              if (Number.isInteger(fid) && fid > 0 && typeof window !== 'undefined') {
+                window.PAE?.emitCampaignCountsUpdated?.({ folder_id: fid });
+              }
               this.showToast('Pin #' + this.pinId + ' added to ' + folderName);
             } else {
               this.showToast(data?.error || 'Failed to add pin to campaign', 'error');
@@ -197,6 +195,9 @@ export function getPinDetailsClientCampaignsMembers() {
                     this.dossier.newborn_context.folder_color = null;
                   }
                 }
+              }
+              if (Number.isInteger(fid) && fid > 0 && typeof window !== 'undefined') {
+                window.PAE?.emitCampaignCountsUpdated?.({ folder_id: fid });
               }
               this.showToast('Removed Pin #' + this.pinId + ' from campaign');
             } else {
@@ -296,6 +297,9 @@ export function getPinDetailsClientCampaignsMembers() {
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success !== false) {
               this.markHandleEnrolled(handle);
+              if (Number.isInteger(fid) && fid > 0 && typeof window !== 'undefined') {
+                window.PAE?.emitCampaignCountsUpdated?.({ folder_id: fid });
+              }
               this.showToast('Enrolled @' + handle + ' in campaign.');
               this.closeTrackCreatorModal();
               return true;

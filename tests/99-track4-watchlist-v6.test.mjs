@@ -42,14 +42,10 @@ describe('99. Track 4 — Watchlist V6 UI Canvas, 3-Tab Studio, VM & <120 KiB SS
     assert.equal(/\bx-html\b|\binnerHTML\b|:data-lucide=/.test(html), false);
     assert.equal(/\p{Extended_Pictographic}/u.test(html), false, 'Zero raw Unicode emojis');
 
-    const folders35 = Array.from({ length: 35 }, (_, i) => ({
-      id: i + 1, workspace_id: 1, name: `Campaign ${i + 1}`, color: '#475569', icon: 'folder',
-      keyword_count: 10, pin_count: 25, is_archived: false
-    }));
+    const folders35 = Array.from({ length: 35 }, (_, i) => ({ id: i + 1, workspace_id: 1, name: `Campaign ${i + 1}`, color: '#475569', icon: 'folder', keyword_count: 10, pin_count: 25, is_archived: false }));
     const ssrSql = createMockSql((q) => {
       if (q.includes('FROM workspaces')) return [{ id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 35 }];
-      if (q.includes('FROM keyword_folders')) return folders35;
-      return [];
+      return q.includes('FROM keyword_folders') ? folders35 : [];
     });
     const app = makeTestApp({ sql: ssrSql });
     try {
@@ -122,10 +118,7 @@ describe('99. Track 4 — Watchlist V6 UI Canvas, 3-Tab Studio, VM & <120 KiB SS
 
     assert.deepEqual({ ...vm.creatorSegmentCounts }, { all: 2, watched_domains: 1, metrics_only: 1, full_sweep: 1, paused: 1 });
     assert.deepEqual(Array.from(vm.availableCreatorTags, (x) => x.tag), ['crafts', 'food', 'vip']);
-    assert.equal(vm.creatorTotals.monthly_reach, 15300000);
-    assert.equal(vm.creatorTotals.total_pins, 5100);
-    assert.equal(vm.creatorTotals.total_boards, 52);
-    assert.equal(vm.creatorTotals.active_7d_count, 1);
+    assert.deepEqual([vm.creatorTotals.monthly_reach, vm.creatorTotals.total_pins, vm.creatorTotals.total_boards, vm.creatorTotals.active_7d_count], [15300000, 5100, 52, 1]);
 
     vm.setCreatorSegment('watched_domains');
     assert.deepEqual(Array.from(vm.filteredCreators, (c) => c.entity_key), ['bakeralpha']);
@@ -372,14 +365,10 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
     const env = { GITHUB_PAT: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' };
     const app = makeTestApp({ sql: syncSql, env });
     const seedCaches = () => {
-      domainIntelligenceCache.set('ws:1:domains:leaderboard', { ok: 1 });
-      domainIntelligenceCache.set('ws:2:domains:leaderboard', { ok: 2 });
-      creatorIntelligenceCache.set('ws:1:creators:list', { ok: 1 });
-      creatorIntelligenceCache.set('ws:2:creators:list', { ok: 2 });
-      foldersListCache.set('ws:1:folders', [{ id: 1 }]);
-      foldersListCache.set('ws:2:folders', [{ id: 2 }]);
-      pulseMemoryCache.set('ws:1:pulse:all:default', { ok: 1 });
-      pulseMemoryCache.set('ws:2:pulse:all:default', { ok: 2 });
+      domainIntelligenceCache.set('ws:1:domains:leaderboard', { ok: 1 }); domainIntelligenceCache.set('ws:2:domains:leaderboard', { ok: 2 });
+      creatorIntelligenceCache.set('ws:1:creators:list', { ok: 1 }); creatorIntelligenceCache.set('ws:2:creators:list', { ok: 2 });
+      foldersListCache.set('ws:1:folders', [{ id: 1 }]); foldersListCache.set('ws:2:folders', [{ id: 2 }]);
+      pulseMemoryCache.set('ws:1:pulse:all:default', { ok: 1 }); pulseMemoryCache.set('ws:2:pulse:all:default', { ok: 2 });
     };
 
     try {

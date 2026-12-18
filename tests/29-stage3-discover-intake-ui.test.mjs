@@ -94,8 +94,14 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
     assert.equal(/rule[_ -]?profile|\/api\/newborn\/rules/i.test(nbBundle + kwBundle), false, 'Client bundles must contain 0 Named Rule Profiles refs');
     assert.equal(nbBundle.includes('default_serp_top_n ?? 20'), false, 'newborn bundle must not retain legacy Top-20 fallback');
     assert.equal(nbBundle.includes('serpTopN: 20'), false, 'newborn bundle must default basket serpTopN to 25');
+    assert.equal(/\bSSOT\b/.test(nbBundle), false, 'newborn bundle must contain 0 uppercase SSOT occurrences');
+    assert.equal(nbBundle.includes('Math.min(100, Math.max(5'), false, 'newborn bundle must clamp serp_top_n to [5, 50]');
 
     const nbRig = createNewbornRig();
+    assert.equal(nbRig.appInstance.getPinCanonicalFormat, undefined, 'dead getPinCanonicalFormat must be purged');
+    assert.equal(nbRig.appInstance.formatCreationMethodLabel, undefined, 'duplicate formatCreationMethodLabel must be purged');
+    assert.equal(nbRig.appInstance.formatKeywordSearchVolume(0), '—', '0 search volume must render as em-dash');
+    assert.equal(nbRig.appInstance.formatKeywordSearchVolume(42500), '42,500', 'positive search volume must format cleanly');
     for (const [label, html] of [
       ['newborn-ui (stage3 trends)', getNewbornPageHtml('', 'trends')],
       ['newborn-ui (stage3 cluster)', getNewbornPageHtml('42', 'cluster')]
@@ -248,6 +254,7 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
   it('defaults Extract Newborn Pins = ON, surfaces Search/Idea Page/Boards ON and Related/Home OFF, and Top-25 fallback in Discover Basket & Keyword Intake modals', async () => {
     const nbReqs = [];
     let wsTargetsPayload = {};
+    let wsTopN = undefined;
     const nbRig = createNewbornRig({
       fetchImpl: async (url, opts = {}) => {
         const u = String(url);
@@ -255,16 +262,21 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
         const body = opts.body ? JSON.parse(opts.body) : null;
         nbReqs.push({ url: u, method, body });
         if (u === '/api/workspaces/settings') {
-          return makeJsonRes({ success: true, settings: { execution_mode: 'fleet', extraction_targets: wsTargetsPayload } });
+          return makeJsonRes({ success: true, settings: { ...(wsTopN !== undefined ? { default_serp_top_n: wsTopN } : {}), execution_mode: 'fleet', extraction_targets: wsTargetsPayload } });
         }
         if (u === '/api/folders' && method === 'POST') return makeJsonRes({ success: true, folder: { id: 88, name: body?.name || 'Fall' } });
-        if (u === '/api/folders' && method === 'GET') {
+        if (u.startsWith('/api/folders') && method === 'GET') {
           return makeJsonRes({ success: true, folders: [{ id: 42, name: 'Existing Campaign' }, { id: 88, name: 'Fall' }] });
         }
         if (u === '/api/keywords/intake' && method === 'POST') return makeJsonRes({ success: true, folder_id: body?.folder_id, keywords: body?.keywords || [] });
+        if (u === '/api/newborn/promote' && method === 'POST') return makeJsonRes({ success: true, folder_id: body?.folder_id || 91 });
         return makeJsonRes({ success: true });
       }
     });
+    const busEvents = [];
+    nbRig.win.dispatchEvent = (ev) => {
+      if (ev?.type === 'pae:campaign-counts-updated') busEvents.push(ev.detail);
+    };
 
     const nb = nbRig.appInstance;
     assert.equal(nb.huntPaths.search.enabled, true);
@@ -322,10 +334,51 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
     assert.equal(basketIntake2.body.surfaces.related_pins, false);
 
     wsTargetsPayload = { search: { enabled: true }, idea_page: { enabled: false }, boards: { enabled: true }, related_pins: { enabled: true }, home_feed: { enabled: true } };
+    wsTopN = 100;
     await nb.loadSettingsAndCatalogs();
     assert.equal(nb.huntPaths.related.enabled, true);
     assert.equal(nb.huntPaths.home_feed.enabled, true);
     assert.equal(nb.huntPaths.idea_page.enabled, false);
+    assert.equal(nb.basketCampaignForm.serpTopN, 50, 'hydrated serpTopN must clamp to 50');
+    assert.ok(nb.settingsDefaultsReadout().includes('Top 50'), 'settingsDefaultsReadout must clamp Top N to 50');
+
+    nb.addKeywordsToBasket(['clamped low']);
+    nb.openBasketCampaignModal();
+    nb.basketCampaignForm.mode = 'existing';
+    nb.basketCampaignForm.existingFolderId = '42';
+    nb.basketCampaignForm.serpTopN = 2;
+    await nb.submitBasketToCampaign();
+    nb.addKeywordsToBasket(['clamped high']);
+    nb.openBasketCampaignModal();
+    nb.basketCampaignForm.mode = 'existing';
+    nb.basketCampaignForm.existingFolderId = '42';
+    nb.basketCampaignForm.serpTopN = 100;
+    await nb.submitBasketToCampaign();
+    const intakePayloads = nbReqs.filter((r) => r.url === '/api/keywords/intake' && r.method === 'POST');
+    assert.deepEqual([intakePayloads[2].body.serp_top_n, intakePayloads[3].body.serp_top_n], [5, 50], 'submitBasketToCampaign must clamp serp_top_n into [5, 50]');
+
+    // [B5] campaign-counts-updated bus emitted on basket intake, promote (new folder), and bulk send
+    nb.promotePinIds = ['900000000001'];
+    nb.promoteForm.folderId = '__create_new__';
+    nb.promoteForm.newFolderName = 'Fresh Promo';
+    await nb.submitPromotePins();
+    nb.targetCampaignFolderId = '42';
+    nb.selectedPinIds = ['900000000002'];
+    await nb.sendSelectedNewbornPinsToCampaign();
+    assert.deepEqual(busEvents.map((e) => String(e.folder_id)), ['88', '42', '42', '42', '91', '42']);
+
+    // Regression: stagePins must clear selectedPinIds, reload candidates, emit success toast, and not throw ReferenceError
+    const stageToasts = [];
+    let stageReloads = 0;
+    const origLoadCandidates = nb.loadCandidates.bind(nb);
+    nb.toast = (msg, kind) => stageToasts.push({ msg, kind });
+    nb.loadCandidates = async (reset) => { stageReloads++; return origLoadCandidates(reset); };
+    nb.selectedPinIds = ['111'];
+    await nb.stagePins(['111'], 'dismissed');
+    assert.deepEqual(Array.from(nb.selectedPinIds), []);
+    assert.equal(stageReloads, 1);
+    assert.deepEqual(stageToasts.at(-1), { msg: 'Updated 1 pin(s)', kind: 'success' });
+    assert.equal(busEvents.length, 6);
 
     // Keyword Intake Modal (`keywordStudio`) defaults, fail-closed hydration & Extract Newborn Pins toggle
     const kwReqs = [];

@@ -267,11 +267,13 @@ export async function runWave2BDiscoverTrendsAndClusterTests() {
     computeTrendsCurveChanges([0, 0]).weekly_change
   ], [1450, 10000, ZERO_BASELINE_GROWTH_SENTINEL, 0]);
 
-  // VM behavioral assertion for client formatTrendDeltaPct delegating to shared PAEFormatters
+  // VM behavioral assertion: formatTrendDeltaPct resolves from shared PAE studio base mixin (zero shadow wrapper)
   const trendsSandbox = { window: {} };
   trendsSandbox.globalThis = trendsSandbox.window;
   vm.runInNewContext(PAE_SHELL_TEXT, trendsSandbox);
-  const trendsMethods = vm.runInNewContext(`({ ${getNewbornClientTrendsJs()} })`, trendsSandbox);
+  const rawTrendsOnly = vm.runInNewContext(`({ ${getNewbornClientTrendsJs()} })`, trendsSandbox);
+  assert.equal(rawTrendsOnly.formatTrendDeltaPct, undefined, 'newborn-client-trends must not shadow PAE studio base formatTrendDeltaPct');
+  const trendsMethods = vm.runInNewContext(`({ ...window.PAE.createStudioBaseMethods(), ${getNewbornClientTrendsJs()} })`, trendsSandbox);
   assert.deepEqual(
     [28400, 10000, ZERO_BASELINE_GROWTH_SENTINEL, Infinity, -25, null].map((v) => trendsMethods.formatTrendDeltaPct(v)),
     ['+28,400%', '+10,000%', '+10,000%+', '+10,000%+', '-25%', '—']

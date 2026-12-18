@@ -138,9 +138,9 @@ function renderRadarPulsePanelHtml() {
                           <a :href="pinDomainHref('uploaded by user')" class="font-mono pae-muted hover:underline rounded">uploaded by user</a>
                         </template>
                         <div class="flex items-center gap-1.5 flex-wrap">
-                          <span class="${pillCls} font-mono" title="Creation method" x-text="formatCreationMethodLabel(p)"></span>
+                          <span class="${pillCls} font-mono" title="Creation method" x-text="formatPinCreationMethod(p)"></span>
                           <template x-if="cleanHandle(p.creator_username)">
-                            <a :href="pinCreatorHref(p)" class="font-mono text-[10px] pae-muted hover:text-slate-900 dark:hover:text-slate-100 hover:underline truncate max-w-[140px] rounded" x-text="'@' + cleanHandle(p.creator_username)"></a>
+                            <a :href="pinCreatorHref(p)" :target="window.PAE?.nav?.isExternal?.(pinCreatorHref(p)) ? '_blank' : null" :rel="window.PAE?.nav?.isExternal?.(pinCreatorHref(p)) ? 'noopener noreferrer' : null" class="font-mono text-[10px] pae-muted hover:text-slate-900 dark:hover:text-slate-100 hover:underline truncate max-w-[140px] rounded" x-text="'@' + cleanHandle(p.creator_username)"></a>
                           </template>
                         </div>
                       </div>

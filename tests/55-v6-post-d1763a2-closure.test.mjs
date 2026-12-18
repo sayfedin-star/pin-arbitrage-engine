@@ -295,10 +295,11 @@ describe('55.4 — Pillar 4: Dual-SERP Radar Rank Formatting, 0 Rank Collisions 
     assert.ok(sortByRankAsc({ rank_position: 2 }, { rank_position: null, guest_rank_position: 1 }) < 0);
 
     const rvm = makeRig('radar', 'window.radarApp()', '/radar').appInstance;
-    assert.equal(rvm.pinRankLabel(p1), 'Auth #1');
-    assert.equal(rvm.pinRankLabel(p2), 'Auth #4 · Guest #1');
-    assert.equal(rvm.pinRankLabel(p3), 'Guest #1');
-    assert.equal(rvm.pinRankLabel(p4), 'Was #13');
+    assert.deepEqual([rvm.pinAuthRank(p1), rvm.pinGuestRank(p1), rvm.pinLastKnownRankLabel(p1)], [1, null, '']);
+    assert.deepEqual([rvm.pinAuthRank(p2), rvm.pinGuestRank(p2), rvm.pinLastKnownRankLabel(p2)], [4, 1, '']);
+    assert.deepEqual([rvm.pinAuthRank(p3), rvm.pinGuestRank(p3), rvm.pinLastKnownRankLabel(p3)], [null, 1, '']);
+    assert.deepEqual([rvm.pinAuthRank(p4), rvm.pinGuestRank(p4), rvm.isPinDisplaced(p4), rvm.pinLastKnownRankLabel(p4)], [null, null, true, 'Was #13']);
+    assert.deepEqual([rvm.pinRankLabel, rvm.pinRankNum, rvm.pinVaultRankLabel, rvm.formatCreationMethodLabel], [undefined, undefined, undefined, undefined]);
     assert.equal(rvm.pinKeywordSlug(p1), 'auth-only');
     assert.equal(rvm.pinKeywordSlug(p5), '');
     assert.ok(Buffer.byteLength(getRadarPageHtml(), 'utf8') < 195 * 1024);

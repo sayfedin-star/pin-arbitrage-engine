@@ -85,9 +85,8 @@ export async function runPhase4CStudiosBehavioralTests() {
     label: 'watchlist-ui (phase4c)'
   });
 
-  assert.equal(wlApp.formatNextSweep({ sweep_mode: 'metrics_only', is_paused: false, next_sweep_at: '2026-12-10T00:00:00Z' }), '—');
-  assert.equal(wlApp.formatNextSweep({ sweep_mode: 'full_sweep', is_paused: true, next_sweep_at: '2026-12-10T00:00:00Z' }), '—');
-  assert.equal(wlApp.formatNextSweep({ sweep_mode: 'full_sweep', is_paused: false, next_sweep_at: '2026-12-10T00:00:00Z' }), '2026-12-10');
+  assert.equal(wlApp.formatNextSweep, undefined, 'Dead formatNextSweep must be purged from watchlistApp');
+  assert.equal(wlApp.watchedDomains, undefined, 'Dead write-only watchedDomains must be purged from watchlistApp');
   assert.equal(wlApp.formatVelocityPill(null), '—');
   assert.equal(wlApp.formatVelocityPill(0), '0/d');
 

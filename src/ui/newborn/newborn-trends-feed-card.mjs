@@ -236,7 +236,7 @@ export function getNewbornTrendsFeedCardHtml() {
                             <div class="h-full rounded-full bg-slate-700 dark:bg-slate-300 transition-all" :style="'width: ' + getTrendRowVolBarWidth(tr) + '%'"></div>
                           </div>
                           <template x-if="getTrendRowExactVolume(tr) != null">
-                            <span class="pae-num font-semibold pae-text" x-text="formatNullableCount(getTrendRowExactVolume(tr))"></span>
+                            <span class="pae-num font-semibold pae-text" x-text="formatKeywordSearchVolume(getTrendRowExactVolume(tr))"></span>
                           </template>
                           <template x-if="getTrendRowExactVolume(tr) == null">
                             <button type="button" @click="enrichSingleTrendVolume(tr.term)" :disabled="Boolean(getTrendRowHydration(tr.term)?.vol_loading)"
