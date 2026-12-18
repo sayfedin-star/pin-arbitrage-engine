@@ -132,7 +132,7 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
       JOIN universal_master_pins ump ON ump.pin_id = mu.pin_id
       CROSS JOIN LATERAL (
         SELECT
-          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.pinner_username, ump.creator_username, ''), '@', ''))), '') AS saved_h,
+          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(NULLIF(BTRIM(ump.pinner_username), ''), NULLIF(BTRIM(ump.creator_username), ''), ''), '@', ''))), '') AS saved_h,
           NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.origin_creator_username, ''), '@', ''))), '') AS origin_h
       ) ch
       CROSS JOIN LATERAL (
