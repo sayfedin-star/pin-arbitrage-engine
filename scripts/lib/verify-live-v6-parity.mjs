@@ -101,7 +101,7 @@ const ROOM_PARITY_SPECS = Object.freeze([
   {
     room: 'creators',
     headerKeys: ['discovered_creator_count', 'creator_count'],
-    countPaths: ['totals.total_discovered', 'totals.total_creators', 'summary.total_creators', 'summary.discovered_creator_count', 'discovered_creator_count', 'pagination.total', 'total'],
+    countPaths: ['totals.total_creators', 'pagination.total', 'summary.total_creators', 'summary.discovered_creator_count', 'discovered_creator_count', 'total'],
     arrayPaths: ['creators', 'items']
   },
   {

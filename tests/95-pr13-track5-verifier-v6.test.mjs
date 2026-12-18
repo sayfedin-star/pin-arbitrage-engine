@@ -343,12 +343,15 @@ describe('95. PR #13 Track 5 — V6 Live Read-Only Verifier Contracts & Multi-Wo
       crossover: { status: 200, json: { crossover: { summary: { total_unique_pins: 14 } } } },
       promotedAds: { status: 200, json: { total: 1 } },
       taxonomy: { status: 200, json: { telemetry: { campaign_total_unique_slugs: 5 } } },
-      creators: { status: 200, json: { totals: { total_discovered: 3 } } },
+      creators: { status: 200, json: { pagination: { total: 3 }, totals: { total_linked: 3, total_discovered: 0, total_creators: 3 } } },
       domains: { status: 200, json: { total_domains: 2, overview: { total_domains: 2 } } },
       pinnedDomains: { status: 200, json: { pinned_domains: [{ domain: 'pinned.example' }] } },
       newbornInbox: { status: 200, json: { total: 1 } }
     };
     assert.equal(evaluateCampaignHeaderRoomParity({ folderPayload, rooms: matchingRooms }).pass, true);
+    const badCreators = evaluateCampaignHeaderRoomParity({ folderPayload, rooms: { ...matchingRooms, creators: { status: 200, json: { pagination: { total: 2 }, totals: { total_linked: 1, total_discovered: 1, total_creators: 2 } } } } });
+    assert.equal(badCreators.pass, false);
+    assert.equal(badCreators.mismatches[0].room, 'creators');
     const badPromoted = evaluateCampaignHeaderRoomParity({ folderPayload, rooms: { ...matchingRooms, promotedAds: { status: 200, json: { total: 9 } } } });
     assert.equal(badPromoted.pass, false);
     assert.equal(badPromoted.mismatches[0].room, 'promotedAds');
