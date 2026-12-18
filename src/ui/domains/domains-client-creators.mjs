@@ -104,30 +104,6 @@ export function getDomainsClientCreatorsMembers() {
                 }
               }
             }
-            if (rawPersonal == null && Array.isArray(dd.money_urls)) {
-              for (let i = 0; i < dd.money_urls.length && rawPersonal == null; i++) {
-                const pins = dd.money_urls[i] && Array.isArray(dd.money_urls[i].pins) ? dd.money_urls[i].pins : [];
-                for (let j = 0; j < pins.length; j++) {
-                  const p = pins[j];
-                  if (p && this.cleanHandle(p.creator_username).toLowerCase() === cleanLowerHandle) {
-                    merge(p.creator_is_personal_account ?? p.is_personal_account ?? null, p.creator_is_tracked_in_workspace ?? p.is_tracked_in_workspace ?? null);
-                    if (rawPersonal != null) break;
-                  }
-                }
-              }
-            }
-            if (rawPersonal == null && Array.isArray(dd.keyword_monopoly)) {
-              for (let i = 0; i < dd.keyword_monopoly.length && rawPersonal == null; i++) {
-                const slots = dd.keyword_monopoly[i] && Array.isArray(dd.keyword_monopoly[i].slots) ? dd.keyword_monopoly[i].slots : [];
-                for (let j = 0; j < slots.length; j++) {
-                  const s = slots[j];
-                  if (s && this.cleanHandle(s.creator_username).toLowerCase() === cleanLowerHandle) {
-                    merge(s.creator_is_personal_account ?? s.is_personal_account ?? null, s.creator_is_tracked_in_workspace ?? s.is_tracked_in_workspace ?? null);
-                    if (rawPersonal != null) break;
-                  }
-                }
-              }
-            }
           }
           if ((rawPersonal == null || rawTracked == null) && Array.isArray(this.domains)) {
             for (let i = 0; i < this.domains.length; i++) {

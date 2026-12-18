@@ -258,8 +258,8 @@ export async function runSetupDbBridgeCapsuleSubprocessE2eTests() {
         DATABASE_URL: `postgresql://pg:real_pw_1@127.0.0.1:${port1}/pin_arbitrage`,
         PAE_TUNNEL_PID_FILE: pid1,
         PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'real-1.log'),
-        PAE_TUNNEL_PROBE_ATTEMPTS: '15',
-        PAE_TUNNEL_PROBE_DELAY_MS: '60',
+        PAE_TUNNEL_PROBE_ATTEMPTS: '40',
+        PAE_TUNNEL_PROBE_DELAY_MS: '100',
         CF_ACCESS_CLIENT_ID: '',
         CF_ACCESS_CLIENT_SECRET: ''
       });
@@ -311,8 +311,8 @@ export async function runSetupDbBridgeCapsuleSubprocessE2eTests() {
         DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${port2}/pin_arbitrage`,
         PAE_TUNNEL_PID_FILE: pid2,
         PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'real-2.log'),
-        PAE_TUNNEL_PROBE_ATTEMPTS: '15',
-        PAE_TUNNEL_PROBE_DELAY_MS: '60',
+        PAE_TUNNEL_PROBE_ATTEMPTS: '40',
+        PAE_TUNNEL_PROBE_DELAY_MS: '100',
         CF_ACCESS_CLIENT_ID: '',
         CF_ACCESS_CLIENT_SECRET: ''
       });

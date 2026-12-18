@@ -52,7 +52,7 @@ export function buildMultiWorkspaceV6MockSql() {
       };
       if (q.includes("AND LOWER(r.domain) = 'uploaded by user'")) return [linklessRow];
       const extRow = {
-        domain: 'bohokitchen.example', clean_domain: 'bohokitchen.example',
+        domain: 'bohokitchen.com', clean_domain: 'bohokitchen.com',
         total_pins: 22, unique_urls: 11, pins_per_url: 2.0, active_serp_pins: 8, top3_pins: 3, top10_pins: 6,
         rank_11_50_pins: 2, displaced_pins: 0, visibility_score: 120, total_saves: 8400, avg_saves: 381, total_repins: 710,
         daily_saves_velocity: 26.5, avg_velocity: 26.5, accounts_count: 2, sample_accounts: ['boho_chef'],
@@ -77,10 +77,22 @@ export function buildMultiWorkspaceV6MockSql() {
     if (q.includes('AS allowed') && q.includes('universal_master_pins')) {
       return [{ allowed: reqWid === 1 }];
     }
+    if (q.includes('WITH serp_base AS MATERIALIZED') && reqWid === 1 && vals.includes('bohokitchen.com')) {
+      return [{
+        pin_id: TRACK5_POPULATED_PIN_ID, keyword_id: 31, keyword_name: 'boho kitchen', keyword_slug: 'boho-kitchen',
+        rank_position: 3, prev_rank_position: 5, guest_rank_position: 3, prev_guest_rank_position: 4,
+        last_known_rank: 3, last_known_guest_rank: 3, serp_presence: 'both', is_displaced: false, displaced_date: null,
+        first_seen_at: '2026-12-01T00:00:00.000Z', vacuum_opportunity_score: 72,
+        title: 'Boho Kitchen Pendant Light', clean_domain: 'bohokitchen.com', destination_url: 'https://bohokitchen.com/pendant',
+        is_linkless: false, is_repin: false, is_hydrated: true, creator_username: 'boho_chef',
+        save_count: 920, repin_count: 145, daily_save_velocity: 19.5, delta_saves_24h: 19, gains_7d: 110,
+        image_url: 'https://i.pinimg.com/736x/aa/bb/pendant.jpg', visual_annotations: ['Boho Kitchen', 'Pendant Light'], metadata: {}
+      }];
+    }
     if (q.includes('FROM universal_master_pins') && vals.includes(TRACK5_POPULATED_PIN_ID)) {
       return [{
         pin_id: TRACK5_POPULATED_PIN_ID, title: 'Boho Kitchen Pendant Light', description: 'Warm rattan pendant',
-        domain: 'bohokitchen.example', clean_domain: 'bohokitchen.example', destination_url: 'https://bohokitchen.example/pendant',
+        domain: 'bohokitchen.com', clean_domain: 'bohokitchen.com', destination_url: 'https://bohokitchen.com/pendant',
         is_linkless: false, is_repin: false, is_hydrated: true, is_deleted: false,
         creator_username: 'boho_chef', pinner_username: 'boho_chef',
         save_count: 920, repin_count: 145, daily_save_velocity: 19.5,
@@ -114,11 +126,11 @@ export function buildMultiWorkspaceV6MockSql() {
     if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
       const fid = Number(vals[0]);
       const wid = Number(vals[1] ?? 1);
-      return fid === 11 && wid === 1 ? [{ id: 11, workspace_id: 1, name: 'Q4 Boho Lighting', metadata: {} }] : [];
+      return fid === 11 && wid === 1 ? [{ id: 11, workspace_id: 1, name: 'Q4 Boho Lighting', metadata: {}, pin_graph_seeds_count: 0 }] : [];
     }
     if (q.includes('FROM keyword_folders')) {
       return reqWid === 1
-        ? [{ id: 11, workspace_id: 1, name: 'Q4 Boho Lighting', description: '', color: '#0f172a', metadata: {}, keyword_count: 1 }]
+        ? [{ id: 11, workspace_id: 1, name: 'Q4 Boho Lighting', description: '', color: '#0f172a', metadata: {}, keyword_count: 1, pin_graph_seeds_count: 0 }]
         : [];
     }
     if (q.includes('FROM workspace_settings')) {
@@ -152,7 +164,7 @@ export function buildMultiWorkspaceV6MockSql() {
     }
     if (q.includes('FROM workspace_newborn_pins')) {
       return reqWid === 1
-        ? [{ workspace_id: 1, folder_id: 11, pin_id: TRACK5_POPULATED_PIN_ID, stage: 'discovered', save_count: 920, repin_count: 145, daily_save_velocity: 19.5, title: 'Boho Kitchen Pendant Light', domain: 'bohokitchen.example' }]
+        ? [{ workspace_id: 1, folder_id: 11, pin_id: TRACK5_POPULATED_PIN_ID, stage: 'discovered', save_count: 920, repin_count: 145, daily_save_velocity: 19.5, title: 'Boho Kitchen Pendant Light', domain: 'bohokitchen.com' }]
         : [];
     }
     if (q.includes('FROM workspace_watchlist')) {

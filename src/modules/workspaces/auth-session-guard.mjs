@@ -8,6 +8,7 @@
  */
 
 import crypto from 'node:crypto';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { sleepAbortable } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import {
@@ -211,7 +212,9 @@ export async function withWorkspaceAuthSessionLease(sql, workspaceId, fnOrOpts, 
       : out;
   } catch (err) {
     if (Number(err?.httpStatus ?? err?.status ?? 0) === 429) {
-      await authHooks.onAuthCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 180), reason: 'lease_burst_429' }).catch(() => {});
+      await authHooks.onAuthCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 180), reason: 'lease_burst_429' }).catch((cdErr) => {
+        if (isFatalPgSqlError(cdErr)) throw cdErr;
+      });
     }
     throw err;
   } finally { await release(); }

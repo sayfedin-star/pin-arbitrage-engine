@@ -177,7 +177,7 @@ export async function runTunnelTierColdBootAndCliTests() {
         GITHUB_RUNNER_TRACKING_ID: 'gha-track-strip-me',
         PAE_TUNNEL_PID_FILE: pidFile,
         PAE_TUNNEL_LOG_FILE: logFile,
-        PAE_TUNNEL_PROBE_ATTEMPTS: '10',
+        PAE_TUNNEL_PROBE_ATTEMPTS: '40',
         PAE_TUNNEL_PROBE_DELAY_MS: '100',
         CF_ACCESS_CLIENT_ID: '',
         CF_ACCESS_CLIENT_SECRET: '',

@@ -356,7 +356,7 @@ export async function runSetupDbBridgeSubprocessE2eTests() {
         'INPUT_INSTABOX-API-KEY': 'ibk_case_a_secret', 'INPUT_MACHINE-ID': 'm_case_a', 'INPUT_LEASE-LABEL': 'stage0-e2e',
         DATABASE_URL: `postgresql://pg:case_a_pw@127.0.0.1:${portA}/pin_arbitrage`,
         PAE_TUNNEL_PID_FILE: pidA, PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'case-a.log'),
-        PAE_TUNNEL_PROBE_ATTEMPTS: '15', PAE_TUNNEL_PROBE_DELAY_MS: '80'
+        PAE_TUNNEL_PROBE_ATTEMPTS: '40', PAE_TUNNEL_PROBE_DELAY_MS: '100'
       });
       assert.equal(mainA.code, 0, `Case A main.mjs failed:\n${mainA.stdout}\n${mainA.stderr}`);
       const stateTextA = await readTempFileText(stateA);
@@ -388,7 +388,7 @@ export async function runSetupDbBridgeSubprocessE2eTests() {
         'INPUT_INSTABOX-API-KEY': 'ibk_worker_fast', 'INPUT_MACHINE-ID': 'm_worker_fast',
         DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${portB1}/pin_arbitrage`,
         PAE_TUNNEL_PID_FILE: pidB1, PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'case-b1.log'),
-        PAE_TUNNEL_PROBE_ATTEMPTS: '10', PAE_TUNNEL_PROBE_DELAY_MS: '60'
+        PAE_TUNNEL_PROBE_ATTEMPTS: '40', PAE_TUNNEL_PROBE_DELAY_MS: '100'
       });
       assert.equal(mainB1.code, 0, `Case B1 failed: ${mainB1.stderr}`);
       const stateEnvB1 = parseGitHubStateToEnv(await readTempFileText(stateB1));

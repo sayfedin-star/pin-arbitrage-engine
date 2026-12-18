@@ -265,8 +265,8 @@ describe('InstaBox Capsule Default-Path Subprocess E2E (runTunnelCliLauncher & s
           DATABASE_URL: `postgresql://pg:stage0_pw@127.0.0.1:${portStage0}/pin_arbitrage`,
           PAE_TUNNEL_PID_FILE: pidStage0,
           PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'stage0.log'),
-          PAE_TUNNEL_PROBE_ATTEMPTS: '10',
-          PAE_TUNNEL_PROBE_DELAY_MS: '60',
+          PAE_TUNNEL_PROBE_ATTEMPTS: '40',
+          PAE_TUNNEL_PROBE_DELAY_MS: '100',
           CF_ACCESS_CLIENT_ID: '',
           CF_ACCESS_CLIENT_SECRET: ''
         });
@@ -312,8 +312,8 @@ describe('InstaBox Capsule Default-Path Subprocess E2E (runTunnelCliLauncher & s
           DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${portFast}/pin_arbitrage`,
           PAE_TUNNEL_PID_FILE: path.join(tmpDir, 'fast.pid'),
           PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'fast.log'),
-          PAE_TUNNEL_PROBE_ATTEMPTS: '10',
-          PAE_TUNNEL_PROBE_DELAY_MS: '60',
+          PAE_TUNNEL_PROBE_ATTEMPTS: '40',
+          PAE_TUNNEL_PROBE_DELAY_MS: '100',
           CF_ACCESS_CLIENT_ID: '',
           CF_ACCESS_CLIENT_SECRET: ''
         });

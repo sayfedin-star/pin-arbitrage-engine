@@ -398,7 +398,7 @@ describe('95. PR #13 Track 5 — V6 Live Read-Only Verifier Contracts & Multi-Wo
         const q = Array.isArray(args[0]) ? args[0].join(' ? ') : '';
         if (!/FROM keyword_folders/i.test(q) || typeof res?.then !== 'function') return res;
         const mapped = res.then((rows) => (Array.isArray(rows)
-          ? rows.map((r) => ({ ...r, taxonomy_terms_count: r.taxonomy_terms_count ?? 0, newborn_inbox_count: r.newborn_inbox_count ?? 0 }))
+          ? rows.map((r) => ({ ...r, taxonomy_terms_count: r.taxonomy_terms_count ?? 0, newborn_inbox_count: r.newborn_inbox_count ?? 0, pin_graph_seeds_count: r.pin_graph_seeds_count ?? 0 }))
           : rows));
         return Object.assign(mapped, res);
       }
@@ -451,7 +451,9 @@ describe('95. PR #13 Track 5 — V6 Live Read-Only Verifier Contracts & Multi-Wo
       assert.equal(ws2Summary?.domainEnrichment, 'empty');
 
       assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes('/api/folders/11/taxonomy') && c.pass));
-      assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes(`/api/pins/${TRACK5_POPULATED_PIN_ID}`) && c.detail.includes('annotations=9, campaigns=4') && c.pass));
+      assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes(`/api/pins/${TRACK5_POPULATED_PIN_ID}`) && c.name.includes('<= 9 annotations') && c.detail.includes('annotations=9, campaigns=4') && c.pass));
+      assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes('/api/domains/dossier?domain=bohokitchen.com') && c.detail.includes('norm=ok') && c.pass));
+      assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes('Campaign Header vs Room Counts Parity') && c.detail.includes('pinGraphSeeds:0') && c.pass));
       assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes('Linkless Separation') && c.detail.includes('rows=2/2, externalKpi=1, linkless=1, linklessDossier=HTTP200') && c.pass));
       assert.ok(report.checks.some((c) => c.name.includes('[WS1]') && c.name.includes('Diagnostic Telemetry') && c.detail.includes('state=partial') && c.pass));
       assert.ok(report.checks.some((c) => c.name.includes('[WS2]') && c.name.includes('Empty Fresh DB WS2') && c.pass));

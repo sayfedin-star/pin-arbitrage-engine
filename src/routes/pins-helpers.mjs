@@ -6,6 +6,7 @@
  */
 
 import { runInTx } from '../db/client.mjs';
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import {
   fetchPinFromPinterest,
   fetchPinFromPinResource,
@@ -102,7 +103,10 @@ export async function executePinAnnotationsRecheckRoute(request, reply) {
   }
 
   await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords', 'domains:leaderboard', 'domains:dossier']);
-  const dossier = await fetchUniversalPinDossier({ sql, pinId, workspaceId: effectiveWid, bypassCache: true }).catch(() => null);
+  const dossier = await fetchUniversalPinDossier({ sql, pinId, workspaceId: effectiveWid, bypassCache: true }).catch((err) => {
+    if (isFatalPgSqlError(err)) throw err;
+    return null;
+  });
   return jsonResponse({
     success: true,
     mode: 'annotations',

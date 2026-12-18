@@ -8,6 +8,7 @@
  * - `POST /api/pins/:pin_id/related-pins/track` (Campaign OR Personal Watchlist)
  */
 
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import {
   getWorkspaceSettingsBundle,
@@ -191,7 +192,10 @@ export function registerPinRelatedRoutes(app) {
     const { pinId } = pinCheck;
     const body = await readRouteBody(request);
     try {
-      const bundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: false, env }).catch(() => null);
+      const bundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: false, env }).catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+        return null;
+      });
       const executionMode = String(body?.execution_mode || bundle?.wsSettings?.execution_mode || 'fleet').trim().toLowerCase() === 'direct' ? 'direct' : 'fleet';
       const defaultMaxPages = bundle?.wsSettings?.pin_graph_rules?.max_pages ?? 20;
 
@@ -204,7 +208,10 @@ export function registerPinRelatedRoutes(app) {
             cacheSeconds: -1
           });
         }
-        const authBundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: true, env }).catch(() => bundle);
+        const authBundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: true, env }).catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          return bundle;
+        });
         const engineMode = normalizeRelatedPinEngineMode(body?.engine_mode || authBundle?.wsSettings?.pin_graph_rules?.engine_mode, 'seo_pure');
         const rawPreview = await fetchLiveRelatedPinsPageOnePreview(pinId, {
           sql,

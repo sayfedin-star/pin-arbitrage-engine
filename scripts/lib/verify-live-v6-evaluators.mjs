@@ -4,7 +4,7 @@
  * Pure Phase 2-4 V6 live read-only contract evaluators (< 420 LOC):
  * - Dynamic active-workspace & representative-pin discovery
  * - Inline SSR bootstrap UTF-8 byte caps, secret redaction, and workspace isolation
- * - 5-surface topic-pure Taxonomy Studio, Pairs & Triplets, <= 145 KiB wire cap, & retired `creators` 400
+ * - 5-surface topic-pure Taxonomy Studio, Pairs & Triplets, < 65 KiB wire cap, & retired `creators` 400
  * - Workspace Radar 24h/3d 200 & retired multi-day window 400 contract
  * - Discovery-only Domain Intelligence 4-KPI / 5-column contract, linkless separation, & non-fatal rollup telemetry
  * - Pin Dossier capped <= 9 visual annotations, untruncated campaign provenance, personal & removed-404 indicators

@@ -341,4 +341,78 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
     const preloaded = await fetchUniversalPinDossier({ sql: preloadedSql, pinId: '880000000503', workspaceId: 1 });
     assert.deepEqual([preloaded.related_pins.total_related_pins, preloaded.related_pins.filtered_total, preloaded.related_pins.nodes.length, preloaded.related_pins.nodes[0].daily_save_velocity], [120, 120, 1, 22.5]);
   });
+
+  it('6. propagates fatal PostgreSQL SQLSTATE (42P01, 42703, 23505, 22P02) in pins-helpers & pins-related-routes instead of silently degrading', async () => {
+    const FATAL_CODES = ['42P01', '42703', '23505', '22P02'];
+    const makePgErr = (code) => Object.assign(new Error(`pg fatal ${code}`), { code });
+    await resetPinterestCircuitBreakerForTest('www');
+
+    // (a) pins-helpers.mjs: fetchUniversalPinDossier inside POST /api/pins/:pin_id/annotations/recheck
+    for (const code of FATAL_CODES) {
+      const sql = createMockSql((q) => {
+        if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+        if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+        if (/SELECT visual_annotations/i.test(q)) return [{ visual_annotations: [], metadata: {} }];
+        if (/WITH pin_row AS/i.test(q)) throw makePgErr(code);
+        return [];
+      });
+      const app = makeTestApp({
+        sql,
+        env: { FETCH_PIN_RESOURCE: async () => ({ ok: true, status: 200, pin: { id: '880000000401', visual_annotations: ['tag1'] } }) }
+      });
+      try {
+        const res = await app.inject({ method: 'POST', url: '/api/pins/880000000401/annotations/recheck', headers: WS_HDR(1) });
+        assert.equal(res.statusCode, 500, `annotations/recheck must propagate fatal SQLSTATE ${code}`);
+      } finally {
+        await app.close();
+      }
+    }
+    const transientSql = createMockSql((q) => {
+      if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+      if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+      if (/SELECT visual_annotations/i.test(q)) return [{ visual_annotations: [], metadata: {} }];
+      if (/WITH pin_row AS/i.test(q)) throw makePgErr('57014');
+      return [];
+    });
+    const transientApp = makeTestApp({
+      sql: transientSql,
+      env: { FETCH_PIN_RESOURCE: async () => ({ ok: true, status: 200, pin: { id: '880000000401', visual_annotations: ['tag1'] } }) }
+    });
+    try {
+      const okRes = await transientApp.inject({ method: 'POST', url: '/api/pins/880000000401/annotations/recheck', headers: WS_HDR(1) });
+      assert.equal(okRes.statusCode, 200, 'Non-fatal transient 57014 dossier read still degrades cleanly');
+      assert.equal(okRes.json().dossier, undefined);
+    } finally {
+      await transientApp.close();
+    }
+
+    // (b) pins-related-routes.mjs: getWorkspaceSettingsBundle (initial fleet & direct includeCookieEnc) in POST /api/pins/:pin_id/related-pins/crawl
+    for (const code of FATAL_CODES) {
+      for (const failOnCall of [1, 2]) {
+        let wsReadCount = 0;
+        const sql = createMockSql((q) => {
+          if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+          if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+          if (/FROM workspace_settings/i.test(q)) {
+            wsReadCount += 1;
+            if (wsReadCount === failOnCall) throw makePgErr(code);
+            return [{ workspace_id: 1, execution_mode: 'direct', pin_graph_rules: { engine_mode: 'seo_pure', max_pages: 5 } }];
+          }
+          return [];
+        });
+        const app = makeTestApp({ sql });
+        try {
+          const res = await app.inject({
+            method: 'POST',
+            url: '/api/pins/880000000401/related-pins/crawl',
+            headers: WS_HDR(1),
+            payload: failOnCall === 2 ? { execution_mode: 'direct' } : {}
+          });
+          assert.equal(res.statusCode, 500, `related-pins/crawl call #${failOnCall} must propagate fatal SQLSTATE ${code}`);
+        } finally {
+          await app.close();
+        }
+      }
+    }
+  });
 });

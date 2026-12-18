@@ -25,6 +25,11 @@ import {
   selectRepresentativeKeywordId,
   shaMatches
 } from '../../scripts/verify-live-readonly.mjs';
+import {
+  CAMPAIGN_SETTINGS_G1_MARKERS,
+  evaluateCampaignHeaderRoomParity,
+  evaluateExternalDomainDossierContract
+} from '../../scripts/lib/verify-live-v6-parity.mjs';
 import { createMockSql } from './mock-harness.mjs';
 
 export function runLiveReadOnlyEvaluatorsTests() {
@@ -42,8 +47,20 @@ export function runLiveReadOnlyEvaluatorsTests() {
   assert.equal(evaluateWorkspaceSettingsPayload({
     success: true,
     workspace_id: 2,
-    settings: { min_repin_count: 20, extraction_targets: { boards: { max_boards: 10 } } }
+    settings: { min_repin_count: 20, default_serp_top_n: 25, extraction_targets: { boards: { max_boards: 10 } } }
   }).pass, true);
+  assert.equal(evaluateWorkspaceSettingsPayload({
+    success: true, workspace_id: 2,
+    settings: { min_repin_count: 20, default_serp_top_n: 100, extraction_targets: { boards: { max_boards: 10 } } }
+  }).pass, false, 'default_serp_top_n > 50 must fail');
+  assert.equal(evaluateWorkspaceSettingsPayload({
+    success: true, workspace_id: 2,
+    settings: { min_repin_count: 20, default_serp_top_n: 4, extraction_targets: { boards: { max_boards: 10 } } }
+  }).pass, false, 'default_serp_top_n < 5 must fail');
+  assert.equal(evaluateWorkspaceSettingsPayload({
+    success: true, workspace_id: 2,
+    settings: { min_repin_count: 20, extraction_targets: { boards: { max_boards: 10 } } }
+  }).pass, false, 'missing default_serp_top_n must fail');
 
   assert.equal(evaluateCookieWriteOnlyPayload({
     success: true,
@@ -98,7 +115,38 @@ export function runLiveReadOnlyEvaluatorsTests() {
     surface_counts: { all: 5 },
     telemetry: { total_unique_slugs: 5 }
   }, 8192).pass, true);
-  assert.equal(evaluateTaxonomyPayload({ success: true, surface: 'all' }, 160 * 1024).pass, false);
+  assert.equal(evaluateTaxonomyPayload({ success: true, surface: 'all' }, 65 * 1024).pass, false);
+
+  // V6 Rev 7.0 external Domain Dossier evaluator (< 65 KiB, normalized pin_ids/slot_refs, 0 retired keys)
+  const validExtDossier = {
+    success: true, domain: 'bohokitchen.example',
+    summary: { total_pins: 1 },
+    ranked_pins: [{ pin_id: '100000000001', title: 'Boho Lamp', saves: 500 }],
+    money_urls: [{ clean_slug: '/lamp', pin_ids: ['100000000001'] }],
+    keyword_monopoly: [{ keyword_id: 1, slot_refs: [{ pin_id: '100000000001', rank_position: 2 }] }],
+    accounts: [{ username: 'boho_chef' }]
+  };
+  assert.equal(evaluateExternalDomainDossierContract(validExtDossier, 4096, { expectedDomain: 'bohokitchen.example' }).pass, true);
+  assert.equal(evaluateExternalDomainDossierContract(validExtDossier, 65 * 1024, { expectedDomain: 'bohokitchen.example' }).pass, false);
+  assert.equal(evaluateExternalDomainDossierContract({ ...validExtDossier, all_creators: [] }, 4096).pass, false);
+  assert.equal(evaluateExternalDomainDossierContract({ ...validExtDossier, money_urls: [{ clean_slug: '/lamp', pin_ids: ['100000000001'], pins: [] }] }, 4096).pass, false);
+  assert.equal(evaluateExternalDomainDossierContract({ ...validExtDossier, keyword_monopoly: [{ keyword_id: 1, slot_refs: [{ pin_id: '100000000001' }], slots: [] }] }, 4096).pass, false);
+  assert.equal(evaluateExternalDomainDossierContract({ ...validExtDossier, keyword_monopoly: [{ keyword_id: 1, slot_refs: [{ pin_id: '100000000001' }], slots_detail: [] }] }, 4096).pass, false);
+  assert.equal(evaluateExternalDomainDossierContract({ ...validExtDossier, ranked_pins: [{ pin_id: '100000000001', gains_5d: 10 }] }, 4096).pass, false);
+  assert.equal(evaluateExternalDomainDossierContract({ ...validExtDossier, ranked_pins: [{ pin_id: '100000000001', gains_10d: 20 }] }, 4096).pass, false);
+  assert.equal(evaluateExternalDomainDossierContract({ ...validExtDossier, ranked_pins: [{ pin_id: '100000000001', gains_15d: 30 }] }, 4096).pass, false);
+  assert.equal(evaluateExternalDomainDossierContract({ ...validExtDossier, money_urls: [{ clean_slug: '/lamp', pin_ids: ['999999999999'] }] }, 4096).pass, false);
+
+  // [G1] 4-control campaign settings markers & pinGraphSeeds room parity
+  assert.deepEqual([...CAMPAIGN_SETTINGS_G1_MARKERS], ['Inherited from /settings', 'pruneForm.scope', 'min_days_tracked', 'max_daily_save_velocity', 'min_pin_age_days']);
+  assert.equal(evaluateCampaignHeaderRoomParity({
+    folderPayload: { folder: { id: 1, header_counts: { pin_graph_seeds_count: 2 } } },
+    rooms: { pinGraphSeeds: { status: 200, json: { total: 2, seeds: [{ seed_pin_id: '1' }, { seed_pin_id: '2' }] } } }
+  }).pass, true);
+  assert.equal(evaluateCampaignHeaderRoomParity({
+    folderPayload: { folder: { id: 1, header_counts: { pin_graph_seeds_count: 2 } } },
+    rooms: { pinGraphSeeds: { status: 200, json: { total: 1, seeds: [{ seed_pin_id: '1' }] } } }
+  }).pass, false);
 }
 
 export async function runBoardMatcherAndCreatorFleetMatrixTests() {

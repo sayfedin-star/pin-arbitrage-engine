@@ -7,6 +7,7 @@
  *   in RT 2 and returning canonical `#19 §6` payload or `{ success: false, error }`.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
@@ -218,6 +219,7 @@ export async function fetchUniversalPinDossier({
   const loadAndBuild = async () => {
     const raw = await loadRawPinDossierRows(sql, cleanPinId, 90, workspaceId, { wsAnchorDateOverride });
     if (raw.dbError) {
+      if (isFatalPgSqlError(raw.dbError)) throw raw.dbError;
       return {
         success: false,
         error: 'DB_UNAVAILABLE',

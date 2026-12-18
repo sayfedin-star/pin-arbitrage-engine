@@ -385,19 +385,18 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
     for (const key of ['formatTrendDeltaPct', 'formatSignedPct', 'formatSignedDelta', 'formatNumber', 'formatCeilingMetric', 'keywordHref']) {
       assert.equal(typeof F[key], 'function', `PAEFormatters must preserve export ${key}`);
     }
-    assert.equal(appInst.formatTrendDeltaPct(1000000000), '+10,000%+');
-    assert.equal(appInst.formatTrendDeltaPct(Infinity), '+10,000%+');
-    assert.equal(appInst.formatTrendDeltaPct('Infinity'), '+10,000%+');
-    assert.equal(appInst.formatTrendDeltaPct(10000), '+10,000%');
-    assert.equal(appInst.formatTrendDeltaPct(28400), '+28,400%');
-    assert.equal(appInst.formatTrendDeltaPct(-15), '-15%');
-    assert.equal(appInst.formatTrendDeltaPct(null), '\u2014');
+    assert.equal(getNewbornClientTrendsJs().includes('formatTrendDeltaPct'), false, 'newborn-client-trends must not shadow createStudioBaseMethods formatTrendDeltaPct');
+    assert.deepEqual(
+      [1000000000, Infinity, 'Infinity', 10000, 28400, -15, null].map((v) => appInst.formatTrendDeltaPct(v)),
+      ['+10,000%+', '+10,000%+', '+10,000%+', '+10,000%', '+28,400%', '-15%', '\u2014']
+    );
 
     let spyCalls = 0;
-    const origFn = sandbox.window.PAEFormatters.formatTrendDeltaPct;
-    sandbox.window.PAEFormatters.formatTrendDeltaPct = (val) => { spyCalls += 1; return origFn(val); };
+    const origFn = sandbox.window.PAE.formatTrendDeltaPct;
+    assert.equal(origFn, F.formatTrendDeltaPct, 'window.PAE.formatTrendDeltaPct must reference canonical PAEFormatters.formatTrendDeltaPct');
+    sandbox.window.PAE.formatTrendDeltaPct = (val) => { spyCalls += 1; return origFn(val); };
     assert.equal(appInst.formatTrendDeltaPct(1000000000), '+10,000%+');
-    assert.equal(spyCalls, 1, 'Discovery Studio formatTrendDeltaPct must delegate directly to shared PAEFormatters');
+    assert.equal(spyCalls, 1, 'Discovery Studio formatTrendDeltaPct must delegate directly through window.PAE studio base mixin');
 
     assert.equal(appInst.formatBoardUrl('/chef/pasta-ideas/'), 'https://www.pinterest.com/chef/pasta-ideas/');
     assert.deepEqual({ ...appInst.getAuthHeaders({ 'x-api-key': 'secret', Accept: 'application/json' }) }, { Accept: 'application/json' });
@@ -429,14 +428,12 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
       folderForceRefreshCooldown.get('ws:1:folder:7'), folderForceRefreshCooldown.get('ws:1:folder:7:view:24h'),
       foldersListCache.get('ws:1:sql:1:list:selector:default')
     ], [undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
-    assert.deepEqual(discoverCountsCache.get('ws:1:discover-counts:70:sql:1'), { golden_pins_count: 9 });
-    assert.deepEqual(discoverCountsCache.get('ws:2:discover-counts:7:sql:1'), { golden_pins_count: 2 });
-    assert.deepEqual(crossoverCache.get('ws:1:folder:70'), { base: 70 });
-    assert.deepEqual(crossoverCache.get('ws:1:folder:70:view:24h:p1'), { derived: 70 });
-    assert.equal(folderForceRefreshCooldown.get('ws:1:folder:70:view:24h'), true);
-    assert.deepEqual(crossoverCache.get('ws:2:folder:7'), { ws2: 7 });
-    assert.deepEqual(crossoverCache.get('ws:2:folder:7:view:24h:p1'), { ws2Derived: 7 });
-    assert.deepEqual(foldersListCache.get('ws:2:sql:1:list:selector:default'), [{ id: 27 }]);
+    assert.deepEqual([
+      discoverCountsCache.get('ws:1:discover-counts:70:sql:1'), discoverCountsCache.get('ws:2:discover-counts:7:sql:1'),
+      crossoverCache.get('ws:1:folder:70'), crossoverCache.get('ws:1:folder:70:view:24h:p1'),
+      folderForceRefreshCooldown.get('ws:1:folder:70:view:24h'), crossoverCache.get('ws:2:folder:7'),
+      crossoverCache.get('ws:2:folder:7:view:24h:p1'), foldersListCache.get('ws:2:sql:1:list:selector:default')
+    ], [{ golden_pins_count: 9 }, { golden_pins_count: 2 }, { base: 70 }, { derived: 70 }, true, { ws2: 7 }, { ws2Derived: 7 }, [{ id: 27 }]]);
 
     // Workspace-less invalidateFolderCache(7) evicts WS1+WS2 folder 7 exact & derived keys while sparing folder 70
     crossoverCache.set('ws:1:folder:7:view:3d:p2', { p: 2 });
@@ -457,16 +454,10 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
       return [];
     });
     const directBoot = await resolveAndAttachSsrBootstrap({
-      sql: smallSql,
-      request: { url: '/campaigns/7/keywords', authMode: 'api_key', headers: { 'x-workspace-id': '1' } },
-      env: {},
-      routeKind: 'campaign_keywords',
-      listFolderSelectorsFn: async () => seedSelectors
+      sql: smallSql, request: { url: '/campaigns/7/keywords', authMode: 'api_key', headers: { 'x-workspace-id': '1' } },
+      env: {}, routeKind: 'campaign_keywords', listFolderSelectorsFn: async () => seedSelectors
     });
-    assert.deepEqual(
-      directBoot.slices.folders.folders.map((f) => [f.id, f.pin_graph_seeds_count, f.newborn_crawl_enabled]),
-      [[7, 14, false], [8, 0, true]]
-    );
+    assert.deepEqual(directBoot.slices.folders.folders.map((f) => [f.id, f.pin_graph_seeds_count, f.newborn_crawl_enabled]), [[7, 14, false], [8, 0, true]]);
 
     const folders35 = Array.from({ length: 35 }, (_, i) => ({
       id: i + 1, workspace_id: 1, name: `Campaign Niche Portfolio Folder ${String(i + 1).padStart(2, '0')} Long Title`,

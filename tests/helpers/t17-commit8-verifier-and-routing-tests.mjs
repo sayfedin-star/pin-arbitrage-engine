@@ -146,6 +146,9 @@ function makePopulatedV5DbSql() {
         pinterest_cookie_enc: null
       }];
     }
+    if (q.includes('AS allowed') && q.includes('universal_master_pins')) {
+      return [{ allowed: reqWid === 1 }];
+    }
     if (q.includes('FROM visible_links')) {
       return reqWid === 1 && vals.includes('1098245059167667976')
         ? [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }]
@@ -154,7 +157,7 @@ function makePopulatedV5DbSql() {
     if (q.includes('FROM universal_master_pins') && vals.includes('1098245059167667976')) {
       return [{
         pin_id: '1098245059167667976', title: 'High Protein Dinner Bowl', description: 'Easy dinner bowl',
-        domain: 'proteinchef.example', clean_domain: 'proteinchef.example', destination_url: 'https://proteinchef.example/bowl',
+        domain: 'proteinchef.com', clean_domain: 'proteinchef.com', destination_url: 'https://proteinchef.com/bowl',
         is_linkless: false, is_repin: false, is_hydrated: true, is_deleted: false,
         creator_username: 'chef_monroe', pinner_username: 'chef_monroe',
         save_count: 180, repin_count: 40, daily_save_velocity: 12.5,
@@ -169,7 +172,7 @@ function makePopulatedV5DbSql() {
       }
       if (reqWid !== 1 || q.includes("AND LOWER(r.domain) = 'uploaded by user'")) return [];
       return [{
-        domain: 'proteinchef.example', clean_domain: 'proteinchef.example',
+        domain: 'proteinchef.com', clean_domain: 'proteinchef.com',
         total_pins: 14, unique_urls: 7, pins_per_url: 2.0, active_serp_pins: 6, top3_pins: 2, top10_pins: 4,
         rank_11_50_pins: 2, displaced_pins: 0, visibility_score: 85, total_saves: 4500, avg_saves: 321, total_repins: 400,
         daily_saves_velocity: 18.4, avg_velocity: 18.4, accounts_count: 1, sample_accounts: ['chef_monroe'],
@@ -182,13 +185,13 @@ function makePopulatedV5DbSql() {
       const fid = Number(vals[0]);
       const wid = Number(vals[1] ?? 1);
       if (fid === 7 && wid === 1) {
-        return [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', metadata: {}, taxonomy_terms_count: 0, domain_count: 1, pinned_domain_count: 1, newborn_inbox_count: 0 }];
+        return [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', metadata: {}, taxonomy_terms_count: 0, domain_count: 1, pinned_domain_count: 1, newborn_inbox_count: 0, pin_graph_seeds_count: 0 }];
       }
       return [];
     }
     if (q.includes('FROM keyword_folders')) {
       return reqWid === 1
-        ? [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', description: '', color: '#334155', metadata: {}, keyword_count: 2, taxonomy_terms_count: 0, domain_count: 1, pinned_domain_count: 1, newborn_inbox_count: 0 }]
+        ? [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', description: '', color: '#334155', metadata: {}, keyword_count: 2, taxonomy_terms_count: 0, domain_count: 1, pinned_domain_count: 1, newborn_inbox_count: 0, pin_graph_seeds_count: 0 }]
         : [];
     }
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
@@ -204,7 +207,7 @@ function makePopulatedV5DbSql() {
       if (reqWid === 2) return [];
       return [{
         workspace_id: 1, folder_id: 7, pin_id: '1098245059167667976', stage: 'discovered',
-        save_count: 180, repin_count: 40, daily_save_velocity: 12.5, title: 'High Protein Dinner Bowl', domain: 'proteinchef.example'
+        save_count: 180, repin_count: 40, daily_save_velocity: 12.5, title: 'High Protein Dinner Bowl', domain: 'proteinchef.com'
       }];
     }
     if (q.includes('FROM workspace_watchlist')) {
@@ -321,8 +324,8 @@ export async function runCreatorTargetRoutingRegressionTests() {
     total_boards: 2,
     follower_count: 14000,
     is_active: true,
-    website_url: 'https://proteinchef.example',
-    website_domain: 'proteinchef.example',
+    website_url: 'https://proteinchef.com',
+    website_domain: 'proteinchef.com',
     metadata: {}
   };
   const boardRow = {
@@ -375,7 +378,7 @@ export async function runCreatorTargetRoutingRegressionTests() {
         title: 'Quick Protein Bowl',
         save_count: 420,
         repin_count: 85,
-        domain: 'proteinchef.example',
+        domain: 'proteinchef.com',
         clean_slug: '/quick-protein-bowl',
         board_name: 'Quick Dinners',
         total_saves: 420,
@@ -416,7 +419,7 @@ export async function runCreatorTargetRoutingRegressionTests() {
 
     await d1.openCreatorByHandle('chef_monroe', 'overview', false);
     await d1.fetchCreatorTopUrls();
-    await d1.toggleUrlPinsPreview({ clean_slug: '/quick-protein-bowl', domain: 'proteinchef.example' });
+    await d1.toggleUrlPinsPreview({ clean_slug: '/quick-protein-bowl', domain: 'proteinchef.com' });
     await d1.fetchCreatorBoards(d1.activeCreator, true);
 
     // 2. /creators/chef_monroe/boards & /@chef_monroe/quick-dinners board deep-link
@@ -428,7 +431,7 @@ export async function runCreatorTargetRoutingRegressionTests() {
     d1.activeCreator = { ...serpCreator };
     await d1.fetchCreatorTopUrls();
     d1.expandedUrlSlug = '';
-    await d1.toggleUrlPinsPreview({ clean_slug: '/quick-protein-bowl', domain: 'proteinchef.example' });
+    await d1.toggleUrlPinsPreview({ clean_slug: '/quick-protein-bowl', domain: 'proteinchef.com' });
     await d1.fetchCreatorBoards(serpCreator, true);
     await d1.fetchCreatorAllPins();
     await d1.fetchCreatorTrackedPins();

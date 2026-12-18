@@ -273,6 +273,15 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
         (${pDead}, (NOW() AT TIME ZONE 'UTC')::date, TRUE, 930000, 45);
     `;
 
+    // Refresh planner statistics immediately after bulk seed/update so PG16 never picks
+    // pre-ANALYZE O(N^2) nested loops under the strict 15,000ms local statement_timeout.
+    await tx`ANALYZE public.universal_master_pins;`;
+    await tx`ANALYZE public.competitor_board_pins;`;
+    await tx`ANALYZE public.pins_daily_metrics;`;
+    await tx`ANALYZE public.workspace_watchlist;`;
+    await tx`ANALYZE public.competitor_profiles;`;
+    await tx`ANALYZE public.folder_competitor_items;`;
+
     const listRes = await listCompetitorAccountPins(tx, comp.id, { workspaceId: ws2.id, sort: 'saves_desc', limit: 20, page: 1 });
     const pinMap = new Map(listRes.pins.map((x) => [x.pin_id, x]));
     assert.equal(pinMap.get(pShared)?.velocity, 30);
@@ -284,13 +293,6 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
       compId: comp.id, normUser: 's8_mega_11k_creator', initialPrimaryDomain: 'mega11k.example', wid: ws2.id, effectiveFullSweep: true
     });
     assert.ok(Number(domRes.total_catalog_pins || 0) >= 11100);
-
-    await tx`ANALYZE public.universal_master_pins;`;
-    await tx`ANALYZE public.competitor_board_pins;`;
-    await tx`ANALYZE public.pins_daily_metrics;`;
-    await tx`ANALYZE public.workspace_watchlist;`;
-    await tx`ANALYZE public.competitor_profiles;`;
-    await tx`ANALYZE public.folder_competitor_items;`;
 
     const { cpuScale } = await measurePg16CpuScale(tx);
 

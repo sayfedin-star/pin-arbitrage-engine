@@ -346,3 +346,65 @@ export function evaluateZeroSelfRefPins(payload = null, { pgRows = null } = {}) 
     detail
   };
 }
+
+const RETIRED_DOMAIN_DOSSIER_KEYS = Object.freeze([
+  'all_creators', 'slots_detail', 'gains_5d', 'gains_10d', 'gains_15d'
+]);
+
+export const CAMPAIGN_SETTINGS_G1_MARKERS = Object.freeze([
+  'Inherited from /settings', 'pruneForm.scope', 'min_days_tracked', 'max_daily_save_velocity', 'min_pin_age_days'
+]);
+
+export function evaluateExternalDomainDossierContract(
+  payload,
+  rawBytes,
+  { expectedDomain = null, expectedWorkspaceId = null, maxBytes = WIRE_PAYLOAD_CAP_BYTES } = {}
+) {
+  const wire = evaluateWirePayloadCap(rawBytes, { maxBytes, label: 'domainDossier' });
+  const domain = String(payload?.domain || '').trim().toLowerCase();
+  const domainMatch = !expectedDomain || domain === String(expectedDomain).trim().toLowerCase();
+  const wsIsolated = expectedWorkspaceId == null || payload?.workspace_id === undefined || Number(payload.workspace_id) === Number(expectedWorkspaceId);
+  const rankedPins = Array.isArray(payload?.ranked_pins) ? payload.ranked_pins : null;
+  const moneyUrls = Array.isArray(payload?.money_urls) ? payload.money_urls : null;
+  const keywordMonopoly = Array.isArray(payload?.keyword_monopoly) ? payload.keyword_monopoly : null;
+  const rankedPinIds = new Set((rankedPins || []).map((p) => String(p?.pin_id || '').trim()).filter(Boolean));
+  const retiredKeyFindings = [];
+  const checkRetiredObj = (obj, loc) => {
+    if (!obj || typeof obj !== 'object') return;
+    for (const key of RETIRED_DOMAIN_DOSSIER_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(obj, key)) retiredKeyFindings.push(`${loc}.${key}`);
+    }
+  };
+  checkRetiredObj(payload, 'root');
+  checkRetiredObj(payload?.summary, 'summary');
+  for (const p of (rankedPins || [])) checkRetiredObj(p, 'ranked_pins');
+  for (const a of (Array.isArray(payload?.accounts) ? payload.accounts : [])) checkRetiredObj(a, 'accounts');
+  let moneyUrlsNormalized = Boolean(moneyUrls);
+  for (const u of (moneyUrls || [])) {
+    checkRetiredObj(u, 'money_urls');
+    if (u && Object.prototype.hasOwnProperty.call(u, 'pins')) retiredKeyFindings.push('money_urls.pins');
+    if (!u || !Array.isArray(u.pin_ids) || !u.pin_ids.every((id) => rankedPinIds.has(String(id)))) moneyUrlsNormalized = false;
+  }
+  let keywordMonopolyNormalized = Boolean(keywordMonopoly);
+  for (const k of (keywordMonopoly || [])) {
+    checkRetiredObj(k, 'keyword_monopoly');
+    if (k && Object.prototype.hasOwnProperty.call(k, 'slots')) retiredKeyFindings.push('keyword_monopoly.slots');
+    if (!k || !Array.isArray(k.slot_refs) || !k.slot_refs.every((r) => r && rankedPinIds.has(String(r.pin_id)))) keywordMonopolyNormalized = false;
+  }
+  const pass = Boolean(
+    payload?.success === true && wire.pass && domainMatch && wsIsolated &&
+    rankedPins && moneyUrlsNormalized && keywordMonopolyNormalized && retiredKeyFindings.length === 0
+  );
+  const detail = [
+    wire.kib, `pins=${rankedPins ? rankedPins.length : -1}`, `urls=${moneyUrls ? moneyUrls.length : -1}`,
+    `kws=${keywordMonopoly ? keywordMonopoly.length : -1}`,
+    `norm=${moneyUrlsNormalized && keywordMonopolyNormalized ? 'ok' : 'fail'}`,
+    ...(retiredKeyFindings.length ? [`retired=[${retiredKeyFindings.slice(0, 5).join(',')}]`] : ['retired=0'])
+  ].join(', ');
+  return {
+    pass, domain, bytes: wire.bytes, kib: wire.kib, withinBudget: wire.pass, domainMatch, wsIsolated,
+    rankedPinsCount: rankedPins ? rankedPins.length : -1, moneyUrlsCount: moneyUrls ? moneyUrls.length : -1,
+    keywordMonopolyCount: keywordMonopoly ? keywordMonopoly.length : -1,
+    moneyUrlsNormalized, keywordMonopolyNormalized, retiredKeyFindings, detail
+  };
+}
