@@ -85,11 +85,11 @@ export function getFoldersSettingsViewHtml() {
                     </div>
                     <span class="text-xs pae-num font-bold pae-text" x-text="'Top ' + getEffectiveSerpTopN() + ' / keyword'"></span>
                   </div>
-                  <input id="room5-serp-top-n" type="range" min="5" max="100" step="5" x-model.number="folderSettings.serp_top_n" @input="serpTopNInherited = false" class="w-full accent-slate-900 dark:accent-slate-100 cursor-pointer">
+                  <input id="room5-serp-top-n" type="range" min="5" max="50" step="5" x-model.number="folderSettings.serp_top_n" @input="serpTopNInherited = false" class="w-full accent-slate-900 dark:accent-slate-100 cursor-pointer">
                   <div class="flex justify-between text-[10px] pae-muted pae-num">
                     <span>Top 5</span>
                     <span x-text="'Workspace Default: Top ' + (workspaceSettingsDefaults.default_serp_top_n || 25)"></span>
-                    <span>Top 100</span>
+                    <span>Top 50</span>
                   </div>
                 </div>
 
@@ -210,7 +210,7 @@ export function getFoldersSettingsViewHtml() {
                     </div>
                     <span class="px-2 py-0.5 rounded text-[10px] pae-num font-semibold border" :class="getEffectiveTaxonomyScopeIncludeRelated() ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'" x-text="getEffectiveTaxonomyScopeIncludeRelated() ? 'Effective: ON' : 'Effective: OFF'"></span>
                   </div>
-                  <p class="text-[11px] pae-muted">Include Related Pin Graph discoveries in campaign pin membership and visual taxonomy rollups.</p>
+                  <p class="text-[11px] pae-muted">Governs Visual Taxonomy coverage ONLY (Category Capsules, Hierarchy Tree, Top Interests, and Pairs &amp; Triplets). Does not alter Campaign Overview pin membership.</p>
                   <div role="radiogroup" aria-labelledby="room5-scope-related-label" class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border pae-border">
                     <button type="button" role="radio" :aria-checked="folderSettings.taxonomy_scope_include_related_mode === 'inherit' ? 'true' : 'false'" @click="setTaxonomyScopeIncludeRelatedMode('inherit')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.taxonomy_scope_include_related_mode === 'inherit')" x-text="'Inherit (' + (workspaceSettingsDefaults.taxonomy_scope_include_related !== false ? 'ON' : 'OFF') + ')'"></button>
                     <button type="button" role="radio" :aria-checked="folderSettings.taxonomy_scope_include_related_mode === 'on' ? 'true' : 'false'" @click="setTaxonomyScopeIncludeRelatedMode('on')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.taxonomy_scope_include_related_mode === 'on')">Force ON</button>

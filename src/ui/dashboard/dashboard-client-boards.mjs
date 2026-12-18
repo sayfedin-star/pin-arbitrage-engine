@@ -110,7 +110,9 @@ export function getDashboardClientUrlsBoardsMembers() {
               if (this._clientCache?.boards) this._clientCache.boards.set(cacheKey, boards);
               this.activeCreatorBoards = boards;
               if (this.activeCreator && (this.activeCreator.id === creator.id || this.activeCreator.username === creator.username)) {
-                this.activeCreator.total_boards = Math.max(Number(this.activeCreator.total_boards || 0), Number(data.total || 0), boards.length);
+                if (this.activeCreator.total_boards != null || boards.length > 0 || data.total != null) {
+                  this.activeCreator.total_boards = Math.max(Number(this.activeCreator.total_boards || 0), Number(data.total || 0), boards.length);
+                }
               }
             }
           } catch (e) {
@@ -152,7 +154,9 @@ export function getDashboardClientUrlsBoardsMembers() {
               if (Array.isArray(data.boards)) {
                 this.activeCreatorBoards = this.freezeRows(data.boards);
                 if (this.activeCreator && (this.activeCreator.id === target.id || this.activeCreator.username === target.username)) {
-                  this.activeCreator.total_boards = Math.max(Number(this.activeCreator.total_boards || 0), data.boards.length);
+                  if (this.activeCreator.total_boards != null || data.boards.length > 0) {
+                    this.activeCreator.total_boards = Math.max(Number(this.activeCreator.total_boards || 0), data.boards.length);
+                  }
                 }
               } else {
                 await this.fetchCreatorBoards(target, true);

@@ -35,12 +35,16 @@ export async function runPhase4CDashboardBehavioralTests() {
   const dashHtml = getDashboardHtml();
   const dashFolderHtml = getDashboardHtml('42');
 
-  // 1. Calm Creators Radar HTML + bundle hygiene (no legacy My Accounts / GHA 20-Runner / retired /api/creators/rules)
+  // 1. Calm Creators Radar HTML + bundle hygiene (no legacy My Accounts / GHA 20-Runner / retired /api/creators/rules / legacy wrappers)
   const combinedDash = dashHtml + '\n' + dashCode;
   assert.equal(/\/api\/creators\/(?:rules|settings|re-evaluate)\b/i.test(combinedDash), false, 'dashboard must not call retired /api/creators/{rules,settings,re-evaluate}');
   assert.equal(/\bMy Accounts\b/i.test(combinedDash), false, 'dashboard must purge legacy My Accounts filter');
   assert.equal(/GHA 20-Runner/i.test(combinedDash), false, 'dashboard must purge legacy GHA 20-Runner modal');
+  for (const legacyTok of ['all_creators', 'linked_creators', 'discovered_creators', 'setActiveCreatorWatchlistMode']) {
+    assert.equal(combinedDash.includes(legacyTok), false, `dashboard must purge legacy token ${legacyTok}`);
+  }
   assert.ok(dashHtml.includes('All Creators') && dashHtml.includes('24h Surges') && dashHtml.includes('Watchlisted'), 'Calm Creators Radar must render all 3 monochrome filters');
+  assert.ok(dashFolderHtml.includes('All Roles') && dashFolderHtml.includes('All Surfaces') && dashFolderHtml.includes('Saved By'), 'Campaign Creators must expose role and 5-surface filters');
   assert.ok(dashHtml.includes('id="creator-tab-top_urls"') && dashHtml.includes('externalUrlsCount'), 'Account Studio must always render Website Links tab with externalUrlsCount badge');
   assert.equal(dashHtml.includes('x-show="externalUrlsCount > 0"'), false, 'Phase 3A: Website Links tab must never hide via x-show="externalUrlsCount > 0"');
 
@@ -94,6 +98,22 @@ export async function runPhase4CDashboardBehavioralTests() {
           success: true,
           boards: [{ board_id: 'b_901', name: 'Artisan Breads', pin_count: 42, section_count: 2, total_saves: 9000, saves_gain_last_sweep: 450 }]
         });
+      }
+      if (u === '/api/creators/dispatch-crawl' && method === 'POST') {
+        return makeJsonRes({ success: true, accepted: true, queued: true }, 202);
+      }
+      if (u.startsWith('/api/folders/10/creators') && method === 'GET') {
+        return makeJsonRes({
+          success: true, folder_id: 10, auto_discover_creators: false, vault_scope: 'high_signal',
+          creators: [
+            { id: 'serp_auto_pin', competitor_id: null, username: 'auto_pin', campaign_pins_count: 4, is_origin_creator: true, is_saved_by_pinner: false, is_linked: false, auto_discovered: true, total_pins: null, total_boards: null }
+          ],
+          pagination: { page: 1, limit: 10, total: 1, total_pages: 1 },
+          totals: { total_creators: 1, combined_audience: 0, combined_impressions: 0, combined_pins: 0, avg_pinning_cadence: 0 }
+        });
+      }
+      if (u === '/api/folders/10/creators' && method === 'POST') {
+        return makeJsonRes({ success: true, is_tracked: false, auto_discovered: true });
       }
       if (u.startsWith('/api/watchlist') && method === 'POST') {
         return makeJsonRes({ success: true, item: { id: 88, entity_key: body?.entity_key, sweep_mode: body?.sweep_mode || 'metrics_only', is_paused: false } });
@@ -175,10 +195,29 @@ export async function runPhase4CDashboardBehavioralTests() {
   app.activeCreatorDetail = { top_urls_count: 0 };
   assert.equal(app.externalUrlsCount, 0, 'Website Links badge reports 0 when externalUrlsCount === 0 while tab remains visible');
 
+  assert.equal(app.setActiveCreatorWatchlistMode, undefined, 'Dead setActiveCreatorWatchlistMode must be purged');
   await app.toggleCreatorWatchlist('rocket_baker');
   assert.equal(app.isCreatorWatchlisted('rocket_baker'), true);
-  await app.setActiveCreatorWatchlistMode('full_sweep');
-  assert.ok(requests.some((r) => r.url === '/api/watchlist/88' && r.method === 'PATCH' && r.body?.sweep_mode === 'full_sweep'));
+  app.confirmAction = async () => true;
+  await app.dispatchCreatorCrawlScope('full_sweep', { upgrade_to_full_sweep: true });
+  assert.ok(requests.some((r) => r.url === '/api/creators/dispatch-crawl' && r.method === 'POST' && r.body?.crawl_mode === 'full_sweep'));
+
+  // Campaign Creators: clean wire, role/surface filters, honest null -> em-dash CSV, dismissal & bus event
+  const busEvents = [];
+  rig.win.dispatchEvent = (ev) => { if (ev?.type === 'pae:campaign-counts-updated') busEvents.push(ev.detail); };
+  app.scopedFolderId = '10';
+  await app.setCampaignCreatorFilter('role', 'origin');
+  await app.setCampaignCreatorFilter('surface', 'newborn');
+  assert.ok(requests.some((r) => r.url.includes('/api/folders/10/creators?') && r.url.includes('role=origin') && r.url.includes('surface=newborn')));
+  assert.equal(app.folderAutoDiscoverCreators, false);
+  let csvSnap = null;
+  app.paeExportCsv = (_f, rows) => { csvSnap = rows; };
+  app.exportCompetitorsCsv();
+  assert.deepEqual([csvSnap[0][5], csvSnap[0][6]], ['—', '—'], 'CSV must render null total_pins and total_boards as em-dash');
+  await app.deleteCompetitor(app.competitors[0]);
+  assert.ok(requests.some((r) => r.url === '/api/folders/10/creators' && r.method === 'POST' && r.body?.username === 'auto_pin' && r.body?.tracked === false));
+  assert.ok(busEvents.some((e) => String(e.folder_id) === '10'), 'Campaign creator dismissal must emit pae:campaign-counts-updated');
+  app.scopedFolderId = '';
 
   await app.fetchCreatorBoards(app.activeCreator, true);
   assert.equal(app.activeCreatorBoards.length, 1);

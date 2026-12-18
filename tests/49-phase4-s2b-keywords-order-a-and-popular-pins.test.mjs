@@ -211,8 +211,9 @@ describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extra
     ];
     kw.trendsData = { term: 'easy lunch ideas', collage_images: Array.from({ length: 11 }, (_, i) => `https://i.pinimg.com/236x/aa/bb/cc/img${i}.jpg`) };
 
-    await kw.fetchKeywordTaxonomy('all');
-    assert.deepEqual([kw.taxStudioSurfaceCounts.all, kw.taxStudioCapsules.length, kw.taxStudioTopInterests.length, kw.taxStudioArbitrageGaps.length, kw.taxStudioZeroAnnotationCount], [15, 2, 1, 1, 1]);
+    await kw.taxStudioLoad('all');
+    assert.equal(kw.taxStudioArbitrageGaps, undefined);
+    assert.deepEqual([kw.taxStudioSurfaceCounts.all, kw.taxStudioCapsules.length, kw.taxStudioTopInterests.length, kw.taxStudioZeroAnnotationCount], [15, 2, 1, 1]);
 
     // Toggle Include Related Pins in Scope OFF end-to-end
     await kw.taxStudioToggleIncludeRelated();
@@ -230,7 +231,8 @@ describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extra
     assert.ok(reqs.some((r) => r.url === '/api/keywords/intake' && r.body.keywords.includes('Easy Lunch Ideas For Work')));
     await kw.taxStudioAddToCampaign('Easy Lunch Ideas For Work');
     assert.ok(reqs.filter((r) => r.url === '/api/keywords/intake' && r.body.folder_id === 9 && r.body.keywords.includes('Easy Lunch Ideas For Work') && r.body.run_serp !== false).length >= 2);
-    await kw.triggerKeywordTaxonomySync(false);
+    assert.equal(kw.triggerKeywordTaxonomySync, undefined);
+    await kw.taxStudioTriggerSync(false);
     assert.ok(reqs.some((r) => r.url === '/api/keywords/55/taxonomy/sync' && r.method === 'POST'));
 
     // Top bulk toolbar [Extract Related Pins] + [Clear] -> Wave-1 SSOT (campaign route when activeFolderId set, keyword route when standalone)
@@ -248,10 +250,21 @@ describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extra
     assert.equal(kw.switchKeywordMatches.length, 2);
     assert.equal(kw.getCanonicalKeywordHref({ keyword: 'high protein dinner' }), '/keywords/high-protein-dinner');
 
-    // Official 9-Pin Popular Pins: default 'collage', 'full' toggle, <=9 /736x/, 0 /pin/:id links
+    // Official 9-Pin Popular Pins: default 'collage', 'full' toggle, <=9 /736x/, 0 nested <a>, image_signature dedup + times_seen + entry.link
     assert.equal(kw.popularPinsView, 'collage');
     assert.equal(kw.effectivePopularPins.length, 9);
     assert.ok(kw.effectivePopularPins.every((p) => p.pin_id === '' && p.hd_url.includes('/736x/') && !p.pinterest_url.includes('/pin/')));
+    kw.trendsData = {
+      term: 'easy lunch ideas',
+      popular_pins: [
+        { image_url: 'https://i.pinimg.com/236x/11/22/33/a.jpg', image_signature: 'sig-dup', times_seen: 4, link: 'https://www.pinterest.com/search/pins/?q=lunch+custom' },
+        { image_url: 'https://i.pinimg.com/474x/11/22/33/a-dup.jpg', meta: { image_signature: 'sig-dup' }, times_seen: 2 },
+        { image_url: 'https://i.pinimg.com/236x/44/55/66/b.jpg', image_signature: 'sig-b', resolved_pin_id: '900111222333', times_seen: 3 }
+      ]
+    };
+    assert.equal(kw.effectivePopularPins.length, 2);
+    assert.deepEqual([kw.effectivePopularPins[0].key, kw.effectivePopularPins[0].times_seen, kw.effectivePopularPins[0].pinterest_url], ['sig:sig-dup', 4, 'https://www.pinterest.com/search/pins/?q=lunch+custom']);
+    assert.deepEqual([kw.effectivePopularPins[1].key, kw.effectivePopularPins[1].pin_id, kw.effectivePopularPins[1].times_seen], ['sig:sig-b', '900111222333', 3]);
     kw.setPopularPinsView('full');
     assert.equal(kw.popularPinsView, 'full');
   });

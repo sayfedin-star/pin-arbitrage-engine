@@ -79,7 +79,6 @@ export function getDomainsClientStateMembers() {
         dossierTab: 'hub', // 'hub' | 'accounts' | 'visual_dna'
         dossierHubMode: 'articles', // 'articles' | 'pins' | 'keywords'
         dossierSelectedKeyword: '',
-        dossierShowAllKeywordsStrip: false,
         dossierExpandedArticles: {},
         dossierExpandedKeywords: {},
         dossierExpandedPinKws: {},
@@ -91,6 +90,8 @@ export function getDomainsClientStateMembers() {
         dossierPinsPerPage: 10,
         dossierArticlesPage: 1,
         dossierArticlesPerPage: 10,
+        dossierKeywordsPage: 1,
+        dossierKeywordsPerPage: 10,
         _dossierReqSeq: 0,
         _pinnedReqSeq: 0,
         _dossierAbortController: null,
@@ -175,7 +176,7 @@ export function getDomainsClientStateMembers() {
               this.markCreatorEnrolled(this.visualFeedUsername);
             }
           });
-          const resetDossierPages = () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; };
+          const resetDossierPages = () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; this.dossierKeywordsPage = 1; };
           for (const key of ['dossierSelectedKeyword', 'dossierSearch', 'dossierSort', 'dossierStatusFilter']) {
             this.$watch(key, resetDossierPages);
           }
@@ -209,8 +210,13 @@ export function getDomainsClientStateMembers() {
         },
 
         isOrganicDomain(domain) {
-          const s = String(domain || '').trim().toLowerCase();
-          return s === 'uploaded by user' || s === 'uploaded-by-user' || s === 'organic';
+          const s = String(domain || '').trim();
+          if (!s) return false;
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.isOrganicDomain === 'function') {
+            return window.PAE.isOrganicDomain(s);
+          }
+          const low = s.toLowerCase();
+          return low === 'uploaded by user' || low === 'uploaded-by-user' || low === 'organic';
         },
 
         normalizeInputDomain(raw) {
@@ -277,14 +283,6 @@ export function getDomainsClientStateMembers() {
 
         hasVerifiedOfficialOwner(rowOrDossier) {
           return Boolean(this.getVerifiedOfficialOwner(rowOrDossier));
-        },
-
-        getLeaderboardSampleAccounts(d) {
-          const list = Array.isArray(d && d.sample_accounts) ? d.sample_accounts : [];
-          const owner = this.getVerifiedOfficialOwner(d);
-          if (!owner) return list.slice(0, 2);
-          const ownerLow = owner.username.toLowerCase();
-          return list.filter((acc) => this.cleanHandle(acc).toLowerCase() !== ownerLow).slice(0, 2);
         },
 
         isDossierAccountVerifiedOwner(acc) {

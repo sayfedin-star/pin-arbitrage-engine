@@ -80,6 +80,9 @@ export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { wor
     if (Array.isArray(updated) && updated.length > 0) {
       const [prof] = await tx`SELECT username FROM competitor_profiles WHERE id = ${numericComp} LIMIT 1;`;
       const cleanUser = normalizePinterestUsername(prof?.username || '');
+      if (cleanUser) {
+        await addFolderDismissedCreatorHandle(tx, numericFolder, cleanUser, { workspaceId: wid });
+      }
       const [rem] = await tx`
         SELECT
           EXISTS (
@@ -190,8 +193,8 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
       }
       competitorId = existing.id;
     } else if (tracked === false) {
-      await addWorkspaceDismissedCreatorHandle(sql, wid, cleanUser);
       await addFolderDismissedCreatorHandle(sql, fid, cleanUser, { workspaceId: wid });
+      invalidateFolderCache(fid, wid);
       return { success: true, is_tracked: false, auto_discovered: true, folder_id: fid, competitor_id: null };
     } else {
       const nonBizMap = await lookupCreatorNonBusinessCacheBatch(sql, [cleanUser]);
@@ -236,6 +239,7 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
   if (tracked === false) {
     const [profRow] = await sql`SELECT username FROM competitor_profiles WHERE id = ${competitorId} LIMIT 1;`;
     if (profRow?.username) await addFolderDismissedCreatorHandle(sql, fid, profRow.username, { workspaceId: wid });
+    invalidateFolderCache(fid, wid);
     return { success: true, is_tracked: false, auto_discovered: true, folder_id: fid, competitor_id: null };
   }
   await linkCreatorToFolder(sql, fid, competitorId, { workspaceId: wid });

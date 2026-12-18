@@ -232,6 +232,14 @@ export function getDomainsClientLeaderboardActionsMembers() {
                 this.showToast('Pinned ' + cleanDomain + ' to folder', 'success');
               }
               this.pinnedDomains = new Set(this.pinnedDomains);
+              if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.emitCampaignCountsUpdated === 'function') {
+                window.PAE.emitCampaignCountsUpdated({
+                  folder_id: Number(targetFolderId),
+                  pinned_domain_count: this.pinnedDomains.size,
+                  action: isPinned ? 'domain_unpinned' : 'domain_pinned',
+                  domain: cleanDomain
+                });
+              }
             } else {
               const errData = await res.json().catch(() => ({}));
               throw new Error(errData.error || 'HTTP ' + res.status);

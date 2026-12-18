@@ -384,9 +384,10 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     })`, { window: { apiFetch: mockFetch, history: { pushState() {} } }, fetch: mockFetch, URLSearchParams, AbortController });
     ctx._abortKeywordScopedGates = () => { abortGatesCalls += 1; };
 
-    // S6-1a: trackNewKeyword blocked mid-submit without mutating intakeForm
+    // S6-1a: purged trackNewKeyword + submitKeywordIntake blocked mid-submit without mutating intakeForm
+    assert.equal(ctx.trackNewKeyword, undefined);
     ctx.intakeSubmitting = true;
-    await ctx.trackNewKeyword('clobber attempt');
+    await ctx.submitKeywordIntake();
     assert.deepEqual([ctx.intakeForm.keywordsText, posted.length], ['in-flight', 0]);
 
     // S6-2: closeIntakeModal blocked mid-submit OR while Create Campaign child modal is open
@@ -397,12 +398,10 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     ctx.isCreateFolderModalOpen = false;
     ctx.closeIntakeModal(); assert.equal(ctx.isIntakeModalOpen, false);
 
-    // S6-1b & S6-4: openIntakeModal resets candidates/tab & matches trackNewKeyword workspace settings
+    // S6-1b & S6-4: openIntakeModal resets candidates/tab & applies workspace settings
     ctx.openIntakeModal('first');
     assert.deepEqual([ctx.intakeExpansionCandidates.length, ctx.intakeExpansionSourceTab], [0, 'all']);
     const modalSnap = { serp_top_n: ctx.intakeForm.serp_top_n, enable_related_pins: ctx.intakeForm.enable_related_pins, surfaces: { ...ctx.intakeForm.surfaces } };
-    await ctx.trackNewKeyword('second');
-    assert.deepEqual({ serp_top_n: ctx.intakeForm.serp_top_n, enable_related_pins: ctx.intakeForm.enable_related_pins, surfaces: { ...ctx.intakeForm.surfaces } }, modalSnap);
     assert.deepEqual(modalSnap, { serp_top_n: 40, enable_related_pins: true, surfaces: { search: false, idea_page: true, boards: true, related_pins: true, home_feed: true } });
 
     // S6-3a: 404 untracked trend click preserves activeKeywordQuery & defers gate aborts
@@ -410,10 +409,11 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     await ctx.loadKeywordBySlugOrText('untracked-trend', true, true);
     assert.deepEqual([ctx.activeKeywordQuery, abortGatesCalls, ctx.isIntakeModalOpen, ctx.intakeForm.keywordsText], ['oak table', 0, true, 'untracked trend']);
 
-    // S6-3b: Tracking untracked /keywords/:slug rehydrates selectedKeyword
+    // S6-3b: Tracking untracked /keywords/:slug via submitKeywordIntake rehydrates selectedKeyword
     ctx.selectedKeyword = { id: null, keyword: 'rustic vase' };
     ctx.selectKeyword = async (kw) => { selectedHistory.push(kw); ctx.selectedKeyword = kw; };
-    await ctx.trackNewKeyword('rustic vase');
+    ctx.intakeForm.keywordsText = 'rustic vase';
+    await ctx.submitKeywordIntake();
     assert.deepEqual([ctx.selectedKeyword.id, selectedHistory.at(-1)?.id], [301, 301]);
 
     // S6-4: Overlapping previewIntakeExpansions aborts stale AbortController & discards late results

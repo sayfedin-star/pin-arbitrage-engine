@@ -77,6 +77,7 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
       assert.equal(/[\u2713\u2714\u2705]/.test(html), false, `${label} must contain 0 literal checkmark glyphs`);
     }
 
+    const overviewHtml = variants[1][1];
     const promotedHtml = variants[3][1];
     const settingsPageHtml = variants[4][1];
     const overviewTabIdx = promotedHtml.indexOf('href="/campaigns/42"');
@@ -88,12 +89,19 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
       'Campaign header must order Overview -> Promoted Ads -> Keywords -> Taxonomy');
     assert.ok(promotedHtml.includes('data-lucide="megaphone"'));
     assert.ok(promotedHtml.includes('Promoted Ads Archive'));
+    assert.ok(promotedHtml.includes('ad.creative_key || ad.ad_identity_key'), 'Promoted Ads rows must key on creative_key || ad_identity_key');
+    assert.ok(promotedHtml.includes('getPromotedMatchedKeywords(ad)'), 'Promoted Ads must render all ad.matched_keywords chips');
     assert.equal(promotedHtml.includes('Periodic Re-Hunt Cadence'), false, 'Kernel 3 separates Settings room from Overview/Promoted');
     assert.ok(settingsPageHtml.includes('Periodic Re-Hunt Cadence'));
     assert.ok(settingsPageHtml.includes('Auto-Track SERP Creators'));
     assert.ok(promotedHtml.includes('Hunt Newborn Now'));
     assert.ok(settingsPageHtml.includes('Run Fleet Audit'));
     const settingsHtml = getFoldersSettingsViewHtml();
+    assert.ok(settingsHtml.includes('max="50"') && settingsHtml.includes('Top 50'), 'Settings SERP Top-N slider must cap at 50');
+    assert.equal(settingsHtml.includes('max="100"') || settingsHtml.includes('Top 100'), false, 'Settings must remove legacy Top 100 ceiling');
+    assert.ok(settingsHtml.includes('Visual Taxonomy coverage ONLY'), '[G2] taxonomy_scope_include_related copy must state Visual Taxonomy coverage ONLY');
+    assert.equal(overviewHtml.includes('tracked_only_pins_count') || promotedHtml.includes('tracked_only_pins_count') || settingsPageHtml.includes('tracked_only_pins_count'), false, '0 tracked_only_pins_count strings allowed in Campaign SSR');
+    assert.equal(getClientJsAsset('folders').code.includes('tracked_only_pins_count'), false, '0 tracked_only_pins_count strings allowed in folders client bundle');
     assert.equal((promotedHtml.match(/triggerNewbornHuntNow\(/g) || []).length, 1, 'Duplicate Hunt Newborn Now button inside Settings must be removed');
     assert.equal(settingsHtml.includes('confirmDeleteFolder'), false, 'Duplicate Delete Campaign button inside Settings must be removed');
     assert.equal(settingsHtml.includes('triggerNewbornHuntNow'), false, 'Duplicate Hunt Newborn Now button inside Settings must be removed');
@@ -102,29 +110,17 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
 
     const rig = createCampaignRig({ room: 'promoted', pathname: '/campaigns/42/promoted-ads' });
     for (const [label, html] of variants.slice(1)) {
-      assertAlpineTemplateBindings({
-        html,
-        appInstance: rig.appInstance,
-        win: rig.win,
-        doc: rig.doc,
-        storage: rig.storage,
-        extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp],
-        label
-      });
+      assertAlpineTemplateBindings({ html, appInstance: rig.appInstance, win: rig.win, doc: rig.doc, storage: rig.storage, extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label });
     }
-
     const fastify = makeTestApp();
     try {
       for (const url of ['/campaigns/42/promoted-ads', '/campaigns/42/promoted']) {
         const res = await fastify.inject({ method: 'GET', url, headers: { 'x-api-key': TEST_API_KEY } });
         assert.equal(res.statusCode, 200, `GET ${url} must return 200`);
         assert.match(String(res.headers['content-type'] || ''), /text\/html/i);
-        assert.ok(res.body.includes("foldersApp('42', 'promoted')"));
-        assert.ok(res.body.includes('Promoted Ads Archive'));
+        assert.ok(res.body.includes("foldersApp('42', 'promoted')") && res.body.includes('Promoted Ads Archive'));
       }
-    } finally {
-      await fastify.close();
-    }
+    } finally { await fastify.close(); }
   });
 });
 
@@ -133,17 +129,21 @@ describe('28. Stage 2 Campaign Studio — Promoted Ads Tab & Safe Outbound Rende
     const calls = [];
     const promotedFixture = [
       {
-        keyword_id: 101, keyword: 'high protein dinner', ad_identity_key: '900100200300', pin_id: '900100200300',
+        creative_key: 'pin:900100200300', keyword_id: 101, keyword: 'high protein dinner',
+        matched_keywords: ['high protein dinner', 'keto bowl'],
+        ad_identity_key: '900100200300', pin_id: '900100200300', has_dossier: true,
         last_auth_slot: 2, last_guest_slot: 4, best_slot: 2, ad_seen_count: 7, is_active_latest: true,
-        advertiser_name: 'Acme Kitchen', promoter_username: 'acmekitchen', ad_match_reason: 'promoted',
+        advertiser_name: 'Acme Kitchen', promoter_username: 'acmekitchen', ad_match_reason: 'Promoted Ad',
         title: 'Protein Bowls', domain: 'acmekitchen.com', clean_domain: 'acmekitchen.com',
         destination_url: 'https://acmekitchen.com/bowls', image_url: 'https://i.pinimg.com/736x/aa/bb/cc/ad1.jpg',
         first_seen_at: '2026-12-01T00:00:00Z', last_seen_at: '2026-12-07T00:00:00Z'
       },
       {
-        keyword_id: 102, keyword: 'easy meal prep', ad_identity_key: 'sig:0123456789abcdef0123456789abcdef', pin_id: null,
+        creative_key: 'sig:0123456789abcdef0123456789abcdef', keyword_id: 102, keyword: 'easy meal prep',
+        matched_keywords: ['easy meal prep'],
+        ad_identity_key: 'sig:0123456789abcdef0123456789abcdef', pin_id: null, has_dossier: false,
         last_auth_slot: null, last_guest_slot: 1, best_slot: 1, ad_seen_count: 2, is_active_latest: false,
-        advertiser_name: 'PrepBox', promoter_username: 'prepbox', ad_match_reason: 'sponsor_block',
+        advertiser_name: 'PrepBox', promoter_username: 'prepbox', ad_match_reason: 'Sponsored Pin',
         title: 'Meal Prep Containers', domain: 'prepbox.io', clean_domain: 'prepbox.io',
         destination_url: 'javascript:alert(1)', image_url: 'javascript:alert(1)',
         first_seen_at: '2026-11-28T00:00:00Z', last_seen_at: '2026-12-02T00:00:00Z'
@@ -186,8 +186,14 @@ describe('28. Stage 2 Campaign Studio — Promoted Ads Tab & Safe Outbound Rende
     assert.equal(app.promotedAdsUniqueAdvertisers, 2);
     assert.equal(app.promotedAdsKeywordsWithAds, 2);
     assert.deepEqual(Array.from(app.getPromotedDomainOptions()), ['acmekitchen.com', 'prepbox.io']);
-    assert.deepEqual(Array.from(app.getPromotedKeywordOptions()), ['easy meal prep', 'high protein dinner']);
+    assert.deepEqual(Array.from(app.getPromotedKeywordOptions()), ['easy meal prep', 'high protein dinner', 'keto bowl']);
+    assert.deepEqual(Array.from(app.getPromotedMatchedKeywords(promotedFixture[0])), ['high protein dinner', 'keto bowl']);
+    assert.deepEqual([app.isPromotedDossier(promotedFixture[0]), app.getPromotedHref(promotedFixture[0])], [true, '/pin/900100200300?folder_id=42']);
+    assert.deepEqual([app.isPromotedDossier({ has_dossier: false, pin_id: '900100200300' }), app.getPromotedHref({ has_dossier: false, pin_id: '900100200300' }), app.getPromotedHref(promotedFixture[1])], [false, 'https://www.pinterest.com/pin/900100200300/', '#']);
 
+    app.promotedAdsFilter.keyword = 'keto bowl';
+    assert.deepEqual(Array.from(app.getFilteredPromotedAds(), (a) => a.creative_key), ['pin:900100200300']);
+    app.promotedAdsFilter.keyword = 'all';
     app.promotedAdsFilter.domain = 'acmekitchen.com';
     assert.deepEqual(Array.from(app.getFilteredPromotedAds(), (a) => a.ad_identity_key), ['900100200300']);
     app.promotedAdsFilter.domain = 'all';
@@ -272,9 +278,9 @@ describe('28. Stage 2 Campaign Studio — Canonical ?scope=newborn Parity, Light
     assert.equal(defaultOverviewRig.appInstance.currentRoom, 'crossover', 'Default Overview room must boot in crossover');
     assert.equal(defaultOverviewRig.appInstance.scopeFilter, 'all', 'Bare Overview without ?scope=newborn must default to all scope');
 
-    assert.equal(nbApp.canRemoveCampaignPin({ pin_id: '101', has_active_rank: true, is_tracked_pin: true, is_newborn_tracked: true }), false, 'Active organic SERP pins must hide Remove action');
-    assert.equal(nbApp.canRemoveCampaignPin({ pin_id: '102', has_active_rank: false, is_newborn_tracked: true }), true, 'Newborn pins must keep atomic 1-click Remove/Dismiss');
-    assert.equal(nbApp.canRemoveCampaignPin({ pin_id: '103', has_active_rank: false, tracked_sources: ['related'] }), true, 'Related tracked pins must keep atomic 1-click Remove/Dismiss');
+    assert.deepEqual([nbApp.canRemoveCampaignPin({ pin_id: '101', has_active_rank: true, is_tracked_pin: true, is_newborn_tracked: true }), nbApp.canRemoveCampaignPin({ pin_id: '102', has_active_rank: false, is_newborn_tracked: true }), nbApp.canRemoveCampaignPin({ pin_id: '103', has_active_rank: false, tracked_sources: ['related'] })], [false, true, true]);
+    assert.deepEqual(Array.from(nbApp.getPinSurfaceBadges({ surfaces: ['active_serp', 'displaced_vault', 'newborn', 'related', 'tracked'] }), (b) => b.key), ['active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
+    assert.deepEqual([nbApp.isLinklessVacuumDomain('uploaded by user'), nbApp.isLinklessVacuumDomain('example.com'), nbApp.pageSize], [true, false, 10]);
   });
 });
 
@@ -326,11 +332,8 @@ describe('28. Stage 2 Campaign Studio — 10d Cadence Selector, Default 25 Top-N
     const app = rig.appInstance;
     app.$watch = () => {};
 
-    assert.equal(app.workspaceSettingsDefaults.default_serp_top_n, 25);
-    assert.equal(app.folderSettings.serp_top_n, 25);
-    assert.equal(app.trackedPinsSummary.serp_top_n, 25);
-    assert.equal(app.workspaceSettingsDefaults.default_newborn_cadence_days, 10);
-    assert.equal(app.workspaceSettingsDefaults.auto_track_serp_creators, true);
+    assert.deepEqual([app.workspaceSettingsDefaults.default_serp_top_n, app.folderSettings.serp_top_n, app.workspaceSettingsDefaults.default_newborn_cadence_days, app.workspaceSettingsDefaults.auto_track_serp_creators], [25, 25, 10, true]);
+    assert.deepEqual([app.trackedPinsSummary, app.trackedPinsSourceFilter, app.trackedPinsLoading, app.openTaxonomyPairsTab, app.sendCreatorToWatchlist], [undefined, undefined, undefined, undefined, undefined]);
 
     await app.init();
     assert.equal(app.getEffectiveSerpTopN(), 25);
@@ -365,12 +368,15 @@ describe('28. Stage 2 Campaign Studio — 10d Cadence Selector, Default 25 Top-N
 
     app.resetNewbornCadenceToWorkspace();
     app.setAutoTrackSerpCreatorsMode('inherit');
-    assert.equal(app.isNewbornCadenceInherited(), true);
-    assert.equal(app.isAutoTrackSerpCreatorsInherited(), true);
+    assert.deepEqual([app.isNewbornCadenceInherited(), app.isAutoTrackSerpCreatorsInherited()], [true, true]);
     await app.saveFolderSettings(false);
-    assert.equal(patches[2].newborn_cadence_days, null);
-    assert.equal(patches[2].reset_newborn_cadence_days, true);
-    assert.equal(patches[2].auto_track_serp_creators, null);
+    assert.deepEqual([patches[2].newborn_cadence_days, patches[2].reset_newborn_cadence_days, patches[2].auto_track_serp_creators], [null, true, null]);
+
+    app.serpTopNInherited = false;
+    app.folderSettings.serp_top_n = 100;
+    assert.equal(app.getEffectiveSerpTopN(), 50, 'Explicit serp_top_n > 50 must clamp to 50');
+    await app.saveFolderSettings(false);
+    assert.equal(patches[3].serp_top_n, 50, 'PATCH serp_top_n must clamp to 50');
   });
 });
 
@@ -457,6 +463,8 @@ describe('28. Stage 2 Campaign Studio — Atomic Tracked/Newborn Dismiss & Vault
         return makeJsonRes({ success: true, items: [], total: 0, source_counts: { all: 0, search: 0, newborn: 0, related: 0 } });
       }
     });
+    const emittedEvents = [];
+    rig.win.dispatchEvent = (ev) => emittedEvents.push(ev);
     const app = rig.appInstance;
     app.showToast = () => {};
     app.crossoverData = {
@@ -465,16 +473,17 @@ describe('28. Stage 2 Campaign Studio — Atomic Tracked/Newborn Dismiss & Vault
         { pin_id: '102', has_active_rank: false, has_vault_rank: false, is_tracked_pin: true, is_newborn_tracked: false, tracked_sources: ['related'], provenance_sources: ['related'], can_remove_tracked: true, overlap_count: 0 }
       ],
       super_pins: [],
-      summary: { total_unique_pins: 2, active_pins_count: 0, vault_pins_count: 1, tracked_only_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1, super_pins_count: 0 }
+      summary: { total_unique_pins: 2, active_pins_count: 0, vault_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1, super_pins_count: 0 }
     };
     await app.removeTrackedPin('101');
     assert.equal(app.crossoverData.all_pins.length, 2, 'Displaced vault pin must stay visible after clearing tracked flags');
     const kept = app.crossoverData.all_pins.find((p) => p.pin_id === '101');
     assert.deepEqual([kept.is_tracked_pin, kept.is_newborn_tracked, kept.can_remove_tracked, Array.from(kept.tracked_sources), Array.from(kept.provenance_sources)], [false, false, false, [], ['vault']]);
     assert.deepEqual([app.crossoverData.summary.vault_pins_count, app.crossoverData.summary.newborn_pins_count, app.crossoverData.summary.related_pins_count], [1, 0, 1]);
+    assert.ok(emittedEvents.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '42'), 'removeTrackedPin must emit pae:campaign-counts-updated');
 
     await app.removeTrackedPin('102');
     assert.equal(app.crossoverData.all_pins.length, 1);
-    assert.deepEqual([app.crossoverData.summary.total_unique_pins, app.crossoverData.summary.tracked_only_pins_count, app.crossoverData.summary.related_pins_count], [1, 0, 0]);
+    assert.deepEqual([app.crossoverData.summary.total_unique_pins, app.crossoverData.summary.related_pins_count], [1, 0]);
   });
 });

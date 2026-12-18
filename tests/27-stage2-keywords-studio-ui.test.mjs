@@ -127,13 +127,13 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     assert.equal(crumbs[2].url, '', 'javascript: taxonomy URL must be stripped');
     assert.equal(crumbs[3].url, 'https://www.pinterest.com/ideas/boho-lamp/925056443165/');
 
-    // Strict null -> em-dash, 0 -> '0', positive integer -> formatted number
+    // Strict null/0 -> em-dash, positive integer -> formatted number
     assert.equal(kw.leafSearchVolume, null);
     assert.equal(kw.formattedLeafSearchVolume, '\u2014');
 
     kw.selectedKeywordDetails.keyword.search_volume = 0;
-    assert.equal(kw.leafSearchVolume, 0);
-    assert.equal(kw.formattedLeafSearchVolume, '0');
+    assert.equal(kw.leafSearchVolume, null);
+    assert.equal(kw.formattedLeafSearchVolume, '\u2014');
 
     kw.selectedKeywordDetails.keyword.search_volume = 42500;
     assert.equal(kw.leafSearchVolume, 42500);
@@ -206,34 +206,42 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     assert.equal(kw.getPrimaryRankLabel(activePins[2]), 'Guest #2');
     assert.equal(kw.getPrimaryRankLabel(kw.displacedVaultPins[0]), 'Vault · Was #9');
 
-    // Rank sorting falls back cleanly to guest_rank_position (101:#1 -> 103:Guest#2 -> 102:#4 -> 104:Vault)
+    // Rank sorting falls back cleanly to guest_rank_position (101:#1 -> 103:Guest#2 -> 102:#4 -> unresolved:Guest#6 -> 104:Vault)
     kw.serpScope = 'all';
     kw.pinSort = 'rank';
-    assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['101', '103', '102', '104']);
+    assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id || p.image_signature), ['101', '103', '102', 'abcdef0123456789abcdef0123456789', '104']);
 
-    // Velocity sorting keeps Day-1 null (pin 103) below hydrated 0/d (pin 102); retired velocity/breakout scopes fall back cleanly
+    // Velocity sorting keeps Day-1 null (pin 103) below hydrated 0/d (pin 102)
     kw.pinSort = 'velocity';
     assert.deepEqual(Array.from(kw.filteredPins.slice(0, 3), (p) => p.pin_id), ['101', '102', '103']);
     kw.serpScope = 'active';
-    assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['101', '102', '103']);
+    assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id || p.image_signature), ['101', '102', '103', 'abcdef0123456789abcdef0123456789']);
 
-    // Guest Gems filter pill & unresolved_guest_pins
+    // Unified Guest Gems scope merges unresolved_guest_pins directly into filteredPins
     kw.serpScope = 'guest_gems';
     kw.pinSort = 'rank';
     assert.equal(kw.guestGemPinsCount, 2);
-    assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['103']);
-    assert.equal(kw.filteredUnresolvedGuestPins.length, 1);
+    assert.equal(kw.filteredUnresolvedGuestPins, undefined);
+    assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id || p.image_signature), ['103', 'abcdef0123456789abcdef0123456789']);
+    // Select-all filters out falsy pin_id on unresolved guest rows (never pushes '')
+    kw.toggleSelectAllPins();
+    assert.deepEqual(Array.from(kw.selectedPinIds), ['103']);
+    assert.equal(kw.isPinSelected(''), false);
+    kw.toggleSelectAllPins();
+    assert.deepEqual(Array.from(kw.selectedPinIds), []);
     kw.pinSearch = 'craftblog';
-    assert.equal(kw.filteredUnresolvedGuestPins.length, 1);
+    assert.deepEqual(Array.from(kw.filteredPins, (p) => p.image_signature), ['abcdef0123456789abcdef0123456789']);
     kw.pinSearch = 'no-match-xyz';
-    assert.equal(kw.filteredUnresolvedGuestPins.length, 0);
+    assert.equal(kw.filteredPins.length, 0);
     kw.pinSearch = '';
 
-    // Promoted Ads tab fetches GET /api/keywords/promoted?keyword_id=9
+    // Promoted Ads tab fetches GET /api/keywords/promoted?keyword_id=9 with client-side [10,25,50] pagination
     assert.equal(kw.promotedTabCount, 2);
     await kw.openPromotedTab();
     assert.equal(kw.activeTab, 'promoted');
-    assert.ok(calls.includes('/api/keywords/promoted?keyword_id=9'));
+    assert.ok(calls.some((u) => u.startsWith('/api/keywords/promoted?keyword_id=9')));
+    assert.equal(kw.effectivePromotedPageSize, 10);
+    assert.equal(kw.paginatedPromotedPins.length, 2);
     assert.equal(kw.filteredPromotedPins.length, 2);
     kw.promotedSearch = 'autumndecor';
     assert.equal(kw.filteredPromotedPins.length, 1);
@@ -242,7 +250,7 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
 
     kw.promotedActiveOnly = true;
     await kw.fetchPromotedPins(true);
-    assert.ok(calls.includes('/api/keywords/promoted?keyword_id=9&active_only=true'));
+    assert.ok(calls.some((u) => u.includes('/api/keywords/promoted?keyword_id=9') && u.includes('active_only=true')));
     assert.equal(kw.filteredPromotedPins.length, 1);
   });
 
@@ -294,7 +302,7 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
         }
       ]
     };
-    kw.rebuildPinCaches();
+    kw._recomputePinScopes();
     const cachedPin = kw.allCombinedPins[0];
     assert.deepEqual(Array.from(cachedPin._cachedVisualTagsSlice), ['Boho']);
     assert.equal(cachedPin._extraTagsCount, 4);
@@ -308,6 +316,54 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     kw.closeAnnotationPopover();
     assert.equal(kw.activeVisualTagFilter, 'rattan');
     assert.equal(kw.annotationPopover.open, false);
+
+    // 8. Unresolved sig:* guest rows: drawer Prev/Next skips empty pin_id rows & annotation popovers avoid '' key collisions
+    const pinFetches = [];
+    const guestRig = createKeywordsVmRig({
+      fetchImpl: async (url) => {
+        pinFetches.push(String(url));
+        return makeJsonResponse({ success: true, creative: { title: 'Resolved', url_global_saves: 10 }, trajectory: { daily_rows: [] } });
+      }
+    });
+    const gkw = guestRig.appInstance;
+    gkw.selectedKeyword = { id: 99, keyword: 'guest nav' };
+    gkw.selectedKeywordDetails = {
+      current_pins: [
+        { pin_id: '555000000101', rank_position: 2, title: 'First Resolved' },
+        { pin_id: '555000000102', rank_position: 5, title: 'Second Resolved' }
+      ],
+      unresolved_guest_pins: [
+        { image_signature: 'sig_head_00', guest_rank_position: 1, title: 'Head Guest', visual_annotations: ['Lead', 'ExtraA'] },
+        { image_signature: 'sig_mid_01', guest_rank_position: 3, title: 'Mid Guest 1', visual_annotations: ['Craft', 'Beads', 'Boho'] },
+        { image_signature: 'sig_mid_02', guest_rank_position: 4, title: 'Mid Guest 2', visual_annotations: ['Decor', 'Rattan', 'Cozy'] },
+        { image_signature: 'sig_tail_03', guest_rank_position: 6, title: 'Tail Guest' }
+      ]
+    };
+    gkw._recomputePinScopes();
+    gkw.serpScope = 'all';
+    gkw.pinSort = 'rank';
+    assert.deepEqual(Array.from(gkw.filteredPins, (p) => gkw.getPinRowKey(p)), ['sig:sig_head_00', '555000000101', 'sig:sig_mid_01', 'sig:sig_mid_02', '555000000102', 'sig:sig_tail_03']);
+
+    await gkw.openPinInspector(gkw.filteredPins[1]);
+    assert.deepEqual([gkw.activeInspectorPin.pin_id, gkw.hasPrevInspectorPin, gkw.hasNextInspectorPin], ['555000000101', false, true]);
+    gkw.prevInspectorPin();
+    assert.equal(gkw.activeInspectorPin.pin_id, '555000000101', 'prevInspectorPin must not stall or navigate onto leading unresolved guest row');
+    gkw.nextInspectorPin();
+    assert.deepEqual([gkw.activeInspectorPin.pin_id, gkw.hasPrevInspectorPin, gkw.hasNextInspectorPin], ['555000000102', true, false]);
+    gkw.nextInspectorPin();
+    assert.equal(gkw.activeInspectorPin.pin_id, '555000000102', 'nextInspectorPin must not navigate onto trailing unresolved guest row');
+    gkw.prevInspectorPin();
+    assert.equal(gkw.activeInspectorPin.pin_id, '555000000101', 'prevInspectorPin must skip intermediate unresolved guest rows back to first resolved pin');
+    assert.equal(pinFetches.some((u) => /\/api\/pins\/(\?|$)/.test(u)), false, 'Must NEVER fetch /api/pins/ with empty pin_id');
+
+    const guestRow1 = gkw.filteredPins[2];
+    const guestRow2 = gkw.filteredPins[3];
+    gkw.openAnnotationPopover(guestRow1, fakeEvt);
+    assert.deepEqual([gkw.annotationPopover.open, gkw.annotationPopover.pinId, Array.from(gkw.annotationPopover.tags)], [true, 'sig:sig_mid_01', ['Beads', 'Boho']]);
+    gkw.openAnnotationPopover(guestRow2, fakeEvt);
+    assert.deepEqual([gkw.annotationPopover.open, gkw.annotationPopover.pinId, Array.from(gkw.annotationPopover.tags)], [true, 'sig:sig_mid_02', ['Rattan', 'Cozy']]);
+    gkw.openAnnotationPopover(guestRow2, fakeEvt);
+    assert.equal(gkw.annotationPopover.open, false, 'Clicking same unresolved guest row toggles annotation popover closed');
   });
 
   it('retires avg_daily_velocity, preserves Day-1 —, and persists pa_theme', async () => {
@@ -325,8 +381,8 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
 
     kw.keywords = [{ id: 1, search_volume: 1500 }, { id: 2, search_volume: 0 }, { id: 3, search_volume: null }];
     assert.equal(kw.campaignSearchVolumeTotal, 1500);
-    assert.equal(kw.knownVolumeKeywordsCount, 2);
-    assert.equal(kw.formatKeywordSearchVolume({ search_volume: 0 }), '0');
+    assert.equal(kw.knownVolumeKeywordsCount, 1);
+    assert.equal(kw.formatKeywordSearchVolume({ search_volume: 0 }), '\u2014');
     assert.equal(kw.formatKeywordSearchVolume({ search_volume: 1500 }), '1,500');
 
     assert.equal(kw.formatVelocitySafe(null), '\u2014');
@@ -335,12 +391,11 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     assert.equal(kw.formatVelocitySafe(0), '0/d');
     assert.equal(kw.formatVelocitySafe(18), '+18/d');
 
-    kw.isDark = true;
-    kw.applyTheme();
+    assert.equal(kw.applyTheme, undefined);
+    rig.win.PAE.toggleTheme(true);
     assert.equal(rig.storage.getItem('pa_theme'), 'dark');
     assert.equal(rig.storage.getItem('theme'), null);
-    kw.isDark = false;
-    kw.applyTheme();
+    rig.win.PAE.toggleTheme(false);
     assert.equal(rig.storage.getItem('pa_theme'), 'light');
   });
 

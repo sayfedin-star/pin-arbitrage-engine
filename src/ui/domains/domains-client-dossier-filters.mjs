@@ -173,7 +173,7 @@ export function getDomainsClientDossierFilterMembers() {
           const getKwEdge = (kw, newest) => {
             const direct = newest ? kw.newest_pin_date : kw.oldest_pin_date;
             if (direct) { const t = new Date(direct).getTime(); if (isFinite(t)) return t; }
-            const times = (kw.slots_detail || kw.slots || []).map(s => s.created_at_pinterest ? new Date(s.created_at_pinterest).getTime() : null).filter(t => t !== null && isFinite(t));
+            const times = (kw.slots || []).map(s => s.created_at_pinterest ? new Date(s.created_at_pinterest).getTime() : null).filter(t => t !== null && isFinite(t));
             return times.length ? (newest ? Math.max(...times) : Math.min(...times)) : null;
           };
 
@@ -187,12 +187,34 @@ export function getDomainsClientDossierFilterMembers() {
             list.sort((a, b) => rankKey(a) - rankKey(b));
           } else if (sort === 'age_asc' || sort === 'age_desc') this._sortByEdgeTime(list, sort, (kw) => getKwEdge(kw, sort === 'age_asc'));
           return list;
+        },
+
+        paginatedDossierKeywords() {
+          const rows = this.filteredDossierKeywords();
+          const size = Number(this.dossierKeywordsPerPage) || 10;
+          const totalPages = Math.max(1, Math.ceil(rows.length / size));
+          const page = Math.min(Math.max(1, Number(this.dossierKeywordsPage) || 1), totalPages);
+          const start = (page - 1) * size;
+          return rows.slice(start, start + size);
+        },
+        totalDossierKeywordsPages() { return Math.max(1, Math.ceil(this.filteredDossierKeywords().length / (Number(this.dossierKeywordsPerPage) || 10))); },
+        prevDossierKeywordsPage() { if (this.dossierKeywordsPage > 1) this.dossierKeywordsPage--; },
+        nextDossierKeywordsPage() { if (this.dossierKeywordsPage < this.totalDossierKeywordsPages()) this.dossierKeywordsPage++; },
+        setDossierKeywordsPageSize(size) {
+          const n = Number(size);
+          this.dossierKeywordsPerPage = (n === 10 || n === 25 || n === 50) ? n : 10;
+          this.dossierKeywordsPage = 1;
+          this._refreshIcons();
         }`;
 }
 
 export function getDomainsClientActionsMembers() {
   return `        copyToClipboard(text, msg = 'Copied to clipboard') {
-          if (text) window.PAE.copyText(text, { toast: true, successMessage: msg });
+          if (text && typeof window !== 'undefined' && window.PAE && typeof window.PAE.copyText === 'function') {
+            window.PAE.copyText(text, { toast: true, successMessage: msg });
+          } else if (text && typeof this.paeCopyText === 'function') {
+            this.paeCopyText(text, msg);
+          }
         },
 
         copyAllKeywords() {

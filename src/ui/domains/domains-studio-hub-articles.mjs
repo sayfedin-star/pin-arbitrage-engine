@@ -63,7 +63,7 @@ export function getDomainsStudioHubArticlesHtml() {
                                 <div class="text-[10px] pae-muted" x-text="(art.active_pins_count || 0) + 'A / ' + (art.vault_pins_count || 0) + 'V'"></div>
                               </div>
 
-                              <div class="py-2 px-3 text-right pae-num" :title="'24h: ' + formatSignedDelta(art.delta_saves_24h) + ' | 5d: ' + formatSignedDelta(art.gains_5d) + ' | 7d: ' + formatSignedDelta(art.gains_7d) + ' | 10d: ' + formatSignedDelta(art.gains_10d) + ' | 15d: ' + formatSignedDelta(art.gains_15d)">
+                              <div class="py-2 px-3 text-right pae-num" :title="'24h: ' + formatSignedDelta(art.delta_saves_24h) + ' | 7d: ' + formatSignedDelta(art.gains_7d)">
                                 <div class="inline-flex items-center justify-end px-2 py-0.5 rounded-md text-xs font-bold" :class="(normalizeVelocityVal(art.daily_velocity) != null && normalizeVelocityVal(art.daily_velocity) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'" x-text="formatVelocity(normalizeVelocityVal(art.daily_velocity))"></div>
                                 <div class="text-[10px] pae-muted mt-0.5" x-text="'7d: ' + formatSignedDelta(art.gains_7d)"></div>
                               </div>
@@ -165,7 +165,6 @@ export function getDomainsStudioHubArticlesHtml() {
                                           <td class="py-2.5 px-3 text-right pae-num">
                                             <div class="font-bold text-xs" :class="(normalizeVelocityVal(p.velocity) != null && normalizeVelocityVal(p.velocity) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'" x-text="formatVelocity(normalizeVelocityVal(p.velocity))"></div>
                                             <div class="text-[10px] pae-muted" x-text="'24h:' + formatSignedDelta(p.delta_saves_24h) + ' · 7d:' + formatSignedDelta(p.gains_7d)"></div>
-                                            <div class="text-[9.5px] text-slate-400" x-text="'5d:' + formatSignedDelta(p.gains_5d) + ' · 15d:' + formatSignedDelta(p.gains_15d)"></div>
                                           </td>
                                           <td class="py-2.5 px-3 text-right pae-num">
                                             <div class="font-bold pae-text" x-text="formatNumber(p.saves) + ' saves'"></div>

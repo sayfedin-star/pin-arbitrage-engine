@@ -212,8 +212,9 @@ describe('24. Stage 1 — P1-1.1b/c/d Discovery, Pre-Anchor Metrics & Orphan Rea
       for (const alias of ['velocity', 'repin_velocity', 'delta_saves_24h', 'delta_repins_24h']) {
         assert.match(call.sql, new RegExp(`END\\s+AS\\s+${alias}\\b`, 'i'), `Domain dossier must workspace-anchor ${alias}`);
       }
-      for (const gAlias of ['gains_5d', 'gains_7d', 'gains_10d', 'gains_15d']) {
-        assert.match(call.sql, new RegExp(`ump\\.${gAlias}::bigint\\s+AS\\s+${gAlias}\\b`, 'i'), `Domain dossier must project direct ${gAlias}`);
+      assert.match(call.sql, /ump\.gains_7d::bigint\s+AS\s+gains_7d\b/i, 'Domain dossier must project canonical gains_7d');
+      for (const retiredGain of ['gains_5d', 'gains_10d', 'gains_15d']) {
+        assert.equal(new RegExp(`\\b${retiredGain}\\b`, 'i').test(call.sql), false, `Domain dossier SQL must omit retired ${retiredGain}`);
       }
       assert.equal(/FROM\s+pins_daily_metrics\s+pdm_[cb]/i.test(call.sql), false, 'Domain dossier must omit correlated gains subqueries');
     }

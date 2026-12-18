@@ -12,7 +12,6 @@ export function getDashboardClientStateMembers() {
         ...window.PAE.createVisualFeedMixin(),
         _hasInitialized: false,
         _requestGates: null,
-        _competitorsFullyLoaded: false,
         _loadingFolderCreatorsKey: null,
         _loadingFolderCreatorsPromise: null,
         _clientCache: {
@@ -24,10 +23,8 @@ export function getDashboardClientStateMembers() {
 
         ...(typeof window !== 'undefined' && window.PAE && typeof window.PAE.readStudioShellState === 'function'
           ? window.PAE.readStudioShellState()
-          : { isDark: false, isSidebarCollapsed: false }),
-        isMobileMenuOpen: false,
+          : { isDark: false, isSidebarCollapsed: false, isMobileMenuOpen: false }),
         isLoading: false,
-        isOverviewLoaded: false,
 
         currentTab: 'creators_archive',
         scopedFolderId: _initFolderId,
@@ -38,11 +35,13 @@ export function getDashboardClientStateMembers() {
         folderCreatorMap: {},
         scopedFolderCreatorIds: null,
         folderCompetitorTotalsData: null,
+        folderAutoDiscoverCreators: true,
 
-        // Radar Ledger State (Default sort: 24h Audience Gain Desc)
-        competitorsOverview: { tracked_profiles: 0, combined_reach: 0, total_audience: 0, pins_tracked: 0 },
+        // Radar & Campaign Creators Ledger State (Default sort: 24h Audience Gain Desc)
         competitors: [],
         competitorFilter: 'all',
+        creatorRoleFilter: 'all',
+        creatorSurfaceFilter: 'all',
         competitorSearch: '',
         competitorPage: 1,
         competitorPageSize: 10,
@@ -85,7 +84,6 @@ export function getDashboardClientStateMembers() {
         activeCreatorSnapshots: [],
         activeCreatorBoards: [],
         includeCurators: false,
-        isCreatorLoading: false,
         isSyncingActiveCreator: false,
         isLoadingBoards: false,
         isSyncingBoards: false,
@@ -171,10 +169,6 @@ export function getDashboardClientStateMembers() {
         boardPinsPageSize: 10,
         isLoadingBoardPins: false,
 
-        // Pin Navigation State
-        activePinId: null,
-        activePinDossier: null,
-
         _nextGate(slot) {
           if (!this._requestGates) this._requestGates = {};
           if (!this._requestGates[slot]) this._requestGates[slot] = this.createRequestGate();
@@ -211,19 +205,38 @@ export function getDashboardClientStateMembers() {
           return Boolean(ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0)));
         },
 
+        _emitCampaignCounts(folderId, totalCreators = null) {
+          const fid = Number(folderId || this.scopedFolderId || this.folderFilter || 0);
+          if (!Number.isInteger(fid) || fid <= 0) return;
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.emitCampaignCountsUpdated === 'function') {
+            window.PAE.emitCampaignCountsUpdated({
+              folder_id: fid,
+              ...(totalCreators != null && Number.isFinite(Number(totalCreators))
+                ? { header_counts: { discovered_creator_count: Number(totalCreators) } }
+                : {})
+            });
+          }
+        },
+
         getCreatorActionHref(creatorOrHandle, subPath) {
           const isObj = Boolean(creatorOrHandle && typeof creatorOrHandle === 'object');
           const handle = this.cleanHandle(isObj ? (creatorOrHandle.username || creatorOrHandle.handle || '') : creatorOrHandle);
           if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
-            const isPersonal = isObj ? Boolean(creatorOrHandle.is_personal_account || creatorOrHandle.profile_status === 'personal') : false;
+            const attr = isObj && creatorOrHandle.creator_attribution && typeof creatorOrHandle.creator_attribution === 'object'
+              ? creatorOrHandle.creator_attribution
+              : null;
+            const profStatus = isObj ? String(attr?.profile_status || creatorOrHandle.profile_status || '').toLowerCase() : '';
+            const isPersonal = isObj ? Boolean(creatorOrHandle.is_personal_account || profStatus === 'personal') : false;
+            const explicitNoStudio = isObj && (creatorOrHandle.has_creator_studio === false || attr?.has_creator_studio === false);
             const isTracked = isObj
               ? Boolean(
-                  !isPersonal && (
+                  !isPersonal && !explicitNoStudio && (
+                    creatorOrHandle.has_creator_studio === true ||
+                    attr?.has_creator_studio === true ||
                     creatorOrHandle.is_tracked ||
                     creatorOrHandle.is_linked ||
-                    creatorOrHandle.competitor_id ||
                     creatorOrHandle.is_watchlisted ||
-                    creatorOrHandle.has_creator_studio
+                    (creatorOrHandle.competitor_id && !creatorOrHandle.is_removed_404 && profStatus !== 'removed_404')
                   )
                 )
               : true;
@@ -233,7 +246,7 @@ export function getDashboardClientStateMembers() {
               tracked: isTracked,
               has_creator_studio: isTracked,
               is_personal_account: isPersonal,
-              profile_status: isObj ? (creatorOrHandle.profile_status || null) : null
+              profile_status: profStatus || null
             });
           }
           return this.creatorProfileHref(handle, subPath);

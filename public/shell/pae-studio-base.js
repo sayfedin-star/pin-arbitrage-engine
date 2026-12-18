@@ -136,8 +136,8 @@
     ['creatorProfileHref', '/creators'], ['sanitizeCsvCell', '""'],
     ['formatNumberSafe', '0'], ['isAtMetricCap', false],
     ['formatEnrollmentSourceBadge', 'Manual +Track'], ['formatRelativeTime', 'Never'],
-    ['formatScheduleTimestamp', 'Never'], ['formatPinMethod', 'Standard'],
-    ['computePinAgeDays', null], ['getPinAgeBadgeFromDays', null], ['getPinAgeBadge', null],
+    ['formatScheduleTimestamp', 'Never'], ['formatPinMethod', 'Standard'], ['formatPinCreationMethod', 'Pinterest Platform'],
+    ['formatNon100Pct', '0%'], ['computePinAgeDays', null], ['getPinAgeBadgeFromDays', null], ['getPinAgeBadge', null],
     ['freezeRows', []], ['getBootstrapSlice', null]
   ];
   var DASH_FNS = [

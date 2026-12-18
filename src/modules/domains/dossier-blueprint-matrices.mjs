@@ -207,6 +207,13 @@ export function buildMoneyUrlsAndFinalizePins({
       if (p.best_rank !== null && p.best_rank <= 10) acc.top10_count++;
     }
 
+    const pinLocalKeywords = Array.isArray(p.serp_appearances)
+      ? p.serp_appearances.map((sa) => sa.keyword_name).filter(Boolean)
+      : [];
+    const angleInfo = detectMarketingAngle({
+      title: p.title, keywords: pinLocalKeywords, annotations: p.visual_annotations, alreadyDecoded: isWireDecoded(p)
+    });
+
     const isRealArticle = isOrganicVault
       ? Boolean(p.title || p.pin_id)
       : (hasNonRootArticleSlug ? Boolean(p.clean_slug && p.clean_slug !== '/') : Boolean(p.clean_slug));
@@ -222,9 +229,9 @@ export function buildMoneyUrlsAndFinalizePins({
           pins_count: 0, active_pins_count: 0, vault_pins_count: 0,
           total_saves: 0, total_repins: 0, total_comments: 0, total_shares: 0, total_reactions: 0,
           url_global_saves: null, daily_velocity: 0, measured_velocity_pins: 0,
-          delta_saves_24h: 0, delta_repins_24h: 0, gains_5d: 0, gains_7d: 0, gains_10d: 0, gains_15d: 0,
+          delta_saves_24h: 0, delta_repins_24h: 0, gains_7d: 0,
           best_rank: null, best_vault_rank: null,
-          keywords_set: new Set(), pins: [], angles_targeted: new Set()
+          keywords_set: new Set(), pin_meta: [], angles_targeted: new Set()
         });
       }
       const uGroup = urlGroupsMap.get(slugKey);
@@ -245,56 +252,40 @@ export function buildMoneyUrlsAndFinalizePins({
       }
       uGroup.delta_saves_24h += Number(p.delta_saves_24h || 0);
       uGroup.delta_repins_24h += Number(p.delta_repins_24h || 0);
-      uGroup.gains_5d += Number(p.gains_5d || 0);
       uGroup.gains_7d += Number(p.gains_7d || 0);
-      uGroup.gains_10d += Number(p.gains_10d || 0);
-      uGroup.gains_15d += Number(p.gains_15d || 0);
 
       if (p.best_rank !== null && (uGroup.best_rank === null || p.best_rank < uGroup.best_rank)) uGroup.best_rank = p.best_rank;
       if (p.best_vault_rank !== null && (uGroup.best_vault_rank === null || p.best_vault_rank < uGroup.best_vault_rank)) uGroup.best_vault_rank = p.best_vault_rank;
       for (const sa of p.serp_appearances) {
         if (sa.keyword_name) uGroup.keywords_set.add(sa.keyword_name);
       }
-
-      const pinLocalKeywords = Array.isArray(p.serp_appearances)
-        ? p.serp_appearances.map((sa) => sa.keyword_name).filter(Boolean)
-        : [];
-      const angleInfo = detectMarketingAngle({
-        title: p.title, keywords: pinLocalKeywords, annotations: p.visual_annotations, alreadyDecoded: isWireDecoded(p)
-      });
       uGroup.angles_targeted.add(angleInfo.angle);
 
-      if (!uGroup.pins.some((existing) => String(existing.pin_id) === String(p.pin_id))) {
-        const primarySa = Array.isArray(p.serp_appearances) && p.serp_appearances.length > 0
-          ? (p.serp_appearances.find((sa) => !sa.is_displaced) || p.serp_appearances[0])
-          : null;
-        uGroup.pins.push({
-          pin_id: p.pin_id, title: p.title, image_url: p.image_url,
-          saves: p.saves, repins: p.repins, comments: p.comments, shares: p.shares, reactions: p.reactions,
-          url_global_saves: p.url_global_saves, velocity: p.velocity,
-          delta_saves_24h: p.delta_saves_24h, delta_repins_24h: p.delta_repins_24h,
-          gains_5d: p.gains_5d, gains_7d: p.gains_7d, gains_10d: p.gains_10d, gains_15d: p.gains_15d,
-          best_rank: p.best_rank, best_vault_rank: p.best_vault_rank,
-          last_known_rank: primarySa?.rank_position || primarySa?.last_known_rank || null,
-          primary_keyword: primarySa?.keyword_name || '',
-          primary_keyword_slug: primarySa?.keyword_slug || (primarySa?.keyword_name ? toCanonicalKeywordSlug(primarySa.keyword_name) : ''),
-          keywords_count: Array.isArray(p.serp_appearances) ? p.serp_appearances.length : 0,
-          serp_appearances: p.serp_appearances,
-          creator_username: p.creator_username,
-          creator_is_tracked_in_workspace: creatorStatus.is_tracked_in_workspace,
-          creator_is_personal_account: creatorStatus.is_personal_account,
-          dominant_color: p.dominant_color,
-          created_at_pinterest: p.created_at_pinterest, pin_age_days: p.pin_age_days, first_seen_at: p.first_seen_at,
-          creation_method: p.creation_method, is_video: p.is_video,
-          is_vulnerable: p.is_vulnerable, vulnerability_score: p.vulnerability_score,
-          is_displaced: Boolean(p.is_displaced && p.best_rank === null),
-          detected_angle: angleInfo.angle, intent_tag: angleInfo.intent_tag, badge_color: angleInfo.badge_color
+      if (!uGroup.pin_meta.some((existing) => String(existing.pin_id) === String(p.pin_id))) {
+        uGroup.pin_meta.push({
+          pin_id: p.pin_id,
+          saves: Number(p.saves || 0),
+          created_at_pinterest: p.created_at_pinterest,
+          pin_age_days: p.pin_age_days,
+          is_vulnerable: Boolean(p.is_vulnerable)
         });
       }
     }
 
+    const primarySa = Array.isArray(p.serp_appearances) && p.serp_appearances.length > 0
+      ? (p.serp_appearances.find((sa) => !sa.is_displaced) || p.serp_appearances[0])
+      : null;
+
     const finalized = {
       ...p,
+      last_known_rank: primarySa?.rank_position || primarySa?.last_known_rank || p.best_vault_rank || null,
+      primary_keyword: primarySa?.keyword_name || '',
+      primary_keyword_slug: primarySa?.keyword_slug || (primarySa?.keyword_name ? toCanonicalKeywordSlug(primarySa.keyword_name) : ''),
+      keywords_count: Array.isArray(p.serp_appearances) ? p.serp_appearances.length : 0,
+      is_displaced: Boolean(p.is_displaced && p.best_rank === null),
+      detected_angle: angleInfo.angle,
+      intent_tag: angleInfo.intent_tag,
+      badge_color: angleInfo.badge_color,
       creator_is_tracked_in_workspace: creatorStatus.is_tracked_in_workspace,
       creator_is_personal_account: creatorStatus.is_personal_account,
       pillars: Array.from(p.pillars)
@@ -311,7 +302,8 @@ export function buildMoneyUrlsAndFinalizePins({
 
   const moneyUrls = Array.from(urlGroupsMap.values())
     .map((u) => {
-      const bounds = computeDateAgeBounds(u.pins);
+      const bounds = computeDateAgeBounds(u.pin_meta);
+      const sortedMeta = u.pin_meta.sort((a, b) => b.saves - a.saves);
       return {
         clean_slug: u.clean_slug,
         ...(u.is_upload_board ? { board_name: u.board_name, is_upload_board: true } : { is_upload_board: false }),
@@ -321,15 +313,15 @@ export function buildMoneyUrlsAndFinalizePins({
         total_shares: u.total_shares, total_reactions: u.total_reactions, url_global_saves: u.url_global_saves,
         daily_velocity: u.measured_velocity_pins > 0 ? Number(u.daily_velocity.toFixed(1)) : null,
         delta_saves_24h: u.delta_saves_24h, delta_repins_24h: u.delta_repins_24h,
-        gains_5d: u.gains_5d, gains_7d: u.gains_7d, gains_10d: u.gains_10d, gains_15d: u.gains_15d,
+        gains_7d: u.gains_7d,
         best_rank: u.best_rank, best_vault_rank: u.best_vault_rank,
         keywords: Array.from(u.keywords_set),
         created_at_pinterest: bounds.newestPinDate,
         newest_pin_date: bounds.newestPinDate, oldest_pin_date: bounds.oldestPinDate,
         min_pin_age_days: bounds.minPinAgeDays, max_pin_age_days: bounds.maxPinAgeDays,
         angles_targeted: Array.from(u.angles_targeted), angle_multiplier: u.angles_targeted.size,
-        is_vulnerable: u.pins.some((p) => p.is_vulnerable),
-        pins: u.pins.sort((a, b) => b.saves - a.saves)
+        is_vulnerable: sortedMeta.some((p) => p.is_vulnerable),
+        pin_ids: sortedMeta.map((p) => p.pin_id)
       };
     })
     .sort((a, b) => b.pins_count - a.pins_count || b.total_saves - a.total_saves);
@@ -337,7 +329,7 @@ export function buildMoneyUrlsAndFinalizePins({
   return { allPins, urlGroupsMap, moneyUrls };
 }
 
-export function buildKeywordMonopolyMatrix(keywordMatrixMap, { creatorStatusMap = null } = {}) {
+export function buildKeywordMonopolyMatrix(keywordMatrixMap, { pinsMap = null } = {}) {
   return Array.from(keywordMatrixMap.values())
     .map((k) => {
       const uniqueCount = k.unique_urls.size;
@@ -354,21 +346,40 @@ export function buildKeywordMonopolyMatrix(keywordMatrixMap, { creatorStatusMap 
         strategyLabel = 'Topic Cluster';
       }
 
-      const sortedSlots = k.slots_detail
-        .map((slot) => {
-          const st = resolveCreatorStatusFlags(slot.creator_username, creatorStatusMap);
-          return {
-            ...slot,
-            creator_is_tracked_in_workspace: st.is_tracked_in_workspace,
-            creator_is_personal_account: st.is_personal_account
-          };
-        })
-        .sort((a, b) => (a.rank_position || 999) - (b.rank_position || 999) || (a.last_known_rank || 999) - (b.last_known_rank || 999) || b.saves - a.saves);
-      const activeSlotsPool = sortedSlots.filter((s) => !s.is_displaced && s.rank_position != null);
-      const candidatePool = activeSlotsPool.length > 0 ? activeSlotsPool : sortedSlots;
-      const topSlot = candidatePool.reduce((max, s) => (s.saves > (max?.saves || 0) ? s : max), candidatePool[0] || null);
-      const shareDenom = activeSlotsPool.length > 0 ? Math.max(1, k.active_total_saves) : Math.max(1, k.total_saves);
-      const bounds = computeDateAgeBounds(sortedSlots);
+      const rawRefs = Array.isArray(k.slot_refs) ? k.slot_refs : [];
+      const resolvePin = (pid) => (pinsMap ? pinsMap.get(String(pid)) : null);
+      const resolveLastKnown = (ref) => {
+        const pin = resolvePin(ref.pin_id);
+        const sa = Array.isArray(pin?.serp_appearances)
+          ? pin.serp_appearances.find((a) => Number(a.keyword_id) === Number(k.keyword_id))
+          : null;
+        return sa?.last_known_rank ?? pin?.best_vault_rank ?? null;
+      };
+      const sortedSlotRefs = rawRefs
+        .map((ref) => ({
+          pin_id: String(ref.pin_id),
+          rank_position: ref.rank_position ?? null,
+          guest_rank_position: ref.guest_rank_position ?? null,
+          is_displaced: Boolean(ref.is_displaced),
+          serp_presence: ref.serp_presence || null
+        }))
+        .sort((a, b) => (
+          (a.rank_position || 999) - (b.rank_position || 999) ||
+          (resolveLastKnown(a) || 999) - (resolveLastKnown(b) || 999) ||
+          (Number(resolvePin(b.pin_id)?.saves || 0) - Number(resolvePin(a.pin_id)?.saves || 0))
+        ));
+
+      const activePool = sortedSlotRefs.filter((s) => !s.is_displaced && s.rank_position != null);
+      const candidatePool = activePool.length > 0 ? activePool : sortedSlotRefs;
+      const topSlotRef = candidatePool.reduce((max, s) => {
+        const sSaves = Number(resolvePin(s.pin_id)?.saves || 0);
+        const maxSaves = max ? Number(resolvePin(max.pin_id)?.saves || 0) : -1;
+        return sSaves > maxSaves ? s : max;
+      }, candidatePool[0] || null);
+      const topSlotSaves = topSlotRef ? Number(resolvePin(topSlotRef.pin_id)?.saves || 0) : 0;
+      const shareDenom = activePool.length > 0 ? Math.max(1, k.active_total_saves) : Math.max(1, k.total_saves);
+      const slotPins = sortedSlotRefs.map((r) => resolvePin(r.pin_id)).filter(Boolean);
+      const bounds = computeDateAgeBounds(slotPins);
 
       return {
         keyword_id: k.keyword_id,
@@ -386,9 +397,9 @@ export function buildKeywordMonopolyMatrix(keywordMatrixMap, { creatorStatusMap 
         unique_urls_count: uniqueCount, strategy, strategy_label: strategyLabel,
         serp_share_pct: Number(((k.active_slots / 50) * 100).toFixed(1)),
         is_decaying_monopoly: k.is_decaying_monopoly,
-        top_slot_attribution: topSlot,
-        top_slot_share_pct: topSlot ? Math.round((topSlot.saves / shareDenom) * 100) : 0,
-        slots: sortedSlots
+        top_slot_pin_id: topSlotRef ? topSlotRef.pin_id : null,
+        top_slot_share_pct: topSlotRef ? Math.round((topSlotSaves / shareDenom) * 100) : 0,
+        slot_refs: sortedSlotRefs
       };
     })
     .sort((a, b) => b.active_slots - a.active_slots || (a.best_rank || 999) - (b.best_rank || 999) || (a.best_vault_rank || 999) - (b.best_vault_rank || 999));

@@ -94,30 +94,6 @@ export function getKeywordsClientBulkMembers() {
           }
         },
 
-        async removeKeywordFromActiveFolder(kw) {
-          if (!this.activeFolderId || !kw?.id) return;
-          const ok = await this.confirmAction({
-            title: 'Remove from campaign?',
-            message: 'Remove "' + this.decodeText(kw.keyword) + '" from this campaign? Global SERP history is preserved.',
-            confirmLabel: 'Remove'
-          });
-          if (!ok) return;
-          try {
-            const res = await (window.apiFetch || fetch)(
-              this.getApiUrl('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/items/' + encodeURIComponent(kw.id)),
-              { method: 'DELETE' }
-            );
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-            this.showToast('Removed keyword from campaign.', 'success');
-            window.PAE?.invalidateBootstrap?.('folders');
-            await Promise.all([this.fetchKeywords(true), this.fetchFolders()]);
-            this._emitHeaderCountsForFolder(this.activeFolderId, (this.keywords || []).length, data?.folder || null);
-          } catch (err) {
-            this.showToast('Remove failed: ' + err.message, 'error');
-          }
-        },
-
         async bulkRemoveFromActiveFolder() {
           if (!this.activeFolderId || !this.selectedKeywordIds.length || this.isBulkLoading) return;
           const ok = await this.confirmAction({
@@ -211,32 +187,6 @@ export function getKeywordsClientBulkMembers() {
             this.showToast(nextActive ? 'Tracking resumed.' : 'Tracking paused.', 'success');
           } catch (err) {
             this.showToast('Status update failed: ' + err.message, 'error');
-          }
-        },
-
-        async deleteKeyword(id) {
-          if (!id) return;
-          const ok = await this.confirmAction({
-            title: 'Delete keyword?',
-            message: 'Permanently delete this keyword and its SERP history.',
-            confirmLabel: 'Delete',
-            danger: true
-          });
-          if (!ok) return;
-          try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords?id=' + encodeURIComponent(id)), { method: 'DELETE' });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-            this.keywords = this._freezeRows((this.keywords || []).filter(k => k.id !== id));
-            if (this.selectedKeyword?.id === id) this.switchToDashboard();
-            this.showToast('Keyword deleted.', 'success');
-            window.PAE?.invalidateBootstrap?.('folders');
-            if (this.activeFolderId) {
-              await this.fetchFolders();
-              this._emitHeaderCountsForFolder(this.activeFolderId, (this.keywords || []).length, data?.folder || null);
-            }
-          } catch (err) {
-            this.showToast('Delete failed: ' + err.message, 'error');
           }
         },
 

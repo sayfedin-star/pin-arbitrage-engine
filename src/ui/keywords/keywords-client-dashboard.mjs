@@ -171,16 +171,30 @@ export function getKeywordsClientDashboardMembers() {
           return (this.keywords || []).reduce((acc, k) => acc + Number(k.displaced_pins_count ?? k.vault_pin_count ?? 0), 0);
         },
 
+        formatKeywordSearchVolume(kwOrVal) {
+          const raw = (kwOrVal && typeof kwOrVal === 'object')
+            ? (kwOrVal.search_volume ?? kwOrVal.leaf_search_volume ?? kwOrVal.monthly_volume)
+            : kwOrVal;
+          if (raw === null || raw === undefined || raw === '') return '—';
+          const n = Number(raw);
+          if (!Number.isFinite(n) || n <= 0) return '—';
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatKeywordSearchVolume === 'function') {
+            const fmt = window.PAE.formatKeywordSearchVolume(kwOrVal);
+            return fmt && fmt !== '0' ? fmt : '—';
+          }
+          return this.formatNumber(Math.round(n));
+        },
+
         get campaignSearchVolumeTotal() {
           const vals = (this.keywords || [])
             .map(k => (k?.search_volume !== null && k?.search_volume !== undefined && k?.search_volume !== '' ? Number(k.search_volume) : null))
-            .filter(v => v !== null && Number.isFinite(v) && v >= 0);
+            .filter(v => v !== null && Number.isFinite(v) && v > 0);
           if (vals.length === 0) return null;
           return Math.round(vals.reduce((a, b) => a + b, 0));
         },
 
         get knownVolumeKeywordsCount() {
-          return (this.keywords || []).filter(k => k?.search_volume !== null && k?.search_volume !== undefined && k?.search_volume !== '' && Number.isFinite(Number(k.search_volume))).length;
+          return (this.keywords || []).filter(k => k?.search_volume !== null && k?.search_volume !== undefined && k?.search_volume !== '' && Number.isFinite(Number(k.search_volume)) && Number(k.search_volume) > 0).length;
         },
 
         get nightlySyncCountdown() {

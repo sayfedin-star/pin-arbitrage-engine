@@ -8,8 +8,7 @@ export function getFoldersClientDismissMembers() {
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.isOrganicDomain === 'function') {
             return window.PAE.isOrganicDomain(domainStr);
           }
-          const d = String(domainStr || '').trim().toLowerCase();
-          return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'organic';
+          return !String(domainStr || '').trim();
         },
 
         isFixedScope(scopeVal) {
@@ -31,15 +30,10 @@ export function getFoldersClientDismissMembers() {
         },
 
         formatPinCreationMethod(pin) {
-          if (!pin || typeof pin !== 'object') return 'Pinterest Platform';
-          const raw = String(pin.creation_method || pin.raw_creation_method || pin.method || pin.metadata?.creation_method || pin.metadata?.method || pin.upload_provenance || pin.metadata?.upload_provenance || '').trim();
-          const low = raw.toLowerCase();
-          if (!low || /^(unknown|unhydrated_stub|pinterest_platform|pinner_web|uploaded|uploaded_by_user|direct_upload|organic_pin|idea_pin|story_pin|video|video_pin|carousel|product|product_pin|standard|standard_image)$/.test(low)) return 'Pinterest Platform';
-          const known = [['tailwind', 'Tailwind'], ['canva', 'Canva'], ['metricool', 'Metricool'], ['later', 'Later'], ['buffer', 'Buffer'], ['publer', 'Publer'], ['hootsuite', 'Hootsuite'], ['shopify', 'Shopify'], ['schedule', 'Scheduled'], ['api', 'API'], ['ios', 'iOS Share'], ['android', 'Android Share']];
-          for (let i = 0; i < known.length; i++) if (low.includes(known[i][0])) return known[i][1];
-          if (/bookmark|scraped|browser|extension/.test(low)) return 'Web Saved';
-          if (/rss|catalog|feed/.test(low)) return 'Feed Import';
-          return raw.replace(/[_-]+/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase());
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatPinCreationMethod === 'function') {
+            return window.PAE.formatPinCreationMethod(pin);
+          }
+          return 'Pinterest Platform';
         },
 
         getPinCleanTags(pin) {
@@ -103,6 +97,7 @@ export function getFoldersClientDismissMembers() {
             if (dismissedCount > 0 && this.activeFolderId) {
               if ((this.crossoverData?.all_pins || []).length <= dismissedCount && this.currentPage > 1) this.currentPage = Math.max(1, this.currentPage - 1);
               await this.fetchCrossoverPage({ refresh: false, autoStepBack: true });
+              this._emitCampaignPinMutationCounts('dismissSelectedCampaignPins');
             }
           } catch (err) {
             this.showToast('Failed to dismiss pins: ' + err.message, 'error');
@@ -127,6 +122,7 @@ export function getFoldersClientDismissMembers() {
             if (this._crossoverServerPaginated) {
               if ((this.crossoverData?.all_pins || []).length <= 1 && this.currentPage > 1) this.currentPage = Math.max(1, this.currentPage - 1);
               await this.fetchCrossoverPage({ refresh: false, autoStepBack: true });
+              this._emitCampaignPinMutationCounts('removeTrackedPin');
               return;
             }
             if (this.crossoverData && Array.isArray(this.crossoverData.all_pins)) {
@@ -146,7 +142,6 @@ export function getFoldersClientDismissMembers() {
                   total_unique_pins: nextPins.length,
                   active_pins_count: nextPins.filter((p) => p.has_active_rank).length,
                   vault_pins_count: nextPins.filter((p) => !p.has_active_rank && p.has_vault_rank).length,
-                  tracked_only_pins_count: nextPins.filter((p) => !p.has_active_rank && !p.has_vault_rank && p.is_tracked_pin).length,
                   newborn_pins_count: nextPins.filter((p) => p.is_newborn_tracked).length,
                   related_pins_count: nextPins.filter((p) => (p.tracked_sources || []).includes('related')).length,
                   super_pins_count: nextPins.filter((p) => p.is_super_pin || (p.overlap_count || 0) >= 2).length
@@ -154,6 +149,7 @@ export function getFoldersClientDismissMembers() {
               }
               this._pinsCacheKey = '';
             }
+            this._emitCampaignPinMutationCounts('removeTrackedPin');
           } catch (err) {
             this.showToast('Failed to dismiss pin: ' + err.message, 'error');
           }
@@ -166,25 +162,27 @@ export function getFoldersClientDismissMembers() {
             : [
                 ...(sp.has_active_rank ? ['active_serp'] : []),
                 ...(!sp.has_active_rank && sp.has_vault_rank ? ['displaced_vault'] : []),
-                ...(sp.is_newborn_tracked ? ['newborn_radar'] : []),
-                ...((Array.isArray(sp.tracked_sources) && sp.tracked_sources.includes('related')) ? ['pin_graph'] : []),
+                ...(sp.is_newborn_tracked ? ['newborn'] : []),
+                ...((Array.isArray(sp.tracked_sources) && sp.tracked_sources.includes('related')) ? ['related'] : []),
                 ...((Array.isArray(sp.tracked_sources) && (sp.tracked_sources.includes('search') || sp.tracked_sources.includes('manual'))) ? ['tracked'] : [])
               ];
+          const aliasMap = { newborn_radar: 'newborn', pin_graph: 'related', vault: 'displaced_vault' };
           const metaMap = {
             active_serp: { label: 'Active SERP', cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800' },
             displaced_vault: { label: 'Vault', cls: 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700' },
-            newborn_radar: { label: 'Newborn Radar', cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800' },
-            pin_graph: { label: 'Pin Graph', cls: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200 dark:border-sky-800' },
+            newborn: { label: 'Newborn', cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800' },
+            related: { label: 'Related', cls: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200 dark:border-sky-800' },
             creator_feed: { label: 'Creator Feed', cls: 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800' },
             tracked: { label: 'Tracked', cls: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700' }
           };
           const out = [];
           const seen = new Set();
           for (const raw of rawSurfaces) {
-            const key = String(raw || '').trim().toLowerCase();
+            const norm = String(raw || '').trim().toLowerCase();
+            const key = aliasMap[norm] || norm;
             if (!key || seen.has(key) || !metaMap[key]) continue;
             seen.add(key);
-            const suffix = (key === 'newborn_radar' && sp.newborn_seed_query) ? (' · ' + this.decodeText(sp.newborn_seed_query)) : '';
+            const suffix = (key === 'newborn' && sp.newborn_seed_query) ? (' · ' + this.decodeText(sp.newborn_seed_query)) : '';
             out.push({ key, label: metaMap[key].label + suffix, cls: metaMap[key].cls });
           }
           return out;
@@ -305,14 +303,28 @@ export function getFoldersClientPromotedMembers() {
           return Array.from(set).sort((a, b) => a.localeCompare(b));
         },
 
+        getPromotedMatchedKeywords(ad) {
+          if (!ad || typeof ad !== 'object') return [];
+          const raw = Array.isArray(ad.matched_keywords) && ad.matched_keywords.length > 0
+            ? ad.matched_keywords
+            : (ad.keyword ? [ad.keyword] : []);
+          const out = []; const seen = new Set();
+          for (const item of raw) {
+            const clean = String(item || '').trim();
+            if (!clean) continue;
+            const low = clean.toLowerCase();
+            if (!seen.has(low)) { seen.add(low); out.push(clean); }
+          }
+          return out;
+        },
+
         getPromotedKeywordOptions() {
           if (Array.isArray(this.promotedKeywordOptions) && this.promotedKeywordOptions.length > 0) {
             return this.promotedKeywordOptions;
           }
           const set = new Set();
           for (const ad of (this.promotedAds || [])) {
-            const kw = String(ad?.keyword || '').trim();
-            if (kw) set.add(kw);
+            for (const kw of this.getPromotedMatchedKeywords(ad)) set.add(kw);
           }
           return Array.from(set).sort((a, b) => a.localeCompare(b));
         },
@@ -330,9 +342,10 @@ export function getFoldersClientPromotedMembers() {
             if (!ad) return false;
             if (activeOnly && !ad.is_active_latest) return false;
             if (domain && domain !== 'all' && String(ad.clean_domain || ad.domain || '').trim().toLowerCase() !== domain) return false;
-            if (keyword && keyword !== 'all' && String(ad.keyword || '').trim().toLowerCase() !== keyword) return false;
+            const kws = this.getPromotedMatchedKeywords(ad);
+            if (keyword && keyword !== 'all' && !kws.some((k) => k.toLowerCase() === keyword)) return false;
             if (q) {
-              const hay = [ad.title, ad.keyword, ad.advertiser_name, ad.promoter_username, ad.clean_domain, ad.domain, ad.pin_id, ad.ad_identity_key, ad.ad_match_reason]
+              const hay = [ad.title, ad.keyword, ...kws, ad.advertiser_name, ad.promoter_username, ad.clean_domain, ad.domain, ad.pin_id, ad.creative_key, ad.ad_identity_key, ad.ad_match_reason]
                 .map((v) => String(v || '').toLowerCase()).join(' ');
               if (!hay.includes(q)) return false;
             }

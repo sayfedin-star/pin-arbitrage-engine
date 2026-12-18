@@ -12,10 +12,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
+import vm from 'node:vm';
 
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { renderTaxonomyStudioHtml } from '../src/ui/shared/taxonomy-studio-view.mjs';
+import { getTaxonomyStudioClientMembers } from '../src/ui/shared/taxonomy-studio-client.mjs';
 import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { CANONICAL_TAXONOMY_SURFACES } from '../src/modules/keywords/taxonomy-sql-shared.mjs';
@@ -419,8 +421,11 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
     assert.ok(folderPatch && folderPatch.body.taxonomy_scope_include_related === false && folderPatch.body.metadata?.taxonomy_scope_include_related === false);
     fRig.doc.getElementById = (id) => (id === 'pins-table-section' ? {} : null);
     fv.currentRoom = 'crossover';
-    fv.openTaxonomyPairsTab();
-    assert.deepEqual([fv.currentRoom, fv.taxStudioActiveTab, fv.taxStudioPairsMode], ['taxonomy', 'pairs', 'pairs']);
+    fv.switchRoom('taxonomy');
+    assert.equal(fv.openTaxonomyPairsTab, undefined);
+    assert.deepEqual([fv.currentRoom, fv.taxStudioActiveTab, fv.taxStudioPairsMode, ...fv.taxStudioTabs.map((t) => t.key)], ['taxonomy', 'pairs', 'triplets', 'pairs', 'top', 'tree']);
+    const defaultRig = bootTaxStudio({ studio: 'folders', factoryExpr: "foldersApp('12', 'taxonomy')", pathname: '/campaigns/12/taxonomy' });
+    assert.deepEqual([defaultRig.appInstance.taxStudioActiveTab, defaultRig.appInstance.taxStudioPairsMode], ['pairs', 'pairs']);
     assertStudioBindings(fRig, campTaxHtml, 'phase2-campaign-tax');
 
     // 4. Keyword Studio Silent-Fetch Elimination + Global Keyword Include-Related PATCH + Cache Invalidation
@@ -446,5 +451,11 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
     await kv.selectKeyword({ id: 72, keyword: 'stoneware bowl' }, false);
     assert.deepEqual([kv.kwTaxLoadedForKeywordId, kwFetches.filter((c) => c.url.includes('/taxonomy')).length], [null, taxCallsBeforeSwitch]);
     assertStudioBindings(kRig, kwGlobalHtml, 'phase2-keyword-tax');
+
+    // 5. Bare-VM safety without window / this.formatNumber
+    const bareCtx = vm.runInNewContext(`({ ${getTaxonomyStudioClientMembers({ context: 'keyword' })} })`, {});
+    assert.equal(bareCtx.taxStudioNodeCovText({ term_count: 1200, mapped_count: 1199, coverage_pct: 100 }), '99.9% cov · 1,200 terms');
+    assert.equal(bareCtx.taxStudioFormatPairMeta({ domain_count: 1200 }), '1,200 domains');
+    assert.deepEqual([bareCtx.taxStudioHeaderModeText(), bareCtx.taxStudioSurfaceCntText('all'), bareCtx.taxStudioCapCntText({ pin_count: 1500, share_pct: 50 }), bareCtx.taxStudioPagerText(), bareCtx.taxStudioFormatAvgSaves(2500)], ['Fleet · cap 5,000', '0', '1,500 · 50%', 'Page 1 / 1 · 0 rows', 'avg 2,500']);
   });
 });

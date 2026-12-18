@@ -12,8 +12,6 @@ export function getKeywordsClientIntelMembers() {
           return sorted.filter((p, idx) => this.getEffectiveSortRank(p) <= 25 || idx < 25).slice(0, 25);
         },
 
-        get totalAnalyzedPinsCount() { return this.analyzedPinsList.length; },
-
         setIntelScope(scope) {
           const valid = ['top10', 'page1', 'active', 'all'];
           this.intelScope = valid.includes(scope) ? scope : 'page1';
@@ -234,8 +232,6 @@ export function getKeywordsClientIntelMembers() {
           };
         },
 
-        get domainBreakdownList() { return this.serpIntelV6.dominance.allDomains; },
-        get coreAnchorsList() { return this.serpIntelV6.signals; },
         get tagFrequencyMap() { return this._cachedTagFreqMap || {}; },
         getTagFrequency(tag) { return this.tagFrequencyMap[String(tag || '').toLowerCase()] || 0; },
 
@@ -243,18 +239,6 @@ export function getKeywordsClientIntelMembers() {
           const clean = String(tag || '').trim().toLowerCase();
           this.activeVisualTagPair = null;
           this.activeVisualTagFilter = this.activeVisualTagFilter === clean ? '' : clean;
-          if (this.activeTab !== 'serp' && this.serpScope === 'newborn') this.serpScope = 'all';
-          this.setStudioTab('serp');
-          this.pinPage = 1;
-        },
-
-        filterByVisualTagPair(tagA, tagB, extraTags = []) {
-          const a = String(tagA || '').trim();
-          const b = String(tagB || '').trim();
-          if (!a || !b) return;
-          const isSame = this.activeVisualTagPair && this.activeVisualTagPair.tagA.toLowerCase() === a.toLowerCase() && this.activeVisualTagPair.tagB.toLowerCase() === b.toLowerCase();
-          this.activeVisualTagFilter = '';
-          this.activeVisualTagPair = isSame ? null : { tagA: a, tagB: b, extraTags: Array.isArray(extraTags) ? extraTags : [] };
           if (this.activeTab !== 'serp' && this.serpScope === 'newborn') this.serpScope = 'all';
           this.setStudioTab('serp');
           this.pinPage = 1;
@@ -277,16 +261,17 @@ export function getKeywordsClientIntelMembers() {
         },
 
         async openPinInspector(pin) {
-          if (!pin?.pin_id) return;
+          const pinId = String(pin?.pin_id || '').trim();
+          if (!pinId) return;
           this._abortReqGate('urlGlobalSaves');
           this.activeInspectorPin = pin;
-          this.activeInspectorPinIndex = this.filteredPins.findIndex(p => String(p.pin_id) === String(pin.pin_id));
+          this.activeInspectorPinIndex = this.filteredPins.findIndex(p => String(p?.pin_id || '').trim() === pinId);
           this.isPinDrawerOpen = true;
           this.dossierData = null;
           const reqId = ++this._dossierReqCounter;
           if (this._dossierAbortController) { try { this._dossierAbortController.abort(); } catch (_) {} }
           this._dossierAbortController = new AbortController();
-          await this.fetchPinDossier(pin.pin_id, this.selectedKeyword?.id, reqId, this._dossierAbortController.signal);
+          await this.fetchPinDossier(pinId, this.selectedKeyword?.id, reqId, this._dossierAbortController.signal);
         },
 
         closePinInspector() {
@@ -333,14 +318,32 @@ export function getKeywordsClientIntelMembers() {
           return asc;
         },
 
-        nextInspectorPin() {
-          if (this.activeInspectorPinIndex >= 0 && this.activeInspectorPinIndex < this.filteredPins.length - 1) {
-            this.openPinInspector(this.filteredPins[this.activeInspectorPinIndex + 1]);
+        _findAdjacentInspectorPinIndex(step) {
+          const pins = this.filteredPins;
+          if (!Array.isArray(pins) || !pins.length || (step !== 1 && step !== -1)) return -1;
+          const activeId = String(this.activeInspectorPin?.pin_id || '').trim();
+          let curIdx = this.activeInspectorPinIndex;
+          if (activeId && String(pins[curIdx]?.pin_id || '').trim() !== activeId) {
+            curIdx = pins.findIndex(p => String(p?.pin_id || '').trim() === activeId);
           }
+          if (curIdx < 0) return -1;
+          for (let i = curIdx + step; i >= 0 && i < pins.length; i += step) {
+            if (String(pins[i]?.pin_id || '').trim()) return i;
+          }
+          return -1;
+        },
+
+        get hasPrevInspectorPin() { return this._findAdjacentInspectorPinIndex(-1) >= 0; },
+        get hasNextInspectorPin() { return this._findAdjacentInspectorPinIndex(1) >= 0; },
+
+        nextInspectorPin() {
+          const nextIdx = this._findAdjacentInspectorPinIndex(1);
+          if (nextIdx >= 0) this.openPinInspector(this.filteredPins[nextIdx]);
         },
 
         prevInspectorPin() {
-          if (this.activeInspectorPinIndex > 0) this.openPinInspector(this.filteredPins[this.activeInspectorPinIndex - 1]);
+          const prevIdx = this._findAdjacentInspectorPinIndex(-1);
+          if (prevIdx >= 0) this.openPinInspector(this.filteredPins[prevIdx]);
         },
 
         getInspectorAnnotations() {

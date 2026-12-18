@@ -273,12 +273,22 @@ describe('98.2 — Track 3 Above-the-Fold Domain Dossier Compaction & Unified Ac
     assert.equal(app.hasCampaignsForPinning(), false);
     app.folders = [{ id: 15, name: 'Baking Q4' }];
     assert.equal(app.hasCampaignsForPinning(), true);
+    const emittedCounts = [];
+    rig.win.PAE.emitCampaignCountsUpdated = (detail) => { emittedCounts.push(detail); };
     assert.equal(await app.handlePinDossierDomainClick(), true);
     assert.equal(app.pinDomainPickerOpen, true);
     assert.equal(app.pinDomainPickerFolderId, '15');
     assert.equal(await app.confirmPinDomainPicker(), true);
     assert.equal(app.pinDomainPickerOpen, false);
     assert.ok(calls.some((c) => c.url === '/api/folders/15/domains' && c.method === 'POST' && c.body?.domain === 'sallysbakingaddiction.com'));
+    assert.ok(emittedCounts.some((e) => e.folder_id === 15 && e.action === 'domain_pinned'));
+
+    // Scoped unpin emits pae:campaign-counts-updated and By-Keyword tab defaults to 10/page
+    assert.equal(app.dossierKeywordsPerPage, 10);
+    app.selectedFolderId = '15';
+    app.pinnedDomains = new Set(['sallysbakingaddiction.com']);
+    await app.togglePinDomain('sallysbakingaddiction.com');
+    assert.ok(emittedCounts.some((e) => e.folder_id === 15 && e.action === 'domain_unpinned'));
 
     // Distinct Watchlist actions: Domain vs Owner (metrics_only) vs Personal guard
     await app.toggleWatchlistDomain('sallysbakingaddiction.com');

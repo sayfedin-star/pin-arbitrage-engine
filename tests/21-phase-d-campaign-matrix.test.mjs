@@ -364,7 +364,8 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
         { pin_id: '4', rank_position: 4, metadata: { format: 'ORGANIC PIN' } }
       ]
     };
-    kwApp.rebuildPinCaches();
+    assert.equal(kwApp.rebuildPinCaches, undefined);
+    kwApp._recomputePinScopes();
     kwApp.formatFilter = 'STANDARD IMAGE';
     assert.deepEqual(Array.from(kwApp.filteredPins, (p) => p.pin_id), ['1', '2'], 'STANDARD IMAGE filter must match canonical STANDARD IMAGE and unset default without legacy ORGANIC PIN alias');
   });

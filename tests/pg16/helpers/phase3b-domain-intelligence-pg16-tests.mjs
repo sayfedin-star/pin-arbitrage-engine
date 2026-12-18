@@ -247,7 +247,10 @@ export async function runPhase3bDomainIntelligencePg16Tests(sql) {
       assert.deepEqual([unvRow?.is_shared_host, unvRow?.official_owner_verified, unvRow?.official_owner_username], [false, false, null]);
 
       // 3. Dossier surfaces: deterministic roles, zero-404 flags & 1:1 Header KPI reconciliation
-      const dosClaimed = (await app.inject({ method: 'GET', url: '/api/domains/dossier?domain=p3b2-claimed.com', headers: wsHeaders(ws.id) })).json();
+      const dosRes = await app.inject({ method: 'GET', url: '/api/domains/dossier?domain=p3b2-claimed.com', headers: wsHeaders(ws.id) });
+      assert.equal(dosRes.statusCode, 200);
+      assert.ok(Buffer.byteLength(dosRes.body, 'utf8') < 65 * 1024, 'PG16 Domain Dossier must stay < 65 KB');
+      const dosClaimed = dosRes.json();
       assert.deepEqual([dosClaimed.official_owner_username, dosClaimed.official_owner_verified, dosClaimed.official_owner_is_tracked, dosClaimed.official_owner_is_personal], ['claimed_brand_biz', true, true, false]);
       const accOwn = dosClaimed.accounts.find((a) => a.username === 'claimed_brand_biz');
       const accCur = dosClaimed.accounts.find((a) => a.username === 'heavy_curator');
@@ -256,8 +259,12 @@ export async function runPhase3bDomainIntelligencePg16Tests(sql) {
       const pinOwn = dosClaimed.ranked_pins.find((p) => p.creator_username === 'claimed_brand_biz');
       const pinCur = dosClaimed.ranked_pins.find((p) => p.creator_username === 'heavy_curator');
       assert.deepEqual([pinOwn?.creator_is_tracked_in_workspace, pinCur?.creator_is_tracked_in_workspace], [true, false]);
-      assert.ok(dosClaimed.money_urls.some((u) => u.pins.some((p) => p.creator_username === 'claimed_brand_biz' && p.creator_is_tracked_in_workspace === true)));
-      assert.ok(dosClaimed.keyword_monopoly.some((k) => k.slots.some((s) => s.creator_username === 'claimed_brand_biz' && s.creator_is_tracked_in_workspace === true)));
+      assert.ok(pinOwn?.detected_angle && pinOwn?.intent_tag && pinOwn?.badge_color);
+      assert.equal(dosClaimed.summary.total_gains_5d, undefined);
+      assert.equal(dosClaimed.money_urls.every((u) => u.pins === undefined && Array.isArray(u.pin_ids)), true);
+      assert.ok(dosClaimed.money_urls.some((u) => u.pin_ids.includes(pinOwn.pin_id)));
+      assert.equal(dosClaimed.keyword_monopoly.every((k) => k.slots === undefined && k.slots_detail === undefined && k.top_slot_attribution === undefined && Array.isArray(k.slot_refs)), true);
+      assert.ok(dosClaimed.keyword_monopoly.some((k) => k.slot_refs.some((s) => s.pin_id === pinOwn.pin_id)));
 
       // Exact 1:1 Header KPI reconciliation with inner Hub tabs
       assert.equal(dosClaimed.summary.total_pins, dosClaimed.ranked_pins.length);

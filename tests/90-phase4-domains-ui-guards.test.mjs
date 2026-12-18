@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
+import { enforceDossierWireBudget } from '../src/modules/domains/dossier-blueprint-budget.mjs';
 import {
   assertAlpineTemplateBindings,
   assertPhase4BV5HtmlHygiene,
@@ -91,11 +92,10 @@ function mountSixSurfaceFixture(app, handle, { isPersonal = false, isTracked = f
     ]
   };
   const pinRec = { pin_id: '88001', title: 'Cozy Shelf Ideas', creator_username: handle, creator_is_tracked_in_workspace: isTracked, creator_is_personal_account: isPersonal, saves: 1200 };
-  const kwSlot = { ...pinRec, rank_position: 2 };
   const accountRec = { username: handle, is_tracked_in_workspace: isTracked, is_personal_account: isPersonal, is_official_owner: true, pins_count: 5, total_saves: 1200 };
   app.domains = app.freezeRows([lbRow]);
   app.dossierDomain = domain;
-  app.dossierData = {
+  const rawDossier = app.hydrateDossierPinRefs({
     domain,
     official_owner_username: handle,
     official_owner_verified: true,
@@ -103,10 +103,17 @@ function mountSixSurfaceFixture(app, handle, { isPersonal = false, isTracked = f
     official_owner_is_personal: isPersonal,
     is_shared_host: false,
     summary: { is_organic_vault: false, official_owner_username: handle, official_owner_verified: true, official_owner_is_tracked: isTracked, official_owner_is_personal: isPersonal },
-    accounts: app.freezeRows([accountRec]),
-    ranked_pins: app.freezeRows([pinRec]),
-    money_urls: app.freezeRows([{ clean_slug: '/cozy-shelf', sample_url: `https://${domain}/cozy-shelf`, pins: [pinRec] }]),
-    keyword_monopoly: app.freezeRows([{ keyword_id: 101, keyword_name: 'cozy shelf', slots: [kwSlot] }])
+    accounts: [accountRec],
+    ranked_pins: [pinRec],
+    money_urls: [{ clean_slug: '/cozy-shelf', sample_url: `https://${domain}/cozy-shelf`, pin_ids: ['88001'] }],
+    keyword_monopoly: [{ keyword_id: 101, keyword_name: 'cozy shelf', top_slot_pin_id: '88001', slot_refs: [{ pin_id: '88001', rank_position: 2, is_displaced: false }] }]
+  });
+  app.dossierData = {
+    ...rawDossier,
+    accounts: app.freezeRows(rawDossier.accounts),
+    ranked_pins: app.freezeRows(rawDossier.ranked_pins),
+    money_urls: app.freezeRows(rawDossier.money_urls),
+    keyword_monopoly: app.freezeRows(rawDossier.keyword_monopoly)
   };
   return { lbRow: app.domains[0], dossier: app.dossierData };
 }
@@ -350,5 +357,89 @@ describe('90.4 — Pillar 4-3.2: Live HTTP 422 & Visual-Feed Personal Account Fl
     mountSixSurfaceFixture(app, 'unprobed_feed', { isPersonal: false, isTracked: false, domain: 'site-c.com' });
     await app.openCreatorVisualFeed('unprobed_feed', { domain: 'site-c.com' });
     assertAllSixSurfacesPersonal(app, 'unprobed_feed');
+
+    // Scenario D: Normalized dossier wire payload hydrates art.pins, kw.slots & top_slot_attribution before freezeRows and purges dead Alpine members
+    for (const deadProp of ['recheckAgeForDossier', 'recheckAdsForDossier', 'toggleKeywordFilter', 'topKeywordsStripList', 'dossierShowAllKeywordsStrip', 'getLeaderboardSampleAccounts', 'getRemainingSampleAccountsCount']) {
+      assert.equal(app[deadProp], undefined, `Dead Alpine member ${deadProp} must be purged from domainsApp`);
+    }
+    const normalizedRig = makeDomainsRig({
+      fetchImpl: async (url) => {
+        if (String(url).includes('/api/domains/dossier')) {
+          return makeJsonRes({
+            success: true,
+            domain: 'norm.example',
+            summary: { total_pins: 1, unique_urls: 1, ranked_keywords_count: 1, accounts_count: 1 },
+            ranked_pins: [{
+              pin_id: '77701', title: 'Norm Pin', clean_slug: '/norm', creator_username: 'norm_user',
+              creator_is_tracked_in_workspace: false, creator_is_personal_account: true,
+              saves: 450, detected_angle: 'Quick & Easy / Fast Guide', intent_tag: 'Speed & Simplicity', badge_color: 'amber',
+              serp_appearances: [{ keyword_id: 9, keyword_name: 'norm kw', rank_position: 2, last_known_rank: 2, is_displaced: false }]
+            }],
+            money_urls: [{ clean_slug: '/norm', sample_url: 'https://norm.example/norm', pin_ids: ['77701'] }],
+            keyword_monopoly: [{
+              keyword_id: 9, keyword_name: 'norm kw', active_slots: 1, displaced_slots: 0, total_saves: 450,
+              top_slot_pin_id: '77701', top_slot_share_pct: 100,
+              slot_refs: [{ pin_id: '77701', rank_position: 2, guest_rank_position: null, is_displaced: false, serp_presence: 'auth_only' }]
+            }],
+            accounts: [{ username: 'norm_user', is_personal_account: true, is_tracked_in_workspace: false }]
+          });
+        }
+        return makeJsonRes({ success: true });
+      }
+    });
+    await normalizedRig.appInstance.openDossier('norm.example', false);
+    const nd = normalizedRig.appInstance.dossierData;
+    assert.equal(nd.money_urls[0].pins[0].pin_id, '77701');
+    assert.equal(nd.keyword_monopoly[0].slots[0].pin_id, '77701');
+    assert.equal(nd.keyword_monopoly[0].top_slot_attribution.pin_id, '77701');
+    assert.equal(Object.isFrozen(nd.money_urls[0]), true);
+    assert.equal(normalizedRig.appInstance.isCreatorPersonal('norm_user', nd.money_urls[0].pins[0], 'pin'), true);
+    // Stub safety for partial/0-pin dossiers (tests/48) & Zero-Patch rejection of legacy pre-hydrated kw.slots/art.pins
+    assert.deepEqual(normalizedRig.appInstance.hydrateDossierPinRefs({ success: true, domain: 'zero.example', summary: { total_pins: 0 } }), { success: true, domain: 'zero.example', summary: { total_pins: 0 } });
+    const strippedLegacy = normalizedRig.appInstance.hydrateDossierPinRefs({
+      ranked_pins: [],
+      money_urls: [{ clean_slug: '/legacy', pins: [{ pin_id: '999' }] }],
+      keyword_monopoly: [{ keyword_id: 1, keyword_name: 'legacy kw', slots: [{ pin_id: '999' }], top_slot_attribution: { pin_id: '999' } }]
+    });
+    assert.deepEqual(Array.from(strippedLegacy.money_urls[0].pins), []);
+    assert.deepEqual(Array.from(strippedLegacy.keyword_monopoly[0].slots), []);
+    assert.equal(strippedLegacy.keyword_monopoly[0].top_slot_attribution, undefined);
+
+    // Scenario E: Skewed >65 KB heavy dossier budget pruning keeps zero empty shells & populates By-Article/By-Keyword tabs
+    const padDesc = 'Long pin text '.repeat(40);
+    const topPins = Array.from({ length: 15 }, (_, i) => ({
+      pin_id: `top_${i}`, title: `Top Ranked Pin ${i} ${'TitleWord '.repeat(12)}`, description: padDesc,
+      clean_slug: `/top-art-${i}`, saves: 800 + i * 20, best_rank: i + 1, is_displaced: false,
+      serp_appearances: [{ keyword_id: 500 + i, keyword_name: `top kw ${i}`, rank_position: i + 1, is_displaced: false }]
+    }));
+    const tailPins = Array.from({ length: 180 }, (_, i) => ({
+      pin_id: `tail_${i}`, title: `Tail Pin ${i} ${'VerbosePadding '.repeat(12)}`, description: padDesc,
+      clean_slug: `/bulk-art-${i % 45}`, saves: 4000 - i, best_rank: 20 + (i % 30), is_displaced: false,
+      serp_appearances: [{ keyword_id: 100 + (i % 45), keyword_name: `bulk kw ${i % 45}`, rank_position: 20 + (i % 30), is_displaced: false }]
+    }));
+    const skewedDossier = {
+      success: true, domain: 'skewed-heavy.example',
+      summary: { total_pins: 195, unique_urls: 60, ranked_keywords_count: 60, is_organic_vault: false },
+      ranked_pins: [...topPins, ...tailPins],
+      money_urls: [
+        ...Array.from({ length: 45 }, (_, u) => ({ clean_slug: `/bulk-art-${u}`, sample_url: `https://skewed-heavy.example/bulk-art-${u}`, pins_count: 4, total_saves: 15000 - u * 10, pin_ids: [0, 1, 2, 3].map((k) => `tail_${u + k * 45}`) })),
+        ...Array.from({ length: 15 }, (_, u) => ({ clean_slug: `/top-art-${u}`, sample_url: `https://skewed-heavy.example/top-art-${u}`, pins_count: 1, total_saves: 800 + u * 20, pin_ids: [`top_${u}`] }))
+      ],
+      keyword_monopoly: [
+        ...Array.from({ length: 45 }, (_, k) => ({ keyword_id: 100 + k, keyword_name: `bulk kw ${k}`, active_slots: 4, displaced_slots: 0, total_saves: 15000, active_total_saves: 15000, top_slot_pin_id: `tail_${k}`, top_slot_share_pct: 25, slot_refs: [0, 1, 2, 3].map((j) => ({ pin_id: `tail_${k + j * 45}`, rank_position: 20 + j, is_displaced: false })) })),
+        ...Array.from({ length: 15 }, (_, k) => ({ keyword_id: 500 + k, keyword_name: `top kw ${k}`, active_slots: 2, displaced_slots: 0, total_saves: 5000, active_total_saves: 5000, top_slot_pin_id: `tail_${k}`, top_slot_share_pct: 80, slot_refs: [{ pin_id: `top_${k}`, rank_position: k + 1, is_displaced: false }, { pin_id: `tail_${k}`, rank_position: 25, is_displaced: false }] }))
+      ],
+      accounts: Array.from({ length: 30 }, (_, a) => ({ username: `acct_${a}`, pins_count: 5, total_saves: 1000 }))
+    };
+    const budgeted = enforceDossierWireBudget(skewedDossier);
+    assert.ok(Buffer.byteLength(JSON.stringify(budgeted), 'utf8') < 65 * 1024, 'Skewed heavy dossier must stay strictly < 65 KB');
+    const liveIds = new Set(budgeted.ranked_pins.map((p) => p.pin_id));
+    assert.ok(liveIds.size > 0 && budgeted.money_urls.length > 0 && budgeted.keyword_monopoly.length > 0, 'Surviving pins must keep live articles & keywords');
+    assert.equal(budgeted.money_urls.every((u) => u.pin_ids.length > 0 && u.pin_ids.every((id) => liveIds.has(id))), true, 'Zero empty or dangling money_urls shells');
+    assert.equal(budgeted.keyword_monopoly.every((k) => k.slot_refs.length > 0 && k.slot_refs.every((r) => liveIds.has(r.pin_id)) && liveIds.has(k.top_slot_pin_id) && k.slot_refs.some((r) => r.pin_id === k.top_slot_pin_id)), true, 'Zero empty/dangling keyword_monopoly rows or orphaned top_slot_pin_id');
+    const hydratedBudgeted = normalizedRig.appInstance.hydrateDossierPinRefs(structuredClone(budgeted));
+    normalizedRig.appInstance.dossierData = hydratedBudgeted;
+    assert.equal(normalizedRig.appInstance.filteredDossierArticles().length, budgeted.money_urls.length, 'Default By-Article tab must show every live budgeted article');
+    assert.equal(normalizedRig.appInstance.filteredDossierKeywords().every((kw) => kw.slots.length > 0 && Boolean(kw.top_slot_attribution?.pin_id)), true, 'By-Keyword tab must hydrate every slot & top_slot_attribution');
   });
 });

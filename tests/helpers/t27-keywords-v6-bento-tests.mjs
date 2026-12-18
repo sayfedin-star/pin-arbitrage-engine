@@ -55,6 +55,13 @@ export function runKeywordsV6ShrinkageAndOverlayAssertions() {
     assert.ok(html.includes('Include Related Pins in Scope'), `[${label}] must render Include Related Pins in Scope toggle`);
     assert.ok(html.includes('Page-1 Freshness &amp; Saves Benchmarks'), `[${label}] must render Order A Row 5 Freshness & Benchmarks card`);
     assert.ok(html.includes('Domain &amp; Creator Dominance'), `[${label}] must render Order A Row 5 Dominance card`);
+    // Popular Pins [B1..B4]: outer non-anchor <div> cards (0 nested <a>), times_seen Nx badge & #PinID vs Visual search link
+    const popStart = html.indexOf('aria-label="Popular Pins"');
+    const popEnd = html.indexOf('</section>', popStart);
+    const popHtml = popStart !== -1 && popEnd !== -1 ? html.slice(popStart, popEnd) : '';
+    assert.ok(popHtml.includes("p.times_seen + 'x'") && popHtml.includes('Visual &#8599;') && popHtml.includes("'#' + p.pin_id"), `[${label}] Popular Pins must render Nx badge, Visual search & #PinID links`);
+    assert.equal(/<a\b[^>]*>(?:(?!<\/a>)[\s\S])*<a\b/.test(popHtml), false, `[${label}] Popular Pins must have zero nested <a> tags`);
+    assert.equal(html.includes('Top 100 Pins'), false, `[${label}] Keywords intake/fleet Top-N ceiling must not expose 100`);
   }
 
   const kwCode = getClientJsAsset('keywords').code;
@@ -126,18 +133,14 @@ export async function runKeywordsV6RatioAndPopularPinsTests(createRig) {
     assert.equal(kw.effectivePopularPins.length, 2);
   }
 
-  let openedUrl = '';
-  rig.win.open = (u) => { openedUrl = String(u || ''); };
-  kw.inspectPopularPin(pop[0]);
-  assert.equal(kw.isPinDrawerOpen, false);
-  assert.match(String(rig.win.location.href || ''), /\/pin\/900111222333/);
+  assert.equal(kw.inspectPopularPin, undefined, 'Dead inspectPopularPin must be purged');
+  assert.deepEqual([pop[0].key, pop[0].times_seen, pop[0].pinterest_url], ['url:https://i.pinimg.com/736x/11/22/33.jpg', null, '/pin/900111222333']);
 
   kw.trendsData = { term: 'boho lamp', popular_pins: [], collage_images: ['https://i.pinimg.com/236x/aa/bb/cc.jpg'] };
   assert.equal(kw.effectivePopularPins.length, 1);
   assert.equal(kw.effectivePopularPins[0].hd_url, 'https://i.pinimg.com/736x/aa/bb/cc.jpg');
   assert.equal(kw.effectivePopularPins[0].pin_id, '');
-  kw.inspectPopularPin(kw.effectivePopularPins[0]);
-  assert.equal(openedUrl, 'https://www.pinterest.com/search/pins/?q=boho%20lamp');
+  assert.equal(kw.effectivePopularPins[0].pinterest_url, 'https://www.pinterest.com/search/pins/?q=boho%20lamp');
 
   // 3. Memoized cachedTrajectorySvg returns stable object reference across repeated reads
   kw.dossierData = {
@@ -199,19 +202,25 @@ export async function runKeywordsV6NewbornTabTests(createRig) {
   kw.activeFolderId = null; // Standalone mode!
   kw.selectedKeyword = { id: 15, keyword: 'boho lamp' };
 
-  await kw.openNewbornTab();
-  assert.equal(kw.activeTab, 'serp', 'Legacy openNewbornTab must map cleanly to SERP & Newborn Matrix tab');
-  assert.equal(kw.serpScope, 'newborn', 'Legacy openNewbornTab must activate integrated newborn scope');
+  assert.equal(kw.openNewbornTab, undefined);
+  assert.equal(kw.newbornTabCount, undefined);
+  assert.equal(kw.setNewbornWindow, undefined);
+  assert.equal(kw.toggleNewbornWatchlist, undefined);
+
+  kw.setStudioTab('newborn');
+  await kw.fetchKeywordNewborn({ resetOffset: true });
+  assert.equal(kw.activeTab, 'serp', 'Newborn scope must live inside SERP & Newborn Matrix tab');
+  assert.equal(kw.serpScope, 'newborn', 'setStudioTab(newborn) must activate integrated newborn scope');
   assert.ok(reqs.some((r) => r.url === '/api/keywords/15/newborn?window=all&stage=all&sort=recent&limit=150'));
   assert.equal(kw.newbornPins.length, 1);
   assert.equal(kw.newbornSummary.median_repins, null);
-  assert.equal(kw.newbornTabCount, 2);
+  assert.equal(kw.newbornScopedCount, 2);
   assert.equal(kw.formatNewbornSurface(kw.newbornPins[0]), 'Idea Page');
 
-  for (const w of ['today', 'yesterday', '7d', 'all']) {
-    await kw.setNewbornWindow(w);
-    assert.ok(reqs.some((r) => r.url === `/api/keywords/15/newborn?window=${w}&stage=all&sort=recent&limit=150`));
-  }
+  kw.setNewbornAgeWindow('7d');
+  assert.equal(kw.newbornAgeWindow, '7d');
+  kw.setNewbornStageFilter('discovered');
+  assert.equal(kw.newbornStageFilter, 'discovered');
 
   // Standalone Extract CTA (activeFolderId === null) -> 202 + 503 handling
   await kw.extractKeywordNewborn();
@@ -224,25 +233,8 @@ export async function runKeywordsV6NewbornTabTests(createRig) {
   await kw.extractKeywordNewborn();
   assert.equal(kw.isExtractingNewborn, false);
 
-  // 1-click Watchlist toggle (POST -> DELETE) with immutable shallow-frozen replacement, display_label & optional folder_id
   assert.equal(Object.isFrozen(kw.newbornPins), true);
   assert.equal(Object.isFrozen(kw.newbornPins[0]), true);
-  await kw.toggleNewbornWatchlist(kw.newbornPins[0]);
-  assert.equal(kw.newbornPins[0].is_watchlisted, true);
-  assert.equal(Object.isFrozen(kw.newbornPins[0]), true);
-  const wlAddReq = reqs.find((r) => r.url === '/api/watchlist' && r.method === 'POST' && r.body.entity_type === 'pin' && r.body.entity_key === '777001');
-  assert.ok(wlAddReq);
-  assert.equal(wlAddReq.body.display_label, 'Fresh Lamp Idea');
-  assert.equal(wlAddReq.body.folder_id, undefined);
-
-  await kw.toggleNewbornWatchlist(kw.newbornPins[0]);
-  assert.equal(kw.newbornPins[0].is_watchlisted, false);
-  assert.ok(reqs.some((r) => r.url === '/api/watchlist?entity_type=pin&entity_key=777001' && r.method === 'DELETE'));
-
-  kw.activeFolderId = 42;
-  await kw.toggleNewbornWatchlist(kw.newbornPins[0]);
-  assert.ok(reqs.some((r) => r.url === '/api/watchlist' && r.method === 'POST' && r.body.folder_id === 42 && r.body.display_label === 'Fresh Lamp Idea'));
-  kw.activeFolderId = null;
 
   // Stale Newborn fetch aborted & discarded on keyword switch
   deferNextNewborn = true;
@@ -291,7 +283,7 @@ export function runKeywordsV6IntelBentoTests(createRig) {
   kw.displacedPins = [
     { pin_id: '9', is_displaced: true, save_count: 5000, repin_count: 2000, created_at_pinterest: daysAgo(500), domain: 'vault.example', visual_annotations: ['Vault Only'] }
   ];
-  kw.rebuildPinCaches();
+  kw._recomputePinScopes();
 
   const intel1 = kw.serpIntelV6;
   assert.equal(intel1, kw.serpIntelV6, 'serpIntelV6 must be memoized across repeated getter accesses');
@@ -323,14 +315,15 @@ export function runKeywordsV6IntelBentoTests(createRig) {
   assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['1', '2']);
   kw.activeCreatorFilter = '';
 
-  // Module 5: Unified Taxonomy Studio tabs (0 Colors tab) + filterByVisualTagPair dual-tag Matrix filter
+  // Module 5: Unified Taxonomy Studio tabs (0 Colors tab) + visual tag Matrix filter (purged filterByVisualTagPair)
+  assert.equal(kw.filterByVisualTagPair, undefined);
   kw.activeTab = 'intelligence';
-  kw.filterByVisualTagPair('Boho Decor', 'Rattan Lamp');
+  kw.filterByVisualTag('Rattan Lamp');
   assert.equal(kw.activeTab, 'serp');
   assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['1', '2']);
-  kw.activeVisualTagPair = null;
+  kw.activeVisualTagFilter = '';
 
-  assert.deepEqual(Array.from(kw.taxStudioTabs, (t) => t.key), ['tree', 'top', 'pairs']);
+  assert.deepEqual(Array.from(kw.taxStudioTabs, (t) => t.key), ['pairs', 'top', 'tree']);
   assert.equal(kw.taxStudioTabs.some((t) => /color/i.test(t.key) || /color/i.test(t.label)), false);
   assert.ok(intel1.signals.some((s) => s.tag === 'Boho Decor' && s.count === 3));
 
@@ -348,7 +341,7 @@ export function runKeywordsV6IntelBentoTests(createRig) {
     ]
   };
   kw.displacedPins = [{ pin_id: '12', is_displaced: true, save_count: 5, domain: 'old.example' }];
-  kw.rebuildPinCaches();
+  kw._recomputePinScopes();
   kw.setIntelScope('all');
   assert.equal(kw.serpIntelV6.benchmarks.p1Floor, 250, 'Page-1 Floor must stay strictly Page-1 even when displaced pins have lower saves');
 

@@ -131,7 +131,9 @@ export async function runPhase4BContractRegressions() {
   await kw.bulkDeleteKeywords();
   assert.ok(kwCalls.some((c) => c.url === '/api/keywords' && c.method === 'DELETE' && Array.isArray(c.body?.ids)));
 
-  await kw.removeKeywordFromActiveFolder({ id: 7, keyword: 'boho lamp' });
+  assert.equal(kw.removeKeywordFromActiveFolder, undefined);
+  kw.selectedKeywordIds = [7];
+  await kw.bulkRemoveFromActiveFolder();
   assert.ok(kwCalls.some((c) => c.url === '/api/folders/42/items/7' && c.method === 'DELETE'));
 
   kw.selectedKeywordIds = [7];
@@ -142,8 +144,8 @@ export async function runPhase4BContractRegressions() {
   await kw.toggleKeywordStatus({ id: 7, is_active: true });
   assert.ok(kwCalls.some((c) => c.url === '/api/keywords/status' && c.method === 'POST' && c.body?.id === 7));
 
-  await kw.deleteKeyword(7);
-  assert.ok(kwCalls.some((c) => c.url === '/api/keywords?id=7' && c.method === 'DELETE'));
+  assert.equal(kw.deleteKeyword, undefined);
+  kw.keywords = [];
 
   const serpBeforeSlug = kwCalls.filter((c) => c.url.startsWith('/api/keywords/serp-compare')).length;
   await kw.loadKeywordBySlugOrText('boho-lamp', false, false);

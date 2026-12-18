@@ -4,7 +4,7 @@
  * PostgreSQL query loaders for Domain Deep Dossier (`< 240 LOC`, `< 7 ms` SLA):
  * - Fast-path PK lookup on shared `domain_facts (domain)` (WHOIS age + Ads.txt monetization)
  * - Scoped Dual-SERP (`Auth` + `Guest`) pin rankings query
- * - Scoped workspace master / K1 campaign pin query (0 correlated `gains_5d..15d` subqueries)
+ * - Scoped workspace master / K1 campaign pin query (0 correlated gains subqueries)
  * - Cross-domain P2P Sybil footprint query excluding ONLY Pinterest internal hosts
  */
 

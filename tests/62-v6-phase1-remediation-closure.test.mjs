@@ -174,7 +174,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     } finally { await Promise.all([appDirect.close(), appFleet.close()]); }
   });
 
-  it('2. locks P1-04 single-mount intake modal (<245 KiB SSR), P2-03 trackNewKeyword toggle reset & P1-05 sync dedup', async () => {
+  it('2. locks P1-04 single-mount intake modal (<245 KiB SSR), P2-03 openIntakeModal/submitKeywordIntake [5,50] reset & P1-05 sync dedup', async () => {
     const dashHtml = getKeywordsDashboardViewHtml();
     const pageHtml = getKeywordsPageHtml();
     assert.equal((dashHtml.match(/x-show="isIntakeModalOpen"/g) || []).length, 0, 'P1-04: intake modal must NOT be inside dashboard view');
@@ -184,7 +184,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     const pageBytes = Buffer.byteLength(pageHtml, 'utf8');
     assert.ok(pageBytes < 245 * 1024, `P1-04: Keywords SSR must stay < 245 KiB (got ${pageBytes} B)`);
 
-    // P2-03: trackNewKeyword resets stale unchecked intakeForm toggles before submitting
+    // P2-03: openIntakeModal resets stale unchecked intakeForm toggles & enforces [5, 50] SERP Top-N ceiling
     const posted = [];
     const mockFetch = async (url, init = {}) => {
       posted.push({ url, body: init.body ? JSON.parse(init.body) : null });
@@ -197,10 +197,14 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
       getApiUrl: (p) => p, showToast: () => {}, fetchKeywords: async () => {}, fetchFolders: async () => {},
       ${getKeywordsClientIntakeMembers()}
     })`, { window: { apiFetch: mockFetch }, fetch: mockFetch, URLSearchParams });
-    await kwCtx.trackNewKeyword('ceramic bowl');
+    assert.equal(kwCtx.trackNewKeyword, undefined);
+    kwCtx.openIntakeModal('ceramic bowl');
     assert.deepEqual([kwCtx.intakeForm.folder_id, kwCtx.intakeForm.trackingMode, kwCtx.intakeForm.run_expansion, kwCtx.intakeForm.extract_newborn_pins, kwCtx.intakeForm.enable_related_pins, kwCtx.intakeForm.serp_top_n], ['', 'newborn_and_serp', true, true, false, 30]);
-    assert.deepEqual({ ...kwCtx.intakeForm.surfaces }, { search: true, boards: true, idea_page: true, related_pins: false });
-    assert.deepEqual([posted[0].url, posted[0].body.keywords, posted[0].body.run_expansion, posted[0].body.run_serp, posted[0].body.extract_newborn_pins], ['/api/keywords/intake', ['ceramic bowl'], true, true, true]);
+    assert.deepEqual({ ...kwCtx.intakeForm.surfaces }, { search: true, boards: true, idea_page: true, related_pins: false, home_feed: false });
+    kwCtx.setIntakeSerpTopN(100);
+    assert.equal(kwCtx.intakeForm.serp_top_n, 50, 'SERP Top-N must clamp strictly to [5, 50]');
+    await kwCtx.submitKeywordIntake();
+    assert.deepEqual([posted[0].url, posted[0].body.keywords, posted[0].body.run_expansion, posted[0].body.run_serp, posted[0].body.extract_newborn_pins, posted[0].body.serp_top_n], ['/api/keywords/intake', ['ceramic bowl'], true, true, true, 50]);
 
     // P1-05: POST /api/keywords/sync { keyword: 'rustic-vase' } requires campaign (400), and with folder_id registers EXACTLY 1 normalized keyword ('rustic vase'), never 2
     const sqlSync = makeSyncRouteSql({ execMode: 'fleet', existingTracked: false });

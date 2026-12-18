@@ -14,7 +14,7 @@ export function getKeywordsClientSerpMembers() {
           this.selectedPinIds = []; this.activeVisualTagFilter = ''; this.activeVisualTagPair = null;
           this.activeDomainFilter = ''; this.activeCreatorFilter = ''; this.trendsData = null; this.relatedInterestsData = null;
           this._resetPromotedState(); this._resetNewbornState();
-          if (typeof this._resetKwTaxState === 'function') this._resetKwTaxState();
+          if (typeof this._resetTaxStudioState === 'function') this._resetTaxStudioState();
           this.closeHoverPreview(); this.closeAnnotationPopover();
         },
         switchToDashboard() {
@@ -219,7 +219,6 @@ export function getKeywordsClientSerpMembers() {
                   promoted: Number(sc.promoted ?? data.newborn_pins.filter(p => p.stage === 'promoted').length),
                   discarded: Number(sc.discarded ?? 0)
                 };
-                this.newbornWindowCounts = { ...this.newbornWindowCounts, all: this.newbornTotal };
                 this.newbornLoadedForKeywordId = resolvedKwId;
               } else {
                 if (data?.newborn_count != null) this.newbornTotal = Number(data.newborn_count);
@@ -262,8 +261,6 @@ export function getKeywordsClientSerpMembers() {
               const data = await res.json();
               if (!req.isCurrent()) return;
               this.trendsData = data?.data || data?.trends || data || null;
-              if (typeof this._kwTaxPushSharedMatrix === 'function') this._kwTaxPushSharedMatrix();
-              else if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
             } else if (res.status === 429) {
               const errData = await res.json().catch(() => ({}));
               if (!req.isCurrent()) return;

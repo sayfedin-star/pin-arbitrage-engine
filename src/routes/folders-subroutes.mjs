@@ -207,6 +207,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         folder_id: own.folderId,
         creators: discoveryData.creators,
         pagination: discoveryData.pagination,
+        auto_discover_creators: discoveryData.auto_discover_creators,
         vault_scope: vaultScope,
         totals: discoveryData.totals
       };

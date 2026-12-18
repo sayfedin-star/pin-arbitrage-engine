@@ -17,42 +17,38 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
           { key: 'related', label: 'Related Pins' }
         ],
         taxStudioTabs: [
-          { key: 'tree', label: 'Hierarchy Tree' },
+          { key: 'pairs', label: 'Winning Tag Pairs & Triplets' },
           { key: 'top', label: 'Top Interests' },
-          { key: 'pairs', label: 'Winning Tag Pairs & Triplets' }
+          { key: 'tree', label: 'Hierarchy Tree' }
         ],
         taxStudioSurface: 'all',
         taxStudioIncludeRelated: true,
         _taxStudioIncludeRelatedPinned: false,
         _taxStudioUrlTabApplied: false,
-        taxStudioActiveTab: 'tree',
+        taxStudioActiveTab: 'pairs',
         taxStudioPairsMode: 'pairs',
         taxStudioPairsSort: 'velocity',
         taxStudioTabPage: 1,
         taxStudioTabLimit: 25,
         taxStudioTabSort: '',
         taxStudioBranchFilter: '',
+        taxStudioCapsulesExpanded: false,
         taxStudioSearch: '',
         taxStudioExpandedTrees: {},
         taxStudioSurfaceCounts: { all: 0, active_serp: 0, displaced_vault: 0, newborn: 0, related: 0 },
         taxStudioTelemetry: { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, execution_mode: 'fleet', interactive_sync_limit: 5000, last_synced_at: null, last_updated_at: null },
         taxStudioCapsules: [],
         taxStudioTreeRoots: [],
-        taxStudioTreeStandalone: null,
         taxStudioTopInterests: [],
-        taxStudioArbitrageGaps: [],
         taxStudioPairsList: [],
         taxStudioTripletsList: [],
         taxStudioPairsTotal: 0,
         taxStudioTripletsTotal: 0,
-        taxStudioUnmappedTerms: [],
         taxStudioZeroAnnotationCount: 0,
         taxStudioPagination: {
           top_interests: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
-          arbitrage_gaps: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'score' },
           pairs: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
-          triplets: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
-          unmapped_emerging: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' }
+          triplets: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' }
         },
         taxStudioLoading: false,
         taxStudioLoaded: false,
@@ -128,6 +124,7 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
             if (t === 'pairs') { this.taxStudioActiveTab = 'pairs'; this.taxStudioPairsMode = 'pairs'; }
             else if (t === 'triplets') { this.taxStudioActiveTab = 'pairs'; this.taxStudioPairsMode = 'triplets'; }
             else if (t === 'tree' || t === 'top') { this.taxStudioActiveTab = t; }
+            else if (t) { this.taxStudioActiveTab = 'pairs'; }
           } catch (_) {}
         },
 
@@ -176,27 +173,24 @@ ${getTaxonomyStudioInspectorClientMembers()},
           this.taxStudioSurfaceCounts = { all: 0, active_serp: 0, displaced_vault: 0, newborn: 0, related: 0, ...(data.surface_counts || {}) };
           this.taxStudioTelemetry = { ...this.taxStudioTelemetry, ...(data.telemetry || {}) };
           this.campTaxTotalUniqueSlugs = Number(data.telemetry?.campaign_total_unique_slugs ?? data.telemetry?.total_unique_slugs ?? data.surface_counts?.total_unique_slugs ?? this.campTaxTotalUniqueSlugs ?? 0);
-          this.taxStudioCapsules = Array.isArray(data.category_capsules) ? data.category_capsules : [];
+          this.taxStudioCapsules = (Array.isArray(data.category_capsules) ? data.category_capsules : [])
+            .filter((c) => c && c.path !== '__standalone__' && c.kind !== 'standalone');
           const tabs = data.tabs && typeof data.tabs === 'object' ? data.tabs : {};
-          this.taxStudioTreeRoots = Array.isArray(tabs.hierarchy_tree?.roots) ? tabs.hierarchy_tree.roots : [];
-          this.taxStudioTreeStandalone = tabs.hierarchy_tree?.standalone || null;
+          this.taxStudioTreeRoots = (Array.isArray(tabs.hierarchy_tree?.roots) ? tabs.hierarchy_tree.roots : [])
+            .filter((r) => r && r.path !== '__standalone__' && r.kind !== 'standalone');
           const _fr = (rows) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(rows) : (Array.isArray(rows) ? rows : []);
           this.taxStudioTopInterests = _fr(Array.isArray(tabs.top_interests) ? tabs.top_interests : []);
-          this.taxStudioArbitrageGaps = _fr(Array.isArray(tabs.arbitrage_gaps) ? tabs.arbitrage_gaps : []);
           const pt = tabs.pairs_triplets && typeof tabs.pairs_triplets === 'object' ? tabs.pairs_triplets : {};
           this.taxStudioPairsList = _fr(Array.isArray(pt.pairs) ? pt.pairs : []);
           this.taxStudioTripletsList = _fr(Array.isArray(pt.triplets) ? pt.triplets : []);
           this.taxStudioPairsTotal = Number(pt.pairs_total ?? this.taxStudioPairsList.length);
           this.taxStudioTripletsTotal = Number(pt.triplets_total ?? this.taxStudioTripletsList.length);
-          this.taxStudioUnmappedTerms = _fr(Array.isArray(tabs.unmapped_emerging?.terms) ? tabs.unmapped_emerging.terms : []);
-          this.taxStudioZeroAnnotationCount = Number(tabs.unmapped_emerging?.zero_annotation_pins_count ?? data.telemetry?.zero_annotation_pins_count ?? 0);
+          this.taxStudioZeroAnnotationCount = Number(data.telemetry?.zero_annotation_pins_count ?? tabs.unmapped_emerging?.zero_annotation_pins_count ?? 0);
           const pg = tabs.pagination && typeof tabs.pagination === 'object' ? tabs.pagination : {};
           this.taxStudioPagination = {
             top_interests: pg.top_interests || { total: this.taxStudioTopInterests.length, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
-            arbitrage_gaps: pg.arbitrage_gaps || { total: this.taxStudioArbitrageGaps.length, page: 1, limit: 25, total_pages: 1, sort: 'score' },
             pairs: pg.pairs || { total: this.taxStudioPairsTotal, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
-            triplets: pg.triplets || { total: this.taxStudioTripletsTotal, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
-            unmapped_emerging: pg.unmapped_emerging || { total: this.taxStudioUnmappedTerms.length, page: 1, limit: 25, total_pages: 1, sort: 'velocity' }
+            triplets: pg.triplets || { total: this.taxStudioTripletsTotal, page: 1, limit: 25, total_pages: 1, sort: 'velocity' }
           };
           this.taxStudioLoaded = true;
           this.campTaxLoaded = true;
@@ -213,7 +207,7 @@ ${getTaxonomyStudioInspectorClientMembers()},
           const incRel = hasExplicitRel ? options.includeRelated : this.taxStudioIncludeRelated;
           const tree = String(this.taxStudioBranchFilter || '').trim();
           const q = String(this.taxStudioSearch || '').trim();
-          const tab = String(this.taxStudioActiveTab || 'tree');
+          const tab = String(this.taxStudioActiveTab || 'pairs');
           const pMode = this.taxStudioPairsMode === 'triplets' ? 'triplets' : 'pairs';
           const tPage = Math.max(1, Number(this.taxStudioTabPage || 1));
           const tLim = Math.max(1, Math.min(40, Number(this.taxStudioTabLimit || 25)));
@@ -373,10 +367,8 @@ ${getTaxonomyStudioInspectorClientMembers()},
           } catch (err) { this.showToast('Cadence update failed: ' + err.message, 'error'); } finally { this.campTaxSavingCadence = false; }
         },
 
-        loadCampaignTaxonomy(surface = 'all', options = {}) { return this.taxStudioLoad(surface, options); },
         fetchCampaignTaxonomy(options = {}) { return this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: Boolean(options?.refresh) }); },
         fetchKeywordTaxonomy(surface = 'all', options = {}) { return this.taxStudioLoad(surface, options); },
-        triggerKeywordTaxonomySync(forceRefresh = false) { return this.taxStudioTriggerSync(forceRefresh); },
         _resetTaxStudioState() {
           if (this._taxStudioAbort) { try { this._taxStudioAbort.abort(); } catch (_) {} this._taxStudioAbort = null; }
           if (this._taxStudioPinsAbort) { try { this._taxStudioPinsAbort.abort(); } catch (_) {} this._taxStudioPinsAbort = null; }
@@ -386,10 +378,27 @@ ${getTaxonomyStudioInspectorClientMembers()},
           st.pins.clear();
           this.taxStudioSurface = 'all';
           this.kwTaxSurface = 'all';
+          this.taxStudioActiveTab = 'pairs';
+          this.taxStudioPairsMode = 'pairs';
+          this.taxStudioPairsSort = 'velocity';
+          this.taxStudioTabSort = '';
+          this._taxStudioUrlTabApplied = false;
           this._taxStudioIncludeRelatedPinned = false;
           this.taxStudioBranchFilter = '';
+          this.taxStudioCapsulesExpanded = false;
           this.taxStudioSearch = '';
+          this.taxStudioExpandedTrees = {};
           this.taxStudioTabPage = 1;
+          this.taxStudioCapsules = [];
+          this.taxStudioTreeRoots = [];
+          this.taxStudioTopInterests = [];
+          this.taxStudioPairsList = [];
+          this.taxStudioTripletsList = [];
+          this.taxStudioPairsTotal = 0;
+          this.taxStudioTripletsTotal = 0;
+          this.taxStudioZeroAnnotationCount = 0;
+          this.taxStudioSurfaceCounts = { all: 0, active_serp: 0, displaced_vault: 0, newborn: 0, related: 0 };
+          this.taxStudioTelemetry = { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, execution_mode: 'fleet', interactive_sync_limit: 5000, last_synced_at: null, last_updated_at: null };
           this.taxStudioLoaded = false;
           this.campTaxLoaded = false;
           this.kwTaxLoadedForKeywordId = null;

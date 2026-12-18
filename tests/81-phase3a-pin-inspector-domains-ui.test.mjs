@@ -375,7 +375,8 @@ describe('81.4 — Domain Intelligence UI Verified Official Owner, Shared-Host H
       source: 'pin_official_user',
       is_personal_account: false
     });
-    assert.deepEqual(plain(app.getLeaderboardSampleAccounts(verifiedRow)), ['curator_one', 'curator_two']);
+    assert.equal(app.getLeaderboardSampleAccounts, undefined);
+    assert.equal(app.getRemainingSampleAccountsCount, undefined);
 
     app.dossierDomain = 'sallysbakingaddiction.com';
     app.dossierData = { domain: 'sallysbakingaddiction.com', ...verifiedRow };

@@ -112,7 +112,7 @@ describe('32. Stage A UI Fixes — F-04 Sparklines Batching & F-05 SERP/Dashboar
 
     const kw = makeRig('keywords', 'keywordStudio()', '/keywords').appInstance;
     kw.selectedKeywordDetails = { current_pins: Array.from({ length: 60 }, (_, i) => ({ pin_id: String(1000 + i), rank_position: i + 1, title: i < 5 ? `Target Match ${i + 1}` : `Other Pin ${i + 1}` })) };
-    kw.rebuildPinCaches();
+    kw._recomputePinScopes();
     kw.pinPageSize = 25;
     kw.pinPage = 3;
     kw.pinSearch = 'target match';
@@ -221,7 +221,7 @@ describe('32. Stage A UI Fixes — F-06 All 7 Gated Async Flows & F-08 Promoted 
 
     // 6. hydratePinUrlGlobalSaves raced across nextInspectorPin()
     kw.selectedKeywordDetails = { current_pins: [{ pin_id: 'pinA', rank_position: 1 }, { pin_id: 'pinB', rank_position: 2 }] };
-    kw.rebuildPinCaches();
+    kw._recomputePinScopes();
     await kw.openPinInspector(kw.filteredPins[0]);
     const gsA = queue.globalSaves[0];
     kw.nextInspectorPin();

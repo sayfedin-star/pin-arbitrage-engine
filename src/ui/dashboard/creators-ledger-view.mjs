@@ -42,9 +42,15 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                                       x-text="c.removed_at ? ('Removed · 404 · ' + formatLocaleDate(c.removed_at)) : 'Removed · 404'"></span>
                               </template>
                             </div>
-                            <div class="mt-0.5 flex items-center gap-1 min-w-0">
+                            <div class="mt-0.5 flex items-center gap-1 min-w-0 flex-wrap">
                               <span class="text-[11px] pae-num pae-muted truncate block max-w-[180px]" x-text="'@' + cleanHandle(c.username)"></span>
                               ${external ? INLINE_EXTERNAL_LINK_SVG : ''}
+                              <template x-if="(scopedFolderId || folderFilter) && c.is_origin_creator">
+                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shrink-0">Origin</span>
+                              </template>
+                              <template x-if="(scopedFolderId || folderFilter) && c.is_saved_by_pinner">
+                                <span class="pae-badge rounded px-1.5 py-0.5 text-[10px] font-sans font-semibold shrink-0">Saved By</span>
+                              </template>
                             </div>
                           </div>`;
   const verifiedChip = `<template x-if="c.verified_domain === true"><span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 shrink-0">${INLINE_VERIFIED_CHECK_SVG}<span>Verified</span></span></template>`;
@@ -74,9 +80,12 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
             <div class="space-y-4">
               <div class="pae-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <div class="flex items-center gap-2">
+                  <div class="flex items-center gap-2 flex-wrap">
                     <h2 class="text-sm font-semibold pae-text">Campaign Creators</h2>
                     <span class="pae-badge pae-num rounded-md font-semibold" x-text="(filteredCompetitors ? filteredCompetitors.length : 0) + ' creators'"></span>
+                    <template x-if="folderAutoDiscoverCreators === false">
+                      <span class="pae-badge rounded-md text-[10px] font-semibold">Auto-Discovery Off</span>
+                    </template>
                   </div>
                   <p class="text-xs pae-muted mt-0.5">Creators linked manually or discovered from campaign SERPs.</p>
                 </div>
@@ -148,6 +157,24 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
               </div>
             </div>
 
+            <template x-if="scopedFolderId || folderFilter">
+              <div class="px-4 py-2.5 border-b pae-border bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div class="inline-flex items-center gap-1 p-0.5 rounded-xl bg-white dark:bg-slate-900 border pae-border font-semibold" role="group" aria-label="Filter campaign creators by role">
+                  <button type="button" @click="setCampaignCreatorFilter('role', 'all')" class="px-2.5 py-1 rounded-lg transition cursor-pointer" :class="creatorRoleFilter === 'all' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">All Roles</button>
+                  <button type="button" @click="setCampaignCreatorFilter('role', 'origin')" class="px-2.5 py-1 rounded-lg transition cursor-pointer" :class="creatorRoleFilter === 'origin' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">Origin</button>
+                  <button type="button" @click="setCampaignCreatorFilter('role', 'saved_by')" class="px-2.5 py-1 rounded-lg transition cursor-pointer" :class="creatorRoleFilter === 'saved_by' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">Saved By</button>
+                </div>
+                <select x-model="creatorSurfaceFilter" @change="setCampaignCreatorFilter('surface', creatorSurfaceFilter)" aria-label="Filter campaign creators by surface" class="pae-input h-8 px-2.5 text-xs font-semibold cursor-pointer">
+                  <option value="all">All Surfaces</option>
+                  <option value="active_serp">Active SERP</option>
+                  <option value="displaced_vault">Displaced Vault</option>
+                  <option value="newborn">Newborn</option>
+                  <option value="related">Related</option>
+                  <option value="tracked">Tracked</option>
+                </select>
+              </div>
+            </template>
+
             <div class="overflow-x-auto">
               <table class="w-full text-left text-xs">
                 <thead>
@@ -180,7 +207,12 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                       ${renderLedgerMetricTd({ valueExpr: 'formatCeilingMetric(c.monthly_reach)', capExpr: 'isAtMetricCap(c.monthly_reach, c.at_reach_cap)', deltaExpr: 'c.delta_reach_24h ?? c.delta_24h ?? 0', primaryTone: 'pae-text' })}
                       ${renderLedgerMetricTd({ valueExpr: 'formatCeilingMetric(c.profile_views)', capExpr: 'isAtMetricCap(c.profile_views, c.at_views_cap)', deltaExpr: 'c.delta_views_24h ?? 0', primaryTone: 'text-slate-700 dark:text-slate-300' })}
 
-                      <td class="py-3 px-3 text-right font-semibold text-slate-800 dark:text-slate-200" x-text="formatNumber(c.total_pins)"></td>
+                      <td class="py-3 px-3 text-right">
+                        <div class="font-semibold text-slate-800 dark:text-slate-200" x-text="formatNumber(c.total_pins)"></div>
+                        <template x-if="(scopedFolderId || folderFilter) && c.campaign_pins_count != null">
+                          <div class="mt-0.5 text-[11px] pae-muted" x-text="formatNumber(c.campaign_pins_count) + ' in campaign'"></div>
+                        </template>
+                      </td>
                       <td class="py-3 px-3 text-right font-semibold text-slate-800 dark:text-slate-200" x-text="formatNumber(c.total_boards)"></td>
 
                       <td class="py-3 px-3">
@@ -218,8 +250,8 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                             ${INLINE_BOOKMARK_SVG}
                           </button>
                           <button type="button" @click.stop="deleteCompetitor(c)"
-                                  :aria-label="(scopedFolderId || folderFilter) ? ('Remove @' + cleanHandle(c.username) + ' from campaign') : ('Remove @' + cleanHandle(c.username))"
-                                  :title="(scopedFolderId || folderFilter) ? 'Unlink from campaign' : 'Remove creator'"
+                                  :aria-label="(scopedFolderId || folderFilter) ? ((c.is_linked === false || c.auto_discovered === true) ? ('Dismiss @' + cleanHandle(c.username) + ' from campaign') : ('Remove @' + cleanHandle(c.username) + ' from campaign')) : ('Remove @' + cleanHandle(c.username))"
+                                  :title="(scopedFolderId || folderFilter) ? ((c.is_linked === false || c.auto_discovered === true) ? 'Dismiss from campaign' : 'Unlink from campaign') : 'Remove creator'"
                                   class="pae-icon-btn w-7 h-7 rounded-lg hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 dark:hover:bg-rose-950/60 dark:hover:border-rose-900 dark:hover:text-rose-400">
                             ${INLINE_TRASH_SVG}
                           </button>

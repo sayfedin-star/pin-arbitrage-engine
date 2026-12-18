@@ -153,8 +153,11 @@ export async function runWave2CDomainsBehavioralTests() {
   const day1DomainPin = consolidated.pinsMap.get('702');
   assert.equal(day1DomainPin.velocity, null, 'Day-1 NULL pin velocity must remain null (not fake 0)');
   assert.equal(day1DomainPin.repin_velocity, null, 'Day-1 NULL pin repin_velocity must remain null');
-  const day1Slot = consolidated.keywordMatrixMap.get(2).slots_detail.find((s) => s.pin_id === '702');
-  assert.equal(day1Slot.velocity, null, 'Day-1 NULL slot velocity must remain null');
+  assert.deepEqual([day1DomainPin.gains_5d, day1DomainPin.gains_10d, day1DomainPin.gains_15d], [undefined, undefined, undefined], 'Retired gains_5d/10d/15d must be absent');
+  const kw2Entry = consolidated.keywordMatrixMap.get(2);
+  assert.equal(kw2Entry.slots_detail, undefined, 'Retired slots_detail must be removed in favor of compact slot_refs');
+  const day1SlotRef = kw2Entry.slot_refs.find((s) => s.pin_id === '702');
+  assert.deepEqual(day1SlotRef, { pin_id: '702', rank_position: 2, guest_rank_position: null, is_displaced: false, serp_presence: null });
 
   // #34 Fix #6: Campaign-scoped domain SQL enforces composite workspace_id on keyword_folder_items & unfoldered Newborn provenance
   const folderCteText = flattenFrag(buildDomainAggregationCtes({ workspaceId: 2, fId: 7, kId: null, referenceTime: '2026-06-01T00:00:00Z' }));

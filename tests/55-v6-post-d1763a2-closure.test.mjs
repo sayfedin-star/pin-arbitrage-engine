@@ -231,7 +231,10 @@ describe('55.3 — Pillar 3: Unified Taxonomy Studio, Full-Phrase Modifiers, 0-O
     await cvm.taxStudioLoad('all');
     await cvm.taxStudioTrackTerm(cvm.taxStudioTopInterests[0].track_term);
     assert.deepEqual(campPosts[0].keywords, ['sheet pan chicken dinner']);
-    cvm.taxStudioInspectPair(cvm.taxStudioPairsList[0]);
+    cvm.taxStudioInspectTuple(cvm.taxStudioPairsList[0]);
+    assert.equal(cvm.taxStudioInspectPair, undefined);
+    assert.deepEqual([cvm.taxStudioArbitrageGaps, cvm.taxStudioUnmappedTerms, cvm.taxStudioFilteredGaps, cvm.taxStudioFilteredUnmapped], [undefined, undefined, undefined, undefined]);
+    assert.deepEqual([cvm.loadCampaignTaxonomy, cvm.triggerKeywordTaxonomySync], [undefined, undefined]);
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(cvm.taxStudioInspector.active, true);
     assert.equal(cvm.taxStudioPins.length, 1);

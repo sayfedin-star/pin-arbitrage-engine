@@ -229,10 +229,14 @@ export async function runStatsBatchAndAnglesTests() {
       : []
   ));
   const angleDossier = await getDomainDeepDossier(angleSql, 'cleanangles.com', { workspaceId: 1, fastPath: true });
-  const pin1Angle = angleDossier.money_urls.flatMap((u) => u.pins).find((p) => p.pin_id === '701111111111')?.detected_angle || '';
-  const pin2Angle = angleDossier.money_urls.flatMap((u) => u.pins).find((p) => p.pin_id === '701111111112')?.detected_angle || '';
+  const rp1 = angleDossier.ranked_pins.find((p) => p.pin_id === '701111111111');
+  const rp2 = angleDossier.ranked_pins.find((p) => p.pin_id === '701111111112');
+  const pin1Angle = rp1?.detected_angle || '';
+  const pin2Angle = rp2?.detected_angle || '';
   assert.ok(pin1Angle.length > 0 && !pin1Angle.includes('Keto'));
   assert.ok(pin2Angle.length > 0 && !pin2Angle.includes('Skillet'));
+  assert.ok(rp1?.intent_tag && rp1?.badge_color);
+  assert.equal(angleDossier.money_urls.every((u) => Array.isArray(u.pin_ids) && u.pins === undefined), true, 'money_urls must emit normalized pin_ids without duplicated pins');
 
   const organicDossier = await getDomainDeepDossier(createMockSql(() => []), 'Uploaded by user');
   assert.equal(organicDossier.domain, 'uploaded by user');

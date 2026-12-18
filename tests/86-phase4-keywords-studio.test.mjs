@@ -66,7 +66,7 @@ describe('86.1 — Keyword Studio Byte Ceilings, Single-Button Cleanup, Click Ru
       assert.equal(html.includes('getPaceDelta('), false, `[${label}] residual 24h pace delta sub-badges must be removed from SERP matrix`);
 
       // Universal click rule: Pin Title -> internal Pin Dossier (/pin/:id) or external URL fallback, #PinID -> external Pinterest new tab
-      assert.ok(html.includes('<a :href="pin.pin_id ? getPinDossierUrl(pin) : (safeUrl(pin.destination_url) || \'#\')" @click.stop class="font-semibold kw-i hover:underline'), `[${label}] table Pin Title must open internal Pin Dossier`);
+      assert.ok(html.includes('<a :href="pin.pin_id ? getPinDossierUrl(pin) : safeUrl(pin.destination_url)"') && html.includes('class="font-semibold kw-i hover:underline'), `[${label}] table Pin Title must open internal Pin Dossier or Zero-404 external destination`);
       assert.ok(
         html.includes('<a :href="externalPinterestPinUrl(pin.pin_id)" @click.stop target="_blank" rel="noopener noreferrer" class="hover:underline truncate kw-rf rounded" title="Open on Pinterest" x-text="\'#\' + pin.pin_id"></a>'),
         `[${label}] table #PinID must open external Pinterest page in a new tab`
@@ -133,10 +133,12 @@ describe('86.1 — Keyword Studio Byte Ceilings, Single-Button Cleanup, Click Ru
     assert.equal('actions' in kw.visibleColumns, false);
     assert.equal(kw.activeVisibleColumnCount, 7, 'default overview empty-state colspan must be 7 (checkbox + 6 columns)');
 
-    // Underlying controller methods retained for header actions, bulk bars & tests
+    // Underlying controller methods retained for header actions & bulk bars (single-item dead methods purged)
+    assert.equal(kw.deleteKeyword, undefined);
+    assert.equal(kw.removeKeywordFromActiveFolder, undefined);
     for (const fnName of [
-      'rescanKeyword', 'rescanActiveKeyword', 'deleteKeyword', 'bulkDeleteKeywords',
-      'removeKeywordFromActiveFolder', 'bulkRemoveFromActiveFolder',
+      'rescanKeyword', 'rescanActiveKeyword', 'bulkDeleteKeywords',
+      'bulkRemoveFromActiveFolder',
       'toggleKeywordStatus', 'bulkToggleKeywordStatus', 'triggerKeywordNewbornExtract'
     ]) {
       assert.equal(typeof kw[fnName], 'function', `Controller method ${fnName} must remain intact`);

@@ -1,10 +1,10 @@
 /**
  * src/ui/dashboard/dashboard-client-creators.mjs
  *
- * Creators Radar fetching, folder assignment, creator sync (`202` fleet async +
- * `503` handling), onboarding modal, CSV export, and Quick Peek 50 visual feed.
- * Strictly < 450 LOC.
+ * Creators Radar & Campaign Creators fetching, Role/Surface filters,
+ * folder assignment, and dismissal (`dismissed_creators`). Strictly < 420 LOC.
  */
+import { getDashboardClientCreatorActionsMembers } from './dashboard-client-creator-actions.mjs';
 
 export function getDashboardClientCreatorsMembers() {
   return `        async fetchCompetitors(bypassCache = false, opts = {}) {
@@ -26,10 +26,8 @@ export function getDashboardClientCreatorsMembers() {
             if (res.ok) {
               const data = await res.json();
               if (!req.isCurrent()) return;
-              this.competitorsOverview = data.overview || { tracked_profiles: 0, combined_reach: 0, total_audience: 0, pins_tracked: 0 };
               this.competitors = this.freezeRows(data.competitors || []);
               if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
-              if (requestedLimit >= 5000) this._competitorsFullyLoaded = true;
             } else {
               this.competitors = [];
             }
@@ -67,41 +65,49 @@ export function getDashboardClientCreatorsMembers() {
           } catch (_) {}
         },
 
-        async loadFolderCreators(folderId) {
+        async loadFolderCreators(folderId, opts = {}) {
           if (!folderId) return;
           const fid = String(folderId);
-          if (this._loadingFolderCreatorsKey === fid && this._loadingFolderCreatorsPromise) {
+          const effSurface = String((opts && opts.surface) || this.creatorSurfaceFilter || 'all').trim().toLowerCase() || 'all';
+          const effRole = String((opts && opts.role) || this.creatorRoleFilter || 'all').trim().toLowerCase() || 'all';
+          const reqKey = fid + ':' + effSurface + ':' + effRole;
+          if (this._loadingFolderCreatorsKey === reqKey && this._loadingFolderCreatorsPromise) {
             return this._loadingFolderCreatorsPromise;
           }
-          this._loadingFolderCreatorsKey = fid;
+          this._loadingFolderCreatorsKey = reqKey;
           const req = this._nextGate('competitors');
           this._loadingFolderCreatorsPromise = (async () => {
             try {
+              const qs = new URLSearchParams({ discovery: 'true' });
+              if (effSurface && effSurface !== 'all') qs.set('surface', effSurface);
+              if (effRole && effRole !== 'all') qs.set('role', effRole);
+              if (opts && opts.page) qs.set('page', String(opts.page));
+              if (opts && opts.limit) qs.set('limit', String(opts.limit));
               const res = await (window.safeApiFetch || fetch)(
-                '/api/folders/' + encodeURIComponent(fid) + '/creators?discovery=true',
+                '/api/folders/' + encodeURIComponent(fid) + '/creators?' + qs.toString(),
                 req.signal ? { signal: req.signal } : {}
               );
               if (!req.isCurrent()) return;
               if (res.ok) {
                 const data = await res.json();
                 if (!req.isCurrent()) return;
-                const linkedList = Array.isArray(data.linked_creators) ? data.linked_creators : [];
-                const discoveredList = Array.isArray(data.discovered_creators) ? data.discovered_creators : [];
-                const allList = Array.isArray(data.creators) ? data.creators : [...linkedList, ...discoveredList];
+                const allList = Array.isArray(data.creators) ? data.creators : [];
                 const linkedIds = new Set(
-                  (linkedList.length > 0 ? linkedList : allList.filter(c => c.is_linked))
+                  allList
+                    .filter(c => c && (c.is_linked || c.is_tracked))
                     .map(c => Number(c.competitor_id || c.id))
                     .filter(Boolean)
                 );
                 this.folderCreatorMap[fid] = linkedIds;
                 this.scopedFolderCreatorIds = linkedIds;
                 this.folderCompetitorTotalsData = data.totals || null;
+                this.folderAutoDiscoverCreators = data.auto_discover_creators !== false;
                 this.competitors = this.freezeRows(allList);
                 if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
               }
             } catch (_) {
             } finally {
-              if (this._loadingFolderCreatorsKey === fid) {
+              if (this._loadingFolderCreatorsKey === reqKey) {
                 this._loadingFolderCreatorsKey = null;
                 this._loadingFolderCreatorsPromise = null;
               }
@@ -113,8 +119,19 @@ export function getDashboardClientCreatorsMembers() {
           return this._loadingFolderCreatorsPromise;
         },
 
+        async setCampaignCreatorFilter(kind, value) {
+          if (kind === 'role') this.creatorRoleFilter = value || 'all';
+          else if (kind === 'surface') this.creatorSurfaceFilter = value || 'all';
+          this.competitorPage = 1;
+          const fid = this.scopedFolderId || this.folderFilter;
+          if (fid) await this.loadFolderCreators(fid);
+        },
+
         async onFolderFilterChange() {
           this.competitorPage = 1;
+          this.creatorRoleFilter = 'all';
+          this.creatorSurfaceFilter = 'all';
+          this.folderAutoDiscoverCreators = true;
           if (this.folderFilter) {
             await this.loadFolderCreators(this.folderFilter);
           } else {
@@ -187,7 +204,13 @@ export function getDashboardClientCreatorsMembers() {
               }
               if (this.scopedFolderId && String(this.scopedFolderId) === fid) {
                 await this.loadFolderCreators(fid);
+              } else if (this.folderFilter && String(this.folderFilter) === fid) {
+                await this.loadFolderCreators(fid);
               }
+              const unfilteredCount = (this.creatorRoleFilter === 'all' && this.creatorSurfaceFilter === 'all' && String(this.scopedFolderId || this.folderFilter) === fid)
+                ? (this.folderCompetitorTotalsData?.total_creators ?? this.competitors?.length ?? null)
+                : null;
+              this._emitCampaignCounts(fid, unfilteredCount);
             }
           } catch (e) {
             this.showToast('Network error: ' + e.message, 'error');
@@ -205,20 +228,42 @@ export function getDashboardClientCreatorsMembers() {
 
           const activeFolderId = this.scopedFolderId || this.folderFilter;
           if (activeFolderId) {
-            const confirmed = await this.confirmAction('Remove @' + (cleanUsername || numericId) + ' from this campaign? The creator stays in any other campaigns or Watchlist.', {
-              title: 'Remove Creator from Campaign',
-              confirmLabel: 'Remove',
-              danger: true
-            });
+            const isLinked = Boolean(compObj && compObj.is_linked !== false && compObj.auto_discovered !== true && numericId);
+            const confirmed = await this.confirmAction(
+              isLinked
+                ? ('Remove @' + (cleanUsername || numericId) + ' from this campaign? The creator stays in any other campaigns or Watchlist.')
+                : ('Dismiss @' + (cleanUsername || numericId) + ' from auto-discovery in this campaign?'),
+              {
+                title: isLinked ? 'Remove Creator from Campaign' : 'Dismiss Creator from Campaign',
+                confirmLabel: isLinked ? 'Remove' : 'Dismiss',
+                danger: true
+              }
+            );
             if (!confirmed) return;
             const prev = [...(this.competitors || [])];
             this.competitors = this.freezeRows(this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key));
             try {
-              const seg = numericId ? String(numericId) : cleanUsername;
-              const res = await (window.apiFetch || fetch)('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators/' + encodeURIComponent(seg), { method: 'DELETE' });
+              const res = (isLinked && numericId)
+                ? await (window.apiFetch || fetch)('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators/' + encodeURIComponent(numericId), { method: 'DELETE' })
+                : await (window.apiFetch || fetch)('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      ...(cleanUsername ? { username: cleanUsername } : {}),
+                      ...(numericId && !cleanUsername ? { competitor_id: numericId } : {}),
+                      tracked: false
+                    })
+                  });
               if (res.ok) {
+                if (this.folderCreatorMap[String(activeFolderId)] && numericId) {
+                  this.folderCreatorMap[String(activeFolderId)].delete(numericId);
+                }
                 await this.loadFolderCreators(activeFolderId);
-                this.showToast('Removed @' + (cleanUsername || seg) + ' from campaign.', 'success');
+                const unfilteredCount = (this.creatorRoleFilter === 'all' && this.creatorSurfaceFilter === 'all')
+                  ? (this.folderCompetitorTotalsData?.total_creators ?? this.competitors?.length ?? null)
+                  : null;
+                this._emitCampaignCounts(activeFolderId, unfilteredCount);
+                this.showToast((isLinked ? 'Removed @' : 'Dismissed @') + (cleanUsername || numericId) + ' from campaign.', 'success');
               } else {
                 this.competitors = prev;
                 this.showToast('Could not remove creator from campaign.', 'error');
@@ -242,193 +287,5 @@ export function getDashboardClientCreatorsMembers() {
           });
         },
 
-        openRemoveCreatorModal(targetInfo) {
-          this.removeCreatorTarget = targetInfo || null;
-          this.removeCreatorAlsoFromWatchlist = false;
-          this.isRemoveCreatorModalOpen = true;
-          if (typeof this._refreshIcons === 'function') this._refreshIcons();
-        },
-
-        closeRemoveCreatorModal() {
-          if (this.isRemovingCreator) return;
-          this.isRemoveCreatorModalOpen = false;
-          this.removeCreatorAlsoFromWatchlist = false;
-          this.removeCreatorTarget = null;
-        },
-
-        async confirmRemoveCreator() {
-          const targetInfo = this.removeCreatorTarget;
-          if (!targetInfo || !targetInfo.numericId || this.isRemovingCreator) return;
-          const numericId = targetInfo.numericId;
-          const cleanUsername = String(targetInfo.username || '').trim().toLowerCase();
-          const key = targetInfo.key;
-          const removeFromWatchlist = this.removeCreatorAlsoFromWatchlist === true;
-          this.isRemovingCreator = true;
-          const prev = [...(this.competitors || [])];
-          this.competitors = this.freezeRows(this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key));
-          try {
-            const res = await (window.apiFetch || fetch)('/api/creators?id=' + encodeURIComponent(numericId), {
-              method: 'DELETE',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                id: numericId,
-                ...(cleanUsername ? { username: cleanUsername } : {}),
-                remove_from_watchlist: Boolean(this.removeCreatorAlsoFromWatchlist)
-              })
-            });
-            if (res.ok) {
-              if (removeFromWatchlist && cleanUsername && this.watchlistedCreators) {
-                const nextWl = { ...this.watchlistedCreators };
-                delete nextWl[cleanUsername];
-                this.watchlistedCreators = nextWl;
-              }
-              if (this.activeCreator && Number(this.activeCreator.id) === numericId) this.closeCreatorProfile();
-              this.isRemoveCreatorModalOpen = false;
-              this.removeCreatorAlsoFromWatchlist = false;
-              this.removeCreatorTarget = null;
-              await this.fetchCompetitors(true);
-              this.showToast(
-                removeFromWatchlist
-                  ? 'Creator removed from workspace and Personal Watchlist.'
-                  : 'Creator removed from workspace (Personal Watchlist preserved).',
-                'success'
-              );
-            } else {
-              this.competitors = prev;
-              const err = await res.json().catch(() => ({}));
-              this.showToast(err.message || err.error || 'Could not remove creator.', 'error');
-            }
-          } catch (e) {
-            this.competitors = prev;
-            this.showToast('Network error: ' + e.message, 'error');
-          } finally {
-            this.isRemovingCreator = false;
-          }
-        },
-
-        async deleteSnapshotAction(snapshotId) {
-          const confirmed = await this.confirmAction('Delete this daily historical snapshot?', {
-            title: 'Delete Snapshot',
-            confirmLabel: 'Delete',
-            danger: true
-          });
-          if (!confirmed) return;
-          try {
-            const res = await (window.apiFetch || fetch)('/api/creators/snapshot?id=' + encodeURIComponent(snapshotId), { method: 'DELETE' });
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({}));
-              this.showToast(err.message || err.error || 'Could not delete snapshot.', 'error');
-              return;
-            }
-            this.activeCreatorSnapshots = this.freezeRows(this.activeCreatorSnapshots.filter(s => String(s.id) !== String(snapshotId)));
-            this.showToast('Snapshot deleted.', 'success');
-          } catch (e) {
-            this.showToast('Network error: ' + e.message, 'error');
-          }
-        },
-
-        openAddCompetitorModal() {
-          this.newCompetitorHandle = '';
-          this.newCompetitorAddToWatchlist = false;
-          this.newCompetitorSyncNow = true;
-          this.isAddCompetitorModalOpen = true;
-          if (typeof this._refreshIcons === 'function') this._refreshIcons();
-        },
-
-        async submitTrackCreatorUnified() {
-          const raw = (this.newCompetitorHandle || '').trim();
-          if (!raw) return;
-          let handle = raw;
-          if (/(?:^|\\.)pinterest\\.[a-z.]+/i.test(handle)) {
-            try {
-              const parsed = new URL(handle.startsWith('http') ? handle : ('https://' + handle));
-              const parts = parsed.pathname.split('/').filter(Boolean);
-              if (parts.length > 0) handle = parts[0];
-            } catch (_) {}
-          }
-          handle = this.cleanHandle(handle).toLowerCase();
-          if (!handle || !/^[a-z0-9][a-z0-9._-]{1,49}$/.test(handle) || handle.startsWith('preview_') || handle.startsWith('__system_')) {
-            this.showToast('Enter a valid Pinterest creator handle or profile URL.', 'warning');
-            return;
-          }
-          const addToWatchlist = this.newCompetitorAddToWatchlist === true;
-          const targetFolderId = this.scopedFolderId || this.folderFilter;
-          if (!targetFolderId && !addToWatchlist) {
-            this.showToast('Select a campaign or check "Add to Personal Watchlist" to track a creator.', 'warning');
-            return;
-          }
-          this.isSubmittingCreator = true;
-          try {
-            const res = await (window.apiFetch || fetch)('/api/creators', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                username: handle,
-                is_active: true,
-                add_to_watchlist: addToWatchlist,
-                ...(targetFolderId ? { folder_id: Number(targetFolderId) } : {})
-              })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || data.success === false) {
-              this.showToast(data.message || data.error || 'Could not add creator.', 'error');
-              return;
-            }
-            if (addToWatchlist && !this.isCreatorWatchlisted(handle)) {
-              this.watchlistedCreators = {
-                ...this.watchlistedCreators,
-                [handle]: { id: null, sweep_mode: 'metrics_only', is_paused: false }
-              };
-            }
-            if (this.newCompetitorSyncNow) {
-              const wl = typeof this.getCreatorWatchlistItem === 'function' ? this.getCreatorWatchlistItem(handle) : null;
-              const isFullSweep = Boolean(
-                (wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep') ||
-                String(data?.competitor?.tracking_mode || '').toLowerCase() === 'full_sweep'
-              );
-              const syncRes = await (window.apiFetch || fetch)('/api/creators/dispatch-crawl', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  username: handle,
-                  crawl_mode: isFullSweep ? 'full_sweep' : 'metrics_only',
-                  ...(targetFolderId ? { folder_id: Number(targetFolderId) } : {})
-                })
-              });
-              const syncData = await syncRes.json().catch(() => ({}));
-              this._handleFleetResponse(syncRes, syncData, 'Initial sync for @' + handle);
-            } else {
-              this.showToast('Added @' + handle + (addToWatchlist ? ' to Personal Watchlist.' : ' to campaign creators.'), 'success');
-            }
-            this.newCompetitorHandle = '';
-            this.newCompetitorAddToWatchlist = false;
-            this.isAddCompetitorModalOpen = false;
-            await this.refreshAll();
-          } catch (e) {
-            this.showToast('Error adding creator: ' + e.message, 'error');
-          } finally {
-            this.isSubmittingCreator = false;
-          }
-        },
-
-        exportCompetitorsCsv() {
-          const headers = ['Creator', 'Total audience', '24h Gain', 'Impressions', '24h Delta', 'Total Pins', 'Total Boards', 'Domain'];
-          const rows = (this.filteredCompetitors || []).map(c => [
-            '@' + this.cleanHandle(c.username),
-            c.monthly_reach ?? 0,
-            c.delta_reach_24h ?? c.delta_24h ?? '',
-            c.profile_views ?? 0,
-            c.delta_views_24h ?? '',
-            c.total_pins ?? 0,
-            c.total_boards ?? 0,
-            this.extractCreatorDomain(c)
-          ]);
-          const fname = 'creators_radar_' + new Date().toISOString().slice(0, 10) + '.csv';
-          if (typeof this.paeExportCsv === 'function') {
-            this.paeExportCsv(fname, rows, { headers });
-          } else if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.downloadCsv === 'function') {
-            window.PAE.downloadCsv(fname, rows, { headers });
-          }
-          this.showToast('Exported ' + rows.length + ' creators to CSV.', 'success');
-        }`;
+${getDashboardClientCreatorActionsMembers()}`;
 }

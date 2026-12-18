@@ -128,8 +128,54 @@
   function formatReach(val) { return fmtNum(val); }
   function formatCreatorMetric(val) { return formatCeilingMetric(val); }
   function formatKeywordSearchVolume(kwOrVal) {
-    var n = parseNonNegInt((kwOrVal && typeof kwOrVal === 'object') ? kwOrVal.search_volume : kwOrVal);
-    return n !== null ? formatNumber(n) : EM_DASH;
+    var raw = (kwOrVal && typeof kwOrVal === 'object') ? kwOrVal.search_volume : kwOrVal;
+    var n = parseNonNegInt(raw);
+    return (n !== null && n > 0) ? formatNumber(n) : EM_DASH;
+  }
+  function formatNon100Pct(pct, numerator, denominator) {
+    var hasDen = denominator !== null && denominator !== undefined && denominator !== '' && Number.isFinite(Number(denominator));
+    var den = hasDen ? Number(denominator) : 0;
+    var hasNum = numerator !== null && numerator !== undefined && numerator !== '' && Number.isFinite(Number(numerator));
+    var num = hasNum ? Number(numerator) : 0;
+    if (hasDen && den <= 0) return '0%';
+    if (hasDen && hasNum && den > 0) {
+      if (num >= den) return '100%';
+      if (num <= 0) return '0%';
+      var rPct = Math.min(99.9, Math.floor(((num / den) * 100 + 1e-9) * 10) / 10);
+      if (rPct >= 100) rPct = 99.9;
+      return (Number.isInteger(rPct) ? String(rPct) : rPct.toFixed(1).replace(/\.0$/, '')) + '%';
+    }
+    if (isBlankInput(pct)) return '0%';
+    var val = Number(pct);
+    if (!Number.isFinite(val) || val <= 0) return '0%';
+    if (val >= 100) return '100%';
+    var fPct = Math.min(99.9, Math.floor((val + 1e-9) * 10) / 10);
+    if (fPct >= 100) fPct = 99.9;
+    return (Number.isInteger(fPct) ? String(fPct) : fPct.toFixed(1).replace(/\.0$/, '')) + '%';
+  }
+  function formatPinCreationMethod(pin) {
+    var raw = '';
+    if (typeof pin === 'string') {
+      raw = pin.trim();
+    } else if (pin && typeof pin === 'object') {
+      var meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
+      raw = String(pin.creation_method || pin.raw_creation_method || pin.method || meta.creation_method || meta.method || pin.upload_provenance || meta.upload_provenance || '').trim();
+    }
+    var low = raw.toLowerCase();
+    if (!low || /^(unknown|unhydrated_stub|pinterest_platform|pinner_web|uploaded|uploaded_by_user|direct_upload|organic_pin|idea_pin|story_pin|video|video_pin|carousel|product|product_pin|standard|standard_image)$/.test(low)) {
+      return 'Pinterest Platform';
+    }
+    var known = [
+      ['tailwind', 'Tailwind'], ['canva', 'Canva'], ['metricool', 'Metricool'], ['later', 'Later'],
+      ['buffer', 'Buffer'], ['publer', 'Publer'], ['hootsuite', 'Hootsuite'], ['shopify', 'Shopify'],
+      ['schedule', 'Scheduled'], ['api', 'API'], ['ios', 'iOS Share'], ['android', 'Android Share']
+    ];
+    for (var i = 0; i < known.length; i++) {
+      if (low.indexOf(known[i][0]) !== -1) return known[i][1];
+    }
+    if (/bookmark|scraped|browser|extension|web_saved/.test(low)) return 'Web Saved';
+    if (/rss|catalog|feed/.test(low)) return 'Feed Import';
+    return raw.replace(/[_-]+/g, ' ').replace(/\b\w/g, function(c) { return c.toUpperCase(); });
   }
   function formatPinTaxVolume(vol, status, hasMapping) {
     var num = parseNonNegInt(vol);
@@ -310,6 +356,7 @@
     formatEnrollmentSourceBadge: formatEnrollmentSourceBadge, extractCleanDomain: extractCleanDomain,
     fmtNum: fmtNum, formatNullableCount: formatNullableCount, formatReach: formatReach,
     formatCreatorMetric: formatCreatorMetric, formatKeywordSearchVolume: formatKeywordSearchVolume,
+    formatNon100Pct: formatNon100Pct, formatPinCreationMethod: formatPinCreationMethod,
     formatPinTaxVolume: formatPinTaxVolume, formatPinTaxBubbleVol: formatPinTaxBubbleVol, formatPinsPerUrl: formatPinsPerUrl,
     formatSignedPct: formatSignedPct, formatTrendDeltaPct: formatTrendDeltaPct, formatSignedGrowth: formatSignedGrowth,
     fmtSigned: fmtSigned, formatSignedDelta: formatSignedDelta, formatDelta: formatDelta,

@@ -107,12 +107,12 @@ export function getKeywordsIntakeModalHtml() {
                 </label>
               </div>
               <div x-show="intakeForm.trackingMode === 'newborn_and_serp'" class="flex items-center justify-between flex-wrap gap-2 p-3 rounded-xl kw-w">
-                <span class="text-[11px] kw-n kw-m">Daily SERP Top-N Quota (5–100):</span>
+                <span class="text-[11px] kw-n kw-m">Daily SERP Top-N Quota (5–50):</span>
                 <div class="flex items-center gap-1.5 flex-wrap">
                   <template x-for="preset in [10, 25, 30, 50]" :key="preset">
                     <button type="button" @click="setIntakeSerpTopN(preset)" class="px-2.5 py-1 rounded-lg text-[11px] kw-n font-semibold cursor-pointer kw-rf" :class="Number(intakeForm.serp_top_n) === preset ? 'kw-pri' : 'kw-btn'" x-text="'Top ' + preset"></button>
                   </template>
-                  <input type="number" min="5" max="100" x-model.number="intakeForm.serp_top_n" aria-label="Custom SERP Top-N" class="w-16 px-2 py-1 rounded-lg kw-s kw-i text-xs kw-n text-right kw-rf">
+                  <input type="number" min="5" max="50" x-model.number="intakeForm.serp_top_n" aria-label="Custom SERP Top-N" class="w-16 px-2 py-1 rounded-lg kw-s kw-i text-xs kw-n text-right kw-rf">
                 </div>
               </div>
             </div>

@@ -128,6 +128,7 @@ export function getDashboardClientCrawlMembers() {
             if (res.ok && data.success !== false) {
               this._clientCache?.creators?.delete(handle);
               this.creatorPreviewState = null;
+              this._emitCampaignCounts(targetFolderId);
               this.showToast('Enrolled @' + handle + ' in workspace.', 'success');
               await this.openCreatorPage(data.competitor || { username: handle, id: data.competitor_id || data.id }, 'overview', false);
               return true;

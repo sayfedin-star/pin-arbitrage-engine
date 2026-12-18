@@ -11,7 +11,6 @@ import { renderTaxonomyStudioHtml } from '../shared/taxonomy-studio-view.mjs';
 const CARD = 'p-5 rounded-2xl kw-w space-y-4';
 const DOM_ROW = 'p-2.5 rounded-xl kw-s flex items-center justify-between gap-3 text-xs';
 const SCOPE_PILL = 'px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer kw-rf';
-const ICON_LINK = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-ico focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
 
 function renderIntelTrendsAndAudienceRow() {
   return `        <!-- ROW 1: 52-WEEK INTEREST OVER TIME + RELATED TRENDS (8 COLS) | MERGED AUDIENCE AGE & GENDER (4 COLS) -->
@@ -125,26 +124,41 @@ function renderIntelPopularPinsRow() {
           <template x-if="popularPinsView === 'collage' && effectivePopularPins.length > 0">
             <div class="grid grid-cols-3 sm:grid-cols-5 gap-1.5 rounded-2xl overflow-hidden border kw-b bg-slate-200 dark:bg-slate-800 p-1.5">
               <template x-for="(p, idx) in effectivePopularPins.slice(0, 9)" :key="p.key">
-                <a :href="p.pin_id ? getPinDossierUrl(p) : p.pinterest_url" :target="p.pin_id ? '_self' : '_blank'" :rel="p.pin_id ? null : 'noopener noreferrer'" :aria-label="p.pin_id ? ('Open Pin ' + p.pin_id + ' dossier') : ('Search Pinterest for ' + p.title)" class="group relative overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-900 cursor-pointer kw-rf aspect-[2/3] block" :class="idx === 0 ? 'kw-collage-lead' : ''">
+                <div class="group relative overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-900 aspect-[2/3] block" :class="idx === 0 ? 'kw-collage-lead' : ''">
                   <template x-if="p.hd_url"><img :src="p.hd_url" :alt="p.title" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" loading="lazy" referrerpolicy="no-referrer" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
-                  <div class="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent text-white flex items-center justify-between gap-1 text-[10px] kw-n"><span class="font-semibold truncate" x-text="p.pin_id ? ('#' + (idx + 1) + ' · Pin') : ('#' + (idx + 1))"></span><i :data-lucide="p.pin_id ? 'arrow-up-right' : 'external-link'" class="w-3 h-3 shrink-0 opacity-80" aria-hidden="true"></i></div>
-                </a>
+                  <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-slate-950/80 text-white kw-n font-semibold text-[10px]" x-text="'#' + (idx + 1)"></span>
+                  <template x-if="p.times_seen"><span class="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-slate-950/80 text-white kw-n font-semibold text-[10px]" x-text="p.times_seen + 'x'"></span></template>
+                  <div class="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent text-white flex items-center justify-between gap-1 text-[10px] kw-n">
+                    <template x-if="p.pin_id">
+                      <a :href="getPinDossierUrl(p)" :aria-label="'Open Pin ' + p.pin_id + ' dossier'" class="inline-flex items-center justify-between gap-1 w-full text-white hover:underline kw-rf"><span class="font-semibold truncate" x-text="'#' + p.pin_id"></span><i data-lucide="arrow-up-right" class="w-3 h-3 shrink-0 opacity-80" aria-hidden="true"></i></a>
+                    </template>
+                    <template x-if="!p.pin_id">
+                      <a :href="p.pinterest_url" target="_blank" rel="noopener noreferrer" :aria-label="'Visual search on Pinterest for ' + p.title" class="inline-flex items-center justify-between gap-1 w-full text-white hover:underline kw-rf"><span class="font-semibold truncate">Visual &#8599;</span><i data-lucide="external-link" class="w-3 h-3 shrink-0 opacity-80" aria-hidden="true"></i></a>
+                    </template>
+                  </div>
+                </div>
               </template>
             </div>
           </template>
           <template x-if="popularPinsView === 'full' && effectivePopularPins.length > 0">
             <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
               <template x-for="(p, idx) in effectivePopularPins.slice(0, 9)" :key="p.key">
-                <a :href="p.pin_id ? getPinDossierUrl(p) : p.pinterest_url" :target="p.pin_id ? '_self' : '_blank'" :rel="p.pin_id ? null : 'noopener noreferrer'" class="group relative rounded-2xl kw-s hover:border-slate-400 dark:hover:border-slate-600 transition overflow-hidden flex flex-col justify-between cursor-pointer kw-rf">
+                <div class="group relative rounded-2xl kw-s hover:border-slate-400 dark:hover:border-slate-600 transition overflow-hidden flex flex-col justify-between">
                   <div class="relative w-full aspect-[2/3] bg-slate-100 dark:bg-slate-950 flex items-center justify-center overflow-hidden p-2">
                     <template x-if="p.hd_url"><img :src="p.hd_url" :alt="p.title" class="w-full h-full object-contain rounded-xl group-hover:scale-[1.02] transition duration-300" loading="lazy" referrerpolicy="no-referrer" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
                     <span class="absolute top-3 left-3 px-2 py-0.5 rounded-lg bg-slate-950/80 text-white kw-n font-semibold text-xs" x-text="'#' + (idx + 1)"></span>
+                    <template x-if="p.times_seen"><span class="absolute top-3 right-3 px-2 py-0.5 rounded-lg bg-slate-950/80 text-white kw-n font-semibold text-xs" x-text="p.times_seen + 'x'"></span></template>
                   </div>
                   <div class="p-3 border-t kw-b flex items-center justify-between gap-2 text-xs">
                     <div class="min-w-0"><p class="font-semibold kw-i truncate" x-text="p.title"></p><span class="text-[10px] kw-n kw-m truncate block" x-text="p.pin_id ? ('Dossier #' + p.pin_id) : 'Pinterest Trends · 736x'"></span></div>
-                    <span class="${ICON_LINK} shrink-0"><i :data-lucide="p.pin_id ? 'arrow-up-right' : 'external-link'" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
+                    <template x-if="p.pin_id">
+                      <a :href="getPinDossierUrl(p)" :aria-label="'Open Pin ' + p.pin_id + ' dossier'" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg kw-ico text-[11px] kw-n font-semibold shrink-0 kw-rf"><span x-text="'#' + p.pin_id"></span><i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
+                    </template>
+                    <template x-if="!p.pin_id">
+                      <a :href="p.pinterest_url" target="_blank" rel="noopener noreferrer" :aria-label="'Visual search on Pinterest for ' + p.title" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg kw-ico text-[11px] kw-n font-semibold shrink-0 kw-rf"><span>Visual &#8599;</span></a>
+                    </template>
                   </div>
-                </a>
+                </div>
               </template>
             </div>
           </template>

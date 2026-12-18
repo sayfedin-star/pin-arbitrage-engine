@@ -221,8 +221,8 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
       pathname: '/keywords'
     });
     assert.equal(kwRig.appInstance.getCanonicalPinFormat(blogWithStory), 'STANDARD IMAGE');
-    assert.equal(kwRig.appInstance.getNonStandardFormatBadge(blogWithStory), '');
-    assert.equal(kwRig.appInstance.getNonStandardFormatBadge({ is_linkless: true, is_idea_pin: true }), 'Idea Pin');
+    assert.equal(kwRig.appInstance.getNonStandardFormatBadge, undefined);
+    assert.equal(kwRig.appInstance.getCanonicalPinFormat({ is_linkless: true, is_idea_pin: true }, 'title'), 'Idea Pin');
 
     // 4. Shared PinRow declutter
     const rowHtml = renderPinRowTemplate();

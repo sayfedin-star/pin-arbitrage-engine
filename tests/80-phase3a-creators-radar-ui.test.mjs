@@ -24,16 +24,10 @@ import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { renderCreatorVisualFeedModal } from '../src/ui/shared/creator-visual-feed-modal.mjs';
 import { inspectBundleAstHygiene } from './helpers/phase4c-bundle-hygiene-audit.mjs';
 import {
-  assertAlpineTemplateBindings,
-  instantiateStudioWithShell
+  assertAlpineTemplateBindings, instantiateStudioWithShell
 } from './helpers/ui-shell-alpine-audit.mjs';
 
-function makeJsonRes(body, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json' }
-  });
-}
+const makeJsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 function makeDashboardRig({ fetchImpl, pathname = '/creators' } = {}) {
   const requests = [];
@@ -81,12 +75,7 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     assert.equal(/\bfunction\s+formatCompactNum\s*\(/.test(cmdCode), false, 'command-palette must not duplicate formatCompactNum');
 
     // Zero "Pidgets" jargon anywhere across WT-4 UI surfaces & shell
-    for (const [label, txt] of [
-      ['dashboard SSR', dashHtml],
-      ['dashboard bundle', dashCode],
-      ['quick-peek modal', modalHtml],
-      ['pae-shell', PAE_SHELL_TEXT]
-    ]) {
+    for (const [label, txt] of [['dashboard SSR', dashHtml], ['dashboard bundle', dashCode], ['quick-peek modal', modalHtml], ['pae-shell', PAE_SHELL_TEXT]]) {
       assert.equal(/pidget/i.test(txt), false, `[${label}] must contain 0 Pidgets jargon`);
     }
     assert.ok(dashHtml.includes('24h velocity refresh'), 'Daily Velocity Pool must use 24h velocity refresh copy');
@@ -100,6 +89,11 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     const { rig, app } = makeDashboardRig();
     assert.equal(app.getCreatorActionHref({ username: '@artisan_baker', is_tracked: true }), '/creators/@artisan_baker');
     assert.equal(app.getCreatorActionHref({ username: 'mom_pin', is_personal_account: true }), 'https://www.pinterest.com/mom_pin/');
+    assert.equal(app.getCreatorActionHref({ username: 'auto_disc', competitor_id: null, is_tracked: false }), 'https://www.pinterest.com/auto_disc/');
+    assert.equal(app.getCreatorActionHref({ username: 'no_studio', competitor_id: 91, has_creator_studio: false }), 'https://www.pinterest.com/no_studio/');
+    assert.equal(app.getCreatorActionHref({ username: 'attr_pers', creator_attribution: { profile_status: 'personal', has_creator_studio: false } }), 'https://www.pinterest.com/attr_pers/');
+    assert.equal(app.getCreatorActionHref({ username: 'untracked_404', competitor_id: 92, is_removed_404: true, is_tracked: false }), 'https://www.pinterest.com/untracked_404/');
+    assert.equal(app.getCreatorActionHref({ username: 'tracked_404', competitor_id: 93, is_removed_404: true, is_tracked: true }), '/creators/@tracked_404');
     const F = rig.win.PAEFormatters;
     assert.equal(F.formatNumberSafe(null), '0');
     assert.equal(F.formatNumberSafe(1420), '1,420');
@@ -120,14 +114,8 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     assert.equal(F.creatorProfileHref('@artisan_baker', 'all-pins'), '/creators/@artisan_baker/all-pins');
     assert.equal(F.extractCleanDomain({ primary_verified_domain: 'bakingpro.com', bio_domain: 'linktr.ee' }), 'bakingpro.com');
 
-    assertAlpineTemplateBindings({
-      html: dashHtml, appInstance: app, win: rig.win, doc: rig.doc, storage: rig.storage,
-      extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label: 'dashboard-ui (phase3a)'
-    });
-    assertAlpineTemplateBindings({
-      html: dashFolderHtml, appInstance: app, win: rig.win, doc: rig.doc, storage: rig.storage,
-      extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label: 'dashboard-ui (folder phase3a)'
-    });
+    assertAlpineTemplateBindings({ html: dashHtml, appInstance: app, win: rig.win, doc: rig.doc, storage: rig.storage, extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label: 'dashboard-ui (phase3a)' });
+    assertAlpineTemplateBindings({ html: dashFolderHtml, appInstance: app, win: rig.win, doc: rig.doc, storage: rig.storage, extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label: 'dashboard-ui (folder phase3a)' });
   });
 
   it('2. enforces Creators Directory badges, zero-404 domains, Removed · 404, Verified Merchant, pin coverage & 10M+ ceiling honesty', async () => {
@@ -287,40 +275,14 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     const { app, requests } = makeDashboardRig({
       fetchImpl: async (url, method, body) => {
         if (url === '/api/folders') return makeJsonRes({ success: true, folders: lazyFoldersPayload });
-        if (url.startsWith('/api/creators/enrolled_biz/latest-pins')) {
-          return makeJsonRes({
-            success: true, username: 'enrolled_biz', competitor_id: 55,
-            is_tracked_in_workspace: true, is_enrolled_competitor: true, preview_only: false,
-            is_personal_account: false, can_track_creator: false, can_track_pins: true,
-            creator: { username: 'enrolled_biz', full_name: 'Enrolled Biz' }, pins: mockPins
-          });
-        }
-        if (url === '/api/creators/unenrolled_biz/latest-pins') {
-          return makeJsonRes({
-            success: true, username: 'unenrolled_biz', competitor_id: null,
-            is_tracked_in_workspace: false, is_enrolled_competitor: false, preview_only: true,
-            is_personal_account: false, can_track_creator: true, can_track_pins: false,
-            creator: { username: 'unenrolled_biz', full_name: 'Unenrolled Biz' }, pins: mockPins.slice(0, 5)
-          });
-        }
-        if (url === '/api/creators/personal_acct/latest-pins') {
-          return makeJsonRes({
-            success: true, username: 'personal_acct', competitor_id: null,
-            is_tracked_in_workspace: false, is_enrolled_competitor: false, preview_only: true,
-            is_personal_account: true, account_classification: 'personal', can_track_creator: false, can_track_pins: false,
-            creator: { username: 'personal_acct', full_name: 'Personal Acct' }, pins: mockPins.slice(0, 5)
-          });
-        }
+        if (url.startsWith('/api/creators/enrolled_biz/latest-pins')) return makeJsonRes({ success: true, username: 'enrolled_biz', competitor_id: 55, is_tracked_in_workspace: true, is_enrolled_competitor: true, preview_only: false, is_personal_account: false, can_track_creator: false, can_track_pins: true, creator: { username: 'enrolled_biz', full_name: 'Enrolled Biz' }, pins: mockPins });
+        if (url === '/api/creators/unenrolled_biz/latest-pins') return makeJsonRes({ success: true, username: 'unenrolled_biz', competitor_id: null, is_tracked_in_workspace: false, is_enrolled_competitor: false, preview_only: true, is_personal_account: false, can_track_creator: true, can_track_pins: false, creator: { username: 'unenrolled_biz', full_name: 'Unenrolled Biz' }, pins: mockPins.slice(0, 5) });
+        if (url === '/api/creators/personal_acct/latest-pins') return makeJsonRes({ success: true, username: 'personal_acct', competitor_id: null, is_tracked_in_workspace: false, is_enrolled_competitor: false, preview_only: true, is_personal_account: true, account_classification: 'personal', can_track_creator: false, can_track_pins: false, creator: { username: 'personal_acct', full_name: 'Personal Acct' }, pins: mockPins.slice(0, 5) });
         if (url === '/api/creators/tracked-pins/bulk' && method === 'POST') {
           const enrolled = body?.action !== 'unenroll';
-          return makeJsonRes({
-            success: true, pin_id: body.pin_id, in_workspace_db: true, is_tracked_daily: enrolled,
-            enrollment_source: enrolled ? 'manual_filter' : null, enrollment_badge: enrolled ? 'Manual +Track' : null
-          });
+          return makeJsonRes({ success: true, pin_id: body.pin_id, in_workspace_db: true, is_tracked_daily: enrolled, enrollment_source: enrolled ? 'manual_filter' : null, enrollment_badge: enrolled ? 'Manual +Track' : null });
         }
-        if (url === '/api/creators' && method === 'POST') {
-          return makeJsonRes({ success: true, competitor: { id: 91, username: body.username } });
-        }
+        if (url === '/api/creators' && method === 'POST') return makeJsonRes({ success: true, competitor: { id: 91, username: body.username } });
         return makeJsonRes({ success: true });
       }
     });
@@ -469,5 +431,40 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     app.activeCreatorDetail = { ...app.activeCreatorDetail, has_full_sweep: false };
     await app.openBoardPage('Autumn Recipes', app.activeCreator, false);
     assert.ok(requests.some((r) => r.url.startsWith('/api/creators/board-detail?') && r.url.includes('&preview=1')));
+  });
+
+  it('6. verifies Campaign Creators 7-column lock, role/5-surface filters, campaign_pins_count, null counts as em-dash & dismissal bus', async () => {
+    const dashHtml = getDashboardHtml();
+    const ledgerHead = dashHtml.match(/<thead><tr[^>]*>([\s\S]*?)<\/tr><\/thead>/);
+    const ths = [...ledgerHead[1].matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => m[1].replace(/<[^>]+>/g, '').trim());
+    assert.deepEqual(ths, ['Creator', 'Total audience', 'Impressions', 'Total Pins', 'Total Boards', 'Domain', 'Actions']);
+    assert.ok(dashHtml.includes('c.campaign_pins_count != null') && dashHtml.includes('Origin') && dashHtml.includes('Saved By'));
+    assert.ok(['active_serp', 'displaced_vault', 'newborn', 'related', 'tracked'].every((s) => dashHtml.includes(s)));
+    const busDetails = [];
+    const { rig, app, requests } = makeDashboardRig({
+      pathname: '/campaigns/15/creators',
+      fetchImpl: async (url, method) => (url.startsWith('/api/folders/15/creators') && method === 'GET'
+        ? makeJsonRes({
+          success: true, folder_id: 15, auto_discover_creators: true, vault_scope: 'high_signal',
+          creators: Array.from({ length: 12 }, (_, i) => ({
+            id: i === 0 ? 'serp_auto_0' : String(100 + i), competitor_id: i === 0 ? null : (100 + i),
+            username: i === 0 ? 'auto_0' : `linked_${i}`, campaign_pins_count: 5 + i,
+            is_origin_creator: i % 2 === 0, is_saved_by_pinner: i % 2 === 1,
+            is_linked: i !== 0, auto_discovered: i === 0, total_pins: i === 0 ? null : 20, total_boards: i === 0 ? null : 3
+          })),
+          pagination: { page: 1, limit: 12, total: 12, total_pages: 1 },
+          totals: { total_creators: 12, combined_audience: 0, combined_impressions: 0, combined_pins: 220, avg_pinning_cadence: 0 }
+        })
+        : makeJsonRes({ success: true }))
+    });
+    rig.win.dispatchEvent = (ev) => { if (ev?.type === 'pae:campaign-counts-updated') busDetails.push(ev.detail); };
+    app.scopedFolderId = '15';
+    app.confirmAction = async () => true;
+    await app.loadFolderCreators('15');
+    assert.deepEqual([app.competitorPageSize, app.paginatedCompetitors.length, app.totalCompetitorPages], [10, 10, 2]);
+    assert.deepEqual([app.formatNumber(app.competitors[0].total_pins), app.formatNumber(app.competitors[0].total_boards)], ['—', '—']);
+    await app.deleteCompetitor(app.competitors[0]);
+    assert.ok(requests.some((r) => r.url === '/api/folders/15/creators' && r.method === 'POST' && r.body?.username === 'auto_0' && r.body?.tracked === false));
+    assert.ok(busDetails.some((d) => String(d.folder_id) === '15'));
   });
 });

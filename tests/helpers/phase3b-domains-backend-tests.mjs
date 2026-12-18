@@ -253,12 +253,69 @@ export async function runPillar3B2OwnershipColdWarmAndSixSurfacesTests() {
   assert.deepEqual([accByHandle.artisan_official.is_official_owner, accByHandle.artisan_official.role_label, accByHandle.artisan_official.is_tracked_in_workspace, accByHandle.artisan_official.is_personal_account], [true, 'Verified Owner · Claimed', true, false]);
   assert.deepEqual([accByHandle.personal_fan.is_tracked_in_workspace, accByHandle.personal_fan.is_personal_account], [false, true]);
   assert.deepEqual([accByHandle.unenrolled_biz.is_tracked_in_workspace, accByHandle.unenrolled_biz.is_personal_account], [false, false]);
-  const artPinPersonal = dossier.money_urls[0].pins.find((p) => p.creator_username === 'personal_fan');
-  assert.deepEqual([artPinPersonal.creator_is_personal_account, artPinPersonal.creator_is_tracked_in_workspace], [true, false]);
   const rankedOfficial = dossier.ranked_pins.find((p) => p.creator_username === 'artisan_official');
+  const rankedPersonal = dossier.ranked_pins.find((p) => p.creator_username === 'personal_fan');
+  const rankedUnenrolled = dossier.ranked_pins.find((p) => p.creator_username === 'unenrolled_biz');
   assert.deepEqual([rankedOfficial.creator_is_tracked_in_workspace, rankedOfficial.creator_is_personal_account], [true, false]);
-  const kwSlotUnenrolled = dossier.keyword_monopoly[0].slots.find((s) => s.creator_username === 'unenrolled_biz');
-  assert.deepEqual([kwSlotUnenrolled.creator_is_tracked_in_workspace, kwSlotUnenrolled.creator_is_personal_account], [false, false]);
+  assert.deepEqual([rankedPersonal.creator_is_personal_account, rankedPersonal.creator_is_tracked_in_workspace], [true, false]);
+  assert.deepEqual([rankedUnenrolled.creator_is_tracked_in_workspace, rankedUnenrolled.creator_is_personal_account], [false, false]);
+  assert.ok(rankedOfficial.detected_angle && rankedOfficial.intent_tag && rankedOfficial.badge_color, 'detected_angle/intent_tag/badge_color must live on canonical ranked_pins');
+  assert.equal(dossier.money_urls[0].pins, undefined, 'money_urls[].pins must be permanently deleted');
+  assert.ok(dossier.money_urls[0].pin_ids.includes(rankedPersonal.pin_id));
+  assert.equal(dossier.keyword_monopoly[0].slots, undefined, 'keyword_monopoly[].slots must be permanently deleted');
+  assert.equal(dossier.keyword_monopoly[0].slots_detail, undefined);
+  assert.equal(dossier.keyword_monopoly[0].top_slot_attribution, undefined);
+  assert.equal(dossier.keyword_monopoly[0].top_slot_pin_id, rankedOfficial.pin_id);
+  assert.ok(dossier.keyword_monopoly[0].slot_refs.some((r) => r.pin_id === rankedUnenrolled.pin_id));
+  for (const retiredSum of ['total_gains_5d', 'total_gains_10d', 'total_gains_15d']) {
+    assert.equal(dossier.summary[retiredSum], undefined, `summary.${retiredSum} must be stripped`);
+  }
+  for (const retiredPinGain of ['gains_5d', 'gains_10d', 'gains_15d']) {
+    assert.equal(rankedOfficial[retiredPinGain], undefined, `ranked_pins.${retiredPinGain} must be stripped`);
+  }
+
+  // Heavy multi-URL/multi-keyword stress payload MUST stay strictly < 65 KB via /api/domains/dossier
+  const heavySerp = [];
+  for (let i = 0; i < 120; i++) {
+    const uIdx = i % 30;
+    const kIdx = (i % 25) + 1;
+    heavySerp.push({
+      pin_id: `999000000${String(i).padStart(4, '0')}`,
+      keyword_id: kIdx,
+      keyword_name: `heavy keyword ${kIdx} home decor diy`,
+      rank_position: (i % 20) + 1,
+      is_displaced: false,
+      title: `Heavy Stress Pin Title Number ${i} With Extra Long Description Text For Budget Testing`,
+      description: 'Long pin description '.repeat(12),
+      alt_text: 'Long alt text '.repeat(8),
+      destination_url: `https://heavy-stress.com/article-${uIdx}?utm_source=pinterest`,
+      image_url: `https://i.pinimg.com/736x/aa/bb/pin-${i}.jpg`,
+      creator_username: `creator_${i % 10}`,
+      saves: 5000 - i * 10,
+      velocity: 12.5,
+      gains_7d: 85,
+      visual_annotations: ['Decor', 'DIY', 'Minimalist', 'Cozy', 'Modern', 'Craft']
+    });
+  }
+  const heavySql = createMockSql((q) => {
+    if (q.includes('FROM workspaces w')) return WORKSPACES;
+    if (/\bAS allowed\b/i.test(q)) return [{ allowed: true }];
+    if (q.includes('FROM keyword_serp_positions ksp') && q.includes('LEFT JOIN tracked_keywords tk')) return heavySerp;
+    return [];
+  });
+  invalidateWorkspaceCaches(1);
+  const heavyApp = makeTestApp({ sql: heavySql });
+  try {
+    const heavyRes = await heavyApp.inject({ method: 'GET', url: '/api/domains/dossier?domain=heavy-stress.com&refresh=true', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
+    assert.equal(heavyRes.statusCode, 200);
+    assert.ok(Buffer.byteLength(heavyRes.body, 'utf8') < 65 * 1024, `Heavy dossier (${Buffer.byteLength(heavyRes.body, 'utf8')} B) must stay strictly < 65 KB`);
+    const heavyJson = heavyRes.json();
+    assert.equal(heavyJson.summary.total_pins, 120);
+    assert.equal(heavyJson.money_urls.every((u) => u.pins === undefined && Array.isArray(u.pin_ids)), true);
+    assert.equal(heavyJson.keyword_monopoly.every((k) => k.slots === undefined && Array.isArray(k.slot_refs)), true);
+  } finally {
+    await heavyApp.close();
+  }
 
   // 4. Cold-cache pre-rollup Day-0 admitted external pin coverage + atomic sql.begin + linkless-only zero-loop guard
   let warmBeginCount = 0;

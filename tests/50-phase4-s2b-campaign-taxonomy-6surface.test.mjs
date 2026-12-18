@@ -245,20 +245,39 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
       return okJson({
         success: true, folder_id: 12, surface: 'newborn', include_related: incRel,
         surface_counts: { all: incRel ? 18 : 13, active_serp: 8, displaced_vault: 2, newborn: 4, related: incRel ? 5 : 0 },
-        telemetry: { total_pins: 4, total_unique_slugs: 62, mapped_count: 61, unmapped_count: 0, pending_count: 1, due_count: 1, coverage_pct: 98, zero_annotation_pins_count: 3, effective_taxonomy_refresh_days: 14 },
-        category_capsules: [{ path: 'Food', name: 'Food', kind: 'branch', term_count: 60, mapped_count: 60, coverage_pct: 100, pin_count: 191, share_pct: 95, velocity_sum: 420 }],
+        telemetry: { total_pins: 2500, total_unique_slugs: 2500, mapped_count: 2499, unmapped_count: 1, pending_count: 0, due_count: 1, coverage_pct: 100, zero_annotation_pins_count: 3, effective_taxonomy_refresh_days: 14 },
+        category_capsules: [
+          { path: 'Food', name: 'Food', kind: 'branch', term_count: 60, mapped_count: 60, coverage_pct: 100, pin_count: 2499, share_pct: 100, velocity_sum: 420 },
+          { path: '__standalone__', name: 'Standalone', kind: 'standalone', term_count: 5, pin_count: 5, share_pct: 1 },
+          ...Array.from({ length: 8 }, (_, idx) => ({ path: `Cat${idx}`, name: `Cat${idx}`, kind: 'branch', term_count: 2, pin_count: 10 + idx, share_pct: 1 }))
+        ],
         tabs: {
-          hierarchy_tree: { roots: [{ path: 'Food', name: 'Food', depth: 0, term_count: 60, mapped_count: 60, coverage_pct: 100, pin_count: 191, share_pct: 95, velocity_sum: 420, children: [{ path: 'Food > Baking', name: 'Baking', depth: 1, term_count: 30, mapped_count: 30, coverage_pct: 100, pin_count: 77, share_pct: 40, velocity_sum: 210 }] }], standalone: null },
+          hierarchy_tree: {
+            roots: [{ path: 'Food', name: 'Food', depth: 0, term_count: 2500, mapped_count: 2499, coverage_pct: 100, pin_count: 2499, share_pct: 100, velocity_sum: 420, children: [{ path: 'Food > Baking', name: 'Baking', depth: 1, term_count: 30, mapped_count: 30, coverage_pct: 100, pin_count: 77, share_pct: 40, velocity_sum: 210 }] }],
+            standalone: { key: '__standalone__', label: 'Standalone Interests', term_count: 5, pin_count: 5, share_pct: 1 }
+          },
           top_interests: [{ slug: 'cookie-dough', label: 'Cookie Dough', search_volume: 500000, pin_count: 62, share_pct: 32, daily_save_velocity: 120, branch: 'Food > Baking', freshness: 'fresh' }],
-          arbitrage_gaps: [{ slug: 'cookie-dough', label: 'Cookie Dough', search_volume: 500000, pin_count: 2, opportunity_score: 94, gap_reason: 'Untracked · Low Saturation', branch: 'Food > Baking' }],
-          pairs_triplets: { active_mode: 'pairs', pairs: [{ key: 'pair:bento||sheet-pan', tuple_size: 2, label: 'Bento + Sheet Pan', slugs: ['bento', 'sheet-pan'], tags: ['Bento', 'Sheet Pan'], pin_count: 4, share_pct: 22.2, daily_save_velocity: 64.5, total_saves: 4000, avg_saves: 1000, domain_count: 2, lift: 2.1, anchor_volume: 500000, anchor_volume_source: 'constituent', anchor_volume_label: 'Bento' }], pairs_total: 1, triplets: [], triplets_total: 0 },
-          unmapped_emerging: { zero_annotation_pins_count: 3, unmapped_count: 0, pending_count: 1, terms: [{ slug: 'pending-term', label: 'Pending Term', pin_count: 5, daily_save_velocity: 10, taxonomy_status: 'pending' }] }
+          pairs_triplets: { active_mode: 'pairs', pairs: [{ key: 'pair:bento||sheet-pan', tuple_size: 2, label: 'Bento + Sheet Pan', slugs: ['bento', 'sheet-pan'], tags: ['Bento', 'Sheet Pan'], pin_count: 4, share_pct: 22.2, daily_save_velocity: 64.5, total_saves: 4000, avg_saves: 1000, domain_count: 2, lift: 2.1, anchor_volume: 500000, anchor_volume_source: 'constituent', anchor_volume_label: 'Bento' }], pairs_total: 1, triplets: [], triplets_total: 0 }
         }
       });
     }).appInstance;
     vm.activeFolderId = 12;
+    assert.deepEqual([vm.taxStudioActiveTab, ...vm.taxStudioTabs.map((t) => t.key)], ['pairs', 'pairs', 'top', 'tree']);
     await vm.taxStudioSetSurface('newborn');
     assert.deepEqual([vm.taxStudioCapsules[0].name, vm.taxStudioZeroAnnotationCount], ['Food', 3]);
+    assert.equal(vm.taxStudioCapsules.some((c) => c.path === '__standalone__' || c.kind === 'standalone'), false);
+    assert.equal(vm.taxStudioFilteredTreeRows.some((n) => n.path === '__standalone__'), false);
+    assert.deepEqual([vm.taxStudioVisibleCapsules.length, vm.taxStudioHasMinorCapsules, vm.taxStudioMinorCapsulesCount], [6, true, 3]);
+    vm.taxStudioToggleCapsulesExpanded();
+    assert.equal(vm.taxStudioVisibleCapsules.length, 9);
+    assert.equal(vm.taxStudioHeaderMappedText().includes('100%'), false, '2499 / 2500 must never round to 100%');
+    assert.ok(vm.taxStudioHeaderMappedText().includes('99.9%'));
+    assert.equal(vm.taxStudioNodeCovText(vm.taxStudioTreeRoots[0]).includes('100%'), false);
+    assert.equal(vm.taxStudioArbitrageGaps, undefined);
+    assert.equal(vm.taxStudioUnmappedTerms, undefined);
+    assert.equal(vm.taxStudioInspectPair, undefined);
+    assert.equal(vm.loadCampaignTaxonomy, undefined);
+    assert.equal(vm.triggerKeywordTaxonomySync, undefined);
     vm.taxStudioInspectBranch({ path: 'Food > Baking', name: 'Baking' });
     await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual([vm.taxStudioPinsTotal, vm.taxStudioPins[0].pin_id], [77, '910000000121']);
