@@ -8,6 +8,7 @@
  */
 
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
+import { RESERVED_PINTEREST_HANDLES } from '../../domain/normalizers.mjs';
 import {
   canonicalExternalDomainSql,
   eligibleExternalDomainSql
@@ -16,6 +17,14 @@ import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import { creatorIsPersonalSql } from '../workspaces/entity-status-sql.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
+
+const ALL_RESERVED_CREATOR_HANDLES = Object.freeze(Array.from(RESERVED_PINTEREST_HANDLES));
+
+function profileMetaPersonalSql(sql, alias) {
+  return alias === 'cp_fci'
+    ? sql`(cp_fci.id IS NOT NULL AND jsonb_typeof(cp_fci.metadata) = 'object' AND (COALESCE(cp_fci.metadata->>'account_classification', '') = 'personal' OR COALESCE(cp_fci.metadata->>'classification', '') = 'personal' OR COALESCE(cp_fci.metadata->>'is_personal_account', 'false') = 'true'))`
+    : sql`(cp_p.id IS NOT NULL AND jsonb_typeof(cp_p.metadata) = 'object' AND (COALESCE(cp_p.metadata->>'account_classification', '') = 'personal' OR COALESCE(cp_p.metadata->>'classification', '') = 'personal' OR COALESCE(cp_p.metadata->>'is_personal_account', 'false') = 'true'))`;
+}
 
 export function buildFolderScopedHeaderCtesSql(sql, { wid, isSingle, fid, projectId }) {
   const scopedWhereSql = isSingle
@@ -33,7 +42,19 @@ export function buildFolderScopedHeaderCtesSql(sql, { wid, isSingle, fid, projec
           CASE WHEN jsonb_typeof(ws_sf.extraction_targets) = 'object' AND jsonb_typeof(ws_sf.extraction_targets->'taxonomy_scope_include_related') = 'boolean'
             THEN (ws_sf.extraction_targets->>'taxonomy_scope_include_related')::boolean ELSE NULL END,
           TRUE
-        ) AS include_related
+        ) AS include_related,
+        CASE
+          WHEN jsonb_typeof(f_sf.metadata) = 'object' AND jsonb_typeof(f_sf.metadata->'dismissed_creators') = 'array'
+            THEN COALESCE((
+              SELECT ARRAY_AGG(DISTINCT norm_dc)
+              FROM (
+                SELECT NULLIF(LOWER(TRIM(BOTH FROM REPLACE(elem_dc, '@', ''))), '') AS norm_dc
+                FROM jsonb_array_elements_text(f_sf.metadata->'dismissed_creators') AS elem_dc
+              ) dc_rows
+              WHERE norm_dc IS NOT NULL
+            ), ARRAY[]::text[])
+          ELSE ARRAY[]::text[]
+        END AS dismissed_creators
       FROM keyword_folders f_sf
       LEFT JOIN workspace_settings ws_sf ON ws_sf.workspace_id = f_sf.workspace_id
       WHERE ${scopedWhereSql}
@@ -76,6 +97,8 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
   const eligibleDomainSql = eligibleExternalDomainSql(sql, 'd.domain');
   const isPersonalHandleSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_p', handleExpr: 'comb.clean_username' });
   const isPersonalFciSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_fci', handleExpr: 'cp_fci.username' });
+  const metaPersonalFciSql = profileMetaPersonalSql(sql, 'cp_fci');
+  const metaPersonalCpSql = profileMetaPersonalSql(sql, 'cp_p');
   const tagSlugSql = interestSlugPgExprSql(sql, 'raw_tags.raw_tag');
   const fciScopeSql = isSingle
     ? sql`fci.folder_id = ${fid} AND fci.workspace_id = ${wid}`
@@ -96,7 +119,9 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
         BOOL_OR(fps.surface_name = 'displaced_vault') AS has_vault,
         BOOL_OR(fps.surface_name IN ('newborn', 'related', 'tracked')) AS has_tracked,
         BOOL_OR(fps.surface_name <> 'related') AS has_non_related,
-        BOOL_OR(fps.surface_name = 'related') AS has_related
+        BOOL_OR(fps.surface_name = 'related') AS has_related,
+        BOOL_OR(fps.surface_name <> 'displaced_vault') AS has_non_vault_surface,
+        MIN(COALESCE(fps.active_rank_position, fps.active_guest_rank_position, fps.displaced_rank))::int AS min_pin_rank
       FROM folder_pin_sources fps
       WHERE fps.pin_id IS NOT NULL
       GROUP BY fps.folder_id, fps.pin_id
@@ -107,8 +132,11 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
         dfp.pin_id,
         dfp.has_active AS raw_has_active,
         dfp.has_vault AS raw_has_vault,
+        (${livePinSql}) AS is_live_pin,
         (dfp.has_active AND (${livePinSql})) AS has_active,
         dfp.has_tracked,
+        dfp.has_non_vault_surface,
+        dfp.min_pin_rank,
         (dfp.has_non_related OR (dfp.has_related AND sf.include_related)) AS in_taxonomy_scope,
         (wnp_inb.pin_id IS NOT NULL) AS is_newborn_inbox,
         CASE
@@ -116,7 +144,9 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
             THEN ump.clean_domain
           ELSE NULL::text
         END AS raw_clean_domain,
-        NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))), '') AS creator_key,
+        ump.save_count,
+        NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(NULLIF(BTRIM(ump.pinner_username), ''), NULLIF(BTRIM(ump.creator_username), ''), ''), '@', ''))), '') AS saved_creator_key,
+        NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.origin_creator_username, ''), '@', ''))), '') AS origin_creator_key,
         ump.visual_annotations
       FROM dedup_folder_pins dfp
       JOIN scoped_folders sf ON sf.id = dfp.folder_id
@@ -159,25 +189,56 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
     discovered_creator_counts AS (
       SELECT comb.folder_id, COUNT(DISTINCT comb.clean_username)::int AS discovered_creator_count
       FROM (
-        SELECT fp.folder_id, fp.creator_key AS clean_username
-        FROM folder_pins fp
-        WHERE fp.creator_key IS NOT NULL
-          AND fp.creator_key NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
+        SELECT pin_agg.folder_id, pin_agg.clean_username
+        FROM (
+          SELECT
+            fp.folder_id,
+            ch.clean_username,
+            COUNT(DISTINCT fp.pin_id)::int AS pin_count,
+            BOOL_OR(fp.has_non_vault_surface) AS has_active_pins,
+            MAX(fp.save_count)::bigint AS top_pin_saves,
+            MIN(fp.min_pin_rank)::int AS min_rank
+          FROM folder_pins fp
+          CROSS JOIN LATERAL (
+            SELECT fp.saved_creator_key AS clean_username
+            WHERE fp.saved_creator_key IS NOT NULL
+            UNION ALL
+            SELECT fp.origin_creator_key AS clean_username
+            WHERE fp.origin_creator_key IS NOT NULL
+              AND fp.origin_creator_key <> COALESCE(fp.saved_creator_key, '')
+          ) ch
+          WHERE fp.is_live_pin = TRUE
+            AND ch.clean_username !~ '^(preview_|__system_)'
+            AND ch.clean_username ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
+            AND NOT (ch.clean_username = ANY(${ALL_RESERVED_CREATOR_HANDLES}::text[]))
+          GROUP BY fp.folder_id, ch.clean_username
+        ) pin_agg
+        JOIN scoped_folders sf_dc ON sf_dc.id = pin_agg.folder_id
+        WHERE (pin_agg.has_active_pins = TRUE OR pin_agg.pin_count >= 2 OR pin_agg.top_pin_saves >= 5 OR pin_agg.min_rank <= 50)
+          AND NOT (pin_agg.clean_username = ANY(sf_dc.dismissed_creators))
         UNION
-        SELECT fci.folder_id, NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp_fci.username, ''), '@', ''))), '') AS clean_username
+        SELECT fci.folder_id, fci_h.clean_username
         FROM folder_competitor_items fci
         JOIN scoped_folders sf ON sf.id = fci.folder_id
         JOIN competitor_profiles cp_fci ON cp_fci.id = fci.competitor_id
+        CROSS JOIN LATERAL (
+          SELECT NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp_fci.username, ''), '@', ''))), '') AS clean_username
+        ) fci_h
         WHERE ${fciScopeSql}
           AND fci.is_active = TRUE
           AND NOT COALESCE(${isPersonalFciSql}, FALSE)
-          AND cp_fci.username IS NOT NULL AND BTRIM(cp_fci.username) <> ''
+          AND NOT ${metaPersonalFciSql}
+          AND fci_h.clean_username IS NOT NULL
+          AND fci_h.clean_username !~ '^(preview_|__system_)'
+          AND fci_h.clean_username ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
+          AND NOT (fci_h.clean_username = ANY(${ALL_RESERVED_CREATOR_HANDLES}::text[]))
       ) comb
       LEFT JOIN competitor_profiles cp_p
         ON LOWER(cp_p.username) = comb.clean_username
        AND ${workspaceOwnsCreatorSql(sql, wid, 'cp_p')}
       WHERE comb.clean_username IS NOT NULL
         AND NOT COALESCE(${isPersonalHandleSql}, FALSE)
+        AND NOT ${metaPersonalCpSql}
       GROUP BY comb.folder_id
     ),
     taxonomy_term_counts AS (

@@ -12,6 +12,8 @@
 import assert from 'node:assert/strict';
 
 import { jsonbParam, runInSavepoint } from '../../../src/db/client.mjs';
+import { getFolder, listFolders } from '../../../src/modules/keywords/folders-read.mjs';
+import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_mig007_checks_rollback__');
 
@@ -253,5 +255,96 @@ export async function runPg16Migration007Checks(sql) {
       INSERT INTO public.competitor_profiles (username, profile_status, deleted_at)
       VALUES ('mig007_bad_404_cp', 'removed_404', NULL);
     `);
+
+    // 4. Campaign Header vs Creators Room 1:1 parity across all 6 attribution/filter edge cases
+    await testCampaignCreatorHeaderRoomParity(tx, ws.id);
   });
+}
+
+async function testCampaignCreatorHeaderRoomParity(tx, wsId) {
+  const [folder] = await tx`
+    INSERT INTO public.keyword_folders (workspace_id, name, project_id, metadata)
+    VALUES (${wsId}, 'Creator Parity Lab', 'default', ${jsonbParam(tx, { dismissed_creators: ['dismissed_unlinked_biz', 'dismissed_linked_biz'] })})
+    RETURNING id;
+  `;
+  const [kw] = await tx`
+    INSERT INTO public.tracked_keywords (keyword, canonical_keyword)
+    VALUES ('creator parity edge kw', 'creator-parity-edge-kw')
+    RETURNING id;
+  `;
+  await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${wsId}, ${kw.id}, TRUE);`;
+  await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${folder.id}, ${wsId}, ${kw.id}, TRUE);`;
+
+  const pinSpecs = [
+    { id: '990700000000000101', creator: 'saver_curator_biz', pinner: 'saver_curator_biz', origin: 'origin_chef_biz', saves: 50, status: 'live', del: null, rank: 1, displaced: false },
+    { id: '990700000000000102', creator: 'fallback_creator_biz', pinner: '', origin: null, saves: 20, status: 'live', del: null, rank: 2, displaced: false },
+    { id: '990700000000000103', creator: 'tombstone_only_biz', pinner: 'tombstone_only_biz', origin: null, saves: 80, status: 'deleted_404', del: new Date().toISOString(), rank: 3, displaced: false },
+    { id: '990700000000000104', creator: 'boards', pinner: 'boards', origin: 'preview_bot', saves: 40, status: 'live', del: null, rank: 4, displaced: false },
+    { id: '990700000000000105', creator: 'dismissed_unlinked_biz', pinner: 'dismissed_unlinked_biz', origin: null, saves: 90, status: 'live', del: null, rank: 5, displaced: false },
+    { id: '990700000000000106', creator: 'low_signal_vault_biz', pinner: 'low_signal_vault_biz', origin: null, saves: 2, status: 'live', del: null, rank: null, lastRank: 75, displaced: true },
+    { id: '990700000000000107', creator: 'high_signal_vault_biz', pinner: 'high_signal_vault_biz', origin: null, saves: 15, status: 'live', del: null, rank: null, lastRank: 75, displaced: true },
+    { id: '990700000000000108', creator: 'personal_status_biz', pinner: 'personal_status_biz', origin: null, saves: 30, status: 'live', del: null, rank: 6, displaced: false },
+    { id: '990700000000000109', creator: 'personal_meta_biz', pinner: 'personal_meta_biz', origin: null, saves: 30, status: 'live', del: null, rank: 7, displaced: false },
+    { id: '990700000000000110', creator: 'personal_cache_biz', pinner: 'personal_cache_biz', origin: null, saves: 30, status: 'live', del: null, rank: 8, displaced: false },
+    { id: '990700000000000111', creator: 'ws1_personal_other_biz', pinner: 'ws1_personal_other_biz', origin: null, saves: 30, status: 'live', del: null, rank: 9, displaced: false }
+  ];
+  for (const p of pinSpecs) {
+    await tx`
+      INSERT INTO public.universal_master_pins (
+        pin_id, creator_username, pinner_username, origin_creator_username,
+        title, save_count, is_linkless, pin_status, deleted_at
+      ) VALUES (
+        ${p.id}, ${p.creator}, ${p.pinner}, ${p.origin},
+        ${`Pin ${p.id}`}, ${p.saves}, TRUE, ${p.status}, ${p.del}
+      );
+    `;
+    await tx`
+      INSERT INTO public.keyword_serp_positions (
+        workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced
+      ) VALUES (
+        ${wsId}, ${kw.id}, ${p.id}, ${p.rank}, ${p.lastRank ?? p.rank}, ${p.displaced}
+      );
+    `;
+  }
+
+  const [cpDismissedLinked] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('dismissed_linked_biz', 'Dismissed Linked', 'active') RETURNING id;`;
+  await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active, source) VALUES (${folder.id}, ${wsId}, ${cpDismissedLinked.id}, TRUE, 'manual');`;
+
+  const [cpPersonalStatus] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('personal_status_biz', 'Personal Status', 'personal') RETURNING id;`;
+  await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${wsId}, 'creator', 'personal_status_biz');`;
+
+  const [cpPersonalMeta] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status, metadata) VALUES ('personal_meta_biz', 'Personal Meta', 'active', ${jsonbParam(tx, { account_classification: 'personal' })}) RETURNING id;`;
+  await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${wsId}, 'creator', 'personal_meta_biz');`;
+
+  await tx`
+    INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+    VALUES ('creator_non_business', 'GL', 'creator:personal_cache_biz', '{"classification":"personal"}'::jsonb, NOW() + INTERVAL '30 days', NOW())
+    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
+  `;
+
+  // WS1 personal account must not bleed into wsId
+  const [cpWs1Only] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('ws1_personal_other_biz', 'WS1 Personal', 'personal') RETURNING id;`;
+  await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (1, 'creator', 'ws1_personal_other_biz') ON CONFLICT DO NOTHING;`;
+  assert.ok(cpPersonalStatus.id && cpPersonalMeta.id && cpWs1Only.id);
+
+  const [singleFolder, listedFolders, room] = await Promise.all([
+    getFolder(tx, folder.id, { workspaceId: wsId, bypassCache: true }),
+    listFolders(tx, { workspaceId: wsId, bypassCache: true }),
+    listFolderCreatorsWithDiscovery(tx, folder.id, { workspaceId: wsId, vaultScope: 'high_signal', surface: 'all', role: 'all' })
+  ]);
+
+  const expectedCreators = [
+    'dismissed_linked_biz',
+    'fallback_creator_biz',
+    'high_signal_vault_biz',
+    'origin_chef_biz',
+    'saver_curator_biz',
+    'ws1_personal_other_biz'
+  ];
+  assert.deepEqual(room.creators.map((c) => c.username).sort(), expectedCreators);
+  assert.equal(singleFolder.header_counts.discovered_creator_count, expectedCreators.length);
+  assert.equal(singleFolder.header_counts.discovered_creator_count, room.totals.total_creators);
+  assert.equal(singleFolder.header_counts.discovered_creator_count, room.pagination.total);
+  const listedRow = listedFolders.find((f) => Number(f.id) === Number(folder.id));
+  assert.equal(listedRow?.header_counts?.discovered_creator_count, room.totals.total_creators);
 }
