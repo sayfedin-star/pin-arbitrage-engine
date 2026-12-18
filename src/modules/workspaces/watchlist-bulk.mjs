@@ -72,7 +72,8 @@ export async function reapDeletedWatchlistEntityTx(tx, deletedRow, wid) {
   if (!deletedRow) return;
   const deletedType = String(deletedRow.entity_type || '').toLowerCase();
   if (deletedType === 'creator') {
-    const [cp] = await tx`SELECT id FROM competitor_profiles WHERE LOWER(username) = LOWER(${deletedRow.entity_key}) LIMIT 1;`;
+    const cleanUser = String(deletedRow.entity_key || '').replace(/^@+/, '').trim().toLowerCase();
+    const [cp] = cleanUser ? await tx`SELECT id FROM competitor_profiles WHERE username = ${cleanUser} LIMIT 1;` : [];
     if (cp?.id) await reapOrphanedCreatorsAfterUnlink(tx, [Number(cp.id)], wid);
   } else if (deletedType === 'pin') {
     await reapOrphanedPinClusterSeedTx(tx, deletedRow.entity_key);

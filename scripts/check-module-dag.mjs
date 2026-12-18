@@ -29,6 +29,7 @@ import {
 } from './lib/dag-ast-hygiene.mjs';
 import { inspectRepositoryFileHygiene, inspectStaticImportClosure } from './lib/dag-file-hygiene.mjs';
 import { computeDeadExports } from './lib/dag-dead-exports.mjs';
+import { CANONICAL_V6_MIGRATIONS, getCanonicalV6Migrations } from './lib/migrate-cleanup.mjs';
 
 export { inspectStaticImportClosure };
 
@@ -173,6 +174,27 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
       ]
     : [];
 
+  const migrationParityViolations = [];
+  const migrationsDir = path.resolve(absRoot, 'scripts', 'migrations');
+  if (fs.existsSync(migrationsDir)) {
+    const rawSqlFiles = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
+    const discovered = getCanonicalV6Migrations(migrationsDir);
+    if (discovered.length !== 1) {
+      migrationParityViolations.push(`Expected strictly 1 canonical migration in scripts/migrations/, found ${discovered.length} [${rawSqlFiles.join(', ')}]`);
+    }
+    if (rawSqlFiles.length !== discovered.length) {
+      migrationParityViolations.push(`Unparseable migration filename(s) in scripts/migrations/: [${rawSqlFiles.join(', ')}]`);
+    }
+    const repoMigrationsDir = path.resolve(path.dirname(selfPath), 'migrations');
+    if (migrationsDir === repoMigrationsDir) {
+      const expected = CANONICAL_V6_MIGRATIONS.map((m) => `${m.version}_${m.name}.sql`);
+      const actual = discovered.map((m) => `${m.version}_${m.name}.sql`);
+      if (actual.length !== expected.length || actual.some((f, i) => f !== expected[i])) {
+        migrationParityViolations.push(`Migration parity mismatch: disk=[${actual.join(', ')}] vs CANONICAL_V6_MIGRATIONS=[${expected.join(', ')}]`);
+      }
+    }
+  }
+
   const totalDeadExportCount = deadExports.reduce((sum, entry) => sum + entry.exports.length, 0);
   const ok =
     missingImports.length === 0 &&
@@ -184,6 +206,7 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     anchorTableViolations.length === 0 &&
     rawJsonbViolations.length === 0 &&
     liveVerifierThirdPartyImports.length === 0 &&
+    migrationParityViolations.length === 0 &&
     fileHygiene.locViolations.length === 0 &&
     fileHygiene.crlfViolations.length === 0 &&
     fileHygiene.bomViolations.length === 0;
@@ -203,6 +226,7 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     anchorTableViolations,
     rawJsonbViolations,
     liveVerifierThirdPartyImports,
+    migrationParityViolations,
     locViolations: fileHygiene.locViolations,
     crlfViolations: fileHygiene.crlfViolations,
     bomViolations: fileHygiene.bomViolations
@@ -264,6 +288,10 @@ if (isMain) {
   if (report.liveVerifierThirdPartyImports.length > 0) {
     console.error(`  - Forbidden third-party imports in bare-Node live verifier closure (${report.liveVerifierThirdPartyImports.length}):`);
     for (const v of report.liveVerifierThirdPartyImports) console.error(`      ${v}`);
+  }
+  if (report.migrationParityViolations.length > 0) {
+    console.error(`  - Migration parity violations (${report.migrationParityViolations.length}):`);
+    for (const v of report.migrationParityViolations) console.error(`      ${v}`);
   }
   if (report.locViolations.length > 0) {
     console.error(`  - First-party files >= 500 LOC (${report.locViolations.length}):`);

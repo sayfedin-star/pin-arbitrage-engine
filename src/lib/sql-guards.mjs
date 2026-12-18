@@ -224,7 +224,7 @@ export function TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias = 'wctp', cp
         FROM public.workspace_watchlist ww
         WHERE ww.workspace_id = ${wctp}.workspace_id
           AND ww.entity_type = 'creator'
-          AND LOWER(ww.entity_key) = LOWER(${cp}.username)
+          AND ww.entity_key = ${cp}.username
           AND COALESCE(ww.is_paused, FALSE) = TRUE
       )
       AND NOT (
@@ -235,7 +235,7 @@ export function TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias = 'wctp', cp
             ON ws_dm.workspace_id = ww_dm.workspace_id
           WHERE ww_dm.workspace_id = ${wctp}.workspace_id
             AND ww_dm.entity_type = 'creator'
-            AND LOWER(ww_dm.entity_key) = LOWER(${cp}.username)
+            AND ww_dm.entity_key = ${cp}.username
             AND COALESCE(ws_dm.watchlist_daily_metrics_enabled, TRUE) = FALSE
         )
         AND NOT EXISTS (

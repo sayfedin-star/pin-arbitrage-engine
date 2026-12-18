@@ -92,12 +92,12 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
           { row_kind: 'pin', pin_id: '910000000802', kw_ids: [1], surfaces: ['active_serp'], is_tombstoned: false, rank_position: 2, title: 'Solo Idea Wrap', image_url: 'https://i.pinimg.com/736x/aa/bb/cd.jpg', domain: 'solo.example', destination_url: 'https://solo.example/2', save_count: 700, repin_count: 80, daily_save_velocity: 18.5, visual_annotations: ['Solo Idea'] }
         ];
       }
-      if (/FROM trends_cache/i.test(q)) {
+      if (/FROM pinterest_interest_taxonomy/i.test(q)) {
         return [
-          { filter_key: 'wrap-recipes', payload: { mapped: true, interest_id: '92001', search_volume: 120000, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Wrap Recipes'] }, updated_at: new Date().toISOString() },
-          { filter_key: 'chicken-wraps', payload: { mapped: true, interest_id: '92002', search_volume: 95000, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Chicken Wraps'] }, updated_at: new Date().toISOString() },
-          { filter_key: 'solo-idea', payload: { mapped: true, interest_id: '92099', search_volume: 65000, seo_breadcrumbs: ['Solo Idea'] }, updated_at: new Date().toISOString() },
-          { filter_key: 'unmapped-retry-ok', payload: { mapped: false, reason: 'http_404' }, updated_at: fifteenDaysAgo }
+          { slug: 'wrap-recipes', mapped: true, interest_id: '92001', search_volume: 120000, has_explicit_volume: true, breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Wrap Recipes'], updated_at: new Date().toISOString() },
+          { slug: 'chicken-wraps', mapped: true, interest_id: '92002', search_volume: 95000, has_explicit_volume: true, breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Chicken Wraps'], updated_at: new Date().toISOString() },
+          { slug: 'solo-idea', mapped: true, interest_id: '92099', search_volume: 65000, has_explicit_volume: true, breadcrumbs: ['Solo Idea'], updated_at: new Date().toISOString() },
+          { slug: 'unmapped-retry-ok', mapped: false, updated_at: fifteenDaysAgo }
         ];
       }
       return [];
@@ -138,7 +138,7 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
           { pin_id: '704', title: 'Newborn Repin', domain: 'r.example', save_count: 90, daily_save_velocity: 90, stage: 'discovered', is_repin: true, visual_annotations: ['Repin Excluded Tag'] }
         ];
       }
-      if (/FROM trends_cache/i.test(q)) return [{ filter_key: 'chicken-wraps', updated_at: '2026-12-10T02:00:00.000Z', payload: { mapped: true, interest_id: '92001', search_volume: 120000, seo_breadcrumbs: ['Food', 'Lunch', 'Wrap Recipes'] } }];
+      if (/FROM pinterest_interest_taxonomy/i.test(q)) return [{ slug: 'chicken-wraps', updated_at: '2026-12-10T02:00:00.000Z', mapped: true, interest_id: '92001', search_volume: 120000, has_explicit_volume: true, breadcrumbs: ['Food', 'Lunch', 'Wrap Recipes'] }];
       return [];
     });
     const comp = await getKeywordSERPComparison(kwSql, 55, null, { workspaceId: 1 });
@@ -229,7 +229,7 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
       mode: 'campaign_sync', workspaceId: 1, folderId: 12, triggerSource: 'fanout', forceRefresh: false, maxTerms: 1500
     });
     const annQ = preLimitSql.calls.find((c) => /FROM grouped_tags gt/i.test(c.sql));
-    assert.ok(annQ && annQ.sql.includes('LEFT JOIN trends_cache tc') && annQ.sql.indexOf('tc.filter_key IS NULL') < annQ.sql.lastIndexOf('LIMIT'));
+    assert.ok(annQ && annQ.sql.includes('LEFT JOIN pinterest_interest_taxonomy pit') && annQ.sql.indexOf('pit.slug IS NULL') < annQ.sql.lastIndexOf('LIMIT'));
     assert.ok(annQ.sql.includes('HAVING COUNT(DISTINCT pin_id) >='));
     assert.deepEqual(plRes.shardDue.map((d) => d.slug), ['deep-term-1501']);
 
@@ -238,11 +238,11 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
     await setInterestTaxonomyCacheEntry(hotSql, 'wrap-recipes', { mapped: true });
     await setInterestTaxonomyCacheBatch(hotSql, [{ slug: 'wrap-recipes', payload: { mapped: true } }]);
     assert.equal(hotSql.calls.length, 2);
-    for (const c of hotSql.calls) assert.match(c.sql, /trends_cache\.expires_at\s*>\s*NOW\(\)\s*\+\s*INTERVAL\s*'50 years'/i);
+    for (const c of hotSql.calls) assert.match(c.sql, /pinterest_interest_taxonomy\.expires_at\s*>\s*NOW\(\)\s*\+\s*INTERVAL\s*'50 years'/i);
 
     // 3. Anti-poisoning: /login/ & /challenge/ redirects, HTTP 200 failure/error envelopes & CircuitBreakerOpenError
     const poisonWrites = [];
-    const poisonSql = createMockSql((q) => { if (/INSERT INTO trends_cache/i.test(q)) poisonWrites.push(q); return []; });
+    const poisonSql = createMockSql((q) => { if (/INSERT INTO pinterest_interest_taxonomy/i.test(q)) poisonWrites.push(q); return []; });
     const cases = [
       { slug: 't-login', fn: async () => new Response(null, { status: 302, headers: { location: 'https://www.pinterest.com/login/?next=/ideas/t-login/' } }), expReason: 'soft_block_redirect', expStatus: 403 },
       { slug: 't-chal', fn: async () => ({ status: 200, ok: true, redirected: true, url: 'https://www.pinterest.com/challenge/', headers: new Headers(), json: async () => ({}) }), expReason: 'soft_block_redirect', expStatus: 403 },
@@ -319,7 +319,7 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
       return [];
     });
     phase1Sql.end = async () => { events.push('p1_end'); };
-    const phase3Sql = createMockSql((q) => { if (/INSERT INTO trends_cache/i.test(q)) events.push('p3_write'); return []; });
+    const phase3Sql = createMockSql((q) => { if (/INSERT INTO pinterest_interest_taxonomy/i.test(q)) events.push('p3_write'); return []; });
     phase3Sql.end = async () => { events.push('p3_end'); };
     await harvestTaxonomyForScope(phase1Sql, {
       mode: 'campaign_sync', workspaceId: 1, folderId: 12, forceRefresh: true, concurrency: 1, jitterMinMs: 0, jitterMaxMs: 0,

@@ -92,7 +92,7 @@ export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { wor
           EXISTS (
             SELECT 1 FROM workspace_watchlist ww
             WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
-              AND (${cleanUser}::text <> '' AND LOWER(ww.entity_key) = ${cleanUser})
+              AND (${cleanUser}::text <> '' AND ww.entity_key = ${cleanUser})
           ) AS has_watchlist;
       `;
       if (!rem?.has_active_folder) {
@@ -186,7 +186,7 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
     if (!cleanUser) {
       throw createHttpError(400, 'Valid Pinterest creator username is required.');
     }
-    const [existing] = await sql`SELECT id, profile_status FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`;
+    const [existing] = await sql`SELECT id, profile_status FROM competitor_profiles WHERE username = ${cleanUser} LIMIT 1;`;
     if (existing) {
       if (String(existing.profile_status || '').toLowerCase() === 'personal') {
         throw createHttpError(422, `@${cleanUser} is a Pinterest Personal Account lacking business reach metrics and cannot be tracked.`, { code: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE' });
@@ -214,7 +214,7 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
       `;
       competitorId = created?.id;
       if (!competitorId) {
-        const [raced] = await sql`SELECT id FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`;
+        const [raced] = await sql`SELECT id FROM competitor_profiles WHERE username = ${cleanUser} LIMIT 1;`;
         competitorId = raced?.id;
       }
     }

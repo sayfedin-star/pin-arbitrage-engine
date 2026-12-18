@@ -63,24 +63,24 @@ export const validateKeywordScope = (sql, rawKeywordId, numericWid) =>
  * across all 7 discovery-only V6 surfaces (excludes creator full_sweep `competitor_board_pins`).
  */
 export async function queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDomain) {
-  const targetDomain = normalizeDomainKey(cleanDomain);
-  if (!targetDomain) return false;
-  const isOrganic = targetDomain === 'uploaded by user';
-  const wwwDomain = `www.${targetDomain}`;
+  const rawKey = normalizeDomainKey(cleanDomain);
+  if (!rawKey) return false;
+  const isOrganic = rawKey === 'uploaded by user';
+  const targetDomain = isOrganic ? null : rawKey;
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
 
   const rows = await sql`
     SELECT (
-      (${!isOrganic}::boolean AND EXISTS (
+      (${!isOrganic}::boolean AND ${targetDomain}::text IS NOT NULL AND EXISTS (
         SELECT 1 FROM workspace_watchlist ww
-        WHERE ww.workspace_id = ${numericWid} AND ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL
-          AND LOWER(TRIM(ww.entity_key)) IN (${targetDomain}, ${wwwDomain})
+        WHERE ww.workspace_id = ${numericWid} AND ww.entity_type = 'domain'
+          AND ww.entity_key = ${targetDomain}
       ))
-      OR (${!isOrganic}::boolean AND EXISTS (
+      OR (${!isOrganic}::boolean AND ${targetDomain}::text IS NOT NULL AND EXISTS (
         SELECT 1 FROM folder_pinned_domains fpd
         JOIN keyword_folders kf ON kf.id = fpd.folder_id
-        WHERE kf.workspace_id = ${numericWid} AND fpd.domain IS NOT NULL
-          AND LOWER(TRIM(fpd.domain)) IN (${targetDomain}, ${wwwDomain})
+        WHERE kf.workspace_id = ${numericWid}
+          AND fpd.domain = ${targetDomain}
       ))
       OR EXISTS (
         SELECT 1 FROM universal_master_pins ump
@@ -88,7 +88,7 @@ export async function queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDoma
           AND ump.deleted_at IS NULL
           AND (
             (${isOrganic}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
-            OR (${!isOrganic}::boolean AND ump.clean_domain IN (${targetDomain}, ${wwwDomain}))
+            OR (${!isOrganic}::boolean AND ${targetDomain}::text IS NOT NULL AND ump.clean_domain = ${targetDomain} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '')
           )
           AND (
             EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${numericWid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = ump.pin_id)
@@ -116,12 +116,12 @@ export async function queryPinnedDomainSet(sql, numericWid, validatedFolderId) {
   try {
     const rows = validatedFolderId
       ? await sql`
-          SELECT DISTINCT LOWER(TRIM(fpd.domain)) AS dom
+          SELECT DISTINCT fpd.domain AS dom
           FROM folder_pinned_domains fpd
           WHERE fpd.folder_id = ${validatedFolderId} AND fpd.domain IS NOT NULL;
         `
       : await sql`
-          SELECT DISTINCT LOWER(TRIM(fpd.domain)) AS dom
+          SELECT DISTINCT fpd.domain AS dom
           FROM folder_pinned_domains fpd
           JOIN keyword_folders kf ON kf.id = fpd.folder_id
           WHERE kf.workspace_id = ${numericWid} AND fpd.domain IS NOT NULL;
@@ -141,6 +141,7 @@ export async function queryPinnedDomainSet(sql, numericWid, validatedFolderId) {
 export function buildEmptyDomainsResponse({ page, limit, workspaceId, workspaceScoped, pinnedScoped = false }) {
   return {
     overview: { total_domains: 0, top5_monopoly_pct: 0, baby_giants_count: 0, avg_pins_per_url: null },
+    linkless_summary: null,
     domains: [],
     missing_age_domains: [],
     missing_ad_domains: [],

@@ -117,7 +117,7 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
             WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE AND (${fid}::int IS NULL OR wctp.source_folder_id = ${fid})
               AND (
                 EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = ${wid} AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
-                OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = ${wid} AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(cp_w.username))
+                OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = ${wid} AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp_w.username)
               )
           ) ws_comp_ids
           JOIN competitor_profiles cp ON cp.id = ws_comp_ids.competitor_id
@@ -128,7 +128,7 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
         SELECT 1 WHERE EXISTS (
           SELECT 1 FROM workspace_watchlist ww
           CROSS JOIN LATERAL (SELECT LOWER(TRIM(REPLACE(COALESCE(ww.entity_key, ''), '@', ''))) AS username) vh
-          LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = vh.username
+          LEFT JOIN competitor_profiles cp ON cp.username = vh.username
           WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND COALESCE(ww.is_paused, FALSE) = FALSE
             AND (${fid}::int IS NULL OR ww.added_from_folder_id = ${fid})
             AND CASE WHEN ${duePred} THEN (vh.username <> '' AND ${validPred}) ELSE FALSE END
@@ -145,7 +145,7 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
           FROM surface_pins sp
           JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
           CROSS JOIN LATERAL (SELECT LOWER(TRIM(REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username) vh
-          LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = vh.username
+          LEFT JOIN competitor_profiles cp ON cp.username = vh.username
           WHERE ${livePinSql}
             AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
             AND CASE WHEN ${duePred} THEN (vh.username <> '' AND ${validPred}) ELSE FALSE END
@@ -196,7 +196,7 @@ export async function probeDomainsDue(sql, { workspaceId, folderId = null } = {}
         UNION ALL
         SELECT 1 WHERE EXISTS (
           WITH ws_ignored AS MATERIALIZED (SELECT kip.keyword_id, kip.pin_id FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid}),
-               ws_dir AS MATERIALIZED (SELECT dir.domain, dir.refreshed_at FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid} AND dir.domain <> 'uploaded by user'),
+               ws_dir AS MATERIALIZED (SELECT dir.domain, dir.refreshed_at FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid}),
                surface_pins AS MATERIALIZED (SELECT sp.pin_id FROM (${surfacePinsFrag}) sp)
           SELECT 1
           FROM surface_pins sp
@@ -265,22 +265,22 @@ export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keyw
       SELECT 'kw'::text AS kind, s.slug, s.eff_days AS days, NULL::timestamptz AS updated_at, TRUE AS is_mapped
       FROM slugged s
       WHERE NOT EXISTS (
-        SELECT 1 FROM trends_cache tc
-        WHERE tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = s.slug
+        SELECT 1 FROM pinterest_interest_taxonomy pit
+        WHERE pit.country = 'US' AND pit.slug = s.slug
       )
       LIMIT 1
     )
     SELECT kind, slug, days, updated_at, is_mapped FROM uncached_kw
     UNION ALL
-    SELECT 'kw'::text AS kind, s.slug, s.eff_days AS days, tc.updated_at,
-           (CASE WHEN tc.updated_at IS NULL OR tc.updated_at > NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
-                 THEN TRUE ELSE LOWER(COALESCE(tc.payload->>'mapped', 'true')) <> 'false' END) AS is_mapped
+    SELECT 'kw'::text AS kind, s.slug, s.eff_days AS days, pit.updated_at,
+           (CASE WHEN pit.updated_at IS NULL OR pit.updated_at > NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
+                 THEN TRUE ELSE pit.mapped END) AS is_mapped
     FROM slugged s
-    JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = s.slug
+    JOIN pinterest_interest_taxonomy pit ON pit.country = 'US' AND pit.slug = s.slug
     WHERE NOT EXISTS (SELECT 1 FROM uncached_kw)
-      AND (tc.updated_at IS NULL
-        OR (tc.updated_at <= NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
-            AND tc.updated_at <= NOW() - make_interval(secs => (CASE WHEN LOWER(COALESCE(tc.payload->>'mapped', 'true')) = 'false' THEN ${plan.unmappedRetryDays} ELSE s.eff_days END)::double precision * 77760.0)));`;
+      AND (pit.updated_at IS NULL
+        OR (pit.updated_at <= NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
+            AND pit.updated_at <= NOW() - make_interval(secs => (CASE WHEN pit.mapped = FALSE THEN ${plan.unmappedRetryDays} ELSE s.eff_days END)::double precision * 77760.0)));`;
 
   const kwDue = findFirstDueTaxonomyRow(kwRows, plan, nowMs, 'kw');
   if (kwDue) return kwDue;
@@ -297,22 +297,22 @@ export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keyw
         SELECT 'ann'::text AS kind, a.slug, a.eff_days AS days, NULL::timestamptz AS updated_at, TRUE AS is_mapped
         FROM ann_slugs a
         WHERE NOT EXISTS (
-          SELECT 1 FROM trends_cache tc
-          WHERE tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = a.slug
+          SELECT 1 FROM pinterest_interest_taxonomy pit
+          WHERE pit.country = 'US' AND pit.slug = a.slug
         )
         LIMIT 1
       )
       SELECT kind, slug, days, updated_at, is_mapped FROM uncached_ann
       UNION ALL
-      SELECT 'ann'::text AS kind, a.slug, a.eff_days AS days, tc.updated_at,
-             (CASE WHEN tc.updated_at IS NULL OR tc.updated_at > NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
-                   THEN TRUE ELSE LOWER(COALESCE(tc.payload->>'mapped', 'true')) <> 'false' END) AS is_mapped
+      SELECT 'ann'::text AS kind, a.slug, a.eff_days AS days, pit.updated_at,
+             (CASE WHEN pit.updated_at IS NULL OR pit.updated_at > NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
+                   THEN TRUE ELSE pit.mapped END) AS is_mapped
       FROM ann_slugs a
-      JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = a.slug
+      JOIN pinterest_interest_taxonomy pit ON pit.country = 'US' AND pit.slug = a.slug
       WHERE NOT EXISTS (SELECT 1 FROM uncached_ann)
-        AND (tc.updated_at IS NULL
-          OR (tc.updated_at <= NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
-              AND tc.updated_at <= NOW() - make_interval(secs => (CASE WHEN LOWER(COALESCE(tc.payload->>'mapped', 'true')) = 'false' THEN ${plan.unmappedRetryDays} ELSE a.eff_days END)::double precision * 77760.0)));`;
+        AND (pit.updated_at IS NULL
+          OR (pit.updated_at <= NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
+              AND pit.updated_at <= NOW() - make_interval(secs => (CASE WHEN pit.mapped = FALSE THEN ${plan.unmappedRetryDays} ELSE a.eff_days END)::double precision * 77760.0)));`;
   };
   const uniqueAnnDays = new Set(annScopeDays.map((d) => Number(d) || plan.minAnnMappedDays));
   if (plan.minAnnotationPins <= 1 && uniqueAnnDays.size <= 1) {

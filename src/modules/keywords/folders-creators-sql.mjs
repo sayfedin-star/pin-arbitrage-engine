@@ -189,7 +189,7 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
 
 export function buildActiveSerpCreatorHandlesSql(sql, folderWid, kid, excludedHandles, { excludeExistingProfiles = false } = {}) {
   const notExistingSql = excludeExistingProfiles
-    ? sql`AND NOT EXISTS (SELECT 1 FROM competitor_profiles cp_ex WHERE LOWER(cp_ex.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))`
+    ? sql`AND NOT EXISTS (SELECT 1 FROM competitor_profiles cp_ex WHERE cp_ex.username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))`
     : sql``;
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const isPersonalSql = creatorIsPersonalSql(sql, { cpAlias: null, handleExpr: 'ump.creator_username' });

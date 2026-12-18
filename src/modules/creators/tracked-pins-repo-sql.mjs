@@ -138,7 +138,7 @@ export async function listCreatorTrackedPins(
         AND (
           ${searchPattern}::text IS NULL
           OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
-          OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR ump.clean_domain LIKE ${searchPattern} ESCAPE '\\'
           OR LOWER(COALESCE(ump.board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
           OR t.pin_id LIKE ${searchPattern} ESCAPE '\\'
         )
@@ -187,7 +187,7 @@ export async function listCreatorTrackedPins(
         WHERE (
           ${searchPattern}::text IS NULL
           OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
-          OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR ump.clean_domain LIKE ${searchPattern} ESCAPE '\\'
           OR LOWER(COALESCE(ump.board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
           OR t.pin_id LIKE ${searchPattern} ESCAPE '\\'
         )

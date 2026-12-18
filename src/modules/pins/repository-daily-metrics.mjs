@@ -60,7 +60,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           rb.delta_saves_24h, rb.delta_repins_24h,
           rb.gains_5d, rb.gains_7d, rb.gains_10d, rb.gains_15d,
           rb.is_product, rb.is_video, rb.is_carousel, rb.has_ai_disclosure, rb.is_repin,
-          rb.has_explicit_repin_flag,
+          rb.has_explicit_repin_flag AS raw_has_explicit_repin_flag,
           rb.creation_method, rb.upload_provenance, rb.image_signature, rb.seo_noindex_reason,
           rb.canonical_pin_id, rb.root_pin_id, rb.root_age_verified,
           rb.first_discovered_pillar, rb.was_live_scraped, rb.is_cached_carryover,
@@ -222,11 +222,9 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
                   to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
                 )
               )
-            ELSE (
-              COALESCE(eb.metadata, '{}'::jsonb)
-              || CASE WHEN COALESCE(eb.has_explicit_repin_flag, FALSE) = TRUE THEN '{"has_explicit_repin_flag":true}'::jsonb ELSE '{}'::jsonb END
-            )
+            ELSE COALESCE(eb.metadata, '{}'::jsonb)
           END AS effective_metadata,
+          COALESCE(eb.raw_has_explicit_repin_flag, FALSE) AS has_explicit_repin_flag,
           CASE
             WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
             WHEN eb.save_count IS NULL THEN NULL

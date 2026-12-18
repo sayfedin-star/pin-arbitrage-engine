@@ -218,7 +218,7 @@ describe('47. Phase 4 S2A — Dominant Category Tree (Zero Extra Queries), Sync 
       assert.equal(nonWsCalls.length, 6, `Expected EXACT 6 DB queries, got ${nonWsCalls.length}`);
 
       const masterCall = nonWsCalls.find((c) => /WITH pin_row AS/i.test(c.sql));
-      assert.ok(masterCall.sql.includes("tc.cache_kind = 'interest_taxonomy'") && masterCall.sql.includes('NFKD'));
+      assert.ok(masterCall.sql.includes('FROM pinterest_interest_taxonomy pit') && masterCall.sql.includes('NFKD'));
       const domainDossierSql = masterCall.sql.slice(masterCall.sql.indexOf('AS domain_is_watchlisted'), masterCall.sql.indexOf('AS has_domain_dossier'));
       assert.equal(/competitor_board_pins/i.test(domainDossierSql), false, 'has_domain_dossier must exclude competitor_board_pins');
 

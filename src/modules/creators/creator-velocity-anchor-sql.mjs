@@ -49,7 +49,7 @@ export function creatorHasFullSweepModeSql(sql, workspaceId, cpAlias = 'cp') {
         WHERE ww_fs.workspace_id = ${wid}
           AND ww_fs.entity_type = 'creator'
           AND ww_fs.sweep_mode = 'full_sweep'
-          AND LOWER(ww_fs.entity_key) = LOWER(${userCol})
+          AND ww_fs.entity_key = ${userCol}
       )
       OR EXISTS (
         SELECT 1 FROM folder_competitor_items fci_fs
@@ -62,7 +62,7 @@ export function creatorHasFullSweepModeSql(sql, workspaceId, cpAlias = 'cp') {
     )`;
   }
   const s0 = `(EXISTS (SELECT 1 FROM workspace_watchlist ww_fs WHERE ww_fs.workspace_id = `;
-  const s1 = ` AND ww_fs.entity_type = 'creator' AND ww_fs.sweep_mode = 'full_sweep' AND LOWER(ww_fs.entity_key) = LOWER(${a}.username)) OR EXISTS (SELECT 1 FROM folder_competitor_items fci_fs JOIN keyword_folders kf_fs ON kf_fs.id = fci_fs.folder_id AND kf_fs.workspace_id = fci_fs.workspace_id WHERE fci_fs.workspace_id = `;
+  const s1 = ` AND ww_fs.entity_type = 'creator' AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.entity_key = ${a}.username) OR EXISTS (SELECT 1 FROM folder_competitor_items fci_fs JOIN keyword_folders kf_fs ON kf_fs.id = fci_fs.folder_id AND kf_fs.workspace_id = fci_fs.workspace_id WHERE fci_fs.workspace_id = `;
   const s2 = ` AND fci_fs.competitor_id = ${a}.id AND fci_fs.is_active = TRUE AND LOWER(COALESCE(fci_fs.tracking_mode, '')) = 'full_sweep'))`;
   return { __sqlFrag: true, strings: [s0, s1, s2], raw: [s0, s1, s2], args: [wid, wid], toString: () => `${s0}${wid}${s1}${wid}${s2}` };
 }

@@ -40,7 +40,7 @@ export async function syncCompetitorBoards(sql, competitorId, username, cookie =
     numericId = c.id;
     cleanUsername = normalizePinterestUsername(c.username) || cleanUsername;
   } else if (cleanUsername) {
-    const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+    const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE username = ${cleanUsername} LIMIT 1;`;
     if (c?.id) { numericId = c.id; cleanUsername = c.username; }
   }
 

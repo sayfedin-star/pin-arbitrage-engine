@@ -111,7 +111,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
       OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
       OR LOWER(COALESCE(ump.board_name, wnp.discovery_board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
       OR LOWER(COALESCE(wnp.metadata->>'effective_creator_username', ump.origin_creator_username, ump.pinner_username, '')) LIKE ${searchPattern} ESCAPE '\\'
-      OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
+      OR ump.clean_domain LIKE ${searchPattern} ESCAPE '\\'
       OR LOWER(COALESCE(wnp.seed_query, '')) LIKE ${searchPattern} ESCAPE '\\'
       OR wnp.pin_id LIKE ${searchPattern} ESCAPE '\\'
     )
@@ -217,7 +217,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
         JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = pn.pin_id
         JOIN universal_master_pins ump ON ump.pin_id = pn.pin_id
         ${runJoin}
-        LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username))
+        LEFT JOIN competitor_profiles cp ON cp.username = LOWER(LTRIM(BTRIM(COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username)), '@'))
         ORDER BY pn._sort_ord ASC;
       `
     : sql`
@@ -260,7 +260,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
           ) AS creator_domain_verified
         FROM paged_candidates pc
         JOIN universal_master_pins ump_v ON ump_v.pin_id = pc.pin_id
-        LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(pc.effective_creator_username)
+        LEFT JOIN competitor_profiles cp ON cp.username = LOWER(LTRIM(BTRIM(pc.effective_creator_username), '@'))
         LEFT JOIN ws_nb_anchors pa ON pa.pin_id = pc.pin_id
         ${buildWorkspaceDailyVelocityLateralSql(sql, {
           pinIdExpr: 'pc.pin_id',

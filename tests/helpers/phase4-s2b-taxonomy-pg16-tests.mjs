@@ -109,7 +109,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         for (const v of vals) {
           const raw = v && typeof v === 'object' && 'value' in v ? v.value : v;
           const parsed = typeof raw === 'string' && raw.startsWith('[') ? JSON.parse(raw) : raw;
-          if (Array.isArray(parsed) && parsed.length && parsed[0]?.payload) writtenCacheRows.push(...parsed);
+          if (Array.isArray(parsed) && parsed.length && parsed[0] && 'slug' in parsed[0]) writtenCacheRows.push(...parsed);
         }
         return [];
       });
@@ -138,8 +138,8 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         }
       });
 
-      const mappedWrite = writtenCacheRows.find((r) => r.filter_key === 'sheet-pan-chicken')?.payload;
-      assert.deepEqual([mappedWrite?.search_volume, mappedWrite?.has_explicit_volume, mappedWrite?.url_name, mappedWrite?.feed_update_time], [0, true, 'sheet-pan-chicken', '2026-12-09T12:00:00Z'], 'P1-2: shard must preserve explicit 0, has_explicit_volume, url_name & feed_update_time');
+      const mappedWrite = writtenCacheRows.find((r) => r.slug === 'sheet-pan-chicken');
+      assert.deepEqual([mappedWrite?.search_volume, mappedWrite?.has_explicit_volume, mappedWrite?.url_name, mappedWrite?.mapped], [0, true, 'sheet-pan-chicken', true], 'P1-2: shard must preserve explicit 0, has_explicit_volume, url_name & mapped');
 
       assert.equal(summary.manifest_total, 4);
       assert.equal(summary.shard_due_count, 2);
@@ -152,8 +152,8 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       assert.deepEqual(timeline, [
         'http:Sheet Pan Chicken', 'http:Ghost Term 404', 'db_open', 'db_write', 'db_close'
       ]);
-      assert.equal(sqlQueries.length, 1, 'Shard must issue strictly 1 batched trends_cache upsert');
-      assert.match(sqlQueries[0], /INSERT INTO trends_cache/i);
+      assert.equal(sqlQueries.length, 1, 'Shard must issue strictly 1 batched pinterest_interest_taxonomy upsert');
+      assert.match(sqlQueries[0], /INSERT INTO pinterest_interest_taxonomy/i);
       assert.equal(sqlQueries.some((q) => /SELECT .* FROM (keyword_folders|tracked_keywords|keyword_expansions|universal_master_pins)/i.test(q)), false, '0 discovery SQL on shards');
       assert.equal(sqlQueries.some((q) => /UPDATE (tracked_keywords|keyword_expansions|keyword_folders)/i.test(q)), false, '0 domain/folder UPDATEs on shards');
 
@@ -173,22 +173,22 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       const queries = [];
       const sql = createMockSql((q, vals) => {
         queries.push(q);
-        if (/FROM trends_cache/i.test(q) && /cache_kind = 'interest_taxonomy'/i.test(q)) {
+        if (/FROM pinterest_interest_taxonomy/i.test(q)) {
           return [
             {
-              filter_key: 'sheet-pan-chicken',
-              updated_at: new Date().toISOString(),
-              payload: { mapped: true, interest_id: '98001', name: 'Sheet Pan Chicken', search_volume: 185000, seo_breadcrumbs: ['Food', 'Dinner'] }
+              slug: 'sheet-pan-chicken',
+              mapped: true, interest_id: '98001', name: 'Sheet Pan Chicken', search_volume: 185000, has_explicit_volume: true, breadcrumbs: ['Food', 'Dinner'],
+              updated_at: new Date().toISOString()
             },
             {
-              filter_key: 'air-fryer-hacks',
-              updated_at: new Date().toISOString(),
-              payload: { mapped: true, interest_id: '98002', name: 'Air Fryer Hacks', search_volume: 92000, seo_breadcrumbs: [] }
+              slug: 'air-fryer-hacks',
+              mapped: true, interest_id: '98002', name: 'Air Fryer Hacks', search_volume: 92000, has_explicit_volume: true, breadcrumbs: [],
+              updated_at: new Date().toISOString()
             },
             {
-              filter_key: 'ghost-term-404',
-              updated_at: new Date().toISOString(),
-              payload: { mapped: false, reason: 'http_404' }
+              slug: 'ghost-term-404',
+              mapped: false,
+              updated_at: new Date().toISOString()
             }
           ];
         }
@@ -233,8 +233,8 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       const multiStamped = [];
       let syncedKwVol = Symbol('unset');
       const multiSql = createMockSql((q, vals) => {
-        if (/FROM trends_cache/i.test(q) && /cache_kind = 'interest_taxonomy'/i.test(q)) {
-          return [{ filter_key: 'legacy-zero', updated_at: new Date().toISOString(), payload: { mapped: true, interest_id: '98009', name: 'Legacy Zero', search_volume: 0, internal_search_count: 0 } }];
+        if (/FROM pinterest_interest_taxonomy/i.test(q)) {
+          return [{ slug: 'legacy-zero', mapped: true, interest_id: '98009', name: 'Legacy Zero', search_volume: 0, has_explicit_volume: false, breadcrumbs: [], updated_at: new Date().toISOString() }];
         }
         if (/UPDATE tracked_keywords/i.test(q)) {
           syncedKwVol = vals[0];
@@ -311,14 +311,14 @@ export function registerPhase4S2bTaxonomyFleetTests() {
             { slug: 'ann-unmapped-70d', term: 'Ann Unmapped 70d', pin_count: 1, velocity_sum: 5, max_saves: 200 }
           ];
         }
-        if (/FROM trends_cache/i.test(q) && /cache_kind\s*=\s*'interest_taxonomy'/i.test(q)) {
+        if (/FROM pinterest_interest_taxonomy/i.test(q)) {
           return [
-            { filter_key: 'active-keyword-15d', updated_at: daysAgoIso(15), payload: { mapped: true } },
-            { filter_key: 'pivot-expansion-15d', updated_at: daysAgoIso(15), payload: { mapped: true } },
-            { filter_key: 'ann-mapped-15d', updated_at: daysAgoIso(15), payload: { mapped: true } },
-            { filter_key: 'ann-mapped-65d', updated_at: daysAgoIso(65), payload: { mapped: true } },
-            { filter_key: 'ann-unmapped-45d', updated_at: daysAgoIso(45), payload: { mapped: false } },
-            { filter_key: 'ann-unmapped-70d', updated_at: daysAgoIso(70), payload: { mapped: false } }
+            { slug: 'active-keyword-15d', updated_at: daysAgoIso(15), mapped: true },
+            { slug: 'pivot-expansion-15d', updated_at: daysAgoIso(15), mapped: true },
+            { slug: 'ann-mapped-15d', updated_at: daysAgoIso(15), mapped: true },
+            { slug: 'ann-mapped-65d', updated_at: daysAgoIso(65), mapped: true },
+            { slug: 'ann-unmapped-45d', updated_at: daysAgoIso(45), mapped: false },
+            { slug: 'ann-unmapped-70d', updated_at: daysAgoIso(70), mapped: false }
           ];
         }
         return [];

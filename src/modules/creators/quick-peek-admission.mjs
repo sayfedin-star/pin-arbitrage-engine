@@ -88,7 +88,7 @@ async function checkProfileVerifiedOwnerForDomain(sql, cleanHandle, cleanDomain)
     const rows = await sql`
       SELECT website_url, metadata
       FROM competitor_profiles
-      WHERE LOWER(username) = ${cleanHandle}
+      WHERE username = ${cleanHandle}
       LIMIT 1;
     `;
     const row = Array.isArray(rows) ? rows[0] : null;
@@ -111,7 +111,7 @@ async function checkProfileVerifiedOwnerForDomain(sql, cleanHandle, cleanDomain)
 async function step1CheckEnrolledCreator(sql, wid, cleanHandle) {
   const rows = await sql`
     WITH target AS (
-      SELECT cp.* FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanHandle} LIMIT 1
+      SELECT cp.* FROM competitor_profiles cp WHERE cp.username = ${cleanHandle} LIMIT 1
     ),
     creator_workspaces AS (
       SELECT fci.workspace_id
@@ -124,7 +124,7 @@ async function step1CheckEnrolledCreator(sql, wid, cleanHandle) {
       FROM workspace_watchlist ww
       WHERE ww.workspace_id = ${wid}
         AND ww.entity_type = 'creator'
-        AND LOWER(ww.entity_key) = ${cleanHandle}
+        AND ww.entity_key = ${cleanHandle}
     )
     SELECT
       t.*,
@@ -227,8 +227,8 @@ async function step3CheckDomainContext(sql, wid, cleanHandle, cleanDomain, getWs
     const domVisRows = await sql`
       SELECT (
         EXISTS (SELECT 1 FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid} AND dir.domain = ${cleanDomain})
-        OR EXISTS (SELECT 1 FROM folder_pinned_domains fpd WHERE fpd.workspace_id = ${wid} AND LOWER(fpd.domain) = ${cleanDomain})
-        OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND LOWER(ww.entity_key) = ${cleanDomain})
+        OR EXISTS (SELECT 1 FROM folder_pinned_domains fpd WHERE fpd.workspace_id = ${wid} AND fpd.domain = ${cleanDomain})
+        OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key = ${cleanDomain})
       ) AS domain_visible;
     `;
     if (domVisRows?.[0]?.domain_visible === true && await checkProfileVerifiedOwnerForDomain(sql, cleanHandle, cleanDomain)) {

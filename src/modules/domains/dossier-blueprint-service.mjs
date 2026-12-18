@@ -112,8 +112,8 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
 
   const [rollupBundle, serpPins, umpPins, ownerSignals] = await Promise.all([
     rollupPromise,
-    queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }),
-    queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }),
+    queryDomainSerpPins(sql, { cleanDomain: isOrganicVault ? null : cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }),
+    queryDomainMasterPins(sql, { cleanDomain: isOrganicVault ? null : cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }),
     isOrganicVault
       ? Promise.resolve({ cachedOwnerEntry: null, profileVerifiedOwners: [] })
       : readDossierDomainOwnerSignals(sql, { workspaceId: wid, cleanDomain, guardQueryTimeout })
@@ -163,7 +163,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   const [crossFootprintRows, creatorStatusMap] = await Promise.all([
     queryDomainCrossFootprint(sql, {
       cleanUsernames,
-      cleanDomain,
+      cleanDomain: isOrganicVault ? null : cleanDomain,
       fId,
       kId,
       wid,

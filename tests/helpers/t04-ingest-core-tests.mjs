@@ -66,8 +66,8 @@ export async function runIngestBatchSnowflakeDedupeTests() {
     'Upsert must strip all 10 TOAST blob keys from existing metadata'
   );
   assert.ok(
-    umpQuery.sql.includes("'board_id','is_product','is_video','is_repin','root_pin_id'"),
-    'Upsert must strip all 24 FORBIDDEN_UMP_METADATA_KEYS (including mirror keys) from metadata'
+    umpQuery.sql.includes("'board_id','is_product','is_video','is_repin','root_pin_id'") && umpQuery.sql.includes("'has_explicit_repin_flag'"),
+    'Upsert must strip all 25 FORBIDDEN_UMP_METADATA_KEYS (including mirror keys & has_explicit_repin_flag) from metadata'
   );
   assert.ok(
     umpQuery.sql.includes("universal_master_pins.metadata->'reactions' <> '{}'::jsonb"),

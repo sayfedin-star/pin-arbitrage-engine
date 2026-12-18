@@ -125,7 +125,7 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
     UNION ALL
     SELECT cp.*
     FROM competitor_profiles cp
-    WHERE LOWER(cp.username) = LOWER(${cleanUsername})
+    WHERE cp.username = ${String(cleanUsername || '').replace(/^@+/, '').trim().toLowerCase()}
       AND NOT EXISTS (SELECT 1 FROM upserted);
   `;
   return row || null;
@@ -252,7 +252,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
       cp.metadata,
       cp.last_synced_at, cp.created_at, cp.updated_at
     FROM competitor_profiles cp
-    WHERE LOWER(cp.username) = LOWER(${cleanUsername})
+    WHERE cp.username = ${String(cleanUsername || '').replace(/^@+/, '').trim().toLowerCase()}
       AND NOT EXISTS (SELECT 1 FROM upserted);
   `;
   return updated || null;

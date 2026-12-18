@@ -37,8 +37,13 @@ export async function runPg16SchemaAndCryptoTests(sql) {
         WHERE n.nspname = 'public' AND NOT t.tgisinternal
       ) AS trg_names;
   `;
-  assert.equal(Number(inventory.table_count), 38, `Expected strictly 38 public base tables, got ${inventory.table_count}`);
+  assert.equal(Number(inventory.table_count), 40, `Expected strictly 40 public base tables, got ${inventory.table_count}`);
   assert.equal(Number(inventory.matview_count), 0, `Expected 0 materialized views, got ${inventory.matview_count}`);
+  const [sessionDefaults] = await sql`SELECT current_setting('TimeZone') AS tz, current_setting('jit') AS jit;`;
+  assert.equal(sessionDefaults?.tz, 'UTC', 'createSqlClient session TimeZone must default to UTC');
+  assert.equal(String(sessionDefaults?.jit || '').toLowerCase(), 'off', 'createSqlClient session jit must default to off');
+  const migRows = await sql`SELECT version, name FROM public.schema_migrations ORDER BY version ASC;`;
+  assert.deepEqual(migRows.map((r) => [r.version, r.name]), [['001', 'clean_schema']], 'Expected strictly 1 canonical migration (001_clean_schema.sql)');
   assert.deepEqual(
     inventory.fn_names || [],
     ['pae_extract_annotation_tags', 'pae_sync_canonical_keyword', 'pae_sync_clean_domain', 'trg_normalize_pinned_domain'],
@@ -85,17 +90,23 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.campaign_dismissed_pins') AS cdp,
       to_regclass('public.keyword_expansions') AS ke,
       to_regclass('public.trends_cache') AS tc,
-      to_regclass('public.idx_ww_creator_sweep_due') AS idx_ww_sweep,
+      to_regclass('public.pinterest_interest_taxonomy') AS pit,
+      to_regclass('public.workspace_linkless_rollup') AS wlr,
+      to_regclass('public.idx_ww_ws_active_type') AS idx_ww_active,
+      to_regclass('public.idx_ww_entity_type_key') AS idx_ww_type_key,
+      to_regclass('public.idx_pit_unmapped_expires') AS idx_pit_unmapped,
       to_regclass('public.idx_wnp_ws_folder_stage') AS idx_wnp_fs,
       to_regclass('public.idx_ump_visual_annotations_tags_gin') AS idx_ump_va,
-      to_regclass('public.idx_ww_entity_lookup') AS idx_ww_lookup,
+      to_regclass('public.idx_ww_entity_lookup') AS dropped_idx_ww_lookup,
+      to_regclass('public.idx_ww_creator_sweep_due') AS dropped_idx_ww_sweep,
+      to_regclass('public.idx_ww_pin_related_due') AS dropped_idx_ww_rel_due,
       to_regclass('public.idx_ctp_pin_ws') AS idx_ctp_pin_ws,
       to_regclass('public.idx_wctp_pin_ws') AS idx_wctp_pin_ws,
       to_regclass('public.idx_cpgs_seed_ws') AS idx_cpgs_seed_ws,
       to_regclass('public.idx_cgn_seed_mod20') AS idx_cgn_mod20,
+      to_regclass('public.idx_cgn_candidate_mod20') AS idx_cgn_cand_mod20,
       to_regclass('public.idx_cpgs_queued_mod20') AS idx_cpgs_mod20,
       to_regclass('public.idx_ww_pin_active_mod20') AS idx_ww_pin_mod20,
-      to_regclass('public.idx_ww_pin_related_due') AS idx_ww_pin_rel_due,
       to_regclass('public.idx_wnp_ws_source_kw_seen') AS idx_wnp_src_kw,
       to_regclass('public.idx_wnp_ws_seed_query_lower_seen') AS idx_wnp_seed_q,
       to_regclass('public.idx_ump_root_pin_id') AS dropped_idx_root,
@@ -111,17 +122,23 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.ok(created.cdp, '006 campaign_dismissed_pins must exist');
   assert.ok(created.ke, 'keyword_expansions must exist');
   assert.ok(created.tc, 'trends_cache must exist');
-  assert.ok(created.idx_ww_sweep, 'idx_ww_creator_sweep_due must exist');
+  assert.ok(created.pit, 'pinterest_interest_taxonomy must exist');
+  assert.ok(created.wlr, 'workspace_linkless_rollup must exist');
+  assert.ok(created.idx_ww_active, 'idx_ww_ws_active_type must exist');
+  assert.ok(created.idx_ww_type_key, 'idx_ww_entity_type_key must exist');
+  assert.ok(created.idx_pit_unmapped, 'idx_pit_unmapped_expires must exist');
   assert.ok(created.idx_wnp_fs, 'idx_wnp_ws_folder_stage must exist');
   assert.ok(created.idx_ump_va, 'idx_ump_visual_annotations_tags_gin must exist');
-  assert.ok(created.idx_ww_lookup, 'idx_ww_entity_lookup must exist');
+  assert.equal(created.dropped_idx_ww_lookup, null, 'idx_ww_entity_lookup must be dropped');
+  assert.equal(created.dropped_idx_ww_sweep, null, 'idx_ww_creator_sweep_due must be dropped');
+  assert.equal(created.dropped_idx_ww_rel_due, null, 'idx_ww_pin_related_due must be dropped');
   assert.ok(created.idx_ctp_pin_ws, 'idx_ctp_pin_ws must exist');
   assert.ok(created.idx_wctp_pin_ws, 'idx_wctp_pin_ws must exist');
   assert.ok(created.idx_cpgs_seed_ws, 'idx_cpgs_seed_ws must exist');
   assert.ok(created.idx_cgn_mod20, 'idx_cgn_seed_mod20 must exist');
+  assert.ok(created.idx_cgn_cand_mod20, 'idx_cgn_candidate_mod20 must exist');
   assert.ok(created.idx_cpgs_mod20, 'idx_cpgs_queued_mod20 must exist');
   assert.ok(created.idx_ww_pin_mod20, 'idx_ww_pin_active_mod20 must exist');
-  assert.ok(created.idx_ww_pin_rel_due, '004 idx_ww_pin_related_due must exist');
   assert.ok(created.idx_wnp_src_kw, '004 idx_wnp_ws_source_kw_seen must exist');
   assert.ok(created.idx_wnp_seed_q, '004 idx_wnp_ws_seed_query_lower_seen must exist');
   assert.equal(created.dropped_idx_root, null, 'idx_ump_root_pin_id must be dropped');

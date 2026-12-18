@@ -10,7 +10,8 @@
  *   `pins_daily_metrics` forever (required by Pulse, Campaign Tracking, and Pin Dossier).
  * - Batched `LIMIT 5000` deletes with bounded per-table batch budget to avoid long locks or WAL spikes.
  * - Never touches `universal_master_pins`, `workspace_settings`, cookies, active SERP rows,
- *   or permanent `'interest_taxonomy'` dictionary rows in `trends_cache` (exempted in `purgeExpiredTrendsCache`).
+ *   or mapped dictionary rows (`mapped = TRUE`) in `pinterest_interest_taxonomy`
+ *   (only expired `mapped = FALSE` rows in `pinterest_interest_taxonomy` are pruned).
  */
 
 import { purgeExpiredTrendsCache } from '../../src/modules/keywords/trends-cache.mjs';
@@ -329,8 +330,28 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
     { batchSize, maxBatchesPerTable, label: 'tracked_keywords_intake_meta' }
   );
 
+  // 9. Prune expired unmapped rows from pinterest_interest_taxonomy (45d TTL; NEVER prune mapped = TRUE)
+  const pitRes = await runBatchedDelete(
+    (lim) => sql`
+      WITH doomed AS (
+        SELECT pit.ctid
+        FROM pinterest_interest_taxonomy pit
+        WHERE pit.mapped = FALSE
+          AND pit.expires_at <= NOW()
+        LIMIT ${lim}
+      )
+      DELETE FROM pinterest_interest_taxonomy target
+      USING doomed d
+      WHERE target.ctid = d.ctid
+        AND target.mapped = FALSE
+      RETURNING target.slug;
+    `,
+    { batchSize, maxBatchesPerTable, label: 'pinterest_interest_taxonomy' }
+  );
+
   const summary = {
     trends_cache: trendsCachePurged,
+    pinterest_interest_taxonomy: pitRes.deleted,
     pins_daily_metrics: pdmRes.deleted,
     keyword_serp_positions: kspRes.deleted,
     keyword_serp_guest_unresolved: ksguRes.deleted,

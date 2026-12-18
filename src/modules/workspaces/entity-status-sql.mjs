@@ -140,7 +140,7 @@ export function creatorAttributionFlagsSql(sql, {
       SELECT 1 FROM workspace_watchlist ww_af
       WHERE ww_af.workspace_id = ${wid}
         AND ww_af.entity_type = 'creator'
-        AND LOWER(ww_af.entity_key) = ${raw(hRaw)}
+        AND ww_af.entity_key = ${raw(hRaw)}
     )`;
 
     if (cp) {
@@ -180,7 +180,7 @@ export function creatorAttributionFlagsSql(sql, {
         'profile_status', st.profile_status
       )
       FROM (SELECT (${raw(handleExprRaw)}) AS clean_handle) h
-      LEFT JOIN competitor_profiles cp_lu ON h.clean_handle IS NOT NULL AND LOWER(cp_lu.username) = h.clean_handle
+      LEFT JOIN competitor_profiles cp_lu ON h.clean_handle IS NOT NULL AND cp_lu.username = h.clean_handle
       CROSS JOIN LATERAL (
         SELECT (CASE
           WHEN cp_lu.id IS NOT NULL THEN (${raw(cpLookupStatusRaw)})

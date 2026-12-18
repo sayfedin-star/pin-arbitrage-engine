@@ -77,7 +77,7 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
   const [refreshed] = await sql`
     SELECT id, username, display_name, monthly_reach, profile_views, follower_count, following_count, total_pins, avatar_url, updated_at
     FROM competitor_profiles
-    WHERE LOWER(username) = ${cleanUsername.toLowerCase()}
+    WHERE username = ${cleanUsername.toLowerCase()}
     LIMIT 1;
   `;
 

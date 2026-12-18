@@ -155,12 +155,12 @@ export async function runStatsBatchAndAnglesTests() {
     percent_complete: 100
   }]);
   await getDatabaseEnrichmentStats(whoisStatsSql);
-  assert.ok(whoisStatsSql.calls[0].sql.includes("domain <> 'uploaded by user'"));
+  assert.equal(whoisStatsSql.calls[0].sql.includes('uploaded by user'), false);
   assert.equal(/LOWER\s*\(\s*(?:r\.)?domain\s*\)/i.test(whoisStatsSql.calls[0].sql), false, 'Rollup stats query must avoid LOWER(domain) to preserve Index-Only Scan');
 
   const adsStatsSql = createMockSql(() => [{ total_domains: 5, total_checked: 5 }]);
   await getDatabaseMonetizationStats(adsStatsSql);
-  assert.ok(adsStatsSql.calls[0].sql.includes("domain <> 'uploaded by user'"));
+  assert.equal(adsStatsSql.calls[0].sql.includes('uploaded by user'), false);
   assert.equal(/LOWER\s*\(\s*(?:r\.)?domain\s*\)/i.test(adsStatsSql.calls[0].sql), false, 'Monetization rollup stats query must avoid LOWER(domain) to preserve Index-Only Scan');
 
   // Wave 5.8 #5: enrichment batches keep is_complete: false when full SQL batch (2/2) had 1 malformed row dropped

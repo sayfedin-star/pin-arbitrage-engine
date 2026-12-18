@@ -222,7 +222,7 @@ describe('48.2 Domains UI Deletions, Frozen + Watchlisted Icon Fix & ?search= Hy
 describe('48.3 Creator Studio Total Catalog Saves & Repins KPIs + Zero-404 APIs', () => {
   it('exposes total_catalog_saves, total_catalog_repins, has_official_domain_dossier & has_domain_dossier across Creator APIs and renders KPIs cleanly', async () => {
     const detailSql = createMockSql((q) => {
-      if (q.includes('FROM competitor_profiles WHERE LOWER(username)')) {
+      if (q.includes('FROM competitor_profiles WHERE username =')) {
         return [{ id: 19, username: 'athleticlift', display_name: 'Athletic Lift', website_url: 'https://athleticlift.com', total_pins: 1131, _ws_has_full_sweep: true, _ws_watchlist_mode: 'full_sweep' }];
       }
       if (q.includes('AS domains_json')) {

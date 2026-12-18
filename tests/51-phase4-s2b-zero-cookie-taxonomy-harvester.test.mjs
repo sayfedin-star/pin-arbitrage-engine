@@ -115,17 +115,15 @@ describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semanti
           { slug: 'mason-jar-salad', term: 'Mason Jar Salad', pin_count: 1, velocity_sum: 5, max_saves: 900 }
         ];
       }
-      if (/FROM trends_cache/i.test(q) && /cache_kind\s*=\s*'interest_taxonomy'/i.test(q)) {
+      if (/FROM pinterest_interest_taxonomy/i.test(q)) {
         const keys = Array.isArray(vals[1]) ? vals[1] : [];
         if (keys.includes('easy-lunch-ideas')) {
           return [{
-            filter_key: 'easy-lunch-ideas',
+            slug: 'easy-lunch-ideas',
+            mapped: true,
             updated_at: new Date().toISOString(),
-            payload: {
-              mapped: true,
-              ideas_pivots: [{ full_name: 'Healthy School Lunch', label: 'School' }],
-              related_interests: [{ name: 'Meal Prep Containers' }]
-            }
+            ideas_pivots: [{ full_name: 'Healthy School Lunch', label: 'School' }],
+            related_interests: [{ name: 'Meal Prep Containers' }]
           }];
         }
         return [];
@@ -179,11 +177,14 @@ describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semanti
           { id: 2, term: 'Missing Term' }
         ];
       }
-      if (/FROM trends_cache/i.test(q) && /cache_kind\s*=\s*'interest_taxonomy'/i.test(q)) {
+      if (/FROM pinterest_interest_taxonomy/i.test(q)) {
         return [{
-          filter_key: 'fresh-term',
-          updated_at: '2025-01-01T00:00:00Z', // 1+ year old, still permanently fresh for Manual (0)
-          payload: { mapped: true, interest_id: '9001', search_volume: 10000 }
+          slug: 'fresh-term',
+          mapped: true,
+          interest_id: '9001',
+          search_volume: 10000,
+          has_explicit_volume: true,
+          updated_at: '2025-01-01T00:00:00Z' // 1+ year old, still permanently fresh for Manual (0)
         }];
       }
       return [];
@@ -230,22 +231,21 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
           { id: 103, term: 'Server Glitch Term' }
         ];
       }
-      if (/INSERT INTO trends_cache/i.test(q)) {
+      if (/INSERT INTO pinterest_interest_taxonomy/i.test(q)) {
         assert.match(q, /INTERVAL '100 years'/i, 'interest_taxonomy writes must use 100-year retention');
-        assert.match(q, /ON CONFLICT\s*\(cache_kind,\s*country,\s*filter_key\)\s*DO UPDATE/i, 'interest_taxonomy writes must upsert via ON CONFLICT DO UPDATE');
-        assert.match(q, /trends_cache\.expires_at\s*>\s*NOW\(\)\s*\+\s*INTERVAL\s*'50 years'/i, 'interest_taxonomy upserts must preserve HOT-friendly expires_at');
+        assert.match(q, /ON CONFLICT\s*\(country,\s*slug\)\s*DO UPDATE/i, 'interest_taxonomy writes must upsert via ON CONFLICT DO UPDATE');
+        assert.match(q, /pinterest_interest_taxonomy\.expires_at\s*>\s*NOW\(\)\s*\+\s*INTERVAL\s*'50 years'/i, 'interest_taxonomy upserts must preserve HOT-friendly expires_at');
         if (/jsonb_to_recordset/i.test(q)) {
           const rawBatch = vals[1]?.value ?? vals[1];
           const batchRows = typeof rawBatch === 'string' ? JSON.parse(rawBatch) : rawBatch;
           for (const row of (Array.isArray(batchRows) ? batchRows : [])) {
-            cacheWrites.push({
-              slug: row.filter_key ?? row.slug,
-              payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload
-            });
+            cacheWrites.push({ slug: row.slug, payload: row });
           }
         } else {
-          const raw = vals[2]?.value ?? vals[2];
-          cacheWrites.push({ slug: vals[1], payload: typeof raw === 'string' ? JSON.parse(raw) : raw });
+          cacheWrites.push({
+            slug: vals[1],
+            payload: { mapped: vals[2], interest_id: vals[3], name: vals[4], url_name: vals[5], canonical_url: vals[6], search_volume: vals[7], has_explicit_volume: vals[8] }
+          });
         }
         return [];
       }

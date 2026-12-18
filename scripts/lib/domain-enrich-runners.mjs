@@ -16,7 +16,6 @@ import {
   canonicalExternalDomainSqlExpr,
   eligibleExternalDomainWhereSql
 } from '../../src/domain/pin-intelligence-domain.mjs';
-import { LINKLESS_DOMAIN_SENTINEL } from '../../src/domain/normalizers.mjs';
 import { parseStrictPositiveInt } from '../../src/lib/validators.mjs';
 import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../src/lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../src/lib/live-pin-sql.mjs';
@@ -172,7 +171,7 @@ export async function checkPinBackedRollupDue(sql, { workspaceId = null, folderI
       SELECT 1
       FROM ext_domains ed
       LEFT JOIN domain_intelligence_rollup dir
-        ON dir.workspace_id = ed.workspace_id AND dir.domain = ed.domain AND dir.domain <> ${LINKLESS_DOMAIN_SENTINEL}
+        ON dir.workspace_id = ed.workspace_id AND dir.domain = ed.domain
       WHERE ed.has_pin = TRUE
         AND ${ELIGIBLE_ED_DOMAIN_FRAG}
         AND (dir.domain IS NULL OR dir.refreshed_at < NOW() - INTERVAL '60 minutes')

@@ -43,14 +43,14 @@ import { DEFAULT_WORKSPACE_SETTINGS, normalizeWatchlistPinsRelatedLimit } from '
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../src/modules/workspaces/settings-store.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 
-describe('35. V6 Foundation — L0 Creator Handle Hygiene & Migration 004 Parity', () => {
-  it('matches SQL_BLOCKED_CREATOR_HANDLES 1:1 with migration 004 chk_cp_valid_creator_handle and blocks bad handles', async () => {
+describe('35. V6 Foundation — L0 Creator Handle Hygiene & 001 Schema Parity', () => {
+  it('matches SQL_BLOCKED_CREATOR_HANDLES 1:1 with 001 chk_cp_valid_creator_handle and blocks bad handles', async () => {
     assert.deepEqual([...INVALID_CREATOR_HANDLE_PREFIXES], ['preview_', '__system_']);
-    const mig004Sql = (await loadMigrationBytes('004_v6_watchlist_boards_and_studio_hygiene.sql')).toString('utf8');
-    const chkMatch = mig004Sql.match(/ADD CONSTRAINT chk_cp_valid_creator_handle CHECK[\s\S]*?NOT IN \(([\s\S]*?)\)\s*\);/);
-    assert.ok(chkMatch, '004 must define chk_cp_valid_creator_handle NOT IN list');
+    const mig001Sql = (await loadMigrationBytes('001_clean_schema.sql')).toString('utf8');
+    const chkMatch = mig001Sql.match(/CONSTRAINT chk_cp_valid_creator_handle CHECK[\s\S]*?NOT IN \(([\s\S]*?)\)\s*\)/);
+    assert.ok(chkMatch, '001 must define chk_cp_valid_creator_handle NOT IN list');
     const sqlList = [...chkMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
-    assert.deepEqual([...SQL_BLOCKED_CREATOR_HANDLES], sqlList, 'SQL_BLOCKED_CREATOR_HANDLES must match 004 1:1');
+    assert.deepEqual([...SQL_BLOCKED_CREATOR_HANDLES], sqlList, 'SQL_BLOCKED_CREATOR_HANDLES must match 001 1:1');
 
     for (const h of SQL_BLOCKED_CREATOR_HANDLES) assert.equal(RESERVED_PINTEREST_HANDLES.has(h), true);
     for (const p of RESERVED_PINTEREST_PATHS) assert.equal(RESERVED_PINTEREST_HANDLES.has(p), true);

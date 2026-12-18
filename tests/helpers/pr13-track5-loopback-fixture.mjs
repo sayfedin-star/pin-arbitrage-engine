@@ -42,7 +42,7 @@ export function buildMultiWorkspaceV6MockSql() {
     if (q.includes('WITH rollup_union AS')) {
       if (reqWid === 2) return [];
       const linklessRow = {
-        domain: 'uploaded by user', clean_domain: 'uploaded by user',
+        domain: null, clean_domain: null, is_linkless: true,
         total_pins: 5, unique_urls: 0, pins_per_url: null, active_serp_pins: 2, top3_pins: 1, top10_pins: 2,
         rank_11_50_pins: 0, displaced_pins: 0, visibility_score: 40, total_saves: 1200, avg_saves: 240, total_repins: 90,
         daily_saves_velocity: 9.2, avg_velocity: 9.2, accounts_count: 1, sample_accounts: ['organic_pinner'],
@@ -50,9 +50,9 @@ export function buildMultiWorkspaceV6MockSql() {
         total_filtered_domains: 1, external_ranked_domains: 0, global_top10_slots: 0, top5_global_slots: 0,
         baby_giants_count: 0, multi_account_domains_count: 0, global_avg_multiplier: null
       };
-      if (q.includes("AND LOWER(r.domain) = 'uploaded by user'")) return [linklessRow];
+      if (q.includes('FROM workspace_linkless_rollup wlr') && !q.includes('FROM domain_intelligence_rollup r')) return [linklessRow];
       const extRow = {
-        domain: 'bohokitchen.com', clean_domain: 'bohokitchen.com',
+        domain: 'bohokitchen.com', clean_domain: 'bohokitchen.com', is_linkless: false,
         total_pins: 22, unique_urls: 11, pins_per_url: 2.0, active_serp_pins: 8, top3_pins: 3, top10_pins: 6,
         rank_11_50_pins: 2, displaced_pins: 0, visibility_score: 120, total_saves: 8400, avg_saves: 381, total_repins: 710,
         daily_saves_velocity: 26.5, avg_velocity: 26.5, accounts_count: 2, sample_accounts: ['boho_chef'],
@@ -60,6 +60,9 @@ export function buildMultiWorkspaceV6MockSql() {
         total_filtered_domains: 2, external_ranked_domains: 1, global_top10_slots: 6, top5_global_slots: 6,
         baby_giants_count: 1, multi_account_domains_count: 1, global_avg_multiplier: 2.0
       };
+      if (!q.includes('FROM workspace_linkless_rollup wlr')) {
+        return [{ ...extRow, total_filtered_domains: 1 }];
+      }
       return [extRow, { ...linklessRow, total_filtered_domains: 2, external_ranked_domains: 1, global_top10_slots: 6, top5_global_slots: 6, baby_giants_count: 1, multi_account_domains_count: 1, global_avg_multiplier: 2.0 }];
     }
 
@@ -99,7 +102,7 @@ export function buildMultiWorkspaceV6MockSql() {
         visual_annotations: annotations65, metadata: {}
       }];
     }
-    if (q.includes('uploaded by user') && q.includes('universal_master_pins') && !q.includes('FROM keyword_folders')) {
+    if (q.includes('COALESCE(ump.is_linkless, FALSE) = TRUE') && q.includes('ump.clean_domain IS NULL') && !q.includes('FROM keyword_folders') && !q.includes('daily_save_velocity')) {
       return reqWid === 1
         ? [{ pin_id: '900000000001', title: 'Organic Upload Pin', save_count: 400, repin_count: 35, total_pins: 5, active_serp_pins: 2, total_saves: 1200 }]
         : [];
@@ -162,7 +165,7 @@ export function buildMultiWorkspaceV6MockSql() {
     if (q.includes('FROM tracked_keywords tk') && q.includes('WHERE tk.id =')) {
       return reqWid === 1 ? [{ keyword_id: 31, term: 'boho kitchen', canonical_keyword: 'boho kitchen', slug: 'boho-kitchen' }] : [];
     }
-    if (q.includes('FROM workspace_newborn_pins')) {
+    if (q.includes('FROM workspace_newborn_pins') && !q.includes('WITH raw_occurrences')) {
       return reqWid === 1
         ? [{ workspace_id: 1, folder_id: 11, pin_id: TRACK5_POPULATED_PIN_ID, stage: 'discovered', save_count: 920, repin_count: 145, daily_save_velocity: 19.5, title: 'Boho Kitchen Pendant Light', domain: 'bohokitchen.com' }]
         : [];

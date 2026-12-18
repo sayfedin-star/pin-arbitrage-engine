@@ -43,15 +43,16 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
     return cfg.allAccountIdsInput.filter((_, idx) => idx % cfg.workerTotal === cfg.workerIndex);
   }
   if (cfg.mode === 'multi_account_batch' && Array.isArray(cfg.targetAccountsInput) && cfg.targetAccountsInput.length > 0) {
+    const targetAccounts = cfg.targetAccountsInput.map((u) => String(u || '').replace(/^@+/, '').trim().toLowerCase()).filter(Boolean);
     const batchRows = await dbSql`
       WITH ordered_targets AS (
         SELECT
           cp.id,
           (ROW_NUMBER() OVER (
-            ORDER BY array_position(${cfg.targetAccountsInput}::text[], LOWER(LTRIM(BTRIM(cp.username), '@'))) ASC NULLS LAST, cp.id ASC
+            ORDER BY array_position(${targetAccounts}::text[], cp.username) ASC NULLS LAST, cp.id ASC
           ) - 1) AS row_idx
         FROM competitor_profiles cp
-        WHERE LOWER(LTRIM(BTRIM(cp.username), '@')) = ANY(${cfg.targetAccountsInput}::text[])
+        WHERE cp.username = ANY(${targetAccounts}::text[])
       )
       SELECT id FROM ordered_targets
       WHERE MOD(row_idx, ${cfg.workerTotal}) = ${cfg.workerIndex};
@@ -96,7 +97,7 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
             WHERE ww.entity_type = 'creator'
               AND (${cfg.workspaceIdInput}::int IS NULL OR ww.workspace_id = ${cfg.workspaceIdInput})
               AND ww.is_paused = FALSE
-              AND LOWER(ww.entity_key) = LOWER(cp.username)
+              AND ww.entity_key = cp.username
               AND ${watchlistCreatorActivePredicateSql(dbSql, { wwAlias: 'ww', wsAlias: 'ws' })}
           )
           OR EXISTS (
@@ -115,7 +116,7 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
               AND wctp.is_active = TRUE
               AND (
                 EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = cp.id AND fci_w.is_active = TRUE)
-                OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(cp.username))
+                OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp.username)
               )
               AND ${trackedCreatorPinWatchlistGuardSql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
           )
@@ -133,11 +134,12 @@ export async function resolveAllBatchAccountIds(dbSql, cfg, fallbackIds = []) {
     return cfg.allAccountIdsInput;
   }
   if (cfg.mode === 'multi_account_batch' && Array.isArray(cfg.targetAccountsInput) && cfg.targetAccountsInput.length > 0) {
+    const targetAccounts = cfg.targetAccountsInput.map((u) => String(u || '').replace(/^@+/, '').trim().toLowerCase()).filter(Boolean);
     const rows = await dbSql`
       SELECT cp.id
       FROM competitor_profiles cp
-      WHERE LOWER(LTRIM(BTRIM(cp.username), '@')) = ANY(${cfg.targetAccountsInput}::text[])
-      ORDER BY array_position(${cfg.targetAccountsInput}::text[], LOWER(LTRIM(BTRIM(cp.username), '@'))) ASC NULLS LAST, cp.id ASC;
+      WHERE cp.username = ANY(${targetAccounts}::text[])
+      ORDER BY array_position(${targetAccounts}::text[], cp.username) ASC NULLS LAST, cp.id ASC;
     `;
     const ids = (Array.isArray(rows) ? rows : []).map((r) => Number(r.id)).filter((id) => Number.isInteger(id) && id > 0);
     if (ids.length > 0) return ids;

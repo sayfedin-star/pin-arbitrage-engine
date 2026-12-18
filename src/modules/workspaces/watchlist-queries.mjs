@@ -190,7 +190,7 @@ async function queryCreatorWatchedDomainBridge(sql, wid, rawRows, { cleanType, l
 
   if (needsFullDomainLookup) {
     const domRows = await sql`
-      SELECT LOWER(TRIM(entity_key)) AS domain
+      SELECT entity_key AS domain
       FROM workspace_watchlist
       WHERE workspace_id = ${wid}
         AND entity_type = 'domain'
@@ -206,10 +206,9 @@ async function queryCreatorWatchedDomainBridge(sql, wid, rawRows, { cleanType, l
     return { watchedDomainSet, wsOwnerDomainsByCreator, pinnedDomainsByCreator };
   }
 
-  const uniqCreators = Array.from(new Set(creatorRows.map((r) => String(r.entity_key).trim().toLowerCase()).filter(Boolean)));
+  const uniqCreators = Array.from(new Set(creatorRows.map((r) => String(r.entity_key).replace(/^@+/, '').trim().toLowerCase()).filter(Boolean)));
   const uniqCompIds = Array.from(new Set(creatorRows.map((r) => Number(r.competitor_id)).filter((id) => Number.isInteger(id) && id > 0)));
   const watchedDomains = Array.from(watchedDomainSet).sort();
-  const watchedWithWww = Array.from(new Set(watchedDomains.flatMap((d) => [d, `www.${d}`])));
 
   const [ownerCacheRows, pinMatchRows] = await Promise.all([
     sql`
@@ -224,17 +223,17 @@ async function queryCreatorWatchedDomainBridge(sql, wid, rawRows, { cleanType, l
     sql`
       SELECT DISTINCT
         LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) AS creator_key,
-        REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') AS domain
+        ump.clean_domain AS domain
       FROM universal_master_pins ump
       WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ANY(${uniqCreators}::text[])
         AND ${liveMasterPinPredicateSql(sql, 'ump')}
         AND ump.clean_domain IS NOT NULL
         AND ump.clean_domain <> ''
-        AND LOWER(BTRIM(ump.clean_domain)) = ANY(${watchedWithWww}::text[])
+        AND ump.clean_domain = ANY(${watchedDomains}::text[])
       UNION
       SELECT DISTINCT
-        LOWER(cp_b.username) AS creator_key,
-        REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') AS domain
+        cp_b.username AS creator_key,
+        ump.clean_domain AS domain
       FROM competitor_board_pins cbp
       JOIN competitor_profiles cp_b ON cp_b.id = cbp.competitor_id
       JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
@@ -243,7 +242,7 @@ async function queryCreatorWatchedDomainBridge(sql, wid, rawRows, { cleanType, l
         AND ${liveMasterPinPredicateSql(sql, 'ump')}
         AND ump.clean_domain IS NOT NULL
         AND ump.clean_domain <> ''
-        AND LOWER(BTRIM(ump.clean_domain)) = ANY(${watchedWithWww}::text[]);
+        AND ump.clean_domain = ANY(${watchedDomains}::text[]);
     `
   ]);
 
@@ -294,7 +293,7 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         JOIN watched_page wp_cb
           ON wp_cb.entity_type = 'creator'
          AND wp_cb.sweep_mode = 'full_sweep'
-         AND LOWER(cp_cb.username) = LOWER(wp_cb.entity_key)
+         AND cp_cb.username = wp_cb.entity_key
         GROUP BY cb.competitor_id
       )
       SELECT
@@ -341,7 +340,7 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         df.age_years AS domain_age_years
       FROM watched_page w
       LEFT JOIN competitor_profiles cp
-        ON w.entity_type = 'creator' AND LOWER(cp.username) = LOWER(w.entity_key)
+        ON w.entity_type = 'creator' AND cp.username = w.entity_key
       LEFT JOIN creator_board_counts cbc
         ON cbc.competitor_id = cp.id
       LEFT JOIN universal_master_pins ump

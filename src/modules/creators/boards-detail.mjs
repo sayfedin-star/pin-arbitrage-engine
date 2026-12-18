@@ -43,8 +43,8 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
   let competitorId = null;
   let hasFullSweep = options?.hasFullSweep === true;
   const profRows = wid !== null && typeof options?.hasFullSweep !== 'boolean'
-    ? await sql`SELECT cp.id, cp.username, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`
-    : await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+    ? await sql`SELECT cp.id, cp.username, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.username = ${cleanUsername} LIMIT 1;`
+    : await sql`SELECT id, username FROM competitor_profiles WHERE username = ${cleanUsername} LIMIT 1;`;
   const c = Array.isArray(profRows) ? profRows[0] : null;
   if (c?.id) competitorId = c.id;
   if (wid !== null && typeof options?.hasFullSweep !== 'boolean') {

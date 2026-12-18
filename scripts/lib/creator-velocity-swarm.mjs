@@ -69,7 +69,7 @@ export async function runSingleAccountSwarm(
     const [row] = await targetSql`
       SELECT id, username
       FROM competitor_profiles
-      WHERE LOWER(LTRIM(BTRIM(username), '@')) = LOWER(${targetAccount})
+      WHERE username = ${String(targetAccount || '').replace(/^@+/, '').trim().toLowerCase()}
       LIMIT 1;
     `;
     if (!row) {

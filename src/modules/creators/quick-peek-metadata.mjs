@@ -67,7 +67,7 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
   if (!admission?.is_enrolled_competitor && typeof sql === 'function' && handle) {
     try {
       const [gProfRows, nbRows] = await Promise.all([
-        sql`SELECT * FROM competitor_profiles WHERE LOWER(username) = ${handle} LIMIT 1;`,
+        sql`SELECT * FROM competitor_profiles WHERE username = ${handle} LIMIT 1;`,
         sql`
           SELECT payload
           FROM trends_cache

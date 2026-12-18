@@ -221,9 +221,8 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
         ump.delta_saves_24h, ump.delta_repins_24h,
         ${anchorExprSql},
         CASE
-          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(BTRIM(ump.clean_domain))
-          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
-          ELSE NULL
+          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN ump.clean_domain
+          ELSE NULL::text
         END AS resolved_domain
       FROM base_serp_and_tracked b
       JOIN universal_master_pins ump ON ump.pin_id = b.pin_id

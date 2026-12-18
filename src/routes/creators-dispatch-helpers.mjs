@@ -273,7 +273,7 @@ export async function assertFullSweepOrUpgrade(sql, {
               AND fci.workspace_id = ${wid}
               AND (${fid}::int IS NULL OR fci.folder_id = ${fid})
               AND (${fid}::int IS NOT NULL OR fci.is_active = TRUE)
-              AND LOWER(cp.username) = ANY(${sortedCampUsers}::text[]);
+              AND cp.username = ANY(${sortedCampUsers}::text[]);
           `;
         }
 

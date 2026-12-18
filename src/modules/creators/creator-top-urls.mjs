@@ -19,6 +19,7 @@ import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
+import { CREATOR_PLACEHOLDER_HANDLES } from './creator-verified-domains-sql.mjs';
 import {
   resolveCreatorPrimaryDomain,
   getTopDestinationUrlPins
@@ -113,7 +114,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
               AND ump.clean_domain <> ''
               AND ump.clean_domain = ANY(${verifiedDomains}::text[])
               AND (
-                LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
+                LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[])
                 OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${brandPreviewAliases}::text[])
               )
             )
@@ -134,10 +135,11 @@ export async function getTopDestinationUrls(sql, competitorId, {
         AND ump.clean_domain <> ''
         AND ump.clean_domain = ANY(${verifiedDomains}::text[])
         AND ${visiblePinFilterSql}
-        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${cleanUsername})
+        AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[]))
+        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) <> ${cleanUsername}
         AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${brandPreviewAliases}::text[]))
         AND COALESCE(ump.destination_url, '') <> ''
-        AND NOT (LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+        AND NOT (COALESCE(ump.clean_domain, '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         AND NOT EXISTS (SELECT 1 FROM direct_creator_pins_raw dcp_ex WHERE dcp_ex.pin_id = ump.pin_id)
     ),
     all_url_pin_ids AS (
@@ -186,7 +188,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         CASE WHEN ${activeScope} = 'external' THEN 'external'::text ELSE 'official'::text END AS attribution_source,
         COALESCE(dcp.destination_url, '') AS destination_url,
         COALESCE(
-          NULLIF(LOWER(BTRIM(dcp.clean_domain)), ''),
+          NULLIF(dcp.clean_domain, ''),
           NULLIF(LOWER(BTRIM(dcp.domain)), ''),
           REGEXP_REPLACE(LOWER(COALESCE(dcp.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')
         ) AS link_domain,
@@ -200,22 +202,22 @@ export async function getTopDestinationUrls(sql, competitorId, {
         AND COALESCE(dcp.destination_url, '') <> ''
         AND NOT (
           COALESCE(
-            NULLIF(LOWER(BTRIM(dcp.clean_domain)), ''),
+            NULLIF(dcp.clean_domain, ''),
             REGEXP_REPLACE(LOWER(COALESCE(dcp.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')
           ) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
         )
         AND (
           ${hasVerifiedDomains} = FALSE
           OR ${activeScope} IN ('ecosystem', 'all')
-          OR (${activeScope} = 'official' AND COALESCE(NULLIF(LOWER(BTRIM(dcp.clean_domain)), ''), REGEXP_REPLACE(LOWER(COALESCE(dcp.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')) = ANY(${verifiedDomains}::text[]))
-          OR (${activeScope} = 'external' AND NOT (COALESCE(NULLIF(LOWER(BTRIM(dcp.clean_domain)), ''), REGEXP_REPLACE(LOWER(COALESCE(dcp.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')) = ANY(${verifiedDomains}::text[])))
+          OR (${activeScope} = 'official' AND COALESCE(NULLIF(dcp.clean_domain, ''), REGEXP_REPLACE(LOWER(COALESCE(dcp.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')) = ANY(${verifiedDomains}::text[]))
+          OR (${activeScope} = 'external' AND NOT (COALESCE(NULLIF(dcp.clean_domain, ''), REGEXP_REPLACE(LOWER(COALESCE(dcp.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')) = ANY(${verifiedDomains}::text[])))
         )
       UNION ALL
       SELECT
         ump.pin_id,
         'curator'::text AS attribution_source,
         COALESCE(ump.destination_url, '') AS destination_url,
-        COALESCE(NULLIF(LOWER(BTRIM(ump.clean_domain)), ''), NULLIF(LOWER(BTRIM(ump.domain)), ''), '') AS link_domain,
+        COALESCE(NULLIF(ump.clean_domain, ''), NULLIF(LOWER(BTRIM(ump.domain)), ''), '') AS link_domain,
         COALESCE(ump.save_count, 0) AS save_count,
         COALESCE(ump.repin_count, 0) AS repin_count,
         COALESCE(ump.delta_saves_24h, ump.daily_save_velocity)::double precision AS velocity_24h,
@@ -304,7 +306,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         FROM public.workspace_watchlist ww
         WHERE ww.workspace_id = ${wid}
           AND ww.entity_type = 'domain'
-          AND LOWER(ww.entity_key) = LOWER(BTRIM(COALESCE(pu.domain, '')))
+          AND ww.entity_key = LOWER(BTRIM(COALESCE(pu.domain, '')))
       ) AS is_domain_watchlisted,
       COALESCE(rk.ranked_keywords, '[]'::jsonb) AS ranked_keywords
     FROM paged_urls pu

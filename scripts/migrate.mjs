@@ -27,6 +27,7 @@ import {
   isV6CleanSlateSchemaPresent,
   runCleanSlateRetirementCleanup
 } from './lib/migrate-cleanup.mjs';
+import { MIGRATION_CLIENT_OPTIONS, ensureDatabaseJitOff } from './lib/migrate-jit.mjs';
 
 export { splitSqlStatements, calculateChecksum, validateMigrationContent, getMigrationFiles, parseCliArgs };
 
@@ -40,16 +41,6 @@ if (!isTestRuntime && typeof process.loadEnvFile === 'function') {
 }
 
 export const MIGRATION_ADVISORY_LOCK_ID = 706165027;
-
-const MIGRATION_CLIENT_OPTIONS = Object.freeze({
-  max: 1,
-  max_lifetime: false,
-  applicationName: 'pae-migrate',
-  connection: {
-    statement_timeout: 300000,
-    lock_timeout: 30000
-  }
-});
 
 async function ensureSchemaMigrationsTable(sql) {
   await sql`
@@ -319,6 +310,7 @@ export async function runMigrations({
     }
 
     const results = { applied: 0, skipped: 0, total: targetFiles.length, details: [] };
+    let jitOffAttempted = false;
     for (const mig of targetFiles) {
       if (isBeyondCap(mig.version)) {
         console.log(`  [-] Reached target cap ${upToVersion}. Halting migrations.`);
@@ -338,6 +330,11 @@ export async function runMigrations({
         results.skipped++;
         results.details.push({ version: mig.version, status: 'skipped' });
         continue;
+      }
+
+      if (!dryRun && !jitOffAttempted) {
+        jitOffAttempted = true;
+        await ensureDatabaseJitOff(activeSql);
       }
 
       if (cachedV6SchemaPresent === false && isCleanSlateBaselineMigration(mig)) {

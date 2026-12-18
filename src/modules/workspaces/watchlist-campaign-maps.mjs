@@ -31,7 +31,7 @@ export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
     const ek = String(r?.entity_key || '').trim();
     if (!ek) continue;
     if (et === 'pin') pinIds.push(ek);
-    else if (et === 'creator') creatorKeys.push(ek.toLowerCase());
+    else if (et === 'creator') creatorKeys.push(ek.replace(/^@+/, '').toLowerCase());
     else if (et === 'domain') domainKeys.push(ek.toLowerCase());
     const fid = Number(r?.added_from_folder_id);
     if (Number.isInteger(fid) && fid > 0) originFolderIds.add(fid);
@@ -89,7 +89,7 @@ export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
     uniqCreators.length > 0
       ? sql`
           SELECT DISTINCT
-            LOWER(LTRIM(BTRIM(cp.username), '@')) AS creator_key,
+            cp.username AS creator_key,
             kf.id AS folder_id,
             kf.name AS folder_name,
             kf.color AS folder_color,
@@ -99,7 +99,7 @@ export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
           JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           WHERE fci.workspace_id = ${wid}
             AND fci.is_active = TRUE
-            AND LOWER(LTRIM(BTRIM(cp.username), '@')) = ANY(${uniqCreators}::text[])
+            AND cp.username = ANY(${uniqCreators}::text[])
           ORDER BY creator_key ASC, kf.id ASC;
         `
       : Promise.resolve([]),

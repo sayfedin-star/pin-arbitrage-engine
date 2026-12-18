@@ -87,7 +87,10 @@ export function buildTaxonomyEntrySummary(slug, payload = null, updatedAt = null
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { ...empty, taxonomy_status: 'pending' };
   if (payload.mapped === false) return { ...empty, taxonomy_status: 'unmapped' };
 
-  const links = normalizeTaxonomyBreadcrumbLinks(payload.seo_breadcrumb_links, payload.seo_breadcrumbs);
+  const primaryCrumbs = (Array.isArray(payload.seo_breadcrumb_links) && payload.seo_breadcrumb_links.length > 0)
+    ? payload.seo_breadcrumb_links
+    : payload.breadcrumbs;
+  const links = normalizeTaxonomyBreadcrumbLinks(primaryCrumbs, payload.seo_breadcrumbs);
   const rawVol = payload.search_volume !== undefined ? payload.search_volume : payload.internal_search_count;
   const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0)
     ? Math.round(Number(rawVol))
@@ -165,13 +168,17 @@ export function buildEffectiveVelocityExprSql(sql) {
 }
 
 export function leanTaxonomyPayloadSql(sql) {
-  return sql`CASE WHEN tc.payload IS NULL THEN NULL ELSE jsonb_build_object(
-    'mapped', tc.payload->'mapped', 'interest_id', COALESCE(tc.payload->'interest_id', tc.payload->'id'),
-    'id', tc.payload->'id', 'name', COALESCE(tc.payload->'name', tc.payload->'key'),
-    'key', tc.payload->'key', 'url_name', tc.payload->'url_name',
-    'search_volume', tc.payload->'search_volume', 'internal_search_count', tc.payload->'internal_search_count',
-    'has_explicit_volume', tc.payload->'has_explicit_volume', 'canonical_url', tc.payload->'canonical_url',
-    'seo_breadcrumbs', tc.payload->'seo_breadcrumbs', 'seo_breadcrumb_links', tc.payload->'seo_breadcrumb_links'
+  return sql`CASE WHEN pit.slug IS NULL THEN NULL ELSE jsonb_build_object(
+    'mapped', pit.mapped,
+    'interest_id', pit.interest_id,
+    'id', pit.interest_id,
+    'name', pit.name,
+    'key', pit.name,
+    'url_name', pit.url_name,
+    'search_volume', pit.search_volume,
+    'has_explicit_volume', pit.has_explicit_volume,
+    'canonical_url', pit.canonical_url,
+    'breadcrumbs', pit.breadcrumbs
   ) END`;
 }
 

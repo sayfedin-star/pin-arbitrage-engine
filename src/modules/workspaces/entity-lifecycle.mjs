@@ -47,7 +47,7 @@ function creatorReferencedByActiveDiscoverySurfaceSql(tx, cpAlias = 'cp') {
       EXISTS (
         SELECT 1 FROM universal_master_pins ump_act
         JOIN keyword_serp_positions ksp_act ON ksp_act.pin_id = ump_act.pin_id
-        WHERE ${umpExpr} = LOWER(${userCol})
+        WHERE ${umpExpr} = ${userCol}
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip_act
             WHERE kip_act.workspace_id = ksp_act.workspace_id
@@ -65,17 +65,17 @@ function creatorReferencedByActiveDiscoverySurfaceSql(tx, cpAlias = 'cp') {
       OR EXISTS (
         SELECT 1 FROM universal_master_pins ump_act
         JOIN campaign_tracked_pins ctp_act ON ctp_act.pin_id = ump_act.pin_id
-        WHERE ${umpExpr} = LOWER(${userCol}) AND ctp_act.is_active = TRUE
+        WHERE ${umpExpr} = ${userCol} AND ctp_act.is_active = TRUE
       )
       OR EXISTS (
         SELECT 1 FROM universal_master_pins ump_act
         JOIN workspace_newborn_pins wnp_act ON wnp_act.pin_id = ump_act.pin_id
-        WHERE ${umpExpr} = LOWER(${userCol}) AND COALESCE(wnp_act.stage, '') <> 'discarded'
+        WHERE ${umpExpr} = ${userCol} AND COALESCE(wnp_act.stage, '') <> 'discarded'
       )
       OR EXISTS (
         SELECT 1 FROM universal_master_pins ump_act
-        JOIN workspace_watchlist ww_pin_act ON ww_pin_act.entity_type = 'pin' AND LOWER(ww_pin_act.entity_key) = LOWER(ump_act.pin_id)
-        WHERE ${umpExpr} = LOWER(${userCol})
+        JOIN workspace_watchlist ww_pin_act ON ww_pin_act.entity_type = 'pin' AND ww_pin_act.entity_key = ump_act.pin_id
+        WHERE ${umpExpr} = ${userCol}
       )
     )`;
   });
@@ -225,7 +225,7 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
     SELECT cp.id FROM competitor_profiles cp
     WHERE cp.id = ANY(${cleanIds}::int[])
       AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE)
-      AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
+      AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND ww.entity_key = cp.username)
       AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id AND wctp.is_active = TRUE)
       AND NOT ${creatorReferencedByActiveDiscoverySurfaceSql(tx, 'cp')}
     ORDER BY cp.id ASC;
@@ -333,7 +333,7 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
       SELECT DISTINCT cp.id
       FROM competitor_profiles cp
       JOIN workspace_watchlist ww
-        ON ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
+        ON ww.entity_type = 'creator' AND ww.entity_key = cp.username
       WHERE ww.workspace_id = ${wid}
       UNION
       SELECT DISTINCT wctp.competitor_id AS id
@@ -350,7 +350,7 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
       JOIN cluster_seeds cs ON cs.pin_id = csp.pin_id WHERE csp.workspace_id = ${wid}
       UNION
       SELECT DISTINCT cs.pin_id AS pin_id FROM workspace_watchlist ww
-      JOIN cluster_seeds cs ON LOWER(cs.pin_id) = LOWER(ww.entity_key)
+      JOIN cluster_seeds cs ON cs.pin_id = ww.entity_key
       WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND (ww.is_paused = FALSE OR ww.last_swept_at IS NOT NULL)
       UNION
       SELECT DISTINCT ctp.pin_id AS pin_id FROM campaign_tracked_pins ctp

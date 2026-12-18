@@ -2,11 +2,12 @@
  * Pure L0 Taxonomy Tree Engine (`src/domain/taxonomy-tree.mjs`)
  *
  * Layer-0 pure leaf (imports ONLY `./interest-slug.mjs`, `./normalizers.mjs`,
- * `./wire-sanitizer.mjs`; zero upward imports, zero DB/HTTP I/O, `< 280 LOC`).
+ * `./taxonomy-diet.mjs`, `./wire-sanitizer.mjs`; zero upward imports, zero DB/HTTP I/O).
  */
 
 import { slugifyInterestTerm } from './interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from './normalizers.mjs';
+import { unpackCompactBreadcrumbs } from './taxonomy-diet.mjs';
 import { sanitizeHttpUrl } from './wire-sanitizer.mjs';
 
 export const STANDALONE_TREE_KEY = '__standalone__';
@@ -14,14 +15,6 @@ export const STANDALONE_TREE_KEY = '__standalone__';
 const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
 const NUMERIC_ID_RE = /^[1-9]\d{0,29}$/;
 const round1 = (n) => Math.round(n * 10) / 10;
-
-function parseRawList(raw) {
-  if (Array.isArray(raw)) return raw;
-  if (typeof raw === 'string' && raw.trim()) {
-    try { const p = JSON.parse(raw); return Array.isArray(p) ? p : []; } catch (_) { return []; }
-  }
-  return [];
-}
 
 function buildIdeaUrl(rawUrl, fallbackName, fallbackId) {
   const cleaned = rawUrl ? sanitizeHttpUrl(toSafePrimitiveString(rawUrl), { pinterestBase: true }) : '';
@@ -35,33 +28,8 @@ function buildIdeaUrl(rawUrl, fallbackName, fallbackId) {
     : `https://www.pinterest.com/ideas/${segSlug}/`;
 }
 
-function parseBreadcrumbArray(items) {
-  const out = [];
-  const seen = new Set();
-  for (const item of items) {
-    let rawName = '';
-    let rawUrl = '';
-    let rawId = '';
-    if (typeof item === 'string') rawName = item;
-    else if (item && typeof item === 'object' && !Array.isArray(item)) {
-      rawName = toSafePrimitiveString(item.name || item.label || item.title || item.value || '');
-      rawUrl = toSafePrimitiveString(item.url || item.idea_url || item.href || item.link || '');
-      rawId = toSafePrimitiveString(item.id || item.interest_id || '').trim();
-    } else continue;
-    const name = decodeHtmlEntities(rawName).trim();
-    if (!name || /^\[object\s+object\]$/i.test(name)) continue;
-    const key = name.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const id = rawId && rawId !== '0' ? rawId : null;
-    out.push({ name, url: buildIdeaUrl(rawUrl, name, id), id });
-  }
-  return out;
-}
-
 export function normalizeTaxonomyBreadcrumbLinks(rawLinks = [], rawBreadcrumbs = []) {
-  const primary = parseBreadcrumbArray(parseRawList(rawLinks));
-  return primary.length > 0 ? primary : parseBreadcrumbArray(parseRawList(rawBreadcrumbs));
+  return unpackCompactBreadcrumbs(rawLinks, rawBreadcrumbs, { decode: true }).seo_breadcrumb_links;
 }
 
 export function classifyInterestHierarchy({

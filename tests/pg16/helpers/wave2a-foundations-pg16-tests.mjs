@@ -132,7 +132,8 @@ export async function runWave2aFoundationsPg16Tests(sql) {
     await tx`UPDATE public.candidate_graph_nodes SET extracted_at = NOW() - INTERVAL '30 seconds' WHERE seed_pin_id = ${seedId} AND candidate_pin_id = ${candId};`;
     await tx`UPDATE public.competitor_profiles SET last_synced_at = NOW() - INTERVAL '30 seconds', updated_at = NOW() - INTERVAL '30 seconds' WHERE id = ${cpRow.id};`;
     await tx`UPDATE public.domain_facts SET whois_checked_at = NOW() - INTERVAL '30 seconds', ads_checked_at = NOW() - INTERVAL '30 seconds', updated_at = NOW() - INTERVAL '30 seconds' WHERE domain = ${domain};`;
-    await tx`UPDATE public.trends_cache SET updated_at = NOW() - INTERVAL '30 seconds' WHERE filter_key IN ('w2a-food', 'wave2a-sourdough', 'wave2a-herb-butter');`;
+    await tx`UPDATE public.trends_cache SET updated_at = NOW() - INTERVAL '30 seconds' WHERE filter_key = 'w2a-food';`;
+    await tx`UPDATE public.pinterest_interest_taxonomy SET updated_at = NOW() - INTERVAL '30 seconds' WHERE slug IN ('wave2a-sourdough', 'wave2a-herb-butter');`;
 
     const snapState = async () => ({
       u: (await tx`SELECT ctid::text AS ctid, last_scraped_at::text AS ts FROM public.universal_master_pins WHERE pin_id = ${pinId};`)[0],
@@ -142,7 +143,8 @@ export async function runWave2aFoundationsPg16Tests(sql) {
       c: (await tx`SELECT ctid::text AS ctid, last_synced_at::text AS ts FROM public.competitor_profiles WHERE id = ${cpRow.id};`)[0],
       cs: (await tx`SELECT ctid::text AS ctid FROM public.competitor_history_snapshots WHERE competitor_id = ${cpRow.id};`)[0],
       df: (await tx`SELECT ctid::text AS ctid, whois_checked_at::text AS wts, ads_checked_at::text AS ats FROM public.domain_facts WHERE domain = ${domain};`)[0],
-      tc: await tx`SELECT filter_key, ctid::text AS ctid, updated_at::text AS ts, expires_at::text AS exp FROM public.trends_cache WHERE filter_key IN ('w2a-food', 'wave2a-sourdough', 'wave2a-herb-butter') ORDER BY filter_key ASC;`
+      tc: await tx`SELECT filter_key, ctid::text AS ctid, updated_at::text AS ts, expires_at::text AS exp FROM public.trends_cache WHERE filter_key = 'w2a-food' ORDER BY filter_key ASC;`,
+      pit: await tx`SELECT slug, ctid::text AS ctid, updated_at::text AS ts, expires_at::text AS exp FROM public.pinterest_interest_taxonomy WHERE slug IN ('wave2a-sourdough', 'wave2a-herb-butter') ORDER BY slug ASC;`
     });
     const beforeBurst = await snapState();
 
@@ -192,15 +194,16 @@ export async function runWave2aFoundationsPg16Tests(sql) {
 
     assert.equal((await probeTaxonomyDue(tx, { workspaceId: ws.id, folderId: folder.id })).has_due, false);
     await tx`UPDATE public.trends_cache SET updated_at = NOW() - INTERVAL '20 minutes' WHERE filter_key = 'w2a-food';`;
-    await tx`UPDATE public.trends_cache SET updated_at = NOW() - INTERVAL '10 days' WHERE filter_key = 'wave2a-sourdough';`;
-    await tx`UPDATE public.trends_cache SET updated_at = NOW() - INTERVAL '70 days' WHERE filter_key = 'wave2a-herb-butter';`;
+    await tx`UPDATE public.pinterest_interest_taxonomy SET updated_at = NOW() - INTERVAL '10 days' WHERE slug = 'wave2a-sourdough';`;
+    await tx`UPDATE public.pinterest_interest_taxonomy SET updated_at = NOW() - INTERVAL '70 days' WHERE slug = 'wave2a-herb-butter';`;
     assert.equal((await probeTaxonomyDue(tx, { workspaceId: ws.id, folderId: folder.id })).has_due, true);
     await setTrendsCacheEntry(tx, { cacheKind: 'growing_trends', country: 'US', filterKey: 'w2a-food', payload: { items: ['loaf'] }, ttlSeconds: 21600 });
     await setInterestTaxonomyCacheEntry(tx, 'wave2a-sourdough', { mapped: true, interest_id: '9101', name: 'Wave2A Sourdough', search_volume: 50000 });
     await setInterestTaxonomyCacheBatch(tx, [{ slug: 'wave2a-herb-butter', payload: { mapped: true, interest_id: '9102', name: 'Wave2A Herb Butter', search_volume: 20000 } }]);
-    const tcAdv = await tx`SELECT filter_key, (updated_at = NOW()) AS u_now, expires_at::text AS exp FROM public.trends_cache WHERE filter_key IN ('w2a-food', 'wave2a-sourdough', 'wave2a-herb-butter') ORDER BY filter_key ASC;`;
-    assert.deepEqual(tcAdv.map((r) => r.u_now), [true, true, true]);
-    assert.equal(tcAdv.find((r) => r.filter_key === 'wave2a-sourdough').exp, beforeBurst.tc.find((r) => r.filter_key === 'wave2a-sourdough').exp);
+    const tcAdv = await tx`SELECT filter_key, (updated_at = NOW()) AS u_now FROM public.trends_cache WHERE filter_key = 'w2a-food';`;
+    const pitAdv = await tx`SELECT slug, (updated_at = NOW()) AS u_now, expires_at::text AS exp FROM public.pinterest_interest_taxonomy WHERE slug IN ('wave2a-sourdough', 'wave2a-herb-butter') ORDER BY slug ASC;`;
+    assert.deepEqual([tcAdv[0]?.u_now, ...pitAdv.map((r) => r.u_now)], [true, true, true]);
+    assert.equal(pitAdv.find((r) => r.slug === 'wave2a-sourdough').exp, beforeBurst.pit.find((r) => r.slug === 'wave2a-sourdough').exp);
     assert.equal((await probeTaxonomyDue(tx, { workspaceId: ws.id, folderId: folder.id })).has_due, false);
   });
 

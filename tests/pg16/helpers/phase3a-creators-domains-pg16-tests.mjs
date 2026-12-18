@@ -71,7 +71,7 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
        JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS triggers,
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migrations;
   `;
-  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [38, 0, 4, 3, CANONICAL_V6_MIGRATIONS.length], `Sacred schema lock: 38/0/4/3/${CANONICAL_V6_MIGRATIONS.length}`);
+  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [40, 0, 4, 3, CANONICAL_V6_MIGRATIONS.length], `Sacred schema lock: 40/0/4/3/${CANONICAL_V6_MIGRATIONS.length}`);
 
   // A. Bidirectional Verified Domain Ownership (1->N) & @amazon Second-Order Guard on PG16
   await withRolledBackTx(sql, async (tx) => {

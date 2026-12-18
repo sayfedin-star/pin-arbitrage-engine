@@ -206,17 +206,20 @@ export async function searchMultiEntityAutocomplete(sql, {
         url: `/campaigns/${encodeURIComponent(String(r.id))}`
       }));
 
-      const domains = (domRows || []).map((r) => ({
-        type: 'domain',
-        domain: r.domain,
-        total_pins: Number(r.total_pins || 0),
-        active_serp_pins: Number(r.active_serp_pins || 0),
-        total_saves: Number(r.total_saves || 0),
-        avg_velocity: normalizeRollupVelocity(r.avg_velocity),
-        ad_network: r.ad_network || 'unchecked',
-        age_years: r.age_years != null ? Number(r.age_years) : null,
-        url: `/domains/${encodeURIComponent(String(r.domain))}`
-      }));
+      const domains = (domRows || []).map((r) => {
+        const displayDomain = r.is_linkless === true ? 'uploaded by user' : r.domain;
+        return {
+          type: 'domain',
+          domain: displayDomain,
+          total_pins: Number(r.total_pins || 0),
+          active_serp_pins: Number(r.active_serp_pins || 0),
+          total_saves: Number(r.total_saves || 0),
+          avg_velocity: normalizeRollupVelocity(r.avg_velocity),
+          ad_network: r.ad_network || 'unchecked',
+          age_years: r.age_years != null ? Number(r.age_years) : null,
+          url: `/domains/${encodeURIComponent(String(displayDomain))}`
+        };
+      });
 
       const pins = (pinRows || []).map((r) => {
         const pinId = String(r.pin_id);

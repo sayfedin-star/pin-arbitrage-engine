@@ -27,14 +27,14 @@ import {
 } from './creator-verified-domains-sql.mjs';
 
 async function queryCreatorProfileRow(sql, { byId, value, wid }) {
-  const targetFilterSql = byId ? sql`id = ${value}` : sql`LOWER(username) = ${value}`;
+  const targetFilterSql = byId ? sql`id = ${value}` : sql`username = ${value}`;
   if (wid === null) {
     const [row] = await sql`SELECT * FROM competitor_profiles WHERE ${targetFilterSql} LIMIT 1;`;
     return row || null;
   }
   const watchMatchSql = byId
-    ? sql`LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1)`
-    : sql`LOWER(ww.entity_key) = ${value}`;
+    ? sql`ww.entity_key = (SELECT t.username FROM target t LIMIT 1)`
+    : sql`ww.entity_key = ${value}`;
   const fullSweepExistsSql = sql`EXISTS (
     SELECT 1 FROM folder_competitor_items fci_fs
     WHERE fci_fs.workspace_id = ${wid}

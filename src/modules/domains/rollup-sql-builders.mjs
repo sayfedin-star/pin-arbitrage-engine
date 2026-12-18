@@ -31,10 +31,11 @@ import {
   sqlFrag,
   execComposedSql,
   normalizeDomainType,
+  sqlLikeMatchesLinkless,
   buildWorkspaceScopedRawOccurrencesSql
 } from './rollup-workspace-scope.mjs';
 
-export { sqlFrag, execComposedSql, normalizeDomainType };
+export { sqlFrag, execComposedSql, normalizeDomainType, sqlLikeMatchesLinkless };
 
 const FPD_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('fpd.domain')]);
 const WW_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ww.entity_key')]);
@@ -58,7 +59,7 @@ export function buildDomainAdWhereSql({
       ${adNetwork} = 'all'
       OR (
         ${adNetwork} = 'switched'
-        AND LOWER(${a}.domain) <> 'uploaded by user'
+        AND COALESCE(${a}.is_linkless, FALSE) = FALSE
         AND df.ad_switched_at IS NOT NULL
         AND df.previous_ad_network IS NOT NULL
         AND df.ad_network IS NOT NULL
@@ -66,8 +67,8 @@ export function buildDomainAdWhereSql({
         AND LOWER(df.previous_ad_network) NOT IN ${INVALID_AD_SWITCH_STATUSES_SQL}
         AND LOWER(df.ad_network) NOT IN ${INVALID_AD_SWITCH_STATUSES_SQL}
       )
-      OR (${adNetwork} = 'unchecked' AND LOWER(${a}.domain) <> 'uploaded by user' AND (df.ad_network IS NULL OR df.ad_network = 'unchecked'))
-      OR (LOWER(${a}.domain) <> 'uploaded by user' AND df.ad_network = ${adNetwork})
+      OR (${adNetwork} = 'unchecked' AND COALESCE(${a}.is_linkless, FALSE) = FALSE AND (df.ad_network IS NULL OR df.ad_network = 'unchecked'))
+      OR (COALESCE(${a}.is_linkless, FALSE) = FALSE AND df.ad_network = ${adNetwork})
     )
   `;
 }
@@ -87,9 +88,11 @@ export function buildZeroPinExplicitDomainsUnionSql({
 }) {
   const cleanType = normalizeDomainType(domainType);
   if (!wid || cleanType === 'linkless') return sqlFrag``;
-  const normalizedAllowed = Array.isArray(allowedDomains)
-    ? Array.from(new Set(allowedDomains.map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, '')).filter(Boolean)))
+  const rawAllowed = Array.isArray(allowedDomains)
+    ? allowedDomains.map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, '')).filter(Boolean)
     : [];
+  const normalizedAllowed = Array.from(new Set(rawAllowed.filter((d) => d !== 'uploaded by user')));
+  if (rawAllowed.length > 0 && normalizedAllowed.length === 0) return sqlFrag``;
   const allowedFilterSql = normalizedAllowed.length > 0
     ? sqlFrag`AND wp.domain = ANY(${normalizedAllowed}::text[])`
     : sqlFrag``;
@@ -112,14 +115,14 @@ export function buildZeroPinExplicitDomainsUnionSql({
 
   const isRollup = mode === 'rollup';
   const headColsSql = isRollup
-    ? sqlFrag`${wid}::int AS workspace_id, wp.domain,`
-    : sqlFrag`wp.domain AS domain,`;
+    ? sqlFrag`${wid}::int AS workspace_id, wp.domain, FALSE AS is_linkless,`
+    : sqlFrag`wp.domain AS domain, FALSE AS is_linkless,`;
   const tailColsSql = isRollup
-    ? sqlFrag`'[]'::jsonb AS sample_accounts, 0::numeric AS decay_rate_pct`
-    : sqlFrag`ARRAY[]::text[] AS sample_accounts`;
+    ? sqlFrag`'[]'::jsonb AS sample_accounts, 0::numeric AS decay_rate_pct, 0::int AS unique_keywords, 0::int AS unique_boards`
+    : sqlFrag`ARRAY[]::text[] AS sample_accounts, 0::int AS unique_keywords, 0::int AS unique_boards`;
   const notExistsSql = isRollup
-    ? sqlFrag`NOT EXISTS (SELECT 1 FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid} AND REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') = wp.domain)`
-    : sqlFrag`NOT EXISTS (SELECT 1 FROM deduped_pins dp2 WHERE REGEXP_REPLACE(LOWER(dp2.clean_domain), '^www\\.', '') = wp.domain)`;
+    ? sqlFrag`NOT EXISTS (SELECT 1 FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid} AND dir.domain = wp.domain)`
+    : sqlFrag`NOT EXISTS (SELECT 1 FROM deduped_pins dp2 WHERE dp2.is_linkless = FALSE AND dp2.clean_domain = wp.domain)`;
 
   return sqlFrag`
     UNION ALL
@@ -159,39 +162,47 @@ export function buildDomainAggregationCtes({
   forRollupRefresh = false
 }) {
   const wid = parseOptionalWorkspaceId(workspaceId);
+  const effFid = forRollupRefresh ? null : fId;
+  const effKid = forRollupRefresh ? null : kId;
   const cleanDomainType = normalizeDomainType(domainType);
-  const normalizedAllowed = Array.isArray(allowedDomains)
+  const rawAllowed = Array.isArray(allowedDomains)
     ? allowedDomains.map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, '')).filter(Boolean)
     : [];
-  const allowedDomainsFilterSql = !forRollupRefresh && normalizedAllowed.length > 0
-    ? sqlFrag`AND REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') = ANY(${normalizedAllowed}::text[])`
+  const allowLinkless = rawAllowed.includes('uploaded by user');
+  const externalAllowed = Array.from(new Set(rawAllowed.filter((d) => d !== 'uploaded by user')));
+  const allowedDomainsFilterSql = !forRollupRefresh && rawAllowed.length > 0
+    ? (allowLinkless && externalAllowed.length > 0
+      ? sqlFrag`AND (is_linkless = TRUE OR clean_domain = ANY(${externalAllowed}::text[]))`
+      : (allowLinkless
+        ? sqlFrag`AND is_linkless = TRUE`
+        : sqlFrag`AND (is_linkless = FALSE AND clean_domain = ANY(${externalAllowed}::text[]))`))
     : sqlFrag``;
 
   const domainTypeFilterSql = !forRollupRefresh && cleanDomainType !== 'all'
     ? (cleanDomainType === 'linkless'
-      ? sqlFrag`AND LOWER(clean_domain) = 'uploaded by user'`
-      : sqlFrag`AND LOWER(clean_domain) <> 'uploaded by user'`)
+      ? sqlFrag`AND is_linkless = TRUE`
+      : sqlFrag`AND COALESCE(is_linkless, FALSE) = FALSE`)
     : sqlFrag``;
 
   const rawOccurrencesSql = buildWorkspaceScopedRawOccurrencesSql({
     wid,
-    fId: forRollupRefresh ? null : fId,
-    kId: forRollupRefresh ? null : kId,
+    fId: effFid,
+    kId: effKid,
     pillar: forRollupRefresh ? 'all' : pillar
   });
 
-  const liveDedupFiltersSql = forRollupRefresh
-    ? sqlFrag``
-    : sqlFrag`
-        AND (${searchPattern}::text IS NULL OR LOWER(clean_domain) LIKE LOWER(${searchPattern}) ESCAPE '\\')
-        ${domainTypeFilterSql}
-        ${allowedDomainsFilterSql}
-      `;
+  const lowerSearch = searchPattern ? String(searchPattern).toLowerCase() : null;
+  const searchFilterSql = !forRollupRefresh && lowerSearch !== null
+    ? (sqlLikeMatchesLinkless(lowerSearch)
+      ? sqlFrag`AND (is_linkless = TRUE OR clean_domain LIKE ${lowerSearch} ESCAPE '\\')`
+      : sqlFrag`AND (is_linkless = FALSE AND clean_domain LIKE ${lowerSearch} ESCAPE '\\')`)
+    : sqlFrag``;
   const dedupWhereSql = sqlFrag`
-    WHERE clean_domain IS NOT NULL
-      AND clean_domain <> ''
-      AND NOT (POSITION('pin' IN LOWER(clean_domain)) > 0 AND REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-      ${liveDedupFiltersSql}
+    WHERE (
+      (clean_domain IS NOT NULL AND clean_domain <> '' AND NOT (POSITION('pin' IN clean_domain) > 0 AND clean_domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}))
+      OR is_linkless = TRUE
+    )
+    ${forRollupRefresh ? sqlFrag`` : sqlFrag`${searchFilterSql} ${domainTypeFilterSql} ${allowedDomainsFilterSql}`}
   `;
 
   const havingSql = forRollupRefresh
@@ -254,7 +265,7 @@ export function buildDomainAggregationCtes({
 
   const officialOwnerSelectSql = includeWsOwnerCache
     ? sqlFrag`,
-        woc.by_domain -> REGEXP_REPLACE(LOWER(da.domain), '^www\\.', '') AS official_owner_entry,
+        CASE WHEN da.is_linkless THEN NULL::jsonb ELSE woc.by_domain -> da.domain END AS official_owner_entry,
         (woc.by_domain IS NOT NULL) AS owner_cache_warm`
     : sqlFrag``;
 
@@ -269,6 +280,8 @@ export function buildDomainAggregationCtes({
     deduped_pins AS MATERIALIZED (
       SELECT
         clean_domain,
+        COALESCE(is_linkless, FALSE) AS is_linkless,
+        board_key,
         pin_id,
         active_rank AS best_serp_rank,
         (COALESCE(is_displaced, FALSE) AND active_rank IS NULL) AS is_displaced_only,
@@ -287,10 +300,12 @@ export function buildDomainAggregationCtes({
     domain_sample_accounts AS (
       SELECT
         ranked_accts.domain,
+        ranked_accts.is_linkless,
         (ARRAY_AGG(ranked_accts.username ORDER BY ranked_accts.acct_saves DESC, ranked_accts.acct_pins DESC, ranked_accts.username ASC))[1:5] AS sample_accounts
       FROM (
         SELECT
           dp.clean_domain AS domain,
+          dp.is_linkless,
           dp.username,
           COALESCE(SUM(dp.saves), 0)::bigint AS acct_saves,
           COUNT(*)::int AS acct_pins
@@ -298,26 +313,20 @@ export function buildDomainAggregationCtes({
         WHERE dp.username IS NOT NULL
           AND dp.username <> ''
           AND dp.username NOT LIKE 'preview\\_%' ESCAPE '\\'
-        GROUP BY dp.clean_domain, dp.username
+        GROUP BY dp.clean_domain, dp.is_linkless, dp.username
       ) ranked_accts
-      GROUP BY ranked_accts.domain
+      GROUP BY ranked_accts.domain, ranked_accts.is_linkless
     ),
     domain_agg AS (
       SELECT
         dp.clean_domain AS domain,
+        dp.is_linkless,
         COUNT(*)::int AS total_pins,
         0::int AS catalog_only_pins,
+        CASE WHEN dp.is_linkless THEN 0 ELSE GREATEST(1, COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.url_slug IS NOT NULL AND dp.url_slug <> '/'))::int END AS unique_urls,
         CASE
-          WHEN LOWER(dp.clean_domain) = 'uploaded by user' THEN 0
-          ELSE GREATEST(1, COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.url_slug IS NOT NULL AND dp.url_slug <> '/'))::int
-        END AS unique_urls,
-        CASE
-          WHEN LOWER(dp.clean_domain) = 'uploaded by user' THEN NULL::numeric
-          ELSE ROUND(
-            COUNT(*)::numeric /
-            GREATEST(1, COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.url_slug IS NOT NULL AND dp.url_slug <> '/')),
-            2
-          )
+          WHEN dp.is_linkless THEN NULL::numeric
+          ELSE ROUND(COUNT(*)::numeric / GREATEST(1, COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.url_slug IS NOT NULL AND dp.url_slug <> '/')), 2)
         END AS pins_per_url,
         COUNT(*) FILTER (WHERE dp.best_serp_rank IS NOT NULL)::int AS active_serp_pins,
         COUNT(*) FILTER (WHERE dp.best_serp_rank <= 3)::int AS top3_pins,
@@ -326,14 +335,7 @@ export function buildDomainAggregationCtes({
         COUNT(*) FILTER (WHERE dp.is_displaced_only = TRUE AND dp.is_serp_ranked = TRUE)::int AS displaced_pins,
         MIN(dp.best_serp_rank)::int AS best_rank,
         ROUND(AVG(dp.best_serp_rank), 1) AS avg_rank,
-        ROUND(
-          (
-            (COUNT(*) FILTER (WHERE dp.best_serp_rank <= 3) * 100) +
-            (COUNT(*) FILTER (WHERE dp.best_serp_rank > 3 AND dp.best_serp_rank <= 10) * 45) +
-            (COUNT(*) FILTER (WHERE dp.best_serp_rank > 10 AND dp.best_serp_rank <= 50) * 12)
-          )::numeric,
-          1
-        ) AS visibility_score,
+        ROUND(((COUNT(*) FILTER (WHERE dp.best_serp_rank <= 3) * 100) + (COUNT(*) FILTER (WHERE dp.best_serp_rank > 3 AND dp.best_serp_rank <= 10) * 45) + (COUNT(*) FILTER (WHERE dp.best_serp_rank > 10 AND dp.best_serp_rank <= 50) * 12))::numeric, 1) AS visibility_score,
         COALESCE(SUM(dp.saves), 0)::bigint AS total_saves,
         ROUND(COALESCE(AVG(dp.saves) FILTER (WHERE dp.is_hydrated = TRUE AND dp.saves IS NOT NULL), 0), 1) AS avg_saves,
         COALESCE(SUM(dp.repins), 0)::bigint AS total_repins,
@@ -343,13 +345,28 @@ export function buildDomainAggregationCtes({
         END AS daily_saves_velocity,
         CASE
           WHEN COUNT(*) FILTER (WHERE dp.velocity IS NOT NULL) = 0 THEN ${unmeasuredVelSql}
-          ELSE ROUND(COALESCE(SUM(dp.velocity) FILTER (WHERE dp.velocity > 0), 0), 2)
+          ELSE ROUND(COALESCE(AVG(GREATEST(dp.velocity, 0)) FILTER (WHERE dp.velocity IS NOT NULL), 0)::numeric, 2)::double precision
         END AS avg_velocity,
         COUNT(DISTINCT dp.username) FILTER (WHERE dp.username IS NOT NULL AND dp.username <> '')::int AS accounts_count,
-        COALESCE(dsa.sample_accounts, ARRAY[]::text[]) AS sample_accounts
+        COALESCE(dsa.sample_accounts, ARRAY[]::text[]) AS sample_accounts,
+        CASE
+          WHEN dp.is_linkless = FALSE THEN 0
+          WHEN ${effKid}::int IS NOT NULL THEN CASE WHEN COUNT(*) FILTER (WHERE dp.is_serp_ranked) > 0 THEN 1 ELSE 0 END
+          ELSE COALESCE((
+            SELECT COUNT(DISTINCT ksp.keyword_id)::int
+            FROM deduped_pins dp_lk
+            JOIN keyword_serp_positions ksp ON ksp.pin_id = dp_lk.pin_id
+            WHERE dp_lk.is_linkless = TRUE
+              AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
+              AND (${effFid}::int IS NULL OR ksp.keyword_id IN (SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.folder_id = ${effFid} AND (${wid}::int IS NULL OR kfi.workspace_id = ${wid})))
+              AND (${wid}::int IS NULL OR ${effFid}::int IS NOT NULL OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${wid}))
+              AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+          ), 0)
+        END AS unique_keywords,
+        COUNT(DISTINCT dp.board_key) FILTER (WHERE dp.is_linkless = TRUE AND dp.board_key IS NOT NULL)::int AS unique_boards
       FROM deduped_pins dp
-      LEFT JOIN domain_sample_accounts dsa ON dsa.domain = dp.clean_domain
-      GROUP BY dp.clean_domain, dsa.sample_accounts
+      LEFT JOIN domain_sample_accounts dsa ON dsa.is_linkless = dp.is_linkless AND (dp.is_linkless = TRUE OR dsa.domain = dp.clean_domain)
+      GROUP BY dp.clean_domain, dp.is_linkless, dsa.sample_accounts
       ${havingSql}
       ${zeroPinExplicitSql}
     )${dynamicOwnerCtesSql}${wsOwnerCacheCteSql},
@@ -359,38 +376,26 @@ export function buildDomainAggregationCtes({
         df.domain_created_at,
         df.domain_expires_at,
         CASE
-          WHEN LOWER(da.domain) = 'uploaded by user' THEN NULL::int
+          WHEN da.is_linkless THEN NULL::int
           WHEN df.domain_created_at IS NOT NULL THEN GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - df.domain_created_at)) / 86400))::int
           ELSE df.age_days
         END AS age_days,
         CASE
-          WHEN LOWER(da.domain) = 'uploaded by user' THEN NULL::numeric
+          WHEN da.is_linkless THEN NULL::numeric
           WHEN df.domain_created_at IS NOT NULL THEN LEAST(999.99, ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - df.domain_created_at)) / 31557600)::numeric, 2))
           ELSE df.age_years
         END AS age_years,
-        CASE
-          WHEN LOWER(da.domain) = 'uploaded by user' THEN 'organic_unlinked'
-          ELSE COALESCE(NULLIF(df.age_status, 'unchecked'), NULLIF(df.lookup_status, 'pending'), df.age_status, 'unchecked')
-        END AS age_status,
-        CASE
-          WHEN LOWER(da.domain) = 'uploaded by user' THEN 'organic_unlinked'
-          ELSE COALESCE(df.ad_network, 'unchecked')
-        END AS ad_network,
+        CASE WHEN da.is_linkless THEN 'organic_unlinked' ELSE COALESCE(NULLIF(df.age_status, 'unchecked'), NULLIF(df.lookup_status, 'pending'), df.age_status, 'unchecked') END AS age_status,
+        CASE WHEN da.is_linkless THEN 'organic_unlinked' ELSE COALESCE(df.ad_network, 'unchecked') END AS ad_network,
         df.ad_manager_domain,
         df.primary_pub_id,
         df.previous_ad_network,
         df.ad_switched_at,
         COALESCE(df.ad_network_history, '[]'::jsonb) AS ad_network_history,
-        CASE
-          WHEN LOWER(da.domain) = 'uploaded by user' THEN 'organic_unlinked'
-          ELSE COALESCE(df.ads_txt_status, 'pending')
-        END AS ads_txt_status,
-        ROUND(
-          (da.displaced_pins::numeric / GREATEST(1, da.active_serp_pins + da.displaced_pins)) * 100,
-          1
-        ) AS decay_rate_pct${dynamicOwnerSelectSql}${officialOwnerSelectSql}
+        CASE WHEN da.is_linkless THEN 'organic_unlinked' ELSE COALESCE(df.ads_txt_status, 'pending') END AS ads_txt_status,
+        ROUND((da.displaced_pins::numeric / GREATEST(1, da.active_serp_pins + da.displaced_pins)) * 100, 1) AS decay_rate_pct${dynamicOwnerSelectSql}${officialOwnerSelectSql}
       FROM domain_agg da
-      LEFT JOIN domain_facts df ON df.domain = da.domain
+      LEFT JOIN domain_facts df ON da.is_linkless = FALSE AND df.domain = da.domain
       ${dynamicOwnerJoinSql}
       ${officialOwnerJoinSql}
       ${enrichedWhereSql}

@@ -235,7 +235,7 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
   });
 
   // 5. P1-12, P2-08, P2-11 (Entities): PG16 slug parity, 5-surface topic purity & 2,500-row <10ms SLA
-  await sql`VACUUM public.universal_master_pins, public.keyword_serp_positions, public.keyword_expansions, public.trends_cache;`;
+  await sql`VACUUM public.universal_master_pins, public.keyword_serp_positions, public.keyword_expansions, public.trends_cache, public.pinterest_interest_taxonomy;`;
   await withRolledBackTx(sql, async (tx) => {
     const terms = ['Caf&#233;', 'Caf&#xE9; D&#xe9;cor', 'Mother&amp;#39;s Day', 'Caf&amp;#233;', 'Caf&#38;#233;', 'Bad &#55296; Surrogate', 'Overflow &#999999999; Entity', 'Clean ASCII Term'];
     const strExpr = interestSlugPgExprSql(tx, 't.raw_term');
@@ -298,8 +298,8 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
       ON CONFLICT DO NOTHING;
     `;
     await tx`
-      INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-      SELECT 'interest_taxonomy', 'US', k, ${jsonbParam(tx, { mapped: true, interest_id: '777' })}, NOW() + INTERVAL '100 years', NOW()
+      INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at, updated_at)
+      SELECT 'US', k, TRUE, '777', NOW() + INTERVAL '100 years', NOW()
       FROM (
         SELECT 'perf-bulk-query' AS k
         UNION ALL SELECT 'perf-tag-a-' || g FROM generate_series(0, 19) g
@@ -307,9 +307,9 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
         UNION ALL SELECT 'perf-tag-c-' || g FROM generate_series(0, 19) g
         UNION ALL SELECT 'perf-expansion-term-' || g FROM generate_series(0, 24) g
       ) keys
-      ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET updated_at = NOW();
+      ON CONFLICT (country, slug) DO UPDATE SET updated_at = NOW();
     `;
-    await tx`ANALYZE public.universal_master_pins, public.keyword_serp_positions, public.keyword_expansions, public.trends_cache;`;
+    await tx`ANALYZE public.universal_master_pins, public.keyword_serp_positions, public.keyword_expansions, public.pinterest_interest_taxonomy;`;
     await probeTaxonomyDue(tx, { workspaceId: wsPerf.id });
     const capPerf = [];
     const perfRes = await probeTaxonomyDue(createExplainRecorder(tx, capPerf), { workspaceId: wsPerf.id });

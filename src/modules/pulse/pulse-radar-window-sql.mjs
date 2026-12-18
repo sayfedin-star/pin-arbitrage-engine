@@ -257,7 +257,7 @@ export function buildPulseKpiCtesSql({ windowDays }) {
         WHERE lu.resolved_domain IS NOT NULL
         OFFSET 0
       ) d
-      WHERE d.dom = 'uploaded by user' OR (${domEligibleFrag})
+      WHERE ${domEligibleFrag}
     ),
     kpis_cov AS (
       SELECT

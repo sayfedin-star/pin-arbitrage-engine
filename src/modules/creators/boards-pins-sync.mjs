@@ -68,7 +68,7 @@ export async function syncCompetitorBoardPins(
   let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
 
   if (cleanUsername) {
-    const profRows = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+    const profRows = await sql`SELECT id, username FROM competitor_profiles WHERE username = ${cleanUsername} LIMIT 1;`;
     const c = Array.isArray(profRows) ? profRows[0] : null;
     if (c?.id) { numericId = c.id; cleanUsername = c.username; }
   } else if (!cleanUsername && !isNaN(numericId)) {

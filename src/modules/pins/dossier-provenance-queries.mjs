@@ -102,7 +102,7 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
         SELECT ${sql.unsafe(ORIGIN_PRIORITY2_SQL)} AS username, 2 AS priority
         FROM public.universal_master_pins WHERE pin_id = ${cleanPinId}
         UNION ALL
-        SELECT ${sql.unsafe(cleanAt('cp_wctp.username'))} AS username, 3 AS priority
+        SELECT cp_wctp.username AS username, 3 AS priority
         FROM public.workspace_creator_tracked_pins wctp
         JOIN public.competitor_profiles cp_wctp ON cp_wctp.id = wctp.competitor_id
         WHERE wctp.pin_id = ${cleanPinId} AND wctp.is_active = TRUE
@@ -113,9 +113,9 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
         WHERE NOT EXISTS (SELECT 1 FROM public.universal_master_pins ump_chk WHERE ump_chk.pin_id = ${cleanPinId})
           AND cgn_pc.candidate_pin_id = ${cleanPinId}
           AND ${ownsPassiveSeedSql}
-      ) pc ON ${sql.unsafe(normAt('cp.username'))} = ${sql.unsafe(normAt('pc.username'))}
+      ) pc ON cp.username = ${sql.unsafe(normAt('pc.username'))}
       LEFT JOIN workspace_watchlist ww_c
-        ON ww_c.workspace_id = ${effectiveWatchlistWid} AND ww_c.entity_type = 'creator' AND LOWER(ww_c.entity_key) = LOWER(cp.username)
+        ON ww_c.workspace_id = ${effectiveWatchlistWid} AND ww_c.entity_type = 'creator' AND ww_c.entity_key = cp.username
       WHERE pc.username IS NOT NULL AND btrim(pc.username) <> ''
         AND ${ownsCreatorSql}
       ORDER BY pc.priority ASC, cp.last_synced_at DESC NULLS LAST, cp.id ASC
@@ -130,7 +130,7 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
         SELECT ump_c.pin_id
         FROM matched_creator mc
         JOIN universal_master_pins ump_c
-          ON ${sql.unsafe(normAt('ump_c.creator_username'))} = LOWER(mc.username)
+          ON ${sql.unsafe(normAt('ump_c.creator_username'))} = mc.username
          AND ${liveMasterPinPredicateSql(sql, 'ump_c')}
          AND ${scopePinFilterSql}
       ) c_pins
@@ -180,9 +180,9 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
         'deleted_at', cp_oc.deleted_at, 'metadata', cp_oc.metadata
       ) AS profile_json
       FROM public.universal_master_pins ump_oc
-      JOIN public.competitor_profiles cp_oc ON LOWER(cp_oc.username) = ${sql.unsafe(ORIGIN_PROFILE_HANDLE_SQL)}
+      JOIN public.competitor_profiles cp_oc ON cp_oc.username = ${sql.unsafe(ORIGIN_PROFILE_HANDLE_SQL)}
       WHERE ump_oc.pin_id = ${cleanPinId}
-        AND LOWER(cp_oc.username) <> LOWER(mc.username)
+        AND cp_oc.username <> mc.username
         AND ${ownsOriginCreatorSql}
       LIMIT 1
     ) ocp ON TRUE;

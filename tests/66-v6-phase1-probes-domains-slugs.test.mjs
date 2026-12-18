@@ -162,9 +162,10 @@ describe('66B. Single-Pass Slugification, Browser Studio Parity & Taxonomy S8-2 
 
     // 2. taxonomy-service single-pass slugification on smuggled entity
     const taxSvcSql = createMockSql((q) => {
-      if (/FROM trends_cache/i.test(q)) {
+      if (/FROM pinterest_interest_taxonomy/i.test(q)) {
         return [{
-          payload: { mapped: true, interest_id: '42', name: 'Caf&#233;', slug: 'caf-233' },
+          slug: 'caf-233', mapped: true, interest_id: '42', name: 'Caf&#233;', url_name: 'caf-233',
+          search_volume: null, has_explicit_volume: false, breadcrumbs: [], related_interests: [], ideas_pivots: [],
           updated_at: new Date().toISOString(),
           expires_at: new Date(Date.now() + 86_400_000).toISOString()
         }];

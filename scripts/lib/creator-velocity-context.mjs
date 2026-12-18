@@ -66,7 +66,7 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
   const cleanWid = toPositiveIntOrNull(workspaceId);
   const rows = await targetSql`
     SELECT
-      LOWER(ww.entity_key) AS username, ww.workspace_id::int AS workspace_id,
+      ww.entity_key AS username, ww.workspace_id::int AS workspace_id,
       ww.sweep_mode, COALESCE(ww.is_paused, FALSE) AS is_paused, ww.last_swept_at, ww.next_sweep_at,
       COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) AS watchlist_daily_metrics_enabled,
       COALESCE(ws.watchlist_full_sweep_enabled, TRUE) AS watchlist_full_sweep_enabled,
@@ -75,7 +75,7 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
         AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)) AS is_full_sweep_due
     FROM public.workspace_watchlist ww
     LEFT JOIN public.workspace_settings ws ON ws.workspace_id = ww.workspace_id
-    WHERE ww.entity_type = 'creator' AND BTRIM(COALESCE(ww.entity_key, '')) <> ''
+    WHERE ww.entity_type = 'creator' AND ww.entity_key <> ''
       AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
     ORDER BY ww.workspace_id ASC;
   `;
@@ -125,7 +125,7 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
   const fWidClause = cleanWid !== null ? targetSql`kf.workspace_id = ${cleanWid} AND` : targetSql``;
   const fRows = await targetSql`
     SELECT
-      LOWER(LTRIM(BTRIM(cp.username), '@')) AS username,
+      cp.username AS username,
       ${folderWidSelect},
       BOOL_OR(${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE) AS has_active_campaign,
       BOOL_OR(${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE AND LOWER(COALESCE(fci.tracking_mode, '')) = 'full_sweep') AS has_full_sweep_campaign,
@@ -135,7 +135,7 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
     JOIN competitor_profiles cp ON cp.id = fci.competitor_id
     JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
     LEFT JOIN workspace_settings ws_f ON ws_f.workspace_id = kf.workspace_id
-    WHERE ${fWidClause} BTRIM(COALESCE(cp.username, '')) <> ''
+    WHERE ${fWidClause} cp.username <> ''
     GROUP BY 1;
   `;
 
@@ -195,7 +195,7 @@ export async function stampWatchlistCreatorSweep(
       SELECT ww.id, COALESCE(ws.watchlist_sweep_interval_days, 7)::int AS sweep_interval_days
       FROM public.workspace_watchlist ww
       LEFT JOIN public.workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${cleanUser}
+      WHERE ww.entity_type = 'creator' AND ww.entity_key = ${cleanUser}
         AND ww.sweep_mode = 'full_sweep' AND ww.is_paused = FALSE
         AND (${Boolean(forceStamp)} = TRUE OR COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE)
         AND (${Boolean(forceStamp)} = TRUE OR ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
@@ -217,7 +217,7 @@ export async function stampWatchlistCreatorSweep(
             to_jsonb(TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
             true
           ), updated_at = NOW()
-      WHERE LOWER(LTRIM(BTRIM(cp.username), '@')) = ${cleanUser}
+      WHERE cp.username = ${cleanUser}
         AND EXISTS (
           SELECT 1 FROM public.folder_competitor_items fci
           JOIN public.keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id

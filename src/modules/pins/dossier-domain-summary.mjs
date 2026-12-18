@@ -60,7 +60,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       FROM workspace_watchlist
       WHERE workspace_id = ${effectiveWatchlistWid}
         AND entity_type = 'pin'
-        AND LOWER(entity_key) = LOWER(${cleanPinId})
+        AND entity_key = ${String(cleanPinId || '').trim().toLowerCase()}
       LIMIT 1
     ),
     pin_handles AS (
@@ -81,7 +81,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
           ''
         ), '@', ''))), '') AS origin_creator_handle,
         CASE
-          WHEN pr.is_linkless = FALSE AND pr.clean_domain IS NOT NULL THEN LOWER(BTRIM(pr.clean_domain))
+          WHEN pr.is_linkless = FALSE AND pr.clean_domain IS NOT NULL THEN pr.clean_domain
           ELSE NULL
         END AS clean_domain_lower
       FROM pin_row pr
@@ -140,7 +140,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
           SELECT 1 FROM workspace_watchlist ww_d
           WHERE ww_d.workspace_id = ${effectiveWatchlistWid}
             AND ww_d.entity_type = 'domain'
-            AND LOWER(ww_d.entity_key) = LOWER(pr.clean_domain)
+            AND ww_d.entity_key = pr.clean_domain
         )
         ELSE FALSE
       END AS domain_is_watchlisted,
@@ -151,19 +151,20 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
             SELECT 1 FROM workspace_watchlist ww_hd
             WHERE ww_hd.workspace_id = ${effectiveWatchlistWid}
               AND ww_hd.entity_type = 'domain'
-              AND LOWER(ww_hd.entity_key) = LOWER(pr.clean_domain)
+              AND ww_hd.entity_key = pr.clean_domain
           )
           OR EXISTS (
             SELECT 1 FROM folder_pinned_domains fpd
             WHERE fpd.workspace_id = ${effectiveWatchlistWid}
-              AND LOWER(fpd.domain) = LOWER(pr.clean_domain)
+              AND fpd.domain = pr.clean_domain
           )
           OR EXISTS (
             SELECT 1 FROM universal_master_pins ump_d
             WHERE ump_d.clean_domain IS NOT NULL
-              AND LOWER(ump_d.clean_domain) = LOWER(pr.clean_domain)
+              AND ump_d.clean_domain <> ''
+              AND ump_d.clean_domain = pr.clean_domain
               AND (
-                EXISTS (SELECT 1 FROM workspace_watchlist ww_pd WHERE ww_pd.workspace_id = ${effectiveWatchlistWid} AND ww_pd.entity_type = 'pin' AND LOWER(ww_pd.entity_key) = LOWER(ump_d.pin_id))
+                EXISTS (SELECT 1 FROM workspace_watchlist ww_pd WHERE ww_pd.workspace_id = ${effectiveWatchlistWid} AND ww_pd.entity_type = 'pin' AND ww_pd.entity_key = LOWER(ump_d.pin_id))
                 OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_d WHERE ctp_d.workspace_id = ${effectiveWatchlistWid} AND ctp_d.pin_id = ump_d.pin_id AND ctp_d.is_active = TRUE)
                 OR EXISTS (
                   SELECT 1 FROM keyword_serp_positions ksp_d
@@ -190,7 +191,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
           WHERE ump_can.pin_id = NULLIF(BTRIM(COALESCE(pr.canonical_pin_id, pr.metadata->>'canonical_pin_id', '')), '')
             AND (
               EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_c WHERE ctp_c.workspace_id = ${effectiveWatchlistWid} AND ctp_c.pin_id = ump_can.pin_id AND ctp_c.is_active = TRUE)
-              OR EXISTS (SELECT 1 FROM workspace_watchlist ww_c WHERE ww_c.workspace_id = ${effectiveWatchlistWid} AND ww_c.entity_type = 'pin' AND LOWER(ww_c.entity_key) = LOWER(ump_can.pin_id))
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww_c WHERE ww_c.workspace_id = ${effectiveWatchlistWid} AND ww_c.entity_type = 'pin' AND ww_c.entity_key = LOWER(ump_can.pin_id))
               OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_c WHERE wnp_c.workspace_id = ${effectiveWatchlistWid} AND wnp_c.pin_id = ump_can.pin_id)
               OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_c WHERE wctp_c.workspace_id = ${effectiveWatchlistWid} AND wctp_c.pin_id = ump_can.pin_id AND wctp_c.is_active = TRUE)
               OR EXISTS (SELECT 1 FROM keyword_serp_positions ksp_c WHERE ksp_c.workspace_id = ${effectiveWatchlistWid} AND ksp_c.pin_id = ump_can.pin_id)
@@ -203,7 +204,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
                 JOIN workspace_watchlist ww_fs_c
                   ON ww_fs_c.workspace_id = ${effectiveWatchlistWid} AND ww_fs_c.entity_type = 'creator'
                  AND ww_fs_c.sweep_mode = 'full_sweep' AND ww_fs_c.is_paused = FALSE
-                 AND LOWER(ww_fs_c.entity_key) = LOWER(cp_c.username)
+                 AND ww_fs_c.entity_key = cp_c.username
                 WHERE cbp_c.pin_id = ump_can.pin_id
               )
             )
@@ -241,7 +242,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
      AND tc_sb.expires_at > NOW()
     LEFT JOIN public.competitor_profiles cp_sb
       ON ph.saved_by_handle IS NOT NULL
-     AND LOWER(cp_sb.username) = ph.saved_by_handle
+     AND cp_sb.username = ph.saved_by_handle
     LEFT JOIN trends_cache tc_oc
       ON tc_oc.cache_kind = 'creator_non_business'
      AND tc_oc.country = 'GL'
@@ -252,7 +253,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
     LEFT JOIN public.competitor_profiles cp_oc
       ON ph.origin_creator_handle IS NOT NULL
      AND ph.origin_creator_handle IS DISTINCT FROM ph.saved_by_handle
-     AND LOWER(cp_oc.username) = ph.origin_creator_handle
+     AND cp_oc.username = ph.origin_creator_handle
     LEFT JOIN trends_cache tc_wdo
       ON tc_wdo.cache_kind = 'ws_domain_owners'
      AND tc_wdo.country = 'GL'
@@ -316,7 +317,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
      AND tc_oo.expires_at > NOW()
     LEFT JOIN public.competitor_profiles cp_oo
       ON oo_h.handle IS NOT NULL
-     AND LOWER(cp_oo.username) = oo_h.handle
+     AND cp_oo.username = oo_h.handle
     LEFT JOIN domain_intelligence_rollup dir
       ON dir.workspace_id = ${effectiveWatchlistWid}
      AND pr.is_linkless = FALSE
@@ -329,16 +330,23 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
     LEFT JOIN LATERAL (
       SELECT COALESCE(
         jsonb_agg(
-          jsonb_build_object('filter_key', tc.filter_key, 'payload', tc.payload)
+          jsonb_build_object(
+            'filter_key', pit.slug,
+            'payload', jsonb_build_object(
+              'mapped', pit.mapped, 'interest_id', pit.interest_id, 'id', pit.interest_id,
+              'name', pit.name, 'key', pit.name, 'url_name', pit.url_name,
+              'canonical_url', pit.canonical_url, 'search_volume', pit.search_volume,
+              'has_explicit_volume', pit.has_explicit_volume, 'breadcrumbs', pit.breadcrumbs
+            )
+          )
         ),
         '[]'::jsonb
       ) AS taxonomy_cache_rows
-      FROM trends_cache tc
-      WHERE tc.cache_kind = 'interest_taxonomy'
-        AND tc.country = 'US'
+      FROM pinterest_interest_taxonomy pit
+      WHERE pit.country = 'US'
         AND pr.pin_id IS NOT NULL
         AND jsonb_typeof(pr.visual_annotations) = 'array'
-        AND tc.filter_key = ANY(
+        AND pit.slug = ANY(
           ARRAY(
             SELECT DISTINCT slug
             FROM (

@@ -122,7 +122,7 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
       (SELECT ARRAY_AGG(t.tgname ORDER BY t.tgname) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS trg_names;
   `;
-  assert.deepEqual([schemaLock.info_tables, schemaLock.pg_tables_cnt, schemaLock.matviews_cnt], [38, 38, 0]);
+  assert.deepEqual([schemaLock.info_tables, schemaLock.pg_tables_cnt, schemaLock.matviews_cnt], [40, 40, 0]);
   assert.deepEqual(schemaLock.fn_names || [], ['pae_extract_annotation_tags', 'pae_sync_canonical_keyword', 'pae_sync_clean_domain', 'trg_normalize_pinned_domain']);
   assert.deepEqual(schemaLock.trg_names || [], ['trg_fpd_normalize_domain', 'trg_tk_sync_canonical_keyword', 'trg_ump_sync_clean_domain']);
 
@@ -140,10 +140,10 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
     await tx`INSERT INTO public.domain_facts (domain, ad_network, ads_txt_status, lookup_status, age_status, age_days, domain_created_at, whois_checked_at, ads_checked_at) VALUES ('sla-fresh-domain.com', 'mediavine', 'verified', 'resolved', 'resolved', 900, NOW() - INTERVAL '900 days', NOW(), NOW());`;
     await tx`INSERT INTO public.domain_intelligence_rollup (workspace_id, domain, refreshed_at) VALUES (${ws.id}, 'sla-fresh-domain.com', NOW());`;
     await tx`
-      INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+      INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at, updated_at)
       VALUES
-        ('interest_taxonomy', 'US', 'explain-sla-fresh-query', ${jsonbParam(tx, { mapped: true, interest_id: '101' })}, NOW() + INTERVAL '100 years', NOW()),
-        ('interest_taxonomy', 'US', 'sla-fresh-tag', ${jsonbParam(tx, { mapped: true, interest_id: '102' })}, NOW() + INTERVAL '100 years', NOW());
+        ('US', 'explain-sla-fresh-query', TRUE, '101', NOW() + INTERVAL '100 years', NOW()),
+        ('US', 'sla-fresh-tag', TRUE, '102', NOW() + INTERVAL '100 years', NOW());
     `;
 
     await probeCreatorsDue(tx, { workspaceId: ws.id });
@@ -310,21 +310,21 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, is_repin, save_count, is_hydrated, visual_annotations) VALUES (${pinAnn}, 'Ann Policy Pin', FALSE, 450, TRUE, ${jsonbParam(tx, ['P3 Mapped Ann', 'P3 Unmapped Ann'])});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws.id}, ${kwHigh.id}, ${pinAnn}, 1, FALSE);`;
     await tx`
-      INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+      INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at, updated_at)
       VALUES
-        ('interest_taxonomy', 'US', ${lowSlug}, ${jsonbParam(tx, { mapped: true, interest_id: '301' })}, NOW() + INTERVAL '100 years', NOW()),
-        ('interest_taxonomy', 'US', ${highSlug}, ${jsonbParam(tx, { mapped: true, interest_id: '302' })}, NOW() + INTERVAL '100 years', ${highTs}::timestamptz),
-        ('interest_taxonomy', 'US', 'p3-mapped-ann', ${jsonbParam(tx, { mapped: true, interest_id: '303' })}, NOW() + INTERVAL '100 years', NOW() - INTERVAL '45 days'),
-        ('interest_taxonomy', 'US', 'p3-unmapped-ann', ${jsonbParam(tx, { mapped: false })}, NOW() + INTERVAL '100 years', NOW() - INTERVAL '45 days');
+        ('US', ${lowSlug}, TRUE, '301', NOW() + INTERVAL '100 years', NOW()),
+        ('US', ${highSlug}, TRUE, '302', NOW() + INTERVAL '100 years', ${highTs}::timestamptz),
+        ('US', 'p3-mapped-ann', TRUE, '303', NOW() + INTERVAL '100 years', NOW() - INTERVAL '45 days'),
+        ('US', 'p3-unmapped-ann', FALSE, NULL, NOW() + INTERVAL '45 days', NOW() - INTERVAL '45 days');
     `;
 
     // 5A. 60d mapped vs 30d unmapped annotation policy + high-jitter 7.2d boundary
     await assertTaxFanoutModesParity(tx, ws.id, fMain.id, kwHigh.id, { expectedDue: true, expectedSlugs: ['p3-unmapped-ann'] });
-    await tx`UPDATE public.trends_cache SET updated_at = NOW() - INTERVAL '5 days' WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = 'p3-unmapped-ann';`;
+    await tx`UPDATE public.pinterest_interest_taxonomy SET updated_at = NOW() - INTERVAL '5 days' WHERE country = 'US' AND slug = 'p3-unmapped-ann';`;
     await assertTaxFanoutModesParity(tx, ws.id, fMain.id, kwHigh.id, { expectedDue: false, expectedSlugs: [] });
 
     // 5B. Low-jitter 6.7d slug boundary flips due across all 3 modes
-    await tx`UPDATE public.trends_cache SET updated_at = ${lowTs}::timestamptz WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = ${lowSlug};`;
+    await tx`UPDATE public.pinterest_interest_taxonomy SET updated_at = ${lowTs}::timestamptz WHERE country = 'US' AND slug = ${lowSlug};`;
     await assertTaxFanoutModesParity(tx, ws.id, fMain.id, kwLow.id, { expectedDue: true, expectedSlugs: [lowSlug] });
 
     // 5C. taxonomy_refresh_days = 0 manual-only policy suppresses all 3 modes under triggerSource='fanout'
@@ -339,15 +339,15 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
     const [kw7] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES ('mix seven day term', 'mix-seven-day-term') RETURNING id;`;
     await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${f30.id}, ${wsMix.id}, ${kw30.id}, TRUE), (${f7.id}, ${wsMix.id}, ${kw7.id}, TRUE);`;
     await tx`
-      INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+      INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at, updated_at)
       VALUES
-        ('interest_taxonomy', 'US', 'mix-thirty-day-term', ${jsonbParam(tx, { mapped: true, interest_id: '310' })}, NOW() + INTERVAL '100 years', NOW() - INTERVAL '12 days'),
-        ('interest_taxonomy', 'US', 'mix-seven-day-term', ${jsonbParam(tx, { mapped: true, interest_id: '311' })}, NOW() + INTERVAL '100 years', NOW() - INTERVAL '1 day');
+        ('US', 'mix-thirty-day-term', TRUE, '310', NOW() + INTERVAL '100 years', NOW() - INTERVAL '12 days'),
+        ('US', 'mix-seven-day-term', TRUE, '311', NOW() + INTERVAL '100 years', NOW() - INTERVAL '1 day');
     `;
     assert.equal((await probeTaxonomyDue(tx, { workspaceId: wsMix.id })).has_due, false);
     assert.equal((await collectShardedGlobalDueTerms(tx, { mode: 'workspace_sync', workspaceId: wsMix.id, triggerSource: 'fanout' })).globalDueCount, 0);
 
-    await tx`UPDATE public.trends_cache SET updated_at = NOW() - INTERVAL '12 days' WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = 'mix-seven-day-term';`;
+    await tx`UPDATE public.pinterest_interest_taxonomy SET updated_at = NOW() - INTERVAL '12 days' WHERE country = 'US' AND slug = 'mix-seven-day-term';`;
     assert.equal((await probeTaxonomyDue(tx, { workspaceId: wsMix.id })).has_due, true);
     assert.deepEqual((await collectShardedGlobalDueTerms(tx, { mode: 'workspace_sync', workspaceId: wsMix.id, triggerSource: 'fanout' })).shardDue.map((x) => x.slug), ['mix-seven-day-term']);
   });

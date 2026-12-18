@@ -193,6 +193,7 @@ export async function finalizeHarvestPipeline(ctx) {
           SET
             status = ${finalStatus}, progress_stage = ${finalStatus}, progress_detail = ${finalProgressDetail},
             progress_pct = 100, error_message = NULL, surfaces_used = ${jsonbParam(sql, uniqueSurfacesExecuted)},
+            shards_completed = CASE WHEN ${finalStatus} = 'completed' THEN GREATEST(shards_completed, shards_total, 1) ELSE shards_completed END,
             cookie_mode = ${router.effectiveMode}, candidates_discovered = ${funnel.scrolled_pins},
             candidates_qualified = ${qualifiedCount}, golden_pins_count = ${goldenPinsCount},
             rookie_creators_count = ${rookieCreatorsCount},
@@ -303,6 +304,7 @@ export async function recordHarvestPipelineFailure(err, { sql, runRowId, isShard
     await sql`
       UPDATE newborn_runs
       SET status = ${status}, progress_stage = ${status}, progress_detail = ${detail}, error_message = ${errMsg},
+          shards_failed = CASE WHEN ${status} = 'failed' THEN GREATEST(shards_failed, 1) ELSE shards_failed END,
           surfaces_used = ${jsonbParam(sql, Array.from(new Set(surfacesExecuted)))}, cookie_mode = ${router.effectiveMode},
           telemetry = ${jsonbParam(sql, { router: router.getRedactedTelemetry(), funnel: { ...funnel }, ...extraTelemetry })}, completed_at = NOW()
       WHERE id = ${runRowId};

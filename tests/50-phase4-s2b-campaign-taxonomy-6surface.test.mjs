@@ -102,10 +102,10 @@ describe('50A. 12-Col Horizontal Capsule Rail, SSR Budget, Micro-Leaf Rollup & L
     const leanCaptured = [];
     const leanSql = createMockSql((q) => {
       leanCaptured.push(q);
-      return [{ filter_key: 'choc-chip', payload: { mapped: true, interest_id: '9001', name: 'Choc Chip', search_volume: 150000, seo_breadcrumbs: ['Food', 'Cookies'] }, updated_at: '2026-12-09T02:00:00Z' }];
+      return [{ slug: 'choc-chip', mapped: true, interest_id: '9001', name: 'Choc Chip', search_volume: 150000, has_explicit_volume: true, breadcrumbs: ['Food', 'Cookies'], updated_at: '2026-12-09T02:00:00Z' }];
     });
     const leanMap = await getLeanInterestTaxonomyCacheEntries(leanSql, ['Choc Chip']);
-    assert.ok(leanCaptured[0].includes('jsonb_build_object') && !leanCaptured[0].includes('related_interests') && !leanCaptured[0].includes('ideas_pivots'));
+    assert.ok(leanCaptured[0].includes('FROM pinterest_interest_taxonomy pit') && !leanCaptured[0].includes('pit.related_interests') && !leanCaptured[0].includes('pit.ideas_pivots'));
     const dict = buildTaxonomyEntrySummary('choc-chip', leanMap.get('choc-chip')?.payload, leanMap.get('choc-chip')?.updated_at);
     assert.deepEqual([dict.search_volume, 'related_interests' in dict, 'ideas_pivots' in dict], [150000, false, false]);
   });
@@ -134,11 +134,11 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
           { row_kind: 'pin', pin_id: '910000000127', kw_ids: [71], surfaces: ['newborn'], is_tombstoned: false, title: 'No Tags Two', domain: 'plain2.example', save_count: 40, daily_save_velocity: 1.0, visual_annotations: [] }
         ];
       }
-      if (/FROM trends_cache/i.test(q)) {
+      if (/FROM pinterest_interest_taxonomy/i.test(q)) {
         return [
-          { filter_key: 'sheet-pan-dinner', payload: { mapped: true, interest_id: '9001', search_volume: 210000, seo_breadcrumbs: ['Food', 'Dinner', 'Sheet Pan'] }, updated_at: '2026-12-09T02:00:00Z' },
-          { filter_key: 'bento-lunch', payload: { mapped: true, interest_id: '9002', search_volume: 450000, seo_breadcrumbs: ['Food', 'Lunch', 'Bento'] }, updated_at: '2026-12-09T02:00:00Z' },
-          { filter_key: 'unmapped-niche', payload: { mapped: false, reason: 'http_404' }, updated_at: '2026-12-09T02:00:00Z' }
+          { slug: 'sheet-pan-dinner', mapped: true, interest_id: '9001', search_volume: 210000, has_explicit_volume: true, breadcrumbs: ['Food', 'Dinner', 'Sheet Pan'], updated_at: '2026-12-09T02:00:00Z' },
+          { slug: 'bento-lunch', mapped: true, interest_id: '9002', search_volume: 450000, has_explicit_volume: true, breadcrumbs: ['Food', 'Lunch', 'Bento'], updated_at: '2026-12-09T02:00:00Z' },
+          { slug: 'unmapped-niche', mapped: false, updated_at: '2026-12-09T02:00:00Z' }
         ];
       }
       if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) return [{ keyword_id: 71, term: 'easy sheet pan dinner', slug: 'easy-sheet-pan-dinner', search_volume: 180000, interest_id: '9010', taxonomy_payload: { mapped: true, interest_id: '9010', search_volume: 180000, seo_breadcrumbs: ['Food', 'Dinner', 'Sheet Pan'] }, taxonomy_updated_at: '2026-12-09T02:00:00Z' }];

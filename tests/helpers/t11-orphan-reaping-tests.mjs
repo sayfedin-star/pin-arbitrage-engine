@@ -285,7 +285,7 @@ export async function runPhase4A7OrphanReapingTests() {
       const cid = Number(vals[0]);
       return state.creators.filter((c) => c.id === cid);
     }
-    if (/SELECT id FROM competitor_profiles[\s\S]*LOWER\(username\)\s*=\s*LOWER/i.test(q)) {
+    if (/SELECT id FROM competitor_profiles[\s\S]*WHERE username\s*=/i.test(q)) {
       const u = String(vals[0] || '').toLowerCase();
       return state.creators.filter((c) => c.username === u).map((c) => ({ id: c.id }));
     }

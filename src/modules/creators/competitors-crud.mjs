@@ -122,7 +122,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
             SELECT
               cp.monthly_reach, cp.profile_views, cp.total_pins,
               COALESCE(
-                (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
+                (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username LIMIT 1),
                 fci.is_active, TRUE
               ) AS is_active
             FROM folder_competitor_items fci
@@ -137,7 +137,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
               SELECT
                 cp.monthly_reach, cp.profile_views, cp.total_pins,
                 COALESCE(
-                  (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
+                  (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username LIMIT 1),
                   (SELECT BOOL_OR(fci.is_active) FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id AND fci.is_active = TRUE),
                   TRUE
                 ) AS is_active
@@ -225,7 +225,7 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
     const cpMetricsHeadSql = makeRawFrag(sql, 'cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d, cp.profile_views, cp.delta_views_24h, cp.views_delta_7d, cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d');
     const cpMetricsTailSql = makeRawFrag(sql, 'cp.delta_boards_24h, cp.boards_delta_7d, cp.follower_count, cp.profile_status, cp.deleted_at, cp.last_synced_at, cp.updated_at, cp.created_at');
     const nonGroupBoardPredSql = makeRawFrag(sql, "COALESCE(LOWER(cb.metadata->>'is_group_board'), 'false') <> 'true' AND COALESCE(LOWER(cb.metadata->>'is_collaborative'), 'false') <> 'true'");
-    const cpSearchWhereSql = sql`(${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')`;
+    const cpSearchWhereSql = sql`(${searchPattern}::text IS NULL OR cp.username LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')`;
 
     const query = wid !== null && fid !== null
       ? await sql`
@@ -260,7 +260,7 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
           JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
           LEFT JOIN creator_board_counts cbc ON cbc.competitor_id = cp.id
-          LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
+          LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
           WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND ${aliveCpSql} AND ${cpSearchWhereSql}
           ${orderByCpSql}
           LIMIT ${lim} OFFSET ${off};
@@ -273,7 +273,7 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
               WHERE kf_bc.workspace_id = ${wid} AND fci_bc.is_active = TRUE
               UNION
               SELECT cp_bc.id AS competitor_id FROM workspace_watchlist ww_bc
-              JOIN competitor_profiles cp_bc ON LOWER(cp_bc.username) = LOWER(ww_bc.entity_key)
+              JOIN competitor_profiles cp_bc ON cp_bc.username = ww_bc.entity_key
               WHERE ww_bc.workspace_id = ${wid} AND ww_bc.entity_type = 'creator'
             ),
             creator_board_counts AS (
@@ -298,7 +298,7 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
               ${cpMetricsTailSql}
             FROM competitor_profiles cp
             LEFT JOIN creator_board_counts cbc ON cbc.competitor_id = cp.id
-            LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
+            LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
             LEFT JOIN (
               SELECT
                 fci.competitor_id,
@@ -332,7 +332,7 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
               total_pins, delta_pins_24h, pins_delta_7d, total_boards, delta_boards_24h, boards_delta_7d,
               follower_count, profile_status, deleted_at, last_synced_at, updated_at, created_at
             FROM competitor_profiles
-            WHERE (${searchPattern}::text IS NULL OR LOWER(username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
+            WHERE (${searchPattern}::text IS NULL OR username LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
               AND ${aliveBareSql}
             ${orderByBareSql}
             LIMIT ${lim} OFFSET ${off};

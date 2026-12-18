@@ -41,7 +41,7 @@ async function filterOwnerLockedNightlyBoardTargets(targetSql, targetIds = [], {
           FROM public.workspace_watchlist ww
           LEFT JOIN public.workspace_settings ws ON ws.workspace_id = ww.workspace_id
           WHERE ww.entity_type = 'creator'
-            AND LOWER(ww.entity_key) = LOWER(cp.username)
+            AND ww.entity_key = cp.username
             AND ww.is_paused = FALSE
             AND (${scopedWid}::int IS NULL OR ww.workspace_id = ${scopedWid})
             AND (ww.sweep_mode = 'full_sweep' OR COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE)

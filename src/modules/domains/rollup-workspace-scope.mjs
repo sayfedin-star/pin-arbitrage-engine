@@ -16,7 +16,6 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
-import { LINKLESS_DOMAIN_SENTINEL } from '../../domain/normalizers.mjs';
 import { assertSafeSqlColumn, TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import { canonicalExternalDomainSqlExpr, eligibleExternalDomainWhereSql } from '../../domain/pin-intelligence-domain.mjs';
@@ -79,6 +78,26 @@ export function normalizeDomainType(rawValue) {
   return (clean === 'external' || clean === 'linkless') ? clean : 'all';
 }
 
+export function sqlLikeMatchesLinkless(likePattern) {
+  if (!likePattern || typeof likePattern !== 'string') return true;
+  let regexSrc = '^';
+  for (let i = 0; i < likePattern.length; i++) {
+    const ch = likePattern[i];
+    if (ch === '\\' && i + 1 < likePattern.length) {
+      i += 1;
+      regexSrc += likePattern[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    } else if (ch === '%') {
+      regexSrc += '.*';
+    } else if (ch === '_') {
+      regexSrc += '.';
+    } else {
+      regexSrc += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  regexSrc += '$';
+  return new RegExp(regexSrc, 'i').test('uploaded by user');
+}
+
 function buildFastCanonicalDomainSqlExpr(colExpr = 'd.raw_clean_domain') {
   const col = assertSafeSqlColumn(colExpr);
   const fullCanon = canonicalExternalDomainSqlExpr(col);
@@ -97,7 +116,6 @@ function buildPureUrlSlugFromNoSchemeSqlExpr(colExpr = 'su.url_no_scheme') {
 }
 
 const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
-const LINKLESS_SENTINEL_FRAG = sqlFrag([`'${LINKLESS_DOMAIN_SENTINEL}'`]);
 const FAST_RAW_DOM_FRAG = sqlFrag([buildFastCanonicalDomainSqlExpr('d.raw_clean_domain')]);
 const ELIGIBLE_ED_DOM_FRAG = sqlFrag([eligibleExternalDomainWhereSql('ed.domain')]);
 const URL_NO_SCHEME_FRAG = sqlFrag([buildUrlNoSchemeSqlExpr('ump.destination_url')]);
@@ -167,6 +185,7 @@ function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr,
              ump.save_count, ump.repin_count, ump.delta_saves_24h, ump.delta_repins_24h,
              ump.daily_save_velocity, ump.daily_repin_velocity, ump.created_at_pinterest,
              ump.first_discovered_at, ump.last_scraped_at, ump.creator_username, ump.image_signature,
+             ump.board_id, ump.board_name,
              ${URL_NO_SCHEME_FRAG} AS url_no_scheme
       FROM scoped_pins scoped
       JOIN universal_master_pins ump ON ump.pin_id = scoped.pin_id
@@ -182,11 +201,9 @@ function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr,
 
   const selectColumnsFrag = sqlFrag`
     SELECT
-      CASE
-        WHEN dd.domain IS NOT NULL THEN dd.domain
-        WHEN su.raw_clean_domain IS NULL AND COALESCE(su.is_linkless, FALSE) = TRUE AND COALESCE(su.is_hydrated, FALSE) = TRUE THEN ${LINKLESS_SENTINEL_FRAG}
-        ELSE NULL
-      END AS clean_domain,
+      dd.domain::text AS clean_domain,
+      (dd.domain IS NULL AND NULLIF(su.raw_clean_domain, '') IS NULL AND COALESCE(su.is_linkless, FALSE) = TRUE AND COALESCE(su.is_hydrated, FALSE) = TRUE) AS is_linkless,
+      COALESCE(NULLIF(LOWER(BTRIM(su.board_name)), ''), NULLIF(BTRIM(su.board_id), '')) AS board_key,
       su.pin_id, su.keyword_id, su.active_rank, su.is_displaced,
       su.save_count::bigint AS saves, su.repin_count::bigint AS repins,
       COALESCE(su.is_hydrated, FALSE) AS is_hydrated,

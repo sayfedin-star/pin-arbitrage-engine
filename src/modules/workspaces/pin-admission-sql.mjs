@@ -45,7 +45,7 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
     other_ws_links(wid) AS (
       SELECT ctp.workspace_id FROM campaign_tracked_pins ctp WHERE ctp.pin_id = ${cleanPinId} AND ctp.workspace_id <> ${wid}
       UNION
-      SELECT ww.workspace_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(${cleanPinId}) AND ww.workspace_id <> ${wid}
+      SELECT ww.workspace_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND ww.entity_key = ${cleanPinId.toLowerCase()} AND ww.workspace_id <> ${wid}
       UNION
       SELECT wnp.workspace_id FROM workspace_newborn_pins wnp WHERE wnp.pin_id = ${cleanPinId} AND wnp.workspace_id <> ${wid}
       UNION
@@ -64,7 +64,7 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
       JOIN competitor_profiles cp_o ON cp_o.id = cbp_o.competitor_id
       JOIN workspace_watchlist ww_o
         ON ww_o.entity_type = 'creator'
-       AND LOWER(ww_o.entity_key) = LOWER(cp_o.username) AND ww_o.workspace_id <> ${wid}
+       AND ww_o.entity_key = cp_o.username AND ww_o.workspace_id <> ${wid}
       WHERE cbp_o.pin_id = ${cleanPinId}
       UNION
       SELECT fci_o.workspace_id FROM competitor_board_pins cbp_fo
@@ -134,7 +134,7 @@ export async function assertPinAdmissibleInWorkspace(
           AND (
             (${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')}
               AND EXISTS (SELECT 1 FROM competitor_board_pins cbp WHERE cbp.competitor_id = cp.id AND cbp.pin_id = ump.pin_id))
-            OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = LOWER(cp.username)
+            OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = cp.username
           );
       `;
       admissibleSet = new Set((Array.isArray(matchedRows) ? matchedRows : []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean));
@@ -180,8 +180,8 @@ export function workspaceOwnsVisiblePinSql(sql, workspaceId, umpAlias = 'ump') {
       OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_v WHERE ctp_v.workspace_id = ${wid} AND ctp_v.pin_id = ${pinCol} AND ctp_v.is_active = TRUE)
       OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_v WHERE wnp_v.workspace_id = ${wid} AND wnp_v.pin_id = ${pinCol})
       OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_v WHERE wctp_v.workspace_id = ${wid} AND wctp_v.pin_id = ${pinCol} AND wctp_v.is_active = TRUE)
-      OR EXISTS (SELECT 1 FROM workspace_watchlist ww_v WHERE ww_v.workspace_id = ${wid} AND ww_v.entity_type = 'pin' AND LOWER(ww_v.entity_key) = LOWER(${pinCol}))
-      OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_v JOIN competitor_profiles cp_v ON cp_v.id = cbp_v.competitor_id JOIN workspace_watchlist ww_cv ON ww_cv.workspace_id = ${wid} AND ww_cv.entity_type = 'creator' AND ww_cv.sweep_mode = 'full_sweep' AND ww_cv.is_paused = FALSE AND LOWER(ww_cv.entity_key) = LOWER(cp_v.username) WHERE cbp_v.pin_id = ${pinCol})
+      OR EXISTS (SELECT 1 FROM workspace_watchlist ww_v WHERE ww_v.workspace_id = ${wid} AND ww_v.entity_type = 'pin' AND ww_v.entity_key = ${pinCol})
+      OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_v JOIN competitor_profiles cp_v ON cp_v.id = cbp_v.competitor_id JOIN workspace_watchlist ww_cv ON ww_cv.workspace_id = ${wid} AND ww_cv.entity_type = 'creator' AND ww_cv.sweep_mode = 'full_sweep' AND ww_cv.is_paused = FALSE AND ww_cv.entity_key = cp_v.username WHERE cbp_v.pin_id = ${pinCol})
       OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_fc JOIN folder_competitor_items fci_fc ON fci_fc.competitor_id = cbp_fc.competitor_id AND fci_fc.workspace_id = ${wid} AND fci_fc.tracking_mode = 'full_sweep' AND fci_fc.is_active = TRUE WHERE cbp_fc.pin_id = ${pinCol})
     )`;
   }
@@ -195,8 +195,8 @@ export function workspaceOwnsVisiblePinSql(sql, workspaceId, umpAlias = 'ump') {
     ` AND ctp_v.pin_id = ${a}.pin_id AND ctp_v.is_active = TRUE) OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_v WHERE wnp_v.workspace_id = `,
     ` AND wnp_v.pin_id = ${a}.pin_id) OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_v WHERE wctp_v.workspace_id = `,
     ` AND wctp_v.pin_id = ${a}.pin_id AND wctp_v.is_active = TRUE) OR EXISTS (SELECT 1 FROM workspace_watchlist ww_v WHERE ww_v.workspace_id = `,
-    ` AND ww_v.entity_type = 'pin' AND LOWER(ww_v.entity_key) = LOWER(${a}.pin_id)) OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_v JOIN competitor_profiles cp_v ON cp_v.id = cbp_v.competitor_id JOIN workspace_watchlist ww_cv ON ww_cv.workspace_id = `,
-    ` AND ww_cv.entity_type = 'creator' AND ww_cv.sweep_mode = 'full_sweep' AND ww_cv.is_paused = FALSE AND LOWER(ww_cv.entity_key) = LOWER(cp_v.username) WHERE cbp_v.pin_id = ${a}.pin_id) OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_fc JOIN folder_competitor_items fci_fc ON fci_fc.competitor_id = cbp_fc.competitor_id AND fci_fc.workspace_id = `,
+    ` AND ww_v.entity_type = 'pin' AND ww_v.entity_key = ${a}.pin_id) OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_v JOIN competitor_profiles cp_v ON cp_v.id = cbp_v.competitor_id JOIN workspace_watchlist ww_cv ON ww_cv.workspace_id = `,
+    ` AND ww_cv.entity_type = 'creator' AND ww_cv.sweep_mode = 'full_sweep' AND ww_cv.is_paused = FALSE AND ww_cv.entity_key = cp_v.username WHERE cbp_v.pin_id = ${a}.pin_id) OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_fc JOIN folder_competitor_items fci_fc ON fci_fc.competitor_id = cbp_fc.competitor_id AND fci_fc.workspace_id = `,
     ` AND fci_fc.tracking_mode = 'full_sweep' AND fci_fc.is_active = TRUE WHERE cbp_fc.pin_id = ${a}.pin_id))`
   ];
   const args = [wid, wid, wid, wid, wid, wid, wid, wid, wid, wid, wid];

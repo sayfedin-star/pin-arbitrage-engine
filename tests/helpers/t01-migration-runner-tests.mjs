@@ -134,17 +134,19 @@ export async function runMigrationReservedSessionTests() {
       if (e.q.includes('pg_advisory_unlock')) return 'UNLOCK';
       if (e.q.includes('CREATE TABLE IF NOT EXISTS schema_migrations')) return 'ENSURE_SM';
       if (e.q.includes('FROM schema_migrations')) return 'SELECT_SM';
+      if (e.q.includes('SET jit = off')) return 'JIT_OFF';
+      if (e.q.includes('current_database()')) return 'CURRENT_DB';
       if (e.q.includes('INSERT INTO schema_migrations')) return 'INSERT_SM';
       return e.q;
     });
 
     const okMock = makeReservedPoolMock({ failDdl: false });
     assert.equal((await runMigrations({ migrationsDir: tmpDir, sqlClient: okMock.pool })).applied, 1);
-    assert.deepEqual(classify(okMock.log), ['reserve', 'LOCK', 'ENSURE_SM', 'SELECT_SM', 'BEGIN', 'DDL', 'INSERT_SM', 'COMMIT', 'UNLOCK', 'release']);
+    assert.deepEqual(classify(okMock.log), ['reserve', 'LOCK', 'ENSURE_SM', 'SELECT_SM', 'JIT_OFF', 'CURRENT_DB', 'BEGIN', 'DDL', 'INSERT_SM', 'COMMIT', 'UNLOCK', 'release']);
 
     const failMock = makeReservedPoolMock({ failDdl: true });
     await assert.rejects(() => runMigrations({ migrationsDir: tmpDir, sqlClient: failMock.pool }), /ECONNRESET mid-tx DDL failure/);
-    assert.deepEqual(classify(failMock.log), ['reserve', 'LOCK', 'ENSURE_SM', 'SELECT_SM', 'BEGIN', 'DDL', 'ROLLBACK', 'UNLOCK', 'release']);
+    assert.deepEqual(classify(failMock.log), ['reserve', 'LOCK', 'ENSURE_SM', 'SELECT_SM', 'JIT_OFF', 'CURRENT_DB', 'BEGIN', 'DDL', 'ROLLBACK', 'UNLOCK', 'release']);
 
     // Non-transactional CONCURRENTLY mid-file failure must NEVER replay statement #1
     const concFile = path.join(tmpDir, '027b_conc_retry_test.sql');
@@ -193,107 +195,51 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS
+  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (clean-slate consolidated 001)
   const files = getMigrationFiles();
+  assert.equal(files.length, 1, 'Clean-slate V6 must ship strictly 1 migration file (001_clean_schema.sql)');
   assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length, `Expected strictly ${CANONICAL_V6_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
-  const [baseline, mig002, mig003, mig004, mig005, mig006, mig007] = files;
+  const [baseline] = files;
   assert.deepEqual(
     files.map((f) => [f.version, f.name]),
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name])
   );
 
-  const rawBytes007 = await loadMigrationBytes('007_v6_schema_hardening_and_sargability.sql');
-  assert.equal(rawBytes007.filter((b) => b === 13).length, 0, '007 migration must be strictly LF-only (0 CR bytes)');
-  assert.equal(rawBytes007[0] === 0xef && rawBytes007[1] === 0xbb && rawBytes007[2] === 0xbf, false, '007 migration must have 0 UTF-8 BOM');
-  const text007 = rawBytes007.toString('utf8');
-  for (const needle of ['chk_ump_no_self_root', 'chk_ws_settings_top_n', 'idx_kspp_ws_sig', 'idx_ump_image_signature']) {
-    assert.ok(text007.includes(needle), `007 must include ${needle}`);
-  }
-  const val007 = validateMigrationContent(mig007, text007);
-  assert.equal(val007.valid, true);
-  assert.equal(val007.hasConcurrently, false);
-
-  const rawBytes006 = await loadMigrationBytes('006_v6_campaign_kernels_and_serp_history.sql');
-  assert.equal(rawBytes006.filter((b) => b === 13).length, 0, '006 migration must be strictly LF-only (0 CR bytes)');
-  const text006 = rawBytes006.toString('utf8');
-  for (const needle of [
-    'keyword_serp_daily_history',
-    'keyword_popular_pins_history',
-    'campaign_dismissed_pins',
-    'pin_status',
-    'profile_status',
-    'best_auth_rank',
-    'DROP TABLE IF EXISTS public.pin_visual_search_cache CASCADE'
-  ]) {
-    assert.ok(text006.includes(needle), `006 must include ${needle}`);
-  }
-  const val006 = validateMigrationContent(mig006, text006);
-  assert.equal(val006.valid, true);
-  assert.equal(val006.hasConcurrently, false);
-
-  const rawBytes005 = await loadMigrationBytes('005_v6_phase3_scale_and_rate_guard.sql');
-  assert.equal(rawBytes005.filter((b) => b === 13).length, 0, '005 migration must be strictly LF-only (0 CR bytes)');
-  const text005 = rawBytes005.toString('utf8');
-  for (const needle of ['auth_lease_owner', 'auth_cooldown_until', 'auth_daily_requests', 'auth_last_seen_at', 'idx_tk_lower_keyword_trgm', 'idx_ump_search_trgm']) {
-    assert.ok(text005.includes(needle), `005 must include ${needle}`);
-  }
-  const sqlStmts005 = splitSqlStatements(text005.replace(/^\s*--.*$/gm, '')).join('\n');
-  assert.equal(/\bpinterest_cookie_enc\b|\bcookie_health\b|\bDROP\s+INDEX\b|\bCONCURRENTLY\b|\bCREATE\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW)\b/i.test(sqlStmts005), false, '005 SQL must never touch cookies, DROP INDEX, CONCURRENTLY, or create tables/views');
-  const val005 = validateMigrationContent(mig005, text005);
-  assert.equal(val005.valid, true);
-  assert.equal(val005.hasConcurrently, false);
-
-  const rawBytes004 = await loadMigrationBytes('004_v6_watchlist_boards_and_studio_hygiene.sql');
-  assert.equal(rawBytes004.filter((b) => b === 13).length, 0, '004 migration must be strictly LF-only (0 CR bytes)');
-  const text004 = rawBytes004.toString('utf8');
-  assert.ok(text004.includes('watchlist_pins_auto_related_enabled'), '004 must add watchlist_pins_auto_related_enabled');
-  assert.ok(text004.includes('chk_cp_valid_creator_handle'), '004 must add chk_cp_valid_creator_handle');
-  assert.ok(text004.includes('chk_ww_valid_creator_handle'), '004 must add chk_ww_valid_creator_handle');
-  assert.ok(text004.includes('idx_ww_pin_related_due'), '004 must add idx_ww_pin_related_due');
-  assert.ok(text004.includes('idx_wnp_ws_source_kw_seen'), '004 must add idx_wnp_ws_source_kw_seen');
-  assert.ok(text004.includes('idx_wnp_ws_seed_query_lower_seen'), '004 must add idx_wnp_ws_seed_query_lower_seen');
-  const sqlStmts004 = splitSqlStatements(text004.replace(/^\s*--.*$/gm, '')).join('\n');
-  assert.equal(/\bpinterest_cookie_enc\b|\bcookie_health\b|\bDROP\s+INDEX\b|\bCONCURRENTLY\b/i.test(sqlStmts004), false, '004 SQL statements must never touch cookie columns, DROP INDEX, or CONCURRENTLY');
-  const val004 = validateMigrationContent(mig004, text004);
-  assert.equal(val004.valid, true);
-  assert.equal(val004.hasConcurrently, false);
-
-  const rawBytes003 = await loadMigrationBytes('003_related_engine_and_guest_discovery.sql');
-  assert.equal(rawBytes003.filter((b) => b === 13).length, 0, '003 migration must be strictly LF-only (0 CR bytes)');
-  const text003 = rawBytes003.toString('utf8');
-  assert.ok(text003.includes('guest_only_discovery'), '003 must add guest_only_discovery');
-  assert.ok(text003.includes('"engine_mode":"seo_pure"'), '003 must set default pin_graph_rules.engine_mode to seo_pure');
-  const sqlStmts003 = splitSqlStatements(text003.replace(/^\s*--.*$/gm, '')).join('\n');
-  assert.equal(/\bpinterest_cookie_enc\b|\bcookie_health\b/i.test(sqlStmts003), false, '003 SQL statements must never touch pinterest_cookie_enc or cookie_health');
-  assert.equal(validateMigrationContent(mig003, text003).valid, true);
-
-  const rawBytes002 = await loadMigrationBytes('002_workspace_settings_watchlist_and_defaults.sql');
-  assert.equal(rawBytes002.filter((b) => b === 13).length, 0, '002 migration must be strictly LF-only (0 CR bytes)');
-  const text002 = rawBytes002.toString('utf8');
-  assert.ok(text002.includes('watchlist_daily_metrics_enabled'), '002 must add watchlist_daily_metrics_enabled');
-  assert.ok(text002.includes('watchlist_full_sweep_enabled'), '002 must add watchlist_full_sweep_enabled');
-  assert.ok(text002.includes('SET DEFAULT 1500'), '002 must raise default min_repin_count to 1500');
-  assert.ok(text002.includes('"min_repins":1500'), '002 must raise default pin_graph_rules.min_repins to 1500');
-  const sqlStmts002 = splitSqlStatements(text002.replace(/^\s*--.*$/gm, '')).join('\n');
-  assert.equal(/\bpinterest_cookie_enc\b|\bcookie_health\b/i.test(sqlStmts002), false, '002 SQL statements must never touch pinterest_cookie_enc or cookie_health');
-  assert.equal(validateMigrationContent(mig002, text002).valid, true);
-
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;
   assert.equal(crCount, 0, '001_clean_schema.sql must be strictly LF-only (0 CR bytes)');
+  assert.equal(rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf, false, '001_clean_schema.sql must have 0 UTF-8 BOM');
   const text = rawBytes.toString('utf8');
   assert.ok(text.includes('chk_ws_settings_cookie_enc_v1'), '001_clean_schema.sql must enforce enc:v1 cookie constraint');
   assert.ok(text.includes('workspace_newborn_pins'), '001_clean_schema.sql must define workspace_newborn_pins');
   assert.ok(text.includes('workspace_creator_tracked_pins'), '001_clean_schema.sql must define workspace_creator_tracked_pins');
   assert.ok(text.includes('keyword_expansions'), '001_clean_schema.sql must define keyword_expansions');
   assert.ok(text.includes('trends_cache'), '001_clean_schema.sql must define trends_cache');
+  assert.ok(text.includes('pinterest_interest_taxonomy'), '001_clean_schema.sql must define pinterest_interest_taxonomy');
+  assert.ok(text.includes('workspace_linkless_rollup'), '001_clean_schema.sql must define workspace_linkless_rollup');
   assert.ok(text.includes('watchlist_sweep_interval_days'), '001_clean_schema.sql must define watchlist_sweep_interval_days');
-  assert.ok(text.includes('idx_ww_creator_sweep_due'), '001_clean_schema.sql must define idx_ww_creator_sweep_due');
+  assert.ok(text.includes('watchlist_daily_metrics_enabled'), '001_clean_schema.sql must define watchlist_daily_metrics_enabled');
+  assert.ok(text.includes('watchlist_pins_auto_related_enabled'), '001_clean_schema.sql must define watchlist_pins_auto_related_enabled');
+  assert.ok(text.includes('guest_only_discovery'), '001_clean_schema.sql must define guest_only_discovery');
+  assert.ok(text.includes('auth_lease_owner'), '001_clean_schema.sql must define auth_lease_owner');
+  assert.ok(text.includes('keyword_serp_daily_history'), '001_clean_schema.sql must define keyword_serp_daily_history');
+  assert.ok(text.includes('keyword_popular_pins_history'), '001_clean_schema.sql must define keyword_popular_pins_history');
+  assert.ok(text.includes('campaign_dismissed_pins'), '001_clean_schema.sql must define campaign_dismissed_pins');
+  assert.ok(text.includes('idx_ww_ws_active_type'), '001_clean_schema.sql must define idx_ww_ws_active_type');
+  assert.ok(text.includes('idx_ww_entity_type_key'), '001_clean_schema.sql must define idx_ww_entity_type_key');
   assert.ok(text.includes('idx_ump_visual_annotations_tags_gin'), '001_clean_schema.sql must define idx_ump_visual_annotations_tags_gin');
+  assert.ok(text.includes('idx_ump_search_trgm'), '001_clean_schema.sql must define idx_ump_search_trgm');
+  assert.ok(text.includes('idx_kspp_sig_unlinked'), '001_clean_schema.sql must define idx_kspp_sig_unlinked');
+  assert.ok(text.includes('idx_kspp_ws_pin'), '001_clean_schema.sql must define idx_kspp_ws_pin');
+  assert.ok(text.includes('chk_ump_no_self_root'), '001_clean_schema.sql must enforce chk_ump_no_self_root');
+  assert.ok(text.includes('chk_cp_canon_username'), '001_clean_schema.sql must enforce chk_cp_canon_username');
+  assert.ok(text.includes('chk_cp_valid_creator_handle'), '001_clean_schema.sql must enforce chk_cp_valid_creator_handle');
   assert.equal(text.includes('age_days NUMERIC DEFAULT 180'), false, 'candidate_graph_nodes.age_days must not default to 180');
   assert.ok(text.includes('age_days NUMERIC,'), '001_clean_schema.sql must define nullable candidate_graph_nodes.age_days');
   assert.ok(text.includes('chk_ww_entity_key_norm'), '001_clean_schema.sql must enforce normalized workspace_watchlist.entity_key');
-  assert.ok(text.includes('idx_ww_entity_lookup'), '001_clean_schema.sql must define idx_ww_entity_lookup');
+  for (const droppedIdx of ['idx_kspp_ws_sig', 'idx_ww_entity_lookup', 'idx_ww_creator_sweep_due', 'idx_ww_pin_related_due']) {
+    assert.equal(text.includes(droppedIdx), false, `001_clean_schema.sql must NOT retain dropped redundant index '${droppedIdx}'`);
+  }
   for (const retiredObj of [
     'pa_topic_clusters_page',
     'app_settings',
@@ -367,27 +313,23 @@ export async function runMigrationCliAndBaselineTests() {
   assert.equal(case1aRes.skipped, CANONICAL_V6_MIGRATIONS.length, 'Case 1A (V6 fully applied) must skip all canonical V6 migrations');
   assert.equal(case1a.ddlExecuted.length, 0, 'Case 1A (V6 fully applied) must execute 0 DDL');
 
-  // Case 1B (Live production DB on 001..004) -> skips 001..004, applies remaining canonical migrations with zero destructive table wipes
-  const case1b = makeCaseSql([
-    { version: '001', name: 'clean_schema', checksum: baseline.checksum },
-    { version: '002', name: 'workspace_settings_watchlist_and_defaults', checksum: mig002.checksum },
-    { version: '003', name: 'related_engine_and_guest_discovery', checksum: mig003.checksum },
-    { version: '004', name: 'v6_watchlist_boards_and_studio_hygiene', checksum: mig004.checksum }
-  ]);
-  const case1bExpectedApplied = CANONICAL_V6_MIGRATIONS.length - 4;
-  const case1bRes = await runMigrations({ sqlClient: case1b.c });
-  assert.equal(case1bRes.applied, case1bExpectedApplied, 'Case 1B (live 001..004 DB) must apply ONLY post-004 migrations');
-  assert.equal(case1bRes.skipped, 4, 'Case 1B (live 001..004 DB) must skip 001..004');
-  assert.equal(case1b.insertedRows.length, case1bExpectedApplied);
-  assert.deepEqual(case1b.insertedRows.map((r) => [r[0], r[1]]), CANONICAL_V6_MIGRATIONS.slice(4).map((m) => [m.version, m.name]));
-  const unexpectedDropTable = case1b.ddlExecuted.some((s) => {
-    const stripped = String(s || '').replace(/^\s*--.*$/gm, '').trim();
-    return /DROP\s+TABLE/i.test(stripped) && !/^DROP\s+TABLE\s+IF\s+EXISTS\s+public\.pin_visual_search_cache\s+CASCADE\s*;?$/i.test(stripped);
-  });
-  assert.equal(unexpectedDropTable, false, 'Case 1B must NEVER run destructive V4 DROP TABLE (only 006 pin_visual_search_cache retirement permitted)');
-  assert.equal(case1b.ddlExecuted.some((s) => s.includes('idx_ump_search_trgm')), true);
-  assert.equal(case1b.ddlExecuted.some((s) => s.includes('keyword_serp_daily_history')), true);
-  assert.equal(case1b.ddlExecuted.some((s) => s.includes('chk_ump_no_self_root')), true);
+  // Case 1B (Custom multi-migration dir on 001..001+): skips already-applied 001 without destructive V4 purge, applies pending 002+
+  const customDir = await mkdtemp(path.join(os.tmpdir(), 'pae-w1-case1b-'));
+  try {
+    await writeFile(path.join(customDir, '001_clean_schema.sql'), 'CREATE TABLE IF NOT EXISTS public.demo_a (id INT PRIMARY KEY);\n', 'utf8');
+    await writeFile(path.join(customDir, '002_additive_index.sql'), 'CREATE INDEX IF NOT EXISTS idx_demo_a_id ON public.demo_a (id);\n', 'utf8');
+    const customFiles = getMigrationFiles(customDir);
+    assert.equal(customFiles.length, 2);
+    const case1b = makeCaseSql([{ version: '001', name: 'clean_schema', checksum: customFiles[0].checksum }]);
+    const case1bRes = await runMigrations({ migrationsDir: customDir, sqlClient: case1b.c });
+    assert.equal(case1bRes.applied, 1, 'Case 1B (001 already applied) must apply ONLY 002_additive_index');
+    assert.equal(case1bRes.skipped, 1, 'Case 1B must skip 001_clean_schema');
+    assert.deepEqual(case1b.insertedRows.map((r) => [r[0], r[1]]), [['002', 'additive_index']]);
+    assert.equal(case1b.ddlExecuted.some((s) => /DROP\s+TABLE/i.test(s)), false, 'Case 1B must NEVER run destructive DROP TABLE');
+    assert.equal(case1b.ddlExecuted.some((s) => s.includes('idx_demo_a_id')), true);
+  } finally {
+    await rm(customDir, { recursive: true, force: true });
+  }
 
   // Case 2 (Legacy V4 detected: 001/baseline_schema + 029) -> triggers atomic V4 purge + rebuild (001..latest)
   const expectedAll = CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name]);

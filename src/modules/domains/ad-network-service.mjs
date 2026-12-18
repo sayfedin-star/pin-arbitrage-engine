@@ -112,15 +112,13 @@ export async function getDatabaseMonetizationStats(sql, { workspaceId = null, th
           FROM domain_intelligence_rollup r
           LEFT JOIN domain_facts df ON df.domain = r.domain
           WHERE r.workspace_id = ${wid}
-            AND r.domain <> 'uploaded by user'
             AND NOT (POSITION('pin' IN r.domain) > 0 AND r.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX});
         `
       : await sql`
           WITH distinct_rollup AS (
             SELECT DISTINCT domain
             FROM domain_intelligence_rollup
-            WHERE domain <> 'uploaded by user'
-              AND NOT (POSITION('pin' IN domain) > 0 AND domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+            WHERE NOT (POSITION('pin' IN domain) > 0 AND domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
           )
           SELECT
             COUNT(*)::int AS total_domains,

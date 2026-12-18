@@ -416,7 +416,7 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
       if (/FROM slugged s/i.test(q)) return [{ slug: 'autumn-porch-probe-1', eff_days: 7, updated_at: age161h, is_mapped: true }];
       if (/FROM keyword_folder_items kfi JOIN tracked_keywords/i.test(q) || /FROM tracked_keywords WHERE id/i.test(q)) return [{ id: 42, term: 'autumn porch probe 1' }];
       if (/FROM grouped_tags gt/i.test(q)) return [{ slug: 'one-pin-tag', term: 'one pin tag', pin_count: 1, velocity_sum: 5, max_saves: 100 }];
-      if (/FROM trends_cache/i.test(q) && /cache_kind\s*=\s*'interest_taxonomy'/i.test(q)) return [{ filter_key: 'autumn-porch-probe-1', updated_at: age161h, payload: { mapped: true } }];
+      if (/FROM pinterest_interest_taxonomy/i.test(q)) return [{ slug: 'autumn-porch-probe-1', updated_at: age161h, mapped: true }];
       return [];
     });
 

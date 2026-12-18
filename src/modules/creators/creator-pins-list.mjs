@@ -83,7 +83,7 @@ async function resolveCreatorTargetForPinsList(sql, competitorIdOrUsername, { us
   const byId = !isNaN(numericId) && numericId > 0;
   if (!byId && !cleanUsername) cleanUsername = normalizePinterestUsername(rawCompArg);
   if (byId || cleanUsername) {
-    const whereSql = byId ? sql`cp.id = ${numericId}` : sql`LOWER(cp.username) = ${cleanUsername}`;
+    const whereSql = byId ? sql`cp.id = ${numericId}` : sql`cp.username = ${cleanUsername}`;
     const profRows = await sql`
       SELECT cp.id, cp.username, cp.website_url, cp.metadata, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep
       FROM competitor_profiles cp WHERE ${whereSql} LIMIT 1;

@@ -174,9 +174,10 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
       save_count: 100
     }]);
 
-    assert.equal(sqlLog.length, 2);
-    assert.match(sqlLog[0], /SELECT workspace_id, keyword_id, image_signature[\s\S]*FROM keyword_serp_guest_unresolved[\s\S]*ORDER BY workspace_id ASC, keyword_id ASC, image_signature ASC[\s\S]*FOR UPDATE SKIP LOCKED/i);
-    assert.match(sqlLog[1], /WITH locked_unresolved AS/i);
+    assert.equal(sqlLog.length, 3);
+    assert.match(sqlLog[0], /SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED/i);
+    assert.match(sqlLog[1], /SELECT workspace_id, keyword_id, image_signature[\s\S]*FROM keyword_serp_guest_unresolved[\s\S]*ORDER BY workspace_id ASC, keyword_id ASC, image_signature ASC[\s\S]*FOR UPDATE SKIP LOCKED/i);
+    assert.match(sqlLog[2], /WITH locked_unresolved AS/i);
   });
 });
 

@@ -1,15 +1,20 @@
 /**
  * src/modules/keywords/trends-interest.mjs
  *
- * Pinterest `InterestResource/get` taxonomy, search-volume, and collage resolver (< 400 LOC).
- * Persists permanent mapped & definitively-unmapped `'interest_taxonomy'` entries into
- * `trends_cache` (`country = 'US'`) with strict anti-poisoning on transient failures.
+ * Pinterest `InterestResource/get` taxonomy, search-volume, and collage resolver (`<= 418 LOC`).
+ * Persists mapped & definitively-unmapped taxonomy entries into `public.pinterest_interest_taxonomy`
+ * (`country = 'US'`) with strict anti-poisoning on transient failures.
  * Delegates uncapped related-interests fan-out to `./trends-related-interests.mjs` (0 cycles).
  */
 
 import { getStandardPinterestHeaders, pinterestFetch } from '../../core/pinterest/index.mjs';
 import { normalizeTrendCountry, clearTrendsTermImagesCache, fetchTrendsTermImages } from '../../core/pinterest/trends-client.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import {
+  unpackCompactBreadcrumbs,
+  unpackCompactRelatedInterests,
+  unpackCompactIdeasPivots
+} from '../../domain/taxonomy-diet.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
@@ -92,11 +97,12 @@ function hydrateMappedFromTaxonomyCache(payload, cleanTerm, slug) {
   if (!/^\d+$/.test(rawId) || /^0+$/.test(rawId)) return null;
   const urlName = slugifyInterestTerm(payload.url_name || slug) || slug;
   const canonicalUrl = sanitizeHttpUrl(String(payload.canonical_url || '')) || `https://www.pinterest.com/ideas/${encodeURIComponent(urlName)}/${rawId}/`;
-  const breadcrumbLinks = Array.isArray(payload.seo_breadcrumb_links) ? payload.seo_breadcrumb_links : [];
-  const seoBreadcrumbs = Array.isArray(payload.seo_breadcrumbs) && payload.seo_breadcrumbs.length > 0
-    ? payload.seo_breadcrumbs
-    : breadcrumbLinks.map((b) => String(b?.name || '').trim()).filter(Boolean);
-  const rawRelated = Array.isArray(payload.related_interests) ? payload.related_interests : [];
+  const { seo_breadcrumbs: unpackedCrumbs, seo_breadcrumb_links: breadcrumbLinks } = unpackCompactBreadcrumbs(
+    payload.seo_breadcrumb_links ?? payload.breadcrumbs, payload.seo_breadcrumbs, { decode: false }
+  );
+  const seoBreadcrumbs = Array.isArray(payload.seo_breadcrumbs) && payload.seo_breadcrumbs.length > 0 ? payload.seo_breadcrumbs : unpackedCrumbs;
+  const seoRelatedObjects = unpackCompactRelatedInterests(payload.related_interests, { decode: false });
+  const ideasPivots = unpackCompactIdeasPivots(payload.ideas_pivots, { decode: false });
   const name = String(payload.name || payload.key || cleanTerm);
   const rawCachedVol = payload.search_volume !== undefined ? payload.search_volume : payload.internal_search_count;
   const parsedVol = parseExplicitSearchVolume(rawCachedVol);
@@ -108,9 +114,8 @@ function hydrateMappedFromTaxonomyCache(payload, cleanTerm, slug) {
     canonical_url: canonicalUrl, internal_search_count: searchVolume, search_volume: searchVolume,
     has_explicit_volume: hasExplicitVolume, feed_update_time: payload.feed_update_time || null,
     seo_breadcrumbs: seoBreadcrumbs, seo_breadcrumb_links: breadcrumbLinks,
-    seo_related_interests: rawRelated.map((r) => String(typeof r === 'string' ? r : (r?.name || r?.key || '')).trim()).filter(Boolean),
-    seo_related_objects: rawRelated.filter((r) => r && typeof r === 'object'),
-    ideas_pivots: Array.isArray(payload.ideas_pivots) ? payload.ideas_pivots : [],
+    seo_related_interests: seoRelatedObjects.map((r) => r.name).filter(Boolean),
+    seo_related_objects: seoRelatedObjects, ideas_pivots: ideasPivots,
     cached: true, cache_source: INTEREST_TAXONOMY_CACHE_KIND
   };
 }
@@ -174,38 +179,19 @@ function parseMappedInterestData(data, rawInterestId, cleanTerm, slug) {
 
   return {
     mapped: {
-      success: true,
-      found: true,
-      id: rawInterestId,
-      interest_id: rawInterestId,
-      key,
-      name,
-      url_name: urlName,
-      canonical_url: canonicalUrl,
-      internal_search_count: searchVolume,
-      search_volume: searchVolume,
-      has_explicit_volume: hasExplicitVolume,
-      feed_update_time: data.feed_update_time || null,
-      seo_breadcrumbs: seoBreadcrumbs,
+      success: true, found: true, id: rawInterestId, interest_id: rawInterestId, key, name,
+      url_name: urlName, canonical_url: canonicalUrl, internal_search_count: searchVolume,
+      search_volume: searchVolume, has_explicit_volume: hasExplicitVolume,
+      feed_update_time: data.feed_update_time || null, seo_breadcrumbs: seoBreadcrumbs,
       seo_breadcrumb_links: breadcrumbLinks,
       seo_related_interests: rawRelated.map((r) => String(r.name || r.key || '')).filter(Boolean),
-      seo_related_objects: seoRelatedObjects,
-      ideas_pivots: ideasPivots
+      seo_related_objects: seoRelatedObjects, ideas_pivots: ideasPivots
     },
     cachePayload: {
-      mapped: true,
-      slug,
-      interest_id: rawInterestId,
-      name,
-      url_name: urlName,
-      canonical_url: canonicalUrl,
-      search_volume: searchVolume,
-      has_explicit_volume: hasExplicitVolume,
-      feed_update_time: data.feed_update_time || null,
-      seo_breadcrumbs: seoBreadcrumbs,
-      seo_breadcrumb_links: breadcrumbLinks,
-      related_interests: seoRelatedObjects,
-      ideas_pivots: ideasPivots
+      mapped: true, slug, interest_id: rawInterestId, name, url_name: urlName,
+      canonical_url: canonicalUrl, search_volume: searchVolume, has_explicit_volume: hasExplicitVolume,
+      feed_update_time: data.feed_update_time || null, seo_breadcrumbs: seoBreadcrumbs,
+      seo_breadcrumb_links: breadcrumbLinks, related_interests: seoRelatedObjects, ideas_pivots: ideasPivots
     }
   };
 }
@@ -296,7 +282,7 @@ async function fetchLiveInterestOutcome(slug, cleanTerm, { timeoutMs, externalSi
 /**
  * Resolves a Pinterest Interest taxonomy node with typed tri-state outcome:
  * `'mapped' | 'unmapped' | 'transient_error'`.
- * Persists permanent `'interest_taxonomy'` rows (`country = 'US'`) ONLY on definitive
+ * Persists `pinterest_interest_taxonomy` rows (`country = 'US'`) ONLY on definitive
  * `'mapped'` or `'unmapped'` outcomes — NEVER on transient failures (anti-poisoning).
  */
 export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) {

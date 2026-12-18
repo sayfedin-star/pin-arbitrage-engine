@@ -17,6 +17,7 @@ const SNOWFLAKE_RE = /^\d{10,30}$/;
  * maintaining Dual-SERP constraints and monotonic `best_auth_rank`/`best_guest_rank`.
  */
 export async function upsertSerpPositionsBatch(tx, serpRows) {
+  await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
   await tx`
     WITH incoming AS (
       SELECT DISTINCT ON (u.workspace_id, u.keyword_id, u.pin_id)
@@ -174,6 +175,8 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
     (a, b) => a.image_signature.localeCompare(b.image_signature) || a.pin_id.localeCompare(b.pin_id)
   );
   if (deduped.length === 0) return [];
+
+  await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
 
   const imageSigs = Array.from(new Set(deduped.map((d) => d.image_signature))).sort();
   const lockedRows = await tx`

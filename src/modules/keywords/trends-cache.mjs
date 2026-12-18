@@ -1,71 +1,132 @@
 /**
  * src/modules/keywords/trends-cache.mjs
  *
- * Layer-3 Persistent PostgreSQL Cache backed by `public.trends_cache`
- * (`PK (cache_kind, country, filter_key)` with `expires_at` TTL).
+ * Layer-3 Persistent PostgreSQL Caches (`<= 418 LOC`):
+ * - Short/medium-TTL trends cache backed by `public.trends_cache` (forbids `'interest_taxonomy'`).
+ * - Interest taxonomy dictionary backed by `public.pinterest_interest_taxonomy`
+ *   (`PK (country, slug)`, lossless JSONB diet, 45d unmapped TTL, HOT-safe 100y mapped retention).
  */
 
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import {
+  packCompactBreadcrumbs,
+  unpackCompactBreadcrumbs,
+  packCompactRelatedInterests,
+  unpackCompactRelatedInterests,
+  packCompactIdeasPivots,
+  unpackCompactIdeasPivots
+} from '../../domain/taxonomy-diet.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
-import {
-  registerWorkspaceCache,
-  invalidateWorkspaceCaches
-} from '../../lib/cache-registry.mjs';
+import { registerWorkspaceCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { normalizeCountryCode as normalizeCountry } from './expansion-mappers.mjs';
 
 export const INTEREST_TAXONOMY_CACHE_KIND = 'interest_taxonomy';
 const DAY_MS = 86_400_000;
+const NUMERIC_ID_RE = /^[1-9]\d{0,29}$/;
 const trendsDbMemoryCache = registerWorkspaceCache(
   'trendsDbMemoryCache',
   new TtlSingleflightCache({ maxEntries: 400, defaultTtlMs: 5 * 60 * 1000 }),
   { scope: 'trends', workspaceScoped: false }
 );
-function getTrendsSqlKey(sql, kind, cc, fk) {
-  return `${getSqlInstanceTag(sql)}:${kind}:${cc}:${fk}`;
-}
 
-/**
- * Returns true for PostgreSQL data-exception (22xxx), integrity-constraint (23xxx),
- * or syntax/schema (42xxx) errors that must never be swallowed by cache/telemetry helpers.
- */
+const getTrendsSqlKey = (sql, kind, cc, fk) => `${getSqlInstanceTag(sql)}:${kind}:${cc}:${fk}`;
 export const isPgProgrammingError = isFatalPgSqlError;
+const normalizeKind = (cacheKind) => String(cacheKind || 'top_trends').trim().toLowerCase().slice(0, 32) || 'top_trends';
+const normalizeFilterKey = (filterKey) => String(filterKey || '').trim().slice(0, 255);
 
-function normalizeKind(cacheKind) {
-  return String(cacheKind || 'top_trends').trim().toLowerCase().slice(0, 32) || 'top_trends';
+function assertNotInterestTaxonomyKind(kind, callerName) {
+  if (kind === INTEREST_TAXONOMY_CACHE_KIND) {
+    throw new RangeError(`${callerName} rejects cacheKind 'interest_taxonomy'; use pinterest_interest_taxonomy helpers.`);
+  }
 }
 
-function normalizeFilterKey(filterKey) {
-  return String(filterKey || '').trim().slice(0, 255);
+function packInterestTaxonomyRow(slug, payload) {
+  const p = (payload && typeof payload === 'object' && !Array.isArray(payload)) ? payload : { mapped: false };
+  const mapped = Boolean(p.mapped);
+  const rawId = toSafePrimitiveString(p.interest_id ?? p.id ?? '').trim().replace(/^0+(?=\d)/, '');
+  const interestId = NUMERIC_ID_RE.test(rawId) ? rawId : null;
+  const rawName = p.name != null ? toSafePrimitiveString(p.name) : (p.key != null ? toSafePrimitiveString(p.key) : '');
+  const rawUrlName = p.url_name != null ? toSafePrimitiveString(p.url_name).trim() : '';
+  const rawCanonical = p.canonical_url != null ? toSafePrimitiveString(p.canonical_url).trim() : '';
+  const rawVol = p.search_volume !== undefined ? p.search_volume : p.internal_search_count;
+  const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0)
+    ? Math.round(Number(rawVol)) : null;
+  const hasExplicitVolume = Boolean(p.has_explicit_volume === true || (parsedVol !== null && parsedVol > 0));
+  return {
+    slug,
+    mapped,
+    interest_id: interestId,
+    name: rawName || null,
+    url_name: rawUrlName ? (slugifyInterestTerm(rawUrlName) || rawUrlName) : null,
+    canonical_url: rawCanonical || null,
+    search_volume: (parsedVol === 0 && !hasExplicitVolume) ? null : parsedVol,
+    has_explicit_volume: hasExplicitVolume,
+    breadcrumbs: packCompactBreadcrumbs(p.seo_breadcrumb_links ?? p.breadcrumbs, p.seo_breadcrumbs),
+    related_interests: packCompactRelatedInterests(p.related_interests ?? p.seo_related_objects),
+    ideas_pivots: packCompactIdeasPivots(p.ideas_pivots)
+  };
+}
+
+function hydrateInterestTaxonomyPayload(row, { lean = false } = {}) {
+  const { seo_breadcrumbs, seo_breadcrumb_links } = unpackCompactBreadcrumbs(row.breadcrumbs, [], { decode: false });
+  const rawVol = row.search_volume;
+  const parsedVol = (rawVol !== null && rawVol !== undefined && rawVol !== '' && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0)
+    ? Math.round(Number(rawVol)) : null;
+  const interestId = row.interest_id != null ? (String(row.interest_id).trim() || null) : null;
+  const name = row.name ?? null;
+  return {
+    mapped: Boolean(row.mapped), slug: row.slug, interest_id: interestId, id: interestId,
+    name, key: name, url_name: row.url_name ?? null, canonical_url: row.canonical_url ?? null,
+    search_volume: parsedVol, has_explicit_volume: Boolean(row.has_explicit_volume),
+    seo_breadcrumbs, seo_breadcrumb_links,
+    ...(lean ? {} : {
+      related_interests: unpackCompactRelatedInterests(row.related_interests, { decode: false }),
+      ideas_pivots: unpackCompactIdeasPivots(row.ideas_pivots, { decode: false })
+    })
+  };
 }
 
 function buildTaxonomyHotUpsertConflictSql(sql) {
   return sql`
-    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
-      payload = CASE
-        WHEN (trends_cache.payload - 'fetched_at' - 'checked_at') IS DISTINCT FROM (EXCLUDED.payload - 'fetched_at' - 'checked_at')
-          THEN EXCLUDED.payload
-        ELSE trends_cache.payload
+    ON CONFLICT (country, slug) DO UPDATE SET
+      mapped = EXCLUDED.mapped, interest_id = EXCLUDED.interest_id, name = EXCLUDED.name,
+      url_name = EXCLUDED.url_name, canonical_url = EXCLUDED.canonical_url,
+      search_volume = EXCLUDED.search_volume, has_explicit_volume = EXCLUDED.has_explicit_volume,
+      breadcrumbs = EXCLUDED.breadcrumbs, related_interests = EXCLUDED.related_interests, ideas_pivots = EXCLUDED.ideas_pivots,
+      expires_at = CASE
+        WHEN EXCLUDED.mapped = TRUE AND pinterest_interest_taxonomy.mapped = TRUE
+          AND pinterest_interest_taxonomy.expires_at > NOW() + INTERVAL '50 years'
+          THEN pinterest_interest_taxonomy.expires_at
+        ELSE EXCLUDED.expires_at
       END,
-      expires_at = CASE WHEN trends_cache.expires_at > NOW() + INTERVAL '50 years' THEN trends_cache.expires_at ELSE EXCLUDED.expires_at END,
       updated_at = NOW()
-    WHERE (trends_cache.payload - 'fetched_at' - 'checked_at') IS DISTINCT FROM (EXCLUDED.payload - 'fetched_at' - 'checked_at')
-      OR trends_cache.updated_at IS NULL
-      OR trends_cache.updated_at <= NOW() - INTERVAL '15 minutes'
-      OR trends_cache.expires_at <= NOW() + INTERVAL '50 years'
+    WHERE pinterest_interest_taxonomy.mapped IS DISTINCT FROM EXCLUDED.mapped
+      OR pinterest_interest_taxonomy.interest_id IS DISTINCT FROM EXCLUDED.interest_id
+      OR pinterest_interest_taxonomy.name IS DISTINCT FROM EXCLUDED.name
+      OR pinterest_interest_taxonomy.url_name IS DISTINCT FROM EXCLUDED.url_name
+      OR pinterest_interest_taxonomy.canonical_url IS DISTINCT FROM EXCLUDED.canonical_url
+      OR pinterest_interest_taxonomy.search_volume IS DISTINCT FROM EXCLUDED.search_volume
+      OR pinterest_interest_taxonomy.has_explicit_volume IS DISTINCT FROM EXCLUDED.has_explicit_volume
+      OR pinterest_interest_taxonomy.breadcrumbs IS DISTINCT FROM EXCLUDED.breadcrumbs
+      OR pinterest_interest_taxonomy.related_interests IS DISTINCT FROM EXCLUDED.related_interests
+      OR pinterest_interest_taxonomy.ideas_pivots IS DISTINCT FROM EXCLUDED.ideas_pivots
+      OR pinterest_interest_taxonomy.updated_at IS NULL
+      OR pinterest_interest_taxonomy.updated_at <= NOW() - INTERVAL '15 minutes'
+      OR (EXCLUDED.mapped = TRUE AND (pinterest_interest_taxonomy.mapped = FALSE OR pinterest_interest_taxonomy.expires_at <= NOW() + INTERVAL '50 years'))
+      OR (EXCLUDED.mapped = FALSE AND pinterest_interest_taxonomy.expires_at <= NOW() + INTERVAL '15 days')
   `;
 }
 
-/**
- * Reads a non-expired payload from `public.trends_cache`.
- */
 export async function getTrendsCacheEntry(sql, { cacheKind, country = 'US', filterKey = '' } = {}) {
+  const kind = normalizeKind(cacheKind);
+  assertNotInterestTaxonomyKind(kind, 'getTrendsCacheEntry');
   const miss = { hit: false, payload: null, updated_at: null, expires_at: null };
   if (typeof sql !== 'function') return miss;
-  const kind = normalizeKind(cacheKind);
   const cc = normalizeCountry(country);
   const fk = normalizeFilterKey(filterKey);
   const memKey = getTrendsSqlKey(sql, kind, cc, fk);
@@ -73,10 +134,8 @@ export async function getTrendsCacheEntry(sql, { cacheKind, country = 'US', filt
   const loadFromDb = async () => {
     try {
       const rows = await sql`
-        SELECT payload, updated_at, expires_at
-        FROM trends_cache
-        WHERE cache_kind = ${kind} AND country = ${cc} AND filter_key = ${fk} AND expires_at > NOW()
-        LIMIT 1;
+        SELECT payload, updated_at, expires_at FROM trends_cache
+        WHERE cache_kind = ${kind} AND country = ${cc} AND filter_key = ${fk} AND expires_at > NOW() LIMIT 1;
       `;
       const row = Array.isArray(rows) ? rows[0] : null;
       if (!row || !row.payload || typeof row.payload !== 'object') return miss;
@@ -99,20 +158,16 @@ export async function getTrendsCacheEntry(sql, { cacheKind, country = 'US', filt
   return entry || miss;
 }
 
-/**
- * Writes/updates a payload in `public.trends_cache` with a bounded TTL (`60s..7d`, default `6h`).
- */
 export async function setTrendsCacheEntry(sql, {
   cacheKind, country = 'US', filterKey = '', payload = {}, ttlSeconds = 21600
 } = {}) {
-  if (typeof sql !== 'function') return false;
   const kind = normalizeKind(cacheKind);
+  assertNotInterestTaxonomyKind(kind, 'setTrendsCacheEntry');
+  if (typeof sql !== 'function') return false;
   const cc = normalizeCountry(country);
   const fk = normalizeFilterKey(filterKey);
   const safeTtl = Math.max(60, Math.min(7 * 86400, Math.trunc(Number(ttlSeconds) || 21600)));
-  const safePayload = (payload && typeof payload === 'object' && !Array.isArray(payload))
-    ? payload
-    : { data: payload ?? null };
+  const safePayload = (payload && typeof payload === 'object' && !Array.isArray(payload)) ? payload : { data: payload ?? null };
 
   try {
     await sql`
@@ -120,12 +175,10 @@ export async function setTrendsCacheEntry(sql, {
       VALUES (${kind}, ${cc}, ${fk}, ${jsonbParam(sql, safePayload)}, NOW() + make_interval(secs => ${safeTtl}::double precision), NOW())
       ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
         payload = CASE WHEN trends_cache.payload IS DISTINCT FROM EXCLUDED.payload THEN EXCLUDED.payload ELSE trends_cache.payload END,
-        expires_at = EXCLUDED.expires_at,
-        updated_at = NOW()
+        expires_at = EXCLUDED.expires_at, updated_at = NOW()
       WHERE trends_cache.payload IS DISTINCT FROM EXCLUDED.payload
         OR trends_cache.expires_at <= NOW() + MAKE_INTERVAL(secs => ${Math.floor(safeTtl * 0.5)}::double precision)
-        OR trends_cache.updated_at IS NULL
-        OR trends_cache.updated_at <= NOW() - INTERVAL '15 minutes';
+        OR trends_cache.updated_at IS NULL OR trends_cache.updated_at <= NOW() - INTERVAL '15 minutes';
     `;
     trendsDbMemoryCache.delete(getTrendsSqlKey(sql, kind, cc, fk));
     return true;
@@ -136,17 +189,9 @@ export async function setTrendsCacheEntry(sql, {
   }
 }
 
-/**
- * Deletes expired rows from `public.trends_cache` (called during nightly fleet consolidate).
- * Explicitly exempts permanent `'interest_taxonomy'` dictionary rows forever.
- */
 export async function purgeExpiredTrendsCache(sql) {
   if (typeof sql !== 'function') return 0;
-  const deleted = await sql`
-    DELETE FROM trends_cache
-    WHERE expires_at <= NOW() AND cache_kind <> 'interest_taxonomy'
-    RETURNING cache_kind;
-  `;
+  const deleted = await sql`DELETE FROM trends_cache WHERE expires_at <= NOW() RETURNING cache_kind;`;
   trendsDbMemoryCache.clear();
   return Array.isArray(deleted) ? deleted.length : 0;
 }
@@ -154,32 +199,16 @@ export async function purgeExpiredTrendsCache(sql) {
 function deterministicJitterFactor(seed) {
   const str = String(seed || '');
   let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
   return 0.90 + ((h % 2001) / 10000);
 }
 
-/**
- * Evicts workspace-scoped process-local taxonomy/trends caches after a taxonomy harvest
- * or direct VPS sync completes (zero cross-workspace collateral eviction when `workspaceId` is set).
- */
 export function invalidateTaxonomyCache(workspaceId = null, { folderId = null, keywordId = null } = {}) {
   return invalidateWorkspaceCaches(workspaceId, {
-    folderId,
-    keywordId,
-    scopes: ['taxonomy', 'folders', 'keywords', 'trends']
+    folderId, keywordId, scopes: ['taxonomy', 'folders', 'keywords', 'trends']
   });
 }
 
-/**
- * Evaluates `'interest_taxonomy'` freshness objectively via `updated_at`
- * WITHOUT short-TTL `expires_at > NOW()` filtering.
- * - `refreshDays === 0` (Manual) is permanently fresh unless forced.
- * - When `mapped === false` and `unmappedRefreshDays > 0`, applies `unmappedRefreshDays` (e.g. 30d vs 60d mapped).
- * - When `jitterSlug` is set, applies deterministic `±10%` hash jitter `[0.90, 1.10]`.
- */
 export function isInterestTaxonomyFresh(
   updatedAt,
   refreshDays = 7,
@@ -190,8 +219,7 @@ export function isInterestTaxonomyFresh(
   if (!Number.isFinite(updatedMs)) return false;
 
   const parsedDays = (refreshDays !== null && refreshDays !== undefined && refreshDays !== '' && typeof refreshDays !== 'boolean')
-    ? Number(refreshDays)
-    : 7;
+    ? Number(refreshDays) : 7;
   if (Number.isFinite(parsedDays) && parsedDays === 0) return true;
   let effectiveDays = (Number.isFinite(parsedDays) && parsedDays > 0) ? parsedDays : 7;
 
@@ -204,26 +232,23 @@ export function isInterestTaxonomyFresh(
   return (nowMs - updatedMs) < (effectiveDays * DAY_MS * jitterFactor);
 }
 
-/**
- * Reads a single permanent `'interest_taxonomy'` dictionary entry from `trends_cache`
- * (no `expires_at > NOW()` filter — freshness is evaluated via `isInterestTaxonomyFresh`).
- */
 export async function getInterestTaxonomyCacheEntry(sql, slug, { country = 'US' } = {}) {
   const fk = slugifyInterestTerm(slug).slice(0, 255);
   const miss = { hit: false, slug: fk, payload: null, updated_at: null, expires_at: null };
   if (typeof sql !== 'function' || !fk) return miss;
   const cc = normalizeCountry(country || 'US');
-
   try {
     const rows = await sql`
-      SELECT filter_key, payload, updated_at, expires_at
-      FROM trends_cache
-      WHERE cache_kind = 'interest_taxonomy' AND country = ${cc} AND filter_key = ${fk}
-      LIMIT 1;
+      SELECT slug, mapped, interest_id, name, url_name, canonical_url, search_volume, has_explicit_volume,
+             breadcrumbs, related_interests, ideas_pivots, updated_at, expires_at
+      FROM pinterest_interest_taxonomy WHERE country = ${cc} AND slug = ${fk} LIMIT 1;
     `;
     const row = Array.isArray(rows) ? rows[0] : null;
-    if (!row || !row.payload || typeof row.payload !== 'object') return miss;
-    return { hit: true, slug: row.filter_key || fk, payload: row.payload, updated_at: row.updated_at || null, expires_at: row.expires_at || null };
+    if (!row || !row.slug) return miss;
+    return {
+      hit: true, slug: row.slug || fk, payload: hydrateInterestTaxonomyPayload(row, { lean: false }),
+      updated_at: row.updated_at || null, expires_at: row.expires_at || null
+    };
   } catch (err) {
     if (isPgProgrammingError(err)) throw err;
     console.warn(`[trends-cache] taxonomy read failed (${cc}):`, redactSecrets(err?.message || String(err)));
@@ -238,33 +263,28 @@ async function readInterestTaxonomyBatch(sql, slugs, { country = 'US', lean = fa
   if (cleanSlugs.length === 0) return results;
   const cc = normalizeCountry(country || 'US');
 
-  const payloadSelectSql = lean
-    ? sql`CASE WHEN tc.payload IS NULL THEN NULL ELSE jsonb_build_object(
-        'mapped', tc.payload->'mapped',
-        'interest_id', COALESCE(tc.payload->'interest_id', tc.payload->'id'),
-        'id', tc.payload->'id',
-        'name', COALESCE(tc.payload->'name', tc.payload->'key'),
-        'key', tc.payload->'key',
-        'url_name', tc.payload->'url_name',
-        'search_volume', tc.payload->'search_volume',
-        'internal_search_count', tc.payload->'internal_search_count',
-        'has_explicit_volume', tc.payload->'has_explicit_volume',
-        'canonical_url', tc.payload->'canonical_url',
-        'seo_breadcrumbs', tc.payload->'seo_breadcrumbs',
-        'seo_breadcrumb_links', tc.payload->'seo_breadcrumb_links'
-      ) END AS payload`
-    : sql`tc.payload`;
-
   try {
-    const rows = await sql`
-      SELECT tc.filter_key, ${payloadSelectSql}, tc.updated_at, tc.expires_at
-      FROM trends_cache tc
-      WHERE tc.cache_kind = 'interest_taxonomy' AND tc.country = ${cc} AND tc.filter_key = ANY(${cleanSlugs}::text[]);
-    `;
+    const rows = lean
+      ? await sql`
+          SELECT pit.slug, pit.mapped, pit.interest_id, pit.name, pit.url_name, pit.canonical_url,
+                 pit.search_volume, pit.has_explicit_volume, pit.breadcrumbs, pit.updated_at, pit.expires_at
+          FROM pinterest_interest_taxonomy pit
+          WHERE pit.country = ${cc} AND pit.slug = ANY(${cleanSlugs}::text[]);
+        `
+      : await sql`
+          SELECT pit.slug, pit.mapped, pit.interest_id, pit.name, pit.url_name, pit.canonical_url,
+                 pit.search_volume, pit.has_explicit_volume, pit.breadcrumbs,
+                 pit.related_interests, pit.ideas_pivots, pit.updated_at, pit.expires_at
+          FROM pinterest_interest_taxonomy pit
+          WHERE pit.country = ${cc} AND pit.slug = ANY(${cleanSlugs}::text[]);
+        `;
     for (const row of (Array.isArray(rows) ? rows : [])) {
-      const fk = String(row?.filter_key || '').trim();
-      if (!fk || !row?.payload || typeof row.payload !== 'object') continue;
-      results.set(fk, { hit: true, slug: fk, payload: row.payload, updated_at: row.updated_at || null, expires_at: row.expires_at || null });
+      const slugKey = String(row?.slug || '').trim();
+      if (!slugKey) continue;
+      results.set(slugKey, {
+        hit: true, slug: slugKey, payload: hydrateInterestTaxonomyPayload(row, { lean }),
+        updated_at: row.updated_at || null, expires_at: row.expires_at || null
+      });
     }
     return results;
   } catch (err) {
@@ -274,37 +294,31 @@ async function readInterestTaxonomyBatch(sql, slugs, { country = 'US', lean = fa
   }
 }
 
-/**
- * Batch-reads permanent `'interest_taxonomy'` dictionary entries from `trends_cache`
- * (no `expires_at > NOW()` filter). Returns a `Map<slug, entry>`.
- */
 export async function getInterestTaxonomyCacheEntries(sql, slugs = [], { country = 'US' } = {}) {
   return readInterestTaxonomyBatch(sql, slugs, { country, lean: false });
 }
 
-/**
- * Lean batch-read of permanent `'interest_taxonomy'` entries projecting ONLY scalar
- * and breadcrumb JSONB fields (never pulling heavy `related_interests` / `ideas_pivots`).
- */
 export async function getLeanInterestTaxonomyCacheEntries(sql, slugs = [], { country = 'US' } = {}) {
   return readInterestTaxonomyBatch(sql, slugs, { country, lean: true });
 }
 
-/**
- * Upserts a permanent `'interest_taxonomy'` dictionary entry into `trends_cache`
- * with far-future `expires_at = NOW() + INTERVAL '100 years'` and PG16 HOT-update
- * preservation on conflict (keeps indexed `expires_at` byte-identical when > 50y out).
- */
 export async function setInterestTaxonomyCacheEntry(sql, slug, payload = {}, { country = 'US' } = {}) {
   const fk = slugifyInterestTerm(slug).slice(0, 255);
   if (typeof sql !== 'function' || !fk) return false;
   const cc = normalizeCountry(country || 'US');
-  const safePayload = (payload && typeof payload === 'object' && !Array.isArray(payload)) ? payload : { mapped: false };
-
+  const row = packInterestTaxonomyRow(fk, payload);
   try {
     await sql`
-      INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-      VALUES ('interest_taxonomy', ${cc}, ${fk}, ${jsonbParam(sql, safePayload)}, NOW() + INTERVAL '100 years', NOW())
+      INSERT INTO pinterest_interest_taxonomy (
+        country, slug, mapped, interest_id, name, url_name, canonical_url,
+        search_volume, has_explicit_volume, breadcrumbs, related_interests, ideas_pivots, expires_at, updated_at
+      )
+      VALUES (
+        ${cc}, ${fk}, ${row.mapped}, ${row.interest_id}, ${row.name}, ${row.url_name}, ${row.canonical_url},
+        ${row.search_volume}, ${row.has_explicit_volume},
+        ${jsonbParam(sql, row.breadcrumbs)}, ${jsonbParam(sql, row.related_interests)}, ${jsonbParam(sql, row.ideas_pivots)},
+        CASE WHEN ${row.mapped} THEN NOW() + INTERVAL '100 years' ELSE NOW() + INTERVAL '45 days' END, NOW()
+      )
       ${buildTaxonomyHotUpsertConflictSql(sql)};
     `;
     return true;
@@ -315,10 +329,6 @@ export async function setInterestTaxonomyCacheEntry(sql, slug, payload = {}, { c
   }
 }
 
-/**
- * Batch-upserts permanent `'interest_taxonomy'` entries via `jsonb_to_recordset`,
- * deduplicated and sorted by `slug ASC` with PG16 HOT-update preservation on `expires_at`.
- */
 export async function setInterestTaxonomyCacheBatch(sql, entries = [], { country = 'US' } = {}) {
   if (typeof sql !== 'function' || !Array.isArray(entries) || entries.length === 0) return 0;
   const cc = normalizeCountry(country || 'US');
@@ -327,19 +337,26 @@ export async function setInterestTaxonomyCacheBatch(sql, entries = [], { country
     if (!entry || typeof entry !== 'object') continue;
     const fk = slugifyInterestTerm(entry.slug ?? entry.filter_key ?? entry.term ?? '').slice(0, 255);
     if (!fk) continue;
-    const rawPayload = entry.payload;
-    deduped.set(fk, (rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) ? rawPayload : { mapped: false });
+    deduped.set(fk, packInterestTaxonomyRow(fk, entry.payload));
   }
   if (deduped.size === 0) return 0;
-  const rows = Array.from(deduped.entries())
-    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
-    .map(([filter_key, payload]) => ({ filter_key, payload }));
+  const rows = Array.from(deduped.entries()).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([, row]) => row);
   try {
     await sql`
-      INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-      SELECT 'interest_taxonomy', ${cc}, r.filter_key, r.payload, NOW() + INTERVAL '100 years', NOW()
-      FROM jsonb_to_recordset(${jsonbParam(sql, rows)}) AS r(filter_key text, payload jsonb)
-      WHERE r.filter_key IS NOT NULL AND r.filter_key <> ''
+      INSERT INTO pinterest_interest_taxonomy (
+        country, slug, mapped, interest_id, name, url_name, canonical_url,
+        search_volume, has_explicit_volume, breadcrumbs, related_interests, ideas_pivots, expires_at, updated_at
+      )
+      SELECT
+        ${cc}, r.slug, r.mapped, r.interest_id, r.name, r.url_name, r.canonical_url, r.search_volume, r.has_explicit_volume,
+        COALESCE(r.breadcrumbs, '[]'::jsonb), COALESCE(r.related_interests, '[]'::jsonb), COALESCE(r.ideas_pivots, '[]'::jsonb),
+        CASE WHEN r.mapped THEN NOW() + INTERVAL '100 years' ELSE NOW() + INTERVAL '45 days' END, NOW()
+      FROM jsonb_to_recordset(${jsonbParam(sql, rows)}) AS r(
+        slug text, mapped boolean, interest_id text, name text, url_name text, canonical_url text,
+        search_volume bigint, has_explicit_volume boolean,
+        breadcrumbs jsonb, related_interests jsonb, ideas_pivots jsonb
+      )
+      WHERE r.slug IS NOT NULL AND r.slug <> ''
       ${buildTaxonomyHotUpsertConflictSql(sql)};
     `;
     return rows.length;

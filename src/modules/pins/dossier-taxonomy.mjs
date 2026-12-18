@@ -79,7 +79,7 @@ export function buildPinCategoryRows({
     const payload = (entry.payload && typeof entry.payload === 'object' && !Array.isArray(entry.payload))
       ? entry.payload
       : entry;
-    const slug = slugifyInterestTerm(entry.filter_key || payload.url_name || payload.key || payload.annotation || '');
+    const slug = slugifyInterestTerm(entry.filter_key || entry.slug || payload.url_name || payload.key || payload.annotation || payload.name || '');
     if (slug && !cacheBySlug.has(slug)) {
       cacheBySlug.set(slug, { entry, payload });
     }
@@ -158,7 +158,7 @@ export function buildPinCategoryRows({
     if (rows.length >= MAX_VISUAL_ANNOTATION_TAGS) break;
     if (seenSlugs.has(slug)) continue;
     const term = decodeHtmlEntities(toSafePrimitiveString(
-      cached.payload.annotation || cached.payload.key || cached.payload.name || cached.entry.filter_key || ''
+      cached.payload.annotation || cached.payload.key || cached.payload.name || cached.entry.filter_key || cached.entry.slug || ''
     )).trim();
     if (!term || !isCleanAnnotationName(term)) continue;
     seenSlugs.add(slug);

@@ -48,12 +48,14 @@ export function buildDossierUmpColumnsSql(activeSurfaceExpr) {
 }
 
 export function buildDomainMatchWhereSql(cleanDomain, isOrganicVault) {
-  const wwwDomain = `www.${cleanDomain}`;
+  const target = isOrganicVault
+    ? null
+    : (cleanDomain ? String(cleanDomain).trim().toLowerCase().replace(/^www\./, '') : null);
   return sqlFrag`
     ${LIVE_UMP_FRAG}
     AND ump.deleted_at IS NULL
     AND (
-      (NOT ${isOrganicVault}::boolean AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain IN (${cleanDomain}, ${wwwDomain}))
+      (${!isOrganicVault}::boolean AND ${target}::text IS NOT NULL AND ump.clean_domain = ${target} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '')
       OR (${isOrganicVault}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
     )
   `;

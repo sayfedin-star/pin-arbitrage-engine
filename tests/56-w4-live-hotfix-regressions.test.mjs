@@ -58,20 +58,21 @@ function buildFatBreadcrumbTaxonomyFixtures(termCount = 2000) {
       : (isStandalone ? [{ name: label, url: `https://www.pinterest.com/ideas/${slug}/${940000 + i}/`, id: String(940000 + i) }] : []);
 
     if (isMapped || i % 2 === 0) {
-      trendsCacheRows.push({
-        filter_key: slug,
-        payload: isMapped
+      trendsCacheRows.push(
+        isMapped
           ? {
+              slug,
               mapped: true,
               interest_id: String(940000 + i),
               name: label,
               canonical_url: `https://www.pinterest.com/ideas/${slug}/${940000 + i}/`,
               search_volume: 10000 + ((i * 7919) % 950000),
-              seo_breadcrumb_links: seoBreadcrumbLinks
+              has_explicit_volume: true,
+              breadcrumbs: seoBreadcrumbLinks,
+              updated_at: nowIso
             }
-          : { mapped: false, reason: 'http_404' },
-        updated_at: nowIso
-      });
+          : { slug, mapped: false, updated_at: nowIso }
+      );
     }
   }
 
@@ -143,7 +144,7 @@ describe('56A. P0 Fat-Breadcrumb 2,000-Term Campaign & Keyword Taxonomy Wire Bud
       if (/FROM keyword_folders/i.test(q)) return [{ id: 2, workspace_id: 1, name: 'Christmas Baking', metadata: { taxonomy_last_synced_at: '2026-12-11T08:00:00.000Z' } }];
       if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7, taxonomy_scope_include_related: true } }];
       if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', all_count: 40, active_serp_count: 40, displaced_vault_count: 0, newborn_count: 0, related_count: 10, zero_annotation_pins_count: 0 }, ...pinRows];
-      if (/FROM trends_cache/i.test(q)) return trendsCacheRows;
+      if (/FROM pinterest_interest_taxonomy/i.test(q)) return trendsCacheRows;
       if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) return [{ keyword_id: 23, term: 'christmas cookies', slug: 'christmas-cookies', search_volume: 500000, interest_id: '999001' }];
       if (/FROM tracked_keywords tk/i.test(q)) return [{ keyword_id: 23, term: 'christmas cookies', canonical_keyword: 'christmas cookies', slug: 'christmas-cookies', search_volume: 500000, interest_id: '999001' }];
       if (/FROM keyword_expansions ke/i.test(q)) return expansions;

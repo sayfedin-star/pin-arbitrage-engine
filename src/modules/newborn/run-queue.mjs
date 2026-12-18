@@ -316,6 +316,8 @@ export async function enqueueNewbornRun(sql, options = {}) {
             status = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ${fallbackStatus} END,
             progress_stage = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ${fallbackStatus} END,
             progress_pct = CASE WHEN ${finishedCleanly} THEN 100 ELSE progress_pct END,
+            shards_completed = CASE WHEN cancel_requested_at IS NULL AND ${fallbackStatus} = 'completed' THEN GREATEST(shards_completed, shards_total, 1) ELSE shards_completed END,
+            shards_failed = CASE WHEN cancel_requested_at IS NULL AND ${fallbackStatus} = 'failed' THEN GREATEST(shards_failed, 1) ELSE shards_failed END,
             error_message = CASE WHEN cancel_requested_at IS NOT NULL OR ${finishedCleanly} THEN error_message ELSE COALESCE(error_message, 'Run terminated unexpectedly') END,
             completed_at = COALESCE(completed_at, NOW())
           WHERE id = ${runRowId} AND status IN ('queued', 'running');

@@ -16,7 +16,7 @@ import { enforceCookieZoneHeaders } from '../src/core/pinterest/client-transport
 import { pinterestFetch, globalTrendsCircuitBreaker, CircuitBreakerOpenError } from '../src/core/pinterest/client.mjs';
 import { clearTrendsTermImagesCache, fetchTrendsTermImages } from '../src/core/pinterest/trends-client.mjs';
 import {
-  INTEREST_TAXONOMY_CACHE_KIND, purgeExpiredTrendsCache, isInterestTaxonomyFresh,
+  INTEREST_TAXONOMY_CACHE_KIND, getTrendsCacheEntry, setTrendsCacheEntry, purgeExpiredTrendsCache, isInterestTaxonomyFresh,
   getInterestTaxonomyCacheEntry, getInterestTaxonomyCacheEntries, setInterestTaxonomyCacheEntry
 } from '../src/modules/keywords/trends-cache.mjs';
 import {
@@ -80,9 +80,11 @@ describe('45A. Cross-Layer Deterministic Interest-Term Slugifier (Node <-> Shell
   });
 });
 
-describe('45B. Permanent interest_taxonomy Storage, Freshness & Strict Anti-Poisoning', () => {
-  it('exempts interest_taxonomy from purge/pruner, reads without expires_at>NOW(), and evaluates refreshDays objectively', async () => {
+describe('45B. Dedicated pinterest_interest_taxonomy Storage, Freshness & Strict Anti-Poisoning', () => {
+  it('stores mapped/unmapped taxonomy in pinterest_interest_taxonomy, rejects interest_taxonomy in trends_cache, and evaluates refreshDays objectively', async () => {
     assert.equal(INTEREST_TAXONOMY_CACHE_KIND, 'interest_taxonomy');
+    await assert.rejects(() => getTrendsCacheEntry(async () => [], { cacheKind: 'interest_taxonomy', filterKey: 'foo' }), RangeError);
+    await assert.rejects(() => setTrendsCacheEntry(async () => [], { cacheKind: 'interest_taxonomy', filterKey: 'foo', payload: {} }), RangeError);
 
     const nowMs = Date.parse('2026-12-09T12:00:00Z');
     assert.equal(isInterestTaxonomyFresh('2021-12-01T00:00:00Z', 0, { nowMs }), true, 'Manual (0) must never go stale');
@@ -91,21 +93,36 @@ describe('45B. Permanent interest_taxonomy Storage, Freshness & Strict Anti-Pois
     assert.equal(isInterestTaxonomyFresh('2026-12-01T11:59:59Z', 14, { nowMs }), true);
     assert.equal(isInterestTaxonomyFresh(null, 0, { nowMs }), false);
 
+    const parseJsonb = (v) => {
+      const raw = v && typeof v === 'object' && 'value' in v ? v.value : v;
+      return typeof raw === 'string' ? JSON.parse(raw) : (raw ?? []);
+    };
     const store = new Map();
     const sql = createMockSql((q, vals) => {
       if (/DELETE FROM trends_cache/i.test(q)) {
-        assert.match(q, /cache_kind\s*<>\s*'interest_taxonomy'/i);
+        assert.equal(/interest_taxonomy/i.test(q), false, 'trends_cache purge no longer needs interest_taxonomy filter');
         return [{ cache_kind: 'term_trends' }];
       }
-      if (/INSERT INTO trends_cache/i.test(q)) {
+      if (/DELETE FROM pinterest_interest_taxonomy/i.test(q)) {
+        assert.match(q, /mapped\s*=\s*FALSE/i, 'Retention pruner must only delete unmapped taxonomy rows');
+        return [{ slug: 'stale-unmapped' }];
+      }
+      if (/INSERT INTO pinterest_interest_taxonomy/i.test(q)) {
         assert.match(q, /INTERVAL '100 years'/i);
-        const [cc, fk, raw] = vals;
-        store.set(`${cc}:${fk}`, { filter_key: fk, payload: typeof raw === 'string' ? JSON.parse(raw) : raw, updated_at: new Date(nowMs).toISOString(), expires_at: '2126-12-09T12:00:00Z' });
+        assert.match(q, /INTERVAL '45 days'/i);
+        const [cc, fk, mapped, interestId, name, urlName, canonicalUrl, searchVol, hasExplicitVol, rawBc, rawRel, rawPiv] = vals;
+        store.set(`${cc}:${fk}`, {
+          slug: fk, mapped: Boolean(mapped), interest_id: interestId, name, url_name: urlName,
+          canonical_url: canonicalUrl, search_volume: searchVol, has_explicit_volume: Boolean(hasExplicitVol),
+          breadcrumbs: parseJsonb(rawBc), related_interests: parseJsonb(rawRel), ideas_pivots: parseJsonb(rawPiv),
+          updated_at: new Date(nowMs).toISOString(),
+          expires_at: mapped ? '2126-12-09T12:00:00Z' : '2027-01-23T12:00:00Z'
+        });
         return [];
       }
-      if (/FROM trends_cache/i.test(q) && /cache_kind = 'interest_taxonomy'/i.test(q)) {
-        assert.equal(/expires_at\s*>\s*NOW\(\)/i.test(q), false, 'interest_taxonomy reads must NOT filter expires_at > NOW()');
-        if (/filter_key = ANY/i.test(q)) return (vals[1] || []).map((k) => store.get(`${vals[0]}:${k}`)).filter(Boolean);
+      if (/FROM pinterest_interest_taxonomy/i.test(q)) {
+        assert.equal(/expires_at\s*>\s*NOW\(\)/i.test(q), false, 'pinterest_interest_taxonomy reads must NOT filter expires_at > NOW()');
+        if (/slug = ANY/i.test(q)) return (vals[1] || []).map((k) => store.get(`${vals[0]}:${k}`)).filter(Boolean);
         const hit = store.get(`${vals[0]}:${vals[1]}`);
         return hit ? [hit] : [];
       }
@@ -113,7 +130,9 @@ describe('45B. Permanent interest_taxonomy Storage, Freshness & Strict Anti-Pois
     });
 
     assert.equal(await purgeExpiredTrendsCache(sql), 1);
-    assert.equal((await runTelemetryRetentionPruner(sql)).trends_cache, 1);
+    const pruner = await runTelemetryRetentionPruner(sql);
+    assert.equal(pruner.trends_cache, 1);
+    assert.equal(pruner.pinterest_interest_taxonomy, 1);
 
     await setInterestTaxonomyCacheEntry(sql, "Mother's Day", { mapped: true, interest_id: '910001', name: "Mother's Day", search_volume: 120000 });
     await setInterestTaxonomyCacheEntry(sql, 'Unmapped Niche', { mapped: false, reason: 'http_404' });
@@ -134,15 +153,25 @@ describe('45B. Permanent interest_taxonomy Storage, Freshness & Strict Anti-Pois
     const cacheRows = new Map();
     let cacheWrites = 0;
     let kwUpdates = 0;
+    const parseJsonb = (v) => {
+      const raw = v && typeof v === 'object' && 'value' in v ? v.value : v;
+      return typeof raw === 'string' ? JSON.parse(raw) : (raw ?? []);
+    };
 
     const sql = createMockSql((q, vals) => {
-      if (/INSERT INTO trends_cache/i.test(q)) {
+      if (/INSERT INTO pinterest_interest_taxonomy/i.test(q)) {
         cacheWrites++;
-        const [cc, fk, raw] = vals;
-        cacheRows.set(`${cc}:${fk}`, { filter_key: fk, payload: typeof raw === 'string' ? JSON.parse(raw) : raw, updated_at: new Date().toISOString(), expires_at: '2126-01-01T00:00:00Z' });
+        const [cc, fk, mapped, interestId, name, urlName, canonicalUrl, searchVol, hasExplicitVol, rawBc, rawRel, rawPiv] = vals;
+        cacheRows.set(`${cc}:${fk}`, {
+          slug: fk, mapped: Boolean(mapped), interest_id: interestId, name, url_name: urlName,
+          canonical_url: canonicalUrl, search_volume: searchVol, has_explicit_volume: Boolean(hasExplicitVol),
+          breadcrumbs: parseJsonb(rawBc), related_interests: parseJsonb(rawRel), ideas_pivots: parseJsonb(rawPiv),
+          updated_at: new Date().toISOString(),
+          expires_at: mapped ? '2126-01-01T00:00:00Z' : '2027-01-23T00:00:00Z'
+        });
         return [];
       }
-      if (/FROM trends_cache/i.test(q) && /cache_kind = 'interest_taxonomy'/i.test(q)) {
+      if (/FROM pinterest_interest_taxonomy/i.test(q)) {
         const hit = cacheRows.get(`${vals[0]}:${vals[1]}`);
         return hit ? [hit] : [];
       }
@@ -169,14 +198,16 @@ describe('45B. Permanent interest_taxonomy Storage, Freshness & Strict Anti-Pois
     assert.equal(syncMapped.interest_id, '955443322');
     assert.equal(cacheWrites, 1);
 
-    const cachedMapped = cacheRows.get('US:mothers-day-gifts')?.payload;
-    assert.equal(cachedMapped.mapped, true);
-    assert.equal(cachedMapped.canonical_url, 'https://www.pinterest.com/ideas/mothers-day-gifts/955443322/');
-    assert.equal(cachedMapped.search_volume, 840000);
-    assert.equal(cachedMapped.seo_breadcrumbs.length, 2);
-    assert.equal(cachedMapped.seo_breadcrumb_links.length, 2);
-    assert.equal(cachedMapped.related_interests.length, 1);
-    assert.equal(cachedMapped.ideas_pivots.length, 1);
+    const storedMapped = cacheRows.get('US:mothers-day-gifts');
+    assert.equal(storedMapped.mapped, true);
+    assert.equal(storedMapped.canonical_url, 'https://www.pinterest.com/ideas/mothers-day-gifts/955443322/');
+    assert.equal(storedMapped.search_volume, 840000);
+    assert.equal(storedMapped.breadcrumbs.length, 2);
+    assert.equal(storedMapped.related_interests.length, 1);
+    assert.equal(storedMapped.ideas_pivots.length, 1);
+    const cachedEntry = await getInterestTaxonomyCacheEntry(sql, "Mother's Day Gifts");
+    assert.equal(cachedEntry.payload.seo_breadcrumbs.length, 2);
+    assert.equal(cachedEntry.payload.seo_breadcrumb_links.length, 2);
 
     const freshHit = await fetchPinterestInterestVolume('Mother\u2019s Day Gifts', { sql, refreshDays: 7, fetchImpl: mappedFetch });
     assert.equal(freshHit?.id, '955443322');
@@ -187,22 +218,26 @@ describe('45B. Permanent interest_taxonomy Storage, Freshness & Strict Anti-Pois
     const u404 = await ensureKeywordTaxonomySynced(sql, { keywordId: 12, keyword: 'Unmapped Term 404', force: true, fetchImpl: async () => new Response('Not Found', { status: 404 }) });
     assert.equal(u404.updated, false);
     assert.equal(u404.found, false);
-    assert.equal(cacheRows.get('US:unmapped-term-404')?.payload?.mapped, false);
+    assert.equal(cacheRows.get('US:unmapped-term-404')?.mapped, false);
 
     const uZero = await fetchPinterestInterestTaxonomyOutcome('Zero Id Term', { sql, force: true, fetchImpl: async () => okJson({ resource_response: { data: { id: '0' } } }) });
     assert.equal(uZero.outcome, 'unmapped');
-    assert.equal(cacheRows.get('US:zero-id-term')?.payload?.mapped, false);
+    assert.equal(cacheRows.get('US:zero-id-term')?.mapped, false);
 
     const uRedir = await fetchPinterestInterestTaxonomyOutcome('Redirect Search Term', {
       sql, force: true, fetchImpl: async () => new Response('', { status: 302, headers: { location: 'https://www.pinterest.com/search/pins/?q=redirect' } })
     });
     assert.equal(uRedir.outcome, 'unmapped');
-    assert.equal(cacheRows.get('US:redirect-search-term')?.payload?.mapped, false);
+    assert.equal(cacheRows.get('US:redirect-search-term')?.mapped, false);
 
     // Anti-poisoning: stale existing row survives ALL transient failures with ZERO writes
     const staleTs = '2026-01-01T00:00:00Z';
-    const stalePayload = { mapped: true, interest_id: '955443322', name: "Mother's Day Gifts", search_volume: 840000 };
-    cacheRows.set('US:mothers-day-gifts', { filter_key: 'mothers-day-gifts', payload: stalePayload, updated_at: staleTs, expires_at: '2126-01-01T00:00:00Z' });
+    const staleRow = {
+      slug: 'mothers-day-gifts', mapped: true, interest_id: '955443322', name: "Mother's Day Gifts",
+      search_volume: 840000, has_explicit_volume: true, breadcrumbs: [], related_interests: [], ideas_pivots: [],
+      updated_at: staleTs, expires_at: '2126-01-01T00:00:00Z'
+    };
+    cacheRows.set('US:mothers-day-gifts', staleRow);
     const writesBefore = cacheWrites;
     const kwUpdatesBefore = kwUpdates;
 
@@ -224,7 +259,7 @@ describe('45B. Permanent interest_taxonomy Storage, Freshness & Strict Anti-Pois
     }
     assert.equal(cacheWrites, writesBefore, 'Transient failures must perform ZERO cache writes');
     assert.equal(kwUpdates, kwUpdatesBefore, 'Transient failures must NOT overwrite tracked_keywords');
-    assert.deepEqual(cacheRows.get('US:mothers-day-gifts')?.payload, stalePayload);
+    assert.deepEqual(cacheRows.get('US:mothers-day-gifts'), staleRow);
     assert.equal(cacheRows.get('US:mothers-day-gifts')?.updated_at, staleTs);
   });
 });

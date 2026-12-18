@@ -12,6 +12,7 @@
 
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
+import { sqlLikeMatchesLinkless } from '../domains/rollup-workspace-scope.mjs';
 import { creatorIsPersonalSql } from '../workspaces/entity-status-sql.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import {
@@ -67,7 +68,7 @@ export async function queryAutocompleteCreators(sql, { wid, norm, lim }) {
     SELECT cp.id, cp.username, cp.display_name, cp.avatar_url, cp.monthly_reach, cp.follower_count, cp.total_pins
     FROM competitor_profiles cp
     WHERE (
-        LOWER(cp.username) LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
+        cp.username LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
         OR LOWER(COALESCE(cp.display_name, '')) LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
       )
       AND (
@@ -78,8 +79,8 @@ export async function queryAutocompleteCreators(sql, { wid, norm, lim }) {
       AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
     ORDER BY
       CASE
-        WHEN LOWER(cp.username) = ${norm.creatorLower} THEN 0
-        WHEN LOWER(cp.username) LIKE ${norm.creatorPrefixPattern} ESCAPE '\\' THEN 1
+        WHEN cp.username = ${norm.creatorLower} THEN 0
+        WHEN cp.username LIKE ${norm.creatorPrefixPattern} ESCAPE '\\' THEN 1
         WHEN LOWER(COALESCE(cp.display_name, '')) LIKE ${norm.creatorPrefixPattern} ESCAPE '\\' THEN 2
         ELSE 3
       END,
@@ -118,10 +119,13 @@ export async function queryAutocompleteFolders(sql, { wid, projectId, norm, lim 
  * pinned/watchlisted domains (liberating repins while excluding Pinterest internal hosts).
  */
 export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
+  const includeLinkless = sqlLikeMatchesLinkless(norm.matchPattern);
+  const prefixMatchesLinkless = sqlLikeMatchesLinkless(norm.prefixPattern);
   return await sql`
     WITH rollup_ready AS (
-      SELECT EXISTS (
-        SELECT 1 FROM domain_intelligence_rollup WHERE workspace_id = ${wid} LIMIT 1
+      SELECT (
+        EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE workspace_id = ${wid} LIMIT 1)
+        OR EXISTS (SELECT 1 FROM workspace_linkless_rollup WHERE workspace_id = ${wid} LIMIT 1)
       ) AS ready
     ),
     ws_owned_pins AS (
@@ -169,62 +173,73 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
     live_domains AS (
       SELECT
         resolved_domain AS domain,
+        is_linkless,
         COUNT(*)::int AS total_pins,
         COUNT(*) FILTER (WHERE is_active_serp)::int AS active_serp_pins,
         COALESCE(SUM(COALESCE(save_count, 0)), 0)::bigint AS total_saves,
         CASE
           WHEN COUNT(*) FILTER (WHERE daily_save_velocity IS NOT NULL) = 0 THEN NULL::numeric
-          ELSE ROUND(COALESCE(SUM(daily_save_velocity) FILTER (WHERE daily_save_velocity > 0), 0)::numeric, 2)
+          ELSE ROUND(COALESCE(AVG(GREATEST(daily_save_velocity, 0)) FILTER (WHERE daily_save_velocity IS NOT NULL), 0)::numeric, 2)::double precision
         END AS avg_velocity
       FROM (
         SELECT
           dp.pin_id, dp.is_active_serp, ump.save_count, ump.daily_save_velocity,
-          CASE
-            WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(BTRIM(ump.clean_domain))
-            WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
-            ELSE NULL
-          END AS resolved_domain
+          ump.clean_domain AS resolved_domain,
+          (ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE) AS is_linkless
         FROM dedup_pins dp
         JOIN universal_master_pins ump ON ump.pin_id = dp.pin_id
         WHERE ${liveMasterPinPredicateSql(sql, 'ump')}
       ) sub
       WHERE NOT (SELECT ready FROM rollup_ready)
-        AND resolved_domain IS NOT NULL
-        AND (resolved_domain = 'uploaded by user' OR resolved_domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-        AND resolved_domain LIKE ${norm.matchPattern} ESCAPE '\\'
-      GROUP BY resolved_domain
+        AND (
+          (resolved_domain IS NOT NULL AND resolved_domain <> '' AND resolved_domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX} AND resolved_domain LIKE ${norm.matchPattern} ESCAPE '\\')
+          OR (${includeLinkless}::boolean AND is_linkless = TRUE)
+        )
+      GROUP BY resolved_domain, is_linkless
     ),
     pinned_domains AS (
-      SELECT DISTINCT REGEXP_REPLACE(LOWER(BTRIM(fpd.domain)), '^www\\.', '') AS domain
+      SELECT DISTINCT fpd.domain AS domain
       FROM folder_pinned_domains fpd
       WHERE fpd.workspace_id = ${wid}
+        AND fpd.domain IS NOT NULL AND fpd.domain <> ''
+        AND fpd.domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
+        AND fpd.domain LIKE ${norm.matchPattern} ESCAPE '\\'
       UNION
-      SELECT DISTINCT REGEXP_REPLACE(LOWER(BTRIM(ww.entity_key)), '^www\\.', '') AS domain
+      SELECT DISTINCT ww.entity_key AS domain
       FROM workspace_watchlist ww
       WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain'
+        AND ww.entity_key IS NOT NULL AND ww.entity_key <> ''
+        AND ww.entity_key !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
+        AND ww.entity_key LIKE ${norm.matchPattern} ESCAPE '\\'
     ),
     rollup_domains AS (
       SELECT
-        r.domain, r.total_pins, r.active_serp_pins, r.total_saves,
+        r.domain, FALSE AS is_linkless, r.total_pins, r.active_serp_pins, r.total_saves,
         CASE WHEN r.avg_velocity < 0 THEN NULL::numeric ELSE r.avg_velocity END AS avg_velocity
       FROM domain_intelligence_rollup r
       WHERE r.workspace_id = ${wid}
         AND r.total_pins > 0
-        AND (r.domain = 'uploaded by user' OR r.domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-        AND LOWER(r.domain) LIKE ${norm.matchPattern} ESCAPE '\\'
+        AND r.domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
+        AND r.domain LIKE ${norm.matchPattern} ESCAPE '\\'
+      UNION ALL
+      SELECT
+        NULL::text AS domain, TRUE AS is_linkless, wlr.total_pins, wlr.active_serp_pins, wlr.total_saves,
+        CASE WHEN wlr.avg_velocity < 0 THEN NULL::numeric ELSE wlr.avg_velocity::numeric END AS avg_velocity
+      FROM workspace_linkless_rollup wlr
+      WHERE ${includeLinkless}::boolean
+        AND wlr.workspace_id = ${wid}
+        AND wlr.total_pins > 0
     ),
     all_domain_keys AS (
-      SELECT domain FROM rollup_domains
+      SELECT domain, is_linkless FROM rollup_domains
       UNION
-      SELECT domain FROM live_domains
+      SELECT domain, is_linkless FROM live_domains
       UNION
-      SELECT domain FROM pinned_domains
-      WHERE domain <> ''
-        AND domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
-        AND domain LIKE ${norm.matchPattern} ESCAPE '\\'
+      SELECT domain, FALSE AS is_linkless FROM pinned_domains
     )
     SELECT
       k.domain,
+      k.is_linkless,
       COALESCE(rd.total_pins, ld.total_pins, 0)::int AS total_pins,
       COALESCE(rd.active_serp_pins, ld.active_serp_pins, 0)::int AS active_serp_pins,
       COALESCE(rd.total_saves, ld.total_saves, 0)::bigint AS total_saves,
@@ -232,14 +247,14 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
       df.ad_network,
       df.age_years
     FROM all_domain_keys k
-    LEFT JOIN rollup_domains rd ON rd.domain = k.domain
-    LEFT JOIN live_domains ld ON ld.domain = k.domain
-    LEFT JOIN domain_facts df ON df.domain = k.domain
+    LEFT JOIN rollup_domains rd ON rd.is_linkless = k.is_linkless AND (k.is_linkless OR rd.domain = k.domain)
+    LEFT JOIN live_domains ld ON ld.is_linkless = k.is_linkless AND (k.is_linkless OR ld.domain = k.domain)
+    LEFT JOIN domain_facts df ON k.is_linkless = FALSE AND df.domain = k.domain
     ORDER BY
-      CASE WHEN LOWER(k.domain) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
+      CASE WHEN k.domain LIKE ${norm.prefixPattern} ESCAPE '\\' OR (k.is_linkless AND ${prefixMatchesLinkless}::boolean) THEN 0 ELSE 1 END,
       COALESCE(rd.total_saves, ld.total_saves, 0) DESC NULLS LAST,
       COALESCE(rd.total_pins, ld.total_pins, 0) DESC,
-      k.domain ASC
+      k.domain ASC NULLS LAST
     LIMIT ${lim};
   `;
 }
@@ -265,7 +280,7 @@ export async function queryAutocompletePins(sql, { wid, norm, lim }) {
       WHEN cp.pin_id = ${norm.raw} THEN 0
       WHEN cp.pin_id LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 1
       WHEN LOWER(COALESCE(cp.title, '')) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 2
-      WHEN LOWER(COALESCE(cp.clean_domain, '')) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 3
+      WHEN cp.clean_domain LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 3
       ELSE 4
     END,
     cp.save_count DESC NULLS LAST,
@@ -279,7 +294,7 @@ export async function queryAutocompletePins(sql, { wid, norm, lim }) {
       WHERE (LOWER(COALESCE(ump.title, '')) || ' ' || LOWER(COALESCE(ump.clean_domain, ''))) LIKE ${norm.matchPattern} ESCAPE '\\'
         AND (
           LOWER(COALESCE(ump.title, '')) LIKE ${norm.matchPattern} ESCAPE '\\'
-          OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${norm.matchPattern} ESCAPE '\\'
+          OR ump.clean_domain LIKE ${norm.matchPattern} ESCAPE '\\'
         )
       UNION
       SELECT ump.pin_id, ump.title, ump.clean_domain, ump.save_count
@@ -337,7 +352,7 @@ export async function queryAutocompletePins(sql, { wid, norm, lim }) {
           JOIN workspace_watchlist ww_fs
             ON ww_fs.workspace_id = ${wid} AND ww_fs.entity_type = 'creator'
            AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE
-           AND LOWER(ww_fs.entity_key) = LOWER(cpr.username)
+           AND ww_fs.entity_key = cpr.username
           WHERE cbp.pin_id = cp.pin_id
         )
         OR EXISTS (

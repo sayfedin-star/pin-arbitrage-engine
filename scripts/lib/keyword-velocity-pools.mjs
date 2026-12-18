@@ -239,7 +239,7 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts 
     JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
     JOIN workspace_watchlist ww
       ON ww.entity_type = 'creator'
-     AND LOWER(ww.entity_key) = LOWER(cp.username)
+     AND ww.entity_key = cp.username
     LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
     LEFT JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
     WHERE ww.is_paused = FALSE

@@ -159,15 +159,15 @@ export async function pruneDeadZeroOneCreators(sql, {
       SELECT 1 FROM workspace_watchlist ww
       WHERE (
         ww.entity_type = 'creator'
-        AND LOWER(ww.entity_key) = LOWER(cp.username)
+        AND ww.entity_key = cp.username
       ) OR (
         ww.entity_type = 'board'
         AND (
-          LOWER(ww.entity_key) LIKE LOWER(cp.username) || '/%'
+          ww.entity_key LIKE cp.username || '/%'
           OR EXISTS (
             SELECT 1 FROM competitor_boards cb_ww
             WHERE cb_ww.competitor_id = cp.id
-              AND LOWER(ww.entity_key) = LOWER(cb_ww.board_id)
+              AND ww.entity_key = LOWER(cb_ww.board_id)
           )
         )
       )
@@ -272,8 +272,8 @@ export async function pruneDeadZeroOneCreators(sql, {
             AND csp.competitor_id = ANY(${idsToDelete}::int[])
             AND NOT EXISTS (
               SELECT 1 FROM workspace_watchlist ww
-              WHERE (ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-                 OR (ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(csp.pin_id))
+              WHERE (ww.entity_type = 'creator' AND ww.entity_key = cp.username)
+                 OR (ww.entity_type = 'pin' AND ww.entity_key = csp.pin_id)
             )
           RETURNING csp.pin_id;
         `;
@@ -288,8 +288,8 @@ export async function pruneDeadZeroOneCreators(sql, {
             AND wctp.competitor_id = ANY(${idsToDelete}::int[])
             AND NOT EXISTS (
               SELECT 1 FROM workspace_watchlist ww
-              WHERE (ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-                 OR (ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(wctp.pin_id))
+              WHERE (ww.entity_type = 'creator' AND ww.entity_key = cp.username)
+                 OR (ww.entity_type = 'pin' AND ww.entity_key = wctp.pin_id)
             );
         `;
 
@@ -301,7 +301,7 @@ export async function pruneDeadZeroOneCreators(sql, {
             AND NOT EXISTS (
               SELECT 1 FROM workspace_watchlist ww
               WHERE ww.entity_type = 'creator'
-                AND LOWER(ww.entity_key) = LOWER(cp.username)
+                AND ww.entity_key = cp.username
             );
         `;
 
@@ -313,15 +313,15 @@ export async function pruneDeadZeroOneCreators(sql, {
               SELECT 1 FROM workspace_watchlist ww
               WHERE (
                 ww.entity_type = 'creator'
-                AND LOWER(ww.entity_key) = LOWER(cp.username)
+                AND ww.entity_key = cp.username
               ) OR (
                 ww.entity_type = 'board'
                 AND (
-                  LOWER(ww.entity_key) LIKE LOWER(cp.username) || '/%'
+                  ww.entity_key LIKE cp.username || '/%'
                   OR EXISTS (
                     SELECT 1 FROM competitor_boards cb_ww
                     WHERE cb_ww.competitor_id = cp.id
-                      AND LOWER(ww.entity_key) = LOWER(cb_ww.board_id)
+                      AND ww.entity_key = LOWER(cb_ww.board_id)
                   )
                 )
               )
@@ -363,7 +363,7 @@ export async function resolveLocalCompetitorId(sql, competitorIdentifier, { expe
     if (!Number.isSafeInteger(numId) || numId <= 0) return null;
     try {
       const [verified] = cleanExpected
-        ? await sql`SELECT id FROM competitor_profiles WHERE id = ${numId} AND LOWER(username) = ${cleanExpected} LIMIT 1;`
+        ? await sql`SELECT id FROM competitor_profiles WHERE id = ${numId} AND username = ${cleanExpected} LIMIT 1;`
         : await sql`SELECT id FROM competitor_profiles WHERE id = ${numId} LIMIT 1;`;
       return verified?.id || null;
     } catch (err) {
@@ -376,7 +376,7 @@ export async function resolveLocalCompetitorId(sql, competitorIdentifier, { expe
   const cleanUser = cleanExpected || normalizePinterestUsername(raw);
   if (!cleanUser) return null;
   try {
-    const [row] = await sql`SELECT id FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`;
+    const [row] = await sql`SELECT id FROM competitor_profiles WHERE username = ${cleanUser} LIMIT 1;`;
     return row?.id || null;
   } catch (err) {
     if (throwOnError || isFatalPgSqlError(err)) throw err;

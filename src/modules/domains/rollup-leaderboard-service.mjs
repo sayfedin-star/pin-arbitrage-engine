@@ -16,6 +16,7 @@ import {
   sqlFrag,
   execComposedSql,
   normalizeDomainType,
+  sqlLikeMatchesLinkless,
   buildDomainAggregationCtes,
   buildDomainAdWhereSql,
   buildZeroPinExplicitDomainsUnionSql
@@ -39,7 +40,7 @@ const MAX_DOMAIN_LIST_LIMIT = 10000;
 function collectCandidateOwnerHandles(rows) {
   const handles = [];
   for (const r of (Array.isArray(rows) ? rows : [])) {
-    if (!r || !r.domain) continue;
+    if (!r || r.is_linkless === true || !r.domain) continue;
     const ownerFields = resolveDomainOwnerFields(r.domain, {
       cachedOwnerEntry: r.official_owner_entry ?? r.domain_official_user ?? null,
       pinOfficialUsers: parseJsonArraySafe(r.pin_official_users),
@@ -54,21 +55,21 @@ function collectCandidateOwnerHandles(rows) {
 
 async function hydrateRowsWithWarmOwnersAndCreatorStatuses(sql, wid, rows) {
   const safeRows = Array.isArray(rows) ? rows : [];
-  const dataRows = safeRows.filter((r) => r && r.domain != null && String(r.domain).trim() !== '');
+  const dataRows = safeRows.filter((r) => r && (r.is_linkless === true || (r.domain != null && String(r.domain).trim() !== '')));
   if (!wid || dataRows.length === 0) {
     return { rows: safeRows, creatorStatusMap: null };
   }
 
   let effectiveRows = safeRows;
   const hasColdExternalDomain = dataRows.some(
-    (r) => r.owner_cache_warm === false && String(r.domain || '').trim().toLowerCase() !== 'uploaded by user'
+    (r) => r.owner_cache_warm === false && r.is_linkless !== true && String(r.domain || '').trim().toLowerCase() !== 'uploaded by user'
   );
   if (hasColdExternalDomain) {
     const warmed = await warmWorkspaceDomainOwnersCache(sql, wid);
     const byDomain = warmed?.payload?.by_domain;
     if (warmed?.warmed && byDomain && typeof byDomain === 'object') {
       effectiveRows = safeRows.map((r) => {
-        if (!r || !r.domain || r.official_owner_entry) return r;
+        if (!r || r.is_linkless === true || !r.domain || r.official_owner_entry) return r;
         const canonDom = String(r.domain).trim().toLowerCase().replace(/^www\./, '');
         const entry = byDomain[canonDom];
         return entry ? { ...r, official_owner_entry: entry } : r;
@@ -199,14 +200,11 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
       const minPins = Math.max(1, parseInt(options.minPins, 10) || 1);
       const sortBy = options.sortBy || 'visibility';
       const page = Math.max(1, parseInt(options.page, 10) || 1);
-      const normalizedAllowed = Array.isArray(options.allowedDomains)
-        ? Array.from(new Set(
-            options.allowedDomains
-              .map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, ''))
-              .filter(Boolean)
-              .flatMap((d) => (d === 'uploaded by user' ? [d] : [d, `www.${d}`]))
-          ))
+      const rawAllowed = Array.isArray(options.allowedDomains)
+        ? options.allowedDomains.map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, '')).filter(Boolean)
         : [];
+      const allowLinkless = rawAllowed.includes('uploaded by user');
+      const normalizedAllowed = Array.from(new Set(rawAllowed.filter((d) => d !== 'uploaded by user')));
       const maxLim = normalizedAllowed.length > 0
         ? Math.min(20000, Math.max(MAX_DOMAIN_LIST_LIMIT, normalizedAllowed.length))
         : MAX_DOMAIN_LIST_LIMIT;
@@ -214,16 +212,12 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
       const offset = (page - 1) * limit;
       const searchPattern = search ? `%${escapeSqlLike(search.toLowerCase())}%` : null;
       const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
-      const allowedDomainsFilterSql = normalizedAllowed.length > 0
-        ? sqlFrag`AND LOWER(r.domain) = ANY(${normalizedAllowed}::text[])`
+      const allowedDomainsFilterSql = rawAllowed.length > 0
+        ? (normalizedAllowed.length > 0 ? sqlFrag`AND r.domain = ANY(${normalizedAllowed}::text[])` : sqlFrag`AND FALSE`)
         : sqlFrag``;
-      const domainTypeFilterSql = domainType === 'linkless'
-        ? sqlFrag`AND LOWER(r.domain) = 'uploaded by user'`
-        : (domainType === 'external'
-          ? sqlFrag`AND LOWER(r.domain) <> 'uploaded by user'`
-          : sqlFrag``);
+      const includeLinkless = domainType !== 'external' && (rawAllowed.length === 0 || allowLinkless) && sqlLikeMatchesLinkless(searchPattern);
 
-      const zeroPinRollupUnionSql = minPins <= 1
+      const zeroPinRollupUnionSql = minPins <= 1 && domainType !== 'linkless'
         ? buildZeroPinExplicitDomainsUnionSql({
             wid,
             fId: null,
@@ -234,24 +228,47 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
           })
         : sqlFrag``;
 
-      const rollupSrcSql = sqlFrag`
-        WITH rollup_union AS (
+      const externalUnionBranchSql = domainType !== 'linkless'
+        ? sqlFrag`
           SELECT
-            r.workspace_id, r.domain, r.total_pins, r.catalog_only_pins, r.unique_urls, r.pins_per_url,
+            r.workspace_id, r.domain, FALSE AS is_linkless, r.total_pins, r.catalog_only_pins, r.unique_urls, r.pins_per_url,
             r.active_serp_pins, r.top3_pins, r.top10_pins, r.rank_11_50_pins, r.displaced_pins,
             r.best_rank, r.avg_rank, r.visibility_score, r.total_saves, r.avg_saves, r.total_repins,
             CASE WHEN r.daily_saves_velocity < 0 THEN NULL::numeric ELSE r.daily_saves_velocity END AS daily_saves_velocity,
             CASE WHEN r.avg_velocity < 0 THEN NULL::numeric ELSE r.avg_velocity END AS avg_velocity,
             r.accounts_count, r.sample_accounts,
-            r.decay_rate_pct
+            r.decay_rate_pct, 0::int AS unique_keywords, 0::int AS unique_boards
           FROM domain_intelligence_rollup r
           WHERE r.workspace_id = ${wid}
             AND r.total_pins >= ${minPins}
-            AND (${searchPattern}::text IS NULL OR LOWER(r.domain) LIKE ${searchPattern} ESCAPE '\\')
-            ${domainTypeFilterSql}
+            AND (${searchPattern}::text IS NULL OR r.domain LIKE ${searchPattern} ESCAPE '\\')
             ${allowedDomainsFilterSql}
-            AND NOT (POSITION('pin' IN LOWER(r.domain)) > 0 AND REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-          ${zeroPinRollupUnionSql}
+            AND NOT (POSITION('pin' IN r.domain) > 0 AND r.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+          ${zeroPinRollupUnionSql}`
+        : sqlFrag``;
+
+      const linklessSelectSql = sqlFrag`
+        SELECT
+          wlr.workspace_id, NULL::text AS domain, TRUE AS is_linkless, wlr.total_pins, 0::int AS catalog_only_pins,
+          0::int AS unique_urls, NULL::numeric AS pins_per_url,
+          wlr.active_serp_pins, 0::int AS top3_pins, wlr.top10_slots AS top10_pins, 0::int AS rank_11_50_pins, wlr.displaced_pins,
+          NULL::int AS best_rank, NULL::numeric AS avg_rank, 0::numeric AS visibility_score,
+          wlr.total_saves, 0::numeric AS avg_saves, wlr.total_repins,
+          CASE WHEN wlr.daily_saves_velocity < 0 THEN NULL::numeric ELSE wlr.daily_saves_velocity::numeric END AS daily_saves_velocity,
+          CASE WHEN wlr.avg_velocity < 0 THEN NULL::numeric ELSE wlr.avg_velocity::numeric END AS avg_velocity,
+          0::int AS accounts_count, '[]'::jsonb AS sample_accounts,
+          ROUND((wlr.displaced_pins::numeric / GREATEST(1, wlr.active_serp_pins + wlr.displaced_pins)) * 100, 1) AS decay_rate_pct,
+          wlr.unique_keywords, wlr.unique_boards
+        FROM workspace_linkless_rollup wlr
+        WHERE ${includeLinkless ? sqlFrag`wlr.workspace_id = ${wid} AND wlr.total_pins >= ${minPins}` : sqlFrag`FALSE`}`;
+
+      const rollupUnionBodySql = domainType === 'linkless'
+        ? linklessSelectSql
+        : (includeLinkless ? sqlFrag`${externalUnionBranchSql} UNION ALL ${linklessSelectSql}` : externalUnionBranchSql);
+
+      const rollupSrcSql = sqlFrag`
+        WITH rollup_union AS (
+          ${rollupUnionBodySql}
         ),
         ws_owner_cache AS (
           SELECT payload->'by_domain' AS by_domain
@@ -265,26 +282,26 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
         rollup_src AS (
           SELECT
             r.*,
-            woc.by_domain -> REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') AS official_owner_entry,
+            CASE WHEN r.is_linkless THEN NULL::jsonb ELSE woc.by_domain -> r.domain END AS official_owner_entry,
             (woc.by_domain IS NOT NULL) AS owner_cache_warm,
             df.domain_created_at,
             df.domain_expires_at,
             CASE
-              WHEN LOWER(r.domain) = 'uploaded by user' THEN NULL::int
+              WHEN r.is_linkless THEN NULL::int
               WHEN df.domain_created_at IS NOT NULL THEN GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - df.domain_created_at)) / 86400))::int
               ELSE df.age_days
             END AS age_days,
             CASE
-              WHEN LOWER(r.domain) = 'uploaded by user' THEN NULL::numeric
+              WHEN r.is_linkless THEN NULL::numeric
               WHEN df.domain_created_at IS NOT NULL THEN LEAST(999.99, ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - df.domain_created_at)) / 31557600)::numeric, 2))
               ELSE df.age_years
             END AS age_years,
             CASE
-              WHEN LOWER(r.domain) = 'uploaded by user' THEN 'organic_unlinked'
+              WHEN r.is_linkless THEN 'organic_unlinked'
               ELSE COALESCE(NULLIF(df.age_status, 'unchecked'), NULLIF(df.lookup_status, 'pending'), df.age_status, 'unchecked')
             END AS age_status,
             CASE
-              WHEN LOWER(r.domain) = 'uploaded by user' THEN 'organic_unlinked'
+              WHEN r.is_linkless THEN 'organic_unlinked'
               ELSE COALESCE(df.ad_network, 'unchecked')
             END AS ad_network,
             df.ad_manager_domain,
@@ -293,11 +310,11 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
             df.ad_switched_at,
             COALESCE(df.ad_network_history, '[]'::jsonb) AS ad_network_history,
             CASE
-              WHEN LOWER(r.domain) = 'uploaded by user' THEN 'organic_unlinked'
+              WHEN r.is_linkless THEN 'organic_unlinked'
               ELSE COALESCE(df.ads_txt_status, 'pending')
             END AS ads_txt_status
           FROM rollup_union r
-          LEFT JOIN domain_facts df ON df.domain = r.domain
+          LEFT JOIN domain_facts df ON r.is_linkless = FALSE AND df.domain = r.domain
           LEFT JOIN ws_owner_cache woc ON TRUE
           WHERE ${buildDomainAdWhereSql({
             adNetwork,
@@ -335,7 +352,11 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
       }
 
       const [countCheck] = await sql`
-        SELECT 1 FROM domain_intelligence_rollup WHERE workspace_id = ${wid} LIMIT 1;
+        SELECT 1 FROM (
+          SELECT 1 FROM domain_intelligence_rollup WHERE workspace_id = ${wid}
+          UNION ALL
+          SELECT 1 FROM workspace_linkless_rollup WHERE workspace_id = ${wid}
+        ) t LIMIT 1;
       `;
       if (!countCheck) {
         if (allowBackgroundRefresh) {

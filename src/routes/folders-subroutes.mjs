@@ -78,7 +78,7 @@ async function findActiveFolderCreatorByUsername(sql, folderId, workspaceId, use
     WHERE fci.folder_id = ${folderId}
       AND fci.workspace_id = ${workspaceId}
       AND fci.is_active = TRUE
-      AND LOWER(cp.username) = ${username}
+      AND cp.username = ${username}
     LIMIT 1;
   `;
   return existing?.id ? { ok: true, competitorId: Number(existing.id) } : { ok: true, skipped: true };

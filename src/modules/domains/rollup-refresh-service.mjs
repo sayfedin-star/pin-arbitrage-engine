@@ -55,6 +55,7 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         e.accounts_count, to_jsonb(COALESCE(e.sample_accounts, ARRAY[]::text[])),
         e.decay_rate_pct, NOW()
       FROM enriched e
+      WHERE e.is_linkless = FALSE AND e.domain IS NOT NULL
       ORDER BY e.domain ASC
       ON CONFLICT (workspace_id, domain) DO UPDATE SET
         total_pins = EXCLUDED.total_pins,
@@ -103,14 +104,61 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         domain_intelligence_rollup.refreshed_at < NOW() - INTERVAL '55 minutes'
       RETURNING domain
     ),
+    linkless_upserted AS (
+      INSERT INTO workspace_linkless_rollup (
+        workspace_id, total_pins, active_serp_pins, displaced_pins,
+        total_saves, total_repins, daily_saves_velocity, avg_velocity,
+        top10_slots, unique_keywords, unique_boards, refreshed_at
+      )
+      SELECT
+        ${wid}::int, e.total_pins, e.active_serp_pins, e.displaced_pins,
+        e.total_saves, e.total_repins,
+        COALESCE(e.daily_saves_velocity, -1::double precision),
+        COALESCE(e.avg_velocity, -1::double precision),
+        e.top10_pins, COALESCE(e.unique_keywords, 0), COALESCE(e.unique_boards, 0), NOW()
+      FROM enriched e
+      WHERE e.is_linkless = TRUE
+      ON CONFLICT (workspace_id) DO UPDATE SET
+        total_pins = EXCLUDED.total_pins,
+        active_serp_pins = EXCLUDED.active_serp_pins,
+        displaced_pins = EXCLUDED.displaced_pins,
+        total_saves = EXCLUDED.total_saves,
+        total_repins = EXCLUDED.total_repins,
+        daily_saves_velocity = EXCLUDED.daily_saves_velocity,
+        avg_velocity = EXCLUDED.avg_velocity,
+        top10_slots = EXCLUDED.top10_slots,
+        unique_keywords = EXCLUDED.unique_keywords,
+        unique_boards = EXCLUDED.unique_boards,
+        refreshed_at = NOW()
+      WHERE
+        workspace_linkless_rollup.total_pins IS DISTINCT FROM EXCLUDED.total_pins OR
+        workspace_linkless_rollup.active_serp_pins IS DISTINCT FROM EXCLUDED.active_serp_pins OR
+        workspace_linkless_rollup.displaced_pins IS DISTINCT FROM EXCLUDED.displaced_pins OR
+        workspace_linkless_rollup.total_saves IS DISTINCT FROM EXCLUDED.total_saves OR
+        workspace_linkless_rollup.total_repins IS DISTINCT FROM EXCLUDED.total_repins OR
+        workspace_linkless_rollup.daily_saves_velocity IS DISTINCT FROM EXCLUDED.daily_saves_velocity OR
+        workspace_linkless_rollup.avg_velocity IS DISTINCT FROM EXCLUDED.avg_velocity OR
+        workspace_linkless_rollup.top10_slots IS DISTINCT FROM EXCLUDED.top10_slots OR
+        workspace_linkless_rollup.unique_keywords IS DISTINCT FROM EXCLUDED.unique_keywords OR
+        workspace_linkless_rollup.unique_boards IS DISTINCT FROM EXCLUDED.unique_boards OR
+        workspace_linkless_rollup.refreshed_at IS NULL OR
+        workspace_linkless_rollup.refreshed_at < NOW() - INTERVAL '55 minutes'
+      RETURNING workspace_id
+    ),
+    linkless_pruned AS (
+      DELETE FROM workspace_linkless_rollup wlr
+      WHERE wlr.workspace_id = ${wid}
+        AND NOT EXISTS (SELECT 1 FROM enriched e WHERE e.is_linkless = TRUE)
+      RETURNING wlr.workspace_id
+    ),
     pruned AS (
       DELETE FROM domain_intelligence_rollup dir
       WHERE dir.workspace_id = ${wid}
         AND (
-          (POSITION('pin' IN LOWER(dir.domain)) > 0 AND REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+          (POSITION('pin' IN dir.domain) > 0 AND dir.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
           OR (
-            NOT EXISTS (SELECT 1 FROM upserted u WHERE LOWER(u.domain) = LOWER(dir.domain))
-            AND NOT EXISTS (SELECT 1 FROM enriched e WHERE LOWER(e.domain) = LOWER(dir.domain))
+            NOT EXISTS (SELECT 1 FROM upserted u WHERE u.domain = dir.domain)
+            AND NOT EXISTS (SELECT 1 FROM enriched e WHERE e.is_linkless = FALSE AND e.domain = dir.domain)
           )
         )
       RETURNING dir.domain
@@ -120,7 +168,7 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
       WHERE tc.cache_kind = ${WS_DOMAIN_OWNERS_CACHE_KIND}
         AND tc.country = ${WS_DOMAIN_OWNERS_COUNTRY}
         AND tc.filter_key = ${String(wid)}
-        AND NOT EXISTS (SELECT 1 FROM enriched)
+        AND NOT EXISTS (SELECT 1 FROM enriched e WHERE e.is_linkless = FALSE AND e.domain IS NOT NULL)
     )
     SELECT
       e.domain,
@@ -128,7 +176,8 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
       COALESCE(pv.profile_verified_owners, '[]'::jsonb) AS profile_verified_owners
     FROM enriched e
     LEFT JOIN pin_official_agg po ON po.domain = e.domain
-    LEFT JOIN profile_verified_agg pv ON pv.domain = e.domain;
+    LEFT JOIN profile_verified_agg pv ON pv.domain = e.domain
+    WHERE e.is_linkless = FALSE AND e.domain IS NOT NULL;
   `;
 
   const runScoped = async (timeoutMs, fn) => {

@@ -9,7 +9,6 @@
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import {
   normalizeExternalDomain,
-  canonicalExternalDomainSql,
   eligibleExternalDomainSql
 } from '../../domain/pin-intelligence-domain.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
@@ -98,13 +97,13 @@ export async function queryDomainsWithDossierSet(sql, workspaceId, candidateDoma
   const unrolledExistsSql = buildUnrolledDomainPinExistsSql(sql, wid);
   const rows = await sql`
     WITH candidates AS MATERIALIZED (
-      SELECT DISTINCT d AS domain FROM UNNEST(${normalized}::text[]) AS t(d) WHERE d <> 'uploaded by user' AND ${eligibleCandSql}
+      SELECT DISTINCT d AS domain FROM UNNEST(${normalized}::text[]) AS t(d) WHERE ${eligibleCandSql}
     ),
     rollup_and_direct AS MATERIALIZED (
       SELECT c.domain
       FROM candidates c
       JOIN domain_intelligence_rollup r
-        ON r.workspace_id = ${wid} AND r.domain = c.domain AND r.domain <> 'uploaded by user'
+        ON r.workspace_id = ${wid} AND r.domain = c.domain
       UNION
       SELECT c.domain
       FROM candidates c
@@ -164,13 +163,13 @@ export async function queryAllowedDomainsInWorkspace(sql, domains = [], workspac
   const unrolledExistsSql = buildUnrolledDomainPinExistsSql(sql, wid);
   const rows = await sql`
     WITH requested AS MATERIALIZED (
-      SELECT DISTINCT d AS domain FROM UNNEST(${uniqueDomains}::text[]) AS t(d) WHERE d <> 'uploaded by user' AND ${eligibleReqSql}
+      SELECT DISTINCT d AS domain FROM UNNEST(${uniqueDomains}::text[]) AS t(d) WHERE ${eligibleReqSql}
     ),
     rollup_and_direct AS MATERIALIZED (
       SELECT req.domain
       FROM requested req
       JOIN domain_intelligence_rollup r
-        ON r.workspace_id = ${wid} AND r.domain = req.domain AND r.domain <> 'uploaded by user'
+        ON r.workspace_id = ${wid} AND r.domain = req.domain
       UNION
       SELECT req.domain
       FROM requested req
@@ -207,20 +206,20 @@ export async function queryAllowedDomainsInWorkspace(sql, domains = [], workspac
  */
 export function domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId = null } = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
+  const cleanDom = normalizeExternalDomain(cleanDomain) || String(cleanDomain || '').trim().toLowerCase().replace(/^www\./, '');
   if (wid !== null) {
-    const normalizedCandidates = cleanDomain ? [String(cleanDomain).trim().toLowerCase()] : [];
+    const normalizedCandidates = cleanDom ? [cleanDom] : [];
     const eligibleCandSql = eligibleExternalDomainSql(sql, 'd');
     return sql`
       WITH candidates AS (
-        SELECT DISTINCT d AS domain FROM UNNEST(${normalizedCandidates}::text[]) AS t(d) WHERE d <> 'uploaded by user' AND ${eligibleCandSql}
+        SELECT DISTINCT d AS domain FROM UNNEST(${normalizedCandidates}::text[]) AS t(d) WHERE ${eligibleCandSql}
       ),
       ${buildWorkspaceAdmittedPinsCtesSql(sql, wid)},
       owned AS (
         SELECT dir.domain
         FROM domain_intelligence_rollup dir
         WHERE dir.workspace_id = ${wid}
-          AND dir.domain = ${normalizedCandidates[0] || ''}
-          AND dir.domain <> 'uploaded by user'
+          AND dir.domain = ${cleanDom}
         UNION
         ${buildWorkspaceOwnedExternalDomainsUnionSql(sql, wid)}
       ),
@@ -231,20 +230,15 @@ export function domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId = null
         )
       )`;
   }
-  const wwwDomain = `www.${cleanDomain}`;
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const canonWwSql = canonicalExternalDomainSql(sql, 'ww.entity_key');
-  const canonFpdSql = canonicalExternalDomainSql(sql, 'fpd.domain');
-  const canonUmpSql = canonicalExternalDomainSql(sql, 'ump.clean_domain');
   return sql`
     WITH eligible AS (
       SELECT 1 AS ok
-      WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain IN (${cleanDomain}, ${wwwDomain}) AND ${livePinSql} AND ump.deleted_at IS NULL)
-      OR EXISTS (SELECT 1 FROM domain_facts WHERE domain = ${cleanDomain})
-      OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
-      OR EXISTS (SELECT 1 FROM folder_pinned_domains fpd WHERE fpd.domain IS NOT NULL AND ${canonFpdSql} = ${cleanDomain})
-      OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL AND ${canonWwSql} = ${cleanDomain})
-      OR EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ${livePinSql} AND ump.deleted_at IS NULL AND ${canonUmpSql} = ${cleanDomain})
+      WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain = ${cleanDom} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ${livePinSql} AND ump.deleted_at IS NULL)
+      OR EXISTS (SELECT 1 FROM domain_facts WHERE domain = ${cleanDom})
+      OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDom})
+      OR EXISTS (SELECT 1 FROM folder_pinned_domains fpd WHERE fpd.domain = ${cleanDom})
+      OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'domain' AND ww.entity_key = ${cleanDom})
     )`;
 }
 

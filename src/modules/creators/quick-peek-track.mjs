@@ -132,7 +132,7 @@ export async function handleQuickPeekPinTrack(
         )
         OR EXISTS (
           SELECT 1 FROM workspace_watchlist ww
-          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
+          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
         )
       ) AS is_active_in_ws
     FROM public.competitor_profiles cp

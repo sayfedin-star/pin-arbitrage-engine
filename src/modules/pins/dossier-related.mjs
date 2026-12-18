@@ -119,7 +119,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
             UNION ALL
             SELECT ctp_g.added_at AS src_ts FROM campaign_tracked_pins ctp_g WHERE ctp_g.workspace_id = ${wid} AND ctp_g.pin_id = ${cleanPinId} AND ctp_g.is_active = TRUE
             UNION ALL
-            SELECT ww_own.created_at AS src_ts FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'pin' AND LOWER(ww_own.entity_key) = LOWER(${cleanPinId}) AND ww_own.is_paused = FALSE
+            SELECT ww_own.created_at AS src_ts FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'pin' AND ww_own.entity_key = ${cleanPinId.toLowerCase()} AND ww_own.is_paused = FALSE
             UNION ALL
             SELECT csp_own.created_at AS src_ts FROM competitor_seed_pins csp_own WHERE csp_own.workspace_id = ${wid} AND csp_own.pin_id = ${cleanPinId}
           ) owned_ts
@@ -144,7 +144,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           COALESCE(ump.save_count, cgn.saves) AS save_count,
           COALESCE(ump.repin_count, cgn.repins) AS repin_count,
           cgn.save_rate,
-          COALESCE(NULLIF(BTRIM(ump.clean_domain), ''), NULLIF(BTRIM(cgn.domain), '')) AS domain,
+          COALESCE(NULLIF(ump.clean_domain, ''), NULLIF(BTRIM(cgn.domain), '')) AS domain,
           COALESCE(NULLIF(BTRIM(ump.destination_url), ''), NULLIF(BTRIM(cgn.destination_url), '')) AS destination_url,
           COALESCE(ump.is_linkless, (COALESCE(NULLIF(BTRIM(cgn.destination_url), ''), NULLIF(BTRIM(cgn.domain), '')) IS NULL)) AS is_linkless,
           COALESCE(ump.is_product, cgn.is_product, FALSE) AS is_product,
@@ -161,7 +161,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           cgn.extracted_at,
           (ump.pin_id IS NOT NULL AND (${workspaceOwnsVisiblePinSql(sql, wid, 'ump')})) AS has_dossier,
           (
-            EXISTS (SELECT 1 FROM workspace_watchlist ww_t WHERE ww_t.workspace_id = ${wid} AND ww_t.entity_type = 'pin' AND LOWER(ww_t.entity_key) = LOWER(cgn.candidate_pin_id))
+            EXISTS (SELECT 1 FROM workspace_watchlist ww_t WHERE ww_t.workspace_id = ${wid} AND ww_t.entity_type = 'pin' AND ww_t.entity_key = cgn.candidate_pin_id)
             OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_t WHERE ctp_t.workspace_id = ${wid} AND ctp_t.pin_id = cgn.candidate_pin_id AND ctp_t.is_active = TRUE)
           ) AS is_tracked
         FROM seed_summary ss
@@ -251,7 +251,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           COALESCE(tc_agg.tracked_campaigns, '[]'::jsonb) AS tracked_campaigns
         FROM paged_outgoing cgn
         LEFT JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = cgn.candidate_pin_id
-        LEFT JOIN workspace_watchlist ww_cand ON ww_cand.workspace_id = ${wid} AND ww_cand.entity_type = 'pin' AND LOWER(ww_cand.entity_key) = LOWER(cgn.candidate_pin_id)
+        LEFT JOIN workspace_watchlist ww_cand ON ww_cand.workspace_id = ${wid} AND ww_cand.entity_type = 'pin' AND ww_cand.entity_key = cgn.candidate_pin_id
         LEFT JOIN LATERAL (
           SELECT COALESCE(
             jsonb_agg(jsonb_build_object('folder_id', kf_tc.id, 'name', kf_tc.name) ORDER BY kf_tc.id ASC),

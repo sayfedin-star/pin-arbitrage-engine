@@ -58,7 +58,7 @@ function makeTaxMockSql({ folder, kw, targets = () => ({}), counts, pins = [], c
     if (kw && /FROM tracked_keywords tk/i.test(q)) return [kw];
     if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', ...ZERO_COUNTS, ...counts }, ...pins];
     if (matchingPins && /COUNT\(\*\) OVER\(\)::int AS total_matching/i.test(q)) return matchingPins;
-    if (cacheRows && /FROM trends_cache/i.test(q)) return typeof cacheRows === 'function' ? cacheRows() : cacheRows;
+    if (cacheRows && /FROM pinterest_interest_taxonomy/i.test(q)) return typeof cacheRows === 'function' ? cacheRows() : cacheRows;
     return [];
   });
   base.begin = async (fn) => await fn(base);
@@ -146,8 +146,9 @@ describe('73B. Annotated 404/410 Tombstoned Pin Inclusion, Live-Only Velocity & 
   it('includes annotated tombstones across non-active surfaces, excludes null velocity from sums/avgs, and preserves historical saves', async () => {
     invalidateFolderCache();
     const triTags = ['Ceramic Mug', 'Stoneware Cup', 'Boho Kitchen'];
-    const cacheRow = (filter_key, interest_id, search_volume, tail) => ({
-      filter_key, payload: { mapped: true, interest_id, search_volume, seo_breadcrumbs: tail ? ['Home', 'Kitchen', tail] : ['Home', 'Kitchen'] }
+    const cacheRow = (slug, interest_id, search_volume, tail) => ({
+      slug, mapped: true, interest_id, search_volume, has_explicit_volume: true,
+      breadcrumbs: tail ? ['Home', 'Kitchen', tail] : ['Home', 'Kitchen']
     });
     const sql = makeTaxMockSql({
       folder: { id: 22, workspace_id: 1, name: 'Tomb Camp', metadata: {} },
@@ -359,13 +360,11 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
       counts: { all_count: 25, active_serp_count: 25, displaced_vault_count: 0, newborn_count: 0, related_count: 0, zero_annotation_pins_count: 0 },
       pins: stressPins,
       cacheRows: () => fatTags.slice(0, 1940).map((t, i) => ({
-        filter_key: t.toLowerCase().replace(/\s+/g, '-'),
-        payload: {
-          mapped: true, interest_id: String(900000 + i), search_volume: 1000 + i * 25,
-          seo_breadcrumbs: breadcrumbDepth > 4
-            ? Array.from({ length: breadcrumbDepth }, (_, d) => `Ultra Deep Taxonomy Segment Level ${d} Vertical ${(i + d) % 15}`)
-            : [`Mega Root Category ${i % 15}`, `Sub Vertical Department ${i % 8}`, `Deep Micro Segment ${i % 5}`, t]
-        },
+        slug: t.toLowerCase().replace(/\s+/g, '-'),
+        mapped: true, interest_id: String(900000 + i), search_volume: 1000 + i * 25, has_explicit_volume: true,
+        breadcrumbs: breadcrumbDepth > 4
+          ? Array.from({ length: breadcrumbDepth }, (_, d) => `Ultra Deep Taxonomy Segment Level ${d} Vertical ${(i + d) % 15}`)
+          : [`Mega Root Category ${i % 15}`, `Sub Vertical Department ${i % 8}`, `Deep Micro Segment ${i % 5}`, t],
         updated_at: '2026-12-10T00:00:00Z'
       }))
     });

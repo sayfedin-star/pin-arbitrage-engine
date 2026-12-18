@@ -119,7 +119,7 @@ async function lookupTier2Signatures(sql, pendingEntries, { workspaceId = null, 
       LEFT JOIN keyword_serp_positions ksp_cur ON ksp_cur.workspace_id = ${wid} AND ksp_cur.keyword_id = ${kid} AND ksp_cur.pin_id = ump.pin_id
       LEFT JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id
       ORDER BY g.image_signature ASC, (ksp_cur.pin_id IS NOT NULL) DESC, (wnp.pin_id IS NOT NULL) DESC,
-        (g.clean_domain <> '' AND LOWER(COALESCE(ump.clean_domain, '')) = g.clean_domain AND g.creator_username <> '' AND LOWER(COALESCE(ump.creator_username, '')) = g.creator_username) DESC,
+        (g.clean_domain <> '' AND ump.clean_domain = g.clean_domain AND g.creator_username <> '' AND LOWER(COALESCE(ump.creator_username, '')) = g.creator_username) DESC,
         (g.destination_url <> '' AND ump.destination_url IS NOT NULL AND ump.destination_url = g.destination_url) DESC,
         COALESCE(ump.save_count, -1) DESC, ump.is_hydrated DESC, ump.pin_id ASC;
     `;

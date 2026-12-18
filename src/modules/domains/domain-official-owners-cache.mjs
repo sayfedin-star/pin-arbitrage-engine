@@ -57,7 +57,9 @@ export function buildRollupOwnerSignalsCtesFrag({ sourceCteName = 'enriched' } =
         jsonb_agg(DISTINCT ump.metadata->'domain_official_user') AS pin_official_users
       FROM deduped_pins dp
       JOIN universal_master_pins ump ON ump.pin_id = dp.pin_id
-      WHERE LOWER(dp.clean_domain) <> 'uploaded by user'
+      WHERE COALESCE(dp.is_linkless, FALSE) = FALSE
+        AND dp.clean_domain IS NOT NULL
+        AND dp.clean_domain <> ''
         AND jsonb_typeof(ump.metadata->'domain_official_user') = 'object'
         AND NULLIF(BTRIM(ump.metadata->'domain_official_user'->>'username'), '') IS NOT NULL
       GROUP BY dp.clean_domain
@@ -171,13 +173,13 @@ export async function persistWorkspaceDomainOwnersTx(execSql, workspaceId, rollu
       )
       FROM jsonb_to_recordset(${jsonbParam(execSql, ownerPairs)}) AS x(domain text, owner_username text)
       WHERE dir.workspace_id = ${wid}
-        AND REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') = x.domain
+        AND dir.domain = x.domain
         AND COALESCE(dir.sample_accounts->>0, '') IS DISTINCT FROM x.owner_username;
     `;
   }
 
   const creatorClaimRows = Object.entries(payload.by_creator)
-    .map(([username, domainsList]) => ({ username, domains: domainsList }))
+    .map(([username, domainsList]) => ({ username: String(username || '').trim().replace(/^@+/, '').toLowerCase(), domains: domainsList }))
     .filter((r) => r.username && Array.isArray(r.domains) && r.domains.length > 0)
     .sort((a, b) => a.username.localeCompare(b.username));
 
@@ -205,7 +207,7 @@ export async function persistWorkspaceDomainOwnersTx(execSql, workspaceId, rollu
           ),
         updated_at = NOW()
       FROM jsonb_to_recordset(${jsonbParam(execSql, creatorClaimRows)}) AS x(username text, domains jsonb)
-      WHERE LOWER(cp.username) = x.username
+      WHERE cp.username = x.username
         AND NOT (
           CASE WHEN jsonb_typeof(cp.metadata->'claimed_domains') = 'array' THEN cp.metadata->'claimed_domains' ELSE '[]'::jsonb END
           @> x.domains
@@ -234,18 +236,16 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
       const admittedCtes = buildWorkspaceAdmittedPinsCtesSql(sql, wid);
       const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
       const cpDomSql = canonicalExternalDomainSql(sql, 'cp.website_url');
-      const umpDomSql = canonicalExternalDomainSql(sql, 'ump.clean_domain');
       const signalRows = await sql`
         WITH ${admittedCtes},
         ws_rollup_domains AS (
-          SELECT DISTINCT REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') AS domain
+          SELECT DISTINCT r.domain AS domain
           FROM domain_intelligence_rollup r
           WHERE r.workspace_id = ${wid}
-            AND r.domain <> 'uploaded by user'
         ),
         ws_admitted_ext_pins AS MATERIALIZED (
           SELECT
-            ${umpDomSql} AS domain,
+            ump.clean_domain AS domain,
             ump.metadata->'domain_official_user' AS official_user
           FROM ws_admitted_pins wap
           JOIN universal_master_pins ump ON ump.pin_id = wap.pin_id
@@ -254,7 +254,6 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
             AND COALESCE(ump.is_linkless, FALSE) = FALSE
             AND ump.clean_domain IS NOT NULL
             AND ump.clean_domain <> ''
-            AND LOWER(ump.clean_domain) <> 'uploaded by user'
         ),
         ws_pin_official AS (
           SELECT

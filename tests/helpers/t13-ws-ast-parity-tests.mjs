@@ -39,7 +39,7 @@ export async function runPhase4A9Ws1UnownedSymmetryTests() {
     }
     if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM (?:public\.)?competitor_profiles\b/i.test(q) && /WHERE id =/i.test(q)) return [{ id: 101, username: 'legacy_ws1', source_folder_id: null }];
-    if (/SELECT cp\.id, LOWER\(cp\.username/i.test(q)) return [{ id: 101, username_lower: 'legacy_ws1' }];
+    if (/SELECT cp\.id, cp\.username AS username_lower/i.test(q)) return [{ id: 101, username_lower: 'legacy_ws1' }];
     if (/INSERT INTO public\.workspace_creator_tracked_pins/i.test(q)) return [{ competitor_id: 101, pin_id: '900000000801' }];
     return [];
   });
@@ -49,7 +49,7 @@ export async function runPhase4A9Ws1UnownedSymmetryTests() {
     items: [{ pin_id: '900000000801', creator_username: 'legacy_ws1' }]
   });
   assert.equal(batchRes.enrolled_count, 1);
-  const selectCall = enrollSql.calls.find((c) => /SELECT cp\.id, LOWER\(cp\.username/i.test(c.sql));
+  const selectCall = enrollSql.calls.find((c) => /SELECT cp\.id, cp\.username AS username_lower/i.test(c.sql));
   const insertCall = enrollSql.calls.find((c) => /INSERT INTO public\.workspace_creator_tracked_pins/i.test(c.sql));
   assert.ok(selectCall && /folder_competitor_items/i.test(selectCall.sql) && /workspace_watchlist/i.test(selectCall.sql), 'Handle lookup must use symmetric SSOT workspaceOwnsCreatorSql');
   assert.ok(selectCall && !/workspace_id <> 1/i.test(selectCall.sql), 'V6 WS1 === WSN must not include legacy unowned WS1 exemption');

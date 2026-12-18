@@ -134,7 +134,7 @@ export async function creatorsCrudRoutesPlugin(app) {
     const [existing] = await sql`
       SELECT id, username, display_name, avatar_url, website_url
       FROM competitor_profiles
-      WHERE LOWER(username) = ${cleanUser}
+      WHERE username = ${cleanUser}
       LIMIT 1;
     `;
     if (existing?.id) {

@@ -27,7 +27,7 @@ const FORBIDDEN_UMP_METADATA_KEYS = new Set([
   'is_new', 'prev_rank', 'rank_delta', 'daily_save_velocity', 'daily_repin_velocity',
   'saves_24h_delta', 'saves_3d_delta', 'saves_7d_delta', 'delta_saves_24h', 'delta_repins_24h',
   'board_url', 'image_signature', 'method', 'creation_method', 'board_id',
-  'is_product', 'is_video', 'is_repin', 'root_pin_id'
+  'is_product', 'is_video', 'is_repin', 'root_pin_id', 'has_explicit_repin_flag'
 ]);
 
 function toNonNegIntOrNull(val) {

@@ -94,6 +94,9 @@ export async function encryptWorkspaceCookies(
     }
     if (meta.sm_reg) {
       const canonicalKeys = CANONICAL_V6_MIGRATIONS.map((m) => `${m.version}:${m.name}`);
+      if (canonicalKeys.length === 0) {
+        return makeSkipResult('skippedLegacySchema');
+      }
       const smRows = await tx`
         SELECT
           EXISTS (

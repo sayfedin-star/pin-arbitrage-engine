@@ -74,10 +74,10 @@ export function buildTaxonomyPreLimitDueFilterSql(sql, { forceRefresh = false, r
   let daysExprSql = refreshDaysSql;
   if (!daysExprSql) {
     const days = Number(refreshDays);
-    if (Number.isFinite(days) && days === 0) return sql`tc.filter_key IS NULL`;
+    if (Number.isFinite(days) && days === 0) return sql`pit.slug IS NULL`;
     daysExprSql = sql`${(Number.isFinite(days) && days > 0) ? days : 7}`;
   }
-  return sql`(tc.filter_key IS NULL OR tc.updated_at IS NULL OR tc.updated_at <= NOW() - make_interval(secs => (CASE WHEN LOWER(COALESCE(tc.payload->>'mapped', 'true')) = 'false' THEN ${effUnmapped} ELSE ${daysExprSql} END)::double precision * 77760.0))`;
+  return sql`(pit.slug IS NULL OR pit.updated_at IS NULL OR pit.updated_at <= NOW() - make_interval(secs => (CASE WHEN pit.mapped = FALSE THEN ${effUnmapped} ELSE ${daysExprSql} END)::double precision * 77760.0))`;
 }
 
 export function isTaxonomyCandidateDue({

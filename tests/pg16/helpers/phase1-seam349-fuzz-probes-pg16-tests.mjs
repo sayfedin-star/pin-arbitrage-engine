@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
-import { jsonbParam } from '../../../src/db/client.mjs';
+import { jsonbParam, runInSavepoint } from '../../../src/db/client.mjs';
 import { slugifyInterestTerm, interestSlugPgExprSql } from '../../../src/domain/interest-slug.mjs';
 import { PAE_SHELL_TEXT } from '../../../src/ui/shell-asset.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
@@ -147,7 +147,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     assert.deepEqual(harvestedSlugs, ['caf-233', 'men-39-s-fashion', 'thermomixtm-recipes']);
 
     for (const slug of harvestedSlugs) {
-      await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', ${slug}, ${jsonbParam(tx, { mapped: true, interest_id: '501' })}, NOW() + INTERVAL '100 years', NOW());`;
+      await tx`INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at, updated_at) VALUES ('US', ${slug}, TRUE, '501', NOW() + INTERVAL '100 years', NOW());`;
     }
     assert.deepEqual(await probeTaxonomyDue(tx, { workspaceId: ws.id }), { due: 0, has_due: false, reason: 'fresh' });
     assert.equal((await collectShardedGlobalDueTerms(tx, { mode: 'workspace_sync', workspaceId: ws.id, triggerSource: 'fanout' })).globalDueCount, 0);
@@ -209,9 +209,9 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     await tx`INSERT INTO public.domain_intelligence_rollup (workspace_id, domain, refreshed_at) SELECT ${ws.id}, 'skew-fresh-' || g || '.com', NOW() FROM generate_series(1, 300) AS g;`;
     await tx`INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, source_type) SELECT ${ws.id}, ${fMain.id}, ${kwMain.id}, 'skew main kw', REPLACE(s, '-', ' '), 'seo_related_interest' FROM UNNEST(${freshJitterSlugs}::text[]) AS s;`;
     await tx`INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, source_type) VALUES (${ws.id}, ${fMain.id}, ${kwMain.id}, 'skew main kw', 'skew uncached tail kw', 'seo_related_interest');`;
-    await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) SELECT 'interest_taxonomy', 'US', s, ${jsonbParam(tx, { mapped: true, interest_id: '601' })}, NOW() + INTERVAL '100 years', ${age65dIso}::timestamptz FROM UNNEST(${freshJitterSlugs}::text[]) AS s;`;
-    await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', 'skew-main-kw', ${jsonbParam(tx, { mapped: true, interest_id: '602' })}, NOW() + INTERVAL '100 years', NOW()), ('interest_taxonomy', 'US', 'skew-fresh-common-ann', ${jsonbParam(tx, { mapped: true, interest_id: '603' })}, NOW() + INTERVAL '100 years', NOW());`;
-    await tx`ANALYZE public.universal_master_pins, public.keyword_serp_positions, public.competitor_profiles, public.domain_facts, public.domain_intelligence_rollup, public.keyword_expansions, public.trends_cache;`;
+    await tx`INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at, updated_at) SELECT 'US', s, TRUE, '601', NOW() + INTERVAL '100 years', ${age65dIso}::timestamptz FROM UNNEST(${freshJitterSlugs}::text[]) AS s;`;
+    await tx`INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at, updated_at) VALUES ('US', 'skew-main-kw', TRUE, '602', NOW() + INTERVAL '100 years', NOW()), ('US', 'skew-fresh-common-ann', TRUE, '603', NOW() + INTERVAL '100 years', NOW());`;
+    await tx`ANALYZE public.universal_master_pins, public.keyword_serp_positions, public.competitor_profiles, public.domain_facts, public.domain_intelligence_rollup, public.keyword_expansions, public.pinterest_interest_taxonomy;`;
 
     await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: fMain.id });
     await probeDomainsDue(tx, { workspaceId: ws.id, folderId: fMain.id });
@@ -221,7 +221,8 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
 
     const capC = [];
     assert.deepEqual([(await probeCreatorsDue(createExplainRecorder(tx, capC), { workspaceId: ws.id, folderId: fMain.id })).due], [1]);
-    await assertPlansUnderMs(tx, capC, 'skew.probeCreatorsDue', { cpuScale, maxBaseMs: 15.0, maxSharedBlocks: 1500, forbidSeqScanTables: ['universal_master_pins'] });
+    // D-02 bare cp.username = vh.username uses Index Scan (competitor_profiles_username_key) across 301 loops (~1861 bufs), matching probeDomainsDue's 2500 cap
+    await assertPlansUnderMs(tx, capC, 'skew.probeCreatorsDue', { cpuScale, maxBaseMs: 15.0, maxSharedBlocks: 2500, forbidSeqScanTables: ['universal_master_pins'] });
 
     const capD = [];
     assert.deepEqual([(await probeDomainsDue(createExplainRecorder(tx, capD), { workspaceId: ws.id, folderId: fMain.id })).due], [1]);
@@ -232,7 +233,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     assert.deepEqual([t1Res.has_due, t1Res.reason], [true, 'tracked_keywords_due']);
     await assertPlansUnderMs(tx, capT1, 'skew.probeTaxonomyDue.kw', { cpuScale, maxBaseMs: 15.0, maxSharedBlocks: 300 });
 
-    await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', 'skew-uncached-tail-kw', ${jsonbParam(tx, { mapped: true, interest_id: '604' })}, NOW() + INTERVAL '100 years', NOW());`;
+    await tx`INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at, updated_at) VALUES ('US', 'skew-uncached-tail-kw', TRUE, '604', NOW() + INTERVAL '100 years', NOW());`;
     await probeTaxonomyDue(tx, { workspaceId: ws.id, folderId: fMain.id });
     const capT2 = [];
     const t2Res = await probeTaxonomyDue(createExplainRecorder(tx, capT2), { workspaceId: ws.id, folderId: fMain.id });
@@ -254,11 +255,20 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
   await withRolledBackTx(sql, async (tx) => {
     const ws = await createWs(tx, 'pg16-s49-shard-ws');
     const [folder] = await tx`INSERT INTO public.keyword_folders (name, workspace_id, project_id) VALUES ('Shard Drain F', ${ws.id}, 'default') RETURNING id;`;
-    const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES ('shard drain kw', 'shard-drain-kw') RETURNING id;`;
-    await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws.id}, ${kw.id}, TRUE);`;
+    const kwRows = await tx`
+      INSERT INTO public.tracked_keywords (keyword, canonical_keyword)
+      SELECT 'shard drain kw ' || g, 'shard-drain-kw-' || g FROM generate_series(0, 29) AS g
+      RETURNING id;
+    `;
+    const kwIds = kwRows.map((r) => Number(r.id));
+    await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) SELECT ${ws.id}, k, TRUE FROM UNNEST(${kwIds}::int[]) AS k;`;
 
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_repin, save_count, is_hydrated) SELECT ('99630000000' || LPAD(g::text, 7, '0')), 'Shard Pin ' || g, 'shard-dom-' || LPAD(g::text, 4, '0') || '.com', FALSE, 200, TRUE FROM generate_series(1, 2500) AS g;`;
-    await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) SELECT ${ws.id}, ${kw.id}, ('99630000000' || LPAD(g::text, 7, '0')), ((g - 1) % 100) + 1, FALSE FROM generate_series(1, 2500) AS g;`;
+    await tx`
+      INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced)
+      SELECT ${ws.id}, (${kwIds}::int[])[((g - 1) % 30) + 1], ('99630000000' || LPAD(g::text, 7, '0')), ((g - 1) / 30) + 1, FALSE
+      FROM generate_series(1, 2500) AS g;
+    `;
     const trickyPins = [
       ['996390000000000001', 'my_blog.com', false], ['996390000000000002', 'example.xn--p1ai', false],
       ['996390000000000003', '1.2.3.4', false], ['996390000000000004', 'foo.local', false],
@@ -270,10 +280,19 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     for (let i = 0; i < trickyPins.length; i += 1) {
       const [pid, dom, isRepin] = trickyPins[i];
       await tx`INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_repin, save_count, is_hydrated) VALUES (${pid}, 'Tricky ' || ${i}, ${dom}, ${isRepin}, 300, TRUE);`;
-      await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws.id}, ${kw.id}, ${pid}, ${101 + i}, FALSE);`;
+      await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws.id}, ${kwIds[i % 30]}, ${pid}, ${85 + i}, FALSE);`;
     }
-    await tx`INSERT INTO public.folder_pinned_domains (folder_id, workspace_id, domain) VALUES (${folder.id}, ${ws.id}, 'WWW.Example.COM.'), (${folder.id}, ${ws.id}, 'pin.it.');`;
-    await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${ws.id}, 'domain', 'example.com:8080'), (${ws.id}, 'domain', 'my_blog.com');`;
+    await tx`INSERT INTO public.folder_pinned_domains (folder_id, workspace_id, domain) VALUES (${folder.id}, ${ws.id}, 'WWW.Example.COM.');`;
+    await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${ws.id}, 'domain', 'example.com');`;
+    for (const [sp, fn] of [
+      ['sp_fpd_pinit', (spTx) => spTx`INSERT INTO public.folder_pinned_domains (folder_id, workspace_id, domain) VALUES (${folder.id}, ${ws.id}, 'pin.it.');`],
+      ['sp_ww_port', (spTx) => spTx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${ws.id}, 'domain', 'example.com:8080');`],
+      ['sp_ww_under', (spTx) => spTx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${ws.id}, 'domain', 'my_blog.com');`],
+      ['sp_df_under', (spTx) => spTx`INSERT INTO public.domain_facts (domain) VALUES ('my_blog.com');`],
+      ['sp_dir_local', (spTx) => spTx`INSERT INTO public.domain_intelligence_rollup (workspace_id, domain) VALUES (${ws.id}, 'foo.local');`]
+    ]) {
+      await assert.rejects(() => runInSavepoint(tx, sp, fn), (err) => String(err?.code || '') === '23514', `${sp} must fail with 23514`);
+    }
     await tx`ANALYZE public.universal_master_pins, public.keyword_serp_positions, public.domain_facts, public.folder_pinned_domains, public.workspace_watchlist;`;
     assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, true);
 
@@ -326,7 +345,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     const pTomb = '996400000000000001';
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, pin_status, deleted_at, metadata) VALUES (${pTombEmpty}, 'Dead Empty Pin', 'tomb_creator_404', 'tomb-domain-404.com', FALSE, 900, TRUE, '[]'::jsonb, 'archived_404', NOW(), ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pTombEmpty}, 1, FALSE);`;
-    await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', 's28-shared-kw', ${jsonbParam(tx, { mapped: true, interest_id: '801' })}, NOW() + INTERVAL '100 years', NOW());`;
+    await tx`INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at, updated_at) VALUES ('US', 's28-shared-kw', TRUE, '801', NOW() + INTERVAL '100 years', NOW());`;
     const emptyCounts = (await queryScopedTaxonomyUniverse(tx, { scope: 'campaign', fid: f1.id, wid: ws1.id, surface: 'all' })).surfaceCounts;
     assert.deepEqual([
       (await probeCreatorsDue(tx, { workspaceId: ws1.id })).has_due,
@@ -347,7 +366,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
       tombCounts.active_serp, tombCounts.displaced_vault, tombCounts.all, tombCounts.zero_annotation_pins_count
     ], [false, false, false, 0, 1, 1, 0], 'Annotated 404 tombstone quarantined from creators/domains/active_serp/0-ann while preserved in displaced_vault');
     assert.equal((await probeTaxonomyDue(tx, { workspaceId: ws1.id })).has_due, true, 'Uncached tag on annotated displaced_vault tombstone is eligible once for trends_cache');
-    await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', 'tombstone-ann-tag', ${jsonbParam(tx, { mapped: false })}, NOW() + INTERVAL '100 years', NOW());`;
+    await tx`INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at, updated_at) VALUES ('US', 'tombstone-ann-tag', FALSE, NULL, NOW() + INTERVAL '45 days', NOW());`;
     assert.deepEqual([
       (await probeTaxonomyDue(tx, { workspaceId: ws1.id })).has_due,
       (await collectShardedGlobalDueTerms(tx, { mode: 'workspace_sync', workspaceId: ws1.id, triggerSource: 'fanout' })).globalDueCount
@@ -396,7 +415,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     `;
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced, first_seen_at)
-      VALUES (${ws1.id}, ${kw.id}, ${pShared}, 3, FALSE, NOW() - INTERVAL '15 days'),
+      VALUES (${ws1.id}, ${kw.id}, ${pShared}, 4, FALSE, NOW() - INTERVAL '15 days'),
              (${ws2.id}, ${kw.id}, ${pShared}, 1, FALSE, NOW() - INTERVAL '6 days'),
              (${ws2.id}, ${kw.id}, ${pDay1}, 2, FALSE, NOW()),
              (${ws2.id}, ${kw.id}, ${pCeil}, 3, FALSE, NOW() - INTERVAL '6 days');

@@ -33,13 +33,13 @@ export function workspaceOwnsCreatorSql(sql, workspaceId, cpAlias = 'cp') {
     const userCol = raw(`${a}.username`);
     return t`(
       EXISTS (SELECT 1 FROM folder_competitor_items fci_own JOIN keyword_folders kf_own ON kf_own.id = fci_own.folder_id WHERE fci_own.competitor_id = ${idCol} AND kf_own.workspace_id = ${wid} AND fci_own.is_active = TRUE)
-      OR EXISTS (SELECT 1 FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'creator' AND LOWER(ww_own.entity_key) = LOWER(${userCol}))
+      OR EXISTS (SELECT 1 FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'creator' AND ww_own.entity_key = ${userCol})
       OR EXISTS (
         SELECT 1 FROM workspace_creator_tracked_pins wctp_own
         WHERE wctp_own.workspace_id = ${wid} AND wctp_own.competitor_id = ${idCol} AND wctp_own.is_active = TRUE
           AND (
             EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = ${wid} AND fci_w.competitor_id = ${idCol} AND fci_w.is_active = TRUE)
-            OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = ${wid} AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(${userCol}))
+            OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = ${wid} AND ww_w.entity_type = 'creator' AND ww_w.entity_key = ${userCol})
           )
       )
     )`;
@@ -58,7 +58,7 @@ export function workspaceHasFullSweepCreatorSql(sql, workspaceId, cpAlias = 'cp'
     const idCol = raw(`${a}.id`);
     const userCol = raw(`${a}.username`);
     return t`(
-      EXISTS (SELECT 1 FROM workspace_watchlist ww_fs WHERE ww_fs.workspace_id = ${wid} AND ww_fs.entity_type = 'creator' AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE AND LOWER(ww_fs.entity_key) = LOWER(${userCol}))
+      EXISTS (SELECT 1 FROM workspace_watchlist ww_fs WHERE ww_fs.workspace_id = ${wid} AND ww_fs.entity_type = 'creator' AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE AND ww_fs.entity_key = ${userCol})
       OR EXISTS (SELECT 1 FROM folder_competitor_items fci_fs WHERE fci_fs.workspace_id = ${wid} AND fci_fs.competitor_id = ${idCol} AND fci_fs.tracking_mode = 'full_sweep' AND fci_fs.is_active = TRUE)
     )`;
   });
@@ -78,7 +78,7 @@ function buildPinVisibleUnionSql(sql, wid, { mode = 'single', cleanPinId = '', c
   const raw = (expr) => (typeof sql.unsafe === 'function' ? sql.unsafe(expr) : expr);
   const sel = (tsExpr, pinExpr) => raw(isBatch ? pinExpr : (includeAnchorTs ? tsExpr : '1'));
   const eqPin = (col) => (isBatch ? sql`${raw(col)} = ANY(${cleanIds}::text[])` : sql`${raw(col)} = ${cleanPinId}`);
-  const eqLowerPin = (col) => (isBatch ? sql`LOWER(${raw(col)}) = ANY(${lowerIds}::text[])` : sql`LOWER(${raw(col)}) = LOWER(${cleanPinId})`);
+  const eqLowerPin = (col) => (isBatch ? sql`${raw(col)} = ANY(${lowerIds}::text[])` : sql`${raw(col)} = ${cleanPinId.toLowerCase()}`);
   const uOp = raw(isBatch ? 'UNION' : 'UNION ALL');
   const graphLinks = isBatch
     ? workspaceCrawledGraphCandidatePinIdsSql(sql, wid, cleanIds)
@@ -113,7 +113,7 @@ function buildPinVisibleUnionSql(sql, wid, { mode = 'single', cleanPinId = '', c
     JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id
     JOIN workspace_watchlist ww_c
       ON ww_c.workspace_id = ${wid} AND ww_c.entity_type = 'creator' AND ww_c.sweep_mode = 'full_sweep'
-     AND ww_c.is_paused = FALSE AND LOWER(ww_c.entity_key) = LOWER(cp_w.username)
+     AND ww_c.is_paused = FALSE AND ww_c.entity_key = cp_w.username
     WHERE ${eqPin('cbp_w.pin_id')}
     ${uOp}
     SELECT ${sel('GREATEST(fci_c.added_at, COALESCE(cbp_fc.discovered_at, fci_c.added_at))', 'cbp_fc.pin_id')}

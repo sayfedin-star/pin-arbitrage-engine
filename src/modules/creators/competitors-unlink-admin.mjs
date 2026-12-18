@@ -25,7 +25,7 @@ async function checkRemainingWorkspaceMembershipTx(tx, { wid, targetId, targetUs
       EXISTS (
         SELECT 1 FROM workspace_watchlist ww
         WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
-          AND (${targetUsername}::text <> '' AND LOWER(ww.entity_key) = ${targetUsername})
+          AND (${targetUsername}::text <> '' AND ww.entity_key = ${targetUsername})
       ) AS has_watchlist;
   `;
   return {
@@ -43,9 +43,9 @@ async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid, remo
           DELETE FROM workspace_watchlist
           WHERE workspace_id = ${wid}
             AND (
-              (entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername})
+              (entity_type = 'creator' AND entity_key = ${targetUsername})
               OR (entity_type = 'board' AND (
-                LOWER(entity_key) LIKE ${boardPrefixPattern} ESCAPE '\\'
+                entity_key LIKE ${boardPrefixPattern} ESCAPE '\\'
                 OR (${targetId}::int IS NOT NULL AND entity_key IN (
                   SELECT cb.board_id FROM competitor_boards cb WHERE cb.competitor_id = ${targetId}
                 ))
@@ -55,9 +55,9 @@ async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid, remo
         `
       : await tx`
           DELETE FROM workspace_watchlist
-          WHERE (entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername})
+          WHERE (entity_type = 'creator' AND entity_key = ${targetUsername})
              OR (entity_type = 'board' AND (
-               LOWER(entity_key) LIKE ${boardPrefixPattern} ESCAPE '\\'
+               entity_key LIKE ${boardPrefixPattern} ESCAPE '\\'
                OR (${targetId}::int IS NOT NULL AND entity_key IN (
                  SELECT cb.board_id FROM competitor_boards cb WHERE cb.competitor_id = ${targetId}
                ))
@@ -138,7 +138,7 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
       const [row] = await tx`SELECT id, username FROM competitor_profiles WHERE id = ${numId} LIMIT 1;`;
       targetProfile = row || { id: numId, username: targetUsername };
     } else if (cleanUser) {
-      const [row] = await tx`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`;
+      const [row] = await tx`SELECT id, username FROM competitor_profiles WHERE username = ${cleanUser} LIMIT 1;`;
       targetProfile = row || { id: targetId, username: cleanUser };
     }
 
@@ -157,7 +157,7 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
         if (removeFromWatchlist && targetUsername) {
           const wlDel = await tx`
             DELETE FROM workspace_watchlist
-            WHERE workspace_id = ${wid} AND entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername}
+            WHERE workspace_id = ${wid} AND entity_type = 'creator' AND entity_key = ${targetUsername}
             RETURNING id;
           `;
           removedFromWatchlist = Array.isArray(wlDel) && wlDel.length > 0;
@@ -190,18 +190,18 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
       }
     } else if (removeFromWatchlist) {
       purged = true;
-      if (targetUsername) await tx`DELETE FROM competitor_profiles WHERE LOWER(username) = ${targetUsername};`;
+      if (targetUsername) await tx`DELETE FROM competitor_profiles WHERE username = ${targetUsername};`;
       if (targetId) await tx`DELETE FROM competitor_profiles WHERE id = ${targetId};`;
-      await tx`DELETE FROM competitor_profiles WHERE username IS NULL OR TRIM(username) = '';`;
+      await tx`DELETE FROM competitor_profiles WHERE username IS NULL OR username = '';`;
     } else {
       const notWatchlistedSql = tx`NOT EXISTS (
         SELECT 1 FROM workspace_watchlist ww
-        WHERE (ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
+        WHERE (ww.entity_type = 'creator' AND ww.entity_key = cp.username)
            OR (ww.entity_type = 'board' AND (
-             LOWER(ww.entity_key) LIKE LOWER(cp.username) || '/%'
+             ww.entity_key LIKE cp.username || '/%'
              OR EXISTS (
                SELECT 1 FROM competitor_boards cb_ww
-               WHERE cb_ww.competitor_id = cp.id AND LOWER(ww.entity_key) = LOWER(cb_ww.board_id)
+               WHERE cb_ww.competitor_id = cp.id AND ww.entity_key = LOWER(cb_ww.board_id)
              )
            ))
       )`;
@@ -215,7 +215,7 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
         : (targetUsername
           ? await tx`
               DELETE FROM competitor_profiles cp
-              WHERE LOWER(cp.username) = ${targetUsername}
+              WHERE cp.username = ${targetUsername}
                 AND ${notWatchlistedSql}
               RETURNING cp.id;
             `

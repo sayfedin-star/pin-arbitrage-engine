@@ -15,18 +15,12 @@
 import { jsonbParam } from '../../src/db/client.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import {
-  decodeHtmlEntities,
-  isDeadZeroOrOneCreator,
   isValidCreatorHandle,
   normalizePinterestUsername
 } from '../../src/domain/normalizers.mjs';
-import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
 import {
   PINTEREST_CLAMP_VALUE,
-  PINTEREST_CEILING_VALUE,
-  isPinterestClampSentinel,
-  normalizeCeilingMetric,
-  sanitizeCeilingDelta
+  PINTEREST_CEILING_VALUE
 } from '../../src/core/pinterest/pin-metrics.mjs';
 import { buildNotDismissedInFolderSql } from '../../src/modules/newborn/provenance-sql-helpers.mjs';
 import {
@@ -34,96 +28,11 @@ import {
   buildCreatorProfileDueWhereSql,
   deleteCreatorProfileNegCacheBatch
 } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
-import { clampInt, toPositiveIntOrNull, toTimestampMs } from './fleet-matrix.mjs';
+import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
+
+export { buildCreatorProfileMetricRecord } from './creator-profile-metrics-record.mjs';
 
 export const MAX_CREATOR_METRICS_SHARDS = 20;
-const SYNC_META_KEYS = [
-  'account_created_at', 'last_pin_save_time', 'pinterest_id', 'group_board_count',
-  'domain_verified', 'is_verified_merchant', 'is_partner', 'has_catalog', 'video_pin_count', 'story_pin_count'
-];
-
-function computeActivityStatus(lastPinSaveTime) {
-  const tsMs = toTimestampMs(lastPinSaveTime);
-  if (!Number.isFinite(tsMs)) return 'just now';
-  const diffMs = Date.now() - tsMs;
-  if (!Number.isFinite(diffMs) || diffMs <= 0) return 'just now';
-  const diffHours = Math.floor(diffMs / 3_600_000);
-  const diffDays = Math.floor(diffHours / 24);
-  return diffDays >= 1 ? `${diffDays}d ago` : (diffHours >= 1 ? `${diffHours}h ago` : 'just now');
-}
-
-/** Shared profile-metric, 10M+ ceiling guard, 24h/7d delta, and 404 self-healing record builder. */
-export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'metrics' } = {}) {
-  const isPulse = mode === 'pulse';
-  const cleanUser = String(acc.username || '').replace(/^@+/, '').trim();
-  const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
-  const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
-  const rawPins = (res.total_pins != null || res.pin_count != null) ? Math.max(0, Number(res.total_pins ?? res.pin_count ?? 0)) : null;
-  const rawBoards = (res.total_boards != null || res.board_count != null) ? Math.max(0, Number(res.total_boards ?? res.board_count ?? 0)) : null;
-  const rawFollowers = isPulse ? Number(res.follower_count ?? 0) : Math.max(0, Number(res.follower_count ?? 0));
-  const rawFollowing = isPulse ? Number(res.following_count ?? 0) : Math.max(0, Number(res.following_count ?? 0));
-  if (isDeadZeroOrOneCreator({ monthly_reach: rawReach, profile_views: rawViews, is_synced: true })) return { dead: true, deadReason: 'inactive' };
-
-  const [prevReach, prevViews, prevPins, prevBoards, prevFollowers, prevFollowing] = [
-    Number(acc.monthly_reach || 0), Number(acc.profile_views || 0), Number(acc.total_pins || 0),
-    Number(acc.total_boards || 0), Number(acc.follower_count || 0), Number(acc.following_count || 0)
-  ];
-  const prior24h = hist.prior24h || null;
-  const baseline7d = hist.baseline7d || null;
-  const [priorReach, priorViews, baseReach, baseViews] = [
-    Number(prior24h?.monthly_reach || 0), Number(prior24h?.profile_views || 0),
-    Number(baseline7d?.monthly_reach || 0), Number(baseline7d?.profile_views || 0)
-  ];
-  const monthlyReach = normalizeCeilingMetric(rawReach, prevReach, priorReach, baseReach);
-  const profileViews = normalizeCeilingMetric(rawViews, prevViews, priorViews, baseViews);
-  if (isDeadZeroOrOneCreator({ monthly_reach: monthlyReach, profile_views: profileViews, is_synced: true })) return { dead: true, deadReason: 'inactive' };
-
-  const totalPins = (rawPins !== null && Number.isFinite(rawPins)) ? (isPulse ? Math.max(rawPins, prevPins) : (rawPins > 0 ? rawPins : prevPins)) : prevPins;
-  const totalBoards = (rawBoards !== null && Number.isFinite(rawBoards)) ? (isPulse ? Math.max(rawBoards, prevBoards) : (rawBoards > 0 ? rawBoards : prevBoards)) : prevBoards;
-  const followers = rawFollowers > 0 ? rawFollowers : prevFollowers;
-  const following = rawFollowing > 0 ? (isPulse ? Math.max(rawFollowing, prevFollowing) : rawFollowing) : prevFollowing;
-  const deltaReach24h = prior24h ? sanitizeCeilingDelta(monthlyReach, priorReach, rawReach) : 0;
-  const deltaViews24h = prior24h ? sanitizeCeilingDelta(profileViews, priorViews, rawViews) : 0;
-  const deltaPins24h = (prior24h && (isPulse || totalPins > 0)) ? (totalPins - Number(prior24h.total_pins || 0)) : 0;
-  const deltaBoards24h = (prior24h && (isPulse || totalBoards > 0)) ? (totalBoards - Number(prior24h.total_boards || 0)) : 0;
-  const reachDelta7d = baseline7d ? sanitizeCeilingDelta(monthlyReach, baseReach, rawReach) : 0;
-  const viewsDelta7d = baseline7d ? sanitizeCeilingDelta(profileViews, baseViews, rawViews) : 0;
-  const pinsDelta7d = (baseline7d && (isPulse || totalPins > 0)) ? (totalPins - Number(baseline7d.total_pins || 0)) : 0;
-  const boardsDelta7d = (baseline7d && (isPulse || totalBoards > 0)) ? (totalBoards - Number(baseline7d.total_boards || 0)) : 0;
-
-  const avatarUrl = isPulse
-    ? (res.avatar_url || acc.avatar_url || null)
-    : ((res.avatar_url ? sanitizeHttpUrl(String(res.avatar_url), { allowRelative: false }) : null)
-      || (acc.avatar_url ? sanitizeHttpUrl(String(acc.avatar_url), { allowRelative: false }) : null) || null);
-  const displayName = isPulse ? (res.display_name || acc.display_name || cleanUser) : (decodeHtmlEntities(res.display_name || acc.display_name || cleanUser) || cleanUser);
-  const hasBio = res.bio != null && String(res.bio).trim() !== '';
-  const bio = hasBio ? (isPulse ? String(res.bio) : decodeHtmlEntities(String(res.bio))) : (acc.bio || null);
-  const websiteUrl = (res.website_url ? (sanitizeDestinationUrl(String(res.website_url)) || null) : null)
-    || (isPulse ? (acc.website_url || null) : (acc.website_url ? sanitizeDestinationUrl(String(acc.website_url)) : null)) || null;
-
-  const metaUpdate = {};
-  for (const k of SYNC_META_KEYS) if (res[k] !== undefined && res[k] !== null && res[k] !== '') metaUpdate[k] = res[k];
-  const prevStatus = String(acc?.profile_status || acc?.metadata?.profile_status || '').trim().toLowerCase();
-  const wasRemoved404 = prevStatus === 'removed_404' || prevStatus === 'not_found' || prevStatus === 'gone';
-  let profileStatus = computeActivityStatus(res.last_pin_save_time);
-  if (wasRemoved404) {
-    profileStatus = 'active';
-    Object.assign(metaUpdate, { profile_status: 'active', removed_at: null, http_status: 200, restored_at: new Date().toISOString() });
-  }
-  const snapMeta = {
-    delta_reach_24h: deltaReach24h, reach_delta_7d: reachDelta7d, delta_views_24h: deltaViews24h, views_delta_7d: viewsDelta7d,
-    delta_pins_24h: deltaPins24h, pins_delta_7d: pinsDelta7d, delta_boards_24h: deltaBoards24h, boards_delta_7d: boardsDelta7d
-  };
-  return {
-    dead: false, ceilingSuppressed: isPinterestClampSentinel(rawReach) || isPinterestClampSentinel(rawViews),
-    record: {
-      username: cleanUser, display_name: displayName, avatar_url: avatarUrl, bio, website_url: websiteUrl,
-      monthly_reach: monthlyReach, profile_views: profileViews, total_pins: totalPins, total_boards: totalBoards,
-      follower_count: followers, following_count: following, profile_status: profileStatus,
-      ...snapMeta, meta_update: metaUpdate, snap_meta: snapMeta
-    }
-  };
-}
 
 export function computeCreatorMetricsShardCount(dueCount) {
   const parsed = Number(dueCount);
@@ -189,7 +98,7 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
       WHERE wctp.is_active = TRUE ${wctpFolder} AND (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
         AND (
           EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
-          OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(cp.username))
+          OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp.username)
         )
       UNION
       SELECT ww.entity_key
@@ -229,7 +138,7 @@ function buildValidHandlesCteSql(sql, opts) {
 export async function countDueCreatorMetricsTargets(sql, { workspaceId = null, folderId = null, forceAll = false } = {}) {
   const [row] = await sql`
     WITH ${buildValidHandlesCteSql(sql, { workspaceId, folderId, includePausedWatchlist: forceAll })}
-    SELECT COUNT(*)::int AS cnt FROM valid_handles vh LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = vh.username
+    SELECT COUNT(*)::int AS cnt FROM valid_handles vh LEFT JOIN competitor_profiles cp ON cp.username = vh.username
     WHERE ${buildValidCreatorHandleWhereSql(sql)} AND ${buildCreatorProfileDueWhereSql(sql, { forceRefresh: forceAll })};`;
   return Number(row?.cnt || 0);
 }
@@ -245,7 +154,7 @@ export async function loadDueCreatorMetricsTargets(sql, {
     SELECT vh.username, cp.id, cp.display_name, cp.avatar_url, cp.bio, cp.website_url,
            cp.monthly_reach, cp.profile_views, cp.total_pins, cp.total_boards,
            cp.follower_count, cp.following_count, cp.profile_status, cp.deleted_at, cp.metadata, cp.last_synced_at
-    FROM valid_handles vh LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = vh.username
+    FROM valid_handles vh LEFT JOIN competitor_profiles cp ON cp.username = vh.username
     WHERE ${buildValidCreatorHandleWhereSql(sql)} AND ${buildCreatorProfileDueWhereSql(sql, { forceRefresh: forceAll })} ${shardPred}
     ORDER BY (cp.last_synced_at IS NULL) DESC, cp.last_synced_at ASC NULLS FIRST, vh.username ASC;`;
   return (Array.isArray(rows) ? rows : []).map((r) => {
@@ -296,8 +205,12 @@ export async function loadCreatorHistoryBaselinesBatch(sql, competitorIds = []) 
 export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forceRefresh = false } = {}) {
   if (!Array.isArray(records) || records.length === 0) return 0;
   const sorted = [...records]
-    .map((r) => ({ ...r, profile_status: r?.profile_status || 'active' }))
-    .sort((a, b) => String(a.username).localeCompare(String(b.username)));
+    .map((r) => ({
+      ...r,
+      username: String(r?.username || '').replace(/^@+/, '').trim().toLowerCase(),
+      profile_status: r?.profile_status || 'active'
+    }))
+    .sort((a, b) => a.username.localeCompare(b.username));
   const force = Boolean(forceRefresh);
 
   const cpReachExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_profiles.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_profiles.monthly_reach WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach ELSE competitor_profiles.monthly_reach END`;
@@ -338,7 +251,7 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         u.total_pins, u.delta_pins_24h, u.pins_delta_7d, u.total_boards, u.delta_boards_24h, u.boards_delta_7d,
         u.follower_count, u.following_count, COALESCE(NULLIF(u.profile_status, ''), 'active'), NULL, NOW(), COALESCE(u.meta_update, '{}'::jsonb), NOW(), NOW()
       FROM incoming u
-      ORDER BY LOWER(u.username) ASC
+      ORDER BY u.username ASC
       ON CONFLICT (username) DO UPDATE SET
         display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), competitor_profiles.display_name),
         avatar_url = COALESCE(NULLIF(EXCLUDED.avatar_url, ''), competitor_profiles.avatar_url),
@@ -390,8 +303,8 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
     UNION ALL
     SELECT cp.id, cp.username, cp.monthly_reach, cp.profile_views, cp.follower_count, cp.total_pins, cp.total_boards
     FROM incoming inc
-    JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(inc.username)
-    WHERE NOT EXISTS (SELECT 1 FROM upserted up WHERE LOWER(up.username) = LOWER(inc.username));
+    JOIN competitor_profiles cp ON cp.username = inc.username
+    WHERE NOT EXISTS (SELECT 1 FROM upserted up WHERE up.username = inc.username);
   `;
 
   const metaByUser = new Map(sorted.map((r) => [String(r.username || '').toLowerCase(), r.snap_meta || {}]));

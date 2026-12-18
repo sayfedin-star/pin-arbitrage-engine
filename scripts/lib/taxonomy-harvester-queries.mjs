@@ -194,7 +194,7 @@ async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, 
       : sql`AND ke.folder_id IS NULL`);
   const expPromise = sql`
     SELECT ke.expanded_term AS term FROM keyword_expansions ke
-    LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${interestSlugPgExprSql(sql, 'ke.expanded_term')}
+    LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = 'US' AND pit.slug = ${interestSlugPgExprSql(sql, 'ke.expanded_term')}
     WHERE ke.workspace_id = ${wid} ${expScopeClause} AND ke.routing_status <> 'dismissed' AND ${activeDueSql}
     ORDER BY ke.expansion_score DESC LIMIT ${expLimit};`;
 
@@ -217,7 +217,7 @@ async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, 
       FROM pin_tags WHERE slug_val <> '' GROUP BY slug_val HAVING COUNT(DISTINCT pin_id) >= ${effectiveMinPins}
     )
     SELECT gt.slug, gt.term, gt.pin_count, gt.velocity_sum, gt.max_saves
-    FROM grouped_tags gt LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = gt.slug
+    FROM grouped_tags gt LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = 'US' AND pit.slug = gt.slug
     WHERE ${annDueSql}
     ORDER BY (gt.pin_count >= 2) DESC, CASE WHEN gt.pin_count >= 2 THEN gt.pin_count ELSE 0 END DESC,
              CASE WHEN gt.pin_count >= 2 THEN gt.velocity_sum ELSE 0 END DESC, gt.max_saves DESC LIMIT ${annLimit};`;
@@ -319,8 +319,8 @@ export async function queryFolderTaxonomyTotals(sql, { workspaceId, folderId, in
   const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
   const kwSlugSql = interestSlugPgExprSql(sql, 'tk.keyword');
   const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
-  const firstCrumbSlugSql = interestSlugPgExprSql(sql, "COALESCE(tc.payload->'seo_breadcrumb_links'->0->>'name', tc.payload->'seo_breadcrumbs'->0->>'name', tc.payload->'seo_breadcrumbs'->>0, '')");
-  const crumbLenSql = sql`COALESCE(CASE WHEN jsonb_typeof(tc.payload->'seo_breadcrumb_links') = 'array' AND jsonb_array_length(tc.payload->'seo_breadcrumb_links') > 0 THEN jsonb_array_length(tc.payload->'seo_breadcrumb_links') WHEN jsonb_typeof(tc.payload->'seo_breadcrumbs') = 'array' THEN jsonb_array_length(tc.payload->'seo_breadcrumbs') ELSE 0 END, 0)`;
+  const firstCrumbSlugSql = interestSlugPgExprSql(sql, "COALESCE(pit.breadcrumbs->0->>'name', pit.breadcrumbs->>0, '')");
+  const crumbLenSql = sql`COALESCE(CASE WHEN jsonb_typeof(pit.breadcrumbs) = 'array' THEN jsonb_array_length(pit.breadcrumbs) ELSE 0 END, 0)`;
   const rows = await sql`
     WITH scoped_pins AS (${scopePinsSql}),
     all_slugs AS (
@@ -334,14 +334,14 @@ export async function queryFolderTaxonomyTotals(sql, { workspaceId, folderId, in
     ),
     valid_slugs AS (SELECT DISTINCT slug FROM all_slugs WHERE LENGTH(slug) >= 2),
     classified AS (
-      SELECT vs.slug, (tc.filter_key IS NULL) AS is_pending,
-             (tc.filter_key IS NOT NULL AND LOWER(COALESCE(tc.payload->>'mapped', 'false')) = 'false') AS is_unmapped,
-             (tc.filter_key IS NOT NULL AND LOWER(COALESCE(tc.payload->>'mapped', 'false')) <> 'false') AS is_mapped,
-             CASE WHEN tc.filter_key IS NULL OR LOWER(COALESCE(tc.payload->>'mapped', 'false')) = 'false' THEN FALSE
+      SELECT vs.slug, (pit.slug IS NULL) AS is_pending,
+             (pit.slug IS NOT NULL AND pit.mapped = FALSE) AS is_unmapped,
+             (pit.slug IS NOT NULL AND pit.mapped = TRUE) AS is_mapped,
+             CASE WHEN pit.slug IS NULL OR pit.mapped = FALSE THEN FALSE
                   WHEN ${crumbLenSql} = 0 THEN TRUE
                   WHEN ${crumbLenSql} = 1 THEN (${firstCrumbSlugSql} = vs.slug)
                   ELSE FALSE END AS is_standalone
-      FROM valid_slugs vs LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = vs.slug
+      FROM valid_slugs vs LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = 'US' AND pit.slug = vs.slug
     )
     SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE is_mapped)::int AS mapped, COUNT(*) FILTER (WHERE is_standalone)::int AS standalone,
            COUNT(*) FILTER (WHERE is_unmapped)::int AS unmapped, COUNT(*) FILTER (WHERE is_pending)::int AS pending FROM classified;`;

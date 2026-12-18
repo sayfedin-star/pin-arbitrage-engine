@@ -99,7 +99,9 @@ async function persistKeywordTaxonomy(sql, keywordId, interestInfo = {}, { keywo
 
   const rawBreadcrumbs = Array.isArray(interestInfo?.seo_breadcrumb_links) && interestInfo.seo_breadcrumb_links.length > 0
     ? interestInfo.seo_breadcrumb_links
-    : (Array.isArray(interestInfo?.seo_breadcrumbs) ? interestInfo.seo_breadcrumbs : []);
+    : (Array.isArray(interestInfo?.seo_breadcrumbs) && interestInfo.seo_breadcrumbs.length > 0
+      ? interestInfo.seo_breadcrumbs
+      : (Array.isArray(interestInfo?.breadcrumbs) ? interestInfo.breadcrumbs : []));
   const canonicalChain = buildCanonicalTaxonomyChain(rawBreadcrumbs, {
     keyword: keyword || interestInfo?.name || interestInfo?.keyword || '',
     interestId,
@@ -129,7 +131,7 @@ async function persistKeywordTaxonomy(sql, keywordId, interestInfo = {}, { keywo
 
 /**
  * Checks workspace taxonomy refresh cadence (`0` = Manual, `7|14|30` days) and refreshes
- * `tracked_keywords` taxonomy/volume via `InterestResource` + permanent `'interest_taxonomy'` cache.
+ * `tracked_keywords` taxonomy/volume via `InterestResource` + `pinterest_interest_taxonomy`.
  * Preserves existing taxonomy state on transient upstream failures (anti-poisoning).
  */
 export async function ensureKeywordTaxonomySynced(sql, {

@@ -86,7 +86,7 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         SELECT cp_va.id AS competitor_id, MIN(ww_cva.created_at) AS created_at
         FROM public.workspace_watchlist ww_cva
         JOIN competitor_profiles cp_va
-          ON LOWER(cp_va.username) = LOWER(ww_cva.entity_key)
+          ON cp_va.username = ww_cva.entity_key
         WHERE ww_cva.workspace_id = ${safeWid}
           AND ww_cva.entity_type = 'creator'
           AND ww_cva.sweep_mode = 'full_sweep'
@@ -186,7 +186,7 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         JOIN workspace_watchlist ww_va
           ON ww_va.workspace_id = ${safeWid}
          AND ww_va.entity_type = 'pin'
-         AND LOWER(ww_va.entity_key) = LOWER(tp_ww.pin_id)
+         AND ww_va.entity_key = tp_ww.pin_id
         UNION ALL
         SELECT tp_t.pin_id, wctp_l.anchor_ts
         FROM _tp tp_t
@@ -227,7 +227,7 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         JOIN workspace_watchlist ww_va
           ON ww_va.workspace_id = ${safeWid}
          AND ww_va.entity_type = 'pin'
-         AND LOWER(ww_va.entity_key) = LOWER(tp_ww.pin_id)
+         AND ww_va.entity_key = tp_ww.pin_id
         UNION ALL
         SELECT wctp_va.pin_id, wctp_va.enrolled_at AS anchor_ts
         FROM workspace_creator_tracked_pins wctp_va

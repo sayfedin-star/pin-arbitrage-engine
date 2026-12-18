@@ -293,12 +293,12 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
               FROM workspace_watchlist ww
               WHERE ww.workspace_id = ${wid}
                 AND ww.entity_type = 'creator'
-                AND LOWER(ww.entity_key) = th.handle
+                AND ww.entity_key = th.handle
             )
           )
         ) AS is_enrolled_active_business
       FROM target_handles th
-      LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = th.handle
+      LEFT JOIN competitor_profiles cp ON cp.username = th.handle
       LEFT JOIN trends_cache tc
         ON tc.cache_kind = ${CREATOR_NON_BUSINESS_CACHE_KIND}
        AND tc.country = ${CREATOR_NON_BUSINESS_COUNTRY}

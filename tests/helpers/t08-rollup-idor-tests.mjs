@@ -54,8 +54,9 @@ export async function runDomainVisibilityAndRollupTests() {
   });
   const { sqlText, flatVals } = flattenSqlFrag(ctes);
   assert.ok(flatVals.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
-  assert.ok(sqlText.includes("THEN 'uploaded by user'"));
+  assert.equal(sqlText.includes("THEN 'uploaded by user'"), false);
   assert.equal(sqlText.includes("'Uploaded by user'"), false);
+  assert.match(sqlText, /\bis_linkless\b/i);
   for (const ext of EXTERNAL_DOMAINS_MUST_STAY_VISIBLE) {
     assert.ok(!sqlText.includes(ext), `Aggregation SQL must NEVER blacklist external domain ${ext}`);
   }
@@ -120,9 +121,10 @@ export async function runFastLeaderboardAndIdorTests() {
   }
   const fastRollupCall = fastSql.calls.find((c) => c.sql.includes('FROM domain_intelligence_rollup r'));
   assert.ok(
-    fastRollupCall.values.some((v) => Array.isArray(v) && v.includes('uploaded by user') && v.includes('youtube.com')),
-    'allowedDomains must canonicalize organic vault and strip www.'
+    fastRollupCall.values.some((v) => Array.isArray(v) && !v.includes('uploaded by user') && v.includes('youtube.com')),
+    'allowedDomains must strip www. and exclude legacy uploaded by user sentinel from SQL array'
   );
+  assert.ok(fastRollupCall.sql.includes('FROM workspace_linkless_rollup wlr'), 'fast leaderboard must join workspace_linkless_rollup when linkless allowed');
 
   const fallbackList = await listDomainsIntelligenceFast(createMockSql(() => rows), { limit: 25, allowBackgroundRefresh: false });
   assert.equal(fallbackList.domains.length, EXTERNAL_DOMAINS_MUST_STAY_VISIBLE.length);
@@ -238,7 +240,8 @@ export async function runFastLeaderboardAndIdorTests() {
   assert.ok(crossCall.sql.includes('kf_ws.workspace_id =') && crossCall.values.includes(2));
   assert.ok(crossCall.sql.includes('ksp.keyword_id =') && crossCall.values.includes(55));
   assert.ok(crossCall.sql.includes('keyword_ignored_pins'));
-  assert.match(crossCall.sql, /REGEXP_REPLACE\(LOWER\(ump\.clean_domain\)/i);
+  assert.match(crossCall.sql, /ump\.clean_domain AS cross_domain/i);
+  assert.equal(/REGEXP_REPLACE\(LOWER\(ump\.clean_domain\)/i.test(crossCall.sql), false);
   assert.ok(crossCall.values.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
   const chefAcc = (scopedDossier.accounts || []).find((a) => a.username === 'chef_ws1');
   assert.deepEqual(

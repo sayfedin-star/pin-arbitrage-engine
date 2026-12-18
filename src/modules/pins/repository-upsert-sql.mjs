@@ -18,7 +18,6 @@ import {
 
 const TOAST_BLOAT_ARRAY_LITERAL = "ARRAY['rich_metadata','story_pin_data','carousel_data','embed_data','native_pin_stats','pin_join_annotations','shopping_data','videos','images','raw_pin']::text[]";
 const FORBIDDEN_META_ARRAY_LITERAL = `ARRAY[${FORBIDDEN_UMP_METADATA_KEYS.map((k) => `'${k}'`).join(',')}]::text[]`;
-const CONFLICT_STRIP_META_ARRAY_LITERAL = `ARRAY['has_explicit_repin_flag',${FORBIDDEN_UMP_METADATA_KEYS.map((k) => `'${k}'`).join(',')}]::text[]`;
 
 function buildCapVisualAnnotationsSql(tx, colExpr) {
   const col = makeRawSqlFragment(tx, colExpr);
@@ -111,11 +110,19 @@ function buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, str
         END
       ) - CASE WHEN ${isLiveSync} = TRUE THEN 'deleted_snapshot_dates' ELSE '' END
         || CASE
-          WHEN ${isLiveSync} = TRUE THEN jsonb_build_object('deleted_snapshot_dates', (
-            SELECT COALESCE(jsonb_agg(elem), '[]'::jsonb)
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(universal_master_pins.metadata->'deleted_snapshot_dates') = 'array' THEN universal_master_pins.metadata->'deleted_snapshot_dates' ELSE '[]'::jsonb END) AS elem
+          WHEN ${isLiveSync} = TRUE
+            AND jsonb_typeof(universal_master_pins.metadata->'deleted_snapshot_dates') = 'array'
+            AND EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements_text(universal_master_pins.metadata->'deleted_snapshot_dates') AS elem
+              WHERE elem <> (NOW() AT TIME ZONE 'UTC')::date::text
+            )
+          THEN jsonb_build_object('deleted_snapshot_dates', (
+            SELECT jsonb_agg(elem)
+            FROM jsonb_array_elements_text(universal_master_pins.metadata->'deleted_snapshot_dates') AS elem
             WHERE elem <> (NOW() AT TIME ZONE 'UTC')::date::text
-          )) ELSE '{}'::jsonb
+          ))
+          ELSE '{}'::jsonb
         END
     END
   `;
@@ -124,11 +131,10 @@ function buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, str
 export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
   const stripToastMetaFrag = makeRawSqlFragment(tx, TOAST_BLOAT_ARRAY_LITERAL);
   const stripForbiddenMetaFrag = makeRawSqlFragment(tx, FORBIDDEN_META_ARRAY_LITERAL);
-  const stripConflictMetaFrag = makeRawSqlFragment(tx, CONFLICT_STRIP_META_ARRAY_LITERAL);
   const insertVaCapSql = buildCapVisualAnnotationsSql(tx, 'cb.visual_annotations');
   const existingVaCapSql = buildCapVisualAnnotationsSql(tx, 'universal_master_pins.visual_annotations');
   const excludedVaCapSql = buildCapVisualAnnotationsSql(tx, 'EXCLUDED.visual_annotations');
-  const metaConflictSql = buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, stripConflictMetaFrag });
+  const metaConflictSql = buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, stripConflictMetaFrag: stripForbiddenMetaFrag });
   const livePredSql = liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false });
 
   return tx`
@@ -179,7 +185,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
             THEN COALESCE(NULLIF(EXCLUDED.origin_creator_username, ''), NULLIF(universal_master_pins.origin_creator_username, ''))
           WHEN (
             CASE
-              WHEN COALESCE(EXCLUDED.metadata->>'has_explicit_repin_flag', '') = 'true' THEN COALESCE(EXCLUDED.is_repin, FALSE)
+              WHEN EXISTS (SELECT 1 FROM computed_batch cb_f WHERE cb_f.pin_id = EXCLUDED.pin_id AND cb_f.has_explicit_repin_flag IS TRUE) THEN COALESCE(EXCLUDED.is_repin, FALSE)
               ELSE (universal_master_pins.is_repin OR COALESCE(EXCLUDED.is_repin, FALSE))
             END
           ) THEN NULL
@@ -187,7 +193,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
             NULLIF(EXCLUDED.creator_username, ''),
             NULLIF(universal_master_pins.creator_username, ''),
             CASE
-              WHEN COALESCE(EXCLUDED.metadata->>'has_explicit_repin_flag', '') = 'true' AND COALESCE(EXCLUDED.is_repin, FALSE) = FALSE
+              WHEN EXISTS (SELECT 1 FROM computed_batch cb_f WHERE cb_f.pin_id = EXCLUDED.pin_id AND cb_f.has_explicit_repin_flag IS TRUE) AND COALESCE(EXCLUDED.is_repin, FALSE) = FALSE
                 THEN COALESCE(NULLIF(EXCLUDED.pinner_username, ''), NULLIF(universal_master_pins.pinner_username, ''))
               ELSE NULL
             END
@@ -220,37 +226,19 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
         END,
         domain = CASE
           WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.domain
-          WHEN NULLIF(BTRIM(EXCLUDED.domain), '') IS NOT NULL
-           AND LOWER(BTRIM(EXCLUDED.domain)) NOT IN ('uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost')
-           AND LOWER(BTRIM(EXCLUDED.domain)) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
-          THEN EXCLUDED.domain
+          WHEN EXCLUDED.is_linkless = FALSE AND NULLIF(BTRIM(EXCLUDED.domain), '') IS NOT NULL THEN EXCLUDED.domain
+          WHEN EXCLUDED.clean_domain IS NOT NULL THEN EXCLUDED.clean_domain
           ELSE universal_master_pins.domain
         END,
         clean_domain = CASE
           WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.clean_domain
-          WHEN NULLIF(BTRIM(EXCLUDED.clean_domain), '') IS NOT NULL
-           AND LOWER(BTRIM(EXCLUDED.clean_domain)) NOT IN ('uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost')
-           AND LOWER(BTRIM(EXCLUDED.clean_domain)) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
-          THEN EXCLUDED.clean_domain
+          WHEN EXCLUDED.is_linkless = FALSE AND EXCLUDED.clean_domain IS NOT NULL THEN EXCLUDED.clean_domain
           ELSE universal_master_pins.clean_domain
         END,
         destination_url = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.destination_url ELSE COALESCE(NULLIF(BTRIM(EXCLUDED.destination_url), ''), universal_master_pins.destination_url) END,
         is_linkless = CASE
           WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.is_linkless
-          WHEN NULLIF(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')), '') IS NOT NULL
-           AND LOWER(COALESCE(SUBSTRING(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')) FROM '^https?://(?:www\\.)?([^/?#:\\s]+)'), '')) <> ''
-           AND LOWER(SUBSTRING(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')) FROM '^https?://(?:www\\.)?([^/?#:\\s]+)')) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
-          THEN FALSE
-          WHEN NULLIF(BTRIM(COALESCE(
-            CASE
-              WHEN NULLIF(BTRIM(EXCLUDED.clean_domain), '') IS NOT NULL
-               AND LOWER(BTRIM(EXCLUDED.clean_domain)) NOT IN ('uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost')
-               AND LOWER(BTRIM(EXCLUDED.clean_domain)) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
-              THEN EXCLUDED.clean_domain
-              ELSE NULL
-            END,
-            universal_master_pins.clean_domain, ''
-          )), '') IS NOT NULL THEN FALSE
+          WHEN EXCLUDED.is_linkless = FALSE OR EXCLUDED.clean_domain IS NOT NULL OR universal_master_pins.clean_domain IS NOT NULL THEN FALSE
           ELSE TRUE
         END,
         image_url = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.image_url ELSE COALESCE(NULLIF(EXCLUDED.image_url, ''), universal_master_pins.image_url) END,
@@ -292,7 +280,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
         is_video = (universal_master_pins.is_video OR COALESCE(EXCLUDED.is_video, FALSE)),
         is_carousel = (universal_master_pins.is_carousel OR COALESCE(EXCLUDED.is_carousel, FALSE)),
         has_ai_disclosure = (universal_master_pins.has_ai_disclosure OR COALESCE(EXCLUDED.has_ai_disclosure, FALSE)),
-        is_repin = CASE WHEN COALESCE(EXCLUDED.metadata->>'has_explicit_repin_flag', '') = 'true' THEN COALESCE(EXCLUDED.is_repin, FALSE) ELSE (universal_master_pins.is_repin OR COALESCE(EXCLUDED.is_repin, FALSE)) END,
+        is_repin = CASE WHEN EXISTS (SELECT 1 FROM computed_batch cb_f WHERE cb_f.pin_id = EXCLUDED.pin_id AND cb_f.has_explicit_repin_flag IS TRUE) THEN COALESCE(EXCLUDED.is_repin, FALSE) ELSE (universal_master_pins.is_repin OR COALESCE(EXCLUDED.is_repin, FALSE)) END,
         pin_status = CASE
           WHEN EXCLUDED.pin_status <> 'live' THEN CASE WHEN universal_master_pins.pin_status = 'deleted_410' THEN 'deleted_410' ELSE EXCLUDED.pin_status END
           WHEN EXCLUDED.last_scraped_at IS NOT NULL THEN 'live'
@@ -365,7 +353,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
           OR (EXCLUDED.is_product = TRUE AND universal_master_pins.is_product = FALSE)
           OR (EXCLUDED.is_video = TRUE AND universal_master_pins.is_video = FALSE)
           OR (EXCLUDED.is_repin = TRUE AND universal_master_pins.is_repin = FALSE)
-          OR (EXCLUDED.is_repin = FALSE AND universal_master_pins.is_repin = TRUE AND COALESCE(EXCLUDED.metadata->>'has_explicit_repin_flag', '') = 'true')
+          OR (EXCLUDED.is_repin = FALSE AND universal_master_pins.is_repin = TRUE AND EXISTS (SELECT 1 FROM computed_batch cb_f WHERE cb_f.pin_id = EXCLUDED.pin_id AND cb_f.has_explicit_repin_flag IS TRUE))
           OR (EXCLUDED.pin_status <> 'live' AND universal_master_pins.pin_status = 'live')
           OR (EXCLUDED.pin_status = 'live' AND EXCLUDED.last_scraped_at IS NOT NULL AND universal_master_pins.pin_status <> 'live')
           OR (EXCLUDED.is_linkless = FALSE AND universal_master_pins.is_linkless = TRUE)

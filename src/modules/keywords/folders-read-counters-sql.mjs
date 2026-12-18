@@ -140,7 +140,7 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
         (dfp.has_non_related OR (dfp.has_related AND sf.include_related)) AS in_taxonomy_scope,
         (wnp_inb.pin_id IS NOT NULL) AS is_newborn_inbox,
         CASE
-          WHEN ump.clean_domain IS NOT NULL AND BTRIM(ump.clean_domain) <> '' AND COALESCE(ump.is_linkless, FALSE) = FALSE
+          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND COALESCE(ump.is_linkless, FALSE) = FALSE
             THEN ump.clean_domain
           ELSE NULL::text
         END AS raw_clean_domain,
@@ -217,24 +217,21 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
         WHERE (pin_agg.has_active_pins = TRUE OR pin_agg.pin_count >= 2 OR pin_agg.top_pin_saves >= 5 OR pin_agg.min_rank <= 50)
           AND NOT (pin_agg.clean_username = ANY(sf_dc.dismissed_creators))
         UNION
-        SELECT fci.folder_id, fci_h.clean_username
+        SELECT fci.folder_id, cp_fci.username AS clean_username
         FROM folder_competitor_items fci
         JOIN scoped_folders sf ON sf.id = fci.folder_id
         JOIN competitor_profiles cp_fci ON cp_fci.id = fci.competitor_id
-        CROSS JOIN LATERAL (
-          SELECT NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp_fci.username, ''), '@', ''))), '') AS clean_username
-        ) fci_h
         WHERE ${fciScopeSql}
           AND fci.is_active = TRUE
           AND NOT COALESCE(${isPersonalFciSql}, FALSE)
           AND NOT ${metaPersonalFciSql}
-          AND fci_h.clean_username IS NOT NULL
-          AND fci_h.clean_username !~ '^(preview_|__system_)'
-          AND fci_h.clean_username ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
-          AND NOT (fci_h.clean_username = ANY(${ALL_RESERVED_CREATOR_HANDLES}::text[]))
+          AND cp_fci.username IS NOT NULL
+          AND cp_fci.username !~ '^(preview_|__system_)'
+          AND cp_fci.username ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
+          AND NOT (cp_fci.username = ANY(${ALL_RESERVED_CREATOR_HANDLES}::text[]))
       ) comb
       LEFT JOIN competitor_profiles cp_p
-        ON LOWER(cp_p.username) = comb.clean_username
+        ON cp_p.username = comb.clean_username
        AND ${workspaceOwnsCreatorSql(sql, wid, 'cp_p')}
       WHERE comb.clean_username IS NOT NULL
         AND NOT COALESCE(${isPersonalHandleSql}, FALSE)

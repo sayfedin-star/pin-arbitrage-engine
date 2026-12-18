@@ -65,7 +65,7 @@ export async function trackCompetitor(
   if (cleanUsername.startsWith('__system_')) throw new Error('Reserved system profile.');
 
   const parsedTrackWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
-  const [existing] = await sql`SELECT id, profile_status, monthly_reach, profile_views, metadata FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+  const [existing] = await sql`SELECT id, profile_status, monthly_reach, profile_views, metadata FROM competitor_profiles WHERE username = ${cleanUsername} LIMIT 1;`;
 
   if (existing?.id && String(existing.profile_status || '').trim().toLowerCase() === 'personal' && !fetchLive) {
     throw makePersonalAccountRejectionError(cleanUsername);
@@ -208,7 +208,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
            total_pins, total_boards, follower_count, following_count,
            profile_status, deleted_at, metadata
     FROM competitor_profiles
-    WHERE LOWER(username) = ${cleanUsername}
+    WHERE username = ${cleanUsername}
     LIMIT 1;
   `;
 

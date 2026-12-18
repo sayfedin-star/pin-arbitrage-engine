@@ -143,7 +143,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
       await app.close();
     }
 
-    // Master SQL selects all three creator profile_status columns via uq_cp_lower_username joins + SARGable domain joins
+    // Master SQL selects all three creator profile_status columns via sargable cp.username joins + SARGable domain joins
     const masterSql = createMockSql(() => []);
     await loadPinMasterAndDomainSummary(masterSql, '880000000301', 1);
     const masterQ = masterSql.calls[0]?.sql || '';
@@ -151,6 +151,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
     assert.ok(masterQ.includes('cp_oc.profile_status AS origin_creator_profile_status'));
     assert.ok(masterQ.includes('cp_oo.profile_status AS official_owner_profile_status'));
     assert.ok(masterQ.includes('cp_do.profile_status AS verified_domain_owner_profile_status'));
+    assert.equal(/LOWER\s*\(\s*cp_(?:sb|oc|oo)\.username\s*\)/i.test(masterQ), false, 'Creator joins must use bare cp.username =');
     assert.ok(masterQ.includes('dir.domain = pr.clean_domain') && masterQ.includes('df.domain = pr.clean_domain'));
 
     // Personal saver does NOT inherit removed_404 from tombstoned official domain owner

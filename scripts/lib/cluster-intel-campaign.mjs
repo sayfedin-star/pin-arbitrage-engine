@@ -135,7 +135,7 @@ export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardT
         SELECT csp.workspace_id, 2 AS pri, csp.created_at FROM competitor_seed_pins csp WHERE csp.pin_id = cs.pin_id
         UNION ALL
         SELECT ww.workspace_id, 3 AS pri, ww.created_at FROM workspace_watchlist ww
-        WHERE ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(cs.pin_id) AND ww.last_swept_at IS NOT NULL AND ww.is_paused = FALSE
+        WHERE ww.entity_type = 'pin' AND ww.entity_key = cs.pin_id AND ww.last_swept_at IS NOT NULL AND ww.is_paused = FALSE
         UNION ALL
         SELECT ctp.workspace_id, 4 AS pri, ctp.added_at AS created_at
         FROM campaign_tracked_pins ctp
@@ -181,7 +181,7 @@ export async function fetchRecentlyCrawledOwnedSeeds(dbSql, { runStartedAt, limi
       COALESCE(
         (SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cs.pin_id ORDER BY cpgs.created_at ASC LIMIT 1),
         (SELECT csp.workspace_id FROM competitor_seed_pins csp WHERE csp.pin_id = cs.pin_id ORDER BY csp.created_at ASC LIMIT 1),
-        (SELECT ww.workspace_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(cs.pin_id) ORDER BY ww.created_at ASC LIMIT 1)
+        (SELECT ww.workspace_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND ww.entity_key = cs.pin_id ORDER BY ww.created_at ASC LIMIT 1)
       )::int AS workspace_id
     FROM cluster_seeds cs
     WHERE cs.last_crawled_at >= ${runStartedAt}::timestamptz

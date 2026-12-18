@@ -6,27 +6,47 @@
  *
  * Behavior inside the transaction:
  * - Already on V6 (`schema_migrations` contains ONLY canonical V6 migrations starting with
- *   `('001', 'clean_schema')`, `workspace_keywords` and `domain_facts` exist, and the retired
- *   rule-profiles table is absent) and `reset !== true` (e.g. `--force`):
+ *   `('001', 'clean_schema')`, all required V6 tables exist including `pinterest_interest_taxonomy`
+ *   and `workspace_linkless_rollup`, and retired tables are absent) and `reset !== true` (`--force`):
  *   0 drops — preserves V6 tables and lets migrations replay idempotently.
  * - Brand-new empty database:
- *   0 drops — lets `001_clean_schema.sql` create all 36 V6 tables cleanly.
- * - Legacy V4/V5 detected (older migration rows, or pre-V6 tables such as the retired
- *   rule-profiles table / missing V6 tables) OR explicit `reset === true` (`--reset`):
+ *   0 drops — lets `001_clean_schema.sql` create all 40 V6 base tables cleanly.
+ * - Legacy V4/V5/pre-Wave1 detected OR explicit `reset === true` (`--reset`):
  *   Drops 100% of user materialized views, views, tables (including stale `schema_migrations`),
  *   sequences, and non-extension user routines in `public` (`CASCADE`) while keeping installed
  *   extensions (e.g. `pg_trgm`) intact and remaining safe for non-superuser roles.
  */
 
-export const CANONICAL_V6_MIGRATIONS = Object.freeze([
-  Object.freeze({ version: '001', name: 'clean_schema' }),
-  Object.freeze({ version: '002', name: 'workspace_settings_watchlist_and_defaults' }),
-  Object.freeze({ version: '003', name: 'related_engine_and_guest_discovery' }),
-  Object.freeze({ version: '004', name: 'v6_watchlist_boards_and_studio_hygiene' }),
-  Object.freeze({ version: '005', name: 'v6_phase3_scale_and_rate_guard' }),
-  Object.freeze({ version: '006', name: 'v6_campaign_kernels_and_serp_history' }),
-  Object.freeze({ version: '007', name: 'v6_schema_hardening_and_sargability' })
-]);
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, '../migrations');
+const MIGRATION_FILENAME_RE = /^(\d+)_([a-z0-9_]+)\.sql$/;
+
+function discoverCanonicalMigrations(migrationsDir = DEFAULT_MIGRATIONS_DIR) {
+  if (!migrationsDir || !fs.existsSync(migrationsDir)) {
+    return Object.freeze([]);
+  }
+  const entries = fs.readdirSync(migrationsDir, { withFileTypes: true });
+  const list = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.sql')) continue;
+    const match = MIGRATION_FILENAME_RE.exec(entry.name);
+    if (!match) continue;
+    list.push({ version: match[1], name: match[2] });
+  }
+  list.sort((a, b) => a.version.localeCompare(b.version));
+  return Object.freeze(list.map((m) => Object.freeze({ version: m.version, name: m.name })));
+}
+
+export const CANONICAL_V6_MIGRATIONS = discoverCanonicalMigrations();
+
+export function getCanonicalV6Migrations(migrationsDir = DEFAULT_MIGRATIONS_DIR) {
+  return discoverCanonicalMigrations(migrationsDir);
+}
 
 export function isAppliedMapCanonicalV6(appliedMap, knownFiles = null) {
   if (!(appliedMap instanceof Map) || appliedMap.size === 0) return false;
@@ -44,9 +64,16 @@ export function isAppliedMapCanonicalV6(appliedMap, knownFiles = null) {
   return true;
 }
 
-function buildCanonicalV6MigrationMatchSql() {
-  return CANONICAL_V6_MIGRATIONS
-    .map((m) => `(version = '${m.version}' AND name = '${m.name}')`)
+function escapeSqlLiteral(val) {
+  return String(val ?? '').replace(/'/g, "''");
+}
+
+function buildCanonicalV6MigrationMatchSql(migrations = getCanonicalV6Migrations()) {
+  if (!Array.isArray(migrations) || migrations.length === 0) {
+    return 'FALSE';
+  }
+  return migrations
+    .map((m) => `(version = '${escapeSqlLiteral(m.version)}' AND name = '${escapeSqlLiteral(m.name)}')`)
     .join('\n        OR ');
 }
 
@@ -71,6 +98,8 @@ BEGIN
       AND to_regclass('public.domain_facts') IS NOT NULL
       AND to_regclass('public.keyword_serp_guest_unresolved') IS NOT NULL
       AND to_regclass('public.keyword_serp_promoted_pins') IS NOT NULL
+      AND to_regclass('public.pinterest_interest_taxonomy') IS NOT NULL
+      AND to_regclass('public.workspace_linkless_rollup') IS NOT NULL
       AND to_regclass('public.newborn_rule_profiles') IS NULL
     ) INTO v_has_v6;
 
@@ -254,9 +283,10 @@ export function isCleanSlateBaselineMigration(migration) {
 }
 
 /**
- * Probes whether the target database already carries the V6 Clean-Slate 36-table baseline
- * (returns `true` if V6 tables exist and the retired rule-profiles table is absent,
- * `false` if a pre-V6 schema is detected, or `null` if the SQL handle did not return a probe row).
+ * Probes whether the target database already carries the V6 Clean-Slate 40-table baseline
+ * (returns `true` if core V6 tables including `pinterest_interest_taxonomy` & `workspace_linkless_rollup`
+ * exist and retired tables are absent, `false` if a pre-V6/pre-Wave-1 schema is detected,
+ * or `null` if the SQL handle did not return a probe row).
  */
 export async function isV6CleanSlateSchemaPresent(sql) {
   if (typeof sql !== 'function') return null;
@@ -266,6 +296,8 @@ export async function isV6CleanSlateSchemaPresent(sql) {
       AND to_regclass('public.domain_facts') IS NOT NULL
       AND to_regclass('public.keyword_serp_guest_unresolved') IS NOT NULL
       AND to_regclass('public.keyword_serp_promoted_pins') IS NOT NULL
+      AND to_regclass('public.pinterest_interest_taxonomy') IS NOT NULL
+      AND to_regclass('public.workspace_linkless_rollup') IS NOT NULL
       AND to_regclass('public.newborn_rule_profiles') IS NULL
     ) AS is_v6;
   `;
@@ -275,27 +307,6 @@ export async function isV6CleanSlateSchemaPresent(sql) {
 }
 
 export async function runCleanSlateRetirementCleanup(txOrSql, migration, { reset = false } = {}) {
-  const version = String(migration?.version || '').trim().toLowerCase();
-  if (version === '006' && reset !== true) {
-    // Historical 006 reads `competitor_profiles.activity_status`, which 007 drops.
-    // On `--force` replay after 007, restore a temporary default column inside 006's tx so 006 succeeds before 007 drops it again.
-    const compatSql = `DO $$
-BEGIN
-  IF to_regclass('public.competitor_profiles') IS NOT NULL
-    AND NOT EXISTS (
-      SELECT 1 FROM information_schema.columns
-      WHERE table_schema = 'public' AND table_name = 'competitor_profiles' AND column_name = 'activity_status'
-    ) THEN
-    ALTER TABLE public.competitor_profiles ADD COLUMN activity_status VARCHAR(64) DEFAULT 'active';
-  END IF;
-END $$`;
-    if (typeof txOrSql.unsafe === 'function') {
-      await txOrSql.unsafe(compatSql);
-    } else {
-      await txOrSql(compatSql);
-    }
-    return 1;
-  }
   if (!isCleanSlateBaselineMigration(migration)) return 0;
   const sqlBlock = buildCleanSlatePurgeDoBlock({ forceReset: Boolean(reset) });
   if (typeof txOrSql.unsafe === 'function') {

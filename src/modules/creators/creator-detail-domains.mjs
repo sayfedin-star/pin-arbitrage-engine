@@ -13,7 +13,7 @@ import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
-import { deriveBrandPreviewAliasForDomain } from './creator-verified-domains-sql.mjs';
+import { CREATOR_PLACEHOLDER_HANDLES, deriveBrandPreviewAliasForDomain } from './creator-verified-domains-sql.mjs';
 
 function toFiniteNumber(val, fallback = 0) {
   if (val === null || val === undefined || val === '') return fallback;
@@ -230,7 +230,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         WHERE CARDINALITY(${effectiveVerifiedDomains}::text[]) > 0
           AND ump.pin_id ~ '^[0-9]{10,30}$'
           AND (
-            ${normUmpCreatorSql} IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
+            ${normUmpCreatorSql} = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[])
             OR (ra.brand_preview_alias <> '' AND ${normUmpCreatorSql} = ra.brand_preview_alias)
             OR ${normUmpCreatorSql} = ANY(${verifiedAliases}::text[])
           )
@@ -259,12 +259,13 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
           ELSE pvg.ws_delta_repins_24h
         END AS delta_repins_24h,
         dp.destination_url, dp.created_at_pinterest, dp.first_discovered_at, dp.clean_domain, dp.is_linkless, dp.is_deleted,
-        REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') AS norm_dom,
+        COALESCE(dp.clean_domain, '') AS norm_dom,
         (
           (${hasVerifiedDomains} = FALSE AND ra.primary_domain = '')
-          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ra.primary_domain)
-          OR (${hasVerifiedDomains} = TRUE AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') = ANY(${effectiveVerifiedDomains}::text[]))
-          OR (REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+          OR COALESCE(dp.is_linkless, FALSE) = TRUE OR dp.clean_domain IS NULL OR dp.clean_domain = ''
+          OR (ra.primary_domain <> '' AND dp.clean_domain = ra.primary_domain)
+          OR (${hasVerifiedDomains} = TRUE AND dp.clean_domain = ANY(${effectiveVerifiedDomains}::text[]))
+          OR (dp.clean_domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         ) AS is_official_domain,
         (
           NOT dp.is_deleted
@@ -273,10 +274,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
             OR (pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(dp.save_count, 0) < 10000001 AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5)
           )
         ) AS is_winning,
-        (
-          COALESCE(dp.is_linkless, FALSE) = TRUE
-          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic')
-        ) AS is_linkless_pin
+        (COALESCE(dp.is_linkless, FALSE) = TRUE OR dp.clean_domain IS NULL OR dp.clean_domain = '') AS is_linkless_pin
       FROM direct_pins dp
       CROSS JOIN resolved_alias ra
       LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = dp.pin_id
@@ -312,7 +310,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
     curator_domain_pins AS MATERIALIZED (
       SELECT
         ump.pin_id,
-        REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump.clean_domain, ''))), '^www\\.', '') AS norm_dom,
+        COALESCE(ump.clean_domain, '') AS norm_dom,
         COALESCE(ump.save_count, 0)::bigint AS save_count,
         ump.destination_url,
         CASE WHEN COALESCE(ump.save_count, 0) >= 10000001 THEN 0::double precision ELSE ump.daily_save_velocity END AS daily_save_velocity,
@@ -324,7 +322,8 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
       WHERE CARDINALITY(${effectiveVerifiedDomains}::text[]) > 0
         AND ump.pin_id ~ '^[0-9]{10,30}$'
         AND ${scopePinFilterSql}
-        AND ${normUmpCreatorSql} NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normUser}, ra.brand_preview_alias)
+        AND NOT (${normUmpCreatorSql} = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[]))
+        AND ${normUmpCreatorSql} NOT IN (${normUser}, ra.brand_preview_alias)
         AND NOT (${normUmpCreatorSql} = ANY(${verifiedAliases}::text[]))
         AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
     ),
@@ -354,7 +353,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         CASE
           WHEN ${hasWid} = TRUE THEN EXISTS (
             SELECT 1 FROM workspace_watchlist ww_d
-            WHERE ww_d.workspace_id = ${watchWid} AND ww_d.entity_type = 'domain' AND LOWER(ww_d.entity_key) = c.norm_dom
+            WHERE ww_d.workspace_id = ${watchWid} AND ww_d.entity_type = 'domain' AND ww_d.entity_key = c.norm_dom
           )
           ELSE FALSE
         END AS is_watchlisted
@@ -385,7 +384,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
       CASE
         WHEN ${hasWid} = TRUE AND ra.primary_domain <> '' THEN EXISTS (
           SELECT 1 FROM workspace_watchlist ww_op
-          WHERE ww_op.workspace_id = ${watchWid} AND ww_op.entity_type = 'domain' AND LOWER(ww_op.entity_key) = ra.primary_domain
+          WHERE ww_op.workspace_id = ${watchWid} AND ww_op.entity_type = 'domain' AND ww_op.entity_key = ra.primary_domain
         )
         ELSE FALSE
       END AS is_official_domain_watchlisted,

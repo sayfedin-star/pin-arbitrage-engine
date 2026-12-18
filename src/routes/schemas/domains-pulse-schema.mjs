@@ -34,10 +34,12 @@ export const DOMAINS_LIST_200_SCHEMA = openObject({
     ...propsOf(NULLABLE_INT, ['total_domains', 'baby_giants_count']),
     ...propsOf(NULLABLE_NUM, ['top5_monopoly_pct', 'avg_pins_per_url'])
   }, { nullable: true }),
+  linkless_summary: FLEX_OBJ,
   missing_age_domains: NULLABLE_STR_ARRAY,
   missing_ad_domains: NULLABLE_STR_ARRAY,
   domains: openArrayOf({
     domain: STR,
+    is_linkless: NULLABLE_BOOL,
     ...propsOf(NULLABLE_INT, [
       'total_pins', 'catalog_only_pins', 'unique_urls', 'active_serp_pins',
       'top3_pins', 'top10_pins', 'rank_11_50_pins', 'displaced_pins',

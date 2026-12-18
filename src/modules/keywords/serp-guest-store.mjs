@@ -23,6 +23,8 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
   minRequiredForEviction = 5,
   guestIncomplete = false
 } = {}) {
+  await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
+
   const dedupResolved = [];
   const seenPids = new Set();
   for (const p of resolvedGuestPins) {

@@ -11,6 +11,7 @@ import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
+import { CREATOR_PLACEHOLDER_HANDLES } from './creator-verified-domains-sql.mjs';
 
 const NORM_UMP_CREATOR_SQL = `LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))`;
 const CEILING_GUARD_VEL_SQL = `CASE WHEN ump.save_count >= 10000001 OR (ump.save_count IS NOT NULL AND (ump.save_count - COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity::numeric)::bigint, 0)) >= 10000001) THEN 0::double precision ELSE ump.daily_save_velocity END`;
@@ -45,23 +46,25 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
   const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'all_pin_ids' });
   const officialDomPredSql = (flag) => sql`(
     ${flag} = FALSE
-    OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic')
-    OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) = ANY(${safeVerifiedDomains}::text[])
-    OR (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+    OR COALESCE(dp.is_linkless, FALSE) = TRUE
+    OR dp.clean_domain IS NULL
+    OR dp.clean_domain = ''
+    OR dp.clean_domain = ANY(${safeVerifiedDomains}::text[])
+    OR (dp.clean_domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
   )`;
 
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const rows = await sql`
     WITH direct_pins AS MATERIALIZED (
-      SELECT DISTINCT ON (pin_id) pin_id, board_name, clean_domain, save_count, ump_vel
+      SELECT DISTINCT ON (pin_id) pin_id, board_name, clean_domain, is_linkless, save_count, ump_vel
       FROM (
-        SELECT cbp.pin_id, ump.board_name, ump.clean_domain, ump.save_count,
+        SELECT cbp.pin_id, ump.board_name, ump.clean_domain, ump.is_linkless, ump.save_count,
           ${sql.unsafe(CEILING_GUARD_VEL_SQL)} AS ump_vel, 0 AS src_priority
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
         WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$' AND ${liveUmpSql}
         UNION ALL
-        SELECT ump.pin_id, ump.board_name, ump.clean_domain, ump.save_count,
+        SELECT ump.pin_id, ump.board_name, ump.clean_domain, ump.is_linkless, ump.save_count,
           ${sql.unsafe(CEILING_GUARD_VEL_SQL)} AS ump_vel, 1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
@@ -73,7 +76,7 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
               ${hasVerifiedDomains} = TRUE AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
               AND ump.clean_domain = ANY(${safeVerifiedDomains}::text[])
               AND (
-                ${sql.unsafe(NORM_UMP_CREATOR_SQL)} IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
+                ${sql.unsafe(NORM_UMP_CREATOR_SQL)} = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[])
                 OR ${sql.unsafe(NORM_UMP_CREATOR_SQL)} = ANY(${safeAliases}::text[])
               )
             )
@@ -91,7 +94,8 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
         AND ump.clean_domain = ANY(${safeVerifiedDomains}::text[])
         AND ${visibleUmpSql}
-        AND ${sql.unsafe(NORM_UMP_CREATOR_SQL)} NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser})
+        AND NOT (${sql.unsafe(NORM_UMP_CREATOR_SQL)} = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[]))
+        AND ${sql.unsafe(NORM_UMP_CREATOR_SQL)} <> ${normCreatorUser}
         AND NOT (${sql.unsafe(NORM_UMP_CREATOR_SQL)} = ANY(${safeAliases}::text[]))
         AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
         ${folderCuratorFilterSql}

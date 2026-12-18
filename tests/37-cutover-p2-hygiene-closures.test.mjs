@@ -112,7 +112,7 @@ describe('37. V-P2-1: resolveLocalCompetitorId Hygiene & Primary Caller 503 Outa
       if (/BOOL_OR\(/i.test(q) || /AS has_full_sweep/i.test(q)) {
         return [{ id: 15, username: 'chef_a', owned: true, has_full_sweep: true, watchlist_mode: 'full_sweep', other_workspace_count: 0 }];
       }
-      if (/FROM competitor_profiles WHERE LOWER\(username\) =/i.test(q) || /SELECT id FROM competitor_profiles WHERE id =/i.test(q)) {
+      if (/FROM competitor_profiles WHERE username =/i.test(q) || /SELECT id FROM competitor_profiles WHERE id =/i.test(q)) {
         throw makePgErr('57P01', 'terminating connection due to administrator command');
       }
       return [];

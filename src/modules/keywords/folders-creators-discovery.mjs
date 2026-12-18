@@ -95,16 +95,16 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
       COALESCE(fci.source, CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE 'discovered' END) AS discovery_source,
       (fci.id IS NOT NULL) AS is_linked, (fci.id IS NOT NULL) AS is_tracked, (fci.id IS NULL) AS auto_discovered
     FROM folder_creators_serp fcs
-    LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = fcs.clean_username AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+    LEFT JOIN competitor_profiles cp ON cp.username = fcs.clean_username AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
     LEFT JOIN folder_competitor_items fci ON fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.competitor_id = cp.id AND fci.is_active = TRUE
-    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = fcs.clean_username
+    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = fcs.clean_username
     WHERE NOT COALESCE(${isPersonalSerpSql}, FALSE)
     ORDER BY (fci.id IS NOT NULL) DESC, fcs.pin_count DESC, COALESCE(cp.monthly_reach, 0) DESC;
   `;
 
   const linkedItems = await sql`
     WITH ${buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles: false, surface: effSurface })}
-    SELECT cp.id::text AS id, cp.id AS competitor_id, LOWER(cp.username) AS username,
+    SELECT cp.id::text AS id, cp.id AS competitor_id, cp.username AS username,
       COALESCE(ac.pin_count, 0)::int AS pin_count, COALESCE(ac.campaign_pins_count, ac.pin_count, 0)::int AS campaign_pins_count,
       COALESCE(ac.active_pin_count, 0)::int AS active_pin_count, COALESCE(ac.vault_pin_count, 0)::int AS vault_pin_count,
       COALESCE(ac.has_active_pins, FALSE) AS has_active_pins, COALESCE(ac.has_vault_pins, FALSE) AS has_vault_pins,
@@ -115,8 +115,8 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
       COALESCE(fci.source, 'manual') AS discovery_source,
       TRUE AS is_linked, TRUE AS is_tracked, FALSE AS auto_discovered
     FROM folder_competitor_items fci JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
-    LEFT JOIN aggregated_creators ac ON ac.clean_username = LOWER(cp.username)
+    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
+    LEFT JOIN aggregated_creators ac ON ac.clean_username = cp.username
     WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
       AND NOT COALESCE(${isPersonalLinkedSql}, FALSE);
   `;
@@ -268,7 +268,7 @@ export async function autoDiscoverFolderCreatorsForKeyword(
         INSERT INTO competitor_profiles (username, display_name, profile_status, created_at, updated_at)
         SELECT rc.username, rc.username, 'active', NOW(), NOW()
         FROM ranked_creators rc
-        WHERE NOT EXISTS (SELECT 1 FROM competitor_profiles cp_ex WHERE LOWER(cp_ex.username) = rc.username)
+        WHERE NOT EXISTS (SELECT 1 FROM competitor_profiles cp_ex WHERE cp_ex.username = rc.username)
         ORDER BY rc.username ASC
         ON CONFLICT DO NOTHING
         RETURNING id, username
@@ -277,7 +277,7 @@ export async function autoDiscoverFolderCreatorsForKeyword(
         SELECT ep.id, ep.username FROM ensured_profiles ep
         UNION
         SELECT cp.id, cp.username FROM competitor_profiles cp
-        JOIN ranked_creators rc ON LOWER(cp.username) = rc.username
+        JOIN ranked_creators rc ON cp.username = rc.username
         WHERE ${notRemoved404Sql} AND NOT COALESCE(${isPersonalCpSql}, FALSE)
       )
       INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, custom_label, is_active, source, added_at)

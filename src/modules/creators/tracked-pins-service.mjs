@@ -249,7 +249,7 @@ export async function bulkEnrollTrackedPins(
               OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
               OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id)
               OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE)
-              OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(ump.pin_id))
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id)
             )
           )
         )
@@ -271,7 +271,7 @@ export async function bulkEnrollTrackedPins(
           OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
           OR LOWER(COALESCE(ump.description, '')) LIKE ${searchPattern} ESCAPE '\\'
           OR LOWER(COALESCE(ump.board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
-          OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR ump.clean_domain LIKE ${searchPattern} ESCAPE '\\'
         )
     ),
     ${velocityGateCtesSql}

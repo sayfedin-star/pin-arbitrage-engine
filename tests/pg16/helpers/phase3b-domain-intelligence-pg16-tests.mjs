@@ -66,12 +66,12 @@ export async function runPhase3bDomainIntelligencePg16Tests(sql) {
     await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${folder.id}, ${ws.id}, ${kw.id}, TRUE), (${folder.id}, ${ws.id}, ${kwB.id}, TRUE);`;
 
     const extDomains = [
-      { dom: 'p3b1-alpha.com', ageY: 0.8, pins: [{ id: '997100000000000001', url: '/a1', r: null, gr: null, disp: true, lastR: 4, kwBGr: 2, s: 2500 }, { id: '997100000000000002', url: '/a1', r: 2, gr: 2, disp: false, s: 1800 }] },
-      { dom: 'p3b1-beta.com', ageY: 1.4, pins: [{ id: '997100000000000003', url: '/b1', r: 3, disp: false, s: 1500 }, { id: '997100000000000004', url: '/b2', r: 4, disp: false, s: 1200 }] },
-      { dom: 'p3b1-gamma.com', ageY: 4.5, pins: [{ id: '997100000000000005', url: '/g1', r: 5, disp: false, s: 1100 }] },
-      { dom: 'p3b1-delta.com', ageY: 6.2, pins: [{ id: '997100000000000006', url: '/d1', r: 6, disp: false, s: 900 }] },
-      { dom: 'p3b1-epsilon.com', ageY: 7.0, pins: [{ id: '997100000000000007', url: '/e1', r: 7, disp: false, s: 800 }] },
-      { dom: 'p3b1-zeta.com', ageY: 8.1, pins: [{ id: '997100000000000008', url: '/z1', r: 8, disp: false, s: 700 }] }
+      { dom: 'p3b1-alpha.com', ageY: 0.8, pins: [{ id: '997100000000000001', url: '/a1', r: null, gr: null, disp: true, lastR: 4, kwBGr: 2, s: 2500 }, { id: '997100000000000002', url: '/a1', r: 4, gr: 2, disp: false, s: 1800 }] },
+      { dom: 'p3b1-beta.com', ageY: 1.4, pins: [{ id: '997100000000000003', url: '/b1', r: 5, disp: false, s: 1500 }, { id: '997100000000000004', url: '/b2', r: 6, disp: false, s: 1200 }] },
+      { dom: 'p3b1-gamma.com', ageY: 4.5, pins: [{ id: '997100000000000005', url: '/g1', r: 7, disp: false, s: 1100 }] },
+      { dom: 'p3b1-delta.com', ageY: 6.2, pins: [{ id: '997100000000000006', url: '/d1', r: 8, disp: false, s: 900 }] },
+      { dom: 'p3b1-epsilon.com', ageY: 7.0, pins: [{ id: '997100000000000007', url: '/e1', r: 9, disp: false, s: 800 }] },
+      { dom: 'p3b1-zeta.com', ageY: 8.1, pins: [{ id: '997100000000000008', url: '/z1', r: 10, disp: false, s: 700 }] }
     ];
     for (const d of extDomains) {
       await tx`

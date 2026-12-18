@@ -177,16 +177,13 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
       }];
     }
     if (/FROM trends_cache/i.test(q)) {
-      const kind = /cache_kind\s*=\s*'interest_taxonomy'/i.test(q) ? 'interest_taxonomy'
-        : (/cache_kind\s*=\s*'term_images'/i.test(q) ? 'term_images' : String(vals[0] || 'term_trends'));
+      const kind = /cache_kind\s*=\s*'term_images'/i.test(q) ? 'term_images' : String(vals[0] || 'term_trends');
       const hit = trendsCacheStore.get(kind);
       return hit ? [{ payload: structuredClone(hit), updated_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60000).toISOString() }] : [];
     }
     if (/INSERT INTO trends_cache/i.test(q)) {
-      const isTax = /'interest_taxonomy'/i.test(q);
-      const kind = isTax ? 'interest_taxonomy' : String(vals[0] || 'term_trends');
-      const rawPayload = isTax ? vals[2] : vals[3];
-      trendsCacheStore.set(kind, structuredClone(unwrapJsonb(rawPayload)));
+      const kind = String(vals[0] || 'term_trends');
+      trendsCacheStore.set(kind, structuredClone(unwrapJsonb(vals[3])));
       return [];
     }
     return [];

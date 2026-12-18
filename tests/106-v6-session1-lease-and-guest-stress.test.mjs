@@ -346,17 +346,19 @@ describe('106. V6 Session 1 Adversarial Lease, Fallback, 4-Tier Guest & Invarian
     assert.match(cteCall.sql, /DELETE FROM keyword_serp_guest_unresolved/i);
     assert.match(cteCall.sql, /best_ump AS/i);
 
-    // K7: Even with zero unresolved rows locked, history & promoted backfill CTEs must still run
+    // K7: Even with zero unresolved rows locked, SET CONSTRAINTS DEFERRED + history & promoted backfill CTEs must still run
     const emptyLockSql = createMockSql(() => []);
     await promoteUnresolvedGuestPinsBatch(emptyLockSql, [{ pin_id: '555000000099', image_signature: sigT4 }]);
-    assert.equal(emptyLockSql.calls.length, 2, 'promoteUnresolvedGuestPinsBatch must not early-exit before 4-table backfill');
+    assert.equal(emptyLockSql.calls.length, 3, 'promoteUnresolvedGuestPinsBatch must run SET CONSTRAINTS DEFERRED + lock SELECT + 4-table backfill');
+    assert.match(emptyLockSql.calls[0].sql, /SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED/i);
     assert.ok(emptyLockSql.calls.some((c) => /backfill_daily_history_sig/i.test(c.sql)));
   });
 
-  it('5. Enforces 9-tag Write-Once (0 stopword deletion), 24 forbidden keys stripped, non-latching is_repin & Pidgets is_missing guard', async () => {
+  it('5. Enforces 9-tag Write-Once (0 stopword deletion), 25 forbidden keys stripped, non-latching is_repin & Pidgets is_missing guard', async () => {
     assert.equal(MAX_VISUAL_ANNOTATION_TAGS, 9);
     assert.equal(MAX_CANONICAL_ANNOTATIONS, 9);
-    assert.equal(FORBIDDEN_UMP_METADATA_KEYS.length, 24);
+    assert.equal(FORBIDDEN_UMP_METADATA_KEYS.length, 25);
+    assert.equal(FORBIDDEN_UMP_METADATA_KEYS.includes('has_explicit_repin_flag'), true);
 
     // 11 tags containing stopwords ('for', 'and', 'with', 'the', 'in') -> exact first 9 preserved in PinResource order
     const stopwordTags = [
@@ -407,14 +409,15 @@ describe('106. V6 Session 1 Adversarial Lease, Fallback, 4-Tier Guest & Invarian
     assert.equal(batch.rows[0].is_repin, false);
     assert.equal(batch.rows[0].creator_username, 'original_creator');
 
-    // catalog-hydration preserves transient has_explicit_repin_flag into ON CONFLICT and strips it on conflict & fresh insert
+    // catalog-hydration inspects transient incoming.has_explicit_repin_flag in ON CONFLICT while stripping it from persisted metadata
     const hydSql = createMockSql((q) => (q.includes('INSERT INTO universal_master_pins') ? [{ cnt: 1, clean_ids: ['777000000002'] }] : []));
     assert.equal(await upsertMasterCatalogNonDestructiveTx(hydSql, [hydrated]), 1);
     const insCall = hydSql.calls.find((c) => c.sql.includes('INSERT INTO universal_master_pins'));
     const [insertPart, conflictPart] = insCall.sql.split('ON CONFLICT (pin_id) DO UPDATE SET');
-    assert.equal(insertPart.includes("'has_explicit_repin_flag'"), false, 'INSERT strip list must preserve has_explicit_repin_flag for ON CONFLICT');
-    assert.ok(conflictPart.includes("'has_explicit_repin_flag'"), 'ON CONFLICT must inspect & strip has_explicit_repin_flag');
-    assert.ok(hydSql.calls.some((c) => c.sql.includes("metadata - 'has_explicit_repin_flag'")), 'Fresh inserts must strip transient has_explicit_repin_flag');
+    assert.match(insertPart, /has_explicit_repin_flag boolean/i, 'incoming CTE must pass typed has_explicit_repin_flag boolean');
+    assert.ok(insertPart.includes("'has_explicit_repin_flag'"), 'INSERT stripMetaFrag must strip has_explicit_repin_flag from persisted metadata');
+    assert.match(conflictPart, /EXISTS \(SELECT 1 FROM incoming inc WHERE inc\.pin_id = EXCLUDED\.pin_id AND inc\.has_explicit_repin_flag IS TRUE\)/i, 'ON CONFLICT must inspect incoming.has_explicit_repin_flag');
+    assert.ok(conflictPart.includes("'has_explicit_repin_flag'"), 'ON CONFLICT stripMetaFrag must also strip has_explicit_repin_flag');
 
     // Pidgets is_missing: true alone NEVER tombstones a pin
     const pidgetsMissing = { pin_id: '777000000003', is_missing: true, _source: 'pidgets', saves: 10 };

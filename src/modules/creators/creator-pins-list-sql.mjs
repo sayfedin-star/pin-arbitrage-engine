@@ -17,6 +17,7 @@ import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligen
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
 import {
+  CREATOR_PLACEHOLDER_HANDLES,
   buildWsNonBoardVisiblePinIdsSubquerySql,
   buildWsNonCatalogVisiblePinIdsSql,
   buildCreatorIdentityMatchSql
@@ -134,8 +135,8 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
       FROM direct_pins dp
       WHERE ${activeScope} <> 'curators'
         AND (${activeScope} IN ('official', 'all')
-          OR (${activeScope} IN ('domain_only', 'ecosystem') AND (${hasVerifiedDomains} = FALSE OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) = ANY(${safeVerifiedDomains}::text[]) OR (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})))
-          OR (${activeScope} = 'external' AND ${hasVerifiedDomains} = TRUE AND LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) NOT IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') AND NOT (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) = ANY(${safeVerifiedDomains}::text[])) AND NOT (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})))
+          OR (${activeScope} IN ('domain_only', 'ecosystem') AND (${hasVerifiedDomains} = FALSE OR COALESCE(dp.is_linkless, FALSE) = TRUE OR dp.clean_domain IS NULL OR dp.clean_domain = '' OR dp.clean_domain = ANY(${safeVerifiedDomains}::text[]) OR (dp.clean_domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})))
+          OR (${activeScope} = 'external' AND ${hasVerifiedDomains} = TRUE AND COALESCE(dp.is_linkless, FALSE) = FALSE AND dp.clean_domain IS NOT NULL AND dp.clean_domain <> '' AND NOT (dp.clean_domain = ANY(${safeVerifiedDomains}::text[])) AND NOT (dp.clean_domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})))
       UNION ALL
       SELECT
         ${numericId}::int AS competitor_id, NULL::text AS board_id, ump.pin_id,
@@ -153,7 +154,8 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
       JOIN (${wsVisSql}) ws_cur ON ws_cur.pin_id = ump.pin_id
       WHERE ${activeScope} IN ('ecosystem', 'curators', 'all') AND ${hasVerifiedDomains} = TRUE AND ${snowflakeFrag}
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ANY(${safeVerifiedDomains}::text[])
-        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser})
+        AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[]))
+        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) <> ${normCreatorUser}
         AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${safeAliases}::text[]))
         AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
     ),`;

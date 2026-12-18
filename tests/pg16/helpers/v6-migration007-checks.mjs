@@ -78,18 +78,63 @@ export async function runPg16Migration007Checks(sql) {
       to_regclass('public.idx_kfi_newborn_due') AS drop_kfi,
       to_regclass('public.idx_wnp_first_run') AS drop_wnp,
       to_regclass('public.idx_nkc_ws_folder') AS drop_nkc,
-      to_regclass('public.idx_kspp_ws_sig') AS add_kspp_ws_sig,
+      to_regclass('public.idx_kspp_ws_sig') AS drop_kspp_ws_sig,
+      to_regclass('public.uq_cp_lower_username') AS drop_cp_lower_user,
+      to_regclass('public.idx_ww_entity_lookup') AS drop_ww_lookup,
+      to_regclass('public.idx_ww_creator_sweep_due') AS drop_ww_sweep,
+      to_regclass('public.idx_ww_pin_related_due') AS drop_ww_rel,
       to_regclass('public.idx_kspp_sig_unlinked') AS add_kspp_sig_unlinked,
       to_regclass('public.idx_kspp_ws_pin') AS add_kspp_ws_pin,
       to_regclass('public.idx_cdp_ws_pin') AS add_cdp_ws_pin,
-      to_regclass('public.idx_ump_image_signature') AS add_ump_sig;
+      to_regclass('public.idx_ump_image_signature') AS add_ump_sig,
+      to_regclass('public.idx_ksp_keyword_id') AS add_ksp_kw,
+      to_regclass('public.idx_ksgu_keyword_id') AS add_ksgu_kw,
+      to_regclass('public.idx_kspp_keyword_id') AS add_kspp_kw,
+      to_regclass('public.idx_ksdh_keyword_id') AS add_ksdh_kw,
+      to_regclass('public.idx_ke_tracked_kw') AS add_ke_tkw,
+      to_regclass('public.idx_csp_competitor_id') AS add_csp_comp,
+      to_regclass('public.idx_wctp_competitor_id') AS add_wctp_comp,
+      to_regclass('public.idx_wnp_ws_first_run') AS add_wnp_first_run,
+      to_regclass('public.idx_ke_ws_seed_kw') AS add_ke_seed_kw,
+      to_regclass('public.idx_ke_ws_seed_pin') AS add_ke_seed_pin,
+      to_regclass('public.idx_ksdh_pin_null_sig') AS add_ksdh_null_sig,
+      to_regclass('public.idx_cgn_candidate_mod20') AS add_cgn_cand_mod20,
+      to_regclass('public.idx_pit_unmapped_expires') AS add_pit_unmapped;
   `;
-  for (const col of ['drop_fpd', 'drop_kfi', 'drop_wnp', 'drop_nkc']) {
-    assert.equal(idxCheck[col], null, `007 must drop 0-scan index (${col})`);
+  for (const col of ['drop_fpd', 'drop_kfi', 'drop_wnp', 'drop_nkc', 'drop_kspp_ws_sig', 'drop_cp_lower_user', 'drop_ww_lookup', 'drop_ww_sweep', 'drop_ww_rel']) {
+    assert.equal(idxCheck[col], null, `001_clean_schema must omit dropped index (${col})`);
   }
-  for (const col of ['add_kspp_ws_sig', 'add_kspp_sig_unlinked', 'add_kspp_ws_pin', 'add_cdp_ws_pin', 'add_ump_sig']) {
-    assert.ok(idxCheck[col], `007 must ensure index (${col})`);
+  for (const col of ['add_kspp_sig_unlinked', 'add_kspp_ws_pin', 'add_cdp_ws_pin', 'add_ump_sig', 'add_ksp_kw', 'add_ksgu_kw', 'add_kspp_kw', 'add_ksdh_kw', 'add_ke_tkw', 'add_csp_comp', 'add_wctp_comp', 'add_wnp_first_run', 'add_ke_seed_kw', 'add_ke_seed_pin', 'add_ksdh_null_sig', 'add_cgn_cand_mod20', 'add_pit_unmapped']) {
+    assert.ok(idxCheck[col], `001_clean_schema must ensure HOT-safe/FK index (${col})`);
   }
+
+  const mutableColIndexes = await sql`
+    SELECT c.relname AS table_name, a.attname AS column_name, ic.relname AS index_name
+    FROM pg_index ix
+    JOIN pg_class c ON c.oid = ix.indrelid
+    JOIN pg_class ic ON ic.oid = ix.indexrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(ix.indkey)
+    WHERE n.nspname = 'public'
+      AND (
+        (c.relname = 'workspace_newborn_pins' AND a.attname = 'last_run_id')
+        OR (c.relname = 'workspace_creator_tracked_pins' AND a.attname = 'source_folder_id')
+      );
+  `;
+  assert.equal(mutableColIndexes.length, 0, `Mutable FK columns must have 0 indexes, found: ${JSON.stringify(mutableColIndexes)}`);
+
+  const fkMatrix = await sql`
+    SELECT c.relname AS table_name, con.conname
+    FROM pg_constraint con
+    JOIN pg_class c ON c.oid = con.conrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND con.contype = 'f'
+      AND (
+        (c.relname = 'campaign_dismissed_pins' AND con.conname <> 'campaign_dismissed_pins_workspace_id_fkey')
+        OR (c.relname = 'workspace_newborn_pins' AND con.conname = 'fk_wnp_last_run_ws')
+      );
+  `;
+  assert.deepEqual(fkMatrix.map((r) => [r.table_name, r.conname]), [['campaign_dismissed_pins', 'fk_cdp_folder_workspace']], 'campaign_dismissed_pins must keep only composite fk_cdp_folder_workspace and wnp must omit fk_wnp_last_run_ws');
 
   const sigTypes = await sql`
     SELECT table_name, data_type, character_maximum_length
@@ -178,17 +223,6 @@ export async function runPg16Migration007Checks(sql) {
     const kpphIndexes = collectIndexNames(extractPlanRoot(kpphExplain));
     assert.ok(kpphIndexes.includes('idx_kpph_image_sig_date'), `Expected idx_kpph_image_sig_date, got [${kpphIndexes.join(', ')}]`);
 
-    const [ksppWsSigExplain] = await tx`
-      EXPLAIN (ANALYZE, FORMAT JSON)
-      SELECT workspace_id, keyword_id, ad_identity_key
-      FROM public.keyword_serp_promoted_pins
-      WHERE workspace_id = ${ws.id}
-        AND image_signature = ${sigResolved}
-        AND image_signature IS NOT NULL;
-    `;
-    const ksppWsSigIndexes = collectIndexNames(extractPlanRoot(ksppWsSigExplain));
-    assert.ok(ksppWsSigIndexes.includes('idx_kspp_ws_sig'), `Expected idx_kspp_ws_sig, got [${ksppWsSigIndexes.join(', ')}]`);
-
     const [ksppUnlinkedExplain] = await tx`
       EXPLAIN (ANALYZE, FORMAT JSON)
       SELECT workspace_id, keyword_id, ad_identity_key
@@ -246,7 +280,7 @@ export async function runPg16Migration007Checks(sql) {
       WHERE workspace_id = ${ws.id};
     `);
 
-    await assertCheck23514(tx, 'sp_chk_ww_no_www', 'chk_ww_domain_no_www', (sp) => sp`
+    await assertCheck23514(tx, 'sp_chk_ww_no_www', 'chk_ww_domain_rfc_ext', (sp) => sp`
       INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key)
       VALUES (${ws.id}, 'domain', 'www.example.com');
     `);

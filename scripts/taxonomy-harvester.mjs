@@ -222,9 +222,9 @@ async function runFinalize({ manifestGzB64, mode, workspaceId, folderId, keyword
       let slugs = items.map((x) => x.slug);
       if (slugs.length === 0) {
         const recentRows = await sql`
-          SELECT filter_key AS slug
-          FROM trends_cache
-          WHERE cache_kind = 'interest_taxonomy' AND updated_at >= NOW() - INTERVAL '2 hours'
+          SELECT slug
+          FROM pinterest_interest_taxonomy
+          WHERE country = 'US' AND updated_at >= NOW() - INTERVAL '2 hours'
           ORDER BY updated_at DESC LIMIT 10000;
         `;
         slugs = (recentRows || []).map((r) => String(r.slug || '').trim()).filter(Boolean);

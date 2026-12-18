@@ -48,7 +48,7 @@ export function buildWorkspaceAdmittedPinsCtesSql(sql, wid) {
       UNION
       SELECT cp.id AS competitor_id
       FROM workspace_watchlist ww
-      JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww.entity_key)
+      JOIN competitor_profiles cp ON cp.username = ww.entity_key
       WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
         AND ${notPersonalSql}
         AND ${notRemovedSql}

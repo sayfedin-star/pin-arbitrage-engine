@@ -58,8 +58,9 @@ export async function runPulseServiceAndNormalizerTests() {
   const radarSql = createMockSql(() => []);
   await querySinglePassBreakoutRadar(radarSql, { wid: 1, folderIdNum: 13, windowParam: '24h' });
   const radarCall = radarSql.calls.find((c) => !/SET LOCAL jit/i.test(c.sql));
-  assert.ok(radarCall.sql.includes("THEN 'uploaded by user'") || radarCall.values.includes('uploaded by user'));
+  assert.equal(radarCall.sql.includes('uploaded by user') || radarCall.values.includes('uploaded by user'), false);
   assert.equal(radarCall.sql.includes("'Uploaded by user'"), false);
+  assert.ok(/\bis_linkless\b/i.test(radarCall.sql));
   assert.ok(/ump\.is_hydrated/i.test(radarCall.sql));
 
   const hydratedRow = sanitizeWinningPinRow({ pin_id: '100000000002', save_count: 0, is_hydrated: true });

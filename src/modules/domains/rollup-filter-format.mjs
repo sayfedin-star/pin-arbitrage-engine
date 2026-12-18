@@ -105,9 +105,9 @@ export function buildModularFilterAndSortSql({
       SELECT
         *,
         CASE
-          WHEN LOWER(domain) = 'uploaded by user' THEN NULL::bigint
+          WHEN COALESCE(is_linkless, FALSE) = TRUE THEN NULL::bigint
           ELSE ROW_NUMBER() OVER (
-            PARTITION BY (LOWER(domain) <> 'uploaded by user')
+            PARTITION BY (COALESCE(is_linkless, FALSE) = FALSE)
             ORDER BY visibility_score DESC, total_saves DESC, domain ASC
           )
         END AS top5_rn
@@ -134,11 +134,22 @@ export function buildModularFilterAndSortSql({
     modular_stats AS (
       SELECT
         COUNT(*)::int AS total_filtered_domains,
-        COUNT(*) FILTER (WHERE LOWER(domain) <> 'uploaded by user')::int AS external_ranked_domains,
-        COALESCE(SUM(top10_pins) FILTER (WHERE LOWER(domain) <> 'uploaded by user'), 0)::int AS global_top10_slots,
-        COALESCE(SUM(CASE WHEN LOWER(domain) <> 'uploaded by user' AND top5_rn <= 5 THEN top10_pins ELSE 0 END), 0)::int AS top5_global_slots,
-        COUNT(*) FILTER (WHERE LOWER(domain) <> 'uploaded by user' AND age_years IS NOT NULL AND age_years <= 2.0 AND (top10_pins >= 1 OR total_saves >= 1000))::int AS baby_giants_count,
-        ROUND(AVG(pins_per_url) FILTER (WHERE LOWER(domain) <> 'uploaded by user'), 2) AS global_avg_multiplier
+        COUNT(*) FILTER (WHERE COALESCE(is_linkless, FALSE) = FALSE)::int AS external_ranked_domains,
+        COALESCE(SUM(top10_pins) FILTER (WHERE COALESCE(is_linkless, FALSE) = FALSE), 0)::int AS global_top10_slots,
+        COALESCE(SUM(CASE WHEN COALESCE(is_linkless, FALSE) = FALSE AND top5_rn <= 5 THEN top10_pins ELSE 0 END), 0)::int AS top5_global_slots,
+        COUNT(*) FILTER (WHERE COALESCE(is_linkless, FALSE) = FALSE AND age_years IS NOT NULL AND age_years <= 2.0 AND (top10_pins >= 1 OR total_saves >= 1000))::int AS baby_giants_count,
+        ROUND(AVG(pins_per_url) FILTER (WHERE COALESCE(is_linkless, FALSE) = FALSE), 2) AS global_avg_multiplier,
+        BOOL_OR(COALESCE(is_linkless, FALSE) = TRUE) AS linkless_has_row,
+        MAX(total_pins) FILTER (WHERE COALESCE(is_linkless, FALSE) = TRUE)::int AS linkless_total_pins,
+        MAX(active_serp_pins) FILTER (WHERE COALESCE(is_linkless, FALSE) = TRUE)::int AS linkless_active_serp_pins,
+        MAX(displaced_pins) FILTER (WHERE COALESCE(is_linkless, FALSE) = TRUE)::int AS linkless_displaced_pins,
+        MAX(total_saves) FILTER (WHERE COALESCE(is_linkless, FALSE) = TRUE)::bigint AS linkless_total_saves,
+        MAX(total_repins) FILTER (WHERE COALESCE(is_linkless, FALSE) = TRUE)::bigint AS linkless_total_repins,
+        MAX(daily_saves_velocity) FILTER (WHERE COALESCE(is_linkless, FALSE) = TRUE) AS linkless_daily_saves_velocity,
+        MAX(avg_velocity) FILTER (WHERE COALESCE(is_linkless, FALSE) = TRUE) AS linkless_avg_velocity,
+        MAX(top10_pins) FILTER (WHERE COALESCE(is_linkless, FALSE) = TRUE)::int AS linkless_top10_slots,
+        MAX(unique_keywords) FILTER (WHERE COALESCE(is_linkless, FALSE) = TRUE)::int AS linkless_unique_keywords,
+        MAX(unique_boards) FILTER (WHERE COALESCE(is_linkless, FALSE) = TRUE)::int AS linkless_unique_boards
       FROM modular_filtered
     ),
     modular_page AS (
@@ -165,11 +176,26 @@ export function buildModularFilterAndSortSql({
       s.global_top10_slots,
       s.top5_global_slots,
       s.baby_giants_count,
-      s.global_avg_multiplier
+      s.global_avg_multiplier,
+      s.linkless_has_row,
+      s.linkless_total_pins,
+      s.linkless_active_serp_pins,
+      s.linkless_displaced_pins,
+      s.linkless_total_saves,
+      s.linkless_total_repins,
+      s.linkless_daily_saves_velocity,
+      s.linkless_avg_velocity,
+      s.linkless_top10_slots,
+      s.linkless_unique_keywords,
+      s.linkless_unique_boards
     FROM modular_stats s
     LEFT JOIN modular_page p ON TRUE
     WHERE s.total_filtered_domains > 0;
   `;
+}
+
+function isLinklessRow(r) {
+  return Boolean(r && (r.is_linkless === true || String(r.domain || '').trim().toLowerCase() === 'uploaded by user'));
 }
 
 export function formatDomainsLeaderboardResponse(rows, {
@@ -180,8 +206,8 @@ export function formatDomainsLeaderboardResponse(rows, {
   creatorStatusMap = null
 } = {}) {
   const safeRows = Array.isArray(rows) ? rows : [];
-  const dataRows = safeRows.filter((r) => r && r.domain != null && String(r.domain).trim() !== '');
-  const externalDataRows = dataRows.filter((r) => String(r.domain || '').trim().toLowerCase() !== 'uploaded by user');
+  const dataRows = safeRows.filter((r) => r && (r.is_linkless === true || (r.domain != null && String(r.domain).trim() !== '')));
+  const externalDataRows = dataRows.filter((r) => !isLinklessRow(r));
   const statsRow = safeRows[0] || null;
   const total = Number(statsRow?.total_filtered_domains || 0);
   const externalRankedTotal = statsRow?.external_ranked_domains !== undefined
@@ -200,6 +226,35 @@ export function formatDomainsLeaderboardResponse(rows, {
     ? Number(statsRow.global_avg_multiplier)
     : null;
 
+  const linklessRow = dataRows.find(isLinklessRow) || null;
+  const linklessSummary = statsRow?.linkless_has_row === true
+    ? {
+        total_pins: Number(statsRow.linkless_total_pins || 0),
+        active_serp_pins: Number(statsRow.linkless_active_serp_pins || 0),
+        displaced_pins: Number(statsRow.linkless_displaced_pins || 0),
+        total_saves: Number(statsRow.linkless_total_saves || 0),
+        total_repins: Number(statsRow.linkless_total_repins || 0),
+        daily_saves_velocity: normalizeRollupVelocity(statsRow.linkless_daily_saves_velocity),
+        avg_velocity: normalizeRollupVelocity(statsRow.linkless_avg_velocity),
+        top10_slots: Number(statsRow.linkless_top10_slots || 0),
+        unique_keywords: Number(statsRow.linkless_unique_keywords || 0),
+        unique_boards: Number(statsRow.linkless_unique_boards || 0)
+      }
+    : (linklessRow
+      ? {
+          total_pins: Number(linklessRow.total_pins || 0),
+          active_serp_pins: Number(linklessRow.active_serp_pins || 0),
+          displaced_pins: Number(linklessRow.displaced_pins || 0),
+          total_saves: Number(linklessRow.total_saves || 0),
+          total_repins: Number(linklessRow.total_repins || 0),
+          daily_saves_velocity: normalizeRollupVelocity(linklessRow.daily_saves_velocity),
+          avg_velocity: normalizeRollupVelocity(linklessRow.avg_velocity ?? linklessRow.daily_saves_velocity),
+          top10_slots: Number(linklessRow.top10_slots ?? linklessRow.top10_pins ?? 0),
+          unique_keywords: Number(linklessRow.unique_keywords || 0),
+          unique_boards: Number(linklessRow.unique_boards || 0)
+        }
+      : null);
+
   const payload = {
     overview: {
       total_domains: externalRankedTotal,
@@ -207,13 +262,18 @@ export function formatDomainsLeaderboardResponse(rows, {
       baby_giants_count: Number(statsRow?.baby_giants_count || 0),
       avg_pins_per_url: globalAvgMultiplier != null && Number.isFinite(globalAvgMultiplier) ? globalAvgMultiplier : null
     },
+    linkless_summary: linklessSummary,
     domains: dataRows.map((r) => {
-      const isLinkless = String(r.domain || '').trim().toLowerCase() === 'uploaded by user';
+      const isLinkless = isLinklessRow(r);
+      const displayDomain = isLinkless ? 'uploaded by user' : r.domain;
       const rawVelocity = r.norm_velocity !== undefined
         ? r.norm_velocity
         : (r.daily_saves_velocity ?? r.avg_velocity);
       const velocityVal = normalizeRollupVelocity(rawVelocity);
-      const ownerFields = resolveDomainOwnerFields(r.domain, {
+      const avgVelocityVal = r.avg_velocity !== undefined
+        ? normalizeRollupVelocity(r.avg_velocity)
+        : velocityVal;
+      const ownerFields = resolveDomainOwnerFields(displayDomain, {
         cachedOwnerEntry: r.official_owner_entry ?? r.domain_official_user ?? null,
         pinOfficialUsers: parseJsonArraySafe(r.pin_official_users),
         profileVerifiedOwners: parseJsonArraySafe(r.profile_verified_owners)
@@ -237,7 +297,8 @@ export function formatDomainsLeaderboardResponse(rows, {
         : sanitizeAuthenticAdSwitch(effectiveAdNetwork, r.previous_ad_network, r.ad_switched_at);
 
       return {
-        domain: r.domain,
+        domain: displayDomain,
+        is_linkless: isLinkless,
         total_pins: Number(r.total_pins || 0),
         ...(includeCatalogOnly ? { catalog_only_pins: Number(r.catalog_only_pins || 0) } : {}),
         unique_urls: isLinkless ? 0 : Number(r.unique_urls || 0),
@@ -254,7 +315,7 @@ export function formatDomainsLeaderboardResponse(rows, {
         avg_saves: Number(r.avg_saves || 0),
         total_repins: Number(r.total_repins || 0),
         daily_saves_velocity: velocityVal,
-        avg_velocity: velocityVal,
+        avg_velocity: avgVelocityVal,
         accounts_count: Number(r.accounts_count || 0),
         sample_accounts: sampleAccounts,
         official_owner_username: ownerFields.official_owner_username,
@@ -280,11 +341,11 @@ export function formatDomainsLeaderboardResponse(rows, {
       };
     }),
     missing_age_domains: dataRows
-      .filter((r) => (!r.age_status || r.age_status === 'unchecked') && r.domain && String(r.domain).trim().toLowerCase() !== 'uploaded by user')
+      .filter((r) => !isLinklessRow(r) && (!r.age_status || r.age_status === 'unchecked') && r.domain)
       .map((r) => r.domain)
       .slice(0, 8),
     missing_ad_domains: dataRows
-      .filter((r) => (!r.ad_network || r.ad_network === 'unchecked') && r.domain && String(r.domain).trim().toLowerCase() !== 'uploaded by user')
+      .filter((r) => !isLinklessRow(r) && (!r.ad_network || r.ad_network === 'unchecked') && r.domain)
       .map((r) => r.domain)
       .slice(0, 10),
     page,

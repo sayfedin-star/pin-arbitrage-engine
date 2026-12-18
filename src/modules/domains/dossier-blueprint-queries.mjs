@@ -243,8 +243,8 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
         AND ump.deleted_at IS NULL
         AND lower(TRIM(BOTH FROM replace((COALESCE(ump.creator_username, ''::character varying))::text, '@'::text, ''::text))) = ANY(${cleanUsernames}::text[])
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-        AND ump.clean_domain <> ${cleanDomain}
-        AND NOT (REGEXP_REPLACE(LOWER(ump.clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+        AND (${cleanDomain}::text IS NULL OR ump.clean_domain <> ${cleanDomain})
+        AND NOT (ump.clean_domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         AND (${fId}::int IS NULL OR ksp.keyword_id IN (
         SELECT keyword_id FROM keyword_folder_items
         WHERE folder_id = ${fId}

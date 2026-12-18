@@ -78,7 +78,7 @@ describe('42-W1.1 — Single-Dispatch Creator Batch & min(20,N) Multi-Account Fl
     let nextId = 1000;
     const idByUser = new Map();
     const fleetSql = createMockSql((q, vals) => {
-      if (/FROM competitor_profiles[\s\S]*WHERE LOWER\(LTRIM/i.test(q)) {
+      if (/FROM competitor_profiles[\s\S]*WHERE username =/i.test(q)) {
         const u = String(vals[0] || '').toLowerCase();
         if (!idByUser.has(u)) idByUser.set(u, nextId++);
         return [{ id: idByUser.get(u), username: u, display_name: u, total_pins: 100 }];

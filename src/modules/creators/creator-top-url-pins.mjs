@@ -11,6 +11,7 @@ import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/nor
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
+import { CREATOR_PLACEHOLDER_HANDLES } from './creator-verified-domains-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorPinVelocityGateCtesSql, creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
@@ -107,7 +108,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
         ump.description,
         ump.image_url,
         ump.destination_url,
-        COALESCE(NULLIF(LOWER(BTRIM(ump.clean_domain)), ''), NULLIF(LOWER(BTRIM(ump.domain)), ''), '') AS clean_domain,
+        COALESCE(ump.clean_domain, NULLIF(LOWER(BTRIM(ump.domain)), ''), '') AS clean_domain,
         ump.board_id,
         ump.board_name,
         ump.save_count,
@@ -126,7 +127,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
         AND COALESCE(ump.destination_url, '') <> ''
         AND NOT (
           COALESCE(
-            NULLIF(LOWER(BTRIM(ump.clean_domain)), ''),
+            NULLIF(ump.clean_domain, ''),
             REGEXP_REPLACE(LOWER(COALESCE(ump.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')
           ) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
         )
@@ -135,7 +136,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
             (${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId})
             OR (${cleanUsername} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername} AND ${visiblePinFilterSql})
             OR (${hasVerifiedDomains} = TRUE AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ANY(${verifiedDomains}::text[]) AND ${visiblePinFilterSql}
-              AND (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
+              AND (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[])
                 OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${brandPreviewAliases}::text[])))
           ))
           OR (${activeScope} IN ('ecosystem', 'curators') AND ${hasVerifiedDomains} = TRUE AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ANY(${verifiedDomains}::text[])
@@ -144,7 +145,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
         )
         AND (
           ${cleanDomain} = ''
-          OR COALESCE(NULLIF(LOWER(BTRIM(ump.clean_domain)), ''), REGEXP_REPLACE(LOWER(COALESCE(ump.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')) = ${cleanDomain}
+          OR COALESCE(NULLIF(ump.clean_domain, ''), REGEXP_REPLACE(LOWER(COALESCE(ump.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')) = ${cleanDomain}
         )
         AND REGEXP_REPLACE(
           LOWER(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(ump.destination_url, 'https?://(www\\.)?[^/]+', ''), '\\?.*$', ''), '#.*$', '')),

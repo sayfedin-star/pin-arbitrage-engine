@@ -44,7 +44,11 @@ function buildDomainSyncPayload({ slug, term, mappedData, workspaceId = null } =
   const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0) ? Math.round(Number(rawVol)) : null;
   const vol = (parsedVol === 0 && mappedData?.has_explicit_volume !== true) ? null : parsedVol;
   const ideaUrl = sanitizeHttpUrl(toSafePrimitiveString(mappedData?.canonical_url || ''), { pinterestBase: true }) || null;
-  const rawCrumbs = Array.isArray(mappedData?.seo_breadcrumb_links) && mappedData.seo_breadcrumb_links.length > 0 ? mappedData.seo_breadcrumb_links : (Array.isArray(mappedData?.seo_breadcrumbs) ? mappedData.seo_breadcrumbs : []);
+  const rawCrumbs = Array.isArray(mappedData?.seo_breadcrumb_links) && mappedData.seo_breadcrumb_links.length > 0
+    ? mappedData.seo_breadcrumb_links
+    : (Array.isArray(mappedData?.seo_breadcrumbs) && mappedData.seo_breadcrumbs.length > 0
+      ? mappedData.seo_breadcrumbs
+      : (Array.isArray(mappedData?.breadcrumbs) ? mappedData.breadcrumbs : []));
   const chain = buildCanonicalTaxonomyChain(rawCrumbs, { keyword: mappedData?.name || term || '', interestId, searchVolume: vol });
   const wid = toPositiveIntOrNull(workspaceId);
   return { slug: String(slug || '').trim(), vol, interestId, ideaUrl, chain, wid };

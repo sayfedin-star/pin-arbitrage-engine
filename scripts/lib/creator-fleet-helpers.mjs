@@ -6,30 +6,22 @@
  */
 
 import { PINTEREST_CLAMP_VALUE, PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/pin-metrics.mjs';
-import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
   activeCreatorFolderFilterSql,
   isCreatorFolderMetadataPaused,
   watchlistCreatorActivePredicateSql,
   trackedCreatorPinWatchlistGuardSql
 } from '../../src/lib/sql-guards.mjs';
-import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { creatorNotRemoved404Sql, lookupCreatorNonBusinessCacheBatch } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
-import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
+import {
+  parseTargetAccountsCsv,
+  queryConsolidateCreatorMatrix,
+  queryConsolidateTopRisingPins
+} from './creator-fleet-consolidate-queries.mjs';
 
-export function parseTargetAccountsCsv(rawTargetAccount = '') {
-  const seen = new Set();
-  const handles = [];
-  for (const raw of (Array.isArray(rawTargetAccount) ? rawTargetAccount : String(rawTargetAccount || '').split(','))) {
-    const clean = normalizePinterestUsername(raw);
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    handles.push(clean);
-  }
-  return handles;
-}
+export { parseTargetAccountsCsv, queryConsolidateCreatorMatrix, queryConsolidateTopRisingPins };
 
 export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}) {
   try {
@@ -173,7 +165,7 @@ function buildFullSweepDuePredicateSql(sql, { workspaceId = null, folderId = nul
       LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
       WHERE ww.entity_type = 'creator'
         AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
-        AND LOWER(ww.entity_key) = LOWER(cp.username)
+        AND ww.entity_key = cp.username
         AND ww.sweep_mode = 'full_sweep'
         AND ww.is_paused = FALSE
         AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
@@ -216,7 +208,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           WHERE ww.entity_type = 'creator'
             AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
             AND ww.is_paused = FALSE
-            AND LOWER(ww.entity_key) = LOWER(cp.username)
+            AND ww.entity_key = cp.username
             AND ${watchlistCreatorActivePredicateSql(sql, { wwAlias: 'ww', wsAlias: 'ws' })}
         )
         OR EXISTS (
@@ -235,7 +227,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
             AND wctp.is_active = TRUE
             AND (
               EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = cp.id AND fci_w.is_active = TRUE)
-              OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(cp.username))
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp.username)
             )
             AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
         )
@@ -304,7 +296,7 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
           WHERE fci.folder_id = ${cleanFid}
             AND fci.workspace_id = ww.workspace_id
             AND fci.is_active = TRUE
-            AND LOWER(cp.username) = LOWER(ww.entity_key)
+            AND cp.username = ww.entity_key
         )
       );
   `;
@@ -325,7 +317,7 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
         SELECT 1 FROM public.workspace_watchlist ww_d
         LEFT JOIN public.workspace_settings ws_d ON ws_d.workspace_id = ww_d.workspace_id
         WHERE ww_d.entity_type = 'creator'
-          AND LOWER(ww_d.entity_key) = LOWER(cp.username)
+          AND ww_d.entity_key = cp.username
           AND ww_d.sweep_mode = 'full_sweep'
           AND ww_d.is_paused = FALSE
           AND (${workspaceId}::int IS NULL OR ww_d.workspace_id = ${workspaceId})
@@ -343,10 +335,11 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
 }
 
 export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { workspaceId = null, env = process.env } = {}) {
+  const normAccount = String(cleanTargetAccount || '').replace(/^@+/, '').trim().toLowerCase();
   let [accRow] = await sql`
     SELECT id, username, display_name, monthly_reach, profile_views, total_pins, profile_status
     FROM competitor_profiles
-    WHERE LOWER(LTRIM(BTRIM(username), '@')) = LOWER(${cleanTargetAccount})
+    WHERE username = ${normAccount}
     LIMIT 1;
   `;
   if (accRow && String(accRow.profile_status || '').toLowerCase() === 'personal') {
@@ -358,7 +351,7 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
       SELECT COALESCE(is_paused, FALSE) AS is_paused
       FROM workspace_watchlist
       WHERE entity_type = 'creator'
-        AND LOWER(entity_key) = ${cleanTargetAccount}
+        AND entity_key = ${normAccount}
         AND (${workspaceId}::int IS NULL OR workspace_id = ${workspaceId});
     `;
     const hasActiveWatchlist = Array.isArray(wwRows) && wwRows.some((r) => !r.is_paused);
@@ -383,97 +376,21 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
     return { paused: false, accRow };
   }
 
-  const nonBiz = await lookupCreatorNonBusinessCacheBatch(sql, [cleanTargetAccount]);
-  const cached = nonBiz.get(cleanTargetAccount);
+  const nonBiz = await lookupCreatorNonBusinessCacheBatch(sql, [normAccount]);
+  const cached = nonBiz.get(normAccount);
   if (cached && (String(cached.classification || '').toLowerCase() === 'personal' || cached.is_personal_account === true)) {
     return { paused: true, is_personal_account: true, accRow: null };
   }
 
-  console.log(`  [+] Auto-registering new creator profile: ${redactCreator(cleanTargetAccount, { env })}...`);
+  console.log(`  [+] Auto-registering new creator profile: ${redactCreator(normAccount, { env })}...`);
   [accRow] = await sql`
     INSERT INTO competitor_profiles (username, display_name, profile_status, created_at, updated_at)
-    VALUES (${cleanTargetAccount}, ${cleanTargetAccount}, 'active', NOW(), NOW())
+    VALUES (${normAccount}, ${normAccount}, 'active', NOW(), NOW())
     ON CONFLICT (username) DO UPDATE SET
       updated_at = NOW()
     RETURNING id, username, display_name, monthly_reach, profile_views, total_pins;
   `;
   return { paused: false, accRow };
-}
-
-export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
-  const targetAccounts = parseTargetAccountsCsv(targetAccount);
-  const hasTargets = targetAccounts.length > 0;
-  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
-  const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
-  return sql`
-    WITH winners_agg AS (
-      SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS account_username, COUNT(*)::int AS qualified_winners
-      FROM universal_master_pins ump
-      WHERE ${liveUmpSql} AND ump.is_hydrated = TRUE AND (COALESCE(ump.save_count, 0) >= 500 OR COALESCE(ump.daily_save_velocity, 0) >= 5)
-      GROUP BY 1
-    ),
-    catalog_agg AS (
-      SELECT cp.id AS competitor_id, COUNT(cbp.pin_id)::int AS catalog_pins
-      FROM competitor_profiles cp
-      LEFT JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
-      GROUP BY cp.id
-    )
-    SELECT
-      cp.id, cp.username, cp.display_name,
-      CASE
-        WHEN EXISTS (
-          SELECT 1 FROM workspace_watchlist ww
-          WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
-            AND ww.sweep_mode = 'full_sweep' AND ww.is_paused = FALSE
-        ) OR EXISTS (
-          SELECT 1 FROM folder_competitor_items fci
-          WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE
-            AND LOWER(COALESCE(fci.tracking_mode, '')) = 'full_sweep'
-        ) THEN 'full_sweep'
-        ELSE 'metrics_only'
-      END AS tracking_mode,
-      COALESCE(cp.profile_views, 0)::bigint AS impressions,
-      COALESCE(cp.views_delta_7d, 0)::bigint AS views_delta_7d,
-      COALESCE(cp.monthly_reach, 0)::bigint AS total_audience,
-      COALESCE(cp.reach_delta_7d, 0)::bigint AS reach_delta_7d,
-      COALESCE(cp.total_pins, 0)::int AS total_pins,
-      COALESCE(cp.total_boards, 0)::int AS total_boards,
-      COALESCE(cp.follower_count, 0)::int AS follower_count,
-      cp.last_synced_at,
-      COALESCE(wa.qualified_winners, 0) AS qualified_winners,
-      COALESCE(ca.catalog_pins, 0) AS catalog_pins
-    FROM competitor_profiles cp
-    LEFT JOIN winners_agg wa ON wa.account_username = LOWER(cp.username)
-    LEFT JOIN catalog_agg ca ON ca.competitor_id = cp.id
-    WHERE ${notPersonalSql}
-      AND (${!hasTargets} OR LOWER(cp.username) = ANY(${targetAccounts}::text[]))
-    ORDER BY cp.monthly_reach DESC NULLS LAST, cp.id ASC;
-  `;
-}
-
-export async function queryConsolidateTopRisingPins(sql, targetAccount = '') {
-  const targetAccounts = parseTargetAccountsCsv(targetAccount);
-  const hasTargets = targetAccounts.length > 0;
-  return sql`
-    SELECT
-      ump.pin_id,
-      ump.creator_username AS account_username,
-      ump.title,
-      ump.domain,
-      ump.destination_url AS link,
-      ump.save_count AS saves,
-      ump.repin_count AS repins,
-      ump.daily_save_velocity AS velocity,
-      ump.updated_at AS last_updated_at
-    FROM universal_master_pins ump
-    WHERE ${liveMasterPinPredicateSql(sql, 'ump')}
-      AND (${!hasTargets} OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${targetAccounts}::text[]))
-      AND ump.daily_save_velocity > 0
-      AND COALESCE(ump.save_count, 0) < ${PINTEREST_CEILING_VALUE}
-      AND ump.updated_at >= NOW() - INTERVAL '48 hours'
-    ORDER BY ump.daily_save_velocity DESC NULLS LAST
-    LIMIT 10;
-  `;
 }
 
 export { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';

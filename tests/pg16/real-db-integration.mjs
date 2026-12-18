@@ -43,6 +43,7 @@ import { runPhase3bDomainIntelligencePg16Tests } from './helpers/phase3b-domain-
 import { runPhase4FreshWorkspacePg16Tests } from './helpers/phase4-fresh-workspace-pg16-tests.mjs';
 import { runV6SevenTrackPg16Tests } from './helpers/v6-seven-track-pg16-tests.mjs';
 import { runPg16Migration007Checks } from './helpers/v6-migration007-checks.mjs';
+import { runWave1HardeningPg16Tests } from './helpers/wave1-hardening-pg16-tests.mjs';
 import { runWsDbBridgePg16Tests } from './helpers/ws-db-bridge-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
@@ -79,7 +80,7 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     await runPg16LegacyV4PurgeTests(sql);
   });
 
-  it('omits dropped legacy & transitional objects, creates all 38 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
+  it('omits dropped legacy & transitional objects, creates all 40 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
     await runPg16SchemaAndCryptoTests(sql);
   });
 
@@ -135,7 +136,7 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     await runWave2aFoundationsPg16Tests(sql);
   });
 
-  it('proves Phase 2 (Pillars 2A-2D): default PG16 JIT off, 38/4/6 sacred lock, 5-surface taxonomy + 9-tag Apriori + 404 preservation, <15ms 3-tab Radar + 304 ETag, and v10 paginated Campaign Overview + bulk dismiss + unified Pin Graph Seeds', async () => {
+  it('proves Phase 2 (Pillars 2A-2D): default PG16 JIT off, 40/4/1 sacred lock, 5-surface taxonomy + 9-tag Apriori + 404 preservation, <15ms 3-tab Radar + 304 ETag, and v10 paginated Campaign Overview + bulk dismiss + unified Pin Graph Seeds', async () => {
     await runPhase2FeaturesPg16Tests(sql);
   });
 
@@ -155,12 +156,16 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     await runPg16Gate11InvariantsAndColdBenchTests(sql);
   });
 
-  it('proves V6 7-Track Overhaul on real PG16: Zero-DDL 38/6 lock, display-parity numeric domain filters, Watchlist domain bridge + 3-tier Activity + bulk reaping, 3-case uncapped >10M+1 retention & 20-shard modulo-20 planners', async () => {
+  it('proves V6 7-Track Overhaul on real PG16: Zero-DDL 40/1 lock, display-parity numeric domain filters, Watchlist domain bridge + 3-tier Activity + bulk reaping, 3-case uncapped >10M+1 retention & 20-shard modulo-20 planners', async () => {
     await runV6SevenTrackPg16Tests(sql);
   });
 
   it('proves Migration 007 post-commit EXPLAIN index usage, negative SAVEPOINT 23514 CHECK proofs, and 0 retired columns/indexes', async () => {
     await runPg16Migration007Checks(sql);
+  });
+
+  it('proves Wave 1 Clean-Slate Overhaul on real PG16: DEFERRABLE 23505 rank swaps, 23514 hostname/mirror-meta/shard checks, pinterest_interest_taxonomy 45d TTL & lossless diet, workspace_linkless_rollup & exact avg_velocity, and S-04/S-06/D-02 bare B-tree index plans', async () => {
+    await runWave1HardeningPg16Tests(sql);
   });
 
   it('proves zero-dependency RFC 6455 WebSocket DB Bridge end-to-end on real PG16: 8-byte SSL handshake, 16 concurrent pooled queries, health double-lock & 2 MiB payload streaming', async () => {

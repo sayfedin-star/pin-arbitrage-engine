@@ -60,7 +60,7 @@ export async function syncCompetitorPins(
   let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
 
   if (cleanUsername) {
-    const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+    const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE username = ${cleanUsername} LIMIT 1;`;
     if (c?.id) { numericId = c.id; cleanUsername = c.username; }
   } else if (!cleanUsername && !isNaN(numericId)) {
     const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
@@ -73,7 +73,7 @@ export async function syncCompetitorPins(
   const [profile] = await sql`
     SELECT id, username, monthly_reach, profile_views, last_synced_at, profile_status, deleted_at
     FROM competitor_profiles
-    WHERE id = ${safeId} OR LOWER(username) = ${cleanUsername}
+    WHERE id = ${safeId} OR username = ${cleanUsername}
     LIMIT 1;
   `;
 
@@ -317,7 +317,7 @@ export async function syncCompetitorPins(
     UPDATE competitor_profiles
     SET last_synced_at = NOW(),
         updated_at = NOW()
-    WHERE LOWER(username) = ${cleanUsername} OR id = ${isNaN(numericId) ? -1 : numericId};
+    WHERE username = ${cleanUsername} OR id = ${isNaN(numericId) ? -1 : numericId};
   `;
 
   return {

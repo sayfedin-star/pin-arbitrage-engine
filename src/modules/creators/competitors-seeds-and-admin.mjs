@@ -136,25 +136,25 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
   const { id: numId, username: cleanUser, label } = parseCreatorGuardTarget(idOrUsername);
   const fallbackId = (!isNaN(numId) && numId > 0) ? numId : null;
   const byId = fallbackId !== null;
-  const targetWhereSql = byId ? sql`cp.id = ${fallbackId}` : sql`LOWER(cp.username) = ${cleanUser}`;
+  const targetWhereSql = byId ? sql`cp.id = ${fallbackId}` : sql`cp.username = ${cleanUser}`;
   const targetCompIdSql = byId ? sql`COALESCE((SELECT t.id FROM target t LIMIT 1), ${fallbackId}::int)` : sql`(SELECT t.id FROM target t LIMIT 1)`;
-  const targetHandleSql = byId ? sql`(SELECT LOWER(t.username) FROM target t LIMIT 1)` : sql`${cleanUser}`;
+  const targetHandleSql = byId ? sql`(SELECT t.username FROM target t LIMIT 1)` : sql`${cleanUser}`;
 
   const rows = await sql`
     WITH target AS (SELECT cp.* FROM competitor_profiles cp WHERE ${targetWhereSql} LIMIT 1),
     creator_workspaces AS (
       SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = ${targetCompIdSql} AND fci.is_active = TRUE
       UNION
-      SELECT DISTINCT ww.workspace_id AS wid FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${targetHandleSql}
+      SELECT DISTINCT ww.workspace_id AS wid FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND ww.entity_key = ${targetHandleSql}
       UNION
       SELECT DISTINCT wctp.workspace_id AS wid FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = ${targetCompIdSql} AND wctp.is_active = TRUE
         AND (
           EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
-          OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = ${targetHandleSql})
+          OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND ww_w.entity_key = ${targetHandleSql})
         )
     ),
     ws_agg AS (SELECT BOOL_OR(wid = ${wid}) AS owned, COUNT(*) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count FROM creator_workspaces),
-    ws_watch AS (SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${targetHandleSql} LIMIT 1)
+    ws_watch AS (SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = ${targetHandleSql} LIMIT 1)
     SELECT t.*, COALESCE(wa.owned, ${workspaceOwnsCreatorSql(sql, wid, 't')}, FALSE) AS owned, COALESCE(wa.other_workspace_count, 0)::int AS other_workspace_count,
       CASE WHEN wsw.sweep_mode = 'full_sweep' THEN 'full_sweep' WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
       (wsw.sweep_mode IS NOT NULL) AS is_watchlisted,
@@ -202,19 +202,19 @@ export async function assertCompetitorsInWorkspace(sql, targets = [], workspaceI
     WITH matched_profiles AS (
       SELECT
         cp.id,
-        LOWER(cp.username) AS norm_username,
+        cp.username AS norm_username,
         cp.username,
         EXISTS (SELECT 1 FROM folder_competitor_items fci_fs WHERE fci_fs.workspace_id = ${wid} AND fci_fs.competitor_id = cp.id AND fci_fs.tracking_mode = 'full_sweep' AND fci_fs.is_active = TRUE) AS campaign_full_sweep,
         (${creatorHasFullSweepModeSql(sql, wid, 'cp')} OR EXISTS (SELECT 1 FROM folder_competitor_items fci_fs WHERE fci_fs.workspace_id = ${wid} AND fci_fs.competitor_id = cp.id AND fci_fs.tracking_mode = 'full_sweep' AND fci_fs.is_active = TRUE)) AS has_full_sweep
       FROM competitor_profiles cp
-      WHERE ((${ids.length > 0} AND cp.id = ANY(${ids}::int[])) OR (${users.length > 0} AND LOWER(cp.username) = ANY(${users}::text[])))
+      WHERE ((${ids.length > 0} AND cp.id = ANY(${ids}::int[])) OR (${users.length > 0} AND cp.username = ANY(${users}::text[])))
         AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
     ),
     watched_handles AS (
-      SELECT LOWER(ww.entity_key) AS norm_username, ww.sweep_mode, ww.is_paused
+      SELECT ww.entity_key AS norm_username, ww.sweep_mode, ww.is_paused
       FROM workspace_watchlist ww
       WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
-        AND ((${users.length > 0} AND LOWER(ww.entity_key) = ANY(${users}::text[])) OR LOWER(ww.entity_key) IN (SELECT norm_username FROM matched_profiles))
+        AND ((${users.length > 0} AND ww.entity_key = ANY(${users}::text[])) OR ww.entity_key IN (SELECT norm_username FROM matched_profiles))
     )
     SELECT mp.id, COALESCE(mp.username, wh.norm_username) AS username,
       CASE WHEN wh.sweep_mode = 'full_sweep' THEN 'full_sweep' WHEN wh.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,

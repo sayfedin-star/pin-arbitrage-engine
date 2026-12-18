@@ -9,8 +9,7 @@ import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mj
 import { LIVE_MASTER_PIN_PREDICATE_SQL, liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   canonicalExternalDomainSqlExpr,
-  eligibleExternalDomainWhereSql,
-  canonicalExternalDomainSql
+  eligibleExternalDomainWhereSql
 } from '../../domain/pin-intelligence-domain.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../workspaces/entity-status-sql.mjs';
@@ -32,23 +31,21 @@ const ELIGIBLE_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('domain')])
 
 export function buildUnrolledDomainPinExistsSql(sql, wid) {
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const canonFpdSql = canonicalExternalDomainSql(sql, 'fpd.domain');
-  const canonWwSql = canonicalExternalDomainSql(sql, 'ww.entity_key');
   const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
   const notRemovedSql = creatorNotRemoved404StatusSql(sql, 'cp');
   return sql`
     EXISTS (
       SELECT 1 FROM folder_pinned_domains fpd
-      WHERE fpd.workspace_id = ${wid} AND fpd.domain IS NOT NULL AND (${canonFpdSql}) = u.domain
+      WHERE fpd.workspace_id = ${wid} AND fpd.domain = u.domain
     )
     OR EXISTS (
       SELECT 1 FROM workspace_watchlist ww
-      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL AND (${canonWwSql}) = u.domain
+      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key = u.domain
     )
     OR EXISTS (
       SELECT 1
       FROM universal_master_pins ump
-      WHERE ump.clean_domain IN (u.domain, 'www.' || u.domain)
+      WHERE ump.clean_domain = u.domain
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
         AND COALESCE(ump.is_linkless, FALSE) = FALSE
         AND ${livePinSql}
@@ -73,7 +70,7 @@ export function buildUnrolledDomainPinExistsSql(sql, wid) {
                 EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = wctp.competitor_id AND fci.is_active = TRUE)
                 OR EXISTS (
                   SELECT 1 FROM workspace_watchlist ww_c
-                  JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_c.entity_key)
+                  JOIN competitor_profiles cp ON cp.username = ww_c.entity_key
                   WHERE ww_c.workspace_id = ${wid} AND ww_c.entity_type = 'creator' AND cp.id = wctp.competitor_id
                     AND ${notPersonalSql} AND ${notRemovedSql} AND cp.deleted_at IS NULL
                 )

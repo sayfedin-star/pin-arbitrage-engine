@@ -179,15 +179,9 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   `;
 
   // Pre-seed one permanent interest_taxonomy dictionary row for 'sheet-pan-meals'
-  await sql`
-    INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-    VALUES (
-      'interest_taxonomy', 'US', 'sheet-pan-meals',
-      ${jsonbParam(sql, { mapped: true, interest_id: '991001', name: 'Sheet Pan Meals', search_volume: 280000, seo_breadcrumbs: ['Food', 'Dinner', 'Sheet Pan'] })},
-      NOW() + INTERVAL '100 years', NOW()
-    )
-    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW();
-  `;
+  await setInterestTaxonomyCacheEntry(sql, 'sheet-pan-meals', {
+    mapped: true, interest_id: '991001', name: 'Sheet Pan Meals', search_volume: 280000, seo_breadcrumbs: ['Food', 'Dinner', 'Sheet Pan']
+  }, { country: 'US' });
 
   // 1. Real PG16 Phase 2 5-Surface Topic-Pure Campaign Taxonomy Intelligence + WS1/WS2 isolation (0 phantom 'tracked' bucket)
   const taxAll = await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: f1.id, workspaceId: 1, surface: 'all' });
@@ -320,17 +314,18 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   assert.equal(hSummary.unmapped, 1);
   assert.equal(hSummary.transient_errors, 1);
 
-  const [tcMapped] = await sql`SELECT payload, (expires_at > NOW() + INTERVAL '50 years') AS is_100y FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = 's2b-sheet-pan-dinner';`;
-  const [tcUnmapped] = await sql`SELECT payload FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = 's2b-unmapped-niche-query';`;
-  const [tcTransient] = await sql`SELECT payload FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key IN ('s2b-crispy-veggies', 'weeknight-dinner');`;
+  const [tcMapped] = await sql`SELECT mapped, interest_id, search_volume, (expires_at > NOW() + INTERVAL '50 years') AS is_100y FROM public.pinterest_interest_taxonomy WHERE country = 'US' AND slug = 's2b-sheet-pan-dinner';`;
+  const [tcUnmapped] = await sql`SELECT mapped, (expires_at > NOW() + INTERVAL '40 days' AND expires_at < NOW() + INTERVAL '50 days') AS is_45d FROM public.pinterest_interest_taxonomy WHERE country = 'US' AND slug = 's2b-unmapped-niche-query';`;
+  const [tcTransient] = await sql`SELECT slug FROM public.pinterest_interest_taxonomy WHERE country = 'US' AND slug IN ('s2b-crispy-veggies', 'weeknight-dinner');`;
   const [kwSynced] = await sql`SELECT search_volume, interest_id, taxonomy_checked_at FROM public.tracked_keywords WHERE id = ${kw1.id};`;
   const [expSynced] = await sql`SELECT search_volume, interest_id, has_taxonomy FROM public.keyword_expansions WHERE workspace_id = 1 AND folder_id = ${f1.id} AND expanded_term = 's2b sheet pan dinner';`;
   const [folderStamped] = await sql`SELECT metadata->>'taxonomy_last_synced_at' AS synced_at FROM public.keyword_folders WHERE id = ${f1.id};`;
 
-  assert.equal(tcMapped?.payload?.mapped, true);
+  assert.equal(tcMapped?.mapped, true);
   assert.equal(tcMapped?.is_100y, true);
-  assert.equal(tcUnmapped?.payload?.mapped, false);
-  assert.equal(tcTransient, undefined, 'Transient 503 must write 0 rows to trends_cache');
+  assert.equal(tcUnmapped?.mapped, false);
+  assert.equal(tcUnmapped?.is_45d, true);
+  assert.equal(tcTransient, undefined, 'Transient 503 must write 0 rows to pinterest_interest_taxonomy');
   assert.equal(Number(kwSynced?.search_volume), 345000);
   assert.equal(kwSynced?.interest_id, '992002');
   assert.ok(kwSynced?.taxonomy_checked_at);
@@ -385,13 +380,13 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   const boundaryMiss = await getScopedTaxonomyPins(sql, { scope: 'campaign', folderId: f2.id, workspaceId: ws2.id, surface: 'all', tree: 'Food > Meal' });
   assert.equal(boundaryMiss.total, 0, 'Segment-boundary filter Food > Meal must not match Food > Meal Planning');
 
-  // 8. Real PG16 HOT-Update Check on trends_cache ('interest_taxonomy'): updating keeps expires_at byte-identical
+  // 8. Real PG16 HOT-Update Check on pinterest_interest_taxonomy: updating keeps expires_at byte-identical
   await setInterestTaxonomyCacheEntry(sql, 's2b-hot-check', { mapped: true, interest_id: '994001', search_volume: 1000 }, { country: 'US' });
-  const [hotBefore] = await sql`SELECT expires_at FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = 's2b-hot-check';`;
+  const [hotBefore] = await sql`SELECT expires_at FROM public.pinterest_interest_taxonomy WHERE country = 'US' AND slug = 's2b-hot-check';`;
   await setInterestTaxonomyCacheBatch(sql, [{ slug: 's2b-hot-check', payload: { mapped: true, interest_id: '994001', search_volume: 2500 } }], { country: 'US' });
-  const [hotAfter] = await sql`SELECT payload, expires_at FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = 's2b-hot-check';`;
+  const [hotAfter] = await sql`SELECT search_volume, expires_at FROM public.pinterest_interest_taxonomy WHERE country = 'US' AND slug = 's2b-hot-check';`;
   assert.equal(new Date(hotAfter.expires_at).getTime(), new Date(hotBefore.expires_at).getTime(), 'PG16 HOT update must leave expires_at unchanged');
-  assert.equal(Number(hotAfter.payload?.search_volume), 2500);
+  assert.equal(Number(hotAfter.search_volume), 2500);
 
   // 9. Real PG16 Workspace Settings Round-Trip for all new Taxonomy & Watchlist Auto-Related keys
   const wsPatch = {
@@ -411,5 +406,5 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   await sql`DELETE FROM public.keyword_expansions WHERE seed_term = 's2b sheet pan dinner';`;
   await sql`DELETE FROM public.tracked_keywords WHERE id IN (${kw1.id}, ${kw2.id});`;
   await sql`DELETE FROM public.universal_master_pins WHERE pin_id IN (${pinActive1}, ${pinActive2}, ${pinVault}, ${pinNewbornNullFolder}, ${pinRelatedCand}, ${pinWs2Only}, ${pinTrackedSearchOnly}, ${pinOwnedDossier}, ${pinRepinOnly}, ${pinInternalHost}, ${pinDay1});`;
-  await sql`DELETE FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND filter_key IN ('sheet-pan-meals', 's2b-sheet-pan-dinner', 's2b-unmapped-niche-query', 's2b-crispy-veggies', 'day1-wrap-recipes', 'day1-chicken-wraps', 'day1-solo-idea', 's2b-hot-check');`;
+  await sql`DELETE FROM public.pinterest_interest_taxonomy WHERE slug IN ('sheet-pan-meals', 's2b-sheet-pan-dinner', 's2b-unmapped-niche-query', 's2b-crispy-veggies', 'day1-wrap-recipes', 'day1-chicken-wraps', 'day1-solo-idea', 's2b-hot-check');`;
 }

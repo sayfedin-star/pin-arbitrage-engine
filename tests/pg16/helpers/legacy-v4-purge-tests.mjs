@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict';
 
 import { encryptWorkspaceCookies } from '../../../scripts/encrypt-workspace-cookies.mjs';
-import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
+import { CANONICAL_V6_MIGRATIONS, getCanonicalV6Migrations } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { runMigrations } from '../../../scripts/migrate.mjs';
 import { runTelemetryRetentionPruner } from '../../../scripts/lib/retention-pruner.mjs';
 import { encryptSecret, decryptSecret, buildWorkspaceCookieAad } from '../../../src/lib/secret-crypto.mjs';
@@ -150,7 +150,13 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(cookiePrePass2.total, 0);
   assert.equal(cookiePrePass2.skippedLegacySchema, true, 'Legacy V4 schema_migrations must skip cookie decryption before wipe');
 
-  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 38-table V6
+  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 40-table V6
+  assert.deepEqual(
+    CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name]),
+    [['001', 'clean_schema']],
+    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001_clean_schema.sql'
+  );
+  assert.deepEqual(getCanonicalV6Migrations(), CANONICAL_V6_MIGRATIONS);
   const purgePass = await runMigrations({ sqlClient: sql });
   assert.equal(purgePass.applied, CANONICAL_V6_MIGRATIONS.length, 'Legacy V4 DB must apply all canonical V6 migrations');
   assert.equal(purgePass.skipped, 0);
@@ -177,12 +183,15 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       to_regclass('public.v_legacy_v4_compat') AS retired_v4_view,
       to_regprocedure('public.pae_decode_html_entities(text)') AS retired_html_fn,
       to_regclass('public.idx_ump_root_pin_id') AS dropped_idx_root_pin_id,
-      to_regclass('public.idx_ww_entity_lookup') AS idx_ww_entity_lookup,
+      to_regclass('public.idx_ww_entity_lookup') AS dropped_idx_ww_lookup,
+      to_regclass('public.idx_ww_entity_type_key') AS idx_ww_entity_type_key,
+      to_regclass('public.pinterest_interest_taxonomy') AS pit_tbl,
+      to_regclass('public.workspace_linkless_rollup') AS wlr_tbl,
       to_regclass('public.idx_tk_lower_keyword_trgm') AS idx_tk_lower_keyword_trgm,
       to_regclass('public.idx_ump_search_trgm') AS idx_ump_search_trgm,
       to_regclass('public.idx_ump_visual_annotations_tags_gin') AS idx_ump_visual_tags_gin;
   `;
-  assert.equal(Number(counts.table_count), 38, `Expected strictly 38 canonical V6 tables, got ${counts.table_count}`);
+  assert.equal(Number(counts.table_count), 40, `Expected strictly 40 canonical V6 tables, got ${counts.table_count}`);
   assert.equal(Number(counts.matview_count), 0, 'Expected 0 materialized views after V4 purge');
   assert.equal(Number(counts.view_count), 0, 'Expected 0 legacy views after V4 purge');
   assert.equal(Number(counts.ump_rows), 0, 'Expected 0 V4 carryover rows in universal_master_pins');
@@ -193,7 +202,10 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(counts.retired_v4_view, null);
   assert.equal(counts.retired_html_fn, null);
   assert.equal(counts.dropped_idx_root_pin_id, null, 'idx_ump_root_pin_id must be absent on clean V6 schema');
-  assert.ok(counts.idx_ww_entity_lookup, 'idx_ww_entity_lookup index must exist cleanly on rebuilt V6 schema');
+  assert.equal(counts.dropped_idx_ww_lookup, null, 'idx_ww_entity_lookup must be absent on clean V6 schema');
+  assert.ok(counts.idx_ww_entity_type_key, 'idx_ww_entity_type_key index must exist cleanly on rebuilt V6 schema');
+  assert.ok(counts.pit_tbl, 'pinterest_interest_taxonomy table must exist cleanly on rebuilt V6 schema');
+  assert.ok(counts.wlr_tbl, 'workspace_linkless_rollup table must exist cleanly on rebuilt V6 schema');
   assert.ok(counts.idx_tk_lower_keyword_trgm, '005 must create idx_tk_lower_keyword_trgm');
   assert.ok(counts.idx_ump_search_trgm, '005 must create idx_ump_search_trgm');
   assert.ok(counts.idx_ump_visual_tags_gin, '005 must retain idx_ump_visual_annotations_tags_gin');
@@ -239,10 +251,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
     await sql`DELETE FROM public.keyword_folders WHERE id = ${markerFolder.id};`;
   }
 
-  // 7. Live production simulation: 001..004 DB with active encrypted WS1 cookie + SERP row -> forward-upgrade to 005
-  await dropPublicUserObjects(sql);
-  const upTo004 = await runMigrations({ sqlClient: sql, upToVersion: '004' });
-  assert.equal(upTo004.applied, 4, 'upToVersion=004 must apply 001..004');
+  // 7. Clean-slate --force replay preserves active encrypted WS1 cookie + SERP row & default columns
   const liveCookiePlain = '_pinterest_sess=liveProdVaultPreservationTest; _auth=1';
   const liveCookieEnc = encryptSecret(liveCookiePlain, {
     aad: buildWorkspaceCookieAad(1),
@@ -263,24 +272,23 @@ export async function runPg16LegacyV4PurgeTests(sql) {
     VALUES ('1098245059167667005', 'Christmas Wreath DIY', 'holidaycraft.example.com', FALSE, 450);
   `;
   await sql`
-    INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, crawled_at)
-    VALUES (1, ${kwSeed.id}, '1098245059167667005', 3, '2026-12-01T10:00:00Z'::timestamptz);
+    INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, auth_last_seen_at, crawled_at)
+    VALUES (1, ${kwSeed.id}, '1098245059167667005', 3, '2026-12-01T10:00:00Z'::timestamptz, '2026-12-01T10:00:00Z'::timestamptz);
   `;
-  const upgradePass = await runMigrations({ sqlClient: sql, upToVersion: '005' });
-  assert.equal(upgradePass.skipped, 4, 'Live 004->005 upgrade must skip 001..004');
-  assert.equal(upgradePass.applied, 1, 'Live 004->005 upgrade must apply ONLY 005');
+  const upgradePass = await runMigrations({ sqlClient: sql, force: true });
+  assert.equal(upgradePass.applied, CANONICAL_V6_MIGRATIONS.length, 'Idempotent --force replay must re-apply canonical 001 cleanly');
   const [upgradedWs1] = await sql`
     SELECT pinterest_cookie_enc, cookie_health, auth_lease_owner, auth_cooldown_until, auth_daily_requests
     FROM public.workspace_settings WHERE workspace_id = 1;
   `;
-  assert.equal(upgradedWs1?.pinterest_cookie_enc, liveCookieEnc, '005 upgrade must preserve WS1 ciphertext byte-for-byte');
+  assert.equal(upgradedWs1?.pinterest_cookie_enc, liveCookieEnc, '--force replay must preserve WS1 ciphertext byte-for-byte');
   assert.equal(
     decryptSecret(upgradedWs1?.pinterest_cookie_enc, {
       aad: buildWorkspaceCookieAad(1),
       env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX }
     }),
     liveCookiePlain,
-    'Preserved WS1 cookie must decrypt cleanly after 005 forward migration'
+    'Preserved WS1 cookie must decrypt cleanly after --force replay'
   );
   assert.equal(upgradedWs1?.cookie_health, 'valid');
   assert.equal(upgradedWs1?.auth_lease_owner, null);
@@ -292,13 +300,8 @@ export async function runPg16LegacyV4PurgeTests(sql) {
     FROM public.keyword_serp_positions
     WHERE workspace_id = 1 AND keyword_id = ${kwSeed.id} AND pin_id = '1098245059167667005';
   `;
-  assert.ok(backfilledSerp?.auth_last_seen_at, '005 must backfill keyword_serp_positions.auth_last_seen_at from crawled_at');
+  assert.ok(backfilledSerp?.auth_last_seen_at, 'keyword_serp_positions.auth_last_seen_at must persist');
   assert.equal(new Date(backfilledSerp.auth_last_seen_at).toISOString(), new Date(backfilledSerp.crawled_at).toISOString());
-
-  // Complete forward migration to latest V6 before running Session-1 kernel SQL smoke checks
-  const upgradeLatestPass = await runMigrations({ sqlClient: sql });
-  assert.equal(upgradeLatestPass.skipped, 5, 'Live 005->latest upgrade must skip 001..005');
-  assert.equal(upgradeLatestPass.applied, CANONICAL_V6_MIGRATIONS.length - 5, 'Live 005->latest upgrade must apply remaining post-005 migrations');
 
   // 8. PG16 Retention Pruner Day-1 Anchor Baseline Preservation + Expired Row Pruning Proof
   await sql`

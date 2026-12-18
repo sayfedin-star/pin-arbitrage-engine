@@ -95,9 +95,9 @@ export async function autoEnrollCreatorTrackedPinsBatch(
     if (handlesToResolve.size > 0) {
       const handleList = [...handlesToResolve].sort(compareTextAsc);
       const compRows = await tx`
-        SELECT cp.id, LOWER(cp.username::text) AS username_lower
+        SELECT cp.id, cp.username AS username_lower
         FROM public.competitor_profiles cp
-        WHERE LOWER(cp.username::text) = ANY(${handleList}::text[])
+        WHERE cp.username = ANY(${handleList}::text[])
           AND ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
       `;
       for (const row of (compRows || [])) {

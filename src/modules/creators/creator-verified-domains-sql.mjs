@@ -15,6 +15,7 @@ import {
   normalizePinterestUsername,
   toSafePrimitiveString
 } from '../../domain/normalizers.mjs';
+import { LINKLESS_DOMAIN_SENTINEL } from '../../domain/normalizers-linkless.mjs';
 import {
   SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY,
   isSharedMultiTenantHost,
@@ -24,6 +25,9 @@ import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 
 const CLEAN_CREATOR_EXPR = "LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))";
+export const CREATOR_PLACEHOLDER_HANDLES = Object.freeze([
+  '', LINKLESS_DOMAIN_SENTINEL, 'uploaded by pinner', 'anonymous', 'community_curator'
+]);
 
 export function deriveBrandPreviewAliasForDomain(domain) {
   const clean = toSafePrimitiveString(domain)
@@ -96,12 +100,12 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
           creator_pins AS MATERIALIZED (
             SELECT
               ump.pin_id,
-              REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump.clean_domain, ''))), '^www\\.', '') AS norm_domain,
+              COALESCE(ump.clean_domain, '') AS norm_domain,
               CASE
                 WHEN ump.clean_domain IS NOT NULL
                   AND ump.clean_domain <> ''
-                  AND NOT (REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') = ANY(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]))
-                  AND NOT (REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') = ANY(${alreadyKnownDomains}::text[]))
+                  AND NOT (ump.clean_domain = ANY(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]))
+                  AND NOT (ump.clean_domain = ANY(${alreadyKnownDomains}::text[]))
                   AND jsonb_typeof(ump.metadata) = 'object'
                   AND (ump.metadata ? 'domain_official_user')
                 THEN LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.metadata->'domain_official_user'->>'username', ''), '@', '')))
@@ -124,18 +128,18 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
             WHERE NOT EXISTS (SELECT 1 FROM creator_pins cp WHERE cp.pin_id = bp.pin_id)
           ),
           board_only_claimed AS (
-            SELECT DISTINCT REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') AS claimed_domain
+            SELECT DISTINCT ump.clean_domain AS claimed_domain
             FROM universal_master_pins ump
             WHERE EXISTS (SELECT 1 FROM board_only_pin_ids)
               AND ump.pin_id = ANY(ARRAY(SELECT pin_id FROM board_only_pin_ids))
               AND ${liveMasterPinPredicateSql(sql, 'ump')}
               AND ump.clean_domain IS NOT NULL
               AND ump.clean_domain <> ''
-              AND NOT (REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') = ANY(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]))
-              AND NOT (REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') = ANY(${alreadyKnownDomains}::text[]))
+              AND NOT (ump.clean_domain = ANY(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]))
+              AND NOT (ump.clean_domain = ANY(${alreadyKnownDomains}::text[]))
               AND NOT EXISTS (
                 SELECT 1 FROM creator_board_claimed cbc
-                WHERE cbc.claimed_domain = REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '')
+                WHERE cbc.claimed_domain = ump.clean_domain
               )
               AND jsonb_typeof(ump.metadata) = 'object'
               AND (ump.metadata ? 'domain_official_user')
@@ -285,7 +289,7 @@ export function buildCreatorIdentityMatchSql(sql, {
   const aliasSql = cleanAliases.length > 0 ? sql` OR ${creatorExpr} = ANY(${cleanAliases}::text[])` : sql``;
   const domainSql = cleanVerified.length > 0
     ? sql`(ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ANY(${cleanVerified}::text[])
-      AND (${creatorExpr} IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')${aliasSql}))`
+      AND (${creatorExpr} = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[])${aliasSql}))`
     : null;
 
   if (userSql && domainSql) return sql`((${userSql}) OR ${domainSql})`;

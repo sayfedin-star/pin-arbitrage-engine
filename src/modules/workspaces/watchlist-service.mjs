@@ -266,7 +266,7 @@ export async function removeWatchlistItemByEntity(sql, { workspaceId = DEFAULT_W
   const deleted = await runInTx(sql, async (tx) => {
     const [deletedRow] = await tx`
       DELETE FROM workspace_watchlist
-      WHERE workspace_id = ${wid} AND entity_type = ${cleanType} AND LOWER(entity_key) = LOWER(${cleanKey})
+      WHERE workspace_id = ${wid} AND entity_type = ${cleanType} AND entity_key = ${cleanKey}
       RETURNING *;
     `;
     await reapDeletedWatchlistEntityTx(tx, deletedRow, wid);

@@ -82,11 +82,11 @@ export async function runStage2Round2RegressionTests() {
   };
   const rollupSqlStr = await flattenFrag(buildDomainAggregationCtes({ referenceTime: '2026-12-04T00:00:00.000Z', forRollupRefresh: true }));
   assert.match(rollupSqlStr, /COUNT\(\*\)\s+FILTER\s*\(WHERE dp\.velocity IS NOT NULL\)\s*=\s*0\s+THEN\s+-1::numeric/i);
-  assert.match(rollupSqlStr, /SUM\(dp\.velocity\) FILTER \(WHERE dp\.velocity > 0\)\s*,\s*0\s*\),\s*2\)\s*END AS avg_velocity/i);
+  assert.match(rollupSqlStr, /AVG\(GREATEST\(dp\.velocity,\s*0\)\)\s+FILTER\s*\(WHERE dp\.velocity IS NOT NULL\)[\s\S]*END AS avg_velocity/i);
 
   const liveSqlStr = await flattenFrag(buildDomainAggregationCtes({ referenceTime: '2026-12-04T00:00:00.000Z', forRollupRefresh: false }));
   assert.match(liveSqlStr, /COUNT\(\*\)\s+FILTER\s*\(WHERE dp\.velocity IS NOT NULL\)\s*=\s*0\s+THEN\s+NULL::numeric/i);
-  assert.match(liveSqlStr, /SUM\(dp\.velocity\) FILTER \(WHERE dp\.velocity > 0\)/i);
+  assert.match(liveSqlStr, /AVG\(GREATEST\(dp\.velocity,\s*0\)\)\s+FILTER\s*\(WHERE dp\.velocity IS NOT NULL\)/i);
 
   const rollupMockSql = createMockSql(() => []);
   const refreshRes = await refreshDomainIntelligenceRollup(rollupMockSql);

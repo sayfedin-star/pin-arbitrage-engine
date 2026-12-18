@@ -70,7 +70,7 @@ export function workspaceOwnsCrawledGraphSeedSql(sql, workspaceId, seedPinExpr =
           OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_g WHERE wnp_g.workspace_id = ${wid} AND wnp_g.pin_id = ${c} AND wnp_g.stage <> 'discarded')
           OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_g WHERE ctp_g.workspace_id = ${wid} AND ctp_g.pin_id = ${c} AND ctp_g.is_active = TRUE)
           OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_own WHERE cpgs_own.workspace_id = ${wid} AND cpgs_own.seed_pin_id = ${c})
-          OR EXISTS (SELECT 1 FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'pin' AND LOWER(ww_own.entity_key) = LOWER(${c}) AND ww_own.is_paused = FALSE)
+          OR EXISTS (SELECT 1 FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'pin' AND ww_own.entity_key = ${c} AND ww_own.is_paused = FALSE)
           OR EXISTS (SELECT 1 FROM competitor_seed_pins csp_own WHERE csp_own.workspace_id = ${wid} AND csp_own.pin_id = ${c})
         )
       )
@@ -106,7 +106,7 @@ export function workspaceCrawledGraphCandidateLinksSql(sql, workspaceId, cleanPi
           UNION ALL
           SELECT GREATEST(ww_ts.created_at, COALESCE(ww_ts.last_swept_at, ww_ts.created_at)) AS seed_ts
           FROM workspace_watchlist ww_ts
-          WHERE ww_ts.workspace_id = ${wid} AND ww_ts.entity_type = 'pin' AND LOWER(ww_ts.entity_key) = LOWER(cgn.seed_pin_id)
+          WHERE ww_ts.workspace_id = ${wid} AND ww_ts.entity_type = 'pin' AND ww_ts.entity_key = cgn.seed_pin_id
           UNION ALL
           SELECT ksp_ts.first_seen_at AS seed_ts
           FROM keyword_serp_positions ksp_ts
@@ -155,7 +155,7 @@ export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspac
     WHERE cgn_c.candidate_pin_id = ${cleanPinId} AND csp.workspace_id <> ${wid} AND csp.last_crawled_at IS NOT NULL
     UNION
     SELECT ww_g.workspace_id FROM candidate_graph_nodes cgn_w
-    JOIN workspace_watchlist ww_g ON LOWER(ww_g.entity_key) = LOWER(cgn_w.seed_pin_id)
+    JOIN workspace_watchlist ww_g ON ww_g.entity_key = cgn_w.seed_pin_id
     WHERE cgn_w.candidate_pin_id = ${cleanPinId} AND ww_g.workspace_id <> ${wid} AND ww_g.entity_type = 'pin' AND ww_g.last_swept_at IS NOT NULL
     UNION
     SELECT cpgs_cs.workspace_id FROM candidate_graph_nodes cgn_cs1
@@ -170,7 +170,7 @@ export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspac
     UNION
     SELECT ww_cs.workspace_id FROM candidate_graph_nodes cgn_cs3
     JOIN cluster_seeds cs_3 ON cs_3.pin_id = cgn_cs3.seed_pin_id AND cs_3.last_crawled_at IS NOT NULL
-    JOIN workspace_watchlist ww_cs ON ww_cs.entity_type = 'pin' AND LOWER(ww_cs.entity_key) = LOWER(cgn_cs3.seed_pin_id)
+    JOIN workspace_watchlist ww_cs ON ww_cs.entity_type = 'pin' AND ww_cs.entity_key = cgn_cs3.seed_pin_id
     WHERE cgn_cs3.candidate_pin_id = ${cleanPinId} AND ww_cs.workspace_id <> ${wid}
     UNION
     SELECT ksp_cs.workspace_id FROM candidate_graph_nodes cgn_cs4
@@ -207,7 +207,7 @@ export function clusterSeedHasAnyOwnerSql(sql, csAlias = 'cs', pinCol = 'pin_id'
     OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.pin_id = ${col} AND wnp.stage <> 'discarded')
     OR EXISTS (SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = ${col})
     OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND ww.entity_key = ${col} AND ww.last_swept_at IS NOT NULL)
-    OR EXISTS (SELECT 1 FROM workspace_watchlist ww_a WHERE ww_a.entity_type = 'pin' AND LOWER(ww_a.entity_key) = LOWER(${col}) AND (ww_a.is_paused = FALSE OR ww_a.last_swept_at IS NOT NULL)))`;
+    OR EXISTS (SELECT 1 FROM workspace_watchlist ww_a WHERE ww_a.entity_type = 'pin' AND ww_a.entity_key = ${col} AND (ww_a.is_paused = FALSE OR ww_a.last_swept_at IS NOT NULL)))`;
   return rawSqlRef(sql, raw);
 }
 

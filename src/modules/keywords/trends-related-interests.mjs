@@ -128,9 +128,10 @@ export async function fetchKeywordRelatedInterestsWith(fetchInterestVolumeFn, te
       if (mode === 'both' || mode === 'additions') {
         const pivotsList = Array.isArray(main.ideas_pivots) ? main.ideas_pivots : [];
         for (const pivot of pivotsList) {
-          if (!pivot?.full_name) continue;
+          const pivotTerm = pivot?.full_name || pivot?.label || '';
+          if (!pivotTerm) continue;
           additionPromises.push(interestSem.run(async () => {
-            const details = await fetchInterestVolumeFn(pivot.full_name, fetchOpts);
+            const details = await fetchInterestVolumeFn(pivotTerm, fetchOpts);
             const vol = details?.internal_search_count || 0;
             const annoId = (details?.id && details.id !== '0') ? details.id : (pivot.id && pivot.id !== '0' ? pivot.id : '');
             const breadcrumbs = details?.seo_breadcrumbs || [...main.seo_breadcrumbs, pivot.label].filter(Boolean);
@@ -138,10 +139,10 @@ export async function fetchKeywordRelatedInterestsWith(fetchInterestVolumeFn, te
             const safeAnnoId = /^\d+$/.test(String(annoId || '').trim()) ? String(annoId).trim() : '';
             const link = safePivotUrl
               ? (safePivotUrl.startsWith('/') ? `https://www.pinterest.com${safePivotUrl}` : safePivotUrl)
-              : (safeAnnoId ? `https://www.pinterest.com/ideas/${encodeURIComponent(slugifyInterestTerm(pivot.full_name) || 'ideas')}/${safeAnnoId}/` : '');
+              : (safeAnnoId ? `https://www.pinterest.com/ideas/${encodeURIComponent(slugifyInterestTerm(pivotTerm) || 'ideas')}/${safeAnnoId}/` : '');
 
             return {
-              annotation: pivot.full_name,
+              annotation: pivotTerm,
               search_volume: vol,
               formatted_volume: vol ? vol.toLocaleString() : '0',
               last_updated: formatUpdateDate(details?.feed_update_time),

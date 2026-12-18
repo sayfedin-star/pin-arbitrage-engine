@@ -74,7 +74,7 @@ export async function syncCompetitorBoardsMetadata(
     let [profile] = numericId
       ? await sql`SELECT id, username, profile_status, boards_baseline_indexed_at FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`
       : (cleanUser
-        ? await sql`SELECT id, username, profile_status, boards_baseline_indexed_at FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`
+        ? await sql`SELECT id, username, profile_status, boards_baseline_indexed_at FROM competitor_profiles WHERE username = ${cleanUser} LIMIT 1;`
         : []);
     if (String(profile?.profile_status || '').toLowerCase() === 'personal') {
       return { ok: false, error: 'personal_account_not_eligible', is_personal_account: true, fetched_count: 0, synced_count: 0 };

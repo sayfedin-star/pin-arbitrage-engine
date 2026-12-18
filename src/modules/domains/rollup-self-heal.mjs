@@ -85,7 +85,6 @@ async function probeWorkspaceDomainFactsDue(sql, workspaceId) {
         FROM domain_intelligence_rollup dir
         LEFT JOIN domain_facts df ON df.domain = dir.domain
         WHERE dir.workspace_id = ${wid}
-          AND dir.domain <> 'uploaded by user'
           AND ((${whoisDueFrag}) OR (${adsDueFrag}))
         LIMIT 1
       ) r_due
@@ -93,7 +92,7 @@ async function probeWorkspaceDomainFactsDue(sql, workspaceId) {
       SELECT 1 FROM (
         SELECT fpd.domain
         FROM folder_pinned_domains fpd
-        LEFT JOIN domain_facts df ON df.domain = LOWER(TRIM(fpd.domain))
+        LEFT JOIN domain_facts df ON df.domain = fpd.domain
         WHERE fpd.workspace_id = ${wid}
           AND fpd.domain IS NOT NULL
           AND fpd.domain <> ''
@@ -104,7 +103,7 @@ async function probeWorkspaceDomainFactsDue(sql, workspaceId) {
       SELECT 1 FROM (
         SELECT ww.entity_key AS domain
         FROM workspace_watchlist ww
-        LEFT JOIN domain_facts df ON df.domain = LOWER(TRIM(ww.entity_key))
+        LEFT JOIN domain_facts df ON df.domain = ww.entity_key
         WHERE ww.workspace_id = ${wid}
           AND ww.entity_type = 'domain'
           AND ww.is_paused = FALSE
