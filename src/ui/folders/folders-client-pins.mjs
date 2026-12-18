@@ -4,14 +4,6 @@
 export function getFoldersClientPinsMembers() {
   return `
         selectedTimeWindow: '24h',
-        trackedPinsSummary: {
-          items: [],
-          total: 0,
-          serp_top_n: 25,
-          source_counts: { all: 0, search: 0, newborn: 0, related: 0 }
-        },
-        trackedPinsSourceFilter: 'all',
-        trackedPinsLoading: false,
         selectedStudioPinIds: [],
         dismissingSelectedPins: false,
         pinGraphSeeds: [],

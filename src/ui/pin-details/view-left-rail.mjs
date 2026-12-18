@@ -19,13 +19,36 @@ export function getPinDetailsLeftRailHtml() {
           </div>
 
           <div class="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
+            <div class="relative" @mouseenter="openTechSpecsPopover()" @mouseleave="closeTechSpecsPopoverIfNotPinned()" @keydown.escape="closeTechSpecsPopover()" @click.outside="closeTechSpecsPopover()">
+              <button type="button" @click="toggleTechSpecsPopover()" @focus="openTechSpecsPopover()" :aria-expanded="techSpecsOpen ? 'true' : 'false'" aria-controls="pin-tech-specs-popover" aria-label="Technical specs" title="Technical specs" class="${cornerBtnCls}">
+                <i data-lucide="info" class="w-3.5 h-3.5" aria-hidden="true"></i>
+              </button>
+              <div id="pin-tech-specs-popover" role="region" aria-label="Technical specifications" x-show="techSpecsOpen" x-cloak class="absolute right-0 mt-1.5 w-60 z-30 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl space-y-2 text-[11px]">
+                <div class="pd-lbl border-b pd-div pb-1.5">Technical Specs</div>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="pd-m">Media Format</span>
+                  <span class="font-mono tabular-nums text-slate-800 dark:text-slate-200" x-text="getMediaFormatLabel()"></span>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="pd-m">Resolution &amp; Aspect</span>
+                  <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="getResolutionRatioText()"></span>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="pd-m">Dominant Color</span>
+                  <div class="inline-flex items-center gap-1.5 font-mono text-slate-800 dark:text-slate-200">
+                    <span class="w-3.5 h-3.5 rounded-sm border border-slate-300 dark:border-slate-600 shrink-0" :style="'background-color: ' + safeColor(dossier?.creative?.dominant_color, '#94a3b8')"></span>
+                    <span x-text="safeColor(dossier?.creative?.dominant_color, '#94a3b8')"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
             <button type="button" @click="downloadHdAsset(dossier?.creative?.image_url, { pinId, notifyOnError: true })" aria-label="Download HD image" title="Download HD image" class="${cornerBtnCls}">
               <i data-lucide="download" class="w-3.5 h-3.5" aria-hidden="true"></i>
             </button>
           </div>
         </div>
 
-        <!-- Unified Parallel Sync Live Pin Button (PinResource + Pidgets + URL Global Saves) -->
+        <!-- Unified Parallel Sync Live Pin Button (PinResource + Public Preview + URL Global Saves) -->
         <div class="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 rounded-b-2xl">
           <button type="button" @click="triggerLiveDeepSync()" :disabled="isSyncing" class="w-full pae-btn-pri h-9 px-3 shadow-xs disabled:opacity-50" title="Sync live metrics, annotations, and article saves in parallel">
             <i data-lucide="refresh-cw" :class="isSyncing ? 'animate-spin' : ''" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
@@ -74,7 +97,7 @@ export function getPinDetailsLeftRailHtml() {
 
         <div class="flex items-center justify-between gap-2">
           <span class="pd-m shrink-0">Creation Method</span>
-          <span class="px-2 py-0.5 rounded-md text-[10.5px] font-semibold border" :class="getCreationMethodBadgeClass()" x-text="formatCreationMethodLabel()"></span>
+          <span class="px-2 py-0.5 rounded-md text-[10.5px] font-semibold border" :class="getCreationMethodBadgeClass()" x-text="formatPinCreationMethod(dossier?.creative)"></span>
         </div>
 
         <div class="flex items-center justify-between gap-2">

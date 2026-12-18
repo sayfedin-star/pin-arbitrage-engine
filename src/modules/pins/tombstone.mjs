@@ -5,7 +5,7 @@
  * Single persistence authority for HTTP 404/410 confirmed master-pin tombstones:
  * - Atomically nulls all 8 live velocity & rolling gain columns on `universal_master_pins`
  * - Strips heavy dead bloat keys from `metadata` (including duplicated flat `visual_annotations`)
- *   while strictly preserving `annotations_with_links` (clickable idea links up to 100 tags)
+ *   while strictly preserving `annotations_with_links` (clickable idea links up to 9 tags)
  * - Monotonically preserves any existing first-deletion `metadata->>'deleted_at'` timestamp
  *   and `deleted_410` status while stamping fresh `last_scraped_at = NOW()` + `updated_at = NOW()`
  * - Atomically displaces active `keyword_serp_positions` rows into the Displaced Vault
@@ -19,7 +19,7 @@ import { FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.
 const SNOWFLAKE_RE = /^\d{10,30}$/;
 const TOMBSTONE_STATUS_SET = new Set(['archived_404', 'deleted_404', 'deleted_410']);
 
-export const TOMBSTONE_STRIP_METADATA_KEYS = Object.freeze([
+const TOMBSTONE_STRIP_METADATA_KEYS = Object.freeze([
   'visual_annotations', 'rich_metadata', 'story_pin_data', 'carousel_data', 'embed_data',
   'native_pin_stats', 'pin_join_annotations', 'shopping_data', 'videos', 'images', 'raw_pin'
 ]);

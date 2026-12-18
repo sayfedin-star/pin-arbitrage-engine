@@ -1,21 +1,17 @@
 /**
  * src/routes/keywords-crud-routes.mjs
  *
- * Native Fastify Route Plugin for Keywords CRUD, Intake, Sync, Settings, Status,
- * Pin Deletion & Related-Pin Crawl Dispatch.
+ * Native Fastify Route Plugin for Keywords Read, Intake, Sync, Status,
+ * Delete & Related-Pin Crawl Dispatch.
  */
 
 import { runInTx } from '../db/client.mjs';
 import { listKeywords } from '../modules/keywords/serp-dossier-service.mjs';
-import {
-  assertKeywordInWorkspace,
-  ignoreAndRemoveSerpPin
-} from '../modules/keywords/displaced-and-tombstones.mjs';
-import { updateKeywordSettings } from '../modules/keywords/settings.mjs';
+import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { sanitizeKeywordRowWire } from '../modules/keywords/keyword-registration.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
-import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
+import { assertFolderInWorkspace, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
 import {
   parseStrictPositiveInt,
   parseStrictPositiveIntList,
@@ -38,19 +34,18 @@ import {
   rejectForbiddenClientCookie,
   resolveEffectiveWorkspaceId,
   resolveOptionalScopedId,
-  sendDbUnavailableDegraded,
-  validatePinIdParam
+  sendDbUnavailableDegraded
 } from './route-helpers.mjs';
 import { registerKeywordSyncRoute } from './keywords-sync-route.mjs';
 
-async function invalidateKeywordMutationCaches(workspaceId, extraKeys = []) {
-  await invalidateWorkspaceEdgeCache(
-    workspaceId,
-    'keywords', 'folders', 'domains:leaderboard', 'domains:dossier', 'creators', 'search:autocomplete',
-    ...extraKeys
-  );
-  invalidateFolderCache(null, workspaceId);
-  invalidateGlobalPulseCache(workspaceId).catch(() => {});
+async function invalidateKeywordMutationCaches(workspaceId, { includeWorkspaces = false, extraScopes = [] } = {}) {
+  invalidateWorkspaceCaches(workspaceId, {
+    scopes: ['keywords', 'folders', 'domains', 'creators', 'pins', 'taxonomy', 'pulse', 'newborn', ...extraScopes]
+  });
+  if (includeWorkspaces) {
+    invalidateWorkspaceCache();
+    await invalidateEdgeCache('workspaces');
+  }
 }
 
 function handleKeywordScopedErr(err, reply = null) {
@@ -156,57 +151,36 @@ export async function keywordsCrudRoutesPlugin(app) {
     }
   });
 
-  // 2 & 2B. POST /api/keywords & POST /api/keywords/intake (Modular Keyword Intake SSOT)
-  const handleKeywordIntakeRoute = ({ includePrimaryKeyword = false } = {}) => async (request, reply) => {
+  // 2. POST /api/keywords/intake (Modular Keyword Intake SSOT)
+  app.post('/api/keywords/intake', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     const cookieErr = rejectForbiddenClientCookie(body);
     if (cookieErr) return cookieErr;
-    const numericWid = includePrimaryKeyword ? resolveEffectiveWorkspaceId(workspaceId) : workspaceId;
     try {
       const result = await runModularKeywordIntake(sql, {
         ...body,
-        workspaceId: numericWid,
+        workspaceId,
         folder_id: body?.folder_id ?? body?.folderId ?? null,
         new_folder_name: body?.new_folder_name ?? body?.newFolderName ?? null,
         env,
         ctx
       });
-      await invalidateKeywordMutationCaches(numericWid);
-      if (includePrimaryKeyword) {
-        const primaryKeyword = Array.isArray(result?.keywords) ? (result.keywords[0] || null) : null;
-        return jsonResponse({ ...result, success: true, keyword: primaryKeyword });
-      }
+      const createdNewFolder = Boolean(result?.folder_created || body?.new_folder_name || body?.newFolderName);
+      await invalidateKeywordMutationCaches(workspaceId, { includeWorkspaces: createdNewFolder });
       return jsonResponse(result);
     } catch (err) {
-      if (err?.partial_dispatch === true) await invalidateKeywordMutationCaches(numericWid);
+      if (err?.partial_dispatch === true) {
+        await invalidateKeywordMutationCaches(workspaceId, { includeWorkspaces: Boolean(body?.new_folder_name || body?.newFolderName) });
+      }
       return handleKeywordScopedErr(err, reply);
     }
-  };
-
-  app.post('/api/keywords', handleKeywordIntakeRoute({ includePrimaryKeyword: true }));
-  app.post('/api/keywords/intake', handleKeywordIntakeRoute());
+  });
 
   // 3. POST /api/keywords/sync (single + batch keyword_ids CSV fleet dispatch)
   registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches, handleKeywordScopedErr });
 
-  // 4. POST /api/keywords/settings
-  app.post('/api/keywords/settings', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const keywordId = parseStrictPositiveInt(body.keyword_id);
-    if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
-    try {
-      const updated = await updateKeywordSettings(sql, keywordId, body, { workspaceId });
-      await invalidateWorkspaceEdgeCache(workspaceId, 'keywords', 'keywords:hub', 'keywords:pins', 'keywords:serp-compare', 'folders');
-      invalidateFolderCache(null, workspaceId);
-      return jsonResponse({ success: true, keyword: sanitizeKeywordRowWire(updated) });
-    } catch (err) {
-      return handleKeywordScopedErr(err);
-    }
-  });
-
-  // 5. POST /api/keywords/status
+  // 4. POST /api/keywords/status
   app.post('/api/keywords/status', async (request) => {
     const { sql, workspaceId } = request.paeApi;
     const body = await request.json().catch(() => ({}));
@@ -227,9 +201,7 @@ export async function keywordsCrudRoutesPlugin(app) {
         }
       }
       const updatedRows = await runInTx(sql, (tx) => upsertWorkspaceKeywordStatusBatch(tx, numericWid, ids, isActive));
-      await invalidateWorkspaceEdgeCache(numericWid, 'keywords', 'folders', 'search:autocomplete');
-      invalidateFolderCache(null, numericWid);
-      invalidateGlobalPulseCache(numericWid).catch(() => {});
+      await invalidateKeywordMutationCaches(numericWid);
       return jsonResponse({ success: true, updated_ids: (updatedRows || []).map((r) => Number(r.id)), is_active: isActive });
     }
 
@@ -320,40 +292,11 @@ export async function keywordsCrudRoutesPlugin(app) {
       return jsonResponse({ success: false, error: 'KEYWORD_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
     }
 
-    await invalidateKeywordMutationCaches(numericWid, ['keywords:pin-dossier']);
+    await invalidateKeywordMutationCaches(numericWid);
     return jsonResponse({ success: true, deleted_ids: ownedIds, purged_ids: purgedIds, unlinked_only: purgedIds.length === 0 });
   });
 
-  // 7. DELETE /api/keywords/:keywordId/pins/:pinId
-  app.delete('/api/keywords/:keywordId/pins/:pinId', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const keywordId = parseStrictPositiveInt(request.params?.keywordId);
-    if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required' }, 400);
-    const pinCheck = validatePinIdParam(request.params?.pinId, { message: 'Valid pinId is required (numeric Snowflake, 10-30 digits)' });
-    if (!pinCheck.ok) return pinCheck.response;
-
-    let deletedCount = 0;
-    try {
-      const res = await ignoreAndRemoveSerpPin(sql, { keywordId, pinId: pinCheck.pinId, reason: 'manual_user_deletion', workspaceId });
-      deletedCount = Number(res?.deletedCount || 0);
-    } catch (err) {
-      if (err?.status === 409 || err?.code === 'SERP_TOMBSTONE_SHARED') {
-        return jsonResponse({ success: false, error: err?.code || 'SERP_TOMBSTONE_SHARED', message: redactSecrets(err.message) }, 409);
-      }
-      if (err?.status === 404 || err?.status === 400) {
-        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status);
-      }
-      throw err;
-    }
-
-    await invalidateKeywordMutationCaches(workspaceId, ['keywords:pin-dossier']);
-    return jsonResponse({
-      success: true, deleted: deletedCount > 0, keyword_id: keywordId, pin_id: pinCheck.pinId,
-      message: `Pin ${pinCheck.pinId} manually removed and tombstoned for keyword #${keywordId}.`
-    }, 200);
-  });
-
-  // 8. POST /api/keywords/:keywordId/related-pins/crawl
+  // 6. POST /api/keywords/:keywordId/related-pins/crawl
   app.post('/api/keywords/:keywordId/related-pins/crawl', async (request) => {
     const { sql, workspaceId, env } = request.paeApi;
     const keywordId = parseStrictPositiveInt(request.params?.keywordId);
@@ -383,6 +326,7 @@ export async function keywordsCrudRoutesPlugin(app) {
           message: redactSecrets(result?.message || 'Failed to dispatch Related Pins Fleet.')
         }, result?.status || 502, -1);
       }
+      await invalidateKeywordMutationCaches(workspaceId);
       return jsonResponse({ success: true, keyword_id: keywordId, ...result }, 202, -1);
     } catch (err) {
       return handleKeywordScopedErr(err);

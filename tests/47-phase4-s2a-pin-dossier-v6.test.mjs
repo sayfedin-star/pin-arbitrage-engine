@@ -13,7 +13,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { slugifyInterestTerm } from '../src/domain/interest-slug.mjs';
-import { buildDominantCategoryTrees } from '../src/modules/pins/dossier-taxonomy.mjs';
 import { trackRelatedPinCandidatesBatch } from '../src/modules/pins/related-pin-tracker.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
 import {
@@ -21,7 +20,7 @@ import {
   globalPinterestApiCircuitBreaker, globalPinterestAimdController
 } from '../src/core/pinterest/index.mjs';
 import { globalPidgetsCircuitBreaker } from '../src/core/pinterest/client.mjs';
-import { resetPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import { renderAppSidebar } from '../src/ui/app-sidebar.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
@@ -38,7 +37,7 @@ const LOCKED_TOP_KEYS = [
 ];
 
 function resetAllBreakers() {
-  resetPinterestCircuitBreaker();
+  resetPinterestCircuitBreakerForTest();
   globalPinterestCircuitBreaker.reset();
   globalPidgetsCircuitBreaker.reset();
   globalTrendsCircuitBreaker.reset();
@@ -72,6 +71,7 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
 
     assert.ok(pinHtml.includes('aria-label="Download HD image"'));
     assert.ok(pinHtml.includes('id="pin-tech-specs-popover"') && pinHtml.includes(':aria-expanded="techSpecsOpen'));
+    assert.ok(pinHtml.includes('id="pin-tech-specs-popover"') && pinHtml.includes('Dominant Color'));
     assert.ok(pinHtml.includes('Sync Live Pin') && pinHtml.includes('triggerLiveDeepSync()'));
 
     assert.equal((pinHtml.match(/data-testid="creator-db-metrics"/g) || []).length, 1);
@@ -106,7 +106,7 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
             dossier: {
               success: true, pin_id: '900000001234', watchlist: { is_watchlisted: true, item_id: 9 },
               creative: { title: 'Synced Loaf', save_count: 500, repin_count: 99, created_at_pinterest: '2026-11-25T14:05:33.000Z' },
-              seo: { dominant_category_trees: [] }, creator_summary: { is_watchlisted: false },
+              seo: { pin_category_rows: [] }, creator_summary: { is_watchlisted: false },
               domain_summary: { is_linkless: false, clean_domain: 'bakingpro.com', has_domain_dossier: true, is_watchlisted: true },
               dual_serp: { ranking_keywords: [] }, trajectory: { daily_rows: [] }, related_pins: { nodes: [], reverse_edges: [] }, campaigns: []
             }
@@ -134,17 +134,18 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
     assert.equal(app.formatPublishedUtc(null), '—');
 
     app.dossier = {
-      creative: { canonical_pin_id: '777777777777', is_canonical_root: false, canonical_has_dossier: false, destination_url: 'https://newblog.example/post' },
+      creative: { destination_url: 'https://newblog.example/post' },
       domain_summary: { is_linkless: false, clean_domain: 'newblog.example', has_domain_dossier: false }
     };
-    assert.equal(app.getCanonicalPinHref(), 'https://www.pinterest.com/pin/777777777777/');
+    assert.equal(app.getCanonicalPinHref, undefined);
+    assert.equal(app.isCanonicalRoot, undefined);
+    assert.equal(app.canonicalPinId, undefined);
+    assert.equal(app.canonicalHasDossier, undefined);
     assert.equal(app.getDomainProfileUrl(), 'https://newblog.example/post');
     assert.equal(app.getDomainHrefFor('newblog.example'), 'https://newblog.example/post');
     assert.equal(app.getDomainHrefFor('other.example'), 'https://other.example');
 
-    app.dossier.creative.canonical_has_dossier = true;
     app.dossier.domain_summary.has_domain_dossier = true;
-    assert.equal(app.getCanonicalPinHref(), '/pin/777777777777');
     assert.equal(app.getDomainProfileUrl(), '/domains/newblog.example');
     assert.equal(app.getDomainHrefFor('newblog.example'), '/domains/newblog.example');
 
@@ -153,10 +154,13 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
     assert.equal(syncReqs[0].body.mode, 'deep');
     assert.equal(app.dossier.creative.save_count, 500);
 
+    assert.equal(app.triggerRefreshRepins, undefined);
+    assert.equal(app.triggerPidgetsRepinSync, undefined);
+    assert.equal(app.isSyncingRepins, undefined);
     syncReqs.length = 0;
     returnInlineDossier = false;
-    await app.triggerRefreshRepins();
-    assert.equal(syncReqs[0].body.mode, 'repins');
+    await app.triggerLiveDeepSync();
+    assert.equal(syncReqs[0].body.mode, 'deep');
     assert.equal(syncReqs.filter((r) => r.method === 'GET' && r.url.startsWith('/api/pins/900000001234')).length, 1);
 
     syncReqs.length = 0;
@@ -178,22 +182,6 @@ describe('47. Phase 4 S2A — Dominant Category Tree (Zero Extra Queries), Sync 
     assert.equal(slugifyInterestTerm("Crème Brûlée's Recipe!"), 'creme-brulees-recipe');
     assert.equal(slugifyInterestTerm('Women’s Fall Outfits — 2026'), 'womens-fall-outfits-2026');
     assert.equal(slugifyInterestTerm('Men´s Éclair'), 'mens-eclair');
-
-    const grouped = buildDominantCategoryTrees({
-      visualAnnotations: ['Sourdough Bread', 'Artisan Loaf', 'Kitchen Decor'],
-      taxonomyCacheRows: [
-        { filter_key: 'sourdough-bread', payload: { seo_breadcrumbs: ['Food and Drink', 'Recipes', 'Bread'], internal_search_count: 180000 } },
-        { filter_key: 'artisan-loaf', payload: { seo_breadcrumbs: ['Food and Drink', 'Recipes', 'Bread'], internal_search_count: 90000 } },
-        { filter_key: 'kitchen-decor', payload: { seo_breadcrumbs: ['Home Decor', 'Kitchen'], internal_search_count: 450000 } }
-      ]
-    });
-    assert.equal(grouped[0].root, 'Food and Drink');
-    assert.equal(grouped[0].hit_count, 2);
-    assert.equal(grouped[0].max_search_volume, 180000);
-    assert.deepEqual(grouped[0].matched_annotations, ['Sourdough Bread', 'Artisan Loaf']);
-
-    const fallback = buildDominantCategoryTrees({ taxonomyCacheRows: [], fallbackBreadcrumbs: ['DIY', 'Woodworking'] });
-    assert.equal(fallback[0].path_text, 'DIY > Woodworking');
 
     const sql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
@@ -222,8 +210,9 @@ describe('47. Phase 4 S2A — Dominant Category Tree (Zero Extra Queries), Sync 
       assert.deepEqual(Object.keys(body).sort(), LOCKED_TOP_KEYS);
       assert.equal(body.creative.canonical_has_dossier, false);
       assert.equal(body.domain_summary.has_domain_dossier, false);
-      assert.equal(body.seo.dominant_category_trees[0].path_text, 'Food and Drink > Recipes > Bread');
-      assert.equal(body.seo.dominant_category_trees[0].hit_count, 2);
+      assert.equal('dominant_category_trees' in body.seo, false);
+      assert.ok(Array.isArray(body.seo.pin_category_rows));
+      assert.ok('best_auth_rank' in body.dual_serp && 'popular_pins_keywords' in body.dual_serp);
 
       const nonWsCalls = sql.calls.filter((c) => !/FROM workspaces w/i.test(c.sql));
       assert.equal(nonWsCalls.length, 6, `Expected EXACT 6 DB queries, got ${nonWsCalls.length}`);
@@ -366,6 +355,10 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
     assert.equal(relPageUrls.length, 1);
     assert.ok(relPageUrls[0].includes('/api/pins/900000001234/related-pins?limit=10&offset=10'));
     assert.deepEqual([relApp.relatedPage, relApp.dossier.related_pins.nodes.length], [2, 10]);
+
+    relApp.relatedPageSize = 100;
+    await relApp.loadRelatedPinsServerPage(1);
+    assert.ok(relPageUrls[1].includes('limit=50&offset=0'), 'Related Pins server page size must clamp strictly to <= 50');
   });
 
   it('enforces Zero-IDOR ownership, 400 validation, safe hydration fallback, and atomic UMP+metrics+watchlist persistence on POST /api/pins/:pin_id/related-pins/track', async () => {

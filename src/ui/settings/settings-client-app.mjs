@@ -176,6 +176,8 @@ ${getSettingsClientFormHelpersJs()},
       this.isSaving = true;
       this.errorMessage = '';
       try {
+        const rawTopN = (this.form.default_serp_top_n === null || this.form.default_serp_top_n === undefined || this.form.default_serp_top_n === '') ? NaN : Number(this.form.default_serp_top_n);
+        this.form.default_serp_top_n = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : 25;
         this.form.default_capsule_mode = this.defaultCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
         const res = await reqJson('/api/workspaces/settings', { method: 'PATCH', json: this.form });
         if (!res.ok) throw new Error(res.error || 'Failed to save workspace settings');
@@ -271,7 +273,7 @@ ${getSettingsClientFormHelpersJs()},
     async _loadWorkspacesSlice(forceRefresh = false) {
       if (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function') {
         const bootWs = window.PAE.getBootstrapSlice('workspaces');
-        if (bootWs && Array.isArray(bootWs.workspaces) && bootWs.workspaces.length > 0) return bootWs;
+        if (bootWs && Array.isArray(bootWs.workspaces) && bootWs.workspaces.length > 0 && !bootWs.partial) return bootWs;
       }
       const res = await reqJson('/api/workspaces').catch(() => null);
       return res && res.ok ? res.data : null;
@@ -376,10 +378,6 @@ ${getSettingsClientFormHelpersJs()},
       } finally {
         this.isSwitchingWorkspace = false;
       }
-    },
-
-    async deleteWorkspace(ws) {
-      return this.deleteWorkspaceItem(ws);
     },
 
     async deleteWorkspaceItem(ws) {

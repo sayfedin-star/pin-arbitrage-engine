@@ -117,3 +117,19 @@ export function capTextAtWordBoundary(text, maxLen = 1200) {
   const head = lastWs > 0 ? slice.slice(0, lastWs) : slice;
   return `${head.replace(/[\s,;:\-–—]+$/u, '').trimEnd()}…`;
 }
+
+/**
+ * L0 Non-Self-Root Provenance SSOT: trims both values and returns `null` if
+ * `rawRootPinId` is empty, non-numeric, or strictly equals `pinId`.
+ */
+export function resolveNonSelfRootPinId(rawRootPinId, pinId) {
+  const root = (typeof rawRootPinId === 'string' || typeof rawRootPinId === 'number' || typeof rawRootPinId === 'bigint')
+    ? String(rawRootPinId).trim()
+    : '';
+  if (!root || !/^\d+$/.test(root)) return null;
+  const self = (typeof pinId === 'string' || typeof pinId === 'number' || typeof pinId === 'bigint')
+    ? String(pinId).trim()
+    : '';
+  if (self && root === self) return null;
+  return root;
+}

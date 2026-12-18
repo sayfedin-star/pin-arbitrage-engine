@@ -21,9 +21,9 @@ import {
   toggleFolderCreatorTracking
 } from '../modules/keywords/folders-crud.mjs';
 import {
-  getCampaignTaxonomyIntelligence,
-  getCampaignTaxonomyPins
-} from '../modules/keywords/campaign-taxonomy-service.mjs';
+  getScopedTaxonomyIntelligence,
+  getScopedTaxonomyPins
+} from '../modules/keywords/scoped-taxonomy-engine.mjs';
 import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-core.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { assertKeywordsInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
@@ -157,20 +157,17 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const body = await request.json().catch(() => ({}));
-    const kwCheck = await validateOwnedPruneKeywordIds(sql, body.keyword_ids ?? body.keywordIds, workspaceId);
+    const kwCheck = await validateOwnedPruneKeywordIds(sql, body.keyword_ids, workspaceId);
     if (!kwCheck.ok) return kwCheck.response;
     let result;
     try {
       result = await pruneFolderPins(sql, own.folderId, {
-        dry_run: body.dry_run, dryRun: body.dryRun,
-        keyword_ids: kwCheck.ids, keywordIds: kwCheck.ids,
+        dry_run: body.dry_run,
+        keyword_ids: kwCheck.ids,
         scope: body.scope,
-        min_folder_age_days: body.min_folder_age_days, minFolderAgeDays: body.minFolderAgeDays,
-        min_pin_age_days: body.min_pin_age_days, minPinAgeDays: body.minPinAgeDays,
-        max_saves: body.max_saves, maxSaves: body.maxSaves,
-        max_repins: body.max_repins, maxRepins: body.maxRepins,
-        max_daily_velocity: body.max_daily_velocity, maxDailyVelocity: body.maxDailyVelocity,
-        skip_rising_velocity: body.skip_rising_velocity, skipRisingVelocity: body.skipRisingVelocity
+        min_days_tracked: body.min_days_tracked,
+        max_daily_save_velocity: body.max_daily_save_velocity,
+        min_pin_age_days: body.min_pin_age_days
       }, { env, ctx, workspaceId, verifiedFolder: own.folderRow });
     } catch (err) {
       if (err?.status === 409 || err?.code === 'SERP_TOMBSTONE_SHARED') {
@@ -190,10 +187,30 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const withDiscovery = searchParams.get('discovery') !== 'false';
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
     const vaultScope = searchParams.get('vault_scope') || 'high_signal';
+    const surface = searchParams.get('surface') || 'all';
+    const role = searchParams.get('role') || 'all';
+    const pageParam = searchParams.get('page');
+    const limitParam = searchParams.get('limit');
     let payload;
     if (withDiscovery) {
-      const discoveryData = await listFolderCreatorsWithDiscovery(sql, own.folderId, { vaultScope, workspaceId, verifiedFolder: own.folderRow });
-      payload = { success: true, folder_id: own.folderId, creators: discoveryData.all_creators, vault_scope: vaultScope, totals: discoveryData.totals };
+      const discoveryData = await listFolderCreatorsWithDiscovery(sql, own.folderId, {
+        vaultScope,
+        surface,
+        role,
+        ...(pageParam !== null ? { page: Number(pageParam) } : {}),
+        ...(limitParam !== null ? { limit: Number(limitParam) } : {}),
+        workspaceId,
+        verifiedFolder: own.folderRow
+      });
+      payload = {
+        success: true,
+        folder_id: own.folderId,
+        creators: discoveryData.creators,
+        pagination: discoveryData.pagination,
+        auto_discover_creators: discoveryData.auto_discover_creators,
+        vault_scope: vaultScope,
+        totals: discoveryData.totals
+      };
     } else {
       const creators = await listFolderCreators(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
       payload = { success: true, creators, folder_id: own.folderId, vault_scope: vaultScope };
@@ -290,7 +307,9 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const incRelRes = parseOptionalStrictBoolQuery(searchParams.get('include_related'), 'include_related');
     if (!incRelRes.ok) return incRelRes.response;
     try {
-      const payload = await getCampaignTaxonomyIntelligence(sql, own.folderId, {
+      const payload = await getScopedTaxonomyIntelligence(sql, {
+        scope: 'campaign',
+        folderId: own.folderId,
         workspaceId,
         surface: searchParams.get('surface') || 'all',
         includeRelated: incRelRes.value,
@@ -325,7 +344,9 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       ? searchParams.getAll('tags').flatMap((v) => String(v || '').split(/[|,]+/))
       : String(searchParams.get('tags') || '').split(/[|,]+/);
     try {
-      const payload = await getCampaignTaxonomyPins(sql, own.folderId, {
+      const payload = await getScopedTaxonomyPins(sql, {
+        scope: 'campaign',
+        folderId: own.folderId,
         workspaceId,
         surface: searchParams.get('surface') || 'all',
         includeRelated: incRelRes.value,

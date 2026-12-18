@@ -91,32 +91,6 @@ export function getNewbornClientFormattersJs() {
           return base;
         },
 
-        formatCreationMethodLabel(method, pin = null) {
-          const pinObj = (pin && typeof pin === 'object') ? pin : (method && typeof method === 'object' ? method : null);
-          const raw = typeof method === 'string' ? method : (pinObj?.creation_method || pinObj?.raw_creation_method || '');
-          const m = String(raw || '').trim().toLowerCase();
-          if (!m) return '';
-          if (m.includes('schedule')) return 'Scheduled';
-          if (m.includes('ios')) return 'iOS Share';
-          if (m.includes('android')) return 'Android Share';
-          if (m.includes('carousel')) return 'Carousel';
-          if (m.includes('idea') || m.includes('story')) {
-            if (pinObj && typeof window !== 'undefined' && window.PAE && typeof window.PAE.isTrueIdeaPin === 'function' && !window.PAE.isTrueIdeaPin(pinObj)) {
-              return pinObj.is_video ? 'Video' : 'Pinterest Platform';
-            }
-            return 'Idea Pin';
-          }
-          if (m.includes('upload')) return 'Uploaded';
-          return m.replace(/_/g, ' ');
-        },
-
-        getPinCanonicalFormat(pin, style = 'title') {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolvePinFormat === 'function') {
-            return window.PAE.resolvePinFormat(pin, { style });
-          }
-          return style === 'title' ? 'Standard Image' : 'STANDARD IMAGE';
-        },
-
         formatRunSeedLabel(run) {
           if (!run) return '';
           if (Array.isArray(run.seed_queries) && run.seed_queries.length > 0) {
@@ -230,7 +204,7 @@ export function getNewbornClientFormattersJs() {
           }
           if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
             const href = window.PAE.nav.creatorHref(username, navOpts);
-            const ext = /^https?:\/\//i.test(href);
+            const ext = /^https?:\\/\\//i.test(href);
             return { href, isExternal: ext, target: ext ? '_blank' : null, rel: ext ? 'noopener noreferrer' : null };
           }
           const clean = String(username).replace(/^@+/, '').trim();

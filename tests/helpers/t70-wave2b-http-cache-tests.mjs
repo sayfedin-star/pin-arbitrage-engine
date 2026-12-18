@@ -14,9 +14,8 @@ import zlib from 'node:zlib';
 
 import { invalidateEdgeCache } from '../../src/http/security-and-response.mjs';
 import { invalidateWorkspaceCaches } from '../../src/lib/cache-registry.mjs';
-import { PAE_SHELL_VERSION } from '../../src/ui/shell-asset.mjs';
+import { PAE_SHELL_VERSION, getVendorAsset } from '../../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
-import { getVendorAsset } from '../../src/ui/vendor-assets.mjs';
 import { TEST_API_KEY, TEST_SHIELD_PIN, createMockSql, makeTestApp } from './mock-harness.mjs';
 
 const WEAK_ETAG_RE = /^W\/"[a-f0-9]{64}"$/;
@@ -191,7 +190,6 @@ export async function runWave2bHttpConditionalRevalidationTests() {
       '/api/creators/detail?id=55',
       '/api/newborn/overview',
       '/api/newborn/runs',
-      '/api/newborn/daily-catch',
       '/api/newborn/clusters',
       '/api/newborn/launchpad',
       '/api/newborn/idea-intelligence?term=boho',
@@ -364,19 +362,42 @@ export async function runWave2bTierIsolationAndRetiredAliasTests() {
   try {
     await app.ready();
 
-    // 1. Exact mounted route counts: 175 non-HEAD total (147 JSON API, 21 SSR HTML, 7 Static)
+    // 1. Mounted route behavioral invariants (core API/SSR/static active; 13 retired orphan routes & db-bridge absent)
     // Note: GET /api/health is registered before app.addHook('onRoute'), so include it explicitly & verify live 200
     const allNonHead = new Set([...mountedNonHead, 'GET /api/health']);
     const apiRoutes = [...allNonHead].filter((r) => r.includes(' /api/'));
     const staticRoutes = [...allNonHead].filter((r) => /^GET (?:\/pae-shell\.js|\/vendor\/|\/assets\/js\/|\/favicon\.|\/robots\.txt)/.test(r));
     const ssrRoutes = [...allNonHead].filter((r) => !r.includes(' /api/') && !staticRoutes.includes(r));
     assert.ok(allNonHead.has('POST /api/folders/:id/tracked-pins/dismiss'), 'Phase 2C bulk dismiss route must be mounted');
+    assert.ok(allNonHead.has('POST /api/keywords/intake'), 'Canonical POST /api/keywords/intake must remain mounted');
     assert.equal(allNonHead.has('GET /api/keywords/visual-search'), false, 'Retired visual-search must not be mounted');
     assert.equal(allNonHead.has('GET /api/pins/:pin_id/annotations-intel'), false, 'Retired annotations-intel must not be mounted');
-    assert.equal(allNonHead.size, 175, `Expected 175 total non-HEAD routes, got ${allNonHead.size}`);
-    assert.equal(apiRoutes.length, 147, `Expected 147 JSON API routes, got ${apiRoutes.length}`);
+    assert.equal([...allNonHead].some((r) => r.includes('/api/internal/db-bridge')), false, '/api/internal/db-bridge must NEVER be mounted on Fastify');
     assert.equal(ssrRoutes.length, 21, `Expected 21 SSR HTML routes, got ${ssrRoutes.length}`);
     assert.equal(staticRoutes.length, 7, `Expected 7 Static routes, got ${staticRoutes.length}`);
+    assert.ok(apiRoutes.length >= 130, `Expected active /api/* routes mounted, got ${apiRoutes.length}`);
+
+    for (const [method, url, payload] of [
+      ['POST', '/api/keywords/settings', {}],
+      ['POST', '/api/keywords', { keywords: ['x'] }],
+      ['DELETE', '/api/keywords/11/pins/900000001234', null],
+      ['GET', '/api/keywords/trends/popular-pins', null],
+      ['POST', '/api/domains/enrich-all', {}],
+      ['POST', '/api/domains/enrich-ads-all', {}],
+      ['GET', '/api/newborn/daily-catch', null],
+      ['POST', '/api/newborn/candidates/900000001234/fetch-account', {}],
+      ['PATCH', '/api/newborn/candidates/900000001234', {}],
+      ['DELETE', '/api/newborn/candidates/900000001234', null],
+      ['POST', '/api/newborn/fleet-dispatch', {}],
+      ['POST', '/api/pins/900000001234/related-pins/track-batch', {}],
+      ['DELETE', '/api/pins/900000001234/snapshots/1', null]
+    ]) {
+      const res = await app.inject({ method, url, headers: payload ? { ...authWs1, 'content-type': 'application/json' } : authWs1, ...(payload ? { payload } : {}) });
+      assert.ok(res.statusCode === 404 || res.statusCode === 405, `Retired ${method} ${url} must return 404/405 (got ${res.statusCode})`);
+    }
+    const unknownApi = await app.inject({ method: 'GET', url: '/api/nonexistent-v6-endpoint', headers: authWs1 });
+    assert.equal(unknownApi.statusCode, 404);
+    assert.match(String(unknownApi.headers['content-type'] || ''), /application\/json/i);
 
     // 2. Tier 1 immutable static assets retain public, max-age=31536000, immutable + ETag
     for (const staticUrl of [

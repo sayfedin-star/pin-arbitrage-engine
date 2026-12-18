@@ -17,7 +17,6 @@ import {
   domainIntelligenceCache, creatorIntelligenceCache,
   invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches
 } from '../lib/cache-registry.mjs';
-import { invalidateKeywordTaxonomyCache } from '../modules/keywords/keyword-taxonomy-service.mjs';
 import { fetchUserResource } from '../core/pinterest/index.mjs';
 import { syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
 import { quickPulseCreator, runFullSweepCreator } from '../modules/creators/creator-harvest-and-archive.mjs';
@@ -51,17 +50,16 @@ function isUnmockedOfflineTestMode(env) {
 
 async function bustAllWorkspaceStudioCaches(workspaceId, pinId = null) {
   const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
-  invalidateWorkspaceCaches(effectiveWid, { scopes: ['watchlist', 'creators', 'domains', 'pins', 'folders', 'pulse', 'search'] });
+  invalidateWorkspaceCaches(effectiveWid, { scopes: ['watchlist', 'creators', 'domains', 'pins', 'folders', 'pulse', 'search', 'taxonomy'] });
   if (pinId) invalidateWorkspaceCaches(effectiveWid, { pinId, scopes: ['pins'] });
   domainIntelligenceCache.invalidateWorkspace(effectiveWid, '');
   creatorIntelligenceCache.invalidateWorkspace(effectiveWid, '');
   invalidateFolderCache(null, effectiveWid);
-  invalidateKeywordTaxonomyCache(effectiveWid);
   await Promise.all([
     Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:`)).catch(() => {}),
     Promise.resolve(invalidateWorkspaceEdgeCache(
       effectiveWid,
-      'pins', 'folders', 'keywords', 'newborn', 'search:autocomplete',
+      'pins', 'folders', 'keywords', 'taxonomy', 'newborn', 'search:autocomplete',
       'watchlist', 'domains', 'domains:leaderboard', 'domains:dossier', 'creators', 'pinarchive'
     )).catch(() => {})
   ]);

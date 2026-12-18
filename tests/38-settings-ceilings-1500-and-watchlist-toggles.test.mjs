@@ -64,6 +64,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
   it('renders 6 empirical ceiling hints & aligned max caps on /settings and clamps fantasy backend targets', () => {
     const html = getSettingsPageHtml();
     assert.ok(Buffer.byteLength(html, 'utf8') < 120 * 1024, '/settings HTML must stay < 120 KiB');
+    assert.ok(html.includes('Default SERP Top N (5–50)') && html.includes('min="5" max="50"') && !html.includes('max="100"'));
 
     // Verify all 6 empirical ceiling helper sub-labels & aligned HTML max attributes
     for (const [id, expectedMax, snippet] of [
@@ -225,6 +226,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     });
 
     const vm = rig.appInstance;
+    assert.equal(vm.deleteWorkspace, undefined, 'Dead deleteWorkspace alias must stay purged');
     assert.equal(vm.form.min_repin_count, 1500);
     assert.equal(vm.form.pin_graph_rules.min_repins, 1500);
     assert.equal(vm.form.watchlist_daily_metrics_enabled, true);
@@ -252,8 +254,10 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
 
     vm.form.watchlist_daily_metrics_enabled = false;
     vm.form.watchlist_full_sweep_enabled = true;
+    vm.form.default_serp_top_n = 100;
     await vm.saveSettings();
     assert.equal(patchLog.length, 1);
+    assert.equal(patchLog[0].default_serp_top_n, 50);
     assert.equal(patchLog[0].watchlist_daily_metrics_enabled, false);
     assert.equal(patchLog[0].watchlist_full_sweep_enabled, true);
     assert.equal(patchLog[0].watchlist_sweep_interval_days, 21);

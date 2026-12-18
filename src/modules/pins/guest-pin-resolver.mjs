@@ -15,18 +15,17 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
-import { extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { extractImageSignature, RESERVED_PINTEREST_PATHS, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { extractCanonicalNumericPinId, globalPidgetsCircuitBreaker, pinterestRequestJson } from '../../core/pinterest/index.mjs';
 
-export const MAX_GUEST_PIDGETS_CREATORS = 25;
+const MAX_GUEST_PIDGETS_CREATORS = 25;
 const SNOWFLAKE_PIN_ID_RE = /^\d{10,30}$/;
 const SEO_URL_PIN_RE = /\/pin\/(\d{10,30})(?:\/|\?|#|$)/;
 const SAFE_CREATOR_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/i;
-const RESERVED_PATHS = new Set(['pin', 'pins', 'search', 'ideas', 'resource', 'resources', 'settings', 'today', 'explore', 'business', 'categories', 'topics', 'v3', 'pidgets', 'users', 'boards', 'api', 'login', 'logout', 'auth', 'oauth', 'account']);
 const MS_PER_DAY = 86_400_000;
 
-export function extractTier1NestedPinId(rawPin) {
+function extractTier1NestedPinId(rawPin) {
   if (!rawPin || typeof rawPin !== 'object') return null;
   const blocked = new Set();
   for (const val of [
@@ -45,7 +44,7 @@ export function extractTier1NestedPinId(rawPin) {
   return null;
 }
 
-export function isGuestE1ItemWithinAgeWindow(rawPin, maxAgeDays = 30, nowMs = Date.now()) {
+function isGuestE1ItemWithinAgeWindow(rawPin, maxAgeDays = 30, nowMs = Date.now()) {
   const cap = Number(maxAgeDays);
   if (!Number.isFinite(cap) || cap <= 0) return true;
   const rawDate = rawPin?.created_at || rawPin?.story_pin_data?.metadata?.pin_created_at || null;
@@ -66,7 +65,7 @@ function getRawItemImageSignature(item) {
 function getRawItemCreatorUsername(item) {
   const rawPin = item?.rawPin || item?.raw_item || item;
   const raw = toSafePrimitiveString(item?.creator_username || rawPin?.pinner?.username || rawPin?.creator?.username || rawPin?.native_creator?.username || '').replace(/^@+/, '').trim().toLowerCase();
-  return (!raw || raw.includes('..') || RESERVED_PATHS.has(raw) || !SAFE_CREATOR_RE.test(raw)) ? null : raw;
+  return (!raw || raw.includes('..') || RESERVED_PINTEREST_PATHS.has(raw) || !SAFE_CREATOR_RE.test(raw)) ? null : raw;
 }
 
 function buildAuthSigDictFromResults(rawAuthResults = []) {
@@ -136,7 +135,7 @@ async function lookupTier2Signatures(sql, pendingEntries, { workspaceId = null, 
         FROM keyword_popular_pins_history kpph
         WHERE kpph.image_signature = ANY(${remaining}::text[]) AND kpph.resolved_pin_id IS NOT NULL
         ORDER BY kpph.image_signature ASC, kpph.recorded_date DESC;
-      `.catch(() => []);
+      `;
       for (const r of (Array.isArray(popRows) ? popRows : [])) {
         const sig = String(r?.image_signature || '').toLowerCase();
         const pid = String(r?.pin_id || '').trim();

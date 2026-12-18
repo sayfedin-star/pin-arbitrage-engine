@@ -16,18 +16,17 @@ import {
 } from '../../core/pinterest/pins.mjs';
 import {
   CircuitBreakerOpenError,
-  globalPidgetsCircuitBreaker
+  globalPidgetsCircuitBreaker,
+  extractPwsInitialProps
 } from '../../core/pinterest/index.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
-import { extractPwsInitialProps } from './cookie-router.mjs';
-import {
-  extractUsernameFromProfileUrl,
-  formatPinterestBoardUrl,
-  normalizeSurfaceCandidatePin
-} from './surface-normalizers.mjs';
+import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
+import { extractUsernameFromProfileUrl } from './surface-normalizers-helpers.mjs';
+import { normalizeSurfaceCandidatePin } from './surface-normalizers.mjs';
 
 /**
  * 50x Batch Pre-Triage via `widgets.pinterest.com/v3/pidgets/pins/info/` (STRICT ZERO-COOKIE,
@@ -171,9 +170,9 @@ export async function pretriageCandidatesWithPidgets(
           is_repin: Boolean((originPinId && originPinId !== pid) || (nativeCreatorUsername && pinnerUsername && nativeCreatorUsername !== pinnerUsername)),
           board_id: safeString(p.board?.id || '') || null,
           board_name: decodeHtmlEntities(safeString(p.board?.name || '')) || null,
-          board_url: formatPinterestBoardUrl(p.board?.url || ''),
+          board_url: formatPinterestBoardUrl(p.board?.url || '') || null,
           pin_board_name: decodeHtmlEntities(safeString(p.board?.name || '')) || null,
-          pin_board_url: formatPinterestBoardUrl(p.board?.url || ''),
+          pin_board_url: formatPinterestBoardUrl(p.board?.url || '') || null,
           board_pin_count: p.board?.pin_count !== undefined && p.board?.pin_count !== null ? parseCleanMetric(p.board.pin_count, null, { preserveCeiling: true, cap: 0 }) : null,
           board_follower_count: p.board?.follower_count !== undefined && p.board?.follower_count !== null ? parseCleanMetric(p.board.follower_count, null, { preserveCeiling: true, cap: 0 }) : null,
           save_count: saveCount,
@@ -272,8 +271,8 @@ export async function hydratePinZeroCookie(
         if (Number.isFinite(trueCreatedMs)) {
           normalized.created_at_pinterest = new Date(trueCreatedMs).toISOString();
           normalized.age_days = Math.max(0.05, Math.round(((nowMs - trueCreatedMs) / 86_400_000) * 10) / 10);
-          normalized.root_pin_id = rootTargetId;
-          normalized.canonical_pin_id = rootTargetId;
+          normalized.root_pin_id = resolveNonSelfRootPinId(rootTargetId, cleanId);
+          normalized.canonical_pin_id = resolveNonSelfRootPinId(rootTargetId, cleanId);
           normalized.root_age_verified = true;
           normalized.is_repin = true;
 
@@ -330,11 +329,11 @@ export async function hydratePinZeroCookie(
       normalized.age_days = null;
       normalized.repin_root_unverified = true;
     } else {
-      normalized.root_pin_id = cleanId;
+      normalized.root_pin_id = resolveNonSelfRootPinId(normalized.root_pin_id, cleanId);
       normalized.root_age_verified = Boolean(normalized.created_at_pinterest);
     }
   } else {
-    normalized.root_pin_id = cleanId;
+    normalized.root_pin_id = resolveNonSelfRootPinId(normalized.root_pin_id, cleanId);
     normalized.root_age_verified = Boolean(normalized.created_at_pinterest);
     normalized.repin_root_unverified = false;
   }

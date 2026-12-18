@@ -7,37 +7,31 @@
 
 import assert from 'node:assert/strict';
 import { clampSerpQuota, resolveEffectiveSerpQuota } from '../../src/modules/keywords/settings.mjs';
-import { calculateMedian, extractPinTitle, calculateKeywordIntelligenceSummary } from '../../src/modules/keywords/analytics.mjs';
-import { computeVacuumOpportunityScore } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
+import { extractPinTitle, calculateKeywordIntelligenceSummary } from '../../src/modules/keywords/analytics.mjs';
 import { calculateFolderCrossover } from '../../src/modules/keywords/folders-crossover.mjs';
 import { buildFolderCrossoverMatrix } from '../../src/modules/keywords/folders-crossover-builders.mjs';
 import { invalidateFolderCache } from '../../src/lib/cache-registry.mjs';
 import { normalizeFolderMetadata, cleanExternalDomain, isLinklessVacuumDomain, extractAuthenticRowGains } from '../../src/modules/keywords/folders-crossover-helpers.mjs';
-import { isAliveFolderCreatorRow, getPruningCandidates } from '../../src/modules/keywords/folders-crud.mjs';
-import { PINTEREST_FANOUT_CONCURRENCY, clearInterestVolumeCaches, normalizeTrendCountry } from '../../src/modules/keywords/trends-service.mjs';
+import { pruneFolderPins } from '../../src/modules/keywords/folders-crud.mjs';
+import { clearInterestVolumeCachesForTest } from '../../src/modules/keywords/trends-interest.mjs';
+import { normalizeTrendCountry } from '../../src/modules/keywords/trends-service.mjs';
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
 import { fetchLiveRelatedPinsPageOnePreview } from '../../src/modules/related-pins/live-preview.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { runKeywordFleetConsolidate } from '../../scripts/keyword-fleet.mjs';
 import { bulkCreateClusterSeedsService } from '../../src/modules/related-pins/seed-writer.mjs';
-import { listCampaignTrackedPins, addCampaignTrackedPins } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary, addCampaignTrackedPins } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { addCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import {
-  AUTOCOMPLETE_MIN_CHARS,
-  AUTOCOMPLETE_MAX_QUERY_LEN,
   normalizeAutocompleteQuery,
-  resolveKeywordUrl,
-  resolveCreatorUrl,
-  parseRequestedTypes,
   searchMultiEntityAutocomplete
 } from '../../src/modules/search/autocomplete-service.mjs';
 import {
-  BATCH_GLOBAL_SAVES_MAX_KEYS,
-  _resetBatchGlobalSavesRateLimit,
-  _getBatchGlobalSavesRateStoreStats,
+  _resetBatchGlobalSavesRateLimitForTest,
+  _getBatchGlobalSavesRateStoreStatsForTest,
   verifySameOriginBrowserOrApiRequest,
   enforceBatchGlobalSavesRateLimit
-} from '../../src/routes/urls-global-saves.mjs';
+} from '../../src/routes/urls-global-saves-guards.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export const TWO_WS = [
@@ -54,7 +48,7 @@ export async function withApp(opts, fn) {
 
 export function runKeywordQuotasAndAnalyticsTests() {
   assert.deepEqual([clampSerpQuota(5000), clampSerpQuota(3), resolveEffectiveSerpQuota({ keywordTargetPins: 100, appSettings: { serp_pin_quota: 50 } })], [2000, 5, 100]);
-  assert.deepEqual([calculateMedian([10, 40, 20]), extractPinTitle({ title: 'Crispy Air Fryer Potatoes' })], [20, 'Crispy Air Fryer Potatoes']);
+  assert.equal(extractPinTitle({ title: 'Crispy Air Fryer Potatoes' }), 'Crispy Air Fryer Potatoes');
 
   // NULL save_count must NEVER coerce to 0 and falsely pass low-saves opportunity criteria
   const nullSummary = calculateKeywordIntelligenceSummary([
@@ -67,10 +61,7 @@ export function runKeywordQuotasAndAnalyticsTests() {
   // Trend country allowlist prevents query parameter injection
   assert.deepEqual([normalizeTrendCountry('us'), normalizeTrendCountry('US&days=99999'), normalizeTrendCountry('../etc')], ['US', null, null]);
 
-  const vacScore = computeVacuumOpportunityScore({ displaced_count: 6, displaced_top10_count: 3, avg_velocity: 18, linkless_ratio: 0.5 });
-  assert.ok(Number.isFinite(vacScore) && vacScore >= 0);
-  assert.ok(PINTEREST_FANOUT_CONCURRENCY >= 1);
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
 }
 
 export async function runTypeaheadAndVisualLensCacheTests() {
@@ -112,7 +103,6 @@ export async function runFolderCrossoverAccountingParityTests() {
   const safeNum = (v, fb = 0) => (Number.isFinite(Number(v)) ? Number(v) : fb);
   const gains = extractAuthenticRowGains({ delta_saves_24h: 35, gains_3d: 95, gains_5d: 140, gains_7d: 210, gains_10d: 260, gains_15d: 320 }, safeNum);
   assert.deepEqual([gains.gains_24h, gains.gains_3d, gains.gains_7d], [35, 95, 210]);
-  assert.deepEqual([isAliveFolderCreatorRow({ monthly_reach: 12000, profile_views: 50000 }), isAliveFolderCreatorRow({ monthly_reach: 0, profile_views: 0, is_synced: true })], [true, false]);
 
   const emptySql = createMockSql(() => []);
   const pinRows = [
@@ -160,8 +150,14 @@ export async function runFolderCrossoverAccountingParityTests() {
   assert.deepEqual([ws1Fetches, ws2Fetches], [1, 2]);
   invalidateFolderCache(8813, 1); invalidateFolderCache(8813, 2);
 
-  const pruneSql = createMockSql(() => [{ keyword_id: 101, pin_id: '999888777666555', save_count: 1, is_displaced: true }]);
-  assert.equal((await getPruningCandidates(pruneSql, 10, { scope: 'displaced', maxSaves: 5 })).length, 1);
+  const pruneSql = createMockSql((q) => {
+    if (/FROM keyword_folders\b/i.test(q)) return [{ id: 10, workspace_id: 1, name: 'F10', metadata: {} }];
+    return [{ keyword_id: 101, kw_ids: [101], pin_id: '999888777666555', daily_save_velocity: 0, is_displaced: true }];
+  });
+  const dryRes = await pruneFolderPins(pruneSql, 10, {
+    dry_run: true, scope: 'displaced', min_days_tracked: 3, max_daily_save_velocity: 0, min_pin_age_days: 30
+  }, { workspaceId: 1 });
+  assert.deepEqual([dryRes.pins_affected, dryRes.daily_pidgets_calls_saved], [1, 1]);
 }
 
 export async function runCampaignTrackingWorkspaceIsolationTests() {
@@ -174,7 +170,7 @@ export async function runCampaignTrackingWorkspaceIsolationTests() {
     return [];
   });
   assert.equal((await addCampaignTrackedPins(sql, { folderId: 10, workspaceId: 2, pinIds: ['123456789012345'], sourceType: 'newborn' })).added, 1);
-  assert.equal((await listCampaignTrackedPins(sql, { folderId: 10, workspaceId: 2 })).length, 1);
+  assert.equal((await getCampaignTrackedPinsSummary(sql, { folderId: 10, workspaceId: 2 })).items.length, 1);
   assert.equal((await addCampaignPinGraphSeeds(sql, { folderId: 10, workspaceId: 2, pinIds: ['123456789012345'] })).added, 1);
   const seedInsert = sql.calls.find((c) => c.sql.includes('INSERT INTO campaign_pin_graph_seeds'));
   assert.ok(seedInsert && seedInsert.values.includes(10) && seedInsert.values.includes(2), 'Must bind folderId=10 and workspaceId=2');
@@ -280,25 +276,29 @@ export async function runClusterSeedWorkspaceIsolationTests() {
 }
 
 export async function runMultiEntityAutocompleteTests() {
-  assert.ok(AUTOCOMPLETE_MIN_CHARS >= 1);
-  assert.ok(AUTOCOMPLETE_MAX_QUERY_LEN >= 64);
   assert.equal(normalizeAutocompleteQuery('  Chicken Dinner  ').lower, 'chicken dinner');
-  assert.match(resolveKeywordUrl({ keyword: 'chicken dinner' }), /\/keywords\/chicken-dinner/);
-  assert.match(resolveCreatorUrl('@chef_test'), /chef_test/);
-  assert.ok(parseRequestedTypes('keywords,folders').has('folders'));
+  assert.ok(normalizeAutocompleteQuery('x'.repeat(200)).raw.length >= 64);
 
-  const sql = createMockSql((q) => (
-    q.includes('FROM keyword_folders kf')
+  const sql = createMockSql((q) => {
+    if (q.includes('FROM tracked_keywords tk')) {
+      return [{ id: 9, keyword: 'chicken dinner', search_volume: 1000, folder_id: 5 }];
+    }
+    if (q.includes('FROM competitor_profiles')) {
+      return [{ id: 3, username: '@chef_test', display_name: 'Chef Test', monthly_reach: 1000, follower_count: 100 }];
+    }
+    return q.includes('FROM keyword_folders kf')
       ? [{ id: 5, name: 'Chicken Dinner', color: '#E11D48', icon: 'folder', keyword_count: 3 }]
-      : []
-  ));
-  const out = await searchMultiEntityAutocomplete(sql, { query: 'chicken', types: 'folders', workspaceId: 1 });
+      : [];
+  });
+  const out = await searchMultiEntityAutocomplete(sql, { query: 'chicken', types: 'keywords,folders,creators', workspaceId: 1 });
+  assert.match(out.entities.keywords[0]?.url || '', /\/keywords\/chicken-dinner/);
+  assert.match(out.entities.creators[0]?.url || '', /chef_test/);
   assert.deepEqual([out.entities.folders.length, out.entities.folders[0].type, out.counts.folders, out.results], [1, 'folder', 1, undefined]);
 }
 
 export function runBatchGlobalSavesRateLimitTests() {
-  assert.ok(BATCH_GLOBAL_SAVES_MAX_KEYS >= 20);
-  _resetBatchGlobalSavesRateLimit();
+  assert.ok(_getBatchGlobalSavesRateStoreStatsForTest().maxKeys >= 20);
+  _resetBatchGlobalSavesRateLimitForTest();
 
   const apiUrl = 'https://app.hymum.com/api/urls/batch-global-saves';
   assert.equal(verifySameOriginBrowserOrApiRequest({ url: apiUrl, headers: new Headers({ 'x-api-key': 'forged-key' }) }, { API_SECRET_KEY: 'real-secret' }).allowed, false);
@@ -337,6 +337,6 @@ export function runBatchGlobalSavesRateLimitTests() {
     now + 30, 3, 50
   );
   assert.equal(socketBlocked.limited, true, 'Socket remoteAddress fallback must ignore spoofed headers');
-  assert.ok(_getBatchGlobalSavesRateStoreStats().size >= 2);
-  _resetBatchGlobalSavesRateLimit();
+  assert.ok(_getBatchGlobalSavesRateStoreStatsForTest().size >= 2);
+  _resetBatchGlobalSavesRateLimitForTest();
 }

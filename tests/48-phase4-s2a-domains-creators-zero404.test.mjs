@@ -11,9 +11,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { buildDomainAggregationCtes } from '../src/modules/domains/rollup-sql-builders.mjs';
 import {
-  buildDomainAggregationCtes,
-  listDomainsIntelligence,
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
 } from '../src/modules/domains/rollup-leaderboard-service.mjs';
@@ -24,7 +23,6 @@ import {
   queryDomainsWithDossierSet
 } from '../src/modules/domains/enrichment-scope-sql.mjs';
 import {
-  queryAllowedDomainSet,
   queryIsDomainAllowedInWorkspace
 } from '../src/routes/domains-helpers.mjs';
 import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
@@ -94,9 +92,8 @@ describe('48.1 Discovery-Only Domain Intelligence, Stale Rollup Pruning & URL No
       }
     }
 
-    // 4. domains-helpers allowlist + membership probe (0 competitor_board_pins, retains watchlist & pinned domains)
+    // 4. domains-helpers membership probe (0 competitor_board_pins, retains watchlist & pinned domains)
     const allowSql = createMockSql(() => [{ allowed: true }]);
-    await queryAllowedDomainSet(allowSql, 2);
     await queryIsDomainAllowedInWorkspace(allowSql, 2, 'https://www.AthleticLift.com/plans?ref=1');
     for (const call of allowSql.calls) {
       assert.equal(/\bcompetitor_board_pins\b/i.test(call.sql), false, 'domains-helpers must exclude competitor_board_pins');
@@ -130,10 +127,7 @@ describe('48.1 Discovery-Only Domain Intelligence, Stale Rollup Pruning & URL No
     assert.equal(fastRes.domains[0].domain, 'athleticlift.com');
     assert.equal(fastRes.domains[0].total_pins, 0);
     assert.match(fastSql.calls[0].sql, /UNION ALL[\s\S]*0::int AS total_pins[\s\S]*workspace_watchlist ww/i);
-
-    const liveSql = createMockSql(() => []);
-    await listDomainsIntelligence(liveSql, { workspaceId: 2, limit: 25 });
-    assert.equal(liveSql.calls.some((c) => /\bcompetitor_board_pins\b/i.test(c.sql)), false);
+    assert.equal(fastSql.calls.some((c) => /\bcompetitor_board_pins\b/i.test(c.sql)), false);
   });
 
   it('normalizes full URLs on GET /api/domains/dossier, returns 200 for watchlisted 0-pin domains, 404 for un-watchlisted, and 404 on retired /api/domains/blueprint', async () => {
@@ -298,8 +292,8 @@ describe('48.3 Creator Studio Total Catalog Saves & Repins KPIs + Zero-404 APIs'
     assert.equal(fListed.find((c) => c.username === 'c_two').has_domain_dossier, false);
 
     const fDisc = await listFolderCreatorsWithDiscovery(listSql, 5, { workspaceId: 2 });
-    assert.equal(fDisc.all_creators.find((c) => c.username === 'c_one').has_domain_dossier, true);
-    assert.equal(fDisc.all_creators.find((c) => c.username === 'c_two').has_domain_dossier, false);
+    assert.equal(fDisc.creators.find((c) => c.username === 'c_one').has_domain_dossier, true);
+    assert.equal(fDisc.creators.find((c) => c.username === 'c_two').has_domain_dossier, false);
 
     const topUrls = await getTopDestinationUrls(listSql, 1, { workspaceId: 2 });
     assert.equal(topUrls.urls.find((u) => u.domain === 'athleticlift.com').has_domain_dossier, false);

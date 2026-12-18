@@ -13,7 +13,7 @@ const MAX_CACHE_ENTRIES = 512;
 const MAX_CACHE_BYTES = 64 * 1024 * 1024; // 64 MiB hard LRU byte cap
 const WS_PREFIX_RE = /^ws:([1-9]\d*):(.*)$/;
 
-export function mapEdgePrefixToRegistryScopes(prefix) {
+function mapEdgePrefixToRegistryScopes(prefix) {
   const clean = String(prefix || '').replace(/^ws:\d+:/, '').trim().toLowerCase();
   if (!clean) return null;
   if (clean.startsWith('workspaces:settings') || clean === 'workspace_settings' || clean.startsWith('workspace_settings:') || clean === 'settings' || clean.startsWith('settings:')) {

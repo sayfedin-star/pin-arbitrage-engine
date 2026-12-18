@@ -66,7 +66,7 @@ export function runBoundedPaginationTests() {
       title: `SERP Pin ${i + 1}`
     }))
   };
-  kw.rebuildPinCaches();
+  kw._recomputePinScopes();
 
   for (const [rawSize, expected] of [
     [10, 10], ['10', 10], [25, 25], [50, 50],
@@ -105,7 +105,7 @@ export function runUncappedTagsAndDominanceTests() {
   }));
 
   kw.selectedKeywordDetails = { current_pins: pins };
-  kw.rebuildPinCaches();
+  kw._recomputePinScopes();
 
   const firstCached = kw.allCombinedPins[0];
   assert.equal(Object.isFrozen(firstCached), true, 'Cached pin record must be shallow-frozen');
@@ -252,20 +252,11 @@ export async function runStrictFreezeAndOptimisticUpdateTests() {
   await kw.hydratePinUrlGlobalSaves('https://soup.example/a', '900111222333');
   assert.equal(rawPin.url_global_saves, 4567, 'Unfrozen activeInspectorPin must retain in-place update for isolated unit tests');
 
-  // 4. Watchlist toggle & newborn stage track on FROZEN + UNFROZEN rows
+  // 4. Newborn stage track on FROZEN + UNFROZEN rows (dead toggleNewbornWatchlist purged)
+  assert.equal(kw.toggleNewbornWatchlist, undefined);
   const frozenNbBefore = kw.newbornPins[0];
-  await kw.toggleNewbornWatchlist(frozenNbBefore);
-  assert.equal(frozenNbBefore.is_watchlisted, false);
-  assert.equal(kw.newbornPins[0].is_watchlisted, true);
-  assert.equal(Object.isFrozen(kw.newbornPins), true);
-  assert.equal(Object.isFrozen(kw.newbornPins[0]), true);
-
-  const rawNb = { pin_id: '900111222555', title: 'Fresh Soup Pin', is_watchlisted: true };
-  await kw.toggleNewbornWatchlist(rawNb);
-  assert.equal(rawNb.is_watchlisted, false, 'Unfrozen newborn row passed directly must mutate in-place');
-  assert.equal(kw.newbornPins[0].is_watchlisted, false);
-
-  await kw.trackNewbornPin(kw.newbornPins[0]);
+  assert.equal(Object.isFrozen(frozenNbBefore), true);
+  await kw.trackNewbornPin(frozenNbBefore);
   assert.equal(kw.newbornPins[0].stage, 'watchlist');
   assert.equal(Object.isFrozen(kw.newbornPins[0]), true);
 }

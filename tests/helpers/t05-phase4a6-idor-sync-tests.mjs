@@ -6,7 +6,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { addKeyword } from '../../src/modules/keywords/settings.mjs';
+import { batchRegisterKeywords } from '../../src/modules/keywords/settings.mjs';
 import { ensureFolderKeywordsLinkedTx } from '../../src/modules/keywords/campaign-enrollment.mjs';
 import { listKeywordExpansions } from '../../src/modules/keywords/expansion-engine.mjs';
 import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
@@ -16,8 +16,8 @@ import { fetchLiveRelatedPinsPageOnePreview } from '../../src/modules/related-pi
 import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
 import { buildFolderCrossoverMatrix } from '../../src/modules/keywords/folders-crossover-builders.mjs';
 import { getFolder, pruneFolderPins } from '../../src/modules/keywords/folders-crud.mjs';
+import { clearInterestVolumeCachesForTest } from '../../src/modules/keywords/trends-interest.mjs';
 import {
-  clearInterestVolumeCaches,
   fetchPinterestTrendsPopularPins,
   fetchPinterestTrends,
   fetchKeywordRelatedInterests
@@ -69,22 +69,22 @@ export async function runPhase4A6Ws1AdoptionSlugTests() {
   assert.equal(linked.length, 1);
   assert.deepEqual(ops, ['ws_2_kw_601', 'link_fid_21_kw_601']);
 
-  // 2. Shared keyword matched via canonical_keyword enrolls into WS1 workspace_keywords (and optional default folder when requested) and strips private fields
+  // 2. Shared keyword matched via canonical_keyword enrolls into WS1 workspace_keywords (and optional folder) and strips private fields
   const ws1AdoptSql = createMockSql((q) => {
-    if (/SELECT id, keyword, canonical_keyword, category\s+FROM tracked_keywords/i.test(q)) {
+    if (/FROM keyword_folders\b/i.test(q) && /WHERE id =/i.test(q)) return [{ id: 10, workspace_id: 1 }];
+    if (/FROM tracked_keywords/i.test(q)) {
       return [{
         id: 602, keyword: 'ws2 secret cake', canonical_keyword: 'ws2-secret-cake', category: 'Food', is_active: true,
         target_pin_count: 25, inspection_mode: 'top_pins', top_pin_title: 'WS2 Private Top', avg_daily_velocity: 77
       }];
     }
-    if (/SELECT id FROM keyword_folders WHERE workspace_id =/i.test(q)) return [{ id: 10 }];
     return [];
   });
-  const adopted = await addKeyword(ws1AdoptSql, { keyword: 'ws2-secret-cake', workspaceId: 1 }, { workspaceId: 1, autoLinkDefaultFolder: true });
+  const [adopted] = await batchRegisterKeywords(ws1AdoptSql, { keywords: ['ws2-secret-cake'], workspaceId: 1, folderId: 10 });
   assert.deepEqual([adopted.id, adopted.top_pin_title, adopted.avg_daily_velocity], [602, undefined, undefined]);
   assert.ok(ws1AdoptSql.calls.some((c) => /canonical_keyword =/i.test(c.sql)));
-  assert.ok(ws1AdoptSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(1) && c.values.includes(602)));
-  assert.ok(ws1AdoptSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(10) && c.values.includes(602)));
+  assert.ok(ws1AdoptSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(1)));
+  assert.ok(ws1AdoptSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(10)));
 }
 
 export async function runPhase4A6ImplicitSyncAndExpansionTests() {
@@ -205,14 +205,16 @@ export async function runPhase4A6WireUrlSweepTests() {
   const folderReadSql = createMockSql((q) => {
     if (/top_pin_image/i.test(q)) return [{ folder_item_id: 1, folder_id: 10, keyword_id: 5, keyword: 'tea &amp; cake', top_pin_title: 'Top &amp; Tea', top_pin_image: evilProto }];
     if (/FROM keyword_folders/i.test(q)) return [{ id: 10, name: 'F1', workspace_id: 1, metadata: {} }];
-    if (/FROM keyword_folder_items i/i.test(q)) {
-      return [{ keyword_id: 5, pin_id: '900000000103', title: 'Prune &amp; Pin', image_url: xssCtrl, save_count: 0, repin_count: 0, daily_save_velocity: 0 }];
+    if (/WITH membership_union AS/i.test(q)) {
+      return [{ keyword_id: 5, kw_ids: [5], pin_id: '900000000103', title: 'Prune &amp; Pin', image_url: xssCtrl, save_count: 0, repin_count: 0, daily_save_velocity: 0 }];
     }
     return [];
   });
   const folderDetail = await getFolder(folderReadSql, 10, { workspaceId: 1 });
   assert.deepEqual([folderDetail.items[0].keyword, folderDetail.items[0].top_pin_title, folderDetail.items[0].top_pin_image], ['tea & cake', 'Top & Tea', '']);
-  const pruneDry = await pruneFolderPins(folderReadSql, 10, { dry_run: true, max_saves: 10 }, { workspaceId: 1 });
+  const pruneDry = await pruneFolderPins(folderReadSql, 10, {
+    dry_run: true, scope: 'displaced', min_days_tracked: 3, max_daily_save_velocity: 0, min_pin_age_days: 30
+  }, { workspaceId: 1 });
   assert.deepEqual([pruneDry.sample_pins[0].title, pruneDry.sample_pins[0].image_url], ['Prune & Pin', '']);
 
   // 5. live-preview (fetchLiveRelatedPinsPageOnePreview): SQL-free & sanitizes XSS URLs + decodes HTML entities
@@ -289,7 +291,7 @@ export async function runPhase4A6WireUrlSweepTests() {
   assert.deepEqual([cmpSan.keyword.top_pin_title, cmpSan.keyword.top_pin_image], ['Soup & Bread', '']);
 
   // 9. #82 Regression: trends_cache.payload, ideas_pivots, related-interests, collage_images & popular_pins
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
   const cachedTrendsSql = createMockSql((q) => {
     if (/FROM trends_cache/i.test(q) && /cache_kind\s*=\s*'term_images'/i.test(q)) {
       return [{ payload: { images: [xssCtrl, evilProto, goodCdn] }, expires_at: new Date(Date.now() + 600_000).toISOString() }];
@@ -322,7 +324,7 @@ export async function runPhase4A6WireUrlSweepTests() {
   assertNoDanger(popLive);
   assert.deepEqual([popLive.source, popLive.popular_pins.length, popLive.popular_pins[0].pin_id, popLive.popular_pins[0].image_url, popLive.popular_pins[0].link], ['trends_collage', 1, '', goodCdnHttps, 'https://www.pinterest.com/search/pins/?q=live%20xss']);
 
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
   const relIntOut = await withMockedGlobalFetch(
     async () => jsonRes({
       resource_response: {

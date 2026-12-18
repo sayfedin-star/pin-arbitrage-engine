@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 
 import { buildWorkspacePinAdmissionAnchorsCteSql, buildWorkspaceDailyVelocityLateralSql } from '../src/modules/workspaces/workspace-velocity-sql.mjs';
 import { creatorHasFullSweepModeSql, buildCreatorPinVelocityGateCtesSql } from '../src/modules/creators/creator-velocity-anchor-sql.mjs';
-import { buildDomainWorkspaceVelocityAnchorsFrag, buildWorkspaceDeltaMetricExprSql, sqlFrag } from '../src/modules/domains/rollup-workspace-scope.mjs';
+import { buildDomainWorkspaceVelocityAnchorsFrag } from '../src/modules/domains/rollup-workspace-scope.mjs';
 import { fetchUniversalPinDossier } from '../src/modules/pins/dossier-reader.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
 import { buildPinIngestVelocityCtesSql } from '../src/modules/pins/repository-daily-metrics.mjs';
@@ -195,8 +195,6 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     assert.match(gateText, /\[1\], 0\) >= \$[\s\S]*\[2\], 0\) >= \$[\s\S]*AS has_save_ceiling[\s\S]*AS has_repin_ceiling/i);
     const ingestText = buildPinIngestVelocityCtesSql(sql, []).text;
     assert.match(ingestText, /eb\.save_count >= 10000001 OR eb\.prev_save_count >= 10000001[\s\S]*eb\.safe_repin_count >= 10000001 OR eb\.prev_repin_count >= 10000001/i);
-    const domDeltaText = buildWorkspaceDeltaMetricExprSql(sqlFrag`scoped.anchor_ts`, sqlFrag`ump.gains_7d`, 7).strings.join('');
-    assert.match(domDeltaText, /ump\.save_count, 0\) >= 10000001[\s\S]*ump\.save_count - COALESCE\([\s\S]*>= 10000001/i);
   });
 
   it('3. enforces Personal Watchlist Isolation Locks 1-5 (Campaign Full Sweep, add_to_watchlist defaults, Related Track 400, cross-WS dead prune & folder-scoped dismiss)', async () => {
@@ -311,18 +309,18 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     assert.equal(pruneSql.calls.some((c) => /^\s*DELETE\s+FROM/i.test(c.sql)), false, 'Lock 4: Protected dead creator must execute 0 DELETEs');
     assert.ok(pruneSql.calls.some((c) => /UPDATE competitor_profiles[\s\S]*profile_status/i.test(c.sql)));
 
-    // Lock 5: removeCampaignTrackedPin deactivates campaign_tracked_pins + appends dismissed_folder_ids WITHOUT global stage='discarded'
+    // Lock 5: removeCampaignTrackedPin deactivates campaign_tracked_pins + records campaign_dismissed_pins WITHOUT global stage='discarded'
     const dismissSql = createMockSql((q) => {
       if (/FROM keyword_folders/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Fall' }];
       if (/UPDATE campaign_tracked_pins/i.test(q)) return [{ pin_id: '100000000000099', source_type: 'newborn' }];
-      if (/UPDATE workspace_newborn_pins/i.test(q)) return [{ pin_id: '100000000000099' }];
+      if (/UPDATE workspace_newborn_pins|INSERT INTO (?:public\.)?campaign_dismissed_pins/i.test(q)) return [{ pin_id: '100000000000099' }];
       return [];
     });
     const dismissRes = await removeCampaignTrackedPin(dismissSql, { folderId: 7, workspaceId: 1, pinId: '100000000000099' });
     assert.deepEqual([dismissRes.removed, dismissRes.folder_scoped_dismiss, dismissRes.discarded_newborn, dismissRes.dismissed_folder_id], [1, true, false, 7]);
     const dismissAllSql = dismissSql.calls.map((c) => c.sql).join('\n');
     assert.match(dismissAllSql, /UPDATE campaign_tracked_pins[\s\S]*SET is_active = FALSE/i);
-    assert.match(dismissAllSql, /UPDATE workspace_newborn_pins[\s\S]*dismissed_folder_ids/i);
+    assert.match(dismissAllSql, /INSERT INTO (?:public\.)?campaign_dismissed_pins/i);
     assert.equal(/\bstage\s*=\s*'discarded'/i.test(dismissAllSql), false, 'Lock 5: Must never globally set stage = discarded');
     assert.equal(/workspace_watchlist/i.test(dismissAllSql), false, 'Lock 5: Must never touch workspace_watchlist');
   });

@@ -7,6 +7,7 @@
  * `workspace_settings.watchlist_sweep_interval_days`.
  */
 
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { syncCompetitorProfile } from '../../src/modules/creators/competitors-crud.mjs';
 import { syncFullCreatorCatalog } from '../../src/modules/creators/creator-harvest-and-archive.mjs';
 import { Semaphore } from '../../src/utils.mjs';
@@ -70,7 +71,7 @@ export async function runPhase1BWatchlistFullSweep(
   const errors = [];
 
   const fullSem = new Semaphore(Math.min(3, Math.max(1, dueAccounts.length)));
-  await Promise.allSettled(dueAccounts.map(({ acc, cleanUser, dueEntries }, idx) => fullSem.run(async () => {
+  const settled = await Promise.allSettled(dueAccounts.map(({ acc, cleanUser, dueEntries }, idx) => fullSem.run(async () => {
     if (signal?.aborted) return;
     const primaryWorkspaceId = workspaceId ?? dueEntries[0]?.workspace_id ?? null;
 
@@ -87,6 +88,7 @@ export async function runPhase1BWatchlistFullSweep(
           return;
         }
       } catch (pErr) {
+        if (isFatalPgSqlError(pErr)) throw pErr;
         console.warn(`[!] [Phase 1B] Profile check warning for ${creatorLabel}:`, redactSecrets(pErr?.message || String(pErr)));
       }
     }
@@ -131,6 +133,7 @@ export async function runPhase1BWatchlistFullSweep(
         errors.push(...catalogRes.errors.map((e) => redactSecrets(typeof e === 'string' ? e : (e?.message || JSON.stringify(e)))));
       }
     } catch (catErr) {
+      if (isFatalPgSqlError(catErr)) throw catErr;
       const safeErr = redactSecrets(catErr?.message || String(catErr));
       console.warn(`[!] [Phase 1B] Full sweep error for ${creatorLabel}:`, safeErr);
       errors.push(safeErr);
@@ -141,9 +144,12 @@ export async function runPhase1BWatchlistFullSweep(
       SET updated_at = NOW()
       WHERE id = ${acc.id};
     `.catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
       console.warn(`[!] [Phase 1B] Failed updating timestamp for ${creatorLabel}:`, redactSecrets(err?.message || String(err)));
     });
   })));
+  const firstFatal = settled.find((s) => s.status === 'rejected' && isFatalPgSqlError(s.reason));
+  if (firstFatal) throw firstFatal.reason;
 
   return {
     eligibleCount: dueAccounts.length,

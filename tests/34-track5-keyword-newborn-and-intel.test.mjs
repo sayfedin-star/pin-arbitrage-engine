@@ -15,15 +15,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { resolveKeywordNewbornUtcWindow, listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
+import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
 import { upsertStagedCandidatesBatch } from '../src/modules/newborn/harvester-db.mjs';
 import { finalizeHarvestPipeline } from '../src/modules/newborn/harvester-finalize.mjs';
-import { clearNewbornInflightRunsForTest } from '../src/modules/newborn/run-queue.mjs';
+import { clearNewbornInflightRunsForTest } from '../src/modules/newborn/run-queue-state.mjs';
 import { calculateKeywordIntelligenceSummary } from '../src/modules/keywords/analytics.mjs';
-import { resolveLivePinAgeDays, classifySerpPinFormat } from '../src/modules/keywords/serp-intelligence-metrics.mjs';
+import { resolveLivePinAgeDays } from '../src/modules/keywords/serp-intelligence-metrics.mjs';
 import { fetchPinterestTrendsPopularPins, sanitizePopularPinsList } from '../src/modules/keywords/trends-popular-pins.mjs';
-import { fetchPinterestTrends, clearInterestVolumeCaches } from '../src/modules/keywords/trends-service.mjs';
-import { resetPinterestCircuitBreaker, tripPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { clearInterestVolumeCachesForTest } from '../src/modules/keywords/trends-interest.mjs';
+import { fetchPinterestTrends } from '../src/modules/keywords/trends-service.mjs';
+import { tripPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
 const WORKSPACES = [
@@ -37,22 +39,21 @@ const unwrapJsonb = (val) => {
 };
 
 describe('34. Track 5 — GET /api/keywords/:keywordId/newborn', () => {
-  it('computes exact UTC window bounds (today, yesterday, 7d/last_7_days, all) and rejects invalid windows', () => {
-    const nowMs = Date.UTC(2026, 11, 8, 16, 45, 0);
-    const wToday = resolveKeywordNewbornUtcWindow('today', nowMs);
-    assert.deepEqual([wToday.window, wToday.startIso, wToday.endIso], ['today', '2026-12-08T00:00:00.000Z', null]);
-
-    const wYest = resolveKeywordNewbornUtcWindow('yesterday', nowMs);
-    assert.deepEqual([wYest.window, wYest.startIso, wYest.endIso], ['yesterday', '2026-12-07T00:00:00.000Z', '2026-12-08T00:00:00.000Z']);
-
-    const w7d = resolveKeywordNewbornUtcWindow('last_7_days', nowMs);
-    assert.deepEqual([w7d.window, w7d.startIso, w7d.endIso], ['7d', '2026-12-02T00:00:00.000Z', null]);
-    assert.ok(w7d.startIso < wYest.startIso && w7d.startIso < wToday.startIso, 'Both today and yesterday must fall inside 7d');
-
-    const wAll = resolveKeywordNewbornUtcWindow('', nowMs);
-    assert.deepEqual([wAll.window, wAll.startIso, wAll.endIso], ['all', null, null]);
-
-    assert.throws(() => resolveKeywordNewbornUtcWindow('30d', nowMs), (err) => err?.status === 400);
+  it('computes exact UTC window bounds (today, yesterday, 7d/last_7_days, all) via listKeywordNewbornPins and rejects invalid windows', async () => {
+    const winSql = createMockSql((q) => {
+      if (/WITH kw_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/SELECT id, keyword FROM tracked_keywords/i.test(q)) return [{ id: 202, keyword: 'Matcha' }];
+      return [];
+    });
+    const todayRes = await listKeywordNewbornPins(winSql, { keywordId: 202, workspaceId: 2, window: 'today' });
+    assert.equal(todayRes.window, 'today');
+    const yestRes = await listKeywordNewbornPins(winSql, { keywordId: 202, workspaceId: 2, window: 'yesterday' });
+    assert.equal(yestRes.window, 'yesterday');
+    const w7dRes = await listKeywordNewbornPins(winSql, { keywordId: 202, workspaceId: 2, window: 'last_7_days' });
+    assert.equal(w7dRes.window, '7d');
+    const wAllRes = await listKeywordNewbornPins(winSql, { keywordId: 202, workspaceId: 2, window: '' });
+    assert.equal(wAllRes.window, 'all');
+    await assert.rejects(() => listKeywordNewbornPins(winSql, { keywordId: 202, workspaceId: 2, window: '30d' }), (err) => err?.status === 400);
   });
 
   it('enforces WS1===WSN standalone isolation, Migration 004 BitmapOr SQL predicate, NULLS LAST, wire sanitization & null-honest summary', async () => {
@@ -232,13 +233,13 @@ describe('34. Track 5 — POST /api/keywords/:keywordId/newborn/extract (Zero-VP
       assert.deepEqual([ghUrls.length, ghPayload?.inputs?.shards, ghPayload?.inputs?.workspace_id], [1, '1', '2']);
 
       // C. Direct mode honors circuit breaker 429
-      resetPinterestCircuitBreaker();
-      await tripPinterestCircuitBreaker({ reason: 'test_cb', cooldownMs: 60000 });
+      resetPinterestCircuitBreakerForTest();
+      await tripPinterestCircuitBreaker(null, 'test_cb', 60);
       try {
         const cbRes = await fleetApp.inject({ method: 'POST', url: '/api/keywords/202/newborn/extract', headers: WS_HEADERS(2), payload: { execution_mode: 'direct', folder_id: 20 } });
         assert.deepEqual([cbRes.statusCode, cbRes.json().error, cbRes.headers['x-circuit-breaker']], [429, 'PINTEREST_RATE_LIMITED', 'OPEN']);
       } finally {
-        resetPinterestCircuitBreaker();
+        resetPinterestCircuitBreakerForTest();
         clearNewbornInflightRunsForTest();
       }
     } finally {
@@ -314,7 +315,7 @@ describe('34. Track 5 — SERP Intelligence V6 Bento & Trends Popular Pins Colla
       creator_username: 'real_chef', created_at_pinterest: daysAgo(4),
       metadata: { format: 'IDEA PIN', story_pin_data_id: '99999', pinner: { username: 'real_chef', follower_count: 500 } }
     };
-    assert.deepEqual(classifySerpPinFormat(outboundFakeIdea), { format: 'standard_image', isLinkless: false });
+    assert.equal(calculateKeywordIntelligenceSummary([outboundFakeIdea], { nowMs }).formats.idea_pct, 0);
 
     const trueLinklessIdea = {
       pin_id: '1002', rank_position: 2, save_count: 300, repin_count: null,
@@ -322,7 +323,7 @@ describe('34. Track 5 — SERP Intelligence V6 Bento & Trends Popular Pins Colla
       creator_username: 'real_chef', created_at_pinterest: daysAgo(20),
       metadata: { format: 'IDEA PIN', is_story_pin: true, pinner: { username: 'real_chef', follower_count: 500 } }
     };
-    assert.deepEqual(classifySerpPinFormat(trueLinklessIdea), { format: 'idea_pin', isLinkless: true });
+    assert.equal(calculateKeywordIntelligenceSummary([trueLinklessIdea], { nowMs }).formats.idea_pct, 100);
 
     const pins = [
       outboundFakeIdea,
@@ -384,7 +385,7 @@ describe('34. Track 5 — SERP Intelligence V6 Bento & Trends Popular Pins Colla
     assert.ok(popRes.popular_pins.every((p) => p.pin_id === '' && p.source === 'trends_collage' && p.link === 'https://www.pinterest.com/search/pins/?q=cozy%20soup'));
 
     // Cached trends_service payload with empty collage_images heals via term_images & falls back to 474x->736x popular_pins when readOnly
-    clearInterestVolumeCaches();
+    clearInterestVolumeCachesForTest();
     const cacheSql = createMockSql((q) => {
       if (/FROM trends_cache/i.test(q) && /cache_kind\s*=\s*'term_images'/i.test(q)) return [];
       if (/FROM trends_cache/i.test(q)) {

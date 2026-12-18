@@ -8,27 +8,6 @@
 
 import crypto from 'node:crypto';
 import { normalizePinterestCookie } from '../../utils.mjs';
-import {
-  globalPidgetsCircuitBreaker,
-  globalTrendsCircuitBreaker,
-  globalPinterestApiCircuitBreaker,
-  isTrendsTermImagesUrl,
-  isPidgetsWidgetHostUrl,
-  isBreakerExemptResponse,
-  isTimeoutError,
-  resolvePinterestCircuitBreaker
-} from './circuit-breaker-hosts.mjs';
-
-export {
-  globalPidgetsCircuitBreaker,
-  globalTrendsCircuitBreaker,
-  globalPinterestApiCircuitBreaker,
-  isTrendsTermImagesUrl,
-  isPidgetsWidgetHostUrl,
-  isBreakerExemptResponse,
-  isTimeoutError,
-  resolvePinterestCircuitBreaker
-};
 
 const PINTEREST_ORIGIN = 'https://www.pinterest.com';
 const TRENDS_ORIGIN = 'https://trends.pinterest.com';
@@ -113,7 +92,7 @@ function normalizeZone(rawZone) {
   return (upper === 'AUTH_COOKIE' || upper === 'AUTH_SESSION') ? 'AUTH_COOKIE' : 'ZERO_COOKIE';
 }
 
-export function isBaseSearchBoardsUrl(url) {
+function isBaseSearchBoardsUrl(url) {
   const urlStr = String(url || '');
   if (!/(?:\/+resource\/+|\/+)BaseSearchResource\b/i.test(urlStr)) return false;
   const decoded = urlStr
@@ -341,6 +320,27 @@ export function buildBaseXhrHeaders({ sourceUrl = '/', handler = 'www/index.js',
   };
 }
 
+export function buildZoneARelatedModulesHeaders({ pinId = '', rawCookie = '', extraHeaders = {} } = {}) {
+  const cleanPinId = String(pinId || '').trim();
+  const sourceUrl = cleanPinId ? `/pin/${cleanPinId}/` : '/';
+  const guestHeaders = stripAllCookiesFromHeaders(buildBaseXhrHeaders({
+    sourceUrl,
+    handler: 'www/pin/[id].js',
+    referer: `${PINTEREST_ORIGIN}${sourceUrl}`,
+    extraHeaders: {
+      Origin: PINTEREST_ORIGIN,
+      'Screen-Dpr': '1',
+      ...normalizeHeadersToPlainObject(extraHeaders)
+    }
+  }));
+  const authCookie = formatPinterestAuthCookie(rawCookie);
+  return {
+    headers: authCookie ? { ...guestHeaders, Cookie: authCookie } : { ...guestHeaders },
+    guestHeaders,
+    usedAuthCookie: Boolean(authCookie)
+  };
+}
+
 export function extractRetryAfterHeader(res) {
   return res?.headers?.get?.('retry-after') ?? null;
 }
@@ -353,12 +353,6 @@ export function randomJitterMs(min = 2500, max = 4000) {
 
 export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
-}
-
-export function exponentialBackoffWithFullJitter(attempt = 1, baseMs = 1500, capMs = 15000) {
-  const exponent = Math.min(6, Math.max(0, attempt - 1));
-  const temp = Math.min(capMs, baseMs * (2 ** exponent));
-  return Math.floor(Math.random() * temp);
 }
 
 export function parseRetryAfterSeconds(headerValue, defaultSec = 3) {

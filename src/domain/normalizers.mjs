@@ -88,7 +88,7 @@ export function decodeDoubleEncodedAmpEntities(value) {
 /**
  * Pinterest 64-bit Story Pin ID epoch (`2023-01-23T00:00:00.000Z`, milliseconds).
  */
-export const STORY_PIN_EPOCH_MS = 1674432000000n;
+const STORY_PIN_EPOCH_MS = 1674432000000n;
 const STORY_PIN_MAX_EPOCH_MS = BigInt(Date.UTC(2100, 0, 1));
 const STORY_PIN_ID_RE = /^\d{10,30}$/;
 
@@ -266,7 +266,7 @@ const DEFAULT_QUALIFICATION_RULES = {
  * Canonical Single Source of Truth (SSOT) for parsing and normalizing Pin Qualification Rules
  * across global settings, per-competitor overrides, pin qualification, and fleet auto-promotion.
  */
-export function resolveQualificationRules(rawRules = {}, options = {}) {
+function resolveQualificationRules(rawRules = {}, options = {}) {
   const input = (rawRules && typeof rawRules === 'object') ? rawRules : {};
   const base = (options.base && typeof options.base === 'object') ? options.base : {};
   const deriveTiersFromSaves = Boolean(options.deriveTiersFromSaves);
@@ -451,6 +451,7 @@ export function qualifyPin(pin, rules = DEFAULT_QUALIFICATION_RULES) {
 }
 
 export {
+  LINKLESS_DOMAIN_SENTINEL,
   isOrganicLinklessDomain,
   deriveIsLinkless,
   extractImageSignature

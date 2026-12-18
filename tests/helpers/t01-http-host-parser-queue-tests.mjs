@@ -6,21 +6,19 @@
 
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import Fastify from 'fastify';
 import {
   normalizePath,
   checkPinterestCircuitBreaker,
   tripPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker,
   registerDrainableQueue,
   drainRegisteredQueues
 } from '../../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
 import {
-  COMPRESSION_THRESHOLD_BYTES,
   isCompressibleContentType,
-  negotiateEncoding,
-  compressBuffer,
   precompressStaticBuffer,
-  registerPrecompressedBuffer
+  registerCompressionHook
 } from '../../src/http/compression.mjs';
 import {
   sanitizeRequestHost,
@@ -287,27 +285,44 @@ export async function runParserDifferentialTcpTests(t) {
 }
 
 export async function runCompressionAndTaskQueueTests() {
-  assert.ok(COMPRESSION_THRESHOLD_BYTES > 0);
   assert.equal(isCompressibleContentType('application/json; charset=utf-8'), true);
   assert.equal(isCompressibleContentType('image/png'), false);
-  assert.equal(negotiateEncoding('gzip, deflate, br'), 'br');
-  assert.equal(negotiateEncoding('gzip'), 'gzip');
 
   const rawBuf = Buffer.from('{"hello":"world"}'.repeat(200), 'utf8');
-  const brBuf = await compressBuffer(rawBuf, 'br');
-  assert.ok(brBuf.length < rawBuf.length);
   const pre = precompressStaticBuffer(rawBuf);
-  assert.ok(pre.br && pre.gzip);
-  registerPrecompressedBuffer(rawBuf, pre);
+  assert.ok(pre.br && pre.br.length < rawBuf.length);
+  assert.ok(pre.gzip && pre.gzip.length < rawBuf.length);
 
-  resetPinterestCircuitBreaker();
+  const compApp = Fastify({ logger: false });
+  registerCompressionHook(compApp);
+  compApp.get('/static-json', async (_req, reply) => {
+    reply.header('content-type', 'application/json; charset=utf-8');
+    return rawBuf;
+  });
+  compApp.get('/tiny-json', async (_req, reply) => {
+    reply.header('content-type', 'application/json; charset=utf-8');
+    return '{"ok":true}';
+  });
+  try {
+    const brRes = await compApp.inject({ method: 'GET', url: '/static-json', headers: { 'accept-encoding': 'gzip, deflate, br' } });
+    assert.equal(brRes.headers['content-encoding'], 'br');
+    assert.match(String(brRes.headers.vary || ''), /Accept-Encoding/i);
+    const gzRes = await compApp.inject({ method: 'GET', url: '/static-json', headers: { 'accept-encoding': 'gzip' } });
+    assert.equal(gzRes.headers['content-encoding'], 'gzip');
+    const tinyRes = await compApp.inject({ method: 'GET', url: '/tiny-json', headers: { 'accept-encoding': 'gzip, br' } });
+    assert.equal(tinyRes.headers['content-encoding'], undefined);
+  } finally {
+    await compApp.close();
+  }
+
+  resetPinterestCircuitBreakerForTest();
   assert.equal(await checkPinterestCircuitBreaker({}), null);
   await tripPinterestCircuitBreaker({}, 'test_429', 60);
   const trippedState = await checkPinterestCircuitBreaker({});
   assert.ok(trippedState);
   assert.equal(trippedState.active, true);
   assert.ok(trippedState.remaining_seconds > 0);
-  resetPinterestCircuitBreaker();
+  resetPinterestCircuitBreakerForTest();
 
   const q = new AsyncTaskQueue(1, 5);
   let maxConcurrent = 0;

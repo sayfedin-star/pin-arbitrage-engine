@@ -11,6 +11,7 @@
 import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
 import { toSafePrimitiveString, extractImageSignature } from '../../domain/normalizers.mjs';
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
@@ -292,7 +293,7 @@ export function formatPin(pin) {
     tags: annotations.map((a) => a.name),
     is_repin: isRepin,
     has_explicit_repin_flag: hasExplicitRepinFlag,
-    root_pin_id: resolvedRootPinId,
+    root_pin_id: resolveNonSelfRootPinId(resolvedRootPinId, pinId),
     root_age_verified: resolvedRootAgeVerified,
     origin_pinner: (pin.originPinner || pin.origin_pinner) ? {
       username: safeString(pin.originPinner?.username || pin.origin_pinner?.username || ''),

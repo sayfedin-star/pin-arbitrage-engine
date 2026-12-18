@@ -17,7 +17,7 @@ import {
 } from './mock-harness.mjs';
 import { getOrSyncBoardDetail } from '../../src/modules/creators/boards-detail.mjs';
 import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
-import { isBaseSearchBoardsUrl } from '../../src/core/pinterest/client-transport.mjs';
+import { COOKIE_ZONES, resolveEffectiveZoneForUrl, resolveUrlCookieZone } from '../../src/core/pinterest/client-transport.mjs';
 import { pinterestFetch } from '../../src/core/pinterest/client.mjs';
 import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import { inspectTestFileAstHygiene, inspectRuntimeRawJsonbHygiene } from '../../scripts/lib/dag-ast-hygiene.mjs';
@@ -89,8 +89,14 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
       storedBoard = { ...storedBoard, name: vals[2], description: meta?.description || '', metadata: meta };
       return [];
     }
-    if (/FROM competitor_boards/i.test(q)) return [structuredClone(storedBoard)];
-    if (/FROM universal_master_pins/i.test(q)) {
+    if (/WITH ws_serp AS/i.test(q)) {
+      return [{
+        serp_json: [{ keyword_id: 50, keyword_name: DBL, rank_position: 2, is_displaced: false, crawled_at: new Date().toISOString() }],
+        campaigns_json: [],
+        newborn_json: null
+      }];
+    }
+    if (/WITH pin_row AS/i.test(q) || (/FROM universal_master_pins/i.test(q) && !/FROM competitor_boards/i.test(q))) {
       return [{
         pin_id: '980000000555',
         title: DBL,
@@ -104,13 +110,7 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
         metadata: {}
       }];
     }
-    if (/WITH ws_serp AS/i.test(q)) {
-      return [{
-        serp_json: [{ keyword_id: 50, keyword_name: DBL, rank_position: 2, is_displaced: false, crawled_at: new Date().toISOString() }],
-        campaigns_json: [],
-        newborn_json: null
-      }];
-    }
+    if (/FROM competitor_boards/i.test(q)) return [structuredClone(storedBoard)];
     if (/FROM keyword_serp_positions ksp[\s\S]*LEFT JOIN tracked_keywords tk/i.test(q)) {
       return [{ keyword_id: 50, keyword_name: DBL, rank_position: 2, is_displaced: false, crawled_at: new Date().toISOString() }];
     }
@@ -283,18 +283,23 @@ export async function runPhase4A10ExplicitAliasesAndRulesTests() {
       assert.deepEqual(deletedSingle, [201]);
       assert.equal(clearEmptyCalled, 0);
 
-      // REM-P3-1: Same-category alias conflicts & invalid settings return 400 BEFORE 503 GITHUB_TOKEN_MISSING
-      const badAliasCases = [
-        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ run_id: 201, runId: 202 }) },
-        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ folder_id: 20, folderId: 21 }) },
-        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ run_id: '' }) },
-        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ settings: [1] }) },
-        { method: 'PATCH', url: '/api/workspaces/settings', payload: JSON.stringify({ settings: [1] }) }
-      ];
-      for (const req of badAliasCases) {
-        const r = await app.inject({ ...req, headers: WS_HEADERS(2) });
-        assert.equal(r.statusCode, 400, `${req.method} ${req.url} ${req.payload} must return 400 before 503, got ${r.statusCode}`);
+      // REM-P3-1: Same-category alias conflicts & invalid settings return 400 BEFORE 503; retired /api/newborn/fleet-dispatch returns 404
+      for (const payload of [
+        JSON.stringify({ run_id: 201, runId: 202 }),
+        JSON.stringify({ folder_id: 20, folderId: 21 }),
+        JSON.stringify({ run_id: '' }),
+        JSON.stringify({ settings: [1] })
+      ]) {
+        const retiredRes = await app.inject({ method: 'POST', url: '/api/newborn/fleet-dispatch', headers: WS_HEADERS(2), payload });
+        assert.equal(retiredRes.statusCode, 404);
       }
+      const badSettings = await app.inject({
+        method: 'PATCH',
+        url: '/api/workspaces/settings',
+        headers: WS_HEADERS(2),
+        payload: JSON.stringify({ settings: [1] })
+      });
+      assert.equal(badSettings.statusCode, 400, `PATCH /api/workspaces/settings must return 400 before 503, got ${badSettings.statusCode}`);
       assert.equal(outboundDispatches, 0);
     });
   } finally {
@@ -313,13 +318,13 @@ export async function runPhase4A10BoardTransportAndAstTests() {
   assert.equal(matchesTargetBoard({ name: 'Urn: Garden Planters', url: '/chef/urn-planters/' }, 'Urn: Garden Planters'), true, 'Plain title "Urn: Garden Planters" must match');
   assert.equal(matchesTargetBoard({ name: 'Http: Status Codes', url: '/chef/http-codes/' }, 'Http: Status Codes'), true, 'Plain title "Http: Status Codes" must match');
 
-  // 2. REM-P3-3 + NEW-P3-7: isBaseSearchBoardsUrl + LIVE pinterestFetch & NewbornCookieRouter wire-header assertions
+  // 2. REM-P3-3 + NEW-P3-7: scope=boards zero-cookie routing + LIVE pinterestFetch & NewbornCookieRouter wire-header assertions
   const malformedWsUrl = 'https://www.pinterest.com/resource/BaseSearchResource/get/?bad=%ZZ&data=%7B%22options%22%3A%7B%22scope%22%09:%0A%22boards%22%7D%7D';
   const fragBoardsUrl = 'https://www.pinterest.com/resource/BaseSearchResource/get/?q=dinner&scope=boards#frag';
   const pinsSearchUrl = 'https://www.pinterest.com/resource/BaseSearchResource/get/?data=%7B%22options%22%3A%7B%22scope%22%3A%22pins%22%7D%7D';
-  assert.equal(isBaseSearchBoardsUrl(malformedWsUrl), true);
-  assert.equal(isBaseSearchBoardsUrl(fragBoardsUrl), true);
-  assert.equal(isBaseSearchBoardsUrl(pinsSearchUrl), false);
+  assert.equal(resolveEffectiveZoneForUrl(malformedWsUrl, 'AUTH_COOKIE'), 'ZERO_COOKIE');
+  assert.equal(resolveEffectiveZoneForUrl(fragBoardsUrl, 'AUTH_COOKIE'), 'ZERO_COOKIE');
+  assert.equal(resolveUrlCookieZone(pinsSearchUrl, 'search_pins').zone, COOKIE_ZONES.AUTH_SESSION);
 
   const wireHeadersSeen = [];
   const mockWireFetch = async (url, init) => {

@@ -277,26 +277,32 @@ describe('26. Stage 1 — Quick Peek 50, View B Sync Boards Upgrade & Watchlist 
     assert.equal(app.activeCreator.total_boards, 1);
   });
 
-  it('invalidates _clientCache and re-fetches View B detail/pins/boards/top-urls on watchlist mode switch and removal', async () => {
-    let serverMode = 'full_sweep';
+  it('invalidates _clientCache and re-fetches View B detail/pins/boards/top-urls on watchlist removal & full-sweep upgrade', async () => {
+    let isFull = true;
+    let wlMode = 'full_sweep';
     const requests = [];
     const rig = makeStudioRig('dashboard', 'dashboardApp()', '/@artisan_baker', async (url, opts = {}) => {
       const u = String(url);
       const method = String(opts.method || 'GET').toUpperCase();
       const body = opts.body ? JSON.parse(opts.body) : null;
       requests.push({ url: u, method, body });
-      if (u.startsWith('/api/watchlist/77') && method === 'PATCH') {
-        serverMode = body.sweep_mode;
-        return makeJsonRes({ success: true, item: { id: 77, sweep_mode: serverMode, is_paused: false } });
+      if (u === '/api/creators/dispatch-crawl' && method === 'POST') {
+        isFull = body.crawl_mode === 'full_sweep';
+        return makeJsonRes({ success: true, execution_mode: 'direct' }, 200);
+      }
+      if (u.startsWith('/api/watchlist') && method === 'POST') {
+        wlMode = body.sweep_mode || 'metrics_only';
+        if (wlMode === 'full_sweep') isFull = true;
+        return makeJsonRes({ success: true, item: { id: 77, sweep_mode: wlMode, is_paused: false } });
       }
       if (u.startsWith('/api/watchlist') && method === 'DELETE') {
-        serverMode = null;
+        wlMode = 'not_watched';
+        isFull = false;
         return makeJsonRes({ success: true });
       }
-      const isFull = serverMode === 'full_sweep';
       if (u.startsWith('/api/creators/detail')) {
         return makeJsonRes({
-          success: true, has_full_sweep: isFull, watchlist_mode: serverMode,
+          success: true, has_full_sweep: isFull, watchlist_mode: wlMode,
           profile: { id: 12, username: 'artisan_baker', display_name: 'Artisan Baker' },
           domains: isFull ? [{ domain: 'bakingpro.com', pin_count: 15 }] : [],
           boards: isFull ? [{ board_id: 'b_1', name: 'Sourdough' }] : [],
@@ -316,6 +322,7 @@ describe('26. Stage 1 — Quick Peek 50, View B Sync Boards Upgrade & Watchlist 
     });
 
     const app = rig.appInstance;
+    assert.equal(app.setActiveCreatorWatchlistMode, undefined, 'Dead setActiveCreatorWatchlistMode must be purged');
     app.activeCreator = { id: 12, username: 'artisan_baker', has_full_sweep: true };
     app.activeCreatorTab = 'top_urls';
     app.activeCreatorDetail = { has_full_sweep: true, watchlist_mode: 'full_sweep', domains: [{ domain: 'bakingpro.com', pin_count: 15 }], top_urls_count: 4 };
@@ -327,9 +334,10 @@ describe('26. Stage 1 — Quick Peek 50, View B Sync Boards Upgrade & Watchlist 
     app._clientCache.boards.set('12:artisan_baker:pins_desc', app.activeCreatorBoards);
     app._clientCache.topUrls.set('12:artisan_baker', app.activeCreatorTopUrls);
 
-    await app.setActiveCreatorWatchlistMode('metrics_only');
+    await app.toggleCreatorWatchlist(app.activeCreator);
+    assert.equal(app.isCreatorWatchlisted('artisan_baker'), false);
     assert.equal(app.activeCreatorDetail.has_full_sweep, false);
-    assert.equal(app.activeCreatorDetail.watchlist_mode, 'metrics_only');
+    assert.equal(app.activeCreatorDetail.watchlist_mode, 'not_watched');
     assert.equal(app.activeCreatorDetail.domains.length, 0);
     assert.equal(app.activeCreatorBoards.length, 0);
     assert.equal(app.activeCreatorAllPinsTotal, 1);
@@ -342,7 +350,8 @@ describe('26. Stage 1 — Quick Peek 50, View B Sync Boards Upgrade & Watchlist 
     }
 
     requests.length = 0;
-    await app.setActiveCreatorWatchlistMode('full_sweep');
+    app.confirmAction = async () => true;
+    await app.dispatchCreatorCrawlScope('full_sweep');
     assert.equal(app.activeCreatorDetail.has_full_sweep, true);
     assert.equal(app.activeCreatorDetail.domains.length, 1);
     assert.equal(app.activeCreatorBoards.length, 1);
@@ -351,12 +360,7 @@ describe('26. Stage 1 — Quick Peek 50, View B Sync Boards Upgrade & Watchlist 
 
     requests.length = 0;
     await app.toggleCreatorWatchlist(app.activeCreator);
-    assert.equal(app.isCreatorWatchlisted('artisan_baker'), false);
-    assert.equal(app.activeCreatorDetail.has_full_sweep, false);
-    assert.equal(app.activeCreatorDetail.watchlist_mode, null);
-    assert.equal(app.activeCreatorDetail.domains.length, 0);
-    assert.equal(app.activeCreatorBoards.length, 0);
-    assert.equal(app._clientCache.creators.get('artisan_baker')?.detail?.has_full_sweep, false);
+    assert.equal(app.isCreatorWatchlisted('artisan_baker'), true);
     assert.ok(requests.some((r) => r.url.startsWith('/api/creators/detail?')));
     assert.ok(requests.some((r) => r.url.startsWith('/api/creators/boards?')));
   });

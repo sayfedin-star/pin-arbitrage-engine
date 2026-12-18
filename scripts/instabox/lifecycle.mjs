@@ -28,7 +28,7 @@ import {
 } from './http-client.mjs';
 import { computeShardJitterMs, probeOriginHttpHealth } from './probes.mjs';
 
-export const TRANSITIONAL_MACHINE_STATES = Object.freeze(
+const TRANSITIONAL_MACHINE_STATES = Object.freeze(
   new Set(['pausing', 'suspending', 'stopping', 'resuming', 'starting'])
 );
 const RESUME_PREFERRED_STATES = new Set(['paused', 'suspended']);
@@ -69,7 +69,7 @@ function isCooldownResponse(res, nowMs) {
  * Mandatory in-container PostgreSQL 16 + loopback origin readiness probe inside InstaBox VM
  * via `POST /v1/machines/{id}/exec`.
  */
-export async function probeInstaBoxPostgresReady(opts = {}) {
+async function probeInstaBoxPostgresReady(opts = {}) {
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const apiKey = String(opts.apiKey ?? env.INSTABOX_API_KEY ?? env.IB_API_KEY ?? '').trim();
   const machineId = String(opts.machineId ?? env.INSTABOX_MACHINE_ID ?? env.IB_MACHINE_ID ?? '').trim() || INSTABOX_DEFAULTS.defaultMachineId;

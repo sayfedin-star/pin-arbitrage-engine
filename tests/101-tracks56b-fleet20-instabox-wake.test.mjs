@@ -24,12 +24,8 @@ import {
   MAX_TAXONOMY_SHARDS,
   computeDynamicShardPlan
 } from '../scripts/lib/taxonomy-manifest-planner.mjs';
-import {
-  validateFleetParallelismSpecs,
-  verifyFleetParallelismHygiene,
-  verifyWorkflowVaultAndDualModeHygiene
-} from '../scripts/lib/workflow-hygiene-check.mjs';
-import { createMockSql } from './helpers/mock-harness.mjs';
+import { verifyWorkflowVaultAndDualModeHygiene } from '../scripts/lib/workflow-hygiene-check.mjs';
+import { createMockSql, withTempSyntheticRepo } from './helpers/mock-harness.mjs';
 
 describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creators & Taxonomy)', () => {
   it('scales Domain Intelligence planner & CLI across 1..20 dynamic shards with fail-closed bounds', async () => {
@@ -93,11 +89,9 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     assert.equal(computeDynamicShardPlan(250, { triggerSource: 'fanout', maxShards: 99 }).shardCount, 20);
   });
 
-  it('enforces 20-shard workflow matrices, PG16 250-conn pool ceiling & Node 24 bridge runtime hygiene', () => {
+  it('enforces 20-shard workflow matrices, PG16 250-conn pool ceiling & Node 24 bridge runtime hygiene', async () => {
     const vault = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.deepEqual([vault.ok, vault.workflowCount, vault.dbJobCount, vault.setupActionCount, vault.errors.length], [true, 8, 22, 22, 0]);
-    const liveFleet = verifyFleetParallelismHygiene(process.cwd());
-    assert.deepEqual([liveFleet.ok, liveFleet.errors.length], [true, 0]);
 
     assert.equal(MAX_CREATOR_METRICS_SHARDS, 20);
     assert.deepEqual(
@@ -113,20 +107,24 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
       [20, 20, 20, 20, 20, MAX_CREATOR_METRICS_SHARDS]
     );
 
-    // Negative synthetic regression assertions for validateFleetParallelismSpecs
-    const badRes = validateFleetParallelismSpecs({
-      workflows: {
-        'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '1'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 4\n",
-        'creator-profile-metrics.yml': "env:\n  PG_POOL_MAX: '15'\njobs:\n  sync-metrics:\n    strategy:\n      max-parallel: 6\n",
-        'taxonomy-harvester.yml': "on:\n  workflow_dispatch:\n    inputs:\n      trigger_source:\n        description: 'fanout (<=6 shards)'\nenv:\n  PG_POOL_MAX: '1'\njobs:\n  harvest-shard:\n    strategy:\n      max-parallel: 20\n"
-      },
-      actionYml: "runs:\n  using: 'composite'\n"
+    // Negative synthetic regression assertions via verifyWorkflowVaultAndDualModeHygiene
+    await withTempSyntheticRepo('pae-101-bad-par-', {
+      '.github/actions/setup-db-bridge/action.yml': "runs:\n  using: 'composite'\n",
+      '.github/actions/setup-db-bridge/main.mjs': 'export {};\n',
+      '.github/actions/setup-db-bridge/post.mjs': 'export {};\n',
+      '.github/workflows/domain-intelligence.yml': "env:\n  PG_POOL_MAX: '1'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 4\n",
+      '.github/workflows/creator-profile-metrics.yml': "env:\n  PG_POOL_MAX: '15'\njobs:\n  sync-metrics:\n    strategy:\n      max-parallel: 6\n",
+      '.github/workflows/taxonomy-harvester.yml': "on:\n  workflow_dispatch:\n    inputs:\n      trigger_source:\n        description: 'fanout (<=6 shards)'\nenv:\n  PG_POOL_MAX: '1'\njobs:\n  harvest-shard:\n    strategy:\n      max-parallel: 20\n"
+    }, async (tmpRoot) => {
+      assert.throws(() => verifyWorkflowVaultAndDualModeHygiene(tmpRoot), (err) => (
+        err.message.includes('domain-intelligence.yml') &&
+        err.message.includes('creator-profile-metrics.yml') &&
+        err.message.includes('max-parallel: 20') &&
+        err.message.includes('PG_POOL_MAX') &&
+        err.message.includes('<=6') &&
+        err.message.includes('setup-db-bridge/action.yml') &&
+        err.message.includes('node24')
+      ));
     });
-    assert.equal(badRes.ok, false);
-    assert.ok(badRes.errors.some((e) => e.includes('domain-intelligence.yml')));
-    assert.ok(badRes.errors.some((e) => e.includes('creator-profile-metrics.yml') && e.includes('max-parallel: 20')));
-    assert.ok(badRes.errors.some((e) => e.includes('creator-profile-metrics.yml') && e.includes('PG_POOL_MAX')));
-    assert.ok(badRes.errors.some((e) => e.includes('taxonomy-harvester.yml') && e.includes('<=6')));
-    assert.ok(badRes.errors.some((e) => e.includes('setup-db-bridge/action.yml') && e.includes('node24')));
   });
 });

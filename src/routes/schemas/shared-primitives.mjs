@@ -71,7 +71,7 @@ export const PAGINATION_META_PROPERTIES = {
 
 export const WORKSPACE_ID_INT_PROP = { workspace_id: INT };
 
-export const API_ERROR_RESPONSE_SCHEMA = openObject({
+const API_ERROR_RESPONSE_SCHEMA = openObject({
   success: BOOL,
   ...propsOf(NULLABLE_STR, ['error', 'message', 'host', 'reason', 'hint']),
   retry_after: NULLABLE_NUM,
@@ -79,7 +79,7 @@ export const API_ERROR_RESPONSE_SCHEMA = openObject({
   degraded: NULLABLE_BOOL
 });
 
-export const API_ERROR_RESPONSES = {
+const API_ERROR_RESPONSES = {
   400: API_ERROR_RESPONSE_SCHEMA,
   401: API_ERROR_RESPONSE_SCHEMA,
   403: API_ERROR_RESPONSE_SCHEMA,

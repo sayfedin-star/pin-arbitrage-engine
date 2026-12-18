@@ -9,12 +9,12 @@ import assert from 'node:assert/strict';
 import { getKeywordDisplacedPins } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
 import { getKeywordSERPComparison } from '../../src/modules/keywords/serp-dossier-service.mjs';
 import { runModularKeywordIntake } from '../../src/modules/keywords/intake-orchestrator.mjs';
-import { clearInterestVolumeCaches } from '../../src/modules/keywords/trends-service.mjs';
+import { clearInterestVolumeCachesForTest } from '../../src/modules/keywords/trends-interest.mjs';
 import { querySinglePassBreakoutRadar } from '../../src/modules/pulse/pulse-single-pass-sql.mjs';
-import { mergePinIntoMap } from '../../src/modules/pulse/pulse-normalizers.mjs';
-import { formatPinSummary, assemblePulsePayload } from '../../src/modules/pulse/pulse-payload-builder.mjs';
+import { sanitizeWinningPinRow } from '../../src/modules/pulse/pulse-single-pass-helpers.mjs';
+import { buildBreakoutAndSurgeFeeds, assemblePulsePayload } from '../../src/modules/pulse/pulse-payload-builder.mjs';
 import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
-import { runStage0KeywordExpansions } from '../../scripts/lib/keyword-fleet-expansion.mjs';
+import { runStage1ExpansionSlice } from '../../scripts/lib/keyword-fleet-expansion.mjs';
 import { fetchActiveSerpKeywords, fetchActiveVelocityKeywords } from '../../scripts/lib/keyword-fleet-dispatch-queries.mjs';
 import { runGlobalKeywordSweepMode } from '../../scripts/lib/keyword-velocity-mode-a.mjs';
 import { runFolderPinPartitionMode, runSingleKeywordPartitionMode } from '../../scripts/lib/keyword-velocity-modes-bc.mjs';
@@ -58,13 +58,14 @@ export async function runPhase4A2SerpDisplacedXssTests() {
   const radarOut = await querySinglePassBreakoutRadar(pulseQuerySql, { wid: 1, folderIdNum: null, windowParam: '24h' });
   assert.deepEqual([radarOut.winningPins[0].destination_url, radarOut.winningPins[0].title, radarOut.winningPins[0].board_name], ['', 'Pulse & Glow®', 'Home & Kitchen']);
 
-  // 3. pulse-normalizers.mjs & pulse-payload-builder.mjs
-  const pm = new Map();
-  mergePinIntoMap(pm, { pin_id: '950000000003', title: 'Creamy &amp; Tangy&#174;', board_name: 'Soups &amp; Stews', description: 'Fast &amp; Fresh', destination_url: xssUrl, domain: 'blog.com', save_count: 300 }, 'active_serp');
-  const mergedPin = pm.get('950000000003');
+  // 3. pulse-single-pass-helpers.mjs & pulse-payload-builder.mjs
+  const mergedPin = sanitizeWinningPinRow({ pin_id: '950000000003', title: 'Creamy &amp; Tangy&#174;', board_name: 'Soups &amp; Stews', description: 'Fast &amp; Fresh', destination_url: xssUrl, domain: 'blog.com', save_count: 300, is_hydrated: true });
   assert.deepEqual([mergedPin.destination_url, mergedPin.title, mergedPin.board_name, mergedPin.description], ['', 'Creamy & Tangy®', 'Soups & Stews', 'Fast & Fresh']);
 
-  const summary = formatPinSummary({ pin_id: '950000000004', title: 'Herb &amp; Lemon&#174;', board_name: 'Dinner &amp; Sides', domain: 'blog.com', destination_url: xssUrl, save_count: 200 });
+  const { breakoutPinsTop250 } = buildBreakoutAndSurgeFeeds({
+    allActivePins: [{ pin_id: '950000000004', is_hydrated_int: 1, effective_24h_gain: 5, title: 'Herb &amp; Lemon&#174;', board_name: 'Dinner &amp; Sides', domain: 'blog.com', destination_url: xssUrl, save_count: 200 }]
+  });
+  const summary = breakoutPinsTop250[0];
   assert.deepEqual([summary.destination_url, summary.title, summary.board_name], [undefined, 'Herb & Lemon®', 'Dinner & Sides']);
 
   const payload = assemblePulsePayload({
@@ -87,7 +88,7 @@ export async function runPhase4A3Stage0ExpansionTests() {
     return [];
   });
 
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
   const seenAuthHeaders = [];
   const directExp = await withMockedGlobalFetch(
     async (url, init = {}) => {
@@ -117,7 +118,7 @@ export async function runPhase4A3Stage0ExpansionTests() {
       }
       return jsonRes({});
     },
-    () => runStage0KeywordExpansions(expSql, { keywords: [{ id: 401, keyword: 'stage0 matcha' }], workspaceId: 2, folderId: 13, country: 'US', force: true })
+    () => runStage1ExpansionSlice(expSql, { workspaceId: 2, folderId: 13, expansionKeywords: [{ id: 401, keyword: 'stage0 matcha' }], country: 'US', force: true })
   );
   assert.equal(directExp.enabled, true);
   assert.ok(directExp.typeahead_upserted >= 1 && directExp.interest_upserted >= 1 && directExp.trends_fetched >= 1 && directExp.trends_upserted >= 1);
@@ -131,8 +132,7 @@ export async function runPhase4A3Stage0ExpansionTests() {
   assert.ok(expSql.calls.some((c) => /INSERT INTO keyword_expansions/i.test(c.sql)));
   assert.ok(expSql.calls.some((c) => /INSERT INTO trends_cache/i.test(c.sql)));
 
-  // Stage 0 dispatcher runs expansion automatically when TARGET_KEYWORD is targeted and RUN_KEYWORD_EXPANSION !== 'false'
-  clearInterestVolumeCaches();
+  clearInterestVolumeCachesForTest();
   const dispatchWithExp = await withMockedGlobalFetch(
     async (url) => {
       const u = String(url);

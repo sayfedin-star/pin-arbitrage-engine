@@ -59,7 +59,6 @@ export function getNewbornClientResultsJs() {
           const clean = (mode === 'linkless' || mode === 'linked') ? mode : 'all';
           if (this.filters.linkFilter === clean) return;
           this.filters.linkFilter = clean;
-          this.filters.linklessOnly = clean === 'linkless';
           this.onCandidateFilterChange();
         },
 
@@ -243,7 +242,7 @@ export function getNewbornClientResultsJs() {
               ? Number(this.promoteForm.folderId)
               : null;
             const newFolderName = isCreateNew ? String(this.promoteForm.newFolderName || '').trim() : '';
-            await this.apiJson('/api/newborn/promote', {
+            const { data } = await this.apiJson('/api/newborn/promote', {
               method: 'POST',
               body: JSON.stringify({
                 pin_ids: this.promotePinIds,
@@ -262,6 +261,8 @@ export function getNewbornClientResultsJs() {
               }
               await this.loadFoldersList();
             }
+            const resolvedFolderId = Number(folderId || data?.folder_id || data?.folder?.id || 0);
+            if (resolvedFolderId > 0 && typeof window !== 'undefined') window.PAE?.emitCampaignCountsUpdated?.({ folder_id: resolvedFolderId });
             await this.loadCandidates(false);
             this.toast('Enrolled ' + this.promotePinIds.length + ' pin(s) in daily tracking', 'success');
           } catch (err) {
@@ -291,7 +292,8 @@ export function getNewbornClientResultsJs() {
           const applyFolders = (list) => {
             this.foldersList = Array.isArray(list) ? list : [];
             if (this.scopedFolderId) {
-              this.activeFolder = this.foldersList.find((f) => String(f.id) === String(this.scopedFolderId)) || null;
+              const matched = this.foldersList.find((f) => String(f.id) === String(this.scopedFolderId)) || null;
+              if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
             }
             if (!this.targetCampaignFolderId && this.foldersList.length > 0) {
               this.targetCampaignFolderId = String(this.foldersList[0].id);
@@ -303,7 +305,7 @@ export function getNewbornClientResultsJs() {
           const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
           if (bootFolders !== null) {
             applyFolders(bootFolders);
-            return;
+            if (!boot?.partial) return;
           }
           try {
             const { data } = await this.apiJson('/api/folders?lite=true');
@@ -366,6 +368,7 @@ export function getNewbornClientResultsJs() {
               })
             });
             this.selectedPinIds = [];
+            if (folderId > 0 && typeof window !== 'undefined') window.PAE?.emitCampaignCountsUpdated?.({ folder_id: folderId });
             await this.loadCandidates(false);
             this.toast('Sent selected pins to Campaign', 'success');
           } catch (err) {

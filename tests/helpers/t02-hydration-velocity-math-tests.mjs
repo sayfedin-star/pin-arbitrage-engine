@@ -8,14 +8,14 @@ import assert from 'node:assert/strict';
 import {
   PINTEREST_CEILING_VALUE,
   normalizeCeilingMetric,
-  sanitizeCeilingDelta,
-  sanitizeStoredCeilingDelta
+  sanitizeCeilingDelta
 } from '../../src/core/pinterest/index.mjs';
+import { sanitizeStoredCeilingDelta } from '../../src/core/pinterest/pin-metrics.mjs';
 import { calculateDailyVelocity } from '../../src/lib/math-scoring.mjs';
 import {
   isRepinHydrationJump,
   isMultiStageHydrationJump,
-  evaluateCanonicalHydrationRules
+  detectHydrationJump
 } from '../../src/lib/math-hydration.mjs';
 import { calculateRollingGainsFromSnapshots } from '../../src/lib/math-rolling-gains.mjs';
 import { sanitizeDossierTrajectory } from '../../src/lib/math-trajectory.mjs';
@@ -43,7 +43,7 @@ export function runHydrationVelocityConvictionMathTests() {
 
   // 3-State Hydration vs Organic Zero-Save Velocity Math
   // State 1: Unhydrated baseline (NULL -> 15 = 0; prev.is_hydrated=false 0 -> 15 = 0)
-  assert.equal(evaluateCanonicalHydrationRules(15, null, 0, 0), true, 'State 1: NULL -> 15 must be flagged as hydration jump');
+  assert.equal(detectHydrationJump(15, null, 0, 0), true, 'State 1: NULL -> 15 must be flagged as hydration jump');
   assert.equal(
     calculateDailyVelocity({
       currentSaves: 15,
@@ -55,7 +55,7 @@ export function runHydrationVelocityConvictionMathTests() {
     'State 1: NULL -> 15 velocity must be 0'
   );
   assert.equal(
-    evaluateCanonicalHydrationRules(15, 0, 0, 0, { prevIsHydrated: false }),
+    detectHydrationJump(15, 0, 0, 0, { prevIsHydrated: false }),
     true,
     'State 1: prev.is_hydrated=false 0 -> 15 must be flagged as hydration jump'
   );
@@ -73,7 +73,7 @@ export function runHydrationVelocityConvictionMathTests() {
 
   // State 2: Explicitly hydrated zero -> genuine organic newborn growth
   assert.equal(
-    evaluateCanonicalHydrationRules(12, 0, 4, 0, { prevIsHydrated: true, elapsedDays: 1 }),
+    detectHydrationJump(12, 0, 4, 0, { prevIsHydrated: true, elapsedDays: 1 }),
     false,
     'State 2: hydrated 0 -> 12 must NOT be flagged as hydration jump'
   );
@@ -91,7 +91,7 @@ export function runHydrationVelocityConvictionMathTests() {
     'State 2: hydrated 0 -> 12 velocity must equal 12'
   );
   assert.equal(
-    evaluateCanonicalHydrationRules(35, 0, 8, 0, { prevIsHydrated: true, elapsedDays: 1, pinAgeDays: 7 }),
+    detectHydrationJump(35, 0, 8, 0, { prevIsHydrated: true, elapsedDays: 1, pinAgeDays: 7 }),
     false,
     'State 2: hydrated newborn <=14d 0 -> 35 must NOT be flagged as hydration jump'
   );
@@ -112,7 +112,7 @@ export function runHydrationVelocityConvictionMathTests() {
 
   // State 3: Delayed lifetime counter spike suppression (0->50, 0->500, age>14d 0->30, curRepins>=25)
   assert.equal(
-    evaluateCanonicalHydrationRules(50, 0, 8, 0, { prevIsHydrated: true, elapsedDays: 1, pinAgeDays: 7 }),
+    detectHydrationJump(50, 0, 8, 0, { prevIsHydrated: true, elapsedDays: 1, pinAgeDays: 7 }),
     true,
     'State 3: hydrated 0 -> 50 must be suppressed'
   );
@@ -216,11 +216,11 @@ export function runHydrationVelocityConvictionMathTests() {
     'State 3: hydrated 0/0 -> save_count=50 spike must flag repin hydration jump'
   );
 
-  assert.equal(evaluateCanonicalHydrationRules(50, 0, 0, 0), true);
-  assert.equal(evaluateCanonicalHydrationRules(600, 50, 0, 0), false);
-  assert.equal(evaluateCanonicalHydrationRules(1200, 50, 0, 0), false);
-  assert.equal(evaluateCanonicalHydrationRules(2200, 50, 0, 0), true);
-  assert.equal(evaluateCanonicalHydrationRules(10000, 1000, 0, 0), true);
+  assert.equal(detectHydrationJump(50, 0, 0, 0), true);
+  assert.equal(detectHydrationJump(600, 50, 0, 0), false);
+  assert.equal(detectHydrationJump(1200, 50, 0, 0), false);
+  assert.equal(detectHydrationJump(2200, 50, 0, 0), true);
+  assert.equal(detectHydrationJump(10000, 1000, 0, 0), true);
 
   const rolling = calculateRollingGainsFromSnapshots([
     { recorded_date: '2026-01-01', save_count: 100, repin_count: 20 },
@@ -239,7 +239,7 @@ export function runHydrationVelocityConvictionMathTests() {
 
   // Omitted prevIsHydrated on prev=0 must default to State 1 unhydrated (matching SQL COALESCE(prev.is_hydrated, FALSE))
   assert.equal(
-    evaluateCanonicalHydrationRules(12, 0, 4, 0),
+    detectHydrationJump(12, 0, 4, 0),
     true,
     'Omitted prevIsHydrated on 0 -> 12 must suppress as State 1 unhydrated jump'
   );

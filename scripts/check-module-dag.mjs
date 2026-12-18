@@ -7,8 +7,9 @@
  *   1. Tarjan Strongly Connected Components (SCC) verification over ALL `.mjs`
  *      modules in `src/`, `scripts/`, and `workers/` -> enforces strictly `0` cycles,
  *      `0` broken relative imports, and `0` non-literal dynamic `import(...)` expressions.
- *   2. Exact Export Reachability over `src/`, `scripts/`, `workers/`, and `tests/`
- *      -> enforces `0` dead exports in BOTH `src/` AND `scripts/` `.mjs` modules.
+ *   2. Exact Runtime-Only Export Reachability over `src/`, `scripts/`, `workers/`, and
+ *      `.github/actions/` (tests/** NEVER keep runtime exports alive) -> enforces `0`
+ *      non-exempt dead exports in `src/`, `scripts/`, and `.github/actions/` `.mjs` modules.
  *   3. Behavioral Testing & Runtime Hygiene:
  *      - `0` `readFileSync` / `readFile` / `node:fs` source-regex checks under `tests/`.
  *      - `0` hardcoded `93.184.216.34` or public IPv4 URL/host dials under `tests/`.
@@ -27,6 +28,7 @@ import {
   inspectRuntimeRawJsonbHygiene
 } from './lib/dag-ast-hygiene.mjs';
 import { inspectRepositoryFileHygiene, inspectStaticImportClosure } from './lib/dag-file-hygiene.mjs';
+import { computeDeadExports } from './lib/dag-dead-exports.mjs';
 
 export { inspectStaticImportClosure };
 
@@ -89,14 +91,8 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
   const adj = new Map();
   const missingImports = [];
   const nonLiteralDynamicImports = [];
-  const exportsByFile = new Map();
-  const usedByTarget = new Map();
   const parsedByFile = new Map();
-
-  const markUsed = (target, name) => {
-    if (!usedByTarget.has(target)) usedByTarget.set(target, new Set());
-    usedByTarget.get(target).add(name);
-  };
+  const runtimeParsedByFile = new Map();
 
   for (const filePath of allGraphFiles) {
     const info = parseModuleInfo(filePath);
@@ -110,88 +106,24 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     }
     if (runtimeSet.has(filePath)) {
       adj.set(filePath, info.deps);
-    }
-    exportsByFile.set(filePath, info.declaredExports);
-    for (const ref of info.usedImports) {
-      markUsed(ref.target, ref.name);
+      runtimeParsedByFile.set(filePath, info);
     }
   }
 
-  // 1. Tarjan SCC check over src/, scripts/, workers/
+  // 1. Tarjan SCC check over src/, scripts/, workers/, .github/actions/
   const rawSccs = findStronglyConnectedComponents(adj);
   const sccs = rawSccs.map((comp) =>
     comp.map((f) => path.relative(absRoot, f).replace(/\\/g, '/')).sort()
   );
 
-  // 2. Dead exports check across BOTH src/**/*.mjs AND scripts/**/*.mjs
-  const ownExportsByFile = new Map([...exportsByFile.entries()].map(([k, s]) => [k, new Set(s)]));
-  const reExportAllByFile = new Map();
-  for (const [fp, info] of parsedByFile.entries()) {
-    if (info.reExportAllTargets?.length > 0) reExportAllByFile.set(fp, info.reExportAllTargets);
-  }
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const [barrelFile, targets] of reExportAllByFile.entries()) {
-      const barrelExports = exportsByFile.get(barrelFile);
-      for (const target of targets) {
-        const targetExports = exportsByFile.get(target);
-        if (!targetExports || !barrelExports) continue;
-        for (const sym of targetExports) {
-          if (sym !== 'default' && !barrelExports.has(sym)) {
-            barrelExports.add(sym);
-            changed = true;
-          }
-        }
-      }
-    }
-  }
-  changed = true;
-  while (changed) {
-    changed = false;
-    for (const [barrelFile, targets] of reExportAllByFile.entries()) {
-      const barrelUsed = usedByTarget.get(barrelFile);
-      if (!barrelUsed || barrelUsed.size === 0) continue;
-      const barrelHasStar = barrelUsed.has('*');
-      const barrelOwn = ownExportsByFile.get(barrelFile) || new Set();
-      for (const target of targets) {
-        const targetExports = exportsByFile.get(target);
-        if (!targetExports) continue;
-        if (!usedByTarget.has(target)) usedByTarget.set(target, new Set());
-        const targetUsed = usedByTarget.get(target);
-        for (const sym of targetExports) {
-          if (sym === 'default' || barrelOwn.has(sym)) continue;
-          if ((barrelHasStar || barrelUsed.has(sym)) && !targetUsed.has(sym)) {
-            targetUsed.add(sym);
-            changed = true;
-          }
-        }
-      }
-    }
-  }
-
+  // 2. Strict Prod-Dead Exports check over runtime files ONLY (tests/** excluded)
   const srcPrefix = path.resolve(absRoot, 'src') + path.sep;
   const scriptsPrefix = path.resolve(absRoot, 'scripts') + path.sep;
   const workersPrefix = path.resolve(absRoot, 'workers') + path.sep;
   const actionsPrefix = path.resolve(absRoot, '.github', 'actions') + path.sep;
-  const deadExports = [];
-  if (checkDeadExports) {
-    for (const [filePath, declared] of [...ownExportsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      if (!filePath.startsWith(srcPrefix) && !filePath.startsWith(scriptsPrefix) && !filePath.startsWith(actionsPrefix)) continue;
-      const used = usedByTarget.get(filePath) || new Set();
-      if (used.has('*')) continue;
-      const unreferenced = [...declared].filter((name) => !used.has(name));
-      if (unreferenced.length === 0 && declared.size === 0 && reExportAllByFile.has(filePath) && used.size === 0) {
-        unreferenced.push('*');
-      }
-      if (unreferenced.length > 0) {
-        deadExports.push({
-          file: path.relative(absRoot, filePath).replace(/\\/g, '/'),
-          exports: unreferenced
-        });
-      }
-    }
-  }
+  const deadExports = checkDeadExports
+    ? computeDeadExports({ absRoot, runtimeParsedByFile })
+    : [];
 
   // 3. Test & runtime hygiene checks
   const testReadFileSyncViolations = [];

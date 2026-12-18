@@ -6,21 +6,17 @@
  * clean separation between shared `tracked_keywords` and per-workspace `workspace_keywords`.
  */
 
-import { clampSerpTopN } from '../../lib/validators.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx, runInSavepoint } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizePopularPinsWire, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  assertFolderInWorkspace,
-  getWorkspaceSettings,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
 import {
-  DEFAULT_SERP_QUOTA,
   projectSafeSharedKeyword,
   batchRegisterKeywords
 } from './keyword-batch-registration.mjs';
@@ -51,22 +47,6 @@ export function sanitizeKeywordRowWire(row) {
     out.seo_breadcrumbs = sanitizeWireMetadata({ seo_breadcrumbs: out.seo_breadcrumbs }, { parseJson: false }).seo_breadcrumbs;
   }
   return out;
-}
-
-async function resolveFolderForKeyword(sql, wid, rawFolderId, { autoLinkDefaultFolder = false } = {}) {
-  if (rawFolderId !== null && rawFolderId !== undefined && rawFolderId !== '') {
-    const parsedFid = parseStrictPositiveInt(rawFolderId);
-    if (!parsedFid) {
-      throw createHttpError(400, 'Valid positive integer folder_id is required.', { code: 'BAD_REQUEST' });
-    }
-    const folderRow = await assertFolderInWorkspace(sql, parsedFid, wid);
-    return Number(folderRow.id);
-  }
-  if (autoLinkDefaultFolder) {
-    const [df] = await sql`SELECT id FROM keyword_folders WHERE workspace_id = ${wid} ORDER BY id ASC LIMIT 1;`;
-    if (df?.id) return Number(df.id);
-  }
-  return null;
 }
 
 async function linkKeywordToWorkspaceAndFolder(db, { folderId, wid, keywordId, explicitTopN = null, notes = null }) {
@@ -156,43 +136,6 @@ async function upsertOrLinkKeyword(tx, {
     });
   }
   return row ? sanitizeKeywordRowWire(row) : null;
-}
-
-export async function addKeyword(sql, {
-  keyword, category = 'General', target_pin_count, serp_top_n,
-  workspaceId = null, workspace_id = null, folderId = null, folder_id = null
-} = {}, options = {}) {
-  if (typeof keyword !== 'string' || !keyword.trim()) throw createHttpError(400, 'Keyword is required.', { code: 'BAD_REQUEST' });
-  const cleanKeyword = keyword.trim().toLowerCase();
-  if (category !== null && category !== undefined && typeof category !== 'string') {
-    throw createHttpError(400, 'category must be a string.', { code: 'BAD_REQUEST' });
-  }
-  const cleanCategory = (typeof category === 'string' && category.trim()) ? category.trim() : 'General';
-
-  const wid = parsePositiveWorkspaceId(options?.workspaceId ?? workspaceId ?? workspace_id) || DEFAULT_WORKSPACE_ID;
-  const targetFolderId = await resolveFolderForKeyword(sql, wid, options?.folderId ?? options?.folder_id ?? folderId ?? folder_id ?? null, {
-    autoLinkDefaultFolder: options?.autoLinkDefaultFolder === true
-  });
-
-  const rawPins = serp_top_n ?? target_pin_count;
-  const hasExplicitPins = rawPins !== undefined && rawPins !== null && rawPins !== '';
-  if (hasExplicitPins && typeof rawPins !== 'number' && typeof rawPins !== 'string') {
-    throw createHttpError(400, 'target_pin_count must be a positive number.', { code: 'BAD_REQUEST' });
-  }
-  let kfiSerpTopN = null;
-  if (hasExplicitPins) {
-    const parsedTopN = clampSerpTopN(rawPins, null);
-    if (parsedTopN !== null) {
-      kfiSerpTopN = parsedTopN;
-    } else {
-      const wsSettings = await getWorkspaceSettings(sql, wid);
-      kfiSerpTopN = clampSerpTopN(wsSettings?.default_serp_top_n, DEFAULT_SERP_QUOTA);
-    }
-  }
-
-  return await runInTx(sql, (tx) => upsertOrLinkKeyword(tx, {
-    cleanKeyword, category: cleanCategory, kfiSerpTopN, wid, targetFolderId
-  }));
 }
 
 export async function resolveKeywordBySlug(sql, slug, autoCreate = false, options = {}) {

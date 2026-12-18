@@ -6,16 +6,16 @@
 
 import assert from 'node:assert/strict';
 import {
-  extractPinFromHtml,
-  canonicalizeArticleUrlForCount,
   pinterestFetch,
   fetchPinsBatchFromPidgets,
   fetchUserActivityPinsResource
 } from '../../src/core/pinterest/index.mjs';
 import {
-  PinterestCircuitBreaker,
-  getPinterestXhrHeaders
+  getPinterestXhrHeaders,
+  globalPinterestCircuitBreaker
 } from '../../src/core/pinterest/client.mjs';
+import { extractPinFromHtml } from '../../src/core/pinterest/pin-html-extractor.mjs';
+import { canonicalizeArticleUrlForCount } from '../../src/core/pinterest/urls.mjs';
 import { searchMultiEntityAutocomplete } from '../../src/modules/search/autocomplete-service.mjs';
 import { formatPin } from '../../src/core/pinterest/pins.mjs';
 import { sanitizeDestinationUrl } from '../../src/core/pinterest/pin-metrics.mjs';
@@ -88,25 +88,30 @@ export async function runPreSanitizeEntityDecodeTests() {
       }
     }
   ]);
-  await withMockedGlobalFetch(pidgetsMock, async () => {
-    const batch = await fetchPinsBatchFromPidgets(['400000000004', '400000000005'], {
-      headers: { Cookie: '_pinterest_sess=drop', 'X-CSRFToken': 'dropCsrf' },
-      circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 }),
-      sleepMs: 0
+  globalPinterestCircuitBreaker.reset();
+  try {
+    await withMockedGlobalFetch(pidgetsMock, async () => {
+      const batch = await fetchPinsBatchFromPidgets(['400000000004', '400000000005'], {
+        headers: { Cookie: '_pinterest_sess=drop', 'X-CSRFToken': 'dropCsrf' },
+        circuitBreaker: globalPinterestCircuitBreaker,
+        sleepMs: 0
+      });
+      const p4 = batch.get('400000000004');
+      assert.equal(p4.title, 'Pidgets & Pasta');
+      assert.equal(p4.description, 'Cook & Serve');
+      assert.equal(p4.destination_url, 'https://blog.example.com/pasta?x=1&y=2');
+      assert.equal(p4.pinner.full_name, 'Pasta & Co');
+      assert.equal(p4.pinner.follower_count, null, 'P2-2: omitted Pidgets follower_count must remain null (never 0)');
+      assert.equal(p4.pinner.pin_count, null, 'P2-2: omitted Pidgets pin_count must remain null (never 0)');
+      assert.equal(p4.board.name, 'Noodles & Sauce');
+      const p5 = batch.get('400000000005');
+      assert.equal(p5.destination_url, '');
+      assert.equal(p5.pinner.follower_count, 0, 'P2-2: explicit numeric 0 follower_count must remain 0');
+      assert.equal(p5.pinner.pin_count, 14);
     });
-    const p4 = batch.get('400000000004');
-    assert.equal(p4.title, 'Pidgets & Pasta');
-    assert.equal(p4.description, 'Cook & Serve');
-    assert.equal(p4.destination_url, 'https://blog.example.com/pasta?x=1&y=2');
-    assert.equal(p4.pinner.full_name, 'Pasta & Co');
-    assert.equal(p4.pinner.follower_count, null, 'P2-2: omitted Pidgets follower_count must remain null (never 0)');
-    assert.equal(p4.pinner.pin_count, null, 'P2-2: omitted Pidgets pin_count must remain null (never 0)');
-    assert.equal(p4.board.name, 'Noodles & Sauce');
-    const p5 = batch.get('400000000005');
-    assert.equal(p5.destination_url, '');
-    assert.equal(p5.pinner.follower_count, 0, 'P2-2: explicit numeric 0 follower_count must remain 0');
-    assert.equal(p5.pinner.pin_count, 14);
-  });
+  } finally {
+    globalPinterestCircuitBreaker.reset();
+  }
   const sentPidgetsHeaders = pidgetsMock.requests[0].headers || {};
   assert.equal(Object.keys(sentPidgetsHeaders).some((k) => k.toLowerCase() === 'cookie'), false);
   assert.equal(Object.keys(sentPidgetsHeaders).some((k) => k.toLowerCase() === 'x-csrftoken'), false);
@@ -191,25 +196,29 @@ export async function runPhase4A1UrlRemnantHeadersTests() {
     match: () => true,
     json: { ok: true }
   })));
-  await withMockedGlobalFetch(p21Mock, async () => {
-    const breaker = new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 });
-    for (const u of zeroCookieUrls) {
-      const res = await pinterestFetch(u, {
+  globalPinterestCircuitBreaker.reset();
+  try {
+    await withMockedGlobalFetch(p21Mock, async () => {
+      for (const u of zeroCookieUrls) {
+        const res = await pinterestFetch(u, {
+          zone: 'AUTH_COOKIE',
+          cookie: '_pinterest_sess=shouldStrip; _auth=1',
+          headers: new Headers({ 'X-Keep': 'yes', 'X-CSRFToken': 'stripMe', Cookie: '_pinterest_sess=smuggled; _auth=1' }),
+          circuitBreaker: globalPinterestCircuitBreaker
+        });
+        assert.equal(res.status, 200);
+      }
+      // RelatedModulesResource with /pin/{id}/ in query param must STILL allow AUTH_COOKIE
+      await pinterestFetch('https://www.pinterest.com/resource/RelatedModulesResource/get/?source_url=/pin/123456789012/', {
         zone: 'AUTH_COOKIE',
-        cookie: '_pinterest_sess=shouldStrip; _auth=1',
-        headers: new Headers({ 'X-Keep': 'yes', 'X-CSRFToken': 'stripMe', Cookie: '_pinterest_sess=smuggled; _auth=1' }),
-        circuitBreaker: breaker
+        cookie: '_pinterest_sess=validZoneA; _auth=1',
+        headers: new Headers({ 'X-Keep': 'zoneA' }),
+        circuitBreaker: globalPinterestCircuitBreaker
       });
-      assert.equal(res.status, 200);
-    }
-    // RelatedModulesResource with /pin/{id}/ in query param must STILL allow AUTH_COOKIE
-    await pinterestFetch('https://www.pinterest.com/resource/RelatedModulesResource/get/?source_url=/pin/123456789012/', {
-      zone: 'AUTH_COOKIE',
-      cookie: '_pinterest_sess=validZoneA; _auth=1',
-      headers: new Headers({ 'X-Keep': 'zoneA' }),
-      circuitBreaker: breaker
     });
-  });
+  } finally {
+    globalPinterestCircuitBreaker.reset();
+  }
   for (let i = 0; i < 3; i++) {
     const h = p21Mock.requests[i].headers || {};
     assert.equal(h['x-keep'] || h['X-Keep'], 'yes', `Non-cookie header must survive Headers normalization for ${zeroCookieUrls[i]}`);
@@ -258,17 +267,22 @@ export async function runPhase4A1UrlRemnantHeadersTests() {
       }
     }
   ]);
-  await withMockedGlobalFetch(showcaseMock, async () => {
-    const res = await fetchUserActivityPinsResource('showcase_creator', {
-      maxPages: 5,
-      stopBeforeTimestamp: cutoffIso,
-      earlyStopStreak: 5,
-      sleepMs: 0,
-      circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
+  globalPinterestCircuitBreaker.reset();
+  try {
+    await withMockedGlobalFetch(showcaseMock, async () => {
+      const res = await fetchUserActivityPinsResource('showcase_creator', {
+        maxPages: 5,
+        stopBeforeTimestamp: cutoffIso,
+        earlyStopStreak: 5,
+        sleepMs: 0,
+        circuitBreaker: globalPinterestCircuitBreaker
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.pages_fetched, 2, 'Fresh pins after 5 old Showcase pins must reset streak so Page 2 is still fetched');
+      assert.equal(res.stopped_incremental, false);
+      assert.equal(res.pins.length, 8);
     });
-    assert.equal(res.ok, true);
-    assert.equal(res.pages_fetched, 2, 'Fresh pins after 5 old Showcase pins must reset streak so Page 2 is still fetched');
-    assert.equal(res.stopped_incremental, false);
-    assert.equal(res.pins.length, 8);
-  });
+  } finally {
+    globalPinterestCircuitBreaker.reset();
+  }
 }

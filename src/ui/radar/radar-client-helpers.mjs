@@ -1,134 +1,14 @@
 /**
  * src/ui/radar/radar-client-helpers.mjs
  *
- * Watchlist mutations, Dual-SERP rank badges, canonical keyword hrefs & Rising Pins filters
- * composed into `src/ui/radar/radar-client-app.mjs` (`< 450 LOC`).
+ * Dual-SERP rank badges, surge metrics & Rising Pins filters
+ * composed into `src/ui/radar/radar-client-app.mjs` (`< 420` NL).
  */
 
+import { getRadarWatchlistAndNavMembers } from './radar-client-watchlist.mjs';
+
 export function getRadarWatchlistAndFilterMembers() {
-  return `
-          isWatched(entityType, entityKey) {
-            return Boolean(this.watchlistKeys[String(entityType) + ':' + String(entityKey || '').toLowerCase()]);
-          },
-
-          async toggleWatchlist(entityType, entityKey, displayName, sweepMode) {
-            if (!entityKey) return;
-            if (entityType === 'domain' && this.isOrganicDomain(entityKey)) return;
-            var key = String(entityType) + ':' + String(entityKey).toLowerCase();
-            var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-            if (this.watchlistKeys[key]) {
-              try {
-                var delRes = await reqFn(
-                  '/api/watchlist?entity_type=' + encodeURIComponent(entityType) + '&entity_key=' + encodeURIComponent(String(entityKey)),
-                  { method: 'DELETE', credentials: 'same-origin', headers: { Accept: 'application/json' } }
-                );
-                if (delRes.ok) {
-                  var nextMap = Object.assign({}, this.watchlistKeys);
-                  delete nextMap[key];
-                  this.watchlistKeys = nextMap;
-                  this.showToast('Removed from Watchlist', 'info');
-                } else {
-                  var delErr = await delRes.json().catch(function() { return {}; });
-                  this.showToast(delErr.message || delErr.error || 'Could not remove from Watchlist', 'error');
-                }
-              } catch (_) {
-                this.showToast('Network error updating Watchlist', 'error');
-              }
-              return;
-            }
-            await this.addToWatchlist(entityType, entityKey, displayName, sweepMode);
-          },
-
-          async addToWatchlist(entityType, entityKey, displayName, sweepMode) {
-            if (!entityKey) return;
-            try {
-              var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var payload = {
-                entity_type: entityType,
-                entity_key: String(entityKey),
-                sweep_mode: sweepMode === 'full_sweep' ? 'full_sweep' : 'metrics_only'
-              };
-              if (displayName && String(displayName).trim() && String(displayName).trim() !== String(entityKey).trim()) {
-                payload.notes = String(displayName).trim();
-              }
-              var res = await reqFn('/api/watchlist', {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                body: JSON.stringify(payload)
-              });
-              if (res.ok) {
-                this.watchlistKeys = Object.assign({}, this.watchlistKeys, {
-                  [String(entityType) + ':' + String(entityKey).toLowerCase()]: true
-                });
-                this.showToast('Added to Workspace Watchlist', 'success');
-              } else {
-                var err = await res.json().catch(function() { return {}; });
-                this.showToast(err.message || err.error || 'Could not add to Watchlist', 'error');
-              }
-            } catch (_) {
-              this.showToast('Network error adding to Watchlist', 'error');
-            }
-          },
-
-          pinKeywordLabel(p) {
-            if (!p) return '';
-            var firstKw = Array.isArray(p.keywords) && p.keywords.length > 0 ? p.keywords[0] : null;
-            return this.decodeTitle(p.keyword_text || p.keyword || (firstKw && (firstKw.keyword_text || firstKw.keyword)) || '').trim();
-          },
-
-          pinKeywordSlug(p) {
-            if (!p) return '';
-            var directSlug = String(p.keyword_slug || '').trim();
-            if (Number(p.keyword_id) > 0 && Boolean(directSlug)) return directSlug;
-            var firstKw = Array.isArray(p.keywords) && p.keywords.length > 0 ? p.keywords[0] : null;
-            if (firstKw) {
-              var nestedSlug = String(firstKw.keyword_slug || '').trim();
-              if (Number(firstKw.keyword_id) > 0 && Boolean(nestedSlug)) return nestedSlug;
-            }
-            return '';
-          },
-
-          pinKeywordHref(p) {
-            var slug = this.pinKeywordSlug(p);
-            if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.keywordHref === 'function') {
-              return slug ? window.PAE.nav.keywordHref(slug, { folder_id: this.scopedFolderId || '' }) : '/keywords';
-            }
-            return slug ? (typeof this.keywordHref === 'function' ? this.keywordHref(slug) : ('/keywords/' + encodeURIComponent(slug))) : '/keywords';
-          },
-
-          pinDossierHref(p) {
-            var pid = String((p && p.pin_id) || '').trim();
-            if (!pid) return '#';
-            if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function') {
-              return window.PAE.nav.pinHref(p, { folder_id: this.scopedFolderId || '' });
-            }
-            return '/pin/' + encodeURIComponent(pid) + (this.scopedFolderId ? ('?folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
-          },
-
-          pinDomainHref(domain) {
-            var clean = domain ? String(domain).trim() : 'uploaded by user';
-            if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
-              return window.PAE.nav.domainHref(clean, {
-                campaignScoped: Boolean(this.scopedFolderId),
-                folder_id: this.scopedFolderId || ''
-              });
-            }
-            if (this.scopedFolderId) {
-              return '/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/domains/' + encodeURIComponent(clean);
-            }
-            return '/domains/' + encodeURIComponent(clean);
-          },
-
-          pinCreatorHref(p) {
-            var handle = this.cleanHandle(p && p.creator_username);
-            if (!handle) return '/creators';
-            if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
-              return window.PAE.nav.creatorHref(p, { folder_id: this.scopedFolderId || '' });
-            }
-            return '/creators/@' + encodeURIComponent(handle);
-          },
-
+  return `${getRadarWatchlistAndNavMembers()},
           _posRank(raw) {
             if (raw === null || raw === undefined || raw === '') return null;
             var n = Number(raw);
@@ -174,40 +54,6 @@ export function getRadarWatchlistAndFilterMembers() {
             return fallback !== null ? ('#' + fallback) : '';
           },
 
-          pinVaultRankLabel(p) {
-            if (!p) return '';
-            var label = this.pinLastKnownRankLabel(p);
-            if (label) return label;
-            return this.isPinDisplaced(p) ? 'Displaced Vault' : '';
-          },
-
-          pinRankNum(p) {
-            if (!p) return null;
-            var r = this._posRank(p.rank_position);
-            if (r !== null) return r;
-            r = this._posRank(p.guest_rank_position);
-            if (r !== null) return r;
-            r = this._posRank(p.last_known_rank);
-            if (r !== null) return r;
-            return this._posRank(p.best_rank);
-          },
-
-          pinRankLabel(p) {
-            if (!p) return '';
-            var authRank = this.pinAuthRank(p);
-            var guestRank = this.pinGuestRank(p);
-            if (authRank !== null && guestRank !== null) {
-              return 'Auth #' + authRank + ' · Guest #' + guestRank;
-            }
-            if (authRank !== null) {
-              return 'Auth #' + authRank;
-            }
-            if (guestRank !== null) {
-              return 'Guest #' + guestRank;
-            }
-            return this.pinVaultRankLabel(p);
-          },
-
           pinRankClimb(p) {
             if (!p || p.rank_climb_24h === null || p.rank_climb_24h === undefined || p.rank_climb_24h === '') return 0;
             var n = Math.round(Number(p.rank_climb_24h));
@@ -237,39 +83,6 @@ export function getRadarWatchlistAndFilterMembers() {
             if (!raw || this.isOrganicDomain(raw)) return '';
             if (/(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$/i.test(raw)) return '';
             return raw;
-          },
-
-          formatCreationMethodLabel(p) {
-            var raw = String((p && p.creation_method) || 'pinterest_platform').trim();
-            var low = raw.toLowerCase();
-            if (!low || low === 'pinterest_platform' || low === 'unhydrated_stub') return 'Pinterest Platform';
-            var known = {
-              uploaded: 'Uploaded',
-              scraped: 'Web Saved',
-              bookmarklet: 'Bookmarklet',
-              extension: 'Browser Extension',
-              ios: 'iOS',
-              ios_share: 'iOS Share',
-              android: 'Android',
-              android_share: 'Android Share',
-              iphone: 'iOS',
-              ipad: 'iPad',
-              api: 'API',
-              api_external: 'External API',
-              third_party_api: 'Third-Party API',
-              scheduled: 'Scheduled',
-              rss: 'RSS Feed',
-              bulk_upload: 'Bulk Upload',
-              catalog: 'Catalog Feed'
-            };
-            if (known[low]) return known[low];
-            return low
-              .replace(/[_-]+/g, ' ')
-              .replace(/(^|\\s)([a-z])/g, function(_, sp, ch) { return sp + ch.toUpperCase(); })
-              .replace(/\\bApi\\b/g, 'API')
-              .replace(/\\bIos\\b/g, 'iOS')
-              .replace(/\\bRss\\b/g, 'RSS')
-              .replace(/\\bUrl\\b/g, 'URL');
           },
 
           pinSurgePct(pin) {
@@ -447,7 +260,7 @@ export function getRadarWatchlistAndFilterMembers() {
                 kwNames + ' ' +
                 campNames + ' ' +
                 String(p.creation_method || '') + ' ' +
-                self.formatCreationMethodLabel(p) + ' ' +
+                self.formatPinCreationMethod(p) + ' ' +
                 String(p.discovery_surface || '') + ' ' +
                 anns + ' ' +
                 String(p.pin_id || '')

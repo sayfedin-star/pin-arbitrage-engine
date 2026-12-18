@@ -9,17 +9,14 @@
 import assert from 'node:assert/strict';
 
 import { resolveEffectiveNewbornSettings } from '../../src/modules/newborn/settings.mjs';
-import { executeNewbornHarvestPipeline } from '../../src/modules/newborn/harvester.mjs';
+import { executeNewbornHarvestPipeline } from '../../src/modules/newborn/harvester-pipeline.mjs';
 import {
   globalPinterestCircuitBreaker,
   globalTrendsCircuitBreaker,
   globalPinterestApiCircuitBreaker,
-  globalPinterestAimdController
-} from '../../src/core/pinterest/index.mjs';
-import {
-  PinterestCircuitBreaker,
+  globalPinterestAimdController,
   globalPidgetsCircuitBreaker
-} from '../../src/core/pinterest/client.mjs';
+} from '../../src/core/pinterest/index.mjs';
 import {
   getNewbornOverview,
   listNewbornCandidates,
@@ -187,7 +184,7 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
       url: '/api/newborn/candidates/91000000000001',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
     });
-    assert.equal(retiredCandGet.statusCode, 405, 'Retired GET /api/newborn/candidates/:pin_id must return 405');
+    assert.equal(retiredCandGet.statusCode, 404, 'Retired GET /api/newborn/candidates/:pin_id must return 404');
     const retiredNbSettingsRes = await app.inject({
       method: 'GET',
       url: '/api/newborn/settings',
@@ -362,8 +359,8 @@ export async function runNewbornHarvesterUmpFirstTests() {
       routerOptions: {
         fetchImpl: mockFetch,
         dispatcher: null,
-        discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 }),
-        pidgetsBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
+        discoveryBreaker: globalPinterestCircuitBreaker,
+        pidgetsBreaker: globalPidgetsCircuitBreaker
       },
       settingsOverrides: {
         qualification: { resolve_root_pin: true, max_age_days: 30, min_repin_count: 25, min_save_count: 0 },

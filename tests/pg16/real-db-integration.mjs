@@ -15,6 +15,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createSqlClient } from '../../src/db/client.mjs';
+import { CANONICAL_V6_MIGRATIONS } from '../../scripts/lib/migrate-cleanup.mjs';
 import { runMigrations } from '../../scripts/migrate.mjs';
 import { runPg16SchemaAndCryptoTests } from './helpers/schema-and-crypto-tests.mjs';
 import { runPg16LegacyV4PurgeTests } from './helpers/legacy-v4-purge-tests.mjs';
@@ -41,6 +42,7 @@ import { runPhase3aCreatorsDomainsPg16Tests } from './helpers/phase3a-creators-d
 import { runPhase3bDomainIntelligencePg16Tests } from './helpers/phase3b-domain-intelligence-pg16-tests.mjs';
 import { runPhase4FreshWorkspacePg16Tests } from './helpers/phase4-fresh-workspace-pg16-tests.mjs';
 import { runV6SevenTrackPg16Tests } from './helpers/v6-seven-track-pg16-tests.mjs';
+import { runPg16Migration007Checks } from './helpers/v6-migration007-checks.mjs';
 import { runWsDbBridgePg16Tests } from './helpers/ws-db-bridge-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
@@ -56,13 +58,13 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
   before(async () => {
     sql = createSqlClient(DATABASE_URL, { max: 4, applicationName: 'pae-pg16-test' });
     const pass1 = await runMigrations({ sqlClient: sql });
-    assert.equal(pass1.total, 6, `Expected exactly 6 canonical migrations, got ${pass1.total}`);
+    assert.equal(pass1.total, CANONICAL_V6_MIGRATIONS.length, `Expected exactly ${CANONICAL_V6_MIGRATIONS.length} canonical migrations, got ${pass1.total}`);
     // Verify 2nd pass on injected sqlClient is strictly idempotent
     const pass2 = await runMigrations({ sqlClient: sql });
     assert.equal(pass2.applied, 0, '2nd migration pass must apply 0 migrations');
     // Verify --force replay is 100% idempotent on already-migrated schema
     const passForce = await runMigrations({ sqlClient: sql, force: true });
-    assert.equal(passForce.applied, 6, '--force replay must re-apply canonical migrations cleanly');
+    assert.equal(passForce.applied, CANONICAL_V6_MIGRATIONS.length, '--force replay must re-apply canonical migrations cleanly');
     const pass3 = await runMigrations({ sqlClient: sql });
     assert.equal(pass3.applied, 0, 'Post-force pass must apply 0 migrations');
   });
@@ -155,6 +157,10 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves V6 7-Track Overhaul on real PG16: Zero-DDL 38/6 lock, display-parity numeric domain filters, Watchlist domain bridge + 3-tier Activity + bulk reaping, 3-case uncapped >10M+1 retention & 20-shard modulo-20 planners', async () => {
     await runV6SevenTrackPg16Tests(sql);
+  });
+
+  it('proves Migration 007 post-commit EXPLAIN index usage, negative SAVEPOINT 23514 CHECK proofs, and 0 retired columns/indexes', async () => {
+    await runPg16Migration007Checks(sql);
   });
 
   it('proves zero-dependency RFC 6455 WebSocket DB Bridge end-to-end on real PG16: 8-byte SSL handshake, 16 concurrent pooled queries, health double-lock & 2 MiB payload streaming', async () => {

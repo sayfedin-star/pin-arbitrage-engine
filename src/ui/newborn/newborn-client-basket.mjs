@@ -68,7 +68,8 @@ export function getNewbornClientBasketJs() {
         syncBasketCampaignDefaults() {
           const ws = this.workspaceSettings || {};
           const et = ws.extraction_targets || {};
-          this.basketCampaignForm.serpTopN = Number(ws.default_serp_top_n ?? 25);
+          const rawTopN = Number(ws.default_serp_top_n ?? 25);
+          this.basketCampaignForm.serpTopN = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : 25;
           this.basketCampaignForm.trackTopNDaily = true;
           this.basketCampaignForm.extractNewbornPins = true;
           this.basketCampaignForm.surfaces = {
@@ -147,7 +148,8 @@ export function getNewbornClientBasketJs() {
           }
           this.isSubmittingBasketCampaign = true;
           try {
-            const topN = Math.min(100, Math.max(5, Number(this.basketCampaignForm.serpTopN || this.workspaceSettings?.default_serp_top_n || 25)));
+            const rawTopN = Number(this.basketCampaignForm.serpTopN || this.workspaceSettings?.default_serp_top_n || 25);
+            const topN = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : 25;
             let folderId = null;
             if (this.basketCampaignForm.mode === 'new') {
               const name = String(this.basketCampaignForm.newName || '').trim();
@@ -200,6 +202,7 @@ export function getNewbornClientBasketJs() {
             const shouldClearBasket = this.campaignModalFromBasket === true;
             this.campaignModalKeywords = [];
             if (shouldClearBasket) this.clearBasket();
+            if (folderId > 0 && typeof window !== 'undefined') window.PAE?.emitCampaignCountsUpdated?.({ folder_id: folderId });
             this.toast('Queued intake for ' + keywords.length + ' keyword(s) in Campaign', 'success');
           } catch (err) {
             this.toast('Campaign save failed: ' + err.message, 'error');

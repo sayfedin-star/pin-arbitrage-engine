@@ -9,6 +9,7 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../src/domain/pin-intelligence-titles.mjs';
+import { resolveNonSelfRootPinId } from '../../src/domain/pin-intelligence-slim.mjs';
 import {
   isPinTombstoned,
   buildCanonicalTombstoneMetadata
@@ -207,6 +208,12 @@ export function buildCachedCarryoverRecord(pin, kw, reuseTelemetry) {
     creator_username: pin.creator_username || pin.metadata?.pinner?.username || '',
     board_name: boardName,
     board_slug: boardName ? boardName.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-') : '',
+    board_id: pin.board_id ?? pin.metadata?.board_id ?? null,
+    board_url: pin.board_url ?? pin.metadata?.board_url ?? null,
+    image_signature: pin.image_signature ?? pin.metadata?.image_signature ?? null,
+    ...(typeof pin.is_repin === 'boolean' ? { is_repin: pin.is_repin } : {}),
+    ...(typeof pin.root_age_verified === 'boolean' ? { root_age_verified: pin.root_age_verified } : {}),
+    ...(resolveNonSelfRootPinId(pin.root_pin_id ?? pin.metadata?.root_pin_id, pin.pin_id) ? { root_pin_id: resolveNonSelfRootPinId(pin.root_pin_id ?? pin.metadata?.root_pin_id, pin.pin_id) } : {}),
     title: pin.title,
     domain: pin.domain,
     destination_url: pin.destination_url,
@@ -277,6 +284,12 @@ export function buildPidgetsEnrichedPin(pin, pidgetsPin, kw = null) {
     creator_username: creator,
     board_name: board,
     board_slug: board ? board.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-') : '',
+    board_id: pidgetsPin.board_id ?? pidgetsPin.board?.id ?? pin.board_id ?? meta.board_id ?? null,
+    board_url: pidgetsPin.board_url ?? pidgetsPin.board?.url ?? pin.board_url ?? meta.board_url ?? null,
+    image_signature: pidgetsPin.image_signature ?? pin.image_signature ?? meta.image_signature ?? null,
+    ...(typeof pin.is_repin === 'boolean' ? { is_repin: pin.is_repin } : {}),
+    ...(typeof pin.root_age_verified === 'boolean' ? { root_age_verified: pin.root_age_verified } : {}),
+    ...(resolveNonSelfRootPinId(pin.root_pin_id ?? meta.root_pin_id, pin.pin_id) ? { root_pin_id: resolveNonSelfRootPinId(pin.root_pin_id ?? meta.root_pin_id, pin.pin_id) } : {}),
     title: pidgetsPin.title || pin.title,
     domain: pidgetsPin.domain || pin.domain,
     destination_url: pidgetsPin.link || pin.destination_url,
@@ -385,6 +398,12 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
       creator_username: cp.creator_username || cp.metadata?.pinner?.username || '',
       board_name: cp.board_name || cp.metadata?.board_name || '',
       board_slug: (cp.board_name || cp.metadata?.board_name || '').toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-'),
+      board_id: cp.board_id ?? cp.metadata?.board_id ?? null,
+      board_url: cp.board_url ?? cp.metadata?.board_url ?? null,
+      image_signature: cp.image_signature ?? cp.metadata?.image_signature ?? null,
+      ...(typeof cp.is_repin === 'boolean' ? { is_repin: cp.is_repin } : {}),
+      ...(typeof cp.root_age_verified === 'boolean' ? { root_age_verified: cp.root_age_verified } : {}),
+      ...(resolveNonSelfRootPinId(cp.root_pin_id ?? cp.metadata?.root_pin_id, pid) ? { root_pin_id: resolveNonSelfRootPinId(cp.root_pin_id ?? cp.metadata?.root_pin_id, pid) } : {}),
       title: cp.title || '',
       domain: cp.domain || '',
       destination_url: cp.destination_url || '',
@@ -396,11 +415,7 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
       created_at_pinterest: cp.created_at_pinterest || null,
       method: baseMethod,
       creation_method: baseMethod,
-      extra_meta: {
-        ...((cp.metadata && typeof cp.metadata === 'object') ? cp.metadata : {}),
-        creation_method: baseMethod,
-        method: baseMethod
-      },
+      extra_meta: (cp.metadata && typeof cp.metadata === 'object') ? { ...cp.metadata } : {},
       keyword_id: resolvedFallbackKwId,
       rank_position: cp.rank_position,
       guest_rank_position: cp.guest_rank_position ?? null,

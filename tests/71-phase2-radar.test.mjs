@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 
 import { getGlobal24hPulseService } from '../src/modules/pulse/service.mjs';
-import { buildSinglePassBreakoutRadarSql, querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
+import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { PULSE_24H_200_SCHEMA } from '../src/routes/schemas/domains-pulse-schema.mjs';
 import { invalidateGlobalPulseCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
@@ -126,17 +126,23 @@ describe('71.1 — Strict 24h | 3d Windows, Schema Retirement & Pure 3-Lens Part
 describe('71.2 — Uncapped Single-Pass SQL Isolation, Active Keyword Provenance & 3d Vault Surge Hygiene', () => {
   it('verifies SQL invariants for 24h and 3d (0 LIMIT 2500, 0 Watchlist/Ads/Creator Catalog, live non-tombstoned, active keywords)', async () => {
     for (const win of ['24h', '3d']) {
-      const built = buildSinglePassBreakoutRadarSql({ wid: 3, folderIdNum: null, windowParam: win });
-      assert.equal(built.window, win);
       const txSpy = createMockSql(() => []);
       await querySinglePassBreakoutRadar(txSpy, { wid: 3, folderIdNum: null, windowParam: win });
       assert.equal(txSpy.calls.length, 2, `${win}: must run SET LOCAL jit = off + 1 single-pass query`);
       assert.match(txSpy.calls[0].sql, /SET LOCAL jit\s*=\s*off/i);
       const sqlText = txSpy.calls[1].sql;
       assert.equal(/LIMIT\s+2500\b/i.test(sqlText), false, `${win}: 0 2,500-row cap`);
-      assert.equal(/\bworkspace_watchlist\b/i.test(sqlText), false, `${win}: 100% Personal Watchlist isolation`);
+      const surfaceSql = sqlText.slice(0, Math.max(0, sqlText.indexOf('winning_creator_attr')));
+      assert.equal(/\bworkspace_watchlist\b/i.test(surfaceSql), false, `${win}: 100% Personal Watchlist isolation on pin surfaces`);
       assert.equal(/\bkeyword_serp_promoted_pins\b/i.test(sqlText), false, `${win}: 0 promoted ads`);
-      assert.equal(/\bcompetitor_board_pins\b|\bworkspace_creator_tracked_pins\b|\bcompetitor_profiles\b/i.test(sqlText), false, `${win}: 0 creator catalog/breakout tables`);
+      assert.equal(/\bcompetitor_board_pins\b|\bworkspace_creator_tracked_pins\b/i.test(sqlText), false, `${win}: 0 creator catalog/breakout tables`);
+      assert.match(sqlText, /has_creator_studio/i, `${win}: projects K2 has_creator_studio`);
+      assert.match(sqlText, /profile_status/i, `${win}: projects K2 profile_status`);
+      assert.match(sqlText, /campaign_dismissed_pins/i, `${win}: uses K1 campaign_dismissed_pins`);
+      assert.match(sqlText, /workspace_newborn_pins/i, `${win}: covers K1 newborn surface`);
+      assert.match(sqlText, /campaign_pin_graph_seeds/i, `${win}: covers K1 related surface`);
+      assert.equal(/taxonomy_scope_include_related/i.test(sqlText), false, `${win}: Pulse must never gate on Taxonomy taxonomy_scope_include_related`);
+      assert.match(sqlText, /winning_pins_base\s+wpb[\s\S]*winning_serp_agg/i, `${win}: Top-N gaining_pins sorted before winning_serp_agg`);
       assert.match(sqlText, /ump\.pin_status\s*=\s*'live'/i);
       assert.equal(/COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(sqlText), false, `${win}: Kernel 1 Global Repin Liberation omits is_repin filter`);
       assert.match(sqlText, /active_keywords AS MATERIALIZED/i);
@@ -271,6 +277,9 @@ describe('71.4 — Pure 3-Tab Radar UI, Auth/Guest Pills + Displaced Vault, @Cre
     assert.ok(html.includes("'Guest #' + pinGuestRank(p)"));
     assert.ok(html.includes('Displaced Vault'));
     assert.ok(html.includes('pinCreatorHref(p)'));
+    assert.ok(html.includes("window.PAE?.nav?.isExternal?.(pinCreatorHref(p)) ? '_blank' : null"));
+    assert.ok(html.includes("window.PAE?.nav?.isExternal?.(pinCreatorHref(p)) ? 'noopener noreferrer' : null"));
+    assert.ok(html.includes('formatPinCreationMethod(p)') && !html.includes('formatCreationMethodLabel'));
     assert.ok(html.includes('pinSurgePctLabel(p)'));
 
     const radarJs = getClientJsAsset('radar').code;
@@ -317,7 +326,15 @@ describe('71.4 — Pure 3-Tab Radar UI, Auth/Guest Pills + Displaced Vault, @Cre
     assert.deepEqual([app.pinAuthRank(dualPin), app.pinGuestRank(dualPin), app.isPinDisplaced(dualPin)], [3, 7, false]);
     assert.deepEqual([app.pinAuthRank(guestOnlyPin), app.pinGuestRank(guestOnlyPin), app.isPinDisplaced(guestOnlyPin)], [null, 2, false]);
     assert.deepEqual([app.pinAuthRank(displacedPin), app.pinGuestRank(displacedPin), app.isPinDisplaced(displacedPin)], [null, null, true]);
-    assert.deepEqual([app.pinLastKnownRankLabel(displacedPin), app.pinRankLabel(displacedPin)], ['Was #9', 'Was #9']);
+    assert.equal(app.pinLastKnownRankLabel(displacedPin), 'Was #9');
+    assert.deepEqual([app.pinRankLabel, app.pinRankNum, app.pinVaultRankLabel, app.formatCreationMethodLabel], [undefined, undefined, undefined, undefined]);
+    assert.equal(app.formatPinCreationMethod({ creation_method: 'tailwind' }), 'Tailwind');
+    assert.equal(app.formatPinCreationMethod({ creation_method: 'pinterest_platform' }), 'Pinterest Platform');
+    assert.deepEqual([app.isOrganicDomain('uploaded by user'), app.isOrganicDomain('kitchen.example')], [true, false]);
+    const extCreatorHref = app.pinCreatorHref({ creator_username: 'personal_user', profile_status: 'personal' });
+    const intCreatorHref = app.pinCreatorHref({ creator_username: 'tracked_biz', has_creator_studio: true });
+    assert.deepEqual([extCreatorHref, rig.win.PAE.nav.isExternal(extCreatorHref)], ['https://www.pinterest.com/personal_user/', true]);
+    assert.deepEqual([intCreatorHref, rig.win.PAE.nav.isExternal(intCreatorHref)], ['/creators/@tracked_biz', false]);
 
     for (const [q, expectedId] of [['@sourdough_chef', '710100000001'], ['sourdough_chef', '710100000001'], ['@@PASTA_QUEEN', '710100000002'], ['Weeknight Pasta', '710100000002'], ['710100000003', '710100000003']]) {
       app.searchQuery = q;

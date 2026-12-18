@@ -7,6 +7,7 @@
 
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { eligibleExternalDomainSql } from '../../src/domain/pin-intelligence-domain.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import {
   liveMasterPinPredicateSql,
@@ -114,11 +115,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
             )
             OR (
               COALESCE(BTRIM(cgn.destination_url), '') = ''
-              AND (
-                COALESCE(BTRIM(cgn.domain), '') = ''
-                OR LOWER(BTRIM(cgn.domain)) IN ('uploaded by user', 'uploaded-by-user', 'organic')
-                OR LOWER(BTRIM(cgn.domain)) ~* '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
-              )
+              AND NOT (${eligibleExternalDomainSql(dbSql, 'cgn.domain')})
             )
           )
         ORDER BY
@@ -287,8 +284,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           destination_url = COALESCE(NULLIF(BTRIM(x.destination_url), ''), cgn.destination_url),
           domain = CASE
             WHEN NULLIF(BTRIM(x.domain), '') IS NOT NULL THEN BTRIM(x.domain)
-            WHEN LOWER(BTRIM(COALESCE(cgn.domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic')
-              OR LOWER(BTRIM(COALESCE(cgn.domain, ''))) ~* '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
+            WHEN NOT (${eligibleExternalDomainSql(dbSql, 'cgn.domain')})
             THEN NULL
             ELSE cgn.domain
           END,

@@ -443,10 +443,10 @@ export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
       COALESCE(wa.qualified_winners, 0) AS qualified_winners,
       COALESCE(ca.catalog_pins, 0) AS catalog_pins
     FROM competitor_profiles cp
-    LEFT JOIN winners_agg wa ON wa.account_username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', '')))
+    LEFT JOIN winners_agg wa ON wa.account_username = LOWER(cp.username)
     LEFT JOIN catalog_agg ca ON ca.competitor_id = cp.id
     WHERE ${notPersonalSql}
-      AND (${!hasTargets} OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = ANY(${targetAccounts}::text[]))
+      AND (${!hasTargets} OR LOWER(cp.username) = ANY(${targetAccounts}::text[]))
     ORDER BY cp.monthly_reach DESC NULLS LAST, cp.id ASC;
   `;
 }

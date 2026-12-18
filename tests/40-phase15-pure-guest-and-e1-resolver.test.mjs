@@ -18,15 +18,10 @@ import {
   VALID_RELATED_PIN_ENGINE_MODES
 } from '../src/modules/workspaces/context.mjs';
 import { NewbornCookieRouter } from '../src/modules/newborn/cookie-router.mjs';
-import {
-  MAX_GUEST_PIDGETS_CREATORS,
-  extractTier1NestedPinId,
-  isGuestE1ItemWithinAgeWindow,
-  resolveGuestE1CandidatesZeroCookie
-} from '../src/modules/newborn/guest-e1-resolver.mjs';
+import { resolveGuestE1CandidatesZeroCookie } from '../src/modules/newborn/surface-normalizers.mjs';
 import { harvestPinSerpWithCapsulesSurface } from '../src/modules/newborn/surface-search-boards.mjs';
 import { validateNewbornPreflightSurfaces } from '../src/modules/newborn/preflight-surfaces.mjs';
-import { executeNewbornHarvestPipeline } from '../src/modules/newborn/harvester.mjs';
+import { executeNewbornHarvestPipeline } from '../src/modules/newborn/harvester-pipeline.mjs';
 import { sanitizeFolderPinGraphRules } from '../src/modules/keywords/folders-crud-helpers.mjs';
 import { formatPin } from '../src/core/pinterest/pin-formatter.mjs';
 import { resolveCanonicalPinTitle } from '../src/domain/pin-intelligence-titles.mjs';
@@ -231,28 +226,6 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
     const sigTier3B = '33333333333333333333333333333333';
     const sigUnresolved = '44444444444444444444444444444444';
 
-    assert.equal(MAX_GUEST_PIDGETS_CREATORS, 25);
-
-    // Tier 1 strictly rejects videos.id, board.id, and pinner.id while accepting story_pin_data.parent_pin.id
-    assert.equal(extractTier1NestedPinId({
-      id: 'e1_abc',
-      videos: { id: '999999999901' },
-      board: { id: '999999999902' },
-      pinner: { id: '999999999903' },
-      story_pin_data: { parent_pin: { id: '999999999902' } }
-    }), null);
-    assert.equal(extractTier1NestedPinId({
-      id: 'e1_ok',
-      videos: { id: '999999999901' },
-      board: { id: '999999999902' },
-      pinner: { id: '999999999903' },
-      story_pin_data: { parent_pin: { id: '888888888801' } }
-    }), '888888888801');
-
-    // Age pre-filter check
-    assert.equal(isGuestE1ItemWithinAgeWindow({ created_at: freshDate }, 30, nowMs), true);
-    assert.equal(isGuestE1ItemWithinAgeWindow({ created_at: staleDate }, 30, nowMs), false);
-
     // Ungated grid_title & seo_alt_text extraction + single-pass entity decode (zero double-decoding)
     const fmt = formatPin({ id: '888888888801', title: '', grid_title: '', seo_alt_text: 'Creamy Garlic Pasta' });
     assert.equal(fmt.title, 'Creamy Garlic Pasta');
@@ -285,7 +258,8 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
     });
 
     const entries = [
-      { surface: 'ideas_feeds', seed_query: 'pasta', rawPin: { type: 'pin', id: 'e1_t1', title: '', grid_title: 'Tier 1 Pin', created_at: freshDate, story_pin_data: { parent_pin: { id: '888888888801' } } } },
+      { surface: 'ideas_feeds', seed_query: 'pasta', rawPin: { type: 'pin', id: 'e1_t1', title: '', grid_title: 'Tier 1 Pin', created_at: freshDate, videos: { id: '999999999901' }, board: { id: '999999999902' }, pinner: { id: '999999999903' }, story_pin_data: { parent_pin: { id: '888888888801' } } } },
+      { surface: 'ideas_feeds', seed_query: 'pasta', rawPin: { type: 'pin', id: 'e1_t1_blocked', created_at: freshDate, videos: { id: '999999999901' }, board: { id: '999999999902' }, pinner: { id: '999999999903' }, story_pin_data: { parent_pin: { id: '999999999902' } } } },
       { surface: 'pin_serp_capsules', seed_query: 'pasta', rawPin: { type: 'pin', id: 'e1_stale', created_at: staleDate, image_signature: '55555555555555555555555555555555', pinner: { username: 'stalecreator' } } },
       { surface: 'pin_serp_capsules', seed_query: 'pasta', rawPin: { type: 'pin', id: 'e1_t2', title: '', seo_alt_text: 'Tier 2 Pin', created_at: freshDate, image_signature: sigTier2, pinner: { username: 'umpcreator' } } },
       { surface: 'pin_serp_capsules', seed_query: 'pasta', rawPin: { type: 'pin', id: 'e1_t3a', title: '', grid_title: 'Tier 3 A', created_at: freshDate, image_signature: sigTier3A, pinner: { username: 'freshchef' } } },
@@ -305,7 +279,8 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
     assert.equal(e1Res.stats.tier2_ump_sig_resolved, 1);
     assert.equal(e1Res.stats.tier3_pidgets_resolved, 2);
     assert.equal(e1Res.stats.pidgets_creators_queried, 1);
-    assert.equal(e1Res.stats.unresolved_dropped, 1);
+    assert.equal(e1Res.stats.unresolved_dropped, 2);
+    assert.equal(e1Res.resolvedPins.some((p) => ['999999999901', '999999999902', '999999999903'].includes(p.pin_id)), false);
     assert.equal(pidgetsCalls.length, 1);
     assert.equal(pidgetsCalls[0].url, 'https://widgets.pinterest.com/v3/pidgets/users/freshchef/pins/');
     assert.equal(Object.keys(pidgetsCalls[0].headers).some((k) => k.toLowerCase() === 'cookie'), false);

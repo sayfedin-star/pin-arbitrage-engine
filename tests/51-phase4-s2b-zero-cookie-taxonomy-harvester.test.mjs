@@ -14,14 +14,13 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  VALID_WORKFLOW_CHOICES,
   validateWorkflowChoiceInputs,
   dispatchGitHubWorkflow
 } from '../src/http/github-workflow.mjs';
-import { clearInterestVolumeCaches } from '../src/modules/keywords/trends-interest.mjs';
+import { clearInterestVolumeCachesForTest } from '../src/modules/keywords/trends-interest.mjs';
 import {
   resolveHarvestScopes,
-  collectPriorityTermsForScope
+  collectShardedGlobalDueTerms
 } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { harvestTaxonomyForScope } from '../scripts/lib/taxonomy-harvester-core.mjs';
 import {
@@ -38,11 +37,6 @@ const okJson = (body, status = 200) => new Response(JSON.stringify(body), {
 
 describe('51A. github-workflow.mjs taxonomy-harvester.yml 6-Input Contract', () => {
   it('validates all 6 declared inputs, enforces mode choices, and rejects undeclared inputs with 0 HTTP calls', async () => {
-    assert.deepEqual(
-      [...VALID_WORKFLOW_CHOICES['taxonomy-harvester.yml'].mode],
-      ['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync']
-    );
-
     for (const mode of ['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync']) {
       assert.equal(validateWorkflowChoiceInputs('taxonomy-harvester.yml', { mode }).ok, true);
     }
@@ -98,6 +92,9 @@ describe('51A. github-workflow.mjs taxonomy-harvester.yml 6-Input Contract', () 
 describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semantics', () => {
   it('orders candidates strictly Tier 1 (keywords) -> Tier 2 (expansions) -> Tier 3 (multi-pin) -> Tier 4 (1-pin) with slug dedup and zero cached snowball explosion', async () => {
     const sql = createMockSql((q, vals) => {
+      if (/FROM keyword_folders kf/i.test(q)) {
+        return [{ folder_id: 12, workspace_id: 1, name: 'Tier Camp', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
+      }
       if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) {
         return [
           { id: 1, term: 'Easy Lunch Ideas' },
@@ -136,26 +133,25 @@ describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semanti
       return [];
     });
 
-    const res = await collectPriorityTermsForScope(
+    const res = await collectShardedGlobalDueTerms(
       sql,
-      { kind: 'campaign', workspaceId: 1, folderId: 12, keywordId: null, refreshDays: 7 },
-      { forceRefresh: true, limit: 50 }
+      { mode: 'campaign_sync', workspaceId: 1, folderId: 12, forceRefresh: true, maxTerms: 50 }
     );
 
     assert.deepEqual(
-      res.due.map((c) => [c.tier, c.slug]),
+      res.shardDue.map((c) => [c.tier, c.slug]),
       [
-        [1, 'easy-lunch-ideas'],
         [1, 'bento-box'],
+        [1, 'easy-lunch-ideas'],
         [2, 'work-lunch-prep'],
         [3, 'protein-bowl'],
         [3, 'cold-lunch'],
         [4, 'mason-jar-salad']
       ]
     );
-    assert.equal(res.due.some((c) => c.slug === 'healthy-school-lunch'), false, 'Choice 3A: cached ideas_pivots must NOT snowball into candidates');
-    assert.equal(res.due.some((c) => c.slug === 'meal-prep-containers'), false, 'Choice 3A: cached related_interests must NOT snowball into candidates');
-    assert.equal(res.due.some((c) => c.slug === 'school'), false, 'Cached ideas_pivots must never leak truncated labels');
+    assert.equal(res.shardDue.some((c) => c.slug === 'healthy-school-lunch'), false, 'Choice 3A: cached ideas_pivots must NOT snowball into candidates');
+    assert.equal(res.shardDue.some((c) => c.slug === 'meal-prep-containers'), false, 'Choice 3A: cached related_interests must NOT snowball into candidates');
+    assert.equal(res.shardDue.some((c) => c.slug === 'school'), false, 'Cached ideas_pivots must never leak truncated labels');
   });
 
   it('skips Manual (effective_taxonomy_refresh_days === 0) in scheduled_due, while campaign_sync harvests missing slugs and forceRefresh re-harvests fresh slugs', async () => {
@@ -203,20 +199,20 @@ describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semanti
     assert.equal(campScope.scopes.length, 1);
     assert.equal(campScope.scopes[0].refreshDays, 0);
 
-    const normalCollect = await collectPriorityTermsForScope(scopeSql, campScope.scopes[0], { forceRefresh: false });
-    assert.deepEqual(normalCollect.due.map((d) => d.slug), ['missing-term']);
+    const normalCollect = await collectShardedGlobalDueTerms(scopeSql, { mode: 'campaign_sync', workspaceId: 1, folderId: 10, forceRefresh: false });
+    assert.deepEqual(normalCollect.shardDue.map((d) => d.slug), ['missing-term']);
     assert.equal(normalCollect.freshSkipped, 1);
 
     // 3. Explicit campaign_sync with forceRefresh: true re-harvests BOTH fresh-term and missing-term
-    const forcedCollect = await collectPriorityTermsForScope(scopeSql, campScope.scopes[0], { forceRefresh: true });
-    assert.deepEqual(forcedCollect.due.map((d) => d.slug), ['fresh-term', 'missing-term']);
+    const forcedCollect = await collectShardedGlobalDueTerms(scopeSql, { mode: 'campaign_sync', workspaceId: 1, folderId: 10, forceRefresh: true });
+    assert.deepEqual(forcedCollect.shardDue.map((d) => d.slug), ['fresh-term', 'missing-term']);
     assert.equal(forcedCollect.freshSkipped, 0);
   });
 });
 
 describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domain Back-Sync', () => {
   it('enforces 0 cookie reads/headers, persists 100-year mapped & unmapped rows, back-syncs tables & folder metadata, and never poisons cache on 429/403/5xx', async () => {
-    clearInterestVolumeCaches();
+    clearInterestVolumeCachesForTest();
     const cacheWrites = [];
     const kwSyncs = [];
     const expSyncs = [];

@@ -15,9 +15,9 @@ import assert from 'node:assert/strict';
 import {
   COOKIE_ZONES,
   ENDPOINT_BOUNDARY_RULES,
-  resolveUrlCookieZone,
-  NewbornCookieRouter
-} from '../src/modules/newborn/cookie-router.mjs';
+  resolveUrlCookieZone
+} from '../src/core/pinterest/client-transport.mjs';
+import { NewbornCookieRouter } from '../src/modules/newborn/cookie-router.mjs';
 import { harvestIdeasHubSurface } from '../src/modules/newborn/surface-ideas-smart.mjs';
 import {
   planNewbornFleetShards,

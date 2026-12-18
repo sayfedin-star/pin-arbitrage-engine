@@ -65,7 +65,7 @@ export async function trackCompetitor(
   if (cleanUsername.startsWith('__system_')) throw new Error('Reserved system profile.');
 
   const parsedTrackWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
-  const [existing] = await sql`SELECT id, profile_status, activity_status, monthly_reach, profile_views, metadata FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+  const [existing] = await sql`SELECT id, profile_status, monthly_reach, profile_views, metadata FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
 
   if (existing?.id && String(existing.profile_status || '').trim().toLowerCase() === 'personal' && !fetchLive) {
     throw makePersonalAccountRejectionError(cleanUsername);
@@ -206,7 +206,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     SELECT id,
            avatar_url, display_name, bio, website_url, monthly_reach, profile_views,
            total_pins, total_boards, follower_count, following_count,
-           profile_status, deleted_at, activity_status, metadata
+           profile_status, deleted_at, metadata
     FROM competitor_profiles
     WHERE LOWER(username) = ${cleanUsername}
     LIMIT 1;
@@ -312,7 +312,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     monthlyReach, profileViews, totalPins, totalBoards, followers, following,
     deltaReach24h, deltaViews24h, deltaPins24h, deltaBoards24h,
     reachDelta7d, viewsDelta7d, pinsDelta7d, boardsDelta7d,
-    metaUpdate, activityStatus
+    metaUpdate
   } = computeCompetitorProfileMetrics({
     res,
     rawReach,
@@ -344,7 +344,6 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     boardsDelta7d,
     followers,
     following,
-    activityStatus,
     metaUpdate,
     forceRefresh
   });

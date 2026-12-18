@@ -2,8 +2,7 @@
  * src/ui/dashboard/dashboard-client-watchlist.mjs
  *
  * Workspace Watchlist state helpers, 1-click creator/domain toggles,
- * mode switcher (`metrics_only` / `full_sweep`), and handle/domain helpers.
- * Strictly < 450 LOC.
+ * and handle/domain helpers. Strictly < 420 LOC.
  */
 
 export function getDashboardClientWatchlistMembers() {
@@ -259,59 +258,6 @@ export function getDashboardClientWatchlistMembers() {
               } else {
                 this.showToast(data.error || 'Could not add to Watchlist.', 'error');
               }
-            }
-          } catch (e) {
-            this.showToast('Watchlist error: ' + (e.message || 'Network error'), 'error');
-          }
-        },
-
-        async setActiveCreatorWatchlistMode(mode) {
-          if (!this.activeCreator) return;
-          const clean = this.cleanHandle(this.activeCreator.username).toLowerCase();
-          const sweepMode = mode === 'full_sweep' ? 'full_sweep' : 'metrics_only';
-          const existing = this.getCreatorWatchlistItem(clean);
-          try {
-            let res;
-            if (existing && existing.id) {
-              res = await (window.safeApiFetch || window.apiFetch || fetch)(
-                '/api/watchlist/' + encodeURIComponent(existing.id),
-                {
-                  method: 'PATCH',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ sweep_mode: sweepMode })
-                }
-              );
-            } else {
-              res = await (window.safeApiFetch || window.apiFetch || fetch)('/api/watchlist', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ entity_type: 'creator', entity_key: clean, sweep_mode: sweepMode })
-              });
-            }
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data.success) {
-              const nextMode = data.item?.sweep_mode || sweepMode;
-              const isPaused = Boolean(data.item?.is_paused);
-              const effectiveFullSweep = nextMode === 'full_sweep' || Boolean(this.activeCreatorDetail?.campaign_full_sweep === true);
-              this.watchlistedCreators = {
-                ...this.watchlistedCreators,
-                [clean]: { id: data.item?.id || existing?.id || null, sweep_mode: nextMode, is_paused: isPaused }
-              };
-              this._patchCompetitorWatchlistRow(clean, {
-                is_watchlisted: true,
-                watchlist_id: data.item?.id || existing?.id || null,
-                watchlist_sweep_mode: nextMode,
-                tracking_mode: effectiveFullSweep ? 'full_sweep' : nextMode,
-                has_full_sweep: effectiveFullSweep,
-                watchlist_is_paused: isPaused
-              });
-              await this._syncActiveCreatorAfterWatchlistChange(clean, {
-                hasFullSweep: effectiveFullSweep,
-                watchlistMode: nextMode
-              });
-              this.showToast('Watchlist mode set to ' + (nextMode === 'full_sweep' ? 'Full Sweep' : 'Metrics Only') + '.', 'success');
-            } else {
-              this.showToast(data.error || 'Could not update Watchlist mode.', 'error');
             }
           } catch (e) {
             this.showToast('Watchlist error: ' + (e.message || 'Network error'), 'error');

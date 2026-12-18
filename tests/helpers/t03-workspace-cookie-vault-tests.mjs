@@ -5,10 +5,10 @@
  */
 
 import assert from 'node:assert/strict';
+import { WORKSPACE_COOKIE_NAME } from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
-  WORKSPACE_COOKIE_NAME,
   DEFAULT_WORKSPACE_SETTINGS,
-  slugifyWorkspaceName,
+  createWorkspace,
   invalidateWorkspaceCache,
   saveWorkspaceCookie,
   clearWorkspaceCookie,
@@ -39,7 +39,13 @@ import {
 export async function runCookieVaultEncryptFailClosedTests() {
   assert.equal(WORKSPACE_COOKIE_NAME, 'pae_workspace_id');
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n, 25);
-  assert.equal(slugifyWorkspaceName('  Kitchen & Garden! '), 'kitchen-garden');
+  const slugSql = createMockSql((q, vals) => (
+    q.includes('INSERT INTO workspaces')
+      ? [{ id: 9, name: vals[0], slug: vals[1], icon: vals[2], is_default: false, owner_user_id: null }]
+      : []
+  ));
+  const createdWs = await createWorkspace(slugSql, { name: '  Kitchen & Garden! ' });
+  assert.match(String(createdWs.slug), /^kitchen-garden-[a-z0-9]{8}$/);
 
   let storedCiphertext = '';
   const sql = createMockSql((query, vals) => {

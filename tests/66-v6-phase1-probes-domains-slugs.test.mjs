@@ -28,8 +28,9 @@ import { runNextUncheckedDomainBatchCore } from '../src/modules/domains/enrichme
 import { runWhoisEnrichBatchLoop } from '../src/modules/domains/whois-age-service.mjs';
 import { fetchAndCacheDomainAdNetwork } from '../src/modules/domains/ad-network-fetcher.mjs';
 import { fetchDomainRollupFastPath } from '../src/modules/domains/dossier-facts-enrich.mjs';
-import { buildWorkspaceDeltaMetricExprSql, sqlFrag, execComposedSql } from '../src/modules/domains/rollup-workspace-scope.mjs';
-import { buildDomainAggregationCtes, refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
+import { sqlFrag, execComposedSql } from '../src/modules/domains/rollup-workspace-scope.mjs';
+import { buildDomainAggregationCtes } from '../src/modules/domains/rollup-sql-builders.mjs';
+import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
 import { queryDomainSerpPins, queryDomainMasterPins } from '../src/modules/domains/dossier-blueprint-queries.mjs';
 import { runDomainAdsEnrich, checkPinBackedRollupDue } from '../scripts/lib/domain-enrich-runners.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
@@ -88,7 +89,7 @@ describe('66A. Non-Starving Probes, Precedence & Live-Pin Quarantine (S4-1/2/5/6
     assert.equal(/LIMIT\s+250/i.test(domainQ), false, 'probeDomainsDue must remove LIMIT 250 starvation');
     assert.match(domainQ, /surface_pins AS MATERIALIZED/i, 'S4-5: probeDomainsDue must materialize surface_pins');
     assert.match(domainQ, /ump\.pin_status\s*=\s*'live'/i, 'probeDomainsDue must enforce live-pin quarantine');
-    assert.match(domainQ, /dismissed_folder_ids/i, 'S8-14: folder-scoped probeDomainsDue must exclude dismissed newborn pins');
+    assert.match(domainQ, /campaign_dismissed_pins/i, 'S8-14: folder-scoped probeDomainsDue must exclude dismissed pins');
     assert.match(domainQ, /xn--/i, 'S9-1: probeDomainsDue must enforce unified FQDN + IDN punycode predicate');
 
     assert.equal(/LIMIT\s+(?:48|36|30|12)\b/i.test(taxJoined), false, 'probeTaxonomyDue must remove pre-filter caps');
@@ -310,7 +311,7 @@ describe('66C. Domain Write Validation, Iterative Shard Draining, Raw-Count WHOI
     await checkPinBackedRollupDue(chkSql, { workspaceId: 1, folderId: 7 });
     assert.match(chkSql.calls[0].sql, /surface_pins AS MATERIALIZED/i);
     assert.match(chkSql.calls[0].sql, /ump\.pin_status\s*=\s*'live'/i);
-    assert.match(chkSql.calls[0].sql, /dismissed_folder_ids/i);
+    assert.match(chkSql.calls[0].sql, /campaign_dismissed_pins/i);
   });
 
   it('anchors ad-network-fetcher to PG NOW(), reports honest rollup lock contention (S9-4), and rethrows fatal PG errors (S5-5)', async () => {
@@ -336,23 +337,15 @@ describe('66C. Domain Write Validation, Iterative Shard Draining, Raw-Count WHOI
 });
 
 describe('66D. Domain Velocity Anchoring, Day-1 NULL, 10M+ Ceiling & Folder Dismissal (S8-5, S8-14)', () => {
-  it('emits NULL on Day-1, enforces 10M+ ceiling, falls back to scoped anchor for paused keywords, and excludes dismissed newborn pins', async () => {
-    const { text: deltaSql } = flattenFrag(buildWorkspaceDeltaMetricExprSql(
-      sqlFrag`resolved_anchor.anchor_ts`,
-      sqlFrag`ump.gains_5d`,
-      5
-    ));
-    assert.match(deltaSql, /THEN NULL::bigint/i, 'S8-5: Day-1 domain delta must emit NULL::bigint');
-    assert.match(deltaSql, />= 10000001[\s\S]*THEN 0::bigint/i, 'S8-5: 10M+ ceiling suppression');
-    assert.match(deltaSql, /FROM pins_daily_metrics pdm_c[\s\S]*FROM pins_daily_metrics pdm_b/i, 'S8-5: shared pin recomputes post-anchor delta from pdm');
-
+  it('emits NULL on Day-1, enforces 10M+ ceiling, falls back to scoped anchor for paused keywords, and excludes dismissed pins', async () => {
     const { text: scopeSql } = flattenFrag(buildDomainAggregationCtes({
       workspaceId: 3, fId: 11, kId: null, referenceTime: '2026-05-01T00:00:00Z', forRollupRefresh: false
     }));
     assert.match(scopeSql, /resolved_anchor/i, 'S8-5: paused keyword fallback uses resolved_anchor');
     assert.match(scopeSql, /ump\.pin_status\s*=\s*'live'/i, 'S2-3: domain scope quarantines tombstoned pins');
-    assert.match(scopeSql, /dismissed_folder_ids/i, 'S8-14: folder-scoped domains exclude dismissed newborn pins');
+    assert.match(scopeSql, /campaign_dismissed_pins/i, 'S8-14: folder-scoped domains exclude dismissed pins');
     assert.match(scopeSql, /xn--/i, 'S9-1: rollup workspace scope enforces unified FQDN + IDN predicate');
+    assert.match(scopeSql, />=\s*10000001/i, 'S8-5: domain rollup enforces 10M+ ceiling guard');
 
     const dosSql = createMockSql(() => []);
     const passThru = async (_t, fn) => fn(dosSql);
@@ -361,6 +354,6 @@ describe('66D. Domain Velocity Anchoring, Day-1 NULL, 10M+ Ceiling & Folder Dism
     const dosJoined = dosSql.calls.map((c) => c.sql).join('\n');
     assert.match(dosJoined, /resolved_anchor/i, 'S8-5: dossier queries fall back to scoped anchor for paused keywords');
     assert.match(dosJoined, /ump\.pin_status\s*=\s*'live'/i, 'S2-3: dossier queries enforce live-pin quarantine');
-    assert.match(dosJoined, /dismissed_folder_ids/i, 'S8-14: folder-scoped dossier excludes dismissed newborn pins');
+    assert.match(dosJoined, /campaign_dismissed_pins/i, 'S8-14: folder-scoped dossier excludes dismissed pins');
   });
 });

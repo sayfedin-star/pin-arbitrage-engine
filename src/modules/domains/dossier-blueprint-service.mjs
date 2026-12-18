@@ -11,10 +11,10 @@
  * - Authentic resolved-to-resolved `Ex-<Network>` guard on monetization info
  */
 
-import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { isPinterestInternalDomain, normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
-import { isPinterestInternalDomain } from './domain-constants.mjs';
 import {
   resolveDomainOwnerFields,
   readDossierDomainOwnerSignals
@@ -34,13 +34,11 @@ import {
 } from './dossier-blueprint-queries.mjs';
 import { consolidateDomainPins } from './dossier-blueprint-aggregators.mjs';
 import {
-  detectMarketingAngle,
   buildVisualDnaProfile,
   buildMoneyUrlsAndFinalizePins,
   buildKeywordMonopolyMatrix
 } from './dossier-blueprint-matrices.mjs';
-
-export { detectMarketingAngle };
+import { enforceDossierWireBudget } from './dossier-blueprint-budget.mjs';
 
 function sanitizeDossierAdInfo(adInfo, isOrganicVault) {
   if (isOrganicVault || !adInfo || typeof adInfo !== 'object') return adInfo;
@@ -106,6 +104,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
         : Promise.all([
             fetchAndCacheDomainAge(sql, cleanDomain, { fastPath: false, workspaceId: wid }),
             fetchAndCacheDomainAdNetwork(sql, cleanDomain, { fastPath: false, workspaceId: wid }).catch((err) => {
+              if (isFatalPgSqlError(err)) throw err;
               console.warn(`[getDomainDeepDossier] Ad-network lookup failed for ${cleanDomain}:`, err?.message || err);
               return null;
             })
@@ -185,7 +184,8 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
 
   const combinedDomainPins = allPins;
   const visualPins = combinedDomainPins.filter((p) => Boolean(p.image_url && p.image_url.trim()));
-  const keywordMonopoly = buildKeywordMonopolyMatrix(keywordMatrixMap, { creatorStatusMap });
+  const finalizedPinsMap = new Map(allPins.map((p) => [p.pin_id, p]));
+  const keywordMonopoly = buildKeywordMonopolyMatrix(keywordMatrixMap, { pinsMap: finalizedPinsMap });
 
   const crossMap = new Map();
   for (const r of crossFootprintRows) {
@@ -251,7 +251,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   const displacedRankedPins = allPins.filter((p) => p.best_rank === null && p.is_displaced);
   const unifiedRankedPins = [...activeRankedPins, ...displacedRankedPins];
 
-  return markWireDecoded({
+  const payload = enforceDossierWireBudget({
     success: true,
     domain: cleanDomain,
     official_owner_username: officialOwner.official_owner_username,
@@ -299,10 +299,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
       total_daily_velocity: summaryTotalDailyVelocity,
       avg_velocity: summaryTotalDailyVelocity,
       total_delta_saves_24h: combinedDomainPins.reduce((acc, p) => acc + Number(p.delta_saves_24h || 0), 0),
-      total_gains_5d: combinedDomainPins.reduce((acc, p) => acc + Number(p.gains_5d || 0), 0),
       total_gains_7d: combinedDomainPins.reduce((acc, p) => acc + Number(p.gains_7d || 0), 0),
-      total_gains_10d: combinedDomainPins.reduce((acc, p) => acc + Number(p.gains_10d || 0), 0),
-      total_gains_15d: combinedDomainPins.reduce((acc, p) => acc + Number(p.gains_15d || 0), 0),
       min_pin_age_days: allPinAges.length > 0 ? Math.min(...allPinAges) : null,
       max_pin_age_days: allPinAges.length > 0 ? Math.max(...allPinAges) : null,
       best_rank: allPins.reduce((min, p) => (p.best_rank !== null ? (min === null ? p.best_rank : Math.min(min, p.best_rank)) : min), null),
@@ -329,4 +326,5 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     visual_dna: visualDna,
     ...(degraded ? { degraded: true } : {})
   });
+  return markWireDecoded(payload);
 }

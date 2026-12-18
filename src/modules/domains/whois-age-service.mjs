@@ -5,14 +5,14 @@
  * and Batch Enrichment Pipeline.
  *
  * Thin public barrel & batch/stats orchestrator:
- *   domain-constants.mjs -> whois-transport.mjs -> whois-resolver.mjs -> whois-age-service.mjs
+ *   pin-intelligence-domain.mjs -> whois-transport.mjs -> whois-resolver.mjs -> whois-age-service.mjs
  */
 
 import { sleep } from '../../core/pinterest/index.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
 import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,
@@ -20,21 +20,11 @@ import {
   runDomainCandidateBatch,
   runNextUncheckedDomainBatch
 } from './enrichment-scope-sql.mjs';
-import {
-  CRT_SH_MAX_BYTES,
-  readBoundedJsonResponse,
-  escapeSqlLike,
-  queryWhoisSocket,
-  queryWhoisHttpsRdap
-} from './whois-transport.mjs';
+import { escapeSqlLike } from './whois-transport.mjs';
 import { fetchAndCacheDomainAge } from './whois-resolver.mjs';
 
 export {
-  CRT_SH_MAX_BYTES,
-  readBoundedJsonResponse,
   escapeSqlLike,
-  queryWhoisSocket,
-  queryWhoisHttpsRdap,
   fetchAndCacheDomainAge
 };
 
@@ -157,7 +147,7 @@ export async function getDatabaseEnrichmentStats(sql, { workspaceId = null, thro
  * Selects domains ordered by visibility_score DESC and total_saves DESC,
  * resolves them using the multi-tier engine and persists into shared `domain_facts (domain)`.
  */
-export async function enrichNextUncheckedBatch(sql, {
+async function enrichNextUncheckedBatch(sql, {
   workspaceId = null,
   folderId = null,
   batchSize = 20,
@@ -235,7 +225,8 @@ export async function runWhoisEnrichBatchLoop(sql, {
   onStartStats = null,
   onProgress = null,
   getStatsFn = getDatabaseEnrichmentStats,
-  enrichBatchFn = enrichNextUncheckedBatch
+  enrichBatchFn = enrichNextUncheckedBatch,
+  fetchAgeFn = fetchAndCacheDomainAge
 } = {}) {
   const startStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
   if (startStats?.error) {
@@ -269,7 +260,8 @@ export async function runWhoisEnrichBatchLoop(sql, {
       workerTotal,
       batchSize: effectiveBatchSize,
       concurrency,
-      excludeDomains: Array.from(seenDomains)
+      excludeDomains: Array.from(seenDomains),
+      fetchAgeFn
     });
     const rawCandidateCount = Number(
       batchRes?.raw_candidate_count !== undefined

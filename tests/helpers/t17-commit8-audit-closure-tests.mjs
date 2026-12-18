@@ -8,7 +8,7 @@
  *   - P2-2: `ww.is_paused = FALSE` (no `COALESCE` wrapper) across all due-sweep queries
  *   - P2-3: `?search=` URL query hydration in `keywordsApp` and `newbornApp`
  *   - P2-4: Folder-scoped creator fleet sweep (`FOLDER_ID`) + Phase 2 tracked-pins scoping
- *   - P3-3: `folders-client-pins.mjs` `notes` + `POST /api/watchlist` `notes`/`display_label` alignment
+ *   - P3-3: Dead `sendCreatorToWatchlist` purged from `foldersApp` + `POST /api/watchlist` `notes`/`display_label` alignment
  *   - P3-6: `getLoginPageHtml()` clean V5 head without unused `tailwindScriptHtml`
  *
  * Zero filesystem reads (`node:fs` strictly absent).
@@ -267,30 +267,19 @@ export async function runCommit8AuditClosureTests() {
   assert.ok(phase2FolderQuery && phase2FolderQuery.sql.includes('public.folder_competitor_items fci'), 'Phase 2 with folderId must scope to folder_competitor_items');
   assert.ok(phase2FolderQuery.values.includes(7), 'Phase 2 with folderId must bind folderId=7');
 
-  // 7. P3-3: folders-client-pins.mjs sends notes + POST /api/watchlist accepts notes and legacy display_label
-  const wlBodies = [];
+  // 7. P3-3: dead sendCreatorToWatchlist purged from foldersApp + POST /api/watchlist accepts notes and legacy display_label
   const foldersRig = instantiateStudioWithShell({
     shellCode: PAE_SHELL_TEXT,
     cmdCode,
     studioCode: getClientJsAsset('folders').code,
     factoryExpr: "foldersApp('7')",
     pathname: '/campaigns/7',
-    fetchImpl: async (url, opts = {}) => {
-      if (String(url) === '/api/watchlist' && opts.body) {
-        wlBodies.push(JSON.parse(opts.body));
-      }
-      return new Response(JSON.stringify({ success: true, item: { id: 1 } }), {
-        status: 201,
-        headers: { 'content-type': 'application/json' }
-      });
-    }
+    fetchImpl: async () => new Response(JSON.stringify({ success: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
   });
-  foldersRig.appInstance.activeFolderId = 7;
-  await foldersRig.appInstance.sendCreatorToWatchlist('@chef_monroe', 'Chef Monroe');
-  assert.equal(wlBodies.length, 1);
-  assert.equal(wlBodies[0].notes, 'Chef Monroe', 'folders-client-pins sendCreatorToWatchlist must send notes');
-  assert.equal(wlBodies[0].display_label, undefined, 'folders-client-pins sendCreatorToWatchlist must not send legacy display_label');
-  assert.equal(wlBodies[0].added_from_folder_id, 7);
+  assert.equal(foldersRig.appInstance.sendCreatorToWatchlist, undefined, 'Dead sendCreatorToWatchlist must remain purged from foldersApp');
 
   const persistedNotes = [];
   const wlApp = makeTestApp({

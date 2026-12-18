@@ -17,17 +17,10 @@ import assert from 'node:assert/strict';
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
 import { calculateFolderCrossover } from '../src/modules/keywords/folders-crossover.mjs';
 import { queryFoldersListWithCounts, querySingleFolderWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
-import {
-  parseCrossoverQueryOptions,
-  sliceFolderCrossoverResponse
-} from '../src/modules/keywords/folders-crossover-query.mjs';
+import { parseCrossoverQueryOptions, sliceFolderCrossoverResponse } from '../src/modules/keywords/folders-crossover-query.mjs';
 import { bulkDismissCampaignTrackedPins, removeCampaignTrackedPin } from '../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../src/modules/workspaces/pin-graph-seeds-service.mjs';
-import {
-  crossoverCache,
-  buildFolderCacheKey,
-  invalidateFolderCache
-} from '../src/lib/cache-registry.mjs';
+import { crossoverCache, buildFolderCacheKey, invalidateFolderCache } from '../src/lib/cache-registry.mjs';
 import { requestContextStorage } from '../src/http/security-and-response.mjs';
 import { renderCampaignWorkspaceHeader } from '../src/ui/campaign-workspace-header.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
@@ -35,45 +28,26 @@ import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
-const WORKSPACES_FIXTURE = [
-  { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }
-];
+const WORKSPACES_FIXTURE = [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
 const WS_HEADERS = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
 const makeJsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-
-async function withApp(sql, fn) {
-  const app = makeTestApp({ sql });
-  try { return await fn(app); } finally { await app.close(); }
-}
-
+async function withApp(sql, fn) { const app = makeTestApp({ sql }); try { return await fn(app); } finally { await app.close(); } }
 function bootFoldersStudio(folderId, fetchImpl) {
-  return instantiateStudioWithShell({
-    shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code,
-    studioCode: getClientJsAsset('folders').code,
-    factoryExpr: `foldersApp('${folderId}', 'crossover')`, pathname: `/campaigns/${folderId}`, fetchImpl
-  });
+  return instantiateStudioWithShell({ shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code, studioCode: getClientJsAsset('folders').code, factoryExpr: `foldersApp('${folderId}', 'crossover')`, pathname: `/campaigns/${folderId}`, fetchImpl });
 }
 
 describe('74. Pillar 2C — Server-Paginated Overview v10 (< 65 KiB), Weak ETag 304 & Retired Window 400s', () => {
   it('enforces < 65 KiB default 25-pin payload under 220-pin stress, serves Weak ETag 304, warms switches with 0 DB hits, and returns 400 on retired windows', async () => {
     let baseDbLoads = 0;
     const stressPins = Array.from({ length: 220 }, (_, i) => ({
-      pin_id: String(700000000000 + i),
-      title: `High-Protein Crockpot Meal Prep Bowl #${i + 1}`,
-      domain: i % 10 === 0 ? '' : `kitchen-${i % 15}.com`,
-      is_linkless: i % 10 === 0,
-      image_url: `https://i.pinimg.com/736x/aa/bb/cc/p_${i}.jpg`,
-      creator_username: `chef_${i % 12}`,
-      save_count: 500 + (220 - i) * 10,
-      repin_count: 120 + i,
-      daily_save_velocity: (i % 25) + 1,
-      delta_saves_24h: (i % 25) + 1,
-      delta_repins_24h: i % 7,
-      gains_3d: ((i % 25) + 1) * 3,
+      pin_id: String(700000000000 + i), title: `High-Protein Crockpot Meal Prep Bowl #${i + 1}`,
+      domain: i % 10 === 0 ? '' : `kitchen-${i % 15}.com`, is_linkless: i % 10 === 0,
+      image_url: `https://i.pinimg.com/736x/aa/bb/cc/p_${i}.jpg`, creator_username: `chef_${i % 12}`,
+      save_count: 500 + (220 - i) * 10, repin_count: 120 + i, daily_save_velocity: (i % 25) + 1,
+      delta_saves_24h: (i % 25) + 1, delta_repins_24h: i % 7, gains_3d: ((i % 25) + 1) * 3,
       created_at_pinterest: new Date(Date.now() - ((i % 45) + 1) * 86400000).toISOString(),
       visual_annotations: Array.from({ length: 50 }, (_, t) => `Visual Tag ${t} Cluster ${i % 8}`),
-      is_tracked_pin: i >= 160,
-      is_newborn_tracked: i >= 160 && i < 190,
+      is_tracked_pin: i >= 160, is_newborn_tracked: i >= 160 && i < 190,
       tracked_sources: i >= 190 ? ['related'] : (i >= 160 ? ['newborn'] : []),
       newborn_seed_query: i >= 160 && i < 190 ? 'protein bowls' : null,
       rankings: i < 160 ? [{ keyword_id: (i % 2) + 1, keyword: i % 2 === 0 ? 'protein bowls' : 'meal prep', rank_position: (i % 40) + 1, is_displaced: i >= 100 }] : []
@@ -258,8 +232,9 @@ describe('74. Pillar 2C — Exact +1 Route Bulk Dismiss, Active-Search Guard & C
     const directRes = await bulkDismissCampaignTrackedPins(sql, { folderId: 55, workspaceId: 1, pinIds: ['111111111111', '222222222222'] });
     assert.deepEqual([directRes.active_search_skipped_count, directRes.dismissed_count], [1, 1]);
 
-    // Client auto-step-back & non-mutation of frozen rows
+    // Client auto-step-back, [B5] reactive bus emission & non-mutation of frozen rows
     const fetchedUrls = [];
+    const dismissBusEvents = [];
     const rig = bootFoldersStudio('55', async (url, opts = {}) => {
       const u = String(url);
       fetchedUrls.push(`${opts.method || 'GET'} ${u}`);
@@ -269,12 +244,13 @@ describe('74. Pillar 2C — Exact +1 Route Bulk Dismiss, Active-Search Guard & C
       return makeJsonRes({
         success: true,
         crossover: {
-          _crossover_schema_v: 10, summary: { total_unique_pins: 25 },
-          pagination: { page: 1, page_size: 25, total: 25, total_filtered: 25, total_pages: 1, has_prev: false, has_next: false },
+          _crossover_schema_v: 10, summary: { total_unique_pins: 24 },
+          pagination: { page: 1, page_size: 10, total: 24, total_filtered: 24, total_pages: 3, has_prev: false, has_next: true },
           all_pins: [{ pin_id: '111111111111', title: 'Page 1 Pin' }]
         }
       });
     });
+    rig.win.dispatchEvent = (ev) => dismissBusEvents.push(ev);
     const ui = rig.appInstance;
     const toasts = [];
     ui.showToast = (m, t) => toasts.push({ m, t });
@@ -288,6 +264,7 @@ describe('74. Pillar 2C — Exact +1 Route Bulk Dismiss, Active-Search Guard & C
     assert.equal(ui.currentPage, 1, 'Must auto-step back to page 1 when dismissing empties page 2');
     assert.ok(fetchedUrls.some((u) => u.includes('/crossover') && u.includes('page=1')));
     assert.ok(toasts.some((t) => /Dismissed 1 pin\(s\); skipped 1 active search/i.test(t.m)));
+    assert.ok(dismissBusEvents.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '55'), 'dismissSelectedCampaignPins must emit pae:campaign-counts-updated');
   });
 });
 
@@ -295,35 +272,12 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
   it('hydrates queued manual seeds, auto-upgrades crawled manual seeds, normalizes seed: prefix, badges auto vs manual, and preserves pin_graph_seeds_count on GET /api/folders/:id', async () => {
     const sql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-      if (/FROM keyword_folders/i.test(q)) {
-        return [{
-          id: 88, workspace_id: 1, name: 'Seeds Camp', metadata: {},
-          pin_graph_seeds_count: 3, newborn_crawl_enabled: false
-        }];
-      }
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 88, workspace_id: 1, name: 'Seeds Camp', metadata: {}, pin_graph_seeds_count: 3, newborn_crawl_enabled: false }];
       if (/WITH scoped_folders AS/i.test(q) && /unified_seeds/i.test(q)) {
         return [
-          {
-            seed_pin_id: '900000000001', source_type: 'manual', status: 'queued', depth: 1,
-            is_manual: true, is_auto: false, can_remove: true, seed_origin: 'manual',
-            title: 'Queued Manual Seed With Full Metadata', clean_domain: 'queuedsite.com',
-            image_url: 'https://i.pinimg.com/736x/a/b/c/q1.jpg', save_count: 1450, daily_save_velocity: 28,
-            last_crawled_at: null
-          },
-          {
-            seed_pin_id: '900000000002', source_type: 'manual', status: 'crawled', depth: 1,
-            is_manual: true, is_auto: true, can_remove: true, seed_origin: 'manual',
-            title: 'Manual Seed Auto-Upgraded To Crawled', clean_domain: 'upgraded.com',
-            image_url: 'https://i.pinimg.com/736x/a/b/c/q2.jpg', save_count: 3200, daily_save_velocity: 55,
-            last_crawled_at: '2026-12-10T00:00:00Z'
-          },
-          {
-            seed_pin_id: '900000000003', source_type: 'auto', status: 'crawled', depth: 1,
-            is_manual: false, is_auto: true, can_remove: false, seed_origin: 'auto',
-            title: 'Auto Cluster Seed', clean_domain: 'autosite.com',
-            image_url: 'https://i.pinimg.com/736x/a/b/c/q3.jpg', save_count: 980, daily_save_velocity: 12,
-            last_crawled_at: '2026-12-11T00:00:00Z'
-          }
+          { seed_pin_id: '900000000001', source_type: 'manual', status: 'queued', depth: 1, is_manual: true, is_auto: false, can_remove: true, seed_origin: 'manual', title: 'Queued Manual Seed With Full Metadata', clean_domain: 'queuedsite.com', image_url: 'https://i.pinimg.com/736x/a/b/c/q1.jpg', save_count: 1450, daily_save_velocity: 28, last_crawled_at: null },
+          { seed_pin_id: '900000000002', source_type: 'manual', status: 'crawled', depth: 1, is_manual: true, is_auto: true, can_remove: true, seed_origin: 'manual', title: 'Manual Seed Auto-Upgraded To Crawled', clean_domain: 'upgraded.com', image_url: 'https://i.pinimg.com/736x/a/b/c/q2.jpg', save_count: 3200, daily_save_velocity: 55, last_crawled_at: '2026-12-10T00:00:00Z' },
+          { seed_pin_id: '900000000003', source_type: 'auto', status: 'crawled', depth: 1, is_manual: false, is_auto: true, can_remove: false, seed_origin: 'auto', title: 'Auto Cluster Seed', clean_domain: 'autosite.com', image_url: 'https://i.pinimg.com/736x/a/b/c/q3.jpg', save_count: 980, daily_save_velocity: 12, last_crawled_at: '2026-12-11T00:00:00Z' }
         ];
       }
       return [];
@@ -415,5 +369,73 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
       });
       await assert.rejects(() => calculateFolderCrossover(badSql, 89, { workspaceId: 1, refresh: true }), { code: '42703' });
     }
+  });
+
+  it('[B5] binds @pae:campaign-counts-updated.window, prefers activeFolder.header_counts, locks cross-campaign bleed, and emits counts on keyword mutations', async () => {
+    const hdrHtml = renderCampaignWorkspaceHeader({ activeRoom: 'keywords', folderId: '42' });
+    assert.ok(hdrHtml.includes('@pae:campaign-counts-updated.window='), 'Campaign header must listen for pae:campaign-counts-updated');
+    assert.ok(hdrHtml.includes('activeFolder?.header_counts?.keyword_count'), 'Campaign header must prefer canonical activeFolder.header_counts');
+
+    const dispatched = [];
+    const rig = instantiateStudioWithShell({
+      shellCode: PAE_SHELL_TEXT,
+      cmdCode: getClientJsAsset('command-palette').code,
+      studioCode: getClientJsAsset('keywords').code,
+      factoryExpr: 'keywordStudio()',
+      pathname: '/campaigns/42/keywords',
+      fetchImpl: async (url, opts = {}) => {
+        const u = String(url);
+        const method = String(opts.method || 'GET').toUpperCase();
+        if (u.startsWith('/api/keywords/intake') && method === 'POST') return makeJsonRes({ success: true, keywords: [{ id: 101, keyword: 'new kw' }] });
+        if (u.startsWith('/api/folders/42/items') && method === 'DELETE') return makeJsonRes({ success: true });
+        if (u.startsWith('/api/folders/99/items') && method === 'POST') return makeJsonRes({ success: true });
+        if (u.startsWith('/api/keywords') && method === 'GET') return makeJsonRes({ success: true, keywords: [{ id: 101, keyword: 'new kw' }, { id: 102, keyword: 'second kw' }] });
+        if (u.startsWith('/api/folders?lite=true')) return makeJsonRes({ success: true, folders: [{ id: 42, name: 'Camp 42', header_counts: { keyword_count: 2 } }, { id: 99, name: 'Camp 99', header_counts: { keyword_count: 8 } }] });
+        return makeJsonRes({ success: true });
+      }
+    });
+    rig.win.dispatchEvent = (ev) => dispatched.push(ev);
+    rig.win.__PAE_ACTIVE_WORKSPACE_ID__ = 1;
+    rig.win.__PAE_SSR_BOOTSTRAP__ = { v: 1, workspace_id: 1, slices: { folders: { folders: [{ id: 42, keyword_count: 1 }] } } };
+
+    const kwApp = rig.appInstance;
+    kwApp.activeFolderId = 42;
+    kwApp.folders = [{ id: 42, name: 'Camp 42', keyword_count: 1, header_counts: { keyword_count: 1 } }];
+    kwApp.confirmAction = async () => true;
+    kwApp.intakeForm.folder_id = '42';
+    kwApp.intakeForm.keywordsText = 'new kw';
+    await kwApp.submitKeywordIntake();
+    assert.equal(rig.win.PAE.getBootstrapSlice('folders'), null, 'Intake must invalidate folders bootstrap slice');
+    assert.ok(dispatched.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '42'), 'Intake must emit pae:campaign-counts-updated');
+
+    // Cross-campaign lock on Campaign Header (folder 42 rejects folder 99 events, accepts folder 42)
+    const camp42Ctx = { activeFolderId: 42, activeFolder: { id: 42, keyword_count: 2, header_counts: { keyword_count: 2 } }, foldersList: [{ id: 42, keyword_count: 2 }] };
+    assert.equal(rig.win.PAE.applyCampaignCountsEvent(camp42Ctx, { folder_id: 99, header_counts: { keyword_count: 999 } }), false);
+    assert.equal(camp42Ctx.activeFolder.header_counts.keyword_count, 2, 'Mismatched folder_id must NEVER bleed into active campaign header');
+    assert.equal(rig.win.PAE.applyCampaignCountsEvent(camp42Ctx, { folder_id: 42, header_counts: { keyword_count: 5 } }), true);
+    assert.equal(camp42Ctx.activeFolder.header_counts.keyword_count, 5);
+    assert.equal(camp42Ctx.foldersList[0].keyword_count, 5);
+
+    dispatched.length = 0;
+    kwApp.selectedKeywordIds = [101];
+    await kwApp.bulkRemoveFromActiveFolder();
+    assert.ok(dispatched.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '42'), 'Bulk folder item delete must emit event');
+
+    dispatched.length = 0;
+    kwApp.selectedKeywordIds = [102];
+    kwApp.bulkTargetFolderId = '99';
+    await kwApp.commitBulkFolder();
+    assert.ok(dispatched.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '99'), 'Bulk folder assignment must emit event for target folder');
+
+    const pruneBus = [];
+    const pruneRig = bootFoldersStudio('42', async (url) => {
+      if (String(url).includes('/prune-pins')) return makeJsonRes({ success: true, pruned_count: 3 });
+      return makeJsonRes({ success: true, folder: { id: 42, header_counts: { unique_pins_count: 15 } } });
+    });
+    pruneRig.win.dispatchEvent = (ev) => pruneBus.push(ev);
+    pruneRig.appInstance.confirmAction = async () => true;
+    pruneRig.appInstance.prunePreviewResult = { candidates_count: 3 };
+    await pruneRig.appInstance.executePrune();
+    assert.ok(pruneBus.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '42'), 'executePrune must emit pae:campaign-counts-updated');
   });
 });

@@ -290,7 +290,10 @@ export async function recordHarvestPipelineFailure(err, { sql, runRowId, isShard
         shards_failed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') = 'failed' THEN shards_failed ELSE shards_failed + 1 END,
         telemetry = jsonb_set(jsonb_set(COALESCE(telemetry, '{}'::jsonb), '{shards}', COALESCE(telemetry->'shards', '{}'::jsonb), true), ARRAY['shards', ${shardKey}], ${jsonbParam(sql, failedShardPayload)}, true)
       WHERE id = ${runRowId};
-    `.catch(() => {});
+    `.catch((dbErr) => {
+      if (isFatalPgSqlError(dbErr)) throw dbErr;
+      console.warn('[newborn/harvester-finalize] shard failure update warning:', redactSecrets(dbErr?.message || String(dbErr)));
+    });
   } else {
     const aborted = isAbortError(err, signal);
     const status = aborted ? 'cancelled' : 'failed';
@@ -303,6 +306,9 @@ export async function recordHarvestPipelineFailure(err, { sql, runRowId, isShard
           surfaces_used = ${jsonbParam(sql, Array.from(new Set(surfacesExecuted)))}, cookie_mode = ${router.effectiveMode},
           telemetry = ${jsonbParam(sql, { router: router.getRedactedTelemetry(), funnel: { ...funnel }, ...extraTelemetry })}, completed_at = NOW()
       WHERE id = ${runRowId};
-    `.catch(() => {});
+    `.catch((dbErr) => {
+      if (isFatalPgSqlError(dbErr)) throw dbErr;
+      console.warn('[newborn/harvester-finalize] harvest failure update warning:', redactSecrets(dbErr?.message || String(dbErr)));
+    });
   }
 }

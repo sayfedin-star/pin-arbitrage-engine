@@ -19,7 +19,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
-import { CLIENT_JS_ASSET_NAMES, getClientJsAsset } from '../src/ui/client-assets.mjs';
+import { getClientJsAsset, listClientJsAssets } from '../src/ui/client-assets.mjs';
 import { getDashboardHtml } from '../src/ui/dashboard/index.mjs';
 import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
 import { getFoldersModalsHtml } from '../src/ui/folders/folders-modals.mjs';
@@ -59,7 +59,7 @@ function makeDashboardRig({ fetchImpl, pathname = '/@artisan_baker' } = {}) {
 
 describe('Phase E2: Self-Sufficient Creator Studio View B, Unified Modal & Hygiene', () => {
   it('1. Renders View B Show 50 Pins, 4-scope [Crawl] menu, WAI-ARIA tablist, inline domains card & zero literal checkmarks', () => {
-    assert.equal(CLIENT_JS_ASSET_NAMES.length, 10, 'Client asset registry must remain strictly 10 bundles');
+    assert.equal(listClientJsAssets().length, 10, 'Client asset registry must remain strictly 10 bundles');
 
     const dashHtml = getDashboardHtml();
     const dashFolderHtml = getDashboardHtml('77');

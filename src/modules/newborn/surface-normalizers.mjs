@@ -21,10 +21,14 @@ import {
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
+import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
+import {
+  resolveGuestPinsFourTier
+} from '../pins/guest-pin-resolver.mjs';
 import { isCommercialOrAdPin } from '../keywords/displaced-helpers.mjs';
 import {
   extractUsernameFromProfileUrl,
-  formatPinterestBoardUrl,
   boardMatchesSeedQuery,
   parseBoardPath,
   parseSmartHuntInput,
@@ -34,13 +38,10 @@ import {
 import { mergeCandidatePinRecords } from './surface-merge.mjs';
 
 export {
-  extractUsernameFromProfileUrl,
-  formatPinterestBoardUrl,
   boardMatchesSeedQuery,
   parseBoardPath,
   parseSmartHuntInput,
   extractBookmark,
-  extractPinAnnotationsDetailed,
   mergeCandidatePinRecords
 };
 
@@ -139,16 +140,16 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
   const discoveryBoardName = isBoardDiscoverySurface
     ? (decodeHtmlEntities(safeString(context.discovery_board_name || context.board_name || '')) || null)
     : (decodeHtmlEntities(safeString(context.discovery_board_name || '')) || null);
-  const discoveryBoardUrl = isBoardDiscoverySurface
+  const discoveryBoardUrl = (isBoardDiscoverySurface
     ? formatPinterestBoardUrl(context.discovery_board_url || context.board_url || '')
-    : formatPinterestBoardUrl(context.discovery_board_url || '');
+    : formatPinterestBoardUrl(context.discovery_board_url || '')) || null;
   const rawPinBoardName = safeString(boardObj.name || '');
   const pinBoardName = (rawPinBoardName ? decodeHtmlEntities(rawPinBoardName) : safeString(formatted?.board_name || '')) || null;
-  const pinBoardUrl = formatPinterestBoardUrl(safeString(boardObj.url || formatted?.board_url || ''));
+  const pinBoardUrl = formatPinterestBoardUrl(safeString(boardObj.url || formatted?.board_url || '')) || null;
 
   const boardId = safeString(boardObj.id || boardObj.entityId || context.board_id || formatted?.board_id || '') || null;
   const boardName = discoveryBoardName || pinBoardName || decodeHtmlEntities(safeString(context.board_name || '')) || null;
-  const boardUrl = discoveryBoardUrl || pinBoardUrl || formatPinterestBoardUrl(safeString(context.board_url || ''));
+  const boardUrl = discoveryBoardUrl || pinBoardUrl || formatPinterestBoardUrl(safeString(context.board_url || '')) || null;
   const rawBoardPins = boardObj.pin_count ?? boardObj.pinCount ?? context.board_pin_count ?? null;
   const boardPinCount = rawBoardPins !== null && rawBoardPins !== undefined ? parseCleanMetric(rawBoardPins, null, { preserveCeiling: true, cap: 0 }) : null;
   const rawBoardFollowers = boardObj.follower_count ?? boardObj.followerCount ?? context.board_follower_count ?? null;
@@ -187,7 +188,7 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     rawPin.aggregated_pin_data?.canonical_pin_id ??
     ''
   ).trim();
-  const canonicalPinId = isValidPinId(explicitCanonicalRaw) ? explicitCanonicalRaw : null;
+  const canonicalPinId = resolveNonSelfRootPinId(isValidPinId(explicitCanonicalRaw) ? explicitCanonicalRaw : null, rawId);
   const aggPinDataIdRaw = String(rawPin.aggregated_pin_data?.id ?? '').trim();
   const aggregatedPinDataId = isValidPinId(aggPinDataIdRaw) ? aggPinDataIdRaw : null;
 
@@ -250,7 +251,7 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     origin_pin_id: originPinId,
     canonical_pin_id: canonicalPinId,
     aggregated_pin_data_id: aggregatedPinDataId,
-    root_pin_id: originPinId || (isRepin ? (canonicalPinId || rawId) : rawId),
+    root_pin_id: resolveNonSelfRootPinId(originPinId || (isRepin ? canonicalPinId : null), rawId),
     root_age_verified: context.root_age_verified ?? null,
     first_surface: surfaceId,
     discovered_surfaces: surfaceId ? [surfaceId] : [],
@@ -311,4 +312,17 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     visual_annotations: detailedAnnotations,
     guided_capsules: Array.isArray(context.guided_capsules) ? context.guided_capsules : []
   };
+}
+
+export async function resolveGuestE1CandidatesZeroCookie(rawEntries = [], options = {}) {
+  const { resolvedPins, stats } = await resolveGuestPinsFourTier(rawEntries, {
+    ...options,
+    normalizeItemFn: (mergedRaw, entry, extraRaw) => normalizeSurfaceCandidatePin(mergedRaw, {
+      surface: entry?.surface || 'pin_serp_capsules',
+      seed_query: entry?.seed_query || null,
+      guided_capsules: entry?.guided_capsules || [],
+      ...(extraRaw?._repin_source === 'pidgets' ? { has_hydrated_repins: true } : {})
+    })
+  });
+  return { resolvedPins, stats };
 }

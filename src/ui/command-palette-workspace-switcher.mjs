@@ -25,7 +25,7 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
       function fetchSharedWorkspaces(forceNetwork) {
         if (!forceNetwork && !_sharedWorkspacesData && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function') {
           var bootSlice = window.PAE.getBootstrapSlice('workspaces');
-          if (bootSlice && Array.isArray(bootSlice.workspaces) && bootSlice.workspaces.length > 0) {
+          if (bootSlice && Array.isArray(bootSlice.workspaces) && bootSlice.workspaces.length > 0 && !bootSlice.partial) {
             _sharedWorkspacesData = bootSlice;
             return Promise.resolve(_sharedWorkspacesData);
           }
@@ -65,6 +65,12 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
             init: async function() {
               try {
                 if (_switcherInstances.indexOf(this) === -1) _switcherInstances.push(this);
+                if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function') {
+                  var partialBoot = window.PAE.getBootstrapSlice('workspaces');
+                  if (partialBoot && partialBoot.partial && Array.isArray(partialBoot.workspaces) && partialBoot.workspaces.length > 0) {
+                    applyWorkspacesPayload(this, partialBoot);
+                  }
+                }
                 var data = await fetchSharedWorkspaces(false);
                 applyWorkspacesPayload(this, data);
               } catch (_) {}

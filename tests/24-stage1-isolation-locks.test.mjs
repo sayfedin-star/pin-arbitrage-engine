@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { buildTargetPinSeeds } from '../scripts/cluster-intelligence.mjs';
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
 import { fetchDueOwnedClusterSeeds, recordCampaignRelatedPins, evaluateSeedDedupBeforeCrawl } from '../scripts/lib/cluster-intel-campaign.mjs';
-import { runStage0KeywordExpansions } from '../scripts/lib/keyword-fleet-expansion.mjs';
+import { runStage1ExpansionSlice } from '../scripts/lib/keyword-fleet-expansion.mjs';
 import { runNewbornFleetWorker } from '../scripts/lib/newborn-fleet-worker.mjs';
 import { stampPhase1ABarrierToken, resolveSerpCookieForKeyword, runPhase1ASerpHarvestForKeyword } from '../scripts/lib/keyword-velocity-db.mjs';
 import { bulkCreateClusterSeedsService } from '../src/modules/related-pins/seed-writer.mjs';
@@ -96,7 +96,7 @@ describe('24. Stage 1 — P0-1.1a Standalone seed_deep & Scripts WS1 Fallback Sw
       rules: { auto_trigger_enabled: true }
     });
     assert.equal(recRes.skippedReason, 'invalid_args');
-    assert.equal((await runStage0KeywordExpansions(failClosedSql, { keywords: [{ id: 1, keyword: 'pasta' }] })).total_upserted, 0);
+    assert.equal(await runStage1ExpansionSlice(failClosedSql, { expansionKeywords: [{ id: 1, keyword: 'pasta' }] }), null);
 
     const badRunSql = createMockSql((q) => (/FROM newborn_runs/i.test(q) ? [{ id: 50, run_type: 'discovery', workspace_id: null, status: 'running' }] : []));
     await assert.rejects(() => runNewbornFleetWorker({ sql: badRunSql, parsedArgs: { mode: 'db_run', runId: 50 } }), RangeError);
@@ -199,8 +199,8 @@ describe('24. Stage 1 — P1-1.1b/c/d Discovery, Pre-Anchor Metrics & Orphan Rea
 
     const discRes = await listFolderCreatorsWithDiscovery(discSql, 20, { workspaceId: 2 });
     assert.match(discSql.calls.find((c) => /FROM folder_creators_serp fcs/i.test(c.sql)).sql, /LEFT JOIN competitor_profiles cp[\s\S]*workspace_watchlist ww_own/i);
-    assert.equal(discRes.discovered_creators.length, 1);
-    assert.equal(discRes.discovered_creators[0].competitor_id, null);
+    assert.equal(discRes.creators.length, 1);
+    assert.equal(discRes.creators[0].competitor_id, null);
 
     await autoDiscoverFolderCreatorsForKeyword(discSql, 99, { workspaceId: 2 });
     assert.match(discSql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql)).sql, /ensured_profiles AS \([\s\S]*INSERT INTO competitor_profiles/i);
@@ -209,10 +209,14 @@ describe('24. Stage 1 — P1-1.1b/c/d Discovery, Pre-Anchor Metrics & Orphan Rea
     await queryDomainSerpPins(domSql, { cleanDomain: 'blog.example', isOrganicVault: false, fId: null, kId: null, wid: 2, guardQueryTimeout: () => [] });
     await queryDomainMasterPins(domSql, { cleanDomain: 'blog.example', isOrganicVault: false, fId: null, kId: null, wid: 2, guardQueryTimeout: () => [] });
     for (const call of domSql.calls) {
-      for (const alias of ['velocity', 'repin_velocity', 'delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d']) {
+      for (const alias of ['velocity', 'repin_velocity', 'delta_saves_24h', 'delta_repins_24h']) {
         assert.match(call.sql, new RegExp(`END\\s+AS\\s+${alias}\\b`, 'i'), `Domain dossier must workspace-anchor ${alias}`);
       }
-      assert.equal(/,\s*ump\.gains_7d::bigint\s+AS\s+gains_7d/i.test(call.sql), false);
+      assert.match(call.sql, /ump\.gains_7d::bigint\s+AS\s+gains_7d\b/i, 'Domain dossier must project canonical gains_7d');
+      for (const retiredGain of ['gains_5d', 'gains_10d', 'gains_15d']) {
+        assert.equal(new RegExp(`\\b${retiredGain}\\b`, 'i').test(call.sql), false, `Domain dossier SQL must omit retired ${retiredGain}`);
+      }
+      assert.equal(/FROM\s+pins_daily_metrics\s+pdm_[cb]/i.test(call.sql), false, 'Domain dossier must omit correlated gains subqueries');
     }
 
     const dispSql = createMockSql((q) => (/WITH kw_workspaces/i.test(q) ? [{ owned: true, other_workspace_count: 0 }] : []));
@@ -417,19 +421,20 @@ describe('24. Stage 1 — P2-1.1a/b, P2-1.2b (Domains) & P2-1.2c (Folders Read S
     assert.match(tailSql, /visibility_score DESC, total_saves DESC, domain ASC/i);
     const outOfRange = formatDomainsLeaderboardResponse([{
       domain: null, total_filtered_domains: '12', global_top10_slots: '20', top5_global_slots: '10',
-      baby_giants_count: '3', multi_account_domains_count: '4', global_avg_multiplier: '2.5'
+      baby_giants_count: '3', global_avg_multiplier: '2.5'
     }], { page: 6, limit: 10 });
     assert.deepEqual(outOfRange.domains, []);
     assert.equal(outOfRange.total, 12);
     assert.equal(outOfRange.total_pages, 2);
     assert.equal(outOfRange.overview.baby_giants_count, 3);
-    assert.equal(outOfRange.overview.multi_account_count, 4);
+    assert.equal(outOfRange.overview.multi_account_count, undefined);
 
-    const fReadSql = createMockSql(() => []);
-    await queryFoldersListWithCounts(fReadSql, { projectId: 1, wid: 2 });
+    const fReadSql = createMockSql(() => [{ id: 7, name: 'WS2 Folder', keyword_count: 3, pin_count: 14 }]);
+    const foldersOut = await queryFoldersListWithCounts(fReadSql, { projectId: 1, wid: 2 });
     const fQuery = fReadSql.calls[0].sql;
-    assert.match(fQuery, /WITH scoped_folders AS \([\s\S]*WHERE (?:f_sf\.)?project_id = \$1[\s\S]*AND (?:f_sf\.)?workspace_id = \$2/i);
-    assert.match(fQuery, /kw_counts AS \([\s\S]*JOIN scoped_folders sf ON sf\.id = kfi\.folder_id/i);
-    assert.match(fQuery, /folder_pin_sources AS \([\s\S]*JOIN scoped_folders sf ON sf\.id = kfi\.folder_id/i);
+    assert.equal(foldersOut.length, 1);
+    assert.equal(foldersOut[0].id, 7);
+    assert.match(fQuery, /WITH\s+scoped_folders\s+AS\s*\([\s\S]*WHERE\s+(?:f_sf\.)?project_id\s*=\s*\$1\s+AND\s+(?:f_sf\.)?workspace_id\s*=\s*\$2/i);
+    assert.deepEqual(fReadSql.calls[0].values.slice(0, 2), [1, 2]);
   });
 });

@@ -40,6 +40,8 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     const byteLen = Buffer.byteLength(html, 'utf8');
     assert.ok(byteLen < 120 * 1024, `settings-ui HTML (${byteLen} B) must remain < 120 KiB`);
     assert.ok(html.includes('[10, 20, 25, 30, 50]'), '/settings must include 25 in SERP Top N preset buttons');
+    assert.ok(html.includes('Default SERP Top N (5–50)') && html.includes('min="5" max="50"'), '/settings must enforce 5-50 SERP Top N UI ceiling');
+    assert.equal(html.includes('5–100') || html.includes('max="100"'), false, '/settings must eliminate legacy 100 SERP Top N ceiling');
     assert.ok(html.includes('form.auto_track_serp_creators'), '/settings must render auto_track_serp_creators control');
     assert.ok(html.includes('form.default_newborn_cadence_days'), '/settings must render default_newborn_cadence_days selector');
     assert.equal(/newborn_rule_profiles|rule_profiles|\/api\/newborn\/rules|profile_id/i.test(html), false, '/settings must have 0 Named Rule Profiles UI');
@@ -77,6 +79,7 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     const app = rig.appInstance;
 
     // Initial V6 defaults before any API call (asserted prior to Alpine click-expression audit)
+    assert.equal(app.deleteWorkspace, undefined, 'Dead deleteWorkspace alias must be purged');
     assert.equal(app.form.default_serp_top_n, 25);
     assert.equal(app.form.auto_track_serp_creators, true);
     assert.equal(app.form.default_newborn_cadence_days, 10);
@@ -134,6 +137,19 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     assert.equal(patchPayloads[0].auto_track_serp_creators, true);
     assert.equal(patchPayloads[0].default_newborn_cadence_days, 14);
     assert.equal(patchPayloads[0].extraction_targets.related_pins.enabled, false);
+
+    // saveSettings() clamps [5, 50] & defaults non-finite to 25; _hydrateSettingsForm() clamps legacy 100 -> 50
+    app.form.default_serp_top_n = 100;
+    await app.saveSettings();
+    assert.equal(patchPayloads[1].default_serp_top_n, 50);
+    app.form.default_serp_top_n = 2;
+    await app.saveSettings();
+    assert.equal(patchPayloads[2].default_serp_top_n, 5);
+    app.form.default_serp_top_n = '';
+    await app.saveSettings();
+    assert.equal(patchPayloads[3].default_serp_top_n, 25);
+    app._hydrateSettingsForm({ default_serp_top_n: 100 }, {});
+    assert.equal(app.form.default_serp_top_n, 50);
   });
 });
 
@@ -243,6 +259,7 @@ describe('30. Stage 3 — Pulse Radar Canonical /radar (Retired /pulse -> 404), 
     assert.ok(byteLen < 120 * 1024, `radar-ui HTML (${byteLen} B) must remain compact (< 120 KiB, ceiling 300 KiB)`);
     assert.ok(html.includes('Degraded Pulse Telemetry'), 'Radar HTML must include degraded-telemetry banner');
     assert.ok(html.includes('Breakout Pins') && html.includes('Fresh Rockets') && html.includes('Vault Surges'));
+    assert.ok(html.includes('formatPinCreationMethod(p)') && !html.includes('formatCreationMethodLabel'), 'Radar must bind formatPinCreationMethod(p)');
     assert.equal(html.includes('Creator Breakouts'), false, 'Retired 4th Creator Breakouts tab must be removed from /radar');
     assert.equal(html.includes('Creator Hub'), false, 'Duplicate Creator Hub tab must be deleted from /radar');
     assert.equal(html.includes('Domain Radar'), false, 'Duplicate Domain Radar tab must be deleted from /radar');
@@ -354,6 +371,7 @@ describe('30. Stage 3 — Pulse Radar Canonical /radar (Retired /pulse -> 404), 
     assert.equal(app.pinAuthRank(pulseMockPayload.breakout_pins[0]), 3);
     assert.equal(app.pinGuestRank(pulseMockPayload.breakout_pins[0]), 7);
     assert.equal(app.pinKeywordHref(pulseMockPayload.breakout_pins[0]), '/keywords/sourdough-tart-recipes');
+    assert.deepEqual([app.pinRankLabel, app.pinRankNum, app.pinVaultRankLabel, app.formatCreationMethodLabel], [undefined, undefined, undefined, undefined]);
     assert.deepEqual(Array.from(app.filteredActivePulsePins, (p) => p.pin_id), ['501', '504']);
 
     // Multi-section feed switching & strict 24h / 3d window clamping

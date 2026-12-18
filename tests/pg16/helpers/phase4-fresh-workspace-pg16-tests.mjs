@@ -37,7 +37,7 @@ import {
   CREATOR_NON_BUSINESS_CACHE_KIND,
   lookupCreatorNonBusinessCacheBatch
 } from '../../../src/modules/fanout/creator-metrics-due-sql.mjs';
-import { resetPinterestCircuitBreaker } from '../../../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../../../src/http/circuit-breaker-guard.mjs';
 import { withMockedGlobalFetch } from '../../helpers/mock-harness.mjs';
 import {
   measurePg16CpuScale,
@@ -78,7 +78,7 @@ function makeSerpPin(pinId, creator, domain, title, saves = 750) {
 }
 
 export async function runPhase4FreshWorkspacePg16Tests(sql) {
-  resetPinterestCircuitBreaker();
+  resetPinterestCircuitBreakerForTest();
 
   // 1. Fresh-Workspace Cold-Start (Zero-Cookie Guest-Only 5-Keyword Acceptance + SERP Gate + Self-Warm + 0% Bleed)
   await withRolledBackTx(sql, async (tx) => {

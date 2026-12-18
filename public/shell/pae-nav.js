@@ -107,29 +107,56 @@
   function cleanCreatorHandle(handleOrObj) {
     var pae = win.PAE || {};
     if (typeof pae.resolveCanonicalCreatorHandle === 'function') {
-      return pae.resolveCanonicalCreatorHandle(handleOrObj);
+      var resolved = pae.resolveCanonicalCreatorHandle(handleOrObj);
+      if (resolved) return resolved;
     }
-    var raw = (handleOrObj && typeof handleOrObj === 'object') ? (handleOrObj.creator_username || handleOrObj.username || '') : handleOrObj;
+    if (!handleOrObj || typeof handleOrObj !== 'object') {
+      return String(handleOrObj == null ? '' : handleOrObj).replace(/^@+/, '').trim();
+    }
+    var attr = (handleOrObj.creator_attribution && typeof handleOrObj.creator_attribution === 'object') ? handleOrObj.creator_attribution : {};
+    var raw = handleOrObj.creator_username || handleOrObj.username || handleOrObj.handle || attr.username || attr.handle || '';
     return String(raw == null ? '' : raw).replace(/^@+/, '').trim();
+  }
+
+  function isPersonalSignal(src) {
+    if (!src || typeof src !== 'object') return false;
+    return Boolean(
+      src.is_personal_account ||
+      src.isPersonalAccount ||
+      String(src.profile_status || '').trim().toLowerCase() === 'personal' ||
+      String(src.account_kind || '').trim().toLowerCase() === 'personal' ||
+      String(src.account_type || '').trim().toLowerCase() === 'personal' ||
+      String(src.account_classification || '').trim().toLowerCase() === 'personal'
+    );
   }
 
   function isCreatorPersonal(handleOrObj, opts) {
     var obj = (handleOrObj && typeof handleOrObj === 'object') ? handleOrObj : {};
     var o = (opts && typeof opts === 'object') ? opts : {};
-    return Boolean(
-      o.is_personal_account || o.isPersonalAccount || o.profile_status === 'personal' || o.account_kind === 'personal' ||
-      obj.is_personal_account || obj.isPersonalAccount || obj.profile_status === 'personal' || obj.account_kind === 'personal'
-    );
+    var attr = (obj.creator_attribution && typeof obj.creator_attribution === 'object') ? obj.creator_attribution
+      : ((o.creator_attribution && typeof o.creator_attribution === 'object') ? o.creator_attribution : null);
+    return isPersonalSignal(o) || isPersonalSignal(obj) || isPersonalSignal(attr);
   }
 
   function isCreatorTracked(handleOrObj, opts) {
     var o = (opts && typeof opts === 'object') ? opts : {};
-    if (o.tracked === false) return false;
     var obj = (handleOrObj && typeof handleOrObj === 'object') ? handleOrObj : {};
-    return Boolean(
-      o.tracked === true || o.has_creator_studio || o.is_tracked_in_workspace || o.is_campaign_tracked || o.is_tracked || o.is_owned || o.is_watchlisted ||
-      obj.has_creator_studio || obj.is_tracked_in_workspace || obj.is_campaign_tracked || obj.is_tracked || obj.is_owned || obj.is_watchlisted || obj.competitor_id
+    var attr = (obj.creator_attribution && typeof obj.creator_attribution === 'object') ? obj.creator_attribution
+      : ((o.creator_attribution && typeof o.creator_attribution === 'object') ? o.creator_attribution : {});
+    if (o.tracked === false || o.has_creator_studio === false || obj.has_creator_studio === false || attr.has_creator_studio === false) {
+      return false;
+    }
+    var status = String(o.profile_status || attr.profile_status || obj.profile_status || '').trim().toLowerCase();
+    var hasStudioSignal = Boolean(
+      o.tracked === true || o.has_creator_studio === true || o.is_tracked_in_workspace || o.is_campaign_tracked || o.is_tracked || o.is_owned || o.is_watchlisted ||
+      attr.has_creator_studio === true || attr.is_tracked_in_workspace || attr.is_campaign_tracked || attr.is_tracked || attr.is_owned || attr.is_watchlisted ||
+      obj.has_creator_studio === true || obj.is_tracked_in_workspace || obj.is_campaign_tracked || obj.is_tracked || obj.is_owned || obj.is_watchlisted || obj.competitor_id
     );
+    if (!hasStudioSignal) return false;
+    if (status === 'unhydrated' || status === 'untracked' || status === 'auto_discovered') {
+      return Boolean(o.has_creator_studio === true || attr.has_creator_studio === true || obj.has_creator_studio === true || o.tracked === true);
+    }
+    return true;
   }
 
   function creatorHref(handleOrObj, opts) {

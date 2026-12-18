@@ -19,7 +19,7 @@ import { creatorNotRemoved404Sql } from '../fanout/creator-metrics-due-sql.mjs';
 /**
  * Non-destructive `Removed · 404` business competitor tombstone marker for confirmed HTTP `404` / `410`.
  * Preserves 100% of `competitor_profiles`, `folder_competitor_items`, `competitor_history_snapshots`,
- * and `workspace_creator_tracked_pins` while freezing 24h deltas to `0`, stamping `activity_status = 'removed_404'`,
+ * and `workspace_creator_tracked_pins` while freezing 24h deltas to `0`, stamping `profile_status = 'removed_404'`,
  * `metadata.profile_status = 'removed_404'`, `metadata.http_status = 404 | 410`, and preserving
  * the first-seen `metadata.removed_at` timestamp immutably.
  */
@@ -61,7 +61,6 @@ export async function markCompetitorRemoved404(sql, {
       SET
         profile_status = 'removed_404',
         deleted_at = COALESCE(cp.deleted_at, NOW()),
-        activity_status = 'removed_404',
         delta_reach_24h = 0,
         delta_views_24h = 0,
         delta_pins_24h = 0,

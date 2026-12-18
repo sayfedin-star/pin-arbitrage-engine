@@ -15,13 +15,14 @@ import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
+import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
-import { formatPinterestBoardUrl } from './surface-normalizers.mjs';
 import {
   computeNextConsecutiveDays,
   resolveCandidateOutlierRatio,
@@ -192,7 +193,7 @@ export async function upsertStagedCandidatesBatch(
     const metadata = sanitizeForJsonb({
       disqualification_reasons: c.disqualification_reasons || [],
       qualified: c.qualified !== false,
-      root_pin_id: c.root_pin_id || c.canonical_pin_id || pid,
+      root_pin_id: resolveNonSelfRootPinId(c.root_pin_id || c.canonical_pin_id, pid),
       root_age_verified: Boolean(c.is_hydrated && c.root_age_verified === true),
       ...(domainOfficialUser ? { domain_official_user: domainOfficialUser } : {}),
       ...(lowerRootSeedQuery ? { root_seed_query: lowerRootSeedQuery } : {}),
@@ -216,7 +217,7 @@ export async function upsertStagedCandidatesBatch(
       ...c,
       pin_id: pid,
       board_name: c.pin_board_name || c.board_name || c.discovery_board_name || null,
-      board_url: formatPinterestBoardUrl(c.pin_board_url || c.board_url || c.discovery_board_url || '')
+      board_url: formatPinterestBoardUrl(c.pin_board_url || c.board_url || c.discovery_board_url || '') || null
     });
     const hasLiveSaves = masterRecord.save_count !== null && masterRecord.save_count !== undefined && Number.isFinite(Number(masterRecord.save_count));
     const isConfirmedDeleted = isPinTombstoned(c);
@@ -252,7 +253,7 @@ export async function upsertStagedCandidatesBatch(
       snowball_parent_pin_id: c.snowball_parent_pin_id || null,
       snowball_hop: Number(c.snowball_hop ?? 0),
       discovery_board_name: c.discovery_board_name || null,
-      discovery_board_url: formatPinterestBoardUrl(c.discovery_board_url || ''),
+      discovery_board_url: formatPinterestBoardUrl(c.discovery_board_url || '') || null,
       golden_score: Number(c.golden_score ?? 0),
       is_golden_pin: Boolean(c.is_golden_pin),
       is_rookie_outlier: Boolean(c.is_rookie_outlier),
@@ -290,8 +291,7 @@ export async function upsertStagedCandidatesBatch(
         matched_queries: Array.isArray(r.matched_queries) ? r.matched_queries : [],
         surface: r.first_surface || 'pin_serp_capsules',
         surfaces: Array.isArray(r.discovered_surfaces) ? r.discovered_surfaces : [r.first_surface || 'pin_serp_capsules'],
-        qualified_in_run: Boolean(r.qualified),
-        golden_score_in_run: Number(r.golden_score ?? 0)
+        qualified_in_run: Boolean(r.qualified)
       }))
     : [];
 
@@ -368,14 +368,14 @@ export async function upsertStagedCandidatesBatch(
     if (runCandidatesRecords.length > 0) {
       await tx`
         INSERT INTO newborn_run_candidates (
-          workspace_id, run_id, pin_id, seed_query, matched_queries, surface, surfaces, qualified_in_run, golden_score_in_run, created_at
+          workspace_id, run_id, pin_id, seed_query, matched_queries, surface, surfaces, qualified_in_run, created_at
         )
         SELECT
           r.workspace_id, r.run_id, r.pin_id, r.seed_query, COALESCE(r.matched_queries, '[]'::jsonb),
-          r.surface, COALESCE(r.surfaces, jsonb_build_array(r.surface)), r.qualified_in_run, r.golden_score_in_run, NOW()
+          r.surface, COALESCE(r.surfaces, jsonb_build_array(r.surface)), r.qualified_in_run, NOW()
         FROM jsonb_to_recordset(${jsonbParam(tx, runCandidatesRecords)}) AS r(
           workspace_id int, run_id bigint, pin_id text, seed_query text, matched_queries jsonb,
-          surface text, surfaces jsonb, qualified_in_run boolean, golden_score_in_run double precision
+          surface text, surfaces jsonb, qualified_in_run boolean
         )
         ORDER BY r.workspace_id ASC, r.pin_id ASC
         ON CONFLICT (run_id, pin_id) DO UPDATE SET
@@ -398,8 +398,7 @@ export async function upsertStagedCandidatesBatch(
             THEN newborn_run_candidates.surface
             ELSE COALESCE(NULLIF(EXCLUDED.surface, ''), newborn_run_candidates.surface)
           END,
-          qualified_in_run = (newborn_run_candidates.qualified_in_run OR EXCLUDED.qualified_in_run),
-          golden_score_in_run = GREATEST(COALESCE(newborn_run_candidates.golden_score_in_run, 0), COALESCE(EXCLUDED.golden_score_in_run, 0));
+          qualified_in_run = (newborn_run_candidates.qualified_in_run OR EXCLUDED.qualified_in_run);
       `;
     }
   });

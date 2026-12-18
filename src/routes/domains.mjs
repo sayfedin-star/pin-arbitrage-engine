@@ -31,14 +31,13 @@ import {
   getErrorStatus,
   validateFolderScope,
   validateKeywordScope,
-  queryAllowedDomainSet,
   queryIsDomainAllowedInWorkspace,
   queryPinnedDomainSet,
   buildEmptyDomainsResponse,
   bustDomainCaches
 } from './domains-helpers.mjs';
 import { registerDomainEnrichmentRoutes } from './domains-enrichment-routes.mjs';
-import { DOMAINS_LIST_200_SCHEMA, PULSE_24H_200_SCHEMA } from './schemas/domains-pulse-schema.mjs';
+import { DOMAINS_LIST_200_SCHEMA, DOMAIN_DOSSIER_200_SCHEMA, PULSE_24H_200_SCHEMA } from './schemas/domains-pulse-schema.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import {
   isAuthenticatedRequest,
@@ -46,8 +45,6 @@ import {
   isTruthyQueryVal,
   resolveEffectiveWorkspaceId
 } from './route-helpers.mjs';
-
-export { queryAllowedDomainSet };
 
 export async function domainsRoutesPlugin(app) {
   // 1a. POST /api/domains/refresh-rollup (workspace-scoped + fail-open self-healing enrichment dispatch)
@@ -166,7 +163,7 @@ export async function domainsRoutesPlugin(app) {
   });
 
   // 2. GET /api/domains/dossier
-  app.get('/api/domains/dossier', async (request) => {
+  app.get('/api/domains/dossier', buildOkResponseSchema(DOMAIN_DOSSIER_200_SCHEMA), async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const domain = searchParams.get('domain');
     if (!domain) return apiError('BAD_REQUEST', 'domain query parameter is required', 400);

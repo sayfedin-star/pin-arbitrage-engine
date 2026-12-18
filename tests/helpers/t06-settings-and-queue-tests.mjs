@@ -18,20 +18,18 @@ import {
 } from '../../src/modules/newborn/settings.mjs';
 import * as intelligenceMod from '../../src/modules/newborn/intelligence.mjs';
 import {
-  computeCandidateMetrics,
-  evaluateCandidateQualification,
   scoreNewbornCandidate
 } from '../../src/modules/newborn/intelligence.mjs';
 import {
-  extractPinAnnotationsDetailed,
   parseSmartHuntInput,
   mergeCandidatePinRecords
 } from '../../src/modules/newborn/surface-normalizers.mjs';
+import { extractPinAnnotationsDetailed } from '../../src/modules/newborn/surface-normalizers-helpers.mjs';
 import {
-  resolveTrendsL1InterestId,
+  harvestGrowingTrendsSurface,
   resolveIdeaPageIntelligence
 } from '../../src/modules/newborn/surface-trends.mjs';
-import { applyWorkspaceExtractionTargetsToSettings } from '../../src/modules/newborn/harvester.mjs';
+import { applyWorkspaceExtractionTargetsToSettings } from '../../src/modules/newborn/harvester-db.mjs';
 import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import {
   getNewbornLaunchpadFeed,
@@ -48,11 +46,12 @@ import {
   inMemoryRunProgressCache,
   activeRunAbortControllers,
   setInMemoryRunProgress,
-  NewbornRunQueue,
   newbornBackgroundQueue,
   getInMemoryRunProgress,
   clearNewbornInflightRunsForTest,
-  buildNewbornDedupeKey,
+  buildNewbornDedupeKey
+} from '../../src/modules/newborn/run-queue-state.mjs';
+import {
   cancelNewbornRun
 } from '../../src/modules/newborn/run-queue.mjs';
 import {
@@ -61,7 +60,7 @@ import {
   buildTypeaheadExpansionQueries,
   mergeClusterKeywordEntries,
   resolveInterestLookupTarget
-} from '../../src/modules/newborn/cluster-builder.mjs';
+} from '../../src/modules/newborn/cluster-builder-scoring.mjs';
 import * as promotionsMod from '../../src/modules/newborn/promotions.mjs';
 import {
   deepMergePlain,
@@ -187,17 +186,13 @@ export async function runNewbornSettingsAndScoringTests() {
     upload_provenance: 'SHARE_EXTENSION_IOS',
     is_hydrated: true
   };
-  const mFloor = computeCandidateMetrics(lowFollowerPin, nowMs);
-  assert.equal(mFloor.outlier_ratio, 5, 'saves=250 / GREATEST(10, 50) must equal 5.0');
-
-  const mNormal = computeCandidateMetrics({ ...lowFollowerPin, effective_creator_followers: 200 }, nowMs);
-  assert.equal(mNormal.outlier_ratio, 1.25, 'saves=250 / GREATEST(200, 50) must equal 1.25');
-
-  const evaluated = evaluateCandidateQualification(lowFollowerPin, normalized, { nowMs });
-  assert.equal(evaluated.qualified, true);
   const scored = scoreNewbornCandidate(lowFollowerPin, normalized, { nowMs });
+  assert.equal(scored.outlier_ratio, 5, 'saves=250 / GREATEST(10, 50) must equal 5.0');
+  assert.equal(scored.qualified, true);
   assert.ok(scored.golden_score > 0);
-  assert.equal(scored.outlier_ratio, 5);
+
+  const scoredNormal = scoreNewbornCandidate({ ...lowFollowerPin, effective_creator_followers: 200 }, normalized, { nowMs });
+  assert.equal(scoredNormal.outlier_ratio, 1.25, 'saves=250 / GREATEST(200, 50) must equal 1.25');
 }
 
 export async function runNewbornIdeaPageAndLaunchpadTests() {
@@ -218,7 +213,21 @@ export async function runNewbornIdeaPageAndLaunchpadTests() {
     }
   });
   assert.equal(anns.length, 2);
-  assert.equal(resolveTrendsL1InterestId('home-decor'), resolveTrendsL1InterestId('home_decor'));
+  const seenTrendsUrls = [];
+  const l1Router = new NewbornCookieRouter({
+    rawCookie: '',
+    dispatcher: null,
+    fetchImpl: async (url) => {
+      seenTrendsUrls.push(String(url));
+      if (String(url).includes('latest_available_date')) return new Response(JSON.stringify({ latest_available_date: '2026-11-01' }), { status: 200 });
+      return new Response(JSON.stringify({ trends: [] }), { status: 200 });
+    }
+  });
+  await harvestGrowingTrendsSurface(l1Router, { l1Interest: 'home-decor', fetch90dForecast: false });
+  await harvestGrowingTrendsSurface(l1Router, { l1Interest: 'home_decor', fetch90dForecast: false });
+  const l1Urls = seenTrendsUrls.filter((u) => u.includes('l1interests=')).map((u) => new URL(u).searchParams.get('l1interests'));
+  assert.equal(l1Urls.length, 2);
+  assert.equal(l1Urls[0], l1Urls[1]);
 
   // Uncapped related_interests (16 items > 12) & ideas_pivots (14 items > 8) + keyword_expansions persistence
   const manyRelated = Array.from({ length: 16 }, (_, i) => ({
@@ -307,7 +316,8 @@ export async function runNewbornQueueShardsAndClusterTests() {
   assert.ok(inflightNewbornRuns instanceof Map);
   assert.ok(inMemoryRunProgressCache instanceof Map);
   assert.ok(activeRunAbortControllers instanceof Map);
-  assert.ok(newbornBackgroundQueue instanceof NewbornRunQueue);
+  assert.equal(typeof newbornBackgroundQueue?.add, 'function');
+  assert.equal(typeof newbornBackgroundQueue?.drain, 'function');
 
   assert.equal(
     buildNewbornDedupeKey('discovery', { workspaceId: 1, seedQueries: ['Boho', 'boho'] }),
@@ -319,7 +329,7 @@ export async function runNewbornQueueShardsAndClusterTests() {
   assert.equal(keyA, keyB);
   assert.notEqual(keyA, keyC);
 
-  const q = new NewbornRunQueue(1, 5);
+  const q = new newbornBackgroundQueue.constructor(1, 5);
   let aborted = false;
   const ac = new AbortController();
   ac.signal.addEventListener('abort', () => { aborted = true; });

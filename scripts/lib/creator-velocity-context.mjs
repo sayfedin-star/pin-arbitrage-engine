@@ -293,22 +293,22 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       following_count = GREATEST(cp.following_count, COALESCE(u.following_count, 0)),
       profile_status = CASE
         WHEN COALESCE(u.meta_update->>'profile_status', '') = 'personal' THEN 'personal'
-        ELSE 'active'
+        WHEN COALESCE(u.meta_update->>'profile_status', '') = 'removed_404' THEN 'removed_404'
+        ELSE COALESCE(NULLIF(u.profile_status, ''), NULLIF(cp.profile_status, ''), 'active')
       END,
       deleted_at = CASE
         WHEN COALESCE(u.meta_update->>'profile_status', '') = 'removed_404' THEN cp.deleted_at
         ELSE NULL
       END,
-      activity_status = COALESCE(NULLIF(u.activity_status, ''), cp.activity_status),
       metadata = ((CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END) - 'profile_status') || (CASE WHEN jsonb_typeof(u.meta_update) = 'object' THEN u.meta_update ELSE '{}'::jsonb END),
       last_synced_at = NOW(), updated_at = NOW()
-    FROM jsonb_to_recordset(${jsonbParam(targetSql, sortedChunk)}) AS u(
+    FROM jsonb_to_recordset(${jsonbParam(targetSql, sortedChunk.map((r) => ({ ...r, profile_status: r?.profile_status || '' })))}) AS u(
       competitor_id int, display_name text, avatar_url text, bio text, website_url text,
       monthly_reach bigint, delta_reach_24h bigint, reach_delta_7d bigint,
       profile_views bigint, delta_views_24h bigint, views_delta_7d bigint,
       total_pins int, delta_pins_24h int, pins_delta_7d int,
       total_boards int, delta_boards_24h int, boards_delta_7d int,
-      follower_count int, following_count int, activity_status text, meta_update jsonb
+      follower_count int, following_count int, profile_status text, meta_update jsonb
     )
     WHERE cp.id = u.competitor_id;
   `;

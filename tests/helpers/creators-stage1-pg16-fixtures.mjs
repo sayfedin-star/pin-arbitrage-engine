@@ -306,12 +306,10 @@ export function createPg16AllSchemaRoutesSql() {
         ad_network: 'mediavine',
         ads_txt_status: 'verified',
         decay_rate_pct: '6.2',
-        arbitrage_score: '84.50',
         total_filtered_domains: 1,
         global_top10_slots: 8,
         top5_global_slots: 8,
         baby_giants_count: 0,
-        multi_account_domains_count: 1,
         global_avg_multiplier: '2.51'
       }];
     }

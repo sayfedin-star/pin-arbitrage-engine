@@ -68,7 +68,7 @@ export async function stageSerpNewbornDualCapture(db, {
       is_golden_pin: goldenScore >= 10 || repins >= Math.max(20, minRepins),
       outlier_ratio: outlierRatio,
       discovery_board_name: p.board_name || p.metadata?.board_name || null,
-      discovery_board_url: p.metadata?.board_url || null,
+      discovery_board_url: p.board_url || p.metadata?.board_url || null,
       metadata: {
         captured_from: 'serp_dual_capture',
         rank_position: p.rank_position ?? null,

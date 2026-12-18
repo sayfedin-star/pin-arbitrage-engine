@@ -10,6 +10,7 @@
 
 import { getStandardPinterestHeaders, pinterestFetch } from './client.mjs';
 import { enforceCookieZoneHeaders } from './client-transport.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
@@ -65,7 +66,7 @@ export function buildTrendsApiHeaders(extraHeaders = {}) {
  * Non-colliding sentinel returned ONLY for zero-baseline infinite jumps (`0 -> positive` / `Infinity`,
  * rendered as `+10,000%+`). Finite percentages (including `>= 10,000%`, e.g. `+28,400%`) never collide.
  */
-export const ZERO_BASELINE_GROWTH_SENTINEL = 1000000000;
+const ZERO_BASELINE_GROWTH_SENTINEL = 1000000000;
 
 /**
  * Parses a Pinterest Trends growth ratio object (`{ value, type }`) or direct percentage value.
@@ -169,7 +170,10 @@ export async function fetchTrendsTermImages(term, country = 'US', options = {}) 
     cacheKey,
     async () => {
       if (!forceRefresh && typeof options?.readCache === 'function') {
-        const dbImages = await options.readCache(cleanTerm, safeCountry).catch(() => null);
+        const dbImages = await options.readCache(cleanTerm, safeCountry).catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          return null;
+        });
         if (Array.isArray(dbImages) && dbImages.length > 0) {
           loadedFromDbCache = true;
           return dbImages;
@@ -225,7 +229,9 @@ export async function fetchTrendsTermImages(term, country = 'US', options = {}) 
   );
 
   if (!loadedFromDbCache && Array.isArray(images) && images.length > 0 && typeof options?.writeCache === 'function') {
-    await options.writeCache(cleanTerm, safeCountry, images).catch(() => {});
+    await options.writeCache(cleanTerm, safeCountry, images).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+    });
   }
 
   return Array.isArray(images) ? images : [];

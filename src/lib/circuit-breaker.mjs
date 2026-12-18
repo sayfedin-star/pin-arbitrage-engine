@@ -19,7 +19,7 @@ export class CircuitBreakerOpenError extends Error {
   }
 }
 
-export class CircuitBreaker {
+class CircuitBreaker {
   constructor(options = {}) {
     const isDeterministicTest = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
     this.name = String(options.name || 'pinterest');

@@ -20,20 +20,20 @@ import assert from 'node:assert/strict';
 
 import {
   SESSION_COOKIE_NAME,
-  EDGE_SHIELD_COOKIE_NAME,
-  EDGE_AUTH_HEADER_NAME,
-  EDGE_AUTH_COOKIE_MARKER,
   CSRF_HEADER_NAME,
-  isBrowserSessionRequest,
-  _resetLoginRateLimiterForTest
+  isBrowserSessionRequest
 } from '../src/http/auth-gate.mjs';
+import { _resetLoginRateLimiterForTest } from '../src/http/client-ip.mjs';
 import {
-  VALID_WORKFLOW_CHOICES,
   validateWorkflowChoiceInputs,
   dispatchGitHubWorkflow
 } from '../src/http/github-workflow.mjs';
 import { POST_CRAWL_FANOUT_PATH, _resetFanoutBurstWindowForTest } from '../src/modules/fanout/post-crawl-fanout.mjs';
-import { _resetCacheEpochsForTest } from '../src/lib/cache-registry.mjs';
+import { _resetCacheEpochsForTest } from '../src/lib/cache-epochs.mjs';
+
+const EDGE_SHIELD_COOKIE_NAME = 'pae_shield_auth';
+const EDGE_AUTH_HEADER_NAME = 'x-pae-edge-auth';
+const EDGE_AUTH_COOKIE_MARKER = 'cookie';
 import { verifyWorkflowVaultAndDualModeHygiene } from '../scripts/lib/workflow-hygiene-check.mjs';
 import {
   TEST_API_KEY,
@@ -84,9 +84,6 @@ function countDomainSqlCalls(sql) {
 describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflow Choice Parity', () => {
   it('1. detects all 4 browser-originated signals and passes clean machine API-key requests in isBrowserSessionRequest', () => {
     assert.equal(SESSION_COOKIE_NAME, 'pae_session');
-    assert.equal(EDGE_SHIELD_COOKIE_NAME, 'pae_shield_auth');
-    assert.equal(EDGE_AUTH_HEADER_NAME, 'x-pae-edge-auth');
-    assert.equal(EDGE_AUTH_COOKIE_MARKER, 'cookie');
 
     // (a) Origin auth mode === 'session' (both request.authMode and request.paeAuthMode)
     assert.equal(isBrowserSessionRequest({ authMode: 'session', headers: {} }), true);
@@ -95,7 +92,7 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
 
     // (b) Edge provenance header === 'cookie' (case-insensitive, trimmed, Web Headers, folded/array)
     assert.equal(
-      isBrowserSessionRequest({ authMode: 'api_key', headers: { 'x-pae-edge-auth': 'cookie' } }),
+      isBrowserSessionRequest({ authMode: 'api_key', headers: { [EDGE_AUTH_HEADER_NAME]: EDGE_AUTH_COOKIE_MARKER } }),
       true
     );
     assert.equal(
@@ -123,7 +120,7 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
     assert.equal(
       isBrowserSessionRequest({
         authMode: 'api_key',
-        headers: { 'x-pae-edge-auth': 'api_key', cookie: 'pae_shield_auth=1799999999.abcdef' }
+        headers: { [EDGE_AUTH_HEADER_NAME]: 'api_key', cookie: `${EDGE_SHIELD_COOKIE_NAME}=1799999999.abcdef` }
       }),
       true
     );
@@ -395,13 +392,13 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
     }
   });
 
-  it('4. enforces 1-to-1 V6 newborn-hunter.yml workflow-choice parity and HTTP 400 rejection of retired V5 modes', async () => {
-    assert.deepEqual(
-      [...VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode],
-      ['auto_cycle', 'discovery', 'db_run']
-    );
-    assert.equal(VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode.includes('watchlist_poll'), false);
-    assert.equal(VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode.includes('snowball'), false);
+  it('4. enforces 1-to-1 V6 newborn-hunter.yml workflow-choice parity, rejects retired V5 modes, and confirms retired /api/newborn/fleet-dispatch is 404', async () => {
+    for (const validMode of ['auto_cycle', 'discovery', 'db_run']) {
+      assert.deepEqual(validateWorkflowChoiceInputs('newborn-hunter.yml', { mode: validMode }), { ok: true });
+    }
+    for (const retiredMode of ['watchlist_poll', 'snowball']) {
+      assert.equal(validateWorkflowChoiceInputs('newborn-hunter.yml', { mode: retiredMode }).ok, false);
+    }
 
     // Live workflow hygiene check passes cleanly on `.github/workflows/newborn-hunter.yml` (incl. post-hunt scopes)
     const hygiene = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
@@ -447,37 +444,28 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
           assert.equal(dispatchedModes.length, countBeforeRetired, `Retired mode "${retiredMode}" must make 0 outbound calls`);
         }
 
-        // Fleet dispatch HTTP endpoint also rejects retired V5 modes with 400 and dispatches valid V6 mode
+        // Retired fleet-dispatch HTTP endpoint now returns 404 NOT_FOUND with 0 outbound calls
         const app = makeTestApp({
           sql: createBoundaryMockSql(),
           env: envGh
         });
         try {
-          for (const retiredMode of ['watchlist_poll', 'snowball']) {
+          for (const modePayload of ['watchlist_poll', 'snowball', 'discovery']) {
             const routeRes = await app.inject({
               method: 'POST',
               url: '/api/newborn/fleet-dispatch',
               headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
-              payload: { mode: retiredMode }
+              payload: { mode: modePayload }
             });
-            assert.equal(routeRes.statusCode, 400, `POST /api/newborn/fleet-dispatch mode="${retiredMode}" must return 400`);
+            assert.equal(routeRes.statusCode, 404, `Retired POST /api/newborn/fleet-dispatch must return 404 (mode=${modePayload})`);
             assert.equal(dispatchedModes.length, countBeforeRetired);
           }
-
-          const validRouteRes = await app.inject({
-            method: 'POST',
-            url: '/api/newborn/fleet-dispatch',
-            headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
-            payload: { mode: 'discovery', query: 'minimalist desk' }
-          });
-          assert.equal(validRouteRes.statusCode, 200);
-          assert.equal(validRouteRes.json().dispatched, true);
         } finally {
           await app.close();
         }
       }
     );
 
-    assert.deepEqual(dispatchedModes, ['auto_cycle', 'discovery', 'db_run', 'discovery']);
+    assert.deepEqual(dispatchedModes, ['auto_cycle', 'discovery', 'db_run']);
   });
 });

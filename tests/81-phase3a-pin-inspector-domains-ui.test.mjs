@@ -21,6 +21,7 @@ import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { getKeywordDrawersAndModalsHtml } from '../src/ui/keywords-drawers.mjs';
 import { renderPinDossierAttribution } from '../src/ui/pin-dossier-drawer.mjs';
+import { renderCreatorAttributionCard } from '../src/ui/shared/ssr-primitives.mjs';
 import { SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY } from '../src/domain/verified-domain-ownership.mjs';
 import {
   assertRigAlpineBindings,
@@ -245,10 +246,14 @@ describe('81.2 — Pin Inspector Dual Attribution, Personal Account Badge & Day-
   });
 });
 
-describe('81.3 — Pin Preview Drawers (pin-dossier-drawer.mjs & keywords-drawers.mjs)', () => {
-  it('renders Saved by vs Official Domain Owner · Claimed, Personal Account badge, shared-host rejection & Quick Peek 50 context forwarding', () => {
+describe('81.3 — Pin Preview Drawers (pin-dossier-drawer.mjs & keywords-drawers.mjs) & [D5] Attribution', () => {
+  it('delegates drawer attribution to window.PAE.pinDossierAttribution (0 _isSh), suppresses duplicate @handle, and forwards Quick Peek 50 context', () => {
     const attrHtml = renderPinDossierAttribution();
     const drawersHtml = getKeywordDrawersAndModalsHtml();
+
+    assert.equal(/\b_isSh\b/.test(attrHtml), false, 'pin-dossier-drawer must remove inline _isSh script');
+    assert.equal(/\b_isSh\b/.test(drawersHtml), false, 'keywords-drawers must contain 0 inline _isSh script');
+    assert.ok(attrHtml.includes('window.PAE.pinDossierAttribution('), 'Drawer must delegate to window.PAE.pinDossierAttribution');
 
     for (const snippet of [
       'Saved by',
@@ -264,12 +269,12 @@ describe('81.3 — Pin Preview Drawers (pin-dossier-drawer.mjs & keywords-drawer
       assert.ok(drawersHtml.includes(snippet), `keywords-drawers.mjs must include ${snippet}`);
     }
 
-    // Evaluate drawer local x-data scope to test attribution & shared-host logic behaviorally
-    const xDataMatch = attrHtml.match(/x-data="([^"]+)"/);
-    assert.ok(xDataMatch, 'Drawer attribution must define self-contained x-data helper');
-    const drawerScope = vm.runInNewContext(`(${xDataMatch[1]})`);
+    const shellWin = { window: null };
+    shellWin.window = shellWin;
+    shellWin.globalThis = shellWin;
+    vm.runInNewContext(PAE_SHELL_TEXT, shellWin);
 
-    const personalCuratorAttr = drawerScope._attr(
+    const personalCuratorAttr = shellWin.PAE.pinDossierAttribution(
       {
         pin_id: '777001',
         creator_summary: {
@@ -289,7 +294,7 @@ describe('81.3 — Pin Preview Drawers (pin-dossier-drawer.mjs & keywords-drawer
     assert.equal(personalCuratorAttr.dm, 'claimedbrand.com');
 
     // Raw pin fallback on independent domain vs shared multi-tenant host
-    const rawFallbackAttr = drawerScope._attr(null, {
+    const rawFallbackAttr = shellWin.PAE.pinDossierAttribution(null, {
       pin_id: '777002',
       pinner_username: 'pin_saver',
       clean_domain: 'indieblog.org',
@@ -299,7 +304,7 @@ describe('81.3 — Pin Preview Drawers (pin-dossier-drawer.mjs & keywords-drawer
     assert.equal(rawFallbackAttr.ow.username, 'indie_owner');
 
     for (const sharedHost of [...SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY, 'www.amazon.co.uk', 'shop.myshopify.com']) {
-      const sharedAttr = drawerScope._attr(null, {
+      const sharedAttr = shellWin.PAE.pinDossierAttribution(null, {
         pin_id: '777003',
         pinner_username: 'affiliate_cur',
         clean_domain: sharedHost,
@@ -309,7 +314,7 @@ describe('81.3 — Pin Preview Drawers (pin-dossier-drawer.mjs & keywords-drawer
       assert.equal(sharedAttr.ho, false);
     }
     for (const indepHost of ['sallysbakingaddiction.com', 'notetsy.com', 'etsy.com.evil.org']) {
-      assert.equal(drawerScope._isSh(indepHost, null), false, `Drawer must not misclassify independent domain ${indepHost} as shared host`);
+      assert.equal(shellWin.PAE.isSharedMultiTenantHost(indepHost, null), false, `Drawer must not misclassify independent domain ${indepHost} as shared host`);
     }
 
     // Verify Quick Peek 50 click handler calls openCreatorVisualFeed(handle, { pinId, domain }) when available
@@ -319,10 +324,19 @@ describe('81.3 — Pin Preview Drawers (pin-dossier-drawer.mjs & keywords-drawer
     vm.runInNewContext(clickMatch[1], {
       a: personalCuratorAttr,
       openCreatorVisualFeed: (u, opts) => calls.push({ u, opts }),
-      window: { location: { href: '' } },
-      pinDossierHref: () => '/pin/777001'
+      window: { location: { href: '' } }
     });
     assert.deepEqual(plain(calls), [{ u: 'personal_saver', opts: { pinId: '777001', domain: 'claimedbrand.com' } }]);
+
+    // [D5] renderCreatorAttributionCard suppresses duplicate @handle when displayName === handle (case-insensitive)
+    const cardHtml = renderCreatorAttributionCard({ displayNameExpr: 'dn', handleExpr: 'hd' });
+    const xIfMatch = cardHtml.match(/<template x-if="([^"]+)"><span class="font-mono pae-muted"/);
+    assert.ok(xIfMatch, 'renderCreatorAttributionCard must guard secondary @handle span');
+    const evalShowHandle = (dn, hd) => vm.runInNewContext(`(${xIfMatch[1].replace(/&amp;/g, '&').replace(/&gt;/g, '>')})`, { dn, hd });
+    assert.equal(evalShowHandle('@artisan_baker', 'artisan_baker'), false);
+    assert.equal(evalShowHandle('  Artisan_Baker ', '@artisan_baker'), false);
+    assert.equal(evalShowHandle('Artisan Baker', 'artisan_baker'), true);
+    assert.equal(evalShowHandle('', 'artisan_baker'), true);
   });
 });
 
@@ -361,7 +375,8 @@ describe('81.4 — Domain Intelligence UI Verified Official Owner, Shared-Host H
       source: 'pin_official_user',
       is_personal_account: false
     });
-    assert.deepEqual(plain(app.getLeaderboardSampleAccounts(verifiedRow)), ['curator_one', 'curator_two']);
+    assert.equal(app.getLeaderboardSampleAccounts, undefined);
+    assert.equal(app.getRemainingSampleAccountsCount, undefined);
 
     app.dossierDomain = 'sallysbakingaddiction.com';
     app.dossierData = { domain: 'sallysbakingaddiction.com', ...verifiedRow };
@@ -409,7 +424,10 @@ describe('81.5 — 100% "Pidgets" Jargon Purge Across Owned UIs', () => {
 
     assert.ok(pinHtml.includes('title="Sync live metrics, annotations, and article saves in parallel"'), 'Left rail must use clean unified Sync Live Pin title');
     assert.ok(pinHtml.includes('title="Hydrate visible related pins"'), 'Related pins must use clean hydration title');
-    assert.ok(pinJs.includes("this.showToast('Refreshing repins...')"), 'Repin refresh toast must omit Pidgets');
+    const purgeApp = makeRig('pin-details', "pinDetailApp('900000001234')", '/pin/900000001234').appInstance;
+    assert.equal(purgeApp.triggerRefreshRepins, undefined, 'Legacy triggerRefreshRepins must be purged');
+    assert.equal(purgeApp.triggerPidgetsRepinSync, undefined, 'Legacy triggerPidgetsRepinSync must be purged');
+    assert.equal(purgeApp.isSyncingRepins, undefined, 'Legacy write-never isSyncingRepins must be purged');
     assert.ok(pinJs.includes('Public preview rate limit active.'), 'Rate limit toast must say Public preview rate limit active.');
     assert.ok(pinJs.includes("' related pins.'"), 'Hydration toast must omit via Pidgets');
 

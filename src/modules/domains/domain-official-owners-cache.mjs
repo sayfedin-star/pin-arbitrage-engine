@@ -14,12 +14,12 @@ import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
-import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import {
+  normalizeExternalDomain,
   canonicalExternalDomainSql,
   canonicalExternalDomainSqlExpr
-} from './domain-constants.mjs';
+} from '../../domain/pin-intelligence-domain.mjs';
+import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { sqlFrag } from './rollup-workspace-scope.mjs';
 import { buildWorkspaceAdmittedPinsCtesSql } from './workspace-domain-pins-sql.mjs';
 import {
@@ -36,7 +36,6 @@ import {
 export {
   WS_DOMAIN_OWNERS_CACHE_KIND,
   WS_DOMAIN_OWNERS_COUNTRY,
-  buildWorkspaceDomainOwnersPayload,
   resolveDomainOwnerFields,
   prioritizeSampleAccounts
 };

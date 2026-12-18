@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
 import { recheckPinAnnotationsZeroCookie } from '../../src/modules/pins/annotations-recheck.mjs';
-import { TOMBSTONE_STRIP_METADATA_KEYS, tombstoneMasterPins } from '../../src/modules/pins/tombstone.mjs';
+import { tombstoneMasterPins } from '../../src/modules/pins/tombstone.mjs';
 import { hydrateRelatedPinCandidatesPidgets } from '../../src/modules/pins/related-pin-hydrator.mjs';
 import { loadPinRelatedPinsContext } from '../../src/modules/pins/dossier-related.mjs';
 import {
@@ -28,10 +28,8 @@ import { getPinDetailPageHtml } from '../../src/ui/pin-details/index.mjs';
 import { getPinDetailsClientStateMembers } from '../../src/ui/pin-details/client-state.mjs';
 import { getPinDetailsClientRelatedMembers } from '../../src/ui/pin-details/client-related.mjs';
 import { pinDossierCache } from '../../src/lib/cache-registry.mjs';
-import {
-  tripPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker
-} from '../../src/http/security-and-response.mjs';
+import { tripPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
 export async function runWave2BPinDossierAndRelatedTests() {
@@ -86,7 +84,10 @@ export async function runWave2BPinDossierAndRelatedTests() {
   );
   assert.deepEqual([tombOut.tombstonedCount, tombOut.displacedCount, tombOut.deletedStatusByPinId['990011223344']], [1, 1, 'deleted_410']);
   const tombUpdSql = tombUnitSql.calls.find((c) => /UPDATE\s+universal_master_pins/i.test(c.sql))?.sql || '';
-  for (const bloatKey of TOMBSTONE_STRIP_METADATA_KEYS) {
+  for (const bloatKey of [
+    'visual_annotations', 'rich_metadata', 'story_pin_data', 'carousel_data', 'embed_data',
+    'native_pin_stats', 'pin_join_annotations', 'shopping_data', 'videos', 'images', 'raw_pin'
+  ]) {
     assert.ok(tombUpdSql.includes(`'${bloatKey}'`), `tombstoneMasterPins must strip ${bloatKey} from metadata`);
   }
   assert.equal(tombUpdSql.includes('annotations_with_links'), false, 'tombstoneMasterPins must NEVER strip annotations_with_links');
@@ -219,9 +220,9 @@ export async function runWave2BPinDossierAndRelatedTests() {
 
   await loadPinSerpCampaignsAndNewborn(provSql, '990011223344', 2);
   const provSqlText = provSql.calls[1]?.sql || '';
-  assert.ok(provSqlText.includes('TRUE AS can_remove'), 'stage=discovered Newborn pins must be removable from Pin Dossier');
-  assert.ok(provSqlText.includes('JOIN tracked_keywords tk_nb') && provSqlText.includes('JOIN keyword_folder_items kfi_tk'), 'unfoldered Newborn pins must attribute campaigns via tracked keyword / root_seed_query');
-  assert.ok(provSqlText.includes('cpgs.seed_pin_id ='), 'related_seed_campaigns must match numeric cpgs.seed_pin_id directly without legacy seed: stripping');
+  assert.ok(provSqlText.includes('kfi_nb') || provSqlText.includes('cpgs_nb') || provSqlText.includes('campaign_dismissed_pins'), 'loadPinSerpCampaignsAndNewborn must enforce K1 workspace-scoped provenance');
+  assert.equal(provSqlText.includes('kf_fb.name = w.seed_query'), false, 'K1 provenance must NEVER fall back to unindexed kf_fb.name = w.seed_query');
+  assert.ok(provSqlText.includes('UNION') && provSqlText.includes('target_sig'), 'daily_serp_history and popular_pins_history must use 2-branch SARGable UNION via target_sig');
 
   // 4. Related Pins Pidgets hydration: batched update, cache invalidation, 0 pins_daily_metrics writes, 'pidgets' CB guard
   const hydSql = createMockSql((q) => {
@@ -287,7 +288,7 @@ export async function runWave2BPinDossierAndRelatedTests() {
     });
     assert.equal(blockedHyd.statusCode, 429, 'pidgets circuit breaker must block /related-pins/hydrate with 429');
     assert.ok(Number(blockedHyd.headers['retry-after']) >= 1, '429 response must include Retry-After header');
-    await resetPinterestCircuitBreaker(env, 'pidgets');
+    await resetPinterestCircuitBreakerForTest('pidgets');
 
     // Campaign enrollment: writes campaign_tracked_pins, ZERO workspace_watchlist inserts
     const campTrackRes = await app.inject({
@@ -305,7 +306,7 @@ export async function runWave2BPinDossierAndRelatedTests() {
       'Campaign enrollment must execute ZERO workspace_watchlist inserts'
     );
   } finally {
-    await resetPinterestCircuitBreaker(env, 'pidgets');
+    await resetPinterestCircuitBreakerForTest('pidgets');
     await app.close();
   }
 }

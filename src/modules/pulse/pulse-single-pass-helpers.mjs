@@ -5,6 +5,7 @@
 
 import { parseJsonArray } from '../../utils.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence-titles.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sqlFrag } from '../domains/rollup-workspace-scope.mjs';
 import {
@@ -193,23 +194,8 @@ function buildRecent3dPdmCteFrag() {
     prevIsHydrated: 'w3.lag_hyd', curDate: 'w3.recorded_date',
     prevDate: 'w3.lag_date', createdAt: 'w3.created_at_pinterest'
   });
-  const today = "(NOW() AT TIME ZONE 'UTC')::date";
   const lsDate = "(a3.last_scraped_at AT TIME ZONE 'UTC')::date";
   return sqlFrag([`,
-    pa_recent_pdm_3d_raw AS MATERIALIZED (
-      SELECT
-        pdm3.pin_id, a3.save_count AS ump_save_count, a3.created_at_pinterest,
-        pdm3.recorded_date, pdm3.save_count, pdm3.repin_count, pdm3.is_hydrated
-      FROM live_universe a3
-      JOIN pins_daily_metrics pdm3
-        ON pdm3.pin_id = a3.pin_id
-       AND pdm3.recorded_date >= GREATEST(a3.anchor_date, ${today} - 3)
-       AND pdm3.recorded_date >= ${today} - 3
-       AND pdm3.recorded_date <= ${today}
-       AND pdm3.save_count IS NOT NULL
-      WHERE a3.anchor_date IS NOT NULL
-        AND NOT (a3.last_scraped_at IS NOT NULL AND ${lsDate} <= a3.anchor_date)
-    ),
     pa_recent_pdm_3d AS MATERIALIZED (
       SELECT
         s3.pin_id,
@@ -231,21 +217,47 @@ function buildRecent3dPdmCteFrag() {
           COALESCE(BOOL_OR(t3.save_count >= ${PINTEREST_CEILING_VALUE}), FALSE) AS has_ceil,
           COALESCE(BOOL_OR(t3.step_jump), FALSE) AS has_step_jump
         FROM (
-          SELECT w3.*, CASE WHEN w3.lag_date IS NOT NULL AND (${stepJumpSql}) THEN TRUE ELSE FALSE END AS step_jump
+          SELECT w3.*,
+            CASE
+              WHEN w3.lag_date IS NOT NULL AND w3.lag_saves = 0 AND COALESCE(w3.lag_hyd, FALSE) = FALSE THEN TRUE
+              WHEN w3.lag_date IS NOT NULL AND w3.save_count > COALESCE(w3.lag_saves, 0) AND (${stepJumpSql}) THEN TRUE
+              ELSE FALSE
+            END AS step_jump
           FROM (
             SELECT
-              r3.pin_id, r3.ump_save_count, r3.created_at_pinterest, r3.recorded_date, r3.save_count, r3.repin_count, r3.is_hydrated,
+              g3.pin_id, g3.ump_save_count, g3.created_at_pinterest,
+              r3.recorded_date, r3.save_count, r3.repin_count, r3.is_hydrated,
               LAG(r3.recorded_date) OVER w3_win AS lag_date, LAG(r3.save_count) OVER w3_win AS lag_saves,
               LAG(r3.repin_count) OVER w3_win AS lag_repins, LAG(r3.is_hydrated) OVER w3_win AS lag_hyd,
               (LEAD(r3.recorded_date) OVER w3_win IS NULL) AS is_last
-            FROM pa_recent_pdm_3d_raw r3
-            JOIN (
-              SELECT pin_id
-              FROM pa_recent_pdm_3d_raw
-              GROUP BY pin_id
-              HAVING COUNT(*) >= 2 AND MAX(save_count) > MIN(save_count)
-            ) c3 ON c3.pin_id = r3.pin_id
-            WINDOW w3_win AS (PARTITION BY r3.pin_id ORDER BY r3.recorded_date ASC)
+            FROM (
+              SELECT
+                a3.pin_id,
+                a3.save_count AS ump_save_count,
+                a3.created_at_pinterest,
+                GREATEST(a3.anchor_date, dt.d_today - 3) AS min_date,
+                dt.d_today AS max_date
+              FROM live_universe a3
+              CROSS JOIN (SELECT (NOW() AT TIME ZONE 'UTC')::date AS d_today) dt
+              JOIN pins_daily_metrics r0
+                ON r0.pin_id = a3.pin_id
+               AND r0.recorded_date >= GREATEST(a3.anchor_date, dt.d_today - 3)
+               AND r0.recorded_date >= dt.d_today - 3
+               AND r0.recorded_date <= dt.d_today
+               AND r0.save_count IS NOT NULL
+              WHERE a3.is_hydrated = TRUE
+                AND a3.anchor_date IS NOT NULL
+                AND NOT (a3.last_scraped_at IS NOT NULL AND ${lsDate} <= a3.anchor_date)
+              GROUP BY a3.pin_id, a3.save_count, a3.created_at_pinterest, a3.anchor_date, dt.d_today
+              HAVING COUNT(*) >= 2 AND MAX(r0.save_count) > MIN(r0.save_count)
+              OFFSET 0
+            ) g3
+            JOIN pins_daily_metrics r3
+              ON r3.pin_id = g3.pin_id
+             AND r3.recorded_date >= g3.min_date
+             AND r3.recorded_date <= g3.max_date
+             AND r3.save_count IS NOT NULL
+            WINDOW w3_win AS (PARTITION BY g3.pin_id ORDER BY r3.recorded_date ASC)
           ) w3
         ) t3
         GROUP BY t3.pin_id
@@ -259,21 +271,6 @@ function sanitizeFolderList(rawFolders) {
   return parseJsonArray(rawFolders).map((f) => (f && typeof f === 'object'
     ? markWireDecoded({ ...f, folder_name: f.folder_name != null ? decodeHtmlEntities(f.folder_name) : '' })
     : f));
-}
-
-function sanitizeVisualAnnotations(rawAnns) {
-  return parseJsonArray(rawAnns).map((a) => {
-    if (typeof a === 'string') return decodeHtmlEntities(a);
-    if (a && typeof a === 'object') {
-      return markWireDecoded({
-        ...a,
-        ...(a.display != null ? { display: decodeHtmlEntities(a.display) } : {}),
-        ...(a.name != null ? { name: decodeHtmlEntities(a.name) } : {}),
-        ...(a.norm != null ? { norm: decodeHtmlEntities(a.norm) } : {})
-      });
-    }
-    return a;
-  });
 }
 
 export function sanitizeWinningPinRow(row) {
@@ -292,11 +289,14 @@ export function sanitizeWinningPinRow(row) {
     ...(row.keyword_text != null ? { keyword_text: decodeHtmlEntities(row.keyword_text) } : {}),
     ...(row.matched_keyword_text != null ? { matched_keyword_text: decodeHtmlEntities(row.matched_keyword_text) } : {}),
     ...(directFolders.length > 0 ? { folders: directFolders } : {}),
-    ...(row.visual_annotations !== undefined ? { visual_annotations: sanitizeVisualAnnotations(row.visual_annotations) } : {}),
+    ...(row.visual_annotations !== undefined
+      ? { visual_annotations: sanitizeVisualAnnotations(row.visual_annotations).map((t) => decodeHtmlEntities(t)) }
+      : {}),
     serp_keywords: serpKeywords,
     tracked_folders: trackedFolders,
     title: row.title != null ? decodeHtmlEntities(row.title) : '',
     board_name: row.board_name != null ? decodeHtmlEntities(row.board_name) : '',
+    ...(row.description != null ? { description: decodeHtmlEntities(row.description) } : {}),
     image_url: sanitizeHttpUrl(toSafePrimitiveString(row.image_url), { allowRelative: false }) || '',
     destination_url: sanitizeDestinationUrl(toSafePrimitiveString(row.destination_url)) || ''
   });

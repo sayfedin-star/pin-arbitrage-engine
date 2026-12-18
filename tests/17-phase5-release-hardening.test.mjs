@@ -20,12 +20,12 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 
 import {
-  HTML_HEADERS,
+  buildPageHtmlHeaders,
   RESERVED_KEYWORD_SLUGS,
   jsonResponse
 } from '../src/http/security-and-response.mjs';
 import { renderSharedDocumentHead } from '../src/ui/shared-head.mjs';
-import { getVendorAsset, getVendorAssetUrl } from '../src/ui/vendor-assets.mjs';
+import { getVendorAsset, getVendorAssetUrl } from '../src/ui/shell-asset.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
 import { getDashboardHtml } from '../src/ui/dashboard/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
@@ -256,7 +256,7 @@ describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CS
   });
 
   it('(c) enforces browser-safe CSP allowing self/unsafe-inline/unsafe-eval, Google Fonts, and pinimg images while blocking third-party script CDNs', async () => {
-    const staticCsp = String(HTML_HEADERS['Content-Security-Policy'] || '');
+    const staticCsp = String(buildPageHtmlHeaders()['Content-Security-Policy'] || '');
     assert.equal(staticCsp.includes('cdn.tailwindcss.com'), false);
     assert.equal(staticCsp.includes('cdn.jsdelivr.net'), false);
     assert.equal(staticCsp.includes('unpkg.com'), false);

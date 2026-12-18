@@ -10,7 +10,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { apiOk, apiError, jsonResponse } from '../src/http/security-and-response.mjs';
-import { API_ERROR_RESPONSE_SCHEMA, API_ERROR_RESPONSES } from '../src/routes/schemas/hot-responses.mjs';
+import { buildOkResponseSchema } from '../src/routes/schemas/shared-primitives.mjs';
 import { normalizeCreatorCrawlMode, parseTargetBoardsInput } from '../src/routes/creators-dispatch-helpers.mjs';
 import { parseTargetBoardsTokens, matchesTargetBoard } from '../src/domain/board-matcher.mjs';
 import { runSingleAccountSwarm } from '../scripts/lib/creator-velocity-swarm.mjs';
@@ -76,9 +76,11 @@ describe('19. Phase B — Uniform Response/Error Envelope & DB-Gate Hardening', 
     assert.equal(apiProseRec.state.payload.error, 'BAD_GATEWAY');
     assert.equal(apiProseRec.state.payload.message, 'Upstream HTTP 502 from Pinterest');
 
-    // API_ERROR_RESPONSES covers all 8 standard error status codes
+    // buildOkResponseSchema covers all 8 standard error status codes
+    const builtResponses = buildOkResponseSchema({ type: 'object', properties: { success: { type: 'boolean' } } }).schema.response;
     for (const st of [400, 401, 403, 404, 409, 429, 500, 503]) {
-      assert.equal(API_ERROR_RESPONSES[st], API_ERROR_RESPONSE_SCHEMA);
+      assert.ok(builtResponses[st], `Missing error schema for ${st}`);
+      assert.equal(builtResponses[st].properties.success.type, 'boolean');
     }
   });
 
@@ -435,7 +437,7 @@ describe('19. Phase B + E1 — All 44 Retired Routes Closed (41 Phase-B + 3 Phas
       const retiredPhaseE1Cases = [
         ['GET', '/api/keywords/pins/dossier?pin_id=900000000001', [404]],
         ['GET', '/api/keywords/pins/trajectory?pin_id=900000000001', [404]],
-        ['GET', '/api/newborn/candidates/900000000001', [405]],
+        ['GET', '/api/newborn/candidates/900000000001', [404]],
         ['GET', '/api/keywords/pins?keyword_id=1', [404]],
         ['POST', '/api/creators/status', [404]],
         ['POST', '/api/folders/20/creators/bulk-pulse-track', [405]],

@@ -131,7 +131,9 @@ export async function runPhase4BContractRegressions() {
   await kw.bulkDeleteKeywords();
   assert.ok(kwCalls.some((c) => c.url === '/api/keywords' && c.method === 'DELETE' && Array.isArray(c.body?.ids)));
 
-  await kw.removeKeywordFromActiveFolder({ id: 7, keyword: 'boho lamp' });
+  assert.equal(kw.removeKeywordFromActiveFolder, undefined);
+  kw.selectedKeywordIds = [7];
+  await kw.bulkRemoveFromActiveFolder();
   assert.ok(kwCalls.some((c) => c.url === '/api/folders/42/items/7' && c.method === 'DELETE'));
 
   kw.selectedKeywordIds = [7];
@@ -142,8 +144,8 @@ export async function runPhase4BContractRegressions() {
   await kw.toggleKeywordStatus({ id: 7, is_active: true });
   assert.ok(kwCalls.some((c) => c.url === '/api/keywords/status' && c.method === 'POST' && c.body?.id === 7));
 
-  await kw.deleteKeyword(7);
-  assert.ok(kwCalls.some((c) => c.url === '/api/keywords?id=7' && c.method === 'DELETE'));
+  assert.equal(kw.deleteKeyword, undefined);
+  kw.keywords = [];
 
   const serpBeforeSlug = kwCalls.filter((c) => c.url.startsWith('/api/keywords/serp-compare')).length;
   await kw.loadKeywordBySlugOrText('boho-lamp', false, false);
@@ -275,7 +277,8 @@ export async function runPhase4BContractRegressions() {
   );
   assert.equal(nb.buildSparklinePoints(['bad', Infinity, 5]).includes('NaN'), false);
 
-  // 5. Settings: re-hydrates clamped response from PATCH /api/workspaces/settings
+  // 5. Settings: clamps default_serp_top_n to [5, 50] before PATCH & re-hydrates clamped response
+  let patchedSettingsBody = null;
   const setRig = instantiateStudioWithShell({
     shellCode: PAE_SHELL_TEXT,
     cmdCode,
@@ -284,12 +287,15 @@ export async function runPhase4BContractRegressions() {
     pathname: '/settings',
     fetchImpl: async (url, opts = {}) => {
       if (String(url) === '/api/workspaces/settings' && String(opts.method || '').toUpperCase() === 'PATCH') {
-        return okJson({ success: true, settings: { default_serp_top_n: 100, watchlist_sweep_interval_days: 30, execution_mode: 'fleet' } });
+        patchedSettingsBody = JSON.parse(opts.body);
+        return okJson({ success: true, settings: { default_serp_top_n: 50, watchlist_sweep_interval_days: 30, execution_mode: 'fleet' } });
       }
       return okJson({ success: true, settings: {} });
     }
   });
   setRig.appInstance.form.default_serp_top_n = 999;
   await setRig.appInstance.saveSettings();
-  assert.equal(setRig.appInstance.form.default_serp_top_n, 100, 'saveSettings must re-hydrate clamped backend values');
+  assert.equal(patchedSettingsBody?.default_serp_top_n, 50, 'saveSettings must clamp default_serp_top_n to [5, 50] before PATCH');
+  assert.equal(setRig.appInstance.form.default_serp_top_n, 50, 'saveSettings must re-hydrate clamped backend values');
+  assert.equal(setRig.appInstance.deleteWorkspace, undefined, 'Dead deleteWorkspace alias must be purged');
 }

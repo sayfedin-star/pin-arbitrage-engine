@@ -37,8 +37,8 @@ export function getKeywordDrawersAndModalsHtml() {
             <button type="button" @click="copyToClipboard('https://www.pinterest.com/pin/'+_p()?.pin_id+'/','Copied URL')" class="${COPY_BTN}" title="Copy URL">URL</button>
             <button type="button" @click="copyToClipboard(_p()?.title||'','Copied Title')" class="${COPY_BTN}" title="Copy Title">Title</button>
             <div class="flex items-center gap-1 border-l kw-b pl-1.5 ml-1">
-              <button type="button" @click="prevInspectorPin()" :disabled="activeInspectorPinIndex<=0" aria-label="Previous pin" class="${HDR_NAV}"><i data-lucide="chevron-left" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
-              <button type="button" @click="nextInspectorPin()" aria-label="Next pin" class="${HDR_NAV}"><i data-lucide="chevron-right" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
+              <button type="button" @click="prevInspectorPin()" :disabled="!hasPrevInspectorPin" aria-label="Previous pin" class="${HDR_NAV}"><i data-lucide="chevron-left" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
+              <button type="button" @click="nextInspectorPin()" :disabled="!hasNextInspectorPin" aria-label="Next pin" class="${HDR_NAV}"><i data-lucide="chevron-right" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
               <a :href="'https://www.pinterest.com/pin/'+_p()?.pin_id+'/'" target="_blank" rel="noopener noreferrer" aria-label="Open pin on Pinterest" class="inline-flex items-center justify-center w-7 h-7 rounded-lg kw-pri kw-rf"><i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
             </div>`,
     closeExpr: 'closePinInspector()',

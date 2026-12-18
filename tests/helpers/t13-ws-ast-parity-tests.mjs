@@ -15,8 +15,11 @@ import {
   withMockedGlobalFetch,
   withTempSyntheticRepo
 } from './mock-harness.mjs';
-import { isBaseSearchBoardsUrl, resolveEffectiveZoneForUrl } from '../../src/core/pinterest/client-transport.mjs';
-import { COOKIE_ZONES, resolveUrlCookieZone } from '../../src/modules/newborn/cookie-router.mjs';
+import {
+  COOKIE_ZONES,
+  resolveEffectiveZoneForUrl,
+  resolveUrlCookieZone
+} from '../../src/core/pinterest/client-transport.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../../src/modules/creators/tracked-pins-repo.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { activeRunAbortControllers, newbornBackgroundQueue } from '../../src/modules/newborn/run-queue-state.mjs';
@@ -171,37 +174,31 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
       assert.equal(r.statusCode, 400, `${req.method} ${req.url} must return 400 on malformed ID`);
     }
 
-    // NEW-P3-2: Invalid fleet-dispatch mode/folder mismatch -> 400; valid fleet-dispatch forwards workspace_id
+    // Retired POST /api/newborn/fleet-dispatch returns 404 with 0 outbound calls
     const badMode = await app.inject({
       method: 'POST',
       url: '/api/newborn/fleet-dispatch',
       headers: WS_HEADERS(2),
       payload: JSON.stringify({ mode: 'bogus_invalid_mode' })
     });
-    assert.equal(badMode.statusCode, 400);
+    assert.equal(badMode.statusCode, 404);
 
-    let forwardedInputs = null;
-    await withMockedGlobalFetch(async (_url, init) => {
-      forwardedInputs = JSON.parse(init.body).inputs;
+    let outboundDispatchCalls = 0;
+    await withMockedGlobalFetch(async () => {
+      outboundDispatchCalls++;
       return new Response(null, { status: 204 });
     }, async () => {
-      const retiredMode = await app.inject({
-        method: 'POST',
-        url: '/api/newborn/fleet-dispatch',
-        headers: WS_HEADERS(2),
-        payload: JSON.stringify({ mode: 'auto_cycle', folder_id: 20 })
-      });
-      assert.equal(retiredMode.statusCode, 400);
-
-      const okDispatch = await app.inject({
-        method: 'POST',
-        url: '/api/newborn/fleet-dispatch',
-        headers: WS_HEADERS(2),
-        payload: JSON.stringify({ mode: 'discovery', folder_id: 20 })
-      });
-      assert.equal(okDispatch.statusCode, 200);
-      assert.equal(forwardedInputs?.workspace_id, '2');
+      for (const mode of ['auto_cycle', 'discovery']) {
+        const retiredDisp = await app.inject({
+          method: 'POST',
+          url: '/api/newborn/fleet-dispatch',
+          headers: WS_HEADERS(2),
+          payload: JSON.stringify({ mode, folder_id: 20 })
+        });
+        assert.equal(retiredDisp.statusCode, 404);
+      }
     });
+    assert.equal(outboundDispatchCalls, 0);
 
     // NEW-P3-4: DELETE /api/folders/20/creators/:cid with foreign username returns byte-identical skipped response & 0 global lookups/writes; foreign cid -> 404
     const foreignUser = await app.inject({ method: 'DELETE', url: '/api/folders/20/creators/ws1_secret_handle', headers: WS_HEADERS(2) });
@@ -297,7 +294,6 @@ export function runPhase4A9BoardMatcherAndTransportTests() {
 
   // NEW-P3-7: malformed percent escape + scope=boards + conflicting endpointHint='search_pins'
   const malformedBoardsUrl = 'https://www.pinterest.com/resource/BaseSearchResource/get/?bad=%E0%A4%A&data=%7B%22options%22%3A%7B%22scope%22%3A%22boards%22%7D%7D';
-  assert.equal(isBaseSearchBoardsUrl(malformedBoardsUrl), true);
   assert.equal(resolveEffectiveZoneForUrl(malformedBoardsUrl, 'AUTH_COOKIE'), 'ZERO_COOKIE');
   assert.equal(resolveUrlCookieZone(malformedBoardsUrl, 'search_pins').zone, COOKIE_ZONES.ZERO_COOKIE);
 }

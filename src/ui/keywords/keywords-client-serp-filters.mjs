@@ -5,6 +5,9 @@
 
 export function getKeywordsClientSerpFilterMembers() {
   return `        formatPinCreationMethod(pin) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatPinCreationMethod === 'function') {
+            return window.PAE.formatPinCreationMethod(pin);
+          }
           if (!pin || typeof pin !== 'object') return 'Pinterest Platform';
           const raw = String(pin.creation_method || pin.raw_creation_method || pin.method || pin.metadata?.creation_method || pin.metadata?.method || pin.upload_provenance || pin.metadata?.upload_provenance || '').trim();
           const low = raw.toLowerCase();
@@ -69,11 +72,24 @@ export function getKeywordsClientSerpFilterMembers() {
           this._cachedNewbornScopedPins = this._patchPinArrayImmutable(this._cachedNewbornScopedPins, targetId, patch);
         },
 
-        rebuildPinCaches() { return this._recomputePinScopes(); },
-
         _recomputePinScopes() {
           const activeRaw = Array.isArray(this.selectedKeywordDetails?.current_pins) ? this.selectedKeywordDetails.current_pins : [];
           const activeIds = new Set(activeRaw.map(p => String(p.pin_id)));
+          const activeSigs = new Set(activeRaw.map(p => String(p?.image_signature || '').trim().toLowerCase()).filter(Boolean));
+          const unresolvedRaw = Array.isArray(this.selectedKeywordDetails?.unresolved_guest_pins) ? this.selectedKeywordDetails.unresolved_guest_pins : [];
+          const seenUnresolvedSigs = new Set();
+          const unresolvedGuest = [];
+          for (const u of unresolvedRaw) {
+            const sig = String(u?.image_signature || '').trim();
+            const sigLow = sig.toLowerCase();
+            if (!sigLow || activeSigs.has(sigLow) || seenUnresolvedSigs.has(sigLow)) continue;
+            seenUnresolvedSigs.add(sigLow);
+            unresolvedGuest.push(this._normalizePinRecord(u, {
+              pin_id: '', image_signature: sig, is_displaced: false, is_newborn: false, is_newborn_only: false,
+              is_unresolved_guest: true, serp_presence: 'guest_unresolved', rank_position: null,
+              domain: u.clean_domain || u.domain || '', clean_domain: u.clean_domain || u.domain || ''
+            }));
+          }
           const vaultRaw = (this.displacedPins || []).filter(p => !activeIds.has(String(p.pin_id)));
           const vaultIds = new Set(vaultRaw.map(p => String(p.pin_id)));
           const nbById = new Map();
@@ -99,7 +115,7 @@ export function getKeywordsClientSerpFilterMembers() {
 
           const organicActive = activeRaw.map(p => tagNewbornMeta(p, false));
           const organicVault = vaultRaw.map(p => tagNewbornMeta(p, true));
-          const organicCombined = [...organicActive, ...organicVault];
+          const organicCombined = [...organicActive, ...unresolvedGuest, ...organicVault];
           const newbornOnly = [];
           for (const [pid, nb] of nbById.entries()) {
             if (activeIds.has(pid) || vaultIds.has(pid)) continue;
@@ -127,8 +143,6 @@ export function getKeywordsClientSerpFilterMembers() {
           this._cachedNewbornScopedPins = fr(newbornScoped);
           this._cachedTagFreqMap = freq;
           this._recomputeSerpIntelV6();
-          if (typeof this._kwTaxPushSharedMatrix === 'function') this._kwTaxPushSharedMatrix();
-          else if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
         },
 
         get allCombinedPins() { return this._cachedCombinedPins || []; },
@@ -138,14 +152,15 @@ export function getKeywordsClientSerpFilterMembers() {
         get totalDisplacedCount() { return Math.max(Number(this.totalDisplacedCountServer || 0), this.displacedVaultPins.length); },
         get totalCatalogCount() {
           const newbornOnlyCount = (this._cachedNewbornScopedPins || []).filter(p => p.is_newborn_only).length;
-          return (this.selectedKeywordDetails?.current_pins || []).length + this.totalDisplacedCount + newbornOnlyCount;
+          const unresolvedCount = this.organicCombinedPins.filter(p => p.is_unresolved_guest).length;
+          return (this.selectedKeywordDetails?.current_pins || []).length + unresolvedCount + this.totalDisplacedCount + newbornOnlyCount;
         },
 
         get filteredPins() {
           let list = [];
           const scope = this.serpScope === 'guest_gems' ? 'guest_only' : this.serpScope;
           if (scope === 'active') list = this.organicCombinedPins.filter(p => !p.is_displaced);
-          else if (scope === 'guest_only') list = this.organicCombinedPins.filter(p => !p.is_displaced && this.getPinPresence(p) === 'guest_only');
+          else if (scope === 'guest_only') list = this.organicCombinedPins.filter(p => { const pres = this.getPinPresence(p); return !p.is_displaced && (pres === 'guest_only' || pres === 'guest_unresolved'); });
           else if (scope === 'newborn') {
             list = [...this.newbornScopedPins];
             const maxDays = ({ '7d': 7, '14d': 14, '30d': 30, '60d': 60, '90d': 90 })[this.newbornAgeWindow] || null;
@@ -272,27 +287,12 @@ export function getKeywordsClientInspectorMembers() {
           return isTitle ? 'Standard Image' : 'STANDARD IMAGE';
         },
 
-        getNonStandardFormatBadge(pin) {
-          const label = this.getCanonicalPinFormat(pin, 'title');
-          return label && label !== 'Standard Image' ? label : '';
-        },
-
         getPinMethod(pin) {
           const raw = String(pin?.creation_method || pin?.method || pin?.metadata?.creation_method || pin?.metadata?.method || 'uploaded').toLowerCase();
           if ((raw === 'idea_pin' || raw === 'story_pin') && typeof window !== 'undefined' && window.PAE && typeof window.PAE.isTrueIdeaPin === 'function' && !window.PAE.isTrueIdeaPin(pin)) {
             return pin?.is_video ? 'video' : 'pinterest_platform';
           }
           return raw;
-        },
-
-        formatPinMethodLabel(pin) {
-          const m = this.getPinMethod(pin);
-          if (m.includes('carousel')) return 'Carousel';
-          if (m.includes('video')) return 'Video Pin';
-          if (m === 'idea_pin' || m === 'story_pin') return 'Idea Pin';
-          if (m.includes('scraped') || m.includes('bookmark')) return 'Web Saved';
-          if (m.includes('api')) return 'Scheduled API';
-          return 'Direct Upload';
         },
 
         getPinCreatedDate(pin) {

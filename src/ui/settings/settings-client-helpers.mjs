@@ -163,7 +163,7 @@ export function getSettingsClientFormHelpersJs() {
       this.form.max_pin_age_days = Number(s.max_pin_age_days ?? this.form.max_pin_age_days ?? 30);
       this.form.min_repin_count = Number(s.min_repin_count ?? this.form.min_repin_count ?? 1500);
       this.form.min_save_count = Number(s.min_save_count ?? this.form.min_save_count ?? 0);
-      this.form.default_serp_top_n = Number(s.default_serp_top_n ?? this.form.default_serp_top_n ?? 25);
+      this.form.default_serp_top_n = pickClamped('default_serp_top_n', 5, 50, 25);
       this.form.auto_track_serp_creators = pickBool('auto_track_serp_creators', true);
       this.form.guest_only_discovery = pickBool('guest_only_discovery', false);
       this.form.watchlist_daily_metrics_enabled = pickBool('watchlist_daily_metrics_enabled', true);

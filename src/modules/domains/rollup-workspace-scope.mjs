@@ -2,24 +2,26 @@
  * src/modules/domains/rollup-workspace-scope.mjs
  *
  * Parameterized SQL fragment composer (`sqlFrag`, `execComposedSql`), domain/URL SQL
- * normalizers, workspace delta metric builder, and SSOT workspace-scoped domain
- * pin-universe CTE builder (`buildWorkspaceScopedRawOccurrencesSql`).
+ * normalizers, and SSOT workspace-scoped domain pin-universe CTE builder
+ * (`buildWorkspaceScopedRawOccurrencesSql`).
  *
  * Enforces:
  * - Kernel 1 Global Repin Liberation (all live pins eligible) & live-pin quarantine (`pin_status = 'live'`) (`S2-3`)
  * - Canonical external FQDN + IDN punycode normalization (`S9-1`/`S9-2`) + hydrated linkless `'uploaded by user'`
  * - Protective `OFFSET 0` planner fence on `distinct_domains` lateral normalization
- * - Paused-keyword fallback velocity anchor (`COALESCE(pa.anchor_date, scoped.anchor_date)`), Day-1 `NULL`
- *   rolling gains, and post-anchor `gains_5d..15d` recomputation with `>= 10,000,001` ceiling suppression (`S8-5`)
- * - Folder-scoped dismissed newborn exclusion (`buildNotDismissedInFolderFrag`, `S8-14`)
+ * - Paused-keyword fallback velocity anchor (`COALESCE(pa.anchor_date, scoped.anchor_date)`)
+ *   and Day-1 `NULL` workspace-anchored velocity/delta guards (`S8-5`)
+ * - Folder-scoped pin dismissal exclusion (K1 `buildCampaignPinMembershipUnionSql`, `S8-14`)
  * - Aligned paused/disabled watchlist guards (`S9-4`)
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { LINKLESS_DOMAIN_SENTINEL } from '../../domain/normalizers.mjs';
 import { assertSafeSqlColumn, TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
-import { canonicalExternalDomainSqlExpr, eligibleExternalDomainWhereSql } from './domain-constants.mjs';
-import { buildNotDismissedInFolderSql } from '../newborn/provenance-sql-helpers.mjs';
+import { canonicalExternalDomainSqlExpr, eligibleExternalDomainWhereSql } from '../../domain/pin-intelligence-domain.mjs';
+import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
+import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../workspaces/entity-status-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -64,7 +66,7 @@ export function execComposedSql(sql, strings, ...values) {
   return sql(tpl, ...outValues);
 }
 
-const fragSqlAdapter = Object.assign(
+export const fragSqlAdapter = Object.assign(
   (strings, ...values) => sqlFrag(strings, ...values),
   {
     unsafe: (text) => sqlFrag([String(text)]),
@@ -72,63 +74,9 @@ const fragSqlAdapter = Object.assign(
   }
 );
 
-export function buildNotDismissedInFolderFrag(fid, wnpAlias = 'wnp') {
-  return buildNotDismissedInFolderSql(fragSqlAdapter, fid, wnpAlias);
-}
-
 export function normalizeDomainType(rawValue) {
   const clean = String(rawValue || 'all').trim().toLowerCase();
   return (clean === 'external' || clean === 'linkless') ? clean : 'all';
-}
-
-/**
- * Builds a workspace-anchored rolling delta/gain SQL expression (`gains_5d..15d`).
- */
-export function buildWorkspaceDeltaMetricExprSql(anchorExpr, rawColFrag, minDays = 1) {
-  const safeMinDays = Math.max(1, Math.round(Number(minDays) || 1));
-  return sqlFrag`
-    CASE
-      WHEN ${anchorExpr} IS NOT NULL
-        AND ((NOW() AT TIME ZONE 'UTC')::date - ((${anchorExpr}) AT TIME ZONE 'UTC')::date) < ${safeMinDays}::int THEN NULL::bigint
-      WHEN COALESCE(ump.save_count, 0) >= 10000001
-        OR (ump.save_count IS NOT NULL AND ${rawColFrag} IS NOT NULL AND (ump.save_count - COALESCE(${rawColFrag}, 0)) >= 10000001)
-        THEN 0::bigint
-      WHEN ${anchorExpr} IS NOT NULL
-        AND (
-          ump.first_discovered_at IS NULL
-          OR ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date
-        ) THEN (
-          SELECT CASE
-            WHEN lat.cur_date IS NULL OR base.base_date IS NULL THEN NULL::bigint
-            WHEN lat.cur_saves >= 10000001 OR base.base_saves >= 10000001 THEN 0::bigint
-            WHEN (base.base_saves = 0 AND COALESCE(base.base_is_hydrated, FALSE) = FALSE)
-              OR (base.base_saves = 0 AND lat.cur_saves >= 100)
-              THEN 0::bigint
-            ELSE GREATEST(0::bigint, (lat.cur_saves - base.base_saves)::bigint)
-          END
-          FROM (
-            SELECT pdm_c.recorded_date AS cur_date, pdm_c.save_count AS cur_saves
-            FROM pins_daily_metrics pdm_c
-            WHERE pdm_c.pin_id = ump.pin_id
-              AND pdm_c.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
-              AND pdm_c.save_count IS NOT NULL
-            ORDER BY pdm_c.recorded_date DESC
-            LIMIT 1
-          ) lat
-          LEFT JOIN LATERAL (
-            SELECT pdm_b.recorded_date AS base_date, pdm_b.save_count AS base_saves, pdm_b.is_hydrated AS base_is_hydrated
-            FROM pins_daily_metrics pdm_b
-            WHERE pdm_b.pin_id = ump.pin_id
-              AND pdm_b.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
-              AND pdm_b.recorded_date <= (lat.cur_date - ${safeMinDays}::int)
-              AND pdm_b.save_count IS NOT NULL
-            ORDER BY pdm_b.recorded_date DESC
-            LIMIT 1
-          ) base ON TRUE
-        )
-      ELSE ${rawColFrag}::bigint
-    END
-  `;
 }
 
 function buildFastCanonicalDomainSqlExpr(colExpr = 'd.raw_clean_domain') {
@@ -149,6 +97,7 @@ function buildPureUrlSlugFromNoSchemeSqlExpr(colExpr = 'su.url_no_scheme') {
 }
 
 const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
+const LINKLESS_SENTINEL_FRAG = sqlFrag([`'${LINKLESS_DOMAIN_SENTINEL}'`]);
 const FAST_RAW_DOM_FRAG = sqlFrag([buildFastCanonicalDomainSqlExpr('d.raw_clean_domain')]);
 const ELIGIBLE_ED_DOM_FRAG = sqlFrag([eligibleExternalDomainWhereSql('ed.domain')]);
 const URL_NO_SCHEME_FRAG = sqlFrag([buildUrlNoSchemeSqlExpr('ump.destination_url')]);
@@ -235,7 +184,7 @@ function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr,
     SELECT
       CASE
         WHEN dd.domain IS NOT NULL THEN dd.domain
-        WHEN su.raw_clean_domain IS NULL AND COALESCE(su.is_linkless, FALSE) = TRUE AND COALESCE(su.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
+        WHEN su.raw_clean_domain IS NULL AND COALESCE(su.is_linkless, FALSE) = TRUE AND COALESCE(su.is_hydrated, FALSE) = TRUE THEN ${LINKLESS_SENTINEL_FRAG}
         ELSE NULL
       END AS clean_domain,
       su.pin_id, su.keyword_id, su.active_rank, su.is_displaced,
@@ -284,10 +233,7 @@ function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr,
   `;
 }
 
-function wrapCombinedScopedUnion(unionBodySql, { wid = null, fId = null } = {}) {
-  const dismissedGuard = fId !== null
-    ? sqlFrag`WHERE NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.folder_id = ${fId} AND (${wid}::int IS NULL OR cdp.workspace_id = ${wid}) AND cdp.pin_id = combined.pin_id)`
-    : sqlFrag``;
+function wrapCombinedScopedUnion(unionBodySql) {
   return sqlFrag`
     SELECT
       combined.pin_id,
@@ -298,7 +244,6 @@ function wrapCombinedScopedUnion(unionBodySql, { wid = null, fId = null } = {}) 
       MIN(combined.entry_ts) AS ws_anchor_ts,
       (MIN(combined.entry_ts) AT TIME ZONE 'UTC')::date AS anchor_date
     FROM (${unionBodySql}) combined
-    ${dismissedGuard}
     GROUP BY combined.pin_id
     ORDER BY combined.pin_id
   `;
@@ -348,42 +293,27 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
   }
 
   if (fId !== null) {
-    const notDismissedFrag = buildNotDismissedInFolderFrag(fId, 'wnp');
+    const k1Union = buildCampaignPinMembershipUnionSql(fragSqlAdapter, {
+      fid: fId,
+      wid,
+      surface: 'all',
+      includeRelated: true,
+      includeTrackedSearch: true
+    });
     const scopedSubquery = wrapCombinedScopedUnion(sqlFrag`
-      SELECT ksp.pin_id, ${KSP_ACTIVE_RANK_EXPR} AS active_rank, ${KSP_DISPLACED_EXPR} AS is_displaced,
-        TRUE AS is_serp_ranked, FALSE AS is_tracked, ksp.first_seen_at AS entry_ts
-      FROM keyword_serp_positions ksp
-      WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
-        AND ksp.keyword_id IN (
-          SELECT keyword_id FROM keyword_folder_items
-          WHERE folder_id = ${fId} AND (${wid}::int IS NULL OR workspace_id = ${wid})
-        )
-        AND ${kipFilter(sqlFrag`ksp.workspace_id`)}
-      UNION ALL
-      SELECT ctp.pin_id, NULL::int, FALSE, FALSE, TRUE, ctp.added_at
-      FROM campaign_tracked_pins ctp
-      WHERE ctp.folder_id = ${fId} AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
-        AND ctp.is_active = TRUE AND ${pillar} NOT IN ('serp', 'displaced')
-      UNION ALL
-      SELECT wnp.pin_id, NULL::int, FALSE, FALSE, TRUE, wnp.first_seen_at
-      FROM workspace_newborn_pins wnp
-      WHERE (
-          wnp.folder_id = ${fId}
-          OR (
-            wnp.folder_id IS NULL AND wnp.source_keyword_id IS NOT NULL
-            AND EXISTS (
-              SELECT 1 FROM keyword_folder_items kfi_nb
-              WHERE kfi_nb.folder_id = ${fId}
-                AND (${wid}::int IS NULL OR kfi_nb.workspace_id = ${wid})
-                AND kfi_nb.keyword_id = wnp.source_keyword_id
-            )
-          )
-        )
-        AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
-        AND COALESCE(wnp.stage, '') <> 'discarded'
-        AND ${notDismissedFrag}
-        AND ${pillar} NOT IN ('serp', 'displaced')
-    `, { wid, fId });
+      SELECT
+        m.pin_id,
+        CASE
+          WHEN m.surface_name = 'active_serp' THEN LEAST(NULLIF(m.active_rank_position, 0), NULLIF(m.active_guest_rank_position, 0))
+          ELSE NULL::int
+        END AS active_rank,
+        (m.surface_name = 'displaced_vault') AS is_displaced,
+        (m.surface_name IN ('active_serp', 'displaced_vault')) AS is_serp_ranked,
+        (m.surface_name IN ('tracked', 'newborn', 'related')) AS is_tracked,
+        m.anchor_ts AS entry_ts
+      FROM (${k1Union}) m
+      WHERE (${pillar} NOT IN ('serp', 'displaced') OR m.surface_name IN ('active_serp', 'displaced_vault'))
+    `);
     return buildProjectedPinSelectSql(scopedSubquery, {
       wid,
       keywordIdExpr: sqlFrag`NULL::int`,
@@ -417,7 +347,8 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
     FROM workspace_creator_tracked_pins wctp
     JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
     WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
-      AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404')
+      AND ${creatorNotPersonalStatusSql(fragSqlAdapter, 'cp')}
+      AND ${creatorNotRemoved404StatusSql(fragSqlAdapter, 'cp')}
       AND cp.deleted_at IS NULL
       AND ${WCTP_WATCHLIST_GUARD_FRAG}
     UNION ALL

@@ -14,6 +14,7 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../src/domain/pin-intelligence-titles.mjs';
+import { resolveNonSelfRootPinId } from '../../src/domain/pin-intelligence-slim.mjs';
 import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
 import { resolveCanonicalDeletedStatus } from '../../src/modules/pins/tombstone.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
@@ -191,18 +192,19 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
           ? fresh.is_repin
           : (typeof fetchRes.pin.is_repin === 'boolean' ? fetchRes.pin.is_repin : fresh.is_repin);
         const hasExplicitRepin = typeof mergedIsRepin === 'boolean';
-        const mergedRootPinId = fresh.root_pin_id || fetchRes.pin.root_pin_id || null;
+        const mergedRootPinId = resolveNonSelfRootPinId(fresh.root_pin_id || fetchRes.pin.root_pin_id, p.pin_id);
         const mergedRootAgeVerified = mergedIsRepin === true
           ? Boolean((fresh.root_age_verified === true || fetchRes.pin.root_age_verified === true) && mergedRootPinId)
           : Boolean(fresh.root_age_verified === true || fetchRes.pin.root_age_verified === true);
         fresh = {
           ...fresh, ...fetchRes.pin,
           ...(hasExplicitRepin ? { is_repin: mergedIsRepin, has_explicit_repin_flag: true } : {}),
-          ...(mergedRootPinId ? { root_pin_id: mergedRootPinId } : {}),
+          ...(mergedRootPinId ? { root_pin_id: mergedRootPinId } : { root_pin_id: null }),
           ...(typeof fresh.root_age_verified === 'boolean' || typeof fetchRes.pin.root_age_verified === 'boolean' ? { root_age_verified: mergedRootAgeVerified } : {})
         };
       } else {
-        fresh = fetchRes.pin;
+        const cleanRootPinId = resolveNonSelfRootPinId(fetchRes.pin.root_pin_id, p.pin_id);
+        fresh = { ...fetchRes.pin, root_pin_id: cleanRootPinId };
       }
     }
   }

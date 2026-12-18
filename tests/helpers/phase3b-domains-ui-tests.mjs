@@ -66,9 +66,10 @@ export function runPillar3B1StructureAndLinklessTests() {
 
   // Strictly 4 executive KPI cards (no 5th Multi-Account card) and pure 5-column table
   assert.ok(lbHtml.includes('Ranked Domains') && lbHtml.includes('Top-5 Share') && lbHtml.includes('Young Domains') && lbHtml.includes('Avg Pins / URL'));
-  for (const retired of ['Multi-Account', 'multi_acct', 'pbn_3', 'Sybil', 'Opportunity Score', 'arbitrage_score', 'colspan="7"', 'colspan="6"', 'Primary Brand', 'Creators &amp; Actions']) {
+  for (const retired of ['Multi-Account', 'multi_acct', 'pbn_3', 'Sybil', 'Opportunity Score', 'arbitrage_score', 'gains_5d', 'gains_10d', 'gains_15d', 'colspan="7"', 'colspan="6"', 'Primary Brand', 'Creators &amp; Actions']) {
     assert.equal(lbHtml.includes(retired), false, `Domains HTML must retire "${retired}"`);
   }
+  assert.ok(lbHtml.includes('paginatedDossierKeywords()') && lbHtml.includes('setDossierKeywordsPageSize('), 'By-Keyword tab must wire [10, 25, 50] pagination');
   assert.equal((lbHtml.match(/colspan="5"/g) || []).length, 3, 'Loading, error, and empty rows must all use colspan="5"');
   const theadMatch = lbHtml.match(/<thead>[\s\S]*?<\/thead>/i);
   assert.ok(theadMatch, 'Leaderboard table must render <thead>');
@@ -127,31 +128,30 @@ export function runPillar3B1StructureAndLinklessTests() {
   assert.equal(reqs.length, 0, 'Linkless bucket must block domain watchlist and folder pin mutations');
 
   // Linkless upload boards survive filteredDossierArticles and search by board_name
-  app.dossierData = {
+  app.dossierData = app.hydrateDossierPinRefs({
     summary: { is_organic_vault: true, upload_boards_count: 1, pins_per_url: null },
-    money_urls: [
-      { clean_slug: '/cozy-crafts', board_name: 'Cozy Crafts', is_upload_board: true, sample_url: null, total_saves: 800, daily_velocity: null, pins: [{ pin_id: '11', title: 'DIY Vase', saves: 800 }] }
-    ]
-  };
+    ranked_pins: [{ pin_id: '11', title: 'DIY Vase', saves: 800 }],
+    money_urls: [{ clean_slug: '/cozy-crafts', board_name: 'Cozy Crafts', is_upload_board: true, sample_url: null, total_saves: 800, daily_velocity: null, pin_ids: ['11'] }]
+  });
   app.dossierSearch = 'cozy';
   assert.deepEqual(Array.from(app.filteredDossierArticles(), (a) => a.board_name), ['Cozy Crafts']);
 
   // Root-only external domain preserves '/' for 1:1 Header KPI vs By-Article reconciliation, while multi-article drops '/'
   app.dossierSearch = '';
-  app.dossierData = {
+  app.dossierData = app.hydrateDossierPinRefs({
     summary: { is_organic_vault: false, unique_urls: 1 },
-    money_urls: [
-      { clean_slug: '/', is_upload_board: false, sample_url: 'https://rootonly.com/', total_saves: 500, daily_velocity: 4, pins: [{ pin_id: '21', title: 'Homepage Pin', saves: 500 }] }
-    ]
-  };
+    ranked_pins: [{ pin_id: '21', title: 'Homepage Pin', saves: 500 }],
+    money_urls: [{ clean_slug: '/', is_upload_board: false, sample_url: 'https://rootonly.com/', total_saves: 500, daily_velocity: 4, pin_ids: ['21'] }]
+  });
   assert.deepEqual(Array.from(app.filteredDossierArticles(), (a) => a.clean_slug), ['/']);
-  app.dossierData = {
+  app.dossierData = app.hydrateDossierPinRefs({
     summary: { is_organic_vault: false, unique_urls: 1 },
+    ranked_pins: [{ pin_id: '21', title: 'Home', saves: 500 }, { pin_id: '22', title: 'Guide', saves: 900 }],
     money_urls: [
-      { clean_slug: '/', is_upload_board: false, sample_url: 'https://multi.com/', total_saves: 500, daily_velocity: 4, pins: [{ pin_id: '21', title: 'Home', saves: 500 }] },
-      { clean_slug: '/guide', is_upload_board: false, sample_url: 'https://multi.com/guide', total_saves: 900, daily_velocity: 9, pins: [{ pin_id: '22', title: 'Guide', saves: 900 }] }
+      { clean_slug: '/', is_upload_board: false, sample_url: 'https://multi.com/', total_saves: 500, daily_velocity: 4, pin_ids: ['21'] },
+      { clean_slug: '/guide', is_upload_board: false, sample_url: 'https://multi.com/guide', total_saves: 900, daily_velocity: 9, pin_ids: ['22'] }
     ]
-  };
+  });
   assert.deepEqual(Array.from(app.filteredDossierArticles(), (a) => a.clean_slug), ['/guide']);
 }
 
@@ -213,8 +213,7 @@ export async function runPillar3B2Zero404AndCampaignPickerTests() {
   const dossierPin = { pin_id: '551', creator_username: 'owner_unenrolled', creator_is_tracked_in_workspace: false, creator_is_personal_account: false };
   const personalPin = { pin_id: '552', creator_username: 'sample_personal', creator_is_tracked_in_workspace: false, creator_is_personal_account: true };
   const dossierAccount = { username: 'owner_unenrolled', is_tracked_in_workspace: false, is_personal_account: false, is_official_owner: true };
-  const kwSlot = { pin_id: '551', creator_username: 'owner_unenrolled', creator_is_tracked_in_workspace: false, creator_is_personal_account: false };
-  app.dossierData = {
+  app.dossierData = app.hydrateDossierPinRefs({
     domain: 'acmehome.com',
     official_owner_username: 'owner_unenrolled',
     official_owner_verified: true,
@@ -223,9 +222,10 @@ export async function runPillar3B2Zero404AndCampaignPickerTests() {
     summary: { official_owner_username: 'owner_unenrolled', official_owner_verified: true, official_owner_is_tracked: false, official_owner_is_personal: false },
     accounts: [dossierAccount, { username: 'sample_personal', is_tracked_in_workspace: false, is_personal_account: true }],
     ranked_pins: [dossierPin, personalPin],
-    money_urls: [{ clean_slug: '/guide', pins: [dossierPin, personalPin] }],
-    keyword_monopoly: [{ keyword_id: 1, keyword_name: 'boho lamp', slots: [kwSlot] }]
-  };
+    money_urls: [{ clean_slug: '/guide', pin_ids: ['551', '552'] }],
+    keyword_monopoly: [{ keyword_id: 1, keyword_name: 'boho lamp', top_slot_pin_id: '551', slot_refs: [{ pin_id: '551', rank_position: 1, is_displaced: false }] }]
+  });
+  const kwSlot = app.dossierData.keyword_monopoly[0].slots[0];
 
   // Surface 3 (Dossier header), 4 (Accounts tab), 5 (Article pins), 6 (By-Pin & Keyword slots)
   assert.equal(app.getCreatorNavHref('owner_unenrolled', app.dossierData, 'owner'), 'https://www.pinterest.com/owner_unenrolled/');
@@ -294,7 +294,7 @@ export async function runPillar3B2Zero404AndCampaignPickerTests() {
   // Dossier velocity nulls-last & sentinel sorting across pins, articles, and keywords (both velocity & gains_7d tiebreakers)
   assert.equal(app.compareVelocityDesc(0, null) < 0, true, 'Measured 0 velocity must sort ahead of null');
   assert.equal(app.compareVelocityDesc(0, -1) < 0, true, 'Measured 0 velocity must sort ahead of negative sentinel');
-  app.dossierData = {
+  app.dossierData = app.hydrateDossierPinRefs({
     summary: { is_organic_vault: false },
     ranked_pins: [
       { pin_id: 'p_null', saves: 100, velocity: null, gains_7d: 50 },
@@ -303,18 +303,29 @@ export async function runPillar3B2Zero404AndCampaignPickerTests() {
       { pin_id: 'p_pos', saves: 100, velocity: 8, gains_7d: 50 }
     ],
     money_urls: [
-      { clean_slug: '/null-art', total_saves: 100, daily_velocity: null, gains_7d: 20, pins: [{ pin_id: '1', velocity: null }] },
-      { clean_slug: '/zero-art', total_saves: 100, daily_velocity: 0, gains_7d: 20, pins: [{ pin_id: '2', velocity: 0 }] }
+      { clean_slug: '/null-art', total_saves: 100, daily_velocity: null, gains_7d: 20, pin_ids: ['p_null'] },
+      { clean_slug: '/zero-art', total_saves: 100, daily_velocity: 0, gains_7d: 20, pin_ids: ['p_zero'] }
     ],
     keyword_monopoly: [
-      { keyword_id: 1, keyword_name: 'kw-null', total_saves: 100, daily_velocity: null, gains_7d: 10 },
-      { keyword_id: 2, keyword_name: 'kw-zero', total_saves: 100, daily_velocity: 0, gains_7d: 10 }
+      { keyword_id: 1, keyword_name: 'kw-null', total_saves: 100, daily_velocity: null, gains_7d: 10, slot_refs: [{ pin_id: 'p_null', rank_position: 3 }] },
+      { keyword_id: 2, keyword_name: 'kw-zero', total_saves: 100, daily_velocity: 0, gains_7d: 10, slot_refs: [{ pin_id: 'p_zero', rank_position: 2 }] }
     ]
-  };
+  });
   app.dossierSort = 'gains_7d';
   assert.deepEqual(Array.from(app.filteredDossierPins(), (p) => p.pin_id).slice(0, 2), ['p_pos', 'p_zero']);
   assert.deepEqual(Array.from(app.filteredDossierArticles(), (a) => a.clean_slug), ['/zero-art', '/null-art']);
   assert.deepEqual(Array.from(app.filteredDossierKeywords(), (k) => k.keyword_name), ['kw-zero', 'kw-null']);
+  assert.equal(app.dossierKeywordsPerPage, 10);
+  app.dossierData = {
+    summary: { is_organic_vault: false },
+    keyword_monopoly: Array.from({ length: 14 }, (_, i) => ({ keyword_id: i + 1, keyword_name: `kw-${i + 1}`, total_saves: 1000 - i }))
+  };
+  assert.equal(app.paginatedDossierKeywords().length, 10);
+  assert.equal(app.totalDossierKeywordsPages(), 2);
+  app.nextDossierKeywordsPage();
+  assert.equal(app.paginatedDossierKeywords().length, 4);
+  app.setDossierKeywordsPageSize(25);
+  assert.equal(app.paginatedDossierKeywords().length, 14);
 
   // Canonical %20-safe keyword links (preserving folder_id=42 context) & Cmd+Click preservation
   assert.equal(app.getKeywordHref('boho bedroom lamp'), '/keywords/boho-bedroom-lamp?folder_id=42');

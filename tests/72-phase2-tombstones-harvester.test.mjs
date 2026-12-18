@@ -18,7 +18,9 @@ import assert from 'node:assert/strict';
 import { createMockSql } from './helpers/mock-harness.mjs';
 import {
   resolveCanonicalDeletedStatus,
-  displaceTombstonedSerpPositionsTx,
+  displaceTombstonedSerpPositionsTx
+} from '../src/modules/pins/tombstone.mjs';
+import {
   upsertMasterCatalogNonDestructiveTx
 } from '../src/modules/pins/catalog-hydration.mjs';
 import { syncPinAcrossAllFourPillars } from '../src/modules/pins/four-pillar-sync.mjs';
@@ -32,7 +34,6 @@ import { fetchPinDetails } from '../scripts/lib/cluster-intel-enrichment-helpers
 import { hydrateCreatorCatalogPinSource } from '../scripts/lib/creator-velocity-pin-hydrate.mjs';
 import { processCreatorCatalogPin } from '../scripts/lib/creator-velocity-pin-refresh.mjs';
 import {
-  CANONICAL_TAXONOMY_SURFACES,
   normalizeTaxonomySurface,
   resolveTaxonomyScopePolicy,
   resolveTaxonomyProbePlan,
@@ -44,11 +45,11 @@ import {
 import { probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
 import {
   resolveHarvestScopes,
-  buildScopePinsUnionSql,
-  collectPriorityTermsForScope,
+  collectShardedGlobalDueTerms,
   queryFolderTaxonomyTotals
 } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 
+const CANONICAL_TAXONOMY_SURFACES = ['all', 'active_serp', 'displaced_vault', 'newborn', 'related'];
 const ALL_EIGHT_VELOCITY_COLS = [
   'daily_save_velocity', 'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h',
   'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d'
@@ -361,20 +362,30 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
         for (const args of [{ wid: 1, fid: 5 }, { wid: 1, kid: 9 }, { wid: 1 }]) {
           assertPureTopicSql(await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { ...args, plan: pv, surface })), `probePins(${surface}, rel=${includeRelated})`);
         }
-        for (const scope of [
-          { kind: 'campaign', workspaceId: 1, folderId: 5, includeRelated, surface },
-          { kind: 'keyword', workspaceId: 1, keywordId: 9, keywordText: 'cozy kitchen', includeRelated, surface },
-          { kind: 'workspace_standalone', workspaceId: 1, includeRelated, surface }
-        ]) {
-          assertPureTopicSql(await renderSqlFrag((s) => buildScopePinsUnionSql(s, scope)), `scopePins(${scope.kind}, ${surface}, rel=${includeRelated})`);
-        }
+        const totalsSql = createMockSql(() => [{ total: 0, mapped: 0, standalone: 0, unmapped: 0, pending: 0 }]);
+        await queryFolderTaxonomyTotals(totalsSql, { workspaceId: 1, folderId: 5, includeRelated, surface });
+        assertPureTopicSql(totalsSql.calls[0].sql, `scopePins(campaign, ${surface}, rel=${includeRelated})`);
+        const shardedSql = createMockSql((q) => {
+          if (/FROM tracked_keywords tk/i.test(q)) {
+            return [{ keyword_id: 9, keyword: 'cozy kitchen', workspace_id: 1, ws_targets: { taxonomy_scope_include_related: includeRelated }, folder_meta: null }];
+          }
+          if (/FROM keyword_folders kf/i.test(q)) {
+            return [{ folder_id: 5, workspace_id: 1, name: 'F', metadata: { taxonomy_scope_include_related: includeRelated }, ws_targets: {} }];
+          }
+          if (/FROM workspaces w/i.test(q)) {
+            return [{ workspace_id: 1, ws_targets: { taxonomy_scope_include_related: includeRelated } }];
+          }
+          return [];
+        });
+        await collectShardedGlobalDueTerms(shardedSql, { mode: 'keyword_sync', workspaceId: 1, keywordId: 9 });
+        await collectShardedGlobalDueTerms(shardedSql, { mode: 'scheduled_due', workspaceId: 1 });
+        for (const c of shardedSql.calls) assertPureTopicSql(c.sql, `sharded(${surface}, rel=${includeRelated})`);
       }
     }
 
     const badSql = createMockSql(() => []);
-    assert.throws(() => buildScopePinsUnionSql(badSql, { kind: 'campaign', workspaceId: 1, folderId: 5, surface: 'organic_serp' }), { status: 400 });
     assert.throws(() => buildTaxonomyProbePinsSql(badSql, { wid: 1, fid: 5, plan: dummyPlan, surface: 'creators' }), { status: 400 });
-    await assert.rejects(() => collectPriorityTermsForScope(badSql, { kind: 'campaign', workspaceId: 1, folderId: 5, surface: 'promoted_ads' }), { status: 400 });
+    await assert.rejects(() => queryFolderTaxonomyTotals(badSql, { workspaceId: 1, folderId: 5, surface: 'organic_serp' }), { status: 400 });
     await assert.rejects(() => queryFolderTaxonomyTotals(badSql, { workspaceId: 1, folderId: 5, surface: 'watchlist' }), { status: 400 });
   });
 
@@ -391,30 +402,43 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
     assert.equal(/workspace_newborn_pins|candidate_graph_nodes/i.test(activeSerpSql), false);
 
     const vaultCovSql = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { wid: 1, fid: 5, plan: planRelOn, surface: 'displaced_vault' }));
-    assert.match(vaultCovSql, /ksp\.is_displaced\s*=\s*TRUE\s+OR\s+EXISTS[\s\S]*NOT\s+ump_s\.pin_status\s*=\s*'live'/i);
+    assert.match(vaultCovSql, /ksp\.is_displaced\s*=\s*TRUE/i);
+    assert.match(vaultCovSql, /surface_name\s*=\s*'displaced_vault'/i);
+    assert.match(vaultCovSql, /surface_name\s*=\s*'active_serp'[\s\S]*NOT\s*\([\s\S]*pin_status\s*=\s*'live'/i);
 
     const vaultScrapeSql = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { wid: 1, fid: 5, plan: planRelOn, surface: 'displaced_vault', dueForScrapeOnly: true }));
-    assert.match(vaultScrapeSql, /ksp\.is_displaced\s*=\s*TRUE\s+AND\s+EXISTS/i);
-    assert.match(vaultScrapeSql, /ump_live/i);
+    assert.match(vaultScrapeSql, /ksp\.is_displaced\s*=\s*TRUE/i);
+    assert.match(vaultScrapeSql, /pin_status\s*=\s*'live'/i);
 
-    const newbornSql = await renderSqlFrag((s) => buildScopePinsUnionSql(s, { kind: 'campaign', workspaceId: 1, folderId: 5, surface: 'newborn' }));
+    const newbornSqlCalls = createMockSql(() => [{ total: 0, mapped: 0, standalone: 0, unmapped: 0, pending: 0 }]);
+    await queryFolderTaxonomyTotals(newbornSqlCalls, { workspaceId: 1, folderId: 5, surface: 'newborn' });
+    const newbornSql = newbornSqlCalls.calls[0].sql;
     assert.match(newbornSql, /workspace_newborn_pins/i);
     assert.match(newbornSql, /ctp\.source_type\s*=\s*'newborn'/i);
     assert.equal(/keyword_serp_positions|candidate_graph_nodes/i.test(newbornSql), false);
 
-    const relatedOnSql = await renderSqlFrag((s) => buildScopePinsUnionSql(s, { kind: 'campaign', workspaceId: 1, folderId: 5, includeRelated: true, surface: 'related' }));
+    const relatedOnSqlCalls = createMockSql(() => [{ total: 0, mapped: 0, standalone: 0, unmapped: 0, pending: 0 }]);
+    await queryFolderTaxonomyTotals(relatedOnSqlCalls, { workspaceId: 1, folderId: 5, includeRelated: true, surface: 'related' });
+    const relatedOnSql = relatedOnSqlCalls.calls[0].sql;
     assert.match(relatedOnSql, /ctp\.source_type\s*=\s*'related'/i);
     assert.match(relatedOnSql, /campaign_pin_graph_seeds/i);
     assert.equal(/\^seed:/i.test(relatedOnSql), false);
 
-    const relatedOffSql = await renderSqlFrag((s) => buildScopePinsUnionSql(s, { kind: 'campaign', workspaceId: 1, folderId: 5, includeRelated: false, surface: 'related' }));
+    const relatedOffSqlCalls = createMockSql(() => [{ total: 0, mapped: 0, standalone: 0, unmapped: 0, pending: 0 }]);
+    await queryFolderTaxonomyTotals(relatedOffSqlCalls, { workspaceId: 1, folderId: 5, includeRelated: false, surface: 'related' });
+    const relatedOffSql = relatedOffSqlCalls.calls[0].sql;
     assert.match(relatedOffSql, /WHERE\s+FALSE/i);
 
     const allRelOffSql = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { wid: 1, fid: 5, plan: planRelOff, surface: 'all' }));
     assert.equal(/candidate_graph_nodes|campaign_pin_graph_seeds|source_type\s*=\s*'related'/i.test(allRelOffSql), false);
 
-    const collectVaultSql = createMockSql(() => []);
-    await collectPriorityTermsForScope(collectVaultSql, { kind: 'campaign', workspaceId: 1, folderId: 5, refreshDays: 7, surface: 'displaced_vault' });
+    const collectVaultSql = createMockSql((q) => {
+      if (/FROM keyword_folders kf/i.test(q)) {
+        return [{ folder_id: 5, workspace_id: 1, name: 'F', metadata: { taxonomy_refresh_days: 7 }, ws_targets: {} }];
+      }
+      return [];
+    });
+    await collectShardedGlobalDueTerms(collectVaultSql, { mode: 'campaign_sync', workspaceId: 1, folderId: 5 });
     const vaultPinTagsSql = collectVaultSql.calls.find((c) => /FROM\s+pin_tags/i.test(c.sql))?.sql || '';
     assert.match(vaultPinTagsSql, /CASE\s+WHEN[\s\S]*THEN\s+ump\.daily_save_velocity\s+ELSE\s+NULL::double precision\s+END\s+AS\s+live_velocity/i);
     assert.equal(/COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE\s+AND\s+\(ump\.metadata\s+IS\s+NULL/i.test(vaultPinTagsSql), false);
@@ -434,5 +458,18 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
       return s`WITH ${cte} SELECT * FROM ann_slugs`;
     });
     assert.equal(/ump\.is_repin\s+IS\s+NOT\s+TRUE\s+AND\s+\(ump\.metadata\s+IS\s+NULL/i.test(annVaultCte), false);
+
+    // K1 fast-path parity: related w/ !hasSeeds && !hasTracked emits WHERE FALSE (0 SERP leak), and displaced_vault coverage preserves Active SERP resurrection
+    const fpNoRelPlan = {
+      active: true, includeRelated: true, activeFolderIds: [5], activeFolderKeywordIds: [11], folderKeywordIds: [11],
+      presence: { hasIgnoredPins: false, hasDismissedPins: true, hasCrawledSeeds: false, hasNewbornPins: false, hasTrackedPins: false }
+    };
+    for (const args of [{ wid: 1, fid: 5 }, { wid: 1 }]) {
+      const fpRelSql = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { ...args, plan: fpNoRelPlan, surface: 'related' }));
+      assert.match(fpRelSql, /WHERE\s+FALSE/i);
+      assert.equal(/keyword_serp_positions/i.test(fpRelSql), false);
+      const fpVaultCov = await renderSqlFrag((s) => buildTaxonomyProbePinsSql(s, { ...args, plan: fpNoRelPlan, surface: 'displaced_vault' }));
+      assert.match(fpVaultCov, /ksp\.is_displaced\s*=\s*FALSE\s+OR\s+NOT\s+EXISTS\s*\([\s\S]*campaign_dismissed_pins/i);
+    }
   });
 });

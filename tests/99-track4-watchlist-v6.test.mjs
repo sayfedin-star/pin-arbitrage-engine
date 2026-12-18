@@ -12,9 +12,11 @@ import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getWatchlistPageHtml } from '../src/ui/watchlist/index.mjs';
 import { listWatchlist } from '../src/modules/workspaces/watchlist-service.mjs';
+import { WATCHLIST_GET_200_SCHEMA } from '../src/routes/schemas/hot-responses.mjs';
 import { extractHashtagsFromNotes, appendHashtagToNotes, removeHashtagFromNotes, attachHydratedCreatorFields } from '../src/modules/workspaces/watchlist-helpers.mjs';
 import { domainIntelligenceCache, creatorIntelligenceCache, foldersListCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
-import { checkPinterestCircuitBreaker, tripPinterestCircuitBreaker, resetPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { checkPinterestCircuitBreaker, tripPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
@@ -40,14 +42,10 @@ describe('99. Track 4 — Watchlist V6 UI Canvas, 3-Tab Studio, VM & <120 KiB SS
     assert.equal(/\bx-html\b|\binnerHTML\b|:data-lucide=/.test(html), false);
     assert.equal(/\p{Extended_Pictographic}/u.test(html), false, 'Zero raw Unicode emojis');
 
-    const folders35 = Array.from({ length: 35 }, (_, i) => ({
-      id: i + 1, workspace_id: 1, name: `Campaign ${i + 1}`, color: '#475569', icon: 'folder',
-      keyword_count: 10, pin_count: 25, is_archived: false
-    }));
+    const folders35 = Array.from({ length: 35 }, (_, i) => ({ id: i + 1, workspace_id: 1, name: `Campaign ${i + 1}`, color: '#475569', icon: 'folder', keyword_count: 10, pin_count: 25, is_archived: false }));
     const ssrSql = createMockSql((q) => {
       if (q.includes('FROM workspaces')) return [{ id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 35 }];
-      if (q.includes('FROM keyword_folders')) return folders35;
-      return [];
+      return q.includes('FROM keyword_folders') ? folders35 : [];
     });
     const app = makeTestApp({ sql: ssrSql });
     try {
@@ -120,10 +118,7 @@ describe('99. Track 4 — Watchlist V6 UI Canvas, 3-Tab Studio, VM & <120 KiB SS
 
     assert.deepEqual({ ...vm.creatorSegmentCounts }, { all: 2, watched_domains: 1, metrics_only: 1, full_sweep: 1, paused: 1 });
     assert.deepEqual(Array.from(vm.availableCreatorTags, (x) => x.tag), ['crafts', 'food', 'vip']);
-    assert.equal(vm.creatorTotals.monthly_reach, 15300000);
-    assert.equal(vm.creatorTotals.total_pins, 5100);
-    assert.equal(vm.creatorTotals.total_boards, 52);
-    assert.equal(vm.creatorTotals.active_7d_count, 1);
+    assert.deepEqual([vm.creatorTotals.monthly_reach, vm.creatorTotals.total_pins, vm.creatorTotals.total_boards, vm.creatorTotals.active_7d_count], [15300000, 5100, 52, 1]);
 
     vm.setCreatorSegment('watched_domains');
     assert.deepEqual(Array.from(vm.filteredCreators, (c) => c.entity_key), ['bakeralpha']);
@@ -370,14 +365,10 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
     const env = { GITHUB_PAT: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' };
     const app = makeTestApp({ sql: syncSql, env });
     const seedCaches = () => {
-      domainIntelligenceCache.set('ws:1:domains:leaderboard', { ok: 1 });
-      domainIntelligenceCache.set('ws:2:domains:leaderboard', { ok: 2 });
-      creatorIntelligenceCache.set('ws:1:creators:list', { ok: 1 });
-      creatorIntelligenceCache.set('ws:2:creators:list', { ok: 2 });
-      foldersListCache.set('ws:1:folders', [{ id: 1 }]);
-      foldersListCache.set('ws:2:folders', [{ id: 2 }]);
-      pulseMemoryCache.set('ws:1:pulse:all:default', { ok: 1 });
-      pulseMemoryCache.set('ws:2:pulse:all:default', { ok: 2 });
+      domainIntelligenceCache.set('ws:1:domains:leaderboard', { ok: 1 }); domainIntelligenceCache.set('ws:2:domains:leaderboard', { ok: 2 });
+      creatorIntelligenceCache.set('ws:1:creators:list', { ok: 1 }); creatorIntelligenceCache.set('ws:2:creators:list', { ok: 2 });
+      foldersListCache.set('ws:1:folders', [{ id: 1 }]); foldersListCache.set('ws:2:folders', [{ id: 2 }]);
+      pulseMemoryCache.set('ws:1:pulse:all:default', { ok: 1 }); pulseMemoryCache.set('ws:2:pulse:all:default', { ok: 2 });
     };
 
     try {
@@ -435,7 +426,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
         assert.equal(cbRes.headers['x-circuit-breaker'], 'OPEN');
         assert.ok(Number(cbRes.headers['retry-after']) >= 1);
       } finally {
-        await resetPinterestCircuitBreaker(env, 'www');
+        await resetPinterestCircuitBreakerForTest('www');
       }
 
       // 4. Bulk POST (add_tag) & Bulk DELETE (ids) bust WS1 Watchlist + Creators + 6h Domains without WS2 bleed
@@ -474,8 +465,17 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
           assert.equal((await checkPinterestCircuitBreaker(env, 'www'))?.active, true);
         }
       );
+
+      // 6. V6 K2 watchlist projections & hot-response schema parity
+      const wlProps = WATCHLIST_GET_200_SCHEMA.properties.items.items.properties;
+      assert.equal('creator_activity_status' in wlProps, false);
+      assert.ok('creator_is_personal' in wlProps && 'has_creator_studio' in wlProps);
+      const k2WlSql = createMockSql((q) => (/FROM watched_page w/i.test(q) ? [{ id: 1, workspace_id: 1, entity_type: 'creator', entity_key: 'biz', sweep_mode: 'full_sweep', competitor_id: 9, creator_profile_status: 'active', creator_is_personal: false, has_creator_studio: true }] : []));
+      const k2Wl = await listWatchlist(k2WlSql, { workspaceId: 1 });
+      assert.deepEqual([k2Wl.items[0].creator_is_personal, k2Wl.items[0].has_creator_studio], [false, true]);
+      assert.match(k2WlSql.calls[0].sql, /dir\.domain = w\.entity_key[\s\S]*df\.domain = w\.entity_key/i);
     } finally {
-      await resetPinterestCircuitBreaker(env, 'www');
+      await resetPinterestCircuitBreakerForTest('www');
       await app.close();
     }
   });

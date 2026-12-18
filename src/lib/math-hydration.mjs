@@ -61,7 +61,7 @@ function computeUtcElapsedDays(currentDate, baselineDate) {
  * @param {object} [options={}]
  * @returns {boolean} True if transition is a hydration jump
  */
-export function evaluateCanonicalHydrationRules(curSaves, prevSaves, curRepins = 0, prevRepins = 0, options = {}) {
+function evaluateCanonicalHydrationRules(curSaves, prevSaves, curRepins = 0, prevRepins = 0, options = {}) {
   const opts = (options && typeof options === 'object') ? options : {};
   const curSavesNum = parseNullableFiniteNumber(curSaves);
   if (curSavesNum === null) return false;

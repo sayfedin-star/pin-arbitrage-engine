@@ -12,6 +12,7 @@
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { parseJsonObject } from '../../utils.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   normalizePinterestUsername,
@@ -29,20 +30,6 @@ import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs'
 
 const PIN_ID_RE = /^[0-9]{10,30}$/;
 
-function parseMetaObject(raw) {
-  if (!raw) return {};
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    } catch (_) {
-      return {};
-    }
-  }
-  return {};
-}
-
 function isVerifiedCachedOwnerEntry(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
   if (entry.verified === false || entry.domain_verified === false || entry.domainVerified === false) return false;
@@ -53,7 +40,7 @@ function isVerifiedCachedOwnerEntry(entry) {
 
 function pinRowAttributesHandle(row, cleanHandle) {
   if (!row || !cleanHandle) return false;
-  const meta = parseMetaObject(row.metadata);
+  const meta = parseJsonObject(row.metadata, { fallback: {} });
   const rowDomain = normalizeExternalDomain(toSafePrimitiveString(row.clean_domain || row.domain || row.destination_url));
   const allowOfficialUser = !rowDomain || !isSharedMultiTenantHost(rowDomain);
   const official = allowOfficialUser ? extractDomainOfficialUser({ ...row, metadata: meta }) : null;
@@ -88,7 +75,7 @@ async function loadWsDomainOwnersPayload(sql, wid) {
       LIMIT 1;
     `;
     const row = Array.isArray(rows) ? rows[0] : null;
-    return row ? parseMetaObject(row.payload) : null;
+    return row ? parseJsonObject(row.payload, { fallback: null }) : null;
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     return null;
@@ -106,7 +93,7 @@ async function checkProfileVerifiedOwnerForDomain(sql, cleanHandle, cleanDomain)
     `;
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row) return false;
-    const meta = parseMetaObject(row.metadata);
+    const meta = parseJsonObject(row.metadata, { fallback: {} });
     const info = resolveCreatorVerifiedDomains({
       username: cleanHandle,
       websiteUrl: row.website_url || '',

@@ -28,6 +28,12 @@ import {
 } from '../scripts/lib/keyword-velocity-pools.mjs';
 import { enrichCandidatesWithPinMetrics } from '../scripts/lib/cluster-intel-enrichment.mjs';
 import { runMultiAccountBatchWorker } from '../scripts/lib/creator-velocity-worker-slices.mjs';
+import { runNewbornFleetDispatch } from '../scripts/lib/newborn-fleet-dispatch.mjs';
+import { syncPhase1ABoardsMetadataPass } from '../scripts/lib/creator-velocity-board-gate.mjs';
+import { runPhase1BWatchlistFullSweep } from '../scripts/lib/creator-velocity-phase1b.mjs';
+import { persistVaultCookieExpiredSql, persistVaultCookieValidSql } from '../src/modules/workspaces/auth-session-sql.mjs';
+import { listDomainsIntelligenceFast } from '../src/modules/domains/rollup-leaderboard-service.mjs';
+import { fetchPinterestTrends } from '../src/modules/keywords/trends-service.mjs';
 import { listWatchlist } from '../src/modules/workspaces/watchlist-queries.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../src/modules/workspaces/pin-admission-sql.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../src/modules/pins/annotations-recheck.mjs';
@@ -318,6 +324,27 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
       ),
       (err) => err?.code === '42P01'
     );
+
+    // Fatal PG propagation across newborn-fleet-dispatch, board-gate, phase1b, auth-session-sql, rollup-leaderboard & trends-service
+    const fatal42p01Sql = createMockSql(() => { throw makeFatalPgErr('42P01', 'relation "missing_tbl" does not exist'); });
+    await assert.rejects(() => runNewbornFleetDispatch({ sql: fatal42p01Sql, parsedArgs: { targetMode: 'discovery' }, env: {} }), { code: '42P01' });
+    await assert.rejects(() => syncPhase1ABoardsMetadataPass(fatal42p01Sql, [{ competitorId: 1, username: 'c1' }], { ownerLockedBoardsMeta: false, syncBoardsMetadataFn: async () => ({ ok: true }) }), { code: '42P01' });
+    await assert.rejects(() => syncPhase1ABoardsMetadataPass(fatal42p01Sql, [{ competitorId: 1, username: 'c1' }], { ownerLockedBoardsMeta: true, syncBoardsMetadataFn: async () => ({ ok: true }) }), { code: '42P01' });
+    await assert.rejects(
+      () => runPhase1BWatchlistFullSweep(fatal42p01Sql, [{ id: 1, username: 'c1' }], { fullSweepDueMap: new Map([['c1', [{ workspace_id: 1 }]]]) }, { syncFullCreatorCatalogFn: async () => { throw makeFatalPgErr('42703', 'column "bad" does not exist'); } }),
+      { code: '42703' }
+    );
+    await assert.rejects(() => persistVaultCookieExpiredSql(fatal42p01Sql, 1, 'workspace:1:pinterest_cookie_enc', 'expired'), { code: '42P01' });
+    await assert.rejects(() => persistVaultCookieValidSql(fatal42p01Sql, 1, 'workspace:1:pinterest_cookie_enc'), { code: '42P01' });
+    await assert.rejects(() => listDomainsIntelligenceFast(fatal42p01Sql, { workspaceId: 1, allowBackgroundRefresh: false }), { code: '42P01' });
+    const trendsCollageFatalSql = createMockSql((q, vals) => {
+      if (q.includes('FROM trends_cache') && String(vals[0] || '') === 'term_trends') {
+        return [{ payload: { success: true, term: 'oak table', collage_images: [] }, expires_at: new Date(Date.now() + 60_000).toISOString() }];
+      }
+      if (q.includes('FROM trends_cache')) throw makeFatalPgErr('42P01', 'relation "trends_cache" does not exist');
+      return [];
+    });
+    await assert.rejects(() => fetchPinterestTrends('oak table', 'US', false, { sql: trendsCollageFatalSql, includeCollage: true }), { code: '42P01' });
   });
 
   it('6. Rule B: propagates is_deleted across wire serializers, renders red Removed · 404 badges, and honors hard SSR byte budgets', async () => {

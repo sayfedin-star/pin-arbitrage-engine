@@ -9,11 +9,11 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
+import { formatPinterestBoardUrl } from '../../src/domain/wire-sanitizer.mjs';
 import {
   extractPinAnnotationsDetailed,
-  formatPinterestBoardUrl
-} from '../../src/modules/newborn/surface-normalizers.mjs';
-import { sanitizeNewbornWireMetadata } from '../../src/modules/newborn/surface-normalizers-helpers.mjs';
+  sanitizeNewbornWireMetadata
+} from '../../src/modules/newborn/surface-normalizers-helpers.mjs';
 import { formatNewbornWireItem } from '../../src/modules/newborn/provenance-sql-helpers.mjs';
 import { getNewbornLaunchpadFeed, fetchNewbornCandidateAccounts } from '../../src/modules/newborn/launchpad.mjs';
 import {
@@ -23,10 +23,10 @@ import {
 } from '../../src/modules/newborn/cluster-builder.mjs';
 import { buildNewbornCrossoverMatrix } from '../../src/modules/newborn/intelligence-crossover.mjs';
 import {
-  ZERO_BASELINE_GROWTH_SENTINEL,
   parseTrendsGrowthPct,
   computeTrendsCurveChanges
 } from '../../src/core/pinterest/trends-client.mjs';
+const ZERO_BASELINE_GROWTH_SENTINEL = 1000000000;
 import { mergeOverlappingTrendRows, resolveIdeaPageIntelligence } from '../../src/modules/newborn/surface-trends.mjs';
 import { listNewbornCandidates } from '../../src/modules/newborn/queries-candidates.mjs';
 import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
@@ -44,7 +44,7 @@ export async function runNewbornPhase4A5WireSanitizerTests() {
   const validImg = 'https://i.pinimg.com/736x/aa/bb/cc/safe-newborn.jpg';
   const validAvatar = 'https://i.pinimg.com/280x280_RS/aa/bb/chef.jpg';
 
-  assert.equal(formatPinterestBoardUrl('java&#x09;script:alert(1)'), null);
+  assert.equal(formatPinterestBoardUrl('java&#x09;script:alert(1)'), '');
   assert.equal(formatPinterestBoardUrl('/chef/board/'), 'https://www.pinterest.com/chef/board/');
   const extractedAnns = extractPinAnnotationsDetailed({
     annotations_with_links: [
@@ -109,7 +109,7 @@ export async function runNewbornPhase4A5WireSanitizerTests() {
       [validImg, 'https://www.pinterest.com/chef/dinner-recipes/', '/chef/dinner-recipes/', validImg, validAvatar]
     );
 
-    assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/candidates/888111222333444', headers: wsHeaders(1) })).statusCode, 405);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/candidates/888111222333444', headers: wsHeaders(1) })).statusCode, 404);
     const unifiedRes = await app.inject({ method: 'GET', url: '/api/pins/888111222333444', headers: wsHeaders(1) });
     assert.equal(unifiedRes.statusCode, 200);
     const ub = unifiedRes.json();
@@ -150,8 +150,8 @@ export async function runNewbornPhase4A6SanitizerAndPromoteTests() {
   const validImg = 'https://i.pinimg.com/736x/aa/bb/safe.jpg';
 
   // 1. Protocol-relative allowlist, recursive *_url/*_link/*_href, malformed JSON fallback & intraday_checkpoints recursion
-  assert.equal(formatPinterestBoardUrl('//evil.example.com/chef/board/'), null);
-  assert.equal(formatPinterestBoardUrl('//pinterest.co.evil.io/chef/board/'), null);
+  assert.equal(formatPinterestBoardUrl('//evil.example.com/chef/board/'), '');
+  assert.equal(formatPinterestBoardUrl('//pinterest.co.evil.io/chef/board/'), '');
   assert.equal(formatPinterestBoardUrl('//www.pinterest.com/chef/board/'), 'https://www.pinterest.com/chef/board/');
   assert.deepEqual(sanitizeNewbornWireMetadata('{invalid-json-javascript:alert(1)'), {});
   const nbMeta = sanitizeNewbornWireMetadata({
@@ -251,7 +251,6 @@ export async function runNewbornPhase4A6SanitizerAndPromoteTests() {
 
 export async function runWave2BDiscoverTrendsAndClusterTests() {
   // 1. Uncapped Pinterest Trends math: NEVER clamp positive breakouts; sentinel ONLY on zero baseline
-  assert.equal(ZERO_BASELINE_GROWTH_SENTINEL, 1000000000);
   assert.deepEqual([
     parseTrendsGrowthPct({ value: 284, type: 'INCREASE' }),
     parseTrendsGrowthPct({ value: 24.5, type: 'INCREASE' }),
@@ -268,11 +267,13 @@ export async function runWave2BDiscoverTrendsAndClusterTests() {
     computeTrendsCurveChanges([0, 0]).weekly_change
   ], [1450, 10000, ZERO_BASELINE_GROWTH_SENTINEL, 0]);
 
-  // VM behavioral assertion for client formatTrendDeltaPct delegating to shared PAEFormatters
+  // VM behavioral assertion: formatTrendDeltaPct resolves from shared PAE studio base mixin (zero shadow wrapper)
   const trendsSandbox = { window: {} };
   trendsSandbox.globalThis = trendsSandbox.window;
   vm.runInNewContext(PAE_SHELL_TEXT, trendsSandbox);
-  const trendsMethods = vm.runInNewContext(`({ ${getNewbornClientTrendsJs()} })`, trendsSandbox);
+  const rawTrendsOnly = vm.runInNewContext(`({ ${getNewbornClientTrendsJs()} })`, trendsSandbox);
+  assert.equal(rawTrendsOnly.formatTrendDeltaPct, undefined, 'newborn-client-trends must not shadow PAE studio base formatTrendDeltaPct');
+  const trendsMethods = vm.runInNewContext(`({ ...window.PAE.createStudioBaseMethods(), ${getNewbornClientTrendsJs()} })`, trendsSandbox);
   assert.deepEqual(
     [28400, 10000, ZERO_BASELINE_GROWTH_SENTINEL, Infinity, -25, null].map((v) => trendsMethods.formatTrendDeltaPct(v)),
     ['+28,400%', '+10,000%', '+10,000%+', '+10,000%+', '-25%', '—']
@@ -335,12 +336,12 @@ export async function runWave2BDiscoverTrendsAndClusterTests() {
   assert.ok(candSqlText.includes('ws_nb_anchors') && candSqlText.includes('ws_vel.daily_save_velocity'));
   assert.equal(candSqlText.includes('COUNT(DISTINCT pdm.recorded_date)'), false);
 
-  // 5. HTTP routes: retired /snowball & /auto-run -> 404; retired fleet modes -> 400; 501 keywords -> 400
+  // 5. HTTP routes: retired /snowball, /auto-run, & /fleet-dispatch -> 404; 501 keywords -> 400
   await withApp({ sql: createMockSql(() => []), env: { GITHUB_PAT: 'ghp_test_token' } }, async (app) => {
     assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/snowball', headers: wsHeaders(1), payload: { seed_pin_ids: ['123456789012'] } })).statusCode, 404);
     assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/auto-run', headers: wsHeaders(1), payload: {} })).statusCode, 404);
     for (const retiredMode of ['auto_cycle', 'snowball', 'watchlist_poll']) {
-      assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/fleet-dispatch', headers: wsHeaders(1), payload: { mode: retiredMode } })).statusCode, 400);
+      assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/fleet-dispatch', headers: wsHeaders(1), payload: { mode: retiredMode } })).statusCode, 404);
     }
     const overCapRes = await app.inject({
       method: 'POST', url: '/api/newborn/cluster/hunt', headers: wsHeaders(1),

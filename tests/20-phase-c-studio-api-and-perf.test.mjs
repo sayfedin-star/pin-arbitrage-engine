@@ -18,10 +18,11 @@ import { getTrackedPinsForCreator } from '../src/modules/creators/tracked-pins-s
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
 import { getFolder } from '../src/modules/keywords/folders-read.mjs';
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
-import { AimdConcurrencyController } from '../src/core/pinterest/index.mjs';
+import { globalPinterestAimdController } from '../src/core/pinterest/index.mjs';
 import { fetchCreatorLatestPinsPidgets } from '../src/core/pinterest/creators-pidgets.mjs';
 import { fetchPinsBatchFromPidgets } from '../src/core/pinterest/pin-pidgets.mjs';
-import { checkPinterestCircuitBreaker, resetPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { checkPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import {
   parseWorkerRuntimeEnv, prehydrateCreatorCatalogWithPidgets, runPhase2TrackedPinsHydration
 } from '../scripts/creator-velocity-crawler.mjs';
@@ -139,7 +140,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     assert.ok(trackedCalls.length >= 2 && trackedCalls.every((c) => c.sql.includes('source_folder_id =') && c.values.includes(12)), 'tracked-pins must filter by source_folder_id');
   });
 
-  it('separates www vs pidgets CBs on latest-pins, unlocks zero-cookie board latest-pins in metrics_only, and mounts exact 175 total / 147 /api/* routes', async () => {
+  it('separates www vs pidgets CBs on latest-pins, unlocks zero-cookie board latest-pins in metrics_only, and enforces mounted vs retired route contracts', async () => {
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/creator_workspaces/i.test(q)) {
@@ -170,20 +171,19 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
         if (m !== 'HEAD') mountedRoutes.add(`${m} ${routeOptions.url}`);
       }
     });
-    resetPinterestCircuitBreaker();
+    resetPinterestCircuitBreakerForTest();
     try {
       await app.ready();
-      // Route count check: 175 total non-HEAD / 147 /api/* (onRoute after makeTestApp sees 174 + 1 pre-registered GET /api/health)
-      const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
       for (const r of [
         'GET /api/creators/:username/boards/:boardId/latest-pins', 'POST /api/domains/enrich',
-        'POST /api/pins/:pin_id/related-pins/track', 'POST /api/pins/:pin_id/related-pins/track-batch',
+        'POST /api/pins/:pin_id/related-pins/track',
         'POST /api/folders/:id/tracked-pins/dismiss',
         'GET /api/keywords/:keywordId/newborn', 'POST /api/keywords/:keywordId/newborn/extract',
         'GET /radar', 'GET /pin/:pin_id',
         'GET /api/folders/:id/taxonomy', 'GET /api/folders/:id/taxonomy/pins', 'POST /api/cache/post-crawl-fanout',
         'POST /api/folders/:id/taxonomy/sync', 'POST /api/keywords/:keywordId/taxonomy/sync',
-        'GET /api/keywords/:keywordId/taxonomy', 'GET /api/keywords/:keywordId/taxonomy/pins'
+        'GET /api/keywords/:keywordId/taxonomy', 'GET /api/keywords/:keywordId/taxonomy/pins',
+        'POST /api/keywords/intake'
       ]) assert.ok(mountedRoutes.has(r), `Missing route: ${r}`);
       for (const retired of [
         'GET /pulse', 'GET /pins/:pin_id', 'GET /campaigns/:folderId/inbox',
@@ -191,12 +191,19 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
         'GET /api/creators/related-pins/seeds', 'POST /api/creators/related-pins/seeds', 'DELETE /api/creators/related-pins/seeds',
         'GET /api/creators/related-pins/intersections', 'POST /api/creators/related-pins/dispatch-workflow',
         'POST /api/folders/:id/tracked-pins/sync-top-n',
-        'GET /api/newborn/settings', 'PATCH /api/newborn/settings'
+        'GET /api/newborn/settings', 'PATCH /api/newborn/settings',
+        'POST /api/keywords/settings', 'POST /api/keywords', 'DELETE /api/keywords/:keywordId/pins/:pinId',
+        'GET /api/keywords/trends/popular-pins', 'POST /api/domains/enrich-all', 'POST /api/domains/enrich-ads-all',
+        'GET /api/newborn/daily-catch', 'POST /api/newborn/candidates/:pin_id/fetch-account',
+        'PATCH /api/newborn/candidates/:pin_id', 'DELETE /api/newborn/candidates/:pin_id',
+        'POST /api/newborn/fleet-dispatch', 'POST /api/pins/:pin_id/related-pins/track-batch',
+        'DELETE /api/pins/:pin_id/snapshots/:snapshot_id', 'GET /api/internal/db-bridge'
       ]) assert.equal(mountedRoutes.has(retired), false, `Retired ${retired} must be removed`);
       const healthRes = await app.inject({ method: 'GET', url: '/api/health', headers: WS_HEADERS(1) });
       assert.equal(healthRes.statusCode, 200, 'Pre-registered GET /api/health must return 200');
-      assert.equal(mountedRoutes.size + 1, 175, `Expected exact 175 mounted non-HEAD routes (Session 1), got ${mountedRoutes.size + 1}`);
-      assert.equal(apiRoutes.length + 1, 147, `Expected exact 147 mounted /api/* routes (Session 1), got ${apiRoutes.length + 1}`);
+      const notFoundRes = await app.inject({ method: 'GET', url: '/api/nonexistent-v6-route', headers: WS_HEADERS(1) });
+      assert.equal(notFoundRes.statusCode, 404);
+      assert.equal(notFoundRes.json().success, false);
 
       // A. Board latest-pins happy path (full_sweep + metrics_only + group-board owner URL parsing + pin_id dedup)
       const boardFetchUrls = [];
@@ -286,7 +293,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
       });
       assert.equal(Boolean((await checkPinterestCircuitBreaker(env1, 'pidgets'))?.active), true, 'Pidgets 429 must trip pidgets CB');
     } finally {
-      resetPinterestCircuitBreaker();
+      resetPinterestCircuitBreakerForTest();
       await app.close();
     }
   });
@@ -370,12 +377,13 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
       await pulseApp.close();
     }
 
-    // getFolder parallel Promise.all + workspace-scoped dead_owned_creator_handles
+    // getFolder parallel Promise.all + V6 K2 creatorIsPersonalSql & eligibleExternalDomainSql
     const folderSql = createMockSql(() => []);
     assert.equal(await getFolder(folderSql, 99, { workspaceId: 2 }), null);
     assert.equal(folderSql.calls.length, 2, 'getFolder must run querySingleFolderWithCounts and queryFolderItems in parallel');
-    const folderQuery = folderSql.calls.find((c) => /dead_owned_creator_handles/i.test(c.sql));
-    assert.ok(folderQuery && /LOWER\(TRIM\(BOTH FROM REPLACE\(COALESCE\(cp\.username, ''\), '@', ''\)\)\) IN \(SELECT creator_key FROM folder_pins/i.test(folderQuery.sql), 'dead_owned_creator_handles must scope strictly to normalized folder_pins handles');
+    const folderQuery = folderSql.calls.find((c) => /discovered_creator_counts/i.test(c.sql));
+    assert.ok(folderQuery && /creator_non_business/i.test(folderQuery.sql), 'discovered_creator_counts must exclude personal accounts via K2 creatorIsPersonalSql');
+    assert.equal(/dead_owned_creator_handles|inbox_counts\s+AS/i.test(folderQuery.sql), false, 'getFolder must eliminate legacy dead_owned_creator_handles and standalone inbox_counts CTEs');
 
     // listNewbornCandidates bounded Wave-1 workspace-velocity-sql One-Time Filter LATERAL
     const nbSql = createMockSql(() => []);
@@ -423,7 +431,8 @@ describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
     });
     assert.deepEqual([deepCalls, p2Res.deepFallbackCount, p2Res.deepFallbackCappedCount], [2, 2, 3]);
 
-    const aimd = new AimdConcurrencyController();
+    const aimd = globalPinterestAimdController;
+    aimd.reset('widgets');
     for (let i = 0; i < 100; i++) aimd.recordSuccess('widgets', 120, 200);
     assert.equal(aimd.getLimit('widgets'), 8, 'widgets AIMD max must be 8');
     const [fastDelays, slowDelays] = [[], []];
@@ -431,9 +440,10 @@ describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
     const emptyPidgets = async () => new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
     await withMockedGlobalFetch(emptyPidgets, () => fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: aimd, sleepFn: async (ms) => { fastDelays.push(ms); } }));
     assert.deepEqual(fastDelays, [25], 'Inter-chunk delay must be 25ms when widgets AIMD limit >= 4');
-    const lowAimd = new AimdConcurrencyController();
-    lowAimd.recordFailure('widgets', 429);
-    await withMockedGlobalFetch(emptyPidgets, () => fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: lowAimd, sleepFn: async (ms) => { slowDelays.push(ms); } }));
+    aimd.reset('widgets');
+    aimd.recordFailure('widgets', 429);
+    await withMockedGlobalFetch(emptyPidgets, () => fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: aimd, sleepFn: async (ms) => { slowDelays.push(ms); } }));
     assert.ok(slowDelays.length === 1 && slowDelays[0] >= 50, `Inter-chunk delay must back off >= 50ms when AIMD limit < 4, got ${slowDelays}`);
+    aimd.reset('widgets');
   });
 });

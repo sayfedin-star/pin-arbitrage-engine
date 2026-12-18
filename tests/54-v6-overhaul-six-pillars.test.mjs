@@ -27,42 +27,27 @@ import { sanitizeSeoDescriptionText } from '../src/modules/pins/dossier-normaliz
 import { buildPinCategoryRows } from '../src/modules/pins/dossier-taxonomy.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../src/modules/workspaces/seed-ownership-sql.mjs';
-import { formatPinSummary } from '../src/modules/pulse/pulse-payload-sections.mjs';
-import { enforcePulsePayloadByteBudget } from '../src/modules/pulse/pulse-budget.mjs';
-import { collectPriorityTermsForScope } from '../scripts/lib/taxonomy-harvester-queries.mjs';
+import { assemblePulsePayload, buildBreakoutAndSurgeFeeds } from '../src/modules/pulse/pulse-payload-builder.mjs';
+import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { DEFAULT_WORKSPACE_SETTINGS, normalizeTaxonomyInteractiveSyncLimit } from '../src/modules/workspaces/settings-helpers.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
 const okJson = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-const TWO_WS = [
-  { id: 1, name: 'WS1', slug: 'ws1', icon: 'briefcase', is_default: true, campaign_count: 1 },
-  { id: 2, name: 'WS2', slug: 'ws2', icon: 'flame', is_default: false, campaign_count: 1 }
-];
+const TWO_WS = [{ id: 1, name: 'WS1', slug: 'ws1', icon: 'briefcase', is_default: true, campaign_count: 1 }, { id: 2, name: 'WS2', slug: 'ws2', icon: 'flame', is_default: false, campaign_count: 1 }];
 const H = (wid = 1) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
-const makeRig = (studio, factoryExpr, pathname, fetchImpl = null) => instantiateStudioWithShell({
-  shellCode: PAE_SHELL_TEXT,
-  cmdCode: getClientJsAsset('command-palette').code,
-  studioCode: getClientJsAsset(studio).code,
-  factoryExpr,
-  pathname,
-  ...(fetchImpl ? { fetchImpl } : {})
-});
+const makeRig = (studio, factoryExpr, pathname, fetchImpl = null) => instantiateStudioWithShell({ shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code, studioCode: getClientJsAsset(studio).code, factoryExpr, pathname, ...(fetchImpl ? { fetchImpl } : {}) });
 
 describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest Velocity States & 5,000-Term Sync', () => {
   it('handles 2,500-row capsule drill-down smoothly across mergeProxies, enforces honest Day-1/velocity states, and unifies 5,000-term sync', async () => {
     const bigTop = Array.from({ length: 2500 }, (_, i) => ({
-      slug: `term-${i}`, label: `Term ${i}`,
-      branch: i % 3 === 0 ? 'Food > Baking' : (i % 3 === 1 ? 'Food > Dinner' : 'Home > Decor'),
-      freshness: i === 2499 ? 'pending' : 'fresh',
-      search_volume: i === 0 ? null : (i === 2499 ? null : (3000 - i) * 10),
+      slug: `term-${i}`, label: `Term ${i}`, branch: i % 3 === 0 ? 'Food > Baking' : (i % 3 === 1 ? 'Food > Dinner' : 'Home > Decor'),
+      freshness: i === 2499 ? 'pending' : 'fresh', search_volume: (i === 0 || i === 2499) ? null : (3000 - i) * 10,
       pin_count: (i % 12) + 1, share_pct: 5, daily_save_velocity: (i % 40) + 1
     }));
     const bigPairs = Array.from({ length: 1200 }, (_, i) => ({
-      key: `pair:a-${i}||b-${i}`, label: `Interest A ${i} + Interest B ${i}`,
-      slugs: [`a-${i}`, `b-${i}`], tuple_size: 2,
-      branch: i % 2 === 0 ? 'Food > Baking' : 'Home > Decor',
-      pin_count: (i % 9) + 2, velocity_avg: i % 50, daily_save_velocity: i % 50
+      key: `pair:a-${i}||b-${i}`, label: `Interest A ${i} + Interest B ${i}`, slugs: [`a-${i}`, `b-${i}`], tuple_size: 2,
+      branch: i % 2 === 0 ? 'Food > Baking' : 'Home > Decor', pin_count: (i % 9) + 2, velocity_avg: i % 50, daily_save_velocity: i % 50
     }));
 
     const httpUrls = [];
@@ -73,24 +58,13 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
         success: true, folder_id: 2, surface: 'all', include_related: true,
         surface_counts: { all: 2500, active_serp: 1500, displaced_vault: 400, newborn: 200, related: 400 },
         telemetry: { total_pins: 2500, total_unique_slugs: 2500, campaign_total_unique_slugs: 2500, mapped_count: 2499, unmapped_count: 1, pending_count: 0, due_count: 0, coverage_pct: 99 },
-        category_capsules: [
-          { path: 'Food', name: 'Food', pin_count: 900, share_pct: 36, velocity_sum: 240, kind: 'branch' },
-          { path: 'Home', name: 'Home', pin_count: 300, share_pct: 12, velocity_sum: 80, kind: 'branch' },
-          { path: '__unmapped_emerging__', name: 'Unmapped', pin_count: 1, share_pct: 0, velocity_sum: null, kind: 'unmapped' }
-        ],
+        category_capsules: [{ path: 'Food', name: 'Food', pin_count: 900, share_pct: 36, velocity_sum: 240, kind: 'branch' }, { path: 'Home', name: 'Home', pin_count: 300, share_pct: 12, velocity_sum: 80, kind: 'branch' }, { path: '__unmapped_emerging__', name: 'Unmapped', pin_count: 1, share_pct: 0, velocity_sum: null, kind: 'unmapped' }],
         tabs: {
           hierarchy_tree: {
-            roots: [
-              { path: 'Food', name: 'Food', depth: 0, term_count: 1667, pin_count: 900, share_pct: 36, velocity_sum: 240, children: [
-                { path: 'Food > Baking', name: 'Baking', depth: 1, term_count: 834, pin_count: 500, share_pct: 20, velocity_sum: 140, children: [] },
-                { path: 'Food > Dinner', name: 'Dinner', depth: 1, term_count: 833, pin_count: 400, share_pct: 16, velocity_sum: 100, children: [] }
-              ] },
-              { path: 'Home', name: 'Home', depth: 0, term_count: 833, pin_count: 300, share_pct: 12, velocity_sum: 80, children: [] }
-            ],
+            roots: [{ path: 'Food', name: 'Food', depth: 0, term_count: 1667, pin_count: 900, share_pct: 36, velocity_sum: 240, children: [{ path: 'Food > Baking', name: 'Baking', depth: 1, term_count: 834, pin_count: 500, share_pct: 20, velocity_sum: 140, children: [] }, { path: 'Food > Dinner', name: 'Dinner', depth: 1, term_count: 833, pin_count: 400, share_pct: 16, velocity_sum: 100, children: [] }] }, { path: 'Home', name: 'Home', depth: 0, term_count: 833, pin_count: 300, share_pct: 12, velocity_sum: 80, children: [] }],
             standalone: null
           },
-          top_interests: bigTop,
-          arbitrage_gaps: [],
+          top_interests: bigTop, arbitrage_gaps: [],
           pairs_triplets: { active_mode: 'pairs', pairs: bigPairs, triplets: [], pairs_total: bigPairs.length, triplets_total: 0 },
           unmapped_emerging: { terms: [{ slug: 'term-2499', label: 'Term 2499', pin_count: 1 }], zero_annotation_pins_count: 0 }
         }
@@ -149,16 +123,10 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
     assert.equal(setRig.appInstance.form.taxonomy_interactive_sync_limit, 5000);
     assert.ok(getSettingsPageHtml().includes('max="5000"'));
 
-    const mockTerms = Array.from({ length: 720 }, (_, i) => ({
-      slug: `kw-term-${i}`, term: `kw term ${i}`, pin_count: 2, velocity_sum: 20, max_saves: 1000 - i
-    }));
-    const qSql = createMockSql((q) => (/FROM grouped_tags/i.test(q) ? mockTerms : []));
-    const collected = await collectPriorityTermsForScope(
-      qSql,
-      { kind: 'keyword', workspaceId: 1, keywordId: 42 },
-      { mode: 'keyword_sync', limit: 5000 }
-    );
-    assert.equal(collected.due.length, 720, 'keyword_sync must not truncate at legacy 500-term ceiling');
+    const mockTerms = Array.from({ length: 720 }, (_, i) => ({ slug: `kw-term-${i}`, term: `kw term ${i}`, pin_count: 2, velocity_sum: 20, max_saves: 1000 - i }));
+    const qSql = createMockSql((q) => (/FROM tracked_keywords tk/i.test(q) ? [{ keyword_id: 42, keyword: 'kw term', workspace_id: 1, ws_targets: {}, folder_meta: null }] : (/FROM grouped_tags/i.test(q) ? mockTerms : [])));
+    const collected = await collectShardedGlobalDueTerms(qSql, { mode: 'keyword_sync', workspaceId: 1, keywordId: 42 });
+    assert.equal(collected.shardDue.length, 720, 'keyword_sync must not truncate at legacy 500-term ceiling');
   });
 });
 
@@ -178,16 +146,7 @@ describe('54.2 — Pillar 2: Pin Dossier Passport, Quick Peek 50, Exact-URL Save
       normalizeExactPinUrlForCount('https://RecipeBlog.com/brownies/?v=2#more-3465'),
       'https://recipeblog.com/brownies/?v=2#more-3465'
     );
-    const recSql = createMockSql((q) => {
-      if (/FROM universal_master_pins/i.test(q)) {
-        return [
-          { destination_url: 'https://recipeblog.com/brownies/' },
-          { destination_url: 'https://recipeblog.com/brownies/#more-3465' },
-          { destination_url: 'https://recipeblog.com/brownies/?utm_source=pin' }
-        ];
-      }
-      return [];
-    });
+    const recSql = createMockSql((q) => (/FROM universal_master_pins/i.test(q) ? [{ destination_url: 'https://recipeblog.com/brownies/' }, { destination_url: 'https://recipeblog.com/brownies/#more-3465' }, { destination_url: 'https://recipeblog.com/brownies/?utm_source=pin' }] : []));
     await withMockedGlobalFetch(async (url) => {
       const target = new URL(String(url)).searchParams.get('url') || '';
       if (target.includes('#more-3465')) return new Response('receiveCount({"url":"https://recipeblog.com/brownies/#more-3465","count":180})', { status: 200 });
@@ -393,6 +352,29 @@ describe('54.4 — Pillar 4 & Pillar 5: Minimalist Metadata, Keyword 6-Surface S
     assert.equal(kvm.taxStudioFormatVel(null), '—');
     assert.equal(kvm.formatPinCreationMethod({ creation_method: 'uploaded' }), 'Pinterest Platform');
     assert.equal(kvm.formatPinCreationMethod({ creation_method: 'api_external' }), 'API');
+    assert.equal(kvm.formatPinCreationMethod({ creation_method: 'tailwind' }), 'Tailwind');
+    assert.equal(kvm.formatPinCreationMethod({ creation_method: 'video' }), 'Pinterest Platform');
+    assert.equal(kvm.formatPinMethod({ creation_method: 'video' }), 'Video');
+
+    const PAE = kwRig.win.PAE;
+    assert.deepEqual([
+      PAE.formatKeywordSearchVolume(0), PAE.formatKeywordSearchVolume(-5),
+      PAE.formatKeywordSearchVolume(null), PAE.formatKeywordSearchVolume({ search_volume: 0 }),
+      PAE.formatKeywordSearchVolume(42500)
+    ], ['—', '—', '—', '—', '42,500']);
+    assert.notEqual(PAE.formatNon100Pct(99.415), '100%');
+    assert.notEqual(PAE.formatNon100Pct(99.96), '100%');
+    assert.notEqual(PAE.formatNon100Pct(100, 2499, 2500), '100%');
+    assert.equal(PAE.formatNon100Pct(100, 2500, 2500), '100%');
+    assert.equal(kvm.formatNon100Pct(100, 2499, 2500), '99.9%');
+
+    assert.equal(PAE.nav.creatorHref({ username: 'alice', creator_attribution: { profile_status: 'personal' }, competitor_id: 4 }), 'https://www.pinterest.com/alice/');
+    assert.equal(PAE.nav.creatorHref({ username: 'alice', competitor_id: 4, has_creator_studio: false }), 'https://www.pinterest.com/alice/');
+    assert.equal(PAE.nav.creatorHref({ username: 'alice', is_auto_discovered: true }), 'https://www.pinterest.com/alice/');
+    assert.equal(PAE.nav.creatorHref({ username: 'alice', profile_status: 'removed_404', is_tracked: false }), 'https://www.pinterest.com/alice/');
+    assert.equal(PAE.nav.creatorHref({ username: 'alice', profile_status: 'removed_404', creator_attribution: { has_creator_studio: true } }), '/creators/@alice');
+    assert.equal(PAE.nav.creatorLinkMeta({ username: 'alice', creator_attribution: { has_creator_studio: false }, competitor_id: 9 }).isExternal, true);
+    assert.deepEqual([PAE.nav.creatorLinkMeta({ username: 'personal', account_type: 'Personal', competitor_id: 55 }), PAE.nav.creatorLinkMeta({ username: 'personal', account_classification: 'personal', is_tracked: true })].map((m) => [m.href, m.isExternal]), [['https://www.pinterest.com/personal/', true], ['https://www.pinterest.com/personal/', true]]);
   });
 });
 
@@ -403,42 +385,35 @@ describe('54.5 — Pillar 6: Workspace Radar Rising Pins Studio 10-Row Paginatio
     assert.ok(radarHtml.includes('pinKeywordHref(p)') && radarHtml.includes('/campaigns/') && radarHtml.includes('pinDomainHref(') && radarHtml.includes('pinCreatorHref(p)'));
 
     // Pulse payload formatter always emits creation_method (including pinterest_platform) & stays < 900 KiB for 500 pins
-    const raw500 = Array.from({ length: 500 }, (_, i) => formatPinSummary({
-      pin_id: String(930000000000 + i),
-      title: `Breakout Dinner Pin ${i}`,
-      domain: `foodsite${i % 20}.example`,
-      destination_url: `https://foodsite${i % 20}.example/recipe-${i}`,
-      save_count: 2000 + i * 5,
-      daily_save_velocity: 40 + (i % 50),
-      pin_age_days: (i % 25) + 1,
-      creation_method: i % 2 === 0 ? 'pinterest_platform' : 'uploaded',
-      keyword_id: 77,
-      keyword_text: 'Easy Dinner Ideas',
-      keyword_slug: 'easy-dinner-ideas',
-      rank_position: (i % 15) + 1,
-      rank_climb_24h: 3,
-      overlap_count: 4,
-      folders: [{ id: 10, name: 'Dinner Q4' }, { id: 11, name: 'Meal Prep' }],
-      discovery_surface: i % 3 === 0 ? 'newborn' : 'serp',
+    const rawInputs = Array.from({ length: 500 }, (_, i) => ({
+      pin_id: String(930000000000 + i), is_hydrated_int: 1, effective_24h_gain: 40 + (i % 50), is_vault_only: i >= 350,
+      title: `Breakout Dinner Pin ${i}`, domain: `foodsite${i % 20}.example`, destination_url: `https://foodsite${i % 20}.example/recipe-${i}`,
+      save_count: 2000 + i * 5, daily_save_velocity: 40 + (i % 50), pin_age_days: (i % 25) + 1,
+      creation_method: i % 2 === 0 ? 'pinterest_platform' : 'uploaded', keyword_id: 77, keyword_text: 'Easy Dinner Ideas',
+      keyword_slug: 'easy-dinner-ideas', rank_position: (i % 15) + 1, rank_climb_24h: 3, overlap_count: 4,
+      folders: [{ id: 10, name: 'Dinner Q4' }, { id: 11, name: 'Meal Prep' }], discovery_surface: i % 3 === 0 ? 'newborn' : 'serp',
       visual_annotations: ['Dinner', 'Quick Meals', 'Sheet Pan', 'Family Food', 'Extra Tag']
     }));
+    const feeds = buildBreakoutAndSurgeFeeds({ allActivePins: rawInputs, windowParam: '24h' });
+    const raw500 = feeds.breakoutPinsTop250;
     assert.equal(raw500[0].creation_method, 'pinterest_platform');
     assert.equal(raw500[0].keyword_slug, 'easy-dinner-ideas');
     assert.equal(raw500[0].campaigns.length, 2);
-    const unverifiedSeed = formatPinSummary({
-      pin_id: '930000999999',
-      title: 'Unverified Seed Pin',
-      save_count: 500,
-      daily_save_velocity: 12,
-      keyword_text: 'Unowned Seed Query',
-      keyword_slug: 'unowned-seed-query'
+    const unverifiedFeeds = buildBreakoutAndSurgeFeeds({
+      allActivePins: [{
+        pin_id: '930000999999', is_hydrated_int: 1, effective_24h_gain: 12, title: 'Unverified Seed Pin',
+        save_count: 500, daily_save_velocity: 12, keyword_text: 'Unowned Seed Query', keyword_slug: 'unowned-seed-query'
+      }],
+      windowParam: '24h'
     });
-    assert.equal(unverifiedSeed.keyword_slug, undefined, 'Missing keyword_id must omit keyword_slug to prevent dead links');
-    const budgeted = enforcePulsePayloadByteBudget({
-      success: true, window: '24h',
-      breakout_pins: raw500.slice(0, 200),
-      fresh_rockets: raw500.slice(200, 350),
-      vault_surges: raw500.slice(350, 500)
+    assert.equal(unverifiedFeeds.breakoutPinsTop250[0].keyword_slug, undefined, 'Missing keyword_id must omit keyword_slug to prevent dead links');
+    const budgeted = assemblePulsePayload({
+      folderId: null, windowParam: '24h', totalActivePinsCount: 500, totalActiveSerpSlots: 500,
+      pinsGainingCount: 500, totalSavesVelocity: 25000, totalRepinsDelta: 0,
+      freshRocketCount: feeds.freshRocketPinsTop100.length, domainlessViralTotalCount: 0,
+      vaultSurgeTotalCount: feeds.vaultSurgePinsFormatted.length, liveDomainCount: 20, matviewKpis: null,
+      breakoutPinsTop250: feeds.breakoutPinsTop250, freshRocketPinsTop100: feeds.freshRocketPinsTop100,
+      vaultSurgePinsFormatted: feeds.vaultSurgePinsFormatted
     });
     const pulseBytes = Buffer.byteLength(JSON.stringify(budgeted), 'utf8');
     assert.ok(pulseBytes < 900 * 1024, `500-pin Pulse payload (${(pulseBytes / 1024).toFixed(1)} KiB) must stay < 900 KiB`);

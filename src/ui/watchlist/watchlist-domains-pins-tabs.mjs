@@ -9,7 +9,7 @@
  */
 
 import { renderStudioTh, renderEmptyState, renderPaginationBar } from '../shared/ssr-primitives.mjs';
-import { renderWatchlistSvg } from './watchlist-svg-icons.mjs';
+import { renderSvgIcon } from '../shared/svg-icons.mjs';
 
 function renderTabBulkBar(tabKey, selectedExpr, label) {
   const btn = 'pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-50';
@@ -26,9 +26,9 @@ function renderTabBulkBar(tabKey, selectedExpr, label) {
 }
 
 export function renderWatchlistDomainsTabHtml() {
-  const arrowSvg = renderWatchlistSvg('arrow-up-right', 'w-3.5 h-3.5');
-  const ellipsisSvg = renderWatchlistSvg('ellipsis', 'w-3.5 h-3.5');
-  const searchSvg = renderWatchlistSvg('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none');
+  const arrowSvg = renderSvgIcon('arrow-up-right', { className: 'w-3.5 h-3.5' });
+  const ellipsisSvg = renderSvgIcon('ellipsis', { className: 'w-3.5 h-3.5' });
+  const searchSvg = renderSvgIcon('search', { className: 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none' });
   const menuItem = 'w-full text-left px-3 py-1.5 rounded-lg text-xs font-medium pae-text hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer block';
 
   return `      <!-- TAB 2: DOMAINS -->
@@ -138,10 +138,10 @@ export function renderWatchlistDomainsTabHtml() {
 }
 
 export function renderWatchlistPinsTabHtml() {
-  const branchSvg = renderWatchlistSvg('git-branch', 'w-3.5 h-3.5');
-  const ellipsisSvg = renderWatchlistSvg('ellipsis', 'w-3.5 h-3.5');
-  const arrowSvg = renderWatchlistSvg('arrow-up-right', 'w-3 h-3');
-  const searchSvg = renderWatchlistSvg('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none');
+  const branchSvg = renderSvgIcon('git-branch', { className: 'w-3.5 h-3.5' });
+  const ellipsisSvg = renderSvgIcon('ellipsis', { className: 'w-3.5 h-3.5' });
+  const arrowSvg = renderSvgIcon('arrow-up-right', { className: 'w-3 h-3' });
+  const searchSvg = renderSvgIcon('search', { className: 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none' });
   const menuItem = 'w-full text-left px-3 py-1.5 rounded-lg text-xs font-medium pae-text hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer block';
 
   return `      <!-- TAB 3: PINS -->
@@ -215,11 +215,23 @@ export function renderWatchlistPinsTabHtml() {
                                     x-text="item.pin_deleted_at ? ('Removed · 404 · ' + formatShortDate(item.pin_deleted_at)) : 'Removed · 404'"></span>
                             </template>
                           </div>
-                          <div class="text-[11px] font-mono pae-muted" x-text="item.entity_key"></div>
+                          <div class="flex items-center gap-1.5 flex-wrap text-[11px] font-mono pae-muted">
+                            <span x-text="item.entity_key"></span>
+                            <template x-if="item.pin_creation_method || item.creation_method">
+                              <span class="pae-badge py-0.25 text-[9px] font-sans" x-text="formatPinCreationMethod(item.pin_creation_method || item.creation_method)"></span>
+                            </template>
+                          </div>
                         </div>
                       </div>
                     </td>
-                    <td class="px-3 py-2.5 font-mono pae-muted" x-text="item.pin_domain || 'Uploaded by user'"></td>
+                    <td class="px-3 py-2.5 font-mono">
+                      <template x-if="!isOrganicDomain(item.pin_domain)">
+                        <a :href="watchlistDomainHref(item.pin_domain)" class="pae-text hover:underline" x-text="item.pin_domain"></a>
+                      </template>
+                      <template x-if="isOrganicDomain(item.pin_domain)">
+                        <span class="pae-muted">Uploaded by user</span>
+                      </template>
+                    </td>
                     <td class="px-3 py-2.5 text-right pae-num font-semibold pae-text" x-text="item.pin_save_count == null ? '—' : formatWatchlistMetric(item.pin_save_count)"></td>
                     <td class="px-3 py-2.5 text-right pae-num text-slate-700 dark:text-slate-300" x-text="item.pin_repin_count == null ? '—' : formatWatchlistMetric(item.pin_repin_count)"></td>
                     <td class="px-3 py-2.5 text-right whitespace-nowrap">

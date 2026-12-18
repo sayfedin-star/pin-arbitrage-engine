@@ -9,7 +9,7 @@
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { isAggregatedClusterPin } from '../../domain/pin-intelligence-meta.mjs';
-import { PINTEREST_INTERNAL_HOST_RE } from '../domains/domain-constants.mjs';
+import { PINTEREST_INTERNAL_HOST_RE } from '../../domain/pin-intelligence-domain.mjs';
 import {
   decodeWireTextOnce,
   isWireDecoded,
@@ -61,7 +61,7 @@ const posRank = (v) => {
  * Formats compact pin summary preserving 100% of Pulse UI & Blueprint fields (< 900 KB wire budget).
  * Memoized on p._summary [Wave 5A Wire-Budget Optimization]
  */
-export function formatPinSummary(p) {
+function formatPinSummary(p) {
   if (p._summary) return p._summary;
   const already = isWireDecoded(p);
   const rawAnns = Array.isArray(p.cleanAnnotations)
@@ -228,6 +228,8 @@ export function formatPinSummary(p) {
     ...((isVaultSurge || isDisplaced) && lastKnownRank !== null ? { last_known_rank: lastKnownRank } : {}),
     ...(cleanFolders.length > 0 ? { campaigns: cleanFolders.slice(0, 3), campaigns_count: cleanFolders.length } : {}),
     ...(discoverySurface ? { discovery_surface: discoverySurface } : {}),
+    ...(typeof p.has_creator_studio === 'boolean' ? { has_creator_studio: p.has_creator_studio } : {}),
+    ...(p.profile_status ? { profile_status: p.profile_status } : {}),
     ...(isVaultSurge ? { is_vault_surge: true } : {}),
     ...(isDisplaced ? { is_displaced: true } : {}),
     ...(overlapCount > 1 ? { overlap_count: overlapCount } : {}),

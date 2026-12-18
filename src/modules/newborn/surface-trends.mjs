@@ -10,10 +10,10 @@ import {
   parseTrendsGrowthPct,
   computeTrendsCurveChanges
 } from '../../core/pinterest/trends-client.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import {
   fetchPinterestInterestVolume,
-  fetchPinterestBatchVelocity,
-  slugifyInterestTerm
+  fetchPinterestBatchVelocity
 } from '../keywords/trends-service.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from '../keywords/trends-cache.mjs';
 import { normalizeSurfaceCandidatePin } from './surface-normalizers.mjs';
@@ -25,7 +25,7 @@ import {
   mergeOverlappingTrendRows
 } from './surface-trends-constants.mjs';
 
-export { resolveTrendsL1InterestId, resolveTrendsLatestAvailableDate, mergeOverlappingTrendRows };
+export { resolveTrendsLatestAvailableDate, mergeOverlappingTrendRows };
 
 const TRENDS_API_OPTS = Object.freeze({
   endpointKey: 'trends_api',

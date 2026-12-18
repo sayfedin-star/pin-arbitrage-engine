@@ -29,7 +29,7 @@ import { ingestPinsBatch } from '../../../src/modules/pins/repository.mjs';
 import { syncPinAcrossAllFourPillars } from '../../../src/modules/pins/four-pillar-sync.mjs';
 import {
   removeCampaignTrackedPin,
-  listCampaignTrackedPins
+  getCampaignTrackedPinsSummary
 } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listNewbornCandidates } from '../../../src/modules/newborn/queries-candidates.mjs';
 import { buildFolderNewbornOwnershipSql } from '../../../src/modules/newborn/provenance-sql-helpers.mjs';
@@ -362,8 +362,8 @@ export async function runPg16Phase1VelocityStage1WatchlistTests(sql) {
     const [wlCheck] = await tx`SELECT COUNT(*)::int AS cnt FROM public.workspace_watchlist WHERE workspace_id = ${wsA.id};`;
     assert.equal(wlCheck.cnt, 0, 'removeCampaignTrackedPin must never write workspace_watchlist');
 
-    assert.deepEqual((await listCampaignTrackedPins(tx, { folderId: fA.id, workspaceId: wsA.id })).map((r) => r.pin_id), [pinDefaultEmpty]);
-    assert.deepEqual((await listCampaignTrackedPins(tx, { folderId: fB.id, workspaceId: wsA.id })).map((r) => r.pin_id).sort(), [pinShared, pinDefaultEmpty]);
+    assert.deepEqual((await getCampaignTrackedPinsSummary(tx, { folderId: fA.id, workspaceId: wsA.id })).items.map((r) => r.pin_id), [pinDefaultEmpty]);
+    assert.deepEqual((await getCampaignTrackedPinsSummary(tx, { folderId: fB.id, workspaceId: wsA.id })).items.map((r) => r.pin_id).sort(), [pinShared, pinDefaultEmpty]);
     assert.deepEqual((await listNewbornCandidates(tx, { workspace_id: wsA.id })).candidates.map((r) => r.pin_id).sort(), [pinShared, pinDefaultEmpty, pinFolderAOnly]);
     assert.deepEqual((await listNewbornCandidates(tx, { workspace_id: wsA.id, folder_id: fA.id })).candidates.map((r) => r.pin_id), [pinDefaultEmpty]);
 

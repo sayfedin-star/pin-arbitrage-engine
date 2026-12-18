@@ -12,7 +12,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  SHARED_MULTI_TENANT_HOSTS,
   SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY,
   isSharedMultiTenantHost,
   normalizeDomainOfficialUser,
@@ -21,7 +20,6 @@ import {
   resolveVerifiedDomainOwner
 } from '../src/domain/verified-domain-ownership.mjs';
 import {
-  STORY_PIN_EPOCH_MS,
   decodeStoryPinCreatedAt,
   decodeHtmlEntities,
   decodeDoubleEncodedAmpEntities
@@ -49,15 +47,13 @@ const REQUIRED_SHARED_HOSTS = [
 ];
 
 describe('76.1 Shared Multi-Tenant Host Registry & Predicate', () => {
-  it('exports frozen Set & SQL array covering all shared platforms, subdomains, and regional ccTLDs', () => {
-    assert.equal(SHARED_MULTI_TENANT_HOSTS instanceof Set, true);
-    assert.equal(Object.isFrozen(SHARED_MULTI_TENANT_HOSTS), true);
+  it('exports frozen SQL host array covering all shared platforms, subdomains, and regional ccTLDs', () => {
     assert.equal(Array.isArray(SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY), true);
     assert.equal(Object.isFrozen(SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY), true);
-    assert.equal(SHARED_MULTI_TENANT_HOSTS.size, SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY.length);
+    const sharedSet = new Set(SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY);
 
     for (const host of REQUIRED_SHARED_HOSTS) {
-      assert.equal(SHARED_MULTI_TENANT_HOSTS.has(host), true, `Expected ${host} in SHARED_MULTI_TENANT_HOSTS`);
+      assert.equal(sharedSet.has(host), true, `Expected ${host} in SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY`);
       assert.equal(isSharedMultiTenantHost(host), true, `Expected isSharedMultiTenantHost(${host}) === true`);
     }
 
@@ -395,8 +391,8 @@ describe('76.4 Bidirectional resolveVerifiedDomainOwner (1 Domain -> 1 Owner)', 
 
 describe('76.5 64-bit Story Pin Created-At Decoder', () => {
   it('decodes exact (BigInt(storyId) >> 25n) + 1674432000000n UTC timestamps and rejects malformed/out-of-range inputs', () => {
-    assert.equal(STORY_PIN_EPOCH_MS, 1674432000000n);
-    assert.equal(new Date(Number(STORY_PIN_EPOCH_MS)).toISOString(), '2023-01-23T00:00:00.000Z');
+    const storyEpochMs = 1674432000000n;
+    assert.equal(new Date(Number(storyEpochMs)).toISOString(), '2023-01-23T00:00:00.000Z');
 
     const testDates = [
       '2023-01-23T00:00:01.000Z',
@@ -408,7 +404,7 @@ describe('76.5 64-bit Story Pin Created-At Decoder', () => {
     for (const iso of testDates) {
       const targetMs = BigInt(Date.parse(iso));
       const shardNoise = 0x1234567n; // non-zero lower 25 bits must be shifted out
-      const storyId = ((targetMs - STORY_PIN_EPOCH_MS) << 25n) | shardNoise;
+      const storyId = ((targetMs - storyEpochMs) << 25n) | shardNoise;
       assert.equal(decodeStoryPinCreatedAt(storyId.toString()), iso);
       assert.equal(decodeStoryPinCreatedAt(`  ${storyId.toString()}  `), iso);
       assert.equal(decodeStoryPinCreatedAt(storyId), iso);
@@ -419,7 +415,7 @@ describe('76.5 64-bit Story Pin Created-At Decoder', () => {
     assert.equal(decodeStoryPinCreatedAt(smallStoryId), '2023-01-23T00:00:01.000Z');
 
     // Reject malformed, short, long, overflow (> 2100-01-01), booleans, null, and hostile objects
-    const overflowStoryId = ((BigInt(Date.UTC(2101, 0, 1)) - STORY_PIN_EPOCH_MS) << 25n).toString();
+    const overflowStoryId = ((BigInt(Date.UTC(2101, 0, 1)) - storyEpochMs) << 25n).toString();
     const invalidInputs = [
       '', '   ', null, undefined, true, false, '123456789', 'abc1234567890',
       '-2535265173504000000', '2535265173504000000.5', '9'.repeat(31),

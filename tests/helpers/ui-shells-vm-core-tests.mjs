@@ -11,7 +11,6 @@ import vm from 'node:vm';
 
 import { requestContextStorage } from '../../src/http/security-and-response.mjs';
 import {
-  CLIENT_JS_ASSET_NAMES,
   getClientJsAsset,
   listClientJsAssets,
   renderClientJsScriptTag,
@@ -20,7 +19,7 @@ import {
 } from '../../src/ui/client-assets.mjs';
 import {
   PAE_SHELL_TEXT,
-  PAE_SHELL_HASH,
+  PAE_SHELL_ETAG,
   PAE_SHELL_VERSION
 } from '../../src/ui/shell-asset.mjs';
 import { escapeHtml, renderSharedDocumentHead } from '../../src/ui/shared-head.mjs';
@@ -33,7 +32,6 @@ export async function runCoreShellAndPaletteVmTests() {
   assert.ok(!safeJson.includes('</script>'));
   assert.match(renderPageBootstrapScript({ workspaceId: 1 }), /window\.__PAE_PAGE_DATA__/);
 
-  assert.equal(CLIENT_JS_ASSET_NAMES.length, 10);
   const assets = listClientJsAssets();
   assert.equal(assets.length, 10);
   for (const asset of assets) {
@@ -43,7 +41,7 @@ export async function runCoreShellAndPaletteVmTests() {
   }
 
   assert.ok(PAE_SHELL_TEXT.length > 100);
-  assert.match(PAE_SHELL_HASH, /^[0-9a-f]{64}$/);
+  assert.match(PAE_SHELL_ETAG, /^W\/"[0-9a-f]{64}"$/);
   assert.equal(PAE_SHELL_VERSION.length, 12);
   const recordedFetchCalls = [];
   let shellNextFetchStatus = 200;
@@ -138,6 +136,12 @@ export async function runCoreShellAndPaletteVmTests() {
   assert.equal(shellWin.PAE.keywordHref('High Protein Dinner', { tab: 'matrix' }), '/keywords/high-protein-dinner?tab=matrix');
   assert.equal(shellWin.PAE.keywordHref('taxonomy'), '/keywords?q=taxonomy');
   assert.equal(escapeHtml(`<a href="x&'y'">`), '&lt;a href=&quot;x&amp;&#39;y&#39;&quot;&gt;');
+
+  assert.equal(typeof shellWin.PAE.nav?.pinHref, 'function');
+  assert.equal(typeof shellWin.PAE.pinDossierAttribution, 'function');
+  assert.equal(typeof shellWin.PAE.isSharedMultiTenantHost, 'function');
+  assert.equal(typeof shellWin.PAE.emitCampaignCountsUpdated, 'function');
+  assert.equal(typeof shellWin.PAE.applyCampaignCountsEvent, 'function');
 
   assert.equal(shellWin.PAE.createModalStack, undefined, 'Dead createModalStack must be deleted');
   assert.equal(shellWin.PAEFormatters.formatPercent, undefined, 'Dead formatPercent must be deleted');

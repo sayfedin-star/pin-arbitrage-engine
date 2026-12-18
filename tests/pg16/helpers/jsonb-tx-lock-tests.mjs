@@ -185,8 +185,8 @@ export async function runPg16TxSavepointAndLockTests(sql, databaseUrl) {
     const sigWithoutIndexes = collectIndexNames(extractPlanRoot(sigWithoutPred));
     assert.equal(
       sigWithoutIndexes.includes('idx_ump_image_signature'),
-      false,
-      'Without partial predicate, PG16 cannot prove jsonb_to_recordset JOIN excludes empty string for idx_ump_image_signature'
+      true,
+      `007 simplifies idx_ump_image_signature to WHERE image_signature IS NOT NULL so equality JOIN uses idx_ump_image_signature; got [${sigWithoutIndexes.join(', ')}]`
     );
 
     const [domWithPred] = await tx`

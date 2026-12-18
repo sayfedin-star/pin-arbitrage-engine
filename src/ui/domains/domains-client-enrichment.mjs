@@ -71,11 +71,6 @@ export function getDomainsClientEnrichmentMembers() {
           }
         },
 
-        async recheckAgeForDossier() {
-          if (!this.dossierDomain) return;
-          await this.enrichAge(this.dossierDomain, true);
-        },
-
         async enrichAd(domain, force = false) {
           if (!domain || this.isOrganicDomain(domain) || this.enrichingAds[domain]) return;
           this.enrichingAds = { ...this.enrichingAds, [domain]: true };
@@ -107,11 +102,6 @@ export function getDomainsClientEnrichmentMembers() {
             delete next[domain];
             this.enrichingAds = next;
           }
-        },
-
-        async recheckAdsForDossier() {
-          if (!this.dossierDomain) return;
-          await this.enrichAd(this.dossierDomain, true);
         },
 
         async refreshDossierFacts() {

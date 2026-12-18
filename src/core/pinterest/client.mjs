@@ -9,15 +9,15 @@
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { globalPinterestAimdController } from './aimd-controller.mjs';
 import {
-  PinterestCircuitBreaker, CircuitBreakerOpenError, globalPinterestCircuitBreaker
+  CircuitBreakerOpenError, globalPinterestCircuitBreaker,
+  globalPidgetsCircuitBreaker, globalTrendsCircuitBreaker, globalPinterestApiCircuitBreaker,
+  resolvePinterestCircuitBreaker, isBreakerExemptResponse, isTimeoutError
 } from './circuit-breaker-hosts.mjs';
 import {
   COOKIE_ZONES, ENDPOINT_BOUNDARY_RULES, CANONICAL_FINGERPRINT,
-  globalPidgetsCircuitBreaker, globalTrendsCircuitBreaker, globalPinterestApiCircuitBreaker,
-  resolvePinterestCircuitBreaker, isBreakerExemptResponse, isTimeoutError,
   formatPinterestAuthCookie, getStandardPinterestHeaders, getPinterestXhrHeaders,
   buildBaseXhrHeaders, extractRetryAfterHeader, stripAllCookiesFromHeaders,
-  resolveUrlCookieZone, randomJitterMs, sleep, exponentialBackoffWithFullJitter,
+  resolveUrlCookieZone, randomJitterMs, sleep,
   parseRetryAfterSeconds, resolveEffectiveZoneForUrl, normalizeHeadersToPlainObject,
   mergeHeadersCaseInsensitive, enforceCookieZoneHeaders
 } from './client-transport.mjs';
@@ -25,12 +25,12 @@ import {
 const INITIAL_GLOBAL_FETCH = globalThis.fetch;
 
 export {
-  PinterestCircuitBreaker, CircuitBreakerOpenError,
+  CircuitBreakerOpenError,
   globalPinterestCircuitBreaker, globalPidgetsCircuitBreaker,
   globalTrendsCircuitBreaker, globalPinterestApiCircuitBreaker,
-  resolvePinterestCircuitBreaker, formatPinterestAuthCookie,
+  formatPinterestAuthCookie,
   CANONICAL_FINGERPRINT, getStandardPinterestHeaders, getPinterestXhrHeaders,
-  randomJitterMs, sleep, exponentialBackoffWithFullJitter, parseRetryAfterSeconds
+  randomJitterMs, sleep, parseRetryAfterSeconds
 };
 
 let globalDefaultDispatcher = null;
@@ -42,7 +42,7 @@ export function getDefaultDispatcher(url = null) {
   return globalDefaultDispatcher;
 }
 
-export function resolveDispatcherAndFetch(url, { dispatcher = undefined, fetchImpl = undefined } = {}) {
+function resolveDispatcherAndFetch(url, { dispatcher = undefined, fetchImpl = undefined } = {}) {
   const rawDispatcher = dispatcher !== undefined ? dispatcher : globalDefaultDispatcher;
   const effectiveDispatcher = (rawDispatcher && typeof rawDispatcher.getDispatcherForOrigin === 'function')
     ? rawDispatcher.getDispatcherForOrigin(url)

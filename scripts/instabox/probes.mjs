@@ -14,7 +14,7 @@ import {
   redactCapsuleSecrets
 } from './http-client.mjs';
 
-export const WAKE_SHIELD_REV_HEADER = 'x-pae-wake-shield-rev';
+const WAKE_SHIELD_REV_HEADER = 'x-pae-wake-shield-rev';
 export const WAKE_SHIELD_PROTOCOL_REV = '2026-04-ws-v2';
 
 const LEADER_JITTER_MAX_MS = 400;

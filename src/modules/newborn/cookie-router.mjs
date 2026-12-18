@@ -1,53 +1,18 @@
 /**
- * src/modules/newborn/cookie-router.mjs — Thin L3 Adapter (< 90 LOC, 10 symbols)
+ * src/modules/newborn/cookie-router.mjs — Thin L3 Cookie Router (< 60 LOC)
  */
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { normalizePinterestCookie } from '../../utils.mjs';
 import {
-  COOKIE_ZONES, ENDPOINT_BOUNDARY_RULES, STRICT_ZERO_COOKIE_URL_PATTERNS, resolveUrlCookieZone,
-  normalizeHeadersToPlainObject, stripAllCookiesFromHeaders, buildBaseXhrHeaders, formatPinterestAuthCookie
+  ENDPOINT_BOUNDARY_RULES,
+  STRICT_ZERO_COOKIE_URL_PATTERNS,
+  resolveUrlCookieZone
 } from '../../core/pinterest/client-transport.mjs';
 import {
   globalPinterestCircuitBreaker, globalPidgetsCircuitBreaker, globalTrendsCircuitBreaker,
-  globalPinterestApiCircuitBreaker, globalPinterestAimdController, pinterestRequestJson,
-  extractPwsInitialProps, collectPinsFromSsrTree
+  globalPinterestApiCircuitBreaker, globalPinterestAimdController, pinterestRequestJson
 } from '../../core/pinterest/index.mjs';
 import { createWorkspacePinterestAuthHooks } from '../workspaces/auth-session-guard.mjs';
-import { resolveNewbornRawCookie } from './settings.mjs';
-
-export { normalizeHeadersToPlainObject, stripAllCookiesFromHeaders, extractPwsInitialProps, collectPinsFromSsrTree, COOKIE_ZONES, ENDPOINT_BOUNDARY_RULES, resolveUrlCookieZone };
-
-export function buildZoneARelatedModulesHeaders({ pinId = '', rawCookie = '', extraHeaders = {} } = {}) {
-  const cleanPinId = String(pinId || '').trim();
-  const sourceUrl = cleanPinId ? `/pin/${cleanPinId}/` : '/';
-  const guestHeaders = stripAllCookiesFromHeaders(buildBaseXhrHeaders({
-    sourceUrl, handler: 'www/pin/[id].js', referer: `https://www.pinterest.com${sourceUrl}`,
-    extraHeaders: { Origin: 'https://www.pinterest.com', 'Screen-Dpr': '1', ...normalizeHeadersToPlainObject(extraHeaders) }
-  }));
-  const authCookie = formatPinterestAuthCookie(rawCookie);
-  return { headers: authCookie ? { ...guestHeaders, Cookie: authCookie } : { ...guestHeaders }, guestHeaders, usedAuthCookie: Boolean(authCookie) };
-}
-
-export async function fetchRelatedModulesWithZoneA(url, options = {}) {
-  const wid = parseStrictPositiveInt(options.workspaceId);
-  let resolvedCookie = typeof options.rawCookie === 'string' ? options.rawCookie.trim() : '';
-  let resolvedSource = typeof options.cookieSource === 'string' ? options.cookieSource.trim() : '';
-  if (typeof options.rawCookie !== 'string') {
-    const resolved = await resolveNewbornRawCookie(options.sql || null, options.env || {}, { workspaceId: options.workspaceId });
-    resolvedCookie = resolved?.rawCookie || '';
-    if (!resolvedSource && resolved?.source) resolvedSource = String(resolved.source);
-  }
-  const { headers, usedAuthCookie } = buildZoneARelatedModulesHeaders({ pinId: options.pinId, rawCookie: resolvedCookie, extraHeaders: options.extraHeaders });
-  const isStrictAuth = /RelatedPinFeedResource\/+get/i.test(String(url || ''));
-  return pinterestRequestJson(url, {
-    endpointKey: isStrictAuth ? 'related_pin_feed' : 'related_modules', cookie: usedAuthCookie ? resolvedCookie : '', headers,
-    timeoutMs: options.timeoutMs ?? 8000, signal: options.signal ?? null, skipCircuitBreaker: Boolean(options.skipCircuitBreaker),
-    circuitBreaker: options.circuitBreaker !== undefined ? options.circuitBreaker : (options.breaker !== undefined ? options.breaker : globalPinterestCircuitBreaker),
-    aimdController: options.aimdController !== undefined ? options.aimdController : globalPinterestAimdController,
-    dispatcher: options.dispatcher, fetchImpl: options.fetchImpl, allowGuestRetry: isStrictAuth ? false : (options.allowGuestFallback !== false),
-    authHooks: createWorkspacePinterestAuthHooks({ sql: options.sql || null, workspaceId: wid, cookieSource: resolvedSource })
-  });
-}
 
 export class NewbornCookieRouter {
   constructor(options = {}) {

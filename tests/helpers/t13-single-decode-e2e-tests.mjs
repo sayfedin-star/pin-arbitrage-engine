@@ -86,6 +86,19 @@ export async function runPhase4A9SingleDecodeE2eTests() {
         }]
       }];
     }
+    if (/WITH ws_serp AS/i.test(q)) {
+      return [{
+        serp_json: [{
+          keyword_id: 50,
+          keyword_name: DOUBLE_ENCODED_RAW,
+          rank_position: 1,
+          is_displaced: false,
+          crawled_at: new Date().toISOString()
+        }],
+        campaigns_json: [{ folder_id: 10, folder_name: DOUBLE_ENCODED_RAW, seed_query: DOUBLE_ENCODED_RAW, notes: DOUBLE_ENCODED_RAW, source_type: 'tracked' }],
+        newborn_json: null
+      }];
+    }
     if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 1, name: DOUBLE_ENCODED_RAW, metadata: {} }];
 
     // 1. Pin Dossier + Keyword Pin Dossier
@@ -111,19 +124,6 @@ export async function runPhase4A9SingleDecodeE2eTests() {
           pinner: { username: 'chef', full_name: DOUBLE_ENCODED_RAW },
           annotations_with_links: [{ name: DOUBLE_ENCODED_RAW, url: '/ideas/test/123456/' }]
         }
-      }];
-    }
-    if (/WITH ws_serp AS/i.test(q)) {
-      return [{
-        serp_json: [{
-          keyword_id: 50,
-          keyword_name: DOUBLE_ENCODED_RAW,
-          rank_position: 1,
-          is_displaced: false,
-          crawled_at: new Date().toISOString()
-        }],
-        campaigns_json: [{ folder_id: 10, folder_name: DOUBLE_ENCODED_RAW, seed_query: DOUBLE_ENCODED_RAW, notes: DOUBLE_ENCODED_RAW, source_type: 'tracked' }],
-        newborn_json: null
       }];
     }
     if (/FROM campaign_tracked_pins/i.test(q) && /seed_query/i.test(q) && /folder_name/i.test(q) && !/WITH tracked_folders/i.test(q)) {

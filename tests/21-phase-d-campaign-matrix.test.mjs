@@ -13,6 +13,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
+import { buildSeasonalityWave } from '../src/modules/keywords/folders-crossover-helpers.mjs';
 import { calculateFolderCrossover } from '../src/modules/keywords/folders-crossover.mjs';
 import {
   parseCrossoverQueryOptions,
@@ -22,8 +23,7 @@ import { queryAnchoredPinWindowMetrics } from '../src/modules/keywords/folders-c
 import { buildPreparedSerpPins } from '../src/modules/keywords/serp-crawler-enrich.mjs';
 import { calculateKeywordIntelligenceSummary } from '../src/modules/keywords/analytics.mjs';
 import {
-  cacheFolderTrends,
-  folderTrendsCache,
+  trendsCache,
   invalidateFolderCache,
   crossoverCache,
   buildFolderCacheKey
@@ -196,14 +196,17 @@ describe('21. Phase D — Fail-Closed Anchoring, Isolation & Cache Registry Scop
     assert.equal(calls.some((q) => /FROM keyword_expansions ke/i.test(q)), false, 'Must omit dead queryFolderCapsules SQL query');
     assert.ok(calls.some((q) => /ump\.is_video,\s*ump\.is_carousel,\s*ump\.is_product,\s*ump\.is_linkless/i.test(q)));
 
-    // Scoped folderTrendsCache invalidation
-    cacheFolderTrends('crockpot dinner', { counts_52_weeks: [10, 20] });
+    // Canonical trendsCache seasonality resolution survives folder-scoped invalidation
+    trendsCache.set('crockpot dinner_US', { counts_52_weeks: Array.from({ length: 52 }, (_, i) => 10 + i) });
     invalidateFolderCache(33, 2);
-    assert.ok(folderTrendsCache.get('crockpot dinner'));
+    assert.ok(trendsCache.get('crockpot dinner_US'));
     invalidateFolderCache(null, 2);
-    assert.ok(folderTrendsCache.get('crockpot dinner'));
-    invalidateFolderCache(null, null);
-    assert.equal(folderTrendsCache.get('crockpot dinner'), undefined);
+    assert.ok(trendsCache.get('crockpot dinner_US'));
+    const wave = buildSeasonalityWave({ folderKeywords: [{ keyword: 'Crockpot Dinner' }] });
+    assert.equal(wave.seasonality.status, 'available');
+    assert.equal(wave.seasonality.trends_loaded_count, 1);
+    trendsCache.delete('crockpot dinner_US');
+    assert.equal(trendsCache.get('crockpot dinner_US'), undefined);
   });
 });
 
@@ -361,7 +364,8 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
         { pin_id: '4', rank_position: 4, metadata: { format: 'ORGANIC PIN' } }
       ]
     };
-    kwApp.rebuildPinCaches();
+    assert.equal(kwApp.rebuildPinCaches, undefined);
+    kwApp._recomputePinScopes();
     kwApp.formatFilter = 'STANDARD IMAGE';
     assert.deepEqual(Array.from(kwApp.filteredPins, (p) => p.pin_id), ['1', '2'], 'STANDARD IMAGE filter must match canonical STANDARD IMAGE and unset default without legacy ORGANIC PIN alias');
   });

@@ -13,9 +13,9 @@ import {
 import {
   SESSION_COOKIE_NAME,
   CSRF_HEADER_NAME,
-  CSRF_META_NAME,
-  _resetLoginRateLimiterForTest
+  CSRF_META_NAME
 } from '../../src/http/auth-gate.mjs';
+import { _resetLoginRateLimiterForTest } from '../../src/http/client-ip.mjs';
 import { sanitizeNextRedirectPath } from '../../src/lib/validators.mjs';
 import { encryptWorkspaceCookies } from '../../scripts/encrypt-workspace-cookies.mjs';
 import {

@@ -18,9 +18,9 @@ import { sanitizeWireMetadata } from '../../src/domain/wire-sanitizer.mjs';
 import {
   resolveUrlCookieZone,
   normalizeHeadersToPlainObject as normalizeRouterHeaders,
-  stripAllCookiesFromHeaders,
-  NewbornCookieRouter
-} from '../../src/modules/newborn/cookie-router.mjs';
+  stripAllCookiesFromHeaders
+} from '../../src/core/pinterest/client-transport.mjs';
+import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import { extractAnnotations } from '../../src/core/pinterest/pin-formatter-annotations.mjs';
 import {
   formatPin,
@@ -131,13 +131,14 @@ export async function runPhase4A11Stage2BRuleProfileAndAstTests() {
   });
   const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
-    for (const ep of ['/api/newborn/discover', '/api/newborn/cluster/hunt', '/api/newborn/fleet-dispatch']) {
+    for (const ep of ['/api/newborn/discover', '/api/newborn/cluster/hunt']) {
       const extra = ep === '/api/newborn/cluster/hunt' ? { keywords: ['pasta'] } : {};
       const rConflict = await app.inject({ method: 'POST', url: ep, headers: WS_HEADERS(2), payload: JSON.stringify({ ...extra, folder_id: 10, folderId: 20 }) });
       assert.equal(rConflict.statusCode, 400, `${ep} folder alias conflict must return 400 before 404`);
       const rBadSettings = await app.inject({ method: 'POST', url: ep, headers: WS_HEADERS(2), payload: JSON.stringify({ ...extra, settings: [1] }) });
       assert.equal(rBadSettings.statusCode, 400, `${ep} non-object settings must return 400 before 404`);
     }
+    assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/fleet-dispatch', headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 10, folderId: 20 }) })).statusCode, 404);
   } finally {
     await app.close();
   }
@@ -237,7 +238,7 @@ export async function runPhase4A11Stage2CRouteHostileTests() {
         { method: 'POST', url: '/api/folders/20/tracked-pins', payload: { pin_ids: [badObj] }, expect: 400 },
         { method: 'POST', url: '/api/folders/20/creators', payload: { username: 'ws2_chef', action: badObj }, expect: 400 },
         { method: 'DELETE', url: '/api/newborn/runs', payload: { run_id: badObj }, expect: 400 },
-        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: { mode: badObj }, expect: 400 },
+        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: { mode: badObj }, expect: 404 },
         { method: 'POST', url: '/api/newborn/cluster/build', payload: { seed_keyword: badObj }, expect: 400 },
         { method: 'POST', url: '/api/newborn/snowball', payload: { pin_id: badObj }, expect: 404 },
         { method: 'POST', url: '/api/newborn/cluster/hunt', payload: { keywords: [{ keyword: badObj }] }, expect: 400 },

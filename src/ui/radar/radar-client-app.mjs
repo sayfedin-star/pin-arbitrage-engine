@@ -103,11 +103,6 @@ export function getRadarClientAppScript() {
             return this.loadAll();
           },
 
-          isOrganicDomain(dom) {
-            var d = String(dom || '').trim().toLowerCase();
-            return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'uploaded by pinner' || d === 'organic' || /\\s/.test(d);
-          },
-
           pinGain(pin) {
             if (!pin) return null;
             if (this.timeframe === '3d') {

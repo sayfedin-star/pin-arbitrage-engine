@@ -3,6 +3,8 @@
  * (`src/ui/domains/domains-client-dossier.mjs`)
  */
 
+import { getDomainsClientDossierPinningMembers } from './domains-client-dossier-pinning.mjs';
+
 export function getDomainsClientDossierMembers() {
   return `        getBaseStudioPath() {
           if (this.scopedFolderId) {
@@ -28,7 +30,6 @@ export function getDomainsClientDossierMembers() {
           this.dossierTab = 'hub';
           this.dossierHubMode = 'articles';
           this.dossierSelectedKeyword = '';
-          this.dossierShowAllKeywordsStrip = false;
           this.dossierExpandedArticles = {};
           this.dossierExpandedKeywords = {};
           this.dossierExpandedPinKws = {};
@@ -37,6 +38,7 @@ export function getDomainsClientDossierMembers() {
           this.dossierSort = 'saves';
           this.dossierPinsPage = 1;
           this.dossierArticlesPage = 1;
+          this.dossierKeywordsPage = 1;
           this.dossierStatusFilter = 'all';
 
           if (pushState && typeof window !== 'undefined' && window.history && window.history.pushState) {
@@ -62,6 +64,7 @@ export function getDomainsClientDossierMembers() {
             const data = await res.json();
             if (reqSeq !== this._dossierReqSeq || (signal && signal.aborted)) return;
             if (data && typeof data === 'object') {
+              this.hydrateDossierPinRefs(data);
               if (Array.isArray(data.ranked_pins)) data.ranked_pins = this.freezeRows(data.ranked_pins);
               if (Array.isArray(data.accounts)) data.accounts = this.freezeRows(data.accounts);
               if (Array.isArray(data.keyword_monopoly)) data.keyword_monopoly = this.freezeRows(data.keyword_monopoly);
@@ -84,57 +87,58 @@ export function getDomainsClientDossierMembers() {
           }
         },
 
-        _hydrateDossierGlobalSaves(reqSeq, signal) {
-          const isOrganic = Boolean(this.dossierData && this.dossierData.summary && this.dossierData.summary.is_organic_vault);
-          const moneyUrls = (!isOrganic && Array.isArray(this.dossierData && this.dossierData.money_urls)) ? this.dossierData.money_urls : [];
-          if (!moneyUrls.length) return;
-          const uncached = moneyUrls.filter(a => a.sample_url && !(Number(a.url_global_saves || 0) > 0));
-          const sampleUrls = uncached.map(a => this.decodeHtmlEntities(a.sample_url).trim()).filter(Boolean).slice(0, 15);
-          if (!sampleUrls.length) return;
-          (async () => {
-            try {
-              const batchRes = await (window.safeApiFetch || fetch)('/api/urls/batch-global-saves', {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-                body: JSON.stringify({ urls: sampleUrls }),
-                ...(signal ? { signal } : {})
-              });
-              if (reqSeq !== this._dossierReqSeq || (signal && signal.aborted) || !batchRes.ok) return;
-              const batchData = await batchRes.json();
-              const rawResults = batchData && (batchData.results ?? batchData.counts ?? batchData.data);
-              const results = Array.isArray(rawResults)
-                ? rawResults
-                : (rawResults && typeof rawResults === 'object' ? Object.entries(rawResults).map(([url, count]) => ({ url, count })) : []);
-              const countMap = new Map();
-              for (const r of results) {
-                if (r && r.url) {
-                  const raw = this.decodeHtmlEntities(r.url).trim();
-                  const noSlash = raw.replace(/\\/+$/, '');
-                  const noQuery = raw.replace(/[?#].*$/, '').replace(/\\/+$/, '');
-                  const cnt = Number(r.count || r.global_saves || 0);
-                  for (const key of [raw, noSlash, noQuery]) {
-                    if (key && !countMap.has(key)) countMap.set(key, cnt);
-                  }
-                }
-              }
-              if (reqSeq !== this._dossierReqSeq || !this.dossierData || !Array.isArray(this.dossierData.money_urls)) return;
-              let changed = false;
-              const nextUrls = this.dossierData.money_urls.map((art) => {
-                const rawSample = art && art.sample_url ? this.decodeHtmlEntities(art.sample_url).trim() : '';
-                if (!rawSample) return art;
-                const normSample = rawSample.replace(/\\/+$/, '');
-                const normSampleNoQuery = rawSample.replace(/[?#].*$/, '').replace(/\\/+$/, '');
-                const matchedSaves = countMap.has(rawSample)
-                  ? countMap.get(rawSample)
-                  : (countMap.has(normSample) ? countMap.get(normSample) : countMap.get(normSampleNoQuery));
-                if (matchedSaves === undefined || art.url_global_saves === matchedSaves) return art;
-                changed = true;
-                return { ...art, url_global_saves: matchedSaves };
-              });
-              if (changed) this.dossierData.money_urls = this.freezeRows(nextUrls);
-            } catch (_) {}
-          })();
+        hydrateDossierPinRefs(data) {
+          if (!data || typeof data !== 'object') return data;
+          const rankedPins = Array.isArray(data.ranked_pins) ? data.ranked_pins : [];
+          const pinById = new Map();
+          for (let i = 0; i < rankedPins.length; i++) {
+            const p = rankedPins[i];
+            if (p && p.pin_id != null) pinById.set(String(p.pin_id), p);
+          }
+          if (Array.isArray(data.money_urls)) {
+            data.money_urls = data.money_urls.map((art) => {
+              if (!art || typeof art !== 'object') return art;
+              const pins = Array.isArray(art.pin_ids)
+                ? art.pin_ids.map((id) => pinById.get(String(id))).filter(Boolean)
+                : [];
+              return { ...art, pins };
+            });
+          }
+          if (Array.isArray(data.keyword_monopoly)) {
+            data.keyword_monopoly = data.keyword_monopoly.map((kw) => {
+              if (!kw || typeof kw !== 'object') return kw;
+              const slots = Array.isArray(kw.slot_refs)
+                ? kw.slot_refs.map((ref) => {
+                  if (!ref || ref.pin_id == null) return null;
+                  const pid = String(ref.pin_id);
+                  const pin = pinById.get(pid);
+                  if (!pin) return null;
+                  const sa = Array.isArray(pin.serp_appearances)
+                    ? pin.serp_appearances.find((a) => Number(a && a.keyword_id) === Number(kw.keyword_id))
+                    : null;
+                  return {
+                    ...pin,
+                    pin_id: pid,
+                    rank_position: ref.rank_position ?? (sa ? sa.rank_position : null),
+                    guest_rank_position: ref.guest_rank_position ?? (sa ? sa.guest_rank_position : null),
+                    auth_rank_position: sa ? sa.auth_rank_position : null,
+                    last_known_rank: (sa && sa.last_known_rank != null) ? sa.last_known_rank : (pin.best_vault_rank ?? null),
+                    is_displaced: ref.is_displaced !== undefined ? Boolean(ref.is_displaced) : Boolean(sa ? sa.is_displaced : pin.is_displaced),
+                    serp_presence: ref.serp_presence ?? (sa ? sa.serp_presence : null)
+                  };
+                }).filter(Boolean)
+                : [];
+              const topId = kw.top_slot_pin_id != null ? String(kw.top_slot_pin_id) : '';
+              const topAttr = (topId && slots.find((s) => String(s.pin_id) === topId))
+                || slots[0]
+                || (topId ? (pinById.get(topId) || null) : null);
+              const out = { ...kw, slots };
+              if (topAttr) out.top_slot_attribution = topAttr;
+              else delete out.top_slot_attribution;
+              return out;
+            });
+          }
+          return data;
         },
 
         closeDossier(pushState = true) {
@@ -204,15 +208,8 @@ export function getDomainsClientDossierMembers() {
           if (sortBy) this.dossierSort = sortBy;
           this.dossierPinsPage = 1;
           this.dossierArticlesPage = 1;
+          this.dossierKeywordsPage = 1;
           this._refreshIcons();
-        },
-
-        toggleKeywordFilter(kwName) {
-          const clean = String(kwName || '').trim();
-          if (!clean) return;
-          this.dossierSelectedKeyword = (this.dossierSelectedKeyword && this.dossierSelectedKeyword.toLowerCase() === clean.toLowerCase()) ? '' : clean;
-          this.dossierPinsPage = 1;
-          this.dossierArticlesPage = 1;
         },
 
         clearDossierFilters() {
@@ -221,12 +218,7 @@ export function getDomainsClientDossierMembers() {
           this.dossierStatusFilter = 'all';
           this.dossierPinsPage = 1;
           this.dossierArticlesPage = 1;
-        },
-
-        topKeywordsStripList() {
-          const list = Array.isArray(this.dossierData && this.dossierData.keyword_monopoly) ? [...this.dossierData.keyword_monopoly] : [];
-          list.sort((a, b) => (Number(b.active_slots) || 0) - (Number(a.active_slots) || 0) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
-          return this.dossierShowAllKeywordsStrip ? list : list.slice(0, 12);
+          this.dossierKeywordsPage = 1;
         },
 
         toggleArticleExpand(slug) {
@@ -258,12 +250,12 @@ export function getDomainsClientDossierMembers() {
         },
 
         areAllKeywordsExpanded() {
-          const visible = this.filteredDossierKeywords();
+          const visible = this.paginatedDossierKeywords();
           return visible.length > 0 && visible.every(k => Boolean(this.dossierExpandedKeywords[k.keyword_id]));
         },
 
         toggleAllKeywordsExpand() {
-          const visible = this.filteredDossierKeywords();
+          const visible = this.paginatedDossierKeywords();
           const expandAll = !this.areAllKeywordsExpanded();
           const nextMap = { ...this.dossierExpandedKeywords };
           for (const k of visible) {
@@ -343,81 +335,5 @@ export function getDomainsClientDossierMembers() {
           }
         },
 
-        hasCampaignsForPinning() {
-          if (this.scopedFolderId || this.selectedFolderId) return true;
-          return this.getTrackCreatorFolders().length > 0;
-        },
-
-        isDossierDomainPinned() {
-          const clean = this.normalizeInputDomain(this.dossierDomain || '');
-          if (!clean || this.isOrganicDomain(clean)) return false;
-          return Boolean((this.scopedFolderId || this.selectedFolderId) && this.pinnedDomains && this.pinnedDomains.has(clean));
-        },
-
-        async handlePinDossierDomainClick() {
-          const clean = this.normalizeInputDomain(this.dossierDomain || '');
-          if (!clean || this.isOrganicDomain(clean)) return false;
-          const activeFid = this.scopedFolderId || this.selectedFolderId;
-          if (activeFid) {
-            await this.togglePinDomain(clean);
-            return true;
-          }
-          let avail = this.getTrackCreatorFolders();
-          if (!avail.length && !this._foldersLoadedOnce && typeof this.fetchFolders === 'function') {
-            await this.fetchFolders();
-            avail = this.getTrackCreatorFolders();
-          }
-          if (!avail.length) {
-            this.showToast('Create a campaign first to pin domains.', 'warning');
-            return false;
-          }
-          this.pinDomainPickerDomain = clean;
-          this.pinDomainPickerFolderId = String(avail[0].id);
-          this.pinDomainPickerOpen = true;
-          this._refreshIcons();
-          return true;
-        },
-
-        closePinDomainPicker() {
-          this.pinDomainPickerOpen = false;
-          this.pinDomainPickerDomain = '';
-          this.pinDomainPickerFolderId = '';
-        },
-
-        async confirmPinDomainPicker() {
-          const clean = this.normalizeInputDomain(this.pinDomainPickerDomain || this.dossierDomain || '');
-          const fid = Number(this.pinDomainPickerFolderId || 0);
-          if (!clean || this.isOrganicDomain(clean) || !Number.isInteger(fid) || fid <= 0) {
-            this.showToast('Select a campaign to pin this domain.', 'warning');
-            return false;
-          }
-          if (this.pinDomainSubmitting) return false;
-          this.pinDomainSubmitting = true;
-          try {
-            const fetchFn = window.safeApiFetch || fetch;
-            const res = await fetchFn('/api/folders/' + encodeURIComponent(String(fid)) + '/domains', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-              body: JSON.stringify({ domain: clean })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || (data && data.success === false)) {
-              throw new Error((data && (data.message || data.error)) || ('HTTP ' + res.status));
-            }
-            if (String(this.scopedFolderId || this.selectedFolderId || '') === String(fid)) {
-              const next = new Set(this.pinnedDomains);
-              next.add(clean);
-              this.pinnedDomains = next;
-            }
-            this.showToast('Pinned ' + clean + ' to campaign', 'success');
-            this.closePinDomainPicker();
-            return true;
-          } catch (err) {
-            this.showToast('Failed to pin domain: ' + (err && err.message ? err.message : 'Unknown error'), 'error');
-            return false;
-          } finally {
-            this.pinDomainSubmitting = false;
-            this._refreshIcons();
-          }
-        }`;
+${getDomainsClientDossierPinningMembers()}`;
 }

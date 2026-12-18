@@ -164,7 +164,7 @@ export function visualAnnotationHasTagGinSql(sql, rawTag, colExpr = 'ump.visual_
  * PostgreSQL set-returning table expression extracting raw string / object-`name`
  * annotation terms with ZERO HTML entity pre-decoding while ignoring non-string JSONB primitives.
  */
-export function RAW_JSONB_ANNOTATION_TERMS_SQL(colExpr = 'ump.visual_annotations') {
+function RAW_JSONB_ANNOTATION_TERMS_SQL(colExpr = 'ump.visual_annotations') {
   const col = assertSafeSqlColumn(colExpr);
   return `(SELECT CASE WHEN jsonb_typeof(elem) = 'string' THEN elem #>> '{}' WHEN jsonb_typeof(elem) = 'object' AND jsonb_typeof(elem->'name') = 'string' THEN elem->>'name' ELSE NULL END AS term FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${col}) = 'array' THEN ${col} ELSE '[]'::jsonb END) AS elem)`;
 }

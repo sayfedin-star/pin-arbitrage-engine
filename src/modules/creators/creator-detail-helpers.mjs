@@ -7,6 +7,7 @@
  */
 
 import { toNullableInt } from '../../lib/validators.mjs';
+import { parseJsonObject } from '../../utils.mjs';
 import {
   PINTEREST_CEILING_VALUE,
   isPinterestClampSentinel,
@@ -74,9 +75,7 @@ export function buildCreatorDetailResponse({
 
   const boards = formatDetailBoards(rawBoards, effectiveFullSweep);
 
-  let profileMeta = profile.metadata;
-  if (typeof profileMeta === 'string') { try { profileMeta = JSON.parse(profileMeta); } catch (_) { profileMeta = {}; } }
-  const safeProfileMeta = sanitizeCreatorMetaObj(profileMeta);
+  const safeProfileMeta = sanitizeCreatorMetaObj(parseJsonObject(profile.metadata, { fallback: {} }));
   const summary = computeCreatorDetailSummary({ profile, profileMeta: safeProfileMeta, boards, snapshots, aggStats });
   const decodedWebsiteUrl = sanitizeCreatorWebsiteUrl(profile.website_url);
 
@@ -87,10 +86,7 @@ export function buildCreatorDetailResponse({
   const primaryVerifiedDomain = verifiedInfo?.primaryVerifiedDomain || null;
   const bioDomain = verifiedInfo?.bioDomain || (decodedWebsiteUrl ? decodedWebsiteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase().replace(/^www\./, '') : null);
   const profStatusCol = String(profile.profile_status || '').trim().toLowerCase();
-  const isRemoved404 = Boolean(
-    profStatusCol === 'removed_404' ||
-    profile.activity_status === 'removed_404'
-  );
+  const isRemoved404 = profStatusCol === 'removed_404';
   const isPersonalAccount = Boolean(
     !isRemoved404 && (
       profStatusCol === 'personal' ||

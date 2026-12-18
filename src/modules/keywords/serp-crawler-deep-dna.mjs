@@ -13,6 +13,7 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence-titles.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import {
   isStage1AnnotationCheckSatisfied,
@@ -21,8 +22,8 @@ import {
 
 const DEEP_DNA_METADATA_KEYS = [
   'seo_title', 'seo_description', 'canonical_pin_id', 'canonical_pin_url', 'seo_canonical_url',
-  'aggregated_pin_data_id', 'board_order_modified_at', 'board_url', 'board_cover_url', 'board_thumbnail_url',
-  'image_signature', 'image_dimensions', 'rich_metadata', 'article_published_at', 'golden_set_interest'
+  'aggregated_pin_data_id', 'board_order_modified_at', 'board_cover_url', 'board_thumbnail_url',
+  'image_dimensions', 'rich_metadata', 'article_published_at', 'golden_set_interest'
 ];
 
 export async function enrichSerpPinsDeepDna({
@@ -82,14 +83,15 @@ export async function enrichSerpPinsDeepDna({
         p.is_repin = cached.is_repin;
         p.has_explicit_repin_flag = Boolean(cached.root_age_verified === true || cached.is_repin === true);
       }
-      if (cached.root_pin_id) p.root_pin_id = cached.root_pin_id;
+      if (cached.root_pin_id) {
+        const safeRoot = resolveNonSelfRootPinId(cached.root_pin_id, pid);
+        if (safeRoot) p.root_pin_id = safeRoot;
+      }
       if (typeof cached.root_age_verified === 'boolean') p.root_age_verified = cached.root_age_verified;
       if (p.metadata) {
         p.metadata.is_deep_hydrated = true;
         if (cached.metadata?.deep_dna_checked_at) p.metadata.deep_dna_checked_at = cached.metadata.deep_dna_checked_at;
         if (cached.metadata?.empty_annotation_retried_at) p.metadata.empty_annotation_retried_at = cached.metadata.empty_annotation_retried_at;
-        if (typeof cached.is_repin === 'boolean') p.metadata.is_repin = cached.is_repin;
-        if (cached.root_pin_id) p.metadata.root_pin_id = cached.root_pin_id;
         if (typeof cached.root_age_verified === 'boolean') p.metadata.root_age_verified = cached.root_age_verified;
         const retainedOfficial = extractDomainOfficialUser(p) || extractDomainOfficialUser(cached);
         if (retainedOfficial) {
@@ -192,8 +194,9 @@ export async function enrichSerpPinsDeepDna({
       if (scraped.created_at_pinterest || scraped.created_at) p.created_at_pinterest = scraped.created_at_pinterest || scraped.created_at;
       if (scraped.method || scraped.creation_method) {
         p.creation_method = scraped.method || scraped.creation_method;
-        if (p.metadata) p.metadata.creation_method = p.creation_method;
       }
+      if (scraped.board_url && !p.board_url) p.board_url = scraped.board_url;
+      if (scraped.image_signature && !p.image_signature) p.image_signature = scraped.image_signature;
       if (scraped.dominant_color) p.dominant_color = scraped.dominant_color;
       if (Array.isArray(scraped.visual_annotations) && scraped.visual_annotations.length > 0) {
         p.visual_annotations = sanitizeVisualAnnotations(scraped.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
@@ -202,7 +205,10 @@ export async function enrichSerpPinsDeepDna({
         p.is_repin = scraped.is_repin;
         p.has_explicit_repin_flag = scraped.has_explicit_repin_flag ?? true;
       }
-      if (scraped.root_pin_id) p.root_pin_id = scraped.root_pin_id;
+      if (scraped.root_pin_id) {
+        const safeRoot = resolveNonSelfRootPinId(scraped.root_pin_id, p.pin_id);
+        if (safeRoot) p.root_pin_id = safeRoot;
+      }
       if (typeof scraped.root_age_verified === 'boolean') p.root_age_verified = scraped.root_age_verified;
       if (scraped.origin_pinner) {
         p.origin_pinner = scraped.origin_pinner;
@@ -211,8 +217,6 @@ export async function enrichSerpPinsDeepDna({
       }
       if (p.metadata) {
         p.metadata.is_deep_hydrated = true;
-        if (typeof scraped.is_repin === 'boolean') p.metadata.is_repin = scraped.is_repin;
-        if (scraped.root_pin_id) p.metadata.root_pin_id = scraped.root_pin_id;
         if (typeof scraped.root_age_verified === 'boolean') p.metadata.root_age_verified = scraped.root_age_verified;
         if (scraped.origin_pinner) {
           p.metadata.origin_pinner = scraped.origin_pinner;

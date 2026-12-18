@@ -8,7 +8,8 @@
 import { CircuitBreakerOpenError } from '../core/pinterest/client.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { resolveGitHubAuth } from '../http/github-workflow.mjs';
-import { createHttpError, jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
+import { createHttpError, jsonResponse, invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
+import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { isNewbornFolderPaused } from '../lib/sql-guards.mjs';
 import {
   assertFolderInWorkspace,
@@ -22,6 +23,7 @@ import {
   collectAliasValues,
   hasOwn,
   isPlainObj,
+  resolveEffectiveWorkspaceId,
   resolveExplicitStrictId,
   safeNum,
   sendRateLimitedResponse
@@ -303,7 +305,7 @@ export function parseDeleteNewbornRunsTarget(body, searchParams) {
   return singleRunId !== null ? { mode: 'single', folderId, runId: singleRunId } : { mode: 'clear_empty', folderId };
 }
 
-export async function assertNewbornFolderEnabled(sql, folderId, workspaceId) {
+async function assertNewbornFolderEnabled(sql, folderId, workspaceId) {
   if (!hasNonEmptyIdParam(folderId)) return null;
   const fid = parseStrictPositiveInt(folderId);
   if (fid === null) throw createHttpError(400, 'Valid positive integer folder_id is required.', { code: 'BAD_REQUEST' });
@@ -399,4 +401,13 @@ export async function validateNewbornQueryOwnership(sql, searchParams, workspace
   if (fErr) return fErr;
   const rErr = await checkKeys(['run_id', 'runId'], 'run_id', assertRunInWorkspace, 'Newborn run not found in current workspace.');
   return rErr || { ok: true };
+}
+
+export async function bustNewbornMutationCaches(
+  workspaceId,
+  { folderId = null, scopes = ['folders', 'newborn'], edgePrefixes = ['newborn', 'folders'] } = {}
+) {
+  const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
+  invalidateWorkspaceCaches(effectiveWid, { ...(folderId ? { folderId } : {}), scopes });
+  await invalidateWorkspaceEdgeCache(effectiveWid, ...edgePrefixes).catch(() => {});
 }

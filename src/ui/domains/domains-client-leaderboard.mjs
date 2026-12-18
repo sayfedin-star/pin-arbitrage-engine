@@ -22,7 +22,7 @@ export function getDomainsClientLeaderboardMembers() {
           const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
           if (bootFolders !== null) {
             applyFolders(bootFolders);
-            return;
+            if (!boot?.partial) return;
           }
           try {
             const res = await (window.safeApiFetch || fetch)('/api/folders?lite=true');

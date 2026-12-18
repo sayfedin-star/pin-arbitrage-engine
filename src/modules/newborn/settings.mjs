@@ -25,9 +25,9 @@ import {
   DEFAULT_NEWBORN_SETTINGS,
   cleanNullablePositiveInt,
   cleanIsoOrNull,
-  normalizeNewbornSettings,
-  evaluateAutomationSchedule
+  normalizeNewbornSettings
 } from './settings-defaults.mjs';
+import { evaluateAutomationSchedule } from './settings-schedule.mjs';
 
 export {
   SURFACES_CATALOG,

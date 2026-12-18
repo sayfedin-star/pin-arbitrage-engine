@@ -10,7 +10,7 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { crawlKeywordSERP } from './serp-crawler.mjs';
-import { runNewbornDiscovery } from '../newborn/orchestrator.mjs';
+import { runNewbornDiscovery } from '../newborn/harvester.mjs';
 import { createFleetBackedNewbornRun } from '../newborn/run-queue-fleet.mjs';
 import { validateNewbornPreflightSurfaces } from '../newborn/rehunt-scheduler.mjs';
 import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';

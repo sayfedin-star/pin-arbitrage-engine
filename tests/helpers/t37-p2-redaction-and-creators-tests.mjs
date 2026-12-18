@@ -31,7 +31,7 @@ import {
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
 import { fetchPinterestTrends } from '../../src/modules/keywords/trends-service.mjs';
 import { fetchPinterestTrendsPopularPins } from '../../src/modules/keywords/trends-popular-pins.mjs';
-import { runStage0KeywordExpansions } from '../../scripts/lib/keyword-fleet-expansion.mjs';
+import { runStage1ExpansionSlice } from '../../scripts/lib/keyword-fleet-expansion.mjs';
 import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 
 const SECRET_DSN = 'postgres://pae:TopSecretP2Pass88@db.internal:5432/pae';
@@ -390,7 +390,7 @@ export async function runRedactionAndTrendsClosureTests() {
         }
         return new Response(JSON.stringify({ resource_response: { data: {} } }), { status: 404 });
       },
-      () => runStage0KeywordExpansions(stage0FailSql, { keywords: [{ id: 1, keyword: 'cozy soup' }], workspaceId: 1, force: true })
+      () => runStage1ExpansionSlice(stage0FailSql, { expansionKeywords: [{ id: 1, keyword: 'cozy soup' }], workspaceId: 1, force: true })
     )
   );
   assert.ok(stage0Res.errors.length >= 1, 'Expected Stage-0 expansion error entry');

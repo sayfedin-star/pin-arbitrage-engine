@@ -174,7 +174,7 @@ export function renderCreatorsProfileOverview() {
                 <div>
                   <div class="flex items-center justify-between mb-4">
                     <h2 class="pae-th">Account Horizon</h2>
-                    <span class="pae-badge pae-num rounded-md text-[10px] font-semibold" x-text="(activeCreatorBoards.length || activeCreator.total_boards || 0) + ' boards'"></span>
+                    <span class="pae-badge pae-num rounded-md text-[10px] font-semibold" x-text="formatNumber(activeCreatorBoards.length > 0 ? activeCreatorBoards.length : activeCreator.total_boards) + ' boards'"></span>
                   </div>
                   <div class="space-y-3 text-xs">
                     <div class="flex items-center justify-between border-b pae-border pb-2.5">

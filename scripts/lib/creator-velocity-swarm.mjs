@@ -123,6 +123,7 @@ export async function runSingleAccountSwarm(
       console.log(`[*] [Phase 1: Worker 0] Announced boards_ready for parallel board swarm (token: ${runToken}).`);
     } catch (readyErr) {
       boardsReadyAnnounced = false;
+      if (isFatalPgSqlError(readyErr)) throw readyErr;
       console.error('[Phase 1] Failed to announce boards_ready metadata:', redactSecrets(readyErr?.message || String(readyErr)));
     }
   };
@@ -130,6 +131,7 @@ export async function runSingleAccountSwarm(
   if (workerIndex === 0) {
     console.log(`\n[*] [Phase 1: Worker 0] Zero-cookie profile, board list, and feed sync for ${creatorLabel} (token: ${runToken})...`);
     await updateCreatorPhase1Metadata(targetSql, targetId, 'crawling_phase1', runToken).catch((metaErr) => {
+      if (isFatalPgSqlError(metaErr)) throw metaErr;
       console.warn('[Phase 1] crawling_phase1 metadata warning:', redactSecrets(metaErr?.message || String(metaErr)));
     });
 
@@ -147,6 +149,7 @@ export async function runSingleAccountSwarm(
               () => updateCreatorPhase1Metadata(targetSql, targetId, 'unlinked', runToken),
               { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 }
             ).catch((uErr) => {
+              if (isFatalPgSqlError(uErr)) throw uErr;
               console.warn('[Phase 1] Failed to announce unlinked terminal barrier status:', redactSecrets(uErr?.message || String(uErr)));
             });
             console.log(`[*] [Phase 1: Worker 0] Unlinked dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator ${creatorLabel} for workspace ${resolvedWid ?? workspaceIdInput ?? 'unknown'}; stamped terminal 'unlinked' barrier (token: ${runToken}).`);
@@ -156,6 +159,7 @@ export async function runSingleAccountSwarm(
           return;
         }
       } catch (err) {
+        if (isFatalPgSqlError(err)) throw err;
         console.warn('[Phase 1] Profile sync warning:', redactSecrets(redactText(err?.message || String(err), { handles: [targetAccount], env })));
       }
 
@@ -163,6 +167,7 @@ export async function runSingleAccountSwarm(
         try {
           await syncCompetitorBoardsFn(targetSql, targetId, targetAccount, '');
         } catch (err) {
+          if (isFatalPgSqlError(err)) throw err;
           console.warn('[Phase 1] Boards sync warning:', redactSecrets(redactText(err?.message || String(err), { handles: [targetAccount], env })));
         }
 
@@ -180,6 +185,7 @@ export async function runSingleAccountSwarm(
               workspaceId: resolvedWid
             });
           } catch (err) {
+            if (isFatalPgSqlError(err)) throw err;
             console.warn('[Phase 1] Pins discovery warning:', redactSecrets(redactText(err?.message || String(err), { handles: [targetAccount], env })));
           }
         }
@@ -210,6 +216,7 @@ export async function runSingleAccountSwarm(
           FROM competitor_profiles WHERE id = ${targetId};
         `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
       } catch (pollErr) {
+        if (isFatalPgSqlError(pollErr)) throw pollErr;
         console.warn(`[Phase 1] Transient barrier poll warning: ${redactSecrets(redactText(pollErr?.message || String(pollErr), { handles: [targetAccount], env }))}`);
         await sleep(pollDelayMs);
         continue;
@@ -264,7 +271,7 @@ export async function runSingleAccountSwarm(
       console.log(`[*] [Phase 1B: Worker ${workerIndex + 1}/${workerTotal}] Assigned ${myBoards.length}/${candidateBoards.length} board(s) for zero-cookie parallel board swarm.`);
 
       const boardSem = new Semaphore(4);
-      await Promise.allSettled(myBoards.map((b) => boardSem.run(async () => {
+      const boardSettled = await Promise.allSettled(myBoards.map((b) => boardSem.run(async () => {
         if (signal?.aborted) return;
         try {
           await syncCompetitorBoardPinsFn(targetSql, targetId, targetAccount, b, {
@@ -274,10 +281,14 @@ export async function runSingleAccountSwarm(
             workspaceId: resolvedWid
           });
         } catch (bErr) {
+          if (isFatalPgSqlError(bErr)) throw bErr;
           console.warn(`[Phase 1B] Board #${b?.board_id || 'unknown'} crawl warning:`, redactSecrets(redactText(bErr?.message || String(bErr), { handles: [targetAccount], env })));
         }
       })));
+      const fatalBoard = boardSettled.find((s) => s.status === 'rejected' && isFatalPgSqlError(s.reason));
+      if (fatalBoard) throw fatalBoard.reason;
     } catch (bQueryErr) {
+      if (isFatalPgSqlError(bQueryErr)) throw bQueryErr;
       if (hasTargetBoards) matchedBoardIds = [];
       console.warn('[Phase 1B] Boards query warning:', redactSecrets(redactText(bQueryErr?.message || String(bQueryErr), { handles: [targetAccount], env })));
     }
@@ -285,6 +296,7 @@ export async function runSingleAccountSwarm(
 
   if (workerIndex === 0) {
     await targetSql`UPDATE competitor_profiles SET updated_at = NOW() WHERE id = ${targetId};`.catch((updErr) => {
+      if (isFatalPgSqlError(updErr)) throw updErr;
       console.warn('[Phase 1B] competitor_profiles updated_at warning:', redactSecrets(updErr?.message || String(updErr)));
     });
     if (!isPulseOnly && !hasTargetBoards && !wasPruned && !signal?.aborted) {
@@ -293,6 +305,7 @@ export async function runSingleAccountSwarm(
         workspaceId: workspaceIdInput,
         forceStamp: true
       }).catch((stampErr) => {
+        if (isFatalPgSqlError(stampErr)) throw stampErr;
         console.warn('[Phase 1B] watchlist sweep timestamp warning:', redactSecrets(stampErr?.message || String(stampErr)));
       });
     }

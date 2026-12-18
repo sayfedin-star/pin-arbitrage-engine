@@ -1,11 +1,13 @@
 /**
  * src/ui/watchlist/watchlist-client-app.mjs
  *
- * V6 Calm Slate Alpine.js client controller assembler for `/watchlist` (`< 460 LOC`).
- * Composes single-item actions (`./watchlist-client-actions.mjs`) and bulk/selection
- * operations (`./watchlist-client-bulk.mjs`) into the single `watchlist` client asset bundle.
+ * V6 Calm Slate Alpine.js client controller assembler for `/watchlist` (`< 420 LOC`).
+ * Composes computed getters (`./watchlist-client-computed.mjs`), single-item actions
+ * (`./watchlist-client-actions.mjs`), and bulk/selection operations (`./watchlist-client-bulk.mjs`)
+ * into the single `watchlist` client asset bundle.
  */
 
+import { getWatchlistClientComputedJs } from './watchlist-client-computed.mjs';
 import { getWatchlistClientActionsJs } from './watchlist-client-actions.mjs';
 import { getWatchlistClientBulkJs } from './watchlist-client-bulk.mjs';
 
@@ -41,7 +43,6 @@ window.watchlistApp = function watchlistApp() {
 
     items: [],
     counts: { all: 0, creator: 0, domain: 0, pin: 0 },
-    watchedDomains: [],
     searchQuery: '',
 
     creatorSegment: 'all',
@@ -242,19 +243,6 @@ window.watchlistApp = function watchlistApp() {
       return Number.isFinite(n) ? Math.round(n) : null;
     },
 
-    formatNextSweep(item) {
-      if (!item || item.is_paused || !this.isFullSweep(item)) return '—';
-      const raw = item.next_sweep_at;
-      if (!raw) return 'Scheduled';
-      try {
-        const dt = new Date(raw);
-        if (Number.isNaN(dt.getTime())) return '—';
-        return dt.toISOString().slice(0, 10);
-      } catch (_) {
-        return '—';
-      }
-    },
-
     savedPinVelocity(item) {
       if (!item || item.pin_is_removed_404 === true || (item.pin_status && item.pin_status !== 'live')) return null;
       const raw24 = item.pin_delta_saves_24h;
@@ -303,7 +291,6 @@ window.watchlistApp = function watchlistApp() {
         if (!res.ok || data.success === false) throw new Error(data.error || data.message || ('HTTP ' + res.status));
         this.items = Array.isArray(data.items) ? data.items : [];
         this.counts = data.counts || { all: this.items.length, creator: 0, domain: 0, pin: 0 };
-        this.watchedDomains = Array.isArray(data.watched_domains) ? data.watched_domains : [];
         this.pruneStaleSelections();
       } catch (err) {
         this.errorMessage = err.message || 'Failed to load workspace watchlist.';
@@ -312,134 +299,7 @@ window.watchlistApp = function watchlistApp() {
         this.refreshIcons();
       }
     },
-
-    get creatorSegmentCounts() {
-      const creators = (this.items || []).filter((it) => it && it.entity_type === 'creator');
-      return {
-        all: creators.length,
-        watched_domains: creators.filter((it) => Array.isArray(it.linked_watched_domains) && it.linked_watched_domains.length > 0).length,
-        metrics_only: creators.filter((it) => !this.isFullSweep(it)).length,
-        full_sweep: creators.filter((it) => this.isFullSweep(it)).length,
-        paused: creators.filter((it) => Boolean(it.is_paused)).length
-      };
-    },
-
-    get availableCreatorTags() {
-      const countsMap = {};
-      for (const it of (this.items || [])) {
-        if (!it || it.entity_type !== 'creator') continue;
-        for (const t of this.getItemTags(it)) {
-          countsMap[t] = (countsMap[t] || 0) + 1;
-        }
-      }
-      return Object.keys(countsMap).sort().map((tag) => ({ tag, count: countsMap[tag] }));
-    },
-
-    get allSelectedCreatorsPaused() {
-      const ids = new Set(this.selectedCreatorIds.map((x) => String(x)));
-      if (ids.size === 0) return false;
-      const selected = (this.items || []).filter((it) => it && it.entity_type === 'creator' && ids.has(String(it.id)));
-      return selected.length > 0 && selected.every((it) => Boolean(it.is_paused));
-    },
-
-    get filteredCreators() {
-      const q = String(this.searchQuery || '').trim().toLowerCase();
-      const qNoAt = q.replace(/^@+/, '');
-      const qNoHash = q.replace(/^#+/, '');
-      const seg = this.creatorSegment || 'all';
-      const act = this.creatorActivityFilter || 'all';
-      const tagFilter = this.creatorTagFilter || 'all';
-
-      const list = (this.items || []).filter((item) => {
-        if (!item || item.entity_type !== 'creator') return false;
-        if (seg === 'watched_domains' && !(Array.isArray(item.linked_watched_domains) && item.linked_watched_domains.length > 0)) return false;
-        if (seg === 'metrics_only' && this.isFullSweep(item)) return false;
-        if (seg === 'full_sweep' && !this.isFullSweep(item)) return false;
-        if (seg === 'paused' && !item.is_paused) return false;
-        if (act !== 'all' && String(item.creator_activity_bucket || 'unknown') !== act) return false;
-        const itemTags = this.getItemTags(item);
-        if (tagFilter !== 'all' && !itemTags.includes(tagFilter)) return false;
-        if (!q) return true;
-        const handle = String(item.entity_key || '').toLowerCase();
-        const label = String(item.creator_display_name || item.display_label || '').toLowerCase();
-        const notes = String(item.notes || '').toLowerCase();
-        const linked = Array.isArray(item.linked_watched_domains) ? item.linked_watched_domains.join(' ').toLowerCase() : '';
-        const verified = String(item.creator_verified_domain || '').toLowerCase();
-        return handle.includes(qNoAt)
-          || ('@' + handle).includes(q)
-          || label.includes(q)
-          || notes.includes(q)
-          || linked.includes(q)
-          || verified.includes(q)
-          || itemTags.some((t) => t.includes(qNoHash) || ('#' + t).includes(q));
-      });
-
-      const col = this.creatorSortBy || 'monthly_reach';
-      const dir = this.creatorSortDir === 'asc' ? 1 : -1;
-      const metricVal = (it) => {
-        if (col === 'profile_views') return Number(it.creator_profile_views ?? -1);
-        if (col === 'total_pins') return Number(it.creator_total_pins ?? -1);
-        if (col === 'total_boards') return Number(it.creator_total_boards ?? -1);
-        if (col === 'activity') return it.creator_activity_days != null ? Number(it.creator_activity_days) : 999999;
-        return Number(it.creator_monthly_reach ?? -1);
-      };
-      return list.slice().sort((a, b) => {
-        const diff = metricVal(a) - metricVal(b);
-        if (diff !== 0) return diff * dir;
-        return String(a.entity_key || '').localeCompare(String(b.entity_key || ''));
-      });
-    },
-
-    get creatorTotals() {
-      const list = this.filteredCreators;
-      const totals = {
-        monthly_reach: 0,
-        delta_reach_24h: 0,
-        profile_views: 0,
-        delta_views_24h: 0,
-        total_pins: 0,
-        total_boards: 0,
-        active_7d_count: 0
-      };
-      for (const it of list) {
-        const reach = Number(it.creator_monthly_reach);
-        if (Number.isFinite(reach) && reach > 0) totals.monthly_reach += (reach === 10000001 ? 10000000 : reach);
-        const dr = this.creatorGrowth24h(it);
-        if (dr !== null) totals.delta_reach_24h += dr;
-        const views = Number(it.creator_profile_views);
-        if (Number.isFinite(views) && views > 0) totals.profile_views += (views === 10000001 ? 10000000 : views);
-        const dv = it.creator_is_removed_404 === true ? NaN : Number(it.creator_delta_views_24h);
-        if (Number.isFinite(dv)) totals.delta_views_24h += Math.round(dv);
-        const pins = Number(it.creator_total_pins);
-        if (Number.isFinite(pins) && pins > 0) totals.total_pins += pins;
-        const boards = Number(it.creator_total_boards);
-        if (Number.isFinite(boards) && boards > 0) totals.total_boards += boards;
-        if (it.creator_activity_bucket === 'active_7d') totals.active_7d_count += 1;
-      }
-      return totals;
-    },
-
-    get filteredDomains() {
-      const q = String(this.searchQuery || '').trim().toLowerCase();
-      return (this.items || []).filter((item) => {
-        if (!item || item.entity_type !== 'domain') return false;
-        if (!q) return true;
-        return String(item.entity_key || '').toLowerCase().includes(q)
-          || String(item.notes || '').toLowerCase().includes(q)
-          || String(item.domain_ad_network || '').toLowerCase().includes(q);
-      });
-    },
-
-    get filteredPins() {
-      const q = String(this.searchQuery || '').trim().toLowerCase();
-      return (this.items || []).filter((item) => {
-        if (!item || item.entity_type !== 'pin') return false;
-        if (!q) return true;
-        return String(item.entity_key || '').toLowerCase().includes(q)
-          || String(item.pin_title || '').toLowerCase().includes(q)
-          || String(item.pin_domain || '').toLowerCase().includes(q);
-      });
-    },
+${getWatchlistClientComputedJs()},
 ${getWatchlistClientActionsJs()},
 ${getWatchlistClientBulkJs()}
   };

@@ -7,7 +7,7 @@
  */
 
 import { parseJsonObject } from '../../utils.mjs';
-import { folderTrendsCache } from '../../lib/cache-registry.mjs';
+import { trendsCache } from '../../lib/cache-registry.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   normalizeAnnotationTag,
@@ -329,7 +329,8 @@ export function buildSeasonalityWave({ folderKeywords }) {
   for (const kw of folderKeywords) {
     const term = String(kw?.keyword || '').trim().toLowerCase();
     if (!term) continue;
-    const cachedEntry = folderTrendsCache.get(term);
+    const country = String(kw?.country || 'US').trim().toUpperCase() || 'US';
+    const cachedEntry = trendsCache.get(`${term}_${country}`) ?? (country !== 'US' ? trendsCache.get(`${term}_US`) : undefined);
     let trendData = cachedEntry ? (cachedEntry.data || cachedEntry) : null;
     if (!trendData && kw.metadata && typeof kw.metadata === 'object' && !Array.isArray(kw.metadata)) {
       trendData = kw.metadata.trends || kw.metadata.trends_data || kw.metadata.seasonality || kw.metadata.trend_series || null;

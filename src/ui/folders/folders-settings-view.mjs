@@ -85,11 +85,11 @@ export function getFoldersSettingsViewHtml() {
                     </div>
                     <span class="text-xs pae-num font-bold pae-text" x-text="'Top ' + getEffectiveSerpTopN() + ' / keyword'"></span>
                   </div>
-                  <input id="room5-serp-top-n" type="range" min="5" max="100" step="5" x-model.number="folderSettings.serp_top_n" @input="serpTopNInherited = false" class="w-full accent-slate-900 dark:accent-slate-100 cursor-pointer">
+                  <input id="room5-serp-top-n" type="range" min="5" max="50" step="5" x-model.number="folderSettings.serp_top_n" @input="serpTopNInherited = false" class="w-full accent-slate-900 dark:accent-slate-100 cursor-pointer">
                   <div class="flex justify-between text-[10px] pae-muted pae-num">
                     <span>Top 5</span>
                     <span x-text="'Workspace Default: Top ' + (workspaceSettingsDefaults.default_serp_top_n || 25)"></span>
-                    <span>Top 100</span>
+                    <span>Top 50</span>
                   </div>
                 </div>
 
@@ -210,7 +210,7 @@ export function getFoldersSettingsViewHtml() {
                     </div>
                     <span class="px-2 py-0.5 rounded text-[10px] pae-num font-semibold border" :class="getEffectiveTaxonomyScopeIncludeRelated() ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'" x-text="getEffectiveTaxonomyScopeIncludeRelated() ? 'Effective: ON' : 'Effective: OFF'"></span>
                   </div>
-                  <p class="text-[11px] pae-muted">Include Related Pin Graph discoveries in campaign pin membership and visual taxonomy rollups.</p>
+                  <p class="text-[11px] pae-muted">Governs Visual Taxonomy coverage ONLY (Category Capsules, Hierarchy Tree, Top Interests, and Pairs &amp; Triplets). Does not alter Campaign Overview pin membership.</p>
                   <div role="radiogroup" aria-labelledby="room5-scope-related-label" class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border pae-border">
                     <button type="button" role="radio" :aria-checked="folderSettings.taxonomy_scope_include_related_mode === 'inherit' ? 'true' : 'false'" @click="setTaxonomyScopeIncludeRelatedMode('inherit')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.taxonomy_scope_include_related_mode === 'inherit')" x-text="'Inherit (' + (workspaceSettingsDefaults.taxonomy_scope_include_related !== false ? 'ON' : 'OFF') + ')'"></button>
                     <button type="button" role="radio" :aria-checked="folderSettings.taxonomy_scope_include_related_mode === 'on' ? 'true' : 'false'" @click="setTaxonomyScopeIncludeRelatedMode('on')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.taxonomy_scope_include_related_mode === 'on')">Force ON</button>
@@ -226,32 +226,26 @@ export function getFoldersSettingsViewHtml() {
 
               <div class="p-4 pae-panel space-y-3">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs font-semibold pae-text">Prune Low-Traction Pins</span>
-                  <span class="text-[10px] font-mono pae-muted">Preserves unhydrated pins</span>
+                  <span class="text-xs font-semibold pae-text">Prune Low-Velocity Non-Active Pins</span>
+                  <span class="text-[10px] font-mono pae-muted">Preserves Active SERP</span>
                 </div>
-                <p class="text-[11px] pae-muted">Dry-run preview before removing stale pins from this campaign.</p>
+                <p class="text-[11px] pae-muted">Excludes Active SERP pins and pins without tracked daily velocity. Run dry-run preview before pruning.</p>
 
                 <div>
                   <label for="room5-prune-scope" class="text-[10px] uppercase font-mono pae-muted">Target Scope</label>
                   <select id="room5-prune-scope" x-model="pruneForm.scope" @change="invalidatePrunePreview()" class="pae-input w-full mt-1 px-2.5 py-1.5 rounded-lg font-mono cursor-pointer">
                     <option value="displaced">Displaced Vault Pins</option>
-                    <option value="all">All Cluster Pins (Active + Vault)</option>
-                    <option value="active">Active SERP Only</option>
+                    <option value="newborn">Newborn Discovery Pins</option>
+                    <option value="related">Related Graph Pins</option>
+                    <option value="all_non_active">All Non-Active Surfaces</option>
                   </select>
                 </div>
 
                 <div class="grid grid-cols-2 gap-2.5 text-xs">
-                  <div><label for="room5-prune-min-age" class="text-[10px] uppercase font-mono pae-muted">Min Pin Age (&gt;= 30d)</label><input id="room5-prune-min-age" type="number" x-model="pruneForm.min_pin_age_days" @input="invalidatePrunePreview()" min="30" placeholder="30" class="${PRUNE_NUM}"></div>
-                  <div><label for="room5-prune-max-saves" class="text-[10px] uppercase font-mono pae-muted">Max Saves</label><input id="room5-prune-max-saves" type="number" x-model="pruneForm.max_saves" @input="invalidatePrunePreview()" min="0" placeholder="5" class="${PRUNE_NUM}"></div>
-                  <div><label for="room5-prune-min-folder-age" class="text-[10px] uppercase font-mono pae-muted">Min Days in Campaign</label><input id="room5-prune-min-folder-age" type="number" x-model="pruneForm.min_folder_age_days" @input="invalidatePrunePreview()" min="0" placeholder="Any" class="${PRUNE_NUM}"></div>
-                  <div><label for="room5-prune-max-repins" class="text-[10px] uppercase font-mono pae-muted">Max Repins</label><input id="room5-prune-max-repins" type="number" x-model="pruneForm.max_repins" @input="invalidatePrunePreview()" min="0" placeholder="Any" class="${PRUNE_NUM}"></div>
-                  <div class="col-span-2"><label for="room5-prune-max-velocity" class="text-[10px] uppercase font-mono pae-muted">Max Daily Velocity (saves/day)</label><input id="room5-prune-max-velocity" type="number" x-model="pruneForm.max_daily_velocity" @input="invalidatePrunePreview()" min="0" step="0.5" placeholder="0" class="${PRUNE_NUM}"></div>
+                  <div><label for="room5-prune-min-days-tracked" class="text-[10px] uppercase font-mono pae-muted">Min Days Tracked</label><input id="room5-prune-min-days-tracked" type="number" x-model="pruneForm.min_days_tracked" @input="invalidatePrunePreview()" min="0" placeholder="3" class="${PRUNE_NUM}"></div>
+                  <div><label for="room5-prune-max-daily-velocity" class="text-[10px] uppercase font-mono pae-muted">Max Daily Velocity (saves/day)</label><input id="room5-prune-max-daily-velocity" type="number" x-model="pruneForm.max_daily_save_velocity" @input="invalidatePrunePreview()" min="0" step="0.5" placeholder="0" class="${PRUNE_NUM}"></div>
+                  <div class="col-span-2"><label for="room5-prune-min-age" class="text-[10px] uppercase font-mono pae-muted">Min Pin Age (&gt;= 30d)</label><input id="room5-prune-min-age" type="number" x-model="pruneForm.min_pin_age_days" @input="invalidatePrunePreview()" min="30" placeholder="30" class="${PRUNE_NUM}"></div>
                 </div>
-
-                <label for="room5-prune-skip-rising" class="flex items-center justify-between text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-0.5">
-                  <span>Skip pins with 24h velocity &gt; 0</span>
-                  <input id="room5-prune-skip-rising" type="checkbox" x-model="pruneForm.skip_rising_velocity" @change="invalidatePrunePreview()" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-400">
-                </label>
 
                 <template x-if="(activeFolder?.items || []).length > 0">
                   <div class="space-y-1.5 pt-1">
@@ -275,12 +269,12 @@ export function getFoldersSettingsViewHtml() {
                     </div>
                     <div class="flex items-center justify-between gap-1">
                       <span>Daily Pidgets saved:</span>
-                      <span class="font-bold tabular-nums text-emerald-700 dark:text-emerald-400" x-text="formatNumber(prunePreviewResult?.daily_pidgets_calls_saved ?? prunePreviewResult?.pins_affected ?? prunePreviewResult?.candidates_count ?? 0) + '/d'"></span>
+                      <span class="font-bold tabular-nums text-emerald-700 dark:text-emerald-400" x-text="formatNumber(prunePreviewResult?.daily_pidgets_calls_saved ?? Math.ceil((prunePreviewResult?.pins_affected ?? prunePreviewResult?.candidates_count ?? 0) / 50)) + '/d'"></span>
                     </div>
                   </div>
                   <template x-if="(prunePreviewResult?.sample_pins || []).length > 0">
                     <div class="border-t pae-border pt-2 max-h-36 overflow-y-auto space-y-1 text-[11px]">
-                      <template x-for="sp in (prunePreviewResult?.sample_pins || []).slice(0, 15)" :key="sp.keyword_id + ':' + sp.pin_id">
+                      <template x-for="sp in (prunePreviewResult?.sample_pins || []).slice(0, 15)" :key="(sp.keyword_id || 'kw') + ':' + sp.pin_id">
                         <div class="flex items-center justify-between gap-2 py-0.5">
                           <a :href="pinHref(sp.pin_id)" class="truncate pae-text hover:underline font-sans" x-text="decodeText(sp.title || ('Pin #' + sp.pin_id))"></a>
                           <span class="shrink-0 tabular-nums text-[10px] pae-muted" x-text="(sp.save_count ?? '—') + 's · ' + (sp.repin_count ?? '—') + 'r'"></span>

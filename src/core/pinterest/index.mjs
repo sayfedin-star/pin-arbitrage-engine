@@ -16,8 +16,6 @@ export {
   globalPidgetsCircuitBreaker,
   globalTrendsCircuitBreaker,
   globalPinterestApiCircuitBreaker,
-  resolvePinterestCircuitBreaker,
-  resolveDispatcherAndFetch,
   setDefaultDispatcher,
   pinterestFetch,
   pinterestRequestJson
@@ -29,13 +27,10 @@ export {
 } from './pin-ssr-tree.mjs';
 
 export {
-  AimdConcurrencyController,
   globalPinterestAimdController
 } from './aimd-controller.mjs';
 
 export {
-  canonicalizeArticleUrlForCount,
-  fetchUrlGlobalSaves,
   resolvePinterestShortlink
 } from './urls.mjs';
 
@@ -43,10 +38,8 @@ export {
   PINTEREST_CEILING_VALUE,
   normalizeCeilingMetric,
   sanitizeCeilingDelta,
-  sanitizeStoredCeilingDelta,
   sanitizeDestinationUrl,
   extractCanonicalNumericPinId,
-  extractPinFromHtml,
   fetchPinFromPinResource,
   fetchPinsBatchFromPidgets,
   fetchPinHybrid,

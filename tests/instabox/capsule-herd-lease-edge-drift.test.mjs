@@ -26,25 +26,25 @@ import wakeShieldWorker, {
 } from '../../workers/wake-shield/src/index.mjs';
 import {
   buildCiWakeIdempotencyKey,
-  isValidLeaseId,
-  normalizeLeaseId as normalizeLeaseIdHttp,
+  normalizeLeaseId,
   parseCliArgs,
   parseOptionalShardIndex,
   redactCapsuleSecrets
 } from '../../scripts/instabox/http-client.mjs';
 import {
-  WAKE_SHIELD_REV_HEADER as CAPSULE_REV_HEADER,
   WAKE_SHIELD_PROTOCOL_REV as CAPSULE_PROTOCOL_REV,
   computeShardJitterMs,
   probeOriginHttpHealth,
   probeWakeShieldRevision
 } from '../../scripts/instabox/probes.mjs';
 import {
-  acquireActivityLease,
   acquireLeaseBestEffort,
-  normalizeLeaseId as normalizeLeaseIdLease,
   recoverMachine
 } from '../../scripts/instabox/lease.mjs';
+
+const CAPSULE_REV_HEADER = 'x-pae-wake-shield-rev';
+const STRICT_LEASE_ID_RE = /^[a-zA-Z0-9_](?:[a-zA-Z0-9_]|-(?=[a-zA-Z0-9_]))*$/;
+const isStrictLeaseId = (raw) => typeof raw === 'string' && raw.length >= 1 && raw.length <= 64 && STRICT_LEASE_ID_RE.test(raw);
 import { deployToInstaBox, verifyInstaBoxLiveReadOnly } from '../../scripts/instabox/deploy-and-verify.mjs';
 import { runInstaboxCli } from '../../scripts/instabox/cli.mjs';
 import { withMockedGlobalFetch } from '../helpers/mock-harness.mjs';
@@ -187,18 +187,16 @@ describe('InstaBox Capsule — 20-Shard Herd Taming, OpenAPI 3.1 Lease & Edge Wa
   });
 
   it('2. enforces strict OpenAPI 3.1 { ttlSeconds } PUT body, lightweight acquire-lease CLI, collision-free normalization & empty githubRunId parity', async () => {
-    assert.strictEqual(normalizeLeaseIdLease, normalizeLeaseIdHttp);
-
     // (a) Collision-free 1..64 normalization across punctuation/hyphen variants + 100% idempotency
     const variants = ['job/a', 'job:a', 'job--a', 'job a', '-job-a-', 'job!a', 'job[a]'];
-    const normalized = variants.map((v) => normalizeLeaseIdLease(v));
+    const normalized = variants.map((v) => normalizeLeaseId(v));
     assert.equal(new Set(normalized).size, variants.length, `Collision detected: ${JSON.stringify(normalized)}`);
     for (let i = 0; i < variants.length; i++) {
-      assert.equal(isValidLeaseId(normalized[i]), true);
-      assert.equal(normalizeLeaseIdLease(variants[i]), normalized[i]);
-      assert.equal(normalizeLeaseIdLease(normalized[i]), normalized[i]);
+      assert.equal(isStrictLeaseId(normalized[i]), true);
+      assert.equal(normalizeLeaseId(variants[i]), normalized[i]);
+      assert.equal(normalizeLeaseId(normalized[i]), normalized[i]);
     }
-    assert.equal(normalizeLeaseIdLease('valid_id-123'), 'valid_id-123');
+    assert.equal(normalizeLeaseId('valid_id-123'), 'valid_id-123');
 
     // (b) Aligned empty default githubRunId & shardIndex parsing
     const parsedEmptyRun = parseCliArgs(['acquire-lease', '--label=shard-worker'], {});
@@ -231,13 +229,13 @@ describe('InstaBox Capsule — 20-Shard Herd Taming, OpenAPI 3.1 Lease & Edge Wa
     );
     const okJson = JSON.parse(okOut);
     assert.deepEqual([okCli.exitCode, okJson.ok, okJson.subcommand, okJson.active, okJson.ttlSeconds, okJson.httpStatus], [0, true, 'acquire-lease', true, 1800, 200]);
-    assert.ok(isValidLeaseId(okJson.leaseId) && !okJson.leaseId.includes('-r0-'));
+    assert.ok(isStrictLeaseId(okJson.leaseId) && !okJson.leaseId.includes('-r0-'));
     assert.deepEqual([strictPuts.length, strictPuts[0].bodyObj], [1, { ttlSeconds: 1800 }]);
 
     const directRes = await acquireLeaseBestEffort({
       apiKey: 'ibk_acq', machineId: 'm_acq', leaseId: 'shard/1:run--a', label: 'ignored', ttlSeconds: 99999, fetchImpl: strictFetch
     });
-    assert.deepEqual([directRes.ok, directRes.active, directRes.ttlSeconds, directRes.leaseId], [true, true, 3600, normalizeLeaseIdLease('shard/1:run--a')]);
+    assert.deepEqual([directRes.ok, directRes.active, directRes.ttlSeconds, directRes.leaseId], [true, true, 3600, normalizeLeaseId('shard/1:run--a')]);
     assert.deepEqual(strictPuts[1].bodyObj, { ttlSeconds: 3600 });
 
     // Fail-open cases: strictly 1 PUT (0 retries, 0 GET/exec), exit 0, ok:true, active:false, leaseId:null
@@ -260,7 +258,7 @@ describe('InstaBox Capsule — 20-Shard Herd Taming, OpenAPI 3.1 Lease & Edge Wa
       assert.deepEqual([r.exitCode, calls, p.ok, p.active, p.leaseId], [0, 1, true, false, null], `acquire-lease ${tag}`);
     }
 
-    const acqDirect = await acquireActivityLease({ apiKey: 'ibk_acq', machineId: 'm_acq', label: 'strip-me', ttlSeconds: 30, fetchImpl: strictFetch });
+    const acqDirect = await acquireLeaseBestEffort({ apiKey: 'ibk_acq', machineId: 'm_acq', label: 'strip-me', ttlSeconds: 30, fetchImpl: strictFetch });
     assert.deepEqual([acqDirect.ok, acqDirect.active, acqDirect.ttlSeconds, strictPuts.at(-1).bodyObj], [true, true, 60, { ttlSeconds: 60 }]);
   });
 
@@ -305,7 +303,7 @@ describe('InstaBox Capsule — 20-Shard Herd Taming, OpenAPI 3.1 Lease & Edge Wa
       randomFn: () => 0.5, sleepFn: async (ms) => { leaderSleeps.push(ms); }, fetchImpl: sharedFetch, logger: { log() {}, warn() {} }
     });
     assert.deepEqual([leaderRes.ok, leaderRes.wokeMachine, leaderRes.readinessSource, leaderRes.pgProbeAttempts, leaderRes.leaseAcquired], [true, true, 'origin_http', 0, true]);
-    assert.ok(isValidLeaseId(leaderRes.leaseId) && leaderSleeps[0] >= 0 && leaderSleeps[0] <= 400);
+    assert.ok(isStrictLeaseId(leaderRes.leaseId) && leaderSleeps[0] >= 0 && leaderSleeps[0] <= 400);
     assert.equal(ibEvents.filter((e) => e.url.endsWith('/exec')).length, 0);
     assert.deepEqual(ibEvents.find((e) => e.method === 'PUT')?.body, { ttlSeconds: 3600 });
     const eventsAfterLeader = ibEvents.length;

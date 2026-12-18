@@ -8,9 +8,8 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
+import { sanitizeWireAnnotations, formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
 import {
-  formatPinterestBoardUrl,
   sanitizeNewbornOptionalUrl,
   sanitizeNewbornWireMetadata,
   sanitizePromotedDestinationsWire
@@ -159,9 +158,9 @@ export function formatNewbornWireItem(row) {
     ...(row.promoted_destinations !== undefined ? { promoted_destinations: sanitizePromotedDestinationsWire(row.promoted_destinations) } : {}),
     board_name: row.board_name != null ? decodeHtmlEntities(row.board_name) : null,
     discovery_board_name: row.discovery_board_name != null ? decodeHtmlEntities(row.discovery_board_name) : null,
-    board_url: formatPinterestBoardUrl(row.board_url || ''),
-    discovery_board_url: formatPinterestBoardUrl(row.discovery_board_url || ''),
-    ...(row.pin_board_url !== undefined ? { pin_board_url: formatPinterestBoardUrl(row.pin_board_url || '') } : {}),
+    board_url: formatPinterestBoardUrl(row.board_url || '') || null,
+    discovery_board_url: formatPinterestBoardUrl(row.discovery_board_url || '') || null,
+    ...(row.pin_board_url !== undefined ? { pin_board_url: formatPinterestBoardUrl(row.pin_board_url || '') || null } : {}),
     visual_annotations: Array.isArray(row.visual_annotations) ? sanitizeWireAnnotations(row.visual_annotations) : [],
     effective_creator_followers: meta.effective_creator_followers ?? meta.pinner_followers ?? null,
     pinner_pin_count: meta.pinner_pin_count ?? meta.creator_pin_count ?? null

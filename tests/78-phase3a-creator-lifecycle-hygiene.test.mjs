@@ -24,7 +24,7 @@ import * as creatorIngestMod from '../src/modules/creators/creator-ingest.mjs';
 import { autoDiscoverFolderCreatorsForKeyword, linkCreatorToFolder, unlinkCreatorFromFolder } from '../src/modules/keywords/folders-creators.mjs';
 import { listFoldersLite } from '../src/modules/keywords/folders-read.mjs';
 import { queryFolderOverviewAuxCounts } from '../src/modules/keywords/folders-crossover-sql.mjs';
-import { queryWatchlistCampaignMaps } from '../src/modules/workspaces/watchlist-formatter.mjs';
+import { queryWatchlistCampaignMaps } from '../src/modules/workspaces/watchlist-campaign-maps.mjs';
 import { upsertWatchlistItem } from '../src/modules/workspaces/watchlist-service.mjs';
 import { buildWorkspaceAdmittedPinsCtesSql } from '../src/modules/domains/workspace-domain-pins-sql.mjs';
 import { assertFullSweepOrUpgrade } from '../src/routes/creators-dispatch-helpers.mjs';
@@ -195,7 +195,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     const tombstoneCalls = [];
     const sync410Sql = createMockSql((q, vals) => {
       if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) return [{ id: 70, username: 'vanished_brand', monthly_reach: 80000, profile_views: 150000, metadata: {} }];
-      if (/UPDATE competitor_profiles AS cp/i.test(q) && /activity_status\s*=\s*'removed_404'/i.test(q)) {
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
         tombstoneCalls.push({ q, base: unwrapJsonb(vals[0]), firstSeen: unwrapJsonb(vals[1]), ids: vals[2] });
         return [{ id: 70, username: 'vanished_brand', removed_at: '2026-12-13T08:00:00.000Z' }];
       }
@@ -212,8 +212,8 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
 
     // syncCompetitorPins tombstones on 404 activity pins without deleting
     const pin404Sql = createMockSql((q, vals) => {
-      if (/FROM competitor_profiles/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', monthly_reach: 40000, profile_views: 90000, activity_status: 'active', metadata: {} }];
-      if (/UPDATE competitor_profiles AS cp/i.test(q) && /activity_status\s*=\s*'removed_404'/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', removed_at: unwrapJsonb(vals[1]).removed_at }];
+      if (/FROM competitor_profiles/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', monthly_reach: 40000, profile_views: 90000, profile_status: 'active', metadata: {} }];
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', removed_at: unwrapJsonb(vals[1]).removed_at }];
       return [];
     });
     const pinRes = await creatorIngestMod.syncCompetitorPins(pin404Sql, 71, 'pin_gone_brand', { fetchActivityPinsFn: async () => ({ ok: false, status: 404, notFound: true, pins: [] }) });
@@ -222,7 +222,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     // Phase 1A pulse tombstones 404 without routing into dead-shell prune
     const [phase1aTombIds, phase1aPruneIds] = [[], []];
     const phase1aSql = createMockSql((q, vals) => {
-      if (/UPDATE competitor_profiles AS cp/i.test(q) && /activity_status\s*=\s*'removed_404'/i.test(q)) {
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
         phase1aTombIds.push(...vals[2]);
         return vals[2].map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T08:00:00.000Z' }));
       }
@@ -242,15 +242,15 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
 
     // Automatic 200 OK self-healing on a removed_404 creator
     let healedMetaPatch = null;
-    let healedActivityStatus = null;
+    let healedProfileStatus = null;
     const healSql = createMockSql((q, vals) => {
       if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) {
-        return [{ id: 70, username: 'vanished_brand', activity_status: 'removed_404', monthly_reach: 80000, profile_views: 150000, total_pins: 200, total_boards: 8, metadata: { profile_status: 'removed_404', removed_at: '2026-12-10T00:00:00.000Z', http_status: 404 } }];
+        return [{ id: 70, username: 'vanished_brand', profile_status: 'removed_404', monthly_reach: 80000, profile_views: 150000, total_pins: 200, total_boards: 8, metadata: { profile_status: 'removed_404', removed_at: '2026-12-10T00:00:00.000Z', http_status: 404 } }];
       }
       if (/INSERT INTO competitor_profiles/i.test(q) && /ON CONFLICT/i.test(q)) {
-        healedActivityStatus = vals[19];
-        healedMetaPatch = unwrapJsonb(vals[20]);
-        return [{ id: 70, username: 'vanished_brand', activity_status: 'active', monthly_reach: 95000, profile_views: 175000, metadata: healedMetaPatch }];
+        healedProfileStatus = 'active';
+        healedMetaPatch = unwrapJsonb(vals[19]);
+        return [{ id: 70, username: 'vanished_brand', profile_status: 'active', monthly_reach: 95000, profile_views: 175000, metadata: healedMetaPatch }];
       }
       return [];
     });
@@ -258,7 +258,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
       workspaceId: 1, skipBoardsMetadata: true,
       fetchUserResource: async () => ({ ok: true, httpStatus: 200, account_type: 'business', is_partner: true, monthly_reach: 95000, profile_views: 175000, total_pins: 210, total_boards: 8, follower_count: 5000, last_pin_save_time: '2026-12-13T07:00:00.000Z' })
     });
-    assert.deepEqual([healed.id, healed.activity_status, healedActivityStatus, healedMetaPatch.profile_status, healedMetaPatch.removed_at, healedMetaPatch.http_status, healedMetaPatch.last_pin_save_time], [70, 'active', 'active', 'active', null, 200, '2026-12-13T07:00:00.000Z']);
+    assert.deepEqual([healed.id, healed.profile_status, healedProfileStatus, healedMetaPatch.profile_status, healedMetaPatch.removed_at, healedMetaPatch.http_status, healedMetaPatch.last_pin_save_time], [70, 'active', 'active', 'active', null, 200, '2026-12-13T07:00:00.000Z']);
     assert.equal(typeof healedMetaPatch.restored_at, 'string');
     assert.ok(healSql.calls.some((c) => /DELETE FROM trends_cache/i.test(c.sql)));
 
@@ -406,7 +406,7 @@ describe('78.4 Multi-Workspace Soft-Unlink, Dismissal Memory, Zero SSR Bloat & A
     await queryWatchlistCampaignMaps(wlFmtSql, 1, [{ entity_type: 'creator', entity_key: 'shared_brand' }]);
     assert.ok(wlFmtSql.calls.some((c) => /FROM folder_competitor_items fci/i.test(c.sql) && /fci\.is_active = TRUE/i.test(c.sql)));
     await queryFolderOverviewAuxCounts(auxSql, 10, 1);
-    assert.ok(auxSql.calls.some((c) => /fci\.is_active = TRUE/i.test(c.sql) && /removed_404/i.test(c.sql)));
+    assert.ok(auxSql.calls.some((c) => /fci\.is_active = TRUE/i.test(c.sql) && /profile_status/i.test(c.sql)));
     await domPinSql`WITH ${buildWorkspaceAdmittedPinsCtesSql(domPinSql, 1)} SELECT 1;`;
     assert.match(domPinSql.calls[0].sql, /ws_owned_creators AS \([\s\S]*fci\.is_active = TRUE/i);
     await assertFullSweepOrUpgrade(upgSql, {
@@ -442,21 +442,21 @@ describe('78.5 Creators Directory Completeness & creator-fast-refresh.mjs Retire
             campaigns: [{ folder_id: 10, name: 'Shopping &amp; Deals', tracking_mode: 'metrics_only', source: 'serp_auto' }],
             monthly_reach: 10000001, delta_reach_24h: 500000, reach_delta_7d: 900000,
             profile_views: 10000001, delta_views_24h: 200000, views_delta_7d: 300000,
-            total_pins: 5000, total_boards: 40, follower_count: 2000000, activity_status: 'active', is_watchlisted: false
+            total_pins: 5000, total_boards: 40, follower_count: 2000000, profile_status: 'active', is_watchlisted: false
           },
           {
             id: 2, username: 'unverified_blogger', display_name: 'My Blog', website_url: 'https://unverifiedblog.example.com',
             metadata: { domain_verified: false, is_verified_merchant: false },
             campaigns: [{ folder_id: 11, name: 'Recipes', tracking_mode: 'full_sweep', source: 'manual' }],
             monthly_reach: 45000, delta_reach_24h: 1200, profile_views: 90000, delta_views_24h: 2400,
-            total_pins: 180, total_boards: 12, follower_count: 3400, activity_status: 'active', is_watchlisted: true
+            total_pins: 180, total_boards: 12, follower_count: 3400, profile_status: 'active', is_watchlisted: true
           },
           {
             id: 3, username: 'verified_kitchen', display_name: 'Verified Kitchen', website_url: 'https://verifiedkitchen.example.com',
             metadata: { domain_verified: true, is_verified_merchant: false, profile_status: 'removed_404', removed_at: '2026-12-11T10:00:00.000Z' },
             campaigns: [{ folder_id: 11, name: 'Recipes', tracking_mode: 'metrics_only', source: 'serp_auto' }],
             monthly_reach: 62000, delta_reach_24h: 0, profile_views: 110000, delta_views_24h: 0,
-            total_pins: 240, total_boards: 9, follower_count: 5100, activity_status: 'removed_404', is_watchlisted: false
+            total_pins: 240, total_boards: 9, follower_count: 5100, profile_status: 'removed_404', is_watchlisted: false
           }
         ];
       }

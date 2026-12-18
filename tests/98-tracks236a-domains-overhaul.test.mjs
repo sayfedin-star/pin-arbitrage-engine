@@ -21,10 +21,7 @@ import { buildModularFilterAndSortSql } from '../src/modules/domains/rollup-filt
 import { resolveDirectRdapEndpoint } from '../src/modules/domains/rdap-registry-map.mjs';
 import { fetchAdsTxt } from '../src/modules/domains/ad-network-http.mjs';
 import {
-  ROLLUP_SELF_HEAL_COOLDOWN_MS,
   resetRollupSelfHealCooldownForTest,
-  resolveSelfHealWorkflowAuth,
-  probeWorkspaceDomainFactsDue,
   maybeAutoDispatchDomainEnrichment
 } from '../src/modules/domains/rollup-self-heal.mjs';
 import { evaluateDomainsPageContract } from '../scripts/lib/verify-live-v6-evaluators.mjs';
@@ -276,12 +273,22 @@ describe('98.2 — Track 3 Above-the-Fold Domain Dossier Compaction & Unified Ac
     assert.equal(app.hasCampaignsForPinning(), false);
     app.folders = [{ id: 15, name: 'Baking Q4' }];
     assert.equal(app.hasCampaignsForPinning(), true);
+    const emittedCounts = [];
+    rig.win.PAE.emitCampaignCountsUpdated = (detail) => { emittedCounts.push(detail); };
     assert.equal(await app.handlePinDossierDomainClick(), true);
     assert.equal(app.pinDomainPickerOpen, true);
     assert.equal(app.pinDomainPickerFolderId, '15');
     assert.equal(await app.confirmPinDomainPicker(), true);
     assert.equal(app.pinDomainPickerOpen, false);
     assert.ok(calls.some((c) => c.url === '/api/folders/15/domains' && c.method === 'POST' && c.body?.domain === 'sallysbakingaddiction.com'));
+    assert.ok(emittedCounts.some((e) => e.folder_id === 15 && e.action === 'domain_pinned'));
+
+    // Scoped unpin emits pae:campaign-counts-updated and By-Keyword tab defaults to 10/page
+    assert.equal(app.dossierKeywordsPerPage, 10);
+    app.selectedFolderId = '15';
+    app.pinnedDomains = new Set(['sallysbakingaddiction.com']);
+    await app.togglePinDomain('sallysbakingaddiction.com');
+    assert.ok(emittedCounts.some((e) => e.folder_id === 15 && e.action === 'domain_unpinned'));
 
     // Distinct Watchlist actions: Domain vs Owner (metrics_only) vs Personal guard
     await app.toggleWatchlistDomain('sallysbakingaddiction.com');
@@ -297,40 +304,37 @@ describe('98.2 — Track 3 Above-the-Fold Domain Dossier Compaction & Unified Ac
 
 describe('98.3 — Track 6a Self-Healing Rollup Refresh, Expanded RDAP Registry Map & ads.txt Bare<->www Fallback', () => {
   it('enforces test-mode token isolation, 60s per-workspace cooldown, fail-open HTTP 200, and HTTP 503 on fatal DB outage', async () => {
-    assert.equal(ROLLUP_SELF_HEAL_COOLDOWN_MS, 60_000);
     resetRollupSelfHealCooldownForTest();
 
-    // Strict NODE_ENV === 'test' ambient token isolation
+    // Strict NODE_ENV === 'test' ambient token isolation via maybeAutoDispatchDomainEnrichment
+    const dueSql = createMockSql((q) => {
+      if (q.includes('AS has_due')) return [{ has_due: true }];
+      return [];
+    });
+    const dispatchedCalls = [];
+    const okDispatch = async (envObj, opts) => { dispatchedCalls.push({ envObj, opts }); return { ok: true, status: 204 }; };
+
     const prevNodeEnv = process.env.NODE_ENV;
     const prevGhToken = process.env.GITHUB_TOKEN;
     try {
       process.env.NODE_ENV = 'test';
       process.env.GITHUB_TOKEN = 'ghp_ambient_secret_must_never_leak';
-      const ambAuth = resolveSelfHealWorkflowAuth({ GITHUB_TOKEN: 'ghp_ambient_secret_must_never_leak', GITHUB_REPOSITORY: 'o/r' });
-      assert.deepEqual([ambAuth.token, ambAuth.isolated], [null, true]);
-      const expAuth = resolveSelfHealWorkflowAuth({ GITHUB_TOKEN: 'ghp_explicit_test_token', GITHUB_REPOSITORY: 'o/r' });
-      assert.deepEqual([expAuth.token, expAuth.repo, expAuth.isolated], ['ghp_explicit_test_token', 'o/r', false]);
+      const ambRes = await maybeAutoDispatchDomainEnrichment(dueSql, { workspaceId: 99, nowMs: 10_000, dispatchFn: okDispatch });
+      assert.equal(ambRes.dispatched, false);
+      assert.equal(ambRes.status, 'skipped_test_isolated');
+      assert.equal(dispatchedCalls.length, 0);
     } finally {
       if (prevNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevNodeEnv;
       if (prevGhToken === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = prevGhToken;
     }
 
-    // Direct probe + 60s per-workspace cooldown isolation (WS1 cooldown does NOT block WS2)
-    const dueSql = createMockSql((q) => {
-      if (q.includes('AS has_due')) return [{ has_due: true }];
-      return [];
-    });
-    const probe = await probeWorkspaceDomainFactsDue(dueSql, 1);
-    assert.deepEqual(probe, { hasDue: true, reason: 'facts_due' });
-    assert.equal(/LOWER\s*\(\s*dir\.domain/i.test(dueSql.calls[0].sql), false, 'Due probe must not wrap indexed dir.domain in LOWER()');
-
-    const dispatchedCalls = [];
-    const okDispatch = async (envObj, opts) => { dispatchedCalls.push({ envObj, opts }); return { ok: true, status: 204 }; };
+    // Due probe + 60s per-workspace cooldown isolation (WS1 cooldown does NOT block WS2)
     const envWithExplicit = { NODE_ENV: 'test', GITHUB_TOKEN: 'ghp_injected_98', GITHUB_REPOSITORY: 'acme/pae' };
 
     const d1 = await maybeAutoDispatchDomainEnrichment(dueSql, { workspaceId: 1, env: envWithExplicit, nowMs: 10_000, dispatchFn: okDispatch });
     assert.equal(d1.dispatched, true);
     assert.equal(d1.status, 'dispatched');
+    assert.equal(/LOWER\s*\(\s*dir\.domain/i.test(dueSql.calls.find((c) => c.sql.includes('AS has_due'))?.sql || ''), false, 'Due probe must not wrap indexed dir.domain in LOWER()');
     assert.equal(dispatchedCalls[0].opts.workflowFile, 'domain-intelligence.yml');
     assert.equal(dispatchedCalls[0].opts.inputs.mode, 'full');
     assert.equal(dispatchedCalls[0].opts.inputs.workspace_id, '1');
@@ -344,6 +348,10 @@ describe('98.3 — Track 6a Self-Healing Rollup Refresh, Expanded RDAP Registry 
     const d2 = await maybeAutoDispatchDomainEnrichment(dueSql, { workspaceId: 2, env: envWithExplicit, nowMs: 25_000, dispatchFn: okDispatch });
     assert.equal(d2.dispatched, true, 'WS1 cooldown must NOT block WS2');
     assert.equal(dispatchedCalls.length, 2);
+
+    const d1StillCool = await maybeAutoDispatchDomainEnrichment(dueSql, { workspaceId: 1, env: envWithExplicit, nowMs: 65_000, dispatchFn: okDispatch });
+    assert.equal(d1StillCool.dispatched, false);
+    assert.equal(d1StillCool.status, 'cooldown');
 
     const d1Expired = await maybeAutoDispatchDomainEnrichment(dueSql, { workspaceId: 1, env: envWithExplicit, nowMs: 75_000, dispatchFn: okDispatch });
     assert.equal(d1Expired.dispatched, true, 'Dispatch must resume after 60s cooldown');

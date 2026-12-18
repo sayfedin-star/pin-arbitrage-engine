@@ -12,6 +12,7 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence-titles.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
@@ -35,8 +36,8 @@ export function normalizeCandidateForMasterIngest(cand) {
     candMeta.root_age_verified === true ||
     (hasExplicitNotRepin && !isRepin && Boolean(cand.created_at_pinterest))
   );
-  const canonicalPinId = cand.canonical_pin_id || candMeta.canonical_pin_id || null;
-  const rootPinId = cand.root_pin_id || candMeta.root_pin_id || (rootAgeVerified && !isRepin ? pinIdStr : canonicalPinId);
+  const canonicalPinId = resolveNonSelfRootPinId(cand.canonical_pin_id || candMeta.canonical_pin_id, pinIdStr);
+  const rootPinId = resolveNonSelfRootPinId(cand.root_pin_id || candMeta.root_pin_id || canonicalPinId, pinIdStr);
   const uploadProvenance = cand.upload_provenance || candMeta.upload_provenance || 'UNKNOWN';
   const boardUrl = cand.board_url || cand.pin_board_url || cand.discovery_board_url || candMeta.board_url || null;
   const boardOrderModifiedAt = cand.board_order_modified_at || candMeta.board_order_modified_at || null;
@@ -109,7 +110,6 @@ export function normalizeCandidateForMasterIngest(cand) {
       origin_creator_username: originCreatorUsername,
       pinner_username: pinnerUsername,
       root_age_verified: rootAgeVerified,
-      root_pin_id: rootPinId,
       ...(domainOfficialUser ? { domain_official_user: domainOfficialUser } : {}),
       ...(deepDnaCheckedAt ? { deep_dna_checked_at: deepDnaCheckedAt } : {}),
       ...(emptyAnnotationRetriedAt ? { empty_annotation_retried_at: emptyAnnotationRetriedAt } : {})

@@ -12,17 +12,16 @@ import { isValidPinId, clampLimit, normalizePath } from '../lib/validators.mjs';
 import { createEdgeCachePrimitives } from './edge-cache.mjs';
 import { appendVaryHeader } from './compression.mjs';
 import { hasForceRefreshQuery, isStrictNoStorePath } from './conditional-cache.mjs';
+import { sanitizeParsedJsonBody } from './json-sanitizer-core.mjs';
 import {
   checkPinterestCircuitBreaker,
   tripPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker,
   buildCircuitBreakerErrorPayload
 } from './circuit-breaker-guard.mjs';
 import {
   CSRF_HEADER_NAME,
   timingSafeEqualStr,
-  resolveRuntimeEnvMode,
-  verifyApiAuthentication
+  resolveRuntimeEnvMode
 } from './auth-gate.mjs';
 
 export {
@@ -31,10 +30,9 @@ export {
   normalizePath,
   timingSafeEqualStr,
   resolveRuntimeEnvMode,
-  verifyApiAuthentication,
+  sanitizeParsedJsonBody,
   checkPinterestCircuitBreaker,
-  tripPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker
+  tripPinterestCircuitBreaker
 };
 
 const CORS_ALLOW_HEADERS = `Content-Type, Authorization, x-api-key, ${CSRF_HEADER_NAME}, x-workspace-id`;
@@ -348,7 +346,7 @@ export function methodNotAllowedResponse(allow, customCors = null, reply = null)
 }
 
 // Operator HTML shells must never be cached in shared CDN/proxy caches across Cookie boundaries.
-export const HTML_HEADERS = {
+const HTML_HEADERS = {
   'Content-Type': 'text/html; charset=utf-8',
   'Cache-Control': 'private, no-cache, no-store, must-revalidate',
   'Vary': 'Cookie',

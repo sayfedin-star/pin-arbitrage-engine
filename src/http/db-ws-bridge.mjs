@@ -3,7 +3,7 @@
  *
  * Zero-Trust Machine-Only RFC 6455 WebSocket-to-PostgreSQL Raw HTTP Upgrade Bridge.
  * Attached strictly to `app.server.on('upgrade', ...)` (NEVER registered as a Fastify route,
- * preserving the exact 175 primary non-HEAD HTTP route contract).
+ * preserving the clean non-Fastify WebSocket bridge contract).
  */
 
 import net from 'node:net';
@@ -30,10 +30,10 @@ import {
   verifyMachineApiKey
 } from './auth-gate.mjs';
 
-export const DB_BRIDGE_PATH = '/api/internal/db-bridge';
-export const DEFAULT_MAX_BRIDGE_SOCKETS = 160;
-export const DEFAULT_SERVER_PING_INTERVAL_MS = WS_HEARTBEAT_INTERVAL_MS;
-export const DEFAULT_SERVER_WATCHDOG_MS = WS_HEARTBEAT_TIMEOUT_MS;
+const DB_BRIDGE_PATH = '/api/internal/db-bridge';
+const DEFAULT_MAX_BRIDGE_SOCKETS = 160;
+const DEFAULT_SERVER_PING_INTERVAL_MS = WS_HEARTBEAT_INTERVAL_MS;
+const DEFAULT_SERVER_WATCHDOG_MS = WS_HEARTBEAT_TIMEOUT_MS;
 
 const DEFAULT_PG_HOST = '127.0.0.1';
 const DEFAULT_PG_PORT = 5432;
@@ -73,7 +73,7 @@ const resolveNonNegInt = (raw, fallback) => {
  * Resolves the local PostgreSQL TCP target (`127.0.0.1:5432` default,
  * `DATABASE_URL` host/port, or explicit `DB_BRIDGE_PG_HOST` / `DB_BRIDGE_PG_PORT` override).
  */
-export function resolveLocalPgTarget(env = {}, opts = {}) {
+function resolveLocalPgTarget(env = {}, opts = {}) {
   const explicitHost = String(opts.pgHost ?? env?.DB_BRIDGE_PG_HOST ?? '').trim();
   const explicitPort = opts.pgPort ?? env?.DB_BRIDGE_PG_PORT;
   let host = explicitHost || DEFAULT_PG_HOST;
@@ -103,7 +103,7 @@ export function resolveLocalPgTarget(env = {}, opts = {}) {
  * Rejects any cookie-authenticated request (`pae_shield_auth` / `pae_session` /
  * `x-pae-edge-auth: cookie`), ANY `Origin` header, or ANY `Sec-Fetch-*` header.
  */
-export function isForbiddenBrowserUpgrade(req) {
+function isForbiddenBrowserUpgrade(req) {
   if (!req || typeof req !== 'object') return true;
   if (isBrowserSessionRequest(req)) return true;
   const headers = req.headers || {};

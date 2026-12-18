@@ -23,11 +23,9 @@ import { renderPinRowTemplate } from '../../src/ui/pin-row.mjs';
 import { invalidateEdgeCache } from '../../src/http/security-and-response.mjs';
 import {
   crossoverCache,
-  campaignTaxonomyCache,
-  campaignTaxonomyPinsCache,
-  keywordTaxonomyCache,
-  keywordTaxonomyPinsCache,
-  folderTrendsCache,
+  scopedTaxonomyCache,
+  scopedTaxonomyPinsCache,
+  discoverCountsCache,
   trendsCache,
   relatedInterestsCache,
   typeaheadCache,
@@ -192,8 +190,7 @@ export async function runFastifySsrAndAssetHttpTests() {
     // Unified Central Workspace-Scoped Cache Registry: 0 cross-workspace collateral eviction across WS1/WS2/WS3
     const customRegCache = registerWorkspaceCache('w1bTestCache', new TtlSingleflightCache({ maxEntries: 20 }), { scope: 'custom', workspaceScoped: true });
     const allTenantCaches = [
-      crossoverCache, campaignTaxonomyCache, campaignTaxonomyPinsCache,
-      keywordTaxonomyCache, keywordTaxonomyPinsCache,
+      crossoverCache, scopedTaxonomyCache, scopedTaxonomyPinsCache, discoverCountsCache,
       pulseMemoryCache, pinDossierCache, domainIntelligenceCache,
       creatorIntelligenceCache, searchAutocompleteCache, customRegCache
     ];
@@ -202,7 +199,7 @@ export async function runFastifySsrAndAssetHttpTests() {
       c.set('ws:2:probe', { ws: 2 });
       c.set('ws:3:probe', { ws: 3 });
     }
-    for (const shared of [folderTrendsCache, trendsCache, relatedInterestsCache, typeaheadCache]) {
+    for (const shared of [trendsCache, relatedInterestsCache, typeaheadCache]) {
       shared.set('shared_term', { shared: true });
     }
     invalidateWorkspaceCaches(1);
@@ -211,11 +208,11 @@ export async function runFastifySsrAndAssetHttpTests() {
       assert.deepEqual(c.get('ws:2:probe'), { ws: 2 }, 'WS2 key must survive WS1 eviction');
       assert.deepEqual(c.get('ws:3:probe'), { ws: 3 }, 'WS3 key must survive WS1 eviction');
     }
-    for (const shared of [folderTrendsCache, trendsCache, relatedInterestsCache, typeaheadCache]) {
+    for (const shared of [trendsCache, relatedInterestsCache, typeaheadCache]) {
       assert.equal(shared.get('shared_term'), undefined, 'S7-4: global non-workspace-scoped cache must be evicted on full-workspace flush (scopes: null)');
     }
     invalidateWorkspaceCaches(null);
-    for (const c of [...allTenantCaches, folderTrendsCache, trendsCache, relatedInterestsCache, typeaheadCache]) {
+    for (const c of [...allTenantCaches, trendsCache, relatedInterestsCache, typeaheadCache]) {
       assert.equal(c.size, 0, 'Global invalidation must clear all registered caches');
     }
 

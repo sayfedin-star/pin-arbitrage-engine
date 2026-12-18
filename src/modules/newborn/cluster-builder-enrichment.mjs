@@ -6,14 +6,13 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
-import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { redactSecrets } from '../../http/security-and-response.mjs';
-import { slugifyInterestTerm } from '../keywords/trends-service.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import {
   persistTrendsExpansions,
   persistTypeaheadExpansions,
   persistInterestExpansions,
-  persistSearchRankedGuides
+  persistSearchRankedGuides,
+  handleExpansionPersistError
 } from '../keywords/expansion-engine.mjs';
 import { resolveIdeaPageIntelligence } from './surface-trends.mjs';
 import {
@@ -267,13 +266,6 @@ export async function enrichKeywordsInterestVolumes(
   );
 
   return { enrichedCount, failedCount, rateLimited };
-}
-
-function handleExpansionPersistError(label) {
-  return (err) => {
-    if (isFatalPgSqlError(err)) throw err;
-    console.warn(`[newborn/cluster-builder] Failed to persist ${label} expansions:`, redactSecrets(err?.message || String(err)));
-  };
 }
 
 /**

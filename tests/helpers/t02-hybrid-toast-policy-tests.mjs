@@ -13,13 +13,14 @@ import {
   fetchPinHybrid
 } from '../../src/core/pinterest/index.mjs';
 import {
-  PinterestCircuitBreaker,
   globalPidgetsCircuitBreaker
 } from '../../src/core/pinterest/client.mjs';
 import {
   normalizeCleanDomain,
   normalizeExternalDomain,
-  normalizeWordLemma
+  normalizeWordLemma,
+  PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
+  isPinterestInternalDomain
 } from '../../src/domain/pin-intelligence-domain.mjs';
 import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence-titles.mjs';
 import {
@@ -27,16 +28,12 @@ import {
   shouldSkipFreshPinEnrichment
 } from '../../src/domain/pin-intelligence-meta.mjs';
 import {
-  PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
-  isPinterestInternalDomain
-} from '../../src/modules/domains/domain-constants.mjs';
-import { normalizePinterestCookie } from '../../src/utils.mjs';
-import {
   COOKIE_ZONES,
   ENDPOINT_BOUNDARY_RULES,
-  resolveUrlCookieZone,
-  NewbornCookieRouter
-} from '../../src/modules/newborn/cookie-router.mjs';
+  resolveUrlCookieZone
+} from '../../src/core/pinterest/client-transport.mjs';
+import { normalizePinterestCookie } from '../../src/utils.mjs';
+import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import { loadFixtureText, createMockFetchRouter, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export async function runFetchPinHybridPrimaryTests() {
@@ -68,7 +65,7 @@ export async function runFetchPinHybridPrimaryTests() {
     ]);
     await withMockedGlobalFetch(mockPrimary, async () => {
       const res = await fetchPinHybrid('100000000001', {
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
+        circuitBreaker: globalPinterestCircuitBreaker
       });
       assert.equal(res.ok, true);
       const pin = res.data || res.pin;
@@ -104,7 +101,7 @@ export async function runFetchPinHybridPrimaryTests() {
     ]);
     await withMockedGlobalFetch(mockFallback, async () => {
       const res = await fetchPinHybrid('100000000002', {
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
+        circuitBreaker: globalPinterestCircuitBreaker
       });
       assert.equal(res.ok, true);
       const pin = res.data || res.pin;
@@ -121,7 +118,7 @@ export async function runFetchPinHybridPrimaryTests() {
     ]);
     await withMockedGlobalFetch(mock429, async () => {
       const res = await fetchPinHybrid('100000000003', {
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
+        circuitBreaker: globalPinterestCircuitBreaker
       });
       assert.equal(res.ok, false);
       assert.equal(res.status, 429);

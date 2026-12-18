@@ -15,16 +15,13 @@ import assert from 'node:assert/strict';
 
 import {
   normalizeRollupVelocity,
-  normalizeSavesAndVelocityFilters,
   sanitizeAuthenticAdSwitch
 } from '../../src/modules/domains/domain-velocity-sentinel.mjs';
 import {
-  buildDomainAggregationCtes,
-  listDomainsIntelligence,
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
 } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
-import { buildDomainAdWhereSql } from '../../src/modules/domains/rollup-sql-builders.mjs';
+import { buildDomainAdWhereSql, buildDomainAggregationCtes } from '../../src/modules/domains/rollup-sql-builders.mjs';
 import { warmWorkspaceDomainOwnersCache } from '../../src/modules/domains/domain-official-owners-cache.mjs';
 import {
   buildModularFilterAndSortSql,
@@ -63,7 +60,7 @@ function flattenFrag(frag) {
 export async function runPillar3B1KpisLinklessAndSwitchesTests() {
   const sharedStats = {
     total_filtered_domains: 3, external_ranked_domains: 2, global_top10_slots: 10,
-    top5_global_slots: 10, baby_giants_count: 1, multiAccountDomains: 7, global_avg_multiplier: 3.25
+    top5_global_slots: 10, baby_giants_count: 1, global_avg_multiplier: 3.25
   };
   const lb = formatDomainsLeaderboardResponse([
     { domain: 'uploaded by user', total_pins: 80, unique_urls: 5, pins_per_url: 16, top10_pins: 40, total_saves: 45000, daily_saves_velocity: -1, avg_velocity: -1, ad_network: 'unmonetized', previous_ad_network: 'ezoic', ad_switched_at: '2026-01-01T00:00:00Z', ...sharedStats },
@@ -73,7 +70,7 @@ export async function runPillar3B1KpisLinklessAndSwitchesTests() {
 
   assert.deepEqual(
     [lb.overview.total_domains, lb.overview.top5_monopoly_pct, lb.overview.baby_giants_count, lb.overview.avg_pins_per_url, lb.overview.multi_account_count],
-    [2, 100, 1, 3.25, 7]
+    [2, 100, 1, 3.25, undefined]
   );
 
   const linkless = lb.domains.find((d) => d.domain === 'uploaded by user');
@@ -256,12 +253,69 @@ export async function runPillar3B2OwnershipColdWarmAndSixSurfacesTests() {
   assert.deepEqual([accByHandle.artisan_official.is_official_owner, accByHandle.artisan_official.role_label, accByHandle.artisan_official.is_tracked_in_workspace, accByHandle.artisan_official.is_personal_account], [true, 'Verified Owner · Claimed', true, false]);
   assert.deepEqual([accByHandle.personal_fan.is_tracked_in_workspace, accByHandle.personal_fan.is_personal_account], [false, true]);
   assert.deepEqual([accByHandle.unenrolled_biz.is_tracked_in_workspace, accByHandle.unenrolled_biz.is_personal_account], [false, false]);
-  const artPinPersonal = dossier.money_urls[0].pins.find((p) => p.creator_username === 'personal_fan');
-  assert.deepEqual([artPinPersonal.creator_is_personal_account, artPinPersonal.creator_is_tracked_in_workspace], [true, false]);
   const rankedOfficial = dossier.ranked_pins.find((p) => p.creator_username === 'artisan_official');
+  const rankedPersonal = dossier.ranked_pins.find((p) => p.creator_username === 'personal_fan');
+  const rankedUnenrolled = dossier.ranked_pins.find((p) => p.creator_username === 'unenrolled_biz');
   assert.deepEqual([rankedOfficial.creator_is_tracked_in_workspace, rankedOfficial.creator_is_personal_account], [true, false]);
-  const kwSlotUnenrolled = dossier.keyword_monopoly[0].slots.find((s) => s.creator_username === 'unenrolled_biz');
-  assert.deepEqual([kwSlotUnenrolled.creator_is_tracked_in_workspace, kwSlotUnenrolled.creator_is_personal_account], [false, false]);
+  assert.deepEqual([rankedPersonal.creator_is_personal_account, rankedPersonal.creator_is_tracked_in_workspace], [true, false]);
+  assert.deepEqual([rankedUnenrolled.creator_is_tracked_in_workspace, rankedUnenrolled.creator_is_personal_account], [false, false]);
+  assert.ok(rankedOfficial.detected_angle && rankedOfficial.intent_tag && rankedOfficial.badge_color, 'detected_angle/intent_tag/badge_color must live on canonical ranked_pins');
+  assert.equal(dossier.money_urls[0].pins, undefined, 'money_urls[].pins must be permanently deleted');
+  assert.ok(dossier.money_urls[0].pin_ids.includes(rankedPersonal.pin_id));
+  assert.equal(dossier.keyword_monopoly[0].slots, undefined, 'keyword_monopoly[].slots must be permanently deleted');
+  assert.equal(dossier.keyword_monopoly[0].slots_detail, undefined);
+  assert.equal(dossier.keyword_monopoly[0].top_slot_attribution, undefined);
+  assert.equal(dossier.keyword_monopoly[0].top_slot_pin_id, rankedOfficial.pin_id);
+  assert.ok(dossier.keyword_monopoly[0].slot_refs.some((r) => r.pin_id === rankedUnenrolled.pin_id));
+  for (const retiredSum of ['total_gains_5d', 'total_gains_10d', 'total_gains_15d']) {
+    assert.equal(dossier.summary[retiredSum], undefined, `summary.${retiredSum} must be stripped`);
+  }
+  for (const retiredPinGain of ['gains_5d', 'gains_10d', 'gains_15d']) {
+    assert.equal(rankedOfficial[retiredPinGain], undefined, `ranked_pins.${retiredPinGain} must be stripped`);
+  }
+
+  // Heavy multi-URL/multi-keyword stress payload MUST stay strictly < 65 KB via /api/domains/dossier
+  const heavySerp = [];
+  for (let i = 0; i < 120; i++) {
+    const uIdx = i % 30;
+    const kIdx = (i % 25) + 1;
+    heavySerp.push({
+      pin_id: `999000000${String(i).padStart(4, '0')}`,
+      keyword_id: kIdx,
+      keyword_name: `heavy keyword ${kIdx} home decor diy`,
+      rank_position: (i % 20) + 1,
+      is_displaced: false,
+      title: `Heavy Stress Pin Title Number ${i} With Extra Long Description Text For Budget Testing`,
+      description: 'Long pin description '.repeat(12),
+      alt_text: 'Long alt text '.repeat(8),
+      destination_url: `https://heavy-stress.com/article-${uIdx}?utm_source=pinterest`,
+      image_url: `https://i.pinimg.com/736x/aa/bb/pin-${i}.jpg`,
+      creator_username: `creator_${i % 10}`,
+      saves: 5000 - i * 10,
+      velocity: 12.5,
+      gains_7d: 85,
+      visual_annotations: ['Decor', 'DIY', 'Minimalist', 'Cozy', 'Modern', 'Craft']
+    });
+  }
+  const heavySql = createMockSql((q) => {
+    if (q.includes('FROM workspaces w')) return WORKSPACES;
+    if (/\bAS allowed\b/i.test(q)) return [{ allowed: true }];
+    if (q.includes('FROM keyword_serp_positions ksp') && q.includes('LEFT JOIN tracked_keywords tk')) return heavySerp;
+    return [];
+  });
+  invalidateWorkspaceCaches(1);
+  const heavyApp = makeTestApp({ sql: heavySql });
+  try {
+    const heavyRes = await heavyApp.inject({ method: 'GET', url: '/api/domains/dossier?domain=heavy-stress.com&refresh=true', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
+    assert.equal(heavyRes.statusCode, 200);
+    assert.ok(Buffer.byteLength(heavyRes.body, 'utf8') < 65 * 1024, `Heavy dossier (${Buffer.byteLength(heavyRes.body, 'utf8')} B) must stay strictly < 65 KB`);
+    const heavyJson = heavyRes.json();
+    assert.equal(heavyJson.summary.total_pins, 120);
+    assert.equal(heavyJson.money_urls.every((u) => u.pins === undefined && Array.isArray(u.pin_ids)), true);
+    assert.equal(heavyJson.keyword_monopoly.every((k) => k.slots === undefined && Array.isArray(k.slot_refs)), true);
+  } finally {
+    await heavyApp.close();
+  }
 
   // 4. Cold-cache pre-rollup Day-0 admitted external pin coverage + atomic sql.begin + linkless-only zero-loop guard
   let warmBeginCount = 0;
@@ -309,10 +363,10 @@ export async function runPillar3B3SentinelFiltersAnd10kLimitTests() {
     [normalizeRollupVelocity(-1), normalizeRollupVelocity('-1.00'), normalizeRollupVelocity(null), normalizeRollupVelocity(0), normalizeRollupVelocity('14.50')],
     [null, null, null, 0, 14.5]
   );
-  assert.deepEqual(normalizeSavesAndVelocityFilters('vel_5', 'all'), { savesFilter: 'all', velocityFilter: 'vel_5' });
-  assert.deepEqual(normalizeSavesAndVelocityFilters('vel_20', 'all'), { savesFilter: 'all', velocityFilter: 'vel_20' });
-  assert.deepEqual(normalizeSavesAndVelocityFilters('vel_5', 'vel_100'), { savesFilter: 'all', velocityFilter: 'vel_100' });
-  assert.deepEqual(normalizeSavesAndVelocityFilters('ge_10k', 'ge_50'), { savesFilter: 'ge_10k', velocityFilter: 'vel_50' });
+  assert.deepEqual(
+    [normalizeRollupVelocity('0'), normalizeRollupVelocity(undefined), normalizeRollupVelocity('25.25')],
+    [0, null, 25.25]
+  );
 
   // 2. Rollup materialization emits -1 sentinel; modular filter wires velocity_match into symmetric AND/OR + NULLS LAST sort
   const refreshSql = createMockSql(() => []);
@@ -387,7 +441,6 @@ export async function runPillar3B3SentinelFiltersAnd10kLimitTests() {
   // 4. Max limit 10,000 across all 3 layers + bypass 6h cache whenever limit > 200
   let fastDbHits = 0;
   let capturedFastLimit = 0;
-  let capturedLiveLimit = 0;
   const exportSql = createMockSql((q, vals) => {
     if (q.includes('FROM workspaces w')) return WORKSPACES;
     if (q.includes('FROM domain_intelligence_rollup r')) {
@@ -396,15 +449,14 @@ export async function runPillar3B3SentinelFiltersAnd10kLimitTests() {
       return [{ domain: 'bulksite.com', total_pins: 5, total_saves: 2000, daily_saves_velocity: 10, avg_velocity: 10, total_filtered_domains: 1, external_ranked_domains: 1 }];
     }
     if (q.includes('FROM raw_occurrences')) {
-      capturedLiveLimit = vals[vals.length - 2];
       return [{ domain: 'livebulk.com', total_pins: 5, total_saves: 2000, daily_saves_velocity: 10, avg_velocity: 10, total_filtered_domains: 1, external_ranked_domains: 1 }];
     }
     return [];
   });
   await listDomainsIntelligenceFast(exportSql, { workspaceId: 1, limit: 15000, allowBackgroundRefresh: false });
   assert.equal(capturedFastLimit, 10000);
-  await listDomainsIntelligence(exportSql, { workspaceId: 1, limit: 15000 });
-  assert.equal(capturedLiveLimit, 10000);
+  await listDomainsIntelligenceFast(exportSql, { workspaceId: 1, limit: 15000, forceRefresh: false, allowBackgroundRefresh: false });
+  assert.equal(capturedFastLimit, 10000);
 
   invalidateWorkspaceCaches(1);
   fastDbHits = 0;

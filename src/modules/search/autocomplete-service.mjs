@@ -38,8 +38,8 @@ function getSqlClientTag(sql) {
   return String(id);
 }
 
-export const AUTOCOMPLETE_MIN_CHARS = 2;
-export const AUTOCOMPLETE_MAX_QUERY_LEN = 80;
+const AUTOCOMPLETE_MIN_CHARS = 2;
+const AUTOCOMPLETE_MAX_QUERY_LEN = 80;
 export const AUTOCOMPLETE_DEFAULT_LIMIT = 5;
 export const AUTOCOMPLETE_MAX_LIMIT = 10;
 
@@ -83,14 +83,14 @@ export function normalizeAutocompleteQuery(rawQuery) {
 /**
  * Resolve canonical URL for a tracked keyword row (matching `src/routes/pages.mjs`).
  */
-export function resolveKeywordUrl(row) {
+function resolveKeywordUrl(row) {
   return buildCanonicalKeywordUrl(row);
 }
 
 /**
  * Resolve canonical URL for a creator username (matching `src/routes/pages.mjs` `/creators/:username`).
  */
-export function resolveCreatorUrl(username) {
+function resolveCreatorUrl(username) {
   const clean = String(username || '').replace(/^@+/, '').trim();
   if (!clean) return '/creators';
   return `/creators/@${encodeURIComponent(clean)}`;
@@ -99,7 +99,7 @@ export function resolveCreatorUrl(username) {
 /**
  * Parse requested entity types CSV into a Set of valid entity keys.
  */
-export function parseRequestedTypes(rawTypes) {
+function parseRequestedTypes(rawTypes) {
   if (!rawTypes || typeof rawTypes !== 'string') {
     return new Set(VALID_ENTITY_TYPES);
   }

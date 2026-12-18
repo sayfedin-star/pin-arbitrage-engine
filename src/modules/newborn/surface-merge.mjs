@@ -8,7 +8,8 @@
 import { decodeHtmlEntities, normalizeCanonicalCreationMethod } from '../../domain/normalizers.mjs';
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
-import { formatPinterestBoardUrl } from './surface-normalizers-helpers.mjs';
+import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 
 const SURFACE_PRIORITY = Object.freeze([
   'board_more_ideas', 'pin_serp_capsules', 'ideas_feeds', 'home_feed',
@@ -104,13 +105,15 @@ export function mergeCandidatePinRecords(base, incoming) {
   const bHop = Number.isFinite(Number(base.snowball_hop)) ? Number(base.snowball_hop) : 0;
   const iHop = Number.isFinite(Number(incoming.snowball_hop)) ? Number(incoming.snowball_hop) : 0;
 
+  const selfPinId = incoming.pin_id || base.pin_id;
+
   return {
     ...base, ...incoming,
     ...mergeAnnotationsAndCapsules(base, incoming),
     ...mergeBestTitle(base, incoming, preferText),
     ...resolveVerifiedDate(base, incoming),
-    origin_pin_id: incoming.origin_pin_id || base.origin_pin_id || null, canonical_pin_id: incoming.canonical_pin_id || base.canonical_pin_id || null,
-    aggregated_pin_data_id: incoming.aggregated_pin_data_id || base.aggregated_pin_data_id || null, root_pin_id: incoming.root_pin_id || base.root_pin_id || incoming.pin_id || base.pin_id,
+    origin_pin_id: incoming.origin_pin_id || base.origin_pin_id || null, canonical_pin_id: resolveNonSelfRootPinId(incoming.canonical_pin_id || base.canonical_pin_id, selfPinId),
+    aggregated_pin_data_id: incoming.aggregated_pin_data_id || base.aggregated_pin_data_id || null, root_pin_id: resolveNonSelfRootPinId(incoming.root_pin_id || base.root_pin_id, selfPinId),
     first_surface: firstSurface, discovered_surfaces: surfaces, seed_query: base.seed_query || incoming.seed_query || null,
     matched_queries: Array.from(new Set([...(base.matched_queries || []), ...(base.seed_query ? [base.seed_query] : []), ...(incoming.matched_queries || []), ...(incoming.seed_query ? [incoming.seed_query] : [])].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean))),
     snowball_parent_pin_id: base.snowball_parent_pin_id || incoming.snowball_parent_pin_id || null, snowball_hop: (bHop > 0 && iHop > 0) ? Math.min(bHop, iHop) : Math.max(bHop, iHop),
@@ -127,10 +130,10 @@ export function mergeCandidatePinRecords(base, incoming) {
     creator_pin_count: pickMaxNullable(base.creator_pin_count, incoming.creator_pin_count ?? pinnerPinCount),
     is_repin: Boolean(base.is_repin || incoming.is_repin || (originUser && pinnerUser && originUser !== pinnerUser)),
     board_id: incoming.board_id || base.board_id || null, discovery_board_name: base.discovery_board_name || incoming.discovery_board_name || null,
-    discovery_board_url: formatPinterestBoardUrl(base.discovery_board_url || incoming.discovery_board_url || ''),
-    pin_board_name: preferText(base.pin_board_name, incoming.pin_board_name) || null, pin_board_url: formatPinterestBoardUrl(incoming.pin_board_url || base.pin_board_url || ''),
+    discovery_board_url: formatPinterestBoardUrl(base.discovery_board_url || incoming.discovery_board_url || '') || null,
+    pin_board_name: preferText(base.pin_board_name, incoming.pin_board_name) || null, pin_board_url: formatPinterestBoardUrl(incoming.pin_board_url || base.pin_board_url || '') || null,
     board_name: base.discovery_board_name || incoming.discovery_board_name || preferText(base.pin_board_name || base.board_name, incoming.pin_board_name || incoming.board_name) || null,
-    board_url: formatPinterestBoardUrl(base.discovery_board_url || incoming.discovery_board_url || incoming.pin_board_url || incoming.board_url || base.pin_board_url || base.board_url || ''),
+    board_url: formatPinterestBoardUrl(base.discovery_board_url || incoming.discovery_board_url || incoming.pin_board_url || incoming.board_url || base.pin_board_url || base.board_url || '') || null,
     board_pin_count: pickMaxNullable(base.board_pin_count, incoming.board_pin_count), board_follower_count: pickMaxNullable(base.board_follower_count, incoming.board_follower_count),
     board_order_modified_at: incoming.board_order_modified_at || base.board_order_modified_at || null,
     raw_creation_method: resolveCreationMethod(base, incoming, Boolean(base.is_hydrated || incoming.is_hydrated || saveCount !== null)),

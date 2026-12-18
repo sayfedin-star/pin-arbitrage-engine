@@ -15,9 +15,9 @@ import assert from 'node:assert/strict';
 import { jsonbParam } from '../../../src/db/client.mjs';
 import { ingestPinsBatch } from '../../../src/modules/pins/repository.mjs';
 import {
-  getCampaignTaxonomyIntelligence,
-  getCampaignTaxonomyPins
-} from '../../../src/modules/keywords/campaign-taxonomy-service.mjs';
+  getScopedTaxonomyIntelligence,
+  getScopedTaxonomyPins
+} from '../../../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import {
   persistSerpPromotedPinsTx,
   listKeywordPromotedPins,
@@ -190,24 +190,26 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   `;
 
   // 1. Real PG16 Phase 2 5-Surface Topic-Pure Campaign Taxonomy Intelligence + WS1/WS2 isolation (0 phantom 'tracked' bucket)
-  const taxAll = await getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: 'all' });
+  const taxAll = await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: f1.id, workspaceId: 1, surface: 'all' });
   assert.equal(taxAll.success, true);
+  assert.equal('explorer' in taxAll || 'category_trees' in taxAll || taxAll.tabs.arbitrage_gaps !== undefined || taxAll.tabs.unmapped_emerging !== undefined, false);
+  assert.ok(Buffer.byteLength(JSON.stringify(taxAll), 'utf8') < 65 * 1024, 'Campaign taxonomy wire payload must stay strictly < 65 KiB');
   assert.equal(taxAll.surface_counts.all, 5, 'Phase 2 All surface must strictly equal deduplicated union of 4 topic surfaces (0 phantom tracked bucket)');
   assert.equal(taxAll.surface_counts.active_serp, 2, 'Active SERP must include only live non-displaced SERP pins without tracked-only search inflation');
   assert.equal(taxAll.surface_counts.displaced_vault, 1, 'Displaced Vault must include displaced SERP pin');
   assert.equal(taxAll.surface_counts.newborn, 1, 'Newborn surface must include folder_id IS NULL match via source_keyword_id');
   assert.equal(taxAll.surface_counts.related, 1, 'Related surface must include crawled graph seed candidate');
   assert.equal('creators' in taxAll.surface_counts || 'promoted_ads' in taxAll.surface_counts || 'organic_serp' in taxAll.surface_counts, false, 'Retired surfaces must be purged from surface_counts');
-  assert.equal(taxAll.explorer.rows.some((r) => r.slug === 'ws2-secret-tag'), false, 'WS1 taxonomy must never leak WS2 pins');
-  assert.equal(taxAll.explorer.rows.some((r) => r.slug === 'tracked-search-tag'), false, 'Phantom tracked search bucket must be excluded from V6 Taxonomy Studio');
-  assert.equal(new Set(taxAll.explorer.rows.map((r) => r.slug)).size, taxAll.explorer.rows.length, 'explorer.rows must emit strictly unique slugs');
-  const spmRow = taxAll.explorer.rows.find((r) => r.slug === 'sheet-pan-meals');
-  assert.ok(spmRow && spmRow.search_volume === 280000 && spmRow.category_tree === 'Food > Dinner > Sheet Pan');
+  assert.equal(taxAll.tabs.top_interests.some((r) => r.slug === 'ws2-secret-tag'), false, 'WS1 taxonomy must never leak WS2 pins');
+  assert.equal(taxAll.tabs.top_interests.some((r) => r.slug === 'tracked-search-tag'), false, 'Phantom tracked search bucket must be excluded from V6 Taxonomy Studio');
+  assert.equal(new Set(taxAll.tabs.top_interests.map((r) => r.slug)).size, taxAll.tabs.top_interests.length, 'top_interests must emit strictly unique slugs');
+  const spmRow = taxAll.tabs.top_interests.find((r) => r.slug === 'sheet-pan-meals');
+  assert.ok(spmRow && spmRow.search_volume === 280000 && spmRow.branch === 'Food > Dinner > Sheet Pan');
   assert.ok(taxAll.tabs.pairs_triplets.pairs.some((p) => p.slugs.includes('sheet-pan-meals') && p.slugs.includes('weeknight-dinner')));
 
-  const taxNoRel = await getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: 'all', includeRelated: false });
+  const taxNoRel = await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: f1.id, workspaceId: 1, surface: 'all', includeRelated: false });
   assert.deepEqual([taxNoRel.include_related, taxNoRel.surface_counts.all, taxNoRel.surface_counts.related], [false, 4, 0]);
-  assert.equal(taxNoRel.explorer.rows.some((r) => r.slug === 'related-skillet'), false, 'includeRelated=false must exclude Related surface annotations');
+  assert.equal(taxNoRel.tabs.top_interests.some((r) => r.slug === 'related-skillet'), false, 'includeRelated=false must exclude Related surface annotations');
 
   for (const [surf, expectedSlugs] of [
     ['active_serp', ['healthy-chicken']],
@@ -215,31 +217,31 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
     ['newborn', ['newborn-dinner']],
     ['related', ['related-skillet']]
   ]) {
-    const sRes = await getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: surf });
+    const sRes = await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: f1.id, workspaceId: 1, surface: surf });
     for (const expectedSlug of expectedSlugs) {
-      assert.ok(sRes.explorer.rows.some((r) => r.slug === expectedSlug), `Surface ${surf} must contain ${expectedSlug}`);
+      assert.ok(sRes.tabs.top_interests.some((r) => r.slug === expectedSlug), `Surface ${surf} must contain ${expectedSlug}`);
     }
     if (surf === 'active_serp') {
-      assert.equal(sRes.explorer.rows.some((r) => r.slug === 'tracked-search-tag'), false, 'Tracked-only search pin must not appear on active_serp');
+      assert.equal(sRes.tabs.top_interests.some((r) => r.slug === 'tracked-search-tag'), false, 'Tracked-only search pin must not appear on active_serp');
     }
   }
   for (const retiredSurf of ['organic_serp', 'creators', 'promoted_ads']) {
-    await assert.rejects(() => getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: retiredSurf }), (e) => e.status === 400);
+    await assert.rejects(() => getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: f1.id, workspaceId: 1, surface: retiredSurf }), (e) => e.status === 400);
   }
-  await assert.rejects(() => getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: ws2.id }), (e) => e.status === 404);
+  await assert.rejects(() => getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: f1.id, workspaceId: ws2.id }), (e) => e.status === 404);
 
-  // 2. Real PG16 Lazy Matching Pins Inspector (`getCampaignTaxonomyPins`) + phantom-tracked exclusion & surface badges
-  const matchedPair = await getCampaignTaxonomyPins(sql, f1.id, {
-    workspaceId: 1, surface: 'all', tags: ['Sheet Pan Meals', 'Weeknight Dinner'], mode: 'all'
+  // 2. Real PG16 Lazy Matching Pins Inspector (`getScopedTaxonomyPins`) + phantom-tracked exclusion & surface badges
+  const matchedPair = await getScopedTaxonomyPins(sql, {
+    scope: 'campaign', folderId: f1.id, workspaceId: 1, surface: 'all', tags: ['Sheet Pan Meals', 'Weeknight Dinner'], mode: 'all'
   });
   assert.deepEqual(matchedPair.pins.map((p) => p.pin_id).sort(), [pinActive1, pinActive2]);
   assert.ok(matchedPair.pins.every((p) => p.has_dossier === true && p.daily_save_velocity > 0));
-  const trackedOnlyPinRes = await getCampaignTaxonomyPins(sql, f1.id, {
-    workspaceId: 1, surface: 'all', tags: ['Tracked Search Tag'], mode: 'all'
+  const trackedOnlyPinRes = await getScopedTaxonomyPins(sql, {
+    scope: 'campaign', folderId: f1.id, workspaceId: 1, surface: 'all', tags: ['Tracked Search Tag'], mode: 'all'
   });
   assert.equal(trackedOnlyPinRes.pins.length, 0, 'Phantom tracked search pin must not leak into V6 Taxonomy pins inspector');
-  const relPinRes = await getCampaignTaxonomyPins(sql, f1.id, {
-    workspaceId: 1, surface: 'related', tags: ['Related Skillet'], mode: 'all'
+  const relPinRes = await getScopedTaxonomyPins(sql, {
+    scope: 'campaign', folderId: f1.id, workspaceId: 1, surface: 'related', tags: ['Related Skillet'], mode: 'all'
   });
   assert.deepEqual([relPinRes.pins.length, relPinRes.pins[0]?.pin_id, relPinRes.pins[0]?.surface_badge], [1, pinRelatedCand, 'Related']);
 
@@ -357,22 +359,30 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
     { slug: 'day1-solo-idea', payload: { mapped: true, interest_id: '993003', name: 'Day1 Solo Idea', search_volume: 55000, seo_breadcrumbs: ['Day1 Solo Idea'] } }
   ], { country: 'US' });
 
-  const taxF2 = await getCampaignTaxonomyIntelligence(sql, f2.id, { workspaceId: ws2.id, surface: 'all' });
-  const lunchBranch = taxF2.category_trees.find((t) => t.category_tree === 'Food > Meal Planning > Lunch');
+  const taxF2 = await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: f2.id, workspaceId: ws2.id, surface: 'all' });
+  const findTreeNode = (nodes, path) => {
+    for (const n of (Array.isArray(nodes) ? nodes : [])) {
+      if (n.path === path) return n;
+      const found = findTreeNode(n.children, path);
+      if (found) return found;
+    }
+    return null;
+  };
+  const lunchBranch = findTreeNode(taxF2.tabs.hierarchy_tree.roots, 'Food > Meal Planning > Lunch');
   assert.ok(lunchBranch, 'Self-leaf annotations must unify under Food > Meal Planning > Lunch');
   assert.equal(lunchBranch.pin_count, 1, 'Shared Day-1 pin across 2 tags must set-deduplicate to 1');
-  assert.equal(lunchBranch.velocity_sum, null, 'Day-1 pin must emit honest null branch velocity (never 0)');
+  assert.equal(lunchBranch.velocity_sum ?? null, null, 'Day-1 pin must emit honest null branch velocity (never 0)');
   assert.deepEqual(
     [taxF2.tabs.hierarchy_tree.standalone.key, taxF2.tabs.hierarchy_tree.standalone.term_count, taxF2.tabs.hierarchy_tree.standalone.pin_count, taxF2.tabs.hierarchy_tree.standalone.velocity_sum],
     ['__standalone__', 1, 1, undefined]
   );
 
-  const treePins = await getCampaignTaxonomyPins(sql, f2.id, { workspaceId: ws2.id, surface: 'all', tree: 'Food > Meal Planning' });
+  const treePins = await getScopedTaxonomyPins(sql, { scope: 'campaign', folderId: f2.id, workspaceId: ws2.id, surface: 'all', tree: 'Food > Meal Planning' });
   assert.deepEqual([treePins.mode, treePins.pins.length, treePins.pins[0]?.pin_id, treePins.pins[0]?.daily_save_velocity], ['tree', 1, pinDay1, null]);
   assert.deepEqual([...treePins.pins[0].matching_tags].sort(), ['Day1 Chicken Wraps', 'Day1 Wrap Recipes']);
-  const stPins = await getCampaignTaxonomyPins(sql, f2.id, { workspaceId: ws2.id, surface: 'all', tree: '__standalone__' });
+  const stPins = await getScopedTaxonomyPins(sql, { scope: 'campaign', folderId: f2.id, workspaceId: ws2.id, surface: 'all', tree: '__standalone__' });
   assert.deepEqual([stPins.pins.length, stPins.pins[0]?.pin_id, stPins.pins[0]?.matching_tags], [1, pinDay1, ['Day1 Solo Idea']]);
-  const boundaryMiss = await getCampaignTaxonomyPins(sql, f2.id, { workspaceId: ws2.id, surface: 'all', tree: 'Food > Meal' });
+  const boundaryMiss = await getScopedTaxonomyPins(sql, { scope: 'campaign', folderId: f2.id, workspaceId: ws2.id, surface: 'all', tree: 'Food > Meal' });
   assert.equal(boundaryMiss.total, 0, 'Segment-boundary filter Food > Meal must not match Food > Meal Planning');
 
   // 8. Real PG16 HOT-Update Check on trends_cache ('interest_taxonomy'): updating keeps expires_at byte-identical

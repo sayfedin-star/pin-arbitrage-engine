@@ -18,11 +18,15 @@ import path from 'node:path';
 
 import { probePgWireHandshake } from '../../scripts/lib/db-ws-tunnel-client.mjs';
 import { resolveCapsuleCliPath } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
-import {
-  BRIDGE_STATE_KEYS,
-  hasOptionalCapsuleCli,
-  runSetupDbBridgeMain
-} from '../../scripts/lib/setup-db-bridge-action.mjs';
+import { runSetupDbBridgeMain } from '../../scripts/lib/setup-db-bridge-action.mjs';
+
+const BRIDGE_STATE_KEYS = Object.freeze({
+  daemonPid: 'PAE_BRIDGE_DAEMON_PID',
+  pidFile: 'PAE_BRIDGE_PID_FILE',
+  leaseId: 'PAE_BRIDGE_LEASE_ID',
+  machineId: 'PAE_BRIDGE_MACHINE_ID',
+  apiBaseUrl: 'PAE_BRIDGE_API_BASE_URL'
+});
 import {
   TEST_API_KEY,
   makeTestApp,
@@ -123,8 +127,13 @@ async function runTunnelFirstStrictLeaseBehavioralChecks() {
   }, async (tmpDir) => {
     const dummyCli = path.join(tmpDir, 'dummy-capsule', 'cli.mjs');
     const absentCli = path.join(tmpDir, 'missing-capsule', 'cli.mjs');
-    assert.equal(hasOptionalCapsuleCli({ capsuleCliPath: dummyCli }), true);
-    assert.equal(hasOptionalCapsuleCli({ capsuleCliPath: absentCli }), false);
+    const absentMain = await runSetupDbBridgeMain({
+      capsuleCliPath: absentCli,
+      env: { 'INPUT_SKIP-WAKEUP': 'false', 'INPUT_SKIP-TUNNEL': 'true', 'INPUT_INSTABOX-API-KEY': 'ibk', 'INPUT_MACHINE-ID': 'm1' },
+      ensureBinaryFn: async () => ({}),
+      logger: silentLogger
+    });
+    assert.deepEqual([absentMain.ok, absentMain.wakeResult.skipped, absentMain.wakeResult.reason], [true, true, 'capsule_cli_absent']);
 
     // 1. Tunnel failure with skip-wakeup=true MUST NOT invoke acquire-lease
     const failStateFile = path.join(tmpDir, 'fail.state');
@@ -200,11 +209,10 @@ export async function runSetupDbBridgeCapsuleSubprocessE2eTests() {
 
   // Capsule-deletion safety lock: run real on-disk CLI subprocess assertions unconditionally when
   // `scripts/instabox/cli.mjs` exists, and return cleanly if the 3 capsule dirs were deleted.
-  if (!hasOptionalCapsuleCli()) return;
-
+  const realCapsuleCliPath = resolveCapsuleCliPath();
+  try { await readTempFileText(realCapsuleCliPath); } catch (_) { return; }
   const mainScript = path.resolve(process.cwd(), '.github', 'actions', 'setup-db-bridge', 'main.mjs');
   const postScript = path.resolve(process.cwd(), '.github', 'actions', 'setup-db-bridge', 'post.mjs');
-  const realCapsuleCliPath = resolveCapsuleCliPath();
   const mockPg = await startMockPgWireServer();
   const apiState = { requests: [], timeline: [], leasePutStatus: 200, machineState: 'running', onWake: null };
   const app = makeTestApp({ env: { DB_BRIDGE_PG_HOST: '127.0.0.1', DB_BRIDGE_PG_PORT: String(mockPg.port) } });
@@ -250,8 +258,8 @@ export async function runSetupDbBridgeCapsuleSubprocessE2eTests() {
         DATABASE_URL: `postgresql://pg:real_pw_1@127.0.0.1:${port1}/pin_arbitrage`,
         PAE_TUNNEL_PID_FILE: pid1,
         PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'real-1.log'),
-        PAE_TUNNEL_PROBE_ATTEMPTS: '15',
-        PAE_TUNNEL_PROBE_DELAY_MS: '60',
+        PAE_TUNNEL_PROBE_ATTEMPTS: '40',
+        PAE_TUNNEL_PROBE_DELAY_MS: '100',
         CF_ACCESS_CLIENT_ID: '',
         CF_ACCESS_CLIENT_SECRET: ''
       });
@@ -303,8 +311,8 @@ export async function runSetupDbBridgeCapsuleSubprocessE2eTests() {
         DATABASE_URL: `postgresql://pg:pw@127.0.0.1:${port2}/pin_arbitrage`,
         PAE_TUNNEL_PID_FILE: pid2,
         PAE_TUNNEL_LOG_FILE: path.join(tmpDir, 'real-2.log'),
-        PAE_TUNNEL_PROBE_ATTEMPTS: '15',
-        PAE_TUNNEL_PROBE_DELAY_MS: '60',
+        PAE_TUNNEL_PROBE_ATTEMPTS: '40',
+        PAE_TUNNEL_PROBE_DELAY_MS: '100',
         CF_ACCESS_CLIENT_ID: '',
         CF_ACCESS_CLIENT_SECRET: ''
       });

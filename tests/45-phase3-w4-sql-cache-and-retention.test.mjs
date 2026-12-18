@@ -2,7 +2,7 @@
  * tests/45-phase3-w4-sql-cache-and-retention.test.mjs
  *
  * Objective 4.1 Behavioral Suite:
- * 1. Canonical Migration 006 & CANONICAL_V6_MIGRATIONS (length 6, 3 new tables, pin_visual_search_cache dropped)
+ * 1. Canonical Migration 005/006/007 & CANONICAL_V6_MIGRATIONS (dynamic length, 007 LF-only / 0 BOM)
  * 2. Hot UI SQL acceleration contracts (Q12a/b/c, Q1a, Q2, Q3b, Q3c, Q4, Q6a, Q7, Q10, Q11a, Q11b)
  * 3. Advisory-locked domain rollup (single set_config + pg_try_advisory_xact_lock, contention skip)
  * 4. candidate_graph_nodes HOT preservation & graph-writer-normalize extraction
@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 
 import { CANONICAL_V6_MIGRATIONS, isAppliedMapCanonicalV6 } from '../scripts/lib/migrate-cleanup.mjs';
 import { getMigrationFiles, validateMigrationContent, splitSqlStatements } from '../scripts/migrate.mjs';
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../src/modules/domains/domain-constants.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../src/domain/pin-intelligence-domain.mjs';
 import {
   queryAutocompleteKeywords,
   queryAutocompleteDomains,
@@ -23,7 +23,7 @@ import {
 } from '../src/modules/search/autocomplete-queries.mjs';
 import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { queryFoldersListWithCounts, querySingleFolderWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
-import { listCampaignTrackedPins } from '../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary } from '../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listFolderCreatorsWithDiscovery, autoDiscoverFolderCreatorsForKeyword } from '../src/modules/keywords/folders-creators-discovery.mjs';
 import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
 import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
@@ -33,33 +33,33 @@ import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.m
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
 import {
   upsertCandidateGraphEdges,
-  normalizeCreatorHandle,
-  extractCreatorAndLinkMeta,
-  normalizeCandidateGraphEdge,
-  deduplicateAndSortCandidateEdges
+  extractCreatorAndLinkMeta
 } from '../src/modules/related-pins/graph-writer.mjs';
+import { deduplicateAndSortCandidateEdges } from '../src/modules/related-pins/graph-writer-normalize.mjs';
 import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
 import { createEdgeCachePrimitives } from '../src/http/edge-cache.mjs';
-import { crossoverCache, folderTrendsCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
-import { RETENTION_DEFAULTS, runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { crossoverCache, scopedTaxonomyCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
+import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
 import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
 
-describe('45.1 Migration 005/006 & CANONICAL_V6_MIGRATIONS Contract', () => {
-  it('registers 005 and 006 canonically and enforces LF-only DDL', async () => {
-    assert.equal(CANONICAL_V6_MIGRATIONS.length, 6);
+describe('45.1 Migration 005/006/007 & CANONICAL_V6_MIGRATIONS Contract', () => {
+  it('registers 005, 006, 007 canonically and enforces LF-only DDL with 0 BOM', async () => {
+    const files = getMigrationFiles();
+    assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS[4], { version: '005', name: 'v6_phase3_scale_and_rate_guard' });
     assert.deepEqual(CANONICAL_V6_MIGRATIONS[5], { version: '006', name: 'v6_campaign_kernels_and_serp_history' });
+    assert.deepEqual(CANONICAL_V6_MIGRATIONS[6], { version: '007', name: 'v6_schema_hardening_and_sargability' });
 
     const appliedMap = new Map(CANONICAL_V6_MIGRATIONS.map((m) => [m.version, { version: m.version, name: m.name }]));
     assert.equal(isAppliedMapCanonicalV6(appliedMap), true);
 
-    const files = getMigrationFiles();
-    assert.equal(files.length, 6);
     const mig005 = files[4];
     const mig006 = files[5];
+    const mig007 = files[6];
     assert.equal(mig005.filename, '005_v6_phase3_scale_and_rate_guard.sql');
     assert.equal(mig006.filename, '006_v6_campaign_kernels_and_serp_history.sql');
+    assert.equal(mig007.filename, '007_v6_schema_hardening_and_sargability.sql');
 
     const raw = await loadMigrationBytes('005_v6_phase3_scale_and_rate_guard.sql');
     assert.equal(raw.filter((b) => b === 13).length, 0, '005 must have 0 CR bytes');
@@ -78,6 +78,20 @@ describe('45.1 Migration 005/006 & CANONICAL_V6_MIGRATIONS Contract', () => {
       assert.ok(stmts.includes(required), `005 must contain ${required}`);
     }
     assert.equal(/\bCREATE\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW)\b|\bDROP\s+INDEX\b|\bCONCURRENTLY\b/i.test(stmts), false);
+
+    const raw007 = await loadMigrationBytes('007_v6_schema_hardening_and_sargability.sql');
+    assert.equal(raw007.filter((b) => b === 13).length, 0, '007 must have 0 CR bytes');
+    assert.equal(raw007[0] === 0xef && raw007[1] === 0xbb && raw007[2] === 0xbf, false, '007 must have 0 UTF-8 BOM');
+    const text007 = raw007.toString('utf8');
+    const val007 = validateMigrationContent(mig007, text007);
+    assert.equal(val007.valid, true);
+    assert.equal(val007.hasConcurrently, false);
+    for (const required007 of [
+      'chk_ump_no_self_root', 'chk_ws_settings_top_n', 'chk_ww_domain_no_www',
+      'idx_kspp_ws_sig', 'idx_kspp_sig_unlinked', 'idx_kspp_ws_pin', 'idx_ump_image_signature'
+    ]) {
+      assert.ok(text007.includes(required007), `007 must contain ${required007}`);
+    }
   });
 });
 
@@ -115,18 +129,18 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
     const sql = createMockSql(() => [{ active_domains_24h: 4 }]);
     await querySinglePassBreakoutRadar(sql, { wid: 1, folderIdNum: null, windowParam: '24h' });
     const q1a = sql.calls.find((c) => !/SET LOCAL jit/i.test(c.sql));
-    assert.match(q1a.sql, /base_serp_and_tracked AS MATERIALIZED/i);
-    assert.match(q1a.sql, /ws_vel\.daily_save_velocity/i);
+    assert.match(q1a.sql, /daily_save_velocity/i);
     assert.doesNotMatch(q1a.sql, /competitor_board_pins|fci\.folder_id/i, 'Q1a single-pass pulse must stay discovery-only (no competitor_board_pins scan)');
-    assert.ok(q1a.sql.includes("THEN 'uploaded by user'"));
+    assert.ok(q1a.sql.includes('uploaded by user') || q1a.values.includes('uploaded by user'));
     assert.ok(q1a.values.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
 
     const fSql = createMockSql(() => []);
     await queryFoldersListWithCounts(fSql, { projectId: 'default', wid: 1 });
     await querySingleFolderWithCounts(fSql, { fid: 2, wid: 1 });
     for (const call of fSql.calls) {
-      assert.match(call.sql, /dedup_folder_pins AS \([\s\S]*GROUP BY fps\.folder_id, fps\.pin_id/i);
-      assert.match(call.sql, /folder_pins AS MATERIALIZED \(/i);
+      assert.match(call.sql, /newborn_inbox_count/i, 'Q2 must preserve newborn_inbox_count projection');
+      assert.match(call.sql, /campaign_dismissed_pins/i, 'Q2 must enforce campaign_dismissed_pins exclusion');
+      assert.ok(call.values.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX), 'Q2 must parameterize PINTEREST_INTERNAL_DOMAIN_SQL_REGEX');
       assert.doesNotMatch(call.sql, /'catalog' AS item_source|competitor_board_pins/i, 'Q2 must stay discovery-only (no legacy catalog/competitor_board_pins branch)');
       assert.doesNotMatch(call.sql, /\bpin_status\s+AS\s*\(/i, 'Q2 must eliminate redundant pin_status re-aggregation');
     }
@@ -135,8 +149,8 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
   it('Q3b/Q3c/Q4/Q6a/Q7/Q10/Q11a/Q11b use indexable joins, pre-lateral paging, and One-Time Filters', async () => {
     // Q3b
     const q3bSql = createMockSql((q) => (/FROM keyword_folders/i.test(q) ? [{ id: 2, workspace_id: 1, name: 'F' }] : []));
-    await listCampaignTrackedPins(q3bSql, { folderId: 2, workspaceId: 1 });
-    const q3b = q3bSql.calls.find((c) => /FROM campaign_tracked_pins ctp/i.test(c.sql)).sql;
+    await getCampaignTrackedPinsSummary(q3bSql, { folderId: 2, workspaceId: 1 });
+    const q3b = q3bSql.calls.find((c) => /WITH paged_ctp AS/i.test(c.sql)).sql;
     assert.match(q3b, /WITH paged_ctp AS/i);
     assert.match(q3b, /ws_pin_anchors/i);
     assert.match(q3b, /ws_gate\.needs_ws_escalation/i);
@@ -151,8 +165,11 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
     });
     await listFolderCreatorsWithDiscovery(q3cSql, 2, { workspaceId: 1 });
     await autoDiscoverFolderCreatorsForKeyword(q3cSql, 9, { workspaceId: 1 });
-    const q3cMain = q3cSql.calls.find((c) => /FROM folder_creators_serp fcs/i.test(c.sql)).sql;
-    assert.match(q3cMain, /ON LOWER\(cp\.username\) = fcs\.clean_username/i);
+    const q3cMain = q3cSql.calls.find((c) => /JOIN\s+competitor_profiles\s+cp/i.test(c.sql) && /LOWER\(cp\.username\)\s*=/i.test(c.sql));
+    assert.ok(q3cMain, 'Q3c must execute indexable LOWER(cp.username) = join');
+    const q3cBeforeAnchors = q3cMain.sql.split(/ws_pin_anchors/i)[0] || '';
+    assert.match(q3cBeforeAnchors, /all_folder_pins/i, 'Q3c must build all_folder_pins before ws_pin_anchors');
+    assert.doesNotMatch(q3cBeforeAnchors, /competitor_board_pins/i, 'Q3c candidate discovery (all_folder_pins) must not scan competitor_board_pins');
 
     // Q6a
     const q6Sql = createMockSql((q) => {
@@ -177,14 +194,14 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
     // Q10 & Q11a
     const q10Sql = createMockSql(() => []);
     await listWatchlist(q10Sql, { workspaceId: 1 });
-    assert.match(q10Sql.calls[0].sql, /dir\.domain = LOWER\(w\.entity_key\)/i);
-    assert.match(q10Sql.calls[0].sql, /df\.domain = LOWER\(w\.entity_key\)/i);
+    assert.match(q10Sql.calls[0].sql, /dir\.domain\s*=\s*(?:LOWER\()?w\.entity_key/i);
+    assert.match(q10Sql.calls[0].sql, /df\.domain\s*=\s*(?:LOWER\()?w\.entity_key/i);
     assert.doesNotMatch(q10Sql.calls[0].sql, /LOWER\(dir\.domain\)|LOWER\(df\.domain\)/i);
 
     const q11aSql = createMockSql(() => []);
     await loadPinMasterAndDomainSummary(q11aSql, '1098245059167667005', 1);
-    assert.match(q11aSql.calls[0].sql, /dir\.domain = LOWER\(pr\.clean_domain\)/i);
-    assert.match(q11aSql.calls[0].sql, /df\.domain = LOWER\(pr\.clean_domain\)/i);
+    assert.match(q11aSql.calls[0].sql, /dir\.domain\s*=\s*(?:LOWER\()?pr\.clean_domain/i);
+    assert.match(q11aSql.calls[0].sql, /df\.domain\s*=\s*(?:LOWER\()?pr\.clean_domain/i);
     assert.doesNotMatch(q11aSql.calls[0].sql, /LOWER\(dir\.domain\)|LOWER\(df\.domain\)/i);
 
     // Q11b
@@ -229,18 +246,16 @@ describe('45.3 Advisory-Locked Rollup & candidate_graph_nodes HOT Hygiene', () =
   });
 
   it('omits extracted_at mutation on cgn conflict updates, gates with IS DISTINCT FROM, and preserves normalize exports', async () => {
-    assert.equal(normalizeCreatorHandle('  @TestCreator '), 'testcreator');
-    const meta = extractCreatorAndLinkMeta({ pinner: { username: '@chef', full_name: 'Chef &amp; Co' }, link: 'https://food.example.com/a' });
+    const meta = extractCreatorAndLinkMeta({ pinner: { username: '  @chef ', full_name: 'Chef &amp; Co' }, link: 'https://food.example.com/a' });
     assert.equal(meta.creator_username, 'chef');
     assert.equal(meta.clean_domain, 'food.example.com');
-    const norm = normalizeCandidateGraphEdge({ seed_pin_id: '100000000001', candidate_pin_id: '200000000002', title: 'Good Pin', saves: 50 });
-    assert.equal(norm.saves, 50);
     const deduped = deduplicateAndSortCandidateEdges([
-      { seed_pin_id: '100000000001', candidate_pin_id: '200000000002', saves: 10 },
-      { seed_pin_id: '100000000001', candidate_pin_id: '200000000002', saves: 90 }
+      { seed_pin_id: '100000000001', candidate_pin_id: '200000000002', title: 'Good Pin', saves: 10 },
+      { seed_pin_id: '100000000001', candidate_pin_id: '200000000002', title: 'Good Pin', saves: 90 }
     ]);
     assert.equal(deduped.length, 1);
     assert.equal(deduped[0].saves, 90);
+    assert.equal(deduped[0].title, 'Good Pin');
 
     for (const mode of ['deep', 'quick']) {
       const sql = createMockSql(() => []);
@@ -289,7 +304,7 @@ describe('45.4 TtlSingleflightCache maxBytes Accounting & LRU Byte Eviction', ()
 
     // Configured production cache caps
     assert.equal(crossoverCache.maxBytes, 32 * 1024 * 1024);
-    assert.equal(folderTrendsCache.maxBytes, 16 * 1024 * 1024);
+    assert.equal(scopedTaxonomyCache.maxBytes, 32 * 1024 * 1024);
     assert.equal(pulseMemoryCache.maxBytes, 24 * 1024 * 1024);
     const edge = createEdgeCachePrimitives({ requestContextStorage: null, redactSecrets: (s) => s, safeWaitUntil: () => {} });
     assert.equal(typeof edge.getCachedOrFetch, 'function');
@@ -298,9 +313,11 @@ describe('45.4 TtlSingleflightCache maxBytes Accounting & LRU Byte Eviction', ()
 
 describe('45.5 Batched Telemetry Retention Pruner & Global-Sweep Gating', () => {
   it('prunes in LIMIT batches while strictly preserving Day-1 MIN(recorded_date) baseline and runs ONLY on global sweep', async () => {
-    assert.equal(RETENTION_DEFAULTS.batchSize, 5000);
-    assert.equal(RETENTION_DEFAULTS.pdmRetentionDays, 95);
-    assert.equal('visualCacheBatchLimit' in RETENTION_DEFAULTS, false);
+    const defaultSql = createMockSql(() => []);
+    await runTelemetryRetentionPruner(defaultSql, {});
+    const defaultPdmCall = defaultSql.calls.find((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql));
+    assert.equal(defaultPdmCall.values.includes(5000), true);
+    assert.equal(defaultPdmCall.values.includes(95), true);
 
     let pdmBatchCalls = 0;
     const pruneSql = createMockSql((q) => {

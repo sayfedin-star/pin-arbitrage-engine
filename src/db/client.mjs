@@ -6,7 +6,6 @@
 import net from 'node:net';
 import postgres from 'postgres';
 import { sanitizeForJsonb } from '../utils.mjs';
-import { isReadOnlyQuery } from './sql-readonly.mjs';
 import { isTransientPgConnectionError, isStatementTimeoutError, withDbRetry } from './retry.mjs';
 import {
   CLIENT_POOL_METRICS,
@@ -15,11 +14,9 @@ import {
 } from './tx-bridge.mjs';
 
 export {
-  isReadOnlyQuery,
   isTransientPgConnectionError,
   isStatementTimeoutError,
-  withDbRetry,
-  attachTransactionBridge
+  withDbRetry
 };
 
 let sharedClient = null;
@@ -40,7 +37,7 @@ function clearSharedClientIfMatching(pgClient, wrappedClient) {
  * @param {() => number} [jitterFn=Math.random]
  * @returns {number|null|false}
  */
-export function applyLifetimeJitter(baseSeconds, jitterFn = Math.random) {
+function applyLifetimeJitter(baseSeconds, jitterFn = Math.random) {
   if (baseSeconds === null || baseSeconds === false) return baseSeconds;
   const base = Number(baseSeconds);
   if (!Number.isFinite(base) || base <= 0) return 0;
@@ -141,7 +138,7 @@ function parsePgDsnHostsAndParams(dsn) {
  * - Leaves loopback (`127.0.0.0/8`, `localhost`, `::1`) and Unix socket connections unchanged.
  * - Automatically enforces `'require'` TLS for any non-loopback PostgreSQL host.
  */
-export function resolveSqlSslOption(dsn, options = {}) {
+function resolveSqlSslOption(dsn, options = {}) {
   if (options && Object.prototype.hasOwnProperty.call(options, 'ssl') && options.ssl !== undefined) {
     return options.ssl;
   }

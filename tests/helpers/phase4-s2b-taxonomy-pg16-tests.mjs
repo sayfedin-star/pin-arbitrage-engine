@@ -16,7 +16,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  encodeHarvestManifest,
+  encodeHarvestManifestBounded,
   decodeHarvestManifest,
   sliceManifestForShard,
   computeDynamicShardPlan
@@ -26,7 +26,6 @@ import {
   runTunnelCliLauncher
 } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
 import {
-  collectPriorityTermsForScope,
   collectShardedGlobalDueTerms
 } from '../../scripts/lib/taxonomy-harvester-queries.mjs';
 import {
@@ -59,7 +58,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
     });
 
     it('round-trips gzip+base64 manifests with compression, dedup, and disjoint balanced shard slicing', () => {
-      assert.equal(encodeHarvestManifest([]), '');
+      assert.equal(encodeHarvestManifestBounded([]).manifestGzB64, '');
       assert.deepEqual(decodeHarvestManifest(''), []);
 
       const input = Array.from({ length: 450 }, (_, i) => ({
@@ -68,7 +67,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       }));
       input.push({ slug: 'healthy-dinner-idea-0', term: 'Duplicate Should Dedup' });
 
-      const encoded = encodeHarvestManifest(input);
+      const encoded = encodeHarvestManifestBounded(input, { maxBytes: 1024 * 1024 }).manifestGzB64;
       const rawJsonLen = JSON.stringify(input.slice(0, 450).map((x) => [x.slug, x.term])).length;
       assert.ok(encoded.length > 0 && encoded.length < rawJsonLen, 'gzip+base64 manifest must compress below raw JSON');
 
@@ -94,12 +93,12 @@ export function registerPhase4S2bTaxonomyFleetTests() {
 
   describe('51E. Stage-1 Zero-Discovery Manifest Harvest & Stage-2 Consolidated Finalization', () => {
     it('executes 0 discovery SQL, 0 DB during HTTP harvest, and cache-only writes on --from-manifest shards', async () => {
-      const manifest = encodeHarvestManifest([
+      const manifest = encodeHarvestManifestBounded([
         { slug: 'sheet-pan-chicken', term: 'Sheet Pan Chicken' },
         { slug: 'oven-baked-salmon', term: 'Oven Baked Salmon' },
         { slug: 'ghost-term-404', term: 'Ghost Term 404' },
         { slug: 'transient-glitch', term: 'Transient Glitch' }
-      ]);
+      ], { maxBytes: 1024 * 1024 }).manifestGzB64;
 
       const timeline = [];
       const sqlQueries = [];
@@ -294,6 +293,9 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       const daysAgoIso = (d) => new Date(now - (d * 86_400_000)).toISOString();
 
       const sql = createMockSql((q) => {
+        if (/FROM keyword_folders kf/i.test(q)) {
+          return [{ folder_id: 12, workspace_id: 1, name: 'Cooldown Camp', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
+        }
         if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) {
           return [{ id: 1, term: 'Active Keyword 15d' }];
         }
@@ -322,17 +324,16 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         return [];
       });
 
-      const scope = { kind: 'campaign', workspaceId: 1, folderId: 12, refreshDays: 7, annotationCooldownDays: 60, unmappedRetryDays: 30 };
-      const res = await collectPriorityTermsForScope(sql, scope, { forceRefresh: false, limit: 100 });
-      assert.deepEqual(res.due.map((c) => c.slug), [
+      const res = await collectShardedGlobalDueTerms(sql, { mode: 'campaign_sync', workspaceId: 1, folderId: 12, forceRefresh: false, maxTerms: 100 });
+      assert.deepEqual(res.shardDue.map((c) => c.slug), [
         'active-keyword-15d', 'pivot-expansion-15d', 'ann-pending-new',
         'ann-mapped-65d', 'ann-unmapped-45d', 'ann-unmapped-70d'
       ], 'Active 7d terms, pending, 65d+ mapped & 45d+/70d+ unmapped (>30d) annotations must be due; 15d mapped stays cached');
       assert.equal(res.freshSkipped, 1);
 
       // forceRefresh bypasses 60d cooldown on all cached annotations
-      const forced = await collectPriorityTermsForScope(sql, scope, { forceRefresh: true, limit: 100 });
-      assert.equal(forced.due.length, 7);
+      const forced = await collectShardedGlobalDueTerms(sql, { mode: 'campaign_sync', workspaceId: 1, folderId: 12, forceRefresh: true, maxTerms: 100 });
+      assert.equal(forced.shardDue.length, 7);
       assert.equal(forced.freshSkipped, 0);
     });
 

@@ -62,7 +62,7 @@ const CAMPAIGN_TABS = [
     spaRoom: 'crossover',
     icon: 'layers',
     label: 'Overview',
-    badgeExpr: "typeof crossoverData!=='undefined'&&crossoverData?.summary?.total_unique_pins!=null?crossoverData.summary.total_unique_pins:(typeof activeFolder!=='undefined'?(activeFolder?.unique_pins_count??activeFolder?.pin_count??activeFolder?.total_unique_pins??0):0)"
+    badgeExpr: "typeof crossoverData!=='undefined'&&crossoverData?.summary?.total_unique_pins!=null?crossoverData.summary.total_unique_pins:(typeof activeFolder!=='undefined'?(activeFolder?.header_counts?.unique_pins_count??activeFolder?.unique_pins_count??activeFolder?.pin_count??activeFolder?.total_unique_pins??0):0)"
   },
   {
     key: 'promoted',
@@ -70,7 +70,7 @@ const CAMPAIGN_TABS = [
     spaRoom: 'promoted',
     icon: 'megaphone',
     label: 'Promoted Ads',
-    badgeExpr: "typeof promotedAdsTotal!=='undefined'&&promotedAdsTotal!=null?promotedAdsTotal:(typeof activeFolder!=='undefined'&&activeFolder?.promoted_ads_count!=null?activeFolder.promoted_ads_count:0)"
+    badgeExpr: "typeof promotedAdsTotal!=='undefined'&&promotedAdsTotal!=null?promotedAdsTotal:(typeof activeFolder!=='undefined'?(activeFolder?.header_counts?.promoted_ads_count??activeFolder?.promoted_ads_count??0):0)"
   },
   {
     key: 'keywords',
@@ -78,7 +78,7 @@ const CAMPAIGN_TABS = [
     spaRoom: null,
     icon: 'search',
     label: 'Keywords',
-    badgeExpr: "typeof activeFolder!=='undefined'&&activeFolder?.keyword_count!=null?activeFolder.keyword_count:0"
+    badgeExpr: "typeof activeFolder!=='undefined'?(activeFolder?.header_counts?.keyword_count??activeFolder?.keyword_count??0):0"
   },
   {
     key: 'taxonomy',
@@ -86,8 +86,8 @@ const CAMPAIGN_TABS = [
     spaRoom: 'taxonomy',
     icon: 'network',
     label: 'Taxonomy',
-    badgeShowExpr: "(typeof campTaxTotalUniqueSlugs!=='undefined'&&campTaxTotalUniqueSlugs>0)||(typeof activeFolder!=='undefined'&&activeFolder?.taxonomy_terms_count>0)",
-    badgeExpr: "(typeof campTaxTotalUniqueSlugs!=='undefined'&&campTaxTotalUniqueSlugs>0)?campTaxTotalUniqueSlugs:(typeof activeFolder!=='undefined'&&activeFolder?.taxonomy_terms_count!=null?activeFolder.taxonomy_terms_count:0)"
+    badgeShowExpr: "(typeof campTaxTotalUniqueSlugs!=='undefined'&&campTaxTotalUniqueSlugs>0)||(typeof activeFolder!=='undefined'&&(activeFolder?.header_counts?.taxonomy_terms_count??activeFolder?.taxonomy_terms_count)>0)",
+    badgeExpr: "(typeof campTaxTotalUniqueSlugs!=='undefined'&&campTaxTotalUniqueSlugs>0)?campTaxTotalUniqueSlugs:(typeof activeFolder!=='undefined'?(activeFolder?.header_counts?.taxonomy_terms_count??activeFolder?.taxonomy_terms_count??0):0)"
   },
   {
     key: 'creators',
@@ -95,7 +95,7 @@ const CAMPAIGN_TABS = [
     spaRoom: null,
     icon: 'users',
     label: 'Creators',
-    badgeExpr: "typeof activeFolder!=='undefined'?(activeFolder?.discovered_creator_count??activeFolder?.creator_count??0):0"
+    badgeExpr: "typeof activeFolder!=='undefined'?(activeFolder?.header_counts?.discovered_creator_count??activeFolder?.discovered_creator_count??activeFolder?.creator_count??0):0"
   },
   {
     key: 'domains',
@@ -103,7 +103,7 @@ const CAMPAIGN_TABS = [
     spaRoom: null,
     icon: 'globe',
     label: 'Domains',
-    badgeExpr: "typeof activeFolder!=='undefined'&&activeFolder?.domain_count!=null?(activeFolder.domain_count+(activeFolder.pinned_domain_count?' ('+activeFolder.pinned_domain_count+' pinned)':'')):(typeof totalDomains!=='undefined'&&totalDomains?totalDomains:0)",
+    badgeExpr: "typeof activeFolder!=='undefined'&&(activeFolder?.header_counts?.domain_count??activeFolder?.domain_count)!=null?((activeFolder?.header_counts?.domain_count??activeFolder?.domain_count)+((activeFolder?.header_counts?.pinned_domain_count??activeFolder?.pinned_domain_count)?' ('+(activeFolder?.header_counts?.pinned_domain_count??activeFolder?.pinned_domain_count)+' pinned)':'')):(typeof totalDomains!=='undefined'&&totalDomains?totalDomains:0)",
     extraClick: "if(typeof closeDossier==='function'&&typeof isDossierOpen!=='undefined'&&isDossierOpen){$event.preventDefault();closeDossier();}"
   },
   {
@@ -265,7 +265,7 @@ export function renderCampaignWorkspaceHeader({
 
   return compactHtmlFragment(`
   <!-- Shared Campaign Workspace Header -->
-  <div class="pae-card relative z-30 flex flex-col mb-6">
+  <div class="pae-card relative z-30 flex flex-col mb-6" @pae:campaign-counts-updated.window="window.PAE?.applyCampaignCountsEvent?.($data, $event?.detail, ${folderIdExpr})">
     <!-- Top Identity Bar -->
     <div class="p-5 rounded-t-2xl border-b pae-border flex items-center justify-between flex-wrap gap-4">
       <div class="flex items-center gap-3.5 min-w-0">

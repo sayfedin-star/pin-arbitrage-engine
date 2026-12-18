@@ -24,9 +24,6 @@ import {
   DEFAULT_NEWBORN_SETTINGS
 } from './settings-catalogs.mjs';
 import { normalizeRelatedPinEngineMode } from '../workspaces/context.mjs';
-import {
-  evaluateAutomationSchedule as evaluateNormalizedSchedule
-} from './settings-schedule.mjs';
 
 export {
   SURFACES_CATALOG,
@@ -371,12 +368,4 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
       }
     }
   };
-}
-
-/**
- * Evaluates whether automatic discovery and daily watchlist velocity polling are due right now.
- */
-export function evaluateAutomationSchedule(settings = DEFAULT_NEWBORN_SETTINGS, nowInput = new Date()) {
-  const normalized = normalizeNewbornSettings(settings);
-  return evaluateNormalizedSchedule(normalized, nowInput);
 }

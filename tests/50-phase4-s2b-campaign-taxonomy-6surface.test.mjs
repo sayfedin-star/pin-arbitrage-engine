@@ -14,15 +14,14 @@ import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
 import { buildUnifiedCategoryTrees, matchesTaxonomyBranch, resolveRowTaxonomyBranch } from '../src/domain/taxonomy-tree.mjs';
 import { buildTaxonomyEntrySummary } from '../src/modules/keywords/taxonomy-sql-shared.mjs';
-import { sliceCampaignExplorerRows } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
-import { campaignTaxonomyCache, campaignTaxonomyPinsCache, keywordTaxonomyCache, invalidateFolderCache, invalidateWorkspaceCaches } from '../src/lib/cache-registry.mjs';
+import { scopedTaxonomyCache, scopedTaxonomyPinsCache, invalidateFolderCache, invalidateWorkspaceCaches } from '../src/lib/cache-registry.mjs';
 import { getLeanInterestTaxonomyCacheEntries } from '../src/modules/keywords/trends-cache.mjs';
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
-import { getCampaignTaxonomyIntelligence, getCampaignTaxonomyPins } from '../src/modules/keywords/campaign-taxonomy-service.mjs';
-import { getKeywordTaxonomyIntelligence } from '../src/modules/keywords/keyword-taxonomy-service.mjs';
+import { calculateFolderCrossover } from '../src/modules/keywords/folders-crossover.mjs';
+import { getScopedTaxonomyIntelligence, getScopedTaxonomyPins } from '../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import { buildMasterDetailTaxonomyStudioPayload } from '../src/modules/keywords/campaign-taxonomy-studio-payload.mjs';
 import { createFolder } from '../src/modules/keywords/folders-crud.mjs';
-import { resetPinterestCircuitBreaker, tripPinterestCircuitBreaker } from '../src/http/circuit-breaker-guard.mjs';
+import { resetPinterestCircuitBreakerForTest, tripPinterestCircuitBreaker } from '../src/http/circuit-breaker-guard.mjs';
 import {
   TEST_API_KEY, TWO_WORKSPACES_FIXTURE as TWO_WS, createMockSql,
   makeTestApp, makeWsHeaders as H, okJson, withMockedGlobalFetch
@@ -167,7 +166,7 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
           const r = await get(`/api/folders/12/taxonomy?surface=${surf}`);
           assert.equal(r.statusCode, 200, `Surface ${surf} failed: ${r.body}`);
           const j = r.json();
-          assert.deepEqual([j.surface, j.dominant_colors, j.explorer.all_rows, Array.isArray(j.category_capsules), Boolean(j.tabs?.hierarchy_tree && j.tabs?.top_interests && j.tabs?.arbitrage_gaps && j.tabs?.pairs_triplets && j.tabs?.unmapped_emerging), j.tabs.unmapped_emerging.zero_annotation_pins_count], [surf, undefined, undefined, true, true, 2]);
+          assert.deepEqual([j.surface, j.dominant_colors, j.explorer, j.category_trees, j.tabs?.arbitrage_gaps, j.tabs?.unmapped_emerging, Array.isArray(j.category_capsules), Boolean(j.tabs?.hierarchy_tree && j.tabs?.top_interests && j.tabs?.pairs_triplets), j.telemetry?.zero_annotation_pins_count], [surf, undefined, undefined, undefined, undefined, undefined, true, true, 2]);
         }
 
         // include_related=false must omit related branch from SQL and isolate cache key (:rel:0)
@@ -186,23 +185,23 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
 
         // Warm cache slicing (0 universe queries) + warm zero_annotations & tree pins parity (0 SQL queries!)
         const aggWarm = aggQueries;
-        const jSorted = (await get('/api/folders/12/taxonomy?surface=all&sort=volume&limit=1&page=1')).json();
-        assert.deepEqual([aggQueries, jSorted.explorer.total, jSorted.explorer.rows[0].slug, jSorted.explorer.all_rows], [aggWarm, 3, 'bento-lunch', undefined]);
+        const jSorted = (await get('/api/folders/12/taxonomy?surface=all&tab=top&tab_sort=volume&tab_limit=1&tab_page=1')).json();
+        assert.deepEqual([aggQueries, jSorted.telemetry?.total_unique_slugs, jSorted.tabs.top_interests[0].slug, jSorted.explorer, jSorted.category_trees], [aggWarm, 3, 'bento-lunch', undefined, undefined]);
         const jZero = (await get('/api/folders/12/taxonomy/pins?surface=all&mode=zero_annotations')).json();
         assert.deepEqual([jZero.mode, jZero.total, jZero.pins.length], ['zero_annotations', 2, 2]);
         const jBp = (await get('/api/folders/12/taxonomy/pins?surface=all&tree=Food%20%3E%20Dinner&page=1&limit=2&sort=age')).json();
         assert.deepEqual([aggQueries, jBp.mode, jBp.total, jBp.page, jBp.limit, jBp.total_pages, jBp.pins.length, jBp.pins[0].title, jBp.pins[0].internal_pin_href], [aggWarm, 'tree', 2, 1, 2, 1, 2, 'Sheet Pan Veggies', '/pin/910000000124?folder_id=12']);
 
-        // Warm campaignTaxonomyPinsCache hit + WS1-only folder invalidation + ?refresh=true reload
-        campaignTaxonomyCache.set('ws:2:folder:99:tax:all:rel:1', { ws: 2 });
-        campaignTaxonomyPinsCache.set('ws:2:folder:99:taxpins:all:rel:1:tree:food:s:velocity:p:1:l:48', { ws: 2 });
+        // Warm scopedTaxonomyPinsCache hit + WS1-only folder invalidation + ?refresh=true reload
+        scopedTaxonomyCache.set('ws:2:folder:99:tax:all:rel:1', { ws: 2 });
+        scopedTaxonomyPinsCache.set('ws:2:folder:99:taxpins:all:rel:1:tree:food:s:velocity:p:1:l:48', { ws: 2 });
         const sqlBeforeHit = capturedSql.length;
         assert.equal((await get('/api/folders/12/taxonomy/pins?surface=all&tree=Food%20%3E%20Dinner&page=1&limit=2&sort=age')).json().total, 2);
         assert.equal(capturedSql.slice(sqlBeforeHit).filter((c) => /SELECT sp\.pin_id/.test(c.sql)).length, 0);
 
         invalidateFolderCache(12, 1);
-        assert.equal(campaignTaxonomyCache.get('ws:1:folder:12:tax:all:rel:1'), undefined);
-        assert.ok(campaignTaxonomyCache.get('ws:2:folder:99:tax:all:rel:1') && campaignTaxonomyPinsCache.get('ws:2:folder:99:taxpins:all:rel:1:tree:food:s:velocity:p:1:l:48'));
+        assert.equal(scopedTaxonomyCache.get('ws:1:folder:12:tax:all:rel:1'), undefined);
+        assert.ok(scopedTaxonomyCache.get('ws:2:folder:99:tax:all:rel:1') && scopedTaxonomyPinsCache.get('ws:2:folder:99:taxpins:all:rel:1:tree:food:s:velocity:p:1:l:48'));
         const aggBeforeRef = aggQueries;
         await get('/api/folders/12/taxonomy?surface=all&refresh=true');
         assert.equal(aggQueries, aggBeforeRef + 1);
@@ -210,7 +209,7 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
       assert.equal(outboundCalls, 0);
     } finally { invalidateFolderCache(); await app.close(); }
 
-    // Keyword Taxonomy SQL: 0 Watchlist notes leak + central keywordTaxonomyCache invalidation
+    // Keyword Taxonomy SQL: 0 Watchlist notes leak + central scopedTaxonomyCache invalidation
     const kwSqlCalls = [];
     const kwTaxSql = makeBaseTaxSql((q) => {
       kwSqlCalls.push(q);
@@ -218,13 +217,13 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
       if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_scope_include_related: true } }];
       if (/FROM tracked_keywords tk/i.test(q)) return [{ keyword_id: 71, term: 'easy dinner', slug: 'easy-dinner' }];
     });
-    await getKeywordTaxonomyIntelligence(kwTaxSql, 71, { workspaceId: 1, surface: 'all', refresh: true });
+    await getScopedTaxonomyIntelligence(kwTaxSql, { scope: 'keyword', keywordId: 71, workspaceId: 1, surface: 'all', refresh: true });
     assert.equal(kwSqlCalls.join('\n').includes('ww.notes'), false, 'Keyword Taxonomy SQL must NEVER leak Watchlist notes text');
-    assert.ok(keywordTaxonomyCache.get('ws:1:kw:71:tax:all:rel:1'), 'Keyword Taxonomy must use central registered keywordTaxonomyCache');
+    assert.ok(scopedTaxonomyCache.get('ws:1:kw:71:tax:all:rel:1'), 'Keyword Taxonomy must use central registered scopedTaxonomyCache');
     invalidateWorkspaceCaches(1);
-    assert.equal(keywordTaxonomyCache.get('ws:1:kw:71:tax:all:rel:1'), undefined, 'invalidateWorkspaceCaches(1) must clear central keywordTaxonomyCache');
+    assert.equal(scopedTaxonomyCache.get('ws:1:kw:71:tax:all:rel:1'), undefined, 'invalidateWorkspaceCaches(1) must clear central scopedTaxonomyCache');
 
-    // Hard < 125 KiB wire payload cap verified programmatically on a 2,000-term synthetic dataset
+    // Hard < 65 KiB wire payload cap verified programmatically on a 2,000-term synthetic dataset
     const stressRows = Array.from({ length: 2000 }, (_, i) => ({
       slug: `niche-term-${i}`, label: `Niche Term ${i}`, pin_count: 2 + (i % 30), search_volume: i < 1500 ? (1000 + i * 50) : null,
       daily_save_velocity: (i % 25) * 1.2, taxonomy_status: i < 1500 ? 'mapped' : 'pending',
@@ -233,7 +232,7 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
     const stressTree = buildUnifiedCategoryTrees(stressRows, { totalScopedPins: 500, maxRoots: 60 });
     const stressBuilt = buildMasterDetailTaxonomyStudioPayload({ baseRows: stressRows, taxonomyHierarchy: stressTree.taxonomy_hierarchy, totalScopedPins: 500, zeroAnnotationPinsCount: 15 });
     const payloadBytes = Buffer.byteLength(JSON.stringify({ category_capsules: stressBuilt.category_capsules, tabs: stressBuilt.tabs }), 'utf8');
-    assert.ok(payloadBytes < 125 * 1024, `2,000-term Master-Detail wire payload (${(payloadBytes / 1024).toFixed(1)} KiB) must stay strictly < 125 KiB`);
+    assert.ok(payloadBytes < 65 * 1024, `2,000-term Master-Detail wire payload (${(payloadBytes / 1024).toFixed(1)} KiB) must stay strictly < 65 KiB`);
 
     // UI VM: Master-Detail Taxonomy Studio WeakMap caching, include_related toggle & lazy Sticky Inspector
     const vm = makeFoldersRig(async (url) => {
@@ -246,20 +245,39 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
       return okJson({
         success: true, folder_id: 12, surface: 'newborn', include_related: incRel,
         surface_counts: { all: incRel ? 18 : 13, active_serp: 8, displaced_vault: 2, newborn: 4, related: incRel ? 5 : 0 },
-        telemetry: { total_pins: 4, total_unique_slugs: 62, mapped_count: 61, unmapped_count: 0, pending_count: 1, due_count: 1, coverage_pct: 98, zero_annotation_pins_count: 3, effective_taxonomy_refresh_days: 14 },
-        category_capsules: [{ path: 'Food', name: 'Food', kind: 'branch', term_count: 60, mapped_count: 60, coverage_pct: 100, pin_count: 191, share_pct: 95, velocity_sum: 420 }],
+        telemetry: { total_pins: 2500, total_unique_slugs: 2500, mapped_count: 2499, unmapped_count: 1, pending_count: 0, due_count: 1, coverage_pct: 100, zero_annotation_pins_count: 3, effective_taxonomy_refresh_days: 14 },
+        category_capsules: [
+          { path: 'Food', name: 'Food', kind: 'branch', term_count: 60, mapped_count: 60, coverage_pct: 100, pin_count: 2499, share_pct: 100, velocity_sum: 420 },
+          { path: '__standalone__', name: 'Standalone', kind: 'standalone', term_count: 5, pin_count: 5, share_pct: 1 },
+          ...Array.from({ length: 8 }, (_, idx) => ({ path: `Cat${idx}`, name: `Cat${idx}`, kind: 'branch', term_count: 2, pin_count: 10 + idx, share_pct: 1 }))
+        ],
         tabs: {
-          hierarchy_tree: { roots: [{ path: 'Food', name: 'Food', depth: 0, term_count: 60, mapped_count: 60, coverage_pct: 100, pin_count: 191, share_pct: 95, velocity_sum: 420, children: [{ path: 'Food > Baking', name: 'Baking', depth: 1, term_count: 30, mapped_count: 30, coverage_pct: 100, pin_count: 77, share_pct: 40, velocity_sum: 210 }] }], standalone: null },
+          hierarchy_tree: {
+            roots: [{ path: 'Food', name: 'Food', depth: 0, term_count: 2500, mapped_count: 2499, coverage_pct: 100, pin_count: 2499, share_pct: 100, velocity_sum: 420, children: [{ path: 'Food > Baking', name: 'Baking', depth: 1, term_count: 30, mapped_count: 30, coverage_pct: 100, pin_count: 77, share_pct: 40, velocity_sum: 210 }] }],
+            standalone: { key: '__standalone__', label: 'Standalone Interests', term_count: 5, pin_count: 5, share_pct: 1 }
+          },
           top_interests: [{ slug: 'cookie-dough', label: 'Cookie Dough', search_volume: 500000, pin_count: 62, share_pct: 32, daily_save_velocity: 120, branch: 'Food > Baking', freshness: 'fresh' }],
-          arbitrage_gaps: [{ slug: 'cookie-dough', label: 'Cookie Dough', search_volume: 500000, pin_count: 2, opportunity_score: 94, gap_reason: 'Untracked · Low Saturation', branch: 'Food > Baking' }],
-          pairs_triplets: { active_mode: 'pairs', pairs: [{ key: 'pair:bento||sheet-pan', tuple_size: 2, label: 'Bento + Sheet Pan', slugs: ['bento', 'sheet-pan'], tags: ['Bento', 'Sheet Pan'], pin_count: 4, share_pct: 22.2, daily_save_velocity: 64.5, total_saves: 4000, avg_saves: 1000, domain_count: 2, lift: 2.1, anchor_volume: 500000, anchor_volume_source: 'constituent', anchor_volume_label: 'Bento' }], pairs_total: 1, triplets: [], triplets_total: 0 },
-          unmapped_emerging: { zero_annotation_pins_count: 3, unmapped_count: 0, pending_count: 1, terms: [{ slug: 'pending-term', label: 'Pending Term', pin_count: 5, daily_save_velocity: 10, taxonomy_status: 'pending' }] }
+          pairs_triplets: { active_mode: 'pairs', pairs: [{ key: 'pair:bento||sheet-pan', tuple_size: 2, label: 'Bento + Sheet Pan', slugs: ['bento', 'sheet-pan'], tags: ['Bento', 'Sheet Pan'], pin_count: 4, share_pct: 22.2, daily_save_velocity: 64.5, total_saves: 4000, avg_saves: 1000, domain_count: 2, lift: 2.1, anchor_volume: 500000, anchor_volume_source: 'constituent', anchor_volume_label: 'Bento' }], pairs_total: 1, triplets: [], triplets_total: 0 }
         }
       });
     }).appInstance;
     vm.activeFolderId = 12;
+    assert.deepEqual([vm.taxStudioActiveTab, ...vm.taxStudioTabs.map((t) => t.key)], ['pairs', 'pairs', 'top', 'tree']);
     await vm.taxStudioSetSurface('newborn');
     assert.deepEqual([vm.taxStudioCapsules[0].name, vm.taxStudioZeroAnnotationCount], ['Food', 3]);
+    assert.equal(vm.taxStudioCapsules.some((c) => c.path === '__standalone__' || c.kind === 'standalone'), false);
+    assert.equal(vm.taxStudioFilteredTreeRows.some((n) => n.path === '__standalone__'), false);
+    assert.deepEqual([vm.taxStudioVisibleCapsules.length, vm.taxStudioHasMinorCapsules, vm.taxStudioMinorCapsulesCount], [6, true, 3]);
+    vm.taxStudioToggleCapsulesExpanded();
+    assert.equal(vm.taxStudioVisibleCapsules.length, 9);
+    assert.equal(vm.taxStudioHeaderMappedText().includes('100%'), false, '2499 / 2500 must never round to 100%');
+    assert.ok(vm.taxStudioHeaderMappedText().includes('99.9%'));
+    assert.equal(vm.taxStudioNodeCovText(vm.taxStudioTreeRoots[0]).includes('100%'), false);
+    assert.equal(vm.taxStudioArbitrageGaps, undefined);
+    assert.equal(vm.taxStudioUnmappedTerms, undefined);
+    assert.equal(vm.taxStudioInspectPair, undefined);
+    assert.equal(vm.loadCampaignTaxonomy, undefined);
+    assert.equal(vm.triggerKeywordTaxonomySync, undefined);
     vm.taxStudioInspectBranch({ path: 'Food > Baking', name: 'Baking' });
     await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual([vm.taxStudioPinsTotal, vm.taxStudioPins[0].pin_id], [77, '910000000121']);
@@ -330,17 +348,17 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     wsMode = 'direct';
     try {
       await withSyncApp({}, async (a) => {
-        resetPinterestCircuitBreaker();
+        resetPinterestCircuitBreakerForTest();
         await tripPinterestCircuitBreaker({}, 'test_rl', 60, 'www');
         assert.deepEqual([(await postJson(a, SYNC_URLS[0], { execution_mode: 'direct' })).statusCode, (await postJson(a, SYNC_URLS[1], { execution_mode: 'direct' })).statusCode], [429, 429]);
-        resetPinterestCircuitBreaker();
+        resetPinterestCircuitBreakerForTest();
         await withMockedGlobalFetch(async () => okJson({ resource_response: { data: { id: '9010', name: 'Sheet Pan Dinner', internal_search_count: 180000, seo_breadcrumbs: [{ name: 'Food' }] } } }), async () => {
           const r200f = await postJson(a, SYNC_URLS[0], { execution_mode: 'direct', max_terms: 5 });
           const r200k = await postJson(a, SYNC_URLS[1], { execution_mode: 'direct', max_terms: 5 });
           assert.deepEqual([r200f.statusCode, r200f.json().execution_mode, r200k.statusCode, r200k.json().execution_mode], [200, 'direct', 200, 'direct']);
         });
       });
-    } finally { resetPinterestCircuitBreaker(); }
+    } finally { resetPinterestCircuitBreakerForTest(); }
   });
 
   it('honors canonical surface provenance, rethrows 42P01, defaults taxonomy refresh to 7d, and passes branch parity & a11y checks', async () => {
@@ -356,17 +374,17 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
       if (/FROM keyword_expansions ke/i.test(q)) return [{ id: 91, term: 'healthy sheet pan', display_label: 'Healthy Sheet Pan', source_type: 'ideas_pivot', slug: 'healthy-sheet-pan', search_volume: 95000, interest_id: '9011', idea_url: 'https://www.pinterest.com/ideas/healthy-sheet-pan/9011/' }];
     });
 
-    const kp = await getCampaignTaxonomyIntelligence(dedupSql, 12, { workspaceId: 1, surface: 'all' });
+    const kp = await getScopedTaxonomyIntelligence(dedupSql, { scope: 'campaign', folderId: 12, workspaceId: 1, surface: 'all' });
     assert.equal(kp.surface_counts.active_serp, 2);
-    assert.ok(kp.tabs.arbitrage_gaps.some((g) => g.slug === 'healthy-sheet-pan'));
-    assert.equal((await getCampaignTaxonomyPins(dedupSql, 12, { workspaceId: 1, surface: 'all', tags: ['Dinner'] })).pins[0].surface_badge, 'Newborn');
+    assert.equal(kp.tabs.arbitrage_gaps, undefined);
+    assert.equal((await getScopedTaxonomyPins(dedupSql, { scope: 'campaign', folderId: 12, workspaceId: 1, surface: 'all', tags: ['Dinner'] })).pins[0].surface_badge, 'Newborn');
 
     invalidateFolderCache();
     const pg42Sql = makeBaseTaxSql((q) => {
       if (/INSERT INTO keyword_folders/i.test(q)) return [{ id: 13, workspace_id: 1, name: 'New Camp', metadata: {} }];
       if (/FROM workspace_settings/i.test(q)) throw Object.assign(new Error('missing workspace_settings'), { code: '42P01' });
     });
-    await assert.rejects(() => getCampaignTaxonomyIntelligence(pg42Sql, 12, { workspaceId: 1 }), { code: '42P01' });
+    await assert.rejects(() => getScopedTaxonomyIntelligence(pg42Sql, { scope: 'campaign', folderId: 12, workspaceId: 1 }), { code: '42P01' });
     await assert.rejects(() => createFolder(pg42Sql, { name: 'New Camp', workspaceId: 1, newborn_crawl_enabled: false }), { code: '42P01' });
 
     const vm = makeFoldersRig(async () => okJson({ settings: { extraction_targets: { taxonomy_refresh_days: 14 } } })).appInstance;
@@ -388,12 +406,12 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     ];
     const parityTree = buildUnifiedCategoryTrees(parityRows);
     const hdNode = parityTree.taxonomy_hierarchy.roots.find((r) => r.path === 'Home Decor');
-    const hdSliced = sliceCampaignExplorerRows(parityRows, { tree: 'Home Decor' });
+    const hdMatching = parityRows.filter((row) => matchesTaxonomyBranch(resolveRowTaxonomyBranch(row), 'Home Decor', { isStandalone: row.is_standalone }));
     assert.equal(hdNode.annotation_count, 2);
-    assert.equal(hdSliced.total, hdNode.annotation_count, 'L1 Home Decor capsule & Matching Terms must have exact 1:1 count parity (excluding Vehicles > Home Decor)');
+    assert.equal(hdMatching.length, hdNode.annotation_count, 'L1 Home Decor capsule & Matching Terms must have exact 1:1 count parity (excluding Vehicles > Home Decor)');
     assert.equal(resolveRowTaxonomyBranch({ slug: 'lighting', label: 'Lighting', category_tree: 'Home Decor > Lighting' }), 'Home Decor');
-    const lightSliced = sliceCampaignExplorerRows(parityRows, { tree: 'Home Decor > Lighting' });
-    assert.deepEqual(lightSliced.rows.map((r) => r.slug), ['pendant-light'], 'Self-leaf Lighting must belong strictly to Home Decor, matching Home Decor > Lighting capsule');
+    const lightMatching = parityRows.filter((row) => matchesTaxonomyBranch(resolveRowTaxonomyBranch(row), 'Home Decor > Lighting', { isStandalone: row.is_standalone }));
+    assert.deepEqual(lightMatching.map((r) => r.slug), ['pendant-light'], 'Self-leaf Lighting must belong strictly to Home Decor, matching Home Decor > Lighting capsule');
 
     // P3-2: A11y & microcopy polish on unified Master-Detail Campaign Taxonomy view
     const taxHtml = getCampaignFoldersPageHtml({ activeTab: 'taxonomy', campaignId: 12 });
@@ -408,7 +426,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
       campSqlLog.push(q);
       if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', all_count: 1, active_serp_count: 0, displaced_vault_count: 0, newborn_count: 0, related_count: 1, zero_annotation_pins_count: 0 }];
     });
-    await getCampaignTaxonomyIntelligence(campSql, 12, { workspaceId: 1, surface: 'related', includeRelated: true });
+    await getScopedTaxonomyIntelligence(campSql, { scope: 'campaign', folderId: 12, workspaceId: 1, surface: 'related', includeRelated: true });
     const campRelQ = campSqlLog.find((q) => /FROM campaign_pin_graph_seeds cpgs/i.test(q)) || '';
     assert.ok(campRelQ.includes('cpgs.seed_pin_id'), 'Campaign Taxonomy must join campaign_pin_graph_seeds directly');
     assert.equal(campRelQ.includes("'^seed:'"), false, 'Kernel 1 removes legacy ^seed: regex wrappers');
@@ -423,7 +441,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
       if (/FROM keyword_expansions ke/i.test(q)) return [{ id: 91, seed_keyword_id: 71, seed_term: 'easy sheet pan dinner', term: 'quick sheet pan meals', expanded_term: 'quick sheet pan meals', slug: 'quick-sheet-pan-meals' }];
       if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', all_count: 2, active_serp_count: 0, displaced_vault_count: 0, newborn_count: 1, related_count: 1, zero_annotation_pins_count: 0 }];
     });
-    await getKeywordTaxonomyIntelligence(kwSql, 71, { workspaceId: 1, surface: 'all', includeRelated: true });
+    await getScopedTaxonomyIntelligence(kwSql, { scope: 'keyword', keywordId: 71, workspaceId: 1, surface: 'all', includeRelated: true });
     const kwRelIdx = kwSqlLog.findIndex((q) => /FROM campaign_pin_graph_seeds cpgs/i.test(q));
     assert.ok(kwRelIdx >= 0, 'Expected Keyword Taxonomy SQL to include campaign_pin_graph_seeds');
     const kwRelQ = kwSqlLog[kwRelIdx];
@@ -432,5 +450,32 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     assert.ok(kwRelQ.includes("wnp.crossover_blueprint->>'primary_keyword'"), 'Keyword Taxonomy Newborn SQL must match crossover_blueprint primary_keyword');
     const flatArrParams = kwParamsLog[kwRelIdx].filter((p) => Array.isArray(p)).flat();
     assert.ok(flatArrParams.includes('easy sheet pan dinner') && flatArrParams.includes('sheet pan dinner') && flatArrParams.includes('quick sheet pan meals'), 'Keyword Taxonomy SQL must bind seed, canonical_keyword, and linked expansions');
+  });
+
+  it('[G2] keeps Campaign Overview Related pins intact when taxonomy_scope_include_related = false', async () => {
+    invalidateWorkspaceCaches(1);
+    const overviewQueries = [];
+    const sql = createMockSql((q) => {
+      overviewQueries.push(q);
+      if (/FROM keyword_folders kf/i.test(q)) {
+        return [{ id: 12, workspace_id: 1, name: 'Test Camp', metadata: { taxonomy_scope_include_related: false }, ws_extraction_targets: {} }];
+      }
+      if (/FROM keyword_folder_items i/i.test(q)) return [];
+      if (/pin_graph_seeds_count/i.test(q)) return [{ pin_graph_seeds_count: 1, promoted_ads_count: 0, pinned_domain_count: 0, creator_count: 0 }];
+      if (/FROM\s*\(\s*SELECT DISTINCT/i.test(q) || /AS cnt\b/i.test(q)) return [{ cnt: 1 }];
+      if (/WITH membership_union AS/i.test(q)) {
+        return [{
+          pin_id: '800100200300', title: 'Related Overview Pin', domain: 'blog.example',
+          save_count: 120, pin_status: 'live', is_deleted: false,
+          surfaces: ['related'], is_tracked_pin: true, tracked_sources: ['related'],
+          has_active_rank: false, has_vault_rank: false, rankings: [], matched_keywords: []
+        }];
+      }
+      return [];
+    });
+    const ov = await calculateFolderCrossover(sql, 12, { workspaceId: 1 });
+    assert.ok(overviewQueries.some((q) => /FROM campaign_pin_graph_seeds/i.test(q)), 'Overview membership SQL must still include campaign_pin_graph_seeds');
+    assert.equal(ov.summary.related_pins_count, 1);
+    assert.equal(ov.summary.scope_counts.related_only, 1);
   });
 });

@@ -18,7 +18,6 @@ function cleanHandleSqlExpr(colExpr) {
 function resolveEffectiveProfileStatusExpr(cp, isPersonalHintSql = 'FALSE') {
   return `CASE
     WHEN ${cp}.profile_status = 'removed_404'
-      OR COALESCE(${cp}.activity_status, '') = 'removed_404'
       OR (jsonb_typeof(${cp}.metadata) = 'object' AND COALESCE(${cp}.metadata->>'profile_status', '') IN ('removed_404', 'not_found', 'gone'))
       THEN 'removed_404'
     WHEN ${cp}.profile_status = 'personal'
@@ -31,6 +30,38 @@ function resolveEffectiveProfileStatusExpr(cp, isPersonalHintSql = 'FALSE') {
       THEN 'personal'
     ELSE COALESCE(NULLIF(${cp}.profile_status, ''), 'active')
   END`;
+}
+
+/**
+ * Contract 10 — Kernel 2 Unified SARGable Personal Creator Gate.
+ * Evaluates TRUE iff `competitor_profiles.profile_status = 'personal'` (when `cpAlias`
+ * is provided) OR an index-only `trends_cache` (`creator_non_business` / `'GL'`)
+ * negative hint exists for `'creator:' || cleanHandle`.
+ */
+export function creatorIsPersonalSql(sql, { cpAlias = 'cp', handleExpr = null } = {}) {
+  const cp = cpAlias ? assertSafeTableAlias(cpAlias) : null;
+  const hExpr = handleExpr ? assertSafeSqlColumn(handleExpr) : null;
+  if (!cp && !hExpr) {
+    throw new TypeError('creatorIsPersonalSql requires cpAlias or handleExpr');
+  }
+  const rawHandleExpr = hExpr
+    ? (cp ? `COALESCE(${cleanHandleSqlExpr(hExpr)}, ${cleanHandleSqlExpr(`${cp}.username`)})` : cleanHandleSqlExpr(hExpr))
+    : cleanHandleSqlExpr(`${cp}.username`);
+
+  return buildSqlOrFrag(sql, (t, raw) => {
+    const cleanHandleRef = raw(`(${rawHandleExpr})`);
+    const cacheExists = t`EXISTS (
+      SELECT 1 FROM trends_cache tc_np
+      WHERE tc_np.cache_kind = 'creator_non_business'
+        AND tc_np.country = 'GL'
+        AND tc_np.filter_key = 'creator:' || ${cleanHandleRef}
+        AND tc_np.updated_at > NOW() - INTERVAL '36500 days'
+    )`;
+    if (cp) {
+      return t`(${raw(`${cp}.profile_status`)} = 'personal' OR ${cacheExists})`;
+    }
+    return cacheExists;
+  });
 }
 
 /**
@@ -47,13 +78,13 @@ export function creatorNotPersonalStatusSql(sql, cpAlias = 'cp') {
 
 /**
  * Excludes `'removed_404'` creator tombstones using `competitor_profiles.profile_status`
- * (and legacy `activity_status` / `metadata.profile_status` parity).
+ * (and `metadata.profile_status` parity).
  */
 export function creatorNotRemoved404StatusSql(sql, cpAlias = 'cp') {
   const a = assertSafeTableAlias(cpAlias);
   return makeRawSqlFragment(
     sql,
-    `(COALESCE(${a}.profile_status, 'active') <> 'removed_404' AND COALESCE(${a}.activity_status, 'active') <> 'removed_404' AND COALESCE(${a}.metadata->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone'))`
+    `(COALESCE(${a}.profile_status, 'active') <> 'removed_404' AND COALESCE(${a}.metadata->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone'))`
   );
 }
 

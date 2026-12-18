@@ -67,7 +67,7 @@ function compileTrustedProxyMatcher(cidrs) {
  * Checks whether a raw peer IP matches `TRUSTED_PROXY_CIDRS`
  * (default loopback: `127.0.0.1/32`, `::1/128`, plus IPv4-mapped `::ffff:127.0.0.1`).
  */
-export function isTrustedProxyPeerIp(rawIp, env = {}) {
+function isTrustedProxyPeerIp(rawIp, env = {}) {
   if (typeof rawIp !== 'string') return false;
   const cleaned = rawIp.trim().replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
   if (!cleaned) return false;

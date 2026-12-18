@@ -6,9 +6,9 @@
  * + `linkless_summary` + honest `metrics_only` vs `full_sweep` workspace isolation.
  */
 
-import { isPinterestInternalDomain } from '../domains/domain-constants.mjs';
+import { isPinterestInternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
-import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
@@ -25,15 +25,6 @@ import {
   resolveCreatorVerifiedDomainsFromDb,
   fetchActiveWorkspaceCampaignsForCreator
 } from './creator-verified-domains-sql.mjs';
-
-/**
- * Derives Pinterest's official domain-preview system handle (e.g. `spiceupbites.com` -> `preview_spiceupbites_com`).
- */
-export function deriveBrandPreviewAlias(domain) {
-  const clean = toSafePrimitiveString(domain).trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/\/.*$/, '').replace(/^www\./, '');
-  if (!clean || !clean.includes('.')) return '';
-  return 'preview_' + clean.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-}
 
 async function queryCreatorProfileRow(sql, { byId, value, wid }) {
   const targetFilterSql = byId ? sql`id = ${value}` : sql`LOWER(username) = ${value}`;

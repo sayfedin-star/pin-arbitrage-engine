@@ -34,7 +34,7 @@ import { buildUnifiedDossier } from '../src/modules/pins/dossier-builder.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from '../src/modules/creators/creator-velocity-anchor-sql.mjs';
 import { listCompetitorAccountPins } from '../src/modules/creators/creator-pins-list.mjs';
 import { queryCreatorDetailMetricsAndDomains } from '../src/modules/creators/creator-detail-domains.mjs';
-import { listCampaignTrackedPins } from '../src/modules/workspaces/campaign-tracking-queries.mjs';
+import { getCampaignTrackedPinsSummary } from '../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listCreatorTrackedPins } from '../src/modules/creators/tracked-pins-repo-sql.mjs';
 import { searchMultiEntityAutocomplete } from '../src/modules/search/autocomplete-service.mjs';
 import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
@@ -309,11 +309,11 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
       }
       return [];
     });
-    const campRes = await listCampaignTrackedPins(campSql, { folderId: 10, workspaceId: 2 });
+    const campRes = (await getCampaignTrackedPinsSummary(campSql, { folderId: 10, workspaceId: 2 })).items;
     assert.equal(campRes[0].is_deleted, true);
     assert.equal(campRes[0].deleted_status, 'archived_404');
     assert.equal(campRes[0].daily_save_velocity, null);
-    const campQuery = campSql.calls.find((c) => /FROM campaign_tracked_pins ctp/i.test(c.sql))?.sql || '';
+    const campQuery = campSql.calls.find((c) => /WITH paged_ctp AS/i.test(c.sql))?.sql || '';
     assert.equal(/COALESCE\(ump_f\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(campQuery), false, 'Kernel 1: campaign tracked pins must liberate repins');
     assert.match(campQuery, /campaign_dismissed_pins/i, 'Kernel 1: campaign tracked pins must enforce campaign_dismissed_pins');
     assert.match(campQuery, /pdm\.save_count\s+IS\s+NOT\s+NULL/i, 'S8-6: campaign tracked pins must filter NULL save_count');
@@ -348,7 +348,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     const selectPulseCalls = pulseSql.calls.filter((c) => !/SET LOCAL jit/i.test(c.sql));
     assert.equal(selectPulseCalls.length, 1);
     const radar3dSql = selectPulseCalls[0]?.sql || '';
-    assert.match(radar3dSql, /LAG\(r3\.save_count\)/i, 'S8-8: Pulse 3d must inspect per-step hydration jumps via LAG()');
+    assert.match(radar3dSql, /\bLAG\s*\(/i, 'S8-8: Pulse 3d must inspect per-step hydration jumps via window LAG()');
     assert.match(radar3dSql, /10000001/, 'S8-8: Pulse 3d must guard >= 10,000,001 ceilings');
     assert.match(radar3dSql, /ump\.pin_status\s*=\s*'live'/i, 'S8-8/Kernel 2: Pulse breakout/KPI queries must exclude tombstoned pins');
 

@@ -101,6 +101,8 @@ export async function runDiscoverUxUpgradeTests() {
     assert.ok(ssrRes.body.includes('10 / page'), 'SSR HTML must include 10 / page pagination selector');
     assert.ok(ssrRes.body.includes('52w Trend'), 'SSR HTML must include 52w Trend sparkline column');
     assert.ok(ssrRes.body.includes('Search Volume'), 'SSR HTML must include Search Volume column');
+    assert.ok(ssrRes.body.includes('formatKeywordSearchVolume(getTrendRowExactVolume(tr))'), 'Trends feed must format exact volume with formatKeywordSearchVolume');
+    assert.ok(ssrRes.body.includes('formatPinCreationMethod(dossierData?.creative)'), 'Dossier slide-over must use canonical formatPinCreationMethod');
     assert.equal(ssrRes.body.includes('Auto-Cycle (Watchlist + Hunt)'), false, 'Retired Auto-Cycle Modes tab must be absent');
     assert.equal(ssrRes.body.includes('Background Workflow Dispatch'), false, 'Retired Background Workflow Dispatch must be absent');
     assert.equal(ssrRes.body.includes('id="discover-launch-dock"'), false, 'Duplicate bottom floating dock must be retired');

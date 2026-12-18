@@ -12,6 +12,10 @@
  */
 
 import { parseStrictFiniteNumber } from '../../lib/validators.mjs';
+import {
+  DEFAULT_NEWBORN_SETTINGS,
+  normalizeNewbornSettings
+} from './settings-defaults.mjs';
 
 const VALID_REHUNT_DAYS = new Set([0, 7, 10, 14, 30]);
 const DAY_MS = 86_400_000;
@@ -85,8 +89,9 @@ export function computeNextNewbornRehuntAt({
 /**
  * Evaluates whether automatic discovery and daily watchlist velocity polling are due right now.
  */
-export function evaluateAutomationSchedule(normalizedSettings, nowInput = new Date()) {
-  const auto = normalizedSettings?.automation || {};
+export function evaluateAutomationSchedule(settings = DEFAULT_NEWBORN_SETTINGS, nowInput = new Date()) {
+  const normalized = normalizeNewbornSettings(settings);
+  const auto = normalized?.automation || {};
   const sched = auto.schedule || {};
   const now = nowInput instanceof Date ? nowInput : new Date(nowInput);
   const nowMs = Number.isNaN(now.getTime()) ? Date.now() : now.getTime();

@@ -143,7 +143,7 @@ function renderClusterTableAndBasketHtml() {
                         </div>
                       </td>
                       <td class="py-2.5 px-3 text-right pae-num whitespace-nowrap">
-                        <template x-if="kw.volume != null && Number(kw.volume) > 0"><span class="font-semibold pae-text" x-text="formatNullableCount(kw.volume)"></span></template>
+                        <template x-if="kw.volume != null && Number(kw.volume) > 0"><span class="font-semibold pae-text" x-text="formatKeywordSearchVolume(kw.volume)"></span></template>
                         <template x-if="(kw.volume == null || Number(kw.volume) <= 0) && kw.volume_error"><button type="button" @click="retryClusterVolume(kw.keyword)" class="text-[11px] text-slate-600 dark:text-slate-300 underline cursor-pointer">Retry</button></template>
                         <template x-if="(kw.volume == null || Number(kw.volume) <= 0) && !kw.volume_error"><span class="pae-muted" x-text="kw.volume_enriched ? '—' : 'Pending'"></span></template>
                       </td>

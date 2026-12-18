@@ -4,7 +4,7 @@
  * Pure Phase 2-4 V6 live read-only contract evaluators (< 420 LOC):
  * - Dynamic active-workspace & representative-pin discovery
  * - Inline SSR bootstrap UTF-8 byte caps, secret redaction, and workspace isolation
- * - 5-surface topic-pure Taxonomy Studio, Pairs & Triplets, <= 145 KiB wire cap, & retired `creators` 400
+ * - 5-surface topic-pure Taxonomy Studio, Pairs & Triplets, < 65 KiB wire cap, & retired `creators` 400
  * - Workspace Radar 24h/3d 200 & retired multi-day window 400 contract
  * - Discovery-only Domain Intelligence 4-KPI / 5-column contract, linkless separation, & non-fatal rollup telemetry
  * - Pin Dossier capped <= 9 visual annotations, untruncated campaign provenance, personal & removed-404 indicators
@@ -15,11 +15,11 @@ import { byteLengthUtf8, formatKiB, evaluatePulsePayload } from './verify-live-e
 export const V6_BUDGETS = Object.freeze({
   ssrBootstrapStandardMaxBytes: 3584,
   ssrBootstrapDiscoverMaxBytes: 7168,
-  taxonomyWireMaxBytes: 145 * 1024, // 148,480 UTF-8 bytes
+  taxonomyWireMaxBytes: 65 * 1024, // 66,560 UTF-8 bytes
   pinDossierMaxVisualAnnotations: 9
 });
 
-export const CANONICAL_TAXONOMY_SURFACES = Object.freeze([
+const CANONICAL_TAXONOMY_SURFACES = Object.freeze([
   'all', 'active_serp', 'displaced_vault', 'newborn', 'related'
 ]);
 
@@ -155,7 +155,7 @@ export function evaluateSsrBootstrap({ html, route = '/', maxBytes = V6_BUDGETS.
 
 export function evaluateTaxonomyV6Contract(payload, rawBytes, { expectedWorkspaceId = null, expectedSurface = 'all' } = {}) {
   const bytes = Number(rawBytes || 0);
-  const withinBudget = bytes <= V6_BUDGETS.taxonomyWireMaxBytes;
+  const withinBudget = bytes < V6_BUDGETS.taxonomyWireMaxBytes;
   const surface = String(payload?.surface || '').trim().toLowerCase();
   const validSurface = SURFACE_SET.has(surface) && (!expectedSurface || surface === expectedSurface);
   const counts = payload?.surface_counts && typeof payload.surface_counts === 'object' ? payload.surface_counts : null;

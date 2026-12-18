@@ -130,9 +130,7 @@ export function buildUnifiedDossier({
     reactionsBreakdownObj, legacyScalarReactions, imageSignature, imageDimensions,
     isRepin, isProduct, isVideo, seo
   } = extractCreativeAndSeoFields({
-    cleanPinId, masterRecord, snapMeta, hubSerpRows, creativeTitle, creativeDescription,
-    taxonomyCacheRows: pin?.taxonomy_cache_rows ?? null,
-    visualAnnotations: finalVisualAnnotations
+    cleanPinId, masterRecord, snapMeta, hubSerpRows, creativeTitle, creativeDescription
   });
 
   const domainSummary = buildDomainSummaryPayload({ pin, masterRecord, safeCreativeDestUrl, creatorProfile });
@@ -237,6 +235,7 @@ export function buildUnifiedDossier({
   const formattedDailySerpHistory = (Array.isArray(dailySerpHistoryRows) ? dailySerpHistoryRows : []).map((d) => ({
     keyword_id: d.keyword_id != null ? Number(d.keyword_id) : null,
     keyword: toSafePrimitiveString(d.keyword_name || d.keyword || '').trim() || null,
+    folder_id: d.folder_id != null ? Number(d.folder_id) : null,
     recorded_date: repoSafeIsoDate(d.recorded_date) ? String(d.recorded_date).slice(0, 10) : toSafePrimitiveString(d.recorded_date || '').slice(0, 10),
     auth_rank: pickFirstPositiveRank(d.auth_rank),
     guest_rank: pickFirstPositiveRank(d.guest_rank),
@@ -245,6 +244,7 @@ export function buildUnifiedDossier({
   const formattedPopularPinsHistory = (Array.isArray(popularPinsHistoryRows) ? popularPinsHistoryRows : []).map((p) => ({
     keyword_id: p.keyword_id != null ? Number(p.keyword_id) : null,
     keyword: toSafePrimitiveString(p.keyword_name || p.keyword || '').trim() || null,
+    folder_id: p.folder_id != null ? Number(p.folder_id) : null,
     country: toSafePrimitiveString(p.country || 'US').trim().toUpperCase(),
     recorded_date: repoSafeIsoDate(p.recorded_date) ? String(p.recorded_date).slice(0, 10) : toSafePrimitiveString(p.recorded_date || '').slice(0, 10),
     slot_rank: p.slot_rank != null ? Number(p.slot_rank) : null,
@@ -252,6 +252,45 @@ export function buildUnifiedDossier({
     resolved_pin_id: toSafePrimitiveString(p.resolved_pin_id || '').trim() || null,
     recorded_at: repoSafeIsoDate(p.recorded_at)
   }));
+  const popularKeywordsMap = new Map();
+  for (const row of formattedPopularPinsHistory) {
+    const key = `${row.keyword_id ?? ''}:${row.keyword ?? ''}:${row.country}`;
+    const existing = popularKeywordsMap.get(key);
+    const slot = row.slot_rank != null && row.slot_rank >= 1 ? row.slot_rank : null;
+    if (!existing) {
+      popularKeywordsMap.set(key, {
+        keyword_id: row.keyword_id,
+        keyword: row.keyword,
+        folder_id: row.folder_id,
+        country: row.country,
+        best_slot_rank: slot,
+        latest_slot_rank: slot,
+        appearances_count: 1,
+        first_seen_date: row.recorded_date || null,
+        last_seen_date: row.recorded_date || null,
+        dates: row.recorded_date ? [row.recorded_date] : []
+      });
+    } else {
+      existing.appearances_count += 1;
+      if (existing.folder_id == null && row.folder_id != null) existing.folder_id = row.folder_id;
+      if (slot !== null && (existing.best_slot_rank === null || slot < existing.best_slot_rank)) {
+        existing.best_slot_rank = slot;
+      }
+      if (row.recorded_date) {
+        if (!existing.dates.includes(row.recorded_date)) existing.dates.push(row.recorded_date);
+        if (!existing.first_seen_date || row.recorded_date < existing.first_seen_date) existing.first_seen_date = row.recorded_date;
+        if (!existing.last_seen_date || row.recorded_date > existing.last_seen_date) {
+          existing.last_seen_date = row.recorded_date;
+          existing.latest_slot_rank = slot;
+        }
+      }
+    }
+  }
+  const popularPinsKeywords = Array.from(popularKeywordsMap.values()).sort((a, b) => (
+    (a.best_slot_rank ?? 9999) - (b.best_slot_rank ?? 9999) ||
+    b.appearances_count - a.appearances_count ||
+    String(b.last_seen_date || '').localeCompare(String(a.last_seen_date || ''))
+  ));
 
   const resolvedSaveCount = pickNullableNum(masterRecord?.save_count, hubSerpRows[0]?.save_count, dailyRows[0]?.save_count);
   const resolvedUrlGlobalSaves = toNullableNonNegNum(pin?.url_global_saves ?? masterRecord?.url_global_saves);
@@ -349,7 +388,8 @@ export function buildUnifiedDossier({
       displaced_count: rankingKeywords.length - activeSerpRows.length,
       ranking_keywords: rankingKeywords,
       daily_serp_history: formattedDailySerpHistory,
-      popular_pins_history: formattedPopularPinsHistory
+      popular_pins_history: formattedPopularPinsHistory,
+      popular_pins_keywords: popularPinsKeywords
     },
     trajectory: {
       order: 'desc',

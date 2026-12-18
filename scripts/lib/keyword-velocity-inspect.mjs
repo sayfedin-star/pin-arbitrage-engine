@@ -16,6 +16,7 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../src/domain/pin-intelligence-titles.mjs';
+import { resolveNonSelfRootPinId } from '../../src/domain/pin-intelligence-slim.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import {
@@ -115,39 +116,39 @@ function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pi
 
   const rawBoardCount = detail?.board_pin_count != null ? Number(detail.board_pin_count) : (meta.board_pin_count != null ? Number(meta.board_pin_count) : null);
   const validBoardCount = (rawBoardCount != null && !isNaN(rawBoardCount) && rawBoardCount > 0) ? rawBoardCount : null;
+  const resolvedBoardId = String(detail?.board_id || detail?.board?.id || pin.board_id || meta.board_id || '').trim() || null;
+  const resolvedBoardUrl = String(detail?.board_url || detail?.board?.url || pin.board_url || meta.board_url || '').trim() || null;
+  const resolvedImageSig = String(detail?.image_signature || pin.image_signature || meta.image_signature || '').trim() || null;
   const resolvedIsRepin = typeof detail?.is_repin === 'boolean'
     ? detail.is_repin
-    : (typeof meta.is_repin === 'boolean' ? meta.is_repin : undefined);
+    : (typeof pin.is_repin === 'boolean' ? pin.is_repin : (typeof meta.is_repin === 'boolean' ? meta.is_repin : undefined));
   const resolvedHasExplicitRepinFlag = typeof detail?.has_explicit_repin_flag === 'boolean'
     ? detail.has_explicit_repin_flag
     : (typeof detail?.is_repin === 'boolean'
       ? true
-      : (typeof meta.has_explicit_repin_flag === 'boolean'
-        ? meta.has_explicit_repin_flag
-        : (typeof meta.is_repin === 'boolean' ? Boolean(meta.root_age_verified === true || meta.is_repin === true) : undefined)));
-  const resolvedRootPinId = detail?.root_pin_id || meta.root_pin_id || null;
+      : (typeof pin.has_explicit_repin_flag === 'boolean'
+        ? pin.has_explicit_repin_flag
+        : (typeof meta.has_explicit_repin_flag === 'boolean'
+          ? meta.has_explicit_repin_flag
+          : (typeof resolvedIsRepin === 'boolean' ? Boolean(pin.root_age_verified === true || meta.root_age_verified === true || resolvedIsRepin === true) : undefined))));
+  const resolvedRootPinId = resolveNonSelfRootPinId(detail?.root_pin_id ?? pin.root_pin_id ?? meta.root_pin_id, pin.pin_id);
   const resolvedRootAgeVerified = typeof detail?.root_age_verified === 'boolean'
     ? detail.root_age_verified
-    : (typeof meta.root_age_verified === 'boolean' ? meta.root_age_verified : undefined);
+    : (typeof pin.root_age_verified === 'boolean' ? pin.root_age_verified : (typeof meta.root_age_verified === 'boolean' ? meta.root_age_verified : undefined));
 
   const extraMeta = {
-    creation_method: method,
-    method,
     description: description ? String(description).trim() : null,
     seo_title: (detail?.seo_title || meta.seo_title || '').trim() || null,
     seo_description: (detail?.seo_description || meta.seo_description || '').trim() || null,
-    canonical_pin_id: detail?.canonical_pin_id || meta.canonical_pin_id || null,
+    canonical_pin_id: resolveNonSelfRootPinId(detail?.canonical_pin_id || meta.canonical_pin_id, pin.pin_id),
     canonical_pin_url: detail?.canonical_pin_url || meta.canonical_pin_url || null,
     seo_canonical_url: (detail?.seo_canonical_url || meta.seo_canonical_url || '').trim() || null,
     aggregated_pin_data_id: detail?.aggregated_pin_data_id || meta.aggregated_pin_data_id || null,
     domain_official_user: detail?.domain_official_user?.username ? detail.domain_official_user : (meta.domain_official_user || null),
-    board_id: detail?.board_id || meta.board_id || null,
-    board_url: detail?.board_url || meta.board_url || null,
     board_pin_count: validBoardCount,
     board_order_modified_at: detail?.board_order_modified_at || meta.board_order_modified_at || null,
     board_cover_url: detail?.board_cover_url || meta.board_cover_url || null,
     board_thumbnail_url: detail?.board_thumbnail_url || meta.board_thumbnail_url || null,
-    image_signature: (detail?.image_signature || meta.image_signature || '').trim() || null,
     image_dimensions: detail?.image_dimensions || meta.image_dimensions || null,
     rich_metadata: detail?.rich_metadata || meta.rich_metadata || null,
     article_published_at: detail?.article_published_at || detail?.rich_metadata?.article_published_at || meta.article_published_at || null,
@@ -158,9 +159,7 @@ function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pi
     deep_dna_checked_at: deepDnaCheckedAt,
     ...(emptyAnnotationRetriedAt ? { empty_annotation_retried_at: emptyAnnotationRetriedAt } : {}),
     golden_set_interest: detail?.golden_set_interest || meta.golden_set_interest || null,
-    ...(typeof resolvedIsRepin === 'boolean' ? { is_repin: resolvedIsRepin } : {}),
     ...(typeof resolvedHasExplicitRepinFlag === 'boolean' ? { has_explicit_repin_flag: resolvedHasExplicitRepinFlag } : {}),
-    ...(resolvedRootPinId ? { root_pin_id: resolvedRootPinId } : {}),
     ...(typeof resolvedRootAgeVerified === 'boolean' ? { root_age_verified: resolvedRootAgeVerified } : {}),
     origin_pinner: detail?.origin_pinner || meta.origin_pinner || null,
     ...(isDead ? {
@@ -182,6 +181,9 @@ function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pi
     creator_username: creator,
     board_name: board,
     board_slug: board ? board.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-') : '',
+    ...(resolvedBoardId ? { board_id: resolvedBoardId } : {}),
+    ...(resolvedBoardUrl ? { board_url: resolvedBoardUrl } : {}),
+    ...(resolvedImageSig ? { image_signature: resolvedImageSig } : {}),
     title: detail?.title || pin.title,
     domain: detail?.domain || pin.domain,
     destination_url: detail?.link || pin.destination_url,

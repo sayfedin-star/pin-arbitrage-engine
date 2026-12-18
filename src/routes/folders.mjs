@@ -27,11 +27,7 @@ import {
 import { decodeHtmlEntities } from '../domain/normalizers.mjs';
 import { calculateFolderCrossover } from '../modules/keywords/folders-crossover.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
-import {
-  invalidateFolderCache,
-  invalidateGlobalPulseCache,
-  invalidateWorkspaceCaches
-} from '../lib/cache-registry.mjs';
+import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
 import { assertFolderInWorkspace, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
@@ -40,7 +36,6 @@ import {
   methodNotAllowedResponse,
   sendPinterestCircuitBreakerResponse,
   invalidateEdgeCache,
-  invalidateWorkspaceEdgeCache,
   handleScopedHttpError
 } from '../http/security-and-response.mjs';
 import { FOLDER_DETAIL_200_SCHEMA } from './schemas/hot-responses.mjs';
@@ -75,27 +70,16 @@ function hasFolderTaxonomySettingMutation(body) {
 async function invalidateFolderCrossCaches(
   workspaceId,
   fid = null,
-  { includeCreators = false, includeWorkspaces = false, includeTaxonomy = false } = {}
+  { includeCreators = true, includeWorkspaces = false, includeTaxonomy = false, workspaceWide = false } = {}
 ) {
-  invalidateFolderCache(fid, workspaceId);
-  if (includeTaxonomy) {
-    invalidateWorkspaceCaches(workspaceId, { folderId: fid, scopes: ['trends', 'taxonomy'] });
-  }
-  await invalidateWorkspaceEdgeCache(
-    workspaceId,
-    'keywords',
-    'folders',
-    'domains:leaderboard',
-    'domains:dossier',
-    'search:autocomplete',
-    ...(includeCreators ? ['creators'] : []),
-    ...(includeTaxonomy ? ['trends', 'taxonomy'] : [])
-  );
+  const scopes = ['folders', 'domains', 'pins', 'pulse', 'newborn', 'keywords'];
+  if (includeCreators) scopes.push('creators', 'watchlist');
+  if (includeTaxonomy) scopes.push('trends', 'taxonomy');
+  invalidateWorkspaceCaches(workspaceId, { folderId: workspaceWide ? null : fid, scopes });
   if (includeWorkspaces) {
     invalidateWorkspaceCache();
     await invalidateEdgeCache('workspaces');
   }
-  await invalidateGlobalPulseCache(workspaceId, fid).catch(() => {});
 }
 
 function resolveFolderPathId(rawParam) {
@@ -248,10 +232,10 @@ export async function foldersRoutesPlugin(app) {
           .map((k) => Number(k?.id))
           .filter((id) => Number.isInteger(id) && id > 0);
         const count = createdIds.length;
-        await invalidateFolderCrossCaches(workspaceId, folderId);
+        await invalidateFolderCrossCaches(workspaceId, folderId, { includeTaxonomy: true, workspaceWide: true });
         return jsonResponse({ ...intakeResult, success: true, keyword_ids: createdIds, added: count, added_count: count });
       } catch (err) {
-        if (err?.partial_dispatch === true) await invalidateFolderCrossCaches(workspaceId, folderId);
+        if (err?.partial_dispatch === true) await invalidateFolderCrossCaches(workspaceId, folderId, { includeTaxonomy: true, workspaceWide: true });
         if ((err?.status ?? err?.statusCode) === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
           return sendPinterestCircuitBreakerResponse({ remaining_seconds: err.retryAfter, reason: err.reason }, reply);
         }

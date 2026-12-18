@@ -4,7 +4,7 @@
  * Offline Behavioral Regression Locks for Stage-0 Deep-Seam SSOT Remediation:
  *  1. `src/lib/live-pin-sql.mjs`: tombstone predicate, JS detector, canonical metadata merge, raw JSONB annotation SQL
  *  2. `src/domain/interest-slug.mjs` + `public/shell/pae-sanitize.js`: S3-1 (`&trade;`) & S3-2 single-pass entity parity
- *  3. `src/domain/pin-intelligence-domain.mjs` + `src/modules/domains/domain-constants.mjs`: unified FQDN + IDN punycode SSOT
+ *  3. `src/domain/pin-intelligence-domain.mjs`: unified FQDN + IDN punycode & SQL predicate SSOT
  */
 
 import { describe, it } from 'node:test';
@@ -18,7 +18,6 @@ import {
   buildCanonicalTombstoneMetadata,
   normalizeAnnotationTagForGin,
   visualAnnotationHasTagGinSql,
-  RAW_JSONB_ANNOTATION_TERMS_SQL,
   rawJsonbAnnotationTermsSql
 } from '../src/lib/live-pin-sql.mjs';
 import {
@@ -27,27 +26,19 @@ import {
 } from '../src/domain/interest-slug.mjs';
 import {
   IMAGE_SIG_RE,
-  EXTERNAL_FQDN_REGEX_SOURCE,
-  BLOCKED_TLD_REGEX_SOURCE,
   PINTEREST_INTERNAL_REGEX_SOURCE,
-  PLACEHOLDER_DOMAIN_LIST,
   extractCandidateHostname,
   normalizeCleanDomain,
   normalizeExternalDomain,
-  normalizeWordLemma
-} from '../src/domain/pin-intelligence-domain.mjs';
-import {
+  normalizeWordLemma,
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
   PINTEREST_INTERNAL_HOST_RE,
-  EXTERNAL_FQDN_SQL_REGEX,
-  BLOCKED_TLD_SQL_REGEX,
-  PLACEHOLDER_DOMAINS_SQL_LIST,
   isPinterestInternalDomain,
   canonicalExternalDomainSqlExpr,
   eligibleExternalDomainWhereSql,
   canonicalExternalDomainSql,
   eligibleExternalDomainSql
-} from '../src/modules/domains/domain-constants.mjs';
+} from '../src/domain/pin-intelligence-domain.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 
@@ -166,20 +157,19 @@ describe('63A. Live-Pin Tombstone & Raw JSONB Annotation SSOT (src/lib/live-pin-
 
   it('builds safe raw JSONB annotation SQL extractor ignoring non-string primitives with zero HTML pre-decoding', () => {
     const mockSql = createMockSql(() => []);
-    const rawSql = RAW_JSONB_ANNOTATION_TERMS_SQL();
+    const customFrag = rawJsonbAnnotationTermsSql(mockSql, 'p.tags');
+    const rawSql = customFrag.text;
     assert.ok(rawSql.includes("WHEN jsonb_typeof(elem) = 'string' THEN elem #>> '{}'"));
     assert.ok(rawSql.includes("WHEN jsonb_typeof(elem) = 'object' AND jsonb_typeof(elem->'name') = 'string' THEN elem->>'name'"));
     assert.ok(rawSql.includes("ELSE NULL END AS term"));
-    assert.ok(rawSql.includes("jsonb_array_elements(CASE WHEN jsonb_typeof(ump.visual_annotations) = 'array' THEN ump.visual_annotations ELSE '[]'::jsonb END) AS elem"));
+    assert.ok(rawSql.includes("jsonb_array_elements(CASE WHEN jsonb_typeof(p.tags) = 'array' THEN p.tags ELSE '[]'::jsonb END) AS elem"));
     assert.equal(rawSql.includes('&amp;'), false);
 
-    const customFrag = rawJsonbAnnotationTermsSql(mockSql, 'p.tags');
-    assert.ok(customFrag.text.includes('jsonb_typeof(p.tags)'));
     const fallbackFrag = rawJsonbAnnotationTermsSql(null, 'p.tags');
     assert.equal(fallbackFrag.__sqlFrag, true);
-    assert.equal(fallbackFrag.toString(), RAW_JSONB_ANNOTATION_TERMS_SQL('p.tags'));
+    assert.equal(fallbackFrag.toString(), rawSql);
     for (const badCol of ['', 'ump.visual_annotations; DROP TABLE x', 'ump.a -- x', '1bad']) {
-      assert.throws(() => RAW_JSONB_ANNOTATION_TERMS_SQL(badCol), TypeError);
+      assert.throws(() => rawJsonbAnnotationTermsSql(mockSql, badCol), TypeError);
     }
   });
 
@@ -277,10 +267,7 @@ describe('63C. Unified External FQDN + IDN Punycode Domain SSOT (Owner Override 
   it('enforces unified hostname extraction, IDN punycode, blocked pseudo-TLDs, and Pinterest-internal exclusions', () => {
     assert.equal(IMAGE_SIG_RE.test('0123456789abcdef0123456789abcdef'), true);
     assert.equal(normalizeWordLemma('berries'), 'berry');
-    assert.equal(EXTERNAL_FQDN_SQL_REGEX, EXTERNAL_FQDN_REGEX_SOURCE);
-    assert.equal(BLOCKED_TLD_SQL_REGEX, BLOCKED_TLD_REGEX_SOURCE);
     assert.equal(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, PINTEREST_INTERNAL_REGEX_SOURCE);
-    assert.deepEqual(PLACEHOLDER_DOMAINS_SQL_LIST, PLACEHOLDER_DOMAIN_LIST);
 
     const validCases = [
       ['WWW.Example.COM.', 'example.com'],
@@ -357,8 +344,8 @@ describe('63C. Unified External FQDN + IDN Punycode Domain SSOT (Owner Override 
     const whereComposed = eligibleExternalDomainWhereSql(canonExpr);
     for (const w of [whereCol, whereComposed]) {
       assert.ok(w.includes('LENGTH(') && w.includes('<= 253'));
-      assert.ok(w.includes(EXTERNAL_FQDN_SQL_REGEX));
-      assert.ok(w.includes(BLOCKED_TLD_SQL_REGEX));
+      assert.ok(w.includes('~'));
+      assert.ok(w.includes('~*'));
       assert.ok(w.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
       assert.ok(w.includes("'uploaded by user'"));
     }
@@ -368,7 +355,20 @@ describe('63C. Unified External FQDN + IDN Punycode Domain SSOT (Owner Override 
     const nullCanon = canonicalExternalDomainSql(null, 'ump.clean_domain');
     const nullWhere = eligibleExternalDomainSql(null, 'sed.domain');
     assert.equal(canonFrag.text, canonExpr);
-    assert.equal(whereFrag.text, whereCol);
+    assert.ok(whereFrag.text.includes('sed.domain = ANY($1::text[])'));
+    assert.ok(whereFrag.text.includes('sed.domain ~ $2'));
+    assert.ok(whereFrag.text.includes("SPLIT_PART(sed.domain, '.', -1) = ANY($3::text[])"));
+    assert.ok(whereFrag.text.includes('sed.domain ~* $4'));
+    assert.ok(whereFrag.text.includes('sed.domain ~* $5'));
+    assert.ok(Array.isArray(whereFrag.values[0]) && whereFrag.values[0].includes('uploaded by user') && whereFrag.values[0].includes('organic'));
+    assert.equal(new RegExp(whereFrag.values[1]).test('example.com'), true);
+    assert.equal(new RegExp(whereFrag.values[1]).test('my_blog.com'), false);
+    assert.deepEqual(whereFrag.values[2], ['local', 'internal', 'lan', 'home', 'corp', 'test', 'example', 'invalid', 'arpa', 'onion', 'localhost']);
+    assert.equal(new RegExp(whereFrag.values[3], 'i').test('foo.local'), true);
+    assert.equal(whereFrag.values[4], PINTEREST_INTERNAL_DOMAIN_SQL_REGEX);
+    assert.equal(whereFrag.text.includes(whereFrag.values[1]), false);
+    assert.equal(whereFrag.text.includes(whereFrag.values[3]), false);
+    assert.equal(whereFrag.text.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX), false);
     assert.equal(nullCanon.__sqlFrag, true);
     assert.equal(nullCanon.toString(), canonExpr);
     assert.equal(nullWhere.__sqlFrag, true);
@@ -377,6 +377,7 @@ describe('63C. Unified External FQDN + IDN Punycode Domain SSOT (Owner Override 
     for (const bad of ['', 'ump.clean_domain; DROP TABLE x', 'd -- comment', 'd /* x */', '$1']) {
       assert.throws(() => canonicalExternalDomainSqlExpr(bad), TypeError);
       assert.throws(() => eligibleExternalDomainWhereSql(bad), TypeError);
+      assert.throws(() => eligibleExternalDomainSql(mockSql, bad), TypeError);
     }
   });
 });

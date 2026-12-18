@@ -12,6 +12,7 @@ import {
   parseCleanMetric
 } from './pin-metrics.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 
 export { cleanDecodedText, extractAnnotations } from './pin-formatter-annotations.mjs';
 export { isTrueIdeaPin };
@@ -314,7 +315,10 @@ export function extractRepinAndRootInfo(pin, pinId, createdAtPinterest) {
     canonicalIdFromSeoUrl ||
     ''
   );
-  const resolvedCanonicalPinId = NUMERIC_PIN_ID_REGEX.test(rawCanonicalCandidate) ? rawCanonicalCandidate : null;
+  const resolvedCanonicalPinId = resolveNonSelfRootPinId(
+    NUMERIC_PIN_ID_REGEX.test(rawCanonicalCandidate) ? rawCanonicalCandidate : null,
+    pinId
+  );
   const originPinIdRaw = safeString(pin.origin_pin?.id ?? pin.originPin?.id ?? '');
   const originPinId = NUMERIC_PIN_ID_REGEX.test(originPinIdRaw) ? originPinIdRaw : null;
   const pinnerUsername = safeString(
@@ -356,11 +360,11 @@ export function extractRepinAndRootInfo(pin, pinId, createdAtPinterest) {
   );
   const isOriginalVerifiedPin = Boolean(createdAtPinterest && hasExplicitNonRepin);
   const resolvedRootPinId = isOriginalVerifiedPin
-    ? String(pinId)
-    : (originPinId || (resolvedCanonicalPinId ? String(resolvedCanonicalPinId) : null));
+    ? null
+    : resolveNonSelfRootPinId(originPinId || (resolvedCanonicalPinId ? String(resolvedCanonicalPinId) : null), pinId);
   const resolvedRootAgeVerified = isOriginalVerifiedPin
     ? true
-    : Boolean(pin.root_age_verified === true);
+    : Boolean(pin.root_age_verified === true && resolvedRootPinId);
   const hasExplicitRepinFlag = Boolean(
     typeof pin.is_repin === 'boolean' ||
     typeof pin.isRepin === 'boolean' ||

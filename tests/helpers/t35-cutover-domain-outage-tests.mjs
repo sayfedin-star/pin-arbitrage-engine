@@ -11,22 +11,20 @@
 
 import assert from 'node:assert/strict';
 
-import { IMAGE_SIG_RE } from '../../src/domain/pin-intelligence-domain.mjs';
 import {
+  IMAGE_SIG_RE,
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
   PINTEREST_INTERNAL_HOST_RE
-} from '../../src/modules/domains/domain-constants.mjs';
+} from '../../src/domain/pin-intelligence-domain.mjs';
 import {
-  enrichMissingDomainsBatch,
-  enrichNextUncheckedBatch
+  enrichMissingDomainsBatch
 } from '../../src/modules/domains/whois-age-service.mjs';
 import {
-  enrichMissingAdNetworksBatch,
-  enrichNextUncheckedAdsBatch
+  enrichMissingAdNetworksBatch
 } from '../../src/modules/domains/ad-network-service.mjs';
 import {
   getErrorStatus,
-  queryAllowedDomainSet,
+  queryIsDomainAllowedInWorkspace,
   queryPinnedDomainSet
 } from '../../src/routes/domains-helpers.mjs';
 import {
@@ -139,14 +137,8 @@ export async function runDomainBatchOutageAndWorkspaceScopeTests() {
   await enrichMissingAdNetworksBatch(makeUncheckedSql(), ['ws2-owned.com'], 5, {
     forceRefresh: true, throwOnDbError: true, workspaceId: 2, delayFn: async () => {}, fetchAdFn: spyFetchAd
   });
-  await enrichNextUncheckedBatch(makeUncheckedSql(), {
-    workspaceId: 2, batchSize: 1, concurrency: 1, forceRefresh: true, fetchAgeFn: spyFetchAge
-  });
-  await enrichNextUncheckedAdsBatch(makeUncheckedSql(), {
-    workspaceId: 2, batchSize: 1, concurrency: 1, forceRefresh: true, fetchAdFn: spyFetchAd
-  });
 
-  assert.equal(capturedOpts.length, 4);
+  assert.equal(capturedOpts.length, 2);
   for (const entry of capturedOpts) {
     assert.equal(entry.dom, 'ws2-owned.com');
     assert.equal(entry.opts.workspaceId, 2, `${entry.kind} batch must forward workspaceId=2`);
@@ -165,10 +157,10 @@ export async function runDomainBatchOutageAndWorkspaceScopeTests() {
     throw new Error('failed connecting to postgres://pae:topsecretpass@10.0.0.5:5432/pae');
   });
   const { messages: allowWarns } = await captureConsoleWarn(async () => {
-    await assert.rejects(() => queryAllowedDomainSet(secretErrSql, 1));
+    await assert.rejects(() => queryIsDomainAllowedInWorkspace(secretErrSql, 1, 'example.com'));
     await assert.rejects(() => queryPinnedDomainSet(secretErrSql, 1, null));
   });
-  assert.ok(allowWarns.length >= 2);
+  assert.ok(allowWarns.length >= 1);
   for (const w of allowWarns) {
     assert.equal(w.includes('topsecretpass'), false, 'domains-helpers warnings must redact secrets');
   }

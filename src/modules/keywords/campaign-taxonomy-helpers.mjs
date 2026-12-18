@@ -3,18 +3,17 @@
  *
  * Pure shared helpers for Unified Scoped Taxonomy Studio (`< 300 LOC`, 0 SCCs):
  * lexical token-subset deduplication, honest provenance resolution, peak constituent
- * taxonomy fallback, phrase pin-metric matching, and lean wire / explorer slicing.
+ * taxonomy fallback, phrase pin-metric matching, and lean wire slicing.
  */
 
 import { formatTagTitleCase } from '../../domain/pin-intelligence-titles.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { STANDALONE_TREE_KEY, matchesTaxonomyBranch, resolveRowTaxonomyBranch, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
+import { STANDALONE_TREE_KEY, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { round1, buildTaxonomyEntrySummary } from './taxonomy-sql-shared.mjs';
 
-const VALID_EXPLORER_SORTS = new Set(['velocity', 'volume', 'pins', 'pin_count', 'saves', 'keywords', 'keyword_overlap']);
 const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
 const PLACEHOLDER_DOMAINS = new Set(['uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost']);
 const PINTEREST_HOST_RE = /(?:^|\.)(?:pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it)$/i;
@@ -196,76 +195,4 @@ export function pickBestConstituentTaxonomy(slugs, taxSummaryMap, labels = []) {
   }
   const fallback = best || buildTaxonomyEntrySummary(slugs[0] || '', null, null);
   return { ...fallback, is_peak_tag_taxonomy: false, peak_tag_label: null };
-}
-
-export function toLeanWireCategoryTree(t) {
-  return {
-    category_tree: t.category_tree,
-    pin_count: Number(t.pin_count || 0),
-    annotation_count: Number(t.annotation_count || 0),
-    velocity_sum: t.velocity_sum ?? null,
-    max_search_volume: Number(t.max_search_volume || 0)
-  };
-}
-
-export function toLeanExplorerRow(r) {
-  const tomb = Number(r.tombstoned_count || 0);
-  return {
-    key: r.key,
-    slug: r.slug,
-    label: r.label,
-    source_type: r.source_type,
-    is_tracked_keyword: Boolean(r.is_tracked_keyword),
-    search_volume: r.search_volume ?? null,
-    category_tree: r.category_tree || '',
-    pin_count: Number(r.pin_count || 0),
-    daily_save_velocity: r.daily_save_velocity ?? null,
-    ...(tomb > 0 ? { tombstoned_count: tomb } : {})
-  };
-}
-
-export function sliceCampaignExplorerRows(baseRows, {
-  tree = '', q = '', sort = 'velocity', page = 1, limit = 25, includeAll = false, leanRows = null
-} = {}) {
-  const safeSort = VALID_EXPLORER_SORTS.has(String(sort || '').trim().toLowerCase()) ? String(sort).trim().toLowerCase() : 'velocity';
-  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
-  const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 25));
-  const cleanTree = normalizeTreeParam(tree);
-  const cleanQ = decodeHtmlEntities(toSafePrimitiveString(q)).trim().toLowerCase();
-
-  const rows = Array.isArray(baseRows) ? baseRows : [];
-  if (!cleanTree && !cleanQ && safeSort === 'velocity' && Array.isArray(leanRows) && leanRows.length === rows.length) {
-    const start = (safePage - 1) * safeLimit;
-    const explorer = { total: leanRows.length, page: safePage, limit: safeLimit, rows: leanRows.slice(start, start + safeLimit) };
-    if (includeAll === true) explorer.all_rows = leanRows;
-    return explorer;
-  }
-
-  const hasSpace = cleanQ.includes(' ');
-  const filtered = rows.filter((row) => {
-    if (cleanTree && !matchesTaxonomyBranch(resolveRowTaxonomyBranch(row), cleanTree, { isStandalone: row.is_standalone })) return false;
-    if (!cleanQ) return true;
-    if (row.slug && row.slug.includes(cleanQ)) return true;
-    if (row.label && row.label.toLowerCase().includes(cleanQ)) return true;
-    if (row.category_tree && row.category_tree.toLowerCase().includes(cleanQ)) return true;
-    if (row.source_type && row.source_type.toLowerCase().includes(cleanQ)) return true;
-    return hasSpace && `${row.label} ${row.slug} ${row.category_tree} ${row.source_type}`.toLowerCase().includes(cleanQ);
-  }).sort((a, b) => {
-    if (safeSort === 'volume') return ((b.search_volume ?? -1) - (a.search_volume ?? -1)) || cmpVel(a, b);
-    if (safeSort === 'pins' || safeSort === 'pin_count') return (b.pin_count - a.pin_count) || cmpVel(a, b);
-    if (safeSort === 'saves') return ((b.avg_saves ?? -1) - (a.avg_saves ?? -1)) || cmpVel(a, b);
-    if (safeSort === 'keywords' || safeSort === 'keyword_overlap') return ((b.kw_count || 0) - (a.kw_count || 0)) || cmpVel(a, b);
-    return cmpVel(a, b) || (b.pin_count - a.pin_count) || ((b.search_volume ?? -1) - (a.search_volume ?? -1));
-  });
-
-  const explorer = {
-    total: filtered.length,
-    page: safePage,
-    limit: safeLimit,
-    rows: filtered.slice((safePage - 1) * safeLimit, safePage * safeLimit).map(toLeanExplorerRow)
-  };
-  if (includeAll === true) {
-    explorer.all_rows = Array.isArray(leanRows) ? leanRows : baseRows.map(toLeanExplorerRow);
-  }
-  return explorer;
 }

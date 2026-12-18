@@ -33,7 +33,6 @@ import {
   globalPinterestApiCircuitBreaker,
   globalPinterestAimdController
 } from '../../src/core/pinterest/index.mjs';
-import { PinterestCircuitBreaker } from '../../src/core/pinterest/client.mjs';
 import {
   encryptSecret,
   buildWorkspaceCookieAad
@@ -61,6 +60,9 @@ export async function runKeywordCrawlerIsolationAnd429Tests() {
     });
 
     assert.equal(await resolveKeywordMaxSerpTopN(sql, 42), 35);
+    assert.equal(await resolveKeywordMaxSerpTopN(createMockSql(() => [{ max_top_n: 95 }]), 42), 50);
+    assert.equal(await resolveKeywordMaxSerpTopN(createMockSql(() => [{ max_top_n: 95 }]), 42, { min: 5, max: 100 }), 50);
+    assert.equal(await resolveKeywordMaxSerpTopN(createMockSql(() => [{ max_top_n: 2 }]), 42), 5);
 
     const ws2Cookie = await resolveSerpCookieForKeyword(sql, 42, {
       defaultCookie: '_pinterest_sess=ws1GlobalMustNotLeak; _auth=1'
@@ -267,22 +269,26 @@ export async function runWatchlistContextAndPinGraphTests() {
 
   // fetchWithRetry 403 single cancel + single breaker failure
   let cancelCount = 0;
-  const breaker403 = new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60000 });
-  await assert.rejects(
-    () => fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/', {}, 1, {
-      circuitBreaker: breaker403,
-      sleepImpl: async () => {},
-      fetchImpl: async () => ({
-        status: 403,
-        ok: false,
-        statusText: 'Forbidden',
-        body: { cancel: async () => { cancelCount += 1; } }
-      })
-    }),
-    /HTTP error 403/
-  );
-  assert.equal(cancelCount, 1);
-  assert.equal(breaker403.getState().consecutiveFailures, 1);
+  globalPinterestCircuitBreaker.reset();
+  try {
+    await assert.rejects(
+      () => fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/', {}, 1, {
+        circuitBreaker: globalPinterestCircuitBreaker,
+        sleepImpl: async () => {},
+        fetchImpl: async () => ({
+          status: 403,
+          ok: false,
+          statusText: 'Forbidden',
+          body: { cancel: async () => { cancelCount += 1; } }
+        })
+      }),
+      /HTTP error 403/
+    );
+    assert.equal(cancelCount, 1);
+    assert.equal(globalPinterestCircuitBreaker.getState().consecutiveFailures, 1);
+  } finally {
+    globalPinterestCircuitBreaker.reset();
+  }
 
   // parsePinCandidate omits fake 180d age when created_at missing
   const undated = parsePinCandidate({
@@ -340,40 +346,33 @@ export async function runClusterFetchHalfOpenRecoveryTests() {
     globalPinterestAimdController.reset();
 
     const targetUrl = 'https://www.pinterest.com/resource/RelatedModulesResource/get/';
+    const expiredTripAt = () => Date.now() - Math.max(10_000, globalPinterestCircuitBreaker.maxCooldownMs + 10_000);
 
     // 1. HTTP 503 during HALF_OPEN probe -> re-opens breaker, clears probeInFlight, allows next probe after cooldown
-    const breaker503 = new PinterestCircuitBreaker({
-      failureThreshold: 1,
-      baseCooldownMs: 5_000,
-      jitterRatio: 0
-    });
-    breaker503.trip('HTTP 429', Date.now() - 10_000);
+    globalPinterestCircuitBreaker.reset();
+    globalPinterestCircuitBreaker.trip('HTTP 429', expiredTripAt());
     await assert.rejects(
       () => fetchWithRetry(targetUrl, {}, 1, {
-        circuitBreaker: breaker503,
+        circuitBreaker: globalPinterestCircuitBreaker,
         sleepImpl: async () => {},
         fetchImpl: async () => new Response('Service Unavailable', { status: 503 })
       })
     );
-    assert.equal(breaker503.probeInFlight, false, 'HTTP 503 in HALF_OPEN must clear probeInFlight');
-    assert.equal(breaker503.state, 'OPEN');
+    assert.equal(globalPinterestCircuitBreaker.probeInFlight, false, 'HTTP 503 in HALF_OPEN must clear probeInFlight');
+    assert.equal(globalPinterestCircuitBreaker.state, 'OPEN');
     assert.equal(
-      breaker503.canExecute(Date.now() + 600_000),
+      globalPinterestCircuitBreaker.canExecute(Date.now() + 600_000),
       true,
       'Breaker must allow subsequent HALF_OPEN probe after cooldown (never permanently deadlocked)'
     );
 
     // 2. HTTP 404 during HALF_OPEN probe -> closes breaker immediately on 1st attempt with zero retry sleep
-    const breaker404 = new PinterestCircuitBreaker({
-      failureThreshold: 1,
-      baseCooldownMs: 5_000,
-      jitterRatio: 0
-    });
-    breaker404.trip('HTTP 429', Date.now() - 10_000);
+    globalPinterestCircuitBreaker.reset();
+    globalPinterestCircuitBreaker.trip('HTTP 429', expiredTripAt());
     let attempts404 = 0;
     await assert.rejects(
       () => fetchWithRetry(targetUrl, {}, 3, {
-        circuitBreaker: breaker404,
+        circuitBreaker: globalPinterestCircuitBreaker,
         sleepImpl: async () => { throw new Error('HTTP 404 must not sleep/retry'); },
         fetchImpl: async () => {
           attempts404 += 1;
@@ -383,20 +382,16 @@ export async function runClusterFetchHalfOpenRecoveryTests() {
       /HTTP error 404/
     );
     assert.equal(attempts404, 1, 'HTTP 404 must fail fast on attempt 1');
-    assert.equal(breaker404.probeInFlight, false, 'HTTP 404 in HALF_OPEN must clear probeInFlight');
-    assert.equal(breaker404.state, 'CLOSED', 'HTTP 404 is healthy reachability and must close HALF_OPEN breaker');
-    assert.equal(breaker404.canExecute(), true);
+    assert.equal(globalPinterestCircuitBreaker.probeInFlight, false, 'HTTP 404 in HALF_OPEN must clear probeInFlight');
+    assert.equal(globalPinterestCircuitBreaker.state, 'CLOSED', 'HTTP 404 is healthy reachability and must close HALF_OPEN breaker');
+    assert.equal(globalPinterestCircuitBreaker.canExecute(), true);
 
     // 3. Mid-flight AbortController.abort() during HALF_OPEN probe -> releases probe without tripping or deadlocking
-    const breakerAbort = new PinterestCircuitBreaker({
-      failureThreshold: 1,
-      baseCooldownMs: 5_000,
-      jitterRatio: 0
-    });
-    breakerAbort.trip('HTTP 429', Date.now() - 10_000);
+    globalPinterestCircuitBreaker.reset();
+    globalPinterestCircuitBreaker.trip('HTTP 429', expiredTripAt());
     const ac = new AbortController();
     const pendingAbort = fetchWithRetry(targetUrl, {}, 2, {
-      circuitBreaker: breakerAbort,
+      circuitBreaker: globalPinterestCircuitBreaker,
       signal: ac.signal,
       sleepImpl: async () => {},
       fetchImpl: async (_url, init) => new Promise((_resolve, reject) => {
@@ -408,8 +403,8 @@ export async function runClusterFetchHalfOpenRecoveryTests() {
     await new Promise((r) => setTimeout(r, 15));
     ac.abort();
     await assert.rejects(pendingAbort, (err) => err?.name === 'AbortError');
-    assert.equal(breakerAbort.probeInFlight, false, 'Mid-flight AbortError must release HALF_OPEN probeInFlight');
-    assert.equal(breakerAbort.canExecute(), true, 'Subsequent canExecute() after aborted probe must return true');
+    assert.equal(globalPinterestCircuitBreaker.probeInFlight, false, 'Mid-flight AbortError must release HALF_OPEN probeInFlight');
+    assert.equal(globalPinterestCircuitBreaker.canExecute(), true, 'Subsequent canExecute() after aborted probe must return true');
   } finally {
     globalPinterestCircuitBreaker.reset();
     globalPidgetsCircuitBreaker.reset();

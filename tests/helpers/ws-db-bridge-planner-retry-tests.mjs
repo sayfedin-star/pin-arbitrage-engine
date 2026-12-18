@@ -14,22 +14,17 @@ import net from 'node:net';
 import { inspectStaticImportClosure } from '../../scripts/check-module-dag.mjs';
 import {
   MAX_TAXONOMY_SHARDS,
-  encodeHarvestManifest,
   encodeHarvestManifestBounded,
   decodeHarvestManifest,
   sliceManifestForShard,
-  computeDynamicShardPlan,
-  parseDatabaseEndpoint,
-  waitForLocalTcpPort
+  computeDynamicShardPlan
 } from '../../scripts/lib/taxonomy-manifest-planner.mjs';
 import {
-  DEFAULT_MAX_RETRY_AFTER_MS,
-  parseRetryAfterMs,
   probePgWireHandshake,
   createDbWsTunnelServer
 } from '../../scripts/lib/db-ws-tunnel-client.mjs';
 import { TEST_API_KEY, makeTestApp } from './mock-harness.mjs';
-import { getEphemeralClosedPort, startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
+import { startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
 
 export async function runTaxonomyPlannerAndRetryAfterTests() {
   // 1. Pure built-in Node core transitive closure verification (0 third-party deps, 0 instabox AST imports)
@@ -52,7 +47,7 @@ export async function runTaxonomyPlannerAndRetryAfterTests() {
 
   // 2. Taxonomy manifest codec, bounded fallback, shard slicing & 1..20 dynamic shard planning
   assert.equal(MAX_TAXONOMY_SHARDS, 20);
-  assert.equal(encodeHarvestManifest([]), '');
+  assert.equal(encodeHarvestManifestBounded([]).manifestGzB64, '');
   assert.deepEqual(decodeHarvestManifest(''), []);
 
   const sampleTerms = [
@@ -62,7 +57,8 @@ export async function runTaxonomyPlannerAndRetryAfterTests() {
     { slug: '   ', term: 'Blank Slug Skipped' },
     { slug: 'autumn-decor' }
   ];
-  const encoded = encodeHarvestManifest(sampleTerms);
+  const underBound = encodeHarvestManifestBounded(sampleTerms, { maxBytes: 4096 });
+  const encoded = underBound.manifestGzB64;
   assert.ok(encoded.length > 0);
   const decoded = decodeHarvestManifest(encoded);
   assert.deepEqual(decoded, [
@@ -70,10 +66,7 @@ export async function runTaxonomyPlannerAndRetryAfterTests() {
     { slug: 'cozy-bedroom', term: 'Cozy Bedroom' },
     { slug: 'autumn-decor', term: 'autumn-decor' }
   ]);
-
-  const underBound = encodeHarvestManifestBounded(sampleTerms, { maxBytes: 4096 });
   assert.equal(underBound.dbFallback, false);
-  assert.equal(underBound.manifestGzB64, encoded);
   assert.ok(underBound.bytes > 0 && underBound.bytes < 4096);
 
   const overBound = encodeHarvestManifestBounded(sampleTerms, { maxBytes: 10 });
@@ -111,62 +104,8 @@ export async function runTaxonomyPlannerAndRetryAfterTests() {
   assert.equal(computeDynamicShardPlan(500, { maxShards: 7 }).shardCount, 7);
   assert.equal(computeDynamicShardPlan(500, { maxShards: 99 }).shardCount, 20);
 
-  // 3. Pure database endpoint parser & local TCP readiness helper
-  assert.deepEqual(parseDatabaseEndpoint('postgresql://u:p@127.0.0.1:5439/pin_arbitrage'), {
-    host: '127.0.0.1', port: 5439, isLoopback: true, database: 'pin_arbitrage'
-  });
-  assert.deepEqual(parseDatabaseEndpoint('postgresql://u:p@[::1]:5433/db_ipv6'), {
-    host: '::1', port: 5433, isLoopback: true, database: 'db_ipv6'
-  });
-  assert.deepEqual(parseDatabaseEndpoint('postgresql://u:p@pg.vps.example:5432/prod_db'), {
-    host: 'pg.vps.example', port: 5432, isLoopback: false, database: 'prod_db'
-  });
-  assert.deepEqual(parseDatabaseEndpoint('', { fallbackHost: 'localhost', fallbackPort: 5444 }), {
-    host: 'localhost', port: 5444, isLoopback: true, database: ''
-  });
-  assert.deepEqual(parseDatabaseEndpoint('not a valid url', '127.0.0.2', 5455), {
-    host: '127.0.0.2', port: 5455, isLoopback: true, database: ''
-  });
-
-  const tcpSrv = net.createServer((s) => s.end());
-  await new Promise((r) => tcpSrv.listen({ host: '127.0.0.1', port: 0 }, r));
-  try {
-    assert.equal(await waitForLocalTcpPort('127.0.0.1', tcpSrv.address().port, { timeoutMs: 1_000 }), true);
-  } finally {
-    await new Promise((r) => tcpSrv.close(r));
-  }
-  const deadTcpPort = await getEphemeralClosedPort();
-  assert.equal(await waitForLocalTcpPort('127.0.0.1', deadTcpPort, { timeoutMs: 80, pollIntervalMs: 20, attemptTimeoutMs: 50 }), false);
-
-  let fakeNow = 0;
-  let tcpProbeTries = 0;
-  const virtualTcpReady = await waitForLocalTcpPort('127.0.0.1', 5432, {
-    timeoutMs: 1_000,
-    pollIntervalMs: 100,
-    nowFn: () => fakeNow,
-    sleepFn: async (ms) => { fakeNow += ms; },
-    probeFn: async () => { tcpProbeTries += 1; return tcpProbeTries >= 3; }
-  });
-  assert.deepEqual([virtualTcpReady, tcpProbeTries, fakeNow], [true, 3, 200]);
-
-  // 4. WebSocket upgrade Retry-After parser (int/float seconds, HTTP-date, clamping, invalid inputs)
-  assert.equal(DEFAULT_MAX_RETRY_AFTER_MS, 10_000);
+  // 3. Live createDbWsTunnelServer honors Retry-After (float seconds, HTTP-date, clamped ceiling) on 503/524/502
   const fixedNow = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');
-  assert.equal(parseRetryAfterMs('0', { nowMs: fixedNow }), 0);
-  assert.equal(parseRetryAfterMs('3', { nowMs: fixedNow }), 3_000);
-  assert.equal(parseRetryAfterMs('0.075', { nowMs: fixedNow }), 75);
-  assert.equal(parseRetryAfterMs('1.5', { nowMs: fixedNow }), 1_500);
-  assert.equal(parseRetryAfterMs('999', { nowMs: fixedNow }), 10_000);
-  assert.equal(parseRetryAfterMs('999', { nowMs: fixedNow, maxDelayMs: 250 }), 250);
-  assert.equal(parseRetryAfterMs('2, 5', { nowMs: fixedNow }), 2_000);
-  assert.equal(parseRetryAfterMs('Wed, 21 Oct 2026 07:28:04 GMT', { nowMs: fixedNow }), 4_000);
-  assert.equal(parseRetryAfterMs('Wed, 21 Oct 2026 07:35:00 GMT', { nowMs: fixedNow, maxDelayMs: 3_000 }), 3_000);
-  assert.equal(parseRetryAfterMs('Wed, 21 Oct 2026 07:27:55 GMT', { nowMs: fixedNow }), 0);
-  for (const invalid of [null, undefined, '', '   ', '-5', '+2', 'not-a-date', 'NaN']) {
-    assert.equal(parseRetryAfterMs(invalid, { nowMs: fixedNow }), null, `Expected null for Retry-After=${String(invalid)}`);
-  }
-
-  // 5. Live createDbWsTunnelServer honors Retry-After (float seconds, HTTP-date, clamped ceiling) on 503/524/502
   const mockPg = await startMockPgWireServer();
   const app = makeTestApp({ env: { DB_BRIDGE_PG_HOST: '127.0.0.1', DB_BRIDGE_PG_PORT: String(mockPg.port) } });
   let hits = 0;

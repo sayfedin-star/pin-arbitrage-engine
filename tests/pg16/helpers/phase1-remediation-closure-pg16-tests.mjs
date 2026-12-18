@@ -27,8 +27,8 @@ import { enrichCandidatesWithPinMetrics } from '../../../scripts/lib/cluster-int
 import { loadShardedCandidatesForSeed, pruneArchivedCandidatesInPlace, reloadPostEnrichmentCandidates } from '../../../scripts/lib/cluster-intel-candidate-merge.mjs';
 import { calculateFolderCrossover } from '../../../src/modules/keywords/folders-crossover.mjs';
 import { queryAggregatedFolderPins, queryAnchoredPinWindowMetrics } from '../../../src/modules/keywords/folders-crossover-sql.mjs';
-import { listCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-queries.mjs';
-import { _resetCacheEpochsForTest } from '../../../src/lib/cache-registry.mjs';
+import { getCampaignTrackedPinsSummary } from '../../../src/modules/workspaces/campaign-tracking-queries.mjs';
+import { _resetCacheEpochsForTest } from '../../../src/lib/cache-epochs.mjs';
 import {
   measurePg16CpuScale,
   createExplainRecorder,
@@ -130,8 +130,8 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
     ];
     for (const [pid, meta, saves, repins, dom, dest, pinStatus] of rows) {
       await tx`
-        INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, creation_method, created_at_pinterest, visual_annotations, pin_status, metadata)
-        VALUES (${pid}, 'Cand', ${saves}, ${repins}, TRUE, 'pinterest_platform', ${createdAt}::timestamptz, ${jsonbParam(tx, [])}, ${pinStatus}, ${jsonbParam(tx, meta)});
+        INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, creation_method, created_at_pinterest, visual_annotations, pin_status, deleted_at, metadata)
+        VALUES (${pid}, 'Cand', ${saves}, ${repins}, TRUE, 'pinterest_platform', ${createdAt}::timestamptz, ${jsonbParam(tx, [])}, ${pinStatus}, ${pinStatus === 'live' ? null : createdAt}::timestamptz, ${jsonbParam(tx, meta)});
       `;
       await tx`
         INSERT INTO public.candidate_graph_nodes (seed_pin_id, candidate_pin_id, title, saves, repins, domain, destination_url, pin_created_at)
@@ -397,8 +397,8 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
     ], [0, 0, 0, 0, 0, 0, 0, 0]);
     assert.deepEqual([crossover.summary.multi_window_gains['24h'].saves, crossover.summary.multi_window_gains['3d'].saves], [921, 0], 'Summary 24h/3d totals must exclude Day-1 & 10M+ phantom gains');
 
-    const ctpByPin = Object.fromEntries((await listCampaignTrackedPins(tx, { folderId: fNew.id, workspaceId: ws.id })).map((r) => [r.pin_id, r]));
-    assert.deepEqual([Number(ctpByPin[p.ceilExact].gains_7d), Number(ctpByPin[p.ceilOver].gains_7d)], [0, 0], 'P2-14: listCampaignTrackedPins suppresses ump.save_count>=10000001 gains_7d=5000 to 0');
+    const ctpByPin = Object.fromEntries((await getCampaignTrackedPinsSummary(tx, { folderId: fNew.id, workspaceId: ws.id })).items.map((r) => [r.pin_id, r]));
+    assert.deepEqual([Number(ctpByPin[p.ceilExact].gains_7d), Number(ctpByPin[p.ceilOver].gains_7d)], [0, 0], 'P2-14: getCampaignTrackedPinsSummary suppresses ump.save_count>=10000001 gains_7d=5000 to 0');
     _resetCacheEpochsForTest();
   });
 }

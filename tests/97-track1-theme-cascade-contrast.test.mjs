@@ -18,7 +18,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { renderSharedDocumentHead } from '../src/ui/shared-head.mjs';
-import { getVendorAsset } from '../src/ui/vendor-assets.mjs';
+import { getVendorAsset } from '../src/ui/shell-asset.mjs';
 import { getLoginPageHtml } from '../src/ui/login/index.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
 import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';

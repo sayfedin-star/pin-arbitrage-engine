@@ -21,16 +21,12 @@ import {
   FLEX_OBJ,
   FLEX_OBJ_ARRAY,
   WORKSPACE_ID_INT_PROP,
-  API_ERROR_RESPONSE_SCHEMA,
-  API_ERROR_RESPONSES,
   propsOf,
   openObject,
   closedObject,
   openArrayOf,
   closedArrayOf
 } from './shared-primitives.mjs';
-
-export { API_ERROR_RESPONSE_SCHEMA, API_ERROR_RESPONSES };
 
 export const HEALTH_RESPONSE_200_SCHEMA = openObject({
   success: BOOL,
@@ -176,12 +172,12 @@ export const WATCHLIST_GET_200_SCHEMA = openObject({
       'notes', 'creator_display_name', 'creator_avatar_url', 'creator_website_url',
       'creator_verified_domain', 'linked_watched_domain',
       'creator_last_pin_at', 'creator_last_pin_source', 'creator_activity_bucket',
-      'creator_activity_label', 'creator_activity_status', 'creator_last_synced_at',
+      'creator_activity_label', 'creator_last_synced_at',
       'creator_profile_status', 'creator_deleted_at',
       'pin_title', 'pin_image_url', 'pin_domain', 'pin_status', 'pin_deleted_at', 'domain_ad_network',
       'display_label', 'added_at', 'created_at', 'updated_at'
     ]),
-    ...propsOf(NULLABLE_BOOL, ['is_paused', 'has_dossier', 'has_domain_dossier', 'is_active', 'creator_is_removed_404', 'pin_is_removed_404']),
+    ...propsOf(NULLABLE_BOOL, ['is_paused', 'has_dossier', 'has_domain_dossier', 'is_active', 'creator_is_removed_404', 'creator_is_personal', 'has_creator_studio', 'pin_is_removed_404']),
     ...propsOf(NULLABLE_NUM, [
       'creator_monthly_reach', 'creator_profile_views',
       'creator_delta_reach_24h', 'creator_delta_views_24h',
@@ -205,8 +201,13 @@ export const FOLDER_DETAIL_200_SCHEMA = openObject({
       'taxonomy_terms_count', 'keyword_count', 'item_count', 'creator_count',
       'discovered_creator_count', 'pinned_domain_count', 'domain_count', 'pin_count',
       'unique_pins_count', 'total_unique_pins', 'active_pins_count', 'vault_pins_count',
-      'tracked_only_pins_count', 'newborn_inbox_count', 'promoted_ads_count', 'pin_graph_seeds_count'
+      'newborn_inbox_count', 'promoted_ads_count', 'pin_graph_seeds_count'
     ]),
+    header_counts: openObject(propsOf(NULLABLE_INT, [
+      'unique_pins_count', 'promoted_ads_count', 'keyword_count', 'taxonomy_terms_count',
+      'discovered_creator_count', 'domain_count', 'pinned_domain_count',
+      'newborn_inbox_count', 'pin_graph_seeds_count'
+    ]), { nullable: true }),
     ...propsOf(NULLABLE_STR, [
       'name', 'description', 'color', 'icon', 'newborn_last_hunted_at',
       'newborn_next_hunt_at', 'taxonomy_last_synced_at'

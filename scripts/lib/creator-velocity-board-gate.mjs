@@ -11,13 +11,14 @@
  * while manual on-demand board syncs remain 100% unrestricted (`ownerLockedBoardsMeta = false`).
  */
 
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { activeCreatorFolderFilterSql } from '../../src/lib/sql-guards.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { sleep, randomJitterMs } from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 
-export async function filterOwnerLockedNightlyBoardTargets(targetSql, targetIds = [], { workspaceId = null } = {}) {
+async function filterOwnerLockedNightlyBoardTargets(targetSql, targetIds = [], { workspaceId = null } = {}) {
   const cleanIds = [...new Set(
     (Array.isArray(targetIds) ? targetIds : [])
       .map((id) => Number(id))
@@ -89,6 +90,7 @@ export async function syncPhase1ABoardsMetadataPass(
       const allowedIds = await filterOwnerLockedNightlyBoardTargets(targetSql, targetIds, { workspaceId });
       eligibleTargets = liveBoardTargets.filter((t) => allowedIds.has(Number(t.competitorId)));
     } catch (gateErr) {
+      if (isFatalPgSqlError(gateErr)) throw gateErr;
       console.warn('[!] [Phase 1A] Owner-locked nightly board gate warning (failing closed):', redactSecrets(gateErr?.message || String(gateErr)));
       eligibleTargets = [];
     }
@@ -112,11 +114,14 @@ export async function syncPhase1ABoardsMetadataPass(
         baselineMap.set(Number(r.id), !r.boards_baseline_indexed_at);
       }
     }
-  } catch (_) {}
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn('[creator-velocity-board-gate] Baseline lookup warning:', redactSecrets(err?.message || String(err)));
+  }
 
   let boardsSyncedCount = 0;
   const boardsSem = new Semaphore(Math.max(1, Math.min(4, Number(concurrency) || 4)));
-  await Promise.allSettled(eligibleTargets.map((t) => boardsSem.run(async () => {
+  const settled = await Promise.allSettled(eligibleTargets.map((t) => boardsSem.run(async () => {
     if (signal?.aborted) return;
     try {
       const isBaseline = baselineMap.has(t.competitorId) ? baselineMap.get(t.competitorId) : undefined;
@@ -128,11 +133,14 @@ export async function syncPhase1ABoardsMetadataPass(
       });
       if (bmRes?.ok) boardsSyncedCount += 1;
     } catch (bmErr) {
+      if (isFatalPgSqlError(bmErr)) throw bmErr;
       console.warn(`[!] [Phase 1A] Boards metadata sync warning for ${redactCreator(t.username, { id: t.competitorId })}:`, redactSecrets(bmErr?.message || String(bmErr)));
     } finally {
       if (!skipJitter) await sleep(randomJitterMs(100, 220));
     }
   })));
+  const firstFatal = settled.find((s) => s.status === 'rejected' && isFatalPgSqlError(s.reason));
+  if (firstFatal) throw firstFatal.reason;
 
   return { boardsSyncedCount, eligibleBoardsCount: eligibleTargets.length, skippedBoardsCount };
 }

@@ -20,11 +20,10 @@ import {
 import { sanitizeWireMetadata } from '../../src/domain/wire-sanitizer.mjs';
 import {
   enforceCookieZoneHeaders,
-  isBaseSearchBoardsUrl,
   normalizeHeadersToPlainObject,
-  resolveEffectiveZoneForUrl
+  resolveEffectiveZoneForUrl,
+  resolveUrlCookieZone
 } from '../../src/core/pinterest/client-transport.mjs';
-import { resolveUrlCookieZone } from '../../src/modules/newborn/cookie-router.mjs';
 import { extractPinAnnotationsDetailed } from '../../src/modules/newborn/surface-normalizers-helpers.mjs';
 import { extractAnnotations } from '../../src/core/pinterest/pin-formatter-annotations.mjs';
 import { formatPin } from '../../src/core/pinterest/pin-formatter.mjs';
@@ -302,7 +301,6 @@ export function runPhase4A11TwoZoneUndiciTests() {
     'https://www.pinterest.com/resource/BaseSearchResource/get/?bad=%ZZ&scope=%62oards',
     'https://www.pinterest.com/resource/BaseSearchResource/get/?data={"options":{"scope":"\\u0062oards"}}'
   ]) {
-    assert.equal(isBaseSearchBoardsUrl(boardUrl), true, `Must classify as BaseSearch boards: ${boardUrl}`);
     assert.equal(resolveEffectiveZoneForUrl(boardUrl, 'AUTH_COOKIE'), 'ZERO_COOKIE');
     assert.equal(resolveUrlCookieZone(boardUrl, 'search_pins').zone, 'zero_cookie');
   }

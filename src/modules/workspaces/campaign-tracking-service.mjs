@@ -30,7 +30,6 @@ export {
   bulkDismissCampaignTrackedPins
 } from './campaign-tracking-dismiss.mjs';
 export {
-  listCampaignTrackedPins,
   getCampaignTrackedPinsSummary
 } from './campaign-tracking-queries.mjs';
 

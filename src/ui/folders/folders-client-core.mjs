@@ -16,7 +16,6 @@ export function getFoldersClientCoreMembers() {
           : { isDark: false, isSidebarCollapsed: false, isMobileMenuOpen: false }),
         activeFolderId,
         currentRoom: normalizedRoom,
-        folderSwitcherOpen: false,
         foldersList: [],
         foldersLoading: false,
         activeFolder: null,
@@ -29,12 +28,6 @@ export function getFoldersClientCoreMembers() {
         auditDispatching: false,
         newbornHuntDispatching: false,
         openNewFolderModal: false,
-        isVisualFeedModalOpen: false,
-        visualFeedUser: null,
-        visualFeedUsername: '',
-        visualFeedPins: [],
-        boardFeedModalTitle: '',
-        isVisualFeedLoading: false,
         newFolderName: '',
         newFolderDesc: '',
         newFolderColor: '#475569',
@@ -90,22 +83,13 @@ export function getFoldersClientCoreMembers() {
           if (!ad) return '#';
           if (this.isPromotedDossier(ad)) return this.pinHref(ad.pin_id);
           const fallbackPin = this.isValidPinId(ad.pin_id) ? ('https://www.pinterest.com/pin/' + encodeURIComponent(ad.pin_id) + '/') : '';
-          return this.safeUrl(ad.external_href || ad.destination_url || fallbackPin);
+          return this.safeUrl(ad.external_href || fallbackPin || ad.destination_url);
         },
 
         onHeaderTabClick(ev, room) {
           if (!ev || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0)) return;
           if (typeof ev.preventDefault === 'function') ev.preventDefault();
           this.switchRoom(room);
-        },
-
-        openTaxonomyPairsTab(ev) {
-          if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0))) return;
-          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-          this.taxStudioActiveTab = 'pairs';
-          this.taxStudioPairsMode = 'pairs';
-          this.switchRoom('taxonomy', { query: '?tab=pairs' });
-          if (this.campTaxLoaded && typeof this.taxStudioSetTab === 'function') this.taxStudioSetTab('pairs');
         },
 
         headerTabCls(room) {
@@ -138,6 +122,7 @@ export function getFoldersClientCoreMembers() {
           const bootFolders = window.PAE.getBootstrapSlice('folders');
           if (bootFolders && Array.isArray(bootFolders.folders)) {
             this.foldersList = bootFolders.folders;
+            this._foldersListPartial = Boolean(bootFolders.partial);
             if (this.activeFolderId) {
               const matched = bootFolders.folders.find((f) => String(f.id) === String(this.activeFolderId));
               if (matched) {
@@ -182,7 +167,7 @@ export function getFoldersClientCoreMembers() {
             }
           }
           if (this.activeFolderId) {
-            if (target === 'taxonomy' && !this.campTaxLoaded && !this.campTaxLoading) this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {});
+            if (target === 'taxonomy' && !this.campTaxLoaded && !this.campTaxLoading) this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false }).catch(() => {});
             else if (target === 'promoted' && !this.promotedAdsLoaded && !this.promotedAdsLoading) this.loadPromotedAds(true).catch(() => {});
             else if (target === 'settings') {
               if (!this._workspaceDefaultsLoaded) this.fetchWorkspaceSettingsDefaults().catch(() => {});
@@ -208,7 +193,7 @@ export function getFoldersClientCoreMembers() {
                   const sub = (segs[2] || '').toLowerCase();
                   if (sub === 'settings') { this.currentRoom = 'settings'; if (!this._workspaceDefaultsLoaded) this.fetchWorkspaceSettingsDefaults().catch(() => {}); }
                   else if (sub === 'promoted-ads' || sub === 'promoted') { this.currentRoom = 'promoted'; if (this.activeFolderId && !this.promotedAdsLoading) this.loadPromotedAds(false).catch(() => {}); }
-                  else if (sub === 'taxonomy') { this.currentRoom = 'taxonomy'; if (this.activeFolderId && !this.campTaxLoading) this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {}); }
+                  else if (sub === 'taxonomy') { this.currentRoom = 'taxonomy'; if (this.activeFolderId && !this.campTaxLoading) this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false }).catch(() => {}); }
                   else if (sub === 'crossover' || !sub) {
                     this.currentRoom = 'crossover';
                     const nextScope = this._resolveUrlScopeFilter();
@@ -243,7 +228,7 @@ export function getFoldersClientCoreMembers() {
               await Promise.all(bootTasks);
               this.syncFolderSettingsFromActive();
               if (this.currentRoom === 'promoted') await this.loadPromotedAds(true);
-              else if (this.currentRoom === 'taxonomy') await this.fetchCampaignTaxonomy({ resetPage: false });
+              else if (this.currentRoom === 'taxonomy') await this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false });
             }
           } else {
             await this.loadFolders();
@@ -262,14 +247,14 @@ export function getFoldersClientCoreMembers() {
           });
           this.$watch('currentRoom', () => {
             if (this.currentRoom === 'promoted' && this.activeFolderId && !this.promotedAdsLoaded && !this.promotedAdsLoading) this.loadPromotedAds(true).catch(() => {});
-            else if (this.currentRoom === 'taxonomy' && this.activeFolderId && !this.campTaxLoaded && !this.campTaxLoading) this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {});
+            else if (this.currentRoom === 'taxonomy' && this.activeFolderId && !this.campTaxLoaded && !this.campTaxLoading) this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false }).catch(() => {});
             this._refreshIcons();
           });
           this._refreshIcons();
         },
 
         ensureFoldersListLoaded() {
-          if ((this.foldersList && this.foldersList.length > 0) || this.foldersLoading) return;
+          if ((this.foldersList && this.foldersList.length > 0 && !this._foldersListPartial) || this.foldersLoading) return;
           this.loadFolders(false).catch(() => {});
         },
 
@@ -277,8 +262,9 @@ export function getFoldersClientCoreMembers() {
           if (forceRefresh === true && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') window.PAE.invalidateBootstrap();
           if (this.activeFolderId && !forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function') {
             const bootFolders = window.PAE.getBootstrapSlice('folders');
-            if (bootFolders && Array.isArray(bootFolders.folders)) {
+            if (bootFolders && Array.isArray(bootFolders.folders) && !bootFolders.partial) {
               this.foldersList = bootFolders.folders;
+              this._foldersListPartial = false;
               const matched = this.foldersList.find((f) => String(f.id) === String(this.activeFolderId));
               if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
               if (!this.foldersList.length && this.activeFolder) this.foldersList = [this.activeFolder];
@@ -296,6 +282,7 @@ export function getFoldersClientCoreMembers() {
             if (res.aborted || (signal && signal.aborted)) return;
             if (res.ok) {
               this.foldersList = res.data.folders || [];
+              this._foldersListPartial = false;
               if (this.activeFolderId) {
                 const matched = this.foldersList.find((f) => String(f.id) === String(this.activeFolderId));
                 if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
@@ -338,7 +325,7 @@ export function getFoldersClientCoreMembers() {
           this.crossoverLoading = false;
           if (forceRefresh === true && this.currentRoom === 'settings') this.showToast('Campaign settings refreshed', 'success');
           else if (forceRefresh === true && this.currentRoom === 'promoted') await this.loadPromotedAds(true);
-          else if (forceRefresh === true && this.currentRoom === 'taxonomy') await this.fetchCampaignTaxonomy({ resetPage: false, refresh: true });
+          else if (forceRefresh === true && this.currentRoom === 'taxonomy') await this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: true });
         },
 
         async runCrossoverAnalysis(isRefresh = false) { return this.loadActiveFolder(Boolean(isRefresh)); },

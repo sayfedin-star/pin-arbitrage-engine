@@ -8,6 +8,7 @@
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { winsorize } from '../../src/modules/keywords/analytics.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
+import { campaignNotDismissedPinSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
@@ -126,6 +127,7 @@ async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = n
       SELECT ctp.pin_id, 'tracked' AS item_source
       FROM campaign_tracked_pins ctp
       WHERE ctp.folder_id = ${folder.id} AND ctp.workspace_id = ${folder.workspace_id} AND ctp.is_active = TRUE
+        AND ${campaignNotDismissedPinSql(sql, folder.workspace_id, folder.id, 'ctp.pin_id')}
     ),
     per_pin AS (
       SELECT fpr.pin_id, BOOL_OR(fpr.item_source = 'active') AS has_active,
@@ -161,6 +163,7 @@ async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = n
       SELECT ctp.pin_id
       FROM campaign_tracked_pins ctp
       WHERE ctp.folder_id = ${folder.id} AND ctp.workspace_id = ${folder.workspace_id} AND ctp.is_active = TRUE
+        AND ${campaignNotDismissedPinSql(sql, folder.workspace_id, folder.id, 'ctp.pin_id')}
     )
     SELECT fap.pin_id, ump.title, ump.image_url, ump.daily_save_velocity, ump.save_count, ump.clean_domain AS domain
     FROM folder_active_pool fap
@@ -408,8 +411,12 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
         competitor_boards, competitor_history_snapshots, workspace_newborn_pins,
         keyword_expansions, trends_cache, keyword_serp_daily_history,
         keyword_popular_pins_history, campaign_dismissed_pins;
-    `.catch((err) => console.warn('  [!] ANALYZE live tables warning:', err.message));
+    `.catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn('  [!] ANALYZE live tables warning:', err.message);
+    });
   } catch (anErr) {
+    if (isFatalPgSqlError(anErr)) throw anErr;
     console.warn('[!] Hub ANALYZE non-fatal warning:', anErr.message);
   }
 

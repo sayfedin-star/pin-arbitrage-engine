@@ -16,7 +16,6 @@
   var TEN_MILLION_CLAMP = 10000000;
   var TEN_MILLION_SENTINEL = 10000001;
   var EM_DASH = '\u2014';
-  var EN_DASH = '\u2013';
 
   function isBlankInput(val) { return val === null || val === undefined || val === '' || (typeof val === 'string' && val.trim() === ''); }
   function isZeroBaselineInfinity(val) { return val === Infinity || (typeof val === 'string' && val.trim().toLowerCase() === 'infinity'); }
@@ -83,14 +82,16 @@
     if (!item || typeof item !== 'object') return EM_DASH;
     if (typeof item.pin_age_label === 'string' && item.pin_age_label.trim()) return item.pin_age_label.trim();
     var pinCount = Number(item.pin_count || 0);
+    var univAge = (win.PAE && typeof win.PAE.formatUniversalAge === 'function') ? win.PAE.formatUniversalAge : function() { return EM_DASH; };
+    var ageDays = (win.PAE && typeof win.PAE.formatAgeDays === 'function') ? win.PAE.formatAgeDays : function() { return EM_DASH; };
     if (pinCount <= 1) {
       var singleAge = item.latest_pin_age_days != null ? item.latest_pin_age_days
         : (item.newest_pin_at || item.oldest_pin_at || item.created_at_pinterest || item.age_span_days);
-      var lbl = formatUniversalAge(singleAge);
+      var lbl = univAge(singleAge);
       return lbl === EM_DASH ? EM_DASH : (lbl + ' old');
     }
-    var latestLbl = formatUniversalAge(item.latest_pin_age_days != null ? item.latest_pin_age_days : item.newest_pin_at);
-    var spanLbl = formatAgeDays(item.age_span_days);
+    var latestLbl = univAge(item.latest_pin_age_days != null ? item.latest_pin_age_days : item.newest_pin_at);
+    var spanLbl = ageDays(item.age_span_days);
     if (latestLbl !== EM_DASH && spanLbl !== EM_DASH) return 'Latest: ' + latestLbl + ' old \u00b7 Span: ' + spanLbl;
     return spanLbl;
   }
@@ -127,8 +128,54 @@
   function formatReach(val) { return fmtNum(val); }
   function formatCreatorMetric(val) { return formatCeilingMetric(val); }
   function formatKeywordSearchVolume(kwOrVal) {
-    var n = parseNonNegInt((kwOrVal && typeof kwOrVal === 'object') ? kwOrVal.search_volume : kwOrVal);
-    return n !== null ? formatNumber(n) : EM_DASH;
+    var raw = (kwOrVal && typeof kwOrVal === 'object') ? kwOrVal.search_volume : kwOrVal;
+    var n = parseNonNegInt(raw);
+    return (n !== null && n > 0) ? formatNumber(n) : EM_DASH;
+  }
+  function formatNon100Pct(pct, numerator, denominator) {
+    var hasDen = denominator !== null && denominator !== undefined && denominator !== '' && Number.isFinite(Number(denominator));
+    var den = hasDen ? Number(denominator) : 0;
+    var hasNum = numerator !== null && numerator !== undefined && numerator !== '' && Number.isFinite(Number(numerator));
+    var num = hasNum ? Number(numerator) : 0;
+    if (hasDen && den <= 0) return '0%';
+    if (hasDen && hasNum && den > 0) {
+      if (num >= den) return '100%';
+      if (num <= 0) return '0%';
+      var rPct = Math.min(99.9, Math.floor(((num / den) * 100 + 1e-9) * 10) / 10);
+      if (rPct >= 100) rPct = 99.9;
+      return (Number.isInteger(rPct) ? String(rPct) : rPct.toFixed(1).replace(/\.0$/, '')) + '%';
+    }
+    if (isBlankInput(pct)) return '0%';
+    var val = Number(pct);
+    if (!Number.isFinite(val) || val <= 0) return '0%';
+    if (val >= 100) return '100%';
+    var fPct = Math.min(99.9, Math.floor((val + 1e-9) * 10) / 10);
+    if (fPct >= 100) fPct = 99.9;
+    return (Number.isInteger(fPct) ? String(fPct) : fPct.toFixed(1).replace(/\.0$/, '')) + '%';
+  }
+  function formatPinCreationMethod(pin) {
+    var raw = '';
+    if (typeof pin === 'string') {
+      raw = pin.trim();
+    } else if (pin && typeof pin === 'object') {
+      var meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
+      raw = String(pin.creation_method || pin.raw_creation_method || pin.method || meta.creation_method || meta.method || pin.upload_provenance || meta.upload_provenance || '').trim();
+    }
+    var low = raw.toLowerCase();
+    if (!low || /^(unknown|unhydrated_stub|pinterest_platform|pinner_web|uploaded|uploaded_by_user|direct_upload|organic_pin|idea_pin|story_pin|video|video_pin|carousel|product|product_pin|standard|standard_image)$/.test(low)) {
+      return 'Pinterest Platform';
+    }
+    var known = [
+      ['tailwind', 'Tailwind'], ['canva', 'Canva'], ['metricool', 'Metricool'], ['later', 'Later'],
+      ['buffer', 'Buffer'], ['publer', 'Publer'], ['hootsuite', 'Hootsuite'], ['shopify', 'Shopify'],
+      ['schedule', 'Scheduled'], ['api', 'API'], ['ios', 'iOS Share'], ['android', 'Android Share']
+    ];
+    for (var i = 0; i < known.length; i++) {
+      if (low.indexOf(known[i][0]) !== -1) return known[i][1];
+    }
+    if (/bookmark|scraped|browser|extension|web_saved/.test(low)) return 'Web Saved';
+    if (/rss|catalog|feed/.test(low)) return 'Feed Import';
+    return raw.replace(/[_-]+/g, ' ').replace(/\b\w/g, function(c) { return c.toUpperCase(); });
   }
   function formatPinTaxVolume(vol, status, hasMapping) {
     var num = parseNonNegInt(vol);
@@ -233,162 +280,6 @@
     return (num > 0 ? '+' : '-') + fmt + '/d';
   }
 
-  function toDaysFromInput(daysOrDate) {
-    if (isBlankInput(daysOrDate)) return null;
-    if (typeof daysOrDate === 'number') return Number.isFinite(daysOrDate) ? daysOrDate : null;
-    if (typeof daysOrDate === 'string' && /^-?\d+(\.\d+)?$/.test(daysOrDate.trim())) {
-      var parsedNum = Number(daysOrDate);
-      return Number.isFinite(parsedNum) ? parsedNum : null;
-    }
-    var ms = new Date(daysOrDate).getTime();
-    return Number.isNaN(ms) ? null : Math.max(0, Math.floor((Date.now() - ms) / 86400000));
-  }
-  function formatUniversalAge(daysOrDate) {
-    var days = toDaysFromInput(daysOrDate);
-    if (days === null || !Number.isFinite(days)) return EM_DASH;
-    if (days < 0) days = 0;
-    return days >= 365 ? ((days / 365.25).toFixed(1) + 'y') : (Math.round(days) + 'd');
-  }
-  function formatStrictUniversalAge(daysOrDate) {
-    var days = toDaysFromInput(daysOrDate);
-    if (days === null || !Number.isFinite(days)) return EM_DASH;
-    var diffDays = Math.max(0, Math.floor(days));
-    return diffDays >= 365 ? ((diffDays / 365).toFixed(1) + 'y') : (diffDays + 'd');
-  }
-  function formatAge(daysOrDate, options) {
-    if (options && options.months === true) {
-      var days = toDaysFromInput(daysOrDate);
-      if (days === null || !Number.isFinite(days)) return EM_DASH;
-      var d = Math.max(0, Math.floor(days));
-      if (d < 30) return d + 'd';
-      if (d < 365) return Math.floor(d / 30) + 'mo';
-      return (d / 365).toFixed(1) + 'y';
-    }
-    return formatUniversalAge(daysOrDate);
-  }
-  function formatAgeDays(days, options) {
-    var emptyLabel = (options && typeof options.emptyLabel === 'string') ? options.emptyLabel : EM_DASH;
-    if (isBlankInput(days)) return emptyLabel;
-    var n = Number(days);
-    return (!Number.isFinite(n) || n < 0) ? emptyLabel : formatUniversalAge(Math.floor(n));
-  }
-  function formatDomainAge(daysOrFacts, options) {
-    if (daysOrFacts && typeof daysOrFacts === 'object') {
-      if (daysOrFacts.age_years != null && Number.isFinite(Number(daysOrFacts.age_years))) {
-        var yr = Number(daysOrFacts.age_years).toFixed(1) + ' yrs';
-        return daysOrFacts.domain_created_at ? (yr + ' (' + String(daysOrFacts.domain_created_at).slice(0, 4) + ')') : yr;
-      }
-      if (daysOrFacts.age_days != null && Number.isFinite(Number(daysOrFacts.age_days))) return formatNumber(daysOrFacts.age_days) + ' days';
-      return daysOrFacts.age_status || 'unchecked';
-    }
-    return formatAgeDays(daysOrFacts, options);
-  }
-  function formatAgeRange(minDays, maxDays, newestIso, oldestIso) {
-    var lo = !isBlankInput(minDays) && Number.isFinite(Number(minDays)) ? Number(minDays) : null;
-    var hi = !isBlankInput(maxDays) && Number.isFinite(Number(maxDays)) ? Number(maxDays) : null;
-    if (lo === null && newestIso) { var tn = new Date(newestIso).getTime(); if (Number.isFinite(tn)) lo = Math.max(0, Math.floor((Date.now() - tn) / 86400000)); }
-    if (hi === null && oldestIso) { var to = new Date(oldestIso).getTime(); if (Number.isFinite(to)) hi = Math.max(0, Math.floor((Date.now() - to) / 86400000)); }
-    if (lo === null && hi === null) return EM_DASH;
-    if (lo === null) lo = hi;
-    if (hi === null) hi = lo;
-    if (lo > hi) { var tmp = lo; lo = hi; hi = tmp; }
-    return lo === hi ? formatAgeDays(lo) : (formatAgeDays(lo) + EN_DASH + formatAgeDays(hi));
-  }
-  function computePinAgeDays(iso) {
-    if (!iso) return null;
-    var t = new Date(iso).getTime();
-    if (!Number.isFinite(t)) return null;
-    var days = (Date.now() - t) / 86400000;
-    return days >= 0 ? Math.max(0.05, Number(days.toFixed(1))) : null;
-  }
-  function formatRootAge(ageDays) {
-    if (isBlankInput(ageDays)) return EM_DASH;
-    var n = Number(ageDays);
-    if (!Number.isFinite(n) || n < 0) return EM_DASH;
-    if (n < 1) return Math.max(1, Math.round(n * 24)) + 'h';
-    return n >= 365 ? ((n / 365).toFixed(1) + 'y') : (Math.round(n) + 'd');
-  }
-  function formatPinAgeLabel(pin) {
-    if (!pin || typeof pin !== 'object') return EM_DASH;
-    var rawDays = pin.pin_age_days !== undefined ? pin.pin_age_days : pin.age_days;
-    if (!isBlankInput(rawDays)) return formatUniversalAge(Number(rawDays));
-    return pin.created_at_pinterest ? formatUniversalAge(pin.created_at_pinterest) : EM_DASH;
-  }
-  function getPinAgeBadge(dateStr) {
-    if (!dateStr) return null;
-    var d = new Date(dateStr);
-    return Number.isNaN(d.getTime()) ? null : getPinAgeBadgeFromDays(Math.max(0, Math.floor((Date.now() - d.getTime()) / 86400000)), dateStr);
-  }
-  function getPinAgeBadgeFromDays(days, dateStr) {
-    if (!isBlankInput(days) && Number.isFinite(Number(days))) {
-      var diffDays = Math.max(0, Math.floor(Number(days)));
-      var dateNote = dateStr ? (' (' + String(dateStr).slice(0, 10) + ')') : '';
-      return {
-        label: diffDays >= 365 ? formatAgeDays(diffDays) : (diffDays + 'd'),
-        title: 'Created ' + diffDays + ' days ago' + dateNote,
-        class: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-      };
-    }
-    return getPinAgeBadge(dateStr);
-  }
-
-  function formatDate(date) {
-    if (!date) return EM_DASH;
-    try { var d = new Date(date); return Number.isNaN(d.getTime()) ? String(date).slice(0, 10) : d.toISOString().slice(0, 10); } catch (_) { return String(date).slice(0, 10); }
-  }
-  function formatShortDate(raw) {
-    if (!raw) return EM_DASH;
-    var d = new Date(raw);
-    return Number.isNaN(d.getTime()) ? EM_DASH : d.toISOString().slice(0, 10);
-  }
-  function formatUtcDateOnly(iso) {
-    if (!iso) return '';
-    try { var d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10); } catch (_) { return ''; }
-  }
-  function formatLocaleDate(date, emptyLabel) {
-    var fb = typeof emptyLabel === 'string' ? emptyLabel : EM_DASH;
-    if (!date) return fb;
-    var dt = new Date(date);
-    if (Number.isNaN(dt.getTime())) return fb;
-    try { return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); } catch (_) { return dt.toISOString().slice(0, 10); }
-  }
-  function formatSnapshotDate(dateStr) { return formatLocaleDate(dateStr, EM_DASH); }
-  function formatPublishedUtc(raw) {
-    if (!raw) return EM_DASH;
-    var d = new Date(raw);
-    if (Number.isNaN(d.getTime())) return EM_DASH;
-    return String(d.getUTCFullYear()).padStart(4, '0') + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0') + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') + ' UTC';
-  }
-  function formatShortTimestamp(iso) {
-    if (!iso) return EM_DASH;
-    try { var d = new Date(iso); return Number.isNaN(d.getTime()) ? EM_DASH : (d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })); } catch (_) { return EM_DASH; }
-  }
-  function formatRelativeTime(d, emptyLabel) {
-    if (!d) return typeof emptyLabel === 'string' ? emptyLabel : 'Never';
-    var dt = new Date(d);
-    if (Number.isNaN(dt.getTime())) return EM_DASH;
-    var diffMin = Math.floor((Date.now() - dt.getTime()) / 60000);
-    if (diffMin < 1) return 'Just now';
-    if (diffMin < 60) return diffMin + 'm ago';
-    var hrs = Math.floor(diffMin / 60);
-    return hrs < 24 ? (hrs + 'h ago') : (Math.floor(hrs / 24) + 'd ago');
-  }
-  function formatCookieCheckedAt(iso) {
-    if (!iso) return EM_DASH;
-    try { var dt = new Date(iso); return Number.isNaN(dt.getTime()) ? String(iso) : dt.toLocaleString(); } catch (_) { return String(iso); }
-  }
-  function formatPromotedDate(iso) {
-    var ms = iso ? Date.parse(iso) : NaN;
-    if (!Number.isFinite(ms)) return EM_DASH;
-    try { return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); } catch (_) { return formatDate(iso); }
-  }
-  function formatScheduleTimestamp(iso, emptyLabel) {
-    var fb = typeof emptyLabel === 'string' ? emptyLabel : 'Never';
-    var ms = iso ? Date.parse(iso) : NaN;
-    if (!Number.isFinite(ms)) return fb;
-    try { return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); } catch (_) { return String(iso).slice(0, 10); }
-  }
-
   var RESERVED_KW_SEGMENTS = Object.create(null);
   'discovery,discovery-hub,folders,folder,campaign-folders,export,sync,batch,api,add,manage,import,domains,domain,keywords,keyword,accounts,creators,creator,pinarchive,fleet,pin,pins,board,boards,feed,search,topics,all-pins,winning-pins,links,overview,dashboard,related-pins,related_pins,seeds,intersections,archive,explorer,settings,admin,health,favicon.ico,robots.txt,assets,static,vendor,pulse,24h,newborn,radar,discover,campaigns,watchlist,login,logout,new,edit,create,update,delete,taxonomy,intake,trends,typeahead,visual-search,expansions,related-interests,compare,serp'.split(',').forEach(function(seg) { RESERVED_KW_SEGMENTS[seg] = 1; });
 
@@ -465,20 +356,12 @@
     formatEnrollmentSourceBadge: formatEnrollmentSourceBadge, extractCleanDomain: extractCleanDomain,
     fmtNum: fmtNum, formatNullableCount: formatNullableCount, formatReach: formatReach,
     formatCreatorMetric: formatCreatorMetric, formatKeywordSearchVolume: formatKeywordSearchVolume,
+    formatNon100Pct: formatNon100Pct, formatPinCreationMethod: formatPinCreationMethod,
     formatPinTaxVolume: formatPinTaxVolume, formatPinTaxBubbleVol: formatPinTaxBubbleVol, formatPinsPerUrl: formatPinsPerUrl,
     formatSignedPct: formatSignedPct, formatTrendDeltaPct: formatTrendDeltaPct, formatSignedGrowth: formatSignedGrowth,
     fmtSigned: fmtSigned, formatSignedDelta: formatSignedDelta, formatDelta: formatDelta,
     formatVelocity: formatVelocity, formatVelocityPill: formatVelocityPill, formatVelocitySafe: formatVelocitySafe,
     formatLive24hVelocity: formatLive24hVelocity, formatRelatedVelocity: formatRelatedVelocity,
-    formatUniversalAge: formatUniversalAge, formatStrictUniversalAge: formatStrictUniversalAge, formatAge: formatAge,
-    formatDomainAge: formatDomainAge, formatAgeDays: formatAgeDays, formatAgeRange: formatAgeRange,
-    computePinAgeDays: computePinAgeDays, formatRootAge: formatRootAge, formatPinAgeLabel: formatPinAgeLabel,
-    getPinAgeBadgeFromDays: getPinAgeBadgeFromDays, getPinAgeBadge: getPinAgeBadge,
-    formatDate: formatDate, formatShortDate: formatShortDate, formatUtcDateOnly: formatUtcDateOnly,
-    formatLocaleDate: formatLocaleDate, formatSnapshotDate: formatSnapshotDate, formatPublishedUtc: formatPublishedUtc,
-    formatShortTimestamp: formatShortTimestamp, formatRelativeTime: formatRelativeTime,
-    formatCookieCheckedAt: formatCookieCheckedAt, formatPromotedDate: formatPromotedDate,
-    formatScheduleTimestamp: formatScheduleTimestamp,
     safeDecodeUri: safeDecodeUri, toCanonicalKeywordSlug: toCanonicalKeywordSlug,
     isReservedKeywordRouteSegment: isReservedKeywordRouteSegment, keywordHref: keywordHref,
     pinDossierHref: pinDossierHref, externalPinterestPinUrl: externalPinterestPinUrl,
@@ -488,7 +371,7 @@
 
   win.PAEFormatters = Object.assign({}, win.PAEFormatters || {}, formatterExports);
   win.PAE = Object.assign({}, win.PAE || {}, formatterExports);
-  var globalFormatterNames = ['formatNumber', 'formatNumberSafe', 'formatCompactNum', 'formatCeilingMetric', 'isAtMetricCap', 'formatCeilingDelta', 'formatSignedDelta', 'formatUniversalAge', 'formatAge', 'formatVelocity', 'formatDate'];
+  var globalFormatterNames = ['formatNumber', 'formatNumberSafe', 'formatCompactNum', 'formatCeilingMetric', 'isAtMetricCap', 'formatCeilingDelta', 'formatSignedDelta', 'formatVelocity'];
   for (var gi = 0; gi < globalFormatterNames.length; gi++) {
     if (!win[globalFormatterNames[gi]]) win[globalFormatterNames[gi]] = formatterExports[globalFormatterNames[gi]];
   }

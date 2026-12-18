@@ -7,13 +7,11 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { normalizeCleanDomain } from '../../src/domain/pin-intelligence-domain.mjs';
+import { deriveIsLinkless } from '../../src/domain/normalizers.mjs';
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
-import { computeHighSaveTokens } from './cluster-intel-scoring.mjs';
-
-const INTERNAL_PINTEREST_URL_RE = /^https?:\/\/(?:[a-z0-9-]+\.)*(?:pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it)(?:\/|$)/i;
 
 function applyStage1FieldsToCandidate(candidate, src) {
   if (!candidate || !src) return candidate;
@@ -61,15 +59,12 @@ function applyStage1FieldsToCandidate(candidate, src) {
     candidate.domain = cleanDom;
     candidate.clean_domain = cleanDom;
     candidate.is_linkless = false;
-  } else if (destUrl && !INTERNAL_PINTEREST_URL_RE.test(destUrl)) {
-    candidate.clean_domain = null;
-    candidate.is_linkless = false;
   } else {
     candidate.clean_domain = null;
-    if (src.is_linkless !== undefined && src.is_linkless !== null) {
+    if (!destUrl && src.is_linkless !== undefined && src.is_linkless !== null) {
       candidate.is_linkless = Boolean(src.is_linkless);
-    } else if (destUrl === '' || INTERNAL_PINTEREST_URL_RE.test(destUrl)) {
-      candidate.is_linkless = true;
+    } else {
+      candidate.is_linkless = deriveIsLinkless({ domain: cleanDom, destination_url: destUrl });
     }
   }
   if (typeof src.title === 'string' && src.title.trim()) {
@@ -189,10 +184,8 @@ export function pruneArchivedCandidatesInPlace(allCandidates, archivedIdsSet) {
 
 export async function reloadPostEnrichmentCandidates(sql, {
   pinId,
-  allCandidates,
-  fallbackHighSaveTokens
+  allCandidates
 }) {
-  let activeHighSaveTokens = fallbackHighSaveTokens;
   try {
     const freshCandidates = await sql`
       SELECT
@@ -223,7 +216,6 @@ export async function reloadPostEnrichmentCandidates(sql, {
       );
       if (archivedIds.size > 0) pruneArchivedCandidatesInPlace(allCandidates, archivedIds);
       const liveRows = freshCandidates.filter((row) => row?.is_archived_404 !== true);
-      activeHighSaveTokens = liveRows.length > 0 ? computeHighSaveTokens(liveRows) : fallbackHighSaveTokens;
       const freshById = new Map(liveRows.map((row) => [String(row.candidate_pin_id), row]));
       for (const candidate of allCandidates) {
         const fresh = freshById.get(String(candidate.candidate_pin_id || candidate.pin_id || ''));
@@ -234,7 +226,6 @@ export async function reloadPostEnrichmentCandidates(sql, {
     if (isFatalPgSqlError(reloadErr)) throw reloadErr;
     console.warn(`[!] Post-enrichment candidate reload warning for seed ${pinId}: ${redactSecrets(reloadErr?.message || String(reloadErr))}`);
   }
-  return activeHighSaveTokens;
 }
 
 export async function loadShardedCandidatesForSeed(sql, {

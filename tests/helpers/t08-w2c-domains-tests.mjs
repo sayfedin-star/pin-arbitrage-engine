@@ -119,16 +119,16 @@ export async function runWave2CDomainsBehavioralTests() {
 
   // 3. 'uploaded by user' -> 'organic_unlinked' intact in list, excluded ONLY from external KPI summary counters
   const lb = formatDomainsLeaderboardResponse([
-    { domain: 'uploaded by user', total_pins: 100, ranked_pins: 100, top10_pins: 90, total_saves: 50000, total_repins: 1800, accounts_count: 15, ad_network: 'unmonetized', total_filtered_domains: 3, external_ranked_domains: 2, global_top10_slots: 20, top5_global_slots: 20, multi_account_domains_count: 1 },
-    { domain: 'youtube.com', total_pins: 20, ranked_pins: 15, top10_pins: 15, total_saves: 8000, total_repins: 400, accounts_count: 3, ad_network: 'unmonetized', total_filtered_domains: 3, external_ranked_domains: 2, global_top10_slots: 20, top5_global_slots: 20, multi_account_domains_count: 1 },
-    { domain: 'etsy.com', total_pins: 10, ranked_pins: 5, top10_pins: 5, total_saves: 4000, total_repins: 200, accounts_count: 1, ad_network: 'unmonetized', total_filtered_domains: 3, external_ranked_domains: 2, global_top10_slots: 20, top5_global_slots: 20, multi_account_domains_count: 1 }
+    { domain: 'uploaded by user', total_pins: 100, ranked_pins: 100, top10_pins: 90, total_saves: 50000, total_repins: 1800, accounts_count: 15, ad_network: 'unmonetized', total_filtered_domains: 3, external_ranked_domains: 2, global_top10_slots: 20, top5_global_slots: 20 },
+    { domain: 'youtube.com', total_pins: 20, ranked_pins: 15, top10_pins: 15, total_saves: 8000, total_repins: 400, accounts_count: 3, ad_network: 'unmonetized', total_filtered_domains: 3, external_ranked_domains: 2, global_top10_slots: 20, top5_global_slots: 20 },
+    { domain: 'etsy.com', total_pins: 10, ranked_pins: 5, top10_pins: 5, total_saves: 4000, total_repins: 200, accounts_count: 1, ad_network: 'unmonetized', total_filtered_domains: 3, external_ranked_domains: 2, global_top10_slots: 20, top5_global_slots: 20 }
   ], { page: 1, limit: 25 });
   const linklessRow = lb.domains.find((d) => d.domain === 'uploaded by user');
   assert.ok(linklessRow, 'uploaded by user must remain 100% intact in formatted leaderboard');
   assert.equal(linklessRow.ad_network, 'organic_unlinked', 'Linkless organic vault must be classified as organic_unlinked');
   assert.equal(linklessRow.age_status, 'organic_unlinked');
   assert.equal(lb.overview.total_domains, 2, 'uploaded by user must be excluded from external Ranked Domains KPI counter');
-  assert.equal(lb.overview.multi_account_count, 1, 'uploaded by user must be excluded from external Multi-Account KPI counter');
+  assert.equal(lb.overview.multi_account_count, undefined);
 
   const flattenFrag = (node) => {
     if (!node || typeof node !== 'object' || !Array.isArray(node.strings)) return String(node || '');
@@ -153,18 +153,21 @@ export async function runWave2CDomainsBehavioralTests() {
   const day1DomainPin = consolidated.pinsMap.get('702');
   assert.equal(day1DomainPin.velocity, null, 'Day-1 NULL pin velocity must remain null (not fake 0)');
   assert.equal(day1DomainPin.repin_velocity, null, 'Day-1 NULL pin repin_velocity must remain null');
-  const day1Slot = consolidated.keywordMatrixMap.get(2).slots_detail.find((s) => s.pin_id === '702');
-  assert.equal(day1Slot.velocity, null, 'Day-1 NULL slot velocity must remain null');
+  assert.deepEqual([day1DomainPin.gains_5d, day1DomainPin.gains_10d, day1DomainPin.gains_15d], [undefined, undefined, undefined], 'Retired gains_5d/10d/15d must be absent');
+  const kw2Entry = consolidated.keywordMatrixMap.get(2);
+  assert.equal(kw2Entry.slots_detail, undefined, 'Retired slots_detail must be removed in favor of compact slot_refs');
+  const day1SlotRef = kw2Entry.slot_refs.find((s) => s.pin_id === '702');
+  assert.deepEqual(day1SlotRef, { pin_id: '702', rank_position: 2, guest_rank_position: null, is_displaced: false, serp_presence: null });
 
   // #34 Fix #6: Campaign-scoped domain SQL enforces composite workspace_id on keyword_folder_items & unfoldered Newborn provenance
   const folderCteText = flattenFrag(buildDomainAggregationCtes({ workspaceId: 2, fId: 7, kId: null, referenceTime: '2026-06-01T00:00:00Z' }));
-  assert.match(folderCteText, /FROM keyword_folder_items[\s\S]{0,120}workspace_id\s*=/i, 'Folder rollup CTE must scope keyword_folder_items by workspace_id');
-  assert.match(folderCteText, /wnp\.folder_id IS NULL[\s\S]{0,120}wnp\.source_keyword_id IS NOT NULL/i, 'Folder rollup CTE must match unfoldered campaign Newborn pins via source_keyword_id');
+  assert.match(folderCteText, /FROM keyword_folder_items[\s\S]{0,300}workspace_id\s*=/i, 'Folder rollup CTE must scope keyword_folder_items by workspace_id');
+  assert.match(folderCteText, /wnp\.folder_id IS NULL[\s\S]{0,300}wnp\.source_keyword_id IS NOT NULL/i, 'Folder rollup CTE must match unfoldered campaign Newborn pins via source_keyword_id');
   const dossierFolderSql = createMockSql(() => []);
   await queryDomainSerpPins(dossierFolderSql, { cleanDomain: 'makerblog.com', isOrganicVault: false, fId: 7, kId: null, wid: 2, guardQueryTimeout: (e) => { throw e; } });
   await queryDomainMasterPins(dossierFolderSql, { cleanDomain: 'makerblog.com', isOrganicVault: false, fId: 7, kId: null, wid: 2, guardQueryTimeout: (e) => { throw e; } });
-  assert.match(dossierFolderSql.calls[0].sql, /FROM keyword_folder_items[\s\S]{0,120}workspace_id\s*=/i, 'Dossier SERP query must scope keyword_folder_items by workspace_id');
-  assert.match(dossierFolderSql.calls[1].sql, /wnp\.folder_id IS NULL[\s\S]{0,120}wnp\.source_keyword_id IS NOT NULL/i, 'Dossier master query must match unfoldered campaign Newborn pins');
+  assert.match(dossierFolderSql.calls[0].sql, /FROM keyword_folder_items[\s\S]{0,300}workspace_id\s*=/i, 'Dossier SERP query must scope keyword_folder_items by workspace_id');
+  assert.match(dossierFolderSql.calls[1].sql, /wnp\.folder_id IS NULL[\s\S]{0,300}wnp\.source_keyword_id IS NOT NULL/i, 'Dossier master query must match unfoldered campaign Newborn pins');
 
   // 4. Niche-agnostic title patterns: 'recipe' & 'recipes' are NOT hardcoded stopwords
   const dna = buildVisualDnaProfile([

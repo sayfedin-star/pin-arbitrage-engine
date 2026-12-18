@@ -14,7 +14,7 @@ export const BYTE_BUDGETS = Object.freeze({
   keywordsHtmlMaxBytes: 245 * 1024, // 245 KiB (250,880 B)
   discoverHtmlMaxBytes: 225 * 1024, // 225 KiB (230,400 B)
   radarHtmlMaxBytes: 150 * 1024, // 150 KiB (153,600 B)
-  taxonomyPayloadMaxBytes: 150 * 1024 // 150 KiB (153,600 B)
+  taxonomyPayloadMaxBytes: 65 * 1024 // 65 KiB (66,560 B)
 });
 
 export const RETIRED_PULSE_WINDOWS = Object.freeze(['5d', '7d', '10d', '15d', '30d']);
@@ -157,11 +157,15 @@ export function evaluateWorkspaceSettingsPayload(payload) {
   const settings = payload?.settings || {};
   const minRepins = Number(settings?.min_repin_count ?? settings?.pin_graph_rules?.min_repins ?? NaN);
   const maxBoards = Number(settings?.extraction_targets?.boards?.max_boards ?? settings?.boards?.max_boards ?? NaN);
+  const defaultSerpTopN = Number(settings?.default_serp_top_n ?? NaN);
+  const serpTopNValid = Number.isInteger(defaultSerpTopN) && defaultSerpTopN >= 5 && defaultSerpTopN <= 50;
   return {
     workspaceId: Number(payload?.workspace_id || 1),
     minRepins,
     maxBoards,
-    pass: Boolean(payload?.success) && Number.isFinite(minRepins) && Number.isFinite(maxBoards)
+    defaultSerpTopN,
+    serpTopNValid,
+    pass: Boolean(payload?.success) && Number.isFinite(minRepins) && Number.isFinite(maxBoards) && serpTopNValid
   };
 }
 

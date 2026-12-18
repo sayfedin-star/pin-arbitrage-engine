@@ -14,7 +14,7 @@
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
 import {
   sqlFrag,
   execComposedSql,
@@ -45,7 +45,7 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         active_serp_pins, top3_pins, top10_pins, rank_11_50_pins, displaced_pins,
         best_rank, avg_rank, visibility_score, total_saves, avg_saves, total_repins,
         daily_saves_velocity, avg_velocity, accounts_count, sample_accounts,
-        decay_rate_pct, arbitrage_score, refreshed_at
+        decay_rate_pct, refreshed_at
       )
       SELECT
         ${wid}::int, e.domain, e.total_pins, e.catalog_only_pins, e.unique_urls, e.pins_per_url,
@@ -53,7 +53,7 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         e.best_rank, e.avg_rank, e.visibility_score, e.total_saves, e.avg_saves, e.total_repins,
         COALESCE(e.daily_saves_velocity, -1::numeric), COALESCE(e.avg_velocity, -1::numeric),
         e.accounts_count, to_jsonb(COALESCE(e.sample_accounts, ARRAY[]::text[])),
-        e.decay_rate_pct, e.arbitrage_score, NOW()
+        e.decay_rate_pct, NOW()
       FROM enriched e
       ORDER BY e.domain ASC
       ON CONFLICT (workspace_id, domain) DO UPDATE SET
@@ -77,7 +77,6 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         accounts_count = EXCLUDED.accounts_count,
         sample_accounts = EXCLUDED.sample_accounts,
         decay_rate_pct = EXCLUDED.decay_rate_pct,
-        arbitrage_score = EXCLUDED.arbitrage_score,
         refreshed_at = NOW()
       WHERE
         domain_intelligence_rollup.total_pins IS DISTINCT FROM EXCLUDED.total_pins OR
@@ -100,7 +99,6 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         domain_intelligence_rollup.accounts_count IS DISTINCT FROM EXCLUDED.accounts_count OR
         domain_intelligence_rollup.sample_accounts IS DISTINCT FROM EXCLUDED.sample_accounts OR
         domain_intelligence_rollup.decay_rate_pct IS DISTINCT FROM EXCLUDED.decay_rate_pct OR
-        domain_intelligence_rollup.arbitrage_score IS DISTINCT FROM EXCLUDED.arbitrage_score OR
         domain_intelligence_rollup.refreshed_at IS NULL OR
         domain_intelligence_rollup.refreshed_at < NOW() - INTERVAL '55 minutes'
       RETURNING domain

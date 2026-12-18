@@ -18,7 +18,7 @@ import {
 import { WAKE_SHIELD_PROTOCOL_REV, probeWakeShieldRevision } from './probes.mjs';
 import { ensureInstaBoxMachineReady } from './lifecycle.mjs';
 
-export function evaluateRemotePgReadOnlyPayload(rawPgRo) {
+function evaluateRemotePgReadOnlyPayload(rawPgRo) {
   const trimmed = String(rawPgRo || '').trim();
   if (!trimmed) return { pass: false, reason: 'MISSING_PG_RO_OUTPUT', parsed: null };
   try {
@@ -43,7 +43,7 @@ export function evaluateRemotePgReadOnlyPayload(rawPgRo) {
  * Builds the Node pre-flight validator source verifying `.env` is a non-symlink regular file
  * and contains a valid 32-byte `COOKIE_ENCRYPTION_KEY` (with atomic `0600` seeding/rotation).
  */
-export function buildPreFlightCookieEnvNodeScript(appDir = INSTABOX_DEFAULTS.defaultAppDir) {
+function buildPreFlightCookieEnvNodeScript(appDir = INSTABOX_DEFAULTS.defaultAppDir) {
   const safeDir = sanitizeAppDir(appDir);
   return [
     'const fs = require("node:fs");',
@@ -147,7 +147,7 @@ export function buildPreFlightCookieEnvNodeScript(appDir = INSTABOX_DEFAULTS.def
  *    `npm ci`, cookie backfill, and DB migrations (eliminating mid-deploy drop-in path mismatch).
  * 4. `npm ci`, `encrypt-workspace-cookies.mjs --allow-duplicates`, `migrate.mjs`, `systemctl start`.
  */
-export function buildRemoteDeployScript({ appDir = INSTABOX_DEFAULTS.defaultAppDir } = {}) {
+function buildRemoteDeployScript({ appDir = INSTABOX_DEFAULTS.defaultAppDir } = {}) {
   const safeDir = sanitizeAppDir(appDir);
   const preFlightNode = buildPreFlightCookieEnvNodeScript(safeDir);
   return [

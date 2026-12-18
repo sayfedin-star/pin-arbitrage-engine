@@ -5,9 +5,10 @@
  * - `GET /api/pins/:pin_id/related-pins` (server-side sorting, filtering & pagination)
  * - `POST /api/pins/:pin_id/related-pins/hydrate` (zero-cookie Pidgets hydration via `'pidgets'` CB)
  * - `POST /api/pins/:pin_id/related-pins/crawl` (Wave-1 `launchManualRelatedSeedDeep` / direct mode)
- * - `POST /api/pins/:pin_id/related-pins/track` & `/track-batch` (Campaign OR Personal Watchlist)
+ * - `POST /api/pins/:pin_id/related-pins/track` (Campaign OR Personal Watchlist)
  */
 
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import {
   getWorkspaceSettingsBundle,
@@ -191,7 +192,10 @@ export function registerPinRelatedRoutes(app) {
     const { pinId } = pinCheck;
     const body = await readRouteBody(request);
     try {
-      const bundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: false, env }).catch(() => null);
+      const bundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: false, env }).catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+        return null;
+      });
       const executionMode = String(body?.execution_mode || bundle?.wsSettings?.execution_mode || 'fleet').trim().toLowerCase() === 'direct' ? 'direct' : 'fleet';
       const defaultMaxPages = bundle?.wsSettings?.pin_graph_rules?.max_pages ?? 20;
 
@@ -204,7 +208,10 @@ export function registerPinRelatedRoutes(app) {
             cacheSeconds: -1
           });
         }
-        const authBundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: true, env }).catch(() => bundle);
+        const authBundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: true, env }).catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          return bundle;
+        });
         const engineMode = normalizeRelatedPinEngineMode(body?.engine_mode || authBundle?.wsSettings?.pin_graph_rules?.engine_mode, 'seo_pure');
         const rawPreview = await fetchLiveRelatedPinsPageOnePreview(pinId, {
           sql,
@@ -254,8 +261,8 @@ export function registerPinRelatedRoutes(app) {
     }
   });
 
-  // POST /api/pins/:pin_id/related-pins/track (+ alias /track-batch) — Zero-IDOR 1-Click & Batch Track
-  const handleTrackRelatedCandidates = async (request) => {
+  // POST /api/pins/:pin_id/related-pins/track — Zero-IDOR 1-Click & Batch Track
+  app.post('/api/pins/:pin_id/related-pins/track', async (request) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const pinId = String(request.params?.pin_id || '').trim();
     const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
@@ -317,8 +324,5 @@ export function registerPinRelatedRoutes(app) {
       }
       throw err;
     }
-  };
-
-  app.post('/api/pins/:pin_id/related-pins/track', handleTrackRelatedCandidates);
-  app.post('/api/pins/:pin_id/related-pins/track-batch', handleTrackRelatedCandidates);
+  });
 }

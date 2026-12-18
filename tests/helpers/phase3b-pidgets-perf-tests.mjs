@@ -10,9 +10,8 @@
 
 import assert from 'node:assert/strict';
 
-import { CircuitBreaker } from '../../src/lib/circuit-breaker.mjs';
-import { AimdConcurrencyController, globalPinterestAimdController } from '../../src/core/pinterest/aimd-controller.mjs';
-import { isPidgetsWidgetHostUrl } from '../../src/core/pinterest/client-transport.mjs';
+import { getPinterestCircuitBreaker } from '../../src/lib/circuit-breaker.mjs';
+import { globalPinterestAimdController } from '../../src/core/pinterest/aimd-controller.mjs';
 import {
   pinterestFetch,
   globalPinterestCircuitBreaker,
@@ -27,8 +26,8 @@ import {
 import { fetchPinsBatchFromPidgets } from '../../src/core/pinterest/pin-pidgets.mjs';
 import {
   checkPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker
-} from '../../src/http/security-and-response.mjs';
+  resetPinterestCircuitBreakerForTest
+} from '../../src/http/circuit-breaker-guard.mjs';
 import { syncBoardPidgetsAndSectionsStage } from '../../src/modules/creators/boards-pins-hydrate.mjs';
 import {
   syncCompetitorBoardPins,
@@ -51,7 +50,7 @@ function resetAllTransportState(env = null) {
   globalPinterestApiCircuitBreaker.reset();
   globalPinterestAimdController.reset();
   return env
-    ? Promise.all(['pidgets', 'www', 'api'].map((h) => resetPinterestCircuitBreaker(env, h)))
+    ? Promise.all(['pidgets', 'www', 'api'].map((h) => resetPinterestCircuitBreakerForTest(env, h)))
     : Promise.resolve();
 }
 
@@ -72,19 +71,18 @@ async function withStubbedFetch(handler, fn, env = null) {
 }
 
 export async function runLayer1Pidgets403IsolationTests() {
-  assert.equal(isPidgetsWidgetHostUrl('https://widgets.pinterest.com/v3/pidgets/users/chef/pins/'), true);
-  assert.equal(isPidgetsWidgetHostUrl('https://widgets.pinterest.com/v3/pidgets/boards/chef/b/pins/'), true);
-  assert.equal(isPidgetsWidgetHostUrl('https://www.pinterest.com/resource/UserResource/get/'), false);
-  assert.equal(isPidgetsWidgetHostUrl('https://api.pinterest.com/v3/pins/123/'), false);
-  assert.equal(isPidgetsWidgetHostUrl('not-a-valid-url'), false);
+  assert.equal(getPinterestCircuitBreaker('pidgets'), globalPidgetsCircuitBreaker);
+  assert.equal(getPinterestCircuitBreaker('widgets'), globalPidgetsCircuitBreaker);
+  assert.equal(getPinterestCircuitBreaker('www'), globalPinterestCircuitBreaker);
+  assert.equal(getPinterestCircuitBreaker('api'), globalPinterestApiCircuitBreaker);
 
-  for (const hostName of ['pidgets', 'widgets', 'widgets.pinterest.com']) {
-    const cb = new CircuitBreaker({ host: hostName, failureThreshold: 2, cooldownMs: 50 });
+  for (const hostName of ['pidgets', 'widgets']) {
+    const cb = getPinterestCircuitBreaker(hostName);
+    cb.reset();
     for (let i = 0; i < 6; i++) cb.recordFailure(403);
     assert.deepEqual([cb.getState().state, cb.getState().consecutiveFailures], ['CLOSED', 0], `${hostName} must ignore 403`);
 
-    cb.recordFailure(429);
-    cb.recordFailure(429);
+    for (let i = 0; i < cb.failureThreshold; i++) cb.recordFailure(429);
     assert.equal(cb.getState().state, 'OPEN', `${hostName} must trip OPEN on 429`);
     cb.openUntil = Date.now() - 10;
     assert.equal(cb.canExecute(), true);
@@ -92,39 +90,41 @@ export async function runLayer1Pidgets403IsolationTests() {
     cb.recordFailure(403);
     assert.deepEqual([cb.getState().state, cb.getState().probeInFlight], ['HALF_OPEN', false], `${hostName} HALF_OPEN must release probe on 403`);
 
-    const cb5xx = new CircuitBreaker({ host: hostName, failureThreshold: 2, cooldownMs: 50 });
-    cb5xx.recordFailure(503);
-    cb5xx.recordFailure(null, Object.assign(new Error('timeout'), { name: 'TimeoutError' }));
-    assert.equal(cb5xx.getState().state, 'OPEN', `${hostName} must trip OPEN on 5xx/timeout`);
+    cb.reset();
+    cb.recordFailure(503);
+    for (let i = 1; i < cb.failureThreshold; i++) {
+      cb.recordFailure(null, Object.assign(new Error('timeout'), { name: 'TimeoutError' }));
+    }
+    assert.equal(cb.getState().state, 'OPEN', `${hostName} must trip OPEN on 5xx/timeout`);
+    cb.reset();
   }
 
   for (const mainHost of ['www', 'api']) {
-    const mainCb = new CircuitBreaker({ host: mainHost, failureThreshold: 2, cooldownMs: 50 });
-    mainCb.recordFailure(403);
-    mainCb.recordFailure(403);
+    const mainCb = getPinterestCircuitBreaker(mainHost);
+    mainCb.reset();
+    for (let i = 0; i < mainCb.failureThreshold; i++) mainCb.recordFailure(403);
     assert.equal(mainCb.getState().state, 'OPEN', `${mainHost} must still trip OPEN on 403`);
+    mainCb.reset();
   }
 
-  const aimd = new AimdConcurrencyController({
-    profiles: {
-      widgets: { min: 1, max: 12, start: 8 },
-      www: { min: 1, max: 8, start: 6 },
-      api: { min: 1, max: 6, start: 4 }
-    }
-  });
+  const aimd = globalPinterestAimdController;
+  aimd.reset();
+  const [startW, startWww, startApi] = [aimd.getLimit('widgets'), aimd.getLimit('www'), aimd.getLimit('api')];
   aimd.recordFailure('widgets', 403);
   aimd.recordFailure('pidgets', 403);
   aimd.recordFailure('widgets.pinterest.com', 403);
-  assert.deepEqual([aimd.getLimit('widgets'), aimd.getLimit('www')], [8, 6], 'widgets/pidgets 403 must leave both widgets and www unchanged');
+  assert.deepEqual([aimd.getLimit('widgets'), aimd.getLimit('www')], [startW, startWww], 'widgets/pidgets 403 must leave both widgets and www unchanged');
   aimd.recordFailure('pidgets', 429);
-  assert.deepEqual([aimd.getLimit('widgets'), aimd.getLimit('www')], [4, 6], 'pidgets 429 must halve widgets without touching www');
+  assert.deepEqual([aimd.getLimit('widgets'), aimd.getLimit('www')], [Math.max(1, Math.floor(startW / 2)), startWww], 'pidgets 429 must halve widgets without touching www');
   aimd.recordFailure('widgets', 503);
-  assert.equal(aimd.getLimit('widgets'), 2, 'widgets AIMD must halve on 503');
+  assert.ok(aimd.getLimit('widgets') <= Math.max(1, Math.floor(startW / 4)), 'widgets AIMD must halve on 503');
+  const beforeTo = aimd.getLimit('widgets');
   aimd.recordFailure('widgets', 'timeout');
-  assert.equal(aimd.getLimit('widgets'), 1, 'widgets AIMD must halve on timeout');
+  assert.equal(aimd.getLimit('widgets'), Math.max(1, Math.floor(beforeTo / 2)), 'widgets AIMD must halve on timeout');
   aimd.recordFailure('www', 403);
   aimd.recordFailure('api', 403);
-  assert.deepEqual([aimd.getLimit('www'), aimd.getLimit('api')], [3, 2], 'www/api AIMD must halve on 403');
+  assert.deepEqual([aimd.getLimit('www'), aimd.getLimit('api')], [Math.max(1, Math.floor(startWww / 2)), Math.max(1, Math.floor(startApi / 2))], 'www/api AIMD must halve on 403');
+  aimd.reset();
 
   // Live pinterestFetch + all Pidgets fetchers on HTTP 403
   await withStubbedFetch(async (url) => (
@@ -192,11 +192,13 @@ export async function runLayer1Pidgets403IsolationTests() {
   await withStubbedFetch(async () => {
     throw Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
   }, async () => {
-    const cb = new CircuitBreaker({ host: 'pidgets', failureThreshold: 2, cooldownMs: 500 });
-    for (let i = 0; i < 2; i++) {
+    const cb = globalPidgetsCircuitBreaker;
+    cb.reset();
+    for (let i = 0; i < cb.failureThreshold; i++) {
       await assert.rejects(() => pinterestFetch('https://widgets.pinterest.com/v3/pidgets/users/chef/pins/', { zone: 'ZERO_COOKIE', circuitBreaker: cb }));
     }
     assert.equal(cb.getState().state, 'OPEN', 'widgets network timeout must still trip pidgets breaker');
+    cb.reset();
   });
 }
 

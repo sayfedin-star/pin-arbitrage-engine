@@ -7,6 +7,7 @@
  */
 
 import { createHttpError } from '../../http/security-and-response.mjs';
+import { clampSerpTopN } from '../../lib/validators.mjs';
 import { invalidateFolderCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { jsonbParam, runInTx, runInSavepoint } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
@@ -24,7 +25,6 @@ import {
 } from '../workspaces/entity-lifecycle.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import {
-  isAliveFolderCreatorRow,
   sanitizeHexColor,
   sanitizeFolderPinGraphRules,
   parseNullableCampaignSwitch,
@@ -44,7 +44,7 @@ import {
   syncFolderNewbornScheduleOnUpdate
 } from '../newborn/cadence-store.mjs';
 
-export { isAliveFolderCreatorRow, listFoldersLite, listFolders, getFolder };
+export { listFoldersLite, listFolders, getFolder };
 export {
   linkCreatorToFolder,
   unlinkCreatorFromFolder,
@@ -57,7 +57,6 @@ export {
   pinDomainToFolder,
   unpinDomainFromFolder,
   listFolderPinnedDomains,
-  getPruningCandidates,
   pruneFolderPins,
   getFoldersForKeyword
 } from './folders-pruning.mjs';
@@ -77,7 +76,7 @@ function parseOptionalSerpTopN(raw) {
   }
   const n = Number(raw);
   if (!Number.isFinite(n)) throw createHttpError(400, 'serp_top_n must be a finite number or null.');
-  return Math.min(100, Math.max(5, Math.round(n)));
+  return clampSerpTopN(n);
 }
 
 function parseAutoTrackSerpCreators(raw) {

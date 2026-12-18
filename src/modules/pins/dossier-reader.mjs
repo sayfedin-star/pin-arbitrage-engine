@@ -7,11 +7,12 @@
  *   in RT 2 and returning canonical `#19 §6` payload or `{ success: false, error }`.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { pinDossierCache } from '../../lib/cache-registry.mjs';
 import { resolvePinWorkspaceAnchorDate } from '../workspaces/ownership-sql.mjs';
-import { synthesizeCanonicalMasterRecord } from './dossier-normalizers.mjs';
 import { loadPinMasterAndDomainSummary } from './dossier-domain-summary.mjs';
 import { loadPinRelatedPinsContext } from './dossier-related.mjs';
 import {
@@ -19,21 +20,6 @@ import {
   loadPinSerpCampaignsAndNewborn
 } from './dossier-provenance-queries.mjs';
 import { buildUnifiedDossier } from './dossier-builder.mjs';
-
-export { synthesizeCanonicalMasterRecord };
-
-const sqlInstanceTags = new WeakMap();
-let nextSqlInstanceTag = 1;
-
-function getSqlInstanceTag(sql) {
-  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
-  let tag = sqlInstanceTags.get(sql);
-  if (!tag) {
-    tag = nextSqlInstanceTag++;
-    sqlInstanceTags.set(sql, tag);
-  }
-  return tag;
-}
 
 function synthesizeGraphCandidatePinRow(cgnRow, cleanPinId) {
   if (!cgnRow) return null;
@@ -233,6 +219,7 @@ export async function fetchUniversalPinDossier({
   const loadAndBuild = async () => {
     const raw = await loadRawPinDossierRows(sql, cleanPinId, 90, workspaceId, { wsAnchorDateOverride });
     if (raw.dbError) {
+      if (isFatalPgSqlError(raw.dbError)) throw raw.dbError;
       return {
         success: false,
         error: 'DB_UNAVAILABLE',

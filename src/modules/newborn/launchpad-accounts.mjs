@@ -10,12 +10,12 @@ import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { invalidateWorkspaceEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
-import { sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
+import { sanitizeWireAnnotations, formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
 import { getNewbornSettings } from './settings.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
-import { mergeCandidatePinRecords, formatPinterestBoardUrl } from './surface-normalizers.mjs';
+import { mergeCandidatePinRecords } from './surface-normalizers.mjs';
 import { sanitizeNewbornOptionalUrl } from './surface-normalizers-helpers.mjs';
 import { hydratePinZeroCookie, hydrateUserZeroCookie } from './surface-hydrators.mjs';
 import { classifyPinProvenance, scoreNewbornCandidate } from './intelligence.mjs';
@@ -180,7 +180,7 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
         pin_id: String(row.pin_id),
         upload_provenance: resolvedProv,
         board_name: target.pin_board_name || target.board_name || null,
-        board_url: formatPinterestBoardUrl(target.pin_board_url || target.board_url || '')
+        board_url: formatPinterestBoardUrl(target.pin_board_url || target.board_url || '') || null
       }));
       wnpUpdates.push({
         pin_id: String(row.pin_id),

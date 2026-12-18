@@ -223,12 +223,12 @@ export function getDomainsStudioHeaderHtml() {
               <div class="inline-flex pae-panel p-0.5 text-[11px] pae-num">
                 <button type="button" @click="dossierHubMode = 'articles'; dossierArticlesPage = 1" class="${HUB_TAB}" :class="dossierHubMode === 'articles' ? '${HUB_ON}' : '${HUB_OFF}'"><i data-lucide="link" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="(dossierData?.summary?.is_organic_vault ? 'By Board' : 'By Article') + ' (' + filteredDossierArticles().length + ')'"></span></button>
                 <button type="button" @click="dossierHubMode = 'pins'; dossierPinsPage = 1" class="${HUB_TAB}" :class="dossierHubMode === 'pins' ? '${HUB_ON}' : '${HUB_OFF}'"><i data-lucide="target" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="'By Pin (' + filteredDossierPins().length + ')'"></span></button>
-                <button type="button" @click="dossierHubMode = 'keywords'" class="${HUB_TAB}" :class="dossierHubMode === 'keywords' ? '${HUB_ON}' : '${HUB_OFF}'"><i data-lucide="git-fork" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="'By Keyword (' + filteredDossierKeywords().length + ')'"></span></button>
+                <button type="button" @click="dossierHubMode = 'keywords'; dossierKeywordsPage = 1" class="${HUB_TAB}" :class="dossierHubMode === 'keywords' ? '${HUB_ON}' : '${HUB_OFF}'"><i data-lucide="git-fork" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="'By Keyword (' + filteredDossierKeywords().length + ')'"></span></button>
               </div>
               <div class="inline-flex rounded-lg border pae-border bg-slate-50 dark:bg-slate-950 p-0.5 text-[11px] pae-num">
-                <button type="button" @click="dossierStatusFilter = 'all'; dossierPinsPage = 1; dossierArticlesPage = 1" class="${ST_TAB}" :class="dossierStatusFilter === 'all' ? '${ST_ON}' : '${ST_OFF}'">All</button>
-                <button type="button" @click="dossierStatusFilter = 'active'; dossierPinsPage = 1; dossierArticlesPage = 1" class="${ST_TAB}" :class="dossierStatusFilter === 'active' ? '${ST_ON}' : '${ST_OFF}'">Active SERP</button>
-                <button type="button" @click="dossierStatusFilter = 'displaced'; dossierPinsPage = 1; dossierArticlesPage = 1" class="${ST_TAB}" :class="dossierStatusFilter === 'displaced' ? '${ST_ON}' : '${ST_OFF}'">Displaced</button>
+                <button type="button" @click="dossierStatusFilter = 'all'; dossierPinsPage = 1; dossierArticlesPage = 1; dossierKeywordsPage = 1" class="${ST_TAB}" :class="dossierStatusFilter === 'all' ? '${ST_ON}' : '${ST_OFF}'">All</button>
+                <button type="button" @click="dossierStatusFilter = 'active'; dossierPinsPage = 1; dossierArticlesPage = 1; dossierKeywordsPage = 1" class="${ST_TAB}" :class="dossierStatusFilter === 'active' ? '${ST_ON}' : '${ST_OFF}'">Active SERP</button>
+                <button type="button" @click="dossierStatusFilter = 'displaced'; dossierPinsPage = 1; dossierArticlesPage = 1; dossierKeywordsPage = 1" class="${ST_TAB}" :class="dossierStatusFilter === 'displaced' ? '${ST_ON}' : '${ST_OFF}'">Displaced</button>
               </div>
             </div>
           </template>
@@ -249,7 +249,7 @@ export function getDomainsStudioHeaderHtml() {
           <template x-if="dossierTab === 'hub' && dossierHubMode === 'articles' && paginatedDossierArticles().length > 0">
             <button type="button" @click="toggleAllArticlesExpand()" class="${HDR_ACT} pae-num text-[11px]"><i data-lucide="chevrons-up-down" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="areAllArticlesExpanded() ? 'Collapse All' : 'Expand All'"></span></button>
           </template>
-          <template x-if="dossierTab === 'hub' && dossierHubMode === 'keywords' && filteredDossierKeywords().length > 0">
+          <template x-if="dossierTab === 'hub' && dossierHubMode === 'keywords' && paginatedDossierKeywords().length > 0">
             <button type="button" @click="toggleAllKeywordsExpand()" class="${HDR_ACT} pae-num text-[11px]"><i data-lucide="chevrons-up-down" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="areAllKeywordsExpanded() ? 'Collapse All' : 'Expand All'"></span></button>
           </template>
           <div x-show="dossierTab !== 'visual_dna'" class="relative w-44 sm:w-52">

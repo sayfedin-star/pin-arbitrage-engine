@@ -165,6 +165,8 @@ export function registerWatchlistRelatedRoutes(app) {
         if (!fleetRes.ok) {
           return jsonResponse({ success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message }, fleetRes.status || 502, -1);
         }
+        invalidateWorkspaceCaches(wid, { scopes: ['watchlist', 'pins'] });
+        await invalidateWorkspaceEdgeCache(wid, 'watchlist', 'pins').catch(() => {});
         return jsonResponse({ success: true, execution_mode: 'fleet', ...fleetRes }, 202, -1);
       }
 
@@ -271,6 +273,21 @@ export function registerWatchlistRelatedRoutes(app) {
         limitPerWorkspace: 25,
         env
       });
+
+      if (!dryRun) {
+        const affectedWids = new Set(dispatched.map((d) => d.workspace_id).filter(Boolean));
+        if (filterWid && (dispatched.length > 0 || Number(strandedDrain?.dispatched_count || 0) > 0)) {
+          affectedWids.add(filterWid);
+        }
+        for (const awid of affectedWids) {
+          invalidateWorkspaceCaches(awid, { scopes: ['watchlist', 'pins', 'folders'] });
+          await invalidateWorkspaceEdgeCache(awid, 'watchlist', 'pins', 'folders').catch(() => {});
+        }
+        if (affectedWids.size === 0 && Number(strandedDrain?.dispatched_count || 0) > 0) {
+          invalidateWorkspaceCaches(null, { scopes: ['watchlist', 'pins', 'folders'] });
+          await invalidateWorkspaceEdgeCache(null, 'watchlist', 'pins', 'folders').catch(() => {});
+        }
+      }
 
       return jsonResponse({
         success: true, dry_run: dryRun, scanned_workspaces: (wsRows || []).length,

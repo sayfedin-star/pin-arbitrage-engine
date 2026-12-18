@@ -15,7 +15,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { executeNewbornHarvestPipeline } from '../src/modules/newborn/harvester.mjs';
+import { executeNewbornHarvestPipeline } from '../src/modules/newborn/harvester-pipeline.mjs';
 import { upsertStagedCandidatesBatch } from '../src/modules/newborn/harvester-db.mjs';
 import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
 import { buildFolderNewbornOwnershipSql } from '../src/modules/newborn/provenance-sql-helpers.mjs';
@@ -27,7 +27,7 @@ import {
 } from '../src/modules/keywords/folders-read-sql.mjs';
 import { renderCampaignWorkspaceHeader } from '../src/ui/campaign-workspace-header.mjs';
 import { runNewbornFleetWorker } from '../scripts/lib/newborn-fleet-worker.mjs';
-import { PinterestCircuitBreaker } from '../src/core/pinterest/client.mjs';
+import { globalPinterestCircuitBreaker, globalPidgetsCircuitBreaker } from '../src/core/pinterest/client.mjs';
 import { TEST_API_KEY, createMockSql, createMockFetchRouter, makeTestApp } from './helpers/mock-harness.mjs';
 
 const WORKSPACES = [
@@ -40,10 +40,14 @@ const unwrapJsonb = (val) => {
   return typeof raw === 'string' ? JSON.parse(raw) : raw;
 };
 const decodeAttr = (raw) => String(raw || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
-const makeBreakers = () => ({
-  discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 }),
-  pidgetsBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
-});
+const makeBreakers = () => {
+  globalPinterestCircuitBreaker.reset();
+  globalPidgetsCircuitBreaker.reset();
+  return {
+    discoveryBreaker: globalPinterestCircuitBreaker,
+    pidgetsBreaker: globalPidgetsCircuitBreaker
+  };
+};
 
 function evalHeaderBadge(html, suffix, scope) {
   const m = html.match(new RegExp(`href="/campaigns/13${suffix}"[\\s\\S]*?x-text="([^"]+)"`));
@@ -293,12 +297,12 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
     assert.equal(fSql.calls.length, 2);
 
     for (const call of fSql.calls) {
-      assert.match(call.sql, /inbox_counts AS \([\s\S]*COUNT\(DISTINCT dfp\.pin_id\)::int AS newborn_inbox_count/i);
-      assert.match(call.sql, /wnp\.stage = 'discovered'[\s\S]*campaign_dismissed_pins/i);
+      assert.match(call.sql, /COUNT\(\*\)\s+FILTER\s*\(WHERE is_newborn_inbox\)::int AS newborn_inbox_count/i);
+      assert.match(call.sql, /wnp_inb\.stage = 'discovered'[\s\S]*campaign_dismissed_pins/i);
       assert.match(call.sql, /promoted_counts AS \([\s\S]*COUNT\(DISTINCT[\s\S]*?\)::int AS promoted_ads_count/i);
-      assert.match(call.sql, /LEFT JOIN inbox_counts ic ON ic\.folder_id = f\.id/i);
+      assert.doesNotMatch(call.sql, /\binbox_counts\s+AS\s*\(|\bdead_owned_creator_handles\b/i, 'standalone inbox_counts & dead_owned_creator_handles CTEs must be purged');
       assert.match(call.sql, /LEFT JOIN promoted_counts pc_ads ON pc_ads\.folder_id = f\.id/i);
-      assert.match(call.sql, /COALESCE\(ic\.newborn_inbox_count, 0\)::int AS newborn_inbox_count/i);
+      assert.match(call.sql, /COALESCE\(cs\.newborn_inbox_count, 0\)::int AS newborn_inbox_count/i);
       assert.match(call.sql, /COALESCE\(pc_ads\.promoted_ads_count, 0\)::int AS promoted_ads_count/i);
       assert.doesNotMatch(call.sql, /competitor_board_pins/i, 'folder_pin_sources must exclude catalog competitor_board_pins');
       assert.doesNotMatch(call.sql, /'catalog' AS item_source/i, 'folder_pin_sources must be strictly discovery-only');

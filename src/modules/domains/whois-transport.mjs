@@ -14,7 +14,7 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { resolveDirectRdapEndpoint } from './rdap-registry-map.mjs';
 
-export const CRT_SH_MAX_BYTES = 2 * 1024 * 1024; // 2 MB hard cap for crt.sh JSON responses
+const CRT_SH_MAX_BYTES = 2 * 1024 * 1024; // 2 MB hard cap for crt.sh JSON responses
 
 /**
  * Reads and parses a JSON HTTP response while enforcing a strict maximum byte limit
@@ -24,7 +24,7 @@ export const CRT_SH_MAX_BYTES = 2 * 1024 * 1024; // 2 MB hard cap for crt.sh JSO
  * @param {number} [maxBytes=CRT_SH_MAX_BYTES]
  * @returns {Promise<any>}
  */
-export async function readBoundedJsonResponse(res, maxBytes = CRT_SH_MAX_BYTES) {
+async function readBoundedJsonResponse(res, maxBytes = CRT_SH_MAX_BYTES) {
   const limit = Math.max(1024, Number(maxBytes) || CRT_SH_MAX_BYTES);
   const contentLengthHeader = typeof res?.headers?.get === 'function'
     ? res.headers.get('content-length')
@@ -151,7 +151,7 @@ const WHOIS_SERVERS = {
  * Direct Socket WHOIS for ccTLDs (.me, .co, .io, .ai, etc.)
  * Connects via SSRF-guarded `connectSafeTcpSocket` directly to the verified IP on port 43.
  */
-export async function queryWhoisSocket(cleanDomain, socketOpts = {}) {
+async function queryWhoisSocket(cleanDomain, socketOpts = {}) {
   try {
     if (!cleanDomain || isLinklessDomainToken(cleanDomain) || typeof net.createConnection !== 'function') return null;
 
@@ -225,7 +225,7 @@ export async function queryWhoisSocket(cleanDomain, socketOpts = {}) {
  * HTTPS RDAP Domain Age & Registrar Lookup (`https://rdap.org/domain/<domain>`).
  * Guarded against DNS rebinding and unsafe cross-origin redirects via `safeExternalFetch`.
  */
-export async function queryWhoisHttpsRdap(cleanDomain, { fetchImpl = safeExternalFetch } = {}) {
+async function queryWhoisHttpsRdap(cleanDomain, { fetchImpl = safeExternalFetch } = {}) {
   try {
     if (!cleanDomain || isLinklessDomainToken(cleanDomain)) return null;
     const res = await fetchImpl(`https://rdap.org/domain/${encodeURIComponent(cleanDomain)}`, {

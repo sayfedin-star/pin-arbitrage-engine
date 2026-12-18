@@ -4,8 +4,8 @@
  * - 1 Reactive Header (Sync Now + Persistent Include Related Pins in Scope toggle + telemetry)
  * - 5 Topic-Pure Surfaces (All, Active Search Results, Displaced Vault, Newborn, Related Pins)
  * - Category Capsule Rail (deduplicated unique-pin velocity, server-cached filtering)
- * - 5 Primary Tabs (Hierarchy Tree, Top Interests, Arbitrage Gaps, Pairs & Triplets, Unmapped & Emerging)
- * - 1 Sticky Right-Pane Pin Inspector (1:1 ALL-SLUGS parity, up to 100 tags, Creation Method, Removed · 404, Last Synced)
+ * - 3 Primary Tabs (Winning Tag Pairs & Triplets, Top Interests, Hierarchy Tree)
+ * - 1 Sticky Right-Pane Pin Inspector (1:1 ALL-SLUGS parity, up to 9 canonical tags, Creation Method, Removed · 404, Last Synced)
  */
 import { compactHtmlFragment } from '../shared-head.mjs';
 import { renderSvgIcon } from './svg-icons.mjs';
@@ -88,13 +88,14 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
         <button type="button" @click="taxStudioClearBranchFilter()" :aria-pressed="!taxStudioBranchFilter ? 'true' : 'false'" :class="!taxStudioBranchFilter ? 'kw-pri border-transparent font-semibold' : 'kw-btn'" class="px-2.5 py-1 rounded-full text-xs inline-flex items-center gap-1.5 ${F}">
           <span>All</span><span class="text-[10px] kw-n opacity-80" x-text="formatNumber(taxStudioTelemetry.total_pins || 0)"></span>
         </button>
-        <template x-for="cap in taxStudioCapsules" :key="cap.path">
+        <template x-for="cap in taxStudioVisibleCapsules" :key="cap.path">
           <button type="button" @click="taxStudioSelectCapsule(cap)" :aria-pressed="taxStudioBranchFilter === cap.path ? 'true' : 'false'" :title="cap.path" :class="taxStudioCapsuleCls(cap)" class="px-2.5 py-1 rounded-full text-xs border transition inline-flex items-center gap-1.5 cursor-pointer ${F}">
             <span class="font-semibold" x-text="cap.name"></span>
             <span class="text-[10px] kw-n opacity-75" x-text="taxStudioCapCntText(cap)"></span>
             <span x-show="Number(cap.velocity_sum || 0) > 0" class="text-[10px] kw-n font-semibold text-emerald-700 dark:text-emerald-400" x-text="taxStudioFormatVel(cap.velocity_sum)"></span>
           </button>
         </template>
+        <button type="button" x-show="taxStudioHasMinorCapsules" x-cloak @click="taxStudioToggleCapsulesExpanded()" :aria-expanded="taxStudioCapsulesExpanded ? 'true' : 'false'" :aria-label="taxStudioCapsulesExpanded ? 'Collapse minor category capsules' : ('Show ' + taxStudioMinorCapsulesCount + ' minor category capsules')" class="px-2.5 py-1 rounded-full text-xs border border-dashed kw-b kw-m hover:kw-t cursor-pointer ${F}" x-text="taxStudioCapsulesExpanded ? 'Show less' : ('+' + taxStudioMinorCapsulesCount + ' minor')"></button>
       </div>
       <p x-show="!taxStudioLoading && taxStudioCapsules.length === 0" class="text-xs kw-m">No category capsules mapped yet. Run Sync Now to resolve taxonomy trees.</p>
     </div>
@@ -112,59 +113,6 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
           <div class="relative shrink-0">
             <input type="search" x-model="taxStudioSearch" @input="taxStudioOnSearchInput()" aria-label="Filter taxonomy terms" placeholder="Filter terms…" class="w-48 sm:w-52 pl-8 pr-2.5 py-1 ${INP} placeholder-slate-400 ${F}">${SVG_SEARCH}
           </div>
-        </div>
-
-        <div x-show="taxStudioActiveTab === 'tree'" class="${TBODY} max-h-[600px] overflow-y-auto">
-          <template x-for="node in taxStudioFilteredTreeRows" :key="node.path">
-            <div @click="taxStudioInspectBranch(node)" :class="taxStudioRowCls('branch:' + node.path)" class="px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer">
-              <div class="min-w-0 flex-1 space-y-1" :style="{ paddingLeft: (node.depth * 14) + 'px' }">
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <template x-if="node.hasChildren">
-                    <button type="button" @click.stop="taxStudioToggleTreeNode(node.path)" :aria-expanded="taxStudioIsTreeExpanded(node.path) ? 'true' : 'false'" aria-label="Toggle child branches" class="w-5 h-5 rounded inline-flex items-center justify-center kw-m hover:kw-i ${F}" :class="taxStudioIsTreeExpanded(node.path) ? 'rotate-90' : ''">${SVG_CHEV}</button>
-                  </template>
-                  <span class="text-xs font-semibold kw-i truncate" :title="node.path" x-text="node.name"></span>
-                  <span class="text-[10px] kw-n kw-m truncate hidden sm:inline" x-text="node.path !== node.name ? node.path : ''"></span>
-                </div>
-                <div class="flex items-center gap-2 text-[10px] kw-n kw-m">
-                  <div class="w-20 h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden shrink-0"><div class="h-full rounded-full bg-slate-800 dark:bg-slate-200" :style="{ width: Math.min(100, Number(node.coverage_pct || 0)) + '%' }"></div></div>
-                  <span x-text="taxStudioNodeCovText(node)"></span>
-                </div>
-              </div>
-              <div class="flex items-center gap-2 shrink-0 kw-n text-[11px]">
-                <div class="text-right"><div class="font-semibold kw-i" x-text="formatNumber(node.pin_count || 0) + ' pins'"></div><div class="text-[10px] kw-m" x-text="(node.share_pct || 0) + '% share'"></div></div>
-                <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold" :class="taxStudioVelCls(node.velocity_sum)" x-text="taxStudioFormatVel(node.velocity_sum)"></span>
-                <button type="button" @click.stop="taxStudioTrackTerm(node.name)" class="${TRK}">+ Track</button>
-              </div>
-            </div>
-          </template>
-          <p x-show="!taxStudioLoading && taxStudioFilteredTreeRows.length === 0" class="p-8 text-center text-xs kw-m">No mapped hierarchy branches on this surface.</p>
-        </div>
-
-        <div x-show="taxStudioActiveTab === 'top'" class="overflow-x-auto max-h-[600px] overflow-y-auto">
-          <table class="w-full text-left border-collapse text-xs">
-            <thead class="sticky top-0 z-10 kw-w border-b kw-b text-[10px] font-semibold uppercase tracking-wider kw-m">
-              <tr><th scope="col" class="${TH}">Interest</th><th scope="col" class="${THR}">Volume</th><th scope="col" class="${THR}">Pins / Share</th><th scope="col" class="${THR}">24h Vel</th><th scope="col" class="${THR}">Status</th><th scope="col" class="${THR}">Action</th></tr>
-            </thead>
-            <tbody class="${TBODY}">
-              <template x-for="row in taxStudioFilteredTop" :key="row.slug">
-                <tr @click="taxStudioInspectTerm(row)" :class="taxStudioRowCls('term:' + row.slug)" class="cursor-pointer">
-                  <td class="${TH}">
-                    <div class="flex items-center gap-1.5 flex-wrap"><span class="font-semibold kw-i" x-text="decodeText(row.label)"></span><span x-show="row.is_tracked" :class="taxStudioOkCls">Tracked</span></div>
-                    <div class="text-[10px] kw-m truncate max-w-[240px]" x-text="taxStudioBranchText(row)"></div>
-                  </td>
-                  <td class="${TDR} font-semibold kw-i" x-text="row.search_volume != null ? formatNumber(row.search_volume) : '—'"></td>
-                  <td class="${TDR}">
-                    <div class="inline-flex items-center justify-end gap-1"><span class="font-semibold kw-i" x-text="formatNumber(row.pin_count || 0)"></span><span x-show="row.tombstoned_count" :class="taxStudio404Cls" x-text="row.tombstoned_count + ' · 404'"></span></div>
-                    <div class="text-[10px] kw-m" x-text="(row.share_pct || 0) + '%'"></div>
-                  </td>
-                  <td class="${TDR}"><span class="px-1.5 py-0.5 rounded text-[10px] font-semibold" :class="taxStudioVelCls(row.daily_save_velocity)" x-text="taxStudioFormatVel(row.daily_save_velocity)"></span></td>
-                  <td class="${TDR}"><span class="px-1.5 py-0.5 rounded text-[10px] capitalize kw-p kw-m" x-text="row.freshness || 'pending'"></span></td>
-                  <td class="${TDR}"><button type="button" @click.stop="taxStudioTrackTerm(row.track_term || row.label)" class="${TRK}">+ Track</button></td>
-                </tr>
-              </template>
-              <tr x-show="!taxStudioLoading && taxStudioFilteredTop.length === 0"><td colspan="6" class="p-8 text-center text-xs kw-m">No top interests match the active filter.</td></tr>
-            </tbody>
-          </table>
         </div>
 
         <div x-show="taxStudioActiveTab === 'pairs'" class="flex flex-col max-h-[600px]">
@@ -192,7 +140,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
                     </td>
                     <td class="${TDR}">
                       <div class="inline-flex items-center justify-end gap-1"><span class="font-semibold kw-i" x-text="formatNumber(row.pin_count || 0)"></span><span x-show="row.tombstoned_count" :class="taxStudio404Cls" x-text="row.tombstoned_count + ' · 404'"></span></div>
-                      <div class="text-[10px] kw-m" x-text="(row.share_pct || 0) + '%'"></div>
+                      <div class="text-[10px] kw-m" x-text="taxStudioShareText(row)"></div>
                     </td>
                     <td class="${TDR}"><span class="px-1.5 py-0.5 rounded text-[10px] font-semibold" :class="taxStudioVelCls(row.daily_save_velocity)" x-text="taxStudioFormatVel(row.daily_save_velocity)"></span><div class="text-[10px] kw-m mt-0.5" x-text="taxStudioFormatAvgVel(row)"></div></td>
                     <td class="${TDR}"><div class="font-semibold kw-i" x-text="formatNumber(row.total_saves || 0)"></div><div class="text-[10px] kw-m" x-text="taxStudioFormatAvgSaves(row.avg_saves)"></div></td>
@@ -204,6 +152,59 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
               </tbody>
             </table>
           </div>
+        </div>
+
+        <div x-show="taxStudioActiveTab === 'top'" class="overflow-x-auto max-h-[600px] overflow-y-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead class="sticky top-0 z-10 kw-w border-b kw-b text-[10px] font-semibold uppercase tracking-wider kw-m">
+              <tr><th scope="col" class="${TH}">Interest</th><th scope="col" class="${THR}">Volume</th><th scope="col" class="${THR}">Pins / Share</th><th scope="col" class="${THR}">24h Vel</th><th scope="col" class="${THR}">Status</th><th scope="col" class="${THR}">Action</th></tr>
+            </thead>
+            <tbody class="${TBODY}">
+              <template x-for="row in taxStudioFilteredTop" :key="row.slug">
+                <tr @click="taxStudioInspectTerm(row)" :class="taxStudioRowCls('term:' + row.slug)" class="cursor-pointer">
+                  <td class="${TH}">
+                    <div class="flex items-center gap-1.5 flex-wrap"><span class="font-semibold kw-i" x-text="decodeText(row.label)"></span><span x-show="row.is_tracked" :class="taxStudioOkCls">Tracked</span></div>
+                    <div class="text-[10px] kw-m truncate max-w-[240px]" x-text="taxStudioBranchText(row)"></div>
+                  </td>
+                  <td class="${TDR} font-semibold kw-i" x-text="formatKeywordSearchVolume(row)"></td>
+                  <td class="${TDR}">
+                    <div class="inline-flex items-center justify-end gap-1"><span class="font-semibold kw-i" x-text="formatNumber(row.pin_count || 0)"></span><span x-show="row.tombstoned_count" :class="taxStudio404Cls" x-text="row.tombstoned_count + ' · 404'"></span></div>
+                    <div class="text-[10px] kw-m" x-text="taxStudioShareText(row)"></div>
+                  </td>
+                  <td class="${TDR}"><span class="px-1.5 py-0.5 rounded text-[10px] font-semibold" :class="taxStudioVelCls(row.daily_save_velocity)" x-text="taxStudioFormatVel(row.daily_save_velocity)"></span></td>
+                  <td class="${TDR}"><span class="px-1.5 py-0.5 rounded text-[10px] capitalize kw-p kw-m" x-text="row.freshness || 'pending'"></span></td>
+                  <td class="${TDR}"><button type="button" @click.stop="taxStudioTrackTerm(row.track_term || row.label)" class="${TRK}">+ Track</button></td>
+                </tr>
+              </template>
+              <tr x-show="!taxStudioLoading && taxStudioFilteredTop.length === 0"><td colspan="6" class="p-8 text-center text-xs kw-m">No top interests match the active filter.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div x-show="taxStudioActiveTab === 'tree'" class="${TBODY} max-h-[600px] overflow-y-auto">
+          <template x-for="node in taxStudioFilteredTreeRows" :key="node.path">
+            <div @click="taxStudioInspectBranch(node)" :class="taxStudioRowCls('branch:' + node.path)" class="px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer">
+              <div class="min-w-0 flex-1 space-y-1" :style="{ paddingLeft: (node.depth * 14) + 'px' }">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <template x-if="node.hasChildren">
+                    <button type="button" @click.stop="taxStudioToggleTreeNode(node.path)" :aria-expanded="taxStudioIsTreeExpanded(node.path) ? 'true' : 'false'" aria-label="Toggle child branches" class="w-5 h-5 rounded inline-flex items-center justify-center kw-m hover:kw-i ${F}" :class="taxStudioIsTreeExpanded(node.path) ? 'rotate-90' : ''">${SVG_CHEV}</button>
+                  </template>
+                  <span class="text-xs font-semibold kw-i truncate" :title="node.path" x-text="node.name"></span>
+                  <span class="text-[10px] kw-n kw-m truncate hidden sm:inline" x-text="node.path !== node.name ? node.path : ''"></span>
+                </div>
+                <div class="flex items-center gap-2 text-[10px] kw-n kw-m">
+                  <div class="w-20 h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden shrink-0"><div class="h-full rounded-full bg-slate-800 dark:bg-slate-200" :style="{ width: Math.min(100, parseFloat(taxStudioFormatNon100Pct(node.coverage_pct, node.mapped_count, node.term_count)) || 0) + '%' }"></div></div>
+                  <span x-text="taxStudioNodeCovText(node)"></span>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0 kw-n text-[11px]">
+                <div class="text-right"><div class="font-semibold kw-i" x-text="formatNumber(node.pin_count || 0) + ' pins'"></div><div class="text-[10px] kw-m" x-text="taxStudioShareText(node) + ' share'"></div></div>
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold" :class="taxStudioVelCls(node.velocity_sum)" x-text="taxStudioFormatVel(node.velocity_sum)"></span>
+                <button type="button" @click.stop="taxStudioTrackTerm(node.name)" class="${TRK}">+ Track</button>
+              </div>
+            </div>
+          </template>
+          <p x-show="!taxStudioLoading && taxStudioFilteredTreeRows.length === 0" class="p-8 text-center text-xs kw-m">No mapped hierarchy branches on this surface.</p>
         </div>
 
         <div x-show="taxStudioActiveTab !== 'tree' && taxStudioActiveTabMeta.total_pages > 1" x-cloak class="px-3.5 py-2 kw-w border-t kw-b flex items-center justify-between text-[11px] kw-n">

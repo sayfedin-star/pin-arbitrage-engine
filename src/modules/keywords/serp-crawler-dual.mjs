@@ -8,9 +8,9 @@
 import { parseJsonObject } from '../../utils.mjs';
 import {
   withWorkspaceAuthSessionLease,
-  createWorkspacePinterestAuthHooks
-} from '../workspaces/auth-session-lease.mjs';
-import { recordWorkspaceAuthCooldown } from '../workspaces/auth-session-guard.mjs';
+  createWorkspacePinterestAuthHooks,
+  recordWorkspaceAuthCooldown
+} from '../workspaces/auth-session-guard.mjs';
 import { fetchSerpSearchPages } from './serp-crawler-fetch.mjs';
 import {
   buildAuthSignatureDictionary,

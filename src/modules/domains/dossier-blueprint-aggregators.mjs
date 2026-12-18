@@ -105,10 +105,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         repin_velocity: toNullableFiniteNum(row.repin_velocity),
         delta_saves_24h: Number(row.delta_saves_24h || 0),
         delta_repins_24h: Number(row.delta_repins_24h || 0),
-        gains_5d: Number(row.gains_5d || 0),
         gains_7d: Number(row.gains_7d || 0),
-        gains_10d: Number(row.gains_10d || 0),
-        gains_15d: Number(row.gains_15d || 0),
         dominant_color: row.dominant_color || '#888888',
         visual_annotations: parsedAnnotations,
         aspect_ratio: rowAspectRatio,
@@ -141,10 +138,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         if (rowRepinVel !== null && (existing.repin_velocity === null || rowRepinVel > existing.repin_velocity)) existing.repin_velocity = rowRepinVel;
         if (Number(row.delta_saves_24h || 0) !== 0) existing.delta_saves_24h = Number(row.delta_saves_24h);
         if (Number(row.delta_repins_24h || 0) !== 0) existing.delta_repins_24h = Number(row.delta_repins_24h);
-        if (Number(row.gains_5d || 0) !== 0) existing.gains_5d = Number(row.gains_5d);
         if (Number(row.gains_7d || 0) !== 0) existing.gains_7d = Number(row.gains_7d);
-        if (Number(row.gains_10d || 0) !== 0) existing.gains_10d = Number(row.gains_10d);
-        if (Number(row.gains_15d || 0) !== 0) existing.gains_15d = Number(row.gains_15d);
         if (Number(row.comments || 0) > 0) existing.comments = Number(row.comments);
         if (Number(row.shares || 0) > 0) existing.shares = Number(row.shares);
         if (Number(row.reactions || 0) > 0) existing.reactions = Number(row.reactions);
@@ -265,7 +259,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
           gains_7d: 0,
           pin_ids_seen: new Set(),
           unique_urls: new Set(),
-          slots_detail: [],
+          slot_refs: [],
           is_decaying_monopoly: false
         });
       }
@@ -283,31 +277,14 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
       }
       if (safeDestUrl) kwEntry.unique_urls.add(cleanSlug);
 
-      const slotDetail = {
+      kwEntry.slot_refs.push({
         pin_id: pid,
         rank_position: activeRank,
-        auth_rank_position: authRank,
         guest_rank_position: guestRank,
-        serp_presence: row.serp_presence || null,
-        prev_rank_position: prevRank,
-        rank_delta: rankDelta,
-        last_known_rank: lastKnown,
         is_displaced: effectiveDisplaced,
-        saves: Number(row.saves || 0),
-        repins: row.repins != null ? Number(row.repins) : null,
-        velocity: rowVel,
-        delta_saves_24h: Number(row.delta_saves_24h || 0),
-        gains_7d: Number(row.gains_7d || 0),
-        created_at_pinterest: pEntry.created_at_pinterest,
-        pin_age_days: pEntry.pin_age_days,
-        first_seen_at: row.first_seen_at || null,
-        title: pEntry.title,
-        clean_slug: cleanSlug,
-        creator_username: cleanUser,
-        is_vulnerable: pEntry.is_vulnerable
-      };
-      kwEntry.slots_detail.push(slotDetail);
-      if (slotDetail.is_vulnerable) kwEntry.is_decaying_monopoly = true;
+        serp_presence: row.serp_presence || null
+      });
+      if (pEntry.is_vulnerable) kwEntry.is_decaying_monopoly = true;
 
       if (activeRank !== null) {
         kwEntry.active_slots++;

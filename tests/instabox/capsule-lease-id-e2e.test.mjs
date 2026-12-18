@@ -21,10 +21,17 @@ import http from 'node:http';
 import path from 'node:path';
 
 import {
-  BRIDGE_STATE_KEYS,
   runSetupDbBridgeMain,
   runSetupDbBridgePost
 } from '../../scripts/lib/setup-db-bridge-action.mjs';
+
+const BRIDGE_STATE_KEYS = Object.freeze({
+  daemonPid: 'PAE_BRIDGE_DAEMON_PID',
+  pidFile: 'PAE_BRIDGE_PID_FILE',
+  leaseId: 'PAE_BRIDGE_LEASE_ID',
+  machineId: 'PAE_BRIDGE_MACHINE_ID',
+  apiBaseUrl: 'PAE_BRIDGE_API_BASE_URL'
+});
 import {
   readTempFileText,
   withTempSyntheticRepo

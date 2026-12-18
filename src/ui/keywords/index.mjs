@@ -102,8 +102,8 @@ function renderKeywordsModalsHtml() {
         <div>
           <div class="flex items-center justify-between mb-1"><label class="text-xs font-medium kw-t">SERP Depth (Top N)</label><span class="text-[11px] kw-n kw-t font-semibold" x-text="'Top ' + fleetDispatchMaxPins + ' pins'"></span></div>
           <select x-model.number="fleetDispatchMaxPins" aria-label="SERP depth top N" class="w-full px-3 py-2 rounded-xl text-xs kw-inp kw-n kw-rf">
-            <option :value="fleetDispatchMaxPins" x-show="![10, 25, 30, 50, 100].includes(fleetDispatchMaxPins)" x-text="'Top ' + fleetDispatchMaxPins + ' Pins (Custom)'"></option>
-            <option :value="10">Top 10 Pins (Focused)</option><option :value="25">Top 25 Pins (Default)</option><option :value="30">Top 30 Pins (Extended)</option><option :value="50">Top 50 Pins (Deep SERP)</option><option :value="100">Top 100 Pins (Maximum SERP)</option>
+            <option :value="fleetDispatchMaxPins" x-show="![10, 25, 30, 50].includes(fleetDispatchMaxPins)" x-text="'Top ' + fleetDispatchMaxPins + ' Pins (Custom)'"></option>
+            <option :value="10">Top 10 Pins (Focused)</option><option :value="25">Top 25 Pins (Default)</option><option :value="30">Top 30 Pins (Extended)</option><option :value="50">Top 50 Pins (Deep SERP)</option>
           </select>
         </div>
       </div>

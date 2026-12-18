@@ -19,30 +19,20 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Agent, fetch as undiciFetch } from 'undici';
 import {
   SsrfBlockedError,
-  IPV4_BLOCKLIST,
-  IPV6_BLOCKLIST,
   normalizeHostLiteral,
-  isBlockedIp,
-  isBlockedHostname,
   validateSafeExternalUrl,
   resolveAndValidateHost
 } from './net-guard-policy.mjs';
 
 export {
   SsrfBlockedError,
-  IPV4_BLOCKLIST,
-  IPV6_BLOCKLIST,
-  normalizeHostLiteral,
-  isBlockedIp,
-  isBlockedHostname,
-  validateSafeExternalUrl,
-  resolveAndValidateHost
+  validateSafeExternalUrl
 };
 
 const SENSITIVE_REDIRECT_HEADERS = ['authorization', 'cookie', 'proxy-authorization', 'x-api-key'];
 const DEFAULT_SAFE_FETCH_TIMEOUT_MS = 15_000;
 
-export function stripCrossOriginRedirectHeaders(headersInit, prevOrigin, nextOrigin) {
+function stripCrossOriginRedirectHeaders(headersInit, prevOrigin, nextOrigin) {
   if (!headersInit || prevOrigin === nextOrigin) return headersInit;
   if (Array.isArray(headersInit)) {
     const outTuples = [];
@@ -77,7 +67,7 @@ export function stripCrossOriginRedirectHeaders(headersInit, prevOrigin, nextOri
  * Creates a DNS-pinned SSRF-safe `fetch` function backed by an `undici.Agent` whose
  * `connect.lookup` callback strictly serves the pre-validated IP(s) resolved for each hop.
  */
-export function createPinnedSafeFetch({
+function createPinnedSafeFetch({
   lookupFn = dns.lookup,
   defaultMaxRedirects = 5,
   connectTimeoutMs = 6000,

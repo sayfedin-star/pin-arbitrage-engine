@@ -14,11 +14,9 @@ import {
   syncCompetitorProfile,
   trackCompetitor
 } from '../../src/modules/creators/competitors-crud.mjs';
-import {
-  deriveBrandPreviewAlias,
-  getCompetitorDetail
-} from '../../src/modules/creators/creator-detail-service.mjs';
-import { computePinStage } from '../../src/modules/creators/creator-pins-list.mjs';
+import { getCompetitorDetail } from '../../src/modules/creators/creator-detail-service.mjs';
+import { deriveBrandPreviewAliasForDomain } from '../../src/modules/creators/creator-verified-domains-sql.mjs';
+import { listCompetitorAccountPins } from '../../src/modules/creators/creator-pins-list.mjs';
 import { syncCompetitorPins } from '../../src/modules/creators/creator-ingest.mjs';
 import { qualifyPin } from '../../src/domain/normalizers.mjs';
 import { toggleFolderCreatorTracking } from '../../src/modules/keywords/folders-crud.mjs';
@@ -26,12 +24,11 @@ import {
   updateCreatorPhase1Metadata,
   flushCreatorProfilesChunk
 } from '../../scripts/creator-velocity-crawler.mjs';
+import { pruneOrphanCandidateGraphNodes } from '../../src/modules/related-pins/graph-writer.mjs';
 import {
-  normalizeCreatorHandle,
-  normalizeCandidateGraphEdge,
-  deduplicateAndSortCandidateEdges,
-  pruneOrphanCandidateGraphNodes
-} from '../../src/modules/related-pins/graph-writer.mjs';
+  extractCreatorAndLinkMeta,
+  deduplicateAndSortCandidateEdges
+} from '../../src/modules/related-pins/graph-writer-normalize.mjs';
 import { createMockSql } from './mock-harness.mjs';
 
 export async function runDeadCreatorPurgeTests() {
@@ -70,7 +67,7 @@ export async function runDeadCreatorPurgeTests() {
 
   // 1b. Confirmed 404/410 on enrolled business creators is strictly non-destructive (Removed · 404 tombstone, 0 DELETEs)
   const tombSql = createMockSql((q, vals) => {
-    if (/UPDATE competitor_profiles AS cp/i.test(q) && /activity_status\s*=\s*'removed_404'/i.test(q)) {
+    if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
       return (Array.isArray(vals[2]) ? vals[2] : []).map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T00:00:00.000Z' }));
     }
     return [];
@@ -208,7 +205,7 @@ export async function runMetadataAndEntityGuardsTests() {
     delta_boards_24h: 0,
     boards_delta_7d: 0,
     follower_count: 500,
-    activity_status: 'active',
+    profile_status: 'active',
     tracking_mode: 'full',
     custom_label: '',
     meta_update: { last_mode: 'A' }
@@ -232,17 +229,29 @@ export async function runMetadataAndEntityGuardsTests() {
 }
 
 export async function runSeedsAndHelpersTests() {
-  assert.equal(deriveBrandPreviewAlias('https://www.foodstudio.com/recipes'), 'preview_foodstudio_com');
-  assert.equal(deriveBrandPreviewAlias('spiceupbites.com'), 'preview_spiceupbites_com');
-  assert.equal(deriveBrandPreviewAlias('invalid'), '');
+  assert.equal(deriveBrandPreviewAliasForDomain('https://www.foodstudio.com/recipes'), 'preview_foodstudio_com');
+  assert.equal(deriveBrandPreviewAliasForDomain('spiceupbites.com'), 'preview_spiceupbites_com');
+  assert.equal(deriveBrandPreviewAliasForDomain('invalid'), '');
 
-  assert.equal(computePinStage(0.2, 0, 30), 'DORMANT');
-  assert.equal(computePinStage(1.0, -5, 30), 'COOLING');
-  assert.equal(computePinStage(25, 10, 10), 'NEW');
-  assert.equal(computePinStage(25, 10, 30), 'GROWING');
-  assert.equal(computePinStage(5, 2, 30), 'MATURE');
+  const tenDaysAgoIso = new Date(Date.now() - 10 * 86400_000).toISOString();
+  const thirtyDaysAgoIso = new Date(Date.now() - 30 * 86400_000).toISOString();
+  const stageSql = createMockSql((q) => {
+    if (/FROM competitor_profiles/i.test(q)) return [{ id: 21, username: 'stage_chef', website_url: '', has_full_sweep: true }];
+    if (/FROM enriched e/i.test(q)) {
+      return [
+        { pin_id: '101', title: 'Dormant', velocity: 0.2, delta_saves_24h: 0, created_at_pinterest: thirtyDaysAgoIso, full_count: 5 },
+        { pin_id: '102', title: 'Cooling', velocity: 1.0, delta_saves_24h: -5, created_at_pinterest: thirtyDaysAgoIso, full_count: 5 },
+        { pin_id: '103', title: 'New', velocity: 25, delta_saves_24h: 10, created_at_pinterest: tenDaysAgoIso, full_count: 5 },
+        { pin_id: '104', title: 'Growing', velocity: 25, delta_saves_24h: 10, created_at_pinterest: thirtyDaysAgoIso, full_count: 5 },
+        { pin_id: '105', title: 'Mature', velocity: 5, delta_saves_24h: 2, created_at_pinterest: thirtyDaysAgoIso, full_count: 5 }
+      ];
+    }
+    return [];
+  });
+  const stageRes = await listCompetitorAccountPins(stageSql, 21, { workspaceId: 1 });
+  assert.deepEqual(stageRes.pins.map((p) => p.stage), ['DORMANT', 'COOLING', 'NEW', 'GROWING', 'MATURE']);
 
-  assert.equal(normalizeCreatorHandle('  @Creator_One '), 'creator_one');
+  assert.equal(extractCreatorAndLinkMeta({ pinner: { username: '  @Creator_One ' } }).creator_username, 'Creator_One');
 
   const twentyDaysAgo = new Date(Date.now() - 20 * 86400_000).toISOString();
   assert.equal(qualifyPin({ save_count: 80, daily_save_velocity: 0, created_at_pinterest: twentyDaysAgo }, { min_saves: 100, min_velocity: 3.5 }).qualified, false);
@@ -276,15 +285,14 @@ export async function runSeedsAndHelpersTests() {
   assert.equal(detailSql.calls.some((c) => /FROM competitor_profiles WHERE id =/i.test(c.sql)), false);
   assert.ok(detailSql.calls.some((c) => c.sql.includes("LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))")));
 
-  const e1 = normalizeCandidateGraphEdge({ seed_pin_id: '111111111111111', candidate_pin_id: '222222222222222', save_count: 300, domain: 'https://www.etsy.com/listing/123' });
-  assert.equal(e1.candidate_pin_id, '222222222222222');
   const deduped = deduplicateAndSortCandidateEdges([
     { seed_pin_id: '111111111111111', candidate_pin_id: '333333333333333', save_count: 50 },
-    { seed_pin_id: '111111111111111', candidate_pin_id: '222222222222222', save_count: 100 },
-    { seed_pin_id: '111111111111111', candidate_pin_id: '222222222222222', save_count: 150 }
+    { seed_pin_id: '111111111111111', candidate_pin_id: '222222222222222', save_count: 100, domain: 'https://www.etsy.com/listing/123' },
+    { seed_pin_id: '111111111111111', candidate_pin_id: '222222222222222', save_count: 150, domain: 'https://www.etsy.com/listing/123' }
   ]);
   assert.equal(deduped.length, 2);
   assert.equal(deduped[0].candidate_pin_id, '222222222222222');
+  assert.equal(deduped[0].domain, 'etsy.com');
 
   const pruneGraphSql = createMockSql(() => []);
   await pruneOrphanCandidateGraphNodes(pruneGraphSql, ['999000111222']);

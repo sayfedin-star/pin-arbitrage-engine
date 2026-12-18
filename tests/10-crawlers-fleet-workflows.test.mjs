@@ -44,7 +44,7 @@ describe('10. Fleet Runner Lifecycle, Keyset Pagination & CLI Dispatch Parsers',
     await runUndiciKeepAliveDispatcherTests();
   });
 
-  it('executes live undici@8 Pool/Agent requests across pinterestFetch, NewbornCookieRouter, fetchRelatedModulesWithZoneA, and fetchWithRetry without ABI errors and clears default dispatcher on teardown', async () => {
+  it('executes live undici@8 Pool/Agent requests across pinterestFetch, NewbornCookieRouter, buildZoneARelatedModulesHeaders, and fetchWithRetry without ABI errors and clears default dispatcher on teardown', async () => {
     await runUndici8LiveCompatTests();
   });
 });
@@ -70,7 +70,7 @@ describe('10. Crawler Workspace Isolation, 429 Non-Tombstoning & Cluster Pin Gra
     await runHydratedVelocityAndSerpGuardTests();
   });
 
-  it('propagates newborn (<=14d) 3-snapshot rolling gains (0->35->35 => gains_5d=35) across refreshRollingWindowGainsBatch, flushToUnifiedPostgres, and reconcilePinMetricsAfterSnapshotDelete', async () => {
+  it('propagates newborn (<=14d) 3-snapshot rolling gains (0->35->35 => gains_5d=35) across refreshRollingWindowGainsBatch and flushToUnifiedPostgres', async () => {
     await runNewbornRollingGainsPropagationTests();
   });
 

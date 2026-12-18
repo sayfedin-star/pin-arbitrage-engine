@@ -10,13 +10,11 @@ import { fetchBoardDetailUnauth } from '../../core/pinterest/index.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
+import { decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { computeBoardAgeDays } from './creator-detail-helpers.mjs';
 import { creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
-
-const sanitizeBoardUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: true }) || null;
-const sanitizeBoardCoverUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: false }) || null;
+import { sanitizeBoardUrl, sanitizeBoardCoverUrl } from './boards-read-helpers.mjs';
 
 /**
  * Retrieve board details with authentic algorithmic board_vase (Related Interests).

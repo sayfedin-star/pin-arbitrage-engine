@@ -53,7 +53,7 @@ ${getNewbornTrendsFeedCardHtml()}
                     <span>Index: <strong class="pae-text" x-text="formatNullableCount(trendsResult.current_index)"></strong></span>
                     <span>Peak: <strong class="pae-text" x-text="formatNullableCount(trendsResult.peak_value)"></strong></span>
                     <span>Avg: <strong class="pae-text" x-text="formatNullableCount(trendsResult.average_index)"></strong></span>
-                    <span>Exact Vol: <strong class="pae-text" x-text="formatNullableCount(trendsResult.exact_volume ?? trendsResult.estimated_volume)"></strong></span>
+                    <span>Exact Vol: <strong class="pae-text" x-text="formatKeywordSearchVolume(trendsResult.exact_volume ?? trendsResult.estimated_volume)"></strong></span>
                     <template x-if="trendsResult.momentum_delta != null">
                       <span class="px-1.5 py-0.5 rounded text-[11px] font-semibold"
                             :class="Number(trendsResult.momentum_delta) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'"

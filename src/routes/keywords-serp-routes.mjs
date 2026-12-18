@@ -15,10 +15,10 @@ import {
   getKeywordDisplacedPins
 } from '../modules/keywords/displaced-and-tombstones.mjs';
 import {
-  getKeywordTaxonomyIntelligence,
-  getKeywordTaxonomyPins,
-  invalidateKeywordTaxonomyCache
-} from '../modules/keywords/keyword-taxonomy-service.mjs';
+  getScopedTaxonomyIntelligence,
+  getScopedTaxonomyPins
+} from '../modules/keywords/scoped-taxonomy-engine.mjs';
+import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { parseOptionalTaxonomyBool } from '../modules/keywords/taxonomy-sql-shared.mjs';
 import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-core.mjs';
 import { listKeywordNewbornPins, extractKeywordNewbornPins } from '../modules/newborn/keyword-newborn-service.mjs';
@@ -27,7 +27,6 @@ import {
   jsonResponse,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateWorkspaceEdgeCache,
   redactSecrets
 } from '../http/security-and-response.mjs';
 import {
@@ -182,6 +181,12 @@ export async function keywordsSerpRoutesPlugin(app) {
     try {
       const res = await extractKeywordNewbornPins(sql, { keywordId, workspaceId, body, env, ctx });
       if (res.circuitBreaker) return sendRateLimitedResponse(reply, res.circuitBreaker, { cacheSeconds: -1 });
+      if (res.status >= 200 && res.status < 300) {
+        invalidateWorkspaceCaches(workspaceId, {
+          keywordId,
+          scopes: ['newborn', 'keywords', 'folders', 'pins', 'taxonomy', 'domains', 'creators', 'pulse']
+        });
+      }
       return jsonResponse(res.payload, res.status, -1);
     } catch (err) {
       return handleScopedKeywordError(err);
@@ -194,7 +199,9 @@ export async function keywordsSerpRoutesPlugin(app) {
     const common = parseKeywordTaxonomyCommonParams(request);
     if (!common.ok) return common.response;
     try {
-      const payload = await getKeywordTaxonomyIntelligence(sql, common.keywordId, {
+      const payload = await getScopedTaxonomyIntelligence(sql, {
+        scope: 'keyword',
+        keywordId: common.keywordId,
         workspaceId, folderId: common.folderId, includeRelated: common.includeRelated, refresh: common.refresh,
         surface: searchParams.get('surface') || 'all',
         tree: searchParams.get('tree') || '',
@@ -224,7 +231,9 @@ export async function keywordsSerpRoutesPlugin(app) {
       : String(searchParams.get('tags') || '').split(/[|,]+/);
     const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 24, maxLimit: 100 });
     try {
-      const payload = await getKeywordTaxonomyPins(sql, common.keywordId, {
+      const payload = await getScopedTaxonomyPins(sql, {
+        scope: 'keyword',
+        keywordId: common.keywordId,
         workspaceId, folderId: common.folderId, includeRelated: common.includeRelated, refresh: common.refresh,
         surface: searchParams.get('surface') || 'all',
         branch: searchParams.get('branch') || searchParams.get('tree') || '',
@@ -255,9 +264,8 @@ export async function keywordsSerpRoutesPlugin(app) {
       mode: 'keyword_sync',
       keywordId,
       dispatchOrRunTaxonomySyncFn: dispatchOrRunTaxonomySync,
-      onSuccess: async () => {
-        invalidateKeywordTaxonomyCache(workspaceId, keywordId);
-        await invalidateWorkspaceEdgeCache(workspaceId, 'keywords:serp-compare', 'folders:');
+      onSuccess: () => {
+        invalidateWorkspaceCaches(workspaceId, { keywordId, scopes: ['taxonomy', 'keywords', 'folders', 'pins'] });
       },
       onError: handleScopedKeywordError
     });

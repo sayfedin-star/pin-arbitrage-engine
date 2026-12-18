@@ -13,15 +13,13 @@ import { invalidateGlobalPulseCache, pulseMemoryCache } from '../../src/lib/cach
 import {
   safeNullableNum,
   fastParseIsoDateMs,
-  makeActivePinSortComparator,
-  mergePinIntoMap
+  makeActivePinSortComparator
 } from '../../src/modules/pulse/pulse-normalizers.mjs';
+import { sanitizeWinningPinRow } from '../../src/modules/pulse/pulse-single-pass-helpers.mjs';
 import { querySinglePassBreakoutRadar } from '../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import {
-  formatPinSummary,
-  assemblePulsePayload,
-  stripVerbosePinFields,
-  enforcePulsePayloadByteBudget
+  buildBreakoutAndSurgeFeeds,
+  assemblePulsePayload
 } from '../../src/modules/pulse/pulse-payload-builder.mjs';
 import { listWatchlist } from '../../src/modules/workspaces/watchlist-service.mjs';
 import { searchMultiEntityAutocomplete } from '../../src/modules/search/autocomplete-service.mjs';
@@ -44,41 +42,61 @@ export async function runPulseServiceAndNormalizerTests() {
   ].sort(makeActivePinSortComparator('7d'));
   assert.equal(sorted7d[0].pin_id, 'b');
 
-  assert.equal(formatPinSummary({ pin_id: '10000000001', domain: 'uploaded by user', destination_url: '', save_count: 100 }).is_domainless_viral, true);
-  assert.equal(formatPinSummary({ pin_id: '10000000002', domain: 'Uploaded by user', destination_url: '', save_count: 100 }).is_domainless_viral, true);
-  const extSummary = formatPinSummary({ pin_id: '10000000003', domain: 'youtube.com', destination_url: 'https://youtube.com/a', save_count: 100 });
+  const domainFeeds = buildBreakoutAndSurgeFeeds({
+    allActivePins: [
+      { pin_id: '10000000001', is_hydrated_int: 1, effective_24h_gain: 10, domain: 'uploaded by user', destination_url: '', save_count: 100 },
+      { pin_id: '10000000002', is_hydrated_int: 1, effective_24h_gain: 10, domain: 'Uploaded by user', destination_url: '', save_count: 100 },
+      { pin_id: '10000000003', is_hydrated_int: 1, effective_24h_gain: 10, domain: 'youtube.com', destination_url: 'https://youtube.com/a', save_count: 100 }
+    ]
+  });
+  assert.equal(domainFeeds.breakoutPinsTop250[0].is_domainless_viral, true);
+  assert.equal(domainFeeds.breakoutPinsTop250[1].is_domainless_viral, true);
+  const extSummary = domainFeeds.breakoutPinsTop250[2];
   assert.equal(Boolean(extSummary.is_domainless_viral), false);
   assert.equal(extSummary.destination_url, 'https://youtube.com/a');
 
   const radarSql = createMockSql(() => []);
   await querySinglePassBreakoutRadar(radarSql, { wid: 1, folderIdNum: 13, windowParam: '24h' });
   const radarCall = radarSql.calls.find((c) => !/SET LOCAL jit/i.test(c.sql));
-  assert.ok(radarCall.sql.includes("THEN 'uploaded by user'"));
+  assert.ok(radarCall.sql.includes("THEN 'uploaded by user'") || radarCall.values.includes('uploaded by user'));
   assert.equal(radarCall.sql.includes("'Uploaded by user'"), false);
   assert.ok(/ump\.is_hydrated/i.test(radarCall.sql));
 
-  const pinMap = new Map();
-  mergePinIntoMap(pinMap, { pin_id: '100000000002', save_count: 0, is_hydrated: true }, 'active_serp');
-  mergePinIntoMap(pinMap, { pin_id: '100000000003', save_count: 0, db_is_hydrated: false }, 'active_serp');
-  assert.equal(pinMap.get('100000000002').db_is_hydrated, true);
-  assert.equal(pinMap.get('100000000003').db_is_hydrated, false);
+  const hydratedRow = sanitizeWinningPinRow({ pin_id: '100000000002', save_count: 0, is_hydrated: true });
+  const unhydratedFeeds = buildBreakoutAndSurgeFeeds({
+    allActivePins: [{ pin_id: '100000000003', is_hydrated_int: 1, effective_24h_gain: 5, save_count: null, repin_count: 15, is_hydrated: false }]
+  });
+  const unhydratedSummary = unhydratedFeeds.breakoutPinsTop250[0];
+  assert.equal(hydratedRow.is_hydrated, true);
+  assert.equal(unhydratedSummary.save_count, null);
 
-  const verbosePins = [{ pin_id: '123456789012345', title: 'Boho Living Room', description: 'A'.repeat(400), raw_html: 'B'.repeat(400) }];
-  stripVerbosePinFields(verbosePins);
-  assert.equal(verbosePins[0].description, undefined);
-
-  const hugePayload = {
-    success: true,
-    breakout_pins: Array.from({ length: 1200 }, (_, i) => ({
-      pin_id: String(100000000000 + i),
-      title: `Pin ${i} ` + 'x'.repeat(250),
-      visual_annotations: Array.from({ length: 10 }, (__, j) => `annotation-${j}-${'y'.repeat(30)}`),
-      save_count: 100 + i,
-      daily_save_velocity: 10
-    }))
-  };
-  const budgeted = enforcePulsePayloadByteBudget(hugePayload, 50_000);
-  assert.ok(Buffer.byteLength(JSON.stringify(budgeted), 'utf8') <= 50_000);
+  const hugePins = Array.from({ length: 1200 }, (_, i) => ({
+    pin_id: String(100000000000 + i),
+    title: `Pin ${i} ` + 'x'.repeat(250),
+    description: 'A'.repeat(400),
+    visual_annotations: Array.from({ length: 10 }, (__, j) => `annotation-${j}-${'y'.repeat(60)}`),
+    save_count: 100 + i,
+    daily_save_velocity: 10
+  }));
+  const budgeted = assemblePulsePayload({
+    folderId: null,
+    windowParam: '24h',
+    totalActivePinsCount: 1200,
+    totalActiveSerpSlots: 1200,
+    pinsGainingCount: 1200,
+    totalSavesVelocity: 12000,
+    totalRepinsDelta: 0,
+    freshRocketCount: 0,
+    domainlessViralTotalCount: 0,
+    vaultSurgeTotalCount: 0,
+    liveDomainCount: 1,
+    matviewKpis: null,
+    breakoutPinsTop250: hugePins,
+    freshRocketPinsTop100: [],
+    vaultSurgePinsFormatted: []
+  });
+  assert.equal(budgeted.breakout_pins[0].description, undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(budgeted), 'utf8') < 900 * 1024);
 
   const surgingTracked = Array.from({ length: 25 }, (_, i) => ({
     pin_id: String(820000000000 + i),
@@ -175,9 +193,16 @@ export async function runPulseWireSanitizerTests() {
   const rawJs = 'javascript:alert(1)';
   const entityJs = '&#106;avascript:alert(2)';
 
-  assert.equal(formatPinSummary({ pin_id: '900000000001', image_url: rawJs, save_count: 10 }).image_url, '');
-  assert.equal(formatPinSummary({ pin_id: '900000000002', image_url: entityJs, save_count: 10 }).image_url, '');
-  assert.equal(formatPinSummary({ pin_id: '900000000003', image_url: validImg, save_count: 10 }).image_url, validImg);
+  const wireFeeds = buildBreakoutAndSurgeFeeds({
+    allActivePins: [
+      { pin_id: '900000000001', is_hydrated_int: 1, effective_24h_gain: 5, image_url: rawJs, save_count: 10 },
+      { pin_id: '900000000002', is_hydrated_int: 1, effective_24h_gain: 5, image_url: entityJs, save_count: 10 },
+      { pin_id: '900000000003', is_hydrated_int: 1, effective_24h_gain: 5, image_url: validImg, save_count: 10 }
+    ]
+  });
+  assert.equal(wireFeeds.breakoutPinsTop250[0].image_url, '');
+  assert.equal(wireFeeds.breakoutPinsTop250[1].image_url, '');
+  assert.equal(wireFeeds.breakoutPinsTop250[2].image_url, validImg);
 
   const assembled = assemblePulsePayload({
     folderId: 19,

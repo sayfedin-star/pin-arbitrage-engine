@@ -2,7 +2,7 @@
  * tests/pg16/helpers/phase3a-creators-domains-pg16-tests.mjs
  *
  * Real PostgreSQL 16.16 Integration & EXPLAIN (ANALYZE, BUFFERS) SLA Suite for Phase 3A (Pillar 3A-6.2):
- *  0. Sacred Schema Lock (38 tables, 0 matviews, 4 non-ext functions, 3 triggers, 6 migrations, jit=off)
+ *  0. Sacred Schema Lock (38 tables, 0 matviews, 4 non-ext functions, 3 triggers, canonical migrations, jit=off)
  *  A. Bidirectional Verified Domain Ownership (1->N) & @amazon Second-Order Guard on PG16
  *  B. <1ms Day-0 Context & <3ms Indexed Quick Peek 50 Admission (0 UMP Seq Scans, 0 JIT)
  *  C. Role-Safe Atomic +Track (chk_wctp_enrollment_source), Tracked Daily 7D Gains & <5ms Creator Pin Queries
@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict';
 
 import { jsonbParam } from '../../../src/db/client.mjs';
+import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import { ingestPinsBatch } from '../../../src/modules/pins/repository.mjs';
 import { normalizePinResourceDetails, upsertMasterCatalogNonDestructiveTx } from '../../../src/modules/pins/catalog-hydration.mjs';
@@ -70,7 +71,7 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
        JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS triggers,
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migrations;
   `;
-  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [38, 0, 4, 3, 6], 'Sacred schema lock: 38/0/4/3/6');
+  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [38, 0, 4, 3, CANONICAL_V6_MIGRATIONS.length], `Sacred schema lock: 38/0/4/3/${CANONICAL_V6_MIGRATIONS.length}`);
 
   // A. Bidirectional Verified Domain Ownership (1->N) & @amazon Second-Order Guard on PG16
   await withRolledBackTx(sql, async (tx) => {
@@ -116,6 +117,21 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
       hydRows.map((r) => [r.pin_id, r.description, r.u]),
       [[pS1, 'Non-destructive cookie refresh', 'sallys_bakery'], [pS2, 'Non-destructive tart refresh', 'sallys_bakery']],
       '2nd ingestPinsBatch/hydration pass with domain_official_user: null must preserve ownership non-destructively'
+    );
+
+    // Real PG16 proof: catalog-hydration non-latching is_repin=FALSE conflict reset & zero leaked has_explicit_repin_flag on INSERT/UPDATE
+    const pRepinReset = '996100000000000097';
+    const pFreshOrig = '996100000000000098';
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, is_repin, pin_status, metadata) VALUES (${pRepinReset}, 'Latched Repin', TRUE, 'live', '{}'::jsonb);`;
+    await upsertMasterCatalogNonDestructiveTx(tx, [
+      normalizePinResourceDetails({ id: pRepinReset, title: 'Latched Repin', is_repin: false, saves: 150, repins: 12 }),
+      normalizePinResourceDetails({ id: pFreshOrig, title: 'Fresh Original Pin', is_repin: false, saves: 90, repins: 5 })
+    ]);
+    const repinProof = await tx`SELECT pin_id, is_repin, (metadata ? 'has_explicit_repin_flag') AS has_flag FROM public.universal_master_pins WHERE pin_id = ANY(${[pRepinReset, pFreshOrig]}::text[]) ORDER BY pin_id;`;
+    assert.deepEqual(
+      repinProof.map((r) => [r.pin_id, r.is_repin, r.has_flag]),
+      [[pRepinReset, false, false], [pFreshOrig, false, false]],
+      'catalog-hydration must reset is_repin=FALSE on conflict and never persist has_explicit_repin_flag'
     );
 
     await refreshDomainIntelligenceRollup(tx, { workspaceId: ws.id, throwOnError: true });
@@ -379,9 +395,10 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id })).has_due, true);
 
     await syncCompetitorProfile(tx, 'p3a_tomb_biz', '', { workspaceId: wsA.id, fetchUserResource: async () => ({ ok: false, notFound: true, status: 404, httpStatus: 404 }) });
-    const [t1] = await tx`SELECT cp.activity_status, cp.delta_reach_24h, cp.metadata->>'removed_at' AS rem_at, cp.metadata->>'http_status' AS http_st, (SELECT COUNT(*)::int FROM public.folder_competitor_items WHERE competitor_id = cp.id AND is_active = TRUE) AS fci_c, (SELECT COUNT(*)::int FROM public.competitor_history_snapshots WHERE competitor_id = cp.id) AS snap_c FROM public.competitor_profiles cp WHERE cp.id = ${tombComp.id};`;
-    assert.deepEqual([t1.activity_status, Number(t1.delta_reach_24h), t1.http_st, t1.fci_c, t1.snap_c], ['removed_404', 0, '404', 1, 1]);
+    const [t1] = await tx`SELECT cp.profile_status, cp.deleted_at, cp.delta_reach_24h, cp.metadata->>'removed_at' AS rem_at, cp.metadata->>'http_status' AS http_st, (SELECT COUNT(*)::int FROM public.folder_competitor_items WHERE competitor_id = cp.id AND is_active = TRUE) AS fci_c, (SELECT COUNT(*)::int FROM public.competitor_history_snapshots WHERE competitor_id = cp.id) AS snap_c FROM public.competitor_profiles cp WHERE cp.id = ${tombComp.id};`;
+    assert.deepEqual([t1.profile_status, Number(t1.delta_reach_24h), t1.http_st, t1.fci_c, t1.snap_c], ['removed_404', 0, '404', 1, 1]);
     assert.ok(t1.rem_at);
+    assert.ok(t1.deleted_at);
 
     await markCompetitorRemoved404(tx, { competitorIds: [tombComp.id], httpStatus: 410, nowIso: '2027-01-01T00:00:00.000Z' });
     const [t2] = await tx`SELECT metadata->>'removed_at' AS rem_at, metadata->>'http_status' AS http_st FROM public.competitor_profiles WHERE id = ${tombComp.id};`;
@@ -390,8 +407,8 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     await tx`UPDATE public.competitor_profiles SET last_synced_at = NOW() - INTERVAL '48 hours' WHERE id = ${tombComp.id};`;
     assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id })).has_due, false);
     await syncCompetitorProfile(tx, 'p3a_tomb_biz', '', { workspaceId: wsA.id, skipBoardsMetadata: true, fetchUserResource: async () => ({ ok: true, httpStatus: 200, username: 'p3a_tomb_biz', display_name: 'Tomb Biz', monthly_reach: 185000, profile_views: 340000, follower_count: 4200, total_pins: 110, total_boards: 9 }) });
-    const [healed] = await tx`SELECT activity_status, monthly_reach FROM public.competitor_profiles WHERE id = ${tombComp.id};`;
-    assert.deepEqual([healed.activity_status, Number(healed.monthly_reach)], ['active', 185000]);
+    const [healed] = await tx`SELECT profile_status, deleted_at, monthly_reach FROM public.competitor_profiles WHERE id = ${tombComp.id};`;
+    assert.deepEqual([healed.profile_status, healed.deleted_at, Number(healed.monthly_reach)], ['active', null, 185000]);
 
     // E3. Multi-Workspace Soft-Unlink, dismissed_creator_handles persistence across updateWorkspaceSettings & manual reactivation
     const [sharedComp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, last_synced_at) VALUES ('p3a_shared_multi', 'Shared Multi', 220000, 410000, NOW() - INTERVAL '25 hours') RETURNING id;`;

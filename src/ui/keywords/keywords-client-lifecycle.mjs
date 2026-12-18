@@ -1,0 +1,156 @@
+/**
+ * Keywords Client App — Lifecycle, Normalization, Settings & URL Routing
+ * Composed into `getKeywordsClientStateMembers()` so `client-assets.mjs` requires zero edits.
+ */
+export function getKeywordsClientLifecycleMembers() {
+  return `        getApiUrl(path) {
+          return String(path || '');
+        },
+
+        normalizeKeyword(k) {
+          if (!k || typeof k !== 'object') return k;
+          const activeCount = Number(k.active_pins_count ?? k.current_pin_count ?? k.pin_count ?? 0);
+          const displacedCount = Number(k.displaced_pins_count ?? k.vault_pin_count ?? 0);
+          const totalCount = Number(k.total_pins ?? (activeCount + displacedCount));
+          return {
+            ...k,
+            active_pins_count: activeCount,
+            displaced_pins_count: displacedCount,
+            total_pins: totalCount,
+            is_active: k.is_active !== false
+          };
+        },
+
+        extractSlugFromUrl() {
+          try {
+            const params = new URLSearchParams(window.location.search);
+            const qParam = params.get('q');
+            if (qParam) return decodeURIComponent(qParam).trim();
+            const path = window.location.pathname || '';
+            const m = path.match(/^[/]keywords[/]([^/]+)$/i);
+            if (m && m[1]) return decodeURIComponent(m[1]).trim();
+          } catch (_) {}
+          return '';
+        },
+
+        async fetchSettings() {
+          const applySettings = (data) => {
+            const s = data?.settings || (data && typeof data === 'object' && !Array.isArray(data) ? data : null);
+            if (!data || data.success === false || !s) return;
+            const defaultTopN = Number(s.default_serp_top_n || 25);
+            this.appSettings = {
+              ...this.appSettings,
+              ...s,
+              default_serp_top_n: Math.min(50, Math.max(5, defaultTopN || 25)),
+              pin_graph_rules: {
+                ...(this.appSettings.pin_graph_rules || {}),
+                ...(s.pin_graph_rules || {})
+              }
+            };
+            this.intakeForm.serp_top_n = this.appSettings.default_serp_top_n;
+            this.intakeForm.enable_related_pins = Boolean(this.appSettings.pin_graph_rules?.auto_trigger_enabled === true);
+            if (s.default_country) this.intakeForm.country = String(s.default_country).toUpperCase();
+            if (s.extraction_targets && typeof s.extraction_targets === 'object') {
+              const et = s.extraction_targets;
+              this.intakeForm.surfaces = {
+                search: et.search?.enabled !== false,
+                idea_page: et.idea_page?.enabled !== false,
+                boards: et.boards?.enabled !== false,
+                related_pins: Boolean(et.related_pins?.enabled ?? et.related?.enabled),
+                home_feed: Boolean(et.home_feed?.enabled)
+              };
+            }
+            this.fleetDispatchMaxPins = Math.min(50, Math.max(5, this.appSettings.default_serp_top_n || 25));
+          };
+          const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('workspace_settings')
+            : null;
+          if (boot && typeof boot === 'object') {
+            applySettings(boot);
+            return;
+          }
+          try {
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/workspaces/settings'));
+            if (res.ok) applySettings(await res.json());
+          } catch (e) {
+            console.error('Failed to fetch settings:', e);
+          }
+        },
+
+        init() {
+          try {
+            const savedCols = localStorage.getItem('pae_kw_visible_cols_v6');
+            if (savedCols) {
+              const parsed = JSON.parse(savedCols);
+              if (parsed && typeof parsed === 'object') {
+                const nextCols = { ...this.visibleColumns };
+                for (const key of Object.keys(nextCols)) {
+                  if (typeof parsed[key] === 'boolean') nextCols[key] = parsed[key];
+                }
+                nextCols.keyword = true;
+                this.visibleColumns = nextCols;
+              }
+            }
+            const savedSerpCols = localStorage.getItem('pae_serp_visible_cols_v6');
+            if (savedSerpCols) {
+              const parsedSerp = JSON.parse(savedSerpCols);
+              if (parsedSerp && typeof parsedSerp === 'object') {
+                const nextSerpCols = { ...this.serpVisibleColumns };
+                for (const key of Object.keys(nextSerpCols)) {
+                  if (typeof parsedSerp[key] === 'boolean') nextSerpCols[key] = parsedSerp[key];
+                }
+                this.serpVisibleColumns = nextSerpCols;
+              }
+            }
+            const savedCapsule = localStorage.getItem('pae_default_capsule_mode');
+            if (savedCapsule === 'raw_capsule' || savedCapsule === 'smart_compound') {
+              this.intakeForm.capsule_mode = savedCapsule;
+            }
+          } catch (_) {}
+
+          let initialTabParam = '';
+          let initialScopeParam = '';
+          try {
+            if (typeof window !== 'undefined' && window.location && window.location.search) {
+              const qp = new URLSearchParams(window.location.search);
+              const qSearch = (qp.get('search') || '').trim();
+              if (qSearch) {
+                this.dashboardSearch = qSearch;
+              }
+              initialTabParam = (qp.get('tab') || qp.get('studioTab') || '').trim();
+              initialScopeParam = (qp.get('scope') || '').trim();
+            }
+          } catch (_) {}
+
+          this.fetchSettings();
+          this.fetchFolders();
+          this.fetchKeywords(false);
+
+          const initialSlug = (window.__INITIAL_KEYWORD_SLUG__ && String(window.__INITIAL_KEYWORD_SLUG__).trim())
+            || this.extractSlugFromUrl();
+          if (initialSlug) {
+            this.viewModeLevel = 'serp_studio';
+            this.activeKeywordQuery = initialSlug.replace(/-/g, ' ');
+            this.loadKeywordBySlugOrText(initialSlug, false, false).then(() => {
+              if (initialTabParam) this.setStudioTab(initialTabParam);
+              if (initialScopeParam && typeof this.setSerpScope === 'function') this.setSerpScope(initialScopeParam);
+            });
+          } else if (initialTabParam) {
+            this.setStudioTab(initialTabParam);
+          }
+
+          window.addEventListener('popstate', () => {
+            const slug = this.extractSlugFromUrl();
+            if (slug) {
+              this.viewModeLevel = 'serp_studio';
+              this.loadKeywordBySlugOrText(slug, false, false);
+            } else {
+              this._abortKeywordScopedGates(true);
+              this.viewModeLevel = 'dashboard';
+              this.selectedKeyword = null;
+              this.selectedKeywordDetails = null;
+              if (typeof this._resetSerpStudioSelections === 'function') this._resetSerpStudioSelections();
+            }
+          });
+        }`;
+}

@@ -179,7 +179,7 @@ ${renderCreatorPreviewState()}
                     <span>·</span>
                     <span x-text="'Last Pin: ' + formatLocaleDate(activeCreatorMeta.last_pin_at)"></span>
                     <span>·</span>
-                    <span x-text="(activeCreatorBoards.length || activeCreator.total_boards || 0) + ' boards'"></span>
+                    <span x-text="formatNumber(activeCreatorBoards.length > 0 ? activeCreatorBoards.length : activeCreator.total_boards) + ' boards'"></span>
                     <template x-for="camp in activeCreatorMeta.campaigns.slice(0, 3)" :key="'hdr-camp-' + (camp.folder_id || camp.name)">
                       <span class="pae-badge rounded font-sans text-[10px]" x-text="decodeText(camp.name)"></span>
                     </template>
@@ -226,7 +226,7 @@ ${renderCreatorPreviewState()}
               <div class="p-4 sm:p-5 flex flex-col justify-between gap-2">
                 <span class="pae-th">Total catalog pins</span>
                 <div>
-                  <div class="text-xl sm:text-2xl font-bold tracking-tight pae-text pae-num" x-text="formatNumber(activeCreatorDetail?.total_pins ?? activeCreator.total_pins ?? (hasActiveCreatorFullSweep() ? activeCreatorCatalogTotal : 0) ?? 0)"></div>
+                  <div class="text-xl sm:text-2xl font-bold tracking-tight pae-text pae-num" x-text="formatNumber(activeCreatorDetail?.total_pins ?? activeCreator.total_pins ?? (hasActiveCreatorFullSweep() ? activeCreatorCatalogTotal : null))"></div>
                   <div class="mt-0.5 text-[11px] pae-num pae-muted" x-text="creatorPinCoverageLabel"></div>
                 </div>
               </div>
@@ -273,7 +273,7 @@ ${renderCreatorPreviewState()}
               ${renderCreatorTabBtn('overview', 'line-chart', 'Overview')}
               ${renderCreatorTabBtn('all_pins', 'list', 'Account Pins', 'formatNumber(activeCreatorCatalogTotal || activeCreatorAllPinsTotal || 0)')}
               ${renderCreatorTabBtn('top_urls', 'link', 'Website Links', 'formatNumber(externalUrlsCount)')}
-              ${renderCreatorTabBtn('boards', 'layout-grid', 'Boards Intelligence', 'activeCreatorBoards.length || activeCreator.total_boards || 0')}
+              ${renderCreatorTabBtn('boards', 'layout-grid', 'Boards Intelligence', 'formatNumber(activeCreatorBoards.length > 0 ? activeCreatorBoards.length : activeCreator.total_boards)')}
             </div>
           </div>
 

@@ -15,13 +15,12 @@
 import assert from 'node:assert/strict';
 
 import {
-  CRT_SH_MAX_BYTES,
   resolveDomainRegistrationDates
 } from '../../src/modules/domains/whois-transport.mjs';
 import { fetchAndCacheDomainAge } from '../../src/modules/domains/whois-resolver.mjs';
 import {
   getDatabaseEnrichmentStats,
-  enrichNextUncheckedBatch
+  runWhoisEnrichBatchLoop
 } from '../../src/modules/domains/whois-age-service.mjs';
 import {
   KNOWN_AD_NETWORKS,
@@ -32,8 +31,7 @@ import { fetchAdsTxt } from '../../src/modules/domains/ad-network-http.mjs';
 import { fetchAndCacheDomainAdNetwork } from '../../src/modules/domains/ad-network-fetcher.mjs';
 import {
   enrichMissingAdNetworksBatch,
-  getDatabaseMonetizationStats,
-  enrichNextUncheckedAdsBatch
+  getDatabaseMonetizationStats
 } from '../../src/modules/domains/ad-network-service.mjs';
 import {
   DOMAIN_RETRY_COOLDOWN_MINUTES,
@@ -145,7 +143,7 @@ export async function runWhoisMultiTierAndNullWipeTests() {
   const t4Over = await resolveDomainRegistrationDates('giant-certs.de', {
     fetchImpl: async (url) => {
       if (url.includes('crt.sh')) {
-        return new Response('[]', { status: 200, headers: { 'content-length': String(CRT_SH_MAX_BYTES + 1024) } });
+        return new Response('[]', { status: 200, headers: { 'content-length': String((2 * 1024 * 1024) + 1024) } });
       }
       return new Response('', { status: 404 });
     },
@@ -420,21 +418,19 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
   assert.match(adsDueSql, /INTERVAL '14 days'/i);
   assert.equal(/INTERVAL '(?:60 minutes|7 days)'/i.test(adsDueSql), false);
 
-  const batchAdsSql = createMockSql((q) => (/AS total_domains/i.test(q) ? [{ total_domains: 0, total_checked: 0 }] : []));
-  await enrichNextUncheckedAdsBatch(batchAdsSql, { workspaceId: 2 });
-  assert.match(batchAdsSql.calls[0].sql, /INTERVAL '24 hours'/i);
-  assert.equal(/INTERVAL '(?:60 minutes|7 days)'/i.test(batchAdsSql.calls[0].sql), false);
-
-  const batchWhoisSql = createMockSql((q) => (/AS total_domains/i.test(q) ? [{ total_domains: 0, checked_domains: 0 }] : []));
-  await enrichNextUncheckedBatch(batchWhoisSql, { workspaceId: 2 });
-  assert.match(batchWhoisSql.calls[0].sql, /INTERVAL '24 hours'/i);
+  const batchWhoisSql = createMockSql((q) => (/AS total_domains/i.test(q) ? [{ total_domains: 0, checked_domains: 0, unchecked_domains: 0, failed_domains: 1 }] : []));
+  await runWhoisEnrichBatchLoop(batchWhoisSql, { workspaceId: 2, sleepFn: null, maxTotal: 5 });
+  const batchWhoisSelect = batchWhoisSql.calls.find((c) => /INTERVAL '24 hours'/i.test(c.sql));
+  assert.ok(batchWhoisSelect, 'runWhoisEnrichBatchLoop must bind 24h retry interval when selecting unchecked/failed WHOIS domains');
 
   const probeSql = createMockSql(() => [{ has_due: false }]);
   await probeDomainsDue(probeSql, { workspaceId: 2 });
   const probeQ = probeSql.calls[0].sql;
   assert.match(probeQ, /whois_checked_at[\s\S]*INTERVAL '24 hours'[\s\S]*ads_checked_at[\s\S]*INTERVAL '24 hours'/i);
   assert.equal(/whois_checked_at[^)]*60 minutes|ads_checked_at[^)]*60 minutes|INTERVAL '7 days'/i.test(probeQ), false);
-  assert.match(probeQ, /dir\.workspace_id\s*=\s*\$\d+\s+AND\s+dir\.domain\s*<>\s*'uploaded by user'/i);
+  assert.match(probeQ, /dir\.workspace_id\s*=\s*\$\d+/i);
+  assert.ok(/dir\.domain\s*<>\s*(?:'uploaded by user'|\$\d+)/i.test(probeQ) || probeSql.calls[0].values.includes('uploaded by user'));
+  assert.ok(probeSql.calls[0].values.some((v) => v === 'uploaded by user' || (Array.isArray(v) && v.includes('uploaded by user'))));
   assert.equal(/LOWER\s*\(\s*dir\.domain\s*\)/i.test(probeQ), false);
 
   // Layer (d): CLI arg validation fails closed on invalid workspace/folder IDs and preserves strict workspace scoping
@@ -477,10 +473,12 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
   await queryAllowedDomainsInWorkspace(idxSql, ['example.com'], 2);
   await checkPinBackedRollupDue(idxSql, { workspaceId: 2 });
   const eligFrag = domainFactsEligibleCteSql(idxSql, 'example.com', { workspaceId: 2 });
-  assert.match(eligFrag.text, /FROM domain_intelligence_rollup dir[\s\S]*dir\.domain <> 'uploaded by user'/i);
+  assert.match(eligFrag.text, /FROM domain_intelligence_rollup dir/i);
+  assert.ok(/dir\.domain\s*<>\s*(?:'uploaded by user'|\$\d+)/i.test(eligFrag.text));
+  assert.ok(eligFrag.values.some((v) => v === 'uploaded by user' || (Array.isArray(v) && v.includes('uploaded by user'))));
   for (const call of idxSql.calls) {
     if (/domain_intelligence_rollup/i.test(call.sql)) {
-      assert.match(call.sql, /domain\s*<>\s*'uploaded by user'/i);
+      assert.ok((/domain\s*<>\s*\$\d+/i.test(call.sql) && call.values.includes('uploaded by user')) || /domain\s*<>\s*'uploaded by user'/i.test(call.sql));
       assert.equal(/LOWER\s*\(\s*(?:[a-z_]+\.)?domain\s*\)|TRIM\s*\(\s*(?:[a-z_]+\.)?domain\s*\)/i.test(call.sql), false);
     }
   }

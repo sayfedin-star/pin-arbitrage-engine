@@ -17,7 +17,7 @@ const SENTINEL_GARBAGE_TAGS = new Set([
 const ANNOTATION_TAG_CACHE = new Map();
 const TITLE_ASCII_BUF = typeof Buffer !== 'undefined' ? Buffer.allocUnsafe(512) : null;
 
-export const CORRUPTED_OBJECT_STRING_RE = /^\[object\s+[^\]]+\]$/i;
+const CORRUPTED_OBJECT_STRING_RE = /^\[object\s+[^\]]+\]$/i;
 export const MAX_VISUAL_ANNOTATION_TAGS = 9;
 export const MAX_CANONICAL_ANNOTATIONS = 9;
 

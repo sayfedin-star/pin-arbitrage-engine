@@ -21,8 +21,6 @@ import {
 } from './ad-network-parser.mjs';
 import { fetchAdsTxt } from './ad-network-http.mjs';
 
-export { fetchAdsTxt };
-
 /**
  * Fetches, detects network, tracks transitions, and caches results into Unified PostgreSQL.
  */

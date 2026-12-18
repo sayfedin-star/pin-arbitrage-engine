@@ -31,7 +31,7 @@ import {
   RESERVED_PINTEREST_HANDLES, SQL_BLOCKED_CREATOR_HANDLES, INVALID_CREATOR_HANDLE_PREFIXES, isValidCreatorHandle
 } from '../src/domain/normalizers.mjs';
 import { buildValidCreatorHandleWhereSql } from '../src/modules/fanout/creator-metrics-due-sql.mjs';
-import { reconcilePinMetricsAfterSnapshotDelete } from '../src/modules/pins/snapshot-reconcile.mjs';
+import { calculateDailyVelocity } from '../src/lib/math-scoring.mjs';
 import { computeFourPillarSyncVelocities } from '../src/modules/pins/four-pillar-sync-helpers.mjs';
 import { extractAuthenticRowGains, applyFailClosedPinAnchoring } from '../src/modules/keywords/folders-crossover-helpers.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
@@ -174,7 +174,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     } finally { await Promise.all([appDirect.close(), appFleet.close()]); }
   });
 
-  it('2. locks P1-04 single-mount intake modal (<245 KiB SSR), P2-03 trackNewKeyword toggle reset & P1-05 sync dedup', async () => {
+  it('2. locks P1-04 single-mount intake modal (<245 KiB SSR), P2-03 openIntakeModal/submitKeywordIntake [5,50] reset & P1-05 sync dedup', async () => {
     const dashHtml = getKeywordsDashboardViewHtml();
     const pageHtml = getKeywordsPageHtml();
     assert.equal((dashHtml.match(/x-show="isIntakeModalOpen"/g) || []).length, 0, 'P1-04: intake modal must NOT be inside dashboard view');
@@ -184,7 +184,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     const pageBytes = Buffer.byteLength(pageHtml, 'utf8');
     assert.ok(pageBytes < 245 * 1024, `P1-04: Keywords SSR must stay < 245 KiB (got ${pageBytes} B)`);
 
-    // P2-03: trackNewKeyword resets stale unchecked intakeForm toggles before submitting
+    // P2-03: openIntakeModal resets stale unchecked intakeForm toggles & enforces [5, 50] SERP Top-N ceiling
     const posted = [];
     const mockFetch = async (url, init = {}) => {
       posted.push({ url, body: init.body ? JSON.parse(init.body) : null });
@@ -197,10 +197,14 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
       getApiUrl: (p) => p, showToast: () => {}, fetchKeywords: async () => {}, fetchFolders: async () => {},
       ${getKeywordsClientIntakeMembers()}
     })`, { window: { apiFetch: mockFetch }, fetch: mockFetch, URLSearchParams });
-    await kwCtx.trackNewKeyword('ceramic bowl');
+    assert.equal(kwCtx.trackNewKeyword, undefined);
+    kwCtx.openIntakeModal('ceramic bowl');
     assert.deepEqual([kwCtx.intakeForm.folder_id, kwCtx.intakeForm.trackingMode, kwCtx.intakeForm.run_expansion, kwCtx.intakeForm.extract_newborn_pins, kwCtx.intakeForm.enable_related_pins, kwCtx.intakeForm.serp_top_n], ['', 'newborn_and_serp', true, true, false, 30]);
-    assert.deepEqual({ ...kwCtx.intakeForm.surfaces }, { search: true, boards: true, idea_page: true, related_pins: false });
-    assert.deepEqual([posted[0].url, posted[0].body.keywords, posted[0].body.run_expansion, posted[0].body.run_serp, posted[0].body.extract_newborn_pins], ['/api/keywords/intake', ['ceramic bowl'], true, true, true]);
+    assert.deepEqual({ ...kwCtx.intakeForm.surfaces }, { search: true, boards: true, idea_page: true, related_pins: false, home_feed: false });
+    kwCtx.setIntakeSerpTopN(100);
+    assert.equal(kwCtx.intakeForm.serp_top_n, 50, 'SERP Top-N must clamp strictly to [5, 50]');
+    await kwCtx.submitKeywordIntake();
+    assert.deepEqual([posted[0].url, posted[0].body.keywords, posted[0].body.run_expansion, posted[0].body.run_serp, posted[0].body.extract_newborn_pins, posted[0].body.serp_top_n], ['/api/keywords/intake', ['ceramic bowl'], true, true, true, 50]);
 
     // P1-05: POST /api/keywords/sync { keyword: 'rustic-vase' } requires campaign (400), and with folder_id registers EXACTLY 1 normalized keyword ('rustic vase'), never 2
     const sqlSync = makeSyncRouteSql({ execMode: 'fleet', existingTracked: false });
@@ -362,19 +366,24 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     }
     assert.equal(isValidCreatorHandle('studio.ceramic-1'), true);
 
-    // P2-12: snapshot-reconcile suppresses >= 10,000,001 (both 10,000,001 and 10,500,000) on latest & baseline saves/repins
+    // P2-12: calculateDailyVelocity & computeFourPillarSyncVelocities suppress >= 10,000,001 on both endpoints (10,000,001 & 10,500,000)
     for (const [prevS, curS, prevR, curR] of [
       [10_000_001, 10_005_000, 10_000_001, 10_002_000],
       [9_999_000, 10_500_000, 9_999_000, 10_500_000],
       [10_500_000, 10_505_000, 10_500_000, 10_501_000]
     ]) {
-      const recSql = createMockSql((q) => (/FROM\s+pins_daily_metrics/i.test(q) ? [
-        { recorded_date: '2026-12-10', is_hydrated: true, save_count: prevS, repin_count: prevR, created_at_pinterest: '2026-01-01T00:00:00.000Z' },
-        { recorded_date: '2026-12-11', is_hydrated: true, save_count: curS, repin_count: curR, created_at_pinterest: '2026-01-01T00:00:00.000Z' }
-      ] : []));
-      await reconcilePinMetricsAfterSnapshotDelete({ sql: recSql, pinId: '700000000001' });
-      const umpUpd = recSql.calls.find((c) => /UPDATE\s+universal_master_pins/i.test(c.sql));
-      assert.deepEqual([umpUpd.values[3], umpUpd.values[4]], [0, 0], `P2-12 must suppress (${prevS}->${curS}, ${prevR}->${curR}) to 0`);
+      assert.equal(calculateDailyVelocity({
+        currentSaves: curS, baselineSaves: prevS,
+        currentRepins: curR, baselineRepins: prevR,
+        currentDate: '2026-12-11', baselineDate: '2026-12-10', prevIsHydrated: true
+      }), 0, `P2-12 calculateDailyVelocity must suppress save transition ${prevS}->${curS} to 0`);
+      const velS = computeFourPillarSyncVelocities({
+        nowDate: new Date('2026-12-11T12:00:00.000Z'), todayUtcStr: '2026-12-11',
+        baselineSaves: prevS, baselineDate: '2026-12-10', baselineIsHydrated: true, baselineRepins: 20,
+        newSaves: curS, hasExplicitScrapedSaves: true, newRepins: 25,
+        cleanCreatedAtIso: '2026-01-01T00:00:00.000Z', targetRows: [], displacedRows: []
+      });
+      assert.deepEqual([velS.syncVelocityVal, velS.syncSavesDelta], [0, 0], `P2-12 must suppress saves ${prevS}->${curS}`);
     }
 
     // P2-13: four-pillar-sync-helpers suppresses >= 10,000,001 on both newRepins & baselineRepins (10,000,001 & 10,500,000)

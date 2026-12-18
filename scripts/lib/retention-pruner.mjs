@@ -19,7 +19,7 @@ import {
   MAX_INTAKE_BATCHES_PER_ROW
 } from '../../src/modules/keywords/intake-helpers.mjs';
 
-export const RETENTION_DEFAULTS = Object.freeze({
+const RETENTION_DEFAULTS = Object.freeze({
   batchSize: 5000,
   maxBatchesPerTable: 20,
   pdmRetentionDays: 95,

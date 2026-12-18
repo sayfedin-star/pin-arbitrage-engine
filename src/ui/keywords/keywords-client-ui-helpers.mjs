@@ -76,10 +76,22 @@ export function getKeywordsClientUiHelpersMembers() {
           this.hoverPreview = { open: false, src: '', title: '', meta: '', x: 0, y: 0 };
         },
 
+        getPinRowKey(pin) {
+          if (!pin || typeof pin !== 'object') return '';
+          const pid = String(pin.pin_id || '').trim();
+          if (pid) return pid;
+          const sig = String(pin.image_signature || '').trim();
+          if (sig) return 'sig:' + sig;
+          const fallback = String(pin.image_url || pin.destination_url || pin.title || '').trim();
+          const gr = pin.guest_rank_position != null ? String(pin.guest_rank_position) : '';
+          return (fallback || gr) ? ('guest:' + gr + ':' + fallback) : '';
+        },
+
         openAnnotationPopover(pin, evt = null) {
           if (!pin) return;
-          const pinId = String(pin.pin_id || '');
-          if (this.annotationPopover.open && this.annotationPopover.pinId === pinId) {
+          const pinKey = this.getPinRowKey(pin);
+          if (!pinKey) return;
+          if (this.annotationPopover.open && this.annotationPopover.pinId === pinKey) {
             this.closeAnnotationPopover();
             return;
           }
@@ -100,13 +112,13 @@ export function getKeywordsClientUiHelpersMembers() {
           }
           this.annotationPopover = {
             open: true,
-            pinId,
+            pinId: pinKey,
             pinTitle: this.decodeText(pin.title || 'Pin Annotations'),
             tags: extraTags,
             x: Math.round(x),
             y: Math.round(y)
           };
-          this.expandedPinTagIds = { [pinId]: true };
+          this.expandedPinTagIds = { [pinKey]: true };
         },
 
         closeAnnotationPopover() {
@@ -194,12 +206,6 @@ export function getKeywordsClientUiHelpersMembers() {
           return active
             ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
             : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800';
-        },
-
-        researchKeywordTag(tag) {
-          const clean = String(tag || '').trim();
-          if (!clean) return;
-          this.openIntakeModal(clean);
         },
 
         get effectivePinPageSize() {
@@ -321,14 +327,16 @@ export function getKeywordsClientUiHelpersMembers() {
           }
         },
         togglePinSelection(pinId) {
+          if (!pinId) return;
           this.selectedPinIds = this.selectedPinIds.includes(pinId)
             ? this.selectedPinIds.filter(id => id !== pinId)
             : [...this.selectedPinIds, pinId];
         },
         toggleSelectAllPins() {
-          const ids = this.paginatedPins.map(p => p.pin_id);
-          const allSelected = ids.length > 0 && ids.every(id => this.selectedPinIds.includes(id));
+          const ids = this.paginatedPins.map(p => p.pin_id).filter(Boolean);
+          if (ids.length === 0) return;
+          const allSelected = ids.every(id => this.selectedPinIds.includes(id));
           this.selectedPinIds = allSelected ? this.selectedPinIds.filter(id => !ids.includes(id)) : Array.from(new Set([...this.selectedPinIds, ...ids]));
         },
-        isPinSelected(pinId) { return this.selectedPinIds.includes(pinId); }`;
+        isPinSelected(pinId) { return Boolean(pinId) && this.selectedPinIds.includes(pinId); }`;
 }

@@ -19,7 +19,6 @@ import {
 } from '../../src/modules/workspaces/context.mjs';
 import {
   addCampaignTrackedPins,
-  listCampaignTrackedPins,
   getCampaignTrackedPinsSummary,
   removeCampaignTrackedPin
 } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
@@ -278,7 +277,7 @@ export async function runWorkspaceSettingsPersistenceTests() {
   );
   assert.equal(addRes.promoted_from_newborn, 1);
 
-  const listed = await listCampaignTrackedPins(sql, { folderId: 5, workspaceId: 1 });
+  const listed = (await getCampaignTrackedPinsSummary(sql, { folderId: 5, workspaceId: 1 })).items;
   assert.equal(listed[0].title, 'Mac & Cheese');
   assert.equal(listed[0].board_name, 'Quick & Easy');
   assert.equal(listed[0].destination_url, 'https://recipes.example.com/mac?a=1&b=2');

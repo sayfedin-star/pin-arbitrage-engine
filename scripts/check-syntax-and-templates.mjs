@@ -28,7 +28,7 @@ import { getWatchlistPageHtml } from '../src/ui/watchlist/index.mjs';
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
 import { getLoginPageHtml } from '../src/ui/login/index.mjs';
 import { getClientJsAsset, listClientJsAssets } from '../src/ui/client-assets.mjs';
-import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
+import { PAE_SHELL_TEXT, SHELL_MODULE_FILENAMES } from '../src/ui/shell-asset.mjs';
 import { verifyWorkflowVaultAndDualModeHygiene } from './lib/workflow-hygiene-check.mjs';
 
 const VOID_HTML_TAGS = new Set([
@@ -258,8 +258,27 @@ function validateShellAssets(rootDir) {
         .map((entry) => entry.name)
         .sort()
     : [];
-  if (shellFiles.length !== 7) {
-    throw new Error(`FAIL [shell-asset]: Expected 7 public/shell/*.js modules (got ${shellFiles.length}).`);
+  if (shellFiles.length === 0) {
+    throw new Error('FAIL [shell-asset]: Expected at least 1 public/shell/*.js module (got 0).');
+  }
+  if (!Array.isArray(SHELL_MODULE_FILENAMES) || SHELL_MODULE_FILENAMES.length === 0) {
+    throw new Error('FAIL [shell-asset]: SHELL_MODULE_FILENAMES must be a non-empty array.');
+  }
+  const expectedRelPaths = ['pae-shell.js', ...shellFiles.map((fileName) => `shell/${fileName}`)];
+  const registeredRelPaths = SHELL_MODULE_FILENAMES.map((p) => String(p).replace(/\\/g, '/').replace(/^\/+/, ''));
+  if (new Set(registeredRelPaths).size !== registeredRelPaths.length) {
+    throw new Error('FAIL [shell-asset]: Duplicate entries detected in SHELL_MODULE_FILENAMES.');
+  }
+  const expectedSet = new Set(expectedRelPaths);
+  const registeredSet = new Set(registeredRelPaths);
+  const missingFromManifest = expectedRelPaths.filter((p) => !registeredSet.has(p));
+  const missingOnDisk = registeredRelPaths.filter((p) => !expectedSet.has(p));
+  if (missingFromManifest.length > 0 || missingOnDisk.length > 0) {
+    throw new Error(
+      `FAIL [shell-asset]: 1:1 parity mismatch between SHELL_MODULE_FILENAMES and public/ shell modules` +
+      (missingFromManifest.length > 0 ? ` | unregistered on disk: ${missingFromManifest.join(', ')}` : '') +
+      (missingOnDisk.length > 0 ? ` | missing on disk: ${missingOnDisk.join(', ')}` : '')
+    );
   }
   for (const fileName of shellFiles) {
     const fullPath = path.join(shellDir, fileName);

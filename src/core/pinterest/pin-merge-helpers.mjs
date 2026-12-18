@@ -4,6 +4,8 @@
  * Pure pin flag attachment and Stage-1 PinResource + SSR HTML fallback merge helpers.
  */
 
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
+
 export function attachPinExplicitFlagsAndStructure(formattedPin, rawPin = null) {
   if (!formattedPin || typeof formattedPin !== 'object') return formattedPin;
   formattedPin._has_explicit_saves = Boolean(formattedPin.has_explicit_saves);
@@ -20,9 +22,9 @@ export function attachPinExplicitFlagsAndStructure(formattedPin, rawPin = null) 
   }
   if (rawPin && typeof rawPin === 'object') {
     const rawRootId = rawPin.root_pin_id || rawPin.origin_pin?.id || rawPin.originPin?.id || null;
-    if (!formattedPin.root_pin_id && rawRootId) {
-      formattedPin.root_pin_id = String(rawRootId).trim() || null;
-    }
+    const selfPinId = formattedPin.pin_id || rawPin.pin_id || rawPin.id || null;
+    const resolvedExistingRoot = resolveNonSelfRootPinId(formattedPin.root_pin_id, selfPinId);
+    formattedPin.root_pin_id = resolvedExistingRoot || (rawRootId ? resolveNonSelfRootPinId(rawRootId, selfPinId) : null);
     if (!formattedPin.upload_provenance && rawPin.upload_provenance) {
       formattedPin.upload_provenance = String(rawPin.upload_provenance);
     }
@@ -116,7 +118,10 @@ export function mergeStage1StructuralWithSsrMetrics(stage1Pin, ssrPin) {
     ssrPin.has_explicit_repin_flag ||
     mergedIsRepin
   );
-  const mergedRootPinId = stage1Pin.root_pin_id || ssrPin.root_pin_id || null;
+  const selfPinId = stage1Pin.pin_id || ssrPin.pin_id || stage1Pin.id || ssrPin.id || null;
+  const mergedRootPinId = resolveNonSelfRootPinId(stage1Pin.root_pin_id, selfPinId)
+    || resolveNonSelfRootPinId(ssrPin.root_pin_id, selfPinId)
+    || null;
   const mergedRootAgeVerified = mergedIsRepin
     ? Boolean((stage1Pin.root_age_verified === true || ssrPin.root_age_verified === true) && mergedRootPinId)
     : Boolean(stage1Pin.root_age_verified === true || ssrPin.root_age_verified === true);
@@ -128,7 +133,9 @@ export function mergeStage1StructuralWithSsrMetrics(stage1Pin, ssrPin) {
     annotations_with_links: annotationsWithLinks,
     has_linked_annotations: Boolean(stage1HasLinkedAnns || ssrPin.has_linked_annotations || annotationsWithLinks.length > 0),
     tags: annotations.map((a) => (typeof a === 'string' ? a : a?.name)).filter(Boolean),
-    canonical_pin_id: stage1Pin.canonical_pin_id || ssrPin.canonical_pin_id || null,
+    canonical_pin_id: resolveNonSelfRootPinId(stage1Pin.canonical_pin_id, selfPinId)
+      || resolveNonSelfRootPinId(ssrPin.canonical_pin_id, selfPinId)
+      || null,
     root_pin_id: mergedRootPinId,
     root_age_verified: mergedRootAgeVerified,
     upload_provenance: stage1Pin.upload_provenance || ssrPin.upload_provenance || undefined,

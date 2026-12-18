@@ -9,9 +9,11 @@ import assert from 'node:assert/strict';
 
 import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
 import { formatPin } from '../src/core/pinterest/pin-formatter.mjs';
-import { normalizeSurfaceCandidatePin } from '../src/modules/newborn/surface-normalizers.mjs';
+import {
+  normalizeSurfaceCandidatePin,
+  resolveGuestE1CandidatesZeroCookie
+} from '../src/modules/newborn/surface-normalizers.mjs';
 import { enrichAndScoreCandidates } from '../src/modules/newborn/harvester-hydration.mjs';
-import { resolveGuestE1CandidatesZeroCookie } from '../src/modules/newborn/guest-e1-resolver.mjs';
 import { NewbornCookieRouter } from '../src/modules/newborn/cookie-router.mjs';
 import { getNewbornCookieStatus } from '../src/modules/newborn/settings.mjs';
 import { validateNewbornPreflightSurfaces } from '../src/modules/newborn/preflight-surfaces.mjs';
@@ -24,7 +26,8 @@ import { fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-
 import { computeWorkspaceZoneRoutingMode, normalizePinGraphRules } from '../src/modules/workspaces/settings-helpers.mjs';
 import { sanitizeFolderPinGraphRules } from '../src/modules/keywords/folders-crud-helpers.mjs';
 import { mergeCampaignPinGraphRules } from '../src/modules/related-pins/rule-evaluator.mjs';
-import { upsertCandidateGraphEdges, deduplicateAndSortCandidateEdges } from '../src/modules/related-pins/graph-writer.mjs';
+import { upsertCandidateGraphEdges } from '../src/modules/related-pins/graph-writer.mjs';
+import { deduplicateAndSortCandidateEdges } from '../src/modules/related-pins/graph-writer-normalize.mjs';
 import { parsePinCandidate } from '../scripts/lib/cluster-intel-parser.mjs';
 import { enrichCandidatesWithPinMetrics } from '../scripts/lib/cluster-intel-enrichment.mjs';
 import { evaluateStandaloneSeedDedup, finalizeCrawledSeedStaging } from '../scripts/lib/cluster-intel-staging.mjs';

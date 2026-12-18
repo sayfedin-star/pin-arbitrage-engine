@@ -15,12 +15,11 @@ import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { STANDALONE_TREE_KEY, classifyInterestHierarchy, matchesTaxonomyBranch, buildUnifiedCategoryTrees } from '../src/domain/taxonomy-tree.mjs';
 import { buildCanonicalTaxonomyChain } from '../src/modules/keywords/taxonomy-service.mjs';
-import { getCampaignTaxonomyIntelligence } from '../src/modules/keywords/campaign-taxonomy-service.mjs';
+import { getScopedTaxonomyIntelligence } from '../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import { getKeywordSERPComparison } from '../src/modules/keywords/serp-dossier-service.mjs';
-import { buildDominantCategoryTrees } from '../src/modules/pins/dossier-taxonomy.mjs';
 import { isInterestTaxonomyFresh, setInterestTaxonomyCacheEntry, setInterestTaxonomyCacheBatch } from '../src/modules/keywords/trends-cache.mjs';
-import { clearInterestVolumeCaches, fetchPinterestInterestTaxonomyOutcome } from '../src/modules/keywords/trends-interest.mjs';
-import { collectPriorityTermsForScope, collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
+import { clearInterestVolumeCachesForTest, fetchPinterestInterestTaxonomyOutcome } from '../src/modules/keywords/trends-interest.mjs';
+import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { harvestTaxonomyForScope } from '../scripts/lib/taxonomy-harvester-core.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
@@ -104,9 +103,11 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
       return [];
     });
 
-    const intel = await getCampaignTaxonomyIntelligence(campSql, 12, { workspaceId: 1, surface: 'all' });
+    const intel = await getScopedTaxonomyIntelligence(campSql, { scope: 'campaign', folderId: 12, workspaceId: 1, surface: 'all' });
     assert.deepEqual([intel.telemetry.fresh_count, intel.telemetry.standalone_count], [4, 1]);
-    assert.deepEqual([intel.category_trees[0].category_tree, intel.category_trees[0].pin_count, intel.category_trees[0].velocity_sum], ['Food > Meal Planning > Lunch', 1, null]);
+    assert.equal('category_trees' in intel, false);
+    assert.equal('explorer' in intel, false);
+    assert.equal(intel.tabs.hierarchy_tree.roots[0].name, 'Food');
 
     const app = makeTestApp({ sql: campSql });
     try {
@@ -180,18 +181,7 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
     kw.taxStudioInspectBranch({ path: 'Food > Lunch', name: 'Lunch' });
     assert.deepEqual([kw.taxStudioInspector.active, kw.taxStudioInspector.tree], [true, 'Food > Lunch']);
 
-    // Pin Dossier hierarchical branch dominance + exact 6 DB queries & 13 locked keys
-    const domTrees = buildDominantCategoryTrees({
-      visualAnnotations: ['Wrap Recipes', 'Chicken Wraps', 'Solo Idea', 'Ghost Tag'],
-      taxonomyCacheRows: [
-        { filter_key: 'wrap-recipes', payload: { mapped: true, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Wrap Recipes'], internal_search_count: 120000 } },
-        { filter_key: 'chicken-wraps', payload: { mapped: true, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Chicken Wraps'], internal_search_count: 95000 } },
-        { filter_key: 'solo-idea', payload: { mapped: true, seo_breadcrumbs: ['Solo Idea'], internal_search_count: 500000 } },
-        { filter_key: 'ghost-tag', payload: { mapped: false, seo_breadcrumbs: ['Ghost', 'Branch'], internal_search_count: 999999 } }
-      ]
-    });
-    assert.deepEqual([domTrees.length, domTrees[0].path_text, domTrees[0].hit_count, domTrees[0].max_search_volume], [1, 'Food > Meal Planning > Lunch', 2, 120000]);
-
+    // Pin Dossier exact 6 DB queries & 13 locked keys (legacy dominant_category_trees purged)
     const pinSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return TWO_WS;
       if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
@@ -214,7 +204,8 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
       const rPin = await pinApp.inject({ method: 'GET', url: '/api/pins/900000005555', headers: H(1) });
       assert.equal(rPin.statusCode, 200);
       assert.deepEqual(Object.keys(rPin.json()).sort(), LOCKED_DOSSIER_KEYS);
-      assert.equal(rPin.json().seo.dominant_category_trees[0].path_text, 'Food > Meal Planning > Lunch');
+      assert.equal('dominant_category_trees' in rPin.json().seo, false);
+      assert.equal(rPin.json().seo.pin_category_rows.length, 2);
       assert.equal(pinSql.calls.filter((c) => !/FROM workspaces w/i.test(c.sql)).length, 6);
     } finally { await pinApp.close(); }
   });
@@ -222,18 +213,25 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
 
 describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning, Sharding & DB Lifecycle', () => {
   it('enforces pre-LIMIT freshness SQL, PG16 HOT updates, strict anti-poisoning, graduated unmapped jitter, disjoint shards & Phase-2 DB disconnect', async () => {
-    clearInterestVolumeCaches();
+    clearInterestVolumeCachesForTest();
 
     // 1. Pre-LIMIT SQL freshness join (terms #1501+ not starved) + scheduled minAnnotationPins
-    const preLimitSql = createMockSql((q) => (/FROM grouped_tags gt/i.test(q) ? [{ slug: 'deep-term-1501', term: 'Deep Term 1501', pin_count: 2, velocity_sum: 10, max_saves: 100 }] : []));
-    const plRes = await collectPriorityTermsForScope(
-      preLimitSql, { kind: 'campaign', workspaceId: 1, folderId: 12, refreshDays: 7, unmappedRetryDays: 30, minAnnotationPins: 2 },
-      { forceRefresh: false, limit: 1500, mode: 'scheduled_due' }
-    );
+    const preLimitSql = createMockSql((q) => {
+      if (/FROM keyword_folders kf/i.test(q)) {
+        return [{ id: 12, folder_id: 12, workspace_id: 1, name: 'PL', metadata: {}, ws_targets: { taxonomy_refresh_days: 7, taxonomy_unmapped_retry_days: 30, taxonomy_min_annotation_pins: 2 } }];
+      }
+      if (/FROM grouped_tags gt/i.test(q)) {
+        return [{ slug: 'deep-term-1501', term: 'Deep Term 1501', pin_count: 2, velocity_sum: 10, max_saves: 100 }];
+      }
+      return [];
+    });
+    const plRes = await collectShardedGlobalDueTerms(preLimitSql, {
+      mode: 'campaign_sync', workspaceId: 1, folderId: 12, triggerSource: 'fanout', forceRefresh: false, maxTerms: 1500
+    });
     const annQ = preLimitSql.calls.find((c) => /FROM grouped_tags gt/i.test(c.sql));
     assert.ok(annQ && annQ.sql.includes('LEFT JOIN trends_cache tc') && annQ.sql.indexOf('tc.filter_key IS NULL') < annQ.sql.lastIndexOf('LIMIT'));
     assert.ok(annQ.sql.includes('HAVING COUNT(DISTINCT pin_id) >='));
-    assert.deepEqual(plRes.due.map((d) => d.slug), ['deep-term-1501']);
+    assert.deepEqual(plRes.shardDue.map((d) => d.slug), ['deep-term-1501']);
 
     // 2. PG16 HOT-update SQL check on single & batch writes
     const hotSql = createMockSql(() => []);

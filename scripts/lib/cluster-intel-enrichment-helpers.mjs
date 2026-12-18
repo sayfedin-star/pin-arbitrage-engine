@@ -7,6 +7,7 @@
 
 import { fetchPinFromPinResource } from '../../src/core/pinterest/index.mjs';
 import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
+import { deriveIsLinkless } from '../../src/domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../src/domain/pin-intelligence-titles.mjs';
 import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
@@ -161,12 +162,7 @@ export function buildEnrichedCandidateRecords({
   const cleanDomain = normalizeExternalDomain(sourceObj?.clean_domain || sourceObj?.domain || candidate.domain || '', {
     fallbackUrl: destinationUrl
   }) || '';
-  const isLinkless = Boolean(
-    !cleanDomain && (
-      !destinationUrl ||
-      /^https?:\/\/(?:[a-z0-9-]+\.)*(?:pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it)(?:\/|$)/i.test(destinationUrl)
-    )
-  );
+  const isLinkless = deriveIsLinkless({ domain: cleanDomain, destination_url: destinationUrl });
   const isStage1Verified = Boolean(pinResourceChecked || sourceObj?.pin_resource_checked === true);
   const anns = (Array.isArray(sourceObj?.visual_annotations)
     ? sourceObj.visual_annotations

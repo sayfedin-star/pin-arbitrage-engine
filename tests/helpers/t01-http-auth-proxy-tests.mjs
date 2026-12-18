@@ -6,7 +6,6 @@
 
 import assert from 'node:assert/strict';
 import {
-  verifyApiAuthentication,
   redactSecrets,
   getCorsHeaders,
   normalizePath,
@@ -14,9 +13,10 @@ import {
   clampLimit,
   buildCanonicalCacheKey,
   resolveRuntimeEnvMode,
-  tripPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker
+  tripPinterestCircuitBreaker
 } from '../../src/http/security-and-response.mjs';
+import { inspectAuthConfig } from '../../src/http/auth-gate.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
 import { appendVaryHeader } from '../../src/http/compression.mjs';
 import { createFastifyApp } from '../../src/server.mjs';
 import {
@@ -27,80 +27,37 @@ import {
 } from './mock-harness.mjs';
 
 export async function runFailClosedAuthAndRedactionTests(t) {
-  const mkReq = (key = '', url = '/api/workspaces') => ({
-    headers: key ? { 'x-api-key': key } : {},
-    url
-  });
-
-  assert.equal(
-    verifyApiAuthentication(mkReq(TEST_API_KEY), { API_SECRET_KEY: TEST_API_KEY, NODE_ENV: 'production' }).authorized,
-    true
-  );
-  assert.equal(
-    verifyApiAuthentication(mkReq('wrong-key'), { API_SECRET_KEY: TEST_API_KEY, NODE_ENV: 'production' }).authorized,
-    false
-  );
-
-  // Zero-downtime API_SECRET_KEY_PREV rotation
   const prevKey = 'pae-prev-rotated-secret-key-987654';
-  assert.equal(
-    verifyApiAuthentication(mkReq(prevKey), {
-      API_SECRET_KEY: TEST_API_KEY,
-      API_SECRET_KEY_PREV: prevKey,
-      NODE_ENV: 'production'
-    }).authorized,
-    true
-  );
-  assert.equal(
-    verifyApiAuthentication(mkReq('not-current-or-prev'), {
-      API_SECRET_KEY: TEST_API_KEY,
-      API_SECRET_KEY_PREV: prevKey,
-      NODE_ENV: 'production'
-    }).authorized,
-    false
-  );
-
-  // ?api_key= and ?key= query params are unconditionally rejected with 401
-  const queryApiKeyAuth = verifyApiAuthentication(
-    mkReq('', `/api/workspaces?api_key=${encodeURIComponent(TEST_API_KEY)}`),
-    { API_SECRET_KEY: TEST_API_KEY, NODE_ENV: 'production' }
-  );
-  assert.equal(queryApiKeyAuth.authorized, false);
-  assert.equal(queryApiKeyAuth.status, 401);
-
-  const queryShortKeyAuth = verifyApiAuthentication(
-    mkReq('', `/api/workspaces?key=${encodeURIComponent(TEST_API_KEY)}`),
-    { API_SECRET_KEY: TEST_API_KEY, NODE_ENV: 'production' }
-  );
-  assert.equal(queryShortKeyAuth.authorized, false);
-  assert.equal(queryShortKeyAuth.status, 401);
-
-  // Unset NODE_ENV & ENVIRONMENT MUST fail closed (503 AUTH_MISCONFIGURED)
-  const unsetAuth = verifyApiAuthentication(mkReq(''), { NODE_ENV: '', ENVIRONMENT: '' });
-  assert.equal(unsetAuth.authorized, false);
-  assert.equal(unsetAuth.status, 503);
-  assert.equal(unsetAuth.payload.error, 'AUTH_MISCONFIGURED');
-
-  // Prod misconfig when API_SECRET_KEY === SHIELD_PIN -> 503 AUTH_MISCONFIGURED
-  const sameSecretAndPin = verifyApiAuthentication(mkReq(TEST_SHIELD_PIN), {
+  assert.equal(inspectAuthConfig({ API_SECRET_KEY: TEST_API_KEY, NODE_ENV: 'production' }).misconfigured, false);
+  assert.equal(inspectAuthConfig({ API_SECRET_KEY: TEST_API_KEY, API_SECRET_KEY_PREV: prevKey, NODE_ENV: 'production' }).prevApiKey, prevKey);
+  assert.equal(inspectAuthConfig({ NODE_ENV: '', ENVIRONMENT: '' }).misconfigured, true);
+  assert.equal(inspectAuthConfig({
     API_SECRET_KEY: TEST_SHIELD_PIN,
     SHIELD_PIN: TEST_SHIELD_PIN,
     NODE_ENV: 'production',
     ENVIRONMENT: 'production'
-  });
-  assert.equal(sameSecretAndPin.authorized, false);
-  assert.equal(sameSecretAndPin.status, 503);
-  assert.equal(sameSecretAndPin.payload.error, 'AUTH_MISCONFIGURED');
+  }).misconfigured, true);
+  assert.equal(inspectAuthConfig({ ENVIRONMENT: 'development', NODE_ENV: 'production' }).misconfigured, true);
+  assert.equal(inspectAuthConfig({ ENVIRONMENT: 'production', NODE_ENV: 'development' }).misconfigured, true);
 
-  // Strict production precedence: ENVIRONMENT=development can NEVER override NODE_ENV=production (or vice versa)
-  const mixed1 = verifyApiAuthentication(mkReq(''), { ENVIRONMENT: 'development', NODE_ENV: 'production' });
-  const mixed2 = verifyApiAuthentication(mkReq(''), { ENVIRONMENT: 'production', NODE_ENV: 'development' });
-  assert.equal(mixed1.authorized, false);
-  assert.equal(mixed1.status, 503);
-  assert.equal(mixed1.payload.error, 'AUTH_MISCONFIGURED');
-  assert.equal(mixed2.authorized, false);
-  assert.equal(mixed2.status, 503);
-  assert.equal(mixed2.payload.error, 'AUTH_MISCONFIGURED');
+  const authCheckApp = createFastifyApp({
+    NODE_ENV: 'production',
+    ENVIRONMENT: 'production',
+    API_SECRET_KEY: TEST_API_KEY,
+    API_SECRET_KEY_PREV: prevKey,
+    SHIELD_PIN: TEST_SHIELD_PIN,
+    DATABASE_URL: ''
+  });
+  try {
+    assert.equal((await authCheckApp.inject({ method: 'GET', url: '/api/workspaces', headers: { 'x-api-key': TEST_API_KEY } })).statusCode, 200);
+    assert.equal((await authCheckApp.inject({ method: 'GET', url: '/api/workspaces', headers: { 'x-api-key': 'wrong-key' } })).statusCode, 401);
+    assert.equal((await authCheckApp.inject({ method: 'GET', url: '/api/workspaces', headers: { 'x-api-key': prevKey } })).statusCode, 200);
+    assert.equal((await authCheckApp.inject({ method: 'GET', url: '/api/workspaces', headers: { 'x-api-key': 'not-current-or-prev' } })).statusCode, 401);
+    assert.equal((await authCheckApp.inject({ method: 'GET', url: `/api/workspaces?api_key=${encodeURIComponent(TEST_API_KEY)}` })).statusCode, 401);
+    assert.equal((await authCheckApp.inject({ method: 'GET', url: `/api/workspaces?key=${encodeURIComponent(TEST_API_KEY)}` })).statusCode, 401);
+  } finally {
+    await authCheckApp.close();
+  }
 
   // Redaction catches Postgres DSNs, _pinterest_sess, ibk_* keys, base64 Bearer, cookie_encryption_key, x-api-key
   const redacted = redactSecrets(
@@ -248,7 +205,7 @@ export async function runFailClosedAuthAndRedactionTests(t) {
 }
 
 export async function runOutboundProxyCbGateTests(t) {
-  resetPinterestCircuitBreaker();
+  resetPinterestCircuitBreakerForTest();
   const mockSql = createMockSql((q) => {
     if (q.includes('FROM competitor_boards cb')) {
       return [{ board_id: '123456', competitor_id: 11, username: 'testuser' }];
@@ -271,20 +228,19 @@ export async function runOutboundProxyCbGateTests(t) {
     SQL_CLIENT: mockSql
   });
   t.after(async () => {
-    resetPinterestCircuitBreaker();
+    resetPinterestCircuitBreakerForTest();
     await app.close();
   });
 
-  const sevenProxyGets = [
+  const liveProxyGets = [
     '/api/boards/123456/sections',
     '/api/creators/testuser/latest-pins',
     '/api/keywords/trends?term=pasta',
-    '/api/keywords/trends/popular-pins?term=pasta',
     '/api/keywords/related-interests?term=pasta',
     '/api/keywords/typeahead?q=pasta',
     '/api/newborn/idea-intelligence?q=pasta'
   ];
-  for (const url of sevenProxyGets) {
+  for (const url of liveProxyGets) {
     const r = await app.inject({ method: 'GET', url });
     assert.equal(r.statusCode, 401, `Unauthenticated GET ${url} must return 401`);
   }
@@ -292,7 +248,7 @@ export async function runOutboundProxyCbGateTests(t) {
   await tripPinterestCircuitBreaker({}, 'Test CB Open', 60, 'www');
   await tripPinterestCircuitBreaker({}, 'Test CB Open Pidgets', 60, 'pidgets');
   await tripPinterestCircuitBreaker({}, 'Test CB Open Trends', 60, 'trends');
-  for (const url of sevenProxyGets) {
+  for (const url of liveProxyGets) {
     const r = await app.inject({
       method: 'GET',
       url,
@@ -301,10 +257,14 @@ export async function runOutboundProxyCbGateTests(t) {
     assert.equal(r.statusCode, 429, `Tripped Pinterest CB must block GET ${url} with 429`);
     assert.equal(r.headers['x-circuit-breaker'], 'OPEN');
   }
-  resetPinterestCircuitBreaker();
+  resetPinterestCircuitBreakerForTest();
 
   // Retired proxy endpoints return 404 when authenticated
-  for (const retiredUrl of ['/api/discovery/typeahead?q=pasta', '/api/workflow/runs']) {
+  for (const retiredUrl of [
+    '/api/discovery/typeahead?q=pasta',
+    '/api/workflow/runs',
+    '/api/keywords/trends/popular-pins?term=pasta'
+  ]) {
     const r = await app.inject({
       method: 'GET',
       url: retiredUrl,

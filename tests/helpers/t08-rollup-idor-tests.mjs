@@ -8,16 +8,14 @@
 
 import assert from 'node:assert/strict';
 
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../src/modules/domains/domain-constants.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../src/domain/pin-intelligence-domain.mjs';
+import { buildDomainAggregationCtes } from '../../src/modules/domains/rollup-sql-builders.mjs';
 import {
-  buildDomainAggregationCtes,
-  listDomainsIntelligence,
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
 } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { execComposedSql } from '../../src/modules/domains/rollup-workspace-scope.mjs';
 import { getDomainDeepDossier } from '../../src/modules/domains/dossier-blueprint-service.mjs';
-import { queryAllowedDomainSet } from '../../src/routes/domains.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
 export const EXTERNAL_DOMAINS_MUST_STAY_VISIBLE = [
@@ -105,7 +103,6 @@ export async function runFastLeaderboardAndIdorTests() {
     global_top10_slots: 48,
     top5_global_slots: 30,
     baby_giants_count: 0,
-    multi_account_domains_count: 8,
     global_avg_multiplier: 2.5
   }));
 
@@ -127,7 +124,7 @@ export async function runFastLeaderboardAndIdorTests() {
     'allowedDomains must canonicalize organic vault and strip www.'
   );
 
-  const fallbackList = await listDomainsIntelligence(createMockSql(() => rows), { limit: 25 });
+  const fallbackList = await listDomainsIntelligenceFast(createMockSql(() => rows), { limit: 25, allowBackgroundRefresh: false });
   assert.equal(fallbackList.domains.length, EXTERNAL_DOMAINS_MUST_STAY_VISIBLE.length);
 
   // WS1=200 vs WS2=404 IDOR checks on /api/domains/dossier & /api/domains?keyword_id=55
@@ -153,30 +150,6 @@ export async function runFastLeaderboardAndIdorTests() {
     }
     return [];
   });
-
-  const ws1Allowed = await queryAllowedDomainSet(ws1OnlyDomainSql, 1);
-  const ws2Allowed = await queryAllowedDomainSet(ws1OnlyDomainSql, 2);
-  assert.equal(ws1Allowed.has('ws1-serp-blog.com'), true);
-  assert.equal(ws2Allowed.has('ws1-serp-blog.com'), false);
-
-  // queryAllowedDomainSet covers workspace_newborn_pins + workspace_creator_tracked_pins and never queries newborn_candidates
-  const overlayDomainSql = createMockSql((q, vals) => {
-    if (q.includes('FROM workspace_newborn_pins wnp') && vals.includes(2)) {
-      return [{ dom: 'newborn-find.com' }];
-    }
-    if (q.includes('FROM workspace_creator_tracked_pins wctp') && vals.includes(2)) {
-      return [{ dom: 'creator-tracked.etsy.com' }];
-    }
-    return [];
-  });
-  const ws2OverlayAllowed = await queryAllowedDomainSet(overlayDomainSql, 2);
-  assert.equal(ws2OverlayAllowed.has('newborn-find.com'), true);
-  assert.equal(ws2OverlayAllowed.has('creator-tracked.etsy.com'), true);
-  assert.equal(
-    overlayDomainSql.calls.some((c) => /\bnewborn_candidates\b/i.test(c.sql)),
-    false,
-    'queryAllowedDomainSet must NEVER reference dropped newborn_candidates'
-  );
 
   const domApp = makeTestApp({ sql: ws1OnlyDomainSql });
   try {
@@ -291,7 +264,7 @@ export async function runFastLeaderboardAndIdorTests() {
   // Workspace-scoped getDomainDeepDossier master query uses workspace_newborn_pins + workspace_creator_tracked_pins (0 newborn_candidates)
   const wsMasterSql = createMockSql(() => []);
   await getDomainDeepDossier(wsMasterSql, 'ws1-serp-blog.com', { workspaceId: 2, fastPath: true });
-  const umpCall = wsMasterSql.calls.find((c) => c.sql.includes('WITH ws_pin_scope AS'));
+  const umpCall = wsMasterSql.calls.find((c) => /WITH\s+ws_pin_scope\s+AS/i.test(c.sql));
   assert.ok(umpCall, 'Must query universal_master_pins when folderId/keywordId are null');
   assert.ok(umpCall.sql.includes('FROM workspace_newborn_pins wnp'), 'Must scope via workspace_newborn_pins');
   assert.ok(umpCall.sql.includes('FROM workspace_creator_tracked_pins wctp'), 'Must scope via workspace_creator_tracked_pins');
@@ -301,20 +274,20 @@ export async function runFastLeaderboardAndIdorTests() {
 
 export async function runIgnoredPinsScopingTests() {
   const folderScopedSql = createMockSql(() => []);
-  await listDomainsIntelligence(folderScopedSql, { workspaceId: 2, folderId: 7, limit: 25 });
+  await listDomainsIntelligenceFast(folderScopedSql, { workspaceId: 2, folderId: 7, limit: 25, allowBackgroundRefresh: false });
   const folderAggCall = folderScopedSql.calls.find(
-    (c) => c.sql.includes('FROM keyword_serp_positions ksp') && c.sql.includes('campaign_tracked_pins ctp')
+    (c) => (c.sql.includes('FROM keyword_serp_positions ksp') || c.sql.includes('JOIN keyword_serp_positions ksp')) && c.sql.includes('campaign_tracked_pins ctp')
   );
   assert.ok(folderAggCall, 'Folder-scoped listDomainsIntelligence must execute scoped_pins aggregation query');
   assert.ok(
-    folderAggCall.sql.includes('kip.workspace_id = ksp.workspace_id') &&
+    (folderAggCall.sql.includes('kip.workspace_id = ksp.workspace_id') || /kip\.workspace_id\s*=\s*\$\d+/.test(folderAggCall.sql)) &&
     folderAggCall.sql.includes('ksp.workspace_id =') &&
     folderAggCall.values.includes(2),
-    'Folder-scoped listDomainsIntelligence must scope keyword_ignored_pins via kip.workspace_id = ksp.workspace_id for workspaceId=2'
+    'Folder-scoped listDomainsIntelligence must scope keyword_ignored_pins by workspaceId=2'
   );
 
   const unfilteredSql = createMockSql(() => []);
-  await listDomainsIntelligence(unfilteredSql, { workspaceId: 2, folderId: null, limit: 25 });
+  await listDomainsIntelligenceFast(unfilteredSql, { workspaceId: 2, folderId: null, limit: 25, allowBackgroundRefresh: false });
   const unfilteredAggCall = unfilteredSql.calls.find(
     (c) => c.sql.includes('FROM keyword_serp_positions ksp') && c.sql.includes('JOIN universal_master_pins ump')
   );

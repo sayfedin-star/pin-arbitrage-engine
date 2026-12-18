@@ -2,27 +2,18 @@
  * src/modules/domains/enrichment-scope-sql.mjs
  *
  * Workspace-scoped external domain discovery CTE (`buildWorkspaceExternalDomainsCteSql`),
- * unified 6-branch workspace pin-domain ownership predicate, and `domain_facts` eligibility CTE
- * (`< 280 LOC`, batch runners extracted to `./enrichment-batch-runner.mjs`).
+ * unified workspace pin-domain ownership queries, and `domain_facts` eligibility CTE
+ * (`< 230 LOC`, scoped CTE helpers extracted to `./enrichment-due-sql.mjs`).
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
-import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mjs';
 import {
-  LIVE_MASTER_PIN_PREDICATE_SQL,
-  liveMasterPinPredicateSql
-} from '../../lib/live-pin-sql.mjs';
-import {
-  canonicalExternalDomainSqlExpr,
-  eligibleExternalDomainWhereSql,
+  normalizeExternalDomain,
   canonicalExternalDomainSql,
   eligibleExternalDomainSql
-} from './domain-constants.mjs';
-import {
-  sqlFrag,
-  buildNotDismissedInFolderFrag
-} from './rollup-workspace-scope.mjs';
+} from '../../domain/pin-intelligence-domain.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { sqlFrag } from './rollup-workspace-scope.mjs';
 import {
   runDomainCandidateBatch,
   runNextUncheckedDomainBatchCore
@@ -31,24 +22,17 @@ import {
   buildWorkspaceAdmittedPinsCtesSql,
   buildWorkspaceOwnedExternalDomainsUnionSql
 } from './workspace-domain-pins-sql.mjs';
+import {
+  buildUnrolledDomainPinExistsSql,
+  buildFolderExternalDomainsCteSql,
+  buildWsExternalDomainsCteSql,
+  buildGlobalExternalDomainsCteSql
+} from './enrichment-due-sql.mjs';
 
 export { runDomainCandidateBatch };
 
 export const DOMAIN_RETRY_COOLDOWN_MINUTES = 1440;
 export const DOMAIN_RETRY_COOLDOWN_MS = DOMAIN_RETRY_COOLDOWN_MINUTES * 60 * 1000;
-
-const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
-const UMP_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ump.clean_domain')]);
-const FPD_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('fpd.domain')]);
-const WW_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ww.entity_key')]);
-const buildFastDomainFrag = (colExpr, canonFrag) => {
-  const col = sqlFrag([colExpr]);
-  return sqlFrag`CASE WHEN ${col} IS NOT NULL AND ${col} <> '' AND LEFT(${col}, 4) <> 'www.' AND ${col} ~ '^[a-z0-9][a-z0-9.-]*[a-z0-9]$' THEN ${col}::text ELSE ${canonFrag} END`;
-};
-const FAST_UMP_DOMAIN_FRAG = buildFastDomainFrag('ump.clean_domain', UMP_CANON_DOMAIN_FRAG);
-const FAST_FPD_DOMAIN_FRAG = buildFastDomainFrag('fpd.domain', FPD_CANON_DOMAIN_FRAG);
-const FAST_WW_DOMAIN_FRAG = buildFastDomainFrag('ww.entity_key', WW_CANON_DOMAIN_FRAG);
-const ELIGIBLE_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('domain')]);
 
 function withDomainShardMod(dueFrag, workerIndex = 0, workerTotal = 1) {
   const wTotal = Math.max(1, Number(workerTotal) || 1);
@@ -94,66 +78,9 @@ export function buildAdsDueWhereFrag({ forceRefresh = false, workerIndex = 0, wo
   )`, workerIndex, workerTotal);
 }
 
-const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
-
-function buildUnrolledDomainPinExistsSql(sql, wid) {
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const canonFpdSql = canonicalExternalDomainSql(sql, 'fpd.domain');
-  const canonWwSql = canonicalExternalDomainSql(sql, 'ww.entity_key');
-  return sql`
-    EXISTS (
-      SELECT 1 FROM folder_pinned_domains fpd
-      WHERE fpd.workspace_id = ${wid} AND fpd.domain IS NOT NULL AND (${canonFpdSql}) = u.domain
-    )
-    OR EXISTS (
-      SELECT 1 FROM workspace_watchlist ww
-      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL AND (${canonWwSql}) = u.domain
-    )
-    OR EXISTS (
-      SELECT 1
-      FROM universal_master_pins ump
-      WHERE ump.clean_domain IN (u.domain, 'www.' || u.domain)
-        AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-        AND COALESCE(ump.is_linkless, FALSE) = FALSE
-        AND ${livePinSql}
-        AND ump.deleted_at IS NULL
-        AND (
-          EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${wid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = ump.pin_id)
-          OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.pin_id = ump.pin_id AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE)
-          OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
-          OR EXISTS (
-            SELECT 1 FROM keyword_serp_positions ksp
-            WHERE ksp.pin_id = ump.pin_id AND ksp.workspace_id = ${wid}
-              AND (
-                EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id AND wk.is_active = TRUE)
-                OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = ksp.keyword_id)
-              )
-              AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-          )
-          OR EXISTS (
-            SELECT 1 FROM workspace_creator_tracked_pins wctp
-            WHERE wctp.pin_id = ump.pin_id AND wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
-              AND (
-                EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = wctp.competitor_id AND fci.is_active = TRUE)
-                OR EXISTS (
-                  SELECT 1 FROM workspace_watchlist ww_c
-                  JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_c.entity_key)
-                  WHERE ww_c.workspace_id = ${wid} AND ww_c.entity_type = 'creator' AND cp.id = wctp.competitor_id
-                    AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404')
-                    AND cp.deleted_at IS NULL
-                )
-              )
-          )
-        )
-    )`;
-}
-
 /**
  * Single batched membership query returning the Set of normalized candidate domains that
  * currently resolve to a 200 OK Domain Dossier in `workspaceId`.
- * Primary path: pure Index-Only lookup against `domain_intelligence_rollup (workspace_id, domain)`
- * unioned with `folder_pinned_domains` and `workspace_watchlist (entity_type = 'domain')`.
- * Fallback path: indexed `idx_ump_clean_domain` pin-level probes ONLY for unrolled candidates (<4ms, 0 JIT).
  */
 export async function queryDomainsWithDossierSet(sql, workspaceId, candidateDomains = []) {
   const wid = parseStrictPositiveInt(workspaceId);
@@ -217,120 +144,9 @@ export async function queryDomainsWithDossierSet(sql, workspaceId, candidateDoma
 export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folderId = null } = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
   const fid = parseStrictPositiveInt(folderId);
-  if (fid !== null) {
-    const wnpNotDismissed = buildNotDismissedInFolderFrag(fid, 'wnp');
-    return sqlFrag`
-      WITH folder_pin_universe AS MATERIALIZED (
-        SELECT ksp.pin_id, GREATEST(1, 51 - COALESCE(LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0)), ksp.last_known_rank, ksp.last_known_guest_rank, 50))::bigint AS vis
-        FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id
-        JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
-        WHERE kfi.folder_id = ${fid} AND kfi.is_active = TRUE AND (${wid}::int IS NULL OR (kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid}))
-          AND (NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip0 WHERE kip0.workspace_id = ksp.workspace_id)
-            OR NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id))
-        UNION ALL SELECT ctp.pin_id, 1::bigint AS vis FROM campaign_tracked_pins ctp WHERE ctp.folder_id = ${fid} AND ctp.is_active = TRUE AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
-        UNION ALL SELECT wnp.pin_id, 1::bigint AS vis FROM workspace_newborn_pins wnp WHERE wnp.folder_id = ${fid} AND wnp.stage <> 'discarded' AND ${wnpNotDismissed} AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
-        UNION ALL SELECT wctp.pin_id, 1::bigint AS vis FROM workspace_creator_tracked_pins wctp JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-          WHERE wctp.source_folder_id = ${fid} AND wctp.is_active = TRUE AND (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
-            AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404') AND cp.deleted_at IS NULL AND ${WCTP_WATCHLIST_GUARD_FRAG}
-        UNION ALL SELECT ww.entity_key AS pin_id, 1::bigint AS vis FROM workspace_watchlist ww LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-          WHERE ww.added_from_folder_id = ${fid} AND ww.entity_type = 'pin' AND ww.is_paused = FALSE AND (${wid}::int IS NULL OR ww.workspace_id = ${wid}) AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-      ),
-      folder_all_domains AS (
-        SELECT (${FAST_UMP_DOMAIN_FRAG}) AS domain, SUM(fpu.vis)::bigint AS visibility_score, SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
-        FROM folder_pin_universe fpu JOIN universal_master_pins ump ON ump.pin_id = fpu.pin_id
-        WHERE ${LIVE_UMP_FRAG} AND ump.deleted_at IS NULL AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' GROUP BY 1
-        UNION ALL SELECT (${FAST_FPD_DOMAIN_FRAG}) AS domain, 1::bigint, 0::bigint FROM folder_pinned_domains fpd
-          WHERE fpd.folder_id = ${fid} AND (${wid}::int IS NULL OR fpd.workspace_id = ${wid}) AND fpd.domain IS NOT NULL
-        UNION ALL SELECT (${FAST_WW_DOMAIN_FRAG}) AS domain, 1::bigint, 0::bigint FROM workspace_watchlist ww LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-          WHERE ww.added_from_folder_id = ${fid} AND ww.entity_type = 'domain' AND ww.is_paused = FALSE AND ww.entity_key IS NOT NULL AND (${wid}::int IS NULL OR ww.workspace_id = ${wid}) AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-      ),
-      scoped_external_domains AS MATERIALIZED (
-        SELECT domain, MAX(visibility_score)::bigint AS visibility_score, MAX(total_saves)::bigint AS total_saves
-        FROM folder_all_domains WHERE ${ELIGIBLE_DOMAIN_FRAG} GROUP BY domain
-      )`;
-  }
-  if (wid !== null) {
-    return sqlFrag`
-      WITH ws_pin_universe AS MATERIALIZED (
-        SELECT ksp.pin_id, GREATEST(1, 51 - COALESCE(LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0)), ksp.last_known_rank, ksp.last_known_guest_rank, 50))::bigint AS vis
-        FROM keyword_serp_positions ksp
-        WHERE ksp.workspace_id = ${wid}
-          AND (EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id AND wk.is_active = TRUE)
-            OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${wid} AND kfi.is_active = TRUE))
-          AND (NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip0 WHERE kip0.workspace_id = ${wid})
-            OR NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id))
-        UNION ALL SELECT ctp.pin_id, 1::bigint AS vis FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
-        UNION ALL SELECT wnp.pin_id, 1::bigint AS vis FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded'
-        UNION ALL SELECT wctp.pin_id, 1::bigint AS vis FROM workspace_creator_tracked_pins wctp JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-          WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
-            AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404') AND cp.deleted_at IS NULL AND ${WCTP_WATCHLIST_GUARD_FRAG}
-        UNION ALL SELECT ww.entity_key AS pin_id, 1::bigint AS vis FROM workspace_watchlist ww LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.is_paused = FALSE AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-      ),
-      ws_pin_domains AS MATERIALIZED (
-        SELECT (${FAST_UMP_DOMAIN_FRAG}) AS domain, SUM(wpu.vis)::bigint AS visibility_score, SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
-        FROM ws_pin_universe wpu JOIN universal_master_pins ump ON ump.pin_id = wpu.pin_id
-        WHERE ${LIVE_UMP_FRAG} AND ump.deleted_at IS NULL AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' GROUP BY 1
-      ),
-      ws_all_domains AS (
-        SELECT domain, visibility_score, total_saves FROM ws_pin_domains
-        UNION ALL SELECT (${FAST_FPD_DOMAIN_FRAG}) AS domain, 1::bigint, 0::bigint FROM folder_pinned_domains fpd WHERE fpd.workspace_id = ${wid} AND fpd.domain IS NOT NULL
-        UNION ALL SELECT (${FAST_WW_DOMAIN_FRAG}) AS domain, 1::bigint, 0::bigint FROM workspace_watchlist ww LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.is_paused = FALSE AND ww.entity_key IS NOT NULL AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-      ),
-      scoped_external_domains AS MATERIALIZED (
-        SELECT domain, MAX(visibility_score)::bigint AS visibility_score, MAX(total_saves)::bigint AS total_saves
-        FROM ws_all_domains WHERE ${ELIGIBLE_DOMAIN_FRAG} GROUP BY domain
-      )`;
-  }
-
-  return sqlFrag`
-    WITH global_pin_vis AS (
-      SELECT ksp.pin_id,
-             MAX(GREATEST(1, 51 - COALESCE(LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0)), ksp.last_known_rank, ksp.last_known_guest_rank, 50)))::bigint AS pin_visibility
-      FROM keyword_serp_positions ksp
-      GROUP BY ksp.pin_id
-    ),
-    global_candidates AS (
-      SELECT ${UMP_CANON_DOMAIN_FRAG} AS domain,
-             SUM(COALESCE(gpv.pin_visibility, 1))::bigint AS visibility_score,
-             SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
-      FROM universal_master_pins ump
-      LEFT JOIN global_pin_vis gpv ON gpv.pin_id = ump.pin_id
-      WHERE ${LIVE_UMP_FRAG} AND ump.deleted_at IS NULL AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-        AND (
-          EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.pin_id = ump.pin_id)
-          OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
-          OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
-          OR EXISTS (
-            SELECT 1 FROM workspace_creator_tracked_pins wctp JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-            WHERE wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE
-              AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404') AND cp.deleted_at IS NULL AND ${WCTP_WATCHLIST_GUARD_FRAG}
-          )
-          OR EXISTS (
-            SELECT 1 FROM workspace_watchlist ww
-            LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-            WHERE ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id AND ww.is_paused = FALSE
-              AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-          )
-        )
-      GROUP BY 1
-      UNION ALL
-      SELECT ${FPD_CANON_DOMAIN_FRAG} AS domain, 1::bigint, 0::bigint
-      FROM folder_pinned_domains fpd WHERE fpd.domain IS NOT NULL
-      UNION ALL
-      SELECT ${WW_CANON_DOMAIN_FRAG} AS domain, 1::bigint, 0::bigint
-      FROM workspace_watchlist ww
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      WHERE ww.entity_type = 'domain' AND ww.is_paused = FALSE AND ww.entity_key IS NOT NULL
-        AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-    ),
-    scoped_external_domains AS (
-      SELECT domain, SUM(visibility_score)::bigint AS visibility_score, SUM(total_saves)::bigint AS total_saves
-      FROM global_candidates
-      WHERE ${ELIGIBLE_DOMAIN_FRAG}
-      GROUP BY domain
-    )`;
+  if (fid !== null) return buildFolderExternalDomainsCteSql(fid, wid);
+  if (wid !== null) return buildWsExternalDomainsCteSql(wid);
+  return buildGlobalExternalDomainsCteSql();
 }
 
 /**

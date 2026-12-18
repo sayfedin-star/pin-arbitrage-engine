@@ -1,6 +1,8 @@
 /**
- * Campaign Folders Client Mixin — 3-Switch Room 5 Settings & Smart Bulk Pruning (< 420 LOC)
+ * Campaign Folders Client Mixin — 3-Switch Room 5 Settings (< 400 LOC)
  */
+import { getFoldersClientPruneMembers } from './folders-client-prune.mjs';
+
 export function getFoldersClientSettingsMembers() {
   return `
         settingsLoading: false,
@@ -29,18 +31,6 @@ export function getFoldersClientSettingsMembers() {
         serpTopNInherited: true,
         pinGraphInherited: true,
         _savedSettingsSnapshot: '',
-        pruningLoading: false,
-        prunePreviewResult: null,
-        pruneForm: {
-          scope: 'displaced',
-          min_pin_age_days: 30,
-          min_folder_age_days: '',
-          max_saves: 5,
-          max_repins: '',
-          max_daily_velocity: 0,
-          skip_rising_velocity: true,
-          keyword_ids: []
-        },
 
         _normalizePinGraphRules(raw, fallback) {
           const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
@@ -75,7 +65,7 @@ export function getFoldersClientSettingsMembers() {
 
         _applyWorkspaceSettingsDefaults(ws) {
           if (!ws || typeof ws !== 'object') return;
-          const wsTopN = Math.min(100, Math.max(5, Number(ws.default_serp_top_n || 25)));
+          const wsTopN = Math.min(50, Math.max(5, Number(ws.default_serp_top_n || 25)));
           const validCadences = [0, 7, 10, 14, 30];
           const rawCadence = ws.default_newborn_cadence_days;
           const parsedCadence = (rawCadence !== null && rawCadence !== undefined && rawCadence !== '') ? Number(rawCadence) : 10;
@@ -119,10 +109,10 @@ export function getFoldersClientSettingsMembers() {
           const wsTopN = Number(this.workspaceSettingsDefaults?.default_serp_top_n || 25);
           if (this.serpTopNInherited) {
             const inheritedVal = Number(this.activeFolder?.effective_serp_top_n ?? wsTopN);
-            return Math.min(100, Math.max(5, Number.isFinite(inheritedVal) ? inheritedVal : wsTopN));
+            return Math.min(50, Math.max(5, Number.isFinite(inheritedVal) ? inheritedVal : wsTopN));
           }
           const explicit = Number(this.folderSettings?.serp_top_n || this.activeFolder?.effective_serp_top_n || wsTopN);
-          return Math.min(100, Math.max(5, Number.isFinite(explicit) ? explicit : wsTopN));
+          return Math.min(50, Math.max(5, Number.isFinite(explicit) ? explicit : wsTopN));
         },
 
         isSerpTopNInherited() {
@@ -130,7 +120,7 @@ export function getFoldersClientSettingsMembers() {
         },
 
         resetSerpTopNToWorkspace() {
-          this.folderSettings.serp_top_n = Number(this.workspaceSettingsDefaults?.default_serp_top_n || 25);
+          this.folderSettings.serp_top_n = Math.min(50, Math.max(5, Number(this.workspaceSettingsDefaults?.default_serp_top_n || 25)));
           this.serpTopNInherited = true;
         },
 
@@ -278,7 +268,7 @@ export function getFoldersClientSettingsMembers() {
           const rawPgr = this.activeFolder.pin_graph_rules;
           const pgr = (rawPgr && typeof rawPgr === 'object' && !Array.isArray(rawPgr)) ? rawPgr : {};
           const hasExplicitTopN = this.activeFolder.serp_top_n !== null && this.activeFolder.serp_top_n !== undefined && this.activeFolder.serp_top_n !== '';
-          const effectiveTopN = Math.min(100, Math.max(5, Number(hasExplicitTopN ? this.activeFolder.serp_top_n : (this.activeFolder.effective_serp_top_n ?? wsTopN))));
+          const effectiveTopN = Math.min(50, Math.max(5, Number(hasExplicitTopN ? this.activeFolder.serp_top_n : (this.activeFolder.effective_serp_top_n ?? wsTopN))));
           const rawCadence = this.activeFolder.newborn_cadence_days;
           const hasExplicitCadence = rawCadence !== null && rawCadence !== undefined && rawCadence !== '' && [0, 7, 10, 14, 30].includes(Number(rawCadence));
           const rawTaxRefresh = this.activeFolder.taxonomy_refresh_days;
@@ -339,7 +329,7 @@ export function getFoldersClientSettingsMembers() {
               serp_crawl_enabled: Boolean(this.folderSettings.serp_crawl_enabled),
               newborn_crawl_enabled: Boolean(this.folderSettings.newborn_crawl_enabled),
               velocity_tracking_enabled: Boolean(this.folderSettings.velocity_tracking_enabled),
-              serp_top_n: topNInherited ? null : Math.min(100, Math.max(5, Number(this.folderSettings.serp_top_n || 25))),
+              serp_top_n: topNInherited ? null : Math.min(50, Math.max(5, Number(this.folderSettings.serp_top_n || 25))),
               reset_serp_top_n: topNInherited,
               newborn_cadence_days: cadenceInherited ? null : Number(this.folderSettings.newborn_cadence_mode),
               reset_newborn_cadence_days: cadenceInherited,
@@ -381,89 +371,5 @@ export function getFoldersClientSettingsMembers() {
           }
         },
 
-        invalidatePrunePreview() {
-          this.prunePreviewResult = null;
-        },
-
-        togglePruneKeywordId(id) {
-          const kid = Number(id);
-          if (!kid) return;
-          const cur = Array.isArray(this.pruneForm.keyword_ids) ? this.pruneForm.keyword_ids.map(Number) : [];
-          this.pruneForm.keyword_ids = cur.includes(kid) ? cur.filter((x) => x !== kid) : [...cur, kid];
-          this.invalidatePrunePreview();
-        },
-
-        buildPrunePayload(dryRun = true) {
-          const parseOptInt = (v) => (v === '' || v === null || v === undefined ? null : (Number.isFinite(Number(v)) ? Math.round(Number(v)) : v));
-          const parseOptNum = (v) => (v === '' || v === null || v === undefined ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
-          const rawMinAge = parseOptInt(this.pruneForm.min_pin_age_days);
-          const safeMinAge = Math.max(30, rawMinAge === null ? 30 : rawMinAge);
-          const selectedIds = Array.isArray(this.pruneForm.keyword_ids) ? this.pruneForm.keyword_ids.map(Number).filter(Boolean) : [];
-          return {
-            dry_run: Boolean(dryRun),
-            ...(selectedIds.length > 0 ? { keyword_ids: selectedIds } : {}),
-            scope: this.pruneForm.scope || 'displaced',
-            min_pin_age_days: safeMinAge,
-            min_folder_age_days: parseOptInt(this.pruneForm.min_folder_age_days),
-            max_saves: parseOptInt(this.pruneForm.max_saves),
-            max_repins: parseOptInt(this.pruneForm.max_repins),
-            max_daily_velocity: parseOptNum(this.pruneForm.max_daily_velocity),
-            skip_rising_velocity: Boolean(this.pruneForm.skip_rising_velocity)
-          };
-        },
-
-        async runPrunePreview() {
-          if (!this.activeFolderId) return;
-          this.pruningLoading = true;
-          try {
-            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/prune-pins', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(this.buildPrunePayload(true))
-            });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok) {
-              const count = data.candidates_count ?? data.matched_count ?? 0;
-              this.prunePreviewResult = { ...data, candidates_count: count, matched_count: count };
-              this.showToast('Dry run: ' + count + ' candidate pin(s) matched', 'info');
-            } else {
-              this.showToast(data.message || data.error || 'Prune preview failed', 'error');
-            }
-          } catch (e) {
-            this.showToast('Network error during prune preview: ' + e.message, 'error');
-          } finally {
-            this.pruningLoading = false;
-            this._refreshIcons();
-          }
-        },
-
-        async executePrune() {
-          if (!this.activeFolderId) return;
-          const count = Number(this.prunePreviewResult?.candidates_count ?? this.prunePreviewResult?.matched_count ?? 0);
-          const confirmed = await this.confirmAction(
-            'Prune ' + count + ' matching pin(s) from this campaign?',
-            { title: 'Prune Candidate Pins', confirmLabel: 'Prune ' + count + ' Pins', danger: true }
-          );
-          if (!confirmed) return;
-          this.pruningLoading = true;
-          try {
-            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/prune-pins', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(this.buildPrunePayload(false))
-            });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok) {
-              this.showToast('Pruned ' + (data.pruned_count || 0) + ' pin(s)', 'success');
-              this.prunePreviewResult = null;
-              await this.loadActiveFolder(true);
-            } else {
-              this.showToast(data.message || data.error || 'Pruning failed', 'error');
-            }
-          } catch (e) {
-            this.showToast('Network error during prune: ' + e.message, 'error');
-          } finally {
-            this.pruningLoading = false;
-          }
-        }`;
+${getFoldersClientPruneMembers()}`;
 }

@@ -17,14 +17,9 @@ import {
   fetchPinterestTrendsPopularPins,
   fetchKeywordRelatedInterests
 } from '../modules/keywords/trends-service.mjs';
-import {
-  cacheFolderTrends,
-  invalidateFolderCache,
-  invalidateGlobalPulseCache,
-  invalidateWorkspaceCaches
-} from '../lib/cache-registry.mjs';
+import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
-import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import { assertFolderInWorkspace, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { dispatchGitHubWorkflow, parseStrictWorkflowBoolean } from '../http/github-workflow.mjs';
 import {
@@ -40,7 +35,7 @@ import {
   sendPinterestCircuitBreakerResponse,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateWorkspaceEdgeCache,
+  invalidateEdgeCache,
   handleScopedHttpError,
   redactSecrets
 } from '../http/security-and-response.mjs';
@@ -168,16 +163,23 @@ export async function keywordsExpansionRoutesPlugin(app) {
         runKeywordIntakeFn: routingStatus === 'tracked_keyword' ? runModularKeywordIntake : null,
         intakeOptions
       });
-      const effectiveFolderId = result?.folder_id ?? fRes.id;
-      await invalidateWorkspaceEdgeCache(workspaceId, 'keywords', 'folders');
-      invalidateFolderCache(effectiveFolderId, workspaceId);
-      invalidateGlobalPulseCache(workspaceId, effectiveFolderId).catch(() => {});
+      invalidateWorkspaceCaches(workspaceId, {
+        scopes: ['keywords', 'folders', 'domains', 'creators', 'pins', 'taxonomy', 'pulse', 'newborn']
+      });
+      if (newFolderName || result?.folder_created) {
+        invalidateWorkspaceCache();
+        await invalidateEdgeCache('workspaces');
+      }
       return jsonResponse({ success: true, routing_status: routingStatus, ...result });
     } catch (err) {
       if (err?.partial_dispatch === true) {
-        await invalidateWorkspaceEdgeCache(workspaceId, 'keywords', 'folders');
-        invalidateFolderCache(fRes.id, workspaceId);
-        invalidateGlobalPulseCache(workspaceId, fRes.id).catch(() => {});
+        invalidateWorkspaceCaches(workspaceId, {
+          scopes: ['keywords', 'folders', 'domains', 'creators', 'pins', 'taxonomy', 'pulse', 'newborn']
+        });
+        if (newFolderName) {
+          invalidateWorkspaceCache();
+          await invalidateEdgeCache('workspaces');
+        }
       }
       if ((err?.status ?? err?.statusCode) === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
         return sendPinterestCircuitBreakerResponse({ remaining_seconds: err.retryAfter, reason: err.reason }, reply);
@@ -245,9 +247,11 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId: fRes.id, seedKeywordId: kwRes.id, env });
     await hydrateTrendsCollageFallback(sql, result, term, country, true, { workspaceId, keywordId: kwRes.id, env });
     if (result?.success) {
-      invalidateWorkspaceCaches(workspaceId, { folderId: fRes.id, scopes: ['trends', 'taxonomy'] });
-      await invalidateWorkspaceEdgeCache(workspaceId, 'trends', 'taxonomy').catch(() => {});
-      cacheFolderTrends(term, result, workspaceId);
+      invalidateWorkspaceCaches(workspaceId, {
+        folderId: fRes.id,
+        keywordId: fRes.id ? null : kwRes.id,
+        scopes: ['trends', 'taxonomy']
+      });
     }
     return jsonResponse(result, result.success ? 200 : 400);
   });
@@ -264,22 +268,6 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
     const result = await fetchPinterestTrends(term, country, force, { sql, workspaceId, seedKeywordId: kwRes.id, persistExpansions: false, env });
     await hydrateTrendsCollageFallback(sql, result, term, country, force, { workspaceId, keywordId: kwRes.id, env });
-    if (result?.success) cacheFolderTrends(term, result, workspaceId);
-    return jsonResponse(result, result.success ? 200 : 400, (result.success && !force) ? 30 : 0);
-  });
-
-  // 3C. GET /api/keywords/trends/popular-pins
-  app.get('/api/keywords/trends/popular-pins', async (request) => {
-    const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
-    const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
-    if (!country) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: INVALID_COUNTRY_MSG }, 400);
-    const rawKwId = searchParams.get('keyword_id') ?? searchParams.get('keywordId');
-    const kwRes = await resolveOptionalScopedId(rawKwId, 'keyword_id', assertKeywordInWorkspace, sql, workspaceId);
-    if (!kwRes.ok) return kwRes.response;
-    const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
-    if (!term) return jsonResponse({ error: 'term is required' }, 400);
-    const result = await fetchPinterestTrendsPopularPins(sql, term, country, force, { workspaceId, keywordId: kwRes.id, env });
     return jsonResponse(result, result.success ? 200 : 400, (result.success && !force) ? 30 : 0);
   });
 

@@ -174,10 +174,9 @@ async function _executeFolderCrossover(sql, fid, wid) {
     }))
   };
 
-  const includeRelated = safeFolder.effective_taxonomy_scope_include_related !== false;
   let activeTrackedPinsCount = 0;
   if (totalKeywords === 0) {
-    const unionSql = buildCampaignPinMembershipUnionSql(sql, { fid, wid, surface: 'all', includeRelated });
+    const unionSql = buildCampaignPinMembershipUnionSql(sql, { fid, wid, surface: 'all', includeRelated: true });
     const [cntRow] = await sql`
       SELECT COUNT(*)::int AS cnt
       FROM (${unionSql}) active_campaign_pins
@@ -247,8 +246,8 @@ async function _executeFolderCrossover(sql, fid, wid) {
   // 2. Query aggregated pins and anchored post-anchor metrics in parallel
   let repinWindowDegraded = false;
   let [pinRows, repinWindowRows] = await Promise.all([
-    queryAggregatedFolderPins(sql, fid, wid, { includeRelated }),
-    queryAnchoredPinWindowMetrics(sql, fid, wid, { includeRelated }).catch((err) => {
+    queryAggregatedFolderPins(sql, fid, wid, { includeRelated: true }),
+    queryAnchoredPinWindowMetrics(sql, fid, wid, { includeRelated: true }).catch((err) => {
       if (isPgProgrammingError(err)) throw err;
       repinWindowDegraded = true;
       console.warn(`[calculateFolderCrossover] Anchored window metrics warning for folder ${fid}:`, err?.message || err);

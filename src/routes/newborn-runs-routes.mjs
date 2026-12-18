@@ -2,21 +2,20 @@
  * src/routes/newborn-runs-routes.mjs
  *
  * Native Fastify Route Plugin for Newborn Runs, Scheduled Re-Hunt Dispatch, Discover,
- * Fleet Dispatch, and mounted Launchpad + Cluster routes.
+ * and mounted Launchpad + Cluster routes.
  */
 
-import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
-import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { buildRelatedPinsStatus, getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
 import { sanitizeNewbornRunRow, listNewbornRuns, countNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
 import { getNewbornRunById, cancelNewbornRun, enqueueNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
 import { triggerDueNewbornRehunts, validateNewbornPreflightSurfaces } from '../modules/newborn/rehunt-scheduler.mjs';
-import { jsonResponse, clampLimit, redactSecrets, checkPinterestCircuitBreaker } from '../http/security-and-response.mjs';
+import { jsonResponse, clampLimit, checkPinterestCircuitBreaker } from '../http/security-and-response.mjs';
 import {
+  bustNewbornMutationCaches,
   deepMergePlain, buildHuntOverridesFromBody, computeEstimatedPinBudget, resolveExecutionMode,
-  resolveOptionalFolderInWorkspace, resolveNewbornFolderInput, resolveNewbornRunInput, resolveNewbornClusterInput,
+  resolveOptionalFolderInWorkspace, resolveNewbornFolderInput,
   sendDirectModeCircuitBreaker, handleNewbornRouteError, validateNewbornQueryOwnership,
   assertOptionalSettingsPlainObject, parseDeleteNewbornRunsTarget
 } from './newborn-helpers.mjs';
@@ -25,8 +24,6 @@ import { registerNewbornClusterRoutes } from './newborn-cluster-routes.mjs';
 
 const invalidRunIdResp = (rawRunId) => jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid run ID "${rawRunId}". Expected a positive integer.` }, 400, -1);
 const MAX_DISCOVER_BATCH_KEYWORDS = 500;
-const ALLOWED_FLEET_DISPATCH_MODES = new Set(['discovery', 'db_run']);
-const RETIRED_FLEET_DISPATCH_MODES = new Set(['auto_cycle', 'snowball', 'watchlist_poll']);
 const RETIRED_RUN_SUBPATHS = new Set(['clear-empty', 'bulk-delete']);
 const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
 const sanitizeDispatchPayload = (res) => (res && typeof res === 'object' && res.run ? { ...res, run: sanitizeNewbornRunRow(res.run) } : res);
@@ -88,6 +85,7 @@ async function dispatchHuntExecution({
     if (!fleetRes.ok) {
       return jsonResponse({ success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || fleetErrorMsg }, fleetRes.status || 502, -1);
     }
+    await bustNewbornMutationCaches(workspaceId, { folderId, scopes: ['newborn', 'folders', 'pins', 'domains', 'taxonomy'] });
     return jsonResponse({
       success: true, estimated_pins: computedEstimatedPins,
       related_pins_status: fleetRes.related_pins_status || relatedPinsStatus,
@@ -109,6 +107,7 @@ async function dispatchHuntExecution({
         }
       : directOpts)
   });
+  await bustNewbornMutationCaches(workspaceId, { folderId, scopes: ['newborn', 'folders', 'pins', 'domains', 'taxonomy'] });
   return jsonResponse({
     success: true, estimated_pins: computedEstimatedPins,
     related_pins_status: queued.related_pins_status || relatedPinsStatus,
@@ -143,14 +142,17 @@ export async function newbornRunsRoutesPlugin(app) {
       if (target.mode === 'bulk') {
         const bulkRes = await deleteNewbornRunsBulk(sql, target.runIds, { workspaceId });
         if (!bulkRes.ok) return jsonResponse({ success: false, error: bulkRes.error || 'BAD_REQUEST', message: bulkRes.message || 'Failed to delete runs.' }, bulkRes.status || 400, -1);
+        await bustNewbornMutationCaches(workspaceId, { folderId: folderRow ? folderRow.id : null });
         return jsonResponse({ success: true, ...bulkRes }, 200, -1);
       }
       if (target.mode === 'single') {
         const delRes = await deleteNewbornRun(sql, target.runId, { workspaceId });
         if (!delRes.ok) return jsonResponse({ success: false, error: delRes.error || 'DELETE_FAILED', message: delRes.message || `Failed to delete Hunt #${target.runId}.` }, delRes.status || 400, -1);
+        await bustNewbornMutationCaches(workspaceId, { folderId: folderRow ? folderRow.id : null });
         return jsonResponse({ success: true, ...delRes }, 200, -1);
       }
       const res = await clearFailedAndEmptyNewbornRuns(sql, { workspaceId, folderId: folderRow ? folderRow.id : null });
+      await bustNewbornMutationCaches(workspaceId, { folderId: folderRow ? folderRow.id : null });
       return jsonResponse({ success: true, ...res }, 200, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
@@ -167,6 +169,7 @@ export async function newbornRunsRoutesPlugin(app) {
     if (!cancelRes.ok) {
       return jsonResponse({ success: false, error: cancelRes.error || 'NOT_FOUND', message: cancelRes.message || `Newborn run #${runId} not found.` }, cancelRes.status || 404, -1);
     }
+    await bustNewbornMutationCaches(workspaceId);
     return jsonResponse({ success: true, ...cancelRes }, 200, -1);
   });
 
@@ -202,6 +205,7 @@ export async function newbornRunsRoutesPlugin(app) {
     if (!delRes.ok) {
       return jsonResponse({ success: false, error: delRes.error || 'DELETE_FAILED', message: delRes.message || `Failed to delete Hunt #${resolved.runId}.` }, delRes.status || 400, -1);
     }
+    await bustNewbornMutationCaches(workspaceId);
     return jsonResponse({ success: true, ...delRes }, 200, -1);
   });
 
@@ -288,59 +292,5 @@ export async function newbornRunsRoutesPlugin(app) {
     } catch (err) {
       return await handleNewbornRouteError(err, env);
     }
-  });
-
-  // 5. POST /api/newborn/fleet-dispatch
-  app.post('/api/newborn/fleet-dispatch', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    if (body?.mode !== undefined && body?.mode !== null && (typeof body.mode !== 'string' || !body.mode.trim())) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid fleet dispatch mode.' }, 400, -1);
-    }
-    const modeInput = body?.mode ? body.mode.trim().toLowerCase() : 'discovery';
-    if (RETIRED_FLEET_DISPATCH_MODES.has(modeInput)) {
-      return jsonResponse({
-        success: false, error: 'RETIRED_DISPATCH_MODE',
-        message: `Dispatch mode "${modeInput}" has been retired. Use "discovery" or "db_run", or dedicated Related Pins routes.`
-      }, 400, -1);
-    }
-    if (!ALLOWED_FLEET_DISPATCH_MODES.has(modeInput)) {
-      return jsonResponse({
-        success: false, error: 'BAD_REQUEST',
-        message: `Invalid fleet dispatch mode "${modeInput}". Allowed modes: discovery, db_run.`
-      }, 400, -1);
-    }
-    const modeCheck = validateWorkflowChoiceInputs('newborn-hunter.yml', { mode: modeInput });
-    if (!modeCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: modeCheck.message }, 400, -1);
-
-    let validatedRunId = '';
-    let validatedClusterId = '';
-    try {
-      assertOptionalSettingsPlainObject(body);
-      const runRow = await resolveNewbornRunInput(sql, body, null, workspaceId);
-      if (runRow) validatedRunId = String(runRow.id);
-      const clusterRow = await resolveNewbornClusterInput(sql, body, null, workspaceId, { required: false });
-      if (clusterRow) validatedClusterId = String(clusterRow.id);
-      await resolveNewbornFolderInput(sql, body, null, workspaceId, {
-        requireEnabled: true,
-        fallbackFolderId: runRow?.folder_id ?? clusterRow?.folder_id ?? null
-      });
-    } catch (err) {
-      return await handleNewbornRouteError(err, env);
-    }
-    const ghRes = await dispatchGitHubWorkflow(env, {
-      workflowFile: 'newborn-hunter.yml',
-      allowPat: true,
-      inputs: {
-        mode: modeInput, workspace_id: String(workspaceId),
-        query: toSafePrimitiveString(body?.query),
-        run_id: validatedRunId, cluster_id: validatedClusterId,
-        shards: toSafePrimitiveString(body?.shards) || '4', force: body?.force === false ? 'false' : 'true'
-      }
-    });
-    if (!ghRes.ok) {
-      return jsonResponse({ success: false, error: ghRes.missingToken ? 'GITHUB_TOKEN_MISSING' : 'DISPATCH_FAILED', message: redactSecrets(ghRes.error || 'Failed to dispatch newborn-hunter.yml workflow.') }, ghRes.missingToken ? 503 : (ghRes.status || 502), -1);
-    }
-    return jsonResponse({ success: true, dispatched: true, workflow: 'newborn-hunter.yml', repo: ghRes.githubRepo }, 200, -1);
   });
 }

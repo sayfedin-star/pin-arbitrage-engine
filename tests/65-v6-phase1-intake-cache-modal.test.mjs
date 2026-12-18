@@ -22,18 +22,20 @@ import { runModularKeywordIntake } from '../src/modules/keywords/intake-orchestr
 import { resolveActiveWorkspaceId, invalidateWorkspaceCache } from '../src/modules/workspaces/context.mjs';
 import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
 import {
-  crossoverCache, campaignTaxonomyCache, campaignTaxonomyPinsCache, keywordTaxonomyCache, keywordTaxonomyPinsCache,
-  folderTrendsCache, folderForceRefreshCooldown, trendsCache, relatedInterestsCache, typeaheadCache,
+  getWorkspaceScopeEpoch, getCacheEpochSnapshot, _resetCacheEpochsForTest
+} from '../src/lib/cache-epochs.mjs';
+import {
+  crossoverCache, scopedTaxonomyCache, scopedTaxonomyPinsCache, discoverCountsCache,
+  folderForceRefreshCooldown, trendsCache, relatedInterestsCache, typeaheadCache,
   pulseMemoryCache, pulseForceRefreshCooldown, pinDossierCache, domainIntelligenceCache,
   creatorIntelligenceCache, searchAutocompleteCache, foldersListCache, workspacesListCache,
-  invalidateWorkspaceCaches, bumpWorkspaceScopeEpoch,
-  getWorkspaceScopeEpoch, getCacheEpochSnapshot, getWorkspaceCacheRegistryStats, _resetCacheEpochsForTest
+  invalidateWorkspaceCaches, bumpWorkspaceScopeEpoch, getWorkspaceCacheRegistryStats
 } from '../src/lib/cache-registry.mjs';
 import { buildCanonicalCacheKey, getCachedOrFetch } from '../src/http/security-and-response.mjs';
 import { bustDomainCaches } from '../src/routes/domains-helpers.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from '../src/modules/keywords/trends-cache.mjs';
 import { fetchTrendsTermImages, clearTrendsTermImagesCache } from '../src/core/pinterest/trends-client.mjs';
-import { fetchPinterestInterestTaxonomyOutcome, clearInterestVolumeCaches } from '../src/modules/keywords/trends-interest.mjs';
+import { fetchPinterestInterestTaxonomyOutcome, clearInterestVolumeCachesForTest } from '../src/modules/keywords/trends-interest.mjs';
 import { fetchPinterestBatchVelocity } from '../src/modules/keywords/trends-service.mjs';
 import { fetchUrlGlobalSaves } from '../src/core/pinterest/urls.mjs';
 import { getGlobal24hPulseService } from '../src/modules/pulse/service.mjs';
@@ -107,14 +109,14 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     try {
       await withMockedGlobalFetch(partFetch, async () => {
         for (const [url, payload] of [
-          ['/api/keywords', { keyword: 'oak shelf' }], ['/api/keywords/intake', { keywords: ['oak bench'] }],
+          ['/api/keywords/intake', { keywords: ['oak bench'] }],
           ['/api/keywords/expansions/route', { expansion_ids: [301], routing_status: 'tracked_keyword' }]
         ]) {
           const r400 = await app.inject({ method: 'POST', url, headers: AUTH_HDR, payload });
           assert.deepEqual([r400.statusCode, r400.json().code], [400, 'CAMPAIGN_REQUIRED']);
         }
         for (const [url, payload] of [
-          ['/api/keywords', { keyword: 'oak shelf', folder_id: 7 }], ['/api/keywords/intake', { keywords: ['oak bench'], folder_id: 7 }],
+          ['/api/keywords/intake', { keywords: ['oak bench'], folder_id: 7 }],
           ['/api/folders/7/items', { keywords: ['oak mirror'] }],
           ['/api/keywords/expansions/route', { expansion_ids: [301], routing_status: 'tracked_keyword', folder_id: 7 }]
         ]) {
@@ -149,11 +151,11 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     let passed = 0;
     const pass = (ok, label) => { assert.ok(ok, label); passed += 1; };
 
-    // #1..#16: 4-step deterministic async races across all 16 core registered caches (visualLensCache retired)
+    // #1..#14: 4-step deterministic async races across all core registered caches (18-cache consolidated registry)
     for (const [cache, key, scope] of [
-      [crossoverCache, 'ws:1:folder:5', 'folders'], [campaignTaxonomyCache, 'ws:1:folder:5:tax', 'taxonomy'],
-      [campaignTaxonomyPinsCache, 'ws:1:folder:5:pins', 'taxonomy'], [keywordTaxonomyCache, 'ws:1:kw:9:tax', 'taxonomy'],
-      [keywordTaxonomyPinsCache, 'ws:1:kw:9:pins', 'taxonomy'], [folderTrendsCache, 'oak_trends', 'trends'],
+      [crossoverCache, 'ws:1:folder:5', 'folders'], [scopedTaxonomyCache, 'ws:1:folder:5:tax', 'taxonomy'],
+      [scopedTaxonomyPinsCache, 'ws:1:folder:5:pins', 'taxonomy'], [scopedTaxonomyCache, 'ws:1:kw:9:tax', 'taxonomy'],
+      [scopedTaxonomyPinsCache, 'ws:1:kw:9:pins', 'taxonomy'], [discoverCountsCache, 'ws:1:discover-counts:5:sql:1', 'newborn'],
       [folderForceRefreshCooldown, 'ws:1:folder:5', 'folders'], [trendsCache, 'oak_US', 'trends'],
       [relatedInterestsCache, 'oak_related', 'trends'], [typeaheadCache, 'oak_ta', 'typeahead'],
       [pulseMemoryCache, 'ws:1:pulse:all:24h:0', 'pulse'], [pulseForceRefreshCooldown, 'ws:1:pulse:all:24h:0', 'pulse'],
@@ -181,7 +183,7 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     await reqA;
     pass((await resolveActiveWorkspaceId(wsSql, { headers: { 'x-workspace-id': '2' } })) === 2 && wsCalls === 2, 'S7-1 workspace gen race');
 
-    // #19 & #20: S7-2 foldersListCache & workspacesListCache isolation + 20-cache registry count check
+    // #19 & #20: S7-2 foldersListCache & workspacesListCache isolation + 18-cache registry check
     foldersListCache.set('ws:1:list:default', [{ id: 1 }]);
     foldersListCache.set('ws:2:list:default', [{ id: 2 }]);
     invalidateWorkspaceCaches(1, { scopes: ['folders'] });
@@ -190,13 +192,20 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     workspacesListCache.set('all', [{ id: 1 }, { id: 2 }]);
     invalidateWorkspaceCaches(1, { scopes: ['workspaces'] });
     const regCaches = getWorkspaceCacheRegistryStats().caches;
-    const core20 = [
-      'crossoverCache', 'campaignTaxonomyCache', 'campaignTaxonomyPinsCache', 'keywordTaxonomyCache', 'keywordTaxonomyPinsCache',
-      'folderTrendsCache', 'folderForceRefreshCooldown', 'trendsCache', 'relatedInterestsCache', 'typeaheadCache',
+    const core18 = [
+      'crossoverCache', 'scopedTaxonomyCache', 'scopedTaxonomyPinsCache', 'discoverCountsCache',
+      'folderForceRefreshCooldown', 'trendsCache', 'relatedInterestsCache', 'typeaheadCache',
       'pulseMemoryCache', 'pulseForceRefreshCooldown', 'pinDossierCache', 'domainIntelligenceCache', 'creatorIntelligenceCache',
       'searchAutocompleteCache', 'workspacesListCache', 'workspaceSettingsBootstrapCache', 'foldersListCache', 'folderDetailCache'
     ];
-    pass(workspacesListCache.get('all') === undefined && core20.every((k) => k in regCaches) && !('visualLensCache' in regCaches), 'S7-2b 20-cache registry');
+    pass(
+      workspacesListCache.get('all') === undefined &&
+      core18.every((k) => k in regCaches) &&
+      !('folderTrendsCache' in regCaches) &&
+      !('campaignTaxonomyCache' in regCaches) &&
+      !('keywordTaxonomyCache' in regCaches),
+      'S7-2b 18-cache registry'
+    );
 
     // #21 & #22: S7-3 6h edgeCache keywords:hub evicted on 'taxonomy' & read-hit external epoch verification
     const edgeKey1 = buildCanonicalCacheKey('keywords:hub', { workspace_id: 1 });
@@ -277,7 +286,7 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     const tiCheck = await fetchTrendsTermImages('oak vase', 'US', { readCache: async () => ['https://i.pinimg.com/736x/miss.jpg'] });
     pass(tiFresh[0].endsWith('new.jpg') && tiCheck[0].endsWith('new.jpg'), 'S7-6c trends-client readCache race');
 
-    clearInterestVolumeCaches();
+    clearInterestVolumeCachesForTest();
     const intGate = mkDeferred();
     const intJson = (name) => new Response(JSON.stringify({ resource_response: { data: { id: '9001', name, internal_search_count: 500 } } }), { status: 200, headers: { 'content-type': 'application/json' } });
     const intStaleP = fetchPinterestInterestTaxonomyOutcome('cedar mug', { fetchImpl: async () => { await intGate.promise; return intJson('STALE_INT'); } });
@@ -375,9 +384,10 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     })`, { window: { apiFetch: mockFetch, history: { pushState() {} } }, fetch: mockFetch, URLSearchParams, AbortController });
     ctx._abortKeywordScopedGates = () => { abortGatesCalls += 1; };
 
-    // S6-1a: trackNewKeyword blocked mid-submit without mutating intakeForm
+    // S6-1a: purged trackNewKeyword + submitKeywordIntake blocked mid-submit without mutating intakeForm
+    assert.equal(ctx.trackNewKeyword, undefined);
     ctx.intakeSubmitting = true;
-    await ctx.trackNewKeyword('clobber attempt');
+    await ctx.submitKeywordIntake();
     assert.deepEqual([ctx.intakeForm.keywordsText, posted.length], ['in-flight', 0]);
 
     // S6-2: closeIntakeModal blocked mid-submit OR while Create Campaign child modal is open
@@ -388,12 +398,10 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     ctx.isCreateFolderModalOpen = false;
     ctx.closeIntakeModal(); assert.equal(ctx.isIntakeModalOpen, false);
 
-    // S6-1b & S6-4: openIntakeModal resets candidates/tab & matches trackNewKeyword workspace settings
+    // S6-1b & S6-4: openIntakeModal resets candidates/tab & applies workspace settings
     ctx.openIntakeModal('first');
     assert.deepEqual([ctx.intakeExpansionCandidates.length, ctx.intakeExpansionSourceTab], [0, 'all']);
     const modalSnap = { serp_top_n: ctx.intakeForm.serp_top_n, enable_related_pins: ctx.intakeForm.enable_related_pins, surfaces: { ...ctx.intakeForm.surfaces } };
-    await ctx.trackNewKeyword('second');
-    assert.deepEqual({ serp_top_n: ctx.intakeForm.serp_top_n, enable_related_pins: ctx.intakeForm.enable_related_pins, surfaces: { ...ctx.intakeForm.surfaces } }, modalSnap);
     assert.deepEqual(modalSnap, { serp_top_n: 40, enable_related_pins: true, surfaces: { search: false, idea_page: true, boards: true, related_pins: true, home_feed: true } });
 
     // S6-3a: 404 untracked trend click preserves activeKeywordQuery & defers gate aborts
@@ -401,10 +409,11 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     await ctx.loadKeywordBySlugOrText('untracked-trend', true, true);
     assert.deepEqual([ctx.activeKeywordQuery, abortGatesCalls, ctx.isIntakeModalOpen, ctx.intakeForm.keywordsText], ['oak table', 0, true, 'untracked trend']);
 
-    // S6-3b: Tracking untracked /keywords/:slug rehydrates selectedKeyword
+    // S6-3b: Tracking untracked /keywords/:slug via submitKeywordIntake rehydrates selectedKeyword
     ctx.selectedKeyword = { id: null, keyword: 'rustic vase' };
     ctx.selectKeyword = async (kw) => { selectedHistory.push(kw); ctx.selectedKeyword = kw; };
-    await ctx.trackNewKeyword('rustic vase');
+    ctx.intakeForm.keywordsText = 'rustic vase';
+    await ctx.submitKeywordIntake();
     assert.deepEqual([ctx.selectedKeyword.id, selectedHistory.at(-1)?.id], [301, 301]);
 
     // S6-4: Overlapping previewIntakeExpansions aborts stale AbortController & discards late results

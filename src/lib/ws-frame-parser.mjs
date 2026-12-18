@@ -29,7 +29,7 @@ export const WS_CLOSE_CODE = Object.freeze({
 });
 
 export const WS_MAX_INBOUND_FRAME_BYTES = 4 * 1024 * 1024; // 4 MiB memory-safety cap
-export const WS_PARSER_SHRINK_THRESHOLD_BYTES = 64 * 1024; // 64 KiB (65536 B) idle cap
+const WS_PARSER_SHRINK_THRESHOLD_BYTES = 64 * 1024; // 64 KiB (65536 B) idle cap
 
 const VALID_OPCODES = new Set([
   WS_OPCODE.CONTINUATION,

@@ -12,24 +12,11 @@ import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mj
 import { resolveCreatorVerifiedDomains } from '../../domain/verified-domain-ownership.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
+import { parseJsonObject } from '../../utils.mjs';
 
 const HASHTAG_TOKEN_RE = /(?:^|[\s,;(])#([a-z0-9][a-z0-9_-]{0,31})(?=$|[\s,;.)!?])/gi;
 const TAG_VALID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const DAY_MS = 86_400_000;
-
-export function parseJsonMetaObj(raw) {
-  if (!raw) return {};
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw === 'string' && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    } catch (_) {
-      return {};
-    }
-  }
-  return {};
-}
 
 export function normalizeWatchlistTag(raw) {
   if (typeof raw !== 'string' && typeof raw !== 'number') return '';
@@ -155,7 +142,7 @@ export function resolveLinkedWatchedDomains({
   watchedDomainSet = new Set()
 } = {}) {
   const cleanUsername = normalizePinterestUsername(username);
-  const meta = parseJsonMetaObj(metadata);
+  const meta = parseJsonObject(metadata, { fallback: {} });
   const vd = resolveCreatorVerifiedDomains({
     username: cleanUsername,
     websiteUrl: typeof websiteUrl === 'string' ? websiteUrl : '',
@@ -190,7 +177,7 @@ export function resolveLinkedWatchedDomains({
 
 export function attachHydratedCreatorFields(item, profileRow) {
   if (!item || !profileRow) return item;
-  const rawMeta = parseJsonMetaObj(profileRow.metadata);
+  const rawMeta = parseJsonObject(profileRow.metadata, { fallback: {} });
   const meta = {
     ...rawMeta,
     ...(rawMeta.domain_verified === undefined && profileRow.domain_verified !== undefined ? { domain_verified: Boolean(profileRow.domain_verified) } : {}),

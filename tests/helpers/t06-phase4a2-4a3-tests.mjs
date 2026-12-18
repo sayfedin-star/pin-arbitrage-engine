@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 
 import { runNewbornFleetDispatch } from '../../scripts/lib/newborn-fleet-dispatch.mjs';
 import {
-  ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL,
   isCampaignFolderMetadataPaused,
   isNewbornFolderPaused
 } from '../../src/lib/sql-guards.mjs';
@@ -19,10 +18,7 @@ import {
   enqueueNewbornRun,
   createFleetBackedNewbornRun
 } from '../../src/modules/newborn/run-queue.mjs';
-import {
-  resolveExecutionMode,
-  assertNewbornFolderEnabled
-} from '../../src/routes/newborn-helpers.mjs';
+import { resolveExecutionMode } from '../../src/routes/newborn-helpers.mjs';
 import { assertClusterInWorkspace } from '../../src/modules/newborn/run-queue-state.mjs';
 import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 import { TWO_WS, GH_ENV, wsHeaders, withApp } from './t06-settings-and-queue-tests.mjs';
@@ -103,10 +99,7 @@ export async function runNewbornPhase4A3FolderGateTests() {
     return [];
   });
 
-  // 1. assertNewbornFolderEnabled throws 409 directly
-  await assert.rejects(() => assertNewbornFolderEnabled(disabledClusterSql, 55, 2), (e) => e?.status === 409 && e?.code === 'CAMPAIGN_NEWBORN_CRAWL_DISABLED');
-
-  // 2. Without GITHUB_TOKEN / body.keywords, routes return 409 upfront (BEFORE 400/503), retired return 404, invalid mode returns 400
+  // 1. Live routes reject disabled newborn folder 409 upfront; retired routes return 404
   let outboundDials = 0;
   await withApp({ sql: disabledClusterSql, env: {} }, async (noTokApp) => {
     await withMockedGlobalFetch(
@@ -118,11 +111,10 @@ export async function runNewbornPhase4A3FolderGateTests() {
         assert.equal((await post2('/api/newborn/discover', { folder_id: 55, seed_queries: ['boho lamp'] })).statusCode, 409);
         assert.equal((await post2('/api/newborn/snowball', { folder_id: 55, seed_pin_ids: ['123456789012'] })).statusCode, 404);
         assert.equal((await post2('/api/newborn/auto-run', { folder_id: 55 })).statusCode, 404);
-        assert.equal((await post2('/api/newborn/fleet-dispatch', { folder_id: 55, mode: 'discovery' })).statusCode, 409);
-        assert.equal((await post2('/api/newborn/fleet-dispatch', { run_id: 901, mode: 'db_run' })).statusCode, 409);
-        assert.equal((await post2('/api/newborn/fleet-dispatch', { cluster_id: 77, mode: 'discovery' })).statusCode, 409);
-        const fdBadMode400 = await post2('/api/newborn/fleet-dispatch', { mode: 'bogus_mode' });
-        assert.deepEqual([fdBadMode400.statusCode, fdBadMode400.json().error], [400, 'BAD_REQUEST']);
+        assert.equal((await post2('/api/newborn/fleet-dispatch', { folder_id: 55, mode: 'discovery' })).statusCode, 404);
+        assert.equal((await post2('/api/newborn/fleet-dispatch', { run_id: 901, mode: 'db_run' })).statusCode, 404);
+        assert.equal((await post2('/api/newborn/fleet-dispatch', { cluster_id: 77, mode: 'discovery' })).statusCode, 404);
+        assert.equal((await post2('/api/newborn/fleet-dispatch', { mode: 'bogus_mode' })).statusCode, 404);
       }
     );
     assert.equal(outboundDials, 0);
@@ -179,10 +171,6 @@ export async function runNewbornPhase4A3FolderGateTests() {
 }
 
 export async function runNewbornMetadataPausedFolderTests() {
-  const filterSql = ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL('kf');
-  for (const tok of [/pause_newborn/i, /pause_crawlers/i, /block_fleet/i, /newborn_crawl_enabled/i]) {
-    assert.match(filterSql, tok);
-  }
   assert.equal(isCampaignFolderMetadataPaused({ status: 'active' }), false);
   assert.equal(isCampaignFolderMetadataPaused('{"pause_crawlers":true}'), true);
   assert.equal(isCampaignFolderMetadataPaused({ pause_newborn: true }), false);
@@ -194,7 +182,6 @@ export async function runNewbornMetadataPausedFolderTests() {
     assert.equal(isCampaignFolderMetadataPaused(meta), !meta.pause_newborn);
     assert.equal(isNewbornFolderPaused({ newborn_crawl_enabled: true, metadata: meta }), true);
     const pausedSql = createMockSql((q) => (/FROM keyword_folders/i.test(q) ? [makeFolder(61, 'Paused Meta Folder', { newborn: true, metadata: meta })] : []));
-    await assert.rejects(() => assertNewbornFolderEnabled(pausedSql, 61, 2), (e) => e?.status === 409 && e?.code === 'FOLDER_CRAWLING_PAUSED');
     await assert.rejects(() => enqueueNewbornRun(pausedSql, { workspaceId: 2, folderId: 61, seedQueries: ['boho lamp'] }), (e) => e?.status === 409 && e?.code === 'FOLDER_CRAWLING_PAUSED');
 
     let dials = 0;
@@ -226,13 +213,12 @@ export async function runNewbornMetadataPausedFolderTests() {
       async () => {
         for (const [url, body] of [
           ['/api/newborn/discover', { folder_id: 61, seed_queries: ['boho lamp'] }],
-          ['/api/newborn/cluster/hunt', { cluster_id: 88 }],
-          ['/api/newborn/fleet-dispatch', { folder_id: 61, mode: 'discovery' }]
+          ['/api/newborn/cluster/hunt', { cluster_id: 88 }]
         ]) {
           assert.equal((await app.inject({ method: 'POST', url, headers: wsHeaders(2), payload: JSON.stringify(body) })).statusCode, 409);
         }
-        for (const retiredUrl of ['/api/newborn/snowball', '/api/newborn/auto-run']) {
-          assert.equal((await app.inject({ method: 'POST', url: retiredUrl, headers: wsHeaders(2), payload: JSON.stringify({ folder_id: 61 }) })).statusCode, 404);
+        for (const retiredUrl of ['/api/newborn/snowball', '/api/newborn/auto-run', '/api/newborn/fleet-dispatch']) {
+          assert.equal((await app.inject({ method: 'POST', url: retiredUrl, headers: wsHeaders(2), payload: JSON.stringify({ folder_id: 61, mode: 'discovery' }) })).statusCode, 404);
         }
       }
     );

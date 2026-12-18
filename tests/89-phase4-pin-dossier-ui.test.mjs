@@ -10,9 +10,9 @@ import assert from 'node:assert/strict';
 
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { getPinDetailsIntelligenceHtml } from '../src/ui/pin-details/view-intelligence.mjs';
-import { getPinDetailsIntelligenceSeoRowHtml } from '../src/ui/pin-details/view-intelligence-seo.mjs';
 import { getPinDetailsLeftRailHtml } from '../src/ui/pin-details/view-left-rail.mjs';
 import { getPinDetailsLedgerAndRankingsHtml } from '../src/ui/pin-details/view-ledger-rankings.mjs';
+import { getPinDetailsOverviewHtml } from '../src/ui/pin-details/view-overview.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { assertAlpineTemplateBindings, assertPhase4BV5HtmlHygiene } from './helpers/ui-shell-alpine-audit.mjs';
 import {
@@ -63,9 +63,12 @@ describe('89.1 — Pin Dossier Bare Byte Ceiling (<= 172,000 B), Single-Button-P
     assert.ok(intelHtml.includes('<template x-if="!(getDistinctOriginCreator()?.is_personal_account)"><button type="button" @click="openCreatorVisualFeed(getDistinctOriginCreator().username'));
     assert.ok(intelHtml.includes('<template x-if="!(getOfficialDomainOwner()?.is_personal_account)"><button type="button" @click="openCreatorVisualFeed(getOfficialDomainOwner().username'));
 
-    // Unified Sync Live Pin, Google Indexed removal, 3-role attribution cards & 10/25/50 Related pagination
+    // Unified Sync Live Pin, Google Indexing signals, 3-role attribution cards & 10/25/50 Related pagination
     assert.ok(pinHtml.includes('triggerLiveDeepSync()') && pinHtml.includes('Sync Live Pin'));
-    assert.equal(pinHtml.includes('Google Indexed'), false);
+    assert.ok(intelHtml.includes('data-testid="pin-seo-indexing"') && intelHtml.includes('dossier?.seo?.is_indexed_google') && intelHtml.includes('dossier?.seo?.noindex_reason'));
+    assert.ok(intelHtml.includes('formatNon100Pct(dossier.creative.pin_share_of_article_saves'));
+    assert.equal(intelHtml.includes("+ '% Share of Article Saves'"), false);
+    assert.equal(intelHtml.includes("+ '% ('"), false);
     assert.ok(intelHtml.includes('Saved by') && intelHtml.includes('Origin Creator') && intelHtml.includes('Official Domain Owner · Claimed'));
     assert.ok(intelHtml.includes('getCreatorProfileUrlFor(') && intelHtml.includes('externalPinterestProfileUrl('));
     assert.ok(pinHtml.includes('value="10"') && pinHtml.includes('value="25"') && pinHtml.includes('value="50"'));
@@ -90,7 +93,7 @@ describe('89.1 — Pin Dossier Bare Byte Ceiling (<= 172,000 B), Single-Button-P
 
 describe('89.2 — Pillar 4-2.1: Untruncated 100-Tag Visual Annotations, SEO Leaf Fidelity & 7d Retry Status', () => {
   it('handles 100 live visual tags, untruncated SEO lists, 0-tag Vision Tags visibility, 7-day retry status, and zero-cookie recheck', async () => {
-    const seoHtml = getPinDetailsIntelligenceSeoRowHtml();
+    const seoHtml = getPinDetailsIntelligenceHtml();
     assert.ok(seoHtml.includes('dossier?.seo?.related_interests || []'));
     assert.ok(seoHtml.includes('dossier?.seo?.visual_objects || []'));
     assert.equal(seoHtml.includes('.slice(0, 8)'), false);
@@ -300,5 +303,58 @@ describe('89.4 — Pillar 4-2.3 & Pillar 4-1.3: Clean Provenance, 0-Keyword Ledg
 
   it('shallow-freezes leaf row collections with precomputed derived fields, never freezes root/summaries, and updates frozen rows safely under strict mode', async () => {
     await runStrictModeShallowFreezeTests();
+  });
+
+  it('verifies [D1..D7] UI closure, [B5] campaign count events, formatNon100Pct zero-%%, and complete dead-Alpine purge', async () => {
+    const leftHtml = getPinDetailsLeftRailHtml();
+    const overviewHtml = getPinDetailsOverviewHtml();
+    const ledgerHtml = getPinDetailsLedgerAndRankingsHtml();
+    assert.ok(leftHtml.includes('id="pin-tech-specs-popover"') && leftHtml.includes('Dominant Color') && leftHtml.includes('formatPinCreationMethod(dossier?.creative)'));
+    assert.equal(overviewHtml.includes('id="pin-tech-specs-popover"'), false);
+    assert.ok(overviewHtml.indexOf('data-testid="pin-winning-tag-combos"') < overviewHtml.indexOf('id="annotations-intel-panel"'));
+    assert.ok(overviewHtml.includes('formatKeywordSearchVolume(pinTaxFilteredIntelVolume())') && overviewHtml.includes('formatKeywordSearchVolume(row.search_volume)'));
+    assert.ok(ledgerHtml.includes('data-testid="popular-pins-keywords-summary"') && ledgerHtml.includes('buildKeywordHref(pk.keyword)'));
+
+    const emitted = [];
+    const rig = makePinDossierRig('900000001234', {
+      fetchImpl: async (url) => makeJsonResponse(String(url).includes('/related-pins/track')
+        ? { success: true, folder_id: 12, folder_name: 'Q4 Baking', tracked_pin_ids: ['910000000001'], newly_tracked_count: 1, enrolled_campaigns: [{ folder_id: 12, name: 'Q4 Baking' }] }
+        : { success: true, item: { id: 1 } })
+    });
+    const app = rig.appInstance;
+    rig.win.dispatchEvent = (ev) => { if (ev?.type === 'pae:campaign-counts-updated') emitted.push(ev.detail); };
+
+    for (const dead of [
+      'getCreatorProfileUrl', 'getCreatorPinterestProfileUrl', 'isExternalDomain', 'getDominantCategoryTrees',
+      'isCanonicalRoot', 'canonicalPinId', 'canonicalHasDossier', 'getCanonicalPinHref', 'formatOriginPinner',
+      'formatCategoryCrumb', '_prepareAnnotationIntelRows', 'triggerRefreshRepins', 'triggerPidgetsRepinSync',
+      'campaignButtonLabel', 'formatCreationMethodLabel', 'pinTaxActiveBranch', 'pinTaxTotalTagCount',
+      'isLoadingRelatedPage', 'isSyncingRepins'
+    ]) {
+      assert.equal(app[dead], undefined, `Dead Alpine member "${dead}" must be purged`);
+    }
+
+    app.dossier = { seo: {}, creative: { save_count: 2499, url_global_saves: 2500, pin_share_of_article_saves: 99.96 } };
+    assert.equal(app.hasNonEmptySeo(), false);
+    app.dossier.seo = { is_indexed_google: false, noindex_reason: 'noindex_meta' };
+    assert.equal(app.hasNonEmptySeo(), true);
+    assert.equal(app.formatNon100Pct(app.dossier.creative.pin_share_of_article_saves, 2499, 2500), '99.9%');
+    assert.equal(app.formatKeywordSearchVolume(0), '—');
+
+    app.v4CampaignFolders = [{ id: 12, name: 'Q4 Baking' }];
+    app.v4SelectedFolderId = '12';
+    await app.addPinToCampaignTracked();
+    await app.removePinFromCampaign(12);
+    app.trackCreatorHandle = 'artisan_baker';
+    app.trackCreatorFolderId = '12';
+    await app.confirmTrackCreatorModal();
+    app.dossier.related_pins = { nodes: [{ pin_id: '910000000001', is_tracked: false }, { pin_id: '910000000002', is_tracked: false }], summary: {} };
+    app.relatedTargetFolderId = '12';
+    await app.trackRelatedPin(app.dossier.related_pins.nodes[0]);
+    app.relatedSelectedIds = ['910000000002'];
+    await app.bulkTrackSelectedRelatedPins();
+    app.relatedTargetFolderId = 'none';
+    await app.trackRelatedPin({ pin_id: '910000000003', is_tracked: false });
+    assert.deepEqual(emitted.map((d) => String(d.folder_id)), ['12', '12', '12', '12', '12']);
   });
 });

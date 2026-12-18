@@ -7,6 +7,7 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
+import { promotedCreativeKeySql } from '../workspaces/campaign-scope-sql.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
@@ -210,12 +211,12 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     getKeywordUnresolvedGuestPins(sql, { wid, kid }),
     listKeywordPromotedPins(sql, kid, { workspaceId: wid, activeOnly: true, limit: 25 }),
     sql`
-      SELECT COUNT(*)::int AS total,
-             COUNT(*) FILTER (WHERE is_active_latest = TRUE)::int AS active_total
-      FROM keyword_serp_promoted_pins
-      WHERE workspace_id = ${wid} AND keyword_id = ${kid};
+      SELECT COUNT(DISTINCT ${promotedCreativeKeySql(sql, 'kspp')})::int AS total,
+             COUNT(DISTINCT ${promotedCreativeKeySql(sql, 'kspp')}) FILTER (WHERE kspp.is_active_latest = TRUE)::int AS active_total
+      FROM keyword_serp_promoted_pins kspp
+      WHERE kspp.workspace_id = ${wid} AND kspp.keyword_id = ${kid};
     `.catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),
-    listKeywordNewbornPins(sql, { workspaceId: wid, keywordId: kid, window: 'all', stage: 'all', sort: 'saves', limit: 150, offset: 0 })
+    listKeywordNewbornPins(sql, { workspaceId: wid, keywordId: kid, window: 'all', stage: 'all', sort: 'saves', limit: 500, offset: 0 })
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return null; }),
     queryKeywordExpansions(sql, { wid, kid })
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),

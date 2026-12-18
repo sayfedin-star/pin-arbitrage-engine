@@ -12,19 +12,19 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
+import vm from 'node:vm';
 
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { renderTaxonomyStudioHtml } from '../src/ui/shared/taxonomy-studio-view.mjs';
+import { getTaxonomyStudioClientMembers } from '../src/ui/shared/taxonomy-studio-client.mjs';
 import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { CANONICAL_TAXONOMY_SURFACES } from '../src/modules/keywords/taxonomy-sql-shared.mjs';
 import { buildSurfacePinsUnionSql } from '../src/modules/keywords/campaign-taxonomy-surface-sql.mjs';
 import { indexAndMineScopedPins } from '../src/modules/keywords/scoped-taxonomy-apriori.mjs';
-import { formatMinedTuplesWithTaxonomy } from '../src/modules/keywords/scoped-taxonomy-compute.mjs';
 import { formatScopedTaxonomyPinCard } from '../src/modules/keywords/scoped-taxonomy-sql.mjs';
-import { getCampaignTaxonomyIntelligence, getCampaignTaxonomyPins } from '../src/modules/keywords/campaign-taxonomy-service.mjs';
-import { getKeywordTaxonomyIntelligence, getKeywordTaxonomyPins, invalidateKeywordTaxonomyCache } from '../src/modules/keywords/keyword-taxonomy-service.mjs';
+import { getScopedTaxonomyIntelligence, getScopedTaxonomyPins } from '../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import { invalidateFolderCache, invalidateWorkspaceCaches } from '../src/lib/cache-registry.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
@@ -108,15 +108,15 @@ describe('73A. 5-Surface Topic Purity, Fail-Closed 400s, SET LOCAL jit=off & 3-T
         for (const badPath of ['/api/keywords/71/taxonomy?include_related=maybe', '/api/keywords/71/taxonomy/pins?include_related=yes', '/api/keywords/71/taxonomy?folder_id=abc']) {
           assert.equal((await injectGet(app, badPath)).statusCode, 400);
         }
-        await assert.rejects(() => getCampaignTaxonomyIntelligence(sql, 12, { workspaceId: 1, includeRelated: 'bogus' }), (e) => e.status === 400);
+        await assert.rejects(() => getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: 12, workspaceId: 1, includeRelated: 'bogus' }), (e) => e.status === 400);
 
         // 3-tier precedence: folder override -> explicit query -> workspace default -> keyword folder override
-        const rFolder = await getCampaignTaxonomyIntelligence(sql, 12, { workspaceId: 1, surface: 'all', refresh: true });
+        const rFolder = await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: 12, workspaceId: 1, surface: 'all', refresh: true });
         assert.deepEqual([rFolder.include_related, rFolder.include_related_source], [false, 'campaign_folder']);
-        const rExplicit = await getCampaignTaxonomyIntelligence(sql, 12, { workspaceId: 1, surface: 'all', includeRelated: true, refresh: true });
+        const rExplicit = await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: 12, workspaceId: 1, surface: 'all', includeRelated: true, refresh: true });
         assert.deepEqual([rExplicit.include_related, rExplicit.include_related_source], [true, 'query']);
         folderMeta = {}; wsIncludeRelated = false;
-        const rWs = await getCampaignTaxonomyIntelligence(sql, 12, { workspaceId: 1, surface: 'all', refresh: true });
+        const rWs = await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: 12, workspaceId: 1, surface: 'all', refresh: true });
         assert.deepEqual([rWs.include_related, rWs.include_related_source], [false, 'workspace_default']);
         folderMeta = { taxonomy_scope_include_related: true }; wsIncludeRelated = false;
         const rKwFolder = await injectGet(app, '/api/keywords/71/taxonomy?folder_id=12&refresh=true');
@@ -133,7 +133,7 @@ describe('73A. 5-Surface Topic Purity, Fail-Closed 400s, SET LOCAL jit=off & 3-T
         }
         assert.equal(campUnionSql.includes('workspace_watchlist'), false);
         sql.calls.length = 0;
-        await getCampaignTaxonomyIntelligence(sql, 12, { workspaceId: 1, surface: 'active_serp', refresh: true });
+        await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: 12, workspaceId: 1, surface: 'active_serp', refresh: true });
         assert.equal(sql.calls.filter((c) => /AS row_kind/i.test(c.sql)).length, 1);
       });
     } finally {
@@ -166,7 +166,7 @@ describe('73B. Annotated 404/410 Tombstoned Pin Inclusion, Live-Only Velocity & 
       ]
     });
 
-    const intel = await getCampaignTaxonomyIntelligence(sql, 22, { workspaceId: 1, surface: 'all', refresh: true });
+    const intel = await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: 22, workspaceId: 1, surface: 'all', refresh: true });
     // SQL routes tombstoned SERP pins out of active_serp into displaced_vault & rejects 0-annotation tombstones
     const uniSql = sql.calls.find((c) => /AS row_kind/i.test(c.sql)).sql;
     assert.match(uniSql, /in_active_serp/i);
@@ -186,7 +186,7 @@ describe('73B. Annotated 404/410 Tombstoned Pin Inclusion, Live-Only Velocity & 
     assert.ok(triplet && triplet.slugs.length === 3);
     assert.deepEqual([triplet.pin_count, triplet.tombstoned_count, triplet.daily_save_velocity, triplet.velocity_avg, triplet.total_saves, triplet.anchor_volume, triplet.anchor_volume_source, triplet.anchor_volume_label], [3, 1, 20, 20, 1800, 120000, 'constituent', 'Ceramic Mug']);
 
-    const zPins = await getCampaignTaxonomyPins(sql, 22, { workspaceId: 1, surface: 'all', mode: 'zero_annotations' });
+    const zPins = await getScopedTaxonomyPins(sql, { scope: 'campaign', folderId: 22, workspaceId: 1, surface: 'all', mode: 'zero_annotations' });
     assert.deepEqual(zPins.pins.map((p) => p.pin_id), ['810000000004']);
     invalidateFolderCache();
   });
@@ -206,9 +206,18 @@ describe('73C. 9-Tag Apriori Mining, Lexical Dedup & Cold/Warm Latency Budgets (
     assert.equal(deepMined.rawPairs.some((p) => p.slugs.includes('dinner') && p.slugs.includes('easy-dinner')), false);
     assert.equal(deepMined.rawPairs.some((p) => p.slugs.includes('easy-dinner') && p.slugs.includes('easy-chicken-dinner')), false);
 
-    // Honest Anchor Volume: 'none' when neither direct nor constituents are mapped
-    const noVol = formatMinedTuplesWithTaxonomy(deepMined.rawPairs.slice(0, 1), new Map(), { totalScopedPins: 2, tupleSize: 2 });
-    assert.deepEqual([noVol[0].anchor_volume, noVol[0].anchor_volume_source], [null, 'none']);
+    // Honest Anchor Volume: 'none' when neither direct nor constituents are mapped (verified via getScopedTaxonomyIntelligence)
+    const noVolSql = makeTaxMockSql({
+      folder: { id: 29, workspace_id: 1, name: 'NoVol', metadata: {} },
+      counts: { all_count: 2, active_serp_count: 2 },
+      pins: [
+        { row_kind: 'pin', pin_id: '810000000091', surfaces: ['active_serp'], is_tombstoned: false, save_count: 100, daily_save_velocity: 10, domain: 'a.com', kw_ids: [1], visual_annotations: ['Copper Skillet', 'Cast Iron'] },
+        { row_kind: 'pin', pin_id: '810000000092', surfaces: ['active_serp'], is_tombstoned: false, save_count: 200, daily_save_velocity: 14, domain: 'b.com', kw_ids: [1, 2], visual_annotations: ['Copper Skillet', 'Cast Iron'] }
+      ]
+    });
+    const noVolRes = await getScopedTaxonomyIntelligence(noVolSql, { scope: 'campaign', folderId: 29, workspaceId: 1, surface: 'all', refresh: true });
+    const noVolPair = noVolRes.tabs.pairs_triplets.pairs.find((p) => p.slugs.includes('copper-skillet') && p.slugs.includes('cast-iron'));
+    assert.deepEqual([noVolPair.anchor_volume ?? null, noVolPair.anchor_volume_source ?? 'none'], [null, 'none']);
 
     // 2. Latency targets (monotonic CPU-scaled): 1,000-pin (< 35ms), 120-pin (< 15ms), warm slice (< 10ms, 0 DB queries)
     const makePins = (numPins, avgTags, vocabSize) => {
@@ -257,13 +266,13 @@ describe('73C. 9-Tag Apriori Mining, Lexical Dedup & Cold/Warm Latency Budgets (
     });
     const origWarmBegin = warmSql.begin;
     warmSql.begin = async (fn) => { uniCalls += 1; return origWarmBegin(fn); };
-    await getCampaignTaxonomyIntelligence(warmSql, 33, { workspaceId: 1, surface: 'all', refresh: true });
-    const warmOpts = { workspaceId: 1, surface: 'all', tab: 'pairs', pairsMode: 'triplets', tabSort: 'lift', tabPage: 1, tabLimit: 40, q: 'interest' };
+    await getScopedTaxonomyIntelligence(warmSql, { scope: 'campaign', folderId: 33, workspaceId: 1, surface: 'all', refresh: true });
+    const warmOpts = { scope: 'campaign', folderId: 33, workspaceId: 1, surface: 'all', tab: 'pairs', pairsMode: 'triplets', tabSort: 'lift', tabPage: 1, tabLimit: 40, q: 'interest' };
     let warmRef = null;
-    for (let w = 0; w < 3; w++) warmRef = await getCampaignTaxonomyIntelligence(warmSql, 33, warmOpts);
+    for (let w = 0; w < 3; w++) warmRef = await getScopedTaxonomyIntelligence(warmSql, warmOpts);
     const warmRefJson = JSON.stringify(warmRef);
     const { bestMs: warmMs, result: warmSlice } = await bestOf5(async () => {
-      const s = await getCampaignTaxonomyIntelligence(warmSql, 33, warmOpts);
+      const s = await getScopedTaxonomyIntelligence(warmSql, warmOpts);
       assert.equal(JSON.stringify(s), warmRefJson);
       return s;
     });
@@ -286,7 +295,7 @@ describe('73D. 1:1 Pin Inspector Parity (Warm & Cold Fallback), 9-Tag Cap, Creat
       counts: { all_count: 2, active_serp_count: 1, displaced_vault_count: 1 },
       pins: pinsData, matchingPins: pinsData.map((p) => ({ ...p, total_matching: 2 }))
     });
-    const intel = await getCampaignTaxonomyIntelligence(sql, 44, { workspaceId: 1, surface: 'all', refresh: true });
+    const intel = await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: 44, workspaceId: 1, surface: 'all', refresh: true });
     const termRow = intel.tabs.top_interests.find((r) => r.slug === 'artisan-tag-1');
     const pairRow = intel.tabs.pairs_triplets.pairs.find((r) => r.slugs.includes('artisan-tag-1') && r.slugs.includes('artisan-tag-2'));
     const tripletRow = intel.tabs.pairs_triplets.triplets.find((r) => r.slugs.includes('artisan-tag-1') && r.slugs.includes('artisan-tag-2') && r.slugs.includes('artisan-tag-3'));
@@ -295,9 +304,9 @@ describe('73D. 1:1 Pin Inspector Parity (Warm & Cold Fallback), 9-Tag Cap, Creat
     // Warm cache Pin Inspector: 1:1 count parity with 0 SQL queries
     const callsBeforeWarmPins = sql.calls.length;
     const [termPins, pairPins, tripPins] = await Promise.all([
-      getCampaignTaxonomyPins(sql, 44, { workspaceId: 1, surface: 'all', tags: ['artisan-tag-1'], mode: 'all' }),
-      getCampaignTaxonomyPins(sql, 44, { workspaceId: 1, surface: 'all', tags: pairRow.slugs, mode: 'all' }),
-      getCampaignTaxonomyPins(sql, 44, { workspaceId: 1, surface: 'all', tags: tripletRow.slugs, mode: 'all' })
+      getScopedTaxonomyPins(sql, { scope: 'campaign', folderId: 44, workspaceId: 1, surface: 'all', tags: ['artisan-tag-1'], mode: 'all' }),
+      getScopedTaxonomyPins(sql, { scope: 'campaign', folderId: 44, workspaceId: 1, surface: 'all', tags: pairRow.slugs, mode: 'all' }),
+      getScopedTaxonomyPins(sql, { scope: 'campaign', folderId: 44, workspaceId: 1, surface: 'all', tags: tripletRow.slugs, mode: 'all' })
     ]);
     assert.deepEqual([termPins.total, pairPins.total, tripPins.total], [2, 2, 2]);
     assert.equal(sql.calls.slice(callsBeforeWarmPins).filter((c) => /COUNT\(\*\) OVER/.test(c.sql)).length, 0);
@@ -310,7 +319,7 @@ describe('73D. 1:1 Pin Inspector Parity (Warm & Cold Fallback), 9-Tag Cap, Creat
 
     // Cold-cache fallback uses normalized slug SQL + direct formatter enforces 9 tags + Keyword cold parity
     invalidateFolderCache(44, 1);
-    const coldPins = await getCampaignTaxonomyPins(sql, 44, { workspaceId: 1, surface: 'all', tags: ['artisan-tag-1', 'artisan-tag-2'], mode: 'all' });
+    const coldPins = await getScopedTaxonomyPins(sql, { scope: 'campaign', folderId: 44, workspaceId: 1, surface: 'all', tags: ['artisan-tag-1', 'artisan-tag-2'], mode: 'all' });
     assert.equal(coldPins.total, 2);
     const coldSql = sql.calls.filter((c) => /COUNT\(\*\) OVER/.test(c.sql)).pop().sql;
     assert.equal(coldSql.includes('pae_extract_annotation_tags'), false);
@@ -318,11 +327,11 @@ describe('73D. 1:1 Pin Inspector Parity (Warm & Cold Fallback), 9-Tag Cap, Creat
     const formatted = formatScopedTaxonomyPinCard({ pin_id: '999', visual_annotations: fifteenTags.map((t) => ({ name: t })), creation_method: 'mobile', last_scraped_at: '2026-12-11T00:00:00Z' });
     assert.deepEqual([formatted.visual_annotations.length, formatted.creation_method], [9, 'mobile']);
 
-    invalidateKeywordTaxonomyCache(1, 77);
+    invalidateWorkspaceCaches(1);
     const kwPinSql = makeTaxMockSql({ kw: { keyword_id: 77, term: 'artisan', slug: 'artisan' }, matchingPins: pinsData.map((p) => ({ ...p, total_matching: 2 })) });
-    const kwPins = await getKeywordTaxonomyPins(kwPinSql, 77, { workspaceId: 1, surface: 'all', tags: ['artisan-tag-1', 'artisan-tag-2'], mode: 'all' });
+    const kwPins = await getScopedTaxonomyPins(kwPinSql, { scope: 'keyword', keywordId: 77, workspaceId: 1, surface: 'all', tags: ['artisan-tag-1', 'artisan-tag-2'], mode: 'all' });
     assert.deepEqual([kwPins.total, kwPins.pins.length], [2, 2]);
-    invalidateKeywordTaxonomyCache(1, 77);
+    invalidateWorkspaceCaches(1);
     invalidateFolderCache();
   });
 });
@@ -360,19 +369,23 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
         updated_at: '2026-12-10T00:00:00Z'
       }))
     });
-    const campStress = await getCampaignTaxonomyIntelligence(stressSql, 55, { workspaceId: 1, surface: 'all', refresh: true });
-    const kwStress = await getKeywordTaxonomyIntelligence(stressSql, 88, { workspaceId: 1, surface: 'all', refresh: true });
-    assert.ok(campStress.tabs.pairs_triplets.pairs_total >= 40 && campStress.tabs.pairs_triplets.triplets_total >= 40 && campStress.tabs.unmapped_emerging.total >= 40);
+    const campStress = await getScopedTaxonomyIntelligence(stressSql, { scope: 'campaign', folderId: 55, workspaceId: 1, surface: 'all', refresh: true });
+    const kwStress = await getScopedTaxonomyIntelligence(stressSql, { scope: 'keyword', keywordId: 88, workspaceId: 1, surface: 'all', refresh: true });
+    assert.ok(campStress.tabs.pairs_triplets.pairs_total >= 40 && campStress.tabs.pairs_triplets.triplets_total >= 40 && (campStress.telemetry.unmapped_count + campStress.telemetry.pending_count) >= 40);
+    assert.equal(campStress.tabs.unmapped_emerging, undefined);
+    assert.equal(campStress.tabs.arbitrage_gaps, undefined);
+    assert.equal(campStress.explorer, undefined);
+    assert.equal(campStress.category_trees, undefined);
     breadcrumbDepth = 12;
-    const campDeep = await getCampaignTaxonomyIntelligence(stressSql, 55, { workspaceId: 1, surface: 'all', tab: 'pairs', tabLimit: 40, refresh: true });
-    const kwDeep = await getKeywordTaxonomyIntelligence(stressSql, 88, { workspaceId: 1, surface: 'all', tab: 'top', tabLimit: 40, refresh: true });
+    const campDeep = await getScopedTaxonomyIntelligence(stressSql, { scope: 'campaign', folderId: 55, workspaceId: 1, surface: 'all', tab: 'pairs', tabLimit: 40, refresh: true });
+    const kwDeep = await getScopedTaxonomyIntelligence(stressSql, { scope: 'keyword', keywordId: 88, workspaceId: 1, surface: 'all', tab: 'top', tabLimit: 40, refresh: true });
     for (const obj of [campStress, kwStress, campDeep, kwDeep]) {
-      assert.ok(Buffer.byteLength(JSON.stringify(obj), 'utf8') < 128000, 'Wire payload must stay < 128,000 B');
+      assert.ok(Buffer.byteLength(JSON.stringify(obj), 'utf8') < 65 * 1024, 'Wire payload must stay strictly < 65 KiB');
     }
     assert.equal(campDeep.tabs.pairs_triplets.pairs.length, 40);
     breadcrumbDepth = 4;
 
-    // Cross-pillar HTTP seam lock: folders-subroutes -> campaign-taxonomy-service forwards pagination & prevents cross-tab bleed
+    // Cross-pillar HTTP seam lock: folders-subroutes -> scoped-taxonomy-engine forwards pagination & prevents cross-tab bleed
     await withApp({ sql: stressSql }, async (seamApp) => {
       const tripRes = await injectGet(seamApp, '/api/folders/55/taxonomy?surface=all&tab=pairs&pairs_mode=triplets&tab_page=1&tab_limit=2&tab_sort=saves');
       assert.equal(tripRes.statusCode, 200);
@@ -380,9 +393,9 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
       assert.deepEqual([tj.tabs.pairs_triplets.active_mode, tj.tabs.pairs_triplets.triplets_limit, tj.tabs.pagination.triplets.sort], ['triplets', 2, 'saves']);
       const topRes = await injectGet(seamApp, '/api/folders/55/taxonomy?surface=all&tab=top&tab_page=2&tab_limit=2&tab_sort=saves');
       assert.equal(topRes.statusCode, 200);
-      assert.deepEqual([topRes.json().tabs.pagination.top_interests.page, topRes.json().tabs.pagination.pairs.page], [2, 1]);
+      assert.deepEqual([topRes.json().tabs.pagination.top_interests.page, topRes.json().tabs.pagination.pairs.page, topRes.json().tabs.pagination.arbitrage_gaps, topRes.json().tabs.pagination.unmapped_emerging], [2, 1, undefined, undefined]);
     });
-    invalidateKeywordTaxonomyCache(1, 88);
+    invalidateWorkspaceCaches(1);
     invalidateFolderCache(55, 1);
 
     // 2. HTML Byte Budget Lock: net delta <= 0 vs baseline AND strictly < 245 KiB even with 35 campaigns
@@ -408,8 +421,11 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
     assert.ok(folderPatch && folderPatch.body.taxonomy_scope_include_related === false && folderPatch.body.metadata?.taxonomy_scope_include_related === false);
     fRig.doc.getElementById = (id) => (id === 'pins-table-section' ? {} : null);
     fv.currentRoom = 'crossover';
-    fv.openTaxonomyPairsTab();
-    assert.deepEqual([fv.currentRoom, fv.taxStudioActiveTab, fv.taxStudioPairsMode], ['taxonomy', 'pairs', 'pairs']);
+    fv.switchRoom('taxonomy');
+    assert.equal(fv.openTaxonomyPairsTab, undefined);
+    assert.deepEqual([fv.currentRoom, fv.taxStudioActiveTab, fv.taxStudioPairsMode, ...fv.taxStudioTabs.map((t) => t.key)], ['taxonomy', 'pairs', 'triplets', 'pairs', 'top', 'tree']);
+    const defaultRig = bootTaxStudio({ studio: 'folders', factoryExpr: "foldersApp('12', 'taxonomy')", pathname: '/campaigns/12/taxonomy' });
+    assert.deepEqual([defaultRig.appInstance.taxStudioActiveTab, defaultRig.appInstance.taxStudioPairsMode], ['pairs', 'pairs']);
     assertStudioBindings(fRig, campTaxHtml, 'phase2-campaign-tax');
 
     // 4. Keyword Studio Silent-Fetch Elimination + Global Keyword Include-Related PATCH + Cache Invalidation
@@ -435,5 +451,11 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
     await kv.selectKeyword({ id: 72, keyword: 'stoneware bowl' }, false);
     assert.deepEqual([kv.kwTaxLoadedForKeywordId, kwFetches.filter((c) => c.url.includes('/taxonomy')).length], [null, taxCallsBeforeSwitch]);
     assertStudioBindings(kRig, kwGlobalHtml, 'phase2-keyword-tax');
+
+    // 5. Bare-VM safety without window / this.formatNumber
+    const bareCtx = vm.runInNewContext(`({ ${getTaxonomyStudioClientMembers({ context: 'keyword' })} })`, {});
+    assert.equal(bareCtx.taxStudioNodeCovText({ term_count: 1200, mapped_count: 1199, coverage_pct: 100 }), '99.9% cov · 1,200 terms');
+    assert.equal(bareCtx.taxStudioFormatPairMeta({ domain_count: 1200 }), '1,200 domains');
+    assert.deepEqual([bareCtx.taxStudioHeaderModeText(), bareCtx.taxStudioSurfaceCntText('all'), bareCtx.taxStudioCapCntText({ pin_count: 1500, share_pct: 50 }), bareCtx.taxStudioPagerText(), bareCtx.taxStudioFormatAvgSaves(2500)], ['Fleet · cap 5,000', '0', '1,500 · 50%', 'Page 1 / 1 · 0 rows', 'avg 2,500']);
   });
 });

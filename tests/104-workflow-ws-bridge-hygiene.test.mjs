@@ -17,12 +17,8 @@ import assert from 'node:assert/strict';
 import { isBuiltin } from 'node:module';
 
 import { inspectStaticImportClosure } from '../scripts/lib/dag-file-hygiene.mjs';
-import {
-  validateFleetParallelismSpecs,
-  validateWorkflowHygieneSpecs,
-  verifyFleetParallelismHygiene,
-  verifyWorkflowVaultAndDualModeHygiene
-} from '../scripts/lib/workflow-hygiene-check.mjs';
+import { verifyWorkflowVaultAndDualModeHygiene } from '../scripts/lib/workflow-hygiene-check.mjs';
+import { withTempSyntheticRepo } from './helpers/mock-harness.mjs';
 import {
   runSetupDbBridgeBehavioralTests,
   runSetupDbBridgeSubprocessE2eTests
@@ -223,9 +219,6 @@ describe('104. Node 24 setup-db-bridge Action, 22-Job Workflow Hygiene & Subproc
     assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_22_DB_JOBS]);
     assert.equal(live.dbJobs.includes('creator-profile-metrics.yml:notify-cache'), false);
 
-    const fleet = verifyFleetParallelismHygiene(process.cwd());
-    assert.deepEqual([fleet.ok, fleet.errors.length], [true, 0]);
-
     // Bare-Node closure lock for .github/actions/setup-db-bridge/{main,post}.mjs (0 third-party deps, 0 scripts/instabox/ imports)
     for (const entry of [
       '.github/actions/setup-db-bridge/main.mjs',
@@ -245,35 +238,48 @@ describe('104. Node 24 setup-db-bridge Action, 22-Job Workflow Hygiene & Subproc
     }
   });
 
-  it('2. rejects synthetic action.yml & workflow modernization regressions', () => {
-    const baseWfs = makeBaseWorkflows();
-    const goodAct = makeGoodActionYml();
-    assert.equal(validateWorkflowHygieneSpecs({ workflows: baseWfs, actionYml: goodAct }).ok, true);
+  it('2. rejects synthetic action.yml & workflow modernization regressions', async () => {
+    const captureErr = async (workflows, actionYml) => {
+      let msg = '';
+      await withTempSyntheticRepo('pae-104-reg-', {
+        '.github/actions/setup-db-bridge/action.yml': actionYml,
+        '.github/actions/setup-db-bridge/main.mjs': 'export {};\n',
+        '.github/actions/setup-db-bridge/post.mjs': 'export {};\n',
+        ...Object.fromEntries(Object.entries(workflows).map(([k, v]) => [`.github/workflows/${k}`, v]))
+      }, async (tmpRoot) => {
+        try {
+          verifyWorkflowVaultAndDualModeHygiene(tmpRoot);
+        } catch (err) {
+          msg = err.message;
+        }
+      });
+      return msg;
+    };
 
+    const goodAct = makeGoodActionYml();
     // (a) Invalid action.yml (composite runtime, missing post/post-if, hardcoded machine ID)
     const badAct = "inputs:\n  machine-id:\n    default: 'm_agq2t32m5xv5joj67rqoze5h4u'\nruns:\n  using: 'composite'\n";
-    const actRes = validateWorkflowHygieneSpecs({ workflows: baseWfs, actionYml: badAct });
-    assert.equal(actRes.ok, false);
-    assert.ok(actRes.errors.some((e) => e.includes("using: 'node24'")));
-    assert.ok(actRes.errors.some((e) => e.includes("post: 'post.mjs'")));
-    assert.ok(actRes.errors.some((e) => e.includes('hardcode machine ID')));
+    const actMsg = await captureErr(makeBaseWorkflows(), badAct);
+    assert.ok(actMsg.includes("using: 'node24'"));
+    assert.ok(actMsg.includes("post: 'post.mjs'"));
+    assert.ok(actMsg.includes('hardcode machine ID'));
 
     // (b) Missing api-secret-key / app-public-url / DATABASE_URL on setup-db-bridge (vs job-level DATABASE_URL allowed)
     const noApiKey = makeBaseWorkflows();
     noApiKey['crawler-pipeline.yml'] = ['jobs:', '  dispatch:', '    timeout-minutes: 30', '    steps:', makeGoodBridgeStep({ includeApiKey: false })].join('\n') + '\n';
-    assert.ok(validateWorkflowHygieneSpecs({ workflows: noApiKey, actionYml: goodAct }).errors.some((e) => e.includes('api-secret-key')));
+    assert.ok((await captureErr(noApiKey, goodAct)).includes('api-secret-key'));
 
     const noAppUrl = makeBaseWorkflows();
     noAppUrl['newborn-hunter.yml'] = ['on:', '  workflow_dispatch:', 'jobs:', '  dispatch:', '    timeout-minutes: 30', '    steps:', makeGoodBridgeStep({ appUrlExpr: null }), '  consolidate:', '    steps:', makeGoodBridgeStep(), '      - run: \'{scopes: ["newborn", "pulse", "folders", "domains", "creators", "keywords", "search", "pins"]}\''].join('\n') + '\n';
-    assert.ok(validateWorkflowHygieneSpecs({ workflows: noAppUrl, actionYml: goodAct }).errors.some((e) => e.includes('app-public-url')));
+    assert.ok((await captureErr(noAppUrl, goodAct)).includes('app-public-url'));
 
     const noDbUrl = makeBaseWorkflows();
     noDbUrl['domain-intelligence.yml'] = ['jobs:', '  plan-domains:', '    timeout-minutes: 30', '    steps:', makeGoodBridgeStep({ includeStepDbUrl: false }), '  rollup-and-notify:', '    steps:', makeGoodBridgeStep(), '      - name: 5. Invalidate VPS Domains Cache', '        run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done'].join('\n') + '\n';
-    assert.ok(validateWorkflowHygieneSpecs({ workflows: noDbUrl, actionYml: goodAct }).errors.some((e) => e.includes('DATABASE_URL')));
+    assert.ok((await captureErr(noDbUrl, goodAct)).includes('DATABASE_URL'));
 
     const jobEnvDbUrl = makeBaseWorkflows();
     jobEnvDbUrl['domain-intelligence.yml'] = ['jobs:', '  plan-domains:', '    timeout-minutes: 30', '    env:', '      DATABASE_URL: ${{ secrets.DATABASE_URL }}', '    steps:', makeGoodBridgeStep({ includeStepDbUrl: false }), '  rollup-and-notify:', '    steps:', makeGoodBridgeStep(), '      - name: 5. Invalidate VPS Domains Cache', '        run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done'].join('\n') + '\n';
-    assert.equal(validateWorkflowHygieneSpecs({ workflows: jobEnvDbUrl, actionYml: goodAct }).ok, true);
+    assert.equal((await captureErr(jobEnvDbUrl, goodAct)).includes('DATABASE_URL'), false);
 
     // (c) Manual PID cleanup, crawler INSTABOX_* env, hardcoded machine ID, redundant cache:'npm', non-ubuntu-slim, Stage 0 < 30m, schedule on manual workflow, un-gated ci.yml
     const dirty = makeBaseWorkflows();
@@ -300,46 +306,40 @@ describe('104. Node 24 setup-db-bridge Action, 22-Job Workflow Hygiene & Subproc
     ].join('\n') + '\n';
     dirty['ci.yml'] = 'jobs:\n  deploy_and_verify:\n    steps:\n      - run: curl https://api.instabox.sh/v1/machines/m_agq2t32m5xv5joj67rqoze5h4u/start\n';
 
-    const dirtyRes = validateWorkflowHygieneSpecs({ workflows: dirty, actionYml: goodAct });
-    assert.equal(dirtyRes.ok, false);
-    assert.ok(dirtyRes.errors.some((e) => e.includes('manual tunnel-PID cleanup')));
-    assert.ok(dirtyRes.errors.some((e) => e.includes('crawler run step must not inject InstaBox env')));
-    assert.ok(dirtyRes.errors.some((e) => e.includes('ubuntu-slim')));
-    assert.ok(dirtyRes.errors.some((e) => e.includes('Stage 0 timeout-minutes must be >= 30')));
-    assert.ok(dirtyRes.errors.some((e) => e.includes('newborn-hunter.yml') && e.includes('0 schedule triggers')));
-    assert.ok(dirtyRes.errors.some((e) => e.includes('due Newborn re-hunt trigger')));
-    assert.ok(dirtyRes.errors.some((e) => e.includes("redundant cache: 'npm'")));
-    assert.ok(dirtyRes.errors.some((e) => e.includes('inline cloudflared bash install')));
-    assert.ok(dirtyRes.errors.some((e) => e.includes('hardcoded machine ID')));
-    assert.ok(dirtyRes.errors.some((e) => e.includes('file-existence gated')));
+    const dirtyMsg = await captureErr(dirty, goodAct);
+    for (const expected of [
+      'manual tunnel-PID cleanup', 'crawler run step must not inject InstaBox env',
+      'ubuntu-slim', 'Stage 0 timeout-minutes must be >= 30',
+      '0 schedule triggers', 'due Newborn re-hunt trigger',
+      "redundant cache: 'npm'", 'inline cloudflared bash install',
+      'hardcoded machine ID', 'file-existence gated'
+    ]) {
+      assert.ok(dirtyMsg.includes(expected), `Missing dirty error: ${expected}`);
+    }
 
-    // (d) Private SSH key exposure rejected across ALL synthetic & live checks + strictHardening negative regressions
+    // (d) Private SSH key exposure rejected + strictHardening + fleet parallelism checks
     const sshLeak = makeBaseWorkflows();
     sshLeak['ci.yml'] = sshLeak['ci.yml'].replace(
       'run: node scripts/verify-live-readonly.mjs',
       '  VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}\n        run: node scripts/verify-live-readonly.mjs'
     );
-    const sshLeakRes = validateWorkflowHygieneSpecs({ workflows: sshLeak, actionYml: goodAct });
-    assert.equal(sshLeakRes.ok, false);
-    assert.ok(sshLeakRes.errors.some((e) => e.includes('Step 4+') && e.includes('VPS_SSH_PRIVATE_KEY')));
+    const sshMsg = await captureErr(sshLeak, goodAct);
+    assert.ok(sshMsg.includes('Step 4+') && sshMsg.includes('VPS_SSH_PRIVATE_KEY'));
 
-    const strictFail = validateWorkflowHygieneSpecs({ workflows: makeBaseWorkflows(), actionYml: goodAct, strictHardening: true });
-    assert.equal(strictFail.ok, false);
-    assert.ok(strictFail.errors.some((e) => e.includes('shard-index')));
-    assert.ok(strictFail.errors.some((e) => e.includes('Step 3 SSH deploy branch')));
-    assert.ok(strictFail.errors.some((e) => e.includes('VPS_DEPLOY_HOOK_URL')));
-    assert.ok(strictFail.errors.some((e) => e.includes('fail closed (else exit 1)')));
-    assert.ok(strictFail.errors.some((e) => e.includes('Step 5 verify-live must inject canonical APP_PUBLIC_URL')));
-    assert.ok(strictFail.errors.some((e) => e.includes('Stage 1 shard timeout-minutes must be >= 45')));
-    assert.ok(strictFail.errors.some((e) => e.includes('DB-connected planner/consolidation timeout-minutes must be >= 30')));
+    const strictMsg = await captureErr(makeBaseWorkflows(), goodAct);
+    for (const expected of [
+      'shard-index', 'Step 3 SSH deploy branch', 'VPS_DEPLOY_HOOK_URL',
+      'fail closed (else exit 1)', 'Step 5 verify-live must inject canonical APP_PUBLIC_URL',
+      'Stage 1 shard timeout-minutes must be >= 45',
+      'DB-connected planner/consolidation timeout-minutes must be >= 30'
+    ]) {
+      assert.ok(strictMsg.includes(expected), `Missing strict error: ${expected}`);
+    }
 
-    // (e) Fleet parallelism regression check
-    const badPar = validateFleetParallelismSpecs({
-      workflows: { 'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '1'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 5\n" },
-      actionYml: goodAct
-    });
-    assert.equal(badPar.ok, false);
-    assert.ok(badPar.errors.some((e) => e.includes('max-parallel: 20')));
+    const parMsg = await captureErr({
+      'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '1'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 5\n"
+    }, goodAct);
+    assert.ok(parMsg.includes('max-parallel: 20'));
   });
 
   it('3. verifies hyphenated INPUT_* precedence, Tier 1 cloudflared provisioning, GITHUB_STATE & post cleanup behaviorally', async () => {

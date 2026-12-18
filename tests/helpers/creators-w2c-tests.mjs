@@ -18,10 +18,7 @@
 
 import assert from 'node:assert/strict';
 
-import {
-  validateNonEmptyDecryptedCookie,
-  acquireWorkspaceAuthLease
-} from '../../src/modules/workspaces/auth-session-guard.mjs';
+import { withWorkspaceAuthSessionLease } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { deleteCompetitor } from '../../src/modules/creators/competitors-seeds-and-admin.mjs';
 import { persistCompetitorSyncArtifacts } from '../../src/modules/creators/competitors-sync-persist.mjs';
 import { getCompetitorDetail } from '../../src/modules/creators/creator-detail-service.mjs';
@@ -60,23 +57,39 @@ const WORKSPACES = [
 ];
 
 export async function runWave2CCreatorsBehavioralTests() {
-  // 1. Non-empty decrypted cookie validation (auth-session-guard.mjs)
-  for (const bad of ['', '   ', 'enc:v1:deadbeefciphertext', 'abc', '_pinterest_sess=;', 'a=1\r\nb=2', { cookie: 'ok_cookie_long_enough_value', decryptFailed: true }]) {
-    const check = validateNonEmptyDecryptedCookie(bad);
-    assert.equal(check.ok, false, `Invalid cookie input (${JSON.stringify(bad)}) must fail validation`);
-  }
-  const goodCheck = validateNonEmptyDecryptedCookie('_pinterest_sess=valid_session_token_value_12345; csrftoken=abcdef123456');
-  assert.equal(goodCheck.ok, true);
-
+  // 1. Fail-closed invalid workspace id + fatal PG SQLSTATE propagation in withWorkspaceAuthSessionLease (auth-session-guard.mjs)
   const leaseSql = createMockSql(() => []);
-  const deniedLease = await acquireWorkspaceAuthLease(leaseSql, 2, {
-    requireCookie: true,
-    cookie: 'enc:v1:unencrypted_cipher'
+  const deniedLease = await withWorkspaceAuthSessionLease(leaseSql, 0, async () => ({ ok: true }));
+  assert.equal(deniedLease.acquired, false, 'Invalid workspace id must fail closed in withWorkspaceAuthSessionLease');
+  assert.equal(deniedLease.reason, 'invalid_args');
+  assert.equal(leaseSql.calls.length, 0, 'Invalid lease args must short-circuit with 0 DB queries');
+
+  for (const code of ['42P01', '42703', '23505', '22P02']) {
+    const fatalCooldownSql = createMockSql((q) => {
+      if (/SET auth_lease_owner =/i.test(q)) {
+        return [{ cookie_health: 'valid', auth_lease_owner: 'o', auth_lease_until: new Date(Date.now() + 15000).toISOString(), auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
+      }
+      if (/SET auth_cooldown_until =/i.test(q)) throw Object.assign(new Error(`fatal cooldown sqlstate ${code}`), { code });
+      return [];
+    });
+    await assert.rejects(
+      () => withWorkspaceAuthSessionLease(fatalCooldownSql, 1, async () => { throw Object.assign(new Error('burst 429'), { status: 429, retryAfterSec: 90 }); }),
+      (err) => err?.code === code,
+      `onAuthCooldown must propagate fatal SQLSTATE ${code} instead of swallowing`
+    );
+  }
+  const transientCooldownSql = createMockSql((q) => {
+    if (/SET auth_lease_owner =/i.test(q)) {
+      return [{ cookie_health: 'valid', auth_lease_owner: 'o', auth_lease_until: new Date(Date.now() + 15000).toISOString(), auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
+    }
+    if (/SET auth_cooldown_until =/i.test(q)) throw Object.assign(new Error('transient timeout'), { code: '57014' });
+    return [];
   });
-  assert.equal(deniedLease.acquired, false, 'Un-decrypted enc:v1: cookie must fail closed in acquireWorkspaceAuthLease');
-  assert.equal(deniedLease.reason, 'invalid_cookie');
-  assert.equal(deniedLease.cookieReason, 'encrypted_cookie_not_decrypted');
-  assert.equal(leaseSql.calls.length, 0, 'Invalid cookie must short-circuit with 0 DB queries');
+  await assert.rejects(
+    () => withWorkspaceAuthSessionLease(transientCooldownSql, 1, async () => { throw Object.assign(new Error('burst 429'), { status: 429, retryAfterSec: 90 }); }),
+    (err) => Number(err?.status) === 429,
+    'Non-fatal cooldown timeout must still propagate original HTTP 429 error'
+  );
 
   // 2. Zero-cookie POST /api/creators/boards/sync-metadata works for metrics_only without 403 or full_sweep upgrade
   const syncMetaSql = createMockSql((q) => {

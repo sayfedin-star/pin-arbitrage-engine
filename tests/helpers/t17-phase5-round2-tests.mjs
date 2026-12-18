@@ -21,7 +21,7 @@ import { refreshDomainIntelligenceRollup } from '../../src/modules/domains/rollu
 import { getTopDestinationUrls } from '../../src/modules/creators/creator-top-urls.mjs';
 import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';
 import { resolveLocalCompetitorId } from '../../src/modules/creators/competitors-seeds-repo.mjs';
-import * as newbornOrchestrator from '../../src/modules/newborn/orchestrator.mjs';
+import * as newbornHarvester from '../../src/modules/newborn/harvester.mjs';
 import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
 import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
 import { createMockSql } from './mock-harness.mjs';
@@ -177,9 +177,9 @@ export async function runStage2Round2RegressionTests() {
   assert.equal(warnText.includes('topsecretpin'), false, 'competitors-seeds-repo warn must redact @handle in CI');
   assert.equal(warnText.includes('myhiddenblog.nl'), false, 'competitors-seeds-repo warn must redact domain in CI');
 
-  // P2-5: Retired runNewbornAutoCycle / snowball / watchlist_poll removed from orchestrator (discovery only)
-  assert.equal(typeof newbornOrchestrator.runNewbornDiscovery, 'function');
-  assert.equal('runNewbornAutoCycle' in newbornOrchestrator, false);
-  assert.equal('pollNewbornWatchlist' in newbornOrchestrator, false);
-  assert.equal('runNewbornSnowball' in newbornOrchestrator, false);
+  // P2-5: Retired runNewbornAutoCycle / snowball / watchlist_poll removed from harvester (discovery only)
+  assert.equal(typeof newbornHarvester.runNewbornDiscovery, 'function');
+  assert.equal('runNewbornAutoCycle' in newbornHarvester, false);
+  assert.equal('pollNewbornWatchlist' in newbornHarvester, false);
+  assert.equal('runNewbornSnowball' in newbornHarvester, false);
 }

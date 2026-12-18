@@ -4,37 +4,29 @@
  * Dedicated Ad Network & Monetization Intelligence Engine
  *
  * Thin public barrel & batch/stats orchestrator:
- *   domain-constants.mjs -> ad-network-parser.mjs -> ad-network-fetcher.mjs -> ad-network-service.mjs
+ *   pin-intelligence-domain.mjs -> ad-network-parser.mjs -> ad-network-fetcher.mjs -> ad-network-service.mjs
  */
 
 import { sleep } from '../../core/pinterest/index.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
 import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,
-  buildAdsDueWhereFrag,
-  runDomainCandidateBatch,
-  runNextUncheckedDomainBatch
+  runDomainCandidateBatch
 } from './enrichment-scope-sql.mjs';
 import {
-  KNOWN_AD_NETWORKS,
   AD_NETWORK_DISPLAY_CONFIG,
-  parseAdsTxtContent,
   normalizeMonetizationRecord
 } from './ad-network-parser.mjs';
 import {
-  fetchAdsTxt,
   fetchAndCacheDomainAdNetwork
 } from './ad-network-fetcher.mjs';
 
 export {
-  KNOWN_AD_NETWORKS,
   AD_NETWORK_DISPLAY_CONFIG,
-  parseAdsTxtContent,
   normalizeMonetizationRecord,
-  fetchAdsTxt,
   fetchAndCacheDomainAdNetwork
 };
 
@@ -194,37 +186,4 @@ export async function getDatabaseMonetizationStats(sql, { workspaceId = null, th
       error: redactSecrets(err?.message || 'Failed to load monetization stats')
     };
   }
-}
-
-/**
- * Automates background priority batch scanning for unchecked ads.txt domains
- * (workspace-scoped when `workspaceId` is passed, writing into shared `domain_facts`).
- */
-export async function enrichNextUncheckedAdsBatch(sql, {
-  workspaceId = null,
-  folderId = null,
-  batchSize = 15,
-  concurrency = 2,
-  forceRefresh = false,
-  workerIndex = 0,
-  workerTotal = 1,
-  excludeDomains = [],
-  fetchAdFn = fetchAndCacheDomainAdNetwork
-} = {}) {
-  const stalenessWhereFrag = buildAdsDueWhereFrag({ forceRefresh, workerIndex, workerTotal });
-  return runNextUncheckedDomainBatch(sql, {
-    workspaceId,
-    folderId,
-    batchSize,
-    defaultBatchSize: 15,
-    concurrency,
-    defaultConcurrency: 2,
-    maxConcurrency: 4,
-    excludeDomains,
-    stalenessWhereFrag,
-    enrichOne: (db, dom) => fetchAdFn(db, dom, { forceRefresh, throwOnDbError: true, workspaceId }),
-    getStats: getDatabaseMonetizationStats,
-    onExternalError: (dom) => ({ domain: dom, current_ad_network: 'failed', ads_txt_status: 'failed' }),
-    logTag: 'ad-network-service'
-  });
 }

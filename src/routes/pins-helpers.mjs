@@ -6,13 +6,13 @@
  */
 
 import { runInTx } from '../db/client.mjs';
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import {
   fetchPinFromPinterest,
   fetchPinFromPinResource,
   fetchPinsBatchFromPidgets
 } from '../core/pinterest/index.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
-import { invalidateKeywordTaxonomyCache } from '../modules/keywords/keyword-taxonomy-service.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../modules/pins/annotations-recheck.mjs';
 import { fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../modules/workspaces/pin-admission-sql.mjs';
@@ -48,12 +48,14 @@ const rateLimitOutcome = (retryAfter, error) => ({
 
 export async function invalidatePinMutationCaches(targetPinId, effectiveWid, extraPrefixes = []) {
   const prefixes = Array.from(new Set([
-    'pins', 'folders', 'keywords', 'newborn', 'search:autocomplete',
+    'pins', 'folders', 'keywords', 'taxonomy', 'newborn', 'search:autocomplete',
     'watchlist', 'domains:leaderboard', 'domains:dossier', 'creators',
     ...(Array.isArray(extraPrefixes) ? extraPrefixes : [])
   ].filter(Boolean)));
-  invalidateWorkspaceCaches(effectiveWid, targetPinId ? { pinId: String(targetPinId).trim() } : {});
-  invalidateKeywordTaxonomyCache(effectiveWid);
+  invalidateWorkspaceCaches(effectiveWid, {
+    ...(targetPinId ? { pinId: String(targetPinId).trim() } : {}),
+    scopes: ['pins', 'taxonomy', 'keywords', 'folders', 'watchlist', 'domains', 'creators', 'newborn']
+  });
   await Promise.resolve(invalidateWorkspaceEdgeCache(effectiveWid, ...prefixes)).catch(() => {});
 }
 
@@ -101,7 +103,10 @@ export async function executePinAnnotationsRecheckRoute(request, reply) {
   }
 
   await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords', 'domains:leaderboard', 'domains:dossier']);
-  const dossier = await fetchUniversalPinDossier({ sql, pinId, workspaceId: effectiveWid, bypassCache: true }).catch(() => null);
+  const dossier = await fetchUniversalPinDossier({ sql, pinId, workspaceId: effectiveWid, bypassCache: true }).catch((err) => {
+    if (isFatalPgSqlError(err)) throw err;
+    return null;
+  });
   return jsonResponse({
     success: true,
     mode: 'annotations',

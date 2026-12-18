@@ -10,6 +10,8 @@
  */
 
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   resolveVerifiedFolder,
@@ -71,7 +73,11 @@ export async function triggerDueNewbornRehunts(sql, {
   const nowIso = new Date(nowMs).toISOString();
 
   const reapRes = await reapStaleNewbornRuns(sql, { workspaceId: targetWid, nowMs })
-    .catch(() => ({ reapedCount: 0, reapedIds: [] }));
+    .catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn('[rehunt-scheduler] reapStaleNewbornRuns warning:', redactSecrets(err?.message || String(err)));
+      return { reapedCount: 0, reapedIds: [] };
+    });
 
   const dueItemFilterSql = sql`
     kfi.is_active = TRUE
@@ -209,7 +215,10 @@ export async function triggerDueNewbornRehunts(sql, {
             UPDATE keyword_folders
             SET newborn_next_hunt_at = ${staggeredNextHuntAt}::timestamptz, updated_at = NOW()
             WHERE id = ${fid} AND workspace_id = ${wid};
-          `.catch(() => {});
+          `.catch((err) => {
+            if (isFatalPgSqlError(err)) throw err;
+            console.warn('[newborn/rehunt-scheduler] stagger next hunt DB update warning:', redactSecrets(err?.message || String(err)));
+          });
         }
         dispatched.push({
           workspace_id: wid, folder_id: fid, run_id: fleetRes.run_id, shards_total: fleetRes.shards_total,

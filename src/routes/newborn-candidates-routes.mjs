@@ -9,9 +9,7 @@ import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.m
 import {
   getNewbornOverview,
   listNewbornCandidates,
-  listNewbornDailyCatch,
-  updateNewbornCandidateStage,
-  deleteNewbornCandidate
+  updateNewbornCandidateStage
 } from '../modules/newborn/queries.mjs';
 import { fetchNewbornCandidateAccounts } from '../modules/newborn/launchpad.mjs';
 import {
@@ -20,18 +18,16 @@ import {
 } from '../modules/newborn/cluster-builder.mjs';
 import { promoteNewbornCandidates } from '../modules/newborn/promotions.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
-import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { hasForceRefreshQuery } from '../http/conditional-cache.mjs';
 import {
   jsonResponse,
-  methodNotAllowedResponse,
   clampLimit,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateEdgeCache,
   redactSecrets
 } from '../http/security-and-response.mjs';
 import {
+  bustNewbornMutationCaches,
   validateNewbornQueryOwnership,
   resolveNewbornFolderInput,
   resolveNewbornRunInput,
@@ -42,15 +38,8 @@ import {
   hasNonPrimitivePinList,
   hasOwn,
   isPlainObj,
-  parsePaginationParams,
-  resolveEffectiveWorkspaceId
+  parsePaginationParams
 } from './route-helpers.mjs';
-
-async function bustNewbornMutationCaches(workspaceId) {
-  const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
-  invalidateWorkspaceCaches(effectiveWid, { scopes: ['folders', 'newborn'] });
-  await invalidateEdgeCache(`ws:${effectiveWid}:newborn`, `ws:${effectiveWid}:folders`).catch(() => {});
-}
 
 export async function newbornCandidatesRoutesPlugin(app) {
   const guardOwnership = async (sql, searchParams, workspaceId) => {
@@ -67,6 +56,10 @@ export async function newbornCandidatesRoutesPlugin(app) {
     if (!result.ok) {
       return jsonResponse({ success: false, error: result.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: result.message }, result.status || 400, -1);
     }
+    await bustNewbornMutationCaches(workspaceId, {
+      scopes: ['newborn', 'folders', 'creators', 'pins'],
+      edgePrefixes: ['newborn', 'folders', 'creators', 'pins']
+    });
     return jsonResponse({ success: true, ...result }, 200, -1);
   };
 
@@ -131,16 +124,6 @@ export async function newbornCandidatesRoutesPlugin(app) {
     return jsonResponse({ success: true, ...data }, 200, 10);
   });
 
-  // 2A-bis. GET /api/newborn/daily-catch
-  app.get('/api/newborn/daily-catch', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const errRes = await guardOwnership(sql, searchParams, workspaceId);
-    if (errRes) return errRes;
-    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 10, maxLimit: 500 });
-    const data = await listNewbornDailyCatch(sql, { workspaceId, folderId: searchParams.get('folder_id') || null, limit, offset });
-    return jsonResponse({ success: true, ...data }, 200, 15);
-  });
-
   // 2B. POST /api/newborn/candidates/stage
   app.post('/api/newborn/candidates/stage', async (request) => {
     const { sql, workspaceId, env } = request.paeApi;
@@ -171,45 +154,6 @@ export async function newbornCandidatesRoutesPlugin(app) {
     } catch (err) {
       return await handleNewbornRouteError(err, env);
     }
-  });
-
-  // 2D. POST /api/newborn/candidates/:pin_id/fetch-account
-  app.post('/api/newborn/candidates/:pin_id/fetch-account', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    try {
-      return await runCandidateAccountsFetch(sql, workspaceId, env, [String(request.params?.pin_id || '').trim()]);
-    } catch (err) {
-      return await handleNewbornRouteError(err, env);
-    }
-  });
-
-  // 2E. PATCH / DELETE /api/newborn/candidates/:pin_id
-  app.patch('/api/newborn/candidates/:pin_id', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const pinId = String(request.params?.pin_id || '');
-    if (pinId === 'stage' || pinId === 'fetch-accounts') return methodNotAllowedResponse('POST, OPTIONS');
-    const body = await request.json();
-    if (typeof body?.stage !== 'string') {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid stage string is required.' }, 400, -1);
-    }
-    try {
-      const result = await updateNewbornCandidateStage(sql, [pinId], body.stage, { workspaceId });
-      await bustNewbornMutationCaches(workspaceId);
-      return jsonResponse({ success: true, ...result }, 200, -1);
-    } catch (err) {
-      return await handleNewbornRouteError(err, env);
-    }
-  });
-
-  app.delete('/api/newborn/candidates/:pin_id', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const pinId = String(request.params?.pin_id || '');
-    if (pinId === 'stage' || pinId === 'fetch-accounts') return methodNotAllowedResponse('POST, OPTIONS');
-    const errRes = await guardOwnership(sql, searchParams, workspaceId);
-    if (errRes) return errRes;
-    const result = await deleteNewbornCandidate(sql, [pinId], { workspaceId });
-    await bustNewbornMutationCaches(workspaceId);
-    return jsonResponse({ success: true, ...result }, 200, -1);
   });
 
   // 3. POST /api/newborn/promote (Pins only — Rookie subsystem removed)
@@ -296,11 +240,11 @@ export async function newbornCandidatesRoutesPlugin(app) {
     if (pinsResult?.status === 404) {
       return jsonResponse({ success: false, error: 'NOT_FOUND', message: pinsResult.message }, 404, -1);
     }
-    const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
-    await Promise.all([
-      Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:newborn`)).catch(() => {}),
-      Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:folders`)).catch(() => {})
-    ]);
+    await bustNewbornMutationCaches(workspaceId, {
+      folderId: pinsResult?.folder_id ?? verifiedFolder?.id ?? null,
+      scopes: ['newborn', 'folders', 'keywords', 'pins', 'domains', 'taxonomy'],
+      edgePrefixes: ['newborn', 'folders', 'keywords', 'pins', 'domains:leaderboard', 'domains:dossier', 'search:autocomplete']
+    });
     return jsonResponse({ success: true, pins: pinsResult }, 200, -1);
   });
 

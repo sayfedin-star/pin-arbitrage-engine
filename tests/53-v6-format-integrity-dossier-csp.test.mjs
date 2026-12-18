@@ -15,19 +15,17 @@ import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '.
 import { buildRichPinMetadataPayload } from '../src/domain/pin-intelligence-meta.mjs';
 import { extractCreationMethodAndMedia } from '../src/core/pinterest/pin-formatter-helpers.mjs';
 import { prepareBatchIngestionPayload } from '../src/modules/pins/ingest-normalizer.mjs';
-import { synthesizeCanonicalMasterRecord } from '../src/modules/pins/dossier-normalizers.mjs';
 import { buildUnifiedDossier } from '../src/modules/pins/dossier-builder.mjs';
 import {
-  buildDominantCategoryTrees,
   buildPinCategoryRows,
   computePinTaxonomySummaryStats
 } from '../src/modules/pins/dossier-taxonomy.mjs';
-import { fetchPinterestInterestTaxonomyOutcome, clearInterestVolumeCaches } from '../src/modules/keywords/trends-interest.mjs';
+import { fetchPinterestInterestTaxonomyOutcome, clearInterestVolumeCachesForTest } from '../src/modules/keywords/trends-interest.mjs';
 import { resolveCanonicalMediaFormat } from '../src/modules/keywords/folders-crossover-helpers.mjs';
 import { formatDisplacedPinRow } from '../src/modules/keywords/displaced-helpers.mjs';
 import { normalizeSurfaceCandidatePin } from '../src/modules/newborn/surface-normalizers.mjs';
 import { classifyPinProvenance } from '../src/modules/newborn/intelligence.mjs';
-import { HTML_HEADERS } from '../src/http/security-and-response.mjs';
+import { buildPageHtmlHeaders } from '../src/http/security-and-response.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { renderPinRowTemplate } from '../src/ui/pin-row.mjs';
@@ -111,7 +109,9 @@ describe('53.1 — Pure L0 isTrueIdeaPin, hasValidVideoSignal & resolveCanonical
     const app = rig.appInstance;
     app.dossier = { creative: { ...outbound, is_linkless: false, clean_domain: 'foodblog.com' } };
     assert.equal(app.getMediaFormatLabel(), 'Standard Image');
-    assert.equal(app.formatCreationMethodLabel(), 'Pinterest Platform');
+    assert.equal(app.formatCreationMethodLabel, undefined);
+    assert.equal(app.formatPinCreationMethod(app.dossier?.creative), 'Pinterest Platform');
+    assert.equal(app.formatPinCreationMethod({ creation_method: 'tailwind' }), 'Tailwind');
 
     app.dossier = { creative: { ...linklessIdea } };
     assert.equal(app.getMediaFormatLabel(), 'Idea Pin');
@@ -158,7 +158,7 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
     const scrubbedMeta = buildRichPinMetadataPayload(blogWithStory, { format: 'IDEA PIN', is_idea_pin: true });
     assert.equal(scrubbedMeta.format, 'STANDARD IMAGE');
     assert.equal('is_idea_pin' in scrubbedMeta, false);
-    assert.equal(scrubbedMeta.is_video, false);
+    assert.equal(scrubbedMeta.is_video, undefined);
 
     const linklessIdeaMeta = buildRichPinMetadataPayload({
       pin_id: '1104648614905636506',
@@ -173,11 +173,6 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
     assert.equal(batch.rows[0].is_video, false);
     assert.notEqual(batch.rows[0].creation_method, 'idea_pin');
     assert.equal(batch.rows[0].metadata.format, 'STANDARD IMAGE');
-
-    const synth = synthesizeCanonicalMasterRecord({ pin: { ...blogWithStory, is_linkless: false, clean_domain: 'bakingblog.com', destination_url: 'https://bakingblog.com/cookies', metadata: { format: 'IDEA PIN', creation_method: 'idea_pin' } } });
-    assert.equal(synth.is_idea_pin, false);
-    assert.equal(synth.is_video, false);
-    assert.equal(synth.metadata.format, 'STANDARD IMAGE');
 
     const dossier = buildUnifiedDossier({
       pin: { ...blogWithStory, is_linkless: false, clean_domain: 'bakingblog.com', destination_url: 'https://bakingblog.com/cookies', save_count: 120, metadata: { format: 'IDEA PIN', creation_method: 'idea_pin' } },
@@ -228,8 +223,8 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
       pathname: '/keywords'
     });
     assert.equal(kwRig.appInstance.getCanonicalPinFormat(blogWithStory), 'STANDARD IMAGE');
-    assert.equal(kwRig.appInstance.getNonStandardFormatBadge(blogWithStory), '');
-    assert.equal(kwRig.appInstance.getNonStandardFormatBadge({ is_linkless: true, is_idea_pin: true }), 'Idea Pin');
+    assert.equal(kwRig.appInstance.getNonStandardFormatBadge, undefined);
+    assert.equal(kwRig.appInstance.getCanonicalPinFormat({ is_linkless: true, is_idea_pin: true }, 'title'), 'Idea Pin');
 
     // 4. Shared PinRow declutter
     const rowHtml = renderPinRowTemplate();
@@ -259,8 +254,13 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
       factoryExpr: 'newbornStudioApp()',
       pathname: '/discover'
     });
-    assert.notEqual(nbRig.appInstance.formatCreationMethodLabel('idea_pin', blogWithStory), 'Idea Pin');
-    assert.equal(nbRig.appInstance.formatCreationMethodLabel('idea_pin', { is_linkless: true, is_idea_pin: true }), 'Idea Pin');
+    assert.equal(nbRig.appInstance.formatCreationMethodLabel, undefined);
+    assert.equal(nbRig.appInstance.getPinCanonicalFormat, undefined);
+    assert.equal(nbRig.appInstance.formatPinCreationMethod('idea_pin'), 'Pinterest Platform');
+    assert.equal(nbRig.appInstance.formatPinCreationMethod('tailwind'), 'Tailwind');
+    assert.equal(nbRig.appInstance.formatPinMethod('idea_pin', blogWithStory), 'Standard');
+    assert.equal(nbRig.appInstance.formatPinMethod('idea_pin', { is_linkless: true, is_idea_pin: true }), 'Idea Pin');
+    assert.equal(nbRig.win.PAE.resolvePinFormat({ is_linkless: true, is_idea_pin: true }, { style: 'title' }), 'Idea Pin');
   });
 
   it('prevents empty {} videos/story_pin_data from setting is_video:true on Watchlist Related Pins direct extraction', async () => {
@@ -308,56 +308,24 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
   });
 });
 
-describe('53.3 — Pin Dossier Anti-Chain Dominance, Standalone Badge & Honest Null Volume', () => {
-  it('prunes nested parent/child prefixes into a strict anti-chain on Pin 1104648614905636505 (4 distinct branches)', () => {
-    const trees = buildDominantCategoryTrees({
+describe('53.3 — Pin Dossier Flat Taxonomy Rows, Standalone Badge & Honest Null Volume', () => {
+  it('builds deduplicated pin_category_rows and summary stats for Pin 1104648614905636505', () => {
+    const rows = buildPinCategoryRows({
       visualAnnotations: [
         'Christmas Sugar Cookies',
         'Easy Holiday Cookies',
-        'Christmas Cookies',
-        'Christmas Party Snacks',
-        'Holiday Finger Food',
-        'Sugar Cookie Recipes',
-        'Cookie Exchange Gifts'
+        'Sugar Cookie Recipes'
       ],
       taxonomyCacheRows: [
         { filter_key: 'christmas-sugar-cookies', payload: { seo_breadcrumbs: ['Christmas Cookies'], internal_search_count: 14000 } },
         { filter_key: 'easy-holiday-cookies', payload: { seo_breadcrumbs: ['Christmas Cookies', 'Easy Baking'], internal_search_count: 9200 } },
-        { filter_key: 'christmas-party-snacks', payload: { seo_breadcrumbs: ['Finger Food'], internal_search_count: 11000 } },
-        { filter_key: 'holiday-finger-food', payload: { seo_breadcrumbs: ['Finger Food', 'Party Snacks'], internal_search_count: 6800 } },
-        { filter_key: 'sugar-cookie-recipes', payload: { seo_breadcrumbs: ['Dessert', 'Cookie Recipes'], internal_search_count: 7998 } },
-        { filter_key: 'cookie-exchange-gifts', payload: { seo_breadcrumbs: ['Gifts', 'Christmas Gifts', 'Christmas Cookie Exchange Gifts'], internal_search_count: 1720 } },
-        // Deep parent/child stacking stress tag: should NEVER cause both 'Gifts' and 'Gifts > ...' to stack
-        { filter_key: 'christmas-cookies-2026', payload: { seo_breadcrumbs: [], internal_search_count: 7478 } }
+        { filter_key: 'sugar-cookie-recipes', payload: { seo_breadcrumbs: ['Dessert', 'Cookie Recipes'], internal_search_count: 7998 } }
       ]
     });
-
-    assert.equal(trees.length, 4);
-    assert.deepEqual(trees.map((t) => [t.path_text, t.hit_count]), [
-      ['Christmas Cookies', 2],
-      ['Finger Food', 2],
-      ['Dessert > Cookie Recipes', 1],
-      ['Gifts > Christmas Gifts > Christmas Cookie Exchange Gifts', 1]
-    ]);
-    assert.equal(trees[2].max_search_volume, 7998);
-    assert.equal(trees[3].max_search_volume, 1720);
-
-    // Anti-chain invariant check: ZERO nested pairs even when a 3-tag chain exists
-    const nestedTrees = buildDominantCategoryTrees({
-      visualAnnotations: ['T1', 'T2', 'T3'],
-      taxonomyCacheRows: [
-        { filter_key: 't1', payload: { seo_breadcrumbs: ['Food and Drink'], internal_search_count: 100 } },
-        { filter_key: 't2', payload: { seo_breadcrumbs: ['Food and Drink', 'Dessert'], internal_search_count: 200 } },
-        { filter_key: 't3', payload: { seo_breadcrumbs: ['Food and Drink', 'Dessert', 'Cookies'], internal_search_count: 300 } }
-      ]
-    });
-    for (const x of nestedTrees) {
-      for (const y of nestedTrees) {
-        assert.equal(y.path_text.startsWith(`${x.path_text} > `), false, `Nested stacking forbidden: ${x.path_text} vs ${y.path_text}`);
-      }
-    }
-    assert.equal(nestedTrees.length, 1);
-    assert.equal(nestedTrees[0].path_text, 'Food and Drink > Dessert');
+    assert.equal(rows.length, 3);
+    const stats = computePinTaxonomySummaryStats(rows);
+    assert.equal(stats.total_search_volume, 31198);
+    assert.equal(stats.resolved_count, 3);
 
     const pinHtml = getPinDetailPageHtml('1104648614905636505');
     assert.ok(pinHtml.includes('pinTaxBubbles') && pinHtml.includes('pinTaxClickBubble(cap)'));
@@ -366,7 +334,7 @@ describe('53.3 — Pin Dossier Anti-Chain Dominance, Standalone Badge & Honest N
   });
 
   it('emits Standalone badge metadata on Christmas Cookies 2026 and honest null volume vs explicit 0', async () => {
-    clearInterestVolumeCaches();
+    clearInterestVolumeCachesForTest();
     await withMockedGlobalFetch(async (url) => {
       const u = String(url);
       if (u.includes('easy-xmas-cookies')) {
@@ -409,7 +377,7 @@ describe('53.3 — Pin Dossier Anti-Chain Dominance, Standalone Badge & Honest N
 
 describe('53.4 — Cloudflare RUM CSP', () => {
   it('permits Cloudflare RUM origins in CSP while preserving strict self-first directives', () => {
-    const csp = String(HTML_HEADERS['Content-Security-Policy'] || '');
+    const csp = String(buildPageHtmlHeaders()['Content-Security-Policy'] || '');
     assert.match(csp, /script-src 'self' 'unsafe-inline' 'unsafe-eval' https:\/\/static\.cloudflareinsights\.com;/);
     assert.match(csp, /connect-src 'self' https:\/\/cloudflareinsights\.com https:\/\/static\.cloudflareinsights\.com;/);
     assert.equal(csp.includes('cdn.tailwindcss.com'), false);

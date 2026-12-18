@@ -14,12 +14,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 
 import {
   DEFAULT_FLEET_WORKER_TOTAL,
-  bootstrapUndiciKeepAliveDispatcher,
   parseCliFlags,
   resolveWorkerPartition,
   writeGitHubOutput,
   runFleetLifecycle
 } from '../../scripts/lib/fleet-runner.mjs';
+import { bootstrapUndiciKeepAliveDispatcher } from '../../scripts/lib/fleet-lease-and-http.mjs';
 import {
   VALID_KEYWORD_FLEET_STAGES,
   parseKeywordFleetArgs,
@@ -36,8 +36,8 @@ import {
 import { fetchWithRetry } from '../../scripts/cluster-intelligence.mjs';
 import {
   pinterestFetch,
+  pinterestRequestJson,
   setDefaultDispatcher,
-  resolveDispatcherAndFetch,
   globalPinterestCircuitBreaker,
   globalPidgetsCircuitBreaker,
   globalTrendsCircuitBreaker,
@@ -45,13 +45,12 @@ import {
   globalPinterestAimdController
 } from '../../src/core/pinterest/index.mjs';
 import {
-  PinterestCircuitBreaker,
   getDefaultDispatcher
 } from '../../src/core/pinterest/client.mjs';
 import {
-  NewbornCookieRouter,
-  fetchRelatedModulesWithZoneA
-} from '../../src/modules/newborn/cookie-router.mjs';
+  buildZoneARelatedModulesHeaders
+} from '../../src/core/pinterest/client-transport.mjs';
+import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import {
   createMockSql,
   readTempFileText
@@ -195,7 +194,6 @@ export async function runUndici8LiveCompatTests() {
 
   const address = server.address();
   const baseUrl = `http://127.0.0.1:${address.port}`;
-  const liveBreaker = new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 });
 
   try {
     globalPinterestCircuitBreaker.reset();
@@ -210,17 +208,9 @@ export async function runUndici8LiveCompatTests() {
         assert.ok(dispatcher, 'runFleetLifecycle must bootstrap real Undici dispatcher');
         assert.equal(getDefaultDispatcher(), dispatcher, 'Default dispatcher must remain active during fleet run');
 
-        const resolvedDefault = resolveDispatcherAndFetch(`${baseUrl}/resolved-default`);
-        assert.equal(typeof resolvedDefault.fetchFn, 'function');
-        assert.ok(resolvedDefault.effectiveDispatcher, 'resolveDispatcherAndFetch must expose active Undici dispatcher');
-
-        const resolvedExplicit = resolveDispatcherAndFetch(`${baseUrl}/resolved-explicit`, { dispatcher });
-        assert.equal(typeof resolvedExplicit.fetchFn, 'function');
-        assert.ok(resolvedExplicit.effectiveDispatcher);
-
         // 1. pinterestFetch over live undici@8 dispatcher
         const pfRes = await pinterestFetch(`${baseUrl}/pinterest-fetch`, {
-          circuitBreaker: liveBreaker
+          circuitBreaker: globalPinterestCircuitBreaker
         });
         assert.equal(pfRes.status, 200);
         const pfBody = await pfRes.json();
@@ -229,7 +219,7 @@ export async function runUndici8LiveCompatTests() {
         // 2. NewbornCookieRouter.requestJson over live undici@8 dispatcher
         const router = new NewbornCookieRouter({
           rawCookie: '',
-          discoveryBreaker: liveBreaker
+          discoveryBreaker: globalPinterestCircuitBreaker
         });
         const routerRes = await router.requestJson(`${baseUrl}/router-json`, {
           endpointKey: 'pin_resource'
@@ -238,10 +228,14 @@ export async function runUndici8LiveCompatTests() {
         assert.equal(routerRes.status, 200);
         assert.equal(routerRes.data?.path, '/router-json');
 
-        // 3. fetchRelatedModulesWithZoneA over live undici@8 dispatcher
-        const relatedRes = await fetchRelatedModulesWithZoneA(`${baseUrl}/related-zone-a`, {
-          rawCookie: '',
-          circuitBreaker: liveBreaker
+        // 3. pinterestRequestJson + buildZoneARelatedModulesHeaders over live undici@8 dispatcher
+        const { headers: zoneAHdrs } = buildZoneARelatedModulesHeaders({ rawCookie: '' });
+        const relatedRes = await pinterestRequestJson(`${baseUrl}/related-zone-a`, {
+          endpointKey: 'related_modules',
+          zone: 'ZERO_COOKIE',
+          cookie: '',
+          headers: zoneAHdrs,
+          circuitBreaker: globalPinterestCircuitBreaker
         });
         assert.equal(relatedRes.ok, true);
         assert.equal(relatedRes.status, 200);
@@ -249,13 +243,13 @@ export async function runUndici8LiveCompatTests() {
 
         // 4. cluster-intelligence fetchWithRetry over live undici@8 dispatcher (both default & explicit)
         const retryResDefault = await fetchWithRetry(`${baseUrl}/cluster-retry-default`, {}, 1, {
-          circuitBreaker: liveBreaker,
+          circuitBreaker: globalPinterestCircuitBreaker,
           sleepImpl: async () => {}
         });
         assert.equal(retryResDefault?.path, '/cluster-retry-default');
 
         const retryResExplicit = await fetchWithRetry(`${baseUrl}/cluster-retry-explicit`, {}, 1, {
-          circuitBreaker: liveBreaker,
+          circuitBreaker: globalPinterestCircuitBreaker,
           dispatcher,
           sleepImpl: async () => {}
         });

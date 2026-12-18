@@ -9,7 +9,7 @@
 import { decodeHtmlEntities, toSafePrimitiveString } from './normalizers.mjs';
 import { safeDecodeUriParam } from './keyword-slug.mjs';
 
-export const PIN_TITLE_TIERS = Object.freeze({
+const PIN_TITLE_TIERS = Object.freeze({
   EXPLICIT_TITLE: 5,
   RICH_OR_SEO_TITLE: 4,
   RSS_OR_HTML_TITLE: 3,
@@ -18,7 +18,6 @@ export const PIN_TITLE_TIERS = Object.freeze({
   NONE: 0
 });
 
-const UNICODE_ALNUM_RE = /[\p{L}\p{N}]/u;
 const UNICODE_ALNUM_GLOBAL_RE = /[\p{L}\p{N}]/gu;
 const HASHTAG_TOKEN_RE = /(?:^|\s)#(?![0-9]+(?:\s|$))[^\s]+/g;
 const HASHTAG_DETECT_RE = /(?:^|\s)#(?![0-9]+(?:\s|$))[\p{L}\p{N}_]+/u;
@@ -40,10 +39,6 @@ const AI_VISION_CAPTION_PATTERNS = [
 ];
 
 const LEADING_SEO_DATE_PREFIX_RE = /^(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})\s*(?:[—–\-:|•·]+)\s*/i;
-
-export function hasUnicodeAlnum(raw) {
-  return UNICODE_ALNUM_RE.test(toSafePrimitiveString(raw).normalize('NFKC'));
-}
 
 export function isAiVisionCaptionTitle(raw) {
   const norm = decodeHtmlEntities(toSafePrimitiveString(raw)).normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -224,10 +219,6 @@ export function extractAuthenticPinTitle(input = {}, options = {}) {
     if (tagTitle) return finish(tagTitle, PIN_TITLE_TIERS.SLUG_OR_TAGS, 'visual_tags');
   }
   return finish('', PIN_TITLE_TIERS.NONE, 'none');
-}
-
-export function resolveAuthenticPinTitle(input = {}, options = {}) {
-  return extractAuthenticPinTitle(input, options).title || (options.fallback ?? '');
 }
 
 export function stripLeadingSeoDatePrefix(text) {

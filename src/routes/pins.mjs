@@ -5,7 +5,6 @@
  * - Related pins routes (`./pins-related-routes.mjs`)
  * - GET /api/pins/resolve-shortlink
  * - GET /api/pins/:pin_id
- * - DELETE /api/pins/:pin_id/snapshots/:snapshot_id
  * - POST /api/pins/:pin_id/sync
  * - POST /api/pins/:pin_id/annotations/recheck
  * - DELETE /api/pins/:pin_id
@@ -14,7 +13,6 @@
 import { tombstoneMasterPins } from '../modules/pins/tombstone.mjs';
 import { fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
 import { syncPinAcrossAllFourPillars } from '../modules/pins/four-pillar-sync.mjs';
-import { deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
 import { resolvePinterestShortlink } from '../core/pinterest/index.mjs';
 import { sanitizeHttpUrl } from '../domain/wire-sanitizer.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
@@ -69,69 +67,7 @@ async function runPinAnnotationsRecheckWithFanout(request, reply) {
 export async function pinsRoutesPlugin(app) {
   registerPinRelatedRoutes(app);
 
-  // 1. DELETE /api/pins/:pin_id/snapshots/:snapshot_id
-  app.delete('/api/pins/:pin_id/snapshots/:snapshot_id', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
-    const rawSnapshotParam = String(request.params?.snapshot_id || '').trim();
-    const isDateParam = /^\d{4}-\d{2}-\d{2}$/.test(rawSnapshotParam);
-    const isIntradayParam = rawSnapshotParam.startsWith('intra_') || rawSnapshotParam.startsWith('intraday_');
-    const isNumericSnapshotId = /^[1-9]\d{0,19}$/.test(rawSnapshotParam);
-    if (!isDateParam && !isNumericSnapshotId && !isIntradayParam) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: 'Valid numeric snapshot_id, intraday checkpoint ID, or date (YYYY-MM-DD) is required'
-      }, 400);
-    }
-    const pinCheck = validatePinIdParam(request.params?.pin_id);
-    if (!pinCheck.ok) return pinCheck.response;
-    const { pinId } = pinCheck;
-
-    const queryDate = searchParams?.get('date');
-    const targetDate = isDateParam ? rawSnapshotParam : (queryDate && /^\d{4}-\d{2}-\d{2}$/.test(queryDate) ? queryDate : null);
-    if (!isIntradayParam && !targetDate) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: 'Could not resolve snapshot date. When snapshot_id is numeric, pass ?date=YYYY-MM-DD or provide snapshot_id as YYYY-MM-DD.'
-      }, 400);
-    }
-
-    let delRes;
-    try {
-      delRes = await deletePinSnapshotByTarget({
-        sql,
-        pinId,
-        workspaceId: effectiveWid,
-        rawTarget: isIntradayParam ? rawSnapshotParam : targetDate,
-        throwOnError: true,
-        ...(!isIntradayParam
-          ? {
-              deleteDailyMetricsRow: async (txSql = sql) => {
-                await txSql`DELETE FROM pins_daily_metrics WHERE pin_id = ${pinId} AND recorded_date = ${targetDate}::date;`;
-              }
-            }
-          : {})
-      });
-    } catch (err) {
-      if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
-        return jsonResponse({
-          success: false,
-          error: err.code || (err.status === 409 ? 'PIN_SNAPSHOT_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
-          message: redactSecrets(err.message)
-        }, err.status);
-      }
-      return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
-    }
-    if (!isIntradayParam && !delRes?.ok) {
-      return jsonResponse({ success: false, error: delRes.error, message: delRes.message }, delRes.status || 400);
-    }
-    await invalidatePinMutationCaches(pinId, effectiveWid, PIN_CACHE_SCOPES);
-    return jsonResponse({ success: true, deleted_snapshot: rawSnapshotParam, pin_id: pinId });
-  });
-
-  // 2. POST /api/pins/:pin_id/sync (strict modes: 'quick' | 'repins' | 'deep' | 'annotations', default 'deep')
+  // 1. POST /api/pins/:pin_id/sync (strict modes: 'quick' | 'repins' | 'deep' | 'annotations', default 'deep')
   app.post('/api/pins/:pin_id/sync', async (request, reply) => {
     const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);

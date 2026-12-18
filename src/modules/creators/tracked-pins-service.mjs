@@ -8,6 +8,7 @@
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -229,7 +230,8 @@ export async function bulkEnrollTrackedPins(
         ON tc.has_full_sweep = TRUE
        AND cb.competitor_id = cbp.competitor_id
        AND cb.board_id = cbp.board_id
-      WHERE (
+      WHERE ${liveMasterPinPredicateSql(tx, 'ump')}
+        AND (
           (tc.has_full_sweep = TRUE AND cbp.competitor_id = tc.id)
           OR (
             ${normCreator}::text <> ''
