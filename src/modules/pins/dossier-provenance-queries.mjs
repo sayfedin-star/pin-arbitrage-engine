@@ -24,7 +24,7 @@ import { buildPinSerpCampaignsAndNewbornSql } from './dossier-serp-history-sql.m
 
 const cleanAt = (expr) => `NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(${expr}, ''), '@', '')), '')`;
 const normAt = (expr) => `LOWER(TRIM(BOTH FROM REPLACE(COALESCE(${expr}, ''), '@', '')))`;
-const ceilingDelta = (col, deltaCol) => `CASE WHEN COALESCE(${col}, 0) = 10000001 OR (COALESCE(${col}, 0) - COALESCE(${deltaCol}, 0)) = 10000001 THEN 0 ELSE ${deltaCol} END`;
+const ceilingDelta = (col, deltaCol) => `CASE WHEN COALESCE(${col}, 0) IN (10000000, 10000001) OR (COALESCE(${col}, 0) - COALESCE(${deltaCol}, 0)) IN (10000000, 10000001) THEN NULL::bigint ELSE ${deltaCol} END`;
 
 const PINNER_PRIORITY1_SQL = `COALESCE(${[
   'pinner_username',
@@ -70,10 +70,15 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
         cp.follower_count, cp.following_count,
         (
           SELECT CASE
-            WHEN COUNT(*) >= 2
-            THEN (ARRAY_AGG(chs.follower_count ORDER BY chs.recorded_date DESC))[1]
-               - (ARRAY_AGG(chs.follower_count ORDER BY chs.recorded_date DESC))[2]
-            ELSE NULL
+            WHEN COUNT(*) < 2
+              OR COALESCE(cp.follower_count, 0) IN (10000000, 10000001)
+              OR (ARRAY_AGG(chs.follower_count ORDER BY chs.recorded_date DESC))[1] IN (10000000, 10000001)
+              OR (ARRAY_AGG(chs.follower_count ORDER BY chs.recorded_date DESC))[2] IN (10000000, 10000001)
+            THEN NULL::bigint
+            ELSE (
+              (ARRAY_AGG(chs.follower_count ORDER BY chs.recorded_date DESC))[1]::bigint
+              - (ARRAY_AGG(chs.follower_count ORDER BY chs.recorded_date DESC))[2]::bigint
+            )
           END
           FROM (
             SELECT recorded_date, follower_count FROM competitor_history_snapshots

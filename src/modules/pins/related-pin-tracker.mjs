@@ -13,6 +13,7 @@
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { evaluateLivePinMetricAcceptance } from '../../lib/math-hydration.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
@@ -44,6 +45,7 @@ function buildFallbackCandidatePin(row, cleanCandidateId) {
     fallbackUrl: destUrl
   }) || '';
   const createdAt = row.pin_created_at ? (row.pin_created_at instanceof Date ? row.pin_created_at.toISOString() : String(row.pin_created_at)) : null;
+  const hasTrustedFallbackSaves = savesNum !== null && (savesNum > 0 || createdAt !== null);
 
   return {
     pin_id: cleanCandidateId,
@@ -52,8 +54,8 @@ function buildFallbackCandidatePin(row, cleanCandidateId) {
     dominant_color: row.dominant_color || '#888888',
     save_count: savesNum,
     repin_count: repinsNum,
-    has_explicit_saves: savesNum !== null,
-    has_explicit_repins: repinsNum !== null,
+    has_explicit_saves: hasTrustedFallbackSaves,
+    has_explicit_repins: repinsNum !== null && (repinsNum > 0 || createdAt !== null),
     domain: cleanDom,
     destination_url: destUrl,
     is_linkless: !destUrl && !cleanDom,
@@ -61,29 +63,32 @@ function buildFallbackCandidatePin(row, cleanCandidateId) {
     is_video: Boolean(row.is_video),
     creator_username: typeof row.creator_username === 'string' ? row.creator_username.trim() : '',
     created_at_pinterest: createdAt,
-    is_hydrated: savesNum !== null,
+    is_hydrated: hasTrustedFallbackSaves,
     was_live_scraped: false,
     metadata: row.ocr_text ? { ocr_text: String(row.ocr_text) } : {}
   };
 }
 
 function mergeHydratedCandidatePin(fallbackPin, livePin, cleanCandidateId) {
-  if (!livePin || typeof livePin !== 'object' || livePin.is_missing || livePin.is_transient_error) {
-    return { payload: fallbackPin, hydrated: false };
+  if (!livePin || typeof livePin !== 'object' || livePin.is_missing || livePin.is_transient_error || livePin.is_deleted || livePin.confirmed_deleted) {
+    return { payload: fallbackPin, hydrated: false, acceptedSaves: false, acceptedRepins: false };
   }
-  const liveSaves = livePin.save_count ?? livePin.saves ?? null;
-  const liveRepins = livePin.repin_count ?? livePin.repins ?? null;
-  const hasLiveSaves = liveSaves !== null && liveSaves !== undefined && Number.isFinite(Number(liveSaves));
-  const hasLiveRepins = liveRepins !== null && liveRepins !== undefined && Number.isFinite(Number(liveRepins));
+  const acceptance = evaluateLivePinMetricAcceptance(livePin, {
+    prevSaves: fallbackPin.save_count,
+    prevRepins: fallbackPin.repin_count
+  });
   const liveDest = sanitizeDestinationUrl(livePin.destination_url || livePin.link || '') || fallbackPin.destination_url || '';
   const liveDom = normalizeCleanDomain(livePin.clean_domain || livePin.domain || '', {
     strictFqdn: true,
     excludeInternal: true,
     fallbackUrl: liveDest
   }) || fallbackPin.domain || '';
+  const resolvedCreatedAt = livePin.created_at_pinterest || livePin.created_at || fallbackPin.created_at_pinterest || null;
 
   return {
     hydrated: true,
+    acceptedSaves: acceptance.acceptedSaves,
+    acceptedRepins: acceptance.acceptedRepins,
     payload: {
       ...fallbackPin,
       ...livePin,
@@ -94,12 +99,17 @@ function mergeHydratedCandidatePin(fallbackPin, livePin, cleanCandidateId) {
       destination_url: liveDest,
       domain: liveDom,
       is_linkless: !liveDest && !liveDom,
-      save_count: hasLiveSaves ? Math.max(0, Number(liveSaves)) : fallbackPin.save_count,
-      repin_count: hasLiveRepins ? Math.max(0, Number(liveRepins)) : fallbackPin.repin_count,
-      has_explicit_saves: hasLiveSaves || fallbackPin.has_explicit_saves,
-      has_explicit_repins: hasLiveRepins || fallbackPin.has_explicit_repins,
-      is_hydrated: Boolean(livePin.pin_resource_checked === true || (hasLiveSaves && Boolean(livePin.created_at_pinterest || fallbackPin.created_at_pinterest)) || fallbackPin.is_hydrated),
-      was_live_scraped: true
+      created_at_pinterest: resolvedCreatedAt,
+      save_count: acceptance.saveCount,
+      repin_count: acceptance.repinCount,
+      has_explicit_saves: acceptance.acceptedSaves || fallbackPin.has_explicit_saves,
+      has_explicit_repins: acceptance.acceptedRepins || fallbackPin.has_explicit_repins,
+      is_hydrated: Boolean(
+        livePin.pin_resource_checked === true ||
+        (acceptance.acceptedSaves && (acceptance.saveCount > 0 || Boolean(resolvedCreatedAt))) ||
+        fallbackPin.is_hydrated
+      ),
+      was_live_scraped: acceptance.acceptedSaves
     }
   };
 }
@@ -228,17 +238,19 @@ export async function trackRelatedPinCandidatesBatch({
     const edgeRow = edgeById.get(cid);
     const fallbackPin = buildFallbackCandidatePin(edgeRow, cid);
     const livePin = hydratedMap.get(cid) || null;
-    const { payload, hydrated } = mergeHydratedCandidatePin(fallbackPin, livePin, cid);
+    const { payload, hydrated, acceptedSaves, acceptedRepins } = mergeHydratedCandidatePin(fallbackPin, livePin, cid);
     if (hydrated) {
       hydratedCount += 1;
-      if (payload.destination_url || payload.domain || payload.save_count !== null || payload.repin_count !== null) {
+      const backfillSaves = acceptedSaves ? payload.save_count : null;
+      const backfillRepins = acceptedRepins ? payload.repin_count : null;
+      if (payload.destination_url || payload.domain || backfillSaves !== null || backfillRepins !== null) {
         cgnBackfillRows.push({
           seed_pin_id: cleanSeedId,
           candidate_pin_id: cid,
           destination_url: payload.destination_url || '',
           domain: payload.domain || '',
-          saves: payload.save_count,
-          repins: payload.repin_count
+          saves: backfillSaves,
+          repins: backfillRepins
         });
       }
     }
@@ -295,7 +307,7 @@ export async function trackRelatedPinCandidatesBatch({
       inTransaction: true,
       skipSerpUpsert: true,
       pillar: 'related_pins',
-      isLiveSync: hydratedCount > 0
+      isLiveSync: ingestPayloads.some((p) => p.was_live_scraped === true)
     });
 
     if (enrollIntoCampaign) {

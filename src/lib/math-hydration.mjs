@@ -293,3 +293,60 @@ export function isRepinHydrationJump(prev, curr, options = {}) {
 
   return false;
 }
+
+function parseNonNegNullableMetric(val) {
+  const n = parseNullableFiniteNumber(val);
+  return n !== null && n >= 0 ? n : null;
+}
+
+/**
+ * Unified Live Pin Metric Acceptance Guard (Layer L0 SSOT).
+ * Rejects missing/transient/deleted payloads, unexplicit zeros, and >20% collapses.
+ */
+export function evaluateLivePinMetricAcceptance(
+  livePin,
+  { prevSaves = null, prevRepins = null, dropRatioThreshold = 0.8, requireExplicitSavesForPositive = false } = {}
+) {
+  const prevSavesNum = parseNonNegNullableMetric(prevSaves);
+  const prevRepinsNum = parseNonNegNullableMetric(prevRepins);
+  if (
+    !livePin || typeof livePin !== 'object' ||
+    livePin.is_missing === true || livePin.is_transient_error === true ||
+    livePin.is_deleted === true || livePin.confirmed_deleted === true
+  ) {
+    return {
+      acceptedSaves: false, acceptedRepins: false,
+      saveCount: prevSavesNum, repinCount: prevRepinsNum,
+      liveSaves: null, liveRepins: null,
+      savesCollapsed: false, repinsCollapsed: false,
+      hasExplicitSaves: false, hasExplicitRepins: false, wasLiveScraped: false
+    };
+  }
+  const threshold = Number.isFinite(Number(dropRatioThreshold)) && Number(dropRatioThreshold) >= 0
+    ? Number(dropRatioThreshold) : 0.8;
+  const liveSaves = parseNonNegNullableMetric(livePin.save_count ?? livePin.saves ?? null);
+  const rawRepinA = parseNonNegNullableMetric(livePin.repin_count);
+  const rawRepinB = parseNonNegNullableMetric(livePin.repins);
+  const liveRepins = (rawRepinA !== null && rawRepinB !== null) ? Math.max(rawRepinA, rawRepinB) : (rawRepinA ?? rawRepinB);
+  const hasExplicitSaves = liveSaves !== null && (
+    liveSaves === 0
+      ? livePin.has_explicit_saves === true
+      : (requireExplicitSavesForPositive ? livePin.has_explicit_saves === true : livePin.has_explicit_saves !== false)
+  );
+  const hasExplicitRepins = liveRepins !== null && (
+    liveRepins === 0
+      ? livePin.has_explicit_repins === true
+      : (requireExplicitSavesForPositive ? livePin.has_explicit_repins === true : livePin.has_explicit_repins !== false)
+  );
+  const savesCollapsed = Boolean(liveSaves !== null && prevSavesNum !== null && prevSavesNum > 0 && (liveSaves === 0 || liveSaves < prevSavesNum * threshold));
+  const repinsCollapsed = Boolean(liveRepins !== null && prevRepinsNum !== null && prevRepinsNum > 0 && (liveRepins === 0 || liveRepins < prevRepinsNum * threshold));
+  const acceptedSaves = Boolean(liveSaves !== null && hasExplicitSaves && !savesCollapsed);
+  const acceptedRepins = Boolean(liveRepins !== null && hasExplicitRepins && !repinsCollapsed);
+  return {
+    acceptedSaves, acceptedRepins,
+    saveCount: acceptedSaves ? liveSaves : prevSavesNum,
+    repinCount: acceptedRepins ? liveRepins : prevRepinsNum,
+    liveSaves, liveRepins, savesCollapsed, repinsCollapsed,
+    hasExplicitSaves, hasExplicitRepins, wasLiveScraped: acceptedSaves
+  };
+}

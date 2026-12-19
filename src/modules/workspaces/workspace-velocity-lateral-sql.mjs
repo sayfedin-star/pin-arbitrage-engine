@@ -2,8 +2,8 @@
  * Two-Tier Sub-5ms Workspace Daily Velocity Lateral SQL Builder
  * (`src/modules/workspaces/workspace-velocity-lateral-sql.mjs`)
  *
- * Layer-3 pure leaf inside `src/modules/workspaces/` (`< 300 LOC`, 0 SCCs).
- * Imports ONLY `../../lib/sql-guards.mjs` and `../../lib/live-pin-sql.mjs`.
+ * Layer-3 pure leaf inside `src/modules/workspaces/` (`< 270 LOC`, 0 SCCs).
+ * Imports ONLY `../../lib/sql-guards.mjs`, `../../lib/live-pin-sql.mjs`, and `../../lib/hydration-sql.mjs`.
  *
  * Guarantees:
  * - Tombstone Nulling (Owner Override #2 Rule B): archived `404`/`410` pins emit `NULL`
@@ -17,75 +17,17 @@
 
 import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment as rawVelocitySql } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
+import {
+  DAILY_VELOCITY_CAP,
+  PINTEREST_CEILING_VALUE,
+  buildSaveHydrationJumpPredSql,
+  buildRepinHydrationJumpPredSql
+} from '../../lib/hydration-sql.mjs';
 
-const DAILY_VELOCITY_CAP = 25000;
-const PINTEREST_CEILING_VALUE = 10000001;
-
-/**
- * Canonical PostgreSQL boolean predicate for save multi-stage hydration jumps (Rules 1-5).
- */
-export function buildSaveHydrationJumpPredSql({
-  curSaves,
-  prevSaves,
-  curRepins,
-  prevRepins,
-  prevIsHydrated,
-  curDate,
-  prevDate,
-  createdAt
-}) {
-  return `(${prevSaves} IS NULL
-          OR ${prevSaves} < 0
-          OR (${prevSaves} = 0 AND COALESCE(${prevIsHydrated}, FALSE) = FALSE)
-          OR (${prevSaves} = 0 AND ${curSaves} >= 100)
-          OR (${prevSaves} = 0 AND ${curSaves} > 0 AND NOT (
-            (${curDate} - ${prevDate}) >= 1
-            AND COALESCE(${curRepins}, 0) < 25
-            AND (${curSaves} < 25 OR (
-              ${createdAt} IS NOT NULL
-              AND EXTRACT(EPOCH FROM (NOW() - ${createdAt})) >= 0
-              AND EXTRACT(EPOCH FROM (NOW() - ${createdAt})) / 86400.0 <= 14
-              AND ${curSaves} < 50
-            ))
-          ))
-          OR (COALESCE(${prevRepins}, 0) > 0 AND ${prevSaves} = ${prevRepins}
-              AND ${curSaves} > COALESCE(NULLIF(${curRepins}, 0), ${prevRepins}) * 1.35)
-          OR (COALESCE(${prevRepins}, 0) = 0 AND COALESCE(${curRepins}, 0) >= 25
-              AND ${curSaves} >= ${prevSaves} * 2.5)
-          OR (${prevSaves} > 0 AND ${curSaves} >= ${prevSaves} * 4
-              AND (${curSaves} - ${prevSaves}) >= 2500)
-          OR (${prevSaves} < 500 AND (${curSaves} - ${prevSaves}) > 2000
-              AND (${curSaves}::numeric / GREATEST(1, ${prevSaves})) > 20))`;
-}
-
-/**
- * Canonical PostgreSQL boolean predicate for repin multi-stage hydration jumps.
- */
-export function buildRepinHydrationJumpPredSql({
-  curRepins,
-  prevRepins,
-  curSaves,
-  prevSaves,
-  prevIsHydrated
-}) {
-  return `(${prevRepins} IS NULL
-          OR ${prevRepins} < 0
-          OR (${prevIsHydrated} IS FALSE)
-          OR (${prevRepins} = 0 AND COALESCE(${prevIsHydrated}, FALSE) = FALSE)
-          OR (${prevRepins} = 0 AND ${curRepins} >= 25)
-          OR (${prevSaves} IS NOT NULL AND ${curSaves} IS NOT NULL AND (
-            (${prevSaves} = 0 AND ${curSaves} >= 100)
-            OR (${prevSaves} > 0 AND ${curSaves} >= ${prevSaves} * 4 AND (${curSaves} - ${prevSaves}) >= 2500)
-            OR (${prevSaves} < 500 AND (${curSaves} - ${prevSaves}) > 2000 AND (${curSaves}::numeric / GREATEST(1, ${prevSaves})) > 20)
-          ))
-          OR (${prevRepins} > 0 AND ${prevRepins} < 100 AND ${curRepins} >= 500
-              AND (${curSaves} IS NULL OR ${prevSaves} IS NULL
-                OR GREATEST(0, ${curSaves} - ${prevSaves}) < (${curRepins} - ${prevRepins}) * 0.25))
-          OR (${prevRepins} > 0 AND ${curRepins} >= ${prevRepins} * 4
-              AND (${curRepins} - ${prevRepins}) >= 200
-              AND (${curSaves} IS NULL OR ${prevSaves} IS NULL
-                OR GREATEST(0, ${curSaves} - ${prevSaves}) < (${curRepins} - ${prevRepins}) * 0.15)))`;
-}
+export {
+  buildSaveHydrationJumpPredSql,
+  buildRepinHydrationJumpPredSql
+};
 
 /**
  * Emits a `LEFT JOIN LATERAL (...) <lateralAlias> ON TRUE` fragment computing workspace-anchored
@@ -121,7 +63,8 @@ export function buildWorkspaceDailyVelocityLateralSql(
     prevIsHydrated: 'ws_save_lat.prev_is_hydrated',
     curDate: 'ws_save_lat.cur_date',
     prevDate: 'ws_save_lat.prev_date',
-    createdAt: 'ws_gate.created_at_pinterest'
+    createdAt: 'ws_gate.created_at_pinterest',
+    allowNullPrev: true
   });
 
   const repinHydrationPred = buildRepinHydrationJumpPredSql({
@@ -129,7 +72,11 @@ export function buildWorkspaceDailyVelocityLateralSql(
     prevRepins: 'ws_repin_lat.prev_repins',
     curSaves: 'ws_repin_lat.cur_saves',
     prevSaves: 'ws_repin_lat.prev_saves',
-    prevIsHydrated: 'ws_repin_lat.prev_is_hydrated'
+    prevIsHydrated: 'ws_repin_lat.prev_is_hydrated',
+    curDate: 'ws_repin_lat.cur_date',
+    prevDate: 'ws_repin_lat.prev_date',
+    createdAt: 'ws_gate.created_at_pinterest',
+    allowNullPrev: true
   });
 
   const saveVelExpr = `CASE

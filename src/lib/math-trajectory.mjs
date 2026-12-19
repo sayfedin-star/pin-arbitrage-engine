@@ -126,18 +126,20 @@ export function sanitizeDossierTrajectory(dossier) {
 
     let priorCalElapsed = 1;
     let priorCalJump = false;
+    let priorCalOpts = null;
     if (priorCalSnap) {
       const priorCalMs = Date.parse(snapDateStr(priorCalSnap));
       priorCalElapsed = (Number.isFinite(currMs) && Number.isFinite(priorCalMs) && currMs >= priorCalMs)
         ? Math.max(1, Math.round((currMs - priorCalMs) / 86400000))
         : 1;
-      priorCalJump = isMultiStageHydrationJump(priorCalSnap, curr, {
+      priorCalOpts = {
         prevIsHydrated: priorCalSnap.is_hydrated,
         elapsedDays: priorCalElapsed,
         pinAgeDays,
         pinCreatedAt: curr.created_at_pinterest ?? priorCalSnap.created_at_pinterest ?? effectiveDossierCreatedAt,
         currentDate: currDayStr || undefined
-      });
+      };
+      priorCalJump = isMultiStageHydrationJump(priorCalSnap, curr, priorCalOpts);
     }
 
     const priorCalSaves = priorCalSnap ? parseNullableFiniteNumber(priorCalSnap.save_count) : null;
@@ -200,7 +202,7 @@ export function sanitizeDossierTrajectory(dossier) {
       const isRepinCeiling = (currRepins !== null && currRepins >= PINTEREST_CEILING_VALUE)
         || (prevRepins !== null && prevRepins >= PINTEREST_CEILING_VALUE)
         || (priorCalRepins !== null && priorCalRepins >= PINTEREST_CEILING_VALUE);
-      const isPriorCalRepinJump = priorCalSnap ? isRepinHydrationJump(priorCalSnap, curr, stepOpts) : false;
+      const isPriorCalRepinJump = priorCalSnap ? isRepinHydrationJump(priorCalSnap, curr, priorCalOpts) : false;
       const isPrevRepinJump = isRepinHydrationJump(prev, curr, stepOpts);
       if (currRepins === null) {
         curr.daily_repin_velocity = existingRepinVel;
