@@ -144,8 +144,19 @@ export async function runPinHydrationBatch(
         };
         if (resolveRootPin && hydratedPinWithDna.is_repin && hydratedPinWithDna.root_pin_id && hydratedPinWithDna.root_pin_id !== cand.pin_id && hydratedPinWithDna.root_age_verified === true) {
           const rootId = hydratedPinWithDna.root_pin_id;
-          const unwrappedRootRecord = hyd.root_pin && typeof hyd.root_pin === 'object'
-            ? { ...hydratedPinWithDna, ...hyd.root_pin, pin_id: rootId }
+          const rootPinObj = hyd.root_pin && typeof hyd.root_pin === 'object' ? hyd.root_pin : null;
+          const rootMetaObj = rootPinObj?.metadata && typeof rootPinObj.metadata === 'object' ? rootPinObj.metadata : {};
+          const unwrappedRootRecord = rootPinObj
+            ? {
+                ...hydratedPinWithDna,
+                ...rootPinObj,
+                pin_id: rootId,
+                metadata: {
+                  ...hydratedPinWithDna.metadata,
+                  ...rootMetaObj,
+                  ...stage1MetaPatch
+                }
+              }
             : { ...hydratedPinWithDna, pin_id: rootId };
           const mergedRoot = mergeCandidatePinRecords(
             candidateMap.get(rootId),
@@ -158,6 +169,28 @@ export async function runPinHydrationBatch(
           mergedRoot.pin_id = rootId;
           mergedRoot.root_pin_id = resolveNonSelfRootPinId(rootId, rootId);
           mergedRoot.root_age_verified = true;
+          mergedRoot.metadata = {
+            ...(mergedRoot.metadata && typeof mergedRoot.metadata === 'object' ? mergedRoot.metadata : {}),
+            ...rootMetaObj,
+            ...stage1MetaPatch
+          };
+          if (rootPinObj) {
+            if (rootPinObj.save_count !== undefined) {
+              mergedRoot.save_count = rootPinObj.save_count;
+              mergedRoot.has_explicit_saves = rootPinObj.has_explicit_saves !== undefined
+                ? Boolean(rootPinObj.has_explicit_saves)
+                : rootPinObj.save_count !== null;
+            }
+            if (rootPinObj.repin_count !== undefined) {
+              mergedRoot.repin_count = rootPinObj.repin_count;
+              mergedRoot.has_explicit_repins = rootPinObj.has_explicit_repins !== undefined
+                ? Boolean(rootPinObj.has_explicit_repins)
+                : rootPinObj.repin_count !== null;
+            }
+            if (typeof rootPinObj.is_repin === 'boolean') {
+              mergedRoot.is_repin = rootPinObj.is_repin;
+            }
+          }
           if (stage1MetaPatch.deep_dna_checked_at) mergedRoot.deep_dna_checked_at = stage1MetaPatch.deep_dna_checked_at;
           if (stage1MetaPatch.empty_annotation_retried_at) mergedRoot.empty_annotation_retried_at = stage1MetaPatch.empty_annotation_retried_at;
           candidateMap.set(rootId, mergedRoot);

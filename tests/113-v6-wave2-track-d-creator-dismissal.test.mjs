@@ -282,7 +282,17 @@ describe('113. Wave 2 Track D — Single Campaign Dismissal SSOT (campaign_dismi
     assert.equal(upsertSql.calls.some((c) => /INSERT INTO workspace_newborn_pins/i.test(c.sql)), false);
 
     const hydMap = new Map([
-      ['940000000001', { pin_id: '940000000001', title: 'Child Repin Title', seed_query: 'ceramic mug', discovered_surfaces: ['ideas_feeds'] }]
+      ['940000000001', {
+        pin_id: '940000000001',
+        title: 'Child Repin Title',
+        seed_query: 'ceramic mug',
+        discovered_surfaces: ['ideas_feeds'],
+        save_count: 9999,
+        repin_count: 4444,
+        has_explicit_saves: true,
+        has_explicit_repins: true,
+        is_repin: true
+      }]
     ]);
     const funnel = { matched_repins: 1, hydrated_pins: 0, board_repins_unwrapped: 0 };
     const batchRes = await runPinHydrationBatch(
@@ -309,9 +319,11 @@ describe('113. Wave 2 Track D — Single Campaign Dismissal SSOT (campaign_dismi
             root_age_verified: true,
             title: 'Child Repin Title',
             pinner_username: 'repinner_child',
-            save_count: 50,
+            save_count: 9999,
+            repin_count: 4444,
             is_hydrated: true,
-            pin_resource_checked: true
+            pin_resource_checked: true,
+            visual_annotations: ['Ceramic Mug']
           },
           root_pin: {
             pin_id: '940000009999',
@@ -319,8 +331,13 @@ describe('113. Wave 2 Track D — Single Campaign Dismissal SSOT (campaign_dismi
             pinner_username: 'authentic_root_creator',
             origin_creator_username: 'authentic_root_creator',
             clean_domain: 'authentic-root.com',
-            save_count: 920,
-            is_hydrated: true
+            save_count: 120,
+            repin_count: 18,
+            has_explicit_saves: true,
+            has_explicit_repins: true,
+            is_repin: false,
+            is_hydrated: true,
+            metadata: { root_tag: 'preserved' }
           }
         })
       }
@@ -332,7 +349,13 @@ describe('113. Wave 2 Track D — Single Campaign Dismissal SSOT (campaign_dismi
     assert.equal(rootEntry.title, 'Authentic Root Pin Title');
     assert.equal(rootEntry.pinner_username, 'authentic_root_creator');
     assert.equal(rootEntry.clean_domain, 'authentic-root.com');
-    assert.equal(rootEntry.save_count, 920);
+    assert.equal(rootEntry.save_count, 120, 'Authoritative lower hyd.root_pin save_count must override child repin count');
+    assert.equal(rootEntry.repin_count, 18, 'Authoritative lower hyd.root_pin repin_count must override child repin count');
+    assert.equal(rootEntry.has_explicit_saves, true);
+    assert.equal(rootEntry.has_explicit_repins, true);
+    assert.equal(rootEntry.is_repin, false, 'Authoritative hyd.root_pin is_repin=false must override child is_repin=true');
+    assert.equal(rootEntry.metadata?.root_tag, 'preserved', 'hyd.root_pin metadata must be preserved');
+    assert.ok(rootEntry.metadata?.deep_dna_checked_at, 'stage1MetaPatch deep_dna_checked_at must be preserved non-destructively');
     assert.equal(rootEntry.unwrapped_from_repin_id, '940000000001');
   });
 });

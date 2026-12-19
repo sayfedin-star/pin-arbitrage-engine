@@ -76,7 +76,7 @@ export async function runWave2TrackDPg16Tests(sql) {
 
     const [cpActiveA] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('w2td_active_a', 'Active A', 'active') RETURNING id;`;
     const [cpActiveB] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('w2td_cross_ws_b', 'Cross WS B', 'active') RETURNING id;`;
-    const [cp404A] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('w2td_removed_404_a', 'Gone 404', 'removed_404') RETURNING id;`;
+    const [cp404A] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status, deleted_at) VALUES ('w2td_removed_404_a', 'Gone 404', 'removed_404', NOW()) RETURNING id;`;
     const [cpSoftDelA] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status, deleted_at) VALUES ('w2td_softdel_a', 'Soft Del', 'active', NOW()) RETURNING id;`;
     const [cpPersonalA] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('w2td_personal_a', 'Personal Col', 'personal') RETURNING id;`;
     const [cpMetaPersonalA] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status, metadata) VALUES ('w2td_meta_pers_a', 'Personal Meta', 'active', ${jsonbParam(tx, { account_classification: 'personal' })}) RETURNING id;`;
