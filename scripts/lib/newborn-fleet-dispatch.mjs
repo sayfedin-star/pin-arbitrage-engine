@@ -144,9 +144,10 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
       progress_pct = GREATEST(progress_pct, 5),
       shards_total = ${effectiveShards},
       github_run_id = COALESCE(${githubRunId}::bigint, github_run_id),
-      github_run_url = COALESCE(${githubRunUrl}::text, github_run_url)
+      github_run_url = COALESCE(${githubRunUrl}::text, github_run_url),
+      started_at = CASE WHEN status IN ('waiting_for_serp', 'queued') THEN NOW() ELSE started_at END
     WHERE id = ${resolvedRunId}
-      AND status IN ('queued', 'running');
+      AND status IN ('waiting_for_serp', 'queued', 'running');
   `;
 
   const matrixTasks = Array.from({ length: effectiveShards }, (_, w) => ({
@@ -198,20 +199,20 @@ async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs
     return { matrixTasks: [], skipReason: lastWsSkip || 'schedule_not_due', primarySchedule, totalWatchlistCount: 0 };
   }
 
-  const activeDue = dueWorkspaces.slice(0, DEFAULT_FLEET_WORKER_TOTAL);
-  const planned = activeDue.map((item) => {
+  const planned = dueWorkspaces.map((item) => {
     const built = buildWorkspaceFleetTasks({ parsedArgs, wsSettings: item.wsSettings, ciRedact });
     if (built.skipReason) lastWsSkip = built.skipReason;
     return { ...item, tasks: built.wsTasks };
   });
   const totalDesired = planned.reduce((sum, p) => sum + p.tasks.length, 0);
+  const shardBudgetCap = Math.max(DEFAULT_FLEET_WORKER_TOTAL, planned.filter((p) => p.tasks.length > 0).length);
 
-  if (totalDesired > DEFAULT_FLEET_WORKER_TOTAL) {
+  if (totalDesired > shardBudgetCap) {
     const budgets = planned.map((p) => (p.tasks.length > 0 ? 1 : 0));
     let used = budgets.reduce((a, b) => a + b, 0);
-    while (used < DEFAULT_FLEET_WORKER_TOTAL) {
+    while (used < shardBudgetCap) {
       let progressed = false;
-      for (let i = 0; i < planned.length && used < DEFAULT_FLEET_WORKER_TOTAL; i++) {
+      for (let i = 0; i < planned.length && used < shardBudgetCap; i++) {
         if (budgets[i] < planned[i].tasks.length) {
           budgets[i] += 1;
           used += 1;
@@ -238,7 +239,6 @@ async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs
   const matrixTasks = [];
   for (const item of planned) {
     for (const task of item.tasks) {
-      if (matrixTasks.length >= DEFAULT_FLEET_WORKER_TOTAL) break;
       task.workspace_id = String(item.wid);
       if (isMultiWs) task.label = `[WS ${item.wid}] ${task.label}`;
       matrixTasks.push(task);
@@ -284,11 +284,13 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
   }
 
   const resolvedDbRunWid = parsePositiveInt(preloadedRunRow?.workspace_id) || requestedWid;
+  const resolvedFolderId = parsePositiveInt(preloadedRunRow?.folder_id) || parsePositiveInt(parsedArgs?.folderId) || null;
   if (sql && typeof sql === 'function') {
     await reapStaleNewbornRuns(sql, {
       workspaceId: requestedMode === 'db_run' ? resolvedDbRunWid : requestedWid,
       nowMs,
-      excludeRunId: resolvedRunId
+      excludeRunId: resolvedRunId,
+      env
     }).catch((err) => {
       if (isFatalPgSqlError(err)) throw err;
       console.warn('[newborn-fleet-dispatch] reapStaleNewbornRuns warning:', redactSecrets(err?.message || String(err)));
@@ -357,6 +359,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
       skip_reason: skipReason,
       run_id: resolvedRunId ? String(resolvedRunId) : '',
       cluster_id: resolvedClusterId ? String(resolvedClusterId) : '',
+      folder_id: resolvedFolderId ? String(resolvedFolderId) : '',
       workspace_id: outputWorkspaceId
     }
   });
@@ -380,6 +383,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     workspaceIds: targetWorkspaceIds,
     runId: resolvedRunId,
     clusterId: resolvedClusterId,
+    folderId: resolvedFolderId,
     taskCount: matrixTasks.length,
     skipReason: skipReason || null,
     schedule,

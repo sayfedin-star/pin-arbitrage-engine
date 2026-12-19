@@ -7,8 +7,9 @@
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets, registerDrainableQueue } from '../../http/security-and-response.mjs';
+import { schedulePostCrawlFanout } from '../fanout/post-crawl-fanout.mjs';
 
-export const ACTIVE_RUN_STATUSES = new Set(['queued', 'running']);
+export const ACTIVE_RUN_STATUSES = new Set(['waiting_for_serp', 'queued', 'running']);
 export const TERMINAL_RUN_STATUSES = new Set(['completed', 'partial', 'partial_rate_limited', 'cancelled', 'failed']);
 
 const MAX_PROGRESS_CACHE_ENTRIES = 100;
@@ -236,7 +237,7 @@ class NewbornRunQueue {
           UPDATE newborn_runs
           SET status = 'cancelled', progress_stage = 'cancelled',
               progress_detail = 'Cancelled during server shutdown.', completed_at = COALESCE(completed_at, NOW())
-          WHERE id = ANY(${ids}::bigint[]) AND status IN ('queued', 'running');
+          WHERE id = ANY(${ids}::bigint[]) AND status IN ('waiting_for_serp', 'queued', 'running');
         `.catch((err) => {
           if (isFatalPgSqlError(err)) throw err;
           console.warn('[newborn/run-queue-state] shutdown run cancel DB warning:', redactSecrets(err?.message || String(err)));
@@ -282,52 +283,72 @@ export function clearNewbornInflightRunsForTest() {
 }
 
 /**
- * Reaps stale `newborn_runs` stuck in `queued` (> `maxQueuedMin`) or `running` (> `maxRunningMin`).
- * Uses `started_at` exclusively (`newborn_runs` has no `created_at` or `updated_at` column).
+ * Reaps stale `newborn_runs` stuck in `queued` (> `maxQueuedMin`), `running` (> `maxRunningMin`),
+ * or chained `waiting_for_serp` (> `maxChainedWaitMin`). Uses `started_at` exclusively.
+ * Reaped `'waiting_for_serp'` runs trigger `schedulePostCrawlFanout` so Stage-3 never drops.
  */
 export async function reapStaleNewbornRuns(sql, {
   maxQueuedMin = 30,
-  maxRunningMin = 90,
+  maxRunningMin = 210,
+  maxChainedWaitMin = 150,
   workspaceId = null,
   nowMs = Date.now(),
-  excludeRunId = null
+  excludeRunId = null,
+  env = null,
+  ctx = null
 } = {}) {
   if (!sql || typeof sql !== 'function') return { reapedCount: 0, reapedIds: [] };
   const safeQueuedMin = Math.max(1, Math.min(1440, Math.round(Number(maxQueuedMin) || 30)));
-  const safeRunningMin = Math.max(5, Math.min(1440, Math.round(Number(maxRunningMin) || 90)));
+  const safeRunningMin = Math.max(5, Math.min(1440, Math.round(Number(maxRunningMin) || 210)));
+  const safeChainedMin = Math.max(5, Math.min(1440, Math.round(Number(maxChainedWaitMin) || 150)));
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const exclId = Number.isInteger(Number(excludeRunId)) && Number(excludeRunId) > 0 ? Number(excludeRunId) : null;
   const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const nowIso = new Date(effectiveNowMs).toISOString();
   const queuedDetail = `Timed out in queued state after ${safeQueuedMin}m (reaped by watchdog).`;
   const runningDetail = `Timed out in running state after ${safeRunningMin}m (reaped by watchdog).`;
+  const chainedDetail = `Timed out waiting for SERP after ${safeChainedMin}m (reaped by watchdog).`;
   const queuedError = `Stale queued run exceeded ${safeQueuedMin}m timeout`;
   const runningError = `Stale running run exceeded ${safeRunningMin}m timeout`;
+  const chainedError = `Stale waiting_for_serp run exceeded ${safeChainedMin}m timeout`;
 
   const rows = await sql`
-    UPDATE newborn_runs
+    WITH target_stale AS (
+      SELECT id, status AS prev_status, workspace_id, folder_id
+      FROM newborn_runs
+      WHERE (${wid}::int IS NULL OR workspace_id = ${wid}::int)
+        AND (${exclId}::bigint IS NULL OR id <> ${exclId}::bigint)
+        AND (
+          (status = 'queued' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeQueuedMin})))
+          OR (status = 'running' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeRunningMin})))
+          OR (status = 'waiting_for_serp' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeChainedMin})))
+        )
+    )
+    UPDATE newborn_runs nr
     SET
       status = 'failed',
       progress_stage = 'failed',
-      progress_detail = CASE WHEN status = 'queued' THEN ${queuedDetail} ELSE ${runningDetail} END,
+      progress_detail = CASE
+        WHEN ts.prev_status = 'queued' THEN ${queuedDetail}
+        WHEN ts.prev_status = 'waiting_for_serp' THEN ${chainedDetail}
+        ELSE ${runningDetail}
+      END,
       error_message = COALESCE(
-        NULLIF(error_message, ''),
-        CASE WHEN status = 'queued' THEN ${queuedError} ELSE ${runningError} END
+        NULLIF(nr.error_message, ''),
+        CASE
+          WHEN ts.prev_status = 'queued' THEN ${queuedError}
+          WHEN ts.prev_status = 'waiting_for_serp' THEN ${chainedError}
+          ELSE ${runningError}
+        END
       ),
-      completed_at = COALESCE(completed_at, NOW())
-    WHERE (${wid}::int IS NULL OR workspace_id = ${wid}::int)
-      AND (${exclId}::bigint IS NULL OR id <> ${exclId}::bigint)
-      AND (
-        (status = 'queued' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeQueuedMin})))
-        OR (status = 'running' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeRunningMin})))
-      )
-    RETURNING id;
+      completed_at = COALESCE(nr.completed_at, NOW())
+    FROM target_stale ts
+    WHERE nr.id = ts.id
+    RETURNING nr.id, ts.prev_status, nr.workspace_id, nr.folder_id;
   `;
 
-  const reapedIds = (Array.isArray(rows) ? rows : [])
-    .map((r) => Number(r?.id))
-    .filter((id) => Number.isInteger(id) && id > 0);
-
+  const reapedRows = Array.isArray(rows) ? rows : [];
+  const reapedIds = reapedRows.map((r) => Number(r?.id)).filter((id) => Number.isInteger(id) && id > 0);
   if (reapedIds.length > 0) {
     const reapedSet = new Set(reapedIds);
     for (const id of reapedIds) {
@@ -339,19 +360,29 @@ export async function reapStaleNewbornRuns(sql, {
       const cached = inMemoryRunProgressCache.get(id);
       if (cached && ACTIVE_RUN_STATUSES.has(cached.status)) {
         setInMemoryRunProgress(id, {
-          status: 'failed',
-          progress_stage: 'failed',
-          progress_detail: 'Reaped stale newborn run.',
-          completed_at: nowIso,
-          telemetry: { stop_reason: 'stale_reaped' }
+          status: 'failed', progress_stage: 'failed', progress_detail: 'Reaped stale newborn run.',
+          completed_at: nowIso, telemetry: { stop_reason: 'stale_reaped' }
         });
       }
     }
     for (const [key, entry] of inflightNewbornRuns.entries()) {
       if (reapedSet.has(Number(entry?.runId))) inflightNewbornRuns.delete(key);
     }
+    const fanoutSeen = new Set();
+    for (const r of reapedRows) {
+      if (r?.prev_status !== 'waiting_for_serp') continue;
+      const rWid = Number(r.workspace_id) > 0 ? Number(r.workspace_id) : wid;
+      const rFid = Number(r.folder_id) > 0 ? Number(r.folder_id) : null;
+      const dedupKey = `${rWid ?? 'all'}:${rFid ?? 'all'}`;
+      if (fanoutSeen.has(dedupKey)) continue;
+      fanoutSeen.add(dedupKey);
+      schedulePostCrawlFanout({
+        sql, env, ctx, workspaceId: rWid, folderId: rFid,
+        source: 'reaped_chained_newborn',
+        scopes: ['newborn', 'folders', 'keywords', 'pulse', 'domains', 'creators']
+      });
+    }
   }
-
   return { reapedCount: reapedIds.length, reapedIds };
 }
 

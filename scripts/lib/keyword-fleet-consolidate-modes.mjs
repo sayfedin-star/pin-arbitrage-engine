@@ -186,7 +186,8 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
     ['left', 'center', 'center']
   ) + '\n';
   md += renderTopRisingPinsSection('🔥 Top High-Velocity Rising Pins in Cluster', topRising);
-  return { skipped: false, mdReport: md };
+  const clusterKwIds = (clusterKeywords || []).map((k) => Number(k.id)).filter((n) => Number.isInteger(n) && n > 0);
+  return { skipped: false, mdReport: md, folderId: Number(folder.id), workspaceId: Number(folder.workspace_id), keywordIds: clusterKwIds };
 }
 
 export async function consolidateSingleKeyword(sql, targetKeyword, env, workspaceId = null) {
@@ -282,7 +283,7 @@ export async function consolidateSingleKeyword(sql, targetKeyword, env, workspac
     ['left', 'center', 'left']
   ) + '\n';
   md += renderTopRisingPinsSection('🔥 Top High-Velocity Rising Pins', topRising);
-  return { skipped: false, mdReport: md };
+  return { skipped: false, mdReport: md, folderId: null, workspaceId, keywordIds: [Number(kw.id)] };
 }
 
 export async function consolidateGlobalBroadcast(sql, env, workspaceId = null, targetKeyword = '', intakeBatchId = '') {
@@ -341,5 +342,6 @@ export async function consolidateGlobalBroadcast(sql, env, workspaceId = null, t
     ]),
     ['left', 'center', 'center', 'center', 'center']
   ) + '\n';
-  return { skipped: false, mdReport: md };
+  const broadcastKwIds = (keywords || []).map((k) => Number(k.id)).filter((n) => Number.isInteger(n) && n > 0);
+  return { skipped: false, mdReport: md, folderId: null, workspaceId, keywordIds: broadcastKwIds };
 }

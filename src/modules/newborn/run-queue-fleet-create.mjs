@@ -41,11 +41,17 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   const {
     runType: rawRunType = 'discovery', seedQueries = [], seedBoards = [], seedPinIds = [], selectedKeywords = [],
     folderId = null, workspaceId = 1, clusterId = null,
+    chainedAfterIntakeBatchId = null, chained_after_intake_batch_id = null,
     settingsOverrides = null, shards = null, env = null,
     dedupActiveFolderWindowHours = null, nowMs = Date.now(),
     wsSettings: preloadedWsSettings = null,
     verifiedFolder = null
   } = options;
+  const rawChainedBatch = chainedAfterIntakeBatchId ?? chained_after_intake_batch_id ?? null;
+  const cleanChainedBatchId = typeof rawChainedBatch === 'string' && rawChainedBatch.trim()
+    ? rawChainedBatch.trim().slice(0, 96)
+    : null;
+  const isWaitingForSerp = Boolean(cleanChainedBatchId);
 
   const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : 'discovery';
   const combinedKeywords = Array.from(new Set(
@@ -140,10 +146,17 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     ? Number(dedupActiveFolderWindowHours)
     : null;
 
-  await reapStaleNewbornRuns(sql, { workspaceId: wid, nowMs }).catch((err) => {
+  await reapStaleNewbornRuns(sql, { workspaceId: wid, nowMs, env }).catch((err) => {
     if (isFatalPgSqlError(err)) throw err;
     return { reapedCount: 0, reapedIds: [] };
   });
+
+  const initialStatus = isWaitingForSerp ? 'waiting_for_serp' : 'queued';
+  const initialStage = initialStatus;
+  const initialDetail = isWaitingForSerp
+    ? 'Waiting for SERP crawl to complete before launching Newborn Fleet…'
+    : `Queued — dispatching ${clampedShards} GitHub Actions Fleet runner${clampedShards === 1 ? '' : 's'}…`;
+  const initialPct = isWaitingForSerp ? 1 : 2;
 
   let createdRow = null;
   if (dedupHours !== null && effectiveFolderId !== null) {
@@ -155,20 +168,19 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
       const claimedRows = await tx`
         INSERT INTO newborn_runs (
           run_type, status, execution_mode, progress_stage, progress_detail, progress_pct,
-          folder_id, cluster_id, seed_queries, selected_keywords, config_snapshot,
+          folder_id, cluster_id, chained_after_intake_batch_id, seed_queries, selected_keywords, config_snapshot,
           shards_total, shards_completed, shards_failed, cookie_mode, telemetry, started_at, workspace_id
         )
         SELECT
-          ${runType}, 'queued', 'fleet', 'queued',
-          ${`Queued — dispatching ${clampedShards} GitHub Actions Fleet runner${clampedShards === 1 ? '' : 's'}…`},
-          2, ${effectiveFolderId}, ${numericClusterId},
+          ${runType}, ${initialStatus}, 'fleet', ${initialStage}, ${initialDetail}, ${initialPct},
+          ${effectiveFolderId}, ${numericClusterId}, ${cleanChainedBatchId},
           ${jsonbParam(tx, combinedKeywords)}, ${jsonbParam(tx, combinedKeywords)}, ${jsonbParam(tx, configSnapshot)},
           ${clampedShards}, 0, 0, 'pending', '{"shards":{},"funnel":{}}'::jsonb, NOW(), ${wid}
         WHERE NOT EXISTS (
           SELECT 1 FROM newborn_runs nr
           WHERE nr.workspace_id = ${wid}
             AND nr.folder_id = ${effectiveFolderId}
-            AND nr.status IN ('queued', 'running')
+            AND nr.status IN ('waiting_for_serp', 'queued', 'running')
             AND nr.started_at > (${claimNowIso}::timestamptz - MAKE_INTERVAL(hours => ${dedupHours}))
         )
         RETURNING *;
@@ -189,13 +201,12 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     const rows = await sql`
       INSERT INTO newborn_runs (
         run_type, status, execution_mode, progress_stage, progress_detail, progress_pct,
-        folder_id, cluster_id, seed_queries, selected_keywords, config_snapshot,
+        folder_id, cluster_id, chained_after_intake_batch_id, seed_queries, selected_keywords, config_snapshot,
         shards_total, shards_completed, shards_failed, cookie_mode, telemetry, started_at, workspace_id
       )
       VALUES (
-        ${runType}, 'queued', 'fleet', 'queued',
-        ${`Queued — dispatching ${clampedShards} GitHub Actions Fleet runner${clampedShards === 1 ? '' : 's'}…`},
-        2, ${effectiveFolderId}, ${numericClusterId},
+        ${runType}, ${initialStatus}, 'fleet', ${initialStage}, ${initialDetail}, ${initialPct},
+        ${effectiveFolderId}, ${numericClusterId}, ${cleanChainedBatchId},
         ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, configSnapshot)},
         ${clampedShards}, 0, 0, 'pending', '{"shards":{},"funnel":{}}'::jsonb, NOW(), ${wid}
       )
@@ -208,6 +219,32 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     const err = new Error('Failed to persist queued newborn_runs row (empty RETURNING result).');
     err.status = 500;
     throw err;
+  }
+
+  if (isWaitingForSerp) {
+    if (numericClusterId !== null) {
+      await sql`
+        UPDATE newborn_keyword_clusters SET last_run_id = ${runRowId}, updated_at = NOW()
+        WHERE id = ${numericClusterId} AND workspace_id = ${wid};
+      `;
+    }
+    await invalidateEdgeCache(`ws:${wid}:newborn`).catch(() => {});
+    return {
+      ok: true,
+      queued: false,
+      chained: true,
+      status: 'waiting_for_serp',
+      chained_after_intake_batch_id: cleanChainedBatchId,
+      deduplicated: false,
+      execution_mode: 'fleet',
+      run_id: runRowId,
+      cluster_id: numericClusterId,
+      shards_total: clampedShards,
+      workflow: 'newborn-hunter.yml',
+      repo: cleanRepo,
+      related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
+      run: createdRow
+    };
   }
 
   const ghRes = await dispatchGitHubWorkflow(env, {

@@ -26,10 +26,11 @@ import { runSettledFatalSafe } from './fleet-runner.mjs';
 
 async function runStage0KeywordExpansions(
   sql,
-  { keywords = [], workspaceId = null, folderId = null, country = 'US', force = false } = {}
+  { keywords = [], workspaceId = null, folderId = null, clusterId = null, country = 'US', force = false } = {}
 ) {
   const wid = Number.isSafeInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const fid = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
+  const cid = clusterId !== null && clusterId !== undefined && Number(clusterId) > 0 ? Number(clusterId) : null;
   const safeCountry = normalizeTrendCountry(country, { defaultCountry: 'US' }) || 'US';
 
   const summary = {
@@ -76,7 +77,15 @@ async function runStage0KeywordExpansions(
     }
 
     try {
-      const intRes = await fetchPinterestInterestVolume(kw.keyword);
+      const intRes = await fetchPinterestInterestVolume(kw.keyword, {
+        sql,
+        workspaceId: wid,
+        folderId: fid,
+        ...(cid !== null ? { clusterId: cid } : {}),
+        seedKeywordId: kw.id,
+        country: safeCountry,
+        persistExpansions: false
+      });
       if (
         intRes &&
         (Array.isArray(intRes.seo_related_objects) ||
@@ -86,6 +95,7 @@ async function runStage0KeywordExpansions(
         const up = await persistInterestExpansions(sql, {
           workspaceId: wid,
           folderId: fid,
+          ...(cid !== null ? { clusterId: cid } : {}),
           seedKeywordId: kw.id,
           seedTerm: kw.keyword,
           relatedInterests: intRes.seo_related_objects || intRes.seo_related_interests || [],

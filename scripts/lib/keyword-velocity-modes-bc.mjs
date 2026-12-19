@@ -22,6 +22,7 @@ import {
   fetchCampaignTrackedPinsForWorker,
   fetchNewbornInboxPinsForWorker,
   runPhase1ASerpBatch,
+  computePhase1ABarrierTimeoutMs,
   pollPhase1ABarrier,
   runStage1ExpansionSafe,
   inspectAndFlushVelocitySlice
@@ -181,14 +182,24 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   const serpBarrierIdsC = allSerpKeywordIdsInput.length > 0 ? allSerpKeywordIdsInput : scopedKeywordIds;
   const allSerpCompleteLocallyC = (serpBarrierIdsC.length > 0 && serpBarrierIdsC.every((id) => mySerpIdSetC.has(id)))
     || (scopedKeywordsEnv && targetKeywordsList.length === 0 && serpBarrierIdsC.length === 0);
+  let phase1aBarrierTimedOutC = false;
   if (effectiveSerpHarvest && workerTotal > 1 && !allSerpCompleteLocallyC && !signal?.aborted) {
-    console.log(`[Phase 1A] Barrier Sync: Waiting for peer runners (token: ${folderRunToken})...`);
+    const barrierTotalKw = Math.max(
+      serpBarrierIdsC.length,
+      targetKeywordsList.length,
+      effectiveVelocityIds.length,
+      mySerpKeywordIds.length * workerTotal
+    );
+    const barrierTimeoutMs = computePhase1ABarrierTimeoutMs(barrierTotalKw);
+    console.log(`[Phase 1A] Barrier Sync: Waiting for peer runners (token: ${folderRunToken}, timeout: ${Math.round(barrierTimeoutMs / 1000)}s)...`);
     const barrierPollSql = sql?.noRetry || sql;
     const scopeClause = targetKeywordsList.length > 0
       ? barrierPollSql`AND LOWER(tk.keyword) = ANY(${targetKeywordsList})`
       : (serpBarrierIdsC.length > 0 ? barrierPollSql`AND tk.id = ANY(${serpBarrierIdsC})` : barrierPollSql``);
-    await pollPhase1ABarrier({
+    const barrierCleared = await pollPhase1ABarrier({
       signal,
+      totalKeywords: barrierTotalKw,
+      timeoutMs: barrierTimeoutMs,
       checkPending: async () => {
         const [row] = await withDbRetry(() => barrierPollSql`
           SELECT COUNT(*)::int as pending
@@ -205,6 +216,10 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
         return Number(row?.pending || 0);
       }
     });
+    if (!barrierCleared && !signal?.aborted) {
+      phase1aBarrierTimedOutC = true;
+      console.warn(`[Phase 1A] Mode C runner ${workerIndex + 1}/${workerTotal} proceeding into Phase 1B after barrier timeout on Folder #${fid} (token: ${folderRunToken}).`);
+    }
   } else if (effectiveSerpHarvest && !signal?.aborted) {
     console.log('[Phase 1A] Barrier Sync fast-bypassed (all folder SERP keywords completed locally).');
   }
@@ -336,6 +351,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     let md = `### 📁 Folder Runner Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
     md += `- **Folder**: \`Folder #${fid}\`\n`;
     if (phase1aTotalFailureC) md += '- **Phase 1A Status**: ⚠️ All assigned SERP harvests failed on this runner\n';
+    if (phase1aBarrierTimedOutC) md += '- **Phase 1A Barrier**: ⚠️ Timed out waiting for peer runners; Phase 1B proceeded with available SERP pins\n';
     md += `- **Assigned Slice Pins**: **${myPins.length}** | **Cached**: **${cachedCount}** | **Live**: **${fetchedCount}** | **Deferred**: **${myPins.length - enrichedList.length}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 ? 'Yes' : 'No'}**\n\n`;
     appendStepSummary(md, stepSummaryPath);
   }

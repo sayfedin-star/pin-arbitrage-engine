@@ -47,7 +47,7 @@ function makeMultiWsMockSql(wsCount) {
     if (/FROM workspace_settings\b/i.test(q)) {
       return [{
         workspace_id: 1, default_serp_top_n: 25, min_repin_count: 1500, min_save_count: 0,
-        max_pin_age_days: 30, extraction_targets: { max_pins: 100 }, pin_graph_rules: { min_saves: 50 },
+        max_pin_age_days: 30, extraction_targets: { boards: { max_boards_per_keyword: 5 } }, pin_graph_rules: { min_saves: 50 },
         has_cookie: true, cookie_health: 'valid'
       }];
     }

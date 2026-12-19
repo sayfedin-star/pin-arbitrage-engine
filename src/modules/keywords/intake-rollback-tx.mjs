@@ -10,8 +10,9 @@
 
 import { runInTx, jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId, invalidateWorkspaceCache } from '../workspaces/context.mjs';
 import {
   lockTrackedKeywordsForUpdateTx,
   reapUnreferencedTrackedKeywordsTx
@@ -116,13 +117,17 @@ function extractBatchKeys(metaObj, nestedKey = 'intake_batches') {
     : [];
 }
 
-function prepareSurgicalBatchDelta(batchDelta) {
+function prepareSurgicalBatchDelta(batchDelta, explicitCreatedFolderId = null) {
   const wid = parsePositiveWorkspaceId(batchDelta.workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanBatchId = typeof batchDelta.batchId === 'string' && batchDelta.batchId.trim()
     ? batchDelta.batchId.trim()
     : null;
   const targetFolderId = Number.isInteger(Number(batchDelta.targetFolderId)) && Number(batchDelta.targetFolderId) > 0
     ? Number(batchDelta.targetFolderId)
+    : null;
+  const rawCreatedFid = explicitCreatedFolderId ?? batchDelta.createdFolderId ?? null;
+  const createdFolderId = Number.isInteger(Number(rawCreatedFid)) && Number(rawCreatedFid) > 0
+    ? Number(rawCreatedFid)
     : null;
   const newTkIds = normalizePositiveIds(batchDelta.newlyInsertedTrackedKeywordIds);
   const newWkIds = normalizePositiveIds(batchDelta.newlyInsertedWorkspaceKeywordIds);
@@ -187,7 +192,7 @@ function prepareSurgicalBatchDelta(batchDelta) {
   ]);
 
   return {
-    wid, cleanBatchId, targetFolderId, wsMetaKey,
+    wid, cleanBatchId, targetFolderId, createdFolderId, wsMetaKey,
     newTkIds, newWkIds, newKfiIds, priorKfis,
     wkRestoreEntries, withPriorTkMeta, withoutPriorTkMetaIds,
     allAffectedKeywordIds
@@ -196,16 +201,19 @@ function prepareSurgicalBatchDelta(batchDelta) {
 
 /**
  * Transactional surgical mixed-batch rollback when ZERO fleet workflows dispatched (`502/503`).
+ * Also removes any newly created `keyword_folders` row (`createdFolderId`) -> strictly 0 orphan folders.
  */
 export async function rollbackSurgicalIntakeBatch(sql, {
   batchDelta = null,
-  failedNewbornRunId = null
+  failedNewbornRunId = null,
+  createdFolderId = null
 } = {}) {
   if (!sql || typeof sql !== 'function' || !batchDelta || typeof batchDelta !== 'object') {
     return { rolled_back: false };
   }
-  const d = prepareSurgicalBatchDelta(batchDelta);
+  const d = prepareSurgicalBatchDelta(batchDelta, createdFolderId);
   const numericRunId = Number(failedNewbornRunId);
+  let deletedCreatedFolder = false;
 
   try {
     await runInTx(sql, async (tx) => {
@@ -230,7 +238,7 @@ export async function rollbackSurgicalIntakeBatch(sql, {
         await tx`
           DELETE FROM newborn_runs
           WHERE id = ${numericRunId} AND workspace_id = ${d.wid}
-            AND github_run_id IS NULL AND status IN ('queued', 'pending', 'failed');
+            AND github_run_id IS NULL AND status IN ('waiting_for_serp', 'queued', 'pending', 'failed');
         `;
       }
 
@@ -381,8 +389,25 @@ export async function rollbackSurgicalIntakeBatch(sql, {
       if (d.newTkIds.length > 0) {
         await reapUnreferencedTrackedKeywordsTx(tx, d.newTkIds, { alreadyLocked: true });
       }
+      if (d.createdFolderId !== null) {
+        const delFolders = await tx`
+          DELETE FROM keyword_folders kf
+          WHERE kf.id = ${d.createdFolderId} AND kf.workspace_id = ${d.wid}
+            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id)
+            AND NOT EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.folder_id = kf.id AND ctp.workspace_id = kf.workspace_id)
+            AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.folder_id = kf.id AND fci.workspace_id = kf.workspace_id)
+            AND NOT EXISTS (SELECT 1 FROM folder_pinned_domains fpd WHERE fpd.folder_id = kf.id AND fpd.workspace_id = kf.workspace_id)
+            AND NOT EXISTS (SELECT 1 FROM newborn_runs nr WHERE nr.folder_id = kf.id AND nr.workspace_id = kf.workspace_id)
+          RETURNING id;
+        `;
+        deletedCreatedFolder = Array.isArray(delFolders) && delFolders.length > 0;
+      }
     });
-    return { rolled_back: true };
+    if (d.createdFolderId !== null) {
+      invalidateFolderCache(d.createdFolderId, d.wid);
+      invalidateWorkspaceCache(sql);
+    }
+    return { rolled_back: true, deleted_created_folder: deletedCreatedFolder };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     console.warn('[intake-rollback] surgical rollback warning:', redactSecrets(err?.message || String(err)));

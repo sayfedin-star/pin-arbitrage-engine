@@ -70,6 +70,7 @@ jobs:
       skip_reason: ${{ steps.dispatcher.outputs.skip_reason }}
       run_id: ${{ steps.dispatcher.outputs.run_id }}
       cluster_id: ${{ steps.dispatcher.outputs.cluster_id }}
+      folder_id: ${{ steps.dispatcher.outputs.folder_id }}
       workspace_id: ${{ steps.dispatcher.outputs.workspace_id }}
     steps:
       - name: 1. Checkout repository
@@ -142,7 +143,7 @@ jobs:
     needs: [dispatch]
     if: needs.dispatch.outputs.task_count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -193,8 +194,12 @@ jobs:
           WORKSPACE_ID: ${{ matrix.workspace_id || needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
           NEWBORN_MODE: ${{ matrix.mode }}
           NEWBORN_SLICE_INPUTS: ${{ matrix.slice_inputs && 'true' || 'false' }}
+          MATRIX_QUERY: ${{ matrix.query || '' }}
+          NEWBORN_BOARDS: ${{ matrix.boards || '' }}
+          NEWBORN_PIN_IDS: ${{ matrix.pin_ids || '' }}
           NEWBORN_RUN_ID: ${{ matrix.run_id || needs.dispatch.outputs.run_id || '' }}
           NEWBORN_CLUSTER_ID: ${{ matrix.cluster_id || needs.dispatch.outputs.cluster_id || '' }}
+          NEWBORN_FOLDER_ID: ${{ matrix.folder_id || needs.dispatch.outputs.folder_id || '' }}
           NEWBORN_WORKSPACE_ID: ${{ matrix.workspace_id || needs.dispatch.outputs.workspace_id || '' }}
           NEWBORN_FORCE: ${{ matrix.force || 'false' }}
           WORKER_INDEX: ${{ matrix.worker_index }}
@@ -203,19 +208,28 @@ jobs:
           NEWBORN_QUERY=""
           if [ "${NEWBORN_SLICE_INPUTS}" = "true" ]; then
             NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-            if [ -n "$NEWBORN_QUERY" ]; then
-              printf '::add-mask::%s\n' "$NEWBORN_QUERY"
-              IFS=',' read -ra _NB_PARTS <<< "$NEWBORN_QUERY"
-              for _nb in "${_NB_PARTS[@]}"; do
-                _nb_trim="${_nb#"${_nb%%[![:space:]]*}"}"
-                _nb_trim="${_nb_trim%"${_nb_trim##*[![:space:]]}"}"
-                if [ -n "$_nb_trim" ]; then
-                  printf '::add-mask::%s\n' "$_nb_trim"
-                fi
-              done
-            fi
+          elif [ -n "${MATRIX_QUERY}" ]; then
+            NEWBORN_QUERY="${MATRIX_QUERY}"
+          elif [ "${NEWBORN_MODE}" != "db_run" ] && [ -z "${NEWBORN_BOARDS}" ] && [ -z "${NEWBORN_PIN_IDS}" ]; then
+            NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          fi
+          if [ -n "$NEWBORN_QUERY" ]; then
+            printf '::add-mask::%s\n' "$NEWBORN_QUERY"
+            IFS=',' read -ra _NB_PARTS <<< "$NEWBORN_QUERY"
+            for _nb in "${_NB_PARTS[@]}"; do
+              _nb_trim="${_nb#"${_nb%%[![:space:]]*}"}"
+              _nb_trim="${_nb_trim%"${_nb_trim##*[![:space:]]}"}"
+              if [ -n "$_nb_trim" ]; then
+                printf '::add-mask::%s\n' "$_nb_trim"
+              fi
+            done
+          fi
+          if [ -n "${NEWBORN_BOARDS}" ]; then
+            printf '::add-mask::%s\n' "${NEWBORN_BOARDS}"
           fi
           export NEWBORN_QUERY
+          export NEWBORN_BOARDS
+          export NEWBORN_PIN_IDS
           node scripts/newborn-fleet.mjs
 
   # ============================================================================
@@ -273,11 +287,13 @@ jobs:
         run: node scripts/newborn-fleet.mjs --mode=consolidate
 
       - name: 5. Notify Origin Server Post-Crawl Fan-Out
-        if: success()
+        if: always() && !cancelled()
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           WORKSPACE_ID: ${{ needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
+          FOLDER_ID: ${{ needs.dispatch.outputs.folder_id || '' }}
+          NEWBORN_RUN_ID: ${{ needs.dispatch.outputs.run_id || inputs.run_id || '' }}
         run: |
           if [ -z "$API_SECRET_KEY" ]; then
             echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS post-crawl fan-out."
@@ -285,9 +301,13 @@ jobs:
           fi
           PAYLOAD=$(jq -nc \
             --arg ws "$WORKSPACE_ID" \
+            --arg fid "$FOLDER_ID" \
+            --arg rid "$NEWBORN_RUN_ID" \
             --arg src "newborn_hunter" \
             '{source: $src, scopes: ["newborn", "pulse", "folders", "domains", "creators", "keywords", "search", "pins"]}
-             + (if ($ws | test("^[1-9][0-9]*$")) then {workspace_id: ($ws | tonumber)} else {} end)')
+             + (if ($ws | test("^[1-9][0-9]*$")) then {workspace_id: ($ws | tonumber)} else {} end)
+             + (if ($fid | test("^[1-9][0-9]*$")) then {folder_id: ($fid | tonumber)} else {} end)
+             + (if ($rid | test("^[1-9][0-9]*$")) then {run_id: ($rid | tonumber)} else {} end)')
           HTTP_CODE="000"
           for attempt in 1 2 3; do
             HTTP_CODE=$(curl -s -o /tmp/post-crawl-fanout.out -w "%{http_code}" --max-time 25 \

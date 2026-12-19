@@ -22,6 +22,7 @@ import {
   activeRunAbortControllers
 } from '../modules/newborn/run-queue-state.mjs';
 import { POST_CRAWL_FANOUT_PATH, executePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
+import { validateIntakeBatchId } from '../modules/keywords/intake-helpers.mjs';
 import { normalizeRawUrlPathForRouter, parseStrictPositiveInt } from '../lib/validators.mjs';
 import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
 import { buildCircuitBreakerErrorPayload } from '../http/circuit-breaker-guard.mjs';
@@ -308,6 +309,8 @@ export async function apiRoutesPlugin(app, options = {}) {
     if (!fidCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: fidCheck.message }, 400, -1);
     const kidCheck = parseOptionalPositiveIntField(body?.keyword_id, 'keyword_id');
     if (!kidCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: kidCheck.message }, 400, -1);
+    const runCheck = parseOptionalPositiveIntField(body?.run_id, 'run_id');
+    if (!runCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: runCheck.message }, 400, -1);
 
     if (body?.source !== undefined && body?.source !== null && typeof body.source !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'source must be a string.' }, 400, -1);
@@ -320,10 +323,19 @@ export async function apiRoutesPlugin(app, options = {}) {
     if (!wsCheck.explicit && fidCheck.value === null && kidCheck.value === null && hasExplicitHeaderOrQueryWs) {
       effectiveWorkspaceId = parseStrictPositiveInt(workspaceId);
     }
+    const batchCheck = validateIntakeBatchId(body?.intake_batch_id, effectiveWorkspaceId);
+    if (!batchCheck.ok) {
+      return jsonResponse({ success: false, error: batchCheck.code || 'BAD_REQUEST', message: batchCheck.message }, batchCheck.status || 400, -1);
+    }
+    if (effectiveWorkspaceId === null && batchCheck.batchWorkspaceId !== null) {
+      effectiveWorkspaceId = batchCheck.batchWorkspaceId;
+    }
 
     try {
       const result = await executePostCrawlFanout({
         sql, env, workspaceId: effectiveWorkspaceId, folderId: fidCheck.value, keywordId: kidCheck.value,
+        intakeBatchId: batchCheck.batchId || null,
+        runId: runCheck.value,
         source: typeof body?.source === 'string' ? body.source : 'crawler',
         scopes: scopesCheck.value
       });

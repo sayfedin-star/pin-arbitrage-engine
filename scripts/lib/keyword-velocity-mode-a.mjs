@@ -30,6 +30,7 @@ import {
   fetchCreatorTrackedPinsForWorker,
   fetchFullSweepWatchlistBoardPinsForWorker,
   runPhase1ASerpBatch,
+  computePhase1ABarrierTimeoutMs,
   pollPhase1ABarrier,
   runStage1ExpansionSafe,
   inspectAndFlushVelocitySlice
@@ -270,11 +271,15 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   const serpBarrierIds = allSerpFleetKeywordIds.length > 0 ? allSerpFleetKeywordIds : mySerpKeywordIds;
   const mySerpIdSet = new Set(mySerpKeywordIds);
   const hasPeerSerpWork = serpBarrierIds.some((id) => !mySerpIdSet.has(id));
+  let phase1aBarrierTimedOutA = false;
   if (enableSerpHarvest && workerTotal > 1 && hasPeerSerpWork && !signal?.aborted) {
-    console.log(`[Phase 1A] Barrier Sync: Waiting for peer workers across ${serpBarrierIds.length} SERP keyword(s) (token: ${fleetRunToken})...`);
+    const barrierTimeoutMs = computePhase1ABarrierTimeoutMs(serpBarrierIds.length);
+    console.log(`[Phase 1A] Barrier Sync: Waiting for peer workers across ${serpBarrierIds.length} SERP keyword(s) (token: ${fleetRunToken}, timeout: ${Math.round(barrierTimeoutMs / 1000)}s)...`);
     const barrierPollSql = sql?.noRetry || sql;
-    await pollPhase1ABarrier({
+    const barrierCleared = await pollPhase1ABarrier({
       signal,
+      totalKeywords: serpBarrierIds.length,
+      timeoutMs: barrierTimeoutMs,
       checkPending: async () => {
         const [row] = await withDbRetry(() => barrierPollSql`
           SELECT COUNT(*)::int AS pending
@@ -288,6 +293,10 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
         return Number(row?.pending || 0);
       }
     });
+    if (!barrierCleared && !signal?.aborted) {
+      phase1aBarrierTimedOutA = true;
+      console.warn(`[Phase 1A] Mode A worker ${workerIndex + 1}/${workerTotal} proceeding into Phase 1B after barrier timeout across ${serpBarrierIds.length} SERP keyword(s) (token: ${fleetRunToken}).`);
+    }
   } else if (enableSerpHarvest && serpBarrierIds.length > 0 && !signal?.aborted) {
     console.log('[Phase 1A] Barrier Sync fast-bypassed (all SERP keywords completed locally).');
   }
@@ -375,6 +384,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     let md = `### 🌐 Global Swarm Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
     md += `- **SERP Keywords Harvested (Phase 1A)**: **${mySerpKeywordIds.length}**\n`;
     if (phase1aTotalFailureA) md += '- **Phase 1A Status**: ⚠️ All assigned SERP harvests failed on this runner\n';
+    if (phase1aBarrierTimedOutA) md += '- **Phase 1A Barrier**: ⚠️ Timed out waiting for peer workers; Phase 1B proceeded with available SERP pins\n';
     md += `- **Unique Slice Pins (Phase 1B)**: **${myPins.length}** (Newborn Inbox: **${newbornInboxPins.length}**)\n`;
     md += `- **Cached**: **${cachedCount}** | **Live**: **${fetchedCount}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 ? 'Yes' : 'No'}**\n\n`;
     appendStepSummary(md, stepSummaryPath);

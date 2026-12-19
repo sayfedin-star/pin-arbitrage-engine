@@ -20,9 +20,17 @@ import { redactCredentialSecrets, redactText } from '../src/lib/ci-redaction.mjs
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { validateWorkflowChoiceInputs } from '../src/http/github-workflow.mjs';
 import { executePostCrawlFanout, _resetFanoutBurstWindowForTest } from '../src/modules/fanout/post-crawl-fanout.mjs';
+import { crawlKeywordSERP } from '../src/modules/keywords/serp-crawler.mjs';
+import { linkEligibleSerpCreatorsToFoldersSql } from '../src/modules/keywords/folders-creators-discovery.mjs';
+import { runModularKeywordIntake } from '../src/modules/keywords/intake-orchestrator.mjs';
+import { clearInterestVolumeCachesForTest } from '../src/modules/keywords/trends-interest.mjs';
+import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
+import { runStage1ExpansionSlice } from '../scripts/lib/keyword-fleet-expansion.mjs';
+import { computePhase1ABarrierTimeoutMs, pollPhase1ABarrier } from '../scripts/lib/keyword-velocity-pools.mjs';
 import { _resetCacheEpochsForTest } from '../src/lib/cache-epochs.mjs';
+import { folderDetailCache } from '../src/lib/cache-registry.mjs';
 import { inspectStaticImportClosure } from '../scripts/lib/dag-file-hygiene.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, makeTestApp, okJson, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { startMockPgWireServer, sendRawUpgradeRequest, roundTripTcpBytes } from './helpers/ws-db-bridge-test-helpers.mjs';
 
 const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex');
@@ -371,5 +379,104 @@ describe('105D. Unified Global All-Workspace Post-Crawl Fanout Coalescing', () =
 
     _resetFanoutBurstWindowForTest();
     _resetCacheEpochsForTest();
+  });
+});
+
+describe('105E. Track B SERP Fleet Hygiene, Dynamic Barrier Scaling & Live Taxonomy Write-Through', () => {
+  it('disables both detached safeWaitUntil calls in Fleet SERP mode, links creators via set-based SQL in Stage 2, scales barrier timeout, and writes through taxonomy SQL', async () => {
+    // 1. serp-crawler.mjs disables both detached safeWaitUntil calls when authLeaseMode === 'fleet'
+    const runCrawler = async (authLeaseMode) => {
+      const waitTasks = [];
+      const serpSql = createMockSql((q) => {
+        if (/FROM tracked_keywords tk/i.test(q)) return [{ id: 33, keyword: 'rattan lamp', target_pin_count: 25, has_any_campaign_folder: false, metadata: {} }];
+        if (/INSERT INTO workspace_keywords[\s\S]*crawl_lease_token/i.test(q)) return [{ keyword_id: 33 }];
+        if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 25, enable_serp_harvest: true }];
+        return [];
+      });
+      await withMockedGlobalFetch(async () => okJson({
+        resource_response: {
+          bookmark: '-end-',
+          data: {
+            results: [{
+              type: 'pin', id: '99100000000001', title: 'Rattan Lamp', domain: 'lamp.example.com',
+              images: { '736x': { url: 'https://i.pinimg.com/736x/aa/bb/cc/aabbccddeeff00112233445566778899.jpg' } },
+              pinner: { username: 'lampmaker' }, aggregated_pin_data: { aggregated_stats: { saves: 40 } }
+            }]
+          }
+        }
+      }), () => crawlKeywordSERP(serpSql, 33, {
+        cookie: '', workspaceId: 2, authLeaseMode, skip_top_enrich: true, force: true,
+        ctx: { waitUntil: (p) => { waitTasks.push(p); } }
+      }));
+      await Promise.allSettled(waitTasks);
+      return waitTasks.length;
+    };
+    assert.equal(await runCrawler('fleet'), 0, 'Fleet SERP mode must schedule strictly 0 detached safeWaitUntil calls');
+    assert.equal(await runCrawler('interactive'), 2, 'Interactive SERP mode retains creator + taxonomy waitUntil calls');
+
+    // 2. Shared set-based linkEligibleSerpCreatorsToFoldersSql + Stage 2 Consolidate invocation
+    folderDetailCache.set('ws:2:folder:14', { stale: true });
+    const linkSql = createMockSql((q) => (/INSERT INTO folder_competitor_items/i.test(q) ? [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }] : []));
+    const linkRes = await linkEligibleSerpCreatorsToFoldersSql(linkSql, { workspaceId: 2, folderId: 14, keywordIds: [33] });
+    assert.deepEqual(linkRes, { linked: 1, folder_ids: [14] });
+    assert.equal(folderDetailCache.get('ws:2:folder:14'), undefined, 'Linked folder cache must invalidate');
+    const linkQ = linkSql.calls[0].sql;
+    assert.match(linkQ, /auto_track_serp_creators[\s\S]*dismissed_creators[\s\S]*dismissed_creator_handles/i);
+    assert.match(linkQ, /keyword_ignored_pins[\s\S]*ORDER BY cl\.folder_id ASC, cl\.competitor_id ASC[\s\S]*ON CONFLICT \(folder_id, competitor_id\) DO NOTHING/i);
+
+    const consSql = createMockSql((q) => {
+      if (/SELECT id, name, description/i.test(q)) return [{ id: 14, name: 'Camp 14', description: '', workspace_id: 2 }];
+      if (/COUNT\(DISTINCT ksp\.pin_id\)::int as pin_count/i.test(q)) return [{ id: 33, keyword: 'rattan lamp', category: 'Decor', pin_count: 5 }];
+      if (/AS total_unique_pins/i.test(q)) return [{ total_unique_pins: 5, active_pins: 5, displaced_vault: 0, tracked_only_pins: 0, dead_pins: 0, total_catalog_saves: 100 }];
+      if (/INSERT INTO folder_competitor_items/i.test(q)) return [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }];
+      return [];
+    });
+    const consOut = await runKeywordFleetConsolidate({ sql: consSql, env: { MODE: 'folder_pin_partition', FOLDER_ID: '14', WORKSPACE_ID: '2' } });
+    assert.deepEqual([consOut.skipped, consOut.linked_serp_creators], [false, 1]);
+
+    // 3. Dynamic pollPhase1ABarrier scaling & timeout handling
+    assert.deepEqual(
+      [0, 1, 160, 200, 500, 1000, 5000].map(computePhase1ABarrierTimeoutMs),
+      [150_000, 150_000, 150_000, 180_000, 450_000, 900_000, 900_000]
+    );
+    const warnings = [];
+    const origWarn = console.warn;
+    console.warn = (...a) => { warnings.push(a.join(' ')); };
+    try {
+      const timedOut = await pollPhase1ABarrier({ checkPending: async () => 3, timeoutMs: 25, totalKeywords: 40 });
+      assert.equal(timedOut, false);
+      assert.ok(warnings.some((w) => /Barrier Sync TIMED OUT/i.test(w) && /pending=3/i.test(w)));
+    } finally {
+      console.warn = origWarn;
+    }
+
+    // 4. keyword-fleet-expansion.mjs passes { sql } to fetchPinterestInterestVolume for live taxonomy write-through
+    clearInterestVolumeCachesForTest();
+    const expSql = createMockSql(() => []);
+    await withMockedGlobalFetch(async (url) => {
+      const u = String(url);
+      if (u.includes('InterestResource')) {
+        return okJson({ resource_response: { data: { id: '7701', name: 'Rattan Lamp', internal_search_count: 12000, canonical_url: '/ideas/rattan-lamp/7701/' } } });
+      }
+      return okJson({ resource_response: { data: { items: [] } } });
+    }, () => runStage1ExpansionSlice(expSql, {
+      expansionKeywords: [{ id: 33, keyword: 'rattan lamp' }], workspaceId: 2, folderId: 14, country: 'US'
+    }));
+    assert.ok(expSql.calls.some((c) => /INSERT INTO trends_cache/i.test(c.sql)), 'Stage-1 fleet expansion must pass { sql } so InterestResource writes through to trends_cache');
+    assert.ok(expSql.calls.some((c) => /UPDATE tracked_keywords tk[\s\S]*interest_id/i.test(c.sql)), 'Stage-1 fleet expansion must write through to tracked_keywords via persistTermKnowledgeWriteThrough');
+
+    clearInterestVolumeCachesForTest();
+    const dirSql = createMockSql((q, vals) => {
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 25, execution_mode: 'direct', pin_graph_rules: {}, extraction_targets: {} }];
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 14, workspace_id: 2, name: 'Camp 14', serp_top_n: 25, pin_graph_rules: {}, metadata: {} }];
+      if (/INSERT INTO tracked_keywords/i.test(q)) return JSON.parse(vals.find((v) => typeof v === 'string' && v.trim().startsWith('[')) || '[]').map((x) => ({ id: 34, keyword: x.keyword, canonical_keyword: 'ceramic-vase', category: 'General', metadata: {}, was_inserted: true }));
+      return [];
+    });
+    await withMockedGlobalFetch(async (url) => (String(url).includes('InterestResource')
+      ? okJson({ resource_response: { data: { id: '7702', name: 'Ceramic Vase', internal_search_count: 9000, canonical_url: '/ideas/ceramic-vase/7702/' } } })
+      : okJson({ resource_response: { data: { items: [] } } })
+    ), () => runModularKeywordIntake(dirSql, { workspaceId: 2, folderId: 14, keywords: ['ceramic vase'], execution_mode: 'direct', run_expansion: true, run_serp: false, extract_newborn_pins: false }));
+    assert.ok(dirSql.calls.some((c) => /INSERT INTO trends_cache/i.test(c.sql)), 'Direct intake expansion must pass { sql } to InterestResource');
+    assert.ok(dirSql.calls.some((c) => /UPDATE tracked_keywords tk[\s\S]*interest_id/i.test(c.sql)), 'Direct intake expansion must write through to tracked_keywords via persistTermKnowledgeWriteThrough');
   });
 });

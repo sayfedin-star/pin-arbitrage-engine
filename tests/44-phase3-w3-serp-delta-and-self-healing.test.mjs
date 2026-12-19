@@ -20,6 +20,7 @@ import { getKeywordSERPComparison } from '../src/modules/keywords/serp-dossier-s
 import { upsertSerpPositionsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
 import { resolveGuestPinsFourTier } from '../src/modules/pins/guest-pin-resolver.mjs';
 import {
+  ACTIVE_RUN_STATUSES,
   reapStaleNewbornRuns,
   setInMemoryRunProgress,
   getInMemoryRunProgress,
@@ -27,7 +28,7 @@ import {
   inflightNewbornRuns,
   clearNewbornInflightRunsForTest
 } from '../src/modules/newborn/run-queue-state.mjs';
-import { createFleetBackedNewbornRun } from '../src/modules/newborn/run-queue-fleet.mjs';
+import { cancelNewbornRun, createFleetBackedNewbornRun } from '../src/modules/newborn/run-queue-fleet.mjs';
 import { runNewbornFleetDispatch } from '../scripts/lib/newborn-fleet-dispatch.mjs';
 import { runFleetLifecycle } from '../scripts/lib/fleet-runner.mjs';
 import { fetchDueWatchlistPinSeeds, finalizeCrawledSeedStaging } from '../scripts/lib/cluster-intel-staging.mjs';
@@ -189,7 +190,7 @@ describe('44.2 Phase 3 Objective 3: Stale Newborn Run Reaper & Fleet/Stage-0 Wir
 
       const stage0Sql = createMockSql((sqlText) => {
         if (/FROM newborn_runs/i.test(sqlText)) {
-          return [{ id: 909, workspace_id: 2, run_type: 'discovery', status: 'queued', selected_keywords: ['boho'], config_snapshot: {}, shards_total: 1 }];
+          return [{ id: 909, workspace_id: 2, folder_id: 44, run_type: 'discovery', status: 'queued', selected_keywords: ['boho'], config_snapshot: {}, shards_total: 1 }];
         }
         if (/FROM workspace_settings/i.test(sqlText)) return [{ workspace_id: 2, newborn_settings: {}, pin_graph_rules: {} }];
         if (/COUNT\(\*\)::int AS total/i.test(sqlText)) return [{ total: 0 }];
@@ -202,8 +203,48 @@ describe('44.2 Phase 3 Objective 3: Stale Newborn Run Reaper & Fleet/Stage-0 Wir
         nowMs
       });
       assert.equal(stage0Res.ok, true);
+      assert.equal(stage0Res.folderId, 44, 'Stage 0 dispatch must emit folderId (folder_id output) for Stage 2 fan-out');
       const stage0Reap = stage0Sql.calls.find((c) => /UPDATE newborn_runs/i.test(c.sql) && /status\s*=\s*'failed'/i.test(c.sql));
       assert.ok(stage0Reap && stage0Reap.values.includes(909));
+      const startResetSql = stage0Sql.calls.find((c) => /UPDATE newborn_runs[\s\S]*SET[\s\S]*status\s*=\s*'running'/i.test(c.sql));
+      assert.match(startResetSql?.sql || '', /started_at\s*=\s*CASE WHEN status IN \('waiting_for_serp', 'queued'\) THEN NOW\(\)/i);
+
+      // Track B: waiting_for_serp in ACTIVE_RUN_STATUSES, cancelNewbornRun, 210m/150m watchdog + fanout trigger on reaped waiting_for_serp
+      assert.ok(ACTIVE_RUN_STATUSES.has('waiting_for_serp'));
+      const cancelSql = createMockSql((sqlText) => {
+        if (/SELECT id, workspace_id/i.test(sqlText)) return [{ id: 912, workspace_id: 2, status: 'waiting_for_serp', execution_mode: 'fleet' }];
+        return [];
+      });
+      const cancelRes = await cancelNewbornRun(cancelSql, 912, { workspaceId: 2 });
+      assert.deepEqual([cancelRes.ok, cancelRes.status], [true, 'cancelled']);
+      assert.ok(cancelSql.calls.some((c) => /SET[\s\S]*status\s*=\s*'cancelled'[\s\S]*waiting_for_serp/i.test(c.sql)));
+
+      const fanoutTasks = [];
+      const chainReapSql = createMockSql((sqlText) => (/UPDATE newborn_runs/i.test(sqlText)
+        ? [{ id: 915, prev_status: 'waiting_for_serp', workspace_id: 3, folder_id: 77 }]
+        : []));
+      const chainReapRes = await reapStaleNewbornRuns(chainReapSql, {
+        nowMs,
+        env: {},
+        ctx: { waitUntil: (p) => { fanoutTasks.push(p); } }
+      });
+      await Promise.allSettled(fanoutTasks);
+      assert.deepEqual(chainReapRes, { reapedCount: 1, reapedIds: [915] });
+      assert.match(chainReapSql.calls[0].sql, /status\s*=\s*'waiting_for_serp'/i);
+      assert.ok(chainReapSql.calls[0].values.includes(210), 'Default maxRunningMin must be 210');
+      assert.ok(chainReapSql.calls[0].values.includes(150), 'Default maxChainedWaitMin must be 150');
+      assert.equal(fanoutTasks.length, 1, 'Reaping timed-out waiting_for_serp run must trigger schedulePostCrawlFanout');
+
+      // Uncapped > 20 due workspaces in newborn-fleet-dispatch (no .slice(0, 20) starvation)
+      const twentyFiveWs = Array.from({ length: 25 }, (_, i) => ({ id: i + 1 }));
+      const manyWsSql = createMockSql((sqlText) => (/SELECT id FROM workspaces/i.test(sqlText) ? twentyFiveWs : []));
+      const manyWsRes = await runNewbornFleetDispatch({
+        sql: manyWsSql,
+        parsedArgs: { targetMode: 'discovery', force: true, workspaceId: null, shards: 4, seedQueries: ['lamp'], seedBoards: [], seedPinIds: [] },
+        env: { WORKSPACE_ID: 'all' },
+        nowMs
+      });
+      assert.equal(manyWsRes.matrixTasks.length, 25, 'All 25 active workspaces must receive a matrix task with zero 20-slice starvation');
     } finally {
       clearNewbornInflightRunsForTest();
     }

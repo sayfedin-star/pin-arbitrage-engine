@@ -320,6 +320,7 @@ jobs:
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
+          INTAKE_BATCH_ID: ${{ inputs.intake_batch_id || '' }}
         run: |
           if [ -z "$API_SECRET_KEY" ]; then
             echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS post-crawl fan-out."
@@ -328,10 +329,12 @@ jobs:
           PAYLOAD=$(jq -nc \
             --arg ws "$WORKSPACE_ID" \
             --arg fid "$FOLDER_ID" \
+            --arg batch "$INTAKE_BATCH_ID" \
             --arg src "keyword_intelligence_velocity" \
             '{source: $src}
              + (if ($ws | test("^[1-9][0-9]*$")) then {workspace_id: ($ws | tonumber)} else {} end)
-             + (if ($fid | test("^[1-9][0-9]*$")) then {folder_id: ($fid | tonumber)} else {} end)')
+             + (if ($fid | test("^[1-9][0-9]*$")) then {folder_id: ($fid | tonumber)} else {} end)
+             + (if ($batch != "") then {intake_batch_id: $batch} else {} end)')
           HTTP_CODE="000"
           for attempt in 1 2 3; do
             HTTP_CODE=$(curl -s -o /tmp/post-crawl-fanout.out -w "%{http_code}" --max-time 25 \

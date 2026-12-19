@@ -6,6 +6,7 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { linkEligibleSerpCreatorsToFoldersSql } from '../../src/modules/keywords/folders-creators-discovery.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
 import { isWildcardTarget } from './fleet-matrix.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
@@ -47,6 +48,23 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
 
   if (outcome.skipped) return { mode, skipped: true };
 
+  let linkedSerpCreators = 0;
+  try {
+    const linkScope = {
+      workspaceId: outcome.workspaceId ?? workspaceId,
+      folderId: outcome.folderId ?? folderIdInput,
+      ...(Array.isArray(outcome.keywordIds) ? { keywordIds: outcome.keywordIds } : {})
+    };
+    const linkRes = await linkEligibleSerpCreatorsToFoldersSql(sql, linkScope);
+    linkedSerpCreators = Number(linkRes?.linked || 0);
+    if (linkedSerpCreators > 0) {
+      console.log(`  ✓ Linked ${linkedSerpCreators} eligible SERP creator(s) across ${linkRes.folder_ids.length} campaign folder(s).`);
+    }
+  } catch (linkErr) {
+    if (isFatalPgSqlError(linkErr)) throw linkErr;
+    console.warn('[!] SERP creator folder auto-link non-fatal warning:', linkErr?.message || String(linkErr));
+  }
+
   console.log('[*] Consolidating authentic rolling window gains (5d/7d/10d/15d)...');
   const updatedGainsCount = await refreshRollingWindowGainsBatch(sql);
   console.log(`  ✓ Rolling Window Gains Consolidated: ${updatedGainsCount} pins updated.`);
@@ -87,5 +105,5 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   }
 
   appendStepSummary(outcome.mdReport, stepSummaryPath);
-  return { mode, skipped: false };
+  return { mode, skipped: false, linked_serp_creators: linkedSerpCreators };
 }

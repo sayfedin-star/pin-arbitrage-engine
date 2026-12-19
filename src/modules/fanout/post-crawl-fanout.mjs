@@ -14,6 +14,7 @@ import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.m
 import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
 import { flushWorkspaceFanoutCachesSync } from '../workspaces/workspace-invalidation.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from './fanout-due-probes.mjs';
+import { handoffChainedNewbornRunIfWaiting } from './chained-newborn-handoff.mjs';
 
 export const POST_CRAWL_FANOUT_PATH = '/api/cache/post-crawl-fanout';
 const FANOUT_COALESCE_WINDOW_MS = 20_000;
@@ -119,7 +120,7 @@ async function resolveFanoutWorkspaceIds({ sql, workspaceId, folderId, keywordId
 async function resolveAllActiveWorkspaceIds(sql) {
   if (typeof sql !== 'function') return [];
   try {
-    return Array.from(collectPosIds(await sql`SELECT id FROM workspaces ORDER BY id ASC LIMIT 50;`, 'id'));
+    return Array.from(collectPosIds(await sql`SELECT id FROM workspaces ORDER BY id ASC;`, 'id'));
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     return [];
@@ -138,19 +139,10 @@ async function probeGlobalWorkspacesSequential(probeFn, sql, activeWids) {
       continue;
     }
     const widDue = Number(probeVal.due ?? (probeVal.has_due ? 1 : 0)) || 0;
-    if (widDue > 0) {
-      return {
-        ok: true,
-        dueCount: widDue,
-        reason: probeVal.reason || 'due',
-        matchedWorkspaceId: targetWid
-      };
-    }
+    if (widDue > 0) return { ok: true, dueCount: widDue, reason: probeVal.reason || 'due', matchedWorkspaceId: targetWid };
     if (probeVal.reason) lastReason = probeVal.reason;
   }
-  if (lastProbeErr) {
-    return { ok: false, error: lastProbeErr };
-  }
+  if (lastProbeErr) return { ok: false, error: lastProbeErr };
   return { ok: true, dueCount: 0, reason: lastReason, matchedWorkspaceId: null };
 }
 
@@ -214,50 +206,27 @@ async function runWorkspaceProngFanout({
         if (isGlobal) {
           const seq = await probeGlobalWorkspacesSequential(probeFn, sql, Array.isArray(probeWids) ? probeWids : []);
           if (!seq.ok) {
-            return {
-              dispatched: false,
-              due: 0,
-              workflow: def.workflowFile,
-              error: redactSecrets(seq.error?.message || String(seq.error || 'probe_failed'))
-            };
+            return { dispatched: false, due: 0, workflow: def.workflowFile, error: redactSecrets(seq.error?.message || String(seq.error || 'probe_failed')) };
           }
-          dueCount = seq.dueCount;
-          reason = seq.reason;
-          matchedWorkspaceId = seq.matchedWorkspaceId;
+          ({ dueCount, reason, matchedWorkspaceId } = seq);
         } else {
           let probeVal;
           try {
             probeVal = (await probeFn(sql, { workspaceId: wid, folderId: fid, keywordId: kid })) || {};
           } catch (probeErr) {
-            return {
-              dispatched: false,
-              due: 0,
-              workflow: def.workflowFile,
-              error: redactSecrets(probeErr?.message || String(probeErr || 'probe_failed'))
-            };
+            return { dispatched: false, due: 0, workflow: def.workflowFile, error: redactSecrets(probeErr?.message || String(probeErr || 'probe_failed')) };
           }
           dueCount = Number(probeVal.due ?? (probeVal.has_due ? 1 : 0)) || 0;
           reason = probeVal.reason || (dueCount > 0 ? 'due' : 'fresh');
         }
-        if (dueCount <= 0) {
-          return { dispatched: false, due: 0, reason, workflow: def.workflowFile };
-        }
+        if (dueCount <= 0) return { dispatched: false, due: 0, reason, workflow: def.workflowFile };
         let res;
         try {
           res = (await dispatchWorkflowFn(env, {
-            workflowFile: def.workflowFile,
-            allowPat: true,
-            timeoutMs: 10000,
-            inputs: def.buildInputs({ wid, fid, kid })
+            workflowFile: def.workflowFile, allowPat: true, timeoutMs: 10000, inputs: def.buildInputs({ wid, fid, kid })
           })) || {};
         } catch (dispErr) {
-          return {
-            dispatched: false,
-            due: dueCount,
-            reason,
-            workflow: def.workflowFile,
-            error: redactSecrets(dispErr?.message || String(dispErr || 'dispatch_error'))
-          };
+          return { dispatched: false, due: dueCount, reason, workflow: def.workflowFile, error: redactSecrets(dispErr?.message || String(dispErr || 'dispatch_error')) };
         }
         const dispatched = Boolean(res?.ok);
         if (dispatched) {
@@ -304,13 +273,16 @@ async function runWorkspaceProngFanout({
 
 export async function executePostCrawlFanout({
   sql = null, env = null, workspaceId = null, folderId = null,
-  keywordId = null, source = 'crawler', scopes = null,
+  keywordId = null, intakeBatchId = null, runId = null,
+  source = 'crawler', scopes = null,
   dispatchWorkflowFn = dispatchGitHubWorkflow, nowFn = Date.now,
   coalesceWindowMs = FANOUT_COALESCE_WINDOW_MS, probes = null
 } = {}) {
   const explicitWid = parsePosInt(workspaceId);
   const fid = parsePosInt(folderId);
   const kid = parsePosInt(keywordId);
+  const parsedRunId = parsePosInt(runId);
+  const cleanBatchId = typeof intakeBatchId === 'string' && intakeBatchId.trim() ? intakeBatchId.trim() : null;
   const normScopes = normalizeFanoutScopes(scopes);
   const cleanSource = String(source || 'crawler').trim() || 'crawler';
   const hasSql = typeof sql === 'function';
@@ -321,9 +293,12 @@ export async function executePostCrawlFanout({
     sql, env, wid, probeWids, fid: targetFid, kid: targetKid, cleanSource, nowFn,
     coalesceWindowMs: effCoalesce, dispatchWorkflowFn, probes
   });
-  const buildResult = ({ flushed = true, skipped = hasSql ? null : 'db_unavailable', wid = null, wids = [], targetFid = fid, targetKid = kid, epochs = null, dispatched = {} }) => ({
+  const buildResult = ({ flushed = true, skipped = hasSql ? null : 'db_unavailable', wid = null, wids = [], targetFid = fid, targetKid = kid, epochs = null, dispatched = {}, extra = null }) => ({
     success: true, flushed, due_probes_skipped: skipped, workspace_id: wid, workspace_ids: wids,
-    folder_id: targetFid, keyword_id: targetKid, source: cleanSource, epochs, dispatched
+    folder_id: targetFid, keyword_id: targetKid, source: cleanSource, epochs, dispatched,
+    ...(parsedRunId !== null ? { run_id: parsedRunId } : {}),
+    ...(cleanBatchId ? { intake_batch_id: cleanBatchId } : {}),
+    ...(extra || {})
   });
 
   if (explicitWid === null && fid === null && kid === null) {
@@ -345,6 +320,27 @@ export async function executePostCrawlFanout({
   if (wids.length === 1) {
     const wid = wids[0];
     const epochs = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
+    if (hasSql && cleanBatchId) {
+      const handoff = await handoffChainedNewbornRunIfWaiting({
+        sql, env, workspaceId: wid, intakeBatchId: cleanBatchId, dispatchWorkflowFn
+      });
+      if (handoff.deferred) {
+        return buildResult({
+          wid, wids: [wid], epochs,
+          dispatched: { newborn: handoff.runs[0] },
+          extra: {
+            deferred_for_chained_newborn: true,
+            chained_newborn_run_id: handoff.runs[0]?.run_id ?? null,
+            chained_newborn_dispatched: true
+          }
+        });
+      }
+      const dispatched = await runProngs(wid);
+      return buildResult({
+        wid, wids: [wid], epochs, dispatched,
+        extra: handoff.matched ? { deferred_for_chained_newborn: false, chained_newborn_handoff: handoff.runs } : null
+      });
+    }
     const dispatched = hasSql ? await runProngs(wid) : {};
     return buildResult({ wid, wids: [wid], epochs, dispatched });
   }
@@ -375,14 +371,7 @@ export function schedulePostCrawlFanout({
     () => executePostCrawlFanout({ sql, env, workspaceId: wid, folderId: fid, keywordId: kid, source, scopes: normScopes }),
     'post_crawl_fanout'
   );
-  return {
-    scheduled: true,
-    flushed: shouldPreFlush,
-    workspace_id: wid,
-    folder_id: fid,
-    keyword_id: kid,
-    epochs
-  };
+  return { scheduled: true, flushed: shouldPreFlush, workspace_id: wid, folder_id: fid, keyword_id: kid, epochs };
 }
 
 export function _resetFanoutBurstWindowForTest() {

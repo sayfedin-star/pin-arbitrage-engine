@@ -300,6 +300,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     });
     leaseCommittedInTx = true;
 
+    const isFleetMode = options.authLeaseMode === 'fleet' || options.fleetMode === true || options.fleet_mode === true;
     const runCreatorDiscovery = () => runPostSerpCreatorAutoDiscovery(sql, {
       keywordId: kid,
       workspaceId: effectiveWorkspaceId,
@@ -317,10 +318,12 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         if (isPgProgrammingError(err)) throw err;
         console.warn(`[serp-crawler] Creator gate discovery warning for ws=${effectiveWorkspaceId} kw=${kid}:`, redactSecrets(err?.message || String(err)));
       }
-    } else {
+    } else if (!isFleetMode) {
       safeWaitUntil(options?.ctx || null, runCreatorDiscovery, `autoDiscoverFolderCreators:${effectiveWorkspaceId}:${kid}`);
     }
-    safeWaitUntil(options?.ctx || null, () => ensureKeywordTaxonomySynced(sql, { keywordId: kid, keyword: keywordRow.keyword, interestId: keywordRow.interest_id, taxonomyCheckedAt: keywordRow.taxonomy_checked_at, refreshDays: effectiveWsSettings?.default_taxonomy_refresh_days ?? 7, env: options.env || null }), `syncKeywordTaxonomy:${kid}`);
+    if (!isFleetMode) {
+      safeWaitUntil(options?.ctx || null, () => ensureKeywordTaxonomySynced(sql, { keywordId: kid, keyword: keywordRow.keyword, interestId: keywordRow.interest_id, taxonomyCheckedAt: keywordRow.taxonomy_checked_at, refreshDays: effectiveWsSettings?.default_taxonomy_refresh_days ?? 7, env: options.env || null }), `syncKeywordTaxonomy:${kid}`);
+    }
     invalidateGlobalPulseCache(effectiveWorkspaceId, explicitFolderId).catch((err) => {
       console.warn(`[serp-crawler] Pulse cache invalidation warning for ws=${effectiveWorkspaceId}:`, redactSecrets(err?.message || String(err)));
     });

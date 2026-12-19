@@ -76,7 +76,8 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
   relatedPinsStatus,
   capsuleMode,
   options,
-  expansionSummary
+  expansionSummary,
+  stagedNewbornRunId = null
 }) {
   const folderMetaPaused = folderRow ? isCampaignFolderMetadataPaused(folderRow.metadata) : false;
   const serpDisabledReason = (folderMetaPaused && folderRow?.serp_crawl_enabled !== false)
@@ -127,7 +128,9 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
             wid, batchDelta, registeredKeywords, intakeBatchId,
             priorDispatched: Boolean(dispatchState?.newbornWorkflowDispatched),
             workflowFile: 'keyword-intelligence-velocity.yml',
-            failureObj: dispatchRes, failedPipeline: 'keyword_fleet', dispatchedPipeline: 'newborn_fleet'
+            failureObj: dispatchRes, failedPipeline: 'keyword_fleet', dispatchedPipeline: 'newborn_fleet',
+            failedNewbornRunId: stagedNewbornRunId ?? dispatchState?.stagedNewbornRunId ?? null,
+            failureMessage: dispatchRes?.message || dispatchRes?.error || 'Failed to dispatch keyword-intelligence-velocity.yml.'
           });
         }
         if (dispatchState) dispatchState.keywordWorkflowDispatched = true;
@@ -218,6 +221,8 @@ export async function executeIntakeNewbornDispatch(sql, {
   mergedPinGraphRules,
   relatedPinsStatus = null,
   intakeBatchId = null,
+  clusterId = null,
+  chainAfterIntakeBatchId = null,
   useFleetDispatch,
   workspaceSettings,
   settingsBundle,
@@ -275,6 +280,8 @@ export async function executeIntakeNewbornDispatch(sql, {
         try {
           newbornRun = await createFleetBackedNewbornRun(sql, {
             runType: 'discovery', seedQueries: cleanKeywords, folderId, workspaceId: wid,
+            ...(clusterId !== null ? { clusterId } : {}),
+            ...(chainAfterIntakeBatchId ? { chainedAfterIntakeBatchId: chainAfterIntakeBatchId } : {}),
             settingsOverrides: preflight.sanitized_overrides, env: options.env || null,
             wsSettings: workspaceSettings, verifiedFolder: folderRow
           });
@@ -289,13 +296,19 @@ export async function executeIntakeNewbornDispatch(sql, {
           await handleNewbornFleetFailure(newbornRun, newbornRun.run_id ?? null);
         }
         if (dispatchState && newbornRun && newbornRun.ok !== false && !newbornRun.skipped) {
-          dispatchState.newbornWorkflowDispatched = true;
+          if (newbornRun.chained === true || newbornRun.status === 'waiting_for_serp') {
+            dispatchState.stagedNewbornRunId = newbornRun.run_id ?? null;
+          } else {
+            dispatchState.newbornWorkflowDispatched = true;
+          }
         }
         attachPreflightWarnings(newbornRun, preflight);
       } else {
         try {
           newbornRun = await runNewbornDiscovery(sql, {
-            workspaceId: wid, folderId, seedQueries: cleanKeywords, enableRelatedPins,
+            workspaceId: wid, folderId,
+            ...(clusterId !== null ? { clusterId } : {}),
+            seedQueries: cleanKeywords, enableRelatedPins,
             pinGraphRules: mergedPinGraphRules, settingsOverrides: preflight.sanitized_overrides,
             env: options.env || null, ctx: options.ctx || null, wsSettings: workspaceSettings,
             resolvedCookie: settingsBundle.resolvedCookie, preloadedRow: settingsBundle.newbornSettings, verifiedFolder: folderRow

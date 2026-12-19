@@ -43,6 +43,7 @@ import { getKeywordsClientIntakeMembers } from '../src/ui/keywords/keywords-clie
 import { getKeywordsClientSerpMembers } from '../src/ui/keywords/keywords-client-serp.mjs';
 import { getKeywordsIntakeModalHtml } from '../src/ui/keywords/keywords-intake-modal.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
+import { getNewbornClientBasketJs } from '../src/ui/newborn/newborn-client-basket.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
 
 const AUTH_HDR = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
@@ -116,9 +117,9 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
           assert.deepEqual([r400.statusCode, r400.json().code], [400, 'CAMPAIGN_REQUIRED']);
         }
         for (const [url, payload] of [
-          ['/api/keywords/intake', { keywords: ['oak bench'], folder_id: 7 }],
-          ['/api/folders/7/items', { keywords: ['oak mirror'] }],
-          ['/api/keywords/expansions/route', { expansion_ids: [301], routing_status: 'tracked_keyword', folder_id: 7 }]
+          ['/api/keywords/intake', { keywords: ['oak bench'], folder_id: 7, run_serp: false, run_expansion: true, extract_newborn_pins: true }],
+          ['/api/folders/7/items', { keywords: ['oak mirror'], run_serp: false, run_expansion: true, extract_newborn_pins: true }],
+          ['/api/keywords/expansions/route', { expansion_ids: [301], routing_status: 'tracked_keyword', folder_id: 7, run_serp: false, run_expansion: true, extract_newborn_pins: true }]
         ]) {
           crossoverCache.set('ws:1:folder:7', { stale: true });
           const preEp = getWorkspaceScopeEpoch(1, 'keywords');
@@ -424,5 +425,53 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     assert.deepEqual(Array.from(ctx.intakeExpansionCandidates, (c) => c.term), ['fast seed idea']);
     expGates[0].gate.resolve(); await pSlow;
     assert.deepEqual(Array.from(ctx.intakeExpansionCandidates, (c) => c.term), ['fast seed idea']);
+  });
+
+  it('4. Track B Decision 4A: atomic create_folder + source_cluster_id, 0-orphan rollback, chained waiting_for_serp & 1-POST basket', async () => {
+    const mkAtomicSql = (fid, runId, kwId) => createMockSql((q, vals) => {
+      if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 25, execution_mode: 'fleet', pin_graph_rules: {}, extraction_targets: {} }];
+      if (/FROM newborn_settings\b/i.test(q)) return [{ workspace_id: 2, settings_json: {} }];
+      if (/FROM newborn_keyword_clusters\b/i.test(q)) return [{ id: 88, workspace_id: 2, seed_keyword: 'linen chair' }];
+      if (/INSERT INTO keyword_folders/i.test(q)) return [{ id: fid, workspace_id: 2, name: 'Cluster Camp', serp_top_n: 30, serp_crawl_enabled: true, velocity_tracking_enabled: true, newborn_crawl_enabled: true, source_cluster_id: 88, pin_graph_rules: {}, metadata: {} }];
+      if (/INSERT INTO tracked_keywords/i.test(q)) return JSON.parse(vals.find((v) => typeof v === 'string' && v.trim().startsWith('[')) || '[]').map((x, i) => ({ id: kwId + i, keyword: x.keyword, canonical_keyword: x.keyword.replace(/\s+/g, '-'), category: 'General', metadata: {}, was_inserted: true }));
+      if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: runId, workspace_id: 2, run_type: 'discovery', status: 'waiting_for_serp', execution_mode: 'fleet', shards_total: 20 }];
+      return [];
+    });
+    const ghUrls = [];
+    const atomicSql = mkAtomicSql(404, 977, 600);
+    const chainedRes = await withMockedGlobalFetch(async (url) => { ghUrls.push(String(url)); return new Response(null, { status: 204 }); }, () => runModularKeywordIntake(atomicSql, {
+      workspaceId: 2, create_folder: { name: 'Cluster Camp', serp_top_n: 30 }, source_cluster_id: 88,
+      keywords: ['linen chair'], execution_mode: 'fleet', run_serp: true, run_expansion: false, extract_newborn_pins: true, env: GH_ENV
+    }));
+    assert.deepEqual([chainedRes.folder_id, chainedRes.folder_created, chainedRes.source_cluster_id, chainedRes.newborn_run.status, chainedRes.newborn_run.chained], [404, true, 88, 'waiting_for_serp', true]);
+    assert.equal(ghUrls.length, 1);
+    assert.match(ghUrls[0], /keyword-intelligence-velocity\.yml/);
+    assert.ok(atomicSql.calls.some((c) => /INSERT INTO keyword_folders[\s\S]*source_cluster_id/i.test(c.sql) && c.values.includes(88)));
+    assert.ok(atomicSql.calls.some((c) => /FROM newborn_cluster_keywords/i.test(c.sql) && c.values.includes(88)), 'batchRegisterKeywords must thread clusterId into newborn_cluster_keywords inheritance');
+    assert.ok(atomicSql.calls.some((c) => /UPDATE keyword_expansions/i.test(c.sql) && /IS DISTINCT FROM/i.test(c.sql)));
+    assert.ok(atomicSql.calls.some((c) => /INSERT INTO newborn_runs[\s\S]*chained_after_intake_batch_id/i.test(c.sql) && c.values.includes('waiting_for_serp')));
+
+    const failSql = mkAtomicSql(405, 978, 610);
+    await assert.rejects(() => withMockedGlobalFetch(
+      async () => new Response('dispatch down', { status: 503 }),
+      () => runModularKeywordIntake(failSql, { workspaceId: 2, create_folder: { name: 'Orphan Guard' }, keywords: ['orphan kw'], execution_mode: 'fleet', run_serp: true, extract_newborn_pins: true, env: GH_ENV })
+    ), (e) => e?.status === 503);
+    assert.ok(failSql.calls.some((c) => /DELETE FROM keyword_folders/i.test(c.sql) && c.values.includes(405)));
+    assert.ok(failSql.calls.some((c) => /DELETE FROM newborn_runs[\s\S]*waiting_for_serp/i.test(c.sql) && c.values.includes(978)));
+
+    const basketReqs = [];
+    const basketCtx = vm.runInNewContext(`({
+      clusterBasket: ['linen chair'], selectedClusterKeywords: [], campaignModalKeywords: ['linen chair'],
+      campaignModalFromBasket: true, isSubmittingBasketCampaign: false, basketCampaignModalOpen: true,
+      selectedCountry: 'US', capsuleMode: 'smart_compound', relatedAutoTriggerEnabled: false,
+      activeCluster: { id: 88, seed_keyword: 'linen chair', keywords: [{ keyword: 'linen chair' }] },
+      workspaceSettings: { default_serp_top_n: 25, execution_mode: 'fleet' },
+      basketCampaignForm: { mode: 'new', newName: 'Atomic Basket', existingFolderId: '', serpTopN: 30, trackTopNDaily: true, extractNewbornPins: true, surfaces: { search: true, idea_page: true, boards: true, related_pins: false, home_feed: false } },
+      decodeText: (s) => String(s || ''), toast: () => {}, loadFoldersList: async () => {},
+      apiJson: async (url, init) => { basketReqs.push({ url, body: JSON.parse(init.body) }); return { data: { success: true, folder_id: 501, folder_created: true } }; },
+      ${getNewbornClientBasketJs()}
+    })`, { basketReqs, window: { PAE: { emitCampaignCountsUpdated() {} } } });
+    await basketCtx.submitBasketToCampaign();
+    assert.deepEqual([basketReqs.length, basketReqs[0].url, basketReqs[0].body.create_folder?.name, basketReqs[0].body.source_cluster_id, basketReqs[0].body.run_expansion], [1, '/api/keywords/intake', 'Atomic Basket', 88, false]);
   });
 });

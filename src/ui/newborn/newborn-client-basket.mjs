@@ -150,18 +150,13 @@ export function getNewbornClientBasketJs() {
           try {
             const rawTopN = Number(this.basketCampaignForm.serpTopN || this.workspaceSettings?.default_serp_top_n || 25);
             const topN = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : 25;
+            const isNewFolderMode = this.basketCampaignForm.mode === 'new';
             let folderId = null;
-            if (this.basketCampaignForm.mode === 'new') {
+            let createFolderPayload = null;
+            if (isNewFolderMode) {
               const name = String(this.basketCampaignForm.newName || '').trim();
               if (!name) throw new Error('Campaign name is required.');
-              const { data } = await this.apiJson('/api/folders', {
-                method: 'POST',
-                body: JSON.stringify({ name })
-              });
-              const createdId = Number(data?.folder?.id || data?.id || 0);
-              if (!createdId) throw new Error('Failed to create target campaign.');
-              folderId = createdId;
-              await this.loadFoldersList();
+              createFolderPayload = { name, serp_top_n: topN };
             } else {
               const rawExisting = String(this.basketCampaignForm.existingFolderId || '').trim();
               const parsedId = rawExisting ? Number(rawExisting) : 0;
@@ -172,6 +167,9 @@ export function getNewbornClientBasketJs() {
             }
             const extractNewborn = Boolean(this.basketCampaignForm.extractNewbornPins !== false);
             const alreadyExpandedInCluster = this._areKeywordsFromActiveCluster(keywords);
+            const sourceClusterId = alreadyExpandedInCluster && Number(this.activeCluster?.id) > 0
+              ? Number(this.activeCluster.id)
+              : null;
             const rawSurfaces = this.basketCampaignForm.surfaces || {};
             const surfaces = {
               search: rawSurfaces.search !== false,
@@ -180,17 +178,17 @@ export function getNewbornClientBasketJs() {
               related_pins: Boolean(rawSurfaces.related_pins === true),
               home_feed: Boolean(rawSurfaces.home_feed === true)
             };
-            await this.apiJson('/api/keywords/intake', {
+            const { data: intakeData } = await this.apiJson('/api/keywords/intake', {
               method: 'POST',
               body: JSON.stringify({
                 keywords,
-                folder_id: folderId,
+                ...(createFolderPayload ? { create_folder: createFolderPayload } : { folder_id: folderId }),
                 country: this.selectedCountry || 'US',
                 serp_top_n: topN,
                 capsule_mode: this.capsuleMode || 'smart_compound',
                 execution_mode: this.workspaceSettings?.execution_mode || 'fleet',
                 run_expansion: !alreadyExpandedInCluster,
-                ...(alreadyExpandedInCluster && this.activeCluster?.id ? { source_cluster_id: Number(this.activeCluster.id) } : {}),
+                ...(sourceClusterId ? { source_cluster_id: sourceClusterId } : {}),
                 run_serp: Boolean(this.basketCampaignForm.trackTopNDaily),
                 extract_newborn_pins: extractNewborn,
                 run_newborn: extractNewborn,
@@ -198,11 +196,15 @@ export function getNewbornClientBasketJs() {
                 surfaces
               })
             });
+            const resolvedFolderId = Number(intakeData?.folder_id || folderId || 0);
+            if (isNewFolderMode || intakeData?.folder_created) {
+              await this.loadFoldersList();
+            }
             this.basketCampaignModalOpen = false;
             const shouldClearBasket = this.campaignModalFromBasket === true;
             this.campaignModalKeywords = [];
             if (shouldClearBasket) this.clearBasket();
-            if (folderId > 0 && typeof window !== 'undefined') window.PAE?.emitCampaignCountsUpdated?.({ folder_id: folderId });
+            if (resolvedFolderId > 0 && typeof window !== 'undefined') window.PAE?.emitCampaignCountsUpdated?.({ folder_id: resolvedFolderId });
             this.toast('Queued intake for ' + keywords.length + ' keyword(s) in Campaign', 'success');
           } catch (err) {
             if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Campaign save failed: ' + err.message, 'error');

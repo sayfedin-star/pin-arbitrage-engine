@@ -45,7 +45,7 @@ export async function markFailedNewbornRun(sql, {
           completed_at = COALESCE(completed_at, NOW())
       WHERE id = ${numericRunId}
         AND workspace_id = ${wid}
-        AND status IN ('queued', 'pending', 'running');
+        AND status IN ('waiting_for_serp', 'queued', 'pending', 'running');
     `;
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;

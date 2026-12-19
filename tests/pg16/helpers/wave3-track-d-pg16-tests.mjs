@@ -41,6 +41,9 @@ import { fetchUniversalPinDossier } from '../../../src/modules/pins/dossier-read
 import { bulkDismissCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-dismiss.mjs';
 import { promoteNewbornCandidates } from '../../../src/modules/newborn/promotions.mjs';
 import { executePostCrawlFanout, _resetFanoutBurstWindowForTest } from '../../../src/modules/fanout/post-crawl-fanout.mjs';
+import { runModularKeywordIntake } from '../../../src/modules/keywords/intake-orchestrator.mjs';
+import { rollbackSurgicalIntakeBatch } from '../../../src/modules/keywords/intake-rollback.mjs';
+import { linkEligibleSerpCreatorsToFoldersSql } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_wave3_track_d_rollback__');
 
@@ -266,6 +269,90 @@ export async function runWave3TrackDPg16Tests(sql) {
     assert.deepEqual(domainIntelligenceCache.get(`ws:${wsA.id}:domain:w3td-site.com`), { ok: true });
     assert.deepEqual(foldersListCache.get(`ws:${wsA.id}:list:default`), [{ id: fMain.id }]);
     assert.ok(pinDossierCache.get(keepKey)?.pin_id === keepPinId, 'Live PG16 pin dossier must survive 2,000+ dynamic epoch churn bumps');
+
+    // 6. Track B PG16 E2E: atomic create_folder + source_cluster_id, waiting_for_serp -> queued handoff, 0-orphan rollback & set-based creator link
+    const [clusterRow] = await tx`
+      INSERT INTO public.newborn_keyword_clusters (workspace_id, seed_keyword, country, status)
+      VALUES (${wsA.id}, 'pg16 boho lamp', 'US', 'ready') RETURNING id;
+    `;
+    await tx`
+      INSERT INTO public.newborn_cluster_keywords (cluster_id, workspace_id, keyword, normalized_keyword, interest_id)
+      VALUES (${clusterRow.id}, ${wsA.id}, 'pg16 boho lamp', 'pg16 boho lamp', '987654321');
+    `;
+    const ghCalls = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => { ghCalls.push(String(url)); return new Response(null, { status: 204 }); };
+    try {
+      const intakeOut = await runModularKeywordIntake(tx, {
+        workspaceId: wsA.id,
+        create_folder: { name: 'PG16 Atomic Cluster Camp', serp_top_n: 30 },
+        source_cluster_id: clusterRow.id,
+        keywords: ['pg16 boho lamp'],
+        execution_mode: 'fleet',
+        run_serp: true,
+        run_expansion: false,
+        extract_newborn_pins: true,
+        env: { GITHUB_TOKEN: 'ghp_pg16_trackb_tok', GITHUB_REPOSITORY: 'owner/repo' }
+      });
+      assert.equal(intakeOut.folder_created, true);
+      assert.equal(intakeOut.source_cluster_id, clusterRow.id);
+      assert.equal(intakeOut.newborn_run?.status, 'waiting_for_serp');
+      assert.equal(ghCalls.length, 1);
+      assert.match(ghCalls[0], /keyword-intelligence-velocity\.yml/);
+
+      const [createdFolder] = await tx`SELECT id, source_cluster_id FROM public.keyword_folders WHERE id = ${intakeOut.folder_id};`;
+      assert.equal(Number(createdFolder?.source_cluster_id), Number(clusterRow.id));
+      const [inheritedKw] = await tx`SELECT interest_id FROM public.tracked_keywords WHERE LOWER(keyword) = 'pg16 boho lamp' LIMIT 1;`;
+      assert.equal(inheritedKw?.interest_id, '987654321');
+
+      const [waitingRun] = await tx`
+        SELECT id, status, chained_after_intake_batch_id FROM public.newborn_runs WHERE id = ${intakeOut.newborn_run.run_id};
+      `;
+      assert.deepEqual([waitingRun.status, waitingRun.chained_after_intake_batch_id], ['waiting_for_serp', intakeOut.intake_batch_id]);
+
+      // Chained handoff transitions waiting_for_serp -> queued and defers Stage-3 prongs
+      const handoffDispatches = [];
+      const handoffRes = await executePostCrawlFanout({
+        sql: tx,
+        env: { GITHUB_TOKEN: 'ghp_pg16_trackb_tok', GITHUB_REPOSITORY: 'owner/repo' },
+        workspaceId: wsA.id,
+        folderId: intakeOut.folder_id,
+        intakeBatchId: intakeOut.intake_batch_id,
+        source: 'keyword_fleet',
+        dispatchWorkflowFn: async (_e, opts) => { handoffDispatches.push(opts); return { ok: true, status: 204 }; },
+        probes: { creators: async () => ({ due: 1 }), domains: async () => ({ due: 1 }), taxonomy: async () => ({ due: 1 }) }
+      });
+      assert.equal(handoffRes.deferred_for_chained_newborn, true);
+      assert.equal(handoffDispatches.length, 1);
+      assert.equal(handoffDispatches[0].workflowFile, 'newborn-hunter.yml');
+      const [queuedRun] = await tx`SELECT status FROM public.newborn_runs WHERE id = ${waitingRun.id};`;
+      assert.equal(queuedRun.status, 'queued');
+
+      // 0-orphan rollback deletes newly created folder row in PG16
+      const [orphanFolder] = await tx`INSERT INTO public.keyword_folders (name, workspace_id, project_id) VALUES ('PG16 Rollback Folder', ${wsA.id}, 'default') RETURNING id;`;
+      await rollbackSurgicalIntakeBatch(tx, {
+        batchDelta: {
+          workspaceId: wsA.id, folderId: orphanFolder.id, createdFolderId: orphanFolder.id, intakeBatchId: 'intake_ws_rb_1',
+          newlyInsertedKeywordIds: [], newlyInsertedWorkspaceKeywordIds: [], newlyInsertedFolderItemKeywordIds: [],
+          priorWorkspaceKeywords: [], priorFolderItems: [], priorTrackedKeywords: []
+        }
+      });
+      const [afterRb] = await tx`SELECT COUNT(*)::int AS cnt FROM public.keyword_folders WHERE id = ${orphanFolder.id};`;
+      assert.equal(afterRb.cnt, 0, 'rollbackSurgicalIntakeBatch must delete newly created folder (0 orphans)');
+
+      // Set-based linkEligibleSerpCreatorsToFoldersSql links existing alive business creator
+      const [cpRow] = await tx`
+        INSERT INTO public.competitor_profiles (username, display_name, profile_status)
+        VALUES ('pg16_serp_biz', 'PG16 Biz', 'active') RETURNING id;
+      `;
+      await tx`UPDATE public.universal_master_pins SET creator_username = 'pg16_serp_biz' WHERE pin_id = ${seedPinId};`;
+      const linkOut = await linkEligibleSerpCreatorsToFoldersSql(tx, { workspaceId: wsA.id, folderId: fMain.id, keywordIds: [kwA.id] });
+      assert.equal(linkOut.linked, 1);
+      const [fciRow] = await tx`SELECT source FROM public.folder_competitor_items WHERE folder_id = ${fMain.id} AND competitor_id = ${cpRow.id};`;
+      assert.equal(fciRow?.source, 'serp_auto');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
 
     await resetAll();
   });

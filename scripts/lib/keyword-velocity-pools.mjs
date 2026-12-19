@@ -325,14 +325,27 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
 }
 
 /**
+ * Dynamically scales the Phase 1A barrier timeout between 150s and 900s based on total fleet keywords.
+ */
+export function computePhase1ABarrierTimeoutMs(totalKeywords = 0) {
+  const count = Math.max(0, Number(totalKeywords) || 0);
+  return Math.max(150_000, Math.min(900_000, Math.ceil(count / 20) * 18_000));
+}
+
+/**
  * Shared Phase 1A distributed barrier polling loop (500ms fast-poll for first 10s, then 1000ms).
  */
-export async function pollPhase1ABarrier({ signal = null, checkPending, timeoutMs = 150000, logClear = true } = {}) {
+export async function pollPhase1ABarrier({ signal = null, checkPending, totalKeywords = 0, timeoutMs = null, logClear = true } = {}) {
+  const budgetMs = (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0)
+    ? timeoutMs
+    : computePhase1ABarrierTimeoutMs(totalKeywords);
   const barrierStart = Date.now();
-  while (Date.now() - barrierStart < timeoutMs && !signal?.aborted) {
+  let lastPendingCount = null;
+  while (Date.now() - barrierStart < budgetMs && !signal?.aborted) {
     const pollDelayMs = (Date.now() - barrierStart) < 10_000 ? 500 : 1000;
     try {
       const pendingCount = await checkPending();
+      lastPendingCount = pendingCount;
       if (pendingCount === 0) {
         if (logClear) console.log(`[Phase 1A] Barrier Sync cleared in ${((Date.now() - barrierStart) / 1000).toFixed(1)}s!`);
         return true;
@@ -343,6 +356,9 @@ export async function pollPhase1ABarrier({ signal = null, checkPending, timeoutM
       console.warn(`  [Phase 1A Sync] Transient barrier poll warning: ${redactSecrets(redactText(pollErr?.message || String(pollErr)))}`);
     }
     await sleep(pollDelayMs);
+  }
+  if (!signal?.aborted) {
+    console.warn(`[Phase 1A] Barrier Sync TIMED OUT after ${((Date.now() - barrierStart) / 1000).toFixed(1)}s (budget=${Math.round(budgetMs / 1000)}s, pending=${lastPendingCount ?? 'unknown'}); proceeding to Phase 1B with partial SERP state.`);
   }
   return false;
 }

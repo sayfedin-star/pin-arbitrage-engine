@@ -15,10 +15,12 @@ import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs'
 import { sanitizeStoredCeilingDelta } from '../creators/competitors-crud.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { getWorkspaceDismissedCreatorHandles } from '../workspaces/entity-lifecycle.mjs';
 import {
   creatorAttributionFlagsSql,
+  creatorIsNonBusinessCachedSql,
   creatorIsPersonalSql,
   creatorNotRemoved404StatusSql
 } from '../workspaces/entity-status-sql.mjs';
@@ -313,4 +315,89 @@ export async function autoDiscoverFolderCreatorsForKeyword(
     totalDiscovered += (linked ? linked.length : 0);
   }
   return { discovered: totalDiscovered };
+}
+
+/**
+ * Set-based Stage 2 SERP Consolidate creator auto-linker (`0` per-keyword loops, `0` detached
+ * `safeWaitUntil` calls). Links existing alive, non-personal, non-dismissed business creators
+ * ranking in active SERP pins into eligible `auto_track_serp_creators` campaign folders.
+ */
+export async function linkEligibleSerpCreatorsToFoldersSql(sql, { workspaceId = null, folderId = null, keywordIds = null } = {}) {
+  if (!sql || typeof sql !== 'function') return { linked: 0, folder_ids: [] };
+  const cleanWid = parsePositiveWorkspaceId(workspaceId);
+  const rawFid = Number(folderId);
+  const cleanFid = Number.isInteger(rawFid) && rawFid > 0 ? rawFid : null;
+  const hasExplicitKwArr = Array.isArray(keywordIds);
+  const cleanKwIds = hasExplicitKwArr
+    ? Array.from(new Set(keywordIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))).sort((a, b) => a - b)
+    : [];
+  if (hasExplicitKwArr && cleanKwIds.length === 0) return { linked: 0, folder_ids: [] };
+
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const notRemoved404Sql = creatorNotRemoved404StatusSql(sql, 'cp');
+  const isPersonalCpSql = creatorIsPersonalSql(sql, { cpAlias: 'cp' });
+  const nonBusinessCachedSql = creatorIsNonBusinessCachedSql(sql, { handleExpr: 'cp.username' });
+  const kwFilterSql = hasExplicitKwArr ? sql`AND kfi.keyword_id = ANY(${cleanKwIds}::int[])` : sql``;
+
+  const rows = await sql`
+    WITH eligible_folders AS (
+      SELECT f.id AS folder_id, f.workspace_id, f.name AS folder_name,
+             COALESCE(f.metadata, '{}'::jsonb) AS folder_meta, COALESCE(ws.extraction_targets, '{}'::jsonb) AS ws_targets
+      FROM keyword_folders f
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = f.workspace_id
+      WHERE (${cleanWid}::int IS NULL OR f.workspace_id = ${cleanWid}) AND (${cleanFid}::int IS NULL OR f.id = ${cleanFid})
+        AND COALESCE(f.auto_track_serp_creators, ws.auto_track_serp_creators, TRUE) = TRUE
+        AND COALESCE(f.metadata->>'auto_discover_creators', 'true') <> 'false'
+        AND COALESCE(f.metadata->>'pause_competitors', 'false') <> 'true'
+        AND COALESCE(f.metadata->>'block_fleet', 'false') <> 'true' AND COALESCE(f.metadata->>'block_gha_fleet', 'false') <> 'true'
+        AND LOWER(COALESCE(f.metadata->>'status', 'active')) NOT IN ('paused', 'archived')
+    ),
+    candidate_handles AS (
+      SELECT DISTINCT ef.folder_id, ef.workspace_id, ef.folder_name, ef.folder_meta, ef.ws_targets,
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username
+      FROM eligible_folders ef
+      JOIN keyword_folder_items kfi ON kfi.folder_id = ef.folder_id AND kfi.workspace_id = ef.workspace_id AND kfi.is_active = TRUE
+      JOIN keyword_serp_positions ksp
+        ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
+       AND ksp.is_displaced IS FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+      WHERE ${liveUmpSql} ${kwFilterSql}
+        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+    ),
+    candidate_links AS (
+      SELECT DISTINCT ch.folder_id, ch.workspace_id, cp.id AS competitor_id,
+        'SERP Auto • ' || COALESCE(NULLIF(BTRIM(ch.folder_name), ''), 'Folder ' || ch.folder_id::text) AS custom_label
+      FROM candidate_handles ch
+      JOIN competitor_profiles cp ON cp.username = ch.username
+      WHERE ch.username IS NOT NULL AND ch.username <> '' AND ch.username !~ '^(preview_|__system_)'
+        AND ch.username ~ '^[a-z0-9][a-z0-9._-]{1,49}$' AND NOT (ch.username = ANY(${BLOCKED_CREATOR_HANDLES}::text[]))
+        AND ${notRemoved404Sql} AND NOT COALESCE(${isPersonalCpSql}, FALSE) AND NOT COALESCE(${nonBusinessCachedSql}, FALSE)
+        AND NOT (jsonb_typeof(ch.folder_meta->'dismissed_creators') = 'array' AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements_text(ch.folder_meta->'dismissed_creators') AS fd(handle)
+          WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(fd.handle, ''), '@', ''))) = ch.username
+        ))
+        AND NOT (jsonb_typeof(ch.ws_targets->'dismissed_creator_handles') = 'array' AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements_text(ch.ws_targets->'dismissed_creator_handles') AS wd(handle)
+          WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(wd.handle, ''), '@', ''))) = ch.username
+        ))
+    )
+    INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, custom_label, is_active, source, added_at)
+    SELECT cl.folder_id, cl.workspace_id, cl.competitor_id, 'metrics_only', cl.custom_label, TRUE, 'serp_auto', NOW()
+    FROM candidate_links cl
+    ORDER BY cl.folder_id ASC, cl.competitor_id ASC
+    ON CONFLICT (folder_id, competitor_id) DO NOTHING
+    RETURNING folder_id, workspace_id, competitor_id;
+  `;
+
+  const linkedRows = Array.isArray(rows) ? rows : [];
+  const seenFolders = new Map();
+  for (const r of linkedRows) {
+    const fid = Number(r?.folder_id);
+    const wid = parsePositiveWorkspaceId(r?.workspace_id) || DEFAULT_WORKSPACE_ID;
+    if (Number.isInteger(fid) && fid > 0 && !seenFolders.has(fid)) {
+      seenFolders.set(fid, wid);
+      invalidateFolderCache(fid, wid);
+    }
+  }
+  return { linked: linkedRows.length, folder_ids: Array.from(seenFolders.keys()).sort((a, b) => a - b) };
 }

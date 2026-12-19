@@ -161,6 +161,7 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
       for (const badPayload of [
         { workspace_id: 0 }, { workspace_id: -3 }, { workspace_id: 'abc' },
         { folder_id: 0 }, { folder_id: 1.5 }, { keyword_id: -9 },
+        { workspace_id: 1, run_id: 0 }, { workspace_id: 1, intake_batch_id: 'bad batch!' },
         { workspace_id: 1, source: 123 }, { workspace_id: 1, scopes: [42] }
       ]) {
         const badRes = await app.inject({
@@ -284,6 +285,43 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
       probes: { creators: async () => ({ due: 5 }), domains: async () => ({ due: 0 }), taxonomy: async () => ({ due: 2 }) }
     });
     assert.deepEqual([p3.dispatched.creators.skipped, p3.dispatched.taxonomy.dispatched], ['self_source', true]);
+
+    // Track B Decision 4A: chained waiting_for_serp -> queued handoff defers Stage-3 prongs; dispatch failure falls through immediately; no LIMIT 50 cap
+    const handoffDispatches = [];
+    const chainSql = createMockSql((q) => {
+      if (/UPDATE newborn_runs[\s\S]*status = 'queued'/i.test(q)) {
+        return [{ id: 811, workspace_id: 5, folder_id: 21, cluster_id: 33, shards_total: 20 }];
+      }
+      if (/SELECT id FROM workspaces/i.test(q)) return [{ id: 1 }, { id: 2 }];
+      return [];
+    });
+    let prongCalled = false;
+    const deferRes = await executePostCrawlFanout({
+      sql: chainSql, env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: 21,
+      intakeBatchId: 'intake_ws_5_chain_1', runId: 811, source: 'keyword_fleet', nowFn: () => nowMs,
+      dispatchWorkflowFn: async (_e, opts) => { handoffDispatches.push(opts); return { ok: true, status: 204 }; },
+      probes: { creators: async () => { prongCalled = true; return { due: 1 }; }, domains: async () => ({ due: 1 }), taxonomy: async () => ({ due: 1 }) }
+    });
+    assert.deepEqual([deferRes.deferred_for_chained_newborn, deferRes.chained_newborn_run_id, deferRes.run_id, prongCalled], [true, 811, 811, false]);
+    assert.deepEqual([handoffDispatches.length, handoffDispatches[0].workflowFile, handoffDispatches[0].inputs.run_id, handoffDispatches[0].inputs.mode], [1, 'newborn-hunter.yml', '811', 'db_run']);
+    assert.match(chainSql.calls[0].sql, /started_at\s*=\s*NOW\(\)[\s\S]*status\s*=\s*'waiting_for_serp'/i);
+
+    const failHandoffRes = await executePostCrawlFanout({
+      sql: chainSql, env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: 21,
+      intakeBatchId: 'intake_ws_5_chain_2', source: 'keyword_fleet', nowFn: () => nowMs + 30_000,
+      dispatchWorkflowFn: async (_e, opts) => (opts.workflowFile === 'newborn-hunter.yml' ? { ok: false, status: 503, error: 'gh_down' } : { ok: true, status: 204 }),
+      probes: { creators: async () => ({ due: 1 }), domains: async () => ({ due: 0 }), taxonomy: async () => ({ due: 0 }) }
+    });
+    assert.deepEqual([failHandoffRes.deferred_for_chained_newborn, failHandoffRes.dispatched.creators.dispatched], [false, true]);
+    assert.ok(chainSql.calls.some((c) => /UPDATE newborn_runs[\s\S]*status = 'failed'/i.test(c.sql)));
+
+    const noCapRes = await executePostCrawlFanout({
+      sql: chainSql, env: {}, workspaceId: null, folderId: null, keywordId: null,
+      probes: { creators: async () => ({ due: 0 }), domains: async () => ({ due: 0 }), taxonomy: async () => ({ due: 0 }) }
+    });
+    assert.deepEqual(noCapRes.workspace_ids, [1, 2]);
+    const wsListQ = chainSql.calls.find((c) => /SELECT id FROM workspaces/i.test(c.sql))?.sql || '';
+    assert.equal(/LIMIT\s+50/i.test(wsListQ), false, 'resolveAllActiveWorkspaceIds must not impose LIMIT 50');
 
     _resetFanoutBurstWindowForTest();
     _resetCacheEpochsForTest();

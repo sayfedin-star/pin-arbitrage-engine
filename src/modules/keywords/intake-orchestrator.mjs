@@ -43,6 +43,8 @@ import {
   findCampaignFolderByName,
   findOrCreateCampaignFolderTx
 } from './intake-helpers.mjs';
+import { linkKeywordExpansionsOnIntakeTx } from './intake-folder-tx.mjs';
+import { assertClusterInWorkspace } from '../newborn/run-queue-state.mjs';
 import {
   executeIntakeSerpAndFleetDispatch,
   executeIntakeNewbornDispatch
@@ -79,9 +81,12 @@ export async function runModularKeywordIntake(sql, options = {}) {
     throw createHttpError(400, 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).', { code: 'BAD_REQUEST' });
   }
 
-  const { parsedFolderId, cleanNewFolderName } = parseCampaignSelectionInputs(options);
+  const { parsedFolderId, cleanNewFolderName, createFolderSpec, sourceClusterId } = parseCampaignSelectionInputs(options);
   if (!parsedFolderId && !cleanNewFolderName) {
-    throw createCampaignRequiredError('Campaign selection is required: provide a valid folder_id or a non-empty new_folder_name.');
+    throw createCampaignRequiredError('Campaign selection is required: provide a valid folder_id, create_folder, or a non-empty new_folder_name.');
+  }
+  if (sourceClusterId !== null) {
+    await assertClusterInWorkspace(sql, sourceClusterId, wid);
   }
   let folderId = null;
   let folderRow = null;
@@ -100,11 +105,17 @@ export async function runModularKeywordIntake(sql, options = {}) {
   const rawSerpToggle = options.run_serp !== undefined
     ? options.run_serp
     : options.crawl_serp;
-  const runSerp = parseIntakeBooleanFlag(rawSerpToggle, folderRow ? folderRow.serp_crawl_enabled !== false : true);
+  const defaultSerpOn = folderRow
+    ? folderRow.serp_crawl_enabled !== false
+    : (createFolderSpec ? createFolderSpec.serp_crawl_enabled !== false : true);
+  const runSerp = parseIntakeBooleanFlag(rawSerpToggle, defaultSerpOn);
   const rawNewbornToggle = options.extract_newborn_pins !== undefined
     ? options.extract_newborn_pins
     : options.run_newborn;
-  const runNewborn = parseIntakeBooleanFlag(rawNewbornToggle, folderRow ? folderRow.newborn_crawl_enabled !== false : true);
+  const defaultNewbornOn = folderRow
+    ? folderRow.newborn_crawl_enabled !== false
+    : (createFolderSpec ? createFolderSpec.newborn_crawl_enabled !== false : true);
+  const runNewborn = parseIntakeBooleanFlag(rawNewbornToggle, defaultNewbornOn);
 
   const settingsBundle = await getWorkspaceSettingsBundle(sql, wid, {
     includeNewborn: Boolean(runNewborn),
@@ -118,13 +129,13 @@ export async function runModularKeywordIntake(sql, options = {}) {
     throw createHttpError(400, 'serp_top_n must be a positive number.', { code: 'BAD_REQUEST' });
   }
   const effectiveSerpTopN = clampSerpTopN(
-    explicitTopN ?? folderRow?.serp_top_n ?? wsDefaultTopN,
+    explicitTopN ?? folderRow?.serp_top_n ?? createFolderSpec?.serp_top_n ?? wsDefaultTopN,
     wsDefaultTopN
   );
 
   const mergedPinGraphRules = mergeCampaignPinGraphRules(
     workspaceSettings?.pin_graph_rules || {},
-    folderRow?.pin_graph_rules || {},
+    folderRow?.pin_graph_rules || createFolderSpec?.pin_graph_rules || {},
     options.pin_graph_rules || {}
   );
   const enabledOverride = resolveEnabledOverride(options.enable_related_pins);
@@ -176,12 +187,24 @@ export async function runModularKeywordIntake(sql, options = {}) {
   let createdNewFolder = false;
   const registeredKeywords = await runInTx(sql, async (tx) => {
     if (folderId === null && cleanNewFolderName) {
-      const folderRes = await findOrCreateCampaignFolderTx(tx, { workspaceId: wid, name: cleanNewFolderName });
+      const folderRes = await findOrCreateCampaignFolderTx(tx, {
+        ...(createFolderSpec || {}),
+        workspaceId: wid,
+        name: cleanNewFolderName,
+        sourceClusterId
+      });
       folderRow = folderRes.folder;
       folderId = Number(folderRow.id);
       createdNewFolder = folderRes.created;
+    } else if (folderId !== null && sourceClusterId !== null && folderRow && folderRow.source_cluster_id == null) {
+      await tx`
+        UPDATE keyword_folders
+        SET source_cluster_id = ${sourceClusterId}, updated_at = NOW()
+        WHERE id = ${folderId} AND workspace_id = ${wid} AND source_cluster_id IS NULL;
+      `;
+      folderRow = { ...folderRow, source_cluster_id: sourceClusterId };
     }
-    return await batchRegisterKeywords(tx, {
+    const registered = await batchRegisterKeywords(tx, {
       keywords: cleanKeywords,
       category,
       target_pin_count: effectiveSerpTopN,
@@ -192,8 +215,19 @@ export async function runModularKeywordIntake(sql, options = {}) {
         ? { country: safeCountry, run_expansion: Boolean(runExpansion), folder_id: folderId, serp_top_n: effectiveSerpTopN }
         : null,
       trackedIntakePatch: intakePatch,
-      verifiedFolder: folderRow
+      verifiedFolder: folderRow,
+      clusterId: sourceClusterId
     });
+    await linkKeywordExpansionsOnIntakeTx(tx, {
+      workspaceId: wid,
+      folderId,
+      clusterId: sourceClusterId,
+      registeredKeywords: registered
+    });
+    if (registered?.batchDelta) {
+      registered.batchDelta.createdFolderId = createdNewFolder ? folderId : null;
+    }
+    return registered;
   });
   if (createdNewFolder && folderId) {
     invalidateFolderCache(folderId, wid);
@@ -248,11 +282,20 @@ export async function runModularKeywordIntake(sql, options = {}) {
 
         if (doInterest) {
           try {
-            const intRes = await fetchPinterestInterestVolume(kw.keyword);
+            const intRes = await fetchPinterestInterestVolume(kw.keyword, {
+              sql,
+              workspaceId: wid,
+              folderId,
+              clusterId: sourceClusterId,
+              seedKeywordId: kw.id,
+              country: safeCountry,
+              persistExpansions: false
+            });
             if (intRes && (Array.isArray(intRes.seo_related_objects) || Array.isArray(intRes.seo_related_interests) || Array.isArray(intRes.ideas_pivots))) {
               const up = await persistInterestExpansions(sql, {
                 workspaceId: wid,
                 folderId,
+                clusterId: sourceClusterId,
                 seedKeywordId: kw.id,
                 seedTerm: kw.keyword,
                 relatedInterests: intRes.seo_related_objects || intRes.seo_related_interests || [],
@@ -293,51 +336,44 @@ export async function runModularKeywordIntake(sql, options = {}) {
   const batchDelta = registeredKeywords?.batchDelta || null;
   const dispatchState = {
     keywordWorkflowDispatched: false,
-    newbornWorkflowDispatched: false
+    newbornWorkflowDispatched: false,
+    stagedNewbornRunId: null
+  };
+  const serpWillDispatchFleet = Boolean(useFleetDispatch && runSerp && !serpBlockedByFolder && registeredKeywords.length > 0 && intakeBatchId);
+  const shouldChainNewbornAfterSerp = Boolean(serpWillDispatchFleet && runNewborn && !newbornBlockedByFolder);
+
+  const newbornDispatchArgs = {
+    runNewborn, registeredKeywords, batchDelta, dispatchState, folderRow, folderId, wid,
+    cleanKeywords, mergedPinGraphRules, relatedPinsStatus, intakeBatchId,
+    clusterId: sourceClusterId,
+    chainAfterIntakeBatchId: shouldChainNewbornAfterSerp ? intakeBatchId : null,
+    useFleetDispatch, workspaceSettings, settingsBundle, options
+  };
+  const serpDispatchArgs = {
+    useFleetDispatch, runExpansion, runSerp, registeredKeywords, batchDelta, dispatchState,
+    folderRow, folderId, wid, effectiveSerpTopN, intakeBatchId,
+    workspaceSettings, settingsBundle, relatedPinsStatus, capsuleMode, options, expansionSummary
   };
 
-  const serpResults = await executeIntakeSerpAndFleetDispatch(sql, {
-    useFleetDispatch,
-    runExpansion,
-    runSerp,
-    registeredKeywords,
-    batchDelta,
-    dispatchState,
-    folderRow,
-    folderId,
-    wid,
-    effectiveSerpTopN,
-    intakeBatchId,
-    workspaceSettings,
-    settingsBundle,
-    relatedPinsStatus,
-    capsuleMode,
-    options,
-    expansionSummary
-  });
-
-  const newbornRun = await executeIntakeNewbornDispatch(sql, {
-    runNewborn,
-    registeredKeywords,
-    batchDelta,
-    dispatchState,
-    folderRow,
-    folderId,
-    wid,
-    cleanKeywords,
-    mergedPinGraphRules,
-    relatedPinsStatus,
-    intakeBatchId,
-    useFleetDispatch,
-    workspaceSettings,
-    settingsBundle,
-    options
-  });
+  let serpResults;
+  let newbornRun;
+  if (shouldChainNewbornAfterSerp) {
+    newbornRun = await executeIntakeNewbornDispatch(sql, newbornDispatchArgs);
+    serpResults = await executeIntakeSerpAndFleetDispatch(sql, {
+      ...serpDispatchArgs,
+      stagedNewbornRunId: newbornRun?.run_id ?? dispatchState.stagedNewbornRunId ?? null
+    });
+  } else {
+    serpResults = await executeIntakeSerpAndFleetDispatch(sql, serpDispatchArgs);
+    newbornRun = await executeIntakeNewbornDispatch(sql, newbornDispatchArgs);
+  }
 
   return {
     success: true,
     workspace_id: wid,
     folder_id: folderId,
+    folder_created: createdNewFolder,
+    ...(sourceClusterId !== null ? { source_cluster_id: sourceClusterId } : {}),
     intake_batch_id: intakeBatchId,
     execution_mode: useFleetDispatch ? 'fleet' : 'direct',
     effective_serp_top_n: effectiveSerpTopN,

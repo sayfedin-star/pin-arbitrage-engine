@@ -155,7 +155,7 @@ export async function cancelNewbornRun(sql, runId, { env = null, workspaceId = n
       .catch((err) => ({ ok: false, error: redactSecrets(err?.message || 'GitHub cancel failed') }));
   }
 
-  const immediateCancel = row.status === 'queued' || row.execution_mode === 'fleet' || !abortedInProcess;
+  const immediateCancel = row.status === 'waiting_for_serp' || row.status === 'queued' || row.execution_mode === 'fleet' || !abortedInProcess;
   if (immediateCancel) {
     if (sql && typeof sql === 'function') {
       await sql`
@@ -164,7 +164,7 @@ export async function cancelNewbornRun(sql, runId, { env = null, workspaceId = n
             cancel_requested_at = COALESCE(cancel_requested_at, NOW()), completed_at = COALESCE(completed_at, NOW())
         WHERE id = ${numericId}
           AND (${wid}::int IS NULL OR workspace_id = ${wid}::int)
-          AND status IN ('queued', 'running');
+          AND status IN ('waiting_for_serp', 'queued', 'running');
       `;
     }
     if (inMemoryRunProgressCache.has(numericId)) {

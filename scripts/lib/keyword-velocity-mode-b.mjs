@@ -77,6 +77,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
   const kwRedactCtx = { keywords: kwRow?.keyword ? [kwRow.keyword] : [] };
 
   let phase1aFailedB = false;
+  let phase1aBarrierTimedOutB = false;
   if (effectiveSerpHarvest && !signal?.aborted) {
     if (workerIndex === 0) {
       const batchRes = await runPhase1ASerpBatch(sql, [kwRow.id], {
@@ -86,8 +87,9 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
       phase1aFailedB = batchRes.allFailed;
     } else if (workerTotal > 1) {
       const barrierPollSql = sql?.noRetry || sql;
-      await pollPhase1ABarrier({
+      const barrierCleared = await pollPhase1ABarrier({
         signal,
+        totalKeywords: 1,
         logClear: false,
         checkPending: async () => {
           const rows = await withDbRetry(() => barrierPollSql`
@@ -100,6 +102,10 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
           return rows?.[0]?.barrier_token === runToken ? 0 : -1;
         }
       });
+      if (!barrierCleared && !signal?.aborted) {
+        phase1aBarrierTimedOutB = true;
+        console.warn(`[Phase 1A] Mode B worker ${workerIndex + 1}/${workerTotal} proceeding into Phase 1B after barrier timeout for Keyword #${kwRow.id} (token: ${runToken}).`);
+      }
     }
   }
 
@@ -181,6 +187,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
   if (stepSummaryPath) {
     let md = `### 🧩 Runner Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
     md += `- **Keyword**: \`Keyword #${kwRow.id}\`\n`;
+    if (phase1aBarrierTimedOutB) md += '- **Phase 1A Barrier**: ⚠️ Timed out waiting for worker 1; Phase 1B proceeded with available SERP pins\n';
     md += `- **Assigned Slice Pins**: **${allPins.length}** | **Cached**: **${cachedCount}** | **Live**: **${fetchedCount}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 ? 'Yes' : 'No'}**\n\n`;
     appendStepSummary(md, stepSummaryPath);
   }
