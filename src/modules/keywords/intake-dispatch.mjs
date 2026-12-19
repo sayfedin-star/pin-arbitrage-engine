@@ -8,7 +8,7 @@
 import { isCampaignFolderMetadataPaused, isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { crawlKeywordSERP } from './serp-crawler.mjs';
 import { runNewbornDiscovery } from '../newborn/harvester.mjs';
 import { createFleetBackedNewbornRun } from '../newborn/run-queue-fleet.mjs';
@@ -33,7 +33,7 @@ async function rollbackOrInvalidateIntakeFailure(sql, {
     if (failedNewbornRunId) {
       await markFailedNewbornRun(sql, { workspaceId: wid, newbornRunId: failedNewbornRunId, failureMessage });
     }
-    invalidateWorkspaceCaches(wid, { scopes: ALL_INVALIDATE_SCOPES });
+    invalidateWorkspaceMutation(wid, { scopes: ALL_INVALIDATE_SCOPES });
     throw buildGitHubDispatchFailureError(failureObj, workflowFile, {
       partialDispatch: true, dispatchedPipelines: [dispatchedPipeline], failedPipeline, intakeBatchId,
       ...(failedNewbornRunId !== null ? { failedNewbornRunId } : {})

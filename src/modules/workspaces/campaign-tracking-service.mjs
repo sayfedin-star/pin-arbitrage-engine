@@ -8,7 +8,7 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
+import { invalidateWorkspaceMutation } from './workspace-invalidation.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
@@ -197,8 +197,11 @@ export async function addCampaignTrackedPins(sql, {
     });
   });
 
-  invalidateFolderCache(fid, wid);
-  await invalidateGlobalPulseCache(wid, fid).catch(() => {});
+  invalidateWorkspaceMutation(wid, {
+    folderId: fid,
+    pinIds: sortedPinIds,
+    scopes: ['folders', 'newborn', 'pulse', 'taxonomy', 'pins']
+  });
 
   return {
     added: addedCount,

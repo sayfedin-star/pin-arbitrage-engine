@@ -13,8 +13,8 @@ import {
   normalizeAnnotationTagForGin,
   visualAnnotationHasTagGinSql
 } from '../../lib/live-pin-sql.mjs';
-import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
-import { invalidateEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
+import { isValidPinId } from '../../http/security-and-response.mjs';
+import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
@@ -358,8 +358,7 @@ export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { work
     return rows || [];
   });
 
-  invalidateWorkspaceCaches(wid, { scopes: ['folders', 'newborn'] });
-  await invalidateEdgeCache(`ws:${wid}:newborn`, `ws:${wid}:folders`);
+  invalidateWorkspaceMutation(wid, { scopes: ['folders', 'newborn'] });
   return {
     updated: Array.isArray(updated) ? updated.length : 0,
     pin_ids: (updated || []).map((r) => r.pin_id),

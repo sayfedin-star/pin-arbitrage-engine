@@ -16,11 +16,7 @@
 import { runInTx } from '../../db/client.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import {
-  invalidateFolderCache,
-  invalidateGlobalPulseCache,
-  invalidateWorkspaceCaches
-} from '../../lib/cache-registry.mjs';
+import { invalidateWorkspaceMutation } from './workspace-invalidation.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
@@ -202,9 +198,11 @@ async function executeAtomicCampaignDismiss(sql, {
   const deactivatedSources = Array.from(new Set(deactivatedRows.map((r) => r.source_type).filter(Boolean)));
 
   if (dismissedPinIds.length > 0) {
-    invalidateFolderCache(fid, wid);
-    invalidateWorkspaceCaches(wid, { folderId: fid, scopes: ['folders', 'taxonomy', 'newborn'] });
-    await invalidateGlobalPulseCache(wid, fid).catch(() => {});
+    invalidateWorkspaceMutation(wid, {
+      folderId: fid,
+      pinIds: dismissedPinIds,
+      scopes: ['folders', 'taxonomy', 'newborn', 'pulse', 'pins']
+    });
   }
 
   return {

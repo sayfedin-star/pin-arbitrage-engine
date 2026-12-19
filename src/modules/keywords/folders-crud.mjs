@@ -8,58 +8,22 @@
 
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { clampSerpTopN } from '../../lib/validators.mjs';
-import { invalidateFolderCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { jsonbParam, runInTx, runInSavepoint } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
-import {
-  DEFAULT_WORKSPACE_ID,
-  resolveVerifiedFolder,
-  parsePositiveWorkspaceId,
-  invalidateWorkspaceCache
-} from '../workspaces/context.mjs';
-import {
-  parseStrictPositiveInt,
-  reapOrphanedKeywordsAfterUnlink,
-  reapOrphanedCreatorsAfterUnlink
-} from '../workspaces/entity-lifecycle.mjs';
+import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, parsePositiveWorkspaceId, invalidateWorkspaceCache } from '../workspaces/context.mjs';
+import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
+import { parseStrictPositiveInt, reapOrphanedKeywordsAfterUnlink, reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
-import {
-  sanitizeHexColor,
-  sanitizeFolderPinGraphRules,
-  parseNullableCampaignSwitch,
-  parseNullableTaxonomyRefreshDays,
-  parseNullableTaxonomyIncludeRelated,
-  sanitizeFolderMetadataPatch
-} from './folders-crud-helpers.mjs';
+import { sanitizeHexColor, sanitizeFolderPinGraphRules, parseNullableCampaignSwitch, parseNullableTaxonomyRefreshDays, parseNullableTaxonomyIncludeRelated, sanitizeFolderMetadataPatch } from './folders-crud-helpers.mjs';
 import { formatFolderRow, listFoldersLite, listFolders, getFolder } from './folders-read.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
-import {
-  computeNextNewbornRehuntAt,
-  parseNullableNewbornCadenceDays
-} from '../newborn/settings-schedule.mjs';
-import {
-  resolveEffectiveFolderCadenceDays,
-  initializeFolderKeywordNewbornScheduleTx,
-  syncFolderNewbornScheduleOnUpdate
-} from '../newborn/cadence-store.mjs';
+import { computeNextNewbornRehuntAt, parseNullableNewbornCadenceDays } from '../newborn/settings-schedule.mjs';
+import { resolveEffectiveFolderCadenceDays, initializeFolderKeywordNewbornScheduleTx, syncFolderNewbornScheduleOnUpdate } from '../newborn/cadence-store.mjs';
 
 export { listFoldersLite, listFolders, getFolder };
-export {
-  linkCreatorToFolder,
-  unlinkCreatorFromFolder,
-  listFolderCreators,
-  listFolderCreatorsWithDiscovery,
-  toggleFolderCreatorTracking,
-  autoDiscoverFolderCreatorsForKeyword
-} from './folders-creators.mjs';
-export {
-  pinDomainToFolder,
-  unpinDomainFromFolder,
-  listFolderPinnedDomains,
-  pruneFolderPins,
-  getFoldersForKeyword
-} from './folders-pruning.mjs';
+export { linkCreatorToFolder, unlinkCreatorFromFolder, listFolderCreators, listFolderCreatorsWithDiscovery, toggleFolderCreatorTracking, autoDiscoverFolderCreatorsForKeyword } from './folders-creators.mjs';
+export { pinDomainToFolder, unpinDomainFromFolder, listFolderPinnedDomains, pruneFolderPins, getFoldersForKeyword } from './folders-pruning.mjs';
 
 const VALID_FOLDER_STATUSES = ['active', 'archived', 'paused', 'completed'];
 
@@ -188,7 +152,7 @@ export async function createFolder(sql, {
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; });
     if (wsRows?.[0]?.extraction_targets !== undefined) created.ws_extraction_targets = wsRows[0].extraction_targets;
   }
-  invalidateFolderCache(created.id, wid);
+  invalidateWorkspaceMutation(wid, { folderId: created.id, scopes: ['folders'] });
   invalidateWorkspaceCache(sql);
   return formatFolderRow(created, wid);
 }
@@ -291,8 +255,7 @@ export async function updateFolder(sql, folderId, {
     );
   }
 
-  invalidateFolderCache(fid, wid);
-  invalidateWorkspaceCaches(wid, { folderId: fid, scopes: ['folders', 'taxonomy'] });
+  invalidateWorkspaceMutation(wid, { folderId: fid, scopes: ['folders', 'taxonomy'] });
   if (!updated) return null;
   const fullFolder = await getFolder(sql, fid, { workspaceId: wid });
   return fullFolder || formatFolderRow(updated, wid);
@@ -336,7 +299,7 @@ export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSP
     return delRow;
   });
 
-  invalidateFolderCache(numericId, wid);
+  invalidateWorkspaceMutation(wid, { folderId: numericId, scopes: ['folders', 'taxonomy', 'newborn', 'pulse'] });
   invalidateWorkspaceCache(sql);
   return deleted;
 }
@@ -360,7 +323,7 @@ export async function addKeywordToFolder(sql, folderId, keywordId, notes = '', {
   );
 
   await sql`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
-  invalidateFolderCache(fid, wid);
+  invalidateWorkspaceMutation(wid, { folderId: fid, keywordId: kid, scopes: ['folders', 'keywords', 'taxonomy'] });
   if (!item || typeof item !== 'object') return item;
   return {
     ...item,
@@ -408,7 +371,7 @@ export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = [], {
     initializeFolderKeywordNewbornScheduleTx(db, { workspaceId: wid, folderId: fid, keywordIds: validKids })
   );
 
-  invalidateFolderCache(fid, wid);
+  invalidateWorkspaceMutation(wid, { folderId: fid, keywordIds: validKids, scopes: ['folders', 'keywords', 'taxonomy'] });
   return { added: (inserted || []).length };
 }
 
@@ -430,6 +393,6 @@ export async function removeKeywordFromFolder(sql, folderId, keywordId, { worksp
     return Array.isArray(deleted) ? deleted[0] : undefined;
   });
 
-  invalidateFolderCache(numericFolderId, wid);
+  invalidateWorkspaceMutation(wid, { folderId: numericFolderId, keywordId: numericKeywordId, scopes: ['folders', 'keywords', 'taxonomy'] });
   return deletedRow;
 }

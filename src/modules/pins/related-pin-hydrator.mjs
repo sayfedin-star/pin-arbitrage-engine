@@ -13,7 +13,7 @@ import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { invalidatePinBatchMutation } from '../workspaces/workspace-invalidation.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
 
 const MAX_HYDRATE_BATCH = 100;
@@ -168,7 +168,7 @@ export async function hydrateRelatedPinCandidatesPidgets({
   }
 
   const hydratedPinIds = updateRows.map((r) => r.candidate_pin_id);
-  invalidateWorkspaceCaches(wid, { pinId: cleanSeedId });
+  invalidatePinBatchMutation(wid, { pinIds: [cleanSeedId, ...hydratedPinIds], scopes: ['pins'] });
   return {
     ok: true,
     requested_count: idsToHydrate.length,

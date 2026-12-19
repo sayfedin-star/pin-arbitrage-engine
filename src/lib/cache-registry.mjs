@@ -9,6 +9,7 @@
 
 import { TtlSingleflightCache } from './ttl-cache.mjs';
 import {
+  CANONICAL_CACHE_SCOPES,
   bumpWorkspaceScopeEpoch,
   getCacheEpochSnapshot
 } from './cache-epochs.mjs';
@@ -23,6 +24,7 @@ import {
 } from './cache-invalidation.mjs';
 
 export {
+  CANONICAL_CACHE_SCOPES,
   bumpWorkspaceScopeEpoch,
   getCacheEpochSnapshot,
   registerWorkspaceCache,
@@ -71,9 +73,15 @@ function resolveDiscoverCountsKeyEpochScopes(key) {
 function resolvePulseKeyEpochScopes(key) {
   const m = /^ws:\d+:pulse:([^:]+):/.exec(String(key || ''));
   if (m && m[1] !== 'all') {
-    return ['pulse_ws', 'newborn', 'domains', `pulse_f_${m[1]}`];
+    return ['pulse_ws', 'newborn_ws', 'domains', `pulse_f_${m[1]}`];
   }
   return ['pulse', 'pulse_ws', 'newborn', 'domains', 'pulse_f_all'];
+}
+
+function resolvePinDossierKeyEpochScopes(key) {
+  const m = /^ws:\d+:pin:([^:]+)(?::|$)/.exec(String(key || ''));
+  if (m) return ['pins_ws', 'taxonomy_ws', 'watchlist_ws', 'domains', 'creators'];
+  return ['pins', 'pins_ws', 'taxonomy', 'taxonomy_ws', 'watchlist', 'watchlist_ws', 'domains', 'creators'];
 }
 
 const reg = (name, cfg, opts) => registerWorkspaceCache(name, new TtlSingleflightCache(cfg), opts);
@@ -119,7 +127,7 @@ export const pulseForceRefreshCooldown = reg(
 export const pinDossierCache = reg(
   'pinDossierCache',
   { maxEntries: 250, maxBytes: 16 * MB, defaultTtlMs: 60 * 1000 },
-  { scope: 'pins', epochScopes: ['pins', 'taxonomy', 'watchlist', 'domains', 'creators'], workspaceScoped: true, pinScoped: true }
+  { scope: 'pins', epochScopes: ['pins', 'taxonomy', 'watchlist', 'domains', 'creators'], scopeResolver: resolvePinDossierKeyEpochScopes, workspaceScoped: true, pinScoped: true }
 );
 export const domainIntelligenceCache = reg('domainIntelligenceCache', { maxEntries: 200, maxBytes: 16 * MB, defaultTtlMs: 60 * 1000 }, { scope: 'domains', workspaceScoped: true, folderScoped: true });
 export const creatorIntelligenceCache = reg('creatorIntelligenceCache', { maxEntries: 200, maxBytes: 16 * MB, defaultTtlMs: 60 * 1000 }, { scope: 'creators', workspaceScoped: true, folderScoped: true });
@@ -142,5 +150,5 @@ export const foldersListCache = reg(
 export const folderDetailCache = reg(
   'folderDetailCache',
   { maxEntries: 250, maxBytes: 24 * MB, defaultTtlMs: 20 * 1000 },
-  { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy'], scopeResolver: makeFolderKeyScopeResolver(['domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy']), workspaceScoped: true, folderScoped: true }
+  { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy'], scopeResolver: makeFolderKeyScopeResolver(['domains', 'keywords_ws', 'creators', 'watchlist', 'pins_ws', 'taxonomy_ws']), workspaceScoped: true, folderScoped: true }
 );
