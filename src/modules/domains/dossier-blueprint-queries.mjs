@@ -75,6 +75,15 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
           WHERE folder_id = ${fId}
             AND (${wid}::int IS NULL OR workspace_id = ${wid})
         ))
+        AND (${fId}::int IS NULL
+          OR (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))
+          OR NOT EXISTS (
+            SELECT 1 FROM campaign_dismissed_pins cdp
+            WHERE cdp.workspace_id = ksp.workspace_id
+              AND cdp.folder_id = ${fId}
+              AND cdp.pin_id = ksp.pin_id
+          )
+        )
         AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
         AND (${wid}::int IS NULL OR ${fId}::int IS NOT NULL OR ${kId}::int IS NOT NULL OR (
           EXISTS (
@@ -246,10 +255,19 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
         AND (${cleanDomain}::text IS NULL OR ump.clean_domain <> ${cleanDomain})
         AND NOT (ump.clean_domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         AND (${fId}::int IS NULL OR ksp.keyword_id IN (
-        SELECT keyword_id FROM keyword_folder_items
-        WHERE folder_id = ${fId}
-          AND (${wid}::int IS NULL OR workspace_id = ${wid})
-      ))
+          SELECT keyword_id FROM keyword_folder_items
+          WHERE folder_id = ${fId}
+            AND (${wid}::int IS NULL OR workspace_id = ${wid})
+        ))
+        AND (${fId}::int IS NULL
+          OR (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))
+          OR NOT EXISTS (
+            SELECT 1 FROM campaign_dismissed_pins cdp
+            WHERE cdp.workspace_id = ksp.workspace_id
+              AND cdp.folder_id = ${fId}
+              AND cdp.pin_id = ksp.pin_id
+          )
+        )
         AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
         AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
         AND (${wid}::int IS NULL OR (

@@ -267,6 +267,12 @@ export async function promoteNewbornCandidates(sql, options = {}) {
 
     // 2B. Campaign Folder tracking (`campaign_tracked_pins`); NEVER auto-insert into Personal Watchlist Vault
     if (numericFolderId !== null) {
+      await tx`
+        DELETE FROM public.campaign_dismissed_pins
+        WHERE workspace_id = ${resolvedWorkspaceId}
+          AND folder_id = ${numericFolderId}
+          AND pin_id = ANY(${promotedIds}::text[]);
+      `;
       const seedQueryByPin = new Map();
       for (const c of candidateRows) {
         const sq = c.metadata?.root_seed_query || c.seed_query || c.crossover_blueprint?.primary_keyword || null;

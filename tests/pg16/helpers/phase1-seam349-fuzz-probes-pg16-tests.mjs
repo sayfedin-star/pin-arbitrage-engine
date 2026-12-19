@@ -392,7 +392,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     const s82KwUni = await queryScopedTaxonomyUniverse(tx, { scope: 'keyword', kid: kw.id, wid: ws1.id, surface: 'all' });
     assert.equal(s82KwUni.pinRows.find((r) => r.pin_id === pCgn)?.ws_vel ?? null, null);
 
-    // S8-5 & S8-14: paused keyword retains +40/d, Day-1 NULL, post-anchor gains_5d=160 (no WS1 leak), 10M+ ceiling=0, dismissed_folder_ids excluded
+    // S8-5 & S8-14: paused keyword retains +40/d, Day-1 NULL, post-anchor gains_5d=160 (no WS1 leak), 10M+ ceiling=0, campaign_dismissed_pins excluded
     const [pShared, pDay1, pCeil, pDism] = ['996400000000000005', '996400000000000006', '996400000000000007', '996400000000000008'];
     await tx`
       INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_repin, save_count, is_hydrated, daily_save_velocity, gains_5d, first_discovered_at, last_scraped_at)
@@ -420,7 +420,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
              (${ws2.id}, ${kw.id}, ${pDay1}, 2, FALSE, NOW()),
              (${ws2.id}, ${kw.id}, ${pCeil}, 3, FALSE, NOW() - INTERVAL '6 days');
     `;
-    await tx`INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, folder_id, stage, metadata) VALUES (${ws2.id}, ${pDism}, ${f2.id}, 'discovered', ${jsonbParam(tx, { dismissed_folder_ids: [f2.id] })});`;
+    await tx`INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, folder_id, stage, metadata) VALUES (${ws2.id}, ${pDism}, ${f2.id}, 'discovered', '{}'::jsonb);`;
     await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${ws2.id}, ${f2.id}, ${pDism});`;
 
     const domList = await listDomainsIntelligenceFast(tx, { workspaceId: ws2.id, folderId: f2.id, limit: 20 });

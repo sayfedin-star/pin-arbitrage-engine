@@ -17,6 +17,7 @@ import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { invalidateEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
 import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
+import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -80,7 +81,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
     : visualAnnotationHasTagGinSql(sql, cleanAnnotationTag, 'ump.visual_annotations');
 
   const notDismissedInFolderSql = folderId !== null
-    ? buildNotDismissedInFolderSql(sql, folderId, 'wnp')
+    ? buildNotDismissedInFolderSql(sql, folderId, 'wnp', wid)
     : sql`TRUE`;
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const whereCond = sql`
@@ -150,6 +151,18 @@ export async function listNewbornCandidates(sql, filters = {}) {
       ELSE NULL END AS caught_age_days
   `;
 
+  const creatorAttrVelSql = creatorAttributionFlagsSql(sql, {
+    workspaceId: wid,
+    folderId,
+    cpAlias: 'cp',
+    usernameExpr: 'eff_cr.handle'
+  });
+  const creatorAttrPagedSql = creatorAttributionFlagsSql(sql, {
+    workspaceId: wid,
+    folderId,
+    cpAlias: 'cp',
+    usernameExpr: 'pc.effective_creator_username'
+  });
   const listQueryPromise = isVelocitySort
     ? sql`
         WITH candidate_scope AS MATERIALIZED (
@@ -205,8 +218,9 @@ export async function listNewbornCandidates(sql, filters = {}) {
           pn.delta_saves_24h,
           pn.delta_repins_24h,
           pn._sort_ord,
-          (cp.id IS NOT NULL AND COALESCE(cp.profile_status, 'active') <> 'personal') AS creator_has_studio,
-          cp.profile_status AS creator_profile_status,
+          cr_attr.flags AS creator_attribution,
+          COALESCE((cr_attr.flags->>'has_creator_studio')::boolean, FALSE) AS creator_has_studio,
+          CASE WHEN eff_cr.handle IS NOT NULL THEN cr_attr.flags->>'profile_status' ELSE NULL END AS creator_profile_status,
           (
             COALESCE(cp.metadata->>'domain_verified', '') = 'true'
             OR COALESCE(ump.metadata->>'domain_verified', '') = 'true'
@@ -217,7 +231,11 @@ export async function listNewbornCandidates(sql, filters = {}) {
         JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = pn.pin_id
         JOIN universal_master_pins ump ON ump.pin_id = pn.pin_id
         ${runJoin}
-        LEFT JOIN competitor_profiles cp ON cp.username = LOWER(LTRIM(BTRIM(COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username)), '@'))
+        CROSS JOIN LATERAL (
+          SELECT NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username, ''), '@', ''))), '') AS handle
+        ) eff_cr
+        LEFT JOIN competitor_profiles cp ON eff_cr.handle IS NOT NULL AND cp.username = eff_cr.handle
+        CROSS JOIN LATERAL (SELECT ${creatorAttrVelSql} AS flags) cr_attr
         ORDER BY pn._sort_ord ASC;
       `
     : sql`
@@ -251,8 +269,9 @@ export async function listNewbornCandidates(sql, filters = {}) {
           ws_vel.daily_repin_velocity,
           ws_vel.delta_saves_24h,
           ws_vel.delta_repins_24h,
-          (cp.id IS NOT NULL AND COALESCE(cp.profile_status, 'active') <> 'personal') AS creator_has_studio,
-          cp.profile_status AS creator_profile_status,
+          cr_attr.flags AS creator_attribution,
+          COALESCE((cr_attr.flags->>'has_creator_studio')::boolean, FALSE) AS creator_has_studio,
+          CASE WHEN NULLIF(BTRIM(COALESCE(pc.effective_creator_username, '')), '') IS NOT NULL THEN cr_attr.flags->>'profile_status' ELSE NULL END AS creator_profile_status,
           (
             COALESCE(cp.metadata->>'domain_verified', '') = 'true'
             OR COALESCE(ump_v.metadata->>'domain_verified', '') = 'true'
@@ -261,6 +280,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
         FROM paged_candidates pc
         JOIN universal_master_pins ump_v ON ump_v.pin_id = pc.pin_id
         LEFT JOIN competitor_profiles cp ON cp.username = LOWER(LTRIM(BTRIM(pc.effective_creator_username), '@'))
+        CROSS JOIN LATERAL (SELECT ${creatorAttrPagedSql} AS flags) cr_attr
         LEFT JOIN ws_nb_anchors pa ON pa.pin_id = pc.pin_id
         ${buildWorkspaceDailyVelocityLateralSql(sql, {
           pinIdExpr: 'pc.pin_id',

@@ -357,8 +357,11 @@ export async function runPg16Phase1VelocityStage1WatchlistTests(sql) {
     const ctpState = await tx`SELECT folder_id, is_active FROM public.campaign_tracked_pins WHERE workspace_id = ${wsA.id} AND pin_id = ${pinShared} ORDER BY folder_id;`;
     assert.deepEqual(ctpState.map((r) => [Number(r.folder_id), r.is_active]), [[fA.id, false], [fB.id, true]]);
 
-    const [wnpCheck] = await tx`SELECT stage, jsonb_typeof(metadata->'dismissed_folder_ids') AS arr_type, metadata->'dismissed_folder_ids' AS arr_val FROM public.workspace_newborn_pins WHERE workspace_id = ${wsA.id} AND pin_id = ${pinShared};`;
-    assert.deepEqual([wnpCheck.stage, wnpCheck.arr_type, wnpCheck.arr_val], ['promoted', 'array', [fA.id]]);
+    const [wnpCheck] = await tx`SELECT stage, (metadata ? 'dismissed_folder_ids') AS has_legacy_key FROM public.workspace_newborn_pins WHERE workspace_id = ${wsA.id} AND pin_id = ${pinShared};`;
+    assert.deepEqual([wnpCheck.stage, wnpCheck.has_legacy_key], ['promoted', false]);
+    const cdpFA = await tx`SELECT pin_id FROM public.campaign_dismissed_pins WHERE workspace_id = ${wsA.id} AND folder_id = ${fA.id} ORDER BY pin_id ASC;`;
+    const cdpFB = await tx`SELECT pin_id FROM public.campaign_dismissed_pins WHERE workspace_id = ${wsA.id} AND folder_id = ${fB.id} ORDER BY pin_id ASC;`;
+    assert.deepEqual([cdpFA.map((r) => r.pin_id), cdpFB.map((r) => r.pin_id)], [[pinFolderAOnly, pinShared].sort(), []]);
     const [wlCheck] = await tx`SELECT COUNT(*)::int AS cnt FROM public.workspace_watchlist WHERE workspace_id = ${wsA.id};`;
     assert.equal(wlCheck.cnt, 0, 'removeCampaignTrackedPin must never write workspace_watchlist');
 

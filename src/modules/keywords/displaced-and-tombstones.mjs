@@ -272,7 +272,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
  * Atomically records tombstones in keyword_ignored_pins and removes matching (keyword_id, pin_id)
  * rows from keyword_serp_positions so deleted/pruned pins never resurrect on future crawls.
  */
-export async function ignoreAndRemoveSerpPin(sql, {
+export async function ignoreAndRemoveSerpPinForTest(sql, {
   pairs = null,
   keywordId = null,
   pinId = null,

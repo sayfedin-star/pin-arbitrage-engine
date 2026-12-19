@@ -343,7 +343,7 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
       if (/FROM keyword_folders/i.test(q)) return [{ id: 13, workspace_id: 2, name: 'Lunch Cluster', metadata: {} }];
       if (/FROM workspace_newborn_pins wnp/i.test(q)) return [nullFolderPin];
       if (/UPDATE campaign_tracked_pins/i.test(q)) return [];
-      if (/UPDATE workspace_newborn_pins/i.test(q) && /RETURNING/i.test(q)) return [{ pin_id: nullFolderPin.pin_id }];
+      if (/INSERT INTO public\.campaign_dismissed_pins/i.test(q) && /RETURNING/i.test(q)) return [{ pin_id: nullFolderPin.pin_id }];
       if (/FROM public\.competitor_profiles/i.test(q)) return [];
       if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 42, keyword: 'easy lunch ideas' }];
       return [];
@@ -363,10 +363,10 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
     sql.calls.length = 0;
     const dismissed = await removeCampaignTrackedPin(sql, { workspaceId: 2, folderId: 13, pinId: nullFolderPin.pin_id });
     assert.deepEqual([dismissed.removed, dismissed.folder_scoped_dismiss, dismissed.discarded_newborn, dismissed.preserved_folder_id], [1, true, false, 13]);
-    const discardUpdate = sql.calls.find((c) => /UPDATE workspace_newborn_pins wnp/i.test(c.sql));
-    assert.ok(discardUpdate, 'Campaign dismiss must persist folder-scoped dismissed_folder_ids JSONB on folder_id IS NULL newborn pin');
-    assert.match(discardUpdate.sql, /dismissed_folder_ids/i);
-    assert.equal(/stage\s*=\s*'discarded'/i.test(discardUpdate.sql), false, 'Lock 5: Campaign dismiss must NOT set global stage=discarded');
+    const cdpInsert = sql.calls.find((c) => /INSERT INTO public\.campaign_dismissed_pins/i.test(c.sql));
+    assert.ok(cdpInsert, 'Campaign dismiss must persist folder-scoped campaign_dismissed_pins for folder_id IS NULL newborn pin');
+    assert.match(cdpInsert.sql, /workspace_newborn_pins wnp/i);
+    assert.equal(sql.calls.some((c) => /UPDATE workspace_newborn_pins|dismissed_folder_ids|stage\s*=\s*'discarded'/i.test(c.sql)), false, 'Lock 5: Campaign dismiss must NOT set dismissed_folder_ids or global stage=discarded');
     assert.equal(sql.calls.some((c) => /workspace_watchlist/i.test(c.sql)), false, 'Dismissing must never touch workspace_watchlist');
 
     sql.calls.length = 0;
@@ -375,6 +375,7 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
     });
     assert.equal(directPromo.ok, true);
     assert.match(sql.calls.find((c) => /UPDATE workspace_newborn_pins/i.test(c.sql)).sql, /folder_id = COALESCE\(folder_id, \$\d+\)/i);
+    assert.ok(sql.calls.some((c) => /DELETE FROM public\.campaign_dismissed_pins/i.test(c.sql)), 'Folder-scoped promotion must clear campaign_dismissed_pins');
     const linkedKwCall = sql.calls.find((c) => /INSERT INTO tracked_keywords/i.test(c.sql));
     assert.ok(linkedKwCall && JSON.stringify(linkedKwCall.values).includes('easy lunch ideas'));
     assert.equal(JSON.stringify(linkedKwCall.values).includes('for work'), false, 'Campaign promotion must link root_seed_query rather than pivot');

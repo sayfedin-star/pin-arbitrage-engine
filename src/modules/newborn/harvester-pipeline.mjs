@@ -268,7 +268,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true);
   const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7);
   const hydCtx = {
-    sql, wid, settings, router, rootPinCache, nowMs, resolveRootPin, isShardMode,
+    sql, wid, folderId: numericFolderId, settings, router, rootPinCache, nowMs, resolveRootPin, isShardMode,
     emptyAnnotationRetryEnabled, emptyAnnotationRetryDays,
     skipAlreadyKnown: runType === 'scheduled_rehunt',
     signal, candidateMap, matchedRepinPinIds, attemptedHydrationPinIds, funnel, ingestCandidate, reportProgress, state

@@ -254,7 +254,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
             SELECT ${fidExpr} AS folder_id, wnp.pin_id AS seed_pin_id, COALESCE(wnp.source_keyword_id, ${kwByQuerySql(raw('wnp.seed_query'))}) AS kw_id, MIN(wnp.first_seen_at) AS seed_anchor_ts
             FROM workspace_newborn_pins wnp
             ${sfJoinFolder}
-            WHERE wnp.workspace_id = ${cleanWid} AND COALESCE(wnp.stage, '') <> 'discarded' AND ${nbSeedPred}
+            WHERE wnp.workspace_id = ${cleanWid} AND COALESCE(wnp.stage, '') <> 'discarded' AND ${nbSeedPred}${notDismissedCond(fidExpr, raw('wnp.pin_id'))}
             GROUP BY ${fidExpr}, wnp.pin_id, wnp.source_keyword_id, wnp.seed_query
           `);
         }

@@ -352,7 +352,7 @@ async function testCampaignCreatorHeaderRoomParity(tx, wsId) {
 
   await tx`
     INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-    VALUES ('creator_non_business', 'GL', 'creator:personal_cache_biz', '{"classification":"personal"}'::jsonb, NOW() + INTERVAL '30 days', NOW())
+    VALUES ('creator_non_business', 'GL', 'personal_cache_biz', '{"classification":"personal"}'::jsonb, NOW() + INTERVAL '30 days', NOW())
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
   `;
 

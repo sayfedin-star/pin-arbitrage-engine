@@ -7,7 +7,7 @@
  * - Migrated 100% onto `workspace_newborn_pins` joined with `universal_master_pins`
  */
 
-import { runInTx, jsonbParam } from '../../db/client.mjs';
+import { runInTx } from '../../db/client.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -180,29 +180,10 @@ export async function addCampaignTrackedPins(sql, {
     `;
 
     await tx`
-      UPDATE workspace_newborn_pins wnp
-      SET metadata = jsonb_set(
-            CASE WHEN jsonb_typeof(wnp.metadata) = 'object' THEN wnp.metadata ELSE '{}'::jsonb END,
-            '{dismissed_folder_ids}',
-            COALESCE(
-              (
-                SELECT jsonb_agg(elem)
-                FROM jsonb_array_elements(wnp.metadata->'dismissed_folder_ids') AS elem
-                WHERE elem <> ${jsonbParam(tx, fid)} AND elem <> ${jsonbParam(tx, String(fid))}
-              ),
-              '[]'::jsonb
-            ),
-            TRUE
-          ),
-          updated_at = NOW()
-      WHERE wnp.workspace_id = ${wid}
-        AND wnp.pin_id = ANY(${sortedPinIds}::text[])
-        AND jsonb_typeof(wnp.metadata) = 'object'
-        AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
-        AND (
-          (wnp.metadata->'dismissed_folder_ids') @> ${jsonbParam(tx, [fid])}
-          OR (wnp.metadata->'dismissed_folder_ids') @> ${jsonbParam(tx, [String(fid)])}
-        );
+      DELETE FROM public.campaign_dismissed_pins
+      WHERE workspace_id = ${wid}
+        AND folder_id = ${fid}
+        AND pin_id = ANY(${sortedPinIds}::text[]);
     `;
 
     addedCount = await enrollCampaignTrackedPinsTx(tx, {

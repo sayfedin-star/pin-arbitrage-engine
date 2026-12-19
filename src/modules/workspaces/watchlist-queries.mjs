@@ -304,7 +304,7 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         cp.last_synced_at AS creator_last_synced_at,
         cp.profile_status AS creator_profile_status, cp.deleted_at AS creator_deleted_at,
         CASE WHEN w.entity_type = 'creator' THEN (${creatorIsPersonalPred}) ELSE NULL END AS creator_is_personal,
-        CASE WHEN w.entity_type = 'creator' THEN (cp.id IS NOT NULL AND NOT (${creatorIsPersonalPred})) ELSE NULL END AS has_creator_studio,
+        CASE WHEN w.entity_type = 'creator' THEN (cp.id IS NOT NULL AND cp.deleted_at IS NULL AND COALESCE(cp.profile_status, 'active') = 'active' AND NOT (${creatorIsPersonalPred})) ELSE NULL END AS has_creator_studio,
         cp.follower_count AS creator_follower_count,
         cp.monthly_reach AS creator_monthly_reach, cp.profile_views AS creator_profile_views, cp.total_pins AS creator_total_pins,
         CASE
