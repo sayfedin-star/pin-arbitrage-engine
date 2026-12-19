@@ -45,8 +45,7 @@ export async function enrichAndFormatCompetitorRows(sql, rows, wid) {
       websiteUrl: clean.website_url || '',
       domainVerified: meta.domain_verified === true,
       isVerifiedMerchant: meta.is_verified_merchant === true,
-      pinClaimedDomains: Array.isArray(wsByCreatorDomains[unameLower]) ? wsByCreatorDomains[unameLower] : [],
-      metadataClaimedDomains: Array.isArray(meta.claimed_domains) ? meta.claimed_domains : []
+      pinClaimedDomains: Array.isArray(wsByCreatorDomains[unameLower]) ? wsByCreatorDomains[unameLower] : []
     });
     const normDom = vd.primaryVerifiedDomain || vd.bioDomain || normalizeExternalDomain(clean.website_url || '') || null;
     return { p, clean, vd, normDom };

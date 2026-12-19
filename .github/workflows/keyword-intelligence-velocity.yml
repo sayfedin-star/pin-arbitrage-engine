@@ -254,7 +254,7 @@ jobs:
   consolidate:
     name: Stage 2 - Telemetry & Visual Crossover Consolidation
     needs: [dispatch, crawl-fleet]
-    if: always() && !cancelled() && needs.dispatch.result == 'success' && (needs.dispatch.outputs.task_count != '0' || github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == '' && inputs.intake_batch_id == ''))
+    if: always() && !cancelled() && needs.dispatch.result == 'success' && (needs.dispatch.outputs.task_count != '0' || inputs.intake_batch_id != '' || github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

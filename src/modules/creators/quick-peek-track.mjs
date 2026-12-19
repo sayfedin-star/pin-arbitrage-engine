@@ -220,8 +220,7 @@ export async function handleQuickPeekPinTrack(
     websiteUrl: profile.website_url || '',
     domainVerified: profMeta.domain_verified === true,
     isVerifiedMerchant: Boolean(profMeta.is_verified_merchant),
-    pinClaimedDomains: cachedDomains,
-    metadataClaimedDomains: Array.isArray(profMeta.claimed_domains) ? profMeta.claimed_domains : []
+    pinClaimedDomains: cachedDomains
   });
   const verifiedDomainSet = new Set(verifiedInfo.verifiedDomains);
   const verifyCtx = { creatorHandle, creatorBoardIds, verifiedDomainSet };

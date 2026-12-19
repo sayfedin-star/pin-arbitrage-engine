@@ -94,7 +94,10 @@ export async function autoLinkSerpCreatorsToFoldersBatch(sql, activeRows = []) {
            AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.metadata->'domain_official_user'->>'username', ''), '@', ''))) = inc.username
          )
        )
-      JOIN keyword_serp_positions ksp ON ksp.pin_id = ump.pin_id
+      JOIN keyword_serp_positions ksp
+        ON ksp.pin_id = ump.pin_id
+       AND ksp.is_displaced IS FALSE
+       AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
       JOIN keyword_folder_items kfi
         ON kfi.workspace_id = ksp.workspace_id
        AND kfi.keyword_id = ksp.keyword_id
@@ -117,12 +120,18 @@ export async function autoLinkSerpCreatorsToFoldersBatch(sql, activeRows = []) {
         AND LOWER(COALESCE(kf.metadata->>'status', 'active')) NOT IN ('paused', 'archived')
         AND NOT COALESCE(
           jsonb_typeof(kf.metadata->'dismissed_creators') = 'array'
-          AND (kf.metadata->'dismissed_creators') ? inc.username,
+          AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(kf.metadata->'dismissed_creators') AS fd(handle)
+            WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(fd.handle, ''), '@', ''))) = inc.username
+          ),
           FALSE
         )
         AND NOT COALESCE(
           jsonb_typeof(ws.extraction_targets->'dismissed_creator_handles') = 'array'
-          AND (ws.extraction_targets->'dismissed_creator_handles') ? inc.username,
+          AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(ws.extraction_targets->'dismissed_creator_handles') AS wd(handle)
+            WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(wd.handle, ''), '@', ''))) = inc.username
+          ),
           FALSE
         )
     )

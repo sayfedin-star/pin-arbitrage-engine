@@ -202,9 +202,14 @@ async function finalizeClusterSyncScope(sql, { clusterScope, resolvedEntries = [
 /** Stage-2 finalizer: 1 consolidated set-based domain back-sync + true folder/cluster summary stamping. */
 export async function finalizeTaxonomyHarvest(sql, {
   slugs = [], mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null,
-  country = 'US', processed = null, transientErrors = 0, rateLimited = false, batchSize = 500, logger = console
+  country = '', processed = null, transientErrors = 0, rateLimited = false, batchSize = 500, logger = console
 } = {}) {
-  const effCountry = normalizeHarvestCountry(country);
+  const explicitCountry = String(country || '').trim();
+  const { scopes } = await resolveHarvestScopes(sql, {
+    mode, workspaceId, folderId, keywordId, clusterId, country: explicitCountry
+  });
+  const clusterScopes = scopes.filter((sc) => sc.kind === 'cluster' && sc.clusterId);
+  const effCountry = normalizeHarvestCountry(explicitCountry || clusterScopes[0]?.country || 'US');
   const uniqueSlugs = Array.from(new Set(
     (Array.isArray(slugs) ? slugs : []).map((s) => String(typeof s === 'string' ? s : (s?.slug ?? '')).trim()).filter(Boolean)
   ));
@@ -232,8 +237,6 @@ export async function finalizeTaxonomyHarvest(sql, {
     }
   }
 
-  const { scopes } = await resolveHarvestScopes(sql, { mode, workspaceId, folderId, keywordId, clusterId, country: effCountry });
-  const clusterScopes = scopes.filter((sc) => sc.kind === 'cluster' && sc.clusterId);
   for (const cs of clusterScopes) {
     try {
       const cRes = await finalizeClusterSyncScope(sql, { clusterScope: cs, resolvedEntries, effCountry: cs.country || effCountry, rateLimited });

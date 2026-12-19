@@ -208,9 +208,10 @@ export async function queryClusterKeywordsPage(sql, {
   const offset = (safePage - 1) * safeLimit;
   const cc = normCountry(country);
   const cleanQ = String(q || '').trim().toLowerCase();
+  const escapedQ = cleanQ ? cleanQ.replace(/[\\%_]/g, '\\$&') : '';
   const cleanSrc = String(source || 'all').trim().toLowerCase();
   const minVolNum = Math.max(0, Number(minVolume) || 0);
-  const qClause = cleanQ ? sql`AND nck.normalized_keyword LIKE ${`%${cleanQ}%`}` : sql``;
+  const qClause = escapedQ ? sql`AND nck.normalized_keyword LIKE ${`%${escapedQ}%`} ESCAPE '\\'` : sql``;
   const taxClause = taxonomyOnly ? sql`AND (pit.mapped = TRUE OR nck.interest_id IS NOT NULL)` : sql``;
   const volClause = minVolNum > 0 ? sql`AND COALESCE(CASE WHEN pit.mapped THEN pit.search_volume END, NULLIF((nck.metadata->>'volume')::bigint, 0), 0) >= ${minVolNum}` : sql``;
   const srcClause = cleanSrc === 'trends' ? sql`AND nck.sources ? 'trends'`

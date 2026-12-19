@@ -169,7 +169,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     opts = knownKeyword;
     actualKeyword = null;
   }
-  const { env = null, workspaceId = null } = opts || {};
+  const { env = null, workspaceId = null, country = null } = opts || {};
   if (workspaceId !== null && workspaceId !== undefined) {
     await assertKeywordInWorkspace(sql, kid, workspaceId);
   }
@@ -196,11 +196,26 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
   const rawKeyword = keywordRows?.[0];
   if (!rawKeyword) throw new Error(`Keyword ID ${kid} not found`);
 
+  const rawMeta = (rawKeyword.metadata && typeof rawKeyword.metadata === 'object' && !Array.isArray(rawKeyword.metadata)) ? rawKeyword.metadata : {};
+  const rawCountryCandidate = country ?? rawMeta?.[`intake_ws_${wid}`]?.country ?? rawMeta?.country ?? 'US';
+  const effectiveCountry = /^[A-Z]{2}$/.test(String(rawCountryCandidate || '').trim().toUpperCase())
+    ? String(rawCountryCandidate).trim().toUpperCase()
+    : 'US';
   const resolvedKeywordTerm = toSafePrimitiveString(rawKeyword.keyword || '').trim();
   const hasRawBreadcrumbs = Array.isArray(rawKeyword.seo_breadcrumbs) && rawKeyword.seo_breadcrumbs.length > 0;
   const needsTaxHydration = Boolean(
     resolvedKeywordTerm && (!rawKeyword.interest_id || rawKeyword.search_volume == null || !hasRawBreadcrumbs)
   );
+  const hydrateSeedKnowledge = async () => {
+    const primary = await hydrateTermsFromGlobalKnowledge(sql, [resolvedKeywordTerm], { country: effectiveCountry });
+    const hit = primary.get(resolvedKeywordTerm.toLowerCase());
+    if (effectiveCountry !== 'US' && (!hit || (!hit.interest_id && hit.search_volume == null))) {
+      const usFallback = await hydrateTermsFromGlobalKnowledge(sql, [resolvedKeywordTerm], { country: 'US' });
+      const usHit = usFallback.get(resolvedKeywordTerm.toLowerCase());
+      if (usHit) primary.set(resolvedKeywordTerm.toLowerCase(), hit ? { ...usHit, ...hit, interest_id: hit.interest_id || usHit.interest_id, search_volume: hit.search_volume ?? usHit.search_volume, seo_breadcrumbs: hit.seo_breadcrumbs?.length > 0 ? hit.seo_breadcrumbs : usHit.seo_breadcrumbs } : usHit);
+    }
+    return primary;
+  };
 
   const [
     activeCatalogPins, displacedResultRaw, guides, displacedCountRow,
@@ -230,11 +245,10 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return null; }),
     queryKeywordExpansions(sql, { wid, kid })
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),
-    loadKeywordPopularPinsHistory(sql, { keywordId: kid, workspaceId: wid, term: resolvedKeywordTerm })
+    loadKeywordPopularPinsHistory(sql, { keywordId: kid, workspaceId: wid, country: effectiveCountry, term: resolvedKeywordTerm })
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),
     needsTaxHydration
-      ? hydrateTermsFromGlobalKnowledge(sql, [resolvedKeywordTerm], { country: 'US' })
-          .catch((err) => { if (isPgProgrammingError(err)) throw err; return new Map(); })
+      ? hydrateSeedKnowledge().catch((err) => { if (isPgProgrammingError(err)) throw err; return new Map(); })
       : Promise.resolve(new Map())
   ]);
 

@@ -132,7 +132,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const runGuestPass = options.skip_guest_pass !== true;
     const {
       authFetchRes, authPassAttempted, authPassSucceeded, authBusyDegraded, authLeaseReason,
-      guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution
+      authSignatureDict, guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution
     } = await executeDualSerpPasses(sql, {
       workspaceId: effectiveWorkspaceId, keywordId: kid, keywordText: keywordRow.keyword,
       query, rawCookie, targetCount, maxPages,
@@ -294,7 +294,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       authPassRan: authPassSucceeded, guestPassRan: guestPassSucceeded, guestIncomplete, guestMinRequiredForEviction,
       resolvedGuestPins: guestResolution.resolvedGuestPins, unresolvedGuestPins: guestResolution.unresolvedGuestPins,
       guestIngestPins, authPromoted: authFetchRes?.promotedPins || [], guestPromoted: guestFetchRes?.promotedPins || [],
-      signatureToPinId: guestResolution.signatureToPinId, newbornCaptureEnabled, newbornFolderId, topPin,
+      signatureToPinId: guestResolution.signatureToPinId, authSignatureDict, newbornCaptureEnabled, newbornFolderId, topPin,
       lastCrawledAtVal, lastAuthCrawledAtVal, lastGuestCrawledAtVal, crawlStatus, skipLeaseRelease, effectiveToken,
       updatedMetadata, skipTopEnrich: Boolean(options.skip_top_enrich), appSettings
     });

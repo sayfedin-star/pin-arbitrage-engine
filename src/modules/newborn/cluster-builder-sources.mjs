@@ -38,15 +38,18 @@ export async function fetchLiveSearchBubblesWithLease(sql, router, wid, seedKeyw
     return fetchLiveSearchBubblesForSeed(router, seedKeyword);
   }
   let bubblesOut = [];
+  const routerOwnsAuthHooks = Boolean(router?._authHooks && typeof router._authHooks.onAuthCooldown === 'function');
   const sessionRes = await runWorkspaceAuthSession(sql, wid, async () => {
     try {
       bubblesOut = await fetchLiveSearchBubblesForSeed(router, seedKeyword);
       return { bursted: true };
     } finally {
-      await router?.flushTelemetry?.();
+      if (!routerOwnsAuthHooks) await router?.flushTelemetry?.();
     }
   }, {
-    cookieSource: router?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`
+    cookieSource: router?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`,
+    authHooks: routerOwnsAuthHooks ? router._authHooks : null,
+    authState: router?._authState || null
   });
   if (sessionRes?.blocked) {
     return fetchLiveSearchBubblesForSeed({

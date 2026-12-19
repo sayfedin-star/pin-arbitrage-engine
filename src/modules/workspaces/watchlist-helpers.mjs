@@ -148,8 +148,7 @@ export function resolveLinkedWatchedDomains({
     websiteUrl: typeof websiteUrl === 'string' ? websiteUrl : '',
     domainVerified: meta.domain_verified === true,
     isVerifiedMerchant: Boolean(meta.is_verified_merchant),
-    pinClaimedDomains: Array.isArray(wsOwnerDomains) ? wsOwnerDomains : [],
-    metadataClaimedDomains: Array.isArray(meta.claimed_domains) ? meta.claimed_domains : []
+    pinClaimedDomains: Array.isArray(wsOwnerDomains) ? wsOwnerDomains : []
   });
 
   const linked = new Set();

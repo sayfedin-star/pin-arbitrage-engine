@@ -177,8 +177,15 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
     const consJob = (jobs.get('consolidate') || []).join('\n');
     if (!consJob.includes('/api/newborn/scheduled-rehunt/trigger')) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: missing server-authenticated due Newborn re-hunt trigger.');
     if (!consJob.includes('/api/watchlist/pins/scheduled-related/trigger')) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: missing server-authenticated Watchlist Pins related trigger.');
+    if (!/needs\.dispatch\.outputs\.task_count != '0' \|\| inputs\.intake_batch_id != ''/.test(consJob)) {
+      errors.push('keyword-intelligence-velocity.yml [job:consolidate]: must run Step 6 fan-out when inputs.intake_batch_id != "" even if task_count == 0.');
+    }
   }
   if (fileName === 'newborn-hunter.yml') {
+    const consJob = (jobs.get('consolidate') || []).join('\n');
+    if (!/needs\.dispatch\.outputs\.task_count != '0' \|\| needs\.dispatch\.outputs\.folder_id != '' \|\| inputs\.run_id != ''/.test(consJob)) {
+      errors.push('newborn-hunter.yml [job:consolidate]: must run Step 5 fan-out for chained/db_run invocations even if task_count == 0.');
+    }
     for (const scope of ['newborn', 'pulse', 'folders', 'domains', 'creators', 'keywords', 'search', 'pins']) {
       if (!new RegExp(`scopes:\\s*\\[[^\\]]*"${scope}"`).test(text)) errors.push(`newborn-hunter.yml: post-hunt cache invalidation missing scope "${scope}".`);
     }

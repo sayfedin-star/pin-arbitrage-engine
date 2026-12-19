@@ -222,12 +222,6 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   }
 
   if (isWaitingForSerp) {
-    if (numericClusterId !== null) {
-      await sql`
-        UPDATE newborn_keyword_clusters SET last_run_id = ${runRowId}, updated_at = NOW()
-        WHERE id = ${numericClusterId} AND workspace_id = ${wid};
-      `;
-    }
     await invalidateEdgeCache(`ws:${wid}:newborn`).catch(() => {});
     return {
       ok: true,

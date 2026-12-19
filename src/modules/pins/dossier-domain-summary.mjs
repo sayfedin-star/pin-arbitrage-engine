@@ -258,6 +258,8 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         dom_owner_prof.metadata
       FROM competitor_profiles dom_owner_prof
       WHERE ph.clean_domain_lower IS NOT NULL
+        AND dom_owner_prof.profile_status = 'active'
+        AND dom_owner_prof.deleted_at IS NULL
         AND dom_owner_prof.metadata->'domain_verified' = 'true'::jsonb
         AND LOWER(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(COALESCE(dom_owner_prof.website_url, ''), '^https?://', '', 'i'), '^www\\.', '', 'i'), '[/?#:].*$', '')) = ph.clean_domain_lower
       ORDER BY

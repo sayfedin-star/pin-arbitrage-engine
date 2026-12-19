@@ -39,11 +39,12 @@ export async function runNewbornPhase4A2FleetDefaultTests() {
   const patAuto = resolveExecutionMode({ requestedMode: 'auto', env: { GITHUB_PAT: 'pat_tok' } });
   assert.deepEqual([patAuto.mode, patAuto.hasGitHubToken], ['fleet', true]);
 
-  // 2. assertClusterInWorkspace selects folder_id
-  const clusterStateSql = createMockSql(() => [{ id: 77, workspace_id: 2, folder_id: 55 }]);
+  // 2. assertClusterInWorkspace selects folder_id and country
+  const clusterStateSql = createMockSql(() => [{ id: 77, workspace_id: 2, folder_id: 55, country: 'US' }]);
   const clusterMeta = await assertClusterInWorkspace(clusterStateSql, 77, 2);
   assert.equal(clusterMeta.folder_id, 55);
-  assert.ok(/SELECT\s+id,\s*workspace_id,\s*folder_id\s+FROM\s+newborn_keyword_clusters/i.test(clusterStateSql.calls[0].sql));
+  assert.equal(clusterMeta.country, 'US');
+  assert.ok(/SELECT\s+id,\s*workspace_id,\s*folder_id,\s*country\s+FROM\s+newborn_keyword_clusters/i.test(clusterStateSql.calls[0].sql));
 
   // 3. HTTP routes: POST /api/newborn/discover fails closed 503 without GITHUB_TOKEN; /auto-run returns 404
   const routeSql = createMockSql((q) => {

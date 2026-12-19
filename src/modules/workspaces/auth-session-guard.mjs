@@ -175,7 +175,11 @@ export function createWorkspacePinterestAuthHooks({
  * `ctx = { workspaceId, cookieHealth, dailyRequests, authHooks, reportCooldown, markExpired, markValid }`.
  * Blocked: `{ ok:false, blocked:true, reason:'invalid_args'|'cookie_unhealthy'|'cooldown_active', cookieHealth?, cooldownUntil? }`.
  */
-export async function runWorkspaceAuthSession(sql, workspaceId, fn, { cookieSource = '' } = {}) {
+export async function runWorkspaceAuthSession(sql, workspaceId, fn, {
+  cookieSource = '',
+  authHooks: existingAuthHooks = null,
+  authState = null
+} = {}) {
   if (typeof fn !== 'function') throw new TypeError('runWorkspaceAuthSession requires a callback function.');
   const wid = parseStrictPositiveInt(workspaceId);
   if (!wid || typeof sql !== 'function') return { ok: false, blocked: true, reason: 'invalid_args' };
@@ -185,7 +189,9 @@ export async function runWorkspaceAuthSession(sql, workspaceId, fn, { cookieSour
   }
   if (guard.cooldownActive) return { ok: false, blocked: true, reason: 'cooldown_active', cooldownUntil: guard.cooldownUntil };
   const src = cookieSource || `workspace:${wid}:pinterest_cookie_enc`;
-  const authHooks = createWorkspacePinterestAuthHooks({ sql, workspaceId: wid, cookieSource: src });
+  const authHooks = (existingAuthHooks && typeof existingAuthHooks.onAuthCooldown === 'function' && typeof existingAuthHooks.flushTelemetry === 'function')
+    ? existingAuthHooks
+    : createWorkspacePinterestAuthHooks({ sql, workspaceId: wid, cookieSource: src, authState });
   try {
     return await fn({
       workspaceId: wid, cookieHealth: guard.cookieHealth, dailyRequests: guard.dailyRequests, authHooks,
@@ -194,7 +200,8 @@ export async function runWorkspaceAuthSession(sql, workspaceId, fn, { cookieSour
       markValid: () => persistVaultCookieValidSql(sql, wid, src)
     });
   } catch (err) {
-    if (Number(err?.httpStatus ?? err?.status ?? 0) === 429) {
+    if (Number(err?.httpStatus ?? err?.status ?? 0) === 429 && !err?._authCooldownRecorded) {
+      if (err && typeof err === 'object') err._authCooldownRecorded = true;
       await authHooks.onAuthCooldown({ status: 429, retryAfterSec: err?.retryAfterSec, retryAfter: err?.retryAfter, reason: 'zone_a_burst_429' });
     }
     throw err;

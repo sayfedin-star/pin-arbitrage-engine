@@ -54,6 +54,7 @@ import { runWave3TrackBPg16Tests } from './helpers/wave3-track-b-pg16-tests.mjs'
 import { runWave3TrackCPg16Tests } from './helpers/wave3-track-c-pg16-tests.mjs';
 import { runWave3TrackDPg16Tests } from './helpers/wave3-track-d-pg16-tests.mjs';
 import { runPostWave4AuditClosuresPg16Tests } from './helpers/post-wave4-audit-closures-pg16-tests.mjs';
+import { runV6RedteamClosuresPg16Tests } from './helpers/v6-redteam-closures-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -215,5 +216,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves Post-Wave-4 SSOT Audit Closures on real PG16: fleet chk_cp_* & GREATEST(last_pin_at) HOT no-op, 23514 SAVEPOINT CHECK proofs, write-boundary guards, and cross-track A-E E2E invariants', async () => {
     await runPostWave4AuditClosuresPg16Tests(sql);
+  });
+
+  it('proves V6 Pre-Push Red-Team Hardening Closures on real PG16: 9-FK intake 503 rollback (expansions + folder cluster + tracked reap), idempotent chained handoff & reaper fail-forward, active-only cp_do owner, escaped LIKE wildcards, active-SERP creator linking & non-US knowledge inheritance', async () => {
+    await runV6RedteamClosuresPg16Tests(sql);
   });
 });

@@ -104,6 +104,7 @@ function attachBatchRegistrationDelta(registered, {
 export async function batchRegisterKeywords(sql, {
   keywords = [],
   category = 'General',
+  country = 'US',
   target_pin_count = null,
   serp_top_n = null,
   workspaceId = null,
@@ -186,7 +187,7 @@ export async function batchRegisterKeywords(sql, {
     const newlyInsertedTrackedSet = new Set();
     if (missingToInsert.length > 0) {
       missingToInsert.sort((a, b) => a.keyword.localeCompare(b.keyword));
-      const insertPayloads = await buildNewTrackedInsertPayloadsTx(tx, { missingToInsert, workspaceId: wid, clusterId: cleanClusterId });
+      const insertPayloads = await buildNewTrackedInsertPayloadsTx(tx, { missingToInsert, workspaceId: wid, clusterId: cleanClusterId, country });
       const insertedRows = await tx`
         INSERT INTO tracked_keywords (keyword, canonical_keyword, category, interest_id, search_volume, seo_breadcrumbs, taxonomy_checked_at, metadata, created_at, updated_at)
         SELECT x.keyword, NULL, x.category, x.interest_id, x.search_volume,

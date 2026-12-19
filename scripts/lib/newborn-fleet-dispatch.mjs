@@ -135,7 +135,7 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
   const effectiveShards = shardPlan.effectiveShards;
 
   const { githubRunId, githubRunUrl } = buildGitHubRunUrl(env);
-  await sql`
+  const startedRows = await sql`
     UPDATE newborn_runs
     SET
       status = 'running',
@@ -147,8 +147,21 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
       github_run_url = COALESCE(${githubRunUrl}::text, github_run_url),
       started_at = CASE WHEN status IN ('waiting_for_serp', 'queued') THEN NOW() ELSE started_at END
     WHERE id = ${resolvedRunId}
-      AND status IN ('waiting_for_serp', 'queued', 'running');
+      AND status IN ('waiting_for_serp', 'queued', 'running')
+      AND cancel_requested_at IS NULL
+    RETURNING id;
   `;
+  if (!Array.isArray(startedRows) || startedRows.length === 0) {
+    const checkRows = await sql`SELECT status, cancel_requested_at FROM newborn_runs WHERE id = ${resolvedRunId} LIMIT 1;`;
+    const latest = Array.isArray(checkRows) ? checkRows[0] : null;
+    if (latest && (latest.cancel_requested_at || TERMINAL_RUN_STATUSES.has(String(latest.status || '')))) {
+      return {
+        matrixTasks: [],
+        skipReason: latest.cancel_requested_at || latest.status === 'cancelled' ? 'run_cancelled' : 'run_already_terminal',
+        primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId
+      };
+    }
+  }
 
   const matrixTasks = Array.from({ length: effectiveShards }, (_, w) => ({
     mode: 'db_run',

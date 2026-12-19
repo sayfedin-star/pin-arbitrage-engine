@@ -11,19 +11,51 @@
 import { toIsoOrNull } from '../../utils.mjs';
 import { hydrateTermsFromGlobalKnowledge, loadClusterKeywordsForIntakeTx } from './taxonomy-knowledge-ssot.mjs';
 
+const normalizeInheritanceCountry = (raw) => {
+  const cc = String(raw || '').trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(cc) ? cc : 'US';
+};
+
 /**
  * @param {Function} tx - intake transaction
- * @param {{ missingToInsert: Array<{ keyword: string, category: string }>, workspaceId: number, clusterId?: number|null }} params
+ * @param {{ missingToInsert: Array<{ keyword: string, category: string }>, workspaceId: number, clusterId?: number|null, country?: string }} params
  * @returns {Promise<Array<{
  *   keyword: string, category: string, interest_id: string|null, search_volume: number|null,
  *   seo_breadcrumbs: Array, taxonomy_checked_at: string|null, metadata: object
  * }>>}
  */
-export async function buildNewTrackedInsertPayloadsTx(tx, { missingToInsert, workspaceId, clusterId = null } = {}) {
+export async function buildNewTrackedInsertPayloadsTx(tx, { missingToInsert, workspaceId, clusterId = null, country = 'US' } = {}) {
   const list = Array.isArray(missingToInsert) ? missingToInsert : [];
   if (list.length === 0) return [];
+  const cc = normalizeInheritanceCountry(country);
   const terms = list.map((r) => r.keyword);
-  const knowledge = await hydrateTermsFromGlobalKnowledge(tx, terms, { country: 'US' });
+  const knowledge = await hydrateTermsFromGlobalKnowledge(tx, terms, { country: cc });
+  if (cc !== 'US') {
+    const missingForUsFallback = terms.filter((t) => {
+      const hit = knowledge.get(t);
+      return !hit || (!hit.interest_id && !hit.taxonomy_checked_at);
+    });
+    if (missingForUsFallback.length > 0) {
+      const usKnowledge = await hydrateTermsFromGlobalKnowledge(tx, missingForUsFallback, { country: 'US' });
+      for (const [term, usHit] of usKnowledge.entries()) {
+        const cur = knowledge.get(term);
+        if (!cur) {
+          knowledge.set(term, usHit);
+        } else {
+          knowledge.set(term, {
+            ...usHit,
+            ...cur,
+            mapped: cur.mapped || usHit.mapped,
+            interest_id: cur.interest_id || usHit.interest_id,
+            search_volume: cur.search_volume ?? usHit.search_volume,
+            seo_breadcrumbs: cur.seo_breadcrumbs?.length > 0 ? cur.seo_breadcrumbs : usHit.seo_breadcrumbs,
+            taxonomy_checked_at: cur.taxonomy_checked_at || usHit.taxonomy_checked_at,
+            fresh: Boolean(cur.fresh || usHit.fresh)
+          });
+        }
+      }
+    }
+  }
   const clusterRows = clusterId
     ? await loadClusterKeywordsForIntakeTx(tx, { workspaceId, clusterId, terms })
     : new Map();

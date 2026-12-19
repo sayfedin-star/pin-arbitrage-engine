@@ -17,6 +17,7 @@ import {
   lockTrackedKeywordsForUpdateTx,
   reapUnreferencedTrackedKeywordsTx
 } from '../workspaces/tracked-keyword-reaper.mjs';
+import { restoreIntakeExpansionsAndFolderClusterTx } from './intake-folder-tx.mjs';
 
 export function normalizePositiveIds(arr) {
   return Array.from(new Set(
@@ -119,25 +120,15 @@ function extractBatchKeys(metaObj, nestedKey = 'intake_batches') {
 
 function prepareSurgicalBatchDelta(batchDelta, explicitCreatedFolderId = null) {
   const wid = parsePositiveWorkspaceId(batchDelta.workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanBatchId = typeof batchDelta.batchId === 'string' && batchDelta.batchId.trim()
-    ? batchDelta.batchId.trim()
-    : null;
-  const targetFolderId = Number.isInteger(Number(batchDelta.targetFolderId)) && Number(batchDelta.targetFolderId) > 0
-    ? Number(batchDelta.targetFolderId)
-    : null;
+  const cleanBatchId = typeof batchDelta.batchId === 'string' && batchDelta.batchId.trim() ? batchDelta.batchId.trim() : null;
+  const targetFolderId = Number.isInteger(Number(batchDelta.targetFolderId)) && Number(batchDelta.targetFolderId) > 0 ? Number(batchDelta.targetFolderId) : null;
   const rawCreatedFid = explicitCreatedFolderId ?? batchDelta.createdFolderId ?? null;
-  const createdFolderId = Number.isInteger(Number(rawCreatedFid)) && Number(rawCreatedFid) > 0
-    ? Number(rawCreatedFid)
-    : null;
+  const createdFolderId = Number.isInteger(Number(rawCreatedFid)) && Number(rawCreatedFid) > 0 ? Number(rawCreatedFid) : null;
   const newTkIds = normalizePositiveIds(batchDelta.newlyInsertedTrackedKeywordIds);
   const newWkIds = normalizePositiveIds(batchDelta.newlyInsertedWorkspaceKeywordIds);
   const newKfiIds = normalizePositiveIds(batchDelta.newlyInsertedFolderItemKeywordIds);
   const priorKfis = (Array.isArray(batchDelta.priorFolderItems) ? batchDelta.priorFolderItems : [])
-    .map((r) => ({
-      keyword_id: Number(r?.keyword_id),
-      is_active: r?.is_active !== false,
-      serp_top_n: (r?.serp_top_n === null || r?.serp_top_n === undefined) ? null : Number(r.serp_top_n)
-    }))
+    .map((r) => ({ keyword_id: Number(r?.keyword_id), is_active: r?.is_active !== false, serp_top_n: (r?.serp_top_n === null || r?.serp_top_n === undefined) ? null : Number(r.serp_top_n) }))
     .filter((r) => Number.isInteger(r.keyword_id) && r.keyword_id > 0)
     .sort((a, b) => a.keyword_id - b.keyword_id);
 
@@ -195,6 +186,8 @@ function prepareSurgicalBatchDelta(batchDelta, explicitCreatedFolderId = null) {
     wid, cleanBatchId, targetFolderId, createdFolderId, wsMetaKey,
     newTkIds, newWkIds, newKfiIds, priorKfis,
     wkRestoreEntries, withPriorTkMeta, withoutPriorTkMetaIds,
+    priorKeywordExpansions: Array.isArray(batchDelta.priorKeywordExpansions) ? batchDelta.priorKeywordExpansions : [],
+    stampedSourceClusterFolder: batchDelta.stampedSourceClusterFolder || null,
     allAffectedKeywordIds
   };
 }
@@ -386,9 +379,10 @@ export async function rollbackSurgicalIntakeBatch(sql, {
       if (d.cleanBatchId && d.withPriorTkMeta.length > 0) {
         await restoreTrackedKeywordBatchMetaTx(tx, { wsMetaKey: d.wsMetaKey, cleanBatchId: d.cleanBatchId, withPriorTkMeta: d.withPriorTkMeta });
       }
-      if (d.newTkIds.length > 0) {
-        await reapUnreferencedTrackedKeywordsTx(tx, d.newTkIds, { alreadyLocked: true });
+      if (d.priorKeywordExpansions.length > 0 || d.stampedSourceClusterFolder) {
+        await restoreIntakeExpansionsAndFolderClusterTx(tx, { workspaceId: d.wid, priorExpansions: d.priorKeywordExpansions, stampedSourceClusterFolder: d.stampedSourceClusterFolder });
       }
+      if (d.newTkIds.length > 0) await reapUnreferencedTrackedKeywordsTx(tx, d.newTkIds, { alreadyLocked: true });
       if (d.createdFolderId !== null) {
         const delFolders = await tx`
           DELETE FROM keyword_folders kf

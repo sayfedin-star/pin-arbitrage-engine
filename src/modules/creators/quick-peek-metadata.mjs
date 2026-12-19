@@ -171,8 +171,7 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
     websiteUrl: safeWebsiteUrl || '',
     domainVerified: profMeta.domain_verified === true || probedHeader?.domain_verified === true || nonBizCache?.domain_verified === true,
     isVerifiedMerchant: Boolean(profMeta.is_verified_merchant || probedHeader?.is_verified_merchant || nonBizCache?.is_verified_merchant),
-    pinClaimedDomains: claimedByCreator,
-    metadataClaimedDomains: Array.isArray(profMeta.claimed_domains) ? profMeta.claimed_domains : []
+    pinClaimedDomains: claimedByCreator
   });
 
   const safeCreator = {

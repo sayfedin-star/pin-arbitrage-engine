@@ -106,6 +106,8 @@ export function parseCreateFolderSpec(raw) {
  * Links matching `keyword_expansions` rows inside the atomic intake transaction so
  * cluster-inherited or pre-existing expansions receive `folder_id`, `seed_keyword_id`,
  * and `tracked_keyword_id` without unnecessary dead tuples (`IS DISTINCT FROM`).
+ * Returns the exact prior snapshot of mutated rows so a failed GHA dispatch rollback
+ * can restore them surgically before `reapUnreferencedTrackedKeywordsTx` runs.
  */
 export async function linkKeywordExpansionsOnIntakeTx(tx, {
   workspaceId,
@@ -113,7 +115,7 @@ export async function linkKeywordExpansionsOnIntakeTx(tx, {
   clusterId = null,
   registeredKeywords = []
 } = {}) {
-  if (typeof tx !== 'function') return 0;
+  if (typeof tx !== 'function') return { updatedCount: 0, priorExpansions: [] };
   const wid = parseStrictPositiveInt(workspaceId);
   const fid = parseStrictPositiveInt(folderId);
   const cid = parseStrictPositiveInt(clusterId);
@@ -126,25 +128,36 @@ export async function linkKeywordExpansionsOnIntakeTx(tx, {
     seen.add(keyword);
     kwPairs.push({ id, keyword });
   }
-  if (!wid || (fid === null && kwPairs.length === 0) || (cid === null && kwPairs.length === 0)) return 0;
+  if (!wid || (fid === null && kwPairs.length === 0) || (cid === null && kwPairs.length === 0)) {
+    return { updatedCount: 0, priorExpansions: [] };
+  }
 
   const updated = await tx`
     WITH kw_map AS (
       SELECT x.id, x.keyword
       FROM jsonb_to_recordset(${jsonbParam(tx, kwPairs)}) AS x(id int, keyword text)
     ),
-    matched AS (
-      SELECT
-        ke.id AS exp_id,
-        COALESCE(ke.folder_id, ${fid}::int) AS next_folder_id,
-        COALESCE(ke.seed_keyword_id, (SELECT km.id FROM kw_map km WHERE km.keyword = LOWER(ke.seed_term) LIMIT 1)) AS next_seed_kw_id,
-        COALESCE(ke.tracked_keyword_id, (SELECT km.id FROM kw_map km WHERE km.keyword = LOWER(ke.expanded_term) LIMIT 1)) AS next_tracked_kw_id
+    locked AS (
+      SELECT ke.id, ke.folder_id, ke.seed_keyword_id, ke.tracked_keyword_id, ke.seed_term, ke.expanded_term
       FROM keyword_expansions ke
       WHERE ke.workspace_id = ${wid}
         AND (
           (${cid}::bigint IS NOT NULL AND ke.cluster_id = ${cid}::bigint)
           OR LOWER(ke.seed_term) IN (SELECT keyword FROM kw_map)
         )
+      ORDER BY ke.id ASC
+      FOR UPDATE
+    ),
+    matched AS (
+      SELECT
+        l.id AS exp_id,
+        l.folder_id AS prev_folder_id,
+        l.seed_keyword_id AS prev_seed_keyword_id,
+        l.tracked_keyword_id AS prev_tracked_keyword_id,
+        COALESCE(l.folder_id, ${fid}::int) AS next_folder_id,
+        COALESCE(l.seed_keyword_id, (SELECT km.id FROM kw_map km WHERE km.keyword = LOWER(l.seed_term) LIMIT 1)) AS next_seed_kw_id,
+        COALESCE(l.tracked_keyword_id, (SELECT km.id FROM kw_map km WHERE km.keyword = LOWER(l.expanded_term) LIMIT 1)) AS next_tracked_kw_id
+      FROM locked l
     )
     UPDATE keyword_expansions ke
     SET
@@ -159,7 +172,104 @@ export async function linkKeywordExpansionsOnIntakeTx(tx, {
         OR ke.seed_keyword_id IS DISTINCT FROM m.next_seed_kw_id
         OR ke.tracked_keyword_id IS DISTINCT FROM m.next_tracked_kw_id
       )
-    RETURNING ke.id;
+    RETURNING
+      m.exp_id AS id,
+      m.prev_folder_id AS folder_id,
+      m.prev_seed_keyword_id AS seed_keyword_id,
+      m.prev_tracked_keyword_id AS tracked_keyword_id,
+      m.next_folder_id,
+      m.next_seed_kw_id AS next_seed_keyword_id,
+      m.next_tracked_kw_id AS next_tracked_keyword_id;
   `;
-  return Array.isArray(updated) ? updated.length : 0;
+  const rows = Array.isArray(updated) ? updated : [];
+  const priorExpansions = rows
+    .map((r) => ({
+      id: parseStrictPositiveInt(r?.id),
+      folder_id: parseStrictPositiveInt(r?.folder_id),
+      seed_keyword_id: parseStrictPositiveInt(r?.seed_keyword_id),
+      tracked_keyword_id: parseStrictPositiveInt(r?.tracked_keyword_id),
+      next_folder_id: parseStrictPositiveInt(r?.next_folder_id),
+      next_seed_keyword_id: parseStrictPositiveInt(r?.next_seed_keyword_id),
+      next_tracked_keyword_id: parseStrictPositiveInt(r?.next_tracked_keyword_id)
+    }))
+    .filter((r) => r.id !== null)
+    .sort((a, b) => a.id - b.id);
+  return { updatedCount: rows.length, priorExpansions };
+}
+
+/**
+ * Surgically restores `keyword_expansions` links & optional pre-existing folder `source_cluster_id`
+ * stamped during a failed intake batch (only reverting columns whose current values still match
+ * what this batch stamped, preserving any concurrent peer batch edits). Must run BEFORE
+ * `reapUnreferencedTrackedKeywordsTx` so orphaned `tracked_keywords` can be reaped cleanly.
+ */
+export async function restoreIntakeExpansionsAndFolderClusterTx(tx, {
+  workspaceId,
+  priorExpansions = [],
+  stampedSourceClusterFolder = null
+} = {}) {
+  if (typeof tx !== 'function') return { restoredExpansions: 0, restoredFolderCluster: false };
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (!wid) return { restoredExpansions: 0, restoredFolderCluster: false };
+
+  const cleanPrior = (Array.isArray(priorExpansions) ? priorExpansions : [])
+    .map((r) => ({
+      id: parseStrictPositiveInt(r?.id),
+      folder_id: parseStrictPositiveInt(r?.folder_id),
+      seed_keyword_id: parseStrictPositiveInt(r?.seed_keyword_id),
+      tracked_keyword_id: parseStrictPositiveInt(r?.tracked_keyword_id),
+      next_folder_id: parseStrictPositiveInt(r?.next_folder_id),
+      next_seed_keyword_id: parseStrictPositiveInt(r?.next_seed_keyword_id),
+      next_tracked_keyword_id: parseStrictPositiveInt(r?.next_tracked_keyword_id)
+    }))
+    .filter((r) => r.id !== null)
+    .sort((a, b) => a.id - b.id);
+
+  let restoredExpansions = 0;
+  if (cleanPrior.length > 0) {
+    const expIds = cleanPrior.map((r) => r.id);
+    await tx`
+      SELECT id FROM keyword_expansions
+      WHERE workspace_id = ${wid} AND id = ANY(${expIds}::bigint[])
+      ORDER BY id ASC FOR UPDATE;
+    `;
+    const reverted = await tx`
+      UPDATE keyword_expansions AS ke
+      SET
+        folder_id = CASE WHEN ke.folder_id IS NOT DISTINCT FROM x.next_folder_id THEN x.folder_id ELSE ke.folder_id END,
+        seed_keyword_id = CASE WHEN ke.seed_keyword_id IS NOT DISTINCT FROM x.next_seed_keyword_id THEN x.seed_keyword_id ELSE ke.seed_keyword_id END,
+        tracked_keyword_id = CASE WHEN ke.tracked_keyword_id IS NOT DISTINCT FROM x.next_tracked_keyword_id THEN x.tracked_keyword_id ELSE ke.tracked_keyword_id END,
+        updated_at = NOW()
+      FROM jsonb_to_recordset(${jsonbParam(tx, cleanPrior)}) AS x(
+        id bigint, folder_id int, seed_keyword_id int, tracked_keyword_id int,
+        next_folder_id int, next_seed_keyword_id int, next_tracked_keyword_id int
+      )
+      WHERE ke.id = x.id
+        AND ke.workspace_id = ${wid}
+        AND (
+          (ke.folder_id IS NOT DISTINCT FROM x.next_folder_id AND ke.folder_id IS DISTINCT FROM x.folder_id)
+          OR (ke.seed_keyword_id IS NOT DISTINCT FROM x.next_seed_keyword_id AND ke.seed_keyword_id IS DISTINCT FROM x.seed_keyword_id)
+          OR (ke.tracked_keyword_id IS NOT DISTINCT FROM x.next_tracked_keyword_id AND ke.tracked_keyword_id IS DISTINCT FROM x.tracked_keyword_id)
+        )
+      RETURNING ke.id;
+    `;
+    restoredExpansions = Array.isArray(reverted) ? reverted.length : 0;
+  }
+
+  let restoredFolderCluster = false;
+  const stampFid = parseStrictPositiveInt(stampedSourceClusterFolder?.folderId ?? stampedSourceClusterFolder?.folder_id);
+  const stampCid = parseStrictPositiveInt(stampedSourceClusterFolder?.sourceClusterId ?? stampedSourceClusterFolder?.source_cluster_id);
+  if (stampFid !== null && stampCid !== null) {
+    const revFolder = await tx`
+      UPDATE keyword_folders
+      SET source_cluster_id = NULL, updated_at = NOW()
+      WHERE id = ${stampFid}
+        AND workspace_id = ${wid}
+        AND source_cluster_id = ${stampCid}
+      RETURNING id;
+    `;
+    restoredFolderCluster = Array.isArray(revFolder) && revFolder.length > 0;
+  }
+
+  return { restoredExpansions, restoredFolderCluster };
 }

@@ -338,6 +338,7 @@ export async function executeDualSerpPasses(sql, {
     authPassSucceeded,
     authBusyDegraded,
     authLeaseReason,
+    authSignatureDict,
     guestFetchRes,
     guestPassSucceeded,
     guestE1Count,

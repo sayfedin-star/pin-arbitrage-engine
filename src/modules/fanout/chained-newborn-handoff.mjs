@@ -48,6 +48,35 @@ export async function handoffChainedNewbornRunIfWaiting({
   `;
   const rows = Array.isArray(claimedRows) ? claimedRows.filter((r) => Number(r?.id) > 0) : [];
   if (rows.length === 0) {
+    const activeRows = await sql`
+      SELECT id, workspace_id, folder_id, cluster_id, shards_total, status
+      FROM newborn_runs
+      WHERE workspace_id = ${wid}
+        AND chained_after_intake_batch_id = ${cleanBatchId}
+        AND status IN ('queued', 'running')
+        AND cancel_requested_at IS NULL
+      ORDER BY id DESC
+      LIMIT 1;
+    `;
+    const active = Array.isArray(activeRows) ? activeRows.find((r) => Number(r?.id) > 0) : null;
+    if (active) {
+      return {
+        matched: true,
+        deferred: true,
+        dispatched: true,
+        already_handed_off: true,
+        runs: [{
+          dispatched: true,
+          already_handed_off: true,
+          run_id: Number(active.id),
+          folder_id: Number(active.folder_id) > 0 ? Number(active.folder_id) : null,
+          cluster_id: Number(active.cluster_id) > 0 ? Number(active.cluster_id) : null,
+          shards_total: Math.max(1, Math.min(20, Math.round(Number(active.shards_total) || 1))),
+          workflow: 'newborn-hunter.yml',
+          status: 204
+        }]
+      };
+    }
     return { matched: false, deferred: false, dispatched: false, runs: [] };
   }
 

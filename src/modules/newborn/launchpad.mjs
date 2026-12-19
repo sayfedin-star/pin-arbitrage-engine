@@ -6,7 +6,6 @@
  */
 
 import { invalidateWorkspaceEdgeCache } from '../../http/security-and-response.mjs';
-import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { runWorkspaceAuthSession } from '../workspaces/auth-session-guard.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from '../keywords/trends-cache.mjs';
 import {
@@ -192,22 +191,13 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
       return harvestZeroQueryFn(router, { country: resolvedCountry });
     }
     let zqOut;
-    const sessionRes = await runWorkspaceAuthSession(sql, wid, async (sessionCtx) => {
-      const guardedRouter = {
-        ...router,
-        canUseAuthSession: router.canUseAuthSession,
-        requestJson: async (url, reqOpts = {}) => {
-          const res = await router.requestJson(url, reqOpts);
-          if (Number(res?.status || 0) === 429 && !(router?._authState?.cooldownUntilMs > Date.now())) {
-            await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 90, retryAfter: res?.retryAfter, reason: 'launchpad_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
-          }
-          return res;
-        }
-      };
-      zqOut = await harvestZeroQueryFn(guardedRouter, { country: resolvedCountry });
+    const sessionRes = await runWorkspaceAuthSession(sql, wid, async () => {
+      zqOut = await harvestZeroQueryFn(router, { country: resolvedCountry });
       return { bursted: true };
     }, {
-      cookieSource: resolvedCookie.source || `workspace:${wid}:pinterest_cookie_enc`
+      cookieSource: resolvedCookie.source || `workspace:${wid}:pinterest_cookie_enc`,
+      authHooks: router._authHooks,
+      authState: router._authState
     });
     if (sessionRes?.blocked) {
       const guestRouter = new NewbornCookieRouter({

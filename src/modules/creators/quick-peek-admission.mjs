@@ -98,8 +98,7 @@ async function checkProfileVerifiedOwnerForDomain(sql, cleanHandle, cleanDomain)
       username: cleanHandle,
       websiteUrl: row.website_url || '',
       domainVerified: meta.domain_verified === true,
-      isVerifiedMerchant: Boolean(meta.is_verified_merchant),
-      metadataClaimedDomains: Array.isArray(meta.claimed_domains) ? meta.claimed_domains : []
+      isVerifiedMerchant: Boolean(meta.is_verified_merchant)
     });
     return info.verifiedDomains.includes(cleanDomain);
   } catch (err) {

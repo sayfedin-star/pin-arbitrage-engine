@@ -35,7 +35,8 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
   const aimd = options.aimdController !== undefined ? options.aimdController : globalPinterestAimdController;
   const sleepFn = typeof options.sleepImpl === 'function' ? options.sleepImpl : sleep;
   const signal = options.signal || null;
-  const authState = options.authState || (typeof options.sql === 'function' ? createZoneASeedAuthState({ sql: options.sql, workspaceId: options.workspaceId, cookieSource: options.cookieSource || '' }) : null);
+  const ownsEphemeralAuthState = !options.authState && typeof options.sql === 'function';
+  const authState = options.authState || (ownsEphemeralAuthState ? createZoneASeedAuthState({ sql: options.sql, workspaceId: options.workspaceId, cookieSource: options.cookieSource || '' }) : null);
   const isStrictAuth = /RelatedPinFeedResource\/+get/i.test(String(url || ''));
   const allowGuest = isStrictAuth ? false : (options.allowGuestFallback !== false);
   const authHooks = authState ? createWorkspacePinterestAuthHooks({ sql: authState.sql, workspaceId: authState.workspaceId, cookieSource: authState.cookieSource, authState, checkSharedGuard: true, guardTtlMs: authState.guardTtlMs }) : null;
@@ -50,24 +51,28 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
     }
   }
   if (!allowGuest && !(activeHeaders.Cookie || activeHeaders.cookie)) throw termErr('HTTP error 412: Zone-A auth cookie required', { httpStatus: 412, authRequired: true });
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    if (signal?.aborted) throw Object.assign(new Error('Fetch aborted by caller signal'), { name: 'AbortError' });
-    try {
-      const ck = activeHeaders.Cookie || activeHeaders.cookie || '';
-      const res = await pinterestRequestJson(url, {
-        endpointKey: isStrictAuth ? 'related_pin_feed' : 'related_modules', zone: ck ? undefined : 'ZERO_COOKIE', cookie: ck, headers: activeHeaders,
-        signal, timeoutMs: 8000, circuitBreaker: breaker, aimdController: aimd, dispatcher: options.dispatcher,
-        fetchImpl: typeof options.fetchImpl === 'function' ? options.fetchImpl : undefined, allowGuestRetry: !attemptedGuest && allowGuest,
-        authHooks: authHooks ? { ...authHooks, beforeAuthRequest: undefined } : null
-      });
-      if (res.ok) return res.data;
-      if (res.status === 404 || res.status === 410) throw termErr(`HTTP error ${res.status}: Not Found`);
-      if (res.status === 401 || res.status === 412) throw termErr(`HTTP error ${res.status}: Login required`, { httpStatus: res.status, authRequired: true });
-      if (attempt === maxRetries) throw termErr(`HTTP error ${res.status}: ${res.error || 'Failed'}`);
-      await sleepFn(res.status === 429 ? Math.min(60000, 15000 * attempt) : 3000 * attempt);
-    } catch (err) {
-      if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN' || signal?.aborted || err?.noRetry || attempt === maxRetries) throw err;
-      await sleepFn(2500 * attempt);
+  try {
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      if (signal?.aborted) throw Object.assign(new Error('Fetch aborted by caller signal'), { name: 'AbortError' });
+      try {
+        const ck = activeHeaders.Cookie || activeHeaders.cookie || '';
+        const res = await pinterestRequestJson(url, {
+          endpointKey: isStrictAuth ? 'related_pin_feed' : 'related_modules', zone: ck ? undefined : 'ZERO_COOKIE', cookie: ck, headers: activeHeaders,
+          signal, timeoutMs: 8000, circuitBreaker: breaker, aimdController: aimd, dispatcher: options.dispatcher,
+          fetchImpl: typeof options.fetchImpl === 'function' ? options.fetchImpl : undefined, allowGuestRetry: !attemptedGuest && allowGuest,
+          authHooks: authHooks ? { ...authHooks, beforeAuthRequest: undefined } : null
+        });
+        if (res.ok) return res.data;
+        if (res.status === 404 || res.status === 410) throw termErr(`HTTP error ${res.status}: Not Found`);
+        if (res.status === 401 || res.status === 412) throw termErr(`HTTP error ${res.status}: Login required`, { httpStatus: res.status, authRequired: true });
+        if (attempt === maxRetries) throw termErr(`HTTP error ${res.status}: ${res.error || 'Failed'}`);
+        await sleepFn(res.status === 429 ? Math.min(60000, 15000 * attempt) : 3000 * attempt);
+      } catch (err) {
+        if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN' || signal?.aborted || err?.noRetry || attempt === maxRetries) throw err;
+        await sleepFn(2500 * attempt);
+      }
     }
+  } finally {
+    if (ownsEphemeralAuthState && authHooks) await authHooks.flushTelemetry();
   }
 }

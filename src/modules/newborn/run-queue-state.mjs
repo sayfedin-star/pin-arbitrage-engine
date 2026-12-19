@@ -21,22 +21,9 @@ export const activeRunAbortControllers = new Map();
 
 export async function assertClusterInWorkspace(sql, clusterId, wid) {
   const cid = Number(clusterId);
-  if (!Number.isInteger(cid) || cid <= 0) {
-    const err = new Error('Valid numeric cluster ID is required.');
-    err.status = 400;
-    throw err;
-  }
-  const rows = await sql`
-    SELECT id, workspace_id, folder_id
-    FROM newborn_keyword_clusters
-    WHERE id = ${cid} AND workspace_id = ${wid}
-    LIMIT 1;
-  `;
-  if (!Array.isArray(rows) || rows.length === 0) {
-    const err = new Error(`Newborn keyword cluster ${cid} not found in workspace ${wid}.`);
-    err.status = 404;
-    throw err;
-  }
+  if (!Number.isInteger(cid) || cid <= 0) throw Object.assign(new Error('Valid numeric cluster ID is required.'), { status: 400 });
+  const rows = await sql`SELECT id, workspace_id, folder_id, country FROM newborn_keyword_clusters WHERE id = ${cid} AND workspace_id = ${wid} LIMIT 1;`;
+  if (!Array.isArray(rows) || rows.length === 0) throw Object.assign(new Error(`Newborn keyword cluster ${cid} not found in workspace ${wid}.`), { status: 404 });
   return rows[0];
 }
 
@@ -314,7 +301,7 @@ export async function reapStaleNewbornRuns(sql, {
 
   const rows = await sql`
     WITH target_stale AS (
-      SELECT id, status AS prev_status, workspace_id, folder_id
+      SELECT id, status AS prev_status, workspace_id, folder_id, chained_after_intake_batch_id
       FROM newborn_runs
       WHERE (${wid}::int IS NULL OR workspace_id = ${wid}::int)
         AND (${exclId}::bigint IS NULL OR id <> ${exclId}::bigint)
@@ -323,6 +310,8 @@ export async function reapStaleNewbornRuns(sql, {
           OR (status = 'running' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeRunningMin})))
           OR (status = 'waiting_for_serp' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeChainedMin})))
         )
+      ORDER BY id ASC
+      FOR UPDATE SKIP LOCKED
     )
     UPDATE newborn_runs nr
     SET
@@ -344,7 +333,8 @@ export async function reapStaleNewbornRuns(sql, {
       completed_at = COALESCE(nr.completed_at, NOW())
     FROM target_stale ts
     WHERE nr.id = ts.id
-    RETURNING nr.id, ts.prev_status, nr.workspace_id, nr.folder_id;
+      AND nr.status = ts.prev_status
+    RETURNING nr.id, ts.prev_status, nr.workspace_id, nr.folder_id, ts.chained_after_intake_batch_id;
   `;
 
   const reapedRows = Array.isArray(rows) ? rows : [];
@@ -370,7 +360,7 @@ export async function reapStaleNewbornRuns(sql, {
     }
     const fanoutSeen = new Set();
     for (const r of reapedRows) {
-      if (r?.prev_status !== 'waiting_for_serp') continue;
+      if (r?.prev_status !== 'waiting_for_serp' && !r?.chained_after_intake_batch_id) continue;
       const rWid = Number(r.workspace_id) > 0 ? Number(r.workspace_id) : wid;
       const rFid = Number(r.folder_id) > 0 ? Number(r.folder_id) : null;
       const dedupKey = `${rWid ?? 'all'}:${rFid ?? 'all'}`;

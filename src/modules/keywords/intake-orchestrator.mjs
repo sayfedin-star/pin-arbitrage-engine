@@ -75,9 +75,9 @@ export async function runModularKeywordIntake(sql, options = {}) {
     throw createHttpError(400, 'At least one keyword (min 2 chars) is required in keywords, keyword, or seed_keyword.', { code: 'BAD_REQUEST' });
   }
 
-  const rawCountry = options.country ?? 'US';
-  const safeCountry = normalizeTrendCountry(rawCountry, { defaultCountry: 'US' });
-  if (!safeCountry) {
+  const hasExplicitCountry = options.country !== undefined && options.country !== null && String(options.country).trim() !== '';
+  const explicitCountry = hasExplicitCountry ? normalizeTrendCountry(options.country, { defaultCountry: null }) : null;
+  if (hasExplicitCountry && !explicitCountry) {
     throw createHttpError(400, 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).', { code: 'BAD_REQUEST' });
   }
 
@@ -85,9 +85,10 @@ export async function runModularKeywordIntake(sql, options = {}) {
   if (!parsedFolderId && !cleanNewFolderName) {
     throw createCampaignRequiredError('Campaign selection is required: provide a valid folder_id, create_folder, or a non-empty new_folder_name.');
   }
-  if (sourceClusterId !== null) {
-    await assertClusterInWorkspace(sql, sourceClusterId, wid);
-  }
+  const sourceClusterRow = sourceClusterId !== null
+    ? await assertClusterInWorkspace(sql, sourceClusterId, wid)
+    : null;
+  const safeCountry = explicitCountry || normalizeTrendCountry(sourceClusterRow?.country, { defaultCountry: 'US' }) || 'US';
   let folderId = null;
   let folderRow = null;
   if (parsedFolderId !== null) {
@@ -185,6 +186,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
     ? { [`intake_ws_${wid}`]: { country: safeCountry, run_expansion: Boolean(runExpansion) } }
     : null;
   let createdNewFolder = false;
+  let stampedSourceClusterFolder = null;
   const registeredKeywords = await runInTx(sql, async (tx) => {
     if (folderId === null && cleanNewFolderName) {
       const folderRes = await findOrCreateCampaignFolderTx(tx, {
@@ -197,16 +199,21 @@ export async function runModularKeywordIntake(sql, options = {}) {
       folderId = Number(folderRow.id);
       createdNewFolder = folderRes.created;
     } else if (folderId !== null && sourceClusterId !== null && folderRow && folderRow.source_cluster_id == null) {
-      await tx`
+      const stamped = await tx`
         UPDATE keyword_folders
         SET source_cluster_id = ${sourceClusterId}, updated_at = NOW()
-        WHERE id = ${folderId} AND workspace_id = ${wid} AND source_cluster_id IS NULL;
+        WHERE id = ${folderId} AND workspace_id = ${wid} AND source_cluster_id IS NULL
+        RETURNING id;
       `;
+      if (Array.isArray(stamped) && stamped.length > 0) {
+        stampedSourceClusterFolder = { folderId, sourceClusterId };
+      }
       folderRow = { ...folderRow, source_cluster_id: sourceClusterId };
     }
     const registered = await batchRegisterKeywords(tx, {
       keywords: cleanKeywords,
       category,
+      country: safeCountry,
       target_pin_count: effectiveSerpTopN,
       workspaceId: wid,
       folderId,
@@ -218,7 +225,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
       verifiedFolder: folderRow,
       clusterId: sourceClusterId
     });
-    await linkKeywordExpansionsOnIntakeTx(tx, {
+    const expLinkRes = await linkKeywordExpansionsOnIntakeTx(tx, {
       workspaceId: wid,
       folderId,
       clusterId: sourceClusterId,
@@ -226,6 +233,8 @@ export async function runModularKeywordIntake(sql, options = {}) {
     });
     if (registered?.batchDelta) {
       registered.batchDelta.createdFolderId = createdNewFolder ? folderId : null;
+      registered.batchDelta.priorKeywordExpansions = expLinkRes?.priorExpansions || [];
+      registered.batchDelta.stampedSourceClusterFolder = stampedSourceClusterFolder;
     }
     return registered;
   });
