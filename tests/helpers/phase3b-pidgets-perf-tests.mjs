@@ -427,13 +427,13 @@ export async function runVerifiedDomainsPreDedupTests() {
     compId: 42, username: '@Multi_Chef', websiteUrl: 'https://www.PrimaryChef.com/blog',
     metadata: { domain_verified: true, claimed_domains: ['metachef.com', 'linktr.ee'] }, wid: 2, effectiveFullSweep: true
   });
-  assert.deepEqual(resolved.verifiedDomains, ['primarychef.com', 'cachedchef.com', 'pinclaimedchef.com', 'metachef.com']);
-  assert.deepEqual(resolved.brandPreviewAliases, ['preview_primarychef_com', 'preview_cachedchef_com', 'preview_pinclaimedchef_com', 'preview_metachef_com']);
+  assert.deepEqual(resolved.verifiedDomains, ['primarychef.com', 'cachedchef.com', 'pinclaimedchef.com']);
+  assert.deepEqual(resolved.brandPreviewAliases, ['preview_primarychef_com', 'preview_cachedchef_com', 'preview_pinclaimedchef_com']);
 
   const vdCall = vdSql.calls.find((c) => /WITH board_pin_ids AS MATERIALIZED/i.test(c.sql));
   assert.ok(vdCall && /creator_pins AS MATERIALIZED/i.test(vdCall.sql) && /board_only_pin_ids AS MATERIALIZED/i.test(vdCall.sql) && /extra_creator_domains AS/i.test(vdCall.sql));
   assert.deepEqual([vdCall.values[0], vdCall.values[1]], [true, 42]);
-  assert.ok(vdCall.values.some((v) => Array.isArray(v) && v.includes('primarychef.com') && v.includes('metachef.com')));
+  assert.ok(vdCall.values.some((v) => Array.isArray(v) && v.includes('primarychef.com') && !v.includes('metachef.com')));
 
   const metricsVdSql = createMockSql(() => []);
   await resolveCreatorVerifiedDomainsFromDb(metricsVdSql, { compId: 42, username: 'multi_chef', websiteUrl: '', metadata: {}, wid: 2, effectiveFullSweep: false });

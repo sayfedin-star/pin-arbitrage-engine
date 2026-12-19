@@ -163,7 +163,7 @@ describe('99. Track 4 — Zero-DDL #Tags, Domain Bridge & Short-Circuited 3-Tier
     const boardIso = new Date(Date.now() - 18 * 86400_000).toISOString();
 
     const fastSql = createMockSql((q) => {
-      if (q.includes('FROM workspace_watchlist w')) {
+      if (/FROM workspace_watchlist w\b/i.test(q)) {
         return [
           {
             id: 1, workspace_id: 1, entity_type: 'creator', entity_key: 'bakerpro', sweep_mode: 'metrics_only', is_paused: false,

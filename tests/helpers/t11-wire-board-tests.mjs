@@ -174,10 +174,13 @@ export async function runPhase4A7OutboundWireSweepTests() {
   assert.equal(cands.candidates[0].metadata.links[0].url, 'https://shop.com/?a=1&b=2');
 
   const enrichSql = createMockSql((q) => {
-    if (/SELECT \* FROM newborn_keyword_clusters/i.test(q)) {
+    if (/FROM newborn_cluster_keywords/i.test(q)) {
+      if (/COUNT\(\*\)/i.test(q)) return [{ total: 1, enriched_count: 1, failed_count: 0, predicted_count: 0 }];
+      return [{ keyword: 'soup', volume_enriched: true, search_volume: 10000, metadata: { volume_label: '10k', volume_rechecked_v2: true } }];
+    }
+    if (/FROM newborn_keyword_clusters/i.test(q)) {
       return [{
         id: 90, workspace_id: 1, seed_keyword: 'soup', country: 'US', l1_interest: 'all',
-        keywords: [{ term: 'soup', volume_enriched: true, volume_label: '10k' }],
         idea_page: { idea_url: 'javascript:alert(1)', sample_image_urls: ['//evil.example.com/x.jpg', '//i.pinimg.com/ok.jpg'] },
         discovered_accounts: [{ username: 'chef_x', full_name: 'Chef &amp; X', image_url: 'javascript:alert(1)', profile_url: '//evil.example.com/x' }],
         metadata: { has_link: true, bad_url: 'javascript:alert(1)' },

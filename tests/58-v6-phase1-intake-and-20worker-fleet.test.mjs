@@ -222,20 +222,21 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
   });
 
   it('3. locks P1-01 partial dispatch preservation, P1-02 surgical mixed-batch rollback & 7d/max-16 pruning', async () => {
-    // P1-01A: kw=204 OK + newborn=503 -> preserve committed batch/rows & mark ONLY newborn_runs failed
+    // P1-01A: Chained SERP -> Newborn: kw=204 OK stages waiting_for_serp without dispatching newborn-hunter.yml at intake
     const dbPart = createStatefulIntakeDb();
     const appPart = await createPooledTestApp({ sql: dbPart.sql, env: GH_ENV });
     try {
-      await withMockedGlobalFetch(makeGhFetchRouter({ kwStatus: 204, newbornStatus: 503 }), async () => {
+      const chainedRouter = makeGhFetchRouter({ kwStatus: 204, newbornStatus: 503 });
+      await withMockedGlobalFetch(chainedRouter, async () => {
         const res = await appPart.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['existing oak', 'velvet chair'], folder_id: 7, serp_top_n: 40 } });
-        assert.deepEqual([res.statusCode, res.json().error], [503, 'GITHUB_DISPATCH_FAILED']);
-        assert.match(res.json().message, /Partial fleet dispatch/i);
-        assert.equal(dbPart.st.tk.size, 2, 'Committed tracked_keywords preserved on partial dispatch');
+        assert.equal(res.statusCode, 200);
+        assert.deepEqual([res.json().newborn_run.chained, res.json().newborn_run.status], [true, 'waiting_for_serp']);
+        assert.equal(chainedRouter.requests.filter((r) => r.url.includes('newborn-hunter.yml')).length, 0, 'Chained intake must defer newborn-hunter.yml until SERP finishes');
+        assert.equal(dbPart.st.tk.size, 2, 'Committed tracked_keywords preserved on chained SERP dispatch');
         assert.equal(dbPart.st.wk.get(100)?.is_active, true);
         assert.equal(dbPart.st.kfi.get(100)?.serp_top_n, 40);
         const liveBatchId = dbPart.st.wk.get(100)?.metadata?.intake_batch_id;
         assert.ok(liveBatchId && dbPart.st.wk.get(50)?.metadata?.intake_batches?.[liveBatchId] && dbPart.st.wk.get(50)?.metadata?.intake_batches?.other_batch);
-        assert.equal(dbPart.st.nbRuns.get(901)?.status, 'failed');
         assert.equal(dbPart.sql.calls.filter((c) => /DELETE\s+FROM\s+(tracked_keywords|workspace_keywords|keyword_folder_items|newborn_runs)/i.test(c.sql)).length, 0);
       });
       // P1-01B: vice versa (newbornWorkflowDispatched=true, keyword workflow fails 503) -> 0 rollback + partial_dispatch

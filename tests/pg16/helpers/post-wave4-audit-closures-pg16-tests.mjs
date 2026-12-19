@@ -335,7 +335,7 @@ async function proveTrackCDAndEClosures(tx) {
   `;
   await markExistingCreatorPersonal(tx, cpApp.id, { touchSynced: true });
   const fleetChurnRes = await markExistingCreatorsPersonalChurn(tx, [cpFleet.id]);
-  assert.deepEqual(fleetChurnRes, { churned_count: 1, unlinked_count: 1 });
+  assert.deepEqual(fleetChurnRes, { churned_count: 1, unlinked_count: 1, deactivated_pins_count: 0, paused_watchlist_count: 0 });
   const churnedProfiles = await tx`
     SELECT username, profile_status, deleted_at FROM public.competitor_profiles WHERE id IN (${cpApp.id}, ${cpFleet.id}) ORDER BY username ASC;
   `;

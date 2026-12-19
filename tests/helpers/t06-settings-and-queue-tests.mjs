@@ -63,7 +63,6 @@ import {
 } from '../../src/modules/newborn/cluster-builder-scoring.mjs';
 import * as promotionsMod from '../../src/modules/newborn/promotions.mjs';
 import {
-  deepMergePlain,
   buildHuntOverridesFromBody,
   computeEstimatedPinBudget,
   resolveExecutionMode
@@ -343,7 +342,7 @@ export async function runNewbornIdeaPageAndLaunchpadTests() {
 
   // Prototype pollution guards
   const pollutedPayload = JSON.parse('{"__proto__":{"pollutedMerge":true},"constructor":{"prototype":{"pollutedCtor":true}},"safe":{"ok":1}}');
-  const merged = deepMergePlain({}, pollutedPayload);
+  const merged = buildHuntOverridesFromBody({ settings_overrides: pollutedPayload });
   assert.equal(({}).pollutedMerge, undefined);
   assert.equal(({}).pollutedCtor, undefined);
   assert.equal(merged.safe.ok, 1);

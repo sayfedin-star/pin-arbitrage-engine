@@ -268,7 +268,7 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
         if (u.startsWith('/api/folders') && method === 'GET') {
           return makeJsonRes({ success: true, folders: [{ id: 42, name: 'Existing Campaign' }, { id: 88, name: 'Fall' }] });
         }
-        if (u === '/api/keywords/intake' && method === 'POST') return makeJsonRes({ success: true, folder_id: body?.folder_id, keywords: body?.keywords || [] });
+        if (u === '/api/keywords/intake' && method === 'POST') return makeJsonRes({ success: true, folder_id: body?.folder_id || (body?.create_folder ? 88 : null), keywords: body?.keywords || [] });
         if (u === '/api/newborn/promote' && method === 'POST') return makeJsonRes({ success: true, folder_id: body?.folder_id || 91 });
         return makeJsonRes({ success: true });
       }
@@ -308,8 +308,9 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
 
     const basketIntake1 = nbReqs.find((r) => r.url === '/api/keywords/intake' && r.method === 'POST');
     assert.ok(basketIntake1, 'Basket modal must submit to POST /api/keywords/intake');
+    assert.equal(nbReqs.some((r) => r.url === '/api/folders' && r.method === 'POST'), false, 'Atomic basket intake must NOT pre-create orphan folder via POST /api/folders');
     assert.deepEqual(basketIntake1.body.keywords, ['cozy soup', 'autumn pasta']);
-    assert.equal(basketIntake1.body.folder_id, 88);
+    assert.equal(basketIntake1.body.create_folder?.name, 'Autumn Kitchen');
     assert.equal(basketIntake1.body.serp_top_n, 25);
     assert.equal(basketIntake1.body.run_serp, true);
     assert.equal(basketIntake1.body.extract_newborn_pins, true);

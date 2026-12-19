@@ -21,7 +21,8 @@ import {
 import {
   listFoldersLite,
   listFolders,
-  getFolder
+  getFolder,
+  listFolderKeywordsSlim
 } from '../src/modules/keywords/folders-read.mjs';
 import { getFoldersForKeyword } from '../src/modules/keywords/folders-pruning.mjs';
 import {
@@ -173,22 +174,25 @@ describe('31. Stage A Backend — F-01a: Cross-Workspace Creator Count K2 Parity
     );
 
     const getSql = createMockSql((q) => (/FROM keyword_folders f/i.test(q) ? [{ id: 42, name: 'Single', workspace_id: 3 }] : []));
-    await getFolder(getSql, 42, { workspaceId: 3 });
-    const itemsCall = getSql.calls.find((c) => /FROM\s+keyword_folder_items\s+i/i.test(c.sql));
-    assert.ok(itemsCall, 'getFolder must execute queryFolderItems');
+    const singleFolder = await getFolder(getSql, 42, { workspaceId: 3 });
+    assert.equal('items' in singleFolder, false, 'getFolder must omit folder.items (Decision 2A)');
+    const slimSql = createMockSql(() => [{ id: 10, keyword: 'matcha', pin_count: 2 }]);
+    await listFolderKeywordsSlim(slimSql, 42, { workspaceId: 3 });
+    const itemsCall = slimSql.calls.find((c) => /FROM\s+keyword_folder_items\s+i/i.test(c.sql));
+    assert.ok(itemsCall, 'listFolderKeywordsSlim must execute scoped keyword_folder_items query');
     assertParamBoundTo(
       itemsCall.sql,
       itemsCall.values,
       /SELECT\s+kfi\.keyword_id\s+FROM\s+keyword_folder_items\s+kfi\s+WHERE\s+kfi\.folder_id\s*=\s*\$\d+\s+AND\s+kfi\.workspace_id\s*=\s*\$(\d+)/i,
       3,
-      'queryFolderItems subquery kfi.workspace_id'
+      'listFolderKeywordsSlim subquery kfi.workspace_id'
     );
     assertParamBoundTo(
       itemsCall.sql,
       itemsCall.values,
       /WHERE\s+i\.folder_id\s*=\s*\$\d+\s+AND\s+i\.workspace_id\s*=\s*\$(\d+)/i,
       3,
-      'queryFolderItems outer i.workspace_id'
+      'listFolderKeywordsSlim outer i.workspace_id'
     );
 
     const kwFoldersSql = createMockSql(() => [{ id: 42, name: 'Niche', workspace_id: 3 }]);

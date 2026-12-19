@@ -395,7 +395,7 @@ export async function runHarvesterAndWorkflowCallbackTests() {
   assert.equal(sent.length, 1);
   assert.equal(sent[0].url, 'https://app.hymum.com/api/cache/invalidate');
   assert.equal(sent[0].body.scope, 'taxonomy');
-  assert.deepEqual(sent[0].body.scopes, ['taxonomy', 'trends', 'folders', 'keywords', 'pins']);
+  assert.deepEqual(sent[0].body.scopes, ['taxonomy', 'trends', 'folders', 'keywords', 'pins', 'newborn']);
   assert.equal(sent[0].body.workspace_id, 3);
   assert.equal(sent[0].body.folder_id, 42);
 
@@ -405,7 +405,7 @@ export async function runHarvesterAndWorkflowCallbackTests() {
   });
   assert.equal(scheduledRes.ok, true);
   assert.equal(sent.length, 2);
-  assert.deepEqual(sent[1].body.scopes, ['taxonomy', 'trends', 'folders', 'keywords', 'pins']);
+  assert.deepEqual(sent[1].body.scopes, ['taxonomy', 'trends', 'folders', 'keywords', 'pins', 'newborn']);
   assert.equal(sent[1].body.workspace_id, 'all');
   assert.equal(sent[1].body.folder_id, undefined);
 

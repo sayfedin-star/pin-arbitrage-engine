@@ -113,7 +113,7 @@ export async function runWave2aFoundationsPg16Tests(sql) {
     };
     await upsertCreatorProfileMetricsBatch(tx, [creatorMetric]);
     const [cpRow] = await tx`SELECT id FROM public.competitor_profiles WHERE username = ${creator};`;
-    await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active) VALUES (${folder.id}, ${ws.id}, ${cpRow.id}, TRUE);`;
+    await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active) VALUES (${folder.id}, ${ws.id}, ${cpRow.id}, TRUE) ON CONFLICT (folder_id, competitor_id) DO NOTHING;`;
     await tx`INSERT INTO public.folder_pinned_domains (folder_id, workspace_id, domain) VALUES (${folder.id}, ${ws.id}, ${domain});`;
     await tx`INSERT INTO public.domain_intelligence_rollup (workspace_id, domain, refreshed_at) VALUES (${ws.id}, ${domain}, NOW());`;
 

@@ -362,7 +362,7 @@ describe('34. Track 5 — SERP Intelligence V6 Bento & Trends Popular Pins Colla
     assert.equal(norm.length, 1);
     assert.deepEqual(
       [norm[0].pin_id, norm[0].saves, norm[0].save_count, norm[0].source, norm[0].title, norm[0].image_url, norm[0].link],
-      ['', 0, 0, 'trends_collage', 'Cozy & Warm', 'https://i.pinimg.com/736x/ab/cd/ef/a.jpg', 'https://www.pinterest.com/search/pins/?q=Cozy%20%26%20Warm']
+      ['', null, null, 'trends_collage', 'Cozy & Warm', 'https://i.pinimg.com/736x/ab/cd/ef/a.jpg', 'https://www.pinterest.com/search/pins/?q=Cozy%20%26%20Warm']
     );
 
     // Live popular pins strictly backed by term_images -> caps at 9, promotes 236x -> 736x, 0 /pin/:id links

@@ -323,7 +323,7 @@ describe('95. PR #13 Track 5 — V6 Live Read-Only Verifier Contracts & Multi-Wo
     const badPinned = evaluateCampaignHeaderRoomParity({ folderPayload, rooms: { ...matchingRooms, pinnedDomains: { status: 200, json: { pinned_domains: [{ domain: 'a.com' }, { domain: 'b.com' }] } } } });
     assert.equal(badPinned.pass, false);
     assert.equal(badPinned.mismatches[0].room, 'pinnedDomains');
-    const badKeywords = evaluateCampaignHeaderRoomParity({ folderPayload, rooms: { ...matchingRooms, keywords: { status: 200, json: { folder: { header_counts: { keyword_count: 2 }, items: [{ id: 1 }] } } } } });
+    const badKeywords = evaluateCampaignHeaderRoomParity({ folderPayload, rooms: { ...matchingRooms, keywords: { status: 200, json: { keywords: [{ id: 1 }] } } } });
     assert.equal(badKeywords.pass, false);
     assert.equal(badKeywords.mismatches[0].room, 'keywords');
 

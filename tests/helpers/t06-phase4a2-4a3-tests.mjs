@@ -50,7 +50,8 @@ export async function runNewbornPhase4A2FleetDefaultTests() {
     if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, execution_mode: 'fleet', newborn_settings: {}, pin_graph_rules: {} }];
     if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 888, workspace_id: 2, status: 'queued', execution_mode: 'fleet' }];
-    if (/FROM newborn_keyword_clusters/i.test(q)) return [{ id: 77, workspace_id: 2, folder_id: 55, seed_keyword: 'boho lamp', keywords: [] }];
+    if (/FROM newborn_keyword_clusters/i.test(q)) return [{ id: 77, workspace_id: 2, folder_id: 55, seed_keyword: 'boho lamp' }];
+    if (/FROM newborn_cluster_keywords/i.test(q)) return [];
     if (/FROM keyword_folders/i.test(q)) return [makeFolder(55, 'Newborn Disabled Folder')];
     return [];
   });
@@ -93,7 +94,8 @@ export async function runNewbornPhase4A3FolderGateTests() {
     if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, execution_mode: 'fleet', newborn_settings: {}, pin_graph_rules: {} }];
     if (/FROM newborn_runs/i.test(q)) return [{ id: 901, workspace_id: 2, folder_id: 55, cluster_id: 77, status: 'queued', run_type: 'discovery', selected_keywords: ['boho lamp'], seed_queries: ['boho lamp'], config_snapshot: {}, shards_total: 1 }];
-    if (/FROM newborn_keyword_clusters/i.test(q)) return [{ id: 77, workspace_id: 2, folder_id: 55, seed_keyword: 'boho lamp', keywords: [{ keyword: 'boho lamp' }] }];
+    if (/FROM newborn_keyword_clusters/i.test(q)) return [{ id: 77, workspace_id: 2, folder_id: 55, seed_keyword: 'boho lamp' }];
+    if (/FROM newborn_cluster_keywords/i.test(q)) return [{ keyword: 'boho lamp' }];
     if (/is_active_newborn/i.test(q)) return [{ id: 55, is_active_newborn: false }];
     if (/FROM keyword_folders/i.test(q)) return [makeFolder(55, 'Disabled Newborn')];
     return [];
@@ -124,7 +126,8 @@ export async function runNewbornPhase4A3FolderGateTests() {
   const enabledClusterSql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, execution_mode: 'fleet', newborn_settings: {}, pin_graph_rules: {} }];
-    if (/FROM newborn_keyword_clusters/i.test(q)) return [{ id: 78, workspace_id: 2, folder_id: 56, seed_keyword: 'boho lamp', keywords: [{ keyword: 'boho lamp' }, { keyword: 'rattan lamp' }] }];
+    if (/FROM newborn_keyword_clusters/i.test(q)) return [{ id: 78, workspace_id: 2, folder_id: 56, seed_keyword: 'boho lamp' }];
+    if (/FROM newborn_cluster_keywords/i.test(q)) return [{ keyword: 'boho lamp' }, { keyword: 'rattan lamp' }];
     if (/FROM keyword_folders/i.test(q)) return [makeFolder(56, 'Enabled Newborn', { newborn: true })];
     if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 902, workspace_id: 2, folder_id: 56, status: 'queued', execution_mode: 'fleet' }];
     return [];
@@ -202,7 +205,8 @@ export async function runNewbornMetadataPausedFolderTests() {
   const routeSql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, execution_mode: 'fleet', newborn_settings: {}, pin_graph_rules: {} }];
-    if (/FROM newborn_keyword_clusters/i.test(q)) return [{ id: 88, workspace_id: 2, folder_id: 61, seed_keyword: 'boho lamp', keywords: [{ keyword: 'boho lamp' }] }];
+    if (/FROM newborn_keyword_clusters/i.test(q)) return [{ id: 88, workspace_id: 2, folder_id: 61, seed_keyword: 'boho lamp' }];
+    if (/FROM newborn_cluster_keywords/i.test(q)) return [{ keyword: 'boho lamp' }];
     if (/FROM keyword_folders/i.test(q)) return [makeFolder(61, 'Paused Newborn', { newborn: true, metadata: { pause_newborn: true } })];
     return [];
   });

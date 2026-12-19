@@ -36,7 +36,7 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
         taxStudioSearch: '',
         taxStudioExpandedTrees: {},
         taxStudioSurfaceCounts: { all: 0, active_serp: 0, displaced_vault: 0, newborn: 0, related: 0 },
-        taxStudioTelemetry: { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, execution_mode: 'fleet', interactive_sync_limit: 5000, last_synced_at: null, last_updated_at: null },
+        taxStudioTelemetry: { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, execution_mode: 'fleet', last_synced_at: null, last_updated_at: null },
         taxStudioCapsules: [],
         taxStudioTreeRoots: [],
         taxStudioTopInterests: [],
@@ -400,7 +400,7 @@ ${getTaxonomyStudioInspectorClientMembers()},
           this.taxStudioTripletsTotal = 0;
           this.taxStudioZeroAnnotationCount = 0;
           this.taxStudioSurfaceCounts = { all: 0, active_serp: 0, displaced_vault: 0, newborn: 0, related: 0 };
-          this.taxStudioTelemetry = { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, execution_mode: 'fleet', interactive_sync_limit: 5000, last_synced_at: null, last_updated_at: null };
+          this.taxStudioTelemetry = { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, execution_mode: 'fleet', last_synced_at: null, last_updated_at: null };
           this.taxStudioLoaded = false;
           this.campTaxLoaded = false;
           this.kwTaxLoadedForKeywordId = null;

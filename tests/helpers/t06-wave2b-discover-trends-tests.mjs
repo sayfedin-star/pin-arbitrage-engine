@@ -165,19 +165,24 @@ export async function runNewbornPhase4A6SanitizerAndPromoteTests() {
   );
 
   // 2. Clusters read sanitizer (listNewbornKeywordClusters + getNewbornKeywordClusterById)
-  const clusterSql = createMockSql(() => [{
-    id: 44, workspace_id: 1, seed_keyword: 'boho lamp',
-    metadata: { image_url: 'javascript:alert(1)', idea_url: '//evil.example.com/x' },
-    idea_page: { idea_url: '&#106;avascript:alert(2)', image_url: validImg },
-    keywords: [
-      { keyword: 'boho lamp', idea_url: 'javascript:alert(3)', image_url: 'java&#x09;script:alert(4)' },
-      { keyword: 'rattan lamp', idea_url: '/ideas/rattan-lamp/987654/', image_url: validImg }
-    ],
-    discovered_accounts: [
-      { username: 'bad', profile_url: 'javascript:alert(5)', avatar_url: '&#106;avascript:alert(6)', website_url: 'data:text/html,x' },
-      { username: 'ok', profile_url: '/ok/', avatar_url: validImg, website_url: 'https://example.com' }
-    ]
-  }]);
+  const clusterSql = createMockSql((q) => {
+    if (/FROM newborn_cluster_keywords/i.test(q)) {
+      if (/COUNT\(\*\)/i.test(q) && !/OVER\s*\(/i.test(q)) return [{ total: 2, enriched_count: 0, failed_count: 0, predicted_count: 0 }];
+      return [
+        { keyword: 'boho lamp', idea_url: 'javascript:alert(3)', total_count: 2, metadata: { image_url: 'java&#x09;script:alert(4)' } },
+        { keyword: 'rattan lamp', idea_url: '/ideas/rattan-lamp/987654/', total_count: 2, metadata: { image_url: validImg } }
+      ];
+    }
+    return [{
+      id: 44, workspace_id: 1, seed_keyword: 'boho lamp',
+      metadata: { image_url: 'javascript:alert(1)', idea_url: '//evil.example.com/x' },
+      idea_page: { idea_url: '&#106;avascript:alert(2)', image_url: validImg },
+      discovered_accounts: [
+        { username: 'bad', profile_url: 'javascript:alert(5)', avatar_url: '&#106;avascript:alert(6)', website_url: 'data:text/html,x' },
+        { username: 'ok', profile_url: '/ok/', avatar_url: validImg, website_url: 'https://example.com' }
+      ]
+    }];
+  });
   const [listClusters, singleCluster] = [await listNewbornKeywordClusters(clusterSql, { workspaceId: 1 }), await getNewbornKeywordClusterById(clusterSql, 44, { workspaceId: 1 })];
   assert.equal(/javascript:|&#106;|evil\.example|data:text\/html/i.test(JSON.stringify([listClusters, singleCluster])), false);
   assert.deepEqual([singleCluster.idea_page.image_url, singleCluster.keywords[1].idea_url, singleCluster.discovered_accounts[1].avatar_url], [validImg, '/ideas/rattan-lamp/987654/', validImg]);

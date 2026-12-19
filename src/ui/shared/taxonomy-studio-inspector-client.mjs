@@ -314,7 +314,7 @@ export function getTaxonomyStudioInspectorClientMembers() {
         },
         taxStudioHeaderModeText() {
           const t = this.taxStudioTelemetry || {};
-          return (t.execution_mode === 'direct' ? 'Direct' : 'Fleet') + ' · cap ' + this._taxFmtNum(t.interactive_sync_limit || 5000);
+          return t.execution_mode === 'direct' ? 'Direct' : 'Fleet';
         },
         taxStudioSurfaceCntText(key) {
           return (key === 'related' && !this.taxStudioIncludeRelated) ? 'Off' : this._taxFmtNum((this.taxStudioSurfaceCounts || {})[key] ?? 0);

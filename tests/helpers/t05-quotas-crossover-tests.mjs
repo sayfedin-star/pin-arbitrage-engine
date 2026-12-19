@@ -223,7 +223,7 @@ export async function runSerpIgnoredTombstoneGuardTests() {
   const consolidateOut = await runKeywordFleetConsolidate({ sql: fleetSql, env: { MODE: 'folder_pin_partition', FOLDER_ID: '14' } });
   assert.deepEqual([consolidateOut.mode, consolidateOut.skipped], ['folder_pin_partition', false]);
   const kipFleetCalls = fleetSql.calls.filter((c) => c.sql.includes('keyword_ignored_pins'));
-  assert.equal(kipFleetCalls.length, 4, 'Folder consolidation must execute all 4 keyword_ignored_pins-guarded queries');
+  assert.equal(kipFleetCalls.length, 5, 'Folder consolidation must execute all 5 keyword_ignored_pins-guarded queries');
   for (const call of kipFleetCalls) {
     assert.ok(call.sql.includes('kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id'));
     assert.ok(call.values.includes(14));

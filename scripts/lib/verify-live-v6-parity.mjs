@@ -78,7 +78,7 @@ const ROOM_PARITY_SPECS = Object.freeze([
     room: 'keywords',
     headerKeys: ['keyword_count'],
     countPaths: ['total', 'pagination.total', 'keyword_count', 'item_count'],
-    arrayPaths: ['folder.items', 'keywords', 'items']
+    arrayPaths: ['keywords', 'items']
   },
   {
     room: 'crossover',

@@ -312,7 +312,8 @@ describe('79.4 Verified Domains (1 -> N), @amazon Law, 4-Tab Parity & Overview H
     assert.deepEqual(pinList.verified_domains, []);
 
     const multiSql = createMockSql((q) => {
-      if (q.includes('FROM target cp')) return [{ id: 91, username: 'multi_chef', website_url: 'https://chefblog1.com/', metadata: { domain_verified: true, claimed_domains: ['chefblog2.com'] }, _ws_has_full_sweep: true, _ws_is_watchlisted: true, _ws_watchlist_mode: 'full_sweep' }];
+      if (q.includes('FROM target cp')) return [{ id: 91, username: 'multi_chef', website_url: 'https://chefblog1.com/', metadata: { domain_verified: true, claimed_domains: ['leakedglobal.com'] }, _ws_has_full_sweep: true, _ws_is_watchlisted: true, _ws_watchlist_mode: 'full_sweep' }];
+      if (/cache_kind = 'ws_domain_owners'/i.test(q)) return [{ payload: { by_creator: { multi_chef: ['chefblog2.com'] } } }];
       if (q.includes('WITH base_direct_pins AS MATERIALIZED')) return [{ total_catalog_pins: 40, curator_pins: 12, official_urls_count: 15, ecosystem_unique_urls: 22, domains_json: [] }];
       return [];
     });

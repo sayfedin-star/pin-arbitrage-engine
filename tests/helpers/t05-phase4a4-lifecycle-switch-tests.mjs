@@ -213,7 +213,7 @@ export async function runPhase4A4Stage2ConsolidationTests() {
   assert.equal(sOut.skipped, false);
   const singleKwLookup = singleSql.calls.find((c) => /FROM tracked_keywords tk/i.test(c.sql));
   assert.ok(singleKwLookup && /workspace_keywords|keyword_folder_items/i.test(singleKwLookup.sql) && singleKwLookup.values.includes(2));
-  assert.equal(singleSql.calls.filter((c) => /keyword_ignored_pins/i.test(c.sql) && c.values.includes(2)).length, 4);
+  assert.equal(singleSql.calls.filter((c) => /keyword_ignored_pins/i.test(c.sql) && c.values.includes(2)).length, 5);
 
   // 3. Folder cluster skips when folder belongs to WS1 while WORKSPACE_ID='2'
   const foreignFolderSql = createMockSql((q) => (/FROM keyword_folders WHERE id =/i.test(q) ? [{ id: 14, name: 'WS1 Folder', description: '', workspace_id: 1 }] : []));

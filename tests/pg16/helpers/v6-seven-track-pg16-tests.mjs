@@ -164,6 +164,10 @@ async function testTrack4WatchlistBridgeActivityAndBulk(tx) {
     VALUES ('998877665511', 'wl_t3_pin', 'Gamma Pin', 'www.gamma-pins.com', 'www.gamma-pins.com', NOW() - INTERVAL '60 days');
   `;
   await tx`
+    INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, stage)
+    VALUES (${wsA.id}, '998877665511', 'discovered');
+  `;
+  await tx`
     INSERT INTO public.competitor_profiles (username, display_name, website_url, metadata)
     VALUES ('wl_wsb_leak', 'WSB Creator', 'https://wsb-only.com/', ${jsonbParam(tx, { domain_verified: true })});
   `;

@@ -356,8 +356,8 @@ test('Fix #3: Clean-Slate Zero-Cookie Trends popular-pins strictly uses term_ima
   for (const pin of result.popular_pins) {
     assert.equal(pin.pin_id, '', 'Collage entries must emit empty pin_id');
     assert.equal(pin.source, 'trends_collage');
-    assert.equal(pin.saves, 0);
-    assert.equal(pin.save_count, 0);
+    assert.equal(pin.saves, null);
+    assert.equal(pin.save_count, null);
     assert.ok(pin.image_url.startsWith('https://i.pinimg.com/736x/'), `Expected upgraded /736x/ URL, got ${pin.image_url}`);
     assert.equal(pin.link, 'https://www.pinterest.com/search/pins/?q=holiday%20appetizers');
     assert.equal(pin.link.includes('/pin/'), false, 'Must emit 0 /pin/:id links');

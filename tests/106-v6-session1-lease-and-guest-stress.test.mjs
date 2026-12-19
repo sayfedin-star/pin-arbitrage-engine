@@ -324,7 +324,7 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     assert.equal(res.resolvedPins.some((p) => ['111000000001', '111000000002', '111000000003'].includes(p.pin_id)), false);
     assert.equal(res.stats.tier2_ump_sig_resolved, 2);
     assert.equal(res.stats.tier3_pidgets_resolved, 2);
-    assert.equal(res.stats.pidgets_creators_queried, 25);
+    assert.equal(res.stats.pidgets_creators_queried, 28);
     assert.equal(pidgetsCreatorsCalled.filter((u) => u === 'creator_00').length, 1);
     assert.ok(maxConcurrentPidgets >= 1 && maxConcurrentPidgets <= 4, `Semaphore(4) violated: ${maxConcurrentPidgets}`);
 

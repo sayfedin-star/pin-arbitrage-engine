@@ -160,13 +160,26 @@ export function evaluateWorkspaceSettingsPayload(payload) {
   const maxBoardsPerKeyword = Number(settings?.extraction_targets?.boards?.max_boards_per_keyword ?? settings?.boards?.max_boards_per_keyword ?? NaN);
   const defaultSerpTopN = Number(settings?.default_serp_top_n ?? NaN);
   const serpTopNValid = Number.isInteger(defaultSerpTopN) && defaultSerpTopN >= 5 && defaultSerpTopN <= 50;
+  const hasRetiredKeys =
+    Object.prototype.hasOwnProperty.call(settings, 'taxonomy_daily_harvest_limit')
+    || Object.prototype.hasOwnProperty.call(settings, 'taxonomy_interactive_sync_limit')
+    || Boolean(settings?.extraction_targets?.boards && Object.prototype.hasOwnProperty.call(settings.extraction_targets.boards, 'max_boards'));
+  const guard = payload?.zone_a_guard && typeof payload.zone_a_guard === 'object' ? payload.zone_a_guard : null;
+  const guardValid = !guard || (
+    guard.parallel_mode === true
+    && !Object.prototype.hasOwnProperty.call(guard, 'daily_cap')
+    && !Object.prototype.hasOwnProperty.call(guard, 'lease_active')
+  );
   return {
     workspaceId: Number(payload?.workspace_id || 1),
     minRepins,
     maxBoardsPerKeyword,
     defaultSerpTopN,
     serpTopNValid,
-    pass: Boolean(payload?.success) && Number.isFinite(minRepins) && Number.isFinite(maxBoardsPerKeyword) && serpTopNValid
+    parallelMode: guard ? guard.parallel_mode === true : null,
+    hasRetiredKeys,
+    guardValid,
+    pass: Boolean(payload?.success) && Number.isFinite(minRepins) && Number.isFinite(maxBoardsPerKeyword) && serpTopNValid && !hasRetiredKeys && guardValid
   };
 }
 
@@ -280,10 +293,11 @@ export function evaluatePgReadOnlyPayload(rawPgRo) {
     const unencryptedCookies = Number(parsed?.unencrypted_cookies ?? -1);
     const anchorsDropped = parsed?.anchors_dropped === true;
     const ruleProfilesDropped = parsed?.rule_profiles_dropped !== false;
-    const pass = unencryptedCookies === 0 && anchorsDropped && ruleProfilesDropped;
+    const newbornClusterKeywordsPresent = parsed?.newborn_cluster_keywords_present !== false;
+    const pass = unencryptedCookies === 0 && anchorsDropped && ruleProfilesDropped && newbornClusterKeywordsPresent;
     return {
       pass,
-      reason: pass ? 'OK' : `unencrypted_cookies=${unencryptedCookies}, anchors_dropped=${String(parsed?.anchors_dropped)}, rule_profiles_dropped=${String(parsed?.rule_profiles_dropped)}`,
+      reason: pass ? 'OK' : `unencrypted_cookies=${unencryptedCookies}, anchors_dropped=${String(parsed?.anchors_dropped)}, rule_profiles_dropped=${String(parsed?.rule_profiles_dropped)}, newborn_cluster_keywords_present=${String(parsed?.newborn_cluster_keywords_present)}`,
       parsed
     };
   } catch {

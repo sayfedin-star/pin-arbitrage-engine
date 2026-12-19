@@ -26,40 +26,51 @@ import {
 export async function runPhase4A10ClustersStoreRawTests() {
   clearInterestVolumeCachesForTest();
   let storedCluster = null;
+  const storedKeywords = new Map();
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
     if (/FROM trends_cache/i.test(q)) return [];
     if (/INSERT INTO newborn_keyword_clusters/i.test(q)) {
       storedCluster = {
         id: 777,
-        workspace_id: Number(vals[11] || 1),
-        folder_id: vals[12] ?? null,
+        workspace_id: Number(vals[10] || 1),
+        folder_id: vals[11] ?? null,
         seed_keyword: vals[0],
         country: vals[1],
         l1_interest: vals[2],
         include_terms: unwrapJsonb(vals[3]),
         exclude_terms: unwrapJsonb(vals[4]),
         idea_page: unwrapJsonb(vals[5]),
-        keywords: unwrapJsonb(vals[6]),
-        discovered_accounts: unwrapJsonb(vals[7]),
-        keyword_count: Number(vals[8] || 0),
-        enriched_count: Number(vals[9] || 0),
+        discovered_accounts: unwrapJsonb(vals[6]),
+        keyword_count: Number(vals[7] || 0),
+        enriched_count: Number(vals[8] || 0),
         status: 'ready',
         last_run_id: null,
-        metadata: unwrapJsonb(vals[10]),
+        metadata: unwrapJsonb(vals[9]),
         created_at: new Date().toISOString()
       };
       return [{ id: 777, created_at: storedCluster.created_at }];
     }
-    if (/SELECT \* FROM newborn_keyword_clusters/i.test(q)) {
+    if (/INSERT INTO newborn_cluster_keywords/i.test(q)) {
+      const batch = vals.map(unwrapJsonb).find((v) => Array.isArray(v)) || [];
+      for (const row of batch) {
+        if (row?.normalized_keyword) storedKeywords.set(row.normalized_keyword, structuredClone(row));
+      }
+      return [];
+    }
+    if (/FROM newborn_cluster_keywords/i.test(q)) {
+      const rows = [...storedKeywords.values()].map((r) => ({ ...structuredClone(r), total_count: storedKeywords.size }));
+      if (/COUNT\(\*\)/i.test(q) && !/OVER\s*\(/i.test(q)) return [{ total: rows.length, enriched_count: rows.filter((r) => r.metadata?.volume_enriched).length, failed_count: 0, predicted_count: 0 }];
+      return rows;
+    }
+    if (/FROM newborn_keyword_clusters/i.test(q) && !/^\s*UPDATE\b/i.test(q)) {
       return storedCluster ? [structuredClone(storedCluster)] : [];
     }
     if (/UPDATE newborn_keyword_clusters/i.test(q)) {
       storedCluster.idea_page = unwrapJsonb(vals[0]);
-      storedCluster.keywords = unwrapJsonb(vals[1]);
-      storedCluster.keyword_count = Number(vals[2] || 0);
-      storedCluster.enriched_count = Number(vals[3] || 0);
-      storedCluster.metadata = unwrapJsonb(vals[4]);
+      storedCluster.keyword_count = Number(vals[1] || 0);
+      storedCluster.enriched_count = Number(vals[2] || 0);
+      storedCluster.metadata = unwrapJsonb(vals[3]);
       return [];
     }
     return [];
@@ -126,7 +137,7 @@ export async function runPhase4A10ClustersStoreRawTests() {
         method: 'POST',
         url: '/api/newborn/cluster/enrich',
         headers: WS_HEADERS(1),
-        payload: JSON.stringify({ cluster_id: 777, batch_limit: 5 })
+        payload: JSON.stringify({ cluster_id: 777, batch_limit: 5, execution_mode: 'direct' })
       });
       assert.equal(enrichRes.statusCode, 200, enrichRes.body);
       const get2Res = await app.inject({ method: 'GET', url: '/api/newborn/clusters/777', headers: WS_HEADERS(1) });

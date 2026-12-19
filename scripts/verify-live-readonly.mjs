@@ -81,7 +81,7 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
   // 1. Settings & Zone-A Cookie Vault
   const wsSettingsRes = await get('/api/workspaces/settings', { workspaceId: wid });
   const wsSettingsEval = evaluateWorkspaceSettingsPayload(wsSettingsRes.json);
-  addCheck(`${tag} GET /api/workspaces/settings (SSOT defaults, top_n [5,50] & isolation)`, wsSettingsRes.status === 200 && wsSettingsEval.pass && Number(wsSettingsRes.json?.workspace_id) === wid, `HTTP ${wsSettingsRes.status}, ws=${wsSettingsEval.workspaceId}, top_n=${wsSettingsEval.defaultSerpTopN}, min_repins=${wsSettingsEval.minRepins}, max_boards_per_keyword=${wsSettingsEval.maxBoardsPerKeyword}`);
+  addCheck(`${tag} GET /api/workspaces/settings (SSOT defaults, top_n [5,50] & isolation)`, wsSettingsRes.status === 200 && wsSettingsEval.pass && Number(wsSettingsRes.json?.workspace_id) === wid, `HTTP ${wsSettingsRes.status}, ws=${wsSettingsEval.workspaceId}, top_n=${wsSettingsEval.defaultSerpTopN}, min_repins=${wsSettingsEval.minRepins}, max_boards_per_keyword=${wsSettingsEval.maxBoardsPerKeyword}, parallel_mode=${wsSettingsEval.parallelMode ?? 'n/a'}`);
   const settingsPage = await get('/settings', { workspaceId: wid });
   const settingsBoot = evaluateSsrBootstrap({ html: settingsPage.text, route: '/settings', expectedWorkspaceId: wid });
   const settingsDom = evaluateBannedLegacyDomTokens(settingsPage.text);
@@ -197,7 +197,11 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
       }
     });
     addCheck(`${tag} Campaign Header vs Room Counts Parity (Folder ${targetFolderId})`, parityEval.pass, parityEval.detail);
+    const folderObj = folderDetailRes.json?.folder || {};
+    const folderContractOk = folderDetailRes.status === 200 && !Object.prototype.hasOwnProperty.call(folderObj, 'items')
+      && (folderObj.source_cluster_id == null || Number.isInteger(Number(folderObj.source_cluster_id)));
     const wireChecks = [
+      evaluateWirePayloadCap(folderDetailRes.bytes, { label: 'folderDetail' }),
       evaluateWirePayloadCap(cxRes.bytes, { label: 'crossover' }),
       evaluateWirePayloadCap(promotedAdsRes.bytes, { label: 'promotedAds' }),
       evaluateWirePayloadCap(folderCreatorsRes.bytes, { label: 'creators' }),
@@ -206,7 +210,7 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
       evaluateWirePayloadCap(candidatesRes.bytes, { label: 'candidates' }),
       evaluateWirePayloadCap(pinGraphSeedsRes.bytes, { label: 'pinGraphSeeds' })
     ];
-    addCheck(`${tag} Slimmed Room Wire Payloads < 65 KiB (Folder ${targetFolderId})`, wireChecks.every((w) => w.pass), wireChecks.map((w) => `${w.label}=${w.kib}`).join(', '));
+    addCheck(`${tag} Slimmed Room Wire Payloads < 65 KiB (Folder ${targetFolderId})`, folderContractOk && wireChecks.every((w) => w.pass), `${wireChecks.map((w) => `${w.label}=${w.kib}`).join(', ')}, noFolderItems=${!Object.prototype.hasOwnProperty.call(folderObj, 'items')}`);
   } else {
     candidatesRes = await get('/api/newborn/candidates?stage=discovered', { workspaceId: wid });
     const cands = Array.isArray(candidatesRes.json?.candidates) ? candidatesRes.json.candidates : null;

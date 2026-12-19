@@ -70,10 +70,10 @@ describe('48.1 Discovery-Only Domain Intelligence, Stale Rollup Pruning & URL No
       const { sqlText } = flattenSqlFrag(buildDomainAggregationCtes(opts));
       assert.equal(/\bcompetitor_board_pins\b/i.test(sqlText), false, `CTE (fId=${opts.fId}, refresh=${opts.forRollupRefresh}) must exclude competitor_board_pins`);
       assert.equal(/\bis_catalog_pin\b/i.test(sqlText), false, `P0-1: CTE (fId=${opts.fId}, kId=${opts.kId}) must never reference removed is_catalog_pin column`);
-      if (!opts.forRollupRefresh && opts.kId === null) {
-        assert.match(sqlText, /UNION ALL[\s\S]*0::int AS total_pins/i, 'Read CTE must UNION 0-pin explicit watchlisted/pinned domains');
+      if (opts.kId === null) {
+        assert.match(sqlText, /UNION ALL[\s\S]*0::int AS total_pins/i, 'Workspace/folder read & rollup refresh CTEs must UNION 0-pin explicit watchlisted/pinned domains');
       } else {
-        assert.equal(/0::int AS total_pins/i.test(sqlText), false, 'Rollup refresh & keyword-scoped CTE must NOT UNION 0-pin explicit rows');
+        assert.equal(/0::int AS total_pins/i.test(sqlText), false, 'Keyword-scoped CTE must NOT UNION 0-pin explicit rows');
       }
     }
 

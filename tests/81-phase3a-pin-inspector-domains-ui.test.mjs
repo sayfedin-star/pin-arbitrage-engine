@@ -422,7 +422,7 @@ describe('81.5 — 100% "Pidgets" Jargon Purge Across Owned UIs', () => {
     const domJs = getClientJsAsset('domains').code;
     const drawersHtml = getKeywordDrawersAndModalsHtml();
 
-    assert.ok(pinHtml.includes('title="Sync live metrics, annotations, and article saves in parallel"'), 'Left rail must use clean unified Sync Live Pin title');
+    assert.ok(pinHtml.includes(":title=\"dossier?.creative?.is_deleted ? 'Pin removed on Pinterest (404)' : 'Sync live metrics, annotations, and article saves in parallel'\""), 'Left rail must use clean unified Sync Live Pin title with 404 tooltip');
     assert.ok(pinHtml.includes('title="Hydrate visible related pins"'), 'Related pins must use clean hydration title');
     const purgeApp = makeRig('pin-details', "pinDetailApp('900000001234')", '/pin/900000001234').appInstance;
     assert.equal(purgeApp.triggerRefreshRepins, undefined, 'Legacy triggerRefreshRepins must be purged');

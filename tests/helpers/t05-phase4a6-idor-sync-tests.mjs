@@ -16,6 +16,7 @@ import { fetchLiveRelatedPinsPageOnePreview } from '../../src/modules/related-pi
 import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
 import { buildFolderCrossoverMatrix } from '../../src/modules/keywords/folders-crossover-builders.mjs';
 import { getFolder, pruneFolderPins } from '../../src/modules/keywords/folders-crud.mjs';
+import { listFolderKeywordsSlim } from '../../src/modules/keywords/folders-read.mjs';
 import { clearInterestVolumeCachesForTest } from '../../src/modules/keywords/trends-interest.mjs';
 import {
   fetchPinterestTrendsPopularPins,
@@ -201,9 +202,9 @@ export async function runPhase4A6WireUrlSweepTests() {
   const cp0 = crossoverOut.all_pins[0];
   assert.deepEqual([cp0.image_url, cp0.destination_url, cp0.visual_annotations[0].url, cp0.visual_annotations[0].link], ['', '', undefined, '/ideas/matcha/1/']);
 
-  // 4. folders-read (getFolder) & folders-pruning (pruneFolderPins dry-run)
+  // 4. folders-read (getFolder + listFolderKeywordsSlim) & folders-pruning (pruneFolderPins dry-run)
   const folderReadSql = createMockSql((q) => {
-    if (/top_pin_image/i.test(q)) return [{ folder_item_id: 1, folder_id: 10, keyword_id: 5, keyword: 'tea &amp; cake', top_pin_title: 'Top &amp; Tea', top_pin_image: evilProto }];
+    if (/FROM keyword_folder_items i/i.test(q)) return [{ id: 5, keyword: 'tea &amp; cake', pin_count: 3 }];
     if (/FROM keyword_folders/i.test(q)) return [{ id: 10, name: 'F1', workspace_id: 1, metadata: {} }];
     if (/WITH membership_union AS/i.test(q)) {
       return [{ keyword_id: 5, kw_ids: [5], pin_id: '900000000103', title: 'Prune &amp; Pin', image_url: xssCtrl, save_count: 0, repin_count: 0, daily_save_velocity: 0 }];
@@ -211,7 +212,9 @@ export async function runPhase4A6WireUrlSweepTests() {
     return [];
   });
   const folderDetail = await getFolder(folderReadSql, 10, { workspaceId: 1 });
-  assert.deepEqual([folderDetail.items[0].keyword, folderDetail.items[0].top_pin_title, folderDetail.items[0].top_pin_image], ['tea & cake', 'Top & Tea', '']);
+  assert.equal('items' in folderDetail, false, 'getFolder must omit folder.items per Decision 2A');
+  const slimKws = await listFolderKeywordsSlim(folderReadSql, 10, { workspaceId: 1 });
+  assert.deepEqual([slimKws[0].id, slimKws[0].keyword, slimKws[0].pin_count], [5, 'tea & cake', 3]);
   const pruneDry = await pruneFolderPins(folderReadSql, 10, {
     dry_run: true, scope: 'displaced', min_days_tracked: 3, max_daily_save_velocity: 0, min_pin_age_days: 30
   }, { workspaceId: 1 });

@@ -46,7 +46,7 @@ const clampRound = (v, fb, lo, hi) => Math.max(lo, Math.min(hi, Math.round(safeN
 const clampVal = (v, fb, lo, hi) => Math.max(lo, Math.min(hi, safeNum(v, fb) || fb));
 const pickRelatedSurface = (p) => (p.related !== undefined ? p.related : (p.related_pins !== undefined ? p.related_pins : p.related_pin_snowball));
 
-export function deepMergePlain(base, extra) {
+function deepMergePlain(base, extra) {
   if (!isPlainObj(extra)) return base;
   const out = {};
   if (isPlainObj(base)) {

@@ -176,7 +176,7 @@ describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extra
           return okJson({
             success: true, keyword_id: 55, surface: 'all', include_related: incRel,
             surface_counts: { all: incRel ? 15 : 10, organic_serp: 8, newborn: 2, related: incRel ? 5 : 0, creators: 0, promoted_ads: 0 },
-            telemetry: { total_pins: incRel ? 15 : 10, total_unique_slugs: 3, mapped_count: 2, due_count: 1, coverage_pct: 67, zero_annotation_pins_count: 1, execution_mode: 'fleet', interactive_sync_limit: 5000 },
+            telemetry: { total_pins: incRel ? 15 : 10, total_unique_slugs: 3, mapped_count: 2, due_count: 1, coverage_pct: 67, zero_annotation_pins_count: 1, execution_mode: 'fleet' },
             category_capsules: [
               { path: 'Food', name: 'Food', kind: 'branch', term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100, velocity_sum: 65 },
               { path: '__unmapped_emerging__', name: 'Unmapped & Emerging', kind: 'unmapped', term_count: 1, mapped_count: 0, coverage_pct: 0, pin_count: 1, share_pct: 33 }

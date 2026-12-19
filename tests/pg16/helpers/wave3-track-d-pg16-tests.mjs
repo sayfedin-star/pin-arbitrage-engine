@@ -295,7 +295,7 @@ export async function runWave3TrackDPg16Tests(sql) {
         env: { GITHUB_TOKEN: 'ghp_pg16_trackb_tok', GITHUB_REPOSITORY: 'owner/repo' }
       });
       assert.equal(intakeOut.folder_created, true);
-      assert.equal(intakeOut.source_cluster_id, clusterRow.id);
+      assert.equal(Number(intakeOut.source_cluster_id), Number(clusterRow.id));
       assert.equal(intakeOut.newborn_run?.status, 'waiting_for_serp');
       assert.equal(ghCalls.length, 1);
       assert.match(ghCalls[0], /keyword-intelligence-velocity\.yml/);

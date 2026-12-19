@@ -336,9 +336,7 @@ describe('77.5 Workspace ws_domain_owners 1->N Materialization, Shared-Host Reje
     assert.ok(samplePairs.some((p) => p.domain === 'sallysbakingaddiction.com' && p.owner_username === 'sallysbaking'));
 
     const claimSyncCall = refreshSql.calls.find((c) => c.sql.includes('UPDATE competitor_profiles cp'));
-    const claimRows = claimSyncCall.values.map(unwrapJsonParam).find((v) => Array.isArray(v) && v[0]?.username);
-    assert.equal(claimRows.some((r) => r.username === 'amazon'), false);
-    assert.deepEqual(claimRows.find((r) => r.username === 'sallysbaking').domains, ['sallysbakingaddiction.com', 'sallyscookies.com']);
+    assert.equal(claimSyncCall, undefined, 'Must NOT mutate global competitor_profiles.metadata.claimed_domains (workspace ws_domain_owners is sole SSOT)');
   });
 });
 

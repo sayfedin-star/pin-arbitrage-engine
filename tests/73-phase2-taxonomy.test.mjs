@@ -455,6 +455,6 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
     const bareCtx = vm.runInNewContext(`({ ${getTaxonomyStudioClientMembers({ context: 'keyword' })} })`, {});
     assert.equal(bareCtx.taxStudioNodeCovText({ term_count: 1200, mapped_count: 1199, coverage_pct: 100 }), '99.9% cov · 1,200 terms');
     assert.equal(bareCtx.taxStudioFormatPairMeta({ domain_count: 1200 }), '1,200 domains');
-    assert.deepEqual([bareCtx.taxStudioHeaderModeText(), bareCtx.taxStudioSurfaceCntText('all'), bareCtx.taxStudioCapCntText({ pin_count: 1500, share_pct: 50 }), bareCtx.taxStudioPagerText(), bareCtx.taxStudioFormatAvgSaves(2500)], ['Fleet · cap 5,000', '0', '1,500 · 50%', 'Page 1 / 1 · 0 rows', 'avg 2,500']);
+    assert.deepEqual([bareCtx.taxStudioHeaderModeText(), bareCtx.taxStudioSurfaceCntText('all'), bareCtx.taxStudioCapCntText({ pin_count: 1500, share_pct: 50 }), bareCtx.taxStudioPagerText(), bareCtx.taxStudioFormatAvgSaves(2500)], ['Fleet', '0', '1,500 · 50%', 'Page 1 / 1 · 0 rows', 'avg 2,500']);
   });
 });
