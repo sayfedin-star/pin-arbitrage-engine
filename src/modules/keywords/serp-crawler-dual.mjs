@@ -1,22 +1,162 @@
 /**
  * src/modules/keywords/serp-crawler-dual.mjs
  *
- * Extracted Dual-SERP Pass Execution & Payload Assembly Helpers (`< 240 LOC`)
- * keeping `serp-crawler.mjs` comfortably below `< 485 LOC`.
+ * Extracted Dual-SERP Pass Execution, Crawl Lease, Threshold & Payload Assembly Helpers
+ * (`<= 418 NL`, 0 SCCs) keeping `serp-crawler.mjs` comfortably below `<= 380 NL`.
  */
 
 import { parseJsonObject } from '../../utils.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   withWorkspaceAuthSessionLease,
   createWorkspacePinterestAuthHooks,
   recordWorkspaceAuthCooldown
 } from '../workspaces/auth-session-guard.mjs';
+import { isPgProgrammingError } from './trends-cache.mjs';
 import { fetchSerpSearchPages } from './serp-crawler-fetch.mjs';
 import {
   buildAuthSignatureDictionary,
   extractGuestOrganicCandidates,
   resolveGuestCandidatesWithMultiSignal
 } from './serp-guest-resolver.mjs';
+
+export function parseCrawlSerpArgs(optionsOrCookie = {}, maybeOptions = {}) {
+  let explicitCookie = undefined;
+  let options = {};
+  if (typeof optionsOrCookie === 'string') {
+    explicitCookie = optionsOrCookie;
+    options = (maybeOptions && typeof maybeOptions === 'object') ? { ...maybeOptions } : {};
+  } else if (optionsOrCookie && typeof optionsOrCookie === 'object') {
+    options = { ...optionsOrCookie };
+    if (options.cookie !== undefined) explicitCookie = options.cookie;
+    else if (options.pinterestCookie !== undefined) explicitCookie = options.pinterestCookie;
+  } else if (!optionsOrCookie && maybeOptions && typeof maybeOptions === 'object') {
+    options = { ...maybeOptions };
+    if (options.cookie !== undefined) explicitCookie = options.cookie;
+    else if (options.pinterestCookie !== undefined) explicitCookie = options.pinterestCookie;
+  }
+  return { explicitCookie, force: Boolean(options.force), options };
+}
+
+export async function loadKeywordCrawlContext(sql, { workspaceId, keywordId, explicitFolderId }) {
+  const [keywordRow] = await sql`
+    SELECT
+      tk.id, tk.keyword, tk.category,
+      tk.interest_id, tk.taxonomy_checked_at,
+      COALESCE(
+        (SELECT MAX(COALESCE(kfi.serp_top_n, kf.serp_top_n))
+         FROM keyword_folder_items kfi
+         JOIN keyword_folders kf ON kf.id = kfi.folder_id
+         WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${workspaceId}),
+        ws.default_serp_top_n,
+        25
+      )::int AS target_pin_count,
+      (SELECT kfi_n.folder_id
+       FROM keyword_folder_items kfi_n
+       JOIN keyword_folders kf_n ON kf_n.id = kfi_n.folder_id AND kf_n.workspace_id = kfi_n.workspace_id
+       WHERE kfi_n.keyword_id = tk.id
+         AND kfi_n.workspace_id = ${workspaceId}
+         AND kfi_n.is_active = TRUE
+         AND kf_n.newborn_crawl_enabled = TRUE
+         AND (${explicitFolderId}::int IS NULL OR kfi_n.folder_id = ${explicitFolderId}::int)
+       ORDER BY kfi_n.folder_id ASC
+       LIMIT 1) AS newborn_enabled_folder_id,
+      EXISTS (
+        SELECT 1
+        FROM keyword_folder_items kfi_any
+        WHERE kfi_any.keyword_id = tk.id AND kfi_any.workspace_id = ${workspaceId}
+      ) AS has_any_campaign_folder,
+      COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata,
+      wk.top_pin_id, wk.top_pin_title, wk.top_pin_image,
+      wk.last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, wk.first_tracked_at
+    FROM tracked_keywords tk
+    LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${workspaceId} AND wk.keyword_id = tk.id
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = ${workspaceId}
+    WHERE tk.id = ${keywordId};
+  `;
+  return keywordRow || null;
+}
+
+export async function acquireKeywordCrawlLease(sql, { workspaceId, keywordId, callerLeaseToken, effectiveToken }) {
+  const leaseQuery = callerLeaseToken
+    ? sql`
+        INSERT INTO workspace_keywords (workspace_id, keyword_id, crawl_lease_token, crawl_lease_until, updated_at)
+        VALUES (${workspaceId}, ${keywordId}, ${effectiveToken}::uuid, NOW() + INTERVAL '15 minutes', NOW())
+        ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+          crawl_lease_token = ${effectiveToken}::uuid,
+          crawl_lease_until = GREATEST(COALESCE(workspace_keywords.crawl_lease_until, NOW()), NOW() + INTERVAL '15 minutes'),
+          updated_at = NOW()
+        WHERE workspace_keywords.crawl_lease_token = ${effectiveToken}::uuid
+           OR workspace_keywords.crawl_lease_until IS NULL
+           OR workspace_keywords.crawl_lease_until < NOW()
+        RETURNING keyword_id AS id;
+      `
+    : sql`
+        INSERT INTO workspace_keywords (workspace_id, keyword_id, crawl_lease_token, crawl_lease_until, updated_at)
+        VALUES (${workspaceId}, ${keywordId}, ${effectiveToken}::uuid, NOW() + INTERVAL '90 seconds', NOW())
+        ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+          crawl_lease_token = ${effectiveToken}::uuid,
+          crawl_lease_until = NOW() + INTERVAL '90 seconds',
+          updated_at = NOW()
+        WHERE workspace_keywords.crawl_lease_until IS NULL
+           OR workspace_keywords.crawl_lease_until < NOW()
+           OR workspace_keywords.crawl_lease_token = ${effectiveToken}::uuid
+        RETURNING keyword_id AS id;
+      `;
+  const leaseResult = await leaseQuery;
+  return leaseResult.length > 0;
+}
+
+export async function renewKeywordCrawlLease(sql, { workspaceId, keywordId, callerLeaseToken, effectiveToken }) {
+  const extSeconds = callerLeaseToken ? 900 : 90;
+  try {
+    await sql`
+      UPDATE workspace_keywords
+      SET crawl_lease_until = NOW() + (${extSeconds} * INTERVAL '1 second'), updated_at = NOW()
+      WHERE workspace_id = ${workspaceId} AND keyword_id = ${keywordId} AND crawl_lease_token = ${effectiveToken}::uuid;
+    `;
+  } catch (err) {
+    if (isPgProgrammingError(err)) throw err;
+    console.warn(`[serp-crawler] Lease heartbeat renewal failed for ws=${workspaceId} kw=${keywordId}:`, redactSecrets(err?.message || String(err)));
+  }
+}
+
+export async function releaseKeywordCrawlLease(sql, { workspaceId, keywordId, effectiveToken }) {
+  await sql`
+    UPDATE workspace_keywords
+    SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
+    WHERE workspace_id = ${workspaceId} AND keyword_id = ${keywordId} AND crawl_lease_token = ${effectiveToken}::uuid;
+  `.catch((err) => {
+    console.warn(`[serp-crawler] Crawl lease release failed for ws=${workspaceId} kw=${keywordId}:`, redactSecrets(err?.message || String(err)));
+  });
+}
+
+export function computeDualSerpEvictionThresholds({
+  effectiveTarget = 25,
+  priorActiveCount = 0,
+  priorGuestCount = 0
+} = {}) {
+  const safeTarget = Math.max(1, Math.round(Number(effectiveTarget) || 25));
+  const safePriorAuth = Math.max(0, Math.round(Number(priorActiveCount) || 0));
+  const safePriorGuest = Math.max(0, Math.round(Number(priorGuestCount) || 0));
+
+  const expectedCount = safePriorAuth > 0 ? Math.min(safeTarget, safePriorAuth) : safeTarget;
+  const minRequiredForEviction = safePriorAuth === 0
+    ? Math.min(5, safeTarget)
+    : Math.min(Math.max(5, Math.floor(expectedCount * 0.70)), Math.max(5, expectedCount));
+
+  const expectedGuestCount = safePriorGuest > 0 ? Math.min(safeTarget, safePriorGuest) : safeTarget;
+  const guestMinRequiredForEviction = safePriorGuest === 0
+    ? Math.min(5, safeTarget)
+    : Math.min(Math.max(5, Math.floor(expectedGuestCount * 0.70)), Math.max(5, expectedGuestCount));
+
+  return {
+    expectedCount,
+    minRequiredForEviction,
+    expectedGuestCount,
+    guestMinRequiredForEviction
+  };
+}
 
 export function mergeSearchGuides(authGuides = [], guestGuides = []) {
   const byTerm = new Map();
@@ -260,7 +400,7 @@ export function buildDualSerpMetadataAndStatus({
   const lastAuthCrawledAtVal = (authPassSucceeded && !isSuspectedIncompleteCrawl) ? nowIso : null;
   const lastGuestCrawledAtVal = (guestPassSucceeded && !guestIncomplete) ? nowIso : null;
   const crawlStatus = anyCleanPass
-    ? ((authPassAttempted && !authPassSucceeded) || isSuspectedIncompleteCrawl || (runGuestPass && !guestPassSucceeded) ? 'partial' : 'ok')
+    ? ((authPassAttempted && !authPassSucceeded) || isSuspectedIncompleteCrawl || (runGuestPass && (!guestPassSucceeded || guestIncomplete)) ? 'partial' : 'ok')
     : 'partial';
 
   return {

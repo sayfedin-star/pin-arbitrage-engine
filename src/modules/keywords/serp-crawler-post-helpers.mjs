@@ -6,7 +6,92 @@
  */
 
 import { extractImageSignature } from '../../domain/normalizers.mjs';
+import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+
+export function deduplicateAuthSerpPayload(hubSerpPayload = []) {
+  const dedupAuthPayload = [];
+  const seenPids = new Set();
+  const seenAuthRanks = new Set();
+  for (const r of (Array.isArray(hubSerpPayload) ? hubSerpPayload : [])) {
+    if (isPinTombstoned(r)) continue;
+    const pid = String(r?.pin_id || '').trim();
+    const aRank = Number(r?.rank_position);
+    if (!pid || !Number.isInteger(aRank) || aRank < 1) continue;
+    if (seenPids.has(pid) || seenAuthRanks.has(aRank)) continue;
+    seenPids.add(pid);
+    seenAuthRanks.add(aRank);
+    const prevRank = Number(r?.prev_rank_position);
+    dedupAuthPayload.push({
+      pin_id: pid,
+      rank_position: aRank,
+      prev_rank_position: Number.isInteger(prevRank) && prevRank >= 1 ? prevRank : aRank,
+      crawled_at: r?.crawled_at || null
+    });
+  }
+  dedupAuthPayload.sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+  return dedupAuthPayload;
+}
+
+/**
+ * Shared Guest Dual-SERP deduplicator used by BOTH `persistGuestSerpAndUnresolvedTx`
+ * and `buildDailyHistoryRows`: processes `resolvedGuestPins` first (claiming `pin_id`,
+ * `guest_rank_position`, and `image_signature`) so resolved `pin_id` strictly wins over
+ * unresolved `image_signature` across both tables.
+ */
+export function deduplicateGuestSerpPins({ resolvedGuestPins = [], unresolvedGuestPins = [] } = {}) {
+  const dedupResolved = [];
+  const dedupUnresolved = [];
+  const seenPids = new Set();
+  const seenGuestRanks = new Set();
+  const resolvedSigs = new Set();
+  const seenSigs = new Set();
+
+  for (const p of (Array.isArray(resolvedGuestPins) ? resolvedGuestPins : [])) {
+    if (isPinTombstoned(p)) continue;
+    const pid = String(p?.pin_id || '').trim();
+    const gRank = Number(p?.guest_rank_position);
+    if (!pid || !Number.isInteger(gRank) || gRank < 1) continue;
+    if (seenPids.has(pid) || seenGuestRanks.has(gRank)) continue;
+    seenPids.add(pid);
+    seenGuestRanks.add(gRank);
+    const sig = extractImageSignature(p) || extractImageSignature(p?.raw_item) || null;
+    if (sig && IMAGE_SIG_RE.test(sig)) resolvedSigs.add(sig);
+    dedupResolved.push({ pin_id: pid, guest_rank_position: gRank, image_signature: sig });
+  }
+
+  for (const u of (Array.isArray(unresolvedGuestPins) ? unresolvedGuestPins : [])) {
+    const rawSig = String(u?.image_signature || extractImageSignature(u) || '').trim().toLowerCase();
+    const gRank = Number(u?.guest_rank_position);
+    if (!IMAGE_SIG_RE.test(rawSig) || !Number.isInteger(gRank) || gRank < 1) continue;
+    if (resolvedSigs.has(rawSig) || seenSigs.has(rawSig) || seenGuestRanks.has(gRank)) continue;
+    seenSigs.add(rawSig);
+    seenGuestRanks.add(gRank);
+    dedupUnresolved.push({
+      image_signature: rawSig,
+      guest_rank_position: gRank,
+      title: u.title || null,
+      domain: u.domain || null,
+      clean_domain: u.clean_domain || null,
+      destination_url: u.destination_url || null,
+      image_url: u.image_url || null,
+      creator_username: u.creator_username || null,
+      board_name: u.board_name || null,
+      save_count: u.save_count ?? null,
+      repin_count: u.repin_count ?? null,
+      dominant_color: u.dominant_color || '#888888'
+    });
+  }
+
+  dedupResolved.sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+  dedupUnresolved.sort((a, b) => a.image_signature.localeCompare(b.image_signature));
+  return {
+    dedupResolved,
+    dedupUnresolved,
+    resolvedSigs: Array.from(resolvedSigs).sort(),
+    totalLiveGuestObserved: dedupResolved.length + dedupUnresolved.length
+  };
+}
 
 export function partitionSerpCrawlPayload({
   preparedPins = [],
@@ -56,37 +141,30 @@ export function buildPinsToIngestBatch({
   livePreparedPins = [],
   liveGuestIngestPins = [],
   liveResolvedGuestPins = [],
-  droppedOutList = [],
   immediateMap = new Map(),
   globalSavesMap = new Map(),
   authPassRan = false,
   guestPassRan = false,
-  isSuspectedIncompleteCrawl = false,
   skipTopEnrich = false
 } = {}) {
   const resolvedGuestIdSet = new Set(
     liveResolvedGuestPins.map((gp) => String(gp?.pin_id || '').trim()).filter(Boolean)
   );
   const pinsToIngestById = new Map();
-  if (authPassRan && !isSuspectedIncompleteCrawl && (livePreparedPins.length > 0 || droppedOutList.length > 0)) {
+  if (livePreparedPins.length > 0 && (authPassRan || (guestPassRan && resolvedGuestIdSet.size > 0))) {
     for (const p of livePreparedPins) {
-      const pid = String(p.pin_id || '');
+      const pid = String(p?.pin_id || '').trim();
       if (!pid) continue;
+      const neededForGuest = guestPassRan && resolvedGuestIdSet.has(pid);
+      if (!authPassRan && !neededForGuest) continue;
       const isExistingPin = immediateMap.has(pid) || globalSavesMap.has(pid);
-      if (skipTopEnrich && isExistingPin && !p.was_live_scraped && !p.metadata?.is_deep_hydrated) continue;
-      pinsToIngestById.set(pid, { ...p, keyword_id: kid, is_displaced: false });
-    }
-  } else if (guestPassRan && resolvedGuestIdSet.size > 0 && livePreparedPins.length > 0) {
-    // Incomplete/skipped Auth write safety: still guarantee UMP existence for Tier-1 resolved Guest pins
-    for (const p of livePreparedPins) {
-      const pid = String(p.pin_id || '');
-      if (!pid || !resolvedGuestIdSet.has(pid)) continue;
+      if (!neededForGuest && skipTopEnrich && isExistingPin && !p.was_live_scraped && !p.metadata?.is_deep_hydrated) continue;
       pinsToIngestById.set(pid, { ...p, keyword_id: kid, is_displaced: false });
     }
   }
   if (guestPassRan && liveGuestIngestPins.length > 0) {
     for (const gp of liveGuestIngestPins) {
-      const pid = String(gp?.pin_id || '');
+      const pid = String(gp?.pin_id || '').trim();
       if (!pid || pinsToIngestById.has(pid)) continue;
       pinsToIngestById.set(pid, { ...gp, keyword_id: kid, is_displaced: false });
     }
@@ -97,47 +175,67 @@ export function buildPinsToIngestBatch({
 export function buildDailyHistoryRows({
   effectiveWorkspaceId,
   kid,
+  canCommitAuthSerp = undefined,
+  canCommitGuestSerp = undefined,
   authPassRan = false,
   guestPassRan = false,
   isSuspectedIncompleteCrawl = false,
+  guestIncomplete = false,
   livePreparedPins = [],
+  dedupAuthPayload = null,
   liveResolvedGuestPins = [],
   unresolvedGuestPins = []
 } = {}) {
+  const emitAuth = canCommitAuthSerp !== undefined
+    ? Boolean(canCommitAuthSerp)
+    : Boolean(authPassRan && !isSuspectedIncompleteCrawl);
+  const emitGuest = canCommitGuestSerp !== undefined
+    ? Boolean(canCommitGuestSerp)
+    : Boolean(guestPassRan && !guestIncomplete);
+
   const dailyHistoryByKey = new Map();
-  if (authPassRan && !isSuspectedIncompleteCrawl) {
-    for (const p of livePreparedPins) {
+  if (emitAuth) {
+    const preparedById = new Map();
+    for (const p of (Array.isArray(livePreparedPins) ? livePreparedPins : [])) {
       const pid = String(p?.pin_id || '').trim();
-      const aRank = Number(p?.rank_position);
+      if (pid && !preparedById.has(pid)) preparedById.set(pid, p);
+    }
+    const authRows = Array.isArray(dedupAuthPayload)
+      ? dedupAuthPayload
+      : deduplicateAuthSerpPayload(livePreparedPins);
+    for (const r of authRows) {
+      const pid = String(r?.pin_id || '').trim();
+      const aRank = Number(r?.rank_position);
       if (!pid || !Number.isInteger(aRank) || aRank < 1) continue;
+      const srcPin = preparedById.get(pid) || r;
       dailyHistoryByKey.set(pid, {
         workspace_id: effectiveWorkspaceId, keyword_id: kid, pin_id: pid,
-        image_signature: extractImageSignature(p), auth_rank: aRank, guest_rank: null
+        image_signature: extractImageSignature(srcPin), auth_rank: aRank, guest_rank: null
       });
     }
   }
-  if (guestPassRan) {
-    for (const gp of liveResolvedGuestPins) {
-      const pid = String(gp?.pin_id || '').trim();
-      const gRank = Number(gp?.guest_rank_position);
-      if (!pid || !Number.isInteger(gRank) || gRank < 1) continue;
-      const existing = dailyHistoryByKey.get(pid);
-      if (existing) existing.guest_rank = existing.guest_rank == null ? gRank : Math.min(existing.guest_rank, gRank);
-      else dailyHistoryByKey.set(pid, {
-        workspace_id: effectiveWorkspaceId, keyword_id: kid, pin_id: pid,
-        image_signature: extractImageSignature(gp), auth_rank: null, guest_rank: gRank
-      });
+  if (emitGuest) {
+    const { dedupResolved, dedupUnresolved } = deduplicateGuestSerpPins({
+      resolvedGuestPins: liveResolvedGuestPins,
+      unresolvedGuestPins
+    });
+    for (const gp of dedupResolved) {
+      const existing = dailyHistoryByKey.get(gp.pin_id);
+      if (existing) {
+        existing.guest_rank = existing.guest_rank == null ? gp.guest_rank_position : Math.min(existing.guest_rank, gp.guest_rank_position);
+        existing.image_signature = existing.image_signature || gp.image_signature || null;
+      } else {
+        dailyHistoryByKey.set(gp.pin_id, {
+          workspace_id: effectiveWorkspaceId, keyword_id: kid, pin_id: gp.pin_id,
+          image_signature: gp.image_signature || null, auth_rank: null, guest_rank: gp.guest_rank_position
+        });
+      }
     }
-    for (const ug of unresolvedGuestPins) {
-      const sig = String(ug?.image_signature || '').trim().toLowerCase();
-      const gRank = Number(ug?.guest_rank_position);
-      if (!/^[0-9a-f]{32}$/.test(sig) || !Number.isInteger(gRank) || gRank < 1) continue;
-      const key = `sig:${sig}`;
-      const existing = dailyHistoryByKey.get(key);
-      if (existing) existing.guest_rank = Math.min(existing.guest_rank, gRank);
-      else dailyHistoryByKey.set(key, {
+    for (const ug of dedupUnresolved) {
+      const key = `sig:${ug.image_signature}`;
+      dailyHistoryByKey.set(key, {
         workspace_id: effectiveWorkspaceId, keyword_id: kid, pin_id: null,
-        image_signature: sig, auth_rank: null, guest_rank: gRank
+        image_signature: ug.image_signature, auth_rank: null, guest_rank: ug.guest_rank_position
       });
     }
   }

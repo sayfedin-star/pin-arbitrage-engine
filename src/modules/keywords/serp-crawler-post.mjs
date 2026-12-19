@@ -20,6 +20,8 @@ import { persistSerpPromotedPinsTx } from './serp-promoted-store.mjs';
 import { stageSerpNewbornDualCapture } from './serp-newborn-capture.mjs';
 import {
   partitionSerpCrawlPayload,
+  deduplicateAuthSerpPayload,
+  deduplicateGuestSerpPins,
   buildPinsToIngestBatch,
   buildDailyHistoryRows,
   buildNewbornAndCreatorPayloads,
@@ -43,20 +45,19 @@ export async function persistSerpTransaction(sql, {
   folderId = null,
   keywordRow,
   preparedPins = [],
-  droppedOutList = [],
   preparedGuides = [],
   capsuleMode = 'smart_compound',
   hubSerpPayload = [],
   immediateMap = new Map(),
   globalSavesMap = new Map(),
   isSuspectedIncompleteCrawl = false,
-  minRequiredForEviction = 5,
+  minRequiredForEviction = 1,
   expectedCount = 25,
   priorActiveCount = 0,
   authPassRan = false,
   guestPassRan = false,
   guestIncomplete = false,
-  guestMinRequiredForEviction = 5,
+  guestMinRequiredForEviction = 1,
   resolvedGuestPins = [],
   unresolvedGuestPins = [],
   guestIngestPins = [],
@@ -93,17 +94,27 @@ export async function persistSerpTransaction(sql, {
     effectiveTopPin
   } = partitionSerpCrawlPayload({ preparedPins, guestIngestPins, resolvedGuestPins, hubSerpPayload, topPin });
 
+  const dedupAuthPayload = deduplicateAuthSerpPayload(liveHubSerpPayload);
+  const { totalLiveGuestObserved } = deduplicateGuestSerpPins({
+    resolvedGuestPins: liveResolvedGuestPins,
+    unresolvedGuestPins
+  });
+  const canCommitAuthSerp = Boolean(
+    authPassRan && !isSuspectedIncompleteCrawl && dedupAuthPayload.length >= minRequiredForEviction
+  );
+  const canCommitGuestSerp = Boolean(
+    guestPassRan && !guestIncomplete && totalLiveGuestObserved >= guestMinRequiredForEviction
+  );
+
   const pinsToIngest = buildPinsToIngestBatch({
     kid,
     livePreparedPins,
     liveGuestIngestPins,
     liveResolvedGuestPins,
-    droppedOutList,
     immediateMap,
     globalSavesMap,
     authPassRan,
     guestPassRan,
-    isSuspectedIncompleteCrawl,
     skipTopEnrich
   });
   if (pinsToIngest.length > 0) {
@@ -120,7 +131,8 @@ export async function persistSerpTransaction(sql, {
     }));
   }
 
-  if (authPassRan && liveHubSerpPayload.length > 0 && !isSuspectedIncompleteCrawl) {
+  if (canCommitAuthSerp) {
+    const activeAuthPinIds = dedupAuthPayload.map((p) => p.pin_id);
     txBatch.push((db) => db`
       INSERT INTO keyword_serp_positions (
         workspace_id, keyword_id, pin_id, rank_position, prev_rank_position,
@@ -131,7 +143,7 @@ export async function persistSerpTransaction(sql, {
         ${effectiveWorkspaceId}, ${kid}, u.pin_id, u.rank_position, u.prev_rank_position,
         u.rank_position, COALESCE(u.crawled_at::timestamptz, NOW()),
         FALSE, u.rank_position, COALESCE(u.crawled_at::timestamptz, NOW()), u.crawled_at::timestamptz, NOW()
-      FROM jsonb_to_recordset(${jsonbParam(db, liveHubSerpPayload)}) AS u(
+      FROM jsonb_to_recordset(${jsonbParam(db, dedupAuthPayload)}) AS u(
         pin_id text, rank_position int, prev_rank_position int, crawled_at text
       )
       WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = u.pin_id AND ${liveMasterPinPredicateSql(db, 'ump')})
@@ -170,60 +182,59 @@ export async function persistSerpTransaction(sql, {
         updated_at = NOW();
     `);
 
-    const pinIds = livePreparedPins.map((p) => p.pin_id);
-    if (pinIds.length >= minRequiredForEviction) {
-      txBatch.push((db) => db`
-        WITH active_top10_stats AS (
-          SELECT
-            COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ump.save_count), 500)::numeric AS median_saves,
-            COUNT(*) FILTER (WHERE ump.is_linkless = TRUE OR ump.clean_domain IS NULL)::int AS domainless_top10
-          FROM keyword_serp_positions ksp
-          JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-          WHERE ksp.workspace_id = ${effectiveWorkspaceId}
-            AND ksp.keyword_id = ${kid}
-            AND ksp.is_displaced = FALSE
-            AND (ksp.rank_position <= 10 OR ksp.guest_rank_position <= 10)
-        )
-        UPDATE keyword_serp_positions SET
-          is_displaced = (keyword_serp_positions.guest_rank_position IS NULL),
-          last_known_rank = COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank),
-          rank_position = NULL,
-          displaced_date = CASE
-            WHEN keyword_serp_positions.guest_rank_position IS NULL
-            THEN COALESCE(keyword_serp_positions.displaced_date, NOW())
-            ELSE NULL
-          END,
-          vacuum_opportunity_score = CASE
-            WHEN keyword_serp_positions.guest_rank_position IS NULL THEN (
-              SELECT
-                LEAST(100, GREATEST(10, ROUND(
-                  (55.0 * EXP(-0.045 * GREATEST(0, COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank, keyword_serp_positions.last_known_guest_rank, 30) - 1)))
-                  + LEAST(25, ast.domainless_top10 * 8)
-                  + LEAST(20, ROUND(15.0 * (COALESCE(ump.save_count, 0)::numeric / GREATEST(100, ast.median_saves))))
-                )))::double precision
-              FROM active_top10_stats ast
-              LEFT JOIN universal_master_pins ump ON ump.pin_id = keyword_serp_positions.pin_id
-            )
-            ELSE keyword_serp_positions.vacuum_opportunity_score
-          END,
-          updated_at = NOW()
-        WHERE workspace_id = ${effectiveWorkspaceId}
-          AND keyword_id = ${kid}
-          AND rank_position IS NOT NULL
-          AND NOT (pin_id = ANY(${pinIds}))
-          AND NOT EXISTS (
+    txBatch.push((db) => db`
+      WITH active_top10_stats AS (
+        SELECT
+          COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ump.save_count), 500)::numeric AS median_saves,
+          COUNT(*) FILTER (WHERE ump.is_linkless = TRUE OR ump.clean_domain IS NULL)::int AS domainless_top10
+        FROM keyword_serp_positions ksp
+        JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+        WHERE ksp.workspace_id = ${effectiveWorkspaceId}
+          AND ksp.keyword_id = ${kid}
+          AND ksp.is_displaced = FALSE
+          AND (ksp.rank_position <= 10 OR ksp.guest_rank_position <= 10)
+      )
+      UPDATE keyword_serp_positions SET
+        is_displaced = (keyword_serp_positions.guest_rank_position IS NULL),
+        last_known_rank = COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank),
+        rank_position = NULL,
+        displaced_date = CASE
+          WHEN keyword_serp_positions.guest_rank_position IS NULL
+          THEN COALESCE(keyword_serp_positions.displaced_date, NOW())
+          ELSE NULL
+        END,
+        vacuum_opportunity_score = CASE
+          WHEN keyword_serp_positions.guest_rank_position IS NULL THEN (
+            SELECT
+              LEAST(100, GREATEST(10, ROUND(
+                (55.0 * EXP(-0.045 * GREATEST(0, COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank, keyword_serp_positions.last_known_guest_rank, 30) - 1)))
+                + LEAST(25, ast.domainless_top10 * 8)
+                + LEAST(20, ROUND(15.0 * (COALESCE(ump.save_count, 0)::numeric / GREATEST(100, ast.median_saves))))
+              )))::double precision
+            FROM active_top10_stats ast
+            LEFT JOIN universal_master_pins ump ON ump.pin_id = keyword_serp_positions.pin_id
+          )
+          ELSE keyword_serp_positions.vacuum_opportunity_score
+        END,
+        updated_at = NOW()
+      WHERE workspace_id = ${effectiveWorkspaceId}
+        AND keyword_id = ${kid}
+        AND rank_position IS NOT NULL
+        AND (
+          NOT (pin_id = ANY(${activeAuthPinIds}::text[]))
+          OR EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${effectiveWorkspaceId}
               AND kip.keyword_id = ${kid}
               AND kip.pin_id = keyword_serp_positions.pin_id
-          );
-      `);
-    } else if (pinIds.length > 0) {
-      console.warn(`[SERP Guard] Auth crawl returned only ${pinIds.length} pins for ${redactKeyword(keywordRow.keyword, { id: kid })} (Dynamic Threshold: ${minRequiredForEviction}, Expected: ${expectedCount}, Prior Active: ${priorActiveCount}). Auth displacement skipped.`);
-    }
+          )
+        );
+    `);
+  } else if (authPassRan && dedupAuthPayload.length > 0) {
+    console.warn(`[SERP Guard] Auth crawl returned only ${dedupAuthPayload.length} pins for ${redactKeyword(keywordRow.keyword, { id: kid })} (Dynamic Threshold: ${minRequiredForEviction}, Expected: ${expectedCount}, Prior Active: ${priorActiveCount}). Auth SERP commit skipped.`);
   }
 
-  if (guestPassRan) {
+  if (canCommitGuestSerp) {
     txBatch.push((db) => persistGuestSerpAndUnresolvedTx(db, {
       workspaceId: effectiveWorkspaceId,
       keywordId: kid,
@@ -237,10 +248,10 @@ export async function persistSerpTransaction(sql, {
   const dailyHistoryRows = buildDailyHistoryRows({
     effectiveWorkspaceId,
     kid,
-    authPassRan,
-    guestPassRan,
-    isSuspectedIncompleteCrawl,
+    canCommitAuthSerp,
+    canCommitGuestSerp,
     livePreparedPins,
+    dedupAuthPayload,
     liveResolvedGuestPins,
     unresolvedGuestPins
   });
@@ -282,7 +293,7 @@ export async function persistSerpTransaction(sql, {
         authPromoted,
         guestPromoted,
         signatureToPinId,
-        deactivateUnseen: (!isSuspectedIncompleteCrawl || !authPassRan) && (!guestIncomplete || !guestPassRan)
+        deactivateUnseen: (!authPassRan || canCommitAuthSerp) && (!guestPassRan || canCommitGuestSerp)
       });
       promotedPersistedCount = Number(adRes?.persisted_count || 0);
     });
@@ -306,7 +317,7 @@ export async function persistSerpTransaction(sql, {
     livePreparedPins,
     liveGuestIngestPins
   });
-  if (newbornCaptureEnabled && newbornCandidatePool.length > 0 && (!isSuspectedIncompleteCrawl || guestPassRan)) {
+  if (newbornCaptureEnabled && newbornCandidatePool.length > 0 && (canCommitAuthSerp || canCommitGuestSerp)) {
     txBatch.push(async (db) => {
       const res = await stageSerpNewbornDualCapture(db, {
         workspaceId: effectiveWorkspaceId,
@@ -320,7 +331,7 @@ export async function persistSerpTransaction(sql, {
     });
   }
 
-  if (newbornCandidatePool.length > 0 && (!isSuspectedIncompleteCrawl || guestPassRan) && creatorItems.length > 0) {
+  if (newbornCandidatePool.length > 0 && (canCommitAuthSerp || canCommitGuestSerp) && creatorItems.length > 0) {
     txBatch.push(async (db) => {
       const enrolled = await autoEnrollCreatorTrackedPinsBatch(db, {
         workspaceId: effectiveWorkspaceId,
@@ -334,9 +345,9 @@ export async function persistSerpTransaction(sql, {
 
   txBatch.push((db) => db`
     UPDATE workspace_keywords SET
-      top_pin_id = ${effectiveTopPin && !isSuspectedIncompleteCrawl ? effectiveTopPin.pinId : (keywordRow.top_pin_id ?? null)},
-      top_pin_title = ${effectiveTopPin && !isSuspectedIncompleteCrawl ? effectiveTopPin.title : (keywordRow.top_pin_title ?? null)},
-      top_pin_image = ${effectiveTopPin && !isSuspectedIncompleteCrawl ? effectiveTopPin.imageUrl : (keywordRow.top_pin_image ?? null)},
+      top_pin_id = ${effectiveTopPin && (canCommitAuthSerp || canCommitGuestSerp) ? effectiveTopPin.pinId : (keywordRow.top_pin_id ?? null)},
+      top_pin_title = ${effectiveTopPin && (canCommitAuthSerp || canCommitGuestSerp) ? effectiveTopPin.title : (keywordRow.top_pin_title ?? null)},
+      top_pin_image = ${effectiveTopPin && (canCommitAuthSerp || canCommitGuestSerp) ? effectiveTopPin.imageUrl : (keywordRow.top_pin_image ?? null)},
       last_crawled_at = COALESCE(${lastCrawledAtVal}::timestamptz, last_crawled_at),
       last_auth_crawled_at = COALESCE(${lastAuthCrawledAtVal}::timestamptz, last_auth_crawled_at),
       last_guest_crawled_at = COALESCE(${lastGuestCrawledAtVal}::timestamptz, last_guest_crawled_at),
