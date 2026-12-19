@@ -11,7 +11,7 @@ import net from 'node:net';
 
 const ALLOWED_TEST_FS_PROMISES_IMPORTS = new Set(['mkdtemp', 'writeFile', 'rm']);
 const FORBIDDEN_TEST_FS_IDENTIFIERS = new Set(['readFileSync', 'readFile', 'createReadStream', 'openSync']);
-const FORBIDDEN_TEST_FS_MODULES = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises']);
+const FORBIDDEN_TEST_FS_MODULES = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises', 'module', 'node:module']);
 const FORBIDDEN_TEST_DYNAMIC_IMPORT_MODULES = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises', 'module', 'node:module']);
 const GLOBAL_ROOT_IDENTIFIERS = new Set(['globalThis', 'global', 'self']);
 const FORBIDDEN_PROCESS_BINDING_FNS = new Set(['binding', '_linkedBinding']);
@@ -195,7 +195,7 @@ export function inspectTestFileAstHygiene(ast, code, { isMockHarness = false } =
       return true;
     }
     if (n.type === 'CallExpression' && n.callee?.type === 'MemberExpression' && getMemberPropertyName(n.callee, stringVars) === 'bind') {
-      return isBuiltinModuleRef(n.callee.object) || isCreateRequireRef(n.callee.object) ||
+      return isBuiltinModuleRef(n.callee.object) || isCreateRequireRef(n.callee.object) || isCreateRequireCall(n.callee.object) ||
         (unwrapNode(n.callee.object)?.type === 'Identifier' && requireBindings.has(unwrapNode(n.callee.object).name));
     }
     return false;
@@ -292,6 +292,7 @@ export function inspectTestFileAstHygiene(ast, code, { isMockHarness = false } =
         const isDirectBinding = callee?.type === 'MemberExpression' && FORBIDDEN_PROCESS_BINDING_FNS.has(getMemberPropertyName(callee, stringVars)) && isProcessObject(callee.object);
         if (
           isCreateRequireCall(node) ||
+          isCreateRequireCall(callee) ||
           (callee?.type === 'Identifier' && requireBindings.has(callee.name)) ||
           isBuiltinModuleRef(callee)
         ) {
@@ -299,12 +300,12 @@ export function inspectTestFileAstHygiene(ast, code, { isMockHarness = false } =
         } else if (callee?.type === 'MemberExpression') {
           const prop = getMemberPropertyName(callee, stringVars);
           const fnObj = unwrapNode(callee.object);
-          if ((prop === 'call' || prop === 'apply') && (isBuiltinModuleRef(fnObj) || isCreateRequireRef(fnObj) || (fnObj?.type === 'Identifier' && requireBindings.has(fnObj.name)))) {
+          if ((prop === 'call' || prop === 'apply') && (isBuiltinModuleRef(fnObj) || isCreateRequireRef(fnObj) || isCreateRequireCall(fnObj) || (fnObj?.type === 'Identifier' && requireBindings.has(fnObj.name)))) {
             const modArg = prop === 'call' ? node.arguments?.[1] : (node.arguments?.[1]?.type === 'ArrayExpression' ? node.arguments[1].elements?.[0] : null);
             if (checkModArgForbidden(modArg, true)) hasFsReadViolation = true;
           } else if (prop === 'apply' && fnObj?.type === 'Identifier' && fnObj.name === 'Reflect') {
             const targetFn = unwrapNode(node.arguments?.[0]);
-            if (isBuiltinModuleRef(targetFn) || isCreateRequireRef(targetFn) || (targetFn?.type === 'Identifier' && requireBindings.has(targetFn.name))) {
+            if (isBuiltinModuleRef(targetFn) || isCreateRequireRef(targetFn) || isCreateRequireCall(targetFn) || (targetFn?.type === 'Identifier' && requireBindings.has(targetFn.name))) {
               const argsArr = node.arguments?.[2];
               const modArg = argsArr?.type === 'ArrayExpression' ? argsArr.elements?.[0] : null;
               if (checkModArgForbidden(modArg, true)) hasFsReadViolation = true;

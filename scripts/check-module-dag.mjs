@@ -133,7 +133,10 @@ export function verifyMigrationsDirectoryParity(
     }
   }
 
-  const shouldCheckRepoParity = checkCanonicalParity !== null ? Boolean(checkCanonicalParity) : (absDir === REPO_MIGRATIONS_DIR);
+  const isSameDir = process.platform === 'win32'
+    ? absDir.toLowerCase() === REPO_MIGRATIONS_DIR.toLowerCase()
+    : absDir === REPO_MIGRATIONS_DIR;
+  const shouldCheckRepoParity = checkCanonicalParity !== null ? Boolean(checkCanonicalParity) : isSameDir;
   if (shouldCheckRepoParity) {
     const discovered = getCanonicalV6Migrations(absDir);
     const expected = CANONICAL_V6_MIGRATIONS.map((m) => `${m.version}_${m.name}.sql`);

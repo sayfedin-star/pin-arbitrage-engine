@@ -13,8 +13,15 @@ const JSONB_OBJECT_AGG_RE = /\b(?:pg_catalog\s*\.\s*)?jsonb_object_agg\s*\(/i;
 const CROSS_JOIN_RE = /\bCROSS\s+JOIN\b/i;
 const LATERAL_JOIN_RE = /\b(?:(?:LEFT|RIGHT|INNER|FULL|CROSS)\s+(?:OUTER\s+)?)?JOIN\s+LATERAL\b|,\s*LATERAL\b/gi;
 const CROSS_JOIN_LATERAL_RE = /\bCROSS\s+JOIN\s+LATERAL\b/i;
-const IMPLICIT_COMMA_FROM_RE = /\bFROM\s+[a-z_][a-z0-9_."$]*(?:\s+(?:AS\s+)?[a-z_][a-z0-9_$]*)?\s*,\s*(?:LATERAL\b|[a-z_][a-z0-9_."$]*)/i;
+const IMPLICIT_COMMA_FROM_RE = /\bFROM\s+(?:__SUBQ__|[a-z_][a-z0-9_."$]*)(?:\s+(?:AS\s+)?[a-z_][a-z0-9_$]*)?\s*,\s*(?:LATERAL\b|__SUBQ__|[a-z_][a-z0-9_."$]*)/i;
 const SQL_QUERY_HINT_RE = /\b(?:SELECT|WITH|FROM|JOIN)\b/i;
+
+function getMemberPropName(memberNode, stringVars = new Map()) {
+  if (!memberNode || memberNode.type !== 'MemberExpression') return '';
+  if (!memberNode.computed && memberNode.property?.type === 'Identifier') return memberNode.property.name;
+  if (memberNode.computed) return resolveSqlFragment(memberNode.property, stringVars) || '';
+  return '';
+}
 
 function resolveSqlFragment(node, stringVars = new Map(), depth = 0) {
   if (!node || typeof node !== 'object' || depth > 14) return null;
@@ -49,8 +56,7 @@ function resolveSqlFragment(node, stringVars = new Map(), depth = 0) {
   if (
     node.type === 'CallExpression' &&
     node.callee?.type === 'MemberExpression' &&
-    !node.callee.computed &&
-    node.callee.property?.name === 'join' &&
+    getMemberPropName(node.callee, stringVars) === 'join' &&
     node.callee.object?.type === 'ArrayExpression'
   ) {
     const sep = resolveSqlFragment(node.arguments?.[0], stringVars, depth + 1) ?? ',';
@@ -58,6 +64,12 @@ function resolveSqlFragment(node, stringVars = new Map(), depth = 0) {
       .map((el) => resolveSqlFragment(el, stringVars, depth + 1))
       .filter((s) => typeof s === 'string');
     if (parts.length > 0) return parts.join(sep);
+  }
+  if (node.type === 'CallExpression' && Array.isArray(node.arguments) && node.arguments.length > 0) {
+    const argFragments = node.arguments
+      .map((arg) => resolveSqlFragment(arg, stringVars, depth + 1))
+      .filter((s) => typeof s === 'string' && SQL_QUERY_HINT_RE.test(s));
+    if (argFragments.length > 0) return argFragments.join(' ');
   }
   return null;
 }
@@ -83,16 +95,25 @@ function splitTopLevelSqlClauses(cleanSql) {
   return blocks;
 }
 
-function countTopLevelLateralJoins(sqlBlock) {
+function maskTopLevelParens(sqlBlock) {
   let masked = '';
   let depth = 0;
   for (let i = 0; i < sqlBlock.length; i++) {
     const ch = sqlBlock[i];
-    if (ch === '(') { depth++; masked += ' '; }
-    else if (ch === ')') { depth = Math.max(0, depth - 1); masked += ' '; }
-    else masked += depth === 0 ? ch : ' ';
+    if (ch === '(') {
+      if (depth === 0) masked += ' __SUBQ__ ';
+      depth++;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 0) {
+      masked += ch;
+    }
   }
-  const matches = masked.match(LATERAL_JOIN_RE);
+  return masked;
+}
+
+function countTopLevelLateralJoins(sqlBlock) {
+  const matches = maskTopLevelParens(sqlBlock).match(LATERAL_JOIN_RE);
   return matches ? matches.length : 0;
 }
 
@@ -124,7 +145,7 @@ function inspectNormalizedSqlForPulseViolation(rawSql, rel, line) {
       );
       return violations;
     }
-    if (IMPLICIT_COMMA_FROM_RE.test(block)) {
+    if (IMPLICIT_COMMA_FROM_RE.test(block) || IMPLICIT_COMMA_FROM_RE.test(maskTopLevelParens(block))) {
       violations.push(
         `${rel}:${line} (forbidden Pulse SQL combining jsonb_object_agg with implicit comma Cartesian FROM join)`
       );
@@ -173,13 +194,13 @@ export function inspectPulseFileSqlHygiene(ast, code, rel) {
   const stringVars = collectStringVars(ast);
   const allModuleSqlChunks = [];
 
-  const walk = (node) => {
+  const walk = (node, parent) => {
     if (!node || typeof node !== 'object') return;
     if (
       node.type === 'TaggedTemplateExpression' ||
-      node.type === 'TemplateLiteral' ||
+      (node.type === 'TemplateLiteral' && parent?.type !== 'TaggedTemplateExpression') ||
       (node.type === 'BinaryExpression' && node.operator === '+') ||
-      (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && node.callee.property?.name === 'unsafe')
+      (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && getMemberPropName(node.callee, stringVars) === 'unsafe')
     ) {
       const targetNode = node.type === 'CallExpression' ? node.arguments?.[0] : node;
       const resolved = resolveSqlFragment(targetNode, stringVars);
@@ -189,21 +210,21 @@ export function inspectPulseFileSqlHygiene(ast, code, rel) {
           pushUnique(v);
         }
       }
-      if (node.type === 'TaggedTemplateExpression') return;
     }
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'start' || key === 'end') continue;
+    for (const key in node) {
+      if (key === 'type' || key === 'loc' || key === 'start' || key === 'end') continue;
       const val = node[key];
       if (Array.isArray(val)) {
-        for (const child of val) {
-          if (child && typeof child === 'object' && child.type) walk(child);
+        for (let i = 0; i < val.length; i++) {
+          const child = val[i];
+          if (child && typeof child === 'object' && child.type) walk(child, node);
         }
       } else if (val && typeof val === 'object' && val.type) {
-        walk(val);
+        walk(val, node);
       }
     }
   };
-  walk(ast);
+  walk(ast, null);
 
   // Module-level cross-helper check: catch builders that define a jsonb_object_agg CTE in one helper and CROSS JOIN in another
   if (violations.length === 0 && allModuleSqlChunks.length > 1) {

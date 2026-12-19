@@ -89,7 +89,7 @@ function unquoteScalar(val) {
 }
 
 function isBlockScalarHeader(val) {
-  return /^[|>][+-]?\d*$/.test(stripYamlTrailingComment(val));
+  return /^[|>](?:[+-]?\d*|\d+[+-]?)$/.test(stripYamlTrailingComment(val));
 }
 
 function collectMultilineValue(lines, startIdx, keyIndent, inlineVal) {

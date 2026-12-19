@@ -219,19 +219,19 @@ export function inspectRuntimeDomXssHygiene(ast, rel, { checkHtmlAttr = true, co
   const stringVars = new Map();
   const docAliases = new Set();
 
-  const walk = (node, fn) => {
+  const walk = (node, parent, fn) => {
     if (!node || typeof node !== 'object') return;
-    fn(node);
+    fn(node, parent);
     for (const key in node) {
       if (key === 'type' || key === 'loc' || key === 'start' || key === 'end') continue;
       const val = node[key];
       if (Array.isArray(val)) {
-        for (let i = 0; i < val.length; i++) { const child = val[i]; if (child && typeof child === 'object' && child.type) walk(child, fn); }
-      } else if (val && typeof val === 'object' && val.type) walk(val, fn);
+        for (let i = 0; i < val.length; i++) { const child = val[i]; if (child && typeof child === 'object' && child.type) walk(child, node, fn); }
+      } else if (val && typeof val === 'object' && val.type) walk(val, node, fn);
     }
   };
 
-  walk(ast, (node) => {
+  walk(ast, null, (node) => {
     if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.init) {
       const s = resolveSimpleStaticString(node.init, stringVars);
       if (s !== null) stringVars.set(node.id.name, s);
@@ -239,7 +239,7 @@ export function inspectRuntimeDomXssHygiene(ast, rel, { checkHtmlAttr = true, co
     }
   });
 
-  walk(ast, (node) => {
+  walk(ast, null, (node, parent) => {
     const line = node.loc?.start?.line ?? (code ? lineAtOffset(code, node.start) : 0);
     if (node.type === 'MemberExpression') {
       const prop = getXssMemberName(node, stringVars);
@@ -255,9 +255,15 @@ export function inspectRuntimeDomXssHygiene(ast, rel, { checkHtmlAttr = true, co
         const keyStr = resolveSimpleStaticString(node.arguments?.[1], stringVars);
         if (keyStr && FORBIDDEN_DOM_XSS_PROPS.has(keyStr)) {
           violations.push(`${rel}:${line} (forbidden DOM XSS sink ${objName}.${fnName}(..., '${keyStr}'))`);
+        } else if (keyStr && FORBIDDEN_DOC_WRITE_PROPS.has(keyStr) && isDocumentRef(node.arguments?.[0], docAliases, stringVars)) {
+          violations.push(`${rel}:${line} (forbidden DOM XSS sink ${objName}.${fnName}(document, '${keyStr}'))`);
         }
       }
     } else if (node.type === 'ObjectPattern') {
+      const rhsObj = parent?.type === 'VariableDeclarator' && parent.id === node
+        ? parent.init
+        : (parent?.type === 'AssignmentExpression' && parent.left === node ? parent.right : null);
+      const isFromDoc = isDocumentRef(rhsObj, docAliases, stringVars);
       for (const prop of (node.properties || [])) {
         if (prop.type !== 'Property') continue;
         const k = (!prop.computed && prop.key?.type === 'Identifier')
@@ -265,6 +271,8 @@ export function inspectRuntimeDomXssHygiene(ast, rel, { checkHtmlAttr = true, co
           : (resolveSimpleStaticString(prop.key, stringVars) || '');
         if (FORBIDDEN_DOM_XSS_PROPS.has(k)) {
           violations.push(`${rel}:${line} (forbidden DOM XSS destructuring { ${k} })`);
+        } else if (isFromDoc && FORBIDDEN_DOC_WRITE_PROPS.has(k)) {
+          violations.push(`${rel}:${line} (forbidden DOM XSS destructuring document.{ ${k} })`);
         }
       }
     } else if (checkHtmlAttr) {

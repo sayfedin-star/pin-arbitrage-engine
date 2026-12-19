@@ -16,45 +16,19 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import * as acorn from 'acorn';
 
-import {
-  verifyAcyclicModuleDag,
-  verifyMigrationsDirectoryParity
-} from '../scripts/check-module-dag.mjs';
-import {
-  inspectRuntimeRawJsonbHygiene,
-  inspectTestFileAstHygiene,
-  inspectRuntimeDomXssHygiene
-} from '../scripts/lib/dag-ast-hygiene.mjs';
+import { verifyAcyclicModuleDag, verifyMigrationsDirectoryParity } from '../scripts/check-module-dag.mjs';
+import { inspectRuntimeRawJsonbHygiene, inspectTestFileAstHygiene, inspectRuntimeDomXssHygiene } from '../scripts/lib/dag-ast-hygiene.mjs';
 import { inspectPulseFileSqlHygiene } from '../scripts/lib/dag-pulse-sql-hygiene.mjs';
 import { inspectRepositoryFileHygiene } from '../scripts/lib/dag-file-hygiene.mjs';
 import { verifyWorkflowVaultAndDualModeHygiene } from '../scripts/lib/workflow-hygiene-check.mjs';
-import {
-  inspectClientJsDuplicateKeysAndXss,
-  auditAlpineTemplateHtml,
-  verifyAllStudioAlpineTemplates
-} from '../scripts/lib/ui-alpine-static-check.mjs';
+import { inspectClientJsDuplicateKeysAndXss, auditAlpineTemplateHtml, verifyAllStudioAlpineTemplates } from '../scripts/lib/ui-alpine-static-check.mjs';
 import { jsonbParam, runInTx } from '../src/db/client.mjs';
 import { attachTransactionBridge } from '../src/db/tx-bridge.mjs';
 import { crossoverCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
 import { bumpWorkspaceScopeEpoch, getWorkspaceScopeEpoch } from '../src/lib/cache-epochs.mjs';
 import { tripPinterestCircuitBreaker, checkPinterestCircuitBreaker, getCachedOrFetch } from '../src/http/security-and-response.mjs';
-import {
-  OID_3802_SYM,
-  TEST_API_KEY,
-  TEST_SHIELD_PIN,
-  TWO_WORKSPACES_FIXTURE,
-  createMockSql,
-  makeTestApp,
-  withTempSyntheticRepo
-} from './helpers/mock-harness.mjs';
-import {
-  computeAppPoolSignature,
-  acquireTestApp,
-  withTestApp,
-  createPooledTestApp,
-  getTestAppPoolStats,
-  closeAllPooledTestApps
-} from './helpers/test-app-lifecycle.mjs';
+import { OID_3802_SYM, TEST_API_KEY, TEST_SHIELD_PIN, TWO_WORKSPACES_FIXTURE, createMockSql, makeTestApp, withTempSyntheticRepo } from './helpers/mock-harness.mjs';
+import { computeAppPoolSignature, acquireTestApp, withTestApp, createPooledTestApp, getTestAppPoolStats, closeAllPooledTestApps } from './helpers/test-app-lifecycle.mjs';
 
 const parseMod = (code) => acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
 const parseScr = (code) => acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script', locations: true });
@@ -64,6 +38,11 @@ describe('119A. R2-GT-P0-01 / R2-GT-P1-01 — Dynamic Migrations Parity & DDL Hy
     const live = verifyMigrationsDirectoryParity();
     assert.equal(live.ok, true, `Live migrations must pass: ${live.violations.join('; ')}`);
     assert.equal(live.migrations[0], '001_clean_schema.sql');
+    if (process.platform === 'win32') {
+      const lowerLive = verifyMigrationsDirectoryParity(path.resolve(process.cwd(), 'scripts', 'migrations').toLowerCase());
+      assert.equal(lowerLive.ok, true);
+      assert.deepEqual(lowerLive.migrations, live.migrations);
+    }
 
     await withTempSyntheticRepo('pae-w4-mig-ok-', {
       'migrations/001_clean_schema.sql': 'CREATE TABLE IF NOT EXISTS public.t1 (id INT);\n',
@@ -114,7 +93,10 @@ describe('119B. R2-GT-P1-02 — Pulse jsonb_object_agg + CROSS JOIN / Multi-Late
       ['CROSS JOIN', 'export const q = (sql) => sql`SELECT jsonb_object_agg(a.k, a.v) FROM a CROSS JOIN b`;'],
       ['CROSS JOIN LATERAL', 'export const q = (sql) => sql`SELECT jsonb_object_agg(a.k, b.v) FROM a CROSS JOIN LATERAL (SELECT 1 AS v) b`;'],
       ['2+ LATERAL', 'export const q = (sql) => sql`SELECT jsonb_object_agg(a.k, b.v) FROM a LEFT JOIN LATERAL (SELECT 1 AS v) b ON true LEFT JOIN LATERAL (SELECT 2 AS w) c ON true`;'],
-      ['comma Cartesian', 'export const q = (sql) => sql`SELECT jsonb_object_agg(a.k, b.v) FROM alpha a, beta b`;']
+      ['comma Cartesian', 'export const q = (sql) => sql`SELECT jsonb_object_agg(a.k, b.v) FROM alpha a, beta b`;'],
+      ['computed sql[unsafe]', "export const q = (sql) => sql['unsafe']('SELECT jsonb_object_agg(k,v) FROM a CROSS JOIN b');"],
+      ['nested tagged template', 'export const q = (sql, wrap) => sql`WITH a AS (SELECT jsonb_object_agg(k,v) FROM t) ${wrap(sql`CROSS JOIN b`)}`;'],
+      ['subquery comma Cartesian', 'export const q = (sql) => sql`SELECT jsonb_object_agg(a.k, b.v) FROM (SELECT 1 k) a, (SELECT 2 v) b`;']
     ];
     for (const [label, src] of badSnippets) {
       const { violations } = inspectPulseFileSqlHygiene(parseMod(src), src, 'src/modules/pulse/bad.mjs');
@@ -153,7 +135,11 @@ describe('119C. R2-GT-P1-03 — Hardened Raw/Unsafe/Concat/Double-Encoded JSONB 
       ['sql.unsafe variable indirection', "export const f = (sql, x) => { const q = 'SELECT $2::jsonb'; return sql.unsafe(q, [1, x]); };"],
       ['string concat + ::jsonb', "export const f = (x) => 'SELECT ' + x + '::jsonb';"],
       ['jsonbParam(JSON.stringify)', 'export const f = (sql, x) => jsonbParam(sql, JSON.stringify(x));'],
+      ["jsonbParam(JSON['stringify'])", "export const f = (sql, x) => jsonbParam(sql, JSON['stringify'](x));"],
       ['jsonbParam(var = JSON.stringify)', 'export const f = (sql, x) => { const s = JSON.stringify(x); return jsonbParam(sql, s); };'],
+      ['jsonbParam(JSON.stringify || fallback)', "export const f = (sql, x) => { const s = JSON.stringify(x) || '{}'; return jsonbParam(sql, s); };"],
+      ['jsonbParam(chained alias)', 'export const f = (sql, x) => { const s1 = JSON.stringify(x); const s2 = s1; return jsonbParam(sql, s2); };'],
+      ['jsonbParam(fn alias JSON.stringify)', 'export const f = (sql, x) => { const fn = JSON.stringify; return jsonbParam(sql, fn(x)); };'],
       ['sql.json(JSON.stringify)', 'export const f = (sql, x) => sql.json(JSON.stringify(x));'],
       ['legacy (#>> {})::jsonb', "export const f = (sql) => sql`SELECT (col #>> '{}')::jsonb FROM t`;"]
     ];
@@ -178,8 +164,10 @@ describe('119D. R2-GT-P1-04 & R2-GT-P1-05 — DOM XSS Ban & Alpine Static Bindin
       ['document.write', 'document.write(v);'],
       ["document['writeln']", "document['writeln'](v);"],
       ['Reflect.set innerHTML', "Reflect.set(el, 'innerHTML', v);"],
+      ['Reflect.get document.write', "Reflect.get(document, 'write')(v);"],
       ['Object.defineProperty outerHTML', "Object.defineProperty(el, 'outerHTML', { value: v });"],
       ['destructure innerHTML', 'const { innerHTML } = el;'],
+      ['destructure document.write', 'const { write } = document; write(v);'],
       ['template x-html', 'const h = `<div x-html="rawHtml"></div>`;']
     ];
     for (const [label, src] of xssSnippets) {
@@ -211,7 +199,15 @@ describe('119D. R2-GT-P1-04 & R2-GT-P1-05 — DOM XSS Ban & Alpine Static Bindin
       ['calling non-function', '<div x-data="{ count: 5 }"><button @click="count()"></button></div>', /TypeError: count is not a function/],
       ['broken x-effect', '<div x-data="{ a: 1 }" x-effect="ghostFn()"></div>', /ReferenceError: ghostFn/],
       ['x-show + string :style', '<div x-data="{ ok: true }" x-show="ok" :style="\'display:block\'"></div>', /x-show \+ string :style collision/],
+      ['x-show.important + string :style', '<div x-data="{ ok: true }" x-show.important="ok" :style="\'display:block\'"></div>', /x-show \+ string :style collision/],
+      ['x-show.important undefined', '<div x-data="{ ok: true }" x-show.important="missingVar"></div>', /ReferenceError: missingVar/],
+      ['this.missingProp', '<div x-data="{ ok: true }"><span x-text="this.missingProp"></span></div>', /ReferenceError: this\.missingProp/],
       ['x-html directive', '<div x-data="{ raw: \'\' }" x-html="raw"></div>', /forbidden raw HTML injection/],
+      ['x-html.ignore modifier', '<div x-data="{ raw: \'\' }" x-html.ignore="raw"></div>', /forbidden raw HTML injection/],
+      ['@click innerHTML sink', '<div x-data="{ msg: \'\' }"><button @click="$el.innerHTML = msg"></button></div>', /forbidden DOM XSS sink \.innerHTML/],
+      ['x-init document.write sink', '<div x-data="{ msg: \'\' }" x-init="document.write(msg)"></div>', /forbidden DOM XSS sink document\.write/],
+      ['x-effect outerHTML sink', '<div x-data="{ msg: \'\' }" x-effect="$refs.box.outerHTML = msg"></div>', /forbidden DOM XSS sink \.outerHTML/],
+      ['inline x-data XSS sink', '<div x-data="{ run() { document.write(\'x\'); } }"></div>', /forbidden DOM XSS sink document\.write/],
       ['duplicate x-data key', '<div x-data="{ a: 1, a: 2 }"><span x-text="a"></span></div>', /duplicate object\/mixin key "a"/]
     ];
     for (const [label, html, re] of badAlpineCases) {
@@ -220,11 +216,11 @@ describe('119D. R2-GT-P1-04 & R2-GT-P1-05 — DOM XSS Ban & Alpine Static Bindin
       assert.ok(res.errors.some((e) => re.test(e)), `Expected ${re} for ${label}, got: ${res.errors.join('; ')}`);
     }
 
-    // Cross-track compatibility: 'catalogs' asset evaluates first whenever present (11-asset merged layout)
+    // Cross-track compatibility: 'catalogs' first + Track A shell globals (PAE, paeIconHref, CustomEvent, dispatchEvent) on inline x-data
     const catalogsOrderCount = verifyAllStudioAlpineTemplates(
-      [['synthetic-studio', '<html><body><script src="/assets/js/synth.js"></script><div x-data="synthApp()"><span x-text="catalogTitle"></span></div></body></html>']],
+      [['synthetic-studio', '<html><body><script src="/assets/js/synth.js"></script><div x-data="synthApp()"><span x-text="catalogTitle"></span></div><div x-data="{ ok: true }"><a :href="PAE.keywordHref(\'x\')"><svg><use :href="paeIconHref(\'star\')"></use></svg></a></div></body></html>']],
       {
-        shellCode: 'window.__SHELL_OK__ = true;',
+        shellCode: 'window.PAE = { keywordHref: (k) => "/keywords/" + k }; window.paeIconHref = (id) => "/vendor/pae-icons.svg#i-" + id; window.dispatchEvent(new CustomEvent("pae:ready"));',
         clientAssets: [
           { name: 'synth', code: 'window.synthApp = () => ({ catalogTitle: window.__PAE_CATALOGS_READY__ ? "ok" : "" }); if (!window.__PAE_CATALOGS_READY__) throw new Error("catalogs not loaded first");' },
           { name: 'catalogs', code: 'window.__PAE_CATALOGS_READY__ = true;' }
@@ -248,7 +244,9 @@ describe('119E. R2-GT-P1-06 — Test FS-Bypass Closures, Multi-Line YAML Workflo
       ['.bind(process) indirection', "const fn = process.getBuiltinModule.bind(process); fn('node:fs');"],
       ['process.binding', "const fsb = process.binding('fs');"],
       ['destructured globalThis process + _linkedBinding', "const { process: pr } = globalThis; pr._linkedBinding('fs');"],
-      ['dynamic concatenated import', "const m = await import('node:' + 'fs');"]
+      ['dynamic concatenated import', "const m = await import('node:' + 'fs');"],
+      ['chained createRequire IIFE', "import { createRequire } from 'node:module'; createRequire('file:///x.mjs')('node:fs');"],
+      ['getBuiltinModule(node:module)', "process.getBuiltinModule('node:module');"]
     ];
     for (const [label, src] of bypassSnippets) {
       const res = inspectTestFileAstHygiene(parseMod(src), src);
@@ -274,6 +272,7 @@ describe('119E. R2-GT-P1-06 — Test FS-Bypass Closures, Multi-Line YAML Workflo
     const badWfCases = [
       ['multiline if: | secrets', 'if: |\n      secrets.APP_PUBLIC_URL != \'\'', /secrets\.\* cannot be used directly in if:/i],
       ['multiline DB_HOSTNAME: >', 'env:\n      DB_HOSTNAME: >\n        db.hymum.com', /DB_HOSTNAME/i],
+      ['YAML 1.2 indent-before-chomp >2-', 'env:\n      DB_HOSTNAME: >2-\n        db.hymum.com', /DB_HOSTNAME/i],
       ['multiline APP_PUBLIC_URL: >', 'env:\n      APP_PUBLIC_URL: >\n        https://app.hymum.com', /APP_PUBLIC_URL/i],
       ['bracket secrets COOKIE_ENCRYPTION_KEY', "env:\n      K: ${{ secrets['COOKIE_ENCRYPTION_KEY'] }}", /COOKIE_ENCRYPTION_KEY/i],
       ['multiline node_modules cache path', '      - uses: actions/cache@v4\n        with:\n          path: |\n            node_modules\n', /redundant cache: 'npm'.*node_modules/i]
@@ -418,32 +417,46 @@ describe('119G. GT-SP-01..08 — Pooled Fastify test-app-lifecycle Isolation, En
       await lease2.release();
     }
 
-    // Benchmark speedup: 5 pooled leases vs 5 cold makeTestApp boots
+    // Fresh process.env per lease (no stale baseProcessEnv leak) + taskQueue drain before release
+    const prevGh = process.env.GITHUB_TOKEN;
+    const prevCustom = process.env.PAE_CUSTOM_FLAG;
+    try {
+      process.env.GITHUB_TOKEN = 'LEAK_TEST_TOKEN';
+      let drainedDone = false;
+      await withTestApp({ sql: createMockSql(() => []) }, async (app, lease) => {
+        assert.equal(lease.env.GITHUB_TOKEN, 'LEAK_TEST_TOKEN');
+        app.taskQueue.add(async () => { await new Promise((r) => setTimeout(r, 40)); drainedDone = true; });
+      });
+      assert.equal(drainedDone, true, 'release() must drain app.taskQueue before returning');
+      delete process.env.GITHUB_TOKEN;
+      process.env.PAE_CUSTOM_FLAG = 'FRESH_X';
+      await withTestApp({ sql: createMockSql(() => []) }, async (_app, lease) => {
+        assert.equal(lease.env.GITHUB_TOKEN, undefined, 'Deleted process.env key must not leak from stale baseProcessEnv');
+        assert.equal(lease.env.PAE_CUSTOM_FLAG, 'FRESH_X', 'Newly set process.env key must be visible to reused pooled app');
+      });
+    } finally {
+      if (prevGh === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = prevGh;
+      if (prevCustom === undefined) delete process.env.PAE_CUSTOM_FLAG; else process.env.PAE_CUSTOM_FLAG = prevCustom;
+    }
+
+    // Benchmark speedup: 5 pooled leases vs 3 cold makeTestApp boots
     const tPooled = performance.now();
     for (let i = 0; i < 5; i++) {
       const app = await createPooledTestApp({ sql: createMockSql(() => [{ alive: 1 }]) });
-      try {
-        assert.equal((await app.inject({ method: 'GET', url: '/api/health' })).statusCode, 200);
-      } finally {
-        await app.close();
-      }
+      try { assert.equal((await app.inject({ method: 'GET', url: '/api/health' })).statusCode, 200); }
+      finally { await app.close(); }
     }
     const pooledMs = performance.now() - tPooled;
-
     const tCold = performance.now();
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 3; i++) {
       const cold = makeTestApp({ sql: createMockSql(() => [{ alive: 1 }]) });
-      try {
-        assert.equal((await cold.inject({ method: 'GET', url: '/api/health' })).statusCode, 200);
-      } finally {
-        await cold.close();
-      }
+      try { assert.equal((await cold.inject({ method: 'GET', url: '/api/health' })).statusCode, 200); }
+      finally { await cold.close(); }
     }
     const coldMs = performance.now() - tCold;
-
     const statsBeforeClose = getTestAppPoolStats();
-    assert.ok(statsBeforeClose.totalReused >= 6, `Expected >=6 pool reuses, got ${statsBeforeClose.totalReused}`);
-    assert.ok(pooledMs < coldMs, `Expected pooled (${pooledMs.toFixed(1)}ms) < cold (${coldMs.toFixed(1)}ms)`);
+    assert.ok(statsBeforeClose.totalReused >= 8, `Expected >=8 pool reuses, got ${statsBeforeClose.totalReused}`);
+    assert.ok(pooledMs < coldMs, `Expected 5 pooled (${pooledMs.toFixed(1)}ms) < 3 cold (${coldMs.toFixed(1)}ms)`);
 
     await closeAllPooledTestApps();
     const statsAfterClose = getTestAppPoolStats();

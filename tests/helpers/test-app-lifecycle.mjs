@@ -177,7 +177,6 @@ function applyLiveEnvInPlace(liveEnv, targetEnv) {
 }
 
 async function bootPooledEntry(customEnv, signature) {
-  const baseProcessEnv = { ...process.env };
   const probeBootEnv = { ...customEnv, SQL_CLIENT: null, DATABASE_URL: '' };
   const app = createFastifyApp(probeBootEnv);
   let liveEnv = null;
@@ -195,7 +194,7 @@ async function bootPooledEntry(customEnv, signature) {
     throw new Error('[test-app-lifecycle] Failed to capture live Fastify env reference.');
   }
   totalCreatedCount += 1;
-  return { app, liveEnv, baseProcessEnv, signature, inUse: true };
+  return { app, liveEnv, signature, inUse: true };
 }
 
 /**
@@ -232,14 +231,15 @@ export async function acquireTestApp({ sql, env = {}, raw = false } = {}) {
   }
 
   let entry = bucket.find((item) => !item.inUse) || null;
+  const freshBaseEnv = { ...process.env };
   if (entry) {
     entry.inUse = true;
     totalReusedCount += 1;
-    const targetEnv = computeTargetLiveEnv(customEnv, { baseProcessEnv: entry.baseProcessEnv });
+    const targetEnv = computeTargetLiveEnv(customEnv, { baseProcessEnv: freshBaseEnv });
     applyLiveEnvInPlace(entry.liveEnv, targetEnv);
   } else {
     entry = await bootPooledEntry(customEnv, sigInfo.signature);
-    const targetEnv = computeTargetLiveEnv(customEnv, { baseProcessEnv: entry.baseProcessEnv });
+    const targetEnv = computeTargetLiveEnv(customEnv, { baseProcessEnv: freshBaseEnv });
     applyLiveEnvInPlace(entry.liveEnv, targetEnv);
     bucket.push(entry);
   }
@@ -249,8 +249,11 @@ export async function acquireTestApp({ sql, env = {}, raw = false } = {}) {
     if (released) return;
     released = true;
     try {
+      try {
+        await entry.app.taskQueue?.drain?.(4000);
+      } catch (_) {}
       const cleanDefault = buildEffectiveCustomEnv({ sql: createMockSql(), env: {}, raw: false });
-      const cleanEnv = computeTargetLiveEnv(cleanDefault, { baseProcessEnv: entry.baseProcessEnv });
+      const cleanEnv = computeTargetLiveEnv(cleanDefault, { baseProcessEnv: { ...process.env } });
       applyLiveEnvInPlace(entry.liveEnv, cleanEnv);
       await resetTestRuntimeState();
     } finally {

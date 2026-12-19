@@ -150,14 +150,15 @@ function parseAlpineAst(code, isStatement) {
   return { ast, expr: isStatement ? null : (ast.body[0]?.expression || null) };
 }
 
-function resolveScopeValue(scopes, prop) {
+function resolveScopeValue(scopes, prop, vmCtx = null) {
   for (let i = scopes.length - 1; i >= 0; i--) {
     if (scopes[i] && prop in scopes[i]) return { found: true, value: scopes[i][prop] };
   }
+  if (vmCtx && Object.prototype.hasOwnProperty.call(vmCtx, prop)) return { found: true, value: vmCtx[prop] };
   return { found: false, value: undefined };
 }
 
-function inspectDirectiveAst({ ast, scopes, loopVars, errors, contextLabel }) {
+function inspectDirectiveAst({ ast, scopes, loopVars, vmCtx = null, errors, contextLabel }) {
   const visit = (node, locals) => {
     if (!node || typeof node !== 'object') return;
     switch (node.type) {
@@ -193,7 +194,17 @@ function inspectDirectiveAst({ ast, scopes, loopVars, errors, contextLabel }) {
         for (const decl of node.declarations) { if (decl.init) visit(decl.init, locals); collectPatternBindings(decl.id, locals); }
         return;
       case 'BlockStatement': { const next = new Set(locals); for (const st of node.body) visit(st, next); return; }
-      case 'MemberExpression': visit(node.object, locals); if (node.computed) visit(node.property, locals); return;
+      case 'MemberExpression':
+        if (!node.computed && node.object?.type === 'ThisExpression' && node.property?.type === 'Identifier') {
+          const p = node.property.name;
+          if (!ALPINE_MAGICS_AND_GLOBALS.has(p) && !resolveScopeValue(scopes, p, vmCtx).found) {
+            errors.push(`${contextLabel} -> ReferenceError: this.${p} is not defined`);
+          }
+          return;
+        }
+        visit(node.object, locals);
+        if (node.computed) visit(node.property, locals);
+        return;
       case 'Property':
       case 'MethodDefinition': if (node.computed) visit(node.key, locals); visit(node.value, locals); return;
       case 'LabeledStatement': visit(node.body, locals); return;
@@ -203,13 +214,13 @@ function inspectDirectiveAst({ ast, scopes, loopVars, errors, contextLabel }) {
         if (node.callee?.type === 'Identifier') {
           const name = node.callee.name;
           if (!locals.has(name) && !loopVars.has(name) && !ALPINE_MAGICS_AND_GLOBALS.has(name)) {
-            const hit = resolveScopeValue(scopes, name);
+            const hit = resolveScopeValue(scopes, name, vmCtx);
             if (!hit.found) errors.push(`${contextLabel} -> ReferenceError: ${name} is not defined`);
             else if (typeof hit.value !== 'function') errors.push(`${contextLabel} -> TypeError: ${name} is not a function`);
           }
         } else if (node.callee?.type === 'MemberExpression' && !node.callee.computed && node.callee.object?.type === 'ThisExpression' && node.callee.property?.type === 'Identifier') {
           const prop = node.callee.property.name;
-          const hit = resolveScopeValue(scopes, prop);
+          const hit = resolveScopeValue(scopes, prop, vmCtx);
           if (!hit.found) errors.push(`${contextLabel} -> ReferenceError: this.${prop} is not defined`);
           else if (typeof hit.value !== 'function') errors.push(`${contextLabel} -> TypeError: this.${prop} is not a function`);
         } else {
@@ -220,7 +231,7 @@ function inspectDirectiveAst({ ast, scopes, loopVars, errors, contextLabel }) {
       }
       case 'Identifier':
         if (locals.has(node.name) || loopVars.has(node.name) || ALPINE_MAGICS_AND_GLOBALS.has(node.name)) return;
-        if (!resolveScopeValue(scopes, node.name).found) errors.push(`${contextLabel} -> ReferenceError: ${node.name} is not defined`);
+        if (!resolveScopeValue(scopes, node.name, vmCtx).found) errors.push(`${contextLabel} -> ReferenceError: ${node.name} is not defined`);
         return;
       default:
         for (const key in node) {
@@ -235,38 +246,25 @@ function inspectDirectiveAst({ ast, scopes, loopVars, errors, contextLabel }) {
 }
 
 function createMinimalVmContext({ shellScript, assetScripts, referencedAssetNames, inlineBootScripts }) {
-  const storageMap = new Map();
-  const storage = {
-    get length() { return storageMap.size; },
-    key: (i) => Array.from(storageMap.keys())[i] ?? null,
-    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
-    setItem: (k, v) => storageMap.set(k, String(v)),
-    removeItem: (k) => storageMap.delete(k)
-  };
+  const sm = new Map();
+  const storage = { get length() { return sm.size; }, key: (i) => Array.from(sm.keys())[i] ?? null, getItem: (k) => (sm.has(k) ? sm.get(k) : null), setItem: (k, v) => sm.set(k, String(v)), removeItem: (k) => sm.delete(k) };
   const makeNode = (tagName = 'div') => ({
-    tagName: String(tagName).toUpperCase(), className: '', id: '', textContent: '', style: {}, dataset: {},
-    attributes: new Map(), children: [],
+    tagName: String(tagName).toUpperCase(), className: '', id: '', textContent: '', style: {}, dataset: {}, attributes: new Map(), children: [],
     classList: { _s: new Set(), add(...c) { c.forEach((x) => this._s.add(x)); }, remove(...c) { c.forEach((x) => this._s.delete(x)); }, contains(c) { return this._s.has(c); }, toggle(c, f) { if (f === true) { this._s.add(c); return true; } if (f === false) { this._s.delete(c); return false; } if (this._s.has(c)) { this._s.delete(c); return false; } this._s.add(c); return true; } },
-    setAttribute(k, v) { this.attributes.set(k, String(v)); }, getAttribute(k) { return this.attributes.get(k) ?? null; },
-    hasAttribute(k) { return this.attributes.has(k); }, removeAttribute(k) { this.attributes.delete(k); },
-    appendChild(c) { this.children.push(c); return c; }, removeChild(c) { return c; }, remove() {},
-    addEventListener() {}, removeEventListener() {}, focus() {}, click() {}
+    setAttribute(k, v) { this.attributes.set(k, String(v)); }, getAttribute(k) { return this.attributes.get(k) ?? null; }, hasAttribute(k) { return this.attributes.has(k); }, removeAttribute(k) { this.attributes.delete(k); },
+    appendChild(c) { this.children.push(c); return c; }, removeChild(c) { return c; }, remove() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, focus() {}, click() {}
   });
-  const doc = {
-    body: makeNode('body'), documentElement: makeNode('html'), createElement: (t) => makeNode(t),
-    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
-    addEventListener() {}, removeEventListener() {}, dispatchEvent() {}
-  };
+  const doc = { body: makeNode('body'), documentElement: makeNode('html'), createElement: (t) => makeNode(t), getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, dispatchEvent() {} };
   const noopFetch = async () => new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'content-type': 'application/json' } });
   const safeSetTimeout = (fn, ms, ...args) => { const t = setTimeout(fn, ms, ...args); if (t?.unref) t.unref(); return t; };
   const win = {
-    __PAE_PAGE_DATA__: {}, __PAE_ACTIVE_WORKSPACE_ID__: 1, URL, URLSearchParams, Headers, Response,
+    __PAE_PAGE_DATA__: {}, __PAE_ACTIVE_WORKSPACE_ID__: 1, URL, URLSearchParams, Headers, Response, Event, CustomEvent,
     document: doc, localStorage: storage, sessionStorage: storage, fetch: noopFetch,
     setTimeout: safeSetTimeout, clearTimeout, requestAnimationFrame: (fn) => safeSetTimeout(fn, 0),
     AbortController, AbortSignal, console,
     location: { origin: 'http://localhost:3000', pathname: '/', search: '', href: 'http://localhost:3000/', assign() {}, reload() {} },
     history: { pushState() {}, replaceState() {} }, navigator: { clipboard: { writeText: async () => {} } },
-    addEventListener() {}, removeEventListener() {}
+    addEventListener() {}, removeEventListener() {}, dispatchEvent() {}
   };
   win.window = win;
   win.globalThis = win;
@@ -300,6 +298,7 @@ function resolveXDataInScope(expr, { vmCtx, parentScopes, errors, label }) {
     try { parsed = parseAlpineAst(trimmed, false); }
     catch (err) { errors.push(`[${label}] x-data="${trimmed}" -> SyntaxError: ${err.message}`); return {}; }
     errors.push(...findDuplicateObjectKeysInAst(parsed.ast, `${label}:x-data`));
+    errors.push(...inspectRuntimeDomXssHygiene(parsed.ast, `${label}:x-data`, { checkHtmlAttr: false }));
     const obj = {};
     if (parsed.expr?.type === 'ObjectExpression') {
       for (const prop of parsed.expr.properties) {
@@ -337,32 +336,36 @@ export function auditAlpineTemplateHtml({ html, appInstance = null, vmCtx = null
     return { xDataScopes, loopVars };
   };
 
+  const baseDir = (lower) => lower.split('.')[0];
   for (const tok of tokenizeHtmlTags(String(html || ''))) {
     if (tok.isClose) { for (let k = stack.length - 1; k >= 1; k--) { if (stack[k].tag === tok.tag) { stack.length = k; break; } } continue; }
-    if (tok.attrs.some((a) => a.name.toLowerCase() === 'x-html')) errors.push(`[${label}] <${tok.tag} x-html="..."> forbidden raw HTML injection directive`);
-    const xShowAttr = tok.attrs.find((a) => a.name.toLowerCase() === 'x-show');
-    const dynStyleAttr = tok.attrs.find((a) => a.name.toLowerCase() === ':style' || a.name.toLowerCase() === 'x-bind:style');
+    if (tok.attrs.some((a) => baseDir(a.name.toLowerCase()) === 'x-html')) errors.push(`[${label}] <${tok.tag} x-html="..."> forbidden raw HTML injection directive`);
+    const xShowAttr = tok.attrs.find((a) => baseDir(a.name.toLowerCase()) === 'x-show');
+    const dynStyleAttr = tok.attrs.find((a) => { const b = baseDir(a.name.toLowerCase()); return b === ':style' || b === 'x-bind:style'; });
     if (xShowAttr && dynStyleAttr) {
       const styleExpr = dynStyleAttr.value.trim();
       let isObjectStyle = false;
       try { isObjectStyle = acorn.parse(`(${styleExpr})`, { ecmaVersion: 'latest', sourceType: 'script' }).body[0]?.expression?.type === 'ObjectExpression'; } catch (_) {}
-      if (!isObjectStyle) errors.push(`[${label}] <${tok.tag} x-show="${xShowAttr.value}" ${dynStyleAttr.name}="${styleExpr}"> x-show + string :style collision`);
+      if (!isObjectStyle) errors.push(`[${label}] <${tok.tag} ${xShowAttr.name}="${xShowAttr.value}" ${dynStyleAttr.name}="${styleExpr}"> x-show + string :style collision`);
     }
 
     let pushedScope = null;
     const pushedLoopVars = [];
-    const xDataAttr = tok.attrs.find((a) => a.name.toLowerCase() === 'x-data');
+    const xDataAttr = tok.attrs.find((a) => baseDir(a.name.toLowerCase()) === 'x-data');
     if (xDataAttr?.value.trim()) {
       pushedScope = resolveXDataInScope(xDataAttr.value, { vmCtx, parentScopes: getActiveContext().xDataScopes, errors, label });
     }
-    const xForAttr = tok.attrs.find((a) => a.name.toLowerCase() === 'x-for');
+    const xForAttr = tok.attrs.find((a) => baseDir(a.name.toLowerCase()) === 'x-for');
     if (xForAttr?.value.trim()) {
       const fm = xForAttr.value.match(/^([\s\S]+?)\s+in\s+([\s\S]+)$/);
       const rhs = fm ? fm[2].trim() : xForAttr.value.trim();
       const outerCtx = getActiveContext();
       const rhsScopes = pushedScope ? [...outerCtx.xDataScopes, pushedScope] : outerCtx.xDataScopes;
-      try { inspectDirectiveAst({ ast: parseAlpineAst(rhs, false).ast, scopes: rhsScopes, loopVars: outerCtx.loopVars, errors, contextLabel: `[${label}] x-for="${xForAttr.value}"` }); }
-      catch (err) { errors.push(`[${label}] x-for="${xForAttr.value}" -> ${err.name}: ${err.message}`); }
+      try {
+        const parsedFor = parseAlpineAst(rhs, false);
+        errors.push(...inspectRuntimeDomXssHygiene(parsedFor.ast, `${label}:x-for`, { checkHtmlAttr: false }));
+        inspectDirectiveAst({ ast: parsedFor.ast, scopes: rhsScopes, loopVars: outerCtx.loopVars, vmCtx, errors, contextLabel: `[${label}] x-for="${xForAttr.value}"` });
+      } catch (err) { errors.push(`[${label}] x-for="${xForAttr.value}" -> ${err.name}: ${err.message}`); }
       if (fm) for (const part of fm[1].replace(/[()[\]{}]/g, '').split(',')) { const c = part.trim(); if (c && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(c)) pushedLoopVars.push(c); }
     }
 
@@ -371,15 +374,17 @@ export function auditAlpineTemplateHtml({ html, appInstance = null, vmCtx = null
     for (const attr of tok.attrs) {
       const name = attr.name;
       const lower = name.toLowerCase();
+      const base = baseDir(lower);
       const expr = attr.value.trim();
-      if (!expr || lower === 'x-data' || lower === 'x-for' || lower === 'x-html' || lower.startsWith('x-transition') || /^:(?:enter|leave)/i.test(lower)) continue;
-      const isValueDir = lower === 'x-if' || lower === 'x-show' || lower === 'x-text' || lower === 'x-model' || lower.startsWith('x-model.') || lower.startsWith(':') || lower.startsWith('x-bind:');
-      const isActionDir = lower === 'x-init' || lower === 'x-effect' || lower.startsWith('@') || lower.startsWith('x-on:');
+      if (!expr || base === 'x-data' || base === 'x-for' || base === 'x-html' || base === 'x-transition' || /^:(?:enter|leave)/i.test(lower)) continue;
+      const isValueDir = base === 'x-if' || base === 'x-show' || base === 'x-text' || base === 'x-model' || lower.startsWith(':') || lower.startsWith('x-bind:');
+      const isActionDir = base === 'x-init' || base === 'x-effect' || lower.startsWith('@') || lower.startsWith('x-on:');
       if (!isValueDir && !isActionDir) continue;
       let parsed;
       try { parsed = parseAlpineAst(expr, isActionDir); }
       catch (err) { errors.push(`[${label}] ${name}="${expr}" -> ${err.name}: ${err.message}`); continue; }
-      inspectDirectiveAst({ ast: parsed.ast, scopes: ctx.xDataScopes, loopVars: ctx.loopVars, errors, contextLabel: `[${label}] ${name}="${expr}"` });
+      errors.push(...inspectRuntimeDomXssHygiene(parsed.ast, `${label}:${name}`, { checkHtmlAttr: false }));
+      inspectDirectiveAst({ ast: parsed.ast, scopes: ctx.xDataScopes, loopVars: ctx.loopVars, vmCtx, errors, contextLabel: `[${label}] ${name}="${expr}"` });
     }
     if (tok.selfClosing) stack.pop();
   }

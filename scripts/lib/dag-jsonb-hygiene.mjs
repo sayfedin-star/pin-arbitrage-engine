@@ -22,30 +22,64 @@ const CASE_TOKEN_RE = /\b(CASE|END)\b/gi;
 const CAST_OPEN_BEFORE_PAREN_RE = /\bCAST\s*$/i;
 const POSITIONAL_PARAM_RE = /\$\d+\b/g;
 
-function getMemberName(memberNode) {
+function getMemberName(memberNode, stringVars = null) {
   if (!memberNode || memberNode.type !== 'MemberExpression') return '';
   if (!memberNode.computed && memberNode.property?.type === 'Identifier') return memberNode.property.name;
-  if (memberNode.computed && memberNode.property?.type === 'Literal' && typeof memberNode.property.value === 'string') {
-    return memberNode.property.value;
-  }
-  if (memberNode.computed && memberNode.property?.type === 'TemplateLiteral' && memberNode.property.expressions?.length === 0) {
-    return String(memberNode.property.quasis?.[0]?.value?.cooked ?? '');
+  if (memberNode.computed) {
+    if (memberNode.property?.type === 'Literal' && typeof memberNode.property.value === 'string') return memberNode.property.value;
+    if (memberNode.property?.type === 'TemplateLiteral' && memberNode.property.expressions?.length === 0) {
+      return String(memberNode.property.quasis?.[0]?.value?.cooked ?? '');
+    }
+    return resolveStaticStringExpr(memberNode.property, stringVars || new Map()) || '';
   }
   return '';
 }
 
-function isJsonStringifyCallNode(node) {
-  if (!node || node.type !== 'CallExpression') return false;
-  if (node.callee?.type === 'MemberExpression') {
-    const obj = node.callee.object;
-    return obj?.type === 'Identifier' && obj.name === 'JSON' && getMemberName(node.callee) === 'stringify';
+function isJsonStringifyFnRef(node, stringVars = null, stringifyFnAliases = null) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'Identifier' && stringifyFnAliases?.has(node.name)) return true;
+  if (node.type === 'MemberExpression') {
+    const obj = node.object;
+    return obj?.type === 'Identifier' && obj.name === 'JSON' && getMemberName(node, stringVars) === 'stringify';
+  }
+  if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && getMemberName(node.callee, stringVars) === 'bind') {
+    return isJsonStringifyFnRef(node.callee.object, stringVars, stringifyFnAliases);
   }
   return false;
 }
 
-function containsJsonStringifyCall(node, stringifyVars = null) {
+function isJsonStringifyCallNode(node, stringVars = null, stringifyFnAliases = null) {
+  if (!node || node.type !== 'CallExpression') return false;
+  if (isJsonStringifyFnRef(node.callee, stringVars, stringifyFnAliases)) return true;
+  if (node.callee?.type === 'MemberExpression') {
+    const fnName = getMemberName(node.callee, stringVars);
+    if ((fnName === 'call' || fnName === 'apply') && isJsonStringifyFnRef(node.callee.object, stringVars, stringifyFnAliases)) return true;
+  }
+  return false;
+}
+
+function isStringifiedValueExpr(node, stringifyVars, stringVars, stringifyFnAliases) {
   if (!node || typeof node !== 'object') return false;
-  if (isJsonStringifyCallNode(node)) return true;
+  if (isJsonStringifyCallNode(node, stringVars, stringifyFnAliases)) return true;
+  if (node.type === 'Identifier' && stringifyVars?.has(node.name)) return true;
+  if (node.type === 'LogicalExpression') {
+    return isStringifiedValueExpr(node.left, stringifyVars, stringVars, stringifyFnAliases) ||
+      isStringifiedValueExpr(node.right, stringifyVars, stringVars, stringifyFnAliases);
+  }
+  if (node.type === 'ConditionalExpression') {
+    return isStringifiedValueExpr(node.consequent, stringifyVars, stringVars, stringifyFnAliases) ||
+      isStringifiedValueExpr(node.alternate, stringifyVars, stringVars, stringifyFnAliases);
+  }
+  if (node.type === 'BinaryExpression' && node.operator === '+') {
+    return isStringifiedValueExpr(node.left, stringifyVars, stringVars, stringifyFnAliases) ||
+      isStringifiedValueExpr(node.right, stringifyVars, stringVars, stringifyFnAliases);
+  }
+  return false;
+}
+
+function containsJsonStringifyCall(node, stringifyVars = null, stringVars = null, stringifyFnAliases = null) {
+  if (!node || typeof node !== 'object') return false;
+  if (isJsonStringifyCallNode(node, stringVars, stringifyFnAliases)) return true;
   if (node.type === 'Identifier' && stringifyVars?.has(node.name)) return true;
   for (const key in node) {
     if (key === 'type' || key === 'loc' || key === 'start' || key === 'end') continue;
@@ -53,9 +87,9 @@ function containsJsonStringifyCall(node, stringifyVars = null) {
     if (Array.isArray(val)) {
       for (let i = 0; i < val.length; i++) {
         const child = val[i];
-        if (child && typeof child === 'object' && child.type && containsJsonStringifyCall(child, stringifyVars)) return true;
+        if (child && typeof child === 'object' && child.type && containsJsonStringifyCall(child, stringifyVars, stringVars, stringifyFnAliases)) return true;
       }
-    } else if (val && typeof val === 'object' && val.type && containsJsonStringifyCall(val, stringifyVars)) {
+    } else if (val && typeof val === 'object' && val.type && containsJsonStringifyCall(val, stringifyVars, stringVars, stringifyFnAliases)) {
       return true;
     }
   }
@@ -65,32 +99,16 @@ function containsJsonStringifyCall(node, stringifyVars = null) {
 function normalizeSqlForCastScan(sql) {
   const s = String(sql || '');
   let out = '';
-  let i = 0;
-  while (i < s.length) {
+  for (let i = 0; i < s.length;) {
     if (s[i] === "'") {
-      out += "''";
-      i++;
-      while (i < s.length) {
-        if (s[i] === "'" && s[i + 1] === "'") { i += 2; continue; }
-        if (s[i] === "'") { i++; break; }
-        i++;
-      }
+      out += "''"; i++;
+      while (i < s.length) { if (s[i] === "'" && s[i + 1] === "'") i += 2; else if (s[i] === "'") { i++; break; } else i++; }
     } else if (s[i] === '-' && s[i + 1] === '-') {
-      out += ' ';
-      i += 2;
-      while (i < s.length && s[i] !== '\n') i++;
+      out += ' '; i += 2; while (i < s.length && s[i] !== '\n') i++;
     } else if (s[i] === '/' && s[i + 1] === '*') {
-      out += ' ';
-      let depth = 1;
-      i += 2;
-      while (i < s.length && depth > 0) {
-        if (s[i] === '/' && s[i + 1] === '*') { depth++; i += 2; }
-        else if (s[i] === '*' && s[i + 1] === '/') { depth--; i += 2; }
-        else i++;
-      }
-    } else {
-      out += s[i++];
-    }
+      out += ' '; let depth = 1; i += 2;
+      while (i < s.length && depth > 0) { if (s[i] === '/' && s[i + 1] === '*') { depth++; i += 2; } else if (s[i] === '*' && s[i + 1] === '/') { depth--; i += 2; } else i++; }
+    } else out += s[i++];
   }
   return out;
 }
@@ -129,34 +147,25 @@ function hasWrappedFuncCastJsonb(prefixRaw, suffixRaw) {
   const suffix = normalizeSqlForCastScan(suffixRaw);
   const openStack = [];
   for (let idx = 0; idx < prefix.length; idx++) {
-    const ch = prefix[idx];
-    if (ch === '(') {
-      openStack.push({ isCast: CAST_OPEN_BEFORE_PAREN_RE.test(prefix.slice(0, idx)) });
-    } else if (ch === ')' && openStack.length > 0) {
-      openStack.pop();
-    }
+    if (prefix[idx] === '(') openStack.push({ isCast: CAST_OPEN_BEFORE_PAREN_RE.test(prefix.slice(0, idx)) });
+    else if (prefix[idx] === ')' && openStack.length > 0) openStack.pop();
   }
   if (openStack.length === 0) return false;
   let extraDepth = 0;
   for (let idx = 0; idx < suffix.length && openStack.length > 0; idx++) {
-    const ch = suffix[idx];
-    if (ch === '(') {
-      extraDepth++;
-    } else if (ch === ')') {
-      if (extraDepth > 0) {
-        extraDepth--;
-      } else {
+    if (suffix[idx] === '(') extraDepth++;
+    else if (suffix[idx] === ')') {
+      if (extraDepth > 0) extraDepth--;
+      else {
         const entry = openStack.pop();
-        if (AFTER_CLOSE_JSONB_RE.test(suffix.slice(idx + 1)) || (entry.isCast && BEFORE_CLOSE_AS_JSONB_RE.test(suffix.slice(0, idx)))) {
-          return true;
-        }
+        if (AFTER_CLOSE_JSONB_RE.test(suffix.slice(idx + 1)) || (entry.isCast && BEFORE_CLOSE_AS_JSONB_RE.test(suffix.slice(0, idx)))) return true;
       }
     }
   }
   return false;
 }
 
-function hasJsonbCastAroundSlot(prevRaw, nextRaw, prefixSql, suffixSql, expr = null, stringifyVars = null) {
+function hasJsonbCastAroundSlot(prevRaw, nextRaw, prefixSql, suffixSql, expr = null, stringifyVars = null, stringVars = null, stringifyFnAliases = null) {
   const prevNorm = normalizeSqlForCastScan(prevRaw);
   const nextNorm = normalizeSqlForCastScan(nextRaw);
   const hasDirectCast = DIRECT_JSONB_CAST_RE.test(nextNorm);
@@ -167,7 +176,7 @@ function hasJsonbCastAroundSlot(prevRaw, nextRaw, prefixSql, suffixSql, expr = n
   if (hasCoalesceCast) return true;
   if (/\bCASE\b/i.test(prefixSql) && /json/i.test(suffixSql) && hasUnclosedCaseEndingInJsonb(prefixSql, suffixSql)) return true;
   if (prefixSql.includes('(') && suffixSql.includes(')') && /json/i.test(suffixSql) && hasWrappedFuncCastJsonb(prefixSql, suffixSql)) return true;
-  return Boolean(expr && STRINGIFY_JSONB_TAIL_RE.test(nextNorm) && containsJsonStringifyCall(expr, stringifyVars));
+  return Boolean(expr && STRINGIFY_JSONB_TAIL_RE.test(nextNorm) && containsJsonStringifyCall(expr, stringifyVars, stringVars, stringifyFnAliases));
 }
 
 function resolveStaticStringExpr(node, stringVars, depth = 0) {
@@ -236,14 +245,23 @@ function inspectPositionalUnsafeSql(sqlText, rel, line) {
 function collectAstLocalHelpers(ast, src) {
   const stringVars = new Map();
   const stringifyVars = new Set();
-  const needStringVars = /\.unsafe\b|\bunsafe['"]\s*\]|\+\s*['"`\s]*[\w):]*json/i.test(src);
-  const needStringifyVars = /\bJSON\s*\.\s*stringify\b/.test(src);
-  if (!needStringVars && !needStringifyVars) return { stringVars, stringifyVars };
+  const stringifyFnAliases = new Set();
+  const needStringVars = /\.unsafe\b|\bunsafe['"]\s*\]|\+\s*['"`\s]*[\w):]*json|\bJSON\s*\[/i.test(src);
+  const needStringifyVars = /\bJSON\b/.test(src);
+  if (!needStringVars && !needStringifyVars) return { stringVars, stringifyVars, stringifyFnAliases };
   const bindings = [];
   const walk = (node) => {
     if (!node || typeof node !== 'object') return;
-    if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.init) {
-      bindings.push([node.id.name, node.init]);
+    if (node.type === 'VariableDeclarator' && node.init) {
+      if (node.id?.type === 'Identifier') bindings.push([node.id.name, node.init]);
+      else if (node.id?.type === 'ObjectPattern' && node.init.type === 'Identifier' && node.init.name === 'JSON') {
+        for (const p of (node.id.properties || [])) {
+          if (p.type !== 'Property') continue;
+          const k = (!p.computed && p.key?.type === 'Identifier') ? p.key.name : (resolveStaticStringExpr(p.key, stringVars) || '');
+          const tgt = p.value?.type === 'AssignmentPattern' ? p.value.left : p.value;
+          if (k === 'stringify' && tgt?.type === 'Identifier') stringifyFnAliases.add(tgt.name);
+        }
+      }
     } else if (node.type === 'AssignmentExpression' && node.operator === '=' && node.left?.type === 'Identifier') {
       bindings.push([node.left.name, node.right]);
     }
@@ -256,19 +274,22 @@ function collectAstLocalHelpers(ast, src) {
     }
   };
   walk(ast);
-  for (let pass = 0; pass < 2; pass++) {
-    const before = stringVars.size + stringifyVars.size;
+  for (let pass = 0; pass < 4; pass++) {
+    const before = stringVars.size + stringifyVars.size + stringifyFnAliases.size;
     for (let i = 0; i < bindings.length; i++) {
       const [name, rhs] = bindings[i];
-      if (needStringifyVars && isJsonStringifyCallNode(rhs)) stringifyVars.add(name);
       if (needStringVars) {
         const str = resolveStaticStringExpr(rhs, stringVars);
-        if (str !== null && /json|\$\d/i.test(str)) stringVars.set(name, str);
+        if (str !== null && /json|\$\d|stringify/i.test(str)) stringVars.set(name, str);
+      }
+      if (needStringifyVars) {
+        if (isJsonStringifyFnRef(rhs, stringVars, stringifyFnAliases)) stringifyFnAliases.add(name);
+        if (isStringifiedValueExpr(rhs, stringifyVars, stringVars, stringifyFnAliases)) stringifyVars.add(name);
       }
     }
-    if (stringVars.size + stringifyVars.size === before) break;
+    if (stringVars.size + stringifyVars.size + stringifyFnAliases.size === before) break;
   }
-  return { stringVars, stringifyVars };
+  return { stringVars, stringifyVars, stringifyFnAliases };
 }
 
 function lineAt(code, node) {
@@ -287,11 +308,11 @@ export function inspectRuntimeRawJsonbHygiene(ast, code, rel) {
   const hasJsonWord = /json/i.test(src);
   const hasJsonbCastHint = hasJsonWord && (src.includes('::') || /\bAS\b/i.test(src));
   const hasUnsafeHint = hasJsonWord && /\bunsafe\b/.test(src);
-  const hasDoubleEncodeHint = /\bJSON\s*\.\s*stringify\b/.test(src) && (src.includes('jsonbParam') || /(?:\.\s*json|['"`]json['"`])\s*(?:\(|\])/.test(src));
+  const hasDoubleEncodeHint = /\bJSON\b/.test(src) && (src.includes('jsonbParam') || /(?:\.\s*json|['"`]json['"`])\s*(?:\(|\])/.test(src));
   const hasDoubleDecodeHint = src.includes('#>>');
   if (!hasJsonbCastHint && !hasUnsafeHint && !hasDoubleEncodeHint && !hasDoubleDecodeHint) return [];
   const violations = [];
-  const { stringVars, stringifyVars } = collectAstLocalHelpers(ast, src);
+  const { stringVars, stringifyVars, stringifyFnAliases } = collectAstLocalHelpers(ast, src);
 
   const walk = (node, parent) => {
     if (!node || typeof node !== 'object') return;
@@ -309,7 +330,7 @@ export function inspectRuntimeRawJsonbHygiene(ast, code, rel) {
         const prefixSql = node.quasis.slice(0, i + 1).map((q) => String(q?.value?.raw || '')).join(' __PAE_PARAM__ ');
         const suffixSql = node.quasis.slice(i + 1).map((q) => String(q?.value?.raw || '')).join(' __PAE_PARAM__ ');
         const expr = node.expressions[i];
-        if (hasJsonbCastAroundSlot(prevQuasi, nextQuasi, prefixSql, suffixSql, expr, stringifyVars)) {
+        if (hasJsonbCastAroundSlot(prevQuasi, nextQuasi, prefixSql, suffixSql, expr, stringifyVars, stringVars, stringifyFnAliases)) {
           const line = lineAt(src, expr) || lineAt(src, node.quasis[i + 1]) || lineAt(src, node);
           violations.push(`${rel}:${line} (interpolated ::json/::jsonb/CAST cast — use jsonbParam(sql, val))`);
         }
@@ -326,7 +347,7 @@ export function inspectRuntimeRawJsonbHygiene(ast, code, rel) {
         if (leftEndsWithSqlLiteral) continue;
         const prevStr = parts.slice(0, i + 1).map((p) => (p.type === 'Literal' && typeof p.value === 'string' ? p.value : ' __PAE_PARAM__ ')).join('');
         const nextStr = parts.slice(i + 1).map((p) => (resolveStaticStringExpr(p, stringVars) ?? ' __PAE_PARAM__ ')).join('');
-        if (hasJsonbCastAroundSlot(prevStr, rightStr, prevStr, nextStr, leftPart, stringifyVars)) {
+        if (hasJsonbCastAroundSlot(prevStr, rightStr, prevStr, nextStr, leftPart, stringifyVars, stringVars, stringifyFnAliases)) {
           const line = lineAt(src, parts[i + 1]) || lineAt(src, node);
           violations.push(`${rel}:${line} (string-concatenated + '::jsonb' / CAST cast — use jsonbParam(sql, val))`);
           break;
@@ -337,13 +358,13 @@ export function inspectRuntimeRawJsonbHygiene(ast, code, rel) {
       const line = lineAt(src, node);
       const isJsonbParamCall =
         (callee?.type === 'Identifier' && callee.name === 'jsonbParam') ||
-        (callee?.type === 'MemberExpression' && getMemberName(callee) === 'jsonbParam');
-      if (isJsonbParamCall && node.arguments?.length >= 2 && containsJsonStringifyCall(node.arguments[1], stringifyVars)) {
+        (callee?.type === 'MemberExpression' && getMemberName(callee, stringVars) === 'jsonbParam');
+      if (isJsonbParamCall && node.arguments?.length >= 2 && containsJsonStringifyCall(node.arguments[1], stringifyVars, stringVars, stringifyFnAliases)) {
         violations.push(`${rel}:${line} (double-encoded jsonbParam(..., JSON.stringify(...)) — pass raw JS value)`);
       }
       if (callee?.type === 'MemberExpression') {
-        const prop = getMemberName(callee);
-        if (prop === 'json' && node.arguments?.length === 1 && containsJsonStringifyCall(node.arguments[0], stringifyVars)) {
+        const prop = getMemberName(callee, stringVars);
+        if (prop === 'json' && node.arguments?.length === 1 && containsJsonStringifyCall(node.arguments[0], stringifyVars, stringVars, stringifyFnAliases)) {
           violations.push(`${rel}:${line} (double-encoded .json(JSON.stringify(...)) — pass raw JS value)`);
         } else if (prop === 'unsafe' && node.arguments?.length >= 1) {
           const unsafeSql = resolveStaticStringExpr(node.arguments[0], stringVars);
