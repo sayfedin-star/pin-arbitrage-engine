@@ -15,7 +15,7 @@ import {
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence-titles.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
-import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { invalidatePinBatchMutation } from '../workspaces/workspace-invalidation.mjs';
 import { tombstoneMasterPins } from './tombstone.mjs';
 
 function extractCleanLinkedAnnotations(pin) {
@@ -115,7 +115,10 @@ export async function recheckPinAnnotationsZeroCookie({
         { pin_id: cleanPinId, status, deleted_status: deletedStatus },
         { inTransaction: false, displaceSerp: true }
       );
-      invalidateWorkspaceCaches(wid, { pinId: cleanPinId });
+      invalidatePinBatchMutation(wid, {
+        pinId: cleanPinId,
+        scopes: ['pins', 'folders', 'keywords', 'taxonomy', 'pulse', 'newborn']
+      });
     }
     return {
       ok: false,
@@ -179,7 +182,7 @@ export async function recheckPinAnnotationsZeroCookie({
   }
 
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  invalidateWorkspaceCaches(wid, { pinId: cleanPinId });
+  invalidatePinBatchMutation(wid, { pinId: cleanPinId, scopes: ['pins', 'taxonomy'] });
 
   const finalAnnotations = freshAnnotations.length > 0 ? freshAnnotations : existingAnns;
   return {

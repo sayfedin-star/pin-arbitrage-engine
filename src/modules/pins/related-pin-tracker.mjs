@@ -12,7 +12,7 @@
  */
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
-import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { invalidatePinBatchMutation } from '../workspaces/workspace-invalidation.mjs';
 import { evaluateLivePinMetricAcceptance } from '../../lib/math-hydration.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
@@ -338,13 +338,13 @@ export async function trackRelatedPinCandidatesBatch({
     }
   });
 
-  invalidateWorkspaceCaches(wid, {
-    pinId: cleanSeedId,
-    ...(enrollIntoCampaign ? { folderId: fid } : {})
+  invalidatePinBatchMutation(wid, {
+    pinIds: [cleanSeedId, ...cleanCandidateIds],
+    ...(enrollIntoCampaign ? { folderId: fid } : {}),
+    scopes: enrollIntoCampaign
+      ? ['pins', 'folders', 'newborn', 'pulse', 'taxonomy']
+      : ['pins', 'watchlist']
   });
-  for (const cid of cleanCandidateIds) {
-    invalidateWorkspaceCaches(wid, { pinId: cid });
-  }
 
   const newlyTrackedCount = Math.max(0, cleanCandidateIds.length - alreadyTrackedCount);
   const singleId = singleMode && cleanCandidateIds.length === 1 ? cleanCandidateIds[0] : null;

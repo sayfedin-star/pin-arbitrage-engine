@@ -6,10 +6,9 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
-import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
-import { invalidateWorkspaceEdgeCache } from '../../http/security-and-response.mjs';
 import { assertFolderInWorkspace } from '../workspaces/context.mjs';
+import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../workspaces/entity-lifecycle.mjs';
 
 export function sanitizeNewbornRunRow(row) {
@@ -190,8 +189,7 @@ export async function deleteNewbornRun(sql, runId, { workspaceId = 1 } = {}) {
   });
 
   if (result.ok) {
-    if (result.orphans_pruned > 0) invalidateWorkspaceCaches(wid, { scopes: ['folders', 'newborn'] });
-    await invalidateWorkspaceEdgeCache(wid, ...(result.orphans_pruned > 0 ? ['newborn', 'folders'] : ['newborn']));
+    invalidateWorkspaceMutation(wid, { scopes: result.orphans_pruned > 0 ? ['folders', 'newborn'] : ['newborn'] });
   }
   return result;
 }
@@ -253,8 +251,7 @@ export async function deleteNewbornRunsBulk(sql, runIds = [], { workspaceId = 1 
   });
 
   if (result.ok && result.deleted_runs > 0) {
-    if (result.orphans_pruned > 0) invalidateWorkspaceCaches(wid, { scopes: ['folders', 'newborn'] });
-    await invalidateWorkspaceEdgeCache(wid, ...(result.orphans_pruned > 0 ? ['newborn', 'folders'] : ['newborn']));
+    invalidateWorkspaceMutation(wid, { scopes: result.orphans_pruned > 0 ? ['folders', 'newborn'] : ['newborn'] });
   }
   return result;
 }
@@ -304,8 +301,10 @@ export async function clearFailedAndEmptyNewbornRuns(sql, { workspaceId = 1, fol
   });
 
   if (result.deleted_runs > 0) {
-    if (result.orphans_pruned > 0) invalidateWorkspaceCaches(wid, { scopes: ['folders', 'newborn'] });
-    await invalidateWorkspaceEdgeCache(wid, ...(result.orphans_pruned > 0 ? ['newborn', 'folders'] : ['newborn']));
+    invalidateWorkspaceMutation(wid, {
+      ...(fid !== null ? { folderId: fid } : {}),
+      scopes: result.orphans_pruned > 0 ? ['folders', 'newborn'] : ['newborn']
+    });
   }
   return result;
 }

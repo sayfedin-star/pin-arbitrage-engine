@@ -6,7 +6,7 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { parseJsonObject } from '../../utils.mjs';
-import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { invalidateWorkspaceMutation } from './workspace-invalidation.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
@@ -355,7 +355,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until, updated_at;
   `;
 
-  invalidateWorkspaceCaches(wid, { scopes: ['workspace_settings', 'folders'] });
+  invalidateWorkspaceMutation(wid, { scopes: ['workspace_settings', 'folders'] });
   return projectWorkspaceSettingsRow(saved, wid, {
     max_pin_age_days: maxPinAgeDays, min_repin_count: minRepinCount, min_save_count: minSaveCount,
     default_serp_top_n: defaultSerpTopN, auto_track_serp_creators: autoTrackSerpCreators,

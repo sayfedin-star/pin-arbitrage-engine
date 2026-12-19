@@ -10,9 +10,9 @@
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { invalidateWorkspaceCaches, getCacheEpochSnapshot } from '../../lib/cache-registry.mjs';
-import { invalidateWorkspaceEdgeCache, safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
+import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
+import { flushWorkspaceFanoutCachesSync } from '../workspaces/workspace-invalidation.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from './fanout-due-probes.mjs';
 
 export const POST_CRAWL_FANOUT_PATH = '/api/cache/post-crawl-fanout';
@@ -89,11 +89,7 @@ function recordBurstStamp(key, nowMs) {
 }
 
 function flushAffectedCachesSync({ workspaceId, folderId, keywordId, scopes }) {
-  invalidateWorkspaceCaches(workspaceId, { folderId, keywordId, scopes });
-  if (Array.isArray(scopes) && scopes.length > 0) {
-    Promise.resolve(invalidateWorkspaceEdgeCache(workspaceId, ...scopes)).catch(() => {});
-  }
-  return getCacheEpochSnapshot(workspaceId);
+  return flushWorkspaceFanoutCachesSync({ workspaceId, folderId, keywordId, scopes });
 }
 
 function collectPosIds(rows, col, target = new Set()) {

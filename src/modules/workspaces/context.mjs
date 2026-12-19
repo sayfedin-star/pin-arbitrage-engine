@@ -11,11 +11,9 @@ import { randomBytes } from 'node:crypto';
 import { getSqlInstanceTag as getSqlClientTag } from '../../lib/sql-guards.mjs';
 import {
   workspacesListCache,
-  bumpWorkspaceScopeEpoch,
-  invalidateFolderCache,
-  invalidateGlobalPulseCache,
-  invalidateWorkspaceCaches
+  bumpWorkspaceScopeEpoch
 } from '../../lib/cache-registry.mjs';
+import { invalidateWorkspaceMutation } from './workspace-invalidation.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import {
   assertFolderInWorkspace,
@@ -406,9 +404,7 @@ export async function deleteWorkspace(sql, workspaceId, { ownerUserId = null } =
   const deleted = await deleteWorkspaceWithOrphanReap(sql, wid, { ownerUserId });
   if (deleted) {
     invalidateWorkspaceCache(sql);
-    invalidateWorkspaceCaches(wid);
-    invalidateFolderCache(null, wid);
-    await invalidateGlobalPulseCache(wid).catch(() => {});
+    invalidateWorkspaceMutation(wid);
     return { ...deleted, id: Number(deleted.id) };
   }
   return null;

@@ -11,7 +11,7 @@
  */
 
 import { sanitizeForJsonb } from '../../utils.mjs';
-import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
@@ -309,7 +309,7 @@ export async function upsertStagedCandidatesBatch(
   await persistStagedCandidatesTx(sql, { masterBatch, wnpRecords, runCandidatesRecords });
 
   if (enrichedRows.length > 0) {
-    invalidateWorkspaceCaches(wid, {
+    invalidateWorkspaceMutation(wid, {
       ...(numericFolderId !== null ? { folderId: numericFolderId } : {}),
       scopes: ['folders', 'newborn']
     });

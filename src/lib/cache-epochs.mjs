@@ -30,13 +30,23 @@ const DIRECT_CANONICAL_DEPENDENTS = Object.freeze({
   settings: Object.freeze(['workspace_settings'])
 });
 
+const DYNAMIC_ENTITY_SCOPE_RE = /^(?:folder_f|kw_k|pulse_f)_(.+)$/;
+
+export function isDynamicEntityScope(scope) {
+  const clean = String(scope || '').trim().toLowerCase();
+  if (!clean) return false;
+  const m = DYNAMIC_ENTITY_SCOPE_RE.exec(clean);
+  if (!m) return false;
+  return m[1] !== 'all';
+}
+
 export function getEdgePrefixesForScope(scope) {
   const clean = String(scope || '').trim().toLowerCase();
   if (!clean) return [];
   return EDGE_SCOPE_PREFIX_ALIASES[clean] || [clean];
 }
 
-export function expandCanonicalDependentScopes(scopes, { folderScoped = false, keywordScoped = false } = {}) {
+export function expandCanonicalDependentScopes(scopes, { folderScoped = false, keywordScoped = false, pinScoped = false } = {}) {
   const out = new Set();
   if (!scopes) return out;
   const queue = [];
@@ -52,9 +62,12 @@ export function expandCanonicalDependentScopes(scopes, { folderScoped = false, k
     const clean = queue[i];
     const deps = DIRECT_CANONICAL_DEPENDENTS[clean];
     if (deps) {
-      for (const d of deps) enqueue(d);
+      for (const d of deps) {
+        if (pinScoped && clean === 'watchlist' && d === 'creators') continue;
+        enqueue(d);
+      }
     }
-    if (!folderScoped && !keywordScoped && (clean === 'keywords' || clean === 'folders')) {
+    if (!folderScoped && !keywordScoped && !pinScoped && (clean === 'keywords' || clean === 'folders')) {
       enqueue('taxonomy');
     }
   }
@@ -66,14 +79,26 @@ export function expandCanonicalDependentScopes(scopes, { folderScoped = false, k
   }
   return out;
 }
+
 const MAX_TRACKED_WORKSPACES = 500;
-const MAX_SCOPES_PER_BUCKET = 64;
+const MAX_STATIC_SCOPES_PER_BUCKET = 64;
+const MAX_DYNAMIC_ENTITY_SCOPES = 512;
 const parsePositiveInt = (val) => parseStrictPositiveInt(val, { allowLeadingZeros: true });
+
+function createTwoTierScopeBucket(staticFloor = 0, dynamicFloor = 0) {
+  return {
+    staticCounts: new Map(),
+    staticEvictedFloor: staticFloor,
+    dynamicCounts: new Map(),
+    dynamicEvictedFloor: dynamicFloor
+  };
+}
 
 let globalAllEpoch = 0;
 let globalAnyEpoch = 0;
-let workspaceScopeEvictedFloor = 0;
-const globalScopeBucket = { counts: new Map(), evictedFloor: 0 };
+let workspaceStaticScopeEvictedFloor = 0;
+let workspaceDynamicScopeEvictedFloor = 0;
+const globalScopeBucket = createTwoTierScopeBucket();
 const workspaceAllBucket = { counts: new Map(), evictedFloor: 0 };
 const workspaceAnyBucket = { counts: new Map(), evictedFloor: 0 };
 const workspaceScopeBuckets = new Map();
@@ -101,43 +126,111 @@ function parseScopeList(scopes) {
   return norm.size > 0 ? norm : null;
 }
 
-function readCounter(bucket, key, externalFloor = 0) {
-  const baseFloor = bucket ? Math.max(bucket.evictedFloor, externalFloor) : externalFloor;
-  if (!bucket) return baseFloor;
-  return Math.max(bucket.counts.get(key) || 0, baseFloor);
+function readWorkspaceBucketCounter(bucket, wid) {
+  const val = bucket.counts.get(wid);
+  return val !== undefined ? val : bucket.evictedFloor;
 }
 
-function incrementCounter(bucket, key, maxEntries, externalFloor = 0) {
-  if (!bucket.counts.has(key) && bucket.counts.size >= maxEntries) {
+function incrementWorkspaceBucketCounter(bucket, wid) {
+  const existing = bucket.counts.get(wid);
+  if (existing !== undefined) {
+    const next = existing + 1;
+    bucket.counts.delete(wid);
+    bucket.counts.set(wid, next);
+    return next;
+  }
+  if (bucket.counts.size >= MAX_TRACKED_WORKSPACES) {
     const oldestKey = bucket.counts.keys().next().value;
     const oldestVal = bucket.counts.get(oldestKey) || 0;
     if (oldestVal > bucket.evictedFloor) bucket.evictedFloor = oldestVal;
     bucket.counts.delete(oldestKey);
   }
-  const baseFloor = Math.max(bucket.evictedFloor, externalFloor);
-  const next = Math.max(bucket.counts.get(key) || 0, baseFloor) + 1;
-  bucket.counts.set(key, next);
+  const next = bucket.evictedFloor + 1;
+  bucket.counts.set(wid, next);
+  return next;
+}
+
+function readTieredScopeCounter(bucket, scope, { externalStaticFloor = 0, externalDynamicFloor = 0, touchLru = true } = {}) {
+  const isDynamic = isDynamicEntityScope(scope);
+  if (!bucket) return isDynamic ? externalDynamicFloor : externalStaticFloor;
+  if (isDynamic) {
+    const val = bucket.dynamicCounts.get(scope);
+    if (val !== undefined) {
+      if (touchLru) {
+        bucket.dynamicCounts.delete(scope);
+        bucket.dynamicCounts.set(scope, val);
+      }
+      return val;
+    }
+    return bucket.dynamicEvictedFloor;
+  }
+  const val = bucket.staticCounts.get(scope);
+  return val !== undefined ? val : bucket.staticEvictedFloor;
+}
+
+function incrementTieredScopeCounter(bucket, scope) {
+  if (isDynamicEntityScope(scope)) {
+    const existing = bucket.dynamicCounts.get(scope);
+    if (existing !== undefined) {
+      const next = existing + 1;
+      bucket.dynamicCounts.delete(scope);
+      bucket.dynamicCounts.set(scope, next);
+      return next;
+    }
+    if (bucket.dynamicCounts.size >= MAX_DYNAMIC_ENTITY_SCOPES) {
+      const oldestKey = bucket.dynamicCounts.keys().next().value;
+      const oldestVal = bucket.dynamicCounts.get(oldestKey) || 0;
+      if (oldestVal > bucket.dynamicEvictedFloor) bucket.dynamicEvictedFloor = oldestVal;
+      bucket.dynamicCounts.delete(oldestKey);
+    }
+    const next = bucket.dynamicEvictedFloor + 1;
+    bucket.dynamicCounts.set(scope, next);
+    return next;
+  }
+  const existing = bucket.staticCounts.get(scope);
+  if (existing !== undefined) {
+    const next = existing + 1;
+    bucket.staticCounts.delete(scope);
+    bucket.staticCounts.set(scope, next);
+    return next;
+  }
+  if (bucket.staticCounts.size >= MAX_STATIC_SCOPES_PER_BUCKET) {
+    const oldestKey = bucket.staticCounts.keys().next().value;
+    const oldestVal = bucket.staticCounts.get(oldestKey) || 0;
+    if (oldestVal > bucket.staticEvictedFloor) bucket.staticEvictedFloor = oldestVal;
+    bucket.staticCounts.delete(oldestKey);
+  }
+  const next = bucket.staticEvictedFloor + 1;
+  bucket.staticCounts.set(scope, next);
   return next;
 }
 
 function getOrCreateWorkspaceScopeBucket(wid) {
   let bucket = workspaceScopeBuckets.get(wid);
-  if (!bucket) {
-    if (workspaceScopeBuckets.size >= MAX_TRACKED_WORKSPACES) {
-      const oldestWid = workspaceScopeBuckets.keys().next().value;
-      const oldestBucket = workspaceScopeBuckets.get(oldestWid);
-      let maxVal = oldestBucket?.evictedFloor || 0;
-      if (oldestBucket) {
-        for (const val of oldestBucket.counts.values()) {
-          if (val > maxVal) maxVal = val;
-        }
-      }
-      if (maxVal > workspaceScopeEvictedFloor) workspaceScopeEvictedFloor = maxVal;
-      workspaceScopeBuckets.delete(oldestWid);
-    }
-    bucket = { counts: new Map(), evictedFloor: workspaceScopeEvictedFloor };
+  if (bucket) {
+    workspaceScopeBuckets.delete(wid);
     workspaceScopeBuckets.set(wid, bucket);
+    return bucket;
   }
+  if (workspaceScopeBuckets.size >= MAX_TRACKED_WORKSPACES) {
+    const oldestWid = workspaceScopeBuckets.keys().next().value;
+    const oldestBucket = workspaceScopeBuckets.get(oldestWid);
+    if (oldestBucket) {
+      let maxStatic = oldestBucket.staticEvictedFloor || 0;
+      for (const val of oldestBucket.staticCounts.values()) {
+        if (val > maxStatic) maxStatic = val;
+      }
+      if (maxStatic > workspaceStaticScopeEvictedFloor) workspaceStaticScopeEvictedFloor = maxStatic;
+      let maxDynamic = oldestBucket.dynamicEvictedFloor || 0;
+      for (const val of oldestBucket.dynamicCounts.values()) {
+        if (val > maxDynamic) maxDynamic = val;
+      }
+      if (maxDynamic > workspaceDynamicScopeEvictedFloor) workspaceDynamicScopeEvictedFloor = maxDynamic;
+    }
+    workspaceScopeBuckets.delete(oldestWid);
+  }
+  bucket = createTwoTierScopeBucket(workspaceStaticScopeEvictedFloor, workspaceDynamicScopeEvictedFloor);
+  workspaceScopeBuckets.set(wid, bucket);
   return bucket;
 }
 
@@ -148,15 +241,13 @@ export function bumpWorkspaceScopeEpoch(workspaceId = null, scopes = null) {
   if (wid === null) {
     globalAnyEpoch += 1;
     if (scopeSet === null) globalAllEpoch += 1;
-    else for (const scope of scopeSet) incrementCounter(globalScopeBucket, scope, MAX_SCOPES_PER_BUCKET);
+    else for (const scope of scopeSet) incrementTieredScopeCounter(globalScopeBucket, scope);
   } else {
-    incrementCounter(workspaceAnyBucket, wid, MAX_TRACKED_WORKSPACES);
-    if (scopeSet === null) incrementCounter(workspaceAllBucket, wid, MAX_TRACKED_WORKSPACES);
+    incrementWorkspaceBucketCounter(workspaceAnyBucket, wid);
+    if (scopeSet === null) incrementWorkspaceBucketCounter(workspaceAllBucket, wid);
     else {
       const scopeBucket = getOrCreateWorkspaceScopeBucket(wid);
-      for (const scope of scopeSet) {
-        incrementCounter(scopeBucket, scope, MAX_SCOPES_PER_BUCKET, workspaceScopeEvictedFloor);
-      }
+      for (const scope of scopeSet) incrementTieredScopeCounter(scopeBucket, scope);
     }
   }
 
@@ -167,13 +258,15 @@ export function getWorkspaceScopeEpoch(workspaceId = null, scope = 'all') {
   const wid = parsePositiveInt(workspaceId);
   const cleanScope = normalizeSingleScope(scope);
   if (cleanScope === null) {
-    return (wid !== null ? readCounter(workspaceAnyBucket, wid) : 0) + globalAnyEpoch;
+    return (wid !== null ? readWorkspaceBucketCounter(workspaceAnyBucket, wid) : 0) + globalAnyEpoch;
   }
   const wsPart = wid !== null
-    ? readCounter(workspaceScopeBuckets.get(wid), cleanScope, workspaceScopeEvictedFloor)
-      + readCounter(workspaceAllBucket, wid)
+    ? readTieredScopeCounter(workspaceScopeBuckets.get(wid), cleanScope, {
+        externalStaticFloor: workspaceStaticScopeEvictedFloor,
+        externalDynamicFloor: workspaceDynamicScopeEvictedFloor
+      }) + readWorkspaceBucketCounter(workspaceAllBucket, wid)
     : 0;
-  return wsPart + readCounter(globalScopeBucket, cleanScope) + globalAllEpoch;
+  return wsPart + readTieredScopeCounter(globalScopeBucket, cleanScope) + globalAllEpoch;
 }
 
 export function isStaleAgainstEpoch(workspaceId = null, scope = 'all', capturedEpoch = 0) {
@@ -218,11 +311,20 @@ export function isEpochVectorStale(vector) {
 export function getCacheEpochSnapshot(workspaceId = null) {
   const wid = parsePositiveInt(workspaceId);
   const scopeNames = new Set(CANONICAL_CACHE_SCOPES);
-  for (const s of globalScopeBucket.counts.keys()) scopeNames.add(s);
+  for (const s of globalScopeBucket.staticCounts.keys()) scopeNames.add(s);
   const wsBucket = wid !== null ? workspaceScopeBuckets.get(wid) : null;
-  if (wsBucket) for (const s of wsBucket.counts.keys()) scopeNames.add(s);
+  if (wsBucket) for (const s of wsBucket.staticCounts.keys()) scopeNames.add(s);
   const scopes = {};
-  for (const s of scopeNames) scopes[s] = getWorkspaceScopeEpoch(wid, s);
+  for (const s of scopeNames) {
+    const wsPart = wid !== null
+      ? readTieredScopeCounter(wsBucket, s, {
+          externalStaticFloor: workspaceStaticScopeEvictedFloor,
+          externalDynamicFloor: workspaceDynamicScopeEvictedFloor,
+          touchLru: false
+        }) + readWorkspaceBucketCounter(workspaceAllBucket, wid)
+      : 0;
+    scopes[s] = wsPart + readTieredScopeCounter(globalScopeBucket, s, { touchLru: false }) + globalAllEpoch;
+  }
   return {
     workspace_id: wid,
     all: getWorkspaceScopeEpoch(wid, 'all'),
@@ -231,12 +333,31 @@ export function getCacheEpochSnapshot(workspaceId = null) {
   };
 }
 
+export function _getCacheEpochTierStatsForTest(workspaceId = null) {
+  const wid = parsePositiveInt(workspaceId);
+  const bucket = wid !== null ? workspaceScopeBuckets.get(wid) : globalScopeBucket;
+  return {
+    workspace_id: wid,
+    staticCount: bucket ? bucket.staticCounts.size : 0,
+    staticEvictedFloor: bucket ? bucket.staticEvictedFloor : workspaceStaticScopeEvictedFloor,
+    dynamicCount: bucket ? bucket.dynamicCounts.size : 0,
+    dynamicEvictedFloor: bucket ? bucket.dynamicEvictedFloor : workspaceDynamicScopeEvictedFloor,
+    maxStaticScopes: MAX_STATIC_SCOPES_PER_BUCKET,
+    maxDynamicScopes: MAX_DYNAMIC_ENTITY_SCOPES,
+    workspaceStaticScopeEvictedFloor,
+    workspaceDynamicScopeEvictedFloor
+  };
+}
+
 export function _resetCacheEpochsForTest() {
   globalAllEpoch = 0;
   globalAnyEpoch = 0;
-  workspaceScopeEvictedFloor = 0;
-  globalScopeBucket.counts.clear();
-  globalScopeBucket.evictedFloor = 0;
+  workspaceStaticScopeEvictedFloor = 0;
+  workspaceDynamicScopeEvictedFloor = 0;
+  globalScopeBucket.staticCounts.clear();
+  globalScopeBucket.staticEvictedFloor = 0;
+  globalScopeBucket.dynamicCounts.clear();
+  globalScopeBucket.dynamicEvictedFloor = 0;
   workspaceAllBucket.counts.clear();
   workspaceAllBucket.evictedFloor = 0;
   workspaceAnyBucket.counts.clear();

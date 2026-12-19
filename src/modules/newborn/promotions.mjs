@@ -8,7 +8,7 @@
  * - Pins-only promotion flow (rookie subsystem retired).
  */
 
-import { invalidateWorkspaceEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
+import { isValidPinId } from '../../http/security-and-response.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import {
@@ -25,7 +25,7 @@ import {
   normalizeFolderLinkKeyword
 } from '../keywords/campaign-enrollment.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { bulkCreateClusterSeedsService } from '../related-pins/seed-writer.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -330,18 +330,21 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     `;
   });
 
-  // 5. Real Cache Invalidations
-  const edgePrefixes = ['newborn', 'pins', 'api:overview'];
-  if (createdKeywords.length > 0) edgePrefixes.push('keywords');
-  if (numericFolderId !== null) {
-    edgePrefixes.push('folders');
-    invalidateFolderCache(numericFolderId, resolvedWorkspaceId);
-  }
+  // 5. Real Cache Invalidations (single batched L3 pass)
+  const scopes = ['newborn', 'pins', 'pulse', 'taxonomy'];
+  if (createdKeywords.length > 0) scopes.push('keywords');
+  if (numericFolderId !== null) scopes.push('folders');
+  if (creatorTrackedCount > 0) scopes.push('creators');
+  const extraEdgePrefixes = ['api:overview'];
+  if (promoteClusterSeeds) extraEdgePrefixes.push('api:seeds');
   if (createdNewFolder) invalidateWorkspaceCache(sql);
-  if (promoteClusterSeeds) edgePrefixes.push('api:seeds');
-  invalidateWorkspaceCaches(resolvedWorkspaceId, numericFolderId ? { folderId: numericFolderId } : {});
-  await invalidateWorkspaceEdgeCache(resolvedWorkspaceId, ...edgePrefixes);
-  await invalidateGlobalPulseCache(resolvedWorkspaceId, numericFolderId).catch(() => {});
+  invalidateWorkspaceMutation(resolvedWorkspaceId, {
+    ...(numericFolderId !== null ? { folderId: numericFolderId } : {}),
+    pinIds: promotedIds,
+    ...(createdKeywords.length > 0 ? { keywordIds: createdKeywords.map((k) => k.id) } : {}),
+    scopes,
+    edgePrefixes: extraEdgePrefixes
+  });
 
   return {
     ok: true,

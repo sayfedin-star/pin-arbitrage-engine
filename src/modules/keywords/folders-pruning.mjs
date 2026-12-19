@@ -7,7 +7,7 @@
 
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx } from '../../db/client.mjs';
-import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
+import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import {
   normalizeExternalDomain,
@@ -86,7 +86,7 @@ export async function pinDomainToFolder(sql, folderId, domain, notes = '', { wor
   `;
 
   await sql`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
-  invalidateFolderCache(fid, wid);
+  invalidateWorkspaceMutation(wid, { folderId: fid, scopes: ['folders'] });
   return item && typeof item === 'object'
     ? { ...item, notes: item.notes != null ? decodeHtmlEntities(item.notes) : item.notes }
     : item;
@@ -114,7 +114,7 @@ export async function unpinDomainFromFolder(sql, folderId, domain, { workspaceId
   `;
 
   await sql`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
-  invalidateFolderCache(fid, wid);
+  invalidateWorkspaceMutation(wid, { folderId: fid, scopes: ['folders'] });
   return deleted || { success: true, unpinned: cleanDomain };
 }
 
@@ -234,7 +234,11 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
     }
   });
 
-  invalidateFolderCache(fid, wid);
+  invalidateWorkspaceMutation(wid, {
+    folderId: fid,
+    pinIds: uniquePinIds,
+    scopes: ['folders', 'pins', 'newborn', 'taxonomy']
+  });
   return {
     success: true, dry_run: false,
     matched_count: uniqueAffectedPins, candidates_count: uniqueAffectedPins,
