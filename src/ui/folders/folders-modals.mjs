@@ -2,6 +2,7 @@
  * Campaign Folders Modals (New Campaign, Delete Campaign, Shared Creator Visual Feed Modal)
  */
 import { renderCreatorVisualFeedModal } from '../shared/creator-visual-feed-modal.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 export function getFoldersModalsHtml() {
   return `
@@ -10,11 +11,11 @@ export function getFoldersModalsHtml() {
     <div @click.away="openNewFolderModal = false" class="pae-card max-w-md w-full p-6 shadow-xl flex flex-col gap-4" role="dialog" aria-modal="true" aria-label="Create New Campaign">
       <div class="flex items-center justify-between border-b pae-border pb-3">
         <h3 class="text-sm font-bold pae-text flex items-center gap-2">
-          <i data-lucide="folder" class="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true"></i>
+          ${renderIcon('folder', 'w-4 h-4 text-slate-500 shrink-0')}
           <span>Create New Campaign</span>
         </h3>
         <button type="button" @click="openNewFolderModal = false" aria-label="Close modal" class="pae-icon-btn p-1 rounded-lg border-transparent bg-transparent">
-          <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+          ${renderIcon('x', 'w-4 h-4')}
         </button>
       </div>
 
@@ -51,7 +52,7 @@ export function getFoldersModalsHtml() {
   <div x-show="deleteModalFolderId" @keydown.escape.window="deleteModalFolderId = null" class="pae-backdrop z-50 flex items-center justify-center p-4" x-cloak>
     <div class="pae-card max-w-sm w-full p-6 shadow-xl flex flex-col gap-4 text-center" role="dialog" aria-modal="true" aria-label="Delete Campaign">
       <div class="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border pae-border text-slate-700 dark:text-slate-300 flex items-center justify-center mx-auto">
-        <i data-lucide="trash-2" class="w-5 h-5" aria-hidden="true"></i>
+        ${renderIcon('trash-2', 'w-5 h-5')}
       </div>
       <div>
         <h3 class="text-sm font-bold pae-text">Delete Campaign?</h3>

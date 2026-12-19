@@ -337,39 +337,31 @@ describe('35. V6 Foundation — PAE Shell Safe Lucide Observer, Studio Base Dele
     return { win, doc, elements, makeEl, docListeners, observers, createIconsCalls, flushRaf: () => { while (rafQueue.length > 0) rafQueue.shift()(); } };
   }
 
-  it('guards MutationObserver against SVG thrashing, <head> null doc.body, and missing MutationObserver/icons', () => {
+  it('uses static SVG sprite hrefs with zero runtime MutationObserver or lucide.createIcons scans', () => {
     const headRig = bootShellVm({ bodyInitiallyNull: true });
-    assert.equal(headRig.observers.length, 0);
+    assert.equal(headRig.observers.length, 0, 'SP-1 must install 0 MutationObservers');
     assert.equal(typeof headRig.win.PAE.refreshIcons, 'function');
     assert.equal(typeof headRig.win.PAE.refreshLucideIcons, 'function');
+    assert.equal(typeof headRig.win.PAE.paeIconHref, 'function');
+    assert.equal(typeof headRig.win.paeIconHref, 'function');
+
     headRig.doc.body = headRig.makeEl('body');
     for (const fn of (headRig.docListeners.get('DOMContentLoaded') || [])) fn();
-    assert.equal(headRig.observers.length, 1);
-    headRig.flushRaf();
-    assert.equal(headRig.createIconsCalls.length, 0);
+    assert.equal(headRig.observers.length, 0, 'DOMContentLoaded must not install a legacy icon MutationObserver');
 
-    const pendingIcon = headRig.makeEl('i', { 'data-lucide': 'sparkles' });
-    headRig.elements.push(pendingIcon);
-    headRig.observers[0].cb([{ type: 'childList', addedNodes: [pendingIcon] }]);
-    headRig.flushRaf();
-    assert.equal(headRig.createIconsCalls.length, 1);
-    assert.equal(headRig.createIconsCalls[0]?.nameAttr, 'data-pae-lucide');
-    assert.equal(pendingIcon.tagName, 'SVG');
-    assert.equal(pendingIcon.hasAttribute('data-pae-lucide'), false);
+    headRig.win.__PAE_ICONS_URL__ = '/vendor/pae-icons.svg?v=abc123def456';
+    assert.equal(headRig.win.paeIconHref('sparkles'), '/vendor/pae-icons.svg?v=abc123def456#icon-sparkles');
+    assert.equal(headRig.win.PAE.paeIconHref('  Check-Circle-2 '), '/vendor/pae-icons.svg?v=abc123def456#icon-check-circle-2');
+    assert.equal(headRig.win.paeIconHref(''), '/vendor/pae-icons.svg?v=abc123def456#icon-circle');
 
-    headRig.observers[0].cb([{ type: 'childList', addedNodes: [pendingIcon] }]);
+    assert.equal(headRig.win.PAE.refreshIcons(true), 0);
+    assert.equal(headRig.win.PAE.refreshLucideIcons(true), 0);
     headRig.flushRaf();
-    assert.equal(headRig.createIconsCalls.length, 1);
-
-    const noIconsRig = bootShellVm({ withLucideIconsMap: false });
-    noIconsRig.elements.push(noIconsRig.makeEl('i', { 'data-lucide': 'check' }));
-    noIconsRig.win.PAE.refreshLucideIcons(true);
-    assert.equal(noIconsRig.createIconsCalls.length, 1);
-    assert.equal(noIconsRig.createIconsCalls[0], null);
+    assert.equal(headRig.createIconsCalls.length, 0, 'SP-1 must never call lucide.createIcons');
 
     const noMoRig = bootShellVm({ withMutationObserver: false });
     assert.equal(noMoRig.observers.length, 0);
-    assert.equal(typeof noMoRig.win.PAE.refreshIcons, 'function');
+    assert.equal(noMoRig.win.paeIconHref('radar'), '/vendor/pae-icons.svg#icon-radar');
   });
 
   it('exposes all expanded studio base delegates (incl. fmtNum/toast aliases) and createVisualFeedMixin', async () => {

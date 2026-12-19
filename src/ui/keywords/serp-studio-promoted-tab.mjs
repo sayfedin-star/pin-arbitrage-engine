@@ -2,6 +2,8 @@
  * SERP Studio — Tab 2: Promoted Ads (`GET /api/keywords/promoted`) ([E1..E4])
  * Isolated from organic SERP math; GROUP BY creative_key, conditional matched_keywords, Zero-404 links & [10, 25, 50] pagination.
  */
+import { renderIcon } from '../shared/pae-icon.mjs';
+
 const PAGE_BTN = 'inline-flex items-center justify-center w-8 h-8 rounded-lg kw-btn disabled:opacity-40 kw-rf';
 const SEL_CLS = 'px-2.5 py-1.5 rounded-xl kw-s kw-t text-xs font-medium cursor-pointer kw-rf';
 
@@ -19,9 +21,9 @@ export function renderSerpStudioPromotedTab() {
 
           <div class="flex flex-wrap items-center gap-2">
             <div class="relative">
-              <i data-lucide="search" class="w-3.5 h-3.5 kw-m absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+              ${renderIcon('search', 'w-3.5 h-3.5 kw-m absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none')}
               <input type="text" x-model="promotedSearch" @input="promotedPage = 1" aria-label="Filter promoted ads" placeholder="Filter advertiser, domain, title..." class="w-44 sm:w-52 pl-8 pr-7 py-1.5 text-xs rounded-xl kw-inp kw-rf">
-              <button type="button" x-show="promotedSearch" @click="promotedSearch = ''; promotedPage = 1" aria-label="Clear promoted filter" class="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-6 h-6 rounded kw-ico kw-rf"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+              <button type="button" x-show="promotedSearch" @click="promotedSearch = ''; promotedPage = 1" aria-label="Clear promoted filter" class="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-6 h-6 rounded kw-ico kw-rf">${renderIcon('x', 'w-3 h-3')}</button>
             </div>
             <template x-if="promotedKeywordOptions.length > 0">
               <select x-model="promotedKeywordFilter" @change="promotedPage = 1" aria-label="Filter promoted ads by matched keyword" class="${SEL_CLS}">
@@ -41,18 +43,18 @@ export function renderSerpStudioPromotedTab() {
               <option :value="50">50 / page</option>
             </select>
             <button type="button" @click="fetchPromotedPins(true)" :disabled="isPromotedLoading" class="px-3 py-1.5 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-1.5 disabled:opacity-50 kw-rf">
-              <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isPromotedLoading ? 'animate-spin' : ''" aria-hidden="true"></i><span>Refresh</span>
+              ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="isPromotedLoading ? 'animate-spin' : ''"`)}<span>Refresh</span>
             </button>
           </div>
         </div>
 
         <template x-if="isPromotedLoading">
-          <div class="py-12 text-center space-y-2"><i data-lucide="loader-2" class="w-5 h-5 animate-spin kw-m mx-auto" aria-hidden="true"></i><p class="text-xs font-semibold kw-t">Loading promoted ads...</p></div>
+          <div class="py-12 text-center space-y-2">${renderIcon('loader-2', 'w-5 h-5 animate-spin kw-m mx-auto')}<p class="text-xs font-semibold kw-t">Loading promoted ads...</p></div>
         </template>
 
         <template x-if="!isPromotedLoading && promotedError">
           <div class="p-6 rounded-xl kw-w text-center space-y-2">
-            <i data-lucide="alert-triangle" class="w-5 h-5 kw-m mx-auto" aria-hidden="true"></i>
+            ${renderIcon('alert-triangle', 'w-5 h-5 kw-m mx-auto')}
             <p class="text-xs font-semibold kw-i" x-text="promotedError"></p>
             <button type="button" @click="fetchPromotedPins(true)" class="px-3 py-1.5 rounded-xl kw-pri text-xs font-semibold kw-rf">Retry</button>
           </div>
@@ -60,7 +62,7 @@ export function renderSerpStudioPromotedTab() {
 
         <template x-if="!isPromotedLoading && !promotedError && filteredPromotedPins.length === 0">
           <div class="py-12 text-center space-y-2 rounded-xl kw-w">
-            <i data-lucide="megaphone" class="w-6 h-6 kw-m mx-auto" aria-hidden="true"></i>
+            ${renderIcon('megaphone', 'w-6 h-6 kw-m mx-auto')}
             <p class="text-xs font-semibold kw-t">No promoted ads captured for this keyword yet.</p>
             <p class="text-[11px] kw-m">Paid Page-1 creatives are archived automatically during Auth and Guest SERP crawls.</p>
           </div>
@@ -78,13 +80,13 @@ export function renderSerpStudioPromotedTab() {
                        @mouseenter="openHoverPreview(ad.image_url, ad.title || ad.advertiser_name || 'Promoted Ad', ad.best_slot != null ? ('Best Slot #' + ad.best_slot) : 'Promoted', $event)"
                        @mouseleave="closeHoverPreview()">
                       <template x-if="ad.image_url"><img :src="resolvePinImageUrl(ad.image_url, '236x')" alt="" loading="lazy" class="w-full h-full object-cover" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
-                      <template x-if="!ad.image_url"><div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-4 h-4" aria-hidden="true"></i></div></template>
+                      <template x-if="!ad.image_url"><div class="w-full h-full flex items-center justify-center">${renderIcon('image', 'w-4 h-4')}</div></template>
                     </a>
                   </template>
                   <template x-if="promotedAdPrimaryHref(ad) === '#'">
                     <div class="w-14 h-20 rounded-lg overflow-hidden kw-p shrink-0 block">
                       <template x-if="ad.image_url"><img :src="resolvePinImageUrl(ad.image_url, '236x')" alt="" loading="lazy" class="w-full h-full object-cover" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
-                      <template x-if="!ad.image_url"><div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-4 h-4" aria-hidden="true"></i></div></template>
+                      <template x-if="!ad.image_url"><div class="w-full h-full flex items-center justify-center">${renderIcon('image', 'w-4 h-4')}</div></template>
                     </div>
                   </template>
                   <div class="min-w-0 flex-1 space-y-1.5">
@@ -132,13 +134,13 @@ export function renderSerpStudioPromotedTab() {
                       <span class="truncate" x-text="'Seen ' + (ad.ad_seen_count || 1) + 'd · ' + (ad.first_seen_at ? (formatLocaleDate(ad.first_seen_at) + ' – ') : '') + formatLocaleDate(ad.last_seen_at)"></span>
                       <div class="flex items-center gap-1.5 shrink-0">
                         <template x-if="promotedAdHasDossier(ad)">
-                          <a :href="promotedAdInternalHref(ad)" class="inline-flex items-center gap-0.5 kw-i font-semibold hover:underline kw-rf rounded" title="Open Pin Dossier"><span>Dossier</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                          <a :href="promotedAdInternalHref(ad)" class="inline-flex items-center gap-0.5 kw-i font-semibold hover:underline kw-rf rounded" title="Open Pin Dossier"><span>Dossier</span>${renderIcon('arrow-up-right', 'w-3 h-3')}</a>
                         </template>
                         <template x-if="!promotedAdHasDossier(ad) && isValidPinId(ad.pin_id)">
-                          <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(ad.pin_id) + '/'" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 kw-t hover:underline kw-rf rounded" title="View Pin on Pinterest"><span>Pinterest</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                          <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(ad.pin_id) + '/'" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 kw-t hover:underline kw-rf rounded" title="View Pin on Pinterest"><span>Pinterest</span>${renderIcon('arrow-up-right', 'w-3 h-3')}</a>
                         </template>
                         <template x-if="promotedAdExternalHref(ad) !== '#' && !promotedAdExternalHref(ad).includes('pinterest.com/pin/')">
-                          <a :href="promotedAdExternalHref(ad)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 kw-t hover:underline kw-rf rounded" title="Open Landing Page"><span>Site</span><i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i></a>
+                          <a :href="promotedAdExternalHref(ad)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 kw-t hover:underline kw-rf rounded" title="Open Landing Page"><span>Site</span>${renderIcon('external-link', 'w-3 h-3')}</a>
                         </template>
                       </div>
                     </div>
@@ -158,8 +160,8 @@ export function renderSerpStudioPromotedTab() {
               </div>
               <template x-if="promotedTotalPages > 1">
                 <div class="flex items-center gap-1">
-                  <button type="button" @click="setPromotedPage(1)" :disabled="effectivePromotedPage <= 1" aria-label="First promoted page" class="${PAGE_BTN}"><i data-lucide="chevrons-left" class="w-4 h-4" aria-hidden="true"></i></button>
-                  <button type="button" @click="setPromotedPage(effectivePromotedPage - 1)" :disabled="effectivePromotedPage <= 1" aria-label="Previous promoted page" class="${PAGE_BTN}"><i data-lucide="chevron-left" class="w-4 h-4" aria-hidden="true"></i></button>
+                  <button type="button" @click="setPromotedPage(1)" :disabled="effectivePromotedPage <= 1" aria-label="First promoted page" class="${PAGE_BTN}">${renderIcon('chevrons-left', 'w-4 h-4')}</button>
+                  <button type="button" @click="setPromotedPage(effectivePromotedPage - 1)" :disabled="effectivePromotedPage <= 1" aria-label="Previous promoted page" class="${PAGE_BTN}">${renderIcon('chevron-left', 'w-4 h-4')}</button>
                   <div class="flex items-center gap-1 px-1">
                     <template x-for="(pp, ppIdx) in promotedPageNumbers" :key="'pr-' + ppIdx + '-' + pp">
                       <div>
@@ -168,8 +170,8 @@ export function renderSerpStudioPromotedTab() {
                       </div>
                     </template>
                   </div>
-                  <button type="button" @click="setPromotedPage(effectivePromotedPage + 1)" :disabled="effectivePromotedPage >= promotedTotalPages" aria-label="Next promoted page" class="${PAGE_BTN}"><i data-lucide="chevron-right" class="w-4 h-4" aria-hidden="true"></i></button>
-                  <button type="button" @click="setPromotedPage(promotedTotalPages)" :disabled="effectivePromotedPage >= promotedTotalPages" aria-label="Last promoted page" class="${PAGE_BTN}"><i data-lucide="chevrons-right" class="w-4 h-4" aria-hidden="true"></i></button>
+                  <button type="button" @click="setPromotedPage(effectivePromotedPage + 1)" :disabled="effectivePromotedPage >= promotedTotalPages" aria-label="Next promoted page" class="${PAGE_BTN}">${renderIcon('chevron-right', 'w-4 h-4')}</button>
+                  <button type="button" @click="setPromotedPage(promotedTotalPages)" :disabled="effectivePromotedPage >= promotedTotalPages" aria-label="Last promoted page" class="${PAGE_BTN}">${renderIcon('chevrons-right', 'w-4 h-4')}</button>
                 </div>
               </template>
             </div>

@@ -91,7 +91,7 @@ export function getKeywordsClientNewbornMembers() {
             });
             const url = this.getApiUrl('/api/keywords/' + encodeURIComponent(kwId) + '/newborn?' + qs.toString());
             const fetchOpts = req.signal ? { signal: req.signal } : undefined;
-            const res = await (window.apiFetch || fetch)(url, fetchOpts);
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, fetchOpts);
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
             const data = await res.json().catch(() => ({}));
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
@@ -138,7 +138,7 @@ export function getKeywordsClientNewbornMembers() {
           this.isExtractingNewborn = true;
           try {
             const url = this.getApiUrl('/api/keywords/' + encodeURIComponent(kwId) + '/newborn/extract');
-            const res = await (window.apiFetch || fetch)(url, {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ folder_id: this.activeFolderId || null })
@@ -176,7 +176,7 @@ export function getKeywordsClientNewbornMembers() {
           this.newbornActionBusyId = pid;
           const nextStage = this.isNewbornPinTracked(pin) ? 'discovered' : 'watchlist';
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/newborn/candidates/stage'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/newborn/candidates/stage'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ pin_ids: [pid], stage: nextStage })
@@ -215,7 +215,7 @@ export function getKeywordsClientNewbornMembers() {
           if (!pid || this.newbornActionBusyId === pid) return;
           this.newbornActionBusyId = pid;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/newborn/candidates/stage'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/newborn/candidates/stage'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ pin_ids: [pid], stage: 'discarded' })

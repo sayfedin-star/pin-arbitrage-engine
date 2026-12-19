@@ -98,7 +98,7 @@ export function getDomainsClientCreatorsEnrollMembers() {
           this.trackCreatorBusy = { ...(this.trackCreatorBusy || {}), [handle]: true };
           this.trackCreatorSubmitting = true;
           try {
-            const fetchFn = window.safeApiFetch || fetch;
+            const fetchFn = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetchFn('/api/creators', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },

@@ -9,6 +9,7 @@ import { renderStudioMainOpen, renderStudioTh, renderPaginationBar } from '../sh
 import { getDashboardCreatorsHtml } from './dashboard-creators.mjs';
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 function renderBoardKpiCard(title, valueExpr, subHtml) {
   return `<div class="pae-card p-4 space-y-1">
@@ -31,7 +32,7 @@ function getDashboardBoardViewHtml() {
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b pae-border">
         <div class="flex items-center gap-2 flex-wrap text-xs pae-muted">
           <button type="button" @click="closeBoardPage()" class="pae-btn px-3 py-1.5 font-semibold">
-            <i data-lucide="arrow-left" class="w-3.5 h-3.5" aria-hidden="true"></i>
+            ${renderIcon('arrow-left', 'w-3.5 h-3.5')}
             <span>Back to @<span x-text="cleanHandle(activeBoardCreator ? activeBoardCreator.username : (activeCreator ? activeCreator.username : ''))"></span></span>
           </button>
           <span>/</span>
@@ -41,19 +42,19 @@ function getDashboardBoardViewHtml() {
         <div class="flex items-center gap-2 flex-wrap">
           <template x-if="activeBoard?.board_id || activeBoard?.id">
             <button type="button" @click="openBoardVisualFeed(activeBoard)" class="pae-btn px-3 py-1.5 font-semibold focus-visible:ring-2">
-              <i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i>
+              ${renderIcon('grid-2x2', 'w-3.5 h-3.5')}
               <span>Peek 50</span>
             </button>
           </template>
           <button type="button" @click="dispatchCreatorCrawlScope('single_board', { boardIds: activeBoard?.board_id ? [activeBoard.board_id] : [], boardName: activeBoardName })" :disabled="isSyncingActiveCreator"
                   class="pae-btn px-3 py-1.5 font-semibold disabled:opacity-50">
-            <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isSyncingActiveCreator ? 'animate-spin' : ''" aria-hidden="true"></i>
+            ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="isSyncingActiveCreator ? 'animate-spin' : ''"`)}
             <span>Crawl Board</span>
           </button>
           <a :href="activeBoard ? safeUrl(activeBoard.url || ('https://www.pinterest.com/' + encodeURIComponent(cleanHandle(activeBoardCreator ? activeBoardCreator.username : (activeCreator ? activeCreator.username : ''))) + '/' + encodeURIComponent(normalizeBoardSlug(activeBoardName || '')) + '/')) : '#'"
              target="_blank" rel="noopener noreferrer" class="pae-btn-pri px-3 py-1.5">
             <span>View on Pinterest</span>
-            <i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i>
+            ${renderIcon('external-link', 'w-3.5 h-3.5')}
           </a>
         </div>
       </div>
@@ -66,7 +67,7 @@ function getDashboardBoardViewHtml() {
               <img :src="safeImg(activeBoard.image_cover_url)" alt="" class="w-full h-full object-cover" />
             </template>
             <template x-if="!activeBoard || !safeImg(activeBoard.image_cover_url)">
-              <div class="w-full h-full flex items-center justify-center text-slate-400"><i data-lucide="layout-grid" class="w-6 h-6" aria-hidden="true"></i></div>
+              <div class="w-full h-full flex items-center justify-center text-slate-400">${renderIcon('layout-grid', 'w-6 h-6')}</div>
             </template>
           </div>
           <div class="space-y-1 min-w-0">
@@ -116,7 +117,7 @@ function getDashboardBoardViewHtml() {
 
         <div class="flex flex-wrap items-center gap-2">
           <div class="relative">
-            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true"></i>
+            ${renderIcon('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2')}
             <input type="text" x-model="boardPinsSearch" aria-label="Search board pins" placeholder="Search title or domain..." class="pae-input h-9 w-48 sm:w-56 pl-8 pr-3" />
           </div>
           <select x-model="boardPinsSort" aria-label="Sort board pins" class="pae-input h-9 px-3 font-semibold cursor-pointer">
@@ -227,7 +228,7 @@ function renderDashboardCreatorModals() {
       <div class="flex items-center justify-between border-b pae-border pb-4">
         <div class="flex items-center gap-3">
           <div class="w-9 h-9 rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 flex items-center justify-center shrink-0">
-            <i data-lucide="user-plus" class="w-4 h-4" aria-hidden="true"></i>
+            ${renderIcon('user-plus', 'w-4 h-4')}
           </div>
           <div>
             <h3 class="font-semibold pae-text text-sm">Track Pinterest Creator</h3>
@@ -235,7 +236,7 @@ function renderDashboardCreatorModals() {
           </div>
         </div>
         <button type="button" @click="isAddCompetitorModalOpen = false" aria-label="Close track creator modal" class="pae-icon-btn border-0 bg-transparent p-1.5 rounded-lg">
-          <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+          ${renderIcon('x', 'w-4 h-4')}
         </button>
       </div>
 
@@ -273,7 +274,7 @@ function renderDashboardCreatorModals() {
       <div class="pt-3 border-t pae-border flex items-center justify-end gap-2">
         <button type="button" @click="isAddCompetitorModalOpen = false" class="pae-btn px-4 py-2 font-semibold">Cancel</button>
         <button type="button" @click="submitTrackCreatorUnified()" :disabled="!newCompetitorHandle.trim() || isSubmittingCreator" class="pae-btn-pri px-4 py-2 disabled:opacity-50">
-          <i data-lucide="plus" class="w-3.5 h-3.5" :class="isSubmittingCreator ? 'animate-spin' : ''" aria-hidden="true"></i>
+          ${renderIcon('plus', 'w-3.5 h-3.5', `:class="isSubmittingCreator ? 'animate-spin' : ''"`)}
           <span x-text="isSubmittingCreator ? 'Adding...' : 'Track Creator'">Track Creator</span>
         </button>
       </div>
@@ -286,7 +287,7 @@ function renderDashboardCreatorModals() {
       <div class="flex items-center justify-between border-b pae-border pb-3">
         <div class="flex items-center gap-2.5 min-w-0">
           <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
-            <i data-lucide="folder" class="w-4 h-4" aria-hidden="true"></i>
+            ${renderIcon('folder', 'w-4 h-4')}
           </div>
           <div class="min-w-0">
             <h3 class="font-semibold text-sm pae-text truncate"><span>Board Sections: </span><span x-text="decodeText(boardSectionsTitle)"></span></h3>
@@ -294,13 +295,13 @@ function renderDashboardCreatorModals() {
           </div>
         </div>
         <button type="button" @click="isBoardSectionsModalOpen = false" aria-label="Close board sections modal" class="pae-icon-btn border-0 bg-transparent p-1.5 rounded-lg">
-          <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+          ${renderIcon('x', 'w-4 h-4')}
         </button>
       </div>
 
       <div class="space-y-3">
         <div x-show="isLoadingBoardSections" class="py-8 text-center space-y-2">
-          <i data-lucide="loader" class="w-5 h-5 animate-spin mx-auto pae-muted" aria-hidden="true"></i>
+          ${renderIcon('loader', 'w-5 h-5 animate-spin mx-auto pae-muted')}
           <p class="text-xs pae-muted font-mono">Loading board sections...</p>
         </div>
         <div x-show="!isLoadingBoardSections && boardSectionsList.length === 0" class="py-8 text-center pae-muted text-xs">No subsections found for this board.</div>
@@ -309,7 +310,7 @@ function renderDashboardCreatorModals() {
             <div class="py-2.5 px-3 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 rounded-xl transition">
               <div class="flex items-center gap-2.5 min-w-0">
                 <span class="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
-                  <i data-lucide="folder-open" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                  ${renderIcon('folder-open', 'w-3.5 h-3.5')}
                 </span>
                 <div class="min-w-0">
                   <div class="font-semibold text-xs pae-text truncate" x-text="decodeText(sec.title || sec.name || 'Untitled Section')"></div>
@@ -320,7 +321,7 @@ function renderDashboardCreatorModals() {
                 <span class="pae-badge rounded-md border-0 font-semibold" x-text="formatNumber(sec.pin_count || 0) + ' pins'"></span>
                 <a :href="safeUrl(sec.url || ('https://www.pinterest.com/' + encodeURIComponent(cleanHandle(activeCreator?.username)) + '/' + encodeURIComponent(normalizeBoardSlug(boardSectionsTitle || activeBoardName || '')) + '/' + encodeURIComponent(String(sec.slug || '').replace(/^[/]+|[/]+$/g, '')) + '/'))"
                    target="_blank" rel="noopener noreferrer" aria-label="Open section on Pinterest" class="text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition">
-                  <i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                  ${renderIcon('external-link', 'w-3.5 h-3.5')}
                 </a>
               </div>
             </div>

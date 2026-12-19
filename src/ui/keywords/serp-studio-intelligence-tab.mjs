@@ -7,6 +7,7 @@
  */
 import { compactHtmlFragment } from '../shared-head.mjs';
 import { renderTaxonomyStudioHtml } from '../shared/taxonomy-studio-view.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 const CARD = 'p-5 rounded-2xl kw-w space-y-4';
 const DOM_ROW = 'p-2.5 rounded-xl kw-s flex items-center justify-between gap-3 text-xs';
@@ -29,7 +30,7 @@ function renderIntelTrendsAndAudienceRow() {
                   <span class="px-2.5 py-1 rounded-xl kw-p">Peak: <strong x-text="trendsData?.peak_value ?? '—'"></strong>/100</span>
                   <span class="px-2.5 py-1 rounded-xl kw-p">Latest: <strong x-text="trendsData?.current_index ?? '—'"></strong>/100</span>
                   <button type="button" @click="fetchTrends(selectedKeyword?.keyword || activeKeywordQuery, true)" :disabled="isTrendsLoading" aria-label="Refresh Pinterest Trends" title="Refresh Trends" class="inline-flex items-center justify-center w-8 h-8 rounded-xl kw-btn disabled:opacity-50 kw-rf">
-                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isTrendsLoading ? 'animate-spin' : ''" aria-hidden="true"></i>
+                    ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="isTrendsLoading ? 'animate-spin' : ''"`)}
                   </button>
                 </div>
               </div>
@@ -67,7 +68,7 @@ function renderIntelTrendsAndAudienceRow() {
             <div class="space-y-3">
               <div class="flex items-center justify-between pb-3 border-b kw-b">
                 <div><h3 class="text-xs font-bold uppercase tracking-wider kw-i kw-n">Audience Age &amp; Gender</h3><p class="text-[11px] kw-m mt-0.5">Pinterest Trends 12-month demographic split.</p></div>
-                <i data-lucide="users" class="w-4 h-4 kw-m shrink-0" aria-hidden="true"></i>
+                ${renderIcon('users', 'w-4 h-4 kw-m shrink-0')}
               </div>
               <div class="space-y-1.5">
                 <span class="text-[10px] font-semibold uppercase tracking-wider kw-m kw-n block">Age Distribution</span>
@@ -112,11 +113,11 @@ function renderIntelPopularPinsRow() {
             </div>
             <div class="flex items-center gap-2 shrink-0">
               <div class="inline-flex rounded-xl kw-s p-1 text-xs">
-                <button type="button" @click="setPopularPinsView('collage')" :class="popularPinsBtnClass('collage')" class="px-2.5 py-1 rounded-lg transition inline-flex items-center gap-1 cursor-pointer kw-rf"><i data-lucide="columns-3" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Collage</span></button>
-                <button type="button" @click="setPopularPinsView('full')" :class="popularPinsBtnClass('full')" class="px-2.5 py-1 rounded-lg transition inline-flex items-center gap-1 cursor-pointer kw-rf"><i data-lucide="layout-grid" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Full (736x)</span></button>
+                <button type="button" @click="setPopularPinsView('collage')" :class="popularPinsBtnClass('collage')" class="px-2.5 py-1 rounded-lg transition inline-flex items-center gap-1 cursor-pointer kw-rf">${renderIcon('columns-3', 'w-3.5 h-3.5')}<span>Collage</span></button>
+                <button type="button" @click="setPopularPinsView('full')" :class="popularPinsBtnClass('full')" class="px-2.5 py-1 rounded-lg transition inline-flex items-center gap-1 cursor-pointer kw-rf">${renderIcon('layout-grid', 'w-3.5 h-3.5')}<span>Full (736x)</span></button>
               </div>
               <button type="button" @click="fetchTrends(selectedKeyword?.keyword || activeKeywordQuery, true)" :disabled="isTrendsLoading" class="px-3 py-1.5 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-1.5 disabled:opacity-50 kw-rf">
-                <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isTrendsLoading ? 'animate-spin' : ''" aria-hidden="true"></i><span>Refresh</span>
+                ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="isTrendsLoading ? 'animate-spin' : ''"`)}<span>Refresh</span>
               </button>
             </div>
           </div>
@@ -130,10 +131,10 @@ function renderIntelPopularPinsRow() {
                   <template x-if="p.times_seen"><span class="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-slate-950/80 text-white kw-n font-semibold text-[10px]" x-text="p.times_seen + 'x'"></span></template>
                   <div class="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent text-white flex items-center justify-between gap-1 text-[10px] kw-n">
                     <template x-if="p.pin_id">
-                      <a :href="getPinDossierUrl(p)" :aria-label="'Open Pin ' + p.pin_id + ' dossier'" class="inline-flex items-center justify-between gap-1 w-full text-white hover:underline kw-rf"><span class="font-semibold truncate" x-text="'#' + p.pin_id"></span><i data-lucide="arrow-up-right" class="w-3 h-3 shrink-0 opacity-80" aria-hidden="true"></i></a>
+                      <a :href="getPinDossierUrl(p)" :aria-label="'Open Pin ' + p.pin_id + ' dossier'" class="inline-flex items-center justify-between gap-1 w-full text-white hover:underline kw-rf"><span class="font-semibold truncate" x-text="'#' + p.pin_id"></span>${renderIcon('arrow-up-right', 'w-3 h-3 shrink-0 opacity-80')}</a>
                     </template>
                     <template x-if="!p.pin_id">
-                      <a :href="p.pinterest_url" target="_blank" rel="noopener noreferrer" :aria-label="'Visual search on Pinterest for ' + p.title" class="inline-flex items-center justify-between gap-1 w-full text-white hover:underline kw-rf"><span class="font-semibold truncate">Visual &#8599;</span><i data-lucide="external-link" class="w-3 h-3 shrink-0 opacity-80" aria-hidden="true"></i></a>
+                      <a :href="p.pinterest_url" target="_blank" rel="noopener noreferrer" :aria-label="'Visual search on Pinterest for ' + p.title" class="inline-flex items-center justify-between gap-1 w-full text-white hover:underline kw-rf"><span class="font-semibold truncate">Visual &#8599;</span>${renderIcon('external-link', 'w-3 h-3 shrink-0 opacity-80')}</a>
                     </template>
                   </div>
                 </div>
@@ -152,7 +153,7 @@ function renderIntelPopularPinsRow() {
                   <div class="p-3 border-t kw-b flex items-center justify-between gap-2 text-xs">
                     <div class="min-w-0"><p class="font-semibold kw-i truncate" x-text="p.title"></p><span class="text-[10px] kw-n kw-m truncate block" x-text="p.pin_id ? ('Dossier #' + p.pin_id) : 'Pinterest Trends · 736x'"></span></div>
                     <template x-if="p.pin_id">
-                      <a :href="getPinDossierUrl(p)" :aria-label="'Open Pin ' + p.pin_id + ' dossier'" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg kw-ico text-[11px] kw-n font-semibold shrink-0 kw-rf"><span x-text="'#' + p.pin_id"></span><i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
+                      <a :href="getPinDossierUrl(p)" :aria-label="'Open Pin ' + p.pin_id + ' dossier'" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg kw-ico text-[11px] kw-n font-semibold shrink-0 kw-rf"><span x-text="'#' + p.pin_id"></span>${renderIcon('arrow-up-right', 'w-3.5 h-3.5')}</a>
                     </template>
                     <template x-if="!p.pin_id">
                       <a :href="p.pinterest_url" target="_blank" rel="noopener noreferrer" :aria-label="'Visual search on Pinterest for ' + p.title" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg kw-ico text-[11px] kw-n font-semibold shrink-0 kw-rf"><span>Visual &#8599;</span></a>

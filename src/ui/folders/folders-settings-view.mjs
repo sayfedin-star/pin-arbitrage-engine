@@ -8,6 +8,8 @@
  * + Campaign Identity, optional Pin Graph Rules status/reset link to /settings, and Smart Bulk Pin Pruning.
  */
 
+import { renderIcon } from '../shared/pae-icon.mjs';
+
 const SWITCH_TRACK = "w-9 h-5 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-slate-900 dark:peer-checked:bg-slate-100 dark:peer-checked:after:bg-slate-900";
 const INHERIT_BADGE = 'px-2 py-0.5 rounded text-[10px] font-mono bg-white dark:bg-slate-900 border pae-border pae-muted';
 const PRUNE_NUM = 'pae-input pae-num w-full mt-1 px-2.5 py-1.5 rounded-lg';
@@ -26,7 +28,7 @@ export function getFoldersSettingsViewHtml() {
           <div class="flex items-center justify-between flex-wrap gap-4 pb-5 border-b pae-border">
             <div>
               <h3 class="text-base font-bold pae-text flex items-center gap-2">
-                <i data-lucide="sliders" class="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true"></i>
+                ${renderIcon('sliders', 'w-4 h-4 text-slate-500 shrink-0')}
                 <span>Campaign Settings &amp; Pruning</span>
               </h3>
               <p class="text-xs pae-muted mt-1">Manage independent campaign automation switches, identity, and bulk pin pruning.</p>
@@ -159,7 +161,7 @@ export function getFoldersSettingsViewHtml() {
               <div class="p-4 pae-panel space-y-2.5">
                 <div class="flex items-center justify-between flex-wrap gap-2">
                   <span class="text-xs font-semibold pae-text flex items-center gap-1.5">
-                    <i data-lucide="git-branch" class="w-3.5 h-3.5 text-slate-500" aria-hidden="true"></i>
+                    ${renderIcon('git-branch', 'w-3.5 h-3.5 text-slate-500')}
                     <span>Related Pins Rules</span>
                   </span>
                   <div class="flex items-center gap-2 text-[11px]">
@@ -184,7 +186,7 @@ export function getFoldersSettingsViewHtml() {
                 <div class="flex items-center justify-between flex-wrap gap-2">
                   <div class="flex items-center gap-2 flex-wrap">
                     <label for="room5-taxonomy-cadence" class="text-xs font-semibold pae-text flex items-center gap-1.5">
-                      <i data-lucide="network" class="w-3.5 h-3.5 text-slate-500" aria-hidden="true"></i>
+                      ${renderIcon('network', 'w-3.5 h-3.5 text-slate-500')}
                       <span>Taxonomy Refresh Cadence</span>
                     </label>
                     <span class="${INHERIT_BADGE}" x-text="isTaxonomyRefreshInherited() ? 'Inherited from /settings' : 'Custom Override'"></span>

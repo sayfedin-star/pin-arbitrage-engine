@@ -3,6 +3,8 @@
  * (`src/ui/domains/domains-studio-hub-articles.mjs`)
  */
 
+import { renderIcon } from '../shared/pae-icon.mjs';
+
 const CHIP_PEEK = 'px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
 const CHIP_TRACK = 'px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
 
@@ -12,7 +14,7 @@ export function getDomainsStudioHubArticlesHtml() {
                 <div class="flex items-center gap-2">
                   <button type="button" @click="dossierSelectedKeyword = ''" class="pae-btn-pri px-2.5 py-1 rounded-lg text-[11px] pae-num">
                     <span x-text="'Keyword filter: ' + dossierSelectedKeyword"></span>
-                    <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
+                    ${renderIcon('x', 'w-3 h-3')}
                   </button>
                 </div>
               </template>
@@ -38,7 +40,7 @@ export function getDomainsStudioHubArticlesHtml() {
                             <div class="grid grid-cols-[40px_minmax(280px,1fr)_78px_124px_165px_94px_92px_106px] items-center hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition">
                               <div class="py-2 px-2 text-center">
                                 <button type="button" @click="toggleArticleExpand(art.clean_slug)" :aria-expanded="Boolean(dossierExpandedArticles[art.clean_slug])" :aria-label="'Toggle pins for ' + art.clean_slug" class="pae-icon-btn w-7 h-7 rounded-lg bg-slate-50 dark:bg-slate-950 shrink-0">
-                                  <i data-lucide="chevron-down" class="w-3.5 h-3.5 transition-transform" :class="{ 'rotate-180': dossierExpandedArticles[art.clean_slug] }" aria-hidden="true"></i>
+                                  ${renderIcon('chevron-down', 'w-3.5 h-3.5 transition-transform', `:class="{ 'rotate-180': dossierExpandedArticles[art.clean_slug] }"`)}
                                 </button>
                               </div>
 
@@ -89,8 +91,8 @@ export function getDomainsStudioHubArticlesHtml() {
                               <div class="py-2 px-3 text-right flex items-center justify-end gap-1.5">
                                 <template x-if="!dossierData?.summary?.is_organic_vault && !art.is_upload_board && art.sample_url">
                                   <div class="flex items-center justify-end gap-1.5">
-                                    <button type="button" @click="copyToClipboard(art.sample_url || art.clean_slug, 'Copied article URL')" class="pae-icon-btn w-7 h-7 rounded-lg shrink-0" title="Copy URL" aria-label="Copy article URL"><i data-lucide="clipboard-list" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
-                                    <a :href="safeUrl(art.sample_url)" target="_blank" rel="noopener noreferrer" class="pae-icon-btn w-7 h-7 rounded-lg shrink-0" title="Visit article URL" aria-label="Visit article URL"><i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
+                                    <button type="button" @click="copyToClipboard(art.sample_url || art.clean_slug, 'Copied article URL')" class="pae-icon-btn w-7 h-7 rounded-lg shrink-0" title="Copy URL" aria-label="Copy article URL">${renderIcon('clipboard-list', 'w-3.5 h-3.5')}</button>
+                                    <a :href="safeUrl(art.sample_url)" target="_blank" rel="noopener noreferrer" class="pae-icon-btn w-7 h-7 rounded-lg shrink-0" title="Visit article URL" aria-label="Visit article URL">${renderIcon('arrow-up-right', 'w-3.5 h-3.5')}</a>
                                   </div>
                                 </template>
                                 <template x-if="dossierData?.summary?.is_organic_vault || art.is_upload_board || !art.sample_url">
@@ -121,7 +123,7 @@ export function getDomainsStudioHubArticlesHtml() {
                                           <td class="py-2.5 px-3">
                                             <a :href="getPinInspectUrl(p.pin_id)" class="block w-10 h-14 rounded-lg overflow-hidden shrink-0 hover:opacity-90 transition" :aria-label="'Inspect Pin #' + p.pin_id">
                                               <template x-if="safeImg(p.image_url)"><img :src="safeImg(p.image_url)" alt="Pin preview" referrerpolicy="no-referrer" class="w-10 h-14 rounded-lg object-cover bg-slate-200 dark:bg-slate-700" loading="lazy" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}"></template>
-                                              <template x-if="!safeImg(p.image_url)"><div class="w-10 h-14 rounded-lg bg-slate-100 dark:bg-slate-800 border pae-border flex items-center justify-center text-slate-400"><i data-lucide="image" class="w-4 h-4" aria-hidden="true"></i></div></template>
+                                              <template x-if="!safeImg(p.image_url)"><div class="w-10 h-14 rounded-lg bg-slate-100 dark:bg-slate-800 border pae-border flex items-center justify-center text-slate-400">${renderIcon('image', 'w-4 h-4')}</div></template>
                                             </a>
                                           </td>
                                           <td class="py-2.5 px-3 min-w-[230px]">
@@ -131,7 +133,7 @@ export function getDomainsStudioHubArticlesHtml() {
                                               <template x-if="p.is_vulnerable"><span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">Vulnerable</span></template>
                                             </div>
                                             <div class="flex items-center gap-2 text-[10px] pae-num pae-muted mt-0.5 flex-wrap">
-                                              <a :href="getPinExternalUrl(p.pin_id)" target="_blank" rel="noopener noreferrer" @click.stop class="inline-flex items-center gap-0.5 hover:text-slate-900 dark:hover:text-slate-100 hover:underline" :title="'Open Pin #' + p.pin_id + ' on Pinterest'"><span x-text="'#' + p.pin_id"></span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                                              <a :href="getPinExternalUrl(p.pin_id)" target="_blank" rel="noopener noreferrer" @click.stop class="inline-flex items-center gap-0.5 hover:text-slate-900 dark:hover:text-slate-100 hover:underline" :title="'Open Pin #' + p.pin_id + ' on Pinterest'"><span x-text="'#' + p.pin_id"></span>${renderIcon('arrow-up-right', 'w-3 h-3')}</a>
                                               <template x-if="p.dominant_color && p.dominant_color.toLowerCase() !== '#888888'"><span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full border border-slate-400/40" :style="'background-color: ' + safeColor(p.dominant_color, '#64748b')"></span><span x-text="p.dominant_color"></span></span></template>
                                               <template x-if="p.creation_method"><span x-text="'· ' + p.creation_method"></span></template>
                                               <template x-if="p.first_seen_at"><span x-text="'· Seen ' + String(p.first_seen_at).slice(0, 10)"></span></template>

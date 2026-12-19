@@ -8,23 +8,12 @@
 
 import { getSqlClient, isTransientPgConnectionError } from '../db/client.mjs';
 import { isFatalPgSqlError } from '../db/retry.mjs';
-import {
-  toCanonicalKeywordSlug,
-  buildCanonicalKeywordUrl,
-  isReservedKeywordRouteSegment,
-  safeDecodeUriParam
-} from '../domain/keyword-slug.mjs';
+import { toCanonicalKeywordSlug, buildCanonicalKeywordUrl, isReservedKeywordRouteSegment, safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
-import {
-  buildPageHtmlHeaders,
-  RESERVED_KEYWORD_SLUGS,
-  isValidPinId,
-  jsonResponse,
-  requestContextStorage
-} from '../http/security-and-response.mjs';
+import { buildPageHtmlHeaders, RESERVED_KEYWORD_SLUGS, isValidPinId, jsonResponse, requestContextStorage } from '../http/security-and-response.mjs';
 import { matchesIfNoneMatch } from '../http/conditional-cache.mjs';
 import { resolveAndAttachSsrBootstrap } from './ssr-bootstrap.mjs';
-import { PAE_SHELL_BUF, PAE_SHELL_ETAG, PAE_SHELL_VERSION, getVendorAsset } from '../ui/shell-asset.mjs';
+import { PAE_SHELL_BUF, PAE_SHELL_ETAG, PAE_SHELL_VERSION, getVendorAsset, resolveStaticEncoding } from '../ui/shell-asset.mjs';
 import { getClientJsAsset } from '../ui/client-assets.mjs';
 
 const CLIENT_JS_FILE_RE = /^([a-z0-9-]+)\.js$/i;
@@ -34,19 +23,11 @@ const VALID_HANDLE_RE = /^@?[a-z0-9._-]{1,64}$/i;
 const VALID_BOARD_RE = /^[a-z0-9._~%-]{1,120}$/i;
 const NUMERIC_ID_RE = /^[1-9]\d{0,14}$/;
 const NO_STORE_CACHE = 'private, no-store, no-cache, must-revalidate';
+const LINKLESS_DOMAIN_SLUGS = new Set(['uploaded by user', 'uploaded-by-user', 'organic']);
 
-function sendHeaders(reply, headers) {
-  for (const [k, v] of Object.entries(headers)) reply.header(k, v);
-}
-
+function sendHeaders(reply, headers) { for (const [k, v] of Object.entries(headers)) reply.header(k, v); }
 function sendPlainError(reply, status, text) {
-  return reply
-    .code(status)
-    .header('Content-Type', 'text/plain; charset=utf-8')
-    .header('Cache-Control', NO_STORE_CACHE)
-    .header('Pragma', 'no-cache')
-    .header('X-Content-Type-Options', 'nosniff')
-    .send(text);
+  return reply.code(status).header('Content-Type', 'text/plain; charset=utf-8').header('Cache-Control', NO_STORE_CACHE).header('Pragma', 'no-cache').header('X-Content-Type-Options', 'nosniff').send(text);
 }
 
 function sendSafeRedirect(reply, targetPath) {
@@ -139,7 +120,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     return reply.code(200).send(await renderFn());
   }
 
-  function sendStaticBufferAsset(request, reply, { buf, etag, version, contentType = 'application/javascript; charset=utf-8' }) {
+  function sendStaticBufferAsset(request, reply, { buf, etag, version, precompressed = null, contentType = 'application/javascript; charset=utf-8' }) {
     const isPinned = Boolean(version && String(request.query?.v || '') === version);
     sendHeaders(reply, {
       'Content-Type': contentType,
@@ -149,6 +130,13 @@ export async function pagesRoutesPlugin(app, options = {}) {
       'Vary': 'Accept-Encoding'
     });
     if (matchesIfNoneMatch(request.headers?.['if-none-match'] || '', etag)) return reply.code(304).send('');
+    if (contentType.startsWith('image/svg+xml') && precompressed) {
+      const enc = resolveStaticEncoding(precompressed, request.headers?.['accept-encoding']);
+      if (enc) {
+        reply.header('Content-Encoding', enc.encoding).header('Content-Length', String(enc.buf.length));
+        return reply.code(200).send(enc.buf);
+      }
+    }
     return reply.code(200).send(buf);
   }
 
@@ -311,7 +299,10 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const f = decodeRouteSegment(req, 1, 'folderId');
     const d = decodeRouteSegment(req, 3, 'domain');
     if (!f.ok || !d.ok) return sendBadRequest(rep);
-    return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml(d.value.trim(), f.value.trim()), 'domains');
+    const folderId = f.value.trim();
+    const dom = d.value.trim();
+    if (LINKLESS_DOMAIN_SLUGS.has(dom.toLowerCase())) return sendSafeRedirect(rep, `/campaigns/${encodeURIComponent(folderId)}/domains?domain_type=linkless`);
+    return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml(dom, folderId), 'domains');
   });
 
   // 6. Domains & Canonical Keywords Studios
@@ -320,7 +311,9 @@ export async function pagesRoutesPlugin(app, options = {}) {
   app.get('/domains/:domain', async (req, rep) => {
     const d = decodeRouteSegment(req, 1, 'domain');
     if (!d.ok) return sendBadRequest(rep);
-    return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml(d.value.trim()), 'domains');
+    const dom = d.value.trim();
+    if (LINKLESS_DOMAIN_SLUGS.has(dom.toLowerCase())) return sendSafeRedirect(rep, '/domains?domain_type=linkless');
+    return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml(dom), 'domains');
   });
 
   app.get('/keywords', async (req, rep) => {

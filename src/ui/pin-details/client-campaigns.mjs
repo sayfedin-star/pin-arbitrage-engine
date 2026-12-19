@@ -15,7 +15,7 @@ export function getPinDetailsClientCampaignsMembers() {
             return { ok: true, folders: bootFolders };
           }
           if (this._campaignFoldersPromise) return this._campaignFoldersPromise;
-          const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+          const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
           if (!fetcher) return { ok: false, folders: [] };
           this._campaignFoldersPromise = (async () => {
             try {
@@ -120,7 +120,7 @@ export function getPinDetailsClientCampaignsMembers() {
           this.v4CampaignActionBusy = true;
           try {
             const fid = Number(this.v4SelectedFolderId);
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetcher('/api/folders/' + encodeURIComponent(this.v4SelectedFolderId) + '/tracked-pins', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -174,7 +174,7 @@ export function getPinDetailsClientCampaignsMembers() {
           this.v4CampaignActionBusy = true;
           try {
             const qs = sourceType ? ('?source_type=' + encodeURIComponent(sourceType)) : '';
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetcher('/api/folders/' + encodeURIComponent(fid) + '/tracked-pins/' + encodeURIComponent(String(this.pinId)) + qs, {
               method: 'DELETE',
               headers: { Accept: 'application/json' }
@@ -214,7 +214,7 @@ export function getPinDetailsClientCampaignsMembers() {
           if (!this.v4SelectedFolderId || this.v4CampaignActionBusy) return;
           this.v4CampaignActionBusy = true;
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetcher('/api/folders/' + encodeURIComponent(this.v4SelectedFolderId) + '/pin-graph-seeds', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -281,7 +281,7 @@ export function getPinDetailsClientCampaignsMembers() {
           }
           this.trackCreatorSubmitting = true;
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetcher('/api/creators', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },

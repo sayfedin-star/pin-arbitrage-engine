@@ -9,6 +9,7 @@ import { renderAppSidebar } from '../app-sidebar.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 import { renderPageBootstrapScript, renderClientJsScriptTag } from '../client-assets.mjs';
 import { renderStudioTh } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 const RADAR_TABS = [
   ['breakouts', 'Breakout Pins', 'pulsePins.length'],
@@ -135,7 +136,7 @@ function renderRadarPulsePanelHtml() {
                           <a :href="pinDomainHref(pinExternalDomain(p))" class="font-mono font-medium pae-text hover:underline truncate max-w-[180px] rounded" x-text="pinExternalDomain(p)"></a>
                         </template>
                         <template x-if="!pinExternalDomain(p)">
-                          <a :href="pinDomainHref('uploaded by user')" class="font-mono pae-muted hover:underline rounded">uploaded by user</a>
+                          <a :href="pinDomainHref('')" class="font-mono pae-muted hover:underline rounded">Uploaded by user</a>
                         </template>
                         <div class="flex items-center gap-1.5 flex-wrap">
                           <span class="${pillCls} font-mono" title="Creation method" x-text="formatPinCreationMethod(p)"></span>
@@ -223,16 +224,16 @@ ${renderAppSidebar({
           <p class="text-sm pae-muted mt-1">Workspace-anchored daily save velocity and breakout pin signals across active campaigns.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <a href="/creators" class="pae-btn px-3 py-2 font-semibold"><i data-lucide="users" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Creators</span></a>
-          <a href="/domains" class="pae-btn px-3 py-2 font-semibold"><i data-lucide="globe" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Domains</span></a>
-          <a href="/discover" class="pae-btn-pri px-3.5 py-2 shadow-xs"><i data-lucide="sparkles" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Discover Trends</span></a>
+          <a href="/creators" class="pae-btn px-3 py-2 font-semibold">${renderIcon('users', 'w-3.5 h-3.5')}<span>Creators</span></a>
+          <a href="/domains" class="pae-btn px-3 py-2 font-semibold">${renderIcon('globe', 'w-3.5 h-3.5')}<span>Domains</span></a>
+          <a href="/discover" class="pae-btn-pri px-3.5 py-2 shadow-xs">${renderIcon('sparkles', 'w-3.5 h-3.5')}<span>Discover Trends</span></a>
         </div>
       </div>
 
       <template x-if="scopedFolderId">
         <div class="pae-card flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
           <div class="flex items-center gap-2 text-slate-800 dark:text-slate-200 font-medium">
-            <i data-lucide="folder-kanban" class="w-4 h-4 pae-muted shrink-0" aria-hidden="true"></i>
+            ${renderIcon('folder-kanban', 'w-4 h-4 pae-muted shrink-0')}
             <span>Scoped to <strong class="font-mono" x-text="'Campaign #' + scopedFolderId"></strong></span>
           </div>
           <div class="flex items-center gap-3">
@@ -246,7 +247,7 @@ ${renderAppSidebar({
 
       <div class="pae-card p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div class="relative flex-1 max-w-md">
-          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+          ${renderIcon('search', 'w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none')}
           <input type="text" x-model="searchQuery" @input="currentPage = 1" placeholder="Filter pins, keywords, campaigns, @creators, or domains..." aria-label="Filter Rising Pins" class="pae-input w-full pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-950" />
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -265,7 +266,7 @@ ${renderAppSidebar({
       <template x-if="isPulseDegraded">
         <div role="status" class="flex items-start justify-between gap-3 px-4 py-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200">
           <div class="flex items-start gap-2.5 min-w-0">
-            <i data-lucide="alert-triangle" class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true"></i>
+            ${renderIcon('alert-triangle', 'w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5')}
             <div>
               <div class="font-semibold">Degraded Pulse Telemetry</div>
               <p class="text-[11px] text-amber-800 dark:text-amber-200 mt-0.5">One or more background pulse queries timed out. Showing partial verified metrics; refresh to retry full telemetry.</p>

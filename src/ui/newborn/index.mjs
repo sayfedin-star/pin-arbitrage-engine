@@ -16,6 +16,7 @@ import { getNewbornClusterExplorerHtml } from './newborn-cluster-explorer.mjs';
 import { getNewbornResultsTableHtml } from './newborn-results-table.mjs';
 import { getNewbornSettingsAndModalsHtml } from './newborn-settings-and-modals.mjs';
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 function resolveInitialDiscoveryTab(rawRoom, isCampaignScoped) {
   const clean = String(rawRoom || '').trim().toLowerCase();
@@ -33,7 +34,7 @@ function getNewbornPastHuntsHtml() {
       <section id="panel-discover-history" role="tabpanel" aria-labelledby="tab-discover-history" class="pae-card overflow-x-auto">
         <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b pae-border bg-slate-50 dark:bg-slate-950">
           <div class="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-            <i data-lucide="history" class="w-4 h-4 pae-muted" aria-hidden="true"></i>
+            ${renderIcon('history', 'w-4 h-4 pae-muted')}
             <span>Past Hunts</span>
             <span class="pae-badge pae-num rounded-md bg-white dark:bg-slate-900" x-text="formatNullableCount(runsLoaded ? runsTotal : null)"></span>
           </div>
@@ -110,7 +111,7 @@ function getNewbornPastHuntsHtml() {
                         <button type="button" @click="deletePastRun(r)" :disabled="deletingRunId === Number(r.id)"
                                 aria-label="Delete hunt" title="Delete hunt"
                                 class="pae-icon-btn w-7 h-7 rounded-lg disabled:opacity-50">
-                          <i data-lucide="trash-2" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                          ${renderIcon('trash-2', 'w-3.5 h-3.5')}
                         </button>
                       </template>
                     </div>
@@ -179,6 +180,7 @@ ${compactHtmlFragment(getNewbornPastHuntsHtml())}
 </main>
 ${compactHtmlFragment(getNewbornSettingsAndModalsHtml())}
 ${renderPageBootstrapScript({ folderId: safeFolderId, initialMode: safeInitialTab })}
+${renderClientJsScriptTag('catalogs')}
 ${renderClientJsScriptTag('newborn')}
 </body>
 </html>`;

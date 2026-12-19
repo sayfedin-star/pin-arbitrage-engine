@@ -297,7 +297,7 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
   const vendorSpecs = [
     { path: '/vendor/tailwind.css', expectedType: 'text/css' },
     { path: '/vendor/alpine.min.js', expectedType: 'javascript' },
-    { path: '/vendor/lucide.min.js', expectedType: 'javascript' }
+    { path: '/vendor/pae-icons.svg', expectedType: 'image/svg+xml' }
   ];
   const vendorDetails = [];
   let allVendorsOk = true;

@@ -3,6 +3,8 @@
  * (`src/ui/domains/domains-studio-header.mjs`)
  */
 
+import { renderIcon } from '../shared/pae-icon.mjs';
+
 const KPI_BTN = 'text-center pae-card p-2 sm:p-2.5 flex flex-col items-center gap-0.5 transition hover:border-slate-400 dark:hover:border-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer';
 const KPI_ON = 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20';
 const KPI_OFF = 'border-slate-200 dark:border-slate-800';
@@ -35,25 +37,25 @@ export function getDomainsStudioHeaderHtml() {
         <div class="flex items-center justify-between flex-wrap gap-2.5">
           <div class="flex items-center gap-2.5 min-w-0 flex-wrap">
             <a :href="getBaseStudioPath()" href="/domains" @click="onCloseDossierLinkClick($event)" class="pae-btn px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-900 font-semibold gap-1 shrink-0" title="Return to Domain Leaderboard (Esc)">
-              <i data-lucide="arrow-left" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Domains</span>
+              ${renderIcon('arrow-left', 'w-3.5 h-3.5 shrink-0')}<span>Domains</span>
             </a>
             <template x-if="scopedFolderId && activeFolder && activeFolder.name">
               <span class="pae-badge px-2 py-0.5 rounded-md text-[11px] pae-num shrink-0" x-text="activeFolder.name"></span>
             </template>
             <template x-if="isOrganicDomain(dossierDomain)">
-              <span class="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 border pae-border text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0"><i data-lucide="layers" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
+              <span class="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 border pae-border text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">${renderIcon('layers', 'w-3.5 h-3.5')}</span>
             </template>
             <template x-if="!isOrganicDomain(dossierDomain)">
               <img :src="'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(dossierDomain) + '&sz=32'" alt="" class="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0" loading="lazy" onerror="this.onerror=null; this.style.display='none'">
             </template>
             <div class="flex items-center gap-2.5 flex-wrap min-w-0">
-              <h2 class="text-lg font-bold pae-text pae-num tracking-tight truncate" x-text="dossierDomain"></h2>
+              <h2 class="text-lg font-bold pae-text pae-num tracking-tight truncate" x-text="isOrganicDomain(dossierDomain) ? 'Uploaded by user' : dossierDomain"></h2>
               <template x-if="isOrganicDomain(dossierDomain)">
                 <span class="inline-flex items-center gap-1 text-xs pae-num text-slate-600 dark:text-slate-300 font-semibold"><span>Linkless Direct Uploads &middot; Organic / Linkless</span></span>
               </template>
               <template x-if="!isOrganicDomain(dossierDomain)">
                 <div class="flex items-center gap-1.5 text-[11px] pae-num pae-muted flex-wrap">
-                  <a :href="safeUrl('https://' + dossierDomain)" target="_blank" rel="noopener noreferrer" class="pae-text hover:underline font-medium inline-flex items-center gap-0.5"><span>Visit</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                  <a :href="safeUrl('https://' + dossierDomain)" target="_blank" rel="noopener noreferrer" class="pae-text hover:underline font-medium inline-flex items-center gap-0.5"><span>Visit</span>${renderIcon('arrow-up-right', 'w-3 h-3')}</a>
                   <span aria-hidden="true">&middot;</span>
                   <a :href="safeUrl('https://www.similarweb.com/website/' + dossierDomain)" target="_blank" rel="noopener noreferrer" class="hover:text-slate-900 dark:hover:text-slate-100 hover:underline">Similarweb</a>
                   <span aria-hidden="true">&middot;</span>
@@ -68,20 +70,20 @@ export function getDomainsStudioHeaderHtml() {
           <div class="flex items-center gap-1.5 flex-wrap">
             <template x-if="!isOrganicDomain(dossierDomain)">
               <button type="button" @click="refreshDossierFacts()" :disabled="refreshingDossierFacts || enrichingDomains[dossierDomain] || enrichingAds[dossierDomain]" class="${HDR_ACT}">
-                <i data-lucide="refresh-cw" class="w-3.5 h-3.5 shrink-0" :class="{ 'animate-spin': refreshingDossierFacts || enrichingDomains[dossierDomain] || enrichingAds[dossierDomain] }" aria-hidden="true"></i>
+                ${renderIcon('refresh-cw', 'w-3.5 h-3.5 shrink-0', `:class="{ 'animate-spin': refreshingDossierFacts || enrichingDomains[dossierDomain] || enrichingAds[dossierDomain] }"`)}
                 <span x-text="refreshingDossierFacts ? 'Refreshing...' : 'Refresh Facts'">Refresh Facts</span>
               </button>
             </template>
             <template x-if="!isOrganicDomain(dossierDomain) && hasCampaignsForPinning()">
               <button type="button" @click="handlePinDossierDomainClick()" :aria-pressed="isDossierDomainPinned()" class="${WATCH_BTN}" :class="isDossierDomainPinned() ? '${WATCH_ON}' : '${WATCH_OFF}'" :title="isDossierDomainPinned() ? 'Unpin domain from active campaign' : 'Pin domain to a campaign'">
-                <i data-lucide="pin" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                ${renderIcon('pin', 'w-3.5 h-3.5 shrink-0')}
                 <span x-text="isDossierDomainPinned() ? 'Pinned' : 'Pin to Campaign'">Pin to Campaign</span>
               </button>
             </template>
             <template x-if="!isOrganicDomain(dossierDomain)">
               <button type="button" @click="toggleWatchlistDomain(dossierDomain)" :disabled="Boolean(watchlistBusy['domain:' + normalizeWatchDomain(dossierDomain)])" :aria-pressed="isDomainWatchlisted(dossierDomain)" class="${WATCH_BTN}" :class="isDomainWatchlisted(dossierDomain) ? '${WATCH_ON}' : '${WATCH_OFF}'">
-                <span x-show="isDomainWatchlisted(dossierDomain)" class="inline-flex items-center"><i data-lucide="check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
-                <span x-show="!isDomainWatchlisted(dossierDomain)" class="inline-flex items-center"><i data-lucide="globe" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
+                <span x-show="isDomainWatchlisted(dossierDomain)" class="inline-flex items-center">${renderIcon('check', 'w-3.5 h-3.5 shrink-0')}</span>
+                <span x-show="!isDomainWatchlisted(dossierDomain)" class="inline-flex items-center">${renderIcon('globe', 'w-3.5 h-3.5 shrink-0')}</span>
                 <span x-text="isDomainWatchlisted(dossierDomain) ? 'Domain Watchlisted' : '+ Watchlist Domain'">+ Watchlist Domain</span>
               </button>
             </template>
@@ -89,8 +91,8 @@ export function getDomainsStudioHeaderHtml() {
               <div class="inline-flex items-center">
                 <template x-if="!isCreatorPersonal(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')">
                   <button type="button" @click="toggleWatchlistCreator(getVerifiedOfficialOwner(dossierData).username)" :disabled="Boolean(watchlistBusy['creator:' + normalizeWatchCreator(getVerifiedOfficialOwner(dossierData).username)])" :aria-pressed="isCreatorWatchlisted(getVerifiedOfficialOwner(dossierData).username)" class="${WATCH_BTN} pae-num" :class="isCreatorWatchlisted(getVerifiedOfficialOwner(dossierData).username) ? '${WATCH_ON}' : '${WATCH_OFF}'" title="Watch verified domain owner in Metrics Only mode">
-                    <span x-show="isCreatorWatchlisted(getVerifiedOfficialOwner(dossierData).username)" class="inline-flex items-center"><i data-lucide="check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
-                    <span x-show="!isCreatorWatchlisted(getVerifiedOfficialOwner(dossierData).username)" class="inline-flex items-center"><i data-lucide="user" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
+                    <span x-show="isCreatorWatchlisted(getVerifiedOfficialOwner(dossierData).username)" class="inline-flex items-center">${renderIcon('check', 'w-3.5 h-3.5 shrink-0')}</span>
+                    <span x-show="!isCreatorWatchlisted(getVerifiedOfficialOwner(dossierData).username)" class="inline-flex items-center">${renderIcon('user', 'w-3.5 h-3.5 shrink-0')}</span>
                     <span x-text="isCreatorWatchlisted(getVerifiedOfficialOwner(dossierData).username) ? ('Watching @' + getVerifiedOfficialOwner(dossierData).username) : ('+ Watch @' + getVerifiedOfficialOwner(dossierData).username)"></span>
                   </button>
                 </template>
@@ -105,15 +107,15 @@ export function getDomainsStudioHeaderHtml() {
         <!-- Compact Age, Monetization & Verified Owner Badges -->
         <template x-if="dossierData?.summary?.is_organic_vault">
           <div class="flex items-center gap-1.5 flex-wrap pae-num text-[11px] pt-2 border-t border-slate-100 dark:border-slate-800">
-            <span class="pae-badge px-2 py-0.5 rounded-md gap-1 text-[11px]"><i data-lucide="target" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Organic / Linkless</span></span>
+            <span class="pae-badge px-2 py-0.5 rounded-md gap-1 text-[11px]">${renderIcon('target', 'w-3 h-3 shrink-0')}<span>Organic / Linkless</span></span>
             <span class="pae-badge px-2 py-0.5 rounded-md text-[11px]"><span>0 Outbound Links &middot; Top Search Rankings</span></span>
-            <span class="pae-badge px-2 py-0.5 rounded-md gap-1 text-[11px]"><i data-lucide="user" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="(dossierData?.summary?.accounts_count || 0) + ' Organic Creators'"></span></span>
+            <span class="pae-badge px-2 py-0.5 rounded-md gap-1 text-[11px]">${renderIcon('user', 'w-3 h-3 shrink-0')}<span x-text="(dossierData?.summary?.accounts_count || 0) + ' Organic Creators'"></span></span>
           </div>
         </template>
         <template x-if="!dossierData?.summary?.is_organic_vault">
           <div class="flex items-center gap-1.5 flex-wrap pae-num text-[11px] pt-2 border-t border-slate-100 dark:border-slate-800">
             <span class="pae-badge px-2 py-0.5 rounded-md gap-1 text-[11px]" :title="(dossierData?.age_info?.domain_created_at || dossierData?.age_info?.registered_at) ? 'Registered: ' + (dossierData.age_info.domain_created_at || dossierData.age_info.registered_at).slice(0, 10) : 'Domain Age'">
-              <i data-lucide="sprout" class="w-3 h-3 shrink-0 pae-muted" aria-hidden="true"></i>
+              ${renderIcon('sprout', 'w-3 h-3 shrink-0 pae-muted')}
               <span x-text="dossierData?.age_info?.age_days != null ? formatDomainAge(dossierData.age_info.age_days) : (dossierData?.age_info?.lookup_status === 'failed' ? 'Registry Privacy Shielded' : 'Unverified Age')"></span>
             </span>
             <template x-if="dossierData?.age_info?.domain_created_at || dossierData?.age_info?.registered_at">
@@ -155,7 +157,7 @@ export function getDomainsStudioHeaderHtml() {
           click: "navigateDossierView('hub', 'pins', 'velocity')",
           pressed: "dossierTab === 'hub' && dossierSort === 'velocity'",
           title: 'Jump to Pins sorted by Total Daily Velocity',
-          labelHtml: '<div class="text-[10px] pae-muted uppercase tracking-wider inline-flex items-center gap-1"><i data-lucide="trending-up" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Total Daily Velocity</span></div>',
+          labelHtml: `<div class="text-[10px] pae-muted uppercase tracking-wider inline-flex items-center gap-1">${renderIcon('trending-up', 'w-3 h-3 shrink-0')}<span>Total Daily Velocity</span></div>`,
           valueExpr: 'formatVelocity(getDossierTotalDailyVelocity())',
           valueClass: 'text-lg sm:text-xl font-bold leading-tight',
           valueClassExpr: "(getDossierTotalDailyVelocity() != null && getDossierTotalDailyVelocity() > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'",
@@ -209,21 +211,21 @@ export function getDomainsStudioHeaderHtml() {
       <div data-testid="dossier-unified-toolbar" class="pae-card p-2.5 flex items-center justify-between flex-wrap gap-2">
         <div class="flex items-center gap-2 flex-wrap">
           <div role="tablist" aria-label="Domain studio sections" class="flex items-center gap-1 flex-wrap">
-            <button type="button" role="tab" :aria-selected="dossierTab === 'hub'" @click="navigateDossierView('hub')" class="${TAB_BTN}" :class="dossierTab === 'hub' ? '${TAB_ON}' : '${TAB_OFF}'"><i data-lucide="layers" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>SERP &amp; Content Hub</span></button>
+            <button type="button" role="tab" :aria-selected="dossierTab === 'hub'" @click="navigateDossierView('hub')" class="${TAB_BTN}" :class="dossierTab === 'hub' ? '${TAB_ON}' : '${TAB_OFF}'">${renderIcon('layers', 'w-3.5 h-3.5 shrink-0')}<span>SERP &amp; Content Hub</span></button>
             <button type="button" role="tab" :aria-selected="dossierTab === 'accounts'" @click="navigateDossierView('accounts')" class="${TAB_BTN}" :class="dossierTab === 'accounts' ? '${TAB_ON}' : '${TAB_OFF}'">
-              <i data-lucide="user" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Creators</span>
+              ${renderIcon('user', 'w-3.5 h-3.5 shrink-0')}<span>Creators</span>
               <span class="px-1.5 py-0.2 rounded-full text-[10px] font-bold" :class="dossierTab === 'accounts' ? 'bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'" x-text="dossierData?.accounts?.length || 0"></span>
             </button>
-            <button type="button" role="tab" :aria-selected="dossierTab === 'visual_dna'" @click="navigateDossierView('visual_dna')" class="${TAB_BTN}" :class="dossierTab === 'visual_dna' ? '${TAB_ON}' : '${TAB_OFF}'"><i data-lucide="dna" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Visual DNA</span></button>
+            <button type="button" role="tab" :aria-selected="dossierTab === 'visual_dna'" @click="navigateDossierView('visual_dna')" class="${TAB_BTN}" :class="dossierTab === 'visual_dna' ? '${TAB_ON}' : '${TAB_OFF}'">${renderIcon('dna', 'w-3.5 h-3.5 shrink-0')}<span>Visual DNA</span></button>
           </div>
 
           <template x-if="dossierTab === 'hub'">
             <div class="flex items-center gap-1.5 flex-wrap">
               <span class="h-4 w-px bg-slate-200 dark:bg-slate-800 hidden sm:inline-block" aria-hidden="true"></span>
               <div class="inline-flex pae-panel p-0.5 text-[11px] pae-num">
-                <button type="button" @click="dossierHubMode = 'articles'; dossierArticlesPage = 1" class="${HUB_TAB}" :class="dossierHubMode === 'articles' ? '${HUB_ON}' : '${HUB_OFF}'"><i data-lucide="link" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="(dossierData?.summary?.is_organic_vault ? 'By Board' : 'By Article') + ' (' + filteredDossierArticles().length + ')'"></span></button>
-                <button type="button" @click="dossierHubMode = 'pins'; dossierPinsPage = 1" class="${HUB_TAB}" :class="dossierHubMode === 'pins' ? '${HUB_ON}' : '${HUB_OFF}'"><i data-lucide="target" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="'By Pin (' + filteredDossierPins().length + ')'"></span></button>
-                <button type="button" @click="dossierHubMode = 'keywords'; dossierKeywordsPage = 1" class="${HUB_TAB}" :class="dossierHubMode === 'keywords' ? '${HUB_ON}' : '${HUB_OFF}'"><i data-lucide="git-fork" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="'By Keyword (' + filteredDossierKeywords().length + ')'"></span></button>
+                <button type="button" @click="dossierHubMode = 'articles'; dossierArticlesPage = 1" class="${HUB_TAB}" :class="dossierHubMode === 'articles' ? '${HUB_ON}' : '${HUB_OFF}'">${renderIcon('link', 'w-3 h-3 shrink-0')}<span x-text="(dossierData?.summary?.is_organic_vault ? 'By Board' : 'By Article') + ' (' + filteredDossierArticles().length + ')'"></span></button>
+                <button type="button" @click="dossierHubMode = 'pins'; dossierPinsPage = 1" class="${HUB_TAB}" :class="dossierHubMode === 'pins' ? '${HUB_ON}' : '${HUB_OFF}'">${renderIcon('target', 'w-3 h-3 shrink-0')}<span x-text="'By Pin (' + filteredDossierPins().length + ')'"></span></button>
+                <button type="button" @click="dossierHubMode = 'keywords'; dossierKeywordsPage = 1" class="${HUB_TAB}" :class="dossierHubMode === 'keywords' ? '${HUB_ON}' : '${HUB_OFF}'">${renderIcon('git-fork', 'w-3 h-3 shrink-0')}<span x-text="'By Keyword (' + filteredDossierKeywords().length + ')'"></span></button>
               </div>
               <div class="inline-flex rounded-lg border pae-border bg-slate-50 dark:bg-slate-950 p-0.5 text-[11px] pae-num">
                 <button type="button" @click="dossierStatusFilter = 'all'; dossierPinsPage = 1; dossierArticlesPage = 1; dossierKeywordsPage = 1" class="${ST_TAB}" :class="dossierStatusFilter === 'all' ? '${ST_ON}' : '${ST_OFF}'">All</button>
@@ -247,19 +249,19 @@ export function getDomainsStudioHeaderHtml() {
             </select>
           </template>
           <template x-if="dossierTab === 'hub' && dossierHubMode === 'articles' && paginatedDossierArticles().length > 0">
-            <button type="button" @click="toggleAllArticlesExpand()" class="${HDR_ACT} pae-num text-[11px]"><i data-lucide="chevrons-up-down" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="areAllArticlesExpanded() ? 'Collapse All' : 'Expand All'"></span></button>
+            <button type="button" @click="toggleAllArticlesExpand()" class="${HDR_ACT} pae-num text-[11px]">${renderIcon('chevrons-up-down', 'w-3 h-3 shrink-0')}<span x-text="areAllArticlesExpanded() ? 'Collapse All' : 'Expand All'"></span></button>
           </template>
           <template x-if="dossierTab === 'hub' && dossierHubMode === 'keywords' && paginatedDossierKeywords().length > 0">
-            <button type="button" @click="toggleAllKeywordsExpand()" class="${HDR_ACT} pae-num text-[11px]"><i data-lucide="chevrons-up-down" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="areAllKeywordsExpanded() ? 'Collapse All' : 'Expand All'"></span></button>
+            <button type="button" @click="toggleAllKeywordsExpand()" class="${HDR_ACT} pae-num text-[11px]">${renderIcon('chevrons-up-down', 'w-3 h-3 shrink-0')}<span x-text="areAllKeywordsExpanded() ? 'Collapse All' : 'Expand All'"></span></button>
           </template>
           <div x-show="dossierTab !== 'visual_dna'" class="relative w-44 sm:w-52">
             <input type="text" x-model="dossierSearch" placeholder="Search studio..." aria-label="Search in domain studio" class="pae-input pae-num w-full rounded-lg bg-slate-50 dark:bg-slate-950 px-2.5 py-1 pr-7 text-[11px]">
-            <template x-if="dossierSearch"><button type="button" @click="dossierSearch = ''" aria-label="Clear studio search" class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"><i data-lucide="x" class="w-3.5 h-3.5" aria-hidden="true"></i></button></template>
+            <template x-if="dossierSearch"><button type="button" @click="dossierSearch = ''" aria-label="Clear studio search" class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer">${renderIcon('x', 'w-3.5 h-3.5')}</button></template>
           </div>
           <template x-if="!dossierData?.summary?.is_organic_vault">
-            <button type="button" @click="copyAllArticleUrls()" class="${HDR_ACT} pae-num text-[11px]" title="Copy all discovered article URLs"><i data-lucide="clipboard-list" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Copy URLs</span></button>
+            <button type="button" @click="copyAllArticleUrls()" class="${HDR_ACT} pae-num text-[11px]" title="Copy all discovered article URLs">${renderIcon('clipboard-list', 'w-3 h-3 shrink-0')}<span>Copy URLs</span></button>
           </template>
-          <button type="button" @click="copyAllKeywords()" class="${HDR_ACT} pae-num text-[11px]" title="Copy all ranked keywords"><i data-lucide="clipboard-list" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Copy Keywords</span></button>
+          <button type="button" @click="copyAllKeywords()" class="${HDR_ACT} pae-num text-[11px]" title="Copy all ranked keywords">${renderIcon('clipboard-list', 'w-3 h-3 shrink-0')}<span>Copy Keywords</span></button>
         </div>
       </div>`;
 }

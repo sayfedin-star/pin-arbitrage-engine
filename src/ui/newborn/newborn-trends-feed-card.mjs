@@ -9,6 +9,7 @@
  */
 
 import { renderStudioTh } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 function renderTrendsFilterPopover({ kind, listProp, draftProp, submitFn, inputId, label, placeholder, hint }) {
   return `<div class="relative" @click.outside="if (trendsFilterPopover === '${kind}') trendsFilterPopover = ''">
@@ -16,7 +17,7 @@ function renderTrendsFilterPopover({ kind, listProp, draftProp, submitFn, inputI
             class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer"
             :class="${listProp}.length > 0 ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'">
       <span x-text="${listProp}.length > 0 ? ('${label} (' + ${listProp}.length + ')') : '${label}'">${label}</span>
-      <i data-lucide="chevron-down" class="w-3 h-3" aria-hidden="true"></i>
+      ${renderIcon('chevron-down', 'w-3 h-3')}
     </button>
     <template x-if="trendsFilterPopover === '${kind}'">
       <div class="pae-surface absolute right-0 mt-1.5 w-72 z-30 rounded-xl shadow-lg p-3 space-y-2">
@@ -123,13 +124,13 @@ export function getNewbornTrendsFeedCardHtml() {
               <template x-for="inc in trendsFeedIncludeTerms" :key="'t-inc-' + inc">
                 <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-[11px] font-medium">
                   <span x-text="'Include: ' + inc"></span>
-                  <button type="button" @click="removeTrendsIncludeTerm(inc)" :aria-label="'Remove include keyword ' + inc" class="opacity-75 hover:opacity-100 cursor-pointer"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+                  <button type="button" @click="removeTrendsIncludeTerm(inc)" :aria-label="'Remove include keyword ' + inc" class="opacity-75 hover:opacity-100 cursor-pointer">${renderIcon('x', 'w-3 h-3')}</button>
                 </span>
               </template>
               <template x-for="exc in trendsFeedExcludeTerms" :key="'t-exc-' + exc">
                 <span class="pae-badge rounded-md">
                   <span x-text="'Exclude: ' + exc"></span>
-                  <button type="button" @click="removeTrendsExcludeTerm(exc)" :aria-label="'Remove exclude keyword ' + exc" class="opacity-75 hover:opacity-100 cursor-pointer"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+                  <button type="button" @click="removeTrendsExcludeTerm(exc)" :aria-label="'Remove exclude keyword ' + exc" class="opacity-75 hover:opacity-100 cursor-pointer">${renderIcon('x', 'w-3 h-3')}</button>
                 </span>
               </template>
             </div>
@@ -170,10 +171,10 @@ export function getNewbornTrendsFeedCardHtml() {
                           x-text="formatTrendDeltaPct(getTrendGrowthPct(tr, 'weekly'))"></span>
                   </template>
                   <button type="button" @click="inspectTrendRow(tr.term)" aria-label="Inspect trend sparkline" class="opacity-65 hover:opacity-100 cursor-pointer">
-                    <i data-lucide="line-chart" class="w-3 h-3" aria-hidden="true"></i>
+                    ${renderIcon('line-chart', 'w-3 h-3')}
                   </button>
                   <a :href="safeUrl('https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(tr.term))" target="_blank" rel="noopener noreferrer" :aria-label="'Open Pinterest search for ' + decodeText(tr.term)" class="opacity-65 hover:opacity-100">
-                    <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
+                    ${renderIcon('arrow-up-right', 'w-3 h-3')}
                   </a>
                 </div>
               </template>
@@ -211,7 +212,7 @@ export function getNewbornTrendsFeedCardHtml() {
                           <button type="button" @click="inspectTrendRow(tr.term)" class="font-semibold pae-text hover:underline text-left truncate max-w-[220px] cursor-pointer" x-text="decodeText(tr.term)"></button>
                           <a :href="safeUrl('https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(tr.term))" target="_blank" rel="noopener noreferrer" :aria-label="'Search Pinterest for ' + decodeText(tr.term)"
                              class="p-0.5 rounded text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 shrink-0">
-                            <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
+                            ${renderIcon('arrow-up-right', 'w-3 h-3')}
                           </a>
                           <template x-if="tr.is_predicted_peak_rising || tr.has_prediction">
                             <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 text-[10px] font-mono font-semibold shrink-0">Peak ↑</span>

@@ -24,7 +24,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             p.set('page', this.creatorTopUrlsPage || 1);
             p.set('limit', String(Math.max(1, Number(this.creatorTopUrlsLimit) || 10)));
 
-            const res = await (window.apiFetch || fetch)('/api/creators/top-urls?' + p.toString(), req.signal ? { signal: req.signal } : {});
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/top-urls?' + p.toString(), req.signal ? { signal: req.signal } : {});
             if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
@@ -67,7 +67,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             p.set('include_curators', this.includeCurators ? 'true' : 'false');
             p.set('limit', 30);
 
-            const res = await (window.apiFetch || fetch)('/api/creators/top-urls/pins?' + p.toString());
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/top-urls/pins?' + p.toString());
             if (res.ok) {
               const data = await res.json();
               this.expandedUrlPins = this.freezeRows(Array.isArray(data.pins) ? data.pins : []);
@@ -101,7 +101,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (cleanUser) p.set('username', cleanUser);
             p.set('sort', sort);
             p.set('limit', '100');
-            const res = await (window.apiFetch || fetch)('/api/creators/boards?' + p.toString(), req.signal ? { signal: req.signal } : {});
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/boards?' + p.toString(), req.signal ? { signal: req.signal } : {});
             if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
@@ -139,7 +139,7 @@ export function getDashboardClientUrlsBoardsMembers() {
           if (!numericId && !cleanUser) return false;
           this.isSyncingBoards = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || fetch)('/api/creators/boards/sync-metadata', {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/boards/sync-metadata', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -203,7 +203,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (cleanUser) p.set('username', cleanUser);
             if (slug) p.set('slug', slug);
             const qs = p.toString() ? ('?' + p.toString()) : '';
-            const res = await (window.safeApiFetch || fetch)('/api/boards/' + encodeURIComponent(cleanId) + '/sections' + qs);
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/boards/' + encodeURIComponent(cleanId) + '/sections' + qs);
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success) {
               this.boardSectionsList = data.sections || [];
@@ -256,8 +256,8 @@ export function getDashboardClientUrlsBoardsMembers() {
             const reqOpts = boardReq.signal ? { signal: boardReq.signal } : {};
             const boardPreviewSuffix = !this.hasActiveCreatorFullSweep(targetCreator) ? '&preview=1' : '';
             const [pinsRes, detailRes] = await Promise.all([
-              (window.apiFetch || fetch)('/api/creators/all-pins?' + p.toString(), reqOpts),
-              cleanUser ? (window.apiFetch || fetch)('/api/creators/board-detail?username=' + encodeURIComponent(cleanUser) + '&board=' + encodeURIComponent(boardName) + boardPreviewSuffix, reqOpts) : Promise.resolve(null)
+              (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/all-pins?' + p.toString(), reqOpts),
+              cleanUser ? (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/board-detail?username=' + encodeURIComponent(cleanUser) + '&board=' + encodeURIComponent(boardName) + boardPreviewSuffix, reqOpts) : Promise.resolve(null)
             ]);
             if (!boardReq.isCurrent()) return;
 

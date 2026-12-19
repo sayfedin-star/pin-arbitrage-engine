@@ -7,6 +7,7 @@
  */
 
 import { renderStudioTh } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
   const isCampaignScoped = Boolean(String(folderId || '').trim());
@@ -32,7 +33,7 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                 <button type="button" @click="selectAnnotationFilter(filters.annotation)"
                         class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-semibold cursor-pointer">
                   <span x-text="'Tag: ' + decodeText(filters.annotation)"></span>
-                  <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
+                  ${renderIcon('x', 'w-3 h-3')}
                 </button>
               </template>
             </div>
@@ -84,7 +85,7 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
 
               <button type="button" @click="exportAllCsv()" :disabled="candidates.length === 0 || isExportingCsv"
                       class="pae-btn px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 font-semibold disabled:opacity-50">
-                <i data-lucide="download" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                ${renderIcon('download', 'w-3.5 h-3.5')}
                 <span x-text="isExportingCsv ? 'Exporting...' : 'Export CSV'">Export CSV</span>
               </button>
             </div>
@@ -179,8 +180,8 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                             <a :href="buildPinNavHref(pin)" class="block text-left font-semibold pae-text hover:underline line-clamp-2 leading-snug"
                                x-text="decodeText(pin.title || ('Pin #' + pin.pin_id))"></a>
                             <div class="flex items-center gap-1.5 flex-wrap">
-                              <template x-if="pin.is_linkless">
-                                <a :href="buildDomainNavHref('uploaded by user')" class="pae-badge rounded px-1.5 text-[10px] font-mono font-semibold hover:underline">No Link</a>
+                              <template x-if="pin.is_linkless || !pin.clean_domain">
+                                <a :href="buildDomainNavHref('')" class="pae-badge rounded px-1.5 text-[10px] font-mono font-semibold hover:underline">Uploaded by user</a>
                               </template>
                               <template x-if="!pin.is_linkless && pin.clean_domain">
                                 <a :href="buildDomainNavHref(pin)"
@@ -191,7 +192,7 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                                  class="inline-flex items-center gap-0.5 text-[11px] font-mono pae-muted hover:underline"
                                  :aria-label="'Open pin #' + pin.pin_id + ' on Pinterest'">
                                 <span x-text="'#' + pin.pin_id"></span>
-                                <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
+                                ${renderIcon('arrow-up-right', 'w-3 h-3')}
                               </a>
                             </div>
                           </div>
@@ -248,7 +249,7 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                                  class="inline-flex items-center gap-0.5 font-semibold text-slate-800 dark:text-slate-200 hover:underline truncate max-w-[130px]">
                                 <span x-text="'@' + pin.effective_creator_username"></span>
                                 <template x-if="buildCreatorNavMeta(pin).isExternal">
-                                  <i data-lucide="arrow-up-right" class="w-3 h-3 shrink-0 opacity-70" aria-hidden="true"></i>
+                                  ${renderIcon('arrow-up-right', 'w-3 h-3 shrink-0 opacity-70')}
                                 </template>
                               </a>
                               <template x-if="pin.creator_domain_verified">
@@ -272,18 +273,18 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                           <template x-if="pin.effective_creator_username && pin.creator_profile_status !== 'personal' && pin.creator_profile_status !== 'removed_404'">
                             <button type="button" @click="openCreatorVisualFeed(pin.effective_creator_username, { pinId: pin.pin_id, domain: pin.clean_domain || '' })"
                                     title="Quick Peek 50" :aria-label="'Quick Peek 50 pins for @' + pin.effective_creator_username"
-                                    class="pae-icon-btn w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800"><i data-lucide="eye" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
+                                    class="pae-icon-btn w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800">${renderIcon('eye', 'w-3.5 h-3.5')}</button>
                           </template>
                           <button type="button" @click="scrollRelatedPins([pin.pin_id])" title="Scroll Related Pins" aria-label="Scroll Related Pins"
-                                  class="pae-icon-btn w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800"><i data-lucide="git-branch" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
+                                  class="pae-icon-btn w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800">${renderIcon('git-branch', 'w-3.5 h-3.5')}</button>
                           <button type="button" @click="openPromoteModal([pin.pin_id])" title="Track Daily" aria-label="Track Daily"
                                   class="w-8 h-8 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer"
                                   :class="pin.stage === 'promoted' ? 'bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200' : 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white'">
-                            <i data-lucide="bookmark-plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                            ${renderIcon('bookmark-plus', 'w-3.5 h-3.5')}
                           </button>
                           <button type="button" @click="pullAccountReach([pin.pin_id])" :disabled="Boolean(pullingAccountPins[pin.pin_id])"
                                   title="Pull Account Reach" aria-label="Pull Account Reach"
-                                  class="pae-icon-btn w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800 disabled:opacity-50"><i data-lucide="user-check" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
+                                  class="pae-icon-btn w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800 disabled:opacity-50">${renderIcon('user-check', 'w-3.5 h-3.5')}</button>
                         </div>
                       </td>
                     </tr>

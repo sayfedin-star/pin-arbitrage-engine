@@ -177,7 +177,7 @@ export function getNewbornClientFormattersJs() {
 
         buildDomainNavHref(pin) {
           const target = (pin && typeof pin === 'object')
-            ? (pin.is_linkless && !pin.clean_domain ? 'uploaded by user' : (pin.clean_domain || pin.domain || pin.destination_url || ''))
+            ? (pin.is_linkless && !pin.clean_domain ? '' : (pin.clean_domain || pin.domain || pin.destination_url || ''))
             : pin;
           if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
             return window.PAE.nav.domainHref(target, {
@@ -186,7 +186,12 @@ export function getNewbornClientFormattersJs() {
             });
           }
           const dom = String(target || '').trim();
-          return dom ? ('/domains/' + encodeURIComponent(dom)) : '/domains';
+          if (!dom || this.isOrganicDomain(dom)) {
+            return this.scopedFolderId
+              ? ('/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/domains?domain_type=linkless')
+              : '/domains?domain_type=linkless';
+          }
+          return '/domains/' + encodeURIComponent(dom);
         },
 
         buildCreatorNavMeta(pin) {

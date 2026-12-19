@@ -213,9 +213,10 @@ export function getFoldersClientPromotedMembers() {
           return 'active';
         },
 
-        async loadPromotedAds(forceReload = false) {
+        async loadPromotedAds(forceReload = false, _steppedBack = false) {
           if (!this.activeFolderId || (this.promotedAdsLoading && !forceReload)) return;
           this.promotedAdsLoading = true;
+          let retrying = false;
           try {
             const f = this.promotedAdsFilter || {};
             const ps = [10, 25, 50].includes(Number(this.promotedAdsPageSize)) ? Number(this.promotedAdsPageSize) : 10;
@@ -233,6 +234,11 @@ export function getFoldersClientPromotedMembers() {
             if (res.ok) {
               const data = res.data || {};
               const items = Array.isArray(data.promoted_pins) ? data.promoted_pins : [];
+              const filteredTotal = Number(data.pagination?.total_items ?? data.total ?? items.length);
+              const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function'
+                ? this.paeStepBackIfEmptyPage({ itemsLength: items.length, total: filteredTotal, page: pg, pageSize: ps })
+                : null;
+              if (step?.shouldRetry) { retrying = true; this.promotedAdsPage = step.nextPage; return await this.loadPromotedAds(true, true); }
               this.promotedAds = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(items) : items;
               this.promotedAdsLoaded = true;
               this.promotedAdsActiveCount = data.active_count != null ? Number(data.active_count) : items.filter((p) => Boolean(p.is_active_latest)).length;
@@ -254,14 +260,16 @@ export function getFoldersClientPromotedMembers() {
                 this.promotedAdsTotal = headerTotal;
                 if (this.activeFolder) this.activeFolder = { ...this.activeFolder, promoted_ads_count: headerTotal };
               }
-            } else {
+            } else if (!res.aborted) {
               this.showToast(res.error || 'Failed to load promoted ads', 'error');
             }
           } catch (err) {
-            this.showToast('Network error loading promoted ads: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.showToast('Network error loading promoted ads: ' + err.message, 'error');
           } finally {
-            this.promotedAdsLoading = false;
-            this._refreshIcons();
+            if (!retrying) {
+              this.promotedAdsLoading = false;
+              this._refreshIcons();
+            }
           }
         },
 

@@ -14,7 +14,7 @@ export function getDomainsClientStateMembers() {
         }),
         ..._vfMixin,
         _sharedMultiTenantHosts: new Set(${SHARED_HOSTS_JSON}),
-        scopedFolderId: scopedFolderId || '',
+        scopedFolderId: _scopedFolderId || '',
         activeFolder: null,
         pinnedDomains: new Set(),
         watchlistDomains: new Set(),
@@ -33,6 +33,7 @@ export function getDomainsClientStateMembers() {
           baby_giants_count: 0,
           avg_pins_per_url: null
         },
+        linklessSummary: null,
         folders: [],
         _foldersLoadedOnce: false,
         totalDomains: 0,
@@ -43,8 +44,17 @@ export function getDomainsClientStateMembers() {
 
         // Filters
         searchQuery: '',
-        domainTypeFilter: 'all', // 'all' | 'external' | 'linkless'
-        selectedFolderId: scopedFolderId || '',
+        domainTypeFilter: (() => {
+          try {
+            if (typeof window !== 'undefined' && window.location && window.location.search) {
+              const qp = new URLSearchParams(window.location.search);
+              const t = String(qp.get('domain_type') || qp.get('type') || '').trim().toLowerCase();
+              if (t === 'external' || t === 'linkless' || t === 'all') return t;
+            }
+          } catch (_) {}
+          return 'all';
+        })(), // 'all' | 'external' | 'linkless'
+        selectedFolderId: _scopedFolderId || '',
         selectedPillar: 'all',
         selectedAdNetwork: 'all',
         ageFilter: 'all',
@@ -72,9 +82,9 @@ export function getDomainsClientStateMembers() {
         pinDomainSubmitting: false,
 
         // Deep Dossier Studio State (/domains/:domain)
-        isDossierOpen: Boolean(initialDomain),
-        dossierDomain: initialDomain || '',
-        dossierLoading: false,
+        isDossierOpen: Boolean(_initDomain),
+        dossierDomain: _initDomain || '',
+        dossierLoading: Boolean(_initDomain),
         dossierData: null,
         dossierTab: 'hub', // 'hub' | 'accounts' | 'visual_dna'
         dossierHubMode: 'articles', // 'articles' | 'pins' | 'keywords'
@@ -155,7 +165,7 @@ export function getDomainsClientStateMembers() {
             this.fetchPinnedDomains();
             (async () => {
               try {
-                const res = await (window.safeApiFetch || fetch)('/api/folders/' + encodeURIComponent(this.scopedFolderId));
+                const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + encodeURIComponent(this.scopedFolderId));
                 if (res.ok) {
                   const data = await res.json();
                   if (data && data.folder) this.activeFolder = data.folder;

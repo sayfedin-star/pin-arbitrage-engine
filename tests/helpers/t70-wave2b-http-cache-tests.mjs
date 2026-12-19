@@ -400,11 +400,7 @@ export async function runWave2bTierIsolationAndRetiredAliasTests() {
     assert.match(String(unknownApi.headers['content-type'] || ''), /application\/json/i);
 
     // 2. Tier 1 immutable static assets retain public, max-age=31536000, immutable + ETag
-    for (const staticUrl of [
-      `/pae-shell.js?v=${PAE_SHELL_VERSION}`,
-      getVendorAsset('tailwind.css').url,
-      getClientJsAsset('radar').url
-    ]) {
+    for (const staticUrl of [`/pae-shell.js?v=${PAE_SHELL_VERSION}`, getVendorAsset('tailwind.css').url, getVendorAsset('pae-icons.svg').url, getClientJsAsset('radar').url, getClientJsAsset('catalogs').url]) {
       const res = await app.inject({ method: 'GET', url: staticUrl });
       assert.equal(res.statusCode, 200);
       assert.equal(res.headers['cache-control'], 'public, max-age=31536000, immutable');
@@ -418,15 +414,12 @@ export async function runWave2bTierIsolationAndRetiredAliasTests() {
     assert.equal(loginRes.headers.etag, undefined);
     assert.equal(loginRes.body.includes('__PAE_SSR_BOOTSTRAP__'), false, '/login must emit zero SSR bootstrap');
 
-    const unauthApi = await app.inject({ method: 'GET', url: '/api/folders' });
-    assert.equal(unauthApi.statusCode, 401);
-    assert.match(String(unauthApi.headers['cache-control'] || ''), /no-store/i);
-    assert.equal(unauthApi.headers.etag, undefined);
-
-    const unauthSsr = await app.inject({ method: 'GET', url: '/radar' });
-    assert.equal(unauthSsr.statusCode, 302);
-    assert.match(String(unauthSsr.headers['cache-control'] || ''), /no-store/i);
-    assert.equal(unauthSsr.headers.etag, undefined);
+    for (const [u, expectedStatus] of [['/api/folders', 401], ['/radar', 302]]) {
+      const r = await app.inject({ method: 'GET', url: u });
+      assert.equal(r.statusCode, expectedStatus);
+      assert.match(String(r.headers['cache-control'] || ''), /no-store/i);
+      assert.equal(r.headers.etag, undefined);
+    }
 
     const healthRes = await app.inject({ method: 'GET', url: '/api/health', headers: authWs1 });
     assert.equal(healthRes.statusCode, 200);
@@ -435,15 +428,7 @@ export async function runWave2bTierIsolationAndRetiredAliasTests() {
     const healthVary = parseVarySet(healthRes.headers.vary);
     assert.ok(healthVary.has('cookie') && healthVary.has('authorization') && healthVary.has('x-api-key'), `Health Vary missing auth headers: ${healthRes.headers.vary}`);
 
-    for (const t2Url of [
-      '/api/workspaces/settings',
-      '/api/watchlist',
-      '/api/workspaces/cookie',
-      '/api/folders?refresh=true',
-      '/api/folders?bypass_cache=1',
-      '/api/folders?_ts=1730000000',
-      '/api/folders?_t=1730000000'
-    ]) {
+    for (const t2Url of ['/api/workspaces/settings', '/api/watchlist', '/api/workspaces/cookie', '/api/folders?refresh=true', '/api/folders?bypass_cache=1', '/api/folders?_ts=1730000000', '/api/folders?_t=1730000000']) {
       const r = await app.inject({ method: 'GET', url: t2Url, headers: authWs1 });
       assert.equal(r.statusCode, 200, `Tier 2 GET ${t2Url} expected 200`);
       assert.match(String(r.headers['cache-control'] || ''), /no-store/i, `Tier 2 GET ${t2Url} must be no-store`);
@@ -451,9 +436,7 @@ export async function runWave2bTierIsolationAndRetiredAliasTests() {
     }
 
     // Non-GET mutation, 404, 405, and 500 error responses all stay no-store with zero ETag
-    const createRes = await app.inject({
-      method: 'POST', url: '/api/folders', headers: { ...authWs1, 'content-type': 'application/json' }, payload: { name: 'T2 Check' }
-    });
+    const createRes = await app.inject({ method: 'POST', url: '/api/folders', headers: { ...authWs1, 'content-type': 'application/json' }, payload: { name: 'T2 Check' } });
     assert.ok(createRes.statusCode === 200 || createRes.statusCode === 201, `POST /api/folders expected 200/201, got ${createRes.statusCode}`);
     assert.match(String(createRes.headers['cache-control'] || ''), /no-store/i);
     assert.equal(createRes.headers.etag, undefined);

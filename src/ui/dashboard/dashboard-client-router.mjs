@@ -279,7 +279,7 @@ export function getDashboardClientRouterMembers() {
           detailParams.set('include_curators', this.includeCurators ? 'true' : 'false');
 
           try {
-            const detailRes = await (window.apiFetch || fetch)(
+            const detailRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
               '/api/creators/detail?' + detailParams.toString(),
               detailReq.signal ? { signal: detailReq.signal } : {}
             );

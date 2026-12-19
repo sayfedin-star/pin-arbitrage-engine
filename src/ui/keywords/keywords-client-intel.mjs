@@ -284,7 +284,7 @@ export function getKeywordsClientIntelMembers() {
           this.isDossierLoading = true;
           try {
             const qs = keywordId ? ('?keyword_id=' + encodeURIComponent(keywordId) + '&range=all') : '?range=all';
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/pins/' + encodeURIComponent(pinId) + qs), { signal });
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/pins/' + encodeURIComponent(pinId) + qs), { signal });
             if (reqId !== this._dossierReqCounter) return;
             if (res.ok) {
               const data = await res.json();
@@ -365,7 +365,7 @@ export function getKeywordsClientIntelMembers() {
           try {
             const opts = { timeout: 6000 };
             if (req.signal) opts.signal = req.signal;
-            const res = await (window.apiFetch || fetch)('/api/urls/global-saves?url=' + encodeURIComponent(url), opts);
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/urls/global-saves?url=' + encodeURIComponent(url), opts);
             if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();

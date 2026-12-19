@@ -265,7 +265,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
                     <span class="px-1.5 rounded kw-p kw-m" x-text="taxStudioFormatCreationMethod(pin)"></span>
                   </div>
                   <div class="flex items-center justify-between gap-2 text-[10px] kw-n">
-                    <span class="kw-m truncate" x-text="(pin.domain || 'uploaded by user') + taxStudioFormatPinSynced(pin)"></span>
+                    <span class="kw-m truncate" x-text="((pin.is_linkless || !pin.domain || isOrganicDomain(pin.domain)) ? 'Uploaded by user' : pin.domain) + taxStudioFormatPinSynced(pin)"></span>
                     <a :href="taxStudioPinHref(pin)" class="kw-t hover:underline font-semibold shrink-0 ${F}">Dossier &rarr;</a>
                   </div>
                   <div x-show="taxStudioPinTags(pin).length > 0" class="flex items-center gap-1 flex-wrap max-h-20 overflow-y-auto pt-1">

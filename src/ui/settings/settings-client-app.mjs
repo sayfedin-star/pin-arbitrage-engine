@@ -14,9 +14,7 @@ export function getSettingsClientAppJs() {
   return `
 window.settingsApp = function settingsApp() {
   const reqFetch = (url, opts) => (
-    typeof window !== 'undefined'
-      ? (window.apiFetch || window.PAE?.safeApiFetch || window.PAE?.fetch || fetch)(url, opts)
-      : fetch(url, opts)
+    (window.apiFetch || window.safeApiFetch || window.PAE?.apiFetch || window.PAE?.safeApiFetch || window.PAE?.fetch)(url, opts)
   );
   const reqJson = async (url, opts = {}) => {
     if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.apiJson === 'function') {

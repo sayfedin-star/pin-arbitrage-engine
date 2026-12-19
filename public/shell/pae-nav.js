@@ -171,17 +171,27 @@
     return appendQuery(base, buildContextParams(options, ['folder_id', 'keyword']));
   }
 
+  function isLinklessDomainInput(domainOrObj, rawText) {
+    if (domainOrObj && typeof domainOrObj === 'object' && domainOrObj.is_linkless === true) return true;
+    return !rawText || rawText === 'uploaded by user' || rawText === 'uploaded-by-user' || rawText === 'uploaded by pinner' || rawText === 'organic' || /\s/.test(rawText);
+  }
+
   function domainHref(domainOrObj, opts) {
     var options = opts && typeof opts === 'object' ? opts : {};
     var rawText = (domainOrObj && typeof domainOrObj === 'object')
       ? String(domainOrObj.clean_domain || domainOrObj.domain || '').trim().toLowerCase()
       : String(domainOrObj == null ? '' : domainOrObj).trim().toLowerCase();
-    var isUploadedBucket = rawText === 'uploaded by user' || Boolean(domainOrObj && typeof domainOrObj === 'object' && domainOrObj.is_linkless && !rawText);
-    var pae = win.PAE || {};
-    var dom = isUploadedBucket
-      ? 'uploaded by user'
-      : (typeof pae.extractCleanDomain === 'function' ? pae.extractCleanDomain(domainOrObj) : rawText);
     var ctx = resolveNavContext(options);
+    if (isLinklessDomainInput(domainOrObj, rawText)) {
+      var linklessBase = (options.campaignScoped && ctx.folder_id)
+        ? ('/campaigns/' + encodeURIComponent(ctx.folder_id) + '/domains')
+        : '/domains';
+      var linklessParams = buildContextParams(options, (options.campaignScoped && ctx.folder_id) ? ['keyword'] : ['folder_id', 'keyword']);
+      linklessParams.domain_type = 'linkless';
+      return appendQuery(linklessBase, linklessParams);
+    }
+    var pae = win.PAE || {};
+    var dom = typeof pae.extractCleanDomain === 'function' ? pae.extractCleanDomain(domainOrObj) : rawText;
     if (!dom) return appendQuery('/domains', buildContextParams(options, ['folder_id', 'keyword']));
     if (options.campaignScoped && ctx.folder_id) {
       return appendQuery('/campaigns/' + encodeURIComponent(ctx.folder_id) + '/domains/' + encodeURIComponent(dom), buildContextParams(options, ['keyword']));

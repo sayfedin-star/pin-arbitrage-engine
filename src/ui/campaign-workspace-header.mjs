@@ -14,6 +14,7 @@
 
 import { escapeHtml, compactHtmlFragment } from './shared-head.mjs';
 import { requestContextStorage } from '../http/security-and-response.mjs';
+import { renderIcon } from './shared/pae-icon.mjs';
 
 const HUNT_ENABLED_TITLE = 'Launch an immediate Newborn discovery hunt for active campaign keywords';
 const HUNT_DISABLED_TITLE = 'Newborn discovery crawl is disabled for this campaign. Enable it in Campaign Settings to run a hunt.';
@@ -134,7 +135,7 @@ function renderTabHtml(tab, { isSpa, activeKey, folderIdExpr, cleanFolderId, has
       ? `<span${showAttr} class="${BADGE_BASE}" :class="headerBadgeCls('${tab.spaRoom}')" x-text="${tab.badgeExpr}"></span>`
       : '';
     return `<a ${dynHrefAttr}href="${staticHref}" @click="onHeaderTabClick($event, '${tab.spaRoom}')" :aria-current="currentRoom === '${tab.spaRoom}' ? 'page' : null" class="${TAB_BASE}" :class="headerTabCls('${tab.spaRoom}')">
-          <i data-lucide="${tab.icon}" class="w-3.5 h-3.5 shrink-0" :class="headerIconCls('${tab.spaRoom}')" aria-hidden="true"></i>
+          ${renderIcon(tab.icon, 'w-3.5 h-3.5 shrink-0', `:class="headerIconCls('${tab.spaRoom}')"`)}
           <span>${tab.label}</span>
           ${badgeHtml}
         </a>`;
@@ -146,7 +147,7 @@ function renderTabHtml(tab, { isSpa, activeKey, folderIdExpr, cleanFolderId, has
     ? `<span${showAttr} class="${BADGE_BASE} ${isActive ? BADGE_ACTIVE : BADGE_INACTIVE}" x-text="${tab.badgeExpr}"></span>`
     : '';
   return `<a ${dynHrefAttr}href="${staticHref}"${clickAttr}${ariaAttr} class="${TAB_BASE} ${isActive ? TAB_ACTIVE : TAB_INACTIVE}">
-          <i data-lucide="${tab.icon}" class="w-3.5 h-3.5 shrink-0 ${isActive ? ICON_ACTIVE : ICON_INACTIVE}" aria-hidden="true"></i>
+          ${renderIcon(tab.icon, `w-3.5 h-3.5 shrink-0 ${isActive ? ICON_ACTIVE : ICON_INACTIVE}`)}
           <span>${tab.label}</span>
           ${badgeHtml}
         </a>`;
@@ -226,24 +227,24 @@ export function renderCampaignWorkspaceHeader({
 
   const campaignActionsHtml = isSpa
     ? `<button type="button" @click="triggerNewbornHuntNow()"${ssrHuntDisabledAttr} :disabled="newbornHuntDispatching || isCampaignNewbornDisabled(${folderIdExpr})" class="pae-btn px-3 py-1.5 font-semibold disabled:opacity-50 disabled:cursor-not-allowed" title="${ssrHuntStaticTitle}" :title="isCampaignNewbornDisabled(${folderIdExpr}) ? '${jsHuntDisabledTitle}' : '${jsHuntEnabledTitle}'">
-          <span x-show="!newbornHuntDispatching" class="inline-flex"><i data-lucide="radar" class="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true"></i></span>
-          <span x-show="newbornHuntDispatching" class="inline-flex"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin text-slate-500 shrink-0" aria-hidden="true"></i></span>
+          <span x-show="!newbornHuntDispatching" class="inline-flex">${renderIcon('radar', 'w-3.5 h-3.5 text-slate-500 shrink-0')}</span>
+          <span x-show="newbornHuntDispatching" class="inline-flex">${renderIcon('loader-2', 'w-3.5 h-3.5 animate-spin text-slate-500 shrink-0')}</span>
           <span x-text="newbornHuntDispatching ? 'Hunting...' : 'Hunt Newborn Now'">Hunt Newborn Now</span>
         </button>
         <button type="button" @click="dispatchFolderDeepAudit()" :disabled="auditDispatching" class="pae-btn-pri px-3.5 py-1.5 disabled:opacity-50" title="Dispatch parallel background fleet audit for this campaign">
-          <span x-show="!auditDispatching" class="inline-flex"><i data-lucide="play" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
-          <span x-show="auditDispatching" class="inline-flex"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true"></i></span>
+          <span x-show="!auditDispatching" class="inline-flex">${renderIcon('play', 'w-3.5 h-3.5 shrink-0')}</span>
+          <span x-show="auditDispatching" class="inline-flex">${renderIcon('loader-2', 'w-3.5 h-3.5 animate-spin shrink-0')}</span>
           <span x-text="auditDispatching ? 'Dispatching...' : 'Run Fleet Audit'">Run Fleet Audit</span>
         </button>`
     : `<div class="inline-flex items-center gap-2" x-data="{ hdrHunting: false, hdrAuditing: false, nbOff(fid) { return typeof isCampaignNewbornDisabled === 'function' ? isCampaignNewbornDisabled(fid) : (window.PAE?.isCampaignNewbornDisabled ? window.PAE.isCampaignNewbornDisabled(fid, typeof activeFolder !== 'undefined' ? activeFolder : null, typeof foldersList !== 'undefined' ? foldersList : (typeof folders !== 'undefined' ? folders : (typeof allFolders !== 'undefined' ? allFolders : null))) : (typeof activeFolder !== 'undefined' && activeFolder?.newborn_crawl_enabled === false)); }, runHdrAction(kind, fid) { return window.PAE?.runCampaignHeaderAction?.(this, kind, fid, this.nbOff(fid), typeof showToast === 'function' ? showToast : null); } }">
           <button type="button" @click="runHdrAction('hunt', ${folderIdExpr})"${ssrHuntDisabledAttr} :disabled="hdrHunting || nbOff(${folderIdExpr})" class="pae-btn px-3 py-1.5 font-semibold disabled:opacity-50 disabled:cursor-not-allowed" title="${ssrHuntStaticTitle}" :title="nbOff(${folderIdExpr}) ? '${jsHuntDisabledTitle}' : '${jsHuntEnabledTitle}'">
-            <span x-show="!hdrHunting" class="inline-flex"><i data-lucide="radar" class="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true"></i></span>
-            <span x-show="hdrHunting" class="inline-flex"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin text-slate-500 shrink-0" aria-hidden="true"></i></span>
+            <span x-show="!hdrHunting" class="inline-flex">${renderIcon('radar', 'w-3.5 h-3.5 text-slate-500 shrink-0')}</span>
+            <span x-show="hdrHunting" class="inline-flex">${renderIcon('loader-2', 'w-3.5 h-3.5 animate-spin text-slate-500 shrink-0')}</span>
             <span x-text="hdrHunting ? 'Hunting...' : 'Hunt Newborn Now'">Hunt Newborn Now</span>
           </button>
           <button type="button" @click="runHdrAction('audit', ${folderIdExpr})" :disabled="hdrAuditing" class="pae-btn-pri px-3.5 py-1.5 disabled:opacity-50" title="Dispatch parallel background fleet audit for this campaign">
-            <span x-show="!hdrAuditing" class="inline-flex"><i data-lucide="play" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
-            <span x-show="hdrAuditing" class="inline-flex"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true"></i></span>
+            <span x-show="!hdrAuditing" class="inline-flex">${renderIcon('play', 'w-3.5 h-3.5 shrink-0')}</span>
+            <span x-show="hdrAuditing" class="inline-flex">${renderIcon('loader-2', 'w-3.5 h-3.5 animate-spin shrink-0')}</span>
             <span x-text="hdrAuditing ? 'Dispatching...' : 'Run Fleet Audit'">Run Fleet Audit</span>
           </button>
         </div>`;
@@ -255,11 +256,11 @@ export function renderCampaignWorkspaceHeader({
   const settingsHrefAttr = (!isSpa && hasStaticId) ? '' : `:href="'/campaigns/' + ${folderIdExpr} + '/settings'" `;
   const settingsActionHtml = isSpa
     ? `<a ${settingsHrefAttr}href="/campaigns/${cleanFolderId}/settings" :aria-current="currentRoom === 'settings' ? 'page' : null" aria-label="Campaign settings" title="Campaign Settings" class="${settingsBtnBase}" :class="currentRoom === 'settings' ? '${settingsBtnActive}' : ''">
-          <i data-lucide="sliders" class="w-3.5 h-3.5" :class="currentRoom === 'settings' ? 'text-white dark:text-slate-900' : 'text-slate-500 dark:text-slate-400'" aria-hidden="true"></i>
+          ${renderIcon('sliders', 'w-3.5 h-3.5', `:class="currentRoom === 'settings' ? 'text-white dark:text-slate-900' : 'text-slate-500 dark:text-slate-400'"`)}
           <span>Settings</span>
         </a>`
     : `<a ${settingsHrefAttr}href="/campaigns/${cleanFolderId}/settings"${isSettings ? ' aria-current="page"' : ''} aria-label="Campaign settings" title="Campaign Settings" class="${settingsBtnBase}${isSettings ? ` ${settingsBtnActive}` : settingsBtnInactive}">
-          <i data-lucide="sliders" class="w-3.5 h-3.5 ${isSettings ? 'text-white dark:text-slate-900' : 'pae-muted'}" aria-hidden="true"></i>
+          ${renderIcon('sliders', `w-3.5 h-3.5 ${isSettings ? 'text-white dark:text-slate-900' : 'pae-muted'}`)}
           <span>Settings</span>
         </a>`;
 
@@ -270,11 +271,11 @@ export function renderCampaignWorkspaceHeader({
     <div class="p-5 rounded-t-2xl border-b pae-border flex items-center justify-between flex-wrap gap-4">
       <div class="flex items-center gap-3.5 min-w-0">
         <a href="/campaigns" aria-label="Back to all campaigns" class="pae-icon-btn p-2 bg-slate-50 dark:bg-slate-950" title="Back to All Campaigns">
-          <i data-lucide="arrow-left" class="w-4 h-4" aria-hidden="true"></i>
+          ${renderIcon('arrow-left', 'w-4 h-4')}
         </a>
 
         <div class="pae-badge w-10 h-10 p-0 rounded-xl justify-center shrink-0">
-          <i data-lucide="folder-kanban" class="w-5 h-5" aria-hidden="true"></i>
+          ${renderIcon('folder-kanban', 'w-5 h-5')}
         </div>
 
         <div class="flex flex-col min-w-0">
@@ -296,7 +297,7 @@ export function renderCampaignWorkspaceHeader({
                       aria-label="Switch campaign workspace"
                       class="pae-badge rounded-md px-2 py-0.5 text-[10px] pae-num hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors cursor-pointer">
                 <span>Switch Campaign</span>
-                <i data-lucide="chevron-down" class="w-3 h-3 text-slate-400 transition-transform" :class="folderSwitcherOpen ? 'rotate-180' : ''" aria-hidden="true"></i>
+                ${renderIcon('chevron-down', 'w-3 h-3 text-slate-400 transition-transform', `:class="folderSwitcherOpen ? 'rotate-180' : ''"`)}
               </button>
               <div x-show="folderSwitcherOpen" x-cloak
                    class="pae-surface absolute left-0 z-50 mt-1.5 w-60 rounded-xl shadow-lg py-1 text-xs max-h-64 overflow-y-auto">
@@ -309,7 +310,7 @@ export function renderCampaignWorkspaceHeader({
                      class="px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                      :class="(f.id == '${jsCleanFolderId}') ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-semibold' : ''">
                     <div class="flex items-center gap-2 truncate">
-                      <i data-lucide="folder" class="w-3.5 h-3.5 pae-muted shrink-0" aria-hidden="true"></i>
+                      ${renderIcon('folder', 'w-3.5 h-3.5 pae-muted shrink-0')}
                       <span class="truncate" x-text="window.PAE?.decodeHtmlEntities ? window.PAE.decodeHtmlEntities(f.name) : f.name"></span>
                     </div>
                     <span class="text-[10px] pae-num pae-muted shrink-0 ml-1" x-text="'#' + f.id"></span>
@@ -332,7 +333,7 @@ export function renderCampaignWorkspaceHeader({
                 aria-label="Refresh workspace data"
                 class="pae-btn px-3 py-1.5"
                 title="Refresh Workspace Data">
-          <i data-lucide="refresh-cw" class="w-3.5 h-3.5 pae-muted" aria-hidden="true"></i>
+          ${renderIcon('refresh-cw', 'w-3.5 h-3.5 pae-muted')}
           <span>Refresh</span>
         </button>
 
@@ -343,7 +344,7 @@ export function renderCampaignWorkspaceHeader({
                 aria-label="Delete campaign"
                 class="pae-btn px-3 py-1.5"
                 title="Delete Campaign">
-          <i data-lucide="trash-2" class="w-3.5 h-3.5 pae-muted" aria-hidden="true"></i>
+          ${renderIcon('trash-2', 'w-3.5 h-3.5 pae-muted')}
           <span>Delete</span>
         </button>
       </div>

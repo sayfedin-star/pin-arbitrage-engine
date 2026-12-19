@@ -75,7 +75,8 @@ export function getWatchlistClientNavJs() {
       if (typeof window !== 'undefined' && typeof window.PAE?.nav?.domainHref === 'function') {
         return window.PAE.nav.domainHref(dom);
       }
-      return dom ? ('/domains/' + encodeURIComponent(dom)) : '#';
+      if (!dom || this.isOrganicDomain(dom)) return '/domains?domain_type=linkless';
+      return '/domains/' + encodeURIComponent(dom);
     },
 
     watchlistPinHref(item, queryObj = null) {

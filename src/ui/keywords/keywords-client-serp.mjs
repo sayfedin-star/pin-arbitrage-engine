@@ -82,7 +82,7 @@ export function getKeywordsClientSerpMembers() {
             const probeReq = typeof this._getReqGate === 'function' ? this._getReqGate('slugLookup').next() : { isCurrent: () => true, signal: null };
             try {
               const fetchOpts = probeReq.signal ? { signal: probeReq.signal } : undefined;
-              const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/serp-compare?slug=' + encodeURIComponent(clean)), fetchOpts);
+              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/serp-compare?slug=' + encodeURIComponent(clean)), fetchOpts);
               if (!probeReq.isCurrent()) return;
               if (res.ok) {
                 const data = await res.json();
@@ -108,7 +108,7 @@ export function getKeywordsClientSerpMembers() {
           this._abortKeywordScopedGates(false);
           try {
             const fetchOpts = existingReq.signal ? { signal: existingReq.signal } : undefined;
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/serp-compare?slug=' + encodeURIComponent(clean)), fetchOpts);
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/serp-compare?slug=' + encodeURIComponent(clean)), fetchOpts);
             if (!existingReq.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
@@ -163,7 +163,7 @@ export function getKeywordsClientSerpMembers() {
               let data = hasPreloaded ? opts.preloadedData : null;
               if (!data) {
                 const fetchOpts = req.signal ? { signal: req.signal } : undefined;
-                const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/serp-compare?keyword_id=' + encodeURIComponent(kw.id)), fetchOpts);
+                const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/serp-compare?keyword_id=' + encodeURIComponent(kw.id)), fetchOpts);
                 if (!req.isCurrent()) return;
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 data = await res.json();
@@ -255,7 +255,7 @@ export function getKeywordsClientSerpMembers() {
             const payload = { term: clean, country, keyword_id: this.selectedKeyword?.id || undefined, folder_id: this.activeFolderId || undefined };
             const opts = force ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {};
             if (req.signal) opts.signal = req.signal;
-            const res = await (window.apiFetch || fetch)(url, Object.keys(opts).length ? opts : undefined);
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, Object.keys(opts).length ? opts : undefined);
             if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
@@ -290,7 +290,7 @@ export function getKeywordsClientSerpMembers() {
             const offset = append ? this.displacedOffset : ((page - 1) * lim);
             const opts = req.signal ? { signal: req.signal } : undefined;
             const qs = 'keyword_id=' + encodeURIComponent(id) + '&filter=' + encodeURIComponent(filter) + '&limit=' + encodeURIComponent(lim) + '&offset=' + encodeURIComponent(offset);
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/displaced?' + qs), opts);
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/displaced?' + qs), opts);
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(id)) return;
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();

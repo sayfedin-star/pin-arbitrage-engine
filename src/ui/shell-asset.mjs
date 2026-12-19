@@ -2,7 +2,7 @@
  * Shared Static Shell & Vendored UI Asset Registry (`src/ui/shell-asset.mjs`)
  *
  * Concatenates the decomposed `/pae-shell.js` browser modules in strict dependency order
- * and loads version-pinned vendored static UI dependencies (`tailwind.css`, `lucide.min.js`,
+ * and loads version-pinned vendored static UI dependencies (`tailwind.css`, `pae-icons.svg`,
  * `alpine.min.js`) from `public/vendor/` with weak SHA-256 ETags and Brotli/Gzip precompression.
  */
 
@@ -16,7 +16,9 @@ export const SHELL_MODULE_FILENAMES = Object.freeze([
   'shell/pae-formatters.js',
   'shell/pae-dates.js',
   'pae-shell.js',
+  'shell/pae-dialog.js',
   'shell/pae-feedback.js',
+  'shell/pae-request.js',
   'shell/pae-table-mixin.js',
   'shell/pae-dom-runtime.js',
   'shell/pae-nav.js',
@@ -42,7 +44,7 @@ precompressStaticBuffer(PAE_SHELL_BUF);
 
 const VENDOR_MANIFEST = [
   { fileName: 'tailwind.css', contentType: 'text/css; charset=utf-8' },
-  { fileName: 'lucide.min.js', contentType: 'application/javascript; charset=utf-8' },
+  { fileName: 'pae-icons.svg', contentType: 'image/svg+xml; charset=utf-8' },
   { fileName: 'alpine.min.js', contentType: 'application/javascript; charset=utf-8' }
 ];
 
@@ -54,11 +56,12 @@ function loadVendorAsset({ fileName, contentType }) {
   const hash = crypto.createHash('sha256').update(rawBuf).digest('hex');
   const etag = `W/"${hash}"`;
   const version = hash.slice(0, 12);
-  precompressStaticBuffer(rawBuf);
+  const precompressed = precompressStaticBuffer(rawBuf);
   return {
     fileName,
     contentType,
     buf: rawBuf,
+    precompressed,
     byteLength: rawBuf.length,
     hash,
     etag,
@@ -86,4 +89,33 @@ export function getVendorAssetUrl(fileName) {
     throw new Error(`[shell-asset] Unknown vendored UI asset: "${fileName}"`);
   }
   return asset.url;
+}
+
+export function resolveStaticEncoding(precompressed, acceptEncodingHeader) {
+  if (!precompressed || typeof acceptEncodingHeader !== 'string' || !acceptEncodingHeader) return null;
+  let brQ = null;
+  let gzQ = null;
+  let wildQ = null;
+  for (const rawPart of acceptEncodingHeader.split(',')) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    const segments = part.split(';');
+    const tok = segments[0].trim().toLowerCase();
+    let q = 1.0;
+    for (let i = 1; i < segments.length; i++) {
+      const p = segments[i].trim().toLowerCase();
+      if (p.startsWith('q=')) {
+        const parsed = Number.parseFloat(p.slice(2));
+        q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0;
+      }
+    }
+    if (tok === 'br') brQ = brQ === null ? q : Math.max(brQ, q);
+    else if (tok === 'gzip' || tok === 'x-gzip') gzQ = gzQ === null ? q : Math.max(gzQ, q);
+    else if (tok === '*') wildQ = wildQ === null ? q : Math.max(wildQ, q);
+  }
+  const effBr = brQ !== null ? brQ : 0;
+  const effGz = gzQ !== null ? gzQ : (wildQ !== null ? wildQ : 0);
+  if (effBr > 0 && effBr >= effGz && precompressed.br) return { encoding: 'br', buf: precompressed.br };
+  if (effGz > 0 && precompressed.gzip) return { encoding: 'gzip', buf: precompressed.gzip };
+  return null;
 }

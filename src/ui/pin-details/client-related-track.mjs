@@ -27,7 +27,7 @@ export function getPinDetailsClientRelatedTrackMembers() {
           }
           this.relatedCampaignOptionsLoaded = true;
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             if (!fetcher) return;
             const res = await fetcher('/api/folders?lite=true', { headers: { Accept: 'application/json' } });
             if (res && res.ok) {
@@ -130,7 +130,7 @@ export function getPinDetailsClientRelatedTrackMembers() {
           }
           this.trackingRelatedPinIds = { ...this.trackingRelatedPinIds, [cid]: true };
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/track', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -177,7 +177,7 @@ export function getPinDetailsClientRelatedTrackMembers() {
           if (this.isLaunchingRelatedFleet || !this.pinId) return;
           this.isLaunchingRelatedFleet = true;
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const payload = {};
             const defaultFolderId = this.originFolderId || this.uniqueTrackedCampaigns?.[0]?.folder_id || null;
             if (defaultFolderId) payload.folder_id = Number(defaultFolderId);
@@ -249,7 +249,7 @@ export function getPinDetailsClientRelatedTrackMembers() {
             return this.showToast('Select a destination campaign or Personal Watchlist before tracking.', 'warning');
           }
           this.isBulkTrackingRelated = true;
-          const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+          const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
           let newlyCount = 0; let alreadyCount = 0; let hadError = false; let lastData = null;
           const enrolledIds = new Set();
           try {

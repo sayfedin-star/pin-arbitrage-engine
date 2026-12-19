@@ -3,6 +3,7 @@
  */
 import { renderStudioTh, renderPaginationBar } from '../shared/ssr-primitives.mjs';
 import { renderCreatorsProfileDomainsCard } from './creators-profile-domains-card.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 function renderMoMStatCard(label, key, hasCap = false) {
   const clsExpr = hasCap
@@ -63,7 +64,7 @@ export function renderCreatorsProfileOverview() {
                 <button type="button" @click="creatorMoMMode = !creatorMoMMode"
                         class="inline-flex h-8 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition cursor-pointer"
                         :class="creatorMoMMode ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'">
-                  <i data-lucide="bar-chart-2" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                  ${renderIcon('bar-chart-2', 'w-3.5 h-3.5')}
                   <span>Compare Months</span>
                 </button>
               </div>
@@ -263,7 +264,7 @@ ${renderCreatorsProfileDomainsCard()}
                         </td>
                         <td class="px-5 text-right" :class="creatorSnapDensity === 'comfortable' ? 'py-3.5' : 'py-2'">
                           <button type="button" @click="deleteSnapshotAction(s.id)" aria-label="Delete snapshot" class="pae-icon-btn border-0 bg-transparent p-1 rounded-lg">
-                            <i data-lucide="trash-2" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                            ${renderIcon('trash-2', 'w-3.5 h-3.5')}
                           </button>
                         </td>
                       </tr>

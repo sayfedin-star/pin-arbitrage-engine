@@ -106,7 +106,7 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
         _taxStudioApiUrl(path) { return typeof this.getApiUrl === 'function' ? this.getApiUrl(path) : path; },
 
         _taxStudioFetch(url, opts = {}) {
-          const fn = typeof window !== 'undefined' ? (window.safeApiFetch || window.apiFetch || fetch) : fetch;
+          const fn = window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch;
           return fn(this._taxStudioApiUrl(url), opts);
         },
 
@@ -260,7 +260,9 @@ ${getTaxonomyStudioInspectorClientMembers()},
         },
 
         async taxStudioToggleIncludeRelated() {
-          const next = !this.taxStudioIncludeRelated;
+          const prev = this.taxStudioIncludeRelated;
+          const prevSurf = this.taxStudioSurface;
+          const next = !prev;
           this.taxStudioIncludeRelated = next;
           this._taxStudioIncludeRelatedPinned = true;
           this.taxStudioTabPage = 1;
@@ -269,21 +271,18 @@ ${getTaxonomyStudioInspectorClientMembers()},
           st.payloads.clear();
           st.pins.clear();
           try {
-            const fid = this.taxStudioContext === 'campaign'
-              ? (this.activeFolderId || this.activeFolder?.id || null)
-              : (this.activeFolderId || null);
-            if (fid) {
-              await this._taxStudioFetch('/api/folders/' + encodeURIComponent(fid), {
-                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ taxonomy_scope_include_related: next, metadata: { taxonomy_scope_include_related: next } })
-              });
-            } else {
-              await this._taxStudioFetch('/api/workspaces/settings', {
-                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ taxonomy_scope_include_related: next })
-              });
-            }
-          } catch (_) {}
+            const fid = this.taxStudioContext === 'campaign' ? (this.activeFolderId || this.activeFolder?.id || null) : (this.activeFolderId || null);
+            const res = fid
+              ? await this._taxStudioFetch('/api/folders/' + encodeURIComponent(fid), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taxonomy_scope_include_related: next, metadata: { taxonomy_scope_include_related: next } }) })
+              : await this._taxStudioFetch('/api/workspaces/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taxonomy_scope_include_related: next }) });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success === false) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+          } catch (err) {
+            this.taxStudioIncludeRelated = prev;
+            this.taxStudioSurface = prevSurf;
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.showToast('Could not update include related setting: ' + (err?.message || 'Error'), 'error');
+            return;
+          }
           await this.taxStudioLoad(this.taxStudioSurface, { includeRelated: next, refresh: false });
           if (this.taxStudioInspector?.active) await this.taxStudioLoadPins({ resetPage: true });
         },
@@ -351,6 +350,9 @@ ${getTaxonomyStudioInspectorClientMembers()},
           const inherited = mode === '';
           const numericVal = inherited ? null : Number(mode);
           if (!inherited && ![0, 7, 14, 30].includes(numericVal)) return;
+          const prevMode = this.campTaxCadenceMode;
+          const prevFolderMode = this.folderSettings ? this.folderSettings.taxonomy_refresh_mode : undefined;
+          const rollback = () => { this.campTaxCadenceMode = prevMode; if (this.folderSettings && prevFolderMode !== undefined) this.folderSettings.taxonomy_refresh_mode = prevFolderMode; };
           this.campTaxCadenceMode = mode;
           if (this.folderSettings) this.folderSettings.taxonomy_refresh_mode = mode;
           this.campTaxSavingCadence = true;
@@ -363,8 +365,8 @@ ${getTaxonomyStudioInspectorClientMembers()},
             if (res.ok && data.success !== false) {
               if (data.folder) { this.activeFolder = this.activeFolder ? { ...this.activeFolder, ...data.folder } : data.folder; if (typeof this.syncFolderSettingsFromActive === 'function') this.syncFolderSettingsFromActive(); }
               this.showToast('Taxonomy refresh cadence updated', 'success');
-            } else { this.showToast(data.message || data.error || 'Failed to update cadence', 'error'); }
-          } catch (err) { this.showToast('Cadence update failed: ' + err.message, 'error'); } finally { this.campTaxSavingCadence = false; }
+            } else { rollback(); this.showToast(data.message || data.error || 'Failed to update cadence', 'error'); }
+          } catch (err) { rollback(); if (!(err?.name === 'AbortError' || err?.aborted)) this.showToast('Cadence update failed: ' + err.message, 'error'); } finally { this.campTaxSavingCadence = false; }
         },
 
         fetchCampaignTaxonomy(options = {}) { return this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: Boolean(options?.refresh) }); },

@@ -70,7 +70,7 @@ export function getKeywordsClientLifecycleMembers() {
             return;
           }
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/workspaces/settings'));
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/workspaces/settings'));
             if (res.ok) applySettings(await res.json());
           } catch (e) {
             console.error('Failed to fetch settings:', e);

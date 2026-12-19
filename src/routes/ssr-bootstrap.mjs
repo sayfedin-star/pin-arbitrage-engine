@@ -118,10 +118,8 @@ function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false, inclu
     watchlist_pins_related_limit: enriched.watchlist_pins_related_limit,
     settings: scalarSettings
   };
-  if (includeDiscoverCatalogs) {
-    if (enriched.cookie_status) slice.cookie_status = enriched.cookie_status;
-    if (Array.isArray(enriched.l1_interests_catalog)) slice.l1_interests_catalog = enriched.l1_interests_catalog;
-    if (Array.isArray(enriched.supported_countries)) slice.supported_countries = enriched.supported_countries;
+  if (includeDiscoverCatalogs && enriched.cookie_status) {
+    slice.cookie_status = enriched.cookie_status;
   }
   return slice;
 }

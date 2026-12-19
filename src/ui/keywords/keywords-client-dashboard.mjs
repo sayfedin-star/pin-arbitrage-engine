@@ -225,7 +225,7 @@ export function getKeywordsClientDashboardMembers() {
             if (isForce) qs.set('refresh', 'true');
             const suffix = qs.toString() ? ('?' + qs.toString()) : '';
             const url = this.getApiUrl('/api/keywords' + suffix);
-            const res = await (window.apiFetch || fetch)(url, isForce ? { cache: 'no-store' } : undefined);
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, isForce ? { cache: 'no-store' } : undefined);
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             const rows = Array.isArray(data) ? data : (data.keywords || data.data || []);

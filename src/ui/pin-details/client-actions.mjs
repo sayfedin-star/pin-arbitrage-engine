@@ -95,7 +95,7 @@ export function getPinDetailsClientActionsMembers() {
           if (silent) this.isSilentRefreshing = true;
           const requestPinId = this.pinId;
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             if (!fetcher) return;
             const isForce = forceRefresh === true;
             if (isForce) {
@@ -168,7 +168,7 @@ export function getPinDetailsClientActionsMembers() {
           if (!url) return;
           const targetPinId = expectedPinId || this.pinId;
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             if (!fetcher) return;
             const res = await fetcher('/api/urls/global-saves?url=' + encodeURIComponent(url));
             if (targetPinId !== this.pinId || !res.ok) return;
@@ -184,7 +184,7 @@ export function getPinDetailsClientActionsMembers() {
           this.isSyncing = true;
           this.showToast('Syncing live pin telemetry...');
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/sync', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -225,7 +225,7 @@ export function getPinDetailsClientActionsMembers() {
           this.isEnrichingDomain = true;
           this.showToast('Enriching WHOIS & ads.txt for ' + domain + '...');
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetcher('/api/domains/enrich', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -251,7 +251,7 @@ export function getPinDetailsClientActionsMembers() {
           if (this.isRecheckingAnnotations || !this.pinId) return;
           this.isRecheckingAnnotations = true;
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/annotations/recheck', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },

@@ -31,7 +31,7 @@ export function getDashboardClientCreatorActionsMembers() {
           const prev = [...(this.competitors || [])];
           this.competitors = this.freezeRows(this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key));
           try {
-            const res = await (window.apiFetch || fetch)('/api/creators?id=' + encodeURIComponent(numericId), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators?id=' + encodeURIComponent(numericId), {
               method: 'DELETE',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -78,7 +78,7 @@ export function getDashboardClientCreatorActionsMembers() {
           });
           if (!confirmed) return;
           try {
-            const res = await (window.apiFetch || fetch)('/api/creators/snapshot?id=' + encodeURIComponent(snapshotId), { method: 'DELETE' });
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/snapshot?id=' + encodeURIComponent(snapshotId), { method: 'DELETE' });
             if (!res.ok) {
               const err = await res.json().catch(() => ({}));
               this.showToast(err.message || err.error || 'Could not delete snapshot.', 'error');
@@ -123,7 +123,7 @@ export function getDashboardClientCreatorActionsMembers() {
           }
           this.isSubmittingCreator = true;
           try {
-            const res = await (window.apiFetch || fetch)('/api/creators', {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -150,7 +150,7 @@ export function getDashboardClientCreatorActionsMembers() {
                 (wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep') ||
                 String(data?.competitor?.tracking_mode || '').toLowerCase() === 'full_sweep'
               );
-              const syncRes = await (window.apiFetch || fetch)('/api/creators/dispatch-crawl', {
+              const syncRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/dispatch-crawl', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({

@@ -4,6 +4,7 @@
  */
 
 import { getDomainsLeaderboardRowHtml } from './domains-leaderboard-row.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 const KPI_INTERACTIVE = 'pae-card p-4 flex flex-col gap-1 cursor-pointer transition hover:border-slate-400 dark:hover:border-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
 const ACTIVE_RING = "border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20";
@@ -28,7 +29,7 @@ function renderFilterSelect(model, ariaLabel, changeExpr, options, activeExpr = 
 function renderThresholdInput({ model, ariaLabel, placeholder, inputmode, clearFn, clearAriaLabel, activeExpr }) {
   return `<div class="relative">
           <input type="number" min="0" step="any" inputmode="${inputmode}" x-model="${model}" @input.debounce.400ms="applyThresholdFilters()" @keydown.enter.prevent="applyThresholdFilters()" placeholder="${placeholder}" aria-label="${ariaLabel}" class="${THRESHOLD_INPUT}" :class="${activeExpr} ? 'border-slate-900 dark:border-slate-100' : ''">
-          <button x-show="${activeExpr}" type="button" aria-label="${clearAriaLabel}" @click="${clearFn}()" class="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 cursor-pointer"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+          <button x-show="${activeExpr}" type="button" aria-label="${clearAriaLabel}" @click="${clearFn}()" class="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 cursor-pointer">${renderIcon('x', 'w-3 h-3')}</button>
         </div>`;
 }
 
@@ -36,25 +37,25 @@ function renderDomainsLeaderboardControlsHtml() {
   return `    <!-- TOP 4 EXECUTIVE KPI CARDS -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
       <div @click="resetFilters()" role="button" tabindex="0" @keydown.enter.prevent="resetFilters()" @keydown.space.prevent="resetFilters()" class="${KPI_INTERACTIVE}" :class="!hasActiveFilters() ? '${ACTIVE_RING}' : '${INACTIVE_BORDER}'" title="Reset filters and view all domains">
-        <div class="flex items-center justify-between pae-muted"><span class="text-[10px] pae-num uppercase tracking-wider font-semibold">Ranked Domains</span><i data-lucide="globe" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></div>
+        <div class="flex items-center justify-between pae-muted"><span class="text-[10px] pae-num uppercase tracking-wider font-semibold">Ranked Domains</span>${renderIcon('globe', 'w-3.5 h-3.5 shrink-0')}</div>
         <span class="text-2xl font-bold pae-num pae-text" x-text="formatNumber(overview.total_domains)">0</span>
         <span class="text-[11px] pae-muted">Indexed domains (click to reset)</span>
       </div>
 
       <div class="pae-card p-4 flex flex-col gap-1">
-        <div class="flex items-center justify-between pae-muted"><span class="text-[10px] pae-num uppercase tracking-wider font-semibold">Top-5 Share</span><i data-lucide="trophy" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></div>
-        <span class="text-2xl font-bold pae-num pae-text" x-text="(overview.top5_monopoly_pct || 0) + '%'">0%</span>
+        <div class="flex items-center justify-between pae-muted"><span class="text-[10px] pae-num uppercase tracking-wider font-semibold">Top-5 Share</span>${renderIcon('trophy', 'w-3.5 h-3.5 shrink-0')}</div>
+        <span class="text-2xl font-bold pae-num pae-text" x-text="formatNon100Pct(overview.top5_monopoly_pct)">0%</span>
         <div class="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 mt-1 overflow-hidden"><div class="bg-slate-900 dark:bg-slate-100 h-1.5 rounded-full transition-all duration-500" :style="'width: ' + Math.min(100, overview.top5_monopoly_pct || 0) + '%'"></div></div>
       </div>
 
       <div @click="ageFilter = (ageFilter === 'le_2' ? 'all' : 'le_2'); applyModularFilter()" role="button" tabindex="0" @keydown.enter.prevent="ageFilter = (ageFilter === 'le_2' ? 'all' : 'le_2'); applyModularFilter()" @keydown.space.prevent="ageFilter = (ageFilter === 'le_2' ? 'all' : 'le_2'); applyModularFilter()" class="${KPI_INTERACTIVE}" :class="ageFilter === 'le_2' ? '${ACTIVE_RING}' : '${INACTIVE_BORDER}'">
-        <div class="flex items-center justify-between pae-muted"><span class="text-[10px] pae-num uppercase tracking-wider font-semibold">Young Domains (&lt; 2y)</span><i data-lucide="sprout" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></div>
+        <div class="flex items-center justify-between pae-muted"><span class="text-[10px] pae-num uppercase tracking-wider font-semibold">Young Domains (&lt; 2y)</span>${renderIcon('sprout', 'w-3.5 h-3.5 shrink-0')}</div>
         <span class="text-2xl font-bold pae-num pae-text" x-text="formatNumber(overview.baby_giants_count)">0</span>
         <span class="text-[11px] pae-muted">&lt; 2y with Top 10 or 1k+ saves</span>
       </div>
 
       <div @click="sizeFilter = (sizeFilter === 'mult_ge_3' ? 'all' : 'mult_ge_3'); applyModularFilter()" role="button" tabindex="0" @keydown.enter.prevent="sizeFilter = (sizeFilter === 'mult_ge_3' ? 'all' : 'mult_ge_3'); applyModularFilter()" @keydown.space.prevent="sizeFilter = (sizeFilter === 'mult_ge_3' ? 'all' : 'mult_ge_3'); applyModularFilter()" class="${KPI_INTERACTIVE}" :class="sizeFilter === 'mult_ge_3' ? '${ACTIVE_RING}' : '${INACTIVE_BORDER}'" title="Filter by high multipliers (3.0x+ pins per URL)">
-        <div class="flex items-center justify-between pae-muted"><span class="text-[10px] pae-num uppercase tracking-wider font-semibold">Avg Pins / URL</span><i data-lucide="repeat" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></div>
+        <div class="flex items-center justify-between pae-muted"><span class="text-[10px] pae-num uppercase tracking-wider font-semibold">Avg Pins / URL</span>${renderIcon('repeat', 'w-3.5 h-3.5 shrink-0')}</div>
         <span class="text-2xl font-bold pae-num pae-text" x-text="formatPinsPerUrl(overview.avg_pins_per_url, 'x')">&mdash;</span>
         <span class="text-[11px] pae-muted">Click for 3x+ multipliers</span>
       </div>
@@ -66,8 +67,8 @@ function renderDomainsLeaderboardControlsHtml() {
         <div class="flex items-center gap-2 flex-wrap">
           <div class="relative w-48 sm:w-56">
             <input type="text" x-model="searchQuery" @input.debounce.400ms="applySearch()" placeholder="Search domain..." aria-label="Search domains" class="pae-input pae-num w-full bg-slate-50 dark:bg-slate-950 pl-8 pr-7 py-1.5">
-            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" aria-hidden="true"></i>
-            <button x-show="searchQuery" type="button" aria-label="Clear domain search" @click="searchQuery = ''; applySearch()" class="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 cursor-pointer"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+            ${renderIcon('search', 'w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none')}
+            <button x-show="searchQuery" type="button" aria-label="Clear domain search" @click="searchQuery = ''; applySearch()" class="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 cursor-pointer">${renderIcon('x', 'w-3 h-3')}</button>
           </div>
           <div role="group" aria-label="Domain source filter" class="inline-flex items-center pae-panel p-0.5 text-xs">
             ${renderDomainTypeBtn('all', 'All')}
@@ -78,11 +79,11 @@ function renderDomainsLeaderboardControlsHtml() {
 
         <div class="flex items-center gap-2">
           <button type="button" @click="downloadDomainsCsv()" :disabled="exportingCsv || loading" class="pae-btn px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 font-semibold disabled:opacity-50" title="Export up to 10,000 matching domains to CSV">
-            <i data-lucide="download" class="w-3.5 h-3.5 pae-muted" aria-hidden="true"></i>
+            ${renderIcon('download', 'w-3.5 h-3.5 pae-muted')}
             <span x-text="exportingCsv ? 'Exporting...' : 'Export CSV'">Export CSV</span>
           </button>
           <button type="button" @click="refreshDomains()" :disabled="refreshingRollup || loading" class="pae-btn-pri px-3 py-1.5 rounded-lg disabled:opacity-50">
-            <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="(refreshingRollup || loading) ? 'animate-spin' : ''" aria-hidden="true"></i>
+            ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="(refreshingRollup || loading) ? 'animate-spin' : ''"`)}
             <span x-text="refreshingRollup ? 'Refreshing...' : 'Refresh'">Refresh</span>
           </button>
         </div>
@@ -153,11 +154,19 @@ ${renderDomainsLeaderboardControlsHtml()}
     <div class="pae-card overflow-hidden flex flex-col">
       <div class="px-5 py-4 border-b pae-border flex items-center justify-between flex-wrap gap-2">
         <div class="flex items-center gap-2">
-          <i data-lucide="trophy" class="w-4 h-4 pae-muted shrink-0" aria-hidden="true"></i>
+          ${renderIcon('trophy', 'w-4 h-4 pae-muted shrink-0')}
           <h2 class="text-sm font-bold pae-text tracking-tight">Domain Leaderboard</h2>
           <span class="text-xs pae-muted pae-num" x-text="'(' + formatNumber(totalDomains) + ' matching)'"></span>
         </div>
-        <div class="text-xs pae-muted pae-num" x-text="'Page ' + currentPage + ' of ' + totalPages"></div>
+        <div class="flex items-center gap-2 flex-wrap">
+          <template x-if="linklessSummary && Number(linklessSummary.total_pins ?? linklessSummary.pin_count ?? 0) > 0 && domainTypeFilter !== 'linkless'">
+            <button type="button" @click="setDomainTypeFilter('linkless')" class="pae-badge px-2.5 py-1 rounded-lg text-[11px] pae-num hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer inline-flex items-center gap-1.5" title="Filter to organic linkless uploads (Uploaded by user)">
+              ${renderIcon('layers', 'w-3 h-3 shrink-0')}
+              <span x-text="'Uploaded by user · ' + formatNumber(linklessSummary.total_pins ?? linklessSummary.pin_count) + ' linkless pins'"></span>
+            </button>
+          </template>
+          <div class="text-xs pae-muted pae-num" x-text="'Page ' + currentPage + ' of ' + totalPages"></div>
+        </div>
       </div>
 
       <div class="overflow-x-auto">
@@ -173,15 +182,15 @@ ${renderDomainsLeaderboardControlsHtml()}
           </thead>
           <tbody class="divide-y divide-slate-100 dark:divide-slate-800/80 text-slate-700 dark:text-slate-200">
             <template x-if="loading">
-              <tr><td colspan="5" class="py-12 text-center pae-muted pae-num"><div class="inline-flex items-center gap-2"><i data-lucide="loader-2" class="w-4 h-4 animate-spin shrink-0" aria-hidden="true"></i><span>Loading domain leaderboard...</span></div></td></tr>
+              <tr><td colspan="5" class="py-12 text-center pae-muted pae-num"><div class="inline-flex items-center gap-2">${renderIcon('loader-2', 'w-4 h-4 animate-spin shrink-0')}<span>Loading domain leaderboard...</span></div></td></tr>
             </template>
             <template x-if="!loading && loadError">
               <tr>
                 <td colspan="5" class="py-12 text-center pae-num">
                   <div class="flex flex-col items-center gap-2">
-                    <i data-lucide="alert-triangle" class="w-6 h-6 pae-muted" aria-hidden="true"></i>
+                    ${renderIcon('alert-triangle', 'w-6 h-6 pae-muted')}
                     <span class="font-semibold text-slate-800 dark:text-slate-200" x-text="loadError"></span>
-                    <button type="button" @click="loadDomains(false)" class="pae-btn-pri px-3.5 py-1.5 font-sans mt-1"><i data-lucide="refresh-cw" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Retry Loading</span></button>
+                    <button type="button" @click="loadDomains(false)" class="pae-btn-pri px-3.5 py-1.5 font-sans mt-1">${renderIcon('refresh-cw', 'w-3.5 h-3.5 shrink-0')}<span>Retry Loading</span></button>
                   </div>
                 </td>
               </tr>
@@ -190,7 +199,7 @@ ${renderDomainsLeaderboardControlsHtml()}
               <tr>
                 <td colspan="5" class="py-12 text-center pae-muted">
                   <div class="flex flex-col items-center gap-2">
-                    <i data-lucide="search" class="w-6 h-6 text-slate-400" aria-hidden="true"></i>
+                    ${renderIcon('search', 'w-6 h-6 text-slate-400')}
                     <span class="font-semibold text-slate-700 dark:text-slate-300">No domains match the selected filters</span>
                     <button type="button" @click="resetFilters()" class="text-xs font-semibold pae-text underline cursor-pointer">Reset all filters</button>
                   </div>
@@ -217,9 +226,9 @@ ${getDomainsLeaderboardRowHtml()}
           </select>
         </div>
         <div class="flex items-center gap-2">
-          <button type="button" @click="changePage(currentPage - 1)" :disabled="currentPage <= 1 || loading" class="pae-btn px-3 py-1.5 rounded-lg font-semibold disabled:opacity-40 disabled:cursor-not-allowed gap-1"><i data-lucide="arrow-left" class="w-3 h-3" aria-hidden="true"></i><span>Previous</span></button>
+          <button type="button" @click="changePage(currentPage - 1)" :disabled="currentPage <= 1 || loading" class="pae-btn px-3 py-1.5 rounded-lg font-semibold disabled:opacity-40 disabled:cursor-not-allowed gap-1">${renderIcon('arrow-left', 'w-3 h-3')}<span>Previous</span></button>
           <span class="pae-num text-xs text-slate-700 dark:text-slate-300 font-bold px-2" x-text="currentPage + ' / ' + totalPages"></span>
-          <button type="button" @click="changePage(currentPage + 1)" :disabled="currentPage >= totalPages || loading" class="pae-btn px-3 py-1.5 rounded-lg font-semibold disabled:opacity-40 disabled:cursor-not-allowed gap-1"><span>Next</span><i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i></button>
+          <button type="button" @click="changePage(currentPage + 1)" :disabled="currentPage >= totalPages || loading" class="pae-btn px-3 py-1.5 rounded-lg font-semibold disabled:opacity-40 disabled:cursor-not-allowed gap-1"><span>Next</span>${renderIcon('arrow-right', 'w-3 h-3')}</button>
         </div>
       </div>
     </div>

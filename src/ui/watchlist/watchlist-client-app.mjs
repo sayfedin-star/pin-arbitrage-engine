@@ -129,9 +129,7 @@ window.watchlistApp = function watchlistApp() {
     },
 
     _reqFetch(url, opts) {
-      return (typeof window !== 'undefined' && typeof window.apiFetch === 'function')
-        ? window.apiFetch(url, opts)
-        : fetch(url, opts);
+      return (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, opts);
     },
 
     setActiveTab(tab) {

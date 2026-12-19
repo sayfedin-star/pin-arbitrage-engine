@@ -39,7 +39,7 @@ export function getDashboardClientCrawlMembers() {
           if (numericId) detailParams.set('id', String(numericId));
           fetches.push((async () => {
             try {
-              const res = await (window.apiFetch || fetch)('/api/creators/detail?' + detailParams.toString());
+              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/detail?' + detailParams.toString());
               if (res && res.ok) {
                 const fresh = await res.json().catch(() => null);
                 if (fresh && (fresh.profile || Array.isArray(fresh.domains))) {
@@ -57,7 +57,7 @@ export function getDashboardClientCrawlMembers() {
           this.activeCreator = null;
           this.activeCreatorDetail = null;
           try {
-            const probeRes = await (window.apiFetch || fetch)(
+            const probeRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
               '/api/creators/' + encodeURIComponent(handle) + '/latest-pins',
               detailReq && detailReq.signal ? { signal: detailReq.signal } : {}
             );
@@ -121,7 +121,7 @@ export function getDashboardClientCrawlMembers() {
               is_active: true,
               add_to_watchlist: false
             };
-            const res = await (window.safeApiFetch || window.apiFetch || fetch)('/api/creators', {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators', {
               method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
             });
             const data = await res.json().catch(() => ({}));
@@ -321,7 +321,7 @@ export function getDashboardClientCrawlMembers() {
           }
           this.isSyncingActiveCreator = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || fetch)('/api/creators/dispatch-crawl', {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/dispatch-crawl', {
               method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
             });
             const data = await res.json().catch(() => ({}));

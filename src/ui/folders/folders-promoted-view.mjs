@@ -3,6 +3,7 @@
  * Consumes server-paginated `GROUP BY creative_key` payload (`GET /api/folders/:id/promoted-ads`).
  */
 import { renderStudioTh } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 export function getFoldersPromotedViewHtml() {
   const flbl = 'text-[10px] font-mono uppercase pae-muted block mb-1';
@@ -29,7 +30,7 @@ export function getFoldersPromotedViewHtml() {
                 <span>Active Latest Only</span>
               </label>
               <button type="button" @click="loadPromotedAds(true)" :disabled="promotedAdsLoading" class="pae-btn px-3 py-1.5 rounded-lg disabled:opacity-50">
-                <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="promotedAdsLoading ? 'animate-spin' : ''" aria-hidden="true"></i>
+                ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="promotedAdsLoading ? 'animate-spin' : ''"`)}
                 <span x-text="promotedAdsLoading ? 'Loading...' : 'Refresh'"></span>
               </button>
             </div>
@@ -111,12 +112,12 @@ export function getFoldersPromotedViewHtml() {
                             <span class="pae-badge py-0.25 text-[10px]" x-text="ad.ad_match_reason || 'Promoted Ad'"></span>
                             <template x-if="isPromotedDossier(ad)">
                               <a :href="getPromotedHref(ad)" class="px-1.5 py-0.25 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold hover:opacity-80 inline-flex items-center gap-0.5">
-                                <span>Dossier</span><i data-lucide="arrow-up-right" class="w-2.5 h-2.5" aria-hidden="true"></i>
+                                <span>Dossier</span>${renderIcon('arrow-up-right', 'w-2.5 h-2.5')}
                               </a>
                             </template>
                             <template x-if="!isPromotedDossier(ad) && getPromotedHref(ad) !== '#'">
                               <a :href="getPromotedHref(ad)" target="_blank" rel="noopener noreferrer" class="text-sky-700 dark:text-sky-400 hover:underline inline-flex items-center gap-0.5">
-                                <span>Pinterest</span><i data-lucide="external-link" class="w-2.5 h-2.5" aria-hidden="true"></i>
+                                <span>Pinterest</span>${renderIcon('external-link', 'w-2.5 h-2.5')}
                               </a>
                             </template>
                           </div>
@@ -146,13 +147,13 @@ export function getFoldersPromotedViewHtml() {
                             <a :href="domainHref(ad)" class="truncate hover:underline" x-text="ad.clean_domain || ad.domain"></a>
                           </template>
                           <template x-if="(ad.clean_domain || ad.domain) && isLinklessVacuumDomain(ad.clean_domain || ad.domain)">
-                            <span class="truncate pae-muted">uploaded by user</span>
+                            <span class="truncate pae-muted">Uploaded by user</span>
                           </template>
                           <template x-if="!(ad.clean_domain || ad.domain)">
                             <span>&mdash;</span>
                           </template>
                           <template x-if="ad.destination_url && safeUrl(ad.destination_url) !== '#'">
-                            <a :href="safeUrl(ad.destination_url)" target="_blank" rel="noopener noreferrer" aria-label="Open advertiser destination URL" class="text-sky-700 dark:text-sky-400 hover:underline shrink-0 inline-flex items-center"><i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i></a>
+                            <a :href="safeUrl(ad.destination_url)" target="_blank" rel="noopener noreferrer" aria-label="Open advertiser destination URL" class="text-sky-700 dark:text-sky-400 hover:underline shrink-0 inline-flex items-center">${renderIcon('external-link', 'w-3 h-3')}</a>
                           </template>
                         </div>
                       </div>
@@ -182,7 +183,7 @@ export function getFoldersPromotedViewHtml() {
                   </tr>
                 </template>
                 <tr x-show="promotedAdsLoading">
-                  <td colspan="7" class="p-10 text-center pae-muted font-sans"><div class="flex items-center justify-center gap-2"><i data-lucide="loader-2" class="w-4 h-4 animate-spin pae-muted" aria-hidden="true"></i><span>Loading promoted ads...</span></div></td>
+                  <td colspan="7" class="p-10 text-center pae-muted font-sans"><div class="flex items-center justify-center gap-2">${renderIcon('loader-2', 'w-4 h-4 animate-spin pae-muted')}<span>Loading promoted ads...</span></div></td>
                 </tr>
                 <tr x-show="!promotedAdsLoading && getFilteredPromotedAds().length === 0">
                   <td colspan="7" class="p-10 text-center pae-muted font-sans">

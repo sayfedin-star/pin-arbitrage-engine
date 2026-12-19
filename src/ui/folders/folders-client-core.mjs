@@ -43,7 +43,7 @@ export function getFoldersClientCoreMembers() {
           const reqOpts = { method: opts.method || 'GET', headers };
           if (opts.signal) reqOpts.signal = opts.signal;
           if (opts.json !== undefined) { headers['Content-Type'] = 'application/json'; reqOpts.body = JSON.stringify(opts.json); }
-          const res = await (window.safeApiFetch || fetch)(url, reqOpts);
+          const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, reqOpts);
           const data = await res.json().catch(() => ({}));
           const ok = Boolean(res && res.ok && data && data.success !== false);
           return { ok, status: res ? res.status : 0, data, error: ok ? '' : (data.message || data.error || ('HTTP ' + (res ? res.status : 'ERR'))) };

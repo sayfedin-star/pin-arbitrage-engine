@@ -25,7 +25,7 @@ export function getDomainsClientLeaderboardMembers() {
             if (!boot?.partial) return;
           }
           try {
-            const res = await (window.safeApiFetch || fetch)('/api/folders?lite=true');
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders?lite=true');
             if (res.ok) {
               const data = await res.json();
               applyFolders(Array.isArray(data.folders) ? data.folders : (Array.isArray(data) ? data : []));
@@ -127,7 +127,7 @@ export function getDomainsClientLeaderboardMembers() {
           return params;
         },
 
-        async loadDomains(resetPage = false, forceRefresh = false) {
+        async loadDomains(resetPage = false, forceRefresh = false, _steppedBack = false) {
           if (resetPage) this.currentPage = 1;
           this.loading = true;
           this.loadError = null;
@@ -145,7 +145,7 @@ export function getDomainsClientLeaderboardMembers() {
           const params = this.buildDomainQueryParams({ page: this.currentPage, limit: this.limit, forceRefresh });
 
           try {
-            const fetchFn = window.safeApiFetch || fetch;
+            const fetchFn = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetchFn('/api/domains?' + params.toString(), {
               signal,
               timeout: 18000,
@@ -159,12 +159,18 @@ export function getDomainsClientLeaderboardMembers() {
             if (data.success === false) throw new Error(data.error || 'Server error');
 
             const rawDomains = Array.isArray(data.domains) ? data.domains : [];
+            const total = data.total ?? (data.overview ? data.overview.total_domains : 0) ?? 0;
+            const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function'
+              ? this.paeStepBackIfEmptyPage({ itemsLength: rawDomains.length, total, page: this.currentPage, pageSize: this.limit })
+              : null;
+            if (step?.shouldRetry) { this.currentPage = step.nextPage; return await this.loadDomains(false, forceRefresh, true); }
             this.domains = this.freezeRows(rawDomains);
             this.overview = data.overview || this.overview;
-            this.totalDomains = data.total ?? (data.overview ? data.overview.total_domains : 0) ?? 0;
+            this.linklessSummary = data.linkless_summary || null;
+            this.totalDomains = total;
             this.totalPages = data.total_pages || Math.max(1, Math.ceil(this.totalDomains / this.limit));
           } catch (err) {
-            if (err && err.name === 'AbortError') return;
+            if (err && (err.name === 'AbortError' || err.aborted)) return;
             if (reqSeq !== this._loadReqSeq) return;
             this.loadError = (err && err.message) || 'Failed to load domains';
             this.showToast('Failed to load domains: ' + this.loadError, 'error');

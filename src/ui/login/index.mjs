@@ -142,7 +142,8 @@ ${renderSharedDocumentHead({
 
         setSubmitting(true);
         try {
-          var res = await fetch('/api/auth/login', {
+          var loginFetch = (window.PAE && typeof window.PAE.apiFetch === 'function') ? window.PAE.apiFetch : (window.safeApiFetch || fetch);
+          var res = await loginFetch('/api/auth/login', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },

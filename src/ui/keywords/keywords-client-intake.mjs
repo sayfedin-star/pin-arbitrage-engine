@@ -106,10 +106,10 @@ export function getKeywordsClientIntakeMembers() {
           this.intakeExpansionLoading = true;
           try {
             const [expRes, trRes, riRes, taRes] = await Promise.all([
-              (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/expansions?seed_term=' + encodeURIComponent(seed) + '&limit=120'), fetchOpts).catch(() => null),
-              (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/trends?term=' + encodeURIComponent(seed) + '&country=' + encodeURIComponent(country)), fetchOpts).catch(() => null),
-              (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/related-interests?q=' + encodeURIComponent(seed)), fetchOpts).catch(() => null),
-              (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/typeahead?q=' + encodeURIComponent(seed)), fetchOpts).catch(() => null)
+              (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/expansions?seed_term=' + encodeURIComponent(seed) + '&limit=120'), fetchOpts).catch(() => null),
+              (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/trends?term=' + encodeURIComponent(seed) + '&country=' + encodeURIComponent(country)), fetchOpts).catch(() => null),
+              (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/related-interests?q=' + encodeURIComponent(seed)), fetchOpts).catch(() => null),
+              (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/typeahead?q=' + encodeURIComponent(seed)), fetchOpts).catch(() => null)
             ]);
             if (isStale()) return;
 
@@ -195,7 +195,7 @@ export function getKeywordsClientIntakeMembers() {
           if (!seeds.length || this.intakeExpansionLoading) return;
           this.intakeExpansionLoading = true;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/trends/refresh'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/trends/refresh'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ term: seeds[0], country: this.intakeForm.country || 'US' })
@@ -246,7 +246,7 @@ export function getKeywordsClientIntakeMembers() {
         async routeExpansionIds(expansionIds, routingStatus) {
           if (!Array.isArray(expansionIds) || !expansionIds.length) return;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/expansions/route'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/expansions/route'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -294,7 +294,7 @@ export function getKeywordsClientIntakeMembers() {
               pin_graph_rules: this.appSettings?.pin_graph_rules || undefined
             };
 
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/intake'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/intake'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload)

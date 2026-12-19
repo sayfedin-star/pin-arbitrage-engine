@@ -9,6 +9,7 @@
  */
 
 import { renderSvgIcon } from './shared/svg-icons.mjs';
+import { renderIcon } from './shared/pae-icon.mjs';
 
 export function renderPinRowTemplate({
   pinVar = 'pin',
@@ -182,7 +183,7 @@ export function renderPinRowTemplate({
             <!-- Age Badge -->
             <template x-if="${p}.pin_age_days !== null && ${p}.pin_age_days !== undefined && ${p}.pin_age_days !== ''">
               <span class="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 text-[9.5px] shrink-0" :title="'Age: ' + ${p}.pin_age_days + ' days'">
-                <i data-lucide="calendar" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
+                ${renderIcon('calendar', 'w-3 h-3 shrink-0')}
                 <span x-text="typeof formatUniversalAge === 'function' ? formatUniversalAge(${p}.pin_age_days) : (${p}.pin_age_days + 'd')"></span>
               </span>
             </template>
@@ -218,7 +219,7 @@ export function renderPinRowTemplate({
       <!-- Domain / Creator Column -->
       <td class="py-2.5 px-3">
         <div class="text-slate-800 dark:text-slate-200 font-mono truncate max-w-[130px] text-xs"
-             x-text="${p}.domain || 'Uploaded by user'"></div>
+             x-text="(${p}.is_linkless || !${p}.domain || isOrganicDomain(${p}.domain)) ? 'Uploaded by user' : ${p}.domain"></div>
         <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[130px] font-mono tabular-nums"
              x-text="(_h => _h ? '@' + _h : 'unknown')(window.PAE?.resolveCanonicalCreatorHandle?.(${p}) || ${p}.creator_username || '')"></div>
       </td>`) : ''}

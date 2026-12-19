@@ -189,7 +189,6 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
       }
     });
 
-    rig.win.lucide = { createIcons: () => {} };
     const vmApp = rig.appInstance;
 
     await vmApp.init();
@@ -452,30 +451,14 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
       { keyword: 'soup graph capsule', sources: ['pin_graph_capsule'], cluster_score: 64 },
       { keyword: 'soup hybrid bubble', sources: ['trends'], is_search_bubble: true, cluster_score: 60 }
     ];
-    vmApp.activeCluster = {
-      id: 11,
-      seed_keyword: 'soup',
-      keyword_count: rows.length,
-      metadata: { sources_used: ['trends', 'typeahead', 'idea_page', 'search_bubbles'], search_bubbles_found: 4 },
-      keywords: rows
-    };
-
-    assert.equal(vmApp.countClusterBySource('trends'), 2);
-    assert.equal(vmApp.countClusterBySource('typeahead'), 1);
-    assert.equal(vmApp.countClusterBySource('idea_page'), 1);
-    assert.equal(vmApp.countClusterBySource('search_bubbles'), 4);
-
+    vmApp.activeCluster = { id: 11, seed_keyword: 'soup', keyword_count: rows.length, metadata: { sources_used: ['trends', 'typeahead', 'idea_page', 'search_bubbles'], search_bubbles_found: 4 }, keywords: rows };
+    assert.deepEqual([vmApp.countClusterBySource('trends'), vmApp.countClusterBySource('typeahead'), vmApp.countClusterBySource('idea_page'), vmApp.countClusterBySource('search_bubbles')], [2, 1, 1, 4]);
     assert.deepEqual(Array.from(vmApp.getClusterRowSourceBadges(rows[3])), ['Search Bubbles']);
     assert.deepEqual(Array.from(vmApp.getClusterRowSourceBadges(rows[4])), ['Search Bubbles']);
     assert.deepEqual(Array.from(vmApp.getClusterRowSourceBadges(rows[5])), ['Search Bubbles']);
     assert.deepEqual(Array.from(vmApp.getClusterRowSourceBadges(rows[6])), ['Trends', 'Search Bubbles']);
-
     vmApp.clusterFilters.source = 'search_bubbles';
-    assert.deepEqual(
-      Array.from(vmApp.getFilteredClusterKeywords(), (k) => k.keyword),
-      ['soup live bubble', 'soup serp capsule', 'soup graph capsule', 'soup hybrid bubble']
-    );
-
+    assert.deepEqual(Array.from(vmApp.getFilteredClusterKeywords(), (k) => k.keyword), ['soup live bubble', 'soup serp capsule', 'soup graph capsule', 'soup hybrid bubble']);
     vmApp.resetClusterFilters();
     assert.equal(vmApp.clusterFilters.source, 'all');
     assert.equal(vmApp.getFilteredClusterKeywords().length, 7);

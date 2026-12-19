@@ -13,7 +13,7 @@ export function getKeywordsClientIntakeFleetMembers() {
           this.syncingKeywordId = id;
           const kwObj = this.keywords.find(k => k.id === id) || this.selectedKeyword;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/sync'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/sync'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -83,7 +83,7 @@ export function getKeywordsClientIntakeFleetMembers() {
             const rawPins = Number(this.fleetDispatchMaxPins || this.selectedKeyword?.target_pin_count || this.appSettings?.default_serp_top_n || 25);
             const targetPins = String(Math.min(50, Math.max(5, Number.isFinite(rawPins) ? rawPins : 25)));
             const scopedFolderId = (!targetKw && this.activeFolderId) ? String(this.activeFolderId) : '';
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/dispatch-workflow'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/dispatch-workflow'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({

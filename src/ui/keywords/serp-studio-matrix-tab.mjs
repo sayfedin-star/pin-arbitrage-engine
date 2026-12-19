@@ -5,6 +5,7 @@ import { renderPinRowTemplate } from '../pin-row.mjs';
 import { renderSvgIcon } from '../shared/svg-icons.mjs';
 import { renderSerpStudioMatrixCards, renderSerpStudioMatrixFooter } from './serp-studio-matrix-cards.mjs';
 import { renderSerpStudioToolbar } from './serp-studio-matrix-toolbar.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 const SVG_CAL = renderSvgIcon('calendar', { className: 'w-2.5 h-2.5 shrink-0' });
 
@@ -19,7 +20,7 @@ export function renderSerpStudioMatrixTab() {
           <div class="flex items-center gap-2">
             <button type="button" @click="extractSelectedPinsRelated()" :disabled="isExtractingRelatedBulk"
                     class="px-3 py-1.5 rounded-xl text-xs font-semibold kw-pri inline-flex items-center gap-1.5 disabled:opacity-50 kw-rf">
-              <i data-lucide="git-branch" class="w-3.5 h-3.5" :class="isExtractingRelatedBulk ? 'animate-spin' : ''" aria-hidden="true"></i>
+              ${renderIcon('git-branch', 'w-3.5 h-3.5', `:class="isExtractingRelatedBulk ? 'animate-spin' : ''"`)}
               <span x-text="isExtractingRelatedBulk ? 'Extracting...' : 'Extract Related Pins'">Extract Related Pins</span>
             </button>
             <button type="button" @click="clearSelectedPins()" class="px-3 py-1.5 rounded-xl text-xs font-medium kw-btn kw-rf">Clear</button>
@@ -29,7 +30,7 @@ export function renderSerpStudioMatrixTab() {
         <template x-if="isDetailsLoading || (serpScope === 'newborn' && isNewbornLoading && filteredPins.length === 0) || (serpScope === 'displaced' && isDisplacedLoading && filteredPins.length === 0)">
           <div class="py-16 text-center space-y-2.5">
             <div class="w-10 h-10 rounded-xl kw-p mx-auto flex items-center justify-center">
-              <i data-lucide="loader-2" class="w-5 h-5 animate-spin" aria-hidden="true"></i>
+              ${renderIcon('loader-2', 'w-5 h-5 animate-spin')}
             </div>
             <p class="text-sm font-semibold kw-i" x-text="serpScope === 'newborn' ? 'Loading Newborn Discoveries...' : (serpScope === 'displaced' ? 'Loading Displaced Vault...' : 'Loading SERP Report...')"></p>
             <p class="text-xs kw-m kw-n">Calculating rank movement and 24h velocity baselines</p>
@@ -39,19 +40,19 @@ export function renderSerpStudioMatrixTab() {
         <template x-if="!isDetailsLoading && !(serpScope === 'newborn' && isNewbornLoading) && !(serpScope === 'displaced' && isDisplacedLoading) && (!filteredPins || filteredPins.length === 0)">
           <div class="py-16 text-center space-y-3 max-w-md mx-auto p-4">
             <div class="w-10 h-10 rounded-xl kw-p mx-auto flex items-center justify-center">
-              <i data-lucide="search" class="w-5 h-5" aria-hidden="true"></i>
+              ${renderIcon('search', 'w-5 h-5')}
             </div>
             <h3 class="text-sm font-semibold kw-i capitalize" x-text="serpScope === 'newborn' ? ('No Newborn Pins for &quot;' + decodeText(selectedKeyword?.keyword || activeKeywordQuery) + '&quot;') : ('No Snapshots for &quot;' + decodeText(selectedKeyword?.keyword || activeKeywordQuery) + '&quot;')"></h3>
             <p class="text-xs kw-m" x-text="serpScope === 'newborn' ? 'Adjust the window or stage filter, or launch a background extraction to surface fresh breakout pins.' : 'Queue a background fleet sync to index organic SERP pins for this keyword.'"></p>
             <template x-if="serpScope === 'newborn'">
               <button type="button" @click="triggerKeywordNewbornExtract()" :disabled="isExtractingNewborn || !selectedKeyword?.id" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri inline-flex items-center gap-2 mx-auto disabled:opacity-50 kw-rf">
-                <i data-lucide="sprout" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                ${renderIcon('sprout', 'w-3.5 h-3.5')}
                 <span x-text="isExtractingNewborn ? 'Queueing...' : 'Extract Newborn'">Extract Newborn</span>
               </button>
             </template>
             <template x-if="serpScope !== 'newborn'">
               <button type="button" @click="rescanActiveKeyword(true)" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri inline-flex items-center gap-2 mx-auto kw-rf">
-                <i data-lucide="refresh-cw" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                ${renderIcon('refresh-cw', 'w-3.5 h-3.5')}
                 <span x-text="'Sync Top ' + effectiveSerpTopN + ' Pins'">Sync Pins</span>
               </button>
             </template>
@@ -121,7 +122,7 @@ export function renderSerpStudioMatrixTab() {
                             <img :src="resolvePinImageUrl(pin.image_url, '236x')" alt="" loading="lazy" class="w-10 h-14 rounded-lg object-cover border kw-b group-hover/img:scale-105 transition" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                           </template>
                           <template x-if="!pin.image_url">
-                            <div class="w-10 h-14 rounded-lg kw-p flex items-center justify-center"><i data-lucide="image" class="w-3.5 h-3.5" aria-hidden="true"></i></div>
+                            <div class="w-10 h-14 rounded-lg kw-p flex items-center justify-center">${renderIcon('image', 'w-3.5 h-3.5')}</div>
                           </template>
                         </a>
                       </template>
@@ -131,7 +132,7 @@ export function renderSerpStudioMatrixTab() {
                             <img :src="resolvePinImageUrl(pin.image_url, '236x')" alt="" loading="lazy" class="w-10 h-14 rounded-lg object-cover border kw-b" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                           </template>
                           <template x-if="!pin.image_url">
-                            <div class="w-10 h-14 rounded-lg kw-p flex items-center justify-center"><i data-lucide="image" class="w-3.5 h-3.5" aria-hidden="true"></i></div>
+                            <div class="w-10 h-14 rounded-lg kw-p flex items-center justify-center">${renderIcon('image', 'w-3.5 h-3.5')}</div>
                           </template>
                         </div>
                       </template>
@@ -162,7 +163,7 @@ export function renderSerpStudioMatrixTab() {
                           <template x-if="pin.is_newborn">
                             <span class="inline-flex items-center gap-1" @click.stop>
                               <button type="button" @click="trackNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" :aria-label="isNewbornPinTracked(pin) ? 'Untrack newborn pin' : 'Track newborn pin'" class="px-1.5 py-0.2 rounded text-[9px] font-semibold cursor-pointer disabled:opacity-50 kw-rf" :class="isNewbornPinTracked(pin) ? 'kw-sky' : 'kw-em'" x-text="isNewbornPinTracked(pin) ? 'Tracked' : 'Track'"></button>
-                              <button type="button" @click="dismissNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" aria-label="Dismiss newborn pin" title="Dismiss Newborn Pin" class="inline-flex items-center justify-center w-4 h-4 rounded kw-ico disabled:opacity-50 kw-rf"><i data-lucide="x" class="w-2.5 h-2.5" aria-hidden="true"></i></button>
+                              <button type="button" @click="dismissNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" aria-label="Dismiss newborn pin" title="Dismiss Newborn Pin" class="inline-flex items-center justify-center w-4 h-4 rounded kw-ico disabled:opacity-50 kw-rf">${renderIcon('x', 'w-2.5 h-2.5')}</button>
                             </span>
                           </template>
                         </div>

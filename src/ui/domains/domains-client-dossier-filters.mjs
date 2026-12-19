@@ -28,7 +28,7 @@ export function getDomainsClientDossierFilterMembers() {
         filteredDossierPins() {
           const ranked = Array.isArray(this.dossierData?.ranked_pins) ? this.dossierData.ranked_pins : [];
           let list = this.dossierStatusFilter === 'active'
-            ? ranked.filter(p => !p.is_displaced && p.best_rank !== null)
+            ? ranked.filter(p => !p.is_displaced && (p.best_rank !== null || p.guest_rank_position != null || (Array.isArray(p.serp_appearances) && p.serp_appearances.some(a => a && !a.is_displaced && (a.rank_position ?? a.guest_rank_position) != null))))
             : (this.dossierStatusFilter === 'displaced' ? ranked.filter(p => Boolean(p.is_displaced)) : [...ranked]);
 
           const selectedKw = (this.dossierSelectedKeyword || '').toLowerCase().trim();
@@ -75,10 +75,15 @@ export function getDomainsClientDossierFilterMembers() {
           const isOrganic = Boolean(this.dossierData?.summary?.is_organic_vault);
           let list = Array.isArray(this.dossierData?.money_urls) ? [...this.dossierData.money_urls] : [];
           const hasNonRoot = list.some(art => art && art.clean_slug && art.clean_slug !== '/');
+          const hasArticleFilter = this.dossierStatusFilter !== 'all' || Boolean((this.dossierSelectedKeyword || '').trim()) || Boolean((this.dossierSearch || '').trim());
           list = list
             .filter(art => art && (isOrganic || art.is_upload_board || (art.clean_slug && (!hasNonRoot || art.clean_slug !== '/'))))
-            .map(art => { const pins = Array.isArray(art.pins) ? art.pins : []; return { ...art, pins, pins_count: pins.length }; })
-            .filter(art => art.pins.length > 0);
+            .map(art => {
+              const pins = Array.isArray(art.pins) ? art.pins : [];
+              const authoritativeCount = Math.max(Number(art.pins_count) || 0, pins.length);
+              return { ...art, pins, pins_count: hasArticleFilter ? pins.length : authoritativeCount };
+            })
+            .filter(art => art.pins.length > 0 || (!hasArticleFilter && art.pins_count > 0));
 
           if (this.dossierStatusFilter === 'active') list = list.filter(art => art.pins.some(p => !p.is_displaced));
           else if (this.dossierStatusFilter === 'displaced') list = list.filter(art => art.pins.some(p => Boolean(p.is_displaced)));
@@ -290,7 +295,7 @@ export function getDomainsClientActionsMembers() {
           this.exportingCsv = true;
           try {
             const params = this.buildDomainQueryParams({ page: 1, limit: 10000, forceRefresh: false });
-            const res = await (window.safeApiFetch || fetch)('/api/domains?' + params.toString(), { timeout: 30000, headers: { Accept: 'application/json' } });
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/domains?' + params.toString(), { timeout: 30000, headers: { Accept: 'application/json' } });
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             if (data && data.success === false) throw new Error(data.error || 'Server error');

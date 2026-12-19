@@ -22,20 +22,10 @@ import { getFoldersSettingsViewHtml } from '../src/ui/folders/folders-settings-v
 import { BYTE_BUDGETS, byteLengthUtf8 } from '../scripts/lib/verify-live-evaluators.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import { removeCampaignTrackedPin } from '../src/modules/workspaces/campaign-tracking-service.mjs';
-import {
-  assertAlpineTemplateBindings,
-  assertPhase4BV5HtmlHygiene,
-  instantiateStudioWithShell
-} from './helpers/ui-shell-alpine-audit.mjs';
+import { assertAlpineTemplateBindings, assertPhase4BV5HtmlHygiene, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
-const makeJsonRes = (body, status = 200) => new Response(JSON.stringify(body), {
-  status,
-  headers: { 'content-type': 'application/json' }
-});
-
-const decodeAttr = (raw) => String(raw || '')
-  .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-  .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+const makeJsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const decodeAttr = (raw) => String(raw || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
 
 function evalHeaderBadgeExpr(html, tabHrefSuffix, appInstance) {
   const match = html.match(new RegExp(`href="/campaigns/42${tabHrefSuffix}"[\\s\\S]*?x-text="([^"]+)"`));
@@ -87,7 +77,7 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
     assert.equal(promotedHtml.includes('href="/campaigns/42/inbox"'), false, 'Retired Newborn Inbox tab must be removed from Campaign header');
     assert.ok(overviewTabIdx > 0 && promotedTabIdx > overviewTabIdx && keywordsTabIdx > promotedTabIdx && taxonomyTabIdx > keywordsTabIdx,
       'Campaign header must order Overview -> Promoted Ads -> Keywords -> Taxonomy');
-    assert.ok(promotedHtml.includes('data-lucide="megaphone"'));
+    assert.ok(promotedHtml.includes('#icon-megaphone'));
     assert.ok(promotedHtml.includes('Promoted Ads Archive'));
     assert.ok(promotedHtml.includes('ad.creative_key || ad.ad_identity_key'), 'Promoted Ads rows must key on creative_key || ad_identity_key');
     assert.ok(promotedHtml.includes('getPromotedMatchedKeywords(ad)'), 'Promoted Ads must render all ad.matched_keywords chips');
@@ -438,30 +428,23 @@ describe('28. Stage 2 Campaign Studio — Atomic Tracked/Newborn Dismiss & Vault
         if (/INSERT INTO public\.campaign_dismissed_pins/i.test(q)) return cdpRows;
         return [];
       });
-      const res = await removeCampaignTrackedPin(sql, { folderId: 42, workspaceId: 1, pinId, sourceType });
-      return { res, queries };
+      return { res: await removeCampaignTrackedPin(sql, { folderId: 42, workspaceId: 1, pinId, sourceType }), queries };
     };
-
     const unowned = await runDismiss({ deactivatedRows: [], cdpRows: [], pinId: '9990001110' });
     assert.deepEqual([unowned.res.removed, unowned.res.discarded_newborn, unowned.res.folder_scoped_dismiss], [0, false, false]);
     assert.equal(unowned.queries.some((q) => /INSERT INTO workspace_newborn_pins|UPDATE workspace_newborn_pins|dismissed_folder_ids|workspace_watchlist|stage\s*=\s*'discarded'/i.test(q)), false);
     assert.ok(unowned.queries.some((q) => /INSERT INTO public\.campaign_dismissed_pins/i.test(q) && /workspace_newborn_pins wnp/i.test(q)));
-
     const rel = await runDismiss({ deactivatedRows: [{ pin_id: '9000000002', source_type: 'related' }], cdpRows: [{ pin_id: '9000000002' }], sourceType: 'related', pinId: '9000000002' });
     assert.deepEqual([rel.res.removed, rel.res.folder_scoped_dismiss, rel.res.discarded_newborn], [1, true, false]);
     assert.equal(rel.queries.some((q) => /INSERT INTO workspace_newborn_pins|UPDATE workspace_newborn_pins|dismissed_folder_ids|workspace_watchlist|stage\s*=\s*'discarded'/i.test(q)), false);
-
     const ownedNb = await runDismiss({ deactivatedRows: [], cdpRows: [{ pin_id: '9000000003' }], pinId: '9000000003' });
     assert.deepEqual([ownedNb.res.removed, ownedNb.res.folder_scoped_dismiss, ownedNb.res.discarded_newborn], [1, true, false]);
     assert.equal(ownedNb.queries.some((q) => /INSERT INTO workspace_newborn_pins|UPDATE workspace_newborn_pins|dismissed_folder_ids|stage\s*=\s*'discarded'/i.test(q)), false);
-
     const rig = createCampaignRig({
-      room: 'crossover',
-      pathname: '/campaigns/42',
-      fetchImpl: async (url, opts = {}) => {
-        if (String(opts.method || 'GET').toUpperCase() === 'DELETE') return makeJsonRes({ success: true, removed: 1, discarded_newborn: true });
-        return makeJsonRes({ success: true, items: [], total: 0, source_counts: { all: 0, search: 0, newborn: 0, related: 0 } });
-      }
+      room: 'crossover', pathname: '/campaigns/42',
+      fetchImpl: async (url, opts = {}) => (String(opts.method || 'GET').toUpperCase() === 'DELETE'
+        ? makeJsonRes({ success: true, removed: 1, discarded_newborn: true })
+        : makeJsonRes({ success: true, items: [], total: 0, source_counts: { all: 0, search: 0, newborn: 0, related: 0 } }))
     });
     const emittedEvents = [];
     rig.win.dispatchEvent = (ev) => emittedEvents.push(ev);
@@ -472,8 +455,7 @@ describe('28. Stage 2 Campaign Studio — Atomic Tracked/Newborn Dismiss & Vault
         { pin_id: '101', has_active_rank: false, has_vault_rank: true, is_tracked_pin: true, is_newborn_tracked: true, tracked_sources: ['newborn'], provenance_sources: ['vault', 'newborn'], can_remove_tracked: true, overlap_count: 1 },
         { pin_id: '102', has_active_rank: false, has_vault_rank: false, is_tracked_pin: true, is_newborn_tracked: false, tracked_sources: ['related'], provenance_sources: ['related'], can_remove_tracked: true, overlap_count: 0 }
       ],
-      super_pins: [],
-      summary: { total_unique_pins: 2, active_pins_count: 0, vault_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1, super_pins_count: 0 }
+      super_pins: [], summary: { total_unique_pins: 2, active_pins_count: 0, vault_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1, super_pins_count: 0 }
     };
     await app.removeTrackedPin('101');
     assert.equal(app.crossoverData.all_pins.length, 2, 'Displaced vault pin must stay visible after clearing tracked flags');
@@ -481,7 +463,6 @@ describe('28. Stage 2 Campaign Studio — Atomic Tracked/Newborn Dismiss & Vault
     assert.deepEqual([kept.is_tracked_pin, kept.is_newborn_tracked, kept.can_remove_tracked, Array.from(kept.tracked_sources), Array.from(kept.provenance_sources)], [false, false, false, [], ['vault']]);
     assert.deepEqual([app.crossoverData.summary.vault_pins_count, app.crossoverData.summary.newborn_pins_count, app.crossoverData.summary.related_pins_count], [1, 0, 1]);
     assert.ok(emittedEvents.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '42'), 'removeTrackedPin must emit pae:campaign-counts-updated');
-
     await app.removeTrackedPin('102');
     assert.equal(app.crossoverData.all_pins.length, 1);
     assert.deepEqual([app.crossoverData.summary.total_unique_pins, app.crossoverData.summary.related_pins_count], [1, 0]);

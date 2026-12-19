@@ -7,7 +7,7 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
   return `        async savePinToWatchlist() {
           if (this.v4WatchlistBusy || !this.pinId) return;
           this.v4WatchlistBusy = true;
-          const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+          const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
           if (!fetcher) {
             this.v4WatchlistBusy = false;
             return;
@@ -71,7 +71,7 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
           if (isPrimary) this.isCreatorWatchlistBusy = true;
           this.creatorWatchlistBusyMap = { ...(this.creatorWatchlistBusyMap || {}), [key]: true };
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             if (currentlyWatchlisted) {
               const res = await fetcher('/api/watchlist?entity_type=creator&entity_key=' + encodeURIComponent(cleanUser), {
                 method: 'DELETE',
@@ -163,7 +163,7 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
           if (!cleanDomain || this.isDomainWatchlistBusy) return;
           this.isDomainWatchlistBusy = true;
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             if (this.isDomainWatchlisted) {
               const res = await fetcher('/api/watchlist?entity_type=domain&entity_key=' + encodeURIComponent(cleanDomain), {
                 method: 'DELETE',
@@ -219,7 +219,7 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
           if (!ok) return;
           this.isDeleting = true;
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId), { method: 'DELETE' });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success) {

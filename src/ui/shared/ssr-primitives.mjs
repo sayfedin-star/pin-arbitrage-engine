@@ -6,6 +6,8 @@
  * expandable text clamps, empty states, and dialog backdrops.
  */
 
+import { renderIcon } from './pae-icon.mjs';
+
 export function renderStudioMainOpen(extraClass = '') {
   const cls = `flex-1 min-h-screen p-4 sm:p-6 lg:p-8 space-y-6 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out${extraClass ? ` ${extraClass}` : ''}`;
   return `<main id="main-content" class="${cls}" :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">`;
@@ -21,7 +23,7 @@ export function renderStudioSectionHeader({
   return `<section class="pae-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4${className ? ` ${className}` : ''}">
     <div class="flex items-center space-x-3.5">
       <div class="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border pae-border flex items-center justify-center shrink-0">
-        <i data-lucide="${icon}" class="w-5 h-5" aria-hidden="true"></i>
+        ${renderIcon(icon, 'w-5 h-5')}
       </div>
       <div>
         <h2 class="text-lg sm:text-xl font-bold tracking-tight pae-text">${title}</h2>
@@ -89,7 +91,7 @@ export function renderEmptyState({
 } = {}) {
   return `<div class="p-8 text-center space-y-2.5${className ? ` ${className}` : ''}">
     <div class="w-10 h-10 mx-auto rounded-xl bg-slate-100 dark:bg-slate-800 border pae-border flex items-center justify-center pae-muted">
-      <i data-lucide="${icon}" class="w-5 h-5" aria-hidden="true"></i>
+      ${renderIcon(icon, 'w-5 h-5')}
     </div>
     <div class="text-sm font-semibold pae-text">${title}</div>
     ${subtitle ? `<p class="text-xs pae-muted max-w-md mx-auto">${subtitle}</p>` : ''}
@@ -126,7 +128,7 @@ export function renderCreatorActionBar({
   const wlAttr = watchlistTestId ? ` data-testid="${watchlistTestId}"` : '';
 
   const quickPeekBtn = quickPeekClick
-    ? `<template x-if="!(${isPersonalExpr})"><button type="button" @click="${quickPeekClick}" title="Quick Peek 50 latest pins" class="${btnClass}"><i data-lucide="grid-2x2" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Quick Peek 50</span></button></template>`
+    ? `<template x-if="!(${isPersonalExpr})"><button type="button" @click="${quickPeekClick}" title="Quick Peek 50 latest pins" class="${btnClass}">${renderIcon('grid-2x2', 'w-3 h-3 shrink-0')}<span>Quick Peek 50</span></button></template>`
     : '';
   const trackBtn = trackClick
     ? `<template x-if="!(${isPersonalExpr}) && !(${isTrackedExpr})"><button type="button"${trackAttr} @click="${trackClick}" class="${primaryBtnClass}">+ Track Creator</button></template>`
@@ -139,8 +141,8 @@ export function renderCreatorActionBar({
     ${quickPeekBtn}
     ${trackBtn}
     ${wlBtn}
-    <template x-if="${studioCheck}"><a :href="${studioHref}" class="${btnClass}"><span>Creator Studio</span><i data-lucide="arrow-up-right" class="w-3 h-3 shrink-0" aria-hidden="true"></i></a></template>
-    <template x-if="!(${studioCheck})"><a :href="${externalHref}" target="_blank" rel="noopener noreferrer" class="${btnClass}"><span>Pinterest</span><i data-lucide="external-link" class="w-3 h-3 shrink-0" aria-hidden="true"></i></a></template>
+    <template x-if="${studioCheck}"><a :href="${studioHref}" class="${btnClass}"><span>Creator Studio</span>${renderIcon('arrow-up-right', 'w-3 h-3 shrink-0')}</a></template>
+    <template x-if="!(${studioCheck})"><a :href="${externalHref}" target="_blank" rel="noopener noreferrer" class="${btnClass}"><span>Pinterest</span>${renderIcon('external-link', 'w-3 h-3 shrink-0')}</a></template>
   </div>`;
 }
 

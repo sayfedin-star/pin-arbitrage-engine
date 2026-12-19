@@ -7,6 +7,7 @@
  */
 import { renderCampaignWorkspaceHeader } from '../campaign-workspace-header.mjs';
 import { renderStudioTh, renderPaginationBar } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 const INLINE_VERIFIED_CHECK_SVG = '<svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
 const INLINE_EXTERNAL_LINK_SVG = '<svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path></svg>';
@@ -68,9 +69,9 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                 <p class="text-sm pae-muted mt-1">Monitor creator audience surges, impressions, catalog volume, and linked websites.</p>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                <a href="/watchlist" class="pae-btn px-3 py-2 font-semibold"><i data-lucide="bookmark" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Watchlist</span></a>
-                <button type="button" @click="exportCompetitorsCsv()" class="pae-btn px-3 py-2 font-semibold"><i data-lucide="download" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Export CSV</span></button>
-                <button type="button" @click="openAddCompetitorModal()" class="pae-btn-pri px-3.5 py-2"><i data-lucide="user-plus" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Track Creator</span></button>
+                <a href="/watchlist" class="pae-btn px-3 py-2 font-semibold">${renderIcon('bookmark', 'w-3.5 h-3.5')}<span>Watchlist</span></a>
+                <button type="button" @click="exportCompetitorsCsv()" class="pae-btn px-3 py-2 font-semibold">${renderIcon('download', 'w-3.5 h-3.5')}<span>Export CSV</span></button>
+                <button type="button" @click="openAddCompetitorModal()" class="pae-btn-pri px-3.5 py-2">${renderIcon('user-plus', 'w-3.5 h-3.5')}<span>Track Creator</span></button>
               </div>
             </div>
           </template>
@@ -90,8 +91,8 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                   <p class="text-xs pae-muted mt-0.5">Creators linked manually or discovered from campaign SERPs.</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" @click="openAssignExistingCreatorModal()" class="pae-btn px-3 py-1.5 font-semibold"><i data-lucide="user-check" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Assign Existing</span></button>
-                  <button type="button" @click="openAddCompetitorModal()" class="pae-btn-pri px-3 py-1.5"><i data-lucide="user-plus" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Track Creator</span></button>
+                  <button type="button" @click="openAssignExistingCreatorModal()" class="pae-btn px-3 py-1.5 font-semibold">${renderIcon('user-check', 'w-3.5 h-3.5')}<span>Assign Existing</span></button>
+                  <button type="button" @click="openAddCompetitorModal()" class="pae-btn-pri px-3 py-1.5">${renderIcon('user-plus', 'w-3.5 h-3.5')}<span>Track Creator</span></button>
                 </div>
               </div>
 
@@ -150,7 +151,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                   <option value="boards_desc">Total Boards ↓</option>
                 </select>
                 <div class="relative w-full sm:w-56">
-                  <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true"></i>
+                  ${renderIcon('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2')}
                   <input type="text" x-model.debounce.150ms="competitorSearch" @input="competitorPage = 1" aria-label="Search creators" placeholder="Search handle, name, domain..." class="pae-input w-full h-9 pl-8 pr-3" />
                 </div>
                 <span class="pae-badge pae-num px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap" x-text="formatNumber(filteredCompetitors.length) + ' creators'"></span>

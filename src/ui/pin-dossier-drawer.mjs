@@ -6,6 +6,8 @@
  * routes text decoding through `window.PAE.decodeHtmlEntities()`.
  */
 
+import { renderIcon } from './shared/pae-icon.mjs';
+
 export function renderPinDossierHeader(opts = {}) {
   const {
     iconHtml = '',
@@ -25,7 +27,7 @@ export function renderPinDossierHeader(opts = {}) {
     : `<div class="flex flex-wrap items-center gap-2 min-w-0">${titleHtml}${badgesHtml}</div>`;
 
   const closeButtonHtml = closeExpr
-    ? `<button type="button" @click="${closeExpr}" aria-label="${closeLabel}" title="${closeLabel}" class="${closeClass}"><i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i></button>`
+    ? `<button type="button" @click="${closeExpr}" aria-label="${closeLabel}" title="${closeLabel}" class="${closeClass}">${renderIcon('x', 'w-4 h-4')}</button>`
     : '';
 
   return `<div class="${wrapperClass}"><div class="flex items-center gap-3 min-w-0">${iconHtml}${titleBlock}</div><div class="flex flex-wrap items-center gap-1.5 shrink-0">${actionsHtml}${closeButtonHtml}</div></div>`;
@@ -54,13 +56,13 @@ export function renderPinDossierTextBlock(opts = {}) {
     : '';
 
   const copyHtml = copyExpr
-    ? `<button type="button" @click="${copyExpr}" class="${copyButtonClass}"><i data-lucide="copy" class="w-3 h-3" aria-hidden="true"></i>${copyButtonLabelExpr ? `<span x-text="${copyButtonLabelExpr}"></span>` : `<span>${copyButtonLabel}</span>`}</button>`
+    ? `<button type="button" @click="${copyExpr}" class="${copyButtonClass}">${renderIcon('copy', 'w-3 h-3')}${copyButtonLabelExpr ? `<span x-text="${copyButtonLabelExpr}"></span>` : `<span>${copyButtonLabel}</span>`}</button>`
     : '';
 
   const decodedTextExpr = bodyTextExpr ? `window.PAE.decodeHtmlEntities(${bodyTextExpr})` : "''";
   const resolvedBodyHtml = bodyHtml || `<p class="${bodyClass}" x-text="${decodedTextExpr}"></p>`;
 
-  return `<div class="${containerClass}"><div class="flex items-center justify-between gap-2"><div class="flex items-center space-x-1.5 min-w-0"><i data-lucide="${iconName}" class="${iconClass} shrink-0" aria-hidden="true"></i><h4 class="${titleClass}">${title}</h4>${badgeHtml}</div>${copyHtml}</div>${resolvedBodyHtml}</div>`;
+  return `<div class="${containerClass}"><div class="flex items-center justify-between gap-2"><div class="flex items-center space-x-1.5 min-w-0">${renderIcon(iconName, `${iconClass} shrink-0`)}<h4 class="${titleClass}">${title}</h4>${badgeHtml}</div>${copyHtml}</div>${resolvedBodyHtml}</div>`;
 }
 
 export function renderPinDossierKpiGrid(opts = {}) {

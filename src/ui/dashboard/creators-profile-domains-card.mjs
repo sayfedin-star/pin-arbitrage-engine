@@ -3,6 +3,7 @@
  * (`src/ui/dashboard/creators-profile-domains-card.mjs`, rendered inside Tab 1 Overview)
  */
 import { renderStudioTh } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 export function renderCreatorsProfileDomainsCard() {
   return `            <!-- Linked Websites & Outbound Domains Bento Card -->
@@ -23,13 +24,13 @@ export function renderCreatorsProfileDomainsCard() {
                     <div class="flex flex-wrap items-center gap-2 text-xs">
                       <a :href="safeUrl(activeCreatorMeta.website_url)" target="_blank" rel="noopener noreferrer"
                          class="inline-flex items-center gap-1.5 pae-num font-semibold text-slate-800 dark:text-slate-200 hover:underline truncate max-w-xs">
-                        <i data-lucide="globe" class="w-3.5 h-3.5 pae-muted shrink-0" aria-hidden="true"></i>
+                        ${renderIcon('globe', 'w-3.5 h-3.5 pae-muted shrink-0')}
                         <span class="truncate" x-text="activeCreatorMeta.domain || activeCreatorMeta.website_url"></span>
-                        <i data-lucide="external-link" class="w-3 h-3 pae-muted shrink-0" aria-hidden="true"></i>
+                        ${renderIcon('external-link', 'w-3 h-3 pae-muted shrink-0')}
                       </a>
                       <template x-if="activeCreatorMeta.verified_domain">
                         <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60">
-                          <i data-lucide="check" class="w-2.5 h-2.5" aria-hidden="true"></i><span>Verified</span>
+                          ${renderIcon('check', 'w-2.5 h-2.5')}<span>Verified</span>
                         </span>
                       </template>
                       <template x-if="!hasOfficialDomainInStudio() && !hasActiveCreatorFullSweep()">
@@ -58,14 +59,14 @@ export function renderCreatorsProfileDomainsCard() {
                       <button type="button" @click="toggleDomainWatchlist(activeCreatorMeta.domain)"
                               class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                               :class="isDomainWatchlisted(activeCreatorMeta.domain) ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'">
-                        <span x-show="isDomainWatchlisted(activeCreatorMeta.domain)" class="inline-flex items-center gap-1"><i data-lucide="check" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Watchlisted</span></span>
-                        <span x-show="!isDomainWatchlisted(activeCreatorMeta.domain)" class="inline-flex items-center gap-1"><i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Watchlist Domain</span></span>
+                        <span x-show="isDomainWatchlisted(activeCreatorMeta.domain)" class="inline-flex items-center gap-1">${renderIcon('check', 'w-3.5 h-3.5')}<span>Watchlisted</span></span>
+                        <span x-show="!isDomainWatchlisted(activeCreatorMeta.domain)" class="inline-flex items-center gap-1">${renderIcon('plus', 'w-3.5 h-3.5')}<span>Watchlist Domain</span></span>
                       </button>
                       <template x-if="hasOfficialDomainInStudio()">
-                        <a :href="getDomainActionHref(activeCreatorMeta.domain, true)" class="pae-btn-pri px-3 py-1.5"><span>Domain Studio</span><i data-lucide="arrow-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
+                        <a :href="getDomainActionHref(activeCreatorMeta.domain, true)" class="pae-btn-pri px-3 py-1.5"><span>Domain Studio</span>${renderIcon('arrow-right', 'w-3.5 h-3.5')}</a>
                       </template>
                       <template x-if="!hasOfficialDomainInStudio()">
-                        <a :href="safeUrl(activeCreatorMeta.website_url)" target="_blank" rel="noopener noreferrer" class="pae-btn px-3 py-1.5 font-semibold"><span>Visit website</span><i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
+                        <a :href="safeUrl(activeCreatorMeta.website_url)" target="_blank" rel="noopener noreferrer" class="pae-btn px-3 py-1.5 font-semibold"><span>Visit website</span>${renderIcon('arrow-up-right', 'w-3.5 h-3.5')}</a>
                       </template>
                     </div>
                   </template>
@@ -76,13 +77,13 @@ export function renderCreatorsProfileDomainsCard() {
                 <div class="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div class="flex items-start gap-3 max-w-2xl">
                     <div class="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 border pae-border text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0 mt-0.5">
-                      <i data-lucide="info" class="w-4 h-4" aria-hidden="true"></i>
+                      ${renderIcon('info', 'w-4 h-4')}
                     </div>
                     <p class="text-xs leading-relaxed text-slate-600 dark:text-slate-300">Metrics Only mode tracks profile audience and impressions without indexing boards or outbound domains. Preview recent pins live or upgrade to Full Sweep to unlock full domain and pin analytics.</p>
                   </div>
                   <div class="flex flex-wrap items-center gap-2 shrink-0">
-                    <button type="button" @click="openCreatorVisualFeed(activeCreator.username)" class="pae-btn h-9 px-3.5 font-semibold"><i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Quick Peek 50</span></button>
-                    <button type="button" @click="dispatchCreatorCrawlScope('full_sweep')" :disabled="isSyncingActiveCreator" class="pae-btn-pri h-9 px-3.5 disabled:opacity-50"><i data-lucide="layers" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Upgrade to Full Sweep</span></button>
+                    <button type="button" @click="openCreatorVisualFeed(activeCreator.username)" class="pae-btn h-9 px-3.5 font-semibold">${renderIcon('grid-2x2', 'w-3.5 h-3.5')}<span>Quick Peek 50</span></button>
+                    <button type="button" @click="dispatchCreatorCrawlScope('full_sweep')" :disabled="isSyncingActiveCreator" class="pae-btn-pri h-9 px-3.5 disabled:opacity-50">${renderIcon('layers', 'w-3.5 h-3.5')}<span>Upgrade to Full Sweep</span></button>
                   </div>
                 </div>
               </template>
@@ -116,7 +117,7 @@ export function renderCreatorsProfileDomainsCard() {
                               <div class="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                                 <div class="h-full rounded-full bg-slate-800 dark:bg-slate-300" :style="'width: ' + Math.min(100, Math.max(2, Number(d.share_pct || 0))) + '%'"></div>
                               </div>
-                              <span class="w-11 text-right text-[11px] text-slate-600 dark:text-slate-300" x-text="Number(d.share_pct || 0).toFixed(1) + '%'"></span>
+                              <span class="w-11 text-right text-[11px] text-slate-600 dark:text-slate-300" x-text="formatNon100Pct(d.share_pct)"></span>
                             </div>
                           </td>
                           <td class="py-2.5 px-3 text-right">
@@ -133,14 +134,14 @@ export function renderCreatorsProfileDomainsCard() {
                               <button type="button" @click="toggleDomainWatchlist(d)"
                                       class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
                                       :class="(d.is_watchlisted || isDomainWatchlisted(d.domain)) ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
-                                <span x-show="d.is_watchlisted || isDomainWatchlisted(d.domain)" class="inline-flex items-center gap-1"><i data-lucide="check" class="w-3 h-3" aria-hidden="true"></i><span>Watchlisted</span></span>
-                                <span x-show="!(d.is_watchlisted || isDomainWatchlisted(d.domain))" class="inline-flex items-center gap-1"><i data-lucide="plus" class="w-3 h-3" aria-hidden="true"></i><span>Watchlist</span></span>
+                                <span x-show="d.is_watchlisted || isDomainWatchlisted(d.domain)" class="inline-flex items-center gap-1">${renderIcon('check', 'w-3 h-3')}<span>Watchlisted</span></span>
+                                <span x-show="!(d.is_watchlisted || isDomainWatchlisted(d.domain))" class="inline-flex items-center gap-1">${renderIcon('plus', 'w-3 h-3')}<span>Watchlist</span></span>
                               </button>
                               <template x-if="d.has_domain_dossier === true || d.is_watchlisted || isDomainWatchlisted(d.domain)">
-                                <a :href="getDomainActionHref(d.domain, true)" class="pae-btn gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap"><span>Inspect</span><i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                                <a :href="getDomainActionHref(d.domain, true)" class="pae-btn gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap"><span>Inspect</span>${renderIcon('arrow-right', 'w-3 h-3')}</a>
                               </template>
-                              <template x-if="!(d.has_domain_dossier === true || d.is_watchlisted || isDomainWatchlisted(d.domain))">
-                                <a :href="safeUrl('https://' + d.domain)" target="_blank" rel="noopener noreferrer" class="pae-btn gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap"><span>Visit</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                              <template x-if="!(d.has_domain_dossier === true || d.is_watchlisted || isDomainWatchlisted(d.domain)) && !isOrganicDomain(d.domain)">
+                                <a :href="safeUrl('https://' + d.domain)" target="_blank" rel="noopener noreferrer" class="pae-btn gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap"><span>Visit</span>${renderIcon('arrow-up-right', 'w-3 h-3')}</a>
                               </template>
                             </div>
                           </td>
@@ -161,7 +162,7 @@ export function renderCreatorsProfileDomainsCard() {
                   <div class="flex items-center gap-3 pae-num text-slate-600 dark:text-slate-300">
                     <span x-text="formatNumber(activeCreatorDetail?.linkless_summary?.pin_count || 0) + ' pins'"></span>
                     <span>·</span>
-                    <span x-text="Number(activeCreatorDetail?.linkless_summary?.share_pct || 0).toFixed(1) + '% share'"></span>
+                    <span x-text="formatNon100Pct(activeCreatorDetail?.linkless_summary?.share_pct) + ' share'"></span>
                   </div>
                 </button>
               </template>
