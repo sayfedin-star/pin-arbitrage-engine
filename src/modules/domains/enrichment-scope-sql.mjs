@@ -11,18 +11,14 @@ import {
   normalizeExternalDomain,
   eligibleExternalDomainSql
 } from '../../domain/pin-intelligence-domain.mjs';
-import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { sqlFrag } from './rollup-workspace-scope.mjs';
 import {
   runDomainCandidateBatch,
   runNextUncheckedDomainBatchCore
 } from './enrichment-batch-runner.mjs';
 import {
-  buildWorkspaceAdmittedPinsCtesSql,
-  buildWorkspaceOwnedExternalDomainsUnionSql
-} from './workspace-domain-pins-sql.mjs';
-import {
   buildUnrolledDomainPinExistsSql,
+  domainFactsEligibleBatchCteSql,
   buildFolderExternalDomainsCteSql,
   buildWsExternalDomainsCteSql,
   buildGlobalExternalDomainsCteSql
@@ -94,7 +90,7 @@ export async function queryDomainsWithDossierSet(sql, workspaceId, candidateDoma
   if (normalized.length === 0) return new Set();
 
   const eligibleCandSql = eligibleExternalDomainSql(sql, 'd');
-  const unrolledExistsSql = buildUnrolledDomainPinExistsSql(sql, wid);
+  const unrolledExistsSql = buildUnrolledDomainPinExistsSql(sql, wid, { includeDirectChecks: false });
   const rows = await sql`
     WITH candidates AS MATERIALIZED (
       SELECT DISTINCT d AS domain FROM UNNEST(${normalized}::text[]) AS t(d) WHERE ${eligibleCandSql}
@@ -160,7 +156,7 @@ export async function queryAllowedDomainsInWorkspace(sql, domains = [], workspac
   const uniqueDomains = [...new Set(domains.map((d) => normalizeExternalDomain(d)).filter(Boolean))];
   if (uniqueDomains.length === 0) return new Set();
   const eligibleReqSql = eligibleExternalDomainSql(sql, 'd');
-  const unrolledExistsSql = buildUnrolledDomainPinExistsSql(sql, wid);
+  const unrolledExistsSql = buildUnrolledDomainPinExistsSql(sql, wid, { includeDirectChecks: false });
   const rows = await sql`
     WITH requested AS MATERIALIZED (
       SELECT DISTINCT d AS domain FROM UNNEST(${uniqueDomains}::text[]) AS t(d) WHERE ${eligibleReqSql}
@@ -201,44 +197,17 @@ export async function queryAllowedDomainsInWorkspace(sql, domains = [], workspac
 }
 
 /**
- * Canonical `WITH ... eligible AS (...)` gate guarding shared `domain_facts` upserts
- * across `ad-network-fetcher.mjs` and `whois-resolver.mjs`.
+ * Canonical index-driven `WITH ... eligible AS (...)` gate guarding shared `domain_facts` upserts
+ * across `ad-network-fetcher.mjs` and `whois-resolver.mjs` (`GT-SP-01` + `S-05`).
  */
 export function domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId = null } = {}) {
-  const wid = parseStrictPositiveInt(workspaceId);
   const cleanDom = normalizeExternalDomain(cleanDomain) || String(cleanDomain || '').trim().toLowerCase().replace(/^www\./, '');
-  if (wid !== null) {
-    const normalizedCandidates = cleanDom ? [cleanDom] : [];
-    const eligibleCandSql = eligibleExternalDomainSql(sql, 'd');
-    return sql`
-      WITH candidates AS (
-        SELECT DISTINCT d AS domain FROM UNNEST(${normalizedCandidates}::text[]) AS t(d) WHERE ${eligibleCandSql}
-      ),
-      ${buildWorkspaceAdmittedPinsCtesSql(sql, wid)},
-      owned AS (
-        SELECT dir.domain
-        FROM domain_intelligence_rollup dir
-        WHERE dir.workspace_id = ${wid}
-          AND dir.domain = ${cleanDom}
-        UNION
-        ${buildWorkspaceOwnedExternalDomainsUnionSql(sql, wid)}
-      ),
-      eligible AS (
-        SELECT 1 AS ok
-        WHERE EXISTS (
-          SELECT 1 FROM candidates c JOIN owned o ON o.domain = c.domain
-        )
-      )`;
-  }
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const batchCte = domainFactsEligibleBatchCteSql(sql, cleanDom ? [cleanDom] : [], { workspaceId });
   return sql`
-    WITH eligible AS (
+    ${batchCte},
+    eligible AS (
       SELECT 1 AS ok
-      WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.clean_domain = ${cleanDom} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ${livePinSql} AND ump.deleted_at IS NULL)
-      OR EXISTS (SELECT 1 FROM domain_facts WHERE domain = ${cleanDom})
-      OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDom})
-      OR EXISTS (SELECT 1 FROM folder_pinned_domains fpd WHERE fpd.domain = ${cleanDom})
-      OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'domain' AND ww.entity_key = ${cleanDom})
+      WHERE EXISTS (SELECT 1 FROM eligible_domains)
     )`;
 }
 

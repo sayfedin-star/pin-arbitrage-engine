@@ -14,6 +14,7 @@ import {
   DOMAIN_RETRY_COOLDOWN_MS,
   domainFactsEligibleCteSql
 } from './enrichment-scope-sql.mjs';
+import { isBatchPreverifiedEligible } from './enrichment-batch-runner.mjs';
 import {
   KNOWN_AD_NETWORKS,
   parseAdsTxtContent,
@@ -24,7 +25,7 @@ import { fetchAdsTxt } from './ad-network-http.mjs';
 /**
  * Fetches, detects network, tracks transitions, and caches results into Unified PostgreSQL.
  */
-export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null, fetchAdsTxtFn = fetchAdsTxt } = {}) {
+export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null, preverifiedEligible = false, fetchAdsTxtFn = fetchAdsTxt } = {}) {
   const cleanDomain = normalizeExternalDomain(rawDomain);
   if (!cleanDomain) return null;
 
@@ -195,9 +196,13 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
   const finalAdsTxtStatus = preserveExisting ? (existing?.ads_txt_status || adsTxtStatus) : adsTxtStatus;
   const finalHeaderSnippet = preserveExisting ? (existing?.raw_header_snippet ?? null) : headerSnippet;
 
+  const eligibleCte = (Boolean(preverifiedEligible) || isBatchPreverifiedEligible(cleanDomain, workspaceId))
+    ? sql`WITH eligible AS (SELECT 1 AS ok)`
+    : domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId });
+
   try {
     const [saved] = await sql`
-      ${domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId })}
+      ${eligibleCte}
       INSERT INTO domain_facts (
         domain, ad_network, ad_manager_domain, primary_pub_id,
         previous_ad_network, ad_switched_at, ad_network_history,

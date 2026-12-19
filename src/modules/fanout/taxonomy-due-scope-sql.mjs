@@ -72,20 +72,20 @@ function buildK1CampaignScopeSql(sql, {
   wid, fid = null, scopedFoldersCte = null, effSurf, wantRelated, dueForScrapeOnly, skipOpts
 }) {
   const baseOpts = { wid, ...skipOpts, ...(fid !== null ? { fid } : { scopedFoldersCte }) };
-  const wrapK1 = (unionSql) => sql`(SELECT k1.folder_id AS scope_key, k1.pin_id FROM (${unionSql}) k1)`;
+  const wrapK1 = (unionSql) => sql`(WITH membership_union AS MATERIALIZED (${unionSql}) SELECT k1.folder_id AS scope_key, k1.pin_id FROM membership_union k1)`;
 
   if (effSurf === 'active_serp') {
     const unionSql = buildCampaignPinMembershipUnionSql(sql, { ...baseOpts, surface: 'active_serp', includeRelated: false, includeTrackedSearch: false });
-    return sql`(SELECT k1.folder_id AS scope_key, k1.pin_id FROM (${unionSql}) k1 JOIN universal_master_pins ump_live ON ump_live.pin_id = k1.pin_id WHERE ${liveMasterPinPredicateSql(sql, 'ump_live')})`;
+    return sql`(WITH membership_union AS MATERIALIZED (${unionSql}) SELECT k1.folder_id AS scope_key, k1.pin_id FROM membership_union k1 JOIN universal_master_pins ump_live ON ump_live.pin_id = k1.pin_id WHERE ${liveMasterPinPredicateSql(sql, 'ump_live')})`;
   }
   if (effSurf === 'displaced_vault') {
     if (dueForScrapeOnly) {
       const unionSql = buildCampaignPinMembershipUnionSql(sql, { ...baseOpts, surface: 'displaced_vault', includeRelated: false, includeTrackedSearch: false });
-      return sql`(SELECT k1.folder_id AS scope_key, k1.pin_id FROM (${unionSql}) k1 JOIN universal_master_pins ump_live ON ump_live.pin_id = k1.pin_id WHERE ${liveMasterPinPredicateSql(sql, 'ump_live')})`;
+      return sql`(WITH membership_union AS MATERIALIZED (${unionSql}) SELECT k1.folder_id AS scope_key, k1.pin_id FROM membership_union k1 JOIN universal_master_pins ump_live ON ump_live.pin_id = k1.pin_id WHERE ${liveMasterPinPredicateSql(sql, 'ump_live')})`;
     }
     const unionSql = buildCampaignPinMembershipUnionSql(sql, { ...baseOpts, surface: 'all', includeRelated: false, includeTrackedSearch: false, skipNewborn: true, skipTracked: true });
     const liveS = liveMasterPinPredicateSql(sql, 'ump_s');
-    return sql`(SELECT k1.folder_id AS scope_key, k1.pin_id FROM (${unionSql}) k1 WHERE k1.surface_name = 'displaced_vault' OR (k1.surface_name = 'active_serp' AND EXISTS (SELECT 1 FROM universal_master_pins ump_s WHERE ump_s.pin_id = k1.pin_id AND NOT (${liveS}))))`;
+    return sql`(WITH membership_union AS MATERIALIZED (${unionSql}) SELECT k1.folder_id AS scope_key, k1.pin_id FROM membership_union k1 WHERE k1.surface_name = 'displaced_vault' OR (k1.surface_name = 'active_serp' AND EXISTS (SELECT 1 FROM universal_master_pins ump_s WHERE ump_s.pin_id = k1.pin_id AND NOT (${liveS}))))`;
   }
   if (effSurf === 'newborn') {
     return wrapK1(buildCampaignPinMembershipUnionSql(sql, { ...baseOpts, surface: 'newborn', includeRelated: false, includeTrackedSearch: false }));

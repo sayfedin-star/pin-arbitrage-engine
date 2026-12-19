@@ -45,13 +45,14 @@ export async function resolveSeedsQueue({
 
   const cleanRawIds = rawIds.filter((id) => /^\d{10,30}$/.test(String(id || '').trim()));
   if (cleanRawIds.length > 0) {
-    for (let i = 0; i < cleanRawIds.length; i += 25) {
-      await Promise.all(cleanRawIds.slice(i, i + 25).map((cleanId) => sqlWithRetry(() => sql`
-        INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
-        VALUES (${cleanId}, 'Target Pin Override', false, 0)
-        ON CONFLICT (pin_id) DO NOTHING;
-      `)));
-    }
+    const uniqueSortedIds = [...new Set(cleanRawIds.map((id) => String(id).trim()))].sort();
+    await sqlWithRetry(() => sql`
+      INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
+      SELECT u.pin_id, 'Target Pin Override', false, 0
+      FROM UNNEST(${uniqueSortedIds}::text[]) AS u(pin_id)
+      ORDER BY u.pin_id ASC
+      ON CONFLICT (pin_id) DO NOTHING;
+    `);
     const existing = await sqlWithRetry(() => sql`
       SELECT pin_id, label, is_competitor, velocity, last_crawled_at
       FROM cluster_seeds WHERE pin_id = ANY(${cleanRawIds});
@@ -105,23 +106,36 @@ export async function resolveSeedsQueue({
     workspaceId: workspaceFilterId, folderId: folderFilterId, limit: 200
   });
   if (campaignSeeds.length > 0) {
-    const existingByPin = new Map(seedsToProcess.map((s) => [String(s.pin_id), s]));
-    for (const cs of campaignSeeds) {
-      if (!/^\d{10,30}$/.test(String(cs.pin_id || '').trim())) continue;
+    const validCampaignSeeds = campaignSeeds.filter((cs) => /^\d{10,30}$/.test(String(cs.pin_id || '').trim()));
+    if (validCampaignSeeds.length > 0) {
+      const seedLabelByPin = new Map();
+      for (const cs of validCampaignSeeds) {
+        const pid = String(cs.pin_id).trim();
+        if (!seedLabelByPin.has(pid)) seedLabelByPin.set(pid, cs.label ?? null);
+      }
+      const sortedEntries = [...seedLabelByPin.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+      const batchPinIds = sortedEntries.map(([pid]) => pid);
+      const batchLabels = sortedEntries.map(([, label]) => label);
       await sqlWithRetry(() => sql`
         INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
-        VALUES (${cs.pin_id}, ${cs.label}, false, 0)
+        SELECT u.pin_id, u.label, false, 0
+        FROM UNNEST(${batchPinIds}::text[], ${batchLabels}::text[]) AS u(pin_id, label)
+        ORDER BY u.pin_id ASC
         ON CONFLICT (pin_id) DO NOTHING;
       `).catch((insErr) => { if (isFatalPgSqlError(insErr)) throw insErr; });
-      const existingSeed = existingByPin.get(cs.pin_id);
-      if (existingSeed) {
-        existingSeed.campaign_links = [...(existingSeed.campaign_links || []), cs];
-        existingSeed.workspace_id = existingSeed.workspace_id || cs.workspace_id;
-        existingSeed.pin_graph_rules = mergePinGraphCrawlDepth(existingSeed.pin_graph_rules, cs.pin_graph_rules);
-      } else {
-        const wrapped = { ...cs, campaign_links: [cs] };
-        existingByPin.set(cs.pin_id, wrapped);
-        seedsToProcess.push(wrapped);
+
+      const existingByPin = new Map(seedsToProcess.map((s) => [String(s.pin_id), s]));
+      for (const cs of validCampaignSeeds) {
+        const existingSeed = existingByPin.get(cs.pin_id);
+        if (existingSeed) {
+          existingSeed.campaign_links = [...(existingSeed.campaign_links || []), cs];
+          existingSeed.workspace_id = existingSeed.workspace_id || cs.workspace_id;
+          existingSeed.pin_graph_rules = mergePinGraphCrawlDepth(existingSeed.pin_graph_rules, cs.pin_graph_rules);
+        } else {
+          const wrapped = { ...cs, campaign_links: [cs] };
+          existingByPin.set(cs.pin_id, wrapped);
+          seedsToProcess.push(wrapped);
+        }
       }
     }
   }

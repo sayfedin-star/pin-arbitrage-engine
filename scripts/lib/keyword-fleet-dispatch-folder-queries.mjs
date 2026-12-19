@@ -42,7 +42,7 @@ export async function fetchStandaloneVelocityCounts(sql, workspaceId = null) {
       SELECT COUNT(DISTINCT ctp.pin_id)::int AS total
       FROM campaign_tracked_pins ctp
       JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
+      JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.is_active = TRUE
         ${kfWidClause}
         AND ${liveUmpSql}
@@ -52,7 +52,7 @@ export async function fetchStandaloneVelocityCounts(sql, workspaceId = null) {
       SELECT COUNT(DISTINCT ww.entity_key)::int AS total
       FROM workspace_watchlist ww
       LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
+      JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
       WHERE ww.entity_type = 'pin'
         AND ww.is_paused = FALSE
         AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
@@ -63,8 +63,8 @@ export async function fetchStandaloneVelocityCounts(sql, workspaceId = null) {
       SELECT COUNT(DISTINCT wnp.pin_id)::int AS total
       FROM workspace_newborn_pins wnp
       LEFT JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      WHERE wnp.stage <> 'discarded'
+      JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+      WHERE wnp.stage IN ('discovered', 'watchlist', 'promoted')
         ${wnpWidClause}
         AND ${liveUmpSql}
         AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(sql, 'kf')});
@@ -73,7 +73,7 @@ export async function fetchStandaloneVelocityCounts(sql, workspaceId = null) {
       SELECT COUNT(DISTINCT wctp.pin_id)::int AS total
       FROM public.workspace_creator_tracked_pins wctp
       INNER JOIN public.competitor_profiles cp ON cp.id = wctp.competitor_id
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
+      JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
       WHERE wctp.is_active = TRUE
         ${wctpWidClause}
         AND ${liveUmpSql}
@@ -87,7 +87,7 @@ export async function fetchStandaloneVelocityCounts(sql, workspaceId = null) {
         ON ww.entity_type = 'creator'
        AND ww.entity_key = cp.username
       LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
       WHERE ww.is_paused = FALSE
         AND ww.sweep_mode = 'full_sweep'
         AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
@@ -110,12 +110,13 @@ export async function fetchVelocityKeywordsExistingPinCount(sql, { velocityKeywo
   const cleanIds = Array.from(new Set(velocityKeywordIds.map(toPositiveIntOrNull).filter((n) => n !== null)));
   if (cleanIds.length === 0) return 0;
   const wid = toPositiveIntOrNull(workspaceId);
+  const kspWidSql = wid !== null ? sql`AND ksp.workspace_id = ${wid}` : sql``;
   const rows = await sql`
     SELECT COUNT(DISTINCT ksp.pin_id)::int AS total
     FROM keyword_serp_positions ksp
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
     WHERE ksp.keyword_id = ANY(${cleanIds}::int[])
-      AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid}::int)
+      ${kspWidSql}
       AND ${liveMasterPinPredicateSql(sql, 'ump')}
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
@@ -212,16 +213,17 @@ async function fetchFolderExistingPinCount(sql, { folderId, workspaceId = null }
         SELECT wnp.pin_id
         FROM workspace_newborn_pins wnp
         WHERE wnp.folder_id = ${folderId}
-          AND wnp.stage <> 'discarded'
+          AND wnp.stage IN ('discovered', 'watchlist', 'promoted')
           AND NOT EXISTS (
             SELECT 1 FROM campaign_dismissed_pins cdp
             WHERE cdp.workspace_id = wnp.workspace_id AND cdp.folder_id = wnp.folder_id AND cdp.pin_id = wnp.pin_id
           )
       `;
   const rows = await sql`
+    WITH membership_union AS MATERIALIZED (${fpSubquery})
     SELECT COUNT(DISTINCT fp.pin_id)::int AS total
-    FROM (${fpSubquery}) fp
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = fp.pin_id
+    FROM membership_union fp
+    JOIN universal_master_pins ump ON ump.pin_id = fp.pin_id
     WHERE ${liveMasterPinPredicateSql(sql, 'ump')};
   `;
   return Number(rows?.[0]?.total || 0);
@@ -230,12 +232,13 @@ async function fetchFolderExistingPinCount(sql, { folderId, workspaceId = null }
 export async function fetchKeywordExistingPinCount(sql, { keywordId, workspaceId = null } = {}) {
   if (typeof sql !== 'function' || !keywordId) return 0;
   const wid = toPositiveIntOrNull(workspaceId);
+  const kspWidSql = wid !== null ? sql`AND ksp.workspace_id = ${wid}` : sql``;
   const rows = await sql`
     SELECT COUNT(DISTINCT ksp.pin_id)::int AS total
     FROM keyword_serp_positions ksp
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
     WHERE ksp.keyword_id = ${keywordId}
-      AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid}::int)
+      ${kspWidSql}
       AND ${liveMasterPinPredicateSql(sql, 'ump')};
   `;
   return Number(rows?.[0]?.total || 0);

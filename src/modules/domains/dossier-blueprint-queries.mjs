@@ -19,6 +19,7 @@ import {
 import {
   buildDossierUmpColumnsSql,
   buildDomainMatchWhereSql,
+  buildWsDomainDrivenPinScopeCteSql,
   buildWsPinScopeCteSql,
   buildFolderPinScopeCteSql
 } from './dossier-blueprint-scope-sql.mjs';
@@ -139,6 +140,59 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
 
 export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }) {
   const domainMatch = buildDomainMatchWhereSql(cleanDomain, isOrganicVault);
+
+  if (fId === null && kId === null && wid !== null && !isOrganicVault && cleanDomain) {
+    const umpCols = buildDossierUmpColumnsSql(sqlFrag`wps.is_active_surface`);
+    const anchorsCte = buildDomainWorkspaceVelocityAnchorsFrag({
+      wid,
+      pinIdsCteName: 'ws_pin_scope',
+      pinIdColumn: 'pin_id',
+      anchorCteName: 'ws_dom_anchors',
+      pinIdsAlreadyDistinct: true
+    });
+    const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
+      pinIdExpr: 'ump.pin_id',
+      umpAlias: 'ump',
+      anchorDateCol: 'resolved_anchor.anchor_date',
+      lateralAlias: 'ws_vel'
+    });
+    const queryFrag = sqlFrag`
+      WITH ${buildWsDomainDrivenPinScopeCteSql(wid, cleanDomain)},
+      ${anchorsCte}
+      SELECT ump.pin_id, ${umpCols}
+      FROM ws_pin_scope wps
+      JOIN universal_master_pins ump ON ump.pin_id = wps.pin_id
+      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = wps.pin_id
+      LEFT JOIN LATERAL (
+        SELECT MIN(ksp_fb.first_seen_at) AS fb_ts
+        FROM keyword_serp_positions ksp_fb
+        WHERE pa.anchor_ts IS NULL
+          AND ksp_fb.pin_id = wps.pin_id AND ksp_fb.workspace_id = ${wid}
+          AND (
+            EXISTS (SELECT 1 FROM workspace_keywords wk_fb WHERE wk_fb.workspace_id = ${wid} AND wk_fb.keyword_id = ksp_fb.keyword_id)
+            OR EXISTS (
+              SELECT 1 FROM keyword_folder_items kfi_fb
+              JOIN keyword_folders kf_fb ON kf_fb.id = kfi_fb.folder_id
+              WHERE kfi_fb.keyword_id = ksp_fb.keyword_id AND kf_fb.workspace_id = ${wid}
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip_fb
+            WHERE kip_fb.workspace_id = ${wid} AND kip_fb.keyword_id = ksp_fb.keyword_id AND kip_fb.pin_id = ksp_fb.pin_id
+          )
+      ) fb_anchor ON TRUE
+      CROSS JOIN LATERAL (
+        SELECT
+          COALESCE(pa.anchor_ts, fb_anchor.fb_ts) AS anchor_ts,
+          COALESCE(pa.anchor_date, (fb_anchor.fb_ts AT TIME ZONE 'UTC')::date) AS anchor_date
+      ) resolved_anchor
+      ${velocityLateral}
+      ORDER BY ump.save_count DESC NULLS LAST
+      LIMIT 5000;
+    `;
+    return await execComposedSql(sql, ['', ''], queryFrag)
+      .catch((err) => guardQueryTimeout(err, 'universal_master_pins'));
+  }
 
   if (fId === null && kId === null && wid !== null) {
     const umpCols = buildDossierUmpColumnsSql(sqlFrag`wps.is_active_surface`);

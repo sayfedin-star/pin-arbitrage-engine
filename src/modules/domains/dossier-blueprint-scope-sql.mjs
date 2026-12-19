@@ -61,6 +61,63 @@ export function buildDomainMatchWhereSql(cleanDomain, isOrganicVault) {
   `;
 }
 
+export function buildWsDomainDrivenPinScopeCteSql(wid, cleanDomain) {
+  const target = String(cleanDomain || '').trim().toLowerCase().replace(/^www\./, '');
+  const notPersonalFrag = creatorNotPersonalStatusSql(fragSqlAdapter, 'cp');
+  const notRemovedFrag = creatorNotRemoved404StatusSql(fragSqlAdapter, 'cp');
+  return sqlFrag`
+    ws_pin_scope AS MATERIALIZED (
+      SELECT
+        ump.pin_id,
+        TRUE AS is_active_surface
+      FROM universal_master_pins ump
+      WHERE ump.clean_domain = ${target}
+        AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
+        AND ${LIVE_UMP_FRAG}
+        AND ump.deleted_at IS NULL
+        AND (
+          EXISTS (
+            SELECT 1 FROM campaign_tracked_pins ctp
+            WHERE ctp.pin_id = ump.pin_id AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
+          )
+          OR EXISTS (
+            SELECT 1 FROM workspace_watchlist ww
+            WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id
+          )
+          OR EXISTS (
+            SELECT 1 FROM workspace_newborn_pins wnp
+            WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id AND COALESCE(wnp.stage, '') <> 'discarded'
+          )
+          OR EXISTS (
+            SELECT 1 FROM workspace_creator_tracked_pins wctp
+            JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
+            WHERE wctp.pin_id = ump.pin_id AND wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
+              AND ${notPersonalFrag}
+              AND ${notRemovedFrag}
+              AND cp.deleted_at IS NULL
+              AND ${WCTP_WATCHLIST_GUARD_FRAG}
+          )
+          OR EXISTS (
+            SELECT 1 FROM keyword_serp_positions ksp_ws
+            WHERE ksp_ws.pin_id = ump.pin_id AND ksp_ws.workspace_id = ${wid}
+              AND (
+                EXISTS (SELECT 1 FROM workspace_keywords wk_ws WHERE wk_ws.workspace_id = ${wid} AND wk_ws.keyword_id = ksp_ws.keyword_id)
+                OR EXISTS (
+                  SELECT 1 FROM keyword_folder_items kfi_ws
+                  JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
+                  WHERE kfi_ws.keyword_id = ksp_ws.keyword_id AND kf_ws.workspace_id = ${wid}
+                )
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM keyword_ignored_pins kip_ws
+                WHERE kip_ws.workspace_id = ${wid} AND kip_ws.keyword_id = ksp_ws.keyword_id AND kip_ws.pin_id = ksp_ws.pin_id
+              )
+          )
+        )
+    )
+  `;
+}
+
 export function buildWsPinScopeCteSql(wid) {
   return sqlFrag`
     ws_pin_scope AS MATERIALIZED (

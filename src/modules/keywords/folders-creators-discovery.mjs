@@ -81,51 +81,72 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
   const fcsAttrSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'fcs.clean_username' });
   const cpAttrSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'cp.username' });
 
-  const rows = await sql`
-    WITH ${buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles: true, surface: effSurface })},
+  const combinedRows = await sql`
+    WITH ${buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles: false, surface: effSurface })},
     folder_creators_serp AS (
-      SELECT * FROM aggregated_creators WHERE ${vaultScope === 'all'} = TRUE OR has_active_pins = TRUE OR pin_count >= 2 OR top_pin_saves >= 5 OR min_rank <= 50
+      SELECT * FROM aggregated_creators
+      WHERE is_valid_handle = TRUE
+        AND (${vaultScope === 'all'} = TRUE OR has_active_pins = TRUE OR pin_count >= 2 OR top_pin_saves >= 5 OR min_rank <= 50)
+    ),
+    serp_rows AS MATERIALIZED (
+      SELECT COALESCE(cp.id::text, 'serp_' || fcs.clean_username) AS id, cp.id AS competitor_id, fcs.clean_username AS username,
+        fcs.pin_count, fcs.campaign_pins_count, fcs.active_pin_count, fcs.vault_pin_count,
+        fcs.has_active_pins, fcs.has_vault_pins, fcs.is_origin_creator, fcs.is_saved_by_pinner,
+        fcs.top_pin_saves, fcs.max_velocity,
+        ${profileMetricColsSql},
+        ${fcsAttrSql} AS creator_attribution,
+        COALESCE(fci.source, CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE 'discovered' END) AS discovery_source,
+        (fci.id IS NOT NULL) AS is_linked, (fci.id IS NOT NULL) AS is_tracked, (fci.id IS NULL) AS auto_discovered,
+        0::int AS _row_src
+      FROM folder_creators_serp fcs
+      LEFT JOIN competitor_profiles cp ON cp.username = fcs.clean_username AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+      LEFT JOIN folder_competitor_items fci ON fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.competitor_id = cp.id AND fci.is_active = TRUE
+      LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = fcs.clean_username
+      WHERE NOT COALESCE(${isPersonalSerpSql}, FALSE)
+    ),
+    linked_only_rows AS (
+      SELECT cp.id::text AS id, cp.id AS competitor_id, cp.username AS username,
+        COALESCE(ac.pin_count, 0)::int AS pin_count, COALESCE(ac.campaign_pins_count, ac.pin_count, 0)::int AS campaign_pins_count,
+        COALESCE(ac.active_pin_count, 0)::int AS active_pin_count, COALESCE(ac.vault_pin_count, 0)::int AS vault_pin_count,
+        COALESCE(ac.has_active_pins, FALSE) AS has_active_pins, COALESCE(ac.has_vault_pins, FALSE) AS has_vault_pins,
+        COALESCE(ac.is_origin_creator, FALSE) AS is_origin_creator, COALESCE(ac.is_saved_by_pinner, FALSE) AS is_saved_by_pinner,
+        COALESCE(ac.top_pin_saves, 0)::bigint AS top_pin_saves, COALESCE(ac.max_velocity, 0)::numeric AS max_velocity,
+        ${profileMetricColsSql},
+        ${cpAttrSql} AS creator_attribution,
+        COALESCE(fci.source, 'manual') AS discovery_source,
+        TRUE AS is_linked, TRUE AS is_tracked, FALSE AS auto_discovered,
+        1::int AS _row_src
+      FROM folder_competitor_items fci JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+      LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
+      LEFT JOIN aggregated_creators ac ON ac.clean_username = cp.username
+      WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
+        AND NOT COALESCE(${isPersonalLinkedSql}, FALSE)
+        AND NOT EXISTS (SELECT 1 FROM serp_rows sr WHERE LOWER(sr.username) = LOWER(cp.username))
     )
-    SELECT COALESCE(cp.id::text, 'serp_' || fcs.clean_username) AS id, cp.id AS competitor_id, fcs.clean_username AS username,
-      fcs.pin_count, fcs.campaign_pins_count, fcs.active_pin_count, fcs.vault_pin_count,
-      fcs.has_active_pins, fcs.has_vault_pins, fcs.is_origin_creator, fcs.is_saved_by_pinner,
-      fcs.top_pin_saves, fcs.max_velocity,
-      ${profileMetricColsSql},
-      ${fcsAttrSql} AS creator_attribution,
-      COALESCE(fci.source, CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE 'discovered' END) AS discovery_source,
-      (fci.id IS NOT NULL) AS is_linked, (fci.id IS NOT NULL) AS is_tracked, (fci.id IS NULL) AS auto_discovered
-    FROM folder_creators_serp fcs
-    LEFT JOIN competitor_profiles cp ON cp.username = fcs.clean_username AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
-    LEFT JOIN folder_competitor_items fci ON fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.competitor_id = cp.id AND fci.is_active = TRUE
-    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = fcs.clean_username
-    WHERE NOT COALESCE(${isPersonalSerpSql}, FALSE)
-    ORDER BY (fci.id IS NOT NULL) DESC, fcs.pin_count DESC, COALESCE(cp.monthly_reach, 0) DESC;
+    SELECT id, competitor_id, username,
+      pin_count, campaign_pins_count, active_pin_count, vault_pin_count,
+      has_active_pins, has_vault_pins, is_origin_creator, is_saved_by_pinner,
+      top_pin_saves, max_velocity,
+      display_name, avatar_url, website_url, monthly_reach, profile_views,
+      total_pins, total_boards, follower_count, profile_status, deleted_at, last_synced_at,
+      tracking_mode, custom_label, is_watchlisted, watchlist_id, watchlist_sweep_mode, watchlist_is_paused,
+      delta_reach_24h, reach_delta_7d, delta_views_24h, views_delta_7d,
+      delta_pins_24h, delta_boards_24h, pins_delta_7d, boards_delta_7d,
+      creator_attribution, discovery_source, is_linked, is_tracked, auto_discovered
+    FROM (
+      SELECT * FROM serp_rows
+      UNION ALL
+      SELECT * FROM linked_only_rows
+    ) combined_creators
+    ORDER BY _row_src ASC, is_linked DESC, pin_count DESC, COALESCE(monthly_reach, 0) DESC;
   `;
 
-  const linkedItems = await sql`
-    WITH ${buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles: false, surface: effSurface })}
-    SELECT cp.id::text AS id, cp.id AS competitor_id, cp.username AS username,
-      COALESCE(ac.pin_count, 0)::int AS pin_count, COALESCE(ac.campaign_pins_count, ac.pin_count, 0)::int AS campaign_pins_count,
-      COALESCE(ac.active_pin_count, 0)::int AS active_pin_count, COALESCE(ac.vault_pin_count, 0)::int AS vault_pin_count,
-      COALESCE(ac.has_active_pins, FALSE) AS has_active_pins, COALESCE(ac.has_vault_pins, FALSE) AS has_vault_pins,
-      COALESCE(ac.is_origin_creator, FALSE) AS is_origin_creator, COALESCE(ac.is_saved_by_pinner, FALSE) AS is_saved_by_pinner,
-      COALESCE(ac.top_pin_saves, 0)::bigint AS top_pin_saves, COALESCE(ac.max_velocity, 0)::numeric AS max_velocity,
-      ${profileMetricColsSql},
-      ${cpAttrSql} AS creator_attribution,
-      COALESCE(fci.source, 'manual') AS discovery_source,
-      TRUE AS is_linked, TRUE AS is_tracked, FALSE AS auto_discovered
-    FROM folder_competitor_items fci JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
-    LEFT JOIN aggregated_creators ac ON ac.clean_username = cp.username
-    WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
-      AND NOT COALESCE(${isPersonalLinkedSql}, FALSE);
-  `;
-
-  const existingUsernames = new Set((rows || []).map((r) => (r.username || '').toLowerCase()));
-  const filteredRows = [...(rows || []), ...(linkedItems || []).filter((r) => !existingUsernames.has((r.username || '').toLowerCase()))]
+  const seenUsernames = new Set();
+  const filteredRows = (Array.isArray(combinedRows) ? combinedRows : [])
     .filter((r) => {
       const uname = String(r?.username || '').trim().toLowerCase();
-      if (!uname || !isValidCreatorHandle(uname)) return false;
+      if (!uname || !isValidCreatorHandle(uname) || seenUsernames.has(uname)) return false;
+      seenUsernames.add(uname);
       if (dismissedHandles.has(uname) && !r.is_linked) return false;
       const pStatus = String(r?.creator_attribution?.profile_status || r?.profile_status || '').toLowerCase();
       if (pStatus === 'personal') return false;

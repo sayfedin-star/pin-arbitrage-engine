@@ -13,6 +13,7 @@ import {
   DOMAIN_RETRY_COOLDOWN_MINUTES,
   domainFactsEligibleCteSql
 } from './enrichment-scope-sql.mjs';
+import { isBatchPreverifiedEligible } from './enrichment-batch-runner.mjs';
 import { resolveDomainRegistrationDates } from './whois-transport.mjs';
 
 function tagDatabaseError(err) {
@@ -29,7 +30,7 @@ function tagDatabaseError(err) {
  * Tier 4: Bounded 2 MiB Certificate Transparency (crt.sh) lower-bound fallback ONLY when unavailable/redacted
  * Enforces 24-hour retry cooldown on failed lookups and strict NULL-wipe immunity on resolved dates/ages.
  */
-export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null, resolveDatesFn = resolveDomainRegistrationDates } = {}) {
+export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null, preverifiedEligible = false, resolveDatesFn = resolveDomainRegistrationDates } = {}) {
   const cleanDomain = normalizeExternalDomain(rawDomain);
   if (!cleanDomain) return null;
 
@@ -142,10 +143,14 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
 
   const status = isValidCreated ? 'resolved' : 'failed';
 
+  const eligibleCte = (Boolean(preverifiedEligible) || isBatchPreverifiedEligible(cleanDomain, workspaceId))
+    ? sql`WITH eligible AS (SELECT 1 AS ok)`
+    : domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId });
+
   try {
     const cappedAgeYears = ageYears != null ? Math.min(999.99, Number(ageYears)) : null;
     const [saved] = await sql`
-      ${domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId })}
+      ${eligibleCte}
       INSERT INTO domain_facts (
         domain, domain_created_at, updated_at_whois, domain_expires_at,
         age_days, age_years, lookup_source, lookup_status, age_status,

@@ -5,10 +5,13 @@
  * (`< 210 LOC`) for `src/modules/domains/enrichment-scope-sql.mjs`.
  */
 
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL, liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
+  normalizeExternalDomain,
   canonicalExternalDomainSqlExpr,
+  eligibleExternalDomainSql,
   eligibleExternalDomainWhereSql
 } from '../../domain/pin-intelligence-domain.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
@@ -29,20 +32,12 @@ const FAST_FPD_DOMAIN_FRAG = buildFastDomainFrag('fpd.domain', FPD_CANON_DOMAIN_
 const FAST_WW_DOMAIN_FRAG = buildFastDomainFrag('ww.entity_key', WW_CANON_DOMAIN_FRAG);
 const ELIGIBLE_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('domain')]);
 
-export function buildUnrolledDomainPinExistsSql(sql, wid) {
+export function buildUnrolledDomainPinExistsSql(sql, wid, { includeDirectChecks = true } = {}) {
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
   const notRemovedSql = creatorNotRemoved404StatusSql(sql, 'cp');
-  return sql`
+  const pinExistsSql = sql`
     EXISTS (
-      SELECT 1 FROM folder_pinned_domains fpd
-      WHERE fpd.workspace_id = ${wid} AND fpd.domain = u.domain
-    )
-    OR EXISTS (
-      SELECT 1 FROM workspace_watchlist ww
-      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key = u.domain
-    )
-    OR EXISTS (
       SELECT 1
       FROM universal_master_pins ump
       WHERE ump.clean_domain = u.domain
@@ -78,6 +73,103 @@ export function buildUnrolledDomainPinExistsSql(sql, wid) {
           )
         )
     )`;
+  if (!includeDirectChecks) return pinExistsSql;
+  return sql`
+    EXISTS (
+      SELECT 1 FROM folder_pinned_domains fpd
+      WHERE fpd.workspace_id = ${wid} AND fpd.domain = u.domain
+    )
+    OR EXISTS (
+      SELECT 1 FROM workspace_watchlist ww
+      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key = u.domain
+    )
+    OR ${pinExistsSql}`;
+}
+
+/**
+ * Index-driven batched `UNNEST` eligibility CTE (`eligible_domains(domain)`) guarding shared
+ * `domain_facts` writes via PK/index probes on `domain_intelligence_rollup`, `folder_pinned_domains`,
+ * `workspace_watchlist`, and `idx_ump_clean_domain` (`GT-SP-01` + `S-05`, zero full-workspace pin scan).
+ */
+export function domainFactsEligibleBatchCteSql(sql, domains = [], { workspaceId = null } = {}) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  const rawList = Array.isArray(domains) ? domains : [domains];
+  const normalizedCandidates = [...new Set(
+    rawList
+      .map((d) => normalizeExternalDomain(d) || String(d || '').trim().toLowerCase().replace(/^www\./, ''))
+      .filter(Boolean)
+  )];
+  const eligibleCandSql = eligibleExternalDomainSql(sql, 'd');
+  if (wid !== null) {
+    const unrolledExistsSql = buildUnrolledDomainPinExistsSql(sql, wid, { includeDirectChecks: false });
+    return sql`
+      WITH candidates AS MATERIALIZED (
+        SELECT DISTINCT d AS domain FROM UNNEST(${normalizedCandidates}::text[]) AS t(d) WHERE ${eligibleCandSql}
+      ),
+      rollup_and_direct AS MATERIALIZED (
+        SELECT c.domain
+        FROM candidates c
+        WHERE EXISTS (
+          SELECT 1 FROM domain_intelligence_rollup dir
+          WHERE dir.workspace_id = ${wid} AND dir.domain = c.domain
+        )
+        OR EXISTS (
+          SELECT 1 FROM folder_pinned_domains fpd
+          WHERE fpd.workspace_id = ${wid} AND fpd.domain = c.domain
+        )
+        OR EXISTS (
+          SELECT 1 FROM workspace_watchlist ww
+          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key = c.domain
+        )
+      ),
+      unrolled AS MATERIALIZED (
+        SELECT c.domain
+        FROM candidates c
+        WHERE NOT EXISTS (SELECT 1 FROM rollup_and_direct rd WHERE rd.domain = c.domain)
+      ),
+      eligible_domains AS (
+        SELECT domain FROM rollup_and_direct
+        UNION
+        SELECT u.domain FROM unrolled u WHERE ${unrolledExistsSql}
+      )`;
+  }
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  return sql`
+    WITH candidates AS MATERIALIZED (
+      SELECT DISTINCT d AS domain FROM UNNEST(${normalizedCandidates}::text[]) AS t(d) WHERE ${eligibleCandSql}
+    ),
+    eligible_domains AS (
+      SELECT c.domain
+      FROM candidates c
+      WHERE EXISTS (SELECT 1 FROM domain_facts df WHERE df.domain = c.domain)
+        OR EXISTS (SELECT 1 FROM domain_intelligence_rollup dir WHERE dir.domain = c.domain)
+        OR EXISTS (SELECT 1 FROM folder_pinned_domains fpd WHERE fpd.domain = c.domain)
+        OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'domain' AND ww.entity_key = c.domain)
+        OR EXISTS (
+          SELECT 1 FROM universal_master_pins ump
+          WHERE ump.clean_domain = c.domain AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
+            AND ${livePinSql} AND ump.deleted_at IS NULL
+        )
+    )`;
+}
+
+/**
+ * Single batched `UNNEST` query returning the Set of normalized candidate domains eligible
+ * for shared `domain_facts` upserts in `workspaceId` (or globally when `workspaceId` is null).
+ */
+export async function queryEligibleDomainFactsBatch(sql, domains = [], { workspaceId = null } = {}) {
+  if (!sql || typeof sql !== 'function') return new Set();
+  const rawList = Array.isArray(domains) ? domains : [domains];
+  const normalized = [...new Set(rawList.map((d) => normalizeExternalDomain(d)).filter(Boolean))];
+  if (normalized.length === 0) return new Set();
+  const cte = domainFactsEligibleBatchCteSql(sql, normalized, { workspaceId });
+  const rows = await sql`${cte} SELECT domain FROM eligible_domains;`;
+  const out = new Set();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const dom = normalizeExternalDomain(r?.domain);
+    if (dom) out.add(dom);
+  }
+  return out;
 }
 
 export function buildFolderExternalDomainsCteSql(fid, wid) {
