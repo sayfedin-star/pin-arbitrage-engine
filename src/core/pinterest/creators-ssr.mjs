@@ -10,7 +10,7 @@ import {
   getDefaultDispatcher,
   pinterestFetch
 } from './client.mjs';
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { decodeHtmlEntities, normalizeUtcTimestampIso } from '../../domain/normalizers.mjs';
 import { parseCleanMetric, sanitizeDestinationUrl, sanitizeHttpUrl } from './pin-metrics.mjs';
 import { normalizeBoardVase } from './creators-pidgets.mjs';
 
@@ -128,7 +128,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
     const followingCount = parseCleanMetric(userData.following_count ?? 0, 0, { preserveCeiling: true, cap: 0 });
     const pinCount = parseCleanMetric(userData.pin_count ?? userData.total_pins ?? 0, 0, { preserveCeiling: true, cap: 0 });
     const boardCount = parseCleanMetric(userData.board_count ?? userData.total_boards ?? initialBoards.length, 0, { preserveCeiling: true, cap: 0 });
-    const lastPinSaveIso = parseSsrIsoTimestamp(userData.last_pin_save_time) || (typeof userData.last_pin_save_time === 'string' && userData.last_pin_save_time.trim() ? userData.last_pin_save_time.trim() : null);
+    const lastPinSaveIso = normalizeUtcTimestampIso(userData.last_pin_save_time);
     const isPartner = userData.is_partner !== undefined ? Boolean(userData.is_partner) : undefined;
     const rawAccountType = typeof userData.account_type === 'string' && userData.account_type.trim() ? userData.account_type.trim().toLowerCase() : null;
     const accountType = rawAccountType || (isPartner === true ? 'business' : (isPartner === false ? 'personal' : undefined));

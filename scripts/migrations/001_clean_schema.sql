@@ -301,9 +301,10 @@ CREATE TABLE IF NOT EXISTS public.workspace_settings (
   auth_cooldown_until TIMESTAMPTZ,
   auth_daily_date DATE,
   auth_daily_requests INTEGER NOT NULL DEFAULT 0,
-  extraction_targets JSONB NOT NULL DEFAULT '{"search":{"enabled":true,"target_pins":500},"boards":{"enabled":true,"max_boards":10,"target_pins_per_board":100},"idea_page":{"enabled":true,"target_pins":250},"home_feed":{"enabled":false,"target_pins":250},"related_pins":{"enabled":false,"target_pins":300}}'::jsonb CONSTRAINT chk_ws_settings_extraction_targets CHECK (jsonb_typeof(extraction_targets) = 'object'),
-  pin_graph_rules JSONB NOT NULL DEFAULT '{"auto_trigger_enabled":false,"min_saves":100,"min_repins":1500,"max_pin_age_days":30,"match_mode":"any","linkless_only":false,"max_pages":20,"seed_dedup_days":14,"engine_mode":"seo_pure"}'::jsonb CONSTRAINT chk_ws_settings_pin_graph_rules CHECK (jsonb_typeof(pin_graph_rules) = 'object'),
-  newborn_settings JSONB NOT NULL DEFAULT '{}'::jsonb CONSTRAINT chk_ws_settings_newborn_settings CHECK (jsonb_typeof(newborn_settings) = 'object'),
+  extraction_targets JSONB NOT NULL DEFAULT '{"search":{"enabled":true,"target_pins":500},"boards":{"enabled":true,"max_boards":10,"target_pins_per_board":100},"idea_page":{"enabled":true,"target_pins":250},"home_feed":{"enabled":false,"target_pins":250},"related_pins":{"target_pins":300},"default_capsule_mode":"smart_compound","taxonomy_refresh_days":7,"taxonomy_annotation_cooldown_days":60,"taxonomy_unmapped_retry_days":30,"taxonomy_daily_harvest_limit":1500,"taxonomy_interactive_sync_limit":5000,"taxonomy_min_annotation_pins":1,"taxonomy_scope_include_related":true,"empty_annotation_retry_enabled":true,"empty_annotation_retry_days":7}'::jsonb CONSTRAINT chk_ws_settings_extraction_targets CHECK (jsonb_typeof(extraction_targets) = 'object'),
+  pin_graph_rules JSONB NOT NULL DEFAULT '{"auto_trigger_enabled":false,"min_saves":100,"min_repins":1500,"max_pin_age_days":30,"match_mode":"all","linkless_only":false,"max_pages":20,"seed_dedup_days":14,"engine_mode":"seo_pure"}'::jsonb CONSTRAINT chk_ws_settings_pin_graph_rules CHECK (jsonb_typeof(pin_graph_rules) = 'object'),
+  last_discovery_run_at TIMESTAMPTZ NULL,
+  last_watchlist_poll_at TIMESTAMPTZ NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 ) WITH (fillfactor = 80);
 
@@ -756,6 +757,7 @@ CREATE TABLE IF NOT EXISTS public.competitor_profiles (
   following_count INTEGER DEFAULT 0,
   profile_status VARCHAR(20) NOT NULL DEFAULT 'active' CONSTRAINT chk_cp_profile_status CHECK (profile_status IN ('active', 'personal', 'removed_404')),
   deleted_at TIMESTAMPTZ NULL,
+  last_pin_at TIMESTAMPTZ NULL,
   last_synced_at TIMESTAMPTZ,
   boards_baseline_indexed_at TIMESTAMPTZ,
   boards_last_synced_at TIMESTAMPTZ,
@@ -783,7 +785,10 @@ CREATE TABLE IF NOT EXISTS public.competitor_profiles (
       'pinterest','anonymous','community_curator','uploaded','unknown','null','undefined'
     )
   ),
-  CONSTRAINT chk_cp_404_deleted_sync CHECK ((profile_status = 'removed_404' AND deleted_at IS NOT NULL) OR profile_status <> 'removed_404')
+  CONSTRAINT chk_cp_404_deleted_sync CHECK ((profile_status = 'removed_404' AND deleted_at IS NOT NULL) OR profile_status <> 'removed_404'),
+  CONSTRAINT chk_cp_no_mirror_meta CHECK (
+    NOT (metadata ?| ARRAY['last_pin_save_time', 'profile_status', 'is_personal_account', 'removed_at'])
+  )
 ) WITH (fillfactor = 80);
 
 CREATE INDEX IF NOT EXISTS idx_cp_trgm_username

@@ -53,6 +53,14 @@ import { executeUmpUpsertBatchSql } from '../src/modules/pins/repository-upsert-
 import { upsertMasterCatalogNonDestructiveTx } from '../src/modules/pins/catalog-hydration.mjs';
 import { finalizeHarvestPipeline } from '../src/modules/newborn/harvester-finalize.mjs';
 import { enqueueNewbornRun } from '../src/modules/newborn/run-queue.mjs';
+import { buildDefaultExtractionTargetsForDb } from '../src/modules/workspaces/settings-helpers.mjs';
+import { DEFAULT_PIN_GRAPH_RULES } from '../src/modules/workspaces/settings-stage1-helpers.mjs';
+import {
+  creatorIsPersonalSql,
+  creatorNotPersonalStatusSql,
+  creatorNotRemoved404StatusSql,
+  creatorAttributionFlagsSql
+} from '../src/modules/workspaces/entity-status-sql.mjs';
 import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
 
 function flattenFrag(frag) {
@@ -125,6 +133,10 @@ describe('109A. Wave 1 Dynamic Migrations, Consolidated 001 Schema & UTC/JIT Def
       'PRIMARY KEY (country, slug)',
       'CREATE TABLE IF NOT EXISTS public.workspace_linkless_rollup',
       'CONSTRAINT chk_cp_canon_username CHECK',
+      'CONSTRAINT chk_cp_no_mirror_meta CHECK',
+      'last_pin_at TIMESTAMPTZ NULL',
+      'last_discovery_run_at TIMESTAMPTZ NULL',
+      'last_watchlist_poll_at TIMESTAMPTZ NULL',
       'CONSTRAINT chk_ww_domain_rfc_ext CHECK',
       'CONSTRAINT chk_nr_completed_shards CHECK',
       'CREATE INDEX IF NOT EXISTS idx_ww_ws_active_type',
@@ -142,6 +154,40 @@ describe('109A. Wave 1 Dynamic Migrations, Consolidated 001 Schema & UTC/JIT Def
     for (const k of sqlKeys) {
       assert.equal(FORBIDDEN_UMP_METADATA_KEYS.includes(k), true, `Mirror key ${k} must be in FORBIDDEN_UMP_METADATA_KEYS`);
     }
+
+    const cpMirrorMatch = sql001.match(/CONSTRAINT chk_cp_no_mirror_meta CHECK\s*\(\s*NOT\s*\(\s*metadata\s*\?\|\s*ARRAY\[([\s\S]*?)\]/i);
+    assert.ok(cpMirrorMatch, '001_clean_schema.sql must define chk_cp_no_mirror_meta');
+    assert.deepEqual([...cpMirrorMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]), ['last_pin_save_time', 'profile_status', 'is_personal_account', 'removed_at']);
+    assert.equal(/CREATE\s+(?:UNIQUE\s+)?INDEX[^;]*\bcompetitor_profiles\b[^;]*\blast_pin_at\b/i.test(sql001), false, 'competitor_profiles.last_pin_at must have ZERO secondary index');
+    assert.equal(sql001.includes('newborn_settings'), false, 'workspace_settings.newborn_settings shadow column must be removed');
+    assert.equal(sql001.includes('chk_ws_settings_newborn_settings'), false);
+
+    const pgrMatch = sql001.match(/pin_graph_rules\s+JSONB\s+NOT\s+NULL\s+DEFAULT\s+'([^']+)'::jsonb/i);
+    assert.ok(pgrMatch, '001_clean_schema.sql must define pin_graph_rules JSONB default');
+    assert.deepEqual(JSON.parse(pgrMatch[1]), { ...DEFAULT_PIN_GRAPH_RULES, match_mode: 'all' });
+
+    const extMatch = sql001.match(/extraction_targets\s+JSONB\s+NOT\s+NULL\s+DEFAULT\s+'([^']+)'::jsonb/i);
+    assert.ok(extMatch, '001_clean_schema.sql must define extraction_targets JSONB default');
+    const extDefault = JSON.parse(extMatch[1]);
+    const expectedExt = buildDefaultExtractionTargetsForDb();
+    assert.deepEqual(extDefault.related_pins, { target_pins: 300 });
+    assert.equal('enabled' in extDefault.related_pins, false, 'Retired related_pins.enabled must be absent from SQL default');
+    for (const k of [
+      'default_capsule_mode', 'taxonomy_refresh_days', 'taxonomy_annotation_cooldown_days',
+      'taxonomy_unmapped_retry_days', 'taxonomy_daily_harvest_limit', 'taxonomy_interactive_sync_limit',
+      'taxonomy_min_annotation_pins', 'taxonomy_scope_include_related', 'empty_annotation_retry_enabled',
+      'empty_annotation_retry_days'
+    ]) {
+      assert.equal(extDefault[k], expectedExt[k], `extraction_targets SQL default mismatch for ${k}`);
+    }
+
+    const stSql = createMockSql(() => []);
+    await stSql`SELECT ${creatorIsPersonalSql(stSql, { cpAlias: 'cp', handleExpr: 'ump.creator_username' })}, ${creatorNotPersonalStatusSql(stSql, 'cp')}, ${creatorNotRemoved404StatusSql(stSql, 'cp')}, ${creatorAttributionFlagsSql(stSql, { workspaceId: 1, cpAlias: 'cp', usernameExpr: 'ump.creator_username' })}`;
+    const renderedStatusSql = stSql.calls[0].sql;
+    assert.match(renderedStatusSql, /cp\.profile_status/i);
+    assert.match(renderedStatusSql, /cp\.deleted_at/i);
+    assert.match(renderedStatusSql, /creator_non_business/i);
+    assert.equal(/cp\.metadata/i.test(renderedStatusSql), false, 'entity-status-sql must never inspect cp.metadata mirror keys');
   });
 });
 

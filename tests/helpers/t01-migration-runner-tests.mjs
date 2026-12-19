@@ -234,6 +234,15 @@ export async function runMigrationCliAndBaselineTests() {
   assert.ok(text.includes('chk_ump_no_self_root'), '001_clean_schema.sql must enforce chk_ump_no_self_root');
   assert.ok(text.includes('chk_cp_canon_username'), '001_clean_schema.sql must enforce chk_cp_canon_username');
   assert.ok(text.includes('chk_cp_valid_creator_handle'), '001_clean_schema.sql must enforce chk_cp_valid_creator_handle');
+  assert.ok(text.includes('chk_cp_no_mirror_meta'), '001_clean_schema.sql must enforce chk_cp_no_mirror_meta');
+  assert.ok(text.includes('last_pin_at TIMESTAMPTZ NULL'), '001_clean_schema.sql must define competitor_profiles.last_pin_at');
+  assert.ok(text.includes('last_discovery_run_at TIMESTAMPTZ NULL'), '001_clean_schema.sql must define workspace_settings.last_discovery_run_at');
+  assert.ok(text.includes('last_watchlist_poll_at TIMESTAMPTZ NULL'), '001_clean_schema.sql must define workspace_settings.last_watchlist_poll_at');
+  assert.equal(text.includes('newborn_settings'), false, '001_clean_schema.sql must remove retired workspace_settings.newborn_settings');
+  assert.ok(text.includes('"match_mode":"all"'), 'workspace_settings.pin_graph_rules SQL default must use match_mode=all');
+  assert.equal(text.includes('"match_mode":"any"'), false, 'workspace_settings.pin_graph_rules SQL default must not use match_mode=any');
+  assert.ok(text.includes('"related_pins":{"target_pins":300}'), 'workspace_settings.extraction_targets must omit retired related_pins.enabled');
+  assert.ok(text.includes('"default_capsule_mode":"smart_compound"') && text.includes('"empty_annotation_retry_days":7'), 'workspace_settings.extraction_targets SQL default must include unified taxonomy/capsule defaults');
   assert.equal(text.includes('age_days NUMERIC DEFAULT 180'), false, 'candidate_graph_nodes.age_days must not default to 180');
   assert.ok(text.includes('age_days NUMERIC,'), '001_clean_schema.sql must define nullable candidate_graph_nodes.age_days');
   assert.ok(text.includes('chk_ww_entity_key_norm'), '001_clean_schema.sql must enforce normalized workspace_watchlist.entity_key');

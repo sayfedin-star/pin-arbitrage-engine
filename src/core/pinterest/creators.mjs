@@ -12,13 +12,12 @@ import {
   getDefaultDispatcher,
   pinterestFetch
 } from './client.mjs';
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { decodeHtmlEntities, normalizeUtcTimestampIso } from '../../domain/normalizers.mjs';
 import { formatPin } from './pin-formatter.mjs';
 import { parseCleanMetric, sanitizeDestinationUrl, sanitizeHttpUrl } from './pin-metrics.mjs';
 import {
   fetchUserProfileUnauth,
-  fetchBoardDetailUnauth,
-  parseSsrIsoTimestamp
+  fetchBoardDetailUnauth
 } from './creators-ssr.mjs';
 import {
   fetchBoardSectionsResource,
@@ -129,7 +128,7 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
     const followingCount = parseCleanMetric(data.following_count ?? 0, 0, { preserveCeiling: true, cap: 0 });
     const pinCount = parseCleanMetric(data.pin_count ?? data.total_pins ?? 0, 0, { preserveCeiling: true, cap: 0 });
     const boardCount = parseCleanMetric(data.board_count ?? data.total_boards ?? 0, 0, { preserveCeiling: true, cap: 0 });
-    const lastPinSaveIso = parseSsrIsoTimestamp(data.last_pin_save_time) || (typeof data.last_pin_save_time === 'string' && data.last_pin_save_time.trim() ? data.last_pin_save_time.trim() : null);
+    const lastPinSaveIso = normalizeUtcTimestampIso(data.last_pin_save_time);
     const isPartner = data.is_partner !== undefined ? Boolean(data.is_partner) : undefined;
     const rawAccountType = typeof data.account_type === 'string' && data.account_type.trim() ? data.account_type.trim().toLowerCase() : null;
     const accountType = rawAccountType || (isPartner === true ? 'business' : (isPartner === false ? 'personal' : undefined));

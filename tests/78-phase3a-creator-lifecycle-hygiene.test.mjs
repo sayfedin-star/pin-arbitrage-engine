@@ -1,7 +1,7 @@
 /**
  * tests/78-phase3a-creator-lifecycle-hygiene.test.mjs
  *
- * Phase 3A WT-2 Creator Lifecycle Hygiene behavioral regression suite (< 460 LOC, 0 node:fs):
+ * Phase 3A WT-2 Creator Lifecycle Hygiene behavioral regression suite (< 490 LOC, 0 node:fs):
  * - 78.1 HTTP 404/410 recognition, `last_pin_save_time` / `account_type` extraction & classification
  * - 78.2 Pre-insertion Personal Account & dead-shell gate + 30d GL `trends_cache` + manual 422
  * - 78.3 Non-destructive `Removed · 404` tombstones, immutable `removed_at`, 200 OK self-healing & sweep exclusion
@@ -14,6 +14,8 @@ import assert from 'node:assert/strict';
 
 import { fetchUserResource } from '../src/core/pinterest/creators.mjs';
 import { fetchUserProfileUnauth } from '../src/core/pinterest/creators-ssr.mjs';
+import { normalizeUtcTimestampIso } from '../src/domain/normalizers.mjs';
+import { deriveDisplacedOrigin } from '../src/domain/dual-serp-origin.mjs';
 import { CREATOR_NON_BUSINESS_CACHE_KIND, buildCreatorProfileDueWhereSql, classifyFetchedCreatorProfile } from '../src/modules/fanout/creator-metrics-due-sql.mjs';
 import { extractExtraExtractionTargetKeys } from '../src/modules/workspaces/settings-stage1-helpers.mjs';
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../src/modules/workspaces/settings-store.mjs';
@@ -52,23 +54,19 @@ describe('78.1 HTTP 404/410 Recognition, last_pin_save_time & Classification', (
       const u = String(url || '');
       if (u.includes('gone_brand')) return new Response('Gone', { status: 410 });
       if (u.includes('missing_brand')) return new Response('Not Found', { status: 404 });
-      if (u.includes('UserResource')) {
-        return new Response(JSON.stringify({ resource_response: { status: 'success', data: { username: 'active_chef', full_name: 'Active Chef', is_partner: true, profile_reach: 245000, profile_views: 510000, follower_count: 14200, pin_count: 320, board_count: 14, website_url: 'https://activechef.example.com', domain_verified: true, last_pin_save_time: 'Tue, 01 Dec 2026 14:30:00 +0000' } } }), { status: 200, headers: { 'content-type': 'application/json' } });
-      }
-      const ssrHtml = `<script>${JSON.stringify({ initialReduxState: { users: { u1: { username: 'casual_pinner', full_name: 'Casual Pinner', is_partner: false, profile_reach: 0, profile_views: 0, follower_count: 38, pin_count: 112, board_count: 7, last_pin_save_time: '2026-11-28T09:15:00Z' } } } })}</script>`;
+      if (u.includes('bad_ts_brand')) return new Response(JSON.stringify({ resource_response: { status: 'success', data: { username: 'bad_ts_brand', full_name: 'Bad Ts', is_partner: true, profile_reach: 12000, profile_views: 25000, last_pin_save_time: 'not-a-timestamp' } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (u.includes('UserResource')) return new Response(JSON.stringify({ resource_response: { status: 'success', data: { username: 'active_chef', full_name: 'Active Chef', is_partner: true, profile_reach: 245000, profile_views: 510000, follower_count: 14200, pin_count: 320, board_count: 14, website_url: 'https://activechef.example.com', domain_verified: true, last_pin_save_time: 'Mon, 01 Dec 2025 14:30:00 +0000' } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      const ssrHtml = `<script>${JSON.stringify({ initialReduxState: { users: { u1: { username: 'casual_pinner', full_name: 'Casual Pinner', is_partner: false, profile_reach: 0, profile_views: 0, follower_count: 38, pin_count: 112, board_count: 7, last_pin_save_time: '2025-11-28T09:15:00Z' } } } })}</script>`;
       return new Response(ssrHtml, { status: 200, headers: { 'content-type': 'text/html' } });
     }, async () => {
       const res410 = await fetchUserResource('gone_brand', '', { circuitBreaker: null });
-      assert.deepEqual([res410.ok, res410.notFound, res410.httpStatus], [false, true, 410]);
-
       const res404 = await fetchUserProfileUnauth('missing_brand', { circuitBreaker: null });
-      assert.deepEqual([res404.ok, res404.notFound, res404.httpStatus], [false, true, 404]);
-
       const biz = await fetchUserResource('active_chef', '', { circuitBreaker: null });
-      assert.deepEqual([biz.ok, biz.httpStatus, biz.is_partner, biz.account_type, biz.has_business_reach_metrics, biz.last_pin_save_time], [true, 200, true, 'business', true, '2026-12-01T14:30:00.000Z']);
-
+      const badTs = await fetchUserResource('bad_ts_brand', '', { circuitBreaker: null });
       const personal = await fetchUserProfileUnauth('casual_pinner', { circuitBreaker: null });
-      assert.deepEqual([personal.ok, personal.account_type, personal.has_business_reach_metrics, personal.last_pin_save_time], [true, 'personal', false, '2026-11-28T09:15:00.000Z']);
+      assert.deepEqual([res410.ok, res410.notFound, res410.httpStatus, res404.ok, res404.notFound, res404.httpStatus], [false, true, 410, false, true, 404]);
+      assert.deepEqual([biz.ok, biz.httpStatus, biz.is_partner, biz.account_type, biz.has_business_reach_metrics, biz.last_pin_save_time, badTs.last_pin_save_time], [true, 200, true, 'business', true, '2025-12-01T14:30:00.000Z', null]);
+      assert.deepEqual([personal.ok, personal.account_type, personal.has_business_reach_metrics, personal.last_pin_save_time], [true, 'personal', false, '2025-11-28T09:15:00.000Z']);
 
       const cPersonal = classifyFetchedCreatorProfile(personal, 'casual_pinner');
       assert.deepEqual([cPersonal.classification, cPersonal.eligible, cPersonal.shouldCache30d, cPersonal.payload.is_personal_account, cPersonal.payload.total_pins], ['personal', false, true, true, 112]);
@@ -81,6 +79,24 @@ describe('78.1 HTTP 404/410 Recognition, last_pin_save_time & Classification', (
       const cBiz = classifyFetchedCreatorProfile(biz, 'active_chef');
       assert.deepEqual([cBiz.classification, cBiz.eligible], ['business', true]);
     });
+  });
+
+  it('validates normalizeUtcTimestampIso bounds/formats and deriveDisplacedOrigin without Auth/Guest bleed', () => {
+    const opts = { nowMs: Date.UTC(2025, 11, 15, 0, 0, 0), maxFutureMs: 86_400_000 };
+    for (const valid of ['2025-12-01T14:30:00Z', 'Mon, 01 Dec 2025 14:30:00 +0000', new Date('2025-12-01T14:30:00.000Z'), 1764599400, '1764599400', 1764599400000, '1764599400000']) {
+      assert.equal(normalizeUtcTimestampIso(valid, opts), '2025-12-01T14:30:00.000Z');
+    }
+    for (const bad of [true, false, null, undefined, '', '   ', {}, [], 'not-a-date', 'hello 2025', '2025-02-30T00:00:00Z', 123456789, '12345678901', '2007-12-31T23:59:59Z', '2025-12-17T00:00:01Z']) {
+      assert.equal(normalizeUtcTimestampIso(bad, opts), null, `Expected null for ${JSON.stringify(bad)}`);
+    }
+    assert.deepEqual([
+      deriveDisplacedOrigin({ is_displaced: true, last_known_rank: 3, last_known_guest_rank: 7, auth_last_seen_at: '2025-12-01T00:00:00Z', guest_last_seen_at: '2025-12-01T00:00:00Z' }),
+      deriveDisplacedOrigin({ is_displaced: true, last_known_rank: 4, last_known_guest_rank: null, auth_last_seen_at: '2025-12-01T00:00:00Z', guest_seen_count: 0 }),
+      deriveDisplacedOrigin({ is_displaced: true, last_known_rank: null, last_known_guest_rank: 6, guest_last_seen_at: '2025-12-01T00:00:00Z', guest_seen_count: 2 }),
+      deriveDisplacedOrigin({ vault_kind: 'unresolved', last_known_guest_rank: 5, serp_presence: 'guest_unresolved' }),
+      deriveDisplacedOrigin({ is_displaced: false, rank_position: 2, guest_rank_position: null, last_known_rank: 2 }),
+      deriveDisplacedOrigin({ is_displaced: true, rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: null, guest_seen_count: 0 })
+    ], ['dual', 'auth_only', 'guest_only', 'guest_only', null, null]);
   });
 });
 
@@ -178,7 +194,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
       if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) return [{ id: 70, username: 'vanished_brand', monthly_reach: 80000, profile_views: 150000, metadata: {} }];
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
         tombstoneCalls.push({ q, base: unwrapJsonb(vals[0]), firstSeen: unwrapJsonb(vals[1]), ids: vals[2] });
-        return [{ id: 70, username: 'vanished_brand', removed_at: '2026-12-13T08:00:00.000Z' }];
+        return [{ id: 70, username: 'vanished_brand', removed_at: '2025-12-13T08:00:00.000Z' }];
       }
       return [];
     });
@@ -187,8 +203,8 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     });
     assert.deepEqual([sync410.is_removed_404, sync410.http_status, sync410.deleted, sync410.pruned], [true, 410, false, false]);
     assert.equal(sync410Sql.calls.some((c) => /^\s*DELETE\b/i.test(c.sql)), false, '404/410 tombstone must execute ZERO deletes');
-    assert.deepEqual(tombstoneCalls[0].base, { profile_status: 'removed_404', http_status: 410 });
-    assert.match(tombstoneCalls[0].q, /COALESCE\(NULLIF\(BTRIM\(cp\.metadata->>'removed_at'\), ''\), ''\) <> ''/i);
+    assert.equal(tombstoneCalls[0].base.http_status, 410);
+    assert.match(tombstoneCalls[0].q, /deleted_at\s*=\s*COALESCE\(cp\.deleted_at,\s*NOW\(\)\)/i);
     assert.match(tombstoneCalls[0].q, /delta_reach_24h\s*=\s*0/i);
 
     // syncCompetitorPins tombstones on 404 activity pins without deleting
@@ -205,7 +221,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     const phase1aSql = createMockSql((q, vals) => {
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
         phase1aTombIds.push(...vals[2]);
-        return vals[2].map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T08:00:00.000Z' }));
+        return vals[2].map((id) => ({ id, username: `c_${id}`, removed_at: '2025-12-13T08:00:00.000Z' }));
       }
       return [];
     });
@@ -223,24 +239,25 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
 
     // Automatic 200 OK self-healing on a removed_404 creator
     let healedMetaPatch = null;
-    let healedProfileStatus = null;
+    let healedInsertSql = '';
     const healSql = createMockSql((q, vals) => {
       if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) {
-        return [{ id: 70, username: 'vanished_brand', profile_status: 'removed_404', monthly_reach: 80000, profile_views: 150000, total_pins: 200, total_boards: 8, metadata: { profile_status: 'removed_404', removed_at: '2026-12-10T00:00:00.000Z', http_status: 404 } }];
+        return [{ id: 70, username: 'vanished_brand', profile_status: 'removed_404', deleted_at: '2025-12-10T00:00:00.000Z', monthly_reach: 80000, profile_views: 150000, total_pins: 200, total_boards: 8, metadata: { http_status: 404 } }];
       }
       if (/INSERT INTO competitor_profiles/i.test(q) && /ON CONFLICT/i.test(q)) {
-        healedProfileStatus = 'active';
-        healedMetaPatch = unwrapJsonb(vals[19]);
-        return [{ id: 70, username: 'vanished_brand', profile_status: 'active', monthly_reach: 95000, profile_views: 175000, metadata: healedMetaPatch }];
+        healedInsertSql = q;
+        healedMetaPatch = vals.map(unwrapJsonb).find((v) => v && typeof v === 'object' && 'http_status' in v) || null;
+        return [{ id: 70, username: 'vanished_brand', profile_status: 'active', deleted_at: null, last_pin_at: '2025-12-13T07:00:00.000Z', monthly_reach: 95000, profile_views: 175000, metadata: healedMetaPatch }];
       }
       return [];
     });
     const healed = await syncCompetitorProfile(healSql, 'vanished_brand', '', {
       workspaceId: 1, skipBoardsMetadata: true,
-      fetchUserResource: async () => ({ ok: true, httpStatus: 200, account_type: 'business', is_partner: true, monthly_reach: 95000, profile_views: 175000, total_pins: 210, total_boards: 8, follower_count: 5000, last_pin_save_time: '2026-12-13T07:00:00.000Z' })
+      fetchUserResource: async () => ({ ok: true, httpStatus: 200, account_type: 'business', is_partner: true, monthly_reach: 95000, profile_views: 175000, total_pins: 210, total_boards: 8, follower_count: 5000, last_pin_save_time: '2025-12-13T07:00:00.000Z' })
     });
-    assert.deepEqual([healed.id, healed.profile_status, healedProfileStatus, healedMetaPatch.profile_status, healedMetaPatch.removed_at, healedMetaPatch.http_status, healedMetaPatch.last_pin_save_time], [70, 'active', 'active', 'active', null, 200, '2026-12-13T07:00:00.000Z']);
-    assert.equal(typeof healedMetaPatch.restored_at, 'string');
+    assert.deepEqual([healed.id, healed.profile_status, healed.deleted_at, healed.last_pin_at, healedMetaPatch?.http_status], [70, 'active', null, '2025-12-13T07:00:00.000Z', 200]);
+    assert.match(healedInsertSql, /profile_status\s*=\s*'active'[\s\S]*deleted_at\s*=\s*NULL/i);
+    assert.equal(typeof healedMetaPatch?.restored_at, 'string');
     assert.ok(healSql.calls.some((c) => /DELETE FROM trends_cache/i.test(c.sql)));
 
     // 20h due probes, 20-worker slices, and creator-fleet dispatch exclude removed_404 tombstones
@@ -434,10 +451,11 @@ describe('78.5 Creators Directory Completeness & creator-fast-refresh.mjs Retire
           },
           {
             id: 3, username: 'verified_kitchen', display_name: 'Verified Kitchen', website_url: 'https://verifiedkitchen.example.com',
-            metadata: { domain_verified: true, is_verified_merchant: false, profile_status: 'removed_404', removed_at: '2026-12-11T10:00:00.000Z' },
+            metadata: { domain_verified: true, is_verified_merchant: false },
             campaigns: [{ folder_id: 11, name: 'Recipes', tracking_mode: 'metrics_only', source: 'serp_auto' }],
             monthly_reach: 62000, delta_reach_24h: 0, profile_views: 110000, delta_views_24h: 0,
-            total_pins: 240, total_boards: 9, follower_count: 5100, profile_status: 'removed_404', is_watchlisted: false
+            total_pins: 240, total_boards: 9, follower_count: 5100, profile_status: 'removed_404',
+            deleted_at: '2025-12-11T10:00:00.000Z', last_pin_at: '2025-12-01T14:30:00.000Z', is_watchlisted: false
           }
         ];
       }
@@ -457,7 +475,7 @@ describe('78.5 Creators Directory Completeness & creator-fast-refresh.mjs Retire
     assert.deepEqual([unv.verified_domain, unv.bio_domain, unv.is_bio_domain_verified, unv.has_domain_dossier, unv.is_removed_404], [false, 'unverifiedblog.example.com', false, false, false]);
 
     const vk = rows.find((r) => r.username === 'verified_kitchen');
-    assert.deepEqual([vk.verified_domain, vk.primary_verified_domain, vk.is_bio_domain_verified, vk.has_domain_dossier, vk.is_removed_404, vk.removed_at], [true, 'verifiedkitchen.example.com', true, true, true, '2026-12-11T10:00:00.000Z']);
+    assert.deepEqual([vk.verified_domain, vk.primary_verified_domain, vk.is_bio_domain_verified, vk.has_domain_dossier, vk.is_removed_404, vk.removed_at, vk.last_pin_at], [true, 'verifiedkitchen.example.com', true, true, true, '2025-12-11T10:00:00.000Z', '2025-12-01T14:30:00.000Z']);
 
     assert.equal('fastRefreshCompetitorArchivedPins' in creatorIngestMod, false, 'creator-ingest must no longer export fastRefreshCompetitorArchivedPins');
   });

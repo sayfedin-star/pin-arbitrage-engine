@@ -4,6 +4,7 @@
  * Layer-0 pure leaf (zero internal imports) housing cross-domain normalizers:
  * - Single-pass HTML entity decoder (`decodeHtmlEntities`, `decodeDoubleEncodedAmpEntities`)
  * - 64-bit Pinterest Story Pin timestamp decoder (`STORY_PIN_EPOCH_MS`, `decodeStoryPinCreatedAt`)
+ * - Strict UTC timestamp normalizer (`normalizeUtcTimestampIso`)
  * - Canonical Pinterest creation method normalizer (`normalizeCanonicalCreationMethod`)
  * - Pinterest username & reserved path normalization (`normalizePinterestUsername`, `RESERVED_PINTEREST_PATHS`)
  * - Dead zero/one creator predicate (`isDeadZeroOrOneCreator`)
@@ -111,6 +112,91 @@ export function decodeStoryPinCreatedAt(rawStoryId) {
   } catch (_) {
     return null;
   }
+}
+
+const MIN_UTC_TIMESTAMP_MS = Date.UTC(2008, 0, 1);
+const DEFAULT_MAX_FUTURE_MS = 86_400_000;
+const PURE_NUMERIC_TS_RE = /^[+-]?\d+(?:\.\d+)?$/;
+const UNIX_EPOCH_10_RE = /^\d{10}$/;
+const UNIX_EPOCH_13_RE = /^\d{13}$/;
+const ISO_8601_TS_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|z|[+-]\d{2}:?\d{2}|[+-]\d{2})?)?$/;
+const RFC_2822_TS_RE = /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+)?(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?(?:\s+(GMT|UTC|UT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|[+-]\d{4}))?$/i;
+const RFC_MONTH_MAP = Object.freeze(Object.assign(Object.create(null), {
+  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11
+}));
+const RFC_TZ_OFFSET_MIN = Object.freeze(Object.assign(Object.create(null), {
+  gmt: 0, utc: 0, ut: 0, est: -300, edt: -240, cst: -360, cdt: -300, mst: -420, mdt: -360, pst: -480, pdt: -420
+}));
+
+function isValidUtcCalendar(year, month1, day, hour = 0, minute = 0, second = 0) {
+  if (month1 < 1 || month1 > 12 || day < 1 || day > 31) return false;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
+  const check = new Date(Date.UTC(year, month1 - 1, day));
+  return check.getUTCFullYear() === year && check.getUTCMonth() === month1 - 1 && check.getUTCDate() === day;
+}
+
+function parseTzOffsetMinutes(tz) {
+  if (!tz || tz === 'Z' || tz === 'z') return 0;
+  const named = RFC_TZ_OFFSET_MIN[tz.toLowerCase()];
+  if (named !== undefined) return named;
+  const sign = tz[0] === '-' ? -1 : 1;
+  const digits = tz.slice(1).replace(':', '');
+  const hh = Number(digits.slice(0, 2));
+  const mm = digits.length === 4 ? Number(digits.slice(2, 4)) : 0;
+  if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh > 23 || mm > 59) return null;
+  return sign * (hh * 60 + mm);
+}
+
+/**
+ * Strictly normalizes ISO-8601, RFC-2822, `Date`, and 10-digit (sec) / 13-digit (ms) Unix epochs
+ * into a canonical UTC ISO-8601 string, rejecting malformed, `< 2008-01-01`, or future (`> nowMs + maxFutureMs`) values.
+ */
+export function normalizeUtcTimestampIso(raw, { nowMs = Date.now(), maxFutureMs = DEFAULT_MAX_FUTURE_MS } = {}) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') return null;
+
+  let ms = NaN;
+  if (raw instanceof Date) {
+    ms = raw.getTime();
+  } else if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    if (raw >= 1e9 && raw < 1e10) ms = Math.trunc(raw * 1000);
+    else if (raw >= 1e12 && raw < 1e13) ms = Math.trunc(raw);
+    else return null;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (PURE_NUMERIC_TS_RE.test(trimmed)) {
+      if (UNIX_EPOCH_10_RE.test(trimmed)) ms = Number(trimmed) * 1000;
+      else if (UNIX_EPOCH_13_RE.test(trimmed)) ms = Number(trimmed);
+      else return null;
+    } else {
+      const iso = ISO_8601_TS_RE.exec(trimmed);
+      if (iso) {
+        const [y, mo, d] = [Number(iso[1]), Number(iso[2]), Number(iso[3])];
+        const [h, mi, s] = [iso[4] ? Number(iso[4]) : 0, iso[5] ? Number(iso[5]) : 0, iso[6] ? Number(iso[6]) : 0];
+        const frac = iso[7] ? Number(iso[7].slice(0, 3).padEnd(3, '0')) : 0;
+        const off = parseTzOffsetMinutes(iso[8]);
+        if (off === null || !isValidUtcCalendar(y, mo, d, h, mi, s)) return null;
+        ms = Date.UTC(y, mo - 1, d, h, mi, s, frac) - off * 60_000;
+      } else {
+        const rfc = RFC_2822_TS_RE.exec(trimmed);
+        if (!rfc) return null;
+        const [d, moIdx, y] = [Number(rfc[1]), RFC_MONTH_MAP[rfc[2].toLowerCase()], Number(rfc[3])];
+        const [h, mi, s] = [Number(rfc[4]), Number(rfc[5]), rfc[6] ? Number(rfc[6]) : 0];
+        const off = parseTzOffsetMinutes(rfc[7]);
+        if (off === null || !isValidUtcCalendar(y, moIdx + 1, d, h, mi, s)) return null;
+        ms = Date.UTC(y, moIdx, d, h, mi, s, 0) - off * 60_000;
+      }
+    }
+  } else {
+    return null;
+  }
+
+  const effNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const effMaxFuture = Number.isFinite(maxFutureMs) && maxFutureMs >= 0 ? maxFutureMs : DEFAULT_MAX_FUTURE_MS;
+  if (!Number.isFinite(ms) || ms < MIN_UTC_TIMESTAMP_MS || ms > effNow + effMaxFuture) return null;
+  return new Date(ms).toISOString();
 }
 
 /**

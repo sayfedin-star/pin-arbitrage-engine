@@ -18,18 +18,6 @@ function cleanHandleSqlExpr(colExpr) {
   return `NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(${colExpr}, ''), '@', ''))), '')`;
 }
 
-function profileMetaPersonalSqlExpr(cp) {
-  return `(COALESCE(jsonb_typeof(${cp}.metadata), '') = 'object' AND (
-    COALESCE(${cp}.metadata->>'account_classification', '') = 'personal'
-    OR COALESCE(${cp}.metadata->>'classification', '') = 'personal'
-    OR (CASE
-      WHEN jsonb_typeof(${cp}.metadata->'is_personal_account') = 'boolean'
-        THEN (${cp}.metadata->>'is_personal_account')::boolean
-      ELSE LOWER(COALESCE(${cp}.metadata->>'is_personal_account', '')) = 'true'
-    END) IS TRUE
-  ))`;
-}
-
 function trendsCachePersonalExistsSqlExpr(cleanHandleExpr) {
   return `EXISTS (
     SELECT 1 FROM trends_cache tc_np
@@ -52,11 +40,9 @@ function trendsCachePersonalExistsSqlExpr(cleanHandleExpr) {
 function resolveEffectiveProfileStatusExpr(cp, isPersonalHintSql = 'FALSE', cleanHandleExpr = null) {
   const cachePersonalPred = cleanHandleExpr ? trendsCachePersonalExistsSqlExpr(cleanHandleExpr) : 'FALSE';
   return `CASE
-    WHEN ${cp}.profile_status = 'removed_404'
-      OR (COALESCE(jsonb_typeof(${cp}.metadata), '') = 'object' AND COALESCE(${cp}.metadata->>'profile_status', '') IN ('removed_404', 'not_found', 'gone'))
+    WHEN ${cp}.profile_status = 'removed_404' OR ${cp}.deleted_at IS NOT NULL
       THEN 'removed_404'
     WHEN (${cp}.profile_status = 'personal') IS TRUE
-      OR ${profileMetaPersonalSqlExpr(cp)}
       OR (${isPersonalHintSql}) IS TRUE
       OR (${cachePersonalPred})
       THEN 'personal'
@@ -66,7 +52,7 @@ function resolveEffectiveProfileStatusExpr(cp, isPersonalHintSql = 'FALSE', clea
 
 /**
  * Contract 10 — Kernel 2 Unified SARGable Personal Creator Gate.
- * Evaluates TRUE iff `competitor_profiles.profile_status = 'personal'` (or personal metadata)
+ * Evaluates TRUE iff `competitor_profiles.profile_status = 'personal'`
  * OR a non-expired `trends_cache` (`creator_non_business` / `'GL'`) entry for bare `cleanHandle`
  * explicitly classifies the handle as `'personal'` (never misclassifying `dead_shell`/`not_found`).
  */
@@ -83,7 +69,7 @@ export function creatorIsPersonalSql(sql, { cpAlias = 'cp', handleExpr = null } 
   return buildSqlOrFrag(sql, (t, raw) => {
     const cacheExists = raw(trendsCachePersonalExistsSqlExpr(rawHandleExpr));
     if (cp) {
-      return t`((${raw(`${cp}.profile_status`)} = 'personal') IS TRUE OR ${raw(profileMetaPersonalSqlExpr(cp))} OR ${cacheExists})`;
+      return t`((${raw(`${cp}.profile_status`)} = 'personal') IS TRUE OR ${cacheExists})`;
     }
     return t`${cacheExists}`;
   });
@@ -114,21 +100,18 @@ export function creatorIsNonBusinessCachedSql(sql, { handleExpr = null } = {}) {
  */
 export function creatorNotPersonalStatusSql(sql, cpAlias = 'cp') {
   const a = assertSafeTableAlias(cpAlias);
-  return makeRawSqlFragment(
-    sql,
-    `(COALESCE(${a}.profile_status, 'active') <> 'personal' AND NOT ${profileMetaPersonalSqlExpr(a)})`
-  );
+  return makeRawSqlFragment(sql, `(COALESCE(${a}.profile_status, 'active') <> 'personal')`);
 }
 
 /**
  * Excludes `'removed_404'` creator tombstones using `competitor_profiles.profile_status`
- * (and `metadata.profile_status` parity).
+ * and `competitor_profiles.deleted_at`.
  */
 export function creatorNotRemoved404StatusSql(sql, cpAlias = 'cp') {
   const a = assertSafeTableAlias(cpAlias);
   return makeRawSqlFragment(
     sql,
-    `(COALESCE(${a}.profile_status, 'active') <> 'removed_404' AND COALESCE(${a}.metadata->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone'))`
+    `(COALESCE(${a}.profile_status, 'active') <> 'removed_404' AND ${a}.deleted_at IS NULL)`
   );
 }
 
