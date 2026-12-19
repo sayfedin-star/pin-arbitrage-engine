@@ -441,7 +441,7 @@ describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted 
     }
 
     failDossier = true;
-    await assert.rejects(() => getKeywordSERPComparison(serpSql, 55, null, { workspaceId: 1 }), { code: '42P01' });
+    await assert.rejects(() => getKeywordSERPComparison(serpSql, 55, null, { workspaceId: 1, forceRefresh: true }), { code: '42P01' });
 
     const kw = createKwRig().appInstance;
     kw.selectedKeywordDetails = {

@@ -51,7 +51,7 @@ export const WORKSPACES_LIST_200_SCHEMA = openObject({
 });
 
 const SHARED_PIN_GRAPH_RULE_PROPS = {
-  ...propsOf(BOOL, ['auto_trigger_enabled', 'linkless_only']),
+  linkless_only: BOOL,
   ...propsOf(INT, ['min_saves', 'min_repins', 'max_pin_age_days', 'max_pages', 'seed_dedup_days']),
   ...propsOf(STR, ['match_mode', 'engine_mode'])
 };

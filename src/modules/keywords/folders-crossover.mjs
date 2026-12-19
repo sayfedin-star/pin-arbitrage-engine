@@ -7,8 +7,10 @@ import {
   CROSSOVER_TTL_MS,
   crossoverCache,
   folderForceRefreshCooldown,
-  buildFolderCacheKey
+  buildFolderCacheKey,
+  registerWorkspaceCache
 } from '../../lib/cache-registry.mjs';
+import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
@@ -26,6 +28,21 @@ import {
   parseCrossoverQueryOptions,
   sliceFolderCrossoverResponse
 } from './folders-crossover-query.mjs';
+
+const crossoverViewCache = registerWorkspaceCache(
+  'crossoverViewCache',
+  new TtlSingleflightCache({ maxEntries: 250, maxBytes: 16 * 1024 * 1024, defaultTtlMs: CROSSOVER_TTL_MS }),
+  {
+    scope: 'folders',
+    epochScopes: ['folders', 'newborn', 'domains'],
+    scopeResolver: (key) => {
+      const m = /^ws:\d+:folder:(\d+)(?::|$)/.exec(String(key || ''));
+      return m ? ['folders_ws', 'newborn_ws', `folder_f_${m[1]}`, 'domains'] : ['folders', 'folders_ws', 'newborn', 'newborn_ws', 'domains'];
+    },
+    workspaceScoped: true,
+    folderScoped: true
+  }
+);
 
 /**
  * Server-Paginated Campaign Overview Intelligence Engine (v10, < 65 KiB wire lock).
@@ -64,7 +81,7 @@ export async function calculateFolderCrossover(sql, folderId, options = {}) {
   }
 
   if (!effectiveRefresh) {
-    const cachedView = crossoverCache.get(viewKey);
+    const cachedView = crossoverViewCache.get(viewKey);
     if (cachedView && cachedView._crossover_schema_v === CROSSOVER_SCHEMA_VERSION) {
       return cooldownServed ? { ...cachedView, cooldown_cached: true } : cachedView;
     }
@@ -72,7 +89,7 @@ export async function calculateFolderCrossover(sql, folderId, options = {}) {
     if (cachedBase && cachedBase._crossover_schema_v === CROSSOVER_SCHEMA_VERSION) {
       const sliced = sliceFolderCrossoverResponse(cachedBase, queryOpts);
       if (cachedBase.degraded !== true) {
-        crossoverCache.set(viewKey, sliced, CROSSOVER_TTL_MS);
+        crossoverViewCache.set(viewKey, sliced, { ttlMs: CROSSOVER_TTL_MS });
       }
       return cooldownServed ? { ...sliced, cooldown_cached: true } : sliced;
     }
@@ -102,7 +119,7 @@ export async function calculateFolderCrossover(sql, folderId, options = {}) {
 
   const sliced = sliceFolderCrossoverResponse(baseSnapshot, queryOpts);
   if (baseSnapshot && baseSnapshot.degraded !== true) {
-    crossoverCache.set(viewKey, sliced, CROSSOVER_TTL_MS);
+    crossoverViewCache.set(viewKey, sliced, { ttlMs: CROSSOVER_TTL_MS });
   }
   return cooldownServed ? { ...sliced, cooldown_cached: true } : sliced;
 }
@@ -237,19 +254,19 @@ async function _executeFolderCrossover(sql, fid, wid) {
     };
   }
 
-  // 2. Query aggregated pins and anchored post-anchor metrics in parallel
+  // 2. Execute 5-surface union ONCE in queryAggregatedFolderPins, then reuse resolved pins for window metrics
   let repinWindowDegraded = false;
-  let [pinRows, repinWindowRows] = await Promise.all([
-    queryAggregatedFolderPins(sql, fid, wid, { includeRelated: true }),
-    queryAnchoredPinWindowMetrics(sql, fid, wid, { includeRelated: true }).catch((err) => {
-      if (isPgProgrammingError(err)) throw err;
-      repinWindowDegraded = true;
-      console.warn(`[calculateFolderCrossover] Anchored window metrics warning for folder ${fid}:`, err?.message || err);
-      return [];
-    })
-  ]);
-
+  let pinRows = await queryAggregatedFolderPins(sql, fid, wid, { includeRelated: true });
   if (!pinRows) pinRows = [];
+  let repinWindowRows = pinRows.length > 0
+    ? await queryAnchoredPinWindowMetrics(sql, fid, wid, { includeRelated: true, precomputedPins: pinRows }).catch((err) => {
+        if (isPgProgrammingError(err)) throw err;
+        repinWindowDegraded = true;
+        console.warn(`[calculateFolderCrossover] Anchored window metrics warning for folder ${fid}:`, err?.message || err);
+        return [];
+      })
+    : [];
+
   if (!repinWindowRows) repinWindowRows = [];
 
   const matrix = await buildFolderCrossoverMatrix({

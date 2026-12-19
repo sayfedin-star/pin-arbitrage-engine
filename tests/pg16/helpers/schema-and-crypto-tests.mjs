@@ -51,8 +51,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   );
   assert.deepEqual(
     inventory.trg_names || [],
-    ['trg_fpd_normalize_domain', 'trg_tk_sync_canonical_keyword', 'trg_ump_sync_clean_domain'],
-    'Expected strictly the 3 canonical public triggers'
+    ['trg_fpd_normalize_domain', 'trg_tk_sync_canonical_keyword', 'trg_ump_sync_clean_domain_ins', 'trg_ump_sync_clean_domain_upd'],
+    'Expected strictly the 4 canonical public triggers'
   );
 
   const [dropped] = await sql`
@@ -92,7 +92,12 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.trends_cache') AS tc,
       to_regclass('public.pinterest_interest_taxonomy') AS pit,
       to_regclass('public.workspace_linkless_rollup') AS wlr,
-      to_regclass('public.idx_ww_ws_active_type') AS idx_ww_active,
+      to_regclass('public.idx_ww_ws_active_type') AS dropped_idx_ww_active,
+      to_regclass('public.idx_wctp_ws_comp_active') AS dropped_idx_wctp_comp_active,
+      to_regclass('public.idx_cp_trgm_display_name') AS idx_cp_trgm_dn,
+      to_regclass('public.idx_cp_verified_website_domain') AS idx_cp_verified_dom,
+      to_regclass('public.idx_wnp_ws_unfoldered') AS idx_wnp_unfoldered,
+      to_regclass('public.idx_cb_board_id') AS idx_cb_board,
       to_regclass('public.idx_ww_entity_type_key') AS idx_ww_type_key,
       to_regclass('public.idx_pit_unmapped_expires') AS idx_pit_unmapped,
       to_regclass('public.idx_wnp_ws_folder_stage') AS idx_wnp_fs,
@@ -124,7 +129,12 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.ok(created.tc, 'trends_cache must exist');
   assert.ok(created.pit, 'pinterest_interest_taxonomy must exist');
   assert.ok(created.wlr, 'workspace_linkless_rollup must exist');
-  assert.ok(created.idx_ww_active, 'idx_ww_ws_active_type must exist');
+  assert.equal(created.dropped_idx_ww_active, null, 'redundant idx_ww_ws_active_type must be dropped');
+  assert.equal(created.dropped_idx_wctp_comp_active, null, 'redundant idx_wctp_ws_comp_active must be dropped');
+  assert.ok(created.idx_cp_trgm_dn, 'idx_cp_trgm_display_name must exist');
+  assert.ok(created.idx_cp_verified_dom, 'idx_cp_verified_website_domain must exist');
+  assert.ok(created.idx_wnp_unfoldered, 'idx_wnp_ws_unfoldered must exist');
+  assert.ok(created.idx_cb_board, 'idx_cb_board_id must exist');
   assert.ok(created.idx_ww_type_key, 'idx_ww_entity_type_key must exist');
   assert.ok(created.idx_pit_unmapped, 'idx_pit_unmapped_expires must exist');
   assert.ok(created.idx_wnp_fs, 'idx_wnp_ws_folder_stage must exist');
@@ -159,7 +169,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
         OR (table_name = 'pins_daily_metrics' AND column_name = 'snapshot_date')
         OR (table_name = 'competitor_board_pins' AND column_name IN ('board_slug', 'position'))
         OR (table_name = 'candidate_graph_nodes' AND column_name IN ('metadata', 'is_recgpt_candidate', 'visual_entropy_score', 'ingestion_method'))
-        OR (table_name = 'keyword_folder_items' AND column_name IN ('metadata', 'category'))
+        OR (table_name = 'keyword_folder_items' AND column_name IN ('metadata', 'category', 'newborn_cadence_override_days'))
         OR (table_name = 'domain_intelligence_rollup' AND column_name = 'updated_at')
         OR (table_name = 'cluster_arbitrage_metrics' AND column_name = 'utility_snapshot')
         OR (table_name = 'campaign_pin_graph_seeds' AND column_name IN ('label', 'is_competitor'))
@@ -242,8 +252,13 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(Number(ws1Settings?.pin_graph_rules?.min_repins), 1500);
   assert.equal(Number(ws1Settings?.pin_graph_rules?.seed_dedup_days), 14);
   assert.equal(ws1Settings?.pin_graph_rules?.engine_mode, 'seo_pure');
+  assert.equal('auto_trigger_enabled' in (ws1Settings?.pin_graph_rules || {}), false);
 
-  // CHECK constraint rejects invalid watchlist_sweep_interval_days
+  // CHECK constraint rejects retired 'auto' execution_mode and invalid watchlist_sweep_interval_days
+  await assert.rejects(
+    () => sql`UPDATE public.workspace_settings SET execution_mode = 'auto' WHERE workspace_id = 1;`,
+    (err) => String(err?.code || '') === '23514'
+  );
   await assert.rejects(
     () => sql`
       UPDATE public.workspace_settings

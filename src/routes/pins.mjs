@@ -11,7 +11,8 @@
  */
 
 import { tombstoneMasterPins } from '../modules/pins/tombstone.mjs';
-import { fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
+import { buildPinDossierCacheKey, fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
+import { pinDossierCache } from '../lib/cache-registry.mjs';
 import { syncPinAcrossAllFourPillars } from '../modules/pins/four-pillar-sync.mjs';
 import { resolvePinterestShortlink } from '../core/pinterest/index.mjs';
 import { sanitizeHttpUrl } from '../domain/wire-sanitizer.mjs';
@@ -233,6 +234,26 @@ export async function pinsRoutesPlugin(app) {
       }, 400);
     }
 
+    const bypassCache = searchParams?.get('refresh') === 'true' || searchParams?.get('force') === 'true';
+    if (!bypassCache && sql) {
+      const warmKey = buildPinDossierCacheKey(effectiveWid, pinId, { focusedKeywordId, range: rawRange, sql });
+      const cachedDossier = pinDossierCache.get(warmKey);
+      if (cachedDossier && cachedDossier.success === true && cachedDossier.pin_id) {
+        if (focusedKeywordId !== null) {
+          try {
+            await assertKeywordInWorkspace(sql, focusedKeywordId, effectiveWid);
+          } catch (kwErr) {
+            if (kwErr?.status === 404 || kwErr?.status === 400) {
+              pinDossierCache.delete(warmKey);
+              return jsonResponse({ success: false, error: kwErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(kwErr.message) }, kwErr.status);
+            }
+            return jsonResponse({ success: false, error: 'DB_UNAVAILABLE', message: 'Pin database is temporarily unavailable. Please retry.' }, 503);
+          }
+        }
+        return jsonResponse(cachedDossier, 200, 15);
+      }
+    }
+
     let pinVisibility;
     try {
       const checks = [assertPinVisibleWithAnchor(sql, pinId, effectiveWid)];
@@ -246,7 +267,6 @@ export async function pinsRoutesPlugin(app) {
     }
 
     try {
-      const bypassCache = searchParams?.get('refresh') === 'true' || searchParams?.get('force') === 'true';
       const dossier = await fetchUniversalPinDossier({
         sql, pinId, workspaceId: effectiveWid,
         wsAnchorDateOverride: pinVisibility?.anchorDate,

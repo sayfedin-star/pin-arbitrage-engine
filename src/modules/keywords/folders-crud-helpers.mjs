@@ -46,12 +46,6 @@ export function sanitizeFolderPinGraphRules(raw) {
   if (Object.keys(raw).length === 0) return {};
 
   const out = {};
-  if (raw.auto_trigger_enabled !== undefined) {
-    if (typeof raw.auto_trigger_enabled !== 'boolean') {
-      throw createHttpError(400, 'pin_graph_rules.auto_trigger_enabled must be a boolean.');
-    }
-    out.auto_trigger_enabled = raw.auto_trigger_enabled;
-  }
   if (raw.linkless_only !== undefined) {
     if (typeof raw.linkless_only !== 'boolean') {
       throw createHttpError(400, 'pin_graph_rules.linkless_only must be a boolean.');

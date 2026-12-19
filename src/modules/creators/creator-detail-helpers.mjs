@@ -11,9 +11,9 @@ import { parseJsonObject } from '../../utils.mjs';
 import {
   PINTEREST_CEILING_VALUE,
   isPinterestClampSentinel,
-  sanitizeStoredCeilingDelta,
-  sanitizeDestinationUrl
+  sanitizeStoredCeilingDelta
 } from '../../core/pinterest/pin-metrics.mjs';
+import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { assertSafeSqlColumn } from '../../lib/sql-guards.mjs';
 import {

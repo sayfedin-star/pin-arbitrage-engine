@@ -81,7 +81,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
       });
       const payload = await getCachedOrFetch(
         cacheKey,
-        () => getNewbornOverview(sql, env, { workspaceId, folderId }),
+        () => getNewbornOverview(sql, env, { workspaceId, folderId, skipOwnershipCheck: true }),
         10_000,
         30_000,
         { forceRefresh }
@@ -101,6 +101,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
       const { limit, offset } = parseCampaignRoomPagination(searchParams, { defaultLimit: 10, maxLimit: 50 });
       const filters = {
         workspace_id: workspaceId,
+        skip_ownership_check: true,
         run_id: searchParams.get('run_id') || null,
         folder_id: searchParams.get('folder_id') || null,
         stage: searchParams.get('stage') || null,
@@ -122,15 +123,25 @@ export async function newbornCandidatesRoutesPlugin(app) {
         limit,
         offset
       };
-      const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:candidates`, searchParams);
-      const bypassCache = Boolean(
-        filters.run_id || filters.folder_id || filters.annotation ||
-        (filters.link_filter && filters.link_filter !== 'all') || filters.linkless_only
+      const forceRefresh = hasForceRefreshQuery(request);
+      const cacheParams = {};
+      for (const [k, v] of searchParams.entries()) {
+        if (k === 'refresh' || k === '_') continue;
+        cacheParams[k] = v;
+      }
+      cacheParams.sql_tag = getSqlInstanceTag(sql);
+      const cachePrefix = filters.folder_id
+        ? `ws:${workspaceId}:newborn:candidates:folder:${filters.folder_id}`
+        : `ws:${workspaceId}:newborn:candidates`;
+      const cacheKey = buildCanonicalCacheKey(cachePrefix, cacheParams);
+      const data = await getCachedOrFetch(
+        cacheKey,
+        () => listNewbornCandidates(sql, filters),
+        10_000,
+        30_000,
+        { forceRefresh }
       );
-      const data = bypassCache
-        ? await listNewbornCandidates(sql, filters)
-        : await getCachedOrFetch(cacheKey, () => listNewbornCandidates(sql, filters), 10_000);
-      return jsonResponse(enforceCandidatesWireBudget({ success: true, ...data }), 200, 10);
+      return jsonResponse(enforceCandidatesWireBudget({ success: true, ...data }), 200, forceRefresh ? 0 : 10);
     } catch (err) {
       return await handleRouteContractError(err, { env, reply, cacheSeconds: -1 });
     }

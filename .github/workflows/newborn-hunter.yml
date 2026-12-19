@@ -78,21 +78,10 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v5
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-
-      - name: 2b. Restore cached node_modules
-        id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
-      - name: 3. Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
 
       - name: 3b. Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge
@@ -155,21 +144,10 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v5
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-
-      - name: 2b. Restore cached node_modules
-        id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
-      - name: 3. Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
 
       - name: 3b. Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge
@@ -247,23 +225,11 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: 2. Setup Node.js 22 runtime
+      - name: 2. Setup Node.js 22 & restore dependencies
         if: needs.dispatch.outputs.task_count != '0'
-        uses: actions/setup-node@v5
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-
-      - name: 2b. Restore cached node_modules
-        if: needs.dispatch.outputs.task_count != '0'
-        id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
-      - name: 3. Install dependencies & verify postgres patch
-        if: needs.dispatch.outputs.task_count != '0' && steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
 
       - name: 3b. Setup Database Bridge
         if: needs.dispatch.outputs.task_count != '0'
@@ -292,47 +258,16 @@ jobs:
 
       - name: 5. Notify Origin Server Post-Crawl Fan-Out
         if: always() && !cancelled()
-        env:
-          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
-          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-          WORKSPACE_ID: ${{ needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
-          FOLDER_ID: ${{ needs.dispatch.outputs.folder_id || '' }}
-          NEWBORN_RUN_ID: ${{ needs.dispatch.outputs.run_id || inputs.run_id || '' }}
-        run: |
-          if [ -z "$API_SECRET_KEY" ]; then
-            echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS post-crawl fan-out."
-            exit 0
-          fi
-          PAYLOAD=$(jq -nc \
-            --arg ws "$WORKSPACE_ID" \
-            --arg fid "$FOLDER_ID" \
-            --arg rid "$NEWBORN_RUN_ID" \
-            --arg src "newborn_hunter" \
-            '{source: $src, scopes: ["newborn", "pulse", "folders", "domains", "creators", "keywords", "search", "pins"]}
-             + (if ($ws | test("^[1-9][0-9]*$")) then {workspace_id: ($ws | tonumber)} else {} end)
-             + (if ($fid | test("^[1-9][0-9]*$")) then {folder_id: ($fid | tonumber)} else {} end)
-             + (if ($rid | test("^[1-9][0-9]*$")) then {run_id: ($rid | tonumber)} else {} end)')
-          HTTP_CODE="000"
-          for attempt in 1 2 3; do
-            HTTP_CODE=$(curl -s -o /tmp/post-crawl-fanout.out -w "%{http_code}" --max-time 25 \
-              -X POST "${APP_PUBLIC_URL}/api/cache/post-crawl-fanout" \
-              -H "x-api-key: $API_SECRET_KEY" \
-              -H "Content-Type: application/json" \
-              -d "$PAYLOAD" || true)
-            HTTP_CODE="${HTTP_CODE:-000}"
-            echo "Attempt ${attempt}/3: VPS post-crawl fan-out (${APP_PUBLIC_URL}/api/cache/post-crawl-fanout) returned HTTP ${HTTP_CODE}."
-            case "$HTTP_CODE" in
-              000|502|503|504)
-                if [ "$attempt" -lt 3 ]; then
-                  sleep $((attempt * 5))
-                  continue
-                fi
-                ;;
-              *)
-                break
-                ;;
-            esac
-          done
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "⚠️ Non-2xx response from post-crawl fan-out (non-fatal): $(head -c 200 /tmp/post-crawl-fanout.out 2>/dev/null || true)"
-          fi
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/cache/post-crawl-fanout'
+          source: 'newborn_hunter'
+          scopes: '["newborn", "pulse", "folders", "domains", "creators", "keywords", "search", "pins"]'
+          workspace-id: ${{ needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
+          folder-id: ${{ needs.dispatch.outputs.folder_id || '' }}
+          run-id: ${{ needs.dispatch.outputs.run_id || inputs.run_id || '' }}
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'VPS post-crawl fan-out'

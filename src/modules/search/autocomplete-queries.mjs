@@ -20,6 +20,14 @@ import {
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
 
+function computeDigitPrefixUpperBound(digits) {
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    const code = digits.charCodeAt(i);
+    if (code >= 48 && code < 57) return digits.slice(0, i) + String.fromCharCode(code + 1);
+  }
+  return null;
+}
+
 export async function queryAutocompleteKeywords(sql, { wid, norm, lim }) {
   return await sql`
     WITH matched_kw AS (
@@ -68,8 +76,8 @@ export async function queryAutocompleteCreators(sql, { wid, norm, lim }) {
     SELECT cp.id, cp.username, cp.display_name, cp.avatar_url, cp.monthly_reach, cp.follower_count, cp.total_pins
     FROM competitor_profiles cp
     WHERE (
-        cp.username LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
-        OR LOWER(COALESCE(cp.display_name, '')) LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
+        cp.username::text LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
+        OR (cp.display_name IS NOT NULL AND cp.display_name <> '' AND LOWER(cp.display_name) LIKE ${norm.creatorMatchPattern} ESCAPE '\\')
       )
       AND ${creatorNotRemoved404StatusSql(sql, 'cp')}
       AND NOT (${creatorIsPersonalSql(sql, { cpAlias: 'cp', handleExpr: 'cp.username' })})
@@ -258,6 +266,10 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
 
 export async function queryAutocompletePins(sql, { wid, norm, lim }) {
   const isNumericQuery = /^\d+$/.test(String(norm.raw || ''));
+  const numericUpper = isNumericQuery ? computeDigitPrefixUpperBound(String(norm.raw)) : null;
+  const numericPinBoundsSql = numericUpper !== null
+    ? sql`ump.pin_id >= ${norm.raw} AND ump.pin_id < ${numericUpper}`
+    : sql`ump.pin_id >= ${norm.raw}`;
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
     pinIdsCteName: 'paged_pins',
@@ -299,7 +311,7 @@ export async function queryAutocompletePins(sql, { wid, norm, lim }) {
       WHERE ${isNumericQuery} = TRUE
         AND (
           ump.pin_id = ${norm.raw}
-          OR ump.pin_id LIKE ${norm.prefixPattern} ESCAPE '\\'
+          OR (${numericPinBoundsSql})
         )
     ),
     active_kw AS MATERIALIZED (

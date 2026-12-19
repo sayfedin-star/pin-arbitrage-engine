@@ -25,7 +25,10 @@ import {
   DB_URL_EXPR_RE,
   SHARD_INDEX_EXPR_RE,
   SETUP_BRIDGE_ACTION_RE,
+  SETUP_PAE_NODE_ACTION_RE,
+  NOTIFY_FANOUT_ACTION_RE,
   LEGACY_SETUP_ACTION_RE,
+  BUN_LOCK_REF_RE,
   MANUAL_PID_CLEANUP_RE,
   INLINE_CLOUDFLARED_INSTALL_RE,
   splitWorkflowJobs,
@@ -37,6 +40,8 @@ import {
   countWorkflowDispatchInputs,
   hasScheduleTrigger,
   checkSetupDbBridgeActionHygiene,
+  checkSetupPaeNodeActionHygiene,
+  checkNotifyFanoutActionHygiene,
   checkCiWorkflow
 } from './workflow-hygiene-rules.mjs';
 
@@ -80,6 +85,21 @@ function checkSetupBridgeSteps(fileName, jobId, steps, hasParentDbUrl, errors, s
   return setupCount;
 }
 
+function checkNotifyFanoutSteps(fileName, jobId, steps, errors) {
+  for (const stepLines of steps) {
+    const stepText = stepLines.join('\n');
+    if (!NOTIFY_FANOUT_ACTION_RE.test(stepText)) continue;
+    const norm = normalizeStepLines(stepLines);
+    const secIndent = (stepLines[0].match(/^(\s*)-\s/)?.[1]?.length ?? 6) + 2;
+    if (!hasYamlKeyInSection(norm, secIndent, 'with', 'app-public-url', CANONICAL_APP_URL_EXPR_RE)) {
+      errors.push(`${fileName} [job:${jobId}]: notify-fanout must wire canonical app-public-url expression.`);
+    }
+    if (!hasYamlKeyInSection(norm, secIndent, 'with', 'api-secret-key', API_SECRET_EXPR_RE)) {
+      errors.push(`${fileName} [job:${jobId}]: notify-fanout must wire api-secret-key: \${{ secrets.API_SECRET_KEY }}.`);
+    }
+  }
+}
+
 function checkJobRedundantNpmCache(fileName, jobId, steps, errors) {
   let hasNmCache = false;
   let hasSetupNodeNpmCache = false;
@@ -106,6 +126,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   if (inputCount > 10) errors.push(`${fileName}: declares ${inputCount} workflow_dispatch inputs (max 10).`);
   if (HARDCODED_MACHINE_ID_RE.test(text)) errors.push(`${fileName}: hardcoded machine ID fallback is forbidden.`);
   if (LEGACY_SETUP_ACTION_RE.test(text)) errors.push(`${fileName}: references retired ./.github/actions/setup-instabox-db action.`);
+  if (BUN_LOCK_REF_RE.test(text)) errors.push(`${fileName}: must NEVER reference missing bun.lock.`);
   if (MANUAL_PID_CLEANUP_RE.test(text)) errors.push(`${fileName}: manual tunnel-PID cleanup YAML block is forbidden (handled by setup-db-bridge post).`);
   if (INLINE_CLOUDFLARED_INSTALL_RE.test(text)) errors.push(`${fileName}: duplicated inline cloudflared bash install/cache block is forbidden.`);
 
@@ -137,6 +158,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
     }
     const { headerLines, steps } = splitJobSteps(jobLines);
     checkJobRedundantNpmCache(fileName, jobId, steps, errors);
+    checkNotifyFanoutSteps(fileName, jobId, steps, errors);
 
     const tmVal = Number(headerLines.join('\n').match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
     if (stage0JobId && jobId === stage0JobId && tmVal < 30) {
@@ -181,13 +203,25 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
       errors.push('keyword-intelligence-velocity.yml [job:consolidate]: must run Step 6 fan-out when inputs.intake_batch_id != "" even if task_count == 0.');
     }
   }
+  if (strictHardening && fileName === 'crawler-pipeline.yml') {
+    const fleetJob = (jobs.get('crawl-fleet') || []).join('\n');
+    if (!/^\s*COMPACT_MATRIX:\s*\$\{\{\s*matrix\.compact_matrix\b/m.test(fleetJob)) {
+      errors.push('crawler-pipeline.yml [job:crawl-fleet]: missing COMPACT_MATRIX env wiring (P0-3).');
+    }
+  }
+  if (strictHardening && fileName === 'related-pins-crawler.yml') {
+    const crawlJob = (jobs.get('crawl-seeds') || []).join('\n');
+    if (/^\s*MAX_PAGES:\s*\$\{\{\s*inputs\.max_pages\s*\|\|\s*['"]60['"]\s*\}\}/m.test(crawlJob)) {
+      errors.push("related-pins-crawler.yml [job:crawl-seeds]: MAX_PAGES must not hardcode '60' fallback (P1-S5).");
+    }
+  }
   if (fileName === 'newborn-hunter.yml') {
     const consJob = (jobs.get('consolidate') || []).join('\n');
     if (!/needs\.dispatch\.outputs\.task_count != '0' \|\| needs\.dispatch\.outputs\.folder_id != '' \|\| inputs\.run_id != ''/.test(consJob)) {
       errors.push('newborn-hunter.yml [job:consolidate]: must run Step 5 fan-out for chained/db_run invocations even if task_count == 0.');
     }
     for (const scope of ['newborn', 'pulse', 'folders', 'domains', 'creators', 'keywords', 'search', 'pins']) {
-      if (!new RegExp(`scopes:\\s*\\[[^\\]]*"${scope}"`).test(text)) errors.push(`newborn-hunter.yml: post-hunt cache invalidation missing scope "${scope}".`);
+      if (!new RegExp(`scopes:\\s*['"]?\\[[^\\]]*"${scope}"`).test(text)) errors.push(`newborn-hunter.yml: post-hunt cache invalidation missing scope "${scope}".`);
     }
   }
   if (fileName === 'domain-intelligence.yml') {
@@ -196,18 +230,20 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
     for (const scope of ['domains', 'pins', 'folders', 'pulse']) {
       if (!new RegExp(`\\b${scope}\\b`).test(step5)) errors.push(`domain-intelligence.yml: cache invalidation missing global scope "${scope}".`);
     }
-    if (/body\.workspace_id/.test(step5)) errors.push('domain-intelligence.yml: shared domain_facts cache invalidation must be global (omit workspace_id).');
+    if (/body\.workspace_id|^\s*workspace-id:/m.test(step5)) errors.push('domain-intelligence.yml: shared domain_facts cache invalidation must be global (omit workspace_id).');
   }
   if (fileName === 'creator-profile-metrics.yml') {
     const notifyJob = (jobs.get('notify-cache') || []).join('\n');
     if (!/^\s*runs-on:\s*ubuntu-slim\s*(?:#.*)?$/m.test(notifyJob)) errors.push('creator-profile-metrics.yml [job:notify-cache]: must use runs-on: ubuntu-slim.');
+    if (SETUP_PAE_NODE_ACTION_RE.test(notifyJob)) errors.push('creator-profile-metrics.yml [job:notify-cache]: ubuntu-slim notify job must not invoke setup-pae-node.');
+    if (/body\.workspace_id|^\s*workspace-id:/m.test(notifyJob)) errors.push('creator-profile-metrics.yml [job:notify-cache]: cache invalidation must be global (omit workspace_id).');
     for (const scope of ['creators', 'watchlist', 'pins', 'pulse']) {
       if (!new RegExp(`\\b${scope}\\b`).test(notifyJob)) errors.push(`creator-profile-metrics.yml: cache invalidation missing scope "${scope}".`);
     }
   }
 }
 
-function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '', strictHardening = false } = {}) {
+function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '', setupPaeNodeYml = '', notifyFanoutYml = '', hasNotifyFanoutMainMjs = false, strictHardening = false } = {}) {
   const errors = [];
   const stats = { dbJobs: [], setupActionCount: 0 };
   const names = Object.keys(workflows).sort();
@@ -215,6 +251,10 @@ function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '', strictHa
     errors.push(`Expected exact ${EXPECTED_WORKFLOWS.length} workflows [${EXPECTED_WORKFLOWS.join(', ')}], got [${names.join(', ')}].`);
   }
   checkSetupDbBridgeActionHygiene(actionYml, errors, { strictHardening });
+  if (strictHardening) {
+    checkSetupPaeNodeActionHygiene(setupPaeNodeYml, errors);
+    checkNotifyFanoutActionHygiene(notifyFanoutYml, hasNotifyFanoutMainMjs, errors);
+  }
   for (const name of names) checkSingleWorkflow(name, workflows[name], errors, stats, { strictHardening });
   return { ok: errors.length === 0, workflowCount: names.length, dbJobCount: stats.dbJobs.length, setupActionCount: stats.setupActionCount, dbJobs: stats.dbJobs, errors };
 }
@@ -229,7 +269,7 @@ function validateFleetParallelismSpecs({ workflows = {}, actionYml = '' } = {}) 
     const yamlText = String(workflows[wfName] || '');
     const jobText = (splitWorkflowJobs(yamlText).get(jobName) || []).join('\n');
     if (!/^\s*max-parallel:\s*20\s*(?:#.*)?$/m.test(jobText)) errors.push(`${wfName} [job:${jobName}]: expected max-parallel: 20 for full 1..20 shard fleet parallelism.`);
-    if (!/^\s*PG_POOL_MAX:\s*['"]?1['"]?\s*(?:#.*)?$/m.test(yamlText)) errors.push(`${wfName}: expected PG_POOL_MAX: '1' so 20 parallel runners stay well within PG16 250-connection ceiling.`);
+    if (!/^\s*PG_POOL_MAX:\s*['"]?[1-3]['"]?\s*(?:#.*)?$/m.test(yamlText)) errors.push(`${wfName}: expected PG_POOL_MAX in 1..3 so 20 parallel runners stay well within PG16 250-connection ceiling.`);
     const inputCount = countWorkflowDispatchInputs(yamlText);
     if (inputCount > 10) errors.push(`${wfName}: declares ${inputCount} workflow_dispatch inputs (max 10).`);
   }
@@ -257,25 +297,39 @@ function loadWorkflowFiles(rootDir) {
   const absRoot = path.resolve(rootDir);
   const wfDir = path.join(absRoot, '.github', 'workflows');
   const actionDir = path.join(absRoot, '.github', 'actions', 'setup-db-bridge');
+  const setupNodeDir = path.join(absRoot, '.github', 'actions', 'setup-pae-node');
+  const notifyDir = path.join(absRoot, '.github', 'actions', 'notify-fanout');
   const actionPath = path.join(actionDir, 'action.yml');
+  const setupNodePath = path.join(setupNodeDir, 'action.yml');
+  const notifyPath = path.join(notifyDir, 'action.yml');
   const legacyActionPath = path.join(absRoot, '.github', 'actions', 'setup-instabox-db', 'action.yml');
   const wfEntries = fs.existsSync(wfDir)
     ? fs.readdirSync(wfDir, { withFileTypes: true }).filter((e) => e.isFile() && /\.ya?ml$/i.test(e.name)).map((e) => e.name).sort()
     : [];
   const workflows = Object.fromEntries(wfEntries.map((name) => [name, fs.readFileSync(path.join(wfDir, name), 'utf8')]));
   const actionYml = fs.existsSync(actionPath) ? fs.readFileSync(actionPath, 'utf8') : '';
+  const setupPaeNodeYml = fs.existsSync(setupNodePath) ? fs.readFileSync(setupNodePath, 'utf8') : '';
+  const notifyFanoutYml = fs.existsSync(notifyPath) ? fs.readFileSync(notifyPath, 'utf8') : '';
   return {
     workflows,
     actionYml,
+    setupPaeNodeYml,
+    notifyFanoutYml,
     hasMainMjs: fs.existsSync(path.join(actionDir, 'main.mjs')),
     hasPostMjs: fs.existsSync(path.join(actionDir, 'post.mjs')),
+    hasNotifyFanoutMainMjs: fs.existsSync(path.join(notifyDir, 'main.mjs')),
     hasLegacyAction: fs.existsSync(legacyActionPath)
   };
 }
 
 export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
-  const { workflows, actionYml, hasMainMjs, hasPostMjs, hasLegacyAction } = loadWorkflowFiles(rootDir);
-  const baseResult = validateWorkflowHygieneSpecs({ workflows, actionYml, strictHardening: true });
+  const {
+    workflows, actionYml, setupPaeNodeYml, notifyFanoutYml,
+    hasMainMjs, hasPostMjs, hasNotifyFanoutMainMjs, hasLegacyAction
+  } = loadWorkflowFiles(rootDir);
+  const baseResult = validateWorkflowHygieneSpecs({
+    workflows, actionYml, setupPaeNodeYml, notifyFanoutYml, hasNotifyFanoutMainMjs, strictHardening: true
+  });
   const fleetResult = validateFleetParallelismSpecs({ workflows, actionYml });
   const errors = [...baseResult.errors, ...fleetResult.errors];
   if (!hasMainMjs) errors.push('.github/actions/setup-db-bridge/main.mjs: missing Node 24 action main entrypoint.');

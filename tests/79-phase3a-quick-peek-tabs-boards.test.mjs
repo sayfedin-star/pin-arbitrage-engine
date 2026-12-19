@@ -366,7 +366,7 @@ describe('79.5 Website Links Pin Age, Tracked Daily 7D Gain Revival & Standardiz
     assert.equal(res.items[1].is_removed_404, true);
     assert.equal(res.items[1].gains_7d, null);
     const qText = trackedSql.calls.find((c) => c.sql.includes('FROM tracked_scope t'))?.sql || '';
-    assert.ok(qText.includes("AT TIME ZONE 'UTC')::date - 6") && qText.includes("enrollment_source = 'manual_filter'"));
+    assert.ok(qText.includes("AT TIME ZONE 'UTC')::date - 7") && qText.includes("enrollment_source = 'manual_filter'"));
   });
 });
 

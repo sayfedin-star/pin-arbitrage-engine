@@ -340,7 +340,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         idea_page: { enabled: true, target_pins: 250 }, home_feed: { enabled: false, target_pins: 250 }, related_pins: { target_pins: 300 }
       },
       pin_graph_rules: {
-        auto_trigger_enabled: true, min_saves: 500, min_repins: 2500, max_pin_age_days: 45,
+        min_saves: 500, min_repins: 2500, max_pin_age_days: 45,
         match_mode: 'all', linkless_only: true, max_pages: 45, seed_dedup_days: 21, engine_mode: 'seo_pure'
       },
       last_discovery_run_at: null,
@@ -419,7 +419,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       assertNoSecretLeak(rAlias.body);
       assert.deepEqual([dbRow.max_pin_age_days, dbRow.min_save_count, dbRow.pin_graph_rules.engine_mode], [180, 9_250_000, 'both']);
       assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.empty_annotation_retry_days, dbRow.extraction_targets.default_capsule_mode], [14, 10, 'raw_capsule']);
-      assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, dbRow.pin_graph_rules.auto_trigger_enabled, dbRow.pin_graph_rules.max_pages, dbRow.pin_graph_rules.seed_dedup_days], [500, 2500, true, true, 45, 21]);
+      assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, 'auto_trigger_enabled' in dbRow.pin_graph_rules, dbRow.pin_graph_rules.max_pages, dbRow.pin_graph_rules.seed_dedup_days], [500, 2500, true, false, 45, 21]);
 
       // 3) Canonical GET /api/workspaces/settings omits duplicate static catalogs, returns schedule, cookie_status & zero secrets
       const rGet = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: AUTH_HDR });

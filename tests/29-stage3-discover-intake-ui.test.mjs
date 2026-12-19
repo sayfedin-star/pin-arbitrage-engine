@@ -335,10 +335,10 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
     assert.equal(basketIntake2.body.surfaces.related_pins, false);
 
     wsTargetsPayload = { search: { enabled: true }, idea_page: { enabled: false }, boards: { enabled: true }, related_pins: { target_pins: 300 }, home_feed: { enabled: true } };
-    wsPinGraphRules = { auto_trigger_enabled: true };
+    wsPinGraphRules = { min_repins: 200, max_pages: 20 };
     wsTopN = 100;
     await nb.loadSettingsAndCatalogs();
-    assert.equal(nb.huntPaths.related.enabled, true);
+    assert.equal(nb.huntPaths.related.enabled, false);
     assert.equal(nb.huntPaths.home_feed.enabled, true);
     assert.equal(nb.huntPaths.idea_page.enabled, false);
     assert.equal(nb.basketCampaignForm.serpTopN, 50, 'hydrated serpTopN must clamp to 50');
@@ -397,7 +397,7 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
             settings: {
               default_serp_top_n: 25,
               extraction_targets: { search: { enabled: true }, idea_page: { enabled: true }, boards: { enabled: true } },
-              pin_graph_rules: { auto_trigger_enabled: false }
+              pin_graph_rules: { min_repins: 200, max_pages: 20 }
             }
           });
         }

@@ -95,7 +95,8 @@ function validUmpCreatorHandlePredSql(sql, colExpr = 'ump.creator_username', exc
 
 export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
   filterValidHandles = false,
-  surface = 'all'
+  surface = 'all',
+  includeVelocity = true
 } = {}) {
   const effSurface = normalizeCreatorSurfaceFilter(surface);
   const membershipUnionSql = buildCampaignPinMembershipUnionSql(sql, {
@@ -104,18 +105,42 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
     surface: effSurface,
     includeRelated: true
   });
-  const discAnchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-    wid, pinIdsCteName: 'folder_pin_ids', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors'
-  });
-  const discVelLatSql = buildWorkspaceDailyVelocityLateralSql(sql, {
-    pinIdExpr: 'ump_v.pin_id', umpAlias: 'ump_v', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel'
-  });
   const validHandleExprSql = validUmpCreatorHandlePredSql(sql, 'cr_role.clean_username');
   const handleFilterSql = filterValidHandles
     ? validHandleExprSql
     : sql`cr_role.clean_username IS NOT NULL AND cr_role.clean_username <> ''`;
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
-  const liveUmpVelSql = liveMasterPinPredicateSql(sql, 'ump_v');
+
+  const velocityCtesSql = includeVelocity
+    ? (() => {
+        const discAnchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+          wid, pinIdsCteName: 'folder_pin_ids', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors'
+        });
+        const discVelLatSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+          pinIdExpr: 'ump_v.pin_id', umpAlias: 'ump_v', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel'
+        });
+        const liveUmpVelSql = liveMasterPinPredicateSql(sql, 'ump_v');
+        return sql`
+          folder_pin_ids AS (
+            SELECT DISTINCT pin_id FROM all_folder_pins
+          ),
+          ${discAnchorsCteSql},
+          folder_pin_velocities AS (
+            SELECT fpi.pin_id, ws_vel.daily_save_velocity
+            FROM folder_pin_ids fpi
+            JOIN universal_master_pins ump_v ON ump_v.pin_id = fpi.pin_id AND ${liveUmpVelSql}
+            LEFT JOIN ws_pin_anchors pa ON pa.pin_id = fpi.pin_id
+            ${discVelLatSql}
+          ),`;
+      })()
+    : sql``;
+
+  const maxVelExprSql = includeVelocity
+    ? sql`MAX(COALESCE(fpv.daily_save_velocity, 0))::numeric AS max_velocity`
+    : sql`0::numeric AS max_velocity`;
+  const velJoinSql = includeVelocity
+    ? sql`LEFT JOIN folder_pin_velocities fpv ON fpv.pin_id = afp.pin_id`
+    : sql``;
 
   return sql`all_folder_pins AS MATERIALIZED (
       WITH membership_union AS MATERIALIZED (${membershipUnionSql})
@@ -158,17 +183,7 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
       WHERE ${liveUmpSql}
         AND ${handleFilterSql}
     ),
-    folder_pin_ids AS (
-      SELECT DISTINCT pin_id FROM all_folder_pins
-    ),
-    ${discAnchorsCteSql},
-    folder_pin_velocities AS (
-      SELECT fpi.pin_id, ws_vel.daily_save_velocity
-      FROM folder_pin_ids fpi
-      JOIN universal_master_pins ump_v ON ump_v.pin_id = fpi.pin_id AND ${liveUmpVelSql}
-      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = fpi.pin_id
-      ${discVelLatSql}
-    ),
+    ${velocityCtesSql}
     aggregated_creators AS MATERIALIZED (
       SELECT afp.clean_username,
         BOOL_OR(afp.is_valid_handle) AS is_valid_handle,
@@ -179,15 +194,49 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
         BOOL_OR(afp.is_origin_creator) AS is_origin_creator,
         BOOL_OR(afp.is_saved_by_pinner) AS is_saved_by_pinner,
         MAX(afp.save_count)::bigint AS top_pin_saves,
-        MAX(COALESCE(fpv.daily_save_velocity, 0))::numeric AS max_velocity,
+        ${maxVelExprSql},
         MIN(afp.current_rank)::int AS min_rank,
         BOOL_OR(NOT afp.is_displaced) AS has_active_pins,
         BOOL_OR(afp.is_displaced) AS has_vault_pins
       FROM all_folder_pins afp
-      LEFT JOIN folder_pin_velocities fpv ON fpv.pin_id = afp.pin_id
+      ${velJoinSql}
       GROUP BY afp.clean_username
     )
   `;
+}
+
+/**
+ * Computes workspace-anchored `max_velocity` strictly for paged creators' pins
+ * so `LIMIT/OFFSET` executes BEFORE `ws_pin_anchors` + `ws_vel` `LATERAL` scans.
+ */
+export function buildPagedCreatorVelocitiesCteSql(sql, wid) {
+  const pageAnchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid, pinIdsCteName: 'page_creator_pin_ids', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors'
+  });
+  const pageVelLatSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'ump_v.pin_id', umpAlias: 'ump_v', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel'
+  });
+  const liveUmpVelSql = liveMasterPinPredicateSql(sql, 'ump_v');
+  return sql`page_creator_pin_ids AS MATERIALIZED (
+      SELECT DISTINCT afp.pin_id
+      FROM all_folder_pins afp
+      WHERE afp.clean_username IN (SELECT username FROM page_creators)
+    ),
+    ${pageAnchorsCteSql},
+    page_pin_velocities AS (
+      SELECT fpi.pin_id, ws_vel.daily_save_velocity
+      FROM page_creator_pin_ids fpi
+      JOIN universal_master_pins ump_v ON ump_v.pin_id = fpi.pin_id AND ${liveUmpVelSql}
+      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = fpi.pin_id
+      ${pageVelLatSql}
+    ),
+    page_creator_velocities AS (
+      SELECT afp.clean_username, MAX(COALESCE(ppv.daily_save_velocity, 0))::numeric AS max_velocity
+      FROM all_folder_pins afp
+      JOIN page_pin_velocities ppv ON ppv.pin_id = afp.pin_id
+      WHERE afp.clean_username IN (SELECT username FROM page_creators)
+      GROUP BY afp.clean_username
+    )`;
 }
 
 export function buildActiveSerpCreatorHandlesSql(sql, folderWid, kid, excludedHandles, { excludeExistingProfiles = false } = {}) {

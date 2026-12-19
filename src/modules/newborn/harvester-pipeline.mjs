@@ -284,7 +284,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
 
     if (!state.cancelledTriggered) {
       await runDiscoverySurfacePaths({
-        sql, router, settings, settingsOverrides, options, wid, numericFolderId, numericClusterId,
+        sql, router, settings, wsSettings, settingsOverrides, options, wid, numericFolderId, numericClusterId,
         leaseMode, leaseOptions, cookieSource: router.cookieSource || '',
         cleanSeeds, cleanSeedBoards, hasExplicitIntent, isShardMode, numericShardIndex, nowMs, signal,
         funnel, candidateMap, activeQueryPool, discoveredCapsules, discoveredTrends, freshBoardsDiscovered,

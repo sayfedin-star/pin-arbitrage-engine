@@ -16,6 +16,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createMockSql } from './helpers/mock-harness.mjs';
+import { resetAllPinterestCircuitBreakers } from '../src/lib/circuit-breaker.mjs';
 import { verifyWorkflowVaultAndDualModeHygiene } from '../scripts/lib/workflow-hygiene-check.mjs';
 import { NewbornCookieRouter } from '../src/modules/newborn/cookie-router.mjs';
 import { createZoneABurstRunner } from '../src/modules/newborn/harvester-surfaces-helpers.mjs';
@@ -45,60 +46,65 @@ const mkRes = (status, body = {}, headers = {}) => new Response(JSON.stringify(b
 
 describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-Cookie / Single-Throw Cooldowns)', () => {
   it('shares router._authHooks in runZoneABurst so non-consecutive 429s & ZERO_COOKIE 429s never trip global cooldown', async () => {
-    const cooldownCalls = [];
-    const flushCalls = [];
-    const sql = createMockSql((q, vals) => {
-      if (/SELECT cookie_health, auth_cooldown_until/i.test(q)) {
-        return [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: '2026-12-19', auth_daily_requests: 5 }];
-      }
-      if (/SET auth_cooldown_until/i.test(q)) {
-        cooldownCalls.push({ sql: q, vals });
-        return [{ auth_cooldown_until: new Date(Date.now() + 90_000).toISOString() }];
-      }
-      if (/auth_daily_requests\s*=/i.test(q)) {
-        flushCalls.push({ sql: q, vals });
+    resetAllPinterestCircuitBreakers();
+    try {
+      const cooldownCalls = [];
+      const flushCalls = [];
+      const sql = createMockSql((q, vals) => {
+        if (/SELECT cookie_health, auth_cooldown_until/i.test(q)) {
+          return [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: '2026-12-19', auth_daily_requests: 5 }];
+        }
+        if (/SET auth_cooldown_until/i.test(q)) {
+          cooldownCalls.push({ sql: q, vals });
+          return [{ auth_cooldown_until: new Date(Date.now() + 90_000).toISOString() }];
+        }
+        if (/auth_daily_requests\s*=/i.test(q)) {
+          flushCalls.push({ sql: q, vals });
+          return [];
+        }
         return [];
-      }
-      return [];
-    });
+      });
 
-    const responses = [
-      () => mkRes(429, {}), // Auth bare 429 #1 (must NOT trip)
-      () => mkRes(200, { resource_response: { data: [] } }), // Auth 200 OK (resets consecutive 429s to 0)
-      () => mkRes(429, {}), // Auth bare 429 #2 (non-consecutive — must NOT trip)
-      () => mkRes(429, {}), // ZERO_COOKIE 429 (must NOT affect Auth cooldown)
-      () => mkRes(429, {}), // ZERO_COOKIE 429 #2 (must NOT affect Auth cooldown)
-      () => mkRes(429, {})  // Auth bare 429 #3 (2nd consecutive Auth 429 -> MUST trip!)
-    ];
-    let idx = 0;
-    const router = new NewbornCookieRouter({
-      sql,
-      workspaceId: 7,
-      rawCookie: '_auth=1; _pinterest_sess=test_valid_session_cookie_1234567890',
-      cookieSource: 'workspace:7:pinterest_cookie_enc',
-      fetchImpl: async () => responses[idx++]()
-    });
-    const { runZoneABurst, isZoneADisabled } = createZoneABurstRunner({
-      sql, router, wid: 7, cookieSource: 'workspace:7:pinterest_cookie_enc',
-      isRateLimitError: (err) => Number(err?.status ?? err?.httpStatus ?? 0) === 429
-    });
+      const responses = [
+        () => mkRes(429, {}), // Auth bare 429 #1 (must NOT trip)
+        () => mkRes(200, { resource_response: { data: [] } }), // Auth 200 OK (resets consecutive 429s to 0)
+        () => mkRes(429, {}), // Auth bare 429 #2 (non-consecutive — must NOT trip)
+        () => mkRes(429, {}), // ZERO_COOKIE 429 (must NOT affect Auth cooldown)
+        () => mkRes(429, {}), // ZERO_COOKIE 429 #2 (must NOT affect Auth cooldown)
+        () => mkRes(429, {})  // Auth bare 429 #3 (2nd consecutive Auth 429 -> MUST trip!)
+      ];
+      let idx = 0;
+      const router = new NewbornCookieRouter({
+        sql,
+        workspaceId: 7,
+        rawCookie: '_auth=1; _pinterest_sess=test_valid_session_cookie_1234567890',
+        cookieSource: 'workspace:7:pinterest_cookie_enc',
+        fetchImpl: async () => responses[idx++]()
+      });
+      const { runZoneABurst, isZoneADisabled } = createZoneABurstRunner({
+        sql, router, wid: 7, cookieSource: 'workspace:7:pinterest_cookie_enc',
+        isRateLimitError: (err) => Number(err?.status ?? err?.httpStatus ?? 0) === 429
+      });
 
-    await runZoneABurst(async (r) => {
-      await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
-      assert.equal(cooldownCalls.length, 0, 'First bare Auth 429 must not trip cooldown');
-      await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
-      await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
-      assert.equal(cooldownCalls.length, 0, 'Non-consecutive bare Auth 429 after 200 OK must not trip global cooldown');
-      assert.equal(isZoneADisabled(), false);
-      await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
-      await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
-      assert.equal(cooldownCalls.length, 0, 'ZERO_COOKIE 429s must never poison Auth cooldown');
-      await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
-    });
+      await runZoneABurst(async (r) => {
+        await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
+        assert.equal(cooldownCalls.length, 0, 'First bare Auth 429 must not trip cooldown');
+        await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
+        await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
+        assert.equal(cooldownCalls.length, 0, 'Non-consecutive bare Auth 429 after 200 OK must not trip global cooldown');
+        assert.equal(isZoneADisabled(), false);
+        await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
+        await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
+        assert.equal(cooldownCalls.length, 0, 'ZERO_COOKIE 429s must never poison Auth cooldown');
+        await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
+      });
 
-    assert.equal(cooldownCalls.length, 1, 'Exactly 2 consecutive Auth 429s must trip global cooldown once');
-    assert.equal(isZoneADisabled(), true, 'Zone-A burst runner must disable Zone-A once cooldown triggers');
-    assert.equal(flushCalls.length, 1, 'Telemetry delta from the 200 OK Auth request must flush in finally');
+      assert.equal(cooldownCalls.length, 1, 'Exactly 2 consecutive Auth 429s must trip global cooldown once');
+      assert.equal(isZoneADisabled(), true, 'Zone-A burst runner must disable Zone-A once cooldown triggers');
+      assert.equal(flushCalls.length, 1, 'Telemetry delta from the 200 OK Auth request must flush in finally');
+    } finally {
+      resetAllPinterestCircuitBreakers();
+    }
   });
 
   it('does not double-count a single thrown bare 429 error across runZoneABurst and runWorkspaceAuthSession', async () => {
@@ -125,42 +131,47 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-C
   });
 
   it('shares router._authHooks in refreshNewbornLaunchpadFeed and flushes ephemeral fetchWithRetry telemetry', async () => {
-    const cooldownCalls = [];
-    const flushCalls = [];
-    const sql = createMockSql((q) => {
-      if (/SELECT cookie_health, auth_cooldown_until/i.test(q)) return [{ cookie_health: 'valid', auth_cooldown_until: null }];
-      if (/SET auth_cooldown_until/i.test(q)) { cooldownCalls.push(q); return [{ auth_cooldown_until: new Date(Date.now() + 90_000).toISOString() }]; }
-      if (/auth_daily_requests\s*=/i.test(q)) { flushCalls.push(q); return []; }
-      return [];
-    });
-    await refreshNewbornLaunchpadFeed(sql, {
-      workspaceId: 4,
-      routerOptions: {
-        fetchImpl: async () => mkRes(429, {}),
-        env: { PINTEREST_COOKIE: '_auth=1; _pinterest_sess=valid_sess_1234567890' }
-      },
-      harvestTrendsFn: async () => ({ ok: true, trends: [] }),
-      harvestZeroQueryFn: async (r) => {
-        await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
-        await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
-        return { ok: true, popular_terms: [], ideas_for_you_terms: [] };
-      }
-    });
-    assert.equal(cooldownCalls.length, 0, 'Launchpad ZERO_COOKIE 429s must never trip global Auth cooldown');
-
-    const data = await fetchWithRetry(
-      'https://www.pinterest.com/resource/RelatedPinFeedResource/get/',
-      { Cookie: '_auth=1; _pinterest_sess=ephemeral_sess_1234567890' },
-      1,
-      {
-        sql,
+    resetAllPinterestCircuitBreakers();
+    try {
+      const cooldownCalls = [];
+      const flushCalls = [];
+      const sql = createMockSql((q) => {
+        if (/SELECT cookie_health, auth_cooldown_until/i.test(q)) return [{ cookie_health: 'valid', auth_cooldown_until: null }];
+        if (/SET auth_cooldown_until/i.test(q)) { cooldownCalls.push(q); return [{ auth_cooldown_until: new Date(Date.now() + 90_000).toISOString() }]; }
+        if (/auth_daily_requests\s*=/i.test(q)) { flushCalls.push(q); return []; }
+        return [];
+      });
+      await refreshNewbornLaunchpadFeed(sql, {
         workspaceId: 4,
-        cookieSource: 'workspace:4:pinterest_cookie_enc',
-        fetchImpl: async () => mkRes(200, { resource_response: { data: [{ id: '123456789012' }] } })
-      }
-    );
-    assert.ok(data?.resource_response);
-    assert.equal(flushCalls.length, 1, 'Ephemeral fetchWithRetry authHooks must flush telemetry in finally');
+        routerOptions: {
+          fetchImpl: async () => mkRes(429, {}),
+          env: { PINTEREST_COOKIE: '_auth=1; _pinterest_sess=valid_sess_1234567890' }
+        },
+        harvestTrendsFn: async () => ({ ok: true, trends: [] }),
+        harvestZeroQueryFn: async (r) => {
+          await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
+          await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
+          return { ok: true, popular_terms: [], ideas_for_you_terms: [] };
+        }
+      });
+      assert.equal(cooldownCalls.length, 0, 'Launchpad ZERO_COOKIE 429s must never trip global Auth cooldown');
+
+      const data = await fetchWithRetry(
+        'https://www.pinterest.com/resource/RelatedPinFeedResource/get/',
+        { Cookie: '_auth=1; _pinterest_sess=ephemeral_sess_1234567890' },
+        1,
+        {
+          sql,
+          workspaceId: 4,
+          cookieSource: 'workspace:4:pinterest_cookie_enc',
+          fetchImpl: async () => mkRes(200, { resource_response: { data: [{ id: '123456789012' }] } })
+        }
+      );
+      assert.ok(data?.resource_response);
+      assert.equal(flushCalls.length, 1, 'Ephemeral fetchWithRetry authHooks must flush telemetry in finally');
+    } finally {
+      resetAllPinterestCircuitBreakers();
+    }
   });
 });
 

@@ -25,8 +25,9 @@ const WS_HEADERS = (wid = 2) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': 
 function assertValidVelocityGateSql(q, label) {
   assert.match(q, /pin_anchors AS/i, `${label} must include pin_anchors CTE`);
   assert.match(q, /pin_velocity_gate AS/i, `${label} must include pin_velocity_gate CTE`);
-  assert.match(q, /JOIN pins_daily_metrics pdm_va/i, `${label} must join pins_daily_metrics`);
-  assert.match(q, /HAVING COUNT\(DISTINCT pdm_va\.recorded_date\)\s*>=\s*2/i, `${label} must enforce >= 2 post-anchor UTC days`);
+  assert.match(q, /FROM pins_daily_metrics pdm/i, `${label} must read pins_daily_metrics via S1 lateral`);
+  assert.match(q, /LIMIT 2/i, `${label} must bound post-anchor history scan to LIMIT 2`);
+  assert.match(q, /ws_vel\.has_multi_day_saves/i, `${label} must enforce >= 2 post-anchor UTC days via S1 lateral`);
   assert.match(q, /LEFT JOIN pin_velocity_gate pvg ON pvg\.pin_id/i, `${label} must left-join pin_velocity_gate`);
   assert.doesNotMatch(q, /\),\s*(SELECT|INSERT)\b/i, `${label} must not emit a trailing comma before SELECT/INSERT`);
 }

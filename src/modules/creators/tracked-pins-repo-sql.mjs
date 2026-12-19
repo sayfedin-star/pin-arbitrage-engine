@@ -16,11 +16,13 @@ import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normaliz
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
-  buildWorkspaceDailyVelocityLateralSql,
-  buildSaveHydrationJumpPredSql
+  buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
+import {
+  buildWorkspaceGains7dLateralSql,
+  buildWorkspaceGains7dSelectSql
+} from '../workspaces/workspace-gains-lateral-sql.mjs';
 
-const PINTEREST_CEILING_VALUE = 10000001;
 const VALID_ENROLLMENT_FILTERS = new Set(['all', 'auto', 'manual']);
 
 export function mapEnrollmentBadge(source) {
@@ -28,6 +30,18 @@ export function mapEnrollmentBadge(source) {
   if (clean === 'manual_filter') return 'Manual +Track';
   if (clean === 'auto_serp' || clean === 'auto_newborn') return 'Auto Top-20';
   return 'Manual +Track';
+}
+
+function resolvePrePageOrderClause(sql, sort) {
+  const s = toSafePrimitiveString(sort || 'velocity_desc').trim().toLowerCase();
+  const map = {
+    saves_desc: 'ump.save_count DESC NULLS LAST, ump.daily_save_velocity DESC NULLS LAST, t.pin_id ASC',
+    repins_desc: 'ump.repin_count DESC NULLS LAST, ump.save_count DESC NULLS LAST, t.pin_id ASC',
+    gains_7d_desc: 'ump.gains_7d DESC NULLS LAST, ump.daily_save_velocity DESC NULLS LAST, t.pin_id ASC',
+    newest: 't.enrolled_at DESC NULLS LAST, t.pin_id ASC',
+    oldest: 't.enrolled_at ASC NULLS LAST, t.pin_id ASC'
+  };
+  return map[s] ? makeRawFrag(sql, map[s]) : null;
 }
 
 function resolveTrackedOrderClause(sql, sort) {
@@ -93,15 +107,19 @@ export async function listCreatorTrackedPins(
   const safeLimit = Number.isFinite(parsedLimit) ? Math.min(100, Math.max(1, Math.floor(parsedLimit))) : 10;
   const parsedOffset = Number(offset);
   const safeOffset = Number.isFinite(parsedOffset) ? Math.max(0, Math.floor(parsedOffset)) : 0;
+  const prePageOrderFrag = resolvePrePageOrderClause(sql, sort);
+  const canPaginateBeforeVelocity = prePageOrderFrag !== null;
   const innerOrderFrag = resolveTrackedOrderClause(sql, sort);
   const outerOrderFrag = resolveOuterTrackedOrderClause(sql, sort);
 
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
-    pinIdsCteName: 'tracked_scope',
+    pinIdsCteName: canPaginateBeforeVelocity ? 'paged_keys' : 'tracked_scope',
     pinIdColumn: 'pin_id',
     anchorCteName: 'ws_pin_anchors',
-    includeCampaignFullSweepCreators: true
+    includeCampaignFullSweepCreators: true,
+    pinIdsAlreadyDistinct: true,
+    smallTargetSet: canPaginateBeforeVelocity
   });
   const velocityLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
     pinIdExpr: 'ump.pin_id',
@@ -110,16 +128,108 @@ export async function listCreatorTrackedPins(
     lateralAlias: 'ws_vel'
   });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const saveHyd7dFrag = makeRawFrag(sql, buildSaveHydrationJumpPredSql({
-    curSaves: 'COALESCE(s.latest_saves, pt.save_count)',
-    prevSaves: 's.base_saves_7d',
-    curRepins: 's.latest_repins',
-    prevRepins: 's.base_repins_7d',
-    prevIsHydrated: 's.base_hyd_7d',
-    curDate: 's.latest_date',
-    prevDate: 's.base_date_7d',
-    createdAt: 'pt.created_at_pinterest'
-  }));
+  const gains7dLateralSql = buildWorkspaceGains7dLateralSql(sql, {
+    pinIdExpr: 'pt.pin_id',
+    umpAlias: 'pt',
+    anchorDateCol: 'pt.anchor_date',
+    isDeletedExpr: 'pt.is_deleted',
+    lateralAlias: 'ws_span',
+    minElapsedDays: 7,
+    clampToUtcNow: true,
+    fallbackCurrentSaves: true
+  });
+  const gains7dSelectSql = buildWorkspaceGains7dSelectSql(sql, {
+    umpAlias: 'pt',
+    anchorDateCol: 'pt.anchor_date',
+    isDeletedExpr: 'pt.is_deleted',
+    lateralAlias: 'ws_span',
+    masterGainsCol: 'raw_gains_7d',
+    minElapsedDays: 7,
+    outputAlias: 'gains_7d'
+  });
+
+  const pagedTrackedCtesSql = canPaginateBeforeVelocity
+    ? sql`
+      paged_keys AS MATERIALIZED (
+        SELECT
+          t.workspace_id, t.competitor_id, t.pin_id, t.enrollment_source,
+          t.source_folder_id, t.is_active, t.enrolled_at, t.updated_at
+        FROM tracked_scope t
+        JOIN public.universal_master_pins ump ON ump.pin_id = t.pin_id
+        WHERE (
+          ${searchPattern}::text IS NULL
+          OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR ump.clean_domain LIKE ${searchPattern} ESCAPE '\\'
+          OR LOWER(COALESCE(ump.board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR t.pin_id LIKE ${searchPattern} ESCAPE '\\'
+        )
+        ORDER BY ${prePageOrderFrag}
+        LIMIT ${safeLimit}
+        OFFSET ${safeOffset}
+      ),
+      ${anchorsCteSql},
+      paged_tracked AS (
+        SELECT
+          t.workspace_id, t.competitor_id, t.pin_id, t.enrollment_source,
+          t.source_folder_id, t.is_active, t.enrolled_at, t.updated_at,
+          pa.anchor_date,
+          cp.username, cp.display_name AS creator_display_name,
+          ump.title, ump.description, ump.image_url, ump.destination_url,
+          ump.domain, ump.clean_domain, ump.is_linkless, ump.board_id, ump.board_name,
+          ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
+          (NOT ${livePinSql}) AS is_deleted,
+          ump.pin_status, ump.deleted_at,
+          CASE WHEN ump.pin_status IS NOT NULL AND ump.pin_status <> 'live' THEN ump.pin_status ELSE NULL END AS deleted_status,
+          ump.first_discovered_at,
+          ws_vel.daily_save_velocity AS daily_save_velocity,
+          ws_vel.delta_saves_24h AS delta_saves_24h,
+          ws_vel.delta_repins_24h AS delta_repins_24h,
+          ump.gains_7d AS raw_gains_7d,
+          ump.created_at_pinterest, ump.last_scraped_at,
+          ump.is_hydrated, ump.is_video, ump.is_product
+        FROM paged_keys t
+        JOIN public.competitor_profiles cp ON cp.id = t.competitor_id
+        JOIN public.universal_master_pins ump ON ump.pin_id = t.pin_id
+        LEFT JOIN ws_pin_anchors pa ON pa.pin_id = t.pin_id
+        ${velocityLateralSql}
+      )`
+    : sql`
+      ${anchorsCteSql},
+      paged_tracked AS (
+        SELECT
+          t.workspace_id, t.competitor_id, t.pin_id, t.enrollment_source,
+          t.source_folder_id, t.is_active, t.enrolled_at, t.updated_at,
+          pa.anchor_date,
+          cp.username, cp.display_name AS creator_display_name,
+          ump.title, ump.description, ump.image_url, ump.destination_url,
+          ump.domain, ump.clean_domain, ump.is_linkless, ump.board_id, ump.board_name,
+          ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
+          (NOT ${livePinSql}) AS is_deleted,
+          ump.pin_status, ump.deleted_at,
+          CASE WHEN ump.pin_status IS NOT NULL AND ump.pin_status <> 'live' THEN ump.pin_status ELSE NULL END AS deleted_status,
+          ump.first_discovered_at,
+          ws_vel.daily_save_velocity AS daily_save_velocity,
+          ws_vel.delta_saves_24h AS delta_saves_24h,
+          ws_vel.delta_repins_24h AS delta_repins_24h,
+          ump.gains_7d AS raw_gains_7d,
+          ump.created_at_pinterest, ump.last_scraped_at,
+          ump.is_hydrated, ump.is_video, ump.is_product
+        FROM tracked_scope t
+        JOIN public.competitor_profiles cp ON cp.id = t.competitor_id
+        JOIN public.universal_master_pins ump ON ump.pin_id = t.pin_id
+        LEFT JOIN ws_pin_anchors pa ON pa.pin_id = t.pin_id
+        ${velocityLateralSql}
+        WHERE (
+          ${searchPattern}::text IS NULL
+          OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR ump.clean_domain LIKE ${searchPattern} ESCAPE '\\'
+          OR LOWER(COALESCE(ump.board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR t.pin_id LIKE ${searchPattern} ESCAPE '\\'
+        )
+        ORDER BY ${innerOrderFrag}
+        LIMIT ${safeLimit}
+        OFFSET ${safeOffset}
+      )`;
 
   const [countRows, rows] = await Promise.all([
     sql`
@@ -159,42 +269,7 @@ export async function listCreatorTrackedPins(
             OR (${safeEnrollFilter} = 'auto' AND t.enrollment_source IN ('auto_serp', 'auto_newborn'))
           )
       ),
-      ${anchorsCteSql},
-      paged_tracked AS (
-        SELECT
-          t.workspace_id, t.competitor_id, t.pin_id, t.enrollment_source,
-          t.source_folder_id, t.is_active, t.enrolled_at, t.updated_at,
-          pa.anchor_date,
-          cp.username, cp.display_name AS creator_display_name,
-          ump.title, ump.description, ump.image_url, ump.destination_url,
-          ump.domain, ump.clean_domain, ump.is_linkless, ump.board_id, ump.board_name,
-          ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
-          (NOT ${livePinSql}) AS is_deleted,
-          ump.pin_status, ump.deleted_at,
-          CASE WHEN ump.pin_status IS NOT NULL AND ump.pin_status <> 'live' THEN ump.pin_status ELSE NULL END AS deleted_status,
-          ump.first_discovered_at,
-          ws_vel.daily_save_velocity AS daily_save_velocity,
-          ws_vel.delta_saves_24h AS delta_saves_24h,
-          ws_vel.delta_repins_24h AS delta_repins_24h,
-          ump.gains_7d AS raw_gains_7d,
-          ump.created_at_pinterest, ump.last_scraped_at,
-          ump.is_hydrated, ump.is_video, ump.is_product
-        FROM tracked_scope t
-        JOIN public.competitor_profiles cp ON cp.id = t.competitor_id
-        JOIN public.universal_master_pins ump ON ump.pin_id = t.pin_id
-        LEFT JOIN ws_pin_anchors pa ON pa.pin_id = t.pin_id
-        ${velocityLateralSql}
-        WHERE (
-          ${searchPattern}::text IS NULL
-          OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
-          OR ump.clean_domain LIKE ${searchPattern} ESCAPE '\\'
-          OR LOWER(COALESCE(ump.board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
-          OR t.pin_id LIKE ${searchPattern} ESCAPE '\\'
-        )
-        ORDER BY ${innerOrderFrag}
-        LIMIT ${safeLimit}
-        OFFSET ${safeOffset}
-      )
+      ${pagedTrackedCtesSql}
       SELECT
         pt.workspace_id, pt.competitor_id, pt.pin_id, pt.enrollment_source,
         pt.source_folder_id, pt.is_active, pt.enrolled_at, pt.updated_at,
@@ -204,58 +279,11 @@ export async function listCreatorTrackedPins(
         pt.save_count, pt.repin_count, pt.comment_count, pt.share_count,
         pt.is_deleted, pt.pin_status, pt.deleted_at, pt.deleted_status,
         pt.daily_save_velocity, pt.delta_saves_24h, pt.delta_repins_24h,
-        CASE
-          WHEN pt.is_deleted OR COALESCE(ws_span.elapsed_days, 0) < 6 THEN NULL::bigint
-          WHEN COALESCE(pt.save_count, 0) >= ${PINTEREST_CEILING_VALUE}
-            OR COALESCE(ws_span.has_ceiling_endpoint, FALSE) = TRUE
-            THEN 0::bigint
-          WHEN ws_span.ws_gains_7d IS NOT NULL THEN ws_span.ws_gains_7d
-          WHEN pt.first_discovered_at IS NULL
-            OR pt.anchor_date > (pt.first_discovered_at AT TIME ZONE 'UTC')::date
-            THEN NULL::bigint
-          WHEN pt.raw_gains_7d IS NULL THEN NULL::bigint
-          WHEN pt.raw_gains_7d >= ${PINTEREST_CEILING_VALUE}
-            OR (pt.save_count IS NOT NULL AND (pt.save_count - pt.raw_gains_7d) >= ${PINTEREST_CEILING_VALUE})
-            THEN 0::bigint
-          ELSE pt.raw_gains_7d
-        END AS gains_7d,
+        ${gains7dSelectSql},
         pt.created_at_pinterest, pt.last_scraped_at,
         pt.is_hydrated, pt.is_video, pt.is_product
       FROM paged_tracked pt
-      LEFT JOIN LATERAL (
-        SELECT
-          s.elapsed_days,
-          s.has_ceiling_endpoint,
-          CASE
-            WHEN COALESCE(s.elapsed_days, 0) < 6 OR COALESCE(s.latest_saves, pt.save_count) IS NULL OR s.base_saves_7d IS NULL OR s.base_date_7d IS NULL THEN NULL::bigint
-            WHEN s.has_ceiling_endpoint OR COALESCE(s.latest_saves, pt.save_count) >= ${PINTEREST_CEILING_VALUE} OR s.base_saves_7d >= ${PINTEREST_CEILING_VALUE} OR ${saveHyd7dFrag} THEN 0::bigint
-            ELSE GREATEST(0, COALESCE(s.latest_saves, pt.save_count) - s.base_saves_7d)::bigint
-          END AS ws_gains_7d
-        FROM (
-          SELECT
-            COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS elapsed_days,
-            COALESCE(BOOL_OR(pdm.save_count >= ${PINTEREST_CEILING_VALUE}), FALSE) AS has_ceiling_endpoint,
-            MAX(pdm.recorded_date) AS latest_date,
-            (ARRAY_AGG(pdm.save_count ORDER BY pdm.recorded_date DESC))[1] AS latest_saves,
-            (ARRAY_AGG(pdm.repin_count ORDER BY pdm.recorded_date DESC))[1] AS latest_repins,
-            (ARRAY_AGG(pdm.save_count ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= LEAST((NOW() AT TIME ZONE 'UTC')::date - 6, pdm.latest_d - 6)))[1] AS base_saves_7d,
-            (ARRAY_AGG(pdm.recorded_date ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= LEAST((NOW() AT TIME ZONE 'UTC')::date - 6, pdm.latest_d - 6)))[1] AS base_date_7d,
-            (ARRAY_AGG(pdm.repin_count ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= LEAST((NOW() AT TIME ZONE 'UTC')::date - 6, pdm.latest_d - 6)))[1] AS base_repins_7d,
-            (ARRAY_AGG(pdm.is_hydrated ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= LEAST((NOW() AT TIME ZONE 'UTC')::date - 6, pdm.latest_d - 6)))[1] AS base_hyd_7d
-          FROM (
-            SELECT
-              pdm.recorded_date, pdm.save_count, pdm.repin_count, pdm.is_hydrated,
-              MAX(pdm.recorded_date) OVER () AS latest_d
-            FROM pins_daily_metrics pdm
-            WHERE NOT pt.is_deleted
-              AND pt.anchor_date IS NOT NULL
-              AND pt.anchor_date < (NOW() AT TIME ZONE 'UTC')::date
-              AND pdm.pin_id = pt.pin_id
-              AND pdm.recorded_date >= pt.anchor_date
-              AND pdm.save_count IS NOT NULL
-          ) pdm
-        ) s
-      ) ws_span ON TRUE
+      ${gains7dLateralSql}
       ORDER BY ${outerOrderFrag}
     `
   ]);

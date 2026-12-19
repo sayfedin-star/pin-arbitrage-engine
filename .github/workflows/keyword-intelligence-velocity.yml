@@ -82,21 +82,10 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v5
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-
-      - name: 2b. Restore cached node_modules
-        id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
-      - name: 3. Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
 
       - name: 3b. Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge
@@ -159,17 +148,10 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v5
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-
-      - name: 2b. Restore cached node_modules
-        id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+          omit-dev: 'true'
 
       - name: 3. Runner Egress IP Diagnostics
         run: |
@@ -177,10 +159,6 @@ jobs:
           curl -s --max-time 3 https://api.ipify.org || echo "ip-diagnostics unavailable (non-fatal)"
           echo ""
           echo "========================"
-
-      - name: 4. Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
 
       - name: 4b. Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge
@@ -263,23 +241,11 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: 2. Setup Node.js 22 runtime
+      - name: 2. Setup Node.js 22 & restore dependencies
         if: needs.dispatch.outputs.task_count != '0'
-        uses: actions/setup-node@v5
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-
-      - name: 2b. Restore cached node_modules
-        if: needs.dispatch.outputs.task_count != '0'
-        id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
-      - name: 3. Install dependencies & verify postgres patch
-        if: needs.dispatch.outputs.task_count != '0' && steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
 
       - name: 3b. Setup Database Bridge
         if: needs.dispatch.outputs.task_count != '0'
@@ -315,122 +281,46 @@ jobs:
 
       - name: 6. Notify VPS Server Post-Crawl Fan-Out
         if: always() && !cancelled()
-        env:
-          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
-          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-          FOLDER_ID: ${{ inputs.folder_id || '' }}
-          INTAKE_BATCH_ID: ${{ inputs.intake_batch_id || '' }}
-        run: |
-          if [ -z "$API_SECRET_KEY" ]; then
-            echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS post-crawl fan-out."
-            exit 0
-          fi
-          PAYLOAD=$(jq -nc \
-            --arg ws "$WORKSPACE_ID" \
-            --arg fid "$FOLDER_ID" \
-            --arg batch "$INTAKE_BATCH_ID" \
-            --arg src "keyword_intelligence_velocity" \
-            '{source: $src}
-             + (if ($ws | test("^[1-9][0-9]*$")) then {workspace_id: ($ws | tonumber)} else {} end)
-             + (if ($fid | test("^[1-9][0-9]*$")) then {folder_id: ($fid | tonumber)} else {} end)
-             + (if ($batch != "") then {intake_batch_id: $batch} else {} end)')
-          HTTP_CODE="000"
-          for attempt in 1 2 3; do
-            HTTP_CODE=$(curl -s -o /tmp/post-crawl-fanout.out -w "%{http_code}" --max-time 25 \
-              -X POST "${APP_PUBLIC_URL}/api/cache/post-crawl-fanout" \
-              -H "x-api-key: $API_SECRET_KEY" \
-              -H "Content-Type: application/json" \
-              -d "$PAYLOAD" || true)
-            HTTP_CODE="${HTTP_CODE:-000}"
-            echo "Attempt ${attempt}/3: VPS post-crawl fan-out (${APP_PUBLIC_URL}/api/cache/post-crawl-fanout) returned HTTP ${HTTP_CODE}."
-            case "$HTTP_CODE" in
-              000|502|503|504)
-                if [ "$attempt" -lt 3 ]; then
-                  sleep $((attempt * 5))
-                  continue
-                fi
-                ;;
-              *)
-                break
-                ;;
-            esac
-          done
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "⚠️ Non-2xx response from post-crawl fan-out (non-fatal): $(head -c 200 /tmp/post-crawl-fanout.out 2>/dev/null || true)"
-          fi
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/cache/post-crawl-fanout'
+          source: 'keyword_intelligence_velocity'
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          folder-id: ${{ inputs.folder_id || '' }}
+          intake-batch-id: ${{ inputs.intake_batch_id || '' }}
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'VPS post-crawl fan-out'
 
       - name: 8. Trigger Server-Authenticated Due Newborn Re-Hunts
         if: always() && !cancelled() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == '' && inputs.intake_batch_id == ''))
-        env:
-          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
-          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-        run: |
-          if [ -z "$API_SECRET_KEY" ]; then
-            echo "⚠️ API_SECRET_KEY secret is not configured — skipping server-authenticated Newborn re-hunt trigger."
-            exit 0
-          fi
-          PAYLOAD=$(jq -nc --arg ws "$WORKSPACE_ID" --arg src "${GITHUB_EVENT_NAME:-daily_pulse_stage2}" '{source: $src, workspace_id: $ws}')
-          HTTP_CODE="000"
-          for attempt in 1 2 3; do
-            HTTP_CODE=$(curl -s -o /tmp/newborn-rehunt.out -w "%{http_code}" --max-time 25 \
-              -X POST "${APP_PUBLIC_URL}/api/newborn/scheduled-rehunt/trigger" \
-              -H "x-api-key: $API_SECRET_KEY" \
-              -H "Content-Type: application/json" \
-              -d "$PAYLOAD" || echo "000")
-            echo "Attempt ${attempt}/3: Server-authenticated Newborn re-hunt trigger (${APP_PUBLIC_URL}/api/newborn/scheduled-rehunt/trigger) returned HTTP ${HTTP_CODE}."
-            case "$HTTP_CODE" in
-              000|502|503|504)
-                if [ "$attempt" -lt 3 ]; then
-                  sleep $((attempt * 5))
-                  continue
-                fi
-                ;;
-              *)
-                break
-                ;;
-            esac
-          done
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "⚠️ Non-2xx response from scheduled-rehunt trigger (non-fatal): $(head -c 200 /tmp/newborn-rehunt.out 2>/dev/null || true)"
-          fi
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/newborn/scheduled-rehunt/trigger'
+          source: ${{ github.event_name || 'daily_pulse_stage2' }}
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          workspace-id-mode: 'raw'
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'Server-authenticated Newborn re-hunt trigger'
 
       - name: 9. Trigger Server-Authenticated Watchlist Pins Related Extraction
         if: always() && !cancelled() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == '' && inputs.intake_batch_id == ''))
-        env:
-          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
-          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-        run: |
-          if [ -z "$API_SECRET_KEY" ]; then
-            echo "⚠️ API_SECRET_KEY secret is not configured — skipping server-authenticated Watchlist Pins related trigger."
-            exit 0
-          fi
-          PAYLOAD=$(jq -nc --arg ws "$WORKSPACE_ID" --arg src "${GITHUB_EVENT_NAME:-daily_pulse_stage2}" '{source: $src, workspace_id: $ws}')
-          HTTP_CODE="000"
-          for attempt in 1 2 3; do
-            HTTP_CODE=$(curl -s -o /tmp/watchlist-pins-related.out -w "%{http_code}" --max-time 25 \
-              -X POST "${APP_PUBLIC_URL}/api/watchlist/pins/scheduled-related/trigger" \
-              -H "x-api-key: $API_SECRET_KEY" \
-              -H "Content-Type: application/json" \
-              -d "$PAYLOAD" || echo "000")
-            echo "Attempt ${attempt}/3: Server-authenticated Watchlist Pins related trigger (${APP_PUBLIC_URL}/api/watchlist/pins/scheduled-related/trigger) returned HTTP ${HTTP_CODE}."
-            case "$HTTP_CODE" in
-              000|502|503|504)
-                if [ "$attempt" -lt 3 ]; then
-                  sleep $((attempt * 5))
-                  continue
-                fi
-                ;;
-              *)
-                break
-                ;;
-            esac
-          done
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "⚠️ Non-2xx response from watchlist-pins scheduled-related trigger (non-fatal): $(head -c 200 /tmp/watchlist-pins-related.out 2>/dev/null || true)"
-          fi
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/watchlist/pins/scheduled-related/trigger'
+          source: ${{ github.event_name || 'daily_pulse_stage2' }}
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          workspace-id-mode: 'raw'
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'Server-authenticated Watchlist Pins related trigger'
 
       - name: 10. Fail if Stage 1 Fleet Crawl Failed
         if: always() && !cancelled() && needs.crawl-fleet.result != 'success' && needs.crawl-fleet.result != 'skipped'

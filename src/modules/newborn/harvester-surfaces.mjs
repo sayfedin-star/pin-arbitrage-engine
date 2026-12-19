@@ -45,7 +45,7 @@ export function isRateLimitError(err) {
  * Executes Idea Page lookup, unseeded Trends/Zero-Query, and parallel Search/Boards/Ideas/Home paths.
  */
 export async function runDiscoverySurfacePaths({
-  sql, router, settings, settingsOverrides, options, wid, numericFolderId, numericClusterId,
+  sql, router, settings, wsSettings = null, settingsOverrides, options, wid, numericFolderId, numericClusterId,
   leaseMode = 'fleet', leaseOptions = {}, cookieSource = '',
   cleanSeeds, cleanSeedBoards, hasExplicitIntent, isShardMode, numericShardIndex, nowMs, signal,
   funnel, candidateMap, activeQueryPool, discoveredCapsules, discoveredTrends, freshBoardsDiscovered,
@@ -181,9 +181,16 @@ export async function runDiscoverySurfacePaths({
             if (cap?.term) discoveredCapsules.add(`${q} ${cap.term}`.trim().toLowerCase());
           }
           if (typeof sql === 'function' && discoveredGuides.length > 0) {
+            const rawCapsuleMode = String(
+              wsSettings?.default_capsule_mode ||
+              settingsOverrides?.discovery?.capsule_mode ||
+              settings?.discovery?.capsule_mode ||
+              'smart_compound'
+            ).trim().toLowerCase();
+            const capsuleMode = rawCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
             await persistSearchRankedGuides(sql, {
               workspaceId: wid, folderId: numericFolderId, clusterId: numericClusterId, seedTerm: q,
-              guides: discoveredGuides, sourceType: 'serp_capsule', hopDepth: 1, country: settings.discovery.country
+              guides: discoveredGuides, mode: capsuleMode, sourceType: 'serp_capsule', hopDepth: 1, country: settings.discovery.country
             }).catch(handleExpansionPersistError('serp_capsule'));
           }
         }

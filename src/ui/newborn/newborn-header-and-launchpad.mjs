@@ -280,13 +280,6 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
             <span>Pure Guest</span>
             <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300" x-text="guestOnlyDiscovery ? 'ON' : 'OFF'"></span>
           </label>
-
-          <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 select-none">
-            <input type="checkbox" :checked="relatedAutoTriggerEnabled" :disabled="isTogglingRelatedAutoTrigger" @change="toggleRelatedAutoTrigger($event.target.checked)"
-                   aria-label="Related Auto-Trigger" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
-            <span>Related Auto-Trigger</span>
-            <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300" x-text="relatedAutoTriggerEnabled ? 'ON' : 'OFF'"></span>
-          </label>
         </div>
       </div>
 ${renderIdeaPageStripHtml()}

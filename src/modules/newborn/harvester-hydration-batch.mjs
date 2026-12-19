@@ -30,6 +30,7 @@ export async function runPinHydrationBatch(
   const { router, rootPinCache, nowMs, resolveRootPin, signal, candidateMap, attemptedHydrationPinIds, funnel, ingestCandidate, reportProgress, state } = ctx;
   const hydratePinFn = typeof ctx.hydratePinFn === 'function' ? ctx.hydratePinFn : hydratePinZeroCookie;
   const unwrappedIds = new Set();
+  const pendingTombstones = [];
   let hydratedDone = 0;
   let hydrationRateLimited = false;
 
@@ -103,16 +104,12 @@ export async function runPinHydrationBatch(
             ...mergedDelPatch
           }
         });
-        if (ctx.sql && typeof ctx.sql === 'function') {
-          await tombstoneMasterPins(
-            ctx.sql,
-            { pin_id: cand.pin_id, status: hyd.status, deleted_status: deletedStatus, deleted_at: deletedAt },
-            { deletedAt, displaceSerp: true }
-          ).catch((err) => {
-            if (isFatalPgSqlError(err)) throw err;
-            console.warn('[harvester-hydration] tombstoneMasterPins warning:', redactSecrets(err?.message || String(err)));
-          });
-        }
+        pendingTombstones.push({
+          pin_id: cand.pin_id,
+          status: hyd.status,
+          deleted_status: deletedStatus,
+          deleted_at: deletedAt
+        });
         hydratedDone++;
         funnel.hydrated_pins++;
         return false;
@@ -244,6 +241,16 @@ export async function runPinHydrationBatch(
   } else {
     const normalSem = new Semaphore(Math.max(1, Number(maxConcurrency) || 8));
     await Promise.all(batchPins.map((cand) => normalSem.run(() => hydrateSingleCandidate(cand))));
+  }
+
+  if (pendingTombstones.length > 0 && ctx.sql && typeof ctx.sql === 'function') {
+    await tombstoneMasterPins(ctx.sql, pendingTombstones, {
+      deletedAt: new Date(nowMs).toISOString(),
+      displaceSerp: true
+    }).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn('[harvester-hydration] tombstoneMasterPins batch warning:', redactSecrets(err?.message || String(err)));
+    });
   }
 
   return { unwrappedIds, hydratedDone, rateLimited: hydrationRateLimited || state.hydrationRateLimitedGlobal };

@@ -14,7 +14,7 @@ import {
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
 } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
-import { execComposedSql } from '../../src/modules/domains/rollup-workspace-scope.mjs';
+import { execComposedSql } from '../../src/lib/sql-fragments.mjs';
 import { getDomainDeepDossier } from '../../src/modules/domains/dossier-blueprint-service.mjs';
 import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
 import { createPooledTestApp } from './test-app-lifecycle.mjs';
@@ -140,6 +140,10 @@ export async function runFastLeaderboardAndIdorTests() {
     }
     if (/\bAS allowed\b/i.test(q)) {
       return [{ allowed: vals.includes(1) && vals.includes('ws1-serp-blog.com') }];
+    }
+    if (/FROM eligible_domains/i.test(q)) {
+      const cands = vals.find((v) => Array.isArray(v)) || [];
+      return vals.includes(1) && cands.includes('ws1-serp-blog.com') ? [{ domain: 'ws1-serp-blog.com' }] : [];
     }
     if (q.includes('FROM keyword_serp_positions') && q.includes('ksp.workspace_id =')) {
       return vals.includes(1) ? [{ dom: 'ws1-serp-blog.com' }] : [];

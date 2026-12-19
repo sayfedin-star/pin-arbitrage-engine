@@ -12,6 +12,8 @@ import { getOrSyncBoardDetail, syncCompetitorBoardPins } from '../modules/creato
 import { quickPulseCreator, runFullSweepCreator } from '../modules/creators/creator-harvest-and-archive.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
+import { getWorkspaceSettings } from '../modules/workspaces/context.mjs';
+import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
 import { normalizePinterestUsername } from '../domain/normalizers.mjs';
 import { matchesTargetBoard } from '../domain/board-matcher.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
@@ -30,7 +32,6 @@ import {
   parseTargetBoardsInput
 } from './creators-dispatch-helpers.mjs';
 import {
-  invalidateCreatorsCache,
   isFolderPausedForCreators,
   resolveCreatorBatchOrSingleTargets,
   validateOptionalFolderParam
@@ -41,6 +42,13 @@ import {
   safeNum
 } from './route-helpers.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
+
+const CREATOR_MUTATION_SCOPES = Object.freeze(['creators', 'domains', 'folders', 'pins', 'pulse', 'search', 'watchlist']);
+const invalidateCreatorsSyncState = (wid, folderId = null) => invalidateWorkspaceMutation(wid, {
+  ...(folderId ? { folderId } : {}),
+  scopes: CREATOR_MUTATION_SCOPES,
+  edgePrefixes: ['pinarchive', 'domains:leaderboard', 'domains:dossier', 'search:autocomplete']
+});
 
 function isPidgetsHostAlias(host) {
   const norm = String(host || '').trim().toLowerCase();
@@ -90,7 +98,7 @@ async function executeDirectCreatorCrawl({
     try {
       if (targets.length === 1) {
         const result = await quickPulseCreator(sql, targets[0].id, '', { workspaceId: numericWid, pulseOnly: true });
-        await invalidateCreatorsCache(numericWid);
+        invalidateCreatorsSyncState(numericWid, folderId);
         schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_pulse', scopes: ['creators', 'watchlist', 'pins'] });
         return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', ...result });
       }
@@ -109,7 +117,7 @@ async function executeDirectCreatorCrawl({
           results.push({ id: t.rawId, username: t.username, ok: false, error: redactSecrets(itemErr?.message || String(itemErr)) });
         }
       }
-      await invalidateCreatorsCache(numericWid);
+      invalidateCreatorsSyncState(numericWid, folderId);
       if (results.some((r) => r.ok)) {
         schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_pulse', scopes: ['creators', 'watchlist', 'pins'] });
       }
@@ -119,12 +127,7 @@ async function executeDirectCreatorCrawl({
       if (tripInfo.trip) {
         safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, 900, tripInfo.host), 'tripPinterestCircuitBreaker');
       }
-      return await handleRouteContractError(err, {
-        env,
-        reply,
-        fatalPgErrorCode: 'DIRECT_PULSE_FAILED',
-        fallbackCode: 'DIRECT_PULSE_FAILED'
-      });
+      return await handleRouteContractError(err, { env, reply, fatalPgErrorCode: 'DIRECT_PULSE_FAILED', fallbackCode: 'DIRECT_PULSE_FAILED' });
     }
   }
 
@@ -205,24 +208,14 @@ async function executeDirectCreatorCrawl({
         }
       }
 
-      await invalidateCreatorsCache(numericWid);
+      invalidateCreatorsSyncState(numericWid, folderId);
       schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_boards', scopes: ['creators', 'pins', 'domains'] });
       return apiOk({
-        execution_mode: 'direct',
-        crawl_mode: dispatchMode,
-        boards_crawled: syncedBoards.filter((b) => b.ok).length,
-        total_pins_ingested: totalPinsIngested,
-        rate_limited: rateLimited,
-        board: syncedBoards[0] || null,
-        boards: syncedBoards
+        execution_mode: 'direct', crawl_mode: dispatchMode, boards_crawled: syncedBoards.filter((b) => b.ok).length,
+        total_pins_ingested: totalPinsIngested, rate_limited: rateLimited, board: syncedBoards[0] || null, boards: syncedBoards
       }, 200, 0);
     } catch (err) {
-      return await handleRouteContractError(err, {
-        env,
-        reply,
-        fatalPgErrorCode: 'BOARD_SYNC_FAILED',
-        fallbackCode: 'BOARD_SYNC_FAILED'
-      });
+      return await handleRouteContractError(err, { env, reply, fatalPgErrorCode: 'BOARD_SYNC_FAILED', fallbackCode: 'BOARD_SYNC_FAILED' });
     }
   }
 
@@ -238,7 +231,7 @@ async function executeDirectCreatorCrawl({
   safeWaitUntil(ctx, async () => {
     try {
       for (const t of targets) await runFullSweepCreator(sql, t.id, sweepOpts);
-      await invalidateCreatorsCache(numericWid);
+      invalidateCreatorsSyncState(numericWid, folderId);
       schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_full_sweep', scopes: ['creators', 'pins', 'domains', 'folders'] });
     } catch (err) {
       const tripInfo = shouldTripDirectCrawlErrorBreaker(err);
@@ -305,13 +298,20 @@ export async function creatorsSyncRoutesPlugin(app) {
     const sweepCheck = await assertFullSweepOrUpgrade(sql, { ...sweepGateArgs, dryRun: true });
     if (!sweepCheck.ok) return sweepCheck.response;
 
-    if (body?.execution_mode === 'direct') {
+    const rawExec = body?.execution_mode;
+    if (rawExec !== undefined && rawExec !== null && typeof rawExec !== 'string') return apiError('BAD_REQUEST', 'execution_mode must be a string.', 400);
+    const explicitExec = typeof rawExec === 'string' ? rawExec.trim().toLowerCase() : '';
+    if (explicitExec && explicitExec !== 'fleet' && explicitExec !== 'direct') return apiError('BAD_REQUEST', `Invalid execution_mode "${rawExec}". Expected fleet or direct.`, 400);
+    const wsSettings = explicitExec ? null : await getWorkspaceSettings(sql, numericWid);
+    const effectiveExecMode = explicitExec || (String(wsSettings?.execution_mode || 'fleet').trim().toLowerCase() === 'direct' ? 'direct' : 'fleet');
+
+    if (effectiveExecMode === 'direct') {
       if (await guardDirectModeCircuitBreaker(env, reply, 'www')) return;
       if (sweepCheck.needsUpgrade) {
         const committed = await assertFullSweepOrUpgrade(sql, { ...sweepGateArgs, dryRun: false });
         if (!committed.ok) return committed.response;
         if (committed.upgraded) {
-          await invalidateCreatorsCache(numericWid);
+          invalidateCreatorsSyncState(numericWid, folderCheck.folderId);
           schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId: folderCheck.folderId, source: 'creators_sweep_upgrade', scopes: ['creators', 'watchlist'] });
         }
       }
@@ -333,7 +333,7 @@ export async function creatorsSyncRoutesPlugin(app) {
     if (sweepCheck.needsUpgrade) {
       const committed = await assertFullSweepOrUpgrade(sql, { ...sweepGateArgs, dryRun: false });
       if (!committed.ok) return committed.response;
-      if (committed.upgraded) await invalidateCreatorsCache(numericWid);
+      if (committed.upgraded) invalidateCreatorsSyncState(numericWid, folderCheck.folderId);
     }
 
     const isPulseOnly = dispatchMode === 'pulse_only';

@@ -21,7 +21,7 @@ import {
   buildSinglePassBreakoutRadarSqlForTest
 } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import * as pulseHelpers from '../src/modules/pulse/pulse-single-pass-helpers.mjs';
-import { execComposedSql } from '../src/modules/domains/rollup-workspace-scope.mjs';
+import { sqlFrag, execComposedSql } from '../src/lib/sql-fragments.mjs';
 import {
   domainFactsEligibleCteSql,
   runDomainCandidateBatch
@@ -48,7 +48,6 @@ import { resolveSeedsQueue } from '../scripts/lib/cluster-intel-seeds-queue.mjs'
 import { fetchIntakeBatchKeywordsForDispatch } from '../scripts/lib/keyword-fleet-dispatch-queries.mjs';
 import { fetchNewbornInboxPinsForWorker } from '../scripts/lib/keyword-velocity-pools.mjs';
 import { resolveAssignedAccountIds } from '../scripts/lib/creator-velocity-worker-slices.mjs';
-import { sqlFrag } from '../src/modules/domains/rollup-workspace-scope.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 
 async function renderFrag(frag) {

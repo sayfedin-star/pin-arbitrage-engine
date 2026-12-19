@@ -2,7 +2,7 @@
  * Two-Tier Sub-5ms Workspace Daily Velocity Lateral SQL Builder
  * (`src/modules/workspaces/workspace-velocity-lateral-sql.mjs`)
  *
- * Layer-3 pure leaf inside `src/modules/workspaces/` (`< 270 LOC`, 0 SCCs).
+ * Layer-3 pure leaf inside `src/modules/workspaces/` (`< 260 NL`, 0 SCCs).
  * Imports ONLY `../../lib/sql-guards.mjs`, `../../lib/live-pin-sql.mjs`, and `../../lib/hydration-sql.mjs`.
  *
  * Guarantees:
@@ -11,7 +11,8 @@
  * - Global Day-1 Short-Circuit (`S8-10`): skips `pins_daily_metrics` ONLY on `anchor_date IS NULL`,
  *   `last_scraped_at::date <= anchor_date`, or single-day global capture; unconsolidated multi-day
  *   pins (`ump` velocity columns NULL) escalate to `pins_daily_metrics` (`LIMIT 2`).
- * - Tier-1 Zero-Buffer Fast Path & Tier-2 `One-Time Filter` Lateral Escalation (`LIMIT 2` per metric).
+ * - Tier-1 Zero-Buffer Fast Path & Tier-2 `One-Time Filter` Lateral Escalation (`ROW_NUMBER()` `rn = 1/2`
+ *   pivots, zero per-column `ARRAY_AGG` sorts, `mode: 'both' | 'saves_only' | 'repins_only'`).
  * - Canonical multi-stage hydration-jump Rules 1-5 & `10,000,001` (`10M+`) both-endpoint suppression.
  */
 
@@ -29,6 +30,8 @@ export {
   buildRepinHydrationJumpPredSql
 };
 
+const VALID_VELOCITY_MODES = new Set(['both', 'saves_only', 'repins_only']);
+
 /**
  * Emits a `LEFT JOIN LATERAL (...) <lateralAlias> ON TRUE` fragment computing workspace-anchored
  * `daily_save_velocity`, `daily_repin_velocity`, `delta_saves_24h`, `delta_repins_24h`,
@@ -42,44 +45,53 @@ export function buildWorkspaceDailyVelocityLateralSql(
     umpAlias = 'ump',
     anchorDateCol = 'pa.anchor_date',
     lateralAlias = 'ws_vel',
-    knownLive = false
+    knownLive = false,
+    mode = 'both'
   } = {}
 ) {
   const pinCol = assertSafeSqlColumn(pinIdExpr);
   const ump = assertSafeTableAlias(umpAlias);
   const anchorCol = assertSafeSqlColumn(anchorDateCol);
   const lat = assertSafeTableAlias(lateralAlias);
+  const effMode = VALID_VELOCITY_MODES.has(mode) ? mode : 'both';
+  const needSaves = effMode === 'both' || effMode === 'saves_only';
+  const needRepins = effMode === 'both' || effMode === 'repins_only';
   const cap = DAILY_VELOCITY_CAP;
   const ceil = PINTEREST_CEILING_VALUE;
   const isTombstonedSql = knownLive
     ? 'FALSE'
     : `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL(ump)})`;
 
-  const saveHydrationPred = buildSaveHydrationJumpPredSql({
-    curSaves: 'ws_save_lat.cur_saves',
-    prevSaves: 'ws_save_lat.prev_saves',
-    curRepins: 'ws_save_lat.cur_repins',
-    prevRepins: 'ws_save_lat.prev_repins',
-    prevIsHydrated: 'ws_save_lat.prev_is_hydrated',
-    curDate: 'ws_save_lat.cur_date',
-    prevDate: 'ws_save_lat.prev_date',
-    createdAt: 'ws_gate.created_at_pinterest',
-    allowNullPrev: true
-  });
+  const saveHydrationPred = needSaves
+    ? buildSaveHydrationJumpPredSql({
+        curSaves: 'ws_save_lat.cur_saves',
+        prevSaves: 'ws_save_lat.prev_saves',
+        curRepins: 'ws_save_lat.cur_repins',
+        prevRepins: 'ws_save_lat.prev_repins',
+        prevIsHydrated: 'ws_save_lat.prev_is_hydrated',
+        curDate: 'ws_save_lat.cur_date',
+        prevDate: 'ws_save_lat.prev_date',
+        createdAt: 'ws_gate.created_at_pinterest',
+        allowNullPrev: true
+      })
+    : 'FALSE';
 
-  const repinHydrationPred = buildRepinHydrationJumpPredSql({
-    curRepins: 'ws_repin_lat.cur_repins',
-    prevRepins: 'ws_repin_lat.prev_repins',
-    curSaves: 'ws_repin_lat.cur_saves',
-    prevSaves: 'ws_repin_lat.prev_saves',
-    prevIsHydrated: 'ws_repin_lat.prev_is_hydrated',
-    curDate: 'ws_repin_lat.cur_date',
-    prevDate: 'ws_repin_lat.prev_date',
-    createdAt: 'ws_gate.created_at_pinterest',
-    allowNullPrev: true
-  });
+  const repinHydrationPred = needRepins
+    ? buildRepinHydrationJumpPredSql({
+        curRepins: 'ws_repin_lat.cur_repins',
+        prevRepins: 'ws_repin_lat.prev_repins',
+        curSaves: 'ws_repin_lat.cur_saves',
+        prevSaves: 'ws_repin_lat.prev_saves',
+        prevIsHydrated: 'ws_repin_lat.prev_is_hydrated',
+        curDate: 'ws_repin_lat.cur_date',
+        prevDate: 'ws_repin_lat.prev_date',
+        createdAt: 'ws_gate.created_at_pinterest',
+        allowNullPrev: true
+      })
+    : 'FALSE';
 
-  const saveVelExpr = `CASE
+  const saveVelExpr = needSaves
+    ? `CASE
         WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN NULL::double precision
         WHEN NOT ws_gate.needs_ws_escalation THEN
           CASE
@@ -107,9 +119,11 @@ export function buildWorkspaceDailyVelocityLateralSql(
             2
           )::double precision
         )
-      END`;
+      END`
+    : 'NULL::double precision';
 
-  const repinVelExpr = `CASE
+  const repinVelExpr = needRepins
+    ? `CASE
         WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN NULL::double precision
         WHEN NOT ws_gate.needs_ws_escalation THEN
           CASE
@@ -137,7 +151,84 @@ export function buildWorkspaceDailyVelocityLateralSql(
             2
           )::double precision
         )
-      END`;
+      END`
+    : 'NULL::double precision';
+
+  const hasSavesExpr = needSaves
+    ? `CASE
+          WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN FALSE
+          WHEN NOT ws_gate.needs_ws_escalation THEN (ws_gate.master_save_vel IS NOT NULL)
+          ELSE (COALESCE(ws_save_lat.row_cnt, 0) >= 2 AND ws_save_lat.cur_date > ws_gate.anchor_date)
+        END`
+    : 'FALSE';
+
+  const hasRepinsExpr = needRepins
+    ? `CASE
+          WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN FALSE
+          WHEN NOT ws_gate.needs_ws_escalation THEN (ws_gate.master_repin_vel IS NOT NULL)
+          ELSE (COALESCE(ws_repin_lat.row_cnt, 0) >= 2 AND ws_repin_lat.cur_date > ws_gate.anchor_date)
+        END`
+    : 'FALSE';
+
+  const unconsolidatedPred = effMode === 'saves_only'
+    ? `(${ump}.daily_save_velocity IS NULL AND ${ump}.delta_saves_24h IS NULL)`
+    : (effMode === 'repins_only'
+      ? `(${ump}.daily_repin_velocity IS NULL AND ${ump}.delta_repins_24h IS NULL)`
+      : `(${ump}.daily_save_velocity IS NULL AND ${ump}.daily_repin_velocity IS NULL AND ${ump}.delta_saves_24h IS NULL AND ${ump}.delta_repins_24h IS NULL)`);
+
+  const saveLateralJoin = needSaves
+    ? `
+      LEFT JOIN LATERAL (
+        SELECT
+          COUNT(*)::int AS row_cnt,
+          MAX(t_s.recorded_date) FILTER (WHERE t_s.rn = 1) AS cur_date,
+          MAX(t_s.recorded_date) FILTER (WHERE t_s.rn = 2) AS prev_date,
+          MAX(t_s.save_count) FILTER (WHERE t_s.rn = 1) AS cur_saves,
+          MAX(t_s.save_count) FILTER (WHERE t_s.rn = 2) AS prev_saves,
+          MAX(t_s.repin_count) FILTER (WHERE t_s.rn = 1) AS cur_repins,
+          MAX(t_s.repin_count) FILTER (WHERE t_s.rn = 2) AS prev_repins,
+          BOOL_OR(t_s.is_hydrated) FILTER (WHERE t_s.rn = 2) AS prev_is_hydrated
+        FROM (
+          SELECT
+            pdm.recorded_date, pdm.save_count, pdm.repin_count, pdm.is_hydrated,
+            ROW_NUMBER() OVER (ORDER BY pdm.recorded_date DESC) AS rn
+          FROM pins_daily_metrics pdm
+          WHERE ws_gate.needs_ws_escalation
+            AND pdm.pin_id = ws_gate.pin_id
+            AND pdm.recorded_date >= ws_gate.anchor_date
+            AND pdm.save_count IS NOT NULL
+          ORDER BY pdm.recorded_date DESC
+          LIMIT 2
+        ) t_s
+      ) ws_save_lat ON TRUE`
+    : '';
+
+  const repinLateralJoin = needRepins
+    ? `
+      LEFT JOIN LATERAL (
+        SELECT
+          COUNT(*)::int AS row_cnt,
+          MAX(t_r.recorded_date) FILTER (WHERE t_r.rn = 1) AS cur_date,
+          MAX(t_r.recorded_date) FILTER (WHERE t_r.rn = 2) AS prev_date,
+          MAX(t_r.repin_count) FILTER (WHERE t_r.rn = 1) AS cur_repins,
+          MAX(t_r.repin_count) FILTER (WHERE t_r.rn = 2) AS prev_repins,
+          MAX(t_r.save_count) FILTER (WHERE t_r.rn = 1) AS cur_saves,
+          MAX(t_r.save_count) FILTER (WHERE t_r.rn = 2) AS prev_saves,
+          BOOL_OR(t_r.is_hydrated) FILTER (WHERE t_r.rn = 2) AS prev_is_hydrated
+        FROM (
+          SELECT
+            pdm.recorded_date, pdm.repin_count, pdm.save_count, pdm.is_hydrated,
+            ROW_NUMBER() OVER (ORDER BY pdm.recorded_date DESC) AS rn
+          FROM pins_daily_metrics pdm
+          WHERE ws_gate.needs_ws_escalation
+            AND pdm.pin_id = ws_gate.pin_id
+            AND pdm.recorded_date >= ws_gate.anchor_date
+            AND pdm.repin_count IS NOT NULL
+          ORDER BY pdm.recorded_date DESC
+          LIMIT 2
+        ) t_r
+      ) ws_repin_lat ON TRUE`
+    : '';
 
   const day1ShortCircuitSql = `(
             (${anchorCol})::date IS NULL
@@ -163,16 +254,8 @@ export function buildWorkspaceDailyVelocityLateralSql(
         ws_gate.is_tombstoned,
         ws_gate.is_day1_blocked,
         ws_gate.needs_ws_escalation,
-        CASE
-          WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN FALSE
-          WHEN NOT ws_gate.needs_ws_escalation THEN (ws_gate.master_save_vel IS NOT NULL)
-          ELSE (COALESCE(ws_save_lat.row_cnt, 0) >= 2 AND ws_save_lat.cur_date > ws_gate.anchor_date)
-        END AS has_multi_day_saves,
-        CASE
-          WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN FALSE
-          WHEN NOT ws_gate.needs_ws_escalation THEN (ws_gate.master_repin_vel IS NOT NULL)
-          ELSE (COALESCE(ws_repin_lat.row_cnt, 0) >= 2 AND ws_repin_lat.cur_date > ws_gate.anchor_date)
-        END AS has_multi_day_repins,
+        ${hasSavesExpr} AS has_multi_day_saves,
+        ${hasRepinsExpr} AS has_multi_day_repins,
         (${saveVelExpr}) AS daily_save_velocity,
         (${repinVelExpr}) AS daily_repin_velocity
       FROM (
@@ -195,52 +278,10 @@ export function buildWorkspaceDailyVelocityLateralSql(
               ${ump}.first_discovered_at IS NULL
               OR ${ump}.last_scraped_at IS NULL
               OR (${anchorCol})::date > (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date
-              OR (${ump}.daily_save_velocity IS NULL AND ${ump}.daily_repin_velocity IS NULL AND ${ump}.delta_saves_24h IS NULL AND ${ump}.delta_repins_24h IS NULL)
+              OR ${unconsolidatedPred}
             )
           ) AS needs_ws_escalation
-      ) ws_gate
-      LEFT JOIN LATERAL (
-        SELECT
-          COUNT(*)::int AS row_cnt,
-          (ARRAY_AGG(t_s.recorded_date ORDER BY t_s.recorded_date DESC))[1] AS cur_date,
-          (ARRAY_AGG(t_s.recorded_date ORDER BY t_s.recorded_date DESC))[2] AS prev_date,
-          (ARRAY_AGG(t_s.save_count ORDER BY t_s.recorded_date DESC))[1] AS cur_saves,
-          (ARRAY_AGG(t_s.save_count ORDER BY t_s.recorded_date DESC))[2] AS prev_saves,
-          (ARRAY_AGG(t_s.repin_count ORDER BY t_s.recorded_date DESC))[1] AS cur_repins,
-          (ARRAY_AGG(t_s.repin_count ORDER BY t_s.recorded_date DESC))[2] AS prev_repins,
-          (ARRAY_AGG(t_s.is_hydrated ORDER BY t_s.recorded_date DESC))[2] AS prev_is_hydrated
-        FROM (
-          SELECT pdm.recorded_date, pdm.save_count, pdm.repin_count, pdm.is_hydrated
-          FROM pins_daily_metrics pdm
-          WHERE ws_gate.needs_ws_escalation
-            AND pdm.pin_id = ws_gate.pin_id
-            AND pdm.recorded_date >= ws_gate.anchor_date
-            AND pdm.save_count IS NOT NULL
-          ORDER BY pdm.recorded_date DESC
-          LIMIT 2
-        ) t_s
-      ) ws_save_lat ON TRUE
-      LEFT JOIN LATERAL (
-        SELECT
-          COUNT(*)::int AS row_cnt,
-          (ARRAY_AGG(t_r.recorded_date ORDER BY t_r.recorded_date DESC))[1] AS cur_date,
-          (ARRAY_AGG(t_r.recorded_date ORDER BY t_r.recorded_date DESC))[2] AS prev_date,
-          (ARRAY_AGG(t_r.repin_count ORDER BY t_r.recorded_date DESC))[1] AS cur_repins,
-          (ARRAY_AGG(t_r.repin_count ORDER BY t_r.recorded_date DESC))[2] AS prev_repins,
-          (ARRAY_AGG(t_r.save_count ORDER BY t_r.recorded_date DESC))[1] AS cur_saves,
-          (ARRAY_AGG(t_r.save_count ORDER BY t_r.recorded_date DESC))[2] AS prev_saves,
-          (ARRAY_AGG(t_r.is_hydrated ORDER BY t_r.recorded_date DESC))[2] AS prev_is_hydrated
-        FROM (
-          SELECT pdm.recorded_date, pdm.repin_count, pdm.save_count, pdm.is_hydrated
-          FROM pins_daily_metrics pdm
-          WHERE ws_gate.needs_ws_escalation
-            AND pdm.pin_id = ws_gate.pin_id
-            AND pdm.recorded_date >= ws_gate.anchor_date
-            AND pdm.repin_count IS NOT NULL
-          ORDER BY pdm.recorded_date DESC
-          LIMIT 2
-        ) t_r
-      ) ws_repin_lat ON TRUE
+      ) ws_gate${saveLateralJoin}${repinLateralJoin}
     ) ws_eval
   ) ${lat} ON TRUE`;
 

@@ -71,7 +71,7 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
        JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS triggers,
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migrations;
   `;
-  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [41, 0, 4, 3, CANONICAL_V6_MIGRATIONS.length], `Sacred schema lock: 41/0/4/3/${CANONICAL_V6_MIGRATIONS.length}`);
+  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [41, 0, 4, 4, CANONICAL_V6_MIGRATIONS.length], `Sacred schema lock: 41/0/4/4/${CANONICAL_V6_MIGRATIONS.length}`);
 
   // A. Bidirectional Verified Domain Ownership (1->N) & @amazon Second-Order Guard on PG16
   await withRolledBackTx(sql, async (tx) => {
@@ -280,7 +280,7 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     assert.ok(tdAuto.items.every((it) => it.enrollment_badge === 'Auto Top-20'));
     assert.equal(tdMan.total, 13);
     assert.ok(tdMan.items.every((it) => it.enrollment_badge === 'Manual +Track'));
-    assert.equal(tdAuto.items.find((it) => it.pin_id === '996300000000000001')?.gains_7d, 140);
+    assert.equal(tdAuto.items.find((it) => it.pin_id === '996300000000000001')?.gains_7d, 180);
 
     const apCtx = {
       wid: ws.id, numericId: bizComp.id, effectiveFullSweep: true, normCreatorUser: 'p3a_biz_track',

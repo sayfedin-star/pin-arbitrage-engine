@@ -7,13 +7,16 @@
 
 import {
   redactSecrets, jsonResponse, checkPinterestCircuitBreaker, tripPinterestCircuitBreaker,
-  invalidateEdgeCache, invalidateWorkspaceEdgeCache
+  invalidateEdgeCache, sendPinterestCircuitBreakerResponse
 } from '../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
+import { TtlSingleflightCache } from '../lib/ttl-cache.mjs';
 import {
-  domainIntelligenceCache, creatorIntelligenceCache,
-  invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches
+  domainIntelligenceCache, creatorIntelligenceCache, registerWorkspaceCache,
+  invalidateFolderCache, invalidateGlobalPulseCache
 } from '../lib/cache-registry.mjs';
+import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 import { fetchUserResource } from '../core/pinterest/index.mjs';
 import { syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
 import { quickPulseCreator } from '../modules/creators/creator-harvest-and-archive.mjs';
@@ -26,6 +29,12 @@ import { resolveEffectiveWorkspaceId } from './route-helpers.mjs';
 
 const INITIAL_GLOBAL_FETCH = globalThis.fetch;
 
+export const watchlistListCache = registerWorkspaceCache(
+  'watchlistListCache',
+  new TtlSingleflightCache({ maxEntries: 150, maxBytes: 8 * 1024 * 1024, defaultTtlMs: 15_000 }),
+  { scope: 'watchlist', epochScopes: ['watchlist', 'creators', 'domains', 'pins', 'folders'], workspaceScoped: true }
+);
+
 function isUnmockedOfflineTestMode(env) {
   return String(env?.NODE_ENV ?? process.env.NODE_ENV ?? '').trim().toLowerCase() === 'test'
     && globalThis.fetch === INITIAL_GLOBAL_FETCH;
@@ -33,36 +42,40 @@ function isUnmockedOfflineTestMode(env) {
 
 export async function bustAllWorkspaceStudioCaches(workspaceId, pinId = null) {
   const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
-  invalidateWorkspaceCaches(effectiveWid, { scopes: ['watchlist', 'creators', 'domains', 'pins', 'folders', 'pulse', 'search', 'taxonomy'] });
-  if (pinId) invalidateWorkspaceCaches(effectiveWid, { pinId, scopes: ['pins'] });
+  invalidateWorkspaceMutation(effectiveWid, {
+    ...(pinId ? { pinId } : {}),
+    scopes: ['watchlist', 'creators', 'domains', 'pins', 'folders', 'pulse', 'search', 'taxonomy'],
+    edgePrefixes: ['domains:leaderboard', 'domains:dossier', 'pinarchive']
+  });
   domainIntelligenceCache.invalidateWorkspace(effectiveWid, '');
   creatorIntelligenceCache.invalidateWorkspace(effectiveWid, '');
   invalidateFolderCache(null, effectiveWid);
   await Promise.all([
     Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:`)).catch(() => {}),
-    Promise.resolve(invalidateWorkspaceEdgeCache(
-      effectiveWid,
-      'pins', 'folders', 'keywords', 'taxonomy', 'newborn', 'search:autocomplete',
-      'watchlist', 'domains', 'domains:leaderboard', 'domains:dossier', 'creators', 'pinarchive'
-    )).catch(() => {})
+    invalidateGlobalPulseCache(effectiveWid).catch(() => {})
   ]);
-  await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
 }
 
 export function sendBreaker429(reply, cb) {
   const retrySec = Math.max(1, Number(cb?.remaining_seconds ?? cb?.remainingSeconds) || 60);
-  reply.header('Retry-After', String(retrySec));
-  reply.header('X-Circuit-Breaker', 'OPEN');
-  return jsonResponse({
-    success: false, error: 'CIRCUIT_BREAKER_OPEN',
-    message: `Pinterest www host circuit breaker active (${retrySec}s remaining).`, retry_after: retrySec
-  }, 429, -1);
+  return sendPinterestCircuitBreakerResponse({
+    active: true,
+    host: cb?.host || 'www',
+    remaining_seconds: retrySec,
+    reason: cb?.reason || `Pinterest www host circuit breaker active (${retrySec}s remaining).`
+  }, reply);
 }
 
-export const errJson = (err, fallbackStatus = 400) => jsonResponse({
-  success: false,
-  error: redactSecrets(err?.message || String(err))
-}, err?.status || fallbackStatus, -1);
+export async function errJson(err, fallbackStatus = 500, { env = null, reply = null } = {}) {
+  const safeFallback = Number(fallbackStatus) >= 500 ? Number(fallbackStatus) : 500;
+  return await handleRouteContractError(err, {
+    env,
+    reply,
+    allowedStatuses: [400, 404, 409, 422, 502, 503],
+    fallbackStatus: safeFallback,
+    cacheSeconds: -1
+  });
+}
 
 export async function dispatchCreatorFullSweepWorkflow(sql, env, workspaceId, username) {
   await ensureWatchlistCompetitorProfileRow(sql, username, { clearPulseOnly: true });

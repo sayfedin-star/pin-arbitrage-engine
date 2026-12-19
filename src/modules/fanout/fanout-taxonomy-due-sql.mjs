@@ -7,6 +7,7 @@
 
 import {
   liveMasterPinPredicateSql,
+  liveOrAnnotated404PinSql,
   rawJsonbAnnotationTermsSql
 } from '../../lib/live-pin-sql.mjs';
 import { isTaxonomyCandidateDue } from './taxonomy-due-policy.mjs';
@@ -55,7 +56,7 @@ export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, 
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const pinLiveGuardSql = surface === 'active_serp'
     ? sql` AND ${livePinSql}`
-    : sql` AND (${livePinSql} OR (ump.pin_status IN ('archived_404', 'deleted_404') AND jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 0))`;
+    : sql` AND ${liveOrAnnotated404PinSql(sql, 'ump')}`;
   const umpRawAnnSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
   const dvaRawAnnSql = rawJsonbAnnotationTermsSql(sql, 'dva.va');
   const uniqueDays = Array.from(new Set(annScopeDays.map((d) => Number(d) || plan.minAnnMappedDays)));

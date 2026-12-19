@@ -163,7 +163,7 @@ export async function runSmartRelatedPinsRulesTests() {
   assert.ok(resolvePinVerifiedAgeDays({ created_at_pinterest: recentIso }) <= 6);
 
   const rules = mergeCampaignPinGraphRules(
-    { auto_trigger_enabled: true, min_saves: 100, min_repins: 200, max_pin_age_days: 30, match_mode: 'any', linkless_only: false, seed_dedup_days: 14 },
+    { min_saves: 100, min_repins: 200, max_pin_age_days: 30, match_mode: 'any', linkless_only: false, seed_dedup_days: 14 },
     { min_saves: 150 }
   );
   assert.equal(rules.min_saves, 150);
@@ -225,7 +225,7 @@ export async function runModularKeywordIntakeControlsTests() {
       return [{ id: 33, name: 'Test Campaign', workspace_id: 1, serp_top_n: null, serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true, pin_graph_rules: { min_saves: 120 }, metadata: {} }];
     }
     if (/FROM workspace_settings/i.test(q)) {
-      return [{ workspace_id: 1, default_serp_top_n: 25, pin_graph_rules: { auto_trigger_enabled: false, min_saves: 100, min_repins: 200, max_pin_age_days: 30, match_mode: 'any', linkless_only: false, max_pages: 20, seed_dedup_days: 14 } }];
+      return [{ workspace_id: 1, default_serp_top_n: 25, pin_graph_rules: { min_saves: 100, min_repins: 200, max_pin_age_days: 30, match_mode: 'any', linkless_only: false, max_pages: 20, seed_dedup_days: 14 } }];
     }
     if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 701, keyword: 'matcha pancakes', category: 'Food', target_pin_count: 25 }];
     if (/INSERT INTO keyword_folder_items/i.test(q)) return [{ keyword_id: 701 }];

@@ -37,7 +37,7 @@ import {
 } from './cookie-vault.mjs';
 import { buildZoneAGuardTelemetry } from './auth-session-guard.mjs';
 
-const VALID_EXECUTION_MODES = new Set(['auto', 'direct', 'fleet']);
+const VALID_EXECUTION_MODES = new Set(['direct', 'fleet']);
 
 /**
  * Single source of truth for the 8 taxonomy/annotation/capsule fields stored inside

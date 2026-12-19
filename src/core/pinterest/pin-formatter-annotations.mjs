@@ -5,7 +5,8 @@
  */
 
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { sanitizeHttpUrl, safeString } from './pin-metrics.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { safeString } from './pin-metrics.mjs';
 
 const MAX_CANONICAL_ANNOTATIONS = 9;
 

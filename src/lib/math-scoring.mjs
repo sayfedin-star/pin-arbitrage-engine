@@ -2,9 +2,8 @@
  * Velocity & Anscombe Inflection Scoring
  */
 
-import { parseNullableFiniteNumber, detectHydrationJump } from './math-hydration.mjs';
-
-const PINTEREST_CEILING_VALUE = 10000001;
+import { parseNullableFiniteNumber, detectHydrationJump, isRepinHydrationJump } from './math-hydration.mjs';
+import { PINTEREST_METRIC_CEILING, PINTEREST_SAVE_CEILING_CAP } from './hydration-sql.mjs';
 
 /**
  * Calculates time-normalized daily save velocity between two snapshot dates:
@@ -43,7 +42,7 @@ export function calculateDailyVelocity(params) {
     baselineRepins = 0,
     currentDate = new Date(),
     baselineDate = null,
-    maxCap = 25000,
+    maxCap = PINTEREST_SAVE_CEILING_CAP,
     prevIsHydrated = undefined,
     baselineIsHydrated = undefined,
     pinAgeDays = undefined,
@@ -57,7 +56,7 @@ export function calculateDailyVelocity(params) {
   const baseSavesNum = parseNullableFiniteNumber(baselineSaves);
   const curRepinsNum = parseNullableFiniteNumber(params.currentRepins ?? params.curRepins ?? currentRepins) ?? 0;
   const baseRepinsNum = parseNullableFiniteNumber(params.baselineRepins ?? params.prevRepins ?? baselineRepins) ?? 0;
-  const capNum = Number.isFinite(Number(maxCap)) && Number(maxCap) > 0 ? Number(maxCap) : 25000;
+  const capNum = Number.isFinite(Number(maxCap)) && Number(maxCap) > 0 ? Number(maxCap) : PINTEREST_SAVE_CEILING_CAP;
 
   // State 1 & Anti-NaN guard: unhydrated / null current or baseline saves -> velocity 0
   if (curSavesNum === null || baseSavesNum === null) {
@@ -88,7 +87,7 @@ export function calculateDailyVelocity(params) {
   const daysElapsed = Math.max(1, rawUtcElapsedDays);
 
   // Suppress Pinterest 10,000,001 (10M+) unauthenticated ceiling sentinel transitions on BOTH endpoints
-  if (curSavesNum >= PINTEREST_CEILING_VALUE || baseSavesNum >= PINTEREST_CEILING_VALUE) {
+  if (curSavesNum >= PINTEREST_METRIC_CEILING || baseSavesNum >= PINTEREST_METRIC_CEILING) {
     return 0;
   }
 
@@ -120,5 +119,88 @@ export function calculateDailyVelocity(params) {
   if (!Number.isFinite(velocity) || velocity <= 0) {
     return 0;
   }
+  return Math.min(velocity, capNum);
+}
+
+/**
+ * Calculates time-normalized daily repin velocity between two snapshot dates:
+ * MAX(0, (curr_repins - prev_repins) / days_diff)
+ * Enforces UTC midnight normalization, 10,000,001 ceiling suppression on both endpoints,
+ * and canonical repin hydration jump guards (passing `currentDate` for exact age evaluation).
+ */
+export function calculateDailyRepinVelocity(params) {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    throw new TypeError(
+      '[calculateDailyRepinVelocity] Positional arguments are forbidden. Expected options object: { currentRepins, baselineRepins, currentDate, baselineDate, maxCap }'
+    );
+  }
+
+  const {
+    currentRepins,
+    baselineRepins,
+    currentSaves = null,
+    baselineSaves = null,
+    currentDate = new Date(),
+    baselineDate = null,
+    maxCap = PINTEREST_SAVE_CEILING_CAP,
+    prevIsHydrated = undefined,
+    baselineIsHydrated = undefined,
+    pinAgeDays = undefined,
+    pinCreatedAt = undefined,
+    createdAt = undefined,
+    created_at_pinterest = undefined
+  } = params;
+
+  const curRepinsNum = parseNullableFiniteNumber(currentRepins);
+  const baseRepinsNum = parseNullableFiniteNumber(baselineRepins);
+  const curSavesNum = parseNullableFiniteNumber(currentSaves);
+  const baseSavesNum = parseNullableFiniteNumber(baselineSaves);
+  const capNum = Number.isFinite(Number(maxCap)) && Number(maxCap) > 0 ? Number(maxCap) : PINTEREST_SAVE_CEILING_CAP;
+
+  if (curRepinsNum === null || baseRepinsNum === null || !baselineDate) return 0;
+
+  const curD = currentDate instanceof Date ? currentDate : new Date(currentDate);
+  const baseD = baselineDate instanceof Date ? baselineDate : new Date(baselineDate);
+  if (isNaN(curD.getTime()) || isNaN(baseD.getTime())) return 0;
+
+  const curUtcMidnight = Date.UTC(curD.getUTCFullYear(), curD.getUTCMonth(), curD.getUTCDate());
+  const baseUtcMidnight = Date.UTC(baseD.getUTCFullYear(), baseD.getUTCMonth(), baseD.getUTCDate());
+  const msDiff = curUtcMidnight - baseUtcMidnight;
+  if (msDiff < 0) return 0;
+
+  const rawUtcElapsedDays = Math.round(msDiff / 86400000);
+  const daysElapsed = Math.max(1, rawUtcElapsedDays);
+
+  if (curRepinsNum >= PINTEREST_METRIC_CEILING || baseRepinsNum >= PINTEREST_METRIC_CEILING) return 0;
+
+  const rawDelta = Math.max(0, curRepinsNum - baseRepinsNum);
+  if (rawDelta === 0) return 0;
+
+  const resolvedPrevHydrated = prevIsHydrated ?? baselineIsHydrated;
+  const prevSnap = {
+    repin_count: baseRepinsNum,
+    save_count: baseSavesNum,
+    is_hydrated: resolvedPrevHydrated,
+    snapshot_date: baseD.toISOString().slice(0, 10)
+  };
+  const currSnap = {
+    repin_count: curRepinsNum,
+    save_count: curSavesNum,
+    snapshot_date: curD.toISOString().slice(0, 10)
+  };
+  if (isRepinHydrationJump(prevSnap, currSnap, {
+    prevIsHydrated: resolvedPrevHydrated,
+    elapsedDays: rawUtcElapsedDays,
+    pinAgeDays: pinAgeDays ?? params.pin_age_days ?? params.ageDays ?? params.age_days,
+    pinCreatedAt: pinCreatedAt ?? created_at_pinterest ?? createdAt ?? params.created_at,
+    currentDate: curD
+  })) {
+    return 0;
+  }
+
+  if (!(baseRepinsNum > 0 || (baseRepinsNum === 0 && resolvedPrevHydrated === true))) return 0;
+
+  const velocity = Math.round((rawDelta / daysElapsed) * 100) / 100;
+  if (!Number.isFinite(velocity) || velocity <= 0) return 0;
   return Math.min(velocity, capNum);
 }

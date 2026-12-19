@@ -179,7 +179,6 @@ export async function initializeFolderKeywordNewbornScheduleTx(db, {
       WHERE folder_id = ${fid} AND workspace_id = ${wid}
         AND keyword_id = ANY(${cleanKids}::int[])
         AND is_active = TRUE
-        AND newborn_cadence_override_days IS DISTINCT FROM 0
       RETURNING keyword_id;
     `;
     updatedItems = Array.isArray(res) ? res.length : 0;
@@ -222,7 +221,7 @@ export async function syncFolderNewbornScheduleOnUpdate(db, {
   });
 
   const items = await db`
-    SELECT id, folder_id, keyword_id, newborn_last_hunted_at, newborn_empty_cycles, newborn_cadence_override_days
+    SELECT id, folder_id, keyword_id, newborn_last_hunted_at, newborn_empty_cycles
     FROM keyword_folder_items
     WHERE folder_id = ${fid} AND workspace_id = ${wid} AND is_active = TRUE
     ORDER BY folder_id ASC, keyword_id ASC;
@@ -231,12 +230,9 @@ export async function syncFolderNewbornScheduleOnUpdate(db, {
   let earliestNextMs = null;
   const rawUpdates = [];
   for (const item of (Array.isArray(items) ? items : [])) {
-    const itemBase = (item.newborn_cadence_override_days !== null && item.newborn_cadence_override_days !== undefined)
-      ? Number(item.newborn_cadence_override_days)
-      : effectiveDays;
     const anchorDate = item.newborn_last_hunted_at ? new Date(item.newborn_last_hunted_at) : new Date(nowMs);
     const nextIso = computeNextNewbornRehuntAt({
-      cadenceDays: itemBase, emptyCycles: Number(item.newborn_empty_cycles || 0), fromDate: anchorDate
+      cadenceDays: effectiveDays, emptyCycles: Number(item.newborn_empty_cycles || 0), fromDate: anchorDate
     });
     rawUpdates.push({
       id: Number(item.id || 0),
@@ -284,7 +280,7 @@ export async function advanceNewbornCadenceAfterRun(sql, {
     : sql`AND kfi.folder_id = ${fid}`;
 
   const targetItems = await sql`
-    SELECT kfi.id, kfi.folder_id, kfi.keyword_id, kfi.newborn_empty_cycles, kfi.newborn_cadence_override_days,
+    SELECT kfi.id, kfi.folder_id, kfi.keyword_id, kfi.newborn_empty_cycles,
            kf.newborn_cadence_days, kf.newborn_crawl_enabled, ws.default_newborn_cadence_days
     FROM keyword_folder_items kfi
     JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
@@ -300,7 +296,7 @@ export async function advanceNewbornCadenceAfterRun(sql, {
   const rawItemUpdates = [];
 
   for (const row of (Array.isArray(targetItems) ? targetItems : [])) {
-    const baseCadence = row.newborn_cadence_override_days ?? row.newborn_cadence_days ?? row.default_newborn_cadence_days ?? 10;
+    const baseCadence = row.newborn_cadence_days ?? row.default_newborn_cadence_days ?? 10;
     const nextEmptyCycles = hasNetNew ? 0 : (Number(row.newborn_empty_cycles || 0) + 1);
     const nextHuntAt = row.newborn_crawl_enabled === false
       ? null

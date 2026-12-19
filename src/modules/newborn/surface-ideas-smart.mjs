@@ -19,6 +19,7 @@
  */
 
 import { isValidPinId } from '../../http/security-and-response.mjs';
+import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
 import { extractImageSignature } from '../../domain/normalizers.mjs';
 import { extractPwsInitialProps, collectPinsFromSsrTree } from '../../core/pinterest/pin-ssr-tree.mjs';
 import {
@@ -99,7 +100,7 @@ async function harvestIdeasLikeThisQuery(
     for (const item of rawItems) {
       if (!item || typeof item !== 'object') continue;
       if ((localCollected + guestE1Collected) >= pinTarget) break;
-      if (item.is_promoted || item.promoter) continue;
+      if (isCommercialOrAdPin(item)) continue;
 
       const rawId = String(item.id ?? item.pin_id ?? '').trim();
       const rawImg = item.images?.['736x']?.url || item.images?.orig?.url || item.images?.['474x']?.url || item.images?.['236x']?.url || '';
@@ -264,7 +265,7 @@ export async function harvestIdeasHubSurface(
     if (feedRes.ok && feedRes.data) {
       pagesFetched++;
       for (const raw of extractIdeaPinList(feedRes.data)) {
-        if (!raw || typeof raw !== 'object' || raw.is_promoted || raw.promoter) continue;
+        if (!raw || typeof raw !== 'object' || isCommercialOrAdPin(raw)) continue;
         const rawId = String(raw.id ?? raw.pin_id ?? '').trim();
         if (rawId.startsWith('e1_')) {
           localGuestE1Items.push({ rawPin: raw, surface: 'ideas_feeds', seed_query: canonicalDisplayName });

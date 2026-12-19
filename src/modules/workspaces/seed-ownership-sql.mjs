@@ -14,37 +14,8 @@
  */
 
 import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment as rawSqlRef } from '../../lib/sql-guards.mjs';
+import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
-
-export function buildSqlOrFrag(sql, buildTagged) {
-  if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
-    return buildTagged(sql, (raw) => sql.unsafe(raw));
-  }
-  const strings = [];
-  const args = [];
-  const fakeSql = (parts, ...vals) => {
-    let cur = parts[0] || '';
-    for (let i = 0; i < vals.length; i++) {
-      const v = vals[i];
-      if (v && typeof v === 'object' && v.__rawExpr) {
-        cur += v.raw + (parts[i + 1] || '');
-      } else {
-        strings.push(cur);
-        args.push(v);
-        cur = parts[i + 1] || '';
-      }
-    }
-    strings.push(cur);
-    return {
-      __sqlFrag: true,
-      strings,
-      raw: strings,
-      args,
-      toString: () => strings.reduce((acc, p, i) => acc + p + (i < args.length ? args[i] : ''), '')
-    };
-  };
-  return buildTagged(fakeSql, (raw) => ({ __rawExpr: true, raw }));
-}
 
 export function workspaceOwnsCrawledGraphSeedSql(sql, workspaceId, seedPinExpr = 'cgn.seed_pin_id') {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -235,11 +206,10 @@ export function buildCampaignUnifiedSeedsCteSql(
       WITH _crawled_cs AS MATERIALIZED (
         SELECT
           cs.pin_id AS norm_pin_id,
-          MAX(cs.last_crawled_at) AS last_crawled_at,
-          MIN(cs.created_at) AS created_at
+          cs.last_crawled_at,
+          cs.created_at
         FROM cluster_seeds cs
         WHERE cs.last_crawled_at IS NOT NULL
-        GROUP BY cs.pin_id
       ),
       _manual_seeds AS (
         SELECT
@@ -290,7 +260,7 @@ export function buildCampaignUnifiedSeedsCteSql(
           JOIN ${fCteRef} sf ON sf.id = wnp.folder_id
           WHERE wnp.workspace_id = ${wid}
             AND wnp.folder_id IS NOT NULL
-            AND COALESCE(wnp.stage, '') <> 'discarded'
+            AND wnp.stage <> 'discarded'
             AND ${notDismissedInScopedFolderSql}
           UNION
           SELECT kfi.folder_id, wnp.pin_id
@@ -300,7 +270,7 @@ export function buildCampaignUnifiedSeedsCteSql(
           JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
           WHERE wnp.workspace_id = ${wid}
             AND wnp.folder_id IS NULL
-            AND COALESCE(wnp.stage, '') <> 'discarded'
+            AND wnp.stage <> 'discarded'
             AND ${notDismissedInScopedFolderSql}
             AND (
               (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)

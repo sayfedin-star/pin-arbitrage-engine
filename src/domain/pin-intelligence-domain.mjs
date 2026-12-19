@@ -6,37 +6,31 @@
  */
 
 import { assertSafeSqlColumn, makeRawSqlFragment } from '../lib/sql-guards.mjs';
+import {
+  IMAGE_SIG_RE,
+  PINTEREST_INTERNAL_REGEX_SOURCE,
+  PINTEREST_INTERNAL_HOST_RE,
+  PLACEHOLDER_DOMAIN_LIST,
+  extractCandidateHostname
+} from './normalizers-linkless.mjs';
 
-/**
- * Canonical 32-char lowercase hex Pinterest image signature (MD5/content hash from pinimg URLs).
- */
-export const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
+export {
+  IMAGE_SIG_RE,
+  PINTEREST_INTERNAL_REGEX_SOURCE,
+  PINTEREST_INTERNAL_HOST_RE,
+  extractCandidateHostname
+};
 
 const MAX_FQDN_LENGTH = 253;
 
 const EXTERNAL_FQDN_REGEX_SOURCE = '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])$';
 const BLOCKED_TLD_REGEX_SOURCE = '(^|\\.)(local|internal|lan|home|corp|test|example|invalid|arpa|onion|localhost)$';
-export const PINTEREST_INTERNAL_REGEX_SOURCE = '(^|\\.)(pinterest\\.([a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pinimg\\.([a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pin\\.it)$';
 
 export const PINTEREST_INTERNAL_DOMAIN_SQL_REGEX = PINTEREST_INTERNAL_REGEX_SOURCE;
-export const PINTEREST_INTERNAL_HOST_RE = new RegExp(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, 'i');
 
 const EXTERNAL_FQDN_RE = new RegExp(EXTERNAL_FQDN_REGEX_SOURCE);
 const BLOCKED_TLD_RE = new RegExp(BLOCKED_TLD_REGEX_SOURCE, 'i');
 const PINTEREST_INTERNAL_RE = PINTEREST_INTERNAL_HOST_RE;
-
-const PLACEHOLDER_DOMAIN_LIST = Object.freeze([
-  'uploaded by user',
-  'uploaded by pinner',
-  'uploaded-by-user',
-  'organic',
-  'unknown',
-  'n/a',
-  'none',
-  'null',
-  'undefined',
-  'localhost'
-]);
 
 const FORBIDDEN_DOMAIN_SQL_EXPR_RE = /[;\r\n\0]|--|\/\*|\*\/|\$[a-zA-Z0-9_$]/;
 const SAFE_DOMAIN_SQL_EXPR_RE = /^[a-zA-Z0-9_.\s(),':/?#@*+\-[\]^\\$]+$/;
@@ -107,24 +101,6 @@ const ORGANIC_DOMAIN_TOKENS = new Set([
   'uploaded-by-user',
   'organic'
 ]);
-
-/**
- * Deterministic candidate hostname extractor in 1:1 parity with PG16 `canonicalExternalDomainSqlExpr`:
- * trims ASCII whitespace, lowercases, strips `http(s)://`, path/query/hash, `user:pass@` credentials,
- * trailing numeric `:port`, trailing dots, and leading `www.` in any combination.
- */
-export function extractCandidateHostname(raw) {
-  if (!raw || typeof raw !== 'string') return '';
-  const trimmed = raw.trim().toLowerCase();
-  if (!trimmed) return '';
-  return trimmed
-    .replace(/^https?:\/\//, '')
-    .replace(/[/?#][\s\S]*$/, '')
-    .replace(/^[\s\S]*@/, '')
-    .replace(/:[0-9]*$/, '')
-    .replace(/\.+$/, '')
-    .replace(/^www\./, '');
-}
 
 /**
  * Canonical domain normalizer SSOT.

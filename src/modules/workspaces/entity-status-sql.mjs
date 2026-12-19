@@ -10,7 +10,7 @@
 import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { CREATOR_NON_BUSINESS_CACHE_KIND } from '../fanout/creator-metrics-due-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
-import { buildSqlOrFrag } from './seed-ownership-sql.mjs';
+import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 
 const CREATOR_NON_BUSINESS_KIND_SQL = `'${String(CREATOR_NON_BUSINESS_CACHE_KIND).replace(/[^a-z0-9_]/gi, '')}'`;
 

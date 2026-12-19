@@ -74,9 +74,9 @@ export function buildSurfacePinsUnionSql(sql, { fid, wid, surface = 'all', inclu
 }
 
 function buildKeywordNewbornWhereSql(sql, { wid, kid, lowerKeyword, cleanQueries }) {
-  if (cleanQueries.length === 0) return sql`wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND wnp.source_keyword_id = ${kid}`;
+  if (cleanQueries.length === 0) return sql`wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND wnp.source_keyword_id = ${kid}`;
   const runProvSql = buildNewbornRunProvenanceExistsSql(sql, wid, { lowerKeywordSql: sql`${lowerKeyword || cleanQueries[0]}`, keywordIdSql: sql`${kid}`, useRunAliases: true });
-  return sql`wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND ((wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = ${kid}) OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = ANY(${cleanQueries}::text[])) OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = ANY(${cleanQueries}::text[])) OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = ANY(${cleanQueries}::text[])) OR ${runProvSql})`;
+  return sql`wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ((wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = ${kid}) OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = ANY(${cleanQueries}::text[])) OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = ANY(${cleanQueries}::text[])) OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = ANY(${cleanQueries}::text[])) OR ${runProvSql})`;
 }
 
 export function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, linkedQueries = [], surface = 'all', includeRelated = true }) {

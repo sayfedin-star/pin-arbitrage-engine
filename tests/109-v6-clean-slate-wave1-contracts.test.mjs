@@ -143,7 +143,9 @@ describe('109A. Wave 1 Dynamic Migrations, Consolidated 001 Schema & UTC/JIT Def
       'last_watchlist_poll_at TIMESTAMPTZ NULL',
       'CONSTRAINT chk_ww_domain_rfc_ext CHECK',
       'CONSTRAINT chk_nr_completed_shards CHECK',
-      'CREATE INDEX IF NOT EXISTS idx_ww_ws_active_type',
+      'CREATE INDEX IF NOT EXISTS idx_wnp_ws_unfoldered',
+      'CREATE INDEX IF NOT EXISTS idx_cb_board_id',
+      'CREATE INDEX IF NOT EXISTS idx_cp_trgm_display_name',
       'CREATE INDEX IF NOT EXISTS idx_ww_entity_type_key',
       'CREATE INDEX IF NOT EXISTS idx_kspp_sig_unlinked',
       'CREATE INDEX IF NOT EXISTS idx_kspp_ws_pin'
@@ -168,7 +170,10 @@ describe('109A. Wave 1 Dynamic Migrations, Consolidated 001 Schema & UTC/JIT Def
 
     const pgrMatch = sql001.match(/pin_graph_rules\s+JSONB\s+NOT\s+NULL\s+DEFAULT\s+'([^']+)'::jsonb/i);
     assert.ok(pgrMatch, '001_clean_schema.sql must define pin_graph_rules JSONB default');
-    assert.deepEqual(JSON.parse(pgrMatch[1]), { ...DEFAULT_PIN_GRAPH_RULES, match_mode: 'all' });
+    const sqlPgrDefault = JSON.parse(pgrMatch[1]);
+    assert.equal('auto_trigger_enabled' in sqlPgrDefault, false, '001_clean_schema.sql pin_graph_rules default must omit auto_trigger_enabled');
+    assert.equal('auto_trigger_enabled' in DEFAULT_PIN_GRAPH_RULES, false, 'DEFAULT_PIN_GRAPH_RULES must omit retired auto_trigger_enabled');
+    assert.deepEqual(sqlPgrDefault, { ...DEFAULT_PIN_GRAPH_RULES, match_mode: 'all' });
 
     const extMatch = sql001.match(/extraction_targets\s+JSONB\s+NOT\s+NULL\s+DEFAULT\s+'([^']+)'::jsonb/i);
     assert.ok(extMatch, '001_clean_schema.sql must define extraction_targets JSONB default');

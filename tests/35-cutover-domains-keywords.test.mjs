@@ -87,8 +87,8 @@ describe('P1-04: Zero-Oracle Workspace Ownership Gate on Domain Enrichment Route
         const dom = vals.find((v) => typeof v === 'string' && v.includes('.') && !v.startsWith('www.'));
         return [{ allowed: Boolean(ownedByWs.get(wid)?.has(dom)) }];
       }
-      if (q.includes('WITH requested AS') && q.includes('SELECT r.domain FROM requested r')) {
-        const requested = Array.isArray(vals[0]) ? vals[0] : [];
+      if (q.includes('WITH requested AS') && q.includes('SELECT r.domain FROM requested r') || /FROM eligible_domains/i.test(q)) {
+        const requested = vals.find((v) => Array.isArray(v)) || [];
         const wid = vals.find((v) => v === 1 || v === 2);
         const set = ownedByWs.get(wid) || new Set();
         return requested.filter((d) => set.has(d)).map((d) => ({ domain: d }));

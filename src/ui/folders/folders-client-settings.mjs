@@ -13,7 +13,7 @@ export function getFoldersClientSettingsMembers() {
           taxonomy_scope_include_related: true,
           auto_track_serp_creators: true,
           pin_graph_rules: {
-            auto_trigger_enabled: false, min_saves: 100, min_repins: 1500, max_pin_age_days: 30,
+            min_saves: 100, min_repins: 1500, max_pin_age_days: 30,
             match_mode: 'all', linkless_only: false, max_pages: 20, seed_dedup_days: 14, engine_mode: 'seo_pure'
           }
         },
@@ -24,7 +24,7 @@ export function getFoldersClientSettingsMembers() {
           taxonomy_scope_include_related_mode: 'inherit',
           auto_track_serp_creators_mode: 'inherit',
           pin_graph_rules: {
-            auto_trigger_enabled: false, min_saves: 100, min_repins: 1500, max_pin_age_days: 30,
+            min_saves: 100, min_repins: 1500, max_pin_age_days: 30,
             match_mode: 'all', linkless_only: false, max_pages: 20, seed_dedup_days: 14, engine_mode: 'seo_pure'
           }
         },
@@ -44,7 +44,6 @@ export function getFoldersClientSettingsMembers() {
           const rawEngine = String(src.engine_mode || fb.engine_mode || 'seo_pure').trim().toLowerCase();
           const engineMode = ['seo_pure', 'personalized', 'both'].includes(rawEngine) ? rawEngine : 'seo_pure';
           return {
-            auto_trigger_enabled: src.auto_trigger_enabled !== undefined ? Boolean(src.auto_trigger_enabled) : Boolean(fb.auto_trigger_enabled),
             min_saves: numOr(src.min_saves, Number(fb.min_saves ?? 100), 0, 10000000),
             min_repins: numOr(src.min_repins, Number(fb.min_repins ?? 1500), 0, 10000000),
             max_pin_age_days: numOr(src.max_pin_age_days, Number(fb.max_pin_age_days ?? 30), 1, 3650),
@@ -96,7 +95,7 @@ export function getFoldersClientSettingsMembers() {
             let data = (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
               ? window.PAE.getBootstrapSlice('workspace_settings')
               : null;
-            if (!data || data.success === false || !data.settings) {
+            if (!data || data.success === false || !data.settings?.pin_graph_rules || !data.settings?.extraction_targets) {
               const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/workspaces/settings');
               if (!res.ok) return;
               data = await res.json().catch(() => ({}));

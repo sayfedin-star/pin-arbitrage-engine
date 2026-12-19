@@ -7,11 +7,12 @@ import { parseJsonArray } from '../../utils.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence-titles.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { sqlFrag } from '../domains/rollup-workspace-scope.mjs';
+import { sqlFrag } from '../../lib/sql-fragments.mjs';
 import {
+  buildWorkspaceDailyVelocityLateralSql,
   buildSaveHydrationJumpPredSql,
   buildRepinHydrationJumpPredSql
-} from '../workspaces/workspace-velocity-sql.mjs';
+} from '../workspaces/workspace-velocity-lateral-sql.mjs';
 
 const DAILY_VELOCITY_CAP = 25000;
 const PINTEREST_CEILING_VALUE = 10000001;
@@ -51,144 +52,50 @@ function buildNeedsEscalationExpr(alias, anchorCol, day1Expr, { saveVelCol, delt
 }
 
 /**
- * Save-only workspace daily velocity lateral (zero `OFFSET 0` fences, zero repin lateral scan).
- * Preserves PG16 `One-Time Filter: ws_gate.needs_ws_escalation`, `10,000,001` ceiling guard,
- * and canonical multi-stage hydration-jump Rules 1-5.
+ * Save-only workspace daily velocity lateral delegated to Phase 0 `workspace-velocity-lateral-sql.mjs` (`S1`).
  */
-export function buildPulseSaveVelocityLateralFrag(
-  alias = 'lu',
-  anchorCol = 'pa.anchor_date',
-  { saveVelCol = 'daily_save_velocity', deltaSavesCol = 'delta_saves_24h' } = {}
-) {
-  const cap = DAILY_VELOCITY_CAP;
-  const ceil = PINTEREST_CEILING_VALUE;
-  const day1Expr = buildDay1BlockedExpr(alias, anchorCol);
-  const escExpr = buildNeedsEscalationExpr(alias, anchorCol, day1Expr, { saveVelCol, deltaSavesCol });
-  const saveJumpPred = buildSaveHydrationJumpPredSql({
-    curSaves: 'ws_save_lat.cur_saves', prevSaves: 'ws_save_lat.prev_saves',
-    curRepins: 'ws_save_lat.cur_repins', prevRepins: 'ws_save_lat.prev_repins',
-    prevIsHydrated: 'ws_save_lat.prev_is_hydrated', curDate: 'ws_save_lat.cur_date',
-    prevDate: 'ws_save_lat.prev_date', createdAt: 'ws_gate.created_at_pinterest'
+export function buildPulseSaveVelocityLateralFrag(alias = 'lu', anchorCol = 'pa.anchor_date') {
+  const frag = buildWorkspaceDailyVelocityLateralSql(null, {
+    pinIdExpr: `${alias}.pin_id`,
+    umpAlias: alias,
+    anchorDateCol: anchorCol,
+    lateralAlias: 'ws_vel',
+    knownLive: true,
+    mode: 'saves_only'
   });
-  const saveVelExpr = `CASE
-    WHEN ws_gate.is_day1_blocked THEN NULL::double precision
-    WHEN NOT ws_gate.needs_ws_escalation THEN
-      CASE
-        WHEN ws_gate.master_save_vel IS NULL THEN NULL::double precision
-        WHEN ws_gate.ump_save_count >= ${ceil}
-          OR (ws_gate.ump_save_count IS NOT NULL AND (ws_gate.ump_save_count - COALESCE(ws_gate.ump_delta_saves_24h, ROUND(ws_gate.master_save_vel::numeric)::bigint, 0)) >= ${ceil})
-          THEN 0::double precision
-        ELSE LEAST(${cap}::double precision, GREATEST(0::double precision, ws_gate.master_save_vel))
-      END
-    WHEN COALESCE(ws_save_lat.row_cnt, 0) < 2 OR ws_save_lat.cur_date IS NULL OR ws_save_lat.cur_date <= ws_gate.anchor_date THEN NULL::double precision
-    WHEN ws_save_lat.cur_saves >= ${ceil} OR ws_save_lat.prev_saves >= ${ceil} OR ${saveJumpPred} THEN 0::double precision
-    ELSE LEAST(${cap}::double precision, ROUND(GREATEST(0, ws_save_lat.cur_saves - ws_save_lat.prev_saves)::numeric / GREATEST(1, (ws_save_lat.cur_date - ws_save_lat.prev_date)), 2)::double precision)
-  END`;
-  return sqlFrag([`LEFT JOIN LATERAL (
-    SELECT
-      ws_eval.is_day1_blocked,
-      ws_eval.daily_save_velocity,
-      CASE WHEN ws_eval.daily_save_velocity IS NOT NULL THEN LEAST(${cap}::bigint, ROUND(ws_eval.daily_save_velocity::numeric)::bigint) ELSE NULL::bigint END AS delta_saves_24h
-    FROM (
-      SELECT ws_gate.is_day1_blocked, (${saveVelExpr}) AS daily_save_velocity
-      FROM (
-        SELECT
-          ${anchorCol} AS anchor_date, ${alias}.pin_id, ${alias}.save_count AS ump_save_count,
-          ${alias}.${deltaSavesCol} AS ump_delta_saves_24h, ${alias}.${saveVelCol} AS master_save_vel,
-          ${alias}.created_at_pinterest, ${day1Expr} AS is_day1_blocked, ${escExpr} AS needs_ws_escalation
-      ) ws_gate
-      LEFT JOIN LATERAL (
-        SELECT
-          COUNT(*)::int AS row_cnt,
-          (ARRAY_AGG(t_s.recorded_date ORDER BY t_s.recorded_date DESC))[1] AS cur_date,
-          (ARRAY_AGG(t_s.recorded_date ORDER BY t_s.recorded_date DESC))[2] AS prev_date,
-          (ARRAY_AGG(t_s.save_count ORDER BY t_s.recorded_date DESC))[1] AS cur_saves,
-          (ARRAY_AGG(t_s.save_count ORDER BY t_s.recorded_date DESC))[2] AS prev_saves,
-          (ARRAY_AGG(t_s.repin_count ORDER BY t_s.recorded_date DESC))[1] AS cur_repins,
-          (ARRAY_AGG(t_s.repin_count ORDER BY t_s.recorded_date DESC))[2] AS prev_repins,
-          (ARRAY_AGG(t_s.is_hydrated ORDER BY t_s.recorded_date DESC))[2] AS prev_is_hydrated
-        FROM (
-          SELECT pdm.recorded_date, pdm.save_count, pdm.repin_count, pdm.is_hydrated
-          FROM pins_daily_metrics pdm
-          WHERE ws_gate.needs_ws_escalation AND pdm.pin_id = ws_gate.pin_id AND pdm.recorded_date >= ws_gate.anchor_date AND pdm.save_count IS NOT NULL
-          ORDER BY pdm.recorded_date DESC LIMIT 2
-        ) t_s
-      ) ws_save_lat ON TRUE
-    ) ws_eval
-  ) ws_vel ON TRUE`]);
+  return sqlFrag([frag.text]);
 }
 
 /**
  * Repin 24h delta lateral evaluated strictly on gaining pins (`ws_win_gain > 0`),
- * avoiding wasted `pins_daily_metrics` repin probes on the 90%+ non-gaining universe.
+ * delegated to Phase 0 `workspace-velocity-lateral-sql.mjs` (`S1`) with `{ curDate, prevDate, createdAt }`.
  */
-export function buildPulseRepinDeltaLateralFrag(
-  alias = 'su',
-  anchorCol = 'su.anchor_date',
-  { saveVelCol = 'ump_daily_save_velocity', deltaSavesCol = 'ump_delta_saves_24h' } = {}
-) {
-  const cap = DAILY_VELOCITY_CAP;
-  const ceil = PINTEREST_CEILING_VALUE;
-  const day1Expr = buildDay1BlockedExpr(alias, anchorCol);
-  const escExpr = buildNeedsEscalationExpr(alias, anchorCol, day1Expr, { saveVelCol, deltaSavesCol });
-  const repinJumpPred = buildRepinHydrationJumpPredSql({
-    curRepins: 'ws_repin_lat.cur_repins', prevRepins: 'ws_repin_lat.prev_repins',
-    curSaves: 'ws_repin_lat.cur_saves', prevSaves: 'ws_repin_lat.prev_saves',
-    prevIsHydrated: 'ws_repin_lat.prev_is_hydrated'
+export function buildPulseRepinDeltaLateralFrag(alias = 'su', anchorCol = 'su.anchor_date') {
+  const frag = buildWorkspaceDailyVelocityLateralSql(null, {
+    pinIdExpr: `${alias}.pin_id`,
+    umpAlias: alias,
+    anchorDateCol: anchorCol,
+    lateralAlias: 'ws_repin',
+    knownLive: true,
+    mode: 'repins_only'
   });
-  const repinVelExpr = `CASE
-    WHEN ws_r_gate.is_day1_blocked THEN NULL::double precision
-    WHEN NOT ws_r_gate.needs_ws_escalation THEN
-      CASE
-        WHEN ws_r_gate.master_repin_vel IS NULL THEN NULL::double precision
-        WHEN ws_r_gate.ump_repin_count >= ${ceil}
-          OR (ws_r_gate.ump_repin_count IS NOT NULL AND (ws_r_gate.ump_repin_count - COALESCE(ws_r_gate.ump_delta_repins_24h, ROUND(ws_r_gate.master_repin_vel::numeric)::bigint, 0)) >= ${ceil})
-          THEN 0::double precision
-        ELSE LEAST(${cap}::double precision, GREATEST(0::double precision, ws_r_gate.master_repin_vel))
-      END
-    WHEN COALESCE(ws_repin_lat.row_cnt, 0) < 2 OR ws_repin_lat.cur_date IS NULL OR ws_repin_lat.cur_date <= ws_r_gate.anchor_date THEN NULL::double precision
-    WHEN ws_repin_lat.cur_repins >= ${ceil} OR ws_repin_lat.prev_repins >= ${ceil} OR ${repinJumpPred} THEN 0::double precision
-    ELSE LEAST(${cap}::double precision, ROUND(GREATEST(0, ws_repin_lat.cur_repins - ws_repin_lat.prev_repins)::numeric / GREATEST(1, (ws_repin_lat.cur_date - ws_repin_lat.prev_date)), 2)::double precision)
-  END`;
-  return sqlFrag([`LEFT JOIN LATERAL (
-    SELECT CASE WHEN ws_r_eval.daily_repin_velocity IS NOT NULL THEN LEAST(${cap}::bigint, ROUND(ws_r_eval.daily_repin_velocity::numeric)::bigint) ELSE NULL::bigint END AS delta_repins_24h
-    FROM (
-      SELECT (${repinVelExpr}) AS daily_repin_velocity
-      FROM (
-        SELECT
-          ${anchorCol} AS anchor_date, ${alias}.pin_id, ${alias}.repin_count AS ump_repin_count,
-          ${alias}.delta_repins_24h AS ump_delta_repins_24h, ${alias}.daily_repin_velocity AS master_repin_vel,
-          ${day1Expr} AS is_day1_blocked, ${escExpr} AS needs_ws_escalation
-      ) ws_r_gate
-      LEFT JOIN LATERAL (
-        SELECT
-          COUNT(*)::int AS row_cnt,
-          (ARRAY_AGG(t_r.recorded_date ORDER BY t_r.recorded_date DESC))[1] AS cur_date,
-          (ARRAY_AGG(t_r.recorded_date ORDER BY t_r.recorded_date DESC))[2] AS prev_date,
-          (ARRAY_AGG(t_r.repin_count ORDER BY t_r.recorded_date DESC))[1] AS cur_repins,
-          (ARRAY_AGG(t_r.repin_count ORDER BY t_r.recorded_date DESC))[2] AS prev_repins,
-          (ARRAY_AGG(t_r.save_count ORDER BY t_r.recorded_date DESC))[1] AS cur_saves,
-          (ARRAY_AGG(t_r.save_count ORDER BY t_r.recorded_date DESC))[2] AS prev_saves,
-          (ARRAY_AGG(t_r.is_hydrated ORDER BY t_r.recorded_date DESC))[2] AS prev_is_hydrated
-        FROM (
-          SELECT pdm.recorded_date, pdm.repin_count, pdm.save_count, pdm.is_hydrated
-          FROM pins_daily_metrics pdm
-          WHERE ws_r_gate.needs_ws_escalation AND pdm.pin_id = ws_r_gate.pin_id AND pdm.recorded_date >= ws_r_gate.anchor_date AND pdm.repin_count IS NOT NULL
-          ORDER BY pdm.recorded_date DESC LIMIT 2
-        ) t_r
-      ) ws_repin_lat ON TRUE
-    ) ws_r_eval
-  ) ws_repin ON TRUE`]);
+  return sqlFrag([frag.text]);
 }
 
 /**
- * Single-pass PK `(pin_id, recorded_date)` LATERAL computing 3d save gains directly on
- * `FROM live_universe lu` (zero `pa_recent_pdm_3d`, zero `pa_3d_map`, zero double PDM scan,
- * zero second `live_universe` scan; exact 3d hydration-jump, `10,000,001` ceiling, Day-1 block,
- * and `LEAST(75000, ...)` parity).
+ * Single-pass PK `(pin_id, recorded_date)` LATERAL computing 3d save gains, 24h save velocity,
+ * and 24h repin delta directly on `FROM live_universe lu` in ONE `pins_daily_metrics` scan
+ * (eliminating 3x PDM scans; exact hydration-jump Rules 1-5 with `{ curDate, prevDate, createdAt }`,
+ * `10,000,001` ceiling, Day-1 block, and `LEAST(75000, ...)` parity).
  */
 export function buildPulse3dGainsLateralFrag() {
+  const cap = DAILY_VELOCITY_CAP;
+  const ceil = PINTEREST_CEILING_VALUE;
   const day1Expr = buildDay1BlockedExpr('lu', 'lu.anchor_date');
+  const escExpr = buildNeedsEscalationExpr('lu', 'lu.anchor_date', day1Expr, {
+    saveVelCol: 'daily_save_velocity',
+    deltaSavesCol: 'delta_saves_24h'
+  });
   const endJumpSql = buildSaveHydrationJumpPredSql({
     curSaves: 's3.cur_saves', prevSaves: 's3.prev_saves',
     curRepins: 's3.cur_repins', prevRepins: 's3.prev_repins',
@@ -201,51 +108,119 @@ export function buildPulse3dGainsLateralFrag() {
     prevIsHydrated: 't3.lag_hyd', curDate: 't3.recorded_date',
     prevDate: 't3.lag_date', createdAt: 'lu.created_at_pinterest'
   });
+  const save24JumpSql = buildSaveHydrationJumpPredSql({
+    curSaves: 's3.s24_cur_saves', prevSaves: 's3.s24_prev_saves',
+    curRepins: 's3.s24_cur_repins', prevRepins: 's3.s24_prev_repins',
+    prevIsHydrated: 's3.s24_prev_hyd', curDate: 's3.s24_cur_date',
+    prevDate: 's3.s24_prev_date', createdAt: 'lu.created_at_pinterest',
+    allowNullPrev: true
+  });
+  const repin24JumpSql = buildRepinHydrationJumpPredSql({
+    curRepins: 's3.r24_cur_repins', prevRepins: 's3.r24_prev_repins',
+    curSaves: 's3.r24_cur_saves', prevSaves: 's3.r24_prev_saves',
+    prevIsHydrated: 's3.r24_prev_hyd', curDate: 's3.r24_cur_date',
+    prevDate: 's3.r24_prev_date', createdAt: 'lu.created_at_pinterest',
+    allowNullPrev: true
+  });
+  const save24VelExpr = `CASE
+    WHEN (${day1Expr}) THEN NULL::double precision
+    WHEN NOT (${escExpr}) THEN
+      CASE
+        WHEN lu.daily_save_velocity IS NULL THEN NULL::double precision
+        WHEN lu.save_count >= ${ceil}
+          OR (lu.save_count IS NOT NULL AND (lu.save_count - COALESCE(lu.delta_saves_24h, ROUND(lu.daily_save_velocity::numeric)::bigint, 0)) >= ${ceil})
+          THEN 0::double precision
+        ELSE LEAST(${cap}::double precision, GREATEST(0::double precision, lu.daily_save_velocity))
+      END
+    WHEN COALESCE(s3.row_cnt, 0) < 2 OR s3.s24_cur_date IS NULL OR s3.s24_cur_date <= lu.anchor_date THEN NULL::double precision
+    WHEN s3.s24_cur_saves >= ${ceil} OR s3.s24_prev_saves >= ${ceil} OR ${save24JumpSql} THEN 0::double precision
+    ELSE LEAST(${cap}::double precision, ROUND(GREATEST(0, s3.s24_cur_saves - s3.s24_prev_saves)::numeric / GREATEST(1, (s3.s24_cur_date - s3.s24_prev_date)), 2)::double precision)
+  END`;
+  const repin24VelExpr = `CASE
+    WHEN (${day1Expr}) THEN NULL::double precision
+    WHEN NOT (${escExpr}) THEN
+      CASE
+        WHEN lu.daily_repin_velocity IS NULL THEN NULL::double precision
+        WHEN lu.repin_count >= ${ceil}
+          OR (lu.repin_count IS NOT NULL AND (lu.repin_count - COALESCE(lu.delta_repins_24h, ROUND(lu.daily_repin_velocity::numeric)::bigint, 0)) >= ${ceil})
+          THEN 0::double precision
+        ELSE LEAST(${cap}::double precision, GREATEST(0::double precision, lu.daily_repin_velocity))
+      END
+    WHEN COALESCE(s3.r_row_cnt, 0) < 2 OR s3.r24_cur_date IS NULL OR s3.r24_cur_date <= lu.anchor_date THEN NULL::double precision
+    WHEN s3.r24_cur_repins >= ${ceil} OR s3.r24_prev_repins >= ${ceil} OR ${repin24JumpSql} THEN 0::double precision
+    ELSE LEAST(${cap}::double precision, ROUND(GREATEST(0, s3.r24_cur_repins - s3.r24_prev_repins)::numeric / GREATEST(1, (s3.r24_cur_date - s3.r24_prev_date)), 2)::double precision)
+  END`;
   return sqlFrag([`CROSS JOIN LATERAL (
     SELECT
-      CASE
-        WHEN s3.row_cnt < 2 OR s3.cur_date IS NULL OR s3.prev_date IS NULL OR s3.cur_date <= s3.prev_date THEN NULL::bigint
-        WHEN COALESCE(lu.save_count, 0) >= ${PINTEREST_CEILING_VALUE} OR s3.cur_saves >= ${PINTEREST_CEILING_VALUE} OR s3.prev_saves >= ${PINTEREST_CEILING_VALUE} OR COALESCE(s3.has_ceil, FALSE) THEN 0::bigint
-        WHEN COALESCE(s3.has_step_jump, FALSE) OR ${endJumpSql} THEN 0::bigint
-        ELSE LEAST(75000::bigint, GREATEST(0::bigint, (s3.cur_saves - s3.prev_saves)::bigint))
-      END AS gains_3d
+      ev.gains_3d,
+      ev.daily_save_velocity,
+      CASE WHEN ev.daily_save_velocity IS NOT NULL THEN LEAST(${cap}::bigint, ROUND(ev.daily_save_velocity::numeric)::bigint) ELSE NULL::bigint END AS delta_saves_24h,
+      CASE WHEN ev.daily_repin_velocity IS NOT NULL THEN LEAST(${cap}::bigint, ROUND(ev.daily_repin_velocity::numeric)::bigint) ELSE NULL::bigint END AS delta_repins_24h
     FROM (
       SELECT
-        COUNT(*)::int AS row_cnt,
-        MAX(t3.recorded_date) AS cur_date,
-        MIN(t3.recorded_date) AS prev_date,
-        MAX(t3.save_count) FILTER (WHERE t3.is_last) AS cur_saves,
-        MAX(t3.save_count) FILTER (WHERE t3.lag_date IS NULL) AS prev_saves,
-        MAX(t3.repin_count) FILTER (WHERE t3.is_last) AS cur_repins,
-        MAX(t3.repin_count) FILTER (WHERE t3.lag_date IS NULL) AS prev_repins,
-        BOOL_OR(t3.is_hydrated) FILTER (WHERE t3.lag_date IS NULL) AS prev_is_hydrated,
-        COALESCE(BOOL_OR(t3.save_count >= ${PINTEREST_CEILING_VALUE}), FALSE) AS has_ceil,
-        COALESCE(BOOL_OR(
-          CASE
-            WHEN t3.lag_date IS NOT NULL AND t3.lag_saves = 0 AND COALESCE(t3.lag_hyd, FALSE) = FALSE THEN TRUE
-            WHEN t3.lag_date IS NOT NULL AND t3.save_count > COALESCE(t3.lag_saves, 0) AND (${stepJumpSql}) THEN TRUE
-            ELSE FALSE
-          END
-        ), FALSE) AS has_step_jump
+        CASE
+          WHEN s3.row_cnt < 2 OR s3.cur_date IS NULL OR s3.prev_date IS NULL OR s3.cur_date <= s3.prev_date THEN NULL::bigint
+          WHEN COALESCE(lu.save_count, 0) >= ${ceil} OR s3.cur_saves >= ${ceil} OR s3.prev_saves >= ${ceil} OR COALESCE(s3.has_ceil, FALSE) THEN 0::bigint
+          WHEN COALESCE(s3.has_step_jump, FALSE) OR ${endJumpSql} THEN 0::bigint
+          ELSE LEAST(75000::bigint, GREATEST(0::bigint, (s3.cur_saves - s3.prev_saves)::bigint))
+        END AS gains_3d,
+        (${save24VelExpr}) AS daily_save_velocity,
+        (${repin24VelExpr}) AS daily_repin_velocity
       FROM (
         SELECT
-          r3.recorded_date, r3.save_count, r3.repin_count, r3.is_hydrated,
-          LAG(r3.recorded_date) OVER w3_win AS lag_date,
-          LAG(r3.save_count) OVER w3_win AS lag_saves,
-          LAG(r3.repin_count) OVER w3_win AS lag_repins,
-          LAG(r3.is_hydrated) OVER w3_win AS lag_hyd,
-          (LEAD(r3.recorded_date) OVER w3_win IS NULL) AS is_last
-        FROM pins_daily_metrics r3
-        WHERE lu.is_hydrated = TRUE
-          AND COALESCE(lu.save_count, 0) < ${PINTEREST_CEILING_VALUE}
-          AND NOT (${day1Expr})
-          AND r3.pin_id = lu.pin_id
-          AND r3.recorded_date >= GREATEST(lu.anchor_date, dt.d_today - 3)
-          AND r3.recorded_date <= dt.d_today
-          AND r3.save_count IS NOT NULL
-        WINDOW w3_win AS (ORDER BY r3.recorded_date ASC)
-      ) t3
-    ) s3
+          COUNT(*) FILTER (WHERE t3.save_count IS NOT NULL)::int AS row_cnt,
+          MAX(t3.recorded_date) FILTER (WHERE t3.save_count IS NOT NULL) AS cur_date,
+          MIN(t3.recorded_date) FILTER (WHERE t3.save_count IS NOT NULL) AS prev_date,
+          MAX(t3.save_count) FILTER (WHERE t3.save_count IS NOT NULL AND t3.is_last_s) AS cur_saves,
+          MAX(t3.save_count) FILTER (WHERE t3.save_count IS NOT NULL AND t3.lag_date IS NULL) AS prev_saves,
+          MAX(t3.repin_count) FILTER (WHERE t3.save_count IS NOT NULL AND t3.is_last_s) AS cur_repins,
+          MAX(t3.repin_count) FILTER (WHERE t3.save_count IS NOT NULL AND t3.lag_date IS NULL) AS prev_repins,
+          BOOL_OR(t3.is_hydrated) FILTER (WHERE t3.save_count IS NOT NULL AND t3.lag_date IS NULL) AS prev_is_hydrated,
+          COALESCE(BOOL_OR(t3.save_count >= ${ceil}) FILTER (WHERE t3.save_count IS NOT NULL), FALSE) AS has_ceil,
+          COALESCE(BOOL_OR(
+            CASE
+              WHEN t3.save_count IS NOT NULL AND t3.lag_date IS NOT NULL AND t3.lag_saves = 0 AND COALESCE(t3.lag_hyd, FALSE) = FALSE THEN TRUE
+              WHEN t3.save_count IS NOT NULL AND t3.lag_date IS NOT NULL AND t3.save_count > COALESCE(t3.lag_saves, 0) AND (${stepJumpSql}) THEN TRUE
+              ELSE FALSE
+            END
+          ), FALSE) AS has_step_jump,
+          MAX(t3.recorded_date) FILTER (WHERE t3.save_count IS NOT NULL AND t3.rn_s = 1) AS s24_cur_date,
+          MAX(t3.recorded_date) FILTER (WHERE t3.save_count IS NOT NULL AND t3.rn_s = 2) AS s24_prev_date,
+          MAX(t3.save_count) FILTER (WHERE t3.save_count IS NOT NULL AND t3.rn_s = 1) AS s24_cur_saves,
+          MAX(t3.save_count) FILTER (WHERE t3.save_count IS NOT NULL AND t3.rn_s = 2) AS s24_prev_saves,
+          MAX(t3.repin_count) FILTER (WHERE t3.save_count IS NOT NULL AND t3.rn_s = 1) AS s24_cur_repins,
+          MAX(t3.repin_count) FILTER (WHERE t3.save_count IS NOT NULL AND t3.rn_s = 2) AS s24_prev_repins,
+          BOOL_OR(t3.is_hydrated) FILTER (WHERE t3.save_count IS NOT NULL AND t3.rn_s = 2) AS s24_prev_hyd,
+          COUNT(*) FILTER (WHERE t3.repin_count IS NOT NULL)::int AS r_row_cnt,
+          MAX(t3.recorded_date) FILTER (WHERE t3.repin_count IS NOT NULL AND t3.rn_r = 1) AS r24_cur_date,
+          MAX(t3.recorded_date) FILTER (WHERE t3.repin_count IS NOT NULL AND t3.rn_r = 2) AS r24_prev_date,
+          MAX(t3.repin_count) FILTER (WHERE t3.repin_count IS NOT NULL AND t3.rn_r = 1) AS r24_cur_repins,
+          MAX(t3.repin_count) FILTER (WHERE t3.repin_count IS NOT NULL AND t3.rn_r = 2) AS r24_prev_repins,
+          MAX(t3.save_count) FILTER (WHERE t3.repin_count IS NOT NULL AND t3.rn_r = 1) AS r24_cur_saves,
+          MAX(t3.save_count) FILTER (WHERE t3.repin_count IS NOT NULL AND t3.rn_r = 2) AS r24_prev_saves,
+          BOOL_OR(t3.is_hydrated) FILTER (WHERE t3.repin_count IS NOT NULL AND t3.rn_r = 2) AS r24_prev_hyd
+        FROM (
+          SELECT
+            r3.recorded_date, r3.save_count, r3.repin_count, r3.is_hydrated,
+            LAG(r3.recorded_date) OVER w3_s AS lag_date,
+            LAG(r3.save_count) OVER w3_s AS lag_saves,
+            LAG(r3.repin_count) OVER w3_s AS lag_repins,
+            LAG(r3.is_hydrated) OVER w3_s AS lag_hyd,
+            (LEAD(r3.recorded_date) OVER w3_s IS NULL) AS is_last_s,
+            ROW_NUMBER() OVER (PARTITION BY (r3.save_count IS NOT NULL) ORDER BY r3.recorded_date DESC) AS rn_s,
+            ROW_NUMBER() OVER (PARTITION BY (r3.repin_count IS NOT NULL) ORDER BY r3.recorded_date DESC) AS rn_r
+          FROM pins_daily_metrics r3
+          WHERE lu.is_hydrated = TRUE
+            AND COALESCE(lu.save_count, 0) < ${ceil}
+            AND NOT (${day1Expr})
+            AND r3.pin_id = lu.pin_id
+            AND r3.recorded_date >= GREATEST(lu.anchor_date, dt.d_today - 3)
+            AND r3.recorded_date <= dt.d_today
+            AND (r3.save_count IS NOT NULL OR r3.repin_count IS NOT NULL)
+          WINDOW w3_s AS (PARTITION BY (r3.save_count IS NOT NULL) ORDER BY r3.recorded_date ASC)
+        ) t3
+      ) s3
+    ) ev
   ) p3`]);
 }
 

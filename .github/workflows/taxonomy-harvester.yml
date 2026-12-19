@@ -70,7 +70,7 @@ permissions:
   contents: read
 
 env:
-  PG_POOL_MAX: '1'
+  PG_POOL_MAX: '3'
   DB_HOSTNAME: ${{ vars.DB_HOSTNAME || '' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -99,21 +99,10 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v5
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-
-      - name: 2b. Restore cached node_modules
-        id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
-      - name: 3. Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
 
       - name: 3b. Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge
@@ -168,21 +157,10 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v5
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-
-      - name: 2b. Restore cached node_modules
-        id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
-      - name: 3. Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
 
       - name: 3b. Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge
@@ -234,21 +212,10 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v5
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-
-      - name: 2b. Restore cached node_modules
-        id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
-      - name: 3. Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
 
       - name: 3b. Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge

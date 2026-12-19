@@ -44,7 +44,10 @@ async function filterOwnerLockedNightlyBoardTargets(targetSql, targetIds = [], {
             AND ww.entity_key = cp.username
             AND ww.is_paused = FALSE
             AND (${scopedWid}::int IS NULL OR ww.workspace_id = ${scopedWid})
-            AND (ww.sweep_mode = 'full_sweep' OR COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE)
+            AND (
+              (ww.sweep_mode = 'full_sweep' AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE)
+              OR COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
+            )
         )
         OR EXISTS (
           SELECT 1

@@ -26,11 +26,11 @@ import {
 export { formatAdMatchReasonLabel };
 
 export async function listKeywordPromotedPins(sql, keywordId, {
-  workspaceId = null, folderId = null, activeOnly = false, limit = 100
+  workspaceId = null, folderId = null, activeOnly = false, limit = 100, skipOwnershipCheck = false
 } = {}) {
   const kid = Number(keywordId);
   if (!Number.isInteger(kid) || kid <= 0) return { keyword_id: kid, total: 0, active_count: 0, promoted_pins: [] };
-  if (workspaceId !== null && workspaceId !== undefined) await assertKeywordInWorkspace(sql, kid, workspaceId);
+  if (!skipOwnershipCheck && workspaceId !== null && workspaceId !== undefined) await assertKeywordInWorkspace(sql, kid, workspaceId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const rawFid = folderId !== null && folderId !== undefined ? Number(folderId) : null;
   const fid = Number.isInteger(rawFid) && rawFid > 0 ? rawFid : null;

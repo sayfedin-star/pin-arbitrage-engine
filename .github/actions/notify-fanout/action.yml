@@ -1,0 +1,67 @@
+name: 'Notify VPS Fan-Out & Cache Invalidation'
+description: 'Sends authenticated non-fatal POST notifications to origin VPS cache invalidation, post-crawl fan-out, and scheduled trigger endpoints using bare Node 24'
+
+inputs:
+  app-public-url:
+    description: 'Canonical public application URL (vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || https://app.hymum.com)'
+    required: true
+  api-secret-key:
+    description: 'API secret key for origin authentication (empty skips non-fatally)'
+    required: false
+    default: ''
+  auth-header:
+    description: 'Authentication header style: x-api-key (default) or authorization (Bearer)'
+    required: false
+    default: 'x-api-key'
+  endpoint:
+    description: 'Origin API path starting with / (e.g. /api/cache/post-crawl-fanout or /api/cache/invalidate)'
+    required: false
+    default: '/api/cache/post-crawl-fanout'
+  source:
+    description: 'Optional workflow source identifier included in JSON body'
+    required: false
+    default: ''
+  event:
+    description: 'Optional cache invalidation event name included in JSON body'
+    required: false
+    default: ''
+  scopes:
+    description: 'Optional JSON array or comma-separated list of cache invalidation scopes'
+    required: false
+    default: ''
+  workspace-id:
+    description: 'Optional workspace ID (omit for global shared invalidation such as domain_facts)'
+    required: false
+    default: ''
+  workspace-id-mode:
+    description: 'Workspace ID encoding: positive-int (default, omits all/empty) or raw (string passthrough)'
+    required: false
+    default: 'positive-int'
+  folder-id:
+    description: 'Optional positive integer campaign folder ID'
+    required: false
+    default: ''
+  intake-batch-id:
+    description: 'Optional workspace-isolated intake batch ID'
+    required: false
+    default: ''
+  run-id:
+    description: 'Optional positive integer Newborn run ID'
+    required: false
+    default: ''
+  timeout-seconds:
+    description: 'Per-attempt HTTP request timeout in seconds (1..180, default 25)'
+    required: false
+    default: '25'
+  max-attempts:
+    description: 'Maximum retry attempts on transient 000/502/503/504 responses (1..5, default 3)'
+    required: false
+    default: '3'
+  label:
+    description: 'Human-readable diagnostic label for action logs'
+    required: false
+    default: 'VPS post-crawl fan-out'
+
+runs:
+  using: 'node24'
+  main: 'main.mjs'

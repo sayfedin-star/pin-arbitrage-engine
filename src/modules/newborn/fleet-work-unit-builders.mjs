@@ -233,33 +233,6 @@ export function estimateNewbornPinWorkload({
   return (cleanKeywords.length * perKeywordPins) + (cleanBoards.length * perBoardPins) + homePins + (cleanPinIds.length * relPerSeed);
 }
 
-function distributeRoundRobin(remaining, buckets) {
-  let rem = Math.max(0, remaining);
-  while (rem > 0 && buckets.length > 0) {
-    let progressed = false;
-    for (const b of buckets) {
-      if (rem <= 0) break;
-      if (b.step()) {
-        rem -= 1;
-        progressed = true;
-      }
-    }
-    if (!progressed) break;
-  }
-}
-
-function makeArrayBucket(counts) {
-  let cursor = 0;
-  return {
-    step() {
-      if (counts.length === 0) return false;
-      counts[cursor % counts.length] += 1;
-      cursor += 1;
-      return true;
-    }
-  };
-}
-
 export function buildMultiDimensionalSurfaceUnits({ cleanKeywords, cleanBoards, cleanPinIds, activity, clampedRequested }) {
   const units = [];
   const hasKeywordSurface = activity.searchEnabled || activity.ideasEnabled || activity.boardsEnabled;
@@ -270,22 +243,20 @@ export function buildMultiDimensionalSurfaceUnits({ cleanKeywords, cleanBoards, 
   const snowballKwCounts = new Array(kwCount).fill(
     hasKeywordSurface && activity.snowballEnabled && cleanPinIds.length === 0 ? 1 : 0
   );
-  let homeFeedSlices = activity.homeFeedEnabled ? 1 : 0;
-  const seedBoardSlices = cleanBoards.map(() => 1);
-  const snowballPinSlices = cleanPinIds.map(() => 1);
+  const homeFeedSlices = activity.homeFeedEnabled ? 1 : 0;
 
   const countAllocated = () => {
-    let total = homeFeedSlices;
+    let total = homeFeedSlices + cleanBoards.length + cleanPinIds.length;
     for (let i = 0; i < kwCount; i++) {
       const kwSum = searchCounts[i] + ideasCounts[i] + boardCounts[i] + snowballKwCounts[i];
       total += kwSum > 0 ? kwSum : 1;
     }
-    for (const c of seedBoardSlices) total += c;
-    for (const c of snowballPinSlices) total += c;
     return total;
   };
 
-  // Phase 1: Expand per-keyword board slices up to maxBoards while slots remain
+  // Expand per-keyword board slices strictly up to maxBoards while slots remain.
+  // Unsliced surfaces (pin_serp_capsules, ideas_feeds, home_feed, seed_boards) remain capped at <= 1 unit
+  // so shards map strictly to distinct work units (zero phantom surface_slices fan-out).
   if (activity.boardsEnabled && kwCount > 0) {
     let remaining = Math.max(0, clampedRequested - countAllocated());
     while (remaining > 0) {
@@ -301,70 +272,49 @@ export function buildMultiDimensionalSurfaceUnits({ cleanKeywords, cleanBoards, 
     }
   }
 
-  // Phase 2: Deterministically sub-slice enabled surfaces across remaining slots up to clampedRequested (e.g. 20)
-  // Never sub-slice home_feed in keyword_full fallback (when no keyword surface is enabled)
-  if (hasKeywordSurface) {
-    const expandable = [];
-    if (activity.searchEnabled) expandable.push(makeArrayBucket(searchCounts));
-    if (activity.ideasEnabled) expandable.push(makeArrayBucket(ideasCounts));
-    if (activity.boardsEnabled) expandable.push(makeArrayBucket(boardCounts));
-    if (activity.homeFeedEnabled) expandable.push({ step: () => { homeFeedSlices += 1; return true; } });
-    if (cleanBoards.length > 0) expandable.push(makeArrayBucket(seedBoardSlices));
-    if (cleanPinIds.length > 0) expandable.push(makeArrayBucket(snowballPinSlices));
-    else if (activity.snowballEnabled) expandable.push(makeArrayBucket(snowballKwCounts));
-    distributeRoundRobin(clampedRequested - countAllocated(), expandable);
-  }
-
   for (let i = 0; i < kwCount; i++) {
     const keyword = cleanKeywords[i];
     if (activity.searchEnabled && searchCounts[i] > 0) {
-      pushSlicedUnits(units, searchCounts[i], { type: 'pin_serp_capsules', keyword }, 'page_slice_index', 'page_slice_total');
+      units.push({ type: 'pin_serp_capsules', keyword });
     }
     if (activity.ideasEnabled && ideasCounts[i] > 0) {
-      pushSlicedUnits(units, ideasCounts[i], { type: 'ideas_feeds', keyword }, 'feed_slice_index', 'feed_slice_total');
+      units.push({ type: 'ideas_feeds', keyword });
     }
     if (activity.boardsEnabled && boardCounts[i] > 0) {
-      pushSlicedUnits(units, boardCounts[i], { type: 'query_boards_slice', keyword }, 'board_slice_index', 'board_slice_total', { alwaysSlice: true });
+      const cappedBoards = Math.min(boardCounts[i], activity.maxBoards);
+      pushSlicedUnits(units, cappedBoards, { type: 'query_boards_slice', keyword }, 'board_slice_index', 'board_slice_total', { alwaysSlice: true });
     }
     if (snowballKwCounts[i] > 0) {
-      pushSlicedUnits(units, snowballKwCounts[i], { type: 'snowball_slice', keyword }, 'snowball_slice_index', 'snowball_slice_total');
+      units.push({ type: 'snowball_slice', keyword });
     }
     if (!hasKeywordSurface) {
       units.push({ type: 'keyword_full', keyword });
     }
   }
 
-  pushSlicedUnits(units, homeFeedSlices, { type: 'home_feed' }, 'home_slice_index', 'home_slice_total');
+  if (homeFeedSlices > 0) {
+    units.push({ type: 'home_feed' });
+  }
   for (let i = 0; i < cleanBoards.length; i++) {
-    pushSlicedUnits(units, seedBoardSlices[i], { type: 'seed_board', board: cleanBoards[i] }, 'board_page_slice_index', 'board_page_slice_total');
+    units.push({ type: 'seed_board', board: cleanBoards[i] });
   }
   for (let i = 0; i < cleanPinIds.length; i++) {
-    pushSlicedUnits(units, snowballPinSlices[i], { type: 'snowball_pin', pin_id: cleanPinIds[i] }, 'snowball_slice_index', 'snowball_slice_total');
+    units.push({ type: 'snowball_pin', pin_id: cleanPinIds[i] });
   }
 
   return units;
 }
 
-export function buildSeedAssetUnits({ cleanBoards, cleanPinIds, activity, clampedRequested = 1 }) {
-  const boardSlices = cleanBoards.map(() => 1);
-  let homeSlices = activity.homeFeedEnabled ? 1 : 0;
-  const pinSlices = cleanPinIds.map(() => 1);
-  const target = Math.max(1, Number(clampedRequested) || 1);
-  const totalAllocated = boardSlices.length + homeSlices + pinSlices.length;
-
-  const buckets = [];
-  if (boardSlices.length > 0) buckets.push(makeArrayBucket(boardSlices));
-  if (activity.homeFeedEnabled) buckets.push({ step: () => { homeSlices += 1; return true; } });
-  if (pinSlices.length > 0) buckets.push(makeArrayBucket(pinSlices));
-  distributeRoundRobin(target - totalAllocated, buckets);
-
+export function buildSeedAssetUnits({ cleanBoards, cleanPinIds, activity }) {
   const units = [];
   for (let i = 0; i < cleanBoards.length; i++) {
-    pushSlicedUnits(units, boardSlices[i], { type: 'seed_board', board: cleanBoards[i] }, 'board_page_slice_index', 'board_page_slice_total');
+    units.push({ type: 'seed_board', board: cleanBoards[i] });
   }
-  pushSlicedUnits(units, homeSlices, { type: 'home_feed' }, 'home_slice_index', 'home_slice_total');
+  if (activity.homeFeedEnabled) {
+    units.push({ type: 'home_feed' });
+  }
   for (let i = 0; i < cleanPinIds.length; i++) {
-    pushSlicedUnits(units, pinSlices[i], { type: 'snowball_pin', pin_id: cleanPinIds[i] }, 'snowball_slice_index', 'snowball_slice_total');
+    units.push({ type: 'snowball_pin', pin_id: cleanPinIds[i] });
   }
   return units;
 }

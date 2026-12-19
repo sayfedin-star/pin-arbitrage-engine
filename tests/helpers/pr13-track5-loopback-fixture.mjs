@@ -142,7 +142,7 @@ export function buildMultiWorkspaceV6MockSql() {
           workspace_id: 2, min_repin_count: 10, default_serp_top_n: 25, default_country: 'US',
           watchlist_sweep_interval_days: 7, guest_only_discovery: true,
           extraction_targets: { boards: { max_boards_per_keyword: 8, enabled: true } },
-          pin_graph_rules: { min_repins: 150, max_pages: 10, auto_trigger_enabled: true },
+          pin_graph_rules: { min_repins: 150, max_pages: 10 },
           has_cookie: false, cookie_health: 'missing', cookie_checked_at: null, cookie_last_error: null,
           pinterest_cookie_enc: null
         }];
@@ -151,7 +151,7 @@ export function buildMultiWorkspaceV6MockSql() {
         workspace_id: 1, min_repin_count: 5, default_serp_top_n: 20, default_country: 'US',
         watchlist_sweep_interval_days: 7, guest_only_discovery: false,
         extraction_targets: { boards: { max_boards_per_keyword: 12, enabled: true } },
-        pin_graph_rules: { min_repins: 200, max_pages: 20, auto_trigger_enabled: true },
+        pin_graph_rules: { min_repins: 200, max_pages: 20 },
         has_cookie: true, cookie_health: 'valid', cookie_checked_at: '2026-12-10T00:00:00.000Z', cookie_last_error: null,
         pinterest_cookie_enc: encCookie
       }];

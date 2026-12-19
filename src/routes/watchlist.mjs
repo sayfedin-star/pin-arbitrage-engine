@@ -31,8 +31,9 @@ import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { normalizeExternalDomain } from '../domain/pin-intelligence-domain.mjs';
 import { registerWatchlistRelatedRoutes } from './watchlist-related-routes.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
+import { getSqlInstanceTag, isBypassCacheQuery } from './route-helpers.mjs';
 import {
-  bustAllWorkspaceStudioCaches, sendBreaker429, errJson,
+  watchlistListCache, bustAllWorkspaceStudioCaches, sendBreaker429, errJson,
   dispatchCreatorFullSweepWorkflow, maybeDispatchCreatorFullSweepFleet,
   parseWatchlistItemId, runGateBeforeInsertCreatorPulse,
   runInlineZeroCookieMetricsSync, handleBulkWatchlistPost
@@ -43,20 +44,25 @@ const NO_STORE_HEADER = 'private, no-store, no-cache, must-revalidate';
 export async function watchlistRoutesPlugin(app) {
   // 1. GET /api/watchlist
   app.get('/api/watchlist', buildOkResponseSchema(WATCHLIST_GET_200_SCHEMA), async (request, reply) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
     if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     try {
-      const result = await listWatchlist(sql, {
-        workspaceId, entityType: searchParams?.get('entity_type') || null,
-        limit: Number(searchParams?.get('limit') || 250), offset: Number(searchParams?.get('offset') || 0)
-      });
-      return jsonResponse({
-        success: true, workspace_id: workspaceId,
-        valid_entity_types: VALID_WATCHLIST_TYPES, valid_sweep_modes: VALID_WATCHLIST_SWEEP_MODES,
-        valid_creator_tracking_modes: VALID_CREATOR_TRACKING_MODES, ...result
-      }, 200, -1);
-    } catch (err) { return errJson(err, 500); }
+      const entityType = String(searchParams?.get('entity_type') || '').trim().toLowerCase() || null;
+      const limit = Number(searchParams?.get('limit') || 250);
+      const offset = Number(searchParams?.get('offset') || 0);
+      const bypassCache = isBypassCacheQuery(searchParams);
+      const cacheKey = `ws:${workspaceId}:watchlist:t:${entityType || 'all'}:l:${limit}:o:${offset}:db:${getSqlInstanceTag(sql)}`;
+      const payload = await watchlistListCache.getOrFetch(cacheKey, async () => {
+        const result = await listWatchlist(sql, { workspaceId, entityType, limit, offset });
+        return {
+          success: true, workspace_id: workspaceId,
+          valid_entity_types: VALID_WATCHLIST_TYPES, valid_sweep_modes: VALID_WATCHLIST_SWEEP_MODES,
+          valid_creator_tracking_modes: VALID_CREATOR_TRACKING_MODES, ...result
+        };
+      }, { forceRefresh: bypassCache });
+      return jsonResponse(payload, 200, -1);
+    } catch (err) { return await errJson(err, 500, { env, reply }); }
   });
 
   // 2. POST /api/watchlist (Single upsert + Gate-Before-Insert `M` Pulse OR Bulk mutations)
@@ -124,10 +130,13 @@ export async function watchlistRoutesPlugin(app) {
         fleet_dispatched: fleetDispatched, ...(pulseHydrated ? { pulse_hydrated: true } : {})
       }, 201, -1);
     } catch (err) {
-      return jsonResponse({
-        success: false, error: err?.code || redactSecrets(err?.message || String(err)),
-        message: redactSecrets(err?.message || String(err)), ...(err?.is_personal_account ? { is_personal_account: true } : {})
-      }, err.status || 400, -1);
+      if (err?.is_personal_account && Number(err?.status) >= 400 && Number(err?.status) < 500) {
+        return jsonResponse({
+          success: false, error: err?.code || 'PERSONAL_ACCOUNT_NOT_ELIGIBLE',
+          message: redactSecrets(err?.message || String(err)), is_personal_account: true
+        }, err.status, -1);
+      }
+      return await errJson(err, 500, { env, reply });
     }
   });
 
@@ -150,12 +159,12 @@ export async function watchlistRoutesPlugin(app) {
         schedulePostCrawlFanout({ sql, env, ctx, workspaceId, folderId: item?.added_from_folder_id ?? null, source: 'watchlist_update', scopes: ['watchlist', 'creators', 'domains', 'pins'] });
       }
       return jsonResponse({ success: true, item, fleet_dispatched: fleetDispatched }, 200, -1);
-    } catch (err) { return errJson(err, 400); }
+    } catch (err) { return await errJson(err, 500, { env, reply }); }
   });
 
   // 4A. DELETE /api/watchlist (Single entity delete OR Bulk ID array deletion)
   app.delete('/api/watchlist', async (request, reply) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
     if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     try {
@@ -171,12 +180,12 @@ export async function watchlistRoutesPlugin(app) {
       const result = await removeWatchlistItemByEntity(sql, { workspaceId, entityType, entityKey });
       await bustAllWorkspaceStudioCaches(workspaceId, result.entity_type === 'pin' ? result.entity_key : null);
       return jsonResponse({ success: true, removed: result.removed, entity_type: result.entity_type, entity_key: result.entity_key, ...(result.id ? { id: result.id } : {}) }, 200, -1);
-    } catch (err) { return errJson(err, 400); }
+    } catch (err) { return await errJson(err, 500, { env, reply }); }
   });
 
   // 4B. DELETE /api/watchlist/:id
   app.delete('/api/watchlist/:id', async (request, reply) => {
-    const { sql, workspaceId } = request.paeApi;
+    const { sql, workspaceId, env } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
     const idCheck = parseWatchlistItemId(request);
     if (!idCheck.ok) return idCheck.response;
@@ -186,7 +195,7 @@ export async function watchlistRoutesPlugin(app) {
       const deletedPinKey = result?.entity_type === 'pin' ? result.entity_key : (result?.deleted?.entity_type === 'pin' ? result.deleted.entity_key : null);
       await bustAllWorkspaceStudioCaches(workspaceId, deletedPinKey);
       return jsonResponse({ success: true, ...result }, 200, -1);
-    } catch (err) { return errJson(err, 400); }
+    } catch (err) { return await errJson(err, 500, { env, reply }); }
   });
 
   // 4C. POST /api/watchlist/:id/sync — Direct `< 1s` inline zero-cookie pulse for `M` (`200`), async `202` for `F`
@@ -264,7 +273,7 @@ export async function watchlistRoutesPlugin(app) {
       }, 'watchlistCreatorManualFullSweep');
 
       return jsonResponse({ success: true, accepted: true, queued: true, execution_mode: 'direct', crawl_mode: 'full_sweep', is_paused: Boolean(row.is_paused), username, message: 'Creator full sweep queued in background.' }, 202, -1);
-    } catch (err) { return errJson(err, 500); }
+    } catch (err) { return await errJson(err, 500, { env, reply }); }
   });
 
   // 5. Watchlist Pins Related Extraction (+2 routes: extract-related & scheduled-related/trigger)

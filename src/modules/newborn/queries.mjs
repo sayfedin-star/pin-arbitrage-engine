@@ -51,10 +51,10 @@ export {
 /**
  * Single-pass Executive Overview for `/api/newborn/overview`.
  */
-export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folderId = null, includeHighlights = false } = {}) {
+export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folderId = null, includeHighlights = false, skipOwnershipCheck = false } = {}) {
   const wid = parseStrictPositiveInt(workspaceId) || 1;
   const fid = parseStrictPositiveInt(folderId);
-  if (fid !== null) await assertFolderInWorkspace(sql, fid, wid);
+  if (fid !== null && !skipOwnershipCheck) await assertFolderInWorkspace(sql, fid, wid);
 
   const fetchRecentRuns = () => sql`
     SELECT id, run_type, status, execution_mode, progress_stage, progress_detail, progress_pct, error_message,

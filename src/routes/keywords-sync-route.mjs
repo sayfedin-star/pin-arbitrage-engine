@@ -9,6 +9,7 @@
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
 import { resolveKeywordBySlug } from '../modules/keywords/settings.mjs';
 import { crawlKeywordSERP } from '../modules/keywords/serp-crawler.mjs';
+import { resolveEffectiveCapsuleMode } from '../modules/keywords/serp-crawler-shard-ctx.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { buildUnknownSlugSyncPayload } from '../modules/keywords/intake-rollback.mjs';
 import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
@@ -18,6 +19,7 @@ import {
   getWorkspaceSettingsBundle
 } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
+import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
 import { verifyGitHubDispatchPreflight } from '../http/github-workflow-preflight.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
@@ -176,7 +178,11 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
         }
       });
       if (!dRes?.ok) return dispatchFailureRes(dRes);
-      await invalidateKeywordMutationCaches(workspaceId);
+      invalidateWorkspaceMutation(numericWid, {
+        keywordId,
+        folderId: folderRow ? Number(folderRow.id) : null,
+        scopes: ['keywords', 'folders', 'domains', 'creators', 'pins', 'taxonomy', 'pulse', 'newborn']
+      });
       return jsonResponse({
         success: true, accepted: true, queued: true, dispatched: true, execution_mode: 'fleet',
         keyword_id: keywordId, keyword: targetKw
@@ -204,7 +210,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
         folder_pin_graph_rules: folderRow?.pin_graph_rules || {},
         pin_graph_rules: body.pin_graph_rules || {},
         enable_related_pins: Boolean(body.enable_related_pins),
-        capsule_mode: body.capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound',
+        capsule_mode: resolveEffectiveCapsuleMode(body.capsule_mode, settingsBundle?.wsSettings),
         force: Boolean(body.force),
         ...(crawlPages !== undefined ? { crawl_pages: crawlPages } : {}),
         ...(maxSerpPins !== null ? { max_serp_pins: maxSerpPins } : {}),
@@ -218,7 +224,11 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
     }
 
     if (res?.success) {
-      await invalidateKeywordMutationCaches(workspaceId);
+      invalidateWorkspaceMutation(numericWid, {
+        keywordId,
+        folderId: folderRow ? Number(folderRow.id) : null,
+        scopes: ['keywords', 'folders', 'domains', 'creators', 'pins', 'taxonomy', 'pulse', 'newborn']
+      });
       schedulePostCrawlFanout({
         sql, env, ctx, workspaceId: numericWid,
         folderId: folderRow ? Number(folderRow.id) : null,

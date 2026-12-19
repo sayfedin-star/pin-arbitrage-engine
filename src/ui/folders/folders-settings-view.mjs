@@ -170,7 +170,7 @@ export function getFoldersSettingsViewHtml() {
                     <a href="/settings" class="font-mono pae-muted hover:text-slate-900 dark:hover:text-slate-100 underline">Workspace Defaults</a>
                   </div>
                 </div>
-                <p class="text-[11px] pae-muted pae-num" x-text="'Engine: ' + formatRelatedEngineLabel(folderSettings.pin_graph_rules.engine_mode) + ' · Auto-Trigger: ' + (folderSettings.pin_graph_rules.auto_trigger_enabled ? 'ON' : 'OFF') + ' · Min Repins: ' + (folderSettings.pin_graph_rules.min_repins ?? 1500) + ' · Max Pages: ' + (folderSettings.pin_graph_rules.max_pages ?? 20)"></p>
+                <p class="text-[11px] pae-muted pae-num" x-text="'Engine: ' + formatRelatedEngineLabel(folderSettings.pin_graph_rules.engine_mode) + ' · Min Repins: ' + (folderSettings.pin_graph_rules.min_repins ?? 1500) + ' · Max Pages: ' + (folderSettings.pin_graph_rules.max_pages ?? 20)"></p>
                 <div class="pt-1">
                   <label for="room5-pg-engine-mode" class="block text-[10px] font-mono uppercase pae-muted mb-1">Related Pins Engine Override</label>
                   <select id="room5-pg-engine-mode" x-model="folderSettings.pin_graph_rules.engine_mode" @change="pinGraphInherited = false" class="pae-input w-full px-2.5 py-1.5 rounded-lg cursor-pointer">

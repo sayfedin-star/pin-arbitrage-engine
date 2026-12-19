@@ -21,7 +21,7 @@ import {
   querySinglePassBreakoutRadar,
   buildSinglePassBreakoutRadarSqlForTest
 } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
-import { execComposedSql } from '../../../src/modules/domains/rollup-workspace-scope.mjs';
+import { execComposedSql } from '../../../src/lib/sql-fragments.mjs';
 import {
   domainFactsEligibleCteSql,
   runDomainCandidateBatch

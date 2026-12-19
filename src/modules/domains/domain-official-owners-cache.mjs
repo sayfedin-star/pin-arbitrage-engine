@@ -20,7 +20,7 @@ import {
   canonicalExternalDomainSqlExpr
 } from '../../domain/pin-intelligence-domain.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
-import { sqlFrag } from './rollup-workspace-scope.mjs';
+import { sqlFrag } from '../../lib/sql-fragments.mjs';
 import { buildWorkspaceAdmittedPinsCtesSql } from './workspace-domain-pins-sql.mjs';
 import {
   WS_DOMAIN_OWNERS_CACHE_KIND,
@@ -66,33 +66,23 @@ export function buildRollupOwnerSignalsCtesFrag({ sourceCteName = 'enriched' } =
     ),
     profile_verified_agg AS (
       SELECT
-        cp_dom.domain,
+        e2.domain,
         jsonb_agg(
           jsonb_build_object(
-            'username', cp_dom.username,
-            'display_name', cp_dom.display_name,
-            'website_url', cp_dom.website_url,
-            'follower_count', cp_dom.follower_count,
-            'metadata', cp_dom.metadata
+            'username', cp.username,
+            'display_name', cp.display_name,
+            'website_url', cp.website_url,
+            'follower_count', cp.follower_count,
+            'metadata', cp.metadata
           )
         ) AS profile_verified_owners
-      FROM (
-        SELECT
-          ${CP_CANON_DOMAIN_FRAG} AS domain,
-          cp.username,
-          cp.display_name,
-          cp.website_url,
-          cp.follower_count,
-          cp.metadata
-        FROM competitor_profiles cp
-        WHERE cp.profile_status = 'active'
-          AND cp.deleted_at IS NULL
-          AND cp.website_url IS NOT NULL
-          AND BTRIM(cp.website_url) <> ''
-          AND cp.metadata->'domain_verified' = 'true'::jsonb
-      ) cp_dom
-      WHERE cp_dom.domain IN (SELECT e2.domain FROM ${targetCte} e2)
-      GROUP BY cp_dom.domain
+      FROM competitor_profiles cp
+      JOIN (SELECT DISTINCT domain FROM ${targetCte} WHERE domain IS NOT NULL AND domain <> '') e2
+        ON ${CP_CANON_DOMAIN_FRAG} = e2.domain
+      WHERE cp.profile_status = 'active'
+        AND cp.deleted_at IS NULL
+        AND cp.metadata->'domain_verified' = 'true'::jsonb
+      GROUP BY e2.domain
     )
   `;
 }
@@ -238,33 +228,23 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
         ),
         ws_profile_verified AS (
           SELECT
-            cp_dom.domain,
+            wd.domain,
             jsonb_agg(
               jsonb_build_object(
-                'username', cp_dom.username,
-                'display_name', cp_dom.display_name,
-                'website_url', cp_dom.website_url,
-                'follower_count', cp_dom.follower_count,
-                'metadata', cp_dom.metadata
+                'username', cp.username,
+                'display_name', cp.display_name,
+                'website_url', cp.website_url,
+                'follower_count', cp.follower_count,
+                'metadata', cp.metadata
               )
             ) AS profile_verified_owners
-          FROM (
-            SELECT
-              ${cpDomSql} AS domain,
-              cp.username,
-              cp.display_name,
-              cp.website_url,
-              cp.follower_count,
-              cp.metadata
-            FROM competitor_profiles cp
-            WHERE cp.profile_status = 'active'
-              AND cp.deleted_at IS NULL
-              AND cp.website_url IS NOT NULL
-              AND BTRIM(cp.website_url) <> ''
-              AND cp.metadata->'domain_verified' = 'true'::jsonb
-          ) cp_dom
-          WHERE cp_dom.domain IN (SELECT domain FROM ws_all_domains)
-          GROUP BY cp_dom.domain
+          FROM competitor_profiles cp
+          JOIN (SELECT DISTINCT domain FROM ws_all_domains WHERE domain IS NOT NULL AND domain <> '') wd
+            ON ${cpDomSql} = wd.domain
+          WHERE cp.profile_status = 'active'
+            AND cp.deleted_at IS NULL
+            AND cp.metadata->'domain_verified' = 'true'::jsonb
+          GROUP BY wd.domain
         )
         SELECT
           d.domain,
@@ -340,8 +320,6 @@ export async function readDossierDomainOwnerSignals(sql, {
       FROM competitor_profiles cp
       WHERE cp.profile_status = 'active'
         AND cp.deleted_at IS NULL
-        AND cp.website_url IS NOT NULL
-        AND BTRIM(cp.website_url) <> ''
         AND cp.metadata->'domain_verified' = 'true'::jsonb
         AND ${canonicalExternalDomainSql(sql, 'cp.website_url')} = ${dom}
       ORDER BY cp.follower_count DESC NULLS LAST, cp.id ASC

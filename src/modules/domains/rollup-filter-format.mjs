@@ -6,7 +6,7 @@
  */
 
 import { toNullableNumber } from '../../lib/validators.mjs';
-import { sqlFrag } from './rollup-sql-builders.mjs';
+import { sqlFrag } from '../../lib/sql-fragments.mjs';
 import {
   normalizeRollupVelocity,
   parseNumericThresholdFilters,
@@ -30,7 +30,8 @@ export function buildModularFilterAndSortSql({
   logicMode = 'and',
   sortBy = 'visibility',
   limit = 10,
-  offset = 0
+  offset = 0,
+  attachWsOwnerCache = false
 }) {
   const srcSql = sourceCteName === 'rollup_src' ? sqlFrag`rollup_src` : sqlFrag`enriched`;
   const {
@@ -171,6 +172,10 @@ export function buildModularFilterAndSortSql({
     )
     SELECT
       p.*,
+      ${attachWsOwnerCache
+        ? sqlFrag`CASE WHEN p.is_linkless OR p.domain IS NULL THEN NULL::jsonb ELSE woc.by_domain -> p.domain END AS official_owner_entry,
+      (woc.by_domain IS NOT NULL) AS owner_cache_warm,`
+        : sqlFrag``}
       s.total_filtered_domains,
       s.external_ranked_domains,
       s.global_top10_slots,
@@ -190,6 +195,7 @@ export function buildModularFilterAndSortSql({
       s.linkless_unique_boards
     FROM modular_stats s
     LEFT JOIN modular_page p ON TRUE
+    ${attachWsOwnerCache ? sqlFrag`LEFT JOIN ws_owner_cache woc ON TRUE` : sqlFrag``}
     WHERE s.total_filtered_domains > 0;
   `;
 }

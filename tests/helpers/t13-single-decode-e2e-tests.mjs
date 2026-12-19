@@ -167,6 +167,7 @@ export async function runPhase4A9SingleDecodeE2eTests() {
 
     // 3. Domain Dossier & Blueprint
     if (/\bAS allowed\b/i.test(q)) return [{ allowed: true }];
+    if (/FROM eligible_domains/i.test(q)) return [{ domain: 'shop.example.com' }];
     if (/WITH ws_pin_scope AS/i.test(q)) return [{ domain: 'shop.example.com' }];
     if (/FROM workspace_watchlist/i.test(q) && /AS dom/i.test(q)) return [{ dom: 'shop.example.com' }];
     if (/FROM (?:domain_facts|domain_intelligence_rollup)/i.test(q) && /WHERE domain =/i.test(q)) {

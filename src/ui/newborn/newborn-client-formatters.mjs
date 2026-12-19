@@ -15,7 +15,7 @@ export function getNewbornClientFormattersJs() {
 
         isRunActiveStatus(status) {
           const s = String(status || '').toLowerCase();
-          return s === 'queued' || s === 'running' || s === 'in_progress' || s === 'cancelling';
+          return s === 'queued' || s === 'running' || s === 'in_progress' || s === 'cancelling' || s === 'waiting_for_serp';
         },
 
         getRunFunnel(run) {
@@ -105,6 +105,7 @@ export function getNewbornClientFormattersJs() {
           const s = String(status || '').toLowerCase();
           const map = {
             queued: 'Queued',
+            waiting_for_serp: 'Waiting for SERP',
             running: 'Running',
             completed: 'Completed',
             partial: 'Partial',
@@ -117,7 +118,7 @@ export function getNewbornClientFormattersJs() {
 
         getRunStatusBadgeClass(status) {
           const s = String(status || '').toLowerCase();
-          if (s === 'running' || s === 'queued') {
+          if (s === 'running' || s === 'queued' || s === 'waiting_for_serp') {
             return 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900';
           }
           return 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700';
@@ -125,6 +126,7 @@ export function getNewbornClientFormattersJs() {
 
         getHumanProgressStep(stage) {
           const s = String(stage || '').toLowerCase();
+          if (s.includes('waiting_for_serp')) return 'Waiting for SERP completion...';
           if (s.includes('queue')) return 'Queued for worker execution...';
           if (s.includes('pidget') || s.includes('hydrat')) return 'Refreshing pin metrics...';
           if (s.includes('done') || s.includes('complet')) return 'Hunt complete.';

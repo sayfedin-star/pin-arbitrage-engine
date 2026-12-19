@@ -6,7 +6,7 @@
  * - Strictly workspace-scoped bulk ID deletion (`removeWatchlistItemsBulk`) with atomic orphan reaping
  */
 
-import { runInTx } from '../../db/client.mjs';
+import { runInTx, jsonbParam } from '../../db/client.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -135,22 +135,37 @@ export async function bulkUpdateWatchlistItems(sql, {
       ORDER BY id ASC;
     `;
     const list = Array.isArray(existingRows) ? existingRows : [];
-    const results = [];
+    if (list.length === 0) return [];
+    const prevById = new Map();
+    const updates = [];
     for (const row of list) {
+      const rowId = Number(row.id);
       const isCreator = String(row.entity_type || '').toLowerCase() === 'creator';
       const nextMode = isCreator && cleanMode !== null ? cleanMode : row.sweep_mode;
       const nextPaused = cleanIsPaused !== null ? cleanIsPaused : Boolean(row.is_paused);
       let nextNotes = hasExplicitNotes ? (notes === null ? '' : notes.trim().slice(0, 1000)) : String(row.notes || '');
       if (cleanAddTag) nextNotes = appendHashtagToNotes(nextNotes, cleanAddTag);
       if (cleanRemoveTag) nextNotes = removeHashtagFromNotes(nextNotes, cleanRemoveTag);
+      prevById.set(rowId, { row, nextMode });
+      updates.push({ id: rowId, sweep_mode: nextMode, is_paused: nextPaused, notes: nextNotes });
+    }
+    updates.sort((a, b) => a.id - b.id);
 
-      const [saved] = await tx`
-        UPDATE workspace_watchlist
-        SET sweep_mode = ${nextMode}, is_paused = ${nextPaused}, notes = ${nextNotes}, updated_at = NOW()
-        WHERE id = ${Number(row.id)} AND workspace_id = ${wid}
-        RETURNING *;
-      `;
-      if (!saved) continue;
+    const savedRows = await tx`
+      UPDATE workspace_watchlist ww
+      SET sweep_mode = u.sweep_mode, is_paused = u.is_paused, notes = u.notes, updated_at = NOW()
+      FROM jsonb_to_recordset(${jsonbParam(tx, updates)}) AS u(
+        id bigint, sweep_mode text, is_paused boolean, notes text
+      )
+      WHERE ww.id = u.id AND ww.workspace_id = ${wid}
+      RETURNING ww.*;
+    `;
+    const sortedSaved = (Array.isArray(savedRows) ? [...savedRows] : []).sort((a, b) => Number(a.id) - Number(b.id));
+    const results = [];
+    for (const saved of sortedSaved) {
+      const prev = prevById.get(Number(saved.id));
+      const row = prev?.row || saved;
+      const nextMode = prev?.nextMode ?? saved.sweep_mode;
       const formatted = formatWatchlistMutationRow(saved, wid, nextMode || 'metrics_only');
       const transitioned = Boolean(
         formatted &&
@@ -179,8 +194,44 @@ export async function removeWatchlistItemsBulk(sql, { workspaceId = DEFAULT_WORK
       RETURNING *;
     `;
     const list = Array.isArray(rows) ? rows : [];
-    for (const deletedRow of list) {
-      await reapDeletedWatchlistEntityTx(tx, deletedRow, wid);
+    const creatorUsernames = Array.from(new Set(
+      list
+        .filter((r) => String(r?.entity_type || '').toLowerCase() === 'creator')
+        .map((r) => String(r?.entity_key || '').replace(/^@+/, '').trim().toLowerCase())
+        .filter(Boolean)
+    )).sort((a, b) => a.localeCompare(b));
+    if (creatorUsernames.length > 0) {
+      const cpRows = await tx`
+        SELECT id FROM competitor_profiles
+        WHERE username = ANY(${creatorUsernames}::text[])
+        ORDER BY id ASC;
+      `;
+      const compIds = (Array.isArray(cpRows) ? cpRows : [])
+        .map((r) => Number(r.id))
+        .filter((id) => Number.isInteger(id) && id > 0);
+      if (compIds.length > 0) {
+        await reapOrphanedCreatorsAfterUnlink(tx, compIds, wid);
+      }
+    }
+
+    const pinIds = Array.from(new Set(
+      list
+        .filter((r) => String(r?.entity_type || '').toLowerCase() === 'pin')
+        .map((r) => String(r?.entity_key || '').trim())
+        .filter(Boolean)
+    )).sort((a, b) => a.localeCompare(b));
+    if (pinIds.length > 0) {
+      await tx`
+        SELECT pin_id FROM cluster_seeds
+        WHERE pin_id = ANY(${pinIds}::text[])
+        ORDER BY pin_id ASC
+        FOR UPDATE;
+      `;
+      await tx`
+        DELETE FROM cluster_seeds cs
+        WHERE cs.pin_id = ANY(${pinIds}::text[])
+          AND NOT ${clusterSeedHasAnyOwnerSql(tx, 'cs')};
+      `;
     }
     return list;
   });

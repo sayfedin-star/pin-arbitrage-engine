@@ -15,11 +15,8 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
-import {
-  sqlFrag,
-  execComposedSql,
-  buildDomainAggregationCtes
-} from './rollup-sql-builders.mjs';
+import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
+import { buildDomainAggregationCtes } from './rollup-sql-builders.mjs';
 import {
   WS_DOMAIN_OWNERS_CACHE_KIND,
   WS_DOMAIN_OWNERS_COUNTRY,

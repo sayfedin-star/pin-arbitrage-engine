@@ -32,6 +32,7 @@ import {
   normalizeCreatorRoleFilter,
   getFolderDismissedCreatorHandles,
   buildFolderPinVelocityAndAggCtesSql,
+  buildPagedCreatorVelocitiesCteSql,
   buildActiveSerpCreatorHandlesSql
 } from './folders-creators-sql.mjs';
 
@@ -83,8 +84,10 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
   const fcsAttrSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'fcs.clean_username' });
   const cpAttrSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'cp.username' });
 
+  const dismissedArr = Array.from(dismissedHandles);
+  const pageLimitSql = safeLimit ? sql`LIMIT ${safeLimit} OFFSET ${(safePage - 1) * safeLimit}` : sql``;
   const combinedRows = await sql`
-    WITH ${buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles: false, surface: effSurface })},
+    WITH ${buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles: false, surface: effSurface, includeVelocity: false })},
     folder_creators_serp AS (
       SELECT * FROM aggregated_creators
       WHERE is_valid_handle = TRUE
@@ -124,23 +127,34 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
       WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
         AND NOT COALESCE(${isPersonalLinkedSql}, FALSE)
         AND NOT EXISTS (SELECT 1 FROM serp_rows sr WHERE LOWER(sr.username) = LOWER(cp.username))
-    )
-    SELECT id, competitor_id, username,
-      pin_count, campaign_pins_count, active_pin_count, vault_pin_count,
-      has_active_pins, has_vault_pins, is_origin_creator, is_saved_by_pinner,
-      top_pin_saves, max_velocity,
-      display_name, avatar_url, website_url, monthly_reach, profile_views,
-      total_pins, total_boards, follower_count, profile_status, deleted_at, last_synced_at, last_pin_at,
-      tracking_mode, custom_label, is_watchlisted, watchlist_id, watchlist_sweep_mode, watchlist_is_paused,
-      delta_reach_24h, reach_delta_7d, delta_views_24h, views_delta_7d,
-      delta_pins_24h, delta_boards_24h, pins_delta_7d, boards_delta_7d,
-      creator_attribution, discovery_source, is_linked, is_tracked, auto_discovered
-    FROM (
+    ),
+    combined_creators AS MATERIALIZED (
       SELECT * FROM serp_rows
       UNION ALL
       SELECT * FROM linked_only_rows
-    ) combined_creators
-    ORDER BY _row_src ASC, is_linked DESC, pin_count DESC, COALESCE(monthly_reach, 0) DESC;
+    ),
+    page_creators AS MATERIALIZED (
+      SELECT LOWER(cc.username) AS username
+      FROM combined_creators cc
+      WHERE (cc.is_linked OR NOT (LOWER(cc.username) = ANY(${dismissedArr}::text[])))
+        AND (${effRole} = 'all' OR (${effRole} = 'origin' AND cc.is_origin_creator) OR (${effRole} = 'saved_by' AND cc.is_saved_by_pinner))
+      ORDER BY cc._row_src ASC, cc.is_linked DESC, cc.pin_count DESC, COALESCE(cc.monthly_reach, 0) DESC
+      ${pageLimitSql}
+    ),
+    ${buildPagedCreatorVelocitiesCteSql(sql, wid)}
+    SELECT cc.id, cc.competitor_id, cc.username,
+      cc.pin_count, cc.campaign_pins_count, cc.active_pin_count, cc.vault_pin_count,
+      cc.has_active_pins, cc.has_vault_pins, cc.is_origin_creator, cc.is_saved_by_pinner,
+      cc.top_pin_saves, COALESCE(pcv.max_velocity, cc.max_velocity, 0)::numeric AS max_velocity,
+      cc.display_name, cc.avatar_url, cc.website_url, cc.monthly_reach, cc.profile_views,
+      cc.total_pins, cc.total_boards, cc.follower_count, cc.profile_status, cc.deleted_at, cc.last_synced_at, cc.last_pin_at,
+      cc.tracking_mode, cc.custom_label, cc.is_watchlisted, cc.watchlist_id, cc.watchlist_sweep_mode, cc.watchlist_is_paused,
+      cc.delta_reach_24h, cc.reach_delta_7d, cc.delta_views_24h, cc.views_delta_7d,
+      cc.delta_pins_24h, cc.delta_boards_24h, cc.pins_delta_7d, cc.boards_delta_7d,
+      cc.creator_attribution, cc.discovery_source, cc.is_linked, cc.is_tracked, cc.auto_discovered
+    FROM combined_creators cc
+    LEFT JOIN page_creator_velocities pcv ON pcv.clean_username = LOWER(cc.username)
+    ORDER BY cc._row_src ASC, cc.is_linked DESC, cc.pin_count DESC, COALESCE(cc.monthly_reach, 0) DESC;
   `;
 
   const seenUsernames = new Set();

@@ -64,33 +64,23 @@ function parseRawQueryParams(request, excludeKeys = []) {
 
 async function lookupKeywordCanonical(sql, workspaceId, { numericId = null, rawTerm = '', computedSlug = '' } = {}) {
   if (typeof sql !== 'function') return null;
+  const wsOwned = sql`(EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceId} AND wk.keyword_id = tk.id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kf.workspace_id = ${workspaceId} AND kfi.keyword_id = tk.id))`;
   try {
     if (numericId !== null) {
-      const rows = await sql`
-        SELECT tk.canonical_keyword, tk.keyword FROM tracked_keywords tk
-        WHERE tk.id = ${numericId}
-          AND (
-            EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceId} AND wk.keyword_id = tk.id)
-            OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kf.workspace_id = ${workspaceId} AND kfi.keyword_id = tk.id)
-          )
-        LIMIT 1;
-      `;
+      const rows = await sql`SELECT tk.canonical_keyword, tk.keyword FROM tracked_keywords tk WHERE tk.id = ${numericId} AND ${wsOwned} LIMIT 1;`;
       return Array.isArray(rows) && rows[0] ? rows[0] : null;
     }
-    const lowerTerm = String(rawTerm || '').trim().toLowerCase();
     const lowerSlug = String(computedSlug || '').trim().toLowerCase();
-    if (!lowerTerm && !lowerSlug) return null;
-    const rows = await sql`
-      SELECT tk.canonical_keyword, tk.keyword FROM tracked_keywords tk
-      WHERE ((${lowerSlug !== ''} AND LOWER(tk.canonical_keyword) = ${lowerSlug}) OR (${lowerTerm !== ''} AND LOWER(BTRIM(tk.keyword)) = ${lowerTerm}))
-        AND (
-          EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceId} AND wk.keyword_id = tk.id)
-          OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kf.workspace_id = ${workspaceId} AND kfi.keyword_id = tk.id)
-        )
-      ORDER BY (LOWER(tk.canonical_keyword) = ${lowerSlug}) DESC, tk.id ASC
-      LIMIT 1;
-    `;
-    return Array.isArray(rows) && rows[0] ? rows[0] : null;
+    if (lowerSlug) {
+      const bySlug = await sql`SELECT tk.canonical_keyword, tk.keyword FROM tracked_keywords tk WHERE tk.canonical_keyword = ${lowerSlug} AND ${wsOwned} LIMIT 1;`;
+      if (Array.isArray(bySlug) && bySlug[0]) return bySlug[0];
+    }
+    const lowerTerm = String(rawTerm || '').trim().toLowerCase();
+    if (lowerTerm) {
+      const byTerm = await sql`SELECT tk.canonical_keyword, tk.keyword FROM tracked_keywords tk WHERE LOWER(tk.keyword) = ${lowerTerm} AND ${wsOwned} ORDER BY tk.id ASC LIMIT 1;`;
+      if (Array.isArray(byTerm) && byTerm[0]) return byTerm[0];
+    }
+    return null;
   } catch (err) {
     if (isFatalPgSqlError(err) || isTransientPgConnectionError(err)) throw err;
     return null;
@@ -283,7 +273,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     if (room === 'creators') return sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml(folderId), 'creators');
     if (room === 'domains') return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml('', folderId), 'domains');
     if (room === 'settings') {
-      return sendHtmlPage(req, rep, async () => (await import('../ui/folders/index.mjs')).getCampaignSettingsPageHtml(folderId), 'campaign_detail');
+      return sendHtmlPage(req, rep, async () => (await import('../ui/folders/index.mjs')).getCampaignSettingsPageHtml(folderId), 'campaign_settings');
     }
     if (room === 'promoted-ads' || room === 'promoted' || room === 'taxonomy') {
       const activeRoom = room === 'promoted-ads' ? 'promoted' : room;

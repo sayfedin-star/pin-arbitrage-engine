@@ -8,7 +8,7 @@
 
 import { eligibleExternalDomainSql } from '../../domain/pin-intelligence-domain.mjs';
 import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
-import { sqlFrag, fragSqlAdapter } from '../domains/rollup-workspace-scope.mjs';
+import { sqlFrag, fragSqlAdapter } from '../../lib/sql-fragments.mjs';
 import {
   buildPulse3dGainsLateralFrag,
   buildPulseSaveVelocityLateralFrag,
@@ -16,49 +16,28 @@ import {
 } from './pulse-single-pass-helpers.mjs';
 
 const GAINS_3D_LATERAL_FRAG = buildPulse3dGainsLateralFrag();
-
 const SAVE_VEL_24H_FRAG = buildPulseSaveVelocityLateralFrag('lu', 'lu.anchor_date');
-const SAVE_VEL_3D_G3_FRAG = buildPulseSaveVelocityLateralFrag('g3', 'g3.anchor_date');
-const REPIN_DELTA_GAIN_FRAG = buildPulseRepinDeltaLateralFrag('g', 'g.anchor_date', {
-  saveVelCol: 'daily_save_velocity',
-  deltaSavesCol: 'delta_saves_24h'
-});
-const REPIN_DELTA_3D_G3_FRAG = buildPulseRepinDeltaLateralFrag('g3', 'g3.anchor_date', {
-  saveVelCol: 'daily_save_velocity',
-  deltaSavesCol: 'delta_saves_24h'
-});
+const REPIN_DELTA_GAIN_FRAG = buildPulseRepinDeltaLateralFrag('g', 'g.anchor_date');
 
 export function buildPulseGainingPinsCtesSql({ is3d }) {
   if (is3d) {
     return sqlFrag`,
     gaining_pins AS MATERIALIZED (
       SELECT
-        g3.pin_id, g3.has_active_serp, g3.has_campaign_tracked, g3.has_displaced_serp,
-        g3.is_vault_only, g3.discovery_surface,
-        (g3.created_at_pinterest IS NOT NULL AND g3.created_at_pinterest >= NOW() - INTERVAL '30 days') AS is_fresh_30d,
-        (g3.created_at_pinterest IS NOT NULL AND g3.created_at_pinterest >= NOW() - INTERVAL '14 days') AS is_fresh_14d,
-        g3.save_count, g3.repin_count, g3.is_hydrated, g3.is_linkless,
-        g3.clean_domain, g3.domain, g3.creator_username, g3.created_at_pinterest,
+        lu.pin_id, lu.has_active_serp, lu.has_campaign_tracked, lu.has_displaced_serp,
+        lu.is_vault_only, lu.discovery_surface,
+        (lu.created_at_pinterest IS NOT NULL AND lu.created_at_pinterest >= NOW() - INTERVAL '30 days') AS is_fresh_30d,
+        (lu.created_at_pinterest IS NOT NULL AND lu.created_at_pinterest >= NOW() - INTERVAL '14 days') AS is_fresh_14d,
+        lu.save_count, lu.repin_count, lu.is_hydrated, lu.is_linkless,
+        lu.clean_domain, lu.domain, lu.creator_username, lu.created_at_pinterest,
         FALSE AS is_day1_blocked,
-        g3.gains_3d,
-        g3.gains_3d::double precision AS ws_win_gain,
-        ws_vel.daily_save_velocity, ws_vel.delta_saves_24h, ws_repin.delta_repins_24h
-      FROM (
-        SELECT
-          lu.pin_id, lu.has_active_serp, lu.has_campaign_tracked, lu.has_displaced_serp,
-          lu.is_vault_only, lu.discovery_surface,
-          lu.save_count, lu.repin_count, lu.is_hydrated, lu.is_linkless,
-          lu.clean_domain, lu.domain, lu.creator_username, lu.created_at_pinterest,
-          lu.first_discovered_at, lu.last_scraped_at, lu.anchor_date,
-          lu.daily_save_velocity, lu.daily_repin_velocity, lu.delta_saves_24h, lu.delta_repins_24h,
-          p3.gains_3d
-        FROM live_universe lu
-        CROSS JOIN (SELECT (NOW() AT TIME ZONE 'UTC')::date AS d_today) dt
-        ${GAINS_3D_LATERAL_FRAG}
-        WHERE p3.gains_3d > 0
-      ) g3
-      ${SAVE_VEL_3D_G3_FRAG}
-      ${REPIN_DELTA_3D_G3_FRAG}
+        p3.gains_3d,
+        p3.gains_3d::double precision AS ws_win_gain,
+        p3.daily_save_velocity, p3.delta_saves_24h, p3.delta_repins_24h
+      FROM live_universe lu
+      CROSS JOIN (SELECT (NOW() AT TIME ZONE 'UTC')::date AS d_today) dt
+      ${GAINS_3D_LATERAL_FRAG}
+      WHERE p3.gains_3d > 0
     )`;
   }
   return sqlFrag`,

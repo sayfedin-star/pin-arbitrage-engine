@@ -53,7 +53,7 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
       ];
     }
     if (q.includes('FROM workspace_settings')) {
-      return [{ workspace_id: 2, newborn_settings: {}, pin_graph_rules: { auto_trigger_enabled: true } }];
+      return [{ workspace_id: 2, newborn_settings: {}, pin_graph_rules: { min_repins: 200 } }];
     }
     if (q.includes('WITH visible_links')) {
       return [{ owned: true, anchor_ts: '2026-11-18T00:00:00Z' }];
@@ -255,7 +255,7 @@ export async function runNewbornHarvesterUmpFirstTests() {
       return [{
         workspace_id: 2,
         newborn_settings: {},
-        pin_graph_rules: { auto_trigger_enabled: true, min_saves: 50, min_repins: 20, max_age_days: 30, reuse_ttl_days: 14, max_seeds_per_trigger: 10 },
+        pin_graph_rules: { min_saves: 50, min_repins: 20, max_age_days: 30, reuse_ttl_days: 14, max_seeds_per_trigger: 10 },
         updated_at: null
       }];
     }
@@ -386,7 +386,8 @@ export async function runNewbornHarvesterUmpFirstTests() {
     assert.equal(result.ok, true);
     assert.equal(result.resolve_root_pin, true);
     assert.ok(result.related_pins_status, 'Harvester must return related_pins_status');
-    assert.equal(result.related_pins_auto_seed.triggered, false, 'General Newborn runs must stay manual-only for Related Pins ([F-48])');
+    assert.equal(result.related_pins_status.enabled, false, 'General Newborn runs must stay manual-only for Related Pins ([F-48])');
+    assert.equal(result.related_pins_auto_seed, undefined, 'Dead related_pins_auto_seed boilerplate must be retired');
     assert.equal(mockFetch.requests.filter((r) => /PinResource\/get/i.test(r.url)).length, 0);
     assert.equal(result.funnel.db_pre_hydrated, 2);
 

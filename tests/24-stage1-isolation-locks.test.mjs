@@ -94,7 +94,7 @@ describe('24. Stage 1 — P0-1.1a Standalone seed_deep & Scripts WS1 Fallback Sw
     const recRes = await recordCampaignRelatedPins(failClosedSql, {
       folderId: 20, seedPinId: '900000000001',
       candidates: [{ candidate_pin_id: '900000000099', repin_count: 200 }],
-      rules: { auto_trigger_enabled: true }
+      rules: { min_repins: 100 }
     });
     assert.equal(recRes.skippedReason, 'invalid_args');
     assert.equal(await runStage1ExpansionSlice(failClosedSql, { expansionKeywords: [{ id: 1, keyword: 'pasta' }] }), null);
@@ -362,10 +362,14 @@ describe('24. Stage 1 — P1-1.1g/h/i Barriers & Workspace-Scoped Cache Invalida
 
 describe('24. Stage 1 — P2-1.1a/b, P2-1.2b (Domains) & P2-1.2c (Folders Read SQL)', () => {
   it('enforces deterministic batch upsert ordering, NOW() on 14d reuse, atomic cluster_seeds reap, accurate OFFSET>=total domains pagination, and CTE workspace pushdown', async () => {
-    const sortSql = createMockSql((q) => {
+    const sortSql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/FROM keyword_folders/i.test(q)) return [{ id: 20, workspace_id: 2, name: 'WS2' }];
       if (/WITH kw_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/SELECT DISTINCT kfi\.keyword_id[\s\S]*kfi\.keyword_id = ANY/i.test(q)) {
+        const ids = Array.isArray(vals[1]) ? vals[1] : [];
+        return ids.map((keyword_id) => ({ keyword_id }));
+      }
       if (/INSERT INTO workspace_keywords/i.test(q)) return [{ id: 1, is_active: true }, { id: 5, is_active: true }];
       return [];
     });
@@ -396,13 +400,13 @@ describe('24. Stage 1 — P2-1.1a/b, P2-1.2b (Domains) & P2-1.2c (Folders Read S
       if (/DELETE FROM cluster_seeds/i.test(q)) return [{ pin_id: '900000000555' }];
       return [];
     });
-    await planSeedDedupAndReuse(reuseSql, { workspaceId: 2, folderId: 20, seedPins: ['900000000555'], rules: { auto_trigger_enabled: true }, linkReusedToCampaign: true });
+    await planSeedDedupAndReuse(reuseSql, { workspaceId: 2, folderId: 20, seedPins: ['900000000555'], rules: { min_repins: 100 }, linkReusedToCampaign: true });
     assert.match(reuseSql.calls.find((c) => /INSERT INTO campaign_pin_graph_seeds/i.test(c.sql)).sql, /last_crawled_at = NOW\(\)/i);
 
     const callsBeforeEval = reuseSql.calls.length;
     await evaluateSeedDedupBeforeCrawl(reuseSql, {
       pin_id: '900000000555', workspace_id: 2,
-      campaign_links: [{ folder_id: 20, workspace_id: 2, pin_id: '900000000555', pin_graph_rules: { auto_trigger_enabled: false } }]
+      campaign_links: [{ folder_id: 20, workspace_id: 2, pin_id: '900000000555', pin_graph_rules: { min_repins: 100 } }]
     });
     const evalUpsert = reuseSql.calls.slice(callsBeforeEval).find((c) => /INSERT INTO campaign_pin_graph_seeds/i.test(c.sql));
     assert.ok(evalUpsert, 'V6: evaluateSeedDedupBeforeCrawl must unconditionally link & stamp NOW() on reused campaign seed');

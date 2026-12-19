@@ -11,7 +11,8 @@ import {
   pinterestFetch
 } from './client.mjs';
 import { decodeHtmlEntities, normalizeUtcTimestampIso } from '../../domain/normalizers.mjs';
-import { parseCleanMetric, sanitizeDestinationUrl, sanitizeHttpUrl } from './pin-metrics.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { parseCleanMetric } from './pin-metrics.mjs';
 import { normalizeBoardVase } from './creators-pidgets.mjs';
 
 export function parseSsrIsoTimestamp(rawVal) {

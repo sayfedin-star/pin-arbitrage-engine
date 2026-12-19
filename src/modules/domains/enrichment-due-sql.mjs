@@ -16,7 +16,7 @@ import {
 } from '../../domain/pin-intelligence-domain.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../workspaces/entity-status-sql.mjs';
-import { sqlFrag, fragSqlAdapter } from './rollup-workspace-scope.mjs';
+import { sqlFrag, fragSqlAdapter } from '../../lib/sql-fragments.mjs';
 
 const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
@@ -25,14 +25,14 @@ const FPD_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('fpd.domai
 const WW_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ww.entity_key')]);
 const buildFastDomainFrag = (colExpr, canonFrag) => {
   const col = sqlFrag([colExpr]);
-  return sqlFrag`CASE WHEN ${col} IS NOT NULL AND ${col} <> '' AND LEFT(${col}, 4) <> 'www.' AND ${col} ~ '^[a-z0-9][a-z0-9.-]*[a-z0-9]$' THEN ${col}::text ELSE ${canonFrag} END`;
+  return sqlFrag`CASE WHEN ${col} IS NOT NULL AND ${col} <> '' AND LEFT(${col}, 4) <> 'www.' AND POSITION('.' IN ${col}) > 1 AND ${col} ~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' THEN ${col}::text ELSE ${canonFrag} END`;
 };
 const FAST_UMP_DOMAIN_FRAG = buildFastDomainFrag('ump.clean_domain', UMP_CANON_DOMAIN_FRAG);
 const FAST_FPD_DOMAIN_FRAG = buildFastDomainFrag('fpd.domain', FPD_CANON_DOMAIN_FRAG);
 const FAST_WW_DOMAIN_FRAG = buildFastDomainFrag('ww.entity_key', WW_CANON_DOMAIN_FRAG);
 const ELIGIBLE_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('domain')]);
 
-export function buildUnrolledDomainPinExistsSql(sql, wid, { includeDirectChecks = true } = {}) {
+function buildUnrolledDomainPinExistsSql(sql, wid, { includeDirectChecks = true } = {}) {
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
   const notRemovedSql = creatorNotRemoved404StatusSql(sql, 'cp');
@@ -60,14 +60,14 @@ export function buildUnrolledDomainPinExistsSql(sql, wid, { includeDirectChecks 
           )
           OR EXISTS (
             SELECT 1 FROM workspace_creator_tracked_pins wctp
+            JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
             WHERE wctp.pin_id = ump.pin_id AND wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
+              AND ${notPersonalSql} AND ${notRemovedSql} AND cp.deleted_at IS NULL
               AND (
                 EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = wctp.competitor_id AND fci.is_active = TRUE)
                 OR EXISTS (
                   SELECT 1 FROM workspace_watchlist ww_c
-                  JOIN competitor_profiles cp ON cp.username = ww_c.entity_key
-                  WHERE ww_c.workspace_id = ${wid} AND ww_c.entity_type = 'creator' AND cp.id = wctp.competitor_id
-                    AND ${notPersonalSql} AND ${notRemovedSql} AND cp.deleted_at IS NULL
+                  WHERE ww_c.workspace_id = ${wid} AND ww_c.entity_type = 'creator' AND ww_c.entity_key = cp.username
                 )
               )
           )
@@ -148,6 +148,7 @@ export function domainFactsEligibleBatchCteSql(sql, domains = [], { workspaceId 
         OR EXISTS (
           SELECT 1 FROM universal_master_pins ump
           WHERE ump.clean_domain = c.domain AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
+            AND COALESCE(ump.is_linkless, FALSE) = FALSE
             AND ${livePinSql} AND ump.deleted_at IS NULL
         )
     )`;

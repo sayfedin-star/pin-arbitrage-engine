@@ -163,12 +163,15 @@ export async function runPhaseARemediationSparseGainsAndDeleteTests() {
   assert.equal(fullSpanDossier.creative.gains_5d, 150, '5-day post-anchor span must expose BIGINT gains_5d');
   assert.equal(fullSpanDossier.creative.gains_7d, null, '5-day post-anchor span must still null gains_7d');
 
-  // 3B. Verify SQL post-anchor span MAX(recorded_date) - MIN(recorded_date) in campaign-tracking, creator-tracked, and folders-crossover (+ newborn anchor alignment)
+  // 3B. Verify SQL post-anchor span MAX(recorded_date) - MIN(recorded_date) in campaign-tracking, creator-tracked, and folders-crossover (+ single 5-surface union & standalone newborn anchor alignment)
   const spanQueries = [];
   const spanSql = createMockSql((q) => {
     spanQueries.push(q);
     if (/FROM keyword_folders/i.test(q)) return [{ id: 20, workspace_id: 2, name: 'WS2', metadata: {} }];
     if (/FROM keyword_folder_items i/i.test(q)) return [{ id: 50, keyword: 'pasta', category: 'Food', target_pin_count: 25, metadata: {} }];
+    if (/WITH membership_union AS MATERIALIZED/i.test(q)) {
+      return [{ pin_id: '900000000777', ws_anchor_date: '2026-12-01', save_count: 500, repin_count: 50, rankings: [], surfaces: ['active_serp'], is_deleted: false }];
+    }
     return [];
   });
   await getCampaignTrackedPinsSummary(spanSql, { folderId: 20, workspaceId: 2 });
@@ -177,11 +180,13 @@ export async function runPhaseARemediationSparseGainsAndDeleteTests() {
 
   const spanMatches = spanQueries.filter((q) => /MAX\(pdm\.recorded_date\)\s*-\s*MIN\(pdm\.recorded_date\)/i.test(q));
   assert.ok(spanMatches.length >= 3, 'All 3 SQL surfaces (campaign-tracking, creator-tracked, folders-crossover) must gate gains_W by MAX-MIN post-anchor span');
-  const repinWinQuery = spanQueries.find((q) => /WITH folder_pins AS/i.test(q) && /pin_baselines AS/i.test(q));
-  assert.ok(repinWinQuery);
-  assert.match(repinWinQuery, /FROM workspace_newborn_pins wnp/i, 'folders-crossover repinWindowRows must use Kernel 1 newborn anchor branch');
-  assert.match(repinWinQuery, /FROM campaign_tracked_pins ctp/i, 'folders-crossover repinWindowRows must include tracked pins branch');
-  assert.match(repinWinQuery, /ws_pin_anchors/i, 'folders-crossover repinWindowRows must align anchor via ws_pin_anchors MIN(anchor_ts)');
+  const crossoverUnionQueries = spanQueries.filter((q) => /WITH membership_union AS MATERIALIZED/i.test(q));
+  assert.equal(crossoverUnionQueries.length, 1, 'calculateFolderCrossover must execute the 5-surface union strictly ONCE');
+  assert.match(crossoverUnionQueries[0], /FROM workspace_newborn_pins wnp/i, 'folders-crossover must use Kernel 1 newborn anchor branch');
+  assert.match(crossoverUnionQueries[0], /FROM campaign_tracked_pins ctp/i, 'folders-crossover must include tracked pins branch');
+  assert.match(crossoverUnionQueries[0], /ws_pin_anchors/i, 'folders-crossover must align anchor via ws_pin_anchors MIN(anchor_ts)');
+  const precompWinQuery = spanQueries.find((q) => /WITH anchored_folder_pins AS MATERIALIZED/i.test(q) && /pin_baselines AS/i.test(q));
+  assert.ok(precompWinQuery, 'folders-crossover repinWindowRows must feed precomputedPins directly into anchored_folder_pins');
 
   // 4. deletePinAtomicallyInWorkspace deletes keyword_serp_promoted_pins (workspace-scoped when shared, global when sole owner)
   const runDeleteProbe = async (otherWsCount) => {

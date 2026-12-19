@@ -6,7 +6,7 @@
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
+import { deriveDisplacedOrigin, computeSameTrackSerpRankDelta } from '../../domain/dual-serp-origin.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
@@ -213,7 +213,14 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
       const displacedOrigin = effectiveDisplaced
         ? deriveDisplacedOrigin({ ...row, rank_position: null, guest_rank_position: null, last_known_rank: lastKnownAuth, last_known_guest_rank: lastKnownGuest, is_displaced: true })
         : null;
-      const rankDelta = (prevRank != null && activeRank != null) ? (prevRank - activeRank) : null;
+      const rankDelta = effectiveDisplaced
+        ? null
+        : computeSameTrackSerpRankDelta({
+            authRank,
+            prevAuthRank: row.prev_rank_position,
+            guestRank,
+            prevGuestRank: row.prev_guest_rank_position
+          });
       const decodedKwName = row.keyword_name ? decodeHtmlEntities(row.keyword_name) : `Keyword #${row.keyword_id}`;
       const kwSlug = toCanonicalKeywordSlug(row.keyword_slug || decodedKwName);
 

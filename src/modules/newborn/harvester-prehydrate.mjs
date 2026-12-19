@@ -292,8 +292,8 @@ export function applyWorkspaceExtractionTargetsToSettings(
   const ovQual = explicitOverrides?.qualification || {};
   if (qual && typeof qual === 'object' && !hasCustomProfile) {
     const maxAge = ovQual.max_age_days === undefined && ovQual.max_pin_age_days === undefined ? clamp(workspaceSettings.max_pin_age_days, 1, 3650) : null;
-    const minRp = ovQual.min_repin_count === undefined ? clamp(workspaceSettings.min_repin_count, 0, 1000000) : null;
-    const minSv = ovQual.min_save_count === undefined ? clamp(workspaceSettings.min_save_count, 0, 1000000) : null;
+    const minRp = ovQual.min_repin_count === undefined ? clamp(workspaceSettings.min_repin_count, 0, 10_000_000) : null;
+    const minSv = ovQual.min_save_count === undefined ? clamp(workspaceSettings.min_save_count, 0, 10_000_000) : null;
     if (maxAge !== null) qual.max_age_days = maxAge;
     if (minRp !== null) qual.min_repin_count = minRp;
     if (minSv !== null) qual.min_save_count = minSv;

@@ -60,7 +60,10 @@ export const API_SECRET_EXPR_RE = /^\$\{\{\s*secrets\.API_SECRET_KEY\s*\}\}$/;
 export const DB_URL_EXPR_RE = /^\$\{\{\s*secrets\.DATABASE_URL\s*\}\}$/;
 export const SHARD_INDEX_EXPR_RE = /^\$\{\{\s*strategy\.job-index\s*\}\}$/;
 export const SETUP_BRIDGE_ACTION_RE = /^\s*(?:-\s*)?uses:\s*['"]?\.\/\.github\/actions\/setup-db-bridge['"]?(?:\s+#.*)?$/m;
+export const SETUP_PAE_NODE_ACTION_RE = /^\s*(?:-\s*)?uses:\s*['"]?\.\/\.github\/actions\/setup-pae-node['"]?(?:\s+#.*)?$/m;
+export const NOTIFY_FANOUT_ACTION_RE = /^\s*(?:-\s*)?uses:\s*['"]?\.\/\.github\/actions\/notify-fanout['"]?(?:\s+#.*)?$/m;
 export const LEGACY_SETUP_ACTION_RE = /\.\/\.github\/actions\/setup-instabox-db\b/;
+export const BUN_LOCK_REF_RE = /\bbun\.lockb?\b/i;
 export const MANUAL_PID_CLEANUP_RE = /\/tmp\/pae-cloudflared\.pid|pkill\s+-f\s+["']?cloudflared access tcp/;
 export const INLINE_CLOUDFLARED_INSTALL_RE = /cloudflared-linux-amd64\.deb|dpkg\s+-i\s+\/tmp\/cloudflared\.deb|~\/\.cache\/cloudflared/;
 
@@ -240,6 +243,38 @@ export function checkSetupDbBridgeActionHygiene(actionYml, errors, { strictHarde
     errors.push("setup-db-bridge/action.yml: input `shard-index` must default to empty string ''.");
   }
   if (HARDCODED_MACHINE_ID_RE.test(txt)) errors.push('setup-db-bridge/action.yml: must not hardcode machine ID fallback.');
+}
+
+export function checkSetupPaeNodeActionHygiene(actionYml, errors) {
+  const txt = String(actionYml || '');
+  if (!txt.trim()) { errors.push('setup-pae-node/action.yml: missing or empty composite action manifest.'); return; }
+  if (!/^\s*using:\s*['"]?composite['"]?\s*(?:#.*)?$/m.test(txt)) errors.push("setup-pae-node/action.yml: must declare runs.using: 'composite'.");
+  if (!/uses:\s*['"]?actions\/setup-node@/.test(txt)) errors.push('setup-pae-node/action.yml: must invoke actions/setup-node.');
+  if (/^\s*cache:\s*['"]?npm['"]?\s*(?:#.*)?$/m.test(txt)) errors.push("setup-pae-node/action.yml: redundant cache: 'npm' on actions/setup-node is forbidden.");
+  if (!/uses:\s*['"]?actions\/cache@/.test(txt) || !/^\s*path:\s*['"]?node_modules['"]?\s*(?:#.*)?$/m.test(txt)) {
+    errors.push('setup-pae-node/action.yml: must restore node_modules via actions/cache.');
+  }
+  const hashMatch = txt.match(/hashFiles\(([^)]+)\)/);
+  const hashArgs = hashMatch ? hashMatch[1] : '';
+  for (const reqFile of ['package.json', 'package-lock.json', 'scripts/patch-postgres.mjs']) {
+    if (!hashArgs.includes(reqFile)) {
+      errors.push(`setup-pae-node/action.yml: cache key hashFiles() must include '${reqFile}'.`);
+    }
+  }
+  if (BUN_LOCK_REF_RE.test(txt)) errors.push('setup-pae-node/action.yml: must NEVER hash missing bun.lock.');
+  if (!/npm ci\b[^\n]*--omit=dev/.test(txt)) errors.push('setup-pae-node/action.yml: must support npm ci --omit=dev for fleet workflows.');
+}
+
+export function checkNotifyFanoutActionHygiene(actionYml, hasMainMjs, errors) {
+  const txt = String(actionYml || '');
+  if (!txt.trim()) { errors.push('notify-fanout/action.yml: missing or empty action manifest.'); return; }
+  if (!/^\s*using:\s*['"]?node24['"]?\s*(?:#.*)?$/m.test(txt)) errors.push("notify-fanout/action.yml: must declare runs.using: 'node24'.");
+  if (!/^\s*main:\s*['"]?main\.mjs['"]?\s*(?:#.*)?$/m.test(txt)) errors.push("notify-fanout/action.yml: must declare runs.main: 'main.mjs'.");
+  if (!hasMainMjs) errors.push('.github/actions/notify-fanout/main.mjs: missing Node 24 action main entrypoint.');
+  for (const reqInput of ['app-public-url', 'api-secret-key', 'scopes']) {
+    if (!new RegExp(`^\\s*${reqInput}:`, 'm').test(txt)) errors.push(`notify-fanout/action.yml: missing required input '${reqInput}'.`);
+  }
+  if (HARDCODED_MACHINE_ID_RE.test(txt)) errors.push('notify-fanout/action.yml: must not hardcode machine ID.');
 }
 
 export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = false } = {}) {

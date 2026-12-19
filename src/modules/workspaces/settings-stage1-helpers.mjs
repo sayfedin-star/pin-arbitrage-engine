@@ -36,7 +36,6 @@ export function normalizeDismissedCreatorHandles(raw, maxItems = MAX_DISMISSED_C
 }
 
 export const DEFAULT_PIN_GRAPH_RULES = Object.freeze({
-  auto_trigger_enabled: false,
   min_saves: 100,
   min_repins: 1500,
   max_pin_age_days: 30,
@@ -184,9 +183,6 @@ export function normalizeRelatedPinEngineMode(raw, fallback = 'seo_pure') {
 export function normalizePinGraphRules(raw = {}, base = DEFAULT_PIN_GRAPH_RULES) {
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
   const fallback = (base && typeof base === 'object') ? base : DEFAULT_PIN_GRAPH_RULES;
-  const autoTrigger = typeof src.auto_trigger_enabled === 'boolean'
-    ? src.auto_trigger_enabled
-    : (typeof fallback.auto_trigger_enabled === 'boolean' ? fallback.auto_trigger_enabled : false);
   const linklessOnly = typeof src.linkless_only === 'boolean'
     ? src.linkless_only
     : (typeof fallback.linkless_only === 'boolean' ? fallback.linkless_only : false);
@@ -195,7 +191,6 @@ export function normalizePinGraphRules(raw = {}, base = DEFAULT_PIN_GRAPH_RULES)
   const engineMode = normalizeRelatedPinEngineMode(src.engine_mode, fallback.engine_mode ?? 'seo_pure');
 
   return {
-    auto_trigger_enabled: autoTrigger,
     min_saves: clampSettingsInt(src.min_saves, fallback.min_saves ?? 100, 0, 10_000_000),
     min_repins: clampSettingsInt(src.min_repins, fallback.min_repins ?? 1500, 0, 10_000_000),
     max_pin_age_days: clampSettingsInt(src.max_pin_age_days, fallback.max_pin_age_days ?? 30, 1, 3650),
@@ -210,8 +205,7 @@ export function normalizePinGraphRules(raw = {}, base = DEFAULT_PIN_GRAPH_RULES)
 export function buildRelatedPinsStatus(rules, { enabledOverride } = {}) {
   const r = normalizePinGraphRules(rules);
   return {
-    enabled: Boolean(enabledOverride ?? r.auto_trigger_enabled),
-    auto_trigger_enabled: Boolean(r.auto_trigger_enabled),
+    enabled: Boolean(enabledOverride ?? false),
     min_saves: r.min_saves,
     min_repins: r.min_repins,
     max_pin_age_days: r.max_pin_age_days,

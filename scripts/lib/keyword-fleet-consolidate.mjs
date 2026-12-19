@@ -65,18 +65,19 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     console.warn('[!] SERP creator folder auto-link non-fatal warning:', linkErr?.message || String(linkErr));
   }
 
-  console.log('[*] Consolidating authentic rolling window gains (5d/7d/10d/15d)...');
-  const updatedGainsCount = await refreshRollingWindowGainsBatch(sql);
-  console.log(`  ✓ Rolling Window Gains Consolidated: ${updatedGainsCount} pins updated.`);
-
   const isWildcard = !intakeBatchId && isWildcardTarget(targetKeyword);
   const isGlobalSweep = mode === 'keyword_sweep' && !folderIdInput && !intakeBatchId && isWildcard && workspaceId === null;
+
+  console.log('[*] Consolidating authentic rolling window gains (5d/7d/10d/15d)...');
+  const updatedGainsCount = await refreshRollingWindowGainsBatch(sql, { clearStaleGlobal: isGlobalSweep });
+  console.log(`  ✓ Rolling Window Gains Consolidated: ${updatedGainsCount} pins updated.`);
+
   if (isGlobalSweep) {
     await runTelemetryRetentionPruner(sql);
   }
-  if (intakeBatchId || isGlobalSweep) {
+  if (intakeBatchId) {
     try {
-      const pruned = await pruneConsumedAndExpiredIntakeMetadata(sql, { intakeBatchId, workspaceId, isGlobalSweep });
+      const pruned = await pruneConsumedAndExpiredIntakeMetadata(sql, { intakeBatchId, workspaceId, isGlobalSweep: false });
       if (pruned.wk_pruned > 0 || pruned.tk_pruned > 0) {
         console.log(`  ✓ Pruned intake metadata: workspace_keywords=${pruned.wk_pruned}, tracked_keywords=${pruned.tk_pruned}`);
       }

@@ -361,7 +361,6 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
             watchlist_sweep_interval_days: 14,
             execution_mode: 'fleet',
             pin_graph_rules: {
-              auto_trigger_enabled: true,
               min_saves: 150,
               min_repins: 250,
               max_pin_age_days: 21,
@@ -396,7 +395,6 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
   assert.equal(setRig.appInstance.form.default_serp_top_n, 30);
   assert.equal(setRig.appInstance.form.watchlist_sweep_interval_days, 14);
   assert.deepEqual({ ...setRig.appInstance.form.pin_graph_rules }, {
-    auto_trigger_enabled: true,
     min_saves: 150,
     min_repins: 250,
     max_pin_age_days: 21,
@@ -415,7 +413,6 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
   assert.equal(patchSettingsReq.body.watchlist_sweep_interval_days, 21);
   assert.equal(patchSettingsReq.body.default_serp_top_n, 20);
   assert.deepEqual(Object.keys(patchSettingsReq.body.pin_graph_rules).sort(), [
-    'auto_trigger_enabled',
     'engine_mode',
     'linkless_only',
     'match_mode',

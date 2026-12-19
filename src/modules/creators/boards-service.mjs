@@ -4,12 +4,12 @@
  * Layer 3 — Zero-Cookie Weekly Board Intelligence & Bounded Semaphore(8) Fan-out Facade.
  */
 
-import { chunkArray } from '../../utils.mjs';
 import { fetchBoardsResource } from '../../core/pinterest/index.mjs';
-import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { runInTx } from '../../db/client.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { decodeWireBoardVase, decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
+import { upsertCompetitorBoardsBatchTx } from './boards-upsert-sql.mjs';
 import { getCompetitorBoards } from './boards-read-and-detail.mjs';
 import { getOrSyncBoardDetail } from './boards-detail.mjs';
 import {
@@ -136,69 +136,11 @@ export async function syncCompetitorBoards(sql, competitorId, username, cookie =
       `;
     }
 
-    for (const chunk of chunkArray(dedupedRecords, 200)) {
-      const inserted = await tx`
-        INSERT INTO competitor_boards (
-          competitor_id, board_id, name, url, pin_count, follower_count,
-          section_count, last_pinned_at, board_created_at, last_metadata_synced_at,
-          metadata, created_at, updated_at
-        )
-        SELECT
-          ${numericId}, x.board_id, x.name, x.url,
-          COALESCE(x.pin_count, 0), COALESCE(x.follower_count, 0),
-          COALESCE(x.section_count, 0), x.last_pinned_at, x.board_created_at, NOW(),
-          COALESCE(x.metadata, '{}'::jsonb), COALESCE(x.board_created_at, NOW()), NOW()
-        FROM jsonb_to_recordset(${jsonbParam(tx, chunk)}) AS x(
-          board_id VARCHAR(64), name VARCHAR(255), url TEXT, pin_count INT, follower_count INT,
-          section_count INT, last_pinned_at TIMESTAMPTZ, board_created_at TIMESTAMPTZ, metadata JSONB
-        )
-        ON CONFLICT (competitor_id, board_id) DO UPDATE SET
-          name = EXCLUDED.name,
-          url = EXCLUDED.url,
-          prev_pin_count = CASE
-            WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN competitor_boards.pin_count
-            ELSE COALESCE(competitor_boards.prev_pin_count, competitor_boards.pin_count)
-          END,
-          pin_count_delta = CASE
-            WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN EXCLUDED.pin_count - COALESCE(competitor_boards.pin_count, 0)
-            WHEN competitor_boards.prev_pin_count IS NOT NULL THEN EXCLUDED.pin_count - competitor_boards.prev_pin_count
-            ELSE COALESCE(competitor_boards.pin_count_delta, 0) + (EXCLUDED.pin_count - COALESCE(competitor_boards.pin_count, 0))
-          END,
-          follower_count_delta = CASE
-            WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN EXCLUDED.follower_count - COALESCE(competitor_boards.follower_count, 0)
-            ELSE COALESCE(competitor_boards.follower_count_delta, 0) + (EXCLUDED.follower_count - COALESCE(competitor_boards.follower_count, 0))
-          END,
-          section_count_delta = CASE
-            WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN EXCLUDED.section_count - COALESCE(competitor_boards.section_count, 0)
-            ELSE COALESCE(competitor_boards.section_count_delta, 0) + (EXCLUDED.section_count - COALESCE(competitor_boards.section_count, 0))
-          END,
-          prev_last_pinned_at = CASE
-            WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN competitor_boards.last_pinned_at
-            ELSE competitor_boards.prev_last_pinned_at
-          END,
-          pin_count = EXCLUDED.pin_count,
-          follower_count = EXCLUDED.follower_count,
-          section_count = EXCLUDED.section_count,
-          last_pinned_at = COALESCE(EXCLUDED.last_pinned_at, competitor_boards.last_pinned_at),
-          board_created_at = COALESCE(EXCLUDED.board_created_at, competitor_boards.board_created_at),
-          is_new_board = CASE
-            WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN FALSE
-            ELSE COALESCE(competitor_boards.is_new_board, FALSE)
-          END,
-          last_metadata_synced_at = NOW(),
-          metadata = (CASE WHEN jsonb_typeof(competitor_boards.metadata) = 'object' THEN competitor_boards.metadata ELSE '{}'::jsonb END)
-            || jsonb_strip_nulls(EXCLUDED.metadata),
-          updated_at = NOW()
-        RETURNING id;
-      `;
-      syncedCount += Array.isArray(inserted) ? inserted.length : 0;
-    }
+    const upsertRes = await upsertCompetitorBoardsBatchTx(tx, numericId, dedupedRecords, {
+      includeMetadata: true,
+      includeIsNewBoard: false
+    });
+    syncedCount = upsertRes.syncedCount;
 
     await tx`
       UPDATE competitor_profiles

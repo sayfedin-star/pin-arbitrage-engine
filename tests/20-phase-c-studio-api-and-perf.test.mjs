@@ -309,6 +309,7 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'F10', metadata: {} }];
       if (/\bAS allowed\b/i.test(q)) return [{ allowed: true }];
+      if (/FROM eligible_domains/i.test(q)) return [{ domain: 'chefstudio.com' }];
       if (/FROM workspace_watchlist/i.test(q) && /\bAS dom\b/i.test(q)) return [{ dom: 'chefstudio.com' }];
       if (/FROM domain_intelligence_rollup r/i.test(q)) {
         return [{
@@ -327,7 +328,7 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
       // Unscoped /api/domains/dossier uses single-query allowlist probe (8 -> 1)
       const unscopedDossier = await app.inject({ method: 'GET', url: '/api/domains/dossier?domain=chefstudio.com&bypass_cache=1', headers: WS_HEADERS(2) });
       assert.equal(unscopedDossier.statusCode, 200);
-      const allowProbes = domSql.calls.filter((c) => /\bAS allowed\b/i.test(c.sql));
+      const allowProbes = domSql.calls.filter((c) => /\bAS allowed\b|FROM eligible_domains/i.test(c.sql));
       assert.equal(allowProbes.length, 1, '/dossier must use single-query allowlist probe (8 -> 1)');
 
       // Scoped /api/domains/dossier with folder_id and 0 total_pins -> 404 NOT_FOUND parity matching /blueprint

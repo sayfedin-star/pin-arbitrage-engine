@@ -12,7 +12,7 @@
 import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
+import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
 import { buildWhoisDueWhereFrag, buildAdsDueWhereFrag } from './enrichment-scope-sql.mjs';
 
 const ROLLUP_SELF_HEAL_COOLDOWN_MS = 60_000;

@@ -7,6 +7,7 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { parseStrictFiniteNumber as parseFiniteOrNull } from '../../lib/validators.mjs';
 import { runInTx } from '../../db/client.mjs';
 import {
   liveMasterPinPredicateSql,
@@ -25,7 +26,6 @@ import {
 import { assertRunInWorkspace } from './queries-runs.mjs';
 import { buildNotDismissedInFolderSql } from './provenance-sql-helpers.mjs';
 import {
-  parseFiniteOrNull,
   normalizeLinkFilter,
   buildNewbornSurfaceWhereSql,
   enrichCandidateRow,
@@ -72,8 +72,18 @@ export async function listNewbornCandidates(sql, filters = {}) {
   const limit = Math.min(500, Math.max(1, Number(filters.limit) || 10));
   const offset = Math.max(0, Number(filters.offset) || 0);
 
-  if (folderId !== null) await assertFolderInWorkspace(sql, folderId, wid);
-  if (runId !== null) await assertRunInWorkspace(sql, runId, wid);
+  if (!filters.skip_ownership_check) {
+    if (folderId !== null && runId !== null) {
+      await Promise.all([
+        assertFolderInWorkspace(sql, folderId, wid),
+        assertRunInWorkspace(sql, runId, wid)
+      ]);
+    } else if (folderId !== null) {
+      await assertFolderInWorkspace(sql, folderId, wid);
+    } else if (runId !== null) {
+      await assertRunInWorkspace(sql, runId, wid);
+    }
+  }
 
   const surfaceCond = buildNewbornSurfaceWhereSql(sql, surface, { includeRunAlias: runId !== null });
   const annotationCond = cleanAnnotationTag === null
@@ -88,7 +98,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
     wnp.workspace_id = ${wid}
     AND ${liveUmpSql}
     AND (${stage}::text IS NULL OR wnp.stage = ${stage} OR (${stage} = 'discarded' AND ${folderId}::int IS NOT NULL AND NOT ${notDismissedInFolderSql}))
-    AND (${stage !== null}::boolean = TRUE OR (COALESCE(wnp.stage, '') <> 'discarded' AND ${notDismissedInFolderSql}))
+    AND (${stage !== null}::boolean = TRUE OR (wnp.stage <> 'discarded' AND ${notDismissedInFolderSql}))
     AND (${stage === null || stage === 'discarded'}::boolean = TRUE OR ${notDismissedInFolderSql})
     AND (${folderId}::int IS NULL OR wnp.folder_id = ${folderId})
     AND (${qualifiedOnly}::boolean = FALSE OR wnp.qualified = TRUE)

@@ -59,7 +59,13 @@ export async function getTopDestinationUrls(sql, competitorId, {
   } = await resolveCreatorPrimaryDomain(sql, numericId, { workspaceId: wid, hasFullSweep });
   const hasVerifiedDomains = verifiedDomains.length > 0;
   const visiblePinFilterSql = workspaceOwnsVisiblePinSql(sql, wid, 'ump');
-  const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'all_url_pin_ids' });
+  const isVelocitySort = String(sort || '').trim().toLowerCase() === 'velocity_desc';
+  const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, {
+    wid,
+    pinIdsCteName: isVelocitySort ? 'all_url_pin_ids' : 'paged_url_pin_ids',
+    pinIdsAlreadyDistinct: !isVelocitySort,
+    smallTargetSet: !isVelocitySort
+  });
 
   const pLim = Math.max(1, Math.min(Number(limit) || 10, 100));
   const pNum = Math.max(1, Number(page) || 1);
@@ -142,46 +148,37 @@ export async function getTopDestinationUrls(sql, competitorId, {
         AND NOT (COALESCE(ump.clean_domain, '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         AND NOT EXISTS (SELECT 1 FROM direct_creator_pins_raw dcp_ex WHERE dcp_ex.pin_id = ump.pin_id)
     ),
+    ${isVelocitySort
+      ? sql`
     all_url_pin_ids AS (
-      SELECT pin_id FROM direct_creator_pins_raw
-      UNION
-      SELECT pin_id FROM curator_candidate_pins
+      SELECT pin_id FROM direct_creator_pins_raw UNION SELECT pin_id FROM curator_candidate_pins
     ),
     ${velocityGateCtesSql}
     direct_creator_pins AS (
-      SELECT
-        r.pin_id, r.destination_url, r.clean_domain, r.domain, r.save_count, r.repin_count,
-        CASE
-          WHEN pvg.pin_id IS NULL THEN NULL
-          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(r.save_count, 0) >= 10000001 THEN 0::double precision
-          ELSE r.daily_save_velocity
-        END AS daily_save_velocity,
-        CASE
-          WHEN pvg.pin_id IS NULL THEN NULL
-          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(r.save_count, 0) >= 10000001 THEN 0::bigint
-          ELSE r.delta_saves_24h
-        END AS delta_saves_24h,
+      SELECT r.pin_id, r.destination_url, r.clean_domain, r.domain, r.save_count, r.repin_count,
+        CASE WHEN pvg.pin_id IS NULL THEN NULL WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(r.save_count, 0) >= 10000001 THEN 0::double precision ELSE pvg.ws_daily_save_velocity END AS daily_save_velocity,
+        CASE WHEN pvg.pin_id IS NULL THEN NULL WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(r.save_count, 0) >= 10000001 THEN 0::bigint ELSE pvg.ws_delta_saves_24h END AS delta_saves_24h,
         r.created_at_pinterest, r.is_product
-      FROM direct_creator_pins_raw r
-      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = r.pin_id
+      FROM direct_creator_pins_raw r LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = r.pin_id
     ),
     curator_creator_pins AS (
-      SELECT
-        c.pin_id, c.destination_url, c.clean_domain, c.domain, c.save_count, c.repin_count,
-        CASE
-          WHEN pvg.pin_id IS NULL THEN NULL
-          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(c.save_count, 0) >= 10000001 THEN 0::double precision
-          ELSE c.daily_save_velocity
-        END AS daily_save_velocity,
-        CASE
-          WHEN pvg.pin_id IS NULL THEN NULL
-          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(c.save_count, 0) >= 10000001 THEN 0::bigint
-          ELSE c.delta_saves_24h
-        END AS delta_saves_24h,
+      SELECT c.pin_id, c.destination_url, c.clean_domain, c.domain, c.save_count, c.repin_count,
+        CASE WHEN pvg.pin_id IS NULL THEN NULL WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(c.save_count, 0) >= 10000001 THEN 0::double precision ELSE pvg.ws_daily_save_velocity END AS daily_save_velocity,
+        CASE WHEN pvg.pin_id IS NULL THEN NULL WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(c.save_count, 0) >= 10000001 THEN 0::bigint ELSE pvg.ws_delta_saves_24h END AS delta_saves_24h,
         c.created_at_pinterest, c.is_product
-      FROM curator_candidate_pins c
-      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = c.pin_id
+      FROM curator_candidate_pins c LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = c.pin_id
+    ),`
+      : sql`
+    direct_creator_pins AS (
+      SELECT r.pin_id, r.destination_url, r.clean_domain, r.domain, r.save_count, r.repin_count,
+        NULL::double precision AS daily_save_velocity, NULL::bigint AS delta_saves_24h, r.created_at_pinterest, r.is_product
+      FROM direct_creator_pins_raw r
     ),
+    curator_creator_pins AS (
+      SELECT c.pin_id, c.destination_url, c.clean_domain, c.domain, c.save_count, c.repin_count,
+        NULL::double precision AS daily_save_velocity, NULL::bigint AS delta_saves_24h, c.created_at_pinterest, c.is_product
+      FROM curator_candidate_pins c
+    ),`}
     raw_pins AS (
       SELECT
         dcp.pin_id,
@@ -283,7 +280,31 @@ export async function getTopDestinationUrls(sql, competitorId, {
         CASE WHEN ${sort} = 'newest' THEN last_pin_date END DESC NULLS LAST,
         total_saves DESC
       LIMIT ${pLim} OFFSET ${offset}
-    )
+    )${isVelocitySort
+      ? sql``
+      : sql`,
+    paged_url_pin_ids AS MATERIALIZED (
+      SELECT DISTINCT pid AS pin_id
+      FROM paged_urls pu
+      CROSS JOIN LATERAL UNNEST(pu.pin_ids) AS u(pid)
+    ),
+    ${velocityGateCtesSql}
+    paged_url_vel AS (
+      SELECT
+        pu.domain,
+        pu.clean_slug,
+        ROUND(SUM(
+          CASE
+            WHEN pvg.pin_id IS NULL THEN NULL
+            WHEN COALESCE(pvg.has_save_ceiling, FALSE) THEN 0::double precision
+            ELSE COALESCE(pvg.ws_delta_saves_24h::double precision, pvg.ws_daily_save_velocity)
+          END
+        )::numeric, 1)::double precision AS velocity_24h
+      FROM paged_urls pu
+      CROSS JOIN LATERAL UNNEST(pu.pin_ids) AS u(pid)
+      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = u.pid
+      GROUP BY pu.domain, pu.clean_slug
+    )`}
     SELECT
       pu.clean_slug,
       pu.sample_url,
@@ -294,7 +315,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
       pu.total_saves,
       pu.avg_saves,
       pu.total_repins,
-      pu.velocity_24h,
+      ${isVelocitySort ? sql`pu.velocity_24h` : sql`puv.velocity_24h`},
       pu.first_pin_date,
       pu.last_pin_date,
       pu.age_span_days,
@@ -310,6 +331,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
       ) AS is_domain_watchlisted,
       COALESCE(rk.ranked_keywords, '[]'::jsonb) AS ranked_keywords
     FROM paged_urls pu
+    ${isVelocitySort ? sql`` : sql`LEFT JOIN paged_url_vel puv ON puv.domain IS NOT DISTINCT FROM pu.domain AND puv.clean_slug = pu.clean_slug`}
     LEFT JOIN LATERAL (
       SELECT jsonb_agg(
         jsonb_build_object(

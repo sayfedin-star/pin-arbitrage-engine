@@ -28,7 +28,7 @@ import { runNextUncheckedDomainBatchCore } from '../src/modules/domains/enrichme
 import { runWhoisEnrichBatchLoop } from '../src/modules/domains/whois-age-service.mjs';
 import { fetchAndCacheDomainAdNetwork } from '../src/modules/domains/ad-network-fetcher.mjs';
 import { fetchDomainRollupFastPath } from '../src/modules/domains/dossier-facts-enrich.mjs';
-import { sqlFrag, execComposedSql } from '../src/modules/domains/rollup-workspace-scope.mjs';
+import { sqlFrag, execComposedSql } from '../src/lib/sql-fragments.mjs';
 import { buildDomainAggregationCtes } from '../src/modules/domains/rollup-sql-builders.mjs';
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
 import { queryDomainSerpPins, queryDomainMasterPins } from '../src/modules/domains/dossier-blueprint-queries.mjs';

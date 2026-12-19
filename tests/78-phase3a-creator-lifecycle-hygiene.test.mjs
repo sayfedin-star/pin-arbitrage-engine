@@ -390,8 +390,8 @@ describe('78.4 Multi-Workspace Soft-Unlink, Dismissal Memory, Zero SSR Bloat & A
 
     const ownFrag = String(workspaceOwnsCreatorSql(null, 1, 'cp'));
     assert.match(ownFrag, /fci_own\.is_active = TRUE/i);
-    assert.match(ownFrag, /wctp_own\.is_active = TRUE/i);
-    assert.match(ownFrag, /fci_w\.is_active = TRUE/i);
+    assert.match(ownFrag, /ww_own\.entity_type = 'creator'/i);
+    assert.doesNotMatch(ownFrag, /wctp_own|fci_w/i);
 
     const acSql = createMockSql(() => []);
     await queryAutocompleteCreators(acSql, { wid: 1, norm: { matchPattern: '%chef%', prefixPattern: 'chef%' }, lim: 10 });
@@ -460,7 +460,7 @@ describe('78.5 Creators Directory Completeness & creator-fast-refresh.mjs Retire
         ];
       }
       if (/cache_kind = 'ws_domain_owners'/i.test(q)) return [{ payload: { by_creator: { verified_kitchen: ['verifiedkitchen.example.com'] } } }];
-      if (/FROM candidates c[\s\S]*JOIN owned o/i.test(q)) return [{ domain: 'verifiedkitchen.example.com' }];
+      if (/FROM (?:candidates c[\s\S]*JOIN owned o|eligible_domains)/i.test(q)) return [{ domain: 'verifiedkitchen.example.com' }];
       return [];
     });
 

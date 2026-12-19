@@ -6,14 +6,12 @@
  */
 
 import { parseJsonObject } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import {
-  runWorkspaceAuthSession,
-  createWorkspacePinterestAuthHooks,
-  recordWorkspaceAuthCooldown
-} from '../workspaces/auth-session-guard.mjs';
+import { recordWorkspaceAuthCooldown } from '../workspaces/auth-session-guard.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
 import { fetchSerpSearchPages } from './serp-crawler-fetch.mjs';
+import { executeZoneASerpAuthBurst } from './serp-crawler-shard-ctx.mjs';
 import {
   buildAuthSignatureDictionary,
   extractGuestOrganicCandidates,
@@ -188,6 +186,8 @@ export async function executeDualSerpPasses(sql, {
   skipTopEnrich = false,
   skipGuestPass = false,
   sharedGuestFetchResult = null,
+  authHooks: hoistedAuthHooks = null,
+  prefetchTasks = null,
   onHeartbeat = null
 }) {
   let authFetchRes = null;
@@ -203,13 +203,13 @@ export async function executeDualSerpPasses(sql, {
     ? String(cookieSource || '').trim()
     : (workspaceId ? `workspace:${workspaceId}:pinterest_cookie_enc` : '');
 
-  // 1. Fetch Guest SERP BEFORE acquiring the Auth Session Lease (Zero-Waste Lease Discipline)
+  // Concurrent Guest (ZONE_ZERO_COOKIE) + Auth (ZONE_AUTH_SESSION) + independent pre-fetch reads
   let guestFetchRes = sharedGuestFetchResult || null;
   let guestPassSucceeded = false;
   let guestFetchErr = null;
-  if (!skipGuestPass && !guestFetchRes) {
-    try {
-      guestFetchRes = await fetchSerpSearchPages({
+
+  const guestTask = (!skipGuestPass && !guestFetchRes)
+    ? fetchSerpSearchPages({
         query,
         rawCookie: '',
         mode: 'guest',
@@ -221,70 +221,74 @@ export async function executeDualSerpPasses(sql, {
         ignoredPinSet,
         skipTopEnrich,
         onHeartbeat
-      });
-    } catch (guestErr) {
-      guestFetchErr = guestErr;
-      console.warn(`[crawlKeywordSERP] Guest pass warning for keyword ${keywordId}:`, guestErr?.message || guestErr);
-    }
-  }
+      }).then((res) => {
+        guestFetchRes = res;
+      }).catch((guestErr) => {
+        if (isFatalPgSqlError(guestErr)) throw guestErr;
+        guestFetchErr = guestErr;
+        console.warn(`[crawlKeywordSERP] Guest pass warning for keyword ${keywordId}:`, guestErr?.message || guestErr);
+      })
+    : Promise.resolve();
 
-  // 2. Micro-Window Auth Lease: held strictly around the Zone-A HTTP burst, released before Guest resolution/SQL
-  if (rawCookie) {
-    authPassAttempted = true;
-    const runAuthBurst = async (authHooks, markExpired) => {
-      try {
-        authFetchRes = await fetchSerpSearchPages({
-          query,
-          rawCookie,
-          mode: 'auth',
-          workspaceId,
-          targetCount,
-          maxPages: strictMaxPages,
-          excludePromoted,
-          excludeBoardsAndSuggestions,
-          excludeIgnoredPins,
-          ignoredPinSet,
-          skipTopEnrich,
-          onHeartbeat,
-          authHooks
-        });
-        if (authFetchRes.authExpired && typeof markExpired === 'function' && !authHooks?.getState?.()?.expiredPersisted) {
-          await markExpired(authFetchRes.authExpiredReason || 'Session cookie expired');
-        }
-        if (!authFetchRes.authExpired && !authFetchRes.authRateLimited && authFetchRes.organicPinsCollected > 0) {
-          authPassSucceeded = true;
-        }
-      } catch (authErr) {
-        if (authErr?.httpStatus === 429 && authErr?.retryAfter) {
-          await recordWorkspaceAuthCooldown(sql, workspaceId, {
-            status: 429,
-            retryAfterSec: authErr.retryAfterSec || 90,
-            reason: 'serp_auth_rate_limit'
-          });
-        }
-        console.warn(`[crawlKeywordSERP] Auth pass warning for keyword ${keywordId} (degrading to Guest pass):`, authErr?.message || authErr);
-      }
-    };
-
-    if (typeof sql === 'function' && workspaceId) {
-      const sessionOut = await runWorkspaceAuthSession(
-        sql,
+  const runAuthBurst = async (authHooks, markExpired) => {
+    try {
+      authFetchRes = await fetchSerpSearchPages({
+        query,
+        rawCookie,
+        mode: 'auth',
         workspaceId,
-        async ({ authHooks, markExpired }) => runAuthBurst(authHooks, markExpired),
-        { cookieSource: effectiveCookieSource }
-      );
-      if (sessionOut && sessionOut.blocked) {
-        authLeaseReason = sessionOut.reason || 'auth_blocked';
+        targetCount,
+        maxPages: strictMaxPages,
+        excludePromoted,
+        excludeBoardsAndSuggestions,
+        excludeIgnoredPins,
+        ignoredPinSet,
+        skipTopEnrich,
+        onHeartbeat,
+        authHooks
+      });
+      if (authFetchRes.authExpired && typeof markExpired === 'function' && !authHooks?.getState?.()?.expiredPersisted) {
+        await markExpired(authFetchRes.authExpiredReason || 'Session cookie expired');
       }
-    } else {
-      const authHooks = createWorkspacePinterestAuthHooks({ sql, workspaceId, cookieSource: effectiveCookieSource });
-      try {
-        await runAuthBurst(authHooks, (reason) => authHooks.onAuthExpired?.({ status: 401, reason }));
-      } finally {
-        await authHooks.flushTelemetry();
+      if (!authFetchRes.authExpired && !authFetchRes.authRateLimited && authFetchRes.organicPinsCollected > 0) {
+        authPassSucceeded = true;
       }
+    } catch (authErr) {
+      if (isFatalPgSqlError(authErr)) throw authErr;
+      if (authErr?.httpStatus === 429 && authErr?.retryAfter) {
+        await recordWorkspaceAuthCooldown(sql, workspaceId, {
+          status: 429,
+          retryAfterSec: authErr.retryAfterSec || 90,
+          reason: 'serp_auth_rate_limit'
+        });
+      }
+      console.warn(`[crawlKeywordSERP] Auth pass warning for keyword ${keywordId} (degrading to Guest pass):`, authErr?.message || authErr);
     }
+  };
+
+  const authTask = rawCookie
+    ? (() => {
+        authPassAttempted = true;
+        return executeZoneASerpAuthBurst(sql, {
+          workspaceId,
+          keywordId,
+          cookieSource: effectiveCookieSource,
+          hoistedAuthHooks,
+          runBurstFn: runAuthBurst
+        }).then((out) => {
+          authLeaseReason = out?.authLeaseReason || null;
+        });
+      })()
+    : Promise.resolve();
+
+  const extraTasks = Array.isArray(prefetchTasks)
+    ? prefetchTasks.map((fn) => Promise.resolve().then(() => (typeof fn === 'function' ? fn() : fn)))
+    : [];
+  const settled = await Promise.allSettled([guestTask, authTask, ...extraTasks]);
+  for (const s of settled) {
+    if (s.status === 'rejected' && isFatalPgSqlError(s.reason)) throw s.reason;
   }
+  const prefetchResults = settled.slice(2).map((s) => (s.status === 'fulfilled' ? s.value : null));
 
   if (guestFetchErr && !authPassSucceeded) {
     throw guestFetchErr;
@@ -342,7 +346,8 @@ export async function executeDualSerpPasses(sql, {
     guestFetchRes,
     guestPassSucceeded,
     guestE1Count,
-    guestResolution
+    guestResolution,
+    prefetchResults
   };
 }
 

@@ -14,6 +14,7 @@
  *   deduplicated within the configured page/pin budget.
  */
 
+import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
 import { normalizeRelatedPinEngineMode } from '../workspaces/settings-helpers.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
 
@@ -114,7 +115,7 @@ export function extractRelatedPinFeedItems(payload, seedPinId = '') {
   const seen = new Set();
   for (const item of rawList) {
     if (!item || typeof item !== 'object') continue;
-    if (item.is_promoted || item.promoter) continue;
+    if (isCommercialOrAdPin(item)) continue;
     const rawId = String(item.id ?? item.pin_id ?? '').trim();
     const isPin = item.type === 'pin' || (!item.type && Boolean(item.images || item.image_signature || item.pinner));
     if (!isPin || !isValidPinId(rawId) || rawId === cleanSeed || seen.has(rawId)) continue;

@@ -55,8 +55,6 @@ export function getNewbornClientStateJs() {
         cookieStatus: { has_cookie: true },
         guestOnlyDiscovery: false,
         guestOnlyOverrideTouched: false,
-        relatedAutoTriggerEnabled: false,
-        isTogglingRelatedAutoTrigger: false,
         capsuleMode: 'smart_compound',
         huntPaths: {
           search: { enabled: true, target_pins: 500 },

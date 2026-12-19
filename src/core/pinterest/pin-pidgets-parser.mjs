@@ -13,12 +13,11 @@ import {
   toSafePrimitiveString
 } from '../../domain/normalizers.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import {
   extractUsernameFromProfileUrl,
   normalizeDomain,
   parseCleanMetric,
-  sanitizeDestinationUrl,
-  sanitizeHttpUrl,
   sanitizeHexColor
 } from './pin-metrics.mjs';
 

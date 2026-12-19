@@ -217,7 +217,7 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
     for (const col of ['daily_save_velocity', 'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d']) {
       assert.match(harvUpdateSql, new RegExp(`${col}\\s*=\\s*NULL`, 'i'), `harvester-hydration 404 must clear ${col} = NULL`);
     }
-    assert.match(harvUpdateSql, /NULLIF\(BTRIM\(metadata->>'deleted_at'\),\s*''\)\s+IS\s+NOT\s+NULL/i, 'harvester-hydration 404 must preserve existing deleted_at');
+    assert.match(harvUpdateSql, /NULLIF\(BTRIM\((?:ump\.)?metadata->>'deleted_at'\),\s*''\)\s+IS\s+NOT\s+NULL/i, 'harvester-hydration 404 must preserve existing deleted_at');
     assert.deepEqual([harvCandMap.get('710000000023')?.daily_save_velocity, harvCandMap.get('710000000023')?.metadata?.deleted_at], [null, '2026-10-01T00:00:00Z']);
   });
 

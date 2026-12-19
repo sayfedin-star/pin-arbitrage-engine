@@ -8,7 +8,7 @@
  * - Zero-cookie `Pidgets` board pins + RSS `<pubDate>` + Board Sections `Pidgets` fan-out
  */
 
-import { chunkArray } from '../../utils.mjs';
+import { chunkArray, Semaphore } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { evaluateLivePinMetricAcceptance } from '../../lib/math-hydration.mjs';
@@ -62,21 +62,24 @@ async function hydrateDiscoveredBoardPins(
   if (idsToHydrate.length === 0) return pins;
 
   const hydratedMap = new Map();
-  for (const batchIds of chunkArray(idsToHydrate, PIDGETS_HYDRATE_BATCH_SIZE)) {
-    if (signal?.aborted) break;
-    try {
-      const resMap = await runHttp(() => Promise.resolve(
-        fetchPinsBatchFromPidgetsFn(batchIds, signal ? { signal } : {})
-      ));
-      if (resMap instanceof Map) {
-        for (const [k, v] of resMap.entries()) {
-          if (v && !v.is_missing && !v.is_transient_error) hydratedMap.set(String(k), v);
+  const pidgetsSem = new Semaphore(5);
+  await Promise.all(
+    chunkArray(idsToHydrate, PIDGETS_HYDRATE_BATCH_SIZE).map((batchIds) => pidgetsSem.run(async () => {
+      if (signal?.aborted) return;
+      try {
+        const resMap = await runHttp(() => Promise.resolve(
+          fetchPinsBatchFromPidgetsFn(batchIds, signal ? { signal } : {})
+        ));
+        if (resMap instanceof Map) {
+          for (const [k, v] of resMap.entries()) {
+            if (v && !v.is_missing && !v.is_transient_error) hydratedMap.set(String(k), v);
+          }
         }
+      } catch (_) {
+        // Best-effort hydration: persist discovered pins even if a Pidgets batch fails transiently
       }
-    } catch (_) {
-      // Best-effort hydration: persist discovered pins even if a Pidgets batch fails transiently
-    }
-  }
+    }))
+  );
 
   if (hydratedMap.size === 0) return pins;
 

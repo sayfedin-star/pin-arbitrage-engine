@@ -432,14 +432,32 @@ describe('112.5 R2-5 & R2-S1-P1-04 Retention Pruner Hardening', () => {
     const okSql = createMockSql((q) => {
       if (/UPDATE workspace_newborn_pins[\s\S]*SET last_run_id = NULL/i.test(q)) { order.push('nullify_wnp'); return [{ pin_id: '1' }]; }
       if (/DELETE FROM newborn_runs/i.test(q)) { order.push('delete_nr'); return [{ id: 2 }]; }
+      if (/UPDATE workspace_keywords target/i.test(q)) { order.push('prune_wk_intake'); return [{ keyword_id: 3 }]; }
+      if (/UPDATE tracked_keywords target/i.test(q)) { order.push('prune_tk_intake'); return [{ id: 3 }]; }
       return [];
     });
-    const summary = await runTelemetryRetentionPruner(okSql, { maxBatchesPerTable: 1 });
-    assert.deepEqual(order, ['nullify_wnp', 'delete_nr']);
+    const summary = await runTelemetryRetentionPruner(okSql, { maxBatchesPerTable: 1, concurrency: 3 });
+    assert.ok(order.indexOf('nullify_wnp') < order.indexOf('delete_nr'), 'causal chain A preserved under parallel pool');
+    assert.ok(order.indexOf('prune_wk_intake') < order.indexOf('prune_tk_intake'), 'causal chain B preserved under parallel pool');
     assert.equal(summary.workspace_newborn_pins_last_run_nullified, 1);
     assert.equal(summary.newborn_runs, 1);
 
+    // Reserved transaction (sql.savepoint) forces sequential concurrency=1
+    let activeInTx = 0;
+    let maxConcurrentInTx = 0;
+    const txSql = createMockSql(async () => {
+      activeInTx += 1;
+      maxConcurrentInTx = Math.max(maxConcurrentInTx, activeInTx);
+      await new Promise((r) => setTimeout(r, 2));
+      activeInTx -= 1;
+      return [];
+    });
+    txSql.savepoint = async (fn) => fn(txSql);
+    await runTelemetryRetentionPruner(txSql, { maxBatchesPerTable: 1, concurrency: 3 });
+    assert.equal(maxConcurrentInTx, 1, 'retention pruner must force concurrency=1 inside a transaction');
+
     const pdmCall = okSql.calls.find((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql));
+    assert.match(pdmCall.sql, /candidate_pdm AS MATERIALIZED/i);
     assert.match(pdmCall.sql, /GROUP BY ws_adm\.workspace_id/i);
     const ksguCall = okSql.calls.find((c) => /DELETE FROM keyword_serp_guest_unresolved/i.test(c.sql));
     assert.equal(ksguCall.values.includes(14), true);

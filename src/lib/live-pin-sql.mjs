@@ -67,6 +67,42 @@ export function liveMasterPinPredicateSql(sql, alias = 'ump', opts = {}) {
 }
 
 /**
+ * Matches live pins OR archived/deleted 404 pins that still carry non-empty `visual_annotations`
+ * (used by Taxonomy & Displaced Vault annotation extraction).
+ */
+export function liveOrAnnotated404PinSql(sql, alias = 'ump') {
+  const a = assertSafeTableAlias(alias);
+  return makeRawSqlFragment(
+    sql,
+    `(${LIVE_MASTER_PIN_PREDICATE_SQL(a)} OR (${a}.pin_status IN ('archived_404', 'deleted_404') AND jsonb_typeof(${a}.visual_annotations) = 'array' AND jsonb_array_length(${a}.visual_annotations) > 0))`
+  );
+}
+
+/**
+ * Resolves canonical tombstone status (`archived_404` | `deleted_404` | `deleted_410`),
+ * preserving HTTP 410 / `deleted_410` monotonically over generic 404 markers.
+ */
+export function resolveCanonicalDeletedStatus(input = {}, { fallback = 'archived_404', prevStatus = null } = {}) {
+  const obj = parseMetadataObject(input) || {};
+  const meta = parseMetadataObject(obj.metadata) || {};
+  const extra = parseMetadataObject(obj.extra_meta) || {};
+  const patch = parseMetadataObject(obj.metadata_patch) || {};
+  const rawHttp = Number(obj.status ?? obj.http_status ?? obj.statusCode ?? meta.http_status ?? extra.http_status ?? 0);
+  const explicitCandidates = [
+    obj.pin_status, meta.pin_status, extra.pin_status, patch.pin_status,
+    obj.deleted_status, meta.deleted_status, extra.deleted_status, patch.deleted_status,
+    obj.status, meta.status, extra.status, patch.status
+  ].map((v) => String(v ?? '').trim().toLowerCase());
+  if (rawHttp === 410 || explicitCandidates.includes('deleted_410')) return 'deleted_410';
+  const prevNorm = String(prevStatus ?? '').trim().toLowerCase();
+  if (TOMBSTONED_STATUSES.has(prevNorm)) return prevNorm;
+  for (const cand of explicitCandidates) {
+    if (TOMBSTONED_STATUSES.has(cand)) return cand;
+  }
+  return TOMBSTONED_STATUSES.has(fallback) ? fallback : 'archived_404';
+}
+
+/**
  * Returns true if `pinOrMeta` (top-level, `.metadata`, `.extra_meta`, or `.ump_metadata`,
  * including JSON-stringified metadata) carries any canonical 404/410 tombstone marker.
  */

@@ -13,7 +13,7 @@ export function getNewbornClientHuntsJs() {
           const includeGuestOnly = Boolean(this.workspaceSettingsLoaded || this.guestOnlyOverrideTouched);
           return {
             ...(includeGuestOnly ? { guest_only_discovery: Boolean(this.guestOnlyDiscovery) } : {}),
-            enable_related_pins: Boolean(this.relatedAutoTriggerEnabled || this.huntPaths.related.enabled),
+            enable_related_pins: Boolean(this.huntPaths.related.enabled),
             paths: {
               search: { enabled: Boolean(this.huntPaths.search.enabled), target_pins: Number(this.huntPaths.search.target_pins || 500) },
               boards: {
@@ -53,7 +53,7 @@ export function getNewbornClientHuntsJs() {
 
         async runFocusedHunt(explicitSeed = null) {
           const rawSeed = String(explicitSeed != null ? explicitSeed : this.huntInput || '').trim();
-          const hasSurface = this.huntPaths.search.enabled || this.huntPaths.boards.enabled || this.huntPaths.idea_page.enabled || this.huntPaths.home_feed.enabled;
+          const hasSurface = this.huntPaths.search.enabled || this.huntPaths.boards.enabled || this.huntPaths.idea_page.enabled || this.huntPaths.related.enabled || this.huntPaths.home_feed.enabled;
           if (!hasSurface) {
             this.toast('Enable at least one discovery surface in the Surfaces bar.', 'warning');
             return;

@@ -6,7 +6,7 @@
  */
 
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
-import { buildSqlOrFrag } from './seed-ownership-sql.mjs';
+import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 
 function buildNewbornRunProvSql(t, wid, lowerKwExpr, kwIdExpr) {
   return t`EXISTS (
@@ -39,7 +39,7 @@ function buildNewbornRunProvSql(t, wid, lowerKwExpr, kwIdExpr) {
   )`;
 }
 
-export function buildFolderNewbornMatchPred(t, _raw, { wid, folderIdRef }) {
+function buildFolderNewbornMatchPred(t, _raw, { wid, folderIdRef }) {
   const lowerKw = t`LOWER(tk.keyword)`;
   const provSql = buildNewbornRunProvSql(t, wid, lowerKw, t`kfi.keyword_id`);
   return t`(
@@ -155,7 +155,7 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
         LEFT JOIN tracked_keywords tk_nb ON tk_nb.id = COALESCE(wnp.source_keyword_id, ${kwByQuerySql(raw('wnp.seed_query'), raw('kf.id'))})
         WHERE wnp.workspace_id = ${cleanWid}
           AND wnp.pin_id = ${cleanPinId}
-          AND COALESCE(wnp.stage, '') <> 'discarded'
+          AND wnp.stage <> 'discarded'
           AND ${buildNotDismissedInline(t, cleanWid, raw('kf.id'), pinRef)}
 
         UNION ALL
@@ -238,7 +238,7 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
               SELECT 1 FROM keyword_folder_items kfi_rn WHERE kfi_rn.workspace_id = ${cleanWid} AND kfi_rn.folder_id = kf_n.id AND kfi_rn.keyword_id = wnp_r.source_keyword_id
             )))
           WHERE wnp_r.workspace_id = ${cleanWid}
-            AND COALESCE(wnp_r.stage, '') <> 'discarded'
+            AND wnp_r.stage <> 'discarded'
             AND ${buildNotDismissedInline(t, cleanWid, raw('kf_n.id'), raw('wnp_r.pin_id'))}
         ) camp_seed ON camp_seed.seed_pin_id = cgn.seed_pin_id
         JOIN keyword_folders kf ON kf.id = camp_seed.folder_id AND kf.workspace_id = ${cleanWid}

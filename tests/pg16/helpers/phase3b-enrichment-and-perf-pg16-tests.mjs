@@ -30,7 +30,7 @@ import {
   queryDomainsWithDossierSet,
   queryAllowedDomainsInWorkspace
 } from '../../../src/modules/domains/enrichment-scope-sql.mjs';
-import { sqlFrag, execComposedSql } from '../../../src/modules/domains/rollup-workspace-scope.mjs';
+import { sqlFrag, execComposedSql } from '../../../src/lib/sql-fragments.mjs';
 import { probeDomainsDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
 import { parseDomainEnrichArgs, runDomainEnrichPlan } from '../../../scripts/domain-enrich.mjs';
 import { runDomainAdsEnrich } from '../../../scripts/lib/domain-enrich-runners.mjs';
@@ -339,7 +339,7 @@ export async function runPhase3bEnrichmentAndPerfPg16Tests(sql) {
     const capAllowed = [];
     const allowedSet = await queryAllowedDomainsInWorkspace(createExplainRecorder(sql, capAllowed), sample8, wsPerf1.id);
     assert.equal(allowedSet.size, 8);
-    const allowedStmt = capAllowed.find((c) => /domain_intelligence_rollup/i.test(c.strings.join(' ')));
+    const allowedStmt = capAllowed.find((c) => /SELECT domain FROM eligible_domains|domain_intelligence_rollup/i.test(c.strings.join(' ')));
     const allowedExp = await runWarmedCapturedExplain(sql, allowedStmt, { warmup: 1, samples: 5 });
     assertExplainPerfLock(allowedExp, {
       label: 'Phase3B.allowedDomainsIndexOnly',
@@ -378,7 +378,7 @@ export async function runPhase3bEnrichmentAndPerfPg16Tests(sql) {
     const capDossier = [];
     const dossierSet = await queryDomainsWithDossierSet(createExplainRecorder(sql, capDossier), wsPerf1.id, sample8);
     assert.equal(dossierSet.size, 8);
-    const dossierStmt = capDossier.find((c) => /rollup_and_direct/i.test(c.strings.join(' ')));
+    const dossierStmt = capDossier.find((c) => /SELECT domain FROM eligible_domains|rollup_and_direct/i.test(c.strings.join(' ')));
     const dossierExp = await runWarmedCapturedExplain(sql, dossierStmt, { warmup: 1, samples: 5 });
     assertExplainPerfLock(dossierExp, {
       label: 'Phase3B.queryDomainsWithDossierSet',

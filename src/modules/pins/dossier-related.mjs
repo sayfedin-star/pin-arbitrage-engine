@@ -81,9 +81,106 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
   const cleanSearch = String(search || '').trim().slice(0, 120);
   const likePattern = cleanSearch ? `%${cleanSearch}%` : null;
   const orderBySql = buildRelatedOrderBySql(sql, cleanSort, cleanDir);
+  const sortNeedsVelocity = cleanSort === 'velocity';
   const emptyPayload = { ...buildEmptyRelatedPinsContext(cleanPinId), sort: cleanSort, dir: cleanDir };
 
   if (!sql || typeof sql !== 'function' || !cleanPinId) return emptyPayload;
+
+  const anchorCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: sortNeedsVelocity ? 'filtered_pin_ids' : 'paged_pin_ids',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'ws_rel_anchors',
+    includeCrawledGraphSeeds: true,
+    includeCampaignFullSweepCreators: true,
+    pinIdsAlreadyDistinct: true,
+    smallTargetSet: !sortNeedsVelocity
+  });
+  const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: sortNeedsVelocity ? 'fo.candidate_pin_id' : 'cgn.candidate_pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'pa.anchor_date',
+    lateralAlias: 'ws_vel',
+    knownLive: true,
+    mode: 'saves_only'
+  });
+  const pagedCtesSql = sortNeedsVelocity
+    ? sql`
+      filtered_pin_ids AS (
+        SELECT DISTINCT candidate_pin_id AS pin_id FROM filtered_outgoing
+      ),
+      ${anchorCteSql},
+      vel_filtered AS (
+        SELECT
+          fo.*,
+          (COALESCE(ws_vel.has_multi_day_saves, FALSE) AND ws_vel.daily_save_velocity IS NOT NULL) AS has_ws_vel,
+          ws_vel.daily_save_velocity,
+          COALESCE(ws_vel.is_day1_blocked, FALSE) AS is_day1_blocked,
+          CASE WHEN COALESCE(ws_vel.has_multi_day_saves, FALSE) AND ws_vel.daily_save_velocity IS NOT NULL THEN ws_vel.daily_save_velocity ELSE NULL END AS sort_velocity
+        FROM filtered_outgoing fo
+        LEFT JOIN universal_master_pins ump ON ump.pin_id = fo.candidate_pin_id
+        LEFT JOIN ws_rel_anchors pa ON pa.pin_id = fo.candidate_pin_id
+        ${velLateralSql}
+      ),
+      paged_outgoing AS (
+        SELECT vf.*, ROW_NUMBER() OVER (ORDER BY ${orderBySql})::int AS sort_ord
+        FROM vel_filtered vf
+        ORDER BY ${orderBySql}
+        LIMIT ${clampedLimit} OFFSET ${clampedOffset}
+      )`
+    : sql`
+      paged_outgoing AS MATERIALIZED (
+        SELECT fo.*, ROW_NUMBER() OVER (ORDER BY ${orderBySql})::int AS sort_ord
+        FROM filtered_outgoing fo
+        ORDER BY ${orderBySql}
+        LIMIT ${clampedLimit} OFFSET ${clampedOffset}
+      ),
+      paged_pin_ids AS (
+        SELECT DISTINCT candidate_pin_id AS pin_id FROM paged_outgoing
+      ),
+      ${anchorCteSql}`;
+  const pageVelColsSql = sortNeedsVelocity
+    ? sql`cgn.has_ws_vel, cgn.daily_save_velocity, cgn.is_day1_blocked`
+    : sql`(COALESCE(ws_vel.has_multi_day_saves, FALSE) AND ws_vel.daily_save_velocity IS NOT NULL) AS has_ws_vel, ws_vel.daily_save_velocity, COALESCE(ws_vel.is_day1_blocked, FALSE) AS is_day1_blocked`;
+  const pageVelJoinSql = sortNeedsVelocity
+    ? sql``
+    : sql`LEFT JOIN ws_rel_anchors pa ON pa.pin_id = cgn.candidate_pin_id
+        ${velLateralSql}`;
+  const pagingAndVelocityCtesSql = sql`
+      ${pagedCtesSql},
+      outgoing_nodes AS (
+        SELECT
+          cgn.sort_ord, cgn.seed_pin_id, cgn.candidate_pin_id, cgn.title, cgn.image_url, cgn.dominant_color,
+          cgn.aspect_ratio, cgn.save_count, cgn.repin_count, cgn.save_rate,
+          ${pageVelColsSql},
+          cgn.domain, cgn.destination_url, cgn.is_linkless, cgn.is_product, cgn.is_video,
+          cgn.creation_method, cgn.creator_username, cgn.creator_name, cgn.ocr_text,
+          cgn.pin_created_at, cgn.age_days, cgn.extracted_at,
+          (wnp.pin_id IS NOT NULL) AS in_newborn_inbox, wnp.stage AS newborn_stage,
+          (ump.pin_id IS NOT NULL AND (${workspaceOwnsVisiblePinSql(sql, wid, 'ump')})) AS has_dossier,
+          (ww_cand.id IS NOT NULL) AS is_watchlisted, cgn.is_tracked,
+          COALESCE(tc_agg.tracked_campaigns, '[]'::jsonb) AS tracked_campaigns
+        FROM paged_outgoing cgn
+        LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
+        ${pageVelJoinSql}
+        LEFT JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = cgn.candidate_pin_id
+        LEFT JOIN workspace_watchlist ww_cand ON ww_cand.workspace_id = ${wid} AND ww_cand.entity_type = 'pin' AND ww_cand.entity_key = cgn.candidate_pin_id
+        LEFT JOIN LATERAL (
+          SELECT COALESCE(
+            jsonb_agg(jsonb_build_object('folder_id', kf_tc.id, 'name', kf_tc.name) ORDER BY kf_tc.id ASC),
+            '[]'::jsonb
+          ) AS tracked_campaigns
+          FROM (
+            SELECT DISTINCT kf.id, kf.name
+            FROM campaign_tracked_pins ctp_tc
+            JOIN keyword_folders kf ON kf.id = ctp_tc.folder_id AND kf.workspace_id = ${wid}
+            WHERE ctp_tc.workspace_id = ${wid} AND ctp_tc.pin_id = cgn.candidate_pin_id AND ctp_tc.is_active = TRUE
+          ) kf_tc
+        ) tc_agg ON TRUE
+      )`;
+  const topVelExprSql = sortNeedsVelocity
+    ? sql`(SELECT MAX(sort_velocity)::numeric FROM vel_filtered)`
+    : sql`(SELECT MAX(daily_save_velocity)::numeric FROM outgoing_nodes WHERE has_ws_vel)`;
 
   let rows;
   try {
@@ -134,7 +231,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           (ARRAY_AGG(status ORDER BY status_pri ASC, created_at DESC))[1] AS seed_status
         FROM ws_seeds
       ),
-      base_candidates AS MATERIALIZED (
+      base_outgoing AS MATERIALIZED (
         SELECT
           cgn.seed_pin_id, cgn.candidate_pin_id,
           COALESCE(NULLIF(BTRIM(ump.title), ''), NULLIF(BTRIM(cgn.title), '')) AS title,
@@ -159,7 +256,6 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
             ELSE cgn.age_days
           END AS age_days,
           cgn.extracted_at,
-          (ump.pin_id IS NOT NULL AND (${workspaceOwnsVisiblePinSql(sql, wid, 'ump')})) AS has_dossier,
           (
             EXISTS (SELECT 1 FROM workspace_watchlist ww_t WHERE ww_t.workspace_id = ${wid} AND ww_t.entity_type = 'pin' AND ww_t.entity_key = cgn.candidate_pin_id)
             OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_t WHERE ctp_t.workspace_id = ${wid} AND ctp_t.pin_id = cgn.candidate_pin_id AND ctp_t.is_active = TRUE)
@@ -170,38 +266,6 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
         WHERE ${liveMasterPinPredicateSql(sql, 'ump')}
       ),
-      base_pin_ids AS (
-        SELECT candidate_pin_id AS pin_id FROM base_candidates
-      ),
-      ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-        wid,
-        pinIdsCteName: 'base_pin_ids',
-        pinIdColumn: 'pin_id',
-        anchorCteName: 'ws_rel_anchors',
-        includeCrawledGraphSeeds: true,
-        includeCampaignFullSweepCreators: true
-      })},
-      base_outgoing AS MATERIALIZED (
-        SELECT
-          bc.*,
-          (COALESCE(ws_vel.has_multi_day_saves, FALSE) AND ws_vel.daily_save_velocity IS NOT NULL) AS has_ws_vel,
-          ws_vel.daily_save_velocity,
-          COALESCE(ws_vel.is_day1_blocked, FALSE) AS is_day1_blocked,
-          CASE
-            WHEN COALESCE(ws_vel.has_multi_day_saves, FALSE) AND ws_vel.daily_save_velocity IS NOT NULL
-              THEN ws_vel.daily_save_velocity
-            ELSE NULL
-          END AS sort_velocity
-        FROM base_candidates bc
-        LEFT JOIN universal_master_pins ump_v ON ump_v.pin_id = bc.candidate_pin_id
-        LEFT JOIN ws_rel_anchors pa ON pa.pin_id = bc.candidate_pin_id
-        ${buildWorkspaceDailyVelocityLateralSql(sql, {
-          pinIdExpr: 'bc.candidate_pin_id',
-          umpAlias: 'ump_v',
-          anchorDateCol: 'pa.anchor_date',
-          lateralAlias: 'ws_vel'
-        })}
-      ),
       outgoing_stats AS (
         SELECT
           COUNT(*)::int AS total_count,
@@ -210,8 +274,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           COUNT(*) FILTER (WHERE is_linkless OR (COALESCE(destination_url, '') = '' AND COALESCE(domain, '') = ''))::int AS linkless_count,
           COUNT(DISTINCT LOWER(NULLIF(BTRIM(domain), ''))) FILTER (WHERE NOT is_linkless)::int AS unique_domains_count,
           COUNT(*) FILTER (WHERE is_tracked)::int AS tracked_count,
-          COALESCE(MAX(save_count), 0)::bigint AS top_saves,
-          MAX(sort_velocity)::numeric AS top_velocity
+          COALESCE(MAX(save_count), 0)::bigint AS top_saves
         FROM base_outgoing
       ),
       filtered_outgoing AS (
@@ -232,39 +295,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
             OR COALESCE(creator_username, '') ILIKE ${likePattern}
             OR candidate_pin_id ILIKE ${likePattern})
       ),
-      paged_outgoing AS (
-        SELECT fo.*, ROW_NUMBER() OVER (ORDER BY ${orderBySql})::int AS sort_ord
-        FROM filtered_outgoing fo
-        ORDER BY ${orderBySql}
-        LIMIT ${clampedLimit} OFFSET ${clampedOffset}
-      ),
-      outgoing_nodes AS (
-        SELECT
-          cgn.sort_ord, cgn.seed_pin_id, cgn.candidate_pin_id, cgn.title, cgn.image_url, cgn.dominant_color,
-          cgn.aspect_ratio, cgn.save_count, cgn.repin_count, cgn.save_rate,
-          cgn.has_ws_vel, cgn.daily_save_velocity, cgn.is_day1_blocked,
-          cgn.domain, cgn.destination_url, cgn.is_linkless, cgn.is_product, cgn.is_video,
-          cgn.creation_method, cgn.creator_username, cgn.creator_name, cgn.ocr_text,
-          cgn.pin_created_at, cgn.age_days, cgn.extracted_at,
-          (wnp.pin_id IS NOT NULL) AS in_newborn_inbox, wnp.stage AS newborn_stage,
-          cgn.has_dossier, (ww_cand.id IS NOT NULL) AS is_watchlisted, cgn.is_tracked,
-          COALESCE(tc_agg.tracked_campaigns, '[]'::jsonb) AS tracked_campaigns
-        FROM paged_outgoing cgn
-        LEFT JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = cgn.candidate_pin_id
-        LEFT JOIN workspace_watchlist ww_cand ON ww_cand.workspace_id = ${wid} AND ww_cand.entity_type = 'pin' AND ww_cand.entity_key = cgn.candidate_pin_id
-        LEFT JOIN LATERAL (
-          SELECT COALESCE(
-            jsonb_agg(jsonb_build_object('folder_id', kf_tc.id, 'name', kf_tc.name) ORDER BY kf_tc.id ASC),
-            '[]'::jsonb
-          ) AS tracked_campaigns
-          FROM (
-            SELECT DISTINCT kf.id, kf.name
-            FROM campaign_tracked_pins ctp_tc
-            JOIN keyword_folders kf ON kf.id = ctp_tc.folder_id AND kf.workspace_id = ${wid}
-            WHERE ctp_tc.workspace_id = ${wid} AND ctp_tc.pin_id = cgn.candidate_pin_id AND ctp_tc.is_active = TRUE
-          ) kf_tc
-        ) tc_agg ON TRUE
-      ),
+      ${pagingAndVelocityCtesSql},
       reverse_nodes AS (
         SELECT DISTINCT ON (cgn_r.seed_pin_id)
           cgn_r.seed_pin_id, cgn_r.candidate_pin_id,
@@ -314,7 +345,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         (SELECT unique_domains_count FROM outgoing_stats LIMIT 1) AS unique_domains_count,
         (SELECT tracked_count FROM outgoing_stats LIMIT 1) AS tracked_count,
         (SELECT top_saves FROM outgoing_stats LIMIT 1) AS top_saves,
-        (SELECT top_velocity FROM outgoing_stats LIMIT 1) AS top_velocity,
+        ${topVelExprSql} AS top_velocity,
         COALESCE((SELECT jsonb_agg(to_jsonb(on_row) ORDER BY on_row.sort_ord ASC) FROM outgoing_nodes on_row), '[]'::jsonb) AS nodes_json,
         COALESCE((SELECT jsonb_agg(to_jsonb(rn_row) ORDER BY rn_row.extracted_at DESC NULLS LAST, rn_row.seed_pin_id ASC) FROM reverse_nodes rn_row), '[]'::jsonb) AS reverse_edges_json,
         (SELECT to_jsonb(cf) FROM candidate_fallback cf LIMIT 1) AS candidate_fallback_json

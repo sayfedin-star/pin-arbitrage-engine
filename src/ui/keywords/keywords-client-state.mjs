@@ -75,8 +75,7 @@ export function getKeywordsClientStateMembers() {
           default_country: 'US',
           pin_graph_rules: {
             min_repins: 1500,
-            max_pages: 20,
-            auto_trigger_enabled: false
+            max_pages: 20
           }
         },
 

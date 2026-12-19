@@ -226,8 +226,13 @@ export async function runMigrationCliAndBaselineTests() {
   assert.ok(text.includes('keyword_serp_daily_history'), '001_clean_schema.sql must define keyword_serp_daily_history');
   assert.ok(text.includes('keyword_popular_pins_history'), '001_clean_schema.sql must define keyword_popular_pins_history');
   assert.ok(text.includes('campaign_dismissed_pins'), '001_clean_schema.sql must define campaign_dismissed_pins');
-  assert.ok(text.includes('idx_ww_ws_active_type'), '001_clean_schema.sql must define idx_ww_ws_active_type');
   assert.ok(text.includes('idx_ww_entity_type_key'), '001_clean_schema.sql must define idx_ww_entity_type_key');
+  assert.ok(text.includes('idx_cp_trgm_display_name'), '001_clean_schema.sql must define idx_cp_trgm_display_name');
+  assert.ok(text.includes('idx_cp_verified_website_domain'), '001_clean_schema.sql must define idx_cp_verified_website_domain');
+  assert.ok(text.includes('idx_wnp_ws_unfoldered'), '001_clean_schema.sql must define idx_wnp_ws_unfoldered');
+  assert.ok(text.includes('idx_cb_board_id'), '001_clean_schema.sql must define idx_cb_board_id');
+  assert.ok(text.includes('trg_ump_sync_clean_domain_ins') && text.includes('trg_ump_sync_clean_domain_upd'), '001_clean_schema.sql must define split clean_domain triggers');
+  assert.equal(text.includes('newborn_cadence_override_days'), false, '001_clean_schema.sql must drop write-dead newborn_cadence_override_days');
   assert.ok(text.includes('idx_ump_visual_annotations_tags_gin'), '001_clean_schema.sql must define idx_ump_visual_annotations_tags_gin');
   assert.ok(text.includes('idx_ump_search_trgm'), '001_clean_schema.sql must define idx_ump_search_trgm');
   assert.ok(text.includes('idx_kspp_sig_unlinked'), '001_clean_schema.sql must define idx_kspp_sig_unlinked');
@@ -247,7 +252,7 @@ export async function runMigrationCliAndBaselineTests() {
   assert.equal(text.includes('age_days NUMERIC DEFAULT 180'), false, 'candidate_graph_nodes.age_days must not default to 180');
   assert.ok(text.includes('age_days NUMERIC,'), '001_clean_schema.sql must define nullable candidate_graph_nodes.age_days');
   assert.ok(text.includes('chk_ww_entity_key_norm'), '001_clean_schema.sql must enforce normalized workspace_watchlist.entity_key');
-  for (const droppedIdx of ['idx_kspp_ws_sig', 'idx_ww_entity_lookup', 'idx_ww_creator_sweep_due', 'idx_ww_pin_related_due']) {
+  for (const droppedIdx of ['idx_kspp_ws_sig', 'idx_ww_entity_lookup', 'idx_ww_creator_sweep_due', 'idx_ww_pin_related_due', 'idx_ww_ws_active_type', 'idx_wctp_ws_comp_active']) {
     assert.equal(text.includes(droppedIdx), false, `001_clean_schema.sql must NOT retain dropped redundant index '${droppedIdx}'`);
   }
   for (const retiredObj of [

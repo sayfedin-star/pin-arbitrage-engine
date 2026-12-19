@@ -38,7 +38,7 @@ function toNullableFiniteNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, status = null, verifiedFolder = null } = {}) {
+export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, status = null, limit = null, offset = 0, verifiedFolder = null } = {}) {
   await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -47,6 +47,10 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
   const cleanStatus = mappedStatus && VALID_PIN_GRAPH_SEED_STATUSES.includes(mappedStatus)
     ? mappedStatus
     : null;
+  const clampedLimit = limit !== null && limit !== undefined
+    ? Math.max(1, Math.min(500, Math.trunc(Number(limit)) || 50))
+    : 500;
+  const clampedOffset = Math.max(0, Math.trunc(Number(offset) || 0));
 
   const unifiedSeedsCteSql = buildCampaignUnifiedSeedsCteSql(sql, wid, {
     foldersCteName: 'scoped_folders',
@@ -57,13 +61,16 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
     pinIdsCteName: 'seed_rows',
     pinIdColumn: 'seed_pin_id',
     anchorCteName: 'seed_pin_anchors',
-    includeCrawledGraphSeeds: true
+    includeCrawledGraphSeeds: true,
+    pinIdsAlreadyDistinct: true,
+    smallTargetSet: true
   });
   const velocityLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
     pinIdExpr: 's.seed_pin_id',
     umpAlias: 'ump',
     anchorDateCol: 'sa.anchor_date',
-    lateralAlias: 'ws_vel'
+    lateralAlias: 'ws_vel',
+    mode: 'saves_only'
   });
 
   const rows = await sql`
@@ -71,7 +78,7 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
       SELECT ${fid}::int AS id
     ),
     ${unifiedSeedsCteSql},
-    seed_rows AS (
+    seed_rows AS MATERIALIZED (
       SELECT
         u.folder_id,
         ${wid}::int AS workspace_id,
@@ -84,6 +91,8 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
         u.created_at
       FROM unified_seeds u
       WHERE (${cleanStatus}::text IS NULL OR u.status = ${cleanStatus})
+      ORDER BY u.is_manual DESC, u.last_crawled_at DESC NULLS LAST, u.created_at DESC NULLS LAST, u.seed_pin_id ASC
+      LIMIT ${clampedLimit} OFFSET ${clampedOffset}
     ),
     ${anchorCteSql}
     SELECT

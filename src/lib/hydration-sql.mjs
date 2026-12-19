@@ -7,8 +7,10 @@
  * write paths (`allowNullPrev: false`).
  */
 
-export const DAILY_VELOCITY_CAP = 25000;
-export const PINTEREST_CEILING_VALUE = 10000001;
+export const PINTEREST_SAVE_CEILING_CAP = 25000;
+export const PINTEREST_METRIC_CEILING = 10000001;
+export const DAILY_VELOCITY_CAP = PINTEREST_SAVE_CEILING_CAP;
+export const PINTEREST_CEILING_VALUE = PINTEREST_METRIC_CEILING;
 
 function buildAgeRefTsSql(curDate) {
   return curDate ? `COALESCE((${curDate})::timestamp AT TIME ZONE 'UTC', NOW())` : 'NOW()';

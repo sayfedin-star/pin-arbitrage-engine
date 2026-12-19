@@ -22,7 +22,7 @@ import { fetchAdsTxt } from '../../src/modules/domains/ad-network-http.mjs';
 import { fetchAndCacheDomainAdNetwork } from '../../src/modules/domains/ad-network-fetcher.mjs';
 import { enrichMissingAdNetworksBatch, getDatabaseMonetizationStats } from '../../src/modules/domains/ad-network-service.mjs';
 import { DOMAIN_RETRY_COOLDOWN_MINUTES, DOMAIN_RETRY_COOLDOWN_MS, buildWhoisDueWhereFrag, buildAdsDueWhereFrag, queryDomainsWithDossierSet, queryAllowedDomainsInWorkspace, domainFactsEligibleCteSql } from '../../src/modules/domains/enrichment-scope-sql.mjs';
-import { execComposedSql } from '../../src/modules/domains/rollup-workspace-scope.mjs';
+import { execComposedSql } from '../../src/lib/sql-fragments.mjs';
 import { probeDomainsDue } from '../../src/modules/fanout/fanout-due-probes.mjs';
 import { _resetManualEnrichCooldownForTest } from '../../src/routes/domains-enrichment-routes.mjs';
 import { parseDomainEnrichArgs, runDomainEnrichPlan } from '../../scripts/domain-enrich.mjs';
@@ -347,9 +347,12 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
 
   // 2. Manual single-domain route anti-abuse protection (immediate first 3, 4th burst -> 429) + pin-authorized Sacred Non-Overwrite SQL
   _resetManualEnrichCooldownForTest();
-  const routeSql = createMockSql((q) => {
+  const routeSql = createMockSql((q, vals = []) => {
     if (q.includes('FROM workspaces w')) return WORKSPACES;
     if (/\bAS allowed\b/i.test(q)) return [{ allowed: true }];
+    if (/FROM eligible_domains/i.test(q)) {
+      return (vals.find((v) => Array.isArray(v)) || []).map((domain) => ({ domain }));
+    }
     if (/FROM universal_master_pins WHERE pin_id =/i.test(q)) return [{ clean_domain: 'repin-auth.com', domain: 'repin-auth.com' }];
     if (/\bAS owned\b/i.test(q)) return [{ owned: true, anchor_ts: '2025-01-01T00:00:00Z' }];
     if (!/INSERT INTO domain_facts/i.test(q) && /FROM domain_facts/i.test(q)) {
@@ -442,7 +445,7 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
       return { domain: dom, current_ad_network: 'mediavine', cached: true };
     }
   });
-  assert.deepEqual(runnerCalls, [{ dom: 'ws2-only.com', opts: { forceRefresh: false, throwOnDbError: true, workspaceId: 2 } }]);
+  assert.deepEqual(runnerCalls, [{ dom: 'ws2-only.com', opts: { forceRefresh: false, throwOnDbError: true, workspaceId: 2, preverifiedEligible: true } }]);
   assert.match(runnerSql.calls.find((c) => /SELECT sed\.domain/i.test(c.sql)).sql, /INTERVAL '24 hours'/i);
 
   // 4. Pillar 3B-5 Index-Only (workspace_id, domain) queries (zero LOWER/TRIM on rollup.domain)
@@ -463,5 +466,5 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
   }
   const dossierCall = idxSql.calls.find((c) => /WITH candidates AS MATERIALIZED/i.test(c.sql));
   assert.ok(dossierCall, 'queryDomainsWithDossierSet must use rollup_and_direct + unrolled fallback');
-  assert.match(dossierCall.sql, /rollup_and_direct AS MATERIALIZED[\s\S]*(?:FROM|JOIN) domain_intelligence_rollup r[\s\S]*unrolled AS MATERIALIZED/i);
+  assert.match(dossierCall.sql, /rollup_and_direct AS MATERIALIZED[\s\S]*(?:FROM|JOIN) domain_intelligence_rollup (?:r|dir)[\s\S]*unrolled AS MATERIALIZED/i);
 }

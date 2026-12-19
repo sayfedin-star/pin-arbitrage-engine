@@ -126,7 +126,6 @@ export function getNewbornClientLifecycleJs() {
               this.workspaceSettings = ws;
               this.workspaceSettingsLoaded = true;
               if (!this.guestOnlyOverrideTouched) this.guestOnlyDiscovery = Boolean(ws.guest_only_discovery);
-              this.relatedAutoTriggerEnabled = Boolean(ws.pin_graph_rules?.auto_trigger_enabled);
               const rawTopN = Number(ws.default_serp_top_n ?? 25);
               this.basketCampaignForm.serpTopN = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : 25;
               if (ws.default_capsule_mode === 'raw_capsule' || ws.default_capsule_mode === 'smart_compound') {
@@ -137,14 +136,14 @@ export function getNewbornClientLifecycleJs() {
                 search: { enabled: et.search?.enabled !== false, target_pins: Number(et.search?.target_pins ?? 500) },
                 boards: { enabled: et.boards?.enabled !== false, max_boards_per_keyword: Number(et.boards?.max_boards_per_keyword ?? 5), target_pins_per_board: Number(et.boards?.target_pins_per_board ?? 100) },
                 idea_page: { enabled: et.idea_page?.enabled !== false, target_pins: Number(et.idea_page?.target_pins ?? 250) },
-                related: { enabled: Boolean(ws.pin_graph_rules?.auto_trigger_enabled), target_pins: Number(et.related_pins?.target_pins ?? 300) },
+                related: { enabled: false, target_pins: Number(et.related_pins?.target_pins ?? 300) },
                 home_feed: { enabled: Boolean(et.home_feed?.enabled), target_pins: Number(et.home_feed?.target_pins ?? 250) }
               };
               this.basketCampaignForm.surfaces = {
                 search: et.search?.enabled !== false,
                 idea_page: et.idea_page?.enabled !== false,
                 boards: et.boards?.enabled !== false,
-                related_pins: Boolean(ws.pin_graph_rules?.auto_trigger_enabled),
+                related_pins: false,
                 home_feed: Boolean(et.home_feed?.enabled)
               };
             }
@@ -156,7 +155,7 @@ export function getNewbornClientLifecycleJs() {
           const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
             ? window.PAE.getBootstrapSlice('workspace_settings')
             : null;
-          if (boot && typeof boot === 'object') {
+          if (boot && typeof boot === 'object' && boot.settings?.pin_graph_rules && boot.settings?.extraction_targets) {
             applySettingsPayload(boot);
             return;
           }
@@ -213,25 +212,6 @@ export function getNewbornClientLifecycleJs() {
             }
           } finally {
             this.isSavingPinTargets = false;
-          }
-        },
-
-        async toggleRelatedAutoTrigger(checked) {
-          const nextVal = Boolean(checked);
-          const prevVal = this.relatedAutoTriggerEnabled;
-          this.relatedAutoTriggerEnabled = nextVal;
-          this.isTogglingRelatedAutoTrigger = true;
-          try {
-            const currentRules = (this.workspaceSettings && this.workspaceSettings.pin_graph_rules) || {};
-            await this.saveSettings({ pin_graph_rules: { ...currentRules, auto_trigger_enabled: nextVal } });
-            this.toast('Related Auto-Trigger ' + (nextVal ? 'enabled' : 'disabled'), 'success');
-          } catch (err) {
-            this.relatedAutoTriggerEnabled = prevVal;
-            if (!(err?.name === 'AbortError' || err?.aborted)) {
-              this.toast('Could not update Related Auto-Trigger: ' + err.message, 'error');
-            }
-          } finally {
-            this.isTogglingRelatedAutoTrigger = false;
           }
         },
 

@@ -6,6 +6,7 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { sleep } from '../../src/core/pinterest/index.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import { parseTargetBoardsTokens } from '../../src/domain/board-matcher.mjs';
 import { syncCompetitorProfile } from '../../src/modules/creators/competitors-crud.mjs';
@@ -150,6 +151,45 @@ export async function resolveAllBatchAccountIds(dbSql, cfg, fallbackIds = []) {
   return Array.isArray(fallbackIds) ? fallbackIds : [];
 }
 
+async function waitForSiblingBoardsSyncBarrier(dbSql, {
+  allBatchAccounts = [],
+  ownAccountIds = new Set(),
+  barrierStartMs = Date.now(),
+  signal = null,
+  pollMs = 500,
+  timeoutMs = 30_000,
+  sleepFn = sleep
+} = {}) {
+  const siblingIds = allBatchAccounts
+    .map((a) => Number(a?.id))
+    .filter((id) => Number.isInteger(id) && id > 0 && !ownAccountIds.has(id));
+  if (siblingIds.length === 0 || signal?.aborted || typeof dbSql !== 'function') return;
+
+  const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 30_000);
+  const safePollMs = Math.max(10, Math.min(2000, Number(pollMs) || 500));
+  const freshCutoffMs = barrierStartMs - 120_000;
+
+  while (!signal?.aborted) {
+    const rows = await dbSql`
+      SELECT id, boards_last_synced_at, profile_status, deleted_at
+      FROM competitor_profiles
+      WHERE id = ANY(${siblingIds}::int[]);
+    `;
+    if (!Array.isArray(rows) || rows.length === 0) return;
+
+    const allReady = rows.every((r) => {
+      if (!r) return true;
+      const st = String(r.profile_status || '').trim().toLowerCase();
+      if (r.deleted_at != null || st === 'removed_404' || st === 'personal') return true;
+      if (!r.boards_last_synced_at) return false;
+      const ts = new Date(r.boards_last_synced_at).getTime();
+      return Number.isFinite(ts) && ts >= freshCutoffMs;
+    });
+    if (allReady || Date.now() >= deadline) return;
+    await sleepFn(Math.min(safePollMs, Math.max(10, deadline - Date.now())));
+  }
+}
+
 export async function runMultiAccountBatchWorker(
   dbSql,
   myAccounts = [],
@@ -162,7 +202,8 @@ export async function runMultiAccountBatchWorker(
     syncCompetitorBoardsFn = syncCompetitorBoards,
     syncCompetitorPinsFn = syncCompetitorPins,
     syncCompetitorBoardPinsFn = syncCompetitorBoardPins,
-    stampWatchlistCreatorSweepFn = stampWatchlistCreatorSweep
+    stampWatchlistCreatorSweepFn = stampWatchlistCreatorSweep,
+    sleepFn = sleep
   } = {}
 ) {
   const accounts = Array.isArray(myAccounts) ? myAccounts.filter((a) => a && Number(a.id) > 0) : [];
@@ -197,6 +238,8 @@ export async function runMultiAccountBatchWorker(
 
   const shouldCrawlBoards = crawlMode === 'sharded_boards' || hasTargetBoards || crawlMode !== 'refresh';
   const shardBoardsAcrossWorkers = workerTotal > 1 && allBatchAccounts.length < workerTotal;
+  const barrierStartMs = Date.now();
+  const ownAccountIds = new Set(accounts.map((a) => Number(a.id)).filter((id) => Number.isInteger(id) && id > 0));
   let accountsProcessed = 0, boardsCrawled = 0, stampedCount = 0;
   const errors = [];
   for (const acc of accounts) {
@@ -274,11 +317,22 @@ export async function runMultiAccountBatchWorker(
   }
 
   if (!signal?.aborted && shouldCrawlBoards && shardBoardsAcrossWorkers) {
-    boardsCrawled += await crawlShardedBatchBoardsPass({
-      dbSql, allBatchAccounts, personalBoardsOnly, hasTargetBoards, targetBoardTokens,
-      maxBoards: syncBounds.maxBoards, workerIndex, workerTotal, targetPages,
-      workspaceIdInput, signal, env, syncCompetitorBoardPinsFn, errors
+    await waitForSiblingBoardsSyncBarrier(dbSql, {
+      allBatchAccounts,
+      ownAccountIds,
+      barrierStartMs,
+      signal,
+      pollMs: cfg?.boardsBarrierPollMs ?? 500,
+      timeoutMs: cfg?.boardsBarrierTimeoutMs ?? 30_000,
+      sleepFn
     });
+    if (!signal?.aborted) {
+      boardsCrawled += await crawlShardedBatchBoardsPass({
+        dbSql, allBatchAccounts, personalBoardsOnly, hasTargetBoards, targetBoardTokens,
+        maxBoards: syncBounds.maxBoards, workerIndex, workerTotal, targetPages,
+        workspaceIdInput, signal, env, syncCompetitorBoardPinsFn, errors
+      });
+    }
   }
 
   let phase2RefreshedCount = 0;

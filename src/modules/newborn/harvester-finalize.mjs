@@ -49,17 +49,7 @@ export async function finalizeHarvestPipeline(ctx) {
   let netNewPinsCount = 0;
   let creatorTrackedEnrolledCount = 0;
   const mergedGraphRules = mergeCampaignPinGraphRules(wsSettings?.pin_graph_rules || {}, folderPinGraphRules);
-  // [F-48] Related Pins is strictly manual-only; general Newborn runs never auto-seed cluster_seeds.
-  const relatedPinsAutoSeed = {
-    triggered: false,
-    qualified_count: 0,
-    seeded_count: 0,
-    reused_seeds_count: 0,
-    linked_reused_pins_count: 0,
-    related_pins_status: buildRelatedPinsStatus(mergedGraphRules, {
-      enabledOverride: false
-    })
-  };
+  const relatedPinsStatus = buildRelatedPinsStatus(mergedGraphRules, { enabledOverride: false });
 
   if (sql && typeof sql === 'function' && persistedCandidates.length > 0) {
     const upRes = await upsertStagedCandidatesBatch(sql, persistedCandidates, {
@@ -139,7 +129,7 @@ export async function finalizeHarvestPipeline(ctx) {
     stop_reason: resolvedStopReason,
     salvaged_pins_count: salvagedPinsCount,
     creator_tracked_enrolled_count: creatorTrackedEnrolledCount,
-    related_pins_status: relatedPinsAutoSeed.related_pins_status,
+    related_pins_status: relatedPinsStatus,
     ...(Object.keys(surfaceDiagnostics).length > 0 ? { surface_diagnostics: surfaceDiagnostics } : {}),
     applied_filters: { max_age_days: maxAge, min_repin_count: minRepinsGate, min_save_count: minSavesGate, resolve_root_pin: resolveRootPin }
   });
@@ -249,8 +239,7 @@ export async function finalizeHarvestPipeline(ctx) {
     surfaces_executed: uniqueSurfacesExecuted,
     snowball_hops_executed: state.snowballHopsExecuted,
     idea_page: state.runIdeaPage,
-    related_pins_status: relatedPinsAutoSeed.related_pins_status,
-    related_pins_auto_seed: relatedPinsAutoSeed,
+    related_pins_status: relatedPinsStatus,
     funnel: summaryFunnel,
     stats: {
       scrolled_pins: funnel.scrolled_pins,

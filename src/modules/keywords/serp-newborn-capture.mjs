@@ -26,7 +26,7 @@ export async function stageSerpNewbornDualCapture(db, {
     return { staged_count: 0 };
   }
 
-  const maxAgeDays = Math.max(1, Math.min(365, Number(appSettings?.max_pin_age_days ?? 30) || 30));
+  const maxAgeDays = Math.max(1, Math.min(3650, Number(appSettings?.max_pin_age_days ?? 30) || 30));
   const minRepins = Math.max(0, Number(appSettings?.min_repin_count ?? 1500) || 0);
   const minSaves = Math.max(0, Number(appSettings?.min_save_count ?? 0) || 0);
   const nowMs = Date.now();

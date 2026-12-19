@@ -83,9 +83,9 @@ export function buildHuntOverridesFromBody(body = {}) {
 
   if (maxAge !== undefined || minRepins !== undefined || minSaves !== undefined || resolveRootPin !== undefined) {
     patch.qualification = {};
-    if (hasNonEmptyIdParam(maxAge)) patch.qualification.max_age_days = clampVal(maxAge, 30, 1, 365);
-    if (hasNonEmptyIdParam(minRepins)) patch.qualification.min_repin_count = Math.max(0, Math.min(100000, safeNum(minRepins, 0)));
-    if (hasNonEmptyIdParam(minSaves)) patch.qualification.min_save_count = Math.max(0, Math.min(100000, safeNum(minSaves, 0)));
+    if (hasNonEmptyIdParam(maxAge)) patch.qualification.max_age_days = clampVal(maxAge, 30, 1, 3650);
+    if (hasNonEmptyIdParam(minRepins)) patch.qualification.min_repin_count = Math.max(0, Math.min(10_000_000, safeNum(minRepins, 0)));
+    if (hasNonEmptyIdParam(minSaves)) patch.qualification.min_save_count = Math.max(0, Math.min(10_000_000, safeNum(minSaves, 0)));
     if (resolveRootPin !== undefined) patch.qualification.resolve_root_pin = Boolean(resolveRootPin);
   }
 
@@ -111,14 +111,14 @@ export function buildHuntOverridesFromBody(body = {}) {
     const surfaces = {};
     if (p.search !== undefined) {
       const sObj = toSurfaceObj(p.search);
-      const targetPins = clampRound(sObj.target_pins ?? sObj.limit, 500, 25, EXTRACTION_TARGET_BOUNDS.search.max);
+      const targetPins = clampRound(sObj.target_pins ?? sObj.limit, 500, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max);
       surfaces.pin_serp_capsules = { enabled: sObj.enabled !== false, target_pins: targetPins, max_pages: Math.max(1, Math.min(50, Math.ceil(targetPins / 25))) };
     }
     if (p.boards !== undefined) {
       const bObj = toSurfaceObj(p.boards);
       const enabled = bObj.enabled !== false;
       const maxBoards = clampRound(bObj.max_boards_per_keyword, 5, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.max);
-      const pinsPerBoard = clampRound(bObj.target_pins_per_board ?? bObj.pins_per_board, 100, 25, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
+      const pinsPerBoard = clampRound(bObj.target_pins_per_board ?? bObj.pins_per_board, 100, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.min, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
       surfaces.fresh_boards = { enabled, max_boards_per_keyword: maxBoards, target_pins_per_board: pinsPerBoard };
       surfaces.board_feed = { enabled: false, page_size: 100, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 100))) };
       surfaces.board_more_ideas = { enabled: Boolean(enabled), page_size: 25, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 25))) };
@@ -130,14 +130,14 @@ export function buildHuntOverridesFromBody(body = {}) {
     }
     if (p.home_feed !== undefined) {
       const hObj = toSurfaceObj(p.home_feed);
-      const targetPins = clampRound(hObj.target_pins ?? hObj.limit, 250, 25, EXTRACTION_TARGET_BOUNDS.home_feed.max);
+      const targetPins = clampRound(hObj.target_pins ?? hObj.limit, 250, EXTRACTION_TARGET_BOUNDS.home_feed.min, EXTRACTION_TARGET_BOUNDS.home_feed.max);
       surfaces.home_feed = { enabled: hObj.enabled === true, target_pins: targetPins, max_pages: Math.max(1, Math.min(50, Math.ceil(targetPins / 50))) };
     }
     const relRaw = pickRelatedSurface(p);
     if (relRaw !== undefined) {
       const rObj = toSurfaceObj(relRaw);
       const relatedEnabled = rObj.enabled === true;
-      const targetPins = clampRound(rObj.target_pins ?? rObj.limit, 200, 25, EXTRACTION_TARGET_BOUNDS.related_pins.max);
+      const targetPins = clampRound(rObj.target_pins ?? rObj.limit, 200, EXTRACTION_TARGET_BOUNDS.related_pins.min, EXTRACTION_TARGET_BOUNDS.related_pins.max);
       surfaces.related_pin_snowball = { enabled: relatedEnabled, target_pins: targetPins, max_pages: Math.max(1, Math.min(80, Math.ceil(targetPins / 25))) };
       patch.discovery = deepMergePlain(patch.discovery || {}, {
         snowball: relatedEnabled
@@ -163,23 +163,23 @@ export function computeEstimatedPinBudget(body = {}, keywordsCount = 1, workspac
 
   let perKeyword = 0;
   if (p.search !== undefined && toSurfaceObj(p.search).enabled !== false) {
-    perKeyword += clampVal(toSurfaceObj(p.search).target_pins ?? toSurfaceObj(p.search).limit, 500, 25, EXTRACTION_TARGET_BOUNDS.search.max);
+    perKeyword += clampVal(toSurfaceObj(p.search).target_pins ?? toSurfaceObj(p.search).limit, 500, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max);
   }
   if (p.boards !== undefined && toSurfaceObj(p.boards).enabled !== false) {
     const b = toSurfaceObj(p.boards);
     perKeyword += clampVal(b.max_boards_per_keyword, 5, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.max)
-      * clampVal(b.target_pins_per_board ?? b.pins_per_board, 100, 25, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
+      * clampVal(b.target_pins_per_board ?? b.pins_per_board, 100, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.min, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
   }
   if (p.idea_page !== undefined && toSurfaceObj(p.idea_page).enabled !== false) {
-    perKeyword += clampVal(toSurfaceObj(p.idea_page).target_pins ?? toSurfaceObj(p.idea_page).limit, 250, 25, EXTRACTION_TARGET_BOUNDS.idea_page.max);
+    perKeyword += clampVal(toSurfaceObj(p.idea_page).target_pins ?? toSurfaceObj(p.idea_page).limit, 250, EXTRACTION_TARGET_BOUNDS.idea_page.min, EXTRACTION_TARGET_BOUNDS.idea_page.max);
   }
   const relRaw = pickRelatedSurface(p);
   if (relRaw !== undefined && toSurfaceObj(relRaw).enabled === true) {
-    perKeyword += clampVal(toSurfaceObj(relRaw).target_pins ?? toSurfaceObj(relRaw).limit, 200, 25, EXTRACTION_TARGET_BOUNDS.related_pins.max);
+    perKeyword += clampVal(toSurfaceObj(relRaw).target_pins ?? toSurfaceObj(relRaw).limit, 200, EXTRACTION_TARGET_BOUNDS.related_pins.min, EXTRACTION_TARGET_BOUNDS.related_pins.max);
   }
   let homeFeedPins = 0;
   if (p.home_feed !== undefined && toSurfaceObj(p.home_feed).enabled === true) {
-    homeFeedPins = clampVal(toSurfaceObj(p.home_feed).target_pins ?? toSurfaceObj(p.home_feed).limit, 250, 25, EXTRACTION_TARGET_BOUNDS.home_feed.max);
+    homeFeedPins = clampVal(toSurfaceObj(p.home_feed).target_pins ?? toSurfaceObj(p.home_feed).limit, 250, EXTRACTION_TARGET_BOUNDS.home_feed.min, EXTRACTION_TARGET_BOUNDS.home_feed.max);
   }
   return (perKeyword * kwCount) + homeFeedPins;
 }
@@ -197,7 +197,7 @@ export function resolveExecutionMode({ requestedMode = 'fleet', env = null } = {
       message: 'Fleet execution mode requires GITHUB_TOKEN or GITHUB_PAT to be configured on the server.'
     };
   }
-  return { mode: 'fleet', hasGitHubToken: true, ...(raw === 'auto' ? { autoRouted: true } : {}) };
+  return { mode: 'fleet', hasGitHubToken: true };
 }
 
 export function assertOptionalSettingsPlainObject(body) {
@@ -374,12 +374,14 @@ export async function handleNewbornRouteError(err, _env) {
  * whenever `?folder_id` or `?run_id` query parameters are supplied.
  */
 export async function validateNewbornQueryOwnership(sql, searchParams, workspaceId) {
-  const checkKeys = async (keys, label, fn, notFoundMsg) => {
-    const res = resolveExplicitStrictId(null, searchParams, keys, label);
-    if (!res.ok) return { ok: false, status: 400, error: 'BAD_REQUEST', message: res.payload.message };
-    if (!res.present) return null;
+  const fRes = resolveExplicitStrictId(null, searchParams, ['folder_id', 'folderId'], 'folder_id');
+  if (!fRes.ok) return { ok: false, status: 400, error: 'BAD_REQUEST', message: fRes.payload.message };
+  const rRes = resolveExplicitStrictId(null, searchParams, ['run_id', 'runId'], 'run_id');
+  if (!rRes.ok) return { ok: false, status: 400, error: 'BAD_REQUEST', message: rRes.payload.message };
+  const runCheck = async (fn, id, notFoundMsg) => {
     try {
-      await fn(sql, res.id, workspaceId);
+      await fn(sql, id, workspaceId);
+      return null;
     } catch (err) {
       const status = err?.status ?? err?.statusCode;
       if (status === 400 || status === 404) {
@@ -387,12 +389,13 @@ export async function validateNewbornQueryOwnership(sql, searchParams, workspace
       }
       throw err;
     }
-    return null;
   };
-  const fErr = await checkKeys(['folder_id', 'folderId'], 'folder_id', assertFolderInWorkspace, 'Folder not found in current workspace.');
-  if (fErr) return fErr;
-  const rErr = await checkKeys(['run_id', 'runId'], 'run_id', assertRunInWorkspace, 'Newborn run not found in current workspace.');
-  return rErr || { ok: true };
+  const checks = [];
+  if (fRes.present) checks.push(runCheck(assertFolderInWorkspace, fRes.id, 'Folder not found in current workspace.'));
+  if (rRes.present) checks.push(runCheck(assertRunInWorkspace, rRes.id, 'Newborn run not found in current workspace.'));
+  if (checks.length === 0) return { ok: true };
+  const results = await Promise.all(checks);
+  return results.find(Boolean) || { ok: true };
 }
 
 export async function bustNewbornMutationCaches(

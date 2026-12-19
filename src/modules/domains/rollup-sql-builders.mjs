@@ -27,15 +27,14 @@ import {
   WS_DOMAIN_OWNERS_COUNTRY,
   buildRollupOwnerSignalsCtesFrag
 } from './domain-official-owners-cache.mjs';
+import { sqlFrag } from '../../lib/sql-fragments.mjs';
 import {
-  sqlFrag,
-  execComposedSql,
   normalizeDomainType,
   sqlLikeMatchesLinkless,
   buildWorkspaceScopedRawOccurrencesSql
 } from './rollup-workspace-scope.mjs';
 
-export { sqlFrag, execComposedSql, normalizeDomainType, sqlLikeMatchesLinkless };
+export { normalizeDomainType, sqlLikeMatchesLinkless };
 
 const FPD_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('fpd.domain')]);
 const WW_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ww.entity_key')]);
@@ -263,15 +262,8 @@ export function buildDomainAggregationCtes({
       LEFT JOIN profile_verified_agg pv ON pv.domain = da.domain`
     : sqlFrag``;
 
-  const officialOwnerSelectSql = includeWsOwnerCache
-    ? sqlFrag`,
-        CASE WHEN da.is_linkless THEN NULL::jsonb ELSE woc.by_domain -> da.domain END AS official_owner_entry,
-        (woc.by_domain IS NOT NULL) AS owner_cache_warm`
-    : sqlFrag``;
-
-  const officialOwnerJoinSql = includeWsOwnerCache
-    ? sqlFrag`LEFT JOIN ws_owner_cache woc ON TRUE`
-    : sqlFrag``;
+  const officialOwnerSelectSql = sqlFrag``;
+  const officialOwnerJoinSql = sqlFrag``;
 
   return sqlFrag`
     WITH raw_occurrences AS MATERIALIZED (

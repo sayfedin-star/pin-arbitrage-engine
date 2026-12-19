@@ -20,9 +20,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  buildWorkspaceDailyVelocityLateralSql,
   buildSaveHydrationJumpPredSql,
   buildRepinHydrationJumpPredSql
+} from '../src/lib/hydration-sql.mjs';
+import {
+  buildWorkspaceDailyVelocityLateralSql
 } from '../src/modules/workspaces/workspace-velocity-sql.mjs';
 import {
   queryAggregatedFolderPins,
@@ -268,8 +270,8 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     });
 
     const gateSql = buildCreatorPinVelocityGateCtesSql(sql, { wid: 2, pinIdsCteName: 'paged' }).text;
-    assert.match(gateSql, /UNION\s+ALL/i, 'S8-4: pin_velocity_gate must implement Two-Tier fast-path + escalated UNION ALL');
-    assert.match(gateSql, /pdm_va\.save_count\s+IS\s+NOT\s+NULL\s+OR\s+pdm_va\.repin_count\s+IS\s+NOT\s+NULL/i, 'S8-4: repin-only pins must not be clobbered');
+    assert.match(gateSql, /ws_gate\.needs_ws_escalation[\s\S]*ORDER BY pdm\.recorded_date DESC[\s\S]*LIMIT 2/i, 'S8-4: pin_velocity_gate delegates to bounded LIMIT 2 Two-Tier lateral SSOT');
+    assert.match(gateSql, /pdm\.save_count IS NOT NULL[\s\S]*pdm\.repin_count IS NOT NULL/i, 'S8-4: repin-only pins must not be clobbered');
     assert.match(gateSql, /AS\s+ws_daily_save_velocity[\s\S]*AS\s+ws_daily_repin_velocity/i);
     assert.match(gateSql, /ump_va\.pin_status\s*=\s*'live'/i, 'Kernel 2: pin_anchors/velocity_gate must exclude tombstones via LIVE_MASTER_PIN_PREDICATE_SQL');
 
@@ -317,7 +319,8 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     assert.equal(/COALESCE\(ump_f\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(campQuery), false, 'Kernel 1: campaign tracked pins must liberate repins');
     assert.match(campQuery, /campaign_dismissed_pins/i, 'Kernel 1: campaign tracked pins must enforce campaign_dismissed_pins');
     assert.match(campQuery, /pdm\.save_count\s+IS\s+NOT\s+NULL/i, 'S8-6: campaign tracked pins must filter NULL save_count');
-    assert.match(campQuery, /ws_gains_5d[\s\S]*ws_gains_15d/i, 'S8-6: campaign tracked pins must recompute post-anchor window deltas');
+    assert.match(campQuery, /ws_gains_7d/i, 'S8-6: campaign tracked pins must recompute post-anchor gains_7d delta');
+    assert.doesNotMatch(campQuery, /ws_gains_5d|ws_gains_10d|ws_gains_15d/i, 'Phase-0: retired 5d/10d/15d SQL must be absent');
 
     const crTrackSql = createMockSql(() => []);
     await listCreatorTrackedPins(crTrackSql, { workspaceId: 2, competitorId: 6 });

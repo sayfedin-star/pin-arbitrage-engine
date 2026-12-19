@@ -6,6 +6,7 @@
  */
 
 import { isValidPinId } from '../../http/security-and-response.mjs';
+import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
 import { extractRankedGuidesFromSearchResponse } from '../keywords/expansion-engine.mjs';
 import { extractPwsInitialProps, collectPinsFromSsrTree } from '../../core/pinterest/index.mjs';
 import {
@@ -119,7 +120,7 @@ export async function harvestPinSerpWithCapsulesSurface(
       const rawId = String(item.id ?? item.pin_id ?? '').trim();
       if (rawId.startsWith('e1_') || (rawId && !isValidPinId(rawId))) {
         encryptedSkippedCount++;
-        if (rawId.startsWith('e1_') && !item.is_promoted && !item.promoter) {
+        if (rawId.startsWith('e1_') && !isCommercialOrAdPin(item)) {
           pushGuestE1({
             rawPin: item,
             surface: 'pin_serp_capsules',

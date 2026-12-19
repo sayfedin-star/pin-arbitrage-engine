@@ -13,7 +13,7 @@ import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
-import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
+import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,
   buildWhoisDueWhereFrag,
@@ -154,6 +154,7 @@ async function enrichNextUncheckedBatch(sql, {
   workerIndex = 0,
   workerTotal = 1,
   excludeDomains = [],
+  skipStats = false,
   fetchAgeFn = fetchAndCacheDomainAge
 } = {}) {
   const stalenessWhereFrag = buildWhoisDueWhereFrag({ forceRefresh, workerIndex, workerTotal });
@@ -166,6 +167,7 @@ async function enrichNextUncheckedBatch(sql, {
     defaultConcurrency: 3,
     maxConcurrency: 5,
     excludeDomains,
+    skipStats,
     stalenessWhereFrag,
     enrichOne: (db, dom) => fetchAgeFn(db, dom, { forceRefresh, throwOnDbError: true, workspaceId }),
     getStats: getDatabaseEnrichmentStats,
@@ -218,6 +220,7 @@ export async function runWhoisEnrichBatchLoop(sql, {
   batchSize = 25,
   concurrency = 4,
   maxTotal = Infinity,
+  skipStats = false,
   signal = null,
   sleepFn = sleep,
   onStartStats = null,
@@ -226,18 +229,21 @@ export async function runWhoisEnrichBatchLoop(sql, {
   enrichBatchFn = enrichNextUncheckedBatch,
   fetchAgeFn = fetchAndCacheDomainAge
 } = {}) {
-  const startStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
-  if (startStats?.error) {
-    throw new Error(startStats.error);
-  }
-  if (typeof onStartStats === 'function') onStartStats(startStats);
+  let startStats = null;
+  if (!skipStats) {
+    startStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
+    if (startStats?.error) {
+      throw new Error(startStats.error);
+    }
+    if (typeof onStartStats === 'function') onStartStats(startStats);
 
-  if (!forceRefresh && Number(startStats?.unchecked_domains || 0) === 0 && !folderId) {
-    const hasDue = typeof sql === 'function'
-      ? await hasWhoisDueDomains(sql, { workspaceId, folderId, forceRefresh, workerIndex, workerTotal })
-      : Number(startStats?.failed_domains || 0) > 0;
-    if (!hasDue) {
-      return { processed: 0, resolved: 0, failed: 0, startStats, finalStats: startStats };
+    if (!forceRefresh && Number(startStats?.unchecked_domains || 0) === 0 && !folderId) {
+      const hasDue = typeof sql === 'function'
+        ? await hasWhoisDueDomains(sql, { workspaceId, folderId, forceRefresh, workerIndex, workerTotal })
+        : Number(startStats?.failed_domains || 0) > 0;
+      if (!hasDue) {
+        return { processed: 0, resolved: 0, failed: 0, startStats, finalStats: startStats };
+      }
     }
   }
 
@@ -259,6 +265,7 @@ export async function runWhoisEnrichBatchLoop(sql, {
       batchSize: effectiveBatchSize,
       concurrency,
       excludeDomains: Array.from(seenDomains),
+      skipStats,
       fetchAgeFn
     });
     const rawCandidateCount = Number(
@@ -282,7 +289,10 @@ export async function runWhoisEnrichBatchLoop(sql, {
     totalResolved += Number(batchRes.resolved || 0);
     totalFailed += Number(batchRes.failed || 0);
 
-    const currentStats = batchRes.stats || await getStatsFn(sql, { workspaceId, throwOnError: true });
+    let currentStats = batchRes.stats || null;
+    if (!skipStats && !currentStats) {
+      currentStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
+    }
     if (currentStats?.error) {
       throw new Error(currentStats.error);
     }
@@ -310,9 +320,12 @@ export async function runWhoisEnrichBatchLoop(sql, {
     }
   }
 
-  const finalStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
-  if (finalStats?.error) {
-    throw new Error(finalStats.error);
+  let finalStats = lastStats;
+  if (!skipStats) {
+    finalStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
+    if (finalStats?.error) {
+      throw new Error(finalStats.error);
+    }
   }
 
   return {

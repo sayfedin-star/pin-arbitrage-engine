@@ -6,7 +6,7 @@
  */
 
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { sanitizeDestinationUrl, sanitizeHttpUrl } from './pin-metrics.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { cleanDecodedText } from './pin-formatter-helpers.mjs';
 
 function isPinCandidate(o) {

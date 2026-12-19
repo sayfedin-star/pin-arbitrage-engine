@@ -102,8 +102,8 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
   const kid = Number(keywordId);
   if (!kid) throw new Error('Valid keyword ID is required');
 
-  const { limit = 10, offset = 0, status = 'ALL', filter = 'all', vault_filter = null, workspaceId = null } = options;
-  if (workspaceId !== null && workspaceId !== undefined) {
+  const { limit = 10, offset = 0, status = 'ALL', filter = 'all', vault_filter = null, workspaceId = null, skipOwnershipCheck = false } = options;
+  if (!skipOwnershipCheck && workspaceId !== null && workspaceId !== undefined) {
     await assertKeywordInWorkspace(sql, kid, workspaceId);
   }
   const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
@@ -141,7 +141,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
           WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
         )
       ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST
-      ${vaultFilter === 'resolved' ? sql`LIMIT ${lim} OFFSET ${off}` : sql``}
+      LIMIT ${lim} OFFSET ${off}
     ),
     ${anchorsCteSql}
     SELECT
@@ -171,7 +171,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
     ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST;
   `;
 
-  const unresolvedQuery = () => sql`
+  const unresolvedQuery = (uLim = lim, uOff = off) => sql`
     SELECT
       'unresolved'::text AS vault_kind, ksgu.keyword_id, NULL::text AS pin_id, ksgu.image_signature,
       ksgu.title, COALESCE(ksgu.clean_domain, ksgu.domain, '') AS domain, ksgu.destination_url, ksgu.image_url,
@@ -192,12 +192,12 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
     FROM keyword_serp_guest_unresolved ksgu
     WHERE ksgu.workspace_id = ${wid} AND ksgu.keyword_id = ${kid} AND ksgu.is_displaced = TRUE
     ORDER BY ksgu.displaced_date DESC NULLS LAST, ksgu.last_known_guest_rank ASC NULLS LAST
-    ${vaultFilter === 'unresolved' ? sql`LIMIT ${lim} OFFSET ${off}` : sql``};
+    LIMIT ${uLim} OFFSET ${uOff};
   `;
 
-  const [resolvedRowsRaw, unresolvedRowsRaw, cntRows, activeStatsRows] = await Promise.all([
+  const [resolvedRowsRaw, initialUnresolvedRaw, cntRows, activeStatsRows] = await Promise.all([
     vaultFilter === 'unresolved' ? Promise.resolve([]) : resolvedQuery(),
-    vaultFilter === 'resolved' ? Promise.resolve([]) : unresolvedQuery(),
+    vaultFilter === 'unresolved' ? unresolvedQuery(lim, off) : Promise.resolve(null),
     sql`
       WITH displaced_union AS (
         SELECT 'resolved'::text AS kind
@@ -230,6 +230,19 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
     `
   ]);
 
+  const safeResolvedRaw = Array.isArray(resolvedRowsRaw) ? resolvedRowsRaw : [];
+  let unresolvedRowsRaw = initialUnresolvedRaw;
+  if (vaultFilter === 'all') {
+    const remainingLim = lim - safeResolvedRaw.length;
+    const cntResTotal = Number(cntRows?.[0]?.resolved_total ?? safeResolvedRaw.length);
+    if (remainingLim > 0) {
+      const unresOff = Math.max(0, off - cntResTotal);
+      unresolvedRowsRaw = await unresolvedQuery(remainingLim, unresOff);
+    } else {
+      unresolvedRowsRaw = [];
+    }
+  }
+
   const activeStatsRow = activeStatsRows?.[0];
   const medianTop10Saves = Math.max(100, Number(activeStatsRow?.median_saves || 500));
   const domainlessTop10Count = Math.max(0, Number(activeStatsRow?.domainless_top10 || 0));
@@ -255,7 +268,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
 
   const rows = vaultFilter === 'resolved'
     ? resolvedRows
-    : (vaultFilter === 'unresolved' ? unresolvedRows : [...resolvedRows, ...unresolvedRows].slice(off, off + lim));
+    : (vaultFilter === 'unresolved' ? unresolvedRows : [...resolvedRows, ...unresolvedRows].slice(0, lim));
 
   const cntRow = cntRows?.[0] || {};
   const resolvedTotal = Number(cntRow.resolved_total ?? resolvedRows.length);
@@ -314,9 +327,7 @@ export async function ignoreAndRemoveSerpPinForTest(sql, {
 
   if (workspaceId !== null && workspaceId !== undefined) {
     const uniqueKids = Array.from(new Set(normalizedPairs.map((p) => p.keyword_id)));
-    for (const targetKid of uniqueKids) {
-      await assertKeywordInWorkspace(sql, targetKid, workspaceId);
-    }
+    await assertKeywordsInWorkspace(sql, uniqueKids, workspaceId);
   }
 
   const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;

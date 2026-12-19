@@ -27,15 +27,11 @@ import {
 import { decodeHtmlEntities } from '../domain/normalizers.mjs';
 import { calculateFolderCrossover } from '../modules/keywords/folders-crossover.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
-import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
 import { assertFolderInWorkspace, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
+import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
-import {
-  jsonResponse,
-  methodNotAllowedResponse,
-  invalidateEdgeCache
-} from '../http/security-and-response.mjs';
+import { jsonResponse, methodNotAllowedResponse } from '../http/security-and-response.mjs';
 import {
   buildClampedRoomSearchParams,
   enforceCrossoverWireBudget
@@ -80,11 +76,12 @@ async function invalidateFolderCrossCaches(
   const scopes = ['folders', 'domains', 'pins', 'pulse', 'newborn', 'keywords'];
   if (includeCreators) scopes.push('creators', 'watchlist');
   if (includeTaxonomy) scopes.push('trends', 'taxonomy');
-  invalidateWorkspaceCaches(workspaceId, { folderId: workspaceWide ? null : fid, scopes });
-  if (includeWorkspaces) {
-    invalidateWorkspaceCache();
-    await invalidateEdgeCache('workspaces');
-  }
+  invalidateWorkspaceMutation(workspaceId, {
+    folderId: workspaceWide ? null : fid,
+    scopes,
+    edgePrefixes: includeWorkspaces ? ['workspaces'] : null
+  });
+  if (includeWorkspaces) invalidateWorkspaceCache();
 }
 
 function resolveFolderPathId(rawParam) {

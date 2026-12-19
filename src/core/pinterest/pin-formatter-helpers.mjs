@@ -5,8 +5,8 @@
  * metric & reaction parsing, creation-method/media classification, and repin/root provenance.
  */
 
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import {
-  sanitizeHttpUrl,
   normalizeDomain,
   safeString,
   parseCleanMetric

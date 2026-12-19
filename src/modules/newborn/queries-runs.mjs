@@ -11,6 +11,8 @@ import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../workspaces/entity-lifecycle.mjs';
 
+const isActiveNewbornRunStatus = (st) => st === 'queued' || st === 'running' || st === 'cancelling' || st === 'waiting_for_serp';
+
 export function sanitizeNewbornRunRow(row) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
   return {
@@ -175,7 +177,7 @@ export async function deleteNewbornRun(sql, runId, { workspaceId = 1 } = {}) {
     }
 
     const st = String(run.status || '').toLowerCase();
-    if (st === 'queued' || st === 'running' || st === 'cancelling') {
+    if (isActiveNewbornRunStatus(st)) {
       return {
         ok: false,
         status: 409,
@@ -226,7 +228,7 @@ export async function deleteNewbornRunsBulk(sql, runIds = [], { workspaceId = 1 
     for (const row of matchingRows) {
       const id = Number(row.id);
       const st = String(row.status || '').toLowerCase();
-      if (st === 'queued' || st === 'running' || st === 'cancelling') skippedActiveIds.push(id);
+      if (isActiveNewbornRunStatus(st)) skippedActiveIds.push(id);
       else deletableIds.push(id);
     }
 
@@ -279,7 +281,7 @@ export async function clearFailedAndEmptyNewbornRuns(sql, { workspaceId = 1, fol
       FROM newborn_runs nr
       WHERE nr.workspace_id = ${wid}
         AND (${fid}::int IS NULL OR nr.folder_id = ${fid})
-        AND LOWER(COALESCE(nr.status, '')) NOT IN ('queued', 'running', 'cancelling')
+        AND LOWER(COALESCE(nr.status, '')) NOT IN ('queued', 'running', 'cancelling', 'waiting_for_serp')
         AND (
           LOWER(COALESCE(nr.status, '')) IN ('failed', 'cancelled', 'error')
           OR (

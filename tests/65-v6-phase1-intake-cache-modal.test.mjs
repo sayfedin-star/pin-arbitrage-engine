@@ -372,8 +372,8 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
       isDetailsLoading: false, keywords: [{ id: 10, keyword: 'oak table' }],
       selectedKeyword: { id: 10, keyword: 'oak table' }, selectedKeywordDetails: { current_pins: [] },
       appSettings: {
-        default_serp_top_n: 40, pin_graph_rules: { auto_trigger_enabled: true },
-        extraction_targets: { search: { enabled: false }, boards: { enabled: true }, idea_page: { enabled: true }, related_pins: { enabled: true }, home_feed: { enabled: true } }
+        default_serp_top_n: 40, pin_graph_rules: { min_repins: 1500 },
+        extraction_targets: { search: { enabled: false }, boards: { enabled: true }, idea_page: { enabled: true }, related_pins: { target_pins: 300 }, home_feed: { enabled: true } }
       },
       intakeForm: { keywordsText: 'in-flight', folder_id: '12', country: 'US', serp_top_n: 25, trackingMode: 'newborn_and_serp', run_expansion: true, extract_newborn_pins: true, enable_related_pins: false, surfaces: {} },
       _reqGates: {},
@@ -403,7 +403,7 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     ctx.openIntakeModal('first');
     assert.deepEqual([ctx.intakeExpansionCandidates.length, ctx.intakeExpansionSourceTab], [0, 'all']);
     const modalSnap = { serp_top_n: ctx.intakeForm.serp_top_n, enable_related_pins: ctx.intakeForm.enable_related_pins, surfaces: { ...ctx.intakeForm.surfaces } };
-    assert.deepEqual(modalSnap, { serp_top_n: 40, enable_related_pins: true, surfaces: { search: false, idea_page: true, boards: true, related_pins: true, home_feed: true } });
+    assert.deepEqual(modalSnap, { serp_top_n: 40, enable_related_pins: false, surfaces: { search: false, idea_page: true, boards: true, related_pins: false, home_feed: true } });
 
     // S6-3a: 404 untracked trend click preserves activeKeywordQuery & defers gate aborts
     ctx.activeKeywordQuery = 'oak table'; ctx.isIntakeModalOpen = false;
@@ -463,7 +463,7 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     const basketCtx = vm.runInNewContext(`({
       clusterBasket: ['linen chair'], selectedClusterKeywords: [], campaignModalKeywords: ['linen chair'],
       campaignModalFromBasket: true, isSubmittingBasketCampaign: false, basketCampaignModalOpen: true,
-      selectedCountry: 'US', capsuleMode: 'smart_compound', relatedAutoTriggerEnabled: false,
+      selectedCountry: 'US', capsuleMode: 'smart_compound',
       activeCluster: { id: 88, seed_keyword: 'linen chair', keywords: [{ keyword: 'linen chair' }] },
       workspaceSettings: { default_serp_top_n: 25, execution_mode: 'fleet' },
       basketCampaignForm: { mode: 'new', newName: 'Atomic Basket', existingFolderId: '', serpTopN: 30, trackTopNDaily: true, extractNewbornPins: true, surfaces: { search: true, idea_page: true, boards: true, related_pins: false, home_feed: false } },

@@ -169,20 +169,19 @@ export async function pinterestFetch(url, options = {}) {
         }
       };
 
-      const runWithResponse = async (res) => {
+      const runWithResponse = (res) => {
         recordResponseOutcome(res);
-        if (hasAuthCookieHeader && (authHooks || authState)) await applyAuthHooksAfterResponse(res, { url, authHooks, authState });
         return res;
       };
 
       try {
-        return await runWithResponse(await fetchFn(url, fetchOpts));
+        return runWithResponse(await fetchFn(url, fetchOpts));
       } catch (err) {
         if (callerSignal?.aborted) { probeSettled = true; activeBreaker?.releaseProbe?.(); throw err; }
         if (effectiveDispatcher && isDispatcherMismatchError(err)) {
           if (rawDispatcher === globalDefaultDispatcher) globalDefaultDispatcher = null;
           try {
-            return await runWithResponse(await globalThis.fetch(url, { ...restInit, headers: outgoingHeaders, signal }));
+            return runWithResponse(await globalThis.fetch(url, { ...restInit, headers: outgoingHeaders, signal }));
           } catch (retryErr) {
             probeSettled = true;
             if (callerSignal?.aborted) activeBreaker?.releaseProbe?.();
@@ -201,7 +200,11 @@ export async function pinterestFetch(url, options = {}) {
     }
   };
 
-  return aimdController ? await aimdController.run(aimdLane, execNetwork, callerSignal) : await execNetwork();
+  const res = aimdController ? await aimdController.run(aimdLane, execNetwork, callerSignal) : await execNetwork();
+  if (hasAuthCookieHeader && (authHooks || authState)) {
+    await applyAuthHooksAfterResponse(res, { url, authHooks, authState });
+  }
+  return res;
 }
 
 function buildRequestJsonHeaders({ explicitHeaders, isDocumentHtml, rule, sourceUrl, handler, referer, extraHeaders }) {
@@ -245,7 +248,10 @@ export async function pinterestRequestJson(url, options = {}) {
   const drain = async (res) => { if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {}); };
 
   const execGuest = async (extra = {}, guestNetOverrides = null) => {
-    const guestNetOpts = guestNetOverrides ? { ...netOpts, ...guestNetOverrides } : netOpts;
+    const autoGuestBreaker = netOpts.circuitBreaker === globalPinterestAuthCircuitBreaker ? { circuitBreaker: undefined } : null;
+    const guestNetOpts = (autoGuestBreaker || guestNetOverrides)
+      ? { ...netOpts, ...autoGuestBreaker, ...guestNetOverrides }
+      : netOpts;
     const res = await pinterestFetch(url, { ...guestNetOpts, zone: 'ZERO_COOKIE', cookie: '', headers: stripAllCookiesFromHeaders(baseHeaders) });
     const retryAfter = extractRetryAfterHeader(res);
     if (!res.ok) {

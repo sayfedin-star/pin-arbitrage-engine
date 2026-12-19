@@ -12,6 +12,7 @@
  *   across `campaign_pin_graph_seeds` & `competitor_seed_pins` with cached `candidate_graph_nodes` reuse.
  */
 
+import { isOrganicLinklessDomain } from '../../domain/normalizers-linkless.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { isPinTombstoned, liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
@@ -27,21 +28,6 @@ import { isValidPinId } from '../../http/security-and-response.mjs';
 const MS_PER_DAY = 86_400_000;
 const isPlainObject = (val) => Boolean(val && typeof val === 'object' && !Array.isArray(val));
 const parseFiniteNonNeg = (raw) => (raw !== null && raw !== undefined && Number.isFinite(Number(raw)) ? Number(raw) : null);
-
-function isLinklessDomainValue(val) {
-  const clean = String(val || '').trim().toLowerCase();
-  return (
-    !clean ||
-    clean === 'uploaded by user' ||
-    clean === 'uploaded-by-user' ||
-    clean === 'organic' ||
-    clean === 'pinterest.com' ||
-    clean === 'www.pinterest.com' ||
-    clean.endsWith('.pinterest.com') ||
-    clean === 'pin.it' ||
-    clean.endsWith('.pin.it')
-  );
-}
 
 export function buildMasterRecordFromRelatedCandidate(c) {
   const pid = String(c?.candidate_pin_id || c?.pin_id || '').trim();
@@ -152,16 +138,9 @@ export function evaluatePinGraphCandidateRules(candidate, rules = {}, { nowMs = 
   if (r.linkless_only === true) {
     if (candidate.is_linkless === true && !String(candidate.destination_url || '').trim()) return true;
     const dest = String(candidate.destination_url || '').trim();
-    const dom = String(candidate.clean_domain || candidate.domain || '').trim().toLowerCase();
-    if (dest) {
-      try {
-        const host = new URL(dest).hostname.toLowerCase().replace(/^www\./, '');
-        if (!isLinklessDomainValue(host)) return false;
-      } catch (_) {
-        if (!isLinklessDomainValue(dest)) return false;
-      }
-    }
-    if (!isLinklessDomainValue(dom)) return false;
+    const dom = String(candidate.clean_domain || candidate.domain || '').trim();
+    if (dest && !isOrganicLinklessDomain(dest)) return false;
+    if (!isOrganicLinklessDomain(dom)) return false;
   }
 
   return true;

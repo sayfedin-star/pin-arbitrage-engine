@@ -295,7 +295,7 @@ describe('28. Stage 2 Campaign Studio — 10d Cadence Selector, Default 25 Top-N
             success: true,
             settings: {
               default_serp_top_n: 25, default_newborn_cadence_days: 10, auto_track_serp_creators: false,
-              pin_graph_rules: { auto_trigger_enabled: false, min_repins: 200, max_pages: 20 }
+              pin_graph_rules: { min_repins: 200, max_pages: 20 }
             }
           });
         }

@@ -19,6 +19,7 @@ import {
   releaseKeywordCrawlLease, computeDualSerpEvictionThresholds, mergeSearchGuides,
   executeDualSerpPasses, buildDualSerpMetadataAndStatus
 } from './serp-crawler-dual.mjs';
+import { resolveEffectiveCapsuleMode } from './serp-crawler-shard-ctx.mjs';
 import { persistSerpTransaction } from './serp-crawler-post.mjs';
 import { ensureKeywordTaxonomySynced } from './taxonomy-service.mjs';
 
@@ -73,12 +74,17 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const hasExplicitCookie = explicitCookie !== undefined && explicitCookie !== null;
     const preloadedWsSettings = options.wsSettings || null;
     const preloadedResolvedCookie = options.resolvedCookie || null;
-    const bundle = (!preloadedWsSettings && sql && typeof sql === 'function')
-      ? await getWorkspaceSettingsBundle(sql, effectiveWorkspaceId, {
-          includeCookieEnc: !preloadedResolvedCookie,
-          env: options.env || null
-        })
-      : null;
+    const [bundle, ignoredPinRows] = await Promise.all([
+      (!preloadedWsSettings && sql && typeof sql === 'function')
+        ? getWorkspaceSettingsBundle(sql, effectiveWorkspaceId, {
+            includeCookieEnc: !preloadedResolvedCookie,
+            env: options.env || null
+          })
+        : Promise.resolve(null),
+      sql`
+        SELECT pin_id FROM keyword_ignored_pins WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid};
+      `
+    ]);
     const effectiveWsSettings = preloadedWsSettings || bundle?.wsSettings || null;
     const effectiveResolvedCookie = preloadedResolvedCookie
       || bundle?.resolvedCookie
@@ -122,23 +128,32 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       rawCookie = resolvedCookie?.rawCookie || '';
     }
 
-    const ignoredPinRows = await sql`
-      SELECT pin_id FROM keyword_ignored_pins WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid};
-    `;
     const ignoredPinSet = new Set((ignoredPinRows || []).map((r) => String(r.pin_id)));
-
     const renewLeaseHeartbeat = () => renewKeywordCrawlLease(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, callerLeaseToken, effectiveToken });
 
     const runGuestPass = options.skip_guest_pass !== true;
     const {
       authFetchRes, authPassAttempted, authPassSucceeded, authBusyDegraded, authLeaseReason,
-      authSignatureDict, guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution
+      authSignatureDict, guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution,
+      prefetchResults
     } = await executeDualSerpPasses(sql, {
       workspaceId: effectiveWorkspaceId, keywordId: kid, keywordText: keywordRow.keyword,
       query, rawCookie, targetCount, maxPages,
       excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet,
       skipTopEnrich: Boolean(options.skip_top_enrich), skipGuestPass: !runGuestPass,
-      sharedGuestFetchResult: options.sharedGuestFetchResult || null, onHeartbeat: renewLeaseHeartbeat,
+      sharedGuestFetchResult: options.sharedGuestFetchResult || null,
+      authHooks: options.authHooks || null,
+      prefetchTasks: [
+        () => sql`
+          SELECT COUNT(*)::int AS cnt
+          FROM keyword_serp_guest_unresolved
+          WHERE workspace_id = ${effectiveWorkspaceId}
+            AND keyword_id = ${kid}
+            AND is_displaced = FALSE
+            AND guest_rank_position IS NOT NULL;
+        `
+      ],
+      onHeartbeat: renewLeaseHeartbeat,
       authLeaseMode: options.authLeaseMode === 'interactive' ? 'interactive' : 'fleet',
       ...(options.authLeaseMaxWaitMs !== undefined ? { authLeaseMaxWaitMs: options.authLeaseMaxWaitMs } : {})
     });
@@ -234,14 +249,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       emptyAnnotationRetryDays: effectiveWsSettings?.empty_annotation_retry_days ?? 7
     });
 
-    const [ksguCountRow] = await sql`
-      SELECT COUNT(*)::int AS cnt
-      FROM keyword_serp_guest_unresolved
-      WHERE workspace_id = ${effectiveWorkspaceId}
-        AND keyword_id = ${kid}
-        AND is_displaced = FALSE
-        AND guest_rank_position IS NOT NULL;
-    `;
+    const ksguCountRow = Array.isArray(prefetchResults?.[0]) ? prefetchResults[0][0] : null;
     const priorActiveKsguCount = Number(ksguCountRow?.cnt || 0);
     const priorActiveCount = immediateSnapshots.length;
     const priorGuestCount = guestImmediateSnapshots.length + priorActiveKsguCount;
@@ -289,7 +297,9 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     const { newbornStagedCount, autoEnrolledCreatorPinsCount, promotedPersistedCount } = await persistSerpTransaction(sql, {
       kid, effectiveWorkspaceId, folderId: explicitFolderId, keywordRow, preparedPins, droppedOutList,
-      preparedGuides: mergedGuides, capsuleMode: options.capsule_mode || 'smart_compound', hubSerpPayload,
+      preparedGuides: mergedGuides,
+      capsuleMode: resolveEffectiveCapsuleMode(options.capsule_mode, effectiveWsSettings),
+      hubSerpPayload,
       immediateMap, globalSavesMap, isSuspectedIncompleteCrawl, minRequiredForEviction, expectedCount, priorActiveCount,
       authPassRan: authPassSucceeded, guestPassRan: guestPassSucceeded, guestIncomplete, guestMinRequiredForEviction,
       resolvedGuestPins: guestResolution.resolvedGuestPins, unresolvedGuestPins: guestResolution.unresolvedGuestPins,

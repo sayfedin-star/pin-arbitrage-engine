@@ -307,6 +307,37 @@ export async function emitFleetDispatchOutputs({
 }
 
 /**
+ * Canonical Stage-0 shard plan emitter helper (`S10`): emits `$GITHUB_OUTPUT` matrix fields
+ * via `emitFleetDispatchOutputs` and optionally appends a Stage-0 Markdown step summary.
+ */
+export async function emitFleetShardPlanOutputs({
+  mode,
+  matrixTasks = [],
+  githubOutputPath = process.env.GITHUB_OUTPUT || null,
+  stepSummaryPath = process.env.GITHUB_STEP_SUMMARY || null,
+  stepSummaryMarkdown = '',
+  modeKey = 'mode',
+  extraOutputs = null,
+  maxBytes = 256 * 1024,
+  label = 'matrix_tasks'
+} = {}) {
+  const tasks = Array.isArray(matrixTasks) ? matrixTasks : [];
+  const { matrixJson, bytes } = await emitFleetDispatchOutputs({
+    mode,
+    matrixTasks: tasks,
+    githubOutputPath,
+    modeKey,
+    extraOutputs,
+    maxBytes,
+    label
+  });
+  if (stepSummaryPath && stepSummaryMarkdown) {
+    appendStepSummary(stepSummaryMarkdown, stepSummaryPath);
+  }
+  return { mode, taskCount: tasks.length, matrixTasks: tasks, matrixJson, bytes };
+}
+
+/**
  * Parses and validates `--stage=<stage>` CLI arguments for 2-stage fleet orchestrators.
  */
 export function parseFleetStageArgs(argv = process.argv.slice(2), env = process.env, { validStages, scriptName }) {

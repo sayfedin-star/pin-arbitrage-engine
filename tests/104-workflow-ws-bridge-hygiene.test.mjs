@@ -24,6 +24,10 @@ import {
   runSetupDbBridgeSubprocessE2eTests
 } from './helpers/setup-db-bridge-e2e-tests.mjs';
 import { runSetupDbBridgeCapsuleSubprocessE2eTests } from './helpers/setup-db-bridge-capsule-subprocess-e2e-tests.mjs';
+import {
+  buildNotifyPayloadForTest,
+  runNotifyFanoutForTest
+} from '../.github/actions/notify-fanout/main.mjs';
 
 const EXPECTED_22_DB_JOBS = Object.freeze([
   'crawler-pipeline.yml:consolidate',
@@ -219,10 +223,11 @@ describe('104. Node 24 setup-db-bridge Action, 22-Job Workflow Hygiene & Subproc
     assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_22_DB_JOBS]);
     assert.equal(live.dbJobs.includes('creator-profile-metrics.yml:notify-cache'), false);
 
-    // Bare-Node closure lock for .github/actions/setup-db-bridge/{main,post}.mjs (0 third-party deps, 0 scripts/instabox/ imports)
+    // Bare-Node closure lock for .github/actions/{setup-db-bridge,notify-fanout}/*.mjs (0 third-party deps, 0 scripts/instabox/ imports)
     for (const entry of [
       '.github/actions/setup-db-bridge/main.mjs',
-      '.github/actions/setup-db-bridge/post.mjs'
+      '.github/actions/setup-db-bridge/post.mjs',
+      '.github/actions/notify-fanout/main.mjs'
     ]) {
       const closure = inspectStaticImportClosure(entry, process.cwd());
       assert.equal(closure.ok, true, `${entry} closure failed: ${JSON.stringify(closure)}`);
@@ -337,9 +342,39 @@ describe('104. Node 24 setup-db-bridge Action, 22-Job Workflow Hygiene & Subproc
     }
 
     const parMsg = await captureErr({
-      'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '1'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 5\n"
+      'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '3'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 5\n  rollup-and-notify:\n    steps:\n      - name: 5. Invalidate VPS Domains Cache\n        uses: ./.github/actions/notify-fanout\n        with:\n          app-public-url: https://bad.example\n          workspace-id: '2'\n",
+      'creator-profile-metrics.yml': "env:\n  PG_POOL_MAX: '4'\njobs:\n  sync-metrics:\n    strategy:\n      max-parallel: 20\n  notify-cache:\n    runs-on: ubuntu-slim\n    steps:\n      - uses: ./.github/actions/setup-pae-node\n",
+      'crawler-pipeline.yml': "jobs:\n  crawl-fleet:\n    strategy:\n      max-parallel: 20\n    steps:\n      - run: echo bun.lock\n",
+      'related-pins-crawler.yml': "on:\n  workflow_dispatch:\njobs:\n  crawl-seeds:\n    strategy:\n      max-parallel: 20\n    steps:\n      - env:\n          MAX_PAGES: ${{ inputs.max_pages || '60' }}\n        run: node scripts/cluster-intelligence.mjs --job=crawl\n"
     }, goodAct);
-    assert.ok(parMsg.includes('max-parallel: 20'));
+    for (const expected of [
+      'max-parallel: 20',
+      'PG_POOL_MAX in 1..3',
+      'omit workspace_id',
+      'must not invoke setup-pae-node',
+      'missing COMPACT_MATRIX',
+      "must not hardcode '60' fallback",
+      'missing bun.lock',
+      'setup-pae-node/action.yml',
+      'notify-fanout/action.yml',
+      'notify-fanout must wire canonical app-public-url'
+    ]) {
+      assert.ok(parMsg.includes(expected), `Missing W1-A hygiene error: ${expected}\nGot: ${parMsg}`);
+    }
+    assert.equal(parMsg.includes('domain-intelligence.yml: expected PG_POOL_MAX'), false, "PG_POOL_MAX: '3' must be accepted");
+
+    let badSetupNodeMsg = '';
+    await withTempSyntheticRepo('pae-104-bad-node-', {
+      '.github/actions/setup-db-bridge/action.yml': goodAct,
+      '.github/actions/setup-db-bridge/main.mjs': 'export {};\n',
+      '.github/actions/setup-db-bridge/post.mjs': 'export {};\n',
+      '.github/actions/setup-pae-node/action.yml': "runs:\n  using: 'composite'\n  steps:\n    - uses: actions/setup-node@v5\n      with:\n        cache: 'npm'\n    - uses: actions/cache@v5\n      with:\n        path: node_modules\n        key: ${{ hashFiles('bun.lock') }}\n"
+    }, async (tmpRoot) => {
+      try { verifyWorkflowVaultAndDualModeHygiene(tmpRoot); } catch (err) { badSetupNodeMsg = err.message; }
+    });
+    for (const expected of ["redundant cache: 'npm'", "include 'package.json'", "include 'package-lock.json'", "include 'scripts/patch-postgres.mjs'", 'missing bun.lock', '--omit=dev']) {
+      assert.ok(badSetupNodeMsg.includes(expected), `Missing setup-pae-node error: ${expected}`);
+    }
   });
 
   it('3. verifies hyphenated INPUT_* precedence, Tier 1 cloudflared provisioning, GITHUB_STATE & post cleanup behaviorally', async () => {
@@ -352,5 +387,75 @@ describe('104. Node 24 setup-db-bridge Action, 22-Job Workflow Hygiene & Subproc
 
   it('5. verifies tunnel-first strict lease persistence & real on-disk capsule CLI subprocesses (acquire-lease, post release, recover --shard-index & fail-open 429)', async () => {
     await runSetupDbBridgeCapsuleSubprocessE2eTests();
+  });
+
+  it('6. verifies bare Node 24 notify-fanout action payload building, global invalidation, auth headers, retries & secret redaction', async () => {
+    const globalPayload = buildNotifyPayloadForTest({
+      'INPUT_EVENT': 'domain_intelligence',
+      'INPUT_SCOPES': '["domains", "pins", "folders", "pulse"]'
+    });
+    assert.deepEqual(globalPayload, { event: 'domain_intelligence', scopes: ['domains', 'pins', 'folders', 'pulse'] });
+    assert.equal('workspace_id' in globalPayload, false);
+
+    const fanoutPayload = buildNotifyPayloadForTest({
+      'INPUT_SOURCE': 'newborn_hunter',
+      'INPUT_SCOPES': 'newborn,pulse',
+      'INPUT_WORKSPACE-ID': '7',
+      'INPUT_FOLDER-ID': '12',
+      'INPUT_RUN-ID': '99',
+      'INPUT_INTAKE-BATCH-ID': 'intake_ws_7_b1'
+    });
+    assert.deepEqual(fanoutPayload, {
+      source: 'newborn_hunter', scopes: ['newborn', 'pulse'],
+      workspace_id: 7, folder_id: 12, run_id: 99, intake_batch_id: 'intake_ws_7_b1'
+    });
+
+    const rawWsPayload = buildNotifyPayloadForTest({
+      'INPUT_SOURCE': 'schedule', 'INPUT_WORKSPACE-ID': 'all', 'INPUT_WORKSPACE-ID-MODE': 'raw'
+    });
+    assert.deepEqual(rawWsPayload, { source: 'schedule', workspace_id: 'all' });
+
+    const skipped = await runNotifyFanoutForTest({ env: { 'INPUT_APP-PUBLIC-URL': 'https://app.hymum.com' }, logger: { log() {} } });
+    assert.deepEqual([skipped.ok, skipped.skipped, skipped.attempts], [true, true, 0]);
+
+    const seenCalls = [];
+    const logs = [];
+    const retryRes = await runNotifyFanoutForTest({
+      env: {
+        'INPUT_APP-PUBLIC-URL': 'https://app.hymum.com/',
+        'INPUT_API-SECRET-KEY': 'sec_super_secret_123',
+        'INPUT_AUTH-HEADER': 'authorization',
+        'INPUT_ENDPOINT': '/api/cache/invalidate',
+        'INPUT_EVENT': 'creator_profile_metrics',
+        'INPUT_SCOPES': '["creators","watchlist","pins","pulse"]',
+        'INPUT_MAX-ATTEMPTS': '3'
+      },
+      retryBackoffMs: 0,
+      sleepImpl: async () => {},
+      logger: { log: (m) => logs.push(m) },
+      fetchImpl: async (url, init) => {
+        seenCalls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+        return seenCalls.length === 1
+          ? new Response('upstream sec_super_secret_123 down', { status: 503 })
+          : new Response('{"ok":true}', { status: 200 });
+      }
+    });
+    assert.deepEqual([retryRes.ok, retryRes.status, retryRes.attempts], [true, 200, 2]);
+    assert.equal(seenCalls[0].url, 'https://app.hymum.com/api/cache/invalidate');
+    assert.equal(seenCalls[0].headers.Authorization, 'Bearer sec_super_secret_123');
+    assert.equal('workspace_id' in seenCalls[0].body, false);
+
+    const failLogs = [];
+    const failRes = await runNotifyFanoutForTest({
+      env: {
+        'INPUT_APP-PUBLIC-URL': 'https://app.hymum.com',
+        'INPUT_API-SECRET-KEY': 'sec_leak_check_999',
+        'INPUT_MAX-ATTEMPTS': '1'
+      },
+      logger: { log: (m) => failLogs.push(m) },
+      fetchImpl: async () => new Response('err sec_leak_check_999', { status: 500 })
+    });
+    assert.deepEqual([failRes.ok, failRes.status], [false, 500]);
+    assert.equal(failLogs.join('\n').includes('sec_leak_check_999'), false, 'Secrets must be redacted in non-fatal logs');
   });
 });

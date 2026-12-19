@@ -229,6 +229,6 @@ export function registerConditionalCacheHook(app) {
       return method === 'HEAD' ? '' : null;
     }
 
-    return payload;
+    return rawBuf;
   });
 }

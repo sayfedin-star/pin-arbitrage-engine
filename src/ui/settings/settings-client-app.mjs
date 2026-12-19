@@ -137,14 +137,19 @@ ${getSettingsClientFormHelpersJs()},
         const bootSettings = !forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function'
           ? window.PAE.getBootstrapSlice('workspace_settings')
           : null;
-        const hasBootSettings = Boolean(bootSettings && bootSettings.success !== false && bootSettings.settings && typeof bootSettings.settings === 'object');
-        const settingsPromise = hasBootSettings
-          ? Promise.resolve({ ok: true, data: bootSettings })
-          : reqJson('/api/workspaces/settings');
+        const bs = bootSettings && bootSettings.success !== false ? bootSettings.settings : null;
+        const hasBootSettings = Boolean(
+          bs && typeof bs === 'object' && bs.pin_graph_rules && bs.extraction_targets &&
+          ['taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins', 'empty_annotation_retry_enabled', 'empty_annotation_retry_days'].every((k) => bs[k] !== undefined)
+        );
+        const settingsPromise = hasBootSettings ? Promise.resolve({ ok: true, data: bootSettings }) : reqJson('/api/workspaces/settings');
+        const cookiePromise = (hasBootSettings && bootSettings.cookie_status && typeof bootSettings.cookie_status === 'object')
+          ? Promise.resolve({ ok: true, data: bootSettings.cookie_status })
+          : reqJson('/api/workspaces/cookie');
 
         const [settingsRes, cookieRes, wData] = await Promise.all([
           settingsPromise,
-          reqJson('/api/workspaces/cookie'),
+          cookiePromise,
           this._loadWorkspacesSlice(forceRefresh)
         ]);
 

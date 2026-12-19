@@ -97,12 +97,12 @@ export async function runFleetRunnerAndCliParsersTests() {
   assert.ok(sawSignal instanceof AbortSignal);
   assert.equal(sawSignal.aborted, false);
 
-  // refreshRollingWindowGainsBatch paginates by keyset cursor
+  // refreshRollingWindowGainsBatch paginates recent 48h PDM pins by keyset cursor
   const executedPages = [];
   const keysetSql = createMockSql((q, values) => {
     executedPages.push({ q, values });
-    if (/SELECT pin_id[\s\S]*FROM universal_master_pins/i.test(q)) {
-      const cursor = values[0];
+    if (/WITH recent_pins AS/i.test(q)) {
+      const cursor = values[1];
       if (cursor === '') return [{ pin_id: '1001', gains_5d: 10 }, { pin_id: '1002', gains_5d: 10 }];
       if (cursor === '1002') return [{ pin_id: '1003', gains_5d: 10 }];
       return [];
@@ -112,7 +112,7 @@ export async function runFleetRunnerAndCliParsersTests() {
   const updatedCount = await refreshRollingWindowGainsBatch(keysetSql, { pageSize: 2 });
   assert.equal(updatedCount, 3);
   assert.equal(
-    executedPages.filter((e) => /SELECT pin_id[\s\S]*FROM universal_master_pins/i.test(e.q)).length,
+    executedPages.filter((e) => /WITH recent_pins AS/i.test(e.q)).length,
     2
   );
 

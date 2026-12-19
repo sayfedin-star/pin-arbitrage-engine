@@ -2,9 +2,9 @@
  * Rolling Multi-Day Snapshot Gains Calculator
  */
 
-import { isMultiStageHydrationJump, isRepinHydrationJump } from './math-hydration.mjs';
-
-const PINTEREST_CEILING_VALUE = 10000001;
+import { isMultiStageHydrationJump } from './math-hydration.mjs';
+import { PINTEREST_METRIC_CEILING, PINTEREST_SAVE_CEILING_CAP } from './hydration-sql.mjs';
+import { calculateDailyRepinVelocity } from './math-scoring.mjs';
 
 /**
  * Computes authentic rolling save gains (5d, 7d, 10d, 15d) and daily velocity from snapshot history.
@@ -144,7 +144,7 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
         pinCreatedAt,
         currentDate: latest.snapshot_date
       };
-      const isSaveCeiling = currentSaves >= PINTEREST_CEILING_VALUE || (prevSaves !== null && prevSaves >= PINTEREST_CEILING_VALUE);
+      const isSaveCeiling = currentSaves >= PINTEREST_METRIC_CEILING || (prevSaves !== null && prevSaves >= PINTEREST_METRIC_CEILING);
       const isJump = isSaveCeiling || isMultiStageHydrationJump(priorSaveSnap, latest, saveStepOpts);
       const isPriorUnhydrated = (
         prevSaves === null ||
@@ -159,8 +159,8 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
         daily_save_velocity = 0;
         delta_saves_24h = 0;
       } else if (prevSavesAllowed && currentSaves >= prevSaves) {
-        delta_saves_24h = Math.min(25000, Math.round((currentSaves - prevSaves) / saveDaysDiff));
-        daily_save_velocity = Math.min(25000, Math.round(((currentSaves - prevSaves) / saveDaysDiff) * 100) / 100);
+        delta_saves_24h = Math.min(PINTEREST_SAVE_CEILING_CAP, Math.round((currentSaves - prevSaves) / saveDaysDiff));
+        daily_save_velocity = Math.min(PINTEREST_SAVE_CEILING_CAP, Math.round(((currentSaves - prevSaves) / saveDaysDiff) * 100) / 100);
       }
     }
 
@@ -169,26 +169,20 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
       const prevRepins = Number(priorRepinSnap.repin_count);
       const priorRepinMs = Date.parse(`${priorRepinSnap.snapshot_date}T00:00:00Z`);
       const repinDaysDiff = Math.max(1, Math.round((latestDayMs - priorRepinMs) / 86400000));
-      const repinStepOpts = {
+      daily_repin_velocity = calculateDailyRepinVelocity({
+        currentRepins,
+        baselineRepins: prevRepins,
+        currentSaves,
+        baselineSaves: priorRepinSnap.save_count,
+        currentDate: latest.snapshot_date,
+        baselineDate: priorRepinSnap.snapshot_date,
         prevIsHydrated: priorRepinSnap.is_hydrated,
-        elapsedDays: repinDaysDiff,
         pinAgeDays: latest.pin_age_days ?? latest.pinAgeDays ?? sharedPinAgeDays,
-        pinCreatedAt,
-        currentDate: latest.snapshot_date
-      };
-      const isRepinCeiling = currentRepins >= PINTEREST_CEILING_VALUE || prevRepins >= PINTEREST_CEILING_VALUE;
-      const isRepinJump = isRepinCeiling || isRepinHydrationJump(priorRepinSnap, latest, repinStepOpts);
-      const prevRepinsAllowed = prevRepins > 0 || (prevRepins === 0 && priorRepinSnap.is_hydrated === true);
-      if (isRepinJump) {
-        delta_repins_24h = 0;
-        daily_repin_velocity = 0;
-      } else if (prevRepinsAllowed && currentRepins >= prevRepins) {
-        delta_repins_24h = Math.min(25000, Math.round((currentRepins - prevRepins) / repinDaysDiff));
-        daily_repin_velocity = Math.min(25000, Math.round(((currentRepins - prevRepins) / repinDaysDiff) * 100) / 100);
-      } else {
-        delta_repins_24h = 0;
-        daily_repin_velocity = 0;
-      }
+        pinCreatedAt
+      });
+      delta_repins_24h = daily_repin_velocity > 0
+        ? Math.min(PINTEREST_SAVE_CEILING_CAP, Math.round((currentRepins - prevRepins) / repinDaysDiff))
+        : 0;
     }
   }
 
@@ -235,7 +229,7 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     }
 
     // Suppress Pinterest 10,000,001 (10M+) ceiling sentinel transitions on BOTH endpoints or any step in the window
-    if (currentSaves >= PINTEREST_CEILING_VALUE || baseSaves >= PINTEREST_CEILING_VALUE) {
+    if (currentSaves >= PINTEREST_METRIC_CEILING || baseSaves >= PINTEREST_METRIC_CEILING) {
       return 0;
     }
 
@@ -245,8 +239,8 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
       const stepPrevSaves = saveSnaps[k]?.save_count != null ? Number(saveSnaps[k].save_count) : null;
       const stepCurrSaves = saveSnaps[k - 1]?.save_count != null ? Number(saveSnaps[k - 1].save_count) : null;
       if (
-        (stepPrevSaves !== null && stepPrevSaves >= PINTEREST_CEILING_VALUE) ||
-        (stepCurrSaves !== null && stepCurrSaves >= PINTEREST_CEILING_VALUE)
+        (stepPrevSaves !== null && stepPrevSaves >= PINTEREST_METRIC_CEILING) ||
+        (stepCurrSaves !== null && stepCurrSaves >= PINTEREST_METRIC_CEILING)
       ) {
         return 0;
       }

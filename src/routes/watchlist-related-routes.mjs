@@ -10,13 +10,13 @@
 
 import { jsonbParam } from '../db/client.mjs';
 import {
-  redactSecrets,
   jsonResponse,
   isValidPinId,
   checkPinterestCircuitBreaker,
-  invalidateWorkspaceEdgeCache
+  sendPinterestCircuitBreakerResponse
 } from '../http/security-and-response.mjs';
-import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
+import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../domain/pin-format.mjs';
 import { extractCanonicalNumericPinId } from '../core/pinterest/index.mjs';
 import { getWorkspaceSettingsBundle, normalizeRelatedPinEngineMode } from '../modules/workspaces/context.mjs';
@@ -29,8 +29,7 @@ import {
   guardMachineOnlyRoute,
   parseOptionalPositiveIntField,
   parseStrictPinIdList,
-  resolveEffectiveWorkspaceId,
-  sendRateLimitedResponse
+  resolveEffectiveWorkspaceId
 } from './route-helpers.mjs';
 
 const NO_STORE_HEADER = 'private, no-store, no-cache, must-revalidate';
@@ -116,8 +115,9 @@ export function registerWatchlistRelatedRoutes(app) {
 
     const wid = resolveEffectiveWorkspaceId(workspaceId);
     const body = await request.json().catch(() => ({}));
+    const hasExecField = body?.execution_mode !== undefined && body?.execution_mode !== null && String(body.execution_mode).trim() !== '';
     const rawExec = typeof body?.execution_mode === 'string' ? body.execution_mode.trim().toLowerCase() : '';
-    if (rawExec && rawExec !== 'fleet' && rawExec !== 'direct') {
+    if (hasExecField && rawExec !== 'fleet' && rawExec !== 'direct') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid execution_mode. Allowed values: fleet, direct' }, 400, -1);
     }
     const parsed = parseExplicitPinIds(body);
@@ -165,17 +165,18 @@ export function registerWatchlistRelatedRoutes(app) {
         if (!fleetRes.ok) {
           return jsonResponse({ success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message }, fleetRes.status || 502, -1);
         }
-        invalidateWorkspaceCaches(wid, { scopes: ['watchlist', 'pins'] });
-        await invalidateWorkspaceEdgeCache(wid, 'watchlist', 'pins').catch(() => {});
+        invalidateWorkspaceMutation(wid, { scopes: ['watchlist', 'pins'] });
         return jsonResponse({ success: true, execution_mode: 'fleet', ...fleetRes }, 202, -1);
       }
 
       const cb = await checkPinterestCircuitBreaker(env, 'www');
       if (cb?.active) {
-        return sendRateLimitedResponse(reply, cb, {
-          message: `Pinterest circuit breaker active (${cb.remaining_seconds}s).`,
-          cacheSeconds: -1
-        });
+        return sendPinterestCircuitBreakerResponse({
+          active: true,
+          host: cb?.host || 'www',
+          remaining_seconds: Math.max(1, Number(cb?.remaining_seconds ?? cb?.remainingSeconds) || 60),
+          reason: cb?.reason || `Pinterest circuit breaker active (${cb.remaining_seconds}s).`
+        }, reply);
       }
 
       const fullBundle = wantDirectHint ? bundle : await getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: true, env });
@@ -202,11 +203,10 @@ export function registerWatchlistRelatedRoutes(app) {
         await upsertWatchlistSeedPinsBatch(sql, wid, sortedSeedRows.map((s) => s.pin_id), { status: 'crawled' });
       }
 
-      invalidateWorkspaceCaches(wid, { scopes: ['watchlist', 'creators', 'domains', 'pins', 'newborn'] });
-      await invalidateWorkspaceEdgeCache(
-        wid,
-        'watchlist', 'creators', 'domains:leaderboard', 'domains:dossier', 'pins', 'newborn'
-      ).catch(() => {});
+      invalidateWorkspaceMutation(wid, {
+        scopes: ['watchlist', 'creators', 'domains', 'pins', 'newborn'],
+        edgePrefixes: ['domains:leaderboard', 'domains:dossier']
+      });
       schedulePostCrawlFanout({ sql, env, ctx, workspaceId: wid, source: 'watchlist_direct_related', scopes: ['watchlist', 'creators', 'domains', 'pins', 'newborn'] });
       return jsonResponse({
         success: true, dispatched: false, execution_mode: 'direct', mode: 'watchlist_pins',
@@ -214,7 +214,7 @@ export function registerWatchlistRelatedRoutes(app) {
         total_discovered: totalDiscovered, total_staged: 0, results
       }, 200, -1);
     } catch (err) {
-      return jsonResponse({ success: false, error: err?.code || 'INTERNAL_ERROR', message: redactSecrets(err?.message || String(err)) }, err?.status || 500, -1);
+      return await handleRouteContractError(err, { env, reply, cacheSeconds: -1 });
     }
   });
 
@@ -280,12 +280,10 @@ export function registerWatchlistRelatedRoutes(app) {
           affectedWids.add(filterWid);
         }
         for (const awid of affectedWids) {
-          invalidateWorkspaceCaches(awid, { scopes: ['watchlist', 'pins', 'folders'] });
-          await invalidateWorkspaceEdgeCache(awid, 'watchlist', 'pins', 'folders').catch(() => {});
+          invalidateWorkspaceMutation(awid, { scopes: ['watchlist', 'pins', 'folders'] });
         }
         if (affectedWids.size === 0 && Number(strandedDrain?.dispatched_count || 0) > 0) {
-          invalidateWorkspaceCaches(null, { scopes: ['watchlist', 'pins', 'folders'] });
-          await invalidateWorkspaceEdgeCache(null, 'watchlist', 'pins', 'folders').catch(() => {});
+          invalidateWorkspaceMutation(null, { scopes: ['watchlist', 'pins', 'folders'] });
         }
       }
 
@@ -296,7 +294,7 @@ export function registerWatchlistRelatedRoutes(app) {
         stranded_campaign_seeds: strandedDrain
       }, 200, -1);
     } catch (err) {
-      return jsonResponse({ success: false, error: err?.code || 'INTERNAL_ERROR', message: redactSecrets(err?.message || String(err)) }, err?.status || 500, -1);
+      return await handleRouteContractError(err, { env, reply, cacheSeconds: -1 });
     }
   });
 }

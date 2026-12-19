@@ -9,12 +9,13 @@
  * - Preserves `GREATEST(COALESCE(total_boards, 0), fetchedCount)` floor on `competitor_profiles`
  */
 
-import { chunkArray, toIsoOrNull } from '../../utils.mjs';
-import { runInTx, jsonbParam } from '../../db/client.mjs';
+import { toIsoOrNull } from '../../utils.mjs';
+import { runInTx } from '../../db/client.mjs';
 import { fetchBoardsResource } from '../../core/pinterest/creators-boards.mjs';
 import { normalizePinterestUsername, decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
+import { upsertCompetitorBoardsBatchTx } from './boards-upsert-sql.mjs';
 
 const BASELINE_MAX_PAGES = 20;
 const DELTA_MAX_PAGES = 4;
@@ -131,54 +132,12 @@ export async function syncCompetitorBoardsMetadata(
     if (authenticNames.length > 0) {
       await tx`DELETE FROM competitor_boards WHERE competitor_id = ${numericId} AND board_id LIKE 'cb-%' AND LOWER(TRIM(name)) = ANY(${authenticNames});`;
     }
-    for (const chunk of chunkArray(dedupedRecords, 200)) {
-      const upserted = await tx`
-        INSERT INTO competitor_boards (
-          competitor_id, board_id, name, url, pin_count, follower_count, section_count, last_pinned_at, board_created_at,
-          is_new_board, first_indexed_at, last_metadata_synced_at, metadata, created_at, updated_at
-        )
-        SELECT ${numericId}, x.board_id, x.name, x.url, COALESCE(x.pin_count, 0), COALESCE(x.follower_count, 0),
-          COALESCE(x.section_count, 0), x.last_pinned_at, x.board_created_at, COALESCE(x.is_new_board, FALSE),
-          NOW(), NOW(), COALESCE(x.metadata, '{}'::jsonb), COALESCE(x.board_created_at, NOW()), NOW()
-        FROM jsonb_to_recordset(${jsonbParam(tx, chunk)}) AS x(
-          board_id VARCHAR(64), name VARCHAR(255), url TEXT, pin_count INT, follower_count INT, section_count INT,
-          last_pinned_at TIMESTAMPTZ, board_created_at TIMESTAMPTZ, is_new_board BOOLEAN, metadata JSONB
-        )
-        ON CONFLICT (competitor_id, board_id) DO UPDATE SET
-          name = EXCLUDED.name, url = EXCLUDED.url,
-          prev_pin_count = CASE WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN competitor_boards.pin_count ELSE COALESCE(competitor_boards.prev_pin_count, competitor_boards.pin_count) END,
-          pin_count_delta = CASE WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN EXCLUDED.pin_count - COALESCE(competitor_boards.pin_count, 0)
-            WHEN competitor_boards.prev_pin_count IS NOT NULL THEN EXCLUDED.pin_count - competitor_boards.prev_pin_count
-            ELSE COALESCE(competitor_boards.pin_count_delta, 0) + (EXCLUDED.pin_count - COALESCE(competitor_boards.pin_count, 0)) END,
-          follower_count_delta = CASE WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN EXCLUDED.follower_count - COALESCE(competitor_boards.follower_count, 0)
-            ELSE COALESCE(competitor_boards.follower_count_delta, 0) + (EXCLUDED.follower_count - COALESCE(competitor_boards.follower_count, 0)) END,
-          section_count_delta = CASE WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN EXCLUDED.section_count - COALESCE(competitor_boards.section_count, 0)
-            ELSE COALESCE(competitor_boards.section_count_delta, 0) + (EXCLUDED.section_count - COALESCE(competitor_boards.section_count, 0)) END,
-          prev_last_pinned_at = CASE WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN competitor_boards.last_pinned_at ELSE competitor_boards.prev_last_pinned_at END,
-          pin_count = EXCLUDED.pin_count, follower_count = EXCLUDED.follower_count, section_count = EXCLUDED.section_count,
-          last_pinned_at = COALESCE(EXCLUDED.last_pinned_at, competitor_boards.last_pinned_at),
-          board_created_at = COALESCE(EXCLUDED.board_created_at, competitor_boards.board_created_at),
-          is_new_board = CASE WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN FALSE ELSE COALESCE(competitor_boards.is_new_board, FALSE) END,
-          last_metadata_synced_at = NOW(),
-          metadata = (CASE WHEN jsonb_typeof(competitor_boards.metadata) = 'object' THEN competitor_boards.metadata ELSE '{}'::jsonb END)
-            || jsonb_strip_nulls(EXCLUDED.metadata)
-            || CASE WHEN jsonb_typeof(competitor_boards.metadata->'board_vase') = 'array' AND jsonb_array_length(competitor_boards.metadata->'board_vase') > 0
-              AND (EXCLUDED.metadata->'board_vase' IS NULL OR jsonb_array_length(EXCLUDED.metadata->'board_vase') = 0)
-              THEN jsonb_build_object('board_vase', competitor_boards.metadata->'board_vase') ELSE '{}'::jsonb END,
-          updated_at = NOW()
-        RETURNING id, is_new_board;
-      `;
-      if (Array.isArray(upserted)) {
-        syncedCount += upserted.length;
-        for (const r of upserted) if (r?.is_new_board === true) newBoardsCount += 1;
-      }
-    }
+    const upsertRes = await upsertCompetitorBoardsBatchTx(tx, numericId, dedupedRecords, {
+      includeMetadata: true,
+      includeIsNewBoard: true
+    });
+    syncedCount = upsertRes.syncedCount;
+    newBoardsCount = upsertRes.newBoardsCount;
     await tx`
       UPDATE competitor_profiles
       SET total_boards = GREATEST(COALESCE(total_boards, 0), ${fetchedCount}, (SELECT COUNT(DISTINCT LOWER(TRIM(name)))::int FROM competitor_boards WHERE competitor_id = ${numericId})),

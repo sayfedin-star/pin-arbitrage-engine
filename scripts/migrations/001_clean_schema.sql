@@ -3,7 +3,7 @@
 -- Version: 001 (clean_schema)
 --
 -- Canonical V6 Clean-Slate Schema for Pin Arbitrage Engine (PAE)
--- PostgreSQL 16 — 41 Canonical Base Tables, 4 Functions, 3 Triggers, 0 Materialized
+-- PostgreSQL 16 — 41 Canonical Base Tables, 4 Functions, 4 Triggers, 0 Materialized
 -- Views, 100% Symmetric Multi-Workspace Tenant Isolation (WS1 === WSN),
 -- Page-1 Dual-SERP (Auth + Guest + Displaced + Promoted + Unresolved),
 -- Dedicated `pinterest_interest_taxonomy`, `workspace_linkless_rollup`,
@@ -291,7 +291,7 @@ CREATE TABLE IF NOT EXISTS public.workspace_settings (
   watchlist_sweep_interval_days SMALLINT NOT NULL DEFAULT 7 CONSTRAINT chk_ws_settings_watchlist_sweep_interval CHECK (watchlist_sweep_interval_days IN (7, 14, 21, 30)),
   watchlist_pins_auto_related_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   watchlist_pins_related_limit INTEGER NOT NULL DEFAULT 30 CONSTRAINT chk_ws_watchlist_pins_related_limit CHECK (watchlist_pins_related_limit BETWEEN 10 AND 50),
-  execution_mode VARCHAR(16) NOT NULL DEFAULT 'fleet' CONSTRAINT chk_ws_settings_exec_mode CHECK (execution_mode IN ('auto', 'direct', 'fleet')),
+  execution_mode VARCHAR(16) NOT NULL DEFAULT 'fleet' CONSTRAINT chk_ws_settings_exec_mode CHECK (execution_mode IN ('direct', 'fleet')),
   pinterest_cookie_enc TEXT CONSTRAINT chk_ws_settings_cookie_enc_v1 CHECK (pinterest_cookie_enc IS NULL OR pinterest_cookie_enc LIKE 'enc:v1:%'),
   cookie_health VARCHAR(24) NOT NULL DEFAULT 'missing' CONSTRAINT chk_ws_settings_cookie_health CHECK (cookie_health IN ('missing', 'untested', 'valid', 'expired', 'decrypt_failed')),
   cookie_checked_at TIMESTAMPTZ,
@@ -300,7 +300,7 @@ CREATE TABLE IF NOT EXISTS public.workspace_settings (
   auth_daily_date DATE,
   auth_daily_requests INTEGER NOT NULL DEFAULT 0,
   extraction_targets JSONB NOT NULL DEFAULT '{"search":{"enabled":true,"target_pins":500},"boards":{"enabled":true,"max_boards_per_keyword":5,"target_pins_per_board":100},"idea_page":{"enabled":true,"target_pins":250},"home_feed":{"enabled":false,"target_pins":250},"related_pins":{"target_pins":300},"default_capsule_mode":"smart_compound","taxonomy_refresh_days":7,"taxonomy_annotation_cooldown_days":60,"taxonomy_unmapped_retry_days":30,"taxonomy_min_annotation_pins":1,"taxonomy_scope_include_related":true,"empty_annotation_retry_enabled":true,"empty_annotation_retry_days":7}'::jsonb CONSTRAINT chk_ws_settings_extraction_targets CHECK (jsonb_typeof(extraction_targets) = 'object'),
-  pin_graph_rules JSONB NOT NULL DEFAULT '{"auto_trigger_enabled":false,"min_saves":100,"min_repins":1500,"max_pin_age_days":30,"match_mode":"all","linkless_only":false,"max_pages":20,"seed_dedup_days":14,"engine_mode":"seo_pure"}'::jsonb CONSTRAINT chk_ws_settings_pin_graph_rules CHECK (jsonb_typeof(pin_graph_rules) = 'object'),
+  pin_graph_rules JSONB NOT NULL DEFAULT '{"min_saves":100,"min_repins":1500,"max_pin_age_days":30,"match_mode":"all","linkless_only":false,"max_pages":20,"seed_dedup_days":14,"engine_mode":"seo_pure"}'::jsonb CONSTRAINT chk_ws_settings_pin_graph_rules CHECK (jsonb_typeof(pin_graph_rules) = 'object'),
   last_discovery_run_at TIMESTAMPTZ NULL,
   last_watchlist_poll_at TIMESTAMPTZ NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -467,13 +467,24 @@ CREATE INDEX IF NOT EXISTS idx_ump_pin_status
 
 CREATE INDEX IF NOT EXISTS idx_ump_search_trgm
   ON public.universal_master_pins
-  USING gin ((LOWER(COALESCE(title, '')) || ' ' || LOWER(COALESCE(clean_domain, ''))) public.gin_trgm_ops)
-  WHERE COALESCE(is_repin, FALSE) = FALSE;
+  USING gin ((LOWER(COALESCE(title, '')) || ' ' || LOWER(COALESCE(clean_domain, ''))) public.gin_trgm_ops);
 
-CREATE OR REPLACE TRIGGER trg_ump_sync_clean_domain
-  BEFORE INSERT OR UPDATE OF domain, destination_url, clean_domain, is_linkless
+CREATE OR REPLACE TRIGGER trg_ump_sync_clean_domain_ins
+  BEFORE INSERT
   ON public.universal_master_pins
   FOR EACH ROW EXECUTE FUNCTION public.pae_sync_clean_domain();
+
+CREATE OR REPLACE TRIGGER trg_ump_sync_clean_domain_upd
+  BEFORE UPDATE OF domain, destination_url, clean_domain, is_linkless
+  ON public.universal_master_pins
+  FOR EACH ROW
+  WHEN (
+    OLD.domain IS DISTINCT FROM NEW.domain
+    OR OLD.destination_url IS DISTINCT FROM NEW.destination_url
+    OR OLD.clean_domain IS DISTINCT FROM NEW.clean_domain
+    OR OLD.is_linkless IS DISTINCT FROM NEW.is_linkless
+  )
+  EXECUTE FUNCTION public.pae_sync_clean_domain();
 
 -- (6/41) pins_daily_metrics
 CREATE TABLE IF NOT EXISTS public.pins_daily_metrics (
@@ -496,7 +507,7 @@ CREATE TABLE IF NOT EXISTS public.pins_daily_metrics (
 );
 
 CREATE INDEX IF NOT EXISTS idx_pdm_recorded_date
-  ON public.pins_daily_metrics (recorded_date);
+  ON public.pins_daily_metrics (recorded_date, pin_id);
 
 -- (7/41) tracked_keywords (pure shared canonical keyword dictionary)
 CREATE TABLE IF NOT EXISTS public.tracked_keywords (
@@ -563,7 +574,6 @@ CREATE TABLE IF NOT EXISTS public.keyword_folder_items (
   newborn_last_hunted_at TIMESTAMPTZ,
   newborn_next_hunt_at TIMESTAMPTZ,
   newborn_empty_cycles SMALLINT NOT NULL DEFAULT 0 CONSTRAINT chk_kfi_empty_cycles CHECK (newborn_empty_cycles >= 0),
-  newborn_cadence_override_days SMALLINT DEFAULT NULL CONSTRAINT chk_kfi_newborn_cadence CHECK (newborn_cadence_override_days IS NULL OR newborn_cadence_override_days IN (0, 7, 10, 14, 30)),
   added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (folder_id, keyword_id),
   CONSTRAINT fk_kfi_folder_workspace
@@ -793,11 +803,23 @@ CREATE TABLE IF NOT EXISTS public.competitor_profiles (
 CREATE INDEX IF NOT EXISTS idx_cp_trgm_username
   ON public.competitor_profiles USING gin ((username::text) public.gin_trgm_ops);
 
+CREATE INDEX IF NOT EXISTS idx_cp_trgm_display_name
+  ON public.competitor_profiles USING gin (LOWER(display_name) public.gin_trgm_ops)
+  WHERE display_name IS NOT NULL AND display_name <> '';
+
+CREATE INDEX IF NOT EXISTS idx_cp_verified_website_domain
+  ON public.competitor_profiles (
+    (REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(BTRIM(COALESCE(website_url, ''), E' \t\r\n\f')), '^https?://', ''), '[/?#].*$', ''), '^.*@', ''), ':[0-9]*$', ''), '\.+$', ''), '^www\.', ''))
+  )
+  WHERE profile_status = 'active'
+    AND deleted_at IS NULL
+    AND metadata->'domain_verified' = 'true'::jsonb;
+
 CREATE INDEX IF NOT EXISTS idx_cp_profile_status
   ON public.competitor_profiles (profile_status)
   WHERE profile_status <> 'active';
 
--- (15/41) competitor_boards (zero secondary indexes)
+-- (15/41) competitor_boards
 CREATE TABLE IF NOT EXISTS public.competitor_boards (
   id SERIAL PRIMARY KEY,
   competitor_id INTEGER NOT NULL REFERENCES public.competitor_profiles(id) ON DELETE CASCADE,
@@ -828,6 +850,9 @@ CREATE TABLE IF NOT EXISTS public.competitor_boards (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (competitor_id, board_id)
 ) WITH (fillfactor = 80);
+
+CREATE INDEX IF NOT EXISTS idx_cb_board_id
+  ON public.competitor_boards (board_id);
 
 -- (16/41) competitor_board_pins
 CREATE TABLE IF NOT EXISTS public.competitor_board_pins (
@@ -1158,10 +1183,6 @@ CREATE INDEX IF NOT EXISTS idx_ww_pin_active_mod20
   ON public.workspace_watchlist (((ABS((hashtext((entity_key)::text))::bigint) % (20)::bigint)))
   WHERE entity_type = 'pin' AND is_paused = FALSE;
 
-CREATE INDEX IF NOT EXISTS idx_ww_ws_active_type
-  ON public.workspace_watchlist (workspace_id, entity_type)
-  WHERE is_paused = FALSE;
-
 CREATE INDEX IF NOT EXISTS idx_ww_entity_type_key
   ON public.workspace_watchlist (entity_type, entity_key);
 
@@ -1447,6 +1468,10 @@ CREATE INDEX IF NOT EXISTS idx_wnp_ws_seed_query_lower_seen
   ON public.workspace_newborn_pins (workspace_id, LOWER(BTRIM(seed_query)), first_seen_at DESC)
   WHERE seed_query IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS idx_wnp_ws_unfoldered
+  ON public.workspace_newborn_pins (workspace_id)
+  WHERE folder_id IS NULL AND stage <> 'discarded';
+
 -- (34/41) newborn_run_candidates
 CREATE TABLE IF NOT EXISTS public.newborn_run_candidates (
   run_id BIGINT NOT NULL,
@@ -1624,10 +1649,6 @@ CREATE TABLE IF NOT EXISTS public.workspace_creator_tracked_pins (
 
 CREATE INDEX IF NOT EXISTS idx_wctp_active_mod20
   ON public.workspace_creator_tracked_pins (((ABS((hashtext((pin_id)::text))::bigint) % (20)::bigint)), competitor_id)
-  WHERE is_active = TRUE;
-
-CREATE INDEX IF NOT EXISTS idx_wctp_ws_comp_active
-  ON public.workspace_creator_tracked_pins (workspace_id, competitor_id)
   WHERE is_active = TRUE;
 
 CREATE INDEX IF NOT EXISTS idx_wctp_pin_ws

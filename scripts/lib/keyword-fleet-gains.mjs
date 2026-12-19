@@ -11,13 +11,19 @@ import { toNullableNumber } from '../../src/lib/validators.mjs';
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 /**
- * Recomputes rolling save gains (5d, 7d, 10d, 15d) from pins_daily_metrics
- * using strict span & tolerance gates in calculateRollingGainsFromSnapshots.
- * Keyset-paginated over universal_master_pins (pageSize = 2000) to keep memory bounded.
+ * Recomputes rolling save gains (5d, 7d, 10d, 15d) from recent `pins_daily_metrics`
+ * (Index-Only Scan over `idx_pdm_recorded_date (recorded_date, pin_id)` within `recentHours`)
+ * joined to `universal_master_pins` instead of scanning 100% of UMP on every run.
+ * When `clearStaleGlobal === true` (global nightly sweep), also clears stale non-null gains
+ * on pins whose `last_scraped_at < NOW() - INTERVAL '15 days'` in bounded keyset chunks.
  */
-export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000, nowUtc: injectedNowUtc = null } = {}) {
+export async function refreshRollingWindowGainsBatch(
+  sql,
+  { pageSize = 2000, nowUtc: injectedNowUtc = null, recentHours = 48, clearStaleGlobal = false } = {}
+) {
   const nowUtc = injectedNowUtc ? new Date(injectedNowUtc) : new Date();
   const safePageSize = clampInt(pageSize, 2000, 1, 10000);
+  const safeRecentHours = clampInt(recentHours, 48, 1, 24 * 365);
   const normalizeIntGain = (val) => {
     const num = toNullableNumber(val);
     return num === null ? null : Math.round(num);
@@ -28,18 +34,18 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000, now
 
   while (true) {
     const pinRows = await sql`
-      SELECT pin_id, created_at_pinterest, gains_5d, gains_7d, gains_10d, gains_15d, delta_repins_24h, daily_repin_velocity
-      FROM universal_master_pins
-      WHERE pin_id > ${lastPinId}
-        AND (
-          is_hydrated = TRUE
-          OR gains_5d IS NOT NULL
-          OR gains_7d IS NOT NULL
-          OR gains_10d IS NOT NULL
-          OR gains_15d IS NOT NULL
-        )
-      ORDER BY pin_id ASC
-      LIMIT ${safePageSize};
+      WITH recent_pins AS (
+        SELECT DISTINCT pdm.pin_id
+        FROM pins_daily_metrics pdm
+        WHERE pdm.recorded_date >= ((NOW() AT TIME ZONE 'UTC') - (${safeRecentHours}::int * INTERVAL '1 hour'))::date
+          AND pdm.pin_id > ${lastPinId}
+        ORDER BY pdm.pin_id ASC
+        LIMIT ${safePageSize}
+      )
+      SELECT ump.pin_id, ump.is_hydrated, ump.created_at_pinterest, ump.gains_5d, ump.gains_7d, ump.gains_10d, ump.gains_15d, ump.delta_repins_24h, ump.daily_repin_velocity
+      FROM recent_pins rp
+      JOIN universal_master_pins ump ON ump.pin_id = rp.pin_id
+      ORDER BY ump.pin_id ASC;
     `;
 
     if (!Array.isArray(pinRows) || pinRows.length === 0) break;
@@ -47,14 +53,25 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000, now
     const pagePinIds = pinRows.map((p) => String(p.pin_id || '')).filter(Boolean);
     if (pagePinIds.length === 0) break;
 
-    const snapRows = await sql`
-      SELECT pin_id, recorded_date::text AS recorded_date, save_count, repin_count, daily_save_velocity, is_hydrated
-      FROM pins_daily_metrics
-      WHERE pin_id = ANY(${pagePinIds}::text[])
-        AND recorded_date >= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '25 days')::date
-        AND save_count IS NOT NULL
-      ORDER BY pin_id ASC, recorded_date DESC;
-    `;
+    const eligiblePins = pinRows.filter((p) => (
+      p.is_hydrated !== false
+      || p.gains_5d != null
+      || p.gains_7d != null
+      || p.gains_10d != null
+      || p.gains_15d != null
+    ));
+    const eligiblePinIds = eligiblePins.map((p) => String(p.pin_id || '')).filter(Boolean);
+
+    const snapRows = eligiblePinIds.length > 0
+      ? await sql`
+          SELECT pin_id, recorded_date::text AS recorded_date, save_count, repin_count, daily_save_velocity, is_hydrated
+          FROM pins_daily_metrics
+          WHERE pin_id = ANY(${eligiblePinIds}::text[])
+            AND recorded_date >= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '25 days')::date
+            AND save_count IS NOT NULL
+          ORDER BY pin_id ASC, recorded_date DESC;
+        `
+      : [];
 
     const snapsByPin = new Map();
     for (const row of snapRows) {
@@ -69,7 +86,7 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000, now
     }
 
     const changed = [];
-    for (const pin of pinRows) {
+    for (const pin of eligiblePins) {
       const pid = String(pin.pin_id || '');
       if (!pid) continue;
       const rawSnaps = snapsByPin.get(pid) || [];
@@ -145,6 +162,40 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000, now
     totalUpdated += changed.length;
     lastPinId = pagePinIds[pagePinIds.length - 1];
     if (pinRows.length < safePageSize) break;
+  }
+
+  if (clearStaleGlobal === true) {
+    let staleLastPinId = '';
+    const MAX_STALE_PAGES = 50;
+    for (let page = 0; page < MAX_STALE_PAGES; page++) {
+      const cleared = await sql`
+        WITH stale AS (
+          SELECT ump.pin_id
+          FROM universal_master_pins ump
+          WHERE ump.pin_id > ${staleLastPinId}
+            AND ump.last_scraped_at < NOW() - INTERVAL '15 days'
+            AND (
+              ump.gains_5d IS NOT NULL
+              OR ump.gains_7d IS NOT NULL
+              OR ump.gains_10d IS NOT NULL
+              OR ump.gains_15d IS NOT NULL
+            )
+          ORDER BY ump.pin_id ASC
+          LIMIT ${safePageSize}
+        )
+        UPDATE universal_master_pins ump
+        SET gains_5d = NULL, gains_7d = NULL, gains_10d = NULL, gains_15d = NULL
+        FROM stale s
+        WHERE ump.pin_id = s.pin_id
+        RETURNING ump.pin_id;
+      `;
+      const clearedRows = Array.isArray(cleared) ? cleared : [];
+      if (clearedRows.length === 0) break;
+      totalUpdated += clearedRows.length;
+      const sortedIds = clearedRows.map((r) => String(r?.pin_id || '')).filter(Boolean).sort();
+      if (sortedIds.length === 0 || clearedRows.length < safePageSize) break;
+      staleLastPinId = sortedIds[sortedIds.length - 1];
+    }
   }
 
   return totalUpdated;

@@ -219,14 +219,14 @@ export async function runPhase4BContractRegressions() {
     id: 42,
     name: 'Test',
     pin_graph_rules: {
-      auto_trigger_enabled: true, min_saves: 75, min_repins: 220, max_pin_age_days: 14,
+      min_saves: 75, min_repins: 220, max_pin_age_days: 14,
       match_mode: 'all', linkless_only: true, max_pages: 10, seed_dedup_days: 7
     }
   };
   fld.syncFolderSettingsFromActive();
   await fld.saveFolderSettings(false);
   const patchFld = fldCalls.find((c) => c.url === '/api/folders/42' && c.method === 'PATCH');
-  assert.equal(Object.keys(patchFld.body.pin_graph_rules).length, 9);
+  assert.equal(Object.keys(patchFld.body.pin_graph_rules).length, 8);
   assert.equal(patchFld.body.pin_graph_rules.min_saves, 75);
   assert.equal(patchFld.body.pin_graph_rules.match_mode, 'all');
   assert.equal(patchFld.body.pin_graph_rules.seed_dedup_days, 7);

@@ -25,46 +25,48 @@ import { fetchAdsTxt } from './ad-network-http.mjs';
 /**
  * Fetches, detects network, tracks transitions, and caches results into Unified PostgreSQL.
  */
-export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null, preverifiedEligible = false, fetchAdsTxtFn = fetchAdsTxt } = {}) {
+export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null, preverifiedEligible = false, deferPersist = false, existingRow = undefined, fetchAdsTxtFn = fetchAdsTxt } = {}) {
   const cleanDomain = normalizeExternalDomain(rawDomain);
   if (!cleanDomain) return null;
 
   // 1. Check existing record in shared domain_facts (domain)
-  let existing = null;
-  try {
-    [existing] = await sql`
-      SELECT
-        domain,
-        COALESCE(ad_network, 'unchecked') AS current_ad_network,
-        ad_network,
-        ad_manager_domain,
-        primary_pub_id,
-        previous_ad_network,
-        ad_switched_at AS switched_at,
-        ad_switched_at,
-        ad_network_history AS network_history,
-        ad_network_history,
-        ads_txt_status,
-        raw_header_snippet,
-        ads_checked_at AS checked_at,
-        ads_checked_at,
-        updated_at,
-        NOW() AS db_now,
-        EXTRACT(EPOCH FROM (
-          NOW() - COALESCE(
-            ads_checked_at,
-            CASE WHEN COALESCE(ad_network, 'unchecked') IN ('failed', 'protected') THEN updated_at ELSE NULL END
-          )
-        ))::double precision AS ads_elapsed_secs
-      FROM domain_facts
-      WHERE domain = ${cleanDomain};
-    `;
-  } catch (dbReadErr) {
-    console.error(`[ad-network-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] })));
-    if (throwOnDbError) {
-      const wrapped = dbReadErr instanceof Error ? dbReadErr : new Error(String(dbReadErr));
-      wrapped.isDbError = true;
-      throw wrapped;
+  let existing = existingRow !== undefined ? existingRow : null;
+  if (existingRow === undefined) {
+    try {
+      [existing] = await sql`
+        SELECT
+          domain,
+          COALESCE(ad_network, 'unchecked') AS current_ad_network,
+          ad_network,
+          ad_manager_domain,
+          primary_pub_id,
+          previous_ad_network,
+          ad_switched_at AS switched_at,
+          ad_switched_at,
+          ad_network_history AS network_history,
+          ad_network_history,
+          ads_txt_status,
+          raw_header_snippet,
+          ads_checked_at AS checked_at,
+          ads_checked_at,
+          updated_at,
+          NOW() AS db_now,
+          EXTRACT(EPOCH FROM (
+            NOW() - COALESCE(
+              ads_checked_at,
+              CASE WHEN COALESCE(ad_network, 'unchecked') IN ('failed', 'protected') THEN updated_at ELSE NULL END
+            )
+          ))::double precision AS ads_elapsed_secs
+        FROM domain_facts
+        WHERE domain = ${cleanDomain};
+      `;
+    } catch (dbReadErr) {
+      console.error(`[ad-network-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] })));
+      if (throwOnDbError) {
+        const wrapped = dbReadErr instanceof Error ? dbReadErr : new Error(String(dbReadErr));
+        wrapped.isDbError = true;
+        throw wrapped;
+      }
     }
   }
 
@@ -196,6 +198,29 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
   const finalAdsTxtStatus = preserveExisting ? (existing?.ads_txt_status || adsTxtStatus) : adsTxtStatus;
   const finalHeaderSnippet = preserveExisting ? (existing?.raw_header_snippet ?? null) : headerSnippet;
 
+  if (deferPersist) {
+    const norm = normalizeMonetizationRecord({
+      domain: cleanDomain,
+      current_ad_network: finalNetwork,
+      ad_manager_domain: finalManagerDomain ?? existing?.ad_manager_domain ?? null,
+      primary_pub_id: finalPrimaryPubId ?? existing?.primary_pub_id ?? null,
+      previous_ad_network: prevNetwork,
+      switched_at: switchedAt,
+      network_history: networkHistory,
+      ads_txt_status: finalAdsTxtStatus,
+      raw_header_snippet: finalHeaderSnippet ?? existing?.raw_header_snippet ?? null,
+      checked_at: new Date().toISOString()
+    });
+    return {
+      ...norm,
+      _persistRow: {
+        domain: cleanDomain, ad_network: finalNetwork, ad_manager_domain: finalManagerDomain,
+        primary_pub_id: finalPrimaryPubId, previous_ad_network: prevNetwork, ad_switched_at: switchedAt,
+        ad_network_history: networkHistory, ads_txt_status: finalAdsTxtStatus, raw_header_snippet: finalHeaderSnippet
+      }
+    };
+  }
+
   const eligibleCte = (Boolean(preverifiedEligible) || isBatchPreverifiedEligible(cleanDomain, workspaceId))
     ? sql`WITH eligible AS (SELECT 1 AS ok)`
     : domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId });
@@ -215,107 +240,52 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       FROM eligible
       ON CONFLICT (domain) DO UPDATE SET
         ad_network = CASE
-          WHEN (
-            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-          ) OR (
-            EXCLUDED.ad_network = 'affiliate_only'
-            AND EXCLUDED.ads_txt_status = 'not_found'
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
-          ) THEN domain_facts.ad_network
+          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
+            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
+            THEN domain_facts.ad_network
           ELSE EXCLUDED.ad_network
         END,
         ad_manager_domain = CASE
-          WHEN (
-            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-          ) OR (
-            EXCLUDED.ad_network = 'affiliate_only'
-            AND EXCLUDED.ads_txt_status = 'not_found'
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
-          ) THEN domain_facts.ad_manager_domain
+          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
+            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
+            THEN domain_facts.ad_manager_domain
           ELSE COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain)
         END,
         primary_pub_id = CASE
-          WHEN (
-            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-          ) OR (
-            EXCLUDED.ad_network = 'affiliate_only'
-            AND EXCLUDED.ads_txt_status = 'not_found'
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
-          ) THEN domain_facts.primary_pub_id
+          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
+            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
+            THEN domain_facts.primary_pub_id
           ELSE COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id)
         END,
         previous_ad_network = CASE
-          WHEN (
-            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-          ) OR (
-            EXCLUDED.ad_network = 'affiliate_only'
-            AND EXCLUDED.ads_txt_status = 'not_found'
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
-          ) THEN domain_facts.previous_ad_network
+          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
+            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
+            THEN domain_facts.previous_ad_network
           ELSE COALESCE(EXCLUDED.previous_ad_network, domain_facts.previous_ad_network)
         END,
         ad_switched_at = CASE
-          WHEN (
-            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-          ) OR (
-            EXCLUDED.ad_network = 'affiliate_only'
-            AND EXCLUDED.ads_txt_status = 'not_found'
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
-          ) THEN domain_facts.ad_switched_at
+          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
+            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
+            THEN domain_facts.ad_switched_at
           ELSE COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at)
         END,
         ad_network_history = CASE
-          WHEN EXCLUDED.ad_network IS NULL OR (
-            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-          ) OR (
-            EXCLUDED.ad_network = 'affiliate_only'
-            AND EXCLUDED.ads_txt_status = 'not_found'
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
-          ) THEN domain_facts.ad_network_history
+          WHEN EXCLUDED.ad_network IS NULL
+            OR (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
+            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
+            THEN domain_facts.ad_network_history
           ELSE EXCLUDED.ad_network_history
         END,
         ads_txt_status = CASE
-          WHEN (
-            EXCLUDED.ads_txt_status IN ('failed', 'protected', 'pending')
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-          ) OR (
-            EXCLUDED.ad_network = 'affiliate_only'
-            AND EXCLUDED.ads_txt_status = 'not_found'
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
-          ) THEN COALESCE(domain_facts.ads_txt_status, EXCLUDED.ads_txt_status)
+          WHEN (EXCLUDED.ads_txt_status IN ('failed', 'protected', 'pending') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
+            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
+            THEN COALESCE(domain_facts.ads_txt_status, EXCLUDED.ads_txt_status)
           ELSE EXCLUDED.ads_txt_status
         END,
         raw_header_snippet = CASE
-          WHEN (
-            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-          ) OR (
-            EXCLUDED.ad_network = 'affiliate_only'
-            AND EXCLUDED.ads_txt_status = 'not_found'
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
-          ) THEN domain_facts.raw_header_snippet
+          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
+            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
+            THEN domain_facts.raw_header_snippet
           ELSE COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet)
         END,
         ads_checked_at = NOW(),

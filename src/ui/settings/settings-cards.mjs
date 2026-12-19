@@ -49,7 +49,7 @@ export function getSettingsCoreCardsHtml() {
     renderExtractionTargetCard({ id: 'ext-boards', label: 'Boards / Keyword', checkLabel: 'Enable Boards extraction', checkModel: 'form.extraction_targets.boards.enabled', numModel: 'form.extraction_targets.boards.max_boards_per_keyword', min: 1, max: 50, numAria: 'Max boards per keyword', hint: 'Default 5 · ~820 fresh · Zero-cookie (cap 50)' }),
     renderExtractionTargetCard({ id: 'ext-board-pins', label: 'Pins / Board', numModel: 'form.extraction_targets.boards.target_pins_per_board', min: 10, max: 400, hint: 'Auth ~360 · Zero-cookie 250/pg', hintExpr: "'Auth ~360 · Zero-cookie 250/pg · ' + boardPagesHint()" }),
     renderExtractionTargetCard({ id: 'ext-ideas', label: 'Idea Page', checkLabel: 'Enable Idea Page extraction', checkModel: 'form.extraction_targets.idea_page.enabled', numModel: 'form.extraction_targets.idea_page.target_pins', min: 10, max: 1000, hint: 'Auth ~560/topic · Auto-pivots when Search ON' }),
-    renderExtractionTargetCard({ id: 'ext-related', label: 'Related Pins', numModel: 'form.extraction_targets.related_pins.target_pins', min: 10, max: 2000, numAria: 'Related Pins depth cap per seed', hint: 'Depth cap per seed · On/Off lives in Related Pins Graph Rules (Auto-trigger)' }),
+    renderExtractionTargetCard({ id: 'ext-related', label: 'Related Pins', numModel: 'form.extraction_targets.related_pins.target_pins', min: 10, max: 2000, numAria: 'Related Pins depth cap per seed', hint: 'Depth cap per seed · Rules live in Related Pins Graph Rules' }),
     renderExtractionTargetCard({ id: 'ext-home', label: 'Home Feed', checkLabel: 'Enable Home Feed extraction', checkModel: 'form.extraction_targets.home_feed.enabled', numModel: 'form.extraction_targets.home_feed.target_pins', min: 10, max: 2000, hint: 'Auth 1,900+ scroll · Cookie required' })
   ].join('');
 
@@ -102,10 +102,9 @@ export function getSettingsCoreCardsHtml() {
             <label for="set-exec-mode" class="${LBL} mb-1.5">Execution Mode</label>
             <select id="set-exec-mode" x-model="form.execution_mode" class="${SEL_INPUT}">
               <option value="fleet">Fleet (Default Parallel Workers)</option>
-              <option value="auto">Auto (Fleet Taxonomy · Threshold-Routed)</option>
               <option value="direct">Direct (Single Request · 100-Term Taxonomy Cap)</option>
             </select>
-            <p class="text-[11px] pae-muted mt-1.5">Fleet &amp; Auto shard taxonomy up to 5,000 terms; Direct caps at 100 terms/request.</p>
+            <p class="text-[11px] pae-muted mt-1.5">Fleet shards taxonomy up to 5,000 terms; Direct caps at 100 terms/request.</p>
           </div>
 
           <div>
@@ -252,7 +251,7 @@ export function getSettingsCoreCardsHtml() {
           </div>
         </section>
 
-        <!-- Card 3: Related Pins Graph Rules (All 9 Keys) -->
+        <!-- Card 3: Related Pins Graph Rules (All 8 Keys) -->
         <section aria-labelledby="settings-card-graph-title" class="lg:col-span-7 pae-card p-5 space-y-4">
           <div class="flex items-center gap-2.5 border-b pae-border pb-3">
             <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
@@ -260,15 +259,11 @@ export function getSettingsCoreCardsHtml() {
             </div>
             <div>
               <h2 id="settings-card-graph-title" class="text-sm font-semibold pae-text">Related Pins Graph Rules</h2>
-              <p class="text-xs pae-muted">Opt-in auto-trigger qualification thresholds for background Discovery and Campaign seeding. On-demand Extract Related and Watchlist Pin sweeps always run regardless of auto-trigger.</p>
+              <p class="text-xs pae-muted">Qualification thresholds for on-demand Related Pins extraction, Campaign seeding, and Watchlist Pin sweeps.</p>
             </div>
           </div>
 
           <div class="flex flex-wrap items-center gap-5">
-            <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-              <input type="checkbox" x-model="form.pin_graph_rules.auto_trigger_enabled" class="${CHK}" />
-              <span>Enable Related Pins Auto-Trigger</span>
-            </label>
             <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
               <input type="checkbox" x-model="form.pin_graph_rules.linkless_only" class="${CHK}" />
               <span>Linkless Pins Only</span>

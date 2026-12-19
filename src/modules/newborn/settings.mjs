@@ -39,7 +39,7 @@ export {
   evaluateAutomationSchedule
 };
 
-function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets, relatedAutoTrigger) {
+function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
   if (!rawExtTargets || typeof rawExtTargets !== 'object' || Array.isArray(rawExtTargets) || Object.keys(rawExtTargets).length === 0) {
     return null;
   }
@@ -57,7 +57,7 @@ function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets, relatedA
     board_more_ideas: { enabled: ext.boards.enabled, page_size: 25, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 25))) },
     ideas_feeds: { enabled: ext.idea_page.enabled, target_pins: ideaPins, max_pages: Math.max(1, Math.min(50, Math.ceil(ideaPins / 25) + 2)) },
     home_feed: { enabled: ext.home_feed.enabled, target_pins: homePins, max_pages: Math.max(1, Math.min(50, Math.ceil(homePins / 50))) },
-    related_pin_snowball: { enabled: relatedAutoTrigger, target_pins: relPins, max_pages: Math.max(1, Math.min(80, Math.ceil(relPins / 25))) }
+    related_pin_snowball: { enabled: false, target_pins: relPins, max_pages: Math.max(1, Math.min(80, Math.ceil(relPins / 25))) }
   };
 }
 
@@ -76,8 +76,7 @@ function deriveNewbornSettingsFromRow(row) {
   if (!row) return normalizeNewbornSettings({});
   const rawExt = parseJsonObject(row.extraction_targets, { fallback: {} });
   const rawPg = parseJsonObject(row.pin_graph_rules, { fallback: {} });
-  const relatedAutoTrigger = normalizePinGraphRules(rawPg).auto_trigger_enabled;
-  const wsSurfacesPatch = buildSurfacePatchFromWorkspaceExtractionTargets(rawExt, relatedAutoTrigger);
+  const wsSurfacesPatch = buildSurfacePatchFromWorkspaceExtractionTargets(rawExt);
   const wsQualPatch = {
     ...(row.max_pin_age_days != null ? { max_age_days: Number(row.max_pin_age_days) } : {}),
     ...(row.min_repin_count != null ? { min_repin_count: Number(row.min_repin_count) } : {}),
@@ -89,7 +88,7 @@ function deriveNewbornSettingsFromRow(row) {
       ...(typeof row.guest_only_discovery === 'boolean' ? { guest_only_discovery: row.guest_only_discovery } : {}),
       ...(rawPg.engine_mode ? { related_engine_mode: normalizeRelatedPinEngineMode(rawPg.engine_mode, 'seo_pure') } : {}),
       ...(wsSurfacesPatch ? { surfaces: wsSurfacesPatch } : {}),
-      snowball: { enabled: relatedAutoTrigger }
+      snowball: { enabled: false }
     },
     automation: {
       schedule: {

@@ -14,6 +14,7 @@
  *   `'queued_newborn'`/`'tracked_keyword'` expansions, or mapped rows (`mapped = TRUE`) in `pinterest_interest_taxonomy`.
  */
 
+import { Semaphore } from '../../src/utils.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { purgeExpiredTrendsCache } from '../../src/modules/keywords/trends-cache.mjs';
 import {
@@ -98,37 +99,61 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
   }
 
   const opts = (label) => ({ batchSize, maxBatchesPerTable, label });
-
-  const pdmRes = await runBatchedDelete((lim) => deletePinsDailyMetricsBatch(sql, { pdmDays, lim }), opts('pins_daily_metrics'));
-  const ksdhRes = await runBatchedDelete((lim) => deleteKeywordSerpDailyHistoryBatch(sql, { serpHistoryDays, lim }), opts('keyword_serp_daily_history'));
-  const kpphRes = await runBatchedDelete((lim) => deleteKeywordPopularPinsHistoryBatch(sql, { popularPinsHistoryDays, lim }), opts('keyword_popular_pins_history'));
-  const keRes = await runBatchedDelete((lim) => deleteStaleKeywordExpansionsBatch(sql, { keywordExpansionsDays, lim }), opts('keyword_expansions'));
-  const kspRes = await runBatchedDelete((lim) => deleteDisplacedSerpPositionsBatch(sql, { serpDisplacedDays, lim }), opts('keyword_serp_positions'));
-  const ksguRes = await runBatchedDelete((lim) => deleteDisplacedGuestUnresolvedBatch(sql, { guestUnresolvedDays, lim }), opts('keyword_serp_guest_unresolved'));
-  const ksppRes = await runBatchedDelete((lim) => deleteInactivePromotedPinsBatch(sql, { promotedDays, lim }), opts('keyword_serp_promoted_pins'));
-  const wnpNullRes = await runBatchedDelete((lim) => nullifyPrunableNewbornPinLastRunBatch(sql, { newbornRunsDays, lim }), opts('workspace_newborn_pins_last_run'));
-  const nrunsRes = await runBatchedDelete((lim) => deleteTerminalNewbornRunsBatch(sql, { newbornRunsDays, lim }), opts('newborn_runs'));
-  const chsRes = await runBatchedDelete((lim) => deleteCompetitorHistorySnapshotsBatch(sql, { compSnapsDays, lim }), opts('competitor_history_snapshots'));
-  const wkBatchesRes = await runBatchedDelete((lim) => pruneWorkspaceKeywordIntakeBatches(sql, { intakeBatchDays, maxIntakeBatches, lim }), opts('workspace_keywords_intake_batches'));
-  const tkMetaRes = await runBatchedDelete((lim) => pruneTrackedKeywordIntakeMetaBatch(sql, { intakeBatchDays, lim }), opts('tracked_keywords_intake_meta'));
-  const pitRes = await runBatchedDelete((lim) => deleteExpiredUnmappedTaxonomyBatch(sql, { lim }), opts('pinterest_interest_taxonomy'));
+  const isInsideTx = Boolean(sql && typeof sql.savepoint === 'function');
+  const requestedConcurrency = Math.max(1, Math.min(6, Number(options.concurrency) || 3));
+  const concurrency = isInsideTx ? 1 : requestedConcurrency;
 
   const summary = {
     trends_cache: trendsCachePurged,
-    pinterest_interest_taxonomy: pitRes.deleted,
-    pins_daily_metrics: pdmRes.deleted,
-    keyword_serp_daily_history: ksdhRes.deleted,
-    keyword_popular_pins_history: kpphRes.deleted,
-    keyword_expansions: keRes.deleted,
-    keyword_serp_positions: kspRes.deleted,
-    keyword_serp_guest_unresolved: ksguRes.deleted,
-    keyword_serp_promoted_pins: ksppRes.deleted,
-    workspace_newborn_pins_last_run_nullified: wnpNullRes.deleted,
-    newborn_runs: nrunsRes.deleted,
-    competitor_history_snapshots: chsRes.deleted,
-    workspace_keywords_intake_batches: wkBatchesRes.deleted,
-    tracked_keywords_intake_meta: tkMetaRes.deleted
+    pinterest_interest_taxonomy: 0,
+    pins_daily_metrics: 0,
+    keyword_serp_daily_history: 0,
+    keyword_popular_pins_history: 0,
+    keyword_expansions: 0,
+    keyword_serp_positions: 0,
+    keyword_serp_guest_unresolved: 0,
+    keyword_serp_promoted_pins: 0,
+    workspace_newborn_pins_last_run_nullified: 0,
+    newborn_runs: 0,
+    competitor_history_snapshots: 0,
+    workspace_keywords_intake_batches: 0,
+    tracked_keywords_intake_meta: 0
   };
+
+  // Independent retention lanes with bounded parallelism (concurrency=1 inside PG transactions).
+  // Strictly preserves causal chains:
+  //   (a) nullifyPrunableNewbornPinLastRunBatch -> deleteTerminalNewbornRunsBatch
+  //   (b) pruneWorkspaceKeywordIntakeBatches -> pruneTrackedKeywordIntakeMetaBatch
+  const lanes = [
+    async () => { summary.pins_daily_metrics = (await runBatchedDelete((lim) => deletePinsDailyMetricsBatch(sql, { pdmDays, lim }), opts('pins_daily_metrics'))).deleted; },
+    async () => { summary.keyword_serp_daily_history = (await runBatchedDelete((lim) => deleteKeywordSerpDailyHistoryBatch(sql, { serpHistoryDays, lim }), opts('keyword_serp_daily_history'))).deleted; },
+    async () => { summary.keyword_popular_pins_history = (await runBatchedDelete((lim) => deleteKeywordPopularPinsHistoryBatch(sql, { popularPinsHistoryDays, lim }), opts('keyword_popular_pins_history'))).deleted; },
+    async () => { summary.keyword_expansions = (await runBatchedDelete((lim) => deleteStaleKeywordExpansionsBatch(sql, { keywordExpansionsDays, lim }), opts('keyword_expansions'))).deleted; },
+    async () => { summary.keyword_serp_positions = (await runBatchedDelete((lim) => deleteDisplacedSerpPositionsBatch(sql, { serpDisplacedDays, lim }), opts('keyword_serp_positions'))).deleted; },
+    async () => { summary.keyword_serp_guest_unresolved = (await runBatchedDelete((lim) => deleteDisplacedGuestUnresolvedBatch(sql, { guestUnresolvedDays, lim }), opts('keyword_serp_guest_unresolved'))).deleted; },
+    async () => { summary.keyword_serp_promoted_pins = (await runBatchedDelete((lim) => deleteInactivePromotedPinsBatch(sql, { promotedDays, lim }), opts('keyword_serp_promoted_pins'))).deleted; },
+    async () => {
+      summary.workspace_newborn_pins_last_run_nullified = (await runBatchedDelete((lim) => nullifyPrunableNewbornPinLastRunBatch(sql, { newbornRunsDays, lim }), opts('workspace_newborn_pins_last_run'))).deleted;
+      summary.newborn_runs = (await runBatchedDelete((lim) => deleteTerminalNewbornRunsBatch(sql, { newbornRunsDays, lim }), opts('newborn_runs'))).deleted;
+    },
+    async () => { summary.competitor_history_snapshots = (await runBatchedDelete((lim) => deleteCompetitorHistorySnapshotsBatch(sql, { compSnapsDays, lim }), opts('competitor_history_snapshots'))).deleted; },
+    async () => {
+      summary.workspace_keywords_intake_batches = (await runBatchedDelete((lim) => pruneWorkspaceKeywordIntakeBatches(sql, { intakeBatchDays, maxIntakeBatches, lim }), opts('workspace_keywords_intake_batches'))).deleted;
+      summary.tracked_keywords_intake_meta = (await runBatchedDelete((lim) => pruneTrackedKeywordIntakeMetaBatch(sql, { intakeBatchDays, lim }), opts('tracked_keywords_intake_meta'))).deleted;
+    },
+    async () => { summary.pinterest_interest_taxonomy = (await runBatchedDelete((lim) => deleteExpiredUnmappedTaxonomyBatch(sql, { lim }), opts('pinterest_interest_taxonomy'))).deleted; }
+  ];
+
+  if (concurrency <= 1) {
+    for (const lane of lanes) await lane();
+  } else {
+    const sem = new Semaphore(concurrency);
+    const settled = await Promise.allSettled(lanes.map((lane) => sem.run(lane)));
+    for (const res of settled) {
+      if (res.status === 'rejected' && isFatalPgSqlError(res.reason)) throw res.reason;
+    }
+  }
+
   const totalPruned = Object.values(summary).reduce((acc, n) => acc + n, 0);
   if (totalPruned > 0) {
     console.log(`  ✓ Telemetry retention prune summary: ${JSON.stringify(summary)}`);

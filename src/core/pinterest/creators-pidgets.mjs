@@ -19,13 +19,12 @@ import {
 } from '../../domain/normalizers.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import {
   PIDGETS_ZERO_COOKIE_HEADERS,
   extractUsernameFromProfileUrl,
   normalizeDomain,
   parseCleanMetric,
-  sanitizeDestinationUrl,
-  sanitizeHttpUrl,
   sanitizeHexColor
 } from './pin-metrics.mjs';
 import {

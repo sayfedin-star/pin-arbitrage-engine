@@ -18,7 +18,6 @@ import { evaluateLivePinMetricAcceptance } from '../src/lib/math-hydration.mjs';
 import { sanitizeDossierTrajectory } from '../src/lib/math-trajectory.mjs';
 import { parsePidgetsPinRecord } from '../src/core/pinterest/pin-pidgets-parser.mjs';
 import { buildWorkspaceDailyVelocityLateralSql, buildSaveHydrationJumpPredSql as lateralSavePred, buildRepinHydrationJumpPredSql as lateralRepinPred } from '../src/modules/workspaces/workspace-velocity-lateral-sql.mjs';
-import { buildSaveHydrationJumpPredSql as wsSavePred, buildRepinHydrationJumpPredSql as wsRepinPred } from '../src/modules/workspaces/workspace-velocity-sql.mjs';
 import { buildPinIngestVelocityCtesSql, buildUpsertDailyMetricsCteSql } from '../src/modules/pins/repository-daily-metrics.mjs';
 import { buildPreparedSerpPins, enrichSerpPinsWithPidgetsAndHybrid } from '../src/modules/keywords/serp-crawler-enrich.mjs';
 import { hydrateAndPersistBoardPins } from '../src/modules/creators/boards-pins-hydrate.mjs';
@@ -35,8 +34,6 @@ describe('110. V6 Wave 2 Track A — Unified Pin Hydration, Metric Integrity, Ve
     assert.equal(PINTEREST_CEILING_VALUE, 10000001);
     assert.equal(lateralSavePred, buildSaveHydrationJumpPredSql);
     assert.equal(lateralRepinPred, buildRepinHydrationJumpPredSql);
-    assert.equal(wsSavePred, buildSaveHydrationJumpPredSql);
-    assert.equal(wsRepinPred, buildRepinHydrationJumpPredSql);
 
     const readSavePred = buildSaveHydrationJumpPredSql({
       curSaves: 'c.s', prevSaves: 'p.s', curRepins: 'c.r', prevRepins: 'p.r',

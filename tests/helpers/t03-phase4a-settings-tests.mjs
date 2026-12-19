@@ -43,7 +43,6 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_enabled, true);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_days, 7);
   assert.deepEqual(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules, {
-    auto_trigger_enabled: false,
     min_saves: 100,
     min_repins: 1500,
     max_pin_age_days: 30,
@@ -67,20 +66,20 @@ export async function runPhase4AConstantsAndNormalizationTests() {
     (err) => err.status === 400
   );
 
-  const rules = normalizePinGraphRules({ auto_trigger_enabled: true, match_mode: 'ALL', min_saves: 250, seed_dedup_days: 21 });
-  assert.equal(rules.auto_trigger_enabled, true);
+  const rules = normalizePinGraphRules({ match_mode: 'ALL', min_saves: 250, seed_dedup_days: 21 });
+  assert.equal('auto_trigger_enabled' in rules, false);
   assert.equal(rules.match_mode, 'all');
   assert.equal(rules.min_saves, 250);
   assert.equal(rules.seed_dedup_days, 21);
 
   const statusDefault = buildRelatedPinsStatus(rules);
-  assert.equal(statusDefault.enabled, true);
-  assert.equal(statusDefault.auto_trigger_enabled, true);
+  assert.equal(statusDefault.enabled, false);
+  assert.equal('auto_trigger_enabled' in statusDefault, false);
   assert.equal(statusDefault.seed_dedup_days, 21);
 
-  const statusDisabled = buildRelatedPinsStatus(rules, { enabledOverride: false });
-  assert.equal(statusDisabled.enabled, false);
-  assert.equal(statusDisabled.auto_trigger_enabled, true);
+  const statusEnabled = buildRelatedPinsStatus(rules, { enabledOverride: true });
+  assert.equal(statusEnabled.enabled, true);
+  assert.equal('auto_trigger_enabled' in statusEnabled, false);
 
   const folderSql = createMockSql((q) => {
     if (q.includes('WITH target_pins')) {
@@ -98,7 +97,7 @@ export async function runPhase4AConstantsAndNormalizationTests() {
         serp_crawl_enabled: true,
         newborn_crawl_enabled: false,
         velocity_tracking_enabled: true,
-        pin_graph_rules: { auto_trigger_enabled: true },
+        pin_graph_rules: { min_repins: 200 },
         metadata: { status: 'active' }
       }];
     }
@@ -113,7 +112,7 @@ export async function runPhase4AConstantsAndNormalizationTests() {
     serp_crawl_enabled: true,
     newborn_crawl_enabled: false,
     velocity_tracking_enabled: true,
-    pin_graph_rules: { auto_trigger_enabled: true },
+    pin_graph_rules: { min_repins: 200 },
     metadata: { status: 'active' }
   });
 }
@@ -245,14 +244,14 @@ export async function runWorkspaceSettingsPersistenceTests() {
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
       payload: {
         watchlist_sweep_interval_days: 14,
-        pin_graph_rules: { auto_trigger_enabled: true, min_saves: 150, match_mode: 'all' }
+        pin_graph_rules: { min_saves: 150, match_mode: 'all' }
       }
     });
     assert.equal(patchRes.statusCode, 200);
     const patchBody = patchRes.json();
     assert.equal(patchBody.watchlist_sweep_interval_days, 14);
     assert.equal(patchBody.settings.watchlist_sweep_interval_days, 14);
-    assert.equal(patchBody.related_pins_status.enabled, true);
+    assert.equal(patchBody.related_pins_status.enabled, false);
     assert.equal(patchBody.settings.related_pins_status.match_mode, 'all');
 
     const getRes = await app.inject({
@@ -264,7 +263,7 @@ export async function runWorkspaceSettingsPersistenceTests() {
     const getBody = getRes.json();
     assert.equal(getBody.watchlist_sweep_interval_days, 14);
     assert.equal(getBody.related_pins_status.min_saves, 150);
-    assert.equal(getBody.settings.related_pins_status.enabled, true);
+    assert.equal(getBody.settings.related_pins_status.enabled, false);
   } finally {
     await app.close();
   }

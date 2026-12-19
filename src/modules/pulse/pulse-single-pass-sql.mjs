@@ -9,11 +9,10 @@
  *   (`0 kB` sort spill, `< 12 ms` cold PG16 execution)
  */
 
-import { runInTx } from '../../db/client.mjs';
 import { parseJsonArray } from '../../utils.mjs';
 import { ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
-import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
+import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
 import {
   parseStrictPulseWindow,
   sanitizeWinningPinRow,
@@ -254,14 +253,11 @@ export function buildSinglePassBreakoutRadarSqlForTest(opts = {}) {
 }
 
 /**
- * Executes the single-pass Breakout Radar query inside a transaction with `SET LOCAL jit = off`.
+ * Executes the single-pass Breakout Radar query directly on the pool (session default `jit = off`).
  */
 export async function querySinglePassBreakoutRadar(sql, { wid = 1, folderIdNum = null, windowParam = '24h' } = {}) {
   const { query, window: win, windowDays } = buildSinglePassBreakoutRadarSql({ wid, folderIdNum, windowParam });
-  const rows = await runInTx(sql, async (tx) => {
-    await tx`SET LOCAL jit = off`;
-    return await execComposedSql(tx, query.strings, ...query.values);
-  });
+  const rows = await execComposedSql(sql, query.strings, ...query.values);
 
   if (!Array.isArray(rows) || rows.length === 0) return { kpis: null, winningPins: [] };
   const first = rows[0];

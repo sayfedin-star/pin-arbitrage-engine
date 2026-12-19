@@ -23,6 +23,11 @@ import {
   PINTEREST_CLAMP_VALUE,
   PINTEREST_CEILING_VALUE
 } from '../../src/core/pinterest/pin-metrics.mjs';
+import {
+  buildCreatorCeilingExprSql,
+  buildCreatorCeilingDeltaExprSql,
+  upsertCompetitorHistorySnapshotsBatchSql
+} from '../../src/modules/creators/competitors-snapshot-upsert-sql.mjs';
 import { buildNotDismissedInFolderSql } from '../../src/modules/newborn/provenance-sql-helpers.mjs';
 import {
   buildValidCreatorHandleWhereSql,
@@ -41,13 +46,14 @@ export { buildCreatorProfileMetricRecord } from './creator-profile-metrics-recor
 export { markExistingCreatorsPersonalChurn };
 
 export const MAX_CREATOR_METRICS_SHARDS = 20;
+const CREATOR_METRICS_PER_SHARD = 40;
 
 export function computeCreatorMetricsShardCount(dueCount) {
   const parsed = Number(dueCount);
   if (!Number.isFinite(parsed)) return 0;
   const n = Math.floor(parsed);
   if (n <= 0) return 0;
-  return Math.min(MAX_CREATOR_METRICS_SHARDS, n);
+  return Math.min(MAX_CREATOR_METRICS_SHARDS, Math.ceil(n / CREATOR_METRICS_PER_SHARD));
 }
 
 function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = null } = {}) {
@@ -129,7 +135,7 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
       ${pinHandlesJoinSql}
-      WHERE COALESCE(wnp.stage, '') <> 'discarded' ${wnpFolder} AND ${livePinSql} AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
+      WHERE wnp.stage <> 'discarded' ${wnpFolder} AND ${livePinSql} AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
       UNION
       SELECT h.raw_username
       FROM workspace_watchlist ww
@@ -246,12 +252,12 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
   if (sorted.length === 0) return 0;
   const force = Boolean(forceRefresh);
 
-  const cpReachExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_profiles.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_profiles.monthly_reach WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach ELSE competitor_profiles.monthly_reach END`;
-  const cpViewsExpr = () => sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_profiles.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_profiles.profile_views WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views ELSE competitor_profiles.profile_views END`;
-  const cpDeltaReach24hExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.delta_reach_24h END`;
-  const cpDeltaReach7dExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.reach_delta_7d END`;
-  const cpDeltaViews24hExpr = () => sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.delta_views_24h END`;
-  const cpDeltaViews7dExpr = () => sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.views_delta_7d END`;
+  const cpReachExpr = () => buildCreatorCeilingExprSql(sql, { incomingCol: 'EXCLUDED.monthly_reach', existingCol: 'competitor_profiles.monthly_reach' });
+  const cpViewsExpr = () => buildCreatorCeilingExprSql(sql, { incomingCol: 'EXCLUDED.profile_views', existingCol: 'competitor_profiles.profile_views' });
+  const cpDeltaReach24hExpr = () => buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol: 'EXCLUDED.monthly_reach', incomingDeltaCol: 'EXCLUDED.delta_reach_24h' });
+  const cpDeltaReach7dExpr = () => buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol: 'EXCLUDED.monthly_reach', incomingDeltaCol: 'EXCLUDED.reach_delta_7d' });
+  const cpDeltaViews24hExpr = () => buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol: 'EXCLUDED.profile_views', incomingDeltaCol: 'EXCLUDED.delta_views_24h' });
+  const cpDeltaViews7dExpr = () => buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol: 'EXCLUDED.profile_views', incomingDeltaCol: 'EXCLUDED.views_delta_7d' });
   const cpMetaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_metrics_attempted_at') || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)`;
   const cpDeletedAtExpr = () => sql`CASE WHEN EXCLUDED.profile_status = 'removed_404' THEN COALESCE(competitor_profiles.deleted_at, NOW()) ELSE NULL END`;
   const cpLastPinExpr = () => sql`GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at)`;
@@ -358,35 +364,7 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
     .sort((a, b) => a.competitor_id - b.competitor_id);
 
   if (snapRows.length > 0) {
-    const snapReachExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_history_snapshots.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.monthly_reach WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach ELSE competitor_history_snapshots.monthly_reach END`;
-    const snapViewsExpr = () => sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_history_snapshots.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.profile_views WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views ELSE competitor_history_snapshots.profile_views END`;
-
-    await sql`
-      INSERT INTO competitor_history_snapshots (
-        competitor_id, monthly_reach, profile_views, follower_count, total_pins, total_boards, recorded_date, metadata
-      )
-      SELECT
-        u.competitor_id, u.monthly_reach, u.profile_views, u.follower_count,
-        u.total_pins, u.total_boards, (NOW() AT TIME ZONE 'UTC')::date, COALESCE(u.snap_meta, '{}'::jsonb)
-      FROM jsonb_to_recordset(${jsonbParam(sql, snapRows)}) AS u(
-        competitor_id int, monthly_reach bigint, profile_views bigint,
-        follower_count int, total_pins int, total_boards int, snap_meta jsonb
-      )
-      ORDER BY u.competitor_id ASC
-      ON CONFLICT (competitor_id, recorded_date) DO UPDATE SET
-        monthly_reach = ${snapReachExpr()},
-        profile_views = ${snapViewsExpr()},
-        follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END,
-        total_pins = CASE WHEN EXCLUDED.total_pins > 0 THEN EXCLUDED.total_pins ELSE competitor_history_snapshots.total_pins END,
-        total_boards = CASE WHEN EXCLUDED.total_boards > 0 THEN EXCLUDED.total_boards ELSE competitor_history_snapshots.total_boards END,
-        metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END)
-          || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)
-      WHERE (${snapReachExpr()}) IS DISTINCT FROM competitor_history_snapshots.monthly_reach
-        OR (${snapViewsExpr()}) IS DISTINCT FROM competitor_history_snapshots.profile_views
-        OR (CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END) IS DISTINCT FROM competitor_history_snapshots.follower_count
-        OR (CASE WHEN EXCLUDED.total_pins > 0 THEN EXCLUDED.total_pins ELSE competitor_history_snapshots.total_pins END) IS DISTINCT FROM competitor_history_snapshots.total_pins
-        OR (CASE WHEN EXCLUDED.total_boards > 0 THEN EXCLUDED.total_boards ELSE competitor_history_snapshots.total_boards END) IS DISTINCT FROM competitor_history_snapshots.total_boards;
-    `;
+    await upsertCompetitorHistorySnapshotsBatchSql(sql, snapRows);
   }
 
   await deleteCreatorProfileNegCacheBatch(sql, sorted.map((r) => r.username));

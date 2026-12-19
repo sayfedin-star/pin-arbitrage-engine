@@ -249,7 +249,7 @@ const EXT_SURFACE_BOUNDS = Object.freeze({
   home_feed: { target_pins: EXTRACTION_TARGET_BOUNDS.home_feed },
   related_pins: { target_pins: EXTRACTION_TARGET_BOUNDS.related_pins }
 });
-const VALID_EXECUTION_MODES = Object.freeze(['auto', 'direct', 'fleet']);
+const VALID_EXECUTION_MODES = Object.freeze(['direct', 'fleet']);
 const VALID_MATCH_MODES = Object.freeze(['all', 'any']);
 const STRICT = { strict: true };
 const EXT_TAXONOMY_VALIDATORS = Object.freeze([
@@ -310,7 +310,7 @@ export function assertWorkspaceSettingsPatchBounds(patch = {}) {
     if (ext[surface] === undefined) continue;
     assertSettingObject(ext[surface], `extraction_targets.${surface}`);
     if (surface === 'related_pins' && ext[surface].enabled !== undefined) {
-      throw settingsBadRequest('extraction_targets.related_pins.enabled is retired. Use pin_graph_rules.auto_trigger_enabled.');
+      throw settingsBadRequest('extraction_targets.related_pins.enabled is retired. Related Pins extraction is manual-only.');
     }
     assertSettingBool(ext[surface].enabled, `extraction_targets.${surface}.enabled`);
     for (const [k, b] of Object.entries(numBounds)) assertBoundedSettingInt(ext[surface][k], [b.min, b.max], `extraction_targets.${surface}.${k}`);
@@ -324,7 +324,6 @@ export function assertWorkspaceSettingsPatchBounds(patch = {}) {
   assertSettingObject(patch.pin_graph_rules, 'pin_graph_rules');
   const pg = patch.pin_graph_rules || {};
   for (const [k, b] of Object.entries(PIN_GRAPH_INT_BOUNDS)) assertBoundedSettingInt(pg[k], b, `pin_graph_rules.${k}`);
-  assertSettingBool(pg.auto_trigger_enabled, 'pin_graph_rules.auto_trigger_enabled');
   assertSettingBool(pg.linkless_only, 'pin_graph_rules.linkless_only');
   assertSettingEnum(pg.match_mode, VALID_MATCH_MODES, 'pin_graph_rules.match_mode');
   if (pg.engine_mode !== '') assertSettingEnum(pg.engine_mode, VALID_RELATED_PIN_ENGINE_MODES, 'pin_graph_rules.engine_mode');

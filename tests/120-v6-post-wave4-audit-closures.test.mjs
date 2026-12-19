@@ -43,6 +43,23 @@ import { enqueueNewbornRun } from '../src/modules/newborn/run-queue.mjs';
 import { createFleetBackedNewbornRun } from '../src/modules/newborn/run-queue-fleet-create.mjs';
 import { ensureKeywordRow } from '../scripts/lib/keyword-fleet-dispatch-queries.mjs';
 import { runPostWave4AuditClosuresPg16Tests } from './pg16/helpers/post-wave4-audit-closures-pg16-tests.mjs';
+import { TEST_API_KEY } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
+import { loadPinMasterAndDomainSummary } from '../src/modules/pins/dossier-domain-summary.mjs';
+import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
+import { promoteUnresolvedGuestPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
+import { executeUmpUpsertBatchSql } from '../src/modules/pins/repository-upsert-sql.mjs';
+import { queryAutocompleteCreators, queryAutocompletePins } from '../src/modules/search/autocomplete-queries.mjs';
+import { buildSinglePassBreakoutRadarSqlForTest } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
+import { getCanonicalCreativeKey } from '../src/modules/pulse/pulse-normalizers.mjs';
+import { execComposedSql } from '../src/lib/sql-fragments.mjs';
+import { bulkUpdateWatchlistItems, removeWatchlistItemsBulk } from '../src/modules/workspaces/watchlist-bulk.mjs';
+import { listCampaignPinGraphSeeds } from '../src/modules/workspaces/pin-graph-seeds-service.mjs';
+import { buildPinDossierCacheKey } from '../src/modules/pins/dossier-reader.mjs';
+import { pinDossierCache } from '../src/lib/cache-registry.mjs';
+import { watchlistListCache } from '../src/routes/watchlist-helpers.mjs';
+import { tripPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
+import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 
 const FORBIDDEN_CP_META_KEYS = ['last_pin_save_time', 'profile_status', 'is_personal_account', 'removed_at'];
 const unwrapJsonb = (v) => {
@@ -343,5 +360,115 @@ describe('120.3 All 11 CHECK Write-Boundary Guard Modules & PG16 Suite Wiring', 
     assert.equal(kwRow.keyword, 'matcha latte');
     const kwInsert = kwSql.calls.find((c) => /INSERT INTO tracked_keywords/i.test(c.sql));
     assert.equal(kwInsert.values[0], 'matcha latte');
+  });
+});
+
+describe('120.4 Wave 1-B PG16 Pins/Search/Pulse Speedups, Set-Based Watchlist Bulk & S8 Route Contracts', () => {
+  it('verifies pins GIN/cp_do/paging/short-circuit/O(1) upsert, autocomplete ranges & Pulse single-pass 3d', async () => {
+    const domSql = createMockSql(() => []);
+    await loadPinMasterAndDomainSummary(domSql, '123456789012', 1);
+    assert.match(domSql.calls[0].sql, /pae_extract_annotation_tags\(ump_t\.visual_annotations\)\s*&&\s*public\.pae_extract_annotation_tags\(pr\.visual_annotations\)/i);
+    assert.match(domSql.calls[0].sql, /wdo_h\.meta_handle IS NULL[\s\S]*wdo_h\.cache_handle IS NULL[\s\S]*REGEXP_REPLACE\(/i);
+
+    const relSql = createMockSql(() => []);
+    await loadPinRelatedPinsContext(relSql, '123456789012', { workspaceId: 1, sort: 'extracted', limit: 10, offset: 20 });
+    assert.ok(relSql.calls[0].sql.indexOf('LIMIT $') < relSql.calls[0].sql.indexOf('ws_rel_anchors'));
+
+    const seedSql = createMockSql(() => []);
+    await listCampaignPinGraphSeeds(seedSql, { folderId: 5, workspaceId: 1, limit: 15, offset: 5, verifiedFolder: { id: 5, workspace_id: 1 } });
+    assert.ok(seedSql.calls[0].sql.indexOf('LIMIT $') < seedSql.calls[0].sql.indexOf('seed_pin_anchors'));
+
+    const scSql = createMockSql((q) => (/FOR UPDATE SKIP LOCKED/i.test(q) ? [{ workspace_id: null, keyword_id: null, image_signature: null, has_work: false }] : []));
+    const scOut = await promoteUnresolvedGuestPinsBatch(scSql, [{ pin_id: '123456789012', image_signature: 'a'.repeat(32) }]);
+    assert.deepEqual([scOut.length, scSql.calls.length], [0, 2]);
+
+    const upSql = createMockSql(() => []);
+    await executeUmpUpsertBatchSql(upSql, [{ pin_id: '123456789012', has_explicit_repin_flag: true, is_repin: false, was_live_scraped: true }], { isLiveSync: true });
+    assert.equal(/EXISTS\s*\(\s*SELECT 1 FROM computed_batch/i.test(upSql.calls[0].sql), false);
+    assert.match(upSql.calls[0].sql, /EXCLUDED\.metadata \? '__pae_exp_repin'/i);
+    assert.match(upSql.calls[0].sql, /WHERE rb\.was_live_scraped = TRUE AND COALESCE\(rb\.is_cached_carryover, FALSE\) = FALSE/i);
+
+    const crSql = createMockSql(() => []);
+    await queryAutocompleteCreators(crSql, { wid: 1, norm: { creatorMatchPattern: '%chef%', creatorPrefixPattern: 'chef%', creatorLower: 'chef' }, lim: 8 });
+    assert.match(crSql.calls[0].sql, /cp\.display_name IS NOT NULL AND cp\.display_name <> '' AND LOWER\(cp\.display_name\) LIKE/i);
+
+    const [pSql1, pSql9] = [createMockSql(() => []), createMockSql(() => [])];
+    await queryAutocompletePins(pSql1, { wid: 1, norm: { raw: '1299', matchPattern: '%1299%', prefixPattern: '1299%' }, lim: 8 });
+    await queryAutocompletePins(pSql9, { wid: 1, norm: { raw: '999', matchPattern: '%999%', prefixPattern: '999%' }, lim: 8 });
+    assert.match(pSql1.calls[0].sql, /ump\.pin_id >= \$\d+ AND ump\.pin_id < \$\d+/i);
+    assert.equal(pSql1.calls[0].values.includes('13'), true);
+    assert.equal(/ump\.pin_id < \$/i.test(pSql9.calls[0].sql), false);
+
+    const spy3d = createMockSql(() => []);
+    const built3d = buildSinglePassBreakoutRadarSqlForTest({ wid: 1, folderIdNum: null, windowParam: '3d' });
+    await execComposedSql(spy3d, built3d.query.strings, ...built3d.query.values);
+    assert.equal((spy3d.calls[0].sql.match(/FROM pins_daily_metrics\b/gi) || []).length, 1);
+    assert.match(spy3d.calls[0].sql, /r24_cur_repins[\s\S]*lu\.created_at_pinterest[\s\S]*rn_r = 1/i);
+    assert.match(getCanonicalCreativeKey({ pin_id: '100', title: 'Long Organic Title', domain: 'pin.it', image_url: 'https://i.pinimg.com/a.jpg' }), /^img:/);
+    assert.match(getCanonicalCreativeKey({ pin_id: '101', title: 'Long External Title', domain: 'bakery.example.com' }), /^td:bakery\.example\.com:/);
+  });
+
+  it('verifies set-based watchlist-bulk, GET /api/watchlist cache + S8 errors/429, P1-S3 no-auto & warm GET /api/pins/:id cache', async () => {
+    const bulkSql = createMockSql((q) => {
+      if (/FROM workspace_watchlist/i.test(q) && /SELECT/i.test(q)) {
+        return [{ id: 20, workspace_id: 1, entity_type: 'creator', entity_key: 'beta', sweep_mode: 'metrics_only', is_paused: false, notes: '' }, { id: 10, workspace_id: 1, entity_type: 'creator', entity_key: 'alpha', sweep_mode: 'full_sweep', is_paused: false, notes: '' }];
+      }
+      if (/UPDATE workspace_watchlist ww/i.test(q)) {
+        return [{ id: 10, workspace_id: 1, entity_type: 'creator', entity_key: 'alpha', sweep_mode: 'full_sweep', is_paused: false, notes: '#tag' }, { id: 20, workspace_id: 1, entity_type: 'creator', entity_key: 'beta', sweep_mode: 'full_sweep', is_paused: false, notes: '#tag' }];
+      }
+      return [];
+    });
+    const upRes = await bulkUpdateWatchlistItems(bulkSql, { workspaceId: 1, ids: [20, 10], sweepMode: 'full_sweep', addTag: '#tag' });
+    assert.equal(bulkSql.calls.filter((c) => /UPDATE workspace_watchlist ww/i.test(c.sql)).length, 1);
+    assert.deepEqual(unwrapJsonb(bulkSql.calls.find((c) => /UPDATE workspace_watchlist ww/i.test(c.sql)).values[0]).map((u) => u.id), [10, 20]);
+    assert.deepEqual([upRes.items[0].should_dispatch_full_sweep, upRes.items[1].should_dispatch_full_sweep], [false, true]);
+
+    const delSql = createMockSql((q) => (/DELETE FROM workspace_watchlist/i.test(q)
+      ? [{ id: 1, entity_type: 'creator', entity_key: 'c1' }, { id: 2, entity_type: 'creator', entity_key: 'c2' }, { id: 3, entity_type: 'pin', entity_key: '100000000001' }, { id: 4, entity_type: 'pin', entity_key: '100000000002' }]
+      : (/SELECT id FROM competitor_profiles/i.test(q) ? [{ id: 101 }, { id: 102 }] : [])));
+    await removeWatchlistItemsBulk(delSql, { workspaceId: 1, ids: [1, 2, 3, 4] });
+    assert.deepEqual([delSql.calls.filter((c) => /SELECT id FROM competitor_profiles/i.test(c.sql)).length, delSql.calls.filter((c) => /SELECT pin_id FROM cluster_seeds/i.test(c.sql)).length], [1, 1]);
+
+    let [wlReads, failFatalPg] = [0, false];
+    const appSql = createMockSql((q) => {
+      if (/FROM workspaces w/i.test(q)) return [{ id: 1, name: 'Default', slug: 'default', is_default: true }, { id: 2, name: 'WS2', slug: 'ws2', is_default: false }];
+      if (failFatalPg && /workspace_watchlist/i.test(q)) throw Object.assign(new Error('relation missing'), { code: '42P01' });
+      if (/FROM watched_page w/i.test(q)) { wlReads++; return []; }
+      if (/DELETE FROM workspace_watchlist/i.test(q)) return [{ id: 1, entity_type: 'domain', entity_key: 'a.com' }];
+      if (/SELECT id, workspace_id, entity_type/i.test(q)) return [{ id: 5, workspace_id: 1, entity_type: 'creator', entity_key: 'biz', sweep_mode: 'metrics_only', is_paused: false }];
+      return [];
+    });
+    watchlistListCache.clear();
+    pinDossierCache.clear();
+    const env = {};
+    const app = await createPooledTestApp({ sql: appSql, env });
+    const hdr = (wid = 1) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
+    try {
+      assert.equal((await app.inject({ method: 'GET', url: '/api/watchlist', headers: hdr(1) })).statusCode, 200);
+      assert.equal((await app.inject({ method: 'GET', url: '/api/watchlist', headers: hdr(1) })).statusCode, 200);
+      assert.equal(wlReads, 1);
+      await app.inject({ method: 'DELETE', url: '/api/watchlist/1', headers: hdr(1) });
+      await app.inject({ method: 'GET', url: '/api/watchlist', headers: hdr(1) });
+      assert.equal(wlReads, 2);
+
+      failFatalPg = true;
+      assert.equal((await app.inject({ method: 'DELETE', url: '/api/watchlist/1', headers: hdr(1) })).statusCode, 500);
+      failFatalPg = false;
+
+      await tripPinterestCircuitBreaker(env, 'test 429', 45, 'www');
+      const r429 = await app.inject({ method: 'POST', url: '/api/watchlist/5/sync', headers: hdr(1), payload: {} });
+      assert.deepEqual([r429.statusCode, r429.json().error], [429, 'PINTEREST_RATE_LIMITED']);
+      await resetPinterestCircuitBreakerForTest('www');
+      assert.equal((await app.inject({ method: 'POST', url: '/api/watchlist/pins/extract-related', headers: hdr(1), payload: { execution_mode: 'auto' } })).statusCode, 400);
+
+      const warmPinId = '123456789099';
+      pinDossierCache.set(buildPinDossierCacheKey(1, warmPinId, { sql: appSql }), { success: true, pin_id: warmPinId, creative: { pin_id: warmPinId } });
+      const callsBefore = appSql.calls.length;
+      const warmRes = await app.inject({ method: 'GET', url: `/api/pins/${warmPinId}`, headers: hdr(1) });
+      assert.deepEqual([warmRes.statusCode, warmRes.json().pin_id, appSql.calls.slice(callsBefore).filter((c) => !/FROM workspaces/i.test(c.sql)).length], [200, warmPinId, 0]);
+    } finally {
+      await resetPinterestCircuitBreakerForTest('www');
+      await app.close();
+    }
   });
 });

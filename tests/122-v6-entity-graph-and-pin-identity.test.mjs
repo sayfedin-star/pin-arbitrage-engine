@@ -45,9 +45,9 @@ import {
 import { computeShardMaxTotal, parseDomainEnrichArgs } from '../scripts/domain-enrich.mjs';
 import {
   buildDomainAggregationCtes,
-  buildZeroPinExplicitDomainsUnionSql,
-  execComposedSql
+  buildZeroPinExplicitDomainsUnionSql
 } from '../src/modules/domains/rollup-sql-builders.mjs';
+import { execComposedSql } from '../src/lib/sql-fragments.mjs';
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-refresh-service.mjs';
 import { getPinDetailsLeftRailHtml } from '../src/ui/pin-details/view-left-rail.mjs';
 import { renderWatchlistPinsTabHtml } from '../src/ui/watchlist/watchlist-domains-pins-tabs.mjs';

@@ -155,7 +155,21 @@ export async function runWave2bClientRevalidationAndBootstrapTests() {
     workspace_id: 1,
     slices: {
       workspaces: { success: true, active_workspace_id: 1, workspaces: [{ id: 1, name: 'Shared WS', is_default: true }] },
-      workspace_settings: { success: true, workspace_id: 1, settings: { default_serp_top_n: 30, default_newborn_cadence_days: 14, extraction_targets: {}, pin_graph_rules: {} } }
+      workspace_settings: {
+        success: true,
+        workspace_id: 1,
+        settings: {
+          default_serp_top_n: 30,
+          default_newborn_cadence_days: 14,
+          taxonomy_annotation_cooldown_days: 14,
+          taxonomy_unmapped_retry_days: 7,
+          taxonomy_min_annotation_pins: 10,
+          empty_annotation_retry_enabled: true,
+          empty_annotation_retry_days: 14,
+          extraction_targets: {},
+          pin_graph_rules: {}
+        }
+      }
     }
   };
   // Idempotent clone isolation between concurrent consumers

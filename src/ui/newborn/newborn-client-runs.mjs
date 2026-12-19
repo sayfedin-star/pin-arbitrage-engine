@@ -170,7 +170,7 @@ export function getNewbornClientRunsJs() {
         },
 
         async deletePastRun(run) {
-          if (!run?.id || this.deletingRunId) return;
+          if (!run?.id || this.deletingRunId || this.isRunActiveStatus(run.status)) return;
           const ok = await this.confirmAction({
             title: 'Delete Past Hunt',
             message: 'Delete Hunt #' + run.id + ' and any unpromoted pins exclusive to this run?',

@@ -76,7 +76,7 @@ export function getNewbornClientBasketJs() {
             search: et.search?.enabled !== false,
             idea_page: et.idea_page?.enabled !== false,
             boards: et.boards?.enabled !== false,
-            related_pins: Boolean(ws.pin_graph_rules?.auto_trigger_enabled),
+            related_pins: false,
             home_feed: Boolean(et.home_feed?.enabled)
           };
         },
@@ -192,7 +192,7 @@ export function getNewbornClientBasketJs() {
                 run_serp: Boolean(this.basketCampaignForm.trackTopNDaily),
                 extract_newborn_pins: extractNewborn,
                 run_newborn: extractNewborn,
-                enable_related_pins: Boolean(this.relatedAutoTriggerEnabled),
+                enable_related_pins: Boolean(rawSurfaces.related_pins === true),
                 surfaces
               })
             });

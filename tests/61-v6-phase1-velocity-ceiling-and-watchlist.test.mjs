@@ -193,7 +193,7 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     assert.match(latText, /ump_save_count >= 10000001[\s\S]*ump_save_count - COALESCE[\s\S]*>= 10000001[\s\S]*cur_saves >= 10000001[\s\S]*prev_saves >= 10000001/i);
     assert.match(latText, /ump_repin_count >= 10000001[\s\S]*cur_repins >= 10000001[\s\S]*prev_repins >= 10000001/i);
     const gateText = buildCreatorPinVelocityGateCtesSql(sql, { wid: 1 }).text;
-    assert.match(gateText, /\[1\], 0\) >= \$[\s\S]*\[2\], 0\) >= \$[\s\S]*AS has_save_ceiling[\s\S]*AS has_repin_ceiling/i);
+    assert.match(gateText, /has_save_ceiling[\s\S]*has_repin_ceiling[\s\S]*cur_saves >= 10000001[\s\S]*prev_saves >= 10000001[\s\S]*LIMIT 2/i);
     const ingestText = buildPinIngestVelocityCtesSql(sql, []).text;
     assert.match(ingestText, /eb\.save_count >= 10000001 OR eb\.prev_save_count >= 10000001[\s\S]*eb\.safe_repin_count >= 10000001 OR eb\.prev_repin_count >= 10000001/i);
   });

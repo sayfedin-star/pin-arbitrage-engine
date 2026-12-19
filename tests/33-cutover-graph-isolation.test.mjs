@@ -227,7 +227,7 @@ describe('33. Cutover P1-03 — Workspace-Scoped 14-Day Seed Reuse Isolation', (
       workspaceId: 2,
       folderId: 20,
       seedPins: ['900000000901'],
-      rules: { auto_trigger_enabled: true, min_saves: 100 },
+      rules: { min_saves: 100 },
       linkReusedToCampaign: true
     });
     assert.deepEqual(ws2Plan.fresh_seeds_to_reuse, []);
@@ -253,9 +253,9 @@ describe('33. Cutover P1-03 — Workspace-Scoped 14-Day Seed Reuse Isolation', (
       pin_id: '900000000901',
       workspace_id: 1,
       campaign_links: [
-        { folder_id: 10, workspace_id: 1, pin_id: '900000000901', pin_graph_rules: { auto_trigger_enabled: false } },
-        { folder_id: 20, workspace_id: 2, pin_id: '900000000901', pin_graph_rules: { auto_trigger_enabled: false } },
-        { folder_id: 30, pin_id: '900000000901', pin_graph_rules: { auto_trigger_enabled: false } }
+        { folder_id: 10, workspace_id: 1, pin_id: '900000000901', pin_graph_rules: { min_saves: 100 } },
+        { folder_id: 20, workspace_id: 2, pin_id: '900000000901', pin_graph_rules: { min_saves: 100 } },
+        { folder_id: 30, pin_id: '900000000901', pin_graph_rules: { min_saves: 100 } }
       ]
     });
     assert.equal(dedupOutcome.skipHttpCrawl, false);
@@ -270,7 +270,7 @@ describe('33. Cutover P1-03 — Workspace-Scoped 14-Day Seed Reuse Isolation', (
       workspaceId: 1,
       folderId: 10,
       seedPins: ['900000000901'],
-      rules: { auto_trigger_enabled: true, min_saves: 100 },
+      rules: { min_saves: 100 },
       linkReusedToCampaign: true
     });
     assert.deepEqual(ws1Plan.fresh_seeds_to_reuse.map((s) => s.pin_id), ['900000000901']);

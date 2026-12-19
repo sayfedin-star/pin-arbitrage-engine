@@ -10,9 +10,8 @@
 
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
+import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
 import {
-  sqlFrag,
-  execComposedSql,
   buildDomainWorkspaceVelocityAnchorsFrag,
   buildDomainWorkspaceVelocityLateralFrag
 } from './rollup-workspace-scope.mjs';
@@ -199,12 +198,13 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
   }
 
   if (fId === null && kId === null && wid !== null) {
-    const umpCols = buildDossierUmpColumnsSql(sqlFrag`wps.is_active_surface`);
+    const umpCols = buildDossierUmpColumnsSql(sqlFrag`mp.is_active_surface`);
     const anchorsCte = buildDomainWorkspaceVelocityAnchorsFrag({
       wid,
-      pinIdsCteName: 'ws_pin_scope',
+      pinIdsCteName: 'matched_pins',
       pinIdColumn: 'pin_id',
-      anchorCteName: 'ws_dom_anchors'
+      anchorCteName: 'ws_dom_anchors',
+      pinIdsAlreadyDistinct: true
     });
     const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
       pinIdExpr: 'ump.pin_id',
@@ -214,18 +214,23 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
     });
     const queryFrag = sqlFrag`
       WITH ${buildWsPinScopeCteSql(wid)},
+      matched_pins AS MATERIALIZED (
+        SELECT wps.pin_id, wps.is_active_surface, wps.ws_anchor_ts, wps.anchor_date
+        FROM ws_pin_scope wps
+        JOIN universal_master_pins ump ON ump.pin_id = wps.pin_id
+        WHERE ${domainMatch}
+      ),
       ${anchorsCte}
       SELECT ump.pin_id, ${umpCols}
-      FROM ws_pin_scope wps
-      JOIN universal_master_pins ump ON ump.pin_id = wps.pin_id
-      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = wps.pin_id
+      FROM matched_pins mp
+      JOIN universal_master_pins ump ON ump.pin_id = mp.pin_id
+      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = mp.pin_id
       CROSS JOIN LATERAL (
         SELECT
-          COALESCE(pa.anchor_ts, wps.ws_anchor_ts) AS anchor_ts,
-          COALESCE(pa.anchor_date, wps.anchor_date) AS anchor_date
+          COALESCE(pa.anchor_ts, mp.ws_anchor_ts) AS anchor_ts,
+          COALESCE(pa.anchor_date, mp.anchor_date) AS anchor_date
       ) resolved_anchor
       ${velocityLateral}
-      WHERE ${domainMatch}
       ORDER BY ump.save_count DESC NULLS LAST
       LIMIT 5000;
     `;
@@ -256,15 +261,16 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
 
   if (fId !== null && kId === null) {
     const useAnchoredSsot = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
-    const umpCols = buildDossierUmpColumnsSql(sqlFrag`fps.is_active_surface`);
+    const umpCols = buildDossierUmpColumnsSql(sqlFrag`mp.is_active_surface`);
     const anchorsCte = useAnchoredSsot
       ? buildDomainWorkspaceVelocityAnchorsFrag({
           wid: Number(wid),
-          pinIdsCteName: 'folder_pin_scope',
+          pinIdsCteName: 'matched_pins',
           pinIdColumn: 'pin_id',
-          anchorCteName: 'ws_dom_anchors'
+          anchorCteName: 'ws_dom_anchors',
+          pinIdsAlreadyDistinct: true
         })
-      : sqlFrag`ws_dom_anchors AS (SELECT pin_id, ws_anchor_ts AS anchor_ts, anchor_date FROM folder_pin_scope)`;
+      : sqlFrag`ws_dom_anchors AS (SELECT pin_id, ws_anchor_ts AS anchor_ts, anchor_date FROM matched_pins)`;
     const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
       pinIdExpr: 'ump.pin_id',
       umpAlias: 'ump',
@@ -273,18 +279,23 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
     });
     const queryFrag = sqlFrag`
       WITH ${buildFolderPinScopeCteSql(fId, wid)},
+      matched_pins AS MATERIALIZED (
+        SELECT fps.pin_id, fps.is_active_surface, fps.ws_anchor_ts, fps.anchor_date
+        FROM folder_pin_scope fps
+        JOIN universal_master_pins ump ON ump.pin_id = fps.pin_id
+        WHERE ${domainMatch}
+      ),
       ${anchorsCte}
       SELECT ump.pin_id, ${umpCols}
-      FROM folder_pin_scope fps
-      JOIN universal_master_pins ump ON ump.pin_id = fps.pin_id
-      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = fps.pin_id
+      FROM matched_pins mp
+      JOIN universal_master_pins ump ON ump.pin_id = mp.pin_id
+      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = mp.pin_id
       CROSS JOIN LATERAL (
         SELECT
-          COALESCE(pa.anchor_ts, fps.ws_anchor_ts) AS anchor_ts,
-          COALESCE(pa.anchor_date, fps.anchor_date) AS anchor_date
+          COALESCE(pa.anchor_ts, mp.ws_anchor_ts) AS anchor_ts,
+          COALESCE(pa.anchor_date, mp.anchor_date) AS anchor_date
       ) resolved_anchor
       ${velocityLateral}
-      WHERE ${domainMatch}
       ORDER BY ump.save_count DESC NULLS LAST
       LIMIT 5000;
     `;

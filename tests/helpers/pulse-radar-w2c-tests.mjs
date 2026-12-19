@@ -134,15 +134,16 @@ export async function runWave2CRadarBehavioralTests() {
   });
   assert.equal(nullSaveFeeds[0].save_count, null, 'Wire summary must preserve null save_count on unhydrated pins');
 
-  // 3. Uncapped single-pass Pulse SQL: SET LOCAL jit = off, Wave-1 velocity, 0 LIMIT 2500, 100% Personal Watchlist isolation
+  // 3. Uncapped single-pass Pulse SQL: direct pool execution (session default jit = off), Wave-1 velocity, 0 LIMIT 2500, 100% Personal Watchlist isolation
   const sqlSpy = createMockSql(() => []);
   await querySinglePassBreakoutRadar(sqlSpy, { wid: 2, folderIdNum: null, windowParam: '24h' });
   await querySinglePassBreakoutRadar(sqlSpy, { wid: 2, folderIdNum: null, windowParam: '3d' });
-  assert.ok(sqlSpy.calls.some((c) => /SET LOCAL jit\s*=\s*off/i.test(c.sql)), 'Single-pass Radar SQL must disable PG JIT');
-  const selectCalls = sqlSpy.calls.filter((c) => !/SET LOCAL jit/i.test(c.sql));
+  assert.equal(sqlSpy.calls.some((c) => /SET LOCAL jit\s*=\s*off/i.test(c.sql)), false, 'Single-pass Radar SQL must rely on pool session default jit=off without redundant runInTx wrapper');
+  const selectCalls = sqlSpy.calls;
   assert.equal(selectCalls.length, 2);
+  assert.match(selectCalls[0].sql, /ws_vel\.daily_save_velocity/i, '24h Pulse SQL must consume Wave-1 ws_vel.daily_save_velocity');
+  assert.match(selectCalls[1].sql, /p3\.daily_save_velocity/i, '3d Pulse SQL must compute daily_save_velocity in single-pass p3 lateral');
   for (const call of selectCalls) {
-    assert.match(call.sql, /ws_vel\.daily_save_velocity/i, 'Pulse SQL must consume Wave-1 ws_vel.daily_save_velocity');
     assert.equal(/LIMIT\s+2500\b/i.test(call.sql), false, 'Pulse SQL must eliminate the legacy 2,500-row candidate pre-truncation cap');
     const surfaceSql = call.sql.slice(0, Math.max(0, call.sql.indexOf('winning_creator_attr')));
     assert.equal(/\bworkspace_watchlist\b/i.test(surfaceSql), false, 'Single-pass Radar SQL must have 0 workspace_watchlist references on pin surfaces');

@@ -18,7 +18,7 @@ on:
         type: string
         default: ''
       max_pages:
-        description: 'Max pagination depth per seed (default: 60 for seed_deep)'
+        description: 'Max pagination depth per seed (leave empty to respect workspace pin_graph_rules.max_pages)'
         required: false
         type: string
         default: ''
@@ -67,17 +67,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
-      - uses: actions/setup-node@v5
+      - name: Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-      - id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-      - name: Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
       - name: Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge
         env:
@@ -97,7 +90,7 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
-          MAX_PAGES: ${{ inputs.max_pages || '60' }}
+          MAX_PAGES: ${{ inputs.max_pages || '' }}
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
           DYNAMIC_SHARD_SIZING: 'true'
         run: |
@@ -126,17 +119,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
-      - uses: actions/setup-node@v5
+      - name: Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-      - id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-      - name: Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
       - name: Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge
         env:
@@ -159,7 +145,7 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
-          MAX_PAGES: ${{ inputs.max_pages || '60' }}
+          MAX_PAGES: ${{ inputs.max_pages || '' }}
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
           SHARD_NUMBER: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ needs.check-seeds.outputs.shard_count }}
@@ -189,17 +175,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
-      - uses: actions/setup-node@v5
+      - name: Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-      - id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-      - name: Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
       - name: Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge
         env:
@@ -249,17 +228,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
-      - uses: actions/setup-node@v5
+      - name: Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-      - id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-      - name: Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
       - name: Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge
         env:
@@ -305,17 +277,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
-      - uses: actions/setup-node@v5
+      - name: Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
         with:
-          node-version: 22
-      - id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-      - name: Install dependencies & verify postgres patch
-        if: steps.nm-cache.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          omit-dev: 'true'
       - name: Setup Database Bridge
         uses: ./.github/actions/setup-db-bridge
         env:
@@ -345,43 +310,14 @@ jobs:
           export TARGET_PIN_ID
           node scripts/cluster-intelligence.mjs --job=finalize
       - name: Notify VPS Server Post-Crawl Fan-Out
-        env:
-          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
-          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-          FOLDER_ID: ${{ inputs.folder_id || '' }}
-        run: |
-          if [ -z "$API_SECRET_KEY" ]; then
-            echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS post-crawl fan-out."
-            exit 0
-          fi
-          PAYLOAD=$(jq -nc \
-            --arg ws "$WORKSPACE_ID" \
-            --arg fid "$FOLDER_ID" \
-            '{source: "related_pins_crawler"}
-             + (if ($ws | test("^[1-9][0-9]*$")) then {workspace_id: ($ws | tonumber)} else {} end)
-             + (if ($fid | test("^[1-9][0-9]*$")) then {folder_id: ($fid | tonumber)} else {} end)')
-          HTTP_CODE="000"
-          for attempt in 1 2 3; do
-            HTTP_CODE=$(curl -s -o /tmp/post-crawl-fanout.out -w "%{http_code}" --max-time 25 \
-              -X POST "${APP_PUBLIC_URL}/api/cache/post-crawl-fanout" \
-              -H "x-api-key: $API_SECRET_KEY" \
-              -H "Content-Type: application/json" \
-              -d "$PAYLOAD" || true)
-            HTTP_CODE="${HTTP_CODE:-000}"
-            echo "Attempt ${attempt}/3: VPS post-crawl fan-out (${APP_PUBLIC_URL}/api/cache/post-crawl-fanout) returned HTTP ${HTTP_CODE}."
-            case "$HTTP_CODE" in
-              000|502|503|504)
-                if [ "$attempt" -lt 3 ]; then
-                  sleep $((attempt * 5))
-                  continue
-                fi
-                ;;
-              *)
-                break
-                ;;
-            esac
-          done
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "⚠️ Non-2xx response from post-crawl fan-out (non-fatal): $(head -c 200 /tmp/post-crawl-fanout.out 2>/dev/null || true)"
-          fi
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/cache/post-crawl-fanout'
+          source: 'related_pins_crawler'
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          folder-id: ${{ inputs.folder_id || '' }}
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'VPS post-crawl fan-out'

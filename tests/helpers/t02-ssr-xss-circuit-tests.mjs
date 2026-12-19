@@ -25,10 +25,12 @@ import { canonicalizeArticleUrlForCount, fetchUrlGlobalSaves } from '../../src/c
 import { findPinInTree, formatPin } from '../../src/core/pinterest/pins.mjs';
 import {
   parseCleanMetric,
-  sanitizeHexColor,
+  sanitizeHexColor
+} from '../../src/core/pinterest/pin-metrics.mjs';
+import {
   sanitizeDestinationUrl,
   sanitizeHttpUrl
-} from '../../src/core/pinterest/pin-metrics.mjs';
+} from '../../src/domain/wire-sanitizer.mjs';
 import { extractPinFromHtml, extractRelayCompletedPayloads } from '../../src/core/pinterest/pin-html-extractor.mjs';
 import {
   decodeHtmlEntities,

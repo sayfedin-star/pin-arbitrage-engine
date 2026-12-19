@@ -221,17 +221,6 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   const normUser = cleanUsername || normalizePinterestUsername(profile.username);
 
   const sanitizedWebsiteUrl = sanitizeCreatorWebsiteUrl(profile.website_url);
-  const verifiedInfo = await resolveCreatorVerifiedDomainsFromDb(sql, {
-    compId,
-    username: normUser,
-    websiteUrl: sanitizedWebsiteUrl || '',
-    metadata: profile.metadata,
-    wid,
-    effectiveFullSweep
-  });
-  let initialPrimaryDomain = verifiedInfo.primaryVerifiedDomain || verifiedInfo.bioDomain || '';
-  if (initialPrimaryDomain && isPinterestInternalDomain(initialPrimaryDomain)) initialPrimaryDomain = '';
-
   const boardsPromise = fetchCreatorBoardsForDetail(sql, {
     compId,
     normUser,
@@ -246,19 +235,32 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
     ORDER BY recorded_date ASC, id ASC;
   `;
 
-  const metricsPromise = queryCreatorDetailMetricsAndDomains(sql, {
-    compId,
-    normUser,
-    initialPrimaryDomain,
-    verifiedDomains: verifiedInfo.verifiedDomains,
-    includeCurators: Boolean(includeCurators),
-    wid,
-    effectiveFullSweep
-  });
   const campaignsPromise = fetchActiveWorkspaceCampaignsForCreator(sql, wid, compId);
 
-  const [rawBoards, snapshots, metricsRow, campaigns] = await Promise.all([
-    boardsPromise, snapshotsPromise, metricsPromise, campaignsPromise
+  const verifiedAndMetricsPromise = resolveCreatorVerifiedDomainsFromDb(sql, {
+    compId,
+    username: normUser,
+    websiteUrl: sanitizedWebsiteUrl || '',
+    metadata: profile.metadata,
+    wid,
+    effectiveFullSweep
+  }).then(async (verifiedInfo) => {
+    let initialPrimaryDomain = verifiedInfo.primaryVerifiedDomain || verifiedInfo.bioDomain || '';
+    if (initialPrimaryDomain && isPinterestInternalDomain(initialPrimaryDomain)) initialPrimaryDomain = '';
+    const metricsRow = await queryCreatorDetailMetricsAndDomains(sql, {
+      compId,
+      normUser,
+      initialPrimaryDomain,
+      verifiedDomains: verifiedInfo.verifiedDomains,
+      includeCurators: Boolean(includeCurators),
+      wid,
+      effectiveFullSweep
+    });
+    return { verifiedInfo, initialPrimaryDomain, metricsRow };
+  });
+
+  const [{ verifiedInfo, initialPrimaryDomain, metricsRow }, rawBoards, snapshots, campaigns] = await Promise.all([
+    verifiedAndMetricsPromise, boardsPromise, snapshotsPromise, campaignsPromise
   ]);
   const aggStats = metricsRow || {};
 
@@ -268,11 +270,19 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   const rawList = typeof aggStats.domains_json === 'string'
     ? (() => { try { return JSON.parse(aggStats.domains_json); } catch (_) { return []; } })()
     : (Array.isArray(aggStats.domains_json) ? aggStats.domains_json : []);
+  const watchlistedDomains = new Set(
+    rawList
+      .filter((d) => d && d.is_watchlisted === true && d.domain)
+      .map((d) => String(d.domain).trim().toLowerCase().replace(/^www\./, ''))
+  );
+  if (aggStats.is_official_domain_watchlisted && resolvedPrimaryDomain) {
+    watchlistedDomains.add(resolvedPrimaryDomain);
+  }
   const candidateDossierDomains = Array.from(new Set([
     ...(resolvedPrimaryDomain ? [resolvedPrimaryDomain] : []),
     ...verifiedInfo.verifiedDomains,
     ...rawList.map((d) => d?.domain).filter(Boolean)
-  ].map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, '')).filter((d) => d && d.includes('.') && !isPinterestInternalDomain(d))));
+  ].map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, '')).filter((d) => d && d.includes('.') && !isPinterestInternalDomain(d) && !watchlistedDomains.has(d))));
   const dossierDomainSet = (wid && candidateDossierDomains.length > 0)
     ? await queryDomainsWithDossierSet(sql, wid, candidateDossierDomains)
     : new Set();

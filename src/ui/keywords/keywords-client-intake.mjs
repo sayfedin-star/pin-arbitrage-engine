@@ -11,7 +11,7 @@ export function getKeywordsClientIntakeMembers() {
             search: et.search?.enabled !== false,
             idea_page: et.idea_page?.enabled !== false,
             boards: et.boards?.enabled !== false,
-            related_pins: Boolean(this.appSettings?.pin_graph_rules?.auto_trigger_enabled),
+            related_pins: false,
             ...(alwaysIncludeHomeFeed || et.home_feed !== undefined ? { home_feed: Boolean(et.home_feed?.enabled) } : {})
           };
           const firstFolderId = Array.isArray(this.folders) && this.folders.length > 0 && this.folders[0]?.id ? String(this.folders[0].id) : '';
@@ -21,7 +21,7 @@ export function getKeywordsClientIntakeMembers() {
             trackingMode: 'newborn_and_serp',
             run_expansion: true,
             extract_newborn_pins: true,
-            enable_related_pins: Boolean(this.appSettings?.pin_graph_rules?.auto_trigger_enabled === true),
+            enable_related_pins: false,
             surfaces
           };
         },
@@ -284,14 +284,16 @@ export function getKeywordsClientIntakeMembers() {
               country: this.intakeForm.country || 'US',
               serp_top_n: serpTopN,
               capsule_mode: this.intakeForm.capsule_mode || 'smart_compound',
-              execution_mode: 'fleet',
+              execution_mode: this.appSettings?.execution_mode || 'fleet',
               run_expansion: Boolean(this.intakeForm.run_expansion),
               run_serp: runSerp,
               extract_newborn_pins: extractNewborn,
               run_newborn: extractNewborn,
               enable_related_pins: Boolean(this.intakeForm.enable_related_pins),
               surfaces: this.intakeForm.surfaces || {},
-              pin_graph_rules: this.appSettings?.pin_graph_rules || undefined
+              ...(this.intakeForm.pin_graph_rules && Object.keys(this.intakeForm.pin_graph_rules).length > 0
+                ? { pin_graph_rules: this.intakeForm.pin_graph_rules }
+                : {})
             };
 
             const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/intake'), {

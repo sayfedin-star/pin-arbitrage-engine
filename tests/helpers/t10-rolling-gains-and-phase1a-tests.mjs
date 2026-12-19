@@ -23,12 +23,13 @@ import { createMockSql } from './mock-harness.mjs';
 export async function runNewbornRollingGainsPropagationTests() {
   const newbornCreatedAt = '2026-11-14T00:00:00Z';
 
-  // 1. refreshRollingWindowGainsBatch: created_at_pinterest from UMP attached only to snaps[0] -> persists gains_5d === 35
+  // 1. refreshRollingWindowGainsBatch: 48h PDM-driven keyset + created_at_pinterest from UMP -> persists gains_5d === 35, plus clearStaleGlobal decay sweep
   const fleetSql = createMockSql((q, vals) => {
-    if (/SELECT pin_id, created_at_pinterest[\s\S]*FROM universal_master_pins/i.test(q)) {
-      if (vals[0] === '') {
+    if (/WITH recent_pins AS/i.test(q)) {
+      if (vals[1] === '') {
         return [{
           pin_id: '97000000000001',
+          is_hydrated: true,
           created_at_pinterest: newbornCreatedAt,
           gains_5d: null,
           gains_7d: null,
@@ -40,6 +41,9 @@ export async function runNewbornRollingGainsPropagationTests() {
       }
       return [];
     }
+    if (/WITH stale AS/i.test(q)) {
+      return vals[0] === '' ? [{ pin_id: '97000000000099' }] : [];
+    }
     if (/FROM pins_daily_metrics/i.test(q)) {
       return [
         { pin_id: '97000000000001', recorded_date: '2026-11-20', save_count: 35, repin_count: 8, daily_save_velocity: 0, is_hydrated: true },
@@ -50,9 +54,12 @@ export async function runNewbornRollingGainsPropagationTests() {
     return [];
   });
 
-  const fleetUpdated = await refreshRollingWindowGainsBatch(fleetSql, { nowUtc: '2026-11-20T12:00:00Z' });
-  assert.equal(fleetUpdated, 1);
-  const fleetUpdateCall = fleetSql.calls.find((c) => /UPDATE universal_master_pins ump/i.test(c.sql));
+  const fleetUpdated = await refreshRollingWindowGainsBatch(fleetSql, { nowUtc: '2026-11-20T12:00:00Z', clearStaleGlobal: true });
+  assert.equal(fleetUpdated, 2, 'must count 1 active 48h update + 1 stale 15d decay clear');
+  const recentDriverCall = fleetSql.calls.find((c) => /WITH recent_pins AS/i.test(c.sql));
+  assert.ok(recentDriverCall && recentDriverCall.values[0] === 48, 'default recentHours must be 48h');
+  assert.ok(fleetSql.calls.some((c) => /WITH stale AS[\s\S]*INTERVAL '15 days'/i.test(c.sql)), 'clearStaleGlobal must clear >15d stale gains');
+  const fleetUpdateCall = fleetSql.calls.find((c) => /UPDATE universal_master_pins ump[\s\S]*jsonb_to_recordset/i.test(c.sql));
   assert.ok(fleetUpdateCall, 'refreshRollingWindowGainsBatch must persist updated rolling gains to universal_master_pins');
   const fleetChunk = JSON.parse(String(fleetUpdateCall.values[0]));
   assert.equal(fleetChunk[0]?.pin_id, '97000000000001');

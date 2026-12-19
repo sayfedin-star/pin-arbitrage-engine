@@ -5,6 +5,7 @@
  * and Pin Tree Collector (`< 100 LOC`, zero SQL / zero src/modules imports).
  */
 
+import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
 import { extractRelayCompletedPayloads } from './pin-html-extractor.mjs';
 
 export function extractPwsInitialProps(rawHtml) {
@@ -57,7 +58,7 @@ export function collectPinsFromSsrTree(rootNode, maxPins = 200) {
     const looksLikePin = Boolean(
       /^\d{10,25}$/.test(idStr) &&
       node.type === 'pin' &&
-      !node.is_promoted &&
+      !isCommercialOrAdPin(node) &&
       hasValidPinStructure
     );
 

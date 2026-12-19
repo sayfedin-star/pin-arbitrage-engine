@@ -381,9 +381,10 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     assert.equal(overflow.manifestGzB64, '');
     assert.ok(overflow.bytes >= 64);
 
-    assert.equal(computeDynamicShardPlan(150, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 20);
+    assert.equal(computeDynamicShardPlan(150, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 3);
+    assert.equal(computeDynamicShardPlan(1000, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 20);
     assert.equal(computeDynamicShardPlan(1, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 1);
-    assert.equal(computeDynamicShardPlan(150, { env: {} }).shardCount, 20);
+    assert.equal(computeDynamicShardPlan(1000, { env: {} }).shardCount, 20);
   });
 
   it('executes cluster_sync mode with non-US country, predicted_peaks_90d metrics, uncapped >5000 terms & trends_cache manifest snapshots', async () => {

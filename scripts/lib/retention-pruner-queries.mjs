@@ -7,7 +7,7 @@
 
 export function deletePinsDailyMetricsBatch(sql, { pdmDays, lim }) {
   return sql`
-    WITH doomed AS (
+    WITH candidate_pdm AS MATERIALIZED (
       SELECT pdm.pin_id, pdm.recorded_date
       FROM pins_daily_metrics pdm
       WHERE pdm.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${pdmDays}::int)
@@ -16,50 +16,59 @@ export function deletePinsDailyMetricsBatch(sql, { pdmDays, lim }) {
           FROM pins_daily_metrics p2
           WHERE p2.pin_id = pdm.pin_id
         )
-        AND NOT EXISTS (
-          SELECT 1
-          FROM (
-            SELECT ksp.workspace_id, ksp.first_seen_at AS adm_ts, ksp.pin_id::text AS pin_id FROM keyword_serp_positions ksp
-            UNION ALL
-            SELECT wnp.workspace_id, wnp.first_seen_at AS adm_ts, wnp.pin_id::text AS pin_id FROM workspace_newborn_pins wnp
-            UNION ALL
-            SELECT ctp.workspace_id, ctp.added_at AS adm_ts, ctp.pin_id::text AS pin_id FROM campaign_tracked_pins ctp
-            UNION ALL
-            SELECT ww.workspace_id, ww.created_at AS adm_ts, ww.entity_key::text AS pin_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin'
-            UNION ALL
-            SELECT wctp.workspace_id, wctp.enrolled_at AS adm_ts, wctp.pin_id::text AS pin_id FROM workspace_creator_tracked_pins wctp
-            UNION ALL
-            SELECT kspp.workspace_id, kspp.first_seen_at AS adm_ts, kspp.pin_id::text AS pin_id FROM keyword_serp_promoted_pins kspp WHERE kspp.pin_id IS NOT NULL
-            UNION ALL
-            SELECT cpgs.workspace_id, cpgs.created_at AS adm_ts, cpgs.seed_pin_id::text AS pin_id FROM campaign_pin_graph_seeds cpgs
-            UNION ALL
-            SELECT csp.workspace_id, csp.created_at AS adm_ts, csp.pin_id::text AS pin_id FROM competitor_seed_pins csp
-            UNION ALL
-            SELECT fci.workspace_id, GREATEST(fci.added_at, COALESCE(cbp_f.discovered_at, fci.added_at)) AS adm_ts, cbp_f.pin_id::text AS pin_id
-            FROM competitor_board_pins cbp_f
-            JOIN folder_competitor_items fci ON fci.competitor_id = cbp_f.competitor_id
-            UNION ALL
-            SELECT ww_c.workspace_id, GREATEST(ww_c.created_at, COALESCE(cbp_w.discovered_at, ww_c.created_at)) AS adm_ts, cbp_w.pin_id::text AS pin_id
-            FROM competitor_board_pins cbp_w
-            JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id
-            JOIN workspace_watchlist ww_c ON ww_c.entity_type = 'creator' AND ww_c.entity_key = cp_w.username
-          ) ws_adm
-          WHERE ws_adm.pin_id = pdm.pin_id::text
-          GROUP BY ws_adm.workspace_id
-          HAVING pdm.recorded_date >= (MIN(ws_adm.adm_ts) AT TIME ZONE 'UTC')::date
-            AND (MIN(ws_adm.adm_ts) AT TIME ZONE 'UTC')::date > (
-              SELECT COALESCE(MAX(p_prev.recorded_date), DATE '0001-01-01')
-              FROM pins_daily_metrics p_prev
-              WHERE p_prev.pin_id = pdm.pin_id
-                AND p_prev.recorded_date < pdm.recorded_date
-            )
-        )
+      ORDER BY pdm.recorded_date DESC, pdm.pin_id ASC
+      LIMIT (${lim}::int + 500)
+    ),
+    candidate_pins AS MATERIALIZED (
+      SELECT DISTINCT pin_id FROM candidate_pdm
+    ),
+    ws_anchors AS MATERIALIZED (
+      SELECT ws_adm.workspace_id, ws_adm.pin_id, (MIN(ws_adm.adm_ts) AT TIME ZONE 'UTC')::date AS anchor_date
+      FROM (
+        SELECT ksp.workspace_id, ksp.first_seen_at AS adm_ts, ksp.pin_id::text AS pin_id FROM keyword_serp_positions ksp WHERE ksp.pin_id IN (SELECT pin_id FROM candidate_pins)
+        UNION ALL
+        SELECT wnp.workspace_id, wnp.first_seen_at AS adm_ts, wnp.pin_id::text AS pin_id FROM workspace_newborn_pins wnp WHERE wnp.pin_id IN (SELECT pin_id FROM candidate_pins)
+        UNION ALL
+        SELECT ctp.workspace_id, ctp.added_at AS adm_ts, ctp.pin_id::text AS pin_id FROM campaign_tracked_pins ctp WHERE ctp.pin_id IN (SELECT pin_id FROM candidate_pins)
+        UNION ALL
+        SELECT ww.workspace_id, ww.created_at AS adm_ts, ww.entity_key::text AS pin_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND ww.entity_key IN (SELECT pin_id FROM candidate_pins)
+        UNION ALL
+        SELECT wctp.workspace_id, wctp.enrolled_at AS adm_ts, wctp.pin_id::text AS pin_id FROM workspace_creator_tracked_pins wctp WHERE wctp.pin_id IN (SELECT pin_id FROM candidate_pins)
+        UNION ALL
+        SELECT kspp.workspace_id, kspp.first_seen_at AS adm_ts, kspp.pin_id::text AS pin_id FROM keyword_serp_promoted_pins kspp WHERE kspp.pin_id IS NOT NULL AND kspp.pin_id IN (SELECT pin_id FROM candidate_pins)
+        UNION ALL
+        SELECT cpgs.workspace_id, cpgs.created_at AS adm_ts, cpgs.seed_pin_id::text AS pin_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id IN (SELECT pin_id FROM candidate_pins)
+        UNION ALL
+        SELECT csp.workspace_id, csp.created_at AS adm_ts, csp.pin_id::text AS pin_id FROM competitor_seed_pins csp WHERE csp.pin_id IN (SELECT pin_id FROM candidate_pins)
+        UNION ALL
+        SELECT fci.workspace_id, GREATEST(fci.added_at, COALESCE(cbp_f.discovered_at, fci.added_at)) AS adm_ts, cbp_f.pin_id::text AS pin_id
+        FROM competitor_board_pins cbp_f JOIN folder_competitor_items fci ON fci.competitor_id = cbp_f.competitor_id
+        WHERE cbp_f.pin_id IN (SELECT pin_id FROM candidate_pins)
+        UNION ALL
+        SELECT ww_c.workspace_id, GREATEST(ww_c.created_at, COALESCE(cbp_w.discovered_at, ww_c.created_at)) AS adm_ts, cbp_w.pin_id::text AS pin_id
+        FROM competitor_board_pins cbp_w JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id
+        JOIN workspace_watchlist ww_c ON ww_c.entity_type = 'creator' AND ww_c.entity_key = cp_w.username
+        WHERE cbp_w.pin_id IN (SELECT pin_id FROM candidate_pins)
+      ) ws_adm
+      GROUP BY ws_adm.workspace_id, ws_adm.pin_id
+    ),
+    protected_rows AS (
+      SELECT DISTINCT wa.pin_id, p_anchor.recorded_date
+      FROM ws_anchors wa
+      JOIN LATERAL (
+        SELECT p3.recorded_date FROM pins_daily_metrics p3
+        WHERE p3.pin_id = wa.pin_id AND p3.recorded_date >= wa.anchor_date
+        ORDER BY p3.recorded_date ASC LIMIT 1
+      ) p_anchor ON TRUE
+    ),
+    doomed AS (
+      SELECT c.pin_id, c.recorded_date FROM candidate_pdm c
+      WHERE NOT EXISTS (SELECT 1 FROM protected_rows pr WHERE pr.pin_id = c.pin_id AND pr.recorded_date = c.recorded_date)
       LIMIT ${lim}
     )
     DELETE FROM pins_daily_metrics target
     USING doomed d
-    WHERE target.pin_id = d.pin_id
-      AND target.recorded_date = d.recorded_date
+    WHERE target.pin_id = d.pin_id AND target.recorded_date = d.recorded_date
     RETURNING target.pin_id;
   `;
 }

@@ -12,7 +12,7 @@
 import { requestContextStorage } from '../../http/security-and-response.mjs';
 import { isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../workspaces/context.mjs';
-import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
+import { deriveDisplacedOrigin, computeSameTrackSerpRankDelta } from '../../domain/dual-serp-origin.mjs';
 import {
   pulseMemoryCache,
   pulseForceRefreshCooldown
@@ -194,9 +194,7 @@ function normalizeSinglePassWinningPins(rawRows, windowParam, nowMs) {
     const vaultKw = keywords.find((kw) => kw.is_displaced) || null;
     const lastKnownRank = vaultKw ? vaultKw.last_known_rank : posRank(row.last_known_rank);
     const lastKnownGuestRank = vaultKw ? vaultKw.last_known_guest_rank : posRank(row.last_known_guest_rank);
-    const rankDelta = (authRank !== null && prevAuthRank !== null)
-      ? (prevAuthRank - authRank)
-      : ((guestRank !== null && prevGuestRank !== null) ? (prevGuestRank - guestRank) : null);
+    const rankDelta = computeSameTrackSerpRankDelta({ authRank, prevAuthRank, guestRank, prevGuestRank });
 
     let pinAgeDays = safeNullableNum(row.pin_age_days ?? row.age_days);
     if (pinAgeDays !== null) {

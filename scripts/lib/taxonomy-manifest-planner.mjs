@@ -9,9 +9,10 @@
 
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { COMPACT_MATRIX_BYTE_THRESHOLD, resolveDynamicFleetWorkerCount } from './fleet-matrix.mjs';
+import { COMPACT_MATRIX_BYTE_THRESHOLD } from './fleet-matrix.mjs';
 
 export const MAX_TAXONOMY_SHARDS = 20;
+const TAXONOMY_TERMS_PER_SHARD = 50;
 const MANIFEST_CACHE_KIND = 'harvest_manifest';
 
 const normalizeCountry = (raw) => {
@@ -163,19 +164,13 @@ export function sliceManifestForShard(items = [], workerIndex = 0, workerTotal =
 /**
  * Computes a dynamic 1..20 shard plan across fanout, cron, manual, and standalone triggers.
  */
-export function computeDynamicShardPlan(dueCount, { maxShards = null, env = process.env } = {}) {
+export function computeDynamicShardPlan(dueCount, { maxShards = null } = {}) {
   const count = Math.max(0, Math.trunc(Number(dueCount) || 0));
   if (count === 0) return { strategy: 'noop', shardCount: 0, shards: [] };
   const effectiveMax = maxShards !== null && maxShards !== undefined
     ? Math.max(1, Math.min(MAX_TAXONOMY_SHARDS, Math.trunc(Number(maxShards) || MAX_TAXONOMY_SHARDS)))
     : MAX_TAXONOMY_SHARDS;
-  const shardCount = resolveDynamicFleetWorkerCount({
-    itemCount: count,
-    effectivePinWorkload: count,
-    minWorkers: 1,
-    maxWorkers: effectiveMax,
-    env: { ...(env && typeof env === 'object' ? env : {}), DYNAMIC_SHARD_SIZING: 'true' }
-  });
+  const shardCount = Math.min(effectiveMax, Math.ceil(count / TAXONOMY_TERMS_PER_SHARD));
   const shards = Array.from({ length: shardCount }, (_, idx) => ({
     worker_index: idx,
     worker_total: shardCount,

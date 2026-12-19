@@ -16,7 +16,8 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
-import { buildDomainAggregationCtes, execComposedSql } from '../../src/modules/domains/rollup-sql-builders.mjs';
+import { buildDomainAggregationCtes } from '../../src/modules/domains/rollup-sql-builders.mjs';
+import { execComposedSql } from '../../src/lib/sql-fragments.mjs';
 import { refreshDomainIntelligenceRollup } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { getTopDestinationUrls } from '../../src/modules/creators/creator-top-urls.mjs';
 import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';

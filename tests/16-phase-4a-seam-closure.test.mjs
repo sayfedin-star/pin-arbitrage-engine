@@ -428,8 +428,8 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
 
     let gainsRows = null;
     const gainsSql = createMockSql((q, vals) => {
-      if (/FROM universal_master_pins/i.test(q)) {
-        return [{ pin_id: '300000000000000001', created_at_pinterest: null, gains_5d: null, gains_7d: null, gains_10d: null, gains_15d: null, delta_repins_24h: null, daily_repin_velocity: 5 }];
+      if (/WITH recent_pins AS/i.test(q)) {
+        return [{ pin_id: '300000000000000001', is_hydrated: true, created_at_pinterest: null, gains_5d: null, gains_7d: null, gains_10d: null, gains_15d: null, delta_repins_24h: null, daily_repin_velocity: 5 }];
       }
       if (/FROM pins_daily_metrics/i.test(q)) {
         return [{ pin_id: '300000000000000001', recorded_date: '2026-12-03', save_count: 15, repin_count: 4, daily_save_velocity: 0, is_hydrated: true }];
@@ -441,7 +441,7 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
       return [];
     });
     await refreshRollingWindowGainsBatch(gainsSql, { nowUtc: '2026-12-03T12:00:00Z' });
-    const gainsSnapQ = gainsSql.calls.find((c) => /FROM pins_daily_metrics/i.test(c.sql));
+    const gainsSnapQ = gainsSql.calls.find((c) => /FROM pins_daily_metrics/i.test(c.sql) && !/WITH recent_pins AS/i.test(c.sql));
     assert.ok(gainsSnapQ && /AT TIME ZONE 'UTC'/i.test(gainsSnapQ.sql));
     assert.equal(gainsRows?.[0]?.daily_repin_velocity, null, 'Single-day snapshot must clear daily_repin_velocity to null (not 0)');
   });

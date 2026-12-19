@@ -15,8 +15,8 @@
  * - Aligned paused/disabled watchlist guards (`S9-4`)
  */
 
-import { jsonbParam } from '../../db/client.mjs';
 import { assertSafeSqlColumn, TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mjs';
+import { sqlFrag, fragSqlAdapter } from '../../lib/sql-fragments.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import { canonicalExternalDomainSqlExpr, eligibleExternalDomainWhereSql } from '../../domain/pin-intelligence-domain.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
@@ -25,53 +25,6 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
-
-const SQL_FRAG_SYMBOL = Symbol('pae.sqlFrag');
-const SQL_JSONB_WRAPPER_SYMBOL = Symbol('pae.sqlJsonbParam');
-
-/**
- * Pure parameterized SQL fragment container tagged with `SQL_FRAG_SYMBOL` that flattens cleanly into
- * a single `TemplateStringsArray` + bound `values` call on both `postgres.js` and unit-test SQL mocks.
- */
-export function sqlFrag(strings, ...values) {
-  return Object.freeze({
-    [SQL_FRAG_SYMBOL]: true,
-    strings: Object.freeze(Array.from(strings)),
-    values: Object.freeze(values)
-  });
-}
-
-export function execComposedSql(sql, strings, ...values) {
-  const outStrings = [''];
-  const outValues = [];
-  const appendPart = (strs, vals) => {
-    outStrings[outStrings.length - 1] += strs[0];
-    for (let i = 0; i < vals.length; i++) {
-      const v = vals[i];
-      if (v && typeof v === 'object' && v[SQL_FRAG_SYMBOL] === true) {
-        appendPart(v.strings, v.values);
-        outStrings[outStrings.length - 1] += strs[i + 1];
-      } else if (v && typeof v === 'object' && v[SQL_JSONB_WRAPPER_SYMBOL] === true) {
-        outValues.push(jsonbParam(sql, v.value));
-        outStrings.push(strs[i + 1]);
-      } else {
-        outValues.push(v);
-        outStrings.push(strs[i + 1]);
-      }
-    }
-  };
-  appendPart(strings, values);
-  const tpl = Object.freeze(Object.assign(outStrings, { raw: [...outStrings] }));
-  return sql(tpl, ...outValues);
-}
-
-export const fragSqlAdapter = Object.assign(
-  (strings, ...values) => sqlFrag(strings, ...values),
-  {
-    unsafe: (text) => sqlFrag([String(text)]),
-    json: (value) => Object.freeze({ [SQL_JSONB_WRAPPER_SYMBOL]: true, value })
-  }
-);
 
 export function normalizeDomainType(rawValue) {
   const clean = String(rawValue || 'all').trim().toLowerCase();

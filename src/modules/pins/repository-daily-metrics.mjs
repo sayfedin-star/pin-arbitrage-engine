@@ -125,6 +125,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           prev.save_count AS prev_save_count,
           prev.repin_count AS prev_save_row_repin_count,
           prev.is_hydrated AS prev_is_hydrated,
+          (ump_prev.pin_id IS NOT NULL) AS has_existing_ump,
           ump_prev.is_hydrated AS prev_ump_is_hydrated,
           (rb.save_count = 0 AND COALESCE(prev_raw.save_count, prev_s.save_count, ump_prev.save_count, 0) >= 5) AS is_zero_save_drop_anomaly,
           prev.recorded_date AS prev_recorded_date,
@@ -146,12 +147,14 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
         LEFT JOIN universal_master_pins ump_prev ON ump_prev.pin_id = rb.pin_id
         LEFT JOIN LATERAL (
           SELECT pm.save_count, pm.repin_count, pm.is_hydrated, pm.recorded_date FROM pins_daily_metrics pm
-          WHERE pm.pin_id = rb.pin_id AND pm.recorded_date < rb.recorded_date
+          WHERE rb.was_live_scraped = TRUE AND COALESCE(rb.is_cached_carryover, FALSE) = FALSE
+            AND pm.pin_id = rb.pin_id AND pm.recorded_date < rb.recorded_date
           ORDER BY pm.recorded_date DESC LIMIT 1
         ) prev_raw ON TRUE
         LEFT JOIN LATERAL (
           SELECT pm.save_count, pm.repin_count, pm.is_hydrated, pm.recorded_date FROM pins_daily_metrics pm
-          WHERE prev_raw.save_count IS NULL AND COALESCE(prev_raw.is_hydrated, FALSE) = TRUE
+          WHERE rb.was_live_scraped = TRUE AND COALESCE(rb.is_cached_carryover, FALSE) = FALSE
+            AND prev_raw.save_count IS NULL AND COALESCE(prev_raw.is_hydrated, FALSE) = TRUE
             AND pm.pin_id = rb.pin_id AND pm.recorded_date < rb.recorded_date AND pm.save_count IS NOT NULL
           ORDER BY pm.recorded_date DESC LIMIT 1
         ) prev_s ON TRUE
@@ -164,7 +167,8 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
         ) prev ON TRUE
         LEFT JOIN LATERAL (
           SELECT pm.repin_count, pm.save_count, pm.is_hydrated, pm.recorded_date FROM pins_daily_metrics pm
-          WHERE pm.pin_id = rb.pin_id AND pm.recorded_date < rb.recorded_date AND pm.repin_count IS NOT NULL
+          WHERE rb.was_live_scraped = TRUE AND COALESCE(rb.is_cached_carryover, FALSE) = FALSE
+            AND pm.pin_id = rb.pin_id AND pm.recorded_date < rb.recorded_date AND pm.repin_count IS NOT NULL
           ORDER BY pm.recorded_date DESC LIMIT 1
         ) prev_r ON TRUE
       ),

@@ -215,7 +215,7 @@ export async function runWave2aFoundationsPg16Tests(sql) {
       taxonomy_refresh_days: 14, empty_annotation_retry_days: 10, default_capsule_mode: 'raw_capsule',
       search: { enabled: true, target_pins: 450 }, boards: { enabled: true, max_boards_per_keyword: 9, target_pins_per_board: 80 }
     }, {
-      auto_trigger_enabled: true, min_saves: 400, min_repins: 1800, max_pin_age_days: 60,
+      min_saves: 400, min_repins: 1800, max_pin_age_days: 60,
       match_mode: 'all', linkless_only: true, max_pages: 40, seed_dedup_days: 21, engine_mode: 'seo_pure'
     });
     const encBlob = encryptSecret(rawCookie, { aad: buildWorkspaceCookieAad(ws.id), env: { COOKIE_ENCRYPTION_KEY: encKey } });

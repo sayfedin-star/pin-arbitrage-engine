@@ -9,7 +9,7 @@ import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mj
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../workspaces/entity-status-sql.mjs';
-import { sqlFrag, fragSqlAdapter } from './rollup-workspace-scope.mjs';
+import { sqlFrag, fragSqlAdapter } from '../../lib/sql-fragments.mjs';
 
 const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
@@ -48,16 +48,25 @@ export function buildDossierUmpColumnsSql(activeSurfaceExpr) {
 }
 
 export function buildDomainMatchWhereSql(cleanDomain, isOrganicVault) {
-  const target = isOrganicVault
-    ? null
-    : (cleanDomain ? String(cleanDomain).trim().toLowerCase().replace(/^www\./, '') : null);
+  if (isOrganicVault) {
+    return sqlFrag`
+      ${LIVE_UMP_FRAG}
+      AND ump.deleted_at IS NULL
+      AND ump.clean_domain IS NULL
+      AND COALESCE(ump.is_linkless, FALSE) = TRUE
+      AND COALESCE(ump.is_hydrated, FALSE) = TRUE
+    `;
+  }
+  const target = cleanDomain ? String(cleanDomain).trim().toLowerCase().replace(/^www\./, '') : null;
+  if (!target) {
+    return sqlFrag`FALSE`;
+  }
   return sqlFrag`
     ${LIVE_UMP_FRAG}
     AND ump.deleted_at IS NULL
-    AND (
-      (${!isOrganicVault}::boolean AND ${target}::text IS NOT NULL AND ump.clean_domain = ${target} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '')
-      OR (${isOrganicVault}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
-    )
+    AND ump.clean_domain = ${target}
+    AND ump.clean_domain IS NOT NULL
+    AND ump.clean_domain <> ''
   `;
 }
 
@@ -86,7 +95,7 @@ export function buildWsDomainDrivenPinScopeCteSql(wid, cleanDomain) {
           )
           OR EXISTS (
             SELECT 1 FROM workspace_newborn_pins wnp
-            WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id AND COALESCE(wnp.stage, '') <> 'discarded'
+            WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded'
           )
           OR EXISTS (
             SELECT 1 FROM workspace_creator_tracked_pins wctp
@@ -137,7 +146,7 @@ export function buildWsPinScopeCteSql(wid) {
         UNION ALL
         SELECT wnp.pin_id, TRUE AS is_active_surface, wnp.first_seen_at AS entry_ts
         FROM workspace_newborn_pins wnp
-        WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded'
+        WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded'
         UNION ALL
         SELECT wctp.pin_id, TRUE AS is_active_surface, wctp.enrolled_at AS entry_ts
         FROM workspace_creator_tracked_pins wctp

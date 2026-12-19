@@ -8,11 +8,12 @@
  * // [INVARIANT: STRICT-GUEST-SCRAPING] Zero-cookie guest session headers (NO LOGGED-IN COOKIES)
  */
 
+export { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
+
 export {
   PINTEREST_CEILING_VALUE,
   normalizeCeilingMetric,
   sanitizeCeilingDelta,
-  sanitizeDestinationUrl,
   normalizeDomain,
   safeString,
   parseCleanMetric

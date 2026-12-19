@@ -331,7 +331,7 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
   it('persists taxonomy_refresh_days in extraction_targets JSONB while locking wire keys & validating 400s', async () => {
     assert.deepEqual([...VALID_TAXONOMY_REFRESH_DAYS], [0, 7, 14, 30]);
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.default_taxonomy_refresh_days, 7);
-    assert.equal(Object.keys(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules).length, 9);
+    assert.equal(Object.keys(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules).length, 8);
     assert.deepEqual(Object.keys(DEFAULT_WORKSPACE_SETTINGS.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'related_pins', 'search']);
     assert.equal(normalizeTaxonomyRefreshDays(0), 0);
     assert.equal(normalizeTaxonomyRefreshDays(14), 14);
@@ -390,7 +390,7 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
     const html = getSettingsPageHtml();
     assert.ok(html.includes('Default Taxonomy Refresh Cadence') && html.includes('form.default_taxonomy_refresh_days'));
     assert.ok(html.includes('Zero-cookie 250/pg') && !html.includes('Guest 50 (Pidgets)'));
-    assert.ok(html.includes('Opt-in auto-trigger qualification thresholds') && html.includes('Extract Related') && html.includes('Watchlist Pin sweeps'));
+    assert.ok(html.includes('Qualification thresholds for on-demand Related Pins extraction') && html.includes('Campaign seeding') && html.includes('Watchlist Pin sweeps'));
     for (const id of ['set-min-repins', 'set-min-saves', 'pg-min-saves', 'pg-min-repins']) {
       assert.match(html, new RegExp(`id="${id}"[^>]*min="0"[^>]*max="10000000"`));
     }

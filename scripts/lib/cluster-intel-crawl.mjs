@@ -124,8 +124,6 @@ export async function crawlSeed(sql, seed, {
   console.log(`[*] Harvesting cluster for Seed Pin: ${pinId} (${redactFolder(seed.label || 'No label', { id: seed.folder_id, env })})`);
   console.log('======================================================');
 
-  const maxPages = resolveSeedCrawlMaxPages(seed, process.env.MAX_PAGES);
-
   const firstLinkWid = Array.isArray(seed?.campaign_links)
     ? seed.campaign_links.map((l) => parsePositiveWorkspaceId(l?.workspace_id)).find((id) => id !== null) ?? null
     : null;
@@ -135,6 +133,7 @@ export async function crawlSeed(sql, seed, {
   }
   const wsBundle = await getWorkspaceSettingsBundle(sql, seedWorkspaceId, { includeCookieEnc: true, env });
   const workspacePinGraphRules = wsBundle?.wsSettings?.pin_graph_rules || null;
+  const maxPages = resolveSeedCrawlMaxPages(seed, env?.MAX_PAGES, workspacePinGraphRules);
   const resolvedCookieInfo = wsBundle?.resolvedCookie || { rawCookie: '', source: '' };
   const engineMode = await resolveSeedEngineMode(
     sql,

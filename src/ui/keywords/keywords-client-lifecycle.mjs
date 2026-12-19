@@ -48,7 +48,7 @@ export function getKeywordsClientLifecycleMembers() {
               }
             };
             this.intakeForm.serp_top_n = this.appSettings.default_serp_top_n;
-            this.intakeForm.enable_related_pins = Boolean(this.appSettings.pin_graph_rules?.auto_trigger_enabled === true);
+            this.intakeForm.enable_related_pins = false;
             if (s.default_country) this.intakeForm.country = String(s.default_country).toUpperCase();
             if (s.default_capsule_mode === 'raw_capsule' || s.default_capsule_mode === 'smart_compound') this.intakeForm.capsule_mode = s.default_capsule_mode;
             if (s.extraction_targets && typeof s.extraction_targets === 'object') {
@@ -57,7 +57,7 @@ export function getKeywordsClientLifecycleMembers() {
                 search: et.search?.enabled !== false,
                 idea_page: et.idea_page?.enabled !== false,
                 boards: et.boards?.enabled !== false,
-                related_pins: Boolean(this.appSettings.pin_graph_rules?.auto_trigger_enabled),
+                related_pins: false,
                 home_feed: Boolean(et.home_feed?.enabled)
               };
             }
@@ -66,7 +66,7 @@ export function getKeywordsClientLifecycleMembers() {
           const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
             ? window.PAE.getBootstrapSlice('workspace_settings')
             : null;
-          if (boot && typeof boot === 'object') {
+          if (boot && typeof boot === 'object' && boot.settings?.pin_graph_rules && boot.settings?.extraction_targets) {
             applySettings(boot);
             return;
           }

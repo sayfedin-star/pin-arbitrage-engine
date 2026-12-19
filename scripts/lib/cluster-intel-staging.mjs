@@ -8,6 +8,10 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import {
+  insertWatchlistClusterSeedsBatch,
+  batchFinalizeRelatedSeedStatuses
+} from './cluster-intel-staging-batch.mjs';
 import { isValidPinId, redactSecrets } from '../../src/http/security-and-response.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { getWorkspaceSettings, parsePositiveWorkspaceId } from '../../src/modules/workspaces/context.mjs';
@@ -102,17 +106,7 @@ export async function fetchDueWatchlistPinSeeds(dbSql, {
     LIMIT ${lim};
   `;
   const list = Array.isArray(rows) ? rows : [];
-  for (const r of list) {
-    const pid = String(r.pin_id || '').trim();
-    if (!/^\d{10,30}$/.test(pid)) continue;
-    await dbSql`
-      INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
-      VALUES (${pid}, ${String(r.label || `Watchlist Pin ${pid}`).slice(0, 250)}, false, 0)
-      ON CONFLICT (pin_id) DO NOTHING;
-    `.catch((err) => {
-      if (isFatalPgSqlError(err)) throw err;
-    });
-  }
+  await insertWatchlistClusterSeedsBatch(dbSql, list);
   return list.map((r) => ({
     pin_id: String(r.pin_id),
     label: String(r.label || `Watchlist Pin ${r.pin_id}`).slice(0, 250),
@@ -373,33 +367,11 @@ export async function finalizeRelatedSeedStatuses(dbSql, {
     (Array.isArray(failedRows) ? failedRows : []).map((r) => `${Number(r.workspace_id)}:${Number(r.folder_id)}:${String(r.seed_pin_id).trim()}`)
   );
 
-  for (const seed of seedList) {
-    const pid = String(seed?.pin_id || '').trim();
-    if (!crawledPinSet.has(pid)) continue;
-    const links = Array.isArray(seed?.campaign_links) ? seed.campaign_links : [];
-    const runnableLinks = links.filter((l) => {
-      const lpid = String(l?.pin_id || pid).trim();
-      return crawledPinSet.has(lpid) && String(l?.status || '') !== 'failed' && !failedLinkKeys.has(`${Number(l.workspace_id)}:${Number(l.folder_id)}:${lpid}`);
-    });
-    if (links.length > 0 && runnableLinks.length === 0) continue;
-
-    const stampedWids = new Set();
-    const standaloneWid = workspaceFilterId
-      ?? (Number.isSafeInteger(Number(seed?.workspace_id)) && Number(seed.workspace_id) > 0 ? Number(seed.workspace_id) : null);
-    if (standaloneWid !== null) {
-      stampedWids.add(standaloneWid);
-      await stampCompletedSeedOwnership(dbSql, standaloneWid, pid, seed.label);
-    }
-    for (const link of runnableLinks) {
-      const linkPid = String(link.pin_id || pid).trim();
-      await markCampaignPinGraphSeedStatus(dbSql, {
-        folderId: link.folder_id, workspaceId: link.workspace_id, seedPinId: linkPid, status: 'crawled', skipFailed: true
-      });
-      const linkWid = Number(link.workspace_id);
-      if (Number.isInteger(linkWid) && linkWid > 0 && !stampedWids.has(linkWid)) {
-        stampedWids.add(linkWid);
-        await stampCompletedSeedOwnership(dbSql, linkWid, linkPid, link.label || seed.label);
-      }
-    }
-  }
+  await batchFinalizeRelatedSeedStatuses(dbSql, {
+    seedList,
+    crawledPinSet,
+    failedLinkKeys,
+    workspaceFilterId,
+    markCampaignPinGraphSeedStatus
+  });
 }

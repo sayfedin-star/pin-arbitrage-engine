@@ -16,6 +16,7 @@ import {
   DEFAULT_WORKSPACE_ID,
   resolveVerifiedFolder,
   getWorkspaceSettingsBundle,
+  normalizeExtractionTargets,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { validateNewbornPreflightSurfaces } from './preflight-surfaces.mjs';
@@ -30,15 +31,16 @@ export { validateNewbornPreflightSurfaces };
 // In-process concurrency guard complementing PG16 pg_advisory_xact_lock + atomic conditional INSERT
 const inflightRehuntFolderClaims = new Set();
 
-function buildScheduledRehuntOverrides() {
+function buildScheduledRehuntOverrides(wsSettings = null) {
+  const ext = normalizeExtractionTargets(wsSettings?.extraction_targets);
   return {
     discovery: {
       surfaces: {
-        pin_serp_capsules: { enabled: true },
-        ideas_feeds: { enabled: true },
-        fresh_boards: { enabled: true },
-        board_more_ideas: { enabled: true },
-        home_feed: { enabled: false },
+        pin_serp_capsules: { enabled: Boolean(ext.search.enabled) },
+        ideas_feeds: { enabled: Boolean(ext.idea_page.enabled) },
+        fresh_boards: { enabled: Boolean(ext.boards.enabled) },
+        board_more_ideas: { enabled: Boolean(ext.boards.enabled) },
+        home_feed: { enabled: Boolean(ext.home_feed.enabled) },
         related_pin_snowball: { enabled: false },
         growing_trends: { enabled: false },
         zero_query_popular: { enabled: false }
@@ -80,7 +82,7 @@ export async function triggerDueNewbornRehunts(sql, {
 
   const dueItemFilterSql = sql`
     kfi.is_active = TRUE
-    AND COALESCE(kfi.newborn_cadence_override_days, kf.newborn_cadence_days, ws.default_newborn_cadence_days, 10) > 0
+    AND COALESCE(kf.newborn_cadence_days, ws.default_newborn_cadence_days, 10) > 0
     AND (
       kfi.newborn_next_hunt_at <= ${nowIso}::timestamptz
       OR (kfi.newborn_next_hunt_at IS NULL AND kf.newborn_next_hunt_at <= ${nowIso}::timestamptz)
@@ -155,9 +157,9 @@ export async function triggerDueNewbornRehunts(sql, {
     const staggeredNextHuntAt = computeNextNewbornRehuntAt({
       cadenceDays: folderCadenceDays, emptyCycles: 0, fromDate: new Date(nowMs), staggerKey: fid
     });
-    const scheduledOverrides = buildScheduledRehuntOverrides();
     const wsBundle = await loadWsBundle(wid);
     const wsSettings = wsBundle?.wsSettings || null;
+    const scheduledOverrides = buildScheduledRehuntOverrides(wsSettings);
     const runPreflight = () => validateNewbornPreflightSurfaces(sql, {
       workspaceId: wid, env, settingsOverrides: scheduledOverrides, isSnowball: false,
       wsSettings, resolvedCookie: wsBundle?.resolvedCookie || null, preloadedRow: wsBundle?.newbornSettings

@@ -160,8 +160,6 @@ export function sanitizeHexColor(rawColor, fallback = '#888888') {
   return safeFallback;
 }
 
-export { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-
 /**
  * Normalizes domains into clean root domains without www.
  * Thin preset alias delegating to canonical `normalizeCleanDomain` SSOT.

@@ -132,9 +132,9 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
   it('1. enforces 1..500 intake cap, default pipeline flags, and pre-flight 503 before DB mutations', async () => {
     assert.deepEqual([MAX_INTAKE_KEYWORDS, INTAKE_BATCH_RETENTION_DAYS, MAX_INTAKE_BATCHES_PER_ROW], [500, 7, 16]);
     const rpDef = buildRelatedPinsStatus({});
-    const rpAuto = buildRelatedPinsStatus({ auto_trigger_enabled: true });
-    assert.deepEqual([rpDef.enabled, rpDef.auto_trigger_enabled, rpDef.match_mode], [false, false, 'all']);
-    assert.deepEqual([rpAuto.enabled, rpAuto.auto_trigger_enabled, rpAuto.match_mode], [true, true, 'all']);
+    const rpEnabled = buildRelatedPinsStatus({}, { enabledOverride: true });
+    assert.deepEqual([rpDef.enabled, 'auto_trigger_enabled' in rpDef, rpDef.match_mode], [false, false, 'all']);
+    assert.deepEqual([rpEnabled.enabled, 'auto_trigger_enabled' in rpEnabled, rpEnabled.match_mode], [true, false, 'all']);
 
     const sqlNoTok = createIntakeMockSql();
     const appNoTok = await createPooledTestApp({ sql: sqlNoTok, env: NO_GH_ENV });
@@ -296,7 +296,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
 
     const kwCtx = vm.runInNewContext(`({
       activeFolderId: null, isIntakeModalOpen: false, intakeSubmitting: false, intakeExpansionCandidates: [],
-      appSettings: { default_serp_top_n: 25, pin_graph_rules: { auto_trigger_enabled: false }, extraction_targets: {} },
+      appSettings: { default_serp_top_n: 25, pin_graph_rules: { min_repins: 1500 }, extraction_targets: {} },
       intakeForm: { keywordsText: '', folder_id: '9', country: 'US', serp_top_n: 25, trackingMode: 'newborn_only', run_expansion: false, extract_newborn_pins: false, enable_related_pins: false, surfaces: {} },
       getApiUrl: (p) => p, showToast: () => {}, fetchKeywords: async () => {}, fetchFolders: async () => {},
       ${getKeywordsClientIntakeMembers()}
@@ -357,9 +357,11 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     assert.equal((await runKeywordFleetDispatch({ sql: makeSingleKwSql(0), env: { TARGET_KEYWORD: 'mini lamp', WORKSPACE_ID: '1', MAX_SERP_PINS: '5', RUN_KEYWORD_EXPANSION: 'false', ...dynEnv } })).taskCount, 1);
     assert.equal((await runKeywordFleetDispatch({ sql: makeSingleKwSql(150), env: { TARGET_KEYWORD: 'mini lamp', WORKSPACE_ID: '1', MAX_SERP_PINS: '25', RUN_KEYWORD_EXPANSION: 'false', ...dynEnv } })).taskCount, 20);
 
-    const nbPlan20 = planNewbornFleetShards({ runType: 'discovery', keywords: ['ceramic mug'] });
-    assert.deepEqual([nbPlan20.effectiveShards, nbPlan20.strategy, nbPlan20.units.length], [20, 'multi_dimensional', 20]);
-    for (let w = 0; w < 20; w++) assert.equal(resolveShardAssignmentForWorker(nbPlan20, w, 20).empty, false);
+    const nbPlanSingle = planNewbornFleetShards({ runType: 'discovery', keywords: ['ceramic mug'] });
+    assert.deepEqual([nbPlanSingle.effectiveShards, nbPlanSingle.strategy, nbPlanSingle.units.length], [7, 'multi_dimensional', 7]);
+    for (let w = 0; w < 7; w++) assert.equal(resolveShardAssignmentForWorker(nbPlanSingle, w, 7).empty, false);
+    const nbPlan20 = planNewbornFleetShards({ runType: 'discovery', keywords: ['ceramic mug', 'linen lamp', 'oak shelf', 'brass vase'] });
+    assert.equal(nbPlan20.effectiveShards, 20);
     const nbPlan1 = planNewbornFleetShards({
       runType: 'discovery', keywords: ['ceramic mug'],
       settingsOverrides: { discovery: { surfaces: { pin_serp_capsules: { enabled: true, target_pins: 10 }, ideas_feeds: { enabled: false }, fresh_boards: { enabled: false }, board_feed: { enabled: false }, board_more_ideas: { enabled: false } } } }
@@ -400,8 +402,9 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
 
     assert.deepEqual([
       computeDynamicShardPlan(0).shardCount, computeDynamicShardPlan(1).shardCount,
-      computeDynamicShardPlan(25).shardCount, computeDynamicShardPlan(25, { triggerSource: 'fanout' }).shardCount
-    ], [0, 1, 20, 20]);
+      computeDynamicShardPlan(150).shardCount,
+      computeDynamicShardPlan(1000).shardCount, computeDynamicShardPlan(1000, { triggerSource: 'fanout' }).shardCount
+    ], [0, 1, 3, 20, 20]);
     const bounded = encodeHarvestManifestBounded([{ slug: 'a', term: 'alpha' }, { slug: 'b', term: 'beta' }], { maxBytes: 10 });
     assert.deepEqual([bounded.dbFallback, bounded.manifestGzB64], [true, '']);
   });

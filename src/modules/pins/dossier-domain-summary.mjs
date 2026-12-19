@@ -10,7 +10,7 @@
 
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
-import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
+import { canonicalExternalDomainSql, normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import {
@@ -249,6 +249,20 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
      AND tc_wdo.expires_at > NOW()
     LEFT JOIN LATERAL (
       SELECT
+        NULLIF(BTRIM(pr.metadata->'domain_official_user'->>'username'), '') AS meta_handle,
+        NULLIF(BTRIM(CASE
+          WHEN ph.clean_domain_lower IS NOT NULL
+           AND jsonb_typeof(tc_wdo.payload->'by_domain'->ph.clean_domain_lower) = 'object'
+           AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->>'source', '') NOT IN ('unverified', 'shared_host_rejected')
+           AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'verified', 'true'::jsonb) = 'true'::jsonb
+           AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'domain_verified', 'true'::jsonb) = 'true'::jsonb
+           AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'domainVerified', 'true'::jsonb) = 'true'::jsonb
+          THEN tc_wdo.payload->'by_domain'->ph.clean_domain_lower->>'username'
+          ELSE NULL
+        END), '') AS cache_handle
+    ) wdo_h ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT
         dom_owner_prof.id,
         dom_owner_prof.username,
         dom_owner_prof.display_name,
@@ -258,10 +272,12 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         dom_owner_prof.metadata
       FROM competitor_profiles dom_owner_prof
       WHERE ph.clean_domain_lower IS NOT NULL
+        AND wdo_h.meta_handle IS NULL
+        AND wdo_h.cache_handle IS NULL
         AND dom_owner_prof.profile_status = 'active'
         AND dom_owner_prof.deleted_at IS NULL
         AND dom_owner_prof.metadata->'domain_verified' = 'true'::jsonb
-        AND LOWER(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(COALESCE(dom_owner_prof.website_url, ''), '^https?://', '', 'i'), '^www\\.', '', 'i'), '[/?#:].*$', '')) = ph.clean_domain_lower
+        AND ${canonicalExternalDomainSql(sql, 'dom_owner_prof.website_url')} = ph.clean_domain_lower
       ORDER BY
         EXISTS (
           SELECT 1 FROM folder_competitor_items fci_do
@@ -276,17 +292,8 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
     LEFT JOIN LATERAL (
       SELECT
         NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(
-          NULLIF(BTRIM(pr.metadata->'domain_official_user'->>'username'), ''),
-          NULLIF(BTRIM(CASE
-            WHEN ph.clean_domain_lower IS NOT NULL
-             AND jsonb_typeof(tc_wdo.payload->'by_domain'->ph.clean_domain_lower) = 'object'
-             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->>'source', '') NOT IN ('unverified', 'shared_host_rejected')
-             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'verified', 'true'::jsonb) = 'true'::jsonb
-             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'domain_verified', 'true'::jsonb) = 'true'::jsonb
-             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'domainVerified', 'true'::jsonb) = 'true'::jsonb
-            THEN tc_wdo.payload->'by_domain'->ph.clean_domain_lower->>'username'
-            ELSE NULL
-          END), ''),
+          wdo_h.meta_handle,
+          wdo_h.cache_handle,
           NULLIF(BTRIM(cp_do.username), ''),
           ''
         ), '@', ''))), '') AS handle
@@ -351,18 +358,9 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
           AND ump_t.pin_id <> pr.pin_id
           AND ${liveMasterPinPredicateSql(sql, 'ump_t')}
           AND jsonb_typeof(pr.visual_annotations) = 'array'
-          AND jsonb_array_length(pr.visual_annotations) > 0
-          AND jsonb_typeof(ump_t.visual_annotations) = 'array'
-          AND jsonb_array_length(ump_t.visual_annotations) > 0
+          AND cardinality(public.pae_extract_annotation_tags(pr.visual_annotations)) > 0
+          AND public.pae_extract_annotation_tags(ump_t.visual_annotations) && public.pae_extract_annotation_tags(pr.visual_annotations)
           AND ${workspaceOwnsVisiblePinSql(sql, effectiveWatchlistWid, 'ump_t')}
-          AND EXISTS (
-            SELECT 1 FROM jsonb_array_elements(pr.visual_annotations) AS p_ann(elem)
-            WHERE LOWER(CASE WHEN jsonb_typeof(p_ann.elem) = 'string' THEN p_ann.elem #>> '{}' ELSE COALESCE(p_ann.elem->>'name', p_ann.elem->>'label', '') END)
-              = ANY(ARRAY(
-                SELECT LOWER(CASE WHEN jsonb_typeof(u_ann.elem) = 'string' THEN u_ann.elem #>> '{}' ELSE COALESCE(u_ann.elem->>'name', u_ann.elem->>'label', '') END)
-                FROM jsonb_array_elements(ump_t.visual_annotations) AS u_ann(elem)
-              ))
-          )
         ORDER BY ump_t.save_count DESC NULLS LAST, ump_t.pin_id ASC
         LIMIT 250
       ) sib_t

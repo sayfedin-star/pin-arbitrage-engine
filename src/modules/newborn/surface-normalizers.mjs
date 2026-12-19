@@ -18,6 +18,11 @@ import {
   decodeHtmlEntities,
   normalizeCanonicalCreationMethod
 } from '../../domain/normalizers.mjs';
+import {
+  isOrganicLinklessDomain,
+  deriveIsLinkless
+} from '../../domain/normalizers-linkless.mjs';
+import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
@@ -26,7 +31,6 @@ import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs'
 import {
   resolveGuestPinsFourTier
 } from '../pins/guest-pin-resolver.mjs';
-import { isCommercialOrAdPin } from '../keywords/displaced-helpers.mjs';
 import {
   extractUsernameFromProfileUrl,
   boardMatchesSeedQuery,
@@ -129,8 +133,8 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     !destinationUrl ||
     rawPin.is_go_linkless ||
     rawPin.isGoLinkless ||
-    !cleanDomainRaw ||
-    ['uploaded by user', 'uploaded by pinner', 'pinterest.com', 'www.pinterest.com', 'pin.it'].includes(cleanDomainRaw.toLowerCase())
+    isOrganicLinklessDomain(cleanDomainRaw) ||
+    deriveIsLinkless({ domain: cleanDomainRaw, destination_url: destinationUrl })
   );
   const cleanDomain = isLinkless ? null : cleanDomainRaw;
 

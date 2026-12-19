@@ -13,8 +13,9 @@ import {
   pinterestFetch
 } from './client.mjs';
 import { decodeHtmlEntities, normalizeUtcTimestampIso } from '../../domain/normalizers.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { formatPin } from './pin-formatter.mjs';
-import { parseCleanMetric, sanitizeDestinationUrl, sanitizeHttpUrl } from './pin-metrics.mjs';
+import { parseCleanMetric } from './pin-metrics.mjs';
 import {
   fetchUserProfileUnauth,
   fetchBoardDetailUnauth

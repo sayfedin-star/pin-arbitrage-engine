@@ -10,14 +10,15 @@
  *   unconditional `>= 10,000,001` ceiling flags, and Kernel 2 `pin_status = 'live'` tombstone checks.
  */
 
+import { jsonbParam } from '../../db/client.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
+import { buildWorkspacePinAdmissionAnchorsCteSql } from '../workspaces/workspace-velocity-sql.mjs';
 import {
-  buildWorkspacePinAdmissionAnchorsCteSql,
   buildSaveHydrationJumpPredSql,
   buildRepinHydrationJumpPredSql
-} from '../workspaces/workspace-velocity-sql.mjs';
+} from '../workspaces/workspace-velocity-lateral-sql.mjs';
 
 const DAILY_CAP = 25000;
 const CEIL = 10000001;
@@ -75,7 +76,10 @@ function buildFinalWindowColsSql() {
     prevRepins: 'pb.prev_repins',
     curSaves: 'pb.latest_repins_row_saves',
     prevSaves: 'pb.prev_repins_row_saves',
-    prevIsHydrated: 'pb.prev_repins_is_hydrated'
+    prevIsHydrated: 'pb.prev_repins_is_hydrated',
+    curDate: 'pb.latest_repins_date',
+    prevDate: 'pb.prev_repins_date',
+    createdAt: 'afp.created_at_pinterest'
   });
 
   const save24Gate = `NOT afp.is_tombstoned AND COALESCE(pb.distinct_save_days, 0) >= 2 AND pb.latest_saves IS NOT NULL AND pb.prev_saves IS NOT NULL AND pb.latest_saves_date > pb.prev_saves_date AND (afp.ws_anchor_date IS NULL OR pb.latest_saves_date > afp.ws_anchor_date)`;
@@ -99,7 +103,10 @@ function buildFinalWindowColsSql() {
       prevRepins: `pb.base_repins_${w}d`,
       curSaves: 'pb.latest_repins_row_saves',
       prevSaves: `pb.base_repins_${w}d_saves`,
-      prevIsHydrated: `pb.base_repins_${w}d_hydrated`
+      prevIsHydrated: `pb.base_repins_${w}d_hydrated`,
+      curDate: 'pb.latest_repins_date',
+      prevDate: `pb.base_repins_${w}d_date`,
+      createdAt: 'afp.created_at_pinterest'
     });
     const saveCeilW = `(COALESCE(afp.ump_save_count, 0) >= ${CEIL} OR COALESCE(pb.latest_saves, 0) >= ${CEIL} OR COALESCE(pb.base_saves_${w}d, 0) >= ${CEIL} OR COALESCE(pb.mid_save_ceiling_${w}d, FALSE))`;
     const repinCeilW = `(COALESCE(afp.ump_repin_count, 0) >= ${CEIL} OR COALESCE(pb.latest_repins, 0) >= ${CEIL} OR COALESCE(pb.base_repins_${w}d, 0) >= ${CEIL} OR COALESCE(pb.mid_repin_ceiling_${w}d, FALSE))`;
@@ -152,56 +159,103 @@ function buildFinalWindowColsSql() {
       END AS ws_daily_repin_velocity,${winCols}`;
 }
 
-export async function queryAnchoredPinWindowMetrics(sql, fid, wid, { includeRelated = true } = {}) {
-  const membershipUnionSql = buildCampaignPinMembershipUnionSql(sql, {
-    fid,
-    wid,
-    surface: 'all',
-    includeRelated
-  });
-  const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-    wid,
-    pinIdsCteName: 'folder_pins',
-    pinIdColumn: 'pin_id',
-    anchorCteName: 'ws_pin_anchors',
-    pinIdsAlreadyDistinct: true
-  });
-  const isTombstonedFrag = makeRawFrag(sql, `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL('ump')})`);
+export async function queryAnchoredPinWindowMetrics(sql, fid, wid, { includeRelated = true, precomputedPins = null } = {}) {
   const baselineIdxLateralFrag = makeRawFrag(sql, buildBaselineIdxLateralSql());
   const baselineWindowUnpackFrag = makeRawFrag(sql, buildBaselineWindowUnpackSql());
   const finalWindowColsFrag = makeRawFrag(sql, buildFinalWindowColsSql());
 
+  const hasPrecomputed = Array.isArray(precomputedPins) && precomputedPins.length > 0;
+  let anchoredPinsCteSql;
+  if (hasPrecomputed) {
+    const dedup = new Map();
+    for (const r of precomputedPins) {
+      const pid = String(r?.pin_id || '').trim();
+      if (!pid || dedup.has(pid)) continue;
+      const anchorRaw = r.ws_anchor_date ?? null;
+      const anchorIso = anchorRaw instanceof Date
+        ? anchorRaw.toISOString().slice(0, 10)
+        : (anchorRaw ? String(anchorRaw).slice(0, 10) : null);
+      const createdRaw = r.created_at_pinterest ?? null;
+      const createdIso = createdRaw instanceof Date
+        ? createdRaw.toISOString()
+        : (createdRaw ? String(createdRaw) : null);
+      dedup.set(pid, {
+        pin_id: pid,
+        ws_anchor_date: anchorIso,
+        created_at_pinterest: createdIso,
+        ump_save_count: r.save_count != null ? Number(r.save_count) : null,
+        ump_repin_count: r.repin_count != null ? Number(r.repin_count) : null,
+        is_tombstoned: Boolean(r.is_deleted || (r.pin_status && r.pin_status !== 'live') || r.deleted_at)
+      });
+    }
+    const payload = Array.from(dedup.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+    if (payload.length === 0) return [];
+    anchoredPinsCteSql = sql`anchored_folder_pins AS MATERIALIZED (
+        SELECT
+          x.pin_id,
+          x.ws_anchor_date,
+          x.created_at_pinterest,
+          x.ump_save_count,
+          x.ump_repin_count,
+          x.is_tombstoned
+        FROM jsonb_to_recordset(${jsonbParam(sql, payload)}) AS x(
+          pin_id varchar(64),
+          ws_anchor_date date,
+          created_at_pinterest timestamptz,
+          ump_save_count bigint,
+          ump_repin_count bigint,
+          is_tombstoned boolean
+        )
+      )`;
+  } else {
+    const membershipUnionSql = buildCampaignPinMembershipUnionSql(sql, {
+      fid,
+      wid,
+      surface: 'all',
+      includeRelated
+    });
+    const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+      wid,
+      pinIdsCteName: 'folder_pins',
+      pinIdColumn: 'pin_id',
+      anchorCteName: 'ws_pin_anchors',
+      pinIdsAlreadyDistinct: true
+    });
+    const isTombstonedFrag = makeRawFrag(sql, `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL('ump')})`);
+    anchoredPinsCteSql = sql`folder_pins AS (
+        WITH raw_folder_pins AS MATERIALIZED (
+          SELECT u.pin_id, (MIN(u.anchor_ts) AT TIME ZONE 'UTC')::date AS local_anchor_date
+          FROM (${membershipUnionSql}) u
+          WHERE u.pin_id IS NOT NULL
+          GROUP BY u.pin_id
+        )
+        SELECT
+          raw_fp.pin_id,
+          raw_fp.local_anchor_date,
+          ump.created_at_pinterest,
+          ump.save_count AS ump_save_count,
+          ump.repin_count AS ump_repin_count,
+          ${isTombstonedFrag} AS is_tombstoned
+        FROM raw_folder_pins raw_fp
+        JOIN universal_master_pins ump ON ump.pin_id = raw_fp.pin_id
+        ORDER BY raw_fp.pin_id ASC
+      ),
+      ${anchorsCteSql},
+      anchored_folder_pins AS MATERIALIZED (
+        SELECT
+          fp.pin_id,
+          COALESCE(pa.anchor_date, fp.local_anchor_date) AS ws_anchor_date,
+          fp.created_at_pinterest,
+          fp.ump_save_count,
+          fp.ump_repin_count,
+          fp.is_tombstoned
+        FROM folder_pins fp
+        LEFT JOIN ws_pin_anchors pa ON pa.pin_id = fp.pin_id
+      )`;
+  }
+
   return await sql`
-    WITH folder_pins AS (
-      WITH raw_folder_pins AS MATERIALIZED (
-        SELECT u.pin_id, (MIN(u.anchor_ts) AT TIME ZONE 'UTC')::date AS local_anchor_date
-        FROM (${membershipUnionSql}) u
-        WHERE u.pin_id IS NOT NULL
-        GROUP BY u.pin_id
-      )
-      SELECT
-        raw_fp.pin_id,
-        raw_fp.local_anchor_date,
-        ump.created_at_pinterest,
-        ump.save_count AS ump_save_count,
-        ump.repin_count AS ump_repin_count,
-        ${isTombstonedFrag} AS is_tombstoned
-      FROM raw_folder_pins raw_fp
-      JOIN universal_master_pins ump ON ump.pin_id = raw_fp.pin_id
-      ORDER BY raw_fp.pin_id ASC
-    ),
-    ${anchorsCteSql},
-    anchored_folder_pins AS MATERIALIZED (
-      SELECT
-        fp.pin_id,
-        COALESCE(pa.anchor_date, fp.local_anchor_date) AS ws_anchor_date,
-        fp.created_at_pinterest,
-        fp.ump_save_count,
-        fp.ump_repin_count,
-        fp.is_tombstoned
-      FROM folder_pins fp
-      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = fp.pin_id
-    ),
+    WITH ${anchoredPinsCteSql},
     pin_agg AS MATERIALIZED (
       SELECT
         fp.pin_id,

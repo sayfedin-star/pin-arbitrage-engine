@@ -7,18 +7,15 @@
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import {
-  normalizeExternalDomain,
-  eligibleExternalDomainSql
-} from '../../domain/pin-intelligence-domain.mjs';
-import { sqlFrag } from './rollup-workspace-scope.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
+import { sqlFrag } from '../../lib/sql-fragments.mjs';
 import {
   runDomainCandidateBatch,
   runNextUncheckedDomainBatchCore
 } from './enrichment-batch-runner.mjs';
 import {
-  buildUnrolledDomainPinExistsSql,
   domainFactsEligibleBatchCteSql,
+  queryEligibleDomainFactsBatch,
   buildFolderExternalDomainsCteSql,
   buildWsExternalDomainsCteSql,
   buildGlobalExternalDomainsCteSql
@@ -75,61 +72,14 @@ export function buildAdsDueWhereFrag({ forceRefresh = false, workerIndex = 0, wo
 
 /**
  * Single batched membership query returning the Set of normalized candidate domains that
- * currently resolve to a 200 OK Domain Dossier in `workspaceId`.
+ * currently resolve to a 200 OK Domain Dossier in `workspaceId` (delegates to SSOT `queryEligibleDomainFactsBatch`).
  */
 export async function queryDomainsWithDossierSet(sql, workspaceId, candidateDomains = []) {
   const wid = parseStrictPositiveInt(workspaceId);
   if (!wid || !sql || typeof sql !== 'function' || !Array.isArray(candidateDomains) || candidateDomains.length === 0) {
     return new Set();
   }
-  const normalized = Array.from(new Set(
-    candidateDomains
-      .map((raw) => normalizeExternalDomain(raw))
-      .filter((d) => d && d.includes('.'))
-  ));
-  if (normalized.length === 0) return new Set();
-
-  const eligibleCandSql = eligibleExternalDomainSql(sql, 'd');
-  const unrolledExistsSql = buildUnrolledDomainPinExistsSql(sql, wid, { includeDirectChecks: false });
-  const rows = await sql`
-    WITH candidates AS MATERIALIZED (
-      SELECT DISTINCT d AS domain FROM UNNEST(${normalized}::text[]) AS t(d) WHERE ${eligibleCandSql}
-    ),
-    rollup_and_direct AS MATERIALIZED (
-      SELECT c.domain
-      FROM candidates c
-      JOIN domain_intelligence_rollup r
-        ON r.workspace_id = ${wid} AND r.domain = c.domain
-      UNION
-      SELECT c.domain
-      FROM candidates c
-      JOIN folder_pinned_domains fpd
-        ON fpd.workspace_id = ${wid} AND fpd.domain = c.domain
-      UNION
-      SELECT c.domain
-      FROM candidates c
-      JOIN workspace_watchlist ww
-        ON ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key = c.domain
-    ),
-    unrolled AS MATERIALIZED (
-      SELECT c.domain
-      FROM candidates c
-      WHERE NOT EXISTS (SELECT 1 FROM rollup_and_direct rd WHERE rd.domain = c.domain)
-    ),
-    owned AS (
-      SELECT domain FROM rollup_and_direct
-      UNION
-      SELECT u.domain FROM unrolled u WHERE ${unrolledExistsSql}
-    )
-    SELECT c.domain
-    FROM candidates c
-    JOIN owned o ON o.domain = c.domain;`;
-  const result = new Set();
-  for (const r of (rows || [])) {
-    const dom = normalizeExternalDomain(r?.domain);
-    if (dom) result.add(dom);
-  }
-  return result;
+  return queryEligibleDomainFactsBatch(sql, candidateDomains, { workspaceId: wid });
 }
 
 /**
@@ -146,54 +96,15 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folder
 
 /**
  * Batched single-query workspace ownership check returning the Set of normalized external domains
- * owned by `workspaceId` across discovery-only admitted workspace pins, watchlist, & pinned domains.
+ * owned by `workspaceId` across discovery-only admitted workspace pins, watchlist, & pinned domains
+ * (delegates to SSOT `queryEligibleDomainFactsBatch`).
  */
 export async function queryAllowedDomainsInWorkspace(sql, domains = [], workspaceId) {
   const wid = parseStrictPositiveInt(workspaceId);
   if (!wid || !sql || typeof sql !== 'function' || !Array.isArray(domains) || domains.length === 0) {
     return new Set();
   }
-  const uniqueDomains = [...new Set(domains.map((d) => normalizeExternalDomain(d)).filter(Boolean))];
-  if (uniqueDomains.length === 0) return new Set();
-  const eligibleReqSql = eligibleExternalDomainSql(sql, 'd');
-  const unrolledExistsSql = buildUnrolledDomainPinExistsSql(sql, wid, { includeDirectChecks: false });
-  const rows = await sql`
-    WITH requested AS MATERIALIZED (
-      SELECT DISTINCT d AS domain FROM UNNEST(${uniqueDomains}::text[]) AS t(d) WHERE ${eligibleReqSql}
-    ),
-    rollup_and_direct AS MATERIALIZED (
-      SELECT req.domain
-      FROM requested req
-      JOIN domain_intelligence_rollup r
-        ON r.workspace_id = ${wid} AND r.domain = req.domain
-      UNION
-      SELECT req.domain
-      FROM requested req
-      JOIN folder_pinned_domains fpd
-        ON fpd.workspace_id = ${wid} AND fpd.domain = req.domain
-      UNION
-      SELECT req.domain
-      FROM requested req
-      JOIN workspace_watchlist ww
-        ON ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key = req.domain
-    ),
-    unrolled AS MATERIALIZED (
-      SELECT req.domain
-      FROM requested req
-      WHERE NOT EXISTS (SELECT 1 FROM rollup_and_direct rd WHERE rd.domain = req.domain)
-    ),
-    owned AS (
-      SELECT domain FROM rollup_and_direct
-      UNION
-      SELECT u.domain FROM unrolled u WHERE ${unrolledExistsSql}
-    )
-    SELECT r.domain FROM requested r JOIN owned o ON o.domain = r.domain;`;
-  const allowed = new Set();
-  for (const r of (Array.isArray(rows) ? rows : [])) {
-    const clean = normalizeExternalDomain(r?.domain);
-    if (clean) allowed.add(clean);
-  }
-  return allowed;
+  return queryEligibleDomainFactsBatch(sql, domains, { workspaceId: wid });
 }
 
 /**

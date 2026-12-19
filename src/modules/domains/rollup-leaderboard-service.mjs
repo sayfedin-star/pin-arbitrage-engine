@@ -12,9 +12,8 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { escapeSqlLike } from './whois-age-service.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
+import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
 import {
-  sqlFrag,
-  execComposedSql,
   normalizeDomainType,
   sqlLikeMatchesLinkless,
   buildDomainAggregationCtes,
@@ -156,7 +155,8 @@ async function listDomainsIntelligence(sql, {
     logicMode,
     sortBy,
     limit: lim,
-    offset: off
+    offset: off,
+    attachWsOwnerCache: wid !== null
   });
 
   const rawRows = await execComposedSql(sql, ['', ', ', ''], aggCtes, filterAndSort);
@@ -282,8 +282,6 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
         rollup_src AS (
           SELECT
             r.*,
-            CASE WHEN r.is_linkless THEN NULL::jsonb ELSE woc.by_domain -> r.domain END AS official_owner_entry,
-            (woc.by_domain IS NOT NULL) AS owner_cache_warm,
             df.domain_created_at,
             df.domain_expires_at,
             CASE
@@ -315,7 +313,6 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
             END AS ads_txt_status
           FROM rollup_union r
           LEFT JOIN domain_facts df ON r.is_linkless = FALSE AND df.domain = r.domain
-          LEFT JOIN ws_owner_cache woc ON TRUE
           WHERE ${buildDomainAdWhereSql({
             adNetwork,
             alias: 'r'
@@ -335,7 +332,8 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
         logicMode,
         sortBy,
         limit,
-        offset
+        offset,
+        attachWsOwnerCache: true
       });
 
       const rawRows = await execComposedSql(sql, ['', ', ', ''], rollupSrcSql, filterAndSort);

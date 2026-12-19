@@ -117,8 +117,8 @@ describe('71.1 — Strict 24h | 3d Windows, Schema Retirement & Pure 3-Lens Part
     await invalidateGlobalPulseCache(2);
     const out = await getGlobal24hPulseService(sql, {}, { workspaceId: 2, window: '3d', bypassCache: true });
 
-    assert.equal(sql.calls.filter((c) => /SET LOCAL jit\s*=\s*off/i.test(c.sql)).length, 1);
-    assert.equal(sql.calls.filter((c) => !/SET LOCAL jit/i.test(c.sql)).length, 1, 'Must execute ONE SQL pass');
+    assert.equal(sql.calls.filter((c) => /SET LOCAL jit\s*=\s*off/i.test(c.sql)).length, 0, 'Must rely on pool session default jit=off without redundant SET LOCAL');
+    assert.equal(sql.calls.length, 1, 'Must execute ONE SQL pass');
     assert.equal(out.creator_breakouts, undefined);
     assert.equal(out.kpis.breakout_creators_count, undefined);
     assert.deepEqual(out.breakout_pins.map((p) => p.pin_id), ['710000000002', '710000000001']);
@@ -138,9 +138,8 @@ describe('71.2 — Uncapped Single-Pass SQL Isolation, Active Keyword Provenance
     for (const win of ['24h', '3d']) {
       const txSpy = createMockSql(() => []);
       await querySinglePassBreakoutRadar(txSpy, { wid: 3, folderIdNum: null, windowParam: win });
-      assert.equal(txSpy.calls.length, 2, `${win}: must run SET LOCAL jit = off + 1 single-pass query`);
-      assert.match(txSpy.calls[0].sql, /SET LOCAL jit\s*=\s*off/i);
-      const sqlText = txSpy.calls[1].sql;
+      assert.equal(txSpy.calls.length, 1, `${win}: must run 1 direct single-pass query (pool session default jit=off)`);
+      const sqlText = txSpy.calls[0].sql;
       assert.equal(/LIMIT\s+2500\b/i.test(sqlText), false, `${win}: 0 2,500-row cap`);
       const surfaceSql = sqlText.slice(0, Math.max(0, sqlText.indexOf('winning_creator_attr')));
       assert.equal(/\bworkspace_watchlist\b/i.test(surfaceSql), false, `${win}: 100% Personal Watchlist isolation on pin surfaces`);
@@ -176,9 +175,8 @@ describe('71.2 — Uncapped Single-Pass SQL Isolation, Active Keyword Provenance
 
     const folderSpy = createMockSql(() => []);
     await querySinglePassBreakoutRadar(folderSpy, { wid: 3, folderIdNum: 9, windowParam: '24h' });
-    assert.equal(folderSpy.calls.length, 2);
-    assert.match(folderSpy.calls[0].sql, /SET LOCAL jit\s*=\s*off/i);
-    assert.match(folderSpy.calls[1].sql, /WITH active_campaigns AS MATERIALIZED/i);
+    assert.equal(folderSpy.calls.length, 1);
+    assert.match(folderSpy.calls[0].sql, /WITH active_campaigns AS MATERIALIZED/i);
   });
 });
 

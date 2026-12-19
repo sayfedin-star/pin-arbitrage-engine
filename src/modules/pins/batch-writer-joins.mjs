@@ -311,21 +311,32 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
   await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
 
   const imageSigs = Array.from(new Set(deduped.map((d) => d.image_signature))).sort();
+  const sigEntityKeys = imageSigs.map((s) => `sig:${s}`);
+  const pinIds = Array.from(new Set(deduped.map((d) => d.pin_id))).sort();
   const lockedRows = await tx`
-    SELECT workspace_id, keyword_id, image_signature
-    FROM keyword_serp_guest_unresolved
-    WHERE image_signature = ANY(${imageSigs}::text[])
-    ORDER BY workspace_id ASC, keyword_id ASC, image_signature ASC
-    FOR UPDATE SKIP LOCKED;
+    WITH locked AS (
+      SELECT workspace_id, keyword_id, image_signature
+      FROM keyword_serp_guest_unresolved
+      WHERE image_signature = ANY(${imageSigs}::text[])
+      ORDER BY workspace_id ASC, keyword_id ASC, image_signature ASC
+      FOR UPDATE SKIP LOCKED
+    )
+    SELECT workspace_id, keyword_id, image_signature, TRUE AS has_work FROM locked
+    UNION ALL
+    SELECT NULL::int, NULL::int, NULL::text, (
+      EXISTS (SELECT 1 FROM keyword_serp_daily_history h WHERE h.entity_key = ANY(${sigEntityKeys}::text[]))
+      OR EXISTS (SELECT 1 FROM keyword_serp_daily_history h WHERE h.image_signature IS NULL AND h.pin_id = ANY(${pinIds}::text[]))
+      OR EXISTS (SELECT 1 FROM keyword_popular_pins_history kpph WHERE kpph.image_signature = ANY(${imageSigs}::text[]) AND (kpph.resolved_pin_id IS NULL OR NOT EXISTS (SELECT 1 FROM universal_master_pins ul WHERE ul.pin_id = kpph.resolved_pin_id AND ul.pin_status = 'live')))
+      OR EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.pin_id IS NULL AND kspp.image_signature = ANY(${imageSigs}::text[]))
+    ) AS has_work
+    WHERE NOT EXISTS (SELECT 1 FROM locked);
   `;
 
-  const lockedKeys = (Array.isArray(lockedRows) ? lockedRows : [])
-    .map((r) => ({
-      workspace_id: Number(r.workspace_id),
-      keyword_id: Number(r.keyword_id),
-      image_signature: String(r.image_signature || '').trim().toLowerCase()
-    }))
+  const rowsArr = Array.isArray(lockedRows) ? lockedRows : [];
+  const lockedKeys = rowsArr
+    .map((r) => ({ workspace_id: Number(r.workspace_id), keyword_id: Number(r.keyword_id), image_signature: String(r.image_signature || '').trim().toLowerCase() }))
     .filter((r) => Number.isInteger(r.workspace_id) && r.workspace_id > 0 && Number.isInteger(r.keyword_id) && r.keyword_id > 0 && IMAGE_SIG_RE.test(r.image_signature));
+  if (lockedKeys.length === 0 && rowsArr.length > 0 && rowsArr.every((r) => r?.has_work === false)) return [];
 
   return await executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, imageSigs });
 }

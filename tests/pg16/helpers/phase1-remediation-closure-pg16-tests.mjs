@@ -69,7 +69,7 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
       search: { enabled: true, target_pins: 400 }, boards: { enabled: true, max_boards_per_keyword: 8, target_pins_per_board: 75 },
       idea_page: { enabled: true, target_pins: 250 }, home_feed: { enabled: false, target_pins: 250 }, related_pins: { target_pins: 300 }
     }, {
-      auto_trigger_enabled: true, min_saves: 500, min_repins: 2500, max_pin_age_days: 45,
+      min_saves: 500, min_repins: 2500, max_pin_age_days: 45,
       match_mode: 'all', linkless_only: true, max_pages: 45, seed_dedup_days: 21, engine_mode: 'seo_pure'
     });
     const hdr = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(ws.id), 'content-type': 'application/json' };

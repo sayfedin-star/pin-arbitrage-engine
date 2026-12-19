@@ -70,7 +70,7 @@ function makeRichHttpCacheSql(state) {
         workspace_id: wid, min_repin_count: 5, min_save_count: 10, max_pin_age_days: 30,
         default_serp_top_n: 25, default_country: 'US', watchlist_sweep_interval_days: 7,
         extraction_targets: { boards: { max_boards_per_keyword: 5, enabled: true } },
-        pin_graph_rules: { min_repins: 200, max_pages: 20, auto_trigger_enabled: false },
+        pin_graph_rules: { min_repins: 200, max_pages: 20 },
         has_cookie: false, cookie_health: 'missing', pinterest_cookie_enc: null
       }];
     }

@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseStrictPositiveInt } from '../src/lib/validators.mjs';
 import { closeSafeExternalFetch } from '../src/lib/net-guard.mjs';
-import { sqlFrag, execComposedSql } from '../src/modules/domains/rollup-workspace-scope.mjs';
+import { sqlFrag, execComposedSql } from '../src/lib/sql-fragments.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,
   buildWhoisDueWhereFrag,
@@ -46,12 +46,14 @@ const MODE_ALIASES = Object.freeze({
   full: 'all'
 });
 
+const DOMAINS_PER_SHARD = 25;
+
 export function computeDomainShardCount(dueCount) {
   const parsed = Number(dueCount);
   if (!Number.isFinite(parsed)) return 0;
   const n = Math.floor(parsed);
   if (n <= 0) return 0;
-  return Math.min(MAX_DOMAIN_SHARDS, n);
+  return Math.min(MAX_DOMAIN_SHARDS, Math.ceil(n / DOMAINS_PER_SHARD));
 }
 
 /**
@@ -224,8 +226,12 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
         if (parsed.mode === 'ads') return shardHasBudget ? await runDomainAdsEnrich(sql, adsOpts) : { processed: 0, detectedCounts: {}, skipped: true };
         if (parsed.mode === 'rollup') return await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
 
-        const whois = shardHasBudget ? await runDomainWhoisEnrich(sql, whoisOpts) : { processed: 0, skipped: true };
-        const ads = (signal?.aborted || !shardHasBudget) ? { processed: 0, detectedCounts: {} } : await runDomainAdsEnrich(sql, adsOpts);
+        const [whois, ads] = shardHasBudget
+          ? await Promise.all([
+              runDomainWhoisEnrich(sql, whoisOpts),
+              signal?.aborted ? Promise.resolve({ processed: 0, detectedCounts: {} }) : runDomainAdsEnrich(sql, adsOpts)
+            ])
+          : [{ processed: 0, skipped: true }, { processed: 0, detectedCounts: {} }];
         const rollup = (signal?.aborted || parsed.skipRollup)
           ? { success: true, skipped: true }
           : await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });

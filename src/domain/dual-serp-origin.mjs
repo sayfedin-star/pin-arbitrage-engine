@@ -75,3 +75,23 @@ export function deriveDisplacedOrigin(row) {
   if (hasGuest) return 'guest_only';
   return null;
 }
+
+function toPositiveRankInt(val) {
+  return hasPositiveRank(val) ? Math.round(Number(val)) : null;
+}
+
+/**
+ * Computes same-track Dual-SERP rank delta (`prev - curr`, positive = climbed) without
+ * cross-bleeding Auth and Guest tracks. Prefers the Auth track when both current and
+ * previous Auth ranks exist; otherwise uses the Guest track when both Guest ranks exist.
+ */
+export function computeSameTrackSerpRankDelta(rowOrTracks) {
+  if (!rowOrTracks || typeof rowOrTracks !== 'object') return null;
+  const authCurr = toPositiveRankInt(rowOrTracks.authRank ?? rowOrTracks.rank_position);
+  const authPrev = toPositiveRankInt(rowOrTracks.prevAuthRank ?? rowOrTracks.prev_rank_position);
+  if (authCurr !== null && authPrev !== null) return authPrev - authCurr;
+  const guestCurr = toPositiveRankInt(rowOrTracks.guestRank ?? rowOrTracks.guest_rank_position);
+  const guestPrev = toPositiveRankInt(rowOrTracks.prevGuestRank ?? rowOrTracks.prev_guest_rank_position);
+  if (guestCurr !== null && guestPrev !== null) return guestPrev - guestCurr;
+  return null;
+}

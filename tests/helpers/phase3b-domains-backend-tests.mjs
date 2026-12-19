@@ -18,7 +18,7 @@ import { listDomainsIntelligenceFast, refreshDomainIntelligenceRollup } from '..
 import { buildDomainAdWhereSql, buildDomainAggregationCtes } from '../../src/modules/domains/rollup-sql-builders.mjs';
 import { warmWorkspaceDomainOwnersCache } from '../../src/modules/domains/domain-official-owners-cache.mjs';
 import { buildModularFilterAndSortSql, formatDomainsLeaderboardResponse } from '../../src/modules/domains/rollup-filter-format.mjs';
-import { execComposedSql } from '../../src/modules/domains/rollup-workspace-scope.mjs';
+import { execComposedSql } from '../../src/lib/sql-fragments.mjs';
 import { getDomainDeepDossier } from '../../src/modules/domains/dossier-blueprint-service.mjs';
 import { fetchDomainRollupFastPath } from '../../src/modules/domains/dossier-facts-enrich.mjs';
 import { buildVisualDnaProfile } from '../../src/modules/domains/dossier-blueprint-matrices.mjs';
@@ -289,6 +289,7 @@ export async function runPillar3B2OwnershipColdWarmAndSixSurfacesTests() {
   const heavySql = createMockSql((q) => {
     if (q.includes('FROM workspaces w')) return WORKSPACES;
     if (/\bAS allowed\b/i.test(q)) return [{ allowed: true }];
+    if (/FROM eligible_domains/i.test(q)) return [{ domain: 'heavy-stress.com' }];
     if (q.includes('FROM keyword_serp_positions ksp') && q.includes('LEFT JOIN tracked_keywords tk')) return heavySerp;
     return [];
   });

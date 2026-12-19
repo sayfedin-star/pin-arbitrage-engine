@@ -18,7 +18,7 @@ import { extractPinFromHtml } from '../../src/core/pinterest/pin-html-extractor.
 import { canonicalizeArticleUrlForCount } from '../../src/core/pinterest/urls.mjs';
 import { searchMultiEntityAutocomplete } from '../../src/modules/search/autocomplete-service.mjs';
 import { formatPin } from '../../src/core/pinterest/pins.mjs';
-import { sanitizeDestinationUrl } from '../../src/core/pinterest/pin-metrics.mjs';
+import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { createMockFetchRouter, withMockedGlobalFetch, createMockSql } from './mock-harness.mjs';
 
 export async function runPreSanitizeEntityDecodeTests() {

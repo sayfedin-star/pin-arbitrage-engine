@@ -48,7 +48,6 @@ export function getSettingsClientConstantsAndDefaultsJs() {
       related_pins: { target_pins: 300 }
     },
     pin_graph_rules: {
-      auto_trigger_enabled: false,
       min_saves: 100,
       min_repins: 1500,
       max_pin_age_days: 30,
@@ -210,7 +209,7 @@ export function getSettingsClientFormHelpersJs() {
       this.form.empty_annotation_retry_enabled = pickBool('empty_annotation_retry_enabled', true);
       this.form.empty_annotation_retry_days = pickDiscrete('empty_annotation_retry_days', VALID_EMPTY_ANNOTATION_RETRY_DAYS, 7);
       this.form.watchlist_sweep_interval_days = pickDiscrete('watchlist_sweep_interval_days', VALID_SWEEP_INTERVALS, 7);
-      this.form.execution_mode = ['auto', 'direct', 'fleet'].includes(String(s.execution_mode || '')) ? s.execution_mode : 'fleet';
+      this.form.execution_mode = ['direct', 'fleet'].includes(String(s.execution_mode || '')) ? s.execution_mode : 'fleet';
       const dbCapsule = String(s.default_capsule_mode ?? sData?.default_capsule_mode ?? '').trim().toLowerCase();
       if (VALID_CAPSULE_MODES.includes(dbCapsule)) {
         this.form.default_capsule_mode = dbCapsule;
@@ -249,7 +248,6 @@ export function getSettingsClientFormHelpersJs() {
       const rawEngineMode = String(pg.engine_mode || this.form.pin_graph_rules?.engine_mode || 'seo_pure').trim().toLowerCase();
       const rawMaxPages = Number(pg.max_pages ?? this.form.pin_graph_rules?.max_pages ?? 20);
       this.form.pin_graph_rules = {
-        auto_trigger_enabled: Boolean(pg.auto_trigger_enabled),
         min_saves: Number(pg.min_saves ?? 100),
         min_repins: Number(pg.min_repins ?? 1500),
         max_pin_age_days: Number(pg.max_pin_age_days ?? 30),

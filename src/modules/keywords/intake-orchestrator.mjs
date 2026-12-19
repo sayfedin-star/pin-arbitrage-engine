@@ -144,7 +144,9 @@ export async function runModularKeywordIntake(sql, options = {}) {
   if (options.capsule_mode !== undefined && options.capsule_mode !== null && typeof options.capsule_mode !== 'string') {
     throw createHttpError(400, 'capsule_mode must be a string.', { code: 'BAD_REQUEST' });
   }
-  const capsuleMode = options.capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
+  const wsDefaultCapsuleMode = workspaceSettings?.default_capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
+  const rawCapsuleMode = typeof options.capsule_mode === 'string' ? options.capsule_mode.trim().toLowerCase() : '';
+  const capsuleMode = rawCapsuleMode === 'raw_capsule' ? 'raw_capsule' : (rawCapsuleMode === 'smart_compound' ? 'smart_compound' : wsDefaultCapsuleMode);
 
   const rawExec = options.execution_mode ?? options.executionMode;
   if (rawExec !== undefined && rawExec !== null && typeof rawExec !== 'string') {

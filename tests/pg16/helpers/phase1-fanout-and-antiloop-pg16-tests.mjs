@@ -20,7 +20,7 @@ import {
 } from '../../../src/modules/fanout/creator-metrics-due-sql.mjs';
 import { isTaxonomyCandidateDue } from '../../../src/modules/fanout/taxonomy-due-policy.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../../../src/modules/workspaces/entity-lifecycle.mjs';
-import { sqlFrag, execComposedSql } from '../../../src/modules/domains/rollup-workspace-scope.mjs';
+import { sqlFrag, execComposedSql } from '../../../src/lib/sql-fragments.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,
   buildWhoisDueWhereFrag,
@@ -124,7 +124,7 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
   `;
   assert.deepEqual([schemaLock.info_tables, schemaLock.pg_tables_cnt, schemaLock.matviews_cnt], [41, 41, 0]);
   assert.deepEqual(schemaLock.fn_names || [], ['pae_extract_annotation_tags', 'pae_sync_canonical_keyword', 'pae_sync_clean_domain', 'trg_normalize_pinned_domain']);
-  assert.deepEqual(schemaLock.trg_names || [], ['trg_fpd_normalize_domain', 'trg_tk_sync_canonical_keyword', 'trg_ump_sync_clean_domain']);
+  assert.deepEqual(schemaLock.trg_names || [], ['trg_fpd_normalize_domain', 'trg_tk_sync_canonical_keyword', 'trg_ump_sync_clean_domain_ins', 'trg_ump_sync_clean_domain_upd']);
 
   // 2. Warmed <10ms EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on all 3 due-probes
   await withRolledBackTx(sql, async (tx) => {

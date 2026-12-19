@@ -7,12 +7,12 @@
 
 import { runInTx } from '../db/client.mjs';
 import { listKeywords } from '../modules/keywords/serp-dossier-service.mjs';
-import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
+import { assertKeywordInWorkspace, assertKeywordsInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { sanitizeKeywordRowWire } from '../modules/keywords/keyword-registration.mjs';
-import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { enforceArrayWireBudget } from '../lib/wire-budget.mjs';
 import { assertFolderInWorkspace, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
+import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
 import {
   parseStrictPositiveInt,
   parseStrictPositiveIntList,
@@ -24,8 +24,6 @@ import {
   sendPinterestCircuitBreakerResponse,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateEdgeCache,
-  invalidateWorkspaceEdgeCache,
   pickPartialDispatchFields,
   redactSecrets
 } from '../http/security-and-response.mjs';
@@ -39,13 +37,19 @@ import {
 import { handleRouteContractError } from './route-contract.mjs';
 import { registerKeywordSyncRoute } from './keywords-sync-route.mjs';
 
-async function invalidateKeywordMutationCaches(workspaceId, { includeWorkspaces = false, extraScopes = [] } = {}) {
-  invalidateWorkspaceCaches(workspaceId, {
-    scopes: ['keywords', 'folders', 'domains', 'creators', 'pins', 'taxonomy', 'pulse', 'newborn', ...extraScopes]
+async function invalidateKeywordMutationCaches(
+  workspaceId,
+  { includeWorkspaces = false, extraScopes = [], keywordId = null, keywordIds = null, folderId = null } = {}
+) {
+  invalidateWorkspaceMutation(workspaceId, {
+    keywordId,
+    keywordIds,
+    folderId,
+    scopes: ['keywords', 'folders', 'domains', 'creators', 'pins', 'taxonomy', 'pulse', 'newborn', ...extraScopes],
+    edgePrefixes: includeWorkspaces ? ['workspaces'] : null
   });
   if (includeWorkspaces) {
     invalidateWorkspaceCache();
-    await invalidateEdgeCache('workspaces');
   }
 }
 
@@ -132,10 +136,6 @@ export async function keywordsCrudRoutesPlugin(app) {
     if (!fRes.ok) return fRes.response;
 
     const cacheKey = buildCanonicalCacheKey('keywords:hub', { workspace_id: workspaceId, search, limit, offset, folder_id: fRes.id });
-    if (forceRefresh) {
-      await invalidateWorkspaceEdgeCache(workspaceId, 'keywords');
-      await invalidateEdgeCache(cacheKey);
-    }
 
     try {
       const keywords = await getCachedOrFetch(
@@ -220,15 +220,13 @@ export async function keywordsCrudRoutesPlugin(app) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid non-empty array of positive integer keyword ids is required' }, 400);
       }
       const ids = [...parsedIds.ids].sort((a, b) => a - b);
-      for (const kid of ids) {
-        try {
-          await assertKeywordInWorkspace(sql, kid, numericWid);
-        } catch (err) {
-          return handleKeywordScopedErr(err);
-        }
+      try {
+        await assertKeywordsInWorkspace(sql, ids, numericWid);
+      } catch (err) {
+        return handleKeywordScopedErr(err);
       }
       const updatedRows = await runInTx(sql, (tx) => upsertWorkspaceKeywordStatusBatch(tx, numericWid, ids, isActive));
-      await invalidateKeywordMutationCaches(numericWid);
+      await invalidateKeywordMutationCaches(numericWid, { keywordIds: ids });
       return jsonResponse({ success: true, updated_ids: (updatedRows || []).map((r) => Number(r.id)), is_active: isActive });
     }
 
@@ -252,7 +250,7 @@ export async function keywordsCrudRoutesPlugin(app) {
       return tkRow ? { ...tkRow, is_active: nextActive } : null;
     });
     if (!row) return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Keyword not found in current workspace' }, 404);
-    await invalidateKeywordMutationCaches(numericWid);
+    await invalidateKeywordMutationCaches(numericWid, { keywordId: id });
     return jsonResponse({ success: true, keyword: sanitizeKeywordRowWire(row) });
   });
 
@@ -319,7 +317,7 @@ export async function keywordsCrudRoutesPlugin(app) {
       return jsonResponse({ success: false, error: 'KEYWORD_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
     }
 
-    await invalidateKeywordMutationCaches(numericWid);
+    await invalidateKeywordMutationCaches(numericWid, { keywordIds: ownedIds });
     return jsonResponse({ success: true, deleted_ids: ownedIds, purged_ids: purgedIds, unlinked_only: purgedIds.length === 0 });
   });
 
@@ -353,7 +351,7 @@ export async function keywordsCrudRoutesPlugin(app) {
           message: redactSecrets(result?.message || 'Failed to dispatch Related Pins Fleet.')
         }, result?.status || 502, -1);
       }
-      await invalidateKeywordMutationCaches(workspaceId);
+      await invalidateKeywordMutationCaches(workspaceId, { keywordId, folderId });
       return jsonResponse({ success: true, keyword_id: keywordId, ...result }, 202, -1);
     } catch (err) {
       return handleKeywordScopedErr(err);

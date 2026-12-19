@@ -63,13 +63,17 @@ export function parseTargetPinIdsInput(argv = process.argv, env = process.env) {
   )];
 }
 
-export function resolveSeedCrawlMaxPages(seed, rawEnvMaxPages = process.env.MAX_PAGES) {
+export function resolveSeedCrawlMaxPages(seed, rawEnvMaxPages = process.env.MAX_PAGES, workspacePinGraphRules = null) {
   const seedRuleMaxPages = Number(seed?.pin_graph_rules?.max_pages);
   if (Number.isFinite(seedRuleMaxPages) && seedRuleMaxPages > 0) {
-    return clampInt(Math.round(seedRuleMaxPages), 60, 1, 200);
+    return clampInt(Math.round(seedRuleMaxPages), 20, 1, 200);
+  }
+  const wsRuleMaxPages = Number(workspacePinGraphRules?.max_pages ?? seed?.workspace_pin_graph_rules?.max_pages);
+  if (Number.isFinite(wsRuleMaxPages) && wsRuleMaxPages > 0) {
+    return clampInt(Math.round(wsRuleMaxPages), 20, 1, 200);
   }
   const rawMaxPages = parseInt(rawEnvMaxPages, 10);
-  return (!Number.isNaN(rawMaxPages) && rawMaxPages > 0) ? clampInt(rawMaxPages, 60, 1, 200) : 60;
+  return (!Number.isNaN(rawMaxPages) && rawMaxPages > 0) ? clampInt(rawMaxPages, 20, 1, 200) : 20;
 }
 
 export function mergePinGraphCrawlDepth(existingRules, incomingRules) {
@@ -122,7 +126,9 @@ export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardT
   const effectiveShardTot = Math.max(1, Number(shardTotal) || 20);
   const safeLimit = clampInt(limit, 100, 1, 500);
   const rows = await dbSql`
-    SELECT cs.pin_id, cs.label, cs.is_competitor, cs.velocity, cs.last_crawled_at, owner_ws.workspace_id::int AS workspace_id
+    SELECT cs.pin_id, cs.label, cs.is_competitor, cs.velocity, cs.last_crawled_at,
+           owner_ws.workspace_id::int AS workspace_id,
+           ws.pin_graph_rules AS workspace_pin_graph_rules
     FROM cluster_seeds cs
     INNER JOIN LATERAL (
       SELECT workspace_id
@@ -165,7 +171,15 @@ export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardT
     LIMIT ${safeLimit};
   `;
   return (Array.isArray(rows) ? rows : [])
-    .map((r) => ({ ...r, workspace_id: parsePositiveWorkspaceId(r?.workspace_id) }))
+    .map((r) => {
+      const wsRules = r?.workspace_pin_graph_rules && typeof r.workspace_pin_graph_rules === 'object' ? r.workspace_pin_graph_rules : {};
+      return {
+        ...r,
+        workspace_id: parsePositiveWorkspaceId(r?.workspace_id),
+        workspace_pin_graph_rules: wsRules,
+        pin_graph_rules: wsRules
+      };
+    })
     .filter((r) => r.workspace_id !== null);
 }
 
@@ -190,7 +204,15 @@ export async function fetchRecentlyCrawledOwnedSeeds(dbSql, { runStartedAt, limi
     LIMIT ${safeLimit};
   `;
   return (Array.isArray(rows) ? rows : [])
-    .map((r) => ({ ...r, workspace_id: parsePositiveWorkspaceId(r?.workspace_id) }))
+    .map((r) => {
+      const wsRules = r?.workspace_pin_graph_rules && typeof r.workspace_pin_graph_rules === 'object' ? r.workspace_pin_graph_rules : {};
+      return {
+        ...r,
+        workspace_id: parsePositiveWorkspaceId(r?.workspace_id),
+        workspace_pin_graph_rules: wsRules,
+        pin_graph_rules: wsRules
+      };
+    })
     .filter((r) => r.workspace_id !== null);
 }
 
@@ -276,6 +298,7 @@ export async function markCampaignPinGraphSeedStatus(dbSql, {
   `;
   return true;
 }
+markCampaignPinGraphSeedStatus._isCanonicalStatusUpdater = true;
 
 /**
  * Enrolls qualifying Related Pins for a crawled Campaign seed into `campaign_tracked_pins`

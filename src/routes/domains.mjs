@@ -38,7 +38,8 @@ import {
   queryIsDomainAllowedInWorkspace,
   queryPinnedDomainSet,
   buildEmptyDomainsResponse,
-  bustDomainCaches
+  bustDomainCaches,
+  bustDomainDossierCache
 } from './domains-helpers.mjs';
 import { registerDomainEnrichmentRoutes } from './domains-enrichment-routes.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
@@ -61,7 +62,7 @@ export async function domainsRoutesPlugin(app) {
       if (refreshResult?.success === false) {
         return apiError('ROLLUP_REFRESH_FAILED', redactSecrets(refreshResult.error || 'Rollup refresh failed'), 500, { refreshed: false });
       }
-      await bustDomainCaches(numericWid);
+      await bustDomainCaches(numericWid, { scopeToWorkspace: true });
       const enrichmentDispatch = await maybeAutoDispatchDomainEnrichment(sql, { workspaceId: numericWid, env });
       return apiOk({
         refreshed: true,
@@ -186,13 +187,37 @@ export async function domainsRoutesPlugin(app) {
         return apiError('BAD_REQUEST', 'Valid domain is required', 400);
       }
 
-      const [validatedFolderId, validatedKeywordId] = await Promise.all([
-        validateFolderScope(sql, searchParams.get('folder_id'), numericWid),
-        validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid)
-      ]);
+      const rawFolderId = searchParams.get('folder_id');
+      const rawKeywordId = searchParams.get('keyword_id');
+      const parsedFolderId = rawFolderId !== null && String(rawFolderId).trim() !== ''
+        ? parseStrictPositiveInt(rawFolderId)
+        : null;
+      if (rawFolderId !== null && String(rawFolderId).trim() !== '' && !parsedFolderId) {
+        return apiError('BAD_REQUEST', 'Valid numeric folder_id is required.', 400);
+      }
+      const parsedKeywordId = rawKeywordId !== null && String(rawKeywordId).trim() !== ''
+        ? parseStrictPositiveInt(rawKeywordId)
+        : null;
+      if (rawKeywordId !== null && String(rawKeywordId).trim() !== '' && !parsedKeywordId) {
+        return apiError('BAD_REQUEST', 'Valid numeric keyword_id is required.', 400);
+      }
+
       const isForceRefresh = isBypassCacheQuery(searchParams);
-      const folderId = validatedFolderId ? String(validatedFolderId) : null;
-      const keywordId = validatedKeywordId ? String(validatedKeywordId) : null;
+      const folderId = parsedFolderId ? String(parsedFolderId) : null;
+      const keywordId = parsedKeywordId ? String(parsedKeywordId) : null;
+      const cacheKey = buildCanonicalCacheKey('domains:dossier', { workspaceId: numericWid, domain: cleanDomain, folderId, keywordId });
+
+      if (!isForceRefresh) {
+        const warmDossier = domainIntelligenceCache.get(cacheKey);
+        if (warmDossier && warmDossier.success !== false && !warmDossier.degraded) {
+          return apiOk(warmDossier, 200, 30);
+        }
+      }
+
+      const [validatedFolderId, validatedKeywordId] = await Promise.all([
+        validateFolderScope(sql, rawFolderId, numericWid),
+        validateKeywordScope(sql, rawKeywordId, numericWid)
+      ]);
 
       if (!validatedFolderId && !validatedKeywordId && !(await queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDomain))) {
         return jsonResponse({
@@ -202,9 +227,11 @@ export async function domainsRoutesPlugin(app) {
         }, 404);
       }
 
-      const cacheKey = buildCanonicalCacheKey('domains:dossier', { workspaceId: numericWid, domain: cleanDomain, folderId, keywordId });
-      if (isForceRefresh && canMutateInBackground) await bustDomainCaches(numericWid);
+      if (isForceRefresh && canMutateInBackground) {
+        await bustDomainDossierCache(numericWid, { cacheKey });
+      }
 
+      const requiresNonEmptyPins = Boolean(isOrganicVault || validatedFolderId || validatedKeywordId);
       const dossier = await domainIntelligenceCache.getOrFetch(
         cacheKey,
         () => getDomainDeepDossier(sql, cleanDomain, { folderId, keywordId, workspaceId: numericWid, env, fastPath: true }),
@@ -212,7 +239,10 @@ export async function domainsRoutesPlugin(app) {
           ttlMs: 60_000,
           staleMs: 900_000,
           forceRefresh: isForceRefresh,
-          shouldCache: (val) => Boolean(val && val.success !== false && !val.degraded)
+          shouldCache: (val) => Boolean(
+            val && val.success !== false && !val.degraded
+            && (!requiresNonEmptyPins || Number(val?.summary?.total_pins || 0) > 0)
+          )
         }
       );
       if ((isOrganicVault || validatedFolderId || validatedKeywordId) && Number(dossier?.summary?.total_pins || 0) === 0) {

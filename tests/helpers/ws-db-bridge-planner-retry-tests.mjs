@@ -93,16 +93,16 @@ export async function runTaxonomyPlannerAndRetryAfterTests() {
     {}
   ]) {
     assert.deepEqual(
-      [0, 1, 5, 12, 20, 150, 5000].map((n) => computeDynamicShardPlan(n, opts).shardCount),
-      [0, 1, 5, 12, 20, 20, 20]
+      [0, 1, 50, 150, 500, 1000, 5000].map((n) => computeDynamicShardPlan(n, opts).shardCount),
+      [0, 1, 1, 3, 10, 20, 20]
     );
   }
-  const plan20 = computeDynamicShardPlan(500, { triggerSource: 'fanout' });
+  const plan20 = computeDynamicShardPlan(1000, { triggerSource: 'fanout' });
   assert.equal(plan20.strategy, 'sharded');
   assert.deepEqual(plan20.shards[0], { worker_index: 0, worker_total: 20, shard_slot: 1 });
   assert.deepEqual(plan20.shards[19], { worker_index: 19, worker_total: 20, shard_slot: 20 });
-  assert.equal(computeDynamicShardPlan(500, { maxShards: 7 }).shardCount, 7);
-  assert.equal(computeDynamicShardPlan(500, { maxShards: 99 }).shardCount, 20);
+  assert.equal(computeDynamicShardPlan(1000, { maxShards: 7 }).shardCount, 7);
+  assert.equal(computeDynamicShardPlan(1000, { maxShards: 99 }).shardCount, 20);
 
   // 3. Live createDbWsTunnelServer honors Retry-After (float seconds, HTTP-date, clamped ceiling) on 503/524/502
   const fixedNow = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');

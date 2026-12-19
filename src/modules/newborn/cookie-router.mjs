@@ -1,13 +1,18 @@
 /**
- * src/modules/newborn/cookie-router.mjs — Thin L3 Cookie Router (< 60 LOC)
+ * src/modules/newborn/cookie-router.mjs — Thin L3 Cookie Router (< 70 LOC)
  */
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { normalizePinterestCookie } from '../../utils.mjs';
 import {
+  COOKIE_ZONES,
   ENDPOINT_BOUNDARY_RULES,
   STRICT_ZERO_COOKIE_URL_PATTERNS,
   resolveUrlCookieZone
 } from '../../core/pinterest/client-transport.mjs';
+import {
+  globalPinterestAuthCircuitBreaker,
+  resolvePinterestCircuitBreaker
+} from '../../core/pinterest/circuit-breaker-hosts.mjs';
 import {
   globalPinterestCircuitBreaker, globalPidgetsCircuitBreaker, globalTrendsCircuitBreaker,
   globalPinterestApiCircuitBreaker, globalPinterestAimdController, pinterestRequestJson
@@ -21,7 +26,9 @@ export class NewbornCookieRouter {
     this.sql = typeof options.sql === 'function' ? options.sql : null;
     this.workspaceId = parseStrictPositiveInt(options.workspaceId);
     this.cookieSource = typeof options.cookieSource === 'string' ? options.cookieSource.trim() : '';
+    const hasCustomDiscovery = options.discoveryBreaker !== undefined || options.circuitBreaker !== undefined;
     this.discoveryBreaker = options.discoveryBreaker !== undefined ? options.discoveryBreaker : (options.circuitBreaker !== undefined ? options.circuitBreaker : globalPinterestCircuitBreaker);
+    this.authDiscoveryBreaker = options.authDiscoveryBreaker !== undefined ? options.authDiscoveryBreaker : (hasCustomDiscovery ? this.discoveryBreaker : globalPinterestAuthCircuitBreaker);
     this.pidgetsBreaker = options.pidgetsBreaker !== undefined ? options.pidgetsBreaker : globalPidgetsCircuitBreaker;
     this.trendsBreaker = options.trendsBreaker !== undefined ? options.trendsBreaker : globalTrendsCircuitBreaker;
     this.apiBreaker = options.apiBreaker !== undefined ? options.apiBreaker : globalPinterestApiCircuitBreaker;
@@ -41,8 +48,13 @@ export class NewbornCookieRouter {
   async requestJson(url, options = {}) {
     const u = String(url || '');
     const rule = STRICT_ZERO_COOKIE_URL_PATTERNS.some((re) => re.test(u)) ? ENDPOINT_BOUNDARY_RULES.ssr_page_zero_cookie : resolveUrlCookieZone(u, options.endpointKey || '');
-    const breaker = rule === ENDPOINT_BOUNDARY_RULES.pidgets || /widgets\.pinterest\.com/i.test(u) ? this.pidgetsBreaker
-      : (rule === ENDPOINT_BOUNDARY_RULES.trends_api || /trends\.pinterest\.com/i.test(u) ? this.trendsBreaker : (/api\.pinterest\.com/i.test(u) ? this.apiBreaker : this.discoveryBreaker));
+    const isZeroCookieOverride = String(options.zone || '').trim().toUpperCase() === 'ZERO_COOKIE';
+    const isAuth = Boolean(!isZeroCookieOverride && rule.zone === COOKIE_ZONES.AUTH_SESSION && this.canUseAuthSession);
+    const resolvedDefault = resolvePinterestCircuitBreaker(u, { isAuth });
+    const breaker = resolvedDefault === globalPidgetsCircuitBreaker ? this.pidgetsBreaker
+      : (resolvedDefault === globalTrendsCircuitBreaker ? this.trendsBreaker
+        : (resolvedDefault === globalPinterestApiCircuitBreaker ? this.apiBreaker
+          : (resolvedDefault === globalPinterestAuthCircuitBreaker ? this.authDiscoveryBreaker : this.discoveryBreaker)));
     const res = await pinterestRequestJson(u, { ...options, cookie: this.authCookieHeader, timeoutMs: options.timeoutMs ?? this.timeoutMs, circuitBreaker: breaker, aimdController: this.aimdController, dispatcher: this.dispatcher, fetchImpl: this._explicitFetchImpl, authHooks: this._authHooks, authState: this._authState });
     if (res.skippedAuthOnly) this.telemetry.skippedAuthOnlyEndpoints++;
     if (res.usedAuthCookie) this.telemetry.authZoneRequests++; else this.telemetry.zeroCookieZoneRequests++;

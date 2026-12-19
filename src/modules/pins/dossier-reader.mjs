@@ -108,44 +108,44 @@ async function loadRawPinDossierRows(
   };
 
   const effectiveWatchlistWid = cleanWid || 1;
-  let wsAnchorDate = wsAnchorDateOverride;
-  if (wsAnchorDate === undefined) {
-    try {
-      wsAnchorDate = cleanWid !== null
-        ? await resolvePinWorkspaceAnchorDate(sql, cleanPinId, cleanWid)
-        : null;
-    } catch (err) {
-      captureDbErr(err);
-      wsAnchorDate = null;
-    }
-  }
+  const trajAnchorParam = wsAnchorDateOverride !== undefined ? wsAnchorDateOverride : null;
+  const anchorPromise = wsAnchorDateOverride !== undefined
+    ? Promise.resolve(wsAnchorDateOverride)
+    : (cleanWid !== null
+        ? resolvePinWorkspaceAnchorDate(sql, cleanPinId, cleanWid).catch((err) => {
+            captureDbErr(err);
+            return null;
+          })
+        : Promise.resolve(null));
 
   const [
+    wsAnchorDate,
     masterAndDomain,
-    trajectoryRows,
+    rawTrajectoryRows,
     serpCampaignsNewborn,
     creatorProfile,
     relatedPinsContext
   ] = await Promise.all([
+    anchorPromise,
     loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWatchlistWid, captureDbErr),
     sql`
       SELECT
         pin_id, recorded_date::text AS snapshot_date, is_hydrated,
         save_count, repin_count, comment_count, share_count, reaction_count,
         CASE
-          WHEN ${wsAnchorDate}::date IS NOT NULL AND recorded_date <= ${wsAnchorDate}::date THEN NULL
+          WHEN ${trajAnchorParam}::date IS NOT NULL AND recorded_date <= ${trajAnchorParam}::date THEN NULL
           WHEN COALESCE(save_count, 0) >= 10000001 THEN 0
           ELSE daily_save_velocity
         END AS daily_save_velocity,
         CASE
-          WHEN ${wsAnchorDate}::date IS NOT NULL AND recorded_date <= ${wsAnchorDate}::date THEN NULL
+          WHEN ${trajAnchorParam}::date IS NOT NULL AND recorded_date <= ${trajAnchorParam}::date THEN NULL
           WHEN COALESCE(repin_count, 0) >= 10000001 THEN 0
           ELSE daily_repin_velocity
         END AS daily_repin_velocity,
         updated_at
       FROM pins_daily_metrics
       WHERE pin_id = ${cleanPinId}
-        AND (${wsAnchorDate}::date IS NULL OR recorded_date >= ${wsAnchorDate}::date)
+        AND (${trajAnchorParam}::date IS NULL OR recorded_date >= ${trajAnchorParam}::date)
       ORDER BY recorded_date DESC
       LIMIT ${effectiveSnapLimit};
     `.catch((err) => {
@@ -161,6 +161,18 @@ async function loadRawPinDossierRows(
       captureDbErr
     })
   ]);
+
+  const trajectoryRows = (Array.isArray(rawTrajectoryRows) ? rawTrajectoryRows : [])
+    .filter((r) => {
+      if (!wsAnchorDate || wsAnchorDateOverride !== undefined) return true;
+      const d = String(r?.snapshot_date || r?.recorded_date || '').slice(0, 10);
+      return !d || d >= wsAnchorDate;
+    })
+    .map((r) => {
+      if (!wsAnchorDate || wsAnchorDateOverride !== undefined) return r;
+      const d = String(r?.snapshot_date || r?.recorded_date || '').slice(0, 10);
+      return (d && d <= wsAnchorDate) ? { ...r, daily_save_velocity: null, daily_repin_velocity: null } : r;
+    });
 
   const candidateFallbackRow = relatedPinsContext?.candidateFallbackRow || null;
   if (relatedPinsContext && Object.prototype.hasOwnProperty.call(relatedPinsContext, 'candidateFallbackRow')) {
@@ -189,6 +201,11 @@ async function loadRawPinDossierRows(
   };
 }
 
+export function buildPinDossierCacheKey(workspaceId, pinId, { focusedKeywordId = null, range = 'all', sql = null } = {}) {
+  const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+  return `ws:${effectiveWid}:pin:${String(pinId || '').trim()}:kw:${focusedKeywordId || 0}:r:${String(range || 'all').toLowerCase()}:db:${getSqlInstanceTag(sql)}`;
+}
+
 /**
  * Unified Universal Pin Dossier (`fetchUniversalPinDossier`).
  * Fail-closed: returns `{ success: false, error: 'DB_UNAVAILABLE' }` if ANY sub-loader fails.
@@ -213,8 +230,7 @@ export async function fetchUniversalPinDossier({
     };
   }
 
-  const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const cacheKey = `ws:${effectiveWid}:pin:${cleanPinId}:kw:${focusedKeywordId || 0}:r:${String(range || 'all').toLowerCase()}:db:${getSqlInstanceTag(sql)}`;
+  const cacheKey = buildPinDossierCacheKey(workspaceId, cleanPinId, { focusedKeywordId, range, sql });
 
   const loadAndBuild = async () => {
     const raw = await loadRawPinDossierRows(sql, cleanPinId, 90, workspaceId, { wsAnchorDateOverride });

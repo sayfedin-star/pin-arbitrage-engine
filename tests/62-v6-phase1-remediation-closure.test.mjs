@@ -193,7 +193,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     };
     const kwCtx = vm.runInNewContext(`({
       activeFolderId: null, defaultSerpTopN: 30, isIntakeModalOpen: false, intakeSubmitting: false, intakeExpansionCandidates: [],
-      appSettings: { default_serp_top_n: 30, pin_graph_rules: { auto_trigger_enabled: false }, extraction_targets: {} },
+      appSettings: { default_serp_top_n: 30, pin_graph_rules: { min_repins: 1500 }, extraction_targets: {} },
       intakeForm: { keywordsText: 'stale', folder_id: '99', country: 'US', serp_top_n: 10, trackingMode: 'serp_only', run_expansion: false, extract_newborn_pins: false, enable_related_pins: true, surfaces: { search: false, boards: false, idea_page: false, related_pins: true } },
       getApiUrl: (p) => p, showToast: () => {}, fetchKeywords: async () => {}, fetchFolders: async () => {},
       ${getKeywordsClientIntakeMembers()}

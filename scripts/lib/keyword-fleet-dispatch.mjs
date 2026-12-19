@@ -16,9 +16,8 @@ import {
 } from '../../src/lib/ci-redaction.mjs';
 import { isWildcardTarget, splitCsv } from './fleet-matrix.mjs';
 import {
-  appendStepSummary,
   resolveDynamicFleetWorkerCount,
-  emitFleetDispatchOutputs
+  emitFleetShardPlanOutputs
 } from './fleet-runner.mjs';
 import { dispatchFolderPinPartitionMode } from './keyword-fleet-dispatch-folder-queries.mjs';
 import {
@@ -94,7 +93,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
 
   const explicitExpOff = ['false', '0'].includes(String(env.RUN_KEYWORD_EXPANSION || '').trim().toLowerCase());
   const runExpansionEnabled = (Boolean(intakeBatchId) || (!isSweepAll && commaKeywords.length > 0)) && !explicitExpOff;
-  const emitEmptyOutputs = (outMode) => emitFleetDispatchOutputs({ mode: outMode, matrixTasks: [], githubOutputPath });
+  const emitEmptyOutputs = (outMode) => emitFleetShardPlanOutputs({ mode: outMode, matrixTasks: [], githubOutputPath });
 
   const sharedCtx = {
     rawFolderId, workspaceId, env, envHarvest, enableSerpHarvest, globalFallbackSerpPins,
@@ -231,9 +230,14 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     ({ mode, matrixTasks, summaryDetails, expansionSummary } = out);
   }
 
-  await emitFleetDispatchOutputs({ mode, matrixTasks, githubOutputPath });
-  if (stepSummaryPath) {
-    appendStepSummary(buildDispatchStepSummary({ mode, matrixTasks, summaryDetails, globalFallbackSerpPins }), stepSummaryPath);
-  }
-  return { mode, taskCount: matrixTasks.length, matrixTasks, expansionSummary };
+  const planOut = await emitFleetShardPlanOutputs({
+    mode,
+    matrixTasks,
+    githubOutputPath,
+    stepSummaryPath,
+    stepSummaryMarkdown: stepSummaryPath
+      ? buildDispatchStepSummary({ mode, matrixTasks, summaryDetails, globalFallbackSerpPins })
+      : ''
+  });
+  return { mode: planOut.mode, taskCount: planOut.taskCount, matrixTasks: planOut.matrixTasks, expansionSummary };
 }

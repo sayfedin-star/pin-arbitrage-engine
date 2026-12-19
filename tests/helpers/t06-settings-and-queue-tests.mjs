@@ -163,7 +163,7 @@ export async function runNewbornSettingsAndScoringTests() {
       return [{
         max_pin_age_days: 14,
         min_repin_count: 35,
-        pin_graph_rules: { auto_trigger_enabled: true },
+        pin_graph_rules: { min_repins: 200 },
         last_discovery_run_at: '2026-05-01T11:00:00.000Z',
         last_watchlist_poll_at: null
       }];
@@ -173,7 +173,7 @@ export async function runNewbornSettingsAndScoringTests() {
   const loaded = await getNewbornSettings(settingsSql, { workspaceId: 2 });
   assert.equal(loaded.qualification.max_age_days, 14);
   assert.equal(loaded.qualification.min_repin_count, 35);
-  assert.equal(loaded.discovery.snowball.enabled, true);
+  assert.equal(loaded.discovery.snowball.enabled, false);
   assert.equal(loaded.automation.schedule.last_discovery_run_at, '2026-05-01T11:00:00.000Z');
   const stamped = await stampAutomationRunTimestamp(settingsSql, 'discovery', '2026-05-01T12:00:00Z', { workspaceId: 2 });
   assert.equal(stamped.last_discovery_run_at, '2026-05-01T12:00:00.000Z');
@@ -321,7 +321,7 @@ export async function runNewbornIdeaPageAndLaunchpadTests() {
 
   // Launchpad uses trends_cache + workspace_newborn_pins (zero app_settings / newborn_candidates)
   const lpSql = createMockSql((q, vals) => {
-    if (q.includes('FROM workspace_settings')) return [{ workspace_id: 2, pin_graph_rules: { auto_trigger_enabled: true } }];
+    if (q.includes('FROM workspace_settings')) return [{ workspace_id: 2, pin_graph_rules: { min_repins: 200 } }];
     if (q.includes('FROM trends_cache') && vals.includes('launchpad_trends')) {
       return [{ payload: { trends: [{ term: 'cozy room' }], fetched_limit: 100, fetched_at: '2026-11-20T00:00:00Z' } }];
     }

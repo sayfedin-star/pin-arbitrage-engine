@@ -30,6 +30,7 @@ import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
 import { runStage1ExpansionSlice } from './keyword-fleet-expansion.mjs';
 import {
   classifyFatalSerpSqlError,
+  createPhase1AShardContextCache,
   stampPhase1ABarrierToken,
   runPhase1ASerpHarvestForKeyword
 } from './keyword-velocity-db.mjs';
@@ -241,73 +242,65 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts 
  * and guaranteed barrier token stamping across Modes A, B, and C.
  */
 export async function runPhase1ASerpBatch(sql, keywordIds, {
-  concurrency = 2,
-  runToken,
-  cookie = null,
-  explicitMaxSerpPins = null,
-  explicitFolderId = null,
-  explicitWorkspaceId = null,
-  redactCtx = {},
-  signal = null,
-  logStartPerKeyword = false
+  concurrency = 2, runToken, cookie = null, explicitMaxSerpPins = null,
+  explicitFolderId = null, explicitWorkspaceId = null, redactCtx = {},
+  signal = null, logStartPerKeyword = false
 } = {}) {
-  const cookieCache = new Map();
+  const shardContextCache = createPhase1AShardContextCache(sql);
   const sem = new Semaphore(Math.max(1, concurrency));
   let fatalSerpDbErr = null;
   let serpSuccessCount = 0;
   let serpErrorCount = 0;
-
-  await runSettledFatalSafe(
-    keywordIds.map((kid) => sem.run(async () => {
-      if (signal?.aborted) return;
-      const effectiveToken = crypto.randomUUID();
-      let taskFatalErr = null;
-      try {
-        if (logStartPerKeyword) console.log(`  [*] [Phase 1A] Harvesting SERP for Keyword ID ${kid}...`);
-        const { crawlRes: res, dynamicMaxTopN, syncRes, syncWarning } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
-          cookie,
-          explicitMaxSerpPins,
-          leaseToken: effectiveToken,
-          explicitFolderId,
-          explicitWorkspaceId,
-          cookieCache,
-          resolveWorkspaceCookie: true
-        });
-        const authCount = Number(res?.crawled_pins || 0);
-        const guestCount = Number(res?.guest_pins_count || 0) + Number(res?.unresolved_guest_count || 0);
-        if (res && res.success === false && !res.in_progress) {
-          serpErrorCount++;
-          console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP FAILED/SOFT_BLOCKED (reason=${res.reason || 'zero_organic_results'}, e1_tokens=${res.e1_token_count || 0}, promoted=${res.promoted_count || 0})`);
-          return;
-        }
-        serpSuccessCount++;
-        if (syncWarning) console.warn(`  [!] [Phase 1A] Keyword ID ${kid} Top-N campaign sync warning: ${syncWarning}`);
-        const topNSyncMsg = syncRes.campaigns > 0
-          ? ` | synced ${syncRes.synced} Top-N pin(s) across ${syncRes.campaigns} campaign(s)`
-          : '';
-        console.log(`  [+] [Phase 1A] Keyword ID ${kid} Dual-SERP complete (auth=${authCount}, guest=${guestCount}, promoted=${res?.promoted_count || 0}${dynamicMaxTopN !== null ? `, max_serp_top_n=${dynamicMaxTopN}` : ''}${topNSyncMsg})`);
-      } catch (err) {
-        serpErrorCount++;
-        console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP error (code=${err?.code || 'N/A'}): ${redactSecrets(redactText(err?.message || String(err), redactCtx))}`);
-        if (isFatalPgSqlError(err) || classifyFatalSerpSqlError(err)) {
-          if (!fatalSerpDbErr) fatalSerpDbErr = err;
-          if (isFatalPgSqlError(err)) taskFatalErr = err;
-        }
-      } finally {
+  try {
+    await runSettledFatalSafe(
+      keywordIds.map((kid) => sem.run(async () => {
+        if (signal?.aborted) return;
+        const effectiveToken = crypto.randomUUID();
+        let taskFatalErr = null;
         try {
-          await stampPhase1ABarrierToken(sql, kid, runToken, effectiveToken);
-        } catch (barrierErr) {
-          if (isFatalPgSqlError(barrierErr)) {
-            if (!fatalSerpDbErr) fatalSerpDbErr = barrierErr;
-            if (!taskFatalErr) taskFatalErr = barrierErr;
-          } else {
-            console.warn(`  [!] [Phase 1A] Keyword ID ${kid} barrier token update failed: ${redactSecrets(redactText(barrierErr?.message || String(barrierErr)))}`);
+          if (logStartPerKeyword) console.log(`  [*] [Phase 1A] Harvesting SERP for Keyword ID ${kid}...`);
+          const { crawlRes: res, dynamicMaxTopN, syncRes, syncWarning } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
+            cookie, explicitMaxSerpPins, leaseToken: effectiveToken,
+            explicitFolderId, explicitWorkspaceId, shardContextCache, resolveWorkspaceCookie: true
+          });
+          const authCount = Number(res?.crawled_pins || 0);
+          const guestCount = Number(res?.guest_pins_count || 0) + Number(res?.unresolved_guest_count || 0);
+          if (res && res.success === false && !res.in_progress) {
+            serpErrorCount++;
+            console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP FAILED/SOFT_BLOCKED (reason=${res.reason || 'zero_organic_results'}, e1_tokens=${res.e1_token_count || 0}, promoted=${res.promoted_count || 0})`);
+            return;
+          }
+          serpSuccessCount++;
+          if (syncWarning) console.warn(`  [!] [Phase 1A] Keyword ID ${kid} Top-N campaign sync warning: ${syncWarning}`);
+          const topNSyncMsg = syncRes.campaigns > 0
+            ? ` | synced ${syncRes.synced} Top-N pin(s) across ${syncRes.campaigns} campaign(s)`
+            : '';
+          console.log(`  [+] [Phase 1A] Keyword ID ${kid} Dual-SERP complete (auth=${authCount}, guest=${guestCount}, promoted=${res?.promoted_count || 0}${dynamicMaxTopN !== null ? `, max_serp_top_n=${dynamicMaxTopN}` : ''}${topNSyncMsg})`);
+        } catch (err) {
+          serpErrorCount++;
+          console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP error (code=${err?.code || 'N/A'}): ${redactSecrets(redactText(err?.message || String(err), redactCtx))}`);
+          if (isFatalPgSqlError(err) || classifyFatalSerpSqlError(err)) {
+            if (!fatalSerpDbErr) fatalSerpDbErr = err;
+            if (isFatalPgSqlError(err)) taskFatalErr = err;
+          }
+        } finally {
+          try {
+            await stampPhase1ABarrierToken(sql, kid, runToken, effectiveToken);
+          } catch (barrierErr) {
+            if (isFatalPgSqlError(barrierErr)) {
+              if (!fatalSerpDbErr) fatalSerpDbErr = barrierErr;
+              if (!taskFatalErr) taskFatalErr = barrierErr;
+            } else {
+              console.warn(`  [!] [Phase 1A] Keyword ID ${kid} barrier token update failed: ${redactSecrets(redactText(barrierErr?.message || String(barrierErr)))}`);
+            }
           }
         }
-      }
-      if (taskFatalErr) throw taskFatalErr;
-    }))
-  );
+        if (taskFatalErr) throw taskFatalErr;
+      }))
+    );
+  } finally {
+    await shardContextCache.flushAll();
+  }
 
   if (fatalSerpDbErr) {
     if (isFatalPgSqlError(fatalSerpDbErr)) throw fatalSerpDbErr;

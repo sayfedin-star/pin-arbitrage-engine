@@ -17,6 +17,7 @@ import {
 import { extractPwsInitialProps } from '../../core/pinterest/index.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { isOrganicLinklessDomain } from '../../domain/normalizers-linkless.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
 import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { extractUsernameFromProfileUrl } from './surface-normalizers-helpers.mjs';
@@ -224,7 +225,7 @@ export async function hydrateUserZeroCookie(username, router, { signal = null } 
   const boardCount = parseCleanMetric(data.board_count ?? data.total_boards ?? 0, 0, { preserveCeiling: true, cap: 0 });
   const websiteUrl = sanitizeDestinationUrl(safeString(data.website_url || data.domain_url || '')) || null;
   const rawDom = websiteUrl ? normalizeDomain('', websiteUrl) : '';
-  const cleanDomain = (rawDom && !['uploaded by user', 'pinterest.com', 'www.pinterest.com'].includes(rawDom.toLowerCase())) ? rawDom : null;
+  const cleanDomain = (rawDom && !isOrganicLinklessDomain(rawDom)) ? rawDom : null;
 
   let accountCreatedAt = null;
   if (data.created_at) {

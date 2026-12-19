@@ -8,8 +8,10 @@
  */
 
 import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
-import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
+import { domainIntelligenceCache, invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { liveMasterPinPredicateSql } from '../lib/live-pin-sql.mjs';
+import { queryEligibleDomainFactsBatch } from '../modules/domains/enrichment-due-sql.mjs';
+import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../modules/workspaces/entity-status-sql.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
 import { invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
@@ -55,56 +57,52 @@ export const validateKeywordScope = (sql, rawKeywordId, numericWid) =>
   validateScopedEntityId(sql, rawKeywordId, numericWid, 'keyword_id', assertKeywordInWorkspace);
 
 /**
- * Single-query membership probe verifying whether `cleanDomain` belongs to `numericWid`
- * across all 7 discovery-only V6 surfaces (excludes creator full_sweep `competitor_board_pins`).
+ * Single-query membership probe verifying whether `cleanDomain` belongs to `numericWid`:
+ * - External domains delegate strictly to canonical SSOT `queryEligibleDomainFactsBatch`
+ *   (enforcing personal/404 creator guards, `is_linkless = FALSE`, & external visibility policy).
+ * - Linkless organic vault (`'uploaded by user'`) checks hydrated linkless workspace pins
+ *   with aligned personal/404 creator exclusion.
  */
 export async function queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDomain) {
   const rawKey = normalizeDomainKey(cleanDomain);
   if (!rawKey) return false;
-  const isOrganic = rawKey === 'uploaded by user';
-  const targetDomain = isOrganic ? null : rawKey;
+  if (rawKey !== 'uploaded by user') {
+    const allowedSet = await queryEligibleDomainFactsBatch(sql, [rawKey], { workspaceId: numericWid });
+    return allowedSet.has(rawKey);
+  }
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-
+  const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
+  const notRemovedSql = creatorNotRemoved404StatusSql(sql, 'cp');
   const rows = await sql`
-    SELECT (
-      (${!isOrganic}::boolean AND ${targetDomain}::text IS NOT NULL AND EXISTS (
-        SELECT 1 FROM workspace_watchlist ww
-        WHERE ww.workspace_id = ${numericWid} AND ww.entity_type = 'domain'
-          AND ww.entity_key = ${targetDomain}
-      ))
-      OR (${!isOrganic}::boolean AND ${targetDomain}::text IS NOT NULL AND EXISTS (
-        SELECT 1 FROM folder_pinned_domains fpd
-        JOIN keyword_folders kf ON kf.id = fpd.folder_id
-        WHERE kf.workspace_id = ${numericWid}
-          AND fpd.domain = ${targetDomain}
-      ))
-      OR EXISTS (
-        SELECT 1 FROM universal_master_pins ump
-        WHERE ${livePinSql}
-          AND ump.deleted_at IS NULL
-          AND (
-            (${isOrganic}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
-            OR (${!isOrganic}::boolean AND ${targetDomain}::text IS NOT NULL AND ump.clean_domain = ${targetDomain} AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '')
+    SELECT EXISTS (
+      SELECT 1 FROM universal_master_pins ump
+      WHERE ${livePinSql}
+        AND ump.deleted_at IS NULL
+        AND ump.clean_domain IS NULL
+        AND COALESCE(ump.is_linkless, FALSE) = TRUE
+        AND COALESCE(ump.is_hydrated, FALSE) = TRUE
+        AND (
+          EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${numericWid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = ump.pin_id)
+          OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${numericWid} AND ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
+          OR EXISTS (
+            SELECT 1 FROM keyword_serp_positions ksp
+            WHERE ksp.workspace_id = ${numericWid} AND ksp.pin_id = ump.pin_id
+              AND (
+                EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${numericWid} AND kfi.keyword_id = ksp.keyword_id)
+                OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${numericWid} AND wk.keyword_id = ksp.keyword_id)
+              )
+              AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${numericWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
           )
-          AND (
-            EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${numericWid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = ump.pin_id)
-            OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${numericWid} AND ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
-            OR EXISTS (
-              SELECT 1 FROM keyword_serp_positions ksp
-              WHERE ksp.workspace_id = ${numericWid} AND ksp.pin_id = ump.pin_id
-                AND (
-                  EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${numericWid})
-                  OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${numericWid} AND wk.keyword_id = ksp.keyword_id)
-                )
-                AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${numericWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-            )
-            OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${numericWid} AND wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
-            OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${numericWid} AND wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE)
+          OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${numericWid} AND wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
+          OR EXISTS (
+            SELECT 1 FROM workspace_creator_tracked_pins wctp
+            JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
+            WHERE wctp.workspace_id = ${numericWid} AND wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE
+              AND ${notPersonalSql} AND ${notRemovedSql} AND cp.deleted_at IS NULL
           )
-      )
+        )
     ) AS allowed;
   `;
-
   return Boolean(Array.isArray(rows) && rows[0]?.allowed);
 }
 
@@ -152,10 +150,21 @@ export function buildEmptyDomainsResponse({ page, limit, workspaceId, workspaceS
   };
 }
 
-export async function bustDomainCaches(workspaceId = null) {
-  // domain_facts (PK: domain) is shared across workspaces & studios (Domains, Pin Dossier, Crossover, Pulse)
-  invalidateWorkspaceCaches(null, { scopes: ['domains', 'pins', 'folders', 'pulse', 'search'] });
-  if (workspaceId !== null && workspaceId !== undefined) {
+export async function bustDomainCaches(workspaceId = null, { scopeToWorkspace = false } = {}) {
+  const hasWid = workspaceId !== null && workspaceId !== undefined;
+  // Shared domain_facts mutations invalidate across workspaces; workspace-scoped rollups stay isolated to workspaceId.
+  const targetWid = scopeToWorkspace && hasWid ? workspaceId : null;
+  invalidateWorkspaceCaches(targetWid, { scopes: ['domains', 'pins', 'folders', 'pulse', 'search'] });
+  if (hasWid) {
     await invalidateWorkspaceEdgeCache(workspaceId, 'domains:leaderboard', 'domains:dossier');
+  }
+}
+
+export async function bustDomainDossierCache(workspaceId, { cacheKey = null } = {}) {
+  if (cacheKey) {
+    domainIntelligenceCache.delete(cacheKey);
+  }
+  if (workspaceId !== null && workspaceId !== undefined) {
+    await invalidateWorkspaceEdgeCache(workspaceId, 'domains:dossier');
   }
 }

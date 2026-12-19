@@ -16,7 +16,7 @@ import {
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
 } from '../src/modules/domains/rollup-leaderboard-service.mjs';
-import { execComposedSql } from '../src/modules/domains/rollup-workspace-scope.mjs';
+import { execComposedSql } from '../src/lib/sql-fragments.mjs';
 import { getDomainDeepDossier } from '../src/modules/domains/dossier-blueprint-service.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,
@@ -93,13 +93,13 @@ describe('48.1 Discovery-Only Domain Intelligence, Stale Rollup Pruning & URL No
     }
 
     // 4. domains-helpers membership probe (0 competitor_board_pins, retains watchlist & pinned domains)
-    const allowSql = createMockSql(() => [{ allowed: true }]);
+    const allowSql = createMockSql(() => [{ domain: 'athleticlift.com' }]);
     await queryIsDomainAllowedInWorkspace(allowSql, 2, 'https://www.AthleticLift.com/plans?ref=1');
     for (const call of allowSql.calls) {
       assert.equal(/\bcompetitor_board_pins\b/i.test(call.sql), false, 'domains-helpers must exclude competitor_board_pins');
     }
-    const probeCall = allowSql.calls.find((c) => /\bAS allowed\b/i.test(c.sql));
-    assert.ok(probeCall && probeCall.values.includes('athleticlift.com'), 'Membership probe must normalize full URL to bare host');
+    const probeCall = allowSql.calls.find((c) => /FROM eligible_domains/i.test(c.sql));
+    assert.ok(probeCall && probeCall.values.some((v) => Array.isArray(v) && v.includes('athleticlift.com')), 'Membership probe must normalize full URL to bare host');
     assert.ok(probeCall.sql.includes('workspace_watchlist') && probeCall.sql.includes('folder_pinned_domains'));
 
     // 5. Pulse Radar & Autocomplete Domains
@@ -137,6 +137,10 @@ describe('48.1 Discovery-Only Domain Intelligence, Stale Rollup Pruning & URL No
       }
       if (/\bAS allowed\b/i.test(q)) {
         return [{ allowed: vals.includes('watchlisted-zero.com') }];
+      }
+      if (/FROM eligible_domains/i.test(q)) {
+        const cands = vals.find((v) => Array.isArray(v)) || [];
+        return cands.includes('watchlisted-zero.com') ? [{ domain: 'watchlisted-zero.com' }] : [];
       }
       if (/FROM keyword_folders/i.test(q)) return [{ id: 7, workspace_id: 2 }];
       if (/FROM folder_pinned_domains/i.test(q)) return [{ dom: 'pinned-zero.com' }];

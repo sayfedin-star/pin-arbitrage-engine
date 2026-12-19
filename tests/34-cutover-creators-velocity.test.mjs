@@ -203,8 +203,9 @@ describe('34. P1-06 — Workspace-Anchored Shared-Pin Velocity Parity Across Cre
       if (/pin_velocity_gate AS/i.test(q)) {
         seenGateQueries.push(q);
         assert.match(q, /pin_anchors AS/i);
-        assert.match(q, /JOIN pins_daily_metrics pdm_va/i);
-        assert.match(q, /HAVING COUNT\(DISTINCT pdm_va\.recorded_date\)\s*>=\s*2/i);
+        assert.match(q, /FROM pins_daily_metrics pdm/i);
+        assert.match(q, /LIMIT 2/i);
+        assert.match(q, /ws_vel\.has_multi_day_saves/i);
         assert.match(q, /AT TIME ZONE 'UTC'\)::date/i);
         assert.match(q, /workspace_watchlist ww_cva/i);
         assert.match(q, /workspace_creator_tracked_pins wctp_va/i);

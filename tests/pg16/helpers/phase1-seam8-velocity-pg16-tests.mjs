@@ -417,8 +417,8 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
 
     const campRows = (await getCampaignTrackedPinsSummary(tx, { folderId: folder.id, workspaceId: ws2.id })).items;
     assert.equal(campRows.some((x) => x.pin_id === p.repin), true);
-    assert.deepEqual([campRows.find((x) => x.pin_id === p.shared)?.gains_5d, campRows.find((x) => x.pin_id === p.shared)?.gains_7d], [60, 100]);
-    assert.deepEqual([campRows.find((x) => x.pin_id === p.dead)?.is_deleted, campRows.find((x) => x.pin_id === p.dead)?.daily_save_velocity, campRows.find((x) => x.pin_id === p.dead)?.gains_5d], [true, null, null]);
+    assert.deepEqual([campRows.find((x) => x.pin_id === p.shared)?.gains_5d, campRows.find((x) => x.pin_id === p.shared)?.gains_7d], [undefined, 100]);
+    assert.deepEqual([campRows.find((x) => x.pin_id === p.dead)?.is_deleted, campRows.find((x) => x.pin_id === p.dead)?.daily_save_velocity, campRows.find((x) => x.pin_id === p.dead)?.gains_7d], [true, null, null]);
 
     const crTracked = await listCreatorTrackedPins(tx, { workspaceId: ws2.id, competitorId: comp.id });
     assert.equal(crTracked.items.find((x) => x.pin_id === p.shared)?.gains_7d, 100);

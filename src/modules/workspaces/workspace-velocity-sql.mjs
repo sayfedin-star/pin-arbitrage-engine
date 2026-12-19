@@ -26,17 +26,9 @@
 import { assertSafeTableAlias, makeRawSqlFragment as rawVelocitySql } from '../../lib/sql-guards.mjs';
 import { parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from './seed-ownership-sql.mjs';
-import {
-  buildWorkspaceDailyVelocityLateralSql,
-  buildSaveHydrationJumpPredSql,
-  buildRepinHydrationJumpPredSql
-} from './workspace-velocity-lateral-sql.mjs';
+import { buildWorkspaceDailyVelocityLateralSql } from './workspace-velocity-lateral-sql.mjs';
 
-export {
-  buildWorkspaceDailyVelocityLateralSql,
-  buildSaveHydrationJumpPredSql,
-  buildRepinHydrationJumpPredSql
-};
+export { buildWorkspaceDailyVelocityLateralSql };
 
 /**
  * Emits a named CTE (`<anchorCteName>`) returning `(pin_id, anchor_ts, anchor_date)` for all
@@ -168,7 +160,7 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
           FROM workspace_newborn_pins wnp_va
           WHERE wnp_va.workspace_id = ${safeWid}
             AND wnp_va.pin_id = tp_n.pin_id
-            AND COALESCE(wnp_va.stage, '') <> 'discarded'
+            AND wnp_va.stage <> 'discarded'
         ) wnp_l ON TRUE
         UNION ALL
         SELECT tp_c.pin_id, ct_l.anchor_ts
@@ -213,7 +205,7 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         SELECT wnp_va.pin_id, wnp_va.first_seen_at AS anchor_ts
         FROM workspace_newborn_pins wnp_va
         WHERE wnp_va.workspace_id = ${safeWid}
-          AND COALESCE(wnp_va.stage, '') <> 'discarded'
+          AND wnp_va.stage <> 'discarded'
           AND wnp_va.pin_id IN (SELECT pin_id FROM _tp)
         UNION ALL
         SELECT ct_va.pin_id, ct_va.added_at AS anchor_ts

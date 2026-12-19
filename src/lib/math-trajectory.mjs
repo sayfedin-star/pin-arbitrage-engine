@@ -3,9 +3,10 @@
  */
 
 import { parseNullableFiniteNumber, isMultiStageHydrationJump, isRepinHydrationJump } from './math-hydration.mjs';
+import { PINTEREST_METRIC_CEILING, PINTEREST_SAVE_CEILING_CAP } from './hydration-sql.mjs';
 import { deriveDisplacedOrigin } from '../domain/dual-serp-origin.mjs';
 
-const PINTEREST_CEILING_VALUE = 10000001;
+const PINTEREST_CEILING_VALUE = PINTEREST_METRIC_CEILING;
 
 /**
  * In-memory trajectory sanitizer for Pin Dossier payloads.
@@ -25,7 +26,7 @@ export function sanitizeDossierTrajectory(dossier) {
       : (Array.isArray(dossier.trajectory) ? dossier.trajectory : (Array.isArray(dossier.snapshots) ? dossier.snapshots : null)));
   if (!Array.isArray(traj) || traj.length === 0) return dossier;
 
-  const VELOCITY_CAP = 25000;
+  const VELOCITY_CAP = PINTEREST_SAVE_CEILING_CAP;
   const clampVel = (v) => {
     if (!Number.isFinite(v) || v <= 0) return 0;
     return Math.min(VELOCITY_CAP, Math.round(v * 100) / 100);

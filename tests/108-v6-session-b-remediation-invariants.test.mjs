@@ -263,6 +263,10 @@ describe('108. Post-Session-B Root-Cause Remediation Invariants', () => {
         return [{ id: 77, username: 'alicecraft', workspace_id: 1, owned: true, other_workspace_count: 0 }];
       }
       if (/WITH kw_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/SELECT DISTINCT kfi\.keyword_id[\s\S]*kfi\.keyword_id = ANY/i.test(q)) {
+        const ids = Array.isArray(vals[1]) ? vals[1] : [];
+        return ids.map((keyword_id) => ({ keyword_id }));
+      }
       if (/FROM keyword_folders/i.test(q)) {
         const fid = Number(vals.find((v) => v === 10 || v === 20)) || 10;
         return [{ id: fid, name: `Camp ${fid}`, workspace_id: 1, serp_crawl_enabled: true, velocity_tracking_enabled: true, metadata: {} }];

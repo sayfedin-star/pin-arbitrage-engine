@@ -377,12 +377,12 @@ describe('36. P2-07 Auxiliary SQL Error Hygiene (harvester-finalize, enrichment,
     process.env.FORCE_RECRAWL = 'true';
     process.env.MAX_PAGES = '1';
 
-    const makeClusterSql = (markFailErr, { failTarget = 'staging', autoTrigger = false } = {}) => createMockSql((q) => {
+    const makeClusterSql = (markFailErr, { failTarget = 'staging' } = {}) => createMockSql((q) => {
       if (/FROM cluster_seeds/i.test(q)) return [{ pin_id: '9333444555666777', label: 'Seed', is_competitor: false, velocity: 0, last_crawled_at: null }];
       if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) {
         return [{
           folder_id: 19, workspace_id: 2, pin_id: '9333444555666777', source_type: 'manual', status: 'queued', last_crawled_at: null,
-          folder_name: 'Autumn', folder_pin_graph_rules: { auto_trigger_enabled: autoTrigger, max_pages: 1, min_saves: 0, min_repins: 10, max_pin_age_days: 30 }, workspace_pin_graph_rules: {}
+          folder_name: 'Autumn', folder_pin_graph_rules: { max_pages: 1, min_saves: 0, min_repins: 10, max_pin_age_days: 30 }, workspace_pin_graph_rules: {}
         }];
       }
       if (/UPDATE cluster_seeds/i.test(q) && /RETURNING crawl_lease_token/i.test(q)) return [{ crawl_lease_token: 'lease-uuid-1' }];

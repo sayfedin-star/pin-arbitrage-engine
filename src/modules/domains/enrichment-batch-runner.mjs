@@ -8,12 +8,12 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
-import { chunkArray } from '../../utils.mjs';
+import { Semaphore } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
-import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
+import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
 import { queryEligibleDomainFactsBatch } from './enrichment-due-sql.mjs';
 
 const batchEligibilityStore = new AsyncLocalStorage();
@@ -81,6 +81,7 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
   stalenessWhereFrag,
   enrichOne,
   getStats,
+  skipStats = false,
   onExternalError,
   logTag = 'domain-enrichment',
   formatExtra = null
@@ -116,7 +117,9 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
   const domainList = [...new Set(rawCandidates.map((d) => normalizeExternalDomain(d)).filter(Boolean))];
 
   if (domainList.length === 0) {
-    const stats = await getStats(sql, { workspaceId: wid, throwOnError: true });
+    const stats = (!skipStats && typeof getStats === 'function')
+      ? await getStats(sql, { workspaceId: wid, throwOnError: true })
+      : null;
     const extra = typeof formatExtra === 'function' ? formatExtra([]) : {};
     return {
       batch_size: 0,
@@ -126,7 +129,7 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
       ...extra,
       results: [],
       stats,
-      is_complete: stats.unchecked_domains === 0 || rawCandidateCount < lim
+      is_complete: (stats ? stats.unchecked_domains === 0 : true) || rawCandidateCount < lim
     };
   }
 
@@ -134,30 +137,25 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
     ? await queryEligibleDomainFactsBatch(sql, domainList, { workspaceId: wid })
     : new Set();
   const results = [];
-  const chunks = chunkArray(domainList, conc);
+  const sem = new Semaphore(conc);
   await batchEligibilityStore.run({ workspaceId: wid, eligibleSet }, async () => {
-    for (let idx = 0; idx < chunks.length; idx++) {
-      const slice = chunks[idx];
-      const chunkPromises = slice.map(async (dom) => {
-        try {
-          return await enrichOne(sql, dom);
-        } catch (err) {
-          if (err?.isDbError) {
-            console.error(`[${logTag}] Fatal DB error during batch enrichment of ${redactDomain(dom)}:`, redactSecrets(redactText(err?.message || String(err), { domains: [dom] })));
-            throw err;
-          }
-          return onExternalError(dom, err);
+    const outcomes = await Promise.all(domainList.map((dom) => sem.run(async () => {
+      try {
+        return await enrichOne(sql, dom);
+      } catch (err) {
+        if (err?.isDbError) {
+          console.error(`[${logTag}] Fatal DB error during batch enrichment of ${redactDomain(dom)}:`, redactSecrets(redactText(err?.message || String(err), { domains: [dom] })));
+          throw err;
         }
-      });
-      const batchOutputs = await Promise.all(chunkPromises);
-      results.push(...batchOutputs.filter(Boolean));
-      if (idx + 1 < chunks.length && batchOutputs.some((r) => r && !r.cached)) {
-        await sleep(randomJitterMs(250, 500));
+        return onExternalError(dom, err);
       }
-    }
+    })));
+    results.push(...outcomes.filter(Boolean));
   });
 
-  const stats = await getStats(sql, { workspaceId: wid, throwOnError: true });
+  const stats = (!skipStats && typeof getStats === 'function')
+    ? await getStats(sql, { workspaceId: wid, throwOnError: true })
+    : null;
   const extra = typeof formatExtra === 'function' ? formatExtra(results) : {};
   return {
     batch_size: domainList.length,
@@ -167,6 +165,6 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
     ...extra,
     results,
     stats,
-    is_complete: stats.unchecked_domains === 0 || rawCandidateCount < lim
+    is_complete: (stats ? stats.unchecked_domains === 0 : false) || rawCandidateCount < lim
   };
 }

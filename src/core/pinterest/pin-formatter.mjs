@@ -13,10 +13,9 @@ import { toSafePrimitiveString, extractImageSignature } from '../../domain/norma
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
-  sanitizeDestinationUrl,
-  sanitizeHttpUrl,
   sanitizeHexColor,
   normalizeDomain,
   safeString,

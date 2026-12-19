@@ -41,8 +41,8 @@ export async function runPhase4A3GuardsTests() {
   await listCompetitors(directSql, { workspaceId: 1 });
   const ws1OverviewCall = directSql.calls.find((c) => c.sql.includes('total_profiles') && c.sql.includes('workspace_watchlist'));
   const ws1ListCall = directSql.calls.find((c) => c.sql.includes('FROM competitor_profiles cp') && c.sql.includes('ORDER BY cp.monthly_reach DESC'));
-  assert.ok(ws1OverviewCall && ws1OverviewCall.sql.includes('workspace_creator_tracked_pins'), 'WS1 overview SQL must scope creators across all 3 canonical link tables');
-  assert.ok(ws1ListCall && ws1ListCall.sql.includes('workspace_creator_tracked_pins'), 'WS1 listCompetitors SQL must scope creators across all 3 canonical link tables');
+  assert.ok(ws1OverviewCall && ws1OverviewCall.sql.includes('folder_competitor_items'), 'WS1 overview SQL must scope creators across canonical folder + watchlist ownership');
+  assert.ok(ws1ListCall && ws1ListCall.sql.includes('folder_competitor_items') && ws1ListCall.sql.includes('workspace_watchlist'), 'WS1 listCompetitors SQL must scope creators across canonical folder + watchlist ownership');
 
   // Stateful multi-tenant mock:
   // #77 secret_ws1_handle (WS1 only), #88 secret_ws2_handle (WS2 only), #99 shared_handle (WS1 + WS2), #66 unowned_default (unowned WS1 default)

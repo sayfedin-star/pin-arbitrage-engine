@@ -24,7 +24,6 @@ export function createZoneABurstRunner({
   surfaceDiagnostics = {},
   isRateLimitError
 }) {
-  const zoneASem = new Semaphore(1);
   let zoneADisabledReason = null;
   const guestRouterView = {
     ...router,
@@ -41,65 +40,60 @@ export function createZoneABurstRunner({
     if (!router?.canUseAuthSession || zoneADisabledReason || typeof sql !== 'function' || !wid) {
       return burstFn(router?.canUseAuthSession && !zoneADisabledReason ? router : guestRouterView);
     }
-    return zoneASem.run(async () => {
-      if (!router.canUseAuthSession || zoneADisabledReason) {
-        return burstFn(guestRouterView);
-      }
-      let burstResult;
-      const routerOwnsAuthHooks = Boolean(router?._authHooks && typeof router._authHooks.onAuthCooldown === 'function');
-      const sessionRes = await runWorkspaceAuthSession(sql, wid, async (sessionCtx) => {
-        const guardedRouter = {
-          ...router,
-          canUseAuthSession: router.canUseAuthSession,
-          pidgetsBreaker: router?.pidgetsBreaker,
-          discoveryBreaker: router?.discoveryBreaker,
-          trendsBreaker: router?.trendsBreaker,
-          apiBreaker: router?.apiBreaker,
-          requestJson: async (url, reqOpts = {}) => {
-            const res = await router.requestJson(url, reqOpts);
-            if (routerOwnsAuthHooks) {
-              if (router?._authState?.cooldownUntilMs > Date.now()) {
-                zoneADisabledReason = 'cooldown_active';
-              }
-            } else if (res?.usedAuthCookie === true) {
-              const status = Number(res?.status || 0);
-              if (status === 429) {
-                const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 90, retryAfter: res?.retryAfter, reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
-                if (cd?.triggered) zoneADisabledReason = 'cooldown_active';
-              } else if (res?.ok && status >= 200 && status < 300) {
-                await sessionCtx.authHooks?.onAuthSuccess?.({ status, url });
-              }
+    let burstResult;
+    const routerOwnsAuthHooks = Boolean(router?._authHooks && typeof router._authHooks.onAuthCooldown === 'function');
+    const sessionRes = await runWorkspaceAuthSession(sql, wid, async (sessionCtx) => {
+      const guardedRouter = {
+        ...router,
+        canUseAuthSession: router.canUseAuthSession,
+        pidgetsBreaker: router?.pidgetsBreaker,
+        discoveryBreaker: router?.discoveryBreaker,
+        trendsBreaker: router?.trendsBreaker,
+        apiBreaker: router?.apiBreaker,
+        requestJson: async (url, reqOpts = {}) => {
+          const res = await router.requestJson(url, reqOpts);
+          if (routerOwnsAuthHooks) {
+            if (router?._authState?.cooldownUntilMs > Date.now()) {
+              zoneADisabledReason = 'cooldown_active';
             }
-            return res;
+          } else if (res?.usedAuthCookie === true) {
+            const status = Number(res?.status || 0);
+            if (status === 429) {
+              const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 90, retryAfter: res?.retryAfter, reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
+              if (cd?.triggered) zoneADisabledReason = 'cooldown_active';
+            } else if (res?.ok && status >= 200 && status < 300) {
+              await sessionCtx.authHooks?.onAuthSuccess?.({ status, url });
+            }
           }
-        };
-        try {
-          burstResult = await burstFn(guardedRouter);
-          return { bursted: true };
-        } catch (err) {
-          if ((isRateLimitError(err) || Number(err?.httpStatus ?? err?.status ?? 0) === 429) && !err?._authCooldownRecorded) {
-            if (err && typeof err === 'object') err._authCooldownRecorded = true;
-            const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 90), retryAfter: err?.retryAfter, reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
-            if (cd?.triggered) zoneADisabledReason = 'cooldown_active';
-          }
-          throw err;
-        } finally {
-          if (!routerOwnsAuthHooks) await router?.flushTelemetry?.();
+          return res;
         }
-      }, {
-        cookieSource: cookieSource || router?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`,
-        authHooks: routerOwnsAuthHooks ? router._authHooks : null,
-        authState: router?._authState || null
-      });
-      if (sessionRes?.blocked) {
-        if (DENY_REASONS_DISABLE_ZONE_A.has(sessionRes.reason)) zoneADisabledReason = sessionRes.reason;
-        if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
-          surfaceDiagnostics.auth_guard_fallback = sessionRes.reason || 'auth_blocked';
+      };
+      try {
+        burstResult = await burstFn(guardedRouter);
+        return { bursted: true };
+      } catch (err) {
+        if ((isRateLimitError(err) || Number(err?.httpStatus ?? err?.status ?? 0) === 429) && !err?._authCooldownRecorded) {
+          if (err && typeof err === 'object') err._authCooldownRecorded = true;
+          const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 90), retryAfter: err?.retryAfter, reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
+          if (cd?.triggered) zoneADisabledReason = 'cooldown_active';
         }
-        return burstFn(guestRouterView);
+        throw err;
+      } finally {
+        if (!routerOwnsAuthHooks) await router?.flushTelemetry?.();
       }
-      return burstResult;
+    }, {
+      cookieSource: cookieSource || router?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`,
+      authHooks: routerOwnsAuthHooks ? router._authHooks : null,
+      authState: router?._authState || null
     });
+    if (sessionRes?.blocked) {
+      if (DENY_REASONS_DISABLE_ZONE_A.has(sessionRes.reason)) zoneADisabledReason = sessionRes.reason;
+      if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
+        surfaceDiagnostics.auth_guard_fallback = sessionRes.reason || 'auth_blocked';
+      }
+      return burstFn(guestRouterView);
+    }
+    return burstResult;
   };
 
   return {

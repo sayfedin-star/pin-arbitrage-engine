@@ -7,9 +7,9 @@
  */
 
 import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import {
-  buildSqlOrFrag,
   workspaceCrawledGraphCandidateLinksSql,
   workspaceCrawledGraphCandidatePinIdsSql
 } from './seed-ownership-sql.mjs';
@@ -34,14 +34,6 @@ export function workspaceOwnsCreatorSql(sql, workspaceId, cpAlias = 'cp') {
     return t`(
       EXISTS (SELECT 1 FROM folder_competitor_items fci_own JOIN keyword_folders kf_own ON kf_own.id = fci_own.folder_id WHERE fci_own.competitor_id = ${idCol} AND kf_own.workspace_id = ${wid} AND fci_own.is_active = TRUE)
       OR EXISTS (SELECT 1 FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'creator' AND ww_own.entity_key = ${userCol})
-      OR EXISTS (
-        SELECT 1 FROM workspace_creator_tracked_pins wctp_own
-        WHERE wctp_own.workspace_id = ${wid} AND wctp_own.competitor_id = ${idCol} AND wctp_own.is_active = TRUE
-          AND (
-            EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = ${wid} AND fci_w.competitor_id = ${idCol} AND fci_w.is_active = TRUE)
-            OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = ${wid} AND ww_w.entity_type = 'creator' AND ww_w.entity_key = ${userCol})
-          )
-      )
     )`;
   });
 }

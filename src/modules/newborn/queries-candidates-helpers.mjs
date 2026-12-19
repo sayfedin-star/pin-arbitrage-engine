@@ -17,8 +17,6 @@ import {
   sanitizePromotedDestinationsWire
 } from './surface-normalizers-helpers.mjs';
 
-export { parseStrictFiniteNumber as parseFiniteOrNull } from '../../lib/validators.mjs';
-
 export function normalizeLinkFilter(linkFilter, linklessOnly) {
   const raw = String(linkFilter || '').trim().toLowerCase();
   if (raw === 'linkless' || raw === 'no_link' || raw === 'without_link') return 'linkless';

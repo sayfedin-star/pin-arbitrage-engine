@@ -3,6 +3,8 @@
  * Extracted from src/modules/pulse/service.mjs.
  */
 
+import { isOrganicLinklessDomain } from '../../domain/normalizers-linkless.mjs';
+
 export const fastParseIsoDateMs = (val) => {
   if (!val) return NaN;
   if (val instanceof Date) return val.getTime();
@@ -22,7 +24,7 @@ export function getCanonicalCreativeKey(p) {
   const t = (p.title || '').trim().toLowerCase();
   const d = (p.domain || '').trim().toLowerCase();
   let key;
-  if (t.length >= 8 && d && d !== 'uploaded by user' && !d.includes('pinterest.')) key = `td:${d}:${t}`;
+  if (t.length >= 8 && d && !isOrganicLinklessDomain(d)) key = `td:${d}:${t}`;
   else if (p.image_url) {
     const url = String(p.image_url);
     const slashIdx = url.lastIndexOf('/');

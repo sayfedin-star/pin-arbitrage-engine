@@ -13,6 +13,7 @@ import {
 } from '../../src/db/client.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { fetchSerpSearchPages } from '../../src/modules/keywords/serp-crawler-fetch.mjs';
+import { createShardWorkspaceContextCache } from '../../src/modules/keywords/serp-crawler-shard-ctx.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { getWorkspaceAuthGuardState } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
@@ -240,10 +241,17 @@ export async function resolveSerpCookieForKeyword(
   return result;
 }
 
+export function createPhase1AShardContextCache(sql, opts = {}) {
+  return createShardWorkspaceContextCache(sql, {
+    env: typeof process !== 'undefined' ? process.env : null,
+    ...opts
+  });
+}
+
 /**
  * Shared Phase 1A SERP harvest + Top-N campaign sync executor across Modes A, B, and C.
- * Coordinates PG16 workspace auth lease acquisition/release so concurrent shards never collide
- * on the same `_pinterest_sess` session while always completing Guest `_auth=0` fallback cleanly.
+ * Hoists per-workspace `{ wsSettings, resolvedCookie, authHooks }` once per shard via `shardContextCache`
+ * to eliminate per-keyword `workspace_settings` SELECT/decrypt/UPDATE lock cycles.
  */
 export async function runPhase1ASerpHarvestForKeyword(
   targetSql,
@@ -256,6 +264,7 @@ export async function runPhase1ASerpHarvestForKeyword(
     explicitFolderId = null,
     explicitWorkspaceId = null,
     cookieCache = null,
+    shardContextCache = null,
     resolveWorkspaceCookie = false,
     authLeaseMode = 'fleet',
     nowMs = Date.now()
@@ -319,20 +328,32 @@ export async function runPhase1ASerpHarvestForKeyword(
     lastDynamicMaxTopN = dynamicMaxTopN;
     lastResolvedSerpQuota = resolvedSerpQuota;
 
-    const cookieResolution = (resolveWorkspaceCookie || cookie === null || cookie === undefined)
-      ? await resolveSerpCookieForKeyword(targetSql, keywordId, {
-          explicitFolderId: fid,
-          explicitWorkspaceId: wid,
-          cookieCache,
-          nowMs
-        })
-      : { cookie: String(cookie).trim(), workspaceId: wid };
+    const useHoistedShardCtx = Boolean(shardContextCache && typeof shardContextCache.getOrLoad === 'function');
+    const hoistedCtx = useHoistedShardCtx ? await shardContextCache.getOrLoad(wid) : null;
+    let effectiveCookie = '';
+    if (cookie !== null && cookie !== undefined && !resolveWorkspaceCookie) {
+      effectiveCookie = String(cookie).trim();
+    } else if (hoistedCtx) {
+      effectiveCookie = String(hoistedCtx.resolvedCookie?.rawCookie || '').trim();
+    } else {
+      const cookieResolution = await resolveSerpCookieForKeyword(targetSql, keywordId, {
+        explicitFolderId: fid,
+        explicitWorkspaceId: wid,
+        cookieCache,
+        nowMs
+      });
+      effectiveCookie = cookieResolution.cookie || '';
+    }
 
-    const effectiveCookie = cookieResolution.cookie || '';
     const canReuseSharedGuest = Boolean(sharedGuestFetchResult) && (resolvedSerpQuota === null || resolvedSerpQuota <= 25);
     const crawlRes = await crawlFn(targetSql, keywordId, {
       cookie: effectiveCookie,
       workspaceId: wid,
+      ...(hoistedCtx ? {
+        wsSettings: hoistedCtx.wsSettings,
+        resolvedCookie: hoistedCtx.resolvedCookie,
+        authHooks: hoistedCtx.authHooks
+      } : {}),
       ...(fid !== null ? { folderId: fid } : {}),
       ...(resolvedSerpQuota !== null ? { max_serp_pins: resolvedSerpQuota } : {}),
       ...(canReuseSharedGuest ? { sharedGuestFetchResult } : {}),

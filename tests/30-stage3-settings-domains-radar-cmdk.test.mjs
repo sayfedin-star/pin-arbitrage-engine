@@ -85,8 +85,8 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     assert.equal(app.form.default_newborn_cadence_days, 10);
     assert.equal('enabled' in app.form.extraction_targets.related_pins, false);
     assert.equal(app.form.extraction_targets.related_pins.target_pins, 300);
-    assert.equal(app.form.pin_graph_rules.auto_trigger_enabled, false);
-    assert.equal(app.formatNewbornCadence(0), 'Once only');
+    assert.equal('auto_trigger_enabled' in app.form.pin_graph_rules, false);
+    assert.equal(app.form.formatNewbornCadence ? app.form.formatNewbornCadence(0) : app.formatNewbornCadence(0), 'Once only');
     assert.equal(app.formatNewbornCadence(10), 'Every 10d');
 
     // Audit Alpine directives against a fresh clone so synthetic loop proxies never mutate test state
@@ -114,34 +114,34 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     assert.equal(app.form.auto_track_serp_creators, true);
     assert.equal(app.form.default_newborn_cadence_days, 10);
     assert.equal('enabled' in app.form.extraction_targets.related_pins, false);
-    assert.equal(app.form.pin_graph_rules.auto_trigger_enabled, false);
+    assert.equal('auto_trigger_enabled' in app.form.pin_graph_rules, false);
 
-    // Explicit hydration of false, 0 (Once), and pin_graph_rules.auto_trigger_enabled: true
+    // Explicit hydration of false, 0 (Once), and pin_graph_rules.linkless_only: true
     mockGetSettings = {
       default_serp_top_n: 30,
       auto_track_serp_creators: false,
       default_newborn_cadence_days: 0,
       extraction_targets: { related_pins: { target_pins: 400 } },
-      pin_graph_rules: { auto_trigger_enabled: true }
+      pin_graph_rules: { linkless_only: true }
     };
     await app.loadAll();
     assert.equal(app.form.default_serp_top_n, 30);
     assert.equal(app.form.auto_track_serp_creators, false);
     assert.equal(app.form.default_newborn_cadence_days, 0);
     assert.equal(app.form.extraction_targets.related_pins.target_pins, 400);
-    assert.equal(app.form.pin_graph_rules.auto_trigger_enabled, true);
+    assert.equal(app.form.pin_graph_rules.linkless_only, true);
 
     // Mutate and PATCH /api/workspaces/settings
     app.form.default_serp_top_n = 25;
     app.form.auto_track_serp_creators = true;
     app.form.default_newborn_cadence_days = 14;
-    app.form.pin_graph_rules.auto_trigger_enabled = false;
+    app.form.pin_graph_rules.linkless_only = false;
     await app.saveSettings();
     assert.equal(patchPayloads.length, 1);
     assert.equal(patchPayloads[0].default_serp_top_n, 25);
     assert.equal(patchPayloads[0].auto_track_serp_creators, true);
     assert.equal(patchPayloads[0].default_newborn_cadence_days, 14);
-    assert.equal(patchPayloads[0].pin_graph_rules.auto_trigger_enabled, false);
+    assert.equal(patchPayloads[0].pin_graph_rules.linkless_only, false);
     assert.equal('enabled' in patchPayloads[0].extraction_targets.related_pins, false);
 
     // saveSettings() forwards raw values without silent client clamp so server enforces strict HTTP 400
