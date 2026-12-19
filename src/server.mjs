@@ -5,8 +5,7 @@
  * Universal Fastify v5 Node.js Application Server
  *
  * Native Fastify radix-tree runtime with Dual-Auth Gate (Path A API key + Path B session/CSRF),
- * strict CIDR-bounded `trustProxy`, `fast-json-stringify` response schemas, and p-limit(4)
- * non-blocking background queue.
+ * strict CIDR-bounded `trustProxy`, and p-limit(4) non-blocking background queue.
  *
  * // [INVARIANT: FASTIFY-NATIVE-RUNTIME]
  * // [INVARIANT: NON-BLOCKING-QUEUE-EXECUTION]
@@ -35,79 +34,15 @@ import {
   registerInternalServerRoutes
 } from './http/server-routing-errors.mjs';
 import { attachDbWsBridge } from './http/db-ws-bridge.mjs';
+import {
+  AsyncTaskQueue,
+  registerHttpActivityTracker,
+  registerSecurityHeadersHook,
+  registerGracefulShutdown,
+  resolveDefaultListenHost
+} from './http/server-lifecycle.mjs';
 
-/**
- * Concurrency-limited, bounded in-memory background task queue (p-limit(4), maxPending=250).
- * // [INVARIANT: NON-BLOCKING-QUEUE-EXECUTION]
- */
-export class AsyncTaskQueue {
-  constructor(concurrency = 4, maxPending = 250) {
-    const opts = (concurrency && typeof concurrency === 'object') ? concurrency : { concurrency, maxPending };
-    this.concurrency = Math.max(1, Number(opts.concurrency) || 4);
-    this.maxPending = Math.max(1, Number(opts.maxPending) || 250);
-    this.running = 0;
-    this.queue = [];
-  }
-
-  get isSaturated() {
-    return this.queue.length >= this.maxPending;
-  }
-
-  add(task) {
-    if (this.queue.length >= this.maxPending) {
-      const err = new Error(`Background task queue saturated (pending=${this.queue.length}, maxPending=${this.maxPending})`);
-      err.code = 'QUEUE_SATURATED';
-      err.statusCode = 503;
-      err.status = 503;
-      return Promise.reject(err);
-    }
-
-    return new Promise((resolve, reject) => {
-      this.queue.push({
-        fn: typeof task === 'function' ? task : () => task,
-        resolve,
-        reject
-      });
-      this._drain();
-    });
-  }
-
-  _drain() {
-    while (this.running < this.concurrency && this.queue.length > 0) {
-      const item = this.queue.shift();
-      this.running++;
-      Promise.resolve()
-        .then(() => item.fn())
-        .then((res) => {
-          item.resolve(res);
-        })
-        .catch((err) => {
-          console.warn('[server.mjs background task note]:', err?.message || err);
-          item.reject(err);
-        })
-        .finally(() => {
-          this.running--;
-          this._drain();
-        });
-    }
-  }
-
-  get pending() {
-    return this.queue.length;
-  }
-
-  get active() {
-    return this.running;
-  }
-
-  async drain(timeoutMs = 4000) {
-    if (this.running === 0 && this.queue.length === 0) return;
-    const start = Date.now();
-    while ((this.running > 0 || this.queue.length > 0) && (Date.now() - start < timeoutMs)) {
-      await new Promise((r) => setTimeout(r, 50));
-    }
-  }
-}
+export { AsyncTaskQueue, resolveDefaultListenHost };
 
 // Auto-load .env if present via built-in Node 20.12+/22+ API (skipped in test mode to protect live DATABASE_URL)
 const isInitialTestEnv = typeof process !== 'undefined' && (
@@ -132,13 +67,6 @@ function getServerSqlClient(dsn) {
 
 const serverBackgroundTaskQueue = new AsyncTaskQueue(4, 250);
 registerDefaultBackgroundQueue(serverBackgroundTaskQueue);
-
-function isHealthProbeRequest(request) {
-  const raw = String(request?.url || '');
-  const qIdx = raw.indexOf('?');
-  const pathPart = (qIdx === -1 ? raw : raw.slice(0, qIdx)).replace(/\/+$/, '') || '/';
-  return pathPart.toLowerCase() === '/api/health';
-}
 
 /**
  * Creates and configures the native Fastify v5 application instance.
@@ -165,39 +93,9 @@ export function createFastifyApp(customEnv = {}) {
 
   registerServerErrorHandler(app);
 
-  // Track non-health in-flight HTTP requests & idle window for 4-gate VM suspend protection
-  const activityNowFn = typeof customEnv.ACTIVITY_NOW_FN === 'function' ? customEnv.ACTIVITY_NOW_FN : Date.now;
-  let activeHttpRequests = 0;
-  let lastRequestAtMs = activityNowFn();
-  const trackedActiveRequests = new WeakSet();
-  const releaseActiveRequest = (request) => {
-    if (!trackedActiveRequests.has(request)) return;
-    trackedActiveRequests.delete(request);
-    activeHttpRequests = Math.max(0, activeHttpRequests - 1);
-    lastRequestAtMs = activityNowFn();
-  };
-  app.addHook('onRequest', async (request) => {
-    if (isHealthProbeRequest(request)) return;
-    if (!trackedActiveRequests.has(request)) {
-      trackedActiveRequests.add(request);
-      activeHttpRequests += 1;
-      lastRequestAtMs = activityNowFn();
-      request.raw?.once?.('close', () => releaseActiveRequest(request));
-    }
+  const activityTracker = registerHttpActivityTracker(app, {
+    activityNowFn: customEnv.ACTIVITY_NOW_FN
   });
-  app.addHook('onResponse', async (request) => { releaseActiveRequest(request); });
-  app.addHook('onRequestAbort', async (request) => { releaseActiveRequest(request); });
-  let dbWsBridge = null;
-  const getHttpActivityStats = () => {
-    const activeBridge = dbWsBridge ? dbWsBridge.getActiveCount() : 0;
-    return {
-      active_http_requests: activeHttpRequests,
-      active_db_bridge_sockets: activeBridge,
-      seconds_since_last_request: activeBridge > 0
-        ? 0
-        : Math.max(0, Math.floor((activityNowFn() - lastRequestAtMs) / 1000))
-    };
-  };
 
   const isProcessTestRuntime = (
     Boolean(globalThis.__PAE_TEST_MODE__) ||
@@ -208,20 +106,7 @@ export function createFastifyApp(customEnv = {}) {
   const isTestMode = envMode.isTest;
   const allowDevIframe = !isProdMode && envMode.isDev;
 
-  app.addHook('onSend', async (request, reply, payload) => {
-    if (!reply.hasHeader('X-Content-Type-Options')) reply.header('X-Content-Type-Options', 'nosniff');
-    if (!allowDevIframe && !reply.hasHeader('X-Frame-Options')) reply.header('X-Frame-Options', 'DENY');
-    if (!reply.hasHeader('Referrer-Policy')) reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
-    if (!reply.hasHeader('Permissions-Policy')) {
-      reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
-    }
-    const forwardedProto = String(request?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-    if ((isProdMode || request?.protocol === 'https' || forwardedProto === 'https') && !reply.hasHeader('Strict-Transport-Security')) {
-      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-    }
-    return payload;
-  });
-
+  registerSecurityHeadersHook(app, { isProdMode, allowDevIframe });
   registerConditionalCacheHook(app);
   registerCompressionHook(app);
 
@@ -265,10 +150,11 @@ export function createFastifyApp(customEnv = {}) {
     if (customEnv.SESSION_HMAC_SECRET === undefined) env.SESSION_HMAC_SECRET = '';
   }
 
-  dbWsBridge = attachDbWsBridge(app.server, {
+  const dbWsBridge = attachDbWsBridge(app.server, {
     env,
-    onActivity: () => { lastRequestAtMs = activityNowFn(); }
+    onActivity: () => activityTracker.markActivity()
   });
+  activityTracker.setDbWsBridge(dbWsBridge);
 
   const configuredMaxPending = customEnv.MAX_QUEUE_PENDING ?? customEnv.QUEUE_MAX_PENDING;
   const taskQueue = customEnv.TASK_QUEUE instanceof AsyncTaskQueue
@@ -342,7 +228,12 @@ export function createFastifyApp(customEnv = {}) {
   app.register(authGatePlugin, { env, ctx, allowDevIframe });
 
   // 2-4. Native Fastify /api/health, /api/internal/ingest, /api/internal/queue
-  registerInternalServerRoutes(app, { env, taskQueue, getServerSqlClient, getHttpActivityStats });
+  registerInternalServerRoutes(app, {
+    env,
+    taskQueue,
+    getServerSqlClient,
+    getHttpActivityStats: () => activityTracker.getHttpActivityStats()
+  });
 
   // 5. Native Fastify Domain API Plugin & SSR Pages Plugin (zero catch-all route handlers)
   app.register(apiRoutesPlugin, { env, ctx });
@@ -352,62 +243,6 @@ export function createFastifyApp(customEnv = {}) {
   routeTracker.registerNotFoundHandler();
 
   return app;
-}
-
-function registerGracefulShutdown(app, sqlClient = null) {
-  let isShuttingDown = false;
-  const shutdown = async (signal) => {
-    if (isShuttingDown) return;
-    isShuttingDown = true;
-    console.log(`[PAE Server] Received ${signal}. Starting graceful shutdown...`);
-    try {
-      if (app && typeof app.close === 'function') {
-        await app.close();
-      } else {
-        await serverBackgroundTaskQueue.drain(4000);
-        if (sqlClient && typeof sqlClient.end === 'function') {
-          await sqlClient.end({ timeout: 5 });
-        } else {
-          await drainSqlClient({ timeout: 5 });
-        }
-      }
-      console.log('[PAE Server] Graceful shutdown completed cleanly.');
-      process.exit(0);
-    } catch (err) {
-      console.error('[PAE Server] Fatal error during graceful shutdown:', err);
-      process.exit(1);
-    }
-  };
-
-  process.once('SIGTERM', () => shutdown('SIGTERM'));
-  process.once('SIGINT', () => shutdown('SIGINT'));
-}
-
-/**
- * Resolves the default HTTP bind host:
- * - Explicit `explicitHost`, `customEnv.HOST`, or `procEnv.HOST` always wins.
- * - Binds `0.0.0.0` ONLY in production when explicit `INSTABOX_MACHINE_ID` is configured.
- * - Otherwise defaults strictly to loopback `127.0.0.1` (24/7 dedicated VPS, dev, and test).
- */
-export function resolveDefaultListenHost(
-  explicitHost = undefined,
-  customEnv = {},
-  { procEnv = process.env } = {}
-) {
-  const envObj = customEnv && typeof customEnv === 'object' ? customEnv : {};
-  const configuredHost = explicitHost || envObj.HOST || procEnv?.HOST;
-  if (configuredHost) return configuredHost;
-
-  const envMode = resolveRuntimeEnvMode({
-    NODE_ENV: Object.prototype.hasOwnProperty.call(envObj, 'NODE_ENV') ? envObj.NODE_ENV : procEnv?.NODE_ENV,
-    ENVIRONMENT: Object.prototype.hasOwnProperty.call(envObj, 'ENVIRONMENT') ? envObj.ENVIRONMENT : procEnv?.ENVIRONMENT
-  });
-  const isProdEnv = !envMode.isTest && envMode.mode === 'production';
-  const isInstabox = Object.prototype.hasOwnProperty.call(envObj, 'INSTABOX_MACHINE_ID')
-    ? Boolean(String(envObj.INSTABOX_MACHINE_ID || '').trim())
-    : Boolean(String(procEnv?.INSTABOX_MACHINE_ID || '').trim());
-
-  return (isInstabox && isProdEnv) ? '0.0.0.0' : '127.0.0.1';
 }
 
 /**
@@ -441,7 +276,7 @@ export async function startServer(
   server.fastify = app;
 
   if (!isTestEnv && process.env.NODE_ENV !== 'test') {
-    registerGracefulShutdown(app, customEnv.SQL_CLIENT || getServerSqlClient(resolvedDsn));
+    registerGracefulShutdown(app, customEnv.SQL_CLIENT || getServerSqlClient(resolvedDsn), serverBackgroundTaskQueue);
   }
 
   return server;

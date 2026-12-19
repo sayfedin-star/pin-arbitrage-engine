@@ -18,7 +18,7 @@ import {
   evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
   evaluateCreatorsPayload, evaluateDomainsPayload, evaluateWorkspaceSettingsPayload,
   selectSecondaryWorkspaceId, selectRepresentativeKeywordId, evaluateCookieWriteOnlyPayload,
-  evaluatePgReadOnlyPayload, formatMarkdownSummary
+  evaluateCloudflareProxyTrustConfig, evaluatePgReadOnlyPayload, formatMarkdownSummary
 } from './lib/verify-live-evaluators.mjs';
 import {
   V6_BUDGETS, extractActiveWorkspaces, selectRepresentativePinId, evaluateSsrBootstrap,
@@ -35,7 +35,7 @@ export {
   shaMatches, evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
   evaluateCreatorsPayload, evaluateDomainsPayload, evaluateWorkspaceSettingsPayload,
   selectSecondaryWorkspaceId, selectRepresentativeKeywordId, evaluateCookieWriteOnlyPayload,
-  evaluatePgReadOnlyPayload
+  evaluateCloudflareProxyTrustConfig, evaluatePgReadOnlyPayload
 };
 
 const ORGANIC_LINKLESS_NAMES = new Set(['uploaded by user', 'uploaded-by-user', 'organic']);
@@ -284,6 +284,15 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
     health.status === 200 && health.json?.status === 'healthy' && shaMatches(deployedCommit, expectedSha),
     `HTTP ${health.status}, status=${health.json?.status || 'none'}, commit=${deployedCommit || 'none'}${expectedSha ? ` (expected ${expectedSha.slice(0, 7)})` : ''}`
   );
+
+  const cfProxyTrust = evaluateCloudflareProxyTrustConfig({
+    targetUrl: baseUrl,
+    cfRayHeader: health.cfRay,
+    trustCloudflareHeader: env.TRUST_CLOUDFLARE_HEADER
+  });
+  if (!cfProxyTrust.pass || cfProxyTrust.hasCfRay) {
+    addCheck('Cloudflare Loopback Proxy Trust (CF-Ray vs TRUST_CLOUDFLARE_HEADER=1)', cfProxyTrust.pass, cfProxyTrust.detail);
+  }
 
   const vendorSpecs = [
     { path: '/vendor/tailwind.css', expectedType: 'text/css' },

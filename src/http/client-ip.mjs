@@ -67,7 +67,7 @@ function compileTrustedProxyMatcher(cidrs) {
  * Checks whether a raw peer IP matches `TRUSTED_PROXY_CIDRS`
  * (default loopback: `127.0.0.1/32`, `::1/128`, plus IPv4-mapped `::ffff:127.0.0.1`).
  */
-function isTrustedProxyPeerIp(rawIp, env = {}) {
+export function isTrustedProxyPeerIp(rawIp, env = {}) {
   if (typeof rawIp !== 'string') return false;
   const cleaned = rawIp.trim().replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
   if (!cleaned) return false;
@@ -92,11 +92,10 @@ function isTrustedProxyPeerIp(rawIp, env = {}) {
 }
 
 /**
- * Resolves the trusted client IP for login rate limiting.
- * Trusts `CF-Connecting-IP` (validated via `net.isIP(ip) !== 0`) ONLY when:
- *   1. Raw socket `remoteAddress` matches `TRUSTED_PROXY_CIDRS` (default loopback), AND
- *   2. `cf-ray` header is non-empty OR `env?.TRUST_CLOUDFLARE_HEADER === '1'`, AND
- *   3. `env?.TRUST_CLOUDFLARE_HEADER !== '0'`.
+ * Resolves the trusted client IP for login rate limiting (Zero-Footgun Cloudflare Proxy Trust).
+ * Trusts `CF-Connecting-IP` (validated via `net.isIP(ip) !== 0`) ONLY when BOTH:
+ *   1. `TRUST_CLOUDFLARE_HEADER === '1'` (explicit opt-in; unset/0 rejects `CF-Connecting-IP` even if `CF-Ray` is present), AND
+ *   2. Raw socket `remoteAddress` matches `TRUSTED_PROXY_CIDRS` (`isTrustedProxyPeerIp(rawPeerIp, env)`).
  */
 export function getTrustedClientIp(request, env = {}) {
   const rawPeerIp = String(
@@ -108,13 +107,10 @@ export function getTrustedClientIp(request, env = {}) {
   ).trim();
 
   const trustCfFlag = String(readEnvValue(env, 'TRUST_CLOUDFLARE_HEADER') ?? '').trim();
-  if (trustCfFlag !== '0' && rawPeerIp && isTrustedProxyPeerIp(rawPeerIp, env)) {
-    const cfRay = getRequestHeader(request, 'cf-ray').trim();
-    if (cfRay !== '' || trustCfFlag === '1') {
-      const cfConnectingIp = getRequestHeader(request, 'cf-connecting-ip').trim();
-      if (cfConnectingIp && net.isIP(cfConnectingIp) !== 0) {
-        return cfConnectingIp;
-      }
+  if (trustCfFlag === '1' && rawPeerIp && isTrustedProxyPeerIp(rawPeerIp, env)) {
+    const cfConnectingIp = getRequestHeader(request, 'cf-connecting-ip').trim();
+    if (cfConnectingIp && net.isIP(cfConnectingIp) !== 0) {
+      return cfConnectingIp;
     }
   }
 
@@ -132,6 +128,12 @@ function pruneAndEvictLoginStore(nowMs, maxKeys = LOGIN_RATE_STORE_MAX_KEYS) {
     const active = list.filter((ts) => nowMs - ts < LOGIN_LOCKOUT_WINDOW_MS);
     if (active.length === 0) loginFailureStore.delete(key);
     else loginFailureStore.set(key, active.slice(-LOGIN_MAX_FAILURES));
+  }
+  if (loginFailureStore.size >= maxKeys) {
+    for (const [key, list] of loginFailureStore.entries()) {
+      if (loginFailureStore.size < maxKeys) break;
+      if (list.length < LOGIN_MAX_FAILURES) loginFailureStore.delete(key);
+    }
   }
   while (loginFailureStore.size >= maxKeys) {
     const oldestKey = loginFailureStore.keys().next().value;

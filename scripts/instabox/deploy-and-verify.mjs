@@ -2,13 +2,11 @@
  * scripts/instabox/deploy-and-verify.mjs
  *
  * Remote InstaBox VM Deployment Orchestration & Read-Only Live Diagnostics (100% Node core):
- * - `buildRemoteDeployScript`: preserves 100% of pre-flight `.env` symlink refusal & strict
- *   32-byte `COOKIE_ENCRYPTION_KEY` validation/rotation BEFORE stopping service or resetting git,
- *   and installs `scripts/instabox/boot-sync.sh --install-hook` IMMEDIATELY after git reset and
- *   BEFORE `npm ci`, cookie backfill, and DB migrations.
  * - `deployToInstaBox`: wakes VM via official Free-Tier lifecycle, probes `/exec`, runs remote
- *   deploy, and verifies post-start deployed commit SHA via `/api/health`.
- * - `verifyInstaBoxLiveReadOnly`: executes read-only remote VM log & `BEGIN READ ONLY` PG16 checks.
+ *   deploy (with pre-flight `.env`, `COOKIE_ENCRYPTION_KEY`, and Cloudflare `CF-Ray` proxy trust
+ *   validation from `./deploy-preflight.mjs`), and verifies post-start commit SHA via `/api/health`.
+ * - `verifyInstaBoxLiveReadOnly`: executes read-only remote VM log, Cloudflare loopback proxy
+ *   trust (`CF-Ray` vs `TRUST_CLOUDFLARE_HEADER=1`), and `BEGIN READ ONLY` PG16 checks.
  */
 
 import {
@@ -17,162 +15,12 @@ import {
 } from './http-client.mjs';
 import { WAKE_SHIELD_PROTOCOL_REV, probeWakeShieldRevision } from './probes.mjs';
 import { ensureInstaBoxMachineReady } from './lifecycle.mjs';
-
-function evaluateRemotePgReadOnlyPayload(rawPgRo) {
-  const trimmed = String(rawPgRo || '').trim();
-  if (!trimmed) return { pass: false, reason: 'MISSING_PG_RO_OUTPUT', parsed: null };
-  try {
-    const parsed = JSON.parse(trimmed);
-    const unencryptedCookies = Number(parsed?.unencrypted_cookies ?? -1);
-    const anchorsDropped = parsed?.anchors_dropped === true;
-    const ruleProfilesDropped = parsed?.rule_profiles_dropped !== false;
-    const pass = unencryptedCookies === 0 && anchorsDropped && ruleProfilesDropped;
-    return {
-      pass,
-      reason: pass
-        ? 'OK'
-        : `unencrypted_cookies=${unencryptedCookies}, anchors_dropped=${String(parsed?.anchors_dropped)}, rule_profiles_dropped=${String(parsed?.rule_profiles_dropped)}`,
-      parsed
-    };
-  } catch (_) {
-    return { pass: false, reason: 'INVALID_PG_RO_JSON', parsed: null };
-  }
-}
-
-/**
- * Builds the Node pre-flight validator source verifying `.env` is a non-symlink regular file
- * and contains a valid 32-byte `COOKIE_ENCRYPTION_KEY` (with atomic `0600` seeding/rotation).
- */
-function buildPreFlightCookieEnvNodeScript(appDir = INSTABOX_DEFAULTS.defaultAppDir) {
-  const safeDir = sanitizeAppDir(appDir);
-  return [
-    'const fs = require("node:fs");',
-    `const envPath = ${JSON.stringify(`${safeDir}/.env`)};`,
-    'const stripQuotes = (s) => {',
-    '  let v = String(s || "").trim();',
-    '  if ((v.startsWith("\\"") && v.endsWith("\\"")) || (v.startsWith("\\x27") && v.endsWith("\\x27"))) v = v.slice(1, -1).trim();',
-    '  return v;',
-    '};',
-    'const decode32ByteKey = (rawKey) => {',
-    '  const trimmed = stripQuotes(rawKey);',
-    '  if (!trimmed) return null;',
-    '  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, "hex");',
-    '  if (/^[A-Za-z0-9+/_-]{42,44}={0,2}$/.test(trimmed)) {',
-    '    const norm = trimmed.replace(/-/g, "+").replace(/_/g, "/");',
-    '    const decoded = Buffer.from(norm + "=".repeat((4 - (norm.length % 4)) % 4), "base64");',
-    '    if (decoded.length === 32) return decoded;',
-    '  }',
-    '  return null;',
-    '};',
-    'const parseEnvMap = (rawText) => {',
-    '  const out = {};',
-    '  for (const line of rawText.split("\\n")) {',
-    '    const trimmed = line.trim();',
-    '    if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) continue;',
-    '    const idx = trimmed.indexOf("=");',
-    '    const k = trimmed.slice(0, idx).trim();',
-    '    let v = trimmed.slice(idx + 1).trim();',
-    '    if ((v.startsWith("\\"") && v.endsWith("\\"")) || (v.startsWith("\\x27") && v.endsWith("\\x27"))) v = v.slice(1, -1);',
-    '    if (k && out[k] === undefined) out[k] = v;',
-    '  }',
-    '  return out;',
-    '};',
-    'const writeEnvAtomic = (rawText, updates) => {',
-    '  const lines = rawText.replace(/\\r\\n/g, "\\n").split("\\n");',
-    '  const seen = new Set();',
-    '  const nextLines = [];',
-    '  for (const line of lines) {',
-    '    const trimmed = line.trim();',
-    '    if (trimmed && !trimmed.startsWith("#") && trimmed.includes("=")) {',
-    '      const k = trimmed.slice(0, trimmed.indexOf("=")).trim();',
-    '      if (Object.prototype.hasOwnProperty.call(updates, k)) {',
-    '        if (!seen.has(k)) { seen.add(k); nextLines.push(k + "=" + updates[k]); }',
-    '        continue;',
-    '      }',
-    '    }',
-    '    nextLines.push(line);',
-    '  }',
-    '  while (nextLines.length > 0 && nextLines[nextLines.length - 1] === "") nextLines.pop();',
-    '  for (const [k, v] of Object.entries(updates)) { if (!seen.has(k)) nextLines.push(k + "=" + v); }',
-    '  const tmpPath = envPath + ".tmp." + process.pid;',
-    '  fs.writeFileSync(tmpPath, nextLines.join("\\n") + "\\n", { mode: 0o600 });',
-    '  fs.chmodSync(tmpPath, 0o600);',
-    '  fs.renameSync(tmpPath, envPath);',
-    '};',
-    'if (!fs.existsSync(envPath) || fs.lstatSync(envPath).isSymbolicLink()) {',
-    '  console.error("FATAL: .env is missing or a symlink - refusing to proceed.");',
-    '  process.exit(1);',
-    '}',
-    'const raw = fs.readFileSync(envPath, "utf8");',
-    'const fileEnv = parseEnvMap(raw);',
-    'const rawFileKey = stripQuotes(fileEnv.COOKIE_ENCRYPTION_KEY || "");',
-    'const rawFilePrev = stripQuotes(fileEnv.COOKIE_ENCRYPTION_KEY_PREV || "");',
-    'const rawEnvKey = stripQuotes(process.env.COOKIE_ENCRYPTION_KEY || "");',
-    'const rawEnvPrev = stripQuotes(process.env.COOKIE_ENCRYPTION_KEY_PREV || "");',
-    'if (rawFilePrev && !decode32ByteKey(rawFilePrev)) { console.error("FATAL: COOKIE_ENCRYPTION_KEY_PREV in .env is invalid."); process.exit(1); }',
-    'const envPrevBuf = rawEnvPrev ? decode32ByteKey(rawEnvPrev) : null;',
-    'if (rawEnvPrev && !envPrevBuf) { console.error("FATAL: COOKIE_ENCRYPTION_KEY_PREV from CI secret is invalid."); process.exit(1); }',
-    'if (!rawFileKey) {',
-    '  const envKeyBuf = decode32ByteKey(rawEnvKey);',
-    '  if (!envKeyBuf) { console.error("FATAL: COOKIE_ENCRYPTION_KEY missing or invalid in both .env and CI."); process.exit(1); }',
-    '  const updates = { COOKIE_ENCRYPTION_KEY: rawEnvKey };',
-    '  if (rawEnvPrev) updates.COOKIE_ENCRYPTION_KEY_PREV = rawEnvPrev;',
-    '  writeEnvAtomic(raw, updates);',
-    '  console.log("Pre-flight seeded valid 32-byte COOKIE_ENCRYPTION_KEY into .env (0600).");',
-    '} else {',
-    '  const fileKeyBuf = decode32ByteKey(rawFileKey);',
-    '  if (!fileKeyBuf) { console.error("FATAL: COOKIE_ENCRYPTION_KEY in .env is invalid."); process.exit(1); }',
-    '  if (rawEnvKey) {',
-    '    const envKeyBuf = decode32ByteKey(rawEnvKey);',
-    '    if (!envKeyBuf) { console.error("FATAL: COOKIE_ENCRYPTION_KEY from CI secret is invalid."); process.exit(1); }',
-    '    if (!fileKeyBuf.equals(envKeyBuf)) {',
-    '      if (envPrevBuf && envPrevBuf.equals(fileKeyBuf)) {',
-    '        writeEnvAtomic(raw, { COOKIE_ENCRYPTION_KEY: rawEnvKey, COOKIE_ENCRYPTION_KEY_PREV: rawEnvPrev });',
-    '        console.log("Pre-flight rotated .env COOKIE_ENCRYPTION_KEY (0600).");',
-    '      } else {',
-    '        console.error("FATAL: COOKIE_ENCRYPTION_KEY mismatch and COOKIE_ENCRYPTION_KEY_PREV does not match existing VM key.");',
-    '        process.exit(1);',
-    '      }',
-    '    } else { console.log("Pre-flight verified: valid 32-byte COOKIE_ENCRYPTION_KEY matches across .env and CI."); }',
-    '  } else { console.log("Pre-flight verified: valid 32-byte COOKIE_ENCRYPTION_KEY is present in .env."); }',
-    '}'
-  ].join('\n');
-}
-
-/**
- * Builds the remote InstaBox VM bash deployment script with strict ordering:
- * 1. Pre-flight `.env` symlink refusal & 32-byte `COOKIE_ENCRYPTION_KEY` check BEFORE stop/reset.
- * 2. `git fetch origin main`, `systemctl stop pae-server`, clean git reset to `origin/main`.
- * 3. `bash scripts/instabox/boot-sync.sh --install-hook` IMMEDIATELY after git reset and BEFORE
- *    `npm ci`, cookie backfill, and DB migrations (eliminating mid-deploy drop-in path mismatch).
- * 4. `npm ci`, `encrypt-workspace-cookies.mjs --allow-duplicates`, `migrate.mjs`, `systemctl start`.
- */
-function buildRemoteDeployScript({ appDir = INSTABOX_DEFAULTS.defaultAppDir } = {}) {
-  const safeDir = sanitizeAppDir(appDir);
-  const preFlightNode = buildPreFlightCookieEnvNodeScript(safeDir);
-  return [
-    'set -euo pipefail',
-    `if [ ! -f "${safeDir}/.env" ] || [ -L "${safeDir}/.env" ]; then`,
-    `  echo "FATAL: ${safeDir}/.env is missing or a symlink on InstaBox VM - aborting before git reset, service stop, or migrations." >&2`,
-    '  exit 1',
-    'fi',
-    "node -e '",
-    preFlightNode,
-    "'",
-    `git -c safe.directory=${safeDir} fetch origin main`,
-    'echo "Stopping pae-server before code cutover, boot-hook install, cookie backfill, and migrations..."',
-    'sudo systemctl stop pae-server || true',
-    `git -c safe.directory=${safeDir} reset --hard HEAD`,
-    `git -c safe.directory=${safeDir} clean -fd -e .env -e '.env.*' -e '*.env'`,
-    `git -c safe.directory=${safeDir} checkout -f -B main origin/main`,
-    `git -c safe.directory=${safeDir} reset --hard origin/main`,
-    'bash scripts/instabox/boot-sync.sh --install-hook',
-    '(npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund)',
-    'node scripts/encrypt-workspace-cookies.mjs --allow-duplicates',
-    'node scripts/migrate.mjs',
-    'sudo systemctl start pae-server'
-  ].join('\n');
-}
+import {
+  evaluateLoopbackCfProxyTrust,
+  evaluateRemotePgReadOnlyPayload,
+  probeHealthPulseWithCfRay,
+  buildRemoteDeployScript
+} from './deploy-preflight.mjs';
 
 /**
  * Orchestrates remote InstaBox VM wake, `/exec` readiness, atomic deploy, and post-start
@@ -208,13 +56,27 @@ export async function deployToInstaBox(opts = {}) {
   const healthCheckMaxAttempts = resolvePosInt(opts.healthCheckMaxAttempts, INSTABOX_DEFAULTS.healthCheckMaxAttempts);
   const healthCheckDelayMs = resolveNonNegMs(opts.healthCheckDelayMs, INSTABOX_DEFAULTS.healthCheckDelayMs);
 
-  // Optional non-fatal Layer-1 Edge Wake-Shield pulse
+  // Optional non-fatal Layer-1 Edge Wake-Shield pulse (captures any CF-Ray header for pre-flight guard)
+  let pulseCfRay = '';
   if (appPublicUrl && !opts.noHealthPulse) {
     logger.log(`[instabox:deploy] Pulsing ${appPublicUrl}/api/health...`);
     const pulseHeaders = apiSecretKey ? { 'x-api-key': apiSecretKey } : {};
-    await fetchInstaBoxJson(fetchImpl, `${appPublicUrl}/api/health`, {
-      method: 'GET', headers: pulseHeaders, timeoutMs: 8000
+    const pulseRes = await probeHealthPulseWithCfRay(fetchImpl, `${appPublicUrl}/api/health`, {
+      headers: pulseHeaders, timeoutMs: 8000
     });
+    pulseCfRay = pulseRes.cfRay;
+  }
+
+  const cfRayObserved = Boolean(opts.cfRayObserved) || Boolean(pulseCfRay);
+  if (opts.trustCloudflareHeader !== undefined) {
+    const cfPrecheck = evaluateLoopbackCfProxyTrust({
+      cfRayReceived: cfRayObserved,
+      cfRayHeader: pulseCfRay,
+      trustCloudflareHeader: opts.trustCloudflareHeader
+    });
+    if (!cfPrecheck.pass) {
+      throw new Error(`InstaBox pre-deploy Cloudflare proxy trust check failed: ${cfPrecheck.detail}`);
+    }
   }
 
   // Wake machine cleanly using official Free-Tier lifecycle (skip PG probe before deploy)
@@ -262,6 +124,7 @@ export async function deployToInstaBox(opts = {}) {
   const deployEnv = {};
   if (cookieKey) deployEnv.COOKIE_ENCRYPTION_KEY = cookieKey;
   if (cookieKeyPrev) deployEnv.COOKIE_ENCRYPTION_KEY_PREV = cookieKeyPrev;
+  if (cfRayObserved) deployEnv.CF_RAY_OBSERVED = '1';
 
   const deployPayload = {
     cmd: buildRemoteDeployScript({ appDir }),
@@ -328,7 +191,7 @@ export async function deployToInstaBox(opts = {}) {
 
 /**
  * Runs optional read-only InstaBox VM diagnostics (HEAD, systemd service, journalctl 500/PG
- * error counts, pae-postgres logs, and `BEGIN READ ONLY` PostgreSQL sanity query).
+ * error counts, Cloudflare loopback proxy trust, pae-postgres logs, and `BEGIN READ ONLY` PG16 check).
  */
 export async function verifyInstaBoxLiveReadOnly(opts = {}) {
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
@@ -368,9 +231,13 @@ export async function verifyInstaBoxLiveReadOnly(opts = {}) {
     'ERR_500=$(journalctl -u pae-server --since "${SINCE_TS}" --no-pager 2>/dev/null | grep -Ec "statusCode\\\":500|HTTP 500|\\b500 Internal Server Error\\b" || true)',
     'ERR_PG_APP=$(journalctl -u pae-server --since "${SINCE_TS}" --no-pager 2>/dev/null | grep -Ec "PostgresError|SQLSTATE|ERROR:[[:space:]]+column|ERROR:[[:space:]]+relation|integer out of range" || true)',
     `ERR_PG_SVC=$(docker logs --since "\${DOCKER_SINCE}" ${pgContainer} 2>&1 | grep -Ec "ERROR:|FATAL:" || true)`,
+    `TRUST_CF=$(grep -E '^[[:space:]]*TRUST_CLOUDFLARE_HEADER=' "${appDir}/.env" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '"\\047\\r ' || true)`,
+    'CF_RAY_LOOPBACK=$(journalctl -u pae-server --since "${SINCE_TS}" --no-pager 2>/dev/null | grep -Eic "cf-ray" || true)',
     'echo "ERR_500=${ERR_500}"',
     'echo "ERR_PG_APP=${ERR_PG_APP}"',
     'echo "ERR_PG_SVC=${ERR_PG_SVC}"',
+    'echo "TRUST_CLOUDFLARE_HEADER=${TRUST_CF}"',
+    'echo "CF_RAY_LOOPBACK=${CF_RAY_LOOPBACK}"',
     'PG_JSON=""',
     `if command -v docker >/dev/null 2>&1 && docker ps --format "{{.Names}}" | grep -Eq "^${pgContainer}$"; then`,
     `  PG_JSON=$(docker exec -i ${pgContainer} psql -U ${pgUser} -d ${pgDatabase} -v ON_ERROR_STOP=1 -Atq <<'PAE_RO_SQL' 2>/dev/null | grep -E '^\\{' | tail -n 1 || true`,
@@ -411,6 +278,12 @@ export async function verifyInstaBoxLiveReadOnly(opts = {}) {
   const errPgApp = Number(parsed.ERR_PG_APP || 0);
   const errPgSvc = Number(parsed.ERR_PG_SVC || 0);
   const pgEval = evaluateRemotePgReadOnlyPayload(parsed.PG_RO);
+  const cfRayCount = Number(parsed.CF_RAY_LOOPBACK || 0);
+  const cfProxyTrust = evaluateLoopbackCfProxyTrust({
+    cfRayReceived: Boolean(opts.cfRayObserved) || (Number.isFinite(cfRayCount) && cfRayCount > 0),
+    cfRayHeader: String(parsed.CF_RAY || opts.cfRayHeader || '').trim(),
+    trustCloudflareHeader: parsed.TRUST_CLOUDFLARE_HEADER ?? opts.trustCloudflareHeader ?? ''
+  });
 
   const checks = [
     {
@@ -427,6 +300,11 @@ export async function verifyInstaBoxLiveReadOnly(opts = {}) {
       name: 'PostgreSQL BEGIN READ ONLY Sanity Check (0 plaintext cookies & retired tables dropped)',
       pass: Boolean(execOk && pgEval.pass),
       detail: parsed.PG_RO || pgEval.reason
+    },
+    {
+      name: 'Cloudflare Loopback Proxy Trust (CF-Ray vs TRUST_CLOUDFLARE_HEADER=1)',
+      pass: Boolean(execOk && cfProxyTrust.pass),
+      detail: cfProxyTrust.detail
     }
   ];
 
@@ -450,6 +328,6 @@ export async function verifyInstaBoxLiveReadOnly(opts = {}) {
     ok: checks.every((c) => c.pass), subcommand: 'verify-live', skipped: false, machineId,
     state: execOk && parsed.SERVICE === 'active' ? 'running' : 'degraded',
     head: parsed.HEAD || '', service: parsed.SERVICE || '', err500, errPgApp, errPgSvc,
-    pgRo: pgEval.parsed, edgeWakeShieldRev, checks, leaseId: null, ttlSeconds: null
+    pgRo: pgEval.parsed, cfProxyTrust, edgeWakeShieldRev, checks, leaseId: null, ttlSeconds: null
   };
 }

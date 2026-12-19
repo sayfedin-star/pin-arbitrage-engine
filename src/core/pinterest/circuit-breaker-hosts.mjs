@@ -9,6 +9,7 @@
 import {
   CircuitBreakerOpenError,
   globalPinterestCircuitBreaker,
+  globalPinterestAuthCircuitBreaker,
   globalPidgetsCircuitBreaker,
   globalTrendsCircuitBreaker,
   globalPinterestApiCircuitBreaker
@@ -17,6 +18,7 @@ import {
 export {
   CircuitBreakerOpenError,
   globalPinterestCircuitBreaker,
+  globalPinterestAuthCircuitBreaker,
   globalPidgetsCircuitBreaker,
   globalTrendsCircuitBreaker,
   globalPinterestApiCircuitBreaker
@@ -60,9 +62,10 @@ export function isTimeoutError(err) {
 }
 
 /**
- * Routes any Pinterest URL to its isolated per-host CircuitBreaker singleton (`www`, `pidgets`, `trends`, `api`).
+ * Routes any Pinterest URL to its isolated per-host CircuitBreaker singleton
+ * (`www`, `www_auth`, `pidgets`, `trends`, `api`).
  */
-export function resolvePinterestCircuitBreaker(url) {
+export function resolvePinterestCircuitBreaker(url, { isAuth = false } = {}) {
   try {
     const hostname = new URL(String(url || '')).hostname.toLowerCase();
     if (hostname === 'widgets.pinterest.com' || hostname.startsWith('widgets.')) return globalPidgetsCircuitBreaker;
@@ -74,5 +77,5 @@ export function resolvePinterestCircuitBreaker(url) {
     if (raw.includes('trends.pinterest.com')) return globalTrendsCircuitBreaker;
     if (raw.includes('api.pinterest.com')) return globalPinterestApiCircuitBreaker;
   }
-  return globalPinterestCircuitBreaker;
+  return isAuth === true ? globalPinterestAuthCircuitBreaker : globalPinterestCircuitBreaker;
 }
