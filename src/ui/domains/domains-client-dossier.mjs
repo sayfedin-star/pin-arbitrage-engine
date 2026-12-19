@@ -43,8 +43,11 @@ export function getDomainsClientDossierMembers() {
 
           if (pushState && typeof window !== 'undefined' && window.history && window.history.pushState) {
             const basePath = this.getBaseStudioPath();
-            const targetPath = basePath + '/' + encodeURIComponent(domain);
-            if (window.location.pathname !== targetPath) {
+            const targetPath = this.isOrganicDomain(domain)
+              ? (basePath + '?domain_type=linkless')
+              : (basePath + '/' + encodeURIComponent(domain));
+            const curFull = window.location.pathname + (window.location.search || '');
+            if (curFull !== targetPath) {
               window.history.pushState({ domain, folderId: this.scopedFolderId }, '', targetPath);
             }
           }
@@ -54,15 +57,17 @@ export function getDomainsClientDossierMembers() {
             const activeFid = this.scopedFolderId || this.selectedFolderId || '';
             const folderParam = activeFid ? '&folder_id=' + encodeURIComponent(activeFid) : '';
             const apiUrl = '/api/domains/dossier?domain=' + encodeURIComponent(domain) + folderParam + (forceRefresh ? '&refresh=true' : '');
-            const res = await (window.safeApiFetch || fetch)(apiUrl, {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(apiUrl, {
               timeout: 28000,
               ...(forceRefresh ? { cache: 'no-store' } : {}),
               ...(signal ? { signal } : {})
             });
             if (reqSeq !== this._dossierReqSeq || (signal && signal.aborted)) return;
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const data = await res.json();
+            const data = await res.json().catch(() => null);
             if (reqSeq !== this._dossierReqSeq || (signal && signal.aborted)) return;
+            if (!res.ok || !data || data.success === false) {
+              throw new Error((data && (data.message || data.error)) || ('HTTP ' + res.status));
+            }
             if (data && typeof data === 'object') {
               this.hydrateDossierPinRefs(data);
               if (Array.isArray(data.ranked_pins)) data.ranked_pins = this.freezeRows(data.ranked_pins);
@@ -76,7 +81,7 @@ export function getDomainsClientDossierMembers() {
             }
             this._hydrateDossierGlobalSaves(reqSeq, signal);
           } catch (err) {
-            if ((signal && signal.aborted) || (err && err.name === 'AbortError')) return;
+            if ((signal && signal.aborted) || (err && (err.name === 'AbortError' || err.aborted))) return;
             if (reqSeq !== this._dossierReqSeq) return;
             this.showToast('Failed to load dossier: ' + (err && err.message ? err.message : 'Unknown error'), 'error');
           } finally {
@@ -89,7 +94,27 @@ export function getDomainsClientDossierMembers() {
 
         hydrateDossierPinRefs(data) {
           if (!data || typeof data !== 'object') return data;
-          const rankedPins = Array.isArray(data.ranked_pins) ? data.ranked_pins : [];
+          const rankedPins = Array.isArray(data.ranked_pins)
+            ? data.ranked_pins.map((rawPin) => {
+              if (!rawPin || typeof rawPin !== 'object') return rawPin;
+              const apps = Array.isArray(rawPin.serp_appearances)
+                ? rawPin.serp_appearances.map((a) => (a && typeof a === 'object'
+                  ? { ...a, rank_position: a.rank_position ?? a.guest_rank_position ?? null }
+                  : a))
+                : rawPin.serp_appearances;
+              let effBestRank = rawPin.best_rank ?? rawPin.guest_rank_position ?? null;
+              if (effBestRank == null && Array.isArray(apps)) {
+                const activeRanks = apps.filter((a) => a && !a.is_displaced && (a.rank_position ?? a.guest_rank_position) != null)
+                  .map((a) => Number(a.rank_position ?? a.guest_rank_position))
+                  .filter((n) => Number.isFinite(n) && n > 0);
+                if (activeRanks.length) effBestRank = Math.min(...activeRanks);
+              }
+              return (apps !== rawPin.serp_appearances || effBestRank !== rawPin.best_rank)
+                ? { ...rawPin, best_rank: effBestRank, ...(apps !== undefined ? { serp_appearances: apps } : {}) }
+                : rawPin;
+            })
+            : [];
+          if (Array.isArray(data.ranked_pins)) data.ranked_pins = rankedPins;
           const pinById = new Map();
           for (let i = 0; i < rankedPins.length; i++) {
             const p = rankedPins[i];
@@ -116,10 +141,11 @@ export function getDomainsClientDossierMembers() {
                   const sa = Array.isArray(pin.serp_appearances)
                     ? pin.serp_appearances.find((a) => Number(a && a.keyword_id) === Number(kw.keyword_id))
                     : null;
+                  const effRank = ref.rank_position ?? ref.guest_rank_position ?? (sa ? (sa.rank_position ?? sa.guest_rank_position) : null);
                   return {
                     ...pin,
                     pin_id: pid,
-                    rank_position: ref.rank_position ?? (sa ? sa.rank_position : null),
+                    rank_position: effRank,
                     guest_rank_position: ref.guest_rank_position ?? (sa ? sa.guest_rank_position : null),
                     auth_rank_position: sa ? sa.auth_rank_position : null,
                     last_known_rank: (sa && sa.last_known_rank != null) ? sa.last_known_rank : (pin.best_vault_rank ?? null),

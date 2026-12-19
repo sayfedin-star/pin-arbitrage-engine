@@ -53,7 +53,13 @@ export function getPinDetailsClientTelemetryMembers() {
           const saves = Number(this.dossier?.creative?.save_count || 0);
           const repins = Number(rawRepins);
           if (!Number.isFinite(repins)) return '— repin ratio';
-          if (saves > 0) return ((repins / saves) * 100).toFixed(1) + '% repin ratio';
+          if (saves > 0) {
+            const pct = (repins / saves) * 100;
+            const formatted = repins <= saves && typeof this.formatNon100Pct === 'function'
+              ? this.formatNon100Pct(pct, repins, saves)
+              : (pct.toFixed(1) + '%');
+            return formatted + ' repin ratio';
+          }
           return '0% repin ratio';
         },
 
@@ -83,23 +89,24 @@ export function getPinDetailsClientTelemetryMembers() {
         getExternalDomainUrl(domainOverride = '') {
           const pinDom = this.getPinDomain();
           const d = String(domainOverride || pinDom || '').trim().toLowerCase();
+          if (!d || this.isOrganicDomain(d)) return '#';
           if (!domainOverride || d === pinDom) {
             const dest = this.safeUrl(this.dossier?.creative?.destination_url || '');
             if (dest && dest !== '#') return dest;
           }
-          return d ? this.safeUrl('https://' + d) : '#';
+          return this.safeUrl('https://' + d);
         },
 
         getDomainProfileUrl() {
           const domain = this.getPinDomain();
-          if (!domain) return '/domains';
+          if (!domain || this.isOrganicDomain(domain)) return '/domains?domain_type=linkless';
           if (this.hasDomainDossier()) return '/domains/' + encodeURIComponent(domain);
           return this.getExternalDomainUrl();
         },
 
         getDomainHrefFor(domain) {
           const clean = String(domain || '').trim().toLowerCase();
-          if (!clean) return '/domains';
+          if (!clean || this.isOrganicDomain(clean)) return '/domains?domain_type=linkless';
           if (this.hasDomainDossierFor(clean)) return '/domains/' + encodeURIComponent(clean);
           return this.getExternalDomainUrl(clean);
         },
@@ -259,10 +266,10 @@ export function getPinDetailsClientTelemetryMembers() {
         getReactionCount(type) {
           const rx = this.dossier?.creative?.reactions;
           if (rx && typeof rx === 'object') {
-            const map = { love: rx['1'] || rx.love, idea: rx['12'] || rx.idea || rx.good_idea, haha: rx['2'] || rx.haha, wow: rx['3'] || rx.wow, good_try: rx['7'] || rx.good_try };
-            if (type in map) return this.formatNumber(map[type] || 0);
+            const map = { love: rx['1'] ?? rx.love, idea: rx['12'] ?? rx.idea ?? rx.good_idea, haha: rx['2'] ?? rx.haha, wow: rx['3'] ?? rx.wow, good_try: rx['7'] ?? rx.good_try };
+            if (type in map && map[type] != null) return this.formatNumber(map[type]);
           }
-          return '0';
+          return '—';
         },
 
         _freezeLeafRows(rows) {

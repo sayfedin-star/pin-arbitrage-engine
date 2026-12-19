@@ -47,7 +47,7 @@ export function getDomainsClientEnrichmentMembers() {
           if (!domain || this.isOrganicDomain(domain) || this.enrichingDomains[domain]) return;
           this.enrichingDomains = { ...this.enrichingDomains, [domain]: true };
           try {
-            const res = await (window.safeApiFetch || fetch)('/api/domains/enrich-age', {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/domains/enrich-age', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ domain, force })
@@ -75,7 +75,7 @@ export function getDomainsClientEnrichmentMembers() {
           if (!domain || this.isOrganicDomain(domain) || this.enrichingAds[domain]) return;
           this.enrichingAds = { ...this.enrichingAds, [domain]: true };
           try {
-            const res = await (window.safeApiFetch || fetch)('/api/domains/enrich-ads', {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/domains/enrich-ads', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ domain, force })
@@ -111,7 +111,7 @@ export function getDomainsClientEnrichmentMembers() {
           this.enrichingDomains = { ...this.enrichingDomains, [domain]: true };
           this.enrichingAds = { ...this.enrichingAds, [domain]: true };
           try {
-            const res = await (window.safeApiFetch || fetch)('/api/domains/enrich', {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/domains/enrich', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
               body: JSON.stringify({ domain, force: true })

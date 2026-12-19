@@ -3,6 +3,8 @@
  * Calm Slate Monochrome header, telemetry strip, filters, table & pagination.
  */
 
+import { renderIcon } from '../shared/pae-icon.mjs';
+
 const SEC_BTN = 'px-3 py-1.5 rounded-lg text-xs font-medium kw-btn inline-flex items-center gap-1.5 kw-rf';
 const FILTER_SEL = 'px-2.5 py-1.5 rounded-lg kw-inp kw-t text-xs cursor-pointer kw-rf';
 
@@ -51,7 +53,7 @@ function renderKeywordsDashboardTableHtml() {
                     <td x-show="visibleColumns.preview" class="py-3 px-3">
                       <div class="w-10 h-14 rounded-lg overflow-hidden kw-p relative" @mouseenter="openHoverPreview(kw.top_pin_image, kw.top_pin_title || kw.keyword, decodeText(kw.keyword), $event)" @mouseleave="closeHoverPreview()">
                         <template x-if="kw.top_pin_image"><img :src="safeUrl(kw.top_pin_image)" alt="" class="w-full h-full object-cover" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
-                        <template x-if="!kw.top_pin_image"><div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-3.5 h-3.5 kw-m" aria-hidden="true"></i></div></template>
+                        <template x-if="!kw.top_pin_image"><div class="w-full h-full flex items-center justify-center">${renderIcon('image', 'w-3.5 h-3.5 kw-m')}</div></template>
                       </div>
                     </td>
                     <td x-show="visibleColumns.keyword" class="py-3 px-4 min-w-[240px]">
@@ -62,13 +64,13 @@ function renderKeywordsDashboardTableHtml() {
                           <template x-for="f in getKeywordFolders(kw)" :key="f.id">
                             <button type="button" @click.stop="activeFolderId ? (String(f.id) !== String(activeFolderId) ? (window.location.href = '/campaigns/' + encodeURIComponent(f.id) + '/keywords') : null) : filterByFolder(f.id)"
                                     class="px-1.5 py-0.5 rounded text-[10px] font-medium kw-n kw-w kw-t hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer kw-rf">
-                              <i data-lucide="folder" class="w-2.5 h-2.5 kw-m shrink-0" aria-hidden="true"></i>
+                              ${renderIcon('folder', 'w-2.5 h-2.5 kw-m shrink-0')}
                               <span class="max-w-[110px] truncate" x-text="decodeText(f.name)"></span>
                             </button>
                           </template>
                           <template x-if="getKeywordFolders(kw).length === 0">
                             <button type="button" @click.stop="openQuickFolderModal(kw)" class="px-1.5 py-0.5 rounded text-[10px] kw-n kw-m hover:text-slate-900 dark:hover:text-slate-100 border border-dashed border-slate-300 dark:border-slate-700 inline-flex items-center gap-1 cursor-pointer kw-rf">
-                              <i data-lucide="folder-plus" class="w-2.5 h-2.5" aria-hidden="true"></i><span>Assign</span>
+                              ${renderIcon('folder-plus', 'w-2.5 h-2.5')}<span>Assign</span>
                             </button>
                           </template>
                         </div>
@@ -140,7 +142,7 @@ export function getKeywordsDashboardViewHtml() {
       <section class="p-4 sm:p-5 rounded-2xl kw-s shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div class="flex items-center gap-3.5 min-w-0">
           <div class="w-10 h-10 rounded-xl kw-p flex items-center justify-center shrink-0">
-            <i data-lucide="search" class="w-5 h-5" aria-hidden="true"></i>
+            ${renderIcon('search', 'w-5 h-5')}
           </div>
           <div class="min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
@@ -154,11 +156,11 @@ export function getKeywordsDashboardViewHtml() {
         </div>
 
         <div class="flex flex-wrap items-center gap-2 shrink-0">
-          <a x-show="!activeFolderId" href="/discover" class="${SEC_BTN}"><i data-lucide="compass" class="w-3.5 h-3.5 kw-m" aria-hidden="true"></i><span class="hidden sm:inline">Discovery</span></a>
-          <a x-show="!activeFolderId" href="/campaigns" class="${SEC_BTN}"><i data-lucide="folder-kanban" class="w-3.5 h-3.5 kw-m" aria-hidden="true"></i><span class="hidden sm:inline">Campaigns</span><span class="px-1.5 py-0.25 rounded text-[10px] kw-p kw-n" x-text="folders.length"></span></a>
-          <button x-show="!activeFolderId" type="button" @click="fetchKeywords(true)" :disabled="isKeywordsLoading" aria-label="Refresh keywords" class="${SEC_BTN}"><i data-lucide="refresh-cw" class="w-3.5 h-3.5 kw-m" :class="isKeywordsLoading ? 'animate-spin' : ''" aria-hidden="true"></i><span class="hidden sm:inline">Refresh</span></button>
-          <button type="button" @click="openFleetDispatchModal('')" :disabled="isWorkflowDispatching" class="${SEC_BTN} disabled:opacity-50"><i data-lucide="play" class="w-3.5 h-3.5 kw-m" :class="isWorkflowDispatching ? 'animate-spin' : ''" aria-hidden="true"></i><span x-text="activeFolderId ? 'Run Campaign Fleet' : 'Run Fleet'">Run Fleet</span></button>
-          <button type="button" @click="openIntakeModal()" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold kw-pri inline-flex items-center gap-1.5 kw-rf"><i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i><span x-text="activeFolderId ? 'Add Keywords' : 'Keyword Intake'">Keyword Intake</span></button>
+          <a x-show="!activeFolderId" href="/discover" class="${SEC_BTN}">${renderIcon('compass', 'w-3.5 h-3.5 kw-m')}<span class="hidden sm:inline">Discovery</span></a>
+          <a x-show="!activeFolderId" href="/campaigns" class="${SEC_BTN}">${renderIcon('folder-kanban', 'w-3.5 h-3.5 kw-m')}<span class="hidden sm:inline">Campaigns</span><span class="px-1.5 py-0.25 rounded text-[10px] kw-p kw-n" x-text="folders.length"></span></a>
+          <button x-show="!activeFolderId" type="button" @click="fetchKeywords(true)" :disabled="isKeywordsLoading" aria-label="Refresh keywords" class="${SEC_BTN}">${renderIcon('refresh-cw', 'w-3.5 h-3.5 kw-m', `:class="isKeywordsLoading ? 'animate-spin' : ''"`)}<span class="hidden sm:inline">Refresh</span></button>
+          <button type="button" @click="openFleetDispatchModal('')" :disabled="isWorkflowDispatching" class="${SEC_BTN} disabled:opacity-50">${renderIcon('play', 'w-3.5 h-3.5 kw-m', `:class="isWorkflowDispatching ? 'animate-spin' : ''"`)}<span x-text="activeFolderId ? 'Run Campaign Fleet' : 'Run Fleet'">Run Fleet</span></button>
+          <button type="button" @click="openIntakeModal()" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold kw-pri inline-flex items-center gap-1.5 kw-rf">${renderIcon('plus', 'w-3.5 h-3.5')}<span x-text="activeFolderId ? 'Add Keywords' : 'Keyword Intake'">Keyword Intake</span></button>
         </div>
       </section>
 
@@ -204,9 +206,9 @@ export function getKeywordsDashboardViewHtml() {
         <div class="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
           <div class="flex flex-wrap items-center gap-2 flex-1">
             <div class="relative flex-1 min-w-[220px] max-w-sm">
-              <i data-lucide="search" class="w-3.5 h-3.5 kw-m absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+              ${renderIcon('search', 'w-3.5 h-3.5 kw-m absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none')}
               <input type="text" x-model="dashboardSearch" @input="dashboardPage = 1" aria-label="Search keywords or campaigns" placeholder="Search keywords or campaigns..." class="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg kw-inp placeholder:text-slate-400 kw-rf">
-              <button type="button" x-show="dashboardSearch" @click="dashboardSearch = ''; dashboardPage = 1" aria-label="Clear search" class="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-6 h-6 rounded kw-ico kw-rf"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+              <button type="button" x-show="dashboardSearch" @click="dashboardSearch = ''; dashboardPage = 1" aria-label="Clear search" class="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-6 h-6 rounded kw-ico kw-rf">${renderIcon('x', 'w-3 h-3')}</button>
             </div>
             <template x-if="!activeFolderId">
               <select x-model="dashboardFolderFilter" @change="dashboardPage = 1" aria-label="Filter by campaign" class="${FILTER_SEL}">
@@ -224,7 +226,7 @@ export function getKeywordsDashboardViewHtml() {
           <div class="flex items-center gap-2 shrink-0">
             <span class="text-xs kw-n kw-m hidden md:inline" x-text="filteredDashboardKeywords.length + ' / ' + keywords.length"></span>
             <div class="relative" @click.outside="isColumnsOpen = false" @keydown.escape.window="isColumnsOpen = false">
-              <button type="button" @click="isColumnsOpen = !isColumnsOpen" class="${SEC_BTN}"><i data-lucide="columns-3" class="w-3.5 h-3.5 kw-m" aria-hidden="true"></i><span>Columns</span></button>
+              <button type="button" @click="isColumnsOpen = !isColumnsOpen" class="${SEC_BTN}">${renderIcon('columns-3', 'w-3.5 h-3.5 kw-m')}<span>Columns</span></button>
               <div x-show="isColumnsOpen" x-cloak class="absolute right-0 mt-2 w-52 rounded-xl kw-s shadow-lg p-2 space-y-0.5 z-40 text-xs">
                 <div class="px-2 py-1 text-[10px] kw-n uppercase kw-m border-b kw-b flex items-center justify-between"><span>Columns</span><button type="button" @click="resetColumns()" class="kw-i underline cursor-pointer kw-rf">Reset</button></div>
                 <template x-for="col in columnDefinitions" :key="col.key">

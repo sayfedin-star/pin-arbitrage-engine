@@ -5,6 +5,7 @@
 
 import { renderPdIcon } from '../shared/svg-icons.mjs';
 import { renderPaginationBar } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 const NUM_IN = 'pae-input h-7 w-20 px-2 rounded-lg text-[11px] pae-num placeholder-slate-400';
 const LINK_BTN = 'px-2.5 py-1 rounded-lg transition cursor-pointer pd-f';
@@ -36,7 +37,7 @@ export function getPinDetailsRelatedPinsHtml() {
                 </button>
               </template>
               <button type="button" @click="launchRelatedFleet()" :disabled="isLaunchingRelatedFleet" class="pae-btn-pri h-9 px-3 disabled:opacity-50 shrink-0">
-                <i data-lucide="git-branch" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                ${renderIcon('git-branch', 'w-3.5 h-3.5')}
                 <span x-text="isLaunchingRelatedFleet ? 'Dispatching...' : 'Launch Related Fleet'"></span>
               </button>
             </div>
@@ -304,7 +305,7 @@ export function getPinDetailsCampaignModalHtml() {
     <div role="dialog" aria-modal="true" aria-labelledby="pin-campaign-modal-title" @click.away="v4CampaignModalOpen = false" class="pd-card max-w-md w-full p-5 shadow-2xl space-y-4">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2">
-          <i data-lucide="folder-kanban" class="w-4 h-4 pd-m" aria-hidden="true"></i>
+          ${renderIcon('folder-kanban', 'w-4 h-4 pd-m')}
           <h3 id="pin-campaign-modal-title" class="text-sm font-semibold pd-i">Campaign Membership</h3>
         </div>
         <button type="button" @click="v4CampaignModalOpen = false" class="p-1 rounded-lg pd-m cursor-pointer pd-f" aria-label="Close Campaign Modal">${renderPdIcon('x', 'w-4 h-4')}</button>
@@ -339,7 +340,7 @@ export function getPinDetailsCampaignModalHtml() {
       </div>
       <div class="pt-3 border-t pd-div flex items-center justify-between gap-2">
         <div class="text-[11px] pd-m leading-tight">Queue this pin as a related graph crawl seed in the selected campaign.</div>
-        <button type="button" @click="queuePinAsGraphSeed()" :disabled="!v4SelectedFolderId || v4CampaignActionBusy" class="pd-btn pd-btn-m px-3 py-1.5 pd-f shrink-0 disabled:opacity-40"><i data-lucide="git-branch" class="w-3 h-3" aria-hidden="true"></i><span>Queue Graph Seed</span></button>
+        <button type="button" @click="queuePinAsGraphSeed()" :disabled="!v4SelectedFolderId || v4CampaignActionBusy" class="pd-btn pd-btn-m px-3 py-1.5 pd-f shrink-0 disabled:opacity-40">${renderIcon('git-branch', 'w-3 h-3')}<span>Queue Graph Seed</span></button>
       </div>
     </div>
   </div>`;

@@ -173,7 +173,7 @@ export function getDashboardClientWatchlistMembers() {
           detailParams.set('username', clean);
           if (numericId) detailParams.set('id', String(numericId));
           try {
-            const detailRes = await (window.apiFetch || fetch)('/api/creators/detail?' + detailParams.toString());
+            const detailRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/detail?' + detailParams.toString());
             if (detailRes && detailRes.ok) {
               const freshDetail = await detailRes.json().catch(() => null);
               if (freshDetail && (freshDetail.profile || typeof freshDetail.has_full_sweep === 'boolean' || Array.isArray(freshDetail.domains) || Array.isArray(freshDetail.boards))) {
@@ -209,7 +209,7 @@ export function getDashboardClientWatchlistMembers() {
           const existing = this.getCreatorWatchlistItem(clean);
           try {
             if (existing) {
-              const res = await (window.safeApiFetch || window.apiFetch || fetch)(
+              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
                 '/api/watchlist?entity_type=creator&entity_key=' + encodeURIComponent(clean),
                 { method: 'DELETE' }
               );
@@ -230,7 +230,7 @@ export function getDashboardClientWatchlistMembers() {
                 this.showToast(data.error || 'Could not remove from Watchlist.', 'error');
               }
             } else {
-              const res = await (window.safeApiFetch || window.apiFetch || fetch)('/api/watchlist', {
+              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/watchlist', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ entity_type: 'creator', entity_key: clean, sweep_mode: 'metrics_only' })
@@ -320,7 +320,7 @@ export function getDashboardClientWatchlistMembers() {
           const activeHandle = this.activeCreator ? this.cleanHandle(this.activeCreator.username).toLowerCase() : '';
           try {
             if (already) {
-              const res = await (window.safeApiFetch || window.apiFetch || fetch)(
+              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
                 '/api/watchlist?entity_type=domain&entity_key=' + encodeURIComponent(dom),
                 { method: 'DELETE' }
               );
@@ -341,7 +341,7 @@ export function getDashboardClientWatchlistMembers() {
                     const numericId = this.getNumericCreatorId(this.activeCreator);
                     const dp = new URLSearchParams({ username: activeHandle });
                     if (numericId) dp.set('id', String(numericId));
-                    const dRes = await (window.apiFetch || fetch)('/api/creators/detail?' + dp.toString());
+                    const dRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/detail?' + dp.toString());
                     if (dRes && dRes.ok) {
                       const fd = await dRes.json().catch(() => null);
                       if (fd && (fd.profile || Array.isArray(fd.domains))) {
@@ -357,7 +357,7 @@ export function getDashboardClientWatchlistMembers() {
                 this.showToast(data.error || 'Could not remove domain from Watchlist.', 'error');
               }
             } else {
-              const res = await (window.safeApiFetch || window.apiFetch || fetch)('/api/watchlist', {
+              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/watchlist', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ entity_type: 'domain', entity_key: dom })

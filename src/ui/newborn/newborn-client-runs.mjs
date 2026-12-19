@@ -7,7 +7,7 @@
 
 export function getNewbornClientRunsJs() {
   return `
-        async loadOverviewAndRuns() {
+        async loadOverviewAndRuns(_steppedBack = false) {
           try {
             const params = new URLSearchParams();
             if (this.scopedFolderId) params.set('folder_id', this.scopedFolderId);
@@ -22,14 +22,19 @@ export function getNewbornClientRunsJs() {
             ]);
             if (ovRes?.data) this.overview = ovRes.data;
             if (runsRes?.data && Array.isArray(runsRes.data.runs)) {
+              const total = Number(runsRes.data.total ?? runsRes.data.runs.length);
+              const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function'
+                ? this.paeStepBackIfEmptyPage({ itemsLength: runsRes.data.runs.length, total, page, pageSize: size })
+                : null;
+              if (step?.shouldRetry) { this.runsPage = step.nextPage; return await this.loadOverviewAndRuns(true); }
               this.runs = runsRes.data.runs;
-              this.runsTotal = Number(runsRes.data.total ?? this.runs.length);
+              this.runsTotal = total;
               this.runsLoaded = true;
             }
           } catch (_) {}
         },
 
-        async loadRunsPage(resetPage = false) {
+        async loadRunsPage(resetPage = false, _steppedBack = false) {
           if (resetPage === true) this.runsPage = 1;
           try {
             const params = new URLSearchParams();
@@ -43,12 +48,17 @@ export function getNewbornClientRunsJs() {
               signal: this._nextAbortSignal('runs')
             });
             if (data && Array.isArray(data.runs)) {
+              const total = Number(data.total ?? data.runs.length);
+              const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function'
+                ? this.paeStepBackIfEmptyPage({ itemsLength: data.runs.length, total, page, pageSize: size })
+                : null;
+              if (step?.shouldRetry) { this.runsPage = step.nextPage; return await this.loadRunsPage(false, true); }
               this.runs = data.runs;
-              this.runsTotal = Number(data.total ?? this.runs.length);
+              this.runsTotal = total;
               this.runsLoaded = true;
             }
           } catch (err) {
-            if (err && err.name !== 'AbortError') {
+            if (err && err.name !== 'AbortError' && !err.aborted) {
               this.toast('Failed to load past hunts: ' + err.message, 'error');
             }
           }
@@ -114,7 +124,7 @@ export function getNewbornClientRunsJs() {
             const { data } = await this.apiJson('/api/newborn/runs/' + encodeURIComponent(runId));
             this.runDetailsData = data?.run || null;
           } catch (err) {
-            this.toast('Could not load run details: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Could not load run details: ' + err.message, 'error');
           } finally {
             this.isLoadingRunDetails = false;
           }
@@ -177,7 +187,7 @@ export function getNewbornClientRunsJs() {
             await Promise.all([this.loadOverviewAndRuns(), this.loadCandidates(false)]);
             this.toast('Deleted Hunt #' + run.id, 'success');
           } catch (err) {
-            this.toast('Delete failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Delete failed: ' + err.message, 'error');
           } finally {
             this.deletingRunId = null;
           }
@@ -203,7 +213,7 @@ export function getNewbornClientRunsJs() {
             await Promise.all([this.loadOverviewAndRuns(), this.loadCandidates(false)]);
             this.toast('Deleted selected hunts', 'success');
           } catch (err) {
-            this.toast('Bulk delete failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Bulk delete failed: ' + err.message, 'error');
           } finally {
             this.isBulkDeletingRuns = false;
           }
@@ -228,7 +238,7 @@ export function getNewbornClientRunsJs() {
             await this.loadOverviewAndRuns();
             this.toast('Cleared failed and empty hunts', 'success');
           } catch (err) {
-            this.toast('Clear failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Clear failed: ' + err.message, 'error');
           } finally {
             this.isClearingRuns = false;
           }

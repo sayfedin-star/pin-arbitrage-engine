@@ -5,6 +5,8 @@
  * extracted from `src/ui/app-sidebar.mjs` to stay well below the LOC ceiling.
  */
 
+import { renderIcon } from './shared/pae-icon.mjs';
+
 export function renderCommandPaletteModalHtml() {
   const kbdCls = 'pae-surface px-1 py-0.5 rounded';
   return `
@@ -30,10 +32,10 @@ export function renderCommandPaletteModalHtml() {
       <!-- Input Header -->
       <div class="p-3.5 border-b pae-border flex items-center gap-3 bg-slate-50/80 dark:bg-slate-950/60">
         <span x-show="!cmdLoading" class="inline-flex shrink-0">
-          <i data-lucide="search" class="w-4 h-4 pae-muted" aria-hidden="true"></i>
+          ${renderIcon('search', 'w-4 h-4 pae-muted')}
         </span>
         <span x-show="cmdLoading" class="inline-flex shrink-0">
-          <i data-lucide="loader-2" class="w-4 h-4 text-slate-700 dark:text-slate-300 animate-spin" aria-hidden="true"></i>
+          ${renderIcon('loader-2', 'w-4 h-4 text-slate-700 dark:text-slate-300 animate-spin')}
         </span>
         <input
           id="pae-global-cmd-input"
@@ -103,7 +105,7 @@ export function renderCommandPaletteModalHtml() {
                       </template>
                       <template x-if="item.kind === 'folder'">
                         <span class="pae-badge w-6 h-6 p-0 rounded-lg justify-center shrink-0 font-bold">
-                          <i data-lucide="folder" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                          ${renderIcon('folder', 'w-3.5 h-3.5')}
                         </span>
                       </template>
                       <template x-if="item.kind !== 'folder' && !(item.kind === 'creator' && safeAvatarUrl(item.avatarUrl))">

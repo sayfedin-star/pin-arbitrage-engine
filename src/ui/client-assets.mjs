@@ -41,6 +41,7 @@ import { getNewbornClientBasketJs } from './newborn/newborn-client-basket.mjs';
 import { getNewbornClientHuntsJs } from './newborn/newborn-client-hunts.mjs';
 import { getNewbornClientResultsJs } from './newborn/newborn-client-results.mjs';
 import { getNewbornClientFormattersJs } from './newborn/newborn-client-formatters.mjs';
+import { getDiscoverCatalogsClientJs } from './newborn/catalogs-client.mjs';
 import { getDomainsClientStateMembers } from './domains/domains-client-state.mjs';
 import { getDomainsClientLeaderboardMembers } from './domains/domains-client-leaderboard.mjs';
 import { getDomainsClientEnrichmentMembers } from './domains/domains-client-enrichment.mjs';
@@ -209,6 +210,13 @@ ${getNewbornClientFormattersJs()}
 
 function buildDomainsClientAppScript() {
   return `    function domainsApp(initialDomain = '', scopedFolderId = '') {
+      const _pageData = (typeof window !== 'undefined' && window.__PAE_PAGE_DATA__ && typeof window.__PAE_PAGE_DATA__ === 'object') ? window.__PAE_PAGE_DATA__ : {};
+      const _initDomain = String(initialDomain || _pageData.initialDomain || '').trim();
+      const _scopedFolderId = String(
+        (scopedFolderId !== undefined && scopedFolderId !== null && scopedFolderId !== '')
+          ? scopedFolderId
+          : (_pageData.folderId ?? _pageData.scopedFolderId ?? '')
+      ).trim();
       const _vfMixin = window.PAE.createVisualFeedMixin({ toastMethodName: 'showToast' });
       return {
 ${getDomainsClientStateMembers()},
@@ -279,6 +287,7 @@ const ASSET_PROVIDERS = new Map([
   ['dashboard', buildDashboardClientAppScript],
   ['keywords', buildKeywordsClientAppScript],
   ['folders', buildFoldersClientAppScript],
+  ['catalogs', () => getDiscoverCatalogsClientJs()],
   ['newborn', buildNewbornClientAppScript],
   ['domains', buildDomainsClientAppScript],
   ['pin-details', buildPinDetailsClientAppScript],
@@ -351,5 +360,5 @@ export function renderClientJsScriptTag(name) {
   return `  <script src="${asset.url}"></script>`;
 }
 
-// Pre-warm all 10 client JS bundles + Brotli/Gzip buffers once at startup (zero cold-request stall)
+// Pre-warm all 11 client JS bundles + Brotli/Gzip buffers once at startup (zero cold-request stall)
 listClientJsAssets();

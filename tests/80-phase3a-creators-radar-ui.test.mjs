@@ -51,7 +51,7 @@ function makeDashboardRig({ fetchImpl, pathname = '/creators' } = {}) {
 
 describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs & Hygiene', () => {
   it('1. consolidates formatters into pae-formatters.js, purges Pidgets, enforces /creators/@handle & SSR caps', () => {
-    assert.equal(listClientJsAssets().length, 10, 'Client bundles must remain strictly 10');
+    assert.equal(listClientJsAssets().length, 11, 'Client bundles must remain strictly 11');
 
     const dashHtml = getDashboardHtml();
     const dashFolderHtml = getDashboardHtml('42');

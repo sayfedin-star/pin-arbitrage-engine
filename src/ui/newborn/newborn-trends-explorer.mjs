@@ -8,6 +8,7 @@
 
 import { renderStudioTh } from '../shared/ssr-primitives.mjs';
 import { getNewbornTrendsFeedCardHtml } from './newborn-trends-feed-card.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 export function getNewbornTrendsExplorerHtml() {
   return `
@@ -31,7 +32,7 @@ ${getNewbornTrendsFeedCardHtml()}
                       x-text="isLoadingTrends ? 'Loading...' : 'Analyze Trend'"></button>
               <button type="button" @click="refreshTrendsExplorer()" :disabled="isLoadingTrends || !trendsQuery.trim()"
                       class="pae-btn px-3.5 py-2 bg-slate-50 dark:bg-slate-800 disabled:opacity-50 font-semibold">
-                <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isLoadingTrends ? 'animate-spin' : ''" aria-hidden="true"></i>
+                ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="isLoadingTrends ? 'animate-spin' : ''"`)}
                 <span>Live Refresh</span>
               </button>
             </div>

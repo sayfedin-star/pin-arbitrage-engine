@@ -45,7 +45,7 @@ export function getPinDetailsClientRelatedMembers() {
 
         async loadRelatedPinsServerPage(page = 1) {
           if (!this.pinId || !this.dossier?.related_pins) return;
-          const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+          const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
           if (!fetcher) return;
           const seq = ++this._relatedLoadSeq;
           const pageSize = Math.max(10, Math.min(50, Number(this.relatedPageSize) || 10));
@@ -87,7 +87,7 @@ export function getPinDetailsClientRelatedMembers() {
           if (this.relatedHydratingPidgets || !this.pinId) return;
           this.relatedHydratingPidgets = true;
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const visibleIds = this.getPaginatedRelatedNodes().map((n) => this.getRelatedNodeId(n)).filter(Boolean);
             const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/hydrate', {
               method: 'POST',

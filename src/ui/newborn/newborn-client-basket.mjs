@@ -205,7 +205,7 @@ export function getNewbornClientBasketJs() {
             if (folderId > 0 && typeof window !== 'undefined') window.PAE?.emitCampaignCountsUpdated?.({ folder_id: folderId });
             this.toast('Queued intake for ' + keywords.length + ' keyword(s) in Campaign', 'success');
           } catch (err) {
-            this.toast('Campaign save failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Campaign save failed: ' + err.message, 'error');
           } finally {
             this.isSubmittingBasketCampaign = false;
           }

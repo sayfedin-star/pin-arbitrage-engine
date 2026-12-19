@@ -207,7 +207,7 @@ export function getTaxonomyStudioInspectorClientMembers() {
           this.taxStudioLoadPins({ resetPage: true });
         },
 
-        async taxStudioLoadPins({ resetPage = false } = {}) {
+        async taxStudioLoadPins({ resetPage = false, _steppedBack = false } = {}) {
           const basePath = this._taxStudioBasePath();
           const insp = this.taxStudioInspector;
           if (!basePath || !insp?.active) return;
@@ -246,6 +246,9 @@ export function getTaxonomyStudioInspectorClientMembers() {
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success !== false) {
               const rawPins = Array.isArray(data.pins) ? data.pins : [];
+              const total = Number(data.total ?? rawPins.length);
+              const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function' ? this.paeStepBackIfEmptyPage({ itemsLength: rawPins.length, total, page, pageSize: lim }) : null;
+              if (step?.shouldRetry) { this.taxStudioPinsPage = step.nextPage; return await this.taxStudioLoadPins({ resetPage: false, _steppedBack: true }); }
               const seenSig = new Set();
               const dedupedRaw = [];
               for (let i = 0; i < rawPins.length; i++) {
@@ -257,14 +260,13 @@ export function getTaxonomyStudioInspectorClientMembers() {
                 dedupedRaw.push(p);
               }
               const pins = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(dedupedRaw) : dedupedRaw;
-              const total = Number(data.total ?? pins.length);
               store.pins.set(fullUrl, { pins, total });
               this.taxStudioPins = pins;
               this.taxStudioPinsTotal = total;
               this.taxStudioPinsTotalPages = Math.max(1, Math.ceil(total / lim));
             }
           } catch (err) {
-            if (err?.name !== 'AbortError') this.showToast('Failed to load matching pins: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.showToast('Failed to load matching pins: ' + err.message, 'error');
           } finally {
             if (seq === this._taxStudioPinsSeq) { this.taxStudioPinsLoading = false; this.kwTaxPinsLoading = false; }
           }

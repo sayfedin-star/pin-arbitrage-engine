@@ -1,6 +1,8 @@
 /**
  * Single Modular Keyword Intake Modal (src/ui/keywords/keywords-intake-modal.mjs)
  */
+import { renderIcon } from '../shared/pae-icon.mjs';
+
 const CLOSE_BTN = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-ico focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
 
 export function getKeywordsIntakeModalHtml() {
@@ -9,13 +11,13 @@ export function getKeywordsIntakeModalHtml() {
         <div class="relative z-10 w-full max-w-3xl max-h-[90vh] kw-s rounded-2xl shadow-2xl flex flex-col overflow-hidden" role="dialog" aria-modal="true" aria-label="Modular Keyword Intake">
           <div class="px-6 py-4 border-b kw-b flex items-center justify-between gap-3 kw-w shrink-0">
             <div class="flex items-center gap-3 min-w-0">
-              <div class="w-9 h-9 rounded-xl kw-pri flex items-center justify-center shrink-0 pointer-events-none"><i data-lucide="plus-circle" class="w-4 h-4" aria-hidden="true"></i></div>
+              <div class="w-9 h-9 rounded-xl kw-pri flex items-center justify-center shrink-0 pointer-events-none">${renderIcon('plus-circle', 'w-4 h-4')}</div>
               <div class="min-w-0">
                 <h3 class="text-sm font-bold kw-i truncate">Modular Keyword Intake</h3>
                 <p class="text-[11px] kw-m truncate">Expand seeds across 4 sources and dispatch via background fleet.</p>
               </div>
             </div>
-            <button type="button" @click="closeIntakeModal()" :disabled="intakeSubmitting" aria-label="Close Keyword Intake modal" class="${CLOSE_BTN} disabled:opacity-50"><i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i></button>
+            <button type="button" @click="closeIntakeModal()" :disabled="intakeSubmitting" aria-label="Close Keyword Intake modal" class="${CLOSE_BTN} disabled:opacity-50">${renderIcon('x', 'w-4 h-4')}</button>
           </div>
           <div class="p-6 overflow-y-auto space-y-5 text-xs">
             <div class="space-y-3">
@@ -63,7 +65,7 @@ export function getKeywordsIntakeModalHtml() {
                 </div>
                 <div class="flex items-center gap-2">
                   <button type="button" @click="refreshIntakeTrends()" :disabled="intakeExpansionLoading || !getParsedIntakeKeywords().length" class="px-2.5 py-1.5 rounded-lg kw-btn text-[11px] font-medium disabled:opacity-50 kw-rf">Refresh Trends</button>
-                  <button type="button" @click="previewIntakeExpansions()" :disabled="intakeExpansionLoading || !getParsedIntakeKeywords().length" class="px-3 py-1.5 rounded-lg kw-pri text-[11px] font-semibold disabled:opacity-50 inline-flex items-center gap-1.5 kw-rf"><i data-lucide="sparkles" class="w-3 h-3" :class="intakeExpansionLoading ? 'animate-spin' : ''" aria-hidden="true"></i><span x-text="intakeExpansionLoading ? 'Expanding...' : 'Preview 4 Sources'"></span></button>
+                  <button type="button" @click="previewIntakeExpansions()" :disabled="intakeExpansionLoading || !getParsedIntakeKeywords().length" class="px-3 py-1.5 rounded-lg kw-pri text-[11px] font-semibold disabled:opacity-50 inline-flex items-center gap-1.5 kw-rf">${renderIcon('sparkles', 'w-3 h-3', `:class="intakeExpansionLoading ? 'animate-spin' : ''"`)}<span x-text="intakeExpansionLoading ? 'Expanding...' : 'Preview 4 Sources'"></span></button>
                 </div>
               </div>
 
@@ -86,7 +88,7 @@ export function getKeywordsIntakeModalHtml() {
                       </label>
                       <div class="flex items-center gap-1 shrink-0 kw-n text-[9px]">
                         <span class="px-1.5 py-0.25 rounded kw-p" x-text="exp.sourceLabel"></span>
-                        <template x-if="exp.id"><button type="button" @click="routeExpansionIds([exp.id], 'dismissed')" aria-label="Dismiss expansion" class="inline-flex items-center justify-center w-5 h-5 rounded kw-ico kw-rf" title="Dismiss saved expansion"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button></template>
+                        <template x-if="exp.id"><button type="button" @click="routeExpansionIds([exp.id], 'dismissed')" aria-label="Dismiss expansion" class="inline-flex items-center justify-center w-5 h-5 rounded kw-ico kw-rf" title="Dismiss saved expansion">${renderIcon('x', 'w-3 h-3')}</button></template>
                       </div>
                     </div>
                   </template>
@@ -143,7 +145,7 @@ export function getKeywordsIntakeModalHtml() {
             <span class="text-[11px] kw-n kw-m">Execution: Background Fleet</span>
             <div class="flex items-center gap-2">
               <button type="button" @click="closeIntakeModal()" :disabled="intakeSubmitting" class="px-4 py-2 rounded-xl text-xs font-medium kw-btn disabled:opacity-50 kw-rf">Cancel</button>
-              <button type="button" @click="submitKeywordIntake()" :disabled="intakeSubmitting || !getParsedIntakeKeywords().length" class="px-5 py-2 rounded-xl text-xs font-semibold kw-pri disabled:opacity-50 inline-flex items-center gap-1.5 kw-rf"><i data-lucide="send" class="w-3.5 h-3.5" :class="intakeSubmitting ? 'animate-pulse' : ''" aria-hidden="true"></i><span x-text="intakeSubmitting ? 'Submitting Intake...' : ('Launch Intake (' + getParsedIntakeKeywords().length + ')')"></span></button>
+              <button type="button" @click="submitKeywordIntake()" :disabled="intakeSubmitting || !getParsedIntakeKeywords().length" class="px-5 py-2 rounded-xl text-xs font-semibold kw-pri disabled:opacity-50 inline-flex items-center gap-1.5 kw-rf">${renderIcon('send', 'w-3.5 h-3.5', `:class="intakeSubmitting ? 'animate-pulse' : ''"`)}<span x-text="intakeSubmitting ? 'Submitting Intake...' : ('Launch Intake (' + getParsedIntakeKeywords().length + ')')"></span></button>
             </div>
           </div>
         </div>

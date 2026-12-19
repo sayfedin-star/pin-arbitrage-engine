@@ -87,7 +87,7 @@ export function getNewbornClientTrendsJs() {
               this.toast('No trend data returned for "' + term + '".', 'info');
             }
           } catch (err) {
-            if (err && err.name !== 'AbortError') {
+            if (err && err.name !== 'AbortError' && !err.aborted) {
               this.toast('Trends lookup failed: ' + err.message, 'error');
             }
           } finally {
@@ -111,7 +111,7 @@ export function getNewbornClientTrendsJs() {
             this.trendsResult = data && data.success ? data : null;
             this.toast('Refreshed 52-week trends for "' + term + '"', 'success');
           } catch (err) {
-            this.toast('Live trends refresh failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Live trends refresh failed: ' + err.message, 'error');
           } finally {
             this.isLoadingTrends = false;
           }
@@ -224,7 +224,7 @@ export function getNewbornClientTrendsJs() {
             this.trendsPage = 1;
             if (typeof this._autoHydrateVisibleTrendsPage === 'function') this._autoHydrateVisibleTrendsPage();
           } catch (err) {
-            if (err && err.name !== 'AbortError') {
+            if (err && err.name !== 'AbortError' && !err.aborted) {
               this.toast('Trends feed fetch failed: ' + err.message, 'error');
             }
           } finally {
@@ -264,7 +264,7 @@ export function getNewbornClientTrendsJs() {
               this.toast('Loaded ' + this.trendsFeedItems.length + ' Pinterest trends', 'success');
             }
           } catch (err) {
-            this.toast('Trends feed refresh failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Trends feed refresh failed: ' + err.message, 'error');
           } finally {
             this.isRefreshingTrendsFeed = false;
           }

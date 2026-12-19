@@ -26,7 +26,7 @@ export function getNewbornClientResultsJs() {
           return params;
         },
 
-        async loadCandidates(resetPage = false) {
+        async loadCandidates(resetPage = false, _steppedBack = false) {
           if (resetPage === true) this.candidatesOffset = 0;
           this.isLoading = true;
           const signal = this._nextAbortSignal('candidates');
@@ -34,13 +34,18 @@ export function getNewbornClientResultsJs() {
             const params = this._buildCandidatesQuery();
             const { data } = await this.apiJson('/api/newborn/candidates?' + params.toString(), { signal });
             const rawCandidates = Array.isArray(data?.candidates) ? data.candidates : [];
+            const total = Number(data?.total ?? rawCandidates.length);
+            const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function'
+              ? this.paeStepBackIfEmptyPage({ itemsLength: rawCandidates.length, total, pageSize: this.candidatesPageSize, offset: this.candidatesOffset })
+              : null;
+            if (step?.shouldRetry) { this.candidatesOffset = step.nextOffset; return await this.loadCandidates(false, true); }
             this.candidates = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
               ? window.PAE.freezeRows(rawCandidates)
               : rawCandidates;
-            this.candidatesTotal = Number(data?.total ?? this.candidates.length);
+            this.candidatesTotal = total;
             this.candidatesLoaded = true;
           } catch (err) {
-            if (err && err.name !== 'AbortError') {
+            if (err && err.name !== 'AbortError' && !err.aborted) {
               this.toast('Failed to load Golden Pins: ' + err.message, 'error');
             }
           } finally {
@@ -177,7 +182,7 @@ export function getNewbornClientResultsJs() {
             const { data } = await this.apiJson('/api/pins/' + encodeURIComponent(pinId));
             this.dossierData = (data && data.success !== false) ? data : null;
           } catch (err) {
-            this.toast('Failed to load pin preview: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Failed to load pin preview: ' + err.message, 'error');
           } finally {
             this.isLoadingDossier = false;
           }
@@ -197,7 +202,7 @@ export function getNewbornClientResultsJs() {
             if (refreshDossier && ids.length === 1) await this.openDossier(ids[0]);
             this.toast('Pulled creator account telemetry', 'success');
           } catch (err) {
-            this.toast('Account pull failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Account pull failed: ' + err.message, 'error');
           } finally {
             ids.forEach((id) => { delete this.pullingAccountPins[id]; });
             this.isPullingBulkAccounts = false;
@@ -266,7 +271,7 @@ export function getNewbornClientResultsJs() {
             await this.loadCandidates(false);
             this.toast('Enrolled ' + this.promotePinIds.length + ' pin(s) in daily tracking', 'success');
           } catch (err) {
-            this.toast('Promote failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Promote failed: ' + err.message, 'error');
           } finally {
             this.isPromoting = false;
           }
@@ -284,7 +289,7 @@ export function getNewbornClientResultsJs() {
             await this.loadCandidates(false);
             this.toast('Updated ' + ids.length + ' pin(s)', 'success');
           } catch (err) {
-            this.toast('Update failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Update failed: ' + err.message, 'error');
           }
         },
 
@@ -348,7 +353,7 @@ export function getNewbornClientResultsJs() {
             this.quickCampaignModalOpen = false;
             this.toast('Campaign "' + name + '" created', 'success');
           } catch (err) {
-            this.toast('Create campaign failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Create campaign failed: ' + err.message, 'error');
           } finally {
             this.isCreatingQuickCampaign = false;
           }
@@ -372,7 +377,7 @@ export function getNewbornClientResultsJs() {
             await this.loadCandidates(false);
             this.toast('Sent selected pins to Campaign', 'success');
           } catch (err) {
-            this.toast('Failed to send pins: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Failed to send pins: ' + err.message, 'error');
           } finally {
             this.isSendingToCampaign = false;
           }

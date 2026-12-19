@@ -1,10 +1,10 @@
 /**
- * Pin Arbitrage Engine — Row Proxy Freezing, Singleton Delta Icon Observer & Safe Prefetcher
+ * Pin Arbitrage Engine — Row Proxy Freezing, SVG Sprite Icon Helper & Safe Prefetcher
  * (`public/shell/pae-dom-runtime.js`)
  *
  * Standalone browser script concatenated into `/pae-shell.js` by `src/ui/shell-asset.mjs`.
- * Consolidates read-only row freezing (`freezeRows`), the single document-scoped O(delta)
- * Lucide MutationObserver, and the 120ms allowlisted same-origin SSR document prefetcher.
+ * Consolidates read-only row freezing (`freezeRows`), static SVG sprite href resolution
+ * (`paeIconHref`), and the 120ms allowlisted same-origin SSR document prefetcher.
  */
 (function initPaeDomRuntime(globalScope) {
   'use strict';
@@ -32,137 +32,19 @@
     try { return Object.freeze(out); } catch (_) { return out; }
   }
 
-  // --- 2. Single O(delta) Lucide MutationObserver ---
-  var isHydrating = false, scheduledHydration = false, observerAttached = false, needsFullIconScan = false;
-  var pendingIconNodes = [];
-  var MAX_SCOPED_ICONS = 128;
-  var SKIP_SUBTREE_TAGS = {
-    svg: 1, path: 1, circle: 1, line: 1, rect: 1, polyline: 1, polygon: 1,
-    g: 1, defs: 1, br: 1, hr: 1, img: 1, input: 1, option: 1, style: 1
-  };
-
-  function isUnhydratedIconEl(el) {
-    if (!el) return false;
-    if (!(el.nodeType === 1 || (el.nodeType === undefined && typeof el.tagName === 'string'))) return false;
-    if (String(el.tagName || '').toLowerCase() === 'svg') return false;
-    if (typeof el.hasAttribute === 'function') return el.hasAttribute('data-lucide') && (typeof el.getAttribute !== 'function' || Boolean(el.getAttribute('data-lucide')));
-    return typeof el.getAttribute === 'function' ? Boolean(el.getAttribute('data-lucide')) : false;
+  // --- 2. Static SVG Sprite Icon Helper (replaces runtime DOM MutationObserver) ---
+  function paeIconHref(name) {
+    var safeName = String(name || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '') || 'circle';
+    var base = String((win && win.__PAE_ICONS_URL__) || '/vendor/pae-icons.svg');
+    return base + '#icon-' + safeName;
   }
 
-  function enqueueIconNode(el) {
-    if (needsFullIconScan || !el) return;
-    if (pendingIconNodes.length >= MAX_SCOPED_ICONS) { needsFullIconScan = true; pendingIconNodes.length = 0; return; }
-    pendingIconNodes.push(el);
-  }
-
-  function hydratePendingLucideIcons(forceFullScan) {
-    scheduledHydration = false;
-    var doFull = Boolean(forceFullScan) || needsFullIconScan;
-    var queued = pendingIconNodes.length ? pendingIconNodes.slice() : [];
-    pendingIconNodes.length = 0;
-    needsFullIconScan = false;
-    if (isHydrating || !win.lucide || typeof win.lucide.createIcons !== 'function') return 0;
-    var doc = getDoc();
-    if (!doc || typeof doc.querySelectorAll !== 'function') {
-      isHydrating = true;
-      try { win.lucide.createIcons(); } finally { isHydrating = false; }
-      return 1;
-    }
-    var pending = doFull ? doc.querySelectorAll('[data-lucide]:not(svg)') : queued;
-    if (!pending || pending.length === 0) return 0;
-    var marked = [], seen = typeof Set === 'function' ? new Set() : null;
-    isHydrating = true;
-    try {
-      for (var i = 0; i < pending.length; i++) {
-        var el = pending[i];
-        if (!el || el.isConnected === false || !isUnhydratedIconEl(el) || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') continue;
-        if (seen) { if (seen.has(el)) continue; seen.add(el); }
-        var iconName = el.getAttribute('data-lucide');
-        if (!iconName) continue;
-        el.setAttribute('data-pae-lucide', iconName);
-        marked.push(el);
-      }
-      if (marked.length === 0) return 0;
-      if (win.lucide.icons) win.lucide.createIcons({ nameAttr: 'data-pae-lucide', icons: win.lucide.icons });
-      else win.lucide.createIcons();
-      for (var k = 0; k < marked.length; k++) if (marked[k] && typeof marked[k].removeAttribute === 'function') marked[k].removeAttribute('data-pae-lucide');
-      if (doFull) {
-        var leftovers = doc.querySelectorAll('[data-pae-lucide]');
-        for (var j = 0; leftovers && j < leftovers.length; j++) if (leftovers[j] && typeof leftovers[j].removeAttribute === 'function') leftovers[j].removeAttribute('data-pae-lucide');
-      }
-      return marked.length;
-    } finally { isHydrating = false; }
-  }
-
-  function scheduleLucideHydration(fullScan) {
-    if (fullScan) needsFullIconScan = true;
-    if (scheduledHydration) return;
-    scheduledHydration = true;
-    var run = function() { hydratePendingLucideIcons(false); };
-    if (typeof win.requestAnimationFrame === 'function') win.requestAnimationFrame(run);
-    else if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-    else if (typeof queueMicrotask === 'function') queueMicrotask(run);
-    else Promise.resolve().then(run);
-  }
-
-  function refreshIcons(immediate) { if (immediate === true) return hydratePendingLucideIcons(true); scheduleLucideHydration(true); return 0; }
-  function refreshLucideIcons(immediate) { return refreshIcons(immediate); }
-
-  function hasPendingIconMutation(mutations) {
-    if (!Array.isArray(mutations) || mutations.length === 0) return false;
-    var found = false;
-    for (var i = 0; i < mutations.length; i++) {
-      var m = mutations[i];
-      if (!m || m.type === 'characterData') continue;
-      if (m.type === 'attributes') {
-        if ((!m.attributeName || m.attributeName === 'data-lucide') && isUnhydratedIconEl(m.target)) { enqueueIconNode(m.target); found = true; }
-        continue;
-      }
-      var added = m.addedNodes;
-      for (var j = 0; added && j < added.length; j++) {
-        var node = added[j];
-        if (!node || (node.nodeType !== undefined && node.nodeType !== 1)) continue;
-        var tag = String(node.tagName || '').toLowerCase();
-        if (!tag || SKIP_SUBTREE_TAGS[tag] || tag === 'scr' + 'ipt') continue;
-        if (isUnhydratedIconEl(node)) { enqueueIconNode(node); found = true; continue; }
-        if (typeof node.childElementCount === 'number' && node.childElementCount === 0) continue;
-        if (typeof node.querySelectorAll === 'function') {
-          var hits = node.querySelectorAll('[data-lucide]:not(svg)');
-          for (var h = 0; hits && h < hits.length; h++) { enqueueIconNode(hits[h]); found = true; }
-        } else if (typeof node.querySelector === 'function') {
-          var hit = node.querySelector('[data-lucide]:not(svg)');
-          if (hit) { enqueueIconNode(hit); found = true; }
-        }
-      }
-    }
-    return found;
-  }
-
-  function installLucideMutationObserver() {
-    var doc = getDoc();
-    if (observerAttached || (doc && doc.__paeLucideObserverInstalled)) return;
-    var ObserverCtor = typeof MutationObserver === 'function' ? MutationObserver : (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
-    if (!ObserverCtor || !doc || typeof doc.querySelectorAll !== 'function') return;
-    function attachToBody() {
-      if (observerAttached || doc.__paeLucideObserverInstalled || !doc.body) return;
-      observerAttached = true;
-      doc.__paeLucideObserverInstalled = true;
-      var observer = new ObserverCtor(function(mutations) { if (!isHydrating && hasPendingIconMutation(mutations)) scheduleLucideHydration(false); });
-      observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-lucide'] });
-      scheduleLucideHydration(true);
-    }
-    if (doc.body) attachToBody();
-    else if (typeof doc.addEventListener === 'function') doc.addEventListener('DOMContentLoaded', attachToBody, { once: true });
-    if (typeof doc.addEventListener === 'function') doc.addEventListener('alpine:initialized', function() { scheduleLucideHydration(true); }, { once: true });
-    if (typeof win.addEventListener === 'function') win.addEventListener('load', function() { scheduleLucideHydration(true); }, { once: true });
-  }
-
-  function scheduleIconRefresh(ctx) {
-    if (observerAttached && !needsFullIconScan && pendingIconNodes.length === 0) return;
-    var trigger = function() { scheduleLucideHydration(!observerAttached); };
-    if (ctx && typeof ctx.$nextTick === 'function') ctx.$nextTick(trigger);
-    else trigger();
-  }
+  function refreshIcons() { return 0; }
+  function refreshLucideIcons() { return 0; }
+  function scheduleIconRefresh() {}
 
   // --- 3. Safe 120ms Hover/Focus Canonical SSR Document Prefetcher ---
   var PREFETCH_INTENT_MS = 120;
@@ -378,6 +260,8 @@
   var domRuntimeExports = {
     freezeShallow: freezeShallow,
     freezeRows: freezeRows,
+    paeIconHref: paeIconHref,
+    iconHref: paeIconHref,
     refreshIcons: refreshIcons,
     refreshLucideIcons: refreshLucideIcons,
     scheduleIconRefresh: scheduleIconRefresh,
@@ -386,7 +270,7 @@
   };
 
   win.PAE = Object.assign({}, win.PAE || {}, domRuntimeExports);
+  win.paeIconHref = paeIconHref;
 
-  installLucideMutationObserver();
   installDocumentPrefetcher();
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));

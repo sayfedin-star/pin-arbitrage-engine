@@ -153,9 +153,9 @@ export function inspectBundleAstHygiene(code, label) {
 }
 
 export function runPhase4CBundleAndSsrHygieneAudits() {
-  // 1. Exact 10 client JS asset bundles registered
+  // 1. Exact 11 client JS asset bundles registered
   const assets = listClientJsAssets();
-  assert.equal(assets.length, 10, 'Expected strictly 10 built client JS assets');
+  assert.equal(assets.length, 11, 'Expected strictly 11 built client JS assets');
 
   // 2. Self-verify negative AST & x-show/:style collision probes (zero disk reads)
   const dupProbe = inspectBundleAstHygiene('function f(){ return { a: 1, b: 2, a: 3 }; }', 'dup-probe');
@@ -181,7 +181,7 @@ export function runPhase4CBundleAndSsrHygieneAudits() {
     'Separate <template x-if> + string :style child must pass'
   );
 
-  // 3. Audit all 10 client bundles + PAE_SHELL_TEXT
+  // 3. Audit all 11 client bundles + PAE_SHELL_TEXT
   const bundles = [['pae-shell', PAE_SHELL_TEXT], ...assets.map((a) => [a.name, a.code])];
   for (const [label, code] of bundles) {
     assert.equal(typeof code, 'string', `[${label}] bundle must be a string`);

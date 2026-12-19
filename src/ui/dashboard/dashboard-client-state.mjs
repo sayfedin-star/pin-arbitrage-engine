@@ -262,6 +262,14 @@ export function getDashboardClientStateMembers() {
 
         getDomainActionHref(domOrObj, hasDossier) {
           const dom = typeof domOrObj === 'object' && domOrObj ? String(domOrObj.clean_domain || domOrObj.domain || '') : String(domOrObj || '');
+          const linkless = (typeof domOrObj === 'object' && domOrObj && domOrObj.is_linkless === true) || this.isOrganicDomain(dom);
+          if (linkless) {
+            if (hasDossier === false) return '#';
+            if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
+              return window.PAE.nav.domainHref('', { folderId: this.scopedFolderId || this.folderFilter || null, campaignScoped: Boolean(this.scopedFolderId) });
+            }
+            return this.scopedFolderId ? ('/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/domains?domain_type=linkless') : '/domains?domain_type=linkless';
+          }
           if (hasDossier === false) {
             return dom ? this.safeUrl('https://' + dom.replace(/^https?:\\/\\//i, '')) : '#';
           }

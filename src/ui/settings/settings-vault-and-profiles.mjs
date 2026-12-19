@@ -7,13 +7,15 @@
  * - Workspace Switcher & CRUD (/api/workspaces)
  */
 
+import { renderIcon } from '../shared/pae-icon.mjs';
+
 const CHIP_BASE = 'pae-btn px-2 py-1.5 rounded-lg text-[11px] pae-num font-semibold';
 const CHIP_ON = 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900';
 
 function renderCardHeader(id, icon, title, subtitle, rightHtml) {
   return `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pae-border pb-3">
     <div class="flex items-center gap-2.5">
-      <div class="pae-badge w-8 h-8 p-0 rounded-xl justify-center shrink-0"><i data-lucide="${icon}" class="w-4 h-4" aria-hidden="true"></i></div>
+      <div class="pae-badge w-8 h-8 p-0 rounded-xl justify-center shrink-0">${renderIcon(icon, 'w-4 h-4')}</div>
       <div>
         <h2 id="${id}" class="text-sm font-semibold pae-text">${title}</h2>
         <p class="text-xs pae-muted">${subtitle}</p>

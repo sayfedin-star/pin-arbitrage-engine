@@ -21,7 +21,7 @@ export function getDashboardClientCreatorsMembers() {
             const endpoint = '/api/creators?limit=' + requestedLimit + (bypassCache ? ('&_t=' + Date.now() + '&refresh=true') : '');
             const fetchOpts = bypassCache ? { cache: 'no-store' } : {};
             if (req.signal) fetchOpts.signal = req.signal;
-            const res = await (window.apiFetch || fetch)(endpoint, fetchOpts);
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(endpoint, fetchOpts);
             if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
@@ -58,7 +58,7 @@ export function getDashboardClientCreatorsMembers() {
               applyFolders(data.folders);
               if (!data.partial) return;
             }
-            const res = await (window.safeApiFetch || fetch)('/api/folders?lite=true');
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders?lite=true');
             if (!res.ok) return;
             data = await res.json();
             applyFolders(data.folders || []);
@@ -83,7 +83,7 @@ export function getDashboardClientCreatorsMembers() {
               if (effRole && effRole !== 'all') qs.set('role', effRole);
               if (opts && opts.page) qs.set('page', String(opts.page));
               if (opts && opts.limit) qs.set('limit', String(opts.limit));
-              const res = await (window.safeApiFetch || fetch)(
+              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
                 '/api/folders/' + encodeURIComponent(fid) + '/creators?' + qs.toString(),
                 req.signal ? { signal: req.signal } : {}
               );
@@ -145,7 +145,7 @@ export function getDashboardClientCreatorsMembers() {
           try {
             const q = this.cleanHandle(query);
             const endpoint = '/api/creators?limit=100' + (q ? ('&search=' + encodeURIComponent(q)) : '');
-            const res = await (window.safeApiFetch || fetch)(endpoint);
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(endpoint);
             if (res.ok) {
               const data = await res.json().catch(() => ({}));
               this.assignCatalogCreators = Array.isArray(data.competitors) ? data.competitors : [];
@@ -186,7 +186,7 @@ export function getDashboardClientCreatorsMembers() {
             ? ('/api/folders/' + encodeURIComponent(fid) + '/creators/' + encodeURIComponent(isNumeric ? cid : cleanUser))
             : ('/api/folders/' + encodeURIComponent(fid) + '/creators');
           try {
-            const res = await (window.safeApiFetch || fetch)(url, isAlreadyIn ? { method: 'DELETE' } : {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, isAlreadyIn ? { method: 'DELETE' } : {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(isNumeric ? { competitor_id: cid } : { username: cleanUser })
@@ -244,8 +244,8 @@ export function getDashboardClientCreatorsMembers() {
             this.competitors = this.freezeRows(this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key));
             try {
               const res = (isLinked && numericId)
-                ? await (window.apiFetch || fetch)('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators/' + encodeURIComponent(numericId), { method: 'DELETE' })
-                : await (window.apiFetch || fetch)('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators', {
+                ? await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators/' + encodeURIComponent(numericId), { method: 'DELETE' })
+                : await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({

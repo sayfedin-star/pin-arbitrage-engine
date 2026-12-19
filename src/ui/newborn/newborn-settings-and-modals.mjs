@@ -10,6 +10,7 @@
  */
 
 import { renderCreatorVisualFeedModal } from '../shared/creator-visual-feed-modal.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 function renderRibbonMetricCell(label, valueExpr, extraClass = 'pae-text', dynamicClass = '') {
   return `<div class="p-2.5">
@@ -33,12 +34,12 @@ export function getNewbornSettingsAndModalsHtml() {
             <div class="flex items-center gap-2 shrink-0">
               <template x-if="dossierData?.pin_id">
                 <a :href="buildPinDetailsHref(dossierData.pin_id)" class="pae-btn-pri gap-1 px-2.5 py-1 rounded-lg text-[11px]">
-                  <i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i>
+                  ${renderIcon('external-link', 'w-3 h-3')}
                   <span>Full Dossier</span>
                 </a>
               </template>
               <button type="button" @click="dossierOpen = false" aria-label="Close pin preview" class="pae-icon-btn border-0 bg-transparent p-1.5 rounded-lg">
-                <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+                ${renderIcon('x', 'w-4 h-4')}
               </button>
             </div>
           </div>
@@ -74,7 +75,7 @@ export function getNewbornSettingsAndModalsHtml() {
                 </div>
                 <div class="flex flex-wrap items-center gap-2 pt-2">
                   <a :href="buildPinDetailsHref(dossierData.pin_id)" class="pae-btn-pri px-3.5 py-2">
-                    <i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                    ${renderIcon('external-link', 'w-3.5 h-3.5')}
                     <span>Full Dossier</span>
                   </a>
                   <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(dossierData.pin_id) + '/'" target="_blank" rel="noopener noreferrer" class="pae-btn px-3.5 py-2 bg-transparent font-semibold">View on Pinterest</a>
@@ -97,7 +98,7 @@ export function getNewbornSettingsAndModalsHtml() {
             <h2 id="run-details-modal-title" class="text-sm font-semibold pae-text font-mono"
                 x-text="runDetailsData ? ('Hunt #' + runDetailsData.id + ' Details') : 'Hunt Details'"></h2>
             <button type="button" @click="runDetailsModalOpen = false" aria-label="Close run details" class="p-1 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">
-              <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+              ${renderIcon('x', 'w-4 h-4')}
             </button>
           </div>
           <template x-if="isLoadingRunDetails"><div class="py-8 text-center text-xs pae-muted">Loading hunt telemetry...</div></template>
@@ -136,7 +137,7 @@ export function getNewbornSettingsAndModalsHtml() {
               Track Daily <span class="pae-num pae-muted" x-text="'(' + promotePinIds.length + ')'"></span>
             </h2>
             <button type="button" @click="promoteModalOpen = false" aria-label="Close Track Daily dialog" class="p-1 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">
-              <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+              ${renderIcon('x', 'w-4 h-4')}
             </button>
           </div>
           <div class="space-y-3 text-xs">
@@ -197,7 +198,7 @@ export function getNewbornSettingsAndModalsHtml() {
               </p>
             </div>
             <button type="button" @click="basketCampaignModalOpen = false" aria-label="Close campaign modal" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">
-              <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+              ${renderIcon('x', 'w-4 h-4')}
             </button>
           </div>
           <div class="space-y-3 text-xs">
@@ -262,7 +263,7 @@ export function getNewbornSettingsAndModalsHtml() {
           <div class="flex items-center justify-between gap-2">
             <h2 id="quick-campaign-modal-title" class="text-sm font-semibold pae-text">Create New Campaign</h2>
             <button type="button" @click="closeQuickCampaignModal()" aria-label="Close new campaign dialog" class="p-1 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">
-              <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+              ${renderIcon('x', 'w-4 h-4')}
             </button>
           </div>
           <label class="block space-y-1 text-xs">

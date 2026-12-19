@@ -3,6 +3,8 @@
  * (`src/ui/domains/domains-leaderboard-row.mjs`)
  */
 
+import { renderIcon } from '../shared/pae-icon.mjs';
+
 export function getDomainsLeaderboardRowHtml() {
   return `            <!-- Data Rows (5 Columns) -->
             <template x-for="(d, idx) in visibleDomains()" :key="d.domain">
@@ -11,26 +13,26 @@ export function getDomainsLeaderboardRowHtml() {
                 <td class="py-3 px-4 align-top">
                   <div class="flex items-start gap-2.5">
                     <span class="text-slate-400 dark:text-slate-500 pae-num text-[11px] w-6 shrink-0 pt-0.5" x-text="((currentPage - 1) * limit) + idx + 1"></span>
-                    <template x-if="isOrganicDomain(d.domain)">
-                      <span class="w-5 h-5 rounded-md shrink-0 bg-slate-100 dark:bg-slate-800 border pae-border text-slate-600 dark:text-slate-300 flex items-center justify-center mt-0.5" title="Linkless Organic Uploads">
-                        <i data-lucide="layers" class="w-3 h-3" aria-hidden="true"></i>
+                    <template x-if="isOrganicDomain(d.domain) || d.is_linkless">
+                      <span class="w-5 h-5 rounded-md shrink-0 bg-slate-100 dark:bg-slate-800 border pae-border text-slate-600 dark:text-slate-300 flex items-center justify-center mt-0.5" title="Uploaded by user (Linkless)">
+                        ${renderIcon('layers', 'w-3 h-3')}
                       </span>
                     </template>
-                    <template x-if="!isOrganicDomain(d.domain)">
+                    <template x-if="!isOrganicDomain(d.domain) && !d.is_linkless">
                       <img :src="'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(d.domain) + '&sz=32'" alt="" class="w-4 h-4 rounded shrink-0 bg-slate-200 dark:bg-slate-700 mt-0.5" loading="lazy" onerror="this.onerror=null; this.style.display='none'">
                     </template>
                     <div class="flex flex-col min-w-0">
                       <div class="flex items-center gap-1.5 flex-wrap">
-                        <a :href="getDomainDossierHref(d.domain)" @click.stop="onOpenDossierLinkClick($event, d.domain)" class="font-bold pae-num pae-text truncate max-w-[260px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" x-text="d.domain"></a>
-                        <template x-if="!isOrganicDomain(d.domain)">
+                        <a :href="getDomainDossierHref(d.is_linkless ? '' : d.domain)" @click.stop="onOpenDossierLinkClick($event, d.domain)" class="font-bold pae-num pae-text truncate max-w-[260px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" x-text="(isOrganicDomain(d.domain) || d.is_linkless) ? 'Uploaded by user' : d.domain"></a>
+                        <template x-if="!isOrganicDomain(d.domain) && !d.is_linkless">
                           <a :href="safeUrl('https://' + d.domain)" target="_blank" rel="noopener noreferrer" @click.stop aria-label="Visit website in new tab" class="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 inline-flex shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" title="Visit website in new tab">
-                            <i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                            ${renderIcon('arrow-up-right', 'w-3.5 h-3.5')}
                           </a>
                         </template>
                       </div>
                       <div class="flex items-center gap-1.5 flex-wrap text-[10px] pae-muted pae-num mt-0.5">
-                        <template x-if="isOrganicDomain(d.domain)"><span class="font-semibold text-slate-600 dark:text-slate-300">Organic / Linkless</span></template>
-                        <template x-if="!isOrganicDomain(d.domain)">
+                        <template x-if="isOrganicDomain(d.domain) || d.is_linkless"><span class="font-semibold text-slate-600 dark:text-slate-300">Organic / Linkless</span></template>
+                        <template x-if="!isOrganicDomain(d.domain) && !d.is_linkless">
                           <div class="flex items-center gap-1.5 flex-wrap">
                             <template x-if="d.age_years !== null && d.age_years !== undefined">
                               <span class="pae-badge py-0.2 text-[10px]" :title="d.domain_created_at ? 'Registered: ' + d.domain_created_at.slice(0, 10) : 'Domain Age'"><span x-text="formatDomainAge(d.age_days)"></span></span>
@@ -38,7 +40,7 @@ export function getDomainsLeaderboardRowHtml() {
                             <template x-if="(d.age_years === null || d.age_years === undefined) && d.age_status === 'failed'">
                               <span class="inline-flex items-center gap-1 pae-muted font-medium" title="Registry privacy shielded">
                                 <span>Shielded</span>
-                                <button type="button" @click.stop="enrichAge(d.domain, true)" aria-label="Re-check WHOIS age" :disabled="enrichingDomains[d.domain]" class="hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" title="Re-check WHOIS"><i data-lucide="refresh-cw" class="w-2.5 h-2.5" :class="{ 'animate-spin': enrichingDomains[d.domain] }" aria-hidden="true"></i></button>
+                                <button type="button" @click.stop="enrichAge(d.domain, true)" aria-label="Re-check WHOIS age" :disabled="enrichingDomains[d.domain]" class="hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" title="Re-check WHOIS">${renderIcon('refresh-cw', 'w-2.5 h-2.5', `:class="{ 'animate-spin': enrichingDomains[d.domain] }"`)}</button>
                               </span>
                             </template>
                             <template x-if="(d.age_years === null || d.age_years === undefined) && d.age_status !== 'failed'">
@@ -55,10 +57,10 @@ export function getDomainsLeaderboardRowHtml() {
 
                 <!-- 2. Ad Network -->
                 <td class="py-3 px-4 align-top">
-                  <template x-if="isOrganicDomain(d.domain)">
+                  <template x-if="isOrganicDomain(d.domain) || d.is_linkless">
                     <span class="pae-badge pae-num px-2 text-[11px]"><span>Organic / Linkless</span></span>
                   </template>
-                  <template x-if="!isOrganicDomain(d.domain)">
+                  <template x-if="!isOrganicDomain(d.domain) && !d.is_linkless">
                     <div class="flex flex-col gap-1">
                       <template x-if="d.ad_network && d.ad_network !== 'unchecked'">
                         <div class="flex items-center gap-1.5 flex-wrap">
@@ -66,11 +68,11 @@ export function getDomainsLeaderboardRowHtml() {
                           <template x-if="hasValidAdNetworkSwitch(d)">
                             <span class="pae-badge text-[9px] pae-num shrink-0" :title="'Switched from ' + d.previous_ad_network + (d.ad_switched_at ? ' on ' + d.ad_switched_at.slice(0, 10) : '')" x-text="'Ex-' + capitalize(d.previous_ad_network)"></span>
                           </template>
-                          <button type="button" @click.stop="enrichAd(d.domain, true)" aria-label="Re-scan ads.txt" :disabled="enrichingAds[d.domain]" class="p-0.5 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Re-scan ads.txt"><i data-lucide="refresh-cw" class="w-3 h-3" :class="{ 'animate-spin': enrichingAds[d.domain] }" aria-hidden="true"></i></button>
+                          <button type="button" @click.stop="enrichAd(d.domain, true)" aria-label="Re-scan ads.txt" :disabled="enrichingAds[d.domain]" class="p-0.5 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Re-scan ads.txt">${renderIcon('refresh-cw', 'w-3 h-3', `:class="{ 'animate-spin': enrichingAds[d.domain] }"`)}</button>
                         </div>
                       </template>
                       <template x-if="!d.ad_network || d.ad_network === 'unchecked'">
-                        <button type="button" @click.stop="enrichAd(d.domain)" :disabled="enrichingAds[d.domain]" class="pae-btn px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 text-[10px] pae-num gap-1 disabled:opacity-60 w-fit"><i data-lucide="dollar-sign" class="w-3 h-3" :class="{ 'animate-spin': enrichingAds[d.domain] }" aria-hidden="true"></i><span x-text="enrichingAds[d.domain] ? 'Checking...' : 'Check Ads'">Check Ads</span></button>
+                        <button type="button" @click.stop="enrichAd(d.domain)" :disabled="enrichingAds[d.domain]" class="pae-btn px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 text-[10px] pae-num gap-1 disabled:opacity-60 w-fit">${renderIcon('dollar-sign', 'w-3 h-3', `:class="{ 'animate-spin': enrichingAds[d.domain] }"`)}<span x-text="enrichingAds[d.domain] ? 'Checking...' : 'Check Ads'">Check Ads</span></button>
                       </template>
                     </div>
                   </template>
@@ -81,7 +83,7 @@ export function getDomainsLeaderboardRowHtml() {
                   <div class="flex flex-col gap-0.5">
                     <div class="flex items-center gap-1.5 flex-wrap"><span class="font-bold pae-text" x-text="formatNumber(d.total_pins)"></span><span class="pae-muted text-[10px]">pins</span></div>
                     <span class="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.2 rounded w-fit border" :title="d.pins_per_url == null ? 'Uploaded by user — no organic linked URLs' : (d.pins_per_url + ' pins per unique URL')" :aria-label="d.pins_per_url == null ? 'Uploaded by user — no organic linked URLs' : (d.pins_per_url + ' pins per URL')" :class="(d.pins_per_url != null && d.pins_per_url >= 3.0) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'">
-                      <i data-lucide="repeat" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="formatPinsPerUrl(d.pins_per_url, 'x / URL')"></span>
+                      ${renderIcon('repeat', 'w-3 h-3 shrink-0')}<span x-text="formatPinsPerUrl(d.pins_per_url, 'x / URL')"></span>
                     </span>
                   </div>
                 </td>
@@ -92,9 +94,9 @@ export function getDomainsLeaderboardRowHtml() {
                     <div class="flex flex-col gap-1 pae-num">
                       <div class="flex items-center gap-2 text-[11px] flex-wrap">
                         <span class="text-slate-700 dark:text-slate-300 font-semibold" title="Deduplicated Dual-SERP Active Pins (Auth + Guest)" x-text="formatNumber(d.active_serp_pins || 0) + ' active'"></span>
-                        <span class="inline-flex items-center gap-0.5 pae-text font-bold" title="Top 3 Pins"><i data-lucide="award" class="w-3 h-3 shrink-0 pae-muted" aria-hidden="true"></i><span x-text="d.top3_pins"></span></span>
-                        <span class="inline-flex items-center gap-0.5 text-slate-700 dark:text-slate-300 font-semibold" title="Top 10 Pins"><i data-lucide="target" class="w-3 h-3 shrink-0 text-slate-400" aria-hidden="true"></i><span x-text="d.top10_pins"></span></span>
-                        <template x-if="d.displaced_pins > 0"><span class="inline-flex items-center gap-0.5 pae-muted font-semibold" :title="'Displaced Vault: ' + d.decay_rate_pct + '%'"><i data-lucide="trending-down" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="d.displaced_pins"></span></span></template>
+                        <span class="inline-flex items-center gap-0.5 pae-text font-bold" title="Top 3 Pins">${renderIcon('award', 'w-3 h-3 shrink-0 pae-muted')}<span x-text="d.top3_pins"></span></span>
+                        <span class="inline-flex items-center gap-0.5 text-slate-700 dark:text-slate-300 font-semibold" title="Top 10 Pins">${renderIcon('target', 'w-3 h-3 shrink-0 text-slate-400')}<span x-text="d.top10_pins"></span></span>
+                        <template x-if="d.displaced_pins > 0"><span class="inline-flex items-center gap-0.5 pae-muted font-semibold" :title="'Displaced Vault: ' + d.decay_rate_pct + '%'">${renderIcon('trending-down', 'w-3 h-3 shrink-0')}<span x-text="d.displaced_pins"></span></span></template>
                       </div>
                       <div class="text-[10px] pae-muted flex items-center gap-2">
                         <span x-text="'Avg #' + (d.avg_rank || '—')"></span><span class="text-slate-300 dark:text-slate-700" aria-hidden="true">|</span>
@@ -104,7 +106,7 @@ export function getDomainsLeaderboardRowHtml() {
                   </template>
                   <template x-if="!d.active_serp_pins && !d.displaced_pins">
                     <div class="flex flex-col gap-0.5 pae-num">
-                      <span class="pae-badge px-2 text-[10px] w-fit"><i data-lucide="compass" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span x-text="(d.total_pins || 0) > 0 ? 'Unranked Discovery' : 'Watchlisted'"></span></span>
+                      <span class="pae-badge px-2 text-[10px] w-fit">${renderIcon('compass', 'w-3 h-3 shrink-0')}<span x-text="(d.total_pins || 0) > 0 ? 'Unranked Discovery' : 'Watchlisted'"></span></span>
                       <span class="text-[9px] text-slate-400">No tracked SERP rank yet</span>
                     </div>
                   </template>

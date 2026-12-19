@@ -13,7 +13,7 @@ export function getDomainsClientDossierPinningMembers() {
           if (!sampleUrls.length) return;
           (async () => {
             try {
-              const batchRes = await (window.safeApiFetch || fetch)('/api/urls/batch-global-saves', {
+              const batchRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/urls/batch-global-saves', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -52,7 +52,7 @@ export function getDomainsClientDossierPinningMembers() {
                 changed = true;
                 return { ...art, url_global_saves: matchedSaves };
               });
-              if (changed) this.dossierData.money_urls = this.freezeRows(nextUrls);
+              if (changed) this.dossierData = { ...this.dossierData, money_urls: this.freezeRows(nextUrls) };
             } catch (_) {}
           })();
         },
@@ -108,7 +108,7 @@ export function getDomainsClientDossierPinningMembers() {
           if (this.pinDomainSubmitting) return false;
           this.pinDomainSubmitting = true;
           try {
-            const fetchFn = window.safeApiFetch || fetch;
+            const fetchFn = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetchFn('/api/folders/' + encodeURIComponent(String(fid)) + '/domains', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },

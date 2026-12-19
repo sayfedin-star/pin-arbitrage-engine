@@ -9,6 +9,7 @@
 
 import { renderPdIcon } from '../shared/svg-icons.mjs';
 import { renderCreatorActionBar, renderCreatorAttributionCard } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 const REACTION_CELLS = [
   ['heart', 'love', 'Love'],
@@ -21,7 +22,7 @@ const REACTION_CELLS = [
 function renderIntelligenceSeoAndReactionsRow() {
   const reactionCellsHtml = REACTION_CELLS.map(([icon, key, label]) => `
                     <div class="py-2.5 px-1.5">
-                      <i data-lucide="${icon}" class="w-3.5 h-3.5 mx-auto pd-m" aria-hidden="true"></i>
+                      ${renderIcon(icon, 'w-3.5 h-3.5 mx-auto pd-m')}
                       <div class="font-mono tabular-nums font-bold pd-i text-xs mt-1" x-text="getReactionCount('${key}')"></div>
                       <div class="text-[9.5px] uppercase tracking-wider pd-m">${label}</div>
                     </div>`).join('');
@@ -281,7 +282,7 @@ export function getPinDetailsIntelligenceHtml() {
                 <div class="h-full flex flex-col justify-between gap-4">
                   <div class="flex items-center justify-between gap-2"><span class="pd-lbl">Domain Intelligence</span><span class="pd-pill font-mono uppercase">Linkless</span></div>
                   <div class="pd-well p-4 space-y-1.5">
-                    <div class="flex items-center gap-2 text-sm font-semibold pd-i"><i data-lucide="image" class="w-4 h-4 pd-m" aria-hidden="true"></i><span>Uploaded by user</span></div>
+                    <div class="flex items-center gap-2 text-sm font-semibold pd-i">${renderIcon('image', 'w-4 h-4 pd-m')}<span>Uploaded by user</span></div>
                     <p class="text-[11px] pd-m leading-relaxed">Native Pinterest upload with no external destination URL. Domain rollup, WHOIS age, and ad network signals do not apply.</p>
                   </div>
                   <div class="text-[11px] pd-m font-mono">Outbound domain: None</div>
@@ -302,8 +303,8 @@ export function getPinDetailsIntelligenceHtml() {
                     <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
                       <button type="button" data-testid="domain-enrich-action" @click="enrichPinDomain(Boolean(dossier?.domain_summary?.facts))" :disabled="isEnrichingDomain" :title="dossier?.domain_summary?.facts ? 'Refresh WHOIS and ads.txt facts' : 'Enrich domain WHOIS and ads.txt facts'" class="pd-btn pd-btn-m pd-f disabled:opacity-50" x-text="isEnrichingDomain ? 'Enriching...' : (dossier?.domain_summary?.facts ? 'Refresh' : 'Enrich')"></button>
                       <button type="button" @click="toggleDomainWatchlist(getPinDomain())" :disabled="isDomainWatchlistBusy" :aria-pressed="isDomainWatchlisted ? 'true' : 'false'" :class="isDomainWatchlisted ? 'pd-pri' : 'pd-btn-m'" class="pd-btn pd-f disabled:opacity-50" x-text="isDomainWatchlistBusy ? 'Saving...' : (isDomainWatchlisted ? 'Watching' : '+ Watchlist')"></button>
-                      <template x-if="hasDomainDossier()"><a :href="getDomainProfileUrl()" class="pd-btn pd-f"><span>Studio</span><i data-lucide="external-link" class="w-3 h-3 shrink-0" aria-hidden="true"></i></a></template>
-                      <template x-if="!hasDomainDossier()"><a :href="getExternalDomainUrl()" target="_blank" rel="noopener noreferrer" class="pd-btn pd-f" title="Visit external destination"><span>Visit</span><i data-lucide="external-link" class="w-3 h-3 shrink-0" aria-hidden="true"></i></a></template>
+                      <template x-if="hasDomainDossier()"><a :href="getDomainProfileUrl()" class="pd-btn pd-f"><span>Studio</span>${renderIcon('external-link', 'w-3 h-3 shrink-0')}</a></template>
+                      <template x-if="!hasDomainDossier()"><a :href="getExternalDomainUrl()" target="_blank" rel="noopener noreferrer" class="pd-btn pd-f" title="Visit external destination"><span>Visit</span>${renderIcon('external-link', 'w-3 h-3 shrink-0')}</a></template>
                     </div>
                   </div>
 

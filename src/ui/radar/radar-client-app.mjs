@@ -216,7 +216,7 @@ export function getRadarClientAppScript() {
             this.isPulseDegraded = false;
             this.errors.pulse = '';
             try {
-              var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
+              var reqFn = window.apiFetch || window.safeApiFetch || (window.PAE && window.PAE.apiFetch);
               var win = this.timeframe === '3d' ? '3d' : '24h';
               var params = [];
               if (this.scopedFolderId) params.push('folder_id=' + encodeURIComponent(this.scopedFolderId));

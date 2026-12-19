@@ -7,6 +7,8 @@
  * 3. Related Pins Graph Rules (All 9 canonical keys)
  */
 
+import { renderIcon } from '../shared/pae-icon.mjs';
+
 const LBL = 'block text-[11px] font-mono uppercase pae-muted mb-1';
 const NUM_INPUT = 'pae-input pae-num w-full px-3 py-2 bg-slate-50 dark:bg-slate-950';
 const SEL_INPUT = 'pae-input w-full px-3 py-2 bg-slate-50 dark:bg-slate-950';
@@ -56,7 +58,7 @@ export function getSettingsCoreCardsHtml() {
       <section aria-labelledby="settings-card-discovery-title" class="pae-card p-5 space-y-5">
         <div class="flex items-center gap-2.5 border-b pae-border pb-3">
           <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
-            <i data-lucide="sliders-horizontal" class="w-4 h-4" aria-hidden="true"></i>
+            ${renderIcon('sliders-horizontal', 'w-4 h-4')}
           </div>
           <div>
             <h2 id="settings-card-discovery-title" class="text-sm font-semibold pae-text">Global Discovery &amp; SERP Defaults</h2>
@@ -183,7 +185,7 @@ export function getSettingsCoreCardsHtml() {
         <section aria-labelledby="settings-card-watchlist-title" class="lg:col-span-5 pae-card p-5 space-y-4">
           <div class="flex items-center gap-2.5 border-b pae-border pb-3">
             <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
-              <i data-lucide="calendar-clock" class="w-4 h-4" aria-hidden="true"></i>
+              ${renderIcon('calendar-clock', 'w-4 h-4')}
             </div>
             <div>
               <h2 id="settings-card-watchlist-title" class="text-sm font-semibold pae-text">Workspace Watchlist Automation</h2>
@@ -254,7 +256,7 @@ export function getSettingsCoreCardsHtml() {
         <section aria-labelledby="settings-card-graph-title" class="lg:col-span-7 pae-card p-5 space-y-4">
           <div class="flex items-center gap-2.5 border-b pae-border pb-3">
             <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
-              <i data-lucide="git-branch" class="w-4 h-4" aria-hidden="true"></i>
+              ${renderIcon('git-branch', 'w-4 h-4')}
             </div>
             <div>
               <h2 id="settings-card-graph-title" class="text-sm font-semibold pae-text">Related Pins Graph Rules</h2>

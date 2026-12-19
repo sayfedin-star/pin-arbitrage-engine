@@ -52,6 +52,33 @@
     return Math.min(cur, total);
   }
 
+  function paeStepBackIfEmptyPage(params) {
+    var p = params && typeof params === 'object' ? params : {};
+    var itemsLength = Math.max(0, Math.floor(Number(p.itemsLength) || 0));
+    var total = Math.max(0, Math.floor(Number(p.total) || 0));
+    var pageSize = Math.max(1, Math.floor(Number(p.pageSize) || 25));
+    var lastPage = Math.max(1, Math.ceil(total / pageSize));
+    var hasOffset = p.offset !== null && p.offset !== undefined && p.offset !== '';
+    var currentOffset = hasOffset ? Math.max(0, Math.floor(Number(p.offset) || 0)) : null;
+    var currentPage = hasOffset
+      ? (Math.floor(currentOffset / pageSize) + 1)
+      : Math.max(1, Math.floor(Number(p.page) || 1));
+    var maxOffset = (lastPage - 1) * pageSize;
+    var exceeded = hasOffset ? (currentOffset > maxOffset) : (currentPage > lastPage);
+    if (itemsLength === 0 && total > 0 && exceeded) {
+      return {
+        shouldRetry: true,
+        nextPage: lastPage,
+        nextOffset: maxOffset
+      };
+    }
+    return {
+      shouldRetry: false,
+      nextPage: currentPage,
+      nextOffset: hasOffset ? currentOffset : (currentPage - 1) * pageSize
+    };
+  }
+
   function paePaginateRows(rows, currentPage, pageSize) {
     var list = Array.isArray(rows) ? rows : [];
     var size = Math.max(1, Math.floor(Number(pageSize) || 10));
@@ -242,6 +269,7 @@
     paeGetAriaSort: paeGetAriaSort,
     paeTotalPages: paeTotalPages,
     paeClampPage: paeClampPage,
+    paeStepBackIfEmptyPage: paeStepBackIfEmptyPage,
     paePaginateRows: paePaginateRows,
     paeSlicePage: paeSlicePage,
     paeFormatPageRange: paeFormatPageRange,
@@ -261,6 +289,7 @@
       paeGetAriaSort: paeGetAriaSort,
       paeTotalPages: paeTotalPages,
       paeClampPage: paeClampPage,
+      paeStepBackIfEmptyPage: paeStepBackIfEmptyPage,
       paePaginateRows: paePaginateRows,
       paeSlicePage: paeSlicePage,
       paeFormatPageRange: paeFormatPageRange,
@@ -274,13 +303,6 @@
       },
       paeExportCsv: paeExportCsv
     };
-  }
-
-  function getApiFetcher() {
-    if (typeof win.apiFetch === 'function') return win.apiFetch;
-    if (win.PAE && typeof win.PAE.safeApiFetch === 'function') return win.PAE.safeApiFetch;
-    if (typeof win.safeApiFetch === 'function') return win.safeApiFetch;
-    return typeof fetch === 'function' ? fetch : null;
   }
 
   function readStudioShellState() {
@@ -315,31 +337,6 @@
     var qs = parts.join('&');
     var base = String(basePath || '');
     return qs ? (base + (base.indexOf('?') !== -1 ? '&' : '?') + qs) : base;
-  }
-
-  async function apiJson(url, opts) {
-    var fetcher = getApiFetcher();
-    if (!fetcher) return { ok: false, status: 0, data: {}, error: 'Fetch API unavailable.', aborted: false };
-    var reqOpts = opts && typeof opts === 'object' ? Object.assign({}, opts) : {};
-    if (reqOpts.json !== undefined) {
-      reqOpts.headers = Object.assign({ 'Content-Type': 'application/json' }, reqOpts.headers || {});
-      reqOpts.body = JSON.stringify(reqOpts.json);
-      delete reqOpts.json;
-    }
-    try {
-      var res = await fetcher(url, reqOpts);
-      var data = {};
-      if (res && res.data && typeof res.data === 'object') data = res.data;
-      else if (res && typeof res.json === 'function') {
-        try { data = await res.json(); } catch (_) { data = {}; }
-      }
-      var ok = Boolean(res && res.ok && data && data.success !== false);
-      var errMsg = ok ? '' : ((data && (data.message || data.error)) || ('HTTP ' + (res ? res.status : 'ERR')));
-      return { ok: ok, status: res ? Number(res.status || 0) : 0, data: data || {}, error: errMsg, aborted: false };
-    } catch (err) {
-      var aborted = Boolean((reqOpts.signal && reqOpts.signal.aborted) || (err && (err.name === 'AbortError' || err.code === 20)));
-      return { ok: false, status: 0, data: {}, error: aborted ? '' : ((err && err.message) || 'Network error'), aborted: aborted };
-    }
   }
 
   function isOrganicDomain(dom) {
@@ -377,9 +374,10 @@
   var tableExports = {
     Table: tableApi,
     createTableMixin: createTableMixin,
+    stepBackIfEmptyPage: paeStepBackIfEmptyPage,
+    paeStepBackIfEmptyPage: paeStepBackIfEmptyPage,
     readStudioShellState: readStudioShellState,
     buildQueryUrl: buildQueryUrl,
-    apiJson: apiJson,
     isOrganicDomain: isOrganicDomain,
     copyToClipboard: copyToClipboard,
     paginateStudioList: paginateStudioList

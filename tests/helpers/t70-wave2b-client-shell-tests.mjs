@@ -355,12 +355,12 @@ export async function runWave2bShellSentinelFreezeAndPrefetchTests() {
     assert.equal(/\blucide\.createIcons\s*\(/.test(code), false, `${assetName} bundle must contain 0 direct lucide.createIcons() calls`);
   }
 
-  // 3. Singleton MutationObserver + PAE.freezeRows / freezeShallow
+  // 3. Zero runtime icon MutationObserver (SP-1 static SVG sprite) + PAE.freezeRows / freezeShallow
   const h = createPrefetchAndObserverHarness();
-  assert.equal(h.getObserverCount(), 1, 'Singleton MutationObserver must install strictly once on boot');
-  assert.equal(h.doc.__paeLucideObserverInstalled, true);
+  assert.equal(h.getObserverCount(), 0, 'SP-1 static SVG sprite must install 0 MutationObservers on boot');
+  assert.equal(h.win.paeIconHref('sparkles'), '/vendor/pae-icons.svg#icon-sparkles');
   vm.runInContext(PAE_SHELL_TEXT, h.ctx);
-  assert.equal(h.getObserverCount(), 1, 'Re-running shell runtime on same document must NOT create a 2nd MutationObserver');
+  assert.equal(h.getObserverCount(), 0, 'Re-running shell runtime must keep 0 MutationObservers');
 
   const frozen = h.win.PAE.freezeRows([{ id: 1 }, { id: 2 }]);
   assert.equal(Object.isFrozen(frozen), true);

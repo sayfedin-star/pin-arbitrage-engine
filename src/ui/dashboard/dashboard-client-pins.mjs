@@ -111,15 +111,16 @@ export function getDashboardClientPinsMembers() {
           this.selectAllFilteredMode = false;
         },
 
-        async fetchCreatorAllPins() {
+        async fetchCreatorAllPins(_steppedBack = false) {
           if (!this.activeCreator) return;
           const req = this._nextGate('creator_pins');
           this.isLoadingAllPins = true;
-
           try {
             const handle = this.cleanHandle(this.activeCreator.username);
             const numericId = this.getNumericCreatorId(this.activeCreator);
             if (!numericId && !handle) return;
+            const limit = Math.max(1, Number(this.activeCreatorAllPinsLimit) || 10);
+            const page = Math.max(1, Number(this.activeCreatorAllPinsPage) || 1);
             const p = new URLSearchParams();
             if (numericId) p.set('id', String(numericId));
             if (handle) p.set('username', handle);
@@ -127,9 +128,7 @@ export function getDashboardClientPinsMembers() {
             if (this.creatorAllPinBoard && this.creatorAllPinBoard.trim()) {
               const trimmedBoard = this.creatorAllPinBoard.trim();
               p.set('board', trimmedBoard);
-              const matchedBoard = (this.activeCreatorBoards || []).find(
-                b => (b.name || '').toLowerCase() === trimmedBoard.toLowerCase()
-              );
+              const matchedBoard = (this.activeCreatorBoards || []).find(b => (b.name || '').toLowerCase() === trimmedBoard.toLowerCase());
               if (matchedBoard && matchedBoard.board_id) p.set('board_id', String(matchedBoard.board_id));
             }
             if (this.pinFilterMinAge !== '') p.set('min_age_days', String(this.pinFilterMinAge));
@@ -142,19 +141,19 @@ export function getDashboardClientPinsMembers() {
             if (this.creatorAllPinSort) p.set('sort', this.creatorAllPinSort);
             p.set('scope', this.includeCurators ? 'ecosystem' : 'official');
             p.set('include_curators', this.includeCurators ? 'true' : 'false');
-            p.set('page', this.activeCreatorAllPinsPage || 1);
-            p.set('limit', String(Math.max(1, Number(this.activeCreatorAllPinsLimit) || 10)));
-
-            const res = await (window.apiFetch || fetch)(
-              '/api/creators/all-pins?' + p.toString(),
-              req.signal ? { signal: req.signal } : {}
-            );
+            p.set('page', page);
+            p.set('limit', String(limit));
+            const res = await (window.apiFetch || window.safeApiFetch || window.PAE?.apiFetch)('/api/creators/all-pins?' + p.toString(), req.signal ? { signal: req.signal } : {});
             if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
               if (!req.isCurrent()) return;
-              this.activeCreatorAllPins = this.freezeRows(data.pins || []);
-              this.activeCreatorAllPinsTotal = data.total || 0;
+              const pins = Array.isArray(data.pins) ? data.pins : [];
+              const total = Number(data.total || 0);
+              const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function' ? this.paeStepBackIfEmptyPage({ itemsLength: pins.length, total, page, pageSize: limit }) : null;
+              if (step?.shouldRetry) { this.activeCreatorAllPinsPage = step.nextPage; return await this.fetchCreatorAllPins(true); }
+              this.activeCreatorAllPins = this.freezeRows(pins);
+              this.activeCreatorAllPinsTotal = total;
               this.activeCreatorCatalogTotal = data.catalog_total ?? data.total ?? 0;
               this.activeCreatorAllPinsPage = data.page || 1;
               this.activeCreatorAllPinsTotalPages = data.total_pages || 1;
@@ -164,10 +163,7 @@ export function getDashboardClientPinsMembers() {
             if (this._isAbortError(e, req.signal)) return;
             console.error('fetchCreatorAllPins error:', e);
           } finally {
-            if (req.isCurrent()) {
-              this.isLoadingAllPins = false;
-              this._refreshIcons();
-            }
+            if (req.isCurrent()) { this.isLoadingAllPins = false; this._refreshIcons(); }
           }
         },
 
@@ -200,7 +196,7 @@ export function getDashboardClientPinsMembers() {
           this.selectedTrackedPinIds = [];
         },
 
-        async fetchCreatorTrackedPins() {
+        async fetchCreatorTrackedPins(_steppedBack = false) {
           if (!this.activeCreator) return;
           const handle = this.cleanHandle(this.activeCreator.username);
           const numericId = this.getNumericCreatorId(this.activeCreator);
@@ -209,38 +205,32 @@ export function getDashboardClientPinsMembers() {
           const page = Math.max(1, Number(this.activeCreatorTrackedPinsPage) || 1);
           const offset = (page - 1) * limit;
           this.isLoadingTrackedPins = true;
+          let retrying = false;
           try {
             const p = new URLSearchParams();
             if (numericId) p.set('competitor_id', String(numericId));
             if (handle) p.set('username', handle);
             p.set('limit', String(limit));
             p.set('offset', String(offset));
-            if (this.trackedPinsEnrollmentFilter && this.trackedPinsEnrollmentFilter !== 'all') {
-              p.set('enrollment_filter', this.trackedPinsEnrollmentFilter);
-            }
-            if (this.trackedPinsSearch && this.trackedPinsSearch.trim()) {
-              p.set('q', this.trackedPinsSearch.trim());
-            }
+            if (this.trackedPinsEnrollmentFilter && this.trackedPinsEnrollmentFilter !== 'all') p.set('enrollment_filter', this.trackedPinsEnrollmentFilter);
+            if (this.trackedPinsSearch && this.trackedPinsSearch.trim()) p.set('q', this.trackedPinsSearch.trim());
             if (this.trackedPinsSort) p.set('sort', this.trackedPinsSort);
-            const res = await (window.apiFetch || fetch)('/api/creators/tracked-pins?' + p.toString());
+            const res = await (window.apiFetch || window.safeApiFetch || window.PAE?.apiFetch)('/api/creators/tracked-pins?' + p.toString());
             if (res.ok) {
               const data = await res.json();
-              this.activeCreatorTrackedPins = this.freezeRows(Array.isArray(data.items) ? data.items : []);
-              this.activeCreatorTrackedPinsTotal = Number(data.total ?? this.activeCreatorTrackedPins.length);
-              this.activeCreatorTrackedPinsTotalPages = Math.max(
-                1,
-                Number(data.total_pages || Math.ceil(this.activeCreatorTrackedPinsTotal / limit))
-              );
+              const items = Array.isArray(data.items) ? data.items : [];
+              const total = Number(data.total ?? items.length);
+              const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function' ? this.paeStepBackIfEmptyPage({ itemsLength: items.length, total, page, pageSize: limit, offset }) : null;
+              if (step?.shouldRetry) { retrying = true; this.activeCreatorTrackedPinsPage = step.nextPage; return await this.fetchCreatorTrackedPins(true); }
+              this.activeCreatorTrackedPins = this.freezeRows(items);
+              this.activeCreatorTrackedPinsTotal = total;
+              this.activeCreatorTrackedPinsTotalPages = Math.max(1, Number(data.total_pages || Math.ceil(total / limit)));
               this.selectedTrackedPinIds = [];
-              if (page > this.activeCreatorTrackedPinsTotalPages && this.activeCreatorTrackedPinsTotal > 0) {
-                this.activeCreatorTrackedPinsPage = this.activeCreatorTrackedPinsTotalPages;
-              }
             }
           } catch (e) {
-            console.error('fetchCreatorTrackedPins error:', e);
+            if (!(e?.name === 'AbortError' || e?.aborted)) console.error('fetchCreatorTrackedPins error:', e);
           } finally {
-            this.isLoadingTrackedPins = false;
-            this._refreshIcons();
+            if (!retrying) { this.isLoadingTrackedPins = false; this._refreshIcons(); }
           }
         },
 
@@ -272,7 +262,7 @@ export function getDashboardClientPinsMembers() {
                   pin_ids: [...this.selectedCreatorPinIds]
                 };
 
-            const res = await (window.safeApiFetch || window.apiFetch || fetch)(
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
               '/api/creators/tracked-pins/bulk',
               {
                 method: 'POST',
@@ -305,7 +295,7 @@ export function getDashboardClientPinsMembers() {
           const handle = this.cleanHandle(this.activeCreator.username);
           const compId = this.getNumericCreatorId(this.activeCreator);
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || fetch)(
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
               '/api/creators/tracked-pins/bulk',
               {
                 method: 'POST',
@@ -340,7 +330,7 @@ export function getDashboardClientPinsMembers() {
           const handle = this.cleanHandle(this.activeCreator.username);
           const compId = this.getNumericCreatorId(this.activeCreator);
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || fetch)(
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
               '/api/creators/tracked-pins',
               {
                 method: 'DELETE',
@@ -385,7 +375,7 @@ export function getDashboardClientPinsMembers() {
           const handle = this.cleanHandle(this.activeCreator.username);
           const compId = this.getNumericCreatorId(this.activeCreator);
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || fetch)(
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
               '/api/creators/tracked-pins',
               {
                 method: 'DELETE',

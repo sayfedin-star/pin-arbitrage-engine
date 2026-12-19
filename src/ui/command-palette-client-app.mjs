@@ -2,7 +2,7 @@
  * src/ui/command-palette-client-app.mjs
  *
  * Pure JS provider for the Calm Slate Monochrome Global Command Palette (`Cmd+K`),
- * Workspace Switcher, and Sidebar Lucide/Ctrl+B bootstrapper.
+ * Workspace Switcher, and Sidebar Ctrl+B bootstrapper.
  */
 
 import { getWorkspaceSwitcherAndBootstrapJs } from './command-palette-workspace-switcher.mjs';
@@ -301,7 +301,7 @@ export function getAppSidebarClientScriptCode() {
                 var activeWsId = this.getCmdWorkspaceId();
                 var fetchOpts = { headers: { Accept: 'application/json' } };
                 if (controller) fetchOpts.signal = controller.signal;
-                var res = await (window.apiFetch || fetch)('/api/search/autocomplete?q=' + encodeURIComponent(q) + '&limit=5', fetchOpts);
+                var res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/search/autocomplete?q=' + encodeURIComponent(q) + '&limit=5', fetchOpts);
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 var data = await res.json();
                 if (seq !== this._cmdSeq || this.cmdTrimmed.toLowerCase() !== q.toLowerCase()) return;

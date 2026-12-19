@@ -24,6 +24,7 @@
     return function() { return (win.PAE && typeof win.PAE[key] === 'function') ? win.PAE[key].apply(win.PAE, arguments) : fallback; };
   }
   function apiJson(url, opts) { return win.PAE.apiJson(url, opts); }
+  function requestJson(url, opts) { return win.PAE.requestJson(url, opts); }
   function buildQueryUrl(basePath, params, opts) { return win.PAE.buildQueryUrl(basePath, params, opts); }
 
   function triggerDownloadAnchor(doc, href, downloadName) {
@@ -187,7 +188,10 @@
         var fid = (folderId !== undefined && folderId !== null && folderId !== '') ? folderId : (this ? (this.activeFolderId || this.scopedFolderId || (this.activeFolder && this.activeFolder.id) || '') : '');
         return isCampaignNewbornDisabled(fid, this ? this.activeFolder : null, this ? (this.foldersList || this.folders || this.allFolders || null) : null);
       },
-      paeApiJson: apiJson, paeBuildQueryUrl: buildQueryUrl, paePaginateList: paeCall('paginateStudioList', { items: [], page: 1, pageSize: 10, total: 0, totalPages: 1, rangeText: '' }),
+      paeApiJson: apiJson, paeRequestJson: requestJson, paeBuildQueryUrl: buildQueryUrl,
+      paeIconHref: paeCall('paeIconHref', '/vendor/pae-icons.svg#icon-circle'),
+      getWorkspaceEpoch: paeCall('getWorkspaceEpoch', 1),
+      paePaginateList: paeCall('paginateStudioList', { items: [], page: 1, pageSize: 10, total: 0, totalPages: 1, rangeText: '' }),
       paeCopyText: function(text, label) { return win.PAE.copyToClipboard(text, label, toastFn); },
       isOrganicDomain: paeCall('isOrganicDomain', false), toast: toastFn, decodeText: decodeEntityText
     };

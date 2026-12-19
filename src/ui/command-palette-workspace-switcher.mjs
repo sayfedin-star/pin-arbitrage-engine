@@ -36,7 +36,7 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
           _sharedWorkspacesPromise = null;
         }
         if (!_sharedWorkspacesPromise) {
-          var apiFetch = window.safeApiFetch || fetch;
+          var apiFetch = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
           _sharedWorkspacesPromise = apiFetch('/api/workspaces', { credentials: 'same-origin' })
             .then(function(res) { return res && res.ok ? res.json() : null; })
             .then(function(payload) {
@@ -100,7 +100,7 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
               }
               this.errorMsg = '';
               try {
-                var apiFetch = window.safeApiFetch || fetch;
+                var apiFetch = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
                 var res = await apiFetch('/api/workspaces/switch', {
                   method: 'POST',
                   credentials: 'same-origin',
@@ -174,7 +174,7 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
               this.saving = true;
               this.errorMsg = '';
               try {
-                var apiFetch = window.safeApiFetch || fetch;
+                var apiFetch = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
                 var res = await apiFetch('/api/workspaces', {
                   method: 'POST',
                   credentials: 'same-origin',

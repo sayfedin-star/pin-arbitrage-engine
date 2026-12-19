@@ -59,7 +59,7 @@ function makeDashboardRig({ fetchImpl, pathname = '/@artisan_baker' } = {}) {
 
 describe('Phase E2: Self-Sufficient Creator Studio View B, Unified Modal & Hygiene', () => {
   it('1. Renders View B Show 50 Pins, 4-scope [Crawl] menu, WAI-ARIA tablist, inline domains card & zero literal checkmarks', () => {
-    assert.equal(listClientJsAssets().length, 10, 'Client asset registry must remain strictly 10 bundles');
+    assert.equal(listClientJsAssets().length, 11, 'Client asset registry must remain strictly 11 bundles');
 
     const dashHtml = getDashboardHtml();
     const dashFolderHtml = getDashboardHtml('77');

@@ -8,6 +8,7 @@
  */
 
 import { renderStudioTh } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 function renderClusterFilterPopover({ kind, listProp, draftProp, submitFn, inputId, label, placeholder }) {
   return `<div class="relative" @click.outside="if (clusterFilterPopover === '${kind}') clusterFilterPopover = ''">
@@ -15,7 +16,7 @@ function renderClusterFilterPopover({ kind, listProp, draftProp, submitFn, input
             class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer"
             :class="${listProp}.length > 0 ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'">
       <span x-text="${listProp}.length > 0 ? ('${label} (' + ${listProp}.length + ')') : '${label}'">${label}</span>
-      <i data-lucide="chevron-down" class="w-3 h-3" aria-hidden="true"></i>
+      ${renderIcon('chevron-down', 'w-3 h-3')}
     </button>
     <template x-if="clusterFilterPopover === '${kind}'">
       <div class="pae-surface absolute left-0 mt-1.5 w-72 z-30 rounded-xl shadow-lg p-3">
@@ -55,7 +56,7 @@ function renderClusterTableAndBasketHtml() {
     <span class="pae-badge rounded-md">
       <span${extraSpanCls ? ` class="${extraSpanCls}"` : ''} x-text="decodeText(kw)"></span>
       <button type="button" @click="removeFromBasket(kw)" :aria-label="'Remove ' + decodeText(kw)" class="inline-flex items-center justify-center w-5 h-5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
-        <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
+        ${renderIcon('x', 'w-3 h-3')}
       </button>
     </span>`;
 
@@ -79,7 +80,7 @@ function renderClusterTableAndBasketHtml() {
                     <button type="button" @click="basketTrayOpen = !basketTrayOpen" :aria-expanded="basketTrayOpen ? 'true' : 'false'"
                             class="pae-btn gap-1 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold">
                       <span x-text="basketTrayOpen ? 'Hide chips' : ('Preview chips (' + clusterBasket.length + ')')"></span>
-                      <i data-lucide="chevron-down" class="w-3 h-3 transition-transform" :class="basketTrayOpen ? 'rotate-180' : ''" aria-hidden="true"></i>
+                      ${renderIcon('chevron-down', 'w-3 h-3 transition-transform', `:class="basketTrayOpen ? 'rotate-180' : ''"`)}
                     </button>
                   </template>
                 </div>
@@ -91,7 +92,7 @@ function renderClusterTableAndBasketHtml() {
                           x-text="'+ Campaign (' + clusterBasket.length + ')'"></button>
                   <button type="button" @click="launchUnifiedDockHunt()" :disabled="isSubmittingHunt || isLaunchingClusterHunt || clusterBasket.length > 500"
                           class="pae-btn-pri px-3.5 py-1.5 disabled:opacity-50 whitespace-nowrap">
-                    <i data-lucide="play" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                    ${renderIcon('play', 'w-3.5 h-3.5')}
                     <span x-text="isLaunchingClusterHunt ? 'Launching...' : ('Hunt Basket (' + clusterBasket.length + ')')">Hunt Basket</span>
                   </button>
                 </div>
@@ -139,7 +140,7 @@ function renderClusterTableAndBasketHtml() {
                           <button type="button" @click="inspectIdeaPillTerm(kw.keyword)" class="font-semibold pae-text hover:underline text-left truncate max-w-[240px] cursor-pointer" x-text="formatCapsuleTerm(kw.keyword)"></button>
                           <a :href="buildKeywordHref(kw.keyword)" :aria-label="'Keyword dossier for ' + decodeText(kw.keyword)" class="px-1.5 py-0.5 rounded text-[10px] font-mono pae-muted hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0">SERP</a>
                           <a :href="safeUrl(kw.idea_url || ('https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(kw.keyword)))" target="_blank" rel="noopener noreferrer" :aria-label="'Open Pinterest for ' + decodeText(kw.keyword)"
-                             class="p-0.5 rounded text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 shrink-0"><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                             class="p-0.5 rounded text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 shrink-0">${renderIcon('arrow-up-right', 'w-3 h-3')}</a>
                         </div>
                       </td>
                       <td class="py-2.5 px-3 text-right pae-num whitespace-nowrap">
@@ -249,7 +250,7 @@ export function getNewbornClusterExplorerHtml() {
             </div>
             <div class="md:col-span-2">
               <button type="submit" :disabled="isBuildingCluster || !clusterForm.seed_keyword.trim()" class="pae-btn-pri w-full px-4 py-2 disabled:opacity-60">
-                <i data-lucide="network" class="w-3.5 h-3.5" :class="isBuildingCluster ? 'animate-spin' : ''" aria-hidden="true"></i>
+                ${renderIcon('network', 'w-3.5 h-3.5', `:class="isBuildingCluster ? 'animate-spin' : ''"`)}
                 <span x-text="isBuildingCluster ? 'Building...' : 'Build Cluster'">Build Cluster</span>
               </button>
             </div>
@@ -387,13 +388,13 @@ export function getNewbornClusterExplorerHtml() {
                     <template x-for="inc in clusterIncludeTerms" :key="'c-inc-' + inc">
                       <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-[11px] font-medium">
                         <span x-text="'Include: ' + inc"></span>
-                        <button type="button" @click="removeClusterIncludeTerm(inc)" :aria-label="'Remove include filter ' + inc" class="opacity-75 hover:opacity-100 cursor-pointer"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+                        <button type="button" @click="removeClusterIncludeTerm(inc)" :aria-label="'Remove include filter ' + inc" class="opacity-75 hover:opacity-100 cursor-pointer">${renderIcon('x', 'w-3 h-3')}</button>
                       </span>
                     </template>
                     <template x-for="exc in clusterExcludeTerms" :key="'c-exc-' + exc">
                       <span class="pae-badge rounded-md">
                         <span x-text="'Exclude: ' + exc"></span>
-                        <button type="button" @click="removeClusterExcludeTerm(exc)" :aria-label="'Remove exclude filter ' + exc" class="opacity-75 hover:opacity-100 cursor-pointer"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+                        <button type="button" @click="removeClusterExcludeTerm(exc)" :aria-label="'Remove exclude filter ' + exc" class="opacity-75 hover:opacity-100 cursor-pointer">${renderIcon('x', 'w-3 h-3')}</button>
                       </span>
                     </template>
                   </div>

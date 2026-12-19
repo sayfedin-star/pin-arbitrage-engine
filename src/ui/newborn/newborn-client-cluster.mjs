@@ -56,7 +56,7 @@ export function getNewbornClientClusterJs() {
               this.clusterForm.seed_keyword = data.cluster.seed_keyword || this.clusterForm.seed_keyword;
             }
           } catch (err) {
-            this.toast('Failed to open cluster: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Failed to open cluster: ' + err.message, 'error');
           }
         },
 
@@ -88,7 +88,7 @@ export function getNewbornClientClusterJs() {
               this.toast('Built cluster with ' + (data.cluster.keyword_count || 0) + ' keywords', 'success');
             }
           } catch (err) {
-            this.toast('Cluster build failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Cluster build failed: ' + err.message, 'error');
           } finally {
             this.isBuildingCluster = false;
           }
@@ -123,7 +123,7 @@ export function getNewbornClientClusterJs() {
             await this._postClusterEnrich({ retry_keywords: pending, batch_limit: Math.max(10, pending.length) });
             this.toast('Enriched volume for ' + pending.length + ' page keyword(s)', 'success');
           } catch (err) {
-            this.toast('Page enrichment failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Page enrichment failed: ' + err.message, 'error');
           } finally {
             this.isEnrichingClusterPage = false;
           }
@@ -151,7 +151,7 @@ export function getNewbornClientClusterJs() {
             }
             this.toast('Cluster volume enrichment updated', 'success');
           } catch (err) {
-            this.toast('Enrichment failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Enrichment failed: ' + err.message, 'error');
           } finally {
             this.isEnrichingCluster = false;
             this.enrichStopRequested = false;
@@ -163,7 +163,7 @@ export function getNewbornClientClusterJs() {
           try {
             await this._postClusterEnrich({ retry_keywords: [keyword], batch_limit: 5 });
           } catch (err) {
-            this.toast('Volume retry failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Volume retry failed: ' + err.message, 'error');
           }
         },
 
@@ -174,7 +174,7 @@ export function getNewbornClientClusterJs() {
             await this._postClusterEnrich({ retry_errors: true, batch_limit: 40 });
             this.toast('Retried failed volume lookups', 'success');
           } catch (err) {
-            this.toast('Retry failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Retry failed: ' + err.message, 'error');
           } finally {
             this.isEnrichingCluster = false;
           }

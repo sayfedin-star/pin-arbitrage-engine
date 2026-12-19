@@ -12,7 +12,7 @@ export function getKeywordsClientBulkMembers() {
               force: true,
               execution_mode: 'fleet'
             };
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/sync'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/sync'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload)
@@ -47,7 +47,7 @@ export function getKeywordsClientBulkMembers() {
           if (!this.selectedKeywordIds.length || this.isBulkLoading) return;
           this.isBulkLoading = true;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/status'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/status'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ ids: this.selectedKeywordIds, is_active: Boolean(targetStatus) })
@@ -75,7 +75,7 @@ export function getKeywordsClientBulkMembers() {
           if (!ok) return;
           this.isBulkLoading = true;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords'), {
               method: 'DELETE',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ ids: this.selectedKeywordIds })
@@ -106,7 +106,7 @@ export function getKeywordsClientBulkMembers() {
           let removedCount = 0;
           try {
             for (const id of this.selectedKeywordIds) {
-              const res = await (window.apiFetch || fetch)(
+              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
                 this.getApiUrl('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/items/' + encodeURIComponent(id)),
                 { method: 'DELETE' }
               );
@@ -138,7 +138,7 @@ export function getKeywordsClientBulkMembers() {
           if (!this.bulkTargetFolderId || !this.selectedKeywordIds.length) return;
           this.isBulkLoading = true;
           try {
-            const res = await (window.apiFetch || fetch)(
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
               this.getApiUrl('/api/folders/' + encodeURIComponent(this.bulkTargetFolderId) + '/items'),
               {
                 method: 'POST',
@@ -167,7 +167,7 @@ export function getKeywordsClientBulkMembers() {
           if (!kw?.id) return;
           const nextActive = kw.is_active === false;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/status'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/status'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ id: kw.id, is_active: nextActive })
@@ -204,7 +204,7 @@ export function getKeywordsClientBulkMembers() {
           }
           this.isFoldersLoading = true;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/folders?lite=true'));
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/folders?lite=true'));
             if (res.ok) {
               const data = await res.json();
               this.folders = this._freezeRows(Array.isArray(data) ? data : (data.folders || []));
@@ -228,7 +228,7 @@ export function getKeywordsClientBulkMembers() {
           const name = String(this.newFolder?.name || '').trim();
           if (!name) return;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/folders'), {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/folders'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -261,7 +261,7 @@ export function getKeywordsClientBulkMembers() {
           const req = this._getReqGate('kwFolders').next();
           try {
             const opts = req.signal ? { signal: req.signal } : undefined;
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/folders/by-keyword?keyword_id=' + encodeURIComponent(kwId)), opts);
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/folders/by-keyword?keyword_id=' + encodeURIComponent(kwId)), opts);
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
             if (res.ok) {
               const data = await res.json();
@@ -282,7 +282,7 @@ export function getKeywordsClientBulkMembers() {
             const url = exists
               ? this.getApiUrl('/api/folders/' + encodeURIComponent(folderId) + '/items/' + encodeURIComponent(this.selectedKeyword.id))
               : this.getApiUrl('/api/folders/' + encodeURIComponent(folderId) + '/items');
-            const res = await (window.apiFetch || fetch)(url, exists
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, exists
               ? { method: 'DELETE' }
               : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keyword_ids: [this.selectedKeyword.id] }) });
             const data = await res.json().catch(() => ({}));

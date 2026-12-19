@@ -1,6 +1,8 @@
 /**
  * SERP Studio Matrix — Toolbar, Scope Filters & Inline Displaced/Newborn Controls
  */
+import { renderIcon } from '../shared/pae-icon.mjs';
+
 const CHIP_X = 'inline-flex items-center justify-center w-5 h-5 rounded kw-ico kw-rf';
 const TAB_BTN = 'px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer kw-rf';
 const SCOPE_BTN = 'px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 border kw-rf';
@@ -11,15 +13,15 @@ export function renderSerpStudioToolbar() {
   return `      <div class="px-4 sm:px-6 py-3.5 border-b kw-b flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="SERP Studio sections">
           <button type="button" role="tab" :aria-selected="activeTab === 'serp'" @click="setStudioTab('serp')" class="${TAB_BTN}" :class="serpTabBtnClass('serp')">
-            <i data-lucide="list-ordered" class="w-4 h-4" aria-hidden="true"></i><span>SERP &amp; Newborn Matrix</span>
+            ${renderIcon('list-ordered', 'w-4 h-4')}<span>SERP &amp; Newborn Matrix</span>
             <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n font-semibold" :class="serpTabBadgeClass('serp')" x-text="filteredPins.length || 0"></span>
           </button>
           <button type="button" role="tab" :aria-selected="activeTab === 'promoted'" @click="setStudioTab('promoted')" class="${TAB_BTN}" :class="serpTabBtnClass('promoted')">
-            <i data-lucide="megaphone" class="w-4 h-4" aria-hidden="true"></i><span>Promoted Ads</span>
+            ${renderIcon('megaphone', 'w-4 h-4')}<span>Promoted Ads</span>
             <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n font-semibold" :class="serpTabBadgeClass('promoted', 'amber')" x-text="promotedTabCount"></span>
           </button>
           <button type="button" role="tab" :aria-selected="activeTab === 'intelligence'" @click="setStudioTab('intelligence')" class="${TAB_BTN}" :class="serpTabBtnClass('intelligence')">
-            <i data-lucide="sparkles" class="w-4 h-4" aria-hidden="true"></i><span>Taxonomy &amp; Trend Intelligence</span>
+            ${renderIcon('sparkles', 'w-4 h-4')}<span>Taxonomy &amp; Trend Intelligence</span>
             <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n font-semibold" :class="serpTabBadgeClass('intelligence')" x-text="trendsData?.current_index != null ? trendsData.current_index + '/100' : '52w'"></span>
           </button>
         </div>
@@ -27,7 +29,7 @@ export function renderSerpStudioToolbar() {
         <div class="flex flex-wrap items-center gap-2 self-start md:self-auto shrink-0" x-show="activeTab === 'serp'">
           <div x-show="viewMode === 'table'" class="relative" @click.outside="isSerpColumnsOpen = false" @keydown.escape.window="isSerpColumnsOpen = false">
             <button type="button" @click="isSerpColumnsOpen = !isSerpColumnsOpen" aria-haspopup="menu" :aria-expanded="isSerpColumnsOpen" aria-label="Toggle SERP table columns" class="px-2.5 py-1.5 rounded-xl kw-btn text-xs font-semibold inline-flex items-center gap-1.5 kw-rf">
-              <i data-lucide="columns-3" class="w-3.5 h-3.5 kw-m" aria-hidden="true"></i><span>Columns</span>
+              ${renderIcon('columns-3', 'w-3.5 h-3.5 kw-m')}<span>Columns</span>
               <template x-if="hiddenSerpColumnCount > 0"><span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n kw-p" x-text="'-' + hiddenSerpColumnCount"></span></template>
             </button>
             <div x-show="isSerpColumnsOpen" x-cloak role="menu" aria-label="SERP Matrix columns" class="absolute right-0 mt-2 w-56 rounded-xl kw-s shadow-xl p-2 space-y-0.5 z-40 text-xs">
@@ -49,10 +51,10 @@ export function renderSerpStudioToolbar() {
 
           <div class="flex items-center p-1 rounded-xl kw-w">
             <button type="button" @click="viewMode = 'table'" aria-label="Table view" class="px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer kw-rf" :class="viewMode === 'table' ? 'kw-pri' : 'kw-m'" title="Table View">
-              <i data-lucide="table" class="w-3.5 h-3.5" aria-hidden="true"></i><span class="hidden sm:inline">Table</span>
+              ${renderIcon('table', 'w-3.5 h-3.5')}<span class="hidden sm:inline">Table</span>
             </button>
             <button type="button" @click="viewMode = 'cards'" aria-label="Cards view" class="px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer kw-rf" :class="viewMode === 'cards' ? 'kw-pri' : 'kw-m'" title="Cards Grid View">
-              <i data-lucide="layout-grid" class="w-3.5 h-3.5" aria-hidden="true"></i><span class="hidden sm:inline">Cards</span>
+              ${renderIcon('layout-grid', 'w-3.5 h-3.5')}<span class="hidden sm:inline">Cards</span>
             </button>
           </div>
         </div>
@@ -84,34 +86,34 @@ export function renderSerpStudioToolbar() {
           <template x-if="activeVisualTagFilter">
             <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl kw-p text-xs">
               <span class="font-semibold kw-n" x-text="'Tag: #' + decodeText(activeVisualTagFilter)"></span>
-              <button type="button" @click="activeVisualTagFilter = ''; pinPage = 1" aria-label="Clear visual tag filter" class="${CHIP_X}"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+              <button type="button" @click="activeVisualTagFilter = ''; pinPage = 1" aria-label="Clear visual tag filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
             </div>
           </template>
           <template x-if="activeVisualTagPair">
             <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl kw-p text-xs">
               <span class="font-semibold kw-n" x-text="'Pattern: #' + decodeText(activeVisualTagPair.tagA) + ' + #' + decodeText(activeVisualTagPair.tagB) + (activeVisualTagPair.extraTags?.length ? (' + #' + decodeText(activeVisualTagPair.extraTags[0])) : '')"></span>
-              <button type="button" @click="activeVisualTagPair = null; pinPage = 1" aria-label="Clear visual tag pattern filter" class="${CHIP_X}"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+              <button type="button" @click="activeVisualTagPair = null; pinPage = 1" aria-label="Clear visual tag pattern filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
             </div>
           </template>
           <template x-if="activeDomainFilter">
             <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl kw-p text-xs">
               <span class="font-semibold kw-n" x-text="'Domain: ' + activeDomainFilter"></span>
-              <button type="button" @click="activeDomainFilter = ''; pinPage = 1" aria-label="Clear domain filter" class="${CHIP_X}"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+              <button type="button" @click="activeDomainFilter = ''; pinPage = 1" aria-label="Clear domain filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
             </div>
           </template>
           <template x-if="activeCreatorFilter">
             <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl kw-p text-xs">
               <span class="font-semibold kw-n" x-text="'Creator: @' + activeCreatorFilter"></span>
-              <button type="button" @click="activeCreatorFilter = ''; pinPage = 1" aria-label="Clear creator filter" class="${CHIP_X}"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+              <button type="button" @click="activeCreatorFilter = ''; pinPage = 1" aria-label="Clear creator filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
             </div>
           </template>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
           <div class="relative">
-            <i data-lucide="search" class="w-3.5 h-3.5 kw-m absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+            ${renderIcon('search', 'w-3.5 h-3.5 kw-m absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none')}
             <input type="text" x-model="pinSearch" @input="pinPage = 1" aria-label="Filter SERP pins by title, creator, or domain" placeholder="Filter title, creator, domain..." class="w-44 sm:w-52 pl-8 pr-7 py-1.5 text-xs rounded-xl kw-s kw-i kw-rf">
-            <button type="button" x-show="pinSearch" @click="pinSearch = ''; pinPage = 1" aria-label="Clear pin filter" class="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-6 h-6 rounded kw-ico kw-rf"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+            <button type="button" x-show="pinSearch" @click="pinSearch = ''; pinPage = 1" aria-label="Clear pin filter" class="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-6 h-6 rounded kw-ico kw-rf">${renderIcon('x', 'w-3 h-3')}</button>
           </div>
           <select x-model="formatFilter" @change="pinPage = 1" aria-label="Filter pin format" class="${SEL_CLS}">
             <option value="ALL">All Formats</option>
@@ -152,7 +154,7 @@ export function renderSerpStudioToolbar() {
           </button>
         </div>
         <button type="button" @click="fetchDisplacedPins(selectedKeyword?.id, { page: effectivePinPage })" :disabled="isDisplacedLoading || !selectedKeyword?.id" class="px-2.5 py-1.5 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-1.5 disabled:opacity-50 kw-rf">
-          <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isDisplacedLoading ? 'animate-spin' : ''" aria-hidden="true"></i><span>Refresh Vault</span>
+          ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="isDisplacedLoading ? 'animate-spin' : ''"`)}<span>Refresh Vault</span>
         </button>
       </div>
 
@@ -171,10 +173,10 @@ export function renderSerpStudioToolbar() {
         </div>
         <div class="flex flex-wrap items-center gap-2 shrink-0">
           <button type="button" @click="fetchKeywordNewborn({ resetOffset: true, force: true })" :disabled="isNewbornLoading || !selectedKeyword?.id" class="px-2.5 py-1.5 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-1.5 disabled:opacity-50 kw-rf">
-            <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isNewbornLoading ? 'animate-spin' : ''" aria-hidden="true"></i><span>Refresh</span>
+            ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="isNewbornLoading ? 'animate-spin' : ''"`)}<span>Refresh</span>
           </button>
           <button type="button" @click="triggerKeywordNewbornExtract()" :disabled="isExtractingNewborn || !selectedKeyword?.id" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold kw-pri inline-flex items-center gap-1.5 disabled:opacity-50 shadow-xs kw-rf">
-            <i data-lucide="sprout" class="w-3.5 h-3.5" :class="isExtractingNewborn ? 'animate-spin' : ''" aria-hidden="true"></i>
+            ${renderIcon('sprout', 'w-3.5 h-3.5', `:class="isExtractingNewborn ? 'animate-spin' : ''"`)}
             <span x-text="isExtractingNewborn ? 'Queueing...' : 'Extract Newborn'">Extract Newborn</span>
           </button>
         </div>

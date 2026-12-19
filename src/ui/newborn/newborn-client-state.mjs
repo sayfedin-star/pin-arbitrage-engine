@@ -28,12 +28,19 @@ export function getNewbornClientStateJs() {
         // Unified Omnibar & Workspace State
         huntInput: '',
         selectedCountry: 'US',
-        supportedCountries: [
-          { code: 'US', label: 'United States (US)' }, { code: 'GB', label: 'United Kingdom (GB)' },
-          { code: 'CA', label: 'Canada (CA)' }, { code: 'AU', label: 'Australia (AU)' },
-          { code: 'DE', label: 'Germany (DE)' }, { code: 'FR', label: 'France (FR)' }
-        ],
-        l1InterestsCatalog: [],
+        supportedCountries: (() => {
+          const cat = typeof window !== 'undefined' ? (window.PAE_DISCOVER_CATALOGS || window.PAE?.catalogs) : null;
+          if (Array.isArray(cat?.supported_countries) && cat.supported_countries.length > 0) return cat.supported_countries;
+          return [
+            { code: 'US', label: 'United States (US)' }, { code: 'GB', label: 'United Kingdom (GB)' },
+            { code: 'CA', label: 'Canada (CA)' }, { code: 'AU', label: 'Australia (AU)' },
+            { code: 'DE', label: 'Germany (DE)' }, { code: 'FR', label: 'France (FR)' }
+          ];
+        })(),
+        l1InterestsCatalog: (() => {
+          const cat = typeof window !== 'undefined' ? (window.PAE_DISCOVER_CATALOGS || window.PAE?.catalogs) : null;
+          return Array.isArray(cat?.l1_interests_catalog) ? cat.l1_interests_catalog : [];
+        })(),
         isSubmittingHunt: false,
         ideaPageInfo: null,
         ideaPageCompact: true,

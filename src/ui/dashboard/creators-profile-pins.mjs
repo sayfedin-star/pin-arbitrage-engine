@@ -4,6 +4,7 @@
  * (`7D GAIN`, `Auto Top-20` vs `Manual +Track`, bulk untrack, 10|25|50 pagination).
  */
 import { renderStudioTh, renderPaginationBar } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 function renderNumericFilterInput({ label, model, ariaLabel, inputHandler, step = '' }) {
   const stepAttr = step ? ` step="${step}"` : '';
@@ -28,7 +29,7 @@ function renderTrackedDailyPanelHtml() {
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <div class="relative flex-1 sm:w-56">
-                    <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true"></i>
+                    ${renderIcon('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2')}
                     <input type="text" x-model="trackedPinsSearch" @input.debounce.300ms="activeCreatorTrackedPinsPage = 1; fetchCreatorTrackedPins()"
                            aria-label="Search tracked daily pins" placeholder="Search tracked pin or board..." class="pae-input w-full h-9 pl-8 pr-3" />
                   </div>
@@ -47,7 +48,7 @@ function renderTrackedDailyPanelHtml() {
                   <button type="button" @click="clearSelectedTrackedPins()" class="pae-muted hover:text-slate-900 dark:hover:text-slate-100 underline cursor-pointer">Clear</button>
                 </div>
                 <button type="button" @click="bulkRemoveSelectedTrackedPins()" class="pae-btn-pri px-3.5 py-1.5 self-start sm:self-auto">
-                  <i data-lucide="trash-2" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                  ${renderIcon('trash-2', 'w-3.5 h-3.5')}
                   <span x-text="'Untrack Selected (' + selectedTrackedPinIds.length + ')'"></span>
                 </button>
               </div>
@@ -165,7 +166,7 @@ export function renderCreatorsProfilePins() {
                   </div>
 
                   <span class="pae-badge pae-num gap-1.5 px-2.5 py-1 rounded-lg">
-                    <i data-lucide="activity" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
+                    ${renderIcon('activity', 'w-3 h-3 shrink-0')}
                     <span x-text="'Daily Velocity Pool: ' + formatNumber(activeCreatorTrackedPinsTotal || 0) + ' active pins · 24h velocity refresh'"></span>
                   </span>
                   <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold border"
@@ -182,7 +183,7 @@ export function renderCreatorsProfilePins() {
                 <div class="flex items-center gap-2">
                   <button type="button" x-show="creatorPinsViewMode === 'tracked' && activeCreatorTrackedPins.length > 0" @click="clearAllTrackedPins()" class="pae-btn px-3 py-1.5 font-semibold">Clear All Tracked</button>
                   <button type="button" @click="creatorPinsViewMode === 'tracked' ? fetchCreatorTrackedPins() : fetchCreatorAllPins()" class="pae-btn px-3 py-1.5 font-semibold">
-                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="(isLoadingAllPins || isLoadingTrackedPins) ? 'animate-spin' : ''" aria-hidden="true"></i>
+                    ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="(isLoadingAllPins || isLoadingTrackedPins) ? 'animate-spin' : ''"`)}
                     <span>Refresh</span>
                   </button>
                 </div>
@@ -192,7 +193,7 @@ export function renderCreatorsProfilePins() {
               <div x-show="creatorPinsViewMode === 'all'" class="space-y-2.5 pt-3 border-t pae-border">
                 <div class="flex flex-wrap items-center gap-2">
                   <div class="relative flex-1 min-w-[200px]">
-                    <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true"></i>
+                    ${renderIcon('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2')}
                     <input type="text" x-model="creatorAllPinSearch" @input.debounce.350ms="activeCreatorAllPinsPage = 1; selectAllFilteredMode = false; fetchCreatorAllPins()"
                            aria-label="Search account pins" placeholder="Search pin title, description, or domain..." class="pae-input w-full h-9 pl-8 pr-3" />
                   </div>
@@ -255,7 +256,7 @@ export function renderCreatorsProfilePins() {
                 <button type="button" @click="clearSelectedCreatorPins()" class="pae-muted hover:text-slate-900 dark:hover:text-slate-100 underline cursor-pointer">Clear</button>
               </div>
               <button type="button" @click="bulkTrackCreatorPins()" :disabled="isBulkTrackingPins" class="pae-btn-pri px-3.5 py-1.5 disabled:opacity-50 self-start sm:self-auto">
-                <i data-lucide="activity" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                ${renderIcon('activity', 'w-3.5 h-3.5')}
                 <span x-text="isBulkTrackingPins ? 'Enrolling...' : (selectAllFilteredMode ? ('Track All Filtered (' + formatNumber(activeCreatorAllPinsTotal) + ')') : ('Track Daily (' + selectedCreatorPinIds.length + ')'))"></span>
               </button>
             </div>
@@ -270,8 +271,8 @@ export function renderCreatorsProfilePins() {
                   <p class="text-xs pae-muted">This creator is tracked in Metrics Only mode with no SERP or manually enrolled pins yet. Preview recent pins live or upgrade to Full Sweep to index the full catalog.</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 shrink-0">
-                  <button type="button" @click="openCreatorVisualFeed(activeCreator.username)" class="pae-btn h-9 px-3.5 font-semibold"><i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Quick Peek 50</span></button>
-                  <button type="button" @click="dispatchCreatorCrawlScope('full_sweep')" :disabled="isSyncingActiveCreator" class="pae-btn-pri h-9 px-3.5 disabled:opacity-50"><i data-lucide="layers" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Upgrade to Full Sweep</span></button>
+                  <button type="button" @click="openCreatorVisualFeed(activeCreator.username)" class="pae-btn h-9 px-3.5 font-semibold">${renderIcon('grid-2x2', 'w-3.5 h-3.5')}<span>Quick Peek 50</span></button>
+                  <button type="button" @click="dispatchCreatorCrawlScope('full_sweep')" :disabled="isSyncingActiveCreator" class="pae-btn-pri h-9 px-3.5 disabled:opacity-50">${renderIcon('layers', 'w-3.5 h-3.5')}<span>Upgrade to Full Sweep</span></button>
                 </div>
               </div>
 
@@ -350,8 +351,8 @@ export function renderCreatorsProfilePins() {
                           <button type="button" @click="toggleSingleTrackedPin(p)"
                                   class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                                   :class="p.is_tracked ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
-                            <span x-show="p.is_tracked" class="inline-flex items-center gap-1"><i data-lucide="check" class="w-3 h-3" aria-hidden="true"></i><span>Tracked</span></span>
-                            <span x-show="!p.is_tracked" class="inline-flex items-center gap-1"><i data-lucide="plus" class="w-3 h-3" aria-hidden="true"></i><span>Track</span></span>
+                            <span x-show="p.is_tracked" class="inline-flex items-center gap-1">${renderIcon('check', 'w-3 h-3')}<span>Tracked</span></span>
+                            <span x-show="!p.is_tracked" class="inline-flex items-center gap-1">${renderIcon('plus', 'w-3 h-3')}<span>Track</span></span>
                           </button>
                         </td>
                       </tr>

@@ -97,7 +97,7 @@ export function getFoldersClientSettingsMembers() {
               ? window.PAE.getBootstrapSlice('workspace_settings')
               : null;
             if (!data || data.success === false || !data.settings) {
-              const res = await (window.safeApiFetch || fetch)('/api/workspaces/settings');
+              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/workspaces/settings');
               if (!res.ok) return;
               data = await res.json().catch(() => ({}));
             }
@@ -341,7 +341,7 @@ export function getFoldersClientSettingsMembers() {
               ...(pgrInherited ? { reset_pin_graph_rules: true } : { pin_graph_rules: this._buildPinGraphRulesPatch() })
             };
 
-            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId, {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + this.activeFolderId, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload)

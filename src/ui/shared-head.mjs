@@ -2,7 +2,7 @@
  * Shared SSR Document Head Builder (`src/ui/shared-head.mjs`)
  * Centralizes common HTML <head> boilerplate (meta tags, monochrome Slate geometric SVG favicon,
  * Google Fonts Geist + JetBrains Mono, FOUC-free theme initialization script, local vendored
- * Tailwind CSS, reduced-motion rules, cached `/pae-shell.js` runtime, and local Lucide + Alpine).
+ * Tailwind CSS, reduced-motion rules, cached `/pae-shell.js` runtime, SVG icon sprite, and local Alpine).
  */
 
 import { PAE_SHELL_VERSION, getVendorAssetUrl } from './shell-asset.mjs';
@@ -35,6 +35,7 @@ const PAE_COMPOSITE_CSS = [
   '.pae-border{border-color:var(--p-b)}',
   '.pae-text{color:var(--p-t)}',
   '.pae-muted{color:var(--p-m)}',
+  '.pae-ic{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}',
   '.pae-btn:focus-visible,.pae-btn-pri:focus-visible,.pae-icon-btn:focus-visible,.pae-nav-link:focus-visible,.pae-input:focus-visible{outline:none;box-shadow:0 0 0 2px #64748b}'
 ].join('\n    ');
 
@@ -144,8 +145,8 @@ export function renderSharedDocumentHead({
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="${fontsHref}" rel="stylesheet">${themeScript}${sharedStyles}
   <link rel="stylesheet" href="${getVendorAssetUrl('tailwind.css')}">
-  <script>window.__PAE_ACTIVE_WORKSPACE_ID__=${activeWid};</script>${bootstrapScript}
+  <script>window.__PAE_ACTIVE_WORKSPACE_ID__=${activeWid};</script>
+  <script>window.__PAE_ICONS_URL__=${JSON.stringify(getVendorAssetUrl('pae-icons.svg'))};</script>${bootstrapScript}
   <script src="/pae-shell.js?v=${PAE_SHELL_VERSION}"></script>${extraHeadHtml ? `\n${extraHeadHtml}` : ''}
-  <script defer src="${getVendorAssetUrl('lucide.min.js')}"></script>
   <script defer src="${getVendorAssetUrl('alpine.min.js')}"></script>`;
 }

@@ -16,6 +16,7 @@ import {
   renderStudioSectionHeader,
   renderEmptyState
 } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 const FOLDERS_STUDIO_CSS = [
   '.kw-s{background:#fff;border:1px solid #e2e8f0}.dark .kw-s{background:#0f172a;border-color:#1e293b}',
@@ -51,10 +52,10 @@ export function getCampaignFoldersPageHtml(folderId = '', initialRoom = '') {
   const initRoomArg = activeRoom !== 'crossover' ? `, '${activeRoom}'` : '';
   const navBtn = 'pae-btn px-3 py-1.5 rounded-lg space-x-1.5';
   const hubHeaderActions = `
-          <a href="/keywords" class="${navBtn}"><i data-lucide="search" class="w-3.5 h-3.5 text-slate-400" aria-hidden="true"></i><span>Keywords</span></a>
-          <a href="/discover" class="${navBtn}"><i data-lucide="compass" class="w-3.5 h-3.5 text-slate-400" aria-hidden="true"></i><span>Discovery</span></a>
-          <a href="/radar" class="${navBtn}" title="24h Pulse Radar"><i data-lucide="activity" class="w-3.5 h-3.5 text-slate-400" aria-hidden="true"></i><span>Pulse Radar</span></a>
-          <button type="button" @click="openNewFolderModal = true" class="pae-btn-pri px-3.5 py-1.5 rounded-lg space-x-1.5"><i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i><span>New Campaign</span></button>`;
+          <a href="/keywords" class="${navBtn}">${renderIcon('search', 'w-3.5 h-3.5 text-slate-400')}<span>Keywords</span></a>
+          <a href="/discover" class="${navBtn}">${renderIcon('compass', 'w-3.5 h-3.5 text-slate-400')}<span>Discovery</span></a>
+          <a href="/radar" class="${navBtn}" title="24h Pulse Radar">${renderIcon('activity', 'w-3.5 h-3.5 text-slate-400')}<span>Pulse Radar</span></a>
+          <button type="button" @click="openNewFolderModal = true" class="pae-btn-pri px-3.5 py-1.5 rounded-lg space-x-1.5">${renderIcon('plus', 'w-3.5 h-3.5')}<span>New Campaign</span></button>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -166,10 +167,10 @@ function getFoldersHubViewHtml() {
         <div class="flex items-center gap-3 flex-wrap">
           <div class="relative w-64 sm:w-72">
             <input type="search" x-model="folderHubSearch" placeholder="Filter campaigns or keywords..." aria-label="Filter campaigns" class="pae-input w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-950" />
-            <span class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"><i data-lucide="search" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
+            <span class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400">${renderIcon('search', 'w-3.5 h-3.5')}</span>
           </div>
           <button type="button" @click="openNewFolderModal = true" class="pae-btn-pri px-3.5 py-2">
-            <i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
+            ${renderIcon('plus', 'w-3.5 h-3.5')}
             <span>Create Campaign</span>
           </button>
         </div>
@@ -197,7 +198,7 @@ function getFoldersHubViewHtml() {
           <div class="pae-card p-5 hover:border-slate-400 dark:hover:border-slate-600 transition-colors flex flex-col justify-between gap-4 group">
             <div class="flex items-center justify-between">
               <div class="w-9 h-9 rounded-xl flex items-center justify-center bg-slate-100 dark:bg-slate-800 border pae-border text-slate-700 dark:text-slate-300">
-                <i data-lucide="folder" class="w-4 h-4" aria-hidden="true"></i>
+                ${renderIcon('folder', 'w-4 h-4')}
               </div>
               <span class="pae-badge pae-num px-2 text-[10px]" x-text="'#' + f.id"></span>
             </div>
@@ -225,13 +226,13 @@ function getFoldersHubViewHtml() {
             <div class="pt-3 border-t pae-border flex items-center justify-between">
               <a :href="'/campaigns/' + f.id" class="pae-btn-pri px-3 py-1.5 rounded-lg gap-1">
                 <span>Open Workspace</span>
-                <i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i>
+                ${renderIcon('arrow-right', 'w-3 h-3')}
               </a>
               <div class="flex items-center gap-1">
-                <a :href="'/campaigns/' + f.id + '/keywords'" aria-label="Open Campaign Keywords" class="${cardIconLink}" title="Keywords"><i data-lucide="search" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
-                <a :href="'/campaigns/' + f.id + '/creators'" aria-label="Open Campaign Creators" class="${cardIconLink}" title="Creators"><i data-lucide="users" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
-                <a :href="'/campaigns/' + f.id + '/domains'" aria-label="Open Campaign Domains" class="${cardIconLink}" title="Domains"><i data-lucide="globe" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
-                <button type="button" @click="confirmDeleteFolder(f.id)" aria-label="Delete campaign" class="${cardIconLink}" title="Delete Campaign"><i data-lucide="trash-2" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
+                <a :href="'/campaigns/' + f.id + '/keywords'" aria-label="Open Campaign Keywords" class="${cardIconLink}" title="Keywords">${renderIcon('search', 'w-3.5 h-3.5')}</a>
+                <a :href="'/campaigns/' + f.id + '/creators'" aria-label="Open Campaign Creators" class="${cardIconLink}" title="Creators">${renderIcon('users', 'w-3.5 h-3.5')}</a>
+                <a :href="'/campaigns/' + f.id + '/domains'" aria-label="Open Campaign Domains" class="${cardIconLink}" title="Domains">${renderIcon('globe', 'w-3.5 h-3.5')}</a>
+                <button type="button" @click="confirmDeleteFolder(f.id)" aria-label="Delete campaign" class="${cardIconLink}" title="Delete Campaign">${renderIcon('trash-2', 'w-3.5 h-3.5')}</button>
               </div>
             </div>
           </div>

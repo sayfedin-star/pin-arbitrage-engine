@@ -35,7 +35,10 @@
     var fid = detail.folder_id == null ? '' : String(detail.folder_id).trim();
     if (!fid) return false;
     invalidateFoldersBootstrap();
-    var payload = Object.assign({}, detail, { folder_id: fid });
+    var payload = Object.assign({}, detail, {
+      folder_id: fid,
+      workspace_id: Number(detail.workspace_id || win.__PAE_ACTIVE_WORKSPACE_ID__ || 0) || null
+    });
     if (typeof win.dispatchEvent === 'function') {
       var ev = null;
       if (typeof CustomEvent === 'function') {
@@ -118,6 +121,9 @@
 
   function applyCampaignCountsEvent(ctx, detail, fallbackFolderId) {
     if (!ctx || typeof ctx !== 'object' || !detail || typeof detail !== 'object') return false;
+    var activeWid = Number(win.__PAE_ACTIVE_WORKSPACE_ID__ || 0) || null;
+    var eventWid = Number(detail.workspace_id || 0) || null;
+    if (activeWid && eventWid && eventWid !== activeWid) return false;
     var rawCtxId = ctx.activeFolderId || ctx.scopedFolderId || (ctx.activeFolder && ctx.activeFolder.id) || fallbackFolderId || '';
     var currentId = String(rawCtxId == null ? '' : rawCtxId).trim();
     var eventFolderId = detail.folder_id == null ? '' : String(detail.folder_id).trim();

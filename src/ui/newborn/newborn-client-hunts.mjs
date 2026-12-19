@@ -77,7 +77,7 @@ export function getNewbornClientHuntsJs() {
             await this.loadOverviewAndRuns();
             this.toast('Discovery Hunt #' + (data?.run_id || data?.run?.id || '') + ' launched', 'success');
           } catch (err) {
-            this.toast('Launch failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Launch failed: ' + err.message, 'error');
           } finally {
             this.isSubmittingHunt = false;
           }
@@ -110,7 +110,7 @@ export function getNewbornClientHuntsJs() {
             await this.loadOverviewAndRuns();
             this.toast('Cluster Hunt launched for ' + picked.length + ' keywords', 'success');
           } catch (err) {
-            this.toast('Cluster hunt failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Cluster hunt failed: ' + err.message, 'error');
           } finally {
             this.isLaunchingClusterHunt = false;
           }
@@ -137,7 +137,7 @@ export function getNewbornClientHuntsJs() {
             await this.loadOverviewAndRuns();
             this.toast('Launched Related Pins extraction for ' + launched + ' seed pin(s)', 'success');
           } catch (err) {
-            this.toast('Related Pins launch failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Related Pins launch failed: ' + err.message, 'error');
           } finally {
             this.isSubmittingHunt = false;
           }
@@ -213,7 +213,7 @@ export function getNewbornClientHuntsJs() {
             }
             this.toast('Cancellation requested for Hunt #' + runId, 'info');
           } catch (err) {
-            this.toast('Cancel failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Cancel failed: ' + err.message, 'error');
           } finally {
             this.cancellingRun = false;
           }

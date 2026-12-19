@@ -163,7 +163,7 @@ export function getKeywordsClientPromotedMembers() {
             const qs = new URLSearchParams({ keyword_id: String(kwId), limit: '250' });
             if (wasActiveOnly) qs.set('active_only', 'true');
             const opts = req.signal ? { signal: req.signal } : undefined;
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/promoted?' + qs.toString()), opts);
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/promoted?' + qs.toString()), opts);
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
             const data = await res.json().catch(() => ({}));
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;

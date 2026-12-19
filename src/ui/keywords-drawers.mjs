@@ -11,6 +11,7 @@ import {
   renderPinDossierTextBlock,
   renderPinDossierKpiGrid
 } from './pin-dossier-drawer.mjs';
+import { renderIcon } from './shared/pae-icon.mjs';
 
 const COPY_BTN = 'px-2 py-1 rounded-lg text-[11px] font-medium kw-btn kw-rf';
 const HDR_NAV = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-btn disabled:opacity-40 kw-rf';
@@ -32,14 +33,14 @@ export function getKeywordDrawersAndModalsHtml() {
             </template>
             <h3 class="text-sm font-semibold kw-i uppercase tracking-wider kw-n">Pin Deep Dossier</h3>
             <span class="px-2 py-0.5 rounded-lg text-[10px] kw-n font-semibold border" :class="getPinMethodBadgeClass(_p())" x-text="getCanonicalPinFormat(_p(),'title')"></span>`,
-    actionsHtml: `<a :href="getPinDossierUrl(_p())" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold kw-pri inline-flex items-center gap-1 kw-rf"><i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i><span>Full Dossier</span></a>
+    actionsHtml: `<a :href="getPinDossierUrl(_p())" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold kw-pri inline-flex items-center gap-1 kw-rf">${renderIcon('external-link', 'w-3 h-3')}<span>Full Dossier</span></a>
             <button type="button" @click="copyToClipboard(_p()?.pin_id,'Copied Pin ID: '+_p()?.pin_id)" class="${COPY_BTN}" title="Copy Pin ID">ID</button>
             <button type="button" @click="copyToClipboard('https://www.pinterest.com/pin/'+_p()?.pin_id+'/','Copied URL')" class="${COPY_BTN}" title="Copy URL">URL</button>
             <button type="button" @click="copyToClipboard(_p()?.title||'','Copied Title')" class="${COPY_BTN}" title="Copy Title">Title</button>
             <div class="flex items-center gap-1 border-l kw-b pl-1.5 ml-1">
-              <button type="button" @click="prevInspectorPin()" :disabled="!hasPrevInspectorPin" aria-label="Previous pin" class="${HDR_NAV}"><i data-lucide="chevron-left" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
-              <button type="button" @click="nextInspectorPin()" :disabled="!hasNextInspectorPin" aria-label="Next pin" class="${HDR_NAV}"><i data-lucide="chevron-right" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
-              <a :href="'https://www.pinterest.com/pin/'+_p()?.pin_id+'/'" target="_blank" rel="noopener noreferrer" aria-label="Open pin on Pinterest" class="inline-flex items-center justify-center w-7 h-7 rounded-lg kw-pri kw-rf"><i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
+              <button type="button" @click="prevInspectorPin()" :disabled="!hasPrevInspectorPin" aria-label="Previous pin" class="${HDR_NAV}">${renderIcon('chevron-left', 'w-3.5 h-3.5')}</button>
+              <button type="button" @click="nextInspectorPin()" :disabled="!hasNextInspectorPin" aria-label="Next pin" class="${HDR_NAV}">${renderIcon('chevron-right', 'w-3.5 h-3.5')}</button>
+              <a :href="'https://www.pinterest.com/pin/'+_p()?.pin_id+'/'" target="_blank" rel="noopener noreferrer" aria-label="Open pin on Pinterest" class="inline-flex items-center justify-center w-7 h-7 rounded-lg kw-pri kw-rf">${renderIcon('arrow-up-right', 'w-3.5 h-3.5')}</a>
             </div>`,
     closeExpr: 'closePinInspector()',
     closeLabel: 'Close Pin Deep Dossier'
@@ -115,7 +116,7 @@ export function getKeywordDrawersAndModalsHtml() {
               <div class="rounded-xl overflow-hidden kw-w max-h-96 flex items-center justify-center relative">
                 <img :src="resolvePinImageUrl(dossierData?.creative?.image_url || activeInspectorPin?.image_url, '474x')" alt="" loading="lazy" class="w-full max-h-96 object-contain" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                 <div class="absolute top-3 right-3">
-                  <button type="button" @click="downloadHdAsset(_c()?.image_url||_p()?.image_url,_p()?.pin_id)" class="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-900 text-white text-[10px] kw-n font-semibold inline-flex items-center gap-1 cursor-pointer kw-rf"><i data-lucide="download" class="w-3 h-3" aria-hidden="true"></i><span>Download HD</span></button>
+                  <button type="button" @click="downloadHdAsset(_c()?.image_url||_p()?.image_url,_p()?.pin_id)" class="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-900 text-white text-[10px] kw-n font-semibold inline-flex items-center gap-1 cursor-pointer kw-rf">${renderIcon('download', 'w-3 h-3')}<span>Download HD</span></button>
                 </div>
                 <template x-if="_c()?.dominant_color">
                   <div class="absolute bottom-3 right-3 px-2 py-1 rounded-lg bg-slate-950/80 text-[10px] kw-n text-white flex items-center gap-1.5">
@@ -150,11 +151,11 @@ export function getKeywordDrawersAndModalsHtml() {
           <div class="space-y-2.5">
             <div class="flex items-center justify-between">
               <h4 class="text-xs font-semibold uppercase tracking-wider kw-t kw-n">Annotations &amp; SEO Keywords</h4>
-              <button type="button" @click="copyAllInspectorTags()" class="px-2.5 py-1 rounded-lg kw-act text-[11px] font-semibold inline-flex items-center gap-1 kw-rf"><i data-lucide="copy" class="w-3 h-3" aria-hidden="true"></i><span>Copy All</span></button>
+              <button type="button" @click="copyAllInspectorTags()" class="px-2.5 py-1 rounded-lg kw-act text-[11px] font-semibold inline-flex items-center gap-1 kw-rf">${renderIcon('copy', 'w-3 h-3')}<span>Copy All</span></button>
             </div>
             <div class="flex flex-wrap gap-1.5">
               <template x-for="tag in getInspectorAnnotations()" :key="tag">
-                <button type="button" @click="copyToClipboard(tag,'Copied keyword: '+tag)" class="px-2.5 py-1 rounded-lg kw-btn text-xs font-medium inline-flex items-center gap-1 kw-rf"><span x-text="decodeText(tag)"></span><i data-lucide="copy" class="w-2.5 h-2.5 opacity-50" aria-hidden="true"></i></button>
+                <button type="button" @click="copyToClipboard(tag,'Copied keyword: '+tag)" class="px-2.5 py-1 rounded-lg kw-btn text-xs font-medium inline-flex items-center gap-1 kw-rf"><span x-text="decodeText(tag)"></span>${renderIcon('copy', 'w-2.5 h-2.5 opacity-50')}</button>
               </template>
             </div>
           </div>
@@ -172,7 +173,7 @@ export function getKeywordDrawersAndModalsHtml() {
             </div>
 
             <div class="relative kw-s p-4 rounded-xl min-h-[190px] flex items-center justify-center">
-              <template x-if="isDossierLoading"><div class="py-8 text-center space-y-2"><i data-lucide="loader-2" class="w-5 h-5 animate-spin kw-m mx-auto" aria-hidden="true"></i><span class="text-xs kw-m kw-n">Loading trajectory...</span></div></template>
+              <template x-if="isDossierLoading"><div class="py-8 text-center space-y-2">${renderIcon('loader-2', 'w-5 h-5 animate-spin kw-m mx-auto')}<span class="text-xs kw-m kw-n">Loading trajectory...</span></div></template>
               <template x-if="!isDossierLoading&&visibleTrajectoryRows().length===0"><div class="py-8 text-center text-xs kw-m kw-n">No snapshot history yet.</div></template>
               <template x-if="!isDossierLoading&&visibleTrajectoryRows().length===1"><div class="text-center py-6 space-y-1"><p class="text-xs font-semibold kw-i kw-n">Baseline Recorded</p><p class="text-[11px] kw-m kw-n">Curves render after the next sync.</p></div></template>
               <template x-if="!isDossierLoading&&visibleTrajectoryRows().length>=2">

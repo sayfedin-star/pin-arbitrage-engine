@@ -10,6 +10,7 @@ import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mj
 import { renderPageBootstrapScript, renderClientJsScriptTag } from '../client-assets.mjs';
 import { getSettingsCoreCardsHtml } from './settings-cards.mjs';
 import { getSettingsSecondaryCardsHtml } from './settings-vault-and-profiles.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 export function getSettingsPageHtml() {
   return `<!DOCTYPE html>
@@ -38,11 +39,11 @@ ${renderAppSidebar({
 
         <div class="flex items-center gap-2 shrink-0">
           <button type="button" @click="resetDefaults()" :disabled="isSaving" class="pae-btn px-3.5 py-2.5 font-semibold disabled:opacity-50">
-            <i data-lucide="rotate-ccw" class="w-3.5 h-3.5" aria-hidden="true"></i>
+            ${renderIcon('rotate-ccw', 'w-3.5 h-3.5')}
             <span>Reset Defaults</span>
           </button>
           <button type="button" @click="saveSettings()" :disabled="isSaving" class="pae-btn-pri px-4 py-2.5 shadow-xs disabled:opacity-50">
-            <i data-lucide="save" class="w-4 h-4" aria-hidden="true"></i>
+            ${renderIcon('save', 'w-4 h-4')}
             <span x-text="isSaving ? 'Saving...' : 'Save Workspace Settings'">Save Workspace Settings</span>
           </button>
         </div>

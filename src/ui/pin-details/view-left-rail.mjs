@@ -4,6 +4,7 @@
  */
 
 import { renderPdIcon } from '../shared/svg-icons.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 export function getPinDetailsLeftRailHtml() {
   const iconBtnCls = 'pae-icon-btn h-7 w-7 rounded-lg disabled:opacity-50';
@@ -21,7 +22,7 @@ export function getPinDetailsLeftRailHtml() {
           <div class="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
             <div class="relative" @mouseenter="openTechSpecsPopover()" @mouseleave="closeTechSpecsPopoverIfNotPinned()" @keydown.escape="closeTechSpecsPopover()" @click.outside="closeTechSpecsPopover()">
               <button type="button" @click="toggleTechSpecsPopover()" @focus="openTechSpecsPopover()" :aria-expanded="techSpecsOpen ? 'true' : 'false'" aria-controls="pin-tech-specs-popover" aria-label="Technical specs" title="Technical specs" class="${cornerBtnCls}">
-                <i data-lucide="info" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                ${renderIcon('info', 'w-3.5 h-3.5')}
               </button>
               <div id="pin-tech-specs-popover" role="region" aria-label="Technical specifications" x-show="techSpecsOpen" x-cloak class="absolute right-0 mt-1.5 w-60 z-30 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl space-y-2 text-[11px]">
                 <div class="pd-lbl border-b pd-div pb-1.5">Technical Specs</div>
@@ -43,7 +44,7 @@ export function getPinDetailsLeftRailHtml() {
               </div>
             </div>
             <button type="button" @click="downloadHdAsset(dossier?.creative?.image_url, { pinId, notifyOnError: true })" aria-label="Download HD image" title="Download HD image" class="${cornerBtnCls}">
-              <i data-lucide="download" class="w-3.5 h-3.5" aria-hidden="true"></i>
+              ${renderIcon('download', 'w-3.5 h-3.5')}
             </button>
           </div>
         </div>
@@ -51,7 +52,7 @@ export function getPinDetailsLeftRailHtml() {
         <!-- Unified Parallel Sync Live Pin Button (PinResource + Public Preview + URL Global Saves) -->
         <div class="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 rounded-b-2xl">
           <button type="button" @click="triggerLiveDeepSync()" :disabled="isSyncing" class="w-full pae-btn-pri h-9 px-3 shadow-xs disabled:opacity-50" title="Sync live metrics, annotations, and article saves in parallel">
-            <i data-lucide="refresh-cw" :class="isSyncing ? 'animate-spin' : ''" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+            ${renderIcon('refresh-cw', 'w-3.5 h-3.5 shrink-0', `:class="isSyncing ? 'animate-spin' : ''"`)}
             <span class="truncate" x-text="isSyncing ? 'Syncing Live Pin...' : 'Sync Live Pin'">Sync Live Pin</span>
           </button>
         </div>

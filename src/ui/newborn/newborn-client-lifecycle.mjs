@@ -57,16 +57,24 @@ export function getNewbornClientLifecycleJs() {
         },
 
         async apiJson(url, options = {}) {
-          if (typeof this.paeApiJson === 'function') {
-            return this.paeApiJson(url, options);
+          if (typeof this.paeRequestJson === 'function') {
+            return this.paeRequestJson(url, options);
           }
-          const fetcher = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.requestJson === 'function') {
+            return window.PAE.requestJson(url, options);
+          }
+          const fetcher = (typeof window !== 'undefined' && (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch));
           const headers = this.getAuthHeaders({ Accept: 'application/json', ...(options.headers || {}) });
           if (options.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
           const res = await fetcher(url, { ...options, headers });
           const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-          return { res, data };
+          if (!res.ok || data?.success === false) {
+            const err = new Error(data?.message || data?.error || ('HTTP ' + res.status));
+            err.status = res.status;
+            err.data = data;
+            throw err;
+          }
+          return { ok: true, res, status: res.status, data };
         },
 
         handleEscapeKey() {
@@ -140,10 +148,17 @@ export function getNewbornClientLifecycleJs() {
                 home_feed: Boolean(et.home_feed?.enabled)
               };
             }
+            const staticCat = typeof window !== 'undefined' ? (window.PAE_DISCOVER_CATALOGS || window.PAE?.catalogs) : null;
             if (wsData) {
               if (wsData.cookie_status) this.cookieStatus = wsData.cookie_status;
               if (Array.isArray(wsData.l1_interests_catalog) && wsData.l1_interests_catalog.length > 0) this.l1InterestsCatalog = wsData.l1_interests_catalog;
               if (Array.isArray(wsData.supported_countries) && wsData.supported_countries.length > 0) this.supportedCountries = wsData.supported_countries;
+            }
+            if ((!Array.isArray(this.l1InterestsCatalog) || this.l1InterestsCatalog.length === 0) && Array.isArray(staticCat?.l1_interests_catalog)) {
+              this.l1InterestsCatalog = staticCat.l1_interests_catalog;
+            }
+            if ((!Array.isArray(this.supportedCountries) || this.supportedCountries.length === 0) && Array.isArray(staticCat?.supported_countries)) {
+              this.supportedCountries = staticCat.supported_countries;
             }
           };
           const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
@@ -201,7 +216,9 @@ export function getNewbornClientLifecycleJs() {
             this.pinTargetsPopoverOpen = false;
             this.toast('Saved surface pin targets to Workspace Settings', 'success');
           } catch (err) {
-            this.toast('Failed to save pin targets: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) {
+              this.toast('Failed to save pin targets: ' + err.message, 'error');
+            }
           } finally {
             this.isSavingPinTargets = false;
           }
@@ -218,7 +235,9 @@ export function getNewbornClientLifecycleJs() {
             this.toast('Related Auto-Trigger ' + (nextVal ? 'enabled' : 'disabled'), 'success');
           } catch (err) {
             this.relatedAutoTriggerEnabled = prevVal;
-            this.toast('Could not update Related Auto-Trigger: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) {
+              this.toast('Could not update Related Auto-Trigger: ' + err.message, 'error');
+            }
           } finally {
             this.isTogglingRelatedAutoTrigger = false;
           }

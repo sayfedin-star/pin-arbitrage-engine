@@ -11,6 +11,7 @@ import { getKeywordsIntakeModalHtml } from './keywords-intake-modal.mjs';
 import { renderClientJsScriptTag, serializeSafeJsonForInlineScript } from '../client-assets.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 import { renderStudioMainOpen } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 const KEYWORDS_STUDIO_CSS = [
   '.table-sticky-header th{position:sticky;top:0;z-index:20}',
@@ -51,10 +52,10 @@ function renderKeywordsModalsHtml() {
     <div x-show="isBulkFolderModalOpen" class="relative w-full max-w-md kw-s rounded-2xl shadow-2xl p-6 space-y-4 z-10" role="dialog" aria-modal="true" aria-label="Add to Campaign Folder">
       <div class="flex items-center justify-between pb-3 border-b kw-b">
         <div class="flex items-center gap-2.5">
-          <div class="w-8 h-8 rounded-xl kw-p flex items-center justify-center"><i data-lucide="folder-plus" class="w-4 h-4" aria-hidden="true"></i></div>
+          <div class="w-8 h-8 rounded-xl kw-p flex items-center justify-center">${renderIcon('folder-plus', 'w-4 h-4')}</div>
           <div><h3 class="text-sm font-semibold kw-i">Add to Campaign</h3><p class="text-[11px] kw-m kw-n" x-text="selectedKeywordIds.length + ' keywords selected'"></p></div>
         </div>
-        <button type="button" @click="isBulkFolderModalOpen = false" aria-label="Close modal" class="${closeBtn}"><i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i></button>
+        <button type="button" @click="isBulkFolderModalOpen = false" aria-label="Close modal" class="${closeBtn}">${renderIcon('x', 'w-4 h-4')}</button>
       </div>
       <div class="space-y-2.5">
         <label class="block text-xs font-medium kw-t">Target Campaign</label>
@@ -75,10 +76,10 @@ function renderKeywordsModalsHtml() {
     <div x-show="isFleetDispatchModalOpen" class="relative w-full max-w-lg kw-s rounded-2xl shadow-2xl p-6 space-y-5 z-10" role="dialog" aria-modal="true" aria-label="Dispatch Background Fleet Sync">
       <div class="flex items-center justify-between pb-3 border-b kw-b">
         <div class="flex items-center gap-3">
-          <div class="w-9 h-9 rounded-xl kw-p flex items-center justify-center"><i data-lucide="play" class="w-4 h-4" aria-hidden="true"></i></div>
+          <div class="w-9 h-9 rounded-xl kw-p flex items-center justify-center">${renderIcon('play', 'w-4 h-4')}</div>
           <div><h3 class="text-sm font-semibold kw-i">Dispatch Fleet Sync</h3><p class="text-[11px] kw-m">Run asynchronous SERP ranking and velocity updates in the background</p></div>
         </div>
-        <button type="button" @click="isFleetDispatchModalOpen = false" aria-label="Close modal" class="${closeBtn}"><i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i></button>
+        <button type="button" @click="isFleetDispatchModalOpen = false" aria-label="Close modal" class="${closeBtn}">${renderIcon('x', 'w-4 h-4')}</button>
       </div>
       <div class="space-y-4">
         <div>
@@ -112,7 +113,7 @@ function renderKeywordsModalsHtml() {
         <div class="flex items-center gap-2">
           <button type="button" @click="isFleetDispatchModalOpen = false" class="px-4 py-2 rounded-xl text-xs font-medium kw-btn kw-rf">Cancel</button>
           <button type="button" @click="executeFleetDispatch()" :disabled="isWorkflowDispatching" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri disabled:opacity-50 shadow-xs inline-flex items-center gap-1.5 kw-rf">
-            <i data-lucide="play" class="w-3.5 h-3.5" :class="isWorkflowDispatching ? 'animate-spin' : ''" aria-hidden="true"></i><span>Dispatch Sync</span>
+            ${renderIcon('play', 'w-3.5 h-3.5', `:class="isWorkflowDispatching ? 'animate-spin' : ''"`)}<span>Dispatch Sync</span>
           </button>
         </div>
       </div>
@@ -123,8 +124,8 @@ function renderKeywordsModalsHtml() {
     <div x-show="isCreateFolderModalOpen" @click="isCreateFolderModalOpen = false" class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"></div>
     <div x-show="isCreateFolderModalOpen" class="relative w-full max-w-md kw-s rounded-2xl shadow-2xl p-6 space-y-4 z-10" role="dialog" aria-modal="true" aria-label="Create Campaign">
       <div class="flex items-center justify-between pb-3 border-b kw-b">
-        <div class="flex items-center gap-2"><i data-lucide="folder-plus" class="w-4 h-4 kw-t" aria-hidden="true"></i><h3 class="text-sm font-semibold kw-i">Create Campaign</h3></div>
-        <button type="button" @click="isCreateFolderModalOpen = false" aria-label="Close modal" class="${closeBtn}"><i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i></button>
+        <div class="flex items-center gap-2">${renderIcon('folder-plus', 'w-4 h-4 kw-t')}<h3 class="text-sm font-semibold kw-i">Create Campaign</h3></div>
+        <button type="button" @click="isCreateFolderModalOpen = false" aria-label="Close modal" class="${closeBtn}">${renderIcon('x', 'w-4 h-4')}</button>
       </div>
       <div class="space-y-3 text-xs">
         <div><label for="kw-create-campaign-name" class="block font-medium kw-t mb-1">Campaign Name</label><input id="kw-create-campaign-name" type="text" x-model="newFolder.name" placeholder="e.g. Autumn Dinners & Casseroles" class="w-full px-3 py-2 rounded-xl kw-inp kw-rf"></div>
@@ -134,7 +135,7 @@ function renderKeywordsModalsHtml() {
           <div class="flex items-center gap-2">
             <template x-for="c in ['#0f172a', '#334155', '#475569', '#64748b', '#94a3b8']" :key="c">
               <button type="button" @click="newFolder.color = c" aria-label="Select campaign color" class="w-6 h-6 rounded-full transition flex items-center justify-center cursor-pointer border kw-rf" :class="newFolder.color === c ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-slate-100 dark:ring-offset-slate-900 border-white' : 'border-transparent'" :style="{ backgroundColor: safeColor(c, '#334155') }">
-                <span x-show="newFolder.color === c" class="inline-flex"><i data-lucide="check" class="w-3 h-3 text-white" aria-hidden="true"></i></span>
+                <span x-show="newFolder.color === c" class="inline-flex">${renderIcon('check', 'w-3 h-3 text-white')}</span>
               </button>
             </template>
           </div>

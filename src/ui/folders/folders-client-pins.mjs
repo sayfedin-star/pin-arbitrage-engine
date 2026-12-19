@@ -171,7 +171,7 @@ export function getFoldersClientPinsMembers() {
           return params.toString();
         },
 
-        async fetchCrossoverPage({ refresh = false, resetPage = false, autoStepBack = false, notifyRefresh = false } = {}) {
+        async fetchCrossoverPage({ refresh = false, resetPage = false, autoStepBack = false, notifyRefresh = false, _steppedBack = false } = {}) {
           if (!this.activeFolderId) return null;
           if (resetPage) this.currentPage = 1;
           if (this._crossoverAbortController) {
@@ -185,7 +185,7 @@ export function getFoldersClientPinsMembers() {
           try {
             const qs = this.buildCrossoverQueryString({ refresh });
             const url = '/api/folders/' + encodeURIComponent(this.activeFolderId) + '/crossover?' + qs;
-            const res = await (window.safeApiFetch || fetch)(url, { timeout: 30000, retries: 1, ...(signal ? { signal } : {}) });
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, { timeout: 30000, retries: 1, ...(signal ? { signal } : {}) });
             if (reqSeq !== this._crossoverReqSeq || (signal && signal.aborted)) return null;
             if (!res.ok) {
               const errData = await res.json().catch(() => ({}));
@@ -206,10 +206,15 @@ export function getFoldersClientPinsMembers() {
               if (rawCross.pagination && typeof rawCross.pagination === 'object') {
                 this._crossoverServerPaginated = true;
                 this.crossoverPagination = { ...rawCross.pagination };
-                this.currentPage = Math.max(1, Number(rawCross.pagination.page || 1));
-                if (autoStepBack && (rawCross.all_pins || []).length === 0 && Number(rawCross.pagination.total_filtered || 0) > 0 && this.currentPage > 1) {
-                  this.currentPage = Math.max(1, Math.min(this.currentPage - 1, Number(rawCross.pagination.total_pages || 1)));
-                  return await this.fetchCrossoverPage({ refresh: false, resetPage: false, autoStepBack: false });
+                this.currentPage = Math.max(1, Number(rawCross.pagination.page || this.currentPage || 1));
+                const filteredTotal = Number(rawCross.pagination.total_filtered ?? rawCross.pagination.total ?? 0);
+                const pageSize = Math.max(1, Number(rawCross.pagination.page_size || this.pageSize || 10));
+                const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function'
+                  ? this.paeStepBackIfEmptyPage({ itemsLength: (rawCross.all_pins || []).length, total: filteredTotal, page: this.currentPage, pageSize })
+                  : null;
+                if (step?.shouldRetry || (autoStepBack && !_steppedBack && (rawCross.all_pins || []).length === 0 && filteredTotal > 0 && this.currentPage > 1)) {
+                  this.currentPage = step?.shouldRetry ? step.nextPage : Math.max(1, Math.min(this.currentPage - 1, Number(rawCross.pagination.total_pages || 1)));
+                  return await this.fetchCrossoverPage({ refresh: false, resetPage: false, autoStepBack: false, notifyRefresh, _steppedBack: true });
                 }
               } else {
                 this._crossoverServerPaginated = false;

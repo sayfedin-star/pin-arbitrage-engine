@@ -12,6 +12,7 @@ import { renderCreatorVisualFeedModal } from '../shared/creator-visual-feed-moda
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
 import { escapeHtml, renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 import { renderPdIcon, renderPinDetailsSvgSprite } from '../shared/svg-icons.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 export function getPinDetailPageHtml(pinId = '') {
   const safePinId = String(pinId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
@@ -202,8 +203,8 @@ function getPinDetailsBodyHtml(safePinId) {
     <div x-show="!loading && (!dossier || !dossier.success)" class="flex-1 flex items-center justify-center p-8" x-cloak>
       <div class="pae-card max-w-md w-full p-8 text-center flex flex-col items-center gap-4 shadow-lg">
         <div class="pae-badge w-12 h-12 p-0 rounded-full justify-center">
-          <span x-show="isDbBusy" class="inline-flex"><i data-lucide="hourglass" class="w-5 h-5" aria-hidden="true"></i></span>
-          <span x-show="!isDbBusy" class="inline-flex"><i data-lucide="alert-circle" class="w-5 h-5" aria-hidden="true"></i></span>
+          <span x-show="isDbBusy" class="inline-flex">${renderIcon('hourglass', 'w-5 h-5')}</span>
+          <span x-show="!isDbBusy" class="inline-flex">${renderIcon('alert-circle', 'w-5 h-5')}</span>
         </div>
         <div>
           <h2 class="text-base font-semibold pae-text" x-text="isDbBusy ? 'Database Busy' : 'Pin Telemetry Unavailable'"></h2>
@@ -235,18 +236,18 @@ function getPinDetailsBodyHtml(safePinId) {
               aria-label="Pin telemetry sections"
             >
               <button type="button" id="pin-tab-intelligence" role="tab" aria-controls="pin-panel-intelligence" :aria-selected="activeTab === 'intelligence' ? 'true' : 'false'" :tabindex="activeTab === 'intelligence' ? 0 : -1" @click="activeTab = 'intelligence'" @keydown="onTabKeydown($event, 0)" class="pd-tab pd-f" :class="activeTab === 'intelligence' ? 'pd-tab-on' : 'pd-tab-off'">
-                <i data-lucide="sparkles" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Intelligence</span>
+                ${renderIcon('sparkles', 'w-3.5 h-3.5')}<span>Intelligence</span>
               </button>
               <button type="button" id="pin-tab-ledger" role="tab" aria-controls="pin-panel-ledger" :aria-selected="activeTab === 'ledger' ? 'true' : 'false'" :tabindex="activeTab === 'ledger' ? 0 : -1" @click="activeTab = 'ledger'" @keydown="onTabKeydown($event, 1)" class="pd-tab pd-f" :class="activeTab === 'ledger' ? 'pd-tab-on' : 'pd-tab-off'">
-                <i data-lucide="history" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Snapshot Log</span>
+                ${renderIcon('history', 'w-3.5 h-3.5')}<span>Snapshot Log</span>
                 <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'ledger' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="filteredDays().length"></span>
               </button>
               <button type="button" id="pin-tab-rankings" role="tab" aria-controls="pin-panel-rankings" :aria-selected="activeTab === 'rankings' ? 'true' : 'false'" :tabindex="activeTab === 'rankings' ? 0 : -1" @click="activeTab = 'rankings'" @keydown="onTabKeydown($event, 2)" class="pd-tab pd-f" :class="activeTab === 'rankings' ? 'pd-tab-on' : 'pd-tab-off'">
-                <i data-lucide="search" class="w-3.5 h-3.5" aria-hidden="true"></i><span>SERP &amp; Trend Rankings</span>
+                ${renderIcon('search', 'w-3.5 h-3.5')}<span>SERP &amp; Trend Rankings</span>
                 <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'rankings' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="dossier?.dual_serp?.ranking_keywords?.length || 0"></span>
               </button>
               <button type="button" id="pin-tab-related" role="tab" aria-controls="pin-panel-related" :aria-selected="activeTab === 'related' ? 'true' : 'false'" :tabindex="activeTab === 'related' ? 0 : -1" @click="activeTab = 'related'" @keydown="onTabKeydown($event, 3)" class="pd-tab pd-f" :class="activeTab === 'related' ? 'pd-tab-on' : 'pd-tab-off'">
-                <i data-lucide="git-branch" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Related Pins</span>
+                ${renderIcon('git-branch', 'w-3.5 h-3.5')}<span>Related Pins</span>
                 <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'related' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="dossier?.related_pins?.total_related_pins || 0"></span>
               </button>
             </div>

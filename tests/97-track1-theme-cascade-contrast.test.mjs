@@ -304,7 +304,7 @@ describe('97. Track 1 — Global Light & Dark Theme Cascade Architecture, Specif
     }
 
     const paeRules = rules.filter((r) => /\.pae-/.test(r.selectorText));
-    assert.equal(paeRules.length, 20, 'PAE_COMPOSITE_CSS must contain exactly 20 shared composite primitive rules');
+    assert.equal(paeRules.length, 21, 'PAE_COMPOSITE_CSS must contain exactly 21 shared composite primitive rules');
 
     let bgColorDecls = 0;
     for (const r of paeRules) {

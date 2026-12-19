@@ -10,6 +10,7 @@
 import { renderClientJsScriptTag } from './client-assets.mjs';
 import { renderCommandPaletteModalHtml } from './app-sidebar-palette-modal.mjs';
 import { compactHtmlFragment } from './shared-head.mjs';
+import { renderIcon, renderDynamicIcon } from './shared/pae-icon.mjs';
 
 function renderWorkspaceSwitcherHtml() {
   return `
@@ -24,14 +25,14 @@ function renderWorkspaceSwitcherHtml() {
             :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!w-10 !h-10 !mx-auto !justify-center !p-0' : ''">
             <div class="flex items-center space-x-2 min-w-0" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!space-x-0 justify-center' : ''">
               <span class="w-6 h-6 rounded-lg bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
-                <i data-lucide="layers" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                ${renderIcon('layers', 'w-3.5 h-3.5')}
               </span>
               <div x-show="isMobileMenuOpen || !isSidebarCollapsed" class="min-w-0 text-left">
                 <div class="text-[9px] pae-num uppercase tracking-wider pae-muted leading-none mb-0.5">Workspace</div>
                 <div class="truncate text-xs font-semibold leading-tight" x-text="activeWorkspaceName()">Default Workspace</div>
               </div>
             </div>
-            <i x-show="isMobileMenuOpen || !isSidebarCollapsed" data-lucide="chevrons-up-down" class="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true"></i>
+            ${renderIcon('chevrons-up-down', 'w-3.5 h-3.5 text-slate-400 shrink-0', 'x-show="isMobileMenuOpen || !isSidebarCollapsed"')}
           </button>
           <div
             x-show="open && (isMobileMenuOpen || !isSidebarCollapsed)"
@@ -64,7 +65,7 @@ function renderWorkspaceSwitcherHtml() {
                 x-show="!creating"
                 @click="creating = true"
                 class="w-full flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">
-                <i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                ${renderIcon('plus', 'w-3.5 h-3.5')}
                 <span>New Workspace</span>
               </button>
               <div x-show="errorMsg" x-cloak x-text="errorMsg" class="mt-1 px-2 text-[10px] text-slate-600 dark:text-slate-300"></div>
@@ -101,7 +102,7 @@ function renderAppTopbar({
         aria-label="Toggle Navigation Menu"
         class="md:hidden ${iconBtnCls} shrink-0"
         title="Toggle Navigation Menu">
-        <i data-lucide="menu" class="w-4 h-4" aria-hidden="true"></i>
+        ${renderIcon('menu', 'w-4 h-4')}
       </button>
 
       ${customHeaderLeftHtml}
@@ -116,7 +117,7 @@ function renderAppTopbar({
         aria-label="Search or Jump (Cmd+K)"
         class="${iconBtnCls}"
         title="Search or Jump to Studio (Cmd+K)">
-        <i data-lucide="search" class="w-4 h-4" aria-hidden="true"></i>
+        ${renderIcon('search', 'w-4 h-4')}
       </button>
 
       <button
@@ -125,8 +126,7 @@ function renderAppTopbar({
         class="${iconBtnCls}"
         :title="${darkExpr} ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
         aria-label="Toggle color theme">
-        <span x-show="!${darkExpr}" class="inline-flex"><i data-lucide="moon" class="w-4 h-4" aria-hidden="true"></i></span>
-        <span x-show="${darkExpr}" class="inline-flex"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
+        <span class="inline-flex">${renderDynamicIcon(`${darkExpr} ? 'sun' : 'moon'`, 'w-4 h-4')}</span>
       </button>
 
       ${hasRefreshHandler ? `<button
@@ -135,7 +135,7 @@ function renderAppTopbar({
         class="${iconBtnCls}"
         title="Refresh View Data"
         aria-label="Refresh View Data">
-        <i data-lucide="rotate-cw"${loadingSpinAttr} class="w-4 h-4" aria-hidden="true"></i>
+        ${renderIcon('rotate-cw', 'w-4 h-4', loadingSpinAttr)}
       </button>` : ''}
     </div>
   </header>`;
@@ -153,7 +153,7 @@ function renderAppTopbar({
         class="pae-btn justify-between gap-3 px-3.5 py-1.5 pae-muted bg-slate-50 dark:bg-slate-900 w-56 md:w-64 lg:w-80 group shadow-2xs text-left"
         title="Search or Jump to Studio (Cmd+K)">
         <div class="flex items-center gap-2 truncate">
-          <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-colors shrink-0" aria-hidden="true"></i>
+          ${renderIcon('search', 'w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-colors shrink-0')}
           <span class="truncate pae-muted">Quick search pins, creators...</span>
         </div>
         <div class="flex items-center gap-1 font-mono text-[10px] shrink-0">
@@ -169,8 +169,7 @@ function renderAppTopbar({
         class="${iconBtnCls}"
         :title="${darkExpr} ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
         aria-label="Toggle color theme">
-        <span x-show="!${darkExpr}" class="inline-flex"><i data-lucide="moon" class="w-4 h-4" aria-hidden="true"></i></span>
-        <span x-show="${darkExpr}" class="inline-flex"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
+        <span class="inline-flex">${renderDynamicIcon(`${darkExpr} ? 'sun' : 'moon'`, 'w-4 h-4')}</span>
       </button>
 
       ${hasRefreshHandler ? `<button
@@ -179,7 +178,7 @@ function renderAppTopbar({
         class="${iconBtnCls}"
         title="Refresh View Data"
         aria-label="Refresh View Data">
-        <i data-lucide="rotate-cw"${loadingSpinAttr} class="w-4 h-4" aria-hidden="true"></i>
+        ${renderIcon('rotate-cw', 'w-4 h-4', loadingSpinAttr)}
       </button>` : ''}
     </div>
   </header>`;
@@ -238,7 +237,7 @@ export function renderAppSidebar({
             :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!w-10 !h-10 !justify-center !p-0' : ''"
             title="${item.label}">
             <div class="flex items-center space-x-2.5" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!space-x-0 justify-center' : ''">
-              <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0 ${item.active ? iconActive : iconInactive}" aria-hidden="true"></i>
+              ${renderIcon(item.icon, `w-4 h-4 shrink-0 ${item.active ? iconActive : iconInactive}`)}
               <span x-show="isMobileMenuOpen || !isSidebarCollapsed" class="truncate">${item.label}</span>
             </div>
           </a>`).join('\n');
@@ -251,7 +250,7 @@ export function renderAppSidebar({
           :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!w-10 !h-10 !p-0 !justify-center mx-auto' : ''"
           title="Quick Jump &amp; Search (Cmd+K)">
           <span class="flex items-center truncate space-x-2" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!space-x-0 justify-center' : ''">
-            <i data-lucide="command" class="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-slate-500" aria-hidden="true"></i>
+            ${renderIcon('command', 'w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-slate-500')}
             <span x-show="isMobileMenuOpen || !isSidebarCollapsed" class="truncate text-[11px]">Quick Search</span>
           </span>
           <kbd x-show="isMobileMenuOpen || !isSidebarCollapsed" class="pae-badge rounded px-1.5 py-0.5 text-[10px] font-mono">Cmd+K</kbd>
@@ -266,25 +265,24 @@ export function renderAppSidebar({
   <header class="md:hidden border-b pae-border bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl sticky top-0 z-40 px-4 py-2.5 flex items-center justify-between shadow-xs">
     <div class="flex items-center space-x-2.5">
       <button type="button" @click="isMobileMenuOpen = !isMobileMenuOpen" aria-label="Toggle Navigation Menu" class="${mobBtnCls}" title="Toggle Navigation Menu">
-        <i data-lucide="menu" class="w-5 h-5" aria-hidden="true"></i>
+        ${renderIcon('menu', 'w-5 h-5')}
       </button>
       <a href="/radar" class="flex items-center space-x-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded-lg">
         <div class="h-8 w-8 rounded-lg bg-slate-900 dark:bg-slate-100 flex items-center justify-center text-white dark:text-slate-900 shadow-xs">
-          <i data-lucide="cpu" class="w-4 h-4" aria-hidden="true"></i>
+          ${renderIcon('cpu', 'w-4 h-4')}
         </div>
         <span class="font-bold text-sm tracking-tight pae-text">Pin Arbitrage</span>
       </a>
     </div>
     <div class="flex items-center space-x-1.5">
       <button type="button" @click="window.dispatchEvent(new CustomEvent('pae:open-command-palette'))" aria-label="Search" class="${mobBtnCls}" title="Search or Jump (Cmd+K)">
-        <i data-lucide="search" class="w-4 h-4" aria-hidden="true"></i>
+        ${renderIcon('search', 'w-4 h-4')}
       </button>
       <button type="button" @click="toggleTheme()" aria-label="Toggle Theme" class="${mobBtnCls}" :title="${darkExpr} ? 'Light Mode' : 'Dark Mode'">
-        <span x-show="!${darkExpr}" class="inline-flex"><i data-lucide="moon" class="w-4 h-4" aria-hidden="true"></i></span>
-        <span x-show="${darkExpr}" class="inline-flex"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
+        <span class="inline-flex">${renderDynamicIcon(`${darkExpr} ? 'sun' : 'moon'`, 'w-4 h-4')}</span>
       </button>
       ${hasRefreshHandler ? `<button type="button" @click="${refreshHandler}"${disabledRefreshAttr} aria-label="Refresh Data" class="${mobBtnCls}" title="Refresh Data">
-        <i data-lucide="rotate-cw"${loadingSpinAttr} class="w-4 h-4" aria-hidden="true"></i>
+        ${renderIcon('rotate-cw', 'w-4 h-4', loadingSpinAttr)}
       </button>` : ''}
     </div>
   </header>`}
@@ -307,7 +305,7 @@ export function renderAppSidebar({
       <div class="flex items-center justify-between transition-all duration-300" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'flex-col space-y-2.5 items-center !justify-center' : 'justify-between'">
         <a href="/radar" @click="isMobileMenuOpen = false" class="flex items-center space-x-3 overflow-hidden group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded-xl">
           <div class="h-10 w-10 rounded-xl bg-slate-900 dark:bg-slate-100 flex items-center justify-center shadow-xs text-white dark:text-slate-900 shrink-0 transition">
-            <i data-lucide="cpu" class="w-5 h-5" aria-hidden="true"></i>
+            ${renderIcon('cpu', 'w-5 h-5')}
           </div>
           <div x-show="isMobileMenuOpen || !isSidebarCollapsed" x-transition.opacity.duration.200ms class="overflow-hidden whitespace-nowrap">
             <span class="font-bold text-sm lg:text-base tracking-tight pae-text truncate block">Pin Arbitrage</span>
@@ -320,7 +318,7 @@ export function renderAppSidebar({
           @click="isMobileMenuOpen = false"
           aria-label="Close Navigation Menu"
           class="md:hidden text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer">
-          <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
+          ${renderIcon('x', 'w-5 h-5')}
         </button>
 
         <button
@@ -331,8 +329,8 @@ export function renderAppSidebar({
           :title="isSidebarCollapsed ? 'Expand Sidebar (Ctrl+B)' : 'Collapse Sidebar (Ctrl+B)'"
           :aria-expanded="(!isSidebarCollapsed).toString()"
           aria-label="Toggle Sidebar">
-          <span x-show="!isSidebarCollapsed" class="inline-flex"><i data-lucide="chevrons-left" class="w-4 h-4" aria-hidden="true"></i></span>
-          <span x-show="isSidebarCollapsed" x-cloak class="inline-flex"><i data-lucide="chevrons-right" class="w-4 h-4" aria-hidden="true"></i></span>
+          <span x-show="!isSidebarCollapsed" class="inline-flex">${renderIcon('chevrons-left', 'w-4 h-4')}</span>
+          <span x-show="isSidebarCollapsed" x-cloak class="inline-flex">${renderIcon('chevrons-right', 'w-4 h-4')}</span>
         </button>
       </div>
 
@@ -348,12 +346,11 @@ export function renderAppSidebar({
       ${!showTopbar ? `
       <div :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'flex flex-col space-y-2 items-center' : 'flex items-center justify-between pt-1'">
         <button type="button" @click="toggleTheme()" class="pae-btn active:scale-95 shadow-xs" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'w-10 h-10 p-0' : 'flex-1 mr-2 space-x-2 py-2 px-3'" title="Switch Theme" aria-label="Toggle theme">
-          <span x-show="!${darkExpr}" class="inline-flex"><i data-lucide="moon" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
-          <span x-show="${darkExpr}" class="inline-flex"><i data-lucide="sun" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
+          <span class="inline-flex">${renderDynamicIcon(`${darkExpr} ? 'sun' : 'moon'`, 'w-3.5 h-3.5')}</span>
           <span x-show="isMobileMenuOpen || !isSidebarCollapsed" x-text="${darkExpr} ? 'Light' : 'Dark'"></span>
         </button>
         ${hasRefreshHandler ? `<button type="button" @click="${refreshHandler}"${disabledRefreshAttr} class="pae-icon-btn active:scale-95 shadow-xs" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'w-10 h-10 p-0' : 'p-2'" title="Refresh Data" aria-label="Refresh Data">
-          <i data-lucide="rotate-cw"${loadingSpinAttr} class="w-4 h-4" aria-hidden="true"></i>
+          ${renderIcon('rotate-cw', 'w-4 h-4', loadingSpinAttr)}
         </button>` : ''}
       </div>` : ''}
     </div>

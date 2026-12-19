@@ -36,7 +36,7 @@ import { getNewbornPageHtml } from '../src/ui/newborn/index.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
 import { getWatchlistPageHtml } from '../src/ui/watchlist/index.mjs';
-import { verifyVendorTailwindCoverage } from '../scripts/build-ui-css.mjs';
+import { verifyVendorTailwindCoverage, verifyVendorIconSprite } from '../scripts/build-ui-css.mjs';
 import { verifyAcyclicModuleDag } from '../scripts/check-module-dag.mjs';
 import { buildDispatchStepSummaryMarkdown } from '../scripts/lib/creator-fleet-reports.mjs';
 import {
@@ -139,6 +139,11 @@ describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CS
     assert.equal(tailwindCoverage.hasJetBrainsMono, true);
     assert.equal(tailwindCoverage.hasDarkSelector, true);
 
+    const iconCoverage = verifyVendorIconSprite(process.cwd());
+    assert.equal(iconCoverage.ok, true, `Vendored SVG icon sprite failed: ${JSON.stringify(iconCoverage)}`);
+    assert.equal(iconCoverage.legacyLucideRefs.length, 0);
+    assert.equal(iconCoverage.legacyLucideFilePresent, false);
+
     const headHtml = renderSharedDocumentHead({
       title: 'Hardening Test'
     });
@@ -146,8 +151,9 @@ describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CS
     assert.equal(headHtml.includes('cdn.jsdelivr.net'), false);
     assert.equal(headHtml.includes('unpkg.com'), false);
     assert.equal(headHtml.includes('tailwind.config'), false);
+    assert.equal(headHtml.includes('lucide.min.js'), false);
     assert.ok(headHtml.includes(getVendorAssetUrl('tailwind.css')));
-    assert.ok(headHtml.includes(getVendorAssetUrl('lucide.min.js')));
+    assert.ok(headHtml.includes(getVendorAssetUrl('pae-icons.svg')));
     assert.ok(headHtml.includes(getVendorAssetUrl('alpine.min.js')));
 
     for (const [label, html] of [
@@ -190,7 +196,7 @@ describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CS
 
       for (const [fileName, expectedContentType] of [
         ['tailwind.css', /text\/css/i],
-        ['lucide.min.js', /application\/javascript/i],
+        ['pae-icons.svg', /image\/svg\+xml/i],
         ['alpine.min.js', /application\/javascript/i]
       ]) {
         const meta = getVendorAsset(fileName);

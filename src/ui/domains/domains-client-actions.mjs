@@ -24,7 +24,7 @@ export function getDomainsClientLeaderboardActionsMembers() {
 
         async fetchWatchlist() {
           try {
-            const res = await (window.safeApiFetch || fetch)('/api/watchlist?limit=500', {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/watchlist?limit=500', {
               headers: { 'Accept': 'application/json' }
             });
             if (!res.ok) return;
@@ -58,7 +58,7 @@ export function getDomainsClientLeaderboardActionsMembers() {
           this.watchlistBusy = { ...this.watchlistBusy, [busyKey]: true };
           const alreadyWatched = this.watchlistDomains.has(key);
           try {
-            const fetchFn = window.safeApiFetch || fetch;
+            const fetchFn = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = alreadyWatched
               ? await fetchFn('/api/watchlist?entity_type=domain&entity_key=' + encodeURIComponent(key), {
                   method: 'DELETE',
@@ -108,7 +108,7 @@ export function getDomainsClientLeaderboardActionsMembers() {
           if (this.watchlistBusy[busyKey]) return;
           this.watchlistBusy = { ...this.watchlistBusy, [busyKey]: true };
           try {
-            const fetchFn = window.safeApiFetch || fetch;
+            const fetchFn = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = alreadyWatched
               ? await fetchFn('/api/watchlist?entity_type=creator&entity_key=' + encodeURIComponent(key), {
                   method: 'DELETE',
@@ -156,7 +156,7 @@ export function getDomainsClientLeaderboardActionsMembers() {
           this.invalidateBootstrap();
           this.showToast('Refreshing domain intelligence from latest rankings...', 'info');
           try {
-            const fetchFn = window.safeApiFetch || fetch;
+            const fetchFn = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const res = await fetchFn('/api/domains/refresh-rollup', {
               method: 'POST',
               headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' }
@@ -189,7 +189,7 @@ export function getDomainsClientLeaderboardActionsMembers() {
           if (!targetFid) { this.pinnedDomains = new Set(); return; }
           this.pinnedDomains = new Set();
           try {
-            const res = await (window.safeApiFetch || fetch)('/api/folders/' + encodeURIComponent(targetFid) + '/domains');
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + encodeURIComponent(targetFid) + '/domains');
             if (reqSeq !== this._pinnedReqSeq) return;
             if (res.ok) {
               const data = await res.json();
@@ -218,7 +218,7 @@ export function getDomainsClientLeaderboardActionsMembers() {
             : '/api/folders/' + encodeURIComponent(targetFolderId) + '/domains';
 
           try {
-            const res = await (window.safeApiFetch || fetch)(url, {
+            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, {
               method,
               headers: { 'Content-Type': 'application/json' },
               body: isPinned ? undefined : JSON.stringify({ domain: cleanDomain })

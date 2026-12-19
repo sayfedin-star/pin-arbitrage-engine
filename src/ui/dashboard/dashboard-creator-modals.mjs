@@ -8,6 +8,7 @@
  */
 
 import { renderCreatorActionBar, renderExpandableTextClamp } from '../shared/ssr-primitives.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 export function renderCreatorPreviewState() {
   const avatarExpr = 'safeImg(creatorPreviewState.creator?.avatar_url || creatorPreviewState.creator?.image_medium_url || creatorPreviewState.creator?.image_xlarge_url)';
@@ -17,7 +18,7 @@ export function renderCreatorPreviewState() {
           <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <button type="button" @click="closeCreatorProfile()"
                     class="inline-flex items-center gap-2 text-xs font-semibold pae-muted hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer self-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded-lg">
-              <i data-lucide="arrow-left" class="w-4 h-4" aria-hidden="true"></i>
+              ${renderIcon('arrow-left', 'w-4 h-4')}
               <span>Back to Creators</span>
             </button>
 
@@ -142,7 +143,7 @@ export function renderCreatorPreviewState() {
           <template x-if="creatorPreviewState.status === 'not_found'">
             <div class="pae-card p-8 text-center max-w-xl mx-auto space-y-4">
               <div class="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 border pae-border text-slate-600 dark:text-slate-300 flex items-center justify-center mx-auto">
-                <i data-lucide="user-x" class="w-5 h-5" aria-hidden="true"></i>
+                ${renderIcon('user-x', 'w-5 h-5')}
               </div>
               <div class="space-y-1.5">
                 <h1 class="text-lg font-bold pae-text" x-text="'@' + cleanHandle(creatorPreviewState.username) + ' is not in this workspace'"></h1>
@@ -165,7 +166,7 @@ export function renderCreatorsAssignModal() {
       <div class="flex items-center justify-between border-b pae-border pb-3 shrink-0">
         <div class="flex items-center gap-2.5">
           <div class="h-9 w-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center">
-            <i data-lucide="user-check" class="w-4 h-4" aria-hidden="true"></i>
+            ${renderIcon('user-check', 'w-4 h-4')}
           </div>
           <div>
             <h3 class="text-sm font-semibold pae-text">Assign Creators to Campaign</h3>
@@ -173,12 +174,12 @@ export function renderCreatorsAssignModal() {
           </div>
         </div>
         <button type="button" @click="closeAssignExistingCreatorModal()" aria-label="Close assign creators modal" class="pae-icon-btn border-0 bg-transparent p-1.5 rounded-lg">
-          <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+          ${renderIcon('x', 'w-4 h-4')}
         </button>
       </div>
 
       <div class="relative shrink-0">
-        <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true"></i>
+        ${renderIcon('search', 'w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2')}
         <input type="text" x-model="assignCreatorSearch" @input.debounce.250ms="fetchAssignCatalogCreators(assignCreatorSearch)"
                aria-label="Search creators catalog" placeholder="Search creators by username or display name..." class="pae-input w-full pl-9 pr-3 py-2" />
       </div>
@@ -211,8 +212,8 @@ export function renderCreatorsAssignModal() {
                 <button type="button" @click="assignCreatorToFolder(c.competitor_id || c.id || c.username, scopedFolderId)"
                         class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                         :class="isCreatorInFolder(c.competitor_id || c.id || c.username, scopedFolderId) ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800'">
-                  <span x-show="isCreatorInFolder(c.competitor_id || c.id || c.username, scopedFolderId)" class="inline-flex items-center gap-1"><i data-lucide="check" class="w-3 h-3" aria-hidden="true"></i><span>Linked</span></span>
-                  <span x-show="!isCreatorInFolder(c.competitor_id || c.id || c.username, scopedFolderId)" class="inline-flex items-center gap-1"><i data-lucide="plus" class="w-3 h-3" aria-hidden="true"></i><span>Link</span></span>
+                  <span x-show="isCreatorInFolder(c.competitor_id || c.id || c.username, scopedFolderId)" class="inline-flex items-center gap-1">${renderIcon('check', 'w-3 h-3')}<span>Linked</span></span>
+                  <span x-show="!isCreatorInFolder(c.competitor_id || c.id || c.username, scopedFolderId)" class="inline-flex items-center gap-1">${renderIcon('plus', 'w-3 h-3')}<span>Link</span></span>
                 </button>
               </div>
             </template>
@@ -236,7 +237,7 @@ export function renderRemoveCreatorModal() {
       <div class="flex items-start justify-between gap-3">
         <div class="flex items-start gap-3">
           <div class="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border pae-border flex items-center justify-center shrink-0">
-            <i data-lucide="trash-2" class="w-4 h-4" aria-hidden="true"></i>
+            ${renderIcon('trash-2', 'w-4 h-4')}
           </div>
           <div>
             <h3 id="pae-remove-creator-title" class="text-sm font-semibold pae-text">Remove Creator</h3>
@@ -245,7 +246,7 @@ export function renderRemoveCreatorModal() {
           </div>
         </div>
         <button type="button" @click="closeRemoveCreatorModal()" aria-label="Close remove creator modal" class="pae-icon-btn border-0 bg-transparent p-1.5 rounded-lg">
-          <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+          ${renderIcon('x', 'w-4 h-4')}
         </button>
       </div>
 

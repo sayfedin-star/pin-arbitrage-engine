@@ -15,7 +15,7 @@ export function getRadarWatchlistAndNavMembers() {
             if (!entityKey) return;
             if (entityType === 'domain' && this.isOrganicDomain(entityKey)) return;
             var key = String(entityType) + ':' + String(entityKey).toLowerCase();
-            var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
+            var reqFn = window.apiFetch || window.safeApiFetch || (window.PAE && window.PAE.apiFetch);
             if (this.watchlistKeys[key]) {
               try {
                 var delRes = await reqFn(
@@ -42,7 +42,7 @@ export function getRadarWatchlistAndNavMembers() {
           async addToWatchlist(entityType, entityKey, displayName, sweepMode) {
             if (!entityKey) return;
             try {
-              var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
+              var reqFn = window.apiFetch || window.safeApiFetch || (window.PAE && window.PAE.apiFetch);
               var payload = {
                 entity_type: entityType,
                 entity_key: String(entityKey),
@@ -107,12 +107,18 @@ export function getRadarWatchlistAndNavMembers() {
           },
 
           pinDomainHref(domain) {
-            var clean = domain ? String(domain).trim() : 'uploaded by user';
+            var clean = domain ? String(domain).trim() : '';
             if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
               return window.PAE.nav.domainHref(clean, {
                 campaignScoped: Boolean(this.scopedFolderId),
                 folder_id: this.scopedFolderId || ''
               });
+            }
+            var isLinkless = !clean || this.isOrganicDomain(clean);
+            if (isLinkless) {
+              return this.scopedFolderId
+                ? ('/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/domains?domain_type=linkless')
+                : '/domains?domain_type=linkless';
             }
             if (this.scopedFolderId) {
               return '/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/domains/' + encodeURIComponent(clean);

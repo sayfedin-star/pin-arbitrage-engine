@@ -119,7 +119,7 @@ export function runPillar3B1StructureAndLinklessTests() {
   assert.equal(app.hasValidAdNetworkSwitch({ ad_network: 'affiliate_only', previous_ad_network: 'mediavine' }), false);
   assert.equal(app.hasValidAdNetworkSwitch({ ad_network: 'organic_unlinked', previous_ad_network: 'adsense' }), false);
 
-  assert.equal(app.getDomainDossierHref('uploaded by user'), '/domains/uploaded%20by%20user');
+  assert.equal(app.getDomainDossierHref('uploaded by user'), '/domains?domain_type=linkless');
   assert.equal(app.getUnifiedMonetizationChip({ current_ad_network: 'organic_unlinked', ads_txt_status: 'organic_unlinked' }).label, 'Organic / Linkless');
 
   app.selectedFolderId = '42';

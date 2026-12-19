@@ -2,6 +2,7 @@
  * SERP Studio Matrix — Cards Grid View & Pagination Footer
  */
 import { renderSvgIcon } from '../shared/svg-icons.mjs';
+import { renderIcon } from '../shared/pae-icon.mjs';
 
 const CARD_ACT = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-ico kw-rf';
 const PAGE_ICON = 'inline-flex items-center justify-center w-8 h-8 rounded-lg kw-btn disabled:opacity-40 kw-rf';
@@ -114,7 +115,7 @@ export function renderSerpStudioMatrixCards() {
                       <template x-if="pin.is_newborn">
                         <div class="inline-flex items-center gap-1">
                           <button type="button" @click="trackNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" class="px-1.5 h-7 rounded-lg text-[10px] font-semibold cursor-pointer disabled:opacity-50 kw-rf" :class="isNewbornPinTracked(pin) ? 'kw-sky' : 'kw-em'" x-text="isNewbornPinTracked(pin) ? 'Tracked' : 'Track'"></button>
-                          <button type="button" @click="dismissNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" aria-label="Dismiss newborn pin" title="Dismiss" class="${CARD_ACT} disabled:opacity-50"><i data-lucide="x" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
+                          <button type="button" @click="dismissNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" aria-label="Dismiss newborn pin" title="Dismiss" class="${CARD_ACT} disabled:opacity-50">${renderIcon('x', 'w-3.5 h-3.5')}</button>
                         </div>
                       </template>
                     </div>
@@ -155,7 +156,7 @@ export function renderSerpStudioMatrixFooter() {
               <template x-if="!isServerDisplacedPaging && (serpScope === 'displaced' || serpScope === 'all') && totalDisplacedCount > displacedVaultPins.length">
                 <button type="button" @click="loadMoreDisplacedPins()" :disabled="isLoadingMoreDisplaced"
                         class="px-2.5 py-1 rounded-lg kw-n font-semibold text-[11px] kw-btn inline-flex items-center gap-1.5 disabled:opacity-50 kw-rf">
-                  <i data-lucide="download" class="w-3 h-3" :class="isLoadingMoreDisplaced ? 'animate-bounce' : ''" aria-hidden="true"></i>
+                  ${renderIcon('download', 'w-3 h-3', `:class="isLoadingMoreDisplaced ? 'animate-bounce' : ''"`)}
                   <span x-text="isLoadingMoreDisplaced ? 'Loading...' : ('Load More Displaced (' + Math.min(500, totalDisplacedCount - displacedVaultPins.length) + ')')"></span>
                 </button>
               </template>
@@ -163,8 +164,8 @@ export function renderSerpStudioMatrixFooter() {
 
             <template x-if="pinTotalPages > 1">
               <div class="flex items-center gap-1">
-                <button type="button" @click="setPinPage(1)" :disabled="effectivePinPage <= 1" aria-label="First page" class="${PAGE_ICON}"><i data-lucide="chevrons-left" class="w-4 h-4" aria-hidden="true"></i></button>
-                <button type="button" @click="setPinPage(effectivePinPage - 1)" :disabled="effectivePinPage <= 1" aria-label="Previous page" class="${PAGE_ICON}"><i data-lucide="chevron-left" class="w-4 h-4" aria-hidden="true"></i></button>
+                <button type="button" @click="setPinPage(1)" :disabled="effectivePinPage <= 1" aria-label="First page" class="${PAGE_ICON}">${renderIcon('chevrons-left', 'w-4 h-4')}</button>
+                <button type="button" @click="setPinPage(effectivePinPage - 1)" :disabled="effectivePinPage <= 1" aria-label="Previous page" class="${PAGE_ICON}">${renderIcon('chevron-left', 'w-4 h-4')}</button>
                 <div class="flex items-center gap-1 px-1">
                   <template x-for="(p, pIdx) in pinPageNumbers" :key="'pp-' + pIdx + '-' + p">
                     <div>
@@ -175,8 +176,8 @@ export function renderSerpStudioMatrixFooter() {
                     </div>
                   </template>
                 </div>
-                <button type="button" @click="setPinPage(effectivePinPage + 1)" :disabled="effectivePinPage >= pinTotalPages" aria-label="Next page" class="${PAGE_ICON}"><i data-lucide="chevron-right" class="w-4 h-4" aria-hidden="true"></i></button>
-                <button type="button" @click="setPinPage(pinTotalPages)" :disabled="effectivePinPage >= pinTotalPages" aria-label="Last page" class="${PAGE_ICON}"><i data-lucide="chevrons-right" class="w-4 h-4" aria-hidden="true"></i></button>
+                <button type="button" @click="setPinPage(effectivePinPage + 1)" :disabled="effectivePinPage >= pinTotalPages" aria-label="Next page" class="${PAGE_ICON}">${renderIcon('chevron-right', 'w-4 h-4')}</button>
+                <button type="button" @click="setPinPage(pinTotalPages)" :disabled="effectivePinPage >= pinTotalPages" aria-label="Last page" class="${PAGE_ICON}">${renderIcon('chevrons-right', 'w-4 h-4')}</button>
               </div>
             </template>
           </div>

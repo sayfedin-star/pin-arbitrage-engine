@@ -33,7 +33,7 @@ export async function runCoreShellAndPaletteVmTests() {
   assert.match(renderPageBootstrapScript({ workspaceId: 1 }), /window\.__PAE_PAGE_DATA__/);
 
   const assets = listClientJsAssets();
-  assert.equal(assets.length, 10);
+  assert.equal(assets.length, 11);
   for (const asset of assets) {
     assert.ok(asset.code.length > 50);
     assert.ok(!/<\/?script\b/i.test(asset.code), `${asset.name} must NOT contain <script> HTML wrappers`);
