@@ -11,6 +11,31 @@ import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
 
 const SNOWFLAKE_PIN_ID_RE = /^[0-9]{10,30}$/;
+export const POPULAR_HISTORY_MAX_AGE_MS = 21600 * 1000;
+
+export function isPopularPinsHistoryFresh(entries, { country = 'US', nowMs = Date.now(), maxAgeMs = POPULAR_HISTORY_MAX_AGE_MS } = {}) {
+  if (!Array.isArray(entries) || entries.length === 0) return false;
+  const expectedCc = String(country || 'US').trim().toUpperCase();
+  let maxRecordedAtMs = -Infinity;
+  let maxDate = '';
+  let matchedCountry = false;
+  for (const e of entries) {
+    const entryCc = e?.country ? String(e.country).trim().toUpperCase() : '';
+    if (entryCc && expectedCc && entryCc !== expectedCc) continue;
+    matchedCountry = true;
+    const rawAt = e?.recorded_at;
+    const ts = rawAt instanceof Date ? rawAt.getTime() : (rawAt ? Date.parse(String(rawAt)) : NaN);
+    if (Number.isFinite(ts) && ts > maxRecordedAtMs) maxRecordedAtMs = ts;
+    const rawDate = e?.recorded_date instanceof Date
+      ? e.recorded_date.toISOString().slice(0, 10)
+      : (typeof e?.recorded_date === 'string' ? e.recorded_date.trim().slice(0, 10) : '');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate) && rawDate > maxDate) maxDate = rawDate;
+  }
+  if (!matchedCountry) return false;
+  if (Number.isFinite(maxRecordedAtMs)) return (nowMs - maxRecordedAtMs) <= maxAgeMs && maxRecordedAtMs <= nowMs + 300_000;
+  if (maxDate) return maxDate >= new Date(nowMs).toISOString().slice(0, 10);
+  return false;
+}
 
 function parseOptionalWorkspaceId(workspaceId) {
   if (workspaceId === null || workspaceId === undefined || workspaceId === '') return null;
@@ -65,6 +90,11 @@ export async function resolvePinIdsByImageSignatures(sql, sigs, { workspaceId = 
     SELECT DISTINCT ON (ump.image_signature)
       ump.image_signature,
       ump.pin_id,
+      ump.title,
+      ump.clean_domain,
+      ump.save_count,
+      ump.repin_count,
+      ump.daily_save_velocity,
       ${hasDossierSql} AS has_dossier
     FROM universal_master_pins ump
     WHERE ump.image_signature = ANY(${sigs}::text[])
@@ -77,7 +107,15 @@ export async function resolvePinIdsByImageSignatures(sql, sigs, { workspaceId = 
     const sig = String(r?.image_signature || '').toLowerCase();
     const pid = String(r?.pin_id || '').trim();
     if (sig && SNOWFLAKE_PIN_ID_RE.test(pid)) {
-      sigToMeta.set(sig, { pin_id: pid, has_dossier: Boolean(wid && r?.has_dossier === true) });
+      sigToMeta.set(sig, {
+        pin_id: pid,
+        has_dossier: Boolean(wid && r?.has_dossier === true),
+        title: r?.title ?? null,
+        clean_domain: r?.clean_domain ?? null,
+        save_count: r?.save_count ?? null,
+        repin_count: r?.repin_count ?? null,
+        daily_save_velocity: r?.daily_save_velocity ?? null
+      });
     }
   }
   return sigToMeta;
@@ -124,20 +162,28 @@ export async function queryKeywordPopularPinsHistoryRows(sql, { keywordId, count
       LIMIT 1
     ),
     seen_counts AS (
-      SELECT image_signature, COUNT(DISTINCT recorded_date)::int AS times_seen
-      FROM keyword_popular_pins_history
-      WHERE keyword_id = ${keywordId}
-        AND image_signature IS NOT NULL
-      GROUP BY image_signature
+      SELECT kpph_s.image_signature, COUNT(DISTINCT kpph_s.recorded_date)::int AS times_seen
+      FROM keyword_popular_pins_history kpph_s
+      JOIN latest_snap ls_s ON ls_s.country = kpph_s.country
+      WHERE kpph_s.keyword_id = ${keywordId}
+        AND kpph_s.image_signature IS NOT NULL
+      GROUP BY kpph_s.image_signature
     )
     SELECT
+      kpph.country,
       kpph.slot_rank,
       kpph.recorded_date,
+      kpph.recorded_at,
       kpph.image_signature,
       kpph.image_url,
       COALESCE(sc.times_seen, 1)::int AS times_seen,
       rp.pin_id AS resolved_pin_id,
-      ${hasDossierSql} AS has_dossier
+      ${hasDossierSql} AS has_dossier,
+      COALESCE(ump.title, ump_sig.title) AS title,
+      COALESCE(ump.clean_domain, ump_sig.clean_domain) AS clean_domain,
+      COALESCE(ump.save_count, ump_sig.save_count) AS save_count,
+      COALESCE(ump.repin_count, ump_sig.repin_count) AS repin_count,
+      COALESCE(ump.daily_save_velocity, ump_sig.daily_save_velocity) AS daily_save_velocity
     FROM keyword_popular_pins_history kpph
     JOIN latest_snap ls
       ON ls.country = kpph.country
@@ -148,9 +194,9 @@ export async function queryKeywordPopularPinsHistoryRows(sql, { keywordId, count
       ON ump.pin_id = kpph.resolved_pin_id
      AND ${liveMasterPinPredicateSql(sql, 'ump')}
     LEFT JOIN LATERAL (
-      SELECT ump2.pin_id
+      SELECT ump2.pin_id, ump2.title, ump2.clean_domain, ump2.save_count, ump2.repin_count, ump2.daily_save_velocity
       FROM universal_master_pins ump2
-      WHERE kpph.resolved_pin_id IS NULL
+      WHERE ump.pin_id IS NULL
         AND kpph.image_signature IS NOT NULL
         AND kpph.image_signature <> ''
         AND ump2.image_signature = kpph.image_signature

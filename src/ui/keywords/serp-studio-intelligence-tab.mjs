@@ -227,7 +227,7 @@ function renderIntelBenchmarksAndDominanceRow() {
                   <div class="${DOM_ROW}">
                     <div class="min-w-0 flex-1 space-y-1">
                       <div class="flex items-center justify-between gap-2 kw-n">
-                        <template x-if="dom.hasDomainDossier"><a :href="'/domains/' + encodeURIComponent(dom.domain)" class="font-semibold kw-i hover:underline truncate kw-rf rounded" x-text="dom.domain"></a></template>
+                        <template x-if="dom.hasDomainDossier"><a :href="window.PAE?.nav?.domainHref ? window.PAE.nav.domainHref(dom.domain, { folder_id: activeFolderId || '' }) : ('/domains/' + encodeURIComponent(dom.domain))" class="font-semibold kw-i hover:underline truncate kw-rf rounded" x-text="dom.domain"></a></template>
                         <template x-if="!dom.hasDomainDossier"><span class="font-semibold kw-i truncate" x-text="dom.domain"></span></template>
                         <span class="text-[11px] kw-m shrink-0" x-text="dom.pinCount + ' pins (' + dom.sharePct + '%) · Avg ' + (dom.avgSaves != null ? formatNumber(dom.avgSaves) : '—') + ' · #' + dom.bestRank"></span>
                       </div>

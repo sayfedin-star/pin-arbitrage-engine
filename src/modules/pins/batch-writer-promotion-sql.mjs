@@ -264,8 +264,15 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
       UPDATE keyword_popular_pins_history kpph
       SET resolved_pin_id = b.pin_id
       FROM best_ump b
-      WHERE kpph.resolved_pin_id IS NULL
-        AND kpph.image_signature = b.image_signature
+      WHERE kpph.image_signature = b.image_signature
+        AND (
+          kpph.resolved_pin_id IS NULL
+          OR NOT EXISTS (
+            SELECT 1 FROM universal_master_pins ump_live
+            WHERE ump_live.pin_id = kpph.resolved_pin_id
+              AND ump_live.pin_status = 'live'
+          )
+        )
         AND kpph.resolved_pin_id IS DISTINCT FROM b.pin_id
     ),
     backfill_promoted_pins AS (

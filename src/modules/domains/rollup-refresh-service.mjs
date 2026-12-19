@@ -29,7 +29,7 @@ import {
 
 const inflightByScope = new Map();
 
-async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
+async function refreshSingleWorkspaceRollup(sql, wid, referenceTime, { lockRetries = 2, lockRetryDelayMs = 150 } = {}) {
   const aggCtes = buildDomainAggregationCtes({
     workspaceId: wid,
     referenceTime,
@@ -182,16 +182,27 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
 
   const runScoped = async (timeoutMs, fn) => {
     if (typeof sql.begin === 'function') {
-      return await sql.begin(async (tx) => {
-        const lockRows = await tx`
-          SELECT set_config('statement_timeout', ${String(timeoutMs)}, true) AS timeout_set,
-                 pg_try_advisory_xact_lock(706165900, ${wid}) AS lock_acquired;
-        `;
-        if (lockRows?.[0]?.lock_acquired === false) {
-          return { count: 0, skipped: true, skip_reason: 'lock_contention', completed: false };
+      const maxAttempts = Math.max(1, 1 + Math.max(0, Math.floor(Number(lockRetries) || 0)));
+      const baseDelayMs = Math.max(0, Math.floor(Number(lockRetryDelayMs) || 0));
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const outcome = await sql.begin(async (tx) => {
+          const lockRows = await tx`
+            SELECT set_config('statement_timeout', ${String(timeoutMs)}, true) AS timeout_set,
+                   pg_try_advisory_xact_lock(706165900, ${wid}) AS lock_acquired;
+          `;
+          if (lockRows?.[0]?.lock_acquired === false) {
+            return { count: 0, skipped: true, skip_reason: 'lock_contention', completed: false, lock_attempts: attempt };
+          }
+          return await fn(tx);
+        });
+        if (!outcome?.skipped) return outcome;
+        if (attempt < maxAttempts) {
+          if (baseDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, baseDelayMs * attempt));
+          continue;
         }
-        return await fn(tx);
-      });
+        console.warn(`[refreshDomainIntelligenceRollup] Advisory lock contention for ws=${wid} after ${attempt} attempt(s); skipping refresh.`);
+        return outcome;
+      }
     }
     return await fn(sql);
   };
@@ -212,7 +223,12 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
  * Refreshes workspace-isolated `domain_intelligence_rollup (workspace_id, domain)`.
  * When `workspaceId` is provided, refreshes strictly that workspace; otherwise refreshes every workspace.
  */
-export async function refreshDomainIntelligenceRollup(sql, { workspaceId = null, throwOnError = false } = {}) {
+export async function refreshDomainIntelligenceRollup(sql, {
+  workspaceId = null,
+  throwOnError = false,
+  lockRetries = 2,
+  lockRetryDelayMs = 150
+} = {}) {
   const wid = parseOptionalWorkspaceId(workspaceId);
   const lockKey = wid !== null ? `ws:${wid}` : 'all';
   let sharedPromise = inflightByScope.get(lockKey);
@@ -235,7 +251,7 @@ export async function refreshDomainIntelligenceRollup(sql, { workspaceId = null,
       let skippedCount = 0;
       const perWorkspace = {};
       for (const targetWid of targetWorkspaceIds) {
-        const res = await refreshSingleWorkspaceRollup(sql, targetWid, referenceTime);
+        const res = await refreshSingleWorkspaceRollup(sql, targetWid, referenceTime, { lockRetries, lockRetryDelayMs });
         perWorkspace[targetWid] = res.count;
         totalCount += res.count;
         if (res.skipped) skippedCount += 1;

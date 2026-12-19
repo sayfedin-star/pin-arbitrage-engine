@@ -1,10 +1,10 @@
 /**
  * src/modules/keywords/trends-popular-pins.mjs
  *
- * Clean-Slate Zero-Cookie Pinterest Trends Popular Pins Collage Service (`< 180 LOC`).
- * Strictly backed by `POST https://trends.pinterest.com/term_images/` (`fetchTrendsTermImages`),
- * upgraded to `/736x/`, capped at 9 strictly sanitized `i.pinimg.com` HTTP(S) images.
- * Every entry emits `pin_id: ''`, `source: 'trends_collage'`, and a Pinterest search link.
+ * Zero-Cookie Pinterest Trends Popular Pins Collage SSOT Service.
+ * Backed by `POST https://trends.pinterest.com/term_images/` (`fetchTrendsTermImages`) and
+ * `keyword_popular_pins_history`, upgraded to `/736x/`, capped at 9 sanitized `i.pinimg.com`
+ * images, projecting real UMP fields on resolved pins without fabricating `saves: 0`.
  */
 
 import { pinterestFetch } from '../../core/pinterest/index.mjs';
@@ -16,6 +16,8 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { setTrendsCacheEntry } from './trends-cache.mjs';
 import { normalizeTrendCountry } from './trends-interest.mjs';
 import {
+  POPULAR_HISTORY_MAX_AGE_MS,
+  isPopularPinsHistoryFresh,
   isRethrowablePgError,
   resolveTrackedKeywordIdForTrends,
   resolvePinIdsByImageSignatures,
@@ -25,10 +27,17 @@ import {
 } from './trends-popular-pins-history-sql.mjs';
 
 const SNOWFLAKE_PIN_ID_RE = /^[0-9]{10,30}$/;
-
 const MAX_COLLAGE_IMAGES = 9;
 const PINIMG_SIZE_RE = /\/(?:236|237|474|564)x\//;
 const POPULAR_PIN_KEY_RE = /^(?:pin_id|resolved_pin_id|image_signature|id|title|image_url|image|link|url|source)$/i;
+
+const toNullableNonNegInt = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : null);
+const toNullableFiniteNum = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+const normalizeOptDomain = (v) => toSafePrimitiveString(v ?? '').trim().toLowerCase().replace(/^www\./, '') || null;
+const normalizeOptTitle = (v, decodeText = true) => {
+  const raw = toSafePrimitiveString(v ?? '');
+  return (decodeText ? decodeHtmlEntities(raw) : raw).trim();
+};
 
 function sanitizePinimg736xUrl(rawUrl) {
   const safe = sanitizeHttpUrl(toSafePrimitiveString(rawUrl), { allowRelative: false });
@@ -72,18 +81,26 @@ function buildCollageEntries(collageImages = [], term = '', maxCount = MAX_COLLA
     const rawResolvedPid = hist?.resolved_pin_id ? String(hist.resolved_pin_id).trim() : '';
     const resolvedPinId = SNOWFLAKE_PIN_ID_RE.test(rawResolvedPid) ? rawResolvedPid : '';
     const hasDossier = Boolean(resolvedPinId && hist?.has_dossier === true);
+    const realTitle = normalizeOptTitle(hist?.title, decodeText);
+    const cleanDom = resolvedPinId ? normalizeOptDomain(hist?.clean_domain ?? hist?.domain) : null;
+    const saveCount = resolvedPinId ? toNullableNonNegInt(hist?.save_count ?? hist?.saves) : null;
+    const repinCount = resolvedPinId ? toNullableNonNegInt(hist?.repin_count) : null;
+    const dailyVel = resolvedPinId ? toNullableFiniteNum(hist?.daily_save_velocity) : null;
     entries.push(markWireDecoded({
       pin_id: resolvedPinId || '',
       ...(resolvedPinId ? { resolved_pin_id: resolvedPinId } : {}),
       has_dossier: hasDossier,
       ...(sig ? { image_signature: sig } : {}),
       ...(hist?.times_seen != null ? { times_seen: Number(hist.times_seen) } : {}),
-      title: decodedTerm ? `${decodedTerm} Trend Pin` : 'Pinterest Trend Pin',
+      title: realTitle || (decodedTerm ? `${decodedTerm} Trend Pin` : 'Pinterest Trend Pin'),
       image_url: img,
       link: buildPopularPinLink(resolvedPinId, hasDossier, searchLink),
-      domain: '',
-      saves: 0,
-      save_count: 0,
+      clean_domain: cleanDom,
+      domain: cleanDom || '',
+      saves: saveCount,
+      save_count: saveCount,
+      repin_count: repinCount,
+      daily_save_velocity: dailyVel,
       source: resolvedPinId ? 'trends_collage_resolved' : 'trends_collage'
     }));
     if (entries.length >= cap) break;
@@ -133,6 +150,10 @@ export function sanitizePopularPinsList(pins, { decodeText = true, term = '' } =
     const resolvedPinId = SNOWFLAKE_PIN_ID_RE.test(rawResolved) ? rawResolved : '';
     const hasDossier = Boolean(resolvedPinId && pin.has_dossier === true);
     const sig = extractImageSignature(null, img) || (IMAGE_SIG_RE.test(String(pin.image_signature || '').trim()) ? String(pin.image_signature).trim().toLowerCase() : '');
+    const cleanDom = resolvedPinId ? normalizeOptDomain(pin.clean_domain ?? pin.domain) : null;
+    const saveCount = resolvedPinId ? toNullableNonNegInt(pin.save_count ?? pin.saves) : null;
+    const repinCount = resolvedPinId ? toNullableNonNegInt(pin.repin_count) : null;
+    const dailyVel = resolvedPinId ? toNullableFiniteNum(pin.daily_save_velocity) : null;
     const entry = {
       pin_id: resolvedPinId || '',
       ...(resolvedPinId ? { resolved_pin_id: resolvedPinId } : {}),
@@ -142,9 +163,12 @@ export function sanitizePopularPinsList(pins, { decodeText = true, term = '' } =
       title,
       image_url: img,
       link: buildPopularPinLink(resolvedPinId, hasDossier, buildSearchLinkForTerm(linkTerm, { decodeText: false })),
-      domain: '',
-      saves: 0,
-      save_count: 0,
+      clean_domain: cleanDom,
+      domain: cleanDom || '',
+      saves: saveCount,
+      save_count: saveCount,
+      repin_count: repinCount,
+      daily_save_velocity: dailyVel,
       source: resolvedPinId ? 'trends_collage_resolved' : 'trends_collage'
     };
     out.push(decodeText ? markWireDecoded(entry) : entry);
@@ -165,6 +189,11 @@ export function buildEffectivePopularPins(popularPins = [], collageImages = [], 
       resolved_pin_id: cleanRpid,
       has_dossier: Boolean(cleanRpid && p?.has_dossier === true),
       image_signature: sig,
+      ...(p?.title ? { title: p.title } : {}),
+      ...(p?.clean_domain || p?.domain ? { clean_domain: p.clean_domain ?? p.domain } : {}),
+      ...(p?.save_count !== undefined || p?.saves !== undefined ? { save_count: p.save_count ?? p.saves } : {}),
+      ...(p?.repin_count !== undefined ? { repin_count: p.repin_count } : {}),
+      ...(p?.daily_save_velocity !== undefined ? { daily_save_velocity: p.daily_save_velocity } : {}),
       ...(p?.times_seen != null ? { times_seen: Number(p.times_seen) } : {})
     });
   }
@@ -204,7 +233,12 @@ export async function syncPopularPinsHistory(sql, { keywordId = null, term = '',
     resolvedByUrl.set(r.image_url, {
       image_signature: r.image_signature || '',
       resolved_pin_id: r.resolved_pin_id || null,
-      has_dossier: Boolean(r.resolved_pin_id && meta?.has_dossier === true)
+      has_dossier: Boolean(r.resolved_pin_id && meta?.has_dossier === true),
+      title: meta?.title ?? null,
+      clean_domain: meta?.clean_domain ?? null,
+      save_count: meta?.save_count ?? null,
+      repin_count: meta?.repin_count ?? null,
+      daily_save_velocity: meta?.daily_save_velocity ?? null
     });
   }
   return resolvedByUrl;
@@ -224,20 +258,30 @@ export async function loadKeywordPopularPinsHistory(sql, { keywordId, country = 
     const rawPid = r.resolved_pin_id ? String(r.resolved_pin_id).trim() : '';
     const resolvedPid = SNOWFLAKE_PIN_ID_RE.test(rawPid) ? rawPid : '';
     const hasDossier = Boolean(resolvedPid && r.has_dossier === true);
+    const realTitle = normalizeOptTitle(r.title, true);
+    const cleanDom = resolvedPid ? normalizeOptDomain(r.clean_domain ?? r.domain) : null;
+    const saveCount = resolvedPid ? toNullableNonNegInt(r.save_count ?? r.saves) : null;
+    const repinCount = resolvedPid ? toNullableNonNegInt(r.repin_count) : null;
+    const dailyVel = resolvedPid ? toNullableFiniteNum(r.daily_save_velocity) : null;
     return markWireDecoded({
       pin_id: resolvedPid || '',
       resolved_pin_id: resolvedPid || null,
       has_dossier: hasDossier,
       image_signature: sig || null,
       times_seen: Math.max(1, Number(r.times_seen || 1)),
-      title: cleanTerm ? `${cleanTerm} Trend Pin` : 'Pinterest Trend Pin',
+      title: realTitle || (cleanTerm ? `${cleanTerm} Trend Pin` : 'Pinterest Trend Pin'),
       image_url: img,
       link: buildPopularPinLink(resolvedPid, hasDossier, searchLink),
-      domain: '',
-      saves: 0,
-      save_count: 0,
+      clean_domain: cleanDom,
+      domain: cleanDom || '',
+      saves: saveCount,
+      save_count: saveCount,
+      repin_count: repinCount,
+      daily_save_velocity: dailyVel,
       slot_rank: Number(r.slot_rank || 0),
+      country: r.country ? String(r.country).trim().toUpperCase() : safeCountry,
       recorded_date: r.recorded_date || null,
+      recorded_at: r.recorded_at || null,
       source: resolvedPid ? 'trends_collage_resolved' : 'trends_collage'
     });
   }).filter((x) => x.image_url));
@@ -288,7 +332,11 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
       }
       if (keywordId) {
         const histEntries = await loadKeywordPopularPinsHistory(sql, { keywordId, country: safeCountry, term: cleanTerm, workspaceId });
-        if (histEntries.length > 0) {
+        if (isPopularPinsHistoryFresh(histEntries, {
+          country: safeCountry,
+          nowMs: opts.nowMs ?? Date.now(),
+          maxAgeMs: opts.historyMaxAgeMs ?? POPULAR_HISTORY_MAX_AGE_MS
+        })) {
           return {
             success: true,
             term: cleanTerm,

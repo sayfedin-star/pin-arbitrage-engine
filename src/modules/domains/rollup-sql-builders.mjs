@@ -121,7 +121,7 @@ export function buildZeroPinExplicitDomainsUnionSql({
     ? sqlFrag`'[]'::jsonb AS sample_accounts, 0::numeric AS decay_rate_pct, 0::int AS unique_keywords, 0::int AS unique_boards`
     : sqlFrag`ARRAY[]::text[] AS sample_accounts, 0::int AS unique_keywords, 0::int AS unique_boards`;
   const notExistsSql = isRollup
-    ? sqlFrag`NOT EXISTS (SELECT 1 FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid} AND dir.domain = wp.domain)`
+    ? sqlFrag`NOT EXISTS (SELECT 1 FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid} AND dir.domain = wp.domain AND dir.total_pins >= 1)`
     : sqlFrag`NOT EXISTS (SELECT 1 FROM deduped_pins dp2 WHERE dp2.is_linkless = FALSE AND dp2.clean_domain = wp.domain)`;
 
   return sqlFrag`
@@ -209,13 +209,13 @@ export function buildDomainAggregationCtes({
     ? sqlFrag``
     : sqlFrag`HAVING COUNT(*) >= ${minPins}`;
 
-  const zeroPinExplicitSql = !forRollupRefresh && wid !== null && kId === null && minPins <= 1 && (pillar === 'all' || !pillar)
+  const zeroPinExplicitSql = wid !== null && (forRollupRefresh || (kId === null && minPins <= 1 && (pillar === 'all' || !pillar)))
     ? buildZeroPinExplicitDomainsUnionSql({
         wid,
-        fId,
-        searchPattern,
-        domainType: cleanDomainType,
-        allowedDomains,
+        fId: effFid,
+        searchPattern: forRollupRefresh ? null : searchPattern,
+        domainType: forRollupRefresh ? 'all' : cleanDomainType,
+        allowedDomains: forRollupRefresh ? null : allowedDomains,
         mode: 'cte'
       })
     : sqlFrag``;

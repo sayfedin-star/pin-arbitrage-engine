@@ -5,7 +5,7 @@
  *   - Tier 0: Auth SERP in-memory `image_signature` dictionary match
  *   - Tier 1: `extractTier1NestedPinId` (strictly rejecting `videos.id`, `board.id`, `pinner.id`)
  *   - Tier 2: Batched PG16 `image_signature` lookup across Guest SERP, Newborn, and Popular Pins (`/736x/`)
- *   - Tier 3: Deduplicated per-`creator_username` Pidgets (`maxPidgetsCreators = 25`, `Semaphore(4)`, `_repin_source: 'pidgets'`)
+ *   - Tier 3: Deduplicated per-`creator_username` Pidgets (`maxPidgetsCreators = 50`, `Semaphore(4)`, `_repin_source: 'pidgets'`)
  *   - Tier 4: Persist unresolved items in `keyword_serp_guest_unresolved` & `'sig:' || image_signature` in `keyword_serp_daily_history`
  */
 
@@ -19,7 +19,7 @@ import { extractImageSignature, RESERVED_PINTEREST_PATHS, toSafePrimitiveString 
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { extractCanonicalNumericPinId, globalPidgetsCircuitBreaker, pinterestRequestJson } from '../../core/pinterest/index.mjs';
 
-const MAX_GUEST_PIDGETS_CREATORS = 25;
+const MAX_GUEST_PIDGETS_CREATORS = 50;
 const SNOWFLAKE_PIN_ID_RE = /^\d{10,30}$/;
 const SEO_URL_PIN_RE = /\/pin\/(\d{10,30})(?:\/|\?|#|$)/;
 const SAFE_CREATOR_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/i;
@@ -133,7 +133,11 @@ async function lookupTier2Signatures(sql, pendingEntries, { workspaceId = null, 
       const popRows = await sql`
         SELECT DISTINCT ON (kpph.image_signature) kpph.image_signature, kpph.resolved_pin_id AS pin_id
         FROM keyword_popular_pins_history kpph
-        WHERE kpph.image_signature = ANY(${remaining}::text[]) AND kpph.resolved_pin_id IS NOT NULL
+        JOIN universal_master_pins ump_p
+          ON ump_p.pin_id = kpph.resolved_pin_id
+         AND ${liveMasterPinPredicateSql(sql, 'ump_p')}
+        WHERE kpph.image_signature = ANY(${remaining}::text[])
+          AND kpph.resolved_pin_id IS NOT NULL
         ORDER BY kpph.image_signature ASC, kpph.recorded_date DESC;
       `;
       for (const r of (Array.isArray(popRows) ? popRows : [])) {
@@ -219,17 +223,27 @@ export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
   const resolvedMap = new Map(), signatureToPinId = new Map(), seenDedupKeys = new Set(), pendingTier2 = [], unresolvedPins = [];
 
   const pushResolved = (entry, numericPinId, tier, extraRaw = null) => {
-    if (!SNOWFLAKE_PIN_ID_RE.test(numericPinId) || (excludeIgnoredPins && ignoredPinSet instanceof Set && ignoredPinSet.has(numericPinId))) return false;
+    if (!SNOWFLAKE_PIN_ID_RE.test(numericPinId)) return 'filtered';
+    if (excludeIgnoredPins && ignoredPinSet instanceof Set && ignoredPinSet.has(numericPinId)) return 'ignored';
+    if (resolvedMap.has(numericPinId)) {
+      if (entry.imageSignature && !signatureToPinId.has(entry.imageSignature)) signatureToPinId.set(entry.imageSignature, numericPinId);
+      return 'duplicate';
+    }
     const rawPin = entry?.rawPin || entry?.raw_item || entry;
     const mergedRaw = extraRaw ? { ...rawPin, ...extraRaw, id: numericPinId, pin_id: numericPinId } : { ...rawPin, id: numericPinId, pin_id: numericPinId };
     const norm = typeof normalizeItemFn === 'function'
       ? normalizeItemFn(mergedRaw, entry, extraRaw)
       : { ...entry, pin_id: numericPinId, numeric_pin_id: numericPinId, raw_item: mergedRaw, resolution_tier: tier, ...(extraRaw?._repin_source === 'pidgets' ? { _repin_source: 'pidgets', has_hydrated_repins: true } : {}) };
     const finalId = String(norm?.pin_id || numericPinId);
-    if (!norm || !SNOWFLAKE_PIN_ID_RE.test(finalId) || resolvedMap.has(finalId)) return false;
+    if (!norm || !SNOWFLAKE_PIN_ID_RE.test(finalId)) return 'filtered';
+    if (excludeIgnoredPins && ignoredPinSet instanceof Set && ignoredPinSet.has(finalId)) return 'ignored';
+    if (resolvedMap.has(finalId)) {
+      if (entry.imageSignature && !signatureToPinId.has(entry.imageSignature)) signatureToPinId.set(entry.imageSignature, finalId);
+      return 'duplicate';
+    }
     resolvedMap.set(finalId, norm);
     if (entry.imageSignature) signatureToPinId.set(entry.imageSignature, finalId);
-    return true;
+    return 'resolved';
   };
 
   for (const rawEntry of rawEntries) {
@@ -248,12 +262,15 @@ export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
     if (SNOWFLAKE_PIN_ID_RE.test(rawId)) { pushResolved(item, rawId, 'direct_numeric'); continue; }
     if (imageSignature && authDict?.has(imageSignature)) {
       const hit = pickBestAuthMatch(authDict.get(imageSignature), item.cleanDomain, item.creatorUsername, item.destinationUrl);
-      if (hit && pushResolved(item, hit.pin_id, 'tier0_auth_dict', hit.raw_item || null)) { stats.tier0_auth_dict_resolved++; continue; }
+      const outcome0 = hit ? pushResolved(item, hit.pin_id, 'tier0_auth_dict', hit.raw_item || null) : null;
+      if (outcome0 === 'resolved') { stats.tier0_auth_dict_resolved++; continue; }
+      if (outcome0 === 'ignored' || outcome0 === 'duplicate') continue;
     }
     const nestedPinId = extractTier1NestedPinId(rawPin);
     if (nestedPinId) {
-      if (pushResolved(item, nestedPinId, 'tier1_nested_id')) stats.tier1_nested_resolved++;
-      else { stats.unresolved_dropped++; unresolvedPins.push(item); }
+      const outcome1 = pushResolved(item, nestedPinId, 'tier1_nested_id');
+      if (outcome1 === 'resolved') stats.tier1_nested_resolved++;
+      else if (outcome1 !== 'ignored' && outcome1 !== 'duplicate') { stats.unresolved_dropped++; unresolvedPins.push(item); }
       continue;
     }
     if (!imageSignature) { stats.unresolved_dropped++; continue; }
@@ -266,8 +283,9 @@ export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
     for (const entry of pendingTier2) {
       const hitPid = umpSigMap.get(entry.imageSignature);
       if (hitPid) {
-        if (pushResolved(entry, hitPid, 'tier2_ump_sig')) stats.tier2_ump_sig_resolved++;
-        else { stats.unresolved_dropped++; unresolvedPins.push(entry); }
+        const outcome2 = pushResolved(entry, hitPid, 'tier2_ump_sig');
+        if (outcome2 === 'resolved') stats.tier2_ump_sig_resolved++;
+        else if (outcome2 !== 'ignored' && outcome2 !== 'duplicate') { stats.unresolved_dropped++; unresolvedPins.push(entry); }
       } else pendingTier3.push(entry);
     }
   }
@@ -306,8 +324,9 @@ export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
           const rawRepins = entry.rawPin?.repin_count;
           if (hit.rawPidgetPin?.repin_count != null && (rawRepins == null || Number(rawRepins) === 0)) { extra.repin_count = hit.rawPidgetPin.repin_count; extra._repin_source = 'pidgets'; }
           if (hit.rawPidgetPin?.pinner && typeof hit.rawPidgetPin.pinner === 'object') extra.pinner = { ...(entry.rawPin?.pinner || {}), ...hit.rawPidgetPin.pinner };
-          if (pushResolved(entry, hit.pinId, 'tier3_pidgets', extra)) stats.tier3_pidgets_resolved++;
-          else { stats.unresolved_dropped++; unresolvedPins.push(entry); }
+          const outcome3 = pushResolved(entry, hit.pinId, 'tier3_pidgets', extra);
+          if (outcome3 === 'resolved') stats.tier3_pidgets_resolved++;
+          else if (outcome3 !== 'ignored' && outcome3 !== 'duplicate') { stats.unresolved_dropped++; unresolvedPins.push(entry); }
         } else { stats.unresolved_dropped++; unresolvedPins.push(entry); }
       }
     })));

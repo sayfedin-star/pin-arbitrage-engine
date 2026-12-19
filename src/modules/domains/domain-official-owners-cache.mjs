@@ -85,7 +85,9 @@ export function buildRollupOwnerSignalsCtesFrag({ sourceCteName = 'enriched' } =
           cp.follower_count,
           cp.metadata
         FROM competitor_profiles cp
-        WHERE cp.website_url IS NOT NULL
+        WHERE cp.profile_status = 'active'
+          AND cp.deleted_at IS NULL
+          AND cp.website_url IS NOT NULL
           AND BTRIM(cp.website_url) <> ''
           AND cp.metadata->'domain_verified' = 'true'::jsonb
       ) cp_dom
@@ -96,9 +98,9 @@ export function buildRollupOwnerSignalsCtesFrag({ sourceCteName = 'enriched' } =
 }
 
 /**
- * Persists materialized `ws_domain_owners` into `public.trends_cache` (using `jsonbParam`),
- * prioritizes verified non-shared owners at index `0` of `domain_intelligence_rollup.sample_accounts`,
- * and additively syncs `claimed_domains` on existing `competitor_profiles` rows.
+ * Persists materialized workspace-scoped `ws_domain_owners` into `public.trends_cache` (sole SSOT,
+ * using `jsonbParam`) and prioritizes verified non-shared owners at index `0` of
+ * `domain_intelligence_rollup.sample_accounts` without writing workspace claims to global `competitor_profiles`.
  */
 export async function persistWorkspaceDomainOwnersTx(execSql, workspaceId, rollupRows = [], {
   referenceTime = new Date().toISOString()
@@ -175,43 +177,6 @@ export async function persistWorkspaceDomainOwnersTx(execSql, workspaceId, rollu
       WHERE dir.workspace_id = ${wid}
         AND dir.domain = x.domain
         AND COALESCE(dir.sample_accounts->>0, '') IS DISTINCT FROM x.owner_username;
-    `;
-  }
-
-  const creatorClaimRows = Object.entries(payload.by_creator)
-    .map(([username, domainsList]) => ({ username: String(username || '').trim().replace(/^@+/, '').toLowerCase(), domains: domainsList }))
-    .filter((r) => r.username && Array.isArray(r.domains) && r.domains.length > 0)
-    .sort((a, b) => a.username.localeCompare(b.username));
-
-  if (creatorClaimRows.length > 0) {
-    await execSql`
-      UPDATE competitor_profiles cp
-      SET
-        metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END)
-          || jsonb_build_object(
-            'claimed_domains',
-            COALESCE((
-              SELECT jsonb_agg(DISTINCT d ORDER BY d)
-              FROM (
-                SELECT LOWER(BTRIM(elem)) AS d
-                FROM jsonb_array_elements_text(
-                  CASE WHEN jsonb_typeof(cp.metadata->'claimed_domains') = 'array' THEN cp.metadata->'claimed_domains' ELSE '[]'::jsonb END
-                ) AS elem
-                WHERE NULLIF(BTRIM(elem), '') IS NOT NULL
-                UNION
-                SELECT LOWER(BTRIM(elem)) AS d
-                FROM jsonb_array_elements_text(x.domains) AS elem
-                WHERE NULLIF(BTRIM(elem), '') IS NOT NULL
-              ) merged
-            ), '[]'::jsonb)
-          ),
-        updated_at = NOW()
-      FROM jsonb_to_recordset(${jsonbParam(execSql, creatorClaimRows)}) AS x(username text, domains jsonb)
-      WHERE cp.username = x.username
-        AND NOT (
-          CASE WHEN jsonb_typeof(cp.metadata->'claimed_domains') = 'array' THEN cp.metadata->'claimed_domains' ELSE '[]'::jsonb END
-          @> x.domains
-        );
     `;
   }
 
@@ -292,7 +257,9 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
               cp.follower_count,
               cp.metadata
             FROM competitor_profiles cp
-            WHERE cp.website_url IS NOT NULL
+            WHERE cp.profile_status = 'active'
+              AND cp.deleted_at IS NULL
+              AND cp.website_url IS NOT NULL
               AND BTRIM(cp.website_url) <> ''
               AND cp.metadata->'domain_verified' = 'true'::jsonb
           ) cp_dom
@@ -371,7 +338,9 @@ export async function readDossierDomainOwnerSignals(sql, {
         cp.follower_count,
         cp.metadata
       FROM competitor_profiles cp
-      WHERE cp.website_url IS NOT NULL
+      WHERE cp.profile_status = 'active'
+        AND cp.deleted_at IS NULL
+        AND cp.website_url IS NOT NULL
         AND BTRIM(cp.website_url) <> ''
         AND cp.metadata->'domain_verified' = 'true'::jsonb
         AND ${canonicalExternalDomainSql(sql, 'cp.website_url')} = ${dom}

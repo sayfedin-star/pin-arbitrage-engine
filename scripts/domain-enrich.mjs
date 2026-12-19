@@ -54,6 +54,21 @@ export function computeDomainShardCount(dueCount) {
   return Math.min(MAX_DOMAIN_SHARDS, n);
 }
 
+/**
+ * Splits a global `MAX_LIMIT` budget evenly across `workerTotal` shards without 20x multiplication.
+ * Sum across `workerIndex = 0..workerTotal-1` equals `Math.floor(maxTotal)` exactly.
+ */
+export function computeShardMaxTotal(maxTotal, workerIndex = 0, workerTotal = 1) {
+  if (!Number.isFinite(maxTotal)) return Infinity;
+  const cap = Math.max(0, Math.floor(maxTotal));
+  const total = Math.max(1, Math.floor(Number(workerTotal) || 1));
+  const idx = Math.max(0, Math.min(total - 1, Math.floor(Number(workerIndex) || 0)));
+  if (total <= 1) return cap;
+  const base = Math.floor(cap / total);
+  const rem = cap % total;
+  return base + (idx < rem ? 1 : 0);
+}
+
 function parseScopedIdArg(rawValue, label) {
   if (rawValue === undefined || rawValue === null) return null;
   const trimmed = String(rawValue).trim();
@@ -101,13 +116,17 @@ export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = proces
   const workerTotal = clampInt(flags['worker-total'] ?? flags['shard-total'] ?? flags.worker_total ?? env?.WORKER_TOTAL, 1, 1, MAX_DOMAIN_SHARDS);
   const workerIndex = clampInt(flags['worker-index'] ?? flags['shard-index'] ?? flags.worker_index ?? env?.WORKER_INDEX, 0, 0, workerTotal - 1);
 
+  const maxTotal = Number.isFinite(parsedMax) && parsedMax >= 1 ? parsedMax : Infinity;
+  const shardMaxTotal = computeShardMaxTotal(maxTotal, workerIndex, workerTotal);
+
   return {
     mode, plan, skipRollup, workspaceId, folderId, triggerSource, workerIndex, workerTotal,
     whoisBatchSize: clampInt(flags.batch, 25, 5, 50),
     adsBatchSize: clampInt(flags.batch, 200, 5, 500),
     whoisConcurrency: clampInt(flags.concurrency, 4, 1, 5),
     adsConcurrency: clampInt(flags.concurrency, 3, 1, 5),
-    maxTotal: Number.isFinite(parsedMax) && parsedMax >= 1 ? parsedMax : Infinity,
+    maxTotal,
+    shardMaxTotal,
     forceRefresh,
     flags
   };
@@ -192,20 +211,21 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
         forceRefresh: parsed.forceRefresh,
         workerIndex: parsed.workerIndex,
         workerTotal: parsed.workerTotal,
-        maxTotal: parsed.maxTotal,
+        maxTotal: parsed.shardMaxTotal,
         signal
       };
       const whoisOpts = { ...commonOpts, batchSize: parsed.whoisBatchSize, concurrency: parsed.whoisConcurrency };
       const adsOpts = { ...commonOpts, batchSize: parsed.adsBatchSize, concurrency: parsed.adsConcurrency };
+      const shardHasBudget = !Number.isFinite(parsed.shardMaxTotal) || parsed.shardMaxTotal > 0;
 
       try {
         if (parsed.plan) return await runDomainEnrichPlan(sql, parsed);
-        if (parsed.mode === 'whois') return await runDomainWhoisEnrich(sql, whoisOpts);
-        if (parsed.mode === 'ads') return await runDomainAdsEnrich(sql, adsOpts);
+        if (parsed.mode === 'whois') return shardHasBudget ? await runDomainWhoisEnrich(sql, whoisOpts) : { processed: 0, skipped: true };
+        if (parsed.mode === 'ads') return shardHasBudget ? await runDomainAdsEnrich(sql, adsOpts) : { processed: 0, detectedCounts: {}, skipped: true };
         if (parsed.mode === 'rollup') return await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
 
-        const whois = await runDomainWhoisEnrich(sql, whoisOpts);
-        const ads = signal?.aborted ? { processed: 0, detectedCounts: {} } : await runDomainAdsEnrich(sql, adsOpts);
+        const whois = shardHasBudget ? await runDomainWhoisEnrich(sql, whoisOpts) : { processed: 0, skipped: true };
+        const ads = (signal?.aborted || !shardHasBudget) ? { processed: 0, detectedCounts: {} } : await runDomainAdsEnrich(sql, adsOpts);
         const rollup = (signal?.aborted || parsed.skipRollup)
           ? { success: true, skipped: true }
           : await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });

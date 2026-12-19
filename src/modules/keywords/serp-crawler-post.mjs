@@ -10,8 +10,10 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { redactKeyword } from '../../lib/ci-redaction.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
+import { extractImageSignature } from '../../domain/normalizers.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
-import { upsertSerpDailyHistoryBatch } from '../pins/batch-writer-joins.mjs';
+import { promoteUnresolvedGuestPinsBatch, upsertSerpDailyHistoryBatch } from '../pins/batch-writer-joins.mjs';
 import { tombstoneMasterPins } from '../pins/tombstone.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
 import { persistSearchRankedGuides } from './expansion-engine.mjs';
@@ -28,6 +30,44 @@ import {
   executeSerpTxBatch
 } from './serp-crawler-post-helpers.mjs';
 
+const SNOWFLAKE_PIN_ID_RE = /^[0-9]{10,30}$/;
+const resolvePinSig = (p) => {
+  const raw = String(p?.image_signature || '').trim().toLowerCase();
+  if (IMAGE_SIG_RE.test(raw)) return raw;
+  const sig = extractImageSignature(p, p?.image_url || '') || (p?.raw_item ? extractImageSignature(p.raw_item, p?.image_url || '') : null);
+  return sig && IMAGE_SIG_RE.test(sig) ? sig.toLowerCase() : null;
+};
+
+function buildMergedSignatureToPinId({ authSignatureDict, signatureToPinId, pinGroups }) {
+  const merged = new Map();
+  if (authSignatureDict instanceof Map) {
+    for (const [rawSig, val] of authSignatureDict.entries()) {
+      const sig = String(rawSig || '').trim().toLowerCase();
+      if (!IMAGE_SIG_RE.test(sig)) continue;
+      const best = (Array.isArray(val) ? val : [val])
+        .map((e) => (typeof e === 'string' ? { pin_id: e, save_count: -1 } : { pin_id: String(e?.pin_id || '').trim(), save_count: Number(e?.save_count ?? -1) }))
+        .filter((e) => SNOWFLAKE_PIN_ID_RE.test(e.pin_id))
+        .sort((a, b) => (b.save_count - a.save_count) || a.pin_id.localeCompare(b.pin_id))[0];
+      if (best) merged.set(sig, best.pin_id);
+    }
+  }
+  for (const group of pinGroups) {
+    for (const p of (Array.isArray(group) ? group : [])) {
+      const pid = String(p?.pin_id || '').trim();
+      const sig = SNOWFLAKE_PIN_ID_RE.test(pid) ? resolvePinSig(p) : null;
+      if (sig && !merged.has(sig)) merged.set(sig, pid);
+    }
+  }
+  if (signatureToPinId instanceof Map) {
+    for (const [rawSig, rawPid] of signatureToPinId.entries()) {
+      const sig = String(rawSig || '').trim().toLowerCase();
+      const pid = String(rawPid || '').trim();
+      if (IMAGE_SIG_RE.test(sig) && SNOWFLAKE_PIN_ID_RE.test(pid)) merged.set(sig, pid);
+    }
+  }
+  return merged;
+}
+
 /**
  * Executes the atomic Dual-SERP persistence transaction:
  * 1. `ingestPinsBatch` (`universal_master_pins` + `pins_daily_metrics` + unresolved guest auto-promotion)
@@ -40,85 +80,32 @@ import {
  * 8. `workspace_keywords` Dual-SERP timestamps, status & lease update
  */
 export async function persistSerpTransaction(sql, {
-  kid,
-  effectiveWorkspaceId,
-  folderId = null,
-  keywordRow,
-  preparedPins = [],
-  preparedGuides = [],
-  capsuleMode = 'smart_compound',
-  hubSerpPayload = [],
-  immediateMap = new Map(),
-  globalSavesMap = new Map(),
-  isSuspectedIncompleteCrawl = false,
-  minRequiredForEviction = 1,
-  expectedCount = 25,
-  priorActiveCount = 0,
-  authPassRan = false,
-  guestPassRan = false,
-  guestIncomplete = false,
-  guestMinRequiredForEviction = 1,
-  resolvedGuestPins = [],
-  unresolvedGuestPins = [],
-  guestIngestPins = [],
-  authPromoted = [],
-  guestPromoted = [],
-  signatureToPinId = null,
-  newbornCaptureEnabled = true,
-  newbornFolderId = null,
-  topPin = null,
-  lastCrawledAtVal = null,
-  lastAuthCrawledAtVal = null,
-  lastGuestCrawledAtVal = null,
-  crawlStatus = 'ok',
-  skipLeaseRelease = false,
-  effectiveToken,
-  updatedMetadata = {},
-  skipTopEnrich = false,
-  appSettings = {}
+  kid, effectiveWorkspaceId, folderId = null, keywordRow,
+  preparedPins = [], preparedGuides = [], capsuleMode = 'smart_compound', hubSerpPayload = [],
+  immediateMap = new Map(), globalSavesMap = new Map(),
+  isSuspectedIncompleteCrawl = false, minRequiredForEviction = 1, expectedCount = 25, priorActiveCount = 0,
+  authPassRan = false, guestPassRan = false, guestIncomplete = false, guestMinRequiredForEviction = 1,
+  resolvedGuestPins = [], unresolvedGuestPins = [], guestIngestPins = [],
+  authPromoted = [], guestPromoted = [], signatureToPinId = null, authSignatureDict = null,
+  newbornCaptureEnabled = true, newbornFolderId = null, topPin = null,
+  lastCrawledAtVal = null, lastAuthCrawledAtVal = null, lastGuestCrawledAtVal = null,
+  crawlStatus = 'ok', skipLeaseRelease = false, effectiveToken,
+  updatedMetadata = {}, skipTopEnrich = false, appSettings = {}
 }) {
-  const txBatch = [
-    (db) => db`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`
-  ];
-  let newbornStagedCount = 0;
-  let autoEnrolledCreatorPinsCount = 0;
-  let promotedPersistedCount = 0;
+  const txBatch = [(db) => db`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`];
+  let newbornStagedCount = 0, autoEnrolledCreatorPinsCount = 0, promotedPersistedCount = 0;
 
-  const {
-    deletedPinEntryById,
-    deletedPinIds,
-    livePreparedPins,
-    liveGuestIngestPins,
-    liveResolvedGuestPins,
-    liveHubSerpPayload,
-    effectiveTopPin
-  } = partitionSerpCrawlPayload({ preparedPins, guestIngestPins, resolvedGuestPins, hubSerpPayload, topPin });
+  const { deletedPinEntryById, deletedPinIds, livePreparedPins, liveGuestIngestPins, liveResolvedGuestPins, liveHubSerpPayload, effectiveTopPin } =
+    partitionSerpCrawlPayload({ preparedPins, guestIngestPins, resolvedGuestPins, hubSerpPayload, topPin });
 
   const dedupAuthPayload = deduplicateAuthSerpPayload(liveHubSerpPayload);
-  const { totalLiveGuestObserved } = deduplicateGuestSerpPins({
-    resolvedGuestPins: liveResolvedGuestPins,
-    unresolvedGuestPins
-  });
-  const canCommitAuthSerp = Boolean(
-    authPassRan && !isSuspectedIncompleteCrawl && dedupAuthPayload.length >= minRequiredForEviction
-  );
-  const canCommitGuestSerp = Boolean(
-    guestPassRan && !guestIncomplete && totalLiveGuestObserved >= guestMinRequiredForEviction
-  );
+  const { totalLiveGuestObserved } = deduplicateGuestSerpPins({ resolvedGuestPins: liveResolvedGuestPins, unresolvedGuestPins });
+  const canCommitAuthSerp = Boolean(authPassRan && !isSuspectedIncompleteCrawl && dedupAuthPayload.length >= minRequiredForEviction);
+  const canCommitGuestSerp = Boolean(guestPassRan && !guestIncomplete && totalLiveGuestObserved >= guestMinRequiredForEviction);
 
-  const pinsToIngest = buildPinsToIngestBatch({
-    kid,
-    livePreparedPins,
-    liveGuestIngestPins,
-    liveResolvedGuestPins,
-    immediateMap,
-    globalSavesMap,
-    authPassRan,
-    guestPassRan,
-    skipTopEnrich
-  });
+  const pinsToIngest = buildPinsToIngestBatch({ kid, livePreparedPins, liveGuestIngestPins, liveResolvedGuestPins, immediateMap, globalSavesMap, authPassRan, guestPassRan, skipTopEnrich });
   if (pinsToIngest.length > 0) {
-    txBatch.push((db) => ingestPinsBatch(db, pinsToIngest, { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true }));
+    txBatch.push((db) => ingestPinsBatch(db, pinsToIngest, { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true, skipGuestPromotion: true }));
   }
 
   // Rule A/B: Stamp canonical tombstone + clear all 8 live velocities ONLY on already-cataloged UMP rows
@@ -285,6 +272,12 @@ export async function persistSerpTransaction(sql, {
     `);
   }
 
+  const mergedSignatureToPinId = buildMergedSignatureToPinId({
+    authSignatureDict,
+    signatureToPinId,
+    pinGroups: [livePreparedPins, liveGuestIngestPins, liveResolvedGuestPins]
+  });
+
   if (authPassRan || guestPassRan) {
     txBatch.push(async (db) => {
       const adRes = await persistSerpPromotedPinsTx(db, {
@@ -292,11 +285,21 @@ export async function persistSerpTransaction(sql, {
         keywordId: kid,
         authPromoted,
         guestPromoted,
-        signatureToPinId,
+        signatureToPinId: mergedSignatureToPinId,
         deactivateUnseen: (!authPassRan || canCommitAuthSerp) && (!guestPassRan || canCommitGuestSerp)
       });
       promotedPersistedCount = Number(adRes?.persisted_count || 0);
     });
+  }
+
+  const promoPins = [];
+  for (const p of pinsToIngest) {
+    const pid = String(p?.pin_id || '').trim();
+    const sig = SNOWFLAKE_PIN_ID_RE.test(pid) ? resolvePinSig(p) : null;
+    if (sig) promoPins.push({ ...p, pin_id: pid, image_signature: sig });
+  }
+  if (promoPins.length > 0) {
+    txBatch.push((db) => promoteUnresolvedGuestPinsBatch(db, promoPins));
   }
 
   if (preparedGuides.length > 0) {

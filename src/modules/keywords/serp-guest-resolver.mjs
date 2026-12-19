@@ -217,6 +217,7 @@ export async function resolveGuestCandidatesWithMultiSignal(sql, {
     authSignatureDict,
     ignoredPinSet,
     excludeIgnoredPins,
+    maxAgeDays: 0,
     allowPidgetsWithoutRouter: true,
     persistTier4: false
   });

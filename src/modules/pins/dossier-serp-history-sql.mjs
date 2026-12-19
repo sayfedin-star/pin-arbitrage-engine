@@ -183,6 +183,7 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
         JOIN keyword_serp_daily_history ksdh
           ON (${cleanWid}::int IS NULL OR ksdh.workspace_id = ${cleanWid})
          AND ksdh.image_signature = ts.image_signature
+         AND ksdh.pin_id IS NULL
         LEFT JOIN tracked_keywords tk_d ON tk_d.id = ksdh.keyword_id
         WHERE ts.image_signature IS NOT NULL
       ) dsh_u

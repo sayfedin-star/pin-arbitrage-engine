@@ -32,8 +32,13 @@ import {
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 import { toCanonicalFleetProfileFields } from './creator-profile-metrics-record.mjs';
+import {
+  markExistingCreatorsPersonalChurn,
+  autoLinkSerpCreatorsToFoldersBatch
+} from './creator-profile-metrics-links.mjs';
 
 export { buildCreatorProfileMetricRecord } from './creator-profile-metrics-record.mjs';
+export { markExistingCreatorsPersonalChurn };
 
 export const MAX_CREATOR_METRICS_SHARDS = 20;
 
@@ -49,6 +54,7 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
   const wid = toPositiveIntOrNull(workspaceId);
   const fid = toPositiveIntOrNull(folderId);
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const pinHandlesJoinSql = sql`CROSS JOIN LATERAL (VALUES (ump.creator_username), (CASE WHEN jsonb_typeof(ump.metadata->'domain_official_user') = 'object' THEN ump.metadata->'domain_official_user'->>'username' ELSE NULL END)) AS h(raw_username)`;
 
   const fciFolder = fid !== null ? sql`AND fci.folder_id = ${fid}` : sql``;
   const wctpFolder = fid !== null ? sql`AND wctp.source_folder_id = ${fid}` : sql``;
@@ -57,11 +63,12 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
   const wnpFolder = fid !== null ? sql`AND wnp.folder_id = ${fid} AND ${buildNotDismissedInFolderSql(sql, fid, 'wnp')}` : sql``;
   const serpBranch = fid !== null
     ? sql`
-        SELECT ump.creator_username
+        SELECT h.raw_username
         FROM keyword_folder_items kfi
         JOIN keyword_folders kf ON kf.id = kfi.folder_id
         JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
         JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+        ${pinHandlesJoinSql}
         WHERE kfi.folder_id = ${fid} AND kfi.is_active = TRUE AND ${livePinSql}
           AND (${wid}::int IS NULL OR (kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid}))
           AND NOT EXISTS (
@@ -70,9 +77,10 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
           )
       `
     : sql`
-        SELECT ump.creator_username
+        SELECT h.raw_username
         FROM keyword_serp_positions ksp
         JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+        ${pinHandlesJoinSql}
         WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid}) AND ${livePinSql}
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
@@ -111,19 +119,22 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
       UNION
       ${serpBranch}
       UNION
-      SELECT ump.creator_username
+      SELECT h.raw_username
       FROM campaign_tracked_pins ctp
       JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
+      ${pinHandlesJoinSql}
       WHERE ctp.is_active = TRUE ${ctpFolder} AND ${livePinSql} AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
       UNION
-      SELECT ump.creator_username
+      SELECT h.raw_username
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+      ${pinHandlesJoinSql}
       WHERE COALESCE(wnp.stage, '') <> 'discarded' ${wnpFolder} AND ${livePinSql} AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
       UNION
-      SELECT ump.creator_username
+      SELECT h.raw_username
       FROM workspace_watchlist ww
       JOIN universal_master_pins ump ON ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id
+      ${pinHandlesJoinSql}
       WHERE (${wid}::int IS NULL OR ww.workspace_id = ${wid}) ${wwFolder}
         AND COALESCE(ww.is_paused, FALSE) = FALSE AND ${livePinSql}
     )
@@ -224,26 +235,6 @@ export async function loadCreatorHistoryBaselinesBatch(sql, competitorIds = []) 
   return historyMap;
 }
 
-/**
- * Personal churn (BUG-PERSONAL-CHURN-INTEGRITY fleet sink): flips existing creators to `personal`
- * (`deleted_at = NULL`, row kept as tombstone cache) and atomically unlinks them from every campaign.
- */
-export async function markExistingCreatorsPersonalChurn(sql, competitorIds = []) {
-  const ids = Array.from(new Set((Array.isArray(competitorIds) ? competitorIds : []).map(toPositiveIntOrNull).filter((n) => n !== null))).sort((a, b) => a - b);
-  if (ids.length === 0) return { churned_count: 0, unlinked_count: 0 };
-  const [row] = await sql`
-    WITH churned AS (
-      UPDATE competitor_profiles
-      SET profile_status = 'personal', deleted_at = NULL, last_synced_at = NOW(), updated_at = NOW()
-      WHERE id = ANY(${ids}::int[])
-      RETURNING id
-    ), unlinked AS (
-      DELETE FROM folder_competitor_items WHERE competitor_id = ANY(${ids}::int[]) RETURNING id
-    )
-    SELECT (SELECT COUNT(*) FROM churned)::int AS churned_count, (SELECT COUNT(*) FROM unlinked)::int AS unlinked_count;`;
-  return { churned_count: Number(row?.churned_count || 0), unlinked_count: Number(row?.unlinked_count || 0) };
-}
-
 export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forceRefresh = false } = {}) {
   if (!Array.isArray(records) || records.length === 0) return 0;
   const byUser = new Map();
@@ -342,11 +333,11 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         OR (${cpDeletedAtExpr()}) IS DISTINCT FROM competitor_profiles.deleted_at
         OR (${cpLastPinExpr()}) IS DISTINCT FROM competitor_profiles.last_pin_at
         OR (${cpMetaExpr()}) IS DISTINCT FROM competitor_profiles.metadata
-      RETURNING id, username, monthly_reach, profile_views, follower_count, total_pins, total_boards
+      RETURNING id, username, monthly_reach, profile_views, follower_count, total_pins, total_boards, profile_status
     )
-    SELECT id, username, monthly_reach, profile_views, follower_count, total_pins, total_boards FROM upserted
+    SELECT id, username, monthly_reach, profile_views, follower_count, total_pins, total_boards, profile_status FROM upserted
     UNION ALL
-    SELECT cp.id, cp.username, cp.monthly_reach, cp.profile_views, cp.follower_count, cp.total_pins, cp.total_boards
+    SELECT cp.id, cp.username, cp.monthly_reach, cp.profile_views, cp.follower_count, cp.total_pins, cp.total_boards, cp.profile_status
     FROM incoming inc
     JOIN competitor_profiles cp ON cp.username = inc.username
     WHERE NOT EXISTS (SELECT 1 FROM upserted up WHERE up.username = inc.username);
@@ -399,5 +390,10 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
   }
 
   await deleteCreatorProfileNegCacheBatch(sql, sorted.map((r) => r.username));
+  const statusByUser = new Map(sorted.map((r) => [String(r.username || '').toLowerCase(), r.profile_status || 'active']));
+  const activeLinkRows = (Array.isArray(upsertedRows) ? upsertedRows : [])
+    .filter((row) => String(row?.profile_status ?? statusByUser.get(String(row?.username || '').toLowerCase()) ?? 'active').toLowerCase() === 'active')
+    .map((row) => ({ competitor_id: Number(row.id), username: row.username }));
+  if (activeLinkRows.length > 0) await autoLinkSerpCreatorsToFoldersBatch(sql, activeLinkRows);
   return snapRows.length;
 }

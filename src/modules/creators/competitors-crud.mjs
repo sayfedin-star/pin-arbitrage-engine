@@ -165,20 +165,20 @@ export async function getCompetitorsOverview(sql, options = {}) {
           SELECT cp.username, cp.monthly_reach
           FROM folder_competitor_items fci
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND cp.monthly_reach > 0
+          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND cp.monthly_reach > 0 AND ${aliveCpSql}
           ORDER BY cp.monthly_reach DESC NULLS LAST LIMIT 1;
         `
       : wid !== null
         ? await sql`
             SELECT cp.username, cp.monthly_reach
             FROM competitor_profiles cp
-            WHERE cp.monthly_reach > 0 AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+            WHERE cp.monthly_reach > 0 AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AND ${aliveCpSql}
             ORDER BY cp.monthly_reach DESC NULLS LAST LIMIT 1;
           `
         : await sql`
             SELECT username, monthly_reach
             FROM competitor_profiles
-            WHERE monthly_reach > 0
+            WHERE monthly_reach > 0 AND ${aliveBareSql}
             ORDER BY monthly_reach DESC NULLS LAST LIMIT 1;
           `;
     const topProfile = topProfileRes?.[0] || null;

@@ -225,8 +225,11 @@ export function renderWatchlistPinsTabHtml() {
                       </div>
                     </td>
                     <td class="px-3 py-2.5 font-mono">
-                      <template x-if="!isOrganicDomain(item.pin_domain)">
+                      <template x-if="!isOrganicDomain(item.pin_domain) && item.pin_is_removed_404 !== true">
                         <a :href="watchlistDomainHref(item.pin_domain)" class="pae-text hover:underline" x-text="item.pin_domain"></a>
+                      </template>
+                      <template x-if="!isOrganicDomain(item.pin_domain) && item.pin_is_removed_404 === true">
+                        <span class="pae-muted" title="Pin removed on Pinterest (404)" x-text="item.pin_domain"></span>
                       </template>
                       <template x-if="isOrganicDomain(item.pin_domain)">
                         <span class="pae-muted">Uploaded by user</span>
@@ -268,8 +271,8 @@ export function renderWatchlistPinsTabHtml() {
                     </td>
                     <td class="px-3 py-2.5 text-right whitespace-nowrap">
                       <div class="inline-flex items-center justify-end gap-1 relative" @keydown.escape.window="closeRowMenu()">
-                        <button type="button" @click="extractWatchlistPinRelated(item)" :disabled="Boolean(extractingPinKeys[item.entity_key])"
-                          class="pae-icon-btn w-7 h-7 rounded-lg disabled:opacity-50" title="Extract Related Pins" :aria-label="'Extract Related pins for Pin ' + item.entity_key">
+                        <button type="button" @click="extractWatchlistPinRelated(item)" :disabled="Boolean(extractingPinKeys[item.entity_key]) || item.pin_is_removed_404 === true"
+                          class="pae-icon-btn w-7 h-7 rounded-lg disabled:opacity-50" :title="item.pin_is_removed_404 === true ? 'Pin removed on Pinterest (404)' : 'Extract Related Pins'" :aria-label="'Extract Related pins for Pin ' + item.entity_key">
                           ${branchSvg}
                         </button>
                         <button type="button" @click.stop="toggleRowMenu('pin:' + item.id)"
@@ -280,7 +283,7 @@ export function renderWatchlistPinsTabHtml() {
                         </button>
                         <template x-if="openMenuKey === ('pin:' + item.id)">
                           <div role="menu" @click.away="closeRowMenu()" class="pae-card absolute right-0 top-full mt-1 w-48 p-1.5 shadow-xl z-40 space-y-0.5 text-left">
-                            <button type="button" role="menuitem" @click="closeRowMenu(); extractWatchlistPinRelated(item)" :disabled="Boolean(extractingPinKeys[item.entity_key])" class="${menuItem}" x-text="extractingPinKeys[item.entity_key] ? 'Extracting...' : 'Extract Related Pins'"></button>
+                            <button type="button" role="menuitem" @click="closeRowMenu(); extractWatchlistPinRelated(item)" :disabled="Boolean(extractingPinKeys[item.entity_key]) || item.pin_is_removed_404 === true" class="${menuItem} disabled:opacity-50" x-text="extractingPinKeys[item.entity_key] ? 'Extracting...' : 'Extract Related Pins'"></button>
                             <button type="button" role="menuitem" @click="closeRowMenu(); openPinCampaignModal(item)" class="${menuItem}">Assign to Campaign</button>
                             <a role="menuitem" :href="watchlistPinHref(item)" :target="watchlistPinIsExternal(item) ? '_blank' : null" :rel="watchlistPinIsExternal(item) ? 'noopener noreferrer' : null" @click="closeRowMenu()" class="${menuItem}" x-text="watchlistPinIsExternal(item) ? 'Open on Pinterest' : 'Open Pin Dossier'"></a>
                             <div class="border-t pae-border my-1"></div>

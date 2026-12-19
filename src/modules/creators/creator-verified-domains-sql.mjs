@@ -43,9 +43,8 @@ export function deriveBrandPreviewAliasForDomain(domain) {
 /**
  * Resolves `1 Creator -> N Claimed Independent Domains` by uniting:
  * 1. Profile `website_url` ONLY when `metadata.domain_verified === true` AND `!isSharedMultiTenantHost`
- * 2. Materialized `trends_cache` `ws_domain_owners` `by_creator[handle]`
- * 3. Creator's indexed pins carrying `metadata->'domain_official_user'->>'username' = handle`
- * 4. `competitor_profiles.metadata.claimed_domains`
+ * 2. Materialized workspace-scoped `trends_cache` `ws_domain_owners` `by_creator[handle]` (sole SSOT)
+ * 3. Creator's workspace-visible indexed pins carrying `metadata->'domain_official_user'->>'username' = handle`
  */
 export async function resolveCreatorVerifiedDomainsFromDb(sql, {
   compId = null,
@@ -59,13 +58,11 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
   const safeWid = parsePositiveWorkspaceId(wid);
   const numericCompId = Number.isInteger(Number(compId)) && Number(compId) > 0 ? Number(compId) : null;
   const meta = parseJsonObject(metadata, { fallback: {} });
-  const metadataClaimed = Array.isArray(meta.claimed_domains) ? meta.claimed_domains : [];
   const preResolved = resolveCreatorVerifiedDomains({
     username: cleanUsername,
     websiteUrl: toSafePrimitiveString(websiteUrl),
     domainVerified: meta.domain_verified === true,
-    isVerifiedMerchant: Boolean(meta.is_verified_merchant),
-    metadataClaimedDomains: metadataClaimed
+    isVerifiedMerchant: Boolean(meta.is_verified_merchant)
   });
   const alreadyKnownDomains = preResolved.verifiedDomains;
 
@@ -191,8 +188,7 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
     websiteUrl: toSafePrimitiveString(websiteUrl),
     domainVerified: meta.domain_verified === true,
     isVerifiedMerchant: Boolean(meta.is_verified_merchant),
-    pinClaimedDomains: [...cachedDomains, ...pinClaimedDomains],
-    metadataClaimedDomains: metadataClaimed
+    pinClaimedDomains: [...cachedDomains, ...pinClaimedDomains]
   });
 
   const brandPreviewAliases = resolved.verifiedDomains

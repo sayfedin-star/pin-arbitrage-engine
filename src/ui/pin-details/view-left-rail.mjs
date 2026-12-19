@@ -51,7 +51,7 @@ export function getPinDetailsLeftRailHtml() {
 
         <!-- Unified Parallel Sync Live Pin Button (PinResource + Public Preview + URL Global Saves) -->
         <div class="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 rounded-b-2xl">
-          <button type="button" @click="triggerLiveDeepSync()" :disabled="isSyncing" class="w-full pae-btn-pri h-9 px-3 shadow-xs disabled:opacity-50" title="Sync live metrics, annotations, and article saves in parallel">
+          <button type="button" @click="triggerLiveDeepSync()" :disabled="isSyncing || dossier?.creative?.is_deleted === true" class="w-full pae-btn-pri h-9 px-3 shadow-xs disabled:opacity-50" :title="dossier?.creative?.is_deleted ? 'Pin removed on Pinterest (404)' : 'Sync live metrics, annotations, and article saves in parallel'">
             ${renderIcon('refresh-cw', 'w-3.5 h-3.5 shrink-0', `:class="isSyncing ? 'animate-spin' : ''"`)}
             <span class="truncate" x-text="isSyncing ? 'Syncing Live Pin...' : 'Sync Live Pin'">Sync Live Pin</span>
           </button>
@@ -117,7 +117,7 @@ export function getPinDetailsLeftRailHtml() {
           <div class="flex items-center gap-1.5 flex-wrap justify-end">
             <span class="pd-pill font-semibold" :class="(!dossier?.creative?.is_repin && dossier?.creative?.is_canonical_root !== false) ? 'pd-ok' : ''" x-text="(!dossier?.creative?.is_repin && dossier?.creative?.is_canonical_root !== false) ? 'Original' : 'Repin'"></span>
             <template x-if="dossier?.creative?.root_pin_id">
-              <a :href="pinDossierHref(dossier.creative.root_pin_id)" class="font-mono text-[10.5px] text-slate-700 dark:text-slate-300 hover:underline pd-f rounded px-1" x-text="'Root #' + dossier.creative.root_pin_id"></a>
+              <a :href="dossier?.creative?.canonical_has_dossier === true ? pinDossierHref(dossier.creative.root_pin_id) : externalPinterestPinUrl(dossier.creative.root_pin_id)" :target="dossier?.creative?.canonical_has_dossier === true ? null : '_blank'" :rel="dossier?.creative?.canonical_has_dossier === true ? null : 'noopener noreferrer'" class="font-mono text-[10.5px] text-slate-700 dark:text-slate-300 hover:underline pd-f rounded px-1" x-text="'Root #' + dossier.creative.root_pin_id"></a>
             </template>
             <template x-if="!dossier?.creative?.root_pin_id && dossier?.creative?.earliest_sibling_pin_id">
               <a :href="pinDossierHref(dossier.creative.earliest_sibling_pin_id)" class="font-mono text-[10.5px] text-slate-700 dark:text-slate-300 hover:underline pd-f rounded px-1" x-text="'Earliest Sibling #' + dossier.creative.earliest_sibling_pin_id"></a>

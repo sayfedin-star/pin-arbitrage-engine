@@ -6,6 +6,7 @@
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 
 function appendCampaign(map, key, entry) {
   if (!key || !entry || !Number.isInteger(entry.folder_id) || entry.folder_id <= 0) return;
@@ -105,17 +106,48 @@ export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
       : Promise.resolve([]),
     uniqDomains.length > 0
       ? sql`
-          SELECT DISTINCT
-            REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') AS domain_key,
-            kf.id AS folder_id,
-            kf.name AS folder_name,
-            kf.color AS folder_color,
-            'pinned'::text AS source_type
-          FROM folder_pinned_domains fpd
-          JOIN keyword_folders kf ON kf.id = fpd.folder_id AND kf.workspace_id = fpd.workspace_id
-          WHERE fpd.workspace_id = ${wid}
-            AND REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = ANY(${uniqDomains}::text[])
-          ORDER BY domain_key ASC, kf.id ASC;
+          WITH domain_combined AS (
+            SELECT
+              REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') AS domain_key,
+              kf.id AS folder_id,
+              kf.name AS folder_name,
+              kf.color AS folder_color,
+              'pinned'::text AS source_type,
+              0 AS priority
+            FROM folder_pinned_domains fpd
+            JOIN keyword_folders kf ON kf.id = fpd.folder_id AND kf.workspace_id = fpd.workspace_id
+            WHERE fpd.workspace_id = ${wid}
+              AND REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = ANY(${uniqDomains}::text[])
+            UNION ALL
+            SELECT
+              ump.clean_domain AS domain_key,
+              kf.id AS folder_id,
+              kf.name AS folder_name,
+              kf.color AS folder_color,
+              CASE
+                WHEN BOOL_OR(ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1)))
+                  THEN 'serp'
+                ELSE 'vault'
+              END AS source_type,
+              1 AS priority
+            FROM keyword_serp_positions ksp
+            JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+            JOIN keyword_folder_items kfi ON kfi.workspace_id = ksp.workspace_id AND kfi.keyword_id = ksp.keyword_id
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
+            WHERE ksp.workspace_id = ${wid}
+              AND ${liveMasterPinPredicateSql(sql, 'ump')}
+              AND COALESCE(ump.is_linkless, FALSE) = FALSE
+              AND ump.clean_domain = ANY(${uniqDomains}::text[])
+              AND ((ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1))) OR ksp.is_displaced = TRUE)
+              AND NOT EXISTS (
+                SELECT 1 FROM keyword_ignored_pins kip
+                WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+              )
+            GROUP BY ump.clean_domain, kf.id, kf.name, kf.color
+          )
+          SELECT DISTINCT ON (domain_key, folder_id) domain_key, folder_id, folder_name, folder_color, source_type
+          FROM domain_combined
+          ORDER BY domain_key ASC, folder_id ASC, priority ASC;
         `
       : Promise.resolve([]),
     uniqOriginFolders.length > 0

@@ -26,6 +26,7 @@ import {
   computeSerpCoreAnchors
 } from './serp-dossier-list.mjs';
 import { listKeywordPromotedPins } from './serp-promoted-store.mjs';
+import { hydrateTermsFromGlobalKnowledge } from './taxonomy-knowledge-ssot.mjs';
 import { buildCanonicalTaxonomyChain } from './taxonomy-service.mjs';
 import { loadKeywordPopularPinsHistory } from './trends-popular-pins.mjs';
 
@@ -174,29 +175,38 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
   }
   const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
 
+  const keywordRows = actualKeyword ? [actualKeyword] : await sql`
+    SELECT tk.id, tk.keyword, tk.category, tk.interest_id, tk.search_volume, tk.seo_breadcrumbs, tk.taxonomy_checked_at,
+           COALESCE(cfg.is_active, wk.is_active, TRUE) AS is_active,
+           wk.last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, wk.last_crawl_status,
+           COALESCE(wk.updated_at, tk.updated_at) AS updated_at,
+           COALESCE(cfg.top_n, ws.default_serp_top_n, 25)::int AS target_pin_count,
+           COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata
+    FROM tracked_keywords tk
+    LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = ${wid}
+    LEFT JOIN LATERAL (
+      SELECT MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n, BOOL_OR(kfi_q.is_active) AS is_active
+      FROM keyword_folder_items kfi_q
+      JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
+      WHERE kfi_q.keyword_id = tk.id AND kf_q.workspace_id = ${wid}
+    ) cfg ON TRUE
+    WHERE tk.id = ${kid};
+  `;
+  const rawKeyword = keywordRows?.[0];
+  if (!rawKeyword) throw new Error(`Keyword ID ${kid} not found`);
+
+  const resolvedKeywordTerm = toSafePrimitiveString(rawKeyword.keyword || '').trim();
+  const hasRawBreadcrumbs = Array.isArray(rawKeyword.seo_breadcrumbs) && rawKeyword.seo_breadcrumbs.length > 0;
+  const needsTaxHydration = Boolean(
+    resolvedKeywordTerm && (!rawKeyword.interest_id || rawKeyword.search_volume == null || !hasRawBreadcrumbs)
+  );
+
   const [
-    keywordRows, activeCatalogPins, displacedResultRaw, guides, displacedCountRow,
+    activeCatalogPins, displacedResultRaw, guides, displacedCountRow,
     unresolvedGuestPins, promotedResult, promotedCountRow, newbornResult, rawExpansions,
-    popularPinsHistory
+    popularPinsHistory, globalTaxMap
   ] = await Promise.all([
-    actualKeyword ? Promise.resolve([actualKeyword]) : sql`
-      SELECT tk.id, tk.keyword, tk.category, tk.interest_id, tk.search_volume, tk.seo_breadcrumbs, tk.taxonomy_checked_at,
-             COALESCE(cfg.is_active, wk.is_active, TRUE) AS is_active,
-             wk.last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, wk.last_crawl_status,
-             COALESCE(wk.updated_at, tk.updated_at) AS updated_at,
-             COALESCE(cfg.top_n, ws.default_serp_top_n, 25)::int AS target_pin_count,
-             COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata
-      FROM tracked_keywords tk
-      LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = ${wid}
-      LEFT JOIN LATERAL (
-        SELECT MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n, BOOL_OR(kfi_q.is_active) AS is_active
-        FROM keyword_folder_items kfi_q
-        JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
-        WHERE kfi_q.keyword_id = tk.id AND kf_q.workspace_id = ${wid}
-      ) cfg ON TRUE
-      WHERE tk.id = ${kid};
-    `,
     queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }),
     getKeywordDisplacedPins(sql, kid, { limit: 500, filter: 'resolved', env, workspaceId }),
     getKeywordGuides(sql, kid, { workspaceId }),
@@ -220,24 +230,36 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return null; }),
     queryKeywordExpansions(sql, { wid, kid })
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),
-    loadKeywordPopularPinsHistory(sql, { keywordId: kid, workspaceId: wid, term: actualKeyword?.keyword || '' })
-      .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; })
+    loadKeywordPopularPinsHistory(sql, { keywordId: kid, workspaceId: wid, term: resolvedKeywordTerm })
+      .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),
+    needsTaxHydration
+      ? hydrateTermsFromGlobalKnowledge(sql, [resolvedKeywordTerm], { country: 'US' })
+          .catch((err) => { if (isPgProgrammingError(err)) throw err; return new Map(); })
+      : Promise.resolve(new Map())
   ]);
 
-  const rawKeyword = keywordRows[0];
-  if (!rawKeyword) throw new Error(`Keyword ID ${kid} not found`);
-  const taxonomyChain = buildCanonicalTaxonomyChain(rawKeyword.seo_breadcrumbs, {
-    keyword: rawKeyword.keyword, interestId: rawKeyword.interest_id, searchVolume: rawKeyword.search_volume
+  const hydratedSeed = globalTaxMap instanceof Map ? (globalTaxMap.get(resolvedKeywordTerm.toLowerCase()) || null) : null;
+  const effectiveInterestId = rawKeyword.interest_id || hydratedSeed?.interest_id || null;
+  const effectiveSearchVolume = rawKeyword.search_volume != null
+    ? Number(rawKeyword.search_volume)
+    : (hydratedSeed?.search_volume != null ? Number(hydratedSeed.search_volume) : null);
+  const effectiveRawBreadcrumbs = hasRawBreadcrumbs
+    ? rawKeyword.seo_breadcrumbs
+    : (Array.isArray(hydratedSeed?.seo_breadcrumbs) && hydratedSeed.seo_breadcrumbs.length > 0 ? hydratedSeed.seo_breadcrumbs : rawKeyword.seo_breadcrumbs);
+  const effectiveTaxCheckedAt = rawKeyword.taxonomy_checked_at || hydratedSeed?.taxonomy_checked_at || null;
+
+  const taxonomyChain = buildCanonicalTaxonomyChain(effectiveRawBreadcrumbs, {
+    keyword: rawKeyword.keyword, interestId: effectiveInterestId, searchVolume: effectiveSearchVolume
   });
   const keyword = {
     ...sanitizeKeywordSummaryRow(rawKeyword),
     popular_pins: Array.isArray(popularPinsHistory) ? popularPinsHistory : [],
-    interest_id: rawKeyword.interest_id || null,
-    search_volume: rawKeyword.search_volume != null ? Number(rawKeyword.search_volume) : null,
-    taxonomy_checked_at: rawKeyword.taxonomy_checked_at || null,
+    interest_id: effectiveInterestId,
+    search_volume: effectiveSearchVolume,
+    taxonomy_checked_at: effectiveTaxCheckedAt,
     seo_breadcrumbs: taxonomyChain,
     taxonomy_chain: taxonomyChain,
-    taxonomy_status: (rawKeyword.interest_id || taxonomyChain.length > 0 || (rawKeyword.search_volume != null && Number.isFinite(Number(rawKeyword.search_volume)) && Number(rawKeyword.search_volume) >= 0))
+    taxonomy_status: (effectiveInterestId || taxonomyChain.length > 0 || (effectiveSearchVolume != null && Number.isFinite(effectiveSearchVolume) && effectiveSearchVolume >= 0))
       ? 'mapped'
       : 'pending'
   };
@@ -282,6 +304,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
       newborn_count: newbornCount, newborn_stage_counts: newbornStageCounts, newborn_pins: newbornPins,
       expansions, dual_serp_stats: dualSerpStats,
       dropped_out_pins: [], total_displaced_count: 0, displaced_unresolved_total: 0, total_catalog_pins_count: 0,
+      popular_pins: Array.isArray(popularPinsHistory) ? popularPinsHistory : [],
       core_anchors: [], guides: guides || [],
       velocity_chart: { points: [], explosive: 0, trending: 0, steady: 0, stagnant: 0 },
       stats: { total: 0, climbed: 0, dropped: 0, stable: 0, new_entries: 0, dropped_out: 0 }

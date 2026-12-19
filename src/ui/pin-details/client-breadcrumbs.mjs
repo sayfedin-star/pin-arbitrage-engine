@@ -24,6 +24,17 @@ export function getPinDetailsClientBreadcrumbMembers() {
           return '';
         },
 
+        _canOpenOriginCreatorStudio(handle) {
+          const clean = this.cleanHandle(handle || '').toLowerCase();
+          if (!clean || !this.canOpenCreatorStudioFor(clean)) return false;
+          if (this.getSavedByUsername().toLowerCase() === clean && this.isSavedByRemoved404()) return false;
+          const orig = this.getDistinctOriginCreator();
+          if (orig && this.cleanHandle(orig.username || '').toLowerCase() === clean && orig.is_removed_404) return false;
+          const owner = this.getOfficialDomainOwner();
+          if (owner && this.cleanHandle(owner.username || '').toLowerCase() === clean && this.isOfficialDomainOwnerRemoved404()) return false;
+          return true;
+        },
+
         getBackUrl() {
           const safeReturn = this.sanitizeReturnUrl(this.originReturnUrl);
           if (safeReturn) return safeReturn;
@@ -31,10 +42,11 @@ export function getPinDetailsClientBreadcrumbMembers() {
           if (this.originSource === 'radar') return this.originFolderId ? ('/radar?folder_id=' + encodeURIComponent(this.originFolderId)) : '/radar';
           if (this.originSource === 'folder' && this.originFolderId) return '/campaigns/' + encodeURIComponent(this.originFolderId);
           if (this.originSource === 'domain' && this.originDomain) {
-            return this.dossier?.domain_summary?.has_domain_dossier === false ? '/domains' : ('/domains/' + encodeURIComponent(this.originDomain));
+            if (this.isOrganicDomain(this.originDomain)) return '/domains?domain_type=linkless';
+            return this.hasDomainDossierFor(this.originDomain) ? ('/domains/' + encodeURIComponent(this.originDomain)) : '/domains';
           }
           if (this.originSource === 'creator' && this.originCreator) {
-            return this.creatorProfileHref(this.originCreator);
+            return this._canOpenOriginCreatorStudio(this.originCreator) ? this.creatorProfileHref(this.originCreator) : '/creators';
           }
           if (this.originKeyword) return this.buildKeywordHref(this.originKeyword);
           return '/keywords';
@@ -156,10 +168,12 @@ export function getPinDetailsClientBreadcrumbMembers() {
               ctx.folderId = segs[1] || refUrl.searchParams.get('folder_id') || null;
             } else if (p.startsWith('/domains')) {
               ctx.source = 'domain';
-              ctx.domain = segs[1] || refUrl.searchParams.get('domain') || '';
+              ctx.domain = segs[1] ? decodeURIComponent(segs[1]).trim() : (refUrl.searchParams.get('domain') || '').trim();
             } else if (p.startsWith('/keywords')) {
               ctx.source = 'keyword';
-              ctx.keyword = (refUrl.searchParams.get('q') || refUrl.searchParams.get('keyword') || '').trim();
+              const kwFromQuery = (refUrl.searchParams.get('q') || refUrl.searchParams.get('keyword') || '').trim();
+              const kwFromSlug = segs[1] ? decodeURIComponent(segs[1]).replace(/-/g, ' ').trim() : '';
+              ctx.keyword = kwFromQuery || kwFromSlug;
               ctx.keywordId = (refUrl.searchParams.get('keyword_id') || '').trim() || null;
             } else if (p.startsWith('/creators/') && segs[1]) {
               ctx.source = 'creator';
@@ -237,7 +251,7 @@ export function getPinDetailsClientBreadcrumbMembers() {
         _finalizeBreadcrumbContext() {
           if (!this._hasOriginContext()) {
             const saver = this.getSavedByUsername();
-            if (saver && this.isSavedByTracked() && !this.isSavedByPersonalAccount()) {
+            if (saver && this.isSavedByTracked() && !this.isSavedByPersonalAccount() && !this.isSavedByRemoved404()) {
               this.originCreator = saver;
               this.originBoard = this.originBoard || this.dossier?.creative?.board_name || '';
               this.originSource = 'creator';

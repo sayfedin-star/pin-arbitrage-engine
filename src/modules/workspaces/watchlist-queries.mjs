@@ -17,6 +17,8 @@ import {
   parsePositiveWorkspaceId
 } from './context.mjs';
 import { creatorIsPersonalSql } from './entity-status-sql.mjs';
+import { workspaceHasFullSweepCreatorSql } from './ownership-sql.mjs';
+import { workspaceOwnsVisiblePinSql } from './pin-admission-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -226,9 +228,8 @@ async function queryCreatorWatchedDomainBridge(sql, wid, rawRows, { cleanType, l
       FROM universal_master_pins ump
       WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ANY(${uniqCreators}::text[])
         AND ${liveMasterPinPredicateSql(sql, 'ump')}
-        AND ump.clean_domain IS NOT NULL
-        AND ump.clean_domain <> ''
-        AND ump.clean_domain = ANY(${watchedDomains}::text[])
+        AND ${workspaceOwnsVisiblePinSql(sql, wid, 'ump')}
+        AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ANY(${watchedDomains}::text[])
       UNION
       SELECT DISTINCT
         cp_b.username AS creator_key,
@@ -238,10 +239,9 @@ async function queryCreatorWatchedDomainBridge(sql, wid, rawRows, { cleanType, l
       JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
       WHERE ${uniqCompIds.length > 0}::boolean = TRUE
         AND cbp.competitor_id = ANY(${uniqCompIds}::int[])
+        AND ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp_b')}
         AND ${liveMasterPinPredicateSql(sql, 'ump')}
-        AND ump.clean_domain IS NOT NULL
-        AND ump.clean_domain <> ''
-        AND ump.clean_domain = ANY(${watchedDomains}::text[]);
+        AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ANY(${watchedDomains}::text[]);
     `
   ]);
 

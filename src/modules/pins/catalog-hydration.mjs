@@ -10,7 +10,7 @@ import { toIsoOrNull } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
-import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { extractImageSignature, normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
 import { slimAnnotationsWithLinks } from '../../domain/pin-intelligence-slim.mjs';
 import { FORBIDDEN_UMP_METADATA_KEYS, stripForbiddenPinMetadataKeys } from '../../domain/pin-intelligence-meta.mjs';
@@ -18,6 +18,7 @@ import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mj
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { extractDomainOfficialUser, normalizeDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { promoteUnresolvedGuestPinsBatch } from './batch-writer-joins.mjs';
 import {
   tombstoneMasterPins
 } from './tombstone.mjs';
@@ -114,6 +115,8 @@ export function normalizePinResourceDetails(formatted) {
   const createdIso = toIsoOrNull(formatted.created_at_pinterest || formatted.created_at);
   const creationMethod = normalizeCanonicalCreationMethod(formatted.creation_method || formatted.method || '', { isHydrated: true }) || 'pinterest_platform';
   const attr = buildAttributionMetadataPatch(formatted, formatted.metadata_patch);
+  const imageUrl = sanitizeHttpUrl(formatted.image_url || '', { allowRelative: false }) || '';
+  const imageSignature = cleanImageSig(formatted.image_signature) || cleanImageSig(extractImageSignature(formatted, imageUrl));
 
   return {
     id: pinId, pin_id: pinId,
@@ -121,7 +124,7 @@ export function normalizePinResourceDetails(formatted) {
     description: toSafePrimitiveString(formatted.description || '').trim(),
     alt_text: toSafePrimitiveString(formatted.alt_text || '').trim(),
     annotations, visual_annotations: annotations, creation_method: creationMethod,
-    image_url: sanitizeHttpUrl(formatted.image_url || '', { allowRelative: false }) || '',
+    image_url: imageUrl,
     dominant_color: safeHexColor(formatted.dominant_color),
     creator_username: cleanStr(formatted.creator_username), pinner_username: cleanStr(formatted.pinner_username),
     origin_creator_username: cleanStr(formatted.origin_creator_username),
@@ -137,7 +140,7 @@ export function normalizePinResourceDetails(formatted) {
     is_product: Boolean(formatted.is_product), is_repin: Boolean(formatted.is_repin),
     has_explicit_repin_flag: Boolean(typeof formatted.is_repin === 'boolean' || typeof formatted.isRepin === 'boolean' || formatted.has_explicit_repin_flag === true),
     pin_status: 'live',
-    image_signature: cleanImageSig(formatted.image_signature),
+    image_signature: imageSignature,
     destination_url: destinationUrl, domain: cleanDomain, is_linkless: !destinationUrl && !cleanDomain,
     pin_created_at: createdIso, created_at_pinterest: createdIso,
     saves, repins,
@@ -148,7 +151,7 @@ export function normalizePinResourceDetails(formatted) {
   };
 }
 
-export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dryRun = false } = {}) {
+export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dryRun = false, skipGuestPromotion = false } = {}) {
   const dedup = new Map();
   const tombstoneById = new Map();
   for (const r of (Array.isArray(rawRows) ? rawRows : [])) {
@@ -187,19 +190,24 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
       (typeof r.is_repin === 'boolean' || typeof r.isRepin === 'boolean' || r.has_explicit_repin_flag === true)
       && r.has_explicit_repin_flag !== false
     );
+    const imageUrl = sanitizeHttpUrl(r.image_url || '', { allowRelative: false }) || null;
+    const resolvedSig = cleanImageSig(r.image_signature)
+      || cleanImageSig(extractImageSignature(r, imageUrl || r.image_url || ''))
+      || prevRow?.image_signature
+      || null;
     dedup.set(pid, {
       pin_id: pid, title: safeTitle, description: cleanStr(r.description), visual_annotations: anns,
       save_count: saves, repin_count: repins, comment_count: toNonNegInt(r.comment_count),
       share_count: toNonNegInt(r.share_count), reaction_count: toNonNegInt(r.reaction_count),
       created_at_pinterest: createdIso, creation_method: creationMethod,
       clean_domain: cleanDomain, destination_url: destUrl, is_linkless: !destUrl && !cleanDomain,
-      image_url: sanitizeHttpUrl(r.image_url || '', { allowRelative: false }) || null,
+      image_url: imageUrl,
       dominant_color: safeHexColor(r.dominant_color, null),
       creator_username: cleanStr(r.creator_username), pinner_username: cleanStr(r.pinner_username),
       origin_creator_username: cleanStr(r.origin_creator_username),
       board_id: cleanStr(r.board_id), board_name: cleanStr(r.board_name),
       board_url: sanitizeHttpUrl(r.board_url || '', { allowRelative: true, pinterestBase: true }) || null,
-      image_signature: cleanImageSig(r.image_signature),
+      image_signature: resolvedSig,
       is_video: Boolean(r.is_video), is_carousel: Boolean(r.is_carousel),
       is_product: Boolean(r.is_product), is_repin: Boolean(r.is_repin),
       has_explicit_repin_flag: hasExplicitRepinFlag,
@@ -312,6 +320,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
            OR (NULLIF(BTRIM(universal_master_pins.clean_domain), '') IS NULL AND EXCLUDED.clean_domain IS NOT NULL)
            OR (NULLIF(BTRIM(universal_master_pins.destination_url), '') IS NULL AND EXCLUDED.destination_url IS NOT NULL)
            OR (NULLIF(BTRIM(universal_master_pins.image_url), '') IS NULL AND NULLIF(BTRIM(EXCLUDED.image_url), '') IS NOT NULL)
+           OR (NULLIF(BTRIM(universal_master_pins.image_signature), '') IS NULL AND NULLIF(BTRIM(EXCLUDED.image_signature), '') IS NOT NULL)
            OR (NULLIF(BTRIM(universal_master_pins.creator_username), '') IS NULL AND EXCLUDED.creator_username IS NOT NULL)
            OR (COALESCE(NULLIF(BTRIM(universal_master_pins.creation_method), ''), 'unhydrated_stub') IN ('unhydrated_stub', 'pinterest_platform') AND NULLIF(BTRIM(EXCLUDED.creation_method), '') IS NOT NULL AND EXCLUDED.creation_method NOT IN ('unhydrated_stub', 'pinterest_platform'))
            OR (COALESCE(universal_master_pins.is_repin, FALSE) = TRUE AND COALESCE(EXCLUDED.is_repin, FALSE) = FALSE AND EXISTS (SELECT 1 FROM incoming inc WHERE inc.pin_id = EXCLUDED.pin_id AND inc.has_explicit_repin_flag IS TRUE))
@@ -324,6 +333,12 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
       ) SELECT COUNT(*)::int AS cnt FROM upserted;
     `;
     totalUpserted += Number(res?.[0]?.cnt || 0);
+  }
+  if (!skipGuestPromotion) {
+    const promoRows = rows.filter((r) => Boolean(r.image_signature));
+    if (promoRows.length > 0) {
+      await promoteUnresolvedGuestPinsBatch(tx, promoRows);
+    }
   }
   return totalUpserted;
 }

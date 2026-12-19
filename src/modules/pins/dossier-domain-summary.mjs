@@ -132,6 +132,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
           AND ump_sib.image_signature = pr.image_signature
           AND ump_sib.pin_id <> pr.pin_id
           AND ${liveMasterPinPredicateSql(sql, 'ump_sib')}
+          AND ${workspaceOwnsVisiblePinSql(sql, effectiveWatchlistWid, 'ump_sib')}
         ORDER BY ump_sib.created_at_pinterest ASC NULLS LAST, ump_sib.first_discovered_at ASC NULLS LAST, ump_sib.pin_id ASC
         LIMIT 1
       ) AS earliest_sibling_pin_id,
@@ -184,29 +185,16 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       END AS has_domain_dossier,
       CASE
         WHEN pr.pin_id IS NOT NULL
-         AND NULLIF(BTRIM(COALESCE(pr.canonical_pin_id, pr.metadata->>'canonical_pin_id', '')), '') IS NOT NULL
-         AND NULLIF(BTRIM(COALESCE(pr.canonical_pin_id, pr.metadata->>'canonical_pin_id', '')), '') <> pr.pin_id
+         AND NULLIF(BTRIM(COALESCE(pr.root_pin_id, pr.canonical_pin_id, pr.metadata->>'canonical_pin_id', '')), '') IS NOT NULL
+         AND NULLIF(BTRIM(COALESCE(pr.root_pin_id, pr.canonical_pin_id, pr.metadata->>'canonical_pin_id', '')), '') <> pr.pin_id
         THEN EXISTS (
           SELECT 1 FROM universal_master_pins ump_can
-          WHERE ump_can.pin_id = NULLIF(BTRIM(COALESCE(pr.canonical_pin_id, pr.metadata->>'canonical_pin_id', '')), '')
+          WHERE ump_can.pin_id = NULLIF(BTRIM(COALESCE(pr.root_pin_id, pr.canonical_pin_id, pr.metadata->>'canonical_pin_id', '')), '')
             AND (
-              EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_c WHERE ctp_c.workspace_id = ${effectiveWatchlistWid} AND ctp_c.pin_id = ump_can.pin_id AND ctp_c.is_active = TRUE)
-              OR EXISTS (SELECT 1 FROM workspace_watchlist ww_c WHERE ww_c.workspace_id = ${effectiveWatchlistWid} AND ww_c.entity_type = 'pin' AND ww_c.entity_key = LOWER(ump_can.pin_id))
-              OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_c WHERE wnp_c.workspace_id = ${effectiveWatchlistWid} AND wnp_c.pin_id = ump_can.pin_id)
-              OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_c WHERE wctp_c.workspace_id = ${effectiveWatchlistWid} AND wctp_c.pin_id = ump_can.pin_id AND wctp_c.is_active = TRUE)
-              OR EXISTS (SELECT 1 FROM keyword_serp_positions ksp_c WHERE ksp_c.workspace_id = ${effectiveWatchlistWid} AND ksp_c.pin_id = ump_can.pin_id)
+              ${workspaceOwnsVisiblePinSql(sql, effectiveWatchlistWid, 'ump_can')}
               OR EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp_c WHERE kspp_c.workspace_id = ${effectiveWatchlistWid} AND kspp_c.pin_id = ump_can.pin_id)
               OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_c WHERE cpgs_c.workspace_id = ${effectiveWatchlistWid} AND cpgs_c.seed_pin_id = ump_can.pin_id AND cpgs_c.status = 'crawled')
               OR EXISTS (SELECT 1 FROM competitor_seed_pins csp_c WHERE csp_c.workspace_id = ${effectiveWatchlistWid} AND csp_c.pin_id = ump_can.pin_id)
-              OR EXISTS (
-                SELECT 1 FROM competitor_board_pins cbp_c
-                JOIN competitor_profiles cp_c ON cp_c.id = cbp_c.competitor_id
-                JOIN workspace_watchlist ww_fs_c
-                  ON ww_fs_c.workspace_id = ${effectiveWatchlistWid} AND ww_fs_c.entity_type = 'creator'
-                 AND ww_fs_c.sweep_mode = 'full_sweep' AND ww_fs_c.is_paused = FALSE
-                 AND ww_fs_c.entity_key = cp_c.username
-                WHERE cbp_c.pin_id = ump_can.pin_id
-              )
             )
         )
         ELSE FALSE
@@ -270,16 +258,8 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         dom_owner_prof.metadata
       FROM competitor_profiles dom_owner_prof
       WHERE ph.clean_domain_lower IS NOT NULL
-        AND (
-          (
-            dom_owner_prof.metadata->'domain_verified' = 'true'::jsonb
-            AND LOWER(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(COALESCE(dom_owner_prof.website_url, ''), '^https?://', '', 'i'), '^www\\.', '', 'i'), '[/?#:].*$', '')) = ph.clean_domain_lower
-          )
-          OR (
-            jsonb_typeof(dom_owner_prof.metadata->'claimed_domains') = 'array'
-            AND (dom_owner_prof.metadata->'claimed_domains') ? ph.clean_domain_lower
-          )
-        )
+        AND dom_owner_prof.metadata->'domain_verified' = 'true'::jsonb
+        AND LOWER(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(COALESCE(dom_owner_prof.website_url, ''), '^https?://', '', 'i'), '^www\\.', '', 'i'), '[/?#:].*$', '')) = ph.clean_domain_lower
       ORDER BY
         EXISTS (
           SELECT 1 FROM folder_competitor_items fci_do
