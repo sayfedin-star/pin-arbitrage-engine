@@ -353,7 +353,7 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
         workspace_id: 3,
         extraction_targets: {
           search: { enabled: true, target_pins: 500 },
-          boards: { enabled: true, max_boards: 12, target_pins_per_board: 150 },
+          boards: { enabled: true, max_boards_per_keyword: 12, target_pins_per_board: 150 },
           idea_page: { enabled: true, target_pins: 250 },
           home_feed: { enabled: false, target_pins: 200 },
           related_pins: { target_pins: 300 }
@@ -406,7 +406,7 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
       assert.equal(populated.statusCode, 200);
       assert.deepStrictEqual(populated.wire, populated.preSerialized);
       assert.deepStrictEqual(populated.wire.settings.extraction_targets.boards, {
-        enabled: true, max_boards: 12, target_pins_per_board: 150
+        enabled: true, max_boards_per_keyword: 12, target_pins_per_board: 150
       });
 
       const enriched = await injectParity('/ws-enriched');

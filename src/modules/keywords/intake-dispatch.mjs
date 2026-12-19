@@ -109,7 +109,6 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
               intake_batch_id: intakeBatchId,
               folder_id: folderId ? String(folderId) : '',
               workspace_id: String(wid),
-              max_pins: String(effectiveSerpTopN),
               max_serp_pins: String(effectiveSerpTopN),
               enable_serp_harvest: (runSerp && !serpDisabled) ? 'true' : 'false'
             }

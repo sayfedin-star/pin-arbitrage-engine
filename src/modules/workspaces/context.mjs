@@ -52,8 +52,6 @@ export {
   normalizeTaxonomyRefreshDays,
   normalizeTaxonomyAnnotationCooldownDays,
   normalizeTaxonomyUnmappedRetryDays,
-  normalizeTaxonomyDailyHarvestLimit,
-  normalizeTaxonomyInteractiveSyncLimit,
   normalizeTaxonomyMinAnnotationPins,
   normalizeTaxonomyScopeIncludeRelated,
   normalizeEmptyAnnotationRetryEnabled,

@@ -54,8 +54,7 @@ const STATIC_WORKSPACE_SUBPATH_ALLOW = {
 };
 const WORKSPACE_TAXONOMY_SETTING_KEYS = [
   'taxonomy_scope_include_related', 'default_taxonomy_refresh_days', 'taxonomy_refresh_days',
-  'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days', 'taxonomy_daily_harvest_limit',
-  'taxonomy_interactive_sync_limit', 'taxonomy_min_annotation_pins',
+  'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins',
   'empty_annotation_retry_enabled', 'empty_annotation_retry_days'
 ];
 

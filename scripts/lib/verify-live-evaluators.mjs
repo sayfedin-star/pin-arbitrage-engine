@@ -157,16 +157,16 @@ export function evaluateDomainsPayload(payload) {
 export function evaluateWorkspaceSettingsPayload(payload) {
   const settings = payload?.settings || {};
   const minRepins = Number(settings?.min_repin_count ?? settings?.pin_graph_rules?.min_repins ?? NaN);
-  const maxBoards = Number(settings?.extraction_targets?.boards?.max_boards ?? settings?.boards?.max_boards ?? NaN);
+  const maxBoardsPerKeyword = Number(settings?.extraction_targets?.boards?.max_boards_per_keyword ?? settings?.boards?.max_boards_per_keyword ?? NaN);
   const defaultSerpTopN = Number(settings?.default_serp_top_n ?? NaN);
   const serpTopNValid = Number.isInteger(defaultSerpTopN) && defaultSerpTopN >= 5 && defaultSerpTopN <= 50;
   return {
     workspaceId: Number(payload?.workspace_id || 1),
     minRepins,
-    maxBoards,
+    maxBoardsPerKeyword,
     defaultSerpTopN,
     serpTopNValid,
-    pass: Boolean(payload?.success) && Number.isFinite(minRepins) && Number.isFinite(maxBoards) && serpTopNValid
+    pass: Boolean(payload?.success) && Number.isFinite(minRepins) && Number.isFinite(maxBoardsPerKeyword) && serpTopNValid
   };
 }
 

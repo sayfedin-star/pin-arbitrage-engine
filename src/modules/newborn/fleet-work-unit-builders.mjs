@@ -132,10 +132,10 @@ export function foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides = null,
           nextObj.enabled = tBoards.enabled;
           mutated = true;
         }
-        if (bKey === 'fresh_boards' && mergedBoard?.max_boards_to_expand === undefined && mergedBoard?.max_boards === undefined) {
-          const mb = Number(tBoards.max_boards);
+        if (bKey === 'fresh_boards' && mergedBoard?.max_boards_per_keyword === undefined) {
+          const mb = Number(tBoards.max_boards_per_keyword);
           if (Number.isFinite(mb) && mb > 0) {
-            nextObj.max_boards_to_expand = Math.max(1, Math.min(50, Math.round(mb)));
+            nextObj.max_boards_per_keyword = Math.max(1, Math.min(50, Math.round(mb)));
             mutated = true;
           }
         }
@@ -179,15 +179,10 @@ export function resolveSurfaceActivity(settingsOverrides = null, workspaceSettin
         ? rawSnowFlag === true
         : Boolean(enabledList && (enabledList.has('related_pin_snowball') || enabledList.has('related_pins'))));
 
-  const rawMaxBoards = Number(
-    surfaces.fresh_boards?.max_boards_to_expand
-    ?? surfaces.fresh_boards?.max_boards
-    ?? surfaces.boards?.max_boards
-    ?? 10
-  );
+  const rawMaxBoards = Number(surfaces.fresh_boards?.max_boards_per_keyword ?? 5);
   const maxBoards = Number.isFinite(rawMaxBoards) && rawMaxBoards > 0
     ? Math.max(1, Math.min(50, Math.round(rawMaxBoards)))
-    : 10;
+    : 5;
 
   return {
     searchEnabled, ideasEnabled, freshBoardsEnabled, boardMoreIdeasEnabled,

@@ -323,14 +323,12 @@ export async function keywordsExpansionRoutesPlugin(app) {
       });
       if (!ownRes.ok) return ownRes.response;
 
-      const maxPinsInput = primStr(body.max_pins).trim();
       const inputs = {
         target_keyword: targetKw,
         intake_batch_id: batchCheck.batchId,
         folder_id: folderIdInput,
         workspace_id: String(numericWid),
-        max_pins: maxPinsInput,
-        max_serp_pins: primStr(body.max_serp_pins).trim() || maxPinsInput,
+        max_serp_pins: primStr(body.max_serp_pins).trim(),
         max_catalog_inspect: primStr(body.max_catalog_inspect).trim() || '0',
         enable_serp_harvest: ownRes.resolvedSerpEnabled ? 'true' : 'false'
       };

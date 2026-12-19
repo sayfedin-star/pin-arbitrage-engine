@@ -18,7 +18,7 @@
 
 import assert from 'node:assert/strict';
 
-import { withWorkspaceAuthSessionLease } from '../../src/modules/workspaces/auth-session-guard.mjs';
+import { runWorkspaceAuthSession } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { deleteCompetitor } from '../../src/modules/creators/competitors-seeds-and-admin.mjs';
 import { persistCompetitorSyncArtifacts } from '../../src/modules/creators/competitors-sync-persist.mjs';
 import { getCompetitorDetail } from '../../src/modules/creators/creator-detail-service.mjs';
@@ -57,36 +57,36 @@ const WORKSPACES = [
 ];
 
 export async function runWave2CCreatorsBehavioralTests() {
-  // 1. Fail-closed invalid workspace id + fatal PG SQLSTATE propagation in withWorkspaceAuthSessionLease (auth-session-guard.mjs)
-  const leaseSql = createMockSql(() => []);
-  const deniedLease = await withWorkspaceAuthSessionLease(leaseSql, 0, async () => ({ ok: true }));
-  assert.equal(deniedLease.acquired, false, 'Invalid workspace id must fail closed in withWorkspaceAuthSessionLease');
-  assert.equal(deniedLease.reason, 'invalid_args');
-  assert.equal(leaseSql.calls.length, 0, 'Invalid lease args must short-circuit with 0 DB queries');
+  // 1. Fail-closed invalid workspace id + fatal PG SQLSTATE propagation in runWorkspaceAuthSession (auth-session-guard.mjs)
+  const guardSql = createMockSql(() => []);
+  const deniedSession = await runWorkspaceAuthSession(guardSql, 0, async () => ({ ok: true }));
+  assert.equal(deniedSession.blocked, true, 'Invalid workspace id must fail closed in runWorkspaceAuthSession');
+  assert.equal(deniedSession.reason, 'invalid_args');
+  assert.equal(guardSql.calls.length, 0, 'Invalid guard args must short-circuit with 0 DB queries');
 
   for (const code of ['42P01', '42703', '23505', '22P02']) {
     const fatalCooldownSql = createMockSql((q) => {
-      if (/SET auth_lease_owner =/i.test(q)) {
-        return [{ cookie_health: 'valid', auth_lease_owner: 'o', auth_lease_until: new Date(Date.now() + 15000).toISOString(), auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
+      if (/SELECT cookie_health, auth_cooldown_until/i.test(q)) {
+        return [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
       }
       if (/SET auth_cooldown_until =/i.test(q)) throw Object.assign(new Error(`fatal cooldown sqlstate ${code}`), { code });
       return [];
     });
     await assert.rejects(
-      () => withWorkspaceAuthSessionLease(fatalCooldownSql, 1, async () => { throw Object.assign(new Error('burst 429'), { status: 429, retryAfterSec: 90 }); }),
+      () => runWorkspaceAuthSession(fatalCooldownSql, 1, async () => { throw Object.assign(new Error('burst 429'), { status: 429, retryAfterSec: 90, retryAfter: '90' }); }),
       (err) => err?.code === code,
       `onAuthCooldown must propagate fatal SQLSTATE ${code} instead of swallowing`
     );
   }
   const transientCooldownSql = createMockSql((q) => {
-    if (/SET auth_lease_owner =/i.test(q)) {
-      return [{ cookie_health: 'valid', auth_lease_owner: 'o', auth_lease_until: new Date(Date.now() + 15000).toISOString(), auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
+    if (/SELECT cookie_health, auth_cooldown_until/i.test(q)) {
+      return [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
     }
     if (/SET auth_cooldown_until =/i.test(q)) throw Object.assign(new Error('transient timeout'), { code: '57014' });
     return [];
   });
   await assert.rejects(
-    () => withWorkspaceAuthSessionLease(transientCooldownSql, 1, async () => { throw Object.assign(new Error('burst 429'), { status: 429, retryAfterSec: 90 }); }),
+    () => runWorkspaceAuthSession(transientCooldownSql, 1, async () => { throw Object.assign(new Error('burst 429'), { status: 429, retryAfterSec: 90, retryAfter: '90' }); }),
     (err) => Number(err?.status) === 429,
     'Non-fatal cooldown timeout must still propagate original HTTP 429 error'
   );

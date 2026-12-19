@@ -89,7 +89,7 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     await runPg16LegacyV4PurgeTests(sql);
   });
 
-  it('omits dropped legacy & transitional objects, creates all 40 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
+  it('omits dropped legacy & transitional objects, creates all 41 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
     await runPg16SchemaAndCryptoTests(sql);
   });
 
@@ -145,7 +145,7 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     await runWave2aFoundationsPg16Tests(sql);
   });
 
-  it('proves Phase 2 (Pillars 2A-2D): default PG16 JIT off, 40/4/1 sacred lock, 5-surface taxonomy + 9-tag Apriori + 404 preservation, <15ms 3-tab Radar + 304 ETag, and v10 paginated Campaign Overview + bulk dismiss + unified Pin Graph Seeds', async () => {
+  it('proves Phase 2 (Pillars 2A-2D): default PG16 JIT off, 41/4/1 sacred lock, 5-surface taxonomy + 9-tag Apriori + 404 preservation, <15ms 3-tab Radar + 304 ETag, and v10 paginated Campaign Overview + bulk dismiss + unified Pin Graph Seeds', async () => {
     await runPhase2FeaturesPg16Tests(sql);
   });
 
@@ -165,7 +165,7 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     await runPg16Gate11InvariantsAndColdBenchTests(sql);
   });
 
-  it('proves V6 7-Track Overhaul on real PG16: Zero-DDL 40/1 lock, display-parity numeric domain filters, Watchlist domain bridge + 3-tier Activity + bulk reaping, 3-case uncapped >10M+1 retention & 20-shard modulo-20 planners', async () => {
+  it('proves V6 7-Track Overhaul on real PG16: Zero-DDL 41/1 lock, display-parity numeric domain filters, Watchlist domain bridge + 3-tier Activity + bulk reaping, 3-case uncapped >10M+1 retention & 20-shard modulo-20 planners', async () => {
     await runV6SevenTrackPg16Tests(sql);
   });
 

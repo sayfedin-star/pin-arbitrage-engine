@@ -90,7 +90,6 @@ export function getKeywordsClientIntakeFleetMembers() {
                 target_keyword: targetKw,
                 keyword: targetKw,
                 ...(scopedFolderId ? { folder_id: scopedFolderId } : {}),
-                max_pins: targetPins,
                 max_serp_pins: targetPins,
                 enable_serp_harvest: this.fleetDispatchHarvestSerp ? 'true' : 'false'
               })

@@ -81,7 +81,7 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
   // 1. Settings & Zone-A Cookie Vault
   const wsSettingsRes = await get('/api/workspaces/settings', { workspaceId: wid });
   const wsSettingsEval = evaluateWorkspaceSettingsPayload(wsSettingsRes.json);
-  addCheck(`${tag} GET /api/workspaces/settings (SSOT defaults, top_n [5,50] & isolation)`, wsSettingsRes.status === 200 && wsSettingsEval.pass && Number(wsSettingsRes.json?.workspace_id) === wid, `HTTP ${wsSettingsRes.status}, ws=${wsSettingsEval.workspaceId}, top_n=${wsSettingsEval.defaultSerpTopN}, min_repins=${wsSettingsEval.minRepins}, max_boards=${wsSettingsEval.maxBoards}`);
+  addCheck(`${tag} GET /api/workspaces/settings (SSOT defaults, top_n [5,50] & isolation)`, wsSettingsRes.status === 200 && wsSettingsEval.pass && Number(wsSettingsRes.json?.workspace_id) === wid, `HTTP ${wsSettingsRes.status}, ws=${wsSettingsEval.workspaceId}, top_n=${wsSettingsEval.defaultSerpTopN}, min_repins=${wsSettingsEval.minRepins}, max_boards_per_keyword=${wsSettingsEval.maxBoardsPerKeyword}`);
   const settingsPage = await get('/settings', { workspaceId: wid });
   const settingsBoot = evaluateSsrBootstrap({ html: settingsPage.text, route: '/settings', expectedWorkspaceId: wid });
   const settingsDom = evaluateBannedLegacyDomTokens(settingsPage.text);

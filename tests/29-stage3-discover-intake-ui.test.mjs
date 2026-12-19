@@ -161,7 +161,7 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
               execution_mode: 'fleet',
               extraction_targets: {
                 search: { enabled: true, target_pins: 500 },
-                boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
+                boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
                 idea_page: { enabled: true, target_pins: 250 },
                 home_feed: { enabled: false, target_pins: 250 },
                 related_pins: { target_pins: 300 }

@@ -213,7 +213,7 @@ export async function runWave2aFoundationsPg16Tests(sql) {
     const rawCookie = '_pinterest_sess=Wave2AVaultSuperSecret99887766; _auth=1;';
     const ws = await createTestWs(tx, 'w2a-settings-ws', {
       taxonomy_refresh_days: 14, empty_annotation_retry_days: 10, default_capsule_mode: 'raw_capsule',
-      search: { enabled: true, target_pins: 450 }, boards: { enabled: true, max_boards: 9, target_pins_per_board: 80 }
+      search: { enabled: true, target_pins: 450 }, boards: { enabled: true, max_boards_per_keyword: 9, target_pins_per_board: 80 }
     }, {
       auto_trigger_enabled: true, min_saves: 400, min_repins: 1800, max_pin_age_days: 60,
       match_mode: 'all', linkless_only: true, max_pages: 40, seed_dedup_days: 21, engine_mode: 'seo_pure'
@@ -251,7 +251,7 @@ export async function runWave2aFoundationsPg16Tests(sql) {
       const p1Json = p1.json();
       assertCleanWire(p1.body, p1Json);
       assert.deepEqual([
-        p1Json.settings.extraction_targets.search.target_pins, p1Json.settings.extraction_targets.boards.max_boards,
+        p1Json.settings.extraction_targets.search.target_pins, p1Json.settings.extraction_targets.boards.max_boards_per_keyword,
         p1Json.settings.default_taxonomy_refresh_days, p1Json.pin_graph_rules.min_saves,
         p1Json.pin_graph_rules.max_pages, p1Json.pin_graph_rules.seed_dedup_days
       ], [650, 9, 14, 750, 40, 21]);

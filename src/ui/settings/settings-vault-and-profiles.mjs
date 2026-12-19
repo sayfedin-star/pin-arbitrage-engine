@@ -26,7 +26,6 @@ function renderCardHeader(id, icon, title, subtitle, rightHtml) {
 }
 
 export function getSettingsSecondaryCardsHtml() {
-  const numInputCls = 'pae-input w-full px-3 py-2 pae-num bg-slate-50 dark:bg-slate-950';
   const chkCls = 'rounded border-slate-300 dark:border-slate-700 text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer';
   return `
       <!-- Card 4: Interest Taxonomy Harvester (Zero-Cookie) -->
@@ -88,17 +87,7 @@ export function getSettingsSecondaryCardsHtml() {
           </div>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t pae-border">
-          <div>
-            <label for="set-tax-daily-limit" class="pae-th font-mono block mb-1.5">Daily Scheduled Harvest Limit (100–5,000)</label>
-            <input id="set-tax-daily-limit" type="number" min="100" max="5000" aria-describedby="set-tax-daily-limit-hint" x-model.number="form.taxonomy_daily_harvest_limit" class="${numInputCls}" />
-            <p id="set-tax-daily-limit-hint" class="text-[11px] pae-muted mt-1">Max due terms harvested per nightly fleet run (sharded up to 20 parallel workers).</p>
-          </div>
-          <div>
-            <label for="set-tax-interactive-limit" class="pae-th font-mono block mb-1.5">Interactive Sync Limit (50–5,000)</label>
-            <input id="set-tax-interactive-limit" type="number" min="50" max="5000" aria-describedby="set-tax-interactive-limit-hint" x-model.number="form.taxonomy_interactive_sync_limit" class="${numInputCls}" />
-            <p id="set-tax-interactive-limit-hint" class="text-[11px] pae-muted mt-1">Default term cap for manual Fleet and Auto taxonomy syncs (up to 5,000 across 20 shards). Direct mode is capped at 100 terms per request.</p>
-          </div>
+        <div class="grid grid-cols-1 gap-4 pt-3 border-t pae-border">
           <div class="pae-panel p-3.5 flex items-start justify-between gap-3">
             <div class="space-y-1 min-w-0">
               <label for="set-tax-scope-related" class="block text-xs font-semibold pae-text cursor-pointer">Include Related Pins in Scope</label>
@@ -159,9 +148,9 @@ export function getSettingsSecondaryCardsHtml() {
         <div class="pae-panel px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs" role="status" aria-label="Zone-A Guard telemetry">
           <div class="flex items-center gap-2 flex-wrap">
             <span class="font-semibold pae-text">Zone-A Guard</span>
-            <span class="pae-num pae-muted" x-text="formatNumberSafe(zoneAGuard.daily_requests || 0) + ' / ' + formatNumberSafe(zoneAGuard.daily_cap || 1200) + ' daily requests'">0 / 1,200 daily requests</span>
-            <template x-if="zoneAGuard.lease_active">
-              <span class="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-700 dark:text-slate-300">Lease active</span>
+            <span class="pae-num pae-muted" x-text="formatNumberSafe(zoneAGuard.daily_requests || 0) + ' daily requests'">0 daily requests</span>
+            <template x-if="zoneAGuard.parallel_mode">
+              <span class="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-700 dark:text-slate-300">Parallel mode</span>
             </template>
           </div>
           <span class="px-2 py-0.5 rounded-md border text-[11px] font-mono font-semibold"

@@ -66,7 +66,7 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
   await withRolledBackTx(sql, async (tx) => {
     const ws = await createTestWs(tx, 'pg16-rem-settings-ws', {
       taxonomy_refresh_days: 14, empty_annotation_retry_days: 10, default_capsule_mode: 'raw_capsule',
-      search: { enabled: true, target_pins: 400 }, boards: { enabled: true, max_boards: 8, target_pins_per_board: 75 },
+      search: { enabled: true, target_pins: 400 }, boards: { enabled: true, max_boards_per_keyword: 8, target_pins_per_board: 75 },
       idea_page: { enabled: true, target_pins: 250 }, home_feed: { enabled: false, target_pins: 250 }, related_pins: { target_pins: 300 }
     }, {
       auto_trigger_enabled: true, min_saves: 500, min_repins: 2500, max_pin_age_days: 45,
@@ -96,11 +96,11 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
       assert.deepEqual([s.max_pin_age_days, s.min_repin_count, s.min_save_count], [180, 10_000_000, 9_250_000]);
       assert.deepEqual([
         dbWs.extraction_targets.taxonomy_refresh_days, dbWs.extraction_targets.empty_annotation_retry_days,
-        dbWs.extraction_targets.default_capsule_mode, dbWs.extraction_targets.boards.max_boards, dbWs.extraction_targets.search.target_pins
+        dbWs.extraction_targets.default_capsule_mode, dbWs.extraction_targets.boards.max_boards_per_keyword_per_keyword, dbWs.extraction_targets.search.target_pins
       ], [14, 10, 'raw_capsule', 8, 600]);
       assert.deepEqual([
         s.default_taxonomy_refresh_days, s.empty_annotation_retry_days, s.default_capsule_mode,
-        s.extraction_targets.boards.max_boards, s.extraction_targets.search.target_pins
+        s.extraction_targets.boards.max_boards_per_keyword, s.extraction_targets.search.target_pins
       ], [14, 10, 'raw_capsule', 8, 600]);
       assert.deepEqual([
         dbWs.pin_graph_rules.min_saves, dbWs.pin_graph_rules.min_repins, dbWs.pin_graph_rules.linkless_only,

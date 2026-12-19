@@ -14,7 +14,7 @@
 import { sleep, randomJitterMs } from '../../src/core/pinterest/index.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
-import { withWorkspaceAuthSessionLease } from '../../src/modules/workspaces/auth-session-guard.mjs';
+import { flushAuthTelemetryDelta } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { normalizeRelatedPinEngineMode } from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
   RELATED_ENGINE_KEYS,
@@ -70,9 +70,6 @@ export async function resolveSeedEngineMode(sql, seed, seedWorkspaceId, env = pr
 export async function crawlSeedRelatedPages({
   sql = null,
   workspaceId = null,
-  cookieSource = '',
-  leaseMode = 'fleet',
-  leaseOptions = null,
   pinId,
   engineMode = 'seo_pure',
   maxPages = 20,
@@ -125,47 +122,17 @@ export async function crawlSeedRelatedPages({
     }
     await sleep(ms);
   };
-  const fetchPageWithLease = async (targetUrl, useAuthHeaders, isSeoPure) => {
+  const fetchPageGuarded = async (targetUrl, useAuthHeaders, isSeoPure) => {
     const baseOpts = {
       signal, authState: seedAuthState, allowGuestFallback: !isSeoPure,
       sleepImpl: cooldownAwareSleep,
       ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}),
       ...(dispatcher ? { dispatcher } : {})
     };
-    if (!useAuthHeaders || typeof sql !== 'function' || !workspaceId) {
-      return fetchWithRetry(targetUrl, useAuthHeaders ? baseHeaders : guestHeaders, 3, baseOpts);
-    }
-    let pagePayload;
-    const leaseRes = await withWorkspaceAuthSessionLease(sql, workspaceId, async () => {
-      pagePayload = await fetchWithRetry(targetUrl, baseHeaders, 3, baseOpts);
-      return { bursted: true };
-    }, {
-      mode: leaseMode === 'interactive' ? 'interactive' : 'fleet',
-      cookieSource: cookieSource || `workspace:${workspaceId}:pinterest_cookie_enc`,
-      signal,
-      ...(leaseOptions && typeof leaseOptions === 'object' ? leaseOptions : {}),
-      onFallback: (deny) => deny
-    });
-    if (!leaseRes?.acquired) {
-      forceGuestFallback = true;
-      if (leaseRes?.reason === 'cookie_unhealthy' && seedAuthState) {
-        seedAuthState.degraded = true;
-        seedAuthState.degradedReason = leaseRes.cookieHealth || 'cookie_unhealthy';
-      } else if (leaseRes?.reason === 'cooldown_active' && seedAuthState) {
-        const parsedCd = leaseRes.cooldownUntil ? Date.parse(leaseRes.cooldownUntil) : NaN;
-        seedAuthState.cooldownUntilMs = Math.max(seedAuthState.cooldownUntilMs || 0, Number.isFinite(parsedCd) ? parsedCd : (Date.now() + 60_000));
-      }
-      if (isSeoPure) {
-        throw Object.assign(new Error(`Zone-A lease unavailable (${leaseRes?.reason || 'lease_busy'})`), {
-          authRequired: leaseRes?.reason !== 'cooldown_active',
-          rateLimited: leaseRes?.reason === 'cooldown_active'
-        });
-      }
-      return fetchWithRetry(targetUrl, guestHeaders, 3, baseOpts);
-    }
-    return pagePayload;
+    return fetchWithRetry(targetUrl, useAuthHeaders ? baseHeaders : guestHeaders, 3, baseOpts);
   };
 
+  try {
   for (let idx = 0; idx < engineSequence.length; idx++) {
     const engineKey = engineSequence[idx];
     if (signal?.aborted) break;
@@ -200,7 +167,7 @@ export async function crawlSeedRelatedPages({
       let responseData;
       try {
         const useAuthHeaders = isSeoPure || (!forceGuestFallback && usedAuthCookie && !seedAuthState?.degraded && !(seedAuthState?.cooldownUntilMs > Date.now()) && hasValidAuth);
-        responseData = await fetchPageWithLease(targetUrl, useAuthHeaders, isSeoPure);
+        responseData = await fetchPageGuarded(targetUrl, useAuthHeaders, isSeoPure);
       } catch (err) {
         if (err?.rateLimited || err?.httpStatus === 429 || seedAuthState?.cooldownUntilMs > Date.now()) {
           forceGuestFallback = true;
@@ -286,6 +253,13 @@ export async function crawlSeedRelatedPages({
       forceGuestFallback = true;
       engineSequence.push(RELATED_ENGINE_KEYS.PERSONALIZED);
       pageBudgets[RELATED_ENGINE_KEYS.PERSONALIZED] = Math.max(1, Number(maxPages) || 1);
+    }
+  }
+  } finally {
+    if (seedAuthState && seedAuthState.pendingRequests > 0 && typeof sql === 'function' && workspaceId) {
+      const pending = seedAuthState.pendingRequests;
+      seedAuthState.pendingRequests = 0;
+      await flushAuthTelemetryDelta(sql, workspaceId, { requests: pending });
     }
   }
 

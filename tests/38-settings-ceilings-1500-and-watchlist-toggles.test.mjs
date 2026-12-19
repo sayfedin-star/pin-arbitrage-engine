@@ -59,7 +59,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
 
     assert.deepEqual(EXTRACTION_TARGET_BOUNDS, {
       search: { min: 10, max: 1000 },
-      boards_max_boards: { min: 1, max: 50 },
+      boards_max_boards_per_keyword: { min: 1, max: 50 },
       boards_pins_per_board: { min: 10, max: 400 },
       idea_page: { min: 10, max: 1000 },
       home_feed: { min: 10, max: 2000 },
@@ -69,13 +69,13 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     // Fantasy values clamp strictly to empirical bounds; defaults remain untouched
     const clamped = normalizeExtractionTargets({
       search: { target_pins: 99999 },
-      boards: { max_boards: 5000, target_pins_per_board: 9000 },
+      boards: { max_boards_per_keyword: 5000, target_pins_per_board: 9000 },
       idea_page: { target_pins: 12000 },
       related_pins: { target_pins: 50000 },
       home_feed: { enabled: true, target_pins: 50000 }
     });
     assert.equal(clamped.search.target_pins, 1000);
-    assert.equal(clamped.boards.max_boards, 50);
+    assert.equal(clamped.boards.max_boards_per_keyword, 50);
     assert.equal(clamped.boards.target_pins_per_board, 400);
     assert.equal(clamped.idea_page.target_pins, 1000);
     assert.equal(clamped.related_pins.target_pins, 2000);
@@ -84,7 +84,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
 
     const defaults = normalizeExtractionTargets({});
     assert.equal(defaults.search.target_pins, 500);
-    assert.equal(defaults.boards.max_boards, 10);
+    assert.equal(defaults.boards.max_boards_per_keyword, 5);
     assert.equal(defaults.boards.target_pins_per_board, 100);
     assert.equal(defaults.idea_page.target_pins, 250);
     assert.equal(defaults.related_pins.target_pins, 300);
@@ -95,7 +95,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       discovery: {
         surfaces: {
           pin_serp_capsules: { target_pins: 9999 },
-          fresh_boards: { max_boards_to_expand: 999, target_pins_per_board: 9999 },
+          fresh_boards: { max_boards_per_keyword: 999, target_pins_per_board: 9999 },
           board_feed: { target_pins_per_board: 9999 },
           board_more_ideas: { target_pins_per_board: 9999 },
           ideas_feeds: { target_pins: 9999 },
@@ -105,7 +105,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       }
     });
     assert.equal(nbNorm.discovery.surfaces.pin_serp_capsules.target_pins, 1000);
-    assert.equal(nbNorm.discovery.surfaces.fresh_boards.max_boards_to_expand, 50);
+    assert.equal(nbNorm.discovery.surfaces.fresh_boards.max_boards_per_keyword, 50);
     assert.equal(nbNorm.discovery.surfaces.fresh_boards.target_pins_per_board, 400);
     assert.equal(nbNorm.discovery.surfaces.board_feed.target_pins_per_board, 400);
     assert.equal(nbNorm.discovery.surfaces.board_more_ideas.target_pins_per_board, 400);
@@ -118,21 +118,21 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       { extraction_targets: clamped }
     );
     assert.equal(projected.discovery.surfaces.pin_serp_capsules.target_pins, 1000);
-    assert.equal(projected.discovery.surfaces.fresh_boards.max_boards_to_expand, 50);
+    assert.equal(projected.discovery.surfaces.fresh_boards.max_boards_per_keyword, 50);
     assert.equal(projected.discovery.surfaces.board_more_ideas.target_pins_per_board, 400);
     assert.equal(projected.discovery.surfaces.ideas_feeds.target_pins, 1000);
 
     const huntOv = buildHuntOverridesFromBody({
       paths: {
         search: { enabled: true, target_pins: 99999 },
-        boards: { enabled: true, max_boards: 999, target_pins_per_board: 99999 },
+        boards: { enabled: true, max_boards_per_keyword: 999, target_pins_per_board: 99999 },
         idea_page: { enabled: true, target_pins: 99999 },
         home_feed: { enabled: true, target_pins: 99999 },
         related_pins: { enabled: true, target_pins: 99999 }
       }
     });
     assert.equal(huntOv.discovery.surfaces.pin_serp_capsules.target_pins, 1000);
-    assert.equal(huntOv.discovery.surfaces.fresh_boards.max_boards_to_expand, 50);
+    assert.equal(huntOv.discovery.surfaces.fresh_boards.max_boards_per_keyword, 50);
     assert.equal(huntOv.discovery.surfaces.fresh_boards.target_pins_per_board, 400);
     assert.equal(huntOv.discovery.surfaces.ideas_feeds.target_pins, 1000);
     assert.equal(huntOv.discovery.surfaces.home_feed.target_pins, 2000);

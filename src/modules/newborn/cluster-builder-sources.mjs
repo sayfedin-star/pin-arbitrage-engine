@@ -4,7 +4,7 @@
  * Internal source fetch & 4-source raw entry assembly helpers for `cluster-builder.mjs`.
  */
 
-import { withWorkspaceAuthSessionLease } from '../workspaces/auth-session-guard.mjs';
+import { runWorkspaceAuthSession } from '../workspaces/auth-session-guard.mjs';
 import {
   extractRankedGuidesFromSearchResponse,
   formatCapsuleTerm
@@ -33,20 +33,22 @@ async function fetchLiveSearchBubblesForSeed(router, seedKeyword) {
   }
 }
 
-export async function fetchLiveSearchBubblesWithLease(sql, router, wid, seedKeyword, options = {}) {
+export async function fetchLiveSearchBubblesWithLease(sql, router, wid, seedKeyword) {
   if (!router?.canUseAuthSession || typeof sql !== 'function') {
     return fetchLiveSearchBubblesForSeed(router, seedKeyword);
   }
   let bubblesOut = [];
-  const leaseRes = await withWorkspaceAuthSessionLease(sql, wid, async () => {
-    bubblesOut = await fetchLiveSearchBubblesForSeed(router, seedKeyword);
-    return { bursted: true };
+  const sessionRes = await runWorkspaceAuthSession(sql, wid, async () => {
+    try {
+      bubblesOut = await fetchLiveSearchBubblesForSeed(router, seedKeyword);
+      return { bursted: true };
+    } finally {
+      await router?.flushTelemetry?.();
+    }
   }, {
-    mode: options.leaseMode === 'fleet' ? 'fleet' : 'interactive',
-    ...(options.leaseOptions && typeof options.leaseOptions === 'object' ? options.leaseOptions : {}),
-    onFallback: (deny) => deny
+    cookieSource: router?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`
   });
-  if (!leaseRes?.acquired) {
+  if (sessionRes?.blocked) {
     return fetchLiveSearchBubblesForSeed({
       ...router,
       canUseAuthSession: false,

@@ -69,7 +69,7 @@ function makeDualWorkspaceCacheSql(state) {
         workspace_id: isWs2 ? 2 : 1,
         default_serp_top_n: isWs2 ? 25 : state.ws1TopN,
         min_repin_count: 5, min_save_count: 10, max_pin_age_days: 30,
-        extraction_targets: { boards: { max_boards: 10, enabled: true } },
+        extraction_targets: { boards: { max_boards_per_keyword: 5, enabled: true } },
         pin_graph_rules: { min_repins: 200, max_pages: 20, auto_trigger_enabled: false },
         has_cookie: false, cookie_health: 'missing', pinterest_cookie_enc: null
       }];

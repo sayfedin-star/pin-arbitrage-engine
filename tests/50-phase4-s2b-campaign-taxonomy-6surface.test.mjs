@@ -113,7 +113,7 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
         return (Number(vals[0]) === 12 && Number(vals[1]) === 1)
           ? [{ id: 12, workspace_id: 1, name: 'WS1 Dinner', metadata: { taxonomy_refresh_days: 14, taxonomy_last_synced_at: '2026-12-09T03:00:00Z' } }] : [];
       }
-      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7, taxonomy_interactive_sync_limit: 800 } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
       if (/AS row_kind/i.test(q)) {
         aggQueries += 1;
         return [
@@ -330,7 +330,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
         const u = String(url); assert.equal(u.includes('pinterest.com'), false);
         ghDispatches.push({ url: u, body: JSON.parse(init.body) }); return new Response(null, { status: 204 });
       }, async () => {
-        const rf = await postJson(a, SYNC_URLS[0], { force_refresh: true, max_terms: 120 });
+        const rf = await postJson(a, SYNC_URLS[0], { force_refresh: true });
         const rk = await postJson(a, SYNC_URLS[1], { force_refresh: false });
         assert.deepEqual([rf.statusCode, rf.json().workflow, rf.json().mode, rk.statusCode, rk.json().workflow, rk.json().mode], [202, 'taxonomy-harvester.yml', 'campaign_sync', 202, 'taxonomy-harvester.yml', 'keyword_sync']);
       });
@@ -344,8 +344,8 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
         assert.deepEqual([(await postJson(a, SYNC_URLS[0], { execution_mode: 'direct' })).statusCode, (await postJson(a, SYNC_URLS[1], { execution_mode: 'direct' })).statusCode], [429, 429]);
         resetPinterestCircuitBreakerForTest();
         await withMockedGlobalFetch(async () => okJson({ resource_response: { data: { id: '9010', name: 'Sheet Pan Dinner', internal_search_count: 180000, seo_breadcrumbs: [{ name: 'Food' }] } } }), async () => {
-          const r200f = await postJson(a, SYNC_URLS[0], { execution_mode: 'direct', max_terms: 5 });
-          const r200k = await postJson(a, SYNC_URLS[1], { execution_mode: 'direct', max_terms: 5 });
+          const r200f = await postJson(a, SYNC_URLS[0], { execution_mode: 'direct' });
+          const r200k = await postJson(a, SYNC_URLS[1], { execution_mode: 'direct' });
           assert.deepEqual([r200f.statusCode, r200f.json().execution_mode, r200k.statusCode, r200k.json().execution_mode], [200, 'direct', 200, 'direct']);
         });
       });

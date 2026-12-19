@@ -54,7 +54,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   const envHarvest = env.ENABLE_SERP_HARVEST?.trim();
   const enableSerpHarvest = (envHarvest !== undefined && envHarvest !== '') ? (envHarvest === 'true' || envHarvest === '1') : true;
 
-  const envSerpPins = env.MAX_SERP_PINS?.trim() || env.MAX_PINS?.trim();
+  const envSerpPins = env.MAX_SERP_PINS?.trim();
   let explicitEnvSerpPins = null;
   if (envSerpPins) {
     const parsedPins = Number(envSerpPins);

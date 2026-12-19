@@ -34,7 +34,6 @@ export { finalizeTaxonomyHarvest, notifyVpsCacheInvalidate };
 
 const DEFAULT_CONCURRENCY = 4;
 const MAX_CONCURRENCY = 8;
-const MAX_TERMS_CAP = 5000;
 const DEFAULT_JITTER_MIN_MS = 100;
 const DEFAULT_JITTER_MAX_MS = 220;
 const MAX_CONSECUTIVE_RATE_LIMITS = 3;
@@ -155,7 +154,7 @@ async function runHttpHarvestLoop(queue, {
 /** Scoped Zero-Cookie harvester with optional DB release during HTTP polling (`reconnectSqlFn`). */
 export async function harvestTaxonomyForScope(sql, {
   mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null,
-  forceRefresh = false, maxTerms = null, workerIndex = 0, workerTotal = 1,
+  forceRefresh = false, workerIndex = 0, workerTotal = 1,
   concurrency = DEFAULT_CONCURRENCY, jitterMinMs = DEFAULT_JITTER_MIN_MS, jitterMaxMs = DEFAULT_JITTER_MAX_MS,
   maxConsecutiveRateLimits = MAX_CONSECUTIVE_RATE_LIMITS, batchSize = DEFAULT_BATCH_FLUSH_SIZE,
   skipDomainSync = false, skipFolderSummary = false, notifyCache = false,
@@ -163,10 +162,8 @@ export async function harvestTaxonomyForScope(sql, {
 } = {}) {
   const startedAt = Date.now();
   const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase() || 'scheduled_due';
-  const hasExplicitMax = maxTerms !== null && maxTerms !== undefined && maxTerms !== '' && Number.isFinite(Number(maxTerms)) && Number(maxTerms) > 0;
-  const safeMaxTerms = hasExplicitMax ? Math.max(1, Math.min(MAX_TERMS_CAP, Math.trunc(Number(maxTerms)))) : null;
   const collected = await collectShardedGlobalDueTerms(sql, {
-    mode: cleanMode, workspaceId, folderId, keywordId, forceRefresh, maxTerms: safeMaxTerms, workerIndex, workerTotal
+    mode: cleanMode, workspaceId, folderId, keywordId, forceRefresh, workerIndex, workerTotal
   });
 
   const summary = {
@@ -265,7 +262,7 @@ export async function harvestTermsFromManifest(manifestOrItems, {
 
 /** Shared HTTP route orchestration for campaign & keyword taxonomy sync. */
 export async function dispatchOrRunTaxonomySync(sql, {
-  mode = 'campaign_sync', workspaceId = 1, folderId = null, keywordId = null, body = {}, env = null, directMaxTermsCap = 100
+  mode = 'campaign_sync', workspaceId = 1, folderId = null, keywordId = null, body = {}, env = null
 } = {}) {
   if (body !== null && body !== undefined && (typeof body !== 'object' || Array.isArray(body))) {
     throw createHttpError(400, 'Request body must be a JSON object.', { code: 'BAD_REQUEST' });
@@ -281,15 +278,6 @@ export async function dispatchOrRunTaxonomySync(sql, {
     requestedMode = norm === 'auto' ? 'fleet' : norm;
   }
   const forceRefresh = Boolean(b.force_refresh ?? b.forceRefresh ?? b.force ?? false);
-  const rawMax = b.max_terms ?? b.maxTerms;
-  let parsedMax = null;
-  if (rawMax !== undefined && rawMax !== null && rawMax !== '') {
-    const n = Number(rawMax);
-    if (!Number.isInteger(n) || n < 1 || n > MAX_TERMS_CAP) {
-      throw createHttpError(400, `max_terms must be an integer between 1 and ${MAX_TERMS_CAP}.`, { code: 'BAD_REQUEST' });
-    }
-    parsedMax = n;
-  }
 
   const wsSettings = await getWorkspaceSettings(sql, workspaceId);
   const wsMode = typeof wsSettings?.execution_mode === 'string' ? wsSettings.execution_mode.trim().toLowerCase() : 'fleet';
@@ -301,8 +289,7 @@ export async function dispatchOrRunTaxonomySync(sql, {
       allowPat: true,
       inputs: {
         mode, workspace_id: String(workspaceId), folder_id: folderId ? String(folderId) : '',
-        keyword_id: keywordId ? String(keywordId) : '', force_refresh: forceRefresh ? 'true' : 'false',
-        max_terms: parsedMax ? String(parsedMax) : ''
+        keyword_id: keywordId ? String(keywordId) : '', force_refresh: forceRefresh ? 'true' : 'false'
       }
     });
     if (!dispatch.ok) {
@@ -315,15 +302,14 @@ export async function dispatchOrRunTaxonomySync(sql, {
       payload: {
         success: true, queued: true, execution_mode: 'fleet', workflow: 'taxonomy-harvester.yml', mode, workspace_id: workspaceId,
         ...(folderId ? { folder_id: folderId } : {}), ...(keywordId ? { keyword_id: keywordId } : {}),
-        force_refresh: forceRefresh, max_terms: parsedMax
+        force_refresh: forceRefresh
       }
     };
   }
 
   const cb = await checkPinterestCircuitBreaker(env, 'www');
   if (cb?.active) return { status: 429, circuitBreaker: cb };
-  const boundedMax = Math.min(directMaxTermsCap, parsedMax || directMaxTermsCap);
-  const summary = await harvestTaxonomyForScope(sql, { mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms: boundedMax });
+  const summary = await harvestTaxonomyForScope(sql, { mode, workspaceId, folderId, keywordId, forceRefresh });
   invalidateTaxonomyCache(workspaceId, { folderId, keywordId });
   return {
     status: 200,

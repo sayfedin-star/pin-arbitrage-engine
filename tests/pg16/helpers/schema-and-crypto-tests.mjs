@@ -37,7 +37,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
         WHERE n.nspname = 'public' AND NOT t.tgisinternal
       ) AS trg_names;
   `;
-  assert.equal(Number(inventory.table_count), 40, `Expected strictly 40 public base tables, got ${inventory.table_count}`);
+  assert.equal(Number(inventory.table_count), 41, `Expected strictly 41 public base tables, got ${inventory.table_count}`);
   assert.equal(Number(inventory.matview_count), 0, `Expected 0 materialized views, got ${inventory.matview_count}`);
   const [sessionDefaults] = await sql`SELECT current_setting('TimeZone') AS tz, current_setting('jit') AS jit;`;
   assert.equal(sessionDefaults?.tz, 'UTC', 'createSqlClient session TimeZone must default to UTC');

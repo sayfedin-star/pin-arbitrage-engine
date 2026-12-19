@@ -135,7 +135,7 @@ export function getNewbornClientLifecycleJs() {
               const et = ws.extraction_targets || {};
               this.huntPaths = {
                 search: { enabled: et.search?.enabled !== false, target_pins: Number(et.search?.target_pins ?? 500) },
-                boards: { enabled: et.boards?.enabled !== false, max_boards: Number(et.boards?.max_boards ?? 10), target_pins_per_board: Number(et.boards?.target_pins_per_board ?? 100) },
+                boards: { enabled: et.boards?.enabled !== false, max_boards_per_keyword: Number(et.boards?.max_boards_per_keyword ?? 5), target_pins_per_board: Number(et.boards?.target_pins_per_board ?? 100) },
                 idea_page: { enabled: et.idea_page?.enabled !== false, target_pins: Number(et.idea_page?.target_pins ?? 250) },
                 related: { enabled: Boolean(ws.pin_graph_rules?.auto_trigger_enabled), target_pins: Number(et.related_pins?.target_pins ?? 300) },
                 home_feed: { enabled: Boolean(et.home_feed?.enabled), target_pins: Number(et.home_feed?.target_pins ?? 250) }
@@ -200,7 +200,7 @@ export function getNewbornClientLifecycleJs() {
             const extraction_targets = {
               search: { enabled: Boolean(p.search?.enabled), target_pins: Math.max(25, Math.min(1000, Number(p.search?.target_pins) || 500)) },
               idea_page: { enabled: Boolean(p.idea_page?.enabled), target_pins: Math.max(10, Math.min(1000, Number(p.idea_page?.target_pins) || 250)) },
-              boards: { enabled: Boolean(p.boards?.enabled), max_boards: Math.max(1, Math.min(50, Number(p.boards?.max_boards) || 10)), target_pins_per_board: Math.max(25, Math.min(400, Number(p.boards?.target_pins_per_board) || 100)) },
+              boards: { enabled: Boolean(p.boards?.enabled), max_boards_per_keyword: Math.max(1, Math.min(50, Number(p.boards?.max_boards_per_keyword) || 5)), target_pins_per_board: Math.max(25, Math.min(400, Number(p.boards?.target_pins_per_board) || 100)) },
               related_pins: { target_pins: Math.max(25, Math.min(2000, Number(p.related?.target_pins) || 300)) },
               home_feed: { enabled: Boolean(p.home_feed?.enabled), target_pins: Math.max(25, Math.min(2000, Number(p.home_feed?.target_pins) || 250)) }
             };

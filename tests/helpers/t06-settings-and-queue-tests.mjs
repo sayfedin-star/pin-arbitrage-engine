@@ -180,12 +180,12 @@ export async function runNewbornSettingsAndScoringTests() {
   const withTargets = applyWorkspaceExtractionTargetsToSettings(normalized, {
     extraction_targets: {
       search: { enabled: true, target_pins: 600 },
-      boards: { enabled: true, max_boards: 8, target_pins_per_board: 100 },
+      boards: { enabled: true, max_boards_per_keyword: 8, target_pins_per_board: 100 },
       related_pins: { target_pins: 240 }
     }
   });
   assert.equal(withTargets.discovery.surfaces.pin_serp_capsules.target_pins, 600);
-  assert.equal(withTargets.discovery.surfaces.fresh_boards.max_boards_to_expand, 8);
+  assert.equal(withTargets.discovery.surfaces.fresh_boards.max_boards_per_keyword, 8);
   assert.equal(withTargets.discovery.surfaces.related_pin_snowball.target_pins, 240);
   assert.equal(withTargets.discovery.snowball.enabled, false, '[F-48] workspace defaults must not auto-enable snowball');
 

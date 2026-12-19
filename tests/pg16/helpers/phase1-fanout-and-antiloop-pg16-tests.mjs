@@ -122,7 +122,7 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
       (SELECT ARRAY_AGG(t.tgname ORDER BY t.tgname) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS trg_names;
   `;
-  assert.deepEqual([schemaLock.info_tables, schemaLock.pg_tables_cnt, schemaLock.matviews_cnt], [40, 40, 0]);
+  assert.deepEqual([schemaLock.info_tables, schemaLock.pg_tables_cnt, schemaLock.matviews_cnt], [41, 41, 0]);
   assert.deepEqual(schemaLock.fn_names || [], ['pae_extract_annotation_tags', 'pae_sync_canonical_keyword', 'pae_sync_clean_domain', 'trg_normalize_pinned_domain']);
   assert.deepEqual(schemaLock.trg_names || [], ['trg_fpd_normalize_domain', 'trg_tk_sync_canonical_keyword', 'trg_ump_sync_clean_domain']);
 

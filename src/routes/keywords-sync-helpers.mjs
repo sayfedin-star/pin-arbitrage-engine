@@ -168,7 +168,7 @@ export async function handleBatchKeywordIdsSync({
   }
   if (kws.length === 0) return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'No matching keywords found in workspace.' }, 404);
 
-  const clampedDispatchMax = resolveClampedSerpMaxPins([body.max_serp_pins, body.max_pins, folderRow?.serp_top_n, maxTargetPinCount]);
+  const clampedDispatchMax = resolveClampedSerpMaxPins([body.max_serp_pins, folderRow?.serp_top_n, maxTargetPinCount]);
   const intakeBatchId = generateIntakeBatchId(numericWid);
   const sortedDispatchIds = dispatchedIds.slice().sort((a, b) => a - b);
   await stampWorkspaceKeywordsIntakeBatch(sql, {
@@ -186,7 +186,7 @@ export async function handleBatchKeywordIdsSync({
       intake_batch_id: intakeBatchId,
       ...(folderRow ? { folder_id: String(folderRow.id) } : {}),
       workspace_id: String(numericWid),
-      max_pins: clampedDispatchMax !== null ? String(clampedDispatchMax) : '',
+      max_serp_pins: clampedDispatchMax !== null ? String(clampedDispatchMax) : '',
       enable_serp_harvest: 'true'
     }
   });

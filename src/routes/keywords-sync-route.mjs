@@ -102,7 +102,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
           const normalizedTerm = decodedSlug.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
           if (normalizedTerm.length < 2) return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
           const { keyword: _k, slug: _s, seed_keyword: _sk, seed_keywords: _sks, keywords: _kws, term: _t, query: _q, ...cleanSyncBody } = body || {};
-          const clampedIntakeTopN = resolveClampedSerpMaxPins([body.max_serp_pins, body.max_pins]);
+          const clampedIntakeTopN = resolveClampedSerpMaxPins([body.max_serp_pins]);
           const intakeResult = await runModularKeywordIntake(sql, {
             ...cleanSyncBody,
             keywords: [normalizedTerm],
@@ -161,7 +161,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
         resolvedKw = kwRows?.[0] || null;
       }
       const targetKw = primStr(body.target_keyword || body.keyword || resolvedKw?.keyword || slug).trim();
-      const clampedDispatchMax = resolveClampedSerpMaxPins([body.max_serp_pins, body.max_pins, folderRow?.serp_top_n, resolvedKw?.target_pin_count]);
+      const clampedDispatchMax = resolveClampedSerpMaxPins([body.max_serp_pins, folderRow?.serp_top_n, resolvedKw?.target_pin_count]);
       const dRes = await dispatchGitHubWorkflow(env, {
         workflowFile: 'keyword-intelligence-velocity.yml',
         allowPat: true,
@@ -171,7 +171,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
           intake_batch_id: '',
           ...(folderRow ? { folder_id: String(folderRow.id) } : {}),
           workspace_id: String(numericWid),
-          max_pins: clampedDispatchMax !== null ? String(clampedDispatchMax) : '',
+          max_serp_pins: clampedDispatchMax !== null ? String(clampedDispatchMax) : '',
           enable_serp_harvest: 'true'
         }
       });
@@ -191,7 +191,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
       const settingsBundle = await getWorkspaceSettingsBundle(sql, numericWid, { includeCookieEnc: true, env });
       const activeCookie = settingsBundle?.resolvedCookie || null;
       const crawlPages = resolveClampedDirectCrawlPages(body.max_pages);
-      const maxPins = resolveClampedSerpMaxPins([body.max_pins, body.max_serp_pins]);
+      const maxSerpPins = resolveClampedSerpMaxPins([body.max_serp_pins]);
       const folderSerpTopN = resolveClampedSerpMaxPins([folderRow?.serp_top_n]);
 
       res = await crawlKeywordSERP(sql, keywordId, {
@@ -207,7 +207,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
         capsule_mode: body.capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound',
         force: Boolean(body.force),
         ...(crawlPages !== undefined ? { crawl_pages: crawlPages } : {}),
-        ...(maxPins !== null ? { max_pins: maxPins } : {}),
+        ...(maxSerpPins !== null ? { max_serp_pins: maxSerpPins } : {}),
         skip_top_enrich: body.skip_top_enrich === true,
         authLeaseMode: 'interactive',
         env,
@@ -230,7 +230,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
 
     if (body.dispatch_workflow === true && verifyGitHubDispatchPreflight(env, { allowPat: true }).ok && res?.success) {
       const targetKw = res.keyword || body.target_keyword || body.keyword || resolvedKw?.keyword || '';
-      const clampedPostMax = resolveClampedSerpMaxPins([body.max_serp_pins, body.max_pins, folderRow?.serp_top_n, resolvedKw?.target_pin_count]);
+      const clampedPostMax = resolveClampedSerpMaxPins([body.max_serp_pins, folderRow?.serp_top_n, resolvedKw?.target_pin_count]);
       safeWaitUntil(ctx, () => dispatchGitHubWorkflow(env, {
         workflowFile: 'keyword-intelligence-velocity.yml',
         allowPat: true,
@@ -239,7 +239,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
           target_keyword: targetKw,
           intake_batch_id: '',
           workspace_id: String(numericWid),
-          max_pins: clampedPostMax !== null ? String(clampedPostMax) : '',
+          max_serp_pins: clampedPostMax !== null ? String(clampedPostMax) : '',
           enable_serp_harvest: body.enable_serp_harvest !== undefined ? (primStr(body.enable_serp_harvest) || String(Boolean(body.enable_serp_harvest))) : 'false'
         }
       }), 'github_workflow_dispatch');

@@ -424,17 +424,20 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
     const cookie64 = '_pinterest_sess=abc; csrftoken=xyz; _auth=1';
     const { headers: hdrs64 } = buildZoneARelatedModulesHeaders({ pinId: '100000000001', rawCookie: cookie64 });
     const telSql = createMockSql(() => []);
+    const hooks200 = createWorkspacePinterestAuthHooks({ sql: telSql, workspaceId: 2, cookieSource: 'workspace:2:vault' });
     const res200 = await pinterestRequestJson(url64, {
       endpointKey: 'related_pin_feed',
       cookie: cookie64,
       headers: hdrs64,
       skipCircuitBreaker: true,
       allowGuestRetry: false,
-      authHooks: createWorkspacePinterestAuthHooks({ sql: telSql, workspaceId: 2, cookieSource: 'workspace:2:vault' }),
+      authHooks: hooks200,
       fetchImpl: async () => new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
     });
     assert.equal(res200.ok, true);
-    assert.ok(telSql.calls.some((c) => /UPDATE\s+workspace_settings[\s\S]*auth_daily_requests/i.test(c.sql)), '200 auth response must record workspace auth request telemetry');
+    assert.equal(hooks200.getState().pendingRequests, 1);
+    await hooks200.flushTelemetry();
+    assert.ok(telSql.calls.some((c) => /UPDATE\s+workspace_settings[\s\S]*auth_daily_requests/i.test(c.sql)), '200 auth response must flush batched workspace auth request telemetry');
 
     const cdSql = createMockSql(() => []);
     const res429 = await pinterestRequestJson(url64, {

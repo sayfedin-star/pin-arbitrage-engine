@@ -134,11 +134,11 @@ function appendMetricSummary(heading, rows) {
   appendStepSummary(`### ${heading}\n\n${renderMarkdownTable(['Metric', 'Value'], rows)}\n`);
 }
 
-async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource = '' }) {
+async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource = '' }) {
   await runFleetLifecycle('taxonomy-harvester-stage0', async () => {
     const collected = await withShortManagedSql('pae-taxonomy-stage0', async (sql) => {
       const plan = await collectShardedGlobalDueTerms(sql, {
-        mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource, workerIndex: 0, workerTotal: 1
+        mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource, workerIndex: 0, workerTotal: 1
       });
       if (plan.globalDueCount === 0 && (folderId || mode === 'campaign_sync')) {
         await finalizeTaxonomyHarvest(sql, { slugs: [], mode, workspaceId, folderId, keywordId, processed: 0 });
@@ -182,7 +182,7 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh,
   }, { requireDb: false, dbUrl: null, setDefaultDispatcher, worker: { defaultTotal: 1 }, skipStartupJitter: true });
 }
 
-async function runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource = '' }) {
+async function runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource = '' }) {
   await runFleetLifecycle('taxonomy-harvester-shard', async ({ signal, workerIndex, workerTotal, workerSlot }) => {
     let manifestSource = manifestGzB64;
     let sliceIndex = workerIndex;
@@ -190,7 +190,7 @@ async function runFromManifest({ manifestGzB64, concurrency, partition, mode, wo
     if (!manifestSource) {
       const collected = await withShortManagedSql(`pae-taxonomy-plan-s${workerSlot}of${workerTotal}`, (sql) => (
         collectShardedGlobalDueTerms(sql, {
-          mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource, workerIndex, workerTotal
+          mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource, workerIndex, workerTotal
         })
       ));
       manifestSource = collected.shardDue;
@@ -252,13 +252,12 @@ async function main() {
   const folderId = parseOptionalPosInt(flags['folder-id'] ?? flags.folder_id ?? process.env.FOLDER_ID);
   const keywordId = parseOptionalPosInt(flags['keyword-id'] ?? flags.keyword_id ?? process.env.KEYWORD_ID);
   const forceRefresh = parseBoolFlag(flags['force-refresh'] ?? flags.force ?? process.env.FORCE_REFRESH, false);
-  const maxTerms = parseOptionalPosInt(flags['max-terms'] ?? flags.max_terms ?? process.env.MAX_TERMS);
   const concurrency = parseOptionalPosInt(flags.concurrency ?? process.env.CONCURRENCY) || 4;
   const triggerSource = String(flags['trigger-source'] ?? flags.trigger_source ?? process.env.TRIGGER_SOURCE ?? '').trim().toLowerCase();
   const manifestGzB64 = String(flags['manifest-gz-b64'] ?? flags.manifest_gz_b64 ?? process.env.MANIFEST_GZ_B64 ?? '').trim();
 
   if (parseBoolFlag(flags.stage0 ?? process.env.STAGE0, false) || parseBoolFlag(flags['plan-only'] ?? process.env.PLAN_ONLY, false)) {
-    await runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource });
+    await runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource });
     return;
   }
 
@@ -269,7 +268,7 @@ async function main() {
   });
 
   if (parseBoolFlag(flags['from-manifest'] ?? process.env.FROM_MANIFEST, false)) {
-    await runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource });
+    await runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource });
     return;
   }
   if (parseBoolFlag(flags.finalize ?? process.env.FINALIZE, false)) {
@@ -283,7 +282,7 @@ async function main() {
       ? () => createSqlClient(dbUrl, { applicationName: `pae-taxonomy-s${workerSlot}of${workerTotal}`.slice(0, 63), max: resolvePgPoolMax() })
       : null;
     const summary = await harvestTaxonomyForScope(sql, {
-      mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms,
+      mode, workspaceId, folderId, keywordId, forceRefresh,
       workerIndex, workerTotal, concurrency, reconnectSqlFn, signal
     });
     console.log(`[taxonomy-harvester] Shard ${workerSlot}/${workerTotal} completed:`, JSON.stringify(summary));

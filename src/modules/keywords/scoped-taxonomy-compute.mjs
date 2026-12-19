@@ -13,8 +13,7 @@ import { toNullableNumber } from '../../lib/validators.mjs';
 import { scopedTaxonomyCache } from '../../lib/cache-registry.mjs';
 import {
   normalizeTaxonomyRefreshDays,
-  normalizeTaxonomyUnmappedRetryDays,
-  normalizeTaxonomyInteractiveSyncLimit
+  normalizeTaxonomyUnmappedRetryDays
 } from '../workspaces/context.mjs';
 import { getLeanInterestTaxonomyCacheEntries, isInterestTaxonomyFresh, isPgProgrammingError } from './trends-cache.mjs';
 import { formatFolderRow } from './folders-read.mjs';
@@ -135,8 +134,7 @@ export async function resolveScopedTaxonomyConfig(sql, { wid, folderRow = null, 
   const executionMode = String(wsRows?.[0]?.execution_mode || 'fleet').trim().toLowerCase() === 'direct' ? 'direct' : 'fleet';
   const refreshDays = normalizeTaxonomyRefreshDays(targets.taxonomy_refresh_days ?? targets.default_taxonomy_refresh_days, 7);
   const unmappedRetryDays = normalizeTaxonomyUnmappedRetryDays(targets.taxonomy_unmapped_retry_days, 30);
-  const interactiveSyncLimit = normalizeTaxonomyInteractiveSyncLimit(targets.taxonomy_interactive_sync_limit, 5000);
-  return { rawTargets, targets, includeRelated, includeRelatedSource, executionMode, refreshDays, unmappedRetryDays, interactiveSyncLimit };
+  return { rawTargets, targets, includeRelated, includeRelatedSource, executionMode, refreshDays, unmappedRetryDays };
 }
 
 export function buildLinkedQueriesForKeyword(seedRow, expansions) {
@@ -372,8 +370,7 @@ export async function computeScopedTaxonomyBaseState(sql, {
       effective_taxonomy_refresh_days: effRefreshDays,
       include_related: includeRelated,
       include_related_source: scopeCfg.includeRelatedSource,
-      execution_mode: scopeCfg.executionMode,
-      interactive_sync_limit: scopeCfg.interactiveSyncLimit
+      execution_mode: scopeCfg.executionMode
     },
     category_capsules: studio.category_capsules,
     studioFull: studio.studioFull,

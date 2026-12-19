@@ -260,25 +260,18 @@ async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, 
   return { due, totalCandidates: allCandidates.length, freshSkipped };
 }
 
-export async function collectShardedGlobalDueTerms(sql, { mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, forceRefresh = false, maxTerms = null, triggerSource = '', workerIndex = 0, workerTotal = 1 } = {}) {
+const HARVEST_TERM_BUDGET = 5000;
+
+export async function collectShardedGlobalDueTerms(sql, { mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, forceRefresh = false, triggerSource = '', workerIndex = 0, workerTotal = 1 } = {}) {
   const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase() || 'scheduled_due';
   const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
   const safeIndex = clampInt(workerIndex, 0, 0, safeTotal - 1);
   const { scopes, skippedManual } = await resolveHarvestScopes(sql, { mode: cleanMode, workspaceId, folderId, keywordId, triggerSource });
   if (scopes.length === 0) return { scopes: [], skippedManual, totalCandidates: 0, freshSkipped: 0, globalDueCount: 0, shardDue: [], workerIndex: safeIndex, workerTotal: safeTotal };
 
-  const hasExplicitMax = maxTerms !== null && maxTerms !== undefined && maxTerms !== '' && Number.isFinite(Number(maxTerms)) && Number(maxTerms) > 0;
-  const wsDailyLimits = new Map();
-  for (const s of scopes) if (!wsDailyLimits.has(s.workspaceId)) wsDailyLimits.set(s.workspaceId, s.dailyHarvestLimit || 1500);
-  const isCampaignSync = cleanMode === 'campaign_sync';
-  const isKeywordSync = cleanMode === 'keyword_sync';
-  const defaultBudget = isCampaignSync ? 5000 : (isKeywordSync ? (scopes[0]?.interactiveSyncLimit || 5000) : Math.min(5000, Array.from(wsDailyLimits.values()).reduce((acc, n) => acc + n, 0) || 1500));
-  const globalBudget = hasExplicitMax ? Math.max(1, Math.min(5000, Math.trunc(Number(maxTerms)))) : Math.max(1, Math.min(5000, defaultBudget));
-
   const mergedBySlug = new Map(); let totalCandidates = 0; let freshSkipped = 0;
   for (const scope of scopes) {
-    const scopeLimit = hasExplicitMax ? globalBudget : Math.min(globalBudget, isCampaignSync ? 5000 : (isKeywordSync ? (scope.interactiveSyncLimit || 5000) : (scope.dailyHarvestLimit || 1500)));
-    const collected = await collectPriorityTermsForScope(sql, scope, { forceRefresh, limit: scopeLimit, mode: cleanMode, triggerSource });
+    const collected = await collectPriorityTermsForScope(sql, scope, { forceRefresh, limit: HARVEST_TERM_BUDGET, mode: cleanMode, triggerSource });
     totalCandidates += collected.totalCandidates; freshSkipped += collected.freshSkipped;
     for (const item of collected.due) {
       const prev = mergedBySlug.get(item.slug);
@@ -299,7 +292,7 @@ export async function collectShardedGlobalDueTerms(sql, { mode = 'scheduled_due'
     (a.tier - b.tier) || ((b.pinCount >= 2 ? 1 : 0) - (a.pinCount >= 2 ? 1 : 0)) ||
     ((b.pinCount || 0) - (a.pinCount || 0)) || ((b.velocitySum || 0) - (a.velocitySum || 0)) ||
     ((b.maxSaves || 0) - (a.maxSaves || 0)) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)
-  )).slice(0, globalBudget);
+  )).slice(0, HARVEST_TERM_BUDGET);
   const shardDue = safeTotal === 1 ? ordered : ordered.filter((item) => (fnv1a32(item.slug) % safeTotal) === safeIndex);
   return { scopes, skippedManual, totalCandidates, freshSkipped, globalDueCount: ordered.length, shardDue, workerIndex: safeIndex, workerTotal: safeTotal };
 }

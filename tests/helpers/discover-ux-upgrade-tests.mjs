@@ -224,10 +224,10 @@ export async function runDiscoverUxUpgradeTests() {
   vmApp.huntPaths.related.enabled = true;
   assert.equal(vmApp.getActiveSurfacesCount(), 5);
   vmApp.huntPaths.search.target_pins = 750;
-  vmApp.huntPaths.boards.max_boards = 15;
+  vmApp.huntPaths.boards.max_boards_per_keyword = 15;
   const overrides = vmApp.buildSurfaceOverrides();
   assert.equal(overrides.paths.search.target_pins, 750);
-  assert.equal(overrides.paths.boards.max_boards, 15);
+  assert.equal(overrides.paths.boards.max_boards_per_keyword, 15);
   assert.equal(overrides.paths.home_feed.enabled, true);
 
   vmApp.pinTargetsPopoverOpen = true;

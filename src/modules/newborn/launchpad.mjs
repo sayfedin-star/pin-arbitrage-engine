@@ -7,7 +7,7 @@
 
 import { invalidateWorkspaceEdgeCache } from '../../http/security-and-response.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { withWorkspaceAuthSessionLease } from '../workspaces/auth-session-guard.mjs';
+import { runWorkspaceAuthSession } from '../workspaces/auth-session-guard.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from '../keywords/trends-cache.mjs';
 import {
   persistTrendsExpansions,
@@ -187,54 +187,55 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
   });
 
   const fetchLimit = 100;
-  let authBusyDegraded = false;
   const runZeroQueryBurst = async () => {
     if (!router.canUseAuthSession || typeof sql !== 'function') {
       return harvestZeroQueryFn(router, { country: resolvedCountry });
     }
     let zqOut;
-    const leaseRes = await withWorkspaceAuthSessionLease(sql, wid, async (leaseCtx) => {
-      const leasedRouter = {
+    const sessionRes = await runWorkspaceAuthSession(sql, wid, async (sessionCtx) => {
+      const guardedRouter = {
         ...router,
         canUseAuthSession: router.canUseAuthSession,
         requestJson: async (url, reqOpts = {}) => {
           const res = await router.requestJson(url, reqOpts);
           if (Number(res?.status || 0) === 429 && !(router?._authState?.cooldownUntilMs > Date.now())) {
-            await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 180, reason: 'launchpad_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
+            await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 90, retryAfter: res?.retryAfter, reason: 'launchpad_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
           }
           return res;
         }
       };
-      zqOut = await harvestZeroQueryFn(leasedRouter, { country: resolvedCountry });
+      zqOut = await harvestZeroQueryFn(guardedRouter, { country: resolvedCountry });
       return { bursted: true };
     }, {
-      mode: options.leaseMode === 'fleet' ? 'fleet' : 'interactive',
-      cookieSource: resolvedCookie.source || `workspace:${wid}:pinterest_cookie_enc`,
-      ...(options.leaseOptions && typeof options.leaseOptions === 'object' ? options.leaseOptions : {}),
-      onFallback: (deny) => deny
+      cookieSource: resolvedCookie.source || `workspace:${wid}:pinterest_cookie_enc`
     });
-    if (!leaseRes?.acquired) {
-      authBusyDegraded = Boolean(leaseRes?.auth_busy_degraded || leaseRes?.reason === 'lease_busy');
+    if (sessionRes?.blocked) {
       const guestRouter = new NewbornCookieRouter({
         ...routerOptions,
         sql,
         workspaceId: wid,
         rawCookie: '',
-        cookieSource: 'guest_lease_fallback'
+        cookieSource: 'guest_guard_fallback'
       });
       return harvestZeroQueryFn(guestRouter, { country: resolvedCountry });
     }
     return zqOut;
   };
-  const [trendsRes, zeroQueryRes] = await Promise.all([
-    harvestTrendsFn(router, {
-      sql, country: resolvedCountry, trendType: resolvedType, l1Interest: resolvedInterest, limit: fetchLimit,
-      moments: filters.moments, age: filters.age, gender: filters.gender,
-      includeTerms: filters.include_terms, excludeTerms: filters.exclude_terms,
-      fetch90dForecast: true, skipCache: true
-    }),
-    runZeroQueryBurst()
-  ]);
+  let trendsRes;
+  let zeroQueryRes;
+  try {
+    [trendsRes, zeroQueryRes] = await Promise.all([
+      harvestTrendsFn(router, {
+        sql, country: resolvedCountry, trendType: resolvedType, l1Interest: resolvedInterest, limit: fetchLimit,
+        moments: filters.moments, age: filters.age, gender: filters.gender,
+        includeTerms: filters.include_terms, excludeTerms: filters.exclude_terms,
+        fetch90dForecast: true, skipCache: true
+      }),
+      runZeroQueryBurst()
+    ]);
+  } finally {
+    await router.flushTelemetry();
+  }
 
   const allTrends = mergeOverlappingTrendRows(Array.isArray(trendsRes.trends) ? trendsRes.trends : []);
   const popularTerms = zeroQueryRes.popular_terms || zeroQueryRes.terms || [];
@@ -280,7 +281,6 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
     trends: allTrends.slice(0, resolvedLimit).map(sanitizeLaunchpadTrendItem),
     popular_terms: popularTerms, ideas_for_you_terms: ideasForYouTerms,
     zero_query_used_guest_fallback: Boolean(zeroQueryRes.used_guest_fallback),
-    ...(authBusyDegraded ? { auth_busy_degraded: true } : {}),
     related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
     router_telemetry: router.getRedactedTelemetry(), cached_at: nowIso
   };

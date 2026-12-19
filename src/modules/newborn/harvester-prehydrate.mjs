@@ -334,7 +334,7 @@ export function applyWorkspaceExtractionTargetsToSettings(
   syncSimple('home_feed', 'home_feed', null, EXTRACTION_TARGET_BOUNDS.home_feed);
 
   if (targets.boards && typeof targets.boards === 'object') {
-    const maxB = clamp(targets.boards.max_boards, EXTRACTION_TARGET_BOUNDS.boards_max_boards.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards.max);
+    const maxB = clamp(targets.boards.max_boards_per_keyword, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.max);
     const perB = clamp(targets.boards.target_pins_per_board, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.min, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
     const boardsAliasOv = asOvObj(ovSurfaces.boards);
     for (const key of ['fresh_boards', 'board_more_ideas']) {
@@ -342,8 +342,8 @@ export function applyWorkspaceExtractionTargetsToSettings(
       const cOv = asOvObj(ovSurfaces[key]);
       if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && !hasExplicitBool(cOv, boardsAliasOv)) surfaces[key].enabled = targets.boards.enabled;
       if (perB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'target_pins_per_board')) surfaces[key].target_pins_per_board = perB;
-      if (key === 'fresh_boards' && maxB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'max_boards_to_expand') && !hasExplicitProp(cOv, boardsAliasOv, 'max_boards')) {
-        surfaces[key].max_boards_to_expand = maxB;
+      if (key === 'fresh_boards' && maxB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'max_boards_per_keyword')) {
+        surfaces[key].max_boards_per_keyword = maxB;
       }
     }
     const bfOv = asOvObj(ovSurfaces.board_feed);

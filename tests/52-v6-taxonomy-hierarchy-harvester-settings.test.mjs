@@ -227,7 +227,7 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
       return [];
     });
     const plRes = await collectShardedGlobalDueTerms(preLimitSql, {
-      mode: 'campaign_sync', workspaceId: 1, folderId: 12, triggerSource: 'fanout', forceRefresh: false, maxTerms: 1500
+      mode: 'campaign_sync', workspaceId: 1, folderId: 12, triggerSource: 'fanout', forceRefresh: false
     });
     const annQ = preLimitSql.calls.find((c) => /FROM grouped_tags gt/i.test(c.sql));
     assert.ok(annQ && annQ.sql.includes('LEFT JOIN pinterest_interest_taxonomy pit') && annQ.sql.indexOf('pit.slug IS NULL') < annQ.sql.lastIndexOf('LIMIT'));
@@ -366,8 +366,8 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
       assert.deepEqual(Object.keys(g0.json().settings.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'related_pins', 'search']);
 
       const patchBody = {
-        default_taxonomy_refresh_days: 14, taxonomy_annotation_cooldown_days: 90, taxonomy_unmapped_retry_days: 60, taxonomy_daily_harvest_limit: 2400,
-        taxonomy_interactive_sync_limit: 800, taxonomy_min_annotation_pins: 3, taxonomy_scope_include_related: false,
+        default_taxonomy_refresh_days: 14, taxonomy_annotation_cooldown_days: 90, taxonomy_unmapped_retry_days: 60,
+        taxonomy_min_annotation_pins: 3, taxonomy_scope_include_related: false,
         watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 42
       };
       const p1 = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: H(1), payload: JSON.stringify(patchBody) });
@@ -388,8 +388,6 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
         { default_taxonomy_refresh_days: 5 }, { default_taxonomy_refresh_days: true },
         { taxonomy_annotation_cooldown_days: 7 }, { taxonomy_annotation_cooldown_days: 45 }, { taxonomy_annotation_cooldown_days: true },
         { taxonomy_unmapped_retry_days: 7 }, { taxonomy_unmapped_retry_days: false },
-        { taxonomy_daily_harvest_limit: 99 }, { taxonomy_daily_harvest_limit: 5001 }, { taxonomy_daily_harvest_limit: true },
-        { taxonomy_interactive_sync_limit: 49 }, { taxonomy_interactive_sync_limit: 5001 },
         { taxonomy_min_annotation_pins: 4 }, { taxonomy_scope_include_related: 'yes' },
         { watchlist_pins_auto_related_enabled: 'true' }, { watchlist_pins_related_limit: true }, { watchlist_pins_related_limit: 0 }
       ];
@@ -410,9 +408,9 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
     const makeRig = (studio, factoryExpr, pathname) => instantiateStudioWithShell({ shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code, studioCode: getClientJsAsset(studio).code, factoryExpr, pathname });
     const setRig = makeRig('settings', 'window.settingsApp()', '/settings');
     const sv = setRig.appInstance;
-    Object.assign(sv.form, { default_taxonomy_refresh_days: 30, taxonomy_annotation_cooldown_days: 90, taxonomy_unmapped_retry_days: 90, taxonomy_daily_harvest_limit: 4000, taxonomy_interactive_sync_limit: 1200, taxonomy_min_annotation_pins: 5, taxonomy_scope_include_related: false, watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 45 });
+    Object.assign(sv.form, { default_taxonomy_refresh_days: 30, taxonomy_annotation_cooldown_days: 90, taxonomy_unmapped_retry_days: 90, taxonomy_min_annotation_pins: 5, taxonomy_scope_include_related: false, watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 45 });
     sv.resetDefaults();
-    assert.deepEqual([sv.form.default_taxonomy_refresh_days, sv.form.taxonomy_annotation_cooldown_days, sv.form.taxonomy_unmapped_retry_days, sv.form.taxonomy_daily_harvest_limit, sv.form.taxonomy_interactive_sync_limit, sv.form.taxonomy_min_annotation_pins, sv.form.taxonomy_scope_include_related, sv.form.watchlist_pins_auto_related_enabled, sv.form.watchlist_pins_related_limit], [7, 60, 30, 1500, 5000, 1, true, false, 30]);
+    assert.deepEqual([sv.form.default_taxonomy_refresh_days, sv.form.taxonomy_annotation_cooldown_days, sv.form.taxonomy_unmapped_retry_days, sv.form.taxonomy_min_annotation_pins, sv.form.taxonomy_scope_include_related, sv.form.watchlist_pins_auto_related_enabled, sv.form.watchlist_pins_related_limit], [7, 60, 30, 1, true, false, 30]);
     assertAlpineTemplateBindings({ html: getSettingsPageHtml(), appInstance: sv, win: setRig.win, doc: setRig.doc, storage: setRig.storage, extraScopes: [setRig.wsSwitcherApp, setRig.cmdPaletteApp], label: 'settings-v6' });
 
     const fRig = makeRig('folders', "foldersApp('2', 'taxonomy')", '/campaigns/2/taxonomy');

@@ -150,8 +150,7 @@ export async function foldersRoutesPlugin(app) {
           message: 'Crawling is paused or fleet ingestion is blocked for this campaign. Update Settings & Pruning to resume.'
         }, 409);
       }
-      const maxPinsInput = primStr(body.max_pins ?? folderRow?.serp_top_n ?? folderMeta.max_pins ?? '').trim();
-      const maxSerpPinsInput = primStr(body.max_serp_pins ?? body.max_pins ?? folderRow?.serp_top_n ?? folderMeta.max_serp_pins ?? folderMeta.max_pins ?? '').trim() || maxPinsInput;
+      const maxSerpPinsInput = primStr(body.max_serp_pins ?? folderRow?.serp_top_n ?? folderMeta.max_serp_pins ?? '').trim();
       const maxCatalogInspectInput = primStr(body.max_catalog_inspect || folderMeta.max_catalog_inspect || '0') || '0';
 
       const dRes = await dispatchGitHubWorkflow(env, {
@@ -163,7 +162,6 @@ export async function foldersRoutesPlugin(app) {
           intake_batch_id: '',
           folder_id: String(folderId),
           workspace_id: String(Number(workspaceId) || 1),
-          max_pins: maxPinsInput,
           max_serp_pins: maxSerpPinsInput,
           max_catalog_inspect: maxCatalogInspectInput,
           enable_serp_harvest: effectiveSerpEnabled ? 'true' : 'false'

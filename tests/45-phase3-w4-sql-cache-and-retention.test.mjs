@@ -66,7 +66,7 @@ describe('45.1 Consolidated Clean-Slate 001 & CANONICAL_V6_MIGRATIONS Contract',
 
     const stmts = splitSqlStatements(text.replace(/^\s*--.*$/gm, '')).join('\n');
     for (const required of [
-      'auth_lease_owner', 'auth_lease_until', 'auth_cooldown_until',
+      'auth_cooldown_until', 'newborn_cluster_keywords', 'source_cluster_id',
       'auth_daily_date', 'auth_daily_requests', 'auth_last_seen_at',
       'idx_tk_lower_keyword_trgm', 'idx_ump_search_trgm',
       'chk_ump_no_self_root', 'chk_ws_settings_top_n', 'chk_ww_domain_rfc_ext',

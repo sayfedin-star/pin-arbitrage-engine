@@ -227,7 +227,7 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
           <span class="text-[11px] font-mono uppercase pae-muted mr-0.5">Surfaces:</span>
           ${renderSurfaceToggle('search', "'Search ' + (huntPaths.search.target_pins || 500)")}
           ${renderSurfaceToggle('idea_page', "'Idea Page ' + (huntPaths.idea_page.target_pins || 250)")}
-          ${renderSurfaceToggle('boards', "'Boards ' + (huntPaths.boards.max_boards || 10) + '×' + (huntPaths.boards.target_pins_per_board || 100)")}
+          ${renderSurfaceToggle('boards', "'Boards ' + (huntPaths.boards.max_boards_per_keyword || 5) + '×' + (huntPaths.boards.target_pins_per_board || 100)")}
           ${renderSurfaceToggle('related', "'Related Pins ' + (huntPaths.related.target_pins || 300)")}
           ${renderSurfaceToggle('home_feed', "'Home Feed ' + (huntPaths.home_feed.target_pins || 250)")}
 
@@ -248,7 +248,7 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
                 <div class="space-y-2 text-xs">
                   ${renderPinTargetField('Search Pins', 'huntPaths.search.target_pins', 'Search target pins', 25, 1000, 25)}
                   ${renderPinTargetField('Idea Page Pins', 'huntPaths.idea_page.target_pins', 'Idea Page target pins', 10, 1000, 10)}
-                  ${renderPinTargetField('Max Boards', 'huntPaths.boards.max_boards', 'Boards max boards', 1, 50, 1)}
+                  ${renderPinTargetField('Boards / Keyword', 'huntPaths.boards.max_boards_per_keyword', 'Max boards per keyword', 1, 50, 1)}
                   ${renderPinTargetField('Pins / Board', 'huntPaths.boards.target_pins_per_board', 'Pins per board target', 25, 400, 25)}
                   ${renderPinTargetField('Related Pins', 'huntPaths.related.target_pins', 'Related Pins target pins', 25, 2000, 25)}
                   ${renderPinTargetField('Home Feed Pins', 'huntPaths.home_feed.target_pins', 'Home Feed target pins', 25, 2000, 25)}

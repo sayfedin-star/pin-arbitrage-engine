@@ -150,7 +150,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(cookiePrePass2.total, 0);
   assert.equal(cookiePrePass2.skippedLegacySchema, true, 'Legacy V4 schema_migrations must skip cookie decryption before wipe');
 
-  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 40-table V6
+  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 41-table V6
   assert.deepEqual(
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name]),
     [['001', 'clean_schema']],
@@ -191,7 +191,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       to_regclass('public.idx_ump_search_trgm') AS idx_ump_search_trgm,
       to_regclass('public.idx_ump_visual_annotations_tags_gin') AS idx_ump_visual_tags_gin;
   `;
-  assert.equal(Number(counts.table_count), 40, `Expected strictly 40 canonical V6 tables, got ${counts.table_count}`);
+  assert.equal(Number(counts.table_count), 41, `Expected strictly 41 canonical V6 tables, got ${counts.table_count}`);
   assert.equal(Number(counts.matview_count), 0, 'Expected 0 materialized views after V4 purge');
   assert.equal(Number(counts.view_count), 0, 'Expected 0 legacy views after V4 purge');
   assert.equal(Number(counts.ump_rows), 0, 'Expected 0 V4 carryover rows in universal_master_pins');
@@ -278,7 +278,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   const upgradePass = await runMigrations({ sqlClient: sql, force: true });
   assert.equal(upgradePass.applied, CANONICAL_V6_MIGRATIONS.length, 'Idempotent --force replay must re-apply canonical 001 cleanly');
   const [upgradedWs1] = await sql`
-    SELECT pinterest_cookie_enc, cookie_health, auth_lease_owner, auth_cooldown_until, auth_daily_requests
+    SELECT pinterest_cookie_enc, cookie_health, auth_cooldown_until, auth_daily_requests
     FROM public.workspace_settings WHERE workspace_id = 1;
   `;
   assert.equal(upgradedWs1?.pinterest_cookie_enc, liveCookieEnc, '--force replay must preserve WS1 ciphertext byte-for-byte');
@@ -291,7 +291,6 @@ export async function runPg16LegacyV4PurgeTests(sql) {
     'Preserved WS1 cookie must decrypt cleanly after --force replay'
   );
   assert.equal(upgradedWs1?.cookie_health, 'valid');
-  assert.equal(upgradedWs1?.auth_lease_owner, null);
   assert.equal(upgradedWs1?.auth_cooldown_until, null);
   assert.equal(Number(upgradedWs1?.auth_daily_requests), 0);
 

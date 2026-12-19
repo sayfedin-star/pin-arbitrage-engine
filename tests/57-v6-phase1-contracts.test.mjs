@@ -335,7 +335,7 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
       assert.equal((await dispatchGitHubWorkflow(envGh, { workflowFile: 'creator-profile-metrics.yml', inputs: { mode: 'due_only', workspace_id: '1', folder_id: '5', force_refresh: 'false', skip_wakeup: 'true', trigger_source: 'fanout' } })).ok, true);
       assert.equal((await dispatchGitHubWorkflow(envGh, { workflowFile: 'domain-intelligence.yml', inputs: { mode: 'full', workspace_id: '1', folder_id: '5', max_limit: '100', force_refresh: 'false', skip_wakeup: 'true', trigger_source: 'fanout' } })).ok, true);
-      assert.equal((await dispatchGitHubWorkflow(envGh, { workflowFile: 'taxonomy-harvester.yml', inputs: { mode: 'campaign_sync', workspace_id: '1', folder_id: '5', keyword_id: '', force_refresh: 'false', max_terms: '500', skip_wakeup: 'true', trigger_source: 'fanout' } })).ok, true);
+      assert.equal((await dispatchGitHubWorkflow(envGh, { workflowFile: 'taxonomy-harvester.yml', inputs: { mode: 'campaign_sync', workspace_id: '1', folder_id: '5', keyword_id: '', cluster_id: '', country: '', force_refresh: 'false', skip_wakeup: 'true', trigger_source: 'fanout' } })).ok, true);
       assert.equal((await dispatchGitHubWorkflow(envGh, { workflowFile: 'creator-profile-metrics.yml', inputs: { mode: 'due_only', bad_input: '1' } })).ok, false);
     });
 

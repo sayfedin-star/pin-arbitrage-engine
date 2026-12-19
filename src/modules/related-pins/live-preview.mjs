@@ -3,9 +3,8 @@
  *
  * Layer-4 SQL-Free Live Page-1 Related Pins Preview (`< 180 LOC`):
  * - Zero SQL queries & zero writes to `pin_visual_search_cache`
- * - Zone-A requests guarded by `withWorkspaceAuthSessionLease(..., { mode: 'interactive' })` (4s cap)
- * - Instant Zone-B Guest `RelatedModulesResource` fallback on `lease_busy` (`auth_busy_degraded: true`),
- *   unhealthy/missing cookie, `401`, or `412`
+ * - Zone-A requests guarded by lease-free `runWorkspaceAuthSession` (parallel mode, cooldown/expiry check)
+ * - Instant Zone-B Guest `RelatedModulesResource` fallback on cooldown, unhealthy/missing cookie, `401`, or `412`
  */
 
 import { formatPinterestAuthCookie, pinterestRequestJson, extractCanonicalNumericPinId } from '../../core/pinterest/index.mjs';
@@ -13,7 +12,7 @@ import { isContainer } from '../../core/pinterest/pin-formatter-annotations.mjs'
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { normalizeRelatedPinEngineMode } from '../workspaces/settings-helpers.mjs';
-import { withWorkspaceAuthSessionLease } from '../workspaces/auth-session-guard.mjs';
+import { runWorkspaceAuthSession } from '../workspaces/auth-session-guard.mjs';
 import {
   RELATED_ENGINE_KEYS, buildRelatedPinFeedUrl, buildRelatedModulesUrl,
   resolveRelatedEngineSequence, extractRelatedPinFeedItems
@@ -68,7 +67,8 @@ export async function fetchLiveRelatedPinsPageOnePreview(pinId, options = {}) {
   const hasCookie = Boolean(authCookie);
   const engines = resolveRelatedEngineSequence(mode);
   const seenIds = new Set([cleanPin]), mergedPins = [], enginesUsed = [];
-  let authRequiredSkipped = false, authBusyDegraded = false;
+  let authRequiredSkipped = false;
+  const authBusyDegraded = false;
   const baseReq = {
     sourceUrl: `/pin/${cleanPin}/`, handler: 'www/pin/[id].js', referer: `https://www.pinterest.com/pin/${cleanPin}/`,
     extraHeaders: { Origin: 'https://www.pinterest.com', 'Screen-Dpr': '1' },
@@ -113,18 +113,13 @@ export async function fetchLiveRelatedPinsPageOnePreview(pinId, options = {}) {
 
   if (hasCookie) {
     if (typeof options.sql === 'function') {
-      const leaseRes = await withWorkspaceAuthSessionLease(options.sql, options.workspaceId || 1, async (leaseCtx) => {
-        await runZoneABurst(leaseCtx.authHooks);
+      const sessionRes = await runWorkspaceAuthSession(options.sql, options.workspaceId || 1, async (sessionCtx) => {
+        await runZoneABurst(sessionCtx.authHooks);
         return { bursted: true };
       }, {
-        mode: 'interactive', maxWaitMs: options.maxWaitMs ?? 4_000, ttlSeconds: 15,
-        cookieSource: options.cookieSource || `workspace:${options.workspaceId || 1}:pinterest_cookie_enc`,
-        ...(options.pollMinMs != null ? { pollMinMs: options.pollMinMs } : {}),
-        ...(options.pollMaxMs != null ? { pollMaxMs: options.pollMaxMs } : {}),
-        ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
-        signal: options.signal || null
+        cookieSource: options.cookieSource || `workspace:${options.workspaceId || 1}:pinterest_cookie_enc`
       });
-      if (!leaseRes?.acquired) { authRequiredSkipped = true; authBusyDegraded = Boolean(leaseRes?.auth_busy_degraded || leaseRes?.reason === 'lease_busy'); }
+      if (sessionRes?.blocked) authRequiredSkipped = true;
     } else await runZoneABurst(null);
   } else {
     if (engines.includes(RELATED_ENGINE_KEYS.SEO_PURE)) authRequiredSkipped = true;

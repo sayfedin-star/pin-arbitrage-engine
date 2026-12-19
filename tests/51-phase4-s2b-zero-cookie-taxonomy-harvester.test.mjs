@@ -37,7 +37,7 @@ const okJson = (body, status = 200) => new Response(JSON.stringify(body), {
 
 describe('51A. github-workflow.mjs taxonomy-harvester.yml 6-Input Contract', () => {
   it('validates all 6 declared inputs, enforces mode choices, and rejects undeclared inputs with 0 HTTP calls', async () => {
-    for (const mode of ['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync']) {
+    for (const mode of ['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync', 'cluster_sync']) {
       assert.equal(validateWorkflowChoiceInputs('taxonomy-harvester.yml', { mode }).ok, true);
     }
     const badMode = validateWorkflowChoiceInputs('taxonomy-harvester.yml', { mode: 'drop_all' });
@@ -50,7 +50,7 @@ describe('51A. github-workflow.mjs taxonomy-harvester.yml 6-Input Contract', () 
       outbound++;
       const parsed = JSON.parse(init.body);
       assert.deepEqual(Object.keys(parsed.inputs).sort(), [
-        'folder_id', 'force_refresh', 'keyword_id', 'max_terms', 'mode', 'workspace_id'
+        'cluster_id', 'folder_id', 'force_refresh', 'keyword_id', 'mode', 'workspace_id'
       ]);
       return new Response(null, { status: 204 });
     }, async () => {
@@ -63,7 +63,7 @@ describe('51A. github-workflow.mjs taxonomy-harvester.yml 6-Input Contract', () 
           folder_id: '12',
           keyword_id: '',
           force_refresh: 'false',
-          max_terms: '500'
+          cluster_id: ''
         }
       });
       assert.equal(okRes.ok, true);
@@ -133,7 +133,7 @@ describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semanti
 
     const res = await collectShardedGlobalDueTerms(
       sql,
-      { mode: 'campaign_sync', workspaceId: 1, folderId: 12, forceRefresh: true, maxTerms: 50 }
+      { mode: 'campaign_sync', workspaceId: 1, folderId: 12, forceRefresh: true }
     );
 
     assert.deepEqual(

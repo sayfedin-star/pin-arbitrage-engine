@@ -295,7 +295,7 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   // 6. Real PG16 `harvestTaxonomyForScope`: 100-year cache write, anti-poisoning & domain back-sync
   const hSummary = await harvestTaxonomyForScope(sql, {
     mode: 'campaign_sync', workspaceId: 1, folderId: f1.id, forceRefresh: false,
-    maxTerms: 3, concurrency: 1, jitterMinMs: 0, jitterMaxMs: 0,
+    concurrency: 1, jitterMinMs: 0, jitterMaxMs: 0,
     fetchOutcomeFn: async (term) => {
       const low = String(term || '').toLowerCase();
       if (low.includes('sheet pan dinner')) {
@@ -312,7 +312,7 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   });
   assert.equal(hSummary.mapped, 1);
   assert.equal(hSummary.unmapped, 1);
-  assert.equal(hSummary.transient_errors, 1);
+  assert.equal(hSummary.transient_errors, 2);
 
   const [tcMapped] = await sql`SELECT mapped, interest_id, search_volume, (expires_at > NOW() + INTERVAL '50 years') AS is_100y FROM public.pinterest_interest_taxonomy WHERE country = 'US' AND slug = 's2b-sheet-pan-dinner';`;
   const [tcUnmapped] = await sql`SELECT mapped, (expires_at > NOW() + INTERVAL '40 days' AND expires_at < NOW() + INTERVAL '50 days') AS is_45d FROM public.pinterest_interest_taxonomy WHERE country = 'US' AND slug = 's2b-unmapped-niche-query';`;
@@ -390,8 +390,8 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
 
   // 9. Real PG16 Workspace Settings Round-Trip for all new Taxonomy & Watchlist Auto-Related keys
   const wsPatch = {
-    default_taxonomy_refresh_days: 14, taxonomy_unmapped_retry_days: 60, taxonomy_daily_harvest_limit: 2200,
-    taxonomy_interactive_sync_limit: 750, taxonomy_min_annotation_pins: 2, taxonomy_scope_include_related: false,
+    default_taxonomy_refresh_days: 14, taxonomy_unmapped_retry_days: 60,
+    taxonomy_min_annotation_pins: 2, taxonomy_scope_include_related: false,
     watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 40
   };
   await updateWorkspaceSettings(sql, ws2.id, wsPatch);

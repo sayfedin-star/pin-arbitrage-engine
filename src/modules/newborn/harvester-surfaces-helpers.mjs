@@ -7,23 +7,20 @@
 
 import { Semaphore } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { withWorkspaceAuthSessionLease } from '../workspaces/auth-session-guard.mjs';
+import { runWorkspaceAuthSession } from '../workspaces/auth-session-guard.mjs';
 import {
   harvestFreshBoardsSurface,
   harvestBoardFeedSurface,
   harvestBoardMoreIdeasSurface
 } from './surface-search-boards.mjs';
 
-const DENY_REASONS_DISABLE_ZONE_A = new Set(['cookie_unhealthy', 'cooldown_active', 'daily_budget_exhausted']);
+const DENY_REASONS_DISABLE_ZONE_A = new Set(['cookie_unhealthy', 'cooldown_active']);
 
 export function createZoneABurstRunner({
   sql,
   router,
   wid,
-  leaseMode = 'fleet',
-  leaseOptions = {},
   cookieSource = '',
-  signal = null,
   surfaceDiagnostics = {},
   isRateLimitError
 }) {
@@ -49,8 +46,8 @@ export function createZoneABurstRunner({
         return burstFn(guestRouterView);
       }
       let burstResult;
-      const leaseRes = await withWorkspaceAuthSessionLease(sql, wid, async (leaseCtx) => {
-        const leasedRouter = {
+      const sessionRes = await runWorkspaceAuthSession(sql, wid, async (sessionCtx) => {
+        const guardedRouter = {
           ...router,
           canUseAuthSession: router.canUseAuthSession,
           pidgetsBreaker: router?.pidgetsBreaker,
@@ -60,34 +57,31 @@ export function createZoneABurstRunner({
           requestJson: async (url, reqOpts = {}) => {
             const res = await router.requestJson(url, reqOpts);
             if (Number(res?.status || 0) === 429 && !(router?._authState?.cooldownUntilMs > Date.now())) {
-              await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 180, reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
-              zoneADisabledReason = 'cooldown_active';
+              const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 90, retryAfter: res?.retryAfter, reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
+              if (cd?.triggered) zoneADisabledReason = 'cooldown_active';
             }
             return res;
           }
         };
         try {
-          burstResult = await burstFn(leasedRouter);
+          burstResult = await burstFn(guardedRouter);
           return { bursted: true };
         } catch (err) {
           if (isRateLimitError(err) || Number(err?.httpStatus ?? err?.status ?? 0) === 429) {
-            await leaseCtx.reportCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 180), reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
-            zoneADisabledReason = 'cooldown_active';
+            const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 90), retryAfter: err?.retryAfter, reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
+            if (cd?.triggered) zoneADisabledReason = 'cooldown_active';
           }
           throw err;
+        } finally {
+          await router?.flushTelemetry?.();
         }
       }, {
-        mode: leaseMode === 'interactive' ? 'interactive' : 'fleet',
-        cookieSource: cookieSource || router?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`,
-        signal,
-        ...(leaseOptions && typeof leaseOptions === 'object' ? leaseOptions : {}),
-        onFallback: (deny) => deny
+        cookieSource: cookieSource || router?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`
       });
-      if (!leaseRes?.acquired) {
-        if (DENY_REASONS_DISABLE_ZONE_A.has(leaseRes?.reason)) zoneADisabledReason = leaseRes.reason;
+      if (sessionRes?.blocked) {
+        if (DENY_REASONS_DISABLE_ZONE_A.has(sessionRes.reason)) zoneADisabledReason = sessionRes.reason;
         if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
-          surfaceDiagnostics.auth_lease_fallback = leaseRes?.reason || 'lease_busy';
-          if (leaseRes?.auth_busy_degraded) surfaceDiagnostics.auth_busy_degraded = true;
+          surfaceDiagnostics.auth_guard_fallback = sessionRes.reason || 'auth_blocked';
         }
         return burstFn(guestRouterView);
       }
@@ -119,7 +113,7 @@ export async function runBoardDiscoveryPath({
   isZoneADisabled,
   isHalted
 }) {
-  const maxBoardsLimit = Math.max(1, Math.min(50, Number(surfacesCfg.fresh_boards?.max_boards_to_expand) || 10));
+  const maxBoardsLimit = Math.max(1, Math.min(50, Number(surfacesCfg.fresh_boards?.max_boards_per_keyword) || 5));
   const perQueryBoardCap = boardQueriesToRun.length > 1 ? Math.max(2, Math.ceil(maxBoardsLimit / boardQueriesToRun.length)) : maxBoardsLimit;
   if (surfacesCfg.fresh_boards?.enabled && boardQueriesToRun.length > 0) {
     surfacesExecuted.push('fresh_boards');

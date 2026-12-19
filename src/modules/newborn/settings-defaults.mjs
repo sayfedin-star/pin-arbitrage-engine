@@ -150,10 +150,8 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
     if (defSurf.target_pins_per_board !== undefined) {
       entry.target_pins_per_board = clampInt(pSurf.target_pins_per_board ?? pSurf.pins_per_board ?? pSurf.target_pins, curSurf.target_pins_per_board ?? defSurf.target_pins_per_board, 10, 400);
     }
-    if (defSurf.max_boards_to_expand !== undefined) {
-      const clampedBoards = clampInt(pSurf.max_boards_to_expand ?? pSurf.max_boards, curSurf.max_boards_to_expand ?? curSurf.max_boards ?? defSurf.max_boards_to_expand, 1, 50);
-      entry.max_boards_to_expand = clampedBoards;
-      entry.max_boards = clampedBoards;
+    if (defSurf.max_boards_per_keyword !== undefined) {
+      entry.max_boards_per_keyword = clampInt(pSurf.max_boards_per_keyword, curSurf.max_boards_per_keyword ?? defSurf.max_boards_per_keyword, 1, 50);
     }
     if (defSurf.max_interests_per_run !== undefined) {
       entry.max_interests_per_run = clampInt(pSurf.max_interests_per_run, curSurf.max_interests_per_run ?? defSurf.max_interests_per_run, 1, 30);

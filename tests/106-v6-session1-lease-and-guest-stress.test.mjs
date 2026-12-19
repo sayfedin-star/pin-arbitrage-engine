@@ -24,7 +24,7 @@ import {
   FORBIDDEN_UMP_METADATA_KEYS,
   buildRichPinMetadataPayload
 } from '../src/domain/pin-intelligence-meta.mjs';
-import { withWorkspaceAuthSessionLease } from '../src/modules/workspaces/auth-session-guard.mjs';
+import { runWorkspaceAuthSession } from '../src/modules/workspaces/auth-session-guard.mjs';
 import { fetchLiveRelatedPinsPageOnePreview } from '../src/modules/related-pins/live-preview.mjs';
 import { resolveGuestPinsFourTier } from '../src/modules/pins/guest-pin-resolver.mjs';
 import { promoteUnresolvedGuestPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
@@ -35,13 +35,12 @@ import { applyLiveTombstoneOverrides, tombstoneMasterPins } from '../src/modules
 import { createMockSql } from './helpers/mock-harness.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const UNHEALTHY = new Set(['expired', 'missing', 'decrypt_failed']);
 const utcToday = () => new Date().toISOString().slice(0, 10);
 
-function createLeaseStateMachineSql(initialRow = {}) {
+function createParallelGuardSql(initialRow = {}) {
   const rows = new Map();
   const baseRow = (wid) => ({
-    workspace_id: wid, cookie_health: 'valid', auth_lease_owner: null, auth_lease_until: null,
+    workspace_id: wid, cookie_health: 'valid',
     auth_cooldown_until: null, auth_daily_date: utcToday(), auth_daily_requests: 0, ...initialRow
   });
   rows.set(Number(initialRow.workspace_id || 1), baseRow(Number(initialRow.workspace_id || 1)));
@@ -57,23 +56,7 @@ function createLeaseStateMachineSql(initialRow = {}) {
     const now = Date.now();
     const today = utcToday();
 
-    if (/^UPDATE workspace_settings SET auth_lease_owner = \$1/i.test(q) && /RETURNING cookie_health/i.test(q)) {
-      const [owner, ttlSec, wid, maxDaily] = [String(params[0]), Number(params[1]), Number(params[2]), Number(params[3])];
-      const row = getRow(wid);
-      const health = String(row.cookie_health || 'untested').trim().toLowerCase();
-      const cdMs = row.auth_cooldown_until ? Date.parse(row.auth_cooldown_until) : 0;
-      const leaseUntilMs = row.auth_lease_until ? Date.parse(row.auth_lease_until) : 0;
-      const daily = row.auth_daily_date === today ? Number(row.auth_daily_requests || 0) : 0;
-      const leaseFree = !row.auth_lease_owner || row.auth_lease_owner === owner || !leaseUntilMs || leaseUntilMs <= now;
-      if (UNHEALTHY.has(health) || (cdMs > now) || daily >= maxDaily || !leaseFree) return [];
-      row.auth_lease_owner = owner;
-      row.auth_lease_until = new Date(now + ttlSec * 1000).toISOString();
-      row.auth_daily_date = today;
-      row.auth_daily_requests = daily;
-      return [{ ...row }];
-    }
-
-    if (/^SELECT cookie_health, auth_lease_owner, auth_lease_until, auth_cooldown_until/i.test(q)) {
+    if (/^SELECT cookie_health, auth_cooldown_until, auth_daily_date, auth_daily_requests/i.test(q)) {
       const row = rows.get(Number(params[0]));
       return row ? [{ ...row }] : [];
     }
@@ -83,18 +66,10 @@ function createLeaseStateMachineSql(initialRow = {}) {
       const row = getRow(wid);
       const prevCd = row.auth_cooldown_until ? Date.parse(row.auth_cooldown_until) : 0;
       row.auth_cooldown_until = new Date(Math.max(prevCd, now, now + sec * 1000)).toISOString();
-      row.auth_lease_owner = null;
-      row.auth_lease_until = null;
       return [{ auth_cooldown_until: row.auth_cooldown_until }];
     }
 
-    if (/^UPDATE workspace_settings SET auth_lease_owner = NULL, auth_lease_until = NULL/i.test(q)) {
-      const row = getRow(params[0]);
-      if (row.auth_lease_owner === String(params[1])) { row.auth_lease_owner = null; row.auth_lease_until = null; }
-      return [];
-    }
-
-    if (/^UPDATE workspace_settings SET auth_daily_date =/i.test(q)) {
+    if (/^UPDATE workspace_settings SET auth_daily_requests =/i.test(q)) {
       const [count, wid] = [Number(params[0]), Number(params[2])];
       const row = getRow(wid);
       row.auth_daily_requests = row.auth_daily_date === today ? Number(row.auth_daily_requests || 0) + count : count;
@@ -119,86 +94,76 @@ function createLeaseStateMachineSql(initialRow = {}) {
   return { sql, getRow };
 }
 
-describe('106. V6 Session 1 Adversarial Lease, Fallback, 4-Tier Guest & Invariant Stress', () => {
-  it('1. 20 concurrent fleet shards serialize strictly (maxConcurrentActiveZoneA === 1, 0 false Guest drops)', async () => {
-    const { sql, getRow } = createLeaseStateMachineSql({ workspace_id: 1, cookie_health: 'valid' });
+describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Invariant Stress', () => {
+  it('1. 20 concurrent fleet shards run in parallel (0 lease serialization, 0 false Guest drops, batched telemetry flush)', async () => {
+    const { sql, getRow } = createParallelGuardSql({ workspace_id: 1, cookie_health: 'valid' });
     let activeZoneA = 0;
     let maxConcurrentActiveZoneA = 0;
-    let guestDrops = 0;
 
     const results = await Promise.all(
-      Array.from({ length: 20 }, (_, idx) => withWorkspaceAuthSessionLease(sql, 1, async (ctx) => {
+      Array.from({ length: 20 }, (_, idx) => runWorkspaceAuthSession(sql, 1, async (ctx) => {
         activeZoneA += 1;
         if (activeZoneA > maxConcurrentActiveZoneA) maxConcurrentActiveZoneA = activeZoneA;
-        await sleep(8);
+        await sleep(15);
         await ctx.authHooks.onAuthSuccess();
         activeZoneA -= 1;
         return { shard: idx, ok: true };
-      }, { mode: 'fleet', ownerId: `shard-${idx}`, pollMinMs: 8, pollMaxMs: 16 }))
+      }))
     );
 
-    for (const r of results) if (!r?.acquired || r?.auth_busy_degraded) guestDrops += 1;
-
-    assert.equal(maxConcurrentActiveZoneA, 1);
-    assert.equal(guestDrops, 0);
-    assert.equal(results.filter((r) => r.ok && r.acquired).length, 20);
+    assert.ok(maxConcurrentActiveZoneA > 1, `Expected parallel execution across shards, got maxConcurrent=${maxConcurrentActiveZoneA}`);
+    assert.equal(results.filter((r) => r.ok && !r.blocked).length, 20);
     assert.equal(getRow(1).auth_daily_requests, 20);
-    assert.equal(getRow(1).auth_lease_owner, null);
+    assert.equal(sql.calls.some((c) => /auth_lease_/i.test(c.sql)), false);
   });
 
-  it('2. 20-shard fleet HTTP 429 propagates auth_cooldown_until, releases lease, and remaining shards fast-exit < 1.5s with 0 extra Zone-A calls', async () => {
-    const { sql, getRow } = createLeaseStateMachineSql({ workspace_id: 1, cookie_health: 'valid' });
+  it('2. HTTP 429 with explicit Retry-After propagates 60-120s auth_cooldown_until so subsequent shards fast-exit with 0 Zone-A calls', async () => {
+    const { sql, getRow } = createParallelGuardSql({ workspace_id: 1, cookie_health: 'valid' });
     resetAllPinterestCircuitBreakers();
     const isolatedBreaker = getPinterestCircuitBreaker('www');
     let zoneACalls = 0;
     const t0 = performance.now();
 
     try {
-      const results = await Promise.all(
-        Array.from({ length: 20 }, (_, idx) => withWorkspaceAuthSessionLease(sql, 1, async (ctx) => {
+      const first = await runWorkspaceAuthSession(sql, 1, async (ctx) => {
+        zoneACalls += 1;
+        const res = await pinterestRequestJson('https://www.pinterest.com/resource/BaseSearchResource/get/', {
+          endpointKey: 'search_pins', cookie: 'csrftoken=tok123; _pinterest_sess=sess123',
+          allowGuestRetry: false, authHooks: ctx.authHooks, circuitBreaker: isolatedBreaker, aimdController: null,
+          fetchImpl: async () => new Response('{}', { status: 429, headers: { 'retry-after': '120' } })
+        });
+        return { shard: 0, status: res.status };
+      });
+      assert.equal(first.status, 429);
+      assert.ok(Date.parse(getRow(1).auth_cooldown_until) > Date.now() + 90_000);
+
+      const rest = await Promise.all(
+        Array.from({ length: 19 }, (_, idx) => runWorkspaceAuthSession(sql, 1, async () => {
           zoneACalls += 1;
-          const res = await pinterestRequestJson('https://www.pinterest.com/resource/BaseSearchResource/get/', {
-            endpointKey: 'search_pins', cookie: 'csrftoken=tok123; _pinterest_sess=sess123',
-            allowGuestRetry: false, authHooks: ctx.authHooks, circuitBreaker: isolatedBreaker, aimdController: null,
-            fetchImpl: async () => new Response('{}', { status: 429, headers: { 'retry-after': '120' } })
-          });
-          return { shard: idx, status: res.status };
-        }, { mode: 'fleet', ownerId: `fleet429-${idx}` }))
+          return { shard: idx + 1, ok: true };
+        }))
       );
-
       const elapsedMs = performance.now() - t0;
-      const acquiredCount = results.filter((r) => r?.acquired === true).length;
-      const fastExited = results.filter((r) => r?.acquired === false && r?.reason === 'cooldown_active');
-
-      assert.equal(acquiredCount, 1);
+      const fastExited = rest.filter((r) => r?.blocked === true && r?.reason === 'cooldown_active');
       assert.equal(zoneACalls, 1, 'Zero additional Zone-A calls after 429 cooldown');
       assert.equal(fastExited.length, 19);
-      assert.ok(fastExited.every((r) => r.auth_busy_degraded === false));
       assert.ok(elapsedMs < 1500, `Expected < 1500ms fast-exit, got ${elapsedMs.toFixed(1)}ms`);
-      assert.equal(getRow(1).auth_lease_owner, null);
-      assert.ok(Date.parse(getRow(1).auth_cooldown_until) > Date.now() + 90_000);
     } finally {
       resetAllPinterestCircuitBreakers();
     }
   });
 
-  it('3. mode: "interactive" & fetchLiveRelatedPinsPageOnePreview enforce real 4s cap -> Guest fallback with auth_busy_degraded: true', async () => {
-    const { sql } = createLeaseStateMachineSql({ workspace_id: 1, cookie_health: 'valid' });
-    let releaseHolder;
-    const holderReady = new Promise((resolve) => { releaseHolder = resolve; });
-    let holderAcquiredResolve;
-    const holderAcquired = new Promise((resolve) => { holderAcquiredResolve = resolve; });
-    const bgPromise = withWorkspaceAuthSessionLease(sql, 1, async () => {
-      holderAcquiredResolve();
-      await holderReady;
-      return { bgDone: true };
-    }, { mode: 'fleet', ownerId: 'bg-holder', ttlSeconds: 20 });
-    await holderAcquired;
+  it('3. Active cooldown causes instant Guest fallback in fetchLiveRelatedPinsPageOnePreview with zero cookies', async () => {
+    const { sql } = createParallelGuardSql({
+      workspace_id: 1,
+      cookie_health: 'valid',
+      auth_cooldown_until: new Date(Date.now() + 90_000).toISOString()
+    });
 
     const previewFetchCalls = [];
     const t0 = performance.now();
-    const [directInteractive, livePreview] = await Promise.all([
-      withWorkspaceAuthSessionLease(sql, 1, async () => ({ shouldNotRun: true }), { mode: 'interactive' }),
+    const [directGuard, livePreview] = await Promise.all([
+      runWorkspaceAuthSession(sql, 1, async () => ({ shouldNotRun: true })),
       fetchLiveRelatedPinsPageOnePreview('555111222333', {
         sql, workspaceId: 1, cookie: 'csrftoken=tok; _pinterest_sess=sess', engineMode: 'seo_pure',
         fetchImpl: async (url, init) => {
@@ -217,17 +182,11 @@ describe('106. V6 Session 1 Adversarial Lease, Fallback, 4-Tier Guest & Invarian
     ]);
     const elapsedMs = performance.now() - t0;
 
-    releaseHolder();
-    await bgPromise;
-
-    assert.equal(directInteractive.acquired, false);
-    assert.equal(directInteractive.reason, 'lease_busy');
-    assert.equal(directInteractive.auth_busy_degraded, true);
-    assert.ok(directInteractive.waitedMs >= 3900 && directInteractive.waitedMs <= 4500, `waitedMs=${directInteractive.waitedMs}`);
-    assert.ok(elapsedMs <= 4500, `Interactive fallback exceeded 4.5s (${elapsedMs.toFixed(1)}ms)`);
+    assert.equal(directGuard.blocked, true);
+    assert.equal(directGuard.reason, 'cooldown_active');
+    assert.ok(elapsedMs < 500, `Expected instant fallback without lease wait, got ${elapsedMs.toFixed(1)}ms`);
 
     assert.equal(livePreview.ok, true);
-    assert.equal(livePreview.auth_busy_degraded, true);
     assert.equal(livePreview.degraded_fallback, true);
     assert.equal(livePreview.sourceMode, 'related_modules_guest_fallback');
     assert.equal(livePreview.matches.length, 1);

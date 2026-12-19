@@ -19,7 +19,6 @@ import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 const AUTH_STATE_CACHE_TTL_MS = 15_000;
-const DEFAULT_MAX_DAILY_AUTH_REQUESTS = 1200;
 const UNHEALTHY_COOKIE_STATES = new Set(['expired', 'missing', 'decrypt_failed']);
 
 /**
@@ -176,8 +175,8 @@ export async function stampPhase1ABarrierToken(sql, kid, token, leaseToken, work
 
 /**
  * Resolves the Zone A cookie strictly per workspace from the encrypted cookie vault
- * with a 15-second TTL check against `workspace_settings` (`cookie_health`, `auth_cooldown_until`,
- * `auth_daily_requests`) so cooldowns or expiry on Shard 1 immediately degrade Shard 2 to Guest `_auth=0`.
+ * with a 15-second TTL check against `workspace_settings` (`cookie_health`, `auth_cooldown_until`)
+ * so cooldowns or expiry on Shard 1 immediately degrade other shards to Guest `_auth=0`.
  */
 export async function resolveSerpCookieForKeyword(
   targetSql,
@@ -187,8 +186,7 @@ export async function resolveSerpCookieForKeyword(
     explicitWorkspaceId = null,
     cookieCache = null,
     nowMs = Date.now(),
-    ttlMs = AUTH_STATE_CACHE_TTL_MS,
-    maxDailyRequests = DEFAULT_MAX_DAILY_AUTH_REQUESTS
+    ttlMs = AUTH_STATE_CACHE_TTL_MS
   } = {}
 ) {
   const cache = cookieCache instanceof Map ? cookieCache : new Map();
@@ -229,8 +227,6 @@ export async function resolveSerpCookieForKeyword(
           authBlockedReason = 'cookie_unhealthy';
         } else if (guardState.cooldownActive) {
           authBlockedReason = 'cooldown_active';
-        } else if (guardState.dailyRequests >= maxDailyRequests) {
-          authBlockedReason = 'daily_budget_exhausted';
         }
       }
     }

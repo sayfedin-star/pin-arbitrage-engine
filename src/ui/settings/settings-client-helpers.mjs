@@ -29,8 +29,6 @@ export function getSettingsClientConstantsAndDefaultsJs() {
     default_taxonomy_refresh_days: 7,
     taxonomy_annotation_cooldown_days: 60,
     taxonomy_unmapped_retry_days: 30,
-    taxonomy_daily_harvest_limit: 1500,
-    taxonomy_interactive_sync_limit: 5000,
     taxonomy_min_annotation_pins: 1,
     taxonomy_scope_include_related: true,
     empty_annotation_retry_enabled: true,
@@ -44,7 +42,7 @@ export function getSettingsClientConstantsAndDefaultsJs() {
     default_capsule_mode: 'smart_compound',
     extraction_targets: {
       search: { enabled: true, target_pins: 500 },
-      boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
+      boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
       idea_page: { enabled: true, target_pins: 250 },
       home_feed: { enabled: false, target_pins: 250 },
       related_pins: { target_pins: 300 }
@@ -64,11 +62,10 @@ export function getSettingsClientConstantsAndDefaultsJs() {
 
   const buildDefaultZoneAGuard = () => ({
     daily_requests: 0,
-    daily_cap: 1200,
     daily_date: null,
     cooldown_until: null,
     is_cooling_down: false,
-    lease_active: false
+    parallel_mode: true
   });
   `;
 }
@@ -178,8 +175,6 @@ export function getSettingsClientFormHelpersJs() {
       this.form.default_taxonomy_refresh_days = pickDiscrete('default_taxonomy_refresh_days', VALID_TAXONOMY_REFRESH_DAYS, 7);
       this.form.taxonomy_annotation_cooldown_days = pickDiscrete('taxonomy_annotation_cooldown_days', VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS, 60);
       this.form.taxonomy_unmapped_retry_days = pickDiscrete('taxonomy_unmapped_retry_days', VALID_TAXONOMY_UNMAPPED_RETRY_DAYS, 30);
-      this.form.taxonomy_daily_harvest_limit = pickClamped('taxonomy_daily_harvest_limit', 100, 5000, 1500);
-      this.form.taxonomy_interactive_sync_limit = pickClamped('taxonomy_interactive_sync_limit', 50, 5000, 5000);
       this.form.taxonomy_min_annotation_pins = pickDiscrete('taxonomy_min_annotation_pins', VALID_TAXONOMY_MIN_ANNOTATION_PINS, 1);
       this.form.taxonomy_scope_include_related = pickBool('taxonomy_scope_include_related', true);
       this.form.empty_annotation_retry_enabled = pickBool('empty_annotation_retry_enabled', true);
@@ -202,7 +197,7 @@ export function getSettingsClientFormHelpersJs() {
         },
         boards: {
           enabled: ext.boards?.enabled !== false,
-          max_boards: Number(ext.boards?.max_boards ?? 10),
+          max_boards_per_keyword: Number(ext.boards?.max_boards_per_keyword ?? 5),
           target_pins_per_board: Number(ext.boards?.target_pins_per_board ?? 100)
         },
         idea_page: {

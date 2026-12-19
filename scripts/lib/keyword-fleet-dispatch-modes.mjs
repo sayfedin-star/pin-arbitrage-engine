@@ -43,7 +43,7 @@ export function buildDispatchStepSummary({ mode, matrixTasks, summaryDetails, gl
         `**Runner ${t.worker_index + 1}/${t.worker_total}**`,
         `\`${t.display_label || `Shard ${t.worker_index + 1}/${t.worker_total}`}\``,
         t.keywords_count || 0,
-        t.max_pins || `Per-KW (DB ${globalFallbackSerpPins})`
+        t.max_serp_pins || `Per-KW (DB ${globalFallbackSerpPins})`
       ]),
       ['center', 'left', 'center', 'center']
     );
@@ -104,7 +104,6 @@ export function buildBoundedShardedTasks({
         worker_index: w,
         worker_slot: w + 1,
         worker_total: workerCount,
-        max_pins: resolvedMaxSerpPins,
         max_serp_pins: resolvedMaxSerpPins,
         max_catalog_inspect: resolvedMaxCatalogInspect,
         enable_serp_harvest: serpRows.length > 0 ? enableSerpHarvest : false
@@ -196,7 +195,6 @@ export async function dispatchSinglePinPartitionMode(sql, ctx) {
       worker_index: idx,
       worker_slot: idx + 1,
       worker_total: numWorkers,
-      max_pins: singleDispatchedMaxPins,
       max_serp_pins: singleDispatchedMaxPins,
       max_catalog_inspect: ctx.maxCatalogInspect,
       enable_serp_harvest: singleSerpEnabled

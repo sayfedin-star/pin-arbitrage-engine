@@ -10,7 +10,7 @@
  *   and `workspace_linkless_rollup`, and retired tables are absent) and `reset !== true` (`--force`):
  *   0 drops — preserves V6 tables and lets migrations replay idempotently.
  * - Brand-new empty database:
- *   0 drops — lets `001_clean_schema.sql` create all 40 V6 base tables cleanly.
+ *   0 drops — lets `001_clean_schema.sql` create all 41 V6 base tables cleanly.
  * - Legacy V4/V5/pre-Wave1 detected OR explicit `reset === true` (`--reset`):
  *   Drops 100% of user materialized views, views, tables (including stale `schema_migrations`),
  *   sequences, and non-extension user routines in `public` (`CASCADE`) while keeping installed
@@ -320,7 +320,7 @@ export function isCleanSlateBaselineMigration(migration) {
 }
 
 /**
- * Probes whether the target database already carries the V6 Clean-Slate 40-table baseline
+ * Probes whether the target database already carries the V6 Clean-Slate 41-table baseline
  * (returns `true` if core V6 tables including `pinterest_interest_taxonomy` & `workspace_linkless_rollup`
  * exist and retired tables are absent, `false` if a pre-V6/pre-Wave-1 schema is detected,
  * or `null` if the SQL handle did not return a probe row).

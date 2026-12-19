@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Harvest mode: scheduled_due, campaign_sync, keyword_sync, or workspace_sync'
+        description: 'Harvest mode: scheduled_due, campaign_sync, keyword_sync, workspace_sync, or cluster_sync'
         required: false
         type: choice
         options:
@@ -15,6 +15,7 @@ on:
           - campaign_sync
           - keyword_sync
           - workspace_sync
+          - cluster_sync
         default: 'scheduled_due'
       workspace_id:
         description: 'Target workspace ID ("all" or positive integer)'
@@ -31,16 +32,21 @@ on:
         required: false
         type: string
         default: ''
+      cluster_id:
+        description: 'Target keyword cluster ID (required for cluster_sync)'
+        required: false
+        type: string
+        default: ''
+      country:
+        description: 'Target country code for cluster_sync (e.g. US)'
+        required: false
+        type: string
+        default: ''
       force_refresh:
         description: 'Bypass freshness window and re-fetch cached taxonomy entries'
         required: false
         type: boolean
         default: false
-      max_terms:
-        description: 'Maximum number of taxonomy terms to harvest in this run (1..5000; blank plans full due set)'
-        required: false
-        type: string
-        default: ''
       skip_wakeup:
         description: 'Skip preemptive host wakeup when parent workflow already woke the origin'
         required: false
@@ -131,8 +137,9 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id }}
           KEYWORD_ID: ${{ inputs.keyword_id }}
+          CLUSTER_ID: ${{ inputs.cluster_id || '' }}
+          COUNTRY: ${{ inputs.country || '' }}
           FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
-          MAX_TERMS: ${{ inputs.max_terms }}
           TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
           CONCURRENCY: '4'
         run: node scripts/taxonomy-harvester.mjs --stage0 --trigger-source="${TRIGGER_SOURCE}"
@@ -200,8 +207,9 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id }}
           KEYWORD_ID: ${{ inputs.keyword_id }}
+          CLUSTER_ID: ${{ inputs.cluster_id || '' }}
+          COUNTRY: ${{ inputs.country || '' }}
           FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
-          MAX_TERMS: ${{ inputs.max_terms }}
           TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}
@@ -263,5 +271,7 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id }}
           KEYWORD_ID: ${{ inputs.keyword_id }}
+          CLUSTER_ID: ${{ inputs.cluster_id || '' }}
+          COUNTRY: ${{ inputs.country || '' }}
           TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
         run: node scripts/taxonomy-harvester.mjs --finalize

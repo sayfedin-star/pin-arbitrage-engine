@@ -72,13 +72,9 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     assert.deepEqual([preflight.guest_only_discovery, preflight.has_cookie, preflight.stripped_surfaces.includes('related_pin_snowball')], [true, false, true]);
     assert.equal(computeWorkspaceZoneRoutingMode({ hasCookie: true, cookieHealth: 'valid', guestOnlyDiscovery: true }), 'pure_guest_discovery_override');
 
-    const routeSql = createMockSql((q, vals) => {
+    const routeSql = createMockSql((q) => {
       if (q.includes('UPDATE workspace_settings') && q.includes('RETURNING')) {
-        return [{
-          cookie_health: 'valid', auth_lease_owner: vals[0] || 'test-owner',
-          auth_lease_until: new Date(Date.now() + 15000).toISOString(), auth_cooldown_until: null,
-          auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0
-        }];
+        return [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0 }];
       }
       return q.includes('FROM workspaces') ? [{ id: 1, name: 'Default', slug: 'default', is_default: true }]
         : q.includes('WITH visible_links') ? [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }]

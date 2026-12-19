@@ -18,10 +18,7 @@ import {
   parsePositiveWorkspaceId,
   normalizePinGraphRules
 } from './settings-helpers.mjs';
-import {
-  DEFAULT_MAX_DAILY_REQUESTS,
-  buildZoneAGuardTelemetry
-} from './auth-session-guard.mjs';
+import { buildZoneAGuardTelemetry } from './auth-session-guard.mjs';
 
 /**
  * Returns strictly redacted Zone-A cookie status for a workspace.
@@ -39,7 +36,7 @@ export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSP
       cookie_health: 'missing',
       cookie_checked_at: null,
       cookie_last_error: null,
-      zone_a_guard: buildZoneAGuardTelemetry(null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
+      zone_a_guard: buildZoneAGuardTelemetry(null)
     };
   }
   const [row] = await sql`
@@ -52,7 +49,6 @@ export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSP
       auth_daily_requests,
       auth_daily_date,
       auth_cooldown_until,
-      auth_lease_until,
       updated_at
     FROM workspace_settings
     WHERE workspace_id = ${wid}
@@ -68,7 +64,7 @@ export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSP
     cookie_health: row?.cookie_health || (hasCookie ? 'untested' : 'missing'),
     cookie_checked_at: row?.cookie_checked_at || null,
     cookie_last_error: row?.cookie_last_error || null,
-    zone_a_guard: buildZoneAGuardTelemetry(row || null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS }),
+    zone_a_guard: buildZoneAGuardTelemetry(row || null),
     updated_at: row?.updated_at || null
   };
 }
@@ -110,27 +106,22 @@ export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_I
       cookie_checked_at,
       cookie_last_error,
       auth_cooldown_until,
-      auth_lease_until,
-      auth_lease_owner,
       pin_graph_rules,
       updated_at
     )
-    VALUES (${wid}, ${storedValue}, 'untested', NULL, NULL, NULL, NULL, NULL, ${jsonbParam(sql, normalizePinGraphRules())}, NOW())
+    VALUES (${wid}, ${storedValue}, 'untested', NULL, NULL, NULL, ${jsonbParam(sql, normalizePinGraphRules())}, NOW())
     ON CONFLICT (workspace_id) DO UPDATE SET
       pinterest_cookie_enc = EXCLUDED.pinterest_cookie_enc,
       cookie_health = 'untested',
       cookie_checked_at = NULL,
       cookie_last_error = NULL,
       auth_cooldown_until = NULL,
-      auth_lease_until = NULL,
-      auth_lease_owner = NULL,
       updated_at = NOW()
     RETURNING
       COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
       auth_daily_requests,
       auth_daily_date,
-      auth_cooldown_until,
-      auth_lease_until;
+      auth_cooldown_until;
   `;
 
   const row = rows?.[0] || null;
@@ -143,7 +134,7 @@ export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_I
     cookie_health: 'untested',
     cookie_checked_at: null,
     cookie_last_error: null,
-    zone_a_guard: buildZoneAGuardTelemetry(row, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
+    zone_a_guard: buildZoneAGuardTelemetry(row)
   };
 }
 
@@ -164,16 +155,13 @@ export async function clearWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_
       cookie_checked_at = NULL,
       cookie_last_error = NULL,
       auth_cooldown_until = NULL,
-      auth_lease_until = NULL,
-      auth_lease_owner = NULL,
       updated_at = NOW()
     WHERE workspace_id = ${wid}
     RETURNING
       COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
       auth_daily_requests,
       auth_daily_date,
-      auth_cooldown_until,
-      auth_lease_until;
+      auth_cooldown_until;
   `;
 
   const row = rows?.[0] || null;
@@ -186,7 +174,7 @@ export async function clearWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_
     cookie_health: 'missing',
     cookie_checked_at: null,
     cookie_last_error: null,
-    zone_a_guard: buildZoneAGuardTelemetry(row, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
+    zone_a_guard: buildZoneAGuardTelemetry(row)
   };
 }
 

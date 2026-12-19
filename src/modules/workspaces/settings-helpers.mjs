@@ -55,7 +55,7 @@ export const VALID_DEFAULT_CAPSULE_MODES = Object.freeze(['smart_compound', 'raw
 
 export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
   search: Object.freeze({ min: 10, max: 1000 }),
-  boards_max_boards: Object.freeze({ min: 1, max: 50 }),
+  boards_max_boards_per_keyword: Object.freeze({ min: 1, max: 50 }),
   boards_pins_per_board: Object.freeze({ min: 10, max: 400 }),
   idea_page: Object.freeze({ min: 10, max: 1000 }),
   home_feed: Object.freeze({ min: 10, max: 2000 }),
@@ -74,8 +74,6 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   default_taxonomy_refresh_days: 7,
   taxonomy_annotation_cooldown_days: 60,
   taxonomy_unmapped_retry_days: 30,
-  taxonomy_daily_harvest_limit: 1500,
-  taxonomy_interactive_sync_limit: 5000,
   taxonomy_min_annotation_pins: 1,
   taxonomy_scope_include_related: true,
   empty_annotation_retry_enabled: true,
@@ -89,7 +87,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   default_capsule_mode: 'smart_compound',
   extraction_targets: {
     search: { enabled: true, target_pins: 500 },
-    boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
+    boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
     idea_page: { enabled: true, target_pins: 250 },
     home_feed: { enabled: false, target_pins: 250 },
     related_pins: { target_pins: 300 }
@@ -168,17 +166,6 @@ export function normalizeNewbornCadenceDays(raw, fallback = 10, { allowNull = fa
   return snapToNearestCandidate(Math.round(parsed), VALID_NEWBORN_CADENCE_DAYS.filter((d) => d > 0));
 }
 
-function normalizeBoundedStrictInt(raw, fallback, min, max, fieldName, { strict = false } = {}) {
-  const safeFb = clampInt(fallback, min, min, max);
-  if (raw === undefined) return safeFb;
-  const parsed = (raw === null || raw === '' || typeof raw === 'boolean') ? null : parseStrictFiniteNumber(raw);
-  if (parsed === null || !Number.isInteger(parsed) || parsed < min || parsed > max) {
-    if (strict) throw Object.assign(new Error(`Invalid ${fieldName}. Expected integer between ${min} and ${max}.`), { status: 400, statusCode: 400 });
-    return parsed !== null ? Math.min(max, Math.max(min, Math.round(parsed))) : safeFb;
-  }
-  return parsed;
-}
-
 export function normalizeTaxonomyRefreshDays(raw, fallback = 7, opts = {}) {
   return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_REFRESH_DAYS, 'default_taxonomy_refresh_days', opts);
 }
@@ -189,14 +176,6 @@ export function normalizeTaxonomyAnnotationCooldownDays(raw, fallback = 60, opts
 
 export function normalizeTaxonomyUnmappedRetryDays(raw, fallback = 30, opts = {}) {
   return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_UNMAPPED_RETRY_DAYS, 'taxonomy_unmapped_retry_days', opts);
-}
-
-export function normalizeTaxonomyDailyHarvestLimit(raw, fallback = 1500, opts = {}) {
-  return normalizeBoundedStrictInt(raw, fallback, 100, 5000, 'taxonomy_daily_harvest_limit', opts);
-}
-
-export function normalizeTaxonomyInteractiveSyncLimit(raw, fallback = 5000, opts = {}) {
-  return normalizeBoundedStrictInt(raw, fallback, 50, 5000, 'taxonomy_interactive_sync_limit', opts);
 }
 
 export function normalizeTaxonomyMinAnnotationPins(raw, fallback = 1, opts = {}) {
@@ -243,7 +222,7 @@ export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SE
     search: mkTarget('search', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.search, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max),
     boards: {
       enabled: normBool(patchBoards.enabled, normBool(baseBoards.enabled, true)),
-      max_boards: clampInt(patchBoards.max_boards, baseBoards.max_boards ?? 10, EXTRACTION_TARGET_BOUNDS.boards_max_boards.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards.max),
+      max_boards_per_keyword: clampInt(patchBoards.max_boards_per_keyword, baseBoards.max_boards_per_keyword ?? 5, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.max),
       target_pins_per_board: clampInt(patchBoards.target_pins_per_board, baseBoards.target_pins_per_board ?? 100, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.min, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max)
     },
     idea_page: mkTarget('idea_page', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.idea_page, EXTRACTION_TARGET_BOUNDS.idea_page.min, EXTRACTION_TARGET_BOUNDS.idea_page.max),
@@ -265,7 +244,7 @@ const PIN_GRAPH_INT_BOUNDS = Object.freeze({
 });
 const EXT_SURFACE_BOUNDS = Object.freeze({
   search: { target_pins: EXTRACTION_TARGET_BOUNDS.search },
-  boards: { max_boards: EXTRACTION_TARGET_BOUNDS.boards_max_boards, target_pins_per_board: EXTRACTION_TARGET_BOUNDS.boards_pins_per_board },
+  boards: { max_boards_per_keyword: EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword, target_pins_per_board: EXTRACTION_TARGET_BOUNDS.boards_pins_per_board },
   idea_page: { target_pins: EXTRACTION_TARGET_BOUNDS.idea_page },
   home_feed: { target_pins: EXTRACTION_TARGET_BOUNDS.home_feed },
   related_pins: { target_pins: EXTRACTION_TARGET_BOUNDS.related_pins }
@@ -275,8 +254,7 @@ const VALID_MATCH_MODES = Object.freeze(['all', 'any']);
 const STRICT = { strict: true };
 const EXT_TAXONOMY_VALIDATORS = Object.freeze([
   ['taxonomy_refresh_days', normalizeTaxonomyRefreshDays], ['taxonomy_annotation_cooldown_days', normalizeTaxonomyAnnotationCooldownDays],
-  ['taxonomy_unmapped_retry_days', normalizeTaxonomyUnmappedRetryDays], ['taxonomy_daily_harvest_limit', normalizeTaxonomyDailyHarvestLimit],
-  ['taxonomy_interactive_sync_limit', normalizeTaxonomyInteractiveSyncLimit], ['taxonomy_min_annotation_pins', normalizeTaxonomyMinAnnotationPins],
+  ['taxonomy_unmapped_retry_days', normalizeTaxonomyUnmappedRetryDays], ['taxonomy_min_annotation_pins', normalizeTaxonomyMinAnnotationPins],
   ['taxonomy_scope_include_related', normalizeTaxonomyScopeIncludeRelated], ['empty_annotation_retry_enabled', normalizeEmptyAnnotationRetryEnabled],
   ['empty_annotation_retry_days', normalizeEmptyAnnotationRetryDays], ['default_capsule_mode', normalizeDefaultCapsuleMode]
 ]);
@@ -363,8 +341,6 @@ export function buildDefaultExtractionTargetsForDb() {
     taxonomy_refresh_days: DEFAULT_WORKSPACE_SETTINGS.default_taxonomy_refresh_days,
     taxonomy_annotation_cooldown_days: DEFAULT_WORKSPACE_SETTINGS.taxonomy_annotation_cooldown_days,
     taxonomy_unmapped_retry_days: DEFAULT_WORKSPACE_SETTINGS.taxonomy_unmapped_retry_days,
-    taxonomy_daily_harvest_limit: DEFAULT_WORKSPACE_SETTINGS.taxonomy_daily_harvest_limit,
-    taxonomy_interactive_sync_limit: DEFAULT_WORKSPACE_SETTINGS.taxonomy_interactive_sync_limit,
     taxonomy_min_annotation_pins: DEFAULT_WORKSPACE_SETTINGS.taxonomy_min_annotation_pins,
     taxonomy_scope_include_related: DEFAULT_WORKSPACE_SETTINGS.taxonomy_scope_include_related,
     empty_annotation_retry_enabled: DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_enabled,

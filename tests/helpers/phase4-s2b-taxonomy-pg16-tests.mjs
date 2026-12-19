@@ -324,7 +324,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         return [];
       });
 
-      const res = await collectShardedGlobalDueTerms(sql, { mode: 'campaign_sync', workspaceId: 1, folderId: 12, forceRefresh: false, maxTerms: 100 });
+      const res = await collectShardedGlobalDueTerms(sql, { mode: 'campaign_sync', workspaceId: 1, folderId: 12, forceRefresh: false });
       assert.deepEqual(res.shardDue.map((c) => c.slug), [
         'active-keyword-15d', 'pivot-expansion-15d', 'ann-pending-new',
         'ann-mapped-65d', 'ann-unmapped-45d', 'ann-unmapped-70d'
@@ -332,14 +332,14 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       assert.equal(res.freshSkipped, 1);
 
       // forceRefresh bypasses 60d cooldown on all cached annotations
-      const forced = await collectShardedGlobalDueTerms(sql, { mode: 'campaign_sync', workspaceId: 1, folderId: 12, forceRefresh: true, maxTerms: 100 });
+      const forced = await collectShardedGlobalDueTerms(sql, { mode: 'campaign_sync', workspaceId: 1, folderId: 12, forceRefresh: true });
       assert.equal(forced.shardDue.length, 7);
       assert.equal(forced.freshSkipped, 0);
     });
 
     it('removes hidden 500-term cap on campaign_sync in both dispatchOrRunTaxonomySync and Stage-0 planner', async () => {
       const dispatchSql = createMockSql((q) => (
-        /FROM workspace_settings/i.test(q) ? [{ workspace_id: 1, execution_mode: 'fleet', extraction_targets: { taxonomy_interactive_sync_limit: 500 } }] : []
+        /FROM workspace_settings/i.test(q) ? [{ workspace_id: 1, execution_mode: 'fleet', extraction_targets: {} }] : []
       ));
       const dispatched = [];
       await withMockedGlobalFetch(async (_url, init) => {
@@ -351,30 +351,29 @@ export function registerPhase4S2bTaxonomyFleetTests() {
           env: { GITHUB_TOKEN: 'ghp_test', GITHUB_REPOSITORY: 'owner/repo' }
         });
         assert.equal(rAuto.status, 202);
-        assert.equal(rAuto.payload.max_terms, null);
-        assert.equal(dispatched[0].inputs.max_terms, '');
-        assert.deepEqual(Object.keys(dispatched[0].inputs).sort(), ['folder_id', 'force_refresh', 'keyword_id', 'max_terms', 'mode', 'workspace_id']);
+        assert.equal(Object.hasOwn(rAuto.payload, 'max_terms'), false);
+        assert.deepEqual(Object.keys(dispatched[0].inputs).sort(), ['folder_id', 'force_refresh', 'keyword_id', 'mode', 'workspace_id']);
 
-        const rExplicit = await dispatchOrRunTaxonomySync(dispatchSql, {
+        const rLegacy = await dispatchOrRunTaxonomySync(dispatchSql, {
           mode: 'campaign_sync', workspaceId: 1, folderId: 12, body: { max_terms: 1200 },
           env: { GITHUB_TOKEN: 'ghp_test', GITHUB_REPOSITORY: 'owner/repo' }
         });
-        assert.equal(rExplicit.status, 202);
-        assert.equal(dispatched[1].inputs.max_terms, '1200');
+        assert.equal(rLegacy.status, 202);
+        assert.equal(Object.hasOwn(dispatched[1].inputs, 'max_terms'), false, 'max_terms is no longer a declared taxonomy-harvester.yml input');
       });
 
-      // Stage-0 collectShardedGlobalDueTerms for campaign_sync plans > 500 terms (up to 5,000) when maxTerms is null
+      // Stage-0 collectShardedGlobalDueTerms for campaign_sync plans > 500 terms (fixed 5,000 budget)
       const bigCampSql = createMockSql((q) => {
         if (/FROM keyword_folders kf/i.test(q)) {
-          return [{ folder_id: 12, workspace_id: 1, name: 'Big Campaign', metadata: {}, ws_targets: { taxonomy_interactive_sync_limit: 500 } }];
+          return [{ folder_id: 12, workspace_id: 1, name: 'Big Campaign', metadata: {}, ws_targets: {} }];
         }
         if (/FROM pin_tags WHERE slug_val/i.test(q)) {
           return Array.from({ length: 650 }, (_, i) => ({ slug: `bulk-ann-${i}`, term: `Bulk Ann ${i}`, pin_count: 2, velocity_sum: 10, max_saves: 100 }));
         }
         return [];
       });
-      const plan = await collectShardedGlobalDueTerms(bigCampSql, { mode: 'campaign_sync', workspaceId: 1, folderId: 12, maxTerms: null });
-      assert.equal(plan.globalDueCount, 650, 'campaign_sync with blank maxTerms must NOT cap at 500');
+      const plan = await collectShardedGlobalDueTerms(bigCampSql, { mode: 'campaign_sync', workspaceId: 1, folderId: 12 });
+      assert.equal(plan.globalDueCount, 650, 'campaign_sync must NOT cap at 500');
     });
   });
 

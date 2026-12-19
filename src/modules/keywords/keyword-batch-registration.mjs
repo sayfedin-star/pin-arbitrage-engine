@@ -9,6 +9,7 @@ import { parseJsonObject } from '../../utils.mjs';
 import { clampSerpTopN } from '../../lib/validators.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx, runInSavepoint, jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
@@ -21,6 +22,7 @@ import {
   MAX_INTAKE_BATCHES_PER_ROW,
   buildPrunedIntakeBatchesMetaSql
 } from './intake-helpers.mjs';
+import { buildNewTrackedInsertPayloadsTx } from './keyword-knowledge-inheritance.mjs';
 
 const DEFAULT_SERP_QUOTA = 25;
 
@@ -95,7 +97,9 @@ function attachBatchRegistrationDelta(registered, {
 /**
  * Batched workspace-scoped keyword registration (`1..500` keywords inside a single `runInTx`
  * transaction), stamping workspace-isolated `intake_batch_id` metadata Zero-DDL inside
- * `workspace_keywords.metadata` and optional `tracked_keywords.metadata`.
+ * `workspace_keywords.metadata` and optional `tracked_keywords.metadata`. Newly inserted
+ * `tracked_keywords` rows are pre-filled from global knowledge and, with `clusterId`, inherit
+ * the workspace cluster's `newborn_cluster_keywords` facts.
  */
 export async function batchRegisterKeywords(sql, {
   keywords = [],
@@ -107,7 +111,8 @@ export async function batchRegisterKeywords(sql, {
   intakeBatchId = null,
   intakeBatchMeta = null,
   trackedIntakePatch = null,
-  verifiedFolder = null
+  verifiedFolder = null,
+  clusterId = null
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanCategory = (typeof category === 'string' && category.trim()) ? category.trim() : 'General';
@@ -129,6 +134,10 @@ export async function batchRegisterKeywords(sql, {
   const rawPins = serp_top_n ?? target_pin_count;
   const kfiSerpTopN = (rawPins !== undefined && rawPins !== null && rawPins !== '') ? clampSerpTopN(rawPins, null) : null;
   const cleanBatchId = typeof intakeBatchId === 'string' && intakeBatchId.trim() ? intakeBatchId.trim() : null;
+  const cleanClusterId = (clusterId !== null && clusterId !== undefined && clusterId !== '') ? parseStrictPositiveInt(clusterId) : null;
+  if (clusterId !== null && clusterId !== undefined && clusterId !== '' && !cleanClusterId) {
+    throw createHttpError(400, 'Valid positive integer cluster_id is required.', { code: 'BAD_REQUEST' });
+  }
 
   const termEntries = cleanTerms.map((term) => ({
     keyword: term,
@@ -177,14 +186,17 @@ export async function batchRegisterKeywords(sql, {
     const newlyInsertedTrackedSet = new Set();
     if (missingToInsert.length > 0) {
       missingToInsert.sort((a, b) => a.keyword.localeCompare(b.keyword));
+      const insertPayloads = await buildNewTrackedInsertPayloadsTx(tx, { missingToInsert, workspaceId: wid, clusterId: cleanClusterId });
       const insertedRows = await tx`
-        INSERT INTO tracked_keywords (keyword, canonical_keyword, category, created_at, updated_at)
-        SELECT x.keyword, NULL, x.category, NOW(), NOW()
-        FROM jsonb_to_recordset(${jsonbParam(tx, missingToInsert)}) AS x(keyword text, category text)
+        INSERT INTO tracked_keywords (keyword, canonical_keyword, category, interest_id, search_volume, seo_breadcrumbs, taxonomy_checked_at, metadata, created_at, updated_at)
+        SELECT x.keyword, NULL, x.category, x.interest_id, x.search_volume,
+               COALESCE(CASE WHEN jsonb_typeof(x.seo_breadcrumbs) = 'array' THEN x.seo_breadcrumbs ELSE NULL END, '[]'::jsonb),
+               x.taxonomy_checked_at,
+               COALESCE(CASE WHEN jsonb_typeof(x.metadata) = 'object' THEN x.metadata ELSE NULL END, '{}'::jsonb),
+               NOW(), NOW()
+        FROM jsonb_to_recordset(${jsonbParam(tx, insertPayloads)}) AS x(keyword text, category text, interest_id text, search_volume bigint, seo_breadcrumbs jsonb, taxonomy_checked_at timestamptz, metadata jsonb)
         ORDER BY x.keyword ASC
-        ON CONFLICT (keyword) DO UPDATE SET
-          canonical_keyword = COALESCE(NULLIF(tracked_keywords.canonical_keyword, ''), NULL),
-          updated_at = NOW()
+        ON CONFLICT (keyword) DO UPDATE SET canonical_keyword = COALESCE(NULLIF(tracked_keywords.canonical_keyword, ''), NULL), updated_at = NOW()
         RETURNING id, keyword, canonical_keyword, category, metadata, (xmax = 0) AS was_inserted;
       `;
       for (const row of (Array.isArray(insertedRows) ? insertedRows : [])) {
@@ -384,6 +396,7 @@ export async function batchRegisterKeywords(sql, {
           initializeFolderKeywordNewbornScheduleTx(sp, { workspaceId: wid, folderId: targetFolderId, keywordIds })
         );
       } catch (schedErr) {
+        if (isFatalPgSqlError(schedErr)) throw schedErr;
         console.warn('[keyword-registration] Batch Newborn schedule init warning:', schedErr?.message || String(schedErr));
       }
     }

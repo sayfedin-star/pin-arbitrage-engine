@@ -348,23 +348,23 @@ async function proveTrackCDAndEClosures(tx) {
   // (E1) Cookie Vault cooldown reset on saveWorkspaceCookie & clearWorkspaceCookie
   await tx`
     UPDATE public.workspace_settings
-    SET auth_cooldown_until = NOW() + INTERVAL '45 minutes', auth_lease_until = NOW() + INTERVAL '5 minutes', auth_lease_owner = 'pw4-worker'
+    SET auth_cooldown_until = NOW() + INTERVAL '45 minutes'
     WHERE workspace_id = ${ws.id};
   `;
   const saved = await saveWorkspaceCookie(tx, ws.id, 'csrftoken=pw4test123; _pinterest_sess=abc9876543210', { env: { COOKIE_ENCRYPTION_KEY: TEST_COOKIE_KEY_HEX } });
-  assert.deepEqual([saved.zone_a_guard.cooldown_until, saved.zone_a_guard.is_cooling_down, saved.zone_a_guard.lease_active], [null, false, false]);
-  const [afterSave] = await tx`SELECT auth_cooldown_until, auth_lease_until, auth_lease_owner FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
-  assert.deepEqual([afterSave.auth_cooldown_until, afterSave.auth_lease_until, afterSave.auth_lease_owner], [null, null, null]);
+  assert.deepEqual([saved.zone_a_guard.cooldown_until, saved.zone_a_guard.is_cooling_down, saved.zone_a_guard.parallel_mode], [null, false, true]);
+  const [afterSave] = await tx`SELECT auth_cooldown_until FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
+  assert.equal(afterSave.auth_cooldown_until, null);
 
   await tx`
     UPDATE public.workspace_settings
-    SET auth_cooldown_until = NOW() + INTERVAL '30 minutes', auth_lease_until = NOW() + INTERVAL '5 minutes', auth_lease_owner = 'pw4-worker-2'
+    SET auth_cooldown_until = NOW() + INTERVAL '30 minutes'
     WHERE workspace_id = ${ws.id};
   `;
   const cleared = await clearWorkspaceCookie(tx, ws.id);
-  assert.deepEqual([cleared.zone_a_guard.cooldown_until, cleared.zone_a_guard.is_cooling_down, cleared.zone_a_guard.lease_active], [null, false, false]);
-  const [afterClear] = await tx`SELECT auth_cooldown_until, auth_lease_until, auth_lease_owner FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
-  assert.deepEqual([afterClear.auth_cooldown_until, afterClear.auth_lease_until, afterClear.auth_lease_owner], [null, null, null]);
+  assert.deepEqual([cleared.zone_a_guard.cooldown_until, cleared.zone_a_guard.is_cooling_down, cleared.zone_a_guard.parallel_mode], [null, false, true]);
+  const [afterClear] = await tx`SELECT auth_cooldown_until FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
+  assert.equal(afterClear.auth_cooldown_until, null);
 
   // (E2) match_mode='all' WS1 symmetry + retired related_pins.enabled absent
   const ws1Settings = await getWorkspaceSettings(tx, 1);

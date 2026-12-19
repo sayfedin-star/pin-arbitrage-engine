@@ -100,7 +100,7 @@ function readWorkerRuntimeConfig() {
   if (intakeBatchId && workspaceIdInput === null) {
     throw new RangeError('INTAKE_BATCH_ID requires a valid positive integer WORKSPACE_ID.');
   }
-  const envSerpPins = process.env.MAX_SERP_PINS?.trim() || process.env.MAX_PINS?.trim();
+  const envSerpPins = process.env.MAX_SERP_PINS?.trim();
   const explicitMaxSerpPins = parseIntEnv(envSerpPins, null, 5, 50);
   const maxCatalogInspect = parseIntEnv(process.env.MAX_CATALOG_INSPECT, 0, 0);
   const enableSerpHarvest = parseBoolFlag(process.env.ENABLE_SERP_HARVEST, true);

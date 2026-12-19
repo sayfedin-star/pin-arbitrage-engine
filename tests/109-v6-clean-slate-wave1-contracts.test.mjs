@@ -174,12 +174,15 @@ describe('109A. Wave 1 Dynamic Migrations, Consolidated 001 Schema & UTC/JIT Def
     assert.equal('enabled' in extDefault.related_pins, false, 'Retired related_pins.enabled must be absent from SQL default');
     for (const k of [
       'default_capsule_mode', 'taxonomy_refresh_days', 'taxonomy_annotation_cooldown_days',
-      'taxonomy_unmapped_retry_days', 'taxonomy_daily_harvest_limit', 'taxonomy_interactive_sync_limit',
+      'taxonomy_unmapped_retry_days',
       'taxonomy_min_annotation_pins', 'taxonomy_scope_include_related', 'empty_annotation_retry_enabled',
       'empty_annotation_retry_days'
     ]) {
       assert.equal(extDefault[k], expectedExt[k], `extraction_targets SQL default mismatch for ${k}`);
     }
+    assert.equal('taxonomy_daily_harvest_limit' in extDefault, false);
+    assert.equal('taxonomy_interactive_sync_limit' in extDefault, false);
+    assert.equal(extDefault.boards.max_boards_per_keyword, 5);
 
     const stSql = createMockSql(() => []);
     await stSql`SELECT ${creatorIsPersonalSql(stSql, { cpAlias: 'cp', handleExpr: 'ump.creator_username' })}, ${creatorNotPersonalStatusSql(stSql, 'cp')}, ${creatorNotRemoved404StatusSql(stSql, 'cp')}, ${creatorAttributionFlagsSql(stSql, { workspaceId: 1, cpAlias: 'cp', usernameExpr: 'ump.creator_username' })}`;

@@ -95,7 +95,7 @@ export async function runPhase16VerifierEdgeCaseTests() {
     extraction_targets: {
       search: { enabled: true, target_pins: 200 },
       idea_page: { enabled: true, target_pins: 150 },
-      boards: { enabled: false, max_boards: 2, target_pins_per_board: 50 }
+      boards: { enabled: false, max_boards_per_keyword: 2, target_pins_per_board: 50 }
     }
   };
   const plan = planNewbornFleetShards({

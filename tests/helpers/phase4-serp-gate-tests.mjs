@@ -289,9 +289,6 @@ export async function runFreshWorkspaceColdStartAndLegacyContractTests() {
         observedWorkspaceIds.add(Number(vals[1] || vals[0]));
         return [{ id: 44, workspace_id: 4, name: 'WS4 Cold Start', serp_top_n: 25, serp_crawl_enabled: true, newborn_crawl_enabled: false, metadata: {}, pin_graph_rules: DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules }];
       }
-      if (q.includes('UPDATE workspace_settings') && q.includes('auth_lease_owner') && q.includes('RETURNING')) {
-        return isDual ? [{ cookie_health: 'valid', auth_lease_owner: vals[0], auth_lease_until: new Date(Date.now() + 15000).toISOString(), auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0 }] : [];
-      }
       if (q.includes('FROM workspace_settings')) {
         return [{
           ...DEFAULT_WORKSPACE_SETTINGS,
@@ -300,7 +297,8 @@ export async function runFreshWorkspaceColdStartAndLegacyContractTests() {
           extraction_targets: buildDefaultExtractionTargetsForDb(),
           has_cookie: isDual,
           pinterest_cookie_enc: isDual ? encCookie : null,
-          cookie_health: isDual ? 'valid' : 'missing'
+          cookie_health: isDual ? 'valid' : 'missing',
+          auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0
         }];
       }
       if (q.includes('FROM tracked_keywords') && q.includes('FOR KEY SHARE')) return [];

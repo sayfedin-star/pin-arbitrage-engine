@@ -17,8 +17,6 @@ import {
   normalizeTaxonomyRefreshDays,
   normalizeTaxonomyAnnotationCooldownDays,
   normalizeTaxonomyUnmappedRetryDays,
-  normalizeTaxonomyDailyHarvestLimit,
-  normalizeTaxonomyInteractiveSyncLimit,
   normalizeTaxonomyMinAnnotationPins,
   normalizeTaxonomyScopeIncludeRelated,
   normalizeEmptyAnnotationRetryEnabled,
@@ -37,23 +35,18 @@ import {
   decryptWorkspaceCookieValue,
   formatResolvedActiveCookie
 } from './cookie-vault.mjs';
-import {
-  DEFAULT_MAX_DAILY_REQUESTS,
-  buildZoneAGuardTelemetry
-} from './auth-session-guard.mjs';
+import { buildZoneAGuardTelemetry } from './auth-session-guard.mjs';
 
 const VALID_EXECUTION_MODES = new Set(['auto', 'direct', 'fleet']);
 
 /**
- * Single source of truth for the 10 taxonomy/annotation/capsule fields stored inside
+ * Single source of truth for the 8 taxonomy/annotation/capsule fields stored inside
  * `workspace_settings.extraction_targets` and projected onto top-level settings rows.
  */
 const EXT_TARGET_FIELD_SPECS = [
   { outKey: 'default_taxonomy_refresh_days', extKey: 'taxonomy_refresh_days', def: 7, norm: normalizeTaxonomyRefreshDays },
   { outKey: 'taxonomy_annotation_cooldown_days', extKey: 'taxonomy_annotation_cooldown_days', def: 60, norm: normalizeTaxonomyAnnotationCooldownDays },
   { outKey: 'taxonomy_unmapped_retry_days', extKey: 'taxonomy_unmapped_retry_days', def: 30, norm: normalizeTaxonomyUnmappedRetryDays },
-  { outKey: 'taxonomy_daily_harvest_limit', extKey: 'taxonomy_daily_harvest_limit', def: 1500, norm: normalizeTaxonomyDailyHarvestLimit },
-  { outKey: 'taxonomy_interactive_sync_limit', extKey: 'taxonomy_interactive_sync_limit', def: 5000, norm: normalizeTaxonomyInteractiveSyncLimit },
   { outKey: 'taxonomy_min_annotation_pins', extKey: 'taxonomy_min_annotation_pins', def: 1, norm: normalizeTaxonomyMinAnnotationPins },
   { outKey: 'taxonomy_scope_include_related', extKey: 'taxonomy_scope_include_related', def: true, norm: normalizeTaxonomyScopeIncludeRelated, allowNull: true },
   { outKey: 'empty_annotation_retry_enabled', extKey: 'empty_annotation_retry_enabled', def: true, norm: normalizeEmptyAnnotationRetryEnabled, allowNull: true },
@@ -159,7 +152,7 @@ const BASE_SETTINGS_SELECT_COLS = [
   'execution_mode', 'extraction_targets', 'pin_graph_rules',
   "(pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie",
   'cookie_health', 'cookie_checked_at', 'cookie_last_error',
-  'auth_daily_requests', 'auth_daily_date', 'auth_cooldown_until', 'auth_lease_until',
+  'auth_daily_requests', 'auth_daily_date', 'auth_cooldown_until',
   'updated_at'
 ];
 
@@ -180,7 +173,7 @@ async function selectWorkspaceSettingsRow(sql, wid, { includeNewborn = false, in
           execution_mode, extraction_targets, pin_graph_rules,
           (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
           cookie_health, cookie_checked_at, cookie_last_error,
-          auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until, updated_at
+          auth_daily_requests, auth_daily_date, auth_cooldown_until, updated_at
         FROM workspace_settings
         WHERE workspace_id = ${wid}
         LIMIT 1;
@@ -220,7 +213,7 @@ export async function getWorkspaceSettingsBundle(
       resolvedCookie: includeCookieEnc
         ? formatResolvedActiveCookie({ rawCookie: '', source: 'none', decryptFailed: false }, wid)
         : null,
-      zoneAGuard: buildZoneAGuardTelemetry(null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
+      zoneAGuard: buildZoneAGuardTelemetry(null)
     };
   }
 
@@ -244,7 +237,7 @@ export async function getWorkspaceSettingsBundle(
   const resolvedCookie = includeCookieEnc
     ? formatResolvedActiveCookie(decryptWorkspaceCookieValue(row?.pinterest_cookie_enc, wid, { env }), wid)
     : null;
-  const zoneAGuard = buildZoneAGuardTelemetry(row || null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS });
+  const zoneAGuard = buildZoneAGuardTelemetry(row || null);
 
   return { wsSettings, newbornSettings, resolvedCookie, zoneAGuard };
 }
@@ -338,7 +331,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       execution_mode, extraction_targets, pin_graph_rules,
       (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
       cookie_health, cookie_checked_at, cookie_last_error,
-      auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until, updated_at;
+      auth_daily_requests, auth_daily_date, auth_cooldown_until, updated_at;
   `;
 
   invalidateWorkspaceMutation(wid, { scopes: ['workspace_settings', 'folders'] });

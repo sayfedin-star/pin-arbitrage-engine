@@ -18,8 +18,6 @@ import {
   normalizeTaxonomyRefreshDays,
   normalizeTaxonomyAnnotationCooldownDays,
   normalizeTaxonomyUnmappedRetryDays,
-  normalizeTaxonomyDailyHarvestLimit,
-  normalizeTaxonomyInteractiveSyncLimit,
   normalizeTaxonomyMinAnnotationPins,
   normalizeTaxonomyScopeIncludeRelated
 } from '../workspaces/settings-helpers.mjs';
@@ -54,8 +52,6 @@ export function resolveTaxonomyScopePolicy(folderMetaRaw, wsTargetsRaw, { explic
       : normalizeTaxonomyScopeIncludeRelated(ws.taxonomy_scope_include_related, true));
   return {
     refreshDays, annotationCooldownDays, annMappedDays, unmappedRetryDays,
-    dailyHarvestLimit: normalizeTaxonomyDailyHarvestLimit(ws.taxonomy_daily_harvest_limit, 1500),
-    interactiveSyncLimit: normalizeTaxonomyInteractiveSyncLimit(ws.taxonomy_interactive_sync_limit, 5000),
     minAnnotationPins: normalizeTaxonomyMinAnnotationPins(ws.taxonomy_min_annotation_pins, 1),
     includeRelated
   };

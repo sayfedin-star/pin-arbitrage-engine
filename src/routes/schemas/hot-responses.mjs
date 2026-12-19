@@ -76,8 +76,7 @@ const SHARED_WORKSPACE_SETTING_PROPS = {
   ]),
   ...propsOf(NULLABLE_INT, [
     'default_taxonomy_refresh_days', 'taxonomy_annotation_cooldown_days',
-    'taxonomy_unmapped_retry_days', 'taxonomy_daily_harvest_limit',
-    'taxonomy_interactive_sync_limit', 'taxonomy_min_annotation_pins',
+    'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins',
     'empty_annotation_retry_days', 'watchlist_sweep_interval_days',
     'watchlist_pins_related_limit'
   ]),
@@ -107,11 +106,10 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
   }, { nullable: true }),
   zone_a_guard: closedObject({
     daily_requests: INT,
-    daily_cap: INT,
     daily_date: NULLABLE_STR,
     cooldown_until: NULLABLE_STR,
     is_cooling_down: BOOL,
-    lease_active: BOOL
+    parallel_mode: BOOL
   }, { nullable: true }),
   ...propsOf(NULLABLE_STR_ARRAY, [
     'valid_related_pin_engine_modes', 'valid_default_capsule_modes'
@@ -132,7 +130,7 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
       search: EXTRACTION_SURFACE_TARGET_SCHEMA,
       boards: closedObject({
         enabled: BOOL,
-        max_boards: INT,
+        max_boards_per_keyword: INT,
         target_pins_per_board: INT
       }, { nullable: true }),
       idea_page: EXTRACTION_SURFACE_TARGET_SCHEMA,
@@ -187,7 +185,7 @@ export const FOLDER_DETAIL_200_SCHEMA = openObject({
   folder: openObject({
     id: INT,
     ...propsOf(NULLABLE_INT, [
-      'workspace_id', 'serp_top_n', 'effective_serp_top_n', 'newborn_cadence_days',
+      'workspace_id', 'source_cluster_id', 'serp_top_n', 'effective_serp_top_n', 'newborn_cadence_days',
       'effective_newborn_cadence_days', 'taxonomy_refresh_days', 'effective_taxonomy_refresh_days',
       'taxonomy_terms_count', 'keyword_count', 'item_count', 'creator_count',
       'discovered_creator_count', 'pinned_domain_count', 'domain_count', 'pin_count',
@@ -207,7 +205,6 @@ export const FOLDER_DETAIL_200_SCHEMA = openObject({
       'serp_crawl_enabled', 'newborn_crawl_enabled', 'auto_track_serp_creators',
       'velocity_tracking_enabled', 'taxonomy_scope_include_related', 'effective_taxonomy_scope_include_related'
     ]),
-    ...propsOf(FLEX_OBJ, ['pin_graph_rules', 'metadata']),
-    items: FLEX_OBJ_ARRAY
+    ...propsOf(FLEX_OBJ, ['pin_graph_rules', 'metadata'])
   }, { nullable: true })
 });

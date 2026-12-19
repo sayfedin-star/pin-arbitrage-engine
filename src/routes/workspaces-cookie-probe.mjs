@@ -10,9 +10,8 @@ import { jsonbParam } from '../db/client.mjs';
 import { redactSecrets } from '../http/security-and-response.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import {
-  DEFAULT_MAX_DAILY_REQUESTS,
   buildZoneAGuardTelemetry,
-  withWorkspaceAuthSessionLease,
+  runWorkspaceAuthSession,
   persistVaultCookieExpired,
   persistVaultCookieValid
 } from '../modules/workspaces/auth-session-guard.mjs';
@@ -114,25 +113,25 @@ export async function defaultLivePinterestCookieProbe(rawCookie, options = {}) {
   const wid = parseStrictPositiveInt(options?.workspaceId);
   const cookieSource = wid ? (options?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`) : null;
 
-  if (sql && wid && options?.useAuthLease !== false) {
-    const leaseRes = await withWorkspaceAuthSessionLease(
+  if (sql && wid && options?.useAuthGuard !== false) {
+    const res = await runWorkspaceAuthSession(
       sql,
       wid,
       ({ authHooks }) => runCookieProbeHttp(formatted, { authHooks, sql, workspaceId: wid, cookieSource }),
-      { mode: 'interactive', cookieSource, maxWaitMs: 4000 }
+      { cookieSource }
     );
-    if (leaseRes?.acquired) {
-      return leaseRes;
+    if (!res?.blocked) {
+      return res;
     }
-    if (leaseRes?.reason === 'cookie_unhealthy' && leaseRes?.cookieHealth === 'expired' && options?.allowRetryExpired !== false) {
+    if (res.reason === 'cookie_unhealthy' && res.cookieHealth === 'expired' && options?.allowRetryExpired !== false) {
       return await runCookieProbeHttp(formatted, { sql, workspaceId: wid, cookieSource });
     }
-    if (leaseRes?.reason === 'cooldown_active' || leaseRes?.reason === 'lease_busy' || leaseRes?.reason === 'daily_budget_exhausted') {
+    if (res.reason === 'cooldown_active') {
       return {
         valid: false,
         inconclusive: true,
         status: 429,
-        error: String(leaseRes.reason).toUpperCase()
+        error: 'COOLDOWN_ACTIVE'
       };
     }
   }
@@ -153,7 +152,7 @@ export async function persistCookieProbeHealth(
       checkedAt: fallbackIso,
       guestOnlyDiscovery: false,
       cookieHealth: preserveHealth ? 'untested' : cookieHealth,
-      zoneAGuard: buildZoneAGuardTelemetry(null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
+      zoneAGuard: buildZoneAGuardTelemetry(null)
     };
   }
   const updated = preserveHealth
@@ -166,7 +165,7 @@ export async function persistCookieProbeHealth(
           updated_at = NOW()
         WHERE workspace_id = ${workspaceId}
         RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
-          auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until;
+          auth_daily_requests, auth_daily_date, auth_cooldown_until;
       `
     : await sql`
         UPDATE workspace_settings
@@ -177,7 +176,7 @@ export async function persistCookieProbeHealth(
           updated_at = NOW()
         WHERE workspace_id = ${workspaceId}
         RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
-          auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until;
+          auth_daily_requests, auth_daily_date, auth_cooldown_until;
       `;
   let row = Array.isArray(updated) && updated[0] ? updated[0] : null;
   if (!row) {
@@ -194,7 +193,7 @@ export async function persistCookieProbeHealth(
             cookie_last_error = EXCLUDED.cookie_last_error,
             updated_at = NOW()
           RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
-            auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until;
+            auth_daily_requests, auth_daily_date, auth_cooldown_until;
         `
       : await sql`
           INSERT INTO workspace_settings (
@@ -207,7 +206,7 @@ export async function persistCookieProbeHealth(
             cookie_last_error = EXCLUDED.cookie_last_error,
             updated_at = NOW()
           RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
-            auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until;
+            auth_daily_requests, auth_daily_date, auth_cooldown_until;
         `;
     row = Array.isArray(inserted) && inserted[0] ? inserted[0] : null;
   }
@@ -217,6 +216,6 @@ export async function persistCookieProbeHealth(
     checkedAt: iso,
     guestOnlyDiscovery: Boolean(row?.guest_only_discovery === true),
     cookieHealth: row?.cookie_health || (preserveHealth ? 'untested' : cookieHealth),
-    zoneAGuard: buildZoneAGuardTelemetry(row || null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
+    zoneAGuard: buildZoneAGuardTelemetry(row || null)
   };
 }

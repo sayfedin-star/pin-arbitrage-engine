@@ -18,7 +18,7 @@ export function getNewbornClientHuntsJs() {
               search: { enabled: Boolean(this.huntPaths.search.enabled), target_pins: Number(this.huntPaths.search.target_pins || 500) },
               boards: {
                 enabled: Boolean(this.huntPaths.boards.enabled),
-                max_boards: Number(this.huntPaths.boards.max_boards || 10),
+                max_boards_per_keyword: Number(this.huntPaths.boards.max_boards_per_keyword || 5),
                 target_pins_per_board: Number(this.huntPaths.boards.target_pins_per_board || 100)
               },
               idea_page: { enabled: Boolean(this.huntPaths.idea_page.enabled), target_pins: Number(this.huntPaths.idea_page.target_pins || 250) },

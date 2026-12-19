@@ -177,14 +177,14 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
         return [{
           guest_only_discovery: false, cookie_health: /cookie_health = 'missing'/i.test(q) ? 'missing' : 'valid',
           cookie_checked_at: new Date().toISOString(), auth_daily_requests: 77,
-          auth_daily_date: new Date().toISOString().slice(0, 10), auth_cooldown_until: null, auth_lease_until: null
+          auth_daily_date: new Date().toISOString().slice(0, 10), auth_cooldown_until: null
         }];
       }
       if (/FROM workspace_settings\b/i.test(q)) {
         return [{
           workspace_id: 2, has_cookie: true, pinterest_cookie_enc: encCookie, cookie_health: 'valid',
           guest_only_discovery: false, auth_daily_requests: 77, auth_daily_date: new Date().toISOString().slice(0, 10),
-          auth_cooldown_until: new Date(Date.now() + 600_000).toISOString(), auth_lease_until: null, pin_graph_rules: { match_mode: 'all' }
+          auth_cooldown_until: new Date(Date.now() + 600_000).toISOString(), pin_graph_rules: { match_mode: 'all' }
         }];
       }
       return [];
@@ -203,26 +203,26 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
         [cBody.success, cBody.workspace_id, cBody.has_cookie, cBody.is_configured, cBody.cookie_health, cBody.preview],
         [true, 2, true, true, 'valid', '[CONFIGURED]']
       );
-      assert.deepEqual([cBody.zone_a_guard.daily_requests, cBody.zone_a_guard.daily_cap, cBody.zone_a_guard.is_cooling_down], [77, 1200, true]);
+      assert.deepEqual([cBody.zone_a_guard.daily_requests, cBody.zone_a_guard.parallel_mode, cBody.zone_a_guard.is_cooling_down], [77, true, true]);
       assert.equal('pinterest_cookie_enc' in cBody || cookieRes.body.includes(secretVal) || cookieRes.body.includes(encCookie) || cookieRes.body.includes('enc:v1:'), false);
 
       const setRes = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: AUTH(2) });
       assert.equal(setRes.statusCode, 200);
       const sBody = setRes.json();
-      assert.deepEqual([sBody.zone_a_guard.daily_requests, sBody.zone_a_guard.daily_cap, sBody.zone_a_guard.is_cooling_down], [77, 1200, true]);
+      assert.deepEqual([sBody.zone_a_guard.daily_requests, sBody.zone_a_guard.parallel_mode, sBody.zone_a_guard.is_cooling_down], [77, true, true]);
       assert.equal('pinterest_cookie_enc' in sBody || 'pinterest_cookie_enc' in (sBody.settings || {}) || setRes.body.includes(secretVal) || setRes.body.includes(encCookie) || setRes.body.includes('enc:v1:'), false);
 
-      // POST /cookie, DELETE /cookie & POST /cookie/test clear cooldown/lease & return fresh zone_a_guard
+      // POST /cookie, DELETE /cookie & POST /cookie/test clear cooldown & return fresh zone_a_guard
       const [postC, delC, testC] = await Promise.all([
         app.inject({ method: 'POST', url: '/api/workspaces/cookie', headers: AUTH(2), payload: { cookie: secretVal } }),
         app.inject({ method: 'DELETE', url: '/api/workspaces/cookie', headers: AUTH(2) }),
         app.inject({ method: 'POST', url: '/api/workspaces/cookie/test', headers: AUTH(2) })
       ]);
-      assert.deepEqual([postC.statusCode, postC.json().zone_a_guard.is_cooling_down, postC.json().zone_a_guard.lease_active, postC.json().zone_a_guard.daily_requests], [200, false, false, 77]);
-      assert.deepEqual([delC.statusCode, delC.json().zone_a_guard.is_cooling_down, delC.json().zone_a_guard.lease_active], [200, false, false]);
+      assert.deepEqual([postC.statusCode, postC.json().zone_a_guard.is_cooling_down, postC.json().zone_a_guard.parallel_mode, postC.json().zone_a_guard.daily_requests], [200, false, true, 77]);
+      assert.deepEqual([delC.statusCode, delC.json().zone_a_guard.is_cooling_down, delC.json().zone_a_guard.parallel_mode], [200, false, true]);
       assert.deepEqual([testC.statusCode, typeof testC.json().zone_a_guard?.daily_requests], [200, 'number']);
-      assert.ok(sql.calls.some((c) => /INSERT INTO workspace_settings[\s\S]*auth_cooldown_until = NULL[\s\S]*auth_lease_until = NULL[\s\S]*auth_lease_owner = NULL/i.test(c.sql)));
-      assert.ok(sql.calls.some((c) => /UPDATE workspace_settings[\s\S]*auth_cooldown_until = NULL[\s\S]*auth_lease_until = NULL[\s\S]*auth_lease_owner = NULL/i.test(c.sql)));
+      assert.ok(sql.calls.some((c) => /INSERT INTO workspace_settings[\s\S]*auth_cooldown_until = NULL/i.test(c.sql)));
+      assert.ok(sql.calls.some((c) => /UPDATE workspace_settings[\s\S]*auth_cooldown_until = NULL/i.test(c.sql)));
     } finally { await app.close(); }
 
     const settingsHtml = getSettingsPageHtml();

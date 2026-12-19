@@ -4,7 +4,8 @@
  * Pinterest `InterestResource/get` taxonomy, search-volume, and collage resolver (`<= 418 LOC`).
  * Persists mapped & definitively-unmapped taxonomy entries into `public.pinterest_interest_taxonomy`
  * (`country = 'US'`) with strict anti-poisoning on transient failures.
- * Delegates uncapped related-interests fan-out to `./trends-related-interests.mjs` (0 cycles).
+ * Delegates uncapped related-interests fan-out to `./trends-related-interests.mjs` (0 cycles);
+ * definitive outcomes write through to global/cluster knowledge via `./taxonomy-knowledge-ssot.mjs`.
  */
 
 import { getStandardPinterestHeaders, pinterestFetch } from '../../core/pinterest/index.mjs';
@@ -33,6 +34,7 @@ import {
   clearRelatedInterestsCache,
   fetchKeywordRelatedInterestsWith
 } from './trends-related-interests.mjs';
+import { persistTermKnowledgeWriteThrough } from './taxonomy-knowledge-ssot.mjs';
 
 export { normalizeTrendCountry };
 
@@ -48,6 +50,9 @@ const interestNegativeCache = registerWorkspaceCache(
   { scope: 'trends', workspaceScoped: false }
 );
 const DEFAULT_INTEREST_TIMEOUT_MS = 3500;
+const writeThroughKnowledge = (sql, cleanTerm, live, o) => persistTermKnowledgeWriteThrough(sql, [{ ...live.cachePayload, keyword: cleanTerm }], {
+  country: o.country || 'US', workspaceId: o.workspaceId ?? null, folderId: o.folderId ?? null, clusterId: o.clusterId ?? null
+});
 
 export function clearInterestVolumeCachesForTest() {
   interestCache.clear();
@@ -340,7 +345,7 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
   if (live.outcome === 'mapped') {
     if (interestNegativeCache.isEpochSnapshotValid(slug, negEpoch)) interestNegativeCache.delete(slug);
     interestCache.set(slug, live.data, { epochSnapshot: posEpoch });
-    if (sql && !skipCacheWrite) await setInterestTaxonomyCacheEntry(sql, slug, live.cachePayload, { country: 'US' });
+    if (sql && !skipCacheWrite && await setInterestTaxonomyCacheEntry(sql, slug, live.cachePayload, { country: 'US' })) await writeThroughKnowledge(sql, cleanTerm, live, options);
     if (sql && persistExpansions) {
       await persistInterestExpansions(sql, {
         workspaceId: options.workspaceId || 1,
@@ -362,7 +367,7 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
 
   if (live.outcome === 'unmapped') {
     interestNegativeCache.set(slug, true, { ttlMs: INTEREST_NEGATIVE_TTL_MS, epochSnapshot: negEpoch });
-    if (sql && !skipCacheWrite) await setInterestTaxonomyCacheEntry(sql, slug, live.cachePayload, { country: 'US' });
+    if (sql && !skipCacheWrite && await setInterestTaxonomyCacheEntry(sql, slug, live.cachePayload, { country: 'US' })) await writeThroughKnowledge(sql, cleanTerm, live, options);
     return { outcome: 'unmapped', found: false, transient_error: false, http_status: null, slug, reason: live.reason, data: null, cached: false };
   }
 

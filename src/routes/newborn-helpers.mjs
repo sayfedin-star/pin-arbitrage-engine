@@ -125,9 +125,9 @@ export function buildHuntOverridesFromBody(body = {}) {
     if (p.boards !== undefined) {
       const bObj = toSurfaceObj(p.boards);
       const enabled = bObj.enabled !== false;
-      const maxBoards = clampRound(bObj.max_boards ?? bObj.count, 10, 1, EXTRACTION_TARGET_BOUNDS.boards_max_boards.max);
+      const maxBoards = clampRound(bObj.max_boards_per_keyword, 5, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.max);
       const pinsPerBoard = clampRound(bObj.target_pins_per_board ?? bObj.pins_per_board, 100, 25, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
-      surfaces.fresh_boards = { enabled, max_boards: maxBoards, max_boards_to_expand: maxBoards, target_pins_per_board: pinsPerBoard };
+      surfaces.fresh_boards = { enabled, max_boards_per_keyword: maxBoards, target_pins_per_board: pinsPerBoard };
       surfaces.board_feed = { enabled: false, page_size: 100, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 100))) };
       surfaces.board_more_ideas = { enabled: Boolean(enabled), page_size: 25, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 25))) };
     }
@@ -167,7 +167,7 @@ export function computeEstimatedPinBudget(body = {}, keywordsCount = 1, workspac
   const p = (body?.paths && typeof body.paths === 'object')
     ? body.paths
     : (workspaceSettings?.extraction_targets && typeof workspaceSettings.extraction_targets === 'object' ? workspaceSettings.extraction_targets : null);
-  if (!p) return kwCount * 1750;
+  if (!p) return kwCount * 1250;
 
   let perKeyword = 0;
   if (p.search !== undefined && toSurfaceObj(p.search).enabled !== false) {
@@ -175,7 +175,7 @@ export function computeEstimatedPinBudget(body = {}, keywordsCount = 1, workspac
   }
   if (p.boards !== undefined && toSurfaceObj(p.boards).enabled !== false) {
     const b = toSurfaceObj(p.boards);
-    perKeyword += clampVal(b.max_boards ?? b.count, 10, 1, EXTRACTION_TARGET_BOUNDS.boards_max_boards.max)
+    perKeyword += clampVal(b.max_boards_per_keyword, 5, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.max)
       * clampVal(b.target_pins_per_board ?? b.pins_per_board, 100, 25, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
   }
   if (p.idea_page !== undefined && toSurfaceObj(p.idea_page).enabled !== false) {

@@ -329,7 +329,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       pinterest_cookie_enc: encCookie, cookie_health: 'valid',
       extraction_targets: {
         taxonomy_refresh_days: 14, empty_annotation_retry_days: 10, default_capsule_mode: 'raw_capsule',
-        search: { enabled: true, target_pins: 400 }, boards: { enabled: true, max_boards: 8, target_pins_per_board: 75 },
+        search: { enabled: true, target_pins: 400 }, boards: { enabled: true, max_boards_per_keyword: 8, target_pins_per_board: 75 },
         idea_page: { enabled: true, target_pins: 250 }, home_feed: { enabled: false, target_pins: 250 }, related_pins: { target_pins: 300 }
       },
       pin_graph_rules: {
@@ -400,7 +400,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       assert.equal(rWs.statusCode, 200, rWs.body);
       assertNoSecretLeak(rWs.body);
       assert.deepEqual([dbRow.max_pin_age_days, dbRow.min_repin_count, dbRow.min_save_count], [3650, 10_000_000, 8_500_000]);
-      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.empty_annotation_retry_days, dbRow.extraction_targets.default_capsule_mode, dbRow.extraction_targets.search.target_pins, dbRow.extraction_targets.boards.max_boards], [14, 10, 'raw_capsule', 600, 8]);
+      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.empty_annotation_retry_days, dbRow.extraction_targets.default_capsule_mode, dbRow.extraction_targets.search.target_pins, dbRow.extraction_targets.boards.max_boards_per_keyword], [14, 10, 'raw_capsule', 600, 8]);
       assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, dbRow.pin_graph_rules.max_pages, dbRow.pin_graph_rules.match_mode], [500, 2500, true, 45, 'all']);
 
       // 2) Partial PATCH /api/workspaces/settings with qualification + discovery aliases -> updates without clobbering sibling nested objects

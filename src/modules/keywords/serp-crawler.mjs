@@ -98,7 +98,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     }
 
     const targetCount = resolveEffectiveSerpQuota({
-      explicitMaxPins: options.max_serp_pins ?? options.max_pins,
+      explicitMaxPins: options.max_serp_pins,
       keywordTargetPins: keywordRow.target_pin_count,
       folderMaxPins: options.folder_serp_top_n ?? null,
       appSettings

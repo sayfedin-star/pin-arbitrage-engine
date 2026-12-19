@@ -16,11 +16,7 @@ import {
 import { handleRouteContractError } from './route-contract.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import { getSqlInstanceTag } from '../lib/sql-guards.mjs';
-import {
-  DEFAULT_WORKSPACE_ID,
-  getWorkspaceSettings,
-  normalizeTaxonomyInteractiveSyncLimit
-} from '../modules/workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 
 export const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
@@ -291,19 +287,13 @@ export async function executeTaxonomySyncRoute(request, reply, {
   const { sql, workspaceId, env } = request.paeApi;
   const body = await request.json().catch(() => ({}));
   try {
-    const wsSettings = await getWorkspaceSettings(sql, workspaceId);
-    const interactiveCap = normalizeTaxonomyInteractiveSyncLimit(wsSettings?.taxonomy_interactive_sync_limit, 5000);
-    const effectiveBody = (isPlainObj(body) && body.max_terms === undefined && body.maxTerms === undefined)
-      ? { ...body, max_terms: interactiveCap }
-      : body;
     const res = await dispatchOrRunTaxonomySyncFn(sql, {
       mode,
       workspaceId,
       ...(folderId !== null ? { folderId } : {}),
       ...(keywordId !== null ? { keywordId } : {}),
-      body: effectiveBody,
-      env,
-      directMaxTermsCap: interactiveCap
+      body,
+      env
     });
     if (res.circuitBreaker) return sendPinterestCircuitBreakerResponse(res.circuitBreaker, reply);
     if (res.status === 200 && typeof onSuccess === 'function') {

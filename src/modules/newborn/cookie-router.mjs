@@ -37,6 +37,7 @@ export class NewbornCookieRouter {
   get canUseAuthSession() { return this.hasInitialAuthCookie && !this._authState.degraded; }
   get effectiveMode() { return !this.hasInitialAuthCookie ? 'guest_only' : (this._authState.degraded ? 'guest_fallback_412' : 'auth_two_zone'); }
   getRedactedTelemetry() { return { mode: this.effectiveMode, has_auth_cookie: this.hasInitialAuthCookie, auth_degraded: this._authState.degraded, degraded_reason: this._authState.degradedReason, ...this.telemetry }; }
+  async flushTelemetry() { return this._authHooks.flushTelemetry(); }
   async requestJson(url, options = {}) {
     const u = String(url || '');
     const rule = STRICT_ZERO_COOKIE_URL_PATTERNS.some((re) => re.test(u)) ? ENDPOINT_BOUNDARY_RULES.ssr_page_zero_cookie : resolveUrlCookieZone(u, options.endpointKey || '');

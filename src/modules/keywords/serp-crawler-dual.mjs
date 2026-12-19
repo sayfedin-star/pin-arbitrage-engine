@@ -8,7 +8,7 @@
 import { parseJsonObject } from '../../utils.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
-  withWorkspaceAuthSessionLease,
+  runWorkspaceAuthSession,
   createWorkspacePinterestAuthHooks,
   recordWorkspaceAuthCooldown
 } from '../workspaces/auth-session-guard.mjs';
@@ -188,14 +188,12 @@ export async function executeDualSerpPasses(sql, {
   skipTopEnrich = false,
   skipGuestPass = false,
   sharedGuestFetchResult = null,
-  onHeartbeat = null,
-  authLeaseMode = 'fleet',
-  authLeaseMaxWaitMs = undefined
+  onHeartbeat = null
 }) {
   let authFetchRes = null;
   let authPassAttempted = false;
   let authPassSucceeded = false;
-  let authBusyDegraded = false;
+  const authBusyDegraded = false;
   let authLeaseReason = null;
 
   const strictMaxPages = targetCount <= 25
@@ -257,10 +255,10 @@ export async function executeDualSerpPasses(sql, {
           authPassSucceeded = true;
         }
       } catch (authErr) {
-        if (authErr?.httpStatus === 429 || authErr?.httpStatus === 403) {
+        if (authErr?.httpStatus === 429 && authErr?.retryAfter) {
           await recordWorkspaceAuthCooldown(sql, workspaceId, {
-            status: authErr.httpStatus,
-            retryAfterSec: authErr.retryAfterSec || 180,
+            status: 429,
+            retryAfterSec: authErr.retryAfterSec || 90,
             reason: 'serp_auth_rate_limit'
           });
         }
@@ -269,25 +267,22 @@ export async function executeDualSerpPasses(sql, {
     };
 
     if (typeof sql === 'function' && workspaceId) {
-      const leaseOut = await withWorkspaceAuthSessionLease(
+      const sessionOut = await runWorkspaceAuthSession(
         sql,
         workspaceId,
         async ({ authHooks, markExpired }) => runAuthBurst(authHooks, markExpired),
-        {
-          mode: authLeaseMode === 'interactive' ? 'interactive' : 'fleet',
-          ...(authLeaseMaxWaitMs !== undefined ? { maxWaitMs: authLeaseMaxWaitMs } : {}),
-          cookieSource: effectiveCookieSource,
-          ttlSeconds: 45,
-          checkSharedGuard: false
-        }
+        { cookieSource: effectiveCookieSource }
       );
-      if (leaseOut && leaseOut.acquired === false) {
-        authBusyDegraded = Boolean(leaseOut.auth_busy_degraded);
-        authLeaseReason = leaseOut.reason || 'lease_unavailable';
+      if (sessionOut && sessionOut.blocked) {
+        authLeaseReason = sessionOut.reason || 'auth_blocked';
       }
     } else {
       const authHooks = createWorkspacePinterestAuthHooks({ sql, workspaceId, cookieSource: effectiveCookieSource });
-      await runAuthBurst(authHooks, (reason) => authHooks.onAuthExpired?.({ status: 401 }, reason));
+      try {
+        await runAuthBurst(authHooks, (reason) => authHooks.onAuthExpired?.({ status: 401, reason }));
+      } finally {
+        await authHooks.flushTelemetry();
+      }
     }
   }
 

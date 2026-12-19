@@ -76,9 +76,12 @@ async function applyAuthHooksAfterResponse(response, { url, authHooks, authState
       }
     }
   } else if ((status === 429 || status === 403) && !isBreakerExemptResponse(url, status, 'AUTH_COOKIE')) {
-    const retryAfterSec = parseRetryAfterSeconds(retryAfter, 180);
-    if (authState) authState.cooldownUntilMs = Math.max(authState.cooldownUntilMs || 0, Date.now() + (retryAfterSec * 1000));
-    await authHooks?.onAuthCooldown?.({ status, retryAfterSec, retryAfter, url });
+    const retryAfterSec = parseRetryAfterSeconds(retryAfter, 90);
+    if (typeof authHooks?.onAuthCooldown === 'function') {
+      await authHooks.onAuthCooldown({ status, retryAfterSec, retryAfter, url });
+    } else if (authState) {
+      authState.cooldownUntilMs = Math.max(authState.cooldownUntilMs || 0, Date.now() + (retryAfterSec * 1000));
+    }
   } else if (status >= 200 && status < 300) {
     if (authState) authState.consecutive412Count = 0;
     await authHooks?.onAuthSuccess?.({ status, url });

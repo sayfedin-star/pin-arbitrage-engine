@@ -45,14 +45,14 @@ function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets, relatedA
   }
   const ext = normalizeExtractionTargets(rawExtTargets);
   const searchPins = ext.search.target_pins;
-  const maxBoards = ext.boards.max_boards;
+  const maxBoards = ext.boards.max_boards_per_keyword;
   const pinsPerBoard = ext.boards.target_pins_per_board;
   const ideaPins = ext.idea_page.target_pins;
   const homePins = ext.home_feed.target_pins;
   const relPins = ext.related_pins.target_pins;
   return {
     pin_serp_capsules: { enabled: ext.search.enabled, target_pins: searchPins, max_pages: Math.max(1, Math.min(50, Math.ceil(searchPins / 25))) },
-    fresh_boards: { enabled: ext.boards.enabled, max_boards: maxBoards, max_boards_to_expand: maxBoards, target_pins_per_board: pinsPerBoard },
+    fresh_boards: { enabled: ext.boards.enabled, max_boards_per_keyword: maxBoards, target_pins_per_board: pinsPerBoard },
     board_feed: { target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 100))) },
     board_more_ideas: { enabled: ext.boards.enabled, page_size: 25, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 25))) },
     ideas_feeds: { enabled: ext.idea_page.enabled, target_pins: ideaPins, max_pages: Math.max(1, Math.min(50, Math.ceil(ideaPins / 25) + 2)) },

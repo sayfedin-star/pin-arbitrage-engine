@@ -17,8 +17,8 @@ import {
   VALID_TAXONOMY_REFRESH_DAYS, VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS, VALID_TAXONOMY_UNMAPPED_RETRY_DAYS,
   VALID_TAXONOMY_MIN_ANNOTATION_PINS, VALID_RELATED_PIN_ENGINE_MODES, VALID_DEFAULT_CAPSULE_MODES,
   VALID_EMPTY_ANNOTATION_RETRY_DAYS, parsePositiveWorkspaceId, normalizeTaxonomyRefreshDays,
-  normalizeTaxonomyAnnotationCooldownDays, normalizeTaxonomyUnmappedRetryDays, normalizeTaxonomyDailyHarvestLimit,
-  normalizeTaxonomyInteractiveSyncLimit, normalizeTaxonomyMinAnnotationPins, normalizeTaxonomyScopeIncludeRelated,
+  normalizeTaxonomyAnnotationCooldownDays, normalizeTaxonomyUnmappedRetryDays,
+  normalizeTaxonomyMinAnnotationPins, normalizeTaxonomyScopeIncludeRelated,
   normalizeEmptyAnnotationRetryEnabled, normalizeEmptyAnnotationRetryDays, normalizeDefaultCapsuleMode,
   buildRelatedPinsStatus, getWorkspaceSettingsBundle, buildZoneAGuardTelemetry
 } from '../modules/workspaces/context.mjs';
@@ -107,8 +107,6 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
     default_taxonomy_refresh_days: normalizeTaxonomyRefreshDays(rawSettings?.default_taxonomy_refresh_days, 7),
     taxonomy_annotation_cooldown_days: normalizeTaxonomyAnnotationCooldownDays(rawSettings?.taxonomy_annotation_cooldown_days, 60),
     taxonomy_unmapped_retry_days: normalizeTaxonomyUnmappedRetryDays(rawSettings?.taxonomy_unmapped_retry_days, 30),
-    taxonomy_daily_harvest_limit: normalizeTaxonomyDailyHarvestLimit(rawSettings?.taxonomy_daily_harvest_limit, 1500),
-    taxonomy_interactive_sync_limit: normalizeTaxonomyInteractiveSyncLimit(rawSettings?.taxonomy_interactive_sync_limit, 5000),
     taxonomy_min_annotation_pins: normalizeTaxonomyMinAnnotationPins(rawSettings?.taxonomy_min_annotation_pins, 1),
     taxonomy_scope_include_related: normalizeTaxonomyScopeIncludeRelated(rawSettings?.taxonomy_scope_include_related, true),
     empty_annotation_retry_enabled: normalizeEmptyAnnotationRetryEnabled(rawSettings?.empty_annotation_retry_enabled, true),

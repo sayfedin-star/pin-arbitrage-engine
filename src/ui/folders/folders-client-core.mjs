@@ -356,7 +356,7 @@ export function getFoldersClientCoreMembers() {
             const topN = String(this.getEffectiveSerpTopN());
             const res = await this._apiJson('/api/folders/' + this.activeFolderId + '/dispatch-audit', {
               method: 'POST',
-              json: { max_pins: topN, max_serp_pins: topN, enable_serp_harvest: this.folderSettings?.serp_crawl_enabled !== false ? 'true' : 'false' }
+              json: { max_serp_pins: topN, enable_serp_harvest: this.folderSettings?.serp_crawl_enabled !== false ? 'true' : 'false' }
             });
             if (res.ok && res.data.success) this.showToast('Campaign fleet audit dispatched', 'success');
             else if (res.status === 503 || res.data?.error === 'GITHUB_TOKEN_MISSING') this.showToast('Background fleet audit is unavailable because GitHub automation credentials are not configured on the server.', 'error');

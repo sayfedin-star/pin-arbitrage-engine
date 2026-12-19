@@ -221,7 +221,8 @@ export async function runMigrationCliAndBaselineTests() {
   assert.ok(text.includes('watchlist_daily_metrics_enabled'), '001_clean_schema.sql must define watchlist_daily_metrics_enabled');
   assert.ok(text.includes('watchlist_pins_auto_related_enabled'), '001_clean_schema.sql must define watchlist_pins_auto_related_enabled');
   assert.ok(text.includes('guest_only_discovery'), '001_clean_schema.sql must define guest_only_discovery');
-  assert.ok(text.includes('auth_lease_owner'), '001_clean_schema.sql must define auth_lease_owner');
+  assert.equal(text.includes('auth_lease_owner'), false, '001_clean_schema.sql must NOT define retired auth_lease_owner');
+  assert.ok(text.includes('newborn_cluster_keywords'), '001_clean_schema.sql must define newborn_cluster_keywords');
   assert.ok(text.includes('keyword_serp_daily_history'), '001_clean_schema.sql must define keyword_serp_daily_history');
   assert.ok(text.includes('keyword_popular_pins_history'), '001_clean_schema.sql must define keyword_popular_pins_history');
   assert.ok(text.includes('campaign_dismissed_pins'), '001_clean_schema.sql must define campaign_dismissed_pins');

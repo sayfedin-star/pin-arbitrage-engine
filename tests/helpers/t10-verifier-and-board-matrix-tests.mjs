@@ -47,19 +47,19 @@ export function runLiveReadOnlyEvaluatorsTests() {
   assert.equal(evaluateWorkspaceSettingsPayload({
     success: true,
     workspace_id: 2,
-    settings: { min_repin_count: 20, default_serp_top_n: 25, extraction_targets: { boards: { max_boards: 10 } } }
+    settings: { min_repin_count: 20, default_serp_top_n: 25, extraction_targets: { boards: { max_boards_per_keyword: 5 } } }
   }).pass, true);
   assert.equal(evaluateWorkspaceSettingsPayload({
     success: true, workspace_id: 2,
-    settings: { min_repin_count: 20, default_serp_top_n: 100, extraction_targets: { boards: { max_boards: 10 } } }
+    settings: { min_repin_count: 20, default_serp_top_n: 100, extraction_targets: { boards: { max_boards_per_keyword: 5 } } }
   }).pass, false, 'default_serp_top_n > 50 must fail');
   assert.equal(evaluateWorkspaceSettingsPayload({
     success: true, workspace_id: 2,
-    settings: { min_repin_count: 20, default_serp_top_n: 4, extraction_targets: { boards: { max_boards: 10 } } }
+    settings: { min_repin_count: 20, default_serp_top_n: 4, extraction_targets: { boards: { max_boards_per_keyword: 5 } } }
   }).pass, false, 'default_serp_top_n < 5 must fail');
   assert.equal(evaluateWorkspaceSettingsPayload({
     success: true, workspace_id: 2,
-    settings: { min_repin_count: 20, extraction_targets: { boards: { max_boards: 10 } } }
+    settings: { min_repin_count: 20, extraction_targets: { boards: { max_boards_per_keyword: 5 } } }
   }).pass, false, 'missing default_serp_top_n must fail');
 
   assert.equal(evaluateCookieWriteOnlyPayload({

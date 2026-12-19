@@ -88,15 +88,13 @@ ${getSettingsClientFormHelpersJs()},
 
     _applyZoneAGuard(guard) {
       if (!guard || typeof guard !== 'object') return;
-      const cap = Number(guard.daily_cap);
       const reqs = Number(guard.daily_requests);
       this.zoneAGuard = {
         daily_requests: Number.isFinite(reqs) && reqs >= 0 ? Math.floor(reqs) : 0,
-        daily_cap: Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : 1200,
         daily_date: guard.daily_date ? String(guard.daily_date) : null,
         cooldown_until: guard.cooldown_until ? String(guard.cooldown_until) : null,
         is_cooling_down: Boolean(guard.is_cooling_down),
-        lease_active: Boolean(guard.lease_active)
+        parallel_mode: guard.parallel_mode !== false
       };
     },
 
