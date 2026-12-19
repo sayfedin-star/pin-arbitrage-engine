@@ -40,6 +40,7 @@ describe('99. Track 4 — Watchlist V6 UI Canvas, 3-Tab Studio, VM & <120 KiB SS
     assert.ok(html.includes('Watched Domains') && html.includes('Metrics (M)') && html.includes('Full Sweep (F)') && html.includes('Paused'));
     assert.ok(html.includes('All Activity') && html.includes('All #Tags') && html.includes('# Full'));
     assert.ok(html.includes('Total audience') && html.includes('Impressions') && html.includes('Total Pins') && html.includes('Boards') && html.includes('Activity'));
+    assert.ok(html.includes('formatUtcDateTime(item.creator_last_pin_at)'), 'Watchlist Activity tooltip must use strict UTC date+time');
     assert.equal(/\bx-html\b|\binnerHTML\b|:data-lucide=/.test(html), false);
     assert.equal(/\p{Extended_Pictographic}/u.test(html), false, 'Zero raw Unicode emojis');
 
@@ -169,7 +170,7 @@ describe('99. Track 4 — Zero-DDL #Tags, Domain Bridge & Short-Circuited 3-Tier
             notes: 'Star #Baking', competitor_id: 77, creator_display_name: 'Baker Pro',
             creator_website_url: 'https://www.bakerpro.com', creator_monthly_reach: 14500000, creator_profile_views: 2100000,
             creator_total_pins: 1800, creator_total_boards: 24,
-            creator_metadata: { domain_verified: true, last_pin_save_time: recentIso }
+            creator_last_pin_at: recentIso, creator_metadata: { domain_verified: true }
           },
           { id: 10, workspace_id: 1, entity_type: 'domain', entity_key: 'bakerpro.com' },
           { id: 11, workspace_id: 1, entity_type: 'domain', entity_key: 'pinnedbrand.io' }
@@ -185,7 +186,7 @@ describe('99. Track 4 — Zero-DDL #Tags, Domain Bridge & Short-Circuited 3-Tier
     assert.deepEqual(fastRes.items[0].linked_watched_domains, ['bakerpro.com', 'pinnedbrand.io']);
     assert.equal(fastRes.items[0].linked_watched_domain, 'bakerpro.com');
     assert.equal(fastRes.items[0].creator_activity_bucket, 'active_7d');
-    assert.equal(fastRes.items[0].creator_last_pin_source, 'metadata');
+    assert.equal(fastRes.items[0].creator_last_pin_source, 'profile');
     assert.equal(fastSql.calls.some((c) => c.sql.includes('FROM competitor_boards') && c.sql.includes('MAX(last_pinned_at)')), false, 'Must short-circuit board Activity query');
 
     const fallbackSql = createMockSql((q) => {
@@ -275,7 +276,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
             id: 501, username: 'artisanbaking', display_name: 'Artisan Baking',
             website_url: 'https://artisanbaking.com', monthly_reach: 14500000, profile_views: 2400000,
             total_pins: 3100, total_boards: 48, follower_count: 190000, delta_reach_24h: 0, delta_views_24h: 0,
-            last_synced_at: new Date().toISOString(), metadata: { domain_verified: true, last_pin_save_time: new Date().toISOString() }
+            last_synced_at: new Date().toISOString(), last_pin_at: new Date().toISOString(), metadata: { domain_verified: true }
           }];
         }
         if (q.includes('INSERT INTO workspace_watchlist')) {
@@ -302,6 +303,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
             assert.equal(body.item.creator_monthly_reach, 14500000);
             assert.equal(body.item.creator_total_boards, 48);
             assert.equal(body.item.creator_verified_domain, 'artisanbaking.com');
+            assert.equal(body.item.creator_last_pin_source, 'profile');
             assert.deepEqual(body.item.tags, ['bakery']);
           }
         );

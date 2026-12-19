@@ -46,7 +46,6 @@ describe('107A. Global CAMPAIGN_REQUIRED Write Lock, Atomic new_folder_name & UI
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces\b/i.test(q)) return [{ id: 1, name: 'Default', is_default: true }];
       if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25, execution_mode: 'fleet', pin_graph_rules: {}, extraction_targets: {} }];
-      if (/FROM newborn_settings\b/i.test(q)) return [{ workspace_id: 1, settings_json: {} }];
       if (/FROM keyword_folders\b/i.test(q) && /WHERE/i.test(q)) {
         const fid = Number(vals[0]);
         if (Number.isInteger(fid) && folders.has(fid)) return [folders.get(fid)];
@@ -174,18 +173,18 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
           ? [{ id: 1, name: 'Default', is_default: true }]
           : (id === 2 ? [{ id: 2, name: 'Brand B', is_default: false }] : []);
       }
+      if (/INSERT INTO workspace_settings\b|UPDATE workspace_settings\b/i.test(q)) {
+        return [{
+          guest_only_discovery: false, cookie_health: /cookie_health = 'missing'/i.test(q) ? 'missing' : 'valid',
+          cookie_checked_at: new Date().toISOString(), auth_daily_requests: 77,
+          auth_daily_date: new Date().toISOString().slice(0, 10), auth_cooldown_until: null, auth_lease_until: null
+        }];
+      }
       if (/FROM workspace_settings\b/i.test(q)) {
         return [{
-          workspace_id: 2,
-          has_cookie: true,
-          pinterest_cookie_enc: encCookie,
-          cookie_health: 'valid',
-          guest_only_discovery: false,
-          auth_daily_requests: 77,
-          auth_daily_date: new Date().toISOString().slice(0, 10),
-          auth_cooldown_until: new Date(Date.now() + 600_000).toISOString(),
-          auth_lease_until: null,
-          pin_graph_rules: { match_mode: 'all' }
+          workspace_id: 2, has_cookie: true, pinterest_cookie_enc: encCookie, cookie_health: 'valid',
+          guest_only_discovery: false, auth_daily_requests: 77, auth_daily_date: new Date().toISOString().slice(0, 10),
+          auth_cooldown_until: new Date(Date.now() + 600_000).toISOString(), auth_lease_until: null, pin_graph_rules: { match_mode: 'all' }
         }];
       }
       return [];
@@ -212,6 +211,18 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
       const sBody = setRes.json();
       assert.deepEqual([sBody.zone_a_guard.daily_requests, sBody.zone_a_guard.daily_cap, sBody.zone_a_guard.is_cooling_down], [77, 1200, true]);
       assert.equal('pinterest_cookie_enc' in sBody || 'pinterest_cookie_enc' in (sBody.settings || {}) || setRes.body.includes(secretVal) || setRes.body.includes(encCookie) || setRes.body.includes('enc:v1:'), false);
+
+      // POST /cookie, DELETE /cookie & POST /cookie/test clear cooldown/lease & return fresh zone_a_guard
+      const [postC, delC, testC] = await Promise.all([
+        app.inject({ method: 'POST', url: '/api/workspaces/cookie', headers: AUTH(2), payload: { cookie: secretVal } }),
+        app.inject({ method: 'DELETE', url: '/api/workspaces/cookie', headers: AUTH(2) }),
+        app.inject({ method: 'POST', url: '/api/workspaces/cookie/test', headers: AUTH(2) })
+      ]);
+      assert.deepEqual([postC.statusCode, postC.json().zone_a_guard.is_cooling_down, postC.json().zone_a_guard.lease_active, postC.json().zone_a_guard.daily_requests], [200, false, false, 77]);
+      assert.deepEqual([delC.statusCode, delC.json().zone_a_guard.is_cooling_down, delC.json().zone_a_guard.lease_active], [200, false, false]);
+      assert.deepEqual([testC.statusCode, typeof testC.json().zone_a_guard?.daily_requests], [200, 'number']);
+      assert.ok(sql.calls.some((c) => /INSERT INTO workspace_settings[\s\S]*auth_cooldown_until = NULL[\s\S]*auth_lease_until = NULL[\s\S]*auth_lease_owner = NULL/i.test(c.sql)));
+      assert.ok(sql.calls.some((c) => /UPDATE workspace_settings[\s\S]*auth_cooldown_until = NULL[\s\S]*auth_lease_until = NULL[\s\S]*auth_lease_owner = NULL/i.test(c.sql)));
     } finally { await app.close(); }
 
     const settingsHtml = getSettingsPageHtml();
@@ -238,6 +249,11 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
     assert.equal(vm.workspaceDeleteTooltip(vm.workspaces[1]), 'Switch to another workspace before deleting the active workspace');
     assert.ok(vm.formatWorkspaceCreatedAt('2026-01-01T00:00:00.000Z').startsWith('Created '));
     assert.match(settingsHtml, /Requires EITHER Min Saves OR Min Re-pins[\s\S]*Requires BOTH Min Saves AND Min Re-pins/);
+    rig.storage.setItem('pae_default_capsule_mode', 'raw_capsule');
+    vm.setDefaultCapsuleMode('smart_compound');
+    assert.equal(rig.storage.getItem('pae_default_capsule_mode'), 'raw_capsule');
+    vm.clearWorkspaceClientCaches();
+    assert.equal(rig.storage.getItem('pae_default_capsule_mode'), null);
   });
 });
 
@@ -384,7 +400,8 @@ describe('107E. Watchlist Dead Velocity Nulling, Removed · 404 Badges, Copy & 3
       [vm.watchlistCreatorMeta({ entity_key: 'pers_flag', competitor_id: 9, creator_is_personal: true, has_creator_studio: true }).isExternal, vm.watchlistCreatorMeta({ entity_key: 'no_studio', competitor_id: 9, has_creator_studio: false }).isExternal],
       [true, true]
     );
-    assert.equal(vm.watchlistCreatorMeta({ entity_key: 'studio_pro', competitor_id: 9, creator_profile_status: 'active' }).href, '/creators/@studio_pro');
+    assert.equal(vm.watchlistCreatorMeta({ entity_key: 'studio_pro', competitor_id: 9, creator_profile_status: 'active', has_creator_studio: true }).href, '/creators/@studio_pro');
+    assert.equal(vm.watchlistCreatorMeta({ entity_key: 'no_studio_flag', competitor_id: 9, creator_profile_status: 'active' }).href, 'https://www.pinterest.com/no_studio_flag/');
     assert.equal(vm.watchlistCreatorMeta({ entity_key: 'explicit_studio', has_creator_studio: true }).href, '/creators/@explicit_studio');
     assert.deepEqual([vm.isOrganicDomain('Uploaded by user'), vm.isOrganicDomain('alpha-bakes.com'), vm.formatPinCreationMethod('tailwind')], [true, false, 'Tailwind']);
     const pinTarget = { id: 2, entity_type: 'pin', entity_key: '111111111111', campaigns: [] };
@@ -407,7 +424,7 @@ describe('107F. Mutation Route Process-Local & Workspace Cache Invalidations (Se
       if (/INSERT INTO workspaces\b/i.test(q)) return [{ id: 3, name: 'WS3 Cache Test', slug: 'ws3-cache', icon: 'rocket', is_default: false }];
       if (/UPDATE workspaces\b/i.test(q)) return [{ id: 1, name: 'Default Renamed', slug: 'default', icon: 'briefcase', is_default: true }];
       if (/FROM keyword_folders\b/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Camp 7', serp_crawl_enabled: true, newborn_crawl_enabled: true, metadata: {} }];
-      if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 1, execution_mode: 'fleet', watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 10, pin_graph_rules: {}, newborn_settings: {}, extraction_targets: {} }];
+      if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 1, execution_mode: 'fleet', watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 10, pin_graph_rules: {}, extraction_targets: {} }];
       if (/FROM workspace_watchlist\b/i.test(q)) return [{ entity_key: '900000000001' }];
       if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM tracked_keywords\b/i.test(q)) return [{ id: 400, keyword: 'oak bench', canonical_keyword: 'oak-bench' }];

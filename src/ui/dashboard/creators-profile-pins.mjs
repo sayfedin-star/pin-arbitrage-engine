@@ -6,6 +6,14 @@
 import { renderStudioTh, renderPaginationBar } from '../shared/ssr-primitives.mjs';
 import { renderIcon } from '../shared/pae-icon.mjs';
 
+function pinSerpBadgeExpr(v) {
+  const actAuth = `(!${v}.is_displaced && !${v}.is_vault_serp && (${v}.rank_position ?? ${v}.active_serp_rank) != null)`;
+  const actGuest = `(!${v}.is_displaced && !${v}.is_vault_serp && ${v}.guest_rank_position != null)`;
+  const authVal = `(${v}.rank_position ?? ${v}.active_serp_rank)`;
+  const vault = `(${v}.last_known_rank != null && ${v}.last_known_guest_rank != null ? ('Was Auth #' + ${v}.last_known_rank + ' · Guest #' + ${v}.last_known_guest_rank) : (${v}.last_known_rank != null ? ('Was Auth #' + ${v}.last_known_rank) : (${v}.last_known_guest_rank != null ? ('Was Guest #' + ${v}.last_known_guest_rank) : (${v}.displaced_origin === 'dual' ? 'Vault · Dual' : (${v}.displaced_origin === 'auth_only' ? 'Vault · Auth' : (${v}.displaced_origin === 'guest_only' ? 'Vault · Guest' : ((${v}.is_displaced || ${v}.is_vault_serp) ? 'Vault' : '')))))))`;
+  return `(${actAuth} && ${actGuest} ? ('Auth #' + ${authVal} + ' · Guest #' + ${v}.guest_rank_position) : (${actAuth} ? ('Auth #' + ${authVal}) : (${actGuest} ? ('Guest #' + ${v}.guest_rank_position) : ${vault})))`;
+}
+
 function renderNumericFilterInput({ label, model, ariaLabel, inputHandler, step = '' }) {
   const stepAttr = step ? ` step="${step}"` : '';
   return `<div class="pae-panel inline-flex items-center gap-1.5 px-2.5 py-1">
@@ -325,11 +333,11 @@ export function renderCreatorsProfilePins() {
                             <template x-if="p.destination_url">
                               <a :href="safeUrl(p.destination_url)" target="_blank" rel="noopener noreferrer" class="text-slate-600 dark:text-slate-300 hover:underline truncate max-w-[180px]" x-text="p.clean_domain || p.link_domain || p.domain || 'Link'"></a>
                             </template>
-                            <template x-if="(p.active_serp_rank != null || p.rank_position != null) && p.active_keyword">
-                              <a :href="getKeywordHref({ keyword: p.active_keyword, keyword_slug: p.active_keyword_slug })" class="pae-badge rounded px-1.5 hover:underline truncate max-w-[180px]" x-text="'#' + (p.active_serp_rank ?? p.rank_position) + ' · ' + decodeText(p.active_keyword)"></a>
+                            <template x-if="${pinSerpBadgeExpr('p')} && p.active_keyword">
+                              <a :href="getKeywordHref({ keyword: p.active_keyword, keyword_slug: p.active_keyword_slug })" class="pae-badge rounded px-1.5 hover:underline truncate max-w-[220px]" x-text="${pinSerpBadgeExpr('p')} + ' · ' + decodeText(p.active_keyword)"></a>
                             </template>
-                            <template x-if="(p.active_serp_rank != null || p.rank_position != null) && !p.active_keyword">
-                              <span class="pae-badge rounded px-1.5" x-text="'#' + (p.active_serp_rank ?? p.rank_position)"></span>
+                            <template x-if="${pinSerpBadgeExpr('p')} && !p.active_keyword">
+                              <span class="pae-badge rounded px-1.5" x-text="${pinSerpBadgeExpr('p')}"></span>
                             </template>
                           </div>
                         </td>

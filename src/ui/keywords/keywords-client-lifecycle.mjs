@@ -50,13 +50,14 @@ export function getKeywordsClientLifecycleMembers() {
             this.intakeForm.serp_top_n = this.appSettings.default_serp_top_n;
             this.intakeForm.enable_related_pins = Boolean(this.appSettings.pin_graph_rules?.auto_trigger_enabled === true);
             if (s.default_country) this.intakeForm.country = String(s.default_country).toUpperCase();
+            if (s.default_capsule_mode === 'raw_capsule' || s.default_capsule_mode === 'smart_compound') this.intakeForm.capsule_mode = s.default_capsule_mode;
             if (s.extraction_targets && typeof s.extraction_targets === 'object') {
               const et = s.extraction_targets;
               this.intakeForm.surfaces = {
                 search: et.search?.enabled !== false,
                 idea_page: et.idea_page?.enabled !== false,
                 boards: et.boards?.enabled !== false,
-                related_pins: Boolean(et.related_pins?.enabled ?? et.related?.enabled),
+                related_pins: Boolean(this.appSettings.pin_graph_rules?.auto_trigger_enabled),
                 home_feed: Boolean(et.home_feed?.enabled)
               };
             }
@@ -101,10 +102,6 @@ export function getKeywordsClientLifecycleMembers() {
                 }
                 this.serpVisibleColumns = nextSerpCols;
               }
-            }
-            const savedCapsule = localStorage.getItem('pae_default_capsule_mode');
-            if (savedCapsule === 'raw_capsule' || savedCapsule === 'smart_compound') {
-              this.intakeForm.capsule_mode = savedCapsule;
             }
           } catch (_) {}
 

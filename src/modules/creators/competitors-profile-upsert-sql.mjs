@@ -67,6 +67,7 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
   boundReach,
   boundViews,
   hasSyncedTelemetry,
+  lastPinAt = null,
   insertMetaPayload,
   metaPatch,
   forceTrackRefresh
@@ -81,10 +82,10 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
     WITH upserted AS (
       INSERT INTO competitor_profiles (
         username, display_name,
-        monthly_reach, profile_views, last_synced_at, metadata, profile_status, deleted_at, updated_at
+        monthly_reach, profile_views, last_synced_at, last_pin_at, metadata, profile_status, deleted_at, updated_at
       ) VALUES (
         ${cleanUsername}, ${insertDisplayName},
-        ${boundReach}, ${boundViews}, CASE WHEN ${hasSyncedTelemetry} THEN NOW() ELSE NULL END,
+        ${boundReach}, ${boundViews}, CASE WHEN ${hasSyncedTelemetry} THEN NOW() ELSE NULL END, ${lastPinAt}::timestamptz,
         ${jsonbParam(sql, insertMetaPayload)}, 'active', NULL, NOW()
       )
       ON CONFLICT (username) DO UPDATE SET
@@ -95,14 +96,15 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
         delta_views_24h = ${deltaViews24hExpr()},
         profile_status = CASE
           WHEN ${hasSyncedTelemetry} AND competitor_profiles.profile_status = 'removed_404' THEN 'active'
-          WHEN competitor_profiles.profile_status = 'personal' THEN 'active'
+          WHEN competitor_profiles.profile_status = 'personal' AND ${hasSyncedTelemetry} THEN 'active'
           ELSE COALESCE(NULLIF(competitor_profiles.profile_status, ''), 'active')
         END,
         deleted_at = CASE
-          WHEN ${hasSyncedTelemetry} AND competitor_profiles.profile_status = 'removed_404' THEN NULL
+          WHEN ${hasSyncedTelemetry} AND competitor_profiles.profile_status IN ('removed_404', 'personal') THEN NULL
           ELSE competitor_profiles.deleted_at
         END,
         last_synced_at = COALESCE(EXCLUDED.last_synced_at, competitor_profiles.last_synced_at),
+        last_pin_at = GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at),
         metadata = ${metaExpr()},
         updated_at = NOW()
       WHERE ${forceTrackRefresh} = TRUE
@@ -111,7 +113,9 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
         OR (${deltaReach24hExpr()}) IS DISTINCT FROM competitor_profiles.delta_reach_24h
         OR (${viewsExpr()}) IS DISTINCT FROM competitor_profiles.profile_views
         OR (${deltaViews24hExpr()}) IS DISTINCT FROM competitor_profiles.delta_views_24h
+        OR GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at) IS DISTINCT FROM competitor_profiles.last_pin_at
         OR (${metaExpr()}) IS DISTINCT FROM competitor_profiles.metadata
+        OR (${hasSyncedTelemetry} = TRUE AND competitor_profiles.profile_status IN ('removed_404', 'personal'))
         OR (
           ${hasSyncedTelemetry} = TRUE
           AND (
@@ -151,6 +155,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
   boardsDelta7d,
   followers,
   following,
+  lastPinAt = null,
   metaUpdate,
   forceRefresh
 }) {
@@ -170,7 +175,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         profile_views, delta_views_24h, views_delta_7d,
         total_pins, delta_pins_24h, pins_delta_7d,
         total_boards, delta_boards_24h, boards_delta_7d,
-        follower_count, following_count,
+        follower_count, following_count, last_pin_at,
         metadata, profile_status, deleted_at, last_synced_at, created_at, updated_at
       ) VALUES (
         ${cleanUsername}, ${displayName}, ${avatarUrl}, ${decodedBio}, ${decodedWebsite},
@@ -178,7 +183,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         ${profileViews}, ${deltaViews24h}, ${viewsDelta7d},
         ${totalPins}, ${deltaPins24h}, ${pinsDelta7d},
         ${totalBoards}, ${deltaBoards24h}, ${boardsDelta7d},
-        ${followers}, ${following},
+        ${followers}, ${following}, ${lastPinAt}::timestamptz,
         ${jsonbParam(sql, metaUpdate)}, 'active', NULL, NOW(), NOW(), NOW()
       )
       ON CONFLICT (username) DO UPDATE SET
@@ -200,6 +205,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         boards_delta_7d = EXCLUDED.boards_delta_7d,
         follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END,
         following_count = CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END,
+        last_pin_at = GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at),
         profile_status = 'active',
         deleted_at = NULL,
         metadata = ${metaExpr()},
@@ -226,13 +232,15 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         OR EXCLUDED.boards_delta_7d IS DISTINCT FROM competitor_profiles.boards_delta_7d
         OR (CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END) IS DISTINCT FROM competitor_profiles.follower_count
         OR (CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END) IS DISTINCT FROM competitor_profiles.following_count
+        OR GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at) IS DISTINCT FROM competitor_profiles.last_pin_at
         OR competitor_profiles.profile_status IS DISTINCT FROM 'active'
+        OR competitor_profiles.deleted_at IS NOT NULL
         OR (${metaExpr()}) IS DISTINCT FROM competitor_profiles.metadata
       RETURNING
         id, username, display_name, avatar_url, bio, website_url,
         monthly_reach, reach_delta_7d, delta_reach_24h,
         profile_views, views_delta_7d, delta_views_24h,
-        follower_count, following_count,
+        follower_count, following_count, last_pin_at,
         total_pins, pins_delta_7d, delta_pins_24h,
         total_boards, boards_delta_7d, delta_boards_24h,
         profile_status, deleted_at,
@@ -245,7 +253,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
       cp.id, cp.username, cp.display_name, cp.avatar_url, cp.bio, cp.website_url,
       cp.monthly_reach, cp.reach_delta_7d, cp.delta_reach_24h,
       cp.profile_views, cp.views_delta_7d, cp.delta_views_24h,
-      cp.follower_count, cp.following_count,
+      cp.follower_count, cp.following_count, cp.last_pin_at,
       cp.total_pins, cp.pins_delta_7d, cp.delta_pins_24h,
       cp.total_boards, cp.boards_delta_7d, cp.delta_boards_24h,
       cp.profile_status, cp.deleted_at,

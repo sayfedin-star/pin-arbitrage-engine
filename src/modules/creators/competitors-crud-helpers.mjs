@@ -2,7 +2,8 @@
  * src/modules/creators/competitors-crud-helpers.mjs
  *
  * Extracted domain-enrichment & wire-formatting helpers for `competitors-crud.mjs`
- * (`< 120 LOC`, 0 SCCs). Uses `profile_status` exclusively.
+ * (`< 120 LOC`, 0 SCCs). Uses `profile_status` / `deleted_at` / `last_pin_at` columns exclusively
+ * (Wire Diet 3a: raw `cp.metadata` is stripped from list rows; detail views keep `profile.metadata`).
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
@@ -14,6 +15,12 @@ import { sanitizeCreatorProfileWire } from './competitors-seeds-and-admin.mjs';
 
 function suppressCreatorCeilingDelta(metricVal, deltaVal) {
   return sanitizeStoredCeilingDelta(metricVal, deltaVal);
+}
+
+function toIsoOrNull(raw) {
+  if (raw == null || raw === '' || typeof raw === 'boolean') return null;
+  const d = raw instanceof Date ? raw : new Date(raw);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
 }
 
 export async function enrichAndFormatCompetitorRows(sql, rows, wid) {
@@ -42,7 +49,7 @@ export async function enrichAndFormatCompetitorRows(sql, rows, wid) {
       metadataClaimedDomains: Array.isArray(meta.claimed_domains) ? meta.claimed_domains : []
     });
     const normDom = vd.primaryVerifiedDomain || vd.bioDomain || normalizeExternalDomain(clean.website_url || '') || null;
-    return { p, clean, meta, vd, normDom };
+    return { p, clean, vd, normDom };
   });
 
   const candidateDomains = wid !== null
@@ -52,12 +59,12 @@ export async function enrichAndFormatCompetitorRows(sql, rows, wid) {
     ? await queryDomainsWithDossierSet(sql, wid, candidateDomains)
     : new Set();
 
-  return cleanedRows.map(({ p, clean, meta, vd, normDom }) => {
+  return cleanedRows.map(({ p, clean, vd, normDom }) => {
     const mReach = Number(p.monthly_reach || 0);
     const pViews = Number(p.profile_views || 0);
     const isWatchlisted = Boolean(p.is_watchlisted);
     const profStatus = String(p.profile_status || '').trim().toLowerCase();
-    const isRemoved404 = profStatus === 'removed_404';
+    const isRemoved404 = profStatus === 'removed_404' || p.deleted_at != null;
     const rawCamps = Array.isArray(p.campaigns) ? p.campaigns : [];
     const campaigns = rawCamps
       .filter((c) => c && Number.isInteger(Number(c.folder_id)) && Number(c.folder_id) > 0)
@@ -68,8 +75,9 @@ export async function enrichAndFormatCompetitorRows(sql, rows, wid) {
         source: c.source || 'manual'
       }));
 
-    return {
+    const row = {
       ...clean,
+      competitor_id: Number(p.id),
       handle: `@${p.username}`,
       campaigns,
       verified_domain: vd.verifiedDomains.length > 0,
@@ -83,7 +91,9 @@ export async function enrichAndFormatCompetitorRows(sql, rows, wid) {
       profile_status: isRemoved404 ? 'removed_404' : (profStatus === 'personal' ? 'personal' : 'active'),
       is_personal_account: profStatus === 'personal',
       is_removed_404: isRemoved404,
-      removed_at: p.deleted_at || ((typeof meta.removed_at === 'string' && meta.removed_at.trim()) ? meta.removed_at.trim() : null),
+      has_creator_studio: Boolean(!isRemoved404 && profStatus !== 'personal'),
+      removed_at: toIsoOrNull(p.deleted_at),
+      last_pin_at: toIsoOrNull(p.last_pin_at),
       at_reach_cap: isPinterestClampSentinel(mReach),
       at_views_cap: isPinterestClampSentinel(pViews),
       has_full_sweep: Boolean(p.has_full_sweep ?? (p.tracking_mode === 'full_sweep')),
@@ -106,5 +116,7 @@ export async function enrichAndFormatCompetitorRows(sql, rows, wid) {
       boards_delta_7d: Number(p.boards_delta_7d || 0),
       follower_count: Number(p.follower_count || 0)
     };
+    delete row.metadata;
+    return row;
   });
 }

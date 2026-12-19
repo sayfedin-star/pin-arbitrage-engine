@@ -78,6 +78,8 @@ async function markNewbornRunFailed(sql, runRowId, safeErrMsg, { activeOnly = fa
   }
 }
 
+const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowball', 'auto_cycle', 'scheduled_rehunt']);
+
 /**
  * Validates input, deduplicates in-flight hunts on `(run_type, normalized_seeds, folder_id)`,
  * creates a `newborn_runs` row, enqueues background execution on `newbornBackgroundQueue`,
@@ -91,7 +93,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
   }
 
   const {
-    runType = 'discovery', seedQueries = [], seedPinIds = [], seedBoards = [],
+    runType: rawRunType = 'discovery', seedQueries = [], seedPinIds = [], seedBoards = [],
     folderId = null, workspaceId = 1, clusterId = null, sourceKeywordId = null, rootSeedQuery = null,
     settingsOverrides = null, enableRelatedPins = null, workerIndex = 0, workerTotal = 1,
     autoPromote = null, force = false, forceDiscovery = false, forceWatchlist = false,
@@ -99,6 +101,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
     wsSettings: preloadedWsSettings = null, resolvedCookie = null, preloadedRow = undefined, verifiedFolder = null
   } = options;
 
+  const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : 'discovery';
   const cleanSeeds = Array.from(new Set(
     (Array.isArray(seedQueries) ? seedQueries : [seedQueries])
       .map((q) => String(q || '').trim().toLowerCase())

@@ -6,6 +6,7 @@
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
@@ -18,11 +19,23 @@ import {
 } from './dossier-blueprint-matrices.mjs';
 import { normalizeRollupVelocity } from './domain-velocity-sentinel.mjs';
 
+function posRank(val) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+}
+
 function bestPositiveRank(authRank, guestRank) {
-  const a = authRank != null && Number(authRank) > 0 ? Number(authRank) : null;
-  const g = guestRank != null && Number(guestRank) > 0 ? Number(guestRank) : null;
+  const a = posRank(authRank);
+  const g = posRank(guestRank);
   if (a !== null && g !== null) return Math.min(a, g);
   return a ?? g;
+}
+
+function mergeDisplacedOrigin(prev, next) {
+  if (!next) return prev || null;
+  if (!prev || prev === next) return next;
+  return 'dual';
 }
 
 function toNullableFiniteNum(v) {
@@ -118,6 +131,8 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         first_seen_at: row.first_seen_at || null,
         best_rank: null,
         best_vault_rank: null,
+        best_vault_guest_rank: null,
+        displaced_origin: null,
         is_displaced: false,
         is_vulnerable: false,
         vulnerability_score: 0,
@@ -186,14 +201,18 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
 
     if ((sourcePillar === 'serp' || sourcePillar === 'displaced') && row.keyword_id) {
       const pEntry = pinsMap.get(pid);
-      const rawAuthRank = row.rank_position != null && Number(row.rank_position) > 0 ? Number(row.rank_position) : null;
-      const rawGuestRank = row.guest_rank_position != null && Number(row.guest_rank_position) > 0 ? Number(row.guest_rank_position) : null;
+      const rawAuthRank = posRank(row.rank_position);
+      const rawGuestRank = posRank(row.guest_rank_position);
       const activeRank = bestPositiveRank(rawAuthRank, rawGuestRank);
       const effectiveDisplaced = Boolean(row.is_displaced) && activeRank === null;
       const authRank = effectiveDisplaced ? null : rawAuthRank;
       const guestRank = effectiveDisplaced ? null : rawGuestRank;
       const prevRank = bestPositiveRank(row.prev_rank_position, row.prev_guest_rank_position);
-      const lastKnown = bestPositiveRank(row.last_known_rank, row.last_known_guest_rank);
+      const lastKnownAuth = posRank(row.last_known_rank);
+      const lastKnownGuest = posRank(row.last_known_guest_rank);
+      const displacedOrigin = effectiveDisplaced
+        ? deriveDisplacedOrigin({ ...row, rank_position: null, guest_rank_position: null, last_known_rank: lastKnownAuth, last_known_guest_rank: lastKnownGuest, is_displaced: true })
+        : null;
       const rankDelta = (prevRank != null && activeRank != null) ? (prevRank - activeRank) : null;
       const decodedKwName = row.keyword_name ? decodeHtmlEntities(row.keyword_name) : `Keyword #${row.keyword_id}`;
       const kwSlug = toCanonicalKeywordSlug(row.keyword_slug || decodedKwName);
@@ -202,7 +221,9 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         if (pEntry.best_rank === null || activeRank < pEntry.best_rank) pEntry.best_rank = activeRank;
         pEntry.is_displaced = false;
       }
-      if (lastKnown !== null && (pEntry.best_vault_rank === null || lastKnown < pEntry.best_vault_rank)) pEntry.best_vault_rank = lastKnown;
+      if (lastKnownAuth !== null && (pEntry.best_vault_rank === null || lastKnownAuth < pEntry.best_vault_rank)) pEntry.best_vault_rank = lastKnownAuth;
+      if (lastKnownGuest !== null && (pEntry.best_vault_guest_rank === null || lastKnownGuest < pEntry.best_vault_guest_rank)) pEntry.best_vault_guest_rank = lastKnownGuest;
+      if (displacedOrigin) pEntry.displaced_origin = mergeDisplacedOrigin(pEntry.displaced_origin, displacedOrigin);
       if (effectiveDisplaced && pEntry.best_rank === null) pEntry.is_displaced = true;
       if (row.first_seen_at && (!pEntry.first_seen_at || new Date(row.first_seen_at).getTime() < new Date(pEntry.first_seen_at).getTime())) {
         pEntry.first_seen_at = row.first_seen_at;
@@ -232,7 +253,9 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         serp_presence: row.serp_presence || null,
         prev_rank_position: prevRank,
         rank_delta: rankDelta,
-        last_known_rank: lastKnown,
+        last_known_rank: lastKnownAuth,
+        last_known_guest_rank: lastKnownGuest,
+        displaced_origin: displacedOrigin,
         is_displaced: effectiveDisplaced,
         first_seen_at: row.first_seen_at || null,
         displaced_date: effectiveDisplaced ? (row.displaced_date || null) : null,
@@ -249,8 +272,10 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
           displaced_slots: 0,
           best_rank: null,
           best_vault_rank: null,
+          best_vault_guest_rank: null,
           ranks: [],
           vault_ranks: [],
+          vault_guest_ranks: [],
           total_saves: 0,
           active_total_saves: 0,
           daily_velocity: 0,
@@ -282,7 +307,10 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         rank_position: activeRank,
         guest_rank_position: guestRank,
         is_displaced: effectiveDisplaced,
-        serp_presence: row.serp_presence || null
+        serp_presence: row.serp_presence || null,
+        last_known_rank: lastKnownAuth,
+        last_known_guest_rank: lastKnownGuest,
+        displaced_origin: displacedOrigin
       });
       if (pEntry.is_vulnerable) kwEntry.is_decaying_monopoly = true;
 
@@ -292,9 +320,13 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         if (kwEntry.best_rank === null || activeRank < kwEntry.best_rank) kwEntry.best_rank = activeRank;
       } else {
         kwEntry.displaced_slots++;
-        if (lastKnown !== null) {
-          kwEntry.vault_ranks.push(lastKnown);
-          if (kwEntry.best_vault_rank === null || lastKnown < kwEntry.best_vault_rank) kwEntry.best_vault_rank = lastKnown;
+        if (lastKnownAuth !== null) {
+          kwEntry.vault_ranks.push(lastKnownAuth);
+          if (kwEntry.best_vault_rank === null || lastKnownAuth < kwEntry.best_vault_rank) kwEntry.best_vault_rank = lastKnownAuth;
+        }
+        if (lastKnownGuest !== null) {
+          kwEntry.vault_guest_ranks.push(lastKnownGuest);
+          if (kwEntry.best_vault_guest_rank === null || lastKnownGuest < kwEntry.best_vault_guest_rank) kwEntry.best_vault_guest_rank = lastKnownGuest;
         }
       }
     }

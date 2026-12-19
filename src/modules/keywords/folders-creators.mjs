@@ -127,7 +127,7 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null, ve
     SELECT
       fci.id AS folder_item_id, fci.folder_id, fci.competitor_id, fci.added_at,
       cp.username, cp.display_name, cp.avatar_url, cp.website_url, cp.monthly_reach, cp.profile_views,
-      cp.total_pins, cp.total_boards, cp.follower_count, cp.profile_status, cp.deleted_at, cp.last_synced_at,
+      cp.total_pins, cp.total_boards, cp.follower_count, cp.profile_status, cp.deleted_at, cp.last_synced_at, cp.last_pin_at,
       ${attributionSql} AS creator_attribution
     FROM folder_competitor_items fci
     JOIN competitor_profiles cp ON cp.id = fci.competitor_id
@@ -159,8 +159,9 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null, ve
       total_boards: isHydrated && r.total_boards != null ? Number(r.total_boards) : null,
       profile_status: profStatus,
       is_personal_account: profStatus === 'personal',
-      is_removed_404: profStatus === 'removed_404',
+      is_removed_404: profStatus === 'removed_404' || r.deleted_at != null,
       removed_at: r.deleted_at || null,
+      last_pin_at: r.last_pin_at ? new Date(r.last_pin_at).toISOString() : null,
       website_url: safeWebsite,
       has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
       avatar_url: sanitizeHttpUrl(r.avatar_url) || null,

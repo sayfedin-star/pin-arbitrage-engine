@@ -16,6 +16,7 @@ import { buildNormalizedCatalogPins } from './folders-crossover-pins.mjs';
 import {
   fetchDomainAndCreatorEnrichment,
   applyDomainEnrichmentToPins,
+  applyCreatorAttributionToPins,
   buildCreatorMonopolyAndAudienceGains
 } from './folders-crossover-enrichment.mjs';
 
@@ -108,13 +109,15 @@ export async function buildFolderCrossoverMatrix({
   }
 
   const domainNames = Array.from(commercialDomainsSet).filter(Boolean);
+  const creatorHandles = Array.from(creatorMap.keys()).map((u) => u.replace(/^@+/, '').trim()).filter(Boolean);
   const effectiveFolderId = Number.isInteger(Number(folder?.id)) && Number(folder.id) > 0 ? Number(folder.id) : null;
 
-  const { domainRows, creatorRows, degraded: enrichmentDegraded } = await fetchDomainAndCreatorEnrichment(sql, {
-    domainNames, effectiveFolderId, effectiveWorkspaceId
+  const { domainRows, creatorRows, creatorAttributionRows, degraded: enrichmentDegraded } = await fetchDomainAndCreatorEnrichment(sql, {
+    domainNames, creatorHandles, effectiveFolderId, effectiveWorkspaceId
   });
   const degraded = Boolean(repinWindowDegraded || enrichmentDegraded);
   const { breakoutBabyDomainsCount } = applyDomainEnrichmentToPins(allPins, domainRows);
+  applyCreatorAttributionToPins(allPins, creatorAttributionRows);
   const {
     creatorMonopoly,
     clusterReach24h,

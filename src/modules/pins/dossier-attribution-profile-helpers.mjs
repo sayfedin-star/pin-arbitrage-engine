@@ -84,7 +84,7 @@ function buildCreatorEntityFlags({
   is_verified_merchant = false,
   is_tracked_in_workspace = false,
   is_tracked = false,
-  has_creator_studio = false,
+  has_creator_studio,
   is_campaign_tracked = false,
   is_watchlisted = false,
   is_personal_account = false,
@@ -93,12 +93,15 @@ function buildCreatorEntityFlags({
   removed_at = null
 }) {
   const isPersonal = Boolean(is_personal_account || String(profile_status || '').toLowerCase() === 'personal');
-  const isTracked = Boolean(!isPersonal && (has_creator_studio || is_tracked_in_workspace || is_tracked || is_campaign_tracked || is_watchlisted));
+  const isTracked = Boolean(!isPersonal && (has_creator_studio === true || is_tracked_in_workspace || is_tracked || is_campaign_tracked || is_watchlisted));
   const isRemoved = Boolean(!isPersonal && (is_removed_404 || String(profile_status || '').toLowerCase() === 'removed_404'));
   const resolvedProfileStatus = isPersonal ? 'personal' : (isRemoved ? 'removed_404' : 'active');
+  const hasStudio = (isPersonal || isRemoved)
+    ? false
+    : (typeof has_creator_studio === 'boolean' ? has_creator_studio : isTracked);
   return {
     is_verified_merchant: Boolean(!isPersonal && is_verified_merchant),
-    has_creator_studio: Boolean(!isPersonal && (has_creator_studio || isTracked)),
+    has_creator_studio: hasStudio,
     is_campaign_tracked: Boolean(!isPersonal && is_campaign_tracked),
     is_watchlisted: Boolean(!isPersonal && is_watchlisted),
     account_kind: isPersonal ? 'personal' : 'business',

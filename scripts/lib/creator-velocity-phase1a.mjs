@@ -27,8 +27,13 @@ import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { runSettledFatalSafe } from './fleet-runner.mjs';
 import {
   buildCreatorProfileMetricRecord,
-  loadCreatorHistoryBaselinesBatch
+  loadCreatorHistoryBaselinesBatch,
+  markExistingCreatorsPersonalChurn
 } from './creator-profile-metrics-queries.mjs';
+import {
+  classifyFetchedCreatorProfile,
+  upsertCreatorNonBusinessCacheBatch
+} from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
 import { flushCreatorProfilesChunk } from './creator-velocity-context.mjs';
 import { syncPhase1ABoardsMetadataPass } from './creator-velocity-board-gate.mjs';
 
@@ -140,6 +145,8 @@ export async function runPhase1ABatchPulse(
   const deadIds = new Set();
   const tombstone404Entries = [];
   const tombstonedIds = new Set();
+  const personalIds = new Set();
+  const personalCacheEntries = [];
 
   const flushPulseBatch = async (chunk) => {
     if (!chunk || chunk.length === 0) return;
@@ -174,9 +181,9 @@ export async function runPhase1ABatchPulse(
               || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)
           WHERE (${snapReachExpr()}) IS DISTINCT FROM competitor_history_snapshots.monthly_reach
             OR (${snapViewsExpr()}) IS DISTINCT FROM competitor_history_snapshots.profile_views
-            OR competitor_history_snapshots.follower_count IS DISTINCT FROM EXCLUDED.follower_count
-            OR competitor_history_snapshots.total_pins IS DISTINCT FROM EXCLUDED.total_pins
-            OR competitor_history_snapshots.total_boards IS DISTINCT FROM EXCLUDED.total_boards;
+            OR (CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END) IS DISTINCT FROM competitor_history_snapshots.follower_count
+            OR GREATEST(competitor_history_snapshots.total_pins, EXCLUDED.total_pins) IS DISTINCT FROM competitor_history_snapshots.total_pins
+            OR GREATEST(competitor_history_snapshots.total_boards, EXCLUDED.total_boards) IS DISTINCT FROM competitor_history_snapshots.total_boards;
         `;
         flushedCount += sortedChunk.length;
       } catch (flushErr) {
@@ -189,7 +196,7 @@ export async function runPhase1ABatchPulse(
   const pulseSem = new Semaphore(Math.max(1, Number(concurrency) || 6));
   await runSettledFatalSafe(accounts.map((acc) => pulseSem.run(async () => {
     if (signal?.aborted) return;
-    const cleanUser = String(acc?.username || '').replace(/^@+/, '').trim();
+    const cleanUser = normalizePinterestUsername(acc?.username);
     if (!cleanUser) return;
     try {
       const res = await fetchUserResourceFn(cleanUser, '');
@@ -199,6 +206,13 @@ export async function runPhase1ABatchPulse(
           tombstone404Entries.push({ id: Number(acc.id), username: cleanUser, httpStatus: rawStatus === 410 ? 410 : 404 });
           tombstonedIds.add(Number(acc.id));
         }
+        return;
+      }
+      // Pre-flush Personal Account gate (1:1 with creator-profile-metrics.mjs): personal churns, never flushes.
+      const classified = classifyFetchedCreatorProfile(res, cleanUser);
+      if (classified.classification === 'personal') {
+        personalIds.add(Number(acc.id));
+        personalCacheEntries.push(classified);
         return;
       }
       const hist = historyMap.get(Number(acc.id)) || {};
@@ -226,6 +240,17 @@ export async function runPhase1ABatchPulse(
   })));
 
   if (pulseBuffer.length > 0) await flushPulseBatch(pulseBuffer.splice(0, pulseBuffer.length));
+
+  let personalChurnedCount = 0;
+  if (personalIds.size > 0) {
+    try {
+      personalChurnedCount = (await markExistingCreatorsPersonalChurn(targetSql, [...personalIds])).churned_count;
+      await upsertCreatorNonBusinessCacheBatch(targetSql, personalCacheEntries);
+    } catch (churnErr) {
+      if (isFatalPgSqlError(churnErr)) throw churnErr;
+      console.warn('[!] [Phase 1A] Personal churn warning:', redactSecrets(churnErr?.message || String(churnErr)));
+    }
+  }
 
   let tombstonedCount = 0;
   if (tombstone404Entries.length > 0) {
@@ -260,6 +285,6 @@ export async function runPhase1ABatchPulse(
     skippedBoardsCount = boardsPass.skippedBoardsCount;
   }
 
-  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, boardsMeta=${boardsSyncedCount}, boardsSkipped=${skippedBoardsCount}, tombstoned404=${tombstonedCount}, pruned=${prunedCount}).`);
-  return { accountsProcessed, flushedCount, deadIds, tombstonedIds, tombstonedCount, prunedCount, boardsSyncedCount, skippedBoardsCount };
+  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, boardsMeta=${boardsSyncedCount}, boardsSkipped=${skippedBoardsCount}, tombstoned404=${tombstonedCount}, personalChurned=${personalChurnedCount}, pruned=${prunedCount}).`);
+  return { accountsProcessed, flushedCount, deadIds, tombstonedIds, tombstonedCount, personalIds, personalChurnedCount, prunedCount, boardsSyncedCount, skippedBoardsCount };
 }

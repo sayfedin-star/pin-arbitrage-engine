@@ -1,5 +1,5 @@
 /**
- * Creator Hub — View A: High-Density 7-Column `/creators` Radar (Slate Monochrome)
+ * Creator Hub — View A: High-Density 8-Column `/creators` Radar (Slate Monochrome)
  *
  * 3 calm monochrome filters ONLY: All Creators, 24h Surges, Watchlisted.
  * Default sort: 24h Audience Gain descending (+ Total Boards descending).
@@ -149,6 +149,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                   <option value="impressions_desc">Impressions ↓</option>
                   <option value="pins_desc">Total Pins ↓</option>
                   <option value="boards_desc">Total Boards ↓</option>
+                  <option value="last_pin_desc">Last Pin ↓</option>
                 </select>
                 <div class="relative w-full sm:w-56">
                   ${renderIcon('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2')}
@@ -185,6 +186,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                     ${renderStudioTh({ label: 'Impressions', align: 'right', className: 'py-3 px-3' })}
                     ${renderStudioTh({ label: 'Total Pins', align: 'right', className: 'py-3 px-3' })}
                     ${renderStudioTh({ label: 'Total Boards', align: 'right', className: 'py-3 px-3' })}
+                    ${renderStudioTh({ label: 'Last Pin', align: 'right', className: 'py-3 px-3' })}
                     ${renderStudioTh({ label: 'Domain', className: 'py-3 px-3' })}
                     ${renderStudioTh({ label: 'Actions', align: 'right', className: 'py-3 px-4' })}
                   </tr>
@@ -215,6 +217,15 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                         </template>
                       </td>
                       <td class="py-3 px-3 text-right font-semibold text-slate-800 dark:text-slate-200" x-text="formatNumber(c.total_boards)"></td>
+                      <td class="py-3 px-3 text-right whitespace-nowrap" :title="formatUtcDateTime(c.last_pin_at)">
+                        <template x-if="formatUtcDateTime(c.last_pin_at) !== '—'">
+                          <div>
+                            <div class="font-semibold text-slate-800 dark:text-slate-200" x-text="formatUtcDateTime(c.last_pin_at).slice(0, 10)"></div>
+                            <div class="mt-0.5 text-[11px] pae-muted" x-text="formatUtcDateTime(c.last_pin_at).slice(11)"></div>
+                          </div>
+                        </template>
+                        <template x-if="formatUtcDateTime(c.last_pin_at) === '—'"><span class="text-slate-400">—</span></template>
+                      </td>
 
                       <td class="py-3 px-3">
                         <template x-if="extractCreatorDomain(c) && c.has_domain_dossier === true">

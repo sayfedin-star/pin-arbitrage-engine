@@ -47,7 +47,7 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
         )
         SELECT
           ${workspaceId}, ${keywordId}, u.pin_id,
-          NULL, u.guest_rank_position, u.guest_rank_position, u.guest_rank_position,
+          NULL, u.guest_rank_position, NULL::int, u.guest_rank_position,
           u.guest_rank_position, NOW(),
           1, NOW(), NOW(),
           FALSE, NULL, NOW(), NOW()
@@ -110,7 +110,7 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
         )
         SELECT
           ${workspaceId}, ${keywordId}, u.image_signature,
-          u.guest_rank_position, u.guest_rank_position, u.guest_rank_position,
+          u.guest_rank_position, NULL::int, u.guest_rank_position,
           1, FALSE, NULL,
           u.title, u.domain, u.clean_domain, u.destination_url, u.image_url,
           u.creator_username, u.board_name, u.save_count, u.repin_count, COALESCE(NULLIF(u.dominant_color, ''), '#888888'),

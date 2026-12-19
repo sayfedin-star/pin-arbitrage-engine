@@ -44,16 +44,15 @@ export function getWatchlistClientNavJs() {
     watchlistCreatorMeta(item) {
       const handle = String(item?.entity_key || '').replace(/^@+/, '').trim();
       const isPersonal = item?.creator_is_personal === true || item?.creator_profile_status === 'personal';
-      const hasStudio = isPersonal
-        ? false
-        : (typeof item?.has_creator_studio === 'boolean'
-          ? item.has_creator_studio
-          : Boolean(item && item.competitor_id && item.creator_profile_status !== 'personal'));
+      const isRemoved404 = item?.creator_is_removed_404 === true || item?.creator_profile_status === 'removed_404' || item?.creator_deleted_at != null;
+      const hasStudio = Boolean(!isPersonal && !isRemoved404 && item?.has_creator_studio === true);
       const opts = {
         tracked: hasStudio,
         has_creator_studio: hasStudio,
         is_personal_account: isPersonal,
-        profile_status: item?.creator_profile_status || null
+        is_removed_404: isRemoved404,
+        profile_status: item?.creator_profile_status || null,
+        deleted_at: item?.creator_deleted_at ?? null
       };
       if (typeof window !== 'undefined' && typeof window.PAE?.nav?.creatorLinkMeta === 'function') {
         return window.PAE.nav.creatorLinkMeta(handle, opts);

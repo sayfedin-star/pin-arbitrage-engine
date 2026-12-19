@@ -13,7 +13,7 @@
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
 import { sqlLikeMatchesLinkless } from '../domains/rollup-workspace-scope.mjs';
-import { creatorIsPersonalSql } from '../workspaces/entity-status-sql.mjs';
+import { creatorIsPersonalSql, creatorNotRemoved404StatusSql } from '../workspaces/entity-status-sql.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
@@ -71,11 +71,8 @@ export async function queryAutocompleteCreators(sql, { wid, norm, lim }) {
         cp.username LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
         OR LOWER(COALESCE(cp.display_name, '')) LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
       )
-      AND (
-        cp.last_synced_at IS NULL
-        OR COALESCE(cp.profile_status, '') = 'removed_404'
-        OR NOT (${creatorIsPersonalSql(sql, { cpAlias: 'cp', handleExpr: 'cp.username' })})
-      )
+      AND ${creatorNotRemoved404StatusSql(sql, 'cp')}
+      AND NOT (${creatorIsPersonalSql(sql, { cpAlias: 'cp', handleExpr: 'cp.username' })})
       AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
     ORDER BY
       CASE

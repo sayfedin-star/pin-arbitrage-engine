@@ -16,6 +16,15 @@ import { performance } from 'node:perf_hooks';
 
 import { getGlobal24hPulseService } from '../src/modules/pulse/service.mjs';
 import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
+import { consolidateDomainPins } from '../src/modules/domains/dossier-blueprint-aggregators.mjs';
+import { buildMoneyUrlsAndFinalizePins, buildKeywordMonopolyMatrix } from '../src/modules/domains/dossier-blueprint-matrices.mjs';
+import { enforceDossierWireBudget } from '../src/modules/domains/dossier-blueprint-budget.mjs';
+import { getDomainsStudioHubArticlesHtml } from '../src/ui/domains/domains-studio-hub-articles.mjs';
+import { getDomainsStudioHubPinsKeywordsHtml } from '../src/ui/domains/domains-studio-hub-pins-keywords.mjs';
+import { SERP_SUMMARY_COLS_SQL, buildPageSerpLateralSql } from '../src/modules/creators/creator-pins-list-narrow-sql.mjs';
+import { getTopDestinationUrls, getTopDestinationUrlPins } from '../src/modules/creators/creator-top-urls.mjs';
+import { renderCreatorsProfilePins } from '../src/ui/dashboard/creators-profile-pins.mjs';
+import { renderCreatorsProfileUrls } from '../src/ui/dashboard/creators-profile-boards.mjs';
 import { PULSE_24H_200_SCHEMA } from '../src/routes/schemas/domains-pulse-schema.mjs';
 import { invalidateGlobalPulseCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
@@ -117,8 +126,8 @@ describe('71.1 — Strict 24h | 3d Windows, Schema Retirement & Pure 3-Lens Part
     assert.deepEqual([out.fresh_rocket_pins[0].is_fresh_30d, out.fresh_rocket_pins[0].rank_position, out.fresh_rocket_pins[0].guest_rank_position], [true, 2, 4]);
     assert.deepEqual(out.vault_surge_pins.map((p) => p.pin_id), ['710000000002']);
     assert.deepEqual(
-      [out.vault_surge_pins[0].window_saves_gain, out.vault_surge_pins[0].daily_save_velocity, out.vault_surge_pins[0].is_displaced, out.vault_surge_pins[0].rank_position, out.vault_surge_pins[0].guest_rank_position ?? null, out.vault_surge_pins[0].last_known_rank],
-      [250, 0, true, null, null, 6]
+      [out.vault_surge_pins[0].window_saves_gain, out.vault_surge_pins[0].daily_save_velocity, out.vault_surge_pins[0].is_displaced, out.vault_surge_pins[0].rank_position, out.vault_surge_pins[0].guest_rank_position ?? null, out.vault_surge_pins[0].last_known_rank, out.vault_surge_pins[0].last_known_guest_rank ?? null, out.vault_surge_pins[0].displaced_origin],
+      [250, 0, true, null, null, 6, null, 'auth_only']
     );
     assert.deepEqual([out.kpis.total_active_serp_pins, out.kpis.total_active_serp_slots, out.kpis.fresh_rocket_pins_30d_count, out.kpis.vault_surge_pins_count], [4200, 6100, 1, 1]);
   });
@@ -151,6 +160,11 @@ describe('71.2 — Uncapped Single-Pass SQL Isolation, Active Keyword Provenance
       assert.match(sqlText, /wk_off\.is_active\s*=\s*FALSE/i);
       assert.match(sqlText, /INTERVAL\s+'30 days'/i);
       assert.match(sqlText, /\(b\.has_displaced_serp AND NOT b\.has_active_serp\) AS is_vault_only/i);
+      assert.match(sqlText, /'last_known_rank',\s*NULLIF\(ksp\.last_known_rank,\s*0\)/i, `${win}: last_known_rank must be strictly Auth-only`);
+      assert.match(sqlText, /'last_known_guest_rank',\s*NULLIF\(ksp\.last_known_guest_rank,\s*0\)/i);
+      assert.match(sqlText, /'auth_last_seen_at',\s*ksp\.auth_last_seen_at/i);
+      assert.match(sqlText, /'guest_last_seen_at',\s*ksp\.guest_last_seen_at/i);
+      assert.equal(/LEAST\(NULLIF\(ksp\.last_known_rank,\s*0\),\s*NULLIF\(ksp\.last_known_guest_rank,\s*0\)\)/i.test(sqlText), false, `${win}: must never bleed Guest rank into Auth last_known_rank`);
       assert.equal(/ump\.daily_save_velocity\s*>\s*0|ump\.gains_5d\s*>\s*0/i.test(sqlText), false);
       if (win === '3d') {
         assert.equal(/\bpa_recent_pdm_3d\b|\bpa_3d_map\b/i.test(sqlText), false, '3d: eliminates pa_recent_pdm_3d and pa_3d_map');
@@ -328,7 +342,13 @@ describe('71.4 — Pure 3-Tab Radar UI, Auth/Guest Pills + Displaced Vault, @Cre
     assert.deepEqual([app.pinAuthRank(dualPin), app.pinGuestRank(dualPin), app.isPinDisplaced(dualPin)], [3, 7, false]);
     assert.deepEqual([app.pinAuthRank(guestOnlyPin), app.pinGuestRank(guestOnlyPin), app.isPinDisplaced(guestOnlyPin)], [null, 2, false]);
     assert.deepEqual([app.pinAuthRank(displacedPin), app.pinGuestRank(displacedPin), app.isPinDisplaced(displacedPin)], [null, null, true]);
-    assert.equal(app.pinLastKnownRankLabel(displacedPin), 'Was #9');
+    assert.equal(app.pinLastKnownRankLabel(displacedPin), 'Was Auth #9');
+    assert.equal(app.pinLastKnownRankLabel({ is_displaced: true, last_known_rank: null, last_known_guest_rank: 7, displaced_origin: 'guest_only' }), 'Was Guest #7');
+    assert.equal(app.pinLastKnownRankLabel({ is_displaced: true, last_known_rank: 4, last_known_guest_rank: 11, displaced_origin: 'dual' }), 'Was Auth #4 · Guest #11');
+    assert.equal(app.pinLastKnownRankLabel({ is_displaced: true, last_known_rank: null, last_known_guest_rank: null, displaced_origin: 'guest_only' }), 'Vault · Guest');
+    assert.equal(app.pinLastKnownRankLabel({ is_displaced: true, last_known_rank: null, last_known_guest_rank: null, displaced_origin: 'auth_only' }), 'Vault · Auth');
+    assert.equal(app.pinLastKnownRankLabel({ is_displaced: true, last_known_rank: null, last_known_guest_rank: null, displaced_origin: 'dual' }), 'Vault · Dual');
+    assert.equal(app.pinLastKnownRankLabel({ is_displaced: true, best_rank: 2 }), '', 'Must never fall back to ambiguous best_rank');
     assert.deepEqual([app.pinRankLabel, app.pinRankNum, app.pinVaultRankLabel, app.formatCreationMethodLabel], [undefined, undefined, undefined, undefined]);
     assert.equal(app.formatPinCreationMethod({ creation_method: 'tailwind' }), 'Tailwind');
     assert.equal(app.formatPinCreationMethod({ creation_method: 'pinterest_platform' }), 'Pinterest Platform');
@@ -360,5 +380,75 @@ describe('71.4 — Pure 3-Tab Radar UI, Auth/Guest Pills + Displaced Vault, @Cre
 
     await app.loadAll(true);
     assert.equal(fetchedUrls[fetchedUrls.length - 1], '/api/pulse/24h?refresh=true');
+  });
+});
+
+describe('71.5 — Sibling Surfaces Zero Auth/Guest Bleed (Pulse, Domain Dossier slot_refs & Creator Pins/Top-URLs)', () => {
+  it('enforces strict Auth-only last_known_rank, 8-key slot_refs, explicit origin badges, and < 65 KiB Domain Dossier budget', async () => {
+    // 1. Pulse Guest-only & Dual displaced pins never bleed guest rank into last_known_rank
+    const pulseSql = createMockSql((q) => {
+      if (/SET LOCAL jit/i.test(q)) return [];
+      if (/base_serp_and_tracked AS MATERIALIZED/i.test(q)) {
+        return [{
+          total_active_serp_pins: 2, total_active_serp_slots: 2, pins_gaining_in_window: 2,
+          total_window_saves_gain: 100, total_24h_saves_velocity: 100, vault_surge_pins_count: 2,
+          winning_pins: [
+            { pin_id: '710200000001', has_active_serp: false, has_displaced_serp: true, is_vault_only: true, is_hydrated: true, save_count: 300, daily_save_velocity: 60, ws_win_gain: 60, serp_keywords: [{ keyword_id: 1, keyword_text: 'guest kw', keyword_slug: 'guest-kw', last_known_rank: null, last_known_guest_rank: 8, guest_last_seen_at: '2026-12-01T00:00:00Z', is_displaced: true }] },
+            { pin_id: '710200000002', has_active_serp: false, has_displaced_serp: true, is_vault_only: true, is_hydrated: true, save_count: 200, daily_save_velocity: 40, ws_win_gain: 40, serp_keywords: [{ keyword_id: 2, keyword_text: 'dual kw', keyword_slug: 'dual-kw', last_known_rank: 3, last_known_guest_rank: 12, auth_last_seen_at: '2026-12-01T00:00:00Z', guest_last_seen_at: '2026-12-01T00:00:00Z', is_displaced: true }] }
+          ]
+        }];
+      }
+      return [];
+    });
+    await invalidateGlobalPulseCache(3);
+    const pulseOut = await getGlobal24hPulseService(pulseSql, {}, { workspaceId: 3, window: '24h', bypassCache: true });
+    const [pGuest, pDual] = pulseOut.vault_surge_pins;
+    assert.deepEqual([pGuest.last_known_rank, pGuest.last_known_guest_rank, pGuest.displaced_origin], [undefined, 8, 'guest_only']);
+    assert.deepEqual([pDual.last_known_rank, pDual.last_known_guest_rank, pDual.displaced_origin], [3, 12, 'dual']);
+
+    // 2. Domain Dossier: strict Auth last_known_rank, 8-key slot_refs, < 65 KiB budget, 0 bare V#/Vault # in UI
+    const cons = consolidateDomainPins({
+      serpPins: [
+        { pin_id: '801', keyword_id: 10, keyword_name: 'guest vault', is_displaced: true, last_known_rank: null, last_known_guest_rank: 7, guest_last_seen_at: '2026-12-01T00:00:00Z', saves: 200, destination_url: 'https://dom.example/a' },
+        { pin_id: '802', keyword_id: 10, keyword_name: 'guest vault', is_displaced: true, last_known_rank: 4, last_known_guest_rank: 9, saves: 150, destination_url: 'https://dom.example/a' },
+        { pin_id: '803', keyword_id: 11, keyword_name: 'active kw', is_displaced: false, rank_position: 2, saves: 100, destination_url: 'https://dom.example/b' }
+      ]
+    });
+    const { allPins, moneyUrls } = buildMoneyUrlsAndFinalizePins({ pinsMap: cons.pinsMap, accountsMap: cons.accountsMap, cleanDomain: 'dom.example', isOrganicVault: false });
+    const kwMatrix = buildKeywordMonopolyMatrix(cons.keywordMatrixMap, { pinsMap: cons.pinsMap });
+    const pin801 = allPins.find((p) => p.pin_id === '801');
+    assert.deepEqual([pin801.last_known_rank, pin801.last_known_guest_rank, pin801.displaced_origin, pin801.best_vault_rank, pin801.best_vault_guest_rank], [null, 7, 'guest_only', null, 7]);
+    assert.deepEqual([pin801.serp_appearances[0].last_known_rank, pin801.serp_appearances[0].last_known_guest_rank, pin801.serp_appearances[0].displaced_origin], [null, 7, 'guest_only']);
+    const activeKw = kwMatrix.find((k) => k.keyword_id === 11);
+    assert.deepEqual(activeKw.slot_refs[0], { pin_id: '803', rank_position: 2, guest_rank_position: null, is_displaced: false, serp_presence: null, last_known_rank: null, last_known_guest_rank: null, displaced_origin: null });
+    const vaultKw = kwMatrix.find((k) => k.keyword_id === 10);
+    assert.deepEqual(vaultKw.slot_refs.find((r) => r.pin_id === '801'), { pin_id: '801', rank_position: null, guest_rank_position: null, is_displaced: true, serp_presence: null, last_known_rank: null, last_known_guest_rank: 7, displaced_origin: 'guest_only' });
+    assert.deepEqual(vaultKw.slot_refs.find((r) => r.pin_id === '802'), { pin_id: '802', rank_position: null, guest_rank_position: null, is_displaced: true, serp_presence: null, last_known_rank: 4, last_known_guest_rank: 9, displaced_origin: 'dual' });
+    assert.deepEqual([vaultKw.vault_ranks, vaultKw.vault_guest_ranks], [[4], [7, 9]]);
+    const dossierPayload = enforceDossierWireBudget({ success: true, domain: 'dom.example', ranked_pins: allPins, money_urls: moneyUrls, keyword_monopoly: kwMatrix });
+    assert.ok(Buffer.byteLength(JSON.stringify(dossierPayload), 'utf8') < 65 * 1024);
+    const domHubHtml = getDomainsStudioHubArticlesHtml() + getDomainsStudioHubPinsKeywordsHtml();
+    assert.equal(domHubHtml.includes("'V#'") || domHubHtml.includes("'Vault #'"), false, 'Domain Hub must never render bare V# or Vault #');
+    assert.ok(domHubHtml.includes('Was Auth #') && domHubHtml.includes('Was Guest #') && domHubHtml.includes('Vault · Dual'));
+
+    // 3. Creator Pins narrow SQL + Top-URLs + Top-URL-Pins zero bleed + UI labels
+    assert.equal(/COALESCE\(ksp\.rank_position,\s*ksp\.guest_rank_position,\s*ksp\.last_known_rank/i.test(SERP_SUMMARY_COLS_SQL), false);
+    assert.match(SERP_SUMMARY_COLS_SQL, /NULLIF\(ksp\.last_known_rank,\s*0\)\s+AS\s+last_known_rank/i);
+    assert.match(SERP_SUMMARY_COLS_SQL, /NULLIF\(ksp\.last_known_guest_rank,\s*0\)\s+AS\s+last_known_guest_rank/i);
+    assert.match(SERP_SUMMARY_COLS_SQL, /AS\s+displaced_origin/i);
+    const latFrag = buildPageSerpLateralSql((s, ...v) => s.reduce((a, p, i) => a + p + (i < v.length ? String(v[i]) : ''), ''), 1);
+    assert.ok(latFrag.includes('ksp_sub.auth_last_seen_at') && latFrag.includes('ksp_sub.guest_last_seen_at'));
+    const creatorSql = createMockSql((q) => {
+      if (/FROM competitor_profiles/i.test(q)) return [{ id: 5, username: 'chef', website_url: 'https://chef.example', metadata: {} }];
+      if (/FROM paged_urls pu/i.test(q)) return [{ clean_slug: '/soup', sample_url: 'https://chef.example/soup', domain: 'chef.example', pin_count: 1, total_saves: 500, total_count: 1, ranked_keywords: [{ keyword: 'winter soup', rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: 5, guest_last_seen_at: '2026-12-01T00:00:00Z', is_displaced: true }] }];
+      if (/FROM gated_paged p/i.test(q)) return [{ pin_id: '9901', title: 'Soup', clean_domain: 'chef.example', save_count: 500, total_count: 1, active_keyword: 'winter soup', rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: 5, guest_last_seen_at: '2026-12-01T00:00:00Z', is_displaced: true }];
+      return [];
+    });
+    const topUrls = await getTopDestinationUrls(creatorSql, 5, { workspaceId: 1, hasFullSweep: true });
+    assert.deepEqual([topUrls.urls[0].ranked_keywords[0].rank_position, topUrls.urls[0].ranked_keywords[0].last_known_rank, topUrls.urls[0].ranked_keywords[0].last_known_guest_rank, topUrls.urls[0].ranked_keywords[0].displaced_origin], [null, null, 5, 'guest_only']);
+    const topUrlPins = await getTopDestinationUrlPins(creatorSql, 5, { workspaceId: 1, slug: '/soup', hasFullSweep: true });
+    assert.deepEqual([topUrlPins.pins[0].rank_position, topUrlPins.pins[0].last_known_rank, topUrlPins.pins[0].last_known_guest_rank, topUrlPins.pins[0].displaced_origin], [null, null, 5, 'guest_only']);
+    const creatorUiHtml = renderCreatorsProfilePins() + renderCreatorsProfileUrls();
+    assert.ok(creatorUiHtml.includes('Was Auth #') && creatorUiHtml.includes('Was Guest #') && creatorUiHtml.includes('Vault · Guest'));
   });
 });

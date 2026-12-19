@@ -7,6 +7,7 @@
  */
 
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { isAggregatedClusterPin } from '../../domain/pin-intelligence-meta.mjs';
 import { PINTEREST_INTERNAL_HOST_RE } from '../../domain/pin-intelligence-domain.mjs';
@@ -112,7 +113,14 @@ function formatPinSummary(p) {
   const isDisplaced = Boolean((isVaultSurge && !hasActiveSerp) || (p.sources && p.sources.includes('displaced')) || (p.is_displaced && !hasActiveSerp));
   const authRank = !isDisplaced ? (posRank(primaryKw?.rank_position) ?? posRank(p.rank_position)) : null;
   const guestRank = !isDisplaced ? (posRank(primaryKw?.guest_rank_position) ?? posRank(p.guest_rank_position)) : null;
-  const lastKnownRank = posRank(primaryKw?.last_known_rank) ?? posRank(p.last_known_rank) ?? (isDisplaced ? posRank(p.best_rank) : null);
+  const vaultSrc = primaryKw || p;
+  const lastKnownRank = posRank(vaultSrc.last_known_rank);
+  const lastKnownGuestRank = posRank(vaultSrc.last_known_guest_rank);
+  const displacedOrigin = (isVaultSurge || isDisplaced)
+    ? (typeof vaultSrc.displaced_origin === 'string'
+      ? vaultSrc.displaced_origin
+      : deriveDisplacedOrigin({ ...vaultSrc, rank_position: null, guest_rank_position: null, last_known_rank: lastKnownRank, last_known_guest_rank: lastKnownGuestRank, is_displaced: true }))
+    : null;
   const dailyVel = (rawDailyVel !== null && rawDailyVel > 0) ? rawDailyVel : effectiveSaves24h;
   const winGain = p.window_saves_gain !== undefined ? safeNullableNum(p.window_saves_gain) : dailyVel;
   const isDay1 = Boolean(p.is_day1 || (dailyVel === null && winGain === null && effective24hGain === null));
@@ -183,12 +191,23 @@ function formatPinSummary(p) {
         const kSlug = (kId !== null && kId > 0) ? toCanonicalKeywordSlug(toSafePrimitiveString(k.keyword_slug || '').trim() || kText) : '';
         const kAuth = posRank(k.rank_position);
         const kGuest = posRank(k.guest_rank_position);
+        const kDisp = Boolean(k.is_displaced);
+        const kWasAuth = kDisp ? posRank(k.last_known_rank) : null;
+        const kWasGuest = kDisp ? posRank(k.last_known_guest_rank) : null;
+        const kOrigin = kDisp
+          ? (typeof k.displaced_origin === 'string'
+            ? k.displaced_origin
+            : deriveDisplacedOrigin({ ...k, rank_position: null, guest_rank_position: null, last_known_rank: kWasAuth, last_known_guest_rank: kWasGuest, is_displaced: true }))
+          : null;
         return {
           keyword_id: kId,
           keyword_text: kText,
           ...(kSlug ? { keyword_slug: kSlug } : {}),
           rank: kAuth,
-          ...(kGuest !== null ? { guest_rank_position: kGuest } : {})
+          ...(kGuest !== null ? { guest_rank_position: kGuest } : {}),
+          ...(kWasAuth !== null ? { last_known_rank: kWasAuth } : {}),
+          ...(kWasGuest !== null ? { last_known_guest_rank: kWasGuest } : {}),
+          ...(kOrigin ? { displaced_origin: kOrigin } : {})
         };
       })
     } : {}),
@@ -226,6 +245,8 @@ function formatPinSummary(p) {
     rank_position: authRank,
     ...(guestRank !== null ? { guest_rank_position: guestRank } : {}),
     ...((isVaultSurge || isDisplaced) && lastKnownRank !== null ? { last_known_rank: lastKnownRank } : {}),
+    ...((isVaultSurge || isDisplaced) && lastKnownGuestRank !== null ? { last_known_guest_rank: lastKnownGuestRank } : {}),
+    ...((isVaultSurge || isDisplaced) && displacedOrigin ? { displaced_origin: displacedOrigin } : {}),
     ...(cleanFolders.length > 0 ? { campaigns: cleanFolders.slice(0, 3), campaigns_count: cleanFolders.length } : {}),
     ...(discoverySurface ? { discovery_surface: discoverySurface } : {}),
     ...(typeof p.has_creator_studio === 'boolean' ? { has_creator_studio: p.has_creator_studio } : {}),

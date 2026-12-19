@@ -72,6 +72,10 @@ function resolveMatchedOriginCreator({
     originMeta?.is_verified_merchant
   );
 
+  const originHasStudio = (isPersonal || tombstone.is_removed_404)
+    ? false
+    : (typeof preOrigin?.has_creator_studio === 'boolean' ? preOrigin.has_creator_studio : isTracked);
+
   return buildOriginCreatorObject({
     username: originCreatorUsername,
     display_name: displayName,
@@ -79,7 +83,7 @@ function resolveMatchedOriginCreator({
     follower_count: followerCount,
     is_verified_merchant: isVerifiedMerchant,
     is_tracked_in_workspace: isTracked,
-    has_creator_studio: Boolean(!isPersonal && (preOrigin?.has_creator_studio || isTracked)),
+    has_creator_studio: originHasStudio,
     is_campaign_tracked: Boolean(!isPersonal && preOrigin?.is_campaign_tracked),
     is_watchlisted: Boolean(!isPersonal && preOrigin?.is_watchlisted),
     is_personal_account: isPersonal,
@@ -117,7 +121,7 @@ export function resolveCreatorSummaryDualAttribution({
   const profileMatchesSaver = Boolean(profileIsValid && savedByUsername && profileHandle === savedByUsername);
   const savedByIsPersonal = (dual && typeof dual.saved_by_is_personal === 'boolean')
     ? dual.saved_by_is_personal
-    : Boolean(detectIsPersonalSignal(null, snapMeta) || (profileMatchesSaver && creatorProfile?.metadata?.is_personal_account === true));
+    : Boolean(detectIsPersonalSignal(null, snapMeta) || (profileMatchesSaver && creatorProfile?.profile_status === 'personal'));
   const saverProfile = (profileMatchesSaver && !savedByIsPersonal) ? creatorProfile : null;
   const savedByIsTracked = Boolean(
     !savedByIsPersonal && (
@@ -162,12 +166,17 @@ export function resolveCreatorSummaryDualAttribution({
               matchesOriginProf ? originProfileRaw : null,
               pre
             );
+        const ownerHasStudio = (ownerIsPersonal || ownerTomb.is_removed_404)
+          ? false
+          : (typeof pre.has_creator_studio === 'boolean'
+            ? pre.has_creator_studio
+            : Boolean(pre.is_tracked_in_workspace || pre.is_tracked || matchesCreatorProf || matchesOriginProf));
         officialDomainOwner = buildOfficialDomainOwnerObject({
           username: ownerHandle,
           full_name: String(pre.full_name || '').trim(),
           follower_count: Math.max(0, Number(pre.follower_count) || 0),
           is_verified_merchant: Boolean(pre.is_verified_merchant),
-          has_creator_studio: Boolean(pre.has_creator_studio || pre.is_tracked_in_workspace || pre.is_tracked || matchesCreatorProf || matchesOriginProf),
+          has_creator_studio: ownerHasStudio,
           is_campaign_tracked: Boolean(pre.is_campaign_tracked),
           is_watchlisted: Boolean(pre.is_watchlisted),
           is_tracked_in_workspace: Boolean(pre.is_tracked_in_workspace || pre.is_tracked || matchesCreatorProf || matchesOriginProf),
@@ -204,6 +213,10 @@ export function resolveCreatorSummaryDualAttribution({
     }
   }
 
+  const savedByHasStudio = (savedByIsPersonal || saverTombstone.is_removed_404)
+    ? false
+    : (typeof dual?.saved_by_has_creator_studio === 'boolean' ? dual.saved_by_has_creator_studio : savedByIsTracked);
+
   return {
     saverProfile,
     saverTombstone,
@@ -211,6 +224,8 @@ export function resolveCreatorSummaryDualAttribution({
       saved_by_username: savedByUsername,
       saved_by_is_personal: savedByIsPersonal,
       saved_by_is_tracked: savedByIsTracked,
+      saved_by_has_creator_studio: savedByHasStudio,
+      has_creator_studio: savedByHasStudio,
       origin_creator_username: originCreatorUsername,
       has_distinct_origin_creator: Boolean(originCreator),
       origin_creator: originCreator,

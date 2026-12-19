@@ -308,7 +308,7 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     const wlSub = lockSelectSql.slice(lockSelectSql.indexOf('FROM workspace_watchlist ww'), lockSelectSql.indexOf('AS is_watchlisted'));
     assert.equal(/ww\.workspace_id/i.test(wlSub), false, 'Lock 4: Cross-workspace watchlist protection must NOT filter ww.workspace_id');
     assert.equal(pruneSql.calls.some((c) => /^\s*DELETE\s+FROM/i.test(c.sql)), false, 'Lock 4: Protected dead creator must execute 0 DELETEs');
-    assert.ok(pruneSql.calls.some((c) => /UPDATE competitor_profiles[\s\S]*profile_status/i.test(c.sql)));
+    assert.ok(pruneSql.calls.some((c) => /UPDATE competitor_profiles[\s\S]*dead_shell_reason/i.test(c.sql)));
 
     // Lock 5: removeCampaignTrackedPin deactivates campaign_tracked_pins + records campaign_dismissed_pins WITHOUT global stage='discarded'
     const dismissSql = createMockSql((q) => {

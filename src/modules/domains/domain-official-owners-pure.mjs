@@ -248,7 +248,7 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
   if (typeof sql !== 'function' || !wid || handles.length === 0) return statusMap;
 
   for (const h of handles) {
-    statusMap.set(h, { is_tracked_in_workspace: false, is_personal_account: false });
+    statusMap.set(h, { is_tracked_in_workspace: false, is_personal_account: false, is_removed_404: false, profile_status: 'active' });
   }
 
   let rows = [];
@@ -316,26 +316,30 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
   for (const r of (Array.isArray(rows) ? rows : [])) {
     const handle = normalizePinterestUsername(r?.handle);
     if (!handle || !statusMap.has(handle)) continue;
-    const meta = parseJsonObjectSafe(r.profile_metadata);
     const isPersonal = Boolean(
       r.is_personal_account === true ||
       r.profile_status === 'personal' ||
-      isPersonalNonBusinessPayload(r.non_business_payload) ||
-      meta?.is_personal_account === true
+      isPersonalNonBusinessPayload(r.non_business_payload)
     );
     const isRemoved = Boolean(
       r.profile_status === 'removed_404' ||
       r.deleted_at != null
     );
+    const profileStatus = isRemoved ? 'removed_404' : (isPersonal ? 'personal' : (r.profile_status || 'active'));
     const isTracked = Boolean(!isPersonal && !isRemoved && (r.is_enrolled_active_business === true || r.is_tracked_in_workspace === true));
-    statusMap.set(handle, { is_tracked_in_workspace: isTracked, is_personal_account: isPersonal });
+    statusMap.set(handle, {
+      is_tracked_in_workspace: isTracked,
+      is_personal_account: isPersonal,
+      is_removed_404: isRemoved,
+      profile_status: profileStatus
+    });
   }
 
   return statusMap;
 }
 
 /**
- * Resolves nullable `{ is_tracked_in_workspace, is_personal_account }` flags for one creator handle.
+ * Resolves nullable `{ is_tracked_in_workspace, is_personal_account, is_removed_404, profile_status }` flags for one creator handle.
  */
 export function resolveCreatorStatusFlags(rawUsername, statusMap = null, {
   explicitTracked = undefined,
@@ -343,20 +347,30 @@ export function resolveCreatorStatusFlags(rawUsername, statusMap = null, {
 } = {}) {
   const clean = normalizePinterestUsername(rawUsername);
   if (!clean || clean.startsWith('preview_')) {
-    return { is_tracked_in_workspace: null, is_personal_account: null };
+    return { is_tracked_in_workspace: null, is_personal_account: null, is_removed_404: false, profile_status: null };
   }
   const hasExplicitTracked = typeof explicitTracked === 'boolean';
   const hasExplicitPersonal = typeof explicitPersonal === 'boolean';
   if (statusMap instanceof Map && statusMap.has(clean)) {
     const entry = statusMap.get(clean);
+    const isRemoved = Boolean(entry.is_removed_404 === true || entry.profile_status === 'removed_404');
     const isPersonal = hasExplicitPersonal ? explicitPersonal : Boolean(entry.is_personal_account);
-    const isTracked = isPersonal
+    const isTracked = (isPersonal || isRemoved)
       ? false
       : (hasExplicitTracked ? explicitTracked : Boolean(entry.is_tracked_in_workspace));
-    return { is_tracked_in_workspace: isTracked, is_personal_account: isPersonal };
+    const profileStatus = isRemoved ? 'removed_404' : (isPersonal ? 'personal' : (entry.profile_status || 'active'));
+    return {
+      is_tracked_in_workspace: isTracked,
+      is_personal_account: isPersonal,
+      is_removed_404: isRemoved,
+      profile_status: profileStatus
+    };
   }
+  const isPersonal = hasExplicitPersonal ? explicitPersonal : null;
   return {
     is_tracked_in_workspace: hasExplicitTracked ? (explicitPersonal === true ? false : explicitTracked) : null,
-    is_personal_account: hasExplicitPersonal ? explicitPersonal : null
+    is_personal_account: isPersonal,
+    is_removed_404: false,
+    profile_status: isPersonal === true ? 'personal' : null
   };
 }

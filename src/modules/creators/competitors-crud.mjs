@@ -30,7 +30,6 @@ function buildAliveCreatorPredSql(sql, alias = 'cp') {
   const p = alias ? `${alias}.` : '';
   return makeRawFrag(sql, `(
     COALESCE(${p}profile_status, 'active') <> 'personal'
-    AND NOT (jsonb_typeof(${p}metadata) = 'object' AND COALESCE(${p}metadata->>'is_personal_account', 'false') = 'true')
     AND (
       ${p}last_synced_at IS NULL
       OR COALESCE(${p}profile_status, '') = 'removed_404'
@@ -73,6 +72,9 @@ function buildCeilingSafeOrderBySql(sql, alias = 'cp', sort = 'gain_24h_desc') {
   }
   if (normSort === 'impressions_24h_desc' || normSort === 'delta_views_desc') {
     return makeRawFrag(sql, `ORDER BY ${safeViewsDelta} DESC NULLS LAST, ${p}profile_views DESC NULLS LAST`);
+  }
+  if (normSort === 'last_pin_desc') {
+    return makeRawFrag(sql, `ORDER BY ${p}last_pin_at DESC NULLS LAST, ${p}monthly_reach DESC NULLS LAST`);
   }
   return makeRawFrag(sql, `ORDER BY
     ${safeReachDelta} DESC NULLS LAST,
@@ -223,7 +225,7 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
     const orderByBareSql = buildCeilingSafeOrderBySql(sql, '', sort);
 
     const cpMetricsHeadSql = makeRawFrag(sql, 'cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d, cp.profile_views, cp.delta_views_24h, cp.views_delta_7d, cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d');
-    const cpMetricsTailSql = makeRawFrag(sql, 'cp.delta_boards_24h, cp.boards_delta_7d, cp.follower_count, cp.profile_status, cp.deleted_at, cp.last_synced_at, cp.updated_at, cp.created_at');
+    const cpMetricsTailSql = makeRawFrag(sql, 'cp.delta_boards_24h, cp.boards_delta_7d, cp.follower_count, cp.profile_status, cp.deleted_at, cp.last_pin_at, cp.last_synced_at, cp.updated_at, cp.created_at');
     const nonGroupBoardPredSql = makeRawFrag(sql, "COALESCE(LOWER(cb.metadata->>'is_group_board'), 'false') <> 'true' AND COALESCE(LOWER(cb.metadata->>'is_collaborative'), 'false') <> 'true'");
     const cpSearchWhereSql = sql`(${searchPattern}::text IS NULL OR cp.username LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')`;
 
@@ -330,7 +332,7 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
               '[]'::json AS campaigns,
               monthly_reach, delta_reach_24h, reach_delta_7d, profile_views, delta_views_24h, views_delta_7d,
               total_pins, delta_pins_24h, pins_delta_7d, total_boards, delta_boards_24h, boards_delta_7d,
-              follower_count, profile_status, deleted_at, last_synced_at, updated_at, created_at
+              follower_count, profile_status, deleted_at, last_pin_at, last_synced_at, updated_at, created_at
             FROM competitor_profiles
             WHERE (${searchPattern}::text IS NULL OR username LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
               AND ${aliveBareSql}

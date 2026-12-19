@@ -16,7 +16,9 @@ import {
 } from '../src/modules/keywords/serp-crawler-post.mjs';
 import { stageSerpNewbornDualCapture } from '../src/modules/keywords/serp-newborn-capture.mjs';
 import { persistGuestSerpAndUnresolvedTx } from '../src/modules/keywords/serp-guest-store.mjs';
+import { getKeywordSERPComparison } from '../src/modules/keywords/serp-dossier-service.mjs';
 import { upsertSerpPositionsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
+import { resolveGuestPinsFourTier } from '../src/modules/pins/guest-pin-resolver.mjs';
 import {
   reapStaleNewbornRuns,
   setInMemoryRunProgress,
@@ -82,6 +84,8 @@ describe('44.1 Phase 3 Objective 3: 24h UTC-Day SERP Rank Delta Guard (All 4 ON 
     const site2 = guestSql.calls.find((c) => /INSERT INTO keyword_serp_positions/i.test(c.sql));
     const site3 = guestSql.calls.find((c) => /INSERT INTO keyword_serp_guest_unresolved/i.test(c.sql));
     assert.ok(site2 && site3, 'Sites 2 & 3 upserts must execute');
+    assert.match(site2.sql, /NULL,\s*u\.guest_rank_position,\s*NULL::int,\s*u\.guest_rank_position/i, 'Site 2 Day-1 insert must leave prev_guest_rank_position NULL');
+    assert.match(site3.sql, /u\.image_signature,\s*u\.guest_rank_position,\s*NULL::int,\s*u\.guest_rank_position/i, 'Site 3 Day-1 insert must leave prev_guest_rank_position NULL');
     assert.match(site2.sql, /prev_guest_rank_position\s*=\s*CASE[\s\S]*guest_last_seen_at AT TIME ZONE 'UTC'\)::date < \(NOW\(\) AT TIME ZONE 'UTC'\)::date/i);
     assert.match(site3.sql, /prev_guest_rank_position\s*=\s*CASE[\s\S]*keyword_serp_guest_unresolved\.last_seen_at AT TIME ZONE 'UTC'\)::date < \(NOW\(\) AT TIME ZONE 'UTC'\)::date/i);
 
@@ -96,6 +100,45 @@ describe('44.1 Phase 3 Objective 3: 24h UTC-Day SERP Rank Delta Guard (All 4 ON 
     assert.match(site4.sql, /prev_guest_rank_position\s*=\s*CASE[\s\S]*guest_last_seen_at AT TIME ZONE 'UTC'\)::date < \(NOW\(\) AT TIME ZONE 'UTC'\)::date/i);
     assert.match(site4.sql, /auth_last_seen_at\s*=\s*CASE\s+WHEN\s+EXCLUDED\.rank_position IS NOT NULL THEN COALESCE\(EXCLUDED\.crawled_at,\s*NOW\(\)\)/i);
     assert.match(site4.sql, /guest_last_seen_at\s*=\s*CASE\s+WHEN\s+EXCLUDED\.guest_rank_position IS NOT NULL THEN COALESCE\(EXCLUDED\.crawled_at,\s*NOW\(\)\)/i);
+  });
+
+  it('keeps Tier-4 prev_guest_rank_position NULL without #1 fabrication and emits displaced_unresolved_total on initial SERP load', async () => {
+    const t4Sql = createMockSql(() => []);
+    const sigValid = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const sigNoRank = 'f0e1d2c3b4a5968778695a4b3c2d1e0f';
+    const t4Res = await resolveGuestPinsFourTier([
+      { rawPin: { id: 'e1_ok', image_signature: sigValid }, guest_rank_position: 9 },
+      { rawPin: { id: 'e1_norank', image_signature: sigNoRank } }
+    ], { sql: t4Sql, workspaceId: 2, keywordId: 11, persistTier4: true });
+    assert.equal(t4Res.stats.tier4_unresolved_persisted, 1, 'Unresolved item without positive guest_rank_position must NOT fabricate rank #1');
+    const ksguIns = t4Sql.calls.find((c) => /INSERT INTO keyword_serp_guest_unresolved/i.test(c.sql));
+    assert.ok(ksguIns);
+    assert.match(ksguIns.sql, /u\.image_signature,\s*u\.guest_rank_position,\s*NULL::int,\s*u\.guest_rank_position/i);
+
+    const buildSerpSql = (activePin) => createMockSql((q) => {
+      if (/WITH kw_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/FROM tracked_keywords tk/i.test(q)) return [{ id: 11, keyword: 'minimalist lamp', last_crawled_at: activePin ? '2026-12-09T01:00:00.000Z' : null }];
+      if (/FROM active_ksp ksp/i.test(q)) return activePin ? [activePin] : [];
+      if (/FROM displaced_union/i.test(q)) return [{ total: activePin ? 4 : 0, resolved_total: 0, unresolved_total: activePin ? 4 : 0 }];
+      return [];
+    });
+    const neverComp = await getKeywordSERPComparison(buildSerpSql(null), 11, null, { workspaceId: 2 });
+    assert.equal(neverComp.status, 'never_crawled');
+    assert.equal(neverComp.displaced_unresolved_total, 0);
+
+    const activeSql = buildSerpSql({
+      pin_id: '100000000001', keyword_id: 11, rank_position: 2, prev_rank_position: null,
+      guest_rank_position: null, prev_guest_rank_position: null, is_displaced: false,
+      title: 'Lamp', domain: 'example.com', save_count: 10, repin_count: 2,
+      daily_save_velocity: 1, metadata: {}, crawled_at: '2026-12-09T01:00:00.000Z'
+    });
+    const activeComp = await getKeywordSERPComparison(activeSql, 11, null, { workspaceId: 2 });
+    assert.equal(activeComp.status, 'active');
+    assert.equal(activeComp.displaced_unresolved_total, 4);
+    assert.equal(activeComp.stats.new_entries, 1, 'Day-1 NULL prev ranks must count as NEW entry');
+    const popCall = activeSql.calls.find((c) => /FROM keyword_popular_pins_history/i.test(c.sql));
+    assert.ok(popCall, 'getKeywordSERPComparison must query keyword_popular_pins_history');
+    assert.ok(popCall.values.includes(2), 'getKeywordSERPComparison must forward workspaceId: wid into loadKeywordPopularPinsHistory');
   });
 });
 

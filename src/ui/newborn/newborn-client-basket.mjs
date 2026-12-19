@@ -76,7 +76,7 @@ export function getNewbornClientBasketJs() {
             search: et.search?.enabled !== false,
             idea_page: et.idea_page?.enabled !== false,
             boards: et.boards?.enabled !== false,
-            related_pins: Boolean(et.related_pins?.enabled),
+            related_pins: Boolean(ws.pin_graph_rules?.auto_trigger_enabled),
             home_feed: Boolean(et.home_feed?.enabled)
           };
         },

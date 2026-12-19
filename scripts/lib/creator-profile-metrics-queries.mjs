@@ -31,6 +31,8 @@ import {
 } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
+import { toCanonicalFleetProfileFields } from './creator-profile-metrics-record.mjs';
+
 export { buildCreatorProfileMetricRecord } from './creator-profile-metrics-record.mjs';
 
 export const MAX_CREATOR_METRICS_SHARDS = 20;
@@ -222,15 +224,35 @@ export async function loadCreatorHistoryBaselinesBatch(sql, competitorIds = []) 
   return historyMap;
 }
 
+/**
+ * Personal churn (BUG-PERSONAL-CHURN-INTEGRITY fleet sink): flips existing creators to `personal`
+ * (`deleted_at = NULL`, row kept as tombstone cache) and atomically unlinks them from every campaign.
+ */
+export async function markExistingCreatorsPersonalChurn(sql, competitorIds = []) {
+  const ids = Array.from(new Set((Array.isArray(competitorIds) ? competitorIds : []).map(toPositiveIntOrNull).filter((n) => n !== null))).sort((a, b) => a - b);
+  if (ids.length === 0) return { churned_count: 0, unlinked_count: 0 };
+  const [row] = await sql`
+    WITH churned AS (
+      UPDATE competitor_profiles
+      SET profile_status = 'personal', deleted_at = NULL, last_synced_at = NOW(), updated_at = NOW()
+      WHERE id = ANY(${ids}::int[])
+      RETURNING id
+    ), unlinked AS (
+      DELETE FROM folder_competitor_items WHERE competitor_id = ANY(${ids}::int[]) RETURNING id
+    )
+    SELECT (SELECT COUNT(*) FROM churned)::int AS churned_count, (SELECT COUNT(*) FROM unlinked)::int AS unlinked_count;`;
+  return { churned_count: Number(row?.churned_count || 0), unlinked_count: Number(row?.unlinked_count || 0) };
+}
+
 export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forceRefresh = false } = {}) {
   if (!Array.isArray(records) || records.length === 0) return 0;
-  const sorted = [...records]
-    .map((r) => ({
-      ...r,
-      username: String(r?.username || '').replace(/^@+/, '').trim().toLowerCase(),
-      profile_status: r?.profile_status || 'active'
-    }))
-    .sort((a, b) => a.username.localeCompare(b.username));
+  const byUser = new Map();
+  for (const r of records) {
+    const username = normalizePinterestUsername(r?.username);
+    if (username) byUser.set(username, { ...r, username, ...toCanonicalFleetProfileFields(r) });
+  }
+  const sorted = [...byUser.values()].sort((a, b) => a.username.localeCompare(b.username));
+  if (sorted.length === 0) return 0;
   const force = Boolean(forceRefresh);
 
   const cpReachExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_profiles.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_profiles.monthly_reach WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach ELSE competitor_profiles.monthly_reach END`;
@@ -239,7 +261,9 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
   const cpDeltaReach7dExpr = () => sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.reach_delta_7d END`;
   const cpDeltaViews24hExpr = () => sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.delta_views_24h END`;
   const cpDeltaViews7dExpr = () => sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.views_delta_7d END`;
-  const cpMetaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_status' - 'profile_metrics_attempted_at') || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)`;
+  const cpMetaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_metrics_attempted_at') || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)`;
+  const cpDeletedAtExpr = () => sql`CASE WHEN EXCLUDED.profile_status = 'removed_404' THEN COALESCE(competitor_profiles.deleted_at, NOW()) ELSE NULL END`;
+  const cpLastPinExpr = () => sql`GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at)`;
 
   const upsertedRows = await sql`
     WITH incoming AS (
@@ -250,7 +274,7 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         profile_views bigint, delta_views_24h bigint, views_delta_7d bigint,
         total_pins int, delta_pins_24h int, pins_delta_7d int,
         total_boards int, delta_boards_24h int, boards_delta_7d int,
-        follower_count int, following_count int, profile_status text, meta_update jsonb
+        follower_count int, following_count int, profile_status text, last_pin_at timestamptz, meta_update jsonb
       )
     ),
     upserted AS (
@@ -258,7 +282,7 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         username, display_name, avatar_url, bio, website_url,
         monthly_reach, delta_reach_24h, reach_delta_7d, profile_views, delta_views_24h, views_delta_7d,
         total_pins, delta_pins_24h, pins_delta_7d, total_boards, delta_boards_24h, boards_delta_7d,
-        follower_count, following_count, profile_status, deleted_at, last_synced_at, metadata, created_at, updated_at
+        follower_count, following_count, profile_status, deleted_at, last_pin_at, last_synced_at, metadata, created_at, updated_at
       )
       SELECT
         u.username, u.display_name, u.avatar_url, u.bio, u.website_url,
@@ -269,7 +293,8 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.delta_views_24h END,
         CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.views_delta_7d END,
         u.total_pins, u.delta_pins_24h, u.pins_delta_7d, u.total_boards, u.delta_boards_24h, u.boards_delta_7d,
-        u.follower_count, u.following_count, COALESCE(NULLIF(u.profile_status, ''), 'active'), NULL, NOW(), COALESCE(u.meta_update, '{}'::jsonb), NOW(), NOW()
+        u.follower_count, u.following_count, u.profile_status, CASE WHEN u.profile_status = 'removed_404' THEN NOW() ELSE NULL END,
+        u.last_pin_at, NOW(), COALESCE(u.meta_update, '{}'::jsonb), NOW(), NOW()
       FROM incoming u
       ORDER BY u.username ASC
       ON CONFLICT (username) DO UPDATE SET
@@ -287,11 +312,9 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         delta_boards_24h = EXCLUDED.delta_boards_24h, boards_delta_7d = EXCLUDED.boards_delta_7d,
         follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END,
         following_count = CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END,
-        profile_status = CASE
-          WHEN competitor_profiles.profile_status = 'personal' OR COALESCE(NULLIF(EXCLUDED.profile_status, ''), '') = 'personal' THEN 'personal'
-          ELSE COALESCE(NULLIF(EXCLUDED.profile_status, ''), 'active')
-        END,
-        deleted_at = NULL,
+        profile_status = EXCLUDED.profile_status,
+        deleted_at = ${cpDeletedAtExpr()},
+        last_pin_at = ${cpLastPinExpr()},
         metadata = ${cpMetaExpr()},
         last_synced_at = NOW(), updated_at = NOW()
       WHERE ${force} = TRUE
@@ -315,7 +338,9 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         OR EXCLUDED.boards_delta_7d IS DISTINCT FROM competitor_profiles.boards_delta_7d
         OR (CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END) IS DISTINCT FROM competitor_profiles.follower_count
         OR (CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END) IS DISTINCT FROM competitor_profiles.following_count
-        OR COALESCE(NULLIF(EXCLUDED.profile_status, ''), 'active') IS DISTINCT FROM competitor_profiles.profile_status
+        OR EXCLUDED.profile_status IS DISTINCT FROM competitor_profiles.profile_status
+        OR (${cpDeletedAtExpr()}) IS DISTINCT FROM competitor_profiles.deleted_at
+        OR (${cpLastPinExpr()}) IS DISTINCT FROM competitor_profiles.last_pin_at
         OR (${cpMetaExpr()}) IS DISTINCT FROM competitor_profiles.metadata
       RETURNING id, username, monthly_reach, profile_views, follower_count, total_pins, total_boards
     )

@@ -24,8 +24,7 @@ import {
   propsOf,
   openObject,
   closedObject,
-  openArrayOf,
-  closedArrayOf
+  openArrayOf
 } from './shared-primitives.mjs';
 
 export const HEALTH_RESPONSE_200_SCHEMA = openObject({
@@ -114,17 +113,9 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
     is_cooling_down: BOOL,
     lease_active: BOOL
   }, { nullable: true }),
-  surfaces_catalog: closedArrayOf({
-    ...propsOf(STR, ['id', 'label', 'endpoint', 'cookie_zone']),
-    ...propsOf(BOOL, ['guest_fallback_supported', 'default_enabled']),
-    default_max_pages: INT
-  }, { nullable: true }),
   ...propsOf(NULLABLE_STR_ARRAY, [
-    'valid_upload_provenance', 'supported_trend_types',
     'valid_related_pin_engine_modes', 'valid_default_capsule_modes'
   ]),
-  l1_interests_catalog: closedArrayOf(propsOf(STR, ['id', 'slug', 'label']), { nullable: true }),
-  supported_countries: closedArrayOf(propsOf(STR, ['code', 'label']), { nullable: true }),
   ...propsOf(NULLABLE_INT_ARRAY, [
     'valid_watchlist_sweep_intervals', 'valid_newborn_cadence_days',
     'valid_taxonomy_refresh_days', 'valid_taxonomy_annotation_cooldown_days',
@@ -146,7 +137,7 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
       }, { nullable: true }),
       idea_page: EXTRACTION_SURFACE_TARGET_SCHEMA,
       home_feed: EXTRACTION_SURFACE_TARGET_SCHEMA,
-      related_pins: EXTRACTION_SURFACE_TARGET_SCHEMA
+      related_pins: closedObject({ target_pins: INT }, { nullable: true })
     }, { nullable: true }),
     has_cookie: NULLABLE_BOOL,
     ...propsOf(NULLABLE_STR, ['cookie_health', 'cookie_checked_at', 'cookie_last_error', 'updated_at'])

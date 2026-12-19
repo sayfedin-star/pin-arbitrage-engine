@@ -4,14 +4,11 @@
  */
 
 export function getPinDetailsClientLedgerMembers() {
-  return `        latestSnapshot() {
-          return this.dossier?.trajectory?.daily_rows?.[0] || null;
-        },
+  return `        latestSnapshot() { return this.dossier?.trajectory?.daily_rows?.[0] || null; },
 
         chronologicalSnapshots() {
-          const rawDays = this.dossier?.trajectory?.daily_rows || [];
           const dayMap = new Map();
-          for (const s of rawDays) {
+          for (const s of (this.dossier?.trajectory?.daily_rows || [])) {
             const d = s.snapshot_date ? String(s.snapshot_date).slice(0, 10) : '';
             if (d && !dayMap.has(d)) dayMap.set(d, s);
           }
@@ -27,41 +24,23 @@ export function getPinDetailsClientLedgerMembers() {
           const isVel = this.chartMetric === 'velocity';
           if (!isVel) {
             const firstPosIdx = snaps.findIndex((s) => Number(s?.save_count || 0) > 0);
-            if (firstPosIdx > 0 && (snaps.length - firstPosIdx) >= 2) {
-              snaps = snaps.slice(firstPosIdx);
-            }
+            if (firstPosIdx > 0 && (snaps.length - firstPosIdx) >= 2) snaps = snaps.slice(firstPosIdx);
           }
           if (snaps.length < 2) return [];
-
-          const values = snaps.map((s) => {
-            if (isVel) {
-              const v = Number(s?.daily_save_velocity);
-              return Number.isFinite(v) ? v : 0;
-            }
-            const rawVal = Number(s?.save_count);
-            return Number.isFinite(rawVal) ? Math.max(0, rawVal) : 0;
-          });
+          const valOf = (s) => {
+            const v = Number(isVel ? s?.daily_save_velocity : s?.save_count);
+            return Number.isFinite(v) ? (isVel ? v : Math.max(0, v)) : 0;
+          };
+          const values = snaps.map(valOf);
           const minY = Math.min(...values);
           const maxY = Math.max(...values);
           const rangeY = (maxY - minY) || 1;
-          const width = 800;
-          const height = 180;
-          const padX = 40;
-          const padY = 30;
-
+          const [width, height, padX, padY] = [800, 180, 40, 30];
           return snaps.map((s, i) => {
             const x = padX + (i / (snaps.length - 1)) * (width - 2 * padX);
-            const rawVal = isVel ? Number(s?.daily_save_velocity) : Number(s?.save_count);
-            const val = Number.isFinite(rawVal) ? (isVel ? rawVal : Math.max(0, rawVal)) : 0;
-            const y = (maxY === minY)
-              ? (height / 2)
-              : ((height - padY) - ((val - minY) / rangeY) * (height - 2 * padY));
-            return {
-              x: Number.isFinite(x) ? Number(x.toFixed(2)) : padX,
-              y: Number.isFinite(y) ? Number(y.toFixed(2)) : 90,
-              snapshot: s,
-              value: val
-            };
+            const val = values[i];
+            const y = maxY === minY ? (height / 2) : ((height - padY) - ((val - minY) / rangeY) * (height - 2 * padY));
+            return { x: Number.isFinite(x) ? Number(x.toFixed(2)) : padX, y: Number.isFinite(y) ? Number(y.toFixed(2)) : 90, snapshot: s, value: val };
           });
         },
 
@@ -69,75 +48,54 @@ export function getPinDetailsClientLedgerMembers() {
           const points = this.computeChartPoints();
           if (!points.length) return '';
           return points.reduce((acc, p, i) => {
-            const xStr = Number.isFinite(p.x) ? p.x.toFixed(1) : '0.0';
-            const yStr = Number.isFinite(p.y) ? p.y.toFixed(1) : '90.0';
-            return i === 0 ? ('M ' + xStr + ' ' + yStr) : (acc + ' L ' + xStr + ' ' + yStr);
+            const pt = (Number.isFinite(p.x) ? p.x.toFixed(1) : '0.0') + ' ' + (Number.isFinite(p.y) ? p.y.toFixed(1) : '90.0');
+            return i === 0 ? ('M ' + pt) : (acc + ' L ' + pt);
           }, '');
         },
 
         buildSvgAreaPath() {
           const points = this.computeChartPoints();
           if (!points.length) return '';
-          const lineD = this.buildSvgLinePath();
-          const lastPoint = points[points.length - 1];
-          const firstPoint = points[0];
-          const bottomY = 150;
-          const lastX = Number.isFinite(lastPoint.x) ? lastPoint.x.toFixed(1) : '0.0';
-          const firstX = Number.isFinite(firstPoint.x) ? firstPoint.x.toFixed(1) : '0.0';
-          return lineD + ' L ' + lastX + ' ' + bottomY.toFixed(1) + ' L ' + firstX + ' ' + bottomY.toFixed(1) + ' Z';
+          const lastX = Number.isFinite(points[points.length - 1].x) ? points[points.length - 1].x.toFixed(1) : '0.0';
+          const firstX = Number.isFinite(points[0].x) ? points[0].x.toFixed(1) : '0.0';
+          return this.buildSvgLinePath() + ' L ' + lastX + ' 150.0 L ' + firstX + ' 150.0 Z';
         },
 
         isHydrationJump(curr, prev) {
           if (!curr) return false;
           if (curr.is_hydration_jump) return true;
           if (!prev) return false;
-
-          const parseNum = (v) => {
-            if (v === null || v === undefined || v === '') return null;
-            const n = Number(v);
-            return Number.isFinite(n) ? n : null;
-          };
+          const parseNum = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
           const currSaves = parseNum(curr.save_count);
           if (currSaves === null) return false;
           const prevSaves = parseNum(prev.save_count);
           const currRepins = parseNum(curr.repin_count) ?? 0;
           const prevRepins = parseNum(prev.repin_count) ?? 0;
-
           if (prevSaves === null) return currSaves >= 0;
           if (currSaves <= prevSaves) return false;
-
           if (prevSaves <= 0 && currSaves > 0) {
             if (prevSaves < 0) return true;
-            const currDayStr = String(curr.snapshot_date || '').slice(0, 10);
-            const prevDayStr = String(prev.snapshot_date || '').slice(0, 10);
-            const currDayMs = Date.parse(currDayStr);
-            const prevDayMs = Date.parse(prevDayStr);
+            const currDayMs = Date.parse(String(curr.snapshot_date || '').slice(0, 10));
+            const prevDayMs = Date.parse(String(prev.snapshot_date || '').slice(0, 10));
             const elapsedDays = (Number.isFinite(currDayMs) && Number.isFinite(prevDayMs) && currDayMs >= prevDayMs)
-              ? Math.round((currDayMs - prevDayMs) / 86400000)
-              : 1;
+              ? Math.round((currDayMs - prevDayMs) / 86400000) : 1;
             if (elapsedDays < 1 || currRepins >= 25) return true;
-
             let pinAgeDays = null;
             const createdRaw = this.dossier?.creative?.created_at_pinterest || null;
             if (createdRaw) {
               const createdMs = Date.parse(String(createdRaw));
               if (Number.isFinite(createdMs)) {
-                const refMs = Number.isFinite(currDayMs) && createdMs <= currDayMs ? currDayMs : Date.now();
-                const age = (refMs - createdMs) / 86400000;
+                const age = ((Number.isFinite(currDayMs) && createdMs <= currDayMs ? currDayMs : Date.now()) - createdMs) / 86400000;
                 if (Number.isFinite(age) && age >= 0) pinAgeDays = age;
               }
             }
-            const isOrganic = currSaves < 25 || (pinAgeDays !== null && pinAgeDays >= 0 && pinAgeDays <= 14 && currSaves < 50);
-            return !isOrganic;
+            return !(currSaves < 25 || (pinAgeDays !== null && pinAgeDays >= 0 && pinAgeDays <= 14 && currSaves < 50));
           }
-
           const effCurrRepins = currRepins > 0 ? currRepins : prevRepins;
           if (prevRepins > 0 && prevSaves === prevRepins && currSaves > effCurrRepins * 1.35) return true;
           if (prevRepins === 0 && currRepins >= 25 && currSaves >= prevSaves * 2.5) return true;
           if (prevSaves > 0 && (currSaves / prevSaves) >= 4.0 && (currSaves - prevSaves) >= 2500) return true;
-          const rawDelta = currSaves - prevSaves;
-          if (rawDelta > 2000 && prevSaves < 500 && (currSaves / Math.max(1, prevSaves)) > 20) return true;
-          return false;
+          return (currSaves - prevSaves) > 2000 && prevSaves < 500 && (currSaves / Math.max(1, prevSaves)) > 20;
         },
 
         getDayRowKey(day) {
@@ -192,9 +150,7 @@ export function getPinDetailsClientLedgerMembers() {
           this._cachedDateMap = map;
         },
 
-        totalUnfilteredDaysCount() {
-          return this._buildOrderedAuditRows().length || 0;
-        },
+        totalUnfilteredDaysCount() { return this._buildOrderedAuditRows().length || 0; },
 
         filteredDays() {
           let days = this._buildOrderedAuditRows();
@@ -247,14 +203,12 @@ export function getPinDetailsClientLedgerMembers() {
           return '0' + suffix;
         },
 
-        isPositiveDayDelta(day) {
-          return this.formatDayDelta(day).startsWith('+');
-        },
+        isPositiveDayDelta(day) { return this.formatDayDelta(day).startsWith('+'); },
 
-        formatRowVelocity(day) {
+        _formatVel(day, key) {
           if (!day) return '—';
           if (day.is_baseline) return 'Baseline';
-          const raw = day.daily_save_velocity;
+          const raw = day[key];
           if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return '—';
           const num = Number(raw);
           if (!Number.isFinite(num)) return '—';
@@ -263,70 +217,114 @@ export function getPinDetailsClientLedgerMembers() {
           return (num > 0 ? ('+' + fmt) : String(fmt)) + '/d';
         },
 
-        isPositiveRowVelocity(day) {
+        _isPosVel(day, key) {
           if (!day || day.is_baseline) return false;
-          const num = Number(day.daily_save_velocity);
+          const num = Number(day[key]);
           return Number.isFinite(num) && num > 0;
         },
 
-        formatRowRepinVelocity(day) {
-          if (!day) return '—';
-          if (day.is_baseline) return 'Baseline';
-          const raw = day.daily_repin_velocity;
-          if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return '—';
-          const num = Number(raw);
-          if (!Number.isFinite(num)) return '—';
-          if (num === 0) return '0/d';
-          const fmt = Number.isInteger(num) ? num : num.toFixed(1);
-          return (num > 0 ? ('+' + fmt) : String(fmt)) + '/d';
-        },
+        formatRowVelocity(day) { return this._formatVel(day, 'daily_save_velocity'); },
+        isPositiveRowVelocity(day) { return this._isPosVel(day, 'daily_save_velocity'); },
+        formatRowRepinVelocity(day) { return this._formatVel(day, 'daily_repin_velocity'); },
+        isPositiveRowRepinVelocity(day) { return this._isPosVel(day, 'daily_repin_velocity'); },
 
-        isPositiveRowRepinVelocity(day) {
-          if (!day || day.is_baseline) return false;
-          const num = Number(day.daily_repin_velocity);
-          return Number.isFinite(num) && num > 0;
+        _posRank(v) {
+          if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+          const n = Number(v);
+          return Number.isFinite(n) && n >= 1 ? Math.trunc(n) : null;
         },
 
         isKeywordDisplacedOrUnranked(kw) {
-          if (!kw) return true;
-          if (kw.is_displaced) return true;
-          const active = Number(kw.rank_position || kw.guest_rank_position || kw.live_serp_rank || kw.rank || 0);
-          return !(active > 0);
+          if (!kw || kw.is_displaced) return true;
+          return this._posRank(kw.rank_position) === null && this._posRank(kw.guest_rank_position) === null;
         },
 
-        formatKeywordRankBadge(kw, isAccordion = false) {
-          if (!kw) return isAccordion ? '#?' : 'Vault #?';
+        getDisplacedOrigin(kw) {
+          if (!kw || !this.isKeywordDisplacedOrUnranked(kw)) return null;
+          const o = String(kw.displaced_origin || '').trim().toLowerCase();
+          if (o === 'dual' || o === 'auth_only' || o === 'guest_only') return o;
+          const hasA = this._posRank(kw.last_known_rank) !== null || this._posRank(kw.best_auth_rank) !== null || Boolean(kw.auth_last_seen_at);
+          const hasG = this._posRank(kw.last_known_guest_rank) !== null || this._posRank(kw.best_guest_rank) !== null || Boolean(kw.guest_last_seen_at) || Number(kw.guest_seen_count || 0) > 0;
+          return hasA && hasG ? 'dual' : (hasA ? 'auth_only' : (hasG ? 'guest_only' : null));
+        },
+
+        formatKeywordWasRank(kw) {
+          const a = this._posRank(kw?.last_known_rank);
+          const g = this._posRank(kw?.last_known_guest_rank);
+          if (a !== null && g !== null) return 'Was Auth #' + a + ' · Guest #' + g;
+          if (a !== null) return 'Was Auth #' + a;
+          if (g !== null) return 'Was Guest #' + g;
+          return '';
+        },
+
+        formatAuthRankCell(kw) {
+          if (!kw) return '—';
+          const a = !kw.is_displaced ? this._posRank(kw.rank_position) : null;
+          if (a !== null) return '#' + a;
+          const la = this._posRank(kw.last_known_rank);
+          return la !== null ? ('Was Auth #' + la) : '—';
+        },
+
+        formatGuestRankCell(kw) {
+          if (!kw) return '—';
+          const g = !kw.is_displaced ? this._posRank(kw.guest_rank_position) : null;
+          if (g !== null) return '#' + g;
+          const lg = this._posRank(kw.last_known_guest_rank);
+          return lg !== null ? ('Was Guest #' + lg) : '—';
+        },
+
+        formatKeywordRankBadge(kw) {
+          if (!kw) return 'Vault';
           if (this.isKeywordDisplacedOrUnranked(kw)) {
-            const vaultRank = kw.last_known_rank || kw.last_known_guest_rank || kw.vault_rank || kw.rank || '?';
-            return 'Vault #' + vaultRank;
+            return this.formatKeywordWasRank(kw) || this.formatSerpPresenceLabel(kw);
           }
-          const rank = kw.rank_position || kw.guest_rank_position || kw.live_serp_rank || kw.rank;
-          return isAccordion ? ('#' + rank) : ('SERP #' + rank);
+          const a = this._posRank(kw.rank_position);
+          const g = this._posRank(kw.guest_rank_position);
+          if (a !== null && g !== null) return 'Auth #' + a + ' · Guest #' + g;
+          if (a !== null) return 'Auth #' + a;
+          if (g !== null) return 'Guest #' + g;
+          return this.formatSerpPresenceLabel(kw);
         },
 
         formatSerpPresenceLabel(kw) {
-          const p = String(kw?.serp_presence || (kw?.is_displaced ? 'displaced' : 'auth_only')).toLowerCase();
-          if (p === 'dual') return 'Dual';
-          if (p === 'auth_only') return 'Auth';
-          if (p === 'guest_only') return 'Guest';
-          return 'Displaced';
+          if (this.isKeywordDisplacedOrUnranked(kw)) {
+            const o = this.getDisplacedOrigin(kw);
+            if (o === 'dual') return 'Vault · Dual';
+            if (o === 'auth_only') return 'Vault · Auth';
+            if (o === 'guest_only') return 'Vault · Guest';
+            return 'Vault';
+          }
+          const a = this._posRank(kw?.rank_position);
+          const g = this._posRank(kw?.guest_rank_position);
+          if (a !== null && g !== null) return 'Dual';
+          if (a !== null) return 'Auth';
+          if (g !== null) return 'Guest';
+          return 'Vault';
+        },
+
+        getSerpPresenceTooltip(kw) {
+          if (!kw) return '';
+          const lbl = this.formatSerpPresenceLabel(kw);
+          if (this.isKeywordDisplacedOrUnranked(kw)) {
+            const was = this.formatKeywordWasRank(kw);
+            return was ? (lbl + ' · ' + was) : (lbl + ' (displaced from live SERP)');
+          }
+          return lbl + ' SERP · ' + this.formatKeywordRankBadge(kw);
         },
 
         getSerpPresenceClass(kw) {
-          const p = String(kw?.serp_presence || (kw?.is_displaced ? 'displaced' : 'auth_only')).toLowerCase();
-          if (p === 'dual') return 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100';
-          if (p === 'displaced') return 'bg-white text-slate-500 border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-700';
+          if (this.isKeywordDisplacedOrUnranked(kw)) {
+            return 'bg-white text-slate-500 border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-700';
+          }
+          if (this._posRank(kw?.rank_position) !== null && this._posRank(kw?.guest_rank_position) !== null) {
+            return 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100';
+          }
           return 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
         },
 
-        toggleDayExpanded(dateOrKey) {
-          if (!dateOrKey) return;
-          this.expandedDays[dateOrKey] = !this.expandedDays[dateOrKey];
-        },
-
-        isDayExpanded(dateOrKey) {
-          return Boolean(this.expandedDays[dateOrKey]);
-        },
+        toggleDayExpanded(dateOrKey) { if (dateOrKey) this.expandedDays[dateOrKey] = !this.expandedDays[dateOrKey]; },
+        isDayExpanded(dateOrKey) { return Boolean(this.expandedDays[dateOrKey]); },
+        collapseAllDays() { this.expandedDays = {}; },
 
         expandAllDays() {
           const next = {};
@@ -335,10 +333,6 @@ export function getPinDetailsClientLedgerMembers() {
             if (k) next[k] = true;
           }
           this.expandedDays = next;
-        },
-
-        collapseAllDays() {
-          this.expandedDays = {};
         },
 
         filteredKeywordsForDay(day) {
@@ -355,11 +349,16 @@ export function getPinDetailsClientLedgerMembers() {
           if (!entry || !entry.previous) return { delta: 0, status: 'steady' };
           const prev = (entry.previous.ranking_keywords || []).find((p) => p.keyword === kw.keyword || (kw.keyword_id && p.keyword_id === kw.keyword_id));
           if (!prev) return { delta: 0, status: 'new' };
-          if (kw.is_displaced && prev.is_displaced) return { delta: 0, status: 'steady' };
-          if (kw.is_displaced && !prev.is_displaced) return { delta: 0, status: 'down' };
-          if (!kw.is_displaced && prev.is_displaced) return { delta: 0, status: 'up' };
-          const currRank = Number(kw.rank_position || kw.guest_rank_position || kw.live_serp_rank || kw.rank || 999);
-          const prevRank = Number(prev.rank_position || prev.guest_rank_position || prev.live_serp_rank || prev.rank || 999);
+          const currDisp = this.isKeywordDisplacedOrUnranked(kw);
+          const prevDisp = this.isKeywordDisplacedOrUnranked(prev);
+          if (currDisp && prevDisp) return { delta: 0, status: 'steady' };
+          if (currDisp && !prevDisp) return { delta: 0, status: 'down' };
+          if (!currDisp && prevDisp) return { delta: 0, status: 'up' };
+          const currA = this._posRank(kw.rank_position);
+          const prevA = this._posRank(prev.rank_position);
+          const currRank = currA !== null && prevA !== null ? currA : (currA ?? this._posRank(kw.guest_rank_position));
+          const prevRank = currA !== null && prevA !== null ? prevA : (prevA ?? this._posRank(prev.guest_rank_position));
+          if (currRank === null || prevRank === null) return { delta: 0, status: 'steady' };
           const diff = prevRank - currRank;
           if (diff > 0) return { delta: diff, status: 'up' };
           if (diff < 0) return { delta: Math.abs(diff), status: 'down' };
@@ -367,13 +366,16 @@ export function getPinDetailsClientLedgerMembers() {
         },
 
         getKeywordTierLabel(kw) {
-          if (this.isKeywordDisplacedOrUnranked(kw)) return 'Displaced Vault';
-          const r = Number(kw.rank_position || kw.guest_rank_position || kw.live_serp_rank || kw.rank || 999);
+          if (this.isKeywordDisplacedOrUnranked(kw)) return this.formatSerpPresenceLabel(kw);
+          const a = this._posRank(kw?.rank_position);
+          const g = this._posRank(kw?.guest_rank_position);
+          const r = a !== null && g !== null ? Math.min(a, g) : (a ?? g);
+          if (r === null) return this.formatSerpPresenceLabel(kw);
           if (r <= 3) return 'Top 3';
           if (r <= 10) return 'Top 10';
           if (r <= 50) return 'Ranks 11-50';
           if (r <= 100) return 'Ranks 51-100';
-          return 'Vault';
+          return 'SERP';
         },
 
         getKeywordTierClass(kw) {

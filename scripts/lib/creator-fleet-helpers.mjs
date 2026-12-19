@@ -6,6 +6,7 @@
  */
 
 import { PINTEREST_CLAMP_VALUE, PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/pin-metrics.mjs';
+import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
   activeCreatorFolderFilterSql,
   isCreatorFolderMetadataPaused,
@@ -335,7 +336,8 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
 }
 
 export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { workspaceId = null, env = process.env } = {}) {
-  const normAccount = String(cleanTargetAccount || '').replace(/^@+/, '').trim().toLowerCase();
+  const normAccount = normalizePinterestUsername(cleanTargetAccount);
+  if (!normAccount) return { paused: true, invalid_handle: true, accRow: null };
   let [accRow] = await sql`
     SELECT id, username, display_name, monthly_reach, profile_views, total_pins, profile_status
     FROM competitor_profiles

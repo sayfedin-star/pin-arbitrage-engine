@@ -27,6 +27,7 @@ import {
 } from '../src/modules/keywords/serp-crawler-post-helpers.mjs';
 import { persistGuestSerpAndUnresolvedTx } from '../src/modules/keywords/serp-guest-store.mjs';
 import { persistSerpPromotedPinsTx } from '../src/modules/keywords/serp-promoted-store.mjs';
+import { ingestPinsBatch } from '../src/modules/pins/repository.mjs';
 import {
   upsertSerpPositionsBatch,
   promoteUnresolvedGuestPinsBatch,
@@ -193,9 +194,9 @@ describe('111.1 R2X-P1-GUEST-COLLISION: Thresholds, Atomic Lane Booleans & Share
         { pin_id: '333000000001', rank_position: 2 },
         { pin_id: '333000000002', rank_position: 2 },
         { pin_id: '333000000001', rank_position: 3 },
-        { pin_id: '333000000003', rank_position: 4 }
-      ]).map((r) => [r.pin_id, r.rank_position]),
-      [['333000000001', 2], ['333000000003', 4]]
+        { pin_id: '333000000003', rank_position: 4, prev_rank_position: 7 }
+      ]).map((r) => [r.pin_id, r.rank_position, r.prev_rank_position]),
+      [['333000000001', 2, null], ['333000000003', 4, 7]]
     );
 
     const resolvedInput = [
@@ -251,9 +252,16 @@ describe('111.2 Atomic Slot-R Promotion Displacement, Batch Joins & HOT Guards',
     assert.match(cteSql, /ROW_NUMBER\(\) OVER[\s\S]*dp\.pin_id ASC/i);
     assert.match(cteSql, /displaced_slot_occupants AS\s*\(\s*UPDATE keyword_serp_positions ksp_occ/i);
     assert.match(cteSql, /ksp_occ\.pin_id <> ep\.pin_id[\s\S]*NOT EXISTS \(\s*SELECT 1 FROM effective_promotions ep2/i);
-    for (const marker of ['upserted AS', 'upserted_history AS', 'backfill_daily_history_sig AS', 'backfill_popular_pins AS', 'backfill_promoted_pins AS']) {
+    for (const marker of [
+      'stranded_sig_history AS', 'sig_history_targets AS', 'deleted_sig_history AS',
+      'synthetic_promo_history AS', 'upserted AS', 'upserted_history AS',
+      'backfill_daily_history_sig AS', 'backfill_popular_pins AS', 'backfill_promoted_pins AS'
+    ]) {
       assert.ok(cteSql.includes(marker), `Missing CTE ${marker}`);
     }
+    assert.match(cteSql, /BETWEEN \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 95\) AND \(NOW\(\) AT TIME ZONE 'UTC'\)::date/i);
+    assert.match(cteSql, /NOT EXISTS\s*\(\s*SELECT 1 FROM deleted_sig_history dsh/i);
+    assert.match(cteSql, /ON CONFLICT \(workspace_id, keyword_id, recorded_date, entity_key\) DO UPDATE/i);
     const distinctFromCount = (cteSql.match(/IS DISTINCT FROM/gi) || []).length;
     assert.ok(distinctFromCount >= 16, `Expected HOT IS DISTINCT FROM guards across all 5 CTEs, found ${distinctFromCount}`);
   });
@@ -285,6 +293,21 @@ describe('111.2 Atomic Slot-R Promotion Displacement, Batch Joins & HOT Guards',
     assert.match(hq, /WHERE COALESCE\(keyword_serp_daily_history\.pin_id, EXCLUDED\.pin_id\) IS DISTINCT FROM keyword_serp_daily_history\.pin_id/i);
     assert.match(hq, /LEAST\(keyword_serp_daily_history\.auth_rank, EXCLUDED\.auth_rank\) IS DISTINCT FROM keyword_serp_daily_history\.auth_rank/i);
     assert.match(hq, /LEAST\(keyword_serp_daily_history\.guest_rank, EXCLUDED\.guest_rank\) IS DISTINCT FROM keyword_serp_daily_history\.guest_rank/i);
+
+    const repoSql = createMockSql(() => []);
+    await ingestPinsBatch(repoSql, [
+      { pin_id: '666000000011', workspace_id: 2, keyword_id: 19, rank_position: 1, guest_rank_position: 3, image_signature: SIG_A, save_count: 50 },
+      { pin_id: '666000000012', workspace_id: 2, keyword_id: 19, rank_position: 1, guest_rank_position: 4, image_signature: SIG_B, save_count: 40 },
+      { pin_id: '666000000013', workspace_id: 2, keyword_id: 19, is_displaced: true, last_known_rank: 5, save_count: 30 },
+      { pin_id: '666000000014', workspace_id: 2, keyword_id: 19, rank_position: 2, status: 404, confirmed_deleted: true, deleted_status: 'deleted_404' }
+    ], { inTransaction: true, skipGuestPromotion: true });
+    const repoHistCalls = repoSql.calls.filter((c) => /INSERT INTO keyword_serp_daily_history/i.test(c.sql));
+    assert.equal(repoHistCalls.length, 1, 'ingestPinsBatch must emit one bounded batched daily history call for active SERP rows');
+    const histPayload = unwrapJsonParam(repoHistCalls[0].values[0]);
+    assert.deepEqual(
+      histPayload.map((r) => [r.pin_id, r.auth_rank, r.guest_rank, r.image_signature]),
+      [['666000000011', 1, 3, SIG_A], ['666000000012', null, 4, SIG_B]]
+    );
   });
 });
 

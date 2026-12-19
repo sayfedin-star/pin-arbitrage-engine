@@ -55,13 +55,6 @@ export function openArrayOf(properties, { nullable = false } = {}) {
   };
 }
 
-export function closedArrayOf(properties, { nullable = false } = {}) {
-  return {
-    type: nullable ? ['array', 'null'] : 'array',
-    items: closedObject(properties)
-  };
-}
-
 export const PAGINATION_META_PROPERTIES = {
   page: NULLABLE_INT,
   limit: NULLABLE_INT,

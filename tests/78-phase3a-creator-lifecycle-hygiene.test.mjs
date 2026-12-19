@@ -193,7 +193,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     const sync410Sql = createMockSql((q, vals) => {
       if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) return [{ id: 70, username: 'vanished_brand', monthly_reach: 80000, profile_views: 150000, metadata: {} }];
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
-        tombstoneCalls.push({ q, base: unwrapJsonb(vals[0]), firstSeen: unwrapJsonb(vals[1]), ids: vals[2] });
+        tombstoneCalls.push({ q, stampIso: vals[0], base: unwrapJsonb(vals[1]), ids: vals[2] });
         return [{ id: 70, username: 'vanished_brand', removed_at: '2025-12-13T08:00:00.000Z' }];
       }
       return [];
@@ -203,14 +203,14 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     });
     assert.deepEqual([sync410.is_removed_404, sync410.http_status, sync410.deleted, sync410.pruned], [true, 410, false, false]);
     assert.equal(sync410Sql.calls.some((c) => /^\s*DELETE\b/i.test(c.sql)), false, '404/410 tombstone must execute ZERO deletes');
-    assert.equal(tombstoneCalls[0].base.http_status, 410);
-    assert.match(tombstoneCalls[0].q, /deleted_at\s*=\s*COALESCE\(cp\.deleted_at,\s*NOW\(\)\)/i);
+    assert.deepEqual([tombstoneCalls[0].base.http_status, tombstoneCalls[0].base.profile_status, tombstoneCalls[0].base.removed_at], [410, undefined, undefined]);
+    assert.match(tombstoneCalls[0].q, /deleted_at\s*=\s*COALESCE\(cp\.deleted_at,/i);
     assert.match(tombstoneCalls[0].q, /delta_reach_24h\s*=\s*0/i);
 
     // syncCompetitorPins tombstones on 404 activity pins without deleting
     const pin404Sql = createMockSql((q, vals) => {
       if (/FROM competitor_profiles/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', monthly_reach: 40000, profile_views: 90000, profile_status: 'active', metadata: {} }];
-      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', removed_at: unwrapJsonb(vals[1]).removed_at }];
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', removed_at: vals[0] }];
       return [];
     });
     const pinRes = await creatorIngestMod.syncCompetitorPins(pin404Sql, 71, 'pin_gone_brand', { fetchActivityPinsFn: async () => ({ ok: false, status: 404, notFound: true, pins: [] }) });
@@ -257,7 +257,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     });
     assert.deepEqual([healed.id, healed.profile_status, healed.deleted_at, healed.last_pin_at, healedMetaPatch?.http_status], [70, 'active', null, '2025-12-13T07:00:00.000Z', 200]);
     assert.match(healedInsertSql, /profile_status\s*=\s*'active'[\s\S]*deleted_at\s*=\s*NULL/i);
-    assert.equal(typeof healedMetaPatch?.restored_at, 'string');
+    assert.deepEqual([typeof healedMetaPatch?.restored_at, healedMetaPatch?.profile_status, healedMetaPatch?.removed_at], ['string', undefined, undefined]);
     assert.ok(healSql.calls.some((c) => /DELETE FROM trends_cache/i.test(c.sql)));
 
     // 20h due probes, 20-worker slices, and creator-fleet dispatch exclude removed_404 tombstones

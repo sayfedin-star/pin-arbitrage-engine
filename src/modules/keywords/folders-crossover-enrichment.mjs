@@ -6,8 +6,27 @@
  */
 
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
+import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
-import { cleanExternalDomain } from './folders-crossover-helpers.mjs';
+import { cleanExternalDomain, isLinklessVacuumDomain } from './folders-crossover-helpers.mjs';
+
+function normalizeCreatorHandle(raw) {
+  const clean = String(raw || '').replace(/^@+/, '').trim().toLowerCase();
+  return clean && !isLinklessVacuumDomain(clean) ? clean : '';
+}
+
+function parseCreatorAttrObject(row) {
+  const raw = row?.creator_attribution ?? row?.attr ?? row;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+}
 
 function computeAuthentic3dCreatorDelta(cp, totalVal, latestField, baseField, explicit3dField) {
   if (cp[explicit3dField] !== undefined && cp[explicit3dField] !== null && cp[explicit3dField] !== '') {
@@ -29,12 +48,16 @@ function parseFiniteOrNull(val) {
 
 export async function fetchDomainAndCreatorEnrichment(sql, {
   domainNames,
+  creatorHandles = [],
   effectiveFolderId,
   effectiveWorkspaceId
 }) {
   let degraded = false;
+  const cleanCreatorHandles = Array.from(new Set(
+    (creatorHandles || []).map(normalizeCreatorHandle).filter(Boolean)
+  ));
 
-  const [domainRows, creatorRows] = await Promise.all([
+  const [domainRows, creatorRows, creatorAttributionRows] = await Promise.all([
     domainNames.length > 0
       ? sql`
           SELECT domain, age_days, age_years, ad_network
@@ -102,10 +125,57 @@ export async function fetchDomainAndCreatorEnrichment(sql, {
           console.warn('[folders-crossover] Optional creator profile enrichment warning:', err?.message || err);
           return [];
         })
+      : Promise.resolve([]),
+    cleanCreatorHandles.length > 0
+      ? (() => {
+          const attrFrag = creatorAttributionFlagsSql(sql, {
+            workspaceId: effectiveWorkspaceId,
+            folderId: effectiveFolderId,
+            cpAlias: null,
+            usernameExpr: 'u.handle'
+          });
+          return sql`
+            SELECT
+              u.handle AS username,
+              ${attrFrag} AS creator_attribution
+            FROM UNNEST(${cleanCreatorHandles}::text[]) AS u(handle)
+          `.catch((err) => {
+            if (isPgProgrammingError(err)) throw err;
+            degraded = true;
+            console.warn('[folders-crossover] Optional creator attribution enrichment warning:', err?.message || err);
+            return [];
+          });
+        })()
       : Promise.resolve([])
   ]);
 
-  return { domainRows, creatorRows, degraded };
+  return { domainRows, creatorRows, creatorAttributionRows, degraded };
+}
+
+export function applyCreatorAttributionToPins(allPins, creatorAttributionRows) {
+  const attrMap = new Map();
+  for (const row of (creatorAttributionRows || [])) {
+    const handle = normalizeCreatorHandle(row?.username ?? row?.handle);
+    if (!handle) continue;
+    const rawAttr = parseCreatorAttrObject(row);
+    const rawStatus = String(rawAttr?.profile_status || '').trim().toLowerCase();
+    const profileStatus = (rawStatus === 'personal' || rawStatus === 'removed_404' || rawStatus === 'active')
+      ? rawStatus
+      : 'active';
+    const hasCreatorStudio = Boolean(rawAttr?.has_creator_studio === true && profileStatus === 'active');
+    attrMap.set(handle, { has_creator_studio: hasCreatorStudio, profile_status: profileStatus });
+  }
+  for (const p of allPins) {
+    const handle = normalizeCreatorHandle(p.creator_username);
+    if (!handle) {
+      p.creator_attribution = { has_creator_studio: false, profile_status: null };
+      continue;
+    }
+    const resolved = attrMap.get(handle);
+    p.creator_attribution = resolved
+      ? { has_creator_studio: resolved.has_creator_studio, profile_status: resolved.profile_status }
+      : { has_creator_studio: false, profile_status: 'active' };
+  }
 }
 
 export function applyDomainEnrichmentToPins(allPins, domainRows) {

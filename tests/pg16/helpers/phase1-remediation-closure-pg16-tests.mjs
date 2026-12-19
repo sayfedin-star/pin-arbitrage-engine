@@ -67,7 +67,7 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
     const ws = await createTestWs(tx, 'pg16-rem-settings-ws', {
       taxonomy_refresh_days: 14, empty_annotation_retry_days: 10, default_capsule_mode: 'raw_capsule',
       search: { enabled: true, target_pins: 400 }, boards: { enabled: true, max_boards: 8, target_pins_per_board: 75 },
-      idea_page: { enabled: true, target_pins: 250 }, home_feed: { enabled: false, target_pins: 250 }, related_pins: { enabled: false, target_pins: 300 }
+      idea_page: { enabled: true, target_pins: 250 }, home_feed: { enabled: false, target_pins: 250 }, related_pins: { target_pins: 300 }
     }, {
       auto_trigger_enabled: true, min_saves: 500, min_repins: 2500, max_pin_age_days: 45,
       match_mode: 'all', linkless_only: true, max_pages: 45, seed_dedup_days: 21, engine_mode: 'seo_pure'
@@ -75,9 +75,14 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
     const hdr = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(ws.id), 'content-type': 'application/json' };
     const app = makeTestApp({ sql: tx });
     try {
+      const rBad = await app.inject({
+        method: 'PATCH', url: '/api/workspaces/settings', headers: hdr,
+        payload: { max_pin_age_days: 9999, min_repin_count: 12_000_000 }
+      });
+      assert.equal(rBad.statusCode, 400);
       const rWs = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: hdr,
-        payload: { max_pin_age_days: 9999, min_repin_count: 12_000_000, min_save_count: 8_500_000, extraction_targets: { search: { enabled: true, target_pins: 600 } } }
+        payload: { max_pin_age_days: 3650, min_repin_count: 10_000_000, min_save_count: 8_500_000, extraction_targets: { search: { enabled: true, target_pins: 600 } } }
       });
       assert.equal(rWs.statusCode, 200);
       const rAlias = await app.inject({

@@ -108,7 +108,12 @@ export function renderSerpStudioPromotedTab() {
                       <span class="text-xs font-semibold kw-i line-clamp-2 leading-snug block" x-text="decodeText(ad.title || ad.advertiser_name || 'Sponsored Pin')"></span>
                     </template>
                     <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] kw-n kw-m">
-                      <span class="truncate max-w-[140px] font-semibold kw-t" x-text="decodeText(ad.advertiser_name || (ad.promoter_username ? '@' + ad.promoter_username : 'Advertiser'))"></span>
+                      <template x-if="promotedAdAdvertiserHref(ad)">
+                        <a :href="promotedAdAdvertiserHref(ad)" :target="promotedAdAdvertiserIsExternal(ad) ? '_blank' : null" :rel="promotedAdAdvertiserIsExternal(ad) ? 'noopener noreferrer' : null" class="truncate max-w-[140px] font-semibold kw-t hover:underline kw-rf" x-text="decodeText(ad.advertiser_name || ('@' + String(ad.promoter_username || '').replace(/^@+/, '')))"></a>
+                      </template>
+                      <template x-if="!promotedAdAdvertiserHref(ad)">
+                        <span class="truncate max-w-[140px] font-semibold kw-t" x-text="decodeText(ad.advertiser_name || 'Advertiser')"></span>
+                      </template>
                       <template x-if="promotedAdDomainHref(ad)">
                         <a :href="promotedAdDomainHref(ad)" class="truncate max-w-[130px] kw-t hover:underline kw-rf" x-text="promotedAdDomainLabel(ad)"></a>
                       </template>
@@ -139,8 +144,8 @@ export function renderSerpStudioPromotedTab() {
                         <template x-if="!promotedAdHasDossier(ad) && isValidPinId(ad.pin_id)">
                           <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(ad.pin_id) + '/'" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 kw-t hover:underline kw-rf rounded" title="View Pin on Pinterest"><span>Pinterest</span>${renderIcon('arrow-up-right', 'w-3 h-3')}</a>
                         </template>
-                        <template x-if="promotedAdExternalHref(ad) !== '#' && !promotedAdExternalHref(ad).includes('pinterest.com/pin/')">
-                          <a :href="promotedAdExternalHref(ad)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 kw-t hover:underline kw-rf rounded" title="Open Landing Page"><span>Site</span>${renderIcon('external-link', 'w-3 h-3')}</a>
+                        <template x-if="promotedAdSiteHref(ad) !== '#'">
+                          <a :href="promotedAdSiteHref(ad)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 kw-t hover:underline kw-rf rounded" title="Open Landing Page"><span>Site</span>${renderIcon('external-link', 'w-3 h-3')}</a>
                         </template>
                       </div>
                     </div>

@@ -252,7 +252,7 @@ describe('79.3 Role-Safe Atomic + Track (POST /api/creators/tracked-pins/bulk mo
       (err) => err.status === 403 && err.code === 'PIN_CREATOR_MISMATCH'
     );
 
-    const personalSql = createMockSql((q) => (q.includes('is_active_in_ws') ? [{ id: 34, username: 'personal_acct', website_url: '', metadata: { is_personal_account: true }, is_active_in_ws: true }] : []));
+    const personalSql = createMockSql((q) => (q.includes('is_active_in_ws') ? [{ id: 34, username: 'personal_acct', website_url: '', profile_status: 'personal', metadata: {}, is_active_in_ws: true }] : []));
     await assert.rejects(
       () => handleQuickPeekPinTrack(personalSql, { workspaceId: 1, competitorId: 34, pinId: '500000000003', action: 'enroll' }),
       (err) => err.status === 422 && err.code === 'PERSONAL_ACCOUNT_NOT_ELIGIBLE'
@@ -267,7 +267,8 @@ describe('79.4 Verified Domains (1 -> N), @amazon Law, 4-Tab Parity & Overview H
         return [{
           id: 90, username: 'amazon', display_name: 'Amazon', website_url: 'https://www.amazon.com/',
           monthly_reach: 10000001, profile_views: 10000001, total_pins: 738, profile_status: 'removed_404',
-          metadata: { domain_verified: true, is_verified_merchant: true, last_pin_save_time: '2026-02-10T10:00:00.000Z', removed_at: '2026-03-01T00:00:00.000Z' },
+          deleted_at: '2026-03-01T00:00:00.000Z', last_pin_at: '2026-02-10T10:00:00.000Z',
+          metadata: { domain_verified: true, is_verified_merchant: true },
           _ws_has_full_sweep: true, _ws_is_watchlisted: true, _ws_watchlist_mode: 'full_sweep'
         }];
       }
@@ -287,6 +288,20 @@ describe('79.4 Verified Domains (1 -> N), @amazon Law, 4-Tab Parity & Overview H
       lp: '2026-02-10T10:00:00.000Z', ob: null, op: '2022-05-01T00:00:00.000Z',
       rc: true, vc: true, r404: true, ra: '2026-03-01T00:00:00.000Z', cl: 1
     });
+    assert.ok(detail.profile?.metadata?.domain_verified === true, 'Detail profile.metadata must be preserved');
+    const metricsCall = amzSql.calls.find((c) => c.sql.includes('WITH base_direct_pins AS MATERIALIZED'));
+    assert.match(metricsCall.sql, /MAX\(created_at_pinterest\)\s+AS\s+latest_pin_at/i);
+    assert.doesNotMatch(metricsCall.sql, /MAX\(COALESCE\(created_at_pinterest,\s*first_discovered_at\)\)\s+AS\s+latest_pin_at/i);
+    // Detail API rejects personal profiles with 404 & never masquerades last_synced_at as last_pin_at
+    const persDetailSql = createMockSql((q) => (q.includes('FROM target cp') ? [{ id: 95, username: 'pers_404', profile_status: 'personal', metadata: {} }] : []));
+    await assert.rejects(() => getCompetitorDetail(persDetailSql, 'pers_404', { workspaceId: 1 }), (e) => e?.status === 404);
+    const noPinSql = createMockSql((q) => {
+      if (q.includes('FROM target cp')) return [{ id: 96, username: 'no_pin_biz', profile_status: 'active', last_pin_at: null, last_synced_at: '2026-04-01T12:00:00.000Z', metadata: {} }];
+      if (q.includes('WITH base_direct_pins AS MATERIALIZED')) return [{ total_catalog_pins: 0, latest_pin_at: null, domains_json: [] }];
+      return [];
+    });
+    const noPinDetail = await getCompetitorDetail(noPinSql, 'no_pin_biz', { workspaceId: 1 });
+    assert.deepEqual([noPinDetail.last_pin_at, noPinDetail.profile.last_pin_at, noPinDetail.profile.last_pin_date], [null, null, '—']);
 
     const pinsSql = createMockSql((q) => {
       if (q.includes('FROM competitor_profiles cp')) return [{ id: 90, username: 'amazon', website_url: 'https://www.amazon.com/', metadata: { domain_verified: true, is_verified_merchant: true }, has_full_sweep: true }];

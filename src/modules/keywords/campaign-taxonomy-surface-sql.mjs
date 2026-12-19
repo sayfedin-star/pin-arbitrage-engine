@@ -6,7 +6,7 @@
  * Taxonomy across canonical surfaces `all | active_serp | displaced_vault | newborn | related`.
  *
  * Completely purges Competitor Creators, Promoted Ads, and Personal Watchlist pins/notes.
- * Emits identical 7-column contracts so ONE shared scoped taxonomy engine powers both scopes.
+ * Emits identical 10-column contracts so ONE shared scoped taxonomy engine powers both scopes.
  */
 
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
@@ -14,7 +14,7 @@ import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-s
 import { buildNewbornRunProvenanceExistsSql } from '../newborn/provenance-sql-helpers.mjs';
 import { normalizeTaxonomySurfaceParam } from './taxonomy-sql-shared.mjs';
 
-const NULL_RANK_COLS_SQL = (sql) => sql`NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank`;
+const NULL_RANK_COLS_SQL = (sql) => sql`NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank, NULL::int AS displaced_guest_rank, NULL::timestamptz AS auth_last_seen_at, NULL::timestamptz AS guest_last_seen_at`;
 
 function buildSerpSurfaceSelectSql(sql, { eff, kwIdExprSql, fromWhereSql }) {
   const serpCondSql = eff === 'active_serp'
@@ -30,7 +30,10 @@ function buildSerpSurfaceSelectSql(sql, { eff, kwIdExprSql, fromWhereSql }) {
            ${kwIdExprSql} AS kw_id,
            CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.rank_position, 0) ELSE NULL::int END AS active_rank_position,
            CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.guest_rank_position, 0) ELSE NULL::int END AS active_guest_rank_position,
-           COALESCE(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0), NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0)) AS displaced_rank
+           CASE WHEN ksp.is_displaced = TRUE THEN NULLIF(ksp.last_known_rank, 0) ELSE NULL::int END AS displaced_rank,
+           CASE WHEN ksp.is_displaced = TRUE THEN NULLIF(ksp.last_known_guest_rank, 0) ELSE NULL::int END AS displaced_guest_rank,
+           ksp.auth_last_seen_at,
+           ksp.guest_last_seen_at
     ${fromWhereSql}
       AND ${serpCondSql}
   `;
@@ -64,7 +67,8 @@ export function buildSurfacePinsUnionSql(sql, { fid, wid, surface = 'all', inclu
   });
   return sql`
     SELECT u.pin_id, u.surface_name, u.anchor_ts, u.kw_id,
-           u.active_rank_position, u.active_guest_rank_position, u.displaced_rank
+           u.active_rank_position, u.active_guest_rank_position, u.displaced_rank,
+           u.displaced_guest_rank, u.auth_last_seen_at, u.guest_last_seen_at
     FROM (${unionSql}) u
   `;
 }

@@ -16,7 +16,8 @@ import {
 import {
   repoSafeIsoDate, formatUtcDate, sanitizeDossierSnapMeta
 } from './dossier-normalizers.mjs';
-import { pickFirstPositiveRank, buildRankingKeywordsFromSerp } from './dossier-creator-context.mjs';
+import { buildRankingKeywordsFromSerp } from './dossier-creator-context.mjs';
+import { resolveSnapshotSerpRanks, buildDailyRankingKeyword } from './dossier-trajectory-ranks.mjs';
 
 function toNullNum(v) {
   return (v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
@@ -113,7 +114,7 @@ export function buildDossierSnapshotsAndTrajectory({
         snapshot_date: crawlIso,
         rank_position: sc.rank_position ?? null,
         guest_rank_position: sc.guest_rank_position ?? null,
-        last_known_rank: sc.last_known_rank ?? sc.last_known_guest_rank ?? null,
+        last_known_rank: sc.last_known_rank ?? null,
         last_known_guest_rank: sc.last_known_guest_rank ?? null,
         serp_presence: sc.serp_presence || null,
         is_displaced: Boolean(sc.is_displaced),
@@ -225,49 +226,13 @@ export function buildDossierSnapshotsAndTrajectory({
     const sDate = formatUtcDate(s.snapshot_date);
     const kid = s.keyword_id != null ? Number(s.keyword_id) : null;
     const isToday = Boolean(sDate && sDate === todayUtcStr);
-    const serpMatch = isToday ? ((kid ? serpByKeyword.get(kid) : null) || hubSerpRows[0] || null) : null;
-    const kwSerpRow = kid ? serpByKeyword.get(kid) : null;
-
-    const activeSlotRank = pickFirstPositiveRank(s.rank_position, s.guest_rank_position);
-    const hasValidPositiveRank = activeSlotRank !== null;
-    const hasSerpContext = Boolean(kid || s.keyword_name || serpMatch);
-
-    let isDisplaced = false;
-    let rankPosition = null;
-    let lastKnownRank = null;
-
-    if (hasSerpContext) {
-      if (isToday) {
-        if (s.is_displaced || serpMatch?.is_displaced || !hasValidPositiveRank) {
-          isDisplaced = true;
-          rankPosition = null;
-          lastKnownRank = pickFirstPositiveRank(
-            s.last_known_rank, s.last_known_guest_rank,
-            serpMatch?.last_known_rank, serpMatch?.last_known_guest_rank,
-            serpMatch?.prev_rank_position, serpMatch?.prev_guest_rank_position,
-            serpMatch?.rank_position, serpMatch?.guest_rank_position
-          );
-        } else {
-          isDisplaced = false;
-          rankPosition = activeSlotRank;
-          lastKnownRank = pickFirstPositiveRank(s.last_known_rank, s.last_known_guest_rank) ?? activeSlotRank;
-        }
-      } else if (s.is_displaced || !hasValidPositiveRank) {
-        isDisplaced = Boolean(s.is_displaced);
-        rankPosition = null;
-        lastKnownRank = pickFirstPositiveRank(
-          s.last_known_rank, s.last_known_guest_rank,
-          kwSerpRow?.last_known_rank, kwSerpRow?.last_known_guest_rank,
-          kwSerpRow?.prev_rank_position, kwSerpRow?.prev_guest_rank_position,
-          kwSerpRow?.rank_position, kwSerpRow?.guest_rank_position,
-          s.catalog_rank
-        );
-      } else {
-        isDisplaced = false;
-        rankPosition = activeSlotRank;
-        lastKnownRank = pickFirstPositiveRank(s.last_known_rank, s.last_known_guest_rank) ?? activeSlotRank;
-      }
-    }
+    const kwSerpRow = kid ? (serpByKeyword.get(kid) || null) : null;
+    const hasSerpContext = Boolean(kid || s.keyword_name);
+    const ranks = resolveSnapshotSerpRanks(s, {
+      ref: kwSerpRow,
+      forceDisplaced: Boolean(isToday && kwSerpRow?.is_displaced),
+      hasSerpContext
+    });
 
     const crawlTimestamp = repoSafeIsoDate(s.crawled_at || s.updated_at || s.created_at) || (sDate ? `${sDate}T00:00:00.000Z` : null);
     const updatedTimestamp = repoSafeIsoDate(s.updated_at) || crawlTimestamp;
@@ -277,11 +242,7 @@ export function buildDossierSnapshotsAndTrajectory({
       crawled_at: crawlTimestamp,
       updated_at: updatedTimestamp,
       keyword_name: kid ? (kwMap.get(kid) || s.keyword_name || `Keyword #${kid}`) : (s.keyword_name || null),
-      is_displaced: isDisplaced,
-      rank_position: rankPosition,
-      guest_rank_position: isDisplaced ? null : pickFirstPositiveRank(s.guest_rank_position),
-      last_known_rank: lastKnownRank,
-      last_known_guest_rank: pickFirstPositiveRank(s.last_known_guest_rank, kwSerpRow?.last_known_guest_rank)
+      ...ranks
     };
   });
 
@@ -329,28 +290,7 @@ export function buildDossierSnapshotsAndTrajectory({
     day.reaction_count = Math.max(day.reaction_count, Number(s.reaction_count) || 0);
     if (s.keyword_name) {
       const kwSerp = s.keyword_id ? serpByKeyword.get(Number(s.keyword_id)) : null;
-      const activePos = pickFirstPositiveRank(s.rank_position, s.guest_rank_position);
-      const effDisplaced = Boolean(s.is_displaced) || activePos === null;
-      const liveRank = effDisplaced ? null : activePos;
-      const vaultRank = effDisplaced
-        ? (pickFirstPositiveRank(
-            s.last_known_rank, s.last_known_guest_rank,
-            kwSerp?.last_known_rank, kwSerp?.last_known_guest_rank,
-            kwSerp?.rank_position, kwSerp?.guest_rank_position
-          ) ?? 100)
-        : null;
-      const kwObj = {
-        keyword_id: s.keyword_id,
-        keyword: s.keyword_name,
-        rank: effDisplaced ? vaultRank : liveRank,
-        rank_position: effDisplaced ? null : pickFirstPositiveRank(s.rank_position),
-        guest_rank_position: effDisplaced ? null : pickFirstPositiveRank(s.guest_rank_position),
-        last_known_rank: vaultRank,
-        last_known_guest_rank: pickFirstPositiveRank(s.last_known_guest_rank, kwSerp?.last_known_guest_rank),
-        is_displaced: effDisplaced,
-        live_serp_rank: liveRank,
-        vault_rank: vaultRank
-      };
+      const kwObj = buildDailyRankingKeyword(s, kwSerp);
       const existingKwIdx = day.ranking_keywords.findIndex((k) => (
         (k.keyword_id && s.keyword_id && k.keyword_id === s.keyword_id) ||
         (String(k.keyword || '').toLowerCase() === String(s.keyword_name || '').toLowerCase())

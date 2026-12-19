@@ -109,28 +109,41 @@ export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_I
       cookie_health,
       cookie_checked_at,
       cookie_last_error,
+      auth_cooldown_until,
+      auth_lease_until,
+      auth_lease_owner,
       pin_graph_rules,
       updated_at
     )
-    VALUES (${wid}, ${storedValue}, 'untested', NULL, NULL, ${jsonbParam(sql, normalizePinGraphRules())}, NOW())
+    VALUES (${wid}, ${storedValue}, 'untested', NULL, NULL, NULL, NULL, NULL, ${jsonbParam(sql, normalizePinGraphRules())}, NOW())
     ON CONFLICT (workspace_id) DO UPDATE SET
       pinterest_cookie_enc = EXCLUDED.pinterest_cookie_enc,
       cookie_health = 'untested',
       cookie_checked_at = NULL,
       cookie_last_error = NULL,
+      auth_cooldown_until = NULL,
+      auth_lease_until = NULL,
+      auth_lease_owner = NULL,
       updated_at = NOW()
-    RETURNING COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery;
+    RETURNING
+      COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
+      auth_daily_requests,
+      auth_daily_date,
+      auth_cooldown_until,
+      auth_lease_until;
   `;
 
+  const row = rows?.[0] || null;
   return {
     workspace_id: wid,
     has_cookie: true,
     is_configured: true,
-    guest_only_discovery: Boolean(rows?.[0]?.guest_only_discovery === true),
+    guest_only_discovery: Boolean(row?.guest_only_discovery === true),
     preview: '[CONFIGURED]',
     cookie_health: 'untested',
     cookie_checked_at: null,
-    cookie_last_error: null
+    cookie_last_error: null,
+    zone_a_guard: buildZoneAGuardTelemetry(row, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
   };
 }
 
@@ -150,20 +163,30 @@ export async function clearWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_
       cookie_health = 'missing',
       cookie_checked_at = NULL,
       cookie_last_error = NULL,
+      auth_cooldown_until = NULL,
+      auth_lease_until = NULL,
+      auth_lease_owner = NULL,
       updated_at = NOW()
     WHERE workspace_id = ${wid}
-    RETURNING COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery;
+    RETURNING
+      COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
+      auth_daily_requests,
+      auth_daily_date,
+      auth_cooldown_until,
+      auth_lease_until;
   `;
 
+  const row = rows?.[0] || null;
   return {
     workspace_id: wid,
     has_cookie: false,
     is_configured: false,
-    guest_only_discovery: Boolean(rows?.[0]?.guest_only_discovery === true),
+    guest_only_discovery: Boolean(row?.guest_only_discovery === true),
     preview: '',
     cookie_health: 'missing',
     cookie_checked_at: null,
-    cookie_last_error: null
+    cookie_last_error: null,
+    zone_a_guard: buildZoneAGuardTelemetry(row, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
   };
 }
 

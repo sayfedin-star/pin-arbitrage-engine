@@ -315,16 +315,26 @@ export async function getTopDestinationUrls(sql, competitorId, {
         jsonb_build_object(
           'keyword', sub.keyword,
           'keyword_slug', sub.keyword_slug,
-          'rank_position', sub.best_rank,
+          'rank_position', sub.rank_position,
+          'guest_rank_position', sub.guest_rank_position,
+          'last_known_rank', sub.last_known_rank,
+          'last_known_guest_rank', sub.last_known_guest_rank,
+          'auth_last_seen_at', sub.auth_last_seen_at,
+          'guest_last_seen_at', sub.guest_last_seen_at,
           'is_displaced', sub.is_displaced
         )
-        ORDER BY sub.is_displaced ASC, sub.best_rank ASC NULLS LAST
+        ORDER BY sub.is_displaced ASC, sub.rank_position ASC NULLS LAST, sub.guest_rank_position ASC NULLS LAST, sub.last_known_rank ASC NULLS LAST, sub.last_known_guest_rank ASC NULLS LAST
       ) AS ranked_keywords
       FROM (
         SELECT
           tk.keyword,
           MAX(tk.canonical_keyword) AS keyword_slug,
-          MIN(COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank)) AS best_rank,
+          MIN(NULLIF(ksp.rank_position, 0)) FILTER (WHERE ksp.is_displaced = FALSE) AS rank_position,
+          MIN(NULLIF(ksp.guest_rank_position, 0)) FILTER (WHERE ksp.is_displaced = FALSE) AS guest_rank_position,
+          MIN(NULLIF(ksp.last_known_rank, 0)) AS last_known_rank,
+          MIN(NULLIF(ksp.last_known_guest_rank, 0)) AS last_known_guest_rank,
+          MAX(ksp.auth_last_seen_at) AS auth_last_seen_at,
+          MAX(ksp.guest_last_seen_at) AS guest_last_seen_at,
           BOOL_AND(ksp.is_displaced) AS is_displaced
         FROM public.keyword_serp_positions ksp
         JOIN public.tracked_keywords tk ON tk.id = ksp.keyword_id
@@ -336,7 +346,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
             WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         GROUP BY tk.keyword
-        ORDER BY BOOL_AND(ksp.is_displaced) ASC, MIN(COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank)) ASC NULLS LAST
+        ORDER BY BOOL_AND(ksp.is_displaced) ASC, MIN(NULLIF(ksp.rank_position, 0)) FILTER (WHERE ksp.is_displaced = FALSE) ASC NULLS LAST, MIN(NULLIF(ksp.guest_rank_position, 0)) FILTER (WHERE ksp.is_displaced = FALSE) ASC NULLS LAST, MIN(NULLIF(ksp.last_known_rank, 0)) ASC NULLS LAST, MIN(NULLIF(ksp.last_known_guest_rank, 0)) ASC NULLS LAST
         LIMIT 8
       ) sub
     ) rk ON TRUE;

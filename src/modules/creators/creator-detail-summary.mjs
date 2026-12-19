@@ -188,15 +188,13 @@ export function computeCreatorDetailSummary({ profile, profileMeta, boards, snap
   const resolvedMonthlyReach = resolvePositiveFromSnapshots(profile.monthly_reach, 'monthly_reach');
   const resolvedProfileViews = resolvePositiveFromSnapshots(profile.profile_views, 'profile_views');
 
-  const metaLastPinSaveMs = safeDateMs(profileMeta?.last_pin_save_time);
+  const profileLastPinMs = safeDateMs(profile.last_pin_at);
   const indexedLatestPinMs = safeDateMs(aggStats.latest_pin_at);
-  const bestLastPinMs = Number.isFinite(metaLastPinSaveMs) && Number.isFinite(indexedLatestPinMs)
-    ? Math.max(metaLastPinSaveMs, indexedLatestPinMs)
-    : (Number.isFinite(metaLastPinSaveMs) ? metaLastPinSaveMs : (Number.isFinite(indexedLatestPinMs) ? indexedLatestPinMs : NaN));
+  const bestLastPinMs = Number.isFinite(profileLastPinMs) && Number.isFinite(indexedLatestPinMs)
+    ? Math.max(profileLastPinMs, indexedLatestPinMs)
+    : (Number.isFinite(profileLastPinMs) ? profileLastPinMs : (Number.isFinite(indexedLatestPinMs) ? indexedLatestPinMs : NaN));
   const lastPinAt = Number.isFinite(bestLastPinMs) ? toIsoOrNull(bestLastPinMs) : null;
-  const latestPinDateStr = Number.isFinite(bestLastPinMs)
-    ? formatDate(bestLastPinMs)
-    : (profile.last_synced_at ? formatDate(Date.parse(String(profile.last_synced_at))) : '—');
+  const latestPinDateStr = Number.isFinite(bestLastPinMs) ? formatDate(bestLastPinMs) : '—';
 
   return {
     accountAgeDays, accountCreatedDateStr, strategyAgeDays, oldestBoardDateStr,

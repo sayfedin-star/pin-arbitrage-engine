@@ -390,7 +390,7 @@ describe('112.4 P0-7 Eliminated Silent Fleet Wideners & is_paused Exclusion', ()
     assert.deepEqual(await resolveActiveWorkspaceIds(createMockSql(() => []), null), []);
     const unforcedSql = createMockSql((q) => {
       if (/SELECT id FROM workspaces/i.test(q)) return [{ id: 1 }];
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, newborn_settings: { automation: { auto_track_enabled: false } } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1 }];
       return [];
     });
     const unforcedRes = await runNewbornFleetDispatch({

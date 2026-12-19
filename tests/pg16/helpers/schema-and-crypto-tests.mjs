@@ -235,8 +235,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(ws1Settings?.watchlist_pins_auto_related_enabled, false);
   assert.equal(Number(ws1Settings?.watchlist_pins_related_limit), 30);
   assert.equal(ws1Settings?.execution_mode, 'fleet');
-  assert.equal(ws1Settings?.extraction_targets?.related_pins?.enabled, false);
+  assert.equal('enabled' in (ws1Settings?.extraction_targets?.related_pins || {}), false);
+  assert.equal(Number(ws1Settings?.extraction_targets?.related_pins?.target_pins), 300);
   assert.equal(ws1Settings?.extraction_targets?.home_feed?.enabled, false);
+  assert.equal(ws1Settings?.pin_graph_rules?.match_mode, 'all');
   assert.equal(Number(ws1Settings?.pin_graph_rules?.min_repins), 1500);
   assert.equal(Number(ws1Settings?.pin_graph_rules?.seed_dedup_days), 14);
   assert.equal(ws1Settings?.pin_graph_rules?.engine_mode, 'seo_pure');

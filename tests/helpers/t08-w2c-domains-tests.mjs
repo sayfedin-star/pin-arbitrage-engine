@@ -157,7 +157,10 @@ export async function runWave2CDomainsBehavioralTests() {
   const kw2Entry = consolidated.keywordMatrixMap.get(2);
   assert.equal(kw2Entry.slots_detail, undefined, 'Retired slots_detail must be removed in favor of compact slot_refs');
   const day1SlotRef = kw2Entry.slot_refs.find((s) => s.pin_id === '702');
-  assert.deepEqual(day1SlotRef, { pin_id: '702', rank_position: 2, guest_rank_position: null, is_displaced: false, serp_presence: null });
+  assert.deepEqual(day1SlotRef, {
+    pin_id: '702', rank_position: 2, guest_rank_position: null, is_displaced: false, serp_presence: null,
+    last_known_rank: null, last_known_guest_rank: null, displaced_origin: null
+  });
 
   // #34 Fix #6: Campaign-scoped domain SQL enforces composite workspace_id on keyword_folder_items & unfoldered Newborn provenance
   const folderCteText = flattenFrag(buildDomainAggregationCtes({ workspaceId: 2, fId: 7, kId: null, referenceTime: '2026-06-01T00:00:00Z' }));
@@ -248,7 +251,11 @@ export async function runWave2CDomainsBehavioralTests() {
   const vm = rig.appInstance;
   assert.equal(vm.getAdNetworkBadgeText('organic_unlinked'), 'Organic / Linkless');
   assert.equal(vm.getKeywordHref('sourdough-bread-tips'), '/keywords/sourdough-bread-tips');
-  assert.equal(vm.getCreatorHref('artisan_baker'), '/creators/@artisan_baker');
+  assert.equal(vm.getCreatorHref('artisan_baker'), 'https://www.pinterest.com/artisan_baker/', 'Untracked handle must route externally via getCreatorNavHref');
+  assert.equal(vm.getCreatorHref('artisan_baker', { is_tracked_in_workspace: true, is_personal_account: false }, 'account'), '/creators/@artisan_baker');
+  assert.equal(vm.getCreatorHref('gone_404', { is_tracked_in_workspace: true, is_removed_404: true, profile_status: 'removed_404' }, 'account'), 'https://www.pinterest.com/gone_404/');
+  assert.equal(vm.canTrackCreatorInline('gone_404', { is_removed_404: true, profile_status: 'removed_404' }, 'account'), false, 'removed_404 creators must not expose + Track Creator');
+  assert.ok(domainsHtml.includes("getCreatorNavHref(acc.username, acc, 'account')"), 'Domains accounts profile link must delegate to getCreatorNavHref');
   assert.equal(vm.isOrganicDomain('uploaded by user'), true);
   assert.equal(vm.isOrganicDomain('youtube.com'), false);
   assert.equal(vm.formatVelocity(null), '—', 'NULL Day-1 velocity must render em-dash');

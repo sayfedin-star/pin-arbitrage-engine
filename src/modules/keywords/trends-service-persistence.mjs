@@ -57,12 +57,12 @@ export async function hydrateDbCachedTrendsPayload(sql, {
   }
   if (options?.seedKeywordId && Array.isArray(cachedPayload.collage_images) && cachedPayload.collage_images.length > 0 && !readOnly && !skipCacheWrite) {
     await syncPopularPinsHistory(sql, {
-      keywordId: options.seedKeywordId, term: cleanTerm, country: safeCountry, collageImages: cachedPayload.collage_images
+      keywordId: options.seedKeywordId, term: cleanTerm, country: safeCountry, collageImages: cachedPayload.collage_images, workspaceId: options.workspaceId ?? null
     }).catch(logNonFatalPg('popular pins history sync failed'));
   }
   if (options?.seedKeywordId) {
     const histPins = await loadKeywordPopularPinsHistory(sql, {
-      keywordId: options.seedKeywordId, country: safeCountry, term: cachedPayload.term || cleanTerm
+      keywordId: options.seedKeywordId, country: safeCountry, term: cachedPayload.term || cleanTerm, workspaceId: options.workspaceId ?? null
     }).catch(logNonFatalPg('popular pins history load failed', []));
     if (Array.isArray(histPins) && histPins.length > 0) cachedPayload = { ...cachedPayload, popular_pins: histPins };
   }
@@ -90,13 +90,14 @@ export async function persistTrendsFetchSideEffects(sql, {
         keywordId: options.seedKeywordId ?? null,
         term: value.term || cleanTerm,
         country: safeCountry,
-        collageImages: value.collage_images
+        collageImages: value.collage_images,
+        workspaceId: options.workspaceId ?? null
       }).catch(logNonFatalPg('popular pins history sync failed'));
     }
   }
   if (options?.seedKeywordId) {
     const histPins = await loadKeywordPopularPinsHistory(sql, {
-      keywordId: options.seedKeywordId, country: safeCountry, term: value.term || cleanTerm
+      keywordId: options.seedKeywordId, country: safeCountry, term: value.term || cleanTerm, workspaceId: options.workspaceId ?? null
     }).catch(logNonFatalPg('popular pins history load failed', []));
     if (Array.isArray(histPins) && histPins.length > 0) {
       value = { ...value, popular_pins: histPins };

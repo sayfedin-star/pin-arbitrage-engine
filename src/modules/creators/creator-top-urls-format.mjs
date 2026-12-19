@@ -7,6 +7,7 @@
 
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import {
   decodeWireTextOnce,
   escapeRawHtmlTags,
@@ -17,6 +18,12 @@ import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { safeDestUrl, safeImageUrl } from './creator-top-url-pins.mjs';
 
 const CTRL_CHARS_RE = /[\u0000-\u001F\u007F]/;
+
+function posRank(v) {
+  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+}
 
 function sanitizeCleanSlugWire(rawSlug) {
   const raw = toSafePrimitiveString(rawSlug).trim();
@@ -98,11 +105,25 @@ export function formatTopUrlsResponse({
           const safeSlug = rawSlug && !CTRL_CHARS_RE.test(rawSlug) && !hasDangerousExecutableUriScheme(rawSlug)
             ? escapeRawHtmlTags(rawSlug)
             : (decodedKw ? toCanonicalKeywordSlug(decodedKw) : '');
+          const authRank = kw?.is_displaced ? null : posRank(kw?.rank_position);
+          const guestRank = kw?.is_displaced ? null : posRank(kw?.guest_rank_position);
+          const lastKnownAuth = posRank(kw?.last_known_rank);
+          const lastKnownGuest = posRank(kw?.last_known_guest_rank);
+          const displaced = Boolean(kw?.is_displaced) && authRank === null && guestRank === null;
+          const displacedOrigin = displaced
+            ? (typeof kw?.displaced_origin === 'string'
+              ? kw.displaced_origin
+              : deriveDisplacedOrigin({ ...kw, rank_position: null, guest_rank_position: null, last_known_rank: lastKnownAuth, last_known_guest_rank: lastKnownGuest, is_displaced: true }))
+            : null;
           return {
             keyword: decodedKw,
             keyword_slug: safeSlug,
-            ...(kw?.rank_position !== undefined ? { rank_position: kw.rank_position != null ? Number(kw.rank_position) : null } : {}),
-            ...(kw?.is_displaced !== undefined ? { is_displaced: Boolean(kw.is_displaced) } : {})
+            ...(kw?.rank_position !== undefined || displaced ? { rank_position: authRank } : {}),
+            ...(kw?.guest_rank_position !== undefined ? { guest_rank_position: guestRank } : {}),
+            ...(kw?.last_known_rank !== undefined ? { last_known_rank: lastKnownAuth } : {}),
+            ...(kw?.last_known_guest_rank !== undefined ? { last_known_guest_rank: lastKnownGuest } : {}),
+            ...(kw?.is_displaced !== undefined ? { is_displaced: displaced } : {}),
+            ...(displacedOrigin ? { displaced_origin: displacedOrigin } : {})
           };
         }),
         first_pin_date: r.first_pin_date,

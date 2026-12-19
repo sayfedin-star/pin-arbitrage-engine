@@ -144,14 +144,13 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
   const colStatus = String(profileRow?.profile_status || '').trim().toLowerCase();
   const isRemoved404 = Boolean(
     colStatus === 'removed_404' ||
+    profileRow?.deleted_at != null ||
     nonBizCache?.classification === 'not_found'
   );
   const isDeadShell = !isRemoved404 && nonBizCache?.classification === 'dead_shell';
   const isPersonalAccount = Boolean(
     !isRemoved404 && (
       colStatus === 'personal' ||
-      profMeta.is_personal_account === true ||
-      String(profMeta.account_classification || '').toLowerCase() === 'personal' ||
       nonBizCache?.is_personal_account === true ||
       nonBizCache?.classification === 'personal'
     )

@@ -195,11 +195,19 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
   });
   const settingsApp = await createPooledTestApp({ sql: settingsSql });
   try {
-    const legacyPatch = await settingsApp.inject({
+    const badExec = await settingsApp.inject({
       method: 'PATCH',
       url: '/api/workspaces/settings',
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
       payload: { keyword_settings: { breakout_max_pin_age_days: 45 }, execution_mode: 'invalid_mode' }
+    });
+    assert.equal(badExec.statusCode, 400, 'Invalid execution_mode must return 400');
+
+    const legacyPatch = await settingsApp.inject({
+      method: 'PATCH',
+      url: '/api/workspaces/settings',
+      headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+      payload: { keyword_settings: { breakout_max_pin_age_days: 45 }, execution_mode: 'fleet' }
     });
     assert.equal(legacyPatch.statusCode, 200);
     assert.equal(capturedMaxAge, 45);

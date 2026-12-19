@@ -59,7 +59,7 @@ export function runKeywordsV6ShrinkageAndOverlayAssertions() {
     const popStart = html.indexOf('aria-label="Popular Pins"');
     const popEnd = html.indexOf('</section>', popStart);
     const popHtml = popStart !== -1 && popEnd !== -1 ? html.slice(popStart, popEnd) : '';
-    assert.ok(popHtml.includes("p.times_seen + 'x'") && popHtml.includes('Visual &#8599;') && popHtml.includes("'#' + p.pin_id"), `[${label}] Popular Pins must render Nx badge, Visual search & #PinID links`);
+    assert.ok(popHtml.includes("p.times_seen + 'x'") && popHtml.includes('Visual &#8599;') && popHtml.includes("'#' + p.pin_id") && popHtml.includes('p.has_dossier === true'), `[${label}] Popular Pins must render Nx badge, Visual search & workspace-gated #PinID links`);
     assert.equal(/<a\b[^>]*>(?:(?!<\/a>)[\s\S])*<a\b/.test(popHtml), false, `[${label}] Popular Pins must have zero nested <a> tags`);
     assert.equal(html.includes('Top 100 Pins'), false, `[${label}] Keywords intake/fleet Top-N ceiling must not expose 100`);
   }
@@ -83,8 +83,9 @@ export async function runKeywordsV6RatioAndPopularPinsTests(createRig) {
             term: 'boho lamp',
             collage_images: [],
             popular_pins: [
-              { pin_id: '900111222333', title: 'Rattan &amp; Lamp', image_url: 'https://i.pinimg.com/236x/11/22/33.jpg', domain: 'decor.example', saves: 840 },
-              { id: '900444555666', title: 'Warm Pendant', image_url: 'https://i.pinimg.com/474x/44/55/66.jpg', pinner: { full_name: 'Studio Lamp' }, save_count: 510 }
+              { pin_id: '900111222333', has_dossier: true, title: 'Rattan &amp; Lamp', image_url: 'https://i.pinimg.com/236x/11/22/33.jpg', domain: 'decor.example', saves: 840 },
+              { id: '900444555666', title: 'Warm Pendant', image_url: 'https://i.pinimg.com/474x/44/55/66.jpg', pinner: { full_name: 'Studio Lamp' }, save_count: 510 },
+              { pin_id: '900777888999', has_dossier: false, title: 'Cross WS Lamp', image_url: 'https://i.pinimg.com/474x/77/88/99.jpg', domain: 'other.example', saves: 220 }
             ]
           }
         });
@@ -120,17 +121,19 @@ export async function runKeywordsV6RatioAndPopularPinsTests(createRig) {
   assert.equal(trReq.body.folder_id, 42);
 
   const pop = kw.effectivePopularPins;
-  assert.equal(pop.length, 2);
-  assert.equal(pop[0].pin_id, '900111222333', 'Popular Pins with resolved pin_id opens internal /pin/:id dossier');
+  assert.equal(pop.length, 3);
+  assert.equal(pop[0].pin_id, '900111222333', 'Popular Pins with workspace has_dossier=true opens internal /pin/:id dossier');
+  assert.equal(pop[0].has_dossier, true);
   assert.equal(pop[0].hd_url, 'https://i.pinimg.com/736x/11/22/33.jpg');
   assert.equal(pop[1].hd_url, 'https://i.pinimg.com/736x/44/55/66.jpg');
   assert.equal(pop[0].pinterest_url, '/pin/900111222333');
+  assert.deepEqual([pop[2].pin_id, pop[2].has_dossier, pop[2].pinterest_url], ['900777888999', false, 'https://www.pinterest.com/pin/900777888999/'], 'Cross-workspace Popular Pin must route externally (zero 404)');
 
   assert.equal(kw.popularPinsView, 'collage', 'Popular Pins default view must be collage');
   for (const mode of ['full', 'collage']) {
     kw.setPopularPinsView(mode);
     assert.equal(kw.popularPinsView, mode);
-    assert.equal(kw.effectivePopularPins.length, 2);
+    assert.equal(kw.effectivePopularPins.length, 3);
   }
 
   assert.equal(kw.inspectPopularPin, undefined, 'Dead inspectPopularPin must be purged');

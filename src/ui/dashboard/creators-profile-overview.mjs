@@ -180,7 +180,7 @@ export function renderCreatorsProfileOverview() {
                   <div class="space-y-3 text-xs">
                     <div class="flex items-center justify-between border-b pae-border pb-2.5">
                       <span class="pae-muted">Last Pin</span>
-                      <span class="font-semibold pae-num pae-text" x-text="formatLocaleDate(activeCreatorMeta.last_pin_at)"></span>
+                      <span class="font-semibold pae-num pae-text" x-text="formatUtcDateTime(activeCreatorMeta.last_pin_at)"></span>
                     </div>
                     <template x-if="activeCreatorMeta.oldest_board_at">
                       <div class="flex items-center justify-between border-b pae-border pb-2.5">

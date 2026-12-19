@@ -7,6 +7,12 @@ import { renderIcon } from '../shared/pae-icon.mjs';
 const CARD_ACT = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-ico kw-rf';
 const PAGE_ICON = 'inline-flex items-center justify-center w-8 h-8 rounded-lg kw-btn disabled:opacity-40 kw-rf';
 const SVG_CAL = renderSvgIcon('calendar', { className: 'w-2.5 h-2.5 shrink-0' });
+const VAULT_BADGE = `<template x-if="pin.is_displaced">
+                        <div class="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-lg bg-slate-950/85 text-slate-100 kw-n font-bold text-[10px] border border-slate-700 flex items-center gap-1">
+                          <span x-text="getVaultLabel(pin,'origin')"></span>
+                          <template x-if="getVaultLabel(pin)"><span class="text-slate-300 text-[9px] font-normal" x-text="getVaultLabel(pin)"></span></template>
+                        </div>
+                      </template>`;
 
 export function renderSerpStudioMatrixCards() {
   return `        <!-- VIEW MODE 2: CARDS VIEW -->
@@ -44,12 +50,7 @@ export function renderSerpStudioMatrixCards() {
                           </template>
                         </div>
                       </template>
-                      <template x-if="pin.is_displaced">
-                        <div class="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-lg bg-slate-950/85 text-slate-100 kw-n font-bold text-[10px] border border-slate-700 flex items-center gap-1">
-                          <span x-text="'#' + (pin.catalog_rank || '—')"></span>
-                          <span class="text-slate-300 text-[9px] font-normal" x-text="'(Was #' + (pin.last_known_rank ?? pin.last_known_guest_rank ?? '?') + ')'"></span>
-                        </div>
-                      </template>
+                      ${VAULT_BADGE}
                     </a>
                   </template>
                   <template x-if="!pin.pin_id && (!pin.destination_url || safeUrl(pin.destination_url) === '#')">
@@ -66,6 +67,7 @@ export function renderSerpStudioMatrixCards() {
                           </template>
                         </div>
                       </template>
+                      ${VAULT_BADGE}
                     </div>
                   </template>
 

@@ -137,6 +137,8 @@ export async function keywordsSerpRoutesPlugin(app) {
       if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
     }
     const slug = String(searchParams.get('slug') || searchParams.get('keyword') || '').trim();
+    const rawFolderId = searchParams.get('folder_id');
+    const folderId = (rawFolderId !== null && String(rawFolderId).trim() !== '') ? parseStrictPositiveInt(rawFolderId) : null;
     const activeOnly = searchParams.get('active_only') === 'true';
     const limit = Math.min(250, Math.max(1, Number(searchParams.get('limit')) || 100));
     try {
@@ -145,7 +147,7 @@ export async function keywordsSerpRoutesPlugin(app) {
         if (resolved) keywordId = resolved.id;
       }
       if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id or slug is required' }, 400);
-      const result = await listKeywordPromotedPins(sql, keywordId, { workspaceId, activeOnly, limit });
+      const result = await listKeywordPromotedPins(sql, keywordId, { workspaceId, folderId, activeOnly, limit });
       return jsonResponse({ success: true, workspace_id: workspaceId, ...result }, 200, 15);
     } catch (err) {
       return handleScopedKeywordError(err);

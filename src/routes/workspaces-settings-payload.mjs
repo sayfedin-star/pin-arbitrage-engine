@@ -8,7 +8,10 @@
 
 import { createHttpError } from '../http/security-and-response.mjs';
 import { workspaceSettingsBootstrapCache } from '../lib/cache-registry.mjs';
-import { normalizeWatchlistPinsRelatedLimit } from '../modules/workspaces/settings-helpers.mjs';
+import {
+  assertWorkspaceSettingsPatchBounds,
+  normalizeWatchlistPinsRelatedLimit
+} from '../modules/workspaces/settings-helpers.mjs';
 import {
   DEFAULT_WORKSPACE_ID, VALID_WATCHLIST_SWEEP_INTERVALS, VALID_NEWBORN_CADENCE_DAYS,
   VALID_TAXONOMY_REFRESH_DAYS, VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS, VALID_TAXONOMY_UNMAPPED_RETRY_DAYS,
@@ -20,8 +23,6 @@ import {
   buildRelatedPinsStatus, getWorkspaceSettingsBundle, buildZoneAGuardTelemetry
 } from '../modules/workspaces/context.mjs';
 import {
-  SURFACES_CATALOG, VALID_UPLOAD_PROVENANCE, OFFICIAL_L1_INTERESTS,
-  SUPPORTED_TREND_TYPES, SUPPORTED_TREND_COUNTRIES,
   getNewbornSettings, evaluateAutomationSchedule, getNewbornCookieStatus
 } from '../modules/newborn/settings.mjs';
 import { getSqlInstanceTag, hasOwn, isPlainObj } from './route-helpers.mjs';
@@ -56,12 +57,6 @@ export function normalizeWorkspaceSettingsPatchBody(body) {
     throw createHttpError(400, '"settings" must be a JSON object.', { code: 'BAD_REQUEST' });
   }
   const src = isPlainObj(body.settings) ? body.settings : body;
-  if (src.default_serp_top_n !== undefined && src.default_serp_top_n !== null && src.default_serp_top_n !== '' && !parsePositiveWorkspaceId(src.default_serp_top_n)) {
-    throw createHttpError(400, 'Valid positive integer default_serp_top_n is required.', { code: 'BAD_REQUEST' });
-  }
-  if (src.watchlist_pins_related_limit !== undefined && src.watchlist_pins_related_limit !== null && src.watchlist_pins_related_limit !== '' && !parsePositiveWorkspaceId(src.watchlist_pins_related_limit)) {
-    throw createHttpError(400, 'Valid positive integer watchlist_pins_related_limit (10-50) is required.', { code: 'BAD_REQUEST' });
-  }
   const out = { ...src };
   if (src.qualification !== undefined) {
     if (!isPlainObj(src.qualification)) throw createHttpError(400, 'qualification must be a plain JSON object.', { code: 'BAD_REQUEST' });
@@ -82,6 +77,7 @@ export function normalizeWorkspaceSettingsPatchBody(body) {
       out.pin_graph_rules = { ...(out.pin_graph_rules || {}), engine_mode: rawEngine };
     }
   }
+  assertWorkspaceSettingsPatchBounds(out);
   return out;
 }
 
@@ -90,10 +86,13 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
   const bundle = await getWorkspaceSettingsBundle(sql, numericWid, { includeNewborn: true, includeCookieEnc: true, env });
   const rawSettings = savedSettings || bundle.wsSettings;
   const preloadedRow = bundle.newbornSettings || (rawSettings ? {
-    newborn_settings: null, max_pin_age_days: rawSettings.max_pin_age_days,
+    max_pin_age_days: rawSettings.max_pin_age_days,
     min_repin_count: rawSettings.min_repin_count, min_save_count: rawSettings.min_save_count,
     guest_only_discovery: rawSettings.guest_only_discovery, extraction_targets: rawSettings.extraction_targets,
-    pin_graph_rules: rawSettings.pin_graph_rules, updated_at: rawSettings.updated_at
+    pin_graph_rules: rawSettings.pin_graph_rules,
+    last_discovery_run_at: rawSettings.last_discovery_run_at ?? null,
+    last_watchlist_poll_at: rawSettings.last_watchlist_poll_at ?? null,
+    updated_at: rawSettings.updated_at
   } : null);
   const [nbSettings, rawCookieStatus] = await Promise.all([
     getNewbornSettings(sql, { workspaceId: numericWid, preloadedRow }),
@@ -122,16 +121,13 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
     watchlist_pins_related_limit: normalizeWatchlistPinsRelatedLimit(rawSettings?.watchlist_pins_related_limit, 30),
     related_pins_status: relatedPinsStatus
   };
-  const { pinterest_cookie_enc: _e, newborn_settings: _n, rawCookie: _r, cookie: _c, ...safeRaw } = isPlainObj(rawSettings) ? rawSettings : {};
+  const { pinterest_cookie_enc: _e, rawCookie: _r, cookie: _c, ...safeRaw } = isPlainObj(rawSettings) ? rawSettings : {};
   const settings = { ...safeRaw, workspace_id: parsePositiveWorkspaceId(safeRaw.workspace_id) || numericWid, ...projected };
   const zoneAGuard = bundle.zoneAGuard || buildZoneAGuardTelemetry(null);
   return {
     success: true, workspace_id: numericWid, ...projected,
     pin_graph_rules: settings.pin_graph_rules || null, schedule, cookie_status: cookieStatus,
     zone_a_guard: zoneAGuard,
-    surfaces_catalog: SURFACES_CATALOG, valid_upload_provenance: VALID_UPLOAD_PROVENANCE,
-    l1_interests_catalog: OFFICIAL_L1_INTERESTS, supported_trend_types: SUPPORTED_TREND_TYPES,
-    supported_countries: SUPPORTED_TREND_COUNTRIES,
     valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS, valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
     valid_taxonomy_refresh_days: VALID_TAXONOMY_REFRESH_DAYS, valid_taxonomy_annotation_cooldown_days: VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS,
     valid_taxonomy_unmapped_retry_days: VALID_TAXONOMY_UNMAPPED_RETRY_DAYS, valid_taxonomy_min_annotation_pins: VALID_TAXONOMY_MIN_ANNOTATION_PINS,

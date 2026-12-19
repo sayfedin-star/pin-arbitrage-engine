@@ -182,6 +182,10 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   if (!profile) {
     throw Object.assign(new Error('Competitor profile not found.'), { status: 404, statusCode: 404, code: 'NOT_FOUND' });
   }
+  // Personal accounts never own a Creator Studio (404); owned `removed_404` stays a 200 archived view.
+  if (String(profile.profile_status || '').trim().toLowerCase() === 'personal') {
+    throw Object.assign(new Error('Competitor profile not found.'), { status: 404, statusCode: 404, code: 'NOT_FOUND', is_personal_account: true });
+  }
 
   const effectiveCampaignFullSweep = typeof campaignFullSweep === 'boolean'
     ? campaignFullSweep

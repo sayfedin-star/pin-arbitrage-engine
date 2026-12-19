@@ -12,6 +12,7 @@
 import { requestContextStorage } from '../../http/security-and-response.mjs';
 import { isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../workspaces/context.mjs';
+import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import {
   pulseMemoryCache,
   pulseForceRefreshCooldown
@@ -88,7 +89,9 @@ function normalizeRowKeywords(row, isVaultOnly) {
       prev_rank_position: displaced ? null : posRank(raw.prev_rank_position),
       guest_rank_position: displaced ? null : posRank(raw.guest_rank_position),
       prev_guest_rank_position: displaced ? null : posRank(raw.prev_guest_rank_position),
-      last_known_rank: posRank(raw.last_known_rank)
+      last_known_rank: posRank(raw.last_known_rank),
+      last_known_guest_rank: posRank(raw.last_known_guest_rank),
+      displaced_origin: displaced ? deriveDisplacedOrigin({ ...raw, is_displaced: true }) : null
     };
     out.push((isWireDecoded(raw) || isWireDecoded(row)) ? markWireDecoded(kwObj) : kwObj);
   };
@@ -116,13 +119,21 @@ function normalizeRowKeywords(row, isVaultOnly) {
       guest_rank_position: row.guest_rank_position,
       prev_guest_rank_position: row.prev_guest_rank_position,
       last_known_rank: row.last_known_rank,
+      last_known_guest_rank: row.last_known_guest_rank,
+      auth_last_seen_at: row.auth_last_seen_at,
+      guest_last_seen_at: row.guest_last_seen_at,
       is_displaced: row.is_displaced
     });
   }
 
   out.sort((a, b) => {
     if (a.is_displaced !== b.is_displaced) return a.is_displaced ? 1 : -1;
-    return sortByRankAsc(a, b);
+    const cmp = sortByRankAsc(a, b);
+    if (cmp !== 0) return cmp;
+    const aG = posRank(a.last_known_guest_rank);
+    const bG = posRank(b.last_known_guest_rank);
+    if (aG !== bG) return aG === null ? 1 : (bG === null ? -1 : aG - bG);
+    return 0;
   });
   return out;
 }
@@ -180,12 +191,9 @@ function normalizeSinglePassWinningPins(rawRows, windowParam, nowMs) {
     const guestRank = isVaultOnly ? null : (primaryKw?.guest_rank_position ?? posRank(row.guest_rank_position));
     const prevGuestRank = isVaultOnly ? null : (primaryKw?.prev_guest_rank_position ?? posRank(row.prev_guest_rank_position));
 
-    let lastKnownRank = posRank(row.last_known_rank);
-    for (const kw of keywords) {
-      if (kw.last_known_rank !== null && (lastKnownRank === null || kw.last_known_rank < lastKnownRank)) {
-        lastKnownRank = kw.last_known_rank;
-      }
-    }
+    const vaultKw = keywords.find((kw) => kw.is_displaced) || null;
+    const lastKnownRank = vaultKw ? vaultKw.last_known_rank : posRank(row.last_known_rank);
+    const lastKnownGuestRank = vaultKw ? vaultKw.last_known_guest_rank : posRank(row.last_known_guest_rank);
     const rankDelta = (authRank !== null && prevAuthRank !== null)
       ? (prevAuthRank - authRank)
       : ((guestRank !== null && prevGuestRank !== null) ? (prevGuestRank - guestRank) : null);
@@ -249,7 +257,8 @@ function normalizeSinglePassWinningPins(rawRows, windowParam, nowMs) {
       rank_position: authRank,
       guest_rank_position: guestRank,
       last_known_rank: lastKnownRank,
-      best_rank: authRank ?? guestRank ?? lastKnownRank ?? null,
+      last_known_guest_rank: lastKnownGuestRank,
+      displaced_origin: vaultKw ? vaultKw.displaced_origin : (isVaultOnly ? deriveDisplacedOrigin({ ...row, is_displaced: true }) : null),
       rank_delta: rankDelta,
       keyword_id: primaryKw?.keyword_id ?? null,
       keyword_text: primaryKw?.keyword_text ?? '',

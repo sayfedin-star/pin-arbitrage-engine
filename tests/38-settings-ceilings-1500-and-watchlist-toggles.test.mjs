@@ -47,7 +47,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       ['ext-boards-hint', 'max="50"', 'Zero-cookie (cap 50)'],
       ['ext-board-pins-hint', 'max="400"', 'Auth ~360'],
       ['ext-ideas-hint', 'max="1000"', 'Auth ~560/topic'],
-      ['ext-related-hint', 'max="2000"', 'Auth ~500/seed'],
+      ['ext-related-hint', 'max="2000"', 'Depth cap per seed'],
       ['ext-home-hint', 'max="2000"', 'Auth 1,900+ scroll']
     ]) {
       assert.ok(html.includes(`id="${id}"`), `Missing empirical hint element #${id}`);
@@ -55,6 +55,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       assert.ok(html.includes(expectedMax), `Missing aligned ${expectedMax} cap in /settings`);
       assert.ok(html.includes(snippet), `Missing empirical ceiling copy "${snippet}"`);
     }
+    assert.equal(html.includes('Enable Related Pins extraction'), false, 'Retired extraction_targets.related_pins.enabled checkbox must be absent');
 
     assert.deepEqual(EXTRACTION_TARGET_BOUNDS, {
       search: { min: 10, max: 1000 },
@@ -70,7 +71,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       search: { target_pins: 99999 },
       boards: { max_boards: 5000, target_pins_per_board: 9000 },
       idea_page: { target_pins: 12000 },
-      related_pins: { enabled: true, target_pins: 50000 },
+      related_pins: { target_pins: 50000 },
       home_feed: { enabled: true, target_pins: 50000 }
     });
     assert.equal(clamped.search.target_pins, 1000);
@@ -78,6 +79,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal(clamped.boards.target_pins_per_board, 400);
     assert.equal(clamped.idea_page.target_pins, 1000);
     assert.equal(clamped.related_pins.target_pins, 2000);
+    assert.equal('enabled' in clamped.related_pins, false);
     assert.equal(clamped.home_feed.target_pins, 2000);
 
     const defaults = normalizeExtractionTargets({});
@@ -229,13 +231,32 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
 
     vm.form.watchlist_daily_metrics_enabled = false;
     vm.form.watchlist_full_sweep_enabled = true;
-    vm.form.default_serp_top_n = 100;
+    vm.form.default_serp_top_n = 50;
     await vm.saveSettings();
     assert.equal(patchLog.length, 1);
     assert.equal(patchLog[0].default_serp_top_n, 50);
     assert.equal(patchLog[0].watchlist_daily_metrics_enabled, false);
     assert.equal(patchLog[0].watchlist_full_sweep_enabled, true);
     assert.equal(patchLog[0].watchlist_sweep_interval_days, 21);
+
+    // Out-of-bounds value is sent raw without silent client clamp so server 400 validation enforces bounds
+    vm.form.default_serp_top_n = 100;
+    await vm.saveSettings();
+    assert.equal(patchLog.length, 2);
+    assert.equal(patchLog[1].default_serp_top_n, 100);
+
+    // cookieRes.ok === false must set cookieError and preserve prior cookie state (no silent reset to missing)
+    const errRig = instantiateStudioWithShell({
+      shellCode: PAE_SHELL_TEXT, cmdCode, studioCode: settingsCode, factoryExpr: 'window.settingsApp()', pathname: '/settings',
+      fetchImpl: async (url) => (String(url) === '/api/workspaces/cookie'
+        ? okJson({ success: false, error: 'COOKIE_VAULT_UNAVAILABLE' }, 503)
+        : okJson({ success: true, workspace_id: 1, settings: { default_serp_top_n: 25 }, workspaces: [{ id: 1, name: 'Default', is_default: true }] }))
+    });
+    errRig.appInstance.hasCookie = true;
+    errRig.appInstance.cookieHealth = 'valid';
+    await errRig.appInstance.loadAll(true);
+    assert.deepEqual([errRig.appInstance.hasCookie, errRig.appInstance.cookieHealth], [true, 'valid']);
+    assert.ok(errRig.appInstance.cookieError.includes('COOKIE_VAULT_UNAVAILABLE'));
 
     // Fastify API + hot-responses wire schema across all 4 states + WS1/WS2 isolation + 400 validation
     const wsState = { 1: { daily: true, full: true, interval: 7 }, 2: { daily: true, full: true, interval: 14 } };

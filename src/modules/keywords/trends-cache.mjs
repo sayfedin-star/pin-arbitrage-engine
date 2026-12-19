@@ -47,9 +47,9 @@ function assertNotInterestTaxonomyKind(kind, callerName) {
 
 function packInterestTaxonomyRow(slug, payload) {
   const p = (payload && typeof payload === 'object' && !Array.isArray(payload)) ? payload : { mapped: false };
-  const mapped = Boolean(p.mapped);
   const rawId = toSafePrimitiveString(p.interest_id ?? p.id ?? '').trim().replace(/^0+(?=\d)/, '');
   const interestId = NUMERIC_ID_RE.test(rawId) ? rawId : null;
+  const mapped = Boolean(p.mapped && interestId);
   const rawName = p.name != null ? toSafePrimitiveString(p.name) : (p.key != null ? toSafePrimitiveString(p.key) : '');
   const rawUrlName = p.url_name != null ? toSafePrimitiveString(p.url_name).trim() : '';
   const rawCanonical = p.canonical_url != null ? toSafePrimitiveString(p.canonical_url).trim() : '';

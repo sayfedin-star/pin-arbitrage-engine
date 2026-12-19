@@ -20,8 +20,8 @@ import { creatorNotRemoved404Sql } from '../fanout/creator-metrics-due-sql.mjs';
  * Non-destructive `Removed · 404` business competitor tombstone marker for confirmed HTTP `404` / `410`.
  * Preserves 100% of `competitor_profiles`, `folder_competitor_items`, `competitor_history_snapshots`,
  * and `workspace_creator_tracked_pins` while freezing 24h deltas to `0`, stamping `profile_status = 'removed_404'`,
- * `metadata.profile_status = 'removed_404'`, `metadata.http_status = 404 | 410`, and preserving
- * the first-seen `metadata.removed_at` timestamp immutably.
+ * `metadata.http_status = 404 | 410`, and preserving the first-seen `cp.deleted_at` timestamp immutably
+ * (zero `cp.metadata` status / removed_at mirrors — `chk_cp_no_mirror_meta`).
  */
 export async function markCompetitorRemoved404(sql, {
   competitorIds = null,
@@ -54,13 +54,12 @@ export async function markCompetitorRemoved404(sql, {
 
   for (const [statusCode, idSet] of byStatus.entries()) {
     const sortedIds = [...idSet].sort((a, b) => a - b);
-    const basePatch = { profile_status: 'removed_404', http_status: statusCode };
-    const firstSeenPatch = { removed_at: stampIso };
+    const basePatch = { http_status: statusCode };
     const updated = await sql`
       UPDATE competitor_profiles AS cp
       SET
         profile_status = 'removed_404',
-        deleted_at = COALESCE(cp.deleted_at, NOW()),
+        deleted_at = COALESCE(cp.deleted_at, ${stampIso}::timestamptz),
         delta_reach_24h = 0,
         delta_views_24h = 0,
         delta_pins_24h = 0,
@@ -70,14 +69,8 @@ export async function markCompetitorRemoved404(sql, {
         metadata = (
           CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END
         ) || ${jsonbParam(sql, basePatch)}
-          || CASE
-            WHEN jsonb_typeof(cp.metadata) = 'object'
-              AND COALESCE(NULLIF(BTRIM(cp.metadata->>'removed_at'), ''), '') <> ''
-            THEN '{}'::jsonb
-            ELSE ${jsonbParam(sql, firstSeenPatch)}
-          END
       WHERE cp.id = ANY(${sortedIds}::int[])
-      RETURNING cp.id, cp.username, cp.metadata->>'removed_at' AS removed_at;
+      RETURNING cp.id, cp.username, cp.deleted_at AS removed_at;
     `;
     const rows = Array.isArray(updated) && updated.length > 0
       ? updated
@@ -89,7 +82,7 @@ export async function markCompetitorRemoved404(sql, {
         id: rid,
         username: r?.username || '',
         http_status: statusCode,
-        removed_at: r?.removed_at || stampIso
+        removed_at: r?.removed_at instanceof Date ? r.removed_at.toISOString() : (r?.removed_at || stampIso)
       });
     }
   }
@@ -226,7 +219,7 @@ export async function pruneDeadZeroOneCreators(sql, {
         SET last_synced_at = NOW(),
             updated_at = NOW(),
             metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END)
-              || jsonb_build_object('profile_status', ${cleanDeadReason}::text)
+              || jsonb_build_object('dead_shell_reason', ${cleanDeadReason}::text)
         WHERE cp.id = ANY(${sortedProtectedIds}::int[]);
       `;
     }

@@ -157,7 +157,8 @@ async function persistTier4Unresolved(txOrSql, { workspaceId, keywordId, unresol
   const seen = new Set();
   for (const u of unresolvedPins) {
     const sig = String(u?.image_signature || u?.imageSignature || '').trim().toLowerCase();
-    const gRank = Number(u?.guest_rank_position ?? u?.guestRank ?? 1);
+    const rawGRank = u?.guest_rank_position ?? u?.guestRank;
+    const gRank = rawGRank != null ? Number(rawGRank) : NaN;
     if (!IMAGE_SIG_RE.test(sig) || !Number.isInteger(gRank) || gRank < 1 || seen.has(sig)) continue;
     seen.add(sig);
     dedup.push({
@@ -176,7 +177,7 @@ async function persistTier4Unresolved(txOrSql, { workspaceId, keywordId, unresol
       guest_seen_count, is_displaced, displaced_date, title, domain, clean_domain, destination_url, image_url,
       creator_username, board_name, save_count, repin_count, dominant_color, first_seen_at, last_seen_at, updated_at
     )
-    SELECT ${wid}, ${kid}, u.image_signature, u.guest_rank_position, u.guest_rank_position, u.guest_rank_position,
+    SELECT ${wid}, ${kid}, u.image_signature, u.guest_rank_position, NULL::int, u.guest_rank_position,
       1, FALSE, NULL, u.title, u.domain, u.clean_domain, u.destination_url, u.image_url,
       u.creator_username, u.board_name, u.save_count, u.repin_count, COALESCE(NULLIF(u.dominant_color, ''), '#888888'), NOW(), NOW(), NOW()
     FROM jsonb_to_recordset(${jsonbParam(txOrSql, dedup)}) AS u(

@@ -3,6 +3,7 @@
  */
 
 import { parseNullableFiniteNumber, isMultiStageHydrationJump, isRepinHydrationJump } from './math-hydration.mjs';
+import { deriveDisplacedOrigin } from '../domain/dual-serp-origin.mjs';
 
 const PINTEREST_CEILING_VALUE = 10000001;
 
@@ -244,25 +245,20 @@ export function sanitizeDossierTrajectory(dossier) {
     if (Array.isArray(day.ranking_keywords)) {
       for (const kw of day.ranking_keywords) {
         if (!kw || typeof kw !== 'object') continue;
-        const pickPos = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 1 ? Number(v) : null);
+        const pickPos = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 1 ? Math.trunc(Number(v)) : null);
         const authPos = pickPos(kw.rank_position);
         const guestPos = pickPos(kw.guest_rank_position);
-        const livePos = pickPos(kw.live_serp_rank);
-        const rankField = pickPos(kw.rank);
-        const activePos = !kw.is_displaced ? (authPos ?? guestPos ?? livePos ?? rankField) : null;
-        if (activePos === null) {
-          kw.is_displaced = true;
-          const fallback = pickPos(kw.vault_rank) ?? pickPos(kw.last_known_rank) ?? pickPos(kw.last_known_guest_rank) ?? rankField ?? 1;
-          kw.last_known_rank = pickPos(kw.last_known_rank) ?? fallback;
-          kw.vault_rank = fallback;
-          kw.rank = fallback;
-          kw.live_serp_rank = null;
-        } else {
-          kw.is_displaced = false;
-          kw.live_serp_rank = activePos;
-          kw.vault_rank = null;
-          kw.rank = activePos;
-        }
+        const lastKnownAuth = pickPos(kw.last_known_rank);
+        const lastKnownGuest = pickPos(kw.last_known_guest_rank);
+        const isDisplaced = Boolean(kw.is_displaced) || (authPos === null && guestPos === null);
+        kw.is_displaced = isDisplaced;
+        kw.rank_position = isDisplaced ? null : authPos;
+        kw.guest_rank_position = isDisplaced ? null : guestPos;
+        kw.last_known_rank = lastKnownAuth;
+        kw.last_known_guest_rank = lastKnownGuest;
+        kw.displaced_origin = isDisplaced
+          ? (kw.displaced_origin ?? deriveDisplacedOrigin({ ...kw, is_displaced: true }))
+          : null;
       }
     }
   }

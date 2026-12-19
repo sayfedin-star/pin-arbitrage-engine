@@ -124,18 +124,31 @@ export async function runNewbornSettingsAndScoringTests() {
   assert.equal(overridesRelatedOn.discovery.surfaces.related_pin_snowball.enabled, true);
   assert.equal(overridesRelatedOn.discovery.snowball.enabled, true);
 
-  // 5. Settings persisted in workspace_settings.newborn_settings (0 app_settings queries)
+  // 5. Settings derived from first-class workspace_settings columns (0 newborn_settings / app_settings queries)
   const settingsSql = createMockSql((q) => {
-    if (q.includes('newborn_settings') && q.includes('FROM workspace_settings')) {
-      return [{ newborn_settings: { qualification: { max_age_days: 14, min_repin_count: 35 } } }];
+    if (q.includes('INSERT INTO workspace_settings')) {
+      return [{ workspace_id: 2, last_discovery_run_at: '2026-05-01T12:00:00.000Z', last_watchlist_poll_at: null }];
+    }
+    if (q.includes('FROM workspace_settings')) {
+      return [{
+        max_pin_age_days: 14,
+        min_repin_count: 35,
+        pin_graph_rules: { auto_trigger_enabled: true },
+        last_discovery_run_at: '2026-05-01T11:00:00.000Z',
+        last_watchlist_poll_at: null
+      }];
     }
     return [];
   });
   const loaded = await getNewbornSettings(settingsSql, { workspaceId: 2 });
   assert.equal(loaded.qualification.max_age_days, 14);
   assert.equal(loaded.qualification.min_repin_count, 35);
-  await stampAutomationRunTimestamp(settingsSql, 'discovery', '2026-05-01T12:00:00Z', { workspaceId: 2 });
-  assert.ok(settingsSql.calls.some((c) => /INSERT INTO workspace_settings/i.test(c.sql) && c.values.includes(2)));
+  assert.equal(loaded.discovery.snowball.enabled, true);
+  assert.equal(loaded.automation.schedule.last_discovery_run_at, '2026-05-01T11:00:00.000Z');
+  const stamped = await stampAutomationRunTimestamp(settingsSql, 'discovery', '2026-05-01T12:00:00Z', { workspaceId: 2 });
+  assert.equal(stamped.last_discovery_run_at, '2026-05-01T12:00:00.000Z');
+  assert.ok(settingsSql.calls.some((c) => /INSERT INTO workspace_settings/i.test(c.sql) && /last_discovery_run_at/i.test(c.sql) && c.values.includes(2)));
+  assert.equal(settingsSql.calls.some((c) => /newborn_settings/i.test(c.sql)), false);
   assert.equal(settingsSql.calls.some((c) => RETIRED_TABLE_RE.test(c.sql)), false);
 
   // 6. Schedule due/not-due evaluation
@@ -168,7 +181,7 @@ export async function runNewbornSettingsAndScoringTests() {
     extraction_targets: {
       search: { enabled: true, target_pins: 600 },
       boards: { enabled: true, max_boards: 8, target_pins_per_board: 100 },
-      related_pins: { enabled: true, target_pins: 240 }
+      related_pins: { target_pins: 240 }
     }
   });
   assert.equal(withTargets.discovery.surfaces.pin_serp_capsules.target_pins, 600);
@@ -278,7 +291,7 @@ export async function runNewbornIdeaPageAndLaunchpadTests() {
 
   // Launchpad uses trends_cache + workspace_newborn_pins (zero app_settings / newborn_candidates)
   const lpSql = createMockSql((q, vals) => {
-    if (q.includes('FROM workspace_settings')) return [{ workspace_id: 2, newborn_settings: {}, pin_graph_rules: { auto_trigger_enabled: true } }];
+    if (q.includes('FROM workspace_settings')) return [{ workspace_id: 2, pin_graph_rules: { auto_trigger_enabled: true } }];
     if (q.includes('FROM trends_cache') && vals.includes('launchpad_trends')) {
       return [{ payload: { trends: [{ term: 'cozy room' }], fetched_limit: 100, fetched_at: '2026-11-20T00:00:00Z' } }];
     }

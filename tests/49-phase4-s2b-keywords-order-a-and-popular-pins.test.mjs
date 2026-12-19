@@ -252,12 +252,14 @@ describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extra
       popular_pins: [
         { image_url: 'https://i.pinimg.com/236x/11/22/33/a.jpg', image_signature: 'sig-dup', times_seen: 4, link: 'https://www.pinterest.com/search/pins/?q=lunch+custom' },
         { image_url: 'https://i.pinimg.com/474x/11/22/33/a-dup.jpg', meta: { image_signature: 'sig-dup' }, times_seen: 2 },
-        { image_url: 'https://i.pinimg.com/236x/44/55/66/b.jpg', image_signature: 'sig-b', resolved_pin_id: '900111222333', times_seen: 3 }
+        { image_url: 'https://i.pinimg.com/236x/44/55/66/b.jpg', image_signature: 'sig-b', resolved_pin_id: '900111222333', has_dossier: false, times_seen: 3 },
+        { image_url: 'https://i.pinimg.com/236x/77/88/99/c.jpg', image_signature: 'sig-c', resolved_pin_id: '900444555666', has_dossier: true, times_seen: 5 }
       ]
     };
-    assert.equal(kw.effectivePopularPins.length, 2);
+    assert.equal(kw.effectivePopularPins.length, 3);
     assert.deepEqual([kw.effectivePopularPins[0].key, kw.effectivePopularPins[0].times_seen, kw.effectivePopularPins[0].pinterest_url], ['sig:sig-dup', 4, 'https://www.pinterest.com/search/pins/?q=lunch+custom']);
-    assert.deepEqual([kw.effectivePopularPins[1].key, kw.effectivePopularPins[1].pin_id, kw.effectivePopularPins[1].times_seen], ['sig:sig-b', '900111222333', 3]);
+    assert.deepEqual([kw.effectivePopularPins[1].key, kw.effectivePopularPins[1].pin_id, kw.effectivePopularPins[1].has_dossier, kw.effectivePopularPins[1].pinterest_url], ['sig:sig-b', '900111222333', false, 'https://www.pinterest.com/pin/900111222333/']);
+    assert.deepEqual([kw.effectivePopularPins[2].pin_id, kw.effectivePopularPins[2].has_dossier, kw.effectivePopularPins[2].pinterest_url], ['900444555666', true, '/pin/900444555666']);
     kw.setPopularPinsView('full');
     assert.equal(kw.popularPinsView, 'full');
   });
@@ -359,8 +361,12 @@ describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted 
     assert.equal(popDirect.source, 'trends_collage');
     assert.equal(popDirect.popular_pins[0].pin_id, '');
 
-    const withSeen = sanitizePopularPinsList([{ image_url: 'https://i.pinimg.com/236x/11/22/33/f.jpg', times_seen: 4, resolved_pin_id: '900111222333' }], 'fleet lunch');
-    assert.equal(withSeen[0].times_seen, 4);
+    const withSeen = sanitizePopularPinsList([
+      { image_url: 'https://i.pinimg.com/236x/11/22/33/f.jpg', times_seen: 4, resolved_pin_id: '900111222333', has_dossier: false },
+      { image_url: 'https://i.pinimg.com/236x/44/55/66/g.jpg', times_seen: 2, resolved_pin_id: '900222333444', has_dossier: true }
+    ], 'fleet lunch');
+    assert.deepEqual([withSeen[0].times_seen, withSeen[0].has_dossier, withSeen[0].link], [4, false, 'https://www.pinterest.com/pin/900111222333/']);
+    assert.deepEqual([withSeen[1].has_dossier, withSeen[1].link], [true, '/pin/900222333444']);
   });
 
   it('enforces symmetric has_dossier telemetry & Zero-404 links across Keyword and Folder Promoted Ads API + UI', async () => {
@@ -368,15 +374,16 @@ describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted 
       if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM keyword_folders/i.test(q)) return [{ id: 9, workspace_id: 1, name: 'Lunch Ops', metadata: {} }];
       if (/unfiltered_total/i.test(q)) {
-        return [{ unfiltered_total: 2, active_count: 1, unique_advertisers: 2, keywords_with_ads: 2, filtered_total: 2, domain_options: ['bentoco.example', 'extad.example'], keyword_options: ['easy lunch ideas'] }];
+        return [{ unfiltered_total: 2, active_count: 1, unique_advertisers: 2, keywords_with_ads: 2, filtered_total: 2, domain_options: ['bentoco.com', 'extad.com'], keyword_options: ['easy lunch ideas'] }];
       }
       if (/FROM resolved_promoted kspp/i.test(q) || (/FROM keyword_serp_promoted_pins kspp/i.test(q) && !/scoped_raw/i.test(q))) {
         assert.ok(q.includes('LEFT JOIN universal_master_pins ump'), 'Must LEFT JOIN universal_master_pins for dossier telemetry');
         assert.ok(q.includes('ump_sig'), 'Must include ump_sig live image_signature lateral resolution');
         assert.match(q, /GROUP BY sr\.creative_key/i, 'Must deduplicate promoted ads by creative_key');
+        assert.ok(q.includes('advertiser_attr') && q.includes('has_domain_dossier'), 'Promoted SQL must compute inline K2 advertiser & domain dossier flags in single pass');
         return [
-          { workspace_id: 1, keyword_id: 55, keyword: 'easy lunch ideas', matched_keywords: ['easy lunch ideas', 'bento prep'], creative_key: 'pin:900111222333', ad_identity_key: '900111222333', pin_id: '900111222333', is_active_latest: true, best_slot: 1, ad_seen_count: 5, advertiser_name: 'Bento Co', title: 'Pro Bento Box', destination_url: 'https://bentoco.example/box', has_dossier: true, save_count: 1420, repin_count: 230, daily_save_velocity: 38 },
-          { workspace_id: 1, keyword_id: 55, keyword: 'easy lunch ideas', matched_keywords: ['easy lunch ideas'], creative_key: 'sig:11112222333344445555666677778888', ad_identity_key: 'sig:11112222333344445555666677778888', pin_id: null, is_active_latest: true, best_slot: 4, ad_seen_count: 2, advertiser_name: 'Unresolved Ad', title: 'External Only Ad', destination_url: 'https://extad.example/deal', has_dossier: false, save_count: 999, repin_count: 888, daily_save_velocity: 77 }
+          { workspace_id: 1, keyword_id: 55, keyword: 'easy lunch ideas', matched_keywords: ['easy lunch ideas', 'bento prep'], creative_key: 'pin:900111222333', ad_identity_key: '900111222333', pin_id: '900111222333', is_active_latest: true, best_slot: 1, ad_seen_count: 5, advertiser_name: 'Bento Co', promoter_username: 'bento_studio', advertiser_attr: { has_creator_studio: true, profile_status: 'active' }, domain: 'bentoco.com', clean_domain: 'bentoco.com', has_domain_dossier: true, title: 'Pro Bento Box', destination_url: 'https://bentoco.com/box', has_dossier: true, save_count: 1420, repin_count: 230, daily_save_velocity: 38 },
+          { workspace_id: 1, keyword_id: 55, keyword: 'easy lunch ideas', matched_keywords: ['easy lunch ideas'], creative_key: 'sig:11112222333344445555666677778888', ad_identity_key: 'sig:11112222333344445555666677778888', pin_id: null, is_active_latest: true, best_slot: 4, ad_seen_count: 2, advertiser_name: 'Unresolved Ad', promoter_username: 'unowned_adv', advertiser_attr: { has_creator_studio: false, profile_status: 'active' }, domain: 'extad.com', clean_domain: 'extad.com', has_domain_dossier: false, title: 'External Only Ad', destination_url: 'https://extad.com/deal', has_dossier: false, save_count: 999, repin_count: 888, daily_save_velocity: 77 }
         ];
       }
       return [];
@@ -389,13 +396,13 @@ describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted 
       assert.equal(res.promoted_pins.length, 2);
       const [withDossier, noDossier] = res.promoted_pins;
       assert.deepEqual([withDossier.has_dossier, withDossier.save_count, withDossier.repin_count, withDossier.daily_save_velocity, withDossier.internal_pin_href], [true, 1420, 230, 38, '/pin/900111222333']);
-      assert.deepEqual([noDossier.has_dossier, noDossier.save_count, noDossier.repin_count, noDossier.daily_save_velocity, noDossier.internal_pin_href, noDossier.external_href], [false, null, null, null, null, 'https://extad.example/deal']);
+      assert.deepEqual([noDossier.has_dossier, noDossier.save_count, noDossier.repin_count, noDossier.daily_save_velocity, noDossier.internal_pin_href, noDossier.external_href], [false, null, null, null, null, 'https://extad.com/deal']);
     }
 
     const kw = createKwRig().appInstance;
     kw.activeFolderId = 9;
-    assert.deepEqual([kw.promotedAdHasDossier(kwAds.promoted_pins[0]), kw.promotedAdPrimaryHref(kwAds.promoted_pins[0])], [true, '/pin/900111222333?folder_id=9']);
-    assert.deepEqual([kw.promotedAdHasDossier(kwAds.promoted_pins[1]), kw.promotedAdPrimaryHref(kwAds.promoted_pins[1])], [false, 'https://extad.example/deal']);
+    assert.deepEqual([kw.promotedAdHasDossier(kwAds.promoted_pins[0]), kw.promotedAdPrimaryHref(kwAds.promoted_pins[0]), kw.promotedAdAdvertiserHref(kwAds.promoted_pins[0]), kw.promotedAdDomainHref(kwAds.promoted_pins[0])], [true, '/pin/900111222333?folder_id=9', '/creators/@bento_studio?folder_id=9', '/domains/bentoco.com?folder_id=9']);
+    assert.deepEqual([kw.promotedAdHasDossier(kwAds.promoted_pins[1]), kw.promotedAdPrimaryHref(kwAds.promoted_pins[1]), kw.promotedAdAdvertiserHref(kwAds.promoted_pins[1]), kw.promotedAdDomainHref(kwAds.promoted_pins[1]), kw.promotedAdSiteHref(kwAds.promoted_pins[1])], [false, 'https://extad.com/deal', 'https://www.pinterest.com/unowned_adv/', '', 'https://extad.com/deal']);
   });
 
   it('enforces Row 5 Zero-404 Domain Dominance gating (owned -> <a>, repin-only -> <span>, internal/non-dot excluded)', async () => {

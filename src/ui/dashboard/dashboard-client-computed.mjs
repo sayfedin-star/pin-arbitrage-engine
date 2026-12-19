@@ -38,7 +38,7 @@ export function getDashboardClientComputedMembers() {
             removed_at: d.removed_at || p.removed_at || c.removed_at || null,
             at_reach_cap: this.isAtMetricCap(p.monthly_reach ?? c.monthly_reach, d.at_reach_cap === true || p.at_reach_cap === true || c.at_reach_cap === true),
             at_views_cap: this.isAtMetricCap(p.profile_views ?? c.profile_views, d.at_views_cap === true || p.at_views_cap === true || c.at_views_cap === true),
-            last_pin_at: d.last_pin_at || p.last_pin_at || p.last_pin_date || null,
+            last_pin_at: d.last_pin_at || p.last_pin_at || c.last_pin_at || null,
             oldest_board_at: d.oldest_board_at || p.oldest_board_at || null,
             oldest_indexed_pin_at: d.oldest_indexed_pin_at || p.oldest_indexed_pin_at || null,
             campaigns: Array.isArray(d.campaigns) ? d.campaigns : (Array.isArray(p.campaigns) ? p.campaigns : (Array.isArray(c.campaigns) ? c.campaigns : []))
@@ -110,6 +110,13 @@ export function getDashboardClientComputedMembers() {
             if (sortMode === 'boards_desc') {
               const bDiff = (Number(b.total_boards) || 0) - (Number(a.total_boards) || 0);
               return bDiff !== 0 ? bDiff : tieBreak(a, b);
+            }
+            if (sortMode === 'last_pin_desc') {
+              const tA = a.last_pin_at ? Date.parse(a.last_pin_at) : NaN;
+              const tB = b.last_pin_at ? Date.parse(b.last_pin_at) : NaN;
+              const vA = Number.isFinite(tA) ? tA : -Infinity;
+              const vB = Number.isFinite(tB) ? tB : -Infinity;
+              return vB !== vA ? vB - vA : tieBreak(a, b);
             }
             return tieBreak(a, b);
           });

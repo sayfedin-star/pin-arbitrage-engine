@@ -365,7 +365,7 @@ export async function runWave2CCreatorsBehavioralTests() {
   vm.onCreatorLinkClick({ button: 0, preventDefault: () => { prevented += 1; } }, { username: 'baker' });
   assert.equal(navCalls, 0, 'Untracked creator links must remain external without SPA interception');
   assert.equal(prevented, 0);
-  vm.onCreatorLinkClick({ button: 0, preventDefault: () => { prevented += 1; } }, { id: 10, competitor_id: 10, username: 'baker', is_tracked: true });
+  vm.onCreatorLinkClick({ button: 0, preventDefault: () => { prevented += 1; } }, { id: 10, competitor_id: 10, username: 'baker', has_creator_studio: true });
   assert.equal(navCalls, 1);
   assert.equal(prevented, 1);
 }

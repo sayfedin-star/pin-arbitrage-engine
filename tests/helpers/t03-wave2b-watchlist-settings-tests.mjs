@@ -193,7 +193,8 @@ export async function runWave2BWatchlistAndSettingsTests() {
         min_save_count: 40,
         min_repin_count: 10,
         extraction_targets: { max_pages: 4, max_pins_per_board: 65, default_capsule_mode: 'pins_all' },
-        newborn_settings: { discovery: { max_pages: 4 } },
+        last_discovery_run_at: null,
+        last_watchlist_poll_at: null,
         updated_at: null
       }];
     }

@@ -16,6 +16,9 @@ import {
   assertPhase4BV5HtmlHygiene
 } from './helpers/ui-shell-alpine-audit.mjs';
 import { inspectBundleAstHygiene } from './helpers/phase4c-bundle-hygiene-audit.mjs';
+import { createMockSql } from './helpers/mock-harness.mjs';
+import { getKeywordDisplacedPins } from '../src/modules/keywords/displaced-and-tombstones.mjs';
+import { formatDisplacedPinRow } from '../src/modules/keywords/displaced-helpers.mjs';
 import {
   createPhase4KeywordsRig,
   runBoundedPaginationTests,
@@ -194,5 +197,79 @@ describe('86.2 — Bounded Pagination (10..100), Uncapped 100-Tag Aggregation & 
 
   it('shallow-freezes read-only datasets with precomputed visual tags and keeps strict-mode optimistic updates + unfrozen-row parity green', async () => {
     await runStrictFreezeAndOptimisticUpdateTests();
+  });
+});
+
+describe('86.3 — Displaced Vault Dual-SERP Origin SSOT (loader → Matrix / Cards / Quick Pin Drawer)', () => {
+  it('selects auth_last_seen_at, keeps last_known_rank strictly Auth, emits displaced_origin + unresolved_total, and drops raw displaced_active', async () => {
+    const ts = '2026-12-01T00:00:00.000Z';
+    const sql = createMockSql((q) => {
+      if (/COUNT\(\*\)::int AS total/i.test(q)) return [{ total: 3, resolved_total: 2, unresolved_total: 1 }];
+      if (/'unresolved'::text AS vault_kind/i.test(q)) {
+        return [{ keyword_id: 5, pin_id: null, image_signature: 'abc123', last_known_rank: null, last_known_guest_rank: null, guest_seen_count: 1, serp_presence: 'guest_unresolved' }];
+      }
+      if (/'resolved'::text AS vault_kind/i.test(q)) {
+        return [
+          { keyword_id: 5, pin_id: '900000000001', last_known_rank: 3, last_known_guest_rank: 7, auth_last_seen_at: ts, guest_last_seen_at: ts, guest_seen_count: 2, serp_presence: 'displaced', metadata: {} },
+          { keyword_id: 5, pin_id: '900000000002', last_known_rank: null, last_known_guest_rank: 6, auth_last_seen_at: null, guest_last_seen_at: ts, guest_seen_count: 2, serp_presence: 'displaced', metadata: {} }
+        ];
+      }
+      return [];
+    });
+    const out = await getKeywordDisplacedPins(sql, 5, { limit: 50 });
+    const resolvedSql = sql.calls.map((c) => c.sql).find((s) => /'resolved'::text AS vault_kind/i.test(s)) || '';
+    assert.match(resolvedSql, /ksp\.auth_last_seen_at/);
+    assert.match(resolvedSql, /ksp\.guest_last_seen_at/);
+    assert.equal(/COALESCE\(\s*ksp\.last_known_rank\s*,\s*ksp\.last_known_guest_rank\s*\)\s+AS\b/i.test(resolvedSql), false, 'last_known_rank must never be a COALESCE(auth, guest) value');
+    assert.equal(sql.calls.some((c) => /displaced_active/.test(c.sql)), false, 'raw displaced_active status must not be selected');
+    assert.equal(out.unresolved_total, 1);
+    assert.equal(out.displaced_unresolved_total, 1);
+    assert.deepEqual(
+      out.pins.map((p) => [p.pin_id, p.is_displaced, p.displaced_origin, p.last_known_rank, p.last_known_guest_rank, 'status' in p]),
+      [['900000000001', true, 'dual', 3, 7, false], ['900000000002', true, 'guest_only', null, 6, false], [null, true, 'guest_only', null, null, false]]
+    );
+    const directAuth = formatDisplacedPinRow({ pin_id: '900000000003', last_known_rank: 5, last_known_guest_rank: null, auth_last_seen_at: ts, metadata: {} });
+    assert.deepEqual([directAuth.displaced_origin, directAuth.last_known_rank, directAuth.last_known_guest_rank], ['auth_only', 5, null]);
+  });
+
+  it('renders explicit Was Auth/Guest + Vault · Auth/Guest/Dual labels via one client helper, hydrates displaced_unresolved_total, and removes synthetic ranks', async () => {
+    const rig = createPhase4KeywordsRig({
+      fetchImpl: async (url) => {
+        if (String(url).startsWith('/api/keywords/serp-compare')) {
+          return new Response(JSON.stringify({
+            success: true, keyword: { id: 8, keyword: 'fall porch' },
+            current_pins: [], dropped_out_pins: [{ pin_id: '900000000011', last_known_rank: 4, last_known_guest_rank: null, displaced_origin: 'auth_only' }],
+            total_displaced_count: 2, displaced_unresolved_total: 3, unresolved_guest_pins: [], promoted_pins: []
+          }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ success: true, data: {}, folders: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+    });
+    const kw = rig.appInstance;
+    await kw.selectKeyword({ id: 8, keyword: 'fall porch' }, false);
+    assert.deepEqual([kw.displacedResolvedTotal, kw.displacedUnresolvedTotal, kw.displacedAllTotal], [2, 3, 5]);
+    const dual = { is_displaced: true, displaced_origin: 'dual', last_known_rank: 3, last_known_guest_rank: 7 };
+    const auth = { is_displaced: true, displaced_origin: 'auth_only', last_known_rank: 4, last_known_guest_rank: null };
+    const unresolved = { is_displaced: true, is_unresolved_guest: true, displaced_origin: 'guest_only', last_known_rank: null, last_known_guest_rank: null };
+    const bare = { is_displaced: true, displaced_origin: null, last_known_rank: null, last_known_guest_rank: null };
+    assert.deepEqual(
+      [dual, auth, unresolved, bare].map((p) => [kw.getVaultLabel(p, 'origin'), kw.getVaultLabel(p), kw.getPrimaryRankLabel(p), kw.getEffectiveSortRank(p)]),
+      [
+        ['Vault · Dual', 'Was Auth #3 · Guest #7', 'Vault · Dual · Was Auth #3 · Guest #7', 10003],
+        ['Vault · Auth', 'Was Auth #4', 'Vault · Auth · Was Auth #4', 10004],
+        ['Vault · Guest', '', 'Vault · Guest', 10999],
+        ['Vault', '', 'Vault', 10999]
+      ]
+    );
+    assert.equal(kw.getPrimaryRankLabel({ rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: 9 }), 'Was Guest #9');
+
+    const html = getKeywordsPageHtml('');
+    assert.equal((html.match(/getVaultLabel\(pin,'origin'\)/g) || []).length, 3, 'Matrix Table, Linked Card, and Linkless Unresolved Card must all bind getVaultLabel(pin,\'origin\')');
+    for (const needle of ["getVaultLabel(_p(),'origin')", 'x-text="getVaultLabel(pin)"']) {
+      assert.ok(html.includes(needle), `SSR must bind ${needle}`);
+    }
+    for (const banned of ['getPinGlobalIndex(idx) + 1', 'displaced_active', 'catalog_rank', "'Was #'", "'(Was #'", "?? '?'", "||'?'", "pin.status||'displaced'"]) {
+      assert.equal(html.includes(banned), false, `SSR must not contain synthetic/raw vault label fragment ${banned}`);
+    }
   });
 });

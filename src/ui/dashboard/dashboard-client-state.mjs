@@ -222,31 +222,12 @@ export function getDashboardClientStateMembers() {
           const isObj = Boolean(creatorOrHandle && typeof creatorOrHandle === 'object');
           const handle = this.cleanHandle(isObj ? (creatorOrHandle.username || creatorOrHandle.handle || '') : creatorOrHandle);
           if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
-            const attr = isObj && creatorOrHandle.creator_attribution && typeof creatorOrHandle.creator_attribution === 'object'
-              ? creatorOrHandle.creator_attribution
-              : null;
-            const profStatus = isObj ? String(attr?.profile_status || creatorOrHandle.profile_status || '').toLowerCase() : '';
-            const isPersonal = isObj ? Boolean(creatorOrHandle.is_personal_account || profStatus === 'personal') : false;
-            const explicitNoStudio = isObj && (creatorOrHandle.has_creator_studio === false || attr?.has_creator_studio === false);
-            const isTracked = isObj
-              ? Boolean(
-                  !isPersonal && !explicitNoStudio && (
-                    creatorOrHandle.has_creator_studio === true ||
-                    attr?.has_creator_studio === true ||
-                    creatorOrHandle.is_tracked ||
-                    creatorOrHandle.is_linked ||
-                    creatorOrHandle.is_watchlisted ||
-                    (creatorOrHandle.competitor_id && !creatorOrHandle.is_removed_404 && profStatus !== 'removed_404')
-                  )
-                )
-              : true;
+            // Pure has_creator_studio SSOT: row objects carry their own K2 flag (PAE.nav denies personal / removed_404 / deleted);
+            // a bare handle is an explicit Creator Studio route request.
             return window.PAE.nav.creatorHref(creatorOrHandle, {
               folderId: this.scopedFolderId || this.folderFilter || null,
               subPath: subPath || '',
-              tracked: isTracked,
-              has_creator_studio: isTracked,
-              is_personal_account: isPersonal,
-              profile_status: profStatus || null
+              ...(isObj ? {} : { tracked: true })
             });
           }
           return this.creatorProfileHref(handle, subPath);

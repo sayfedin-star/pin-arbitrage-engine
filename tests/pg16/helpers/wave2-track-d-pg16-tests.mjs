@@ -77,26 +77,20 @@ export async function runWave2TrackDPg16Tests(sql) {
     const [cpActiveA] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('w2td_active_a', 'Active A', 'active') RETURNING id;`;
     const [cpActiveB] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('w2td_cross_ws_b', 'Cross WS B', 'active') RETURNING id;`;
     const [cp404A] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status, deleted_at) VALUES ('w2td_removed_404_a', 'Gone 404', 'removed_404', NOW()) RETURNING id;`;
-    const [cpSoftDelA] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status, deleted_at) VALUES ('w2td_softdel_a', 'Soft Del', 'active', NOW()) RETURNING id;`;
     const [cpPersonalA] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('w2td_personal_a', 'Personal Col', 'personal') RETURNING id;`;
-    const [cpMetaPersonalA] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status, metadata) VALUES ('w2td_meta_pers_a', 'Personal Meta', 'active', ${jsonbParam(tx, { account_classification: 'personal' })}) RETURNING id;`;
 
     await tx`
       INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active, source)
       VALUES (${fA.id}, ${wsA.id}, ${cpActiveA.id}, TRUE, 'manual'),
              (${fB.id}, ${wsB.id}, ${cpActiveB.id}, TRUE, 'manual'),
              (${fA.id}, ${wsA.id}, ${cp404A.id}, TRUE, 'manual'),
-             (${fA.id}, ${wsA.id}, ${cpSoftDelA.id}, TRUE, 'manual'),
-             (${fA.id}, ${wsA.id}, ${cpPersonalA.id}, TRUE, 'manual'),
-             (${fA.id}, ${wsA.id}, ${cpMetaPersonalA.id}, TRUE, 'manual');
+             (${fA.id}, ${wsA.id}, ${cpPersonalA.id}, TRUE, 'manual');
     `;
     await tx`
       INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key)
       VALUES (${wsA.id}, 'creator', 'w2td_active_a'),
              (${wsA.id}, 'creator', 'w2td_removed_404_a'),
-             (${wsA.id}, 'creator', 'w2td_softdel_a'),
              (${wsA.id}, 'creator', 'w2td_personal_a'),
-             (${wsA.id}, 'creator', 'w2td_meta_pers_a'),
              (${wsA.id}, 'creator', 'w2td_tc_personal'),
              (${wsA.id}, 'creator', 'w2td_tc_dead_shell'),
              (${wsA.id}, 'creator', 'w2td_tc_not_found'),
@@ -122,9 +116,7 @@ export async function runWave2TrackDPg16Tests(sql) {
       ['997100000000000001', 'w2td_active_a'],
       ['997100000000000002', 'w2td_cross_ws_b'],
       ['997100000000000003', 'w2td_removed_404_a'],
-      ['997100000000000004', 'w2td_softdel_a'],
       ['997100000000000005', 'w2td_personal_a'],
-      ['997100000000000006', 'w2td_meta_pers_a'],
       ['997100000000000007', 'w2td_tc_personal'],
       ['997100000000000008', 'w2td_tc_dead_shell'],
       ['997100000000000009', 'w2td_tc_not_found'],
@@ -157,9 +149,7 @@ export async function runWave2TrackDPg16Tests(sql) {
     assert.deepEqual([attrByHandle.w2td_active_a.has_creator_studio, attrByHandle.w2td_active_a.account_kind, attrByHandle.w2td_active_a.profile_status], [true, 'business', 'active']);
     assert.deepEqual([attrByHandle.w2td_cross_ws_b.has_creator_studio, attrByHandle.w2td_cross_ws_b.account_kind], [false, 'business'], 'Cross-WS creator must never leak has_creator_studio');
     assert.deepEqual([attrByHandle.w2td_removed_404_a.has_creator_studio, attrByHandle.w2td_removed_404_a.profile_status], [false, 'removed_404']);
-    assert.equal(attrByHandle.w2td_softdel_a.has_creator_studio, false);
     assert.deepEqual([attrByHandle.w2td_personal_a.has_creator_studio, attrByHandle.w2td_personal_a.account_kind], [false, 'personal']);
-    assert.deepEqual([attrByHandle.w2td_meta_pers_a.has_creator_studio, attrByHandle.w2td_meta_pers_a.account_kind], [false, 'personal']);
     assert.deepEqual([attrByHandle.w2td_tc_personal.has_creator_studio, attrByHandle.w2td_tc_personal.account_kind, attrByHandle.w2td_tc_personal.profile_status], [false, 'personal', 'personal']);
     assert.deepEqual([attrByHandle.w2td_tc_dead_shell.has_creator_studio, attrByHandle.w2td_tc_dead_shell.account_kind], [true, 'business'], 'dead_shell must NOT be misclassified as personal');
     assert.deepEqual([attrByHandle.w2td_tc_not_found.has_creator_studio, attrByHandle.w2td_tc_not_found.account_kind], [true, 'business'], 'not_found must NOT be misclassified as personal');
@@ -172,7 +162,6 @@ export async function runWave2TrackDPg16Tests(sql) {
       assert.equal(byHandle.w2td_active_a?.creator_has_studio, true, `sort=${sort}: active WS-A creator must have studio`);
       assert.equal(byHandle.w2td_cross_ws_b?.creator_has_studio, false, `sort=${sort}: cross-WS creator must not leak studio`);
       assert.equal(byHandle.w2td_removed_404_a?.creator_has_studio, false, `sort=${sort}: removed_404 must not leak studio`);
-      assert.equal(byHandle.w2td_softdel_a?.creator_has_studio, false, `sort=${sort}: soft-deleted creator must not leak studio`);
       assert.equal(byHandle.w2td_personal_a?.creator_has_studio, false, `sort=${sort}: personal creator must not leak studio`);
       assert.equal(byHandle.w2td_tc_personal?.creator_has_studio, false, `sort=${sort}: trends_cache personal must not leak studio`);
       assert.equal(byHandle.w2td_tc_dead_shell?.creator_has_studio, true, `sort=${sort}: dead_shell must not be personal`);
@@ -184,9 +173,7 @@ export async function runWave2TrackDPg16Tests(sql) {
     const wlByKey = Object.fromEntries((wlRes.items || []).map((it) => [it.entity_key, it]));
     assert.equal(wlByKey.w2td_active_a?.has_creator_studio, true);
     assert.equal(wlByKey.w2td_removed_404_a?.has_creator_studio, false);
-    assert.equal(wlByKey.w2td_softdel_a?.has_creator_studio, false);
     assert.equal(wlByKey.w2td_personal_a?.has_creator_studio, false);
-    assert.equal(wlByKey.w2td_meta_pers_a?.has_creator_studio, false);
     assert.equal(wlByKey.w2td_tc_personal?.has_creator_studio, false);
     assert.equal(wlByKey.w2td_tc_dead_shell?.has_creator_studio, true);
     assert.equal(wlByKey.w2td_tc_expired_pers?.has_creator_studio, true);

@@ -67,6 +67,9 @@ function resolveDistinctOriginCreatorPayload({ originCreatorUsername, savedByUse
           : null,
         preOrigin
       );
+  const hasOriginStudio = typeof originAttrFlags?.has_creator_studio === 'boolean'
+    ? Boolean(!originIsPersonal && !tombstone.is_removed_404 && originAttrFlags.has_creator_studio)
+    : Boolean(!originIsPersonal && !tombstone.is_removed_404 && isTracked);
   const metaName = originMeta?.full_name ? decodeWireTextOnce(originMeta.full_name, isWireDecoded(originMeta)) : null;
   return buildOriginCreatorObject({
     username: originCreatorUsername,
@@ -74,7 +77,7 @@ function resolveDistinctOriginCreatorPayload({ originCreatorUsername, savedByUse
     avatar_url: matchedOriginProfile?.avatar_url || preOrigin?.avatar_url || originMeta?.image_url || originMeta?.image_medium_url || originMeta?.image_small_url || null,
     follower_count: matchedOriginProfile?.follower_count ?? preOrigin?.follower_count ?? originMeta?.follower_count ?? null,
     is_verified_merchant: Boolean(matchedOriginProfile?.metadata?.is_verified_merchant || preOrigin?.is_verified_merchant || originMeta?.is_verified_merchant),
-    has_creator_studio: Boolean(originAttrFlags?.has_creator_studio || isTracked),
+    has_creator_studio: hasOriginStudio,
     is_campaign_tracked: Boolean(originAttrFlags?.is_campaign_tracked ?? preOrigin?.is_campaign_tracked),
     is_watchlisted: Boolean(originAttrFlags?.is_watchlisted ?? preOrigin?.is_watchlisted),
     is_tracked_in_workspace: isTracked,
@@ -160,12 +163,16 @@ function resolveOfficialDomainOwnerPayload({
         (originCreator && originCreator.username === ownerHandle) ? originCreator : null
       );
 
+  const hasOwnerStudio = (matchesSqlOfficial && typeof officialAttrFlags?.has_creator_studio === 'boolean')
+    ? Boolean(!isPersonalAcct && !ownerTombstone.is_removed_404 && officialAttrFlags.has_creator_studio)
+    : Boolean(!isPersonalAcct && !ownerTombstone.is_removed_404 && isTrackedInWs);
+
   return buildOfficialDomainOwnerObject({
     username: ownerHandle,
     full_name: resolvedOwner.full_name || '',
     follower_count: resolvedOwner.follower_count ?? 0,
     is_verified_merchant: Boolean(resolvedOwner.is_verified_merchant),
-    has_creator_studio: Boolean(officialAttrFlags?.has_creator_studio || isTrackedInWs),
+    has_creator_studio: hasOwnerStudio,
     is_campaign_tracked: Boolean(officialAttrFlags?.is_campaign_tracked ?? preOwner?.is_campaign_tracked),
     is_watchlisted: Boolean(officialAttrFlags?.is_watchlisted ?? preOwner?.is_watchlisted),
     is_tracked_in_workspace: isTrackedInWs,
@@ -250,13 +257,17 @@ export function computeDualAttributionPayload({ pin = null, masterRecord = null,
       })
     : null;
 
+  const savedByHasStudio = typeof savedByAttrFlags?.has_creator_studio === 'boolean'
+    ? Boolean(!savedByIsPersonal && !savedByTombstone.is_removed_404 && savedByAttrFlags.has_creator_studio)
+    : Boolean(!savedByIsPersonal && !savedByTombstone.is_removed_404 && savedByIsTracked);
+
   return {
     clean_domain: candidateDomain || null,
     is_shared_host: isSharedHost,
     saved_by_username: savedByUsername,
     saved_by_is_personal: savedByIsPersonal,
     saved_by_is_tracked: savedByIsTracked,
-    saved_by_has_creator_studio: Boolean(!savedByIsPersonal && (savedByAttrFlags?.has_creator_studio || savedByIsTracked)),
+    saved_by_has_creator_studio: savedByHasStudio,
     saved_by_is_campaign_tracked: Boolean(!savedByIsPersonal && (savedByAttrFlags?.is_campaign_tracked ?? precomputed?.saved_by_is_campaign_tracked)),
     saved_by_is_watchlisted: Boolean(!savedByIsPersonal && (savedByAttrFlags?.is_watchlisted ?? precomputed?.saved_by_is_watchlisted)),
     saved_by_is_removed_404: savedByTombstone.is_removed_404,

@@ -347,7 +347,7 @@ async function testCampaignCreatorHeaderRoomParity(tx, wsId) {
   const [cpPersonalStatus] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('personal_status_biz', 'Personal Status', 'personal') RETURNING id;`;
   await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${wsId}, 'creator', 'personal_status_biz');`;
 
-  const [cpPersonalMeta] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status, metadata) VALUES ('personal_meta_biz', 'Personal Meta', 'active', ${jsonbParam(tx, { account_classification: 'personal' })}) RETURNING id;`;
+  const [cpPersonalMeta] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('personal_meta_biz', 'Personal Meta', 'personal') RETURNING id;`;
   await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${wsId}, 'creator', 'personal_meta_biz');`;
 
   await tx`

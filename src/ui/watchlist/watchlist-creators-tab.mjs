@@ -180,7 +180,7 @@ export function renderWatchlistCreatorsTabHtml() {
                     <td class="px-3 py-2.5 text-center whitespace-nowrap">
                       <span class="inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-semibold pae-num"
                             :class="activityBadgeClass(item)"
-                            :title="item.creator_last_pin_at ? ('Last pin: ' + formatShortDate(item.creator_last_pin_at)) : 'No recorded pin date'"
+                            :title="item.creator_last_pin_at ? ('Last pin: ' + formatUtcDateTime(item.creator_last_pin_at)) : 'No recorded pin date'"
                             x-text="activityBadgeLabel(item)"></span>
                     </td>
                     <td class="px-3 py-2.5 text-right whitespace-nowrap">

@@ -196,7 +196,7 @@ export function getKeywordsClientSerpMembers() {
               }
               this.totalDisplacedCountServer = Number(data?.total_displaced_count ?? data?.displaced_count ?? this.displacedPins.length);
               this.displacedResolvedTotal = this.totalDisplacedCountServer;
-              this.displacedUnresolvedTotal = Number(data?.displaced_counts?.unresolved ?? 0);
+              this.displacedUnresolvedTotal = Number(data?.displaced_unresolved_total ?? 0);
               this.displacedAllTotal = this.displacedResolvedTotal + this.displacedUnresolvedTotal;
               this.displacedLoadedFromVaultApi = false;
               if (Array.isArray(data?.promoted_pins)) {
@@ -309,7 +309,7 @@ export function getKeywordsClientSerpMembers() {
             this.totalDisplacedCountServer = Number(data?.total ?? data?.total_count ?? marked.length);
             this.displacedAllTotal = Number(data?.all_total ?? this.totalDisplacedCountServer);
             this.displacedResolvedTotal = Number(data?.resolved_total ?? this.displacedResolvedTotal);
-            this.displacedUnresolvedTotal = Number(data?.unresolved_total ?? this.displacedUnresolvedTotal);
+            this.displacedUnresolvedTotal = Number(data?.displaced_unresolved_total ?? data?.unresolved_total ?? this.displacedUnresolvedTotal);
             this._recomputePinScopes();
           } catch (err) {
             if ((err && err.name === 'AbortError') || !req.isCurrent()) return;

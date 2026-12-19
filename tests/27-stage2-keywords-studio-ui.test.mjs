@@ -168,7 +168,7 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
               image_url: 'https://i.pinimg.com/236x/11/22/33.jpg', destination_url: 'https://craftblog.example/wreath', serp_presence: 'guest_unresolved'
             }],
             dropped_out_pins: [
-              { pin_id: '104', rank_position: null, last_known_rank: null, last_known_guest_rank: 9, is_displaced: true, title: 'Vault Guest Pin' }
+              { pin_id: '104', rank_position: null, last_known_rank: null, last_known_guest_rank: 9, is_displaced: true, displaced_origin: 'guest_only', title: 'Vault Guest Pin' }
             ],
             promoted_pins: [{ ad_identity_key: 'ad-1', is_active_latest: true }],
             promoted_count: 2
@@ -204,7 +204,7 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     assert.equal(kw.getPrimaryRankLabel(activePins[0]), 'Auth #1');
     assert.equal(kw.getPrimaryRankLabel(activePins[1]), 'Auth #4');
     assert.equal(kw.getPrimaryRankLabel(activePins[2]), 'Guest #2');
-    assert.equal(kw.getPrimaryRankLabel(kw.displacedVaultPins[0]), 'Vault · Was #9');
+    assert.equal(kw.getPrimaryRankLabel(kw.displacedVaultPins[0]), 'Vault · Guest · Was Guest #9');
 
     // Rank sorting falls back cleanly to guest_rank_position (101:#1 -> 103:Guest#2 -> 102:#4 -> unresolved:Guest#6 -> 104:Vault)
     kw.serpScope = 'all';

@@ -142,8 +142,11 @@ export function getSettingsSecondaryCardsHtml() {
           `<span class="self-start sm:self-auto px-2.5 py-1 rounded-lg border text-[11px] font-mono font-semibold" :class="cookieHealth === 'valid' ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400' : (cookieHealth === 'untested' ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300' : ((cookieHealth === 'expired' || cookieHealth === 'decrypt_failed') ? 'bg-slate-900 dark:bg-slate-100 border-slate-900 dark:border-slate-100 text-white dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'))" x-text="cookieHealth === 'valid' ? 'Valid (Verified Active)' : (cookieHealth === 'untested' ? 'Saved — Untested' : (cookieHealth === 'expired' ? 'Expired / Rejected' : (cookieHealth === 'decrypt_failed' ? 'Decrypt Failed' : 'Missing (Guest Mode)')))"></span>`
         )}
 
-        <template x-if="cookieLastError || cookieCheckedAt">
+        <template x-if="cookieError || cookieLastError || cookieCheckedAt">
           <div class="space-y-2">
+            <template x-if="cookieError">
+              <div role="alert" class="pae-panel px-3 py-2 text-xs text-slate-800 dark:text-slate-200 font-mono break-words" x-text="cookieError"></div>
+            </template>
             <template x-if="cookieLastError">
               <div class="pae-panel px-3 py-2 text-xs text-slate-800 dark:text-slate-200 font-mono break-words" x-text="'Status detail: ' + cookieLastError"></div>
             </template>

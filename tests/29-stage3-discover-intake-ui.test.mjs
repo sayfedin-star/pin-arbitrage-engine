@@ -164,7 +164,7 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
                 boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
                 idea_page: { enabled: true, target_pins: 250 },
                 home_feed: { enabled: false, target_pins: 250 },
-                related_pins: { enabled: false, target_pins: 300 }
+                related_pins: { target_pins: 300 }
               }
             }
           });
@@ -253,6 +253,7 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
   it('defaults Extract Newborn Pins = ON, surfaces Search/Idea Page/Boards ON and Related/Home OFF, and Top-25 fallback in Discover Basket & Keyword Intake modals', async () => {
     const nbReqs = [];
     let wsTargetsPayload = {};
+    let wsPinGraphRules = {};
     let wsTopN = undefined;
     const nbRig = createNewbornRig({
       fetchImpl: async (url, opts = {}) => {
@@ -261,7 +262,7 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
         const body = opts.body ? JSON.parse(opts.body) : null;
         nbReqs.push({ url: u, method, body });
         if (u === '/api/workspaces/settings') {
-          return makeJsonRes({ success: true, settings: { ...(wsTopN !== undefined ? { default_serp_top_n: wsTopN } : {}), execution_mode: 'fleet', extraction_targets: wsTargetsPayload } });
+          return makeJsonRes({ success: true, settings: { ...(wsTopN !== undefined ? { default_serp_top_n: wsTopN } : {}), execution_mode: 'fleet', extraction_targets: wsTargetsPayload, pin_graph_rules: wsPinGraphRules } });
         }
         if (u === '/api/folders' && method === 'POST') return makeJsonRes({ success: true, folder: { id: 88, name: body?.name || 'Fall' } });
         if (u.startsWith('/api/folders') && method === 'GET') {
@@ -332,7 +333,8 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
     assert.equal(basketIntake2.body.surfaces.home_feed, true);
     assert.equal(basketIntake2.body.surfaces.related_pins, false);
 
-    wsTargetsPayload = { search: { enabled: true }, idea_page: { enabled: false }, boards: { enabled: true }, related_pins: { enabled: true }, home_feed: { enabled: true } };
+    wsTargetsPayload = { search: { enabled: true }, idea_page: { enabled: false }, boards: { enabled: true }, related_pins: { target_pins: 300 }, home_feed: { enabled: true } };
+    wsPinGraphRules = { auto_trigger_enabled: true };
     wsTopN = 100;
     await nb.loadSettingsAndCatalogs();
     assert.equal(nb.huntPaths.related.enabled, true);

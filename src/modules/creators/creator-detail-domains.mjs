@@ -294,7 +294,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         COUNT(*) FILTER (WHERE delta_repins_24h IS NOT NULL)::int AS pins_with_delta_repins,
         MIN(COALESCE(created_at_pinterest, first_discovered_at)) AS earliest_pin_at,
         MIN(created_at_pinterest) AS earliest_dated_pin_at,
-        MAX(COALESCE(created_at_pinterest, first_discovered_at)) AS latest_pin_at,
+        MAX(created_at_pinterest) AS latest_pin_at,
         COUNT(*) FILTER (WHERE created_at_pinterest >= NOW() - INTERVAL '30 days')::int AS pins_last_30d,
         COUNT(*) FILTER (WHERE created_at_pinterest IS NOT NULL)::int AS dated_pins_count,
         COUNT(*) FILTER (WHERE is_winning = TRUE)::int AS winning_pins_count,

@@ -92,7 +92,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
     boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
     idea_page: { enabled: true, target_pins: 250 },
     home_feed: { enabled: false, target_pins: 250 },
-    related_pins: { enabled: false, target_pins: 300 }
+    related_pins: { target_pins: 300 }
   },
   pin_graph_rules: { ...DEFAULT_PIN_GRAPH_RULES },
   cookie_health: 'missing',
@@ -225,13 +225,13 @@ export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SE
   const fallback = (base && typeof base === 'object') ? base : DEFAULT_WORKSPACE_SETTINGS.extraction_targets;
   const normBool = (v, fb) => (typeof v === 'boolean' ? v : fb);
 
-  const mkTarget = (key, defaultObj, minPins, maxPins) => {
+  const mkTarget = (key, defaultObj, minPins, maxPins, { withEnabled = true } = {}) => {
     const baseSub = (fallback[key] && typeof fallback[key] === 'object') ? fallback[key] : defaultObj;
     const patchSub = (src[key] && typeof src[key] === 'object') ? src[key] : {};
-    return {
-      enabled: normBool(patchSub.enabled, normBool(baseSub.enabled, defaultObj.enabled)),
-      target_pins: clampInt(patchSub.target_pins, baseSub.target_pins ?? defaultObj.target_pins, minPins, maxPins)
-    };
+    const targetPins = clampInt(patchSub.target_pins, baseSub.target_pins ?? defaultObj.target_pins, minPins, maxPins);
+    return withEnabled
+      ? { enabled: normBool(patchSub.enabled, normBool(baseSub.enabled, defaultObj.enabled)), target_pins: targetPins }
+      : { target_pins: targetPins };
   };
 
   const baseBoards = (fallback.boards && typeof fallback.boards === 'object')
@@ -248,8 +248,108 @@ export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SE
     },
     idea_page: mkTarget('idea_page', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.idea_page, EXTRACTION_TARGET_BOUNDS.idea_page.min, EXTRACTION_TARGET_BOUNDS.idea_page.max),
     home_feed: mkTarget('home_feed', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed, EXTRACTION_TARGET_BOUNDS.home_feed.min, EXTRACTION_TARGET_BOUNDS.home_feed.max),
-    related_pins: mkTarget('related_pins', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins, EXTRACTION_TARGET_BOUNDS.related_pins.min, EXTRACTION_TARGET_BOUNDS.related_pins.max)
+    related_pins: mkTarget('related_pins', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins, EXTRACTION_TARGET_BOUNDS.related_pins.min, EXTRACTION_TARGET_BOUNDS.related_pins.max, { withEnabled: false })
   };
+}
+
+const WORKSPACE_SETTINGS_INT_BOUNDS = Object.freeze({
+  default_serp_top_n: Object.freeze([5, 50]),
+  watchlist_pins_related_limit: Object.freeze([10, 50]),
+  max_pin_age_days: Object.freeze([1, 3650]),
+  min_repin_count: Object.freeze([0, 10_000_000]),
+  min_save_count: Object.freeze([0, 10_000_000]),
+  pin_graph_max_pages: Object.freeze([1, 200])
+});
+const PIN_GRAPH_INT_BOUNDS = Object.freeze({
+  min_saves: [0, 10_000_000], min_repins: [0, 10_000_000], max_pin_age_days: [1, 3650], max_pages: [1, 200], seed_dedup_days: [1, 365]
+});
+const EXT_SURFACE_BOUNDS = Object.freeze({
+  search: { target_pins: EXTRACTION_TARGET_BOUNDS.search },
+  boards: { max_boards: EXTRACTION_TARGET_BOUNDS.boards_max_boards, target_pins_per_board: EXTRACTION_TARGET_BOUNDS.boards_pins_per_board },
+  idea_page: { target_pins: EXTRACTION_TARGET_BOUNDS.idea_page },
+  home_feed: { target_pins: EXTRACTION_TARGET_BOUNDS.home_feed },
+  related_pins: { target_pins: EXTRACTION_TARGET_BOUNDS.related_pins }
+});
+const VALID_EXECUTION_MODES = Object.freeze(['auto', 'direct', 'fleet']);
+const VALID_MATCH_MODES = Object.freeze(['all', 'any']);
+const STRICT = { strict: true };
+const EXT_TAXONOMY_VALIDATORS = Object.freeze([
+  ['taxonomy_refresh_days', normalizeTaxonomyRefreshDays], ['taxonomy_annotation_cooldown_days', normalizeTaxonomyAnnotationCooldownDays],
+  ['taxonomy_unmapped_retry_days', normalizeTaxonomyUnmappedRetryDays], ['taxonomy_daily_harvest_limit', normalizeTaxonomyDailyHarvestLimit],
+  ['taxonomy_interactive_sync_limit', normalizeTaxonomyInteractiveSyncLimit], ['taxonomy_min_annotation_pins', normalizeTaxonomyMinAnnotationPins],
+  ['taxonomy_scope_include_related', normalizeTaxonomyScopeIncludeRelated], ['empty_annotation_retry_enabled', normalizeEmptyAnnotationRetryEnabled],
+  ['empty_annotation_retry_days', normalizeEmptyAnnotationRetryDays], ['default_capsule_mode', normalizeDefaultCapsuleMode]
+]);
+
+function settingsBadRequest(message) {
+  return Object.assign(new Error(message), { status: 400, statusCode: 400, code: 'BAD_REQUEST' });
+}
+
+function assertBoundedSettingInt(raw, [min, max], field) {
+  if (raw === undefined || raw === null) return;
+  const n = (raw === '' || typeof raw === 'boolean') ? null : parseStrictFiniteNumber(raw);
+  if (n === null || !Number.isInteger(n) || n < min || n > max) {
+    throw settingsBadRequest(`Invalid ${field}. Expected integer between ${min} and ${max}.`);
+  }
+}
+
+function assertSettingEnum(raw, allowed, field) {
+  if (raw === undefined || raw === null) return;
+  const numeric = typeof allowed[0] === 'number';
+  const clean = numeric
+    ? ((raw === '' || typeof raw === 'boolean') ? null : parseStrictFiniteNumber(raw))
+    : (typeof raw === 'string' ? raw.trim().toLowerCase() : null);
+  if (!allowed.includes(clean)) throw settingsBadRequest(`Invalid ${field}. Allowed values: ${allowed.join(', ')}`);
+}
+
+function assertSettingBool(raw, field) {
+  if (raw !== undefined && raw !== null && typeof raw !== 'boolean') throw settingsBadRequest(`${field} must be a boolean.`);
+}
+
+function assertSettingObject(raw, field) {
+  if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw settingsBadRequest(`${field} must be a plain JSON object.`);
+}
+
+/**
+ * Canonical strict bounds validator for every `workspace_settings` PATCH (HTTP payload + store).
+ * Rejects ANY out-of-range / off-enum / mistyped setting with HTTP 400 `BAD_REQUEST` (zero silent clamping).
+ * `undefined`/`null` mean "keep current"; empty strings are rejected.
+ */
+export function assertWorkspaceSettingsPatchBounds(patch = {}) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw settingsBadRequest('Settings patch must be a JSON object.');
+  for (const [field, bounds] of Object.entries(WORKSPACE_SETTINGS_INT_BOUNDS)) assertBoundedSettingInt(patch[field], bounds, field);
+  assertSettingObject(patch.keyword_settings, 'keyword_settings');
+  assertBoundedSettingInt(patch.keyword_settings?.breakout_max_pin_age_days, WORKSPACE_SETTINGS_INT_BOUNDS.max_pin_age_days, 'keyword_settings.breakout_max_pin_age_days');
+  assertSettingEnum(patch.default_newborn_cadence_days, VALID_NEWBORN_CADENCE_DAYS, 'default_newborn_cadence_days');
+  assertSettingEnum(patch.watchlist_sweep_interval_days, VALID_WATCHLIST_SWEEP_INTERVALS, 'watchlist_sweep_interval_days');
+  assertSettingEnum(patch.execution_mode, VALID_EXECUTION_MODES, 'execution_mode');
+  for (const k of ['auto_track_serp_creators', 'guest_only_discovery', 'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled']) {
+    assertSettingBool(patch[k], k);
+  }
+  assertSettingObject(patch.extraction_targets, 'extraction_targets');
+  const ext = patch.extraction_targets || {};
+  for (const [surface, numBounds] of Object.entries(EXT_SURFACE_BOUNDS)) {
+    if (ext[surface] === undefined) continue;
+    assertSettingObject(ext[surface], `extraction_targets.${surface}`);
+    if (surface === 'related_pins' && ext[surface].enabled !== undefined) {
+      throw settingsBadRequest('extraction_targets.related_pins.enabled is retired. Use pin_graph_rules.auto_trigger_enabled.');
+    }
+    assertSettingBool(ext[surface].enabled, `extraction_targets.${surface}.enabled`);
+    for (const [k, b] of Object.entries(numBounds)) assertBoundedSettingInt(ext[surface][k], [b.min, b.max], `extraction_targets.${surface}.${k}`);
+  }
+  const taxonomyAliases = { taxonomy_refresh_days: 'default_taxonomy_refresh_days' };
+  for (const [extKey, norm] of EXT_TAXONOMY_VALIDATORS) {
+    for (const v of [ext[extKey], patch[taxonomyAliases[extKey] || extKey]]) {
+      if (v !== undefined) norm(v, undefined, STRICT);
+    }
+  }
+  assertSettingObject(patch.pin_graph_rules, 'pin_graph_rules');
+  const pg = patch.pin_graph_rules || {};
+  for (const [k, b] of Object.entries(PIN_GRAPH_INT_BOUNDS)) assertBoundedSettingInt(pg[k], b, `pin_graph_rules.${k}`);
+  assertSettingBool(pg.auto_trigger_enabled, 'pin_graph_rules.auto_trigger_enabled');
+  assertSettingBool(pg.linkless_only, 'pin_graph_rules.linkless_only');
+  assertSettingEnum(pg.match_mode, VALID_MATCH_MODES, 'pin_graph_rules.match_mode');
+  if (pg.engine_mode !== '') assertSettingEnum(pg.engine_mode, VALID_RELATED_PIN_ENGINE_MODES, 'pin_graph_rules.engine_mode');
 }
 
 /**

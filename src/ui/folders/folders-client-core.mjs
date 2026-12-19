@@ -86,6 +86,24 @@ export function getFoldersClientCoreMembers() {
           return this.safeUrl(ad.external_href || fallbackPin || ad.destination_url);
         },
 
+        promotedAdAdvertiserHref(ad) {
+          const user = String(ad?.promoter_username || '').replace(/^@+/, '').trim();
+          if (!user) return '';
+          return this.creatorHref({
+            username: user,
+            has_creator_studio: ad?.has_creator_studio === true,
+            profile_status: ad?.creator_attribution?.profile_status || ad?.profile_status || null,
+            creator_attribution: ad?.creator_attribution || null
+          });
+        },
+
+        promotedAdDomainHref(ad) {
+          if (ad?.has_domain_dossier !== true) return '';
+          const dom = String(ad?.clean_domain || ad?.domain || '').trim();
+          if (!dom || this.isLinklessVacuumDomain(dom)) return '';
+          return this.domainHref(ad);
+        },
+
         onHeaderTabClick(ev, room) {
           if (!ev || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0)) return;
           if (typeof ev.preventDefault === 'function') ev.preventDefault();

@@ -20,7 +20,7 @@ import {
 } from '../src/domain/pin-intelligence-slim.mjs';
 import {
   DEFAULT_PIN_GRAPH_RULES, normalizePinGraphRules, isStage1AnnotationCheckSatisfied,
-  buildStage1DeepDnaMetaPatch, syncNewbornSettingsJsonFromWorkspace
+  buildStage1DeepDnaMetaPatch
 } from '../src/modules/workspaces/settings-stage1-helpers.mjs';
 import {
   mergeCampaignPinGraphRules, evaluatePinGraphCandidateRules
@@ -330,13 +330,14 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       extraction_targets: {
         taxonomy_refresh_days: 14, empty_annotation_retry_days: 10, default_capsule_mode: 'raw_capsule',
         search: { enabled: true, target_pins: 400 }, boards: { enabled: true, max_boards: 8, target_pins_per_board: 75 },
-        idea_page: { enabled: true, target_pins: 250 }, home_feed: { enabled: false, target_pins: 250 }, related_pins: { enabled: false, target_pins: 300 }
+        idea_page: { enabled: true, target_pins: 250 }, home_feed: { enabled: false, target_pins: 250 }, related_pins: { target_pins: 300 }
       },
       pin_graph_rules: {
         auto_trigger_enabled: true, min_saves: 500, min_repins: 2500, max_pin_age_days: 45,
         match_mode: 'all', linkless_only: true, max_pages: 45, seed_dedup_days: 21, engine_mode: 'seo_pure'
       },
-      newborn_settings: normalizeNewbornSettings({ qualification: { max_age_days: 30, min_repin_count: 1500, min_save_count: 100 } }),
+      last_discovery_run_at: null,
+      last_watchlist_poll_at: null,
       updated_at: '2026-12-11T00:00:00.000Z'
     };
 
@@ -358,7 +359,6 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         dbRow.default_serp_top_n = Number(vals[4]);
         if (jsonObjs[0]) dbRow.extraction_targets = jsonObjs[0];
         if (jsonObjs[1]) dbRow.pin_graph_rules = jsonObjs[1];
-        if (jsonObjs[2]) dbRow.newborn_settings = jsonObjs[2];
         return [{ ...dbRow, has_cookie: true }];
       }
       if (/FROM\s+workspace_settings\b/i.test(q)) return [{ ...dbRow, has_cookie: true }];
@@ -374,17 +374,34 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         assert.equal(rawBody.includes('"newborn_settings"'), false, 'raw newborn_settings column must never leak');
       };
 
-      // 1) PATCH /api/workspaces/settings -> updates bounds & search target WITHOUT clobbering extra extraction_targets or pin_graph_rules
+      // 1a) Strict uniform HTTP 400 on ANY out-of-bounds / off-enum PATCH (zero silent clamping)
+      for (const badPayload of [
+        { max_pin_age_days: 9999 },
+        { min_repin_count: 12_000_000 },
+        { min_save_count: -1 },
+        { default_serp_top_n: 51 },
+        { watchlist_pins_related_limit: 9 },
+        { default_newborn_cadence_days: 99 },
+        { watchlist_sweep_interval_days: 15 },
+        { extraction_targets: { search: { enabled: true, target_pins: 9999 } } },
+        { extraction_targets: { related_pins: { enabled: true, target_pins: 300 } } },
+        { pin_graph_rules: { max_pages: 999 } },
+        { qualification: { max_age_days: 0 } }
+      ]) {
+        const badRes = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR, payload: badPayload });
+        assert.equal(badRes.statusCode, 400, `Expected 400 for ${JSON.stringify(badPayload)}, got ${badRes.statusCode}: ${badRes.body}`);
+      }
+
+      // 1b) Valid-boundary PATCH /api/workspaces/settings -> updates bounds & search target WITHOUT clobbering extra extraction_targets or pin_graph_rules
       const rWs = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR,
-        payload: { max_pin_age_days: 9999, min_repin_count: 12_000_000, min_save_count: 8_500_000, extraction_targets: { search: { enabled: true, target_pins: 600 } } }
+        payload: { max_pin_age_days: 3650, min_repin_count: 10_000_000, min_save_count: 8_500_000, extraction_targets: { search: { enabled: true, target_pins: 600 } } }
       });
       assert.equal(rWs.statusCode, 200, rWs.body);
       assertNoSecretLeak(rWs.body);
       assert.deepEqual([dbRow.max_pin_age_days, dbRow.min_repin_count, dbRow.min_save_count], [3650, 10_000_000, 8_500_000]);
       assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.empty_annotation_retry_days, dbRow.extraction_targets.default_capsule_mode, dbRow.extraction_targets.search.target_pins, dbRow.extraction_targets.boards.max_boards], [14, 10, 'raw_capsule', 600, 8]);
       assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, dbRow.pin_graph_rules.max_pages, dbRow.pin_graph_rules.match_mode], [500, 2500, true, 45, 'all']);
-      assert.deepEqual([dbRow.newborn_settings.qualification.max_age_days, dbRow.newborn_settings.qualification.min_save_count], [3650, 8_500_000]);
 
       // 2) Partial PATCH /api/workspaces/settings with qualification + discovery aliases -> updates without clobbering sibling nested objects
       const rAlias = await app.inject({
@@ -397,7 +414,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.empty_annotation_retry_days, dbRow.extraction_targets.default_capsule_mode], [14, 10, 'raw_capsule']);
       assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, dbRow.pin_graph_rules.auto_trigger_enabled, dbRow.pin_graph_rules.max_pages, dbRow.pin_graph_rules.seed_dedup_days], [500, 2500, true, true, 45, 21]);
 
-      // 3) Canonical GET /api/workspaces/settings returns full Discovery catalogs, schedule, cookie_status & zero secrets
+      // 3) Canonical GET /api/workspaces/settings omits duplicate static catalogs, returns schedule, cookie_status & zero secrets
       const rGet = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: AUTH_HDR });
       assert.equal(rGet.statusCode, 200, rGet.body);
       assertNoSecretLeak(rGet.body);
@@ -405,11 +422,9 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       assert.deepEqual([body.settings.max_pin_age_days, body.settings.min_save_count, body.pin_graph_rules.engine_mode, body.pin_graph_rules.min_saves], [180, 9_250_000, 'both', 500]);
       assert.ok(body.schedule && typeof body.schedule.auto_track_enabled === 'boolean' && typeof body.schedule.cadence === 'string');
       assert.deepEqual([body.cookie_status.has_cookie, body.cookie_status.preview, body.cookie_status.cookie_health], [true, '[CONFIGURED]', 'valid']);
-      assert.ok(Array.isArray(body.surfaces_catalog) && body.surfaces_catalog.length > 0);
-      assert.ok(Array.isArray(body.valid_upload_provenance) && body.valid_upload_provenance.length > 0);
-      assert.ok(Array.isArray(body.l1_interests_catalog) && body.l1_interests_catalog.length > 0);
-      assert.ok(Array.isArray(body.supported_trend_types) && body.supported_trend_types.length > 0);
-      assert.ok(Array.isArray(body.supported_countries) && body.supported_countries.length > 0);
+      for (const dropped of ['surfaces_catalog', 'valid_upload_provenance', 'l1_interests_catalog', 'supported_trend_types', 'supported_countries']) {
+        assert.equal(dropped in body, false, `Static catalog ${dropped} must be served from /assets/js/catalogs.js only`);
+      }
 
       // 4) Retired /api/newborn/settings returns uniform 404 NOT_FOUND
       for (const method of ['GET', 'PATCH']) {
@@ -417,11 +432,6 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         assert.equal(retiredRes.statusCode, 404);
         assert.deepEqual({ success: retiredRes.json().success, error: retiredRes.json().error }, { success: false, error: 'NOT_FOUND' });
       }
-
-      const syncedHelper = syncNewbornSettingsJsonFromWorkspace(dbRow.newborn_settings, {
-        maxPinAgeDays: 90, minRepinCount: 2000, minSaveCount: 300, guestOnlyDiscovery: true, extractionTargets: dbRow.extraction_targets, engineMode: 'personalized'
-      });
-      assert.deepEqual([syncedHelper.qualification.max_age_days, syncedHelper.discovery.guest_only_discovery, syncedHelper.discovery.related_engine_mode], [90, true, 'personalized']);
     } finally {
       await app.close();
     }

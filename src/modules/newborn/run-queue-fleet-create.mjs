@@ -25,6 +25,8 @@ import {
   reapStaleNewbornRuns
 } from './run-queue-state.mjs';
 
+const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowball', 'auto_cycle', 'scheduled_rehunt']);
+
 /**
  * Creates a Fleet-backed `newborn_runs` row (`status = 'queued'`, `execution_mode = 'fleet'`)
  * and dispatches `newborn-hunter.yml` in `db_run` mode across 1..20 GitHub Actions runners.
@@ -37,7 +39,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   }
 
   const {
-    runType = 'discovery', seedQueries = [], seedBoards = [], seedPinIds = [], selectedKeywords = [],
+    runType: rawRunType = 'discovery', seedQueries = [], seedBoards = [], seedPinIds = [], selectedKeywords = [],
     folderId = null, workspaceId = 1, clusterId = null,
     settingsOverrides = null, shards = null, env = null,
     dedupActiveFolderWindowHours = null, nowMs = Date.now(),
@@ -45,6 +47,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     verifiedFolder = null
   } = options;
 
+  const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : 'discovery';
   const combinedKeywords = Array.from(new Set(
     [...(Array.isArray(selectedKeywords) ? selectedKeywords : []), ...(Array.isArray(seedQueries) ? seedQueries : [seedQueries])]
       .map((q) => String(q || '').trim().toLowerCase())

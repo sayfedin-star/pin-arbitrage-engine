@@ -3,7 +3,8 @@
  *
  * Extracted K7 4-table atomic image-signature promotion CTE builder (`< 200 LOC`, 0 SCCs):
  * - `keyword_serp_guest_unresolved` -> `keyword_serp_positions`
- * - `keyword_serp_daily_history` (promotes `'sig:' || sig` + backfills missing `image_signature`)
+ * - `keyword_serp_daily_history` (promotes every `'sig:' || sig` row of `incoming_sigs`, incl. rows stranded
+ *   after the 14d unresolved retention inside the 95d history window, + backfills missing `image_signature`)
  * - `keyword_popular_pins_history` (backfills `resolved_pin_id` via deterministic `best_ump`)
  * - `keyword_serp_promoted_pins` (backfills `pin_id` via deterministic `best_ump`)
  */
@@ -171,13 +172,48 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
          OR LEAST(keyword_serp_positions.first_seen_at, EXCLUDED.first_seen_at) IS DISTINCT FROM keyword_serp_positions.first_seen_at
       RETURNING workspace_id, keyword_id, pin_id
     ),
+    stranded_sig_history AS (
+      SELECT DISTINCT ON (h.workspace_id, h.keyword_id, inc.image_signature)
+        h.workspace_id, h.keyword_id, inc.image_signature, inc.pin_id
+      FROM keyword_serp_daily_history h
+      JOIN incoming_sigs inc ON h.entity_key = ('sig:' || inc.image_signature)
+      LEFT JOIN keyword_serp_positions ksp_cur ON ksp_cur.workspace_id = h.workspace_id AND ksp_cur.keyword_id = h.keyword_id AND ksp_cur.pin_id = inc.pin_id
+      WHERE NOT EXISTS (
+          SELECT 1 FROM keyword_serp_guest_unresolved u_live
+          WHERE u_live.workspace_id = h.workspace_id AND u_live.keyword_id = h.keyword_id AND u_live.image_signature = inc.image_signature
+        )
+        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = h.workspace_id AND kip.keyword_id = h.keyword_id AND kip.pin_id = inc.pin_id)
+      ORDER BY h.workspace_id ASC, h.keyword_id ASC, inc.image_signature ASC,
+        (ksp_cur.pin_id IS NOT NULL) DESC, inc.save_count DESC, inc.is_hydrated DESC, inc.pin_id ASC
+    ),
+    sig_history_targets AS (
+      SELECT mu.workspace_id, mu.keyword_id, mu.image_signature, mu.pin_id FROM matched_unresolved mu
+      UNION ALL
+      SELECT ssh.workspace_id, ssh.keyword_id, ssh.image_signature, ssh.pin_id FROM stranded_sig_history ssh
+    ),
     deleted_sig_history AS (
       DELETE FROM keyword_serp_daily_history ksdh
-      USING matched_unresolved mu
-      WHERE ksdh.workspace_id = mu.workspace_id AND ksdh.keyword_id = mu.keyword_id
-        AND ksdh.entity_key = ('sig:' || mu.image_signature)
-      RETURNING ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, mu.pin_id,
-        ksdh.image_signature, ksdh.auth_rank, ksdh.guest_rank, ksdh.recorded_at
+      USING sig_history_targets sht
+      WHERE ksdh.workspace_id = sht.workspace_id AND ksdh.keyword_id = sht.keyword_id
+        AND ksdh.entity_key = ('sig:' || sht.image_signature)
+      RETURNING ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, sht.pin_id,
+        COALESCE(ksdh.image_signature, sht.image_signature) AS image_signature, ksdh.auth_rank, ksdh.guest_rank, ksdh.recorded_at
+    ),
+    synthetic_promo_history AS (
+      SELECT dp.workspace_id, dp.keyword_id,
+        COALESCE((dp.last_seen_at AT TIME ZONE 'UTC')::date, (NOW() AT TIME ZONE 'UTC')::date) AS recorded_date,
+        dp.pin_id, dp.image_signature, NULL::smallint AS auth_rank,
+        COALESCE(CASE WHEN dp.is_displaced THEN NULL ELSE dp.guest_rank_position END, dp.last_known_guest_rank)::smallint AS guest_rank,
+        COALESCE(dp.last_seen_at, NOW()) AS recorded_at
+      FROM deduped_promotions dp
+      WHERE COALESCE(CASE WHEN dp.is_displaced THEN NULL ELSE dp.guest_rank_position END, dp.last_known_guest_rank) >= 1
+        AND COALESCE((dp.last_seen_at AT TIME ZONE 'UTC')::date, (NOW() AT TIME ZONE 'UTC')::date)
+          BETWEEN ((NOW() AT TIME ZONE 'UTC')::date - 95) AND (NOW() AT TIME ZONE 'UTC')::date
+        AND NOT EXISTS (
+          SELECT 1 FROM deleted_sig_history dsh
+          WHERE dsh.workspace_id = dp.workspace_id AND dsh.keyword_id = dp.keyword_id AND dsh.pin_id = dp.pin_id
+            AND dsh.recorded_date = COALESCE((dp.last_seen_at AT TIME ZONE 'UTC')::date, (NOW() AT TIME ZONE 'UTC')::date)
+        )
     ),
     promoted_history_rows AS (
       SELECT workspace_id, keyword_id, recorded_date, pin_id,
@@ -186,14 +222,7 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
       FROM (
         SELECT workspace_id, keyword_id, recorded_date, pin_id, image_signature, auth_rank, guest_rank, recorded_at FROM deleted_sig_history
         UNION ALL
-        SELECT dp.workspace_id, dp.keyword_id,
-          COALESCE((dp.last_seen_at AT TIME ZONE 'UTC')::date, (NOW() AT TIME ZONE 'UTC')::date) AS recorded_date,
-          dp.pin_id, dp.image_signature, NULL::smallint AS auth_rank,
-          LEAST(dp.guest_rank_position, dp.last_known_guest_rank)::smallint AS guest_rank,
-          COALESCE(dp.last_seen_at, NOW()) AS recorded_at
-        FROM deduped_promotions dp
-        WHERE LEAST(dp.guest_rank_position, dp.last_known_guest_rank) >= 1
-          AND COALESCE((dp.last_seen_at AT TIME ZONE 'UTC')::date, (NOW() AT TIME ZONE 'UTC')::date) = (NOW() AT TIME ZONE 'UTC')::date
+        SELECT workspace_id, keyword_id, recorded_date, pin_id, image_signature, auth_rank, guest_rank, recorded_at FROM synthetic_promo_history
       ) raw_hist
       GROUP BY workspace_id, keyword_id, recorded_date, pin_id
     ),

@@ -22,10 +22,22 @@ export const buildProductHeuristicSql = (alias) =>
   `(COALESCE(${alias}.is_product, false) OR COALESCE(${alias}.clean_domain ILIKE '%etsy%' OR ${alias}.clean_domain ILIKE '%shopify%' OR ${alias}.clean_domain ILIKE '%amazon%' OR ${alias}.destination_url ILIKE '%/listing/%' OR ${alias}.destination_url ILIKE '%/product/%' OR ${alias}.destination_url ILIKE '%/item/%' OR ${alias}.destination_url ILIKE '%gumroad.com%', false))`;
 
 export const SERP_SUMMARY_COLS_SQL = `(ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AS is_ranked,
-      ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = FALSE) AS is_active_serp,
+      ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL) AND ksp.is_displaced = FALSE) AS is_active_serp,
       ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = TRUE) AS is_vault_serp,
-      COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank) AS rank_position,
-      CASE WHEN ksp.is_displaced = FALSE THEN COALESCE(ksp.rank_position, ksp.guest_rank_position) ELSE NULL END AS active_serp_rank,
+      CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.rank_position, 0) ELSE NULL END AS rank_position,
+      CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.guest_rank_position, 0) ELSE NULL END AS guest_rank_position,
+      CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.rank_position, 0) ELSE NULL END AS active_serp_rank,
+      NULLIF(ksp.last_known_rank, 0) AS last_known_rank,
+      NULLIF(ksp.last_known_guest_rank, 0) AS last_known_guest_rank,
+      COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
+      CASE
+        WHEN ksp.is_displaced IS NOT TRUE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) THEN NULL
+        WHEN (ksp.rank_position >= 1 OR ksp.last_known_rank >= 1 OR ksp.prev_rank_position >= 1 OR ksp.auth_last_seen_at IS NOT NULL)
+         AND (ksp.guest_rank_position >= 1 OR ksp.last_known_guest_rank >= 1 OR ksp.prev_guest_rank_position >= 1 OR ksp.guest_last_seen_at IS NOT NULL) THEN 'dual'
+        WHEN (ksp.rank_position >= 1 OR ksp.last_known_rank >= 1 OR ksp.prev_rank_position >= 1 OR ksp.auth_last_seen_at IS NOT NULL) THEN 'auth_only'
+        WHEN (ksp.guest_rank_position >= 1 OR ksp.last_known_guest_rank >= 1 OR ksp.prev_guest_rank_position >= 1 OR ksp.guest_last_seen_at IS NOT NULL) THEN 'guest_only'
+        ELSE NULL
+      END AS displaced_origin,
       ksp.active_keyword, ksp.active_keyword_slug`;
 
 export function buildRankedOnlyFilterSql(sql, wid, rankedOnly) {
@@ -39,11 +51,11 @@ export function buildRankedOnlyFilterSql(sql, wid, rankedOnly) {
 
 export function buildPageSerpLateralSql(sql, wid) {
   return sql`LEFT JOIN LATERAL (
-    SELECT ksp_sub.rank_position, ksp_sub.guest_rank_position, k.keyword AS active_keyword, k.canonical_keyword AS active_keyword_slug, ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank, ksp_sub.is_displaced
+    SELECT ksp_sub.rank_position, ksp_sub.guest_rank_position, k.keyword AS active_keyword, k.canonical_keyword AS active_keyword_slug, ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank, ksp_sub.prev_rank_position, ksp_sub.prev_guest_rank_position, ksp_sub.auth_last_seen_at, ksp_sub.guest_last_seen_at, ksp_sub.is_displaced
     FROM keyword_serp_positions ksp_sub LEFT JOIN tracked_keywords k ON k.id = ksp_sub.keyword_id
     WHERE p.pin_id IS NOT NULL AND ksp_sub.workspace_id = ${wid} AND ksp_sub.pin_id = p.pin_id
       AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id)
-    ORDER BY ksp_sub.is_displaced ASC, COALESCE(ksp_sub.rank_position, ksp_sub.guest_rank_position) ASC NULLS LAST, COALESCE(ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank) ASC NULLS LAST
+    ORDER BY ksp_sub.is_displaced ASC, NULLIF(ksp_sub.rank_position, 0) ASC NULLS LAST, NULLIF(ksp_sub.guest_rank_position, 0) ASC NULLS LAST, NULLIF(ksp_sub.last_known_rank, 0) ASC NULLS LAST, NULLIF(ksp_sub.last_known_guest_rank, 0) ASC NULLS LAST
     LIMIT 1
   ) ksp ON p.pin_id IS NOT NULL`;
 }

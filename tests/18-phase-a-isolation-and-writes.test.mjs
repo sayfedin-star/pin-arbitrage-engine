@@ -64,11 +64,11 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
         assert.match(q, /last_synced_at\s*=\s*NOW\(\)/i);
         assert.match(q, /delta_reach_24h\s*=\s*0/i);
         assert.match(q, /CASE\s+WHEN\s+jsonb_typeof\(cp\.metadata\)\s*=\s*'object'/i);
-        const basePatch = JSON.parse(String(vals[0]?.value ?? vals[0] ?? '{}'));
+        const basePatch = JSON.parse(String(vals[1]?.value ?? vals[1] ?? '{}'));
         tombstones.push({ basePatch, ids: vals[2] });
         return (Array.isArray(vals[2]) ? vals[2] : []).map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T00:00:00.000Z' }));
       }
-      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status/i.test(q)) {
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /dead_shell_reason/i.test(q)) {
         assert.match(q, /last_synced_at\s*=\s*NOW\(\)/i, 'Protected watchlisted creator must be stamped with last_synced_at = NOW()');
         assert.match(q, /CASE\s+WHEN\s+jsonb_typeof\(cp\.metadata\)\s*=\s*'object'/i);
         statusStamps.push({ reason: vals[0], ids: vals[1] });
@@ -101,7 +101,7 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
     assert.equal(notFoundRes.removed_404, true);
     assert.deepEqual(notFoundRes.tombstoned_ids, [101, 102]);
     assert.deepEqual(notFoundRes.protected_ids, [101, 102]);
-    assert.deepEqual(tombstones[0], { basePatch: { profile_status: 'removed_404', http_status: 404 }, ids: [101, 102] });
+    assert.deepEqual(tombstones[0], { basePatch: { http_status: 404 }, ids: [101, 102] });
   });
 
   it('W2, W3 & W4: namespaces phase1_runs, preserves catalog rollups in pulse_only, enforces monotonic GREATEST counters, and wires following_count', async () => {

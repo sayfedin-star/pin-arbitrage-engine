@@ -12,7 +12,6 @@ import {
   buildCanonicalTombstoneMetadata
 } from '../../src/lib/live-pin-sql.mjs';
 import { activeCreatorFolderFilterSql } from '../../src/lib/sql-guards.mjs';
-import { PINTEREST_CLAMP_VALUE, PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/pin-metrics.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
@@ -26,6 +25,8 @@ import {
   toPositiveIntOrNull,
   toTimestampMs
 } from './fleet-matrix.mjs';
+
+export { flushCreatorProfilesChunk } from './creator-velocity-profile-flush.mjs';
 
 export const CREATOR_PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000;
 export const PHASE2_PIDGETS_DEDUP_MINUTES = Math.max(1, Math.round(CREATOR_PIDGETS_DEDUP_WINDOW_MS / 60000));
@@ -267,50 +268,6 @@ export async function updateCreatorPhase1Metadata(targetSql, targetId, status, r
       true
     )
     WHERE id = ${targetId};
-  `;
-}
-
-/**
- * Bulk-flushes a sorted chunk of creator profile updates with monotonic `GREATEST` counters.
- */
-export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
-  return targetSql`
-    UPDATE competitor_profiles AS cp
-    SET
-      display_name = COALESCE(NULLIF(u.display_name, ''), cp.display_name),
-      avatar_url = COALESCE(NULLIF(u.avatar_url, ''), cp.avatar_url),
-      bio = COALESCE(NULLIF(u.bio, ''), cp.bio),
-      website_url = COALESCE(NULLIF(u.website_url, ''), cp.website_url),
-      monthly_reach = CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND cp.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN cp.monthly_reach WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN u.monthly_reach > 0 THEN u.monthly_reach ELSE cp.monthly_reach END,
-      delta_reach_24h = CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.delta_reach_24h END,
-      reach_delta_7d = CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.reach_delta_7d END,
-      profile_views = CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND cp.profile_views > ${PINTEREST_CEILING_VALUE} THEN cp.profile_views WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} WHEN u.profile_views > 0 THEN u.profile_views ELSE cp.profile_views END,
-      delta_views_24h = CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.delta_views_24h END,
-      views_delta_7d = CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.views_delta_7d END,
-      total_pins = GREATEST(cp.total_pins, COALESCE(u.total_pins, 0)), delta_pins_24h = u.delta_pins_24h, pins_delta_7d = u.pins_delta_7d,
-      total_boards = GREATEST(cp.total_boards, COALESCE(u.total_boards, 0)), delta_boards_24h = u.delta_boards_24h, boards_delta_7d = u.boards_delta_7d,
-      follower_count = CASE WHEN u.follower_count > 0 THEN u.follower_count ELSE cp.follower_count END,
-      following_count = GREATEST(cp.following_count, COALESCE(u.following_count, 0)),
-      profile_status = CASE
-        WHEN COALESCE(u.meta_update->>'profile_status', '') = 'personal' THEN 'personal'
-        WHEN COALESCE(u.meta_update->>'profile_status', '') = 'removed_404' THEN 'removed_404'
-        ELSE COALESCE(NULLIF(u.profile_status, ''), NULLIF(cp.profile_status, ''), 'active')
-      END,
-      deleted_at = CASE
-        WHEN COALESCE(u.meta_update->>'profile_status', '') = 'removed_404' THEN cp.deleted_at
-        ELSE NULL
-      END,
-      metadata = ((CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END) - 'profile_status') || (CASE WHEN jsonb_typeof(u.meta_update) = 'object' THEN u.meta_update ELSE '{}'::jsonb END),
-      last_synced_at = NOW(), updated_at = NOW()
-    FROM jsonb_to_recordset(${jsonbParam(targetSql, sortedChunk.map((r) => ({ ...r, profile_status: r?.profile_status || '' })))}) AS u(
-      competitor_id int, display_name text, avatar_url text, bio text, website_url text,
-      monthly_reach bigint, delta_reach_24h bigint, reach_delta_7d bigint,
-      profile_views bigint, delta_views_24h bigint, views_delta_7d bigint,
-      total_pins int, delta_pins_24h int, pins_delta_7d int,
-      total_boards int, delta_boards_24h int, boards_delta_7d int,
-      follower_count int, following_count int, profile_status text, meta_update jsonb
-    )
-    WHERE cp.id = u.competitor_id;
   `;
 }
 

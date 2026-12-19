@@ -197,7 +197,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
 
   const ownerStatus = verifiedOwnerHandle
     ? resolveCreatorStatusFlags(verifiedOwnerHandle, creatorStatusMap)
-    : { is_tracked_in_workspace: null, is_personal_account: null };
+    : { is_tracked_in_workspace: null, is_personal_account: null, is_removed_404: false, profile_status: null };
 
   const accountsList = Array.from(accountsMap.values()).map((acc) => {
     const isOfficialOwner = Boolean(verifiedOwnerHandle && acc.username === verifiedOwnerHandle);
@@ -216,6 +216,8 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
       ownership_role: ownershipRole,
       is_tracked_in_workspace: accStatus.is_tracked_in_workspace,
       is_personal_account: accStatus.is_personal_account,
+      is_removed_404: accStatus.is_removed_404,
+      profile_status: accStatus.profile_status,
       sister_domains: sisterDomains
     };
   }).sort((a, b) => (
@@ -260,6 +262,8 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     official_owner_source: officialOwner.official_owner_source,
     official_owner_is_tracked: ownerStatus.is_tracked_in_workspace,
     official_owner_is_personal: ownerStatus.is_personal_account,
+    official_owner_is_removed_404: ownerStatus.is_removed_404,
+    official_owner_profile_status: ownerStatus.profile_status,
     is_shared_host: isSharedHost,
     age_info: ageInfo,
     ad_info: adInfo,
@@ -316,6 +320,8 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
       official_owner_source: officialOwner.official_owner_source,
       official_owner_is_tracked: ownerStatus.is_tracked_in_workspace,
       official_owner_is_personal: ownerStatus.is_personal_account,
+      official_owner_is_removed_404: ownerStatus.is_removed_404,
+      official_owner_profile_status: ownerStatus.profile_status,
       is_shared_host: isSharedHost
     },
     ranked_pins: unifiedRankedPins,

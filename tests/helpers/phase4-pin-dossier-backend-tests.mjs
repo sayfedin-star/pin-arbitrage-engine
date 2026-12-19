@@ -379,15 +379,35 @@ export async function runPhase4DualAttributionZeroBleedTests() {
     ['tracked_curator', true, true, 50000, false]
   );
   assert.deepEqual(
-    [dualTrackedDossier.creator_summary.origin_creator.username, dualTrackedDossier.creator_summary.origin_creator.is_tracked_in_workspace, dualTrackedDossier.creator_summary.origin_creator.is_removed_404, dualTrackedDossier.creator_summary.origin_creator.removed_at],
-    ['millionaire_brand', true, true, '2026-12-11T00:00:00.000Z']
+    [dualTrackedDossier.creator_summary.origin_creator.username, dualTrackedDossier.creator_summary.origin_creator.is_tracked_in_workspace, dualTrackedDossier.creator_summary.origin_creator.has_creator_studio, dualTrackedDossier.creator_summary.origin_creator.is_removed_404, dualTrackedDossier.creator_summary.origin_creator.removed_at],
+    ['millionaire_brand', true, false, true, '2026-12-11T00:00:00.000Z']
   );
 
-  // D. SQL priority verification: Saved by (pinner_username) at priority 1, zero domain_official_user bleed in matched_creator
+  // K2 has_creator_studio: false must NEVER be overridden to true even when matched profile/is_tracked exists
+  const k2Denied = buildUnifiedDossier({
+    cleanPinId: '880000000203',
+    pin: {
+      pin_id: '880000000203', title: 'K2 Denied Test',
+      pinner_username: 'tracked_curator', origin_creator_username: 'origin_unowned',
+      saved_by_attr_flags: { has_creator_studio: false, profile_status: 'active' },
+      origin_creator_attr_flags: { has_creator_studio: false, profile_status: 'active' },
+      official_owner_handle: 'owner_unowned',
+      official_owner_attr_flags: { has_creator_studio: false, profile_status: 'active' },
+      clean_domain: 'ownerunowned.com', is_linkless: false,
+      metadata: { domain_official_user: { username: 'owner_unowned', full_name: 'Owner Unowned' } }
+    },
+    creatorProfile: trackedRepinner
+  });
+  assert.equal(k2Denied.creator_summary.saved_by_has_creator_studio, false, 'K2 saved_by has_creator_studio:false must not be overridden');
+  assert.equal(k2Denied.creator_summary.origin_creator.has_creator_studio, false, 'K2 origin has_creator_studio:false must not be overridden');
+  assert.equal(k2Denied.creator_summary.official_domain_owner.has_creator_studio, false, 'K2 official_owner has_creator_studio:false must not be overridden');
+
+  // D. SQL priority & removed_404 guard verification: Saved by at priority 1, zero domain_official_user bleed, matched_creator excludes removed_404/deleted
   const provSql = createMockSql(() => []);
   await loadPinCreatorProfileRow(provSql, '880000000202', 2, 2);
   const creatorQ = provSql.calls[0]?.sql || '';
   assert.ok(creatorQ.includes('cp.profile_status'), 'loadPinCreatorProfileRow must select cp.profile_status');
+  assert.match(creatorQ, /COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'removed_404'[\s\S]*cp\.deleted_at\s+IS\s+NULL/i, 'matched_creator must exclude removed_404 and deleted_at rows');
   assert.ok(creatorQ.includes('origin_creator_profile'), 'loadPinCreatorProfileRow must project distinct origin_creator_profile');
   assert.equal(creatorQ.includes("metadata->'domain_official_user'"), false, 'matched_creator must never fallback to domain_official_user');
   const p1Idx = creatorQ.indexOf('pinner_username');

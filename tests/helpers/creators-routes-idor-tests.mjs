@@ -252,7 +252,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     assert.equal(protectedRes.protected, true);
     assert.equal(protectedSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
     assert.equal(protectedSql.calls.some((c) => /dead_strike_dates/i.test(c.sql)), false);
-    assert.ok(protectedSql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql) && /profile_status/i.test(c.sql) && /last_synced_at\s*=\s*NOW\(\)/i.test(c.sql)));
+    assert.ok(protectedSql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql) && /dead_shell_reason/i.test(c.sql) && /last_synced_at\s*=\s*NOW\(\)/i.test(c.sql)));
 
     // Non-watchlisted dead creator unlinks & reaps immediately on single strike across quickPulseCreator & runFullSweepCreator
     const qpSql = makeDeadSql({ isWatchlisted: false });

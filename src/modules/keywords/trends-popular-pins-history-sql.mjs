@@ -7,9 +7,38 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { isTransientPgConnectionError } from '../../db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
 
 const SNOWFLAKE_PIN_ID_RE = /^[0-9]{10,30}$/;
+
+function parseOptionalWorkspaceId(workspaceId) {
+  if (workspaceId === null || workspaceId === undefined || workspaceId === '') return null;
+  const n = Number(workspaceId);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function buildPopularPinHasDossierSql(sql, wid, pinIdExpr) {
+  if (!wid) return sql`FALSE`;
+  const pid = makeRawSqlFragment(sql, pinIdExpr);
+  return sql`(
+    ${pid} IS NOT NULL AND ${pid} ~ '^[0-9]{10,30}$'
+    AND (
+      EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_p WHERE ctp_p.workspace_id = ${wid} AND ctp_p.pin_id = ${pid} AND ctp_p.is_active = TRUE)
+      OR EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${wid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = ${pid})
+      OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_p WHERE wnp_p.workspace_id = ${wid} AND wnp_p.pin_id = ${pid})
+      OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_p WHERE wctp_p.workspace_id = ${wid} AND wctp_p.pin_id = ${pid} AND wctp_p.is_active = TRUE)
+      OR EXISTS (
+        SELECT 1 FROM keyword_serp_positions ksp_p
+        WHERE ksp_p.workspace_id = ${wid} AND ksp_p.pin_id = ${pid}
+          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_p WHERE kip_p.workspace_id = ${wid} AND kip_p.keyword_id = ksp_p.keyword_id AND kip_p.pin_id = ksp_p.pin_id)
+      )
+      OR EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp_p WHERE kspp_p.workspace_id = ${wid} AND kspp_p.pin_id = ${pid})
+      OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_p WHERE cpgs_p.workspace_id = ${wid} AND cpgs_p.seed_pin_id = ${pid} AND cpgs_p.status = 'crawled')
+      OR EXISTS (SELECT 1 FROM competitor_seed_pins csp_p WHERE csp_p.workspace_id = ${wid} AND csp_p.pin_id = ${pid})
+    )
+  )`;
+}
 
 export function isRethrowablePgError(err) {
   return isPgProgrammingError(err) || isTransientPgConnectionError(err);
@@ -27,11 +56,16 @@ export async function resolveTrackedKeywordIdForTrends(sql, { keywordId = null, 
   return Number.isInteger(found) && found > 0 ? found : null;
 }
 
-export async function resolvePinIdsByImageSignatures(sql, sigs) {
-  const sigToPinId = new Map();
-  if (!Array.isArray(sigs) || sigs.length === 0) return sigToPinId;
+export async function resolvePinIdsByImageSignatures(sql, sigs, { workspaceId = null } = {}) {
+  const sigToMeta = new Map();
+  if (!Array.isArray(sigs) || sigs.length === 0) return sigToMeta;
+  const wid = parseOptionalWorkspaceId(workspaceId);
+  const hasDossierSql = buildPopularPinHasDossierSql(sql, wid, 'ump.pin_id');
   const umpRows = await sql`
-    SELECT DISTINCT ON (ump.image_signature) ump.image_signature, ump.pin_id
+    SELECT DISTINCT ON (ump.image_signature)
+      ump.image_signature,
+      ump.pin_id,
+      ${hasDossierSql} AS has_dossier
     FROM universal_master_pins ump
     WHERE ump.image_signature = ANY(${sigs}::text[])
       AND ump.image_signature IS NOT NULL
@@ -42,9 +76,11 @@ export async function resolvePinIdsByImageSignatures(sql, sigs) {
   for (const r of (Array.isArray(umpRows) ? umpRows : [])) {
     const sig = String(r?.image_signature || '').toLowerCase();
     const pid = String(r?.pin_id || '').trim();
-    if (sig && SNOWFLAKE_PIN_ID_RE.test(pid)) sigToPinId.set(sig, pid);
+    if (sig && SNOWFLAKE_PIN_ID_RE.test(pid)) {
+      sigToMeta.set(sig, { pin_id: pid, has_dossier: Boolean(wid && r?.has_dossier === true) });
+    }
   }
-  return sigToPinId;
+  return sigToMeta;
 }
 
 export async function upsertPopularPinsHistoryRows(sql, { keywordId, country, upsertRows }) {
@@ -76,7 +112,9 @@ export async function upsertPopularPinsHistoryRows(sql, { keywordId, country, up
   `.catch((err) => { if (isRethrowablePgError(err)) throw err; });
 }
 
-export async function queryKeywordPopularPinsHistoryRows(sql, { keywordId, country }) {
+export async function queryKeywordPopularPinsHistoryRows(sql, { keywordId, country, workspaceId = null }) {
+  const wid = parseOptionalWorkspaceId(workspaceId);
+  const hasDossierSql = buildPopularPinHasDossierSql(sql, wid, 'rp.pin_id');
   return await sql`
     WITH latest_snap AS (
       SELECT country, recorded_date
@@ -98,7 +136,8 @@ export async function queryKeywordPopularPinsHistoryRows(sql, { keywordId, count
       kpph.image_signature,
       kpph.image_url,
       COALESCE(sc.times_seen, 1)::int AS times_seen,
-      COALESCE(ump.pin_id, ump_sig.pin_id) AS resolved_pin_id
+      rp.pin_id AS resolved_pin_id,
+      ${hasDossierSql} AS has_dossier
     FROM keyword_popular_pins_history kpph
     JOIN latest_snap ls
       ON ls.country = kpph.country
@@ -119,6 +158,7 @@ export async function queryKeywordPopularPinsHistoryRows(sql, { keywordId, count
       ORDER BY COALESCE(ump2.save_count, -1) DESC, ump2.is_hydrated DESC, ump2.pin_id ASC
       LIMIT 1
     ) ump_sig ON TRUE
+    CROSS JOIN LATERAL (SELECT COALESCE(ump.pin_id, ump_sig.pin_id) AS pin_id) rp
     WHERE kpph.keyword_id = ${keywordId}
     ORDER BY kpph.slot_rank ASC
     LIMIT 9;

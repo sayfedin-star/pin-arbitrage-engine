@@ -7,7 +7,7 @@
  *     AND/OR logic, `-1` sentinel exclusion, legacy presets) across fast rollup & CTE paths.
  *  3. Track 4: Watchlist Zero-DDL watched-domain bridge (verified website + `ws_domain_owners` +
  *     indexed pinned URLs with 0% cross-WS bleed), short-circuited 3-tier Activity recency
- *     (`metadata` -> `boards` -> `indexed_pins`), and workspace-scoped bulk mutations + orphan reaping.
+ *     (`profile` -> `boards` -> `indexed_pins`), and workspace-scoped bulk mutations + orphan reaping.
  *  4. Track 7: 3-case uncapped `> 10,000,001` retention SQL across `competitor_profiles` &
  *     `competitor_history_snapshots` (Case C uncapped, Case A clamp retention/zeroing, Case B drop)
  *     plus `boards_desc` / `audience_desc` `listCompetitors` ordering.
@@ -147,8 +147,8 @@ async function testTrack4WatchlistBridgeActivityAndBulk(tx) {
 
   const twoDaysAgoIso = new Date(Date.now() - 2 * 86400 * 1000).toISOString();
   const [cMeta] = await tx`
-    INSERT INTO public.competitor_profiles (username, display_name, website_url, monthly_reach, delta_reach_24h, metadata)
-    VALUES ('wl_t1_meta', 'Meta Creator', 'https://alpha-shop.com/', 60234500, 125000, ${jsonbParam(tx, { domain_verified: true, last_pin_save_time: twoDaysAgoIso })})
+    INSERT INTO public.competitor_profiles (username, display_name, website_url, monthly_reach, delta_reach_24h, last_pin_at, metadata)
+    VALUES ('wl_t1_meta', 'Meta Creator', 'https://alpha-shop.com/', 60234500, 125000, ${twoDaysAgoIso}::timestamptz, ${jsonbParam(tx, { domain_verified: true })})
     RETURNING id;
   `;
   const [cBoard] = await tx`INSERT INTO public.competitor_profiles (username, display_name, metadata) VALUES ('wl_t2_board', 'Board Creator', '{}'::jsonb) RETURNING id;`;
@@ -180,7 +180,7 @@ async function testTrack4WatchlistBridgeActivityAndBulk(tx) {
   const byKeyA = new Map(listA.items.filter((i) => i.entity_type === 'creator').map((i) => [i.entity_key, i]));
 
   assert.deepEqual(byKeyA.get('wl_t1_meta')?.linked_watched_domains, ['alpha-shop.com']);
-  assert.equal(byKeyA.get('wl_t1_meta')?.creator_last_pin_source, 'metadata');
+  assert.equal(byKeyA.get('wl_t1_meta')?.creator_last_pin_source, 'profile');
   assert.equal(byKeyA.get('wl_t1_meta')?.creator_activity_bucket, 'active_7d');
   assert.equal(byKeyA.get('wl_t1_meta')?.creator_monthly_reach, 60234500);
   assert.equal(byKeyA.get('wl_t1_meta')?.creator_delta_reach_24h, 125000);

@@ -50,6 +50,12 @@ function buildSearchLinkForTerm(term, { decodeText = true } = {}) {
   return clean ? `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(clean)}` : '';
 }
 
+function buildPopularPinLink(resolvedPinId, hasDossier, searchLink) {
+  if (hasDossier && resolvedPinId) return `/pin/${resolvedPinId}`;
+  if (resolvedPinId) return `https://www.pinterest.com/pin/${resolvedPinId}/`;
+  return searchLink;
+}
+
 function buildCollageEntries(collageImages = [], term = '', maxCount = MAX_COLLAGE_IMAGES, { decodeText = true, resolvedByUrl = null } = {}) {
   const cap = Math.max(1, Math.min(MAX_COLLAGE_IMAGES, Number(maxCount) || MAX_COLLAGE_IMAGES));
   const rawTerm = toSafePrimitiveString(term);
@@ -65,14 +71,16 @@ function buildCollageEntries(collageImages = [], term = '', maxCount = MAX_COLLA
     const sig = hist?.image_signature || extractImageSignature(null, img) || '';
     const rawResolvedPid = hist?.resolved_pin_id ? String(hist.resolved_pin_id).trim() : '';
     const resolvedPinId = SNOWFLAKE_PIN_ID_RE.test(rawResolvedPid) ? rawResolvedPid : '';
+    const hasDossier = Boolean(resolvedPinId && hist?.has_dossier === true);
     entries.push(markWireDecoded({
       pin_id: resolvedPinId || '',
       ...(resolvedPinId ? { resolved_pin_id: resolvedPinId } : {}),
+      has_dossier: hasDossier,
       ...(sig ? { image_signature: sig } : {}),
       ...(hist?.times_seen != null ? { times_seen: Number(hist.times_seen) } : {}),
       title: decodedTerm ? `${decodedTerm} Trend Pin` : 'Pinterest Trend Pin',
       image_url: img,
-      link: resolvedPinId ? `/pin/${resolvedPinId}` : searchLink,
+      link: buildPopularPinLink(resolvedPinId, hasDossier, searchLink),
       domain: '',
       saves: 0,
       save_count: 0,
@@ -123,15 +131,17 @@ export function sanitizePopularPinsList(pins, { decodeText = true, term = '' } =
     const linkTerm = decodedTerm || title;
     const rawResolved = pin.resolved_pin_id != null ? String(pin.resolved_pin_id).trim() : '';
     const resolvedPinId = SNOWFLAKE_PIN_ID_RE.test(rawResolved) ? rawResolved : '';
+    const hasDossier = Boolean(resolvedPinId && pin.has_dossier === true);
     const sig = extractImageSignature(null, img) || (IMAGE_SIG_RE.test(String(pin.image_signature || '').trim()) ? String(pin.image_signature).trim().toLowerCase() : '');
     const entry = {
       pin_id: resolvedPinId || '',
       ...(resolvedPinId ? { resolved_pin_id: resolvedPinId } : {}),
+      has_dossier: hasDossier,
       ...(sig ? { image_signature: sig } : {}),
       ...(pin.times_seen != null && Number.isFinite(Number(pin.times_seen)) ? { times_seen: Number(pin.times_seen) } : {}),
       title,
       image_url: img,
-      link: resolvedPinId ? `/pin/${resolvedPinId}` : buildSearchLinkForTerm(linkTerm, { decodeText: false }),
+      link: buildPopularPinLink(resolvedPinId, hasDossier, buildSearchLinkForTerm(linkTerm, { decodeText: false })),
       domain: '',
       saves: 0,
       save_count: 0,
@@ -153,6 +163,7 @@ export function buildEffectivePopularPins(popularPins = [], collageImages = [], 
     const sig = extractImageSignature(null, img) || (IMAGE_SIG_RE.test(String(p?.image_signature || '').trim()) ? String(p.image_signature).trim().toLowerCase() : '');
     resolvedByUrl.set(img, {
       resolved_pin_id: cleanRpid,
+      has_dossier: Boolean(cleanRpid && p?.has_dossier === true),
       image_signature: sig,
       ...(p?.times_seen != null ? { times_seen: Number(p.times_seen) } : {})
     });
@@ -161,7 +172,7 @@ export function buildEffectivePopularPins(popularPins = [], collageImages = [], 
   return buildCollageEntries(images, term, MAX_COLLAGE_IMAGES, { decodeText, resolvedByUrl });
 }
 
-export async function syncPopularPinsHistory(sql, { keywordId = null, term = '', country = 'US', collageImages = [] } = {}) {
+export async function syncPopularPinsHistory(sql, { keywordId = null, term = '', country = 'US', collageImages = [], workspaceId = null } = {}) {
   if (typeof sql !== 'function') return new Map();
   const cleanImages = backfillCollageImagesFromPopularPins(collageImages, [], MAX_COLLAGE_IMAGES);
   if (cleanImages.length === 0) return new Map();
@@ -175,7 +186,7 @@ export async function syncPopularPinsHistory(sql, { keywordId = null, term = '',
     image_signature: extractImageSignature(null, img) || ''
   }));
   const sigs = Array.from(new Set(staged.map((s) => s.image_signature).filter((s) => IMAGE_SIG_RE.test(s))));
-  const sigToPinId = await resolvePinIdsByImageSignatures(sql, sigs);
+  const sigToMeta = await resolvePinIdsByImageSignatures(sql, sigs, { workspaceId });
 
   const upsertRows = staged
     .filter((s) => IMAGE_SIG_RE.test(s.image_signature))
@@ -183,22 +194,27 @@ export async function syncPopularPinsHistory(sql, { keywordId = null, term = '',
       slot_rank: s.slot_rank,
       image_url: s.image_url,
       image_signature: s.image_signature,
-      resolved_pin_id: sigToPinId.get(s.image_signature) || null
+      resolved_pin_id: sigToMeta.get(s.image_signature)?.pin_id || null
     }));
   await upsertPopularPinsHistoryRows(sql, { keywordId: kid, country: safeCountry, upsertRows });
 
   const resolvedByUrl = new Map();
   for (const r of upsertRows) {
-    resolvedByUrl.set(r.image_url, { image_signature: r.image_signature || '', resolved_pin_id: r.resolved_pin_id || null });
+    const meta = sigToMeta.get(r.image_signature);
+    resolvedByUrl.set(r.image_url, {
+      image_signature: r.image_signature || '',
+      resolved_pin_id: r.resolved_pin_id || null,
+      has_dossier: Boolean(r.resolved_pin_id && meta?.has_dossier === true)
+    });
   }
   return resolvedByUrl;
 }
 
-export async function loadKeywordPopularPinsHistory(sql, { keywordId, country = 'US', term = '' } = {}) {
+export async function loadKeywordPopularPinsHistory(sql, { keywordId, country = 'US', term = '', workspaceId = null } = {}) {
   const kid = Number(keywordId);
   if (typeof sql !== 'function' || !Number.isInteger(kid) || kid <= 0) return [];
   const safeCountry = normalizeTrendCountry(country, { defaultCountry: 'US' }) || 'US';
-  const rows = await queryKeywordPopularPinsHistoryRows(sql, { keywordId: kid, country: safeCountry });
+  const rows = await queryKeywordPopularPinsHistoryRows(sql, { keywordId: kid, country: safeCountry, workspaceId });
 
   const cleanTerm = toSafePrimitiveString(term).trim();
   const searchLink = buildSearchLinkForTerm(cleanTerm, { decodeText: true });
@@ -207,14 +223,16 @@ export async function loadKeywordPopularPinsHistory(sql, { keywordId, country = 
     const sig = String(r.image_signature || extractImageSignature(null, img) || '').toLowerCase();
     const rawPid = r.resolved_pin_id ? String(r.resolved_pin_id).trim() : '';
     const resolvedPid = SNOWFLAKE_PIN_ID_RE.test(rawPid) ? rawPid : '';
+    const hasDossier = Boolean(resolvedPid && r.has_dossier === true);
     return markWireDecoded({
       pin_id: resolvedPid || '',
       resolved_pin_id: resolvedPid || null,
+      has_dossier: hasDossier,
       image_signature: sig || null,
       times_seen: Math.max(1, Number(r.times_seen || 1)),
       title: cleanTerm ? `${cleanTerm} Trend Pin` : 'Pinterest Trend Pin',
       image_url: img,
-      link: resolvedPid ? `/pin/${resolvedPid}` : searchLink,
+      link: buildPopularPinLink(resolvedPid, hasDossier, searchLink),
       domain: '',
       saves: 0,
       save_count: 0,
@@ -250,6 +268,7 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
   const opts = typeof options === 'object' && options !== null ? options : {};
   const skipCacheWrite = opts.skipCacheWrite === true;
   const keywordId = opts.keywordId ?? opts.keyword_id ?? null;
+  const workspaceId = opts.workspaceId ?? opts.workspace_id ?? null;
   const baseFetch = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : pinterestFetch;
 
   try {
@@ -258,7 +277,7 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
       const cachedImages = backfillCollageImagesFromPopularPins(rawCachedImages, [], MAX_COLLAGE_IMAGES);
       if (cachedImages.length > 0) {
         const resolvedByUrl = !skipCacheWrite
-          ? await syncPopularPinsHistory(sql, { keywordId, term: cleanTerm, country: safeCountry, collageImages: cachedImages })
+          ? await syncPopularPinsHistory(sql, { keywordId, term: cleanTerm, country: safeCountry, collageImages: cachedImages, workspaceId })
           : null;
         return finalizePopularPinsPayload({
           term: cleanTerm,
@@ -268,7 +287,7 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
         });
       }
       if (keywordId) {
-        const histEntries = await loadKeywordPopularPinsHistory(sql, { keywordId, country: safeCountry, term: cleanTerm });
+        const histEntries = await loadKeywordPopularPinsHistory(sql, { keywordId, country: safeCountry, term: cleanTerm, workspaceId });
         if (histEntries.length > 0) {
           return {
             success: true,
@@ -325,7 +344,7 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
           ttlSeconds: 21600
         });
         resolvedByUrl = await syncPopularPinsHistory(sql, {
-          keywordId, term: cleanTerm, country: safeCountry, collageImages: cleanImages
+          keywordId, term: cleanTerm, country: safeCountry, collageImages: cleanImages, workspaceId
         });
       } catch (cacheErr) {
         if (isRethrowablePgError(cacheErr)) throw cacheErr;

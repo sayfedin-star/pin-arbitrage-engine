@@ -215,19 +215,30 @@ export function getKeywordsClientStudioV6Members() {
           return 'displaced';
         },
 
+        getVaultLabel(pin, kind) {
+          const isPos = (v) => v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) && Number(v) >= 1;
+          const hasA = isPos(pin?.last_known_rank);
+          const hasG = isPos(pin?.last_known_guest_rank);
+          if (kind === 'origin') {
+            const raw = pin?.displaced_origin;
+            const origin = (raw === 'dual' || raw === 'auth_only' || raw === 'guest_only')
+              ? raw
+              : (pin?.is_unresolved_guest ? 'guest_only' : (hasA && hasG ? 'dual' : (hasA ? 'auth_only' : (hasG ? 'guest_only' : null))));
+            return origin ? 'Vault · ' + ({ dual: 'Dual', auth_only: 'Auth', guest_only: 'Guest' }[origin]) : 'Vault';
+          }
+          if (!hasA && !hasG) return '';
+          return 'Was ' + [hasA ? 'Auth #' + Number(pin.last_known_rank) : '', hasG ? 'Guest #' + Number(pin.last_known_guest_rank) : ''].filter(Boolean).join(' · ');
+        },
+
         getPrimaryRankLabel(pin) {
           if (!pin) return '—';
           if (pin.is_newborn_only) return 'Newborn · ' + this.formatNewbornSurface(pin);
           if (pin.is_displaced) {
-            const prev = pin.last_known_rank ?? pin.last_known_guest_rank ?? pin.rank_position;
-            return prev != null ? ('Vault · Was #' + prev) : 'Vault';
+            return [this.getVaultLabel(pin, 'origin'), this.getVaultLabel(pin)].filter(Boolean).join(' · ');
           }
           if (pin.rank_position != null && pin.rank_position !== '') return 'Auth #' + pin.rank_position;
           if (pin.guest_rank_position != null && pin.guest_rank_position !== '') return 'Guest #' + pin.guest_rank_position;
-          if (pin.last_known_rank != null || pin.last_known_guest_rank != null) {
-            return 'Was #' + (pin.last_known_rank ?? pin.last_known_guest_rank);
-          }
-          return '—';
+          return this.getVaultLabel(pin) || '—';
         },
 
         getPinRankMovement(pin) {
@@ -248,7 +259,8 @@ export function getKeywordsClientStudioV6Members() {
           if (!pin) return 99999;
           if (pin.is_newborn_only) return 9500;
           if (pin.is_displaced) {
-            return 10000 + Number(pin.catalog_rank || pin.last_known_rank || pin.last_known_guest_rank || 999);
+            const pos = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number(v) >= 1 ? Number(v) : 999);
+            return 10000 + Math.min(pos(pin.last_known_rank), pos(pin.last_known_guest_rank));
           }
           if (pin.rank_position != null && pin.rank_position !== '') return Number(pin.rank_position);
           if (pin.guest_rank_position != null && pin.guest_rank_position !== '') return Number(pin.guest_rank_position);

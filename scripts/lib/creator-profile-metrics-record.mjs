@@ -7,7 +7,9 @@
 
 import {
   decodeHtmlEntities,
-  isDeadZeroOrOneCreator
+  isDeadZeroOrOneCreator,
+  normalizePinterestUsername,
+  normalizeUtcTimestampIso
 } from '../../src/domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
 import {
@@ -15,27 +17,32 @@ import {
   normalizeCeilingMetric,
   sanitizeCeilingDelta
 } from '../../src/core/pinterest/pin-metrics.mjs';
-import { toTimestampMs } from './fleet-matrix.mjs';
 
+// Zero-mirror (chk_cp_no_mirror_meta): `last_pin_save_time` lives ONLY in `competitor_profiles.last_pin_at`.
 const SYNC_META_KEYS = [
-  'account_created_at', 'last_pin_save_time', 'pinterest_id', 'group_board_count',
+  'account_created_at', 'pinterest_id', 'group_board_count',
   'domain_verified', 'is_verified_merchant', 'is_partner', 'has_catalog', 'video_pin_count', 'story_pin_count'
 ];
 
-function computeActivityStatus(lastPinSaveTime) {
-  const tsMs = toTimestampMs(lastPinSaveTime);
-  if (!Number.isFinite(tsMs)) return 'just now';
-  const diffMs = Date.now() - tsMs;
-  if (!Number.isFinite(diffMs) || diffMs <= 0) return 'just now';
-  const diffHours = Math.floor(diffMs / 3_600_000);
-  const diffDays = Math.floor(diffHours / 24);
-  return diffDays >= 1 ? `${diffDays}d ago` : (diffHours >= 1 ? `${diffHours}h ago` : 'just now');
+const VALID_CP_PROFILE_STATUSES = new Set(['active', 'personal', 'removed_404']);
+const CP_MIRROR_META_KEYS = ['last_pin_save_time', 'profile_status', 'is_personal_account', 'removed_at'];
+
+/** CHECK write-boundary guard shared by both fleet sinks (chk_cp_profile_status + chk_cp_no_mirror_meta). */
+export function toCanonicalFleetProfileFields(rec) {
+  const rawStatus = String(rec?.profile_status ?? '').trim().toLowerCase();
+  const meta = (rec?.meta_update && typeof rec.meta_update === 'object' && !Array.isArray(rec.meta_update)) ? { ...rec.meta_update } : {};
+  for (const k of CP_MIRROR_META_KEYS) delete meta[k];
+  return {
+    profile_status: VALID_CP_PROFILE_STATUSES.has(rawStatus) ? rawStatus : 'active',
+    last_pin_at: normalizeUtcTimestampIso(rec?.last_pin_at),
+    meta_update: meta
+  };
 }
 
 /** Shared profile-metric, 10M+ ceiling guard, 24h/7d delta, and 404 self-healing record builder. */
 export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'metrics' } = {}) {
   const isPulse = mode === 'pulse';
-  const cleanUser = String(acc.username || '').replace(/^@+/, '').trim().toLowerCase();
+  const cleanUser = normalizePinterestUsername(acc.username);
   const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
   const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
   const rawPins = (res.total_pins != null || res.pin_count != null) ? Math.max(0, Number(res.total_pins ?? res.pin_count ?? 0)) : null;
@@ -83,12 +90,9 @@ export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'm
 
   const metaUpdate = {};
   for (const k of SYNC_META_KEYS) if (res[k] !== undefined && res[k] !== null && res[k] !== '') metaUpdate[k] = res[k];
-  const prevStatus = String(acc?.profile_status || acc?.metadata?.profile_status || '').trim().toLowerCase();
-  const wasRemoved404 = prevStatus === 'removed_404' || prevStatus === 'not_found' || prevStatus === 'gone';
-  let profileStatus = computeActivityStatus(res.last_pin_save_time);
-  if (wasRemoved404) {
-    profileStatus = 'active';
-    Object.assign(metaUpdate, { profile_status: 'active', removed_at: null, http_status: 200, restored_at: new Date().toISOString() });
+  // 404 self-heal: `profile_status`/`deleted_at` columns are the SSOT; metadata keeps only HTTP provenance.
+  if (String(acc?.profile_status || '').trim().toLowerCase() === 'removed_404') {
+    Object.assign(metaUpdate, { http_status: 200, restored_at: new Date().toISOString() });
   }
   const snapMeta = {
     delta_reach_24h: deltaReach24h, reach_delta_7d: reachDelta7d, delta_views_24h: deltaViews24h, views_delta_7d: viewsDelta7d,
@@ -99,7 +103,8 @@ export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'm
     record: {
       username: cleanUser, display_name: displayName, avatar_url: avatarUrl, bio, website_url: websiteUrl,
       monthly_reach: monthlyReach, profile_views: profileViews, total_pins: totalPins, total_boards: totalBoards,
-      follower_count: followers, following_count: following, profile_status: profileStatus,
+      follower_count: followers, following_count: following, profile_status: 'active',
+      last_pin_at: normalizeUtcTimestampIso(res.last_pin_save_time),
       ...snapMeta, meta_update: metaUpdate, snap_meta: snapMeta
     }
   };

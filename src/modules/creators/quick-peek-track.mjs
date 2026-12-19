@@ -148,11 +148,7 @@ export async function handleQuickPeekPinTrack(
   const creatorHandle = normalizePinterestUsername(profile.username);
   const profMeta = parseJsonObject(profile.metadata, { fallback: {} });
   const colStatus = String(profile.profile_status || '').trim().toLowerCase();
-  let isPersonalAccount = Boolean(
-    colStatus === 'personal' ||
-    profMeta.is_personal_account === true ||
-    String(profMeta.account_classification || '').toLowerCase() === 'personal'
-  );
+  let isPersonalAccount = colStatus === 'personal';
   if (!isPersonalAccount && creatorHandle) {
     try {
       const nbRows = await sql`

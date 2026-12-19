@@ -20,7 +20,7 @@ export { buildPinCampaignMembershipsSql };
 
 const VALID_CAMPAIGN_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
 
-const NULL_RANK_COLS_SQL = (t) => t`NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank`;
+const NULL_RANK_COLS_SQL = (t) => t`NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank, NULL::int AS displaced_guest_rank, NULL::timestamptz AS auth_last_seen_at, NULL::timestamptz AS guest_last_seen_at`;
 const NULL_TRACK_META_SQL = (t) => t`NULL::text AS source_type, NULL::text AS source_ref, NULL::text AS seed_query`;
 
 /**
@@ -85,9 +85,9 @@ export function campaignNotDismissedPinSql(sql, workspaceId, folderIdExpr = 'kf.
  * Competitor catalog-only board pins outside the 5 surfaces are strictly excluded, and
  * Global Repin Liberation is enforced (zero `is_repin` filtering).
  *
- * Emits 11 columns: `(folder_id, pin_id, surface_name, anchor_ts, kw_id,
- *   active_rank_position, active_guest_rank_position, displaced_rank,
- *   source_type, source_ref, seed_query)`.
+ * Emits 14 columns: `(folder_id, pin_id, surface_name, anchor_ts, kw_id,
+ *   active_rank_position, active_guest_rank_position, displaced_rank, displaced_guest_rank,
+ *   auth_last_seen_at, guest_last_seen_at, source_type, source_ref, seed_query)`.
  */
 export function buildCampaignPinMembershipUnionSql(sql, {
   fid = null,
@@ -152,6 +152,9 @@ export function buildCampaignPinMembershipUnionSql(sql, {
                NULLIF(ksp.rank_position, 0) AS active_rank_position,
                NULLIF(ksp.guest_rank_position, 0) AS active_guest_rank_position,
                NULL::int AS displaced_rank,
+               NULL::int AS displaced_guest_rank,
+               ksp.auth_last_seen_at,
+               ksp.guest_last_seen_at,
                'search'::text AS source_type, NULL::text AS source_ref, NULL::text AS seed_query
         FROM keyword_folder_items kfi
         ${sfJoinKfi}
@@ -168,7 +171,10 @@ export function buildCampaignPinMembershipUnionSql(sql, {
         SELECT kfi.folder_id, ksp.pin_id, 'displaced_vault'::text AS surface_name, ksp.first_seen_at AS anchor_ts,
                kfi.keyword_id AS kw_id,
                NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position,
-               COALESCE(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0), NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0)) AS displaced_rank,
+               NULLIF(ksp.last_known_rank, 0) AS displaced_rank,
+               NULLIF(ksp.last_known_guest_rank, 0) AS displaced_guest_rank,
+               ksp.auth_last_seen_at,
+               ksp.guest_last_seen_at,
                'vault'::text AS source_type, NULL::text AS source_ref, NULL::text AS seed_query
         FROM keyword_folder_items kfi
         ${sfJoinKfi}

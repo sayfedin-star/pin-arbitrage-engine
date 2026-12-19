@@ -137,29 +137,21 @@ export function getNewbornClientLifecycleJs() {
                 search: { enabled: et.search?.enabled !== false, target_pins: Number(et.search?.target_pins ?? 500) },
                 boards: { enabled: et.boards?.enabled !== false, max_boards: Number(et.boards?.max_boards ?? 10), target_pins_per_board: Number(et.boards?.target_pins_per_board ?? 100) },
                 idea_page: { enabled: et.idea_page?.enabled !== false, target_pins: Number(et.idea_page?.target_pins ?? 250) },
-                related: { enabled: Boolean(et.related_pins?.enabled), target_pins: Number(et.related_pins?.target_pins ?? 300) },
+                related: { enabled: Boolean(ws.pin_graph_rules?.auto_trigger_enabled), target_pins: Number(et.related_pins?.target_pins ?? 300) },
                 home_feed: { enabled: Boolean(et.home_feed?.enabled), target_pins: Number(et.home_feed?.target_pins ?? 250) }
               };
               this.basketCampaignForm.surfaces = {
                 search: et.search?.enabled !== false,
                 idea_page: et.idea_page?.enabled !== false,
                 boards: et.boards?.enabled !== false,
-                related_pins: Boolean(et.related_pins?.enabled),
+                related_pins: Boolean(ws.pin_graph_rules?.auto_trigger_enabled),
                 home_feed: Boolean(et.home_feed?.enabled)
               };
             }
-            const staticCat = typeof window !== 'undefined' ? (window.PAE_DISCOVER_CATALOGS || window.PAE?.catalogs) : null;
-            if (wsData) {
-              if (wsData.cookie_status) this.cookieStatus = wsData.cookie_status;
-              if (Array.isArray(wsData.l1_interests_catalog) && wsData.l1_interests_catalog.length > 0) this.l1InterestsCatalog = wsData.l1_interests_catalog;
-              if (Array.isArray(wsData.supported_countries) && wsData.supported_countries.length > 0) this.supportedCountries = wsData.supported_countries;
-            }
-            if ((!Array.isArray(this.l1InterestsCatalog) || this.l1InterestsCatalog.length === 0) && Array.isArray(staticCat?.l1_interests_catalog)) {
-              this.l1InterestsCatalog = staticCat.l1_interests_catalog;
-            }
-            if ((!Array.isArray(this.supportedCountries) || this.supportedCountries.length === 0) && Array.isArray(staticCat?.supported_countries)) {
-              this.supportedCountries = staticCat.supported_countries;
-            }
+            const staticCat = typeof window !== 'undefined' ? window.PAE_DISCOVER_CATALOGS : null;
+            if (wsData?.cookie_status) this.cookieStatus = wsData.cookie_status;
+            if (Array.isArray(staticCat?.l1_interests_catalog)) this.l1InterestsCatalog = staticCat.l1_interests_catalog;
+            if (Array.isArray(staticCat?.supported_countries)) this.supportedCountries = staticCat.supported_countries;
           };
           const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
             ? window.PAE.getBootstrapSlice('workspace_settings')
@@ -209,7 +201,7 @@ export function getNewbornClientLifecycleJs() {
               search: { enabled: Boolean(p.search?.enabled), target_pins: Math.max(25, Math.min(1000, Number(p.search?.target_pins) || 500)) },
               idea_page: { enabled: Boolean(p.idea_page?.enabled), target_pins: Math.max(10, Math.min(1000, Number(p.idea_page?.target_pins) || 250)) },
               boards: { enabled: Boolean(p.boards?.enabled), max_boards: Math.max(1, Math.min(50, Number(p.boards?.max_boards) || 10)), target_pins_per_board: Math.max(25, Math.min(400, Number(p.boards?.target_pins_per_board) || 100)) },
-              related_pins: { enabled: Boolean(p.related?.enabled), target_pins: Math.max(25, Math.min(2000, Number(p.related?.target_pins) || 300)) },
+              related_pins: { target_pins: Math.max(25, Math.min(2000, Number(p.related?.target_pins) || 300)) },
               home_feed: { enabled: Boolean(p.home_feed?.enabled), target_pins: Math.max(25, Math.min(2000, Number(p.home_feed?.target_pins) || 250)) }
             };
             await this.saveSettings({ extraction_targets });

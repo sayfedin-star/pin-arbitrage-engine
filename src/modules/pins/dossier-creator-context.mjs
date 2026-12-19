@@ -11,6 +11,7 @@ import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { decodeWireTextOnce, isWireDecoded } from '../../domain/wire-sanitizer.mjs';
+import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import {
   repoSafeIsoDate,
   decodeSafeOptionalUrl,
@@ -34,10 +35,24 @@ export function pickFirstPositiveRank(...candidates) {
   return null;
 }
 
+export function pickMinPositiveRank(...candidates) {
+  let best = null;
+  for (const raw of candidates) {
+    if (raw === null || raw === undefined || raw === '') continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 1) {
+      const t = Math.trunc(n);
+      if (best === null || t < best) best = t;
+    }
+  }
+  return best;
+}
+
 /**
  * Projects `keyword_serp_positions` rows onto exact `#19 §6` `dual_serp.ranking_keywords[]`
  * with Auth + Guest Dual-SERP parity, `is_focused`, `guest_seen_count`, `displaced_date`,
- * `vacuum_opportunity_score`, and `first_seen_at`.
+ * `vacuum_opportunity_score`, and `first_seen_at`. `last_known_rank` is strictly Auth
+ * (`ksp.last_known_rank`, never Guest-coalesced); `displaced_origin` derives server-side.
  */
 export function buildRankingKeywordsFromSerp(hubSerpRows = [], kwMap = new Map(), focusedKeywordId = null) {
   const focusId = focusedKeywordId != null && Number.isInteger(Number(focusedKeywordId)) && Number(focusedKeywordId) > 0
@@ -55,11 +70,11 @@ export function buildRankingKeywordsFromSerp(hubSerpRows = [], kwMap = new Map()
       const effDisplaced = isDisplaced || activePos === null;
       const lastKnownAuth = pickFirstPositiveRank(sc.last_known_rank);
       const lastKnownGuest = pickFirstPositiveRank(sc.last_known_guest_rank);
-      const serpPresence = sc.serp_presence || (
-        effDisplaced
-          ? 'displaced'
-          : (authPos !== null && guestPos !== null ? 'dual' : (authPos !== null ? 'auth_only' : 'guest_only'))
-      );
+      const serpPresence = effDisplaced
+        ? (sc.serp_presence === 'guest_unresolved' ? 'guest_unresolved' : 'displaced')
+        : (sc.serp_presence && sc.serp_presence !== 'displaced'
+          ? sc.serp_presence
+          : (authPos !== null && guestPos !== null ? 'dual' : (authPos !== null ? 'auth_only' : 'guest_only')));
 
       return {
         keyword_id: kwId,
@@ -70,15 +85,16 @@ export function buildRankingKeywordsFromSerp(hubSerpRows = [], kwMap = new Map()
         prev_rank_position: pickFirstPositiveRank(sc.prev_rank_position),
         guest_rank_position: effDisplaced ? null : guestPos,
         prev_guest_rank_position: pickFirstPositiveRank(sc.prev_guest_rank_position),
-        last_known_rank: effDisplaced ? (lastKnownAuth ?? lastKnownGuest ?? null) : lastKnownAuth,
+        last_known_rank: lastKnownAuth,
         last_known_guest_rank: lastKnownGuest,
         is_displaced: effDisplaced,
+        displaced_origin: effDisplaced ? deriveDisplacedOrigin({ ...sc, is_displaced: true }) : null,
         displaced_date: repoSafeIsoDate(sc.displaced_date),
         guest_seen_count: Math.max(0, toNullableInt(sc.guest_seen_count) ?? 0),
         vacuum_opportunity_score: toNullableNum(sc.vacuum_opportunity_score),
-        best_auth_rank: pickFirstPositiveRank(sc.best_auth_rank, authPos, lastKnownAuth),
+        best_auth_rank: pickMinPositiveRank(sc.best_auth_rank, authPos, lastKnownAuth),
         best_auth_rank_at: repoSafeIsoDate(sc.best_auth_rank_at),
-        best_guest_rank: pickFirstPositiveRank(sc.best_guest_rank, guestPos, lastKnownGuest),
+        best_guest_rank: pickMinPositiveRank(sc.best_guest_rank, guestPos, lastKnownGuest),
         best_guest_rank_at: repoSafeIsoDate(sc.best_guest_rank_at),
         first_seen_at: repoSafeIsoDate(sc.first_seen_at),
         crawled_at: repoSafeIsoDate(sc.crawled_at || sc.updated_at)

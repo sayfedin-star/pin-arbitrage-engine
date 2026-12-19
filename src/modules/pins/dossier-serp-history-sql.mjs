@@ -24,6 +24,7 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
         ksp.serp_presence, ksp.guest_seen_count, ksp.is_displaced,
         ksp.last_known_rank, ksp.displaced_date, ksp.vacuum_opportunity_score,
         ksp.best_auth_rank, ksp.best_auth_rank_at, ksp.best_guest_rank, ksp.best_guest_rank_at,
+        ksp.auth_last_seen_at, ksp.guest_last_seen_at,
         ksp.first_seen_at, COALESCE(ksp.crawled_at, ksp.updated_at) AS crawled_at,
         ksp.updated_at, ksp.workspace_id
       FROM keyword_serp_positions ksp
@@ -73,7 +74,7 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
       SELECT
         kf.id AS folder_id,
         COUNT(DISTINCT ws.keyword_id)::int AS keyword_count,
-        MIN(COALESCE(ws.rank_position, ws.guest_rank_position, ws.last_known_rank, ws.last_known_guest_rank))::int AS best_rank
+        (MIN(LEAST(ws.rank_position, ws.guest_rank_position)) FILTER (WHERE ws.is_displaced = FALSE))::int AS best_rank
       FROM ws_serp ws
       JOIN keyword_folder_items kfi ON kfi.workspace_id = ws.workspace_id AND kfi.keyword_id = ws.keyword_id
       JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
@@ -158,22 +159,26 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
       LIMIT 1
     ),
     daily_serp_hist AS (
-      SELECT * FROM (
+      SELECT
+        dsh_u.keyword_id, MAX(dsh_u.keyword_name) AS keyword_name, MIN(dsh_u.folder_id) AS folder_id,
+        dsh_u.recorded_date, MIN(dsh_u.auth_rank) AS auth_rank, MIN(dsh_u.guest_rank) AS guest_rank,
+        MAX(dsh_u.recorded_at) AS recorded_at
+      FROM (
         SELECT
           ksdh.keyword_id, tk_d.keyword AS keyword_name,
           (SELECT kfi_d.folder_id FROM keyword_folder_items kfi_d WHERE kfi_d.workspace_id = ksdh.workspace_id AND kfi_d.keyword_id = ksdh.keyword_id ORDER BY kfi_d.folder_id ASC LIMIT 1) AS folder_id,
           ksdh.recorded_date::text AS recorded_date,
-          ksdh.auth_rank, ksdh.guest_rank, ksdh.pin_id, ksdh.image_signature, ksdh.recorded_at
+          ksdh.auth_rank, ksdh.guest_rank, ksdh.recorded_at
         FROM keyword_serp_daily_history ksdh
         LEFT JOIN tracked_keywords tk_d ON tk_d.id = ksdh.keyword_id
         WHERE (${cleanWid}::int IS NULL OR ksdh.workspace_id = ${cleanWid})
           AND ksdh.pin_id = ${cleanPinId}
-        UNION
+        UNION ALL
         SELECT
           ksdh.keyword_id, tk_d.keyword AS keyword_name,
           (SELECT kfi_d.folder_id FROM keyword_folder_items kfi_d WHERE kfi_d.workspace_id = ksdh.workspace_id AND kfi_d.keyword_id = ksdh.keyword_id ORDER BY kfi_d.folder_id ASC LIMIT 1) AS folder_id,
           ksdh.recorded_date::text AS recorded_date,
-          ksdh.auth_rank, ksdh.guest_rank, ksdh.pin_id, ksdh.image_signature, ksdh.recorded_at
+          ksdh.auth_rank, ksdh.guest_rank, ksdh.recorded_at
         FROM target_sig ts
         JOIN keyword_serp_daily_history ksdh
           ON (${cleanWid}::int IS NULL OR ksdh.workspace_id = ${cleanWid})
@@ -181,7 +186,8 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
         LEFT JOIN tracked_keywords tk_d ON tk_d.id = ksdh.keyword_id
         WHERE ts.image_signature IS NOT NULL
       ) dsh_u
-      ORDER BY dsh_u.recorded_date DESC, COALESCE(dsh_u.auth_rank, dsh_u.guest_rank) ASC NULLS LAST
+      GROUP BY dsh_u.keyword_id, dsh_u.recorded_date
+      ORDER BY dsh_u.recorded_date DESC, MIN(dsh_u.auth_rank) ASC NULLS LAST, MIN(dsh_u.guest_rank) ASC NULLS LAST
       LIMIT 120
     ),
     popular_pins_hist AS (
@@ -224,7 +230,7 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
       COALESCE((SELECT jsonb_agg(to_jsonb(ws) ORDER BY ws.is_displaced ASC, COALESCE(ws.rank_position, ws.guest_rank_position) ASC NULLS LAST, ws.keyword_id ASC) FROM ws_serp ws), '[]'::jsonb) AS serp_json,
       COALESCE((SELECT jsonb_agg(to_jsonb(ac) ORDER BY ac.can_remove DESC, ac.added_at DESC NULLS LAST, ac.folder_id ASC) FROM all_campaigns ac), '[]'::jsonb) AS campaigns_json,
       (SELECT to_jsonb(nc) FROM newborn_ctx nc LIMIT 1) AS newborn_json,
-      COALESCE((SELECT jsonb_agg(to_jsonb(dsh) ORDER BY dsh.recorded_date DESC, COALESCE(dsh.auth_rank, dsh.guest_rank) ASC NULLS LAST) FROM daily_serp_hist dsh), '[]'::jsonb) AS daily_serp_history_json,
+      COALESCE((SELECT jsonb_agg(to_jsonb(dsh) ORDER BY dsh.recorded_date DESC, dsh.auth_rank ASC NULLS LAST, dsh.guest_rank ASC NULLS LAST) FROM daily_serp_hist dsh), '[]'::jsonb) AS daily_serp_history_json,
       COALESCE((SELECT jsonb_agg(to_jsonb(pph) ORDER BY pph.recorded_date DESC, pph.slot_rank ASC) FROM popular_pins_hist pph), '[]'::jsonb) AS popular_pins_history_json;
   `;
 }

@@ -37,7 +37,8 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days, 7);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_repin_count, 1500);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_save_count, 0);
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins.enabled, false);
+  assert.equal('enabled' in DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins, false);
+  assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins.target_pins, 300);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed.enabled, false);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_enabled, true);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_days, 7);
@@ -230,18 +231,26 @@ export async function runWorkspaceSettingsPersistenceTests() {
 
   const app = await createPooledTestApp({ sql });
   try {
+    const badRes = await app.inject({
+      method: 'PATCH',
+      url: '/api/workspaces/settings',
+      headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+      payload: { watchlist_sweep_interval_days: 15 }
+    });
+    assert.equal(badRes.statusCode, 400, 'Out-of-enum watchlist_sweep_interval_days=15 must return 400');
+
     const patchRes = await app.inject({
       method: 'PATCH',
       url: '/api/workspaces/settings',
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
       payload: {
-        watchlist_sweep_interval_days: 15,
+        watchlist_sweep_interval_days: 14,
         pin_graph_rules: { auto_trigger_enabled: true, min_saves: 150, match_mode: 'all' }
       }
     });
     assert.equal(patchRes.statusCode, 200);
     const patchBody = patchRes.json();
-    assert.equal(patchBody.watchlist_sweep_interval_days, 14, '15 must clamp to nearest valid interval 14');
+    assert.equal(patchBody.watchlist_sweep_interval_days, 14);
     assert.equal(patchBody.settings.watchlist_sweep_interval_days, 14);
     assert.equal(patchBody.related_pins_status.enabled, true);
     assert.equal(patchBody.settings.related_pins_status.match_mode, 'all');

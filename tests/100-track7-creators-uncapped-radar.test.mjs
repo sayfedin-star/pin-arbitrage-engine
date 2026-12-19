@@ -6,7 +6,7 @@
  *    on genuine sub-10M drops, Case B sub-10M drop, Case C fresh > 10M+1 uncapped growth).
  * 2. All creator SQL upsert/batch-update loophole closures + healCreatorCeilings + MAX_CREATOR_METRICS_SHARDS = 20.
  * 3. Shared pae-formatters.js exact clamp sentinel vs 60.2M formatting & zero "At 10M+ cap".
- * 4. 7-column Creators Radar (Total Boards sort/CSV, clean Creator cell, vertical Domain + Verified SVG,
+ * 4. 8-column Creators Radar (Last Pin UTC + Total Boards sort/CSV, clean Creator cell, vertical Domain + Verified SVG,
  *    3-icon SVG Actions, signed emerald/rose deltas without "24h"), Profile Studio, and < 300 KiB 35-campaign SSR.
  */
 
@@ -247,8 +247,8 @@ describe('100.2 Track 7 — All 6+ SQL Upsert/Batch-Update Loophole Closures & M
     const listSql = createMockSql((q) => {
       if (/FROM competitor_profiles cp/i.test(q)) {
         return [
-          { id: 21, username: 'mega_33m', display_name: 'Mega 33M', monthly_reach: 33_057_918, delta_reach_24h: 1_899_719, reach_delta_7d: 3_000_000, profile_views: 60_154_441, delta_views_24h: -101_205, views_delta_7d: 500_000, total_pins: 900, total_boards: 42 },
-          { id: 22, username: 'clamped_10m', display_name: 'Clamped', monthly_reach: 10_000_000, delta_reach_24h: 500_000, reach_delta_7d: 800_000, profile_views: 10_000_001, delta_views_24h: 200_000, views_delta_7d: 300_000, total_pins: 400, total_boards: 9 }
+          { id: 21, username: 'mega_33m', display_name: 'Mega 33M', monthly_reach: 33_057_918, delta_reach_24h: 1_899_719, reach_delta_7d: 3_000_000, profile_views: 60_154_441, delta_views_24h: -101_205, views_delta_7d: 500_000, total_pins: 900, total_boards: 42, last_pin_at: '2026-12-18T11:20:00.000Z', metadata: { domain_verified: true, secret_raw: 1 } },
+          { id: 22, username: 'clamped_10m', display_name: 'Clamped', monthly_reach: 10_000_000, delta_reach_24h: 500_000, reach_delta_7d: 800_000, profile_views: 10_000_001, delta_views_24h: 200_000, views_delta_7d: 300_000, total_pins: 400, total_boards: 9, profile_status: 'removed_404', deleted_at: '2026-12-10T00:00:00.000Z', last_pin_at: null, metadata: { http_status: 404 } }
         ];
       }
       return [];
@@ -258,6 +258,22 @@ describe('100.2 Track 7 — All 6+ SQL Upsert/Batch-Update Loophole Closures & M
     const clamped = rows.find((r) => r.username === 'clamped_10m');
     assert.deepEqual([mega.at_reach_cap, mega.at_views_cap, mega.delta_reach_24h, mega.delta_views_24h], [false, false, 1_899_719, -101_205]);
     assert.deepEqual([clamped.at_reach_cap, clamped.at_views_cap, clamped.delta_reach_24h, clamped.delta_views_24h], [true, true, 0, 0]);
+    assert.deepEqual([mega.competitor_id, mega.has_creator_studio, mega.is_removed_404, mega.last_pin_at, 'metadata' in mega], [21, true, false, '2026-12-18T11:20:00.000Z', false]);
+    assert.deepEqual([clamped.competitor_id, clamped.has_creator_studio, clamped.is_removed_404, clamped.removed_at, 'metadata' in clamped], [22, false, true, '2026-12-10T00:00:00.000Z', false]);
+    assert.equal(listSql.calls.some((c) => /metadata->>'is_personal_account'/i.test(c.sql)), false);
+
+    // 7. Personal churn integrity (app layer): demotion sets deleted_at=NULL + unlinks campaigns; promotion gated on hasSyncedTelemetry + monotonic GREATEST(last_pin_at)
+    const churnSql = createMockSql((q) => (/FROM competitor_profiles/i.test(q) ? [{ id: 88, username: 'churn_user', profile_status: 'active', monthly_reach: 50000, profile_views: 90000, metadata: {} }] : []));
+    await syncCompetitorProfile(churnSql, 'churn_user', '', { workspaceId: 1, fetchUserResource: async () => ({ ok: true, account_type: 'personal', monthly_reach: 0, profile_views: 0, total_pins: 25 }) });
+    const demoteCall = churnSql.calls.find((c) => /DELETE FROM folder_competitor_items/i.test(c.sql));
+    assert.ok(demoteCall && /SET profile_status = 'personal', deleted_at = NULL/i.test(demoteCall.sql) && !/metadata\s*=/i.test(demoteCall.sql));
+    const promoSql = createMockSql((q) => (/INSERT INTO competitor_profiles/i.test(q) ? [{ id: 88, username: 'churn_user', profile_status: 'active', last_pin_at: '2025-12-19T08:00:00.000Z' }] : []));
+    await trackCompetitor(promoSql, { username: 'churn_user', fetchLive: true, fetchUserResource: async () => ({ ok: true, account_type: 'business', is_partner: true, monthly_reach: 55000, profile_views: 110000, last_pin_save_time: '2025-12-19T08:00:00.000Z' }) });
+    const promoUpsert = promoSql.calls.find((c) => /INSERT INTO competitor_profiles/i.test(c.sql));
+    assert.ok(promoUpsert.values.includes('2025-12-19T08:00:00.000Z'));
+    assert.match(promoUpsert.sql, /WHEN competitor_profiles\.profile_status = 'personal' AND \$\d+ THEN 'active'/i);
+    assert.match(promoUpsert.sql, /GREATEST\(competitor_profiles\.last_pin_at,\s*EXCLUDED\.last_pin_at\)/i);
+    assert.match(promoUpsert.sql, /competitor_profiles\.profile_status IN \('removed_404',\s*'personal'\)/i);
 
     const app = makeTestApp({ sql: listSql });
     try {
@@ -265,14 +281,18 @@ describe('100.2 Track 7 — All 6+ SQL Upsert/Batch-Update Loophole Closures & M
       const res = await app.inject({ method: 'GET', url: '/api/creators?sort=boards_desc&refresh=true', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
       assert.equal(res.statusCode, 200);
       assert.ok(listSql.calls.some((c) => /ORDER BY total_boards DESC NULLS LAST/i.test(c.sql)), 'GET /api/creators?sort=boards_desc must emit server-side total_boards DESC sort');
+      listSql.calls.length = 0;
+      const lpRes = await app.inject({ method: 'GET', url: '/api/creators?sort=last_pin_desc&refresh=true', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
+      assert.equal(lpRes.statusCode, 200);
+      assert.ok(listSql.calls.some((c) => /ORDER BY cp\.last_pin_at DESC NULLS LAST,\s*cp\.monthly_reach DESC NULLS LAST/i.test(c.sql)));
     } finally {
       await app.close();
     }
   });
 });
 
-describe('100.3 Track 7 — Shared Formatters, 7-Column Creators Radar UI, Profile Studio & < 300 KiB SSR', () => {
-  it('verifies pae-formatters.js, 7-column Creators Radar, Total Boards sort/CSV, clean cells, 3-icon SVG actions & 35-campaign SSR budget', async () => {
+describe('100.3 Track 7 — Shared Formatters, 8-Column Creators Radar UI, Profile Studio & < 300 KiB SSR', () => {
+  it('verifies pae-formatters.js, 8-column Creators Radar, Last Pin UTC + Total Boards sort/CSV, clean cells, 3-icon SVG actions & 35-campaign SSR budget', async () => {
     const dashHtml = getDashboardHtml();
     const dashFolderHtml = getDashboardHtml('42');
     const dashCode = getClientJsAsset('dashboard').code;
@@ -311,12 +331,14 @@ describe('100.3 Track 7 — Shared Formatters, 7-Column Creators Radar UI, Profi
     assert.ok(dashHtml.includes('formatDelta(activeCreator.delta_reach_24h ?? activeCreatorDetail?.deltas?.reach?.change ?? 0)'), 'Profile bento audience delta must render signed delta without 24h');
     assert.ok(dashHtml.includes('formatDelta(activeCreator.delta_views_24h ?? activeCreatorDetail?.deltas?.views?.change ?? 0)'), 'Profile bento impressions delta must render signed delta without 24h');
 
-    // 4. Exact 7-column Creators Radar table + Total Boards sort option + vertical Domain/Verified SVG stack + 3-icon SVG Actions
+    // 4. Exact 8-column Creators Radar table + Last Pin UTC & Total Boards sort + vertical Domain/Verified SVG + 3-icon SVG Actions
     const ledgerTableMatch = dashHtml.match(/<thead><tr[^>]*>([\s\S]*?)<\/tr><\/thead>/);
     assert.ok(ledgerTableMatch, 'Expected Creators Radar ledger <thead>');
     const thLabels = [...ledgerTableMatch[1].matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => m[1].replace(/<[^>]+>/g, '').trim());
-    assert.deepEqual(thLabels, ['Creator', 'Total audience', 'Impressions', 'Total Pins', 'Total Boards', 'Domain', 'Actions']);
-    assert.ok(dashHtml.includes('value="boards_desc">Total Boards'), 'Sort dropdown must include Total Boards ↓');
+    assert.deepEqual(thLabels, ['Creator', 'Total audience', 'Impressions', 'Total Pins', 'Total Boards', 'Last Pin', 'Domain', 'Actions']);
+    assert.ok(dashHtml.includes('value="boards_desc">Total Boards') && dashHtml.includes('value="last_pin_desc">Last Pin'), 'Sort dropdown must include Total Boards ↓ & Last Pin ↓');
+    assert.ok(dashHtml.includes('formatUtcDateTime(c.last_pin_at)') && dashHtml.includes('formatUtcDateTime(activeCreatorMeta.last_pin_at)'));
+    assert.equal(dashHtml.includes('formatLocaleDate(activeCreatorMeta.last_pin_at)'), false);
     assert.ok(dashHtml.includes('flex flex-col items-start gap-1'), 'Domain column must stack domain link and Verified badge vertically');
     assert.ok(dashHtml.includes('<polyline points="20 6 9 17 4 12"></polyline>'), 'Verified badge must render inline checkmark SVG');
     assert.ok(dashHtml.includes('M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z'), 'Actions column must render inline Eye SVG for Quick Peek 50');
@@ -373,17 +395,20 @@ describe('100.3 Track 7 — Shared Formatters, 7-Column Creators Radar UI, Profi
     const cmdCreators = rig.cmdPaletteApp.groupedCmdSections.find((s) => s.key === 'creators').items;
     assert.deepEqual(cmdCreators.map((i) => i.metric), ['60.2M audience', '10M+ audience', '10M+ audience']);
 
-    // boards_desc client sort & Export CSV with Total Boards column
+    // boards_desc + last_pin_desc client sort, strict UTC date/time guard & Export CSV with Last Pin (UTC) column
+    assert.deepEqual([F.formatPublishedUtc(true), F.formatUtcDateTime(false), app.formatUtcDateTime(null), app.formatUtcDateTime('2026-12-19T14:05:33.000Z')], ['—', '—', '—', '2026-12-19 14:05 UTC']);
     app.competitors = [
-      { id: 1, username: 'small_boards', monthly_reach: 500_000, delta_reach_24h: 1000, profile_views: 900_000, delta_views_24h: -500, total_pins: 200, total_boards: 6, website_url: 'https://small.example.com' },
-      { id: 2, username: 'giant_60m', monthly_reach: 60_154_441, delta_reach_24h: 532_571, profile_views: 33_057_918, delta_views_24h: -101_205, total_pins: 1800, total_boards: 88, website_url: 'https://giant.example.com' }
+      { id: 1, username: 'small_boards', monthly_reach: 500_000, delta_reach_24h: 1000, profile_views: 900_000, delta_views_24h: -500, total_pins: 200, total_boards: 6, last_pin_at: '2026-12-19T14:05:00.000Z', website_url: 'https://small.example.com' },
+      { id: 2, username: 'giant_60m', monthly_reach: 60_154_441, delta_reach_24h: 532_571, profile_views: 33_057_918, delta_views_24h: -101_205, total_pins: 1800, total_boards: 88, last_pin_at: null, website_url: 'https://giant.example.com' }
     ];
+    app.competitorSort = 'last_pin_desc';
+    assert.deepEqual(Array.from(app.filteredCompetitors, (c) => c.username), ['small_boards', 'giant_60m']);
     app.competitorSort = 'boards_desc';
     assert.deepEqual(Array.from(app.filteredCompetitors, (c) => c.username), ['giant_60m', 'small_boards']);
     app.paeExportCsv = (fname, rows, opts) => { exportedCsv = { fname, rows, headers: opts.headers }; };
     app.exportCompetitorsCsv();
-    assert.deepEqual(Array.from(exportedCsv.headers), ['Creator', 'Total audience', '24h Gain', 'Impressions', '24h Delta', 'Total Pins', 'Total Boards', 'Domain']);
-    assert.equal(exportedCsv.rows[0][6], 88);
+    assert.deepEqual(Array.from(exportedCsv.headers), ['Creator', 'Total audience', '24h Gain', 'Impressions', '24h Delta', 'Total Pins', 'Total Boards', 'Last Pin (UTC)', 'Domain']);
+    assert.deepEqual([exportedCsv.rows[0][6], exportedCsv.rows[0][7], exportedCsv.rows[1][7]], [88, '—', '2026-12-19 14:05 UTC']);
 
     // One-click Bookmark toggle defaults to metrics_only
     await app.toggleCreatorWatchlist(app.competitors[1]);

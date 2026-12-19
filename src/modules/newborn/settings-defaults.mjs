@@ -27,7 +27,6 @@ import { normalizeRelatedPinEngineMode } from '../workspaces/context.mjs';
 
 export {
   SURFACES_CATALOG,
-  VALID_UPLOAD_PROVENANCE,
   OFFICIAL_L1_INTERESTS,
   SUPPORTED_TREND_TYPES,
   SUPPORTED_TREND_COUNTRIES,

@@ -42,16 +42,17 @@ export function getRadarWatchlistAndFilterMembers() {
             var authRank = this.pinAuthRank(p);
             var guestRank = this.pinGuestRank(p);
             if (authRank !== null || guestRank !== null) return '';
-            if (this._isVaultOnlyPin(p)) {
-              var vaultRank = this._posRank(p.last_known_rank);
-              if (vaultRank === null) vaultRank = this._posRank(p.best_rank);
-              if (vaultRank === null && this.pulseFeedView === 'vault_surges') {
-                vaultRank = this._posRank(p.rank_position) !== null ? this._posRank(p.rank_position) : this._posRank(p.guest_rank_position);
-              }
-              return vaultRank !== null ? ('Was #' + vaultRank) : '';
-            }
-            var fallback = this._posRank(p.best_rank);
-            return fallback !== null ? ('#' + fallback) : '';
+            if (!this._isVaultOnlyPin(p)) return '';
+            var wasAuth = this._posRank(p.last_known_rank);
+            var wasGuest = this._posRank(p.last_known_guest_rank);
+            if (wasAuth !== null && wasGuest !== null) return 'Was Auth #' + wasAuth + ' · Guest #' + wasGuest;
+            if (wasAuth !== null) return 'Was Auth #' + wasAuth;
+            if (wasGuest !== null) return 'Was Guest #' + wasGuest;
+            var origin = String(p.displaced_origin || '');
+            if (origin === 'dual') return 'Vault · Dual';
+            if (origin === 'auth_only') return 'Vault · Auth';
+            if (origin === 'guest_only') return 'Vault · Guest';
+            return '';
           },
 
           pinRankClimb(p) {

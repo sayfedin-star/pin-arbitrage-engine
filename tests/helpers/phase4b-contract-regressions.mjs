@@ -277,7 +277,7 @@ export async function runPhase4BContractRegressions() {
   );
   assert.equal(nb.buildSparklinePoints(['bad', Infinity, 5]).includes('NaN'), false);
 
-  // 5. Settings: clamps default_serp_top_n to [5, 50] before PATCH & re-hydrates clamped response
+  // 5. Settings: forwards raw default_serp_top_n (no silent client clamp; server enforces strict 400) & re-hydrates response
   let patchedSettingsBody = null;
   const setRig = instantiateStudioWithShell({
     shellCode: PAE_SHELL_TEXT,
@@ -295,7 +295,7 @@ export async function runPhase4BContractRegressions() {
   });
   setRig.appInstance.form.default_serp_top_n = 999;
   await setRig.appInstance.saveSettings();
-  assert.equal(patchedSettingsBody?.default_serp_top_n, 50, 'saveSettings must clamp default_serp_top_n to [5, 50] before PATCH');
-  assert.equal(setRig.appInstance.form.default_serp_top_n, 50, 'saveSettings must re-hydrate clamped backend values');
+  assert.equal(patchedSettingsBody?.default_serp_top_n, 999, 'saveSettings must send raw default_serp_top_n without silent client clamp');
+  assert.equal(setRig.appInstance.form.default_serp_top_n, 50, 'saveSettings must re-hydrate backend values');
   assert.equal(setRig.appInstance.deleteWorkspace, undefined, 'Dead deleteWorkspace alias must be purged');
 }

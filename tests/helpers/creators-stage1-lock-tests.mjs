@@ -154,7 +154,7 @@ export async function runWorkspaceMultiStrikeDeadSyncTest() {
   assert.equal(wlProfile.protected, true);
   assert.equal(wlSql.log.some((q) => /DELETE FROM/i.test(q)), false, 'Explicit watchlisted creator must perform zero DELETEs');
   assert.equal(wlSql.log.some((q) => /dead_strike_dates/i.test(q)), false);
-  assert.ok(wlSql.log.some((q) => /UPDATE competitor_profiles/i.test(q) && /profile_status/i.test(q) && /last_synced_at\s*=\s*NOW\(\)/i.test(q)));
+  assert.ok(wlSql.log.some((q) => /UPDATE competitor_profiles/i.test(q) && /dead_shell_reason/i.test(q) && /last_synced_at\s*=\s*NOW\(\)/i.test(q)));
 
   const wlTrackSql = makeSyncSql({ isWatchlisted: true });
   const wlTrack = await trackCompetitor(wlTrackSql, {

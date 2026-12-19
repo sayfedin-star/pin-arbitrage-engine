@@ -201,14 +201,16 @@ describe('55.3 — Pillar 3: Unified Taxonomy Studio, Full-Phrase Modifiers, 0-O
     assert.equal(peakTax.search_volume, 45000);
 
     // Honest provenance badges
-    assert.equal(resolveTaxonomyPinProvenance({ surfaces: ['vault'], displaced_rank: 9 }).surface_badge, 'Vault · Was #9');
+    assert.equal(resolveTaxonomyPinProvenance({ surfaces: ['vault'], displaced_rank: 9 }).surface_badge, 'Vault · Was Auth #9');
+    assert.equal(resolveTaxonomyPinProvenance({ surfaces: ['vault'], displaced_guest_rank: 6 }).surface_badge, 'Vault · Was Guest #6');
+    assert.equal(resolveTaxonomyPinProvenance({ surfaces: ['vault'], displaced_rank: 9, displaced_guest_rank: 6 }).surface_badge, 'Vault · Was Auth #9 · Guest #6');
     assert.equal(resolveTaxonomyPinProvenance({ surfaces: ['active_serp'], active_rank_position: 4, active_guest_rank_position: 1 }).surface_badge, '#4 · G#1');
     assert.equal(resolveTaxonomyPinProvenance({ surfaces: ['active_serp'], active_guest_rank_position: 1 }).surface_badge, 'Guest #1');
 
     // Campaign Studio: Track Term full phrase & Sticky Pin Inspector lazy fetch
     const campPosts = [];
     const campUrls = [];
-    const samplePin = { pin_id: '900000005555', title: 'Matched', image_url: 'https://i.pinimg.com/736x/a/b/c.jpg', creation_method: 'tailwind', surface_badge: 'Vault · Was #9', visual_annotations: ['T1', 'T2', 'T3'] };
+    const samplePin = { pin_id: '900000005555', title: 'Matched', image_url: 'https://i.pinimg.com/736x/a/b/c.jpg', creation_method: 'tailwind', surface_badge: 'Vault · Was Auth #9', visual_annotations: ['T1', 'T2', 'T3'] };
     const campRig = makeRig('folders', "foldersApp('12', 'taxonomy')", '/campaigns/12/taxonomy', async (url, opts = {}) => {
       campUrls.push(String(url));
       if (opts.method === 'POST') { campPosts.push(JSON.parse(opts.body)); return okJson({ success: true, added_count: 1 }); }
@@ -298,7 +300,7 @@ describe('55.4 — Pillar 4: Dual-SERP Radar Rank Formatting, 0 Rank Collisions 
     assert.deepEqual([rvm.pinAuthRank(p1), rvm.pinGuestRank(p1), rvm.pinLastKnownRankLabel(p1)], [1, null, '']);
     assert.deepEqual([rvm.pinAuthRank(p2), rvm.pinGuestRank(p2), rvm.pinLastKnownRankLabel(p2)], [4, 1, '']);
     assert.deepEqual([rvm.pinAuthRank(p3), rvm.pinGuestRank(p3), rvm.pinLastKnownRankLabel(p3)], [null, 1, '']);
-    assert.deepEqual([rvm.pinAuthRank(p4), rvm.pinGuestRank(p4), rvm.isPinDisplaced(p4), rvm.pinLastKnownRankLabel(p4)], [null, null, true, 'Was #13']);
+    assert.deepEqual([rvm.pinAuthRank(p4), rvm.pinGuestRank(p4), rvm.isPinDisplaced(p4), rvm.pinLastKnownRankLabel(p4)], [null, null, true, 'Was Auth #13']);
     assert.deepEqual([rvm.pinRankLabel, rvm.pinRankNum, rvm.pinVaultRankLabel, rvm.formatCreationMethodLabel], [undefined, undefined, undefined, undefined]);
     assert.equal(rvm.pinKeywordSlug(p1), 'auth-only');
     assert.equal(rvm.pinKeywordSlug(p5), '');

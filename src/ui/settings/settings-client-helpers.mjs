@@ -47,7 +47,7 @@ export function getSettingsClientConstantsAndDefaultsJs() {
       boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
       idea_page: { enabled: true, target_pins: 250 },
       home_feed: { enabled: false, target_pins: 250 },
-      related_pins: { enabled: false, target_pins: 300 }
+      related_pins: { target_pins: 300 }
     },
     pin_graph_rules: {
       auto_trigger_enabled: false,
@@ -79,11 +79,15 @@ export function getSettingsClientFormHelpersJs() {
       const clean = mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
       this.defaultCapsuleMode = clean;
       if (this.form) this.form.default_capsule_mode = clean;
-      try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem('pae_default_capsule_mode', clean);
-        }
-      } catch (_) {}
+    },
+
+    _syncCookieZoneModeAfterSave() {
+      if (this.cookieHealth === 'decrypt_failed') return;
+      this.cookieZoneMode = this.form.guest_only_discovery
+        ? 'pure_guest_discovery_override'
+        : (this.cookieHealth === 'expired'
+          ? 'guest_zero_cookie_fallback'
+          : (this.hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'));
     },
 
     formatNewbornCadence(days) {
@@ -186,7 +190,6 @@ export function getSettingsClientFormHelpersJs() {
       if (VALID_CAPSULE_MODES.includes(dbCapsule)) {
         this.form.default_capsule_mode = dbCapsule;
         this.defaultCapsuleMode = dbCapsule;
-        try { if (typeof localStorage !== 'undefined') localStorage.setItem('pae_default_capsule_mode', dbCapsule); } catch (_) {}
       } else {
         this.form.default_capsule_mode = this.defaultCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
       }
@@ -211,7 +214,6 @@ export function getSettingsClientFormHelpersJs() {
           target_pins: Number(ext.home_feed?.target_pins ?? 250)
         },
         related_pins: {
-          enabled: Boolean(ext.related_pins?.enabled),
           target_pins: Number(ext.related_pins?.target_pins ?? 300)
         }
       };

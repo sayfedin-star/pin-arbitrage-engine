@@ -36,8 +36,40 @@ export function getKeywordsClientPromotedMembers() {
           return this.safeUrl(cand);
         },
 
+        promotedAdSiteHref(ad) {
+          if (!ad || typeof ad !== 'object') return '#';
+          const raw = ad.destination_url || ad.link || (!this.isValidPinId(ad.pin_id) ? ad.external_href : '') || '';
+          const safe = this.safeUrl(raw);
+          return (safe && safe !== '#' && !safe.includes('pinterest.com/pin/')) ? safe : '#';
+        },
+
         promotedAdPrimaryHref(ad) {
           return this.promotedAdHasDossier(ad) ? this.promotedAdInternalHref(ad) : this.promotedAdExternalHref(ad);
+        },
+
+        promotedAdAdvertiserHref(ad) {
+          const user = String(ad?.promoter_username || '').replace(/^@+/, '').trim();
+          if (!user) return '';
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
+            return window.PAE.nav.creatorHref({
+              username: user,
+              has_creator_studio: ad?.has_creator_studio === true,
+              profile_status: ad?.creator_attribution?.profile_status || ad?.profile_status || null,
+              creator_attribution: ad?.creator_attribution || null
+            }, { folder_id: this.activeFolderId || '' });
+          }
+          return ad?.has_creator_studio === true
+            ? ('/creators/@' + encodeURIComponent(user))
+            : ('https://www.pinterest.com/' + encodeURIComponent(user) + '/');
+        },
+
+        promotedAdAdvertiserIsExternal(ad) {
+          const href = this.promotedAdAdvertiserHref(ad);
+          if (!href) return false;
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.isExternal === 'function') {
+            return window.PAE.nav.isExternal(href);
+          }
+          return /^https?:\\/\\//i.test(href);
         },
 
         promotedAdDomainLabel(ad) {
@@ -45,6 +77,7 @@ export function getKeywordsClientPromotedMembers() {
         },
 
         promotedAdDomainHref(ad) {
+          if (ad?.has_domain_dossier !== true) return '';
           const dom = this.promotedAdDomainLabel(ad).toLowerCase().replace(/^www\\./, '');
           if (!dom || /^(pinterest\\.[a-z.]+|pinimg\\.com|uploaded by user|linkless)$/.test(dom)) return '';
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.isOrganicDomain === 'function' && window.PAE.isOrganicDomain(dom)) return '';
@@ -161,6 +194,7 @@ export function getKeywordsClientPromotedMembers() {
           this.promotedError = '';
           try {
             const qs = new URLSearchParams({ keyword_id: String(kwId), limit: '250' });
+            if (this.activeFolderId) qs.set('folder_id', String(this.activeFolderId));
             if (wasActiveOnly) qs.set('active_only', 'true');
             const opts = req.signal ? { signal: req.signal } : undefined;
             const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/promoted?' + qs.toString()), opts);
@@ -208,6 +242,7 @@ export function getKeywordsClientPromotedMembers() {
             const dedupKey = sig ? ('sig:' + sig) : ('url:' + hdUrl);
             const candPid = String(entry?.resolved_pin_id || entry?.pin_id || '').trim();
             const validPid = this.isValidPinId(candPid) ? candPid : '';
+            const hasDossier = Boolean(validPid && entry?.has_dossier === true);
             const rawSeen = entry?.times_seen;
             const timesSeen = rawSeen != null && Number.isFinite(Number(rawSeen)) && Number(rawSeen) > 0 ? Math.round(Number(rawSeen)) : null;
             const extLink = resolveExtLink(entry?.link);
@@ -216,6 +251,7 @@ export function getKeywordsClientPromotedMembers() {
               metaByKey.set(dedupKey, {
                 hd_url: hdUrl,
                 pin_id: validPid,
+                has_dossier: hasDossier,
                 image_signature: sig,
                 title: entry?.title ? this.decodeText(entry.title) : '',
                 times_seen: timesSeen,
@@ -224,6 +260,7 @@ export function getKeywordsClientPromotedMembers() {
             } else {
               const cur = metaByKey.get(dedupKey);
               if (validPid && !cur.pin_id) cur.pin_id = validPid;
+              if (hasDossier) cur.has_dossier = true;
               if (!cur.title && entry?.title) cur.title = this.decodeText(entry.title);
               if (timesSeen !== null && (cur.times_seen === null || timesSeen > cur.times_seen)) cur.times_seen = timesSeen;
               if (extLink && !cur.ext_link) cur.ext_link = extLink;
@@ -234,16 +271,21 @@ export function getKeywordsClientPromotedMembers() {
           return keys.slice(0, 9).map((dedupKey, idx) => {
             const meta = metaByKey.get(dedupKey) || {};
             const pinId = meta.pin_id || '';
+            const hasDossier = Boolean(pinId && meta.has_dossier === true);
+            const externalPinUrl = pinId ? ('https://www.pinterest.com/pin/' + encodeURIComponent(pinId) + '/') : '';
             return {
               key: dedupKey,
               pin_id: pinId,
               resolved_pin_id: pinId || null,
+              has_dossier: hasDossier,
               image_signature: meta.image_signature || '',
               times_seen: meta.times_seen ?? null,
               title: meta.title || (termLabel + ' #' + (idx + 1)),
               image_url: meta.hd_url,
               hd_url: meta.hd_url,
-              pinterest_url: pinId ? ('/pin/' + encodeURIComponent(pinId)) : (meta.ext_link || searchUrl)
+              pinterest_url: hasDossier
+                ? ('/pin/' + encodeURIComponent(pinId))
+                : (externalPinUrl || meta.ext_link || searchUrl)
             };
           });
         }`;

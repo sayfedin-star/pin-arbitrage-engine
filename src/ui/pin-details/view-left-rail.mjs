@@ -161,7 +161,7 @@ export function getPinDetailsLeftRailHtml() {
 
         <div class="grid grid-cols-2 gap-2.5 border-t pd-div pt-2.5 text-[11px]">
           <div>
-            <div class="pd-lbl">First Seen</div>
+            <div class="pd-lbl">Pin Indexed</div>
             <div class="font-mono tabular-nums text-slate-800 dark:text-slate-200 mt-0.5" x-text="formatShortDate(dossier?.creative?.first_discovered_at)"></div>
           </div>
           <div class="text-right">
@@ -210,9 +210,14 @@ export function getPinDetailsLeftRailHtml() {
               </div>
               <div class="flex flex-wrap gap-1">
                 <template x-for="kw in (dossier?.dual_serp?.ranking_keywords || []).slice(0, kwShowAll ? 999 : 2)" :key="kw.keyword_id || kw.keyword">
-                  <a :href="buildKeywordHref(kw.keyword)" class="pd-btn pd-btn-m pd-f text-[10.5px] font-normal max-w-full flex-wrap text-left">
+                  <a :href="buildKeywordHref(kw.keyword)" :title="getSerpPresenceTooltip(kw)" class="pd-btn pd-btn-m pd-f text-[10.5px] font-normal max-w-full flex-wrap text-left">
                     <span class="break-words" x-text="decodeText(kw.keyword)"></span>
-                    <span class="font-mono tabular-nums font-semibold pd-i shrink-0" x-text="formatKeywordRankBadge(kw, true)"></span>
+                    <template x-if="isKeywordDisplacedOrUnranked(kw)">
+                      <span class="pd-pill font-mono text-[9.5px] uppercase shrink-0" x-text="formatSerpPresenceLabel(kw)"></span>
+                    </template>
+                    <template x-if="!isKeywordDisplacedOrUnranked(kw) || formatKeywordWasRank(kw)">
+                      <span class="font-mono tabular-nums font-semibold pd-i shrink-0" x-text="formatKeywordRankBadge(kw)"></span>
+                    </template>
                   </a>
                 </template>
               </div>

@@ -11,7 +11,7 @@ export function getKeywordsClientIntakeMembers() {
             search: et.search?.enabled !== false,
             idea_page: et.idea_page?.enabled !== false,
             boards: et.boards?.enabled !== false,
-            related_pins: Boolean(et.related_pins?.enabled ?? et.related?.enabled),
+            related_pins: Boolean(this.appSettings?.pin_graph_rules?.auto_trigger_enabled),
             ...(alwaysIncludeHomeFeed || et.home_feed !== undefined ? { home_feed: Boolean(et.home_feed?.enabled) } : {})
           };
           const firstFolderId = Array.isArray(this.folders) && this.folders.length > 0 && this.folders[0]?.id ? String(this.folders[0].id) : '';

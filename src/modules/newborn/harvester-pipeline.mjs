@@ -23,6 +23,8 @@ import { runDiscoverySurfacePaths } from './harvester-surfaces.mjs';
 import { runPinHydrationBatch, enrichAndScoreCandidates, hydrateOptInCreators } from './harvester-hydration.mjs';
 import { finalizeHarvestPipeline, recordHarvestPipelineFailure } from './harvester-finalize.mjs';
 
+const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowball', 'auto_cycle', 'scheduled_rehunt']);
+
 /**
  * Executes the complete Multi-Surface Newborn Discovery + Hydration + Snowball + Staging Pipeline.
  */
@@ -31,13 +33,14 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     seedQueries = [], seedPinIds = [], seedBoards = [], folderId = null,
     clusterId = null, workspaceId = null, existingRunId = null, settingsOverrides = null,
     sourceKeywordId = null, rootSeedQuery = null,
-    rawCookieOverride = null, routerOptions = {}, leaseMode = 'fleet', leaseOptions = {}, runType = 'discovery',
+    rawCookieOverride = null, routerOptions = {}, leaseMode = 'fleet', leaseOptions = {}, runType: rawRunType = 'discovery',
     enableRelatedPins = false, nowMs = Date.now(), signal = null, shardMode = false,
     shardIndex = 0, shardTotal = 1, onProgress = null, onAutoPromotePins = null,
     wsSettings: preloadedWsSettings = null, resolvedCookie: preloadedResolvedCookie = null,
     preloadedRow = undefined, verifiedFolder = null
   } = options;
 
+  const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : 'discovery';
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
   const isShardMode = Boolean(shardMode);
   const numericShardIndex = Math.max(0, Number(shardIndex) || 0);

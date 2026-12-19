@@ -221,18 +221,21 @@ export async function runWave2aFoundationsPg16Tests(sql) {
     const encBlob = encryptSecret(rawCookie, { aad: buildWorkspaceCookieAad(ws.id), env: { COOKIE_ENCRYPTION_KEY: encKey } });
     await tx`
       UPDATE public.workspace_settings
-      SET pinterest_cookie_enc = ${encBlob}, cookie_health = 'valid', newborn_settings = ${jsonbParam(tx, { sentinel_raw_nb: 'NEVER_EXPOSE_RAW_NB_COL' })}
+      SET pinterest_cookie_enc = ${encBlob}, cookie_health = 'valid', last_discovery_run_at = NOW()
       WHERE workspace_id = ${ws.id};
     `;
     const hdr = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(ws.id), 'content-type': 'application/json' };
     const app = makeTestApp({ sql: tx, env: { COOKIE_ENCRYPTION_KEY: encKey } });
     try {
       const assertCleanWire = (rawText, json) => {
-        for (const forbidden of ['"pinterest_cookie_enc"', 'Wave2AVaultSuperSecret99887766', encBlob, '"newborn_settings"', 'NEVER_EXPOSE_RAW_NB_COL']) {
+        for (const forbidden of ['"pinterest_cookie_enc"', 'Wave2AVaultSuperSecret99887766', encBlob, '"newborn_settings"']) {
           assert.equal(rawText.includes(forbidden), false, `Settings wire leaked ${forbidden}`);
         }
-        for (const key of ['schedule', 'cookie_status', 'related_pins_status', 'surfaces_catalog', 'valid_upload_provenance', 'l1_interests_catalog', 'supported_trend_types', 'supported_countries']) {
+        for (const key of ['schedule', 'cookie_status', 'related_pins_status', 'zone_a_guard']) {
           assert.ok(json[key] !== undefined && json[key] !== null, `Missing canonical settings key ${key}`);
+        }
+        for (const dropped of ['surfaces_catalog', 'valid_upload_provenance', 'l1_interests_catalog', 'supported_trend_types', 'supported_countries']) {
+          assert.equal(dropped in json, false, `Dropped static catalog ${dropped} must not be on /api/workspaces/settings`);
         }
         assert.deepEqual([json.cookie_status.has_cookie, json.cookie_status.preview, json.cookie_status.cookie_health], [true, '[CONFIGURED]', 'valid']);
       };

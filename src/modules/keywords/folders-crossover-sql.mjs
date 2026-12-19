@@ -52,11 +52,12 @@ export async function queryAggregatedFolderPins(sql, fid, wid, { includeRelated 
         mu.pin_id,
         mu.kw_id AS keyword_id,
         tk.keyword AS keyword_text,
-        CASE
-          WHEN mu.surface_name = 'displaced_vault' THEN mu.displaced_rank
-          ELSE COALESCE(mu.active_rank_position, mu.active_guest_rank_position)
-        END AS rank_position,
-        COALESCE(mu.active_guest_rank_position, c.guest_rank_position) AS guest_rank_position,
+        CASE WHEN mu.surface_name = 'active_serp' THEN mu.active_rank_position ELSE NULL::int END AS rank_position,
+        CASE WHEN mu.surface_name = 'active_serp' THEN mu.active_guest_rank_position ELSE NULL::int END AS guest_rank_position,
+        COALESCE(mu.displaced_rank, NULLIF(c.last_known_rank, 0)) AS last_known_rank,
+        COALESCE(mu.displaced_guest_rank, NULLIF(c.last_known_guest_rank, 0)) AS last_known_guest_rank,
+        COALESCE(mu.auth_last_seen_at, c.auth_last_seen_at) AS auth_last_seen_at,
+        COALESCE(mu.guest_last_seen_at, c.guest_last_seen_at) AS guest_last_seen_at,
         c.serp_presence,
         (mu.surface_name = 'displaced_vault') AS is_displaced,
         c.crawled_at,
@@ -87,10 +88,18 @@ export async function queryAggregatedFolderPins(sql, fid, wid, { includeRelated 
             'keyword', fp.keyword_text,
             'rank_position', fp.rank_position,
             'guest_rank_position', fp.guest_rank_position,
+            'last_known_rank', fp.last_known_rank,
+            'last_known_guest_rank', fp.last_known_guest_rank,
+            'auth_last_seen_at', fp.auth_last_seen_at,
+            'guest_last_seen_at', fp.guest_last_seen_at,
             'serp_presence', fp.serp_presence,
             'is_displaced', fp.is_displaced
           )
-          ORDER BY fp.is_displaced ASC, fp.rank_position ASC NULLS LAST
+          ORDER BY fp.is_displaced ASC,
+            fp.rank_position ASC NULLS LAST,
+            fp.guest_rank_position ASC NULLS LAST,
+            fp.last_known_rank ASC NULLS LAST,
+            fp.last_known_guest_rank ASC NULLS LAST
         ) AS rankings
       FROM folder_positions fp
       GROUP BY fp.pin_id

@@ -9,6 +9,7 @@
 import { formatTagTitleCase } from '../../domain/pin-intelligence-titles.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import { STANDALONE_TREE_KEY, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
@@ -89,12 +90,29 @@ export function resolveTaxonomyPinProvenance(r) {
   const isRelated = surfaces.includes('related');
   const rawAuth = toNullableNumber(r?.active_rank_position ?? r?.rank_position);
   const rawGuest = toNullableNumber(r?.active_guest_rank_position ?? r?.guest_rank_position);
-  const rawDisplaced = toNullableNumber(r?.displaced_rank);
   const allowActiveRank = !isTombstoned && (isActiveSerp || (!isVault && !isNewborn && !isRelated && surfaces.length === 0));
   const activeAuthRank = allowActiveRank && rawAuth !== null && rawAuth > 0 ? Math.trunc(rawAuth) : null;
   const activeGuestRank = allowActiveRank && rawGuest !== null && rawGuest > 0 ? Math.trunc(rawGuest) : null;
-  const displacedRank = isVault && activeAuthRank === null && activeGuestRank === null && rawDisplaced !== null && rawDisplaced > 0
-    ? Math.trunc(rawDisplaced)
+  const isDisplacedEffective = isVault && activeAuthRank === null && activeGuestRank === null;
+  const rawLastAuth = isDisplacedEffective
+    ? toNullableNumber(r?.last_known_rank ?? r?.displaced_rank ?? (isTombstoned ? (r?.active_rank_position ?? r?.rank_position) : null))
+    : null;
+  const rawLastGuest = isDisplacedEffective
+    ? toNullableNumber(r?.last_known_guest_rank ?? r?.displaced_guest_rank ?? (isTombstoned ? (r?.active_guest_rank_position ?? r?.guest_rank_position) : null))
+    : null;
+  const lastKnownAuthRank = rawLastAuth !== null && rawLastAuth > 0 ? Math.trunc(rawLastAuth) : null;
+  const lastKnownGuestRank = rawLastGuest !== null && rawLastGuest > 0 ? Math.trunc(rawLastGuest) : null;
+  const displacedOrigin = isDisplacedEffective
+    ? deriveDisplacedOrigin({
+        is_displaced: true,
+        last_known_rank: lastKnownAuthRank,
+        last_known_guest_rank: lastKnownGuestRank,
+        auth_last_seen_at: r?.auth_last_seen_at ?? null,
+        guest_last_seen_at: r?.guest_last_seen_at ?? null,
+        best_auth_rank: r?.best_auth_rank ?? null,
+        best_guest_rank: r?.best_guest_rank ?? null,
+        guest_seen_count: r?.guest_seen_count ?? null
+      })
     : null;
 
   let surfaceBadge;
@@ -104,12 +122,20 @@ export function resolveTaxonomyPinProvenance(r) {
     surfaceBadge = `#${activeAuthRank}`;
   } else if (activeGuestRank !== null) {
     surfaceBadge = `Guest #${activeGuestRank}`;
-  } else if (displacedRank !== null) {
-    surfaceBadge = `Vault · Was #${displacedRank}`;
+  } else if (lastKnownAuthRank !== null && lastKnownGuestRank !== null) {
+    surfaceBadge = `Vault · Was Auth #${lastKnownAuthRank} · Guest #${lastKnownGuestRank}`;
+  } else if (lastKnownAuthRank !== null) {
+    surfaceBadge = `Vault · Was Auth #${lastKnownAuthRank}`;
+  } else if (lastKnownGuestRank !== null) {
+    surfaceBadge = `Vault · Was Guest #${lastKnownGuestRank}`;
   } else if (isActiveSerp) {
     surfaceBadge = 'Active Search';
   } else if (isVault) {
-    surfaceBadge = 'Displaced Vault';
+    surfaceBadge = displacedOrigin === 'dual'
+      ? 'Vault · Dual'
+      : (displacedOrigin === 'auth_only'
+        ? 'Vault · Auth'
+        : (displacedOrigin === 'guest_only' ? 'Vault · Guest' : 'Displaced Vault'));
   } else if (isNewborn) {
     surfaceBadge = 'Newborn';
   } else if (isRelated) {
@@ -121,7 +147,10 @@ export function resolveTaxonomyPinProvenance(r) {
     surfaces,
     rank_position: activeAuthRank,
     guest_rank_position: activeGuestRank,
-    displaced_rank: displacedRank,
+    displaced_rank: lastKnownAuthRank,
+    last_known_rank: lastKnownAuthRank,
+    last_known_guest_rank: lastKnownGuestRank,
+    displaced_origin: displacedOrigin,
     surface_badge: surfaceBadge
   };
 }

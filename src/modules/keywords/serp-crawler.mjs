@@ -262,7 +262,10 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     if (authPassSucceeded && !isSuspectedIncompleteCrawl) {
       for (const s of immediateSnapshots) {
         const pid = String(s.pin_id);
-        if (!seenPinIds.has(pid) && !ignoredPinSet.has(pid)) droppedOutList.push({ pin_id: pid, rank_position: Number(s.rank_position || 1) });
+        const dropRank = Number(s.rank_position);
+        if (!seenPinIds.has(pid) && !ignoredPinSet.has(pid)) {
+          droppedOutList.push({ pin_id: pid, rank_position: Number.isInteger(dropRank) && dropRank >= 1 ? dropRank : null });
+        }
       }
     }
 
@@ -275,7 +278,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     });
 
     const hubSerpPayload = preparedPins.map((p) => ({
-      pin_id: p.pin_id, rank_position: p.rank_position, prev_rank_position: p._prev_rank ?? p.metadata?.prev_rank ?? p.rank_position, crawled_at: p.crawled_at || null
+      pin_id: p.pin_id, rank_position: p.rank_position, prev_rank_position: p._prev_rank ?? p.metadata?.prev_rank ?? null, crawled_at: p.crawled_at || null
     }));
 
     const hasCampaignFolders = Boolean(keywordRow.has_any_campaign_folder);

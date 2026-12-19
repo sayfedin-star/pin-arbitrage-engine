@@ -122,6 +122,8 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
       LEFT JOIN workspace_watchlist ww_c
         ON ww_c.workspace_id = ${effectiveWatchlistWid} AND ww_c.entity_type = 'creator' AND ww_c.entity_key = cp.username
       WHERE pc.username IS NOT NULL AND btrim(pc.username) <> ''
+        AND COALESCE(cp.profile_status, 'active') <> 'removed_404'
+        AND cp.deleted_at IS NULL
         AND ${ownsCreatorSql}
       ORDER BY pc.priority ASC, cp.last_synced_at DESC NULLS LAST, cp.id ASC
       LIMIT 1

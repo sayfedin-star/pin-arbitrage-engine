@@ -5,6 +5,13 @@
 import { renderStudioTh, renderPaginationBar } from '../shared/ssr-primitives.mjs';
 import { renderIcon } from '../shared/pae-icon.mjs';
 
+function kwRankBadgeExpr(v) {
+  const actAuth = `(!${v}.is_displaced && ${v}.rank_position != null)`;
+  const actGuest = `(!${v}.is_displaced && ${v}.guest_rank_position != null)`;
+  const vault = `(${v}.last_known_rank != null && ${v}.last_known_guest_rank != null ? ('Was Auth #' + ${v}.last_known_rank + ' · Guest #' + ${v}.last_known_guest_rank) : (${v}.last_known_rank != null ? ('Was Auth #' + ${v}.last_known_rank) : (${v}.last_known_guest_rank != null ? ('Was Guest #' + ${v}.last_known_guest_rank) : (${v}.displaced_origin === 'dual' ? 'Vault · Dual' : (${v}.displaced_origin === 'auth_only' ? 'Vault · Auth' : (${v}.displaced_origin === 'guest_only' ? 'Vault · Guest' : (${v}.is_displaced ? 'Vault' : '')))))))`;
+  return `(${actAuth} && ${actGuest} ? ('Auth #' + ${v}.rank_position + ' · Guest #' + ${v}.guest_rank_position) : (${actAuth} ? ('Auth #' + ${v}.rank_position) : (${actGuest} ? ('Guest #' + ${v}.guest_rank_position) : ${vault})))`;
+}
+
 export function renderCreatorsProfileUrls() {
   return `          <!-- TAB 3: WEBSITE LINKS -->
           <div id="creator-panel-top_urls" role="tabpanel" aria-labelledby="creator-tab-top_urls" x-show="activeCreatorTab === 'top_urls'" class="space-y-4">
@@ -94,7 +101,7 @@ export function renderCreatorsProfileUrls() {
                               <template x-for="kw in item.ranked_keywords.slice(0, 3)" :key="kw.keyword">
                                 <a :href="getKeywordHref(kw)" class="pae-badge rounded px-1.5 text-[10px] hover:bg-slate-200 dark:hover:bg-slate-700 hover:underline transition">
                                   <span class="truncate max-w-[110px]" x-text="decodeText(kw.keyword)"></span>
-                                  <span class="pae-num pae-muted" x-text="'#' + kw.rank_position"></span>
+                                  <template x-if="${kwRankBadgeExpr('kw')}"><span class="pae-num pae-muted" x-text="${kwRankBadgeExpr('kw')}"></span></template>
                                 </a>
                               </template>
                             </div>
@@ -141,9 +148,10 @@ export function renderCreatorsProfileUrls() {
                         </template>
                         <div class="min-w-0 flex-1 space-y-1">
                           <div class="text-xs font-semibold pae-text line-clamp-2" x-text="decodeText(up.title || ('Pin #' + up.pin_id))"></div>
-                          <div class="flex items-center gap-2 text-[10px] pae-num pae-muted">
+                          <div class="flex items-center gap-2 text-[10px] pae-num pae-muted flex-wrap">
                             <span x-text="formatNumber(up.save_count) + ' saves'"></span><span>·</span><span x-text="formatNumber(up.repin_count) + ' repins'"></span>
                             <template x-if="Number(up.velocity_24h || 0) > 0"><span class="px-1 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 font-semibold" x-text="formatVelocity(up.velocity_24h)"></span></template>
+                            <template x-if="${kwRankBadgeExpr('up')}"><span class="pae-badge rounded px-1 text-[9.5px]" x-text="${kwRankBadgeExpr('up')}"></span></template>
                           </div>
                         </div>
                       </a>

@@ -10,7 +10,6 @@ import { invalidateWorkspaceMutation } from './workspace-invalidation.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
-  VALID_RELATED_PIN_ENGINE_MODES,
   parsePositiveWorkspaceId,
   normalizeWatchlistSweepInterval,
   normalizeWatchlistPinsRelatedLimit,
@@ -27,12 +26,12 @@ import {
   normalizeDefaultCapsuleMode,
   normalizeExtractionTargets,
   normalizePinGraphRules,
-  buildRelatedPinsStatus
+  buildRelatedPinsStatus,
+  assertWorkspaceSettingsPatchBounds
 } from './settings-helpers.mjs';
 import {
   assertWorkspaceSettingsPatchObjects,
-  extractExtraExtractionTargetKeys,
-  syncNewbornSettingsJsonFromWorkspace
+  extractExtraExtractionTargetKeys
 } from './settings-stage1-helpers.mjs';
 import {
   decryptWorkspaceCookieValue,
@@ -91,24 +90,23 @@ function normalizeExecutionMode(raw, fallback = 'fleet') {
 
 function parseOptionalBoolean(patch, key, fallback) {
   const val = patch?.[key];
-  if (val !== undefined && val !== null && typeof val !== 'boolean') {
-    throw Object.assign(new Error(`${key} must be a boolean.`), { status: 400, statusCode: 400 });
-  }
   return typeof val === 'boolean' ? val : Boolean(fallback);
 }
 
 const parseJsonObjectSafe = (raw) => parseJsonObject(raw, { fallback: {} });
 
-function clampInt(val, fallback, min, max, { requireNumericOrString = false } = {}) {
+function clampInt(val, fallback, min, max) {
   if (val === undefined || val === null || val === '' || typeof val === 'boolean') return fallback;
-  if (requireNumericOrString && typeof val !== 'number' && typeof val !== 'string') return fallback;
   const n = Math.round(Number(val));
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 }
 
+/** Picks an already bounds-validated (`assertWorkspaceSettingsPatchBounds`) integer patch value. */
+const pickValidatedInt = (val, fallback) => (val === undefined || val === null ? fallback : Number(val));
+
 /**
  * Strictly allowlisted `workspace_settings` wire projector.
- * [INVARIANT: ZERO-SECRET-LEAK] NEVER exposes `pinterest_cookie_enc`, `rawCookie`, or `newborn_settings`.
+ * [INVARIANT: ZERO-SECRET-LEAK] NEVER exposes `pinterest_cookie_enc` or `rawCookie`.
  */
 function projectWorkspaceSettingsRow(row, wid, fallback = null) {
   if (!row) return buildDefaultWorkspaceSettings(wid, { includeCookieDefaults: true });
@@ -168,7 +166,7 @@ const BASE_SETTINGS_SELECT_COLS = [
 async function selectWorkspaceSettingsRow(sql, wid, { includeNewborn = false, includeCookieEnc = false } = {}) {
   const cols = [
     ...BASE_SETTINGS_SELECT_COLS,
-    ...(includeNewborn ? ['newborn_settings'] : []),
+    ...(includeNewborn ? ['last_discovery_run_at', 'last_watchlist_poll_at'] : []),
     ...(includeCookieEnc ? ['pinterest_cookie_enc'] : [])
   ];
   const rows = typeof sql.unsafe === 'function'
@@ -192,7 +190,7 @@ async function selectWorkspaceSettingsRow(sql, wid, { includeNewborn = false, in
 
 /**
  * Reads unified workspace settings (falling back cleanly to defaults when offline or uninitialized).
- * NEVER selects or attaches `pinterest_cookie_enc`, `rawCookie`, or `newborn_settings`.
+ * NEVER selects or attaches `pinterest_cookie_enc` or `rawCookie`.
  */
 export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_ID) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -204,8 +202,9 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
 }
 
 /**
- * Single-PK unified loader returning strictly segregated `{ wsSettings, newbornSettings, resolvedCookie }`.
- * - `wsSettings` is allowlist-projected (NEVER includes `pinterest_cookie_enc`, `rawCookie`, or `newborn_settings`).
+ * Single-PK unified loader returning strictly segregated `{ wsSettings, newbornSettings, resolvedCookie, zoneAGuard }`.
+ * - `wsSettings` is allowlist-projected (NEVER includes `pinterest_cookie_enc` or `rawCookie`).
+ * - `newbornSettings` (when `includeNewborn`) is the raw SSOT-column `preloadedRow` for `getNewbornSettings`.
  * - NEVER swallows PostgreSQL/transport errors (DB failures always propagate).
  */
 export async function getWorkspaceSettingsBundle(
@@ -230,13 +229,14 @@ export async function getWorkspaceSettingsBundle(
   const newbornSettings = includeNewborn
     ? (row
         ? {
-            newborn_settings: row.newborn_settings,
             max_pin_age_days: row.max_pin_age_days,
             min_repin_count: row.min_repin_count,
             min_save_count: row.min_save_count,
             guest_only_discovery: row.guest_only_discovery,
             extraction_targets: row.extraction_targets,
             pin_graph_rules: row.pin_graph_rules,
+            last_discovery_run_at: row.last_discovery_run_at ?? null,
+            last_watchlist_poll_at: row.last_watchlist_poll_at ?? null,
             updated_at: row.updated_at
           }
         : null)
@@ -250,22 +250,24 @@ export async function getWorkspaceSettingsBundle(
 }
 
 /**
- * Updates unified workspace settings with strict bounds validation.
+ * Updates unified workspace settings. Every patch value is validated up-front by the canonical
+ * `assertWorkspaceSettingsPatchBounds` (HTTP 400 on any out-of-range / off-enum value; zero clamping).
  */
 export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   assertWorkspaceSettingsPatchObjects(patch);
+  assertWorkspaceSettingsPatchBounds(patch);
   const rawExistingRow = (sql && typeof sql === 'function')
-    ? await selectWorkspaceSettingsRow(sql, wid, { includeNewborn: true })
+    ? await selectWorkspaceSettingsRow(sql, wid)
     : null;
   const current = projectWorkspaceSettingsRow(rawExistingRow, wid);
   const rawExistingExt = parseJsonObjectSafe(rawExistingRow?.extraction_targets);
-  const clamp = (val, fallback, min, max) => clampInt(val, fallback, min, max, { requireNumericOrString: true });
+  const pick = pickValidatedInt;
 
-  const maxPinAgeDays = clamp(patch.max_pin_age_days ?? patch.keyword_settings?.breakout_max_pin_age_days, current.max_pin_age_days, 1, 3650);
-  const minRepinCount = clamp(patch.min_repin_count, current.min_repin_count, 0, 10_000_000);
-  const minSaveCount = clamp(patch.min_save_count, current.min_save_count, 0, 10_000_000);
-  const defaultSerpTopN = clamp(patch.default_serp_top_n, current.default_serp_top_n, 5, 50);
+  const maxPinAgeDays = pick(patch.max_pin_age_days ?? patch.keyword_settings?.breakout_max_pin_age_days, current.max_pin_age_days);
+  const minRepinCount = pick(patch.min_repin_count, current.min_repin_count);
+  const minSaveCount = pick(patch.min_save_count, current.min_save_count);
+  const defaultSerpTopN = pick(patch.default_serp_top_n, current.default_serp_top_n);
   const autoTrackSerpCreators = parseOptionalBoolean(patch, 'auto_track_serp_creators', current.auto_track_serp_creators ?? true);
   const guestOnlyDiscovery = parseOptionalBoolean(patch, 'guest_only_discovery', current.guest_only_discovery ?? false);
   const defaultNewbornCadenceDays = normalizeNewbornCadenceDays(patch.default_newborn_cadence_days, current.default_newborn_cadence_days ?? 10);
@@ -273,20 +275,8 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const watchlistFullSweepEnabled = parseOptionalBoolean(patch, 'watchlist_full_sweep_enabled', current.watchlist_full_sweep_enabled ?? true);
   const watchlistSweepIntervalDays = normalizeWatchlistSweepInterval(patch.watchlist_sweep_interval_days, current.watchlist_sweep_interval_days);
   const watchlistPinsAutoRelatedEnabled = parseOptionalBoolean(patch, 'watchlist_pins_auto_related_enabled', current.watchlist_pins_auto_related_enabled ?? false);
-  const watchlistPinsRelatedLimit = normalizeWatchlistPinsRelatedLimit(patch.watchlist_pins_related_limit, current.watchlist_pins_related_limit ?? 30);
-
-  if (patch.execution_mode !== undefined && patch.execution_mode !== null && typeof patch.execution_mode !== 'string') {
-    throw Object.assign(new Error('execution_mode must be a string.'), { status: 400, statusCode: 400 });
-  }
+  const watchlistPinsRelatedLimit = pick(patch.watchlist_pins_related_limit, current.watchlist_pins_related_limit ?? 30);
   const executionMode = normalizeExecutionMode(patch.execution_mode, current.execution_mode);
-  if (patch.pin_graph_rules && typeof patch.pin_graph_rules === 'object' && patch.pin_graph_rules.engine_mode !== undefined && patch.pin_graph_rules.engine_mode !== null && patch.pin_graph_rules.engine_mode !== '') {
-    const rawEngine = typeof patch.pin_graph_rules.engine_mode === 'string'
-      ? patch.pin_graph_rules.engine_mode.trim().toLowerCase()
-      : '';
-    if (!VALID_RELATED_PIN_ENGINE_MODES.includes(rawEngine)) {
-      throw Object.assign(new Error(`Invalid pin_graph_rules.engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}`), { status: 400, statusCode: 400 });
-    }
-  }
   const extractionTargets = normalizeExtractionTargets(patch.extraction_targets, current.extraction_targets);
   const patchExt = (patch.extraction_targets && typeof patch.extraction_targets === 'object') ? patch.extraction_targets : null;
   const extFields = resolveExtTargetFields(
@@ -308,9 +298,6 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       }
     : (patch.pin_graph_max_pages !== undefined ? { max_pages: patch.pin_graph_max_pages } : undefined);
   const pinGraphRules = normalizePinGraphRules(incomingPinGraphPatch, current.pin_graph_rules);
-  const syncedNewbornJson = syncNewbornSettingsJsonFromWorkspace(rawExistingRow?.newborn_settings, {
-    maxPinAgeDays, minRepinCount, minSaveCount, guestOnlyDiscovery, extractionTargets, engineMode: pinGraphRules.engine_mode
-  });
 
   const [saved] = await sql`
     INSERT INTO workspace_settings (
@@ -342,7 +329,6 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       guest_only_discovery = EXCLUDED.guest_only_discovery,
       watchlist_pins_auto_related_enabled = EXCLUDED.watchlist_pins_auto_related_enabled,
       watchlist_pins_related_limit = EXCLUDED.watchlist_pins_related_limit,
-      newborn_settings = CASE WHEN ${syncedNewbornJson !== null} THEN ${jsonbParam(sql, syncedNewbornJson ?? {})} ELSE workspace_settings.newborn_settings END,
       updated_at = NOW()
     RETURNING
       workspace_id, max_pin_age_days, min_repin_count, min_save_count, default_serp_top_n,

@@ -13,6 +13,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
+import { sanitizeDossierTrajectory } from '../src/lib/math-trajectory.mjs';
+import { buildUnifiedDossier } from '../src/modules/pins/dossier-builder.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
@@ -129,9 +131,18 @@ function buildDossierMockSql(opts = {}) {
           },
           {
             keyword_id: 12, keyword_name: 'crispy bread', rank_position: null, last_known_rank: 6,
-            is_displaced: true, displaced_date: '2026-12-05', guest_seen_count: 2,
+            last_known_guest_rank: null, auth_last_seen_at: '2026-12-04T09:00:00.000Z', guest_last_seen_at: null,
+            is_displaced: true, displaced_date: '2026-12-05', guest_seen_count: 0,
             vacuum_opportunity_score: 54.0, first_seen_at: '2026-12-01T00:00:00.000Z',
             crawled_at: '2026-12-05T09:00:00.000Z'
+          },
+          {
+            keyword_id: 13, keyword_name: 'rustic boule', rank_position: null, guest_rank_position: null,
+            last_known_rank: null, last_known_guest_rank: 9, best_auth_rank: null, best_guest_rank: 9,
+            auth_last_seen_at: null, guest_last_seen_at: '2026-12-05T08:00:00.000Z',
+            is_displaced: true, displaced_date: '2026-12-05', guest_seen_count: 4,
+            vacuum_opportunity_score: 41.0, first_seen_at: '2026-12-02T00:00:00.000Z',
+            crawled_at: '2026-12-05T08:00:00.000Z'
           }
         ],
         campaigns_json: [{
@@ -221,18 +232,21 @@ describe('22. Phase E1 — Unified Pin Dossier Backend Contract, Query Collapse 
       assert.equal(body.domain_summary.facts.ad_network, 'mediavine');
       assert.equal(body.domain_summary.facts.age_days, 1460);
 
-      // Dual-SERP focus + fields
+      // Dual-SERP focus + strict Auth/Guest isolation + server-derived displaced_origin + SQL dedupe
       assert.equal(body.dual_serp.highest_rank, 2);
+      assert.equal(body.dual_serp.best_auth_rank, 2);
+      assert.equal(body.dual_serp.best_guest_rank, 3);
       assert.equal(body.dual_serp.active_count, 1);
-      assert.equal(body.dual_serp.displaced_count, 1);
+      assert.equal(body.dual_serp.displaced_count, 2);
       const focusedKw = body.dual_serp.ranking_keywords.find((k) => k.keyword_id === 11);
-      const otherKw = body.dual_serp.ranking_keywords.find((k) => k.keyword_id === 12);
-      assert.equal(focusedKw.is_focused, true);
-      assert.equal(focusedKw.guest_seen_count, 9);
-      assert.equal(focusedKw.vacuum_opportunity_score, 76.5);
-      assert.equal(focusedKw.first_seen_at, '2026-12-01T00:00:00.000Z');
-      assert.equal(otherKw.is_focused, false);
-      assert.equal(otherKw.displaced_date, '2026-12-05T00:00:00.000Z');
+      const authVaultKw = body.dual_serp.ranking_keywords.find((k) => k.keyword_id === 12);
+      const guestVaultKw = body.dual_serp.ranking_keywords.find((k) => k.keyword_id === 13);
+      assert.deepEqual([focusedKw.is_focused, focusedKw.displaced_origin, focusedKw.guest_seen_count, focusedKw.vacuum_opportunity_score, focusedKw.first_seen_at], [true, null, 9, 76.5, '2026-12-01T00:00:00.000Z']);
+      assert.deepEqual([authVaultKw.is_focused, authVaultKw.displaced_origin, authVaultKw.last_known_rank, authVaultKw.last_known_guest_rank, authVaultKw.displaced_date], [false, 'auth_only', 6, null, '2026-12-05T00:00:00.000Z']);
+      assert.deepEqual([guestVaultKw.displaced_origin, guestVaultKw.last_known_rank, guestVaultKw.last_known_guest_rank, guestVaultKw.best_auth_rank, guestVaultKw.best_guest_rank], ['guest_only', null, 9, null, 9], 'Guest-only displaced row must NEVER bleed into Auth last_known_rank or best_auth_rank');
+      const serpSqlCall = sql.calls.find((c) => /WITH ws_serp AS/i.test(c.sql))?.sql || '';
+      assert.ok(serpSqlCall.includes('ksp.auth_last_seen_at') && serpSqlCall.includes('ksp.guest_last_seen_at'), 'ws_serp must select auth_last_seen_at & guest_last_seen_at');
+      assert.match(serpSqlCall, /MIN\(dsh_u\.auth_rank\)[\s\S]*MIN\(dsh_u\.guest_rank\)[\s\S]*GROUP BY dsh_u\.keyword_id,\s*dsh_u\.recorded_date/i, 'daily_serp_hist must dedupe same-day pin:+sig: rows with MIN(auth_rank), MIN(guest_rank)');
 
       // Trajectory order DESC, daily_repin_velocity preserved + anchor day nulled
       assert.equal(body.trajectory.order, 'desc');
@@ -435,5 +449,37 @@ describe('22. Phase E1 — Pin Dossier Bento UI, Keywords Drawer & Newborn Slide
     assert.deepEqual(nbReqs, ['/api/pins/900000001234'], 'Newborn slide-over must fetch strictly unified GET /api/pins/:pin_id');
     assert.equal(nbApp.dossierData.domain_summary.display_label, 'Uploaded by user');
     assert.equal(nbApp.computePinAgeDays(nbApp.dossierData.creative.created_at_pinterest), 5);
+
+    // Zero Auth/Guest bleed & zero fabricated #1/#100 ranks across dossier-builder, dossier-trajectory & math-trajectory
+    const guestOnlyDossier = buildUnifiedDossier({
+      cleanPinId: '900000001299',
+      pin: { pin_id: '900000001299', title: 'Guest Pin', save_count: 50, is_hydrated: true, last_scraped_at: '2026-12-06T08:00:00.000Z' },
+      serpRows: [
+        { keyword_id: 21, keyword_name: 'guest displaced', rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: 9, guest_last_seen_at: '2026-12-05T08:00:00.000Z', is_displaced: true, crawled_at: '2026-12-06T08:00:00.000Z' },
+        { keyword_id: 22, keyword_name: 'dual displaced', rank_position: null, guest_rank_position: null, last_known_rank: 4, last_known_guest_rank: 8, is_displaced: true, crawled_at: '2026-12-06T08:00:00.000Z' },
+        { keyword_id: 23, keyword_name: 'rankless displaced', rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: null, guest_last_seen_at: '2026-12-05T07:00:00.000Z', is_displaced: true, crawled_at: '2026-12-06T08:00:00.000Z' }
+      ],
+      trajectoryRows: [{ pin_id: '900000001299', snapshot_date: '2026-12-06', save_count: 50, is_hydrated: true }]
+    });
+    assert.equal(guestOnlyDossier.dual_serp.best_auth_rank, 4, 'best_auth_rank must reflect only Auth ranks (4), never Guest (9)');
+    assert.equal(guestOnlyDossier.dual_serp.best_guest_rank, 8);
+    const byId = new Map(guestOnlyDossier.dual_serp.ranking_keywords.map((k) => [k.keyword_id, k]));
+    assert.deepEqual([byId.get(21).last_known_rank, byId.get(21).last_known_guest_rank, byId.get(21).displaced_origin], [null, 9, 'guest_only']);
+    assert.deepEqual([byId.get(22).last_known_rank, byId.get(22).last_known_guest_rank, byId.get(22).displaced_origin], [4, 8, 'dual']);
+    assert.deepEqual([byId.get(23).last_known_rank, byId.get(23).last_known_guest_rank, byId.get(23).displaced_origin], [null, null, 'guest_only']);
+    const trajKws = new Map((guestOnlyDossier.trajectory.daily_rows[0]?.ranking_keywords || []).map((k) => [k.keyword_id, k]));
+    assert.deepEqual([trajKws.get(21).last_known_rank, trajKws.get(21).last_known_guest_rank, trajKws.get(21).displaced_origin], [null, 9, 'guest_only']);
+    assert.deepEqual([trajKws.get(23).last_known_rank, trajKws.get(23).last_known_guest_rank, trajKws.get(23).displaced_origin], [null, null, 'guest_only']);
+    const pureGuestDossier = buildUnifiedDossier({
+      cleanPinId: '900000001300',
+      pin: { pin_id: '900000001300', title: 'Pure Guest', save_count: 10 },
+      serpRows: [{ keyword_id: 24, keyword_name: 'pure guest', guest_rank_position: null, last_known_guest_rank: 7, is_displaced: true, crawled_at: '2026-12-06T08:00:00.000Z' }]
+    });
+    assert.equal(pureGuestDossier.dual_serp.best_auth_rank, null, 'Pure Guest pin best_auth_rank must be strictly null');
+    const [r0, r1] = sanitizeDossierTrajectory({
+      trajectory: { daily_rows: [{ snapshot_date: '2026-12-06', save_count: 10, ranking_keywords: [{ keyword_id: 30, keyword: 'no rank', is_displaced: true, last_known_rank: null, last_known_guest_rank: null }, { keyword_id: 31, keyword: 'guest only', is_displaced: true, last_known_rank: null, last_known_guest_rank: 11 }] }] }
+    }).trajectory.daily_rows[0].ranking_keywords;
+    assert.deepEqual([r0.last_known_rank, r0.last_known_guest_rank, r0.displaced_origin], [null, null, null], 'math-trajectory must NEVER fabricate ?? 1');
+    assert.deepEqual([r1.last_known_rank, r1.last_known_guest_rank, r1.displaced_origin], [null, 11, 'guest_only'], 'math-trajectory must NEVER bleed guest into last_known_rank');
   });
 });

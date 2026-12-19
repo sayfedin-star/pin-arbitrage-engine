@@ -19,7 +19,12 @@ import {
   parseCrossoverQueryOptions,
   sliceFolderCrossoverResponse
 } from '../src/modules/keywords/folders-crossover-query.mjs';
-import { queryAnchoredPinWindowMetrics } from '../src/modules/keywords/folders-crossover-sql.mjs';
+import {
+  queryAggregatedFolderPins,
+  queryAnchoredPinWindowMetrics
+} from '../src/modules/keywords/folders-crossover-sql.mjs';
+import { buildCampaignPinMembershipUnionSql } from '../src/modules/workspaces/campaign-scope-sql.mjs';
+import { resolveTaxonomyPinProvenance } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
 import { buildPreparedSerpPins } from '../src/modules/keywords/serp-crawler-enrich.mjs';
 import { calculateKeywordIntelligenceSummary } from '../src/modules/keywords/analytics.mjs';
 import {
@@ -378,5 +383,97 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     assert.ok(captured.includes("wnp.metadata ? 'root_seed_query'"), 'Must match metadata root_seed_query');
     assert.ok(captured.includes("wnp.crossover_blueprint ? 'primary_keyword'"), 'Must match crossover_blueprint primary_keyword');
     assert.ok(captured.includes('FROM newborn_run_candidates nrc_cs'), 'Must include newborn_run_candidates provenance');
+  });
+
+  it('locks K2 batched UNNEST creator_attribution parity, Dual-SERP Crossover provenance, and Taxonomy resolveTaxonomyPinProvenance', async () => {
+    const k1Queries = [];
+    const k1Sql = createMockSql((q) => { k1Queries.push(q); return []; });
+    await k1Sql`SELECT * FROM (${buildCampaignPinMembershipUnionSql(k1Sql, { fid: 42, wid: 1 })}) u`;
+    assert.match(k1Queries[0], /NULLIF\(ksp\.last_known_rank,\s*0\)\s+AS displaced_rank/i);
+    assert.match(k1Queries[0], /NULLIF\(ksp\.last_known_guest_rank,\s*0\)\s+AS displaced_guest_rank/i);
+    assert.doesNotMatch(k1Queries[0], /COALESCE\s*\(\s*NULLIF\(ksp\.last_known_rank,\s*0\)\s*,\s*NULLIF\(ksp\.last_known_guest_rank/i);
+    assert.match(k1Queries[0], /ksp\.auth_last_seen_at/i);
+    assert.match(k1Queries[0], /ksp\.guest_last_seen_at/i);
+
+    const aggQueries = [];
+    const aggSql = createMockSql((q) => { aggQueries.push(q); return []; });
+    await queryAggregatedFolderPins(aggSql, 42, 1);
+    assert.match(aggQueries[0], /'last_known_rank',\s*fp\.last_known_rank/i);
+    assert.match(aggQueries[0], /'last_known_guest_rank',\s*fp\.last_known_guest_rank/i);
+    assert.match(aggQueries[0], /'auth_last_seen_at',\s*fp\.auth_last_seen_at/i);
+    assert.match(aggQueries[0], /'guest_last_seen_at',\s*fp\.guest_last_seen_at/i);
+    assert.doesNotMatch(aggQueries[0], /COALESCE\(mu\.active_rank_position,\s*mu\.active_guest_rank_position\)/i);
+
+    const unnestCalls = [];
+    const attrSql = createMockSql((q, vals) => {
+      if (/FROM UNNEST\(/i.test(q)) {
+        unnestCalls.push({ q, vals });
+        return [
+          { username: 'active_owner', creator_attribution: { has_creator_studio: true, profile_status: 'active' } },
+          { username: 'personal_user', creator_attribution: { has_creator_studio: false, profile_status: 'personal' } },
+          { username: 'gone_404', creator_attribution: { has_creator_studio: false, profile_status: 'removed_404' } },
+          { username: 'unowned_biz', creator_attribution: { has_creator_studio: false, profile_status: 'active' } }
+        ];
+      }
+      return [];
+    });
+    const mat = await buildFolderCrossoverMatrix({
+      sql: attrSql,
+      folder: { id: 42, workspace_id: 1, name: 'Dual Provenance', created_at: '2026-10-01T00:00:00Z' },
+      folderKeywords: [{ id: 1, keyword: 'pasta' }],
+      totalKeywords: 1,
+      pinRows: [
+        { pin_id: '9101', title: 'Active Owned Auth', domain: 'a.com', creator_username: 'active_owner', save_count: 400, daily_save_velocity: 20, rankings: [{ keyword_id: 1, keyword: 'pasta', rank_position: 2, guest_rank_position: 6, is_displaced: false }] },
+        { pin_id: '9102', title: 'Active Guest Only', domain: 'b.com', creator_username: 'personal_user', save_count: 300, daily_save_velocity: 15, rankings: [{ keyword_id: 1, keyword: 'pasta', rank_position: null, guest_rank_position: 5, is_displaced: false }] },
+        { pin_id: '9103', title: 'Vault Guest Only', domain: 'c.com', creator_username: 'gone_404', save_count: 200, daily_save_velocity: 5, rankings: [{ keyword_id: 1, keyword: 'pasta', rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: 9, guest_last_seen_at: '2026-12-01T00:00:00Z', is_displaced: true }] },
+        { pin_id: '9104', title: 'Vault Dual Ranks', domain: 'd.com', creator_username: 'unowned_biz', save_count: 150, daily_save_velocity: 4, rankings: [{ keyword_id: 1, keyword: 'pasta', rank_position: null, guest_rank_position: null, last_known_rank: 4, last_known_guest_rank: 11, auth_last_seen_at: '2026-12-01T00:00:00Z', guest_last_seen_at: '2026-12-02T00:00:00Z', is_displaced: true }] },
+        { pin_id: '9105', title: 'Vault Timestamp Dual', domain: '', is_linkless: true, creator_username: '', save_count: 120, daily_save_velocity: 1, rankings: [{ keyword_id: 1, keyword: 'pasta', rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: null, auth_last_seen_at: '2026-12-01T00:00:00Z', guest_last_seen_at: '2026-12-02T00:00:00Z', is_displaced: true }] }
+      ],
+      displacedRows: [], repinWindowRows: [], workspaceId: 1
+    });
+    assert.equal(unnestCalls.length, 1, 'Must issue exactly ONE batched K2 UNNEST query (zero N+1)');
+    assert.match(unnestCalls[0].q, /competitor_profiles cp_lu/i);
+    assert.doesNotMatch(unnestCalls[0].q, /cp_lu\.metadata/i);
+
+    const sliced = sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ page: 1, page_size: 25 }));
+    const byId = Object.fromEntries(sliced.all_pins.map((p) => [p.pin_id, p]));
+    assert.deepEqual(byId['9101'].creator_attribution, { has_creator_studio: true, profile_status: 'active' });
+    assert.deepEqual(byId['9102'].creator_attribution, { has_creator_studio: false, profile_status: 'personal' });
+    assert.deepEqual(byId['9103'].creator_attribution, { has_creator_studio: false, profile_status: 'removed_404' });
+    assert.deepEqual(byId['9104'].creator_attribution, { has_creator_studio: false, profile_status: 'active' });
+    assert.deepEqual(byId['9105'].creator_attribution, { has_creator_studio: false, profile_status: null });
+
+    assert.deepEqual([byId['9102'].rankings[0].rank_position, byId['9102'].rankings[0].guest_rank_position, byId['9102'].rankings[0].is_displaced], [null, 5, false]);
+    assert.deepEqual([byId['9103'].rankings[0].rank_position, byId['9103'].rankings[0].last_known_rank, byId['9103'].rankings[0].last_known_guest_rank, byId['9103'].rankings[0].displaced_origin], [null, null, 9, 'guest_only']);
+    assert.deepEqual([byId['9104'].rankings[0].last_known_rank, byId['9104'].rankings[0].last_known_guest_rank, byId['9104'].rankings[0].displaced_origin], [4, 11, 'dual']);
+    assert.deepEqual([byId['9105'].rankings[0].last_known_rank, byId['9105'].rankings[0].last_known_guest_rank, byId['9105'].rankings[0].displaced_origin], [null, null, 'dual']);
+
+    const rig = instantiateStudioWithShell({
+      shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code,
+      studioCode: getClientJsAsset('folders').code, factoryExpr: "foldersApp('42', 'crossover')", pathname: '/campaigns/42'
+    });
+    const vm = rig.appInstance;
+    assert.equal(vm.creatorHref(byId['9101']), '/creators/@active_owner?folder_id=42');
+    assert.equal(vm.isExternalHref(vm.creatorHref(byId['9101'])), false);
+    for (const extId of ['9102', '9103', '9104']) {
+      const expected = `https://www.pinterest.com/${byId[extId].creator_username}/`;
+      assert.equal(vm.creatorHref(byId[extId]), expected);
+      assert.equal(vm.isExternalHref(vm.creatorHref(byId[extId])), true);
+    }
+
+    const tableHtml = getCampaignFoldersPageHtml('42', 'crossover');
+    assert.ok(tableHtml.includes('Was Auth #') && tableHtml.includes('Was Guest #') && tableHtml.includes('Vault · Dual'));
+    assert.equal(tableHtml.includes('(Vault)'), false);
+
+    assert.deepEqual(
+      [
+        resolveTaxonomyPinProvenance({ surfaces: ['vault'], displaced_rank: 9 }).surface_badge,
+        resolveTaxonomyPinProvenance({ surfaces: ['displaced_vault'], last_known_guest_rank: 7 }).surface_badge,
+        resolveTaxonomyPinProvenance({ surfaces: ['displaced_vault'], last_known_rank: 4, last_known_guest_rank: 9 }).surface_badge,
+        resolveTaxonomyPinProvenance({ surfaces: ['displaced_vault'], auth_last_seen_at: '2026-12-01T00:00:00Z', guest_last_seen_at: '2026-12-02T00:00:00Z' }).surface_badge,
+        resolveTaxonomyPinProvenance({ surfaces: ['displaced_vault'], last_known_guest_rank: 7 }).displaced_origin
+      ],
+      ['Vault · Was Auth #9', 'Vault · Was Guest #7', 'Vault · Was Auth #4 · Guest #9', 'Vault · Dual', 'guest_only']
+    );
   });
 });

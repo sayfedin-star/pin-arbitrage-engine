@@ -230,7 +230,7 @@ export function buildMoneyUrlsAndFinalizePins({
           total_saves: 0, total_repins: 0, total_comments: 0, total_shares: 0, total_reactions: 0,
           url_global_saves: null, daily_velocity: 0, measured_velocity_pins: 0,
           delta_saves_24h: 0, delta_repins_24h: 0, gains_7d: 0,
-          best_rank: null, best_vault_rank: null,
+          best_rank: null, best_vault_rank: null, best_vault_guest_rank: null, displaced_origin: null,
           keywords_set: new Set(), pin_meta: [], angles_targeted: new Set()
         });
       }
@@ -256,6 +256,8 @@ export function buildMoneyUrlsAndFinalizePins({
 
       if (p.best_rank !== null && (uGroup.best_rank === null || p.best_rank < uGroup.best_rank)) uGroup.best_rank = p.best_rank;
       if (p.best_vault_rank !== null && (uGroup.best_vault_rank === null || p.best_vault_rank < uGroup.best_vault_rank)) uGroup.best_vault_rank = p.best_vault_rank;
+      if (p.best_vault_guest_rank != null && (uGroup.best_vault_guest_rank === null || p.best_vault_guest_rank < uGroup.best_vault_guest_rank)) uGroup.best_vault_guest_rank = p.best_vault_guest_rank;
+      if (p.displaced_origin) uGroup.displaced_origin = (!uGroup.displaced_origin || uGroup.displaced_origin === p.displaced_origin) ? p.displaced_origin : 'dual';
       for (const sa of p.serp_appearances) {
         if (sa.keyword_name) uGroup.keywords_set.add(sa.keyword_name);
       }
@@ -276,13 +278,16 @@ export function buildMoneyUrlsAndFinalizePins({
       ? (p.serp_appearances.find((sa) => !sa.is_displaced) || p.serp_appearances[0])
       : null;
 
+    const pinDisplaced = Boolean(p.is_displaced && p.best_rank === null);
     const finalized = {
       ...p,
-      last_known_rank: primarySa?.rank_position || primarySa?.last_known_rank || p.best_vault_rank || null,
+      last_known_rank: primarySa?.last_known_rank ?? null,
+      last_known_guest_rank: primarySa?.last_known_guest_rank ?? null,
+      displaced_origin: pinDisplaced ? (primarySa?.displaced_origin ?? p.displaced_origin ?? null) : null,
       primary_keyword: primarySa?.keyword_name || '',
       primary_keyword_slug: primarySa?.keyword_slug || (primarySa?.keyword_name ? toCanonicalKeywordSlug(primarySa.keyword_name) : ''),
       keywords_count: Array.isArray(p.serp_appearances) ? p.serp_appearances.length : 0,
-      is_displaced: Boolean(p.is_displaced && p.best_rank === null),
+      is_displaced: pinDisplaced,
       detected_angle: angleInfo.angle,
       intent_tag: angleInfo.intent_tag,
       badge_color: angleInfo.badge_color,
@@ -314,7 +319,8 @@ export function buildMoneyUrlsAndFinalizePins({
         daily_velocity: u.measured_velocity_pins > 0 ? Number(u.daily_velocity.toFixed(1)) : null,
         delta_saves_24h: u.delta_saves_24h, delta_repins_24h: u.delta_repins_24h,
         gains_7d: u.gains_7d,
-        best_rank: u.best_rank, best_vault_rank: u.best_vault_rank,
+        best_rank: u.best_rank, best_vault_rank: u.best_vault_rank, best_vault_guest_rank: u.best_vault_guest_rank,
+        displaced_origin: u.best_rank === null ? u.displaced_origin : null,
         keywords: Array.from(u.keywords_set),
         created_at_pinterest: bounds.newestPinDate,
         newest_pin_date: bounds.newestPinDate, oldest_pin_date: bounds.oldestPinDate,
@@ -348,26 +354,26 @@ export function buildKeywordMonopolyMatrix(keywordMatrixMap, { pinsMap = null } 
 
       const rawRefs = Array.isArray(k.slot_refs) ? k.slot_refs : [];
       const resolvePin = (pid) => (pinsMap ? pinsMap.get(String(pid)) : null);
-      const resolveLastKnown = (ref) => {
-        const pin = resolvePin(ref.pin_id);
-        const sa = Array.isArray(pin?.serp_appearances)
-          ? pin.serp_appearances.find((a) => Number(a.keyword_id) === Number(k.keyword_id))
-          : null;
-        return sa?.last_known_rank ?? pin?.best_vault_rank ?? null;
+      const resolveSa = (pid) => {
+        const pin = resolvePin(pid);
+        return Array.isArray(pin?.serp_appearances) ? pin.serp_appearances.find((a) => Number(a.keyword_id) === Number(k.keyword_id)) || null : null;
       };
       const sortedSlotRefs = rawRefs
-        .map((ref) => ({
-          pin_id: String(ref.pin_id),
-          rank_position: ref.rank_position ?? null,
-          guest_rank_position: ref.guest_rank_position ?? null,
-          is_displaced: Boolean(ref.is_displaced),
-          serp_presence: ref.serp_presence || null
-        }))
-        .sort((a, b) => (
-          (a.rank_position || 999) - (b.rank_position || 999) ||
-          (resolveLastKnown(a) || 999) - (resolveLastKnown(b) || 999) ||
-          (Number(resolvePin(b.pin_id)?.saves || 0) - Number(resolvePin(a.pin_id)?.saves || 0))
-        ));
+        .map((ref) => {
+          const sa = (ref.last_known_rank === undefined || ref.last_known_guest_rank === undefined || ref.displaced_origin === undefined) ? resolveSa(ref.pin_id) : null;
+          const displaced = Boolean(ref.is_displaced);
+          return {
+            pin_id: String(ref.pin_id),
+            rank_position: ref.rank_position ?? null,
+            guest_rank_position: ref.guest_rank_position ?? null,
+            is_displaced: displaced,
+            serp_presence: ref.serp_presence || null,
+            last_known_rank: ref.last_known_rank !== undefined ? (ref.last_known_rank ?? null) : (sa?.last_known_rank ?? null),
+            last_known_guest_rank: ref.last_known_guest_rank !== undefined ? (ref.last_known_guest_rank ?? null) : (sa?.last_known_guest_rank ?? null),
+            displaced_origin: displaced ? (ref.displaced_origin !== undefined ? (ref.displaced_origin ?? null) : (sa?.displaced_origin ?? null)) : null
+          };
+        })
+        .sort((a, b) => (a.rank_position || 999) - (b.rank_position || 999) || (a.last_known_rank || 999) - (b.last_known_rank || 999) || (a.last_known_guest_rank || 999) - (b.last_known_guest_rank || 999) || (Number(resolvePin(b.pin_id)?.saves || 0) - Number(resolvePin(a.pin_id)?.saves || 0)));
 
       const activePool = sortedSlotRefs.filter((s) => !s.is_displaced && s.rank_position != null);
       const candidatePool = activePool.length > 0 ? activePool : sortedSlotRefs;
@@ -386,9 +392,10 @@ export function buildKeywordMonopolyMatrix(keywordMatrixMap, { pinsMap = null } 
         keyword_name: k.keyword_name,
         keyword_slug: k.keyword_slug || toCanonicalKeywordSlug(k.keyword_name),
         active_slots: k.active_slots, displaced_slots: k.displaced_slots,
-        best_rank: k.best_rank, best_vault_rank: k.best_vault_rank,
+        best_rank: k.best_rank, best_vault_rank: k.best_vault_rank, best_vault_guest_rank: k.best_vault_guest_rank ?? null,
         ranks: k.ranks.sort((a, b) => a - b),
         vault_ranks: k.vault_ranks.sort((a, b) => a - b),
+        vault_guest_ranks: (k.vault_guest_ranks || []).sort((a, b) => a - b),
         total_saves: k.total_saves, active_total_saves: k.active_total_saves,
         daily_velocity: (k.measured_velocity_pins || 0) > 0 ? Number(k.daily_velocity.toFixed(1)) : null,
         delta_saves_24h: k.delta_saves_24h, gains_7d: k.gains_7d,
@@ -402,5 +409,5 @@ export function buildKeywordMonopolyMatrix(keywordMatrixMap, { pinsMap = null } 
         slot_refs: sortedSlotRefs
       };
     })
-    .sort((a, b) => b.active_slots - a.active_slots || (a.best_rank || 999) - (b.best_rank || 999) || (a.best_vault_rank || 999) - (b.best_vault_rank || 999));
+    .sort((a, b) => b.active_slots - a.active_slots || (a.best_rank || 999) - (b.best_rank || 999) || (a.best_vault_rank || 999) - (b.best_vault_rank || 999) || (a.best_vault_guest_rank || 999) - (b.best_vault_guest_rank || 999));
 }

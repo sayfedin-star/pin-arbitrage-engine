@@ -8,6 +8,7 @@
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { decodeWireTextOnce, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
@@ -19,6 +20,12 @@ import { resolveCreatorVerifiedDomainsFromDb } from './creator-verified-domains-
 
 export const safeDestUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeDestinationUrl(raw) || '') : '');
 export const safeImageUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeHttpUrl(raw, { allowRelative: false }) || '') : '');
+
+function posRank(v) {
+  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+}
 
 function normalizeUrlSlugInput(rawSlug = '', rawUrl = '') {
   const src = String(rawSlug || rawUrl || '').trim();
@@ -200,10 +207,25 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
       ) AS is_tracked,
       ksp.active_keyword,
       ksp.active_keyword_slug,
-      ksp.rank_position
+      CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.rank_position, 0) ELSE NULL END AS rank_position,
+      CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.guest_rank_position, 0) ELSE NULL END AS guest_rank_position,
+      NULLIF(ksp.last_known_rank, 0) AS last_known_rank,
+      NULLIF(ksp.last_known_guest_rank, 0) AS last_known_guest_rank,
+      ksp.auth_last_seen_at,
+      ksp.guest_last_seen_at,
+      COALESCE(ksp.is_displaced, FALSE) AS is_displaced
     FROM gated_paged p
     LEFT JOIN LATERAL (
-      SELECT tk.keyword AS active_keyword, tk.canonical_keyword AS active_keyword_slug, COALESCE(s.rank_position, s.guest_rank_position, s.last_known_rank, s.last_known_guest_rank) AS rank_position
+      SELECT
+        tk.keyword AS active_keyword,
+        tk.canonical_keyword AS active_keyword_slug,
+        s.rank_position,
+        s.guest_rank_position,
+        s.last_known_rank,
+        s.last_known_guest_rank,
+        s.auth_last_seen_at,
+        s.guest_last_seen_at,
+        s.is_displaced
       FROM public.keyword_serp_positions s
       JOIN public.tracked_keywords tk ON tk.id = s.keyword_id
       WHERE s.workspace_id = ${wid}
@@ -213,7 +235,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
           SELECT 1 FROM public.keyword_ignored_pins kip
           WHERE kip.workspace_id = ${wid} AND kip.keyword_id = s.keyword_id AND kip.pin_id = s.pin_id
         )
-      ORDER BY s.is_displaced ASC, COALESCE(s.rank_position, s.guest_rank_position) ASC NULLS LAST
+      ORDER BY s.is_displaced ASC, NULLIF(s.rank_position, 0) ASC NULLS LAST, NULLIF(s.guest_rank_position, 0) ASC NULLS LAST, NULLIF(s.last_known_rank, 0) ASC NULLS LAST, NULLIF(s.last_known_guest_rank, 0) ASC NULLS LAST
       LIMIT 1
     ) ksp ON TRUE
     ORDER BY COALESCE(p.save_count, 0) DESC, p.created_at_pinterest DESC NULLS LAST, p.pin_id ASC;
@@ -221,28 +243,43 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
 
   const total = rows.length > 0 ? Number(rows[0].total_count || 0) : 0;
   return {
-    pins: rows.map((r) => ({
-      pin_id: r.pin_id,
-      title: decodeWireTextOnce(r.title || ''),
-      description: decodeWireTextOnce(r.description || ''),
-      image_url: safeImageUrl(r.image_url),
-      destination_url: safeDestUrl(r.destination_url),
-      domain: normalizeExternalDomain(r.clean_domain) || '',
-      board_id: r.board_id || null,
-      board_name: decodeWireTextOnce(r.board_name || ''),
-      save_count: Number(r.save_count || 0),
-      repin_count: r.repin_count != null ? Number(r.repin_count) : null,
-      comment_count: Number(r.comment_count || 0),
-      velocity_24h: ((v) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : null))(r.delta_saves_24h ?? r.daily_save_velocity),
-      created_at_pinterest: r.created_at_pinterest || null,
-      is_product: Boolean(r.is_product),
-      is_video: Boolean(r.is_video),
-      is_tracked: Boolean(r.is_tracked),
-      has_dossier: r.has_dossier !== undefined ? Boolean(r.has_dossier) : true,
-      active_keyword: r.active_keyword ? decodeWireTextOnce(r.active_keyword) : null,
-      active_keyword_slug: r.active_keyword_slug || (r.active_keyword ? toCanonicalKeywordSlug(decodeWireTextOnce(r.active_keyword)) : null),
-      rank_position: r.rank_position !== null && r.rank_position !== undefined ? Number(r.rank_position) : null
-    })),
+    pins: rows.map((r) => {
+      const authRank = r.is_displaced ? null : posRank(r.rank_position);
+      const guestRank = r.is_displaced ? null : posRank(r.guest_rank_position);
+      const lastKnownAuth = posRank(r.last_known_rank);
+      const lastKnownGuest = posRank(r.last_known_guest_rank);
+      const displaced = Boolean(r.is_displaced) && authRank === null && guestRank === null;
+      const displacedOrigin = displaced
+        ? deriveDisplacedOrigin({ ...r, rank_position: null, guest_rank_position: null, last_known_rank: lastKnownAuth, last_known_guest_rank: lastKnownGuest, is_displaced: true })
+        : null;
+      return {
+        pin_id: r.pin_id,
+        title: decodeWireTextOnce(r.title || ''),
+        description: decodeWireTextOnce(r.description || ''),
+        image_url: safeImageUrl(r.image_url),
+        destination_url: safeDestUrl(r.destination_url),
+        domain: normalizeExternalDomain(r.clean_domain) || '',
+        board_id: r.board_id || null,
+        board_name: decodeWireTextOnce(r.board_name || ''),
+        save_count: Number(r.save_count || 0),
+        repin_count: r.repin_count != null ? Number(r.repin_count) : null,
+        comment_count: Number(r.comment_count || 0),
+        velocity_24h: ((v) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : null))(r.delta_saves_24h ?? r.daily_save_velocity),
+        created_at_pinterest: r.created_at_pinterest || null,
+        is_product: Boolean(r.is_product),
+        is_video: Boolean(r.is_video),
+        is_tracked: Boolean(r.is_tracked),
+        has_dossier: r.has_dossier !== undefined ? Boolean(r.has_dossier) : true,
+        active_keyword: r.active_keyword ? decodeWireTextOnce(r.active_keyword) : null,
+        active_keyword_slug: r.active_keyword_slug || (r.active_keyword ? toCanonicalKeywordSlug(decodeWireTextOnce(r.active_keyword)) : null),
+        rank_position: authRank,
+        guest_rank_position: guestRank,
+        last_known_rank: lastKnownAuth,
+        last_known_guest_rank: lastKnownGuest,
+        is_displaced: displaced,
+        displaced_origin: displacedOrigin
+      };
+    }),
     total,
     slug: decodeWireTextOnce(cleanSlug),
     domain: normalizeExternalDomain(cleanDomain) || null,

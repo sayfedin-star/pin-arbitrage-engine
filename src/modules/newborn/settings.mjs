@@ -2,7 +2,8 @@
  * src/modules/newborn/settings.mjs
  *
  * First-Class Newborn Configuration & Workspace Settings SSOT (`< 330 LOC`).
- * Persists strictly to `public.workspace_settings.newborn_settings`.
+ * Derived strictly from first-class `public.workspace_settings` columns (zero JSONB shadow doc):
+ * qualification/extraction/pin-graph SSOT columns plus `last_discovery_run_at` / `last_watchlist_poll_at`.
  * Named Rule Profiles are permanently retired in V6.
  */
 
@@ -18,7 +19,6 @@ import {
 } from '../workspaces/context.mjs';
 import {
   SURFACES_CATALOG,
-  VALID_UPLOAD_PROVENANCE,
   OFFICIAL_L1_INTERESTS,
   SUPPORTED_TREND_TYPES,
   SUPPORTED_TREND_COUNTRIES,
@@ -31,7 +31,6 @@ import { evaluateAutomationSchedule } from './settings-schedule.mjs';
 
 export {
   SURFACES_CATALOG,
-  VALID_UPLOAD_PROVENANCE,
   OFFICIAL_L1_INTERESTS,
   SUPPORTED_TREND_TYPES,
   SUPPORTED_TREND_COUNTRIES,
@@ -40,7 +39,7 @@ export {
   evaluateAutomationSchedule
 };
 
-function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
+function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets, relatedAutoTrigger) {
   if (!rawExtTargets || typeof rawExtTargets !== 'object' || Array.isArray(rawExtTargets) || Object.keys(rawExtTargets).length === 0) {
     return null;
   }
@@ -58,13 +57,14 @@ function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
     board_more_ideas: { enabled: ext.boards.enabled, page_size: 25, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 25))) },
     ideas_feeds: { enabled: ext.idea_page.enabled, target_pins: ideaPins, max_pages: Math.max(1, Math.min(50, Math.ceil(ideaPins / 25) + 2)) },
     home_feed: { enabled: ext.home_feed.enabled, target_pins: homePins, max_pages: Math.max(1, Math.min(50, Math.ceil(homePins / 50))) },
-    related_pin_snowball: { enabled: ext.related_pins.enabled, target_pins: relPins, max_pages: Math.max(1, Math.min(80, Math.ceil(relPins / 25))) }
+    related_pin_snowball: { enabled: relatedAutoTrigger, target_pins: relPins, max_pages: Math.max(1, Math.min(80, Math.ceil(relPins / 25))) }
   };
 }
 
 async function selectRawWorkspaceSettingsRow(sql, wid) {
   const rows = await sql`
-    SELECT newborn_settings, max_pin_age_days, min_repin_count, min_save_count, guest_only_discovery, extraction_targets, pin_graph_rules, updated_at
+    SELECT max_pin_age_days, min_repin_count, min_save_count, guest_only_discovery, extraction_targets, pin_graph_rules,
+      last_discovery_run_at, last_watchlist_poll_at, updated_at
     FROM workspace_settings
     WHERE workspace_id = ${wid}
     LIMIT 1;
@@ -74,26 +74,32 @@ async function selectRawWorkspaceSettingsRow(sql, wid) {
 
 function deriveNewbornSettingsFromRow(row) {
   if (!row) return normalizeNewbornSettings({});
-  const rawDoc = parseJsonObject(row.newborn_settings, { fallback: {} });
   const rawExt = parseJsonObject(row.extraction_targets, { fallback: {} });
   const rawPg = parseJsonObject(row.pin_graph_rules, { fallback: {} });
-  const wsSurfacesPatch = buildSurfacePatchFromWorkspaceExtractionTargets(rawExt);
+  const relatedAutoTrigger = normalizePinGraphRules(rawPg).auto_trigger_enabled;
+  const wsSurfacesPatch = buildSurfacePatchFromWorkspaceExtractionTargets(rawExt, relatedAutoTrigger);
   const wsQualPatch = {
     ...(row.max_pin_age_days != null ? { max_age_days: Number(row.max_pin_age_days) } : {}),
     ...(row.min_repin_count != null ? { min_repin_count: Number(row.min_repin_count) } : {}),
     ...(row.min_save_count != null ? { min_save_count: Number(row.min_save_count) } : {})
   };
-  const baseNormalized = normalizeNewbornSettings(rawDoc, DEFAULT_NEWBORN_SETTINGS);
   const ssotOverlay = {
     ...(Object.keys(wsQualPatch).length > 0 ? { qualification: wsQualPatch } : {}),
     discovery: {
       ...(typeof row.guest_only_discovery === 'boolean' ? { guest_only_discovery: row.guest_only_discovery } : {}),
       ...(rawPg.engine_mode ? { related_engine_mode: normalizeRelatedPinEngineMode(rawPg.engine_mode, 'seo_pure') } : {}),
-      ...(wsSurfacesPatch ? { surfaces: wsSurfacesPatch } : {})
+      ...(wsSurfacesPatch ? { surfaces: wsSurfacesPatch } : {}),
+      snowball: { enabled: relatedAutoTrigger }
+    },
+    automation: {
+      schedule: {
+        last_discovery_run_at: cleanIsoOrNull(row.last_discovery_run_at, null),
+        last_watchlist_poll_at: cleanIsoOrNull(row.last_watchlist_poll_at, null)
+      }
     }
   };
   return {
-    ...normalizeNewbornSettings(ssotOverlay, baseNormalized),
+    ...normalizeNewbornSettings(ssotOverlay, DEFAULT_NEWBORN_SETTINGS),
     updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null
   };
 }
@@ -116,53 +122,42 @@ export async function getNewbornSettings(sql, { workspaceId = 1, preloadedRow = 
 }
 
 /**
- * Atomically stamps `last_discovery_run_at` or `last_watchlist_poll_at` inside
- * `workspace_settings.newborn_settings` via PostgreSQL `jsonb_set` (zero read-modify-write race).
+ * Atomically stamps the first-class `workspace_settings.last_discovery_run_at` or
+ * `last_watchlist_poll_at` TIMESTAMPTZ column (single-row upsert, zero read-modify-write race).
+ * Returns `{ workspace_id, run_kind, last_discovery_run_at, last_watchlist_poll_at }` (ISO strings | null).
  */
 export async function stampAutomationRunTimestamp(sql, runKind = 'discovery', timestampIso = new Date().toISOString(), { workspaceId = 1 } = {}) {
   if (!sql || typeof sql !== 'function') return null;
   const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
-  const field = runKind === 'watchlist_poll' ? 'last_watchlist_poll_at' : 'last_discovery_run_at';
+  const isPoll = runKind === 'watchlist_poll';
   const cleanIso = cleanIsoOrNull(timestampIso, new Date().toISOString());
-  const initialDoc = normalizeNewbornSettings({
-    automation: { schedule: { [field]: cleanIso } }
-  });
-  const jsonPath = ['automation', 'schedule', field];
+  const pgRules = jsonbParam(sql, normalizePinGraphRules());
 
-  const [saved] = await sql`
-    INSERT INTO workspace_settings (workspace_id, pin_graph_rules, newborn_settings, updated_at)
-    VALUES (${wid}, ${jsonbParam(sql, normalizePinGraphRules())}, ${jsonbParam(sql, initialDoc)}, NOW())
-    ON CONFLICT (workspace_id) DO UPDATE SET
-      newborn_settings = jsonb_set(
-        jsonb_set(
-          jsonb_set(
-            COALESCE(workspace_settings.newborn_settings, '{}'::jsonb),
-            ARRAY['automation']::text[],
-            COALESCE(workspace_settings.newborn_settings->'automation', '{}'::jsonb),
-            true
-          ),
-          ARRAY['automation', 'schedule']::text[],
-          COALESCE(workspace_settings.newborn_settings->'automation'->'schedule', '{}'::jsonb),
-          true
-        ),
-        ${jsonPath}::text[],
-        to_jsonb(${cleanIso}::text),
-        true
-      ),
-      updated_at = NOW()
-    RETURNING newborn_settings, updated_at;
-  `;
+  const [saved] = isPoll
+    ? await sql`
+        INSERT INTO workspace_settings (workspace_id, pin_graph_rules, last_watchlist_poll_at)
+        VALUES (${wid}, ${pgRules}, ${cleanIso}::timestamptz)
+        ON CONFLICT (workspace_id) DO UPDATE SET last_watchlist_poll_at = EXCLUDED.last_watchlist_poll_at
+        RETURNING workspace_id, last_discovery_run_at, last_watchlist_poll_at;
+      `
+    : await sql`
+        INSERT INTO workspace_settings (workspace_id, pin_graph_rules, last_discovery_run_at)
+        VALUES (${wid}, ${pgRules}, ${cleanIso}::timestamptz)
+        ON CONFLICT (workspace_id) DO UPDATE SET last_discovery_run_at = EXCLUDED.last_discovery_run_at
+        RETURNING workspace_id, last_discovery_run_at, last_watchlist_poll_at;
+      `;
 
-  const parsedVal = saved?.newborn_settings ? parseJsonObject(saved.newborn_settings, { fallback: {} }) : initialDoc;
   return {
-    ...normalizeNewbornSettings(parsedVal, DEFAULT_NEWBORN_SETTINGS),
-    updated_at: saved?.updated_at ? new Date(saved.updated_at).toISOString() : cleanIso
+    workspace_id: wid,
+    run_kind: isPoll ? 'watchlist_poll' : 'discovery',
+    last_discovery_run_at: saved ? cleanIsoOrNull(saved.last_discovery_run_at, null) : (isPoll ? null : cleanIso),
+    last_watchlist_poll_at: saved ? cleanIsoOrNull(saved.last_watchlist_poll_at, null) : (isPoll ? cleanIso : null)
   };
 }
 
 /**
  * Resolves the effective Newborn configuration across:
- *   DEFAULT_NEWBORN_SETTINGS <- workspace_settings.newborn_settings <- runtime overrides
+ *   DEFAULT_NEWBORN_SETTINGS <- workspace_settings SSOT columns <- runtime overrides
  */
 export async function resolveEffectiveNewbornSettings(sql, { overrides = null, workspaceId = 1, preloadedRow = undefined } = {}) {
   const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;

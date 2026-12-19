@@ -181,8 +181,7 @@ export function attachHydratedCreatorFields(item, profileRow) {
   const meta = {
     ...rawMeta,
     ...(rawMeta.domain_verified === undefined && profileRow.domain_verified !== undefined ? { domain_verified: Boolean(profileRow.domain_verified) } : {}),
-    ...(rawMeta.is_verified_merchant === undefined && profileRow.is_verified_merchant !== undefined ? { is_verified_merchant: Boolean(profileRow.is_verified_merchant) } : {}),
-    ...(!rawMeta.last_pin_save_time && profileRow.last_pin_save_time ? { last_pin_save_time: profileRow.last_pin_save_time } : {})
+    ...(rawMeta.is_verified_merchant === undefined && profileRow.is_verified_merchant !== undefined ? { is_verified_merchant: Boolean(profileRow.is_verified_merchant) } : {})
   };
   const decodedName = profileRow.display_name ? decodeHtmlEntities(String(profileRow.display_name)) : null;
   const cleanAvatar = profileRow.avatar_url
@@ -196,8 +195,9 @@ export function attachHydratedCreatorFields(item, profileRow) {
     websiteUrl: cleanWebsite || '',
     metadata: meta
   });
-  const activity = computeCreatorActivityMeta(meta.last_pin_save_time || null, {
-    source: meta.last_pin_save_time ? 'metadata' : null
+  const lastPinRaw = profileRow.last_pin_at ?? profileRow.last_pin_save_time ?? null;
+  const activity = computeCreatorActivityMeta(lastPinRaw, {
+    source: lastPinRaw ? 'profile' : null
   });
   const monthlyReach = profileRow.monthly_reach != null ? Number(profileRow.monthly_reach) : null;
   const profileViews = profileRow.profile_views != null ? Number(profileRow.profile_views) : null;

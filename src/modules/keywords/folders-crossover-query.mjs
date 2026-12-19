@@ -238,12 +238,16 @@ function projectLeanOverviewPin(pin) {
     if (cleanTags.length < MAX_WIRE_TAGS) cleanTags.push(lbl);
   }
   const rawRankings = Array.isArray(pin.rankings) ? pin.rankings : [];
-  const leanRankings = rawRankings.slice(0, MAX_WIRE_RANKINGS).map((r) => ({
-    keyword_id: r.keyword_id ?? null,
-    keyword: r.keyword || '',
-    rank_position: r.rank_position ?? null,
-    is_displaced: Boolean(r.is_displaced)
-  }));
+  const leanRankings = rawRankings.slice(0, MAX_WIRE_RANKINGS).map((r) => {
+    const disp = Boolean(r.is_displaced);
+    return {
+      keyword_id: r.keyword_id ?? null, keyword: r.keyword || '',
+      rank_position: disp ? null : (r.rank_position ?? null),
+      ...(disp || r.guest_rank_position == null ? {} : { guest_rank_position: r.guest_rank_position }),
+      ...(disp ? { last_known_rank: r.last_known_rank ?? null, last_known_guest_rank: r.last_known_guest_rank ?? null, displaced_origin: r.displaced_origin ?? null } : {}),
+      is_displaced: disp
+    };
+  });
   const rawTitle = String(pin.title || '');
   const title = rawTitle.length > 180 ? `${rawTitle.slice(0, 177)}...` : rawTitle;
 
@@ -268,6 +272,9 @@ function projectLeanOverviewPin(pin) {
     pin_age_days: pin.pin_age_days ?? null,
     folder_age_days: pin.folder_age_days ?? null,
     creator_username: pin.creator_username || '',
+    creator_attribution: pin.creator_attribution
+      ? { has_creator_studio: Boolean(pin.creator_attribution.has_creator_studio), profile_status: pin.creator_attribution.profile_status ?? null }
+      : { has_creator_studio: false, profile_status: null },
     creation_method: pin.creation_method || null,
     format: pin.format || 'Standard Image',
     domain_age_days: pin.domain_age_days ?? null,

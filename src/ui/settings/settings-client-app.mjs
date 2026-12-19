@@ -56,6 +56,7 @@ ${getSettingsClientConstantsAndDefaultsJs()}
     cookieHealth: 'missing',
     cookieCheckedAt: null,
     cookieLastError: null,
+    cookieError: '',
     cookieZoneMode: 'guest_zero_cookie_fallback',
     cookieInput: '',
     isSavingCookie: false,
@@ -79,8 +80,6 @@ ${getSettingsClientFormHelpersJs()},
         : Boolean(shell && shell.isDark);
       try {
         this.isSidebarCollapsed = shell ? shell.isSidebarCollapsed : localStorage.getItem('pae_sidebar_collapsed') === 'true';
-        const savedCapsule = localStorage.getItem('pae_default_capsule_mode');
-        if (savedCapsule === 'raw_capsule' || savedCapsule === 'smart_compound') this.defaultCapsuleMode = savedCapsule;
       } catch (_) {}
 
       await this.loadAll(false);
@@ -103,6 +102,7 @@ ${getSettingsClientFormHelpersJs()},
 
     _applyCookiePayload(data, mode) {
       const cData = data || {};
+      this.cookieError = '';
       this._applyZoneAGuard(cData.zone_a_guard);
       if (mode !== 'test' && (cData.misconfigured || cData.cookie_health === 'decrypt_failed')) {
         this.cookieHealth = 'decrypt_failed';
@@ -155,7 +155,8 @@ ${getSettingsClientFormHelpersJs()},
         this.workspaceId = Number(sData.workspace_id || 1);
         this._hydrateSettingsForm(sData.settings || {}, sData);
         this._applyZoneAGuard(sData.zone_a_guard);
-        this._applyCookiePayload(cookieRes.data, 'load');
+        if (cookieRes.ok) this._applyCookiePayload(cookieRes.data, 'load');
+        else this.cookieError = cookieRes.error || 'Failed to load session cookie status';
 
         if (wData && Array.isArray(wData.workspaces)) {
           this.workspaces = wData.workspaces;
@@ -174,22 +175,16 @@ ${getSettingsClientFormHelpersJs()},
       this.isSaving = true;
       this.errorMessage = '';
       try {
-        const rawTopN = (this.form.default_serp_top_n === null || this.form.default_serp_top_n === undefined || this.form.default_serp_top_n === '') ? NaN : Number(this.form.default_serp_top_n);
-        this.form.default_serp_top_n = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : 25;
+        this.form.default_serp_top_n = Number(this.form.default_serp_top_n);
         this.form.default_capsule_mode = this.defaultCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
         const res = await reqJson('/api/workspaces/settings', { method: 'PATCH', json: this.form });
         if (!res.ok) throw new Error(res.error || 'Failed to save workspace settings');
+        invalidateBoot('workspace_settings');
         if (res.data.settings && typeof res.data.settings === 'object') {
           this._hydrateSettingsForm(res.data.settings, res.data);
         }
         this._applyZoneAGuard(res.data.zone_a_guard);
-        if (this.cookieHealth !== 'decrypt_failed') {
-          this.cookieZoneMode = this.form.guest_only_discovery
-            ? 'pure_guest_discovery_override'
-            : (this.cookieHealth === 'expired'
-              ? 'guest_zero_cookie_fallback'
-              : (this.hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'));
-        }
+        this._syncCookieZoneModeAfterSave();
         this.setDefaultCapsuleMode(this.defaultCapsuleMode);
         this.notify('Workspace settings saved', 'success');
       } catch (err) {
@@ -259,6 +254,8 @@ ${getSettingsClientFormHelpersJs()},
         this.cookieHealth = 'missing';
         this.cookieCheckedAt = res.data.cookie_checked_at || null;
         this.cookieLastError = null;
+        this.cookieError = '';
+        this._applyZoneAGuard(res.data.zone_a_guard);
         this.cookieZoneMode = res.data.zone_routing_mode || (this.form.guest_only_discovery ? 'pure_guest_discovery_override' : 'guest_zero_cookie_fallback');
         this.notify('Session cookie cleared', 'success');
       } catch (err) {
@@ -283,7 +280,7 @@ ${getSettingsClientFormHelpersJs()},
         const doomed = [];
         for (let i = 0; i < store.length; i++) {
           const k = store.key(i);
-          if (k && (k.startsWith('pae_ws_') || k === 'pae_pin_breadcrumb_ctx')) doomed.push(k);
+          if (k && (k.startsWith('pae_ws_') || k === 'pae_pin_breadcrumb_ctx' || k === 'pae_default_capsule_mode')) doomed.push(k);
         }
         doomed.forEach((k) => { try { store.removeItem(k); } catch (_) {} });
       };
@@ -388,12 +385,10 @@ ${getSettingsClientFormHelpersJs()},
         destructive: true
       });
       if (!confirmed) return;
-      const deletedActive = Number(ws.id) === Number(this.workspaceId);
       this.isSavingWorkspace = true;
       try {
         const res = await reqJson('/api/workspaces/' + encodeURIComponent(ws.id), { method: 'DELETE' });
         if (!res.ok) throw new Error(res.error || 'Failed to delete workspace');
-        if (deletedActive && this._applyWorkspaceSwitch(Number(res.data?.active_workspace_id || 1), 'Workspace deleted')) return;
         invalidateBoot('workspaces');
         await this.loadAll(true);
         this._notifyWorkspacesChanged();

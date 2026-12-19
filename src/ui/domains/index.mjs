@@ -201,7 +201,7 @@ function getDomainsStudioSecondaryTabsHtml() {
                         <button type="button" @click="openCreatorVisualFeed(acc.username, { domain: dossierDomain })" :aria-label="'Quick Peek 50 pins for @' + acc.username" class="${actBtn} bg-slate-50 dark:bg-slate-800 gap-1 focus-visible:ring-2"><span>Quick Peek 50</span></button>
                       </template>
                       <template x-if="!isCreatorExternalNav(acc.username, acc, 'account')">
-                        <a :href="getCreatorHref(acc.username)" class="${actBtn} bg-slate-100 dark:bg-slate-800 pae-num gap-1"><span>Profile</span>${renderIcon('arrow-up-right', 'w-3 h-3')}</a>
+                        <a :href="getCreatorNavHref(acc.username, acc, 'account')" class="${actBtn} bg-slate-100 dark:bg-slate-800 pae-num gap-1"><span>Profile</span>${renderIcon('arrow-up-right', 'w-3 h-3')}</a>
                       </template>
                       <template x-if="isCreatorExternalNav(acc.username, acc, 'account')">
                         <a :href="getCreatorNavHref(acc.username, acc, 'account')" target="_blank" rel="noopener noreferrer" class="${actBtn} bg-slate-100 dark:bg-slate-800 pae-num gap-1"><span>Pinterest</span>${renderIcon('arrow-up-right', 'w-3 h-3')}</a>

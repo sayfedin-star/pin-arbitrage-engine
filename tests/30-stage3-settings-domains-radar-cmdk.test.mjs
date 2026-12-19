@@ -83,7 +83,9 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     assert.equal(app.form.default_serp_top_n, 25);
     assert.equal(app.form.auto_track_serp_creators, true);
     assert.equal(app.form.default_newborn_cadence_days, 10);
-    assert.equal(app.form.extraction_targets.related_pins.enabled, false);
+    assert.equal('enabled' in app.form.extraction_targets.related_pins, false);
+    assert.equal(app.form.extraction_targets.related_pins.target_pins, 300);
+    assert.equal(app.form.pin_graph_rules.auto_trigger_enabled, false);
     assert.equal(app.formatNewbornCadence(0), 'Once only');
     assert.equal(app.formatNewbornCadence(10), 'Every 10d');
 
@@ -111,43 +113,44 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     assert.equal(app.form.default_serp_top_n, 25);
     assert.equal(app.form.auto_track_serp_creators, true);
     assert.equal(app.form.default_newborn_cadence_days, 10);
-    assert.equal(app.form.extraction_targets.related_pins.enabled, false);
+    assert.equal('enabled' in app.form.extraction_targets.related_pins, false);
+    assert.equal(app.form.pin_graph_rules.auto_trigger_enabled, false);
 
-    // Explicit hydration of false, 0 (Once), and related_pins: true
+    // Explicit hydration of false, 0 (Once), and pin_graph_rules.auto_trigger_enabled: true
     mockGetSettings = {
       default_serp_top_n: 30,
       auto_track_serp_creators: false,
       default_newborn_cadence_days: 0,
-      extraction_targets: { related_pins: { enabled: true, target_pins: 400 } }
+      extraction_targets: { related_pins: { target_pins: 400 } },
+      pin_graph_rules: { auto_trigger_enabled: true }
     };
     await app.loadAll();
     assert.equal(app.form.default_serp_top_n, 30);
     assert.equal(app.form.auto_track_serp_creators, false);
     assert.equal(app.form.default_newborn_cadence_days, 0);
-    assert.equal(app.form.extraction_targets.related_pins.enabled, true);
+    assert.equal(app.form.extraction_targets.related_pins.target_pins, 400);
+    assert.equal(app.form.pin_graph_rules.auto_trigger_enabled, true);
 
     // Mutate and PATCH /api/workspaces/settings
     app.form.default_serp_top_n = 25;
     app.form.auto_track_serp_creators = true;
     app.form.default_newborn_cadence_days = 14;
-    app.form.extraction_targets.related_pins.enabled = false;
+    app.form.pin_graph_rules.auto_trigger_enabled = false;
     await app.saveSettings();
     assert.equal(patchPayloads.length, 1);
     assert.equal(patchPayloads[0].default_serp_top_n, 25);
     assert.equal(patchPayloads[0].auto_track_serp_creators, true);
     assert.equal(patchPayloads[0].default_newborn_cadence_days, 14);
-    assert.equal(patchPayloads[0].extraction_targets.related_pins.enabled, false);
+    assert.equal(patchPayloads[0].pin_graph_rules.auto_trigger_enabled, false);
+    assert.equal('enabled' in patchPayloads[0].extraction_targets.related_pins, false);
 
-    // saveSettings() clamps [5, 50] & defaults non-finite to 25; _hydrateSettingsForm() clamps legacy 100 -> 50
+    // saveSettings() forwards raw values without silent client clamp so server enforces strict HTTP 400
     app.form.default_serp_top_n = 100;
     await app.saveSettings();
-    assert.equal(patchPayloads[1].default_serp_top_n, 50);
+    assert.equal(patchPayloads[1].default_serp_top_n, 100);
     app.form.default_serp_top_n = 2;
     await app.saveSettings();
-    assert.equal(patchPayloads[2].default_serp_top_n, 5);
-    app.form.default_serp_top_n = '';
-    await app.saveSettings();
-    assert.equal(patchPayloads[3].default_serp_top_n, 25);
+    assert.equal(patchPayloads[2].default_serp_top_n, 2);
     app._hydrateSettingsForm({ default_serp_top_n: 100 }, {});
     assert.equal(app.form.default_serp_top_n, 50);
   });

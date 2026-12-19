@@ -28,6 +28,7 @@ import { buildDomainSummaryPayload } from './dossier-domain-summary.mjs';
 import { buildDossierSnapshotsAndTrajectory } from './dossier-trajectory.mjs';
 import {
   pickFirstPositiveRank,
+  pickMinPositiveRank,
   buildCreatorSummaryPayload,
   computeDualAttributionPayload
 } from './dossier-creator-context.mjs';
@@ -225,11 +226,11 @@ export function buildUnifiedDossier({
     return min === null ? pos : Math.min(min, pos);
   }, null);
   const bestAuthRank = rankingKeywords.reduce((min, k) => {
-    const r = pickFirstPositiveRank(k.best_auth_rank, k.rank_position, k.last_known_rank);
+    const r = pickMinPositiveRank(k.best_auth_rank, k.rank_position, k.last_known_rank);
     return r === null ? min : (min === null ? r : Math.min(min, r));
   }, null);
   const bestGuestRank = rankingKeywords.reduce((min, k) => {
-    const r = pickFirstPositiveRank(k.best_guest_rank, k.guest_rank_position, k.last_known_guest_rank);
+    const r = pickMinPositiveRank(k.best_guest_rank, k.guest_rank_position, k.last_known_guest_rank);
     return r === null ? min : (min === null ? r : Math.min(min, r));
   }, null);
   const formattedDailySerpHistory = (Array.isArray(dailySerpHistoryRows) ? dailySerpHistoryRows : []).map((d) => ({

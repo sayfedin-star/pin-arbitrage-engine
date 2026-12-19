@@ -3,7 +3,8 @@
  *
  * Layer L3 Atomic Batch Writer (`ingestPinsBatch` - Unified CTE SSOT, `< 100 LOC`).
  * Orchestrates `universal_master_pins`, `pins_daily_metrics`, `keyword_serp_positions`,
- * `competitor_board_pins`, and K7 4-table guest signature promotion in a single transaction.
+ * `competitor_board_pins`, active Auth/Guest `keyword_serp_daily_history`, and K7 4-table guest
+ * signature promotion in a single transaction.
  */
 
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
@@ -17,8 +18,33 @@ import { executeUmpUpsertBatchSql } from './repository-upsert-sql.mjs';
 import {
   upsertSerpPositionsBatch,
   upsertCompetitorBoardPinsBatch,
-  promoteUnresolvedGuestPinsBatch
+  promoteUnresolvedGuestPinsBatch,
+  upsertSerpDailyHistoryBatch
 } from './batch-writer-joins.mjs';
+
+/** Active Auth/Guest SERP rows -> bounded daily history rows (first claim per rank slot, pin_id ASC order). */
+function buildActiveSerpHistoryRows(serpRows, excludedPinIds, sigByPin) {
+  const claimed = new Set();
+  const claim = (r, kind, rank) => {
+    if (!(Number.isInteger(rank) && rank >= 1)) return null;
+    const key = `${r.workspace_id}:${r.keyword_id}:${kind}:${rank}`;
+    if (claimed.has(key)) return null;
+    claimed.add(key);
+    return rank;
+  };
+  const out = [];
+  for (const r of serpRows) {
+    if (r.is_displaced || excludedPinIds.has(r.pin_id)) continue;
+    const authRank = claim(r, 'a', r.rank_position);
+    const guestRank = claim(r, 'g', r.guest_rank_position);
+    if (authRank === null && guestRank === null) continue;
+    out.push({
+      workspace_id: r.workspace_id, keyword_id: r.keyword_id, pin_id: r.pin_id,
+      image_signature: sigByPin.get(r.pin_id) || null, auth_rank: authRank, guest_rank: guestRank
+    });
+  }
+  return out;
+}
 
 /**
  * Atomic Batch Ingest (`ingestPinsBatch`)
@@ -50,10 +76,13 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
   const executeAtomicBatch = async (tx) => {
     const res = rows.length > 0 ? await executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) : [];
 
+    const tombstonedPinIds = rows.filter((r) => isPinTombstoned(r)).map((r) => r.pin_id);
     if (!options.skipSerpUpsert && serpRows.length > 0) {
       await upsertSerpPositionsBatch(tx, serpRows);
+      const sigByPin = new Map(rows.map((r) => [r.pin_id, typeof r.image_signature === 'string' && IMAGE_SIG_RE.test(r.image_signature) ? r.image_signature : null]));
+      const historyRows = buildActiveSerpHistoryRows(serpRows, new Set(tombstonedPinIds), sigByPin);
+      if (historyRows.length > 0) await upsertSerpDailyHistoryBatch(tx, historyRows);
     }
-    const tombstonedPinIds = rows.filter((r) => isPinTombstoned(r)).map((r) => r.pin_id);
     if (tombstonedPinIds.length > 0) {
       await displaceTombstonedSerpPositionsTx(tx, tombstonedPinIds);
     }

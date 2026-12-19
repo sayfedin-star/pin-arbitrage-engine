@@ -130,11 +130,11 @@ function renderIntelPopularPinsRow() {
                   <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-slate-950/80 text-white kw-n font-semibold text-[10px]" x-text="'#' + (idx + 1)"></span>
                   <template x-if="p.times_seen"><span class="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-slate-950/80 text-white kw-n font-semibold text-[10px]" x-text="p.times_seen + 'x'"></span></template>
                   <div class="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent text-white flex items-center justify-between gap-1 text-[10px] kw-n">
-                    <template x-if="p.pin_id">
+                    <template x-if="p.pin_id && p.has_dossier === true">
                       <a :href="getPinDossierUrl(p)" :aria-label="'Open Pin ' + p.pin_id + ' dossier'" class="inline-flex items-center justify-between gap-1 w-full text-white hover:underline kw-rf"><span class="font-semibold truncate" x-text="'#' + p.pin_id"></span>${renderIcon('arrow-up-right', 'w-3 h-3 shrink-0 opacity-80')}</a>
                     </template>
-                    <template x-if="!p.pin_id">
-                      <a :href="p.pinterest_url" target="_blank" rel="noopener noreferrer" :aria-label="'Visual search on Pinterest for ' + p.title" class="inline-flex items-center justify-between gap-1 w-full text-white hover:underline kw-rf"><span class="font-semibold truncate">Visual &#8599;</span>${renderIcon('external-link', 'w-3 h-3 shrink-0 opacity-80')}</a>
+                    <template x-if="!(p.pin_id && p.has_dossier === true)">
+                      <a :href="p.pinterest_url" target="_blank" rel="noopener noreferrer" :aria-label="p.pin_id ? ('View Pin ' + p.pin_id + ' on Pinterest') : ('Visual search on Pinterest for ' + p.title)" class="inline-flex items-center justify-between gap-1 w-full text-white hover:underline kw-rf"><span class="font-semibold truncate" x-text="p.pin_id ? 'Pinterest &#8599;' : 'Visual &#8599;'">Visual &#8599;</span>${renderIcon('external-link', 'w-3 h-3 shrink-0 opacity-80')}</a>
                     </template>
                   </div>
                 </div>
@@ -151,12 +151,12 @@ function renderIntelPopularPinsRow() {
                     <template x-if="p.times_seen"><span class="absolute top-3 right-3 px-2 py-0.5 rounded-lg bg-slate-950/80 text-white kw-n font-semibold text-xs" x-text="p.times_seen + 'x'"></span></template>
                   </div>
                   <div class="p-3 border-t kw-b flex items-center justify-between gap-2 text-xs">
-                    <div class="min-w-0"><p class="font-semibold kw-i truncate" x-text="p.title"></p><span class="text-[10px] kw-n kw-m truncate block" x-text="p.pin_id ? ('Dossier #' + p.pin_id) : 'Pinterest Trends · 736x'"></span></div>
-                    <template x-if="p.pin_id">
+                    <div class="min-w-0"><p class="font-semibold kw-i truncate" x-text="p.title"></p><span class="text-[10px] kw-n kw-m truncate block" x-text="(p.pin_id && p.has_dossier === true) ? ('Dossier #' + p.pin_id) : (p.pin_id ? ('Pinterest #' + p.pin_id) : 'Pinterest Trends · 736x')"></span></div>
+                    <template x-if="p.pin_id && p.has_dossier === true">
                       <a :href="getPinDossierUrl(p)" :aria-label="'Open Pin ' + p.pin_id + ' dossier'" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg kw-ico text-[11px] kw-n font-semibold shrink-0 kw-rf"><span x-text="'#' + p.pin_id"></span>${renderIcon('arrow-up-right', 'w-3.5 h-3.5')}</a>
                     </template>
-                    <template x-if="!p.pin_id">
-                      <a :href="p.pinterest_url" target="_blank" rel="noopener noreferrer" :aria-label="'Visual search on Pinterest for ' + p.title" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg kw-ico text-[11px] kw-n font-semibold shrink-0 kw-rf"><span>Visual &#8599;</span></a>
+                    <template x-if="!(p.pin_id && p.has_dossier === true)">
+                      <a :href="p.pinterest_url" target="_blank" rel="noopener noreferrer" :aria-label="p.pin_id ? ('View Pin ' + p.pin_id + ' on Pinterest') : ('Visual search on Pinterest for ' + p.title)" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg kw-ico text-[11px] kw-n font-semibold shrink-0 kw-rf"><span x-text="p.pin_id ? 'Pinterest &#8599;' : 'Visual &#8599;'">Visual &#8599;</span></a>
                     </template>
                   </div>
                 </div>

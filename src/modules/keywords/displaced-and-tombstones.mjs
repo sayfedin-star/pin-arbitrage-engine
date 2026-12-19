@@ -7,6 +7,7 @@ import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -112,7 +113,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
   if (cleanStatus && cleanStatus !== 'ALL' && cleanStatus !== 'displaced_active') {
     return {
       success: true, keyword_id: kid, filter: vaultFilter,
-      total: 0, all_total: 0, resolved_total: 0, unresolved_total: 0,
+      total: 0, all_total: 0, resolved_total: 0, unresolved_total: 0, displaced_unresolved_total: 0,
       limit: 10, offset: 0, page: 1, total_pages: 1, pins: []
     };
   }
@@ -130,7 +131,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
     WITH displaced_ksp AS (
       SELECT
         ksp.keyword_id, ksp.pin_id, ksp.last_known_rank, ksp.last_known_guest_rank,
-        ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at,
+        ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at, ksp.auth_last_seen_at,
         ksp.serp_presence, ksp.first_seen_at, ksp.displaced_date,
         ksp.vacuum_opportunity_score, ksp.updated_at
       FROM keyword_serp_positions ksp
@@ -147,8 +148,8 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
       'resolved'::text AS vault_kind, ksp.keyword_id, ksp.pin_id, NULL::text AS image_signature,
       ump.title, COALESCE(ump.clean_domain, '') AS domain, ump.destination_url, ump.image_url,
       ump.creator_username, ump.board_name, ksp.last_known_rank, ksp.last_known_guest_rank,
-      ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at, ksp.serp_presence,
-      ksp.first_seen_at, ksp.displaced_date, 'displaced_active' AS status, ump.pin_status, ump.deleted_at,
+      ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at, ksp.auth_last_seen_at, ksp.serp_presence,
+      ksp.first_seen_at, ksp.displaced_date, ump.pin_status, ump.deleted_at,
       ump.save_count AS current_saves, ump.save_count, ump.repin_count AS current_repins, ump.repin_count,
       ump.comment_count AS current_comments, ump.comment_count, ump.share_count AS current_shares, ump.share_count,
       CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.daily_save_velocity ELSE NULL END AS daily_save_velocity,
@@ -176,8 +177,8 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
       ksgu.title, COALESCE(ksgu.clean_domain, ksgu.domain, '') AS domain, ksgu.destination_url, ksgu.image_url,
       ksgu.creator_username, ksgu.board_name, NULL::int AS last_known_rank, ksgu.last_known_guest_rank,
       ksgu.guest_seen_count, ksgu.first_seen_at AS guest_first_seen_at, ksgu.last_seen_at AS guest_last_seen_at,
-      'guest_unresolved'::text AS serp_presence, ksgu.first_seen_at, ksgu.displaced_date,
-      'displaced_active'::text AS status, 'live'::text AS pin_status,
+      NULL::timestamptz AS auth_last_seen_at, 'guest_unresolved'::text AS serp_presence, ksgu.first_seen_at,
+      ksgu.displaced_date, 'live'::text AS pin_status,
       ksgu.save_count AS current_saves, ksgu.save_count, ksgu.repin_count AS current_repins, ksgu.repin_count,
       NULL::int AS current_comments, NULL::int AS comment_count, NULL::int AS current_shares, NULL::int AS share_count,
       NULL::double precision AS daily_save_velocity, NULL::double precision AS calculated_daily_velocity,
@@ -233,13 +234,16 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
   const medianTop10Saves = Math.max(100, Number(activeStatsRow?.median_saves || 500));
   const domainlessTop10Count = Math.max(0, Number(activeStatsRow?.domainless_top10 || 0));
 
+  const parsePosRank = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) && Number(v) >= 1 ? Number(v) : null);
   const resolvedRows = (Array.isArray(resolvedRowsRaw) ? resolvedRowsRaw : []).map((pin) => {
-    const out = { ...pin, vault_kind: 'resolved', is_unresolved_guest: false };
+    const out = { ...pin, is_displaced: true, vault_kind: 'resolved', is_unresolved_guest: false };
     formatDisplacedPinRow(out, { domainlessTop10Count, medianTop10Saves });
     return out;
   });
   const unresolvedRows = (Array.isArray(unresolvedRowsRaw) ? unresolvedRowsRaw : []).map((u) => ({
-    ...u, vault_kind: 'unresolved', is_unresolved_guest: true, is_deleted: false, deleted_status: null,
+    ...u, is_displaced: true, vault_kind: 'unresolved', is_unresolved_guest: true, is_deleted: false, deleted_status: null,
+    last_known_rank: null, last_known_guest_rank: parsePosRank(u.last_known_guest_rank),
+    displaced_origin: deriveDisplacedOrigin({ ...u, is_displaced: true, vault_kind: 'unresolved' }),
     title: u.title != null ? decodeHtmlEntities(String(u.title)) : '',
     board_name: u.board_name != null ? decodeHtmlEntities(String(u.board_name)) : '',
     destination_url: sanitizeHttpUrl(toSafePrimitiveString(u.destination_url)),
@@ -261,7 +265,8 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
 
   return {
     success: true, keyword_id: kid, filter: vaultFilter,
-    total: selectedTotal, all_total: allTotal, resolved_total: resolvedTotal, unresolved_total: unresolvedTotal,
+    total: selectedTotal, all_total: allTotal, resolved_total: resolvedTotal,
+    unresolved_total: unresolvedTotal, displaced_unresolved_total: unresolvedTotal,
     limit: lim, offset: off, page: Math.floor(off / lim) + 1, total_pages: Math.max(1, Math.ceil(selectedTotal / lim)),
     pins: rows
   };

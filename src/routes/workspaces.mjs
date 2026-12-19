@@ -230,7 +230,8 @@ export async function workspacesRoutesPlugin(app) {
         guestOnlyDiscovery: Boolean(wsStatus?.guest_only_discovery === true),
         cookieHealth: wsStatus?.cookie_health || (hasCookie ? 'untested' : 'missing'),
         checkedAt: wsStatus?.cookie_checked_at || null,
-        lastError: wsStatus?.cookie_last_error || null
+        lastError: wsStatus?.cookie_last_error || null,
+        zoneAGuard: wsStatus?.zone_a_guard || buildZoneAGuardTelemetry(null)
       }), 200, -1);
     } catch (err) {
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
@@ -250,7 +251,8 @@ export async function workspacesRoutesPlugin(app) {
       cookieHealth: wsStatus?.cookie_health || 'missing',
       checkedAt: wsStatus?.cookie_checked_at || null,
       lastError: wsStatus?.cookie_last_error || null,
-      zoneRoutingMode: computeWorkspaceZoneRoutingMode({ hasCookie: false, cookieHealth: 'missing', guestOnlyDiscovery: Boolean(wsStatus?.guest_only_discovery === true) })
+      zoneRoutingMode: computeWorkspaceZoneRoutingMode({ hasCookie: false, cookieHealth: 'missing', guestOnlyDiscovery: Boolean(wsStatus?.guest_only_discovery === true) }),
+      zoneAGuard: wsStatus?.zone_a_guard || buildZoneAGuardTelemetry(null)
     }), 200, -1);
   });
 
@@ -276,6 +278,7 @@ export async function workspacesRoutesPlugin(app) {
         lastError,
         includePreview: false,
         zoneRoutingMode: isDecryptFail ? 'misconfigured_cookie_vault' : null,
+        zoneAGuard: probeSaved.zoneAGuard || buildZoneAGuardTelemetry(null),
         extra: isDecryptFail ? { misconfigured: true } : null
       }), 200, -1);
     }
@@ -306,6 +309,7 @@ export async function workspacesRoutesPlugin(app) {
       checkedAt: probeSaved.checkedAt,
       lastError: cookieLastError,
       includePreview: false,
+      zoneAGuard: probeSaved.zoneAGuard || buildZoneAGuardTelemetry(null),
       extra: { is_valid: isValid, inconclusive: isInconclusive }
     }), 200, -1);
   });
@@ -333,8 +337,8 @@ export async function workspacesRoutesPlugin(app) {
     return jsonResponse({ success: true, workspace: updated });
   });
 
-  app.delete('/api/workspaces/:id', async (request, reply) => {
-    const { sql, workspaceId, env } = request.paeApi;
+  app.delete('/api/workspaces/:id', async (request) => {
+    const { sql, workspaceId } = request.paeApi;
     const resolved = resolveWorkspacePathId(request.params?.id);
     if (resolved.response) return resolved.response;
     const targetId = resolved.id;
@@ -368,9 +372,6 @@ export async function workspacesRoutesPlugin(app) {
     }
     const deleted = await deleteWorkspace(sql, targetId);
     if (!deleted) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${targetId} not found.` }, 404);
-    if (targetId === workspaceId) {
-      reply.header('Set-Cookie', buildWorkspaceCookieHeader(DEFAULT_WORKSPACE_ID, { secure: isSecureWorkspaceCookieRequest(request, env) }));
-    }
     await invalidateWorkspaceEdgeCache(targetId);
     await invalidateEdgeCache('workspaces');
     invalidateFolderCache(null, targetId);
@@ -378,7 +379,7 @@ export async function workspacesRoutesPlugin(app) {
     return jsonResponse({
       success: true,
       deleted,
-      active_workspace_id: targetId === workspaceId ? DEFAULT_WORKSPACE_ID : workspaceId
+      active_workspace_id: workspaceId
     });
   });
 }

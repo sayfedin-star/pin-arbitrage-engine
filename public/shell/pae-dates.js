@@ -155,7 +155,7 @@
   }
   function formatSnapshotDate(dateStr) { return formatLocaleDate(dateStr, EM_DASH); }
   function formatPublishedUtc(raw) {
-    if (!raw) return EM_DASH;
+    if (!raw || typeof raw === 'boolean') return EM_DASH;
     var d = new Date(raw);
     if (Number.isNaN(d.getTime())) return EM_DASH;
     return String(d.getUTCFullYear()).padStart(4, '0') + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0') + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') + ' UTC';
@@ -196,7 +196,8 @@
     computePinAgeDays: computePinAgeDays, formatRootAge: formatRootAge, formatPinAgeLabel: formatPinAgeLabel,
     getPinAgeBadgeFromDays: getPinAgeBadgeFromDays, getPinAgeBadge: getPinAgeBadge,
     formatDate: formatDate, formatShortDate: formatShortDate, formatUtcDateOnly: formatUtcDateOnly,
-    formatLocaleDate: formatLocaleDate, formatSnapshotDate: formatSnapshotDate, formatPublishedUtc: formatPublishedUtc,
+    formatLocaleDate: formatLocaleDate, formatSnapshotDate: formatSnapshotDate,
+    formatPublishedUtc: formatPublishedUtc, formatUtcDateTime: formatPublishedUtc,
     formatShortTimestamp: formatShortTimestamp, formatRelativeTime: formatRelativeTime,
     formatCookieCheckedAt: formatCookieCheckedAt, formatPromotedDate: formatPromotedDate,
     formatScheduleTimestamp: formatScheduleTimestamp

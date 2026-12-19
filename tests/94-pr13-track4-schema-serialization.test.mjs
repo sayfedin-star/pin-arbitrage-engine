@@ -356,7 +356,7 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
           boards: { enabled: true, max_boards: 12, target_pins_per_board: 150 },
           idea_page: { enabled: true, target_pins: 250 },
           home_feed: { enabled: false, target_pins: 200 },
-          related_pins: { enabled: true, target_pins: 300 }
+          related_pins: { target_pins: 300 }
         }
       }
     };
@@ -412,6 +412,9 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
       const enriched = await injectParity('/ws-enriched');
       assert.equal(enriched.statusCode, 200);
       assert.deepStrictEqual(enriched.wire, enriched.preSerialized);
+      for (const dropped of ['surfaces_catalog', 'valid_upload_provenance', 'l1_interests_catalog', 'supported_trend_types', 'supported_countries']) {
+        assert.equal(dropped in enriched.wire, false, `Dropped static catalog ${dropped} must not be on GET /api/workspaces/settings`);
+      }
 
       const guarded = await injectParity('/ws-secret-guard');
       assert.equal(guarded.statusCode, 200);
@@ -424,7 +427,7 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
       assert.strictEqual(guarded.wire.settings.extraction_targets.boards, null);
       assert.strictEqual(guarded.wire.settings.extraction_targets.idea_page, null);
       assert.strictEqual(guarded.wire.settings.extraction_targets.home_feed, null);
-      assert.deepStrictEqual(guarded.wire.settings.extraction_targets.related_pins, { enabled: false, target_pins: 300 });
+      assert.deepStrictEqual(guarded.wire.settings.extraction_targets.related_pins, { target_pins: 300 });
     } finally {
       await app.close();
     }

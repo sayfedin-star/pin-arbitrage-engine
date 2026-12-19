@@ -182,7 +182,7 @@ export function getDashboardClientCreatorActionsMembers() {
         },
 
         exportCompetitorsCsv() {
-          const headers = ['Creator', 'Total audience', '24h Gain', 'Impressions', '24h Delta', 'Total Pins', 'Total Boards', 'Domain'];
+          const headers = ['Creator', 'Total audience', '24h Gain', 'Impressions', '24h Delta', 'Total Pins', 'Total Boards', 'Last Pin (UTC)', 'Domain'];
           const rows = (this.filteredCompetitors || []).map(c => [
             '@' + this.cleanHandle(c.username),
             c.monthly_reach ?? 0,
@@ -191,6 +191,7 @@ export function getDashboardClientCreatorActionsMembers() {
             c.delta_views_24h ?? '',
             c.total_pins != null ? c.total_pins : '—',
             c.total_boards != null ? c.total_boards : '—',
+            this.formatUtcDateTime(c.last_pin_at),
             this.extractCreatorDomain(c)
           ]);
           const fname = 'creators_radar_' + new Date().toISOString().slice(0, 10) + '.csv';

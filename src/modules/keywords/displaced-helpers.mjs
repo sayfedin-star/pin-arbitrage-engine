@@ -7,6 +7,7 @@
  */
 
 import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
+import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import {
   decodeHtmlEntities,
   extractImageSignature,
@@ -216,8 +217,11 @@ export function formatDisplacedPinRow(pin, { domainlessTop10Count = 0, medianTop
   } else if (pin.daily_save_velocity !== null && pin.daily_save_velocity !== undefined) {
     pin.daily_save_velocity = Number(pin.daily_save_velocity);
   }
+  const parsePosRank = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) && Number(v) >= 1 ? Number(v) : null);
   pin.guest_seen_count = Number(pin.guest_seen_count || 0);
-  pin.last_known_guest_rank = pin.last_known_guest_rank != null ? Number(pin.last_known_guest_rank) : null;
+  pin.last_known_rank = parsePosRank(pin.last_known_rank);
+  pin.last_known_guest_rank = parsePosRank(pin.last_known_guest_rank);
+  pin.displaced_origin = deriveDisplacedOrigin({ ...pin, is_displaced: true });
   pin.current_saves = pin.save_count;
   pin.current_repins = pin.repin_count;
   pin.current_comments = pin.comment_count;

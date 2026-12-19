@@ -21,11 +21,11 @@ export function deduplicateAuthSerpPayload(hubSerpPayload = []) {
     if (seenPids.has(pid) || seenAuthRanks.has(aRank)) continue;
     seenPids.add(pid);
     seenAuthRanks.add(aRank);
-    const prevRank = Number(r?.prev_rank_position);
+    const prevRank = r?.prev_rank_position != null ? Number(r.prev_rank_position) : null;
     dedupAuthPayload.push({
       pin_id: pid,
       rank_position: aRank,
-      prev_rank_position: Number.isInteger(prevRank) && prevRank >= 1 ? prevRank : aRank,
+      prev_rank_position: Number.isInteger(prevRank) && prevRank >= 1 ? prevRank : null,
       crawled_at: r?.crawled_at || null
     });
   }

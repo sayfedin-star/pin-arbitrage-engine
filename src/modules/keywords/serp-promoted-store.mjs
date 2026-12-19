@@ -16,6 +16,9 @@ import {
 
 export { listKeywordPromotedPins, listFolderPromotedPins };
 
+const PIN_ID_RE = /^\d{10,30}$/;
+const validPinIdOrNull = (raw) => { const s = String(raw ?? '').trim(); return PIN_ID_RE.test(s) ? s : null; };
+
 /**
  * Unifies Auth + Guest Page-1 promoted records so the same ad seen across both modes
  * merges onto a single `ad_identity_key` (preferring numeric `pin_id` over `sig:<32hex>`).
@@ -28,14 +31,16 @@ function mergeDualSerpPromotedRecords({
   const sigMap = new Map();
   if (signatureToPinId instanceof Map) {
     for (const [sig, pid] of signatureToPinId.entries()) {
-      if (IMAGE_SIG_RE.test(String(sig || '')) && /^\d{10,30}$/.test(String(pid || ''))) {
-        sigMap.set(String(sig).toLowerCase(), String(pid));
+      const cleanPid = validPinIdOrNull(pid);
+      if (IMAGE_SIG_RE.test(String(sig || '')) && cleanPid) {
+        sigMap.set(String(sig).toLowerCase(), cleanPid);
       }
     }
   }
   for (const ad of (Array.isArray(authPromoted) ? authPromoted : [])) {
-    if (ad?.pin_id && ad?.image_signature && IMAGE_SIG_RE.test(ad.image_signature)) {
-      sigMap.set(ad.image_signature.toLowerCase(), String(ad.pin_id));
+    const cleanPid = validPinIdOrNull(ad?.pin_id);
+    if (cleanPid && ad?.image_signature && IMAGE_SIG_RE.test(ad.image_signature)) {
+      sigMap.set(ad.image_signature.toLowerCase(), cleanPid);
     }
   }
 
@@ -46,7 +51,7 @@ function mergeDualSerpPromotedRecords({
     const sig = ad.image_signature && IMAGE_SIG_RE.test(String(ad.image_signature).toLowerCase())
       ? String(ad.image_signature).toLowerCase()
       : null;
-    const resolvedPinId = ad.pin_id || (sig ? sigMap.get(sig) || null : null);
+    const resolvedPinId = validPinIdOrNull(ad.pin_id) || (sig ? sigMap.get(sig) || null : null);
     const identityKey = (resolvedPinId || (sig ? `sig:${sig}` : ad.ad_identity_key || '')).slice(0, 96);
     if (!identityKey) return;
 

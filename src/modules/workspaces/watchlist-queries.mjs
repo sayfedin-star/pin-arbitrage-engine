@@ -4,7 +4,7 @@
  *
  * Extracted from `watchlist-service.mjs` (re-exported via `listWatchlist`).
  * - Short-circuited `< 1 ms` 3-tier creator Activity recency cascade
- *   (stored `metadata.last_pin_save_time` -> `competitor_boards.last_pinned_at` -> indexed `universal_master_pins`)
+ *   (stored `cp.last_pin_at` -> `competitor_boards.last_pinned_at` -> indexed `universal_master_pins`)
  * - Active-workspace watched-domain bridge (`ws_domain_owners` + verified websites + indexed creator pinned URLs)
  */
 
@@ -72,7 +72,7 @@ async function queryWatchlistPinVelocities(sql, wid, rawRows) {
 
 /**
  * Short-circuited 3-tier publishing recency resolver:
- * 1. Zero-SQL hit on `cp.metadata->>'last_pin_save_time'`
+ * 1. Zero-SQL hit on `cp.last_pin_at`
  * 2. Indexed `competitor_boards.last_pinned_at` ONLY for rows missing Tier 1
  * 3. Indexed `universal_master_pins` (`idx_ump_creator_clean` / `idx_cbp_competitor_pin`) ONLY for rows missing Tier 1 & 2
  */
@@ -88,10 +88,9 @@ async function queryCreatorActivityTimestamps(sql, rawRows) {
     const keyLower = String(r.entity_key).trim().toLowerCase();
     if (!keyLower || seenKeys.has(keyLower)) continue;
     seenKeys.add(keyLower);
-    const meta = parseJsonObject(r.creator_metadata, { fallback: {} });
-    const metaTs = parseValidIsoTimestamp(meta.last_pin_save_time);
-    if (metaTs) {
-      activityByCreator.set(keyLower, { ts: metaTs, source: 'metadata' });
+    const profileTs = parseValidIsoTimestamp(r.creator_last_pin_at);
+    if (profileTs) {
+      activityByCreator.set(keyLower, { ts: profileTs, source: 'profile' });
       continue;
     }
     const compId = Number(r.competitor_id);
@@ -301,7 +300,7 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         w.last_swept_at, w.next_sweep_at, w.notes, w.added_from_folder_id, w.created_at, w.updated_at,
         cp.id AS competitor_id, cp.display_name AS creator_display_name, cp.avatar_url AS creator_avatar_url,
         cp.website_url AS creator_website_url, cp.metadata AS creator_metadata,
-        cp.last_synced_at AS creator_last_synced_at,
+        cp.last_synced_at AS creator_last_synced_at, cp.last_pin_at AS creator_last_pin_at,
         cp.profile_status AS creator_profile_status, cp.deleted_at AS creator_deleted_at,
         CASE WHEN w.entity_type = 'creator' THEN (${creatorIsPersonalPred}) ELSE NULL END AS creator_is_personal,
         CASE WHEN w.entity_type = 'creator' THEN (cp.id IS NOT NULL AND cp.deleted_at IS NULL AND COALESCE(cp.profile_status, 'active') = 'active' AND NOT (${creatorIsPersonalPred})) ELSE NULL END AS has_creator_studio,

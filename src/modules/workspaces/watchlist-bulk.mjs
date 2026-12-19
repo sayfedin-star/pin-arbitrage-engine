@@ -7,6 +7,7 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
+import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
@@ -207,22 +208,24 @@ export function normalizeBulkUpdatePayload(body = {}) {
 }
 
 export async function ensureWatchlistCompetitorProfileRow(sql, username, { clearPulseOnly = false } = {}) {
+  const cleanUsername = normalizePinterestUsername(username);
+  if (!cleanUsername) throw badWatchReq('Invalid Pinterest creator handle.', 400);
   if (clearPulseOnly) {
     const rows = await sql`
       INSERT INTO competitor_profiles (username, display_name, updated_at)
-      VALUES (${username}, ${username}, NOW())
+      VALUES (${cleanUsername}, ${cleanUsername}, NOW())
       ON CONFLICT (username) DO UPDATE SET
         metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only',
         updated_at = NOW()
       RETURNING id, username;
     `;
-    return Number(rows?.[0]?.id) || username;
+    return Number(rows?.[0]?.id) || cleanUsername;
   }
   const rows = await sql`
     INSERT INTO competitor_profiles (username, display_name, updated_at)
-    VALUES (${username}, ${username}, NOW())
+    VALUES (${cleanUsername}, ${cleanUsername}, NOW())
     ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
     RETURNING id, username;
   `;
-  return Number(rows?.[0]?.id) || username;
+  return Number(rows?.[0]?.id) || cleanUsername;
 }

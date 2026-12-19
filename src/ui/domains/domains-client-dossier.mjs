@@ -148,7 +148,9 @@ export function getDomainsClientDossierMembers() {
                     rank_position: effRank,
                     guest_rank_position: ref.guest_rank_position ?? (sa ? sa.guest_rank_position : null),
                     auth_rank_position: sa ? sa.auth_rank_position : null,
-                    last_known_rank: (sa && sa.last_known_rank != null) ? sa.last_known_rank : (pin.best_vault_rank ?? null),
+                    last_known_rank: ref.last_known_rank !== undefined ? ref.last_known_rank : (sa ? (sa.last_known_rank ?? null) : null),
+                    last_known_guest_rank: ref.last_known_guest_rank !== undefined ? ref.last_known_guest_rank : (sa ? (sa.last_known_guest_rank ?? null) : null),
+                    displaced_origin: ref.displaced_origin !== undefined ? ref.displaced_origin : (sa ? (sa.displaced_origin ?? null) : null),
                     is_displaced: ref.is_displaced !== undefined ? Boolean(ref.is_displaced) : Boolean(sa ? sa.is_displaced : pin.is_displaced),
                     serp_presence: ref.serp_presence ?? (sa ? sa.serp_presence : null)
                   };
@@ -314,18 +316,11 @@ export function getDomainsClientDossierMembers() {
           return this.keywordHref(slugOrTerm);
         },
 
-        getCreatorHref(username) {
+        getCreatorHref(username, contextObj = null, mode = 'pin') {
           const clean = this.cleanHandle(username);
           if (!clean) return '/creators';
-          const isPers = typeof this.isCreatorPersonal === 'function' ? this.isCreatorPersonal(clean) : false;
-          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
-            return window.PAE.nav.creatorHref(clean, {
-              tracked: !isPers,
-              has_creator_studio: !isPers,
-              is_personal_account: isPers,
-              profile_status: isPers ? 'personal' : 'active',
-              folder_id: this.scopedFolderId || ''
-            });
+          if (typeof this.getCreatorNavHref === 'function') {
+            return this.getCreatorNavHref(clean, contextObj, mode);
           }
           return this.creatorProfileHref(clean);
         },

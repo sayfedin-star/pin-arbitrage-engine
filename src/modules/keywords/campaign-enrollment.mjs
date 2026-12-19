@@ -14,7 +14,7 @@ import {
 } from '../../domain/pin-intelligence-titles.mjs';
 import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID, VALID_TRACKING_SOURCES, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
 
 export function normalizeCandidateForMasterIngest(cand) {
@@ -132,7 +132,8 @@ export async function enrollCampaignTrackedPinsTx(tx, {
 } = {}) {
   const fid = Number(folderId);
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const cleanSource = toSafePrimitiveString(sourceType || 'newborn').trim().toLowerCase() || 'newborn';
+  const rawSource = toSafePrimitiveString(sourceType || 'newborn').trim().toLowerCase() || 'newborn';
+  const cleanSource = VALID_TRACKING_SOURCES.includes(rawSource) ? rawSource : 'newborn';
   const cleanRef = toSafePrimitiveString(sourceRef).trim().slice(0, 255);
   const sortedIds = Array.from(new Set(
     (Array.isArray(pinIds) ? pinIds : []).filter((id) => typeof id === 'string' || typeof id === 'number').map((id) => String(id).trim()).filter(Boolean)

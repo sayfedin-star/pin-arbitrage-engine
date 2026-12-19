@@ -219,10 +219,10 @@ export function renderSerpStudioMatrixTab() {
                       <template x-if="!pin.is_newborn_only && pin.is_displaced">
                         <div class="flex flex-col gap-1">
                           <div class="flex items-center gap-1.5 flex-wrap">
-                            <span class="px-2 py-0.5 rounded-lg kw-p text-xs" x-text="'#' + (pin.catalog_rank || (effectiveSerpTopN + (getPinGlobalIndex(idx) + 1)))"></span>
-                            <span class="px-1.5 py-0.5 rounded-md kw-p text-[10px]" x-text="'Was #' + (pin.last_known_rank ?? pin.last_known_guest_rank ?? pin.rank_position ?? '?')"></span>
+                            <span class="px-2 py-0.5 rounded-lg kw-p text-xs" x-text="getVaultLabel(pin,'origin')"></span>
+                            <template x-if="getVaultLabel(pin)"><span class="px-1.5 py-0.5 rounded-md kw-p text-[10px]" x-text="getVaultLabel(pin)"></span></template>
                           </div>
-                          <span class="text-[9px]" :class="pin.is_deleted?'px-1 rounded font-semibold kw-rose w-fit':(pin.is_unresolved_guest?'px-1 rounded font-semibold kw-amb w-fit':'kw-m')" x-text="pin.is_deleted?'Removed · 404':(pin.is_unresolved_guest?'Unresolved Guest':('Vault · '+(pin.status||'displaced')))"></span>
+                          <template x-if="pin.is_deleted||pin.is_unresolved_guest"><span class="text-[9px] px-1 rounded font-semibold w-fit" :class="pin.is_deleted?'kw-rose':'kw-amb'" x-text="pin.is_deleted?'Removed · 404':'Unresolved Guest'"></span></template>
                         </div>
                       </template>
                     </td>`,

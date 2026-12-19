@@ -39,6 +39,14 @@ describe('89.1 — Pin Dossier Bare Byte Ceiling (<= 172,000 B), Single-Button-P
 
     // Single-button-per-intent & misleading copy removals
     const intelHtml = getPinDetailsIntelligenceHtml();
+    const leftHtmlGate = getPinDetailsLeftRailHtml();
+    const ledgerHtmlGate = getPinDetailsLedgerAndRankingsHtml();
+    assert.ok(leftHtmlGate.includes('Pin Indexed') && !leftHtmlGate.includes('First Seen'), 'Left rail must label discovery timestamp "Pin Indexed"');
+    assert.ok(ledgerHtmlGate.includes('First Ranked') && !ledgerHtmlGate.includes('First Seen'), 'Rankings table must label rank timestamp "First Ranked"');
+    assert.equal(pinHtml.includes('Vault · displaced_active'), false, 'Raw displaced_active status must never render in Pin Detail HTML');
+    assert.equal(pinHtml.includes('#26+'), false, 'Synthetic #26+ rank strings must never render in Pin Detail HTML');
+    assert.ok(ledgerHtmlGate.includes('formatAuthRankCell(kw)') && ledgerHtmlGate.includes('formatGuestRankCell(kw)') && ledgerHtmlGate.includes('getSerpPresenceTooltip(kw)'));
+    assert.ok(leftHtmlGate.includes('formatSerpPresenceLabel(kw)') && leftHtmlGate.includes('formatKeywordRankBadge(kw)'));
     assert.equal(intelHtml.includes('Watch Creator'), false, 'Duplicate body Watch Creator button must be retired');
     assert.equal(intelHtml.includes('domain-official-owner-strip'), false, 'Duplicate Domain card official-owner strip must be retired');
     assert.equal(intelHtml.includes('Public pins are available via Quick Peek 50'), false, 'Misleading Personal Account Quick Peek 50 copy must be removed');
@@ -356,5 +364,41 @@ describe('89.4 — Pillar 4-2.3 & Pillar 4-1.3: Clean Provenance, 0-Keyword Ledg
     app.relatedTargetFolderId = 'none';
     await app.trackRelatedPin({ pin_id: '910000000003', is_tracked: false });
     assert.deepEqual(emitted.map((d) => String(d.folder_id)), ['12', '12', '12', '12', '12']);
+  });
+
+  it('locks Dual-SERP Displaced Origin SSOT in client-ledger: Auth — when never Auth-ranked, Vault · Auth/Guest/Dual pills, Was Auth/Guest labels & zero synthetic ranks', () => {
+    const rig = makePinDossierRig('900000001234');
+    const app = rig.appInstance;
+    const activeDual = { keyword_id: 1, keyword: 'dual live', rank_position: 2, guest_rank_position: 4, is_displaced: false, displaced_origin: null };
+    const activeGuest = { keyword_id: 2, keyword: 'guest live', rank_position: null, guest_rank_position: 5, last_known_rank: null, last_known_guest_rank: 5, is_displaced: false, displaced_origin: null };
+    const vaultGuest = { keyword_id: 3, keyword: 'guest vault', rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: 9, is_displaced: true, displaced_origin: 'guest_only' };
+    const vaultAuth = { keyword_id: 4, keyword: 'auth vault', rank_position: null, guest_rank_position: null, last_known_rank: 6, last_known_guest_rank: null, is_displaced: true, displaced_origin: 'auth_only' };
+    const vaultDual = { keyword_id: 5, keyword: 'dual vault', rank_position: null, guest_rank_position: null, last_known_rank: 4, last_known_guest_rank: 8, is_displaced: true, displaced_origin: 'dual' };
+    const vaultRankless = { keyword_id: 6, keyword: 'guest ts', rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: null, is_displaced: true, displaced_origin: 'guest_only' };
+
+    assert.deepEqual([app.formatSerpPresenceLabel(activeDual), app.formatAuthRankCell(activeDual), app.formatGuestRankCell(activeDual), app.formatKeywordRankBadge(activeDual), app.getKeywordTierLabel(activeDual)], ['Dual', '#2', '#4', 'Auth #2 · Guest #4', 'Top 3']);
+    assert.deepEqual([app.formatSerpPresenceLabel(activeGuest), app.formatAuthRankCell(activeGuest), app.formatGuestRankCell(activeGuest), app.formatKeywordRankBadge(activeGuest)], ['Guest', '—', '#5', 'Guest #5']);
+    assert.deepEqual([app.formatSerpPresenceLabel(vaultGuest), app.formatAuthRankCell(vaultGuest), app.formatGuestRankCell(vaultGuest), app.formatKeywordRankBadge(vaultGuest), app.getKeywordTierLabel(vaultGuest)], ['Vault · Guest', '—', 'Was Guest #9', 'Was Guest #9', 'Vault · Guest']);
+    assert.deepEqual([app.formatSerpPresenceLabel(vaultAuth), app.formatAuthRankCell(vaultAuth), app.formatGuestRankCell(vaultAuth), app.formatKeywordRankBadge(vaultAuth), app.getKeywordTierLabel(vaultAuth)], ['Vault · Auth', 'Was Auth #6', '—', 'Was Auth #6', 'Vault · Auth']);
+    assert.deepEqual([app.formatSerpPresenceLabel(vaultDual), app.formatAuthRankCell(vaultDual), app.formatGuestRankCell(vaultDual), app.formatKeywordRankBadge(vaultDual), app.getSerpPresenceTooltip(vaultDual)], ['Vault · Dual', 'Was Auth #4', 'Was Guest #8', 'Was Auth #4 · Guest #8', 'Vault · Dual · Was Auth #4 · Guest #8']);
+    assert.deepEqual([app.formatSerpPresenceLabel(vaultRankless), app.formatAuthRankCell(vaultRankless), app.formatGuestRankCell(vaultRankless), app.formatKeywordWasRank(vaultRankless), app.formatKeywordRankBadge(vaultRankless)], ['Vault · Guest', '—', '—', '', 'Vault · Guest']);
+
+    app._applyDossierData({
+      success: true,
+      pin_id: '900000001234',
+      creative: { title: 'Rank Movement Pin', save_count: 100 },
+      dual_serp: { ranking_keywords: [activeDual, activeGuest, vaultGuest, vaultAuth, vaultDual, vaultRankless] },
+      trajectory: {
+        daily_rows: [
+          { snapshot_date: '2026-12-06', save_count: 100, ranking_keywords: [activeGuest, vaultGuest] },
+          { snapshot_date: '2026-12-05', save_count: 90, ranking_keywords: [{ keyword_id: 2, keyword: 'guest live', rank_position: null, guest_rank_position: 8, is_displaced: false }, { keyword_id: 3, keyword: 'guest vault', rank_position: null, guest_rank_position: 9, is_displaced: false }] }
+        ]
+      }
+    });
+    const k6 = app.getDayRowKey(app.dossier.trajectory.daily_rows[0]);
+    const mUp = app.keywordRankMovement(k6, activeGuest);
+    const mDn = app.keywordRankMovement(k6, vaultGuest);
+    assert.deepEqual([mUp.delta, mUp.status], [3, 'up']);
+    assert.deepEqual([mDn.delta, mDn.status], [0, 'down']);
   });
 });

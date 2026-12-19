@@ -130,27 +130,23 @@ export function formatWatchlistListItem(
     });
     const actEntry = activityByCreator?.get(keyLower) || null;
     const activity = computeCreatorActivityMeta(
-      actEntry?.ts ?? creatorMeta.last_pin_save_time ?? null,
-      { source: actEntry?.source ?? (creatorMeta.last_pin_save_time ? 'metadata' : null) }
+      actEntry?.ts ?? r.creator_last_pin_at ?? null,
+      { source: actEntry?.source ?? (r.creator_last_pin_at ? 'profile' : null) }
     );
     const rawProfileStatusCol = r.creator_profile_status != null ? String(r.creator_profile_status).trim().toLowerCase() : '';
-    const hasIndexedProfileStatus = rawProfileStatusCol === 'active' || rawProfileStatusCol === 'personal' || rawProfileStatusCol === 'removed_404';
-    const legacyMetaStatus = String(creatorMeta.profile_status || '').trim().toLowerCase();
-    const isRemoved404 = hasIndexedProfileStatus
-      ? rawProfileStatusCol === 'removed_404'
-      : ['removed_404', 'not_found', 'gone'].includes(legacyMetaStatus);
+    const isRemoved404 = rawProfileStatusCol === 'removed_404' || r.creator_deleted_at != null;
     const creatorProfileStatus = isRemoved404
       ? 'removed_404'
       : (rawProfileStatusCol === 'personal' ? 'personal' : (rawProfileStatusCol || (r.competitor_id != null ? 'active' : null)));
     const creatorIsPersonal = r.creator_is_personal !== undefined && r.creator_is_personal !== null
       ? Boolean(r.creator_is_personal)
       : creatorProfileStatus === 'personal';
-    const hasCreatorStudio = r.has_creator_studio !== undefined && r.has_creator_studio !== null
-      ? Boolean(r.has_creator_studio)
-      : Boolean(r.competitor_id != null && !creatorIsPersonal);
-    const creatorDeletedAt = isRemoved404
-      ? parseValidIsoTimestamp(r.creator_deleted_at || creatorMeta.removed_at || creatorMeta.unavailable_since || null)
-      : parseValidIsoTimestamp(r.creator_deleted_at || null);
+    const creatorDeletedAt = parseValidIsoTimestamp(r.creator_deleted_at || null);
+    const hasCreatorStudio = (creatorIsPersonal || isRemoved404 || creatorDeletedAt != null)
+      ? false
+      : (r.has_creator_studio !== undefined && r.has_creator_studio !== null
+        ? Boolean(r.has_creator_studio)
+        : Boolean(r.competitor_id != null));
 
     return {
       ...base,

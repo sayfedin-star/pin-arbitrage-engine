@@ -5,12 +5,12 @@
  * zero-tolerance (0, 0) & (1, 1) dead-account Ingest Gate and HTML entity decoding.
  */
 
-import { jsonbParam } from '../../db/client.mjs';
 import { fetchUserResource } from '../../core/pinterest/index.mjs';
 import { normalizeCeilingMetric } from '../../core/pinterest/pin-metrics.mjs';
 import {
   decodeHtmlEntities,
   normalizePinterestUsername,
+  normalizeUtcTimestampIso,
   isDeadZeroOrOneCreator
 } from '../../domain/normalizers.mjs';
 import {
@@ -21,7 +21,8 @@ import {
   makeTransientCreatorVerificationError,
   pruneOrReportDeadCreator,
   loadCompetitorHistoryBaselines,
-  computeCompetitorProfileMetrics
+  computeCompetitorProfileMetrics,
+  markExistingCreatorPersonal
 } from './competitors-profile-sync-helpers.mjs';
 import {
   upsertTrackedCompetitorProfileSql,
@@ -91,7 +92,7 @@ export async function trackCompetitor(
     }
   }
 
-  let evaluatedReach = monthly_reach, evaluatedViews = profile_views, liveNotFound = false, liveHttpStatus = 404;
+  let evaluatedReach = monthly_reach, evaluatedViews = profile_views, liveNotFound = false, liveHttpStatus = 404, liveLastPinAt = null;
   let hasSyncedTelemetry = Boolean(is_synced) && evaluatedReach != null && evaluatedViews != null;
 
   if (fetchLive) {
@@ -103,16 +104,7 @@ export async function trackCompetitor(
       liveHttpStatus = classified.httpStatus || 404;
     } else if (classified.classification === 'personal') {
       await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
-      if (existing?.id) {
-        await sql`
-          UPDATE competitor_profiles
-          SET profile_status = 'personal',
-              updated_at = NOW(),
-              metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
-                || ${jsonbParam(sql, { profile_status: 'personal', is_personal_account: true, account_classification: 'personal' })}
-          WHERE id = ${existing.id};
-        `;
-      }
+      if (existing?.id) await markExistingCreatorPersonal(sql, existing.id);
       throw makePersonalAccountRejectionError(cleanUsername);
     } else if (classified.classification === 'dead_shell') {
       if (!existing?.id) await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
@@ -123,6 +115,7 @@ export async function trackCompetitor(
       evaluatedReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
       evaluatedViews = Number(res.profile_views ?? res.monthly_views ?? 0);
       hasSyncedTelemetry = true;
+      liveLastPinAt = normalizeUtcTimestampIso(res.last_pin_save_time);
       if (!display_name && res.display_name) display_name = res.display_name;
       await deleteCreatorNonBusinessCacheBatch(sql, [cleanUsername]);
     } else if (!existing?.id && classified.classification === 'transient_error') {
@@ -164,6 +157,7 @@ export async function trackCompetitor(
     boundReach,
     boundViews,
     hasSyncedTelemetry,
+    lastPinAt: liveLastPinAt,
     insertMetaPayload,
     metaPatch,
     forceTrackRefresh
@@ -258,17 +252,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const classified = classifyFetchedCreatorProfile(res, cleanUsername);
   if (classified.classification === 'personal') {
     await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
-    if (existingProfile?.id) {
-      await sql`
-        UPDATE competitor_profiles
-        SET profile_status = 'personal',
-            last_synced_at = NOW(),
-            updated_at = NOW(),
-            metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
-              || ${jsonbParam(sql, { profile_status: 'personal', is_personal_account: true, account_classification: 'personal' })}
-        WHERE id = ${existingProfile.id};
-      `;
-    }
+    if (existingProfile?.id) await markExistingCreatorPersonal(sql, existingProfile.id, { touchSynced: true });
     return {
       pruned: !existingProfile?.id,
       deleted: !existingProfile?.id,
@@ -312,7 +296,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     monthlyReach, profileViews, totalPins, totalBoards, followers, following,
     deltaReach24h, deltaViews24h, deltaPins24h, deltaBoards24h,
     reachDelta7d, viewsDelta7d, pinsDelta7d, boardsDelta7d,
-    metaUpdate
+    lastPinAt, metaUpdate
   } = computeCompetitorProfileMetrics({
     res,
     rawReach,
@@ -344,6 +328,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     boardsDelta7d,
     followers,
     following,
+    lastPinAt,
     metaUpdate,
     forceRefresh
   });

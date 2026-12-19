@@ -53,6 +53,7 @@ import {
   countDueCreatorMetricsTargets,
   loadDueCreatorMetricsTargets,
   loadCreatorHistoryBaselinesBatch,
+  markExistingCreatorsPersonalChurn,
   upsertCreatorProfileMetricsBatch
 } from './lib/creator-profile-metrics-queries.mjs';
 
@@ -237,13 +238,7 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
 
   if (buffer.length > 0) await flushChunk(buffer.splice(0, buffer.length));
 
-  if (personalExistingIds.length > 0) {
-    await sql`
-      UPDATE competitor_profiles
-      SET profile_status = 'personal', last_synced_at = NOW(), updated_at = NOW()
-      WHERE id = ANY(${[...new Set(personalExistingIds)]}::int[]);
-    `;
-  }
+  const churnStats = await markExistingCreatorsPersonalChurn(sql, personalExistingIds);
   const tombStats = await markCompetitorRemoved404(sql, { entries: tombstone404Existing });
   const pruneStats = await pruneDeadEntriesWatchlistSafe(sql, deadExisting);
   for (const pruned of pruneStats.deletedHandles) {
@@ -255,7 +250,7 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
   console.log(
     `[CreatorProfileMetrics] Done shard ${cfg.workerIndex + 1}/${cfg.workerTotal}: ` +
     `hydrated=${hydrated}, ceilingGuarded=${ceilingGuardHits}, tombstoned404=${tombStats.tombstoned_count}, deadPruned=${pruneStats.deletedCount}, ` +
-    `watchlistProtected=${pruneStats.protectedCount}, deadNewSkipped=${deadNewSkipped}, ` +
+    `watchlistProtected=${pruneStats.protectedCount}, personalChurned=${churnStats.churned_count}, personalUnlinked=${churnStats.unlinked_count}, deadNewSkipped=${deadNewSkipped}, ` +
     `nonBizCached=${nonBizCached}, negCached=${negCached}, attemptedStamped=${attemptedStamped}, errors=${errors}`
   );
 }

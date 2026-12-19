@@ -70,7 +70,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
   const dismissedHandles = getFolderDismissedCreatorHandles(verifiedFolder);
 
   const profileMetricColsSql = sql`cp.display_name, cp.avatar_url, cp.website_url, COALESCE(cp.monthly_reach, 0)::bigint AS monthly_reach, COALESCE(cp.profile_views, 0)::bigint AS profile_views,
-    cp.total_pins, cp.total_boards, cp.follower_count, cp.profile_status, cp.deleted_at, cp.last_synced_at,
+    cp.total_pins, cp.total_boards, cp.follower_count, cp.profile_status, cp.deleted_at, cp.last_synced_at, cp.last_pin_at,
     COALESCE(fci.tracking_mode, 'metrics_only') AS tracking_mode, COALESCE(fci.custom_label, '') AS custom_label,
     (ww.id IS NOT NULL) AS is_watchlisted, ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode, COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
     COALESCE(cp.delta_reach_24h, 0)::bigint AS delta_reach_24h, COALESCE(cp.reach_delta_7d, 0)::bigint AS reach_delta_7d, COALESCE(cp.delta_views_24h, 0)::bigint AS delta_views_24h,
@@ -128,7 +128,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
       has_active_pins, has_vault_pins, is_origin_creator, is_saved_by_pinner,
       top_pin_saves, max_velocity,
       display_name, avatar_url, website_url, monthly_reach, profile_views,
-      total_pins, total_boards, follower_count, profile_status, deleted_at, last_synced_at,
+      total_pins, total_boards, follower_count, profile_status, deleted_at, last_synced_at, last_pin_at,
       tracking_mode, custom_label, is_watchlisted, watchlist_id, watchlist_sweep_mode, watchlist_is_paused,
       delta_reach_24h, reach_delta_7d, delta_views_24h, views_delta_7d,
       delta_pins_24h, delta_boards_24h, pins_delta_7d, boards_delta_7d,
@@ -175,8 +175,9 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
     return {
       ...r, website_url: safeWebsite, has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
       profile_status: profStatus, is_personal_account: profStatus === 'personal',
-      is_removed_404: profStatus === 'removed_404',
+      is_removed_404: profStatus === 'removed_404' || r.deleted_at != null,
       removed_at: r.deleted_at || null,
+      last_pin_at: r.last_pin_at ? new Date(r.last_pin_at).toISOString() : null,
       avatar_url: sanitizeHttpUrl(r.avatar_url) || null, display_name: r.display_name ? decodeHtmlEntities(String(r.display_name)) : r.username,
       is_watchlisted: Boolean(r.is_watchlisted),
       watchlist_id: r.watchlist_id != null ? Number(r.watchlist_id) : null,

@@ -79,7 +79,9 @@ export async function queryScopedTaxonomyUniverse(sql, {
       SELECT cp.pin_id, cp.anchor_ts, cp.kw_ids, cp.is_tombstoned, cp.has_annotations,
              CASE WHEN cp.in_active_serp THEN cp.raw_auth_rank ELSE NULL::int END AS rank_position,
              CASE WHEN cp.in_active_serp THEN cp.raw_guest_rank ELSE NULL::int END AS guest_rank_position,
-             CASE WHEN cp.in_displaced_vault AND NOT cp.in_active_serp THEN cp.raw_displaced_rank ELSE NULL::int END AS displaced_rank,
+             CASE WHEN cp.in_displaced_vault AND NOT cp.in_active_serp THEN COALESCE(cp.raw_displaced_rank, CASE WHEN cp.is_tombstoned THEN cp.raw_auth_rank ELSE NULL::int END) ELSE NULL::int END AS displaced_rank,
+             CASE WHEN cp.in_displaced_vault AND NOT cp.in_active_serp THEN COALESCE(cp.raw_displaced_guest_rank, CASE WHEN cp.is_tombstoned THEN cp.raw_guest_rank ELSE NULL::int END) ELSE NULL::int END AS displaced_guest_rank,
+             cp.auth_last_seen_at, cp.guest_last_seen_at,
              ${surfacesExprSql} AS surfaces
       FROM classified_pins cp WHERE ${activeFilterSql}
     ),
@@ -90,6 +92,7 @@ export async function queryScopedTaxonomyUniverse(sql, {
            NULL::varchar(64) AS pin_id, NULL::int[] AS kw_ids, NULL::text[] AS surfaces,
            FALSE AS is_tombstoned, FALSE AS has_annotations,
            NULL::int AS rank_position, NULL::int AS guest_rank_position, NULL::int AS displaced_rank,
+           NULL::int AS displaced_guest_rank, NULL::timestamptz AS auth_last_seen_at, NULL::timestamptz AS guest_last_seen_at,
            NULL::text AS title, NULL::text AS image_url, NULL::text AS domain, NULL::text AS destination_url,
            NULL::bigint AS save_count, NULL::bigint AS repin_count,
            NULL::timestamptz AS created_at_pinterest, NULL::timestamptz AS last_scraped_at, NULL::timestamptz AS updated_at,
@@ -102,6 +105,7 @@ export async function queryScopedTaxonomyUniverse(sql, {
            NULL::int, NULL::int, NULL::int, NULL::int, NULL::int, NULL::int, NULL::int,
            sp.pin_id, sp.kw_ids, sp.surfaces, sp.is_tombstoned, sp.has_annotations,
            sp.rank_position, sp.guest_rank_position, sp.displaced_rank,
+           sp.displaced_guest_rank, sp.auth_last_seen_at, sp.guest_last_seen_at,
            ${pinFieldsSql}
     FROM scoped_pins sp
     LEFT JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
@@ -243,13 +247,15 @@ export async function queryScopedTaxonomyMatchingPins(sql, {
       SELECT cp.pin_id, cp.anchor_ts, cp.is_tombstoned,
              CASE WHEN cp.in_active_serp THEN cp.raw_auth_rank ELSE NULL::int END AS best_rank,
              CASE WHEN cp.in_active_serp THEN cp.raw_guest_rank ELSE NULL::int END AS guest_rank_position,
-             CASE WHEN cp.in_displaced_vault AND NOT cp.in_active_serp THEN cp.raw_displaced_rank ELSE NULL::int END AS displaced_rank,
+             CASE WHEN cp.in_displaced_vault AND NOT cp.in_active_serp THEN COALESCE(cp.raw_displaced_rank, CASE WHEN cp.is_tombstoned THEN cp.raw_auth_rank ELSE NULL::int END) ELSE NULL::int END AS displaced_rank,
+             CASE WHEN cp.in_displaced_vault AND NOT cp.in_active_serp THEN COALESCE(cp.raw_displaced_guest_rank, CASE WHEN cp.is_tombstoned THEN cp.raw_guest_rank ELSE NULL::int END) ELSE NULL::int END AS displaced_guest_rank,
+             cp.auth_last_seen_at, cp.guest_last_seen_at,
              ${surfacesExprSql} AS surfaces
       FROM classified_pins cp WHERE ${activeFilterSql}
     ),
     ${velCteSql},
     deduped_pins AS (
-      SELECT sp.pin_id, sp.best_rank AS rank_position, sp.guest_rank_position, sp.displaced_rank, sp.surfaces, sp.is_tombstoned,
+      SELECT sp.pin_id, sp.best_rank AS rank_position, sp.guest_rank_position, sp.displaced_rank, sp.displaced_guest_rank, sp.auth_last_seen_at, sp.guest_last_seen_at, sp.surfaces, sp.is_tombstoned,
              ${pinFieldsSql},
              ROW_NUMBER() OVER (
                PARTITION BY COALESCE(NULLIF(LOWER(BTRIM(ump.image_signature)), ''), sp.pin_id)
@@ -261,7 +267,7 @@ export async function queryScopedTaxonomyMatchingPins(sql, {
       ${velJoinSql}
       WHERE ${tagFilterSql}
     )
-    SELECT mp.pin_id, mp.rank_position, mp.guest_rank_position, mp.displaced_rank, mp.surfaces, mp.is_tombstoned,
+    SELECT mp.pin_id, mp.rank_position, mp.guest_rank_position, mp.displaced_rank, mp.displaced_guest_rank, mp.auth_last_seen_at, mp.guest_last_seen_at, mp.surfaces, mp.is_tombstoned,
            mp.title, mp.image_url, mp.domain, mp.destination_url, mp.save_count, mp.repin_count,
            mp.created_at_pinterest, mp.last_scraped_at, mp.updated_at, mp.creator_username,
            mp.is_video, mp.is_product, mp.creation_method, mp.image_signature,
@@ -342,6 +348,9 @@ export function formatScopedTaxonomyPinCard(r, { fid = null, matchSlugSet = null
     rank_position: prov.rank_position,
     guest_rank_position: prov.guest_rank_position,
     displaced_rank: prov.displaced_rank,
+    last_known_rank: prov.last_known_rank,
+    last_known_guest_rank: prov.last_known_guest_rank,
+    displaced_origin: prov.displaced_origin,
     surface_badge: prov.surface_badge,
     surfaces: prov.surfaces,
     matching_tags: matchingTags,

@@ -10,6 +10,8 @@ import { jsonbParam } from '../db/client.mjs';
 import { redactSecrets } from '../http/security-and-response.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import {
+  DEFAULT_MAX_DAILY_REQUESTS,
+  buildZoneAGuardTelemetry,
   withWorkspaceAuthSessionLease,
   persistVaultCookieExpired,
   persistVaultCookieValid
@@ -150,7 +152,8 @@ export async function persistCookieProbeHealth(
     return {
       checkedAt: fallbackIso,
       guestOnlyDiscovery: false,
-      cookieHealth: preserveHealth ? 'untested' : cookieHealth
+      cookieHealth: preserveHealth ? 'untested' : cookieHealth,
+      zoneAGuard: buildZoneAGuardTelemetry(null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
     };
   }
   const updated = preserveHealth
@@ -162,7 +165,8 @@ export async function persistCookieProbeHealth(
           cookie_last_error = ${safeErr},
           updated_at = NOW()
         WHERE workspace_id = ${workspaceId}
-        RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery;
+        RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
+          auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until;
       `
     : await sql`
         UPDATE workspace_settings
@@ -172,7 +176,8 @@ export async function persistCookieProbeHealth(
           cookie_last_error = ${safeErr},
           updated_at = NOW()
         WHERE workspace_id = ${workspaceId}
-        RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery;
+        RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
+          auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until;
       `;
   let row = Array.isArray(updated) && updated[0] ? updated[0] : null;
   if (!row) {
@@ -188,7 +193,8 @@ export async function persistCookieProbeHealth(
             cookie_checked_at = EXCLUDED.cookie_checked_at,
             cookie_last_error = EXCLUDED.cookie_last_error,
             updated_at = NOW()
-          RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery;
+          RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
+            auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until;
         `
       : await sql`
           INSERT INTO workspace_settings (
@@ -200,7 +206,8 @@ export async function persistCookieProbeHealth(
             cookie_checked_at = EXCLUDED.cookie_checked_at,
             cookie_last_error = EXCLUDED.cookie_last_error,
             updated_at = NOW()
-          RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery;
+          RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
+            auth_daily_requests, auth_daily_date, auth_cooldown_until, auth_lease_until;
         `;
     row = Array.isArray(inserted) && inserted[0] ? inserted[0] : null;
   }
@@ -209,6 +216,7 @@ export async function persistCookieProbeHealth(
   return {
     checkedAt: iso,
     guestOnlyDiscovery: Boolean(row?.guest_only_discovery === true),
-    cookieHealth: row?.cookie_health || (preserveHealth ? 'untested' : cookieHealth)
+    cookieHealth: row?.cookie_health || (preserveHealth ? 'untested' : cookieHealth),
+    zoneAGuard: buildZoneAGuardTelemetry(row || null, { dailyCap: DEFAULT_MAX_DAILY_REQUESTS })
   };
 }

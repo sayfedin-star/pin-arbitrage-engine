@@ -234,7 +234,7 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     const ws = await createWs(tx, 'p3a-sec-c');
     const [folder] = await tx`INSERT INTO public.keyword_folders (name, workspace_id, project_id) VALUES ('P3A Track Camp', ${ws.id}, 'default') RETURNING id;`;
     const [bizComp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, website_url, monthly_reach, profile_views, last_synced_at, metadata) VALUES ('p3a_biz_track', 'Biz Track', 'https://biztrack.com', 300000, 500000, NOW(), ${jsonbParam(tx, { domain_verified: true })}) RETURNING id;`;
-    const [persComp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, last_synced_at, metadata) VALUES ('p3a_pers_track', 'Pers Track', 0, 0, NOW(), ${jsonbParam(tx, { is_personal_account: true, account_classification: 'personal' })}) RETURNING id;`;
+    const [persComp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, last_synced_at, profile_status, metadata) VALUES ('p3a_pers_track', 'Pers Track', 0, 0, NOW(), 'personal', '{}'::jsonb) RETURNING id;`;
     await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, is_active, added_at) VALUES (${folder.id}, ${ws.id}, ${bizComp.id}, 'full_sweep', TRUE, NOW() - INTERVAL '12 days'), (${folder.id}, ${ws.id}, ${persComp.id}, 'metrics_only', TRUE, NOW() - INTERVAL '12 days');`;
     await tx`INSERT INTO public.competitor_boards (competitor_id, board_id, name, pin_count) VALUES (${bizComp.id}, 'b_p3a_c1', 'Track Board', 30);`;
 
@@ -395,14 +395,13 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id })).has_due, true);
 
     await syncCompetitorProfile(tx, 'p3a_tomb_biz', '', { workspaceId: wsA.id, fetchUserResource: async () => ({ ok: false, notFound: true, status: 404, httpStatus: 404 }) });
-    const [t1] = await tx`SELECT cp.profile_status, cp.deleted_at, cp.delta_reach_24h, cp.metadata->>'removed_at' AS rem_at, cp.metadata->>'http_status' AS http_st, (SELECT COUNT(*)::int FROM public.folder_competitor_items WHERE competitor_id = cp.id AND is_active = TRUE) AS fci_c, (SELECT COUNT(*)::int FROM public.competitor_history_snapshots WHERE competitor_id = cp.id) AS snap_c FROM public.competitor_profiles cp WHERE cp.id = ${tombComp.id};`;
-    assert.deepEqual([t1.profile_status, Number(t1.delta_reach_24h), t1.http_st, t1.fci_c, t1.snap_c], ['removed_404', 0, '404', 1, 1]);
-    assert.ok(t1.rem_at);
+    const [t1] = await tx`SELECT cp.profile_status, cp.deleted_at, cp.delta_reach_24h, (cp.metadata ?| ARRAY['last_pin_save_time','profile_status','is_personal_account','removed_at']) AS has_mirror, cp.metadata->>'http_status' AS http_st, (SELECT COUNT(*)::int FROM public.folder_competitor_items WHERE competitor_id = cp.id AND is_active = TRUE) AS fci_c, (SELECT COUNT(*)::int FROM public.competitor_history_snapshots WHERE competitor_id = cp.id) AS snap_c FROM public.competitor_profiles cp WHERE cp.id = ${tombComp.id};`;
+    assert.deepEqual([t1.profile_status, Number(t1.delta_reach_24h), t1.http_st, t1.has_mirror, t1.fci_c, t1.snap_c], ['removed_404', 0, '404', false, 1, 1]);
     assert.ok(t1.deleted_at);
 
     await markCompetitorRemoved404(tx, { competitorIds: [tombComp.id], httpStatus: 410, nowIso: '2027-01-01T00:00:00.000Z' });
-    const [t2] = await tx`SELECT metadata->>'removed_at' AS rem_at, metadata->>'http_status' AS http_st FROM public.competitor_profiles WHERE id = ${tombComp.id};`;
-    assert.deepEqual([t2.rem_at, t2.http_st], [t1.rem_at, '410']);
+    const [t2] = await tx`SELECT deleted_at, metadata->>'http_status' AS http_st FROM public.competitor_profiles WHERE id = ${tombComp.id};`;
+    assert.deepEqual([new Date(t2.deleted_at).toISOString(), t2.http_st], [new Date(t1.deleted_at).toISOString(), '410']);
 
     await tx`UPDATE public.competitor_profiles SET last_synced_at = NOW() - INTERVAL '48 hours' WHERE id = ${tombComp.id};`;
     assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id })).has_due, false);

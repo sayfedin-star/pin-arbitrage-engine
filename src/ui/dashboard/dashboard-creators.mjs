@@ -178,7 +178,7 @@ ${renderCreatorPreviewState()}
                   <div class="flex flex-wrap items-center gap-2 text-xs pae-muted pae-num">
                     <span class="text-slate-700 dark:text-slate-300" x-text="'@' + cleanHandle(activeCreator.username)"></span>
                     <span>·</span>
-                    <span x-text="'Last Pin: ' + formatLocaleDate(activeCreatorMeta.last_pin_at)"></span>
+                    <span x-text="'Last Pin: ' + formatUtcDateTime(activeCreatorMeta.last_pin_at)"></span>
                     <span>·</span>
                     <span x-text="formatNumber(activeCreatorBoards.length > 0 ? activeCreatorBoards.length : activeCreator.total_boards) + ' boards'"></span>
                     <template x-for="camp in activeCreatorMeta.campaigns.slice(0, 3)" :key="'hdr-camp-' + (camp.folder_id || camp.name)">

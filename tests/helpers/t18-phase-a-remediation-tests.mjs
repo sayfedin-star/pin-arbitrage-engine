@@ -35,7 +35,7 @@ export async function runPhaseARemediationW1SyncPinsTests() {
     if (/FROM competitor_profiles/i.test(q)) {
       return [{ id: 101, username: 'protected_wl', monthly_reach: 0, profile_views: 0, last_synced_at: new Date().toISOString(), metadata: {} }];
     }
-    if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status/i.test(q)) {
+    if (/UPDATE competitor_profiles AS cp/i.test(q) && /dead_shell_reason/i.test(q)) {
       assert.match(q, /last_synced_at\s*=\s*NOW\(\)/i);
       statusUpdates.push({ reason: vals[0], ids: vals[1] });
       return [];

@@ -149,11 +149,13 @@ export function buildPulseWinningCtesSql({ safeWid, safeFid }) {
             'prev_rank_position', CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.prev_rank_position, 0) ELSE NULL END,
             'guest_rank_position', CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.guest_rank_position, 0) ELSE NULL END,
             'prev_guest_rank_position', CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.prev_guest_rank_position, 0) ELSE NULL END,
-            'last_known_rank', LEAST(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0)),
+            'last_known_rank', NULLIF(ksp.last_known_rank, 0),
+            'last_known_guest_rank', NULLIF(ksp.last_known_guest_rank, 0),
+            'auth_last_seen_at', ksp.auth_last_seen_at, 'guest_last_seen_at', ksp.guest_last_seen_at,
             'is_displaced', ksp.is_displaced,
             'folders', COALESCE(kwf.folders, '[]'::jsonb)
           )
-          ORDER BY ksp.is_displaced ASC, NULLIF(ksp.rank_position, 0) ASC NULLS LAST, NULLIF(ksp.guest_rank_position, 0) ASC NULLS LAST, LEAST(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0)) ASC NULLS LAST, ksp.keyword_id ASC
+          ORDER BY ksp.is_displaced ASC, NULLIF(ksp.rank_position, 0) ASC NULLS LAST, NULLIF(ksp.guest_rank_position, 0) ASC NULLS LAST, NULLIF(ksp.last_known_rank, 0) ASC NULLS LAST, NULLIF(ksp.last_known_guest_rank, 0) ASC NULLS LAST, ksp.keyword_id ASC
         ) AS serp_keywords
       FROM winning_pins_base wpb
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${safeWid} AND ksp.pin_id = wpb.pin_id

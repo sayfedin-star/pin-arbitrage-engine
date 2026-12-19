@@ -61,8 +61,8 @@ export async function runDeadCreatorPurgeTests() {
   assert.equal(scopedSql.calls.some((c) => /newborn_rookie_accounts|DELETE FROM universal_master_pins/i.test(c.sql)), false);
   assert.ok(scopedSql.calls.some((c) => /DELETE FROM workspace_creator_tracked_pins/i.test(c.sql)));
   assert.ok(scopedSql.calls.some((c) => /DELETE FROM folder_competitor_items/i.test(c.sql)));
-  const protectUpdate = scopedSql.calls.find((c) => /UPDATE competitor_profiles AS cp/i.test(c.sql) && /profile_status/i.test(c.sql));
-  assert.ok(protectUpdate && /last_synced_at\s*=\s*NOW\(\)/i.test(protectUpdate.sql), 'Protected watchlisted creator must stamp last_synced_at = NOW() + profile_status');
+  const protectUpdate = scopedSql.calls.find((c) => /UPDATE competitor_profiles AS cp/i.test(c.sql) && /dead_shell_reason/i.test(c.sql));
+  assert.ok(protectUpdate && /last_synced_at\s*=\s*NOW\(\)/i.test(protectUpdate.sql), 'Protected watchlisted creator must stamp last_synced_at = NOW() + dead_shell_reason');
   assert.equal(protectUpdate.values[0], 'inactive');
 
   // 1b. Confirmed 404/410 on enrolled business creators is strictly non-destructive (Removed · 404 tombstone, 0 DELETEs)

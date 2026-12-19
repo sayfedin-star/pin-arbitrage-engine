@@ -136,15 +136,18 @@ export function getFoldersPromotedViewHtml() {
                     </td>
                     <td class="p-3 font-sans">
                       <div class="flex flex-col gap-0.5 max-w-[190px]">
-                        <template x-if="ad.promoter_username">
-                          <a :href="creatorHref({ username: ad.promoter_username, has_creator_studio: ad.has_creator_studio })" :target="isExternalHref(creatorHref({ username: ad.promoter_username, has_creator_studio: ad.has_creator_studio })) ? '_blank' : null" :rel="isExternalHref(creatorHref({ username: ad.promoter_username, has_creator_studio: ad.has_creator_studio })) ? 'noopener noreferrer' : null" class="font-medium pae-text hover:underline truncate" x-text="decodeText(ad.advertiser_name || ('@' + cleanHandle(ad.promoter_username)))"></a>
+                        <template x-if="promotedAdAdvertiserHref(ad)">
+                          <a :href="promotedAdAdvertiserHref(ad)" :target="isExternalHref(promotedAdAdvertiserHref(ad)) ? '_blank' : null" :rel="isExternalHref(promotedAdAdvertiserHref(ad)) ? 'noopener noreferrer' : null" class="font-medium pae-text hover:underline truncate" x-text="decodeText(ad.advertiser_name || ('@' + cleanHandle(ad.promoter_username)))"></a>
                         </template>
-                        <template x-if="!ad.promoter_username">
+                        <template x-if="!promotedAdAdvertiserHref(ad)">
                           <span class="font-medium pae-text truncate" x-text="decodeText(ad.advertiser_name || 'Unknown Advertiser')"></span>
                         </template>
                         <div class="flex items-center gap-1.5 font-mono text-[11px] pae-muted truncate">
-                          <template x-if="(ad.clean_domain || ad.domain) && !isLinklessVacuumDomain(ad.clean_domain || ad.domain)">
-                            <a :href="domainHref(ad)" class="truncate hover:underline" x-text="ad.clean_domain || ad.domain"></a>
+                          <template x-if="promotedAdDomainHref(ad)">
+                            <a :href="promotedAdDomainHref(ad)" class="truncate hover:underline" x-text="ad.clean_domain || ad.domain"></a>
+                          </template>
+                          <template x-if="!promotedAdDomainHref(ad) && (ad.clean_domain || ad.domain) && !isLinklessVacuumDomain(ad.clean_domain || ad.domain)">
+                            <span class="truncate" x-text="ad.clean_domain || ad.domain"></span>
                           </template>
                           <template x-if="(ad.clean_domain || ad.domain) && isLinklessVacuumDomain(ad.clean_domain || ad.domain)">
                             <span class="truncate pae-muted">Uploaded by user</span>

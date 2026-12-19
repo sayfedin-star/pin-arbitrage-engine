@@ -48,7 +48,10 @@ export function buildClassifiedPinsCtesSql(sql, { unionSql, includeKwIds = true 
              BOOL_OR(ru.surface_name = 'related') AS raw_in_related,
              MIN(ru.active_rank_position) AS raw_auth_rank,
              MIN(ru.active_guest_rank_position) AS raw_guest_rank,
-             MIN(ru.displaced_rank) AS raw_displaced_rank
+             MIN(ru.displaced_rank) AS raw_displaced_rank,
+             MIN(ru.displaced_guest_rank) AS raw_displaced_guest_rank,
+             MAX(ru.auth_last_seen_at) AS auth_last_seen_at,
+             MAX(ru.guest_last_seen_at) AS guest_last_seen_at
       FROM raw_union ru WHERE ru.pin_id IS NOT NULL GROUP BY ru.pin_id
     ),
     classified_pins AS MATERIALIZED (
@@ -59,7 +62,8 @@ export function buildClassifiedPinsCtesSql(sql, { unionSql, includeKwIds = true 
              ((pr.raw_in_displaced_vault AND NOT pr.raw_in_active_serp) OR ((pr.raw_in_displaced_vault OR pr.raw_in_active_serp) AND ${isTombExpr})) AS in_displaced_vault,
              pr.raw_in_newborn AS in_newborn,
              pr.raw_in_related AS in_related,
-             pr.raw_auth_rank, pr.raw_guest_rank, pr.raw_displaced_rank
+             pr.raw_auth_rank, pr.raw_guest_rank, pr.raw_displaced_rank, pr.raw_displaced_guest_rank,
+             pr.auth_last_seen_at, pr.guest_last_seen_at
       FROM pin_raw pr
       LEFT JOIN universal_master_pins ump ON ump.pin_id = pr.pin_id
       WHERE (NOT ${isTombExpr} OR ${hasAnnSql})

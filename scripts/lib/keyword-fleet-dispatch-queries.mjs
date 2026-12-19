@@ -116,14 +116,16 @@ export async function fetchIntakeBatchKeywordsForDispatch(sql, {
 }
 
 export async function ensureKeywordRow(sql, kwStr, defaultTargetPins, workspaceId = null) {
+  const cleanKw = String(kwStr ?? '').trim();
+  if (!cleanKw) return null;
   let [row] = await sql`
     SELECT id, keyword, category, metadata
-    FROM tracked_keywords WHERE LOWER(keyword) = ${kwStr};
+    FROM tracked_keywords WHERE LOWER(keyword) = ${cleanKw.toLowerCase()};
   `;
   if (!row) {
     [row] = await sql`
       INSERT INTO tracked_keywords (keyword, category)
-      VALUES (${kwStr}, 'General')
+      VALUES (${cleanKw}, 'General')
       ON CONFLICT (keyword) DO UPDATE SET updated_at = NOW()
       RETURNING id, keyword, category, metadata;
     `;

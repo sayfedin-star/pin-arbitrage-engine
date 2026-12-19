@@ -27,10 +27,12 @@ const PLACEHOLDER_PIN_TITLE_SQL_RE = '^Pin[[:space:]]+#?[0-9]+$';
 const AI_VISION_SQL_PREFILTER_RE =
   '(\\m(is|are)[[:space:]]+(shown|pictured|displayed|seen|arranged|placed)\\M|^(this[[:space:]]+is[[:space:]]+)?(an?[[:space:]]+)?(close[- ]?up[[:space:]]+|overhead[[:space:]]+|top[- ]?down[[:space:]]+)?(image|photo|picture|photograph|collage|screenshot|graphic|illustration|drawing|painting|poster|flyer|infographic|banner|sign|card|quote|meme|diagram|chart)[[:space:]]+(of|with|showing|featuring|depicting|containing|that[[:space:]]+says)\\M|^(may[[:space:]]+be|might[[:space:]]+be)[[:space:]]+(an?[[:space:]]+)?image\\M|^image[[:space:]]+may[[:space:]]+contain\\M|^(someone|a[[:space:]]+person|a[[:space:]]+woman|a[[:space:]]+man|a[[:space:]]+girl|a[[:space:]]+boy|a[[:space:]]+child|a[[:space:]]+hand|hands|people)[[:space:]]+(is[[:space:]]+|are[[:space:]]+)?(holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing|pointing|looking)\\M|^someone[[:space:]]+is\\M|^there[[:space:]]+(is|are)[[:space:]]+(a|an|some|two|three|four|five|several|many)\\M|^(an?[[:space:]]+)?(close[- ]?up|view|shot)[[:space:]]+of\\M|text[[:space:]]+that[[:space:]]+says|words[[:space:]]+that[[:space:]]+say|text[[:space:]]+reading|^(an?[[:space:]]+)?(white|black|pink|blue|green|red|yellow|brown|beige|wooden|marble)[[:space:]]+(background|plate|bowl|cup|glass|mug|jar|table|surface|counter|board)[[:space:]]+with\\M)';
 const SNOWFLAKE_RE = /^\d{10,30}$/;
+const HEX32_RE = /^[0-9a-f]{32}$/;
 
 const toNonNegInt = (raw) => (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0 ? Math.round(Number(raw)) : null);
 const safeHexColor = (raw, fb = '#888888') => (/^#[0-9a-f]{3,8}$/i.test(toSafePrimitiveString(raw).trim()) ? toSafePrimitiveString(raw).trim() : fb);
 const cleanStr = (raw) => toSafePrimitiveString(raw || '').trim() || null;
+const cleanImageSig = (raw) => { const s = cleanStr(raw)?.toLowerCase(); return s && HEX32_RE.test(s) ? s : null; };
 
 function normalizeAnnotationsList(raw) {
   const out = [];
@@ -135,7 +137,7 @@ export function normalizePinResourceDetails(formatted) {
     is_product: Boolean(formatted.is_product), is_repin: Boolean(formatted.is_repin),
     has_explicit_repin_flag: Boolean(typeof formatted.is_repin === 'boolean' || typeof formatted.isRepin === 'boolean' || formatted.has_explicit_repin_flag === true),
     pin_status: 'live',
-    image_signature: cleanStr(formatted.image_signature),
+    image_signature: cleanImageSig(formatted.image_signature),
     destination_url: destinationUrl, domain: cleanDomain, is_linkless: !destinationUrl && !cleanDomain,
     pin_created_at: createdIso, created_at_pinterest: createdIso,
     saves, repins,
@@ -197,7 +199,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
       origin_creator_username: cleanStr(r.origin_creator_username),
       board_id: cleanStr(r.board_id), board_name: cleanStr(r.board_name),
       board_url: sanitizeHttpUrl(r.board_url || '', { allowRelative: true, pinterestBase: true }) || null,
-      image_signature: cleanStr(r.image_signature),
+      image_signature: cleanImageSig(r.image_signature),
       is_video: Boolean(r.is_video), is_carousel: Boolean(r.is_carousel),
       is_product: Boolean(r.is_product), is_repin: Boolean(r.is_repin),
       has_explicit_repin_flag: hasExplicitRepinFlag,

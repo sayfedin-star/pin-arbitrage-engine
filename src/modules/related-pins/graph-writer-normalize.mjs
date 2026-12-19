@@ -66,6 +66,8 @@ export function extractCreatorAndLinkMeta(rawPin, { rawText = false } = {}) {
   return rawText === true ? out : markWireDecoded(out);
 }
 
+const PIN_ID_RE = /^\d{10,30}$/;
+
 function parseNullableInt(val) {
   if (val === null || val === undefined || val === '') return null;
   const n = Number(val);
@@ -81,7 +83,7 @@ function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawText = fa
 
   const seedPinId = String(edge.seed_pin_id || defaultSeedPinId || '').trim();
   const candidatePinId = String(edge.candidate_pin_id || '').trim();
-  if (!seedPinId || !candidatePinId || seedPinId === candidatePinId) return null;
+  if (!PIN_ID_RE.test(seedPinId) || !PIN_ID_RE.test(candidatePinId) || seedPinId === candidatePinId) return null;
 
   const rawColor = typeof edge.dominant_color === 'string' ? edge.dominant_color.trim() : '';
   const dominantColor = (rawColor && rawColor.toLowerCase() !== '#888888') ? rawColor.slice(0, 32) : null;

@@ -220,7 +220,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return null; }),
     queryKeywordExpansions(sql, { wid, kid })
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),
-    loadKeywordPopularPinsHistory(sql, { keywordId: kid, term: actualKeyword?.keyword || '' })
+    loadKeywordPopularPinsHistory(sql, { keywordId: kid, workspaceId: wid, term: actualKeyword?.keyword || '' })
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; })
   ]);
 
@@ -281,7 +281,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
       current_pins: [], unresolved_guest_pins: [], promoted_pins: [], promoted_count: 0,
       newborn_count: newbornCount, newborn_stage_counts: newbornStageCounts, newborn_pins: newbornPins,
       expansions, dual_serp_stats: dualSerpStats,
-      dropped_out_pins: [], total_displaced_count: 0, total_catalog_pins_count: 0,
+      dropped_out_pins: [], total_displaced_count: 0, displaced_unresolved_total: 0, total_catalog_pins_count: 0,
       core_anchors: [], guides: guides || [],
       velocity_chart: { points: [], explosive: 0, trending: 0, steady: 0, stagnant: 0 },
       stats: { total: 0, climbed: 0, dropped: 0, stable: 0, new_entries: 0, dropped_out: 0 }
@@ -366,6 +366,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     expansions, dual_serp_stats: dualSerpStats, dropped_out_pins: droppedOutPins,
     popular_pins: Array.isArray(popularPinsHistory) ? popularPinsHistory : [],
     total_displaced_count: totalDisplacedCount, total_catalog_pins_count: totalCatalogPinsCount,
+    displaced_unresolved_total: Number(displacedResultRaw?.unresolved_total || 0),
     core_anchors: coreAnchors, guides, intelligence,
     velocity_chart: { points: sparklinePoints, explosive: explosiveCount, trending: trendingCount, steady: steadyCount, stagnant: stagnantCount },
     stats: { total: currentPins.length, climbed, dropped, stable, new_entries: newEntries, dropped_out: totalDisplacedCount }

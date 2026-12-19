@@ -44,7 +44,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
               >
                 <option value="ALL">All Keywords</option>
                 <template x-for="kw in (dossier?.dual_serp?.ranking_keywords || [])" :key="kw.keyword_id || kw.keyword">
-                  <option :value="kw.keyword" x-text="decodeText(kw.keyword) + ' (' + formatKeywordRankBadge(kw, true) + ')'"></option>
+                  <option :value="kw.keyword" x-text="decodeText(kw.keyword) + ' (' + formatKeywordRankBadge(kw) + ')'"></option>
                 </template>
               </select>
             </div>
@@ -137,6 +137,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                             <span
                               class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-mono tabular-nums border"
                               :class="isKeywordDisplacedOrUnranked(kw) ? 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700' : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700'"
+                              :title="getSerpPresenceTooltip(kw)"
                             >
                               <span x-text="decodeText(kw.keyword)"></span>
                               <span class="font-semibold" x-text="formatKeywordRankBadge(kw)"></span>
@@ -182,7 +183,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                                         <a :href="buildKeywordHref(kw.keyword)" class="hover:underline" x-text="decodeText(kw.keyword)"></a>
                                       </td>
                                       <td class="py-2 px-3 font-mono tabular-nums font-semibold pd-i">
-                                        <span x-text="formatKeywordRankBadge(kw, true)"></span>
+                                        <span x-text="formatKeywordRankBadge(kw)"></span>
                                       </td>
                                       <td class="py-2 px-3">
                                         <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wider" :class="getKeywordTierClass(kw)" x-text="getKeywordTierLabel(kw)"></span>
@@ -272,7 +273,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                     <th class="py-3 px-4 text-right">Guest Rank</th>
                     <th class="py-3 px-4 text-right">Guest Seen</th>
                     <th class="py-3 px-4 text-right">Vacuum</th>
-                    <th class="py-3 px-4">First Seen</th>
+                    <th class="py-3 px-4">First Ranked</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
@@ -287,16 +288,16 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                         </div>
                       </td>
                       <td class="py-3 px-4 whitespace-nowrap">
-                        <span class="px-2 py-0.5 rounded-md text-[10px] font-mono uppercase tracking-wider border" :class="getSerpPresenceClass(kw)" x-text="formatSerpPresenceLabel(kw)"></span>
+                        <span class="px-2 py-0.5 rounded-md text-[10px] font-mono uppercase tracking-wider border" :class="getSerpPresenceClass(kw)" :title="getSerpPresenceTooltip(kw)" x-text="formatSerpPresenceLabel(kw)"></span>
                       </td>
                       <td class="py-3 px-4 text-right font-mono tabular-nums font-semibold pd-i whitespace-nowrap">
-                        <span x-text="kw.rank_position != null ? ('#' + kw.rank_position) : (kw.last_known_rank != null ? ('Vault #' + kw.last_known_rank) : '—')"></span>
+                        <span x-text="formatAuthRankCell(kw)"></span>
                         <template x-if="kw.best_auth_rank != null">
                           <span class="ml-1 text-[10px] pd-m" x-text="'(best #' + kw.best_auth_rank + ')'"></span>
                         </template>
                       </td>
                       <td class="py-3 px-4 text-right font-mono tabular-nums font-semibold pd-m whitespace-nowrap">
-                        <span x-text="kw.guest_rank_position != null ? ('#' + kw.guest_rank_position) : (kw.last_known_guest_rank != null ? ('Vault #' + kw.last_known_guest_rank) : '—')"></span>
+                        <span x-text="formatGuestRankCell(kw)"></span>
                         <template x-if="kw.best_guest_rank != null">
                           <span class="ml-1 text-[10px] pd-m" x-text="'(best #' + kw.best_guest_rank + ')'"></span>
                         </template>

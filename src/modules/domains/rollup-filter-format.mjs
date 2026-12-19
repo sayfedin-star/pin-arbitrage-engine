@@ -290,7 +290,7 @@ export function formatDomainsLeaderboardResponse(rows, {
             explicitTracked: r.official_owner_is_tracked,
             explicitPersonal: r.official_owner_is_personal
           })
-        : { is_tracked_in_workspace: null, is_personal_account: null };
+        : { is_tracked_in_workspace: null, is_personal_account: null, is_removed_404: false, profile_status: null };
       const effectiveAdNetwork = isLinkless ? 'organic_unlinked' : (r.ad_network || 'unchecked');
       const adSwitch = isLinkless
         ? { previous_ad_network: null, ad_switched_at: null }
@@ -324,6 +324,8 @@ export function formatDomainsLeaderboardResponse(rows, {
         official_owner_source: ownerFields.official_owner_source,
         official_owner_is_tracked: ownerStatus.is_tracked_in_workspace,
         official_owner_is_personal: ownerStatus.is_personal_account,
+        official_owner_is_removed_404: ownerStatus.is_removed_404,
+        official_owner_profile_status: ownerStatus.profile_status,
         is_shared_host: ownerFields.is_shared_host,
         domain_created_at: isLinkless ? null : (r.domain_created_at || null),
         domain_expires_at: isLinkless ? null : (r.domain_expires_at || null),

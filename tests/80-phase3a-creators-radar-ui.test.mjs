@@ -87,13 +87,13 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
 
     // Live shell formatter verification + Alpine binding audit
     const { rig, app } = makeDashboardRig();
-    assert.equal(app.getCreatorActionHref({ username: '@artisan_baker', is_tracked: true }), '/creators/@artisan_baker');
+    assert.equal(app.getCreatorActionHref({ username: '@artisan_baker', has_creator_studio: true }), '/creators/@artisan_baker');
     assert.equal(app.getCreatorActionHref({ username: 'mom_pin', is_personal_account: true }), 'https://www.pinterest.com/mom_pin/');
     assert.equal(app.getCreatorActionHref({ username: 'auto_disc', competitor_id: null, is_tracked: false }), 'https://www.pinterest.com/auto_disc/');
     assert.equal(app.getCreatorActionHref({ username: 'no_studio', competitor_id: 91, has_creator_studio: false }), 'https://www.pinterest.com/no_studio/');
     assert.equal(app.getCreatorActionHref({ username: 'attr_pers', creator_attribution: { profile_status: 'personal', has_creator_studio: false } }), 'https://www.pinterest.com/attr_pers/');
     assert.equal(app.getCreatorActionHref({ username: 'untracked_404', competitor_id: 92, is_removed_404: true, is_tracked: false }), 'https://www.pinterest.com/untracked_404/');
-    assert.equal(app.getCreatorActionHref({ username: 'tracked_404', competitor_id: 93, is_removed_404: true, is_tracked: true }), '/creators/@tracked_404');
+    assert.equal(app.getCreatorActionHref({ username: 'tracked_404', competitor_id: 93, is_removed_404: true, is_tracked: true }), 'https://www.pinterest.com/tracked_404/');
     const F = rig.win.PAEFormatters;
     assert.equal(F.formatNumberSafe(null), '0');
     assert.equal(F.formatNumberSafe(1420), '1,420');
@@ -433,11 +433,11 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     assert.ok(requests.some((r) => r.url.startsWith('/api/creators/board-detail?') && r.url.includes('&preview=1')));
   });
 
-  it('6. verifies Campaign Creators 7-column lock, role/5-surface filters, campaign_pins_count, null counts as em-dash & dismissal bus', async () => {
+  it('6. verifies Campaign Creators 8-column lock, role/5-surface filters, campaign_pins_count, null counts as em-dash & dismissal bus', async () => {
     const dashHtml = getDashboardHtml();
     const ledgerHead = dashHtml.match(/<thead><tr[^>]*>([\s\S]*?)<\/tr><\/thead>/);
     const ths = [...ledgerHead[1].matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => m[1].replace(/<[^>]+>/g, '').trim());
-    assert.deepEqual(ths, ['Creator', 'Total audience', 'Impressions', 'Total Pins', 'Total Boards', 'Domain', 'Actions']);
+    assert.deepEqual(ths, ['Creator', 'Total audience', 'Impressions', 'Total Pins', 'Total Boards', 'Last Pin', 'Domain', 'Actions']);
     assert.ok(dashHtml.includes('c.campaign_pins_count != null') && dashHtml.includes('Origin') && dashHtml.includes('Saved By'));
     assert.ok(['active_serp', 'displaced_vault', 'newborn', 'related', 'tracked'].every((s) => dashHtml.includes(s)));
     const busDetails = [];
@@ -463,6 +463,9 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     await app.loadFolderCreators('15');
     assert.deepEqual([app.competitorPageSize, app.paginatedCompetitors.length, app.totalCompetitorPages], [10, 10, 2]);
     assert.deepEqual([app.formatNumber(app.competitors[0].total_pins), app.formatNumber(app.competitors[0].total_boards)], ['—', '—']);
+    app.activeCreator = { username: 'no_lp', last_pin_at: null };
+    app.activeCreatorDetail = { last_pin_at: null, profile: { last_pin_at: null, last_pin_date: 'Apr 1, 2026' } };
+    assert.equal(app.activeCreatorMeta.last_pin_at, null, 'activeCreatorMeta must never fall back to profile.last_pin_date');
     await app.deleteCompetitor(app.competitors[0]);
     assert.ok(requests.some((r) => r.url === '/api/folders/15/creators' && r.method === 'POST' && r.body?.username === 'auto_0' && r.body?.tracked === false));
     assert.ok(busDetails.some((d) => String(d.folder_id) === '15'));

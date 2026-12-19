@@ -138,6 +138,15 @@
     return isPersonalSignal(o) || isPersonalSignal(obj) || isPersonalSignal(attr);
   }
 
+  function isRemovedOrDeletedSignal(src) {
+    if (!src || typeof src !== 'object') return false;
+    return src.is_removed_404 === true ||
+      String(src.profile_status || '').trim().toLowerCase() === 'removed_404' ||
+      (src.deleted_at !== undefined && src.deleted_at !== null);
+  }
+
+  // Pure single-flag SSOT: internal Creator Studio routing requires explicit `has_creator_studio === true`
+  // (row, creator_attribution or opts) or `opts.tracked === true`; personal / removed_404 / deleted are always denied.
   function isCreatorTracked(handleOrObj, opts) {
     var o = (opts && typeof opts === 'object') ? opts : {};
     var obj = (handleOrObj && typeof handleOrObj === 'object') ? handleOrObj : {};
@@ -146,17 +155,8 @@
     if (o.tracked === false || o.has_creator_studio === false || obj.has_creator_studio === false || attr.has_creator_studio === false) {
       return false;
     }
-    var status = String(o.profile_status || attr.profile_status || obj.profile_status || '').trim().toLowerCase();
-    var hasStudioSignal = Boolean(
-      o.tracked === true || o.has_creator_studio === true || o.is_tracked_in_workspace || o.is_campaign_tracked || o.is_tracked || o.is_owned || o.is_watchlisted ||
-      attr.has_creator_studio === true || attr.is_tracked_in_workspace || attr.is_campaign_tracked || attr.is_tracked || attr.is_owned || attr.is_watchlisted ||
-      obj.has_creator_studio === true || obj.is_tracked_in_workspace || obj.is_campaign_tracked || obj.is_tracked || obj.is_owned || obj.is_watchlisted || obj.competitor_id
-    );
-    if (!hasStudioSignal) return false;
-    if (status === 'unhydrated' || status === 'untracked' || status === 'auto_discovered') {
-      return Boolean(o.has_creator_studio === true || attr.has_creator_studio === true || obj.has_creator_studio === true || o.tracked === true);
-    }
-    return true;
+    if (isRemovedOrDeletedSignal(o) || isRemovedOrDeletedSignal(obj) || isRemovedOrDeletedSignal(attr)) return false;
+    return o.tracked === true || o.has_creator_studio === true || obj.has_creator_studio === true || attr.has_creator_studio === true;
   }
 
   function creatorHref(handleOrObj, opts) {

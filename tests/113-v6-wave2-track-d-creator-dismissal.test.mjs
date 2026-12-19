@@ -71,9 +71,8 @@ describe('113. Wave 2 Track D — Unified Creator Directory Status (F-01, F-04, 
     assert.equal(/36500\s*days/i.test(personalSql), false, 'Must use expires_at > NOW() instead of 36500 days');
     assert.match(personalSql, /tc_np\.payload->>'classification'\s*=\s*'personal'/i, 'Must require explicit personal classification so dead_shell/not_found are excluded');
     assert.match(personalSql, /tc_np\.payload->'is_personal_account'/i);
-    assert.match(personalSql, /cp_lu\.metadata->>'account_classification'/i);
-    assert.match(personalSql, /cp_lu\.metadata->>'classification'/i);
-    assert.match(personalSql, /cp_lu\.metadata->'is_personal_account'/i);
+    assert.match(personalSql, /cp_lu\.profile_status\s*=\s*'personal'/i, 'Must derive personal status from first-class cp.profile_status');
+    assert.equal(/cp_lu\.metadata/i.test(personalSql), false, 'Phase 0 SSOT: entity-status-sql must NEVER read retired cp.metadata mirrors');
 
     const nonBizSql = await renderSqlFragment((sql) => creatorIsNonBusinessCachedSql(sql, {
       handleExpr: 'ump.creator_username'
@@ -414,5 +413,37 @@ describe('113. Wave 2 Track D — [G1] Smart Pruning & R2-S1-P1-01 Domain Dossie
     assert.match(crossQuery, /ksp\.is_displaced = FALSE AND \(ksp\.rank_position >= 1 OR ksp\.guest_rank_position >= 1\)/i);
     assert.match(crossQuery, /NOT EXISTS\s*\(\s*SELECT 1 FROM campaign_dismissed_pins cdp/i);
     assert.match(crossQuery, /cdp\.workspace_id = ksp\.workspace_id[\s\S]*cdp\.folder_id = \$\d+[\s\S]*cdp\.pin_id = ksp\.pin_id/i);
+  });
+
+  it('locks Track B zero-404 gates across Cmd+K autocomplete, Domain creator statuses, and Watchlist formatter', async () => {
+    const { queryAutocompleteCreators } = await import('../src/modules/search/autocomplete-queries.mjs');
+    const { loadWorkspaceCreatorStatuses } = await import('../src/modules/domains/domain-official-owners-pure.mjs');
+    const { formatWatchlistListItem } = await import('../src/modules/workspaces/watchlist-formatter.mjs');
+
+    const cmdSql = createMockSql(() => []);
+    await queryAutocompleteCreators(cmdSql, {
+      wid: 2, lim: 10,
+      norm: { creatorLower: 'chef', creatorMatchPattern: '%chef%', creatorPrefixPattern: 'chef%' }
+    });
+    const cmdQ = cmdSql.calls[0].sql;
+    assert.match(cmdQ, /COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'removed_404'\s+AND\s+cp\.deleted_at\s+IS\s+NULL/i);
+    assert.match(cmdQ, /AND\s+NOT\s*\(/i);
+    assert.equal(/cp\.last_synced_at\s+IS\s+NULL\s+OR/i.test(cmdQ), false, 'Cmd+K must never allow unsynced personal/404 bypass');
+
+    const domStatusSql = createMockSql(() => [
+      { handle: 'active_biz', profile_status: 'active', deleted_at: null, is_enrolled_active_business: true },
+      { handle: 'gone_biz', profile_status: 'removed_404', deleted_at: '2025-12-01T00:00:00Z', is_enrolled_active_business: false }
+    ]);
+    const stMap = await loadWorkspaceCreatorStatuses(domStatusSql, 2, ['active_biz', 'gone_biz']);
+    assert.deepEqual(stMap.get('active_biz'), { is_tracked_in_workspace: true, is_personal_account: false, is_removed_404: false, profile_status: 'active' });
+    assert.deepEqual(stMap.get('gone_biz'), { is_tracked_in_workspace: false, is_personal_account: false, is_removed_404: true, profile_status: 'removed_404' });
+
+    const emptyCamps = { campaignsByPin: new Map(), campaignsByCreator: new Map(), campaignsByDomain: new Map() };
+    const wl404 = formatWatchlistListItem({
+      id: 1, workspace_id: 2, entity_type: 'creator', entity_key: 'gone_biz', competitor_id: 9,
+      creator_profile_status: 'removed_404', creator_deleted_at: '2025-12-01T00:00:00Z', has_creator_studio: true,
+      creator_last_pin_at: '2025-11-20T12:00:00Z'
+    }, 2, emptyCamps);
+    assert.deepEqual([wl404.has_creator_studio, wl404.creator_is_removed_404, wl404.creator_last_pin_source], [false, true, 'profile']);
   });
 });

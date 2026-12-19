@@ -40,6 +40,7 @@ import { pinVisibleLinksSql, queryWorkspaceOwnedPinIds } from '../src/modules/wo
 import { assertPinSoleOwnerForDestructiveOp } from '../src/modules/workspaces/pin-admission-sql.mjs';
 import { deleteWorkspaceWithOrphanReap } from '../src/modules/workspaces/entity-lifecycle.mjs';
 import { DEFAULT_WORKSPACE_SETTINGS, normalizeWatchlistPinsRelatedLimit } from '../src/modules/workspaces/settings-helpers.mjs';
+import { fetchDueWatchlistPinSeeds } from '../scripts/lib/cluster-intel-staging.mjs';
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../src/modules/workspaces/settings-store.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 
@@ -228,9 +229,11 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
     assert.match(queries.find((q) => /DELETE FROM cluster_seeds cs/i.test(q)) || '', /workspace_watchlist ww WHERE ww\.entity_type = 'pin'[\s\S]*last_swept_at IS NOT NULL/i);
   });
 
-  it('defaults, validates, and clamps watchlist_pins_auto_related_enabled and watchlist_pins_related_limit without leaking cookies', async () => {
+  it('defaults, strictly validates (400 on out-of-bounds, 200 on valid boundary) watchlist_pins_auto_related_enabled and watchlist_pins_related_limit without leaking cookies', async () => {
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_auto_related_enabled, false);
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_related_limit, 30);
+    assert.equal('enabled' in DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins, false);
+    assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins.target_pins, 300);
     assert.equal(normalizeWatchlistPinsRelatedLimit(3), 10);
     assert.equal(normalizeWatchlistPinsRelatedLimit(999), 50);
     assert.equal(normalizeWatchlistPinsRelatedLimit('42'), 42);
@@ -242,6 +245,10 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
         capturedInsertVals = vals;
         return [{
           workspace_id: 1,
+          max_pin_age_days: Number(vals[1]),
+          min_repin_count: Number(vals[2]),
+          min_save_count: Number(vals[3]),
+          default_serp_top_n: Number(vals[4]),
           watchlist_pins_auto_related_enabled: Boolean(vals[14]),
           watchlist_pins_related_limit: Number(vals[15]),
           pinterest_cookie_enc: 'enc:v1:MUST_NEVER_LEAK',
@@ -256,13 +263,45 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
     assert.equal(defSettings.watchlist_pins_auto_related_enabled, false);
     assert.equal(defSettings.watchlist_pins_related_limit, 30);
     await assert.rejects(() => updateWorkspaceSettings(sql, 1, { watchlist_pins_auto_related_enabled: 'yes' }), (err) => err?.status === 400);
+    for (const badPatch of [
+      { watchlist_pins_related_limit: 9 },
+      { watchlist_pins_related_limit: 99 },
+      { default_serp_top_n: 4 },
+      { default_serp_top_n: 51 },
+      { max_pin_age_days: 0 },
+      { max_pin_age_days: 3651 },
+      { min_repin_count: -1 },
+      { min_save_count: 10_000_001 },
+      { extraction_targets: { related_pins: { enabled: true, target_pins: 300 } } }
+    ]) {
+      await assert.rejects(
+        () => updateWorkspaceSettings(sql, 1, badPatch),
+        (err) => err?.status === 400 && err?.code === 'BAD_REQUEST',
+        `Expected 400 BAD_REQUEST for ${JSON.stringify(badPatch)}`
+      );
+    }
 
-    const saved = await updateWorkspaceSettings(sql, 1, { watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 99 });
+    const saved = await updateWorkspaceSettings(sql, 1, {
+      watchlist_pins_auto_related_enabled: true,
+      watchlist_pins_related_limit: 50,
+      default_serp_top_n: 50,
+      max_pin_age_days: 3650
+    });
     assert.equal(capturedInsertVals[14], true);
     assert.equal(capturedInsertVals[15], 50);
     assert.equal(saved.watchlist_pins_auto_related_enabled, true);
     assert.equal(saved.watchlist_pins_related_limit, 50);
+    assert.equal(saved.default_serp_top_n, 50);
+    assert.equal(saved.max_pin_age_days, 3650);
     assert.equal('pinterest_cookie_enc' in saved, false);
+
+    // Scheduled watchlist pins query enforces per-workspace ROW_NUMBER() <= COALESCE(ws.watchlist_pins_related_limit, 30)
+    const schedSql = createMockSql(() => []);
+    await fetchDueWatchlistPinSeeds(schedSql, { workspaceId: null, shardIdx: 0, shardTotal: 4, limit: 100 });
+    const schedQ = schedSql.calls.find((c) => /FROM workspace_watchlist w/i.test(c.sql))?.sql || '';
+    assert.match(schedQ, /ROW_NUMBER\(\)\s+OVER\s*\(\s*PARTITION BY w\.workspace_id/i);
+    assert.match(schedQ, /COALESCE\(ws\.watchlist_pins_related_limit,\s*30\)/i);
+    assert.match(schedQ, /ws_rn\s*<=\s*r\.ws_pin_limit/i);
   });
 });
 

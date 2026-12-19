@@ -9,7 +9,7 @@ import {
   normalizeCeilingMetric,
   sanitizeCeilingDelta
 } from '../../core/pinterest/index.mjs';
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { decodeHtmlEntities, normalizeUtcTimestampIso } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { decodeOptionalUrl } from './creator-detail-helpers.mjs';
 import {
@@ -150,8 +150,27 @@ export async function loadCompetitorHistoryBaselines(sql, competitorId) {
   };
 }
 
+/**
+ * BUG-PERSONAL-CHURN-INTEGRITY: demote an existing creator to `personal` (column SSOT, `deleted_at = NULL`,
+ * row kept as tombstone cache) and atomically unlink it from every campaign (`folder_competitor_items`).
+ */
+export async function markExistingCreatorPersonal(sql, competitorId, { touchSynced = false } = {}) {
+  const id = Number(competitorId);
+  if (!Number.isInteger(id) || id <= 0) return;
+  await sql`
+    WITH demoted AS (
+      UPDATE competitor_profiles
+      SET profile_status = 'personal', deleted_at = NULL, updated_at = NOW(),
+          last_synced_at = CASE WHEN ${Boolean(touchSynced)}::boolean THEN NOW() ELSE last_synced_at END
+      WHERE id = ${id}
+      RETURNING id
+    )
+    DELETE FROM folder_competitor_items WHERE competitor_id = ${id};
+  `;
+}
+
 const SYNC_META_KEYS = [
-  'account_created_at', 'last_pin_save_time', 'pinterest_id',
+  'account_created_at', 'pinterest_id',
   'group_board_count', 'domain_verified', 'is_verified_merchant',
   'is_partner', 'has_catalog', 'video_pin_count', 'story_pin_count'
 ];
@@ -212,11 +231,8 @@ export function computeCompetitorProfileMetrics({
   const wasRemoved404 = prevProfileStatus === 'removed_404';
 
   if (wasRemoved404) {
-    const nowIso = new Date().toISOString();
-    metaUpdate.profile_status = 'active';
-    metaUpdate.removed_at = null;
     metaUpdate.http_status = 200;
-    metaUpdate.restored_at = nowIso;
+    metaUpdate.restored_at = new Date().toISOString();
   }
 
   return {
@@ -224,6 +240,7 @@ export function computeCompetitorProfileMetrics({
     monthlyReach, profileViews, totalPins, totalBoards, followers, following,
     deltaReach24h, deltaViews24h, deltaPins24h, deltaBoards24h,
     reachDelta7d, viewsDelta7d, pinsDelta7d, boardsDelta7d,
+    lastPinAt: normalizeUtcTimestampIso(res.last_pin_save_time),
     metaUpdate
   };
 }

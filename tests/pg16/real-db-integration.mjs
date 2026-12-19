@@ -53,6 +53,7 @@ import { runWave3TrackAPg16Tests } from './helpers/wave3-track-a-pg16-tests.mjs'
 import { runWave3TrackBPg16Tests } from './helpers/wave3-track-b-pg16-tests.mjs';
 import { runWave3TrackCPg16Tests } from './helpers/wave3-track-c-pg16-tests.mjs';
 import { runWave3TrackDPg16Tests } from './helpers/wave3-track-d-pg16-tests.mjs';
+import { runPostWave4AuditClosuresPg16Tests } from './helpers/post-wave4-audit-closures-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -210,5 +211,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves Wave 3 Track D on real PG16: 251x->1x L3 batched invalidation, Dual-ID narrowing, Two-Tier Cache Epoch churn isolation & non-canonical edge cache eviction', async () => {
     await runWave3TrackDPg16Tests(sql);
+  });
+
+  it('proves Post-Wave-4 SSOT Audit Closures on real PG16: fleet chk_cp_* & GREATEST(last_pin_at) HOT no-op, 23514 SAVEPOINT CHECK proofs, write-boundary guards, and cross-track A-E E2E invariants', async () => {
+    await runPostWave4AuditClosuresPg16Tests(sql);
   });
 });

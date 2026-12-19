@@ -372,7 +372,11 @@ describe('54.4 — Pillar 4 & Pillar 5: Minimalist Metadata, Keyword 6-Surface S
     assert.equal(PAE.nav.creatorHref({ username: 'alice', competitor_id: 4, has_creator_studio: false }), 'https://www.pinterest.com/alice/');
     assert.equal(PAE.nav.creatorHref({ username: 'alice', is_auto_discovered: true }), 'https://www.pinterest.com/alice/');
     assert.equal(PAE.nav.creatorHref({ username: 'alice', profile_status: 'removed_404', is_tracked: false }), 'https://www.pinterest.com/alice/');
-    assert.equal(PAE.nav.creatorHref({ username: 'alice', profile_status: 'removed_404', creator_attribution: { has_creator_studio: true } }), '/creators/@alice');
+    assert.equal(PAE.nav.creatorHref({ username: 'alice', profile_status: 'removed_404', creator_attribution: { has_creator_studio: true } }), 'https://www.pinterest.com/alice/');
+    assert.equal(PAE.nav.creatorHref({ username: 'alice', has_creator_studio: true, deleted_at: '2025-12-01T00:00:00Z' }), 'https://www.pinterest.com/alice/');
+    assert.deepEqual([{ is_watchlisted: true }, { is_linked: true }, { competitor_id: 7 }, { is_tracked: true }].map((f) => PAE.nav.creatorHref({ username: 'bob', ...f })), Array(4).fill('https://www.pinterest.com/bob/'));
+    assert.equal(PAE.nav.creatorHref({ username: 'bob', creator_attribution: { has_creator_studio: true, profile_status: 'active' } }, { preserveContext: false }), '/creators/@bob');
+    assert.equal(PAE.nav.creatorHref('bob', { tracked: true, preserveContext: false }), '/creators/@bob');
     assert.equal(PAE.nav.creatorLinkMeta({ username: 'alice', creator_attribution: { has_creator_studio: false }, competitor_id: 9 }).isExternal, true);
     assert.deepEqual([PAE.nav.creatorLinkMeta({ username: 'personal', account_type: 'Personal', competitor_id: 55 }), PAE.nav.creatorLinkMeta({ username: 'personal', account_classification: 'personal', is_tracked: true })].map((m) => [m.href, m.isExternal]), [['https://www.pinterest.com/personal/', true], ['https://www.pinterest.com/personal/', true]]);
   });

@@ -148,7 +148,7 @@
     'formatSignedDelta', 'formatSignedPct', 'formatTrendDeltaPct', 'formatSignedGrowth',
     'fmtSigned', 'formatDelta', 'formatVelocity', 'formatVelocitySafe', 'formatRelatedVelocity',
     'formatUniversalAge', 'formatAge', 'formatDomainAge', 'formatAgeDays', 'formatAgeRange',
-    'formatRootAge', 'formatPinAgeLabel', 'formatDate', 'formatShortDate',
+    'formatRootAge', 'formatPinAgeLabel', 'formatDate', 'formatShortDate', 'formatUtcDateTime',
     'formatLocaleDate', 'formatSnapshotDate', 'formatShortTimestamp', 'formatCookieCheckedAt', 'formatPromotedDate'
   ];
   var EMPTY_FNS = [

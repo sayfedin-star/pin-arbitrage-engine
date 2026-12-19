@@ -63,7 +63,7 @@ export async function creatorsCrudRoutesPlugin(app) {
     const search = searchParams.get('search') || '';
     const rawSort = String(searchParams.get('sort') || 'gain_24h_desc').trim().toLowerCase();
     const ALLOWED_SORTS = new Set([
-      'gain_24h_desc', 'audience_desc', 'impressions_24h_desc', 'impressions_desc', 'pins_desc', 'boards_desc'
+      'gain_24h_desc', 'audience_desc', 'impressions_24h_desc', 'impressions_desc', 'pins_desc', 'boards_desc', 'last_pin_desc'
     ]);
     const sort = ALLOWED_SORTS.has(rawSort) ? rawSort : 'gain_24h_desc';
     const limit = clampLimit(searchParams.get('limit'), 5000, 5000);
