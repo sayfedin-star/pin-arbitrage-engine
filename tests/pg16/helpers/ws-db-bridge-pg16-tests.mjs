@@ -34,11 +34,19 @@ function rewriteDsnToLoopbackPort(rawDsn, port) {
 
 export async function runWsDbBridgePg16Tests(sql, databaseUrl) {
   let clockMs = 1_760_000_000_000;
+  // Prevent app.close() from terminating the shared PG16 integration pool used by subsequent suites.
+  const nonClosingSql = new Proxy(sql, {
+    get(target, prop, receiver) {
+      if (prop === 'end') return async () => {};
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    }
+  });
   const app = createFastifyApp({
     NODE_ENV: 'test',
     ENVIRONMENT: 'test',
     DATABASE_URL: databaseUrl,
-    SQL_CLIENT: sql,
+    SQL_CLIENT: nonClosingSql,
     API_SECRET_KEY: BRIDGE_PG16_API_KEY,
     SHIELD_PIN: BRIDGE_PG16_PIN,
     ACTIVITY_NOW_FN: () => clockMs

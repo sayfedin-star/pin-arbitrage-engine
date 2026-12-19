@@ -45,6 +45,10 @@ import { runV6SevenTrackPg16Tests } from './helpers/v6-seven-track-pg16-tests.mj
 import { runPg16Migration007Checks } from './helpers/v6-migration007-checks.mjs';
 import { runWave1HardeningPg16Tests } from './helpers/wave1-hardening-pg16-tests.mjs';
 import { runWsDbBridgePg16Tests } from './helpers/ws-db-bridge-pg16-tests.mjs';
+import { runWave2TrackAPg16Tests } from './helpers/wave2-track-a-pg16-tests.mjs';
+import { runWave2TrackBPg16Tests } from './helpers/wave2-track-b-pg16-tests.mjs';
+import { runWave2TrackCPg16Tests } from './helpers/wave2-track-c-pg16-tests.mjs';
+import { runWave2TrackDPg16Tests } from './helpers/wave2-track-d-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -170,5 +174,21 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves zero-dependency RFC 6455 WebSocket DB Bridge end-to-end on real PG16: 8-byte SSL handshake, 16 concurrent pooled queries, health double-lock & 2 MiB payload streaming', async () => {
     await runWsDbBridgePg16Tests(sql, DATABASE_URL);
+  });
+
+  it('proves Wave 2 Track A on real PG16: 0 cross-day zero-save PDM corruption, read/write hydration-sql parity, and F-18 10M/10M+1 creator NULL delta + uncapped >10M+1 retention', async () => {
+    await runWave2TrackAPg16Tests(sql);
+  });
+
+  it('proves Wave 2 Track B on real PG16: 0 Dual-SERP rank collisions, DEFERRED 23505 enforcement, F-12 monotonic auth/guest + 1h HOT no-op, ksdh HOT no-op, and cross-keyword flush isolation', async () => {
+    await runWave2TrackBPg16Tests(sql);
+  });
+
+  it('proves Wave 2 Track C on real PG16: R2-5/R2-S1-P1-04 retention pruner (all 6 tables + WS1/WS2 Day-1 PDM anchor), P0-7 is_paused exclusion, and Option B+ campaign_dismissed_pins isolation', async () => {
+    await runWave2TrackCPg16Tests(sql);
+  });
+
+  it('proves Wave 2 Track D on real PG16: Unified Creator Directory Status (0 cross-WS/404/personal leaks + bare-handle expiry) and Single Campaign Dismissal SSOT (campaign_dismissed_pins only, 0 dismissed_folder_ids)', async () => {
+    await runWave2TrackDPg16Tests(sql);
   });
 });

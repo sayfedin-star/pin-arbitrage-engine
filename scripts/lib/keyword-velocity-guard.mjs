@@ -9,6 +9,7 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../src/domain/pin-intelligence-titles.mjs';
+import { evaluateLivePinMetricAcceptance } from '../../src/lib/math-hydration.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { clampInt, toTimestampMs } from './fleet-matrix.mjs';
 import { isPinConfirmedDeleted } from './keyword-velocity-records.mjs';
@@ -151,27 +152,18 @@ export function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = 
   if (isPinConfirmedDeleted(pin)) return false;
   const pid = String(pin?.pin_id || '').trim();
   if (!/^\d{10,30}$/.test(pid)) return false;
-  if (!pidgetsPin || typeof pidgetsPin !== 'object') return false;
-  if (pidgetsPin.is_missing === true || pidgetsPin.is_transient_error === true) return false;
-  const rawSaves = pidgetsPin.save_count ?? pidgetsPin.saves;
-  if (pidgetsPin.has_explicit_saves !== true || rawSaves === null || rawSaves === undefined) {
+  const prevSaves = pin?.save_count ?? null;
+  const prevRepins = pin?.repin_count ?? null;
+  const acceptance = evaluateLivePinMetricAcceptance(pidgetsPin, {
+    prevSaves,
+    prevRepins,
+    requireExplicitSavesForPositive: true
+  });
+  if (!acceptance.acceptedSaves || acceptance.repinsCollapsed) return false;
+  const rawRepins = pidgetsPin.repin_count ?? pidgetsPin.repins;
+  if (rawRepins !== null && rawRepins !== undefined && acceptance.liveRepins === null) {
     return false;
   }
-  const pidgetsSaves = Number(rawSaves);
-  if (!Number.isFinite(pidgetsSaves) || pidgetsSaves < 0) return false;
-
-  const prevSaves = pin?.save_count != null ? Number(pin.save_count) : null;
-  if (pidgetsSaves === 0 && (prevSaves ?? 0) > 0) return false;
-  if (prevSaves != null && prevSaves > 0 && pidgetsSaves < prevSaves * 0.8) return false;
-
-  const rawRepins = pidgetsPin.repin_count ?? pidgetsPin.repins;
-  const prevRepins = pin?.repin_count != null ? Number(pin.repin_count) : null;
-  if (rawRepins !== null && rawRepins !== undefined) {
-    const pidgetsRepins = Number(rawRepins);
-    if (!Number.isFinite(pidgetsRepins) || pidgetsRepins < 0) return false;
-    if (prevRepins != null && prevRepins > 0 && pidgetsRepins < prevRepins * 0.8) return false;
-  }
-
   return hasCompleteStructuralDna(pin, currentUtcTimestamp, options);
 }
 
