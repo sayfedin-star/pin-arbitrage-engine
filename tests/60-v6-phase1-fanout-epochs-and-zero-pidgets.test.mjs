@@ -36,7 +36,8 @@ import {
 } from '../src/lib/cache-registry.mjs';
 import { getCachedOrFetch, invalidateEdgeCache, invalidateWorkspaceEdgeCache } from '../src/http/security-and-response.mjs';
 import { validateWorkflowChoiceInputs, dispatchGitHubWorkflow } from '../src/http/github-workflow.mjs';
-import { TEST_API_KEY, TEST_SHIELD_PIN, createMockSql, makeTestApp, loginTestSession, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, TEST_SHIELD_PIN, createMockSql, loginTestSession, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const SIG_AUTH = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const SIG_DB = '1029384756aabbccddeeff0011223344';
@@ -135,7 +136,7 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
       return [];
     });
 
-    const app = makeTestApp({ sql: multiWsSql, env: { GITHUB_TOKEN: 'ghp_fanout_test_token', GITHUB_REPOSITORY: 'owner/repo' } });
+    const app = await createPooledTestApp({ sql: multiWsSql, env: { GITHUB_TOKEN: 'ghp_fanout_test_token', GITHUB_REPOSITORY: 'owner/repo' } });
     try {
       assert.equal((await app.inject({ method: 'POST', url: POST_CRAWL_FANOUT_PATH, payload: { workspace_id: 1 } })).statusCode, 401);
 
@@ -408,7 +409,7 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
       return [];
     });
 
-    const app = makeTestApp({ sql: healthSql, env: { ACTIVITY_NOW_FN: () => clockMs } });
+    const app = await createPooledTestApp({ sql: healthSql, env: { ACTIVITY_NOW_FN: () => clockMs } });
     try {
       clockMs += 90_000;
       const h1 = (await app.inject({ method: 'GET', url: '/api/health', headers: { 'x-api-key': TEST_API_KEY } })).json();

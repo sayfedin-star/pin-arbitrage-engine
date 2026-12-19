@@ -10,10 +10,10 @@ import assert from 'node:assert/strict';
 
 import {
   TEST_API_KEY,
-  makeTestApp,
   createMockSql,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export const WORKSPACES_FIXTURE = [
   { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -51,7 +51,7 @@ export async function runPhase4A11BodyGuardTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     await withMockedGlobalFetch(async () => {
       dispatches++;
@@ -168,7 +168,7 @@ export async function runPhase4A11CreatorFolderAliasTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     await withMockedGlobalFetch(async () => {
       dispatches++;
@@ -263,7 +263,7 @@ export async function runPhase4A11NewbornAliasAndRulesTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     await withMockedGlobalFetch(async () => {
       dispatches++;

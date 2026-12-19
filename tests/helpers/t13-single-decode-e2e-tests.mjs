@@ -11,9 +11,9 @@ import assert from 'node:assert/strict';
 
 import {
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import {
   WS_HEADERS,
   WORKSPACES_FIXTURE,
@@ -223,7 +223,7 @@ export async function runPhase4A9SingleDecodeE2eTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     // (a) GET /api/pins/:pin_id — 1x decode + zero 500 on hostile metadata.description/alt_text + zero raw metadata leak
     const pinRes = await app.inject({ method: 'GET', url: '/api/pins/900000000901', headers: WS_HEADERS(1) });

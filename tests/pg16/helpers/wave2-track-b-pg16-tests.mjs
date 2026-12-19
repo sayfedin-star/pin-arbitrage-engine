@@ -17,11 +17,7 @@ import assert from 'node:assert/strict';
 
 import { persistSerpTransaction } from '../../../src/modules/keywords/serp-crawler-post.mjs';
 import { persistSerpPromotedPinsTx } from '../../../src/modules/keywords/serp-promoted-store.mjs';
-import {
-  upsertSerpPositionsBatch,
-  promoteUnresolvedGuestPinsBatch,
-  upsertSerpDailyHistoryBatch
-} from '../../../src/modules/pins/batch-writer-joins.mjs';
+import { upsertSerpPositionsBatch, promoteUnresolvedGuestPinsBatch, upsertSerpDailyHistoryBatch } from '../../../src/modules/pins/batch-writer-joins.mjs';
 import { buildUnifiedSyncList } from '../../../scripts/lib/keyword-velocity-guard.mjs';
 import { flushToUnifiedPostgres } from '../../../scripts/lib/keyword-velocity-flush.mjs';
 
@@ -33,22 +29,12 @@ const SIG_4 = '4444dddd5555eeee6666ffff77770000';
 const LEASE_TOK = '00000000-0000-4000-8000-00000000b001';
 
 async function withRolledBackTx(sql, fn) {
-  try {
-    await sql.begin(async (tx) => {
-      await fn(tx);
-      throw ROLLBACK_SENTINEL;
-    });
-  } catch (err) {
-    if (err !== ROLLBACK_SENTINEL) throw err;
-  }
+  try { await sql.begin(async (tx) => { await fn(tx); throw ROLLBACK_SENTINEL; }); }
+  catch (err) { if (err !== ROLLBACK_SENTINEL) throw err; }
 }
 
 async function createWs(sqlOrTx, slug) {
-  const [ws] = await sqlOrTx`
-    INSERT INTO public.workspaces (name, slug, icon, is_default)
-    VALUES (${`PG16 W2B ${slug}`}, ${slug}, 'layers', FALSE)
-    RETURNING id;
-  `;
+  const [ws] = await sqlOrTx`INSERT INTO public.workspaces (name, slug, icon, is_default) VALUES (${`PG16 W2B ${slug}`}, ${slug}, 'layers', FALSE) RETURNING id;`;
   await sqlOrTx`INSERT INTO public.workspace_settings (workspace_id) VALUES (${ws.id});`;
   return ws;
 }
@@ -59,11 +45,7 @@ async function assertCommit23505(sql, label, expectedConstraint, mutFn) {
       await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
       await mutFn(tx);
     }),
-    (err) => {
-      if (String(err?.code || '') !== '23505') return false;
-      const seen = String(err?.constraint_name || err?.constraint || '');
-      return !seen || seen === expectedConstraint;
-    },
+    (err) => String(err?.code || '') === '23505' && (!(err?.constraint_name || err?.constraint) || String(err?.constraint_name || err?.constraint) === expectedConstraint),
     `${label}: expected SQLSTATE 23505 (${expectedConstraint})`
   );
 }

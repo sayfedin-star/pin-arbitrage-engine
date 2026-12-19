@@ -17,9 +17,9 @@ import Fastify from 'fastify';
 
 import {
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import {
   STAGE1_WS_HEADERS,
   STAGE1_WORKSPACES,
@@ -47,7 +47,7 @@ describe('25. Stage 1 — P0-1.2a PG16 Schema Coercion (All 8 Routes) & P2-1.2a 
     await invalidateEdgeCache();
     await invalidateGlobalPulseCache();
     const sql = createPg16AllSchemaRoutesSql();
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const detailRes = await app.inject({ method: 'GET', url: '/api/creators/detail?id=7', headers: STAGE1_WS_HEADERS(1) });
       assert.equal(detailRes.statusCode, 200, `GET /api/creators/detail failed: ${detailRes.body}`);
@@ -131,7 +131,7 @@ describe('25. Stage 1 — P1-1.2a/b Circuit-Breaker Host Isolation (api / pidget
   it('P1-1.2a: isolates api.pinterest.com routes strictly on the "api" breaker (zero cross-contamination from pidgets/www)', async () => {
     resetPinterestCircuitBreakerForTest();
     const sql = createMockSql((q) => (/FROM workspaces w/i.test(q) ? STAGE1_WORKSPACES : []));
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     let outbound = 0;
     try {
       await withMockedGlobalFetch(async (url) => {
@@ -196,7 +196,7 @@ describe('25. Stage 1 — P1-1.2a/b Circuit-Breaker Host Isolation (api / pidget
       }
       return [];
     });
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       await withMockedGlobalFetch(async (url) => {
         if (String(url || '').includes('widgets.pinterest.com')) {

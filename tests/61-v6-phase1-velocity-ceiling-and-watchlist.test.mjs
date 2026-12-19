@@ -38,7 +38,8 @@ import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getDashboardHtml } from '../src/ui/dashboard/index.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 function makePinDossierSql({ passiveFallbackOnly = false } = {}) {
   return createMockSql((q) => {
@@ -92,7 +93,7 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     // /pin/:id HTTP route & fetchUniversalPinDossier execute <= 6 collapsed dossier DB queries
     pinDossierCache.clear();
     const stdSql = makePinDossierSql({ passiveFallbackOnly: false });
-    const app1 = makeTestApp({ sql: stdSql });
+    const app1 = await createPooledTestApp({ sql: stdSql });
     try {
       const res = await app1.inject({ method: 'GET', url: '/api/pins/100000000000777', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
       assert.equal(res.statusCode, 200);
@@ -236,7 +237,7 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
       if (/INSERT INTO competitor_profiles/i.test(q)) return [{ id: 63, username: 'chef_api', display_name: 'Chef API' }];
       return [];
     });
-    const postApp = makeTestApp({ sql: postCreatorSql });
+    const postApp = await createPooledTestApp({ sql: postCreatorSql });
     try {
       const noScopeRes = await postApp.inject({
         method: 'POST', url: '/api/creators',
@@ -265,7 +266,7 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     );
     assert.equal(relTrackSql.calls.length, 0, 'Lock 3: Rejected related-pin track executes 0 SQL statements');
 
-    const relApp = makeTestApp({ sql: relTrackSql });
+    const relApp = await createPooledTestApp({ sql: relTrackSql });
     try {
       const badTrackRes = await relApp.inject({
         method: 'POST', url: '/api/pins/100000000000001/related-pins/track',
@@ -335,7 +336,7 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     });
 
     const preserveSql = makeDeleteSql();
-    const appPreserve = makeTestApp({ sql: preserveSql });
+    const appPreserve = await createPooledTestApp({ sql: preserveSql });
     try {
       const res = await appPreserve.inject({
         method: 'DELETE', url: '/api/creators?id=77',
@@ -350,7 +351,7 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     }
 
     const optInSql = makeDeleteSql();
-    const appOptIn = makeTestApp({ sql: optInSql });
+    const appOptIn = await createPooledTestApp({ sql: optInSql });
     try {
       const res = await appOptIn.inject({
         method: 'DELETE', url: '/api/creators?id=77',

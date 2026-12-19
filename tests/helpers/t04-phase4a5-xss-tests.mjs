@@ -28,9 +28,9 @@ import {
   loadFixtureText,
   createMockSql,
   createMockFetchRouter,
-  withMockedGlobalFetch,
-  makeTestApp
+  withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 function resetAllPinBreakers() {
   globalPinterestCircuitBreaker.reset();
@@ -55,7 +55,7 @@ export async function runPinSyncPrimaryResourceTests() {
     resetAllPinBreakers();
 
     // Case 1: PinResource/get returns explicit metrics -> 1 request only, SSR HTML skipped completely
-    const appPrimary = makeTestApp({ sql: makeSyncSql('123456789012345678') });
+    const appPrimary = await createPooledTestApp({ sql: makeSyncSql('123456789012345678') });
     try {
       const mockPrimaryFetch = createMockFetchRouter([{
         match: /PinResource\/get/i,
@@ -93,7 +93,7 @@ export async function runPinSyncPrimaryResourceTests() {
     }
 
     // Case 2: PinResource/get lacks explicit metrics -> PinResource runs FIRST, SSR HTML runs strictly as fallback
-    const appFallback = makeTestApp({ sql: makeSyncSql('223456789012345678') });
+    const appFallback = await createPooledTestApp({ sql: makeSyncSql('223456789012345678') });
     try {
       const mockFallbackFetch = createMockFetchRouter([
         {
@@ -144,7 +144,7 @@ export async function runPinSyncPrimaryResourceTests() {
     assert.equal(xssRows.find((r) => r.pin_id === '555666777888991').destination_url, 'https://example.com/recipe?a=1&b=2');
     assert.equal(xssRows.find((r) => r.pin_id === '555666777888992').destination_url, null, 'Encoded javascript: URI must be rejected as null by ingest-normalizer');
 
-    const urlSavesApp = makeTestApp({ sql: createMockSql(() => []) });
+    const urlSavesApp = await createPooledTestApp({ sql: createMockSql(() => []) });
     try {
       const badGet = await urlSavesApp.inject({
         method: 'GET',
@@ -245,7 +245,7 @@ export async function runPhase4A5PinXssSanitizationTests() {
     return [];
   });
 
-  const xssApp = makeTestApp({ sql: xssDossierSql });
+  const xssApp = await createPooledTestApp({ sql: xssDossierSql });
   try {
     const res = await xssApp.inject({ method: 'GET', url: '/api/pins/777888999000111', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
     assert.equal(res.statusCode, 200);
@@ -281,7 +281,7 @@ export async function runPhase4A5PinXssSanitizationTests() {
     }
     return [];
   });
-  const safeApp = makeTestApp({ sql: safeDossierSql });
+  const safeApp = await createPooledTestApp({ sql: safeDossierSql });
   try {
     const res = await safeApp.inject({ method: 'GET', url: '/api/pins/777888999000222', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
     assert.equal(res.statusCode, 200);

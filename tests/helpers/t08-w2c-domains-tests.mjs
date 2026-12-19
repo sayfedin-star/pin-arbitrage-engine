@@ -33,9 +33,9 @@ import {
 } from '../../src/lib/cache-registry.mjs';
 import {
   TEST_API_KEY,
-  createMockSql,
-  makeTestApp
+  createMockSql
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { instantiateStudioWithShell } from './ui-shell-alpine-audit.mjs';
 
 const WORKSPACES = [
@@ -213,7 +213,7 @@ export async function runWave2CDomainsBehavioralTests() {
     }
     return [];
   });
-  const app = makeTestApp({ sql: routeSql });
+  const app = await createPooledTestApp({ sql: routeSql });
   try {
     const ws2Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' };
     const r1 = await app.inject({ method: 'GET', url: '/api/domains', headers: ws2Headers });

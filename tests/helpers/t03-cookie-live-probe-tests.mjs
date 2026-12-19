@@ -9,9 +9,9 @@ import {
   TEST_PREV_ENCRYPTION_KEY_HEX,
   TEST_API_KEY,
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runWorkspaceCookieLiveProbeTests() {
   const rawSecretToken = 'topSecretLiveProbeToken_987654321';
@@ -80,7 +80,7 @@ export async function runWorkspaceCookieLiveProbeTests() {
     async () => {
       // 1. missing state
       let probeCalls = 0;
-      const missingApp = makeTestApp({
+      const missingApp = await createPooledTestApp({
         sql,
         env: {
           PINTEREST_COOKIE_PROBE_FN: async () => {
@@ -140,7 +140,7 @@ export async function runWorkspaceCookieLiveProbeTests() {
       }
 
       // 3. valid -> expired
-      const expiredApp = makeTestApp({
+      const expiredApp = await createPooledTestApp({
         sql,
         env: {
           PINTEREST_COOKIE_PROBE_FN: async () => ({
@@ -181,7 +181,7 @@ export async function runWorkspaceCookieLiveProbeTests() {
 
       // 4. decrypt_failed (wrong COOKIE_ENCRYPTION_KEY)
       let decryptProbeCalled = false;
-      const badKeyApp = makeTestApp({
+      const badKeyApp = await createPooledTestApp({
         sql,
         env: {
           COOKIE_ENCRYPTION_KEY: TEST_PREV_ENCRYPTION_KEY_HEX,

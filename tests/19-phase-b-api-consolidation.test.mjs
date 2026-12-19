@@ -14,23 +14,14 @@ import { buildOkResponseSchema } from '../src/routes/schemas/shared-primitives.m
 import { normalizeCreatorCrawlMode, parseTargetBoardsInput } from '../src/routes/creators-dispatch-helpers.mjs';
 import { parseTargetBoardsTokens, matchesTargetBoard } from '../src/domain/board-matcher.mjs';
 import { runSingleAccountSwarm } from '../scripts/lib/creator-velocity-swarm.mjs';
-import {
-  TEST_API_KEY,
-  createMockSql,
-  makeTestApp,
-  withMockedGlobalFetch
-} from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const WORKSPACES_FIXTURE = [
   { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
   { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
 ];
-
-const WS_HEADERS = (wid = 1) => ({
-  'x-api-key': TEST_API_KEY,
-  'x-workspace-id': String(wid),
-  'content-type': 'application/json'
-});
+const WS_HEADERS = (wid = 1) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
 
 describe('19. Phase B — Uniform Response/Error Envelope & DB-Gate Hardening', () => {
   it('apiOk and apiError enforce uniform { success, error, message } envelopes with zero stray ok and secret redaction', () => {
@@ -47,34 +38,23 @@ describe('19. Phase B — Uniform Response/Error Envelope & DB-Gate Hardening', 
 
     const okRec = makeReply();
     apiOk({ ok: true, items: [1, 2], count: 2 }, 200, 0, { 'X-Custom': 'yes' }, okRec.reply);
-    assert.equal(okRec.state.status, 200);
-    assert.equal(okRec.state.headers['x-custom'], 'yes');
-    assert.equal(okRec.state.payload.success, true);
-    assert.equal(okRec.state.payload.ok, undefined);
-    assert.deepEqual(okRec.state.payload.items, [1, 2]);
+    assert.deepEqual([okRec.state.status, okRec.state.headers['x-custom'], okRec.state.payload.success, okRec.state.payload.ok, okRec.state.payload.items], [200, 'yes', true, undefined, [1, 2]]);
 
     const errRec = makeReply();
     apiError('BAD_REQUEST', 'Secret ghp_abcdefghijklmnopqrstuvwxyz0123456789 leaked', 400, { ok: false, field: 'token' }, null, errRec.reply);
-    assert.equal(errRec.state.status, 400);
-    assert.equal(errRec.state.payload.success, false);
-    assert.equal(errRec.state.payload.ok, undefined);
-    assert.equal(errRec.state.payload.error, 'BAD_REQUEST');
-    assert.equal(errRec.state.payload.field, 'token');
+    assert.deepEqual([errRec.state.status, errRec.state.payload.success, errRec.state.payload.ok, errRec.state.payload.error, errRec.state.payload.field], [400, false, undefined, 'BAD_REQUEST', 'token']);
     assert.equal(errRec.state.payload.message.includes('ghp_'), false, 'apiError must redact secrets');
 
     // Legacy prose in `error` is normalized to <UPPER_SNAKE_CODE> and preserved in `message`
     const proseRec = makeReply();
     jsonResponse({ error: 'Valid folder ID is required' }, 400, 0, null, proseRec.reply);
-    assert.equal(proseRec.state.payload.error, 'BAD_REQUEST');
-    assert.equal(proseRec.state.payload.message, 'Valid folder ID is required');
+    assert.deepEqual([proseRec.state.payload.error, proseRec.state.payload.message], ['BAD_REQUEST', 'Valid folder ID is required']);
     const dbRec = makeReply();
     jsonResponse({ error: 'Database unavailable' }, 503, 0, null, dbRec.reply);
-    assert.equal(dbRec.state.payload.error, 'DB_UNAVAILABLE');
-    assert.equal(dbRec.state.payload.message, 'Database unavailable');
+    assert.deepEqual([dbRec.state.payload.error, dbRec.state.payload.message], ['DB_UNAVAILABLE', 'Database unavailable']);
     const apiProseRec = makeReply();
     apiError('Upstream HTTP 502 from Pinterest', '', 502, null, null, apiProseRec.reply);
-    assert.equal(apiProseRec.state.payload.error, 'BAD_GATEWAY');
-    assert.equal(apiProseRec.state.payload.message, 'Upstream HTTP 502 from Pinterest');
+    assert.deepEqual([apiProseRec.state.payload.error, apiProseRec.state.payload.message], ['BAD_GATEWAY', 'Upstream HTTP 502 from Pinterest']);
 
     // buildOkResponseSchema covers all 8 standard error status codes
     const builtResponses = buildOkResponseSchema({ type: 'object', properties: { success: { type: 'boolean' } } }).schema.response;
@@ -85,18 +65,12 @@ describe('19. Phase B — Uniform Response/Error Envelope & DB-Gate Hardening', 
   });
 
   it('enforces 503 DB_UNAVAILABLE on DB-gated routes (/api/boards/:id/sections, /api/creators/:u/latest-pins, POST /api/workspaces) while keeping GET /api/workspaces and /api/health uniform', async () => {
-    const appNoDb = makeTestApp({ sql: null });
+    const appNoDb = await createPooledTestApp({ sql: null });
     try {
       const health = await appNoDb.inject({ method: 'GET', url: '/api/health' });
-      assert.equal(health.statusCode, 200);
-      assert.equal(health.json().success, true);
-      assert.equal(health.json().ok, undefined);
-
+      assert.deepEqual([health.statusCode, health.json().success, health.json().ok], [200, true, undefined]);
       const wsList = await appNoDb.inject({ method: 'GET', url: '/api/workspaces', headers: WS_HEADERS(1) });
-      assert.equal(wsList.statusCode, 200);
-      assert.equal(wsList.json().success, true);
-      assert.equal(wsList.json().ok, undefined);
-
+      assert.deepEqual([wsList.statusCode, wsList.json().success, wsList.json().ok], [200, true, undefined]);
       for (const req of [
         { method: 'POST', url: '/api/workspaces', payload: JSON.stringify({ name: 'New WS' }) },
         { method: 'GET', url: '/api/boards/123456789012/sections' },
@@ -105,16 +79,13 @@ describe('19. Phase B — Uniform Response/Error Envelope & DB-Gate Hardening', 
         const res = await appNoDb.inject({ ...req, headers: WS_HEADERS(1) });
         assert.equal(res.statusCode, 503, `${req.method} ${req.url} must return 503 without DB`);
         const body = res.json();
-        assert.equal(body.success, false);
-        assert.equal(body.ok, undefined);
-        assert.equal(body.error, 'DB_UNAVAILABLE');
-        assert.equal(typeof body.message, 'string');
+        assert.deepEqual([body.success, body.ok, body.error, typeof body.message], [false, undefined, 'DB_UNAVAILABLE', 'string']);
       }
     } finally {
       await appNoDb.close();
     }
 
-    const appDownDb = makeTestApp({
+    const appDownDb = await createPooledTestApp({
       sql: createMockSql(() => Promise.reject(new Error('db_down'))),
       env: { DATABASE_URL: 'postgres://127.0.0.1:5432/test_offline' }
     });
@@ -146,7 +117,7 @@ describe('19. Phase B — Uniform Response/Error Envelope & DB-Gate Hardening', 
       if (/FROM universal_master_pins/i.test(q)) return [];
       return [];
     });
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       await withMockedGlobalFetch(async (url) => {
         const u = String(url);
@@ -230,7 +201,7 @@ describe('19. Phase B — Unified POST /api/creators/dispatch-crawl & Swarm Targ
       if (/FROM competitor_profiles/i.test(q)) return [{ id: 201, username: 'chef_two', has_full_sweep: ws2FullSweep }];
       return [];
     });
-    const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_phase_b_token', GITHUB_REPOSITORY: 'owner/repo' } });
+    const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_phase_b_token', GITHUB_REPOSITORY: 'owner/repo' } });
     try {
       await withMockedGlobalFetch(async (_url, init) => {
         dispatched.push(JSON.parse(init.body));
@@ -323,7 +294,7 @@ describe('19. Phase B — Unified POST /api/creators/dispatch-crawl & Swarm Targ
       if (/jsonb_to_recordset/i.test(q)) return [{ pin_id: '900000000111', inserted: true }];
       return [];
     });
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       await withMockedGlobalFetch(async (url) => {
         const u = String(url);
@@ -363,7 +334,7 @@ describe('19. Phase B + E1 — All 44 Retired Routes Closed (41 Phase-B + 3 Phas
       if (/FROM universal_master_pins/i.test(q)) return [{ pin_id: '900000000001', title: 'Test Pin', save_count: 10, metadata: {} }];
       return [];
     });
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const retiredCases = [
         ['POST', '/api/internal/ingest', [404]],

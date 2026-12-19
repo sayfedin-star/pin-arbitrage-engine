@@ -32,9 +32,9 @@ import {
   TEST_ENCRYPTION_KEY_HEX,
   TEST_PREV_ENCRYPTION_KEY_HEX,
   TEST_API_KEY,
-  createMockSql,
-  makeTestApp
+  createMockSql
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runCookieVaultEncryptFailClosedTests() {
   assert.equal(WORKSPACE_COOKIE_NAME, 'pae_workspace_id');
@@ -100,7 +100,7 @@ export async function runCookieVaultRejectPlaintextTests() {
   assert.equal(status.workspace_id, 1);
   assert.equal(status.has_cookie, true);
 
-  const app = makeTestApp({ sql: plaintextSql, env });
+  const app = await createPooledTestApp({ sql: plaintextSql, env });
   try {
     const res = await app.inject({
       method: 'GET',
@@ -241,7 +241,7 @@ export async function runWorkspacePgErrorAndMissingKeyTests() {
   assert.equal(afterSave.cookie_health, 'untested');
 
   // 3. decrypt_failed on wrong key via HTTP route
-  const wrongKeyApp = makeTestApp({
+  const wrongKeyApp = await createPooledTestApp({
     sql: stateSql,
     env: { COOKIE_ENCRYPTION_KEY: TEST_PREV_ENCRYPTION_KEY_HEX }
   });
@@ -291,7 +291,7 @@ export async function runWorkspacePgErrorAndMissingKeyTests() {
     }
     return [];
   });
-  const envFallbackApp = makeTestApp({
+  const envFallbackApp = await createPooledTestApp({
     sql: emptyVaultSql,
     env: {
       COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,

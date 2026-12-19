@@ -12,7 +12,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../src/modules/workspaces/pin-admission-sql.mjs';
 import { addCampaignPinGraphSeeds } from '../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { planSeedDedupAndReuse } from '../src/modules/related-pins/rule-evaluator.mjs';
@@ -60,7 +61,7 @@ describe('33. Cutover P1-02 — Sole-Owner Destructive Lock Cascade Protection',
     assert.doesNotMatch(otherBlock, /FROM campaign_pin_graph_seeds cpgs WHERE cpgs\.seed_pin_id = \$\d+ AND cpgs\.workspace_id <> \$\d+ AND cpgs\.status = 'crawled'/i);
     assert.match(otherBlock, /JOIN campaign_pin_graph_seeds cpgs ON cpgs\.seed_pin_id = cgn\.seed_pin_id[\s\S]*cpgs\.status = 'crawled'/i, 'candidate_graph_nodes branch in other_ws_links must remain crawled-gated');
 
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const delRes = await app.inject({ method: 'DELETE', url: '/api/pins/900000000701', headers: WS_HEADERS(1) });
       assert.equal(delRes.statusCode, 200, delRes.body);
@@ -140,7 +141,7 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic dispatch_now
     });
 
     // 1. No GITHUB_TOKEN: validates 400 upfront, 404 unowned, and 503 pre-flight with ZERO queued row writes
-    const noTokApp = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
+    const noTokApp = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
     let ghDials = 0;
     try {
       await withMockedGlobalFetch(async () => {
@@ -168,7 +169,7 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic dispatch_now
     }
 
     // 2. With GITHUB_TOKEN: GitHub 502 must NOT be swallowed into HTTP 200; GitHub 204 succeeds with dispatch payload
-    const tokApp = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_test_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+    const tokApp = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_test_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
     try {
       await withMockedGlobalFetch(async () => new Response('Bad Gateway', { status: 502 }), async () => {
         const r502 = await tokApp.inject({
@@ -319,7 +320,7 @@ describe('33. Cutover P1-05 & P2-04 — Related-Graph Trajectory Anchor & Visual
     assert.match(cteSql, /ws_vel\.daily_save_velocity/i);
     assert.doesNotMatch(cteSql, /ss\.min_created_at/i);
 
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const res = await app.inject({ method: 'GET', url: '/api/pins/900000000920/related-pins', headers: WS_HEADERS(2) });
       assert.equal(res.statusCode, 200, res.body);
@@ -346,7 +347,7 @@ describe('33. Cutover P1-05 & P2-04 — Related-Graph Trajectory Anchor & Visual
     assert.deepEqual(preview.matches, []);
     assert.equal(sql.calls.length, 0, 'SQL-free live-preview must never touch pin_visual_search_cache or candidate_graph_nodes');
 
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const res = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=900000000930', headers: WS_HEADERS(2) });
       assert.equal(res.statusCode, 404);
@@ -369,7 +370,7 @@ describe('33. Cutover P2-06 — Retired POST /api/newborn/snowball Endpoint Clos
       return [];
     });
 
-    const app = makeTestApp({
+    const app = await createPooledTestApp({
       sql,
       env: {
         NEWBORN_FETCH_IMPL: async () => {

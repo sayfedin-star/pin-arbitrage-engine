@@ -32,7 +32,8 @@ import { parsePinCandidate } from '../scripts/lib/cluster-intel-parser.mjs';
 import { enrichCandidatesWithPinMetrics } from '../scripts/lib/cluster-intel-enrichment.mjs';
 import { evaluateStandaloneSeedDedup, finalizeCrawledSeedStaging } from '../scripts/lib/cluster-intel-staging.mjs';
 import { resolveSerpCookieForKeyword } from '../scripts/lib/keyword-velocity-db.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { runPhase16VerifierEdgeCaseTests } from './helpers/t41-phase16-verifier-regressions.mjs';
 
 const TEST_ENC_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -86,7 +87,7 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
               : q.includes('INSERT INTO workspace_keywords') ? [{ id: 1 }]
                 : q.includes('FROM universal_master_pins') ? [{ pin_id: '100000000001', title: 'Seed', domain: 'shop.example.com', image_url: 'https://i.pinimg.com/736x/s.jpg' }] : [];
     });
-    const app = makeTestApp({ sql: routeSql, env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY } });
+    const app = await createPooledTestApp({ sql: routeSql, env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY } });
     const capturedRouteCalls = [];
     try {
       await withMockedGlobalFetch(async (url, opts) => {
@@ -384,7 +385,7 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
       if (q.includes('UPDATE workspace_settings')) return [{ workspace_id: 1, cookie_health: health, guest_only_discovery: guestOnlyFlag }];
       return [];
     });
-    const app = makeTestApp({ sql, env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY } });
+    const app = await createPooledTestApp({ sql, env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY } });
     try {
       const getRes = await app.inject({ method: 'GET', url: '/api/workspaces/cookie', headers: { 'x-api-key': TEST_API_KEY } });
       assert.deepEqual([getRes.json().zone_routing_mode, getRes.json().guest_only_discovery], ['pure_guest_discovery_override', true]);

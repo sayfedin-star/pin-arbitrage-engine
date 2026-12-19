@@ -13,33 +13,22 @@
 
 import assert from 'node:assert/strict';
 
-import {
-  normalizeRollupVelocity,
-  sanitizeAuthenticAdSwitch
-} from '../../src/modules/domains/domain-velocity-sentinel.mjs';
-import {
-  listDomainsIntelligenceFast,
-  refreshDomainIntelligenceRollup
-} from '../../src/modules/domains/rollup-leaderboard-service.mjs';
+import { normalizeRollupVelocity, sanitizeAuthenticAdSwitch } from '../../src/modules/domains/domain-velocity-sentinel.mjs';
+import { listDomainsIntelligenceFast, refreshDomainIntelligenceRollup } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { buildDomainAdWhereSql, buildDomainAggregationCtes } from '../../src/modules/domains/rollup-sql-builders.mjs';
 import { warmWorkspaceDomainOwnersCache } from '../../src/modules/domains/domain-official-owners-cache.mjs';
-import {
-  buildModularFilterAndSortSql,
-  formatDomainsLeaderboardResponse
-} from '../../src/modules/domains/rollup-filter-format.mjs';
+import { buildModularFilterAndSortSql, formatDomainsLeaderboardResponse } from '../../src/modules/domains/rollup-filter-format.mjs';
 import { execComposedSql } from '../../src/modules/domains/rollup-workspace-scope.mjs';
 import { getDomainDeepDossier } from '../../src/modules/domains/dossier-blueprint-service.mjs';
 import { fetchDomainRollupFastPath } from '../../src/modules/domains/dossier-facts-enrich.mjs';
 import { buildVisualDnaProfile } from '../../src/modules/domains/dossier-blueprint-matrices.mjs';
-import {
-  loadPinMasterAndDomainSummary,
-  buildDomainSummaryPayload
-} from '../../src/modules/pins/dossier-domain-summary.mjs';
+import { loadPinMasterAndDomainSummary, buildDomainSummaryPayload } from '../../src/modules/pins/dossier-domain-summary.mjs';
 import { listWatchlist } from '../../src/modules/workspaces/watchlist-queries.mjs';
 import { listFolderPinnedDomains } from '../../src/modules/keywords/folders-pruning.mjs';
 import { searchMultiEntityAutocomplete } from '../../src/modules/search/autocomplete-service.mjs';
 import { domainIntelligenceCache, invalidateWorkspaceCaches } from '../../src/lib/cache-registry.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 const WORKSPACES = [
   { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -119,7 +108,7 @@ export async function runPillar3B1KpisLinklessAndSwitchesTests() {
     }
     return [];
   });
-  const app = makeTestApp({ sql: linklessSql });
+  const app = await createPooledTestApp({ sql: linklessSql });
   try {
     const res = await app.inject({
       method: 'GET',
@@ -221,7 +210,7 @@ export async function runPillar3B2OwnershipColdWarmAndSixSurfacesTests() {
   });
 
   invalidateWorkspaceCaches(1);
-  const app = makeTestApp({ sql: coldWarmSql });
+  const app = await createPooledTestApp({ sql: coldWarmSql });
   try {
     const lbRes = await app.inject({
       method: 'GET',
@@ -304,7 +293,7 @@ export async function runPillar3B2OwnershipColdWarmAndSixSurfacesTests() {
     return [];
   });
   invalidateWorkspaceCaches(1);
-  const heavyApp = makeTestApp({ sql: heavySql });
+  const heavyApp = await createPooledTestApp({ sql: heavySql });
   try {
     const heavyRes = await heavyApp.inject({ method: 'GET', url: '/api/domains/dossier?domain=heavy-stress.com&refresh=true', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
     assert.equal(heavyRes.statusCode, 200);
@@ -460,7 +449,7 @@ export async function runPillar3B3SentinelFiltersAnd10kLimitTests() {
 
   invalidateWorkspaceCaches(1);
   fastDbHits = 0;
-  const app = makeTestApp({ sql: exportSql });
+  const app = await createPooledTestApp({ sql: exportSql });
   try {
     const rExport1 = await app.inject({ method: 'GET', url: '/api/domains?limit=10000&saves_filter=vel_20', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
     assert.equal(rExport1.statusCode, 200);

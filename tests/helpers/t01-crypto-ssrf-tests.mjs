@@ -37,9 +37,9 @@ import {
   TEST_ENCRYPTION_KEY_HEX,
   TEST_PREV_ENCRYPTION_KEY_HEX,
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export function runSecretCryptoRotationTests() {
   const aad1 = buildWorkspaceCookieAad(1);
@@ -239,7 +239,7 @@ export async function runWatchlistFolderFleetParityTests() {
     },
     async () => {
       // 1. Retired bulk-pulse-track returns 405 (matched by DELETE /:id/creators/:cid) with 0 outbound HTTP calls
-      const noTokApp = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
+      const noTokApp = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
       try {
         const r405 = await noTokApp.inject({
           method: 'POST', url: '/api/folders/12/creators/bulk-pulse-track',
@@ -251,7 +251,7 @@ export async function runWatchlistFolderFleetParityTests() {
       } finally { await noTokApp.close(); }
 
       // 2. GITHUB_PAT only -> watchlist full_sweep dispatches crawler-pipeline.yml with 0 Pinterest HTTP calls
-      const patApp = makeTestApp({
+      const patApp = await createPooledTestApp({
         sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: 'ghp_pat_only_987654', GITHUB_REPOSITORY: 'org/repo' }
       });
       try {

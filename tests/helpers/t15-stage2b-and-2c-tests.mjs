@@ -10,10 +10,10 @@ import assert from 'node:assert/strict';
 import * as acorn from 'acorn';
 
 import {
-  makeTestApp,
   createMockSql,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { sanitizeWireMetadata } from '../../src/domain/wire-sanitizer.mjs';
 import {
   resolveUrlCookieZone,
@@ -108,7 +108,7 @@ export async function runPhase4A11Stage2BParserScalarTests() {
     if (/FROM\s+(?:public\.)?competitor_profiles/i.test(q)) return [{ id: 201, username: 'ws2_chef', owned: true, has_full_sweep: true }];
     return [];
   });
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     const rRel = await app.inject({ method: 'POST', url: '/api/creators/related-pins/dispatch-workflow', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, pin_ids: badObj }) });
     assert.equal(rRel.statusCode, 404);
@@ -129,7 +129,7 @@ export async function runPhase4A11Stage2BRuleProfileAndAstTests() {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
     return [];
   });
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     for (const ep of ['/api/newborn/discover', '/api/newborn/cluster/hunt']) {
       const extra = ep === '/api/newborn/cluster/hunt' ? { keywords: ['pasta'] } : {};
@@ -223,7 +223,7 @@ export async function runPhase4A11Stage2CRouteHostileTests() {
     if (/FROM\s+(?:public\.)?competitor_profiles/i.test(q)) return [{ id: 201, username: 'ws2_chef' }];
     return [];
   });
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     await withMockedGlobalFetch(async () => {
       dispatches++;

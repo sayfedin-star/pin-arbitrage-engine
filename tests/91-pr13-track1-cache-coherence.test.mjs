@@ -47,9 +47,9 @@ import {
 import {
   TEST_API_KEY,
   createMockSql,
-  makeTestApp,
   loginTestSession
 } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import {
   runFolderWorkspaceCoherenceTests,
   runTrendsAndTaxonomyCoherenceTests,
@@ -77,7 +77,7 @@ describe('PR #13 Track 1 — Atomic Multi-Scope Cache Invalidation, Epoch Cohere
     activeRunAbortControllers.clear();
 
     const sql = createMockSql((q) => (/FROM workspaces/i.test(q) ? WORKSPACES_ROWS : []));
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       // 400 validation on invalid scopes array or invalid workspace_id
       for (const badPayload of [
@@ -199,7 +199,7 @@ describe('PR #13 Track 1 — Atomic Multi-Scope Cache Invalidation, Epoch Cohere
     activeRunAbortControllers.clear();
 
     const sql = createMockSql((q) => (/FROM workspaces/i.test(q) ? WORKSPACES_ROWS : []));
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const seedAll = () => {
         workspaceSettingsBootstrapCache.set('ws:1:settings', { ws: 1 });
@@ -301,7 +301,7 @@ describe('PR #13 Track 1 — Atomic Multi-Scope Cache Invalidation, Epoch Cohere
       }
       return [];
     });
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     let unprefixedDomainsFetches = 0;
     let ws1DomainsFetches = 0;
     let ws2DomainsFetches = 0;

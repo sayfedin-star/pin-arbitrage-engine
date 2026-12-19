@@ -14,9 +14,9 @@ import { addCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph
 import {
   TEST_API_KEY,
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runWorkspaceTxAndCacheInvalidationTests() {
   // 1. createWorkspace runs INSERT INTO workspaces + INSERT INTO workspace_settings inside sql.begin
@@ -193,7 +193,7 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
     }
     return [];
   });
-  const settingsApp = makeTestApp({ sql: settingsSql });
+  const settingsApp = await createPooledTestApp({ sql: settingsSql });
   try {
     const legacyPatch = await settingsApp.inject({
       method: 'PATCH',
@@ -258,7 +258,7 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
     },
     async () => {
       // Without GITHUB_TOKEN -> still upserts atomic competitor_profiles stub in tx, skips dispatch cleanly
-      const noTokenApp = makeTestApp({ sql: wlSql, env: { GITHUB_TOKEN: '' } });
+      const noTokenApp = await createPooledTestApp({ sql: wlSql, env: { GITHUB_TOKEN: '' } });
       try {
         const rNoTok = await noTokenApp.inject({
           method: 'POST',
@@ -275,7 +275,7 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
       }
 
       // With GITHUB_TOKEN -> upserts atomic stub + clears profile_pulse_only + dispatches crawler-pipeline.yml (0 Pinterest HTTP calls)
-      const withTokenApp = makeTestApp({
+      const withTokenApp = await createPooledTestApp({
         sql: wlSql,
         env: { GITHUB_TOKEN: 'ghp_test_token_123456', GITHUB_REPOSITORY: 'org/repo' }
       });

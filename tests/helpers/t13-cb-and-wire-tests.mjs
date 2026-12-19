@@ -11,9 +11,9 @@ import assert from 'node:assert/strict';
 import {
   TEST_API_KEY,
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { decodeHtmlEntities, normalizeCanonicalCreationMethod, normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import { decodeWireTextOnce, sanitizeWireMetadata } from '../../src/domain/wire-sanitizer.mjs';
 import { tripPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
@@ -61,7 +61,7 @@ export async function runPhase4A9CircuitBreakerTests() {
   });
 
   let outboundCalls = 0;
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
   try {
     await tripPinterestCircuitBreaker({}, 'phase_4a9_cb_open', 120, 'www');
     await tripPinterestCircuitBreaker({}, 'phase_4a9_cb_open', 120, 'pidgets');
@@ -262,7 +262,7 @@ export async function runPhase4A9OutboundJsonbSweepTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     // 1. GET /api/folders/:id/crossover sanitizes folder row
     const cx = await app.inject({ method: 'GET', url: '/api/folders/10/crossover?refresh=true', headers: WS_HEADERS(1) });

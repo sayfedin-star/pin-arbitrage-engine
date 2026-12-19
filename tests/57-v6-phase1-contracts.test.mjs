@@ -31,7 +31,8 @@ import {
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
 import { isTaxonomyCandidateDue } from '../src/modules/fanout/taxonomy-due-policy.mjs';
 import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
-import { TEST_API_KEY, TEST_SHIELD_PIN, createMockSql, makeTestApp, loginTestSession, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, TEST_SHIELD_PIN, createMockSql, loginTestSession, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
   it('1. enforces 9-tag MAX_VISUAL_ANNOTATION_TAGS default and invalid maxItems fallback', () => {
@@ -302,7 +303,7 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     const ws2Val = await guarded.getOrLoad('ws:2:kw:7', async () => { bumpWorkspaceScopeEpoch(1, ['keywords']); return { ws2: true }; });
     assert.deepEqual([ws2Val, guarded.get('ws:2:kw:7')], [{ ws2: true }, { ws2: true }]);
 
-    const app = makeTestApp({ sql: null });
+    const app = await createPooledTestApp({ sql: null });
     try {
       const beforeTax = getWorkspaceScopeEpoch(1, 'taxonomy');
       const res = await app.inject({
@@ -385,7 +386,7 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     assert.deepEqual([r2.dispatched.creators.coalesced, r2.dispatched.domains.coalesced, r2.dispatched.taxonomy.coalesced, dispatched.length], [true, true, true, 3]);
 
     let clockMs = 1_700_000_000_000;
-    const app = makeTestApp({ sql: null, env: { ACTIVITY_NOW_FN: () => clockMs } });
+    const app = await createPooledTestApp({ sql: null, env: { ACTIVITY_NOW_FN: () => clockMs } });
     try {
       const sess = await loginTestSession(app, { pin: TEST_SHIELD_PIN, remoteAddress: '198.51.100.57' });
       const sessRes = await app.inject({ method: 'POST', url: POST_CRAWL_FANOUT_PATH, headers: { host: 'app.hymum.com', origin: 'https://app.hymum.com', 'sec-fetch-site': 'same-origin', cookie: sess.cookie, 'x-pae-csrf': sess.csrfToken, 'content-type': 'application/json' }, payload: { workspace_id: 1 } });

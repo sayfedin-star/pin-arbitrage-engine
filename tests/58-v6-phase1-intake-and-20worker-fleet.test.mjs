@@ -29,7 +29,8 @@ import { runClusterIntelligenceMain } from '../scripts/lib/cluster-intel-runner.
 import { runCreatorFleetDispatch } from '../scripts/creator-fleet.mjs';
 import { computeDynamicShardPlan, encodeHarvestManifestBounded } from '../scripts/lib/taxonomy-manifest-planner.mjs';
 import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const AUTH_HDR = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
 const GH_ENV = { GITHUB_TOKEN: 'ghp_test_intake_token_123456', GITHUB_REPOSITORY: 'owner/pae-repo', GITHUB_REF: 'main' };
@@ -136,7 +137,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     assert.deepEqual([rpAuto.enabled, rpAuto.auto_trigger_enabled, rpAuto.match_mode], [true, true, 'all']);
 
     const sqlNoTok = createIntakeMockSql();
-    const appNoTok = makeTestApp({ sql: sqlNoTok, env: NO_GH_ENV });
+    const appNoTok = await createPooledTestApp({ sql: sqlNoTok, env: NO_GH_ENV });
     try {
       assert.equal((await appNoTok.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: [] } })).statusCode, 400);
       assert.equal((await appNoTok.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['oak bench'] } })).statusCode, 400);
@@ -147,7 +148,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     } finally { await appNoTok.close(); }
 
     const sql500 = createIntakeMockSql();
-    const app500 = makeTestApp({ sql: sql500, env: GH_ENV });
+    const app500 = await createPooledTestApp({ sql: sql500, env: GH_ENV });
     try {
       await withMockedGlobalFetch(makeGhFetchRouter(), async () => {
         const res = await app500.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: Array.from({ length: 500 }, (_, i) => `niche term ${i + 1}`), folder_id: 7 } });
@@ -165,9 +166,9 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     const sqlFree = createIntakeMockSql({ alreadyTrackedTerms: ['ceramic lamp'], candidateSeedQuery: 'ceramic lamp' });
     const sqlUntracked = createIntakeMockSql({ alreadyTrackedTerms: [], candidateSeedQuery: 'brand new term' });
     const [appOk, appFree, appUntracked] = [
-      makeTestApp({ sql: sqlOk, env: GH_ENV }),
-      makeTestApp({ sql: sqlFree, env: NO_GH_ENV }),
-      makeTestApp({ sql: sqlUntracked, env: NO_GH_ENV })
+      await createPooledTestApp({ sql: sqlOk, env: GH_ENV }),
+      await createPooledTestApp({ sql: sqlFree, env: NO_GH_ENV }),
+      await createPooledTestApp({ sql: sqlUntracked, env: NO_GH_ENV })
     ];
     try {
       await withMockedGlobalFetch(fetchOk, async () => {
@@ -223,7 +224,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
   it('3. locks P1-01 partial dispatch preservation, P1-02 surgical mixed-batch rollback & 7d/max-16 pruning', async () => {
     // P1-01A: kw=204 OK + newborn=503 -> preserve committed batch/rows & mark ONLY newborn_runs failed
     const dbPart = createStatefulIntakeDb();
-    const appPart = makeTestApp({ sql: dbPart.sql, env: GH_ENV });
+    const appPart = await createPooledTestApp({ sql: dbPart.sql, env: GH_ENV });
     try {
       await withMockedGlobalFetch(makeGhFetchRouter({ kwStatus: 204, newbornStatus: 503 }), async () => {
         const res = await appPart.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['existing oak', 'velvet chair'], folder_id: 7, serp_top_n: 40 } });
@@ -250,7 +251,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
 
     // P1-02: Total dispatch failure (0 workflows dispatched on 503) -> surgical mixed-batch rollback
     const [dbTotKw, dbTotNb] = [createStatefulIntakeDb(), createStatefulIntakeDb()];
-    const [appTotKw, appTotNb] = [makeTestApp({ sql: dbTotKw.sql, env: GH_ENV }), makeTestApp({ sql: dbTotNb.sql, env: GH_ENV })];
+    const [appTotKw, appTotNb] = [await createPooledTestApp({ sql: dbTotKw.sql, env: GH_ENV }), await createPooledTestApp({ sql: dbTotNb.sql, env: GH_ENV })];
     try {
       await withMockedGlobalFetch(makeGhFetchRouter({ kwStatus: 503 }), async () => {
         const res = await appTotKw.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['existing oak', 'fresh cedar'], folder_id: 7, serp_top_n: 40 } });

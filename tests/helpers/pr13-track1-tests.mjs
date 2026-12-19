@@ -35,9 +35,9 @@ import { verifyWorkflowVaultAndDualModeHygiene } from '../../scripts/lib/workflo
 import {
   TEST_API_KEY,
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 const WS_HEADERS = (wid = 1) => ({
   'x-api-key': TEST_API_KEY,
@@ -120,7 +120,7 @@ export async function runFolderWorkspaceCoherenceTests() {
   invalidateWorkspaceCaches(null);
   const state = createInitialFolderState(50);
   const sql = buildFolderWorkspaceMockSql(state);
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   let wsEdgeFetches = 0;
   try {
     const warmSharedAndWs2 = async () => {
@@ -181,7 +181,7 @@ export async function runTrendsAndTaxonomyCoherenceTests() {
   invalidateWorkspaceCaches(null);
   const state = createInitialFolderState(60);
   const sql = buildFolderWorkspaceMockSql(state);
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   let ws1TrendsEdge = 0;
   let ws1TaxEdge = 0;
   let ws2TaxEdge = 0;
@@ -313,7 +313,7 @@ export async function runZeroStampedeGlobalSavesTests() {
     return [];
   });
   const ctx = { waitUntil: (p) => { bgPromises.push(Promise.resolve(p)); } };
-  const app = makeTestApp({ sql: routeSql, ctx });
+  const app = await createPooledTestApp({ sql: routeSql, ctx });
   let ws1PinsEdge = 0;
   let ws1KwEdge = 0;
   let ws2PinsEdge = 0;

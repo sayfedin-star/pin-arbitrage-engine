@@ -16,7 +16,8 @@ import {
 } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { execComposedSql } from '../../src/modules/domains/rollup-workspace-scope.mjs';
 import { getDomainDeepDossier } from '../../src/modules/domains/dossier-blueprint-service.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export const EXTERNAL_DOMAINS_MUST_STAY_VISIBLE = [
   'youtube.com',
@@ -153,7 +154,7 @@ export async function runFastLeaderboardAndIdorTests() {
     return [];
   });
 
-  const domApp = makeTestApp({ sql: ws1OnlyDomainSql });
+  const domApp = await createPooledTestApp({ sql: ws1OnlyDomainSql });
   try {
     const ws1DossierRes = await domApp.inject({
       method: 'GET',

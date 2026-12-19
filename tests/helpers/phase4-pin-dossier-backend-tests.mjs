@@ -12,7 +12,8 @@ import assert from 'node:assert/strict';
 import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';
 import { buildCreatorSummaryPayload } from '../../src/modules/pins/dossier-creator-context.mjs';
 import { loadPinCreatorProfileRow } from '../../src/modules/pins/dossier-provenance-queries.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export const WORKSPACES_FIXTURE = [
   { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -84,7 +85,7 @@ export async function runPhase4Untruncated100TagsTests() {
     return [];
   });
 
-  const app = makeTestApp({
+  const app = await createPooledTestApp({
     sql,
     env: {
       FETCH_INTEREST_VOLUME: async (term) => ({
@@ -202,7 +203,7 @@ export async function runPhase4DualAttributionZeroBleedTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql: bleedSql });
+  const app = await createPooledTestApp({ sql: bleedSql });
   try {
     const res = await app.inject({ method: 'GET', url: '/api/pins/880000000201', headers: WS_HDR(1) });
     assert.equal(res.statusCode, 200, res.body);

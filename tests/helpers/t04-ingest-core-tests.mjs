@@ -21,7 +21,8 @@ import {
   computePinTaxonomySummaryStats,
   buildPinTagCooccurrencePairsAndTriplets
 } from '../../src/modules/pins/dossier-taxonomy.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 const makeUmpInsertSql = (pinId) => createMockSql((q) => {
   if (q.includes('INSERT INTO universal_master_pins')) return [{ pin_id: pinId, is_inserted: true }];
@@ -265,7 +266,7 @@ export async function runIdeaUrlAndAnnotationSlugTests() {
   assert.equal(dossier.seo.winning_tag_pairs[0].support, 2);
 
   // Retired GET /api/pins/:pin_id/annotations-intel returns 404 NOT_FOUND
-  const retiredApp = makeTestApp({ sql: createMockSql(() => []) });
+  const retiredApp = await createPooledTestApp({ sql: createMockSql(() => []) });
   try {
     const res = await retiredApp.inject({ method: 'GET', url: '/api/pins/888777666555444/annotations-intel', headers: { 'x-api-key': TEST_API_KEY } });
     assert.equal(res.statusCode, 404);
@@ -275,7 +276,7 @@ export async function runIdeaUrlAndAnnotationSlugTests() {
 }
 
 export async function runInternalIngestAuthTests() {
-  const app = makeTestApp({ sql: createMockSql(() => [{ pin_id: '555666777888999', is_inserted: true }]) });
+  const app = await createPooledTestApp({ sql: createMockSql(() => [{ pin_id: '555666777888999', is_inserted: true }]) });
   try {
     const unauth = await app.inject({ method: 'POST', url: '/api/internal/ingest', payload: { pins: [{ pin_id: '555666777888999' }] } });
     assert.equal(unauth.statusCode, 401);

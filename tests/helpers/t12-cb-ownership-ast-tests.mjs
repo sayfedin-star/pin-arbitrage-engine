@@ -12,10 +12,10 @@ import * as acorn from 'acorn';
 
 import {
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch,
   withTempSyntheticRepo
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { resolveEffectiveZoneForUrl } from '../../src/core/pinterest/client-transport.mjs';
 import { tripPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
@@ -44,7 +44,7 @@ export async function runPhase4A8CircuitBreakerAndWorkflowTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
   try {
     await tripPinterestCircuitBreaker({}, 'test_p2_1_open', 60, 'www');
     await tripPinterestCircuitBreaker({}, 'test_p2_1_open', 60, 'trends');
@@ -128,7 +128,7 @@ export async function runPhase4A8RuleProfileAndOwnershipTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     // P2-3: Named rule profiles retired (404) in V6; malformed folder_id / settings rejected upfront (400) on discover & settings
     assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/rules', headers: WS_HEADERS(2) })).statusCode, 404);

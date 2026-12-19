@@ -21,7 +21,8 @@ import { isInterestTaxonomyFresh, setInterestTaxonomyCacheEntry, setInterestTaxo
 import { clearInterestVolumeCachesForTest, fetchPinterestInterestTaxonomyOutcome } from '../src/modules/keywords/trends-interest.mjs';
 import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { harvestTaxonomyForScope } from '../scripts/lib/taxonomy-harvester-core.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
 const okJson = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -109,7 +110,7 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
     assert.equal('explorer' in intel, false);
     assert.equal(intel.tabs.hierarchy_tree.roots[0].name, 'Food');
 
-    const app = makeTestApp({ sql: campSql });
+    const app = await createPooledTestApp({ sql: campSql });
     try {
       const rTree = await app.inject({ method: 'GET', url: '/api/folders/12/taxonomy/pins?tree=Food%20%3E%20Meal%20Planning', headers: H(1) });
       assert.deepEqual([rTree.statusCode, rTree.json().mode, rTree.json().pins[0].daily_save_velocity], [200, 'tree', null]);
@@ -199,7 +200,7 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
       }
       return [];
     });
-    const pinApp = makeTestApp({ sql: pinSql });
+    const pinApp = await createPooledTestApp({ sql: pinSql });
     try {
       const rPin = await pinApp.inject({ method: 'GET', url: '/api/pins/900000005555', headers: H(1) });
       assert.equal(rPin.statusCode, 200);
@@ -356,7 +357,7 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
       return [];
     });
 
-    const app = makeTestApp({ sql: settingsSql });
+    const app = await createPooledTestApp({ sql: settingsSql });
     try {
       const g0 = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: H(1) });
       assert.equal(g0.statusCode, 200);

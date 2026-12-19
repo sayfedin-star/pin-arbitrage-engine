@@ -19,20 +19,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  CANONICAL_CACHE_SCOPES, isDynamicEntityScope, bumpWorkspaceScopeEpoch,
-  getWorkspaceScopeEpoch, _getCacheEpochTierStatsForTest, _resetCacheEpochsForTest
-} from '../src/lib/cache-epochs.mjs';
-import {
-  crossoverCache, scopedTaxonomyCache, scopedTaxonomyPinsCache, discoverCountsCache,
-  folderForceRefreshCooldown, folderDetailCache, foldersListCache, pulseMemoryCache,
-  pulseForceRefreshCooldown, pinDossierCache, domainIntelligenceCache, creatorIntelligenceCache,
-  searchAutocompleteCache, workspaceSettingsBootstrapCache, invalidateWorkspaceCaches
-} from '../src/lib/cache-registry.mjs';
+import { CANONICAL_CACHE_SCOPES, isDynamicEntityScope, bumpWorkspaceScopeEpoch, getWorkspaceScopeEpoch, _getCacheEpochTierStatsForTest, _resetCacheEpochsForTest } from '../src/lib/cache-epochs.mjs';
+import { crossoverCache, scopedTaxonomyCache, scopedTaxonomyPinsCache, discoverCountsCache, folderForceRefreshCooldown, folderDetailCache, foldersListCache, pulseMemoryCache, pulseForceRefreshCooldown, pinDossierCache, domainIntelligenceCache, creatorIntelligenceCache, searchAutocompleteCache, workspaceSettingsBootstrapCache, invalidateWorkspaceCaches } from '../src/lib/cache-registry.mjs';
 import { getCachedOrFetch, invalidateEdgeCache } from '../src/http/security-and-response.mjs';
-import {
-  invalidateWorkspaceMutation, invalidatePinBatchMutation, flushWorkspaceFanoutCachesSync
-} from '../src/modules/workspaces/workspace-invalidation.mjs';
+import { invalidateWorkspaceMutation, invalidatePinBatchMutation, flushWorkspaceFanoutCachesSync } from '../src/modules/workspaces/workspace-invalidation.mjs';
 import { trackRelatedPinCandidatesBatch } from '../src/modules/pins/related-pin-tracker.mjs';
 import { hydrateRelatedPinCandidatesPidgets } from '../src/modules/pins/related-pin-hydrator.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../src/modules/pins/annotations-recheck.mjs';
@@ -41,18 +31,8 @@ import { promoteNewbornCandidates } from '../src/modules/newborn/promotions.mjs'
 import { executePostCrawlFanout, _resetFanoutBurstWindowForTest } from '../src/modules/fanout/post-crawl-fanout.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 
-const mkDeferred = () => {
-  let resolve;
-  const promise = new Promise((r) => { resolve = r; });
-  return { promise, resolve };
-};
-
-async function resetAllCaches() {
-  invalidateWorkspaceCaches(null);
-  await invalidateEdgeCache();
-  _resetCacheEpochsForTest();
-  _resetFanoutBurstWindowForTest();
-}
+const mkDeferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+async function resetAllCaches() { invalidateWorkspaceCaches(null); await invalidateEdgeCache(); _resetCacheEpochsForTest(); _resetFanoutBurstWindowForTest(); }
 
 describe('117.1 Wave 3 Track D — Two-Tier Cache Epochs (R2-S3-P1-01)', () => {
   it('classifies dynamic entity scopes strictly apart from static canonical, *_ws, and pulse_f_all scopes', () => {

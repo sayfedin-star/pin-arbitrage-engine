@@ -17,38 +17,16 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CircuitBreakerOpenError } from '../src/lib/circuit-breaker.mjs';
-import {
-  WIRE_BUDGET_BYTES,
-  measureUtf8JsonBytes,
-  parseCampaignRoomPagination,
-  enforceArrayWireBudget,
-  enforceCrossoverWireBudget,
-  enforcePromotedAdsWireBudget,
-  enforceCandidatesWireBudget,
-  enforceCampaignDomainsWireBudget,
-  enforceTaxonomyRoomWireBudget
-} from '../src/lib/wire-budget.mjs';
-import {
-  decodeWireTextOnce,
-  escapeRawHtmlTags,
-  hasDangerousExecutableUriScheme,
-  sanitizeDestinationUrl,
-  sanitizeHttpUrl,
-  sanitizeWireMetadata
-} from '../src/domain/wire-sanitizer.mjs';
+import { WIRE_BUDGET_BYTES, measureUtf8JsonBytes, parseCampaignRoomPagination, enforceArrayWireBudget, enforceCrossoverWireBudget, enforcePromotedAdsWireBudget, enforceCandidatesWireBudget, enforceCampaignDomainsWireBudget, enforceTaxonomyRoomWireBudget } from '../src/lib/wire-budget.mjs';
+import { decodeWireTextOnce, escapeRawHtmlTags, hasDangerousExecutableUriScheme, sanitizeDestinationUrl, sanitizeHttpUrl, sanitizeWireMetadata } from '../src/domain/wire-sanitizer.mjs';
 import { enforceDossierWireBudget } from '../src/modules/domains/dossier-blueprint-budget.mjs';
 import { formatTopUrlsResponse } from '../src/modules/creators/creator-top-urls-format.mjs';
 import { listFolderPromotedPins } from '../src/modules/keywords/serp-promoted-queries.mjs';
 import { classifyRouteError } from '../src/routes/route-contract.mjs';
 import { evaluateCampaignHeaderRoomParity } from '../scripts/lib/verify-live-v6-parity.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
-import {
-  TWO_WORKSPACES_FIXTURE,
-  createMockSql,
-  makeTestApp,
-  makeWsHeaders,
-  withMockedGlobalFetch
-} from './helpers/mock-harness.mjs';
+import { TWO_WORKSPACES_FIXTURE, createMockSql, makeWsHeaders, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const makeErr = (msg, props = {}) => Object.assign(new Error(msg), props);
 
@@ -111,7 +89,7 @@ describe('Wave 3 Track B: Unified L5 Route Contract (`route-contract.mjs`)', () 
       }
       return [];
     });
-    const fatalApp = makeTestApp({ sql: fatalSql });
+    const fatalApp = await createPooledTestApp({ sql: fatalSql });
     try {
       for (const url of ['/api/folders?refresh=true', '/api/folders/10?refresh=true', '/api/domains?refresh=true', '/api/domains/dossier?domain=alpha-shop.com&refresh=true']) {
         const res = await fatalApp.inject({ method: 'GET', url, headers: makeWsHeaders(1) });
@@ -127,7 +105,7 @@ describe('Wave 3 Track B: Unified L5 Route Contract (`route-contract.mjs`)', () 
       if (q.includes('FROM workspaces w')) return TWO_WORKSPACES_FIXTURE;
       throw transientErr;
     });
-    const transApp = makeTestApp({ sql: transSql });
+    const transApp = await createPooledTestApp({ sql: transSql });
     try {
       for (const url of ['/api/folders?refresh=true', '/api/folders/10?refresh=true', '/api/domains?refresh=true', '/api/domains/dossier?domain=alpha-shop.com&refresh=true']) {
         const res = await transApp.inject({ method: 'GET', url, headers: makeWsHeaders(1) });
@@ -144,7 +122,7 @@ describe('Wave 3 Track B: Unified L5 Route Contract (`route-contract.mjs`)', () 
       if (q.includes('FROM keyword_folders')) throw Object.assign(new CircuitBreakerOpenError('auth 429', { host: 'www_auth' }), { retryAfter: 33 });
       return [];
     });
-    const cbApp = makeTestApp({ sql: cbSql });
+    const cbApp = await createPooledTestApp({ sql: cbSql });
     try {
       const res = await cbApp.inject({ method: 'GET', url: '/api/folders?refresh=true', headers: makeWsHeaders(1) });
       assert.equal(res.statusCode, 429);
@@ -191,7 +169,7 @@ describe('Wave 3 Track B: Strict Workspace Ownership on Workflow Dispatch Endpoi
       return [];
     });
 
-    const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_testtoken12345678901234567890', GITHUB_REPO: 'owner/repo' } });
+    const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_testtoken12345678901234567890', GITHUB_REPO: 'owner/repo' } });
     try {
       await withMockedGlobalFetch(async () => {
         ghDispatches++;
@@ -276,7 +254,7 @@ describe('Wave 3 Track B: < 65 KiB Wire Budgets, [10, 50] Room Pagination & Doss
       if (q.includes('FROM campaign_pin_graph_seeds')) return sixtySeeds;
       return [];
     });
-    const app = makeTestApp({ sql: routeSql });
+    const app = await createPooledTestApp({ sql: routeSql });
     try {
       const pd500 = await app.inject({ method: 'GET', url: '/api/folders/10/domains?limit=500', headers: makeWsHeaders(1) });
       assert.equal(pd500.statusCode, 200);

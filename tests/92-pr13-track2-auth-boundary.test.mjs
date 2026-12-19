@@ -39,10 +39,10 @@ import {
   TEST_API_KEY,
   TEST_SHIELD_PIN,
   createMockSql,
-  makeTestApp,
   loginTestSession,
   withMockedGlobalFetch
 } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const WORKSPACES_MOCK = [
   { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -203,7 +203,7 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
     _resetCacheEpochsForTest();
 
     const sql = createBoundaryMockSql();
-    const app = makeTestApp({
+    const app = await createPooledTestApp({
       sql,
       env: { GITHUB_TOKEN: 'ghp_track2_test_token', GITHUB_REPOSITORY: 'owner/repo' }
     });
@@ -308,7 +308,7 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
       assert.equal(outboundCalls, 0, 'Rejected browser-session requests must trigger 0 outbound HTTP calls');
 
       // Dev-bypass mode (no API_SECRET_KEY / SHIELD_PIN) must also reject with 403 FORBIDDEN
-      const devBypassApp = makeTestApp({
+      const devBypassApp = await createPooledTestApp({
         sql: createBoundaryMockSql(),
         env: { API_SECRET_KEY: '', SHIELD_PIN: '' }
       });
@@ -339,7 +339,7 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
     _resetCacheEpochsForTest();
 
     const sql = createBoundaryMockSql();
-    const app = makeTestApp({
+    const app = await createPooledTestApp({
       sql,
       env: { GITHUB_TOKEN: 'ghp_track2_machine_token', GITHUB_REPOSITORY: 'owner/repo' }
     });
@@ -445,7 +445,7 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
         }
 
         // Retired fleet-dispatch HTTP endpoint now returns 404 NOT_FOUND with 0 outbound calls
-        const app = makeTestApp({
+        const app = await createPooledTestApp({
           sql: createBoundaryMockSql(),
           env: envGh
         });

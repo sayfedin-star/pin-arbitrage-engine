@@ -26,7 +26,8 @@ import {
 import { upsertWatchlistItem } from '../../src/modules/workspaces/watchlist-service.mjs';
 import { getCampaignTrackedPinsSummary } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph-seeds-service.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 const WS1_ONLY = [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 }];
 const WS_1_TO_3 = [
@@ -59,7 +60,7 @@ export async function runPhase4A5GuardsTests() {
     }
     return [];
   });
-  const p23App = makeTestApp({ sql: p23Sql });
+  const p23App = await createPooledTestApp({ sql: p23Sql });
   try {
     const retiredRes = await p23App.inject({ method: 'GET', url: '/api/creators/pins?limit=77', headers: ws1Headers, remoteAddress: '127.0.0.14' });
     assert.deepEqual([retiredRes.statusCode, retiredRes.json().success, retiredRes.json().ok], [404, false, undefined]);
@@ -85,7 +86,7 @@ export async function runPhase4A5GuardsTests() {
     if (q.includes('DELETE FROM folder_competitor_items')) return [{ id: 901 }];
     return [];
   });
-  const delApp = makeTestApp({ sql: delSql });
+  const delApp = await createPooledTestApp({ sql: delSql });
   try {
     const delRes = await delApp.inject({ method: 'DELETE', url: '/api/creators?id=77', headers: ws1Headers, remoteAddress: '127.0.0.14' });
     assert.deepEqual([delRes.statusCode, delRes.json().unlinked_only, delRes.json().purged], [200, true, false]);
@@ -157,7 +158,7 @@ export async function runPhase4A5GuardsTests() {
     return [];
   });
 
-  const coApp = makeTestApp({ sql: coSql });
+  const coApp = await createPooledTestApp({ sql: coSql });
   try {
     const hasWl = (wid, key) => watchlist.some((w) => w.workspace_id === wid && w.entity_key === key);
     assert.equal((await coApp.inject({ method: 'POST', url: '/api/creators', headers: ws2Headers, remoteAddress: '127.0.0.15', payload: { username: 'shared_api_creator', add_to_watchlist: true } })).statusCode, 200);
@@ -186,7 +187,7 @@ export async function runPhase4A6BulkAndAutoDiscoverTests() {
   const ws1Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
 
   // 1. V6 Retired folder creator bulk endpoints return 405
-  const bulkRemApp = makeTestApp({ sql: createMockSql((q) => (q.includes('FROM workspaces w') ? WS1_ONLY : [])) });
+  const bulkRemApp = await createPooledTestApp({ sql: createMockSql((q) => (q.includes('FROM workspaces w') ? WS1_ONLY : [])) });
   try {
     const resRem = await bulkRemApp.inject({ method: 'POST', url: '/api/folders/14/creators/bulk-remove', headers: ws1Headers, remoteAddress: '127.0.0.16', payload: { competitor_ids: [77, 78] } });
     const resPulse = await bulkRemApp.inject({ method: 'POST', url: '/api/folders/14/creators/bulk-pulse-track', headers: ws1Headers, remoteAddress: '127.0.0.16', payload: { usernames: ['c77'], sync_now: false } });

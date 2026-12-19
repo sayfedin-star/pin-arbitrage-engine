@@ -18,31 +18,16 @@ import { formatPin } from '../src/core/pinterest/pin-formatter.mjs';
 import { buildPreparedSerpPins } from '../src/modules/keywords/serp-crawler-enrich.mjs';
 import { enrichSerpPinsDeepDna } from '../src/modules/keywords/serp-crawler-deep-dna.mjs';
 import { normalizeCandidateForMasterIngest } from '../src/modules/keywords/campaign-enrollment.mjs';
-import {
-  normalizePinResourceDetails,
-  upsertMasterCatalogNonDestructiveTx
-} from '../src/modules/pins/catalog-hydration.mjs';
+import { normalizePinResourceDetails, upsertMasterCatalogNonDestructiveTx } from '../src/modules/pins/catalog-hydration.mjs';
 import { prepareBatchIngestionPayload } from '../src/modules/pins/ingest-normalizer.mjs';
 import { ingestPinsBatch } from '../src/modules/pins/repository.mjs';
 import { normalizeSurfaceCandidatePin } from '../src/modules/newborn/surface-normalizers.mjs';
 import { mergeCandidatePinRecords } from '../src/modules/newborn/surface-merge.mjs';
 import { hydrateUserZeroCookie } from '../src/modules/newborn/surface-hydrators.mjs';
 import { upsertStagedCandidatesBatch } from '../src/modules/newborn/harvester-db.mjs';
-import {
-  extractCreatorAndLinkMeta,
-  deduplicateAndSortCandidateEdges
-} from '../src/modules/related-pins/graph-writer-normalize.mjs';
-import {
-  WS_DOMAIN_OWNERS_CACHE_KIND,
-  WS_DOMAIN_OWNERS_COUNTRY,
-  persistWorkspaceDomainOwnersTx,
-  resolveDomainOwnerFields,
-  prioritizeSampleAccounts
-} from '../src/modules/domains/domain-official-owners-cache.mjs';
-import {
-  refreshDomainIntelligenceRollup,
-  listDomainsIntelligenceFast
-} from '../src/modules/domains/rollup-leaderboard-service.mjs';
+import { extractCreatorAndLinkMeta, deduplicateAndSortCandidateEdges } from '../src/modules/related-pins/graph-writer-normalize.mjs';
+import { WS_DOMAIN_OWNERS_CACHE_KIND, WS_DOMAIN_OWNERS_COUNTRY, persistWorkspaceDomainOwnersTx, resolveDomainOwnerFields, prioritizeSampleAccounts } from '../src/modules/domains/domain-official-owners-cache.mjs';
+import { refreshDomainIntelligenceRollup, listDomainsIntelligenceFast } from '../src/modules/domains/rollup-leaderboard-service.mjs';
 import { formatDomainsLeaderboardResponse } from '../src/modules/domains/rollup-filter-format.mjs';
 import { getDomainDeepDossier } from '../src/modules/domains/dossier-blueprint-service.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
@@ -50,25 +35,11 @@ import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness
 function unwrapJsonParam(val) {
   if (!val) return null;
   if (typeof val === 'object' && 'value' in val) return unwrapJsonParam(val.value);
-  if (typeof val === 'string') {
-    try { return JSON.parse(val); } catch (_) { return null; }
-  }
+  if (typeof val === 'string') { try { return JSON.parse(val); } catch (_) { return null; } }
   return val;
 }
-
-const SALLY_OWNER = {
-  username: 'sallysbaking',
-  full_name: 'Sallys Baking',
-  follower_count: 950000,
-  is_verified_merchant: true
-};
-
-const AMAZON_OWNER = {
-  username: 'amazon',
-  full_name: 'Amazon',
-  follower_count: 5000000,
-  is_verified_merchant: true
-};
+const SALLY_OWNER = { username: 'sallysbaking', full_name: 'Sallys Baking', follower_count: 950000, is_verified_merchant: true };
+const AMAZON_OWNER = { username: 'amazon', full_name: 'Amazon', follower_count: 5000000, is_verified_merchant: true };
 
 describe('77.1 Pin Formatter & SERP Direct Prep + Cached Deep-DNA Official-Owner Retention', () => {
   it('preserves domain_official_user, native_creator, origin_pinner, and verified merchant across formatPin, SERP prep, and cached deep-DNA', async () => {

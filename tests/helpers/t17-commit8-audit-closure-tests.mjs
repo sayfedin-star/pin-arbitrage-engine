@@ -44,14 +44,14 @@ import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
 import {
   TEST_API_KEY,
   TEST_ENCRYPTION_KEY_HEX,
-  createMockSql,
-  makeTestApp
+  createMockSql
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { instantiateStudioWithShell } from './ui-shell-alpine-audit.mjs';
 
 export async function runCommit8AuditClosureTests() {
   // 1. P1-1: POST /api/cache/invalidate fleet scopes invalidate ALL workspaces (1..N)
-  const cacheApp = makeTestApp({
+  const cacheApp = await createPooledTestApp({
     sql: createMockSql((q) => {
       if (q.includes('FROM workspaces')) {
         return [
@@ -153,7 +153,7 @@ export async function runCommit8AuditClosureTests() {
     return [];
   });
   const longProbeErr = 'PROBE_FAILED_' + 'X'.repeat(280);
-  const probeApp = makeTestApp({
+  const probeApp = await createPooledTestApp({
     sql: probeSql,
     env: {
       PINTEREST_COOKIE_PROBE_FN: async () => ({ valid: false, status: 500, error: longProbeErr })
@@ -282,7 +282,7 @@ export async function runCommit8AuditClosureTests() {
   assert.equal(foldersRig.appInstance.sendCreatorToWatchlist, undefined, 'Dead sendCreatorToWatchlist must remain purged from foldersApp');
 
   const persistedNotes = [];
-  const wlApp = makeTestApp({
+  const wlApp = await createPooledTestApp({
     sql: createMockSql((q, vals) => {
       if (q.includes('INSERT INTO workspace_watchlist')) {
         persistedNotes.push(vals[5]);

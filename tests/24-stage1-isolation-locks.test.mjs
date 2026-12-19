@@ -32,7 +32,8 @@ import { buildModularFilterAndSortSql, formatDomainsLeaderboardResponse } from '
 import { planSeedDedupAndReuse } from '../src/modules/related-pins/rule-evaluator.mjs';
 import { crossoverCache, pulseMemoryCache, buildFolderCacheKey } from '../src/lib/cache-registry.mjs';
 import { getCachedOrFetch } from '../src/http/security-and-response.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const WORKSPACES_FIXTURE = [
   { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -325,23 +326,23 @@ describe('24. Stage 1 — P1-1.1g/h/i Barriers & Workspace-Scoped Cache Invalida
   });
 
   it('evicts only deleted workspace caches on DELETE /api/workspaces/:id while preserving sibling WS1 caches', async () => {
-    crossoverCache.set(buildFolderCacheKey(10, 1), { ws: 1 });
-    crossoverCache.set(buildFolderCacheKey(20, 2), { ws: 2 });
-    pulseMemoryCache.set('ws:1:pulse:all:24h', { ws: 1 });
-    pulseMemoryCache.set('ws:2:pulse:all:24h', { ws: 2 });
-    let ws1EdgeFetches = 0;
-    let ws2EdgeFetches = 0;
-    await getCachedOrFetch('ws:1:domains:leaderboard', async () => ({ success: true, n: ++ws1EdgeFetches }), 60000);
-    await getCachedOrFetch('ws:2:domains:leaderboard', async () => ({ success: true, n: ++ws2EdgeFetches }), 60000);
-
     const sql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/FROM workspaces\s+WHERE id =/i.test(q)) return [{ id: 2, name: 'WS2', slug: 'ws-2', is_default: false }];
       if (/DELETE FROM workspaces/i.test(q)) return [{ id: 2, name: 'WS2', slug: 'ws-2' }];
       return [];
     });
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
+      crossoverCache.set(buildFolderCacheKey(10, 1), { ws: 1 });
+      crossoverCache.set(buildFolderCacheKey(20, 2), { ws: 2 });
+      pulseMemoryCache.set('ws:1:pulse:all:24h', { ws: 1 });
+      pulseMemoryCache.set('ws:2:pulse:all:24h', { ws: 2 });
+      let ws1EdgeFetches = 0;
+      let ws2EdgeFetches = 0;
+      await getCachedOrFetch('ws:1:domains:leaderboard', async () => ({ success: true, n: ++ws1EdgeFetches }), 60000);
+      await getCachedOrFetch('ws:2:domains:leaderboard', async () => ({ success: true, n: ++ws2EdgeFetches }), 60000);
+
       const delRes = await app.inject({ method: 'DELETE', url: '/api/workspaces/2', headers: WS_HEADERS(1) });
       assert.equal(delRes.statusCode, 200);
       assert.ok(crossoverCache.get(buildFolderCacheKey(10, 1)));
@@ -376,7 +377,7 @@ describe('24. Stage 1 — P2-1.1a/b, P2-1.2b (Domains) & P2-1.2c (Folders Read S
     assert.deepEqual(kfiInsert.values[2], [2, 5, 9]);
     assert.match(kfiInsert.sql, /ORDER BY k_id ASC/i);
 
-    const app = makeTestApp({ sql: sortSql });
+    const app = await createPooledTestApp({ sql: sortSql });
     try {
       const stRes = await app.inject({ method: 'POST', url: '/api/keywords/status', headers: WS_HEADERS(2), payload: JSON.stringify({ ids: [8, 1, 5], is_active: true }) });
       assert.equal(stRes.statusCode, 200);

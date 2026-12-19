@@ -27,9 +27,13 @@ import {
   parseWorkerRuntimeEnv, prehydrateCreatorCatalogWithPidgets, runPhase2TrackedPinsHydration
 } from '../scripts/creator-velocity-crawler.mjs';
 import {
-  TWO_WORKSPACES_FIXTURE as WORKSPACES_FIXTURE, makeWsHeaders as WS_HEADERS,
-  createMockSql, makeTestApp, withMockedGlobalFetch
+  TWO_WORKSPACES_FIXTURE as WORKSPACES_FIXTURE,
+  makeWsHeaders as WS_HEADERS,
+  createMockSql,
+  makeTestApp,
+  withMockedGlobalFetch
 } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews', () => {
   it('merges assertCompetitorInWorkspace into 1 query and serves self-sufficient GET /api/creators/detail with inline domains[], linkless_summary, following_count & metrics_only isolation', async () => {
@@ -79,7 +83,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
       return [];
     });
 
-    const app = makeTestApp({ sql: detailSql });
+    const app = await createPooledTestApp({ sql: detailSql });
     try {
       const fullRes = await app.inject({ method: 'GET', url: '/api/creators/detail?id=55&bypass_cache=1', headers: WS_HEADERS(2) });
       assert.equal(fullRes.statusCode, 200);
@@ -318,7 +322,7 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
       return [];
     });
 
-    const app = makeTestApp({ sql: domSql });
+    const app = await createPooledTestApp({ sql: domSql });
     try {
       // Unscoped /api/domains/dossier uses single-query allowlist probe (8 -> 1)
       const unscopedDossier = await app.inject({ method: 'GET', url: '/api/domains/dossier?domain=chefstudio.com&bypass_cache=1', headers: WS_HEADERS(2) });
@@ -366,7 +370,7 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
       }
       return [];
     });
-    const pulseApp = makeTestApp({ sql: pulseSql });
+    const pulseApp = await createPooledTestApp({ sql: pulseSql });
     try {
       const pRes = await pulseApp.inject({ method: 'GET', url: '/api/pulse/24h?bypass_cache=1', headers: WS_HEADERS(2) });
       assert.equal(pRes.statusCode, 200);

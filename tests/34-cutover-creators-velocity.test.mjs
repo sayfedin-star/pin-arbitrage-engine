@@ -25,7 +25,8 @@ import { getCompetitorBoards } from '../src/modules/creators/boards-read-and-det
 import { persistCompetitorSyncArtifacts } from '../src/modules/creators/competitors-sync-persist.mjs';
 import { upsertCompetitorPins, syncCompetitorPins } from '../src/modules/creators/creator-ingest.mjs';
 import { invalidateEdgeCache } from '../src/http/security-and-response.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import {
   runVelocityTotalsBoardsAndTrackedBouncebackTests,
   runTargetHelpersAndDispatchDedupBouncebackTests
@@ -130,7 +131,7 @@ describe('34. P1-01 — assertCompetitorsInWorkspace Batch Parity for Watchlist-
     await assert.rejects(() => assertCompetitorInWorkspace(sql, null, 2), (e) => e?.status === 400);
 
     // Live app.inject() on POST /api/creators/dispatch-crawl with watchlist-only batch
-    const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_cutover_batch_token_123', GITHUB_OWNER: 'o', GITHUB_REPO: 'r' } });
+    const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_cutover_batch_token_123', GITHUB_OWNER: 'o', GITHUB_REPO: 'r' } });
     let dispatchedTargets = [];
     try {
       await withMockedGlobalFetch(async (_url, init) => {
@@ -252,7 +253,7 @@ describe('34. P1-06 — Workspace-Anchored Shared-Pin Velocity Parity Across Cre
       return [];
     });
 
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const ws2Pins = await app.inject({ method: 'GET', url: '/api/creators/all-pins?id=55&bypass_cache=1', headers: WS_HEADERS(2), remoteAddress: '127.0.0.81' });
       assert.equal(ws2Pins.statusCode, 200);
@@ -331,7 +332,7 @@ describe('34. P1-08 — Primary Creator/Board SQL Error Propagation (Zero Bogus 
       if (/FROM competitor_profiles/i.test(q)) return [{ id: 55, username: 'chef_outage' }];
       return [];
     });
-    const app = makeTestApp({ sql: routeErrSql });
+    const app = await createPooledTestApp({ sql: routeErrSql });
     try {
       const bRes = await app.inject({ method: 'GET', url: '/api/creators/board-detail?username=chef_outage&board=dinners', headers: WS_HEADERS(2), remoteAddress: '127.0.0.91' });
       assert.equal(bRes.statusCode, 500);

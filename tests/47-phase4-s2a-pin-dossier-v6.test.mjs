@@ -26,9 +26,13 @@ import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import {
-  TWO_WORKSPACES_FIXTURE as WORKSPACES_FIXTURE, createMockSql, makeTestApp,
-  makeWsHeaders as WS_HEADERS, okJson, withMockedGlobalFetch
+  TWO_WORKSPACES_FIXTURE as WORKSPACES_FIXTURE,
+  createMockSql,
+  makeWsHeaders as WS_HEADERS,
+  okJson,
+  withMockedGlobalFetch
 } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { assertRigAlpineBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
 const LOCKED_TOP_KEYS = [
@@ -202,7 +206,7 @@ describe('47. Phase 4 S2A — Dominant Category Tree (Zero Extra Queries), Sync 
       return [];
     });
 
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const res = await app.inject({ method: 'GET', url: '/api/pins/900000001234', headers: WS_HEADERS(2) });
       assert.equal(res.statusCode, 200, res.body);
@@ -234,7 +238,7 @@ describe('47. Phase 4 S2A — Dominant Category Tree (Zero Extra Queries), Sync 
       if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
       return [];
     });
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       for (const badMode of ['bogus', 'pidgets', 123, ['deep']]) {
         const r = await app.inject({
@@ -381,7 +385,7 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
       return [];
     });
 
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     const postTrack = (pinId, payload) => app.inject({
       method: 'POST', url: `/api/pins/${pinId}/related-pins/track`, headers: WS_HEADERS(2), payload: JSON.stringify(payload)
     });

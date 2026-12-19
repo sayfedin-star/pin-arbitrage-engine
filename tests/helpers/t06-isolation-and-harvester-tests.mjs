@@ -32,9 +32,9 @@ import {
 import {
   TEST_API_KEY,
   createMockSql,
-  createMockFetchRouter,
-  makeTestApp
+  createMockFetchRouter
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { RETIRED_TABLE_RE } from './t06-settings-and-queue-tests.mjs';
 
 export async function runNewbornWorkspaceIsolationAndInboxTests() {
@@ -177,7 +177,7 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
   await listFolderCreatorsWithDiscovery(sql, 13, { workspaceId: 2 });
 
   // 5. Routes: canonical GET /api/workspaces/settings, retired GET /api/newborn/settings -> 404, retired GET /api/newborn/candidates/:pin_id -> 405, POST /api/newborn/promote rejects rookie-only payload, DELETE /api/pins/:id
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     const retiredCandGet = await app.inject({
       method: 'GET',

@@ -25,10 +25,10 @@ import { enrichClusterRemainingVolumes } from '../../src/modules/newborn/cluster
 import { matchesTargetBoard } from '../../scripts/lib/creator-fleet-helpers.mjs';
 import {
   createMockSql,
-  makeTestApp,
   makeWsHeaders as WS_HEADERS,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export function runPhase4A7WireSanitizerInvariantsTests() {
   // 1. L0 URL primitives
@@ -102,7 +102,7 @@ export function runPhase4A7WireSanitizerInvariantsTests() {
 
 export async function runPhase4A7OutboundWireSweepTests() {
   // 1. GET /api/pins/resolve-shortlink
-  const app = makeTestApp({ sql: createMockSql(() => []) });
+  const app = await createPooledTestApp({ sql: createMockSql(() => []) });
   try {
     await withMockedGlobalFetch(
       async () => new Response('', {
@@ -273,7 +273,7 @@ export async function runPhase4A7OwnershipGuardsTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     await withMockedGlobalFetch(
       async () => { outboundFetchCount += 1; return new Response(JSON.stringify({}), { status: 200 }); },

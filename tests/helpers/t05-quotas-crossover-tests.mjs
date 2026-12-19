@@ -32,7 +32,8 @@ import {
   verifySameOriginBrowserOrApiRequest,
   enforceBatchGlobalSavesRateLimit
 } from '../../src/routes/urls-global-saves-guards.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export const TWO_WS = [
   { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -42,7 +43,7 @@ export const GH_ENV = { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo'
 export const wsHeaders = (wid = 1) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
 export const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 export async function withApp(opts, fn) {
-  const app = makeTestApp(opts);
+  const app = await createPooledTestApp(opts);
   try { return await fn(app); } finally { await app.close(); }
 }
 
