@@ -16,7 +16,7 @@ import {
 } from '../workspaces/context.mjs';
 
 const MIN_SERP_QUOTA = 5;
-const MAX_SERP_QUOTA = 2000;
+const MAX_SERP_QUOTA = 50;
 const DEFAULT_SERP_QUOTA = 25;
 
 export function clampSerpQuota(value, fallback = DEFAULT_SERP_QUOTA) {

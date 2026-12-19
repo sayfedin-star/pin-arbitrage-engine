@@ -14,6 +14,7 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../../http/github-workflow.mjs';
 import { createHttpError, isValidPinId, redactSecrets } from '../../http/security-and-response.mjs';
 import { activeCampaignFolderFilterSql } from '../../lib/sql-guards.mjs';
@@ -23,10 +24,7 @@ import {
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../workspaces/ownership-sql.mjs';
-import {
-  bulkCreateClusterSeedsService,
-  linkOwningWorkspaceCampaignSeedsTx
-} from './seed-writer.mjs';
+import { bulkCreateClusterSeedsService } from './seed-writer.mjs';
 
 const RELATED_CRAWLER_WORKFLOW = 'related-pins-crawler.yml';
 
@@ -143,8 +141,6 @@ export async function launchManualRelatedSeedDeep(sql, {
             AND seed_pin_id = ANY(${cleanPinIds}::text[])
             AND (${Boolean(forceRecrawl)}::boolean = TRUE OR status IN ('failed', 'queued'));
         `;
-      } else {
-        await linkOwningWorkspaceCampaignSeedsTx(tx, { workspaceId: wid, pinIds: cleanPinIds, sourceType, status: 'queued' });
       }
     });
   }
@@ -154,20 +150,23 @@ export async function launchManualRelatedSeedDeep(sql, {
   });
 
   if (!ghRes.ok) {
-    if (typeof sql === 'function') {
-      await sql`
-        UPDATE campaign_pin_graph_seeds
-        SET status = 'failed'
-        WHERE workspace_id = ${wid}
-          AND (${fid}::int IS NULL OR folder_id = ${fid}::int)
-          AND seed_pin_id = ANY(${cleanPinIds}::text[])
-          AND status = 'queued';
-      `.catch((dbErr) => {
+    if (typeof sql === 'function' && fid !== null) {
+      try {
+        await sql`
+          UPDATE campaign_pin_graph_seeds
+          SET status = 'failed'
+          WHERE workspace_id = ${wid}
+            AND folder_id = ${fid}
+            AND seed_pin_id = ANY(${cleanPinIds}::text[])
+            AND status = 'queued';
+        `;
+      } catch (dbErr) {
+        if (isFatalPgSqlError(dbErr)) throw dbErr;
         console.error(
           `[related-pins/seed-deep-dispatch] Failed rolling back queued campaign_pin_graph_seeds (ws=${wid}):`,
           redactSecrets(dbErr?.message || String(dbErr))
         );
-      });
+      }
     }
     return buildDispatchErrorResult(ghRes);
   }
@@ -209,7 +208,6 @@ export async function launchWatchlistPinsRelatedFleet(sql, {
   if (typeof sql === 'function') {
     await runInTx(sql, async (tx) => {
       await bulkCreateClusterSeedsService(tx, seedPayloads, { workspaceId: wid, folderId: null, sourceType: 'manual', status: 'queued' });
-      await linkOwningWorkspaceCampaignSeedsTx(tx, { workspaceId: wid, pinIds: cleanPinIds, sourceType: 'manual', status: 'queued' });
     });
   }
 

@@ -28,7 +28,13 @@ import { fileURLToPath } from 'node:url';
 import { normalizePinterestUsername } from '../src/domain/normalizers.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
-import { clampInt, parseCsvPositiveInts, toPositiveIntOrNull } from './lib/fleet-matrix.mjs';
+import {
+  clampInt,
+  parseBoolFlag,
+  parseCsvPositiveInts,
+  parseOptionalPositiveInt,
+  parseOptionalWorkspaceId
+} from './lib/fleet-matrix.mjs';
 import {
   appendStepSummary,
   runFleetLifecycle,
@@ -84,17 +90,16 @@ const isDirectCrawlerRun = Boolean(
 function parseWorkerRuntimeEnv(env = process.env) {
   const mode = String(env.MODE || 'creator_sweep').toLowerCase().trim();
   const { workerIndex, workerTotal } = resolveWorkerPartition({ env });
+  const compactMatrix = parseBoolFlag(env.COMPACT_MATRIX, false);
   const hasExplicitAccountIdsEnv = env.ACCOUNT_IDS !== undefined;
   const hasExplicitAllAccountIdsEnv = env.ALL_ACCOUNT_IDS !== undefined;
   const targetAccountInput = normalizePinterestUsername(env.TARGET_ACCOUNT || '');
   const targetAccountsInput = parseTargetAccountsCsv(env.TARGET_ACCOUNT || '');
-  const accountIdInput = env.ACCOUNT_ID ? parseInt(env.ACCOUNT_ID, 10) : null;
+  const accountIdInput = parseOptionalPositiveInt(env.ACCOUNT_ID, 'ACCOUNT_ID');
   const accountIdsInput = parseCsvPositiveInts(env.ACCOUNT_IDS);
   const allAccountIdsInput = parseCsvPositiveInts(env.ALL_ACCOUNT_IDS);
-  const rawWorkspaceEnv = String(env.WORKSPACE_ID || '').trim();
-  const workspaceIdInput = (rawWorkspaceEnv && rawWorkspaceEnv.toLowerCase() !== 'all') ? toPositiveIntOrNull(rawWorkspaceEnv) : null;
-  const rawFolderEnv = String(env.FOLDER_ID || '').trim();
-  const folderIdInput = /^[1-9]\d*$/.test(rawFolderEnv) ? Number(rawFolderEnv) : null;
+  const workspaceIdInput = parseOptionalWorkspaceId(env.WORKSPACE_ID);
+  const folderIdInput = parseOptionalPositiveInt(env.FOLDER_ID, 'FOLDER_ID');
   const crawlMode = String(env.CRAWL_MODE || 'refresh').toLowerCase().trim();
   const defaultMaxPages = mode === 'creator_sweep' ? 500 : 1000;
   const maxPages = crawlMode === 'pulse_only' ? 1 : clampInt(env.MAX_PAGES, defaultMaxPages, 1, 2000);
@@ -106,7 +111,7 @@ function parseWorkerRuntimeEnv(env = process.env) {
   const phase2FreshHours = clampInt(env.PHASE2_FRESHNESS_HOURS, 18, 1);
 
   return {
-    mode, workerIndex, workerTotal, hasExplicitAccountIdsEnv, hasExplicitAllAccountIdsEnv,
+    mode, compactMatrix, workerIndex, workerTotal, hasExplicitAccountIdsEnv, hasExplicitAllAccountIdsEnv,
     targetAccountInput, targetAccountsInput, accountIdInput, accountIdsInput, allAccountIdsInput, workspaceIdInput,
     folderIdInput, crawlMode, maxPages, personalBoardsOnly, targetBoardsInput, stepSummaryPath,
     phase2MaxPins, phase2MaxDeepFallback, phase2FreshHours

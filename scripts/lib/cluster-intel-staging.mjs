@@ -18,7 +18,6 @@ import {
   planSeedDedupAndReuse,
   buildMasterRecordFromRelatedCandidate
 } from '../../src/modules/related-pins/rule-evaluator.mjs';
-import { linkOwningWorkspaceCampaignSeedsTx } from '../../src/modules/related-pins/seed-writer.mjs';
 
 export async function stampWatchlistPinLastSwept(dbSql, workspaceId, pinId) {
   const wid = parsePositiveWorkspaceId(workspaceId);
@@ -50,19 +49,6 @@ async function stampCompletedSeedOwnership(dbSql, workspaceId, pinId, label = ''
       VALUES (${cleanPinId}, ${cleanLabel}, FALSE, 0, NOW(), NOW())
       ON CONFLICT (pin_id) DO UPDATE SET
         last_crawled_at = NOW();
-    `;
-    await linkOwningWorkspaceCampaignSeedsTx(dbSql, {
-      workspaceId: wid,
-      pinIds: [cleanPinId],
-      sourceType: 'manual',
-      status: 'crawled'
-    });
-    await dbSql`
-      UPDATE campaign_pin_graph_seeds
-      SET status = 'crawled',
-          last_crawled_at = NOW()
-      WHERE workspace_id = ${wid}
-        AND seed_pin_id = ${cleanPinId};
     `;
     await dbSql`
       UPDATE competitor_seed_pins
@@ -360,32 +346,62 @@ export async function finalizeCrawledSeedStaging(dbSql, {
 /**
  * Stage-2 finalizer invoked after all parallel Job-2 enrichment workers complete:
  * stamps `campaign_pin_graph_seeds.status = 'crawled'` and owning workspace timestamps
- * without racing peer workers.
+ * strictly for seeds verified as crawled in Job 1 (never overwriting `'failed'` or un-crawled seeds).
  */
 export async function finalizeRelatedSeedStatuses(dbSql, {
   seeds = [],
   workspaceFilterId = null,
+  runStartedAt = null,
   markCampaignPinGraphSeedStatus
 } = {}) {
-  for (const seed of (Array.isArray(seeds) ? seeds : [])) {
+  const seedList = Array.isArray(seeds) ? seeds : [];
+  if (seedList.length === 0 || typeof dbSql !== 'function') return;
+  const pinIds = Array.from(new Set(seedList.map((s) => String(s?.pin_id || '').trim()).filter((id) => /^\d{10,30}$/.test(id))));
+  if (pinIds.length === 0) return;
+
+  const crawledRows = await dbSql`
+    SELECT cs.pin_id FROM cluster_seeds cs
+    WHERE cs.pin_id = ANY(${pinIds}::text[])
+      AND cs.last_crawled_at IS NOT NULL
+      AND (${runStartedAt}::timestamptz IS NULL OR cs.last_crawled_at >= ${runStartedAt}::timestamptz);
+  `;
+  const crawledPinSet = new Set((Array.isArray(crawledRows) ? crawledRows : []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean));
+  if (crawledPinSet.size === 0) return;
+
+  const failedRows = await dbSql`
+    SELECT cpgs.folder_id, cpgs.workspace_id, cpgs.seed_pin_id FROM campaign_pin_graph_seeds cpgs
+    WHERE cpgs.seed_pin_id = ANY(${Array.from(crawledPinSet)}::text[]) AND cpgs.status = 'failed';
+  `;
+  const failedLinkKeys = new Set(
+    (Array.isArray(failedRows) ? failedRows : []).map((r) => `${Number(r.workspace_id)}:${Number(r.folder_id)}:${String(r.seed_pin_id).trim()}`)
+  );
+
+  for (const seed of seedList) {
+    const pid = String(seed?.pin_id || '').trim();
+    if (!crawledPinSet.has(pid)) continue;
+    const links = Array.isArray(seed?.campaign_links) ? seed.campaign_links : [];
+    const runnableLinks = links.filter((l) => {
+      const lpid = String(l?.pin_id || pid).trim();
+      return crawledPinSet.has(lpid) && String(l?.status || '') !== 'failed' && !failedLinkKeys.has(`${Number(l.workspace_id)}:${Number(l.folder_id)}:${lpid}`);
+    });
+    if (links.length > 0 && runnableLinks.length === 0) continue;
+
     const stampedWids = new Set();
     const standaloneWid = workspaceFilterId
       ?? (Number.isSafeInteger(Number(seed?.workspace_id)) && Number(seed.workspace_id) > 0 ? Number(seed.workspace_id) : null);
     if (standaloneWid !== null) {
       stampedWids.add(standaloneWid);
-      await stampCompletedSeedOwnership(dbSql, standaloneWid, seed.pin_id, seed.label);
+      await stampCompletedSeedOwnership(dbSql, standaloneWid, pid, seed.label);
     }
-    for (const link of (Array.isArray(seed?.campaign_links) ? seed.campaign_links : [])) {
+    for (const link of runnableLinks) {
+      const linkPid = String(link.pin_id || pid).trim();
       await markCampaignPinGraphSeedStatus(dbSql, {
-        folderId: link.folder_id,
-        workspaceId: link.workspace_id,
-        seedPinId: link.pin_id,
-        status: 'crawled'
+        folderId: link.folder_id, workspaceId: link.workspace_id, seedPinId: linkPid, status: 'crawled', skipFailed: true
       });
       const linkWid = Number(link.workspace_id);
       if (Number.isInteger(linkWid) && linkWid > 0 && !stampedWids.has(linkWid)) {
         stampedWids.add(linkWid);
-        await stampCompletedSeedOwnership(dbSql, linkWid, link.pin_id, link.label || seed.label);
+        await stampCompletedSeedOwnership(dbSql, linkWid, linkPid, link.label || seed.label);
       }
     }
   }

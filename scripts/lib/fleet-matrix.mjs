@@ -350,6 +350,9 @@ export function parseCliFlags(argv = process.argv.slice(2), options = {}) {
  */
 export function parseOptionalWorkspaceId(rawVal) {
   if (rawVal === undefined || rawVal === null) return null;
+  if (typeof rawVal === 'boolean') {
+    throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
+  }
   const clean = String(rawVal).trim();
   if (!clean || clean.toLowerCase() === 'all') return null;
   if (!/^\d+$/.test(clean)) {
@@ -358,6 +361,28 @@ export function parseOptionalWorkspaceId(rawVal) {
   const parsed = Number(clean);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) {
     throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
+  }
+  return parsed;
+}
+
+/**
+ * Parses an optional CLI positive safe integer (`undefined | null | ''` -> `null`,
+ * strict positive integer -> number, invalid values including `0`, negatives, `'all'`,
+ * booleans, or non-numeric strings -> throws `RangeError`).
+ */
+export function parseOptionalPositiveInt(rawVal, label = 'ID') {
+  if (rawVal === undefined || rawVal === null) return null;
+  if (typeof rawVal === 'boolean') {
+    throw new RangeError(`Invalid ${label} "${rawVal}": must be a positive integer.`);
+  }
+  const clean = String(rawVal).trim();
+  if (!clean) return null;
+  if (!/^\d+$/.test(clean)) {
+    throw new RangeError(`Invalid ${label} "${rawVal}": must be a positive integer.`);
+  }
+  const parsed = Number(clean);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new RangeError(`Invalid ${label} "${rawVal}": must be a positive integer.`);
   }
   return parsed;
 }

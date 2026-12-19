@@ -13,7 +13,10 @@
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mjs';
+import {
+  TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL,
+  trackedCreatorPinWatchlistGuardSql
+} from '../../lib/sql-guards.mjs';
 import {
   LIVE_MASTER_PIN_PREDICATE_SQL,
   liveMasterPinPredicateSql
@@ -117,8 +120,9 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
             WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE AND (${fid}::int IS NULL OR wctp.source_folder_id = ${fid})
               AND (
                 EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = ${wid} AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
-                OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = ${wid} AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp_w.username)
+                OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = ${wid} AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp_w.username AND ww_w.is_paused = FALSE)
               )
+              AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp_w' })}
           ) ws_comp_ids
           JOIN competitor_profiles cp ON cp.id = ws_comp_ids.competitor_id
           CROSS JOIN LATERAL (SELECT LOWER(TRIM(REPLACE(COALESCE(cp.username, ''), '@', ''))) AS username) vh

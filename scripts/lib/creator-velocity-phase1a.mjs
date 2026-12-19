@@ -7,6 +7,7 @@
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
   markCompetitorRemoved404,
@@ -23,6 +24,7 @@ import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { runSettledFatalSafe } from './fleet-runner.mjs';
 import {
   buildCreatorProfileMetricRecord,
   loadCreatorHistoryBaselinesBatch
@@ -90,6 +92,7 @@ export async function purgeDeadCreatorsImmediate(
       tombstoned_count: tombstonedIds.length, tombstoned_ids: tombstonedIds
     };
   } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
     console.warn('[Phase 1A] pruneDeadZeroOneCreators delegation warning:', redactSecrets(err?.message || String(err)));
     return emptyRes;
   }
@@ -124,6 +127,7 @@ export async function runPhase1ABatchPulse(
     try {
       historyMap = await loadCreatorHistoryBaselinesBatch(targetSql, accountIds);
     } catch (hErr) {
+      if (isFatalPgSqlError(hErr)) throw hErr;
       console.warn('[Phase 1A] Batch history baseline lookup warning:', redactSecrets(hErr?.message || String(hErr)));
     }
   }
@@ -176,13 +180,14 @@ export async function runPhase1ABatchPulse(
         `;
         flushedCount += sortedChunk.length;
       } catch (flushErr) {
+        if (isFatalPgSqlError(flushErr)) throw flushErr;
         console.warn('[Phase 1A] Batch pulse upsert warning:', redactSecrets(flushErr?.message || String(flushErr)));
       }
     });
   };
 
   const pulseSem = new Semaphore(Math.max(1, Number(concurrency) || 6));
-  await Promise.allSettled(accounts.map((acc) => pulseSem.run(async () => {
+  await runSettledFatalSafe(accounts.map((acc) => pulseSem.run(async () => {
     if (signal?.aborted) return;
     const cleanUser = String(acc?.username || '').replace(/^@+/, '').trim();
     if (!cleanUser) return;
@@ -211,6 +216,7 @@ export async function runPhase1ABatchPulse(
       liveBoardTargets.push({ competitorId: Number(acc.id), username: cleanUser, totalBoards: built.record.total_boards });
       if (pulseBuffer.length >= batchSize) await flushPulseBatch(pulseBuffer.splice(0, batchSize));
     } catch (pErr) {
+      if (isFatalPgSqlError(pErr)) throw pErr;
       console.warn(`[!] [Phase 1A] Pulse sync warning for ${redactCreator(cleanUser, { id: acc.id })}:`, redactSecrets(pErr?.message || String(pErr)));
     } finally {
       accountsProcessed++;
@@ -227,6 +233,7 @@ export async function runPhase1ABatchPulse(
       const tombRes = await markCompetitorRemoved404(targetSql, { entries: tombstone404Entries });
       tombstonedCount = Number(tombRes?.tombstoned_count || 0);
     } catch (tombErr) {
+      if (isFatalPgSqlError(tombErr)) throw tombErr;
       console.warn('[!] [Phase 1A] Removed 404 tombstone warning:', redactSecrets(tombErr?.message || String(tombErr)));
     }
   }
@@ -238,6 +245,7 @@ export async function runPhase1ABatchPulse(
       prunedCount = Number(pruneRes?.deleted_count || 0);
       console.log(`[✓] [Phase 1A] Permanently purged ${prunedCount} dead (0/0 or 1/1) creator account(s) immediately.`);
     } catch (pruneErr) {
+      if (isFatalPgSqlError(pruneErr)) throw pruneErr;
       console.warn('[!] [Phase 1A] Dead creator immediate purge warning:', redactSecrets(pruneErr?.message || String(pruneErr)));
     }
   }

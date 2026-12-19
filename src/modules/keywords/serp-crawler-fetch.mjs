@@ -61,34 +61,23 @@ export async function fetchSerpSearchPages({
   let bookmark = null;
   let page = 1;
   let preparedGuides = [];
-  const seenPagingIds = new Set();
-  const seenGuestSigs = new Set();
-  const seenPromotedKeys = new Set();
-  let organicPinsCollected = 0;
-  let e1TokenCount = 0;
-  let totalSlotCursor = 0;
+  const seenPagingIds = new Set(), seenGuestSigs = new Set(), seenPromotedKeys = new Set();
+  let organicPinsCollected = 0, e1TokenCount = 0, totalSlotCursor = 0;
   const widKey = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   let consecutive412 = initialConsecutive412 !== null && Number.isFinite(Number(initialConsecutive412))
     ? Math.max(0, Math.floor(Number(initialConsecutive412)))
     : (widKey !== null ? (serpAuth412Counts.get(widKey) || 0) : 0);
-  let paginationAbortedByHttp = false;
-  let authExpired = false;
-  let authExpiredReason = null;
-  let authRateLimited = false;
-  let authRateLimitStatus = null;
-  let authRetryAfterSec = null;
-  let authPagesSucceeded = 0;
-  let lastHttpStatus = null;
-  let lastHeartbeatTime = Date.now();
+  let paginationAbortedByHttp = false, authExpired = false, authExpiredReason = null;
+  let authRateLimited = false, authRateLimitStatus = null, authRetryAfterSec = null;
+  let authPagesSucceeded = 0, lastHttpStatus = null, lastHeartbeatTime = Date.now();
 
-  // Strict 1-Page (25-item) natural browser fingerprint discipline:
-  // Never over-fetch page_size: 50; paginate beyond Page 1 ONLY when effective serp_top_n > 25.
+  // Strict 1-Page (25-item) natural browser fingerprint discipline (`serp_top_n` in [5, 50], max 2 pages).
   const NATURAL_SERP_PAGE_SIZE = 25;
-  const safeTargetCount = Math.max(1, Math.round(Number(targetCount) || NATURAL_SERP_PAGE_SIZE));
+  const safeTargetCount = Math.min(50, Math.max(5, Math.round(Number(targetCount) || NATURAL_SERP_PAGE_SIZE)));
   const pageSize = NATURAL_SERP_PAGE_SIZE;
-  const effectiveMaxPages = safeTargetCount <= NATURAL_SERP_PAGE_SIZE
-    ? 1
-    : Math.max(1, Math.min(40, Number(maxPages) || Math.ceil(safeTargetCount / NATURAL_SERP_PAGE_SIZE)));
+  const requiredPages = Math.ceil(safeTargetCount / NATURAL_SERP_PAGE_SIZE);
+  const requestedPages = Number.isFinite(Number(maxPages)) && Number(maxPages) > 0 ? Math.round(Number(maxPages)) : requiredPages;
+  const effectiveMaxPages = safeTargetCount <= NATURAL_SERP_PAGE_SIZE ? 1 : Math.min(2, Math.max(1, requestedPages));
 
   while (organicPinsCollected < safeTargetCount && page <= effectiveMaxPages) {
     const optionsObj = { query: decodeURIComponent(query), scope: 'pins', page_size: pageSize };
@@ -242,22 +231,10 @@ export async function fetchSerpSearchPages({
   }
 
   return {
-    modeUsed: effectiveMode,
-    authExpired,
-    authExpiredReason,
-    consecutive412,
-    authRateLimited,
-    authRateLimitStatus,
-    authRetryAfterSec,
-    authPagesSucceeded,
-    lastHttpStatus,
-    rawResults,
-    promotedPins,
-    preparedGuides,
-    seenPagingIds,
-    organicPinsCollected,
-    e1TokenCount,
-    paginationAbortedByHttp
+    modeUsed: effectiveMode, authExpired, authExpiredReason, consecutive412,
+    authRateLimited, authRateLimitStatus, authRetryAfterSec, authPagesSucceeded,
+    lastHttpStatus, rawResults, promotedPins, preparedGuides, seenPagingIds,
+    organicPinsCollected, e1TokenCount, paginationAbortedByHttp
   };
 }
 
@@ -405,15 +382,8 @@ export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingI
   }
 
   return {
-    immediateSnapshots,
-    guestImmediateSnapshots,
-    immediateMap,
-    guestImmediateMap,
-    baselineMap,
-    baselineSnapshotDate,
-    existingDisplacedMap,
-    globalSavesMap,
-    globalRepinsMap,
-    masterCacheMap
+    immediateSnapshots, guestImmediateSnapshots, immediateMap, guestImmediateMap,
+    baselineMap, baselineSnapshotDate, existingDisplacedMap,
+    globalSavesMap, globalRepinsMap, masterCacheMap
   };
 }

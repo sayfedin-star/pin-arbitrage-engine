@@ -339,11 +339,8 @@ export async function planSeedDedupAndReuse(sql, {
         if (qualifiedReusedPinIds.length === 0) return 0;
 
         const discardedRows = await tx`
-          SELECT pin_id FROM workspace_newborn_pins
-          WHERE workspace_id = ${wid} AND pin_id = ANY(${qualifiedReusedPinIds}::text[]) AND stage = 'discarded'
-          UNION
-          SELECT pin_id FROM campaign_tracked_pins
-          WHERE workspace_id = ${wid} AND folder_id = ${fid} AND pin_id = ANY(${qualifiedReusedPinIds}::text[]) AND is_active = FALSE
+          SELECT pin_id FROM campaign_dismissed_pins
+          WHERE workspace_id = ${wid} AND folder_id = ${fid} AND pin_id = ANY(${qualifiedReusedPinIds}::text[])
           UNION
           SELECT ump.pin_id FROM universal_master_pins ump
           WHERE ump.pin_id = ANY(${qualifiedReusedPinIds}::text[]) AND NOT ${liveMasterPinPredicateSql(tx, 'ump')};

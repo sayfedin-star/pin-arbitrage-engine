@@ -10,6 +10,9 @@
  *   strictly excluding raw unpromoted `candidate_graph_nodes`.
  */
 
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import {
   fetchUserResource,
   randomJitterMs,
@@ -30,10 +33,17 @@ import {
   upsertCreatorNonBusinessCacheBatch,
   stampCreatorProfileAttemptedBatch
 } from '../src/modules/fanout/creator-metrics-due-sql.mjs';
-import { clampInt, parseBoolFlag, toPositiveIntOrNull } from './lib/fleet-matrix.mjs';
+import {
+  clampInt,
+  parseBoolFlag,
+  parseOptionalPositiveInt,
+  parseOptionalWorkspaceId,
+  toPositiveIntOrNull
+} from './lib/fleet-matrix.mjs';
 import {
   parseCliFlags,
   runFleetLifecycle,
+  runSettledFatalSafe,
   writeGitHubOutput
 } from './lib/fleet-runner.mjs';
 import {
@@ -48,20 +58,13 @@ import {
 
 const VALID_MODES = new Set(['due_only', 'workspace_sync', 'force_all']);
 
-function parseScopedPositiveInt(raw) {
-  if (raw === undefined || raw === null) return null;
-  const s = String(raw).trim();
-  if (!s || s.toLowerCase() === 'all' || !/^\d+$/.test(s)) return null;
-  return toPositiveIntOrNull(s);
-}
-
 function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
   const { flags } = parseCliFlags(argv, { booleanFlags: ['plan', 'force', 'force-refresh'] });
   const rawMode = String(flags.mode ?? env.CREATOR_METRICS_MODE ?? 'due_only').trim().toLowerCase();
   const mode = VALID_MODES.has(rawMode) ? rawMode : 'due_only';
   const plan = parseBoolFlag(flags.plan, false);
-  const workspaceId = parseScopedPositiveInt(flags['workspace-id'] ?? flags.workspace_id ?? env.WORKSPACE_ID);
-  const folderId = parseScopedPositiveInt(flags['folder-id'] ?? flags.folder_id ?? env.FOLDER_ID);
+  const workspaceId = parseOptionalWorkspaceId(flags['workspace-id'] ?? flags.workspace_id ?? env.WORKSPACE_ID);
+  const folderId = parseOptionalPositiveInt(flags['folder-id'] ?? flags.folder_id ?? env.FOLDER_ID, 'FOLDER_ID');
   const forceRefresh = parseBoolFlag(flags['force-refresh'] ?? flags.force ?? env.FORCE_REFRESH, false) || mode === 'force_all';
   const triggerSource = String(flags['trigger-source'] ?? env.TRIGGER_SOURCE ?? 'manual').trim().toLowerCase() || 'manual';
 
@@ -130,7 +133,7 @@ async function pruneDeadEntriesWatchlistSafe(sql, deadEntries) {
   return { deletedCount, protectedCount, deletedHandles };
 }
 
-async function runWorker(sql, cfg) {
+async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, skipJitter = false } = {}) {
   const targets = await loadDueCreatorMetricsTargets(sql, {
     workspaceId: cfg.workspaceId,
     folderId: cfg.folderId,
@@ -171,9 +174,9 @@ async function runWorker(sql, cfg) {
   };
   const recordNeg = (username, status, ttlSeconds) => negCacheEntries.push({ username, status, ttlSeconds });
 
-  await Promise.allSettled(targets.map((acc) => sem.run(async () => {
+  await runSettledFatalSafe(targets.map((acc) => sem.run(async () => {
     try {
-      const res = await fetchUserResource(acc.username, '');
+      const res = await fetchUserResourceFn(acc.username, '');
       if (!res?.ok) {
         const rawStatus = Number(res?.httpStatus ?? res?.status ?? 0);
         if (res?.notFound === true || rawStatus === 404 || rawStatus === 410) {
@@ -193,7 +196,7 @@ async function runWorker(sql, cfg) {
         return;
       }
 
-      const classified = !acc.id ? classifyFetchedCreatorProfile(res, acc.username) : classifyFetchedCreatorProfile(res, acc.username);
+      const classified = classifyFetchedCreatorProfile(res, acc.username);
       if (classified.classification === 'personal') {
         if (acc.id) personalExistingIds.push(acc.id);
         else deadNewSkipped += 1;
@@ -219,6 +222,7 @@ async function runWorker(sql, cfg) {
       buffer.push(built.record);
       if (buffer.length >= BATCH_SIZE) await flushChunk(buffer.splice(0, BATCH_SIZE));
     } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
       errors += 1;
       if (acc.id) transientExistingIds.push(acc.id);
       else recordNeg(acc.username, 'transient_error', CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS);
@@ -227,7 +231,7 @@ async function runWorker(sql, cfg) {
         redactSecrets(err?.message || String(err))
       );
     } finally {
-      await sleep(randomJitterMs(100, 220));
+      if (!skipJitter) await sleep(randomJitterMs(100, 220));
     }
   })));
 
@@ -256,19 +260,33 @@ async function runWorker(sql, cfg) {
   );
 }
 
-runFleetLifecycle(
-  'creator-profile-metrics',
-  async ({ sql }) => {
-    const cfg = parseCliArgs(process.argv.slice(2), process.env);
-    if (cfg.plan) await runPlan(sql, cfg);
-    else await runWorker(sql, cfg);
-  },
-  {
-    sqlOptions: { max: clampInt(process.env.PG_POOL_MAX, 1, 1, 4) },
-    leaseReadyTimeoutMs: 4000,
-    skipStartupJitter: true
-  }
-).catch((err) => {
-  console.error('[CreatorProfileMetrics] Fatal:', redactSecrets(err?.message || String(err)));
-  process.exit(1);
-});
+export {
+  parseCliArgs as parseCliArgsForTest,
+  runWorker as runWorkerForTest
+};
+
+const isDirectRun = Boolean(
+  process.argv[1] && (
+    fileURLToPath(import.meta.url) === path.resolve(process.argv[1]) ||
+    process.argv[1].endsWith('creator-profile-metrics.mjs')
+  )
+);
+
+if (isDirectRun) {
+  runFleetLifecycle(
+    'creator-profile-metrics',
+    async ({ sql }) => {
+      const cfg = parseCliArgs(process.argv.slice(2), process.env);
+      if (cfg.plan) await runPlan(sql, cfg);
+      else await runWorker(sql, cfg);
+    },
+    {
+      sqlOptions: { max: clampInt(process.env.PG_POOL_MAX, 1, 1, 4) },
+      leaseReadyTimeoutMs: 4000,
+      skipStartupJitter: true
+    }
+  ).catch((err) => {
+    console.error('[CreatorProfileMetrics] Fatal:', redactSecrets(err?.message || String(err)));
+    process.exit(1);
+  });
+}

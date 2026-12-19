@@ -20,6 +20,7 @@ import { parseSmartHuntInput } from '../src/modules/newborn/surface-normalizers.
 import {
   isPlainObject,
   parseBoolFlag,
+  parseOptionalPositiveInt,
   splitCsv
 } from './lib/fleet-matrix.mjs';
 import {
@@ -29,7 +30,6 @@ import {
   DEFAULT_FLEET_WORKER_TOTAL
 } from './lib/fleet-runner.mjs';
 import {
-  parsePositiveInt,
   parseOptionalWorkspaceId,
   runNewbornFleetDispatch
 } from './lib/newborn-fleet-dispatch.mjs';
@@ -83,9 +83,9 @@ export function parseNewbornFleetArgs(argv = process.argv.slice(2), env = proces
   const rawBoards = String(flags.boards ?? flags['board-urls'] ?? env?.NEWBORN_BOARDS ?? '').trim();
   const force = parseBoolFlag(flags.force ?? env?.NEWBORN_FORCE, false);
   const sliceInputs = parseBoolFlag(flags['slice-inputs'] ?? flags.slice_inputs ?? env?.NEWBORN_SLICE_INPUTS, false);
-  const runId = parsePositiveInt(flags['run-id'] ?? flags.run_id ?? env?.NEWBORN_RUN_ID ?? env?.RUN_ID);
-  const clusterId = parsePositiveInt(flags['cluster-id'] ?? flags.cluster_id ?? env?.NEWBORN_CLUSTER_ID ?? env?.CLUSTER_ID);
-  const folderId = parsePositiveInt(flags['folder-id'] ?? flags.folder_id ?? env?.NEWBORN_FOLDER_ID ?? env?.FOLDER_ID);
+  const runId = parseOptionalPositiveInt(flags['run-id'] ?? flags.run_id ?? env?.NEWBORN_RUN_ID ?? env?.RUN_ID, 'RUN_ID');
+  const clusterId = parseOptionalPositiveInt(flags['cluster-id'] ?? flags.cluster_id ?? env?.NEWBORN_CLUSTER_ID ?? env?.CLUSTER_ID, 'CLUSTER_ID');
+  const folderId = parseOptionalPositiveInt(flags['folder-id'] ?? flags.folder_id ?? env?.NEWBORN_FOLDER_ID ?? env?.FOLDER_ID, 'FOLDER_ID');
   const rawWorkspaceInput = [flags['workspace-id'], flags.workspace_id, env?.NEWBORN_WORKSPACE_ID, env?.WORKSPACE_ID]
     .find((v) => v !== undefined && v !== null && String(v).trim() !== '');
   const workspaceId = parseOptionalWorkspaceId(rawWorkspaceInput);

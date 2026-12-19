@@ -254,7 +254,7 @@ export async function fetchQueuedCampaignPinGraphSeeds(
  * Preserves original crawl timestamp when `lastCrawledAt` or `preserveExistingTimestamp` is supplied.
  */
 export async function markCampaignPinGraphSeedStatus(dbSql, {
-  folderId, workspaceId = null, seedPinId, status = 'crawled', lastCrawledAt = null, preserveExistingTimestamp = false
+  folderId, workspaceId = null, seedPinId, status = 'crawled', lastCrawledAt = null, preserveExistingTimestamp = false, skipFailed = false
 } = {}) {
   const fid = Number(folderId);
   const wid = toPositiveIntOrNull(workspaceId);
@@ -271,7 +271,8 @@ export async function markCampaignPinGraphSeedStatus(dbSql, {
         last_crawled_at = CASE WHEN ${safeStatus} = 'crawled' THEN ${crawledTsExpr} ELSE cpgs.last_crawled_at END
     WHERE cpgs.folder_id = ${fid}
       AND cpgs.seed_pin_id = ${pid}
-      AND (${wid}::int IS NULL OR cpgs.workspace_id = ${wid}::int);
+      AND (${wid}::int IS NULL OR cpgs.workspace_id = ${wid}::int)
+      AND (${Boolean(skipFailed)}::boolean = FALSE OR cpgs.status <> 'failed');
   `;
   return true;
 }
@@ -305,9 +306,7 @@ export async function recordCampaignRelatedPins(dbSql, {
 
   const tracked = await runInTx(dbSql, async (tx) => {
     const discardedRows = await tx`
-      SELECT pin_id FROM workspace_newborn_pins WHERE workspace_id = ${wid} AND pin_id = ANY(${matchingIds}::text[]) AND stage = 'discarded'
-      UNION
-      SELECT pin_id FROM campaign_tracked_pins WHERE workspace_id = ${wid} AND folder_id = ${fid} AND pin_id = ANY(${matchingIds}::text[]) AND is_active = FALSE
+      SELECT pin_id FROM campaign_dismissed_pins WHERE workspace_id = ${wid} AND folder_id = ${fid} AND pin_id = ANY(${matchingIds}::text[])
       UNION
       SELECT ump.pin_id FROM universal_master_pins ump WHERE ump.pin_id = ANY(${matchingIds}::text[]) AND NOT ${liveMasterPinPredicateSql(tx, 'ump')};
     `;
