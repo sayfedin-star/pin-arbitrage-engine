@@ -148,13 +148,18 @@ async function testDispatchOwnershipAndRoomCaps(tx) {
 
   // Seed 5 pinned domains & 5 pin graph seeds in WS1 folder for real pagination + wire cap check
   for (let i = 1; i <= 5; i++) {
+    const seedPinId = `99870000000000020${i}`;
+    await tx`
+      INSERT INTO public.universal_master_pins (pin_id, title, domain, clean_domain, destination_url, save_count, is_hydrated)
+      VALUES (${seedPinId}, ${`W3B Seed Pin ${i}`}, ${`pg16-dom-${i}.com`}, ${`pg16-dom-${i}.com`}, ${`https://pg16-dom-${i}.com/p/${i}`}, 100, TRUE);
+    `;
     await tx`
       INSERT INTO public.folder_pinned_domains (folder_id, workspace_id, domain, notes)
       VALUES (${f1.id}, ${ws1.id}, ${`pg16-dom-${i}.com`}, 'note');
     `;
     await tx`
-      INSERT INTO public.campaign_pin_graph_seeds (folder_id, workspace_id, seed_pin_id, source_type, status, depth)
-      VALUES (${f1.id}, ${ws1.id}, ${`99870000000000020${i}`}, 'manual', 'queued', 1);
+      INSERT INTO public.campaign_pin_graph_seeds (folder_id, workspace_id, seed_pin_id, source_type, status)
+      VALUES (${f1.id}, ${ws1.id}, ${seedPinId}, 'manual', 'queued');
     `;
   }
 

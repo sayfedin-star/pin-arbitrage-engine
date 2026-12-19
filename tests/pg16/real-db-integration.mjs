@@ -49,6 +49,10 @@ import { runWave2TrackAPg16Tests } from './helpers/wave2-track-a-pg16-tests.mjs'
 import { runWave2TrackBPg16Tests } from './helpers/wave2-track-b-pg16-tests.mjs';
 import { runWave2TrackCPg16Tests } from './helpers/wave2-track-c-pg16-tests.mjs';
 import { runWave2TrackDPg16Tests } from './helpers/wave2-track-d-pg16-tests.mjs';
+import { runWave3TrackAPg16Tests } from './helpers/wave3-track-a-pg16-tests.mjs';
+import { runWave3TrackBPg16Tests } from './helpers/wave3-track-b-pg16-tests.mjs';
+import { runWave3TrackCPg16Tests } from './helpers/wave3-track-c-pg16-tests.mjs';
+import { runWave3TrackDPg16Tests } from './helpers/wave3-track-d-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -190,5 +194,21 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves Wave 2 Track D on real PG16: Unified Creator Directory Status (0 cross-WS/404/personal leaks + bare-handle expiry) and Single Campaign Dismissal SSOT (campaign_dismissed_pins only, 0 dismissed_folder_ids)', async () => {
     await runWave2TrackDPg16Tests(sql);
+  });
+
+  it('proves Wave 3 Track A on real PG16: Pulse 24h/3d V7_LATERAL (0 disk spill, 0 repeated live_universe loops, pins_daily_metrics_pkey), GT-SP-01/S-05/NEW-SPEED-01 index plans, K1 MATERIALIZED & S-01/Fleet accelerations', async () => {
+    await runWave3TrackAPg16Tests(sql);
+  });
+
+  it('proves Wave 3 Track B on real PG16: S-02 single-pass listFolderPromotedPins, strict WS ownership on dispatch routes, <=50 pagination / <65 KiB wire caps & stored-XSS neutralization', async () => {
+    await runWave3TrackBPg16Tests(sql);
+  });
+
+  it('proves Wave 3 Track C on real PG16: Zero-Footgun Cloudflare proxy/CSRF enforcement, real TCP keep-alive active_http_requests accounting & www_auth circuit breaker isolation', async () => {
+    await runWave3TrackCPg16Tests(sql);
+  });
+
+  it('proves Wave 3 Track D on real PG16: 251x->1x L3 batched invalidation, Dual-ID narrowing, Two-Tier Cache Epoch churn isolation & non-canonical edge cache eviction', async () => {
+    await runWave3TrackDPg16Tests(sql);
   });
 });
