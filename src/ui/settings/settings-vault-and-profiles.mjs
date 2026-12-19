@@ -2,7 +2,7 @@
  * src/ui/settings/settings-vault-and-profiles.mjs
  *
  * Calm Slate Monochrome SSR fragments for Settings Cards 4–6:
- * - Interest Taxonomy Harvester (Zero-Cookie cadence, cooldowns, caps, 7d empty retry)
+ * - Interest Taxonomy Harvester (Zero-Cookie cadence, cooldowns, Active Discovery scope, 7d empty retry)
  * - Write-Only Session Cookie Vault (Honest 5-state health + live Test Cookie)
  * - Workspace Switcher & CRUD (/api/workspaces)
  */
@@ -34,7 +34,7 @@ export function getSettingsSecondaryCardsHtml() {
           'settings-card-taxonomy-title',
           'tags',
           'Interest Taxonomy Harvester',
-          'Zero-Cookie Pinterest Ideas taxonomy cadence, unmapped cooldown, Active Discovery scope, and worker batch caps.',
+          'Zero-Cookie Pinterest Ideas taxonomy cadence, annotation &amp; unmapped cooldowns, Active Discovery scope, and 7-day empty-annotation retry.',
           '<span class="pae-panel self-start sm:self-auto px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300">Zero-Cookie · 100y Cache</span>'
         )}
 
@@ -140,7 +140,7 @@ export function getSettingsSecondaryCardsHtml() {
               <div class="pae-panel px-3 py-2 text-xs text-slate-800 dark:text-slate-200 font-mono break-words" x-text="'Status detail: ' + cookieLastError"></div>
             </template>
             <template x-if="cookieCheckedAt">
-              <div class="text-[11px] pae-num pae-muted" x-text="'Last checked: ' + formatCookieCheckedAt(cookieCheckedAt)"></div>
+              <div class="text-[11px] pae-num pae-muted" x-text="'Last checked: ' + formatCookieCheckedAtUtc(cookieCheckedAt)"></div>
             </template>
           </div>
         </template>
@@ -148,14 +148,19 @@ export function getSettingsSecondaryCardsHtml() {
         <div class="pae-panel px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs" role="status" aria-label="Zone-A Guard telemetry">
           <div class="flex items-center gap-2 flex-wrap">
             <span class="font-semibold pae-text">Zone-A Guard</span>
-            <span class="pae-num pae-muted" x-text="formatNumberSafe(zoneAGuard.daily_requests || 0) + ' daily requests'">0 daily requests</span>
+            <span class="pae-muted">Auth Requests Today (UTC):</span>
+            <span class="pae-num font-semibold pae-text" x-text="formatNumberSafe(zoneAGuard.daily_requests || 0)">0</span>
+            <template x-if="zoneAGuard.daily_date">
+              <span class="text-[11px] pae-num pae-muted" x-text="'(' + formatZoneADailyDate(zoneAGuard.daily_date) + ')'"></span>
+            </template>
             <template x-if="zoneAGuard.parallel_mode">
-              <span class="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-700 dark:text-slate-300">Parallel mode</span>
+              <span class="px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-[10px] font-mono font-semibold text-emerald-700 dark:text-emerald-400">Parallel Mode: Active</span>
             </template>
           </div>
-          <span class="px-2 py-0.5 rounded-md border text-[11px] font-mono font-semibold"
-                :class="zoneAGuard.is_cooling_down ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300' : 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400'"
-                x-text="zoneAGuard.is_cooling_down ? ('Cooling down until ' + formatZoneACooldownUntil(zoneAGuard.cooldown_until)) : 'Ready'">Ready</span>
+          <template x-if="zoneAGuard.is_cooling_down">
+            <span class="px-2 py-0.5 rounded-md border text-[11px] font-mono font-semibold bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300"
+                  x-text="formatZoneACooldownStatus()"></span>
+          </template>
         </div>
 
         <div class="space-y-3">

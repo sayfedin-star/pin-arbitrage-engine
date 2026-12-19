@@ -1,12 +1,13 @@
 /**
  * tests/106-v6-session1-lease-and-guest-stress.test.mjs
  *
- * Milestone 4 Adversarial Stress & Regression Suite (Session 1 Core Unification):
- *   1. 20-shard `withWorkspaceAuthSessionLease(..., { mode: 'fleet' })` serialization & 429 fast-exit
- *   2. `mode: 'interactive'` 4s fallback cap & `fetchLiveRelatedPinsPageOnePreview` Zone-B Guest fallback
- *   3. 4-Tier Guest Resolver (`0 -> 1 -> 2 -> 3 -> 4`) & Atomic Same-Day Promotion CTE
- *   4. Session-1 invariants: 9-tag Write-Once, 13 forbidden metadata keys, non-latching `is_repin`,
- *      and Pidgets `is_missing: true` never tombstoning a pin
+ * V6 Parallel Zone-A Guard, Guest Fallback, 4-Tier Guest Resolver & Settings UI Stress Suite:
+ *   1. 20-shard parallel `runWorkspaceAuthSession`, `parallel_mode: true`, >1200 volume & `flushAuthTelemetryDelta` batching
+ *   2. Global `auth_cooldown_until` ONLY on explicit `Retry-After` or `>= 2` consecutive 429s + 401/3x412 `cookie_health = 'expired'`
+ *   3. Active cooldown instant Guest fallback in `fetchLiveRelatedPinsPageOnePreview` (0 cookies)
+ *   4. 4-Tier Guest Resolver (`0 -> 1 -> 2 -> 3 -> 4`) & Atomic Same-Day Promotion CTE
+ *   5. Session-1 invariants: 9-tag Write-Once, 25 forbidden metadata keys, non-latching `is_repin`, Pidgets `is_missing` guard
+ *   6. Settings Studio UI Zone-A markup, strict UTC formatters, `boards.max_boards_per_keyword` & 0 legacy caps/aliases
  */
 
 import { describe, it } from 'node:test';
@@ -15,16 +16,12 @@ import assert from 'node:assert/strict';
 import { getPinterestCircuitBreaker, resetAllPinterestCircuitBreakers } from '../src/lib/circuit-breaker.mjs';
 import { pinterestRequestJson } from '../src/core/pinterest/client.mjs';
 import { extractAnnotations } from '../src/core/pinterest/pin-formatter-annotations.mjs';
-import {
-  MAX_VISUAL_ANNOTATION_TAGS,
-  MAX_CANONICAL_ANNOTATIONS,
-  sanitizeVisualAnnotations
-} from '../src/domain/pin-intelligence-titles.mjs';
-import {
-  FORBIDDEN_UMP_METADATA_KEYS,
-  buildRichPinMetadataPayload
-} from '../src/domain/pin-intelligence-meta.mjs';
-import { runWorkspaceAuthSession } from '../src/modules/workspaces/auth-session-guard.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, MAX_CANONICAL_ANNOTATIONS, sanitizeVisualAnnotations } from '../src/domain/pin-intelligence-titles.mjs';
+import { FORBIDDEN_UMP_METADATA_KEYS, buildRichPinMetadataPayload } from '../src/domain/pin-intelligence-meta.mjs';
+import { buildZoneAGuardTelemetry, createWorkspacePinterestAuthHooks, flushAuthTelemetryDelta, runWorkspaceAuthSession } from '../src/modules/workspaces/auth-session-guard.mjs';
+import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
+import { getClientJsAsset } from '../src/ui/client-assets.mjs';
+import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { fetchLiveRelatedPinsPageOnePreview } from '../src/modules/related-pins/live-preview.mjs';
 import { resolveGuestPinsFourTier } from '../src/modules/pins/guest-pin-resolver.mjs';
 import { promoteUnresolvedGuestPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
@@ -33,6 +30,7 @@ import { normalizePinResourceDetails, upsertMasterCatalogNonDestructiveTx } from
 import { isConfirmedDeletedPin } from '../src/modules/pins/ingest-normalizer-fields.mjs';
 import { applyLiveTombstoneOverrides, tombstoneMasterPins } from '../src/modules/pins/tombstone.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
+import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const utcToday = () => new Date().toISOString().slice(0, 10);
@@ -115,9 +113,41 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     assert.equal(results.filter((r) => r.ok && !r.blocked).length, 20);
     assert.equal(getRow(1).auth_daily_requests, 20);
     assert.equal(sql.calls.some((c) => /auth_lease_/i.test(c.sql)), false);
+    const telem = buildZoneAGuardTelemetry(getRow(1));
+    assert.deepEqual(telem, { daily_requests: 20, daily_date: utcToday(), cooldown_until: null, is_cooling_down: false, parallel_mode: true });
+    assert.equal('daily_cap' in telem || 'lease_active' in telem, false);
+
+    // High-volume >1200 daily requests runs unblocked + flushAuthTelemetryDelta batches 20 reqs/flush (+ finally)
+    const batchGuard = createParallelGuardSql({ workspace_id: 2, cookie_health: 'valid', auth_daily_requests: 1500 });
+    const batchRes = await runWorkspaceAuthSession(batchGuard.sql, 2, async (ctx) => {
+      for (let i = 0; i < 25; i++) await ctx.authHooks.onAuthSuccess();
+      return { ok: true, dailyBefore: ctx.dailyRequests };
+    });
+    assert.equal(batchRes.ok, true);
+    assert.equal(batchRes.dailyBefore, 1500);
+    const telUpdates = batchGuard.sql.calls.filter((c) => /UPDATE\s+workspace_settings\s+SET\s+auth_daily_requests\s*=/i.test(c.sql));
+    assert.equal(telUpdates.length, 2, '25 auth successes must batch into strictly 2 UPDATEs (20 + 5)');
+    assert.equal(batchGuard.getRow(2).auth_daily_requests, 1525);
+    assert.equal(await flushAuthTelemetryDelta(batchGuard.sql, 2, { requests: 17 }), 17);
+    assert.equal(batchGuard.getRow(2).auth_daily_requests, 1542);
   });
 
-  it('2. HTTP 429 with explicit Retry-After propagates 60-120s auth_cooldown_until so subsequent shards fast-exit with 0 Zone-A calls', async () => {
+  it('2. Cooldown triggers ONLY on explicit Retry-After or >=2 consecutive 429s; 401 & 3x412 mark cookie_health=expired', async () => {
+    // 2a. Single 429 without Retry-After never triggers cooldown; 200 resets streak; 2nd consecutive 429 triggers global cooldown
+    const streakGuard = createParallelGuardSql({ workspace_id: 3, cookie_health: 'valid' });
+    const hooks = createWorkspacePinterestAuthHooks({ sql: streakGuard.sql, workspaceId: 3, cookieSource: 'workspace:3:pinterest_cookie_enc' });
+    const cd1 = await hooks.onAuthCooldown({ status: 429 });
+    assert.deepEqual([cd1.triggered, cd1.persisted, streakGuard.getRow(3).auth_cooldown_until], [false, false, null]);
+    await hooks.onAuthSuccess();
+    const cdAfterOk = await hooks.onAuthCooldown({ status: 429 });
+    assert.deepEqual([cdAfterOk.triggered, cdAfterOk.persisted, streakGuard.getRow(3).auth_cooldown_until], [false, false, null]);
+    const cd2 = await hooks.onAuthCooldown({ status: 429 });
+    assert.equal(cd2.triggered, true);
+    assert.equal(cd2.persisted, true);
+    assert.ok(Date.parse(streakGuard.getRow(3).auth_cooldown_until) >= Date.now() + 55_000);
+    await hooks.flushTelemetry();
+
+    // 2b. HTTP 429 with explicit Retry-After propagates 60-120s auth_cooldown_until & fast-exits 19 subsequent shards
     const { sql, getRow } = createParallelGuardSql({ workspace_id: 1, cookie_health: 'valid' });
     resetAllPinterestCircuitBreakers();
     const isolatedBreaker = getPinterestCircuitBreaker('www');
@@ -151,6 +181,22 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     } finally {
       resetAllPinterestCircuitBreakers();
     }
+
+    // 2c. HTTP 401 immediately expires vault cookie; HTTP 412 expires on 3rd consecutive 412
+    const exp401 = createParallelGuardSql({ workspace_id: 4, cookie_health: 'valid' });
+    await runWorkspaceAuthSession(exp401.sql, 4, async (ctx) => { await ctx.authHooks.onAuthExpired({ reason: 'HTTP_401' }); });
+    assert.equal(exp401.getRow(4).cookie_health, 'expired');
+    const blocked401 = await runWorkspaceAuthSession(exp401.sql, 4, async () => ({ ok: true }));
+    assert.deepEqual([blocked401.blocked, blocked401.reason, blocked401.cookieHealth], [true, 'cookie_unhealthy', 'expired']);
+
+    const exp412 = createParallelGuardSql({ workspace_id: 5, cookie_health: 'valid' });
+    await runWorkspaceAuthSession(exp412.sql, 5, async (ctx) => {
+      assert.equal((await ctx.authHooks.onAuthFailure({ status: 412 })).handledExpiry, false);
+      assert.equal((await ctx.authHooks.onAuthFailure({ status: 412 })).handledExpiry, false);
+      assert.equal(exp412.getRow(5).cookie_health, 'valid');
+      assert.equal((await ctx.authHooks.onAuthFailure({ status: 412 })).handledExpiry, true);
+    });
+    assert.equal(exp412.getRow(5).cookie_health, 'expired');
   });
 
   it('3. Active cooldown causes instant Guest fallback in fetchLiveRelatedPinsPageOnePreview with zero cookies', async () => {
@@ -321,52 +367,31 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
 
     // 11 tags containing stopwords ('for', 'and', 'with', 'the', 'in') -> exact first 9 preserved in PinResource order
     const stopwordTags = [
-      { name: 'Ideas For Living Room', url: '/ideas/living/1001/' },
-      { name: 'Oak And Linen', url: '/ideas/oak/1002/' },
-      { name: 'Decor With Plants', url: '/ideas/plants/1003/' },
-      { name: 'The Minimalist Home', url: '/ideas/min/1004/' },
-      { name: 'Style In Kitchen', url: '/ideas/kit/1005/' },
-      { name: 'Tag Six', url: '/ideas/six/1006/' },
-      { name: 'Tag Seven', url: '/ideas/seven/1007/' },
-      { name: 'Tag Eight', url: '/ideas/eight/1008/' },
-      { name: 'Tag Nine', url: '/ideas/nine/1009/' },
-      { name: 'Tag Ten', url: '/ideas/ten/1010/' },
+      { name: 'Ideas For Living Room', url: '/ideas/living/1001/' }, { name: 'Oak And Linen', url: '/ideas/oak/1002/' },
+      { name: 'Decor With Plants', url: '/ideas/plants/1003/' }, { name: 'The Minimalist Home', url: '/ideas/min/1004/' },
+      { name: 'Style In Kitchen', url: '/ideas/kit/1005/' }, { name: 'Tag Six', url: '/ideas/six/1006/' },
+      { name: 'Tag Seven', url: '/ideas/seven/1007/' }, { name: 'Tag Eight', url: '/ideas/eight/1008/' },
+      { name: 'Tag Nine', url: '/ideas/nine/1009/' }, { name: 'Tag Ten', url: '/ideas/ten/1010/' },
       { name: 'Tag Eleven', url: '/ideas/eleven/1011/' }
     ];
     const extracted = extractAnnotations({ pin_join: { annotations_with_links: stopwordTags } });
-    assert.equal(extracted.annotations.length, 9);
-    assert.equal(extracted.annotationsWithLinks.length, 9);
+    assert.deepEqual([extracted.annotations.length, extracted.annotationsWithLinks.length, sanitizeVisualAnnotations(stopwordTags).length], [9, 9, 9]);
     assert.deepEqual(extracted.annotations.map((a) => a.name), stopwordTags.slice(0, 9).map((t) => t.name));
-    assert.equal(sanitizeVisualAnnotations(stopwordTags).length, 9);
 
-    // 24 forbidden metadata keys stripped
+    // 25 forbidden metadata keys stripped
     const pollutedMeta = Object.fromEntries(FORBIDDEN_UMP_METADATA_KEYS.map((k, i) => [k, i + 1]));
-    const builtMeta = buildRichPinMetadataPayload({
-      pin_id: '777000000001',
-      metadata: { ...pollutedMeta, annotations_with_links: stopwordTags }
-    });
-    for (const fk of FORBIDDEN_UMP_METADATA_KEYS) {
-      assert.equal(Object.hasOwn(builtMeta, fk), false, `Forbidden key leaked: ${fk}`);
-    }
+    const builtMeta = buildRichPinMetadataPayload({ pin_id: '777000000001', metadata: { ...pollutedMeta, annotations_with_links: stopwordTags } });
+    for (const fk of FORBIDDEN_UMP_METADATA_KEYS) assert.equal(Object.hasOwn(builtMeta, fk), false, `Forbidden key leaked: ${fk}`);
     assert.equal(builtMeta.annotations_with_links.length, 9);
 
     // Non-latching is_repin on authoritative PinResource preserving creator_username
-    const hydrated = normalizePinResourceDetails({
-      id: '777000000002',
-      is_repin: false,
-      creator_username: 'original_creator',
-      pinner_username: 'original_creator',
-      saves: 120,
-      repins: 10
-    });
+    const hydrated = normalizePinResourceDetails({ id: '777000000002', is_repin: false, creator_username: 'original_creator', pinner_username: 'original_creator', saves: 120, repins: 10 });
     assert.equal(hydrated.has_explicit_repin_flag, true);
     const batch = prepareBatchIngestionPayload([
       { pin_id: '777000000002', is_repin: true, pinner_username: 'repinner_a', saves: 50 },
       { ...hydrated, _source: 'PinResource', pin_resource_checked: true }
     ]);
-    assert.equal(batch.rows.length, 1);
-    assert.equal(batch.rows[0].is_repin, false);
-    assert.equal(batch.rows[0].creator_username, 'original_creator');
+    assert.deepEqual([batch.rows.length, batch.rows[0].is_repin, batch.rows[0].creator_username], [1, false, 'original_creator']);
 
     // catalog-hydration inspects transient incoming.has_explicit_repin_flag in ON CONFLICT while stripping it from persisted metadata
     const hydSql = createMockSql((q) => (q.includes('INSERT INTO universal_master_pins') ? [{ cnt: 1, clean_ids: ['777000000002'] }] : []));
@@ -388,5 +413,47 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     const tombRes = await tombstoneMasterPins(tombSql, [pidgetsMissing]);
     assert.equal(tombRes.tombstonedCount, 0);
     assert.equal(tombSql.calls.length, 0);
+  });
+
+  it('6. Settings Studio UI renders parallel Zone-A Guard (UTC), boards.max_boards_per_keyword & zero legacy caps/aliases', () => {
+    const html = getSettingsPageHtml();
+    const jsCode = getClientJsAsset('settings').code;
+    for (const reqSnippet of [
+      'Zone-A Guard', 'Auth Requests Today (UTC):', 'Parallel Mode: Active',
+      'formatZoneACooldownStatus()', 'formatZoneADailyDate(zoneAGuard.daily_date)',
+      'formatCookieCheckedAtUtc(cookieCheckedAt)', 'Boards / Keyword',
+      'form.extraction_targets.boards.max_boards_per_keyword', 'min="1" max="50"'
+    ]) {
+      assert.ok(html.includes(reqSnippet), `Settings HTML missing "${reqSnippet}"`);
+    }
+    for (const banned of [
+      '/ 1,200', '1,200', 'daily_cap', 'lease_active', 'Lease Busy', 'auth_lease_',
+      'taxonomy_daily_harvest_limit', 'taxonomy_interactive_sync_limit', 'worker batch caps',
+      'toLocaleDateString', 'toLocaleTimeString', 'toLocaleString'
+    ]) {
+      assert.equal(html.includes(banned), false, `Settings HTML must not contain "${banned}"`);
+      assert.equal(jsCode.includes(banned), false, `Settings client JS must not contain "${banned}"`);
+    }
+    assert.equal(/boards\.max_boards(?!_per_keyword)\b/.test(html + '\n' + jsCode), false, 'Zero legacy boards.max_boards alias allowed');
+
+    const rig = instantiateStudioWithShell({
+      shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code,
+      studioCode: jsCode, factoryExpr: 'window.settingsApp()', pathname: '/settings'
+    });
+    const vm = rig.appInstance;
+    assertAlpineTemplateBindings({ html, appInstance: vm, win: rig.win, doc: rig.doc, storage: rig.storage, extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label: 'settings-zone-a-utc' });
+    assert.equal(vm.form.extraction_targets.boards.max_boards_per_keyword, 5);
+    assert.equal('max_boards' in vm.form.extraction_targets.boards, false);
+    assert.equal('taxonomy_daily_harvest_limit' in vm.form || 'taxonomy_interactive_sync_limit' in vm.form, false);
+
+    vm._applyZoneAGuard({ daily_requests: 1540, daily_date: '2026-12-19', cooldown_until: new Date(Date.now() + 90_000).toISOString(), is_cooling_down: true, parallel_mode: true });
+    assert.deepEqual([vm.zoneAGuard.daily_requests, vm.zoneAGuard.parallel_mode, vm.zoneAGuard.is_cooling_down], [1540, true, true]);
+    assert.match(vm.formatZoneACooldownStatus(), /^Cooldown \(\d+s · until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)$/);
+    assert.equal(vm.formatZoneACooldownUntil('2026-12-19T18:45:00.000Z'), '2026-12-19 18:45 UTC');
+    assert.equal(vm.formatZoneADailyDate('2026-12-19'), '2026-12-19 UTC');
+    assert.equal(vm.formatCookieCheckedAtUtc('2026-12-19T10:05:00.000Z'), '2026-12-19 10:05 UTC');
+    assert.equal(vm.formatWorkspaceCreatedAt('2026-01-01T00:00:00.000Z'), 'Created 2026-01-01 UTC');
+    vm._applyZoneAGuard({ daily_requests: 1540, daily_date: '2026-12-19', cooldown_until: null, is_cooling_down: false, parallel_mode: true });
+    assert.equal(vm.formatZoneACooldownStatus(), '');
   });
 });

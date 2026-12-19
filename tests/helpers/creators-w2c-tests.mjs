@@ -18,7 +18,7 @@
 
 import assert from 'node:assert/strict';
 
-import { runWorkspaceAuthSession } from '../../src/modules/workspaces/auth-session-guard.mjs';
+import { buildZoneAGuardTelemetry, runWorkspaceAuthSession } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { deleteCompetitor } from '../../src/modules/creators/competitors-seeds-and-admin.mjs';
 import { persistCompetitorSyncArtifacts } from '../../src/modules/creators/competitors-sync-persist.mjs';
 import { getCompetitorDetail } from '../../src/modules/creators/creator-detail-service.mjs';
@@ -63,6 +63,17 @@ export async function runWave2CCreatorsBehavioralTests() {
   assert.equal(deniedSession.blocked, true, 'Invalid workspace id must fail closed in runWorkspaceAuthSession');
   assert.equal(deniedSession.reason, 'invalid_args');
   assert.equal(guardSql.calls.length, 0, 'Invalid guard args must short-circuit with 0 DB queries');
+
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const highVolSql = createMockSql((q) => (/SELECT cookie_health, auth_cooldown_until/i.test(q)
+    ? [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: todayUtc, auth_daily_requests: 2500 }]
+    : []));
+  const highVolRes = await runWorkspaceAuthSession(highVolSql, 2, async (ctx) => ({ ok: true, daily: ctx.dailyRequests }));
+  assert.deepEqual(highVolRes, { ok: true, daily: 2500 }, 'Parallel Zone-A must run unblocked past legacy 1200 daily counter');
+  assert.equal(highVolSql.calls.some((c) => /auth_lease_/i.test(c.sql)), false, 'Parallel Zone-A must emit zero auth_lease_* SQL');
+  const parallelTelem = buildZoneAGuardTelemetry({ auth_daily_date: todayUtc, auth_daily_requests: 2500, auth_cooldown_until: null });
+  assert.deepEqual(parallelTelem, { daily_requests: 2500, daily_date: todayUtc, cooldown_until: null, is_cooling_down: false, parallel_mode: true });
+  assert.equal('daily_cap' in parallelTelem || 'lease_active' in parallelTelem, false);
 
   for (const code of ['42P01', '42703', '23505', '22P02']) {
     const fatalCooldownSql = createMockSql((q) => {

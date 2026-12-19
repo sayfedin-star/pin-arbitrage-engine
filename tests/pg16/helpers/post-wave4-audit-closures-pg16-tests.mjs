@@ -38,6 +38,7 @@ import { promoteUnresolvedGuestPinsBatch } from '../../../src/modules/pins/batch
 import { syncPopularPinsHistory, loadKeywordPopularPinsHistory } from '../../../src/modules/keywords/trends-popular-pins.mjs';
 import { markExistingCreatorPersonal } from '../../../src/modules/creators/competitors-profile-sync-helpers.mjs';
 import { saveWorkspaceCookie, clearWorkspaceCookie } from '../../../src/modules/workspaces/cookie-vault.mjs';
+import { flushAuthTelemetryDelta } from '../../../src/modules/workspaces/auth-session-guard.mjs';
 import { getWorkspaceSettings } from '../../../src/modules/workspaces/settings-store.mjs';
 import { fetchDueWatchlistPinSeeds } from '../../../scripts/lib/cluster-intel-staging.mjs';
 
@@ -345,7 +346,18 @@ async function proveTrackCDAndEClosures(tx) {
   const remainingLinks = await tx`SELECT id FROM public.folder_competitor_items WHERE competitor_id IN (${cpApp.id}, ${cpFleet.id});`;
   assert.equal(remainingLinks.length, 0, 'Personal churn must unlink folder_competitor_items on both app & fleet paths');
 
-  // (E1) Cookie Vault cooldown reset on saveWorkspaceCookie & clearWorkspaceCookie
+  // (E1) 41-table lock, zero auth_lease_* columns, parallel >1200 telemetry & Cookie Vault cooldown reset
+  const [tblCnt] = await tx`SELECT COUNT(*)::int AS cnt FROM pg_tables WHERE schemaname = 'public';`;
+  assert.equal(Number(tblCnt.cnt), 41, 'Expected strictly 41 public base tables');
+  const leaseCols = await tx`
+    SELECT column_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'workspace_settings' AND column_name LIKE 'auth_lease_%';
+  `;
+  assert.equal(leaseCols.length, 0, 'workspace_settings must contain zero auth_lease_* columns');
+  assert.equal(await flushAuthTelemetryDelta(tx, ws.id, { requests: 1250 }), 1250);
+  const [telRow] = await tx`SELECT auth_daily_requests FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
+  assert.equal(Number(telRow.auth_daily_requests), 1250, 'Parallel Zone-A daily counter must exceed legacy 1200 cap cleanly');
+
   await tx`
     UPDATE public.workspace_settings
     SET auth_cooldown_until = NOW() + INTERVAL '45 minutes'
@@ -353,6 +365,7 @@ async function proveTrackCDAndEClosures(tx) {
   `;
   const saved = await saveWorkspaceCookie(tx, ws.id, 'csrftoken=pw4test123; _pinterest_sess=abc9876543210', { env: { COOKIE_ENCRYPTION_KEY: TEST_COOKIE_KEY_HEX } });
   assert.deepEqual([saved.zone_a_guard.cooldown_until, saved.zone_a_guard.is_cooling_down, saved.zone_a_guard.parallel_mode], [null, false, true]);
+  assert.equal('daily_cap' in saved.zone_a_guard || 'lease_active' in saved.zone_a_guard, false);
   const [afterSave] = await tx`SELECT auth_cooldown_until FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
   assert.equal(afterSave.auth_cooldown_until, null);
 
@@ -363,16 +376,20 @@ async function proveTrackCDAndEClosures(tx) {
   `;
   const cleared = await clearWorkspaceCookie(tx, ws.id);
   assert.deepEqual([cleared.zone_a_guard.cooldown_until, cleared.zone_a_guard.is_cooling_down, cleared.zone_a_guard.parallel_mode], [null, false, true]);
+  assert.equal('daily_cap' in cleared.zone_a_guard || 'lease_active' in cleared.zone_a_guard, false);
   const [afterClear] = await tx`SELECT auth_cooldown_until FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
   assert.equal(afterClear.auth_cooldown_until, null);
 
-  // (E2) match_mode='all' WS1 symmetry + retired related_pins.enabled absent
+  // (E2) WS1 === WSN symmetry: match_mode='all', boards.max_boards_per_keyword=5, retired keys absent
   const ws1Settings = await getWorkspaceSettings(tx, 1);
   const freshSettings = await getWorkspaceSettings(tx, ws.id);
-  assert.equal(ws1Settings.pin_graph_rules.match_mode, 'all');
-  assert.equal(freshSettings.pin_graph_rules.match_mode, 'all');
-  assert.equal('enabled' in (ws1Settings.extraction_targets?.related_pins || {}), false);
-  assert.equal('enabled' in (freshSettings.extraction_targets?.related_pins || {}), false);
+  for (const s of [ws1Settings, freshSettings]) {
+    assert.equal(s.pin_graph_rules.match_mode, 'all');
+    assert.equal('enabled' in (s.extraction_targets?.related_pins || {}), false);
+    assert.equal(s.extraction_targets?.boards?.max_boards_per_keyword, 5);
+    assert.equal('max_boards' in (s.extraction_targets?.boards || {}), false);
+    assert.equal('taxonomy_daily_harvest_limit' in s || 'taxonomy_interactive_sync_limit' in s, false);
+  }
 
   // (E3) Scheduled watchlist_pins_related_limit enforcement (limit=10 across 14 due pins & multi-shard sweep)
   await tx`

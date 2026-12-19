@@ -112,18 +112,48 @@ export function getSettingsClientFormHelpersJs() {
 
     formatWorkspaceCreatedAt(raw) {
       if (!raw) return '';
-      const lbl = typeof this.formatLocaleDate === 'function' ? this.formatLocaleDate(raw, '') : '';
-      if (lbl && lbl !== '\u2014') return 'Created ' + lbl;
+      const utcDate = typeof this.formatUtcDateOnly === 'function' ? this.formatUtcDateOnly(raw) : '';
+      if (utcDate) return 'Created ' + utcDate + ' UTC';
       const d = new Date(raw);
-      return Number.isNaN(d.getTime()) ? '' : ('Created ' + d.toISOString().slice(0, 10));
+      return Number.isNaN(d.getTime()) ? '' : ('Created ' + d.toISOString().slice(0, 10) + ' UTC');
+    },
+
+    formatCookieCheckedAtUtc(iso) {
+      if (!iso) return '\u2014';
+      const lbl = typeof this.formatUtcDateTime === 'function' ? this.formatUtcDateTime(iso) : '';
+      if (lbl && lbl !== '\u2014') return lbl;
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? String(iso) : (d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC');
+    },
+
+    formatZoneADailyDate(raw) {
+      if (!raw) return '';
+      const utcDate = typeof this.formatUtcDateOnly === 'function' ? this.formatUtcDateOnly(raw) : '';
+      if (utcDate) return utcDate + ' UTC';
+      const s = String(raw).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s + ' UTC';
+      const d = new Date(raw);
+      return Number.isNaN(d.getTime()) ? '' : (d.toISOString().slice(0, 10) + ' UTC');
     },
 
     formatZoneACooldownUntil(iso) {
       if (!iso) return 'shortly';
-      const lbl = typeof this.formatShortTimestamp === 'function' ? this.formatShortTimestamp(iso) : '';
+      const lbl = typeof this.formatUtcDateTime === 'function' ? this.formatUtcDateTime(iso) : '';
       if (lbl && lbl !== '\u2014') return lbl;
       const d = new Date(iso);
-      return Number.isNaN(d.getTime()) ? String(iso) : d.toISOString().slice(11, 16) + ' UTC';
+      return Number.isNaN(d.getTime()) ? String(iso) : (d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC');
+    },
+
+    formatZoneACooldownStatus() {
+      const g = this.zoneAGuard || {};
+      if (!g.is_cooling_down) return '';
+      const untilLbl = this.formatZoneACooldownUntil(g.cooldown_until);
+      const ms = g.cooldown_until ? Date.parse(g.cooldown_until) : NaN;
+      if (Number.isFinite(ms)) {
+        const remSec = Math.max(0, Math.ceil((ms - Date.now()) / 1000));
+        if (remSec > 0) return 'Cooldown (' + remSec + 's \u00b7 until ' + untilLbl + ')';
+      }
+      return 'Cooldown until ' + untilLbl;
     },
 
     isWorkspaceDeleteDisabled(ws) {
@@ -190,6 +220,8 @@ export function getSettingsClientFormHelpersJs() {
       }
 
       const ext = s.extraction_targets || this.form.extraction_targets || {};
+      const rawMaxBoards = ext.boards?.max_boards_per_keyword;
+      const maxBoardsNum = (rawMaxBoards !== undefined && rawMaxBoards !== null && rawMaxBoards !== '') ? Number(rawMaxBoards) : 5;
       this.form.extraction_targets = {
         search: {
           enabled: ext.search?.enabled !== false,
@@ -197,7 +229,7 @@ export function getSettingsClientFormHelpersJs() {
         },
         boards: {
           enabled: ext.boards?.enabled !== false,
-          max_boards_per_keyword: Number(ext.boards?.max_boards_per_keyword ?? 5),
+          max_boards_per_keyword: Number.isFinite(maxBoardsNum) ? Math.min(50, Math.max(1, Math.round(maxBoardsNum))) : 5,
           target_pins_per_board: Number(ext.boards?.target_pins_per_board ?? 100)
         },
         idea_page: {
