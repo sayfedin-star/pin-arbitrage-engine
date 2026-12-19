@@ -417,7 +417,7 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     const [nbAfter] = await tx`SELECT stage, metadata FROM public.workspace_newborn_pins WHERE workspace_id = ${ws.id} AND pin_id = ${pNbDismiss};`;
     const cdpRows = await tx`SELECT pin_id FROM public.campaign_dismissed_pins WHERE workspace_id = ${ws.id} AND folder_id = ${fMain.id} ORDER BY pin_id ASC;`;
     assert.equal(nbAfter.stage, 'discovered', 'Campaign dismiss must never globally set stage=discarded');
-    assert.ok(Array.isArray(nbAfter.metadata?.dismissed_folder_ids) && nbAfter.metadata.dismissed_folder_ids.includes(fMain.id));
+    assert.equal(nbAfter.metadata?.dismissed_folder_ids, undefined, 'Campaign dismiss must never write retired dismissed_folder_ids JSONB');
     assert.deepEqual(cdpRows.map((r) => r.pin_id), [pNbDismiss, pRelDismiss, pNbOnlySeed].sort(), 'campaign_dismissed_pins must persist dismissed campaign pins');
     const [wlStill] = await tx`SELECT COUNT(*)::int AS cnt FROM public.workspace_watchlist WHERE workspace_id = ${ws.id} AND entity_key = ${pNbDismiss};`;
     const [sibStill] = await tx`SELECT is_active FROM public.campaign_tracked_pins WHERE folder_id = ${fSib.id} AND workspace_id = ${ws.id} AND pin_id = ${pRelDismiss};`;
@@ -427,7 +427,7 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     const seedsAfter = await listCampaignPinGraphSeeds(tx, { folderId: fMain.id, workspaceId: ws.id });
     assert.deepEqual([folderAfter.newborn_inbox_count, folderAfter.unique_pins_count, folderAfter.pin_graph_seeds_count, seedsAfter.length],
       [0, overviewAfter.summary.total_unique_pins, 3, 3],
-      'Folder summary & pin graph seeds must exclude folder-scoped dismissed_folder_ids after dismiss and match /crossover 1:1');
+      'Folder summary & pin graph seeds must exclude folder-scoped campaign_dismissed_pins after dismiss and match /crossover 1:1');
     invalidateWorkspaceCaches(ws.id);
   });
 }

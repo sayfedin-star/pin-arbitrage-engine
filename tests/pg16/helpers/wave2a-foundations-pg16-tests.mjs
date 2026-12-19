@@ -410,10 +410,9 @@ export async function runWave2aFoundationsPg16Tests(sql) {
 
     const dismPin = '998499900000000021';
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, save_count, is_hydrated) VALUES (${dismPin}, 'Dismissed Discovery Pin', 'w2a_dismissed_chef', 120, TRUE);`;
-    await tx`INSERT INTO public.workspace_newborn_pins (workspace_id, folder_id, pin_id, stage, metadata) VALUES (${ws.id}, ${folderA.id}, ${dismPin}, 'discovered', ${jsonbParam(tx, { dismissed_folder_ids: [folderA.id] })});`;
+    await tx`INSERT INTO public.workspace_newborn_pins (workspace_id, folder_id, pin_id, stage, metadata) VALUES (${ws.id}, ${folderA.id}, ${dismPin}, 'discovered', '{}'::jsonb);`;
     await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${ws.id}, ${folderA.id}, ${dismPin});`;
     assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folderA.id })).has_due, await countDueCreatorMetricsTargets(tx, { workspaceId: ws.id, folderId: folderA.id })], [false, 0]);
-    await tx`UPDATE public.workspace_newborn_pins SET metadata = '{}'::jsonb WHERE workspace_id = ${ws.id} AND pin_id = ${dismPin};`;
     await tx`DELETE FROM public.campaign_dismissed_pins WHERE workspace_id = ${ws.id} AND folder_id = ${folderA.id} AND pin_id = ${dismPin};`;
     assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folderA.id })).has_due, await countDueCreatorMetricsTargets(tx, { workspaceId: ws.id, folderId: folderA.id })], [true, 1]);
 

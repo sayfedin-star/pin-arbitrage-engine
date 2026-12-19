@@ -26,7 +26,7 @@ import {
 import { syncPinAcrossAllFourPillars } from '../src/modules/pins/four-pillar-sync.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../src/modules/pins/annotations-recheck.mjs';
 import { ingestPinsBatch } from '../src/modules/pins/repository.mjs';
-import { ignoreAndRemoveSerpPin, getKeywordDisplacedPins } from '../src/modules/keywords/displaced-and-tombstones.mjs';
+import { ignoreAndRemoveSerpPinForTest as ignoreAndRemoveSerpPin, getKeywordDisplacedPins } from '../src/modules/keywords/displaced-and-tombstones.mjs';
 import { formatDisplacedPinRow } from '../src/modules/keywords/displaced-helpers.mjs';
 import { flushToUnifiedPostgres } from '../scripts/lib/keyword-velocity-flush.mjs';
 import { enrichCandidatesWithPinMetrics } from '../scripts/lib/cluster-intel-enrichment.mjs';

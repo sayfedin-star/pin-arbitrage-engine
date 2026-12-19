@@ -94,6 +94,13 @@ export function enrichCandidateRow(row) {
   const dailyRepinVelocity = toNullableNumber(row.daily_repin_velocity ?? row.repin_per_day);
   const deltaSaves24h = toNullableNumber(row.delta_saves_24h);
   const deltaRepins24h = toNullableNumber(row.delta_repins_24h);
+  const creatorAttr = (row.creator_attribution && typeof row.creator_attribution === 'object') ? row.creator_attribution : null;
+  const resolvedProfileStatus = creatorAttr?.profile_status ?? row.creator_profile_status ?? null;
+  const rawCreatorHasStudio = typeof creatorAttr?.has_creator_studio === 'boolean'
+    ? creatorAttr.has_creator_studio
+    : (typeof row.creator_has_studio === 'boolean'
+        ? row.creator_has_studio
+        : Boolean(row.competitor_id && !row.creator_deleted_at && (resolvedProfileStatus === null || resolvedProfileStatus === 'active')));
 
   return {
     ...row,
@@ -126,8 +133,9 @@ export function enrichCandidateRow(row) {
     delta_repins_24h: deltaRepins24h,
     last_polled_at: row.last_polled_at || null,
     caught_age_days: toNullableNumber(row.caught_age_days),
-    creator_has_studio: Boolean(row.creator_has_studio ?? (row.competitor_id && row.creator_profile_status !== 'personal')),
-    creator_profile_status: row.creator_profile_status ?? null,
+    ...(creatorAttr ? { creator_attribution: creatorAttr } : {}),
+    creator_has_studio: Boolean(rawCreatorHasStudio && resolvedProfileStatus !== 'personal' && resolvedProfileStatus !== 'removed_404'),
+    creator_profile_status: resolvedProfileStatus,
     creator_domain_verified: Boolean(
       row.creator_domain_verified ??
       (meta.domain_verified === true || meta.creator_domain_verified === true)

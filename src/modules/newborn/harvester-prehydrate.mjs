@@ -16,13 +16,21 @@ import {
 } from '../workspaces/context.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../workspaces/settings-helpers.mjs';
 
+function parseOptionalFolderId(folderId) {
+  if (folderId === null || folderId === undefined || folderId === '') return null;
+  const n = Number(folderId);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 /**
- * Drops permanently dismissed (`stage = 'discarded'`) pins — and optionally already-known
+ * Drops permanently dismissed (`stage = 'discarded'`) pins, folder-dismissed pins
+ * (`campaign_dismissed_pins` for `(workspaceId, folderId)`), and optionally already-known
  * workspace Newborn pins during periodic re-hunts — BEFORE expensive Pidgets/PinResource hydration.
  */
 export async function filterKnownAndDiscardedCandidates(sql, {
   pinIds = [],
   workspaceId = DEFAULT_WORKSPACE_ID,
+  folderId = null,
   candidateMap,
   skipAlreadyKnown = false
 } = {}) {
@@ -37,14 +45,27 @@ export async function filterKnownAndDiscardedCandidates(sql, {
     };
   }
 
+  const fid = parseOptionalFolderId(folderId);
   let rows = [];
+  let dismissedRows = [];
   try {
-    rows = await sql`
-      SELECT pin_id, stage
-      FROM workspace_newborn_pins
-      WHERE workspace_id = ${workspaceId}
-        AND pin_id = ANY(${uniqueIds}::text[]);
-    `;
+    [rows, dismissedRows] = await Promise.all([
+      sql`
+        SELECT pin_id, stage
+        FROM workspace_newborn_pins
+        WHERE workspace_id = ${workspaceId}
+          AND pin_id = ANY(${uniqueIds}::text[]);
+      `,
+      fid !== null
+        ? sql`
+            SELECT pin_id
+            FROM campaign_dismissed_pins
+            WHERE workspace_id = ${workspaceId}
+              AND folder_id = ${fid}
+              AND pin_id = ANY(${uniqueIds}::text[]);
+          `
+        : Promise.resolve([])
+    ]);
   } catch (dbErr) {
     console.error('[newborn/harvester] filterKnownAndDiscardedCandidates DB error:', redactSecrets(dbErr?.message || String(dbErr)));
     throw dbErr;
@@ -53,6 +74,9 @@ export async function filterKnownAndDiscardedCandidates(sql, {
   const stageByPin = new Map(
     (rows || []).filter((r) => r?.pin_id).map((r) => [String(r.pin_id), String(r.stage || '').toLowerCase()])
   );
+  const folderDismissedSet = new Set(
+    (dismissedRows || []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean)
+  );
 
   const remainingIds = [];
   let dismissedSkippedCount = 0;
@@ -60,7 +84,7 @@ export async function filterKnownAndDiscardedCandidates(sql, {
 
   for (const pid of uniqueIds) {
     const existingStage = stageByPin.get(pid);
-    if (existingStage === 'discarded') {
+    if (existingStage === 'discarded' || folderDismissedSet.has(pid)) {
       candidateMap.delete(pid);
       dismissedSkippedCount++;
       continue;
@@ -82,19 +106,21 @@ export async function filterKnownAndDiscardedCandidates(sql, {
 
 /**
  * Reuses already-verified pin metadata from `universal_master_pins` & `workspace_newborn_pins`
- * before hitting Pinterest `PinResource/get`, while permanently dropping any `stage = 'discarded'` pin.
+ * before hitting Pinterest `PinResource/get`, while permanently dropping any `stage = 'discarded'`
+ * or folder-dismissed (`campaign_dismissed_pins`) pin.
  */
 export async function preHydrateCandidatesFromDb(sql, {
-  pinIds = [], workspaceId = DEFAULT_WORKSPACE_ID, candidateMap, ingestCandidate, resolveRootPin = false,
+  pinIds = [], workspaceId = DEFAULT_WORKSPACE_ID, folderId = null, candidateMap, ingestCandidate, resolveRootPin = false,
   emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7, nowMs = Date.now()
 } = {}) {
   if (!sql || typeof sql !== 'function' || !Array.isArray(pinIds) || pinIds.length === 0) return 0;
   const cleanIds = Array.from(new Set(pinIds.filter((id) => candidateMap.has(id))));
   if (cleanIds.length === 0) return 0;
 
+  const fid = parseOptionalFolderId(folderId);
   let reused = 0;
   try {
-    const [umpRows, wnpRows] = await Promise.all([
+    const [umpRows, wnpRows, dismissedRows] = await Promise.all([
       sql`
         SELECT pin_id, pin_status, deleted_at, created_at_pinterest, visual_annotations, creation_method, upload_provenance,
                save_count, repin_count, share_count, comment_count, reaction_count, is_hydrated, is_repin,
@@ -106,10 +132,26 @@ export async function preHydrateCandidatesFromDb(sql, {
       sql`
         SELECT pin_id, stage, metadata FROM workspace_newborn_pins
         WHERE workspace_id = ${workspaceId} AND pin_id = ANY(${cleanIds}::text[]);
-      `
+      `,
+      fid !== null
+        ? sql`
+            SELECT pin_id
+            FROM campaign_dismissed_pins
+            WHERE workspace_id = ${workspaceId}
+              AND folder_id = ${fid}
+              AND pin_id = ANY(${cleanIds}::text[]);
+          `
+        : Promise.resolve([])
     ]);
 
     const discardedSet = new Set();
+    for (const r of (dismissedRows || [])) {
+      const pid = String(r?.pin_id || '').trim();
+      if (pid) {
+        discardedSet.add(pid);
+        candidateMap.delete(pid);
+      }
+    }
     const wnpMetaByPin = new Map();
     for (const r of (wnpRows || [])) {
       if (!r?.pin_id) continue;

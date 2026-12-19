@@ -76,7 +76,7 @@ export async function runSharedKeyword409AndPruneTests() {
     assert.equal(delSerpRes.statusCode, 404);
   });
 
-  // pruneFolderPins forwards workspaceId=3 into assertKeywordInWorkspace
+  // pruneFolderPins forwards workspaceId=3 into assertKeywordsInWorkspace & writes campaign_dismissed_pins ONLY (0 keyword_ignored_pins / 0 ksp DELETE)
   const kwWorkspaceChecks = [];
   const pruneForwardSql = createMockSql((q, vals) => {
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
@@ -85,23 +85,22 @@ export async function runSharedKeyword409AndPruneTests() {
     }
     if (/FROM keyword_folders\b/i.test(q)) return [{ id: 12, workspace_id: 3, name: 'WS3 Folder' }];
     if (/WITH membership_union AS/i.test(q)) return [{ keyword_id: 99, kw_ids: [99], pin_id: '555000111222', daily_save_velocity: 0, is_displaced: true }];
-    if (/DELETE FROM keyword_serp_positions/i.test(q)) return [{ keyword_id: 99, pin_id: '555000111222' }];
     return [];
   });
   const pruneOut = await pruneFolderPins(pruneForwardSql, 12, {
-    dry_run: 'false', scope: 'displaced', min_days_tracked: 3, max_daily_save_velocity: 0, min_pin_age_days: 30
+    dry_run: 'false', scope: 'displaced', keyword_ids: [99], min_days_tracked: 3, max_daily_save_velocity: 0, min_pin_age_days: 30
   }, { workspaceId: 3 });
   assert.equal(pruneOut.pruned_count, 1);
   assert.ok(kwWorkspaceChecks.some((c) => c.keywordId === 99 && c.workspaceId === 3));
-  assert.ok(pruneForwardSql.calls.some((c) => /INSERT INTO public\.campaign_dismissed_pins/i.test(c.sql)));
+  assert.ok(pruneForwardSql.calls.some((c) => /INSERT INTO public\.campaign_dismissed_pins/i.test(c.sql) && /'smart_pruning'/i.test(c.sql)));
+  assert.equal(pruneForwardSql.calls.some((c) => /INSERT\s+INTO\s+(?:public\.)?keyword_ignored_pins|UPDATE\s+(?:public\.)?keyword_ignored_pins|DELETE\s+FROM\s+(?:public\.)?keyword_(?:ignored_pins|serp_positions)/i.test(c.sql)), false);
 
-  // V6 POST /api/folders/7/prune-pins tombstones & deletes strictly within caller workspace_id=2 (4-control contract)
+  // V6 POST /api/folders/7/prune-pins dismisses strictly into campaign_dismissed_pins for workspace_id=2 (0 keyword_ignored_pins / 0 ksp DELETE)
   const sharedFolderPruneSql = createMockSql((q) => {
     if (q.includes('FROM workspaces w')) return TWO_WS;
     if (/FROM keyword_folders/i.test(q)) return [{ id: 7, name: 'Shared Folder', workspace_id: 2, metadata: {} }];
     if (/WITH membership_union AS/i.test(q)) return [{ keyword_id: 10, kw_ids: [10], pin_id: '900100200300', daily_save_velocity: 0 }];
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
-    if (/DELETE FROM keyword_serp_positions/i.test(q)) return [{ keyword_id: 10, pin_id: '900100200300' }];
     return [];
   });
   await withApp({ sql: sharedFolderPruneSql }, async (folderPruneApp) => {
@@ -118,8 +117,10 @@ export async function runSharedKeyword409AndPruneTests() {
     });
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().daily_pidgets_calls_saved, 1);
-    const delKsp = sharedFolderPruneSql.calls.find((c) => /DELETE FROM keyword_serp_positions/i.test(c.sql));
-    assert.ok(delKsp && delKsp.sql.includes('WHERE workspace_id =') && delKsp.values.includes(2));
+    assert.equal(res.json().pruned_count, 1);
+    const cdpCall = sharedFolderPruneSql.calls.find((c) => /INSERT INTO public\.campaign_dismissed_pins/i.test(c.sql));
+    assert.ok(cdpCall && cdpCall.values.includes(2) && cdpCall.values.includes(7));
+    assert.equal(sharedFolderPruneSql.calls.some((c) => /INSERT\s+INTO\s+(?:public\.)?keyword_ignored_pins|UPDATE\s+(?:public\.)?keyword_ignored_pins|DELETE\s+FROM\s+(?:public\.)?keyword_(?:ignored_pins|serp_positions)/i.test(c.sql)), false);
   });
 }
 

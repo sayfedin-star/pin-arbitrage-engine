@@ -237,7 +237,9 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
             AND (wnp_r.folder_id = kf_n.id OR (wnp_r.folder_id IS NULL AND wnp_r.source_keyword_id IS NOT NULL AND EXISTS (
               SELECT 1 FROM keyword_folder_items kfi_rn WHERE kfi_rn.workspace_id = ${cleanWid} AND kfi_rn.folder_id = kf_n.id AND kfi_rn.keyword_id = wnp_r.source_keyword_id
             )))
-          WHERE wnp_r.workspace_id = ${cleanWid} AND COALESCE(wnp_r.stage, '') <> 'discarded'
+          WHERE wnp_r.workspace_id = ${cleanWid}
+            AND COALESCE(wnp_r.stage, '') <> 'discarded'
+            AND ${buildNotDismissedInline(t, cleanWid, raw('kf_n.id'), raw('wnp_r.pin_id'))}
         ) camp_seed ON camp_seed.seed_pin_id = cgn.seed_pin_id
         JOIN keyword_folders kf ON kf.id = camp_seed.folder_id AND kf.workspace_id = ${cleanWid}
         LEFT JOIN tracked_keywords tk_rc ON tk_rc.id = camp_seed.kw_id

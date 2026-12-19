@@ -15,7 +15,7 @@ import {
 } from '../../domain/pin-intelligence-domain.mjs';
 import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { ignoreAndRemoveSerpPin } from './displaced-and-tombstones.mjs';
+import { assertKeywordsInWorkspace } from './displaced-and-tombstones.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   resolveVerifiedFolder,
@@ -160,7 +160,12 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
   const rawKidArr = Array.isArray(rawKids)
     ? rawKids
     : (typeof rawKids === 'string' || typeof rawKids === 'number' ? String(rawKids).split(',') : []);
-  const validKids = rawKidArr.filter((v) => typeof v === 'number' || typeof v === 'string').map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  const validKids = Array.from(new Set(
+    rawKidArr.filter((v) => typeof v === 'number' || typeof v === 'string').map(Number).filter((n) => Number.isInteger(n) && n > 0)
+  ));
+  if (validKids.length > 0) {
+    await assertKeywordsInWorkspace(sql, validKids, wid);
+  }
   const targetScope = resolveValidatedPruneScope(options.scope);
   const resolvedMinDaysTracked = parseOptionalNonNegativeInt(options.min_days_tracked, 'min_days_tracked') ?? DEFAULT_MIN_DAYS_TRACKED;
   const resolvedMaxDailySaveVelocity = parseOptionalNonNegativeNumber(options.max_daily_save_velocity, 'max_daily_save_velocity', DEFAULT_MAX_DAILY_SAVE_VELOCITY);
@@ -173,7 +178,7 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
     minPinAgeDays: resolvedMinPinAge
   });
 
-  const uniquePinIds = [...new Set(candidates.map((c) => String(c.pin_id || '').trim()).filter(Boolean))];
+  const uniquePinIds = [...new Set(candidates.map((c) => String(c.pin_id || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const uniqueAffectedPins = uniquePinIds.length;
   const dailyPidgetsCallsSaved = Math.ceil(uniqueAffectedPins / 50);
 
@@ -207,36 +212,18 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
     };
   }
 
-  const uniquePairs = [];
-  const seenPair = new Set();
-  for (const c of candidates) {
-    const pid = String(c.pin_id || '').trim();
-    const kidList = Array.isArray(c.kw_ids) && c.kw_ids.length > 0 ? c.kw_ids : [c.keyword_id];
-    for (const rawKid of kidList) {
-      const kid = Number(rawKid);
-      if (kid && pid && !seenPair.has(`${kid}:${pid}`)) {
-        seenPair.add(`${kid}:${pid}`);
-        uniquePairs.push({ keyword_id: kid, pin_id: pid });
-      }
-    }
-  }
-  const dismissiblePinIds = uniquePinIds.filter((pid) => /^[0-9]{10,30}$/.test(pid));
+  const dismissiblePinIds = uniquePinIds
+    .filter((pid) => /^[0-9]{10,30}$/.test(pid))
+    .sort((a, b) => a.localeCompare(b));
 
-  let deletedCount = 0;
   let untrackedCampaignPins = 0;
   await runInTx(sql, async (tx) => {
-    if (uniquePairs.length > 0) {
-      const removeResult = await ignoreAndRemoveSerpPin(tx, {
-        pairs: uniquePairs, reason: 'folder_smart_pruning', workspaceId: wid, inTransaction: true
-      });
-      deletedCount = Number(removeResult?.deletedCount ?? 0);
-    }
-
     if (dismissiblePinIds.length > 0) {
       await tx`
         INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id, dismissed_source, dismissed_at)
         SELECT ${wid}, ${fid}, pid, 'smart_pruning', NOW()
         FROM UNNEST(${dismissiblePinIds}::text[]) AS t(pid)
+        ORDER BY pid ASC
         ON CONFLICT (workspace_id, folder_id, pin_id) DO UPDATE SET
           dismissed_source = EXCLUDED.dismissed_source,
           dismissed_at = NOW();
@@ -254,8 +241,8 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
     pins_affected: uniqueAffectedPins,
     daily_pidgets_calls_saved: dailyPidgetsCallsSaved,
     dismissed_pins: dismissiblePinIds.length,
-    pruned_count: deletedCount,
-    pruned_pins: Math.max(dismissiblePinIds.length, deletedCount > 0 ? uniqueAffectedPins : 0),
+    pruned_count: dismissiblePinIds.length,
+    pruned_pins: dismissiblePinIds.length,
     untracked_campaign_pins: untrackedCampaignPins
   };
 }

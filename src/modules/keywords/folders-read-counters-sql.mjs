@@ -20,12 +20,6 @@ import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 
 const ALL_RESERVED_CREATOR_HANDLES = Object.freeze(Array.from(RESERVED_PINTEREST_HANDLES));
 
-function profileMetaPersonalSql(sql, alias) {
-  return alias === 'cp_fci'
-    ? sql`(cp_fci.id IS NOT NULL AND jsonb_typeof(cp_fci.metadata) = 'object' AND (COALESCE(cp_fci.metadata->>'account_classification', '') = 'personal' OR COALESCE(cp_fci.metadata->>'classification', '') = 'personal' OR COALESCE(cp_fci.metadata->>'is_personal_account', 'false') = 'true'))`
-    : sql`(cp_p.id IS NOT NULL AND jsonb_typeof(cp_p.metadata) = 'object' AND (COALESCE(cp_p.metadata->>'account_classification', '') = 'personal' OR COALESCE(cp_p.metadata->>'classification', '') = 'personal' OR COALESCE(cp_p.metadata->>'is_personal_account', 'false') = 'true'))`;
-}
-
 export function buildFolderScopedHeaderCtesSql(sql, { wid, isSingle, fid, projectId }) {
   const scopedWhereSql = isSingle
     ? sql`f_sf.id = ${fid} AND f_sf.workspace_id = ${wid}`
@@ -97,8 +91,6 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
   const eligibleDomainSql = eligibleExternalDomainSql(sql, 'd.domain');
   const isPersonalHandleSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_p', handleExpr: 'comb.clean_username' });
   const isPersonalFciSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_fci', handleExpr: 'cp_fci.username' });
-  const metaPersonalFciSql = profileMetaPersonalSql(sql, 'cp_fci');
-  const metaPersonalCpSql = profileMetaPersonalSql(sql, 'cp_p');
   const tagSlugSql = interestSlugPgExprSql(sql, 'raw_tags.raw_tag');
   const fciScopeSql = isSingle
     ? sql`fci.folder_id = ${fid} AND fci.workspace_id = ${wid}`
@@ -155,6 +147,12 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
         ON wnp_inb.workspace_id = ${wid}
        AND wnp_inb.pin_id = dfp.pin_id
        AND wnp_inb.stage = 'discovered'
+       AND NOT EXISTS (
+         SELECT 1 FROM campaign_dismissed_pins cdp_inb
+         WHERE cdp_inb.workspace_id = ${wid}
+           AND cdp_inb.folder_id = dfp.folder_id
+           AND cdp_inb.pin_id = dfp.pin_id
+       )
     ),
     pin_counts AS (
       SELECT folder_id,
@@ -224,7 +222,6 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
         WHERE ${fciScopeSql}
           AND fci.is_active = TRUE
           AND NOT COALESCE(${isPersonalFciSql}, FALSE)
-          AND NOT ${metaPersonalFciSql}
           AND cp_fci.username IS NOT NULL
           AND cp_fci.username !~ '^(preview_|__system_)'
           AND cp_fci.username ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
@@ -235,7 +232,6 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid }) {
        AND ${workspaceOwnsCreatorSql(sql, wid, 'cp_p')}
       WHERE comb.clean_username IS NOT NULL
         AND NOT COALESCE(${isPersonalHandleSql}, FALSE)
-        AND NOT ${metaPersonalCpSql}
       GROUP BY comb.folder_id
     ),
     taxonomy_term_counts AS (

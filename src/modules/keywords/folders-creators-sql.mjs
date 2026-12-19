@@ -12,12 +12,11 @@ import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
-import { creatorIsPersonalSql } from '../workspaces/entity-status-sql.mjs';
+import { creatorIsNonBusinessCachedSql } from '../workspaces/entity-status-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
-import { CREATOR_NON_BUSINESS_CACHE_KIND } from '../fanout/creator-metrics-due-sql.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 
 export const BLOCKED_CREATOR_HANDLES = [...SQL_BLOCKED_CREATOR_HANDLES];
@@ -192,7 +191,7 @@ export function buildActiveSerpCreatorHandlesSql(sql, folderWid, kid, excludedHa
     ? sql`AND NOT EXISTS (SELECT 1 FROM competitor_profiles cp_ex WHERE cp_ex.username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))`
     : sql``;
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
-  const isPersonalSql = creatorIsPersonalSql(sql, { cpAlias: null, handleExpr: 'ump.creator_username' });
+  const nonBusinessCachedSql = creatorIsNonBusinessCachedSql(sql, { handleExpr: 'ump.creator_username' });
   return sql`
     SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username
     FROM keyword_serp_positions ksp
@@ -202,13 +201,6 @@ export function buildActiveSerpCreatorHandlesSql(sql, folderWid, kid, excludedHa
       AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${folderWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
       AND ${validUmpCreatorHandlePredSql(sql, 'ump.creator_username', excludedHandles)}
       ${notExistingSql}
-      AND NOT COALESCE(${isPersonalSql}, FALSE)
-      AND NOT EXISTS (
-        SELECT 1 FROM trends_cache tc_nb
-        WHERE tc_nb.cache_kind = ${CREATOR_NON_BUSINESS_CACHE_KIND}
-          AND tc_nb.country = 'GL'
-          AND tc_nb.filter_key = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
-          AND tc_nb.expires_at > NOW()
-      )
+      AND NOT COALESCE(${nonBusinessCachedSql}, FALSE)
   `;
 }

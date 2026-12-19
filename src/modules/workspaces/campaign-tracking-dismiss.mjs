@@ -8,12 +8,12 @@
  * - Server-side active-search guard on BOTH single-pin and bulk dismissal: live non-displaced
  *   organic search-ranked pins in the campaign are safely skipped without failing the batch.
  * - Up to 500 pin IDs per atomic, deterministic-order DB transaction (`runInTx`).
- * - Folder-scoped `dismissed_folder_ids` JSONB recording via `jsonbParam(tx, ...)` without
- *   globally setting `stage = 'discarded'` or touching `workspace_watchlist` or other campaigns.
+ * - Folder-scoped `public.campaign_dismissed_pins` SSOT recording without globally setting
+ *   `stage = 'discarded'` or touching `workspace_watchlist` or other campaigns.
  * - Atomic folder, crossover, taxonomy, and pulse cache eviction.
  */
 
-import { runInTx, jsonbParam } from '../../db/client.mjs';
+import { runInTx } from '../../db/client.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
@@ -91,11 +91,9 @@ async function executeAtomicCampaignDismiss(sql, {
   await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const dismissedIso = new Date().toISOString();
 
   let skippedActiveSearchIds = [];
   let deactivatedRows = [];
-  let folderDismissedPinIds = [];
   let campaignDismissedPinIds = [];
   const dismissedSource = cleanSource || 'manual';
 
@@ -117,59 +115,30 @@ async function executeAtomicCampaignDismiss(sql, {
       RETURNING pin_id, source_type;
     `;
     deactivatedRows = Array.isArray(rawDeactivated) ? rawDeactivated : [];
-    const deactivatedPinIds = Array.from(
-      new Set(deactivatedRows.map((r) => String(r?.pin_id || '').trim()).filter(Boolean))
+    const deactivatedNumericIds = Array.from(
+      new Set(deactivatedRows.map((r) => String(r?.pin_id || '').trim()).filter((pid) => VALID_NUMERIC_PIN_RE.test(pid)))
     ).sort((a, b) => a.localeCompare(b));
-
-    const dismissMetaPatch = { dismissed_at: dismissedIso, dismissed_from_folder_id: fid };
-    const fidArrParam = jsonbParam(tx, [fid]);
-    const nbOwnSql = buildFolderNewbornOwnershipSql(tx, wid, fid, { includeDismissed: true });
-
-    const nbUpdated = await tx`
-      UPDATE workspace_newborn_pins wnp
-      SET metadata = (
-            CASE WHEN jsonb_typeof(wnp.metadata) = 'object' THEN wnp.metadata ELSE '{}'::jsonb END
-          )
-          || ${jsonbParam(tx, dismissMetaPatch)}
-          || jsonb_build_object(
-            'dismissed_folder_ids',
-            CASE
-              WHEN jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
-                AND (wnp.metadata->'dismissed_folder_ids') @> ${fidArrParam}
-              THEN wnp.metadata->'dismissed_folder_ids'
-              WHEN jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
-              THEN (wnp.metadata->'dismissed_folder_ids') || ${fidArrParam}
-              ELSE ${fidArrParam}
-            END
-          ),
-          updated_at = NOW()
-      WHERE wnp.workspace_id = ${wid}
-        AND wnp.pin_id = ANY(${eligiblePinIds}::text[])
-        AND (
-          wnp.pin_id = ANY(${deactivatedPinIds}::text[])
-          OR (${nbOwnSql})
-        )
-      RETURNING wnp.pin_id;
-    `;
-    folderDismissedPinIds = Array.from(
-      new Set((Array.isArray(nbUpdated) ? nbUpdated : []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean))
-    ).sort((a, b) => a.localeCompare(b));
-
-    const alreadyMatched = Array.from(new Set([...deactivatedPinIds, ...folderDismissedPinIds]))
-      .filter((pid) => VALID_NUMERIC_PIN_RE.test(pid))
-      .sort((a, b) => a.localeCompare(b));
     const numericEligible = eligiblePinIds
       .filter((pid) => VALID_NUMERIC_PIN_RE.test(pid))
       .sort((a, b) => a.localeCompare(b));
 
     if (numericEligible.length > 0) {
+      const nbOwnDirectSql = buildFolderNewbornOwnershipSql(tx, wid, fid, { includeDismissed: true });
+      const nbOwnSeedSql = buildFolderNewbornOwnershipSql(tx, wid, fid, { includeDismissed: true });
       const cdpRows = await tx`
         INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id, dismissed_source, dismissed_at)
         SELECT ${wid}, ${fid}, p_id, ${dismissedSource}, NOW()
         FROM UNNEST(${numericEligible}::text[]) AS p_id
         WHERE p_id ~ '^[0-9]{10,30}$'
           AND (
-            p_id = ANY(${alreadyMatched}::text[])
+            p_id = ANY(${deactivatedNumericIds}::text[])
+            OR EXISTS (
+              SELECT 1 FROM workspace_newborn_pins wnp
+              WHERE wnp.workspace_id = ${wid}
+                AND wnp.pin_id = p_id
+                AND COALESCE(wnp.stage, '') <> 'discarded'
+                AND (${nbOwnDirectSql})
+            )
             OR EXISTS (
               SELECT 1 FROM keyword_folder_items kfi_d
               JOIN keyword_serp_positions ksp_d
@@ -180,6 +149,35 @@ async function executeAtomicCampaignDismiss(sql, {
               SELECT 1 FROM campaign_pin_graph_seeds cpgs_d
               JOIN candidate_graph_nodes cgn_d ON cgn_d.seed_pin_id = cpgs_d.seed_pin_id
               WHERE cpgs_d.folder_id = ${fid} AND cpgs_d.workspace_id = ${wid} AND cgn_d.candidate_pin_id = p_id
+            )
+            OR EXISTS (
+              SELECT 1 FROM candidate_graph_nodes cgn_cs
+              JOIN cluster_seeds cs_d ON cs_d.pin_id = cgn_cs.seed_pin_id AND cs_d.last_crawled_at IS NOT NULL
+              WHERE cgn_cs.candidate_pin_id = p_id
+                AND (
+                  EXISTS (
+                    SELECT 1 FROM keyword_folder_items kfi_cs
+                    JOIN keyword_serp_positions ksp_cs
+                      ON ksp_cs.workspace_id = ${wid} AND ksp_cs.keyword_id = kfi_cs.keyword_id AND ksp_cs.pin_id = cgn_cs.seed_pin_id
+                    WHERE kfi_cs.folder_id = ${fid} AND kfi_cs.workspace_id = ${wid}
+                      AND NOT EXISTS (
+                        SELECT 1 FROM keyword_ignored_pins kip_cs
+                        WHERE kip_cs.workspace_id = ${wid} AND kip_cs.keyword_id = ksp_cs.keyword_id AND kip_cs.pin_id = ksp_cs.pin_id
+                      )
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM campaign_tracked_pins ctp_cs
+                    WHERE ctp_cs.folder_id = ${fid} AND ctp_cs.workspace_id = ${wid}
+                      AND ctp_cs.pin_id = cgn_cs.seed_pin_id AND ctp_cs.is_active = TRUE
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM workspace_newborn_pins wnp
+                    WHERE wnp.workspace_id = ${wid}
+                      AND wnp.pin_id = cgn_cs.seed_pin_id
+                      AND COALESCE(wnp.stage, '') <> 'discarded'
+                      AND (${nbOwnSeedSql})
+                  )
+                )
             )
           )
         ORDER BY p_id ASC
@@ -196,7 +194,6 @@ async function executeAtomicCampaignDismiss(sql, {
 
   const dismissedSet = new Set([
     ...deactivatedRows.map((r) => String(r?.pin_id || '').trim()).filter(Boolean),
-    ...folderDismissedPinIds,
     ...campaignDismissedPinIds
   ]);
   const dismissedPinIds = sortedPinIds.filter((pid) => dismissedSet.has(pid));
@@ -224,7 +221,7 @@ async function executeAtomicCampaignDismiss(sql, {
     not_tracked_count: notTrackedPinIds.length,
     deactivated_sources: deactivatedSources,
     dismissed_folder_id: fid,
-    folder_scoped_dismiss: folderDismissedPinIds.length > 0,
+    folder_scoped_dismiss: campaignDismissedPinIds.length > 0,
     discarded_newborn: false,
     preserved_folder_id: fid
   };

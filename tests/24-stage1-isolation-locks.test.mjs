@@ -24,7 +24,7 @@ import { assertPinSoleOwnerForDestructiveOp } from '../src/modules/workspaces/pi
 import { listCampaignPinGraphSeeds, removeCampaignPinGraphSeed } from '../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { reapOrphanedCreatorsAfterUnlink, reapOrphanedKeywordsAfterUnlink, deleteWorkspaceWithOrphanReap } from '../src/modules/workspaces/entity-lifecycle.mjs';
 import { listFolderCreatorsWithDiscovery, autoDiscoverFolderCreatorsForKeyword } from '../src/modules/keywords/folders-creators-discovery.mjs';
-import { getKeywordDisplacedPins, ignoreAndRemoveSerpPin } from '../src/modules/keywords/displaced-and-tombstones.mjs';
+import { getKeywordDisplacedPins, ignoreAndRemoveSerpPinForTest as ignoreAndRemoveSerpPin } from '../src/modules/keywords/displaced-and-tombstones.mjs';
 import { batchAddKeywordsToFolder } from '../src/modules/keywords/folders-crud.mjs';
 import { queryFoldersListWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
 import { queryDomainSerpPins, queryDomainMasterPins } from '../src/modules/domains/dossier-blueprint-queries.mjs';

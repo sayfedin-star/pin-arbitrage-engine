@@ -225,17 +225,9 @@ export function buildCampaignUnifiedSeedsCteSql(
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const fCteRef = rawSqlRef(sql, assertSafeTableAlias(foldersCteName));
   const outCteRef = rawSqlRef(sql, assertSafeTableAlias(cteName));
-  const notDismissedInScopedFolderSql = sql`(
-    NOT COALESCE(
-      jsonb_typeof(wnp.metadata) = 'object'
-      AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
-      AND ((wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id) OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text)),
-      FALSE
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM campaign_dismissed_pins cdp
-      WHERE cdp.workspace_id = ${wid} AND cdp.folder_id = sf.id AND cdp.pin_id = wnp.pin_id
-    )
+  const notDismissedInScopedFolderSql = sql`NOT EXISTS (
+    SELECT 1 FROM campaign_dismissed_pins cdp
+    WHERE cdp.workspace_id = ${wid} AND cdp.folder_id = sf.id AND cdp.pin_id = wnp.pin_id
   )`;
 
   return sql`
