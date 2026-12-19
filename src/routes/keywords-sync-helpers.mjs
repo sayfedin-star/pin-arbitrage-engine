@@ -17,6 +17,7 @@ import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.m
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
 import { verifyGitHubDispatchPreflight } from '../http/github-workflow-preflight.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 import { primStr } from './route-helpers.mjs';
 
 export const preflightErrorRes = (pf) => jsonResponse({
@@ -77,8 +78,8 @@ export function folderPauseErrorRes(folder, force) {
 }
 
 export async function handleBatchKeywordIdsSync({
-  sql, workspaceId, numericWid, env, body, folderRow, execMode,
-  invalidateKeywordMutationCaches, handleKeywordScopedErr
+  sql, workspaceId, numericWid, env, reply, body, folderRow, execMode,
+  invalidateKeywordMutationCaches
 }) {
   if (!Array.isArray(body.keyword_ids) || body.keyword_ids.length === 0) {
     return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid non-empty array of positive integer keyword_ids is required.' }, 400);
@@ -103,7 +104,7 @@ export async function handleBatchKeywordIdsSync({
   try {
     await assertKeywordsInWorkspace(sql, uniqueIds, numericWid);
   } catch (err) {
-    return handleKeywordScopedErr(err);
+    return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409] });
   }
 
   const pfBatch = verifyGitHubDispatchPreflight(env, { allowPat: true });

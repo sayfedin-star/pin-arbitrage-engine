@@ -42,8 +42,9 @@ import {
   resolveClampedDirectCrawlPages,
   resolveClampedSerpMaxPins
 } from './keywords-sync-helpers.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 
-export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches, handleKeywordScopedErr }) {
+export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches }) {
   app.post('/api/keywords/sync', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json().catch(() => ({}));
@@ -60,7 +61,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
       try {
         folderRow = await assertFolderInWorkspace(sql, explicitFolderId, numericWid);
       } catch (err) {
-        return handleKeywordScopedErr(err);
+        return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409] });
       }
     }
 
@@ -78,7 +79,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
     }
 
     if (hasOwn(body, 'keyword_ids') && body.keyword_ids !== undefined) {
-      return handleBatchKeywordIdsSync({ sql, workspaceId, numericWid, env, body, folderRow, execMode, invalidateKeywordMutationCaches, handleKeywordScopedErr });
+      return handleBatchKeywordIdsSync({ sql, workspaceId, numericWid, env, reply, body, folderRow, execMode, invalidateKeywordMutationCaches });
     }
 
     const rawKeywordId = body.keyword_id !== undefined ? body.keyword_id : body.id;
@@ -125,7 +126,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
         return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
       }
     } catch (err) {
-      return handleKeywordScopedErr(err, reply);
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 502, 503] });
     }
 
     if (!folderRow && !body.force) {
@@ -185,31 +186,36 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
     const cb = await checkPinterestCircuitBreaker(env);
     if (cb?.active) return sendRateLimitedResponse(reply, cb);
 
-    const settingsBundle = await getWorkspaceSettingsBundle(sql, numericWid, { includeCookieEnc: true, env });
-    const activeCookie = settingsBundle?.resolvedCookie || null;
-    const crawlPages = resolveClampedDirectCrawlPages(body.max_pages);
-    const maxPins = resolveClampedSerpMaxPins([body.max_pins, body.max_serp_pins]);
-    const folderSerpTopN = resolveClampedSerpMaxPins([folderRow?.serp_top_n]);
+    let res;
+    try {
+      const settingsBundle = await getWorkspaceSettingsBundle(sql, numericWid, { includeCookieEnc: true, env });
+      const activeCookie = settingsBundle?.resolvedCookie || null;
+      const crawlPages = resolveClampedDirectCrawlPages(body.max_pages);
+      const maxPins = resolveClampedSerpMaxPins([body.max_pins, body.max_serp_pins]);
+      const folderSerpTopN = resolveClampedSerpMaxPins([folderRow?.serp_top_n]);
 
-    const res = await crawlKeywordSERP(sql, keywordId, {
-      cookie: activeCookie?.rawCookie ?? '',
-      wsSettings: settingsBundle?.wsSettings || null,
-      resolvedCookie: activeCookie,
-      workspaceId: numericWid,
-      folderId: folderRow ? Number(folderRow.id) : null,
-      folder_serp_top_n: folderSerpTopN,
-      folder_pin_graph_rules: folderRow?.pin_graph_rules || {},
-      pin_graph_rules: body.pin_graph_rules || {},
-      enable_related_pins: Boolean(body.enable_related_pins),
-      capsule_mode: body.capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound',
-      force: Boolean(body.force),
-      ...(crawlPages !== undefined ? { crawl_pages: crawlPages } : {}),
-      ...(maxPins !== null ? { max_pins: maxPins } : {}),
-      skip_top_enrich: body.skip_top_enrich === true,
-      authLeaseMode: 'interactive',
-      env,
-      ctx
-    });
+      res = await crawlKeywordSERP(sql, keywordId, {
+        cookie: activeCookie?.rawCookie ?? '',
+        wsSettings: settingsBundle?.wsSettings || null,
+        resolvedCookie: activeCookie,
+        workspaceId: numericWid,
+        folderId: folderRow ? Number(folderRow.id) : null,
+        folder_serp_top_n: folderSerpTopN,
+        folder_pin_graph_rules: folderRow?.pin_graph_rules || {},
+        pin_graph_rules: body.pin_graph_rules || {},
+        enable_related_pins: Boolean(body.enable_related_pins),
+        capsule_mode: body.capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound',
+        force: Boolean(body.force),
+        ...(crawlPages !== undefined ? { crawl_pages: crawlPages } : {}),
+        ...(maxPins !== null ? { max_pins: maxPins } : {}),
+        skip_top_enrich: body.skip_top_enrich === true,
+        authLeaseMode: 'interactive',
+        env,
+        ctx
+      });
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 502, 503] });
+    }
 
     if (res?.success) {
       await invalidateKeywordMutationCaches(workspaceId);

@@ -23,22 +23,24 @@ import {
   jsonResponse,
   clampLimit,
   buildCanonicalCacheKey,
-  getCachedOrFetch,
-  redactSecrets
+  getCachedOrFetch
 } from '../http/security-and-response.mjs';
+import {
+  enforceCandidatesWireBudget,
+  parseCampaignRoomPagination
+} from '../lib/wire-budget.mjs';
 import {
   bustNewbornMutationCaches,
   validateNewbornQueryOwnership,
   resolveNewbornFolderInput,
-  resolveNewbornRunInput,
-  handleNewbornRouteError
+  resolveNewbornRunInput
 } from './newborn-helpers.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 import {
   getSqlInstanceTag,
   hasNonPrimitivePinList,
   hasOwn,
-  isPlainObj,
-  parsePaginationParams
+  isPlainObj
 } from './route-helpers.mjs';
 
 export async function newbornCandidatesRoutesPlugin(app) {
@@ -64,68 +66,76 @@ export async function newbornCandidatesRoutesPlugin(app) {
   };
 
   // 1. GET /api/newborn/overview
-  app.get('/api/newborn/overview', async (request) => {
+  app.get('/api/newborn/overview', async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const errRes = await guardOwnership(sql, searchParams, workspaceId);
-    if (errRes) return errRes;
-    const folderId = searchParams.get('folder_id') || null;
-    const forceRefresh = hasForceRefreshQuery(request);
-    const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:overview`, {
-      folder_id: folderId || '',
-      sql_tag: getSqlInstanceTag(sql)
-    });
-    const payload = await getCachedOrFetch(
-      cacheKey,
-      () => getNewbornOverview(sql, env, { workspaceId, folderId }),
-      10_000,
-      30_000,
-      { forceRefresh }
-    );
-    return jsonResponse(payload, 200, forceRefresh ? 0 : 10);
+    try {
+      const errRes = await guardOwnership(sql, searchParams, workspaceId);
+      if (errRes) return errRes;
+      const folderId = searchParams.get('folder_id') || null;
+      const forceRefresh = hasForceRefreshQuery(request);
+      const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:overview`, {
+        folder_id: folderId || '',
+        sql_tag: getSqlInstanceTag(sql)
+      });
+      const payload = await getCachedOrFetch(
+        cacheKey,
+        () => getNewbornOverview(sql, env, { workspaceId, folderId }),
+        10_000,
+        30_000,
+        { forceRefresh }
+      );
+      return jsonResponse(payload, 200, forceRefresh ? 0 : 10);
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply, cacheSeconds: -1 });
+    }
   });
 
   // 2. GET /api/newborn/candidates
-  app.get('/api/newborn/candidates', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const errRes = await guardOwnership(sql, searchParams, workspaceId);
-    if (errRes) return errRes;
-    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 10, maxLimit: 500 });
-    const filters = {
-      workspace_id: workspaceId,
-      run_id: searchParams.get('run_id') || null,
-      folder_id: searchParams.get('folder_id') || null,
-      stage: searchParams.get('stage') || null,
-      surface: searchParams.get('surface') || null,
-      provenance: searchParams.get('provenance') || null,
-      creation_method: searchParams.get('creation_method') || null,
-      repin_filter: searchParams.get('repin_filter') || null,
-      golden_only: searchParams.get('golden_only') || searchParams.get('golden') || null,
-      link_filter: searchParams.get('link_filter') || null,
-      linkless_only: searchParams.get('linkless_only') || searchParams.get('linkless') || null,
-      qualified_only: searchParams.get('qualified_only') || null,
-      min_golden_score: searchParams.get('min_golden_score') || null,
-      min_saves: searchParams.get('min_saves') || searchParams.get('min_save_count') || null,
-      min_repins: searchParams.get('min_repins') || searchParams.get('min_repin_count') || null,
-      max_age_days: searchParams.get('max_age_days') || null,
-      annotation: searchParams.get('annotation') || null,
-      search: searchParams.get('search') || searchParams.get('q') || '',
-      sort: searchParams.get('sort') || 'repins',
-      limit,
-      offset
-    };
-    const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:candidates`, searchParams);
-    const bypassCache = Boolean(
-      filters.run_id || filters.folder_id || filters.annotation ||
-      (filters.link_filter && filters.link_filter !== 'all') || filters.linkless_only
-    );
-    const data = bypassCache
-      ? await listNewbornCandidates(sql, filters)
-      : await getCachedOrFetch(cacheKey, () => listNewbornCandidates(sql, filters), 10_000);
-    return jsonResponse({ success: true, ...data }, 200, 10);
+  app.get('/api/newborn/candidates', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
+    try {
+      const errRes = await guardOwnership(sql, searchParams, workspaceId);
+      if (errRes) return errRes;
+      const { limit, offset } = parseCampaignRoomPagination(searchParams, { defaultLimit: 10, maxLimit: 50 });
+      const filters = {
+        workspace_id: workspaceId,
+        run_id: searchParams.get('run_id') || null,
+        folder_id: searchParams.get('folder_id') || null,
+        stage: searchParams.get('stage') || null,
+        surface: searchParams.get('surface') || null,
+        provenance: searchParams.get('provenance') || null,
+        creation_method: searchParams.get('creation_method') || null,
+        repin_filter: searchParams.get('repin_filter') || null,
+        golden_only: searchParams.get('golden_only') || searchParams.get('golden') || null,
+        link_filter: searchParams.get('link_filter') || null,
+        linkless_only: searchParams.get('linkless_only') || searchParams.get('linkless') || null,
+        qualified_only: searchParams.get('qualified_only') || null,
+        min_golden_score: searchParams.get('min_golden_score') || null,
+        min_saves: searchParams.get('min_saves') || searchParams.get('min_save_count') || null,
+        min_repins: searchParams.get('min_repins') || searchParams.get('min_repin_count') || null,
+        max_age_days: searchParams.get('max_age_days') || null,
+        annotation: searchParams.get('annotation') || null,
+        search: searchParams.get('search') || searchParams.get('q') || '',
+        sort: searchParams.get('sort') || 'repins',
+        limit,
+        offset
+      };
+      const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:candidates`, searchParams);
+      const bypassCache = Boolean(
+        filters.run_id || filters.folder_id || filters.annotation ||
+        (filters.link_filter && filters.link_filter !== 'all') || filters.linkless_only
+      );
+      const data = bypassCache
+        ? await listNewbornCandidates(sql, filters)
+        : await getCachedOrFetch(cacheKey, () => listNewbornCandidates(sql, filters), 10_000);
+      return jsonResponse(enforceCandidatesWireBudget({ success: true, ...data }), 200, 10);
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply, cacheSeconds: -1 });
+    }
   });
 
   // 2B. POST /api/newborn/candidates/stage
-  app.post('/api/newborn/candidates/stage', async (request) => {
+  app.post('/api/newborn/candidates/stage', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json();
     const rawPins = body?.pin_ids ?? body?.pinIds ?? (body?.pin_id !== undefined ? [body.pin_id] : []);
@@ -137,12 +147,12 @@ export async function newbornCandidatesRoutesPlugin(app) {
       await bustNewbornMutationCaches(workspaceId);
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {
-      return await handleNewbornRouteError(err, env);
+      return await handleRouteContractError(err, { env, reply, cacheSeconds: -1, allowedStatuses: [400, 404, 409, 502, 503] });
     }
   });
 
   // 2C. POST /api/newborn/candidates/fetch-accounts
-  app.post('/api/newborn/candidates/fetch-accounts', async (request) => {
+  app.post('/api/newborn/candidates/fetch-accounts', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     try {
@@ -152,12 +162,12 @@ export async function newbornCandidatesRoutesPlugin(app) {
       }
       return await runCandidateAccountsFetch(sql, workspaceId, env, pinIds);
     } catch (err) {
-      return await handleNewbornRouteError(err, env);
+      return await handleRouteContractError(err, { env, reply, cacheSeconds: -1, allowedStatuses: [400, 404, 409, 502, 503] });
     }
   });
 
   // 3. POST /api/newborn/promote (Pins only — Rookie subsystem removed)
-  app.post('/api/newborn/promote', async (request) => {
+  app.post('/api/newborn/promote', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json();
     const pinIds = body?.pin_ids ?? body?.pinIds ?? (body?.pin_id !== undefined ? [body.pin_id] : []);
@@ -173,7 +183,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
       });
       await resolveNewbornRunInput(sql, body, null, workspaceId);
     } catch (err) {
-      return await handleNewbornRouteError(err, env);
+      return await handleRouteContractError(err, { env, reply, cacheSeconds: -1, allowedStatuses: [400, 404, 409, 502, 503] });
     }
 
     if (!Array.isArray(pinIds) || pinIds.length === 0 || hasNonPrimitivePinList(pinIds)) {
@@ -223,18 +233,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
         runKeywordIntakeFn: runModularKeywordIntake
       });
     } catch (err) {
-      const status = err?.status ?? err?.statusCode;
-      if (status === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
-        return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: redactSecrets(err.message), retry_after: err.retryAfter }, 429, -1);
-      }
-      if (status === 400 || status === 404 || status === 409 || status === 502 || status === 503) {
-        const defaultCode = status === 400 ? 'BAD_REQUEST' : (status === 404 ? 'NOT_FOUND' : (status === 409 ? 'CONFLICT' : (status === 503 ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_DISPATCH_FAILED')));
-        return jsonResponse({
-          success: false, error: err.code || defaultCode, ...(err?.code ? { code: err.code } : {}), message: redactSecrets(err.message),
-          ...(err.partial_dispatch ? { partial_dispatch: true } : {})
-        }, status, -1);
-      }
-      throw err;
+      return await handleRouteContractError(err, { env, reply, cacheSeconds: -1, allowedStatuses: [400, 404, 409, 502, 503] });
     }
 
     if (pinsResult?.status === 404) {

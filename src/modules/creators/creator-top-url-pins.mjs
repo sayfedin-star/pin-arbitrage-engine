@@ -5,9 +5,9 @@
  * Re-exported via `creator-top-urls.mjs` to enforce `< 485 LOC` module bounds.
  */
 
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
-import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
+import { decodeWireTextOnce, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
@@ -223,13 +223,13 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
   return {
     pins: rows.map((r) => ({
       pin_id: r.pin_id,
-      title: decodeHtmlEntities(r.title || ''),
-      description: decodeHtmlEntities(r.description || ''),
+      title: decodeWireTextOnce(r.title || ''),
+      description: decodeWireTextOnce(r.description || ''),
       image_url: safeImageUrl(r.image_url),
       destination_url: safeDestUrl(r.destination_url),
-      domain: r.clean_domain || '',
+      domain: normalizeExternalDomain(r.clean_domain) || '',
       board_id: r.board_id || null,
-      board_name: decodeHtmlEntities(r.board_name || ''),
+      board_name: decodeWireTextOnce(r.board_name || ''),
       save_count: Number(r.save_count || 0),
       repin_count: r.repin_count != null ? Number(r.repin_count) : null,
       comment_count: Number(r.comment_count || 0),
@@ -239,13 +239,13 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
       is_video: Boolean(r.is_video),
       is_tracked: Boolean(r.is_tracked),
       has_dossier: r.has_dossier !== undefined ? Boolean(r.has_dossier) : true,
-      active_keyword: r.active_keyword ? decodeHtmlEntities(r.active_keyword) : null,
-      active_keyword_slug: r.active_keyword_slug || (r.active_keyword ? toCanonicalKeywordSlug(decodeHtmlEntities(r.active_keyword)) : null),
+      active_keyword: r.active_keyword ? decodeWireTextOnce(r.active_keyword) : null,
+      active_keyword_slug: r.active_keyword_slug || (r.active_keyword ? toCanonicalKeywordSlug(decodeWireTextOnce(r.active_keyword)) : null),
       rank_position: r.rank_position !== null && r.rank_position !== undefined ? Number(r.rank_position) : null
     })),
     total,
-    slug: cleanSlug,
-    domain: cleanDomain || null,
+    slug: decodeWireTextOnce(cleanSlug),
+    domain: normalizeExternalDomain(cleanDomain) || null,
     limit: pLim,
     offset: pOff
   };

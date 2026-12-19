@@ -3,14 +3,13 @@
  *
  * Deterministic `< 65 KB` (`< 65 * 1024` UTF-8 bytes) wire-budget enforcer for
  * normalized Domain Deep Dossier responses. Preserves executive `summary` KPIs,
- * `age_info`, `ad_info`, and `pin_ids` / `slot_refs` referential integrity.
+ * `age_info`, `ad_info`, `#1 Money URL` + surviving top `money_urls` /
+ * `keyword_monopoly` representative pins, and `pin_ids` / `slot_refs` integrity.
  */
 
-const DOSSIER_WIRE_BUDGET_BYTES = 65 * 1024;
+import { WIRE_BUDGET_BYTES, measureUtf8JsonBytes } from '../../lib/wire-budget.mjs';
 
-function measureDossierBytes(payload) {
-  return Buffer.byteLength(JSON.stringify(payload), 'utf8');
-}
+const DOSSIER_WIRE_BUDGET_BYTES = WIRE_BUDGET_BYTES;
 
 function compactRankedPin(pin, { maxTitle = 0, maxAnns = 4, maxSerp = 6, stripText = true } = {}) {
   if (!pin || typeof pin !== 'object') return pin;
@@ -69,9 +68,111 @@ function resolveSurvivingTopSlot(k, slotRefs, livePinById) {
   };
 }
 
+function isBetterRepPin(candidate, currentBest) {
+  if (!currentBest) return true;
+  const candActive = candidate.best_rank !== null && candidate.best_rank !== undefined && !candidate.is_displaced;
+  const bestActive = currentBest.best_rank !== null && currentBest.best_rank !== undefined && !currentBest.is_displaced;
+  if (candActive !== bestActive) return candActive;
+  return Number(candidate.saves || 0) > Number(currentBest.saves || 0);
+}
+
+function pickMoneyUrlRepPinId(u, pinById, selectedIds) {
+  if (!u || !Array.isArray(u.pin_ids)) return null;
+  for (const rawId of u.pin_ids) {
+    const id = String(rawId || '');
+    if (id && selectedIds.has(id)) return id;
+  }
+  let bestId = null;
+  let bestPin = null;
+  for (const rawId of u.pin_ids) {
+    const id = String(rawId || '');
+    const pin = pinById.get(id);
+    if (!pin) continue;
+    if (isBetterRepPin(pin, bestPin)) {
+      bestId = id;
+      bestPin = pin;
+    }
+  }
+  return bestId;
+}
+
+function pickKeywordRepPinId(k, pinById, selectedIds) {
+  if (!k || !Array.isArray(k.slot_refs)) return null;
+  for (const ref of k.slot_refs) {
+    const id = String(ref?.pin_id || '');
+    if (id && selectedIds.has(id)) return id;
+  }
+  const topId = k.top_slot_pin_id != null ? String(k.top_slot_pin_id) : '';
+  if (topId && pinById.has(topId) && k.slot_refs.some((r) => String(r?.pin_id || '') === topId)) {
+    return topId;
+  }
+  let bestId = null;
+  let bestPin = null;
+  for (const ref of k.slot_refs) {
+    const id = String(ref?.pin_id || '');
+    const pin = pinById.get(id);
+    if (!pin) continue;
+    if (isBetterRepPin(pin, bestPin)) {
+      bestId = id;
+      bestPin = pin;
+    }
+  }
+  return bestId;
+}
+
+function selectPrioritizedRankedPins(baseline, pinCap, urlCap, kwCap) {
+  const allPins = Array.isArray(baseline.ranked_pins) ? baseline.ranked_pins : [];
+  if (pinCap <= 0 || allPins.length === 0) return [];
+  if (allPins.length <= pinCap) return allPins.slice();
+
+  const pinById = new Map();
+  for (const p of allPins) {
+    const pid = String(p?.pin_id || '');
+    if (pid && !pinById.has(pid)) pinById.set(pid, p);
+  }
+
+  const selectedIds = new Set();
+  const tryAdd = (id) => {
+    if (id && pinById.has(id) && selectedIds.size < pinCap) selectedIds.add(id);
+  };
+
+  const urls = Array.isArray(baseline.money_urls) ? baseline.money_urls : [];
+  const kws = Array.isArray(baseline.keyword_monopoly) ? baseline.keyword_monopoly : [];
+  const urlTarget = Math.min(urlCap, urls.length);
+  const kwTarget = Math.min(kwCap, kws.length);
+
+  // Tier 1: Always guarantee #1 Money URL's #1 representative pin inside pinCap first.
+  if (urlTarget > 0) tryAdd(pickMoneyUrlRepPinId(urls[0], pinById, selectedIds));
+  if (kwTarget > 0 && selectedIds.size < pinCap) tryAdd(pickKeywordRepPinId(kws[0], pinById, selectedIds));
+
+  // Tier 2: Interleave surviving top money_urls and keyword_monopoly so each gets >= 1 rep pin.
+  const maxPairs = Math.max(urlTarget, kwTarget);
+  for (let i = 1; i < maxPairs && selectedIds.size < pinCap; i++) {
+    if (i < urlTarget) tryAdd(pickMoneyUrlRepPinId(urls[i], pinById, selectedIds));
+    if (i < kwTarget && selectedIds.size < pinCap) tryAdd(pickKeywordRepPinId(kws[i], pinById, selectedIds));
+  }
+
+  // Tier 3: Fill remaining pinCap slots in canonical ranked_pins order.
+  for (const p of allPins) {
+    if (selectedIds.size >= pinCap) break;
+    const pid = String(p?.pin_id || '');
+    if (pid) selectedIds.add(pid);
+  }
+
+  const seen = new Set();
+  const out = [];
+  for (const p of allPins) {
+    const pid = String(p?.pin_id || '');
+    if (!pid || !selectedIds.has(pid) || seen.has(pid)) continue;
+    seen.add(pid);
+    out.push(p);
+  }
+  return out;
+}
+
 function pruneDossierCollections(dossier, baseline, pinCap, urlCap, kwCap, acctCap) {
   if (Array.isArray(baseline.ranked_pins)) {
-    dossier.ranked_pins = baseline.ranked_pins.slice(0, pinCap);
+    dossier.ranked_pins = selectPrioritizedRankedPins(baseline, pinCap, urlCap, kwCap);
   }
   const livePinById = new Map();
   if (Array.isArray(dossier.ranked_pins)) {
@@ -118,12 +219,12 @@ function pruneDossierCollections(dossier, baseline, pinCap, urlCap, kwCap, acctC
 
 export function enforceDossierWireBudget(dossier, maxBytes = DOSSIER_WIRE_BUDGET_BYTES) {
   if (!dossier || typeof dossier !== 'object') return dossier;
-  if (measureDossierBytes(dossier) < maxBytes) return dossier;
+  if (measureUtf8JsonBytes(dossier) < maxBytes) return dossier;
 
   if (Array.isArray(dossier.ranked_pins)) {
     dossier.ranked_pins = dossier.ranked_pins.map((p) => compactRankedPin(p, { maxTitle: 0, maxAnns: 4, maxSerp: 6, stripText: true }));
   }
-  if (measureDossierBytes(dossier) < maxBytes) return dossier;
+  if (measureUtf8JsonBytes(dossier) < maxBytes) return dossier;
 
   if (Array.isArray(dossier.ranked_pins)) {
     dossier.ranked_pins = dossier.ranked_pins.map((p) => compactRankedPin(p, { maxTitle: 100, maxAnns: 2, maxSerp: 3, stripText: true }));
@@ -133,7 +234,7 @@ export function enforceDossierWireBudget(dossier, maxBytes = DOSSIER_WIRE_BUDGET
       Array.isArray(u?.keywords) && u.keywords.length > 6 ? { ...u, keywords: u.keywords.slice(0, 6) } : u
     ));
   }
-  if (measureDossierBytes(dossier) < maxBytes) return dossier;
+  if (measureUtf8JsonBytes(dossier) < maxBytes) return dossier;
 
   const baseline = {
     ranked_pins: Array.isArray(dossier.ranked_pins) ? dossier.ranked_pins : null,
@@ -150,10 +251,12 @@ export function enforceDossierWireBudget(dossier, maxBytes = DOSSIER_WIRE_BUDGET
     [15, 10, 10, 8],
     [8, 6, 6, 5],
     [4, 4, 4, 4],
+    [2, 2, 2, 2],
+    [1, 1, 1, 1],
     [0, 0, 0, 0]
   ]) {
     pruneDossierCollections(dossier, baseline, pinCap, urlCap, kwCap, acctCap);
-    if (measureDossierBytes(dossier) < maxBytes) return dossier;
+    if (measureUtf8JsonBytes(dossier) < maxBytes) return dossier;
   }
 
   return dossier;

@@ -40,6 +40,7 @@ import {
   resolveEffectiveWorkspaceId,
   safeNum
 } from './route-helpers.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 
 function isPidgetsHostAlias(host) {
   const norm = String(host || '').trim().toLowerCase();
@@ -81,7 +82,7 @@ function dedupeDirectCrawlTargets(resolvedTargets) {
 }
 
 async function executeDirectCreatorCrawl({
-  sql, env, ctx, body, numericWid, folderId = null, dispatchMode, targetBoardsInfo, resolvedTargets
+  sql, env, ctx, reply, body, numericWid, folderId = null, dispatchMode, targetBoardsInfo, resolvedTargets
 }) {
   const targets = dedupeDirectCrawlTargets(resolvedTargets);
 
@@ -114,12 +115,16 @@ async function executeDirectCreatorCrawl({
       }
       return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', results });
     } catch (err) {
-      if (isTransientPgConnectionError(err)) throw err;
       const tripInfo = shouldTripDirectCrawlErrorBreaker(err);
       if (tripInfo.trip) {
         safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, 900, tripInfo.host), 'tripPinterestCircuitBreaker');
       }
-      return apiError('DIRECT_PULSE_FAILED', redactSecrets(err?.message || String(err)), 500);
+      return await handleRouteContractError(err, {
+        env,
+        reply,
+        fatalPgErrorCode: 'DIRECT_PULSE_FAILED',
+        fallbackCode: 'DIRECT_PULSE_FAILED'
+      });
     }
   }
 
@@ -212,8 +217,12 @@ async function executeDirectCreatorCrawl({
         boards: syncedBoards
       }, 200, 0);
     } catch (err) {
-      if (isTransientPgConnectionError(err)) throw err;
-      return apiError('BOARD_SYNC_FAILED', redactSecrets(err?.message || String(err)), 500);
+      return await handleRouteContractError(err, {
+        env,
+        reply,
+        fatalPgErrorCode: 'BOARD_SYNC_FAILED',
+        fallbackCode: 'BOARD_SYNC_FAILED'
+      });
     }
   }
 
@@ -307,7 +316,7 @@ export async function creatorsSyncRoutesPlugin(app) {
         }
       }
       return executeDirectCreatorCrawl({
-        sql, env, ctx, body, numericWid, folderId: folderCheck.folderId, dispatchMode, targetBoardsInfo, resolvedTargets
+        sql, env, ctx, reply, body, numericWid, folderId: folderCheck.folderId, dispatchMode, targetBoardsInfo, resolvedTargets
       });
     }
 

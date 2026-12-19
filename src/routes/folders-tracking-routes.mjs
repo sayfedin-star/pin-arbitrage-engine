@@ -23,9 +23,15 @@ import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-d
 import { buildHuntOverridesFromBody } from './newborn-helpers.mjs';
 import {
   jsonResponse,
-  handleScopedHttpError,
   redactSecrets
 } from '../http/security-and-response.mjs';
+import {
+  enforceArrayWireBudget,
+  enforcePromotedAdsWireBudget,
+  paginateArraySlice,
+  parseCampaignRoomPagination
+} from '../lib/wire-budget.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 import { parseStrictPinIdList } from './route-helpers.mjs';
 
 const isBadPrimScalar = (v) => v !== undefined && v !== null && typeof v !== 'string' && typeof v !== 'number';
@@ -63,7 +69,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
     }, 200, 15);
   });
 
-  app.post('/api/folders/:id/tracked-pins', async (request) => {
+  app.post('/api/folders/:id/tracked-pins', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
@@ -92,15 +98,15 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
         ctx
       });
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409, 429, 502, 503]);
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 429, 502, 503] });
     }
     await bustFolderTrackingCaches(workspaceId, own.folderId);
     return jsonResponse({ success: true, ...result });
   });
 
   // Exact +1 dedicated POST route for atomic bulk tracked-pin dismissal (up to 500 pin IDs, active-search guarded)
-  app.post('/api/folders/:id/tracked-pins/dismiss', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
+  app.post('/api/folders/:id/tracked-pins/dismiss', async (request, reply) => {
+    const { sql, workspaceId, env } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const body = await request.json().catch(() => ({}));
@@ -117,7 +123,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
         verifiedFolder: own.folderRow
       });
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409]);
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409] });
     }
     if (result.dismissed_count > 0) await bustFolderTrackingCaches(workspaceId, own.folderId);
     return jsonResponse({ success: true, ...result });
@@ -141,47 +147,66 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
   });
 
   // 4B. Campaign Promoted Ads tab: GET /api/folders/:id/promoted-ads
-  app.get('/api/folders/:id/promoted-ads', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.get('/api/folders/:id/promoted-ads', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
-    const rawPageSize = searchParams.get('page_size') ?? searchParams.get('limit') ?? '10';
-    const result = await listFolderPromotedPins(sql, own.folderId, {
-      workspaceId,
-      activeOnly: searchParams.get('active_only') === 'true',
-      page: Math.max(1, Number(searchParams.get('page') || 1)),
-      pageSize: Math.max(1, Math.min(200, Number(rawPageSize) || 10)),
-      q: searchParams.get('q') || '',
-      domain: searchParams.get('domain') || '',
-      keyword: searchParams.get('keyword') || '',
-      sort: searchParams.get('sort') || 'active',
-      verifiedFolder: own.folderRow
-    });
-    return jsonResponse({ success: true, workspace_id: workspaceId, ...result }, 200, 15);
+    const pg = parseCampaignRoomPagination(searchParams, { defaultLimit: 10, maxLimit: 50, limitParamNames: ['page_size', 'limit'] });
+    try {
+      const result = await listFolderPromotedPins(sql, own.folderId, {
+        workspaceId,
+        activeOnly: searchParams.get('active_only') === 'true',
+        page: pg.page,
+        pageSize: pg.limit,
+        q: searchParams.get('q') || '',
+        domain: searchParams.get('domain') || '',
+        keyword: searchParams.get('keyword') || '',
+        sort: searchParams.get('sort') || 'active',
+        verifiedFolder: own.folderRow
+      });
+      return jsonResponse(enforcePromotedAdsWireBudget({ success: true, workspace_id: workspaceId, ...result }), 200, 15);
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply });
+    }
   });
 
   // 5. Pin graph seeds: /api/folders/:id/pin-graph-seeds/*
-  app.get('/api/folders/:id/pin-graph-seeds', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.get('/api/folders/:id/pin-graph-seeds', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
-    const seeds = await listCampaignPinGraphSeeds(sql, {
-      folderId: own.folderId,
-      workspaceId,
-      status: searchParams.get('status') || null,
-      verifiedFolder: own.folderRow
-    });
-    return jsonResponse({
-      success: true,
-      folder_id: own.folderId,
-      workspace_id: workspaceId,
-      total: seeds.length,
-      pin_graph_seeds_count: seeds.length,
-      seeds
-    }, 200, 15);
+    const pg = parseCampaignRoomPagination(searchParams, { defaultLimit: 25, maxLimit: 50 });
+    try {
+      const seeds = await listCampaignPinGraphSeeds(sql, {
+        folderId: own.folderId,
+        workspaceId,
+        status: searchParams.get('status') || null,
+        verifiedFolder: own.folderRow
+      });
+      const sliced = paginateArraySlice(seeds, pg);
+      const payload = enforceArrayWireBudget({
+        success: true,
+        folder_id: own.folderId,
+        workspace_id: workspaceId,
+        total: sliced.total,
+        pin_graph_seeds_count: sliced.total,
+        pagination: { page: sliced.page, limit: sliced.limit, total: sliced.total, total_pages: sliced.total_pages },
+        seeds: sliced.items
+      }, {
+        listPaths: ['seeds'],
+        compactSteps: [(p, { truncateText }) => {
+          if (Array.isArray(p?.seeds)) {
+            p.seeds = p.seeds.map((s) => (s && typeof s === 'object' ? { ...s, title: truncateText(s.title, 80) } : s));
+          }
+        }]
+      });
+      return jsonResponse(payload, 200, 15);
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply });
+    }
   });
 
-  app.post('/api/folders/:id/pin-graph-seeds', async (request) => {
+  app.post('/api/folders/:id/pin-graph-seeds', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
@@ -221,7 +246,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
           verifiedFolder: own.folderRow
         });
       } catch (err) {
-        return handleScopedHttpError(err, [400, 404, 409]);
+        return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 502, 503] });
       }
       if (!dispatchResult?.ok) {
         return jsonResponse({
@@ -256,7 +281,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
         verifiedFolder: own.folderRow
       });
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409]);
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409] });
     }
     await bustFolderTrackingCaches(workspaceId, own.folderId);
     return jsonResponse({ success: true, ...result });
@@ -277,7 +302,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
   });
 
   // 5B. Manual Campaign "Hunt Newborn Now": POST /api/folders/:id/newborn-hunt
-  app.post('/api/folders/:id/newborn-hunt', async (request) => {
+  app.post('/api/folders/:id/newborn-hunt', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
@@ -308,14 +333,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
       await bustFolderTrackingCaches(workspaceId, own.folderId);
       return jsonResponse({ success: true, ...result }, 202, -1);
     } catch (err) {
-      if (err?.status >= 400 && err?.status < 500) {
-        return jsonResponse({
-          success: false,
-          error: err.code || (err.status === 409 ? 'CONFLICT' : 'BAD_REQUEST'),
-          message: err.message
-        }, err.status, -1);
-      }
-      throw err;
+      return await handleRouteContractError(err, { env, reply, cacheSeconds: -1, allowedStatuses: [400, 404, 409, 502, 503] });
     }
   });
 }

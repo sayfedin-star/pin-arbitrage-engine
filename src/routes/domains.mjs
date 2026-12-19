@@ -27,6 +27,10 @@ import {
   redactSecrets
 } from '../http/security-and-response.mjs';
 import {
+  enforceCampaignDomainsWireBudget,
+  parseCampaignRoomPagination
+} from '../lib/wire-budget.mjs';
+import {
   isOrganicVaultName,
   getErrorStatus,
   validateFolderScope,
@@ -37,6 +41,7 @@ import {
   bustDomainCaches
 } from './domains-helpers.mjs';
 import { registerDomainEnrichmentRoutes } from './domains-enrichment-routes.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 import { DOMAINS_LIST_200_SCHEMA, DOMAIN_DOSSIER_200_SCHEMA, PULSE_24H_200_SCHEMA } from './schemas/domains-pulse-schema.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import {
@@ -48,7 +53,7 @@ import {
 
 export async function domainsRoutesPlugin(app) {
   // 1a. POST /api/domains/refresh-rollup (workspace-scoped + fail-open self-healing enrichment dispatch)
-  app.post('/api/domains/refresh-rollup', async (request) => {
+  app.post('/api/domains/refresh-rollup', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const numericWid = resolveEffectiveWorkspaceId(workspaceId);
     try {
@@ -65,13 +70,13 @@ export async function domainsRoutesPlugin(app) {
         enrichment_dispatch: enrichmentDispatch
       }, 200, 0);
     } catch (err) {
-      return apiError('INTERNAL_ERROR', redactSecrets(err.message), getErrorStatus(err, 500));
+      return await handleRouteContractError(err, { env, reply });
     }
   });
 
   // 1. GET /api/domains
-  app.get('/api/domains', buildOkResponseSchema(DOMAINS_LIST_200_SCHEMA), async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.get('/api/domains', buildOkResponseSchema(DOMAINS_LIST_200_SCHEMA), async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     try {
       const canMutateInBackground = isAuthenticatedRequest(request);
       const isForceRefresh = isBypassCacheQuery(searchParams);
@@ -95,6 +100,7 @@ export async function domainsRoutesPlugin(app) {
 
       const pinnedOnly = searchParams.get('pinned_only') === 'true' || searchParams.get('pinned_only') === '1';
       const domainType = normalizeDomainType(searchParams.get('domain_type') || searchParams.get('type') || 'all');
+      const roomPg = validatedFolderId ? parseCampaignRoomPagination(searchParams, { defaultLimit: 10, maxLimit: 50 }) : null;
 
       const cacheParams = {
         workspaceId: numericWid,
@@ -116,8 +122,8 @@ export async function domainsRoutesPlugin(app) {
         logicMode: searchParams.get('logic_mode') || 'and',
         minPins: Number(searchParams.get('min_pins') || 1),
         sortBy: searchParams.get('sort') || 'visibility',
-        page: Math.max(1, Number(searchParams.get('page') || 1)),
-        limit: clampLimit(searchParams.get('limit'), 10, 10000)
+        page: roomPg ? roomPg.page : Math.max(1, Number(searchParams.get('page') || 1)),
+        limit: roomPg ? roomPg.limit : clampLimit(searchParams.get('limit'), 10, 10000)
       };
       const queryParams = {
         ...cacheParams,
@@ -156,14 +162,17 @@ export async function domainsRoutesPlugin(app) {
             shouldCache: (val) => Boolean(val && val.success !== false && !val.degraded)
           });
 
-      return jsonResponse({ success: true, ...data }, 200, bypassCacheForLargeExport ? 0 : 15);
+      const wirePayload = validatedFolderId
+        ? enforceCampaignDomainsWireBudget({ success: true, ...data })
+        : { success: true, ...data };
+      return jsonResponse(wirePayload, 200, bypassCacheForLargeExport ? 0 : 15);
     } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
+      return await handleRouteContractError(err, { env, reply });
     }
   });
 
   // 2. GET /api/domains/dossier
-  app.get('/api/domains/dossier', buildOkResponseSchema(DOMAIN_DOSSIER_200_SCHEMA), async (request) => {
+  app.get('/api/domains/dossier', buildOkResponseSchema(DOMAIN_DOSSIER_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const domain = searchParams.get('domain');
     if (!domain) return apiError('BAD_REQUEST', 'domain query parameter is required', 400);
@@ -221,7 +230,7 @@ export async function domainsRoutesPlugin(app) {
       }
       return apiOk(dossier, 200, 30);
     } catch (err) {
-      return apiError('INTERNAL_ERROR', redactSecrets(err.message), getErrorStatus(err, 500));
+      return await handleRouteContractError(err, { env, reply });
     }
   });
 
@@ -229,7 +238,7 @@ export async function domainsRoutesPlugin(app) {
   registerDomainEnrichmentRoutes(app);
 
   // 10. Rising Pins Pulse: GET /api/pulse/:window (strictly accepts ONLY '24h' and '3d')
-  app.get('/api/pulse/:window', buildOkResponseSchema(PULSE_24H_200_SCHEMA), async (request) => {
+  app.get('/api/pulse/:window', buildOkResponseSchema(PULSE_24H_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const folderId = searchParams.get('folder_id') || searchParams.get('folderId') || '';
     const forceRefresh = isTruthyQueryVal(searchParams.get('force_refresh'))
@@ -257,11 +266,10 @@ export async function domainsRoutesPlugin(app) {
       });
       return jsonResponse(payload, 200, 10);
     } catch (err) {
-      if (err?.status === 404 || err?.status === 400) {
-        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status);
+      if (getErrorStatus(err, 500) >= 500) {
+        console.error('[Pulse Route Error]', redactSecrets(err?.message || String(err)));
       }
-      console.error('[Pulse Route Error]', err.message);
-      return jsonResponse({ success: false, error: 'PULSE_SERVICE_ERROR', message: redactSecrets(err.message) }, 500);
+      return await handleRouteContractError(err, { env, reply, fallbackCode: 'PULSE_SERVICE_ERROR' });
     }
   });
 }
