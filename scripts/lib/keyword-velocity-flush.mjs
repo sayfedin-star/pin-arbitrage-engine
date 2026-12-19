@@ -15,6 +15,7 @@ import {
   isTransientPgConnectionError,
   isStatementTimeoutError
 } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { tombstoneMasterPins } from '../../src/modules/pins/tombstone.mjs';
 import { calculateRollingGainsFromSnapshots } from '../../src/lib/math-rolling-gains.mjs';
@@ -23,6 +24,7 @@ import {
   sanitizeVisualAnnotations
 } from '../../src/domain/pin-intelligence-titles.mjs';
 import { buildRichPinMetadataPayload } from '../../src/domain/pin-intelligence-meta.mjs';
+import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { isPinConfirmedDeleted } from './keyword-velocity-guard.mjs';
 
 let defaultSqlHandle = null;
@@ -47,65 +49,49 @@ function sanitizePinMeta(raw) {
 }
 
 /**
- * Updates `keyword_serp_positions.crawled_at` for live-scraped pins in a chunk without clobbering
- * continuous competition-adjusted `vacuum_opportunity_score` values.
+ * Updates `keyword_serp_positions.crawled_at` strictly per exact `(pin_id, keyword_id)` pair
+ * for live-scraped pins in a chunk without touching rank slots or `vacuum_opportunity_score`.
  */
-async function flushChunkToHub(pinsChunk, kw, targetSql = null, workspaceId = null) {
-  if (!pinsChunk || pinsChunk.length === 0) return;
-  const isFolder = Boolean(kw?.folder_id);
-  const isGlobalFleet = Boolean(kw?.is_global_fleet && Array.isArray(kw?.all_keyword_ids) && kw.all_keyword_ids.length > 0);
+async function flushChunkToHub(activeEntries, kw, targetSql = null, workspaceId = null) {
+  if (!Array.isArray(activeEntries) || activeEntries.length === 0) return;
   const rawWid = workspaceId ?? kw?.workspace_id ?? null;
   const cleanWid = (rawWid !== null && rawWid !== undefined && Number.isInteger(Number(rawWid)) && Number(rawWid) > 0)
     ? Number(rawWid)
     : null;
 
-  const payloadRows = pinsChunk
-    .map((p) => ({
-      pin_id: String(p.pin_id),
-      was_live_scraped: p.was_live_scraped !== undefined
-        ? Boolean(p.was_live_scraped)
-        : (!p.from_hydration_cache && !p.scrape_failed)
-    }))
-    .filter((r) => r.was_live_scraped)
-    .sort((a, b) => a.pin_id.localeCompare(b.pin_id));
-
-  if (payloadRows.length === 0) return;
-
-  const derivedPinKwIds = [];
-  if (isFolder || isGlobalFleet) {
-    for (const p of pinsChunk) {
-      if (p?.keyword_id != null) derivedPinKwIds.push(p.keyword_id);
-      if (Array.isArray(p?.folder_positions)) {
-        for (const fp of p.folder_positions) {
-          if (fp?.keyword_id != null) derivedPinKwIds.push(fp.keyword_id);
-        }
-      }
+  const pairMap = new Map();
+  for (const entry of activeEntries) {
+    if (!entry?.wasLive || !entry?.pin?.pin_id) continue;
+    const pid = String(entry.pin.pin_id).trim();
+    if (!pid) continue;
+    for (const kid of (entry.liveKeywordIds || [])) {
+      const kNum = toPositiveIntOrNull(kid);
+      if (kNum === null) continue;
+      const key = `${pid}:${kNum}`;
+      if (!pairMap.has(key)) pairMap.set(key, { pin_id: pid, keyword_id: kNum });
     }
   }
-  const rawKwIds = (isGlobalFleet || isFolder)
-    ? [...(Array.isArray(kw?.all_keyword_ids) ? kw.all_keyword_ids : []), kw?.id, ...derivedPinKwIds]
-    : [kw?.id];
-  const validKwIds = Array.from(new Set(
-    (rawKwIds || []).map((id) => Number(id)).filter((n) => Number.isInteger(n) && n > 0)
-  ));
-  const dbSql = targetSql || defaultSqlHandle?.noRetry || defaultSqlHandle;
+  const pairRows = Array.from(pairMap.values()).sort(
+    (a, b) => (a.keyword_id - b.keyword_id) || a.pin_id.localeCompare(b.pin_id)
+  );
+  if (pairRows.length === 0) return;
 
-  if (validKwIds.length > 0 && dbSql) {
-    await dbSql`
-      UPDATE keyword_serp_positions ksp
-      SET
-        crawled_at = NOW(),
-        updated_at = NOW()
-      FROM jsonb_to_recordset(${jsonbParam(dbSql, payloadRows)}) AS u(
-        pin_id text,
-        was_live_scraped boolean
-      )
-      WHERE ksp.pin_id = u.pin_id
-        AND ksp.keyword_id = ANY(${validKwIds}::int[])
-        AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid})
-        AND u.was_live_scraped = TRUE;
-    `;
-  }
+  const dbSql = targetSql || defaultSqlHandle?.noRetry || defaultSqlHandle;
+  if (!dbSql) return;
+
+  await dbSql`
+    UPDATE keyword_serp_positions ksp
+    SET
+      crawled_at = NOW(),
+      updated_at = NOW()
+    FROM jsonb_to_recordset(${jsonbParam(dbSql, pairRows)}) AS u(
+      pin_id text,
+      keyword_id int
+    )
+    WHERE ksp.pin_id = u.pin_id
+      AND ksp.keyword_id = u.keyword_id
+      AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid});
+  `;
 }
 
 /**
@@ -141,13 +127,91 @@ function isFlushPinConfirmedDeleted(sp) {
   return rawHttp === 404 || rawHttp === 410;
 }
 
+function isDeleted410Entry(sp) {
+  const rawHttp = Number(sp?.status ?? sp?.http_status ?? sp?.metadata?.http_status ?? sp?.extra_meta?.http_status ?? 0);
+  const delStatus = String(sp?.deleted_status || sp?.metadata?.deleted_status || sp?.extra_meta?.deleted_status || '').toLowerCase();
+  return rawHttp === 410 || delStatus === 'deleted_410';
+}
+
+function extractRecordKeywordIds(sp, kw) {
+  const ids = new Set();
+  const direct = toPositiveIntOrNull(sp?.keyword_id);
+  if (direct !== null) ids.add(direct);
+  if (Array.isArray(sp?.folder_positions)) {
+    for (const fp of sp.folder_positions) {
+      const fpKid = toPositiveIntOrNull(fp?.keyword_id);
+      if (fpKid !== null) ids.add(fpKid);
+    }
+  }
+  if (ids.size === 0 && kw && !kw.is_synthetic_context && !kw.folder_id && !kw.is_global_fleet) {
+    const fallbackKid = toPositiveIntOrNull(kw.id);
+    if (fallbackKid !== null) ids.add(fallbackKid);
+  }
+  return Array.from(ids);
+}
+
+/**
+ * Deduplicates `enrichedPins` by `pin_id` BEFORE 500-pin chunking so multi-keyword pins never
+ * straddle chunk boundaries, while accumulating exact `(pin_id, keyword_id)` pairs and letting
+ * confirmed 404/410 tombstones win monotonically.
+ */
+function groupEnrichedPinsForFlush(enrichedPins, kw = null) {
+  const byPinId = new Map();
+  for (const sp of (Array.isArray(enrichedPins) ? enrichedPins : [])) {
+    if (!sp || typeof sp !== 'object') continue;
+    const pid = String(sp.pin_id || '').trim();
+    if (!pid) continue;
+    const isDeleted = isFlushPinConfirmedDeleted(sp);
+    const wasLive = !isDeleted && (sp.was_live_scraped !== undefined
+      ? Boolean(sp.was_live_scraped)
+      : (!sp.from_hydration_cache && !sp.scrape_failed));
+    const itemKwIds = extractRecordKeywordIds(sp, kw);
+    const existing = byPinId.get(pid);
+    if (!existing) {
+      byPinId.set(pid, {
+        pin: { ...sp, pin_id: pid },
+        isDeleted,
+        wasLive,
+        liveKeywordIds: new Set(wasLive ? itemKwIds : [])
+      });
+      continue;
+    }
+    if (isDeleted) {
+      if (!existing.isDeleted || (!isDeleted410Entry(existing.pin) && isDeleted410Entry(sp))) {
+        existing.pin = { ...sp, pin_id: pid };
+      }
+      existing.isDeleted = true;
+      existing.wasLive = false;
+      existing.liveKeywordIds.clear();
+      continue;
+    }
+    if (existing.isDeleted) continue;
+    if (wasLive) {
+      for (const kid of itemKwIds) existing.liveKeywordIds.add(kid);
+      if (!existing.wasLive) {
+        existing.pin = { ...existing.pin, ...sp, pin_id: pid };
+        existing.wasLive = true;
+      }
+    }
+    if (sp.is_newborn_inbox_pin) existing.pin.is_newborn_inbox_pin = true;
+  }
+  return Array.from(byPinId.values())
+    .map((e) => ({
+      pin: e.pin,
+      isDeleted: e.isDeleted,
+      wasLive: e.wasLive,
+      liveKeywordIds: Array.from(e.liveKeywordIds).sort((a, b) => a - b)
+    }))
+    .sort((a, b) => a.pin.pin_id.localeCompare(b.pin.pin_id));
+}
+
 async function stampDeletedPinsTx(tx, deletedSlice) {
   if (!Array.isArray(deletedSlice) || deletedSlice.length === 0) return 0;
   const res = await tombstoneMasterPins(tx, deletedSlice, { inTransaction: true, displaceSerp: true });
   return res.pinIds.length;
 }
 
-async function flushSingleChunk(activeSql, batchSlice, { kw, signal, todayUtcIso, workspaceId }) {
+async function flushSingleChunk(activeSql, batchEntries, { kw, signal, todayUtcIso, workspaceId }) {
   let timedOut = false;
   let timerId;
 
@@ -157,15 +221,12 @@ async function flushSingleChunk(activeSql, batchSlice, { kw, signal, todayUtcIso
     }
 
     const deletedSlice = [];
-    const deletedPinIds = new Set();
-    for (const sp of batchSlice) {
-      if (isFlushPinConfirmedDeleted(sp)) {
-        deletedSlice.push(sp);
-        const pid = String(sp?.pin_id || '').trim();
-        if (pid) deletedPinIds.add(pid);
-      }
+    const activeEntries = [];
+    for (const entry of batchEntries) {
+      if (entry.isDeleted) deletedSlice.push(entry.pin);
+      else activeEntries.push(entry);
     }
-    const activeSlice = batchSlice.filter((sp) => !deletedPinIds.has(String(sp?.pin_id || '').trim()));
+    const activeSlice = activeEntries.map((e) => e.pin);
 
     if (activeSlice.length > 0) {
       const pinIds = Array.from(new Set(activeSlice.map((sp) => String(sp.pin_id)))).sort((a, b) => a.localeCompare(b));
@@ -181,7 +242,7 @@ async function flushSingleChunk(activeSql, batchSlice, { kw, signal, todayUtcIso
         `;
         if (Array.isArray(chunkSnaps)) snapshots = chunkSnaps;
       } catch (snapErr) {
-        if (isTransientPgConnectionError(snapErr) || isStatementTimeoutError(snapErr) || timedOut || signal?.aborted) {
+        if (isFatalPgSqlError(snapErr) || isTransientPgConnectionError(snapErr) || isStatementTimeoutError(snapErr) || timedOut || signal?.aborted) {
           throw snapErr;
         }
         snapQueryFailed = true;
@@ -280,15 +341,9 @@ async function flushSingleChunk(activeSql, batchSlice, { kw, signal, todayUtcIso
         await tx`SET LOCAL statement_timeout = '30000';`;
       }
       if (activeSlice.length > 0) {
-        await ingestPinsBatch(tx, activeSlice, { pillar: 'keyword', inTransaction: true });
+        await ingestPinsBatch(tx, activeSlice, { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true });
         if (kw) {
-          const uniqueHubPinsMap = new Map();
-          for (const sp of activeSlice) {
-            if (sp && sp.pin_id && !uniqueHubPinsMap.has(String(sp.pin_id))) {
-              uniqueHubPinsMap.set(String(sp.pin_id), sp);
-            }
-          }
-          await flushChunkToHub(Array.from(uniqueHubPinsMap.values()), kw, tx, workspaceId);
+          await flushChunkToHub(activeEntries, kw, tx, workspaceId);
         }
         await stampNewbornPolledAtTx(tx, activeSlice, workspaceId);
       }
@@ -325,23 +380,33 @@ export async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = n
 
   const targetSql = options?.sql || defaultSqlHandle;
   const activeSql = targetSql?.noRetry || targetSql;
-  const sortedPins = [...enrichedPins].sort((a, b) => String(a.pin_id).localeCompare(String(b.pin_id)));
+  const groupedEntries = groupEnrichedPinsForFlush(enrichedPins, kw);
+  if (groupedEntries.length === 0) return 0;
   const chunkSize = Math.max(50, Math.min(500, Number(options?.chunkSize) || DEFAULT_FLUSH_CHUNK_SIZE));
   const todayUtcIso = options?.todayUtcIso || new Date().toISOString().slice(0, 10);
   const workspaceId = options?.workspaceId ?? kw?.workspace_id ?? null;
 
   let chunksCommitted = 0;
   try {
-    for (let i = 0; i < sortedPins.length; i += chunkSize) {
+    for (let i = 0; i < groupedEntries.length; i += chunkSize) {
       if (signal?.aborted) {
         throw new Error('Unified Postgres streaming flush aborted by signal');
       }
-      const batchSlice = sortedPins.slice(i, i + chunkSize);
-      await flushSingleChunk(activeSql, batchSlice, { kw, signal, todayUtcIso, workspaceId });
+      const batchEntries = groupedEntries.slice(i, i + chunkSize);
+      await flushSingleChunk(activeSql, batchEntries, { kw, signal, todayUtcIso, workspaceId });
       chunksCommitted++;
     }
     return chunksCommitted;
   } catch (err) {
-    throw new Error(`[DB Flush Fatal] Unified Postgres write failed after ${chunksCommitted} chunk(s) (${enrichedPins.length} total pins): ${err.message}`);
+    const wrapped = new Error(
+      `[DB Flush Fatal] Unified Postgres write failed after ${chunksCommitted} chunk(s) (${enrichedPins.length} total pins): ${err?.message || String(err)}`,
+      { cause: err }
+    );
+    if (err?.code !== undefined) wrapped.code = err.code;
+    if (err?.sqlState !== undefined) wrapped.sqlState = err.sqlState;
+    if (err?.severity !== undefined) wrapped.severity = err.severity;
+    if (err?.constraint_name !== undefined) wrapped.constraint_name = err.constraint_name;
+    if (err?.constraint !== undefined) wrapped.constraint = err.constraint;
+    throw wrapped;
   }
 }

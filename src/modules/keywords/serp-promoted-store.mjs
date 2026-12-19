@@ -77,13 +77,17 @@ function mergeDualSerpPromotedRecords({
       return;
     }
 
-    if (mode === 'auth' && slot !== null) {
-      existing.last_auth_slot = existing.last_auth_slot !== null ? Math.min(existing.last_auth_slot, slot) : slot;
+    if (mode === 'auth') {
       existing.metadata.seen_in_auth = true;
+      if (slot !== null) {
+        existing.last_auth_slot = existing.last_auth_slot !== null ? Math.min(existing.last_auth_slot, slot) : slot;
+      }
     }
-    if (mode === 'guest' && slot !== null) {
-      existing.last_guest_slot = existing.last_guest_slot !== null ? Math.min(existing.last_guest_slot, slot) : slot;
+    if (mode === 'guest') {
       existing.metadata.seen_in_guest = true;
+      if (slot !== null) {
+        existing.last_guest_slot = existing.last_guest_slot !== null ? Math.min(existing.last_guest_slot, slot) : slot;
+      }
     }
     const slots = [existing.last_auth_slot, existing.last_guest_slot].filter((s) => Number.isInteger(s) && s >= 1);
     existing.best_slot = slots.length > 0 ? Math.min(...slots) : existing.best_slot;
@@ -163,9 +167,53 @@ export async function persistSerpPromotedPinsTx(tx, {
         destination_url = COALESCE(NULLIF(EXCLUDED.destination_url, ''), keyword_serp_promoted_pins.destination_url),
         image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), keyword_serp_promoted_pins.image_url),
         dominant_color = COALESCE(NULLIF(EXCLUDED.dominant_color, ''), keyword_serp_promoted_pins.dominant_color),
-        metadata = COALESCE(keyword_serp_promoted_pins.metadata, '{}'::jsonb) || COALESCE(EXCLUDED.metadata, '{}'::jsonb),
+        metadata = (
+          COALESCE(keyword_serp_promoted_pins.metadata, '{}'::jsonb)
+          || COALESCE(EXCLUDED.metadata, '{}'::jsonb)
+          || jsonb_build_object(
+            'seen_in_auth',
+            (COALESCE(keyword_serp_promoted_pins.metadata->>'seen_in_auth', 'false') = 'true'
+              OR COALESCE(EXCLUDED.metadata->>'seen_in_auth', 'false') = 'true'),
+            'seen_in_guest',
+            (COALESCE(keyword_serp_promoted_pins.metadata->>'seen_in_guest', 'false') = 'true'
+              OR COALESCE(EXCLUDED.metadata->>'seen_in_guest', 'false') = 'true')
+          )
+        ),
         last_seen_at = NOW(),
-        updated_at = NOW();
+        updated_at = NOW()
+      WHERE COALESCE(EXCLUDED.pin_id, keyword_serp_promoted_pins.pin_id) IS DISTINCT FROM keyword_serp_promoted_pins.pin_id
+         OR COALESCE(EXCLUDED.image_signature, keyword_serp_promoted_pins.image_signature) IS DISTINCT FROM keyword_serp_promoted_pins.image_signature
+         OR COALESCE(EXCLUDED.last_auth_slot, keyword_serp_promoted_pins.last_auth_slot) IS DISTINCT FROM keyword_serp_promoted_pins.last_auth_slot
+         OR COALESCE(EXCLUDED.last_guest_slot, keyword_serp_promoted_pins.last_guest_slot) IS DISTINCT FROM keyword_serp_promoted_pins.last_guest_slot
+         OR (CASE
+              WHEN keyword_serp_promoted_pins.best_slot IS NULL THEN EXCLUDED.best_slot
+              WHEN EXCLUDED.best_slot IS NULL THEN keyword_serp_promoted_pins.best_slot
+              ELSE LEAST(keyword_serp_promoted_pins.best_slot, EXCLUDED.best_slot)
+            END) IS DISTINCT FROM keyword_serp_promoted_pins.best_slot
+         OR keyword_serp_promoted_pins.is_active_latest IS DISTINCT FROM TRUE
+         OR COALESCE(NULLIF(EXCLUDED.advertiser_name, ''), keyword_serp_promoted_pins.advertiser_name) IS DISTINCT FROM keyword_serp_promoted_pins.advertiser_name
+         OR COALESCE(NULLIF(EXCLUDED.promoter_username, ''), keyword_serp_promoted_pins.promoter_username) IS DISTINCT FROM keyword_serp_promoted_pins.promoter_username
+         OR COALESCE(NULLIF(EXCLUDED.ad_match_reason, ''), keyword_serp_promoted_pins.ad_match_reason) IS DISTINCT FROM keyword_serp_promoted_pins.ad_match_reason
+         OR COALESCE(NULLIF(EXCLUDED.title, ''), keyword_serp_promoted_pins.title) IS DISTINCT FROM keyword_serp_promoted_pins.title
+         OR COALESCE(NULLIF(EXCLUDED.domain, ''), keyword_serp_promoted_pins.domain) IS DISTINCT FROM keyword_serp_promoted_pins.domain
+         OR COALESCE(NULLIF(EXCLUDED.clean_domain, ''), keyword_serp_promoted_pins.clean_domain) IS DISTINCT FROM keyword_serp_promoted_pins.clean_domain
+         OR COALESCE(NULLIF(EXCLUDED.destination_url, ''), keyword_serp_promoted_pins.destination_url) IS DISTINCT FROM keyword_serp_promoted_pins.destination_url
+         OR COALESCE(NULLIF(EXCLUDED.image_url, ''), keyword_serp_promoted_pins.image_url) IS DISTINCT FROM keyword_serp_promoted_pins.image_url
+         OR COALESCE(NULLIF(EXCLUDED.dominant_color, ''), keyword_serp_promoted_pins.dominant_color) IS DISTINCT FROM keyword_serp_promoted_pins.dominant_color
+         OR (
+              COALESCE(keyword_serp_promoted_pins.metadata, '{}'::jsonb)
+              || COALESCE(EXCLUDED.metadata, '{}'::jsonb)
+              || jsonb_build_object(
+                'seen_in_auth',
+                (COALESCE(keyword_serp_promoted_pins.metadata->>'seen_in_auth', 'false') = 'true'
+                  OR COALESCE(EXCLUDED.metadata->>'seen_in_auth', 'false') = 'true'),
+                'seen_in_guest',
+                (COALESCE(keyword_serp_promoted_pins.metadata->>'seen_in_guest', 'false') = 'true'
+                  OR COALESCE(EXCLUDED.metadata->>'seen_in_guest', 'false') = 'true')
+              )
+            ) IS DISTINCT FROM keyword_serp_promoted_pins.metadata
+         OR (keyword_serp_promoted_pins.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+         OR keyword_serp_promoted_pins.last_seen_at <= NOW() - INTERVAL '1 hour';
     `;
   }
 

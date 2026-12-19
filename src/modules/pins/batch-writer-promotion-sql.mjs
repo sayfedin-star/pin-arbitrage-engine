@@ -65,6 +65,54 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
       FROM matched_unresolved
       ORDER BY workspace_id ASC, keyword_id ASC, pin_id ASC, guest_rank_position ASC NULLS LAST, last_known_guest_rank ASC NULLS LAST
     ),
+    ranked_promotions AS (
+      SELECT
+        dp.*,
+        COALESCE(ksp_ex.guest_rank_position, CASE WHEN dp.is_displaced THEN NULL ELSE dp.guest_rank_position END) AS cand_target_guest_rank,
+        ROW_NUMBER() OVER (
+          PARTITION BY dp.workspace_id, dp.keyword_id,
+            COALESCE(ksp_ex.guest_rank_position, CASE WHEN dp.is_displaced THEN NULL ELSE dp.guest_rank_position END)
+          ORDER BY (ksp_ex.guest_rank_position IS NOT NULL) DESC, dp.pin_id ASC
+        ) AS slot_rn
+      FROM deduped_promotions dp
+      LEFT JOIN keyword_serp_positions ksp_ex
+        ON ksp_ex.workspace_id = dp.workspace_id
+       AND ksp_ex.keyword_id = dp.keyword_id
+       AND ksp_ex.pin_id = dp.pin_id
+      WHERE dp.guest_rank_position >= 1 OR dp.last_known_guest_rank >= 1
+    ),
+    effective_promotions AS (
+      SELECT
+        rp.workspace_id, rp.keyword_id, rp.pin_id, rp.image_signature,
+        rp.guest_rank_position, rp.prev_guest_rank_position, rp.last_known_guest_rank,
+        rp.guest_seen_count, rp.is_displaced, rp.displaced_date, rp.first_seen_at, rp.last_seen_at,
+        CASE WHEN rp.cand_target_guest_rank IS NOT NULL AND rp.slot_rn = 1 THEN rp.cand_target_guest_rank ELSE NULL END AS target_guest_rank
+      FROM ranked_promotions rp
+    ),
+    displaced_slot_occupants AS (
+      UPDATE keyword_serp_positions ksp_occ
+      SET
+        is_displaced = (ksp_occ.rank_position IS NULL),
+        last_known_guest_rank = COALESCE(ksp_occ.guest_rank_position, ksp_occ.last_known_guest_rank),
+        guest_rank_position = NULL,
+        displaced_date = CASE
+          WHEN ksp_occ.rank_position IS NULL THEN COALESCE(ksp_occ.displaced_date, NOW())
+          ELSE NULL
+        END,
+        updated_at = NOW()
+      FROM effective_promotions ep
+      WHERE ep.target_guest_rank IS NOT NULL
+        AND ksp_occ.workspace_id = ep.workspace_id
+        AND ksp_occ.keyword_id = ep.keyword_id
+        AND ksp_occ.guest_rank_position = ep.target_guest_rank
+        AND ksp_occ.pin_id <> ep.pin_id
+        AND NOT EXISTS (
+          SELECT 1 FROM effective_promotions ep2
+          WHERE ep2.workspace_id = ksp_occ.workspace_id
+            AND ep2.keyword_id = ksp_occ.keyword_id
+            AND ep2.pin_id = ksp_occ.pin_id
+        )
+    ),
     upserted AS (
       INSERT INTO keyword_serp_positions (
         workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, prev_guest_rank_position, last_known_guest_rank,
@@ -72,18 +120,17 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
         is_displaced, displaced_date, first_seen_at, crawled_at, updated_at
       )
       SELECT
-        dp.workspace_id, dp.keyword_id, dp.pin_id, NULL,
-        CASE WHEN dp.is_displaced THEN NULL ELSE dp.guest_rank_position END,
-        dp.prev_guest_rank_position, COALESCE(dp.last_known_guest_rank, dp.guest_rank_position),
-        LEAST(dp.guest_rank_position, dp.last_known_guest_rank),
-        CASE WHEN LEAST(dp.guest_rank_position, dp.last_known_guest_rank) IS NOT NULL THEN dp.last_seen_at ELSE NULL END,
-        GREATEST(1, COALESCE(dp.guest_seen_count, 1)), dp.first_seen_at, dp.last_seen_at,
-        (dp.is_displaced OR dp.guest_rank_position IS NULL),
-        CASE WHEN (dp.is_displaced OR dp.guest_rank_position IS NULL) THEN COALESCE(dp.displaced_date, NOW()) ELSE NULL END,
-        dp.first_seen_at, dp.last_seen_at, NOW()
-      FROM deduped_promotions dp
-      WHERE dp.guest_rank_position >= 1 OR dp.last_known_guest_rank >= 1
-      ORDER BY dp.workspace_id ASC, dp.keyword_id ASC, dp.pin_id ASC
+        ep.workspace_id, ep.keyword_id, ep.pin_id, NULL,
+        ep.target_guest_rank,
+        ep.prev_guest_rank_position, COALESCE(ep.last_known_guest_rank, ep.guest_rank_position),
+        LEAST(ep.guest_rank_position, ep.last_known_guest_rank),
+        CASE WHEN LEAST(ep.guest_rank_position, ep.last_known_guest_rank) IS NOT NULL THEN ep.last_seen_at ELSE NULL END,
+        GREATEST(1, COALESCE(ep.guest_seen_count, 1)), ep.first_seen_at, ep.last_seen_at,
+        (ep.target_guest_rank IS NULL),
+        CASE WHEN ep.target_guest_rank IS NULL THEN COALESCE(ep.displaced_date, NOW()) ELSE NULL END,
+        ep.first_seen_at, ep.last_seen_at, NOW()
+      FROM effective_promotions ep
+      ORDER BY ep.workspace_id ASC, ep.keyword_id ASC, ep.pin_id ASC
       ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
         guest_rank_position = COALESCE(keyword_serp_positions.guest_rank_position, EXCLUDED.guest_rank_position),
         prev_guest_rank_position = COALESCE(keyword_serp_positions.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position),
@@ -108,6 +155,20 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
         END,
         first_seen_at = LEAST(keyword_serp_positions.first_seen_at, EXCLUDED.first_seen_at),
         updated_at = NOW()
+      WHERE COALESCE(keyword_serp_positions.guest_rank_position, EXCLUDED.guest_rank_position) IS DISTINCT FROM keyword_serp_positions.guest_rank_position
+         OR COALESCE(keyword_serp_positions.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position) IS DISTINCT FROM keyword_serp_positions.prev_guest_rank_position
+         OR COALESCE(keyword_serp_positions.last_known_guest_rank, EXCLUDED.last_known_guest_rank) IS DISTINCT FROM keyword_serp_positions.last_known_guest_rank
+         OR LEAST(keyword_serp_positions.best_guest_rank, EXCLUDED.best_guest_rank) IS DISTINCT FROM keyword_serp_positions.best_guest_rank
+         OR (CASE
+              WHEN keyword_serp_positions.guest_last_seen_at IS NULL THEN GREATEST(keyword_serp_positions.guest_seen_count, EXCLUDED.guest_seen_count)
+              WHEN (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date = (EXCLUDED.guest_last_seen_at AT TIME ZONE 'UTC')::date
+                THEN GREATEST(keyword_serp_positions.guest_seen_count, EXCLUDED.guest_seen_count)
+              ELSE keyword_serp_positions.guest_seen_count + EXCLUDED.guest_seen_count
+            END) IS DISTINCT FROM keyword_serp_positions.guest_seen_count
+         OR LEAST(COALESCE(keyword_serp_positions.guest_first_seen_at, EXCLUDED.guest_first_seen_at), EXCLUDED.guest_first_seen_at) IS DISTINCT FROM keyword_serp_positions.guest_first_seen_at
+         OR GREATEST(COALESCE(keyword_serp_positions.guest_last_seen_at, EXCLUDED.guest_last_seen_at), EXCLUDED.guest_last_seen_at) IS DISTINCT FROM keyword_serp_positions.guest_last_seen_at
+         OR (keyword_serp_positions.rank_position IS NULL AND COALESCE(keyword_serp_positions.guest_rank_position, EXCLUDED.guest_rank_position) IS NULL) IS DISTINCT FROM keyword_serp_positions.is_displaced
+         OR LEAST(keyword_serp_positions.first_seen_at, EXCLUDED.first_seen_at) IS DISTINCT FROM keyword_serp_positions.first_seen_at
       RETURNING workspace_id, keyword_id, pin_id
     ),
     deleted_sig_history AS (
@@ -150,6 +211,10 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
         guest_rank = LEAST(keyword_serp_daily_history.guest_rank, EXCLUDED.guest_rank),
         auth_rank = LEAST(keyword_serp_daily_history.auth_rank, EXCLUDED.auth_rank),
         recorded_at = GREATEST(keyword_serp_daily_history.recorded_at, EXCLUDED.recorded_at)
+      WHERE COALESCE(keyword_serp_daily_history.pin_id, EXCLUDED.pin_id) IS DISTINCT FROM keyword_serp_daily_history.pin_id
+         OR COALESCE(keyword_serp_daily_history.image_signature, EXCLUDED.image_signature) IS DISTINCT FROM keyword_serp_daily_history.image_signature
+         OR LEAST(keyword_serp_daily_history.guest_rank, EXCLUDED.guest_rank) IS DISTINCT FROM keyword_serp_daily_history.guest_rank
+         OR LEAST(keyword_serp_daily_history.auth_rank, EXCLUDED.auth_rank) IS DISTINCT FROM keyword_serp_daily_history.auth_rank
     ),
     backfill_daily_history_sig AS (
       UPDATE keyword_serp_daily_history ksdh
@@ -157,6 +222,7 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
       FROM incoming_sigs inc
       WHERE ksdh.image_signature IS NULL
         AND ksdh.pin_id = inc.pin_id
+        AND ksdh.image_signature IS DISTINCT FROM inc.image_signature
         AND NOT EXISTS (
           SELECT 1 FROM promoted_history_rows ph
           WHERE ph.workspace_id = ksdh.workspace_id
@@ -171,6 +237,7 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
       FROM best_ump b
       WHERE kpph.resolved_pin_id IS NULL
         AND kpph.image_signature = b.image_signature
+        AND kpph.resolved_pin_id IS DISTINCT FROM b.pin_id
     ),
     backfill_promoted_pins AS (
       UPDATE keyword_serp_promoted_pins kspp
@@ -179,6 +246,7 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
       WHERE kspp.pin_id IS NULL
         AND kspp.image_signature IS NOT NULL
         AND kspp.image_signature = b.image_signature
+        AND kspp.pin_id IS DISTINCT FROM b.pin_id
     )
     DELETE FROM keyword_serp_guest_unresolved u
     USING matched_unresolved mu
