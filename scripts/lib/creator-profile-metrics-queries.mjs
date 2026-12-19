@@ -14,6 +14,7 @@
 
 import { jsonbParam } from '../../src/db/client.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
+import { trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
 import {
   isValidCreatorHandle,
   normalizePinterestUsername
@@ -42,10 +43,9 @@ export function computeCreatorMetricsShardCount(dueCount) {
   return Math.min(MAX_CREATOR_METRICS_SHARDS, n);
 }
 
-function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = null, includePausedWatchlist = false } = {}) {
+function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = null } = {}) {
   const wid = toPositiveIntOrNull(workspaceId);
   const fid = toPositiveIntOrNull(folderId);
-  const incPaused = Boolean(includePausedWatchlist);
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
 
   const fciFolder = fid !== null ? sql`AND fci.folder_id = ${fid}` : sql``;
@@ -98,13 +98,14 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
       WHERE wctp.is_active = TRUE ${wctpFolder} AND (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
         AND (
           EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
-          OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp.username)
+          OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp.username AND ww_w.is_paused = FALSE)
         )
+        AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
       UNION
       SELECT ww.entity_key
       FROM workspace_watchlist ww
       WHERE ww.entity_type = 'creator' ${wwFolder} AND (${wid}::int IS NULL OR ww.workspace_id = ${wid})
-        AND (${incPaused}::boolean = TRUE OR COALESCE(ww.is_paused, FALSE) = FALSE)
+        AND COALESCE(ww.is_paused, FALSE) = FALSE
       UNION
       ${serpBranch}
       UNION
@@ -122,7 +123,7 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
       FROM workspace_watchlist ww
       JOIN universal_master_pins ump ON ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id
       WHERE (${wid}::int IS NULL OR ww.workspace_id = ${wid}) ${wwFolder}
-        AND (${incPaused}::boolean = TRUE OR COALESCE(ww.is_paused, FALSE) = FALSE) AND ${livePinSql}
+        AND COALESCE(ww.is_paused, FALSE) = FALSE AND ${livePinSql}
     )
   `;
 }
@@ -137,7 +138,7 @@ function buildValidHandlesCteSql(sql, opts) {
 
 export async function countDueCreatorMetricsTargets(sql, { workspaceId = null, folderId = null, forceAll = false } = {}) {
   const [row] = await sql`
-    WITH ${buildValidHandlesCteSql(sql, { workspaceId, folderId, includePausedWatchlist: forceAll })}
+    WITH ${buildValidHandlesCteSql(sql, { workspaceId, folderId })}
     SELECT COUNT(*)::int AS cnt FROM valid_handles vh LEFT JOIN competitor_profiles cp ON cp.username = vh.username
     WHERE ${buildValidCreatorHandleWhereSql(sql)} AND ${buildCreatorProfileDueWhereSql(sql, { forceRefresh: forceAll })};`;
   return Number(row?.cnt || 0);
@@ -150,7 +151,7 @@ export async function loadDueCreatorMetricsTargets(sql, {
   const wIdx = clampInt(workerIndex, 0, 0, wTotal - 1);
   const shardPred = wTotal > 1 ? sql`AND (ABS(hashtext(vh.username)::bigint) % ${wTotal}) = ${wIdx}` : sql``;
   const rows = await sql`
-    WITH ${buildValidHandlesCteSql(sql, { workspaceId, folderId, includePausedWatchlist: forceAll })}
+    WITH ${buildValidHandlesCteSql(sql, { workspaceId, folderId })}
     SELECT vh.username, cp.id, cp.display_name, cp.avatar_url, cp.bio, cp.website_url,
            cp.monthly_reach, cp.profile_views, cp.total_pins, cp.total_boards,
            cp.follower_count, cp.following_count, cp.profile_status, cp.deleted_at, cp.metadata, cp.last_synced_at

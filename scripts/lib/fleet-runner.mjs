@@ -12,6 +12,7 @@
 
 import { sleepAbortable } from '../../src/utils.mjs';
 import { createSqlClient } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { setDefaultDispatcher as defaultSetPinterestDispatcher } from '../../src/core/pinterest/client.mjs';
 import { closeSafeExternalFetch } from '../../src/lib/net-guard.mjs';
 import {
@@ -49,6 +50,20 @@ export {
   parseCliFlags,
   parseOptionalWorkspaceId
 };
+
+/**
+ * Awaits `Promise.allSettled(promises)` and rethrows the first rejected fatal PostgreSQL
+ * SQLSTATE error (`22*`, `23*`, `42*`) with its original `code`/`sqlState` intact.
+ */
+export async function runSettledFatalSafe(promises) {
+  const results = await Promise.allSettled(promises);
+  for (const res of results) {
+    if (res.status === 'rejected' && isFatalPgSqlError(res.reason)) {
+      throw res.reason;
+    }
+  }
+  return results;
+}
 
 /**
  * Executes a CLI / Fleet task inside a hardened lifecycle wrapper that guarantees

@@ -167,10 +167,12 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
 }
 
 async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs, ciRedact, env, nowMs }) {
+  if (!Array.isArray(targetWorkspaceIds) || targetWorkspaceIds.length === 0) {
+    return { matrixTasks: [], skipReason: 'no_active_workspaces', primarySchedule: null, totalWatchlistCount: 0 };
+  }
   const bundlesMap = await loadWorkspaceSettingsBundleMap(sql, targetWorkspaceIds, env);
-
   const isMultiWs = targetWorkspaceIds.length > 1;
-  const matrixTasks = [];
+  const dueWorkspaces = [];
   let primarySchedule = null;
   let lastWsSkip = '';
 
@@ -178,17 +180,67 @@ async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs
     const entry = bundlesMap.get(Number(wid));
     const schedule = evaluateAutomationSchedule(entry?.newbornSettings, new Date(nowMs));
     if (!primarySchedule) primarySchedule = schedule;
+    const scheduleDue = schedule?.should_run !== undefined
+      ? Boolean(schedule.should_run)
+      : Boolean(schedule?.discovery_due);
+    if (!parsedArgs?.force && !scheduleDue) {
+      lastWsSkip = !schedule.auto_track_enabled
+        ? 'auto_track_disabled'
+        : (schedule.cooldown_active
+          ? 'cooldown_active'
+          : (!schedule.in_target_window ? 'outside_target_window' : 'schedule_not_due'));
+      continue;
+    }
+    dueWorkspaces.push({ wid, wsSettings: entry?.wsSettings || null });
+  }
 
-    const { wsTasks, skipReason: wsSkip } = buildWorkspaceFleetTasks({
-      parsedArgs,
-      wsSettings: entry?.wsSettings || null,
-      ciRedact
-    });
-    if (wsSkip) lastWsSkip = wsSkip;
+  if (dueWorkspaces.length === 0) {
+    return { matrixTasks: [], skipReason: lastWsSkip || 'schedule_not_due', primarySchedule, totalWatchlistCount: 0 };
+  }
 
-    for (const task of wsTasks) {
-      task.workspace_id = String(wid);
-      if (isMultiWs) task.label = `[WS ${wid}] ${task.label}`;
+  const activeDue = dueWorkspaces.slice(0, DEFAULT_FLEET_WORKER_TOTAL);
+  const planned = activeDue.map((item) => {
+    const built = buildWorkspaceFleetTasks({ parsedArgs, wsSettings: item.wsSettings, ciRedact });
+    if (built.skipReason) lastWsSkip = built.skipReason;
+    return { ...item, tasks: built.wsTasks };
+  });
+  const totalDesired = planned.reduce((sum, p) => sum + p.tasks.length, 0);
+
+  if (totalDesired > DEFAULT_FLEET_WORKER_TOTAL) {
+    const budgets = planned.map((p) => (p.tasks.length > 0 ? 1 : 0));
+    let used = budgets.reduce((a, b) => a + b, 0);
+    while (used < DEFAULT_FLEET_WORKER_TOTAL) {
+      let progressed = false;
+      for (let i = 0; i < planned.length && used < DEFAULT_FLEET_WORKER_TOTAL; i++) {
+        if (budgets[i] < planned[i].tasks.length) {
+          budgets[i] += 1;
+          used += 1;
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
+    }
+    for (let i = 0; i < planned.length; i++) {
+      if (budgets[i] === 0) {
+        planned[i].tasks = [];
+      } else if (budgets[i] < planned[i].tasks.length) {
+        const rebuilt = buildWorkspaceFleetTasks({
+          parsedArgs: { ...parsedArgs, shards: budgets[i] },
+          wsSettings: planned[i].wsSettings,
+          maxShards: budgets[i],
+          ciRedact
+        });
+        planned[i].tasks = rebuilt.wsTasks.slice(0, budgets[i]);
+      }
+    }
+  }
+
+  const matrixTasks = [];
+  for (const item of planned) {
+    for (const task of item.tasks) {
+      if (matrixTasks.length >= DEFAULT_FLEET_WORKER_TOTAL) break;
+      task.workspace_id = String(item.wid);
+      if (isMultiWs) task.label = `[WS ${item.wid}] ${task.label}`;
       matrixTasks.push(task);
     }
   }
@@ -264,8 +316,12 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     (parsedArgs.folderId && await isNewbornCampaignBlocked(sql, parsedArgs.folderId)) ||
     (resolvedClusterId && await isClusterCampaignBlocked(sql, resolvedClusterId))
   ) {
-    const bundlesMap = await loadWorkspaceSettingsBundleMap(sql, [targetWorkspaceIds[0]], env);
-    const settings = bundlesMap.get(Number(targetWorkspaceIds[0]))?.newbornSettings || {};
+    const bundlesMap = targetWorkspaceIds.length > 0
+      ? await loadWorkspaceSettingsBundleMap(sql, [targetWorkspaceIds[0]], env)
+      : new Map();
+    const settings = targetWorkspaceIds.length > 0
+      ? (bundlesMap.get(Number(targetWorkspaceIds[0]))?.newbornSettings || {})
+      : {};
     dispatchRes = {
       matrixTasks: [],
       skipReason: 'folder_paused_or_blocked',

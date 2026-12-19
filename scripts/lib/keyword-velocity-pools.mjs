@@ -23,6 +23,7 @@ import {
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactText } from '../../src/lib/ci-redaction.mjs';
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { runSettledFatalSafe } from './fleet-runner.mjs';
 import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
 import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
@@ -37,8 +38,7 @@ function normalizePoolShard({ workerIndex = 0, workerTotal = 20, folderId = null
   const wTotal = Math.max(1, Number(workerTotal) || 20);
   const wIdx = clampInt(workerIndex, 0, 0, wTotal - 1);
   return {
-    wIdx,
-    wTotal,
+    wIdx, wTotal,
     cleanFolderId: toPositiveIntOrNull(folderId),
     cleanWid: toPositiveIntOrNull(workspaceId)
   };
@@ -46,39 +46,15 @@ function normalizePoolShard({ workerIndex = 0, workerTotal = 20, folderId = null
 
 function standaloneUmpColsSql(targetSql) {
   return targetSql`
-    NULL::int AS keyword_id,
-    NULL::int AS rank_position,
-    NULL::int AS last_known_rank,
-    NULL::int AS guest_rank_position,
-    NULL::int AS last_known_guest_rank,
-    ump.creator_username,
-    ump.board_name,
-    ump.description,
-    ump.alt_text,
-    ump.dominant_color,
-    ump.comment_count,
-    ump.share_count,
-    ump.save_count,
-    ump.repin_count,
-    ump.daily_save_velocity,
-    ump.daily_repin_velocity,
-    ump.created_at_pinterest,
-    ump.creation_method,
-    COALESCE(ump.is_hydrated, FALSE) AS is_hydrated,
-    COALESCE(ump.is_hydrated, FALSE) AS is_deep_hydrated,
-    ump.last_scraped_at,
-    ump.visual_annotations,
-    ump.image_signature,
-    ump.board_id,
-    ump.board_url,
-    ump.is_repin,
-    ump.root_age_verified,
-    ump.root_pin_id,
-    ump.metadata,
-    ump.title,
-    COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-    ump.destination_url,
-    ump.image_url
+    NULL::int AS keyword_id, NULL::int AS rank_position, NULL::int AS last_known_rank,
+    NULL::int AS guest_rank_position, NULL::int AS last_known_guest_rank,
+    ump.creator_username, ump.board_name, ump.description, ump.alt_text, ump.dominant_color,
+    ump.comment_count, ump.share_count, ump.save_count, ump.repin_count,
+    ump.daily_save_velocity, ump.daily_repin_velocity, ump.created_at_pinterest, ump.creation_method,
+    COALESCE(ump.is_hydrated, FALSE) AS is_hydrated, COALESCE(ump.is_hydrated, FALSE) AS is_deep_hydrated,
+    ump.last_scraped_at, ump.visual_annotations, ump.image_signature, ump.board_id, ump.board_url,
+    ump.is_repin, ump.root_age_verified, ump.root_pin_id, ump.metadata, ump.title,
+    COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url
   `;
 }
 
@@ -274,10 +250,11 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
   let serpSuccessCount = 0;
   let serpErrorCount = 0;
 
-  await Promise.allSettled(
+  await runSettledFatalSafe(
     keywordIds.map((kid) => sem.run(async () => {
       if (signal?.aborted) return;
       const effectiveToken = crypto.randomUUID();
+      let taskFatalErr = null;
       try {
         if (logStartPerKeyword) console.log(`  [*] [Phase 1A] Harvesting SERP for Keyword ID ${kid}...`);
         const { crawlRes: res, dynamicMaxTopN, syncRes, syncWarning } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
@@ -305,18 +282,34 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
       } catch (err) {
         serpErrorCount++;
         console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP error (code=${err?.code || 'N/A'}): ${redactSecrets(redactText(err?.message || String(err), redactCtx))}`);
-        if (classifyFatalSerpSqlError(err) && !fatalSerpDbErr) fatalSerpDbErr = err;
+        if (isFatalPgSqlError(err) || classifyFatalSerpSqlError(err)) {
+          if (!fatalSerpDbErr) fatalSerpDbErr = err;
+          if (isFatalPgSqlError(err)) taskFatalErr = err;
+        }
       } finally {
         try {
           await stampPhase1ABarrierToken(sql, kid, runToken, effectiveToken);
         } catch (barrierErr) {
-          console.warn(`  [!] [Phase 1A] Keyword ID ${kid} barrier token update failed: ${redactSecrets(redactText(barrierErr?.message || String(barrierErr)))}`);
+          if (isFatalPgSqlError(barrierErr)) {
+            if (!fatalSerpDbErr) fatalSerpDbErr = barrierErr;
+            if (!taskFatalErr) taskFatalErr = barrierErr;
+          } else {
+            console.warn(`  [!] [Phase 1A] Keyword ID ${kid} barrier token update failed: ${redactSecrets(redactText(barrierErr?.message || String(barrierErr)))}`);
+          }
         }
       }
+      if (taskFatalErr) throw taskFatalErr;
     }))
   );
 
-  if (fatalSerpDbErr) throw new Error(`[Phase 1A Fatal DB Error] ${fatalSerpDbErr.message}`);
+  if (fatalSerpDbErr) {
+    if (isFatalPgSqlError(fatalSerpDbErr)) throw fatalSerpDbErr;
+    const wrapped = new Error(`[Phase 1A Fatal DB Error] ${fatalSerpDbErr.message}`);
+    if (fatalSerpDbErr.code) wrapped.code = fatalSerpDbErr.code;
+    if (fatalSerpDbErr.sqlState) wrapped.sqlState = fatalSerpDbErr.sqlState;
+    wrapped.cause = fatalSerpDbErr;
+    throw wrapped;
+  }
   return {
     serpSuccessCount,
     serpErrorCount,
@@ -339,6 +332,7 @@ export async function pollPhase1ABarrier({ signal = null, checkPending, timeoutM
       }
       if (pendingCount > 0) console.log(`  [Phase 1A Sync] ${pendingCount} keyword(s) still harvesting SERP...`);
     } catch (pollErr) {
+      if (isFatalPgSqlError(pollErr)) throw pollErr;
       console.warn(`  [Phase 1A Sync] Transient barrier poll warning: ${redactSecrets(redactText(pollErr?.message || String(pollErr)))}`);
     }
     await sleep(pollDelayMs);

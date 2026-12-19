@@ -29,9 +29,9 @@ export async function resolveActiveWorkspaceIds(sql, requestedWorkspaceId = null
     const ids = (Array.isArray(rows) ? rows : [])
       .map((r) => parsePositiveInt(r?.id))
       .filter(Boolean);
-    if (ids.length > 0) return [...new Set(ids)];
+    return [...new Set(ids)];
   }
-  return [1];
+  return [];
 }
 
 /**
@@ -83,10 +83,12 @@ function appendDiscoveryTasks({
   seedPinIds,
   wsSettings = null,
   shards,
+  maxShards = DEFAULT_FLEET_WORKER_TOTAL,
   forceStr,
   defaultLabel,
   ciRedact = false
 }) {
+  const safeMaxShards = Math.max(1, Math.min(DEFAULT_FLEET_WORKER_TOTAL, Math.floor(Number(maxShards) || DEFAULT_FLEET_WORKER_TOTAL)));
   const shardPlan = planNewbornFleetShards({
     runType: 'discovery',
     keywords: queries,
@@ -94,9 +96,9 @@ function appendDiscoveryTasks({
     seedPinIds,
     workspaceSettings: wsSettings,
     requestedShards: shards,
-    maxShards: DEFAULT_FLEET_WORKER_TOTAL
+    maxShards: safeMaxShards
   });
-  const discShards = Math.max(1, Math.min(DEFAULT_FLEET_WORKER_TOTAL, shardPlan.effectiveShards || 1));
+  const discShards = Math.max(1, Math.min(safeMaxShards, shardPlan.effectiveShards || 1));
   const hasInputs = queries.length > 0 || boards.length > 0 || (seedPinIds || []).length > 0;
   const totalInputItems = queries.length + boards.length + (seedPinIds || []).length;
   const forceCompact = ciRedact || shouldUseCompactMatrix({ itemCount: totalInputItems });
@@ -153,6 +155,7 @@ export function enforceCompactNewbornMatrix(matrixTasks = []) {
 export function buildWorkspaceFleetTasks({
   parsedArgs,
   wsSettings = null,
+  maxShards = DEFAULT_FLEET_WORKER_TOTAL,
   ciRedact
 }) {
   const wsTasks = [];
@@ -163,6 +166,7 @@ export function buildWorkspaceFleetTasks({
     seedPinIds: parsedArgs.seedPinIds || [],
     wsSettings,
     shards: parsedArgs.shards,
+    maxShards,
     forceStr: 'true',
     defaultLabel: 'Multi-Surface Discovery Sweep',
     ciRedact

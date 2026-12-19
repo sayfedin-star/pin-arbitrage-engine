@@ -194,7 +194,7 @@ export function sanitizeFolderMetadataPatch(rawMeta) {
     if (clean[key] !== undefined && clean[key] !== null && String(clean[key]).trim() !== '') {
       const n = Number(clean[key]);
       if (!Number.isFinite(n)) throw createHttpError(400, `metadata.${key} must be a finite number.`);
-      clean[key] = Math.min(500, Math.max(5, Math.round(n)));
+      clean[key] = Math.min(50, Math.max(5, Math.round(n)));
     }
   }
   if (clean.max_serp_pins !== undefined && clean.max_serp_pins !== null && String(clean.max_serp_pins).trim() !== '') {

@@ -47,7 +47,7 @@ export async function withApp(opts, fn) {
 }
 
 export function runKeywordQuotasAndAnalyticsTests() {
-  assert.deepEqual([clampSerpQuota(5000), clampSerpQuota(3), resolveEffectiveSerpQuota({ keywordTargetPins: 100, appSettings: { serp_pin_quota: 50 } })], [2000, 5, 100]);
+  assert.deepEqual([clampSerpQuota(5000), clampSerpQuota(3), resolveEffectiveSerpQuota({ keywordTargetPins: 100, appSettings: { serp_pin_quota: 50 } })], [50, 5, 50]);
   assert.equal(extractPinTitle({ title: 'Crispy Air Fryer Potatoes' }), 'Crispy Air Fryer Potatoes');
 
   // NULL save_count must NEVER coerce to 0 and falsely pass low-saves opportunity criteria

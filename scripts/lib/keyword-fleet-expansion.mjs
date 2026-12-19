@@ -7,6 +7,7 @@
  * (`trends_cache` + `keyword_expansions`) on GitHub Actions runners (zero VPS egress).
  */
 
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { Semaphore, parseJsonObject } from '../../src/utils.mjs';
 import { activeCampaignFolderFilterSql } from '../../src/lib/sql-guards.mjs';
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
@@ -21,6 +22,7 @@ import {
 } from '../../src/modules/keywords/expansion-engine.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../../src/lib/ci-redaction.mjs';
+import { runSettledFatalSafe } from './fleet-runner.mjs';
 
 async function runStage0KeywordExpansions(
   sql,
@@ -54,7 +56,7 @@ async function runStage0KeywordExpansions(
   if (cleanTargets.length === 0) return summary;
 
   const sem = new Semaphore(3);
-  await Promise.allSettled(cleanTargets.map((kw) => sem.run(async () => {
+  await runSettledFatalSafe(cleanTargets.map((kw) => sem.run(async () => {
     try {
       const taRes = await fetchKeywordTypeahead(kw.keyword);
       if (taRes?.success && Array.isArray(taRes.suggestions) && taRes.suggestions.length > 0) {
@@ -69,6 +71,7 @@ async function runStage0KeywordExpansions(
         summary.typeahead_upserted += Number(up?.upserted_count || 0);
       }
     } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
       summary.errors.push(`typeahead:${redactKeyword(kw.keyword, { id: kw.id })}:${redactSecrets(redactText(err?.message || String(err), { keywords: [kw.keyword] }))}`);
     }
 
@@ -96,6 +99,7 @@ async function runStage0KeywordExpansions(
         summary.interest_upserted += Number(up?.upserted_count || 0);
       }
     } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
       summary.errors.push(`interest:${redactKeyword(kw.keyword, { id: kw.id })}:${redactSecrets(redactText(err?.message || String(err), { keywords: [kw.keyword] }))}`);
     }
 
@@ -112,6 +116,7 @@ async function runStage0KeywordExpansions(
         summary.trends_upserted += Number(trRes.expansions_upserted || 0);
       }
     } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
       summary.errors.push(`trends:${redactKeyword(kw.keyword, { id: kw.id })}:${redactSecrets(redactText(err?.message || String(err), { keywords: [kw.keyword] }))}`);
     }
   })));

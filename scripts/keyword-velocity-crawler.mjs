@@ -16,7 +16,12 @@ import { DEEP_DNA_RECHECK_WINDOW_MS } from '../src/domain/pin-intelligence-meta.
 import { validateIntakeBatchId } from '../src/modules/keywords/intake-helpers.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../src/lib/ci-redaction.mjs';
-import { parseBoolFlag, parseCsvPositiveInts } from './lib/fleet-matrix.mjs';
+import {
+  parseBoolFlag,
+  parseCsvPositiveInts,
+  parseOptionalPositiveInt,
+  parseOptionalWorkspaceId
+} from './lib/fleet-matrix.mjs';
 import { runFleetLifecycle, resolveWorkerPartition } from './lib/fleet-runner.mjs';
 import {
   parseIntEnv,
@@ -85,21 +90,22 @@ function readWorkerRuntimeConfig() {
 
   const rawTargetKeyword = (process.env.TARGET_KEYWORD || '').trim().toLowerCase();
   const targetKeyword = (hasExplicitKeywordIdsEnv || hasExplicitAllKeywordIdsEnv || scopedKeywordIdsInput.length > 0 || targetKeywordIdsInput.length > 0) ? '' : rawTargetKeyword;
-  const keywordIdInput = parseIntEnv(process.env.KEYWORD_ID, null, 1);
-  const folderIdInput = parseIntEnv(process.env.FOLDER_ID, null, 1);
-  const rawWorkspaceEnv = String(process.env.WORKSPACE_ID || '').trim();
-  const parsedWorkspaceId = (rawWorkspaceEnv && rawWorkspaceEnv.toLowerCase() !== 'all')
-    ? parseIntEnv(rawWorkspaceEnv, null, 1)
-    : null;
+  const keywordIdInput = parseOptionalPositiveInt(process.env.KEYWORD_ID, 'KEYWORD_ID');
+  const folderIdInput = parseOptionalPositiveInt(process.env.FOLDER_ID, 'FOLDER_ID');
+  const parsedWorkspaceId = parseOptionalWorkspaceId(process.env.WORKSPACE_ID);
   const batchCheck = validateIntakeBatchId(process.env.INTAKE_BATCH_ID || '', parsedWorkspaceId);
   if (!batchCheck.ok) throw new RangeError(batchCheck.message);
   const intakeBatchId = batchCheck.batchId;
   const workspaceIdInput = parsedWorkspaceId ?? batchCheck.batchWorkspaceId;
+  if (intakeBatchId && workspaceIdInput === null) {
+    throw new RangeError('INTAKE_BATCH_ID requires a valid positive integer WORKSPACE_ID.');
+  }
   const envSerpPins = process.env.MAX_SERP_PINS?.trim() || process.env.MAX_PINS?.trim();
-  const explicitMaxSerpPins = parseIntEnv(envSerpPins, null, 5, 2000);
+  const explicitMaxSerpPins = parseIntEnv(envSerpPins, null, 5, 50);
   const maxCatalogInspect = parseIntEnv(process.env.MAX_CATALOG_INSPECT, 0, 0);
   const enableSerpHarvest = parseBoolFlag(process.env.ENABLE_SERP_HARVEST, true);
   const scopedKeywordsEnv = parseBoolFlag(process.env.SCOPED_KEYWORDS, false)
+    || Boolean(intakeBatchId)
     || scopedKeywordIdsInput.length > 0
     || targetKeywordIdsInput.length > 0;
 
@@ -157,7 +163,7 @@ async function run({ sql: dbSql, signal = null } = {}) {
       cfg.keywordIdsInput = mySerpSlice;
       cfg.hasExplicitKeywordIdsEnv = true;
     }
-    if (batchRes.batchRows.length > 0) cfg.scopedKeywordsEnv = true;
+    cfg.scopedKeywordsEnv = true;
   }
 
   try {

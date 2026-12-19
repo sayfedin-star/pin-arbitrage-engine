@@ -140,7 +140,10 @@ export async function runClusterIntelligenceMain({
 
   if (jobMode === 'plan-crawl') {
     const nowIso = new Date().toISOString();
-    const { seeds } = await resolveQueue({ includeRecentlyCrawled: false, runStartedAt: null });
+    const { seeds } = await resolveQueue({
+      includeRecentlyCrawled: forceRecrawl,
+      runStartedAt: forceRecrawl ? new Date(0).toISOString() : null
+    });
     const seedCount = seeds.length;
     const maxPages = clampInt(process.env.MAX_PAGES, 60, 1, 200);
     const shardCount = await emitShardPlan('has_seeds', 'shard_count', 'shards', seedCount, Math.min(20, seedCount), seedCount * maxPages * 25, { run_started_at: nowIso });
@@ -169,7 +172,7 @@ export async function runClusterIntelligenceMain({
   if (jobMode === 'enrich' || jobMode === 'finalize') {
     const { seeds } = await resolveQueue();
     if (jobMode === 'finalize') {
-      await finalizeRelatedSeedStatuses(sql, { seeds, workspaceFilterId, markCampaignPinGraphSeedStatus });
+      await finalizeRelatedSeedStatuses(sql, { seeds, workspaceFilterId, runStartedAt, markCampaignPinGraphSeedStatus });
       console.log(`[finalize] Finalized status for ${seeds.length} seed(s).`);
       return;
     }
@@ -186,7 +189,9 @@ export async function runClusterIntelligenceMain({
   }
 
   const { seeds: seedsToProcess, emptyForShard, effectiveShardTot } = await resolveQueue({
-    shardIdx, shardTot, applySeedSharding: true, includeRecentlyCrawled: false, runStartedAt: null
+    shardIdx, shardTot, applySeedSharding: true,
+    includeRecentlyCrawled: forceRecrawl,
+    runStartedAt: forceRecrawl ? new Date(0).toISOString() : null
   });
   if (emptyForShard) {
     console.log(`[+] Shard ${(shardIdx ?? 0) + 1}/${effectiveShardTot}: No seeds assigned. Exiting cleanly.`);
@@ -282,7 +287,9 @@ export async function runClusterIntelligenceMain({
       });
       if (signal?.aborted && (!crawlRes || crawlRes.totalCandidates === 0)) continue;
       if (jobMode === 'crawl') {
-        if (crawlRes?.cleanCompletion && crawlRes.totalCandidates === 0) {
+        if (crawlRes?.failed || crawlRes?.authFailed || crawlRes?.rateLimited) {
+          for (const link of activeLinks) await markSeedLinkFailed(sql, link);
+        } else if (crawlRes?.cleanCompletion && crawlRes.totalCandidates === 0) {
           for (const link of activeLinks) {
             await markCampaignPinGraphSeedStatus(sql, { folderId: link.folder_id, workspaceId: link.workspace_id, seedPinId: link.pin_id, status: 'crawled' });
           }
