@@ -30,7 +30,13 @@ import { assertKeywordsInWorkspace } from '../modules/keywords/displaced-and-tom
 import { assertCompetitorInWorkspace } from '../modules/creators/competitors-crud.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
-import { jsonResponse, handleScopedHttpError } from '../http/security-and-response.mjs';
+import { jsonResponse } from '../http/security-and-response.mjs';
+import {
+  enforceArrayWireBudget,
+  paginateArraySlice,
+  parseCampaignRoomPagination
+} from '../lib/wire-budget.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 import { resolveCreatorTarget } from './creators-route-helpers.mjs';
 import {
   collectAliasValues,
@@ -61,7 +67,9 @@ async function assertOwnedCompetitorMatch(sql, competitorId, expectedUsername, w
   try {
     owned = await assertCompetitorInWorkspace(sql, competitorId, workspaceId);
   } catch (err) {
-    if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleScopedHttpError(err, [400, 404, 409]) };
+    if (err?.status === 400 || err?.status === 404) {
+      return { ok: false, response: await handleRouteContractError(err, { allowedStatuses: [400, 404, 409] }) };
+    }
     throw err;
   }
   if (expectedUsername && normalizePinterestUsername(owned?.username) !== expectedUsername) {
@@ -91,7 +99,9 @@ async function validateOwnedPruneKeywordIds(sql, rawKids, workspaceId) {
   try {
     await assertKeywordsInWorkspace(sql, parsed.ids, workspaceId);
   } catch (err) {
-    if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleScopedHttpError(err, [400, 404, 409]) };
+    if (err?.status === 400 || err?.status === 404) {
+      return { ok: false, response: await handleRouteContractError(err, { allowedStatuses: [400, 404, 409] }) };
+    }
     throw err;
   }
   return { ok: true, ids: parsed.ids };
@@ -144,7 +154,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       const folderRow = await assertFolderInWorkspace(sql, folderId, workspaceId);
       return { ok: true, folderId, folderRow };
     } catch (err) {
-      return { ok: false, response: handleScopedHttpError(err, [400, 404, 409]) };
+      return { ok: false, response: await handleRouteContractError(err, { allowedStatuses: [400, 404, 409] }) };
     }
   }
 
@@ -152,7 +162,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
   registerFolderTrackingSubroutes(app, { invalidateFolderCrossCaches, requireOwnedFolder });
 
   // 6. POST /api/folders/:id/prune-pins
-  app.post('/api/folders/:id/prune-pins', async (request) => {
+  app.post('/api/folders/:id/prune-pins', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
@@ -173,15 +183,15 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       if (err?.status === 409 || err?.code === 'SERP_TOMBSTONE_SHARED') {
         return jsonResponse({ success: false, error: err?.code || 'SERP_TOMBSTONE_SHARED', message: err.message }, 409);
       }
-      return handleScopedHttpError(err, [400, 404, 409]);
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409] });
     }
     if (!result?.dry_run) await invalidateFolderCrossCaches(workspaceId, own.folderId);
     return jsonResponse(result);
   });
 
   // 7. Folder creators: /api/folders/:id/creators/*
-  app.get('/api/folders/:id/creators', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.get('/api/folders/:id/creators', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const withDiscovery = searchParams.get('discovery') !== 'false';
@@ -189,37 +199,46 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const vaultScope = searchParams.get('vault_scope') || 'high_signal';
     const surface = searchParams.get('surface') || 'all';
     const role = searchParams.get('role') || 'all';
-    const pageParam = searchParams.get('page');
-    const limitParam = searchParams.get('limit');
-    let payload;
-    if (withDiscovery) {
-      const discoveryData = await listFolderCreatorsWithDiscovery(sql, own.folderId, {
-        vaultScope,
-        surface,
-        role,
-        ...(pageParam !== null ? { page: Number(pageParam) } : {}),
-        ...(limitParam !== null ? { limit: Number(limitParam) } : {}),
-        workspaceId,
-        verifiedFolder: own.folderRow
+    const pg = parseCampaignRoomPagination(searchParams, { defaultLimit: 25, maxLimit: 50 });
+    try {
+      let payload;
+      if (withDiscovery) {
+        const discoveryData = await listFolderCreatorsWithDiscovery(sql, own.folderId, {
+          vaultScope, surface, role, page: pg.page, limit: pg.limit, workspaceId, verifiedFolder: own.folderRow
+        });
+        payload = {
+          success: true, folder_id: own.folderId, creators: discoveryData.creators,
+          pagination: discoveryData.pagination, auto_discover_creators: discoveryData.auto_discover_creators,
+          vault_scope: vaultScope, totals: discoveryData.totals
+        };
+      } else {
+        const allCreators = await listFolderCreators(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
+        const sliced = paginateArraySlice(allCreators, pg);
+        payload = {
+          success: true, creators: sliced.items, total: sliced.total,
+          totals: { total_creators: sliced.total },
+          pagination: { page: sliced.page, limit: sliced.limit, total: sliced.total, total_pages: sliced.total_pages },
+          folder_id: own.folderId, vault_scope: vaultScope
+        };
+      }
+      const budgeted = enforceArrayWireBudget(payload, {
+        listPaths: ['creators'],
+        compactSteps: [(p, { truncateText }) => {
+          if (Array.isArray(p?.creators)) {
+            p.creators = p.creators.map((c) => (c && typeof c === 'object'
+              ? { ...c, display_name: truncateText(c.display_name, 80), custom_label: truncateText(c.custom_label, 60), creator_attribution: undefined }
+              : c));
+          }
+        }]
       });
-      payload = {
-        success: true,
-        folder_id: own.folderId,
-        creators: discoveryData.creators,
-        pagination: discoveryData.pagination,
-        auto_discover_creators: discoveryData.auto_discover_creators,
-        vault_scope: vaultScope,
-        totals: discoveryData.totals
-      };
-    } else {
-      const creators = await listFolderCreators(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
-      payload = { success: true, creators, folder_id: own.folderId, vault_scope: vaultScope };
+      return jsonResponse(budgeted, 200, refresh ? 0 : 30);
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply });
     }
-    return jsonResponse(payload, 200, refresh ? 0 : 30);
   });
 
-  app.post('/api/folders/:id/creators', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.post('/api/folders/:id/creators', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const body = await request.json().catch(() => ({}));
@@ -244,7 +263,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       await invalidateFolderCrossCaches(workspaceId, own.folderId, { includeCreators: true });
       return jsonResponse({ success: true, linked: result.is_tracked, folder_id: own.folderId, ...result });
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409, 422]);
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 422] });
     }
   });
 
@@ -261,16 +280,39 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
   });
 
   // 8. Folder pinned domains: /api/folders/:id/domains/*
-  app.get('/api/folders/:id/domains', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
+  app.get('/api/folders/:id/domains', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
-    const domains = await listFolderPinnedDomains(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
-    return jsonResponse({ success: true, domains, pinned_domains: domains, folder_id: own.folderId }, 200, 15);
+    const pg = parseCampaignRoomPagination(searchParams, { defaultLimit: 25, maxLimit: 50 });
+    try {
+      const allDomains = await listFolderPinnedDomains(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
+      const sliced = paginateArraySlice(allDomains, pg);
+      const payload = enforceArrayWireBudget({
+        success: true,
+        folder_id: own.folderId,
+        total: sliced.total,
+        pinned_domain_count: sliced.total,
+        pagination: { page: sliced.page, limit: sliced.limit, total: sliced.total, total_pages: sliced.total_pages },
+        domains: sliced.items,
+        pinned_domains: sliced.items
+      }, {
+        listPaths: ['domains', 'pinned_domains'],
+        compactSteps: [(p, { truncateText }) => {
+          if (Array.isArray(p?.domains)) {
+            p.domains = p.domains.map((d) => (d && typeof d === 'object' ? { ...d, notes: truncateText(d.notes, 80) } : d));
+            p.pinned_domains = p.domains;
+          }
+        }]
+      });
+      return jsonResponse(payload, 200, 15);
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply });
+    }
   });
 
-  app.post('/api/folders/:id/domains', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
+  app.post('/api/folders/:id/domains', async (request, reply) => {
+    const { sql, workspaceId, env } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const body = await request.json().catch(() => ({}));
@@ -283,7 +325,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       await invalidateFolderCrossCaches(workspaceId, own.folderId);
       return jsonResponse({ success: true, pinned, folder_id: own.folderId });
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409, 422]);
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 422] });
     }
   });
 
@@ -299,78 +341,68 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
   });
 
   // 9. Campaign 5-Surface Taxonomy & Intelligence Engine: /api/folders/:id/taxonomy*
-  app.get('/api/folders/:id/taxonomy', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.get('/api/folders/:id/taxonomy', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
     const incRelRes = parseOptionalStrictBoolQuery(searchParams.get('include_related'), 'include_related');
     if (!incRelRes.ok) return incRelRes.response;
+    const mainPg = parseCampaignRoomPagination(searchParams, { defaultLimit: 25, maxLimit: 50, limitParamNames: ['limit'], pageParamNames: ['page'] });
+    const tabPg = parseCampaignRoomPagination(searchParams, { defaultLimit: 25, maxLimit: 50, limitParamNames: ['tab_limit', 'limit'], pageParamNames: ['tab_page', 'page'] });
     try {
       const payload = await getScopedTaxonomyIntelligence(sql, {
-        scope: 'campaign',
-        folderId: own.folderId,
-        workspaceId,
-        surface: searchParams.get('surface') || 'all',
-        includeRelated: incRelRes.value,
-        tree: searchParams.get('tree') || '',
-        q: searchParams.get('q') || '',
-        sort: searchParams.get('sort') || 'velocity',
-        page: searchParams.get('page') || 1,
-        limit: searchParams.get('limit') || 25,
-        tab: searchParams.get('tab') || '',
-        tabPage: searchParams.get('tab_page') || 1,
-        tabLimit: searchParams.get('tab_limit') || 25,
-        tabSort: searchParams.get('tab_sort') || '',
-        pairsMode: searchParams.get('pairs_mode') || 'pairs',
-        refresh,
-        includeAll: searchParams.get('include_all') === 'true',
-        verifiedFolder: own.folderRow
+        scope: 'campaign', folderId: own.folderId, workspaceId,
+        surface: searchParams.get('surface') || 'all', includeRelated: incRelRes.value,
+        tree: searchParams.get('tree') || '', q: searchParams.get('q') || '',
+        sort: searchParams.get('sort') || 'velocity', page: mainPg.page, limit: mainPg.limit,
+        tab: searchParams.get('tab') || '', tabPage: tabPg.page, tabLimit: tabPg.limit,
+        tabSort: searchParams.get('tab_sort') || '', pairsMode: searchParams.get('pairs_mode') || 'pairs',
+        refresh, includeAll: searchParams.get('include_all') === 'true', verifiedFolder: own.folderRow
       });
-      return jsonResponse(payload, 200, refresh ? 0 : 15);
+      const budgeted = enforceArrayWireBudget(payload, {
+        listPaths: ['tabs.interests.items', 'tabs.pairs.items'],
+        auxTrimSteps: [(p) => {
+          if (Array.isArray(p?.category_capsules) && p.category_capsules.length > 12) p.category_capsules = p.category_capsules.slice(0, 12);
+          if (Array.isArray(p?.tabs?.hierarchy?.roots) && p.tabs.hierarchy.roots.length > 10) p.tabs.hierarchy.roots = p.tabs.hierarchy.roots.slice(0, 10);
+        }]
+      });
+      return jsonResponse(budgeted, 200, refresh ? 0 : 15);
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409, 422]);
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 422] });
     }
   });
 
-  app.get('/api/folders/:id/taxonomy/pins', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.get('/api/folders/:id/taxonomy/pins', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
     const incRelRes = parseOptionalStrictBoolQuery(searchParams.get('include_related'), 'include_related');
     if (!incRelRes.ok) return incRelRes.response;
+    const pg = parseCampaignRoomPagination(searchParams, { defaultLimit: 48, maxLimit: 50 });
     const rawTags = typeof searchParams.getAll === 'function'
       ? searchParams.getAll('tags').flatMap((v) => String(v || '').split(/[|,]+/))
       : String(searchParams.get('tags') || '').split(/[|,]+/);
     try {
       const payload = await getScopedTaxonomyPins(sql, {
-        scope: 'campaign',
-        folderId: own.folderId,
-        workspaceId,
-        surface: searchParams.get('surface') || 'all',
-        includeRelated: incRelRes.value,
+        scope: 'campaign', folderId: own.folderId, workspaceId,
+        surface: searchParams.get('surface') || 'all', includeRelated: incRelRes.value,
         tags: rawTags.map((s) => s.trim()).filter(Boolean),
-        tree: searchParams.get('tree') || '',
-        branch: searchParams.get('branch') || '',
-        standalone: searchParams.get('standalone') || '',
-        term: searchParams.get('term') || '',
-        mode: searchParams.get('mode') || 'all',
-        page: searchParams.get('page') || 1,
-        limit: searchParams.get('limit') || 48,
-        offset: searchParams.get('offset'),
-        sort: searchParams.get('sort') || 'velocity',
-        refresh,
-        verifiedFolder: own.folderRow
+        tree: searchParams.get('tree') || '', branch: searchParams.get('branch') || '',
+        standalone: searchParams.get('standalone') || '', term: searchParams.get('term') || '',
+        mode: searchParams.get('mode') || 'all', page: pg.page, limit: pg.limit,
+        offset: searchParams.get('offset'), sort: searchParams.get('sort') || 'velocity',
+        refresh, verifiedFolder: own.folderRow
       });
-      return jsonResponse(payload, 200, refresh ? 0 : 15);
+      return jsonResponse(enforceArrayWireBudget(payload, { listPaths: ['pins'] }), 200, refresh ? 0 : 15);
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409, 422]);
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 422] });
     }
   });
 
   app.post('/api/folders/:id/taxonomy/sync', async (request, reply) => {
-    const { sql, workspaceId } = request.paeApi;
+    const { sql, workspaceId, env } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     return executeTaxonomySyncRoute(request, reply, {
@@ -378,7 +410,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       folderId: own.folderId,
       dispatchOrRunTaxonomySyncFn: dispatchOrRunTaxonomySync,
       onSuccess: () => invalidateFolderCrossCaches(workspaceId, own.folderId, { includeTaxonomy: true }),
-      onError: (err) => handleScopedHttpError(err, [400, 404, 409, 422])
+      onError: (err) => handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 422] })
     });
   });
 }

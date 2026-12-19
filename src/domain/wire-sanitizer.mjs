@@ -13,15 +13,20 @@ import {
 const CTRL_CHARS_RE = /[\u0000-\u001F\u007F]/;
 const UNSAFE_URL_CHARS_RE = /["<>\\\s]/;
 const RESIDUAL_ENTITY_RE = /&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]{1,15});/i;
+const SEMICOLONLESS_NUMERIC_ENTITY_RE = /&#(?:\d+|x[0-9a-f]+)(?!;)/i;
+const ANY_NUMERIC_ENTITY_RE = /&#(?:\d+|x[0-9a-f]+)/i;
+const RAW_HTML_TAG_RE = /<\/?[a-zA-Z!/?][^>]*>|<(?:script|img|svg|iframe|object|embed|style|link|meta|base|form|input|body|math)\b/gi;
+const DANGEROUS_EXEC_SCHEME_RE = /^(?:javascript|vbscript|data):/i;
+const FLEX_SCHEME_ENTITY_RE = /&(?:#0*(\d+)|#[xX]0*([0-9a-fA-F]+)|(amp|colon|tab|newline));?/gi;
 const PINTEREST_PROTO_REL_RE = /^\/\/(?:[a-z0-9-]+\.)*(?:pinterest|pinimg)\.(?:com|net|org|(?:co|com)\.[a-z]{2}|[a-z]{2})(?:\/|$)/i;
 const PINTEREST_HOST_RE = /^(?:[a-z0-9-]+\.)*pinterest\.(?:com|net|org|(?:co|com)\.[a-z]{2}|[a-z]{2})$/i;
 const PINTEREST_SCHEMELESS_RE = /^(?:[a-z0-9-]+\.)*pinterest\.(?:com|net|org|(?:co|com)\.[a-z]{2}|[a-z]{2})(?:\/|$)/i;
 const SCHEMELESS_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?(?:\/|$)/i;
 const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 
-const SNAKE_OR_BARE_URL_KEY_RE = /(?:^|_)(?:urls?|links?|hrefs?|images?|avatars?|thumbnails?|src|cover)$/i;
-const CAMEL_URL_KEY_RE = /[a-z0-9](?:Url|Urls|URL|URLs|Link|Links|LINK|LINKS|Href|Hrefs|HREF|HREFS|Image|Images|IMAGE|IMAGES|Avatar|Avatars|AVATAR|AVATARS|Thumbnail|Thumbnails|THUMBNAIL|THUMBNAILS|Src|SRC|Cover|COVER)$/;
-const PLURAL_OR_MAP_URL_KEY_RE = /(?:^|_)(?:urls|links|hrefs|images|avatars|thumbnails|image|avatar|thumbnail|cover)$|[a-z0-9](?:Urls|URLs|Links|LINKS|Hrefs|HREFS|Images|IMAGES|Avatars|AVATARS|Thumbnails|THUMBNAILS|Image|IMAGE|Avatar|AVATAR|Thumbnail|THUMBNAIL|Cover|COVER)$/;
+const SNAKE_OR_BARE_URL_KEY_RE = /(?:^|_)(?:urls?|uris?|links?|hrefs?|images?|avatars?|thumbnails?|src|cover)$/i;
+const CAMEL_URL_KEY_RE = /[a-z0-9](?:Url|Urls|URL|URLs|Uri|Uris|URI|URIs|Link|Links|LINK|LINKS|Href|Hrefs|HREF|HREFS|Image|Images|IMAGE|IMAGES|Avatar|Avatars|AVATAR|AVATARS|Thumbnail|Thumbnails|THUMBNAIL|THUMBNAILS|Src|SRC|Cover|COVER)$/;
+const PLURAL_OR_MAP_URL_KEY_RE = /(?:^|_)(?:urls|uris|links|hrefs|images|avatars|thumbnails|image|avatar|thumbnail|cover)$|[a-z0-9](?:Urls|URLs|Uris|URIs|Links|LINKS|Hrefs|HREFS|Images|IMAGES|Avatars|AVATARS|Thumbnails|THUMBNAILS|Image|IMAGE|Avatar|AVATAR|Thumbnail|THUMBNAIL|Cover|COVER)$/;
 const ALLOW_REL_URL_KEY_RE = /^(?:board_url|discovery_board_url|pin_board_url|idea_url|profile_url|creator_url|canonical_pin_url|seo_canonical_url|boardUrl|discoveryBoardUrl|pinBoardUrl|ideaUrl|profileUrl|creatorUrl|canonicalPinUrl|seoCanonicalUrl)$/i;
 const DEST_URL_KEY_RE = /(?:^|_)(?:destination|website)_url$|(?:destination|website)url$/i;
 const ANNOTATION_ARRAY_KEYS = new Set(['visual_annotations', 'annotations', 'annotations_with_links', 'related_interests', 'seo_related_objects']);
@@ -46,18 +51,50 @@ export function isWireDecoded(obj) {
   return Boolean(obj && typeof obj === 'object' && obj[WIRE_DECODED_SYM] === true);
 }
 
+export function escapeRawHtmlTags(value) {
+  const str = toSafePrimitiveString(value);
+  if (!str || !str.includes('<')) return str;
+  return str.replace(RAW_HTML_TAG_RE, (m) => m.replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+}
+
+export function hasDangerousExecutableUriScheme(value) {
+  if (typeof value !== 'string') return false;
+  const raw = value.trim();
+  if (!raw) return false;
+  if (DANGEROUS_EXEC_SCHEME_RE.test(raw.replace(/[\u0000-\u0020\u007F]+/g, ''))) return true;
+  if (!raw.includes('&')) return false;
+  let cur = raw;
+  for (let pass = 0; pass < 3 && cur.includes('&'); pass++) {
+    const next = cur.replace(FLEX_SCHEME_ENTITY_RE, (m, dec, hex, named) => {
+      if (dec !== undefined) {
+        const cp = Number.parseInt(dec, 10);
+        return (Number.isInteger(cp) && cp >= 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)) ? String.fromCodePoint(cp) : m;
+      }
+      if (hex !== undefined) {
+        const cp = Number.parseInt(hex, 16);
+        return (Number.isInteger(cp) && cp >= 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)) ? String.fromCodePoint(cp) : m;
+      }
+      const low = String(named || '').toLowerCase();
+      return low === 'amp' ? '&' : (low === 'colon' ? ':' : (low === 'tab' ? '\t' : (low === 'newline' ? '\n' : m)));
+    });
+    if (next === cur) break;
+    cur = next;
+  }
+  return DANGEROUS_EXEC_SCHEME_RE.test(cur.replace(/[\u0000-\u0020\u007F]+/g, ''));
+}
+
 export function decodeWireTextOnce(value, alreadyDecoded = false) {
   if (value === null || value === undefined) return '';
   const safe = toSafePrimitiveString(value);
-  return alreadyDecoded ? safe : decodeHtmlEntities(safe);
+  return escapeRawHtmlTags(alreadyDecoded ? safe : decodeHtmlEntities(safe));
 }
 
 function normalizeRawUrlInput(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   const trimmed = rawUrl.trim();
-  if (!trimmed || CTRL_CHARS_RE.test(trimmed)) return '';
+  if (!trimmed || CTRL_CHARS_RE.test(trimmed) || SEMICOLONLESS_NUMERIC_ENTITY_RE.test(trimmed) || hasDangerousExecutableUriScheme(trimmed)) return '';
   const decoded = decodeDoubleEncodedAmpEntities(trimmed).trim();
-  if (!decoded || CTRL_CHARS_RE.test(decoded)) return '';
+  if (!decoded || CTRL_CHARS_RE.test(decoded) || ANY_NUMERIC_ENTITY_RE.test(decoded) || hasDangerousExecutableUriScheme(decoded)) return '';
   const cleaned = decoded.replace(/'/g, '%27');
   if (UNSAFE_URL_CHARS_RE.test(cleaned) || cleaned.startsWith('&') || cleaned.includes('&#') || RESIDUAL_ENTITY_RE.test(cleaned) || cleaned.startsWith('/\\')) {
     return '';
@@ -181,31 +218,47 @@ export function sanitizePopularPinsWire(raw, options = { keepEmptyUrlStrings: tr
   return decodeText ? markWireDecoded(out) : out;
 }
 
+function sanitizeRelUrlField(cleaned, rawObj, key, { ideasBase = false, deleteIfMissing = false } = {}) {
+  const rawVal = rawObj[key];
+  if (typeof rawVal === 'string') {
+    const trimmed = ideasBase ? rawVal.trim() : rawVal;
+    const isIdeas = ideasBase && /^\/ideas\//i.test(decodeHtmlEntities(trimmed).trim());
+    const safe = sanitizeHttpUrl(trimmed, { allowRelative: true, pinterestBase: isIdeas });
+    if (safe) cleaned[key] = safe;
+    else delete cleaned[key];
+  } else if (deleteIfMissing && key in cleaned) {
+    delete cleaned[key];
+  }
+}
+
+function sanitizeGenericArray(arr, options, depth, { isTextArr = false, arrSkip = false } = {}) {
+  return arr.reduce((acc, el) => {
+    if (el instanceof Date) acc.push(serializeDateIso(el));
+    else if (el && typeof el === 'object') acc.push(sanitizeWireMetadata(el, options, depth + 1));
+    else if (typeof el === 'string') {
+      if (!hasDangerousExecutableUriScheme(el)) acc.push(isTextArr ? decodeWireTextOnce(el, arrSkip) : escapeRawHtmlTags(el));
+    } else acc.push(el);
+    return acc;
+  }, []);
+}
+
 export function sanitizeWireAnnotations(raw, depth = 0, options = {}) {
   if (!Array.isArray(raw) || depth >= 6) return [];
   const decodeText = options?.decodeText !== false;
   const skipDecode = !decodeText || isWireDecoded(raw);
-  const out = raw.map((item) => {
-    if (typeof item === 'string') return skipDecode ? item : decodeHtmlEntities(item);
-    if (!item || typeof item !== 'object') return item;
-    if (item instanceof Date) return serializeDateIso(item);
+  const out = raw.reduce((acc, item) => {
+    if (typeof item === 'string') {
+      if (!hasDangerousExecutableUriScheme(item)) acc.push(decodeWireTextOnce(item, skipDecode));
+      return acc;
+    }
+    if (!item || typeof item !== 'object') { acc.push(item); return acc; }
+    if (item instanceof Date) { acc.push(serializeDateIso(item)); return acc; }
     const cleaned = sanitizeWireMetadata(item, { parseJson: false, decodeText }, depth + 1);
-    if (typeof item.link === 'string') {
-      const safeLink = sanitizeHttpUrl(item.link, { allowRelative: true });
-      if (safeLink) cleaned.link = safeLink;
-      else delete cleaned.link;
-    } else if ('link' in cleaned) {
-      delete cleaned.link;
-    }
-    if (typeof item.url === 'string') {
-      const safeUrl = sanitizeHttpUrl(item.url, { allowRelative: true });
-      if (safeUrl) cleaned.url = safeUrl;
-      else delete cleaned.url;
-    } else if ('url' in cleaned) {
-      delete cleaned.url;
-    }
-    return cleaned;
-  });
+    sanitizeRelUrlField(cleaned, item, 'link', { deleteIfMissing: true });
+    sanitizeRelUrlField(cleaned, item, 'url', { deleteIfMissing: true });
+    acc.push(cleaned);
+    return acc;
+  }, []);
   return decodeText ? markWireDecoded(out) : out;
 }
 
@@ -232,16 +285,8 @@ function sanitizeAnnotationLinkMap(raw, depth = 0, options = {}) {
       if (safe) out[cleanKey] = safe;
     } else if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) {
       const cleaned = sanitizeWireMetadata(v, { parseJson: false, decodeText }, depth + 1);
-      if (typeof v.url === 'string') {
-        const su = sanitizeHttpUrl(v.url, { allowRelative: true });
-        if (su) cleaned.url = su;
-        else delete cleaned.url;
-      }
-      if (typeof v.link === 'string') {
-        const sl = sanitizeHttpUrl(v.link, { allowRelative: true });
-        if (sl) cleaned.link = sl;
-        else delete cleaned.link;
-      }
+      sanitizeRelUrlField(cleaned, v, 'url');
+      sanitizeRelUrlField(cleaned, v, 'link');
       out[cleanKey] = cleaned;
     }
   }
@@ -253,14 +298,18 @@ export function decodeWireBoardVase(rawVase, depth = 0, options = {}) {
   const decodeText = options?.decodeText !== false;
   const skipArr = !decodeText || isWireDecoded(rawVase);
   const out = rawVase.map((v) => {
-    if (typeof v === 'string') return { text: (skipArr ? v : decodeHtmlEntities(v)).trim(), link: '' };
+    if (typeof v === 'string') {
+      if (hasDangerousExecutableUriScheme(v)) return null;
+      return { text: decodeWireTextOnce(v, skipArr).trim(), link: '' };
+    }
     if (!v || typeof v !== 'object' || v instanceof Date) return null;
     const base = sanitizeWireMetadata(v, { parseJson: false, keepEmptyUrlStrings: true, decodeText }, depth + 1);
     const rawText = toSafePrimitiveString(v.text);
+    if (hasDangerousExecutableUriScheme(rawText)) return null;
     const skipItem = !decodeText || isWireDecoded(v);
     const obj = {
       ...base,
-      text: (skipItem ? rawText : decodeHtmlEntities(rawText)).trim(),
+      text: decodeWireTextOnce(rawText, skipItem).trim(),
       link: typeof v.link === 'string' ? (sanitizeHttpUrl(v.link, { allowRelative: true }) || '') : '',
       ...(v.url !== undefined ? { url: typeof v.url === 'string' ? (sanitizeHttpUrl(v.url, { allowRelative: true }) || '') : '' } : {})
     };
@@ -274,15 +323,15 @@ export function sanitizeWireMetadata(raw, options = {}, depth = 0) {
   if (raw instanceof Date) return serializeDateIso(raw);
   let val = raw;
   if (depth === 0 && typeof val === 'string') {
-    if (options?.parseJson === false) return val;
+    if (options?.parseJson === false) return hasDangerousExecutableUriScheme(val) ? '' : escapeRawHtmlTags(val);
     try { val = JSON.parse(val); } catch (_) { return options?.fallback !== undefined ? options.fallback : {}; }
     if (!val || typeof val !== 'object') return options?.fallback !== undefined ? options.fallback : {};
   }
-  if (typeof val !== 'object') return val;
+  if (typeof val !== 'object') return typeof val === 'string' ? (hasDangerousExecutableUriScheme(val) ? '' : escapeRawHtmlTags(val)) : val;
   if (depth >= 6) return Array.isArray(val) ? [] : {};
   const decodeText = options?.decodeText !== false;
   if (Array.isArray(val)) {
-    const mapped = val.map((el) => (el instanceof Date ? serializeDateIso(el) : (el && typeof el === 'object' ? sanitizeWireMetadata(el, options, depth + 1) : el)));
+    const mapped = sanitizeGenericArray(val, options, depth);
     return decodeText ? markWireDecoded(mapped) : mapped;
   }
   const skipDecode = !decodeText || isWireDecoded(val);
@@ -303,28 +352,21 @@ export function sanitizeWireMetadata(raw, options = {}, depth = 0) {
       out[k] = sanitizePopularPinsWire(v, { keepEmptyUrlStrings: Boolean(options?.keepEmptyUrlStrings), decodeText }, depth + 1);
     } else if (BREADCRUMB_ARRAY_KEYS.has(k) && Array.isArray(v)) {
       const arrSkip = skipDecode || isWireDecoded(v);
-      const crumbs = v.map((item) => {
-        if (typeof item === 'string') return decodeWireTextOnce(item, arrSkip);
+      const crumbs = v.reduce((acc, item) => {
+        if (typeof item === 'string') {
+          if (!hasDangerousExecutableUriScheme(item)) acc.push(decodeWireTextOnce(item, arrSkip));
+          return acc;
+        }
         if (!item || typeof item !== 'object' || item instanceof Date) {
-          return item instanceof Date ? serializeDateIso(item) : item;
+          acc.push(item instanceof Date ? serializeDateIso(item) : item);
+          return acc;
         }
         const cleaned = sanitizeWireMetadata(item, options, depth + 1);
-        if (typeof item.url === 'string') {
-          const decodedUrl = decodeHtmlEntities(item.url).trim();
-          const isIdeasPath = /^\/ideas\//i.test(decodedUrl);
-          const safeUrl = sanitizeHttpUrl(item.url.trim(), { allowRelative: true, pinterestBase: isIdeasPath });
-          if (safeUrl) cleaned.url = safeUrl;
-          else delete cleaned.url;
-        }
-        if (typeof item.link === 'string') {
-          const decodedLink = decodeHtmlEntities(item.link).trim();
-          const isIdeasPath = /^\/ideas\//i.test(decodedLink);
-          const safeLink = sanitizeHttpUrl(item.link.trim(), { allowRelative: true, pinterestBase: isIdeasPath });
-          if (safeLink) cleaned.link = safeLink;
-          else delete cleaned.link;
-        }
-        return decodeText ? markWireDecoded(cleaned) : cleaned;
-      });
+        sanitizeRelUrlField(cleaned, item, 'url', { ideasBase: true });
+        sanitizeRelUrlField(cleaned, item, 'link', { ideasBase: true });
+        acc.push(decodeText ? markWireDecoded(cleaned) : cleaned);
+        return acc;
+      }, []);
       out[k] = decodeText ? markWireDecoded(crumbs) : crumbs;
     } else if (k === 'ideas_pivots' && Array.isArray(v)) {
       const pivots = v.map((p) => {
@@ -349,18 +391,16 @@ export function sanitizeWireMetadata(raw, options = {}, depth = 0) {
       if (STRICT_SCALAR_TEXT_KEY_RE.test(k) || STRICT_SCALAR_ID_KEY_RE.test(k)) continue;
       const arrSkip = skipDecode || isWireDecoded(v);
       const isTextArr = TEXT_ARRAY_KEY_RE.test(k);
-      const mapped = v.map((el) => (el instanceof Date
-        ? serializeDateIso(el)
-        : (el && typeof el === 'object'
-          ? sanitizeWireMetadata(el, options, depth + 1)
-          : (typeof el === 'string' && isTextArr ? decodeWireTextOnce(el, arrSkip) : el))));
+      const mapped = sanitizeGenericArray(v, options, depth, { isTextArr, arrSkip });
       out[k] = (decodeText && isTextArr) ? markWireDecoded(mapped) : mapped;
     } else if (typeof v === 'string' && isUrlKey(k)) {
       const safe = sanitizeUrlStringForKey(k, v);
       if (safe) out[k] = safe;
       else if (options?.keepEmptyUrlStrings) out[k] = '';
     } else if (typeof v === 'string' && TEXT_KEY_RE.test(k)) {
-      out[k] = decodeWireTextOnce(v, skipDecode);
+      if (!hasDangerousExecutableUriScheme(v)) out[k] = decodeWireTextOnce(v, skipDecode);
+    } else if (typeof v === 'string') {
+      if (!hasDangerousExecutableUriScheme(v)) out[k] = escapeRawHtmlTags(v);
     } else if (v && typeof v === 'object') {
       if (isUrlKey(k) && !PLURAL_OR_MAP_URL_KEY_RE.test(k)) {
         if (options?.keepEmptyUrlStrings) out[k] = '';

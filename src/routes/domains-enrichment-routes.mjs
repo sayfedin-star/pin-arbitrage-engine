@@ -23,7 +23,8 @@ import {
 import { queryAllowedDomainsInWorkspace } from '../modules/domains/enrichment-scope-sql.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { jsonResponse, isValidPinId, redactSecrets } from '../http/security-and-response.mjs';
-import { isOrganicVaultName, getErrorStatus, queryIsDomainAllowedInWorkspace, bustDomainCaches } from './domains-helpers.mjs';
+import { isOrganicVaultName, queryIsDomainAllowedInWorkspace, bustDomainCaches } from './domains-helpers.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 import { resolveEffectiveWorkspaceId } from './route-helpers.mjs';
 
 const safeInt = (v, fb) => ((typeof v === 'number' || typeof v === 'string') && Number(v) ? Number(v) : fb);
@@ -204,8 +205,8 @@ async function parseAndAuthorizeEnrichTarget(sql, numericWid, body, searchParams
 }
 
 export function registerDomainEnrichmentRoutes(app) {
-  app.post('/api/domains/enrich', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.post('/api/domains/enrich', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const numericWid = resolveEffectiveWorkspaceId(workspaceId);
     try {
       const body = await request.json().catch(() => ({}));
@@ -245,12 +246,12 @@ export function registerDomainEnrichmentRoutes(app) {
       await bustDomainCaches(numericWid);
       return jsonResponse({ success: true, domain: cleanDomain, age_info: finalAge, ad_info: finalAd, facts: buildUnifiedFactsPayload(finalAge, finalAd) }, 200, 0);
     } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
+      return await handleRouteContractError(err, { env, reply });
     }
   });
 
-  const runEnrichRoute = ({ defaultBatchLimit, batchFn, singleFn, singleKey }) => async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  const runEnrichRoute = ({ defaultBatchLimit, batchFn, singleFn, singleKey }) => async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const numericWid = resolveEffectiveWorkspaceId(workspaceId);
     try {
       const body = await request.json().catch(() => ({}));
@@ -267,19 +268,19 @@ export function registerDomainEnrichmentRoutes(app) {
       await bustDomainCaches(numericWid);
       return jsonResponse({ success: true, ...res });
     } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
+      return await handleRouteContractError(err, { env, reply });
     }
   };
 
-  const runStatusRoute = (fn) => async (request) => {
-    const { sql, workspaceId } = request.paeApi;
+  const runStatusRoute = (fn) => async (request, reply) => {
+    const { sql, workspaceId, env } = request.paeApi;
     const numericWid = resolveEffectiveWorkspaceId(workspaceId);
     try {
       const stats = await fn(sql, { workspaceId: numericWid, throwOnError: true });
       if (stats?.error) return jsonResponse({ success: false, error: redactSecrets(stats.error) }, 500, 0);
       return jsonResponse({ success: true, workspace_id: numericWid, stats }, 200, 5);
     } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
+      return await handleRouteContractError(err, { env, reply });
     }
   };
 

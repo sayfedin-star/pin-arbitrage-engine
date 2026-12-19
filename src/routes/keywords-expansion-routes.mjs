@@ -10,7 +10,6 @@ import { fetchKeywordTypeahead } from '../modules/keywords/typeahead.mjs';
 import { listKeywordExpansions, routeKeywordExpansions } from '../modules/keywords/expansion-engine.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { MAX_INTAKE_KEYWORDS, validateIntakeBatchId } from '../modules/keywords/intake-helpers.mjs';
-import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import {
   normalizeTrendCountry,
   fetchPinterestTrends,
@@ -18,7 +17,6 @@ import {
   fetchKeywordRelatedInterests
 } from '../modules/keywords/trends-service.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
-import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { assertFolderInWorkspace, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { dispatchGitHubWorkflow, parseStrictWorkflowBoolean } from '../http/github-workflow.mjs';
@@ -32,12 +30,9 @@ import {
   jsonResponse,
   clampLimit,
   checkPinterestCircuitBreaker,
-  sendPinterestCircuitBreakerResponse,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateEdgeCache,
-  handleScopedHttpError,
-  redactSecrets
+  invalidateEdgeCache
 } from '../http/security-and-response.mjs';
 import {
   parsePaginationParams,
@@ -47,6 +42,8 @@ import {
   resolveOptionalScopedId,
   sendRateLimitedResponse
 } from './route-helpers.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
+import { verifyKeywordWorkflowDispatchOwnership } from './keywords-dispatch-helpers.mjs';
 
 const INVALID_COUNTRY_MSG = 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).';
 const EXPANSION_ACTION_MAP = {
@@ -181,13 +178,10 @@ export async function keywordsExpansionRoutesPlugin(app) {
           await invalidateEdgeCache('workspaces');
         }
       }
-      if ((err?.status ?? err?.statusCode) === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
-        return sendPinterestCircuitBreakerResponse({ remaining_seconds: err.retryAfter, reason: err.reason }, reply);
+      if (err?.code === 'CAMPAIGN_REQUIRED' && !err?.status && !err?.statusCode) {
+        err.status = 400;
       }
-      if (err?.code === 'CAMPAIGN_REQUIRED') {
-        return jsonResponse({ success: false, error: 'CAMPAIGN_REQUIRED', code: 'CAMPAIGN_REQUIRED', message: redactSecrets(err.message) }, 400);
-      }
-      return handleScopedHttpError(err, [400, 404, 409, 502, 503]);
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 502, 503] });
     }
   });
 
@@ -244,16 +238,20 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const cb = await checkPinterestCircuitBreaker(env, 'trends');
     if (cb?.active) return sendRateLimitedResponse(reply, cb);
 
-    const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId: fRes.id, seedKeywordId: kwRes.id, env });
-    await hydrateTrendsCollageFallback(sql, result, term, country, true, { workspaceId, keywordId: kwRes.id, env });
-    if (result?.success) {
-      invalidateWorkspaceCaches(workspaceId, {
-        folderId: fRes.id,
-        keywordId: fRes.id ? null : kwRes.id,
-        scopes: ['trends', 'taxonomy']
-      });
+    try {
+      const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId: fRes.id, seedKeywordId: kwRes.id, env });
+      await hydrateTrendsCollageFallback(sql, result, term, country, true, { workspaceId, keywordId: kwRes.id, env });
+      if (result?.success) {
+        invalidateWorkspaceCaches(workspaceId, {
+          folderId: fRes.id,
+          keywordId: fRes.id ? null : kwRes.id,
+          scopes: ['trends', 'taxonomy']
+        });
+      }
+      return jsonResponse(result, result.success ? 200 : 400);
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply });
     }
-    return jsonResponse(result, result.success ? 200 : 400);
   });
 
   // 3B. GET /api/keywords/trends
@@ -272,8 +270,8 @@ export async function keywordsExpansionRoutesPlugin(app) {
   });
 
   // 4. GET /api/keywords/related-interests
-  app.get('/api/keywords/related-interests', async (request) => {
-    const { searchParams } = request.paeApi;
+  app.get('/api/keywords/related-interests', async (request, reply) => {
+    const { env, searchParams } = request.paeApi;
     const q = searchParams.get('q') || searchParams.get('term') || searchParams.get('query') || '';
     const mode = searchParams.get('mode') || 'both';
     if (!['both', 'related', 'additions'].includes(mode)) {
@@ -285,12 +283,12 @@ export async function keywordsExpansionRoutesPlugin(app) {
     try {
       return jsonResponse(await fetchKeywordRelatedInterests(q, mode), 200, 30);
     } catch (err) {
-      return jsonResponse({ success: false, error: 'INTERNAL_ERROR', message: redactSecrets(err.message) }, 500);
+      return await handleRouteContractError(err, { env, reply });
     }
   });
 
-  // 5. POST /api/keywords/dispatch-workflow (symmetric WS1 === WSN keyword ownership)
-  app.post('/api/keywords/dispatch-workflow', async (request) => {
+  // 5. POST /api/keywords/dispatch-workflow (strict workspace ownership across all 4 targeting modes)
+  app.post('/api/keywords/dispatch-workflow', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     const rawTargetKw = body.target_keyword ?? body.keyword;
@@ -312,107 +310,43 @@ export async function keywordsExpansionRoutesPlugin(app) {
       if (!parsedSerp.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid enable_serp_harvest: must be a boolean (true/false/1/0).' }, 400);
       explicitSerpHarvest = parsedSerp.value === 'true';
     }
-    let resolvedSerpEnabled = explicitSerpHarvest !== null ? explicitSerpHarvest : true;
 
-    if (folderIdInput) {
-      const parsedFolder = parseStrictPositiveInt(folderIdInput);
-      if (!parsedFolder) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
-      let folderRow;
-      try {
-        folderRow = await assertFolderInWorkspace(sql, parsedFolder, workspaceId);
-      } catch (err) {
-        return handleScopedHttpError(err);
+    try {
+      const ownRes = await verifyKeywordWorkflowDispatchOwnership(sql, {
+        folderIdInput,
+        targetKw,
+        batchId: batchCheck.batchId,
+        explicitSerpHarvest,
+        numericWid,
+        env,
+        reply
+      });
+      if (!ownRes.ok) return ownRes.response;
+
+      const maxPinsInput = primStr(body.max_pins).trim();
+      const inputs = {
+        target_keyword: targetKw,
+        intake_batch_id: batchCheck.batchId,
+        folder_id: folderIdInput,
+        workspace_id: String(numericWid),
+        max_pins: maxPinsInput,
+        max_serp_pins: primStr(body.max_serp_pins).trim() || maxPinsInput,
+        max_catalog_inspect: primStr(body.max_catalog_inspect).trim() || '0',
+        enable_serp_harvest: ownRes.resolvedSerpEnabled ? 'true' : 'false'
+      };
+      for (const boolField of ['force_refresh', 'force_deep_refresh']) {
+        if (body[boolField] !== undefined && body[boolField] !== null && body[boolField] !== '') {
+          const parsed = parseStrictWorkflowBoolean(body[boolField]);
+          if (!parsed.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid ${boolField}: must be a boolean (true/false/1/0).` }, 400);
+          inputs[boolField] = parsed.value;
+        }
       }
-      const folderMeta = normalizeFolderMetadata(folderRow?.metadata);
-      const requestedSerpHarvest = explicitSerpHarvest !== null ? explicitSerpHarvest : (folderMeta.enable_serp_harvest !== undefined ? Boolean(folderMeta.enable_serp_harvest) : true);
-      const effectiveSerpEnabled = folderRow?.serp_crawl_enabled !== false && requestedSerpHarvest;
-      if (isCampaignFolderMetadataPaused(folderMeta) || (!effectiveSerpEnabled && folderRow?.velocity_tracking_enabled === false)) {
-        return jsonResponse({
-          success: false, error: 'FOLDER_CRAWLING_PAUSED',
-          message: 'Crawling is paused or fleet ingestion is blocked for this campaign. Update Settings & Pruning to resume.'
-        }, 409);
-      }
-      resolvedSerpEnabled = effectiveSerpEnabled;
-    } else if (String(targetKw || '').trim()) {
-      const targetKwList = [...new Set(
-        String(targetKw).split(',').map((s) => s.trim().toLowerCase()).filter((s) => Boolean(s) && s !== 'all' && s !== 'cron' && s !== '*')
-      )];
-      const requestedSerpHarvest = explicitSerpHarvest !== null ? explicitSerpHarvest : true;
-      if (targetKwList.length > 0) {
-        const [linkedRows, wsKwRows] = await Promise.all([
-          sql`
-            SELECT LOWER(tk.keyword) AS kw, kf.metadata, COALESCE(kfi.is_active, TRUE) AS item_active,
-              COALESCE(kf.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
-              COALESCE(kf.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled
-            FROM tracked_keywords tk
-            JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
-            JOIN keyword_folders kf ON kf.id = kfi.folder_id
-            WHERE LOWER(tk.keyword) = ANY(${targetKwList}) AND kfi.workspace_id = ${numericWid} AND kf.workspace_id = ${numericWid};
-          `,
-          sql`
-            SELECT LOWER(tk.keyword) AS kw, COALESCE(wk.is_active, TRUE) AS is_active
-            FROM workspace_keywords wk JOIN tracked_keywords tk ON tk.id = wk.keyword_id
-            WHERE wk.workspace_id = ${numericWid} AND LOWER(tk.keyword) = ANY(${targetKwList});
-          `
-        ]);
-        const callerByKw = new Map();
-        for (const row of (Array.isArray(linkedRows) ? linkedRows : [])) {
-          const key = String(row?.kw || '').trim().toLowerCase();
-          if (!key) continue;
-          if (!callerByKw.has(key)) callerByKw.set(key, []);
-          const paused = isCampaignFolderMetadataPaused(normalizeFolderMetadata(row.metadata)) || row.item_active === false;
-          callerByKw.get(key).push({
-            serpCrawlEnabled: !paused && row.serp_crawl_enabled !== false && requestedSerpHarvest,
-            velocityTrackingEnabled: !paused && row.velocity_tracking_enabled !== false
-          });
-        }
-        const wsKwActiveByKw = new Map();
-        for (const row of (Array.isArray(wsKwRows) ? wsKwRows : [])) {
-          const key = String(row?.kw || '').trim().toLowerCase();
-          if (key) wsKwActiveByKw.set(key, row.is_active !== false);
-        }
-        const ownedTargets = targetKwList.filter((kw) => callerByKw.has(kw) || wsKwActiveByKw.has(kw));
-        if (ownedTargets.length === 0) {
-          return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Target keyword not found in current workspace.' }, 404);
-        }
-        const hasAnyCrawlable = ownedTargets.some((kw) => {
-          const entries = callerByKw.get(kw);
-          return entries?.length ? entries.some((e) => e.serpCrawlEnabled || e.velocityTrackingEnabled) : wsKwActiveByKw.get(kw) === true;
-        });
-        if (!hasAnyCrawlable) {
-          return jsonResponse({
-            success: false, error: 'FOLDER_CRAWLING_PAUSED',
-            message: 'Crawling is paused or fleet ingestion is blocked for all campaigns linked to the target keyword(s). Update Settings & Pruning to resume.'
-          }, 409);
-        }
-        resolvedSerpEnabled = ownedTargets.some((kw) => {
-          const entries = callerByKw.get(kw);
-          return entries?.length ? entries.some((e) => e.serpCrawlEnabled) : (wsKwActiveByKw.get(kw) === true && requestedSerpHarvest);
-        });
-      }
+
+      const dRes = await dispatchGitHubWorkflow(env, { workflowFile: 'keyword-intelligence-velocity.yml', allowPat: true, timeoutMs: 8000, inputs });
+      if (!dRes.ok) return jsonResponse({ success: false, error: dRes.missingToken ? 'GITHUB_TOKEN_MISSING' : dRes.error, message: dRes.error }, dRes.missingToken ? 503 : (dRes.status || 502));
+      return jsonResponse({ success: true, message: 'Workflow dispatched successfully' });
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 502, 503] });
     }
-
-    const maxPinsInput = primStr(body.max_pins).trim();
-    const inputs = {
-      target_keyword: targetKw,
-      intake_batch_id: batchCheck.batchId,
-      folder_id: folderIdInput,
-      workspace_id: String(numericWid),
-      max_pins: maxPinsInput,
-      max_serp_pins: primStr(body.max_serp_pins).trim() || maxPinsInput,
-      max_catalog_inspect: primStr(body.max_catalog_inspect).trim() || '0',
-      enable_serp_harvest: resolvedSerpEnabled ? 'true' : 'false'
-    };
-    for (const boolField of ['force_refresh', 'force_deep_refresh']) {
-      if (body[boolField] !== undefined && body[boolField] !== null && body[boolField] !== '') {
-        const parsed = parseStrictWorkflowBoolean(body[boolField]);
-        if (!parsed.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid ${boolField}: must be a boolean (true/false/1/0).` }, 400);
-        inputs[boolField] = parsed.value;
-      }
-    }
-
-    const dRes = await dispatchGitHubWorkflow(env, { workflowFile: 'keyword-intelligence-velocity.yml', allowPat: true, timeoutMs: 8000, inputs });
-    if (!dRes.ok) return jsonResponse({ success: false, error: dRes.missingToken ? 'GITHUB_TOKEN_MISSING' : dRes.error, message: dRes.error }, dRes.missingToken ? 503 : (dRes.status || 502));
-    return jsonResponse({ success: true, message: 'Workflow dispatched successfully' });
   });
 }

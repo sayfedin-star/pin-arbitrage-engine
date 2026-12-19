@@ -1,15 +1,32 @@
 /**
  * src/modules/creators/creator-top-urls-format.mjs
  *
- * Extracted age-metadata & response formatting helpers for `creator-top-urls.mjs`
- * (`< 80 LOC`, 0 SCCs).
+ * Extracted age-metadata & XSS-safe response formatting helpers for `creator-top-urls.mjs`
+ * (`<= 120 LOC`, 0 SCCs).
  */
 
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import {
+  decodeWireTextOnce,
+  escapeRawHtmlTags,
+  hasDangerousExecutableUriScheme
+} from '../../domain/wire-sanitizer.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { safeDestUrl, safeImageUrl } from './creator-top-url-pins.mjs';
+
+const CTRL_CHARS_RE = /[\u0000-\u001F\u007F]/;
+
+function sanitizeCleanSlugWire(rawSlug) {
+  const raw = toSafePrimitiveString(rawSlug).trim();
+  if (!raw || CTRL_CHARS_RE.test(raw) || hasDangerousExecutableUriScheme(raw)) return '';
+  const decoded = decodeWireTextOnce(raw).trim();
+  if (!decoded || CTRL_CHARS_RE.test(decoded) || hasDangerousExecutableUriScheme(decoded)) return '';
+  if (!decoded.startsWith('/') || decoded.startsWith('//') || decoded.startsWith('/\\')) return '';
+  if (hasDangerousExecutableUriScheme(decoded.slice(1))) return '';
+  return escapeRawHtmlTags(decoded);
+}
 
 function formatUrlPinAgeMeta({ pinCount = 1, lastPinDate = null, ageSpanDays = 0, nowMs = Date.now() } = {}) {
   const count = Math.max(0, Math.trunc(Number(pinCount) || 0));
@@ -42,6 +59,10 @@ export function formatTopUrlsResponse({
 }) {
   const total = rows.length > 0 ? Number(rows[0].total_count || 0) : 0;
   const total_pages = Math.ceil(total / pLim);
+  const safePrimaryDomain = normalizeExternalDomain(primaryDomain) || null;
+  const safeVerifiedDomains = Array.isArray(verifiedDomains)
+    ? verifiedDomains.map((d) => normalizeExternalDomain(d)).filter(Boolean)
+    : [];
 
   return {
     urls: rows.map((r) => {
@@ -55,10 +76,10 @@ export function formatTopUrlsResponse({
         ageSpanDays: r.age_span_days
       });
       return {
-        clean_slug: r.clean_slug,
+        clean_slug: sanitizeCleanSlugWire(r?.clean_slug),
         sample_url: safeDestUrl(r.sample_url),
         ...(r.top_pin_image !== undefined ? { top_pin_image: safeImageUrl(r.top_pin_image) } : {}),
-        domain: r.domain,
+        domain: normDom || '',
         pin_count: pinCount,
         official_pin_count: Number(r.official_pin_count || 0),
         curator_pin_count: Number(r.curator_pin_count || 0),
@@ -72,11 +93,16 @@ export function formatTopUrlsResponse({
         is_domain_watchlisted: isDomWatchlisted,
         has_domain_dossier: Boolean(isDomWatchlisted || (normDom && dossierDomainSet.has(normDom))),
         ranked_keywords: rkList.map((kw) => {
-          const decodedKw = kw?.keyword ? decodeHtmlEntities(kw.keyword) : '';
+          const decodedKw = kw?.keyword ? decodeWireTextOnce(kw.keyword) : '';
+          const rawSlug = kw?.keyword_slug ? toSafePrimitiveString(kw.keyword_slug).trim() : '';
+          const safeSlug = rawSlug && !CTRL_CHARS_RE.test(rawSlug) && !hasDangerousExecutableUriScheme(rawSlug)
+            ? escapeRawHtmlTags(rawSlug)
+            : (decodedKw ? toCanonicalKeywordSlug(decodedKw) : '');
           return {
-            ...kw,
             keyword: decodedKw,
-            keyword_slug: kw?.keyword_slug || (decodedKw ? toCanonicalKeywordSlug(decodedKw) : '')
+            keyword_slug: safeSlug,
+            ...(kw?.rank_position !== undefined ? { rank_position: kw.rank_position != null ? Number(kw.rank_position) : null } : {}),
+            ...(kw?.is_displaced !== undefined ? { is_displaced: Boolean(kw.is_displaced) } : {})
           };
         }),
         first_pin_date: r.first_pin_date,
@@ -86,8 +112,8 @@ export function formatTopUrlsResponse({
       };
     }),
     total,
-    primary_domain: primaryDomain || null,
-    verified_domains: verifiedDomains,
+    primary_domain: safePrimaryDomain,
+    verified_domains: safeVerifiedDomains,
     include_curators: includeCuratorsInQuery,
     scope: activeScope,
     page: pNum,

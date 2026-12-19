@@ -7,13 +7,13 @@
  * overview KPI recomputation, and cache invalidation helpers for `src/routes/domains.mjs`.
  */
 
-import { isTransientPgConnectionError } from '../db/client.mjs';
 import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { liveMasterPinPredicateSql } from '../lib/live-pin-sql.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
 import { invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
+import { classifyRouteError } from './route-contract.mjs';
 
 export function isOrganicVaultName(rawValue) {
   const dec = safeDecodeUriParam(rawValue);
@@ -31,11 +31,7 @@ function normalizeDomainKey(rawValue) {
 }
 
 export function getErrorStatus(err, fallback = 500) {
-  for (const candidate of [err?.status, err?.statusCode]) {
-    const status = Number(candidate);
-    if (Number.isInteger(status) && status >= 400 && status < 600) return status;
-  }
-  return isTransientPgConnectionError(err) ? 503 : fallback;
+  return classifyRouteError(err, { fallbackStatus: fallback }).status;
 }
 
 async function validateScopedEntityId(sql, rawId, numericWid, label, assertFn) {

@@ -8,12 +8,12 @@
 import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
 import {
   clampLimit,
-  handleScopedHttpError,
   isValidPinId,
   jsonResponse,
   redactSecrets,
   sendPinterestCircuitBreakerResponse
 } from '../http/security-and-response.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import { getSqlInstanceTag } from '../lib/sql-guards.mjs';
 import {
@@ -215,7 +215,7 @@ export async function resolveOptionalScopedId(raw, fieldName, assertFn, sql, wor
   try {
     await assertFn(sql, parsed, workspaceId);
   } catch (err) {
-    return { ok: false, response: handleScopedHttpError(err, errorStatuses) };
+    return { ok: false, response: await handleRouteContractError(err, { allowedStatuses: errorStatuses }) };
   }
   return { ok: true, id: parsed };
 }
