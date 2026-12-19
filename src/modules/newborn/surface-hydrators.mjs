@@ -1,12 +1,12 @@
 /**
  * src/modules/newborn/surface-hydrators.mjs
  *
- * Strict Zero-Cookie Pidgets Pre-Triage, PinResource Hydrator, and UserResource Hydrator (`< 500 LOC`).
- * Extracts `pinner.{follower_count, pin_count}` and computes `outlier_ratio = saves / GREATEST(follower_count, 50)`
- * directly from the 50-pin Pidgets batch at zero extra requests.
+ * Strict Zero-Cookie `PinResource/get` and `UserResource/get` Hydrators (`<= 250 NL`).
+ * Re-exports `pretriageCandidatesWithPidgets` from `./surface-pidgets-pretriage.mjs`.
+ * Preserves child repin save/repin counts authoritatively on `cleanId` (P0-4) while
+ * attaching `root_save_count`/`root_repin_count` in metadata and `root_pin` on the envelope.
  */
 
-import { Semaphore, chunkArray } from '../../utils.mjs';
 import {
   parseCleanMetric,
   safeString,
@@ -14,190 +14,16 @@ import {
   normalizeDomain,
   findPinInTree
 } from '../../core/pinterest/pins.mjs';
-import {
-  CircuitBreakerOpenError,
-  globalPidgetsCircuitBreaker,
-  extractPwsInitialProps
-} from '../../core/pinterest/index.mjs';
+import { extractPwsInitialProps } from '../../core/pinterest/index.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
-import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
-import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
 import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { extractUsernameFromProfileUrl } from './surface-normalizers-helpers.mjs';
 import { normalizeSurfaceCandidatePin } from './surface-normalizers.mjs';
+import { pretriageCandidatesWithPidgets } from './surface-pidgets-pretriage.mjs';
 
-/**
- * 50x Batch Pre-Triage via `widgets.pinterest.com/v3/pidgets/pins/info/` (STRICT ZERO-COOKIE,
- * parallelized with Semaphore(6)). Extracts `repin_count`, explicit `saves`, `pinner.{follower_count, pin_count}`,
- * `outlier_ratio`, and board context at zero extra requests.
- */
-export async function pretriageCandidatesWithPidgets(
-  pinIds,
-  router,
-  { concurrency = 6, onBatchProgress = null, signal = null } = {}
-) {
-  const uniqueIds = Array.from(new Set((pinIds || []).map((id) => String(id || '').trim()).filter(isValidPinId)));
-  const enrichmentMap = new Map();
-  enrichmentMap.rateLimited = false;
-  enrichmentMap.breakerOpen = false;
-  enrichmentMap.failedBatches = 0;
-  enrichmentMap.lastStatus = null;
-  enrichmentMap.retryAfter = null;
-  if (uniqueIds.length === 0) return enrichmentMap;
-
-  const activePidgetsBreaker = router?.pidgetsBreaker || globalPidgetsCircuitBreaker;
-  const slices = chunkArray(uniqueIds, 50);
-  const sem = new Semaphore(Math.max(1, Math.min(8, Number(concurrency) || 6)));
-  let completedBatches = 0;
-  let rateLimited = false;
-  let breakerOpened = false;
-  let failedBatches = 0;
-  let lastStatus = null;
-  let lastRetryAfter = null;
-
-  await Promise.all(
-    slices.map((slice) => sem.run(async () => {
-      if (signal?.aborted || breakerOpened) return;
-      if (
-        activePidgetsBreaker &&
-        activePidgetsBreaker.state === 'OPEN' &&
-        (activePidgetsBreaker.getRemainingCooldownMs?.() ?? 0) > 0
-      ) {
-        breakerOpened = true;
-        rateLimited = true;
-        return;
-      }
-
-      const requestedSliceSet = new Set(slice);
-      const url = `https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${slice.join(',')}`;
-      let res;
-      try {
-        res = await router.requestJson(url, { endpointKey: 'pidgets', referer: 'https://www.pinterest.com/', signal });
-      } catch (err) {
-        if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN') {
-          breakerOpened = true;
-          rateLimited = true;
-          failedBatches++;
-          lastStatus = 429;
-          return;
-        }
-        throw err;
-      }
-
-      completedBatches++;
-      if (!res?.ok || !res?.data) {
-        failedBatches++;
-        const status = Number(res?.status || 0);
-        const retryAfter = res?.retryAfter ?? res?.headers?.get?.('retry-after') ?? null;
-        if (status > 0) lastStatus = status;
-        if (retryAfter !== null && retryAfter !== undefined) lastRetryAfter = retryAfter;
-        if (status === 429 || status === 403 || status >= 500) {
-          if (!res?.breakerRecorded) activePidgetsBreaker?.recordFailure?.(status, null, retryAfter);
-          if (status === 429) rateLimited = true;
-          if (activePidgetsBreaker?.state === 'OPEN') {
-            breakerOpened = true;
-            rateLimited = true;
-          }
-        }
-        if (typeof onBatchProgress === 'function' && (completedBatches % 5 === 0 || completedBatches === slices.length)) {
-          await onBatchProgress({ completedBatches, totalBatches: slices.length, enrichedCount: enrichmentMap.size });
-        }
-        return;
-      }
-
-      const rawList = Array.isArray(res.data?.data) ? res.data.data : (res.data?.data?.pins || []);
-
-      for (const p of rawList) {
-        const pid = String(p?.id || '').trim();
-        if (!isValidPinId(pid) || !requestedSliceSet.has(pid)) continue;
-
-        const pinnerUsername = extractUsernameFromProfileUrl(p.pinner?.profile_url || '', p.pinner?.username || '');
-        const nativeCreatorUsername = extractUsernameFromProfileUrl(p.native_creator?.profile_url || '', p.native_creator?.username || '');
-        const rawSaves = p.aggregated_pin_data?.aggregated_stats?.saves ?? p.aggregated_stats?.saves ?? p.save_count ?? null;
-        const saveCount = rawSaves !== null && rawSaves !== undefined ? parseCleanMetric(rawSaves, null, { preserveCeiling: true }) : null;
-        const rawRepins = p.repin_count ?? p.repins ?? null;
-        const repinCount = rawRepins !== null && rawRepins !== undefined ? parseCleanMetric(rawRepins, null, { preserveCeiling: true }) : null;
-
-        const pinnerFollowers = p.pinner?.follower_count !== undefined && p.pinner?.follower_count !== null
-          ? parseCleanMetric(p.pinner.follower_count, null, { preserveCeiling: true, cap: 0 })
-          : null;
-        const pinnerPinCount = p.pinner?.pin_count !== undefined && p.pinner?.pin_count !== null
-          ? parseCleanMetric(p.pinner.pin_count, null, { preserveCeiling: true, cap: 0 })
-          : null;
-        const effectiveCreator = nativeCreatorUsername || pinnerUsername || null;
-        const sameCreator = !nativeCreatorUsername || nativeCreatorUsername.toLowerCase() === (pinnerUsername || '').toLowerCase();
-        const effectiveFollowers = sameCreator ? pinnerFollowers : null;
-        const outlierSavesBase = saveCount !== null ? saveCount : repinCount;
-        const outlierRatio = (pinnerFollowers !== null && outlierSavesBase !== null)
-          ? Math.round((outlierSavesBase / Math.max(50, pinnerFollowers)) * 100) / 100
-          : null;
-
-        const rawLink = safeString(p.link || p.rich_metadata?.url || '');
-        const destUrl = sanitizeDestinationUrl(rawLink) || null;
-        const dom = normalizeDomain(p.domain || '', destUrl);
-        const isLinkless = Boolean(
-          !destUrl || !dom || ['uploaded by user', 'uploaded by pinner', 'pinterest.com', 'www.pinterest.com', 'pin.it'].includes(dom.toLowerCase())
-        );
-        const standardImg = p.images?.['736x']?.url || p.images?.['564x']?.url || p.images?.['236x']?.url || '';
-        const originPinRaw = String(p.origin_pin?.id ?? p.originPin?.id ?? '').trim();
-        const originPinId = isValidPinId(originPinRaw) ? originPinRaw : null;
-        const domainOfficialUser = extractDomainOfficialUser(p);
-
-        enrichmentMap.set(pid, {
-          pin_id: pid,
-          origin_pin_id: originPinId,
-          title: decodeHtmlEntities(safeString(p.title || p.rich_metadata?.title || '')),
-          description: decodeHtmlEntities(safeString(p.description || '')),
-          alt_text: decodeHtmlEntities(safeString(p.auto_alt_text || p.alt_text || '')) || null,
-          image_url: standardImg,
-          dominant_color: p.dominant_color || '#888888',
-          destination_url: destUrl,
-          clean_domain: isLinkless ? null : dom,
-          is_linkless: isLinkless,
-          domain_official_user: domainOfficialUser,
-          pinner_username: pinnerUsername || null,
-          pinner_full_name: decodeHtmlEntities(safeString(p.pinner?.full_name || '')) || null,
-          pinner_followers: pinnerFollowers,
-          pinner_pin_count: pinnerPinCount,
-          creator_pin_count: pinnerPinCount,
-          origin_creator_username: nativeCreatorUsername || null,
-          origin_creator_full_name: decodeHtmlEntities(safeString(p.native_creator?.full_name || p.origin_pinner?.full_name || '')) || null,
-          effective_creator_username: effectiveCreator,
-          effective_creator_followers: effectiveFollowers,
-          outlier_ratio: outlierRatio,
-          is_repin: Boolean((originPinId && originPinId !== pid) || (nativeCreatorUsername && pinnerUsername && nativeCreatorUsername !== pinnerUsername)),
-          board_id: safeString(p.board?.id || '') || null,
-          board_name: decodeHtmlEntities(safeString(p.board?.name || '')) || null,
-          board_url: formatPinterestBoardUrl(p.board?.url || '') || null,
-          pin_board_name: decodeHtmlEntities(safeString(p.board?.name || '')) || null,
-          pin_board_url: formatPinterestBoardUrl(p.board?.url || '') || null,
-          board_pin_count: p.board?.pin_count !== undefined && p.board?.pin_count !== null ? parseCleanMetric(p.board.pin_count, null, { preserveCeiling: true, cap: 0 }) : null,
-          board_follower_count: p.board?.follower_count !== undefined && p.board?.follower_count !== null ? parseCleanMetric(p.board.follower_count, null, { preserveCeiling: true, cap: 0 }) : null,
-          save_count: saveCount,
-          has_explicit_saves: saveCount !== null,
-          repin_count: repinCount,
-          has_explicit_repins: repinCount !== null,
-          has_pidgets_repins: repinCount !== null,
-          is_video: Boolean(p.is_video || p.videos),
-          is_hydrated: false
-        });
-      }
-
-      if (typeof onBatchProgress === 'function' && (completedBatches % 5 === 0 || completedBatches === slices.length)) {
-        await onBatchProgress({ completedBatches, totalBatches: slices.length, enrichedCount: enrichmentMap.size });
-      }
-    }))
-  );
-
-  enrichmentMap.rateLimited = rateLimited;
-  enrichmentMap.breakerOpen = breakerOpened;
-  enrichmentMap.failedBatches = failedBatches;
-  enrichmentMap.lastStatus = lastStatus;
-  enrichmentMap.retryAfter = lastRetryAfter;
-  return enrichmentMap;
-}
+export { pretriageCandidatesWithPidgets };
 
 /**
  * Strict Zero-Cookie `PinResource/get` Hydrator (`hydratePinZeroCookie`).
@@ -249,6 +75,8 @@ export async function hydratePinZeroCookie(
   const normalized = normalizeSurfaceCandidatePin({ ...rawPin, id: cleanId }, { surface: null, is_hydration_overlay: true, is_hydrated: true });
   if (!normalized) return { ok: false, status: 422, pin_id: cleanId, pin: null, error: 'invalid_pin_payload' };
 
+  let resolvedRootPin = null;
+
   if (_depth === 0 && resolveRootPin === true) {
     const explicitOrigin = (normalized.origin_pin_id && normalized.origin_pin_id !== cleanId) ? normalized.origin_pin_id : null;
     const needsRootUnwrap = Boolean(normalized.is_repin || explicitOrigin);
@@ -264,6 +92,7 @@ export async function hydratePinZeroCookie(
       }
 
       const rootPin = rootRes?.ok ? rootRes.pin : null;
+      if (rootPin) resolvedRootPin = rootPin;
       if (rootPin && rootPin.created_at_pinterest) {
         const childMs = normalized.created_at_pinterest ? Date.parse(normalized.created_at_pinterest) : NaN;
         const rootMs = Date.parse(rootPin.created_at_pinterest);
@@ -276,14 +105,22 @@ export async function hydratePinZeroCookie(
           normalized.root_age_verified = true;
           normalized.is_repin = true;
 
-          if (rootPin.repin_count !== null && rootPin.repin_count !== undefined) {
-            normalized.repin_count = normalized.repin_count != null ? Math.max(Number(normalized.repin_count), Number(rootPin.repin_count)) : Number(rootPin.repin_count);
-            normalized.has_explicit_repins = true;
-          }
+          // P0-4: Keep child `save_count`/`repin_count` strictly authoritative to `cleanId`.
+          // Record root metrics separately in `normalized.metadata` (`root_save_count`/`root_repin_count`).
+          const rootMetaPatch = {};
           if (rootPin.save_count !== null && rootPin.save_count !== undefined) {
-            normalized.save_count = normalized.save_count != null ? Math.max(Number(normalized.save_count), Number(rootPin.save_count)) : Number(rootPin.save_count);
-            normalized.has_explicit_saves = true;
+            rootMetaPatch.root_save_count = Number(rootPin.save_count);
           }
+          if (rootPin.repin_count !== null && rootPin.repin_count !== undefined) {
+            rootMetaPatch.root_repin_count = Number(rootPin.repin_count);
+          }
+          if (Object.keys(rootMetaPatch).length > 0) {
+            normalized.metadata = {
+              ...(normalized.metadata && typeof normalized.metadata === 'object' ? normalized.metadata : {}),
+              ...rootMetaPatch
+            };
+          }
+
           if (Array.isArray(rootPin.visual_annotations) && rootPin.visual_annotations.length > 0) {
             const mergedAnns = new Map();
             for (const a of [...(normalized.visual_annotations || []), ...rootPin.visual_annotations]) {
@@ -340,7 +177,7 @@ export async function hydratePinZeroCookie(
 
   normalized.is_hydrated = true;
   normalized.pin_resource_checked = pinResourceChecked;
-  return { ok: true, status: 200, pin_id: cleanId, pin: normalized };
+  return { ok: true, status: 200, pin_id: cleanId, pin: normalized, root_pin: resolvedRootPin };
 }
 
 /**

@@ -7,6 +7,7 @@
 
 import { Semaphore } from '../../utils.mjs';
 import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
+import { evaluateLivePinMetricAcceptance } from '../../lib/math-hydration.mjs';
 import { fetchPinHybrid } from '../../core/pinterest/index.mjs';
 import { isSyntheticPinTitle } from './folders-crossover-helpers.mjs';
 import {
@@ -33,7 +34,8 @@ export async function enrichSerpPinsDeepDna({
   masterCacheMap,
   recomputeVelocityAfterEnrich,
   emptyAnnotationRetryEnabled = true,
-  emptyAnnotationRetryDays = 7
+  emptyAnnotationRetryDays = 7,
+  fetchPinHybridFn = fetchPinHybrid
 }) {
   const nowEnrichMs = Date.now();
   const isCachedDeleted = (cached) => isPinTombstoned(cached);
@@ -116,7 +118,7 @@ export async function enrichSerpPinsDeepDna({
   const enrichSem = new Semaphore(5);
   await Promise.allSettled(pinsToEnrich.map((p) => enrichSem.run(async () => {
     try {
-      const detail = await fetchPinHybrid(p.pin_id);
+      const detail = await fetchPinHybridFn(p.pin_id);
       const statusNum = Number(detail?.status);
       const isConfirmed404 = Boolean(
         detail?.ok === false &&
@@ -152,8 +154,7 @@ export async function enrichSerpPinsDeepDna({
 
       const nowIso = new Date().toISOString();
       p.crawled_at = nowIso;
-      p.was_live_scraped = true;
-      const cachedPrev = masterCacheMap.get(String(p.pin_id));
+      const cachedPrev = masterCacheMap?.get?.(String(p.pin_id));
       const pinResourceChecked = Boolean(
         detail?.pinResourceChecked === true ||
         scraped.pin_resource_checked === true ||
@@ -175,18 +176,29 @@ export async function enrichSerpPinsDeepDna({
         if (dnaPatch.empty_annotation_retried_at) p.metadata.empty_annotation_retried_at = dnaPatch.empty_annotation_retried_at;
       }
 
-      const enrichedSavesNum = (scraped.saves ?? scraped.save_count) != null ? Number(scraped.saves ?? scraped.save_count) : null;
-      const enrichedSaves = (enrichedSavesNum !== null && Number.isFinite(enrichedSavesNum) && enrichedSavesNum >= 0) ? enrichedSavesNum : null;
-      const enrichedRepinsNum = (scraped.repins ?? scraped.repin_count) != null ? Number(scraped.repins ?? scraped.repin_count) : null;
-      const enrichedRepins = (enrichedRepinsNum !== null && Number.isFinite(enrichedRepinsNum) && enrichedRepinsNum >= 0) ? enrichedRepinsNum : null;
+      const baseEntry = baselineMap?.get?.(String(p.pin_id));
+      const baseSaves = (baseEntry && typeof baseEntry === 'object') ? baseEntry.saves : baseEntry;
+      const baseRepins = (baseEntry && typeof baseEntry === 'object') ? baseEntry.repins : null;
+      const pickPrevMax = (vals) => vals
+        .map((v) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null))
+        .filter((v) => v !== null && v >= 0)
+        .reduce((acc, v) => (acc === null ? v : Math.max(acc, v)), null);
+      const acceptance = evaluateLivePinMetricAcceptance(scraped, {
+        prevSaves: pickPrevMax([p.save_count, cachedPrev?.save_count, baseSaves]),
+        prevRepins: pickPrevMax([p.repin_count, cachedPrev?.repin_count, baseRepins])
+      });
       const enrichedCommentsNum = (scraped.comments ?? scraped.comment_count) != null ? Number(scraped.comments ?? scraped.comment_count) : null;
       const enrichedShares = Math.max(0, Number(scraped.shares ?? scraped.share_count ?? 0) || 0);
 
-      if (enrichedSaves !== null && (enrichedSaves > 0 || scraped.has_explicit_saves)) {
-        p.save_count = enrichedSaves;
+      if (acceptance.acceptedSaves) {
+        p.save_count = acceptance.saveCount;
         p.has_explicit_saves = true;
       }
-      if (enrichedRepins !== null && (enrichedRepins > 0 || scraped.has_explicit_repins === true)) p.repin_count = enrichedRepins;
+      if (acceptance.acceptedRepins) {
+        p.repin_count = acceptance.repinCount;
+        p.has_explicit_repins = true;
+      }
+      p.was_live_scraped = Boolean(p.was_live_scraped || acceptance.acceptedSaves);
       if (enrichedCommentsNum !== null && Number.isFinite(enrichedCommentsNum) && enrichedCommentsNum >= 0) p.comment_count = enrichedCommentsNum;
       p.share_count = enrichedShares;
       const scrapedTitle = String(scraped.title || scraped.seo_title || '').trim();

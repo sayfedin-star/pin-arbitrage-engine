@@ -11,6 +11,7 @@
 import { chunkArray } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { evaluateLivePinMetricAcceptance } from '../../lib/math-hydration.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
 import {
   redactSecrets
@@ -86,12 +87,12 @@ async function hydrateDiscoveredBoardPins(
 
     const existingSaves = parseNonNegMetric(pin.save_count ?? pin.saves);
     const existingRepins = parseNonNegMetric(pin.repin_count ?? pin.repins);
-    const liveSaves = parseNonNegMetric(live.save_count ?? live.saves);
-    const canApplyLiveSaves = liveSaves !== null
-      && !(existingSaves !== null && existingSaves > 0 && (liveSaves === 0 || liveSaves < existingSaves * 0.8));
-    const liveRepins = parseNonNegMetric(live.repin_count ?? live.repins);
-    const canApplyLiveRepins = liveRepins !== null
-      && !(existingRepins !== null && existingRepins > 0 && liveRepins === 0);
+    const acceptance = evaluateLivePinMetricAcceptance(live, {
+      prevSaves: existingSaves,
+      prevRepins: existingRepins
+    });
+    const canApplyLiveSaves = acceptance.acceptedSaves;
+    const canApplyLiveRepins = acceptance.acceptedRepins;
 
     const existingTitleInfo = extractAuthenticPinTitle({ ...pin, pin_id: pid });
     const liveTitleInfo = extractAuthenticPinTitle({ ...live, pin_id: pid });
@@ -116,12 +117,12 @@ async function hydrateDiscoveredBoardPins(
       native_creator: pin.native_creator || live.native_creator || null,
       domain_official_user: pin.domain_official_user || live.domain_official_user || null,
       created_at_pinterest: resolvedCreatedAt,
-      ...(canApplyLiveSaves ? { save_count: liveSaves, saves: liveSaves, has_explicit_saves: true } : {}),
-      ...(canApplyLiveRepins ? { repin_count: liveRepins, repins: liveRepins, has_explicit_repins: true, _repin_source: 'pidgets' } : {}),
+      ...(canApplyLiveSaves ? { save_count: acceptance.saveCount, saves: acceptance.saveCount, has_explicit_saves: true } : {}),
+      ...(canApplyLiveRepins ? { repin_count: acceptance.repinCount, repins: acceptance.repinCount, has_explicit_repins: true, _repin_source: 'pidgets' } : {}),
       ...(live.done_count != null && pin.done_count == null ? { done_count: Number(live.done_count) } : {}),
       ...(live.comment_count != null && pin.comment_count == null ? { comment_count: Number(live.comment_count) } : {}),
       is_hydrated: Boolean(pin.is_hydrated || canApplyLiveSaves || (existingSaves !== null && pin.has_explicit_saves !== false && pin.is_hydrated !== false) || live.is_hydrated),
-      was_live_scraped: true
+      was_live_scraped: acceptance.acceptedSaves
     };
   });
 }

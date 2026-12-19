@@ -16,6 +16,7 @@ import {
 } from '../../src/domain/pin-intelligence-titles.mjs';
 import { resolveNonSelfRootPinId } from '../../src/domain/pin-intelligence-slim.mjs';
 import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
+import { evaluateLivePinMetricAcceptance } from '../../src/lib/math-hydration.mjs';
 import { resolveCanonicalDeletedStatus } from '../../src/modules/pins/tombstone.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { extractAuthenticPinTitle } from '../../src/domain/pin-title-engine.mjs';
@@ -167,11 +168,18 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
   if (isConfirmedDeleted || isRateLimited) {
     return { fresh: null, actuallyUsedPidgets: false, pinResourceChecked: false, isConfirmedDeleted, deletedStatus, isRateLimited };
   }
-  const rawSaves = fresh ? Math.max(0, Number(fresh.saves || fresh.save_count || 0)) : 0;
+  const prevRepins = ctx.prevRepins ?? p?.ump_repins ?? p?.repins ?? p?.repin_count ?? null;
+  const initialEval = fresh ? evaluateLivePinMetricAcceptance(fresh, { prevSaves, prevRepins }) : null;
   const skipHtmlFallback = Boolean(actuallyUsedPidgets && pidgetsHasExplicitRepins && pidgetsSaves === null);
+  const needsHtmlFallback = !fresh || (!skipHtmlFallback && Boolean(
+    initialEval && (initialEval.savesCollapsed || (!initialEval.acceptedSaves && (prevSaves ?? 0) > 0))
+  ));
 
-  if (!fresh || (!skipHtmlFallback && ((rawSaves === 0 && (prevSaves ?? 0) > 0) || (prevSaves != null && prevSaves > 0 && rawSaves < prevSaves * 0.8)))) {
+  if (needsHtmlFallback) {
     actuallyUsedPidgets = false;
+    if (fresh && (initialEval?.savesCollapsed || !initialEval?.acceptedSaves)) {
+      fresh = { ...fresh, saves: null, save_count: null, has_explicit_saves: false };
+    }
     const fetchRes = await (typeof fetchPinFromPinterestFn === 'function' ? fetchPinFromPinterestFn(p.pin_id, '') : fetchPinFromPinterest(p.pin_id, '')).catch(toThrownDeletedEnvelope);
     const htmlStatus = Number(fetchRes?.status || 0);
     const htmlTransient = Boolean(fetchRes?.is_transient_error === true || (htmlStatus >= 500 && htmlStatus <= 599));
@@ -186,36 +194,63 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
       };
     }
     if (fetchRes?.ok && fetchRes?.pin) {
+      const htmlPin = fetchRes.pin;
+      const htmlRawSaves = htmlPin.save_count ?? htmlPin.saves;
+      const htmlSavesPatch = htmlRawSaves !== undefined && htmlRawSaves !== null
+        ? { saves: htmlRawSaves, save_count: htmlRawSaves }
+        : {};
       if (fresh) {
         const hasAuthPinResRepin = pinResourceChecked && typeof fresh.is_repin === 'boolean';
         const mergedIsRepin = hasAuthPinResRepin
           ? fresh.is_repin
-          : (typeof fetchRes.pin.is_repin === 'boolean' ? fetchRes.pin.is_repin : fresh.is_repin);
+          : (typeof htmlPin.is_repin === 'boolean' ? htmlPin.is_repin : fresh.is_repin);
         const hasExplicitRepin = typeof mergedIsRepin === 'boolean';
-        const mergedRootPinId = resolveNonSelfRootPinId(fresh.root_pin_id || fetchRes.pin.root_pin_id, p.pin_id);
+        const mergedRootPinId = resolveNonSelfRootPinId(fresh.root_pin_id || htmlPin.root_pin_id, p.pin_id);
         const mergedRootAgeVerified = mergedIsRepin === true
-          ? Boolean((fresh.root_age_verified === true || fetchRes.pin.root_age_verified === true) && mergedRootPinId)
-          : Boolean(fresh.root_age_verified === true || fetchRes.pin.root_age_verified === true);
+          ? Boolean((fresh.root_age_verified === true || htmlPin.root_age_verified === true) && mergedRootPinId)
+          : Boolean(fresh.root_age_verified === true || htmlPin.root_age_verified === true);
         fresh = {
-          ...fresh, ...fetchRes.pin,
+          ...fresh, ...htmlPin, ...htmlSavesPatch,
           ...(hasExplicitRepin ? { is_repin: mergedIsRepin, has_explicit_repin_flag: true } : {}),
           ...(mergedRootPinId ? { root_pin_id: mergedRootPinId } : { root_pin_id: null }),
-          ...(typeof fresh.root_age_verified === 'boolean' || typeof fetchRes.pin.root_age_verified === 'boolean' ? { root_age_verified: mergedRootAgeVerified } : {})
+          ...(typeof fresh.root_age_verified === 'boolean' || typeof htmlPin.root_age_verified === 'boolean' ? { root_age_verified: mergedRootAgeVerified } : {})
         };
       } else {
-        const cleanRootPinId = resolveNonSelfRootPinId(fetchRes.pin.root_pin_id, p.pin_id);
-        fresh = { ...fetchRes.pin, root_pin_id: cleanRootPinId };
+        const cleanRootPinId = resolveNonSelfRootPinId(htmlPin.root_pin_id, p.pin_id);
+        fresh = { ...htmlPin, ...htmlSavesPatch, root_pin_id: cleanRootPinId };
       }
     }
   }
 
-  const freshHasRepins = Boolean(fresh && (fresh.has_explicit_repins === true || Number(fresh.repins || fresh.repin_count || 0) > 0));
-  if (fresh && pidgetsHasExplicitRepins && !freshHasRepins) {
-    fresh = { ...fresh, repins: pidgetsPin.repins, repin_count: pidgetsPin.repins, has_explicit_repins: true };
+  if (fresh) {
+    const finalEval = evaluateLivePinMetricAcceptance(fresh, { prevSaves, prevRepins });
+    if (finalEval.savesCollapsed || (!finalEval.acceptedSaves && (fresh.saves != null || fresh.save_count != null))) {
+      fresh = { ...fresh, saves: null, save_count: null, has_explicit_saves: false };
+    }
+    if (finalEval.repinsCollapsed) {
+      fresh = { ...fresh, repins: null, repin_count: null, has_explicit_repins: false };
+    }
   }
-  if (!fresh && pidgetsPin && !pidgetsPin.is_missing && !pidgetsPin.is_transient_error && (pidgetsSaves !== null || pidgetsHasExplicitRepins)) {
+
+  const validPidgetsPin = Boolean(pidgetsPin && !pidgetsPin.is_missing && !pidgetsPin.is_transient_error);
+  const pidgetsEval = validPidgetsPin ? evaluateLivePinMetricAcceptance(pidgetsPin, { prevSaves, prevRepins }) : null;
+  const freshHasRepins = Boolean(fresh && (fresh.has_explicit_repins === true || Number(fresh.repins || fresh.repin_count || 0) > 0));
+  if (fresh && validPidgetsPin && pidgetsHasExplicitRepins && pidgetsEval?.acceptedRepins && !freshHasRepins) {
+    fresh = { ...fresh, repins: pidgetsEval.repinCount, repin_count: pidgetsEval.repinCount, has_explicit_repins: true };
+  }
+  if (!fresh && !ctx.requireDeepFields && validPidgetsPin && pidgetsHasExplicitRepins && pidgetsEval?.acceptedRepins) {
     actuallyUsedPidgets = true;
-    fresh = { ...pidgetsPin, visual_annotations: cleanExistingAnnotations };
+    const keepPidgetsSaves = pidgetsSaves !== null && pidgetsEval.acceptedSaves;
+    fresh = {
+      ...pidgetsPin,
+      ...(keepPidgetsSaves
+        ? { saves: pidgetsEval.saveCount, save_count: pidgetsEval.saveCount, has_explicit_saves: true }
+        : { saves: null, save_count: null, has_explicit_saves: false }),
+      repins: pidgetsEval.repinCount,
+      repin_count: pidgetsEval.repinCount,
+      has_explicit_repins: true,
+      visual_annotations: cleanExistingAnnotations
+    };
   }
   return { fresh, actuallyUsedPidgets, pinResourceChecked, isConfirmedDeleted: false, deletedStatus: null, isRateLimited: false };
 }

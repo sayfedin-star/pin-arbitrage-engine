@@ -7,7 +7,12 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+import {
+  buildSaveHydrationJumpPredSql,
+  buildRepinHydrationJumpPredSql
+} from '../../lib/hydration-sql.mjs';
 
 function normalizeMetricBatchRows(rows) {
   return (Array.isArray(rows) ? rows : []).map((r) => {
@@ -26,6 +31,37 @@ function normalizeMetricBatchRows(rows) {
 
 export function buildPinIngestVelocityCtesSql(tx, rows) {
   const safeRows = normalizeMetricBatchRows(rows);
+  const createdAtExpr = "COALESCE(NULLIF(TRIM(rb.created_at_pinterest), '')::timestamptz, ump_prev.created_at_pinterest)";
+  const unhydratedBaselineExpr = `((prev_raw.recorded_date IS NOT NULL AND prev_raw.save_count IS NULL AND COALESCE(prev_raw.is_hydrated, FALSE) = FALSE)
+            OR (prev_raw.recorded_date IS NOT NULL AND prev_raw.save_count = 0 AND COALESCE(prev_raw.is_hydrated, FALSE) = FALSE)
+            OR (prev_raw.save_count IS NULL AND prev_s.recorded_date IS NOT NULL AND prev_s.save_count = 0 AND COALESCE(prev_s.is_hydrated, FALSE) = FALSE)
+            OR (prev_raw.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND (ump_prev.save_count IS NULL OR COALESCE(ump_prev.is_hydrated, FALSE) = FALSE)))`;
+  const repinUnhydratedBaselineExpr = `((prev_r.recorded_date IS NOT NULL AND COALESCE(prev_r.is_hydrated, FALSE) = FALSE)
+            OR (prev_r.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND (ump_prev.repin_count IS NULL OR COALESCE(ump_prev.is_hydrated, FALSE) = FALSE)))`;
+  const saveJumpPredSql = makeRawSqlFragment(tx, buildSaveHydrationJumpPredSql({
+    curSaves: 'rb.save_count',
+    prevSaves: 'prev.save_count',
+    curRepins: 'rb.safe_repin_count',
+    prevRepins: 'prev.repin_count',
+    prevIsHydrated: 'prev.is_hydrated',
+    curDate: 'rb.recorded_date',
+    prevDate: 'prev.recorded_date',
+    createdAt: createdAtExpr,
+    allowNullPrev: false
+  }));
+  const repinJumpPredSql = makeRawSqlFragment(tx, buildRepinHydrationJumpPredSql({
+    curRepins: 'rb.safe_repin_count',
+    prevRepins: 'prev_r.repin_count',
+    curSaves: 'rb.save_count',
+    prevSaves: 'prev_r.save_count',
+    prevIsHydrated: 'prev_r.is_hydrated',
+    curDate: 'rb.recorded_date',
+    prevDate: 'prev_r.recorded_date',
+    createdAt: createdAtExpr,
+    allowNullPrev: false
+  }));
+  const isUnhydratedBaselineFrag = makeRawSqlFragment(tx, unhydratedBaselineExpr);
+  const isRepinUnhydratedBaselineFrag = makeRawSqlFragment(tx, repinUnhydratedBaselineExpr);
   return tx`
       raw_batch AS (
         SELECT * FROM jsonb_to_recordset(${jsonbParam(tx, safeRows)}) AS u(
@@ -86,60 +122,20 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
             THEN ump_prev.metadata->>'deleted_status'
             ELSE NULL
           END AS prev_deleted_status,
-          COALESCE(prev.save_count, prev_s.save_count) AS prev_save_count,
-          COALESCE(prev.repin_count, prev_s.repin_count) AS prev_save_row_repin_count,
+          prev.save_count AS prev_save_count,
+          prev.repin_count AS prev_save_row_repin_count,
           prev.is_hydrated AS prev_is_hydrated,
-          COALESCE(CASE WHEN prev.save_count IS NOT NULL THEN prev.recorded_date ELSE NULL END, prev_s.recorded_date, prev.recorded_date) AS prev_recorded_date,
+          ump_prev.is_hydrated AS prev_ump_is_hydrated,
+          (rb.save_count = 0 AND COALESCE(prev_raw.save_count, prev_s.save_count, ump_prev.save_count, 0) >= 5) AS is_zero_save_drop_anomaly,
+          prev.recorded_date AS prev_recorded_date,
           prev_r.repin_count AS prev_repin_count,
           prev_r.save_count AS prev_repin_row_save_count,
           prev_r.is_hydrated AS prev_repin_is_hydrated,
           prev_r.recorded_date AS prev_repin_recorded_date,
-          ((prev.recorded_date IS NOT NULL AND prev.save_count IS NULL AND COALESCE(prev.is_hydrated, FALSE) = FALSE)
-            OR (prev.recorded_date IS NOT NULL AND prev.save_count = 0 AND COALESCE(prev.is_hydrated, FALSE) = FALSE)
-            OR (prev.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND (ump_prev.save_count IS NULL OR COALESCE(ump_prev.is_hydrated, FALSE) = FALSE))) AS is_unhydrated_baseline,
-          ((prev_r.recorded_date IS NOT NULL AND prev_r.repin_count = 0 AND COALESCE(prev_r.is_hydrated, FALSE) = FALSE)
-            OR (prev_r.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND ump_prev.repin_count IS NULL AND COALESCE(ump_prev.is_hydrated, FALSE) = FALSE)) AS is_repin_unhydrated_baseline,
-          CASE
-            WHEN ((prev.recorded_date IS NOT NULL AND prev.save_count IS NULL AND COALESCE(prev.is_hydrated, FALSE) = FALSE)
-              OR (prev.recorded_date IS NOT NULL AND prev.save_count = 0 AND COALESCE(prev.is_hydrated, FALSE) = FALSE)
-              OR (prev.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND (ump_prev.save_count IS NULL OR COALESCE(ump_prev.is_hydrated, FALSE) = FALSE)))
-              AND rb.save_count IS NOT NULL AND rb.save_count >= 0 THEN true
-            WHEN COALESCE(prev.save_count, prev_s.save_count) = 0 AND rb.save_count IS NOT NULL AND rb.save_count >= 100 THEN true
-            WHEN (prev.save_count = 0 AND COALESCE(prev.is_hydrated, FALSE) = TRUE)
-              OR (prev.save_count IS NULL AND prev_s.save_count = 0 AND COALESCE(prev_s.is_hydrated, FALSE) = TRUE)
-              AND rb.save_count IS NOT NULL AND rb.save_count > 0 THEN
-              NOT ((rb.recorded_date - COALESCE(CASE WHEN prev.save_count IS NOT NULL THEN prev.recorded_date ELSE NULL END, prev_s.recorded_date)) >= 1
-                AND COALESCE(rb.safe_repin_count, 0) < 25
-                AND (rb.save_count < 25 OR (COALESCE(NULLIF(TRIM(rb.created_at_pinterest), '')::timestamptz, ump_prev.created_at_pinterest) IS NOT NULL
-                  AND EXTRACT(EPOCH FROM (NOW() - COALESCE(NULLIF(TRIM(rb.created_at_pinterest), '')::timestamptz, ump_prev.created_at_pinterest))) >= 0
-                  AND EXTRACT(EPOCH FROM (NOW() - COALESCE(NULLIF(TRIM(rb.created_at_pinterest), '')::timestamptz, ump_prev.created_at_pinterest))) / 86400.0 <= 14
-                  AND rb.save_count < 50)))
-            WHEN COALESCE(prev.save_count, prev_s.save_count) IS NOT NULL AND rb.save_count IS NOT NULL AND rb.save_count > COALESCE(prev.save_count, prev_s.save_count) AND (
-              COALESCE(prev.save_count, prev_s.save_count) < 0
-              OR (COALESCE(CASE WHEN prev.save_count IS NOT NULL THEN prev.repin_count ELSE prev_s.repin_count END, 0) > 0
-                  AND COALESCE(prev.save_count, prev_s.save_count) = COALESCE(CASE WHEN prev.save_count IS NOT NULL THEN prev.repin_count ELSE prev_s.repin_count END, 0)
-                  AND rb.save_count > COALESCE(NULLIF(rb.safe_repin_count, 0), CASE WHEN prev.save_count IS NOT NULL THEN prev.repin_count ELSE prev_s.repin_count END) * 1.35)
-              OR (COALESCE(CASE WHEN prev.save_count IS NOT NULL THEN prev.repin_count ELSE prev_s.repin_count END, 0) = 0
-                  AND COALESCE(rb.safe_repin_count, 0) >= 25
-                  AND rb.save_count >= COALESCE(prev.save_count, prev_s.save_count) * 2.5)
-              OR (COALESCE(prev.save_count, prev_s.save_count) > 0 AND rb.save_count >= COALESCE(prev.save_count, prev_s.save_count) * 4
-                  AND (rb.save_count - COALESCE(prev.save_count, prev_s.save_count)) >= 2500)
-              OR (COALESCE(prev.save_count, prev_s.save_count) < 500 AND (rb.save_count - COALESCE(prev.save_count, prev_s.save_count)) > 2000
-                  AND (COALESCE(prev.save_count, prev_s.save_count) <= 0 OR (rb.save_count::numeric / GREATEST(1, COALESCE(prev.save_count, prev_s.save_count))) > 20))
-            ) THEN true ELSE false
-          END AS is_save_jump,
-          CASE
-            WHEN ((prev_r.recorded_date IS NOT NULL AND prev_r.repin_count = 0 AND COALESCE(prev_r.is_hydrated, FALSE) = FALSE)
-              OR (prev_r.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND ump_prev.repin_count IS NULL AND COALESCE(ump_prev.is_hydrated, FALSE) = FALSE))
-              AND rb.safe_repin_count IS NOT NULL AND rb.safe_repin_count >= 0 THEN true
-            WHEN prev_r.repin_count IS NOT NULL AND rb.safe_repin_count IS NOT NULL AND rb.safe_repin_count > prev_r.repin_count AND (
-              (prev_r.repin_count <= 0 AND rb.safe_repin_count >= 25)
-              OR (prev_r.repin_count > 0 AND prev_r.repin_count < 100 AND rb.safe_repin_count >= 500
-                  AND (rb.save_count IS NULL OR prev_r.save_count IS NULL OR GREATEST(0, rb.save_count - prev_r.save_count) < (rb.safe_repin_count - prev_r.repin_count) * 0.25))
-              OR (prev_r.repin_count > 0 AND rb.safe_repin_count >= prev_r.repin_count * 4 AND (rb.safe_repin_count - prev_r.repin_count) >= 200
-                  AND (rb.save_count IS NULL OR prev_r.save_count IS NULL OR GREATEST(0, rb.save_count - prev_r.save_count) < (rb.safe_repin_count - prev_r.repin_count) * 0.15))
-            ) THEN true ELSE false
-          END AS is_repin_jump
+          ${isUnhydratedBaselineFrag} AS is_unhydrated_baseline,
+          ${isRepinUnhydratedBaselineFrag} AS is_repin_unhydrated_baseline,
+          ((${isUnhydratedBaselineFrag} AND rb.save_count IS NOT NULL AND rb.save_count >= 0) OR ${saveJumpPredSql}) AS is_save_jump,
+          ((${isRepinUnhydratedBaselineFrag} AND rb.safe_repin_count IS NOT NULL AND rb.safe_repin_count >= 0) OR ${repinJumpPredSql}) AS is_repin_jump
         FROM (
           SELECT rb_sub.*,
             CASE WHEN rb_sub.repin_count IS NULL THEN NULL::bigint WHEN rb_sub.repin_count > 0 THEN rb_sub.repin_count
@@ -152,13 +148,20 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           SELECT pm.save_count, pm.repin_count, pm.is_hydrated, pm.recorded_date FROM pins_daily_metrics pm
           WHERE pm.pin_id = rb.pin_id AND pm.recorded_date < rb.recorded_date
           ORDER BY pm.recorded_date DESC LIMIT 1
-        ) prev ON TRUE
+        ) prev_raw ON TRUE
         LEFT JOIN LATERAL (
           SELECT pm.save_count, pm.repin_count, pm.is_hydrated, pm.recorded_date FROM pins_daily_metrics pm
-          WHERE prev.save_count IS NULL AND COALESCE(prev.is_hydrated, FALSE) = TRUE
+          WHERE prev_raw.save_count IS NULL AND COALESCE(prev_raw.is_hydrated, FALSE) = TRUE
             AND pm.pin_id = rb.pin_id AND pm.recorded_date < rb.recorded_date AND pm.save_count IS NOT NULL
           ORDER BY pm.recorded_date DESC LIMIT 1
         ) prev_s ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT
+            COALESCE(prev_raw.save_count, prev_s.save_count) AS save_count,
+            CASE WHEN prev_raw.save_count IS NOT NULL THEN prev_raw.repin_count ELSE prev_s.repin_count END AS repin_count,
+            CASE WHEN prev_raw.save_count IS NOT NULL THEN prev_raw.is_hydrated ELSE COALESCE(prev_s.is_hydrated, prev_raw.is_hydrated) END AS is_hydrated,
+            COALESCE(CASE WHEN prev_raw.save_count IS NOT NULL THEN prev_raw.recorded_date ELSE NULL END, prev_s.recorded_date, prev_raw.recorded_date) AS recorded_date
+        ) prev ON TRUE
         LEFT JOIN LATERAL (
           SELECT pm.repin_count, pm.save_count, pm.is_hydrated, pm.recorded_date FROM pins_daily_metrics pm
           WHERE pm.pin_id = rb.pin_id AND pm.recorded_date < rb.recorded_date AND pm.repin_count IS NOT NULL
@@ -190,12 +193,16 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
               )
             ELSE NULL::timestamptz
           END AS effective_deleted_at,
-          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.save_count END AS effective_save_count,
+          CASE WHEN eb.is_confirmed_deleted = TRUE OR eb.is_zero_save_drop_anomaly = TRUE THEN NULL::bigint ELSE eb.save_count END AS effective_save_count,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.safe_repin_count END AS effective_repin_count,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::int ELSE eb.comment_count END AS effective_comment_count,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::int ELSE eb.share_count END AS effective_share_count,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::int ELSE eb.reaction_count END AS effective_reaction_count,
-          CASE WHEN eb.is_confirmed_deleted = TRUE THEN FALSE ELSE (eb.is_hydrated OR eb.save_count IS NOT NULL) END AS effective_is_hydrated,
+          CASE
+            WHEN eb.is_confirmed_deleted = TRUE THEN FALSE
+            WHEN eb.is_zero_save_drop_anomaly = TRUE THEN COALESCE(eb.prev_ump_is_hydrated, eb.is_hydrated, FALSE)
+            ELSE (eb.is_hydrated OR eb.save_count IS NOT NULL)
+          END AS effective_is_hydrated,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_5d END AS effective_gains_5d,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_7d END AS effective_gains_7d,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_10d END AS effective_gains_10d,
@@ -226,7 +233,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           END AS effective_metadata,
           COALESCE(eb.raw_has_explicit_repin_flag, FALSE) AS has_explicit_repin_flag,
           CASE
-            WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
+            WHEN eb.is_confirmed_deleted = TRUE OR eb.is_zero_save_drop_anomaly = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
             WHEN eb.save_count IS NULL THEN NULL
             WHEN eb.save_count >= 10000001 OR eb.prev_save_count >= 10000001 THEN 0::double precision
             WHEN eb.is_unhydrated_baseline OR eb.is_save_jump THEN 0::double precision
@@ -238,7 +245,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
             ELSE NULL::double precision
           END AS effective_save_velocity,
           CASE
-            WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
+            WHEN eb.is_confirmed_deleted = TRUE OR eb.is_zero_save_drop_anomaly = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
             WHEN eb.safe_repin_count IS NULL THEN NULL
             WHEN eb.safe_repin_count >= 10000001 OR eb.prev_repin_count >= 10000001 THEN 0::double precision
             WHEN eb.is_repin_unhydrated_baseline OR eb.is_repin_jump THEN 0::double precision
@@ -250,7 +257,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
             ELSE NULL::double precision
           END AS effective_repin_velocity,
           CASE
-            WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
+            WHEN eb.is_confirmed_deleted = TRUE OR eb.is_zero_save_drop_anomaly = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
             WHEN eb.save_count IS NULL OR eb.is_unhydrated_baseline THEN NULL::bigint
             WHEN eb.save_count >= 10000001 OR eb.prev_save_count >= 10000001 THEN 0::bigint
             WHEN eb.is_save_jump THEN 0::bigint
@@ -292,6 +299,7 @@ export function buildUpsertDailyMetricsCteSql(tx) {
         FROM computed_batch cb
         WHERE cb.save_count IS NOT NULL
           AND COALESCE(cb.is_confirmed_deleted, FALSE) = FALSE
+          AND COALESCE(cb.is_zero_save_drop_anomaly, FALSE) = FALSE
           AND ${liveMasterPinPredicateSql(tx, 'cb', { hasVelocityColumn: false })}
           AND (
             (cb.was_live_scraped = TRUE AND COALESCE(cb.is_cached_carryover, FALSE) = FALSE)
