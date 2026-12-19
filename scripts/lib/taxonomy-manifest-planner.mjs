@@ -1,21 +1,28 @@
 /**
  * scripts/lib/taxonomy-manifest-planner.mjs
  *
- * Provider-neutral Stage-0 taxonomy harvest manifest codec, dynamic 1..20 shard planner,
- * modulo shard slicer, and pure Node-core database endpoint / TCP readiness helpers.
+ * Provider-neutral Stage-0 taxonomy harvest manifest codec, deterministic `trends_cache`
+ * snapshot manifest store (eliminating racy `dbFallback` live re-queries), dynamic 1..20
+ * shard planner, and modulo shard slicer.
  * Imports ONLY built-in Node core modules + `./fleet-matrix.mjs` (0 third-party deps).
  */
 
+import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { COMPACT_MATRIX_BYTE_THRESHOLD, resolveDynamicFleetWorkerCount } from './fleet-matrix.mjs';
 
 export const MAX_TAXONOMY_SHARDS = 20;
+const MANIFEST_CACHE_KIND = 'harvest_manifest';
 
-/**
- * Encodes due taxonomy terms as a deduplicated gzip+base64 compact manifest string.
- */
-function encodeHarvestManifest(dueTerms = []) {
-  if (!Array.isArray(dueTerms) || dueTerms.length === 0) return '';
+const normalizeCountry = (raw) => {
+  const cc = String(raw || '').trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(cc) ? cc : 'US';
+};
+
+const isFatalPgCode = (err) => /^(?:22|23|42)/.test(String(err?.code || ''));
+
+function normalizeManifestPairs(dueTerms = []) {
+  if (!Array.isArray(dueTerms) || dueTerms.length === 0) return [];
   const pairs = [];
   const seen = new Set();
   for (const item of dueTerms) {
@@ -26,6 +33,25 @@ function encodeHarvestManifest(dueTerms = []) {
     seen.add(slug);
     pairs.push([slug, String(rawTerm || slug).trim() || slug]);
   }
+  return pairs;
+}
+
+function pairsToManifestItems(pairs = []) {
+  if (!Array.isArray(pairs)) return [];
+  const items = [];
+  for (const entry of pairs) {
+    const slug = String(Array.isArray(entry) ? entry[0] : (entry?.slug ?? '')).trim();
+    if (!slug) continue;
+    items.push({ slug, term: String(Array.isArray(entry) ? entry[1] : (entry?.term ?? slug)).trim() || slug });
+  }
+  return items;
+}
+
+/**
+ * Encodes due taxonomy terms as a deduplicated gzip+base64 compact manifest string.
+ */
+function encodeHarvestManifest(dueTerms = []) {
+  const pairs = normalizeManifestPairs(dueTerms);
   if (pairs.length === 0) return '';
   return zlib.gzipSync(Buffer.from(JSON.stringify(pairs), 'utf8'), { level: 9 }).toString('base64');
 }
@@ -48,14 +74,80 @@ export function decodeHarvestManifest(b64 = '') {
   const clean = String(b64 || '').trim();
   if (!clean) return [];
   const parsed = JSON.parse(zlib.gunzipSync(Buffer.from(clean, 'base64')).toString('utf8'));
-  if (!Array.isArray(parsed)) return [];
-  const items = [];
-  for (const entry of parsed) {
-    const slug = String(Array.isArray(entry) ? entry[0] : (entry?.slug ?? '')).trim();
-    if (!slug) continue;
-    items.push({ slug, term: String(Array.isArray(entry) ? entry[1] : (entry?.term ?? slug)).trim() || slug });
+  return pairsToManifestItems(parsed);
+}
+
+/**
+ * Builds a unique deterministic `trends_cache.filter_key` for an oversized Stage-0 manifest snapshot.
+ */
+export function buildHarvestManifestSnapshotKey({
+  mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null, country = 'US'
+} = {}) {
+  const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase().replace(/[^a-z0-9_]/g, '') || 'scheduled_due';
+  const scopeTag = clusterId ? `c${clusterId}`
+    : (folderId ? `f${folderId}`
+      : (keywordId ? `k${keywordId}` : (workspaceId ? `w${workspaceId}` : 'all')));
+  const cc = normalizeCountry(country);
+  const nonce = crypto.randomBytes(6).toString('hex');
+  return `manifest:${cleanMode}:${scopeTag}:${cc}:${Date.now()}:${nonce}`.slice(0, 255);
+}
+
+/**
+ * Persists a deterministic Stage-0 manifest snapshot in `public.trends_cache` (`cache_kind = 'harvest_manifest'`)
+ * so all Stage-1 shards & Stage-2 finalize read the exact same ordered item list (zero live re-query races).
+ */
+export async function saveHarvestManifestSnapshot(sql, {
+  key = '', items = [], country = 'US', mode = 'scheduled_due', clusterId = null, ttlSeconds = 21600
+} = {}) {
+  const cleanKey = String(key || '').trim().slice(0, 255);
+  const pairs = normalizeManifestPairs(items);
+  if (typeof sql !== 'function' || !cleanKey || pairs.length === 0) return { saved: false, key: cleanKey, count: 0 };
+  const cc = normalizeCountry(country);
+  const safeTtl = Math.max(300, Math.min(86400, Math.trunc(Number(ttlSeconds) || 21600)));
+  const payload = {
+    version: 1,
+    mode: String(mode || 'scheduled_due').trim().toLowerCase(),
+    country: cc,
+    ...(clusterId ? { cluster_id: Number(clusterId) } : {}),
+    created_at: new Date().toISOString(),
+    count: pairs.length,
+    items: pairs
+  };
+  const jsonVal = typeof sql.json === 'function' ? sql.json(payload) : payload;
+  try {
+    await sql`
+      INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+      VALUES (${MANIFEST_CACHE_KIND}, ${cc}, ${cleanKey}, ${jsonVal}, NOW() + make_interval(secs => ${safeTtl}::double precision), NOW())
+      ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+        payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
+    `;
+    return { saved: true, key: cleanKey, count: pairs.length };
+  } catch (err) {
+    if (isFatalPgCode(err)) throw err;
+    throw err;
   }
-  return items;
+}
+
+/**
+ * Loads a Stage-0 manifest snapshot from `public.trends_cache` (`cache_kind = 'harvest_manifest'`).
+ */
+export async function loadHarvestManifestSnapshot(sql, { key = '', country = 'US' } = {}) {
+  const cleanKey = String(key || '').trim().slice(0, 255);
+  if (typeof sql !== 'function' || !cleanKey) return [];
+  const cc = normalizeCountry(country);
+  try {
+    const rows = await sql`
+      SELECT payload FROM trends_cache
+      WHERE cache_kind = ${MANIFEST_CACHE_KIND} AND country = ${cc} AND filter_key = ${cleanKey} AND expires_at > NOW()
+      LIMIT 1;
+    `;
+    const payload = Array.isArray(rows) ? rows[0]?.payload : null;
+    if (!payload || typeof payload !== 'object') return [];
+    return pairsToManifestItems(payload.items);
+  } catch (err) {
+    if (isFatalPgCode(err)) throw err;
+    throw err;
+  }
 }
 
 /**

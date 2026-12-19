@@ -150,7 +150,7 @@ export async function queryScopedKeywordsAndPivots(sql, { scope = 'campaign', fi
     FROM keyword_expansions ke
     LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = 'US' AND pit.slug = ${expSlugSql}
     WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed' AND ${expScopeCondSql}
-    ORDER BY ke.expansion_score DESC, ke.search_volume DESC NULLS LAST, ke.id DESC LIMIT 400;
+    ORDER BY ke.expansion_score DESC, ke.search_volume DESC NULLS LAST, ke.id DESC;
   `;
 
   if (scope === 'keyword') {

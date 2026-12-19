@@ -26,6 +26,8 @@ import {
 import { getKeywordSERPComparison } from '../../../src/modules/keywords/serp-dossier-service.mjs';
 import { updateFolder, getFolder } from '../../../src/modules/keywords/folders-crud.mjs';
 import { setInterestTaxonomyCacheEntry, setInterestTaxonomyCacheBatch } from '../../../src/modules/keywords/trends-cache.mjs';
+import { hydrateTermsFromGlobalKnowledge, persistTermKnowledgeWriteThrough } from '../../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
+import { upsertClusterKeywords, queryClusterKeywordsPage } from '../../../src/modules/newborn/cluster-keywords-repo.mjs';
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../../../src/modules/workspaces/context.mjs';
 import { harvestTaxonomyForScope } from '../../../scripts/lib/taxonomy-harvester-core.mjs';
 
@@ -197,6 +199,7 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   assert.equal(taxAll.tabs.top_interests.some((r) => r.slug === 'ws2-secret-tag'), false, 'WS1 taxonomy must never leak WS2 pins');
   assert.equal(taxAll.tabs.top_interests.some((r) => r.slug === 'tracked-search-tag'), false, 'Phantom tracked search bucket must be excluded from V6 Taxonomy Studio');
   assert.equal(new Set(taxAll.tabs.top_interests.map((r) => r.slug)).size, taxAll.tabs.top_interests.length, 'top_interests must emit strictly unique slugs');
+  assert.ok(taxAll.tabs.top_interests.some((r) => r.slug === 's2b-sheet-pan-dinner') && taxAll.tabs.top_interests.some((r) => r.slug === 's2b-crispy-veggies'), 'Campaign surface=all must retain kwPivotRows');
   const spmRow = taxAll.tabs.top_interests.find((r) => r.slug === 'sheet-pan-meals');
   assert.ok(spmRow && spmRow.search_volume === 280000 && spmRow.branch === 'Food > Dinner > Sheet Pan');
   assert.ok(taxAll.tabs.pairs_triplets.pairs.some((p) => p.slugs.includes('sheet-pan-meals') && p.slugs.includes('weeknight-dinner')));
@@ -312,7 +315,8 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   });
   assert.equal(hSummary.mapped, 1);
   assert.equal(hSummary.unmapped, 1);
-  assert.equal(hSummary.transient_errors, 2);
+  assert.equal(hSummary.transient_errors, 7);
+  assert.equal(hSummary.processed, 9);
 
   const [tcMapped] = await sql`SELECT mapped, interest_id, search_volume, (expires_at > NOW() + INTERVAL '50 years') AS is_100y FROM public.pinterest_interest_taxonomy WHERE country = 'US' AND slug = 's2b-sheet-pan-dinner';`;
   const [tcUnmapped] = await sql`SELECT mapped, (expires_at > NOW() + INTERVAL '40 days' AND expires_at < NOW() + INTERVAL '50 days') AS is_45d FROM public.pinterest_interest_taxonomy WHERE country = 'US' AND slug = 's2b-unmapped-niche-query';`;
@@ -399,7 +403,41 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   for (const [k, v] of Object.entries(wsPatch)) assert.equal(wsRead[k], v, `PG16 workspace_settings.${k} must round-trip`);
   assert.deepEqual(Object.keys(wsRead.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'related_pins', 'search']);
 
+  // 10. Real PG16 Option 5B `newborn_cluster_keywords`, Global Knowledge SSOT & `cluster_sync` Harvester (non-US 'GB')
+  const [cRow] = await sql`
+    INSERT INTO public.newborn_keyword_clusters (workspace_id, seed_keyword, country, keyword_count, enriched_count, idea_page, metadata)
+    VALUES (1, 's2b gb autumn porch', 'GB', 2, 0, ${jsonbParam(sql, { found: false })}, ${jsonbParam(sql, {})})
+    RETURNING id;`;
+  await upsertClusterKeywords(sql, {
+    clusterId: cRow.id, workspaceId: 1,
+    keywords: [
+      { keyword: 's2b gb autumn porch', sources: ['seed'], cluster_score: 100 },
+      { keyword: 's2b gb porch lights', sources: ['typeahead'], cluster_score: 80 }
+    ]
+  });
+  const csSum = await harvestTaxonomyForScope(sql, {
+    mode: 'cluster_sync', workspaceId: 1, clusterId: cRow.id, country: 'GB', concurrency: 1, jitterMinMs: 0, jitterMaxMs: 0,
+    fetchOutcomeFn: async (term) => ({
+      outcome: 'mapped', found: true, transient_error: false, http_status: 200,
+      data: { id: term.includes('lights') ? '998102' : '998101', name: term, internal_search_count: 42000, seo_breadcrumbs: ['Home', 'Porch'] }
+    }),
+    fetchImpl: async () => new Response(JSON.stringify({
+      's2b gb autumn porch': { counts: [20, 40], predicted: [{ date: '2026-10-01', value: 50 }, { date: '2026-11-15', value: 80 }] }
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  });
+  assert.deepEqual([csSum.mode, csSum.country, csSum.mapped, csSum.predicted_peaks_written], ['cluster_sync', 'GB', 2, 1]);
+  const knGb = await hydrateTermsFromGlobalKnowledge(sql, ['s2b gb autumn porch'], { country: 'GB' });
+  assert.deepEqual([knGb.get('s2b gb autumn porch')?.search_volume, knGb.get('s2b gb autumn porch')?.predicted_90d_growth, knGb.get('s2b gb autumn porch')?.predicted_peak_date], [42000, 60, '2026-11-15']);
+  assert.ok(knGb.get('s2b gb autumn porch')?.last_enriched_at);
+  await persistTermKnowledgeWriteThrough(sql, [{ keyword: 's2b gb porch lights', predicted_90d_growth: 35, predicted_peak_date: '2026-11-20' }], { country: 'GB', workspaceId: 1, clusterId: cRow.id });
+  const pgPage = await queryClusterKeywordsPage(sql, { clusterId: cRow.id, workspaceId: 1, country: 'GB', page: 1, limit: 50 });
+  assert.deepEqual([pgPage.counts.total, pgPage.counts.enriched, pgPage.keywords.length], [2, 2, 2]);
+  assert.ok(pgPage.keywords.every((k) => k.volume === 42000 && k.predicted_90d_growth > 0 && k.last_enriched_at));
+
   // Cleanup test tenant & campaign fixtures
+  await sql`DELETE FROM public.newborn_keyword_clusters WHERE id = ${cRow.id};`;
+  await sql`DELETE FROM public.trends_cache WHERE cache_kind = 'predicted_peaks_90d' AND country = 'GB' AND filter_key IN ('s2b gb autumn porch', 's2b gb porch lights');`;
+  await sql`DELETE FROM public.pinterest_interest_taxonomy WHERE country = 'GB' AND slug IN ('s2b-gb-autumn-porch', 's2b-gb-porch-lights');`;
   await sql`DELETE FROM public.candidate_graph_nodes WHERE seed_pin_id = ${pinActive1};`;
   await sql`DELETE FROM public.workspaces WHERE id = ${ws2.id};`;
   await sql`DELETE FROM public.keyword_folders WHERE id = ${f1.id};`;

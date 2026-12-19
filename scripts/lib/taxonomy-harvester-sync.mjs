@@ -1,25 +1,29 @@
 /**
  * scripts/lib/taxonomy-harvester-sync.mjs
  *
- * Cache batch flush, domain table back-sync finalization, and VPS cache
- * invalidation helpers extracted from `scripts/lib/taxonomy-harvester-core.mjs`.
+ * Cache batch flush, consolidated domain & `cluster_sync` back-sync finalization,
+ * and VPS cache invalidation helpers (`<= 380 NL`, zero hardcoded `'US'`).
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
 import { interestSlugPgExprSql } from '../../src/domain/interest-slug.mjs';
 import { toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
-import { sleepAbortable } from '../../src/utils.mjs';
+import { sanitizeForJsonb, sleepAbortable } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { buildCanonicalTaxonomyChain } from '../../src/modules/keywords/taxonomy-service.mjs';
+import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
 import {
   getInterestTaxonomyCacheEntries,
   setInterestTaxonomyCacheBatch,
   invalidateTaxonomyCache,
   isPgProgrammingError
 } from '../../src/modules/keywords/trends-cache.mjs';
+import { getClusterKeywordCounts, listClusterKeywordsForWork } from '../../src/modules/newborn/cluster-keywords-repo.mjs';
+import { normalizeClusterTerm, syncSeedIdeaPageFromCanonicalRow } from '../../src/modules/newborn/cluster-builder-scoring.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import {
+  normalizeHarvestCountry,
   resolveHarvestScopes,
   queryFolderTaxonomyTotals,
   stampFolderTaxonomySyncMetadata
@@ -27,13 +31,14 @@ import {
 
 const DEFAULT_BATCH_FLUSH_SIZE = 100;
 const DEFAULT_APP_PUBLIC_URL = 'https://app.hymum.com';
-const TAXONOMY_HARVESTER_INVALIDATE_SCOPES = Object.freeze(['taxonomy', 'trends', 'folders', 'keywords', 'pins']);
+const TAXONOMY_HARVESTER_INVALIDATE_SCOPES = Object.freeze(['taxonomy', 'trends', 'folders', 'keywords', 'pins', 'newborn']);
 
-export async function flushCacheEntries(writeSql, cacheEntries, batchSize) {
+export async function flushCacheEntries(writeSql, cacheEntries, batchSize, { country = 'US' } = {}) {
+  const effCountry = normalizeHarvestCountry(country);
   const safeChunk = Math.max(1, Math.min(500, Math.trunc(Number(batchSize) || DEFAULT_BATCH_FLUSH_SIZE)));
   let written = 0;
   for (let i = 0; i < cacheEntries.length; i += safeChunk) {
-    written += Number(await setInterestTaxonomyCacheBatch(writeSql, cacheEntries.slice(i, i + safeChunk), { country: 'US' }) || 0);
+    written += Number(await setInterestTaxonomyCacheBatch(writeSql, cacheEntries.slice(i, i + safeChunk), { country: effCountry }) || 0);
   }
   return written;
 }
@@ -139,24 +144,84 @@ export async function flushDomainSyncItems(writeSql, mappedItems, { batchSize, w
   return { keywordsSynced, expansionsSynced };
 }
 
-/** Stage-2 finalizer: 1 consolidated set-based domain back-sync + true aggregated folder totals. */
+async function finalizeClusterSyncScope(sql, { clusterScope, resolvedEntries = [], effCountry, rateLimited = false } = {}) {
+  const cid = clusterScope.clusterId;
+  const wid = clusterScope.workspaceId;
+  let clusterKeywordsSynced = 0;
+  if (resolvedEntries.length > 0) {
+    const wt = await persistTermKnowledgeWriteThrough(sql, resolvedEntries, { country: effCountry, workspaceId: wid, clusterId: cid });
+    clusterKeywordsSynced = Number(wt.clusterKeywordsUpdated || 0);
+  }
+  const nowIso = new Date().toISOString();
+  await sql`
+    UPDATE newborn_cluster_keywords nck
+    SET interest_id = COALESCE(CASE WHEN pit.mapped THEN pit.interest_id END, nck.interest_id),
+        idea_url = COALESCE(CASE WHEN pit.mapped THEN pit.canonical_url END, nck.idea_url),
+        volume_error = FALSE, volume_error_reason = NULL,
+        metadata = COALESCE(nck.metadata, '{}'::jsonb) || jsonb_build_object(
+          'volume_enriched', TRUE,
+          'has_taxonomy', (pit.mapped = TRUE AND pit.interest_id IS NOT NULL),
+          'last_enriched_at', ${nowIso}::text
+        ),
+        updated_at = NOW()
+    FROM pinterest_interest_taxonomy pit
+    WHERE nck.cluster_id = ${cid}::bigint AND nck.workspace_id = ${wid}::int
+      AND pit.country = ${effCountry} AND pit.slug = nck.slug;
+  `;
+
+  const [clusterRows, counts, seedRows] = await Promise.all([
+    sql`SELECT id, workspace_id, seed_keyword, idea_page, metadata FROM newborn_keyword_clusters WHERE id = ${cid}::bigint AND workspace_id = ${wid}::int LIMIT 1;`,
+    getClusterKeywordCounts(sql, { clusterId: cid, workspaceId: wid, country: effCountry }),
+    clusterScope.seedKeyword
+      ? listClusterKeywordsForWork(sql, { clusterId: cid, workspaceId: wid, country: effCountry, keywordsFilter: [clusterScope.seedKeyword] })
+      : Promise.resolve([])
+  ]);
+  const header = Array.isArray(clusterRows) ? clusterRows[0] : null;
+  if (header) {
+    const seedTerm = normalizeClusterTerm(header.seed_keyword);
+    const seedRow = seedRows.find((r) => normalizeClusterTerm(r.keyword) === seedTerm) || null;
+    const syncedIdea = sanitizeForJsonb(syncSeedIdeaPageFromCanonicalRow(header.idea_page, seedTerm, seedRow));
+    const updatedMeta = sanitizeForJsonb({
+      ...(header.metadata && typeof header.metadata === 'object' ? header.metadata : {}),
+      remaining_unenriched_count: counts.remaining,
+      failed_volume_count: counts.failed,
+      unattempted_volume_count: counts.unattempted,
+      last_batch_rate_limited: Boolean(rateLimited),
+      last_enriched_at: counts.last_enriched_at || nowIso
+    });
+    await sql`
+      UPDATE newborn_keyword_clusters
+      SET idea_page = ${jsonbParam(sql, syncedIdea)}, keyword_count = GREATEST(keyword_count, ${counts.total}),
+          enriched_count = ${counts.enriched}, metadata = ${jsonbParam(sql, updatedMeta)}, updated_at = NOW()
+      WHERE id = ${cid}::bigint AND workspace_id = ${wid}::int;
+    `;
+  }
+  return { clusterKeywordsSynced, counts };
+}
+
+/** Stage-2 finalizer: 1 consolidated set-based domain back-sync + true folder/cluster summary stamping. */
 export async function finalizeTaxonomyHarvest(sql, {
-  slugs = [], mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null,
-  processed = null, transientErrors = 0, rateLimited = false, batchSize = 500, logger = console
+  slugs = [], mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null,
+  country = 'US', processed = null, transientErrors = 0, rateLimited = false, batchSize = 500, logger = console
 } = {}) {
+  const effCountry = normalizeHarvestCountry(country);
   const uniqueSlugs = Array.from(new Set(
     (Array.isArray(slugs) ? slugs : []).map((s) => String(typeof s === 'string' ? s : (s?.slug ?? '')).trim()).filter(Boolean)
   ));
   let keywordsSynced = 0;
   let expansionsSynced = 0;
+  let clusterKeywordsSynced = 0;
   const safeChunk = Math.max(1, Math.min(500, Math.trunc(Number(batchSize) || 500)));
+  const resolvedEntries = [];
 
   if (uniqueSlugs.length > 0) {
     const mappedItems = [];
     for (let i = 0; i < uniqueSlugs.length; i += safeChunk) {
-      const entries = await getInterestTaxonomyCacheEntries(sql, uniqueSlugs.slice(i, i + safeChunk), { country: 'US' });
+      const entries = await getInterestTaxonomyCacheEntries(sql, uniqueSlugs.slice(i, i + safeChunk), { country: effCountry });
       for (const [slug, entry] of entries.entries()) {
-        if (!entry?.hit || !entry.payload || entry.payload.mapped === false) continue;
+        if (!entry?.hit || !entry.payload) continue;
+        resolvedEntries.push({ ...entry.payload, slug, keyword: entry.payload.name || slug });
+        if (entry.payload.mapped === false) continue;
         mappedItems.push({ slug, term: entry.payload.name || slug, mappedData: entry.payload, workspaceId });
       }
     }
@@ -167,24 +232,33 @@ export async function finalizeTaxonomyHarvest(sql, {
     }
   }
 
-  const { scopes } = await resolveHarvestScopes(sql, { mode, workspaceId, folderId, keywordId });
+  const { scopes } = await resolveHarvestScopes(sql, { mode, workspaceId, folderId, keywordId, clusterId, country: effCountry });
+  const clusterScopes = scopes.filter((sc) => sc.kind === 'cluster' && sc.clusterId);
+  for (const cs of clusterScopes) {
+    try {
+      const cRes = await finalizeClusterSyncScope(sql, { clusterScope: cs, resolvedEntries, effCountry: cs.country || effCountry, rateLimited });
+      clusterKeywordsSynced += cRes.clusterKeywordsSynced;
+    } catch (err) {
+      if (isPgProgrammingError(err)) throw err;
+      logger?.warn?.(`[taxonomy-harvester] finalize cluster_sync failed (${cs.clusterId}):`, redactSecrets(err?.message || String(err)));
+    }
+  }
+
   const campaignScopes = scopes.filter((sc) => sc.kind === 'campaign' && sc.folderId);
   const isSingleFolderScope = campaignScopes.length === 1 && Boolean(folderId);
   const folderTotals = [];
   let foldersStamped = 0;
   for (const s of campaignScopes) {
     try {
-      const totals = await queryFolderTaxonomyTotals(sql, { workspaceId: s.workspaceId, folderId: s.folderId, includeRelated: s.includeRelated });
+      const totals = await queryFolderTaxonomyTotals(sql, { workspaceId: s.workspaceId, folderId: s.folderId, includeRelated: s.includeRelated, country: s.country || effCountry });
       const folderProcessed = (isSingleFolderScope && processed !== null && processed !== undefined)
         ? Number(processed)
         : (totals.mapped + totals.standalone + totals.unmapped);
       await stampFolderTaxonomySyncMetadata(sql, {
-        workspaceId: s.workspaceId,
-        folderId: s.folderId,
+        workspaceId: s.workspaceId, folderId: s.folderId,
         summary: {
-          total: totals.total, processed: folderProcessed,
-          mapped: totals.mapped, standalone: totals.standalone, unmapped: totals.unmapped, pending: totals.pending,
-          transient_errors: Number(transientErrors || 0), rate_limited: Boolean(rateLimited)
+          total: totals.total, processed: folderProcessed, mapped: totals.mapped, standalone: totals.standalone,
+          unmapped: totals.unmapped, pending: totals.pending, transient_errors: Number(transientErrors || 0), rate_limited: Boolean(rateLimited)
         }
       });
       foldersStamped += 1;
@@ -195,7 +269,10 @@ export async function finalizeTaxonomyHarvest(sql, {
     }
   }
   invalidateTaxonomyCache(workspaceId, { folderId, keywordId });
-  return { slugs_checked: uniqueSlugs.length, keywords_synced: keywordsSynced, expansions_synced: expansionsSynced, folders_stamped: foldersStamped, folder_totals: folderTotals };
+  return {
+    slugs_checked: uniqueSlugs.length, keywords_synced: keywordsSynced, expansions_synced: expansionsSynced,
+    cluster_keywords_synced: clusterKeywordsSynced, folders_stamped: foldersStamped, folder_totals: folderTotals
+  };
 }
 
 /** Non-fatal retried VPS `POST /api/cache/invalidate` webhook (atomic multi-scope invalidation). */
@@ -215,13 +292,9 @@ export async function notifyVpsCacheInvalidate({
   const parsedFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
   const primaryScope = String(scope || 'taxonomy').trim() || 'taxonomy';
   const rawScopes = Array.isArray(scopes) && scopes.length > 0 ? scopes : TAXONOMY_HARVESTER_INVALIDATE_SCOPES;
-  const effectiveScopes = Array.from(new Set(
-    [primaryScope, ...rawScopes].map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
-  ));
+  const effectiveScopes = Array.from(new Set([primaryScope, ...rawScopes].map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)));
   const payload = {
-    scope: primaryScope,
-    scopes: effectiveScopes,
-    event,
+    scope: primaryScope, scopes: effectiveScopes, event,
     workspace_id: parsedWid !== null ? parsedWid : 'all',
     ...(parsedFid !== null ? { folder_id: parsedFid } : {})
   };
@@ -229,10 +302,8 @@ export async function notifyVpsCacheInvalidate({
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const res = await fetchImpl(`${baseUrl}/api/cache/invalidate`, {
-        method: 'POST',
-        headers: { 'x-api-key': key, 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(25_000)
+        method: 'POST', headers: { 'x-api-key': key, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(25_000)
       });
       lastStatus = Number(res?.status || 0);
       if (lastStatus >= 200 && lastStatus < 300) {

@@ -61,7 +61,11 @@ import {
   creatorNotRemoved404StatusSql,
   creatorAttributionFlagsSql
 } from '../src/modules/workspaces/entity-status-sql.mjs';
-import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
+import { hydrateTermsFromGlobalKnowledge, persistTermKnowledgeWriteThrough } from '../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
+import { upsertClusterKeywords, queryClusterKeywordsPage, enforceClusterWireBudget } from '../src/modules/newborn/cluster-keywords-repo.mjs';
+import { extractMetricsCurveEntry, enrichPredictedPeaksBatch } from '../src/modules/newborn/cluster-builder-enrichment.mjs';
+import { syncSeedIdeaPageFromCanonicalRow } from '../src/modules/newborn/cluster-builder-scoring.mjs';
+import { TEST_API_KEY, createMockSql, loadMigrationBytes, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
 function flattenFrag(frag) {
   const parts = [];
@@ -372,5 +376,97 @@ describe('109D. Write-Path Purity, Hydration CTE & Harvester Telemetry Counters'
     const sweep = queueSql.calls.find((c) => /UPDATE newborn_runs/i.test(c.sql) && /shards_completed/i.test(c.sql));
     assert.ok(sweep, 'run-queue finally sweep must reconcile shards_completed & shards_failed');
     assert.match(sweep.sql, /shards_failed\s*=/i);
+  });
+});
+
+describe('109E. Track D Relational newborn_cluster_keywords, Global Knowledge SSOT, Growth Parity & Hybrid Enrich', () => {
+  it('enforces Option 5B schema, read/write-through SSOT, uncapped metrics curves, Idea Header===Row#1 parity & hybrid enrich HTTP contracts', async () => {
+    const sql001 = (await loadMigrationBytes('001_clean_schema.sql')).toString('utf8');
+    assert.ok(sql001.includes('CREATE TABLE IF NOT EXISTS public.newborn_cluster_keywords'));
+    const nkcBlock = sql001.match(/CREATE TABLE IF NOT EXISTS public\.newborn_keyword_clusters\s*\([\s\S]*?\);/i)?.[0] || '';
+    assert.equal(/\bkeywords\s+JSONB\b/i.test(nkcBlock), false, 'Dropped newborn_keyword_clusters.keywords JSONB must be absent');
+
+    // Global Knowledge SSOT read-through (pit + trends_cache predicted_peaks_90d + UTC last_enriched_at) & write-through
+    const knSql = createMockSql((q) => {
+      if (/LEFT JOIN pinterest_interest_taxonomy pit/i.test(q)) {
+        return [{
+          term: 'autumn porch', slug: 'autumn-porch', mapped: true, pit_interest_id: '9101', pit_search_volume: 64000,
+          has_explicit_volume: true, breadcrumbs: [{ name: 'Home' }, { name: 'Porch' }], pit_updated_at: '2026-12-01T10:00:00Z',
+          peak_payload: { weekly_change: 18, monthly_change: 45, yearly_change: 120, predicted_90d_growth: 62.5, predicted_peak_date: '2026-11-15' },
+          peak_updated_at: '2026-12-02T12:00:00Z'
+        }];
+      }
+      if (/INSERT INTO trends_cache/i.test(q)) return [{ filter_key: 'autumn porch' }];
+      if (/UPDATE newborn_cluster_keywords/i.test(q)) return [{ normalized_keyword: 'autumn porch' }];
+      return [];
+    });
+    const kMap = await hydrateTermsFromGlobalKnowledge(knSql, ['Autumn Porch'], { country: 'GB' });
+    const kRow = kMap.get('autumn porch');
+    assert.deepEqual([kRow.search_volume, kRow.predicted_90d_growth, kRow.predicted_peak_date, kRow.last_enriched_at], [64000, 62.5, '2026-11-15', '2026-12-02T12:00:00.000Z']);
+    const wt = await persistTermKnowledgeWriteThrough(knSql, [{ keyword: 'Autumn Porch', interest_id: '9101', search_volume: 64000, weekly_change: 18, predicted_90d_growth: 62.5, predicted_peak_date: '2026-11-15' }], { country: 'GB', workspaceId: 1, clusterId: 55 });
+    assert.deepEqual([wt.predictedPeaksUpdated, wt.clusterKeywordsUpdated], [1, 1]);
+
+    // Relational cluster-keywords-repo upsert, paginated JOIN & < 65 KiB wire budget
+    const repoSql = createMockSql((q) => {
+      if (/COUNT\(\*\) OVER\(\)/i.test(q)) {
+        return [{ normalized_keyword: 'autumn porch', keyword: 'Autumn Porch', slug: 'autumn-porch', sources: ['seed'], sort_score: 99, metadata: {}, pit_mapped: true, pit_interest_id: '9101', pit_search_volume: 64000, pit_has_explicit_volume: true, pit_updated_at: '2026-12-01T10:00:00Z', peak_payload: { predicted_90d_growth: 62.5, predicted_peak_date: '2026-11-15' }, peak_updated_at: '2026-12-02T12:00:00Z', filtered_total: 80 }];
+      }
+      if (/COUNT\(\*\)::int AS total/i.test(q)) return [{ total: 80, enriched: 50, failed: 2, last_enriched_at: '2026-12-02T12:00:00Z' }];
+      return [];
+    });
+    assert.equal(await upsertClusterKeywords(repoSql, { clusterId: 55, workspaceId: 1, keywords: [{ keyword: 'Autumn Porch', sources: ['seed'] }] }), 1);
+    const pgRes = await queryClusterKeywordsPage(repoSql, { clusterId: 55, workspaceId: 1, country: 'GB', page: 1, limit: 50 });
+    assert.deepEqual([pgRes.pagination.total, pgRes.pagination.has_more, pgRes.keywords[0].predicted_90d_growth, pgRes.keywords[0].last_enriched_at], [80, true, 62.5, '2026-12-02T12:00:00.000Z']);
+    const huge = enforceClusterWireBudget({ success: true, cluster: { id: 55, keywords: Array.from({ length: 400 }, (_, i) => ({ keyword: `kw ${i} ${'x'.repeat(240)}` })) } });
+    assert.ok(Buffer.byteLength(JSON.stringify(huge), 'utf8') < 65 * 1024);
+
+    // Growth parity: full historical 7d/30d/1y + 90d predicted peaks, uncapped >60 batch & Idea Header === Row #1
+    const hist52 = Array.from({ length: 52 }, (_, i) => (i === 0 ? 10 : i === 47 ? 40 : i === 50 ? 50 : i === 51 ? 75 : 30));
+    const curve = extractMetricsCurveEntry({ counts: hist52, predicted: [{ date: '2026-10-01', value: 80 }, { date: '2026-11-15', value: 120 }] });
+    assert.deepEqual([curve.weekly_change, curve.monthly_change, curve.yearly_change, curve.predicted_90d_growth, curve.predicted_peak_date], [50, 88, 650, 50, '2026-11-15']);
+    const batchKws = Array.from({ length: 65 }, (_, i) => ({ keyword: `kw-${i}`, sources: ['trends'] }));
+    let chunkCalls = 0;
+    const router = {
+      requestJson: async (url) => {
+        chunkCalls += 1;
+        const terms = (new URL(url).searchParams.get('terms') || '').split(',').filter(Boolean);
+        return { ok: true, data: Object.fromEntries(terms.map((t) => [t, { counts: [20, 40], predicted: [{ date: '2026-11-01', value: 50 }, { date: '2026-11-20', value: 75 }] }])) };
+      }
+    };
+    const pkBatch = await enrichPredictedPeaksBatch(router, batchKws, 'GB');
+    assert.deepEqual([chunkCalls, pkBatch.updatedCount, batchKws[64].weekly_change, batchKws[64].predicted_90d_growth], [6, 65, 100, 50]);
+    const syncedHeader = syncSeedIdeaPageFromCanonicalRow({ found: true, weekly_change: 10 }, 'autumn porch', { volume: 64000, weekly_change: 50, monthly_change: 88, yearly_change: 650, predicted_90d_growth: 50, predicted_peak_date: '2026-11-15', last_enriched_at: '2026-12-02T12:00:00Z' });
+    assert.deepEqual([syncedHeader.internal_search_count, syncedHeader.weekly_change, syncedHeader.predicted_90d_growth, syncedHeader.predicted_peak_date], [64000, 50, 50, '2026-11-15']);
+
+    // HTTP routes: GET /clusters/:id, GET /clusters/:id/keywords (< 65 KiB), POST /cluster/enrich (Fleet 202 default + Direct <=9 / >9 400)
+    let pendingMockCount = 12;
+    const routeSql = createMockSql((q) => {
+      if (/FROM workspaces w/i.test(q)) return [{ id: 1, name: 'WS1', slug: 'ws1', icon: 'briefcase', is_default: true, campaign_count: 1 }];
+      if (/FROM newborn_keyword_clusters\b/i.test(q)) return [{ id: 55, workspace_id: 1, seed_keyword: 'autumn porch', country: 'GB', keyword_count: pendingMockCount, enriched_count: 0, idea_page: { found: true }, metadata: {}, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' }];
+      if (/COUNT\(\*\) OVER\(\)/i.test(q)) return [{ normalized_keyword: 'autumn porch', keyword: 'Autumn Porch', slug: 'autumn-porch', sources: ['seed'], sort_score: 100, metadata: {}, filtered_total: pendingMockCount }];
+      if (/COUNT\(\*\)::int AS total/i.test(q)) return [{ total: pendingMockCount, enriched: 0, failed: 0, last_enriched_at: null }];
+      if (/FROM newborn_cluster_keywords nck/i.test(q)) {
+        return Array.from({ length: pendingMockCount }, (_, i) => ({ normalized_keyword: `term-${i}`, keyword: `term-${i}`, slug: `term-${i}`, sources: ['typeahead'], sort_score: 50, metadata: {} }));
+      }
+      return [];
+    });
+    const app = makeTestApp({ sql: routeSql, env: { GITHUB_TOKEN: 'ghp_test', GITHUB_REPOSITORY: 'owner/repo' } });
+    const hdr = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
+    try {
+      const gCluster = await app.inject({ method: 'GET', url: '/api/newborn/clusters/55', headers: hdr });
+      assert.equal(gCluster.statusCode, 200);
+      assert.ok(Buffer.byteLength(gCluster.body, 'utf8') < 65 * 1024 && gCluster.json().cluster.pagination.page === 1);
+      const gKws = await app.inject({ method: 'GET', url: '/api/newborn/clusters/55/keywords?page=1&limit=50', headers: hdr });
+      assert.equal(gKws.statusCode, 200);
+      assert.ok(Buffer.byteLength(gKws.body, 'utf8') < 65 * 1024 && Array.isArray(gKws.json().keywords));
+
+      const dispatches = [];
+      await withMockedGlobalFetch(async (_url, init) => { dispatches.push(JSON.parse(init.body)); return new Response(null, { status: 204 }); }, async () => {
+        const rFleet = await app.inject({ method: 'POST', url: '/api/newborn/cluster/enrich', headers: hdr, payload: JSON.stringify({ cluster_id: 55 }) });
+        assert.deepEqual([rFleet.statusCode, rFleet.json().queued, rFleet.json().mode, dispatches[0].inputs.mode, dispatches[0].inputs.cluster_id, dispatches[0].inputs.country], [202, true, 'cluster_sync', 'cluster_sync', '55', 'GB']);
+      });
+      const rDirectTooMany = await app.inject({ method: 'POST', url: '/api/newborn/cluster/enrich', headers: hdr, payload: JSON.stringify({ cluster_id: 55, execution_mode: 'direct' }) });
+      assert.deepEqual([rDirectTooMany.statusCode, rDirectTooMany.json().error], [400, 'DIRECT_ENRICH_LIMIT_EXCEEDED']);
+    } finally { await app.close(); }
   });
 });

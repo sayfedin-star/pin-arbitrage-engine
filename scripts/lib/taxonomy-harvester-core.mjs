@@ -1,24 +1,29 @@
 /**
  * scripts/lib/taxonomy-harvester-core.mjs
  *
- * Zero-Cookie Pinterest Interest Taxonomy Harvester Core (`< 440 LOC`):
+ * Uncapped Zero-Cookie Pinterest Interest Taxonomy & `cluster_sync` Harvester Core (`<= 418 NL`):
  * - `harvestTaxonomyForScope`: scoped harvest with optional DB release (`reconnectSqlFn`).
- * - `harvestTermsFromManifest`: Stage-1 shard worker (0 discovery SQL, 0 DB during HTTP, cache-only write).
- * - `finalizeTaxonomyHarvest`: Stage-2 consolidated domain back-sync & true folder summary stamping.
+ * - `harvestTermsFromManifest`: Stage-1 shard worker (0 discovery SQL, 0 DB during HTTP, cache + predicted_peaks write).
+ * - `finalizeTaxonomyHarvest`: Stage-2 consolidated domain & cluster back-sync & folder stamping.
  * - `notifyVpsCacheInvalidate`: non-fatal retried VPS `/api/cache/invalidate` webhook.
- * - `dispatchOrRunTaxonomySync`: shared HTTP route orchestration for campaign/keyword sync.
+ * - `dispatchOrRunTaxonomySync`: shared HTTP route orchestration for campaign/keyword/cluster sync.
  */
 
-import { sleepAbortable } from '../../src/utils.mjs';
+import { Semaphore, sleepAbortable } from '../../src/utils.mjs';
+import { pinterestFetch } from '../../src/core/pinterest/index.mjs';
+import { buildTrendsApiHeaders } from '../../src/core/pinterest/trends-client.mjs';
 import { checkPinterestCircuitBreaker, createHttpError, redactSecrets } from '../../src/http/security-and-response.mjs';
 import { dispatchGitHubWorkflow } from '../../src/http/github-workflow.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import { fetchPinterestInterestTaxonomyOutcome } from '../../src/modules/keywords/trends-interest.mjs';
+import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
+import { extractMetricsCurveEntry } from '../../src/modules/newborn/cluster-builder-enrichment.mjs';
 import {
   invalidateTaxonomyCache,
   isPgProgrammingError
 } from '../../src/modules/keywords/trends-cache.mjs';
 import {
+  normalizeHarvestCountry,
   collectShardedGlobalDueTerms,
   stampFolderTaxonomySyncMetadata
 } from './taxonomy-harvester-queries.mjs';
@@ -53,15 +58,9 @@ function buildMappedCachePayload(slug, data) {
   const hasExplicitVolume = data.has_explicit_volume === true || (parsedVol !== null && parsedVol > 0);
   const searchVolume = (parsedVol === 0 && !hasExplicitVolume) ? null : parsedVol;
   return {
-    mapped: true,
-    slug,
-    interest_id: data.interest_id || data.id || null,
-    name: data.name || data.key || slug,
-    url_name: data.url_name || slug,
-    search_volume: searchVolume,
-    has_explicit_volume: hasExplicitVolume,
-    feed_update_time: data.feed_update_time || null,
-    canonical_url: data.canonical_url || null,
+    mapped: true, slug, interest_id: data.interest_id || data.id || null, name: data.name || data.key || slug,
+    url_name: data.url_name || slug, search_volume: searchVolume, has_explicit_volume: hasExplicitVolume,
+    feed_update_time: data.feed_update_time || null, canonical_url: data.canonical_url || null,
     seo_breadcrumbs: Array.isArray(data.seo_breadcrumbs) ? data.seo_breadcrumbs : [],
     seo_breadcrumb_links: Array.isArray(data.seo_breadcrumb_links) ? data.seo_breadcrumb_links : [],
     related_interests: Array.isArray(data.seo_related_objects) ? data.seo_related_objects : [],
@@ -69,11 +68,48 @@ function buildMappedCachePayload(slug, data) {
   };
 }
 
+/** Zero-cookie `/metrics/?predicted_days=90` batch extractor for `cluster_sync` shards (0 DB connections held). */
+async function fetchPredictedPeaksMetricsZeroCookie(items = [], { country = 'US', signal = null, fetchImpl = undefined } = {}) {
+  const terms = Array.from(new Set(
+    (Array.isArray(items) ? items : []).map((it) => String(it?.term || '').trim().toLowerCase()).filter(Boolean)
+  ));
+  if (terms.length === 0 || signal?.aborted) return [];
+  const effCountry = normalizeHarvestCountry(country);
+  const chunks = [];
+  for (let i = 0; i < terms.length; i += 12) chunks.push(terms.slice(i, i + 12));
+  const sem = new Semaphore(4);
+  const headers = buildTrendsApiHeaders();
+  const fn = typeof fetchImpl === 'function' ? fetchImpl : pinterestFetch;
+  const out = [];
+
+  await Promise.all(chunks.map((chunk) => sem.run(async () => {
+    if (signal?.aborted) return;
+    let res;
+    try {
+      const url = `https://trends.pinterest.com/metrics/?terms=${encodeURIComponent(chunk.join(','))}&country=${encodeURIComponent(effCountry)}&predicted_days=90`;
+      res = await fn(url, { zone: 'ZERO_COOKIE', headers, ...(signal ? { signal } : {}) });
+      if (!res?.ok) return;
+      const json = await res.json().catch(() => null);
+      const metricsPayload = json?.metrics || json?.data || json;
+      if (!metricsPayload || typeof metricsPayload !== 'object') return;
+      for (const term of chunk) {
+        const extracted = extractMetricsCurveEntry(metricsPayload[term]);
+        if (extracted) out.push({ keyword: term, ...extracted });
+      }
+    } catch (_) {
+    } finally {
+      if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+    }
+  })));
+  return out;
+}
+
 async function runHttpHarvestLoop(queue, {
   concurrency = DEFAULT_CONCURRENCY, jitterMinMs = DEFAULT_JITTER_MIN_MS, jitterMaxMs = DEFAULT_JITTER_MAX_MS,
-  maxConsecutiveRateLimits = MAX_CONSECUTIVE_RATE_LIMITS, workspaceId = null,
+  maxConsecutiveRateLimits = MAX_CONSECUTIVE_RATE_LIMITS, workspaceId = null, country = 'US',
   signal = null, fetchImpl = undefined, fetchOutcomeFn = null, logger = console, onItemEvent = null
 } = {}) {
+  const effCountry = normalizeHarvestCountry(country);
   const safeConc = Math.max(1, Math.min(MAX_CONCURRENCY, Math.trunc(Number(concurrency) || DEFAULT_CONCURRENCY)));
   const rateLimitThreshold = Math.max(1, Math.trunc(Number(maxConsecutiveRateLimits) || MAX_CONSECUTIVE_RATE_LIMITS));
   const resolver = typeof fetchOutcomeFn === 'function' ? fetchOutcomeFn : fetchPinterestInterestTaxonomyOutcome;
@@ -98,7 +134,7 @@ async function runHttpHarvestLoop(queue, {
 
       let outcome;
       try {
-        outcome = await resolver(item.term, { sql: null, force: true, skipCacheWrite: true, persistExpansions: false, signal, fetchImpl });
+        outcome = await resolver(item.term, { sql: null, country: effCountry, force: true, skipCacheWrite: true, persistExpansions: false, signal, fetchImpl });
       } catch (err) {
         if (isPgProgrammingError(err)) throw err;
         outcome = { outcome: 'transient_error', found: false, transient_error: true, http_status: err?.status || null, reason: redactSecrets(err?.message || 'fetch_error') };
@@ -153,7 +189,7 @@ async function runHttpHarvestLoop(queue, {
 
 /** Scoped Zero-Cookie harvester with optional DB release during HTTP polling (`reconnectSqlFn`). */
 export async function harvestTaxonomyForScope(sql, {
-  mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null,
+  mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null, country = '',
   forceRefresh = false, workerIndex = 0, workerTotal = 1,
   concurrency = DEFAULT_CONCURRENCY, jitterMinMs = DEFAULT_JITTER_MIN_MS, jitterMaxMs = DEFAULT_JITTER_MAX_MS,
   maxConsecutiveRateLimits = MAX_CONSECUTIVE_RATE_LIMITS, batchSize = DEFAULT_BATCH_FLUSH_SIZE,
@@ -163,16 +199,18 @@ export async function harvestTaxonomyForScope(sql, {
   const startedAt = Date.now();
   const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase() || 'scheduled_due';
   const collected = await collectShardedGlobalDueTerms(sql, {
-    mode: cleanMode, workspaceId, folderId, keywordId, forceRefresh, workerIndex, workerTotal
+    mode: cleanMode, workspaceId, folderId, keywordId, clusterId, country, forceRefresh, workerIndex, workerTotal
   });
+  const effCountry = normalizeHarvestCountry(country || collected.country);
 
   const summary = {
-    mode: cleanMode, worker_index: collected.workerIndex, worker_total: collected.workerTotal,
+    mode: cleanMode, country: effCountry, worker_index: collected.workerIndex, worker_total: collected.workerTotal,
     scopes_total: collected.scopes.length, scopes_processed: collected.scopes.length,
     skipped_manual_scopes: collected.skippedManual, candidates_seen: collected.totalCandidates,
     fresh_skipped: collected.freshSkipped, global_due_count: collected.globalDueCount,
     shard_due_count: collected.shardDue.length, processed: 0, mapped: 0, unmapped: 0,
-    transient_errors: 0, keywords_synced: 0, expansions_synced: 0, rate_limited: false, aborted: false, duration_ms: 0
+    transient_errors: 0, keywords_synced: 0, expansions_synced: 0, predicted_peaks_written: 0,
+    rate_limited: false, aborted: false, duration_ms: 0
   };
   const campaignScopes = collected.scopes.filter((s) => s.kind === 'campaign' && s.folderId);
   if (collected.scopes.length === 0) { summary.duration_ms = Date.now() - startedAt; return summary; }
@@ -192,23 +230,40 @@ export async function harvestTaxonomyForScope(sql, {
     }
   };
 
-  const { stats, cacheEntries, mappedItems } = await runHttpHarvestLoop(collected.shardDue, {
-    concurrency, jitterMinMs, jitterMaxMs, maxConsecutiveRateLimits, workspaceId, signal, fetchImpl, fetchOutcomeFn, logger, onItemEvent
-  });
+  const [{ stats, cacheEntries, mappedItems }, peakEntries] = await Promise.all([
+    runHttpHarvestLoop(collected.shardDue, {
+      concurrency, jitterMinMs, jitterMaxMs, maxConsecutiveRateLimits, workspaceId, country: effCountry,
+      signal, fetchImpl, fetchOutcomeFn, logger, onItemEvent
+    }),
+    cleanMode === 'cluster_sync'
+      ? fetchPredictedPeaksMetricsZeroCookie(collected.shardDue, { country: effCountry, signal, fetchImpl })
+      : Promise.resolve([])
+  ]);
   Object.assign(summary, stats);
 
   const foldersToStamp = (!skipFolderSummary && !summary.aborted && collected.workerIndex === 0) ? Array.from(folderStatsMap.values()) : [];
   const needDomainSync = !skipDomainSync && mappedItems.length > 0;
-  if (cacheEntries.length > 0 || needDomainSync || foldersToStamp.length > 0) {
+  const needClusterFinalize = !skipDomainSync && cleanMode === 'cluster_sync' && Boolean(clusterId);
+  if (cacheEntries.length > 0 || peakEntries.length > 0 || needDomainSync || needClusterFinalize || foldersToStamp.length > 0) {
     let writeSql = sql;
     let reopened = false;
     try {
       if (hasReconnect) { writeSql = await reconnectSqlFn(); reopened = true; }
-      if (cacheEntries.length > 0) await flushCacheEntries(writeSql, cacheEntries, batchSize);
+      if (cacheEntries.length > 0) await flushCacheEntries(writeSql, cacheEntries, batchSize, { country: effCountry });
+      if (peakEntries.length > 0) {
+        const wt = await persistTermKnowledgeWriteThrough(writeSql, peakEntries, { country: effCountry, workspaceId, folderId, clusterId });
+        summary.predicted_peaks_written = Number(wt.predictedPeaksUpdated || 0);
+      }
       if (needDomainSync) {
         const flushed = await flushDomainSyncItems(writeSql, mappedItems, { batchSize, workspaceId });
         summary.keywords_synced = flushed.keywordsSynced;
         summary.expansions_synced = flushed.expansionsSynced;
+      }
+      if (needClusterFinalize) {
+        await finalizeTaxonomyHarvest(writeSql, {
+          slugs: cacheEntries.map((e) => e.slug), mode: cleanMode, workspaceId, folderId, clusterId, country: effCountry,
+          transientErrors: summary.transient_errors, rateLimited: summary.rate_limited, batchSize, logger
+        });
       }
       for (const st of foldersToStamp) {
         await stampFolderTaxonomySyncMetadata(writeSql, { workspaceId: st.workspaceId, folderId: st.folderId, summary: st }).catch((err) => {
@@ -228,41 +283,56 @@ export async function harvestTaxonomyForScope(sql, {
   return summary;
 }
 
-/** Stage-1 shard worker (`--from-manifest`): 0 discovery SQL, 0 DB during HTTP, cache-only write. */
+/** Stage-1 shard worker (`--from-manifest`): 0 discovery SQL, 0 DB during HTTP, cache + predicted_peaks write. */
 export async function harvestTermsFromManifest(manifestOrItems, {
   workerIndex = 0, workerTotal = 1, concurrency = DEFAULT_CONCURRENCY,
+  mode = 'scheduled_due', workspaceId = null, folderId = null, clusterId = null, country = 'US',
   jitterMinMs = DEFAULT_JITTER_MIN_MS, jitterMaxMs = DEFAULT_JITTER_MAX_MS,
   maxConsecutiveRateLimits = MAX_CONSECUTIVE_RATE_LIMITS, batchSize = DEFAULT_BATCH_FLUSH_SIZE,
   withWriteSqlFn = null, writeSql = null, signal = null, fetchImpl = undefined, fetchOutcomeFn = null, logger = console
 } = {}) {
   const startedAt = Date.now();
+  const effCountry = normalizeHarvestCountry(country);
+  const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase();
   const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
   const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
   const items = typeof manifestOrItems === 'string' ? decodeHarvestManifest(manifestOrItems) : (Array.isArray(manifestOrItems) ? manifestOrItems : []);
   const shardQueue = sliceManifestForShard(items, safeIndex, safeTotal);
 
-  const { stats, cacheEntries } = await runHttpHarvestLoop(shardQueue, {
-    concurrency, jitterMinMs, jitterMaxMs, maxConsecutiveRateLimits, signal, fetchImpl, fetchOutcomeFn, logger
-  });
+  const [{ stats, cacheEntries }, peakEntries] = await Promise.all([
+    runHttpHarvestLoop(shardQueue, {
+      concurrency, jitterMinMs, jitterMaxMs, maxConsecutiveRateLimits, country: effCountry, signal, fetchImpl, fetchOutcomeFn, logger
+    }),
+    cleanMode === 'cluster_sync'
+      ? fetchPredictedPeaksMetricsZeroCookie(shardQueue, { country: effCountry, signal, fetchImpl })
+      : Promise.resolve([])
+  ]);
 
   let cacheWritten = 0;
-  if (cacheEntries.length > 0) {
-    if (typeof withWriteSqlFn === 'function') {
-      cacheWritten = await withWriteSqlFn(async (sqlConn) => flushCacheEntries(sqlConn, cacheEntries, batchSize), stats);
-    } else if (typeof writeSql === 'function') {
-      cacheWritten = await flushCacheEntries(writeSql, cacheEntries, batchSize);
-    }
+  let predictedPeaksWritten = 0;
+  if (cacheEntries.length > 0 || peakEntries.length > 0) {
+    const persistFn = async (sqlConn) => {
+      if (cacheEntries.length > 0) cacheWritten = await flushCacheEntries(sqlConn, cacheEntries, batchSize, { country: effCountry });
+      if (peakEntries.length > 0) {
+        const wt = await persistTermKnowledgeWriteThrough(sqlConn, peakEntries, { country: effCountry, workspaceId, folderId, clusterId });
+        predictedPeaksWritten = Number(wt.predictedPeaksUpdated || 0);
+      }
+      return cacheWritten;
+    };
+    if (typeof withWriteSqlFn === 'function') await withWriteSqlFn(persistFn, stats);
+    else if (typeof writeSql === 'function') await persistFn(writeSql);
   }
   return {
     worker_index: safeIndex, worker_total: safeTotal, manifest_total: items.length,
     shard_due_count: shardQueue.length, ...stats, cache_written: cacheWritten,
+    predicted_peaks_written: predictedPeaksWritten,
     keywords_synced: 0, expansions_synced: 0, duration_ms: Date.now() - startedAt
   };
 }
 
-/** Shared HTTP route orchestration for campaign & keyword taxonomy sync. */
+/** Shared HTTP route orchestration for campaign, keyword & cluster taxonomy sync. */
 export async function dispatchOrRunTaxonomySync(sql, {
-  mode = 'campaign_sync', workspaceId = 1, folderId = null, keywordId = null, body = {}, env = null
+  mode = 'campaign_sync', workspaceId = 1, folderId = null, keywordId = null, clusterId = null, country = '', body = {}, env = null
 } = {}) {
   if (body !== null && body !== undefined && (typeof body !== 'object' || Array.isArray(body))) {
     throw createHttpError(400, 'Request body must be a JSON object.', { code: 'BAD_REQUEST' });
@@ -284,13 +354,14 @@ export async function dispatchOrRunTaxonomySync(sql, {
   const effectiveMode = requestedMode || (wsMode === 'direct' ? 'direct' : 'fleet');
 
   if (effectiveMode === 'fleet') {
+    const dispatchInputs = {
+      mode, workspace_id: String(workspaceId), folder_id: folderId ? String(folderId) : '',
+      keyword_id: keywordId ? String(keywordId) : '', force_refresh: forceRefresh ? 'true' : 'false',
+      ...(clusterId ? { cluster_id: String(clusterId) } : {}),
+      ...(country ? { country: normalizeHarvestCountry(country) } : {})
+    };
     const dispatch = await dispatchGitHubWorkflow(env, {
-      workflowFile: 'taxonomy-harvester.yml',
-      allowPat: true,
-      inputs: {
-        mode, workspace_id: String(workspaceId), folder_id: folderId ? String(folderId) : '',
-        keyword_id: keywordId ? String(keywordId) : '', force_refresh: forceRefresh ? 'true' : 'false'
-      }
+      workflowFile: 'taxonomy-harvester.yml', allowPat: true, inputs: dispatchInputs
     });
     if (!dispatch.ok) {
       return dispatch.missingToken
@@ -302,20 +373,21 @@ export async function dispatchOrRunTaxonomySync(sql, {
       payload: {
         success: true, queued: true, execution_mode: 'fleet', workflow: 'taxonomy-harvester.yml', mode, workspace_id: workspaceId,
         ...(folderId ? { folder_id: folderId } : {}), ...(keywordId ? { keyword_id: keywordId } : {}),
-        force_refresh: forceRefresh
+        ...(clusterId ? { cluster_id: clusterId } : {}), force_refresh: forceRefresh
       }
     };
   }
 
   const cb = await checkPinterestCircuitBreaker(env, 'www');
   if (cb?.active) return { status: 429, circuitBreaker: cb };
-  const summary = await harvestTaxonomyForScope(sql, { mode, workspaceId, folderId, keywordId, forceRefresh });
+  const summary = await harvestTaxonomyForScope(sql, { mode, workspaceId, folderId, keywordId, clusterId, country, forceRefresh });
   invalidateTaxonomyCache(workspaceId, { folderId, keywordId });
   return {
     status: 200,
     payload: {
       success: true, execution_mode: 'direct', mode, workspace_id: workspaceId,
-      ...(folderId ? { folder_id: folderId } : {}), ...(keywordId ? { keyword_id: keywordId } : {}), summary
+      ...(folderId ? { folder_id: folderId } : {}), ...(keywordId ? { keyword_id: keywordId } : {}),
+      ...(clusterId ? { cluster_id: clusterId } : {}), summary
     }
   };
 }

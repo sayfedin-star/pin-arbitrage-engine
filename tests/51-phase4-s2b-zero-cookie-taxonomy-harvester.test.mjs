@@ -25,7 +25,10 @@ import {
 import { harvestTaxonomyForScope } from '../scripts/lib/taxonomy-harvester-core.mjs';
 import {
   computeDynamicShardPlan,
-  encodeHarvestManifestBounded
+  encodeHarvestManifestBounded,
+  buildHarvestManifestSnapshotKey,
+  saveHarvestManifestSnapshot,
+  loadHarvestManifestSnapshot
 } from '../scripts/lib/taxonomy-manifest-planner.mjs';
 import { createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { registerPhase4S2bTaxonomyFleetTests } from './helpers/phase4-s2b-taxonomy-pg16-tests.mjs';
@@ -49,9 +52,13 @@ describe('51A. github-workflow.mjs taxonomy-harvester.yml 6-Input Contract', () 
     await withMockedGlobalFetch(async (_url, init) => {
       outbound++;
       const parsed = JSON.parse(init.body);
-      assert.deepEqual(Object.keys(parsed.inputs).sort(), [
-        'cluster_id', 'folder_id', 'force_refresh', 'keyword_id', 'mode', 'workspace_id'
-      ]);
+      if (parsed.inputs.mode === 'cluster_sync') {
+        assert.deepEqual(Object.keys(parsed.inputs).sort(), ['cluster_id', 'country', 'mode', 'workspace_id']);
+      } else {
+        assert.deepEqual(Object.keys(parsed.inputs).sort(), [
+          'cluster_id', 'folder_id', 'force_refresh', 'keyword_id', 'mode', 'workspace_id'
+        ]);
+      }
       return new Response(null, { status: 204 });
     }, async () => {
       // Valid 6-input dispatch -> 204 ok
@@ -69,6 +76,13 @@ describe('51A. github-workflow.mjs taxonomy-harvester.yml 6-Input Contract', () 
       assert.equal(okRes.ok, true);
       assert.equal(outbound, 1);
 
+      const csRes = await dispatchGitHubWorkflow(env, {
+        workflowFile: 'taxonomy-harvester.yml',
+        inputs: { mode: 'cluster_sync', workspace_id: '1', cluster_id: '42', country: 'GB' }
+      });
+      assert.equal(csRes.ok, true);
+      assert.equal(outbound, 2);
+
       // Undeclared 7th input -> rejected client-side (0 extra HTTP calls)
       const undeclaredRes = await dispatchGitHubWorkflow(env, {
         workflowFile: 'taxonomy-harvester.yml',
@@ -76,7 +90,7 @@ describe('51A. github-workflow.mjs taxonomy-harvester.yml 6-Input Contract', () 
       });
       assert.equal(undeclaredRes.ok, false);
       assert.match(String(undeclaredRes.error || undeclaredRes.message || ''), /Undeclared workflow_dispatch input/i);
-      assert.equal(outbound, 1);
+      assert.equal(outbound, 2);
 
       // Invalid choice -> rejected client-side (0 extra HTTP calls)
       const badChoiceRes = await dispatchGitHubWorkflow(env, {
@@ -84,7 +98,7 @@ describe('51A. github-workflow.mjs taxonomy-harvester.yml 6-Input Contract', () 
         inputs: { mode: 'not_a_mode' }
       });
       assert.equal(badChoiceRes.ok, false);
-      assert.equal(outbound, 1);
+      assert.equal(outbound, 2);
     });
   });
 });
@@ -370,6 +384,71 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     assert.equal(computeDynamicShardPlan(150, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 20);
     assert.equal(computeDynamicShardPlan(1, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 1);
     assert.equal(computeDynamicShardPlan(150, { env: {} }).shardCount, 20);
+  });
+
+  it('executes cluster_sync mode with non-US country, predicted_peaks_90d metrics, uncapped >5000 terms & trends_cache manifest snapshots', async () => {
+    clearInterestVolumeCachesForTest();
+    const seenCountries = [];
+    const peakCacheWrites = [];
+    let clusterKeywordsUpdated = false;
+    let clusterCountsUpdated = false;
+    const csSql = createMockSql((q, vals) => {
+      if (/FROM newborn_keyword_clusters\b/i.test(q)) {
+        return [{ id: 42, cluster_id: 42, workspace_id: 1, folder_id: 12, seed_keyword: 'autumn porch', country: 'GB', idea_page: { found: true }, metadata: {}, ws_targets: {} }];
+      }
+      if (/FROM newborn_cluster_keywords nck/i.test(q) && /LEFT JOIN trends_cache/i.test(q)) {
+        seenCountries.push(vals[0]);
+        return [
+          { normalized_keyword: 'autumn porch', keyword: 'Autumn Porch', slug: 'autumn-porch', volume_error: false, predicted_90d_growth: null, sort_score: 100, pit_mapped: null, pit_updated_at: null, peak_key: null },
+          { normalized_keyword: 'cosy porch lights', keyword: 'Cosy Porch Lights', slug: 'cosy-porch-lights', volume_error: true, predicted_90d_growth: null, sort_score: 80, pit_mapped: true, pit_updated_at: new Date().toISOString(), peak_key: 'cosy porch lights' }
+        ];
+      }
+      if (/INSERT INTO trends_cache/i.test(q)) { peakCacheWrites.push({ q, vals }); return [{ filter_key: 'autumn porch' }]; }
+      if (/UPDATE newborn_cluster_keywords/i.test(q)) { clusterKeywordsUpdated = true; return []; }
+      if (/UPDATE newborn_keyword_clusters/i.test(q)) { clusterCountsUpdated = true; return []; }
+      if (/FROM newborn_cluster_keywords\b/i.test(q) && /COUNT\(\*\)/i.test(q)) return [{ total: 2, enriched: 2, failed: 0, remaining: 0 }];
+      return [];
+    });
+
+    const summary = await harvestTaxonomyForScope(csSql, {
+      mode: 'cluster_sync', workspaceId: 1, clusterId: 42, country: 'GB',
+      concurrency: 1, jitterMinMs: 0, jitterMaxMs: 0,
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.includes('trends.pinterest.com/metrics/')) {
+          assert.ok(u.includes('country=GB') && u.includes('predicted_days=90'), 'cluster_sync metrics fetch must propagate non-US country & predicted_days=90');
+          return okJson({
+            'autumn porch': {
+              normalized_trends: { '2026-08-01': 20, '2026-09-01': 60, '2026-09-08': 80 },
+              predicted_trends: { '2026-10-15': 100, '2026-11-01': 140 }
+            }
+          });
+        }
+        return okJson({ resource_response: { data: { id: '99501', name: 'Autumn Porch', internal_search_count: 84000, seo_breadcrumbs: ['Home Decor', 'Porch'] } } });
+      }
+    });
+    assert.deepEqual([summary.mode, summary.country, summary.processed, summary.mapped], ['cluster_sync', 'GB', 2, 2]);
+    assert.ok(seenCountries.includes('GB'));
+    assert.ok(summary.predicted_peaks_written >= 1 && peakCacheWrites.length >= 1);
+    assert.equal(clusterKeywordsUpdated && clusterCountsUpdated, true);
+
+    // Deterministic trends_cache harvest_manifest snapshot round-trip (0 racy live re-query)
+    let storedSnap = null;
+    const snapSql = createMockSql((q, vals) => {
+      if (/INSERT INTO trends_cache/i.test(q)) {
+        const raw = vals[3]?.value ?? vals[3];
+        storedSnap = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        return [];
+      }
+      if (/FROM trends_cache/i.test(q)) return storedSnap ? [{ payload: storedSnap }] : [];
+      return [];
+    });
+    const snapKey = buildHarvestManifestSnapshotKey({ mode: 'cluster_sync', country: 'GB', clusterId: 42 });
+    const bigList = Array.from({ length: 5200 }, (_, i) => ({ slug: `uncapped-term-${i}`, term: `Uncapped Term ${i}` }));
+    const saved = await saveHarvestManifestSnapshot(snapSql, { key: snapKey, items: bigList, country: 'GB', mode: 'cluster_sync', clusterId: 42 });
+    assert.equal(saved.count, 5200);
+    const loaded = await loadHarvestManifestSnapshot(snapSql, { key: snapKey, country: 'GB' });
+    assert.deepEqual([loaded.length, loaded[0].slug, loaded[5199].slug], [5200, 'uncapped-term-0', 'uncapped-term-5199']);
   });
 });
 

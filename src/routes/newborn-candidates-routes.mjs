@@ -14,8 +14,10 @@ import {
 import { fetchNewbornCandidateAccounts } from '../modules/newborn/launchpad.mjs';
 import {
   listNewbornKeywordClusters,
-  getNewbornKeywordClusterById
+  getNewbornKeywordClusterById,
+  getNewbornClusterKeywordsPage
 } from '../modules/newborn/cluster-builder.mjs';
+import { enforceClusterWireBudget } from '../modules/newborn/cluster-keywords-repo.mjs';
 import { promoteNewbornCandidates } from '../modules/newborn/promotions.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { hasForceRefreshQuery } from '../http/conditional-cache.mjs';
@@ -260,7 +262,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     return jsonResponse({ success: true, clusters }, 200, 15);
   });
 
-  // 5B. GET /api/newborn/clusters/:id
+  // 5B. GET /api/newborn/clusters/:id (first page of keywords + total count + pagination, strictly < 65 KiB)
   app.get('/api/newborn/clusters/:id', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const rawId = String(request.params?.id || '').trim();
@@ -270,8 +272,37 @@ export async function newbornCandidatesRoutesPlugin(app) {
     }
     const errRes = await guardOwnership(sql, searchParams, workspaceId);
     if (errRes) return errRes;
-    const cluster = await getNewbornKeywordClusterById(sql, clusterId, { workspaceId });
+    const { page, limit } = parseCampaignRoomPagination(searchParams, { defaultLimit: 50, maxLimit: 50 });
+    const cluster = await getNewbornKeywordClusterById(sql, clusterId, { workspaceId, page, limit });
     if (!cluster) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Keyword cluster #${clusterId} not found.` }, 404, -1);
-    return jsonResponse({ success: true, cluster }, 200, 15);
+    return jsonResponse(enforceClusterWireBudget({ success: true, cluster }), 200, 15);
+  });
+
+  // 5C. GET /api/newborn/clusters/:id/keywords?page=1&limit=50 (indexed SQL JOIN, strictly < 65 KiB)
+  app.get('/api/newborn/clusters/:id/keywords', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const rawId = String(request.params?.id || '').trim();
+    const clusterId = parseStrictPositiveInt(rawId);
+    if (clusterId === null) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid cluster ID "${rawId}". Expected a positive integer.` }, 400, -1);
+    }
+    const errRes = await guardOwnership(sql, searchParams, workspaceId);
+    if (errRes) return errRes;
+    const { page, limit } = parseCampaignRoomPagination(searchParams, { defaultLimit: 50, maxLimit: 50 });
+    const taxonomyOnly = String(searchParams.get('taxonomy_only') || '').toLowerCase() === 'true';
+    const minVolume = Math.max(0, Number(searchParams.get('min_volume') || 0) || 0);
+    const pageData = await getNewbornClusterKeywordsPage(sql, clusterId, {
+      workspaceId,
+      page,
+      limit,
+      q: searchParams.get('q') || '',
+      source: searchParams.get('source') || 'all',
+      taxonomyOnly,
+      minVolume,
+      sort: searchParams.get('sort') || 'score',
+      sortDir: searchParams.get('sort_dir') || 'desc'
+    });
+    if (!pageData) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Keyword cluster #${clusterId} not found.` }, 404, -1);
+    return jsonResponse(enforceClusterWireBudget({ success: true, ...pageData }, { listPath: 'keywords' }), 200, 15);
   });
 }

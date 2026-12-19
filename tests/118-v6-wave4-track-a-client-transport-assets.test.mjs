@@ -404,14 +404,37 @@ describe('118.4 — Asset Diet: SP-1 SVG Icon Sprite & SP-2 11th Asset catalogs 
     const nbIdx = discoverHtml.indexOf(getClientJsAsset('newborn').url);
     assert.ok(catIdx > 0 && nbIdx > catIdx, '/discover must load catalogs.js strictly before newborn.js');
 
+    const nbPosts = [];
     const nbRig = instantiateStudioWithShell({
       shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code,
       studioCode: `${catAsset.code}\n${getClientJsAsset('newborn').code}`,
-      factoryExpr: "newbornStudioApp('', 'trends')", pathname: '/discover'
+      factoryExpr: "newbornStudioApp('', 'trends')", pathname: '/discover',
+      fetchImpl: async (url, opts = {}) => {
+        const u = String(url);
+        if (u.includes('/api/newborn/cluster/enrich')) {
+          const body = JSON.parse(opts.body); nbPosts.push(body);
+          return makeJsonRes(body.execution_mode === 'fleet' ? { success: true, queued: true, targeted_count: 5 } : { success: true, cluster: { id: 55, enriched_count: 5, remaining_unenriched_count: 0, keywords: [] } }, body.execution_mode === 'fleet' ? 202 : 200);
+        }
+        if (u.includes('/api/newborn/clusters/55/keywords?page=2')) {
+          return makeJsonRes({ success: true, page: 2, limit: 50, total: 2, total_pages: 2, has_more: false, keywords: [{ keyword: 'page 2 kw', predicted_90d_growth: 42 }], counts: { total: 2, enriched: 1, failed: 0, remaining: 1 } });
+        }
+        return makeJsonRes({ success: true });
+      }
     });
     assert.ok(Array.isArray(nbRig.win.PAE_DISCOVER_CATALOGS?.l1_interests_catalog) && nbRig.win.PAE_DISCOVER_CATALOGS.l1_interests_catalog.length > 5);
     assert.ok(nbRig.appInstance.l1InterestsCatalog.length > 5);
     assert.ok(nbRig.appInstance.supportedCountries.length >= 6);
+    const cvm = nbRig.appInstance;
+    cvm._setActiveCluster({ id: 55, keyword_count: 2, remaining_unenriched_count: 5, keywords: [{ keyword: 'page 1 kw' }], pagination: { page: 1, limit: 50, total: 2, total_pages: 2, has_more: true } });
+    await cvm.loadMoreClusterKeywords();
+    assert.deepEqual([cvm.activeCluster.keywords.length, cvm.activeCluster.keywords[1].keyword], [2, 'page 2 kw']);
+    cvm._setActiveCluster({ id: 55, keyword_count: 5, remaining_unenriched_count: 5, keywords: [] });
+    await cvm.enrichClusterVolumesNow('fleet');
+    assert.equal(nbPosts.at(-1).execution_mode, 'fleet');
+    assert.ok(cvm.clusterEnrichQueuedMessage.includes('Queued on GitHub Fleet'));
+    await cvm.enrichClusterVolumesNow('direct');
+    assert.equal(nbPosts.at(-1).execution_mode, 'direct');
+    assert.ok(cvm.formatClusterPeakDateUtc('2026-11-15').includes('2026'));
 
     const payload = await resolveAndAttachSsrBootstrap({
       sql: createMockSql((q) => {

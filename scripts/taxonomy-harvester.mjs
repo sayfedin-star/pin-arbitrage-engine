@@ -2,11 +2,12 @@
 /**
  * scripts/taxonomy-harvester.mjs
  *
- * Volume-Driven Dynamic 1..20 Runner Zero-Cookie Taxonomy Fleet CLI:
- * - `--stage0`: Plans due terms (ALL modes, `0` Pinterest HTTP scraping in Stage 0) and emits
- *   a bounded `< 220 KB` gzip+base64 manifest (or DB fallback) + `1..20` dynamic shards across all triggers.
- * - `--from-manifest`: Stage-1 shard worker (`0` discovery SQL when manifest present, `0` DB during HTTP, cache-only write).
- * - `--finalize`: Stage-2 consolidated domain back-sync, true folder summary & VPS cache invalidation.
+ * Uncapped Volume-Driven Dynamic 1..20 Runner Zero-Cookie Taxonomy & Cluster Sync CLI:
+ * - `--stage0`: Plans due terms (ALL modes incl. `cluster_sync`, `0` Pinterest HTTP scraping in Stage 0)
+ *   and emits a bounded `< 220 KB` gzip+base64 manifest OR deterministic `trends_cache` snapshot key
+ *   (`manifest_key`) + `1..20` dynamic shards across all triggers.
+ * - `--from-manifest`: Stage-1 shard worker (0 racy re-queries, 0 DB during HTTP, cache + predicted_peaks write).
+ * - `--finalize`: Stage-2 consolidated domain & cluster back-sync, true folder/cluster summary & VPS cache invalidation.
  */
 
 import fs from 'node:fs';
@@ -25,7 +26,7 @@ import {
   appendStepSummary,
   renderMarkdownTable
 } from './lib/fleet-runner.mjs';
-import { collectShardedGlobalDueTerms } from './lib/taxonomy-harvester-queries.mjs';
+import { collectShardedGlobalDueTerms, normalizeHarvestCountry } from './lib/taxonomy-harvester-queries.mjs';
 import {
   harvestTaxonomyForScope,
   harvestTermsFromManifest,
@@ -36,13 +37,16 @@ import {
   MAX_TAXONOMY_SHARDS,
   encodeHarvestManifestBounded,
   decodeHarvestManifest,
+  buildHarvestManifestSnapshotKey,
+  saveHarvestManifestSnapshot,
+  loadHarvestManifestSnapshot,
   computeDynamicShardPlan
 } from './lib/taxonomy-manifest-planner.mjs';
 import { probePgWireHandshake } from './lib/db-ws-tunnel-client.mjs';
 import { resolveTunnelTransportTier, runTunnelCliLauncher } from './lib/db-ws-tunnel-launcher.mjs';
 import { ensureCloudflaredBinary } from './lib/db-cloudflared-binary.mjs';
 
-const VALID_MODES = new Set(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync']);
+const VALID_MODES = new Set(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync', 'cluster_sync']);
 const TUNNEL_LAUNCHER_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'lib/db-ws-tunnel-launcher.mjs');
 
 function parseOptionalBoundedInt(raw, minValue, label) {
@@ -77,22 +81,13 @@ async function ensureDbBridgeForRun(dbUrl) {
     if (parsed.port) targetPort = Number(parsed.port) || 5432;
   } catch (_) {}
 
-  if (await probePgWireHandshake(targetHost, targetPort, 2_500)) {
-    return { pid: null, pidFile: null };
-  }
-  if (plan.tier === 'unconfigured_loopback' && isTestEnv) {
-    return { pid: null, pidFile: null };
-  }
+  if (await probePgWireHandshake(targetHost, targetPort, 2_500)) return { pid: null, pidFile: null };
+  if (plan.tier === 'unconfigured_loopback' && isTestEnv) return { pid: null, pidFile: null };
 
   const launched = await runTunnelCliLauncher({
     entryScriptPath: TUNNEL_LAUNCHER_PATH,
     argv: [],
-    env: {
-      ...process.env,
-      DATABASE_URL: dbUrl,
-      PAE_TUNNEL_LISTEN_HOST: targetHost,
-      PAE_TUNNEL_LISTEN_PORT: String(targetPort)
-    },
+    env: { ...process.env, DATABASE_URL: dbUrl, PAE_TUNNEL_LISTEN_HOST: targetHost, PAE_TUNNEL_LISTEN_PORT: String(targetPort) },
     ensureBinaryFn: ensureCloudflaredBinary,
     probeFn: (host, port, timeoutMs) => probePgWireHandshake(host, port, Math.max(timeoutMs || 0, 2_500))
   });
@@ -111,16 +106,12 @@ async function withShortManagedSql(applicationName, taskFn) {
     return await taskFn(sql);
   } finally {
     await sql.end({ timeout: 2 }).catch(() => {});
-    if (bridge.pid) {
-      try { process.kill(bridge.pid, 'SIGTERM'); } catch (_) {}
-    }
-    if (bridge.pidFile) {
-      try { fs.rmSync(bridge.pidFile, { force: true }); } catch (_) {}
-    }
+    if (bridge.pid) { try { process.kill(bridge.pid, 'SIGTERM'); } catch (_) {} }
+    if (bridge.pidFile) { try { fs.rmSync(bridge.pidFile, { force: true }); } catch (_) {} }
   }
 }
 
-async function emitStage0Outputs({ dueCount, hasDue, ranInline, shardCount, shards, manifestGzB64 }) {
+async function emitStage0Outputs({ dueCount, hasDue, ranInline, shardCount, shards, manifestGzB64, manifestKey = '', resolvedCountry = 'US' }) {
   const { matrixJson: shardsJson } = serializeFleetMatrixJson(shards, { label: 'shards' });
   await writeGitHubOutput('due_count', String(dueCount));
   await writeGitHubOutput('has_due', hasDue ? 'true' : 'false');
@@ -128,22 +119,31 @@ async function emitStage0Outputs({ dueCount, hasDue, ranInline, shardCount, shar
   await writeGitHubOutput('shard_count', String(shardCount));
   await writeGitHubOutput('shards', shardsJson);
   await writeGitHubOutput('manifest_gz_b64', manifestGzB64 || '');
+  await writeGitHubOutput('manifest_key', manifestKey || '');
+  await writeGitHubOutput('resolved_country', resolvedCountry || 'US');
 }
 
 function appendMetricSummary(heading, rows) {
   appendStepSummary(`### ${heading}\n\n${renderMarkdownTable(['Metric', 'Value'], rows)}\n`);
 }
 
-async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource = '' }) {
+async function runStage0({ mode, workspaceId, folderId, keywordId, clusterId, country, forceRefresh, triggerSource = '' }) {
   await runFleetLifecycle('taxonomy-harvester-stage0', async () => {
     const collected = await withShortManagedSql('pae-taxonomy-stage0', async (sql) => {
       const plan = await collectShardedGlobalDueTerms(sql, {
-        mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource, workerIndex: 0, workerTotal: 1
+        mode, workspaceId, folderId, keywordId, clusterId, country, forceRefresh, triggerSource, workerIndex: 0, workerTotal: 1
       });
-      if (plan.globalDueCount === 0 && (folderId || mode === 'campaign_sync')) {
-        await finalizeTaxonomyHarvest(sql, { slugs: [], mode, workspaceId, folderId, keywordId, processed: 0 });
+      const effCountry = normalizeHarvestCountry(country || plan.country);
+      if (plan.globalDueCount === 0 && (folderId || mode === 'campaign_sync' || (mode === 'cluster_sync' && clusterId))) {
+        await finalizeTaxonomyHarvest(sql, { slugs: [], mode, workspaceId, folderId, keywordId, clusterId, country: effCountry, processed: 0 });
       }
-      return plan;
+      const bounded = plan.globalDueCount > 0 ? encodeHarvestManifestBounded(plan.shardDue) : { manifestGzB64: '', bytes: 0, dbFallback: false };
+      let manifestKey = '';
+      if (plan.globalDueCount > 0 && bounded.dbFallback) {
+        manifestKey = buildHarvestManifestSnapshotKey({ mode, workspaceId, folderId, keywordId, clusterId, country: effCountry });
+        await saveHarvestManifestSnapshot(sql, { key: manifestKey, items: plan.shardDue, country: effCountry, mode, clusterId });
+      }
+      return { ...plan, effCountry, bounded, manifestKey };
     });
 
     const dueCount = Number(collected.globalDueCount || 0);
@@ -151,61 +151,57 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh,
 
     if (shardPlan.strategy === 'noop') {
       await notifyVpsCacheInvalidate({ workspaceId, folderId });
-      await emitStage0Outputs({ dueCount: 0, hasDue: false, ranInline: false, shardCount: 0, shards: [], manifestGzB64: '' });
-      console.log(`[taxonomy-harvester:stage0] mode=${mode} due=0 strategy=noop scopes=${collected.scopes.length} skippedManual=${collected.skippedManual}`);
+      await emitStage0Outputs({ dueCount: 0, hasDue: false, ranInline: false, shardCount: 0, shards: [], manifestGzB64: '', manifestKey: '', resolvedCountry: collected.effCountry });
+      console.log(`[taxonomy-harvester:stage0] mode=${mode} country=${collected.effCountry} due=0 strategy=noop scopes=${collected.scopes.length} skippedManual=${collected.skippedManual}`);
       appendMetricSummary('Zero-Cookie Taxonomy Stage 0 (No-Op)', [
         ['Mode', `\`${mode}\``],
+        ['Country', `\`${collected.effCountry}\``],
         ['Due Terms', `0 (fresh skipped: ${collected.freshSkipped})`],
         ['Strategy', '`noop` (0 shards)']
       ]);
       return;
     }
 
-    const { manifestGzB64, bytes: manifestBytes, dbFallback } = encodeHarvestManifestBounded(collected.shardDue);
+    const { manifestGzB64, bytes: manifestBytes, dbFallback } = collected.bounded;
     const capMax = MAX_TAXONOMY_SHARDS;
     await emitStage0Outputs({
-      dueCount, hasDue: true, ranInline: false,
-      shardCount: shardPlan.shardCount, shards: shardPlan.shards, manifestGzB64
+      dueCount, hasDue: true, ranInline: false, shardCount: shardPlan.shardCount, shards: shardPlan.shards,
+      manifestGzB64, manifestKey: collected.manifestKey, resolvedCountry: collected.effCountry
     });
     console.log(
-      `[taxonomy-harvester:stage0] mode=${mode} due=${dueCount} strategy=sharded shards=${shardPlan.shardCount}/${capMax} ` +
-      `trigger=${triggerSource || 'standalone'} manifestMode=${dbFallback ? 'db_fallback' : 'gzip_b64'} ` +
+      `[taxonomy-harvester:stage0] mode=${mode} country=${collected.effCountry} due=${dueCount} strategy=sharded shards=${shardPlan.shardCount}/${capMax} ` +
+      `trigger=${triggerSource || 'standalone'} manifestMode=${dbFallback ? 'trends_cache_snapshot' : 'gzip_b64'} ` +
       `manifestBytes=${manifestBytes} scopes=${collected.scopes.length} skippedManual=${collected.skippedManual}`
     );
     appendMetricSummary('Zero-Cookie Taxonomy Stage 0 (Sharded Fleet Plan)', [
       ['Mode', `\`${mode}\``],
+      ['Country', `\`${collected.effCountry}\``],
       ['Active Scopes', `${collected.scopes.length} (skipped manual: ${collected.skippedManual})`],
       ['Due Terms', `${dueCount} (fresh skipped: ${collected.freshSkipped})`],
       ['Dynamic Shards', `${shardPlan.shardCount} / ${capMax}`],
-      ['Compressed Manifest', dbFallback ? 'DB fallback (>= 220 KiB)' : `${(manifestGzB64.length / 1024).toFixed(1)} KiB`]
+      ['Manifest Store', dbFallback ? `Deterministic snapshot (\`${collected.manifestKey}\`)` : `${(manifestGzB64.length / 1024).toFixed(1)} KiB gzip+b64`]
     ]);
   }, { requireDb: false, dbUrl: null, setDefaultDispatcher, worker: { defaultTotal: 1 }, skipStartupJitter: true });
 }
 
-async function runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource = '' }) {
+async function runFromManifest({ manifestGzB64, manifestKey, concurrency, partition, mode, workspaceId, folderId, clusterId, country }) {
+  const effCountry = normalizeHarvestCountry(country);
   await runFleetLifecycle('taxonomy-harvester-shard', async ({ signal, workerIndex, workerTotal, workerSlot }) => {
     let manifestSource = manifestGzB64;
-    let sliceIndex = workerIndex;
-    let sliceTotal = workerTotal;
-    if (!manifestSource) {
-      const collected = await withShortManagedSql(`pae-taxonomy-plan-s${workerSlot}of${workerTotal}`, (sql) => (
-        collectShardedGlobalDueTerms(sql, {
-          mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource, workerIndex, workerTotal
-        })
+    if (!manifestSource && manifestKey) {
+      manifestSource = await withShortManagedSql(`pae-taxonomy-snap-s${workerSlot}of${workerTotal}`, (sql) => (
+        loadHarvestManifestSnapshot(sql, { key: manifestKey, country: effCountry })
       ));
-      manifestSource = collected.shardDue;
-      sliceIndex = 0;
-      sliceTotal = 1;
     }
     const summary = await harvestTermsFromManifest(manifestSource, {
-      workerIndex: sliceIndex, workerTotal: sliceTotal, concurrency, signal,
+      workerIndex, workerTotal, concurrency, mode, workspaceId, folderId, clusterId, country: effCountry, signal,
       withWriteSqlFn: async (writeCb) => withShortManagedSql(`pae-taxonomy-s${workerSlot}of${workerTotal}`, writeCb)
     });
     console.log(`[taxonomy-harvester:shard ${workerSlot}/${workerTotal}] Completed:`, JSON.stringify(summary));
     appendMetricSummary(`Zero-Cookie Taxonomy Shard ${workerSlot}/${workerTotal}`, [
-      ['Shard Share', `${summary.shard_due_count} / ${summary.manifest_total} (${manifestGzB64 ? '0 discovery SQL' : 'DB fallback slice'})`],
+      ['Shard Share', `${summary.shard_due_count} / ${summary.manifest_total} (${manifestGzB64 ? '0 discovery SQL' : 'deterministic snapshot'})`],
       ['Harvested', `${summary.processed} (mapped: ${summary.mapped}, unmapped: ${summary.unmapped}, transient: ${summary.transient_errors})`],
-      ['Cache Upserted', `${summary.cache_written} (0 domain UPDATEs)`],
+      ['Cache Upserted', `${summary.cache_written} (predicted_peaks: ${summary.predicted_peaks_written})`],
       ['Rate Limited', summary.rate_limited ? 'Yes (stopped early safely)' : 'No'],
       ['Duration', `${(summary.duration_ms / 1000).toFixed(1)}s`]
     ]);
@@ -215,28 +211,36 @@ async function runFromManifest({ manifestGzB64, concurrency, partition, mode, wo
   });
 }
 
-async function runFinalize({ manifestGzB64, mode, workspaceId, folderId, keywordId }) {
+async function runFinalize({ manifestGzB64, manifestKey, mode, workspaceId, folderId, keywordId, clusterId, country }) {
+  const effCountry = normalizeHarvestCountry(country);
   await runFleetLifecycle('taxonomy-harvester-finalize', async () => {
-    const items = decodeHarvestManifest(manifestGzB64);
+    const inlineItems = decodeHarvestManifest(manifestGzB64);
     const result = await withShortManagedSql('pae-taxonomy-finalize', async (sql) => {
+      let items = inlineItems;
+      if (items.length === 0 && manifestKey) {
+        items = await loadHarvestManifestSnapshot(sql, { key: manifestKey, country: effCountry });
+      }
       let slugs = items.map((x) => x.slug);
       if (slugs.length === 0) {
         const recentRows = await sql`
-          SELECT slug
-          FROM pinterest_interest_taxonomy
-          WHERE country = 'US' AND updated_at >= NOW() - INTERVAL '2 hours'
-          ORDER BY updated_at DESC LIMIT 10000;
+          SELECT slug FROM pinterest_interest_taxonomy
+          WHERE country = ${effCountry} AND updated_at >= NOW() - INTERVAL '2 hours'
+          ORDER BY updated_at DESC;
         `;
         slugs = (recentRows || []).map((r) => String(r.slug || '').trim()).filter(Boolean);
       }
-      return finalizeTaxonomyHarvest(sql, { slugs, mode, workspaceId, folderId, keywordId, processed: folderId ? slugs.length : null });
+      return finalizeTaxonomyHarvest(sql, {
+        slugs, mode, workspaceId, folderId, keywordId, clusterId, country: effCountry,
+        processed: (folderId || clusterId) ? slugs.length : null
+      });
     });
     await notifyVpsCacheInvalidate({ workspaceId, folderId });
     console.log('[taxonomy-harvester:finalize] Completed:', JSON.stringify(result));
     appendMetricSummary('Zero-Cookie Taxonomy Stage 2 (Consolidated Finalize)', [
       ['Mode', `\`${mode}\``],
+      ['Country', `\`${effCountry}\``],
       ['Harvested Slugs Checked', result.slugs_checked],
-      ['Domain Back-Sync', `keywords: ${result.keywords_synced}, expansions: ${result.expansions_synced}`],
+      ['Domain Back-Sync', `keywords: ${result.keywords_synced}, expansions: ${result.expansions_synced}, cluster_keywords: ${result.cluster_keywords_synced || 0}`],
       ['Folders Stamped', result.folders_stamped]
     ]);
   }, { requireDb: false, dbUrl: null, worker: { defaultTotal: 1 }, skipStartupJitter: true });
@@ -251,13 +255,16 @@ async function main() {
   const workspaceId = parseOptionalWorkspaceId(flags['workspace-id'] ?? flags.workspace_id ?? process.env.WORKSPACE_ID);
   const folderId = parseOptionalPosInt(flags['folder-id'] ?? flags.folder_id ?? process.env.FOLDER_ID);
   const keywordId = parseOptionalPosInt(flags['keyword-id'] ?? flags.keyword_id ?? process.env.KEYWORD_ID);
+  const clusterId = parseOptionalPosInt(flags['cluster-id'] ?? flags.cluster_id ?? process.env.CLUSTER_ID);
+  const country = String(flags.country ?? process.env.COUNTRY ?? '').trim().toUpperCase();
   const forceRefresh = parseBoolFlag(flags['force-refresh'] ?? flags.force ?? process.env.FORCE_REFRESH, false);
   const concurrency = parseOptionalPosInt(flags.concurrency ?? process.env.CONCURRENCY) || 4;
   const triggerSource = String(flags['trigger-source'] ?? flags.trigger_source ?? process.env.TRIGGER_SOURCE ?? '').trim().toLowerCase();
   const manifestGzB64 = String(flags['manifest-gz-b64'] ?? flags.manifest_gz_b64 ?? process.env.MANIFEST_GZ_B64 ?? '').trim();
+  const manifestKey = String(flags['manifest-key'] ?? flags.manifest_key ?? process.env.MANIFEST_KEY ?? '').trim();
 
   if (parseBoolFlag(flags.stage0 ?? process.env.STAGE0, false) || parseBoolFlag(flags['plan-only'] ?? process.env.PLAN_ONLY, false)) {
-    await runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource });
+    await runStage0({ mode, workspaceId, folderId, keywordId, clusterId, country, forceRefresh, triggerSource });
     return;
   }
 
@@ -268,11 +275,11 @@ async function main() {
   });
 
   if (parseBoolFlag(flags['from-manifest'] ?? process.env.FROM_MANIFEST, false)) {
-    await runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, triggerSource });
+    await runFromManifest({ manifestGzB64, manifestKey, concurrency, partition, mode, workspaceId, folderId, clusterId, country });
     return;
   }
   if (parseBoolFlag(flags.finalize ?? process.env.FINALIZE, false)) {
-    await runFinalize({ manifestGzB64, mode, workspaceId, folderId, keywordId });
+    await runFinalize({ manifestGzB64, manifestKey, mode, workspaceId, folderId, keywordId, clusterId, country });
     return;
   }
 
@@ -282,7 +289,7 @@ async function main() {
       ? () => createSqlClient(dbUrl, { applicationName: `pae-taxonomy-s${workerSlot}of${workerTotal}`.slice(0, 63), max: resolvePgPoolMax() })
       : null;
     const summary = await harvestTaxonomyForScope(sql, {
-      mode, workspaceId, folderId, keywordId, forceRefresh,
+      mode, workspaceId, folderId, keywordId, clusterId, country, forceRefresh,
       workerIndex, workerTotal, concurrency, reconnectSqlFn, signal
     });
     console.log(`[taxonomy-harvester] Shard ${workerSlot}/${workerTotal} completed:`, JSON.stringify(summary));

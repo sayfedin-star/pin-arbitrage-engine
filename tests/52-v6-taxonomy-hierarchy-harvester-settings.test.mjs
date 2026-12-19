@@ -13,6 +13,7 @@ import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
 import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
+import { getNewbornPageHtml } from '../src/ui/newborn/index.mjs';
 import { STANDALONE_TREE_KEY, classifyInterestHierarchy, matchesTaxonomyBranch, buildUnifiedCategoryTrees } from '../src/domain/taxonomy-tree.mjs';
 import { buildCanonicalTaxonomyChain } from '../src/modules/keywords/taxonomy-service.mjs';
 import { getScopedTaxonomyIntelligence } from '../src/modules/keywords/scoped-taxonomy-engine.mjs';
@@ -230,7 +231,8 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
       mode: 'campaign_sync', workspaceId: 1, folderId: 12, triggerSource: 'fanout', forceRefresh: false
     });
     const annQ = preLimitSql.calls.find((c) => /FROM grouped_tags gt/i.test(c.sql));
-    assert.ok(annQ && annQ.sql.includes('LEFT JOIN pinterest_interest_taxonomy pit') && annQ.sql.indexOf('pit.slug IS NULL') < annQ.sql.lastIndexOf('LIMIT'));
+    assert.ok(annQ && annQ.sql.includes('LEFT JOIN pinterest_interest_taxonomy pit') && annQ.sql.includes('pit.slug IS NULL'));
+    assert.equal(/FROM grouped_tags gt[\s\S]*\bLIMIT\s+\d+/i.test(annQ.sql), false, 'Annotation harvest query must be uncapped (no LIMIT 1500/5000)');
     assert.ok(annQ.sql.includes('HAVING COUNT(DISTINCT pin_id) >='));
     assert.deepEqual(plRes.shardDue.map((d) => d.slug), ['deep-term-1501']);
 
@@ -423,5 +425,14 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
 
     const kRig = makeRig('keywords', 'keywordStudio()', '/keywords/easy-lunch-ideas');
     assertAlpineTemplateBindings({ html: getKeywordsPageHtml('easy-lunch-ideas', '', '2'), appInstance: kRig.appInstance, win: kRig.win, doc: kRig.doc, storage: kRig.storage, extraScopes: [kRig.wsSwitcherApp, kRig.cmdPaletteApp], label: 'keywords-v6' });
+
+    const nbHtml = getNewbornPageHtml();
+    assert.ok(nbHtml.includes('90d Peak') && nbHtml.includes('Last Enriched (UTC)') && nbHtml.includes("enrichClusterVolumesNow('fleet')") && nbHtml.includes("enrichClusterVolumesNow('direct')"), 'Discover cluster UI must expose 90d Peak, Last Enriched (UTC), and Fleet vs VPS Now');
+    const nbRig = instantiateStudioWithShell({
+      shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code,
+      studioCode: `${getClientJsAsset('catalogs').code}\n${getClientJsAsset('newborn').code}`,
+      factoryExpr: "newbornStudioApp('', 'cluster')", pathname: '/discover'
+    });
+    assertAlpineTemplateBindings({ html: nbHtml, appInstance: nbRig.appInstance, win: nbRig.win, doc: nbRig.doc, storage: nbRig.storage, extraScopes: [nbRig.wsSwitcherApp, nbRig.cmdPaletteApp], label: 'discover-cluster-v6' });
   });
 });

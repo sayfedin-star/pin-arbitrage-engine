@@ -166,6 +166,25 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       });
       assert.equal(errSum.cache_written, 0);
       assert.equal(dbOpenedOnTransient, false, '0 DB opens when shard has 0 cacheable entries');
+
+      // cluster_sync shard persists predicted_peaks_90d + non-US country write-through
+      const csQueries = [];
+      const csWriteSql = createMockSql((q) => { csQueries.push(q); return /INSERT INTO trends_cache/i.test(q) ? [{ filter_key: 'autumn porch' }] : []; });
+      const csShard = await harvestTermsFromManifest(
+        [{ slug: 'autumn-porch', term: 'Autumn Porch' }],
+        {
+          mode: 'cluster_sync', workspaceId: 1, clusterId: 77, country: 'GB',
+          workerIndex: 0, workerTotal: 1, concurrency: 1, jitterMinMs: 0, jitterMaxMs: 0,
+          writeSql: csWriteSql,
+          fetchOutcomeFn: async () => ({ outcome: 'mapped', found: true, transient_error: false, http_status: 200, data: { id: '9877', name: 'Autumn Porch', internal_search_count: 52000, seo_breadcrumbs: ['Home'] } }),
+          fetchImpl: async (url) => {
+            assert.ok(String(url).includes('country=GB') && String(url).includes('predicted_days=90'));
+            return new Response(JSON.stringify({ 'autumn porch': { normalized_trends: { '2026-09-01': 40, '2026-09-08': 60 }, predicted_trends: { '2026-10-20': 96 } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+          }
+        }
+      );
+      assert.deepEqual([csShard.mapped, csShard.predicted_peaks_written], [1, 1]);
+      assert.ok(csQueries.some((q) => /INSERT INTO trends_cache/i.test(q)) && csQueries.some((q) => /UPDATE newborn_cluster_keywords/i.test(q)));
     });
 
     it('runs 1 consolidated Stage-2 domain back-sync, stamps true post-harvest folder totals & retries VPS cache invalidate', async () => {
@@ -362,18 +381,18 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         assert.equal(Object.hasOwn(dispatched[1].inputs, 'max_terms'), false, 'max_terms is no longer a declared taxonomy-harvester.yml input');
       });
 
-      // Stage-0 collectShardedGlobalDueTerms for campaign_sync plans > 500 terms (fixed 5,000 budget)
+      // Stage-0 collectShardedGlobalDueTerms for campaign_sync is fully uncapped (> 5,000 terms)
       const bigCampSql = createMockSql((q) => {
         if (/FROM keyword_folders kf/i.test(q)) {
           return [{ folder_id: 12, workspace_id: 1, name: 'Big Campaign', metadata: {}, ws_targets: {} }];
         }
         if (/FROM pin_tags WHERE slug_val/i.test(q)) {
-          return Array.from({ length: 650 }, (_, i) => ({ slug: `bulk-ann-${i}`, term: `Bulk Ann ${i}`, pin_count: 2, velocity_sum: 10, max_saves: 100 }));
+          return Array.from({ length: 5150 }, (_, i) => ({ slug: `bulk-ann-${i}`, term: `Bulk Ann ${i}`, pin_count: 2, velocity_sum: 10, max_saves: 100 }));
         }
         return [];
       });
       const plan = await collectShardedGlobalDueTerms(bigCampSql, { mode: 'campaign_sync', workspaceId: 1, folderId: 12 });
-      assert.equal(plan.globalDueCount, 650, 'campaign_sync must NOT cap at 500');
+      assert.equal(plan.globalDueCount, 5150, 'campaign_sync must NOT cap at legacy 500 or 5,000 budgets');
     });
   });
 

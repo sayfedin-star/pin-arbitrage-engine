@@ -5,11 +5,12 @@
  * - `GET / POST /api/newborn/launchpad`
  * - `GET /api/newborn/idea-intelligence`
  * - `POST /api/newborn/cluster/build`
- * - `POST /api/newborn/cluster/enrich`
+ * - `POST /api/newborn/cluster/enrich` (Hybrid: Fleet 202 default, explicit Direct when 1..9)
  * - `POST /api/newborn/cluster/hunt`
  */
 
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
+import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
 import { normalizeTrendCountry } from '../modules/keywords/trends-service.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
@@ -19,15 +20,20 @@ import {
 } from '../modules/newborn/launchpad.mjs';
 import { buildNewbornKeywordCluster, enrichClusterRemainingVolumes } from '../modules/newborn/cluster-builder.mjs';
 import {
+  enforceClusterWireBudget,
+  getClusterKeywordCounts,
+  listClusterKeywordsForWork
+} from '../modules/newborn/cluster-keywords-repo.mjs';
+import {
   jsonResponse,
   clampLimit,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  checkPinterestCircuitBreaker
+  checkPinterestCircuitBreaker,
+  redactSecrets
 } from '../http/security-and-response.mjs';
 import {
   bustNewbornMutationCaches,
-  deepMergePlain,
   buildHuntOverridesFromBody,
   computeEstimatedPinBudget,
   resolveNewbornFolderInput,
@@ -38,12 +44,13 @@ import {
 } from './newborn-helpers.mjs';
 
 const MAX_CLUSTER_HUNT_KEYWORDS = 500;
+const MAX_DIRECT_ENRICH_KEYWORDS = 9;
 const INVALID_COUNTRY_MSG = 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).';
 const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
 const strOr = (v, fb = '') => (typeof v === 'string' ? v : fb);
 
 export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
-  // 1A. GET /api/newborn/launchpad (pure read from trends_cache + workspace_newborn_pins)
+  // 1A. GET /api/newborn/launchpad
   app.get('/api/newborn/launchpad', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
@@ -73,7 +80,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
     return jsonResponse({ success: true, ...feed }, 200, 15);
   });
 
-  // 1B. POST /api/newborn/launchpad (live refresh against trends.pinterest.com — isolated 'trends' breaker)
+  // 1B. POST /api/newborn/launchpad
   app.post('/api/newborn/launchpad', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
@@ -168,13 +175,13 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         scopes: ['newborn', 'trends', 'folders'],
         edgePrefixes: ['newborn', 'trends', 'folders']
       });
-      return jsonResponse({ success: true, cluster, related_pins_status: cluster.related_pins_status }, 200, -1);
+      return jsonResponse(enforceClusterWireBudget({ success: true, cluster, related_pins_status: cluster.related_pins_status }), 200, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
     }
   });
 
-  // 3B. POST /api/newborn/cluster/enrich
+  // 3B. POST /api/newborn/cluster/enrich (Fleet 202 default; Direct allowed when targeted count <= 9)
   app.post('/api/newborn/cluster/enrich', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
@@ -183,22 +190,94 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
       if (rawBatchLimit !== undefined && rawBatchLimit !== null && rawBatchLimit !== '' && parseStrictPositiveInt(rawBatchLimit) === null) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer batch_limit is required.' }, 400, -1);
       }
+      const rawExecMode = body?.execution_mode ?? body?.executionMode;
+      let execMode = 'fleet';
+      if (rawExecMode !== undefined && rawExecMode !== null && rawExecMode !== '') {
+        if (typeof rawExecMode !== 'string') {
+          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400, -1);
+        }
+        const normMode = rawExecMode.trim().toLowerCase();
+        if (normMode !== 'fleet' && normMode !== 'direct' && normMode !== 'auto') {
+          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid execution_mode "${rawExecMode}". Expected fleet, direct, or auto.` }, 400, -1);
+        }
+        execMode = normMode === 'direct' ? 'direct' : 'fleet';
+      }
+
+      const rawRetry = Array.isArray(body?.retry_keywords) ? body.retry_keywords : (Array.isArray(body?.retryKeywords) ? body.retryKeywords : null);
+      if (rawRetry && rawRetry.some((v) => v !== null && v !== undefined && typeof v !== 'string' && typeof v !== 'number')) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'retry_keywords entries must be strings.' }, 400, -1);
+      }
+      const retryKeywords = rawRetry ? Array.from(new Set(rawRetry.map((v) => String(v || '').trim().toLowerCase()).filter(Boolean))) : null;
+      const retryErrorsOnly = Boolean(body?.retry_errors ?? body?.retryErrors);
+      const forceRefresh = Boolean(body?.force_refresh ?? body?.forceRefresh ?? retryErrorsOnly);
+
       const clusterRow = await resolveNewbornClusterInput(sql, body, null, workspaceId, { required: true });
-      const cb = await checkPinterestCircuitBreaker(env);
-      if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
-      const cluster = await enrichClusterRemainingVolumes(sql, clusterRow.id, {
-        workspaceId, batchLimit: rawBatchLimit ?? 40,
-        retryKeywords: Array.isArray(body?.retry_keywords) ? body.retry_keywords : (Array.isArray(body?.retryKeywords) ? body.retryKeywords : null),
-        retryErrorsOnly: Boolean(body?.retry_errors ?? body?.retryErrors),
-        routerOptions: buildRouterOpts(env),
-        env
+      const country = clusterRow.country || 'US';
+      const counts = await getClusterKeywordCounts(sql, { clusterId: clusterRow.id, workspaceId, country });
+      const targetedCount = retryKeywords && retryKeywords.length > 0
+        ? retryKeywords.length
+        : (retryErrorsOnly
+          ? (counts.failed || Number(clusterRow.failed_volume_count || 0))
+          : (counts.total > 0 ? counts.remaining : Number(clusterRow.remaining_unenriched_count || 0)));
+
+      if (execMode === 'direct') {
+        if (targetedCount > MAX_DIRECT_ENRICH_KEYWORDS) {
+          return jsonResponse({
+            success: false,
+            error: 'DIRECT_ENRICH_LIMIT_EXCEEDED',
+            message: `Direct VPS enrichment is limited to ${MAX_DIRECT_ENRICH_KEYWORDS} keywords (targeted ${targetedCount}). Use Fleet (Background) mode instead.`
+          }, 400, -1);
+        }
+        const cb = await checkPinterestCircuitBreaker(env);
+        if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
+        const cluster = await enrichClusterRemainingVolumes(sql, clusterRow.id, {
+          workspaceId,
+          batchLimit: rawBatchLimit ?? null,
+          retryKeywords,
+          retryErrorsOnly,
+          routerOptions: buildRouterOpts(env),
+          env
+        });
+        await bustNewbornMutationCaches(workspaceId, {
+          folderId: clusterRow?.folder_id ?? null,
+          scopes: ['newborn', 'trends', 'folders'],
+          edgePrefixes: ['newborn', 'trends', 'folders']
+        });
+        return jsonResponse(enforceClusterWireBudget({ success: true, execution_mode: 'direct', cluster }), 200, -1);
+      }
+
+      const dispatch = await dispatchGitHubWorkflow(env, {
+        workflowFile: 'taxonomy-harvester.yml',
+        allowPat: true,
+        inputs: {
+          mode: 'cluster_sync',
+          workspace_id: String(workspaceId),
+          folder_id: clusterRow.folder_id ? String(clusterRow.folder_id) : '',
+          keyword_id: '',
+          cluster_id: String(clusterRow.id),
+          country: String(country),
+          force_refresh: forceRefresh ? 'true' : 'false',
+          skip_wakeup: 'false',
+          trigger_source: 'manual'
+        }
       });
-      await bustNewbornMutationCaches(workspaceId, {
-        folderId: clusterRow?.folder_id ?? null,
-        scopes: ['newborn', 'trends', 'folders'],
-        edgePrefixes: ['newborn', 'trends', 'folders']
-      });
-      return jsonResponse({ success: true, cluster }, 200, -1);
+      if (!dispatch.ok) {
+        return dispatch.missingToken
+          ? jsonResponse({ success: false, error: 'FLEET_DISPATCH_UNCONFIGURED', message: 'GitHub Fleet dispatch requires GITHUB_PAT or GITHUB_TOKEN to be configured on the server.' }, 503, -1)
+          : jsonResponse({ success: false, error: dispatch.code || 'DISPATCH_FAILED', message: redactSecrets(dispatch.error || 'Failed to dispatch taxonomy-harvester.yml.') }, dispatch.status || 502, -1);
+      }
+      return jsonResponse({
+        success: true,
+        queued: true,
+        execution_mode: 'fleet',
+        workflow: 'taxonomy-harvester.yml',
+        mode: 'cluster_sync',
+        workspace_id: workspaceId,
+        cluster_id: clusterRow.id,
+        country,
+        targeted_count: targetedCount,
+        force_refresh: forceRefresh
+      }, 202, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
     }
@@ -216,9 +295,19 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         fallbackFolderId: clusterRow?.folder_id ?? null
       });
       const effectiveFolderId = folderRow ? folderRow.id : null;
-      const rawSelected = Array.isArray(body?.keywords)
-        ? body.keywords
-        : (Array.isArray(body?.seed_queries) ? body.seed_queries : (Array.isArray(clusterRow?.keywords) ? clusterRow.keywords : []));
+      let rawSelected;
+      if (Array.isArray(body?.keywords)) {
+        rawSelected = body.keywords;
+      } else if (Array.isArray(body?.seed_queries)) {
+        rawSelected = body.seed_queries;
+      } else if (clusterRow) {
+        const allClusterKws = await listClusterKeywordsForWork(sql, {
+          clusterId: clusterRow.id, workspaceId, country: clusterRow.country || 'US'
+        });
+        rawSelected = allClusterKws.length > 0 ? allClusterKws : (Array.isArray(clusterRow.keywords) ? clusterRow.keywords : []);
+      } else {
+        rawSelected = [];
+      }
       const selectedKeywords = Array.from(new Set(
         rawSelected
           .map((k) => toSafePrimitiveString(typeof k === 'string' ? k : (k?.keyword || k?.expanded_term || k?.term)).trim().toLowerCase())
@@ -234,8 +323,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         }, 400, -1);
       }
       const effectiveBody = effectiveFolderId !== null ? { ...body, folder_id: effectiveFolderId } : { ...body, folder_id: null };
-      const baseOverrides = buildHuntOverridesFromBody(effectiveBody) || {};
-      const clusterOverrides = deepMergePlain(baseOverrides, { discovery: { max_queries_per_run: Math.max(selectedKeywords.length, 25) } });
+      const clusterOverrides = buildHuntOverridesFromBody(effectiveBody) || undefined;
       return await dispatchHuntExecution({
         sql, workspaceId, env, ctx, reply, body: effectiveBody,
         runType: 'discovery',

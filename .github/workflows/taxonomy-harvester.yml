@@ -63,7 +63,7 @@ on:
         default: 'manual'
 
 concurrency:
-  group: taxonomy-harvester-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.keyword_id != '' && format('kw-{0}-ws-{1}', inputs.keyword_id, inputs.workspace_id || 'all') || (github.event_name == 'schedule' && 'cron' || format('ws-{0}-{1}', inputs.workspace_id || 'all', inputs.mode || 'scheduled_due'))) }}
+  group: taxonomy-harvester-${{ github.ref }}-${{ inputs.cluster_id != '' && format('cluster-{0}', inputs.cluster_id) || (inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.keyword_id != '' && format('kw-{0}-ws-{1}', inputs.keyword_id, inputs.workspace_id || 'all') || (github.event_name == 'schedule' && 'cron' || format('ws-{0}-{1}', inputs.workspace_id || 'all', inputs.mode || 'scheduled_due')))) }}
   cancel-in-progress: false
 
 permissions:
@@ -78,7 +78,7 @@ jobs:
   # ============================================================================
   # STAGE 0: Unified Volume-Driven Fleet Planner (ALL Modes, 1..20 Dynamic Shards)
   # - due == 0: stamp fresh summary, invalidate VPS cache, 0 shards spawned
-  # - > 0 due: emit bounded gzip+base64 manifest (or DB fallback) + 1..20 shards
+  # - > 0 due: emit bounded gzip+base64 manifest (or deterministic trends_cache snapshot key) + 1..20 shards
   # ============================================================================
   plan-fleet:
     name: Stage 0 - Plan & Route Taxonomy Fleet
@@ -91,6 +91,8 @@ jobs:
       shard_count: ${{ steps.plan.outputs.shard_count }}
       shards: ${{ steps.plan.outputs.shards }}
       manifest_gz_b64: ${{ steps.plan.outputs.manifest_gz_b64 }}
+      manifest_key: ${{ steps.plan.outputs.manifest_key }}
+      resolved_country: ${{ steps.plan.outputs.resolved_country }}
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v5
@@ -203,12 +205,13 @@ jobs:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           MANIFEST_GZ_B64: ${{ needs.plan-fleet.outputs.manifest_gz_b64 }}
+          MANIFEST_KEY: ${{ needs.plan-fleet.outputs.manifest_key }}
           HARVEST_MODE: ${{ github.event_name == 'schedule' && 'scheduled_due' || (inputs.mode || 'scheduled_due') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id }}
           KEYWORD_ID: ${{ inputs.keyword_id }}
           CLUSTER_ID: ${{ inputs.cluster_id || '' }}
-          COUNTRY: ${{ inputs.country || '' }}
+          COUNTRY: ${{ needs.plan-fleet.outputs.resolved_country || inputs.country || '' }}
           FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
           TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
           WORKER_INDEX: ${{ matrix.worker_index }}
@@ -267,11 +270,12 @@ jobs:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           MANIFEST_GZ_B64: ${{ needs.plan-fleet.outputs.manifest_gz_b64 }}
+          MANIFEST_KEY: ${{ needs.plan-fleet.outputs.manifest_key }}
           HARVEST_MODE: ${{ github.event_name == 'schedule' && 'scheduled_due' || (inputs.mode || 'scheduled_due') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id }}
           KEYWORD_ID: ${{ inputs.keyword_id }}
           CLUSTER_ID: ${{ inputs.cluster_id || '' }}
-          COUNTRY: ${{ inputs.country || '' }}
+          COUNTRY: ${{ needs.plan-fleet.outputs.resolved_country || inputs.country || '' }}
           TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
         run: node scripts/taxonomy-harvester.mjs --finalize

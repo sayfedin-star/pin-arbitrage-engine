@@ -173,11 +173,14 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
         assert.ok(allSqlText.includes('jsonb_build_object'), 'Must project lean taxonomy JSONB');
         assert.equal(/tc\.payload\s+AS\s+taxonomy_payload/i.test(allSqlText), false, 'Must never SELECT raw tc.payload');
         assert.ok(allSqlText.includes('wnp.folder_id IS NULL') && allSqlText.includes('campaign_pin_graph_seeds') && allSqlText.includes('pins_daily_metrics pdm'));
+        assert.equal(/\bLIMIT\s+400\b/i.test(allSqlText), false, 'scoped-taxonomy-sql must not truncate keyword/expansion pivots at LIMIT 400');
 
-        // Warm cache slicing (0 universe queries) + warm zero_annotations & tree pins parity (0 SQL queries!)
+        // Warm cache slicing (0 universe queries) + Campaign surface=all kwPivotRows retention + warm zero_annotations & tree pins parity
         const aggWarm = aggQueries;
-        const jSorted = (await get('/api/folders/12/taxonomy?surface=all&tab=top&tab_sort=volume&tab_limit=1&tab_page=1')).json();
-        assert.deepEqual([aggQueries, jSorted.telemetry?.total_unique_slugs, jSorted.tabs.top_interests[0].slug, jSorted.explorer, jSorted.category_trees], [aggWarm, 3, 'bento-lunch', undefined, undefined]);
+        const jSorted = (await get('/api/folders/12/taxonomy?surface=all&tab=top&tab_sort=volume&tab_limit=10&tab_page=1')).json();
+        assert.deepEqual([aggQueries, jSorted.telemetry?.total_unique_slugs, jSorted.tabs.top_interests[0].slug, jSorted.explorer, jSorted.category_trees], [aggWarm, 5, 'bento-lunch', undefined, undefined]);
+        const allTopSlugs = jSorted.tabs.top_interests.map((r) => r.slug);
+        assert.ok(allTopSlugs.includes('easy-sheet-pan-dinner') && allTopSlugs.includes('healthy-sheet-pan-dinner'), 'Campaign surface=all must retain kwPivotRows');
         const jZero = (await get('/api/folders/12/taxonomy/pins?surface=all&mode=zero_annotations')).json();
         assert.deepEqual([jZero.mode, jZero.total, jZero.pins.length], ['zero_annotations', 2, 2]);
         const jBp = (await get('/api/folders/12/taxonomy/pins?surface=all&tree=Food%20%3E%20Dinner&page=1&limit=2&sort=age')).json();

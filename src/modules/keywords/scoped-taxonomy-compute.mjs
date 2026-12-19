@@ -286,7 +286,7 @@ export async function computeScopedTaxonomyBaseState(sql, {
   const triplets = formatMinedTuplesWithTaxonomy(mined.rawTriplets, taxSummaryBySlug, { totalScopedPins, tupleSize: 3, includeKwCount: isCamp });
 
   let baseRows;
-  if (!isCamp && cleanSurface === 'all') {
+  if (cleanSurface === 'all') {
     const merged = new Map();
     for (const r of formattedAnnRows) merged.set(r.slug, { ...r, sources: [...r.sources] });
     for (const kr of kwPivotRows) {
