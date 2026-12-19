@@ -4,8 +4,7 @@
  * Offline Alpine.js Binding, Handler, Mixin Duplicate-Key, `x-show`+`:style` Collision,
  * and Hard DOM-XSS Static Auditor (`R2-GT-P1-04` & `R2-GT-P1-05`, `<= 418 NL`).
  *
- * Cross-track compatible: dynamically evaluates `'catalogs'` first if registered in
- * `clientAssets` so both 10-asset (`wave4/track-b`) and 11-asset (merged Track A+B) run cleanly.
+ * Evaluates `'catalogs'` first (locked 11-asset Wave-4 layout) before page-referenced client bundles.
  */
 
 import vm from 'node:vm';
@@ -278,7 +277,7 @@ function createMinimalVmContext({ shellScript, assetScripts, referencedAssetName
     evaluated.add(name);
     script.runInContext(win);
   };
-  // Cross-track compatibility: evaluate 'catalogs' first whenever present (Track A+B merged 11-asset layout)
+  // Locked Wave-4 11-asset layout: evaluate 'catalogs' first whenever present in assetScripts
   if (assetScripts.has('catalogs')) evalAsset('catalogs');
   evalAsset('command-palette');
   for (const scriptCode of inlineBootScripts) {

@@ -433,7 +433,7 @@ describe('93. PR #13 Track 3 — Edge Worker 5-Module Split, Provenance Stamping
     assert.equal(invalidMode.status, 2, 'Invalid mode must fail closed with exit code 2');
   });
 
-  it('5. enforces < 400 LOC on workers/wake-shield/src/*.mjs and < 500 LOC on .github/actions/** & scripts/**/*.sh while keeping SQL migrations & public/vendor/** LOC-exempt', async () => {
+  it('5. enforces < 400 LOC on workers/wake-shield/src/*.mjs and <= 418 NL on .github/actions/** & scripts/**/*.sh while keeping SQL migrations & public/vendor/** LOC-exempt', async () => {
     const makeMjs = (n) => `${Array.from({ length: n }, (_, i) => `const x${i} = ${i};`).join('\n')}\n`;
     const makeSh = (n) => `#!/usr/bin/env bash\n${Array.from({ length: n - 1 }, (_, i) => `echo "${i}"`).join('\n')}\n`;
     const longSql = `${Array.from({ length: 700 }, (_, i) => `-- sql ${i}`).join('\n')}\n`;
@@ -442,11 +442,11 @@ describe('93. PR #13 Track 3 — Edge Worker 5-Module Split, Provenance Stamping
     await withTempSyntheticRepo('pae-track3-hygiene-', {
       'workers/wake-shield/src/ok.mjs': makeMjs(398),
       'workers/wake-shield/src/too-big.mjs': makeMjs(399),
-      '.github/actions/local/ok.mjs': makeMjs(498),
-      '.github/actions/local/too-big.mjs': makeMjs(499),
-      'scripts/ok-hook.sh': makeSh(498),
-      'scripts/too-big-hook.sh': makeSh(499),
-      'scripts/nested/too-big-nested.sh': makeSh(499),
+      '.github/actions/local/ok.mjs': makeMjs(418),
+      '.github/actions/local/too-big.mjs': makeMjs(419),
+      'scripts/ok-hook.sh': makeSh(418),
+      'scripts/too-big-hook.sh': makeSh(419),
+      'scripts/nested/too-big-nested.sh': makeSh(419),
       'scripts/migrations/001_big.sql': longSql,
       'scripts/migrations/002_crlf.sql': 'SELECT 1;\r\n',
       'public/vendor/big.js': longVendor,

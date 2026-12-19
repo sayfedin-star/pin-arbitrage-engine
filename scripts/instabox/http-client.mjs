@@ -1,11 +1,6 @@
 /**
- * scripts/instabox/http-client.mjs
- *
- * Self-contained L0 utilities for the InstaBox Operational Capsule (100% Node core):
- * - Deterministic 60-second time-bucketed CI idempotency keys (`ci-wake-<machineId>-<bucket60s>`)
- * - Strict `[60, 3600]` activity-lease TTL clamping & deterministic `1..64` ASCII lease-ID normalization
- * - `Retry-After` HTTP header (seconds & HTTP-date) and JSON retry-delay extraction
- * - Safe JSON HTTP client, shell-token sanitizer, commit SHA prefix matcher, and CLI arg parser
+ * scripts/instabox/http-client.mjs — L0 InstaBox capsule utilities (100% Node core):
+ * idempotency keys, lease TTL/ID normalization, Retry-After parsing, JSON HTTP client, CLI args.
  */
 
 import crypto from 'node:crypto';
@@ -106,20 +101,10 @@ export function clampLeaseTtlSeconds(raw, fallback = INSTABOX_DEFAULTS.defaultLe
   if (raw === undefined || raw === null || raw === '') return fallback;
   const parsed = Math.floor(Number(raw));
   if (!Number.isFinite(parsed)) return fallback;
-  return Math.max(
-    INSTABOX_DEFAULTS.minLeaseTtlSeconds,
-    Math.min(INSTABOX_DEFAULTS.maxLeaseTtlSeconds, parsed)
-  );
+  return Math.max(INSTABOX_DEFAULTS.minLeaseTtlSeconds, Math.min(INSTABOX_DEFAULTS.maxLeaseTtlSeconds, parsed));
 }
 
-/**
- * Deterministic CI wake idempotency key:
- * - Standard wakes use 60-second time buckets (`ci-wake-<machineId>-<bucket60s>`), distinct from
- *   Edge Wake-Shield's `edge-wake-` prefix so combined starts stay strictly <= 2/min.
- * - Post-cooldown wakes anchor directly to the `cooldownUntil` expiration epoch second
- *   (`ci-wake-<machineId>-cd-<cooldownEpochSec>`) so staggered shards across wall-clock minute
- *   rollovers share one single idempotency key.
- */
+/** Deterministic CI wake idempotency key (60s bucket or post-cooldown anchor epoch second). */
 export function buildCiWakeIdempotencyKey(machineId, nowMs = Date.now(), { cooldownUntilMs = null } = {}) {
   const safeId = String(machineId || INSTABOX_DEFAULTS.defaultMachineId).trim();
   const cdMs = cooldownUntilMs === null || cooldownUntilMs === undefined || cooldownUntilMs === ''
@@ -140,24 +125,13 @@ function sanitizeLeaseSegment(raw) {
     .replace(/^-+|-+$/g, '');
 }
 
-/**
- * Validates InstaBox's live `1..64` character activity-lease identifier rule:
- * ASCII `[a-zA-Z0-9_-]`, length `1..64`, no leading/trailing `-`, no consecutive `--`.
- */
+/** Validates InstaBox's `1..64` ASCII activity-lease ID rule (no edge `-`, no `--`). */
 function isValidLeaseId(raw) {
   if (typeof raw !== 'string') return false;
   return raw.length >= 1 && raw.length <= INSTABOX_DEFAULTS.maxLeaseIdLength && VALID_LEASE_ID_RE.test(raw);
 }
 
-/**
- * Deterministically normalizes an explicit caller-supplied activity-lease identifier to
- * InstaBox's strict `1..64` character ASCII contract:
- * - Strictly idempotent byte-for-byte for any already-valid `1..64` identifier.
- * - ANY non-empty input not already satisfying `isValidLeaseId` deterministically appends a
- *   12-char SHA-256 hex digest of the trimmed raw input within the 64-character ceiling so inputs
- *   differing only by punctuation, whitespace, or consecutive hyphens never collide.
- * - Empty or whitespace-only inputs resolve to a safe non-empty fallback.
- */
+/** Deterministically normalizes a caller lease ID to `1..64` ASCII (idempotent if already valid). */
 export function normalizeLeaseId(rawLeaseId, fallback = 'pae-lease') {
   const maxLen = INSTABOX_DEFAULTS.maxLeaseIdLength;
   const safeFallback = sanitizeLeaseSegment(fallback).slice(0, maxLen).replace(/-+$/g, '') || 'pae-lease';
@@ -174,11 +148,7 @@ export function normalizeLeaseId(rawLeaseId, fallback = 'pae-lease') {
   return `${prefix}-${digest}`;
 }
 
-/**
- * Generates a collision-proof `1..64` character default activity-lease identifier:
- * reserves exact room for `pae-` and the unique `-[r<run>-]p<pid>-<8hex>` tail suffix FIRST,
- * then sanitizes, truncates, and trims trailing hyphens from the middle descriptive label.
- */
+/** Generates a collision-proof `1..64` character default activity-lease identifier. */
 export function generateLeaseId({ label = 'ci-job', githubRunId = '', pid = process.pid } = {}) {
   const maxLen = INSTABOX_DEFAULTS.maxLeaseIdLength;
   const cleanRun = sanitizeLeaseSegment(githubRunId).slice(0, MAX_LEASE_RUN_LEN).replace(/-+$/g, '');
@@ -221,13 +191,7 @@ export function buildAuthHeaders(apiKey, extra = {}) {
   };
 }
 
-/**
- * Extracts a retry delay in whole positive seconds from:
- * 1. HTTP `Retry-After` header (integer/float seconds OR HTTP-date string),
- * 2. JSON retry-delay fields (`retryAfterSeconds`, `retry_after_seconds`, `retryAfter`, `retry_after`,
- *    nested under top-level or `error`), or
- * 3. `cooldownUntil` / `error.cooldownUntil` ISO timestamps.
- */
+/** Extracts retry delay (whole positive seconds) from Retry-After, JSON retry fields, or cooldownUntil. */
 export function parseRetryAfterSeconds(retryAfterHeader, bodyData = null, nowMs = Date.now()) {
   const candidates = [];
 
@@ -247,14 +211,8 @@ export function parseRetryAfterSeconds(retryAfterHeader, bodyData = null, nowMs 
   if (bodyData && typeof bodyData === 'object') {
     const errObj = bodyData.error && typeof bodyData.error === 'object' ? bodyData.error : {};
     const numFields = [
-      bodyData.retryAfterSeconds,
-      bodyData.retry_after_seconds,
-      bodyData.retryAfter,
-      bodyData.retry_after,
-      errObj.retryAfterSeconds,
-      errObj.retry_after_seconds,
-      errObj.retryAfter,
-      errObj.retry_after
+      bodyData.retryAfterSeconds, bodyData.retry_after_seconds, bodyData.retryAfter, bodyData.retry_after,
+      errObj.retryAfterSeconds, errObj.retry_after_seconds, errObj.retryAfter, errObj.retry_after
     ];
     for (const val of numFields) {
       if (val === undefined || val === null || val === '') continue;
@@ -262,12 +220,7 @@ export function parseRetryAfterSeconds(retryAfterHeader, bodyData = null, nowMs 
       if (Number.isFinite(n) && n > 0) candidates.push(Math.ceil(n));
     }
 
-    const tsFields = [
-      bodyData.cooldownUntil,
-      bodyData.cooldown_until,
-      errObj.cooldownUntil,
-      errObj.cooldown_until
-    ];
+    const tsFields = [bodyData.cooldownUntil, bodyData.cooldown_until, errObj.cooldownUntil, errObj.cooldown_until];
     for (const ts of tsFields) {
       if (!ts) continue;
       const ms = Date.parse(String(ts));

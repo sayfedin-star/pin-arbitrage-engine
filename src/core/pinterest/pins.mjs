@@ -37,6 +37,14 @@ import {
   attachPinExplicitFlagsAndStructure,
   mergeStage1StructuralWithSsrMetrics
 } from './pin-merge-helpers.mjs';
+import {
+  isValidPinFetchId,
+  resolvePinResourceFetchArgs,
+  buildPinSuccessEnvelope,
+  buildPinFailureEnvelope,
+  parsePinResourceBodyOutcome,
+  hasExplicitPinMetrics
+} from './pin-fetch-helpers.mjs';
 export { fetchPinsBatchFromPidgets } from './pin-pidgets.mjs';
 
 /**
@@ -50,36 +58,21 @@ export { fetchPinsBatchFromPidgets } from './pin-pidgets.mjs';
  */
 export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null, returnEnvelope = false) {
   const cleanId = String(pinId || '').trim();
-  const isOptionsObj = Boolean(
-    dispatcherOrOptions &&
-    typeof dispatcherOrOptions === 'object' &&
-    typeof dispatcherOrOptions.dispatch !== 'function' &&
-    (
-      'dispatcher' in dispatcherOrOptions ||
-      'timeoutMs' in dispatcherOrOptions ||
-      'signal' in dispatcherOrOptions ||
-      'returnEnvelope' in dispatcherOrOptions ||
-      'circuitBreaker' in dispatcherOrOptions ||
-      Object.keys(dispatcherOrOptions).length === 0
-    )
-  );
-  const timeoutMs = (isOptionsObj && dispatcherOrOptions.timeoutMs) ? dispatcherOrOptions.timeoutMs : 10000;
-  const signal = isOptionsObj ? dispatcherOrOptions.signal : undefined;
-  const shouldReturnEnvelope = Boolean(returnEnvelope || (isOptionsObj && dispatcherOrOptions.returnEnvelope));
-  const hasExplicitBreaker = Boolean(isOptionsObj && 'circuitBreaker' in dispatcherOrOptions);
-  const explicitBreaker = hasExplicitBreaker ? dispatcherOrOptions.circuitBreaker : undefined;
+  const {
+    isOptionsObj,
+    timeoutMs,
+    signal,
+    shouldReturnEnvelope,
+    hasExplicitBreaker,
+    explicitBreaker
+  } = resolvePinResourceFetchArgs(dispatcherOrOptions, returnEnvelope);
 
   if (!cleanId) {
-    return shouldReturnEnvelope
-      ? { ok: false, status: 400, pin: null, data: null, rate_limited: false, is_transient_error: false, confirmed_deleted: false }
-      : null;
+    return shouldReturnEnvelope ? buildPinFailureEnvelope({ status: 400 }) : null;
   }
 
   const dataParam = encodeURIComponent(JSON.stringify({
-    options: {
-      id: cleanId,
-      field_set_key: 'detailed'
-    },
+    options: { id: cleanId, field_set_key: 'detailed' },
     context: {}
   }));
   const sourceUrl = encodeURIComponent(`/pin/${cleanId}/`);
@@ -111,28 +104,13 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
     });
     httpStatus = res.status;
     if (res.ok) {
-      const body = await res.json();
-      const pinData = body?.resource_response?.data;
-      if (pinData) {
-        const taggedPinData = (pinData && typeof pinData === 'object') ? { ...pinData, _source: pinData._source || 'PinResource' } : pinData;
-        formattedPin = attachPinExplicitFlagsAndStructure(formatPin(taggedPinData), pinData);
-        if (formattedPin && typeof formattedPin === 'object') {
-          formattedPin._source = formattedPin._source || 'PinResource';
-          formattedPin.pin_resource_checked = true;
-          formattedPin._pin_resource_checked = true;
-        }
-      } else {
-        const apiHttpStatus = Number(body?.resource_response?.http_status || 0);
-        if (apiHttpStatus === 404 || apiHttpStatus === 410) {
-          httpStatus = apiHttpStatus;
-          confirmedDeleted = true;
-        } else if (apiHttpStatus === 429 || apiHttpStatus >= 500) {
-          httpStatus = apiHttpStatus;
-        } else if (body?.resource_response?.status === 'failure') {
-          httpStatus = apiHttpStatus || 404;
-          confirmedDeleted = (httpStatus === 404 || httpStatus === 410);
-        }
-      }
+      const outcome = parsePinResourceBodyOutcome(await res.json(), httpStatus, {
+        formatPin,
+        attachPinExplicitFlagsAndStructure
+      });
+      formattedPin = outcome.formattedPin;
+      httpStatus = outcome.httpStatus;
+      confirmedDeleted = outcome.confirmedDeleted;
     } else {
       if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
       if (res.status === 429) {
@@ -147,36 +125,21 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
 
   if (shouldReturnEnvelope) {
     if (formattedPin) {
-      return {
-        ok: true,
-        status: 200,
-        pin: formattedPin,
-        data: formattedPin,
-        fastPath: true,
-        pinResourceChecked: true,
-        rate_limited: false,
-        is_transient_error: false,
-        confirmed_deleted: false
-      };
+      return buildPinSuccessEnvelope(formattedPin, { fastPath: true, pinResourceChecked: true });
     }
     const isRateLimited = httpStatus === 429 || fetchError?.code === 'CIRCUIT_BREAKER_OPEN';
     const isTransient = Boolean(
-      isRateLimited ||
-      httpStatus === 403 ||
-      httpStatus >= 500 ||
-      fetchError ||
-      httpStatus === 0
+      isRateLimited || httpStatus === 403 || httpStatus >= 500 || fetchError || httpStatus === 0
     );
     return {
-      ok: false,
-      status: isRateLimited && httpStatus === 0 ? 429 : httpStatus,
-      pin: null,
-      data: null,
-      retryAfter,
-      rate_limited: isRateLimited,
-      is_transient_error: isTransient,
-      confirmed_deleted: Boolean(!isTransient && confirmedDeleted),
-      error: fetchError?.message || (httpStatus ? `HTTP ${httpStatus}` : 'pin_resource_empty')
+      ...buildPinFailureEnvelope({
+        status: isRateLimited && httpStatus === 0 ? 429 : httpStatus,
+        rateLimited: isRateLimited,
+        isTransient,
+        confirmedDeleted: !isTransient && confirmedDeleted,
+        error: fetchError?.message || (httpStatus ? `HTTP ${httpStatus}` : 'pin_resource_empty')
+      }),
+      retryAfter
     };
   }
   return formattedPin;
@@ -198,17 +161,8 @@ export async function fetchPinHybrid(
   } = {}
 ) {
   const cleanId = String(pinId || '').trim();
-  if (!cleanId || cleanId.startsWith('-') || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{9,127}$/.test(cleanId)) {
-    return {
-      ok: false,
-      status: 400,
-      pin: null,
-      data: null,
-      confirmed_deleted: false,
-      rate_limited: false,
-      is_transient_error: false,
-      error: 'invalid_pin_id'
-    };
+  if (!isValidPinFetchId(cleanId)) {
+    return buildPinFailureEnvelope({ status: 400, error: 'invalid_pin_id' });
   }
 
   const actualDispatcher = dispatcher || getDefaultDispatcher(`https://www.pinterest.com/pin/${cleanId}/`);
@@ -227,63 +181,31 @@ export async function fetchPinHybrid(
 
     if (env && (env.status === 404 || env.status === 410 || env.confirmed_deleted)) {
       const deadStatus = env.status === 410 ? 410 : 404;
-      return {
-        ok: false,
+      return buildPinFailureEnvelope({
         status: deadStatus,
-        pin: null,
-        data: null,
-        confirmed_deleted: true,
-        rate_limited: false,
-        is_transient_error: false,
+        confirmedDeleted: true,
         error: env.error || `HTTP ${deadStatus}`
-      };
+      });
     }
 
     if (env && (env.status === 429 || env.rate_limited || env.status === 403 || env.status >= 500)) {
       const errStatus = env.status || (env.rate_limited ? 429 : 500);
-      return {
-        ok: false,
+      return buildPinFailureEnvelope({
         status: errStatus,
-        pin: null,
-        data: null,
-        rate_limited: Boolean(errStatus === 429 || env.rate_limited),
-        is_transient_error: true,
-        confirmed_deleted: false,
-        ...(env.retryAfter !== undefined ? { retryAfter: env.retryAfter } : {}),
+        rateLimited: errStatus === 429 || env.rate_limited,
+        isTransient: true,
+        retryAfter: env.retryAfter,
         error: env.error || `HTTP ${errStatus}`
-      };
+      });
     }
 
     stage1Pin = env?.pin || env?.data || null;
-    if (
-      env?.ok &&
-      stage1Pin &&
-      (stage1Pin.has_explicit_saves || stage1Pin._has_explicit_saves || stage1Pin.has_explicit_repins || stage1Pin._has_explicit_repins)
-    ) {
-      return {
-        ok: true,
-        status: 200,
-        pin: stage1Pin,
-        data: stage1Pin,
-        fastPath: true,
-        pinResourceChecked: true,
-        rate_limited: false,
-        is_transient_error: false,
-        confirmed_deleted: false
-      };
+    if (env?.ok && hasExplicitPinMetrics(stage1Pin)) {
+      return buildPinSuccessEnvelope(stage1Pin, { fastPath: true, pinResourceChecked: true });
     }
 
     if (signal?.aborted) {
-      return {
-        ok: false,
-        status: 0,
-        pin: null,
-        data: null,
-        rate_limited: false,
-        is_transient_error: true,
-        confirmed_deleted: false,
-        error: 'aborted'
-      };
+      return buildPinFailureEnvelope({ status: 0, isTransient: true, error: 'aborted' });
     }
   }
 
@@ -302,31 +224,11 @@ export async function fetchPinHybrid(
       merged.pin_resource_checked = hadPinResource;
       merged._pin_resource_checked = hadPinResource;
     }
-    return {
-      ok: true,
-      status: 200,
-      pin: merged,
-      data: merged,
-      fastPath: false,
-      pinResourceChecked: hadPinResource,
-      rate_limited: false,
-      is_transient_error: false,
-      confirmed_deleted: false
-    };
+    return buildPinSuccessEnvelope(merged, { fastPath: false, pinResourceChecked: hadPinResource });
   }
 
   if (stage1Pin) {
-    return {
-      ok: true,
-      status: 200,
-      pin: stage1Pin,
-      data: stage1Pin,
-      fastPath: true,
-      pinResourceChecked: true,
-      rate_limited: false,
-      is_transient_error: false,
-      confirmed_deleted: false
-    };
+    return buildPinSuccessEnvelope(stage1Pin, { fastPath: true, pinResourceChecked: true });
   }
 
   return {
@@ -342,7 +244,7 @@ export async function fetchPinHybrid(
 export async function fetchPinFromPinterest(pinId, cookieOrOptions = null, maybeOptions = {}) {
   try {
     const cleanId = String(pinId || '').trim();
-    if (!cleanId || cleanId.startsWith('-') || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{9,127}$/.test(cleanId)) {
+    if (!isValidPinFetchId(cleanId)) {
       return { ok: false, status: 400, pin: null, data: null, confirmed_deleted: false, error: 'invalid_pin_id' };
     }
     const opts = (typeof cookieOrOptions === 'object' && cookieOrOptions !== null)
@@ -379,29 +281,16 @@ export async function fetchPinFromPinterest(pinId, cookieOrOptions = null, maybe
     if (!res.ok) {
       if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
       if (res.status === 404 || res.status === 410) {
-        return {
-          ok: false,
-          status: res.status,
-          pin: null,
-          data: null,
-          confirmed_deleted: true,
-          rate_limited: false,
-          is_transient_error: false,
-          error: `HTTP ${res.status}`
-        };
+        return buildPinFailureEnvelope({ status: res.status, confirmedDeleted: true, error: `HTTP ${res.status}` });
       }
       const resRetryAfter = res.status === 429 ? parseRetryAfterSeconds(res.headers?.get?.('retry-after'), 15) : undefined;
-      return {
-        ok: false,
+      return buildPinFailureEnvelope({
         status: res.status,
-        pin: null,
-        data: null,
-        confirmed_deleted: false,
-        rate_limited: res.status === 429,
-        is_transient_error: res.status === 429 || res.status === 403 || res.status >= 500,
-        ...(resRetryAfter !== undefined ? { retryAfter: resRetryAfter } : {}),
+        rateLimited: res.status === 429,
+        isTransient: res.status === 429 || res.status === 403 || res.status >= 500,
+        retryAfter: resRetryAfter,
         error: `HTTP ${res.status}`
-      };
+      });
     }
 
     const html = await res.text();
@@ -413,15 +302,11 @@ export async function fetchPinFromPinterest(pinId, cookieOrOptions = null, maybe
     return { ok: false, status: 200, pin: null, data: null, confirmed_deleted: false, error: 'parse_failed' };
   } catch (err) {
     const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN';
-    return {
-      ok: false,
+    return buildPinFailureEnvelope({
       status: isBreakerOpen ? 429 : (Number(err?.status) || 0),
-      pin: null,
-      data: null,
-      rate_limited: isBreakerOpen,
-      is_transient_error: true,
-      confirmed_deleted: false,
+      rateLimited: isBreakerOpen,
+      isTransient: true,
       error: err.message
-    };
+    });
   }
 }

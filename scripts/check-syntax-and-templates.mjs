@@ -5,7 +5,7 @@
  *
  * Unified Fast Offline Static Verifier (`<= 418 NL`, Zero DB, Zero Network):
  * 1. Parses 100% of `.mjs` files across `src/`, `scripts/`, `workers/`, `.github/actions/`, and `tests/` via Acorn.
- * 2. Validates `public/pae-shell.js`, `public/shell/*.js`, and extracted client JS assets (10 or 11 with `'catalogs'`)
+ * 2. Validates `public/pae-shell.js`, `public/shell/*.js`, and all 11 extracted client JS assets (including `'catalogs'`)
  *    via `vm.Script` + Acorn + duplicate-key & DOM XSS ban (`R2-GT-P1-04`, `R2-GT-P1-05`).
  * 3. Renders all SSR studio views (including `/domains` & `/domains/:domain`), audits `<script>`, `<main>`/`<div>`
  *    balance, `<template x-if>` single-root nesting, Campaign Folders hierarchy, Alpine bindings & handlers (`ui-alpine-static-check.mjs`),
@@ -43,8 +43,8 @@ export { inspectClientJsDuplicateKeysAndXss, auditAlpineTemplateHtml };
 const VOID_HTML_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'
 ]);
-const BASE_CLIENT_JS_ASSETS = Object.freeze([
-  'command-palette', 'dashboard', 'keywords', 'folders', 'newborn',
+const EXPECTED_CLIENT_JS_ASSETS = Object.freeze([
+  'catalogs', 'command-palette', 'dashboard', 'keywords', 'folders', 'newborn',
   'domains', 'pin-details', 'radar', 'watchlist', 'settings'
 ]);
 
@@ -219,14 +219,14 @@ function validateShellAssets(rootDir) {
 function validateExtractedClientJsAssets() {
   const assets = listClientJsAssets();
   const actualNames = Array.isArray(assets) ? assets.map((a) => a.name) : [];
-  const hasCatalogs = actualNames.includes('catalogs');
-  const expectedNames = hasCatalogs ? [...BASE_CLIENT_JS_ASSETS, 'catalogs'] : [...BASE_CLIENT_JS_ASSETS];
-  const expectedSet = new Set(expectedNames);
+  const expectedSet = new Set(EXPECTED_CLIENT_JS_ASSETS);
   const actualSet = new Set(actualNames);
-  const validCount = (assets.length === 10 || assets.length === 11) && assets.length === expectedNames.length;
-  const exactParity = validCount && actualSet.size === expectedSet.size && expectedNames.every((n) => actualSet.has(n));
-  if (!exactParity) {
-    throw new Error(`FAIL [client-assets]: Expected ${expectedNames.length} extracted client JS assets [${expectedNames.join(', ')}], got ${actualNames.length} [${actualNames.join(', ')}].`);
+  const exactParity =
+    assets.length === 11 &&
+    actualSet.size === expectedSet.size &&
+    EXPECTED_CLIENT_JS_ASSETS.every((n) => actualSet.has(n));
+  if (!exactParity || assets.length !== 11) {
+    throw new Error(`FAIL [client-assets]: Expected strictly 11 extracted client JS assets [${EXPECTED_CLIENT_JS_ASSETS.join(', ')}], got ${actualNames.length} [${actualNames.join(', ')}].`);
   }
   for (const asset of assets) validateClassicScript(asset.code, `assets/js/${asset.name}.js`);
   return assets;

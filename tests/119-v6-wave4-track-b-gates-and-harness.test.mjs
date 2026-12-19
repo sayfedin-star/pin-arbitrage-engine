@@ -298,18 +298,18 @@ describe('119E. R2-GT-P1-06 — Test FS-Bypass Closures, Multi-Line YAML Workflo
       'tests/over491.test.mjs': '// over\n'.repeat(490) + 'export const u = 1;\n'
     }, (root) => {
       const defaultRes = inspectRepositoryFileHygiene(root);
-      assert.equal(defaultRes.locViolations.length, 0, 'Pre-Track-C default < 500 cap permits 419 & 491');
+      assert.equal(defaultRes.locViolations.length, 2, 'Locked Wave-4 default caps reject 419 prod & 491 test');
+      assert.equal(defaultRes.locViolations.some((v) => v.includes('src/ok418.mjs')), false);
+      assert.equal(defaultRes.locViolations.some((v) => v.includes('src/over419.mjs') && v.includes('> 418')), true);
+      assert.equal(defaultRes.locViolations.some((v) => v.includes('tests/ok490.test.mjs')), false);
+      assert.equal(defaultRes.locViolations.some((v) => v.includes('tests/over491.test.mjs') && v.includes('> 490')), true);
 
-      const wave4Res = inspectRepositoryFileHygiene(root, { enforceWave4Caps: true });
-      assert.equal(wave4Res.locViolations.length, 2);
-      assert.equal(wave4Res.locViolations.some((v) => v.includes('src/ok418.mjs')), false);
-      assert.equal(wave4Res.locViolations.some((v) => v.includes('src/over419.mjs') && v.includes('> 418')), true);
-      assert.equal(wave4Res.locViolations.some((v) => v.includes('tests/ok490.test.mjs')), false);
-      assert.equal(wave4Res.locViolations.some((v) => v.includes('tests/over491.test.mjs') && v.includes('> 490')), true);
+      const dagDefault = verifyAcyclicModuleDag(root, { checkDeadExports: false });
+      assert.equal(dagDefault.ok, false);
+      assert.equal(dagDefault.locViolations.length, 2);
 
-      const dagWave4 = verifyAcyclicModuleDag(root, { checkDeadExports: false, enforceWave4Caps: true });
-      assert.equal(dagWave4.ok, false);
-      assert.equal(dagWave4.locViolations.length, 2);
+      const customRes = inspectRepositoryFileHygiene(root, { maxProdNewlines: 420, maxTestNewlines: 495 });
+      assert.equal(customRes.locViolations.length, 0, 'Explicit custom caps override defaults cleanly');
     });
   });
 });

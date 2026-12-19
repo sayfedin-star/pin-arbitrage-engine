@@ -6,42 +6,17 @@
  * Extracted from src/modules/domains/ad-network-service.mjs.
  */
 
+import {
+  canonicalizeManagedPartnerHost,
+  collectLinePartnerManagers,
+  resolveAdsTxtNetworkOutcome
+} from './ad-network-precedence.mjs';
+
 const VALID_MANAGER_DOMAIN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const VALID_GOOGLE_PUB_ID_RE = /^pub-[a-z0-9]+$/i;
 const HTML_STRUCTURAL_RE = /<(?:!doctype\s+html|html|head|body|script|noscript|title|meta|div|iframe|style|link)(?=[\s/>])|<\/(?:html|head|body|script|title|div)\s*>/i;
 const WAF_CHALLENGE_TEXT_RE = /\b(?:just a moment|attention required|checking your browser|cf-browser-verification|cf_chl_opt|enable javascript and cookies|access denied|ddos-guard|sucuri website firewall|incapsula incident|datadome|perimeterx|verify you are human|bot protection|challenge-platform|ray id:)\b/i;
 const ADS_TXT_SELLER_LINE_RE = /^[a-z0-9.-]+\.[a-z]{2,63}\s*,\s*[^\s,#]+\s*,\s*(?:direct|reseller)(?:\s*,|\s*$)/im;
-
-const MANAGED_PARTNER_ALIASES = [
-  ['journeymv.com', 'journeymv.com'],
-  ['mediavine.com', 'mediavine.com'],
-  ['cafemedia.com', 'cafemedia.com'],
-  ['raptive.com', 'cafemedia.com'],
-  ['adthrive.com', 'cafemedia.com'],
-  ['ezoic.com', 'ezoic.com'],
-  ['ezoic.ai', 'ezoic.com'],
-  ['ezoic.net', 'ezoic.com'],
-  ['monumetric.com', 'monumetric.com'],
-  ['thebloggernetwork.com', 'monumetric.com'],
-  ['shemedia.com', 'shemedia.com'],
-  ['freestar.com', 'freestar.com'],
-  ['freestar.io', 'freestar.com'],
-  ['playwire.com', 'playwire.com'],
-  ['intergi.com', 'playwire.com'],
-  ['snigel.com', 'snigel.com'],
-  ['snigelweb.com', 'snigel.com'],
-  ['hbagency.it', 'hbagency.it'],
-  ['hbagency.com', 'hbagency.it']
-];
-
-function canonicalizeManagedPartnerHost(rawHost) {
-  const host = String(rawHost || '').trim().toLowerCase().replace(/\.+$/, '');
-  if (!host) return '';
-  for (const [needle, canonical] of MANAGED_PARTNER_ALIASES) {
-    if (host === needle || host.endsWith(`.${needle}`)) return canonical;
-  }
-  return host;
-}
 
 /**
  * Returns true if a response snippet looks like a WAF/bot challenge interstitial
@@ -251,36 +226,7 @@ export function parseAdsTxtContent(rawText) {
       continue;
     }
 
-    if (lower.includes('journeymv.com') || lower.includes('journey by mediavine')) {
-      managerDomainsFound.add('journeymv.com');
-    }
-    if (lower.includes('mediavine.com')) {
-      managerDomainsFound.add('mediavine.com');
-    }
-    if (lower.includes('cafemedia.com') || lower.includes('raptive.com') || lower.includes('adthrive.com')) {
-      managerDomainsFound.add('cafemedia.com');
-    }
-    if (lower.includes('ezoic.com') || lower.includes('ezoic.ai') || lower.includes('ezoic.net')) {
-      managerDomainsFound.add('ezoic.com');
-    }
-    if (lower.includes('thebloggernetwork.com') || lower.includes('monumetric.com')) {
-      managerDomainsFound.add('monumetric.com');
-    }
-    if (lower.includes('shemedia.com')) {
-      managerDomainsFound.add('shemedia.com');
-    }
-    if (lower.includes('freestar.com') || lower.includes('freestar.io')) {
-      managerDomainsFound.add('freestar.com');
-    }
-    if (lower.includes('playwire.com') || lower.includes('intergi.com')) {
-      managerDomainsFound.add('playwire.com');
-    }
-    if (lower.includes('snigelweb.com') || lower.includes('snigel.com')) {
-      managerDomainsFound.add('snigel.com');
-    }
-    if (lower.includes('hbagency.it') || lower.includes('hbagency.com')) {
-      managerDomainsFound.add('hbagency.it');
-    }
+    collectLinePartnerManagers(lower, managerDomainsFound);
 
     cleanLines.push(uncommented);
     const parts = uncommented.split(',').map(p => p.trim());
@@ -296,145 +242,14 @@ export function parseAdsTxtContent(rawText) {
     }
   }
 
-  // Precedence Resolution
-  // 1. Journey by Mediavine (explicit sub-network)
-  if (managerDomainsFound.has('journeymv.com')) {
-    return {
-      network: KNOWN_AD_NETWORKS.JOURNEY,
-      manager_domain: 'journeymv.com',
-      primary_pub_id: directPubIds[0] || null,
-      raw_header_snippet: headerSnippet.slice(0, 255) || 'Journey by Mediavine'
-    };
-  }
-
-  // 2. Mediavine
-  if (managerDomainsFound.has('mediavine.com')) {
-    return {
-      network: KNOWN_AD_NETWORKS.MEDIAVINE,
-      manager_domain: 'mediavine.com',
-      primary_pub_id: directPubIds[0] || null,
-      raw_header_snippet: headerSnippet.slice(0, 255) || 'Mediavine Publisher Network'
-    };
-  }
-
-  // 3. Raptive (CafeMedia / AdThrive)
-  if (managerDomainsFound.has('cafemedia.com') || managerDomainsFound.has('raptive.com') || managerDomainsFound.has('adthrive.com')) {
-    return {
-      network: KNOWN_AD_NETWORKS.RAPTIVE,
-      manager_domain: 'cafemedia.com',
-      primary_pub_id: directPubIds[0] || null,
-      raw_header_snippet: headerSnippet.slice(0, 255) || 'Raptive / CafeMedia'
-    };
-  }
-
-  // 4. Ezoic
-  if (managerDomainsFound.has('ezoic.com')) {
-    return {
-      network: KNOWN_AD_NETWORKS.EZOIC,
-      manager_domain: 'ezoic.com',
-      primary_pub_id: directPubIds[0] || null,
-      raw_header_snippet: headerSnippet.slice(0, 255) || 'Ezoic Ad Partner'
-    };
-  }
-
-  // 5. Monumetric
-  if (managerDomainsFound.has('monumetric.com') || managerDomainsFound.has('thebloggernetwork.com')) {
-    return {
-      network: KNOWN_AD_NETWORKS.MONUMETRIC,
-      manager_domain: 'monumetric.com',
-      primary_pub_id: directPubIds[0] || null,
-      raw_header_snippet: headerSnippet.slice(0, 255) || 'Monumetric'
-    };
-  }
-
-  // 6. SheMedia
-  if (managerDomainsFound.has('shemedia.com')) {
-    return {
-      network: KNOWN_AD_NETWORKS.SHEMEDIA,
-      manager_domain: 'shemedia.com',
-      primary_pub_id: directPubIds[0] || null,
-      raw_header_snippet: headerSnippet.slice(0, 255) || 'SheMedia Partner Network'
-    };
-  }
-
-  // 7. Freestar
-  if (managerDomainsFound.has('freestar.com') || managerDomainsFound.has('freestar.io')) {
-    return {
-      network: KNOWN_AD_NETWORKS.FREESTAR,
-      manager_domain: 'freestar.com',
-      primary_pub_id: directPubIds[0] || null,
-      raw_header_snippet: headerSnippet.slice(0, 255) || 'Freestar'
-    };
-  }
-
-  // 8. Playwire
-  if (managerDomainsFound.has('playwire.com')) {
-    return {
-      network: KNOWN_AD_NETWORKS.PLAYWIRE,
-      manager_domain: 'playwire.com',
-      primary_pub_id: directPubIds[0] || null,
-      raw_header_snippet: headerSnippet.slice(0, 255) || 'Playwire Media'
-    };
-  }
-
-  // 9. Snigel
-  if (managerDomainsFound.has('snigel.com')) {
-    return {
-      network: KNOWN_AD_NETWORKS.SNIGEL,
-      manager_domain: 'snigel.com',
-      primary_pub_id: directPubIds[0] || null,
-      raw_header_snippet: headerSnippet.slice(0, 255) || 'Snigel AdEngine'
-    };
-  }
-
-  // 10. HBAgency Header Bidding
-  if (managerDomainsFound.has('hbagency.it') || managerDomainsFound.has('hbagency.com') || managerDomainsFound.has('hbagency')) {
-    return {
-      network: KNOWN_AD_NETWORKS.HBAGENCY,
-      manager_domain: 'hbagency.it',
-      primary_pub_id: directPubIds[0] || null,
-      raw_header_snippet: headerSnippet.slice(0, 255) || 'HBAgency Header Bidding'
-    };
-  }
-
-  // 11. Generic Declared Manager Domain (IAB standard managerdomain=...)
-  if (managerDomainsFound.size > 0) {
-    const declaredManager = Array.from(managerDomainsFound)[0];
-    return {
-      network: declaredManager.replace(/\.[a-z]+$/, '').toLowerCase(),
-      manager_domain: declaredManager,
-      primary_pub_id: directPubIds[0] || null,
-      raw_header_snippet: headerSnippet.slice(0, 255) || `Managed by ${declaredManager}`
-    };
-  }
-
-  // 12. Standalone AdSense (Has DIRECT google.com pub-id without third-party managers)
-  if (hasDirectAdSense && directPubIds.length > 0) {
-    return {
-      network: KNOWN_AD_NETWORKS.ADSENSE,
-      manager_domain: 'google.com',
-      primary_pub_id: directPubIds[0],
-      raw_header_snippet: headerSnippet.slice(0, 255) || 'Google AdSense'
-    };
-  }
-
-  // 13. Empty or zero-line ads.txt -> Affiliate / Direct Courses Only
-  if (cleanLines.length === 0) {
-    return {
-      network: KNOWN_AD_NETWORKS.AFFILIATE_ONLY,
-      manager_domain: null,
-      primary_pub_id: null,
-      raw_header_snippet: 'No Ad Partners Declared (Affiliate / Course Model)'
-    };
-  }
-
-  // 14. Miscellaneous programmatic setup
-  return {
-    network: KNOWN_AD_NETWORKS.AFFILIATE_ONLY,
-    manager_domain: null,
-    primary_pub_id: directPubIds[0] || null,
-    raw_header_snippet: headerSnippet.slice(0, 255) || 'Programmatic Display'
-  };
+  return resolveAdsTxtNetworkOutcome({
+    managerDomainsFound,
+    directPubIds,
+    hasDirectAdSense,
+    cleanLinesCount: cleanLines.length,
+    headerSnippet,
+    knownNetworks: KNOWN_AD_NETWORKS
+  });
 }
 
 /**

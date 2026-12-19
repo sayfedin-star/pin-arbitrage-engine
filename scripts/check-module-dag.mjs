@@ -12,7 +12,7 @@
  *      - `0` Pulse `jsonb_object_agg` + `CROSS JOIN` / multi-lateral Cartesian joins (`R2-GT-P1-02`).
  *      - `0` `x-html`/`innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write` across `src/ui/**` & `public/**` (`R2-GT-P1-04`).
  *      - Dynamic `scripts/migrations/*.sql` parity, contiguous 001..N prefixes, 0 retired V5 files & DDL hygiene (`R2-GT-P0-01`/`R2-GT-P1-01`).
- *      - Configurable file line-cap (`< 500` default / Wave-4 `418` prod & `490` test caps), `0` CRLF, `0` BOM (`R2-GT-P1-06`).
+ *      - Permanently locked Wave-4 line caps (`<= 418 NL` prod/scripts/shell & `<= 490 NL` tests), `0` CRLF, `0` BOM (`R2-GT-P1-06`).
  */
 
 import fs from 'node:fs';
@@ -211,7 +211,7 @@ function collectPublicShellJsFiles(absRoot) {
 
 export function verifyAcyclicModuleDag(
   rootDir = process.cwd(),
-  { checkDeadExports = true, maxProdNewlines = null, maxTestNewlines = null, enforceWave4Caps = false } = {}
+  { checkDeadExports = true, maxProdNewlines = null, maxTestNewlines = null, enforceWave4Caps = true } = {}
 ) {
   const absRoot = path.resolve(rootDir);
   const runtimeFiles = collectMjsFiles(absRoot, ['src', 'scripts', 'workers', '.github/actions']);

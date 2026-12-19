@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
 # scripts/instabox/boot-sync.sh — InstaBox VM Boot-Time & Wake-Up Self-Sync Hook
-# Privilege split: root-owned `/usr/local/sbin/pae-boot-postgres.sh` handles Docker/PG16
-# (`ExecStartPre=+...`); unprivileged APP_OWNER runs git sync, npm ci, TCP readiness wait,
-# cookie vault encryption backfill, and idempotent `node scripts/migrate.mjs` (`--boot`).
-
+# Root `/usr/local/sbin/pae-boot-postgres.sh` handles Docker/PG16; APP_OWNER runs git sync, npm ci, TCP wait, cookie vault backfill & migrate.
 set -euo pipefail
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
-
 APP_DIR="${INSTABOX_APP_DIR:-/data/app}"
 PG_BOOT_HELPER="/usr/local/sbin/pae-boot-postgres.sh"
 MODE="${1:---sync}"
-
 # Strict allowlist validation for MODE before any privileged execution or user switch
 case "${MODE}" in
   --sync|--boot|--force|--install-hook|--check-uptime|--reset-epoch) ;;
@@ -19,14 +14,12 @@ case "${MODE}" in
     exit 2
     ;;
 esac
-
 enforce_env_permissions() {
   local f
   for f in "/data/app/.env" "${APP_DIR}/.env"; do
     if [ -f "${f}" ] && [ ! -L "${f}" ]; then chmod 600 "${f}" 2>/dev/null || true; fi
   done
 }
-
 # Informational uptime telemetry (power transitions managed externally by CI Stage 0 / Wake-Shield)
 check_and_reset_uptime_epoch() {
   if [ -f "/proc/uptime" ]; then
@@ -38,7 +31,6 @@ check_and_reset_uptime_epoch() {
     echo "[instabox-boot-sync] /proc/uptime not present. Non-Linux or container environment (InstaBox Free-plan initial max-run baseline: 120m)."
   fi
 }
-
 # Unprivileged PostgreSQL TCP readiness wait (up to 60s, no Docker needed)
 wait_for_postgres_tcp() {
   local env_file=""
@@ -47,7 +39,6 @@ wait_for_postgres_tcp() {
   elif [ -f "/data/app/.env" ] && [ ! -L "/data/app/.env" ]; then
     env_file="/data/app/.env"
   fi
-
   node -e '
     const fs = require("node:fs"), net = require("node:net");
     const envFile = process.argv[1] || "";
@@ -103,21 +94,17 @@ if [ "${MODE}" = "--install-hook" ]; then
 set -euo pipefail
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 APP_DIR="${INSTABOX_APP_DIR:-/data/app}"
-
 for env_candidate in "/data/app/.env" "${APP_DIR}/.env"; do
   if [ -f "${env_candidate}" ] && [ ! -L "${env_candidate}" ]; then
     chmod 600 "${env_candidate}" 2>/dev/null || true
   fi
 done
-
 if ! command -v docker >/dev/null 2>&1 || [ ! -d "/data/postgres" ]; then
   echo "[pae-boot-postgres] Docker or /data/postgres not present; skipping container boot."
   exit 0
 fi
-
 mkdir -p /data/tmp
 chmod 1777 /data/tmp 2>/dev/null || true
-
 pg_env_file=""
 cleanup_pg_env() {
   if [ -n "${pg_env_file}" ] && [ -f "${pg_env_file}" ] && [ ! -L "${pg_env_file}" ]; then
@@ -125,7 +112,6 @@ cleanup_pg_env() {
   fi
 }
 trap cleanup_pg_env EXIT INT TERM
-
 needs_recreate=0
 if docker ps -a --format '{{.Names}}' | grep -Eq '^pae-postgres$'; then
   current_shm=$(docker inspect pae-postgres --format '{{.HostConfig.ShmSize}}' 2>/dev/null || echo 0)
@@ -219,7 +205,6 @@ if [ "${needs_recreate}" -eq 1 ]; then
   fi
   cleanup_pg_env
 fi
-
 # Wait for PostgreSQL readiness — FAIL CLOSED if still unavailable after 30s
 pg_ready=0
 for _ in $(seq 1 30); do
@@ -229,12 +214,10 @@ for _ in $(seq 1 30); do
   fi
   sleep 1
 done
-
 if [ "${pg_ready}" -ne 1 ]; then
   echo "[pae-boot-postgres] ❌ FATAL: pae-postgres did not become ready within 30s." >&2
   exit 1
 fi
-
 # Apply idempotent PostgreSQL 16 database-level tuning parameters
 docker exec pae-postgres psql -U postgres -d pin_arbitrage \
   -c "ALTER DATABASE pin_arbitrage SET statement_timeout = '60s';" \
@@ -242,7 +225,6 @@ docker exec pae-postgres psql -U postgres -d pin_arbitrage \
   -c "ALTER DATABASE pin_arbitrage SET idle_in_transaction_session_timeout = '60s';" \
   -c "ALTER DATABASE pin_arbitrage SET random_page_cost = 1.1;" \
   -c "ALTER DATABASE pin_arbitrage SET work_mem = '32MB';" >/dev/null 2>&1 || true
-
 verified_shm=$(docker inspect pae-postgres --format '{{.HostConfig.ShmSize}}' 2>/dev/null || echo 0)
 if [ "${verified_shm}" -ge 1073741824 ]; then
   docker exec pae-postgres psql -U postgres -d pin_arbitrage \
@@ -410,17 +392,14 @@ if ! node scripts/patch-postgres.mjs; then
 fi
 
 wait_for_postgres_tcp || exit 1
-
 echo "[instabox-boot-sync] 🔐 Running idempotent workspace cookie vault encryption check..."
 if ! node scripts/encrypt-workspace-cookies.mjs --allow-duplicates; then
   echo "[instabox-boot-sync] ❌ Workspace cookie encryption backfill failed; aborting boot before migrations." >&2
   exit 1
 fi
-
 echo "[instabox-boot-sync] 🗄️ Running idempotent database migrations..."
 if ! node scripts/migrate.mjs; then
   echo "[instabox-boot-sync] ❌ Database migration failed; aborting boot." >&2
   exit 1
 fi
-
 exit 0
