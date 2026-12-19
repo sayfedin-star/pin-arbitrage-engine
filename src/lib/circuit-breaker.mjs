@@ -336,6 +336,14 @@ export const globalPinterestCircuitBreaker = new CircuitBreaker({
   maxCooldownMs: 300_000
 });
 
+export const globalPinterestAuthCircuitBreaker = new CircuitBreaker({
+  name: 'pinterest-www-auth',
+  host: 'www_auth',
+  failureThreshold: 3,
+  baseCooldownMs: 30_000,
+  maxCooldownMs: 300_000
+});
+
 export const globalPidgetsCircuitBreaker = new CircuitBreaker({
   name: 'pinterest-pidgets',
   host: 'pidgets',
@@ -362,6 +370,7 @@ export const globalPinterestApiCircuitBreaker = new CircuitBreaker({
 
 const BREAKERS_BY_HOST = Object.freeze({
   www: globalPinterestCircuitBreaker,
+  www_auth: globalPinterestAuthCircuitBreaker,
   pidgets: globalPidgetsCircuitBreaker,
   widgets: globalPidgetsCircuitBreaker,
   trends: globalTrendsCircuitBreaker,
@@ -375,6 +384,7 @@ export function getPinterestCircuitBreaker(host = 'www') {
 
 export function resetAllPinterestCircuitBreakers() {
   globalPinterestCircuitBreaker.reset();
+  globalPinterestAuthCircuitBreaker.reset();
   globalPidgetsCircuitBreaker.reset();
   globalTrendsCircuitBreaker.reset();
   globalPinterestApiCircuitBreaker.reset();

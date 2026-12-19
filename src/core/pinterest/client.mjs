@@ -9,7 +9,7 @@
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { globalPinterestAimdController } from './aimd-controller.mjs';
 import {
-  CircuitBreakerOpenError, globalPinterestCircuitBreaker,
+  CircuitBreakerOpenError, globalPinterestCircuitBreaker, globalPinterestAuthCircuitBreaker,
   globalPidgetsCircuitBreaker, globalTrendsCircuitBreaker, globalPinterestApiCircuitBreaker,
   resolvePinterestCircuitBreaker, isBreakerExemptResponse, isTimeoutError
 } from './circuit-breaker-hosts.mjs';
@@ -130,12 +130,11 @@ export async function pinterestFetch(url, options = {}) {
   const effectiveTimeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? Math.min(60000, Math.max(500, Math.round(parsedTimeout))) : 15000;
   if (callerSignal?.aborted) throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
 
-  const resolvedBreaker = circuitBreaker === undefined ? resolvePinterestCircuitBreaker(url) : circuitBreaker;
-  const activeBreaker = (!skipCircuitBreaker && resolvedBreaker) ? resolvedBreaker : null;
-  if (activeBreaker?.isOpen?.()) throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
-
   const outgoingHeaders = enforceCookieZoneHeaders(mergeHeadersCaseInsensitive({}, normalizeHeadersToPlainObject(incomingHeaders)), { zone: effectiveZone, cookie, url, method: restInit.method });
   const hasAuthCookieHeader = Boolean(effectiveZone === 'AUTH_COOKIE' && Object.keys(outgoingHeaders).some((k) => k.toLowerCase() === 'cookie' && String(outgoingHeaders[k] || '').trim().length > 0));
+  const resolvedBreaker = circuitBreaker === undefined ? resolvePinterestCircuitBreaker(url, { isAuth: hasAuthCookieHeader }) : circuitBreaker;
+  const activeBreaker = (!skipCircuitBreaker && resolvedBreaker) ? resolvedBreaker : null;
+  if (activeBreaker?.isOpen?.()) throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
   const aimdLane = aimdController?.resolveAimdLane ? aimdController.resolveAimdLane(url, hasAuthCookieHeader) : url;
 
   const execNetwork = async () => {
@@ -242,8 +241,9 @@ export async function pinterestRequestJson(url, options = {}) {
   const okResp = async (res, resZone, usedAuthCookie, extra = {}) => ({ ok: true, status: res.status, zone: resZone, usedAuthCookie, retryAfter: extractRetryAfterHeader(res), breakerRecorded: true, data: isDocumentHtml ? await res.text() : await res.json(), ...extra });
   const drain = async (res) => { if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {}); };
 
-  const execGuest = async (extra = {}) => {
-    const res = await pinterestFetch(url, { ...netOpts, zone: 'ZERO_COOKIE', cookie: '', headers: stripAllCookiesFromHeaders(baseHeaders) });
+  const execGuest = async (extra = {}, guestNetOverrides = null) => {
+    const guestNetOpts = guestNetOverrides ? { ...netOpts, ...guestNetOverrides } : netOpts;
+    const res = await pinterestFetch(url, { ...guestNetOpts, zone: 'ZERO_COOKIE', cookie: '', headers: stripAllCookiesFromHeaders(baseHeaders) });
     const retryAfter = extractRetryAfterHeader(res);
     if (!res.ok) {
       await drain(res);
@@ -267,7 +267,20 @@ export async function pinterestRequestJson(url, options = {}) {
     return await execGuest({ fallbackFromAuth: true, usedGuestFallback: true });
   }
 
-  const res = await pinterestFetch(url, { ...netOpts, zone: 'AUTH_COOKIE', cookie: formattedCookie, headers: stripAllCookiesFromHeaders(baseHeaders), authHooks, authState });
+  let res;
+  try {
+    res = await pinterestFetch(url, { ...netOpts, zone: 'AUTH_COOKIE', cookie: formattedCookie, headers: stripAllCookiesFromHeaders(baseHeaders), authHooks, authState });
+  } catch (err) {
+    if (
+      err instanceof CircuitBreakerOpenError &&
+      err.host === globalPinterestAuthCircuitBreaker.host &&
+      effectiveAllowGuestRetry
+    ) {
+      const guestOverrides = circuitBreaker === globalPinterestAuthCircuitBreaker ? { circuitBreaker: undefined } : null;
+      return await execGuest({ fallbackFromAuth: true, usedGuestFallback: true }, guestOverrides);
+    }
+    throw err;
+  }
   const retryAfter = extractRetryAfterHeader(res);
   if (res.status === 401 || res.status === 412) {
     await drain(res);

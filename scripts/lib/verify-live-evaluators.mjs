@@ -67,6 +67,7 @@ export async function fetchReadOnly(
     status: res.status,
     location: res.headers.get('location') || '',
     contentType: res.headers.get('content-type') || '',
+    cfRay: res.headers.get('cf-ray') || '',
     bytes,
     text,
     json
@@ -204,6 +205,70 @@ export function evaluateCookieWriteOnlyPayload(payload) {
     zoneRoutingMode: payload?.zone_routing_mode || 'unknown',
     leakedSecret: leakedRaw || hasRawField,
     pass: Boolean(payload?.success) && !leakedRaw && !hasRawField
+  };
+}
+
+function isLoopbackUrlTarget(targetUrl) {
+  const raw = String(targetUrl || '').trim();
+  if (!raw) return true;
+  try {
+    const host = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.startsWith('127.');
+  } catch {
+    return false;
+  }
+}
+
+function readResponseHeaderInsensitive(headers, name) {
+  if (!headers) return '';
+  if (typeof headers.get === 'function') return String(headers.get(name) ?? '').trim();
+  const lower = String(name).toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (String(k).toLowerCase() === lower) return String(v ?? '').trim();
+  }
+  return '';
+}
+
+/**
+ * Pure read-only evaluator detecting Cloudflare proxy trust misconfiguration:
+ * fails loudly when a loopback target receives `CF-Ray` while `TRUST_CLOUDFLARE_HEADER !== '1'`
+ * (or when any target receiving `CF-Ray` explicitly disables `TRUST_CLOUDFLARE_HEADER='0'`).
+ */
+export function evaluateCloudflareProxyTrustConfig({
+  targetUrl = '',
+  cfRayHeader = '',
+  responseHeaders = null,
+  trustCloudflareHeader = ''
+} = {}) {
+  const cfRay = String(cfRayHeader || readResponseHeaderInsensitive(responseHeaders, 'cf-ray') || '').trim();
+  const hasCfRay = cfRay.length > 0;
+  const isLoopback = isLoopbackUrlTarget(targetUrl);
+  const trustVal = String(trustCloudflareHeader ?? '').trim();
+  const trustEnabled = trustVal === '1';
+
+  if (hasCfRay && ((isLoopback && !trustEnabled) || trustVal === '0')) {
+    return {
+      pass: false,
+      isLoopback,
+      hasCfRay: true,
+      cfRay,
+      trustCloudflareHeader: trustVal,
+      reason: 'LOOPBACK_CF_RAY_WITHOUT_TRUST_CLOUDFLARE_HEADER',
+      detail: `Received CF-Ray (${cfRay}) on ${isLoopback ? 'loopback' : 'target'} while TRUST_CLOUDFLARE_HEADER=${trustVal ? JSON.stringify(trustVal) : 'unset'} (expected "1")`
+    };
+  }
+  return {
+    pass: true,
+    isLoopback,
+    hasCfRay,
+    cfRay,
+    trustCloudflareHeader: trustVal,
+    reason: hasCfRay ? 'OK' : 'NO_CF_RAY_OBSERVED',
+    detail: hasCfRay
+      ? (trustEnabled
+          ? `CF-Ray (${cfRay}) observed with TRUST_CLOUDFLARE_HEADER=1 enabled`
+          : `Remote target via Cloudflare (cf-ray=${cfRay}; origin TRUST_CLOUDFLARE_HEADER verified on host)`)
+      : `No CF-Ray observed (loopback=${isLoopback})`
   };
 }
 

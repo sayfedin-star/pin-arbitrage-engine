@@ -40,24 +40,30 @@ const WORKSPACES_MOCK = [
 ];
 
 describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Hardening', () => {
-  it('1. trusts CF-Connecting-IP strictly behind trusted proxy + CF signal, isolates login lockouts, and caps login at 16 KiB', async () => {
+  it('1. trusts CF-Connecting-IP strictly behind trusted proxy + TRUST_CLOUDFLARE_HEADER=1, isolates login lockouts, and caps login at 16 KiB', async () => {
     const mkReq = (remoteAddress, headers = {}, ip = remoteAddress) => ({
       ip, socket: { remoteAddress }, raw: { socket: { remoteAddress } }, headers
     });
-    assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55', 'cf-ray': '8abc-CDG' }), {}), '203.0.113.55');
-    assert.equal(getTrustedClientIp(mkReq('::1', { 'cf-connecting-ip': '203.0.113.56', 'cf-ray': '8abc-CDG' }), {}), '203.0.113.56');
-    assert.equal(getTrustedClientIp(mkReq('::ffff:127.0.0.1', { 'cf-connecting-ip': '2001:db8::42', 'cf-ray': '8abc-CDG' }), {}), '2001:db8::42');
-    assert.equal(getTrustedClientIp(mkReq('203.0.113.55', { 'cf-connecting-ip': '198.51.100.2', 'cf-ray': '8abc-CDG' }), {}), '203.0.113.55');
-    assert.equal(getTrustedClientIp(mkReq('10.20.1.5', { 'cf-connecting-ip': '203.0.113.77', 'cf-ray': '8abc-CDG' }), { TRUSTED_PROXY_CIDRS: '10.20.0.0/16' }), '203.0.113.77');
-    assert.equal(getTrustedClientIp(mkReq('::ffff:10.20.1.5', { 'cf-connecting-ip': '203.0.113.78', 'cf-ray': '8abc-CDG' }), { TRUSTED_PROXY_CIDRS: '10.20.0.0/16' }), '203.0.113.78');
-    assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.79', 'cf-ray': '8abc-CDG' }), { TRUSTED_PROXY_CIDRS: '10.20.0.0/16' }), '127.0.0.1');
+    const cfOn = { TRUST_CLOUDFLARE_HEADER: '1' };
+    // Zero-Footgun default: unset TRUST_CLOUDFLARE_HEADER + spoofed cf-ray on loopback MUST reject CF-Connecting-IP
+    assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55', 'cf-ray': '8abc-CDG' }), {}), '127.0.0.1');
+    assert.equal(getTrustedClientIp(mkReq('::1', { 'cf-connecting-ip': '203.0.113.56', 'cf-ray': '8abc-CDG' }), {}), '::1');
+    assert.equal(getTrustedClientIp(mkReq('::ffff:127.0.0.1', { 'cf-connecting-ip': '2001:db8::42', 'cf-ray': '8abc-CDG' }), {}), '::ffff:127.0.0.1');
+    // Explicit TRUST_CLOUDFLARE_HEADER='1' + trusted proxy peer trusts valid CF-Connecting-IP
+    assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55', 'cf-ray': '8abc-CDG' }), cfOn), '203.0.113.55');
+    assert.equal(getTrustedClientIp(mkReq('::1', { 'cf-connecting-ip': '203.0.113.56', 'cf-ray': '8abc-CDG' }), cfOn), '203.0.113.56');
+    assert.equal(getTrustedClientIp(mkReq('::ffff:127.0.0.1', { 'cf-connecting-ip': '2001:db8::42', 'cf-ray': '8abc-CDG' }), cfOn), '2001:db8::42');
+    assert.equal(getTrustedClientIp(mkReq('203.0.113.55', { 'cf-connecting-ip': '198.51.100.2', 'cf-ray': '8abc-CDG' }), cfOn), '203.0.113.55');
+    assert.equal(getTrustedClientIp(mkReq('10.20.1.5', { 'cf-connecting-ip': '203.0.113.77', 'cf-ray': '8abc-CDG' }), { TRUSTED_PROXY_CIDRS: '10.20.0.0/16', TRUST_CLOUDFLARE_HEADER: '1' }), '203.0.113.77');
+    assert.equal(getTrustedClientIp(mkReq('::ffff:10.20.1.5', { 'cf-connecting-ip': '203.0.113.78', 'cf-ray': '8abc-CDG' }), { TRUSTED_PROXY_CIDRS: '10.20.0.0/16', TRUST_CLOUDFLARE_HEADER: '1' }), '203.0.113.78');
+    assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.79', 'cf-ray': '8abc-CDG' }), { TRUSTED_PROXY_CIDRS: '10.20.0.0/16', TRUST_CLOUDFLARE_HEADER: '1' }), '127.0.0.1');
     assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55' }), {}), '127.0.0.1');
-    assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55' }), { TRUST_CLOUDFLARE_HEADER: '1' }), '203.0.113.55');
+    assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55' }), cfOn), '203.0.113.55');
     assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55', 'cf-ray': '8abc-CDG' }), { TRUST_CLOUDFLARE_HEADER: '0' }), '127.0.0.1');
-    assert.equal(getTrustedClientIp(mkReq('198.51.100.9', { 'cf-connecting-ip': '203.0.113.55', 'cf-ray': '8abc-CDG' }), { TRUST_CLOUDFLARE_HEADER: '1' }), '198.51.100.9');
-    assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55, 198.51.100.1', 'cf-ray': '8abc-CDG' }), {}), '127.0.0.1');
+    assert.equal(getTrustedClientIp(mkReq('198.51.100.9', { 'cf-connecting-ip': '203.0.113.55', 'cf-ray': '8abc-CDG' }), cfOn), '198.51.100.9');
+    assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55, 198.51.100.1', 'cf-ray': '8abc-CDG' }), cfOn), '127.0.0.1');
 
-    const app = makeTestApp({ sql: createMockSql(() => [{ alive: 1 }]) });
+    const app = makeTestApp({ sql: createMockSql(() => [{ alive: 1 }]), env: { TRUST_CLOUDFLARE_HEADER: '1' } });
     _resetLoginRateLimiterForTest();
     try {
       const attackerHdrs = { 'content-type': 'application/json', 'cf-ray': '8abc-CDG', 'cf-connecting-ip': '203.0.113.77' };
@@ -85,6 +91,29 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
     } finally {
       _resetLoginRateLimiterForTest();
       await app.close();
+    }
+
+    // Without TRUST_CLOUDFLARE_HEADER=1, spoofed cf-ray + cf-connecting-ip on loopback buckets onto 127.0.0.1
+    const defaultApp = makeTestApp({ sql: createMockSql(() => [{ alive: 1 }]) });
+    _resetLoginRateLimiterForTest();
+    try {
+      for (let i = 0; i < 5; i++) {
+        const r = await defaultApp.inject({
+          method: 'POST', url: '/api/auth/login', remoteAddress: '127.0.0.1',
+          headers: { 'content-type': 'application/json', 'cf-ray': 'spoof-ray', 'cf-connecting-ip': `203.0.113.${10 + i}` },
+          payload: { pin: '000000' }
+        });
+        assert.equal(r.statusCode, 401);
+      }
+      const blockedOnLoopback = await defaultApp.inject({
+        method: 'POST', url: '/api/auth/login', remoteAddress: '127.0.0.1',
+        headers: { 'content-type': 'application/json', 'cf-ray': 'spoof-ray', 'cf-connecting-ip': '198.51.100.99' },
+        payload: { pin: TEST_SHIELD_PIN }
+      });
+      assert.equal(blockedOnLoopback.statusCode, 429, 'Unset TRUST_CLOUDFLARE_HEADER must fall back to 127.0.0.1 even with cf-ray');
+    } finally {
+      _resetLoginRateLimiterForTest();
+      await defaultApp.close();
     }
   });
 

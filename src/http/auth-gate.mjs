@@ -5,14 +5,11 @@
 
 import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { hasMalformedRequestTarget, normalizeRawUrlPathForRouter, sanitizeRequestHost } from '../lib/validators.mjs';
+import { isTrustedProxyPeerIp } from './client-ip.mjs';
 
 export {
-  LOGIN_MAX_FAILURES,
-  LOGIN_LOCKOUT_WINDOW_MS,
-  getTrustedClientIp,
-  checkLoginRateLimit,
-  recordLoginFailure,
-  clearLoginFailures
+  LOGIN_MAX_FAILURES, LOGIN_LOCKOUT_WINDOW_MS, getTrustedClientIp,
+  checkLoginRateLimit, recordLoginFailure, clearLoginFailures
 } from './client-ip.mjs';
 
 export const SESSION_COOKIE_NAME = 'pae_session';
@@ -63,24 +60,10 @@ export function resolveRuntimeEnvMode(env = null) {
     return { mode: 'production', isProd: true, isTest: false, isDev: false, isExplicitNonProd: false, hasExplicitEnv };
   }
 
-  const isTest = (
-    resolvedNodeEnv === 'test' ||
-    resolvedEnvironment === 'test' ||
-    (!hasExplicitEnv && Boolean(globalThis.__PAE_TEST_MODE__))
-  );
-  const isDev = !isTest && (
-    resolvedNodeEnv === 'development' || resolvedEnvironment === 'development' ||
-    resolvedNodeEnv === 'dev' || resolvedEnvironment === 'dev'
-  );
+  const isTest = resolvedNodeEnv === 'test' || resolvedEnvironment === 'test' || (!hasExplicitEnv && Boolean(globalThis.__PAE_TEST_MODE__));
+  const isDev = !isTest && (resolvedNodeEnv === 'development' || resolvedEnvironment === 'development' || resolvedNodeEnv === 'dev' || resolvedEnvironment === 'dev');
   const isExplicitNonProd = isTest || isDev;
-  return {
-    mode: isTest ? 'test' : (isDev ? 'development' : ''),
-    isProd: !isExplicitNonProd,
-    isTest,
-    isDev,
-    isExplicitNonProd,
-    hasExplicitEnv
-  };
+  return { mode: isTest ? 'test' : (isDev ? 'development' : ''), isProd: !isExplicitNonProd, isTest, isDev, isExplicitNonProd, hasExplicitEnv };
 }
 
 function readRequestHeaderNormalized(request, name, arrayJoiner = ', ') {
@@ -119,13 +102,7 @@ export function isBrowserSessionRequest(request) {
   if (!request || typeof request !== 'object') return false;
   if (request.authMode === 'session' || request.paeAuthMode === 'session') return true;
   const edgeAuthHeader = readRequestHeaderNormalized(request, EDGE_AUTH_HEADER_NAME, ',');
-  if (
-    edgeAuthHeader
-      .split(',')
-      .some((part) => part.trim().toLowerCase() === EDGE_AUTH_COOKIE_MARKER)
-  ) {
-    return true;
-  }
+  if (edgeAuthHeader.split(',').some((part) => part.trim().toLowerCase() === EDGE_AUTH_COOKIE_MARKER)) return true;
   const rawCookieHeader = readRequestHeaderNormalized(request, 'cookie', '; ');
   return BROWSER_SESSION_COOKIE_RE.test(rawCookieHeader);
 }
@@ -328,58 +305,84 @@ function extractAuthorityFromUrl(rawFullUrl) {
   return rest.slice(0, end).trim();
 }
 
+const MAX_CF_VISITOR_LEN = 256;
+const PUBLIC_GET_EXACT_PATHS = new Set([
+  '/login', '/api/health', '/pae-shell.js', '/robots.txt', '/favicon.ico', '/favicon.svg', '/favicon.png'
+]);
+const csrfFail = (reason) => ({ ok: false, status: 403, error: 'CSRF_REJECTED', reason });
+
+function parseCfVisitorScheme(rawHeader) {
+  const trimmed = String(rawHeader || '').trim();
+  if (!trimmed || trimmed.length > MAX_CF_VISITOR_LEN) return '';
+  try {
+    const parsed = JSON.parse(trimmed);
+    const scheme = typeof parsed?.scheme === 'string' ? parsed.scheme.trim().toLowerCase() : '';
+    return (scheme === 'https' || scheme === 'http') ? `${scheme}:` : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function resolveTrustedCsrfRequestProto(request, env = {}) {
+  if (request?.protocol === 'https') return 'https:';
+  const rawPeerIp = String(
+    request?.raw?.socket?.remoteAddress || request?.socket?.remoteAddress ||
+    request?.raw?.connection?.remoteAddress || request?.ip || ''
+  ).trim();
+  if (!rawPeerIp || !isTrustedProxyPeerIp(rawPeerIp, env)) return 'http:';
+  const rawTrustCf = (env && typeof env === 'object' && Object.prototype.hasOwnProperty.call(env, 'TRUST_CLOUDFLARE_HEADER'))
+    ? env.TRUST_CLOUDFLARE_HEADER
+    : (typeof process !== 'undefined' ? process.env?.TRUST_CLOUDFLARE_HEADER : undefined);
+  if (String(rawTrustCf ?? '').trim() === '1') {
+    const cfScheme = parseCfVisitorScheme(getRequestHeader(request, 'cf-visitor'));
+    if (cfScheme) return cfScheme;
+  }
+  const xfp = getRequestHeader(request, 'x-forwarded-proto').split(',')[0].trim().toLowerCase();
+  return xfp === 'https' ? 'https:' : 'http:';
+}
+
 export function verifyCookieCsrf(request, env = {}) {
   const expectedToken = String(request?.csrfToken || verifySessionCookie(request, env).csrfToken || '').trim();
-  if (!expectedToken) {
-    return { ok: false, status: 403, error: 'CSRF_REJECTED', reason: 'Missing session CSRF context.' };
-  }
+  if (!expectedToken) return csrfFail('Missing session CSRF context.');
 
   const providedToken = getRequestHeader(request, CSRF_HEADER_NAME).trim();
   if (!providedToken || !timingSafeEqualStr(providedToken, expectedToken)) {
-    return { ok: false, status: 403, error: 'CSRF_REJECTED', reason: 'Missing or invalid x-csrf-token header.' };
+    return csrfFail('Missing or invalid x-csrf-token header.');
   }
 
   const secFetchSite = getRequestHeader(request, 'sec-fetch-site').trim().toLowerCase();
-  if (secFetchSite && secFetchSite !== 'same-origin') {
-    return { ok: false, status: 403, error: 'CSRF_REJECTED', reason: 'Cross-site Sec-Fetch-Site header rejected.' };
-  }
+  if (secFetchSite && secFetchSite !== 'same-origin') return csrfFail('Cross-site Sec-Fetch-Site header rejected.');
 
   const originHeader = getRequestHeader(request, 'origin').trim();
   if (originHeader) {
     let parsedOrigin;
-    try {
-      parsedOrigin = new URL(originHeader);
-    } catch (_) {
-      return { ok: false, status: 403, error: 'CSRF_REJECTED', reason: 'Malformed Origin header.' };
-    }
-    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
-      return { ok: false, status: 403, error: 'CSRF_REJECTED', reason: 'Invalid Origin scheme.' };
-    }
+    try { parsedOrigin = new URL(originHeader); } catch (_) { return csrfFail('Malformed Origin header.'); }
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return csrfFail('Invalid Origin scheme.');
 
     const originHost = parsedOrigin.host.toLowerCase();
     const originFull = parsedOrigin.origin.toLowerCase();
     const rawHostHeader = getRequestHeader(request, 'host').trim();
-    const reqProto = request?.protocol === 'https' ? 'https:' : 'http:';
+    const reqProto = resolveTrustedCsrfRequestProto(request, env);
     const candidateHost = rawHostHeader || (request?.fullUrl ? extractAuthorityFromUrl(request.fullUrl) : '');
     let normalizedReqHost = '';
     if (candidateHost) {
       const hostCheck = sanitizeRequestHost(candidateHost);
-      if (!hostCheck.valid) {
-        return { ok: false, status: 403, error: 'CSRF_REJECTED', reason: 'Malformed Host header.' };
-      }
+      if (!hostCheck.valid) return csrfFail('Malformed Host header.');
       normalizedReqHost = normalizeHostDefaultPort(hostCheck.host, reqProto);
     }
 
     const allowedOrigins = String(env?.ALLOWED_ORIGINS || '')
       .split(',').map((s) => s.trim().toLowerCase()).filter((s) => Boolean(s) && s !== '*');
+    const isAllowedOrigin = allowedOrigins.includes(originFull);
+    if (reqProto === 'https:' && parsedOrigin.protocol === 'http:' && !isAllowedOrigin) {
+      return csrfFail('Origin scheme downgrade rejected.');
+    }
 
     const hostMatches = Boolean(normalizedReqHost) && (
       originHost === normalizedReqHost ||
       (Boolean(rawHostHeader) && originHost === rawHostHeader.toLowerCase())
     );
-    if (!hostMatches && !allowedOrigins.includes(originFull)) {
-      return { ok: false, status: 403, error: 'CSRF_REJECTED', reason: 'Origin mismatch rejected.' };
-    }
+    if (!hostMatches && !isAllowedOrigin) return csrfFail('Origin mismatch rejected.');
   }
 
   return { ok: true, status: 200, error: null, reason: null };
@@ -391,20 +394,7 @@ export function isPublicUnauthenticatedRoute(method, pathname) {
   if (hasMalformedRequestTarget(raw)) return false;
   const pathLower = normalizeRawUrlPathForRouter(raw).toLowerCase();
   if (m === 'GET' || m === 'HEAD') {
-    return (
-      pathLower === '/login' ||
-      pathLower === '/api/health' ||
-      pathLower === '/pae-shell.js' ||
-      pathLower === '/robots.txt' ||
-      pathLower === '/favicon.ico' ||
-      pathLower === '/favicon.svg' ||
-      pathLower === '/favicon.png' ||
-      pathLower.startsWith('/assets/js/') ||
-      pathLower.startsWith('/vendor/')
-    );
+    return PUBLIC_GET_EXACT_PATHS.has(pathLower) || pathLower.startsWith('/assets/js/') || pathLower.startsWith('/vendor/');
   }
-  if (m === 'POST') {
-    return pathLower === '/api/auth/login' || pathLower === '/api/auth/logout';
-  }
-  return false;
+  return m === 'POST' && (pathLower === '/api/auth/login' || pathLower === '/api/auth/logout');
 }

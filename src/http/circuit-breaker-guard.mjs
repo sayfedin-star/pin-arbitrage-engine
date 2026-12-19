@@ -3,8 +3,8 @@
  * (`src/http/circuit-breaker-guard.mjs`)
  *
  * Extracted from `src/http/security-and-response.mjs` so L1 HTTP modules stay
- * cohesive (< 450 LOC) and every host (`www`, `pidgets`, `trends`, `api`) uses
- * its own isolated circuit breaker without cross-host blackout propagation.
+ * cohesive (< 450 LOC) and every host (`www`, `www_auth`, `pidgets`, `trends`, `api`)
+ * uses its own isolated circuit breaker without cross-host blackout propagation.
  */
 
 import {
