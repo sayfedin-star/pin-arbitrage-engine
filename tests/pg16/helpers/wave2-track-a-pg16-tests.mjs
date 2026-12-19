@@ -71,11 +71,12 @@ export async function runWave2TrackAPg16Tests(sql) {
     await tx`
       INSERT INTO public.universal_master_pins (
         pin_id, title, clean_domain, is_linkless, save_count, repin_count, is_hydrated,
-        daily_save_velocity, delta_saves_24h, first_discovered_at, last_scraped_at
+        daily_save_velocity, delta_saves_24h, daily_repin_velocity, delta_repins_24h,
+        first_discovered_at, last_scraped_at
       )
       VALUES (
         ${pZeroDrop}, 'Track A Zero Drop Target', 'tracka.example', FALSE, 500, 40, TRUE,
-        25, 25, NOW() - INTERVAL '3 days', NOW() - INTERVAL '1 day'
+        25, 25, 4, 4, NOW() - INTERVAL '3 days', NOW() - INTERVAL '1 day'
       );
     `;
     await tx`
@@ -97,7 +98,7 @@ export async function runWave2TrackAPg16Tests(sql) {
     }], { inTransaction: true, isLiveSync: true, skipSerpUpsert: true });
 
     const [dropUmp] = await tx`
-      SELECT save_count, is_hydrated, daily_save_velocity, delta_saves_24h
+      SELECT save_count, is_hydrated, daily_save_velocity, delta_saves_24h, daily_repin_velocity, delta_repins_24h
       FROM public.universal_master_pins WHERE pin_id = ${pZeroDrop};
     `;
     const dropPdmToday = await tx`
@@ -109,6 +110,8 @@ export async function runWave2TrackAPg16Tests(sql) {
     assert.equal(dropUmp.is_hydrated, true, 'Cross-day 500 -> 0 anomaly must preserve is_hydrated');
     assert.equal(Number(dropUmp.daily_save_velocity), 25, 'Cross-day 500 -> 0 anomaly must not zero UMP velocity');
     assert.equal(Number(dropUmp.delta_saves_24h), 25, 'Cross-day 500 -> 0 anomaly must not zero UMP 24h delta');
+    assert.equal(Number(dropUmp.daily_repin_velocity), 4, 'Cross-day 500 -> 0 anomaly must preserve UMP daily_repin_velocity');
+    assert.equal(Number(dropUmp.delta_repins_24h), 4, 'Cross-day 500 -> 0 anomaly must preserve UMP delta_repins_24h');
     assert.equal(dropPdmToday.length, 0, 'Cross-day prev_save_count >= 5 -> 0 must insert 0 PDM rows today');
 
     await tx`

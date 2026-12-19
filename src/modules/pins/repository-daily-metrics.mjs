@@ -270,7 +270,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
             ELSE NULL::bigint
           END AS true_delta_saves_24h,
           CASE
-            WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
+            WHEN eb.is_confirmed_deleted = TRUE OR eb.is_zero_save_drop_anomaly = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
             WHEN eb.safe_repin_count IS NULL OR eb.is_repin_unhydrated_baseline THEN NULL::bigint
             WHEN eb.safe_repin_count >= 10000001 OR eb.prev_repin_count >= 10000001 THEN 0::bigint
             WHEN eb.is_repin_jump THEN 0::bigint

@@ -121,6 +121,11 @@ describe('110. V6 Wave 2 Track A — Unified Pin Hydration, Metric Integrity, Ve
     );
     assert.match(ingestSql, /eb\.is_zero_save_drop_anomaly = TRUE THEN NULL::bigint ELSE eb\.save_count END AS effective_save_count/);
     assert.match(ingestSql, /eb\.is_zero_save_drop_anomaly = TRUE THEN COALESCE\(eb\.prev_ump_is_hydrated, eb\.is_hydrated, FALSE\)/);
+    assert.equal(
+      (ingestSql.match(/eb\.is_confirmed_deleted = TRUE OR eb\.is_zero_save_drop_anomaly = TRUE OR eb\.was_live_scraped = FALSE/g) || []).length,
+      4,
+      'All 4 velocity/delta expressions (effective_save_velocity, effective_repin_velocity, true_delta_saves_24h, true_delta_repins_24h) must null on is_zero_save_drop_anomaly'
+    );
     assert.match(ingestSql, /eb\.save_count >= 10000001 OR eb\.prev_save_count >= 10000001[\s\S]*eb\.safe_repin_count >= 10000001 OR eb\.prev_repin_count >= 10000001/);
     assert.match(upsertDailySql, /AND COALESCE\(cb\.is_zero_save_drop_anomaly, FALSE\) = FALSE/);
   });
