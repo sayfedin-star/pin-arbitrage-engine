@@ -11,10 +11,10 @@ import assert from 'node:assert/strict';
 import * as acorn from 'acorn';
 
 import {
-  makeTestApp,
   createMockSql,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { getOrSyncBoardDetail } from '../../src/modules/creators/boards-detail.mjs';
 import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
 import { COOKIE_ZONES, resolveEffectiveZoneForUrl, resolveUrlCookieZone } from '../../src/core/pinterest/client-transport.mjs';
@@ -140,7 +140,7 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     await withMockedGlobalFetch(async (url) => {
       const u = String(url);
@@ -251,7 +251,7 @@ export async function runPhase4A10ExplicitAliasesAndRulesTests() {
   });
 
   // Intentionally OMIT GITHUB_TOKEN to prove REM-P3-1 returns 400 BEFORE 503 GITHUB_TOKEN_MISSING
-  const app = makeTestApp({ sql, env: {} });
+  const app = await createPooledTestApp({ sql, env: {} });
   try {
     await withMockedGlobalFetch(async () => {
       outboundDispatches++;

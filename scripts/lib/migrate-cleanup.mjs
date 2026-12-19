@@ -26,6 +26,43 @@ const __dirname = path.dirname(__filename);
 const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, '../migrations');
 const MIGRATION_FILENAME_RE = /^(\d+)_([a-z0-9_]+)\.sql$/;
 
+export const RETIRED_V5_MIGRATION_FILES = Object.freeze([
+  '001_baseline_schema.sql',
+  '001_clean_ssot_schema.sql',
+  '001_core_registry.sql',
+  '002_competitor_intelligence.sql',
+  '002_wave2_hygiene_and_unification.sql',
+  '002_workspace_settings_watchlist_and_defaults.sql',
+  '003_keyword_velocity.sql',
+  '003_newborn_discovery_engine.sql',
+  '003_related_engine_and_guest_discovery.sql',
+  '004_competitor_boards.sql',
+  '004_newborn_scoping_and_hygiene.sql',
+  '004_v6_watchlist_boards_and_studio_hygiene.sql',
+  '005_pinarchive_engine.sql',
+  '005_v6_phase3_scale_and_rate_guard.sql',
+  '005_wave6d_repin_hunter_realignment.sql',
+  '006_pin_qualification_rules.sql',
+  '006_v6_campaign_kernels_and_serp_history.sql',
+  '006_wave6e_cluster_and_direct_age.sql',
+  '007_cluster_graph_intelligence.sql',
+  '007_unify_related_pins_graph.sql',
+  '007_v6_schema_hardening_and_sargability.sql',
+  '008_drop_competitor_related_nodes.sql',
+  '008_unified_p2_p4_master.sql',
+  '009_drop_orphan_legacy_objects.sql',
+  '009b_keyword_guided_capsules.sql',
+  '010_pg16_hot_hygiene_and_index_cleanup.sql',
+  '012_v4_workspaces_and_clean_slate.sql',
+  '015_wave49_jsonb_repair_and_index_hygiene.sql',
+  '027a_integrity_and_schema_hardening.sql',
+  '027b_concurrent_index_hygiene.sql',
+  '028b_drop_newborn_daily_anchors.sql',
+  '029_enforce_encrypted_cookies.sql',
+  '056_create_mv_pulse_24h_summary.sql',
+  '060_clean_slate_4_table_ssot.sql'
+]);
+
 function discoverCanonicalMigrations(migrationsDir = DEFAULT_MIGRATIONS_DIR) {
   if (!migrationsDir || !fs.existsSync(migrationsDir)) {
     return Object.freeze([]);

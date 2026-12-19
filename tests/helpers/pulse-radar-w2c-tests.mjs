@@ -26,9 +26,9 @@ import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
 import { invalidateWorkspaceCaches } from '../../src/lib/cache-registry.mjs';
 import {
   TEST_API_KEY,
-  createMockSql,
-  makeTestApp
+  createMockSql
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { instantiateStudioWithShell } from './ui-shell-alpine-audit.mjs';
 
 const okJson = (body, status = 200) => new Response(JSON.stringify(body), {
@@ -53,7 +53,7 @@ export async function runWave2CRadarBehavioralTests() {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES;
     return [];
   });
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     const headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' };
     for (const win of ['24h', '3d']) {

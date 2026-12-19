@@ -33,7 +33,8 @@ import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs
 import { getSettingsPageHtml } from '../../src/ui/settings/index.mjs';
 import { tripPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runWave2BWatchlistAndSettingsTests() {
   // 1. + Add Domain admits any valid external FQDN with 0 workspace pins; rejects Pinterest/private hosts with 400
@@ -121,7 +122,7 @@ export async function runWave2BWatchlistAndSettingsTests() {
     return [];
   });
   const syncEnv = { GITHUB_PAT: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' };
-  const syncApp = makeTestApp({ sql: syncSql, env: syncEnv });
+  const syncApp = await createPooledTestApp({ sql: syncSql, env: syncEnv });
   try {
     await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
       const syncRes = await syncApp.inject({
@@ -153,7 +154,7 @@ export async function runWave2BWatchlistAndSettingsTests() {
     await resetPinterestCircuitBreakerForTest('www');
 
     // Direct execution_mode with closed CB queues direct full sweep for paused creator without requiring GITHUB_PAT
-    const directOnlyApp = makeTestApp({ sql: syncSql, env: {} });
+    const directOnlyApp = await createPooledTestApp({ sql: syncSql, env: {} });
     try {
       const directRes = await directOnlyApp.inject({
         method: 'POST',

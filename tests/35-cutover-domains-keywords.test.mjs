@@ -41,9 +41,9 @@ import {
 import {
   TEST_API_KEY,
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import {
   runDomainBatchOutageAndWorkspaceScopeTests,
   runPgProgrammingErrorMatcherTests,
@@ -111,7 +111,7 @@ describe('P1-04: Zero-Oracle Workspace Ownership Gate on Domain Enrichment Route
     });
 
     let outboundCount = 0;
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       await withMockedGlobalFetch(async () => {
         outboundCount++;
@@ -203,7 +203,7 @@ describe('P1-07: Trends PG DB-Error Rethrow & Zero-Cookie Isolation', () => {
       if (q.includes('FROM trends_cache') || q.includes('INSERT INTO trends_cache')) throw schemaErr;
       return [];
     });
-    const app1 = makeTestApp({ sql: refreshSql });
+    const app1 = await createPooledTestApp({ sql: refreshSql });
     try {
       await withMockedGlobalFetch(
         async () => new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }),
@@ -228,7 +228,7 @@ describe('P1-07: Trends PG DB-Error Rethrow & Zero-Cookie Isolation', () => {
       }
       return [];
     });
-    const app2 = makeTestApp({ sql: getPopErrSql });
+    const app2 = await createPooledTestApp({ sql: getPopErrSql });
     try {
       await withMockedGlobalFetch(
         async () => new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } }),
@@ -318,7 +318,7 @@ describe('P2-02: getAppSettings & serp-crawler Partial-Preload Fix', () => {
 
 describe('P2-03: server-routing-errors Campaign Room Whitelist & Dead Matcher Removal', () => {
   it('returns 405 on POST /campaigns/:id/promoted-ads & /promoted, and 404 on retired rooms & deleted /:username/pin/:pin_id', async () => {
-    const app = makeTestApp({ sql: createMockSql(() => TWO_WORKSPACES) });
+    const app = await createPooledTestApp({ sql: createMockSql(() => TWO_WORKSPACES) });
     try {
       for (const room of ['promoted-ads', 'promoted']) {
         const res = await app.inject({ method: 'POST', url: `/campaigns/42/${room}`, headers: WS_HEADERS(1) });

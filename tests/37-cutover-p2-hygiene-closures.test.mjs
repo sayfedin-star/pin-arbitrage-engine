@@ -32,9 +32,9 @@ import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-l
 import {
   TEST_API_KEY,
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import {
   runCreatorAuxFatalPgRethrowTests,
   runRedactionAndTrendsClosureTests
@@ -117,7 +117,7 @@ describe('37. V-P2-1: resolveLocalCompetitorId Hygiene & Primary Caller 503 Outa
       }
       return [];
     });
-    const app = makeTestApp({ sql: routeSql });
+    const app = await createPooledTestApp({ sql: routeSql });
     try {
       for (const url of [
         '/api/creators/top-urls?competitor_id=15',
@@ -152,7 +152,7 @@ describe('37. V-P2-1: resolveLocalCompetitorId Hygiene & Primary Caller 503 Outa
           }
           return [];
         });
-        const batchApp = makeTestApp({ sql: batchSql });
+        const batchApp = await createPooledTestApp({ sql: batchSql });
         try {
           const dispatchRes = await batchApp.inject({
             method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(1), payload: JSON.stringify(payload)
@@ -177,7 +177,7 @@ describe('37. B-P2-1: Strict Snowball & Seed-Deep Pin Validation (Fleet + Direct
       return [];
     });
     let outboundCalls = 0;
-    const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_testtoken1234567890123456', GITHUB_REPOSITORY: 'org/repo' } });
+    const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_testtoken1234567890123456', GITHUB_REPOSITORY: 'org/repo' } });
     const badMixedArrays = [
       ['900000000951', 'bad-id'],
       ['900000000951', ''],
@@ -243,7 +243,7 @@ describe('37. C-P2-1: Domain Rollup Refresh 503 Outage Propagation & Safe Single
         if (/FROM workspaces w/i.test(q)) return TWO_WORKSPACES;
         throw makePgErr(code, msg);
       });
-      const app = makeTestApp({ sql: outageSql });
+      const app = await createPooledTestApp({ sql: outageSql });
       try {
         const res = await app.inject({ method: 'POST', url: '/api/domains/refresh-rollup', headers: WS_HEADERS(1) });
         assert.equal(res.statusCode, 503, `POST /api/domains/refresh-rollup must return 503 on ${code}`);

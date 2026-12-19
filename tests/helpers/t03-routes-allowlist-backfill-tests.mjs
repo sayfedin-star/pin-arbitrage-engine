@@ -24,9 +24,9 @@ import {
   TEST_API_KEY,
   TEST_SHIELD_PIN,
   createMockSql,
-  makeTestApp,
   loginTestSession
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runWorkspacesHttpRoutesTests() {
   const encryptedWs1 = encryptSecret('_pinterest_sess=superSecretCookie999; _auth=1', {
@@ -58,7 +58,7 @@ export async function runWorkspacesHttpRoutesTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     const listRes = await app.inject({
       method: 'GET',
@@ -160,7 +160,7 @@ export async function runPublicAllowlistHealthRedactionTests() {
     if (q.includes('SELECT 1')) return [{ alive: 1 }];
     return [];
   });
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     // Exact public allowlist returns 200 unauthenticated
     for (const pubPath of ['/login', '/pae-shell.js', '/assets/js/radar.js', '/favicon.ico']) {
@@ -279,7 +279,7 @@ export async function runSsrInvalidApiKeyRejectionTests() {
     }
     return [];
   });
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   _resetLoginRateLimiterForTest();
   try {
     const session = await loginTestSession(app, { pin: TEST_SHIELD_PIN });

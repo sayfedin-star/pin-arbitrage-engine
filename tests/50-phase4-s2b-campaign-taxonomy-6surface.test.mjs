@@ -22,17 +22,11 @@ import { getScopedTaxonomyIntelligence, getScopedTaxonomyPins } from '../src/mod
 import { buildMasterDetailTaxonomyStudioPayload } from '../src/modules/keywords/campaign-taxonomy-studio-payload.mjs';
 import { createFolder } from '../src/modules/keywords/folders-crud.mjs';
 import { resetPinterestCircuitBreakerForTest, tripPinterestCircuitBreaker } from '../src/http/circuit-breaker-guard.mjs';
-import {
-  TEST_API_KEY, TWO_WORKSPACES_FIXTURE as TWO_WS, createMockSql,
-  makeTestApp, makeWsHeaders as H, okJson, withMockedGlobalFetch
-} from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, TWO_WORKSPACES_FIXTURE as TWO_WS, createMockSql, makeWsHeaders as H, okJson, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { assertRigAlpineBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
-const makeFoldersRig = (fetchImpl) => instantiateStudioWithShell({
-  shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code,
-  studioCode: getClientJsAsset('folders').code, factoryExpr: "foldersApp('12', 'taxonomy')",
-  pathname: '/campaigns/12/taxonomy', ...(fetchImpl ? { fetchImpl } : {})
-});
+const makeFoldersRig = (fetchImpl) => instantiateStudioWithShell({ shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code, studioCode: getClientJsAsset('folders').code, factoryExpr: "foldersApp('12', 'taxonomy')", pathname: '/campaigns/12/taxonomy', ...(fetchImpl ? { fetchImpl } : {}) });
 const makeBaseTaxSql = (handler) => createMockSql((q, vals) => {
   if (/FROM workspaces w/i.test(q)) return TWO_WS;
   const custom = handler?.(q, vals);
@@ -72,18 +66,15 @@ describe('50A. 12-Col Horizontal Capsule Rail, SSR Budget, Micro-Leaf Rollup & L
     assert.equal(taxonomyHtml.includes('campTaxTreeMode') || taxonomyHtml.includes('campTaxFlatTreeNodes'), false, '4-col vertical tree sidebar must be removed');
     assert.equal(taxonomyHtml.includes('id="campaign-taxonomy-visual-matrix"'), false, 'Duplicate stacked Explorer + Matrix must be merged into one Master-Detail studio');
 
-    const app = makeTestApp({ sql: makeBaseTaxSql() });
+    const app = await createPooledTestApp({ sql: makeBaseTaxSql() });
     try {
       const ssr = await app.inject({ method: 'GET', url: '/campaigns/12/taxonomy', headers: { 'x-api-key': TEST_API_KEY } });
       assert.equal(ssr.statusCode, 200);
       assert.match(String(ssr.headers['content-type'] || ''), /text\/html/i);
       assert.ok(ssr.body.includes('campaign-taxonomy-studio'));
     } finally { await app.close(); }
-
     const rig = makeFoldersRig();
-    for (const dead of ['campTaxTreeMode', 'campTaxExpandedBranches', 'campTaxFlatTreeNodes', 'taxIsExpanded', 'taxFlattenHierarchy']) {
-      assert.equal(dead in rig.appInstance, false, `Dead vertical-tree member ${dead} must be deleted`);
-    }
+    for (const dead of ['campTaxTreeMode', 'campTaxExpandedBranches', 'campTaxFlatTreeNodes', 'taxIsExpanded', 'taxFlattenHierarchy']) assert.equal(dead in rig.appInstance, false, `Dead vertical-tree member ${dead} must be deleted`);
     assertRigAlpineBindings(rig, taxonomyHtml, 'campaign-taxonomy-s2b');
 
     // Recursive 1 term · 1 pin micro-leaf rollup + lean dictionaryEntries omission of related_interests / ideas_pivots
@@ -151,7 +142,7 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
       }
     });
 
-    const app = makeTestApp({ sql: taxSql });
+    const app = await createPooledTestApp({ sql: taxSql });
     const get = (u, wid = 1) => app.inject({ method: 'GET', url: u, headers: H(wid) });
     let outboundCalls = 0;
     try {
@@ -300,7 +291,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
       }
       if (/FROM keyword_folders/i.test(q)) return folderRow();
     });
-    const app = makeTestApp({ sql: cadSql });
+    const app = await createPooledTestApp({ sql: cadSql });
     const patchFolder = (body) => app.inject({ method: 'PATCH', url: '/api/folders/12', headers: H(1), payload: JSON.stringify(body) });
     try {
       for (const days of [0, 7, 14, 30]) {
@@ -322,7 +313,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     });
 
     const SYNC_URLS = ['/api/folders/12/taxonomy/sync', '/api/keywords/71/taxonomy/sync'];
-    const withSyncApp = async (env, fn) => { const a = makeTestApp({ sql: syncSql, env }); try { return await fn(a); } finally { await a.close(); } };
+    const withSyncApp = async (env, fn) => { const a = await createPooledTestApp({ sql: syncSql, env }); try { return await fn(a); } finally { await a.close(); } };
     let outbound = 0;
     await withSyncApp({}, async (a) => {
       await withMockedGlobalFetch(async () => { outbound++; return okJson({}); }, async () => {

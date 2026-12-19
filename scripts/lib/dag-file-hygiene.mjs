@@ -21,6 +21,8 @@ import { parseModuleInfo } from './dag-ast-hygiene.mjs';
 
 const MAX_FIRST_PARTY_LOC = 500;
 const MAX_WAKE_SHIELD_SRC_LOC = 400;
+const WAVE4_MAX_PROD_NEWLINES = 418;
+const WAVE4_MAX_TEST_NEWLINES = 490;
 const SHELL_EXT_RE = /\.sh$/i;
 const GITHUB_CONFIG_EXT_RE = /\.(?:yml|yaml|sh|sql)$/i;
 const SCRIPT_CRLF_ONLY_EXT_RE = /\.(?:yml|yaml|sql)$/i;
@@ -57,7 +59,11 @@ function isExcludedFromLocGate(relPosix) {
   return relPosix.startsWith('public/vendor/');
 }
 
-function inspectBufferHygiene(filePath, absRoot, { checkLoc }) {
+function inspectBufferHygiene(
+  filePath,
+  absRoot,
+  { checkLoc, maxProdNewlines = null, maxTestNewlines = null, enforceWave4Caps = false } = {}
+) {
   const rel = path.relative(absRoot, filePath).replace(/\\/g, '/');
   const rawBuf = fs.readFileSync(filePath);
   const hasCrlf = rawBuf.includes(0x0d);
@@ -73,18 +79,38 @@ function inspectBufferHygiene(filePath, absRoot, { checkLoc }) {
       if (text.charCodeAt(i) === 10) newlineCount++;
     }
     splitLineCount = text.split('\n').length;
-    const locLimit = (rel.startsWith('workers/wake-shield/src/') && rel.endsWith('.mjs'))
-      ? MAX_WAKE_SHIELD_SRC_LOC
-      : MAX_FIRST_PARTY_LOC;
-    if (newlineCount >= locLimit || splitLineCount >= locLimit) {
-      locViolation = `${rel} (newlines=${newlineCount}, splitLines=${splitLineCount} >= ${locLimit})`;
+    const isWakeShieldSrc = rel.startsWith('workers/wake-shield/src/') && rel.endsWith('.mjs');
+    const isTestFile = rel.startsWith('tests/');
+    const hasCustomCaps = Boolean(enforceWave4Caps || maxProdNewlines !== null || maxTestNewlines !== null);
+
+    if (hasCustomCaps) {
+      const resolvedProdCap = Number.isInteger(maxProdNewlines) && maxProdNewlines > 0
+        ? maxProdNewlines
+        : (enforceWave4Caps ? WAVE4_MAX_PROD_NEWLINES : MAX_FIRST_PARTY_LOC);
+      const resolvedTestCap = Number.isInteger(maxTestNewlines) && maxTestNewlines > 0
+        ? maxTestNewlines
+        : (enforceWave4Caps ? WAVE4_MAX_TEST_NEWLINES : MAX_FIRST_PARTY_LOC);
+      const cap = isWakeShieldSrc
+        ? Math.min(MAX_WAKE_SHIELD_SRC_LOC - 1, resolvedProdCap)
+        : (isTestFile ? resolvedTestCap : resolvedProdCap);
+      if (newlineCount > cap) {
+        locViolation = `${rel} (newlines=${newlineCount} > ${cap})`;
+      }
+    } else {
+      const locLimit = isWakeShieldSrc ? MAX_WAKE_SHIELD_SRC_LOC : MAX_FIRST_PARTY_LOC;
+      if (newlineCount >= locLimit || splitLineCount >= locLimit) {
+        locViolation = `${rel} (newlines=${newlineCount}, splitLines=${splitLineCount} >= ${locLimit})`;
+      }
     }
   }
 
   return { rel, hasCrlf, hasBom, locViolation, newlineCount, splitLineCount };
 }
 
-export function inspectRepositoryFileHygiene(rootDir) {
+export function inspectRepositoryFileHygiene(
+  rootDir,
+  { maxProdNewlines = null, maxTestNewlines = null, enforceWave4Caps = false } = {}
+) {
   const absRoot = path.resolve(rootDir);
   const firstPartyFiles = [];
 
@@ -118,7 +144,12 @@ export function inspectRepositoryFileHygiene(rootDir) {
   const firstPartyLineCounts = {};
 
   for (const fp of uniqueFirstParty) {
-    const res = inspectBufferHygiene(fp, absRoot, { checkLoc: true });
+    const res = inspectBufferHygiene(fp, absRoot, {
+      checkLoc: true,
+      maxProdNewlines,
+      maxTestNewlines,
+      enforceWave4Caps
+    });
     firstPartyLineCounts[res.rel] = { newlines: res.newlineCount, splitLines: res.splitLineCount };
     if (res.locViolation) locViolations.push(res.locViolation);
     if (res.hasCrlf) crlfViolations.push(res.rel);

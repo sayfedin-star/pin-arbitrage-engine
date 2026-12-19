@@ -21,7 +21,8 @@ import { invalidateGlobalPulseCache, pulseMemoryCache } from '../src/lib/cache-r
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
 const WORKSPACES = [
@@ -38,7 +39,7 @@ describe('71.1 — Strict 24h | 3d Windows, Schema Retirement & Pure 3-Lens Part
     assert.ok(PULSE_24H_200_SCHEMA.properties.kpis.properties.fresh_rocket_pins_30d_count);
 
     const sql = createMockSql((q) => (/FROM workspaces w/i.test(q) ? WORKSPACES : []));
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       for (const retired of ['5d', '7d', '10d', '14d', '15d', '30d', '90d', 'bogus']) {
         sql.calls.length = 0;
@@ -208,7 +209,7 @@ describe('71.3 — Deterministic Snapshot Caching & 0-Byte HTTP 304 Weak ETag Re
     const ceiling304Ms = 25 * jsScale;
 
     await invalidateGlobalPulseCache(2);
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       for (const win of ['24h', '3d']) {
         const beforePasses = sqlSelectPasses;

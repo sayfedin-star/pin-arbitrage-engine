@@ -1,0 +1,301 @@
+/**
+ * scripts/lib/workflow-hygiene-rules.mjs
+ *
+ * Shared YAML multi-line scalar parser, job/step splitters, and static security/hygiene
+ * constants for `scripts/lib/workflow-hygiene-check.mjs` (`<= 418 NL`, closes R2-GT-P1-06
+ * multi-line YAML block/folded scalar bypasses).
+ */
+
+export const EXPECTED_WORKFLOWS = Object.freeze([
+  'ci.yml', 'crawler-pipeline.yml', 'creator-profile-metrics.yml', 'domain-intelligence.yml',
+  'keyword-intelligence-velocity.yml', 'newborn-hunter.yml', 'related-pins-crawler.yml', 'taxonomy-harvester.yml'
+]);
+
+export const ALLOWED_COOKIE_SECRET_JOBS = Object.freeze({
+  'ci.yml': new Set(['deploy_and_verify']),
+  'crawler-pipeline.yml': new Set(),
+  'creator-profile-metrics.yml': new Set(),
+  'domain-intelligence.yml': new Set(),
+  'keyword-intelligence-velocity.yml': new Set(['crawl-fleet']),
+  'newborn-hunter.yml': new Set(['hunter-fleet']),
+  'related-pins-crawler.yml': new Set(['crawl-seeds']),
+  'taxonomy-harvester.yml': new Set()
+});
+
+export const STAGE0_TIMEOUT_JOBS = Object.freeze({
+  'crawler-pipeline.yml': 'dispatch',
+  'creator-profile-metrics.yml': 'plan-metrics',
+  'domain-intelligence.yml': 'plan-domains',
+  'keyword-intelligence-velocity.yml': 'dispatch',
+  'newborn-hunter.yml': 'dispatch',
+  'related-pins-crawler.yml': 'check-seeds',
+  'taxonomy-harvester.yml': 'plan-fleet'
+});
+
+export const STAGE1_SHARD_JOBS = Object.freeze({
+  'crawler-pipeline.yml': new Set(['crawl-fleet']),
+  'creator-profile-metrics.yml': new Set(['sync-metrics']),
+  'domain-intelligence.yml': new Set(['enrich-domains']),
+  'keyword-intelligence-velocity.yml': new Set(['crawl-fleet']),
+  'newborn-hunter.yml': new Set(['hunter-fleet']),
+  'related-pins-crawler.yml': new Set(['crawl-seeds', 'enrich-candidates']),
+  'taxonomy-harvester.yml': new Set(['harvest-shard'])
+});
+
+export const DB_COOLDOWN_30M_JOBS = Object.freeze({
+  'crawler-pipeline.yml': new Set(['consolidate']),
+  'domain-intelligence.yml': new Set(['rollup-and-notify']),
+  'keyword-intelligence-velocity.yml': new Set(['consolidate']),
+  'newborn-hunter.yml': new Set(['consolidate']),
+  'related-pins-crawler.yml': new Set(['plan-enrich', 'consolidate']),
+  'taxonomy-harvester.yml': new Set(['finalize-and-notify'])
+});
+
+export const HARDCODED_MACHINE_ID_RE = /\bm_agq2t32m5xv5joj67rqoze5h4u\b/;
+export const COOKIE_SECRET_REF_RE = /\bsecrets\s*(?:\.\s*COOKIE_ENCRYPTION_KEY(?:_PREV)?\b|\[\s*['"]COOKIE_ENCRYPTION_KEY(?:_PREV)?['"]\s*\])/;
+export const SSH_PRIVATE_KEY_REF_RE = /\bsecrets\s*(?:\.\s*(?:VPS_SSH_PRIVATE_KEY|SSH_PRIVATE_KEY)\b|\[\s*['"](?:VPS_SSH_PRIVATE_KEY|SSH_PRIVATE_KEY)['"]\s*\])|\bVPS_SSH_PRIVATE_KEY\b/;
+export const CANONICAL_APP_URL_INLINE_RE = /vars\.APP_PUBLIC_URL\s*\|\|\s*secrets\.APP_PUBLIC_URL\s*\|\|\s*'https:\/\/app\.hymum\.com'/;
+export const CANONICAL_APP_URL_EXPR_RE = /^\$\{\{\s*vars\.APP_PUBLIC_URL\s*\|\|\s*secrets\.APP_PUBLIC_URL\s*\|\|\s*'https:\/\/app\.hymum\.com'\s*\}\}$/;
+export const API_SECRET_EXPR_RE = /^\$\{\{\s*secrets\.API_SECRET_KEY\s*\}\}$/;
+export const DB_URL_EXPR_RE = /^\$\{\{\s*secrets\.DATABASE_URL\s*\}\}$/;
+export const SHARD_INDEX_EXPR_RE = /^\$\{\{\s*strategy\.job-index\s*\}\}$/;
+export const SETUP_BRIDGE_ACTION_RE = /^\s*(?:-\s*)?uses:\s*['"]?\.\/\.github\/actions\/setup-db-bridge['"]?(?:\s+#.*)?$/m;
+export const LEGACY_SETUP_ACTION_RE = /\.\/\.github\/actions\/setup-instabox-db\b/;
+export const MANUAL_PID_CLEANUP_RE = /\/tmp\/pae-cloudflared\.pid|pkill\s+-f\s+["']?cloudflared access tcp/;
+export const INLINE_CLOUDFLARED_INSTALL_RE = /cloudflared-linux-amd64\.deb|dpkg\s+-i\s+\/tmp\/cloudflared\.deb|~\/\.cache\/cloudflared/;
+
+function stripYamlTrailingComment(raw) {
+  const str = String(raw || '');
+  let quote = null;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === '#' && (i === 0 || /\s/.test(str[i - 1]))) {
+      return str.slice(0, i).trim();
+    }
+  }
+  return str.trim();
+}
+
+function unquoteScalar(val) {
+  const s = stripYamlTrailingComment(val);
+  if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function isBlockScalarHeader(val) {
+  return /^[|>](?:[+-]?\d*|\d+[+-]?)$/.test(stripYamlTrailingComment(val));
+}
+
+function collectMultilineValue(lines, startIdx, keyIndent, inlineVal) {
+  const cleanedInline = stripYamlTrailingComment(inlineVal);
+  const isBlock = isBlockScalarHeader(cleanedInline);
+  if (cleanedInline && !isBlock) {
+    let acc = cleanedInline;
+    let j = startIdx + 1;
+    while (j < lines.length) {
+      const next = lines[j];
+      if (!next.trim() || /^\s*#/.test(next)) { j++; continue; }
+      const ind = next.match(/^( *)/)?.[1]?.length ?? 0;
+      if (ind <= keyIndent || /^ *[A-Za-z0-9_-]+:\s*/.test(next) || /^ *-\s/.test(next)) break;
+      acc += ' ' + stripYamlTrailingComment(next);
+      j++;
+    }
+    return { value: acc.trim(), nextIdx: j - 1 };
+  }
+  const parts = [];
+  let j = startIdx + 1;
+  while (j < lines.length) {
+    const next = lines[j];
+    if (!next.trim()) { j++; continue; }
+    if (!isBlock && /^\s*#/.test(next)) { j++; continue; }
+    const ind = next.match(/^( *)/)?.[1]?.length ?? 0;
+    if (ind <= keyIndent) break;
+    parts.push(isBlock ? next.trim() : stripYamlTrailingComment(next));
+    j++;
+  }
+  return { value: parts.join(' ').trim(), nextIdx: j - 1 };
+}
+
+export function splitWorkflowJobs(yamlText) {
+  const jobs = new Map();
+  let inJobs = false;
+  let currentJob = null;
+  for (const line of String(yamlText || '').split('\n')) {
+    if (!inJobs) { if (/^jobs:\s*(?:#.*)?$/.test(line)) inJobs = true; continue; }
+    if (/^[a-zA-Z0-9_-]+:\s*/.test(line)) break;
+    const jobMatch = line.match(/^  ([a-zA-Z0-9_-]+):\s*(?:#.*)?$/);
+    if (jobMatch) { currentJob = jobMatch[1]; jobs.set(currentJob, []); continue; }
+    if (currentJob) jobs.get(currentJob).push(line);
+  }
+  return jobs;
+}
+
+export function splitJobSteps(jobLines) {
+  const headerLines = [];
+  const steps = [];
+  let inSteps = false;
+  let currentStep = null;
+  for (const line of jobLines) {
+    if (!inSteps) {
+      if (/^    steps:\s*(?:#.*)?$/.test(line)) inSteps = true;
+      else headerLines.push(line);
+      continue;
+    }
+    if (/^    [a-zA-Z0-9_-]+:/.test(line)) break;
+    if (/^      -\s/.test(line)) { currentStep = [line]; steps.push(currentStep); continue; }
+    if (currentStep) currentStep.push(line);
+  }
+  return { headerLines, steps };
+}
+
+export function normalizeStepLines(stepLines) {
+  if (!stepLines.length) return [];
+  return [stepLines[0].replace(/^(\s*)-\s/, (_, sp) => `${sp}  `), ...stepLines.slice(1)];
+}
+
+export function scanYamlSectionEntries(lines, sectionIndent, sectionKey) {
+  const sectionRe = new RegExp(`^ {${sectionIndent}}${sectionKey}:\\s*(?:#.*)?$`);
+  const exitRe = new RegExp(`^ {0,${sectionIndent}}\\S`);
+  const entryRe = new RegExp(`^( {${sectionIndent + 2},})([A-Za-z0-9_-]+):\\s*(.*)$`);
+  const entries = [];
+  let inSection = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!inSection) { if (sectionRe.test(line)) inSection = true; continue; }
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (exitRe.test(line)) { inSection = sectionRe.test(line); continue; }
+    const m = line.match(entryRe);
+    if (m) {
+      const { value, nextIdx } = collectMultilineValue(lines, i, m[1].length, m[3]);
+      entries.push([m[2], value]);
+      i = nextIdx;
+    }
+  }
+  return entries;
+}
+
+export function hasYamlKeyInSection(lines, sectionIndent, sectionKey, keyName, valueRe) {
+  return scanYamlSectionEntries(lines, sectionIndent, sectionKey).some(([k, v]) => k === keyName && valueRe.test(v));
+}
+
+export function collectMultilineKeyEntries(lines, keyNameSet) {
+  const results = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const m = line.match(/^( *(?:-\s+)?)([A-Za-z0-9_-]+):\s*(.*)$/);
+    if (!m || !keyNameSet.has(m[2])) continue;
+    const indent = m[1].length;
+    const { value, nextIdx } = collectMultilineValue(lines, i, indent, m[3]);
+    results.push({ key: m[2], value, unquoted: unquoteScalar(value), line: i + 1 });
+    i = nextIdx;
+  }
+  return results;
+}
+
+export function countWorkflowDispatchInputs(yamlText) {
+  let inDispatch = false;
+  let inInputs = false;
+  let count = 0;
+  for (const line of String(yamlText || '').split('\n')) {
+    if (!inDispatch) { if (/^  workflow_dispatch:\s*(?:#.*)?$/.test(line)) inDispatch = true; continue; }
+    if (/^\S/.test(line) || /^  [a-zA-Z0-9_-]+:/.test(line)) break;
+    if (!inInputs) { if (/^    inputs:\s*(?:#.*)?$/.test(line)) inInputs = true; continue; }
+    if (/^    \S/.test(line)) break;
+    if (/^      [a-zA-Z0-9_-]+:\s*(?:#.*)?$/.test(line)) count++;
+  }
+  return count;
+}
+
+export function hasScheduleTrigger(yamlText) {
+  const lines = String(yamlText || '').split('\n');
+  let inOn = false;
+  for (const line of lines) {
+    if (!inOn) {
+      if (/^on:\s*\[[^\]]*\bschedule\b/i.test(line) || /^on:\s*\{[^}]*\bschedule\b/i.test(line)) return true;
+      if (/^on:\s*(?:#.*)?$/.test(line)) inOn = true;
+      continue;
+    }
+    if (/^\S/.test(line)) break;
+    if (/^  schedule:\s*(?:#.*)?$/.test(line) || /^\s*-\s*cron:/.test(line)) return true;
+  }
+  return false;
+}
+
+export function checkSetupDbBridgeActionHygiene(actionYml, errors, { strictHardening = false } = {}) {
+  const txt = String(actionYml || '');
+  if (!txt.trim()) { errors.push('setup-db-bridge/action.yml: missing or empty Node 24 action manifest.'); return; }
+  if (!/^\s*using:\s*['"]?node24['"]?\s*(?:#.*)?$/m.test(txt)) errors.push("setup-db-bridge/action.yml: must declare runs.using: 'node24'.");
+  if (!/^\s*main:\s*['"]?main\.mjs['"]?\s*(?:#.*)?$/m.test(txt)) errors.push("setup-db-bridge/action.yml: must declare runs.main: 'main.mjs'.");
+  if (!/^\s*post:\s*['"]?post\.mjs['"]?\s*(?:#.*)?$/m.test(txt)) errors.push("setup-db-bridge/action.yml: must declare runs.post: 'post.mjs'.");
+  if (!/^\s*post-if:\s*['"]?always\(\)['"]?\s*(?:#.*)?$/m.test(txt)) errors.push("setup-db-bridge/action.yml: must declare runs.post-if: 'always()'.");
+  if (!/machine-id:[\s\S]*?default:\s*''/m.test(txt)) errors.push("setup-db-bridge/action.yml: input `machine-id` must default to empty string ''.");
+  if (!/db-hostname:[\s\S]*?default:\s*''/m.test(txt)) errors.push("setup-db-bridge/action.yml: input `db-hostname` must default to empty string ''.");
+  if (strictHardening && !/shard-index:[\s\S]*?default:\s*''/m.test(txt)) {
+    errors.push("setup-db-bridge/action.yml: input `shard-index` must default to empty string ''.");
+  }
+  if (HARDCODED_MACHINE_ID_RE.test(txt)) errors.push('setup-db-bridge/action.yml: must not hardcode machine ID fallback.');
+}
+
+export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = false } = {}) {
+  const deployJob = (jobs.get('deploy_and_verify') || []).join('\n');
+  if (!deployJob) { errors.push('ci.yml: missing deploy_and_verify job.'); return; }
+  if (/scripts\/instabox-boot-sync\.sh/.test(deployJob)) errors.push('ci.yml: references retired scripts/instabox-boot-sync.sh path.');
+  if (/https:\/\/api\.instabox\.sh\/v1/.test(deployJob)) errors.push('ci.yml: inline InstaBox API deploy script must be replaced with file-gated cli.mjs calls.');
+  if (!/\[ ! -f scripts\/instabox\/cli\.mjs \]|\[ -f scripts\/instabox\/cli\.mjs \]/.test(deployJob)) {
+    errors.push('ci.yml: deploy/verify-live capsule calls must be file-existence gated (-f scripts/instabox/cli.mjs).');
+  }
+  if (!/node scripts\/instabox\/cli\.mjs deploy/.test(deployJob)) errors.push('ci.yml: deploy step must delegate to file-existence-gated `node scripts/instabox/cli.mjs deploy`.');
+  if (!/node scripts\/instabox\/cli\.mjs verify-live/.test(deployJob)) errors.push('ci.yml: optional VM diagnostics step must delegate to file-existence-gated `node scripts/instabox/cli.mjs verify-live`.');
+  if (!/node scripts\/verify-live-readonly\.mjs/.test(deployJob)) errors.push('ci.yml: Step 4 must execute host-agnostic `node scripts/verify-live-readonly.mjs`.');
+  const step4Idx = deployJob.indexOf('4. Post-Deploy Live Read-Only Verification');
+  const step4Plus = step4Idx !== -1 ? deployJob.slice(step4Idx) : '';
+  if (step4Idx !== -1 && COOKIE_SECRET_REF_RE.test(step4Plus)) {
+    errors.push('ci.yml: Step 4+ read-only verification must not expose COOKIE_ENCRYPTION_KEY* secrets.');
+  }
+  if (step4Idx !== -1 && SSH_PRIVATE_KEY_REF_RE.test(step4Plus)) {
+    errors.push('ci.yml: Step 4+ read-only verification must not expose VPS_SSH_PRIVATE_KEY secrets.');
+  }
+  if (!strictHardening) return;
+
+  if (!/\bverify_only\b/.test(fullText) || !/\bdeploy_and_verify\b/.test(fullText)) {
+    errors.push('ci.yml: workflow_dispatch must preserve both verify_only and deploy_and_verify modes.');
+  }
+  const step3Idx = deployJob.indexOf('3. Automated Deploy');
+  const step5Idx = deployJob.indexOf('5. Optional Host VM Read-Only Diagnostics');
+  const step3 = step3Idx !== -1 && step4Idx > step3Idx ? deployJob.slice(step3Idx, step4Idx) : '';
+  const step4 = step4Idx !== -1 ? deployJob.slice(step4Idx, step5Idx > step4Idx ? step5Idx : deployJob.length) : '';
+  const step5 = step5Idx !== -1 ? deployJob.slice(step5Idx) : '';
+
+  if (!step3) {
+    errors.push('ci.yml: missing Step 3 Automated Deploy block before Step 4.');
+  } else {
+    if (/^\s*(?:-\s*)?uses:/m.test(step3)) errors.push('ci.yml: Step 3 deploy must use built-in OpenSSH/curl only (0 third-party actions).');
+    if (!/\bVPS_SSH_HOST\b/.test(step3) || !/\bVPS_SSH_PRIVATE_KEY\b/.test(step3) || !/RUNNER_TEMP/.test(step3) || !/0600/.test(step3) || !/trap\s+(?:'[^']*\brm\b[^']*'|"[^"]*\brm\b[^"]*")\s+EXIT/.test(step3) || !/StrictHostKeyChecking=accept-new/.test(step3)) {
+      errors.push('ci.yml: Step 3 SSH deploy branch must use 0600 ephemeral key in RUNNER_TEMP with EXIT trap cleanup and StrictHostKeyChecking=accept-new fallback.');
+    }
+    if (!/git\b.*fetch\b/.test(step3) || !/scripts\/encrypt-workspace-cookies\.mjs/.test(step3) || !/scripts\/migrate\.mjs/.test(step3) || !/systemctl\s+restart/.test(step3)) {
+      errors.push('ci.yml: Step 3 SSH deploy branch must run atomic git fetch/checkout, cookie encryption check, migrations, and service restart.');
+    }
+    if (!/\bVPS_DEPLOY_HOOK_URL\b/.test(step3) || !/Authorization:\s*Bearer\s+\$\{?API_SECRET_KEY\}?/.test(step3) || !/curl\s+[^\n]*--fail/.test(step3)) {
+      errors.push('ci.yml: Step 3 must support authenticated POST webhook deploy (VPS_DEPLOY_HOOK_URL + Authorization: Bearer + curl --fail).');
+    }
+    if (!/\belse\b[\s\S]*\bexit\s+1\b/.test(step3) || /skipping optional capsule deploy \(no-op\)/i.test(step3)) {
+      errors.push('ci.yml: Step 3 must fail closed (else exit 1) when no deployment provider is configured.');
+    }
+  }
+  if (!/EXPECTED_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step4)) {
+    errors.push('ci.yml: Step 4 EXPECTED_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
+  }
+  if (!/APP_PUBLIC_URL:.*vars\.APP_PUBLIC_URL\s*\|\|\s*secrets\.APP_PUBLIC_URL\s*\|\|\s*'https:\/\/app\.hymum\.com'/.test(step5) || !/verify-live[^\n]*--app-public-url/.test(step5)) {
+    errors.push('ci.yml: Step 5 verify-live must inject canonical APP_PUBLIC_URL for live Wake-Shield revision drift detection.');
+  }
+  if (!/EXPECTED_COMMIT_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step5)) {
+    errors.push('ci.yml: Step 5 EXPECTED_COMMIT_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
+  }
+}

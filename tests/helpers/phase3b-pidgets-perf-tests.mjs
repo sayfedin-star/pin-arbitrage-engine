@@ -12,31 +12,17 @@ import assert from 'node:assert/strict';
 
 import { getPinterestCircuitBreaker } from '../../src/lib/circuit-breaker.mjs';
 import { globalPinterestAimdController } from '../../src/core/pinterest/aimd-controller.mjs';
-import {
-  pinterestFetch,
-  globalPinterestCircuitBreaker,
-  globalPidgetsCircuitBreaker,
-  globalPinterestApiCircuitBreaker
-} from '../../src/core/pinterest/client.mjs';
-import {
-  fetchCreatorLatestPinsPidgets,
-  fetchBoardPinsPidgets,
-  fetchSectionPinsPidgets
-} from '../../src/core/pinterest/creators-pidgets.mjs';
+import { pinterestFetch, globalPinterestCircuitBreaker, globalPidgetsCircuitBreaker, globalPinterestApiCircuitBreaker } from '../../src/core/pinterest/client.mjs';
+import { fetchCreatorLatestPinsPidgets, fetchBoardPinsPidgets, fetchSectionPinsPidgets } from '../../src/core/pinterest/creators-pidgets.mjs';
 import { fetchPinsBatchFromPidgets } from '../../src/core/pinterest/pin-pidgets.mjs';
-import {
-  checkPinterestCircuitBreaker,
-  resetPinterestCircuitBreakerForTest
-} from '../../src/http/circuit-breaker-guard.mjs';
+import { checkPinterestCircuitBreaker, resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
 import { syncBoardPidgetsAndSectionsStage } from '../../src/modules/creators/boards-pins-hydrate.mjs';
-import {
-  syncCompetitorBoardPins,
-  syncAllCompetitorBoardPins
-} from '../../src/modules/creators/boards-pins-sync.mjs';
+import { syncCompetitorBoardPins, syncAllCompetitorBoardPins } from '../../src/modules/creators/boards-pins-sync.mjs';
 import { resolveCreatorVerifiedDomainsFromDb } from '../../src/modules/creators/creator-verified-domains-sql.mjs';
 import { queryCreatorDetailMetricsAndDomains } from '../../src/modules/creators/creator-detail-domains.mjs';
 import { getCompetitorDetail } from '../../src/modules/creators/creator-detail-service.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 const WS_HEADERS = (wid = 1) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
 const WORKSPACES_FIXTURE = [
@@ -227,7 +213,7 @@ export async function runLayer2RoutesAndDirectCrawl403Tests() {
       ? new Response('Forbidden', { status: 403 })
       : new Response('<rss><channel></channel></rss>', { status: 200 })
   ), async () => {
-    const app = makeTestApp({ sql: routeSql, env });
+    const app = await createPooledTestApp({ sql: routeSql, env });
     try {
       const r1 = await app.inject({ method: 'GET', url: '/api/creators/chef_preview/latest-pins', headers: WS_HEADERS(1) });
       const r2 = await app.inject({ method: 'GET', url: '/api/creators/chef_preview/boards/b_locked/latest-pins', headers: WS_HEADERS(1) });
@@ -242,7 +228,7 @@ export async function runLayer2RoutesAndDirectCrawl403Tests() {
       ? new Response('Forbidden', { status: 403 })
       : new Response(JSON.stringify({ status: 'success', data: { user: { username: 'chef_preview' }, pins: [] } }), { status: 200 })
   ), async () => {
-    const app = makeTestApp({ sql: routeSql, env });
+    const app = await createPooledTestApp({ sql: routeSql, env });
     try {
       const res = await app.inject({ method: 'GET', url: '/api/creators/chef_preview/latest-pins', headers: WS_HEADERS(1) });
       assert.equal(res.statusCode, 200);
@@ -256,7 +242,7 @@ export async function runLayer2RoutesAndDirectCrawl403Tests() {
       ? new Response('Too Many Requests', { status: 429 })
       : new Response('<rss><channel></channel></rss>', { status: 200 })
   ), async () => {
-    const app = makeTestApp({ sql: routeSql, env });
+    const app = await createPooledTestApp({ sql: routeSql, env });
     try {
       const r429 = await app.inject({ method: 'GET', url: '/api/creators/chef_preview/boards/b_locked/latest-pins', headers: WS_HEADERS(1) });
       assert.equal(r429.statusCode, 429);
@@ -297,7 +283,7 @@ export async function runLayer2RoutesAndDirectCrawl403Tests() {
     if (u.includes('BoardFeedResource')) return new Response(JSON.stringify({ resource_response: { data: [], bookmark: '-end-' } }), { status: 200 });
     return new Response('<rss><channel></channel></rss>', { status: 200 });
   }, async () => {
-    const app = makeTestApp({ sql: directSql, env });
+    const app = await createPooledTestApp({ sql: directSql, env });
     try {
       const res = await app.inject({
         method: 'POST',

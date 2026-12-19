@@ -30,7 +30,8 @@ import { getPinDetailsClientRelatedMembers } from '../../src/ui/pin-details/clie
 import { pinDossierCache } from '../../src/lib/cache-registry.mjs';
 import { tripPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runWave2BPinDossierAndRelatedTests() {
   // 1. Pure zero-cookie Vision Tags re-check: stamps timestamp ONLY on valid PinResource, 0 pins_daily_metrics writes
@@ -277,7 +278,7 @@ export async function runWave2BPinDossierAndRelatedTests() {
     return [];
   });
   const env = {};
-  const app = makeTestApp({ sql: routeSql, env });
+  const app = await createPooledTestApp({ sql: routeSql, env });
   try {
     await tripPinterestCircuitBreaker(env, 'test pidgets 429', 120, 'pidgets');
     const blockedHyd = await app.inject({

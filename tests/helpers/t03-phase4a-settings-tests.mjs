@@ -22,7 +22,8 @@ import {
   getCampaignTrackedPinsSummary,
   removeCampaignTrackedPin
 } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runPhase4AConstantsAndNormalizationTests() {
   assert.deepEqual(VALID_TRACKING_SOURCES, ['search', 'newborn', 'related']);
@@ -227,7 +228,7 @@ export async function runWorkspaceSettingsPersistenceTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     const patchRes = await app.inject({
       method: 'PATCH',

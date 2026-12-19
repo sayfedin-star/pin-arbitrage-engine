@@ -13,40 +13,19 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  DAILY_VELOCITY_CAP,
-  PINTEREST_CEILING_VALUE,
-  buildSaveHydrationJumpPredSql,
-  buildRepinHydrationJumpPredSql
-} from '../src/lib/hydration-sql.mjs';
+import { DAILY_VELOCITY_CAP, PINTEREST_CEILING_VALUE, buildSaveHydrationJumpPredSql, buildRepinHydrationJumpPredSql } from '../src/lib/hydration-sql.mjs';
 import { evaluateLivePinMetricAcceptance } from '../src/lib/math-hydration.mjs';
 import { sanitizeDossierTrajectory } from '../src/lib/math-trajectory.mjs';
 import { parsePidgetsPinRecord } from '../src/core/pinterest/pin-pidgets-parser.mjs';
-import {
-  buildWorkspaceDailyVelocityLateralSql,
-  buildSaveHydrationJumpPredSql as lateralSavePred,
-  buildRepinHydrationJumpPredSql as lateralRepinPred
-} from '../src/modules/workspaces/workspace-velocity-lateral-sql.mjs';
-import {
-  buildSaveHydrationJumpPredSql as wsSavePred,
-  buildRepinHydrationJumpPredSql as wsRepinPred
-} from '../src/modules/workspaces/workspace-velocity-sql.mjs';
-import {
-  buildPinIngestVelocityCtesSql,
-  buildUpsertDailyMetricsCteSql
-} from '../src/modules/pins/repository-daily-metrics.mjs';
-import {
-  buildPreparedSerpPins,
-  enrichSerpPinsWithPidgetsAndHybrid
-} from '../src/modules/keywords/serp-crawler-enrich.mjs';
+import { buildWorkspaceDailyVelocityLateralSql, buildSaveHydrationJumpPredSql as lateralSavePred, buildRepinHydrationJumpPredSql as lateralRepinPred } from '../src/modules/workspaces/workspace-velocity-lateral-sql.mjs';
+import { buildSaveHydrationJumpPredSql as wsSavePred, buildRepinHydrationJumpPredSql as wsRepinPred } from '../src/modules/workspaces/workspace-velocity-sql.mjs';
+import { buildPinIngestVelocityCtesSql, buildUpsertDailyMetricsCteSql } from '../src/modules/pins/repository-daily-metrics.mjs';
+import { buildPreparedSerpPins, enrichSerpPinsWithPidgetsAndHybrid } from '../src/modules/keywords/serp-crawler-enrich.mjs';
 import { hydrateAndPersistBoardPins } from '../src/modules/creators/boards-pins-hydrate.mjs';
 import { trackRelatedPinCandidatesBatch } from '../src/modules/pins/related-pin-tracker.mjs';
 import { inspectPinsConcurrently } from '../scripts/lib/keyword-velocity-inspect.mjs';
 import { hydrateCreatorCatalogPinSource } from '../scripts/lib/creator-velocity-pin-hydrate.mjs';
-import {
-  pretriageCandidatesWithPidgets,
-  hydratePinZeroCookie
-} from '../src/modules/newborn/surface-hydrators.mjs';
+import { pretriageCandidatesWithPidgets, hydratePinZeroCookie } from '../src/modules/newborn/surface-hydrators.mjs';
 import { loadPinCreatorProfileRow } from '../src/modules/pins/dossier-provenance-queries.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 

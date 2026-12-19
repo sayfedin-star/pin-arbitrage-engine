@@ -20,9 +20,9 @@ import {
 } from '../../src/modules/workspaces/watchlist-service.mjs';
 import {
   TEST_API_KEY,
-  createMockSql,
-  makeTestApp
+  createMockSql
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = false } = {}) {
   let outboundFetches = 0;
@@ -60,7 +60,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       return [];
     });
 
-    const foreignApp = makeTestApp({ sql: foreignSql });
+    const foreignApp = await createPooledTestApp({ sql: foreignSql });
     try {
       const ws1Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
       const ws2Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' };
@@ -282,7 +282,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     }
     return [];
   });
-  const failingWs2App = makeTestApp({ sql: failingWs2Sql });
+  const failingWs2App = await createPooledTestApp({ sql: failingWs2Sql });
   try {
     const ws2ErrRes = await failingWs2App.inject({
       method: 'GET', url: '/api/creators?limit=20',
@@ -313,7 +313,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     }
     return [];
   });
-  const folderCreatorsApp = makeTestApp({ sql: folderScopedSql });
+  const folderCreatorsApp = await createPooledTestApp({ sql: folderScopedSql });
   try {
     const folderCreatorsRes = await folderCreatorsApp.inject({
       method: 'GET', url: '/api/creators?limit=60&workspace_scope=1&folder_id=42',
@@ -341,7 +341,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     if (/INSERT INTO competitor_profiles/i.test(q)) return [{ id: 301, username: 'folder_only_chef', display_name: 'folder_only_chef' }];
     return [];
   });
-  const noWlApp = makeTestApp({ sql: noWlSql });
+  const noWlApp = await createPooledTestApp({ sql: noWlSql });
   try {
     const addRes = await noWlApp.inject({
       method: 'POST',

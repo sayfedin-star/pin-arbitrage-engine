@@ -16,9 +16,9 @@ import {
 } from '../../src/modules/creators/competitors-crud.mjs';
 import {
   TEST_API_KEY,
-  createMockSql,
-  makeTestApp
+  createMockSql
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runPhase4A3GuardsTests() {
   const ws1Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
@@ -119,7 +119,7 @@ export async function runPhase4A3GuardsTests() {
 
   // 2. P1-1: POST /api/creators empty/reserved -> 400; cross-tenant foreign/shared -> 200 with 0 SQL writes; retired POST /status -> 404
   const p1Sql = makeMultiTenantSql();
-  const p1App = makeTestApp({ sql: p1Sql });
+  const p1App = await createPooledTestApp({ sql: p1Sql });
   try {
     for (const badUser of ['', '   ', '__system_internal', 'search', 'pin']) {
       const badRes = await p1App.inject({ method: 'POST', url: '/api/creators', headers: ws1Headers, remoteAddress: '127.0.0.7', payload: { username: badUser } });
@@ -174,7 +174,7 @@ export async function runPhase4A3GuardsTests() {
 
   // 3. P1-2: WS1/WS2 GET /api/creators hub isolation, bidirectional GET /api/creators/pins, GET /tracked-pins 404, & alias parity
   const p2Sql = makeMultiTenantSql();
-  const p2App = makeTestApp({ sql: p2Sql });
+  const p2App = await createPooledTestApp({ sql: p2Sql });
   try {
     const ws1Hub = await p2App.inject({ method: 'GET', url: '/api/creators?refresh=true', headers: ws1Headers, remoteAddress: '127.0.0.8' });
     assert.equal(ws1Hub.statusCode, 200);
@@ -238,7 +238,7 @@ export async function runPhase4A3GuardsTests() {
     return new Response(null, { status: 204 });
   };
   const wfSql = makeMultiTenantSql();
-  const wfApp = makeTestApp({ sql: wfSql });
+  const wfApp = await createPooledTestApp({ sql: wfSql });
   try {
     const badModeRes = await wfApp.inject({
       method: 'POST',

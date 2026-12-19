@@ -26,7 +26,8 @@ import {
 } from '../src/modules/domains/rollup-self-heal.mjs';
 import { evaluateDomainsPageContract } from '../scripts/lib/verify-live-v6-evaluators.mjs';
 import { invalidateWorkspaceCaches } from '../src/lib/cache-registry.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
 const CMD_CODE = getClientJsAsset('command-palette').code;
@@ -140,7 +141,7 @@ describe('98.1 — Domains Body Canvas & Track 2 Pure 5-Column Leaderboard + Fre
     });
 
     invalidateWorkspaceCaches(1);
-    const app = makeTestApp({ sql: mockSql });
+    const app = await createPooledTestApp({ sql: mockSql });
     try {
       for (const badUrl of ['/api/domains?min_saves=-5', '/api/domains?min_saves=abc', '/api/domains?min_velocity=-0.1', '/api/domains?min_velocity=xyz']) {
         const badRes = await app.inject({ method: 'GET', url: badUrl, headers: { 'x-api-key': TEST_API_KEY } });
@@ -366,7 +367,7 @@ describe('98.3 — Track 6a Self-Healing Rollup Refresh, Expanded RDAP Registry 
 
     // Route integration: missing credentials -> HTTP 200 fail-open; fatal DB 57P01 -> HTTP 503 preserved
     resetRollupSelfHealCooldownForTest();
-    const okRouteApp = makeTestApp({ sql: createMockSql((q) => (q.includes('AS has_due') ? [{ has_due: true }] : [])) });
+    const okRouteApp = await createPooledTestApp({ sql: createMockSql((q) => (q.includes('AS has_due') ? [{ has_due: true }] : [])) });
     try {
       const res = await okRouteApp.inject({ method: 'POST', url: '/api/domains/refresh-rollup', headers: { 'x-api-key': TEST_API_KEY } });
       assert.equal(res.statusCode, 200);
@@ -378,7 +379,7 @@ describe('98.3 — Track 6a Self-Healing Rollup Refresh, Expanded RDAP Registry 
     }
 
     const dbOutageSql = createMockSql(() => { throw Object.assign(new Error('admin shutdown'), { code: '57P01' }); });
-    const outageApp = makeTestApp({ sql: dbOutageSql });
+    const outageApp = await createPooledTestApp({ sql: dbOutageSql });
     try {
       const res = await outageApp.inject({ method: 'POST', url: '/api/domains/refresh-rollup', headers: { 'x-api-key': TEST_API_KEY } });
       assert.equal(res.statusCode, 503, 'Fatal DB connectivity error must still propagate HTTP 503');

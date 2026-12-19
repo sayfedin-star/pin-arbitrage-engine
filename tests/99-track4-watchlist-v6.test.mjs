@@ -17,7 +17,8 @@ import { extractHashtagsFromNotes, appendHashtagToNotes, removeHashtagFromNotes,
 import { domainIntelligenceCache, creatorIntelligenceCache, foldersListCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
 import { checkPinterestCircuitBreaker, tripPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
 const makeJsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -47,7 +48,7 @@ describe('99. Track 4 — Watchlist V6 UI Canvas, 3-Tab Studio, VM & <120 KiB SS
       if (q.includes('FROM workspaces')) return [{ id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 35 }];
       return q.includes('FROM keyword_folders') ? folders35 : [];
     });
-    const app = makeTestApp({ sql: ssrSql });
+    const app = await createPooledTestApp({ sql: ssrSql });
     try {
       const res = await app.inject({ method: 'GET', url: '/watchlist', headers: { 'x-api-key': TEST_API_KEY } });
       assert.equal(res.statusCode, 200);
@@ -58,41 +59,25 @@ describe('99. Track 4 — Watchlist V6 UI Canvas, 3-Tab Studio, VM & <120 KiB SS
   it('drives V6 VM filtering, Zero-DDL #tags, uncapped >10M metrics, Totals footer, sorting, and bulk actions across all 3 tabs', async () => {
     const reqs = [];
     const rig = instantiateStudioWithShell({
-      shellCode: PAE_SHELL_TEXT,
-      cmdCode: getClientJsAsset('command-palette').code,
-      studioCode: getClientJsAsset('watchlist').code,
-      factoryExpr: 'window.watchlistApp()',
-      pathname: '/watchlist',
+      shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code, studioCode: getClientJsAsset('watchlist').code,
+      factoryExpr: 'window.watchlistApp()', pathname: '/watchlist',
       fetchImpl: async (url, opts = {}) => {
         const method = String(opts.method || 'GET').toUpperCase();
         const body = opts.body ? JSON.parse(opts.body) : null;
         reqs.push({ url: String(url), method, body });
-        if (String(url) === '/api/watchlist' && method === 'POST' && Array.isArray(body?.ids)) {
-          return makeJsonRes({ success: true, bulk: true, updated_count: body.ids.length, synced_count: body.ids.length, dispatched_count: 0, items: [] });
-        }
-        if (String(url) === '/api/watchlist' && method === 'DELETE' && Array.isArray(body?.ids)) {
-          return makeJsonRes({ success: true, bulk: true, removed_count: body.ids.length });
-        }
-        if (String(url).startsWith('/api/watchlist/') && method === 'PATCH') {
-          return makeJsonRes({ success: true, item: { id: 1, notes: body?.notes || '', tags: ['vip', 'food'] } });
-        }
+        if (String(url) === '/api/watchlist' && method === 'POST' && Array.isArray(body?.ids)) return makeJsonRes({ success: true, bulk: true, updated_count: body.ids.length, synced_count: body.ids.length, dispatched_count: 0, items: [] });
+        if (String(url) === '/api/watchlist' && method === 'DELETE' && Array.isArray(body?.ids)) return makeJsonRes({ success: true, bulk: true, removed_count: body.ids.length });
+        if (String(url).startsWith('/api/watchlist/') && method === 'PATCH') return makeJsonRes({ success: true, item: { id: 1, notes: body?.notes || '', tags: ['vip', 'food'] } });
         return makeJsonRes({ success: true, items: [], counts: { all: 0, creator: 0, domain: 0, pin: 0 }, watched_domains: [] });
       }
     });
     const vm = rig.appInstance;
-    assertAlpineTemplateBindings({
-      html: getWatchlistPageHtml(), appInstance: vm, win: rig.win, doc: rig.doc, storage: rig.storage,
-      extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label: 'watchlist-v6-vm'
-    });
+    assertAlpineTemplateBindings({ html: getWatchlistPageHtml(), appInstance: vm, win: rig.win, doc: rig.doc, storage: rig.storage, extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label: 'watchlist-v6-vm' });
 
-    assert.equal(vm.formatWatchlistMetric(14500000), '14.5M');
-    assert.equal(vm.formatWatchlistMetric(10000001), '10M+');
-    assert.equal(vm.formatWatchlistDelta(250000, 14500000), '+250K');
+    assert.deepEqual([vm.formatWatchlistMetric(14500000), vm.formatWatchlistMetric(10000001), vm.formatWatchlistDelta(250000, 14500000)], ['14.5M', '10M+', '+250K']);
     assert.equal(vm.formatWatchlistDelta(5000, 10000001), '', 'Must suppress delta on exact 10,000,001 sentinel');
     vm.showExactNumbers = true;
-    assert.equal(vm.formatWatchlistMetric(14500000), '14,500,000');
-    assert.equal(vm.formatWatchlistMetric(10000001), '10M+');
-    assert.equal(vm.formatWatchlistDelta(-1200, 500000), '-1,200');
+    assert.deepEqual([vm.formatWatchlistMetric(14500000), vm.formatWatchlistMetric(10000001), vm.formatWatchlistDelta(-1200, 500000)], ['14,500,000', '10M+', '-1,200']);
     vm.showExactNumbers = false;
 
     vm.items = [
@@ -231,7 +216,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
 
     // 1. Live personal account -> 422 + 30d negative cache + 0 orphan rows
     const personalSql = createMockSql(() => []);
-    const personalApp = makeTestApp({ sql: personalSql });
+    const personalApp = await createPooledTestApp({ sql: personalSql });
     try {
       await withMockedGlobalFetch(
         async () => makePinterestUserRes({ username: 'myhobby', full_name: 'My Hobby', account_type: 'personal', is_partner: false, profile_reach: 0, profile_views: 0, pin_count: 15 }),
@@ -247,7 +232,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
 
       // 2. Live dead shell -> 422 + 0 orphan rows; Live missing -> 404 + 0 orphan rows
       const deadSql = createMockSql(() => []);
-      const deadApp = makeTestApp({ sql: deadSql });
+      const deadApp = await createPooledTestApp({ sql: deadSql });
       try {
         await withMockedGlobalFetch(
           async () => makePinterestUserRes({ username: 'emptybiz', full_name: 'Empty Biz', account_type: 'business', is_partner: true, profile_reach: 0, profile_views: 0, pin_count: 0 }),
@@ -274,7 +259,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
       const negSql = createMockSql((q, vals) => (q.includes('FROM trends_cache') && vals.includes('creator_non_business')
         ? [{ filter_key: 'cached_personal', payload: { classification: 'personal', is_personal_account: true } }]
         : []));
-      const negApp = makeTestApp({ sql: negSql });
+      const negApp = await createPooledTestApp({ sql: negSql });
       try {
         await withMockedGlobalFetch(async () => { fetchCalled = true; return makeJsonRes({}, 500); }, async () => {
           const res = await postCreator(negApp, 'cached_personal');
@@ -298,7 +283,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
         }
         return [];
       });
-      const bizApp = makeTestApp({ sql: bizSql });
+      const bizApp = await createPooledTestApp({ sql: bizSql });
       try {
         await withMockedGlobalFetch(
           async () => makePinterestUserRes({
@@ -322,7 +307,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
         );
       } finally { await bizApp.close(); }
       const offSql = createMockSql((q) => (q.includes('INSERT INTO workspace_watchlist') ? [{ id: 91, workspace_id: 1, entity_type: 'creator', entity_key: 'offline_creator', sweep_mode: 'metrics_only', is_paused: false, notes: '' }] : []));
-      const offApp = makeTestApp({ sql: offSql });
+      const offApp = await createPooledTestApp({ sql: offSql });
       try {
         const res = await postCreator(offApp, 'offline_creator');
         assert.equal(res.statusCode, 201, 'Unmocked NODE_ENV=test enrollment must stay offline and return 201');
@@ -363,7 +348,7 @@ describe('99. Track 4 — Route-Layer Gate-Before-Insert Pulse, <1s M Sync, Bulk
     });
 
     const env = { GITHUB_PAT: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' };
-    const app = makeTestApp({ sql: syncSql, env });
+    const app = await createPooledTestApp({ sql: syncSql, env });
     const seedCaches = () => {
       domainIntelligenceCache.set('ws:1:domains:leaderboard', { ok: 1 }); domainIntelligenceCache.set('ws:2:domains:leaderboard', { ok: 2 });
       creatorIntelligenceCache.set('ws:1:creators:list', { ok: 1 }); creatorIntelligenceCache.set('ws:2:creators:list', { ok: 2 });

@@ -13,13 +13,13 @@ import { _resetLoginRateLimiterForTest } from '../../src/http/client-ip.mjs';
 import {
   TEST_SHIELD_PIN,
   createMockSql,
-  makeTestApp,
   loginTestSession
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runLoginLockoutAndCsrfTests() {
   // 1. 503 PIN_NOT_CONFIGURED when SHIELD_PIN is unset
-  const noPinApp = makeTestApp({ env: { SHIELD_PIN: '' } });
+  const noPinApp = await createPooledTestApp({ env: { SHIELD_PIN: '' } });
   try {
     const noPinRes = await noPinApp.inject({
       method: 'POST',
@@ -66,7 +66,7 @@ export async function runLoginLockoutAndCsrfTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   _resetLoginRateLimiterForTest();
   try {
     // Wrong PIN attempts 1..5 from untrusted remoteAddress 203.0.113.10 with rotating spoofed X-Forwarded-For -> 401

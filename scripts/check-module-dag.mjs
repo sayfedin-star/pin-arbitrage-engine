@@ -3,35 +3,155 @@
 /**
  * scripts/check-module-dag.mjs
  *
- * Architectural Integrity Gate (Acorn AST):
- *   1. Tarjan Strongly Connected Components (SCC) verification over ALL `.mjs`
- *      modules in `src/`, `scripts/`, and `workers/` -> enforces strictly `0` cycles,
- *      `0` broken relative imports, and `0` non-literal dynamic `import(...)` expressions.
- *   2. Exact Runtime-Only Export Reachability over `src/`, `scripts/`, `workers/`, and
- *      `.github/actions/` (tests/** NEVER keep runtime exports alive) -> enforces `0`
- *      non-exempt dead exports in `src/`, `scripts/`, and `.github/actions/` `.mjs` modules.
+ * Architectural Integrity Gate (Acorn AST, `<= 418 NL`):
+ *   1. Tarjan SCC verification over ALL `.mjs` modules in `src/`, `scripts/`, `workers/`, `.github/actions/`.
+ *   2. Exact Runtime-Only Export Reachability (`0` non-exempt dead exports in `src/`, `scripts/`, `.github/actions/`).
  *   3. Behavioral Testing & Runtime Hygiene:
- *      - `0` `readFileSync` / `readFile` / `node:fs` source-regex checks under `tests/`.
- *      - `0` hardcoded `93.184.216.34` or public IPv4 URL/host dials under `tests/`.
- *      - `0` legacy `newborn_daily_anchors` or retired `newborn_rule_profiles` queries anywhere in runtime `src/`, `scripts/`, or `workers/`.
- *      - `0` raw `${...}::jsonb` casts and `0` legacy `(#>> '{}')::jsonb` unwraps in `src/`, `scripts/`, or `workers/`.
+ *      - `0` `node:fs` / `globalThis['process']` / `getBuiltinModule` fs-read bypasses & `0` public IPv4 dials under `tests/`.
+ *      - `0` retired table references, `0` raw/unsafe/concat/double-encoded JSONB violations (`R2-GT-P1-03`).
+ *      - `0` Pulse `jsonb_object_agg` + `CROSS JOIN` / multi-lateral Cartesian joins (`R2-GT-P1-02`).
+ *      - `0` `x-html`/`innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write` across `src/ui/**` & `public/**` (`R2-GT-P1-04`).
+ *      - Dynamic `scripts/migrations/*.sql` parity, contiguous 001..N prefixes, 0 retired V5 files & DDL hygiene (`R2-GT-P0-01`/`R2-GT-P1-01`).
+ *      - Configurable file line-cap (`< 500` default / Wave-4 `418` prod & `490` test caps), `0` CRLF, `0` BOM (`R2-GT-P1-06`).
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   collectMjsFiles,
   walkAllTestFiles,
   parseModuleInfo,
   inspectTestFileAstHygiene,
-  inspectRuntimeRawJsonbHygiene
+  inspectRuntimeRawJsonbHygiene,
+  inspectRuntimeDomXssHygiene
 } from './lib/dag-ast-hygiene.mjs';
 import { inspectRepositoryFileHygiene, inspectStaticImportClosure } from './lib/dag-file-hygiene.mjs';
 import { computeDeadExports } from './lib/dag-dead-exports.mjs';
-import { CANONICAL_V6_MIGRATIONS, getCanonicalV6Migrations } from './lib/migrate-cleanup.mjs';
+import { inspectPulseDirectorySqlHygiene, inspectPulseFileSqlHygiene } from './lib/dag-pulse-sql-hygiene.mjs';
+import { CANONICAL_V6_MIGRATIONS, RETIRED_V5_MIGRATION_FILES, getCanonicalV6Migrations } from './lib/migrate-cleanup.mjs';
+import { splitSqlStatements, isConcurrentlyStatement } from './lib/migrate-sql-parser.mjs';
+import { stripSqlCommentsAndLiterals } from '../src/db/sql-readonly.mjs';
 
-export { inspectStaticImportClosure };
+export { inspectStaticImportClosure, inspectPulseFileSqlHygiene };
+
+const SELF_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_MIGRATIONS_DIR = path.resolve(SELF_DIR, 'migrations');
+const STRICT_MIGRATION_RE = /^(\d{3})_([a-z0-9_]+)\.sql$/;
+const RETIRED_V5_SET = new Set(RETIRED_V5_MIGRATION_FILES.map((f) => f.toLowerCase()));
+const MANUAL_TX_STMT_RE = /^(?:BEGIN(?:\s+(?:WORK|TRANSACTION|ISOLATION|READ|DEFERRABLE|NOT\s+DEFERRABLE)[\s\S]*)?|START\s+TRANSACTION\b[\s\S]*|COMMIT(?:\s+(?:WORK|TRANSACTION)[\s\S]*)?)$/i;
+const DELETE_SM_RE = /\bDELETE\s+FROM\s+(?:public\.)?"?schema_migrations"?\b/i;
+
+/**
+ * Dynamic `scripts/migrations/*.sql` parity & DDL hygiene verifier (`R2-GT-P0-01` / `R2-GT-P1-01`).
+ */
+export function verifyMigrationsDirectoryParity(
+  migrationsDir = REPO_MIGRATIONS_DIR,
+  { checkCanonicalParity = null } = {}
+) {
+  const absDir = path.resolve(migrationsDir);
+  const violations = [];
+  if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
+    return { ok: false, violations: [`Migrations directory does not exist: ${absDir}`], migrations: [] };
+  }
+
+  const entries = fs.readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const parsed = [];
+
+  for (const entry of entries) {
+    if (!entry.isFile()) {
+      violations.push(`Stray non-file / subdirectory in migrations directory: ${entry.name}`);
+      continue;
+    }
+    if (!/\.sql$/i.test(entry.name)) {
+      violations.push(`Stray non-.sql file in migrations directory: ${entry.name}`);
+      continue;
+    }
+    if (RETIRED_V5_SET.has(entry.name.toLowerCase())) {
+      violations.push(`Retired V5/legacy migration file present on disk: ${entry.name}`);
+    }
+    const fullPath = path.join(absDir, entry.name);
+    const rawBuf = fs.readFileSync(fullPath);
+    if (rawBuf.includes(0x0d)) {
+      violations.push(`${entry.name}: contains forbidden CR (0x0d) / CRLF line endings (LF-only required)`);
+    }
+    if (rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf) {
+      violations.push(`${entry.name}: contains forbidden UTF-8 BOM (0xEF 0xBB 0xBF)`);
+    }
+    const sqlText = rawBuf.toString('utf8');
+    let hasManualTx = false;
+    let hasConcurrently = false;
+    let hasDeleteSm = false;
+    for (const stmt of splitSqlStatements(sqlText)) {
+      if (!hasManualTx) {
+        const cleanTx = stripSqlCommentsAndLiterals(stmt, { stripQuotedLiterals: false, stripDollarQuotes: true }).trim();
+        if (MANUAL_TX_STMT_RE.test(cleanTx)) hasManualTx = true;
+      }
+      if (!hasConcurrently && isConcurrentlyStatement(stmt)) hasConcurrently = true;
+      if (!hasDeleteSm) {
+        const cleanDel = stripSqlCommentsAndLiterals(stmt, { stripQuotedLiterals: false, stripDollarQuotes: false });
+        if (DELETE_SM_RE.test(cleanDel)) hasDeleteSm = true;
+      }
+      if (hasManualTx && hasConcurrently && hasDeleteSm) break;
+    }
+    if (hasManualTx) violations.push(`${entry.name}: contains forbidden manual BEGIN/COMMIT transaction control`);
+    if (hasConcurrently) violations.push(`${entry.name}: contains forbidden CONCURRENTLY DDL statement`);
+    if (hasDeleteSm) violations.push(`${entry.name}: contains forbidden DELETE FROM schema_migrations statement`);
+
+    const m = STRICT_MIGRATION_RE.exec(entry.name);
+    if (!m) {
+      violations.push(`Unparseable or non-canonical migration filename (expected ^(\\d{3})_[a-z0-9_]+\\.sql$): ${entry.name}`);
+      continue;
+    }
+    parsed.push({ filename: entry.name, version: m[1], num: Number(m[1]), name: m[2] });
+  }
+
+  parsed.sort((a, b) => (a.num !== b.num ? a.num - b.num : a.filename.localeCompare(b.filename)));
+  if (parsed.length === 0) {
+    violations.push('Migrations directory contains 0 valid canonical .sql migrations');
+  } else {
+    if (parsed[0].filename !== '001_clean_schema.sql') {
+      violations.push(`First canonical migration must be 001_clean_schema.sql, found ${parsed[0].filename}`);
+    }
+    const seenPrefixes = new Set();
+    const uniqueByPrefix = [];
+    for (const item of parsed) {
+      if (seenPrefixes.has(item.version)) {
+        violations.push(`Duplicate numeric migration prefix ${item.version}: ${item.filename}`);
+      } else {
+        seenPrefixes.add(item.version);
+        uniqueByPrefix.push(item);
+      }
+    }
+    for (let i = 0; i < uniqueByPrefix.length; i++) {
+      const expectedNum = i + 1;
+      if (uniqueByPrefix[i].num !== expectedNum) {
+        const expectedPfx = String(expectedNum).padStart(3, '0');
+        violations.push(`Non-contiguous migration prefix: expected ${expectedPfx}_*.sql, found ${uniqueByPrefix[i].filename}`);
+        break;
+      }
+    }
+  }
+
+  const isSameDir = process.platform === 'win32'
+    ? absDir.toLowerCase() === REPO_MIGRATIONS_DIR.toLowerCase()
+    : absDir === REPO_MIGRATIONS_DIR;
+  const shouldCheckRepoParity = checkCanonicalParity !== null ? Boolean(checkCanonicalParity) : isSameDir;
+  if (shouldCheckRepoParity) {
+    const discovered = getCanonicalV6Migrations(absDir);
+    const expected = CANONICAL_V6_MIGRATIONS.map((m) => `${m.version}_${m.name}.sql`);
+    const actual = parsed.map((m) => m.filename);
+    const discoveredNames = discovered.map((m) => `${m.version}_${m.name}.sql`);
+    if (actual.length !== expected.length || actual.some((f, i) => f !== expected[i])) {
+      violations.push(`Migration parity mismatch: disk=[${actual.join(', ')}] vs CANONICAL_V6_MIGRATIONS=[${expected.join(', ')}]`);
+    }
+    if (discoveredNames.length !== actual.length || discoveredNames.some((f, i) => f !== actual[i])) {
+      violations.push(`Migration discovery mismatch: getCanonicalV6Migrations=[${discoveredNames.join(', ')}] vs disk=[${actual.join(', ')}]`);
+    }
+  }
+
+  return { ok: violations.length === 0, violations, migrations: parsed.map((m) => m.filename) };
+}
 
 function findStronglyConnectedComponents(adj) {
   let index = 0;
@@ -66,23 +186,33 @@ function findStronglyConnectedComponents(adj) {
         onStack.delete(w);
         component.push(w);
       } while (w !== v);
-
-      if (component.length > 1 || (adj.get(v) || []).includes(v)) {
-        sccs.push(component);
-      }
+      if (component.length > 1 || (adj.get(v) || []).includes(v)) sccs.push(component);
     }
   };
 
   for (const v of adj.keys()) {
-    if (!indices.has(v)) {
-      strongConnect(v);
-    }
+    if (!indices.has(v)) strongConnect(v);
   }
-
   return sccs;
 }
 
-export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExports = true } = {}) {
+function collectPublicShellJsFiles(absRoot) {
+  const out = [];
+  const paeShell = path.resolve(absRoot, 'public', 'pae-shell.js');
+  if (fs.existsSync(paeShell)) out.push(paeShell);
+  const shellDir = path.resolve(absRoot, 'public', 'shell');
+  if (fs.existsSync(shellDir)) {
+    for (const entry of fs.readdirSync(shellDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith('.js')) out.push(path.resolve(shellDir, entry.name));
+    }
+  }
+  return out.sort();
+}
+
+export function verifyAcyclicModuleDag(
+  rootDir = process.cwd(),
+  { checkDeadExports = true, maxProdNewlines = null, maxTestNewlines = null, enforceWave4Caps = false } = {}
+) {
   const absRoot = path.resolve(rootDir);
   const runtimeFiles = collectMjsFiles(absRoot, ['src', 'scripts', 'workers', '.github/actions']);
   const testFiles = walkAllTestFiles(absRoot);
@@ -95,38 +225,24 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
   const parsedByFile = new Map();
   const runtimeParsedByFile = new Map();
 
+  const allGraphFileSet = new Set(allGraphFiles);
   for (const filePath of allGraphFiles) {
-    const info = parseModuleInfo(filePath);
+    const info = parseModuleInfo(filePath, { knownExistingFiles: allGraphFileSet });
     parsedByFile.set(filePath, info);
     const rel = path.relative(absRoot, filePath).replace(/\\/g, '/');
-    for (const miss of info.missingImports) {
-      missingImports.push(`${rel} -> ${miss}`);
-    }
-    for (const dyn of info.nonLiteralDynamicImports) {
-      nonLiteralDynamicImports.push(`${rel} (${dyn})`);
-    }
+    for (const miss of info.missingImports) missingImports.push(`${rel} -> ${miss}`);
+    for (const dyn of info.nonLiteralDynamicImports) nonLiteralDynamicImports.push(`${rel} (${dyn})`);
     if (runtimeSet.has(filePath)) {
       adj.set(filePath, info.deps);
       runtimeParsedByFile.set(filePath, info);
     }
   }
 
-  // 1. Tarjan SCC check over src/, scripts/, workers/, .github/actions/
-  const rawSccs = findStronglyConnectedComponents(adj);
-  const sccs = rawSccs.map((comp) =>
+  const sccs = findStronglyConnectedComponents(adj).map((comp) =>
     comp.map((f) => path.relative(absRoot, f).replace(/\\/g, '/')).sort()
   );
+  const deadExports = checkDeadExports ? computeDeadExports({ absRoot, runtimeParsedByFile }) : [];
 
-  // 2. Strict Prod-Dead Exports check over runtime files ONLY (tests/** excluded)
-  const srcPrefix = path.resolve(absRoot, 'src') + path.sep;
-  const scriptsPrefix = path.resolve(absRoot, 'scripts') + path.sep;
-  const workersPrefix = path.resolve(absRoot, 'workers') + path.sep;
-  const actionsPrefix = path.resolve(absRoot, '.github', 'actions') + path.sep;
-  const deadExports = checkDeadExports
-    ? computeDeadExports({ absRoot, runtimeParsedByFile })
-    : [];
-
-  // 3. Test & runtime hygiene checks
   const testReadFileSyncViolations = [];
   const testPublicIpViolations = [];
   const mockHarnessAbs = path.resolve(absRoot, 'tests', 'helpers', 'mock-harness.mjs');
@@ -139,14 +255,27 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     if (hasPublicIpViolation) testPublicIpViolations.push(rel);
   }
 
+  const srcPrefix = path.resolve(absRoot, 'src') + path.sep;
+  const uiPrefix = path.resolve(absRoot, 'src', 'ui') + path.sep;
+  const scriptsPrefix = path.resolve(absRoot, 'scripts') + path.sep;
+  const workersPrefix = path.resolve(absRoot, 'workers') + path.sep;
+  const actionsPrefix = path.resolve(absRoot, '.github', 'actions') + path.sep;
+  const migrationsPrefix = path.resolve(absRoot, 'scripts', 'migrations') + path.sep;
+  const exemptSelfFiles = new Set([
+    path.resolve(absRoot, 'scripts', 'check-module-dag.mjs'),
+    path.resolve(absRoot, 'scripts', 'lib', 'dag-ast-hygiene.mjs'),
+    path.resolve(absRoot, 'scripts', 'lib', 'dag-jsonb-hygiene.mjs'),
+    path.resolve(absRoot, 'scripts', 'lib', 'dag-pulse-sql-hygiene.mjs'),
+    path.resolve(absRoot, 'scripts', 'lib', 'dag-test-hygiene.mjs'),
+    path.resolve(absRoot, 'scripts', 'lib', 'ui-alpine-static-check.mjs')
+  ]);
+
   const anchorTableViolations = [];
   const rawJsonbViolations = [];
-  const migrationsPrefix = path.resolve(absRoot, 'scripts', 'migrations') + path.sep;
-  const selfPath = path.resolve(absRoot, 'scripts', 'check-module-dag.mjs');
-  const hygieneHelperPath = path.resolve(absRoot, 'scripts', 'lib', 'dag-ast-hygiene.mjs');
-  const jsonbHygienePath = path.resolve(absRoot, 'scripts', 'lib', 'dag-jsonb-hygiene.mjs');
+  const domXssViolations = [];
+
   for (const rf of runtimeFiles) {
-    if (rf.startsWith(migrationsPrefix) || rf === selfPath || rf === hygieneHelperPath || rf === jsonbHygienePath) continue;
+    if (rf.startsWith(migrationsPrefix) || exemptSelfFiles.has(rf)) continue;
     const parsed = parsedByFile.get(rf) || parseModuleInfo(rf);
     const txt = parsed.code;
     const rel = path.relative(absRoot, rf).replace(/\\/g, '/');
@@ -159,9 +288,19 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     if (rf.startsWith(srcPrefix) || rf.startsWith(scriptsPrefix) || rf.startsWith(workersPrefix) || rf.startsWith(actionsPrefix)) {
       rawJsonbViolations.push(...inspectRuntimeRawJsonbHygiene(parsed.ast, txt, rel));
     }
+    if (rf.startsWith(uiPrefix)) {
+      domXssViolations.push(...inspectRuntimeDomXssHygiene(parsed.ast, rel, { checkHtmlAttr: true, code: txt }));
+    }
   }
 
-  const fileHygiene = inspectRepositoryFileHygiene(absRoot);
+  for (const pubJs of collectPublicShellJsFiles(absRoot)) {
+    const info = parseModuleInfo(pubJs, { sourceType: 'script' });
+    const rel = path.relative(absRoot, pubJs).replace(/\\/g, '/');
+    domXssViolations.push(...inspectRuntimeDomXssHygiene(info.ast, rel, { checkHtmlAttr: true, code: info.code }));
+  }
+
+  const pulseSqlViolations = inspectPulseDirectorySqlHygiene(absRoot, runtimeFiles, parsedByFile);
+  const fileHygiene = inspectRepositoryFileHygiene(absRoot, { maxProdNewlines, maxTestNewlines, enforceWave4Caps });
 
   const liveVerifierEntry = path.resolve(absRoot, 'scripts', 'verify-live-readonly.mjs');
   const liveVerifierClosure = fs.existsSync(liveVerifierEntry)
@@ -174,26 +313,10 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
       ]
     : [];
 
-  const migrationParityViolations = [];
   const migrationsDir = path.resolve(absRoot, 'scripts', 'migrations');
-  if (fs.existsSync(migrationsDir)) {
-    const rawSqlFiles = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-    const discovered = getCanonicalV6Migrations(migrationsDir);
-    if (discovered.length !== 1) {
-      migrationParityViolations.push(`Expected strictly 1 canonical migration in scripts/migrations/, found ${discovered.length} [${rawSqlFiles.join(', ')}]`);
-    }
-    if (rawSqlFiles.length !== discovered.length) {
-      migrationParityViolations.push(`Unparseable migration filename(s) in scripts/migrations/: [${rawSqlFiles.join(', ')}]`);
-    }
-    const repoMigrationsDir = path.resolve(path.dirname(selfPath), 'migrations');
-    if (migrationsDir === repoMigrationsDir) {
-      const expected = CANONICAL_V6_MIGRATIONS.map((m) => `${m.version}_${m.name}.sql`);
-      const actual = discovered.map((m) => `${m.version}_${m.name}.sql`);
-      if (actual.length !== expected.length || actual.some((f, i) => f !== expected[i])) {
-        migrationParityViolations.push(`Migration parity mismatch: disk=[${actual.join(', ')}] vs CANONICAL_V6_MIGRATIONS=[${expected.join(', ')}]`);
-      }
-    }
-  }
+  const migrationParityViolations = fs.existsSync(migrationsDir)
+    ? verifyMigrationsDirectoryParity(migrationsDir).violations
+    : [];
 
   const totalDeadExportCount = deadExports.reduce((sum, entry) => sum + entry.exports.length, 0);
   const ok =
@@ -205,6 +328,8 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     testPublicIpViolations.length === 0 &&
     anchorTableViolations.length === 0 &&
     rawJsonbViolations.length === 0 &&
+    pulseSqlViolations.length === 0 &&
+    domXssViolations.length === 0 &&
     liveVerifierThirdPartyImports.length === 0 &&
     migrationParityViolations.length === 0 &&
     fileHygiene.locViolations.length === 0 &&
@@ -225,12 +350,20 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     testPublicIpViolations,
     anchorTableViolations,
     rawJsonbViolations,
+    pulseSqlViolations,
+    domXssViolations,
     liveVerifierThirdPartyImports,
     migrationParityViolations,
     locViolations: fileHygiene.locViolations,
     crlfViolations: fileHygiene.crlfViolations,
     bomViolations: fileHygiene.bomViolations
   };
+}
+
+function logViolationGroup(label, items) {
+  if (!items || items.length === 0) return;
+  console.error(`  - ${label} (${items.length}):`);
+  for (const item of items) console.error(`      ${item}`);
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
@@ -243,67 +376,28 @@ if (isMain) {
     console.log(
       `✅ [DAG & HYGIENE GATE PASSED] ${report.scannedRuntimeFiles} runtime .mjs files, ` +
       `${report.scannedTestFiles} test files, ${report.scannedHygieneFiles} hygiene-checked files, ` +
-      `0 SCCs, 0 non-literal dynamic imports, 0 dead exports in src/ & scripts/, ` +
-      `0 fs-read checks in tests/, 0 public-IP dials in tests/, 0 retired table refs, ` +
-      `0 raw ::jsonb violations, 0 >=500 LOC, 0 CRLF, 0 BOM (${elapsedMs}ms).`
+      `0 SCCs, 0 non-literal dynamic imports, 0 dead exports, 0 fs-read bypasses, 0 public-IP dials, ` +
+      `0 retired table refs, 0 raw/unsafe ::jsonb, 0 Pulse jsonb_object_agg/CROSS JOIN, ` +
+      `0 DOM XSS sinks, 0 migration violations, 0 LOC/CRLF/BOM (${elapsedMs}ms).`
     );
     process.exit(0);
   }
 
   console.error('❌ [DAG & HYGIENE GATE FAILED]');
-  if (report.missingImports.length > 0) {
-    console.error(`  - Missing relative imports (${report.missingImports.length}):`);
-    for (const m of report.missingImports) console.error(`      ${m}`);
-  }
-  if (report.nonLiteralDynamicImports.length > 0) {
-    console.error(`  - Non-literal dynamic import() expressions (${report.nonLiteralDynamicImports.length}):`);
-    for (const d of report.nonLiteralDynamicImports) console.error(`      ${d}`);
-  }
-  if (report.sccs.length > 0) {
-    console.error(`  - Circular Strongly Connected Components (${report.sccs.length}):`);
-    for (const comp of report.sccs) console.error(`      [${comp.join(' -> ')}]`);
-  }
-  if (report.deadExports.length > 0) {
-    console.error(`  - Dead exports in src/ & scripts/ (${report.totalDeadExportCount} across ${report.deadExports.length} files):`);
-    for (const entry of report.deadExports) {
-      console.error(`      ${entry.file}: ${entry.exports.join(', ')}`);
-    }
-  }
-  if (report.testReadFileSyncViolations.length > 0) {
-    console.error(`  - Forbidden fs/readFile usage in tests/ (${report.testReadFileSyncViolations.length}):`);
-    for (const f of report.testReadFileSyncViolations) console.error(`      ${f}`);
-  }
-  if (report.testPublicIpViolations.length > 0) {
-    console.error(`  - Forbidden public IP dial in tests/ (${report.testPublicIpViolations.length}):`);
-    for (const f of report.testPublicIpViolations) console.error(`      ${f}`);
-  }
-  if (report.anchorTableViolations.length > 0) {
-    console.error(`  - Forbidden retired table reference (newborn_daily_anchors / newborn_rule_profiles) (${report.anchorTableViolations.length}):`);
-    for (const f of report.anchorTableViolations) console.error(`      ${f}`);
-  }
-  if (report.rawJsonbViolations.length > 0) {
-    console.error(`  - Forbidden raw ::jsonb cast or (#>> '{}')::jsonb unwrap (${report.rawJsonbViolations.length}):`);
-    for (const v of report.rawJsonbViolations) console.error(`      ${v}`);
-  }
-  if (report.liveVerifierThirdPartyImports.length > 0) {
-    console.error(`  - Forbidden third-party imports in bare-Node live verifier closure (${report.liveVerifierThirdPartyImports.length}):`);
-    for (const v of report.liveVerifierThirdPartyImports) console.error(`      ${v}`);
-  }
-  if (report.migrationParityViolations.length > 0) {
-    console.error(`  - Migration parity violations (${report.migrationParityViolations.length}):`);
-    for (const v of report.migrationParityViolations) console.error(`      ${v}`);
-  }
-  if (report.locViolations.length > 0) {
-    console.error(`  - First-party files >= 500 LOC (${report.locViolations.length}):`);
-    for (const v of report.locViolations) console.error(`      ${v}`);
-  }
-  if (report.crlfViolations.length > 0) {
-    console.error(`  - Forbidden CR (0x0d) / CRLF line endings (${report.crlfViolations.length}):`);
-    for (const v of report.crlfViolations) console.error(`      ${v}`);
-  }
-  if (report.bomViolations.length > 0) {
-    console.error(`  - Forbidden UTF-8 BOM (0xEF 0xBB 0xBF) (${report.bomViolations.length}):`);
-    for (const v of report.bomViolations) console.error(`      ${v}`);
-  }
+  logViolationGroup('Missing relative imports', report.missingImports);
+  logViolationGroup('Non-literal dynamic import() expressions', report.nonLiteralDynamicImports);
+  logViolationGroup('Circular Strongly Connected Components', report.sccs.map((c) => `[${c.join(' -> ')}]`));
+  logViolationGroup('Dead exports in src/ & scripts/', report.deadExports.map((e) => `${e.file}: ${e.exports.join(', ')}`));
+  logViolationGroup('Forbidden fs/readFile usage in tests/', report.testReadFileSyncViolations);
+  logViolationGroup('Forbidden public IP dial in tests/', report.testPublicIpViolations);
+  logViolationGroup('Forbidden retired table reference', report.anchorTableViolations);
+  logViolationGroup('Forbidden raw/unsafe/double-encoded JSONB', report.rawJsonbViolations);
+  logViolationGroup('Forbidden Pulse jsonb_object_agg + CROSS JOIN/LATERAL', report.pulseSqlViolations);
+  logViolationGroup('Forbidden DOM XSS sinks (x-html/innerHTML/outerHTML/insertAdjacentHTML/document.write)', report.domXssViolations);
+  logViolationGroup('Forbidden third-party imports in bare-Node live verifier closure', report.liveVerifierThirdPartyImports);
+  logViolationGroup('Migration parity & DDL hygiene violations', report.migrationParityViolations);
+  logViolationGroup('File LOC cap violations', report.locViolations);
+  logViolationGroup('Forbidden CR (0x0d) / CRLF line endings', report.crlfViolations);
+  logViolationGroup('Forbidden UTF-8 BOM (0xEF 0xBB 0xBF)', report.bomViolations);
   process.exit(1);
 }

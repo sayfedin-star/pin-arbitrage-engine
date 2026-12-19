@@ -308,11 +308,16 @@ export async function runTypedJsonbParamTests() {
     assert.deepEqual(bridged.json({ ok: 1 }), { owner: 'bound-target', value: { ok: 1 } });
     assert.deepEqual(bridged.noRetry.json({ ok: 2 }), { owner: 'bound-target', value: { ok: 2 } });
 
-    // Falls back to JSON.stringify(clean) when sql.json is absent, and uses mock sql.json when present
+    // Falls back to JSON.stringify(clean) when sql.json is absent, and returns OID-3802 Oid3802Param box on mock sql.json
     assert.equal(jsonbParam(null, { k: 'v\u00001' }), '{"k":"v1"}');
     assert.equal(jsonbParam({}, 'true'), '"true"');
     assert.equal(jsonbParam({}, '900000000000000001'), '"900000000000000001"');
-    assert.equal(jsonbParam(createMockSql(), { k: 'v\u00002' }), '{"k":"v2"}');
+    const mockSqlForJson = createMockSql();
+    const mockParam = jsonbParam(mockSqlForJson, { k: 'v\u00002' });
+    assert.equal(mockParam.oid, 3802);
+    assert.equal(mockParam.serialized, '{"k":"v2"}');
+    assert.deepEqual(mockParam.raw, { k: 'v2' });
+    assert.equal(mockParam.ownerClient, mockSqlForJson);
   } finally {
     await client.end({ timeout: 0 });
   }

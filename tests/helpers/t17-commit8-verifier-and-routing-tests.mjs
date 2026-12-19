@@ -27,9 +27,9 @@ import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
 import {
   TEST_API_KEY,
   TEST_ENCRYPTION_KEY_HEX,
-  createMockSql,
-  makeTestApp
+  createMockSql
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { instantiateStudioWithShell } from './ui-shell-alpine-audit.mjs';
 
 function makeInjectFetch(app, { defaultApiKey = '', record = null } = {}) {
@@ -255,7 +255,7 @@ export async function runLiveVerifierEmptyAndPopulatedTests() {
   // 2. Live verifier against 100% EMPTY fresh V5 DB via app.inject()
   invalidateWorkspaceCaches();
   await invalidateEdgeCache();
-  const emptyApp = makeTestApp({ sql: makeEmptyV5DbSql(), env: { APP_COMMIT_SHA: 'abcdef1234567' } });
+  const emptyApp = await createPooledTestApp({ sql: makeEmptyV5DbSql(), env: { APP_COMMIT_SHA: 'abcdef1234567' } });
   try {
     const emptyReport = await runLiveReadOnlyVerification(
       { APP_PUBLIC_URL: 'http://127.0.0.1:3000', API_SECRET_KEY: TEST_API_KEY },
@@ -276,7 +276,7 @@ export async function runLiveVerifierEmptyAndPopulatedTests() {
   // 3. Live verifier against POPULATED multi-workspace V5 DB via app.inject()
   invalidateWorkspaceCaches();
   await invalidateEdgeCache();
-  const popApp = makeTestApp({ sql: makePopulatedV5DbSql(), env: { APP_COMMIT_SHA: 'abcdef1234567' } });
+  const popApp = await createPooledTestApp({ sql: makePopulatedV5DbSql(), env: { APP_COMMIT_SHA: 'abcdef1234567' } });
   try {
     const popReport = await runLiveReadOnlyVerification(
       { APP_PUBLIC_URL: 'http://127.0.0.1:3000', API_SECRET_KEY: TEST_API_KEY },
@@ -393,7 +393,7 @@ export async function runCreatorTargetRoutingRegressionTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   const recorded = [];
   const bridgedFetch = makeInjectFetch(app, { defaultApiKey: TEST_API_KEY, record: recorded });
   const cmdCode = getClientJsAsset('command-palette').code;

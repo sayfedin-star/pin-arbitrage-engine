@@ -34,7 +34,8 @@ import { buildValidCreatorHandleWhereSql } from '../src/modules/fanout/creator-m
 import { calculateDailyVelocity } from '../src/lib/math-scoring.mjs';
 import { computeFourPillarSyncVelocities } from '../src/modules/pins/four-pillar-sync-helpers.mjs';
 import { extractAuthenticRowGains, applyFailClosedPinAnchoring } from '../src/modules/keywords/folders-crossover-helpers.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const execFileAsync = promisify(execFile);
 const AUTH_HDR = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
@@ -146,8 +147,8 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
       { match: /BaseSearchResource/, json: { resource_response: { data: { results: [] }, bookmark: '-end-' } } },
       { match: /api\.github\.com/, handler: () => { throw new Error('Direct mode must not call GitHub'); } }
     ]);
-    const appDirect = makeTestApp({ sql: makeSyncRouteSql({ execMode: 'direct', existingTracked: true }), env: NO_GH_ENV });
-    const appFleet = makeTestApp({ sql: makeSyncRouteSql({ execMode: 'fleet', existingTracked: false }), env: NO_GH_ENV });
+    const appDirect = await createPooledTestApp({ sql: makeSyncRouteSql({ execMode: 'direct', existingTracked: true }), env: NO_GH_ENV });
+    const appFleet = await createPooledTestApp({ sql: makeSyncRouteSql({ execMode: 'fleet', existingTracked: false }), env: NO_GH_ENV });
     try {
       await withMockedGlobalFetch(directFetch, async () => {
         const rDirectSync = await appDirect.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { keyword_id: 11 } });
@@ -165,7 +166,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
         assert.equal(trackDirect.statusCode, 200);
 
         // Explicit execution_mode='fleet' overrides direct workspace setting -> enforces 503 preflight
-        const appDirectUntracked = makeTestApp({ sql: makeSyncRouteSql({ execMode: 'direct', existingTracked: false }), env: NO_GH_ENV });
+        const appDirectUntracked = await createPooledTestApp({ sql: makeSyncRouteSql({ execMode: 'direct', existingTracked: false }), env: NO_GH_ENV });
         try {
           assert.equal((await appDirectUntracked.inject({ method: 'POST', url: '/api/newborn/promote', headers: AUTH_HDR, payload: { pin_ids: ['123456789012'], folder_id: 7, promote_top_annotation_as_keyword: true, keyword: 'fresh velvet stool', execution_mode: 'fleet' } })).statusCode, 503);
           assert.equal((await appDirectUntracked.inject({ method: 'POST', url: '/api/folders/7/tracked-pins', headers: AUTH_HDR, payload: { pin_ids: ['123456789012'], source_type: 'newborn', execution_mode: 'fleet' } })).statusCode, 503);
@@ -208,7 +209,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
 
     // P1-05: POST /api/keywords/sync { keyword: 'rustic-vase' } requires campaign (400), and with folder_id registers EXACTLY 1 normalized keyword ('rustic vase'), never 2
     const sqlSync = makeSyncRouteSql({ execMode: 'fleet', existingTracked: false });
-    const appSync = makeTestApp({ sql: sqlSync, env: GH_ENV });
+    const appSync = await createPooledTestApp({ sql: sqlSync, env: GH_ENV });
     try {
       assert.equal((await appSync.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { keyword: 'rustic-vase' } })).statusCode, 400);
       await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
@@ -233,7 +234,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
 
     // POST /api/keywords/sync { keyword_ids: [11] } stamps run_expansion: false inside intake_batches[batchId]
     const sqlBatchSync = makeSyncRouteSql({ execMode: 'fleet', existingTracked: true });
-    const appBatchSync = makeTestApp({ sql: sqlBatchSync, env: GH_ENV });
+    const appBatchSync = await createPooledTestApp({ sql: sqlBatchSync, env: GH_ENV });
     try {
       await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
         const r = await appBatchSync.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { keyword_ids: [11] } });

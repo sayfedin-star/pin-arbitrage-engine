@@ -3,11 +3,13 @@
 /**
  * scripts/check-syntax-and-templates.mjs
  *
- * Unified Fast Offline Static Verifier (Zero DB, Zero Network):
+ * Unified Fast Offline Static Verifier (`<= 418 NL`, Zero DB, Zero Network):
  * 1. Parses 100% of `.mjs` files across `src/`, `scripts/`, `workers/`, `.github/actions/`, and `tests/` via Acorn.
- * 2. Compiles inline `<script>` blocks across all 10 SSR UI page renderers via `new vm.Script`.
- * 3. Verifies balanced `<main>` / `<div>` DOM tags, Campaign Folders Room hierarchy, and
- *    Alpine.js `<template x-if>` single-root element nesting across all SSR views.
+ * 2. Validates `public/pae-shell.js`, `public/shell/*.js`, and extracted client JS assets (10 or 11 with `'catalogs'`)
+ *    via `vm.Script` + Acorn + duplicate-key & DOM XSS ban (`R2-GT-P1-04`, `R2-GT-P1-05`).
+ * 3. Renders all SSR studio views (including `/domains` & `/domains/:domain`), audits `<script>`, `<main>`/`<div>`
+ *    balance, `<template x-if>` single-root nesting, Campaign Folders hierarchy, Alpine bindings & handlers (`ui-alpine-static-check.mjs`),
+ *    and GitHub workflow vault/dual-mode hygiene (`workflow-hygiene-check.mjs`).
  */
 
 import fs from 'node:fs';
@@ -30,21 +32,28 @@ import { getLoginPageHtml } from '../src/ui/login/index.mjs';
 import { getClientJsAsset, listClientJsAssets } from '../src/ui/client-assets.mjs';
 import { PAE_SHELL_TEXT, SHELL_MODULE_FILENAMES } from '../src/ui/shell-asset.mjs';
 import { verifyWorkflowVaultAndDualModeHygiene } from './lib/workflow-hygiene-check.mjs';
+import {
+  inspectClientJsDuplicateKeysAndXss,
+  auditAlpineTemplateHtml,
+  verifyAllStudioAlpineTemplates
+} from './lib/ui-alpine-static-check.mjs';
+
+export { inspectClientJsDuplicateKeysAndXss, auditAlpineTemplateHtml };
 
 const VOID_HTML_TAGS = new Set([
-  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
-  'link', 'meta', 'param', 'source', 'track', 'wbr'
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'
+]);
+const BASE_CLIENT_JS_ASSETS = Object.freeze([
+  'command-palette', 'dashboard', 'keywords', 'folders', 'newborn',
+  'domains', 'pin-details', 'radar', 'watchlist', 'settings'
 ]);
 
 function scanMjsFiles(dir, fileList = []) {
   if (!fs.existsSync(dir)) return fileList;
-  const entries = fs.readdirSync(dir, { withFileTypes: true });
-  for (const entry of entries) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name !== 'node_modules' && entry.name !== '.git' && entry.name !== 'scratch') {
-        scanMjsFiles(fullPath, fileList);
-      }
+      if (entry.name !== 'node_modules' && entry.name !== '.git' && entry.name !== 'scratch') scanMjsFiles(fullPath, fileList);
     } else if (entry.isFile() && entry.name.endsWith('.mjs')) {
       fileList.push(fullPath);
     }
@@ -53,70 +62,45 @@ function scanMjsFiles(dir, fileList = []) {
 }
 
 function verifyAllMjsSyntax(rootDir = process.cwd()) {
-  const dirs = ['src', 'scripts', 'workers', '.github/actions', 'tests'];
   const files = [];
-  for (const d of dirs) {
-    scanMjsFiles(path.join(rootDir, d), files);
-  }
+  for (const d of ['src', 'scripts', 'workers', '.github/actions', 'tests']) scanMjsFiles(path.join(rootDir, d), files);
 
   let failedCount = 0;
   for (const file of files) {
     const content = fs.readFileSync(file, 'utf8');
     try {
-      acorn.parse(content, {
-        ecmaVersion: 'latest',
-        sourceType: 'module',
-        allowHashBang: true,
-        locations: true
-      });
+      acorn.parse(content, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true });
     } catch (acornErr) {
       console.error(`❌ Syntax Error in ${file} at line ${acornErr?.loc?.line || '?'}:${acornErr?.loc?.column || '?'}:`);
       console.error(acornErr.message);
-      try {
-        execFileSync(process.execPath, ['-c', file], { stdio: 'pipe' });
-      } catch (v8Err) {
-        if (v8Err.stderr) console.error(v8Err.stderr.toString());
-      }
+      try { execFileSync(process.execPath, ['-c', file], { stdio: 'pipe' }); }
+      catch (v8Err) { if (v8Err.stderr) console.error(v8Err.stderr.toString()); }
       failedCount++;
     }
   }
-
-  if (failedCount > 0) {
-    throw new Error(`Acorn syntax verification failed on ${failedCount} of ${files.length} .mjs files.`);
-  }
+  if (failedCount > 0) throw new Error(`Acorn syntax verification failed on ${failedCount} of ${files.length} .mjs files.`);
   return files.length;
 }
 
 function validateInlineScriptsForPage(name, html) {
   const scriptMatches = html.match(/<script\b[\s\S]*?<\/script>/gi) || [];
   let compiledCount = 0;
-
   scriptMatches.forEach((rawTag, idx) => {
-    const openTagMatch = rawTag.match(/^<script\b([^>]*)>/i);
-    const openAttrs = openTagMatch ? openTagMatch[1] : '';
+    const openAttrs = rawTag.match(/^<script\b([^>]*)>/i)?.[1] || '';
     if (/\bsrc\s*=/i.test(openAttrs)) return;
     const typeMatch = openAttrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i);
-    if (typeMatch && !/^(text\/javascript|application\/javascript|module)$/i.test(typeMatch[1])) {
-      return;
-    }
-
+    if (typeMatch && !/^(text\/javascript|application\/javascript|module)$/i.test(typeMatch[1])) return;
     const code = rawTag.replace(/^<script\b[^>]*>/i, '').replace(/<\/script>$/i, '');
+    const filename = `${name}-inline-script-${idx}.js`;
     try {
-      new vm.Script(code, { filename: `${name}-inline-script-${idx}.js` });
+      new vm.Script(code, { filename });
+      const violations = inspectClientJsDuplicateKeysAndXss(code, filename);
+      if (violations.length > 0) throw new Error(violations.join('; '));
       compiledCount++;
     } catch (err) {
-      const lines = code.split('\n');
-      const lineMatch = String(err.stack || '').match(/:(\d+)\n/);
-      if (lineMatch) {
-        const lineNum = parseInt(lineMatch[1], 10);
-        for (let l = Math.max(0, lineNum - 3); l <= Math.min(lines.length - 1, lineNum + 3); l++) {
-          console.error(`    ${l + 1}: ${lines[l]}`);
-        }
-      }
-      throw new Error(`[${name}] Inline <script> #${idx} syntax error: ${err.message}`);
+      throw new Error(`[${name}] Inline <script> #${idx} error: ${err.message}`);
     }
   });
-
   return compiledCount;
 }
 
@@ -129,62 +113,35 @@ function stripRawTextElements(html) {
 function parseHtmlElementTree(html) {
   const cleanHtml = stripRawTextElements(html);
   const tagRegex = /<!--[\s\S]*?-->|<(\/)?([a-zA-Z0-9-]+)((?:\s+[^"'/>\s]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/)?>/g;
-
   const root = { tag: 'ROOT', attrs: {}, children: [], parent: null };
   const stack = [root];
 
   let match;
   while ((match = tagRegex.exec(cleanHtml)) !== null) {
-    const full = match[0];
-    if (full.startsWith('<!--')) continue;
-
+    if (match[0].startsWith('<!--')) continue;
     const isClosing = Boolean(match[1]);
     const tagName = match[2].toLowerCase();
     const rawAttrs = match[3] || '';
     const isSelfClosing = Boolean(match[4]) || VOID_HTML_TAGS.has(tagName);
-
     if (isClosing) {
       for (let i = stack.length - 1; i >= 1; i--) {
-        if (stack[i].tag === tagName) {
-          while (stack.length > i) {
-            stack.pop();
-          }
-          break;
-        }
+        if (stack[i].tag === tagName) { stack.length = i; break; }
       }
     } else {
       const attrs = {};
       const attrRegex = /([a-zA-Z0-9_:@.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-      let attrMatch;
-      while ((attrMatch = attrRegex.exec(rawAttrs)) !== null) {
-        const attrName = attrMatch[1];
-        const attrVal = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? '';
-        attrs[attrName] = attrVal;
-      }
-
-      const node = {
-        tag: tagName,
-        attrs,
-        children: [],
-        parent: stack[stack.length - 1],
-        index: match.index
-      };
-
+      for (let m; (m = attrRegex.exec(rawAttrs)) !== null;) attrs[m[1]] = m[2] ?? m[3] ?? m[4] ?? '';
+      const node = { tag: tagName, attrs, children: [], parent: stack[stack.length - 1], index: match.index };
       stack[stack.length - 1].children.push(node);
-      if (!isSelfClosing) {
-        stack.push(node);
-      }
+      if (!isSelfClosing) stack.push(node);
     }
   }
-
   return root;
 }
 
 function findNodes(node, predicate, results = []) {
   if (predicate(node)) results.push(node);
-  for (const child of node.children) {
-    findNodes(child, predicate, results);
-  }
+  for (const child of node.children) findNodes(child, predicate, results);
   return results;
 }
 
@@ -194,29 +151,16 @@ function countTagBalance(html, label) {
   const closeMain = (cleanHtml.match(/<\/main>/gi) || []).length;
   const openDiv = (cleanHtml.match(/<div\b/gi) || []).length;
   const closeDiv = (cleanHtml.match(/<\/div>/gi) || []).length;
-
-  if (openMain !== 1 || closeMain !== 1) {
-    throw new Error(`FAIL [${label}]: <main> count imbalance detected (open=${openMain}, close=${closeMain}, expected 1/1).`);
-  }
-  if (openDiv !== closeDiv) {
-    throw new Error(`FAIL [${label}]: <div> tag imbalance detected (open=${openDiv}, close=${closeDiv}).`);
-  }
-  return { openMain, closeMain, openDiv, closeDiv };
+  if (openMain !== 1 || closeMain !== 1) throw new Error(`FAIL [${label}]: <main> count imbalance (open=${openMain}, close=${closeMain}).`);
+  if (openDiv !== closeDiv) throw new Error(`FAIL [${label}]: <div> tag imbalance (open=${openDiv}, close=${closeDiv}).`);
 }
 
 function verifyAlpineTemplateXIfSingleRoot(root, label) {
   const xIfTemplates = findNodes(root, (n) => n.tag === 'template' && n.attrs && Object.hasOwn(n.attrs, 'x-if'));
   for (const tpl of xIfTemplates) {
     const expr = String(tpl.attrs['x-if'] || '').trim();
-    if (tpl.children.length === 0) {
-      throw new Error(
-        `FAIL [${label}]: <template x-if="${expr}"> is empty (expected 1 root element).`
-      );
-    }
-    if (tpl.children.length > 1) {
-      throw new Error(
-        `FAIL [${label}]: <template x-if="${expr}"> has ${tpl.children.length} root elements (Alpine.js strictly requires 1 root element).`
-      );
+    if (tpl.children.length !== 1) {
+      throw new Error(`FAIL [${label}]: <template x-if="${expr}"> has ${tpl.children.length} root elements (Alpine.js requires 1).`);
     }
   }
   return xIfTemplates.length;
@@ -225,102 +169,79 @@ function verifyAlpineTemplateXIfSingleRoot(root, label) {
 function validateClassicScript(code, filename) {
   try {
     new vm.Script(code, { filename });
-    acorn.parse(code, {
-      ecmaVersion: 'latest',
-      sourceType: 'script',
-      locations: true
-    });
+    const violations = inspectClientJsDuplicateKeysAndXss(code, filename);
+    if (violations.length > 0) throw new Error(violations.join('; '));
   } catch (err) {
-    const lines = String(code || '').split('\n');
-    const lineNum = err?.loc?.line || Number(String(err.stack || '').match(/:(\d+)\n/)?.[1] || 0);
-    if (lineNum > 0) {
-      for (let l = Math.max(0, lineNum - 3); l <= Math.min(lines.length - 1, lineNum + 3); l++) {
-        console.error(`    ${l + 1}: ${lines[l]}`);
-      }
-    }
-    throw new Error(`[${filename}] Client JS syntax error: ${err.message}`);
+    throw new Error(`[${filename}] Client JS validation error: ${err.message}`);
   }
 }
 
 function validateShellAssets(rootDir) {
   let checkedCount = 0;
   const paeShellPath = path.join(rootDir, 'public', 'pae-shell.js');
-  if (!fs.existsSync(paeShellPath)) {
-    throw new Error('FAIL [shell-asset]: Missing public/pae-shell.js.');
-  }
+  if (!fs.existsSync(paeShellPath)) throw new Error('FAIL [shell-asset]: Missing public/pae-shell.js.');
   validateClassicScript(fs.readFileSync(paeShellPath, 'utf8'), 'public/pae-shell.js');
   checkedCount++;
 
   const shellDir = path.join(rootDir, 'public', 'shell');
   const shellFiles = fs.existsSync(shellDir)
-    ? fs.readdirSync(shellDir, { withFileTypes: true })
-        .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
-        .map((entry) => entry.name)
-        .sort()
+    ? fs.readdirSync(shellDir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith('.js')).map((e) => e.name).sort()
     : [];
-  if (shellFiles.length === 0) {
-    throw new Error('FAIL [shell-asset]: Expected at least 1 public/shell/*.js module (got 0).');
-  }
+  if (shellFiles.length === 0) throw new Error('FAIL [shell-asset]: Expected at least 1 public/shell/*.js module (got 0).');
   if (!Array.isArray(SHELL_MODULE_FILENAMES) || SHELL_MODULE_FILENAMES.length === 0) {
     throw new Error('FAIL [shell-asset]: SHELL_MODULE_FILENAMES must be a non-empty array.');
   }
-  const expectedRelPaths = ['pae-shell.js', ...shellFiles.map((fileName) => `shell/${fileName}`)];
+  const expectedRelPaths = ['pae-shell.js', ...shellFiles.map((f) => `shell/${f}`)];
   const registeredRelPaths = SHELL_MODULE_FILENAMES.map((p) => String(p).replace(/\\/g, '/').replace(/^\/+/, ''));
   if (new Set(registeredRelPaths).size !== registeredRelPaths.length) {
     throw new Error('FAIL [shell-asset]: Duplicate entries detected in SHELL_MODULE_FILENAMES.');
   }
-  const expectedSet = new Set(expectedRelPaths);
-  const registeredSet = new Set(registeredRelPaths);
-  const missingFromManifest = expectedRelPaths.filter((p) => !registeredSet.has(p));
-  const missingOnDisk = registeredRelPaths.filter((p) => !expectedSet.has(p));
+  const missingFromManifest = expectedRelPaths.filter((p) => !registeredRelPaths.includes(p));
+  const missingOnDisk = registeredRelPaths.filter((p) => !expectedRelPaths.includes(p));
   if (missingFromManifest.length > 0 || missingOnDisk.length > 0) {
     throw new Error(
       `FAIL [shell-asset]: 1:1 parity mismatch between SHELL_MODULE_FILENAMES and public/ shell modules` +
-      (missingFromManifest.length > 0 ? ` | unregistered on disk: ${missingFromManifest.join(', ')}` : '') +
-      (missingOnDisk.length > 0 ? ` | missing on disk: ${missingOnDisk.join(', ')}` : '')
+      (missingFromManifest.length ? ` | unregistered on disk: ${missingFromManifest.join(', ')}` : '') +
+      (missingOnDisk.length ? ` | missing on disk: ${missingOnDisk.join(', ')}` : '')
     );
   }
   for (const fileName of shellFiles) {
-    const fullPath = path.join(shellDir, fileName);
-    validateClassicScript(fs.readFileSync(fullPath, 'utf8'), `public/shell/${fileName}`);
+    validateClassicScript(fs.readFileSync(path.join(shellDir, fileName), 'utf8'), `public/shell/${fileName}`);
     checkedCount++;
   }
-  if (typeof PAE_SHELL_TEXT !== 'string' || PAE_SHELL_TEXT.trim().length === 0) {
+  if (typeof PAE_SHELL_TEXT !== 'string' || !PAE_SHELL_TEXT.trim()) {
     throw new Error('FAIL [shell-asset]: Concatenated PAE_SHELL_TEXT is empty.');
   }
   validateClassicScript(PAE_SHELL_TEXT, 'PAE_SHELL_TEXT (concatenated)');
-  checkedCount++;
-  return checkedCount;
+  return checkedCount + 1;
 }
 
 function validateExtractedClientJsAssets() {
   const assets = listClientJsAssets();
-  if (!Array.isArray(assets) || assets.length !== 10) {
-    throw new Error(`FAIL [client-assets]: Expected 10 extracted client JS assets (got ${Array.isArray(assets) ? assets.length : 0}).`);
+  const actualNames = Array.isArray(assets) ? assets.map((a) => a.name) : [];
+  const hasCatalogs = actualNames.includes('catalogs');
+  const expectedNames = hasCatalogs ? [...BASE_CLIENT_JS_ASSETS, 'catalogs'] : [...BASE_CLIENT_JS_ASSETS];
+  const expectedSet = new Set(expectedNames);
+  const actualSet = new Set(actualNames);
+  const validCount = (assets.length === 10 || assets.length === 11) && assets.length === expectedNames.length;
+  const exactParity = validCount && actualSet.size === expectedSet.size && expectedNames.every((n) => actualSet.has(n));
+  if (!exactParity) {
+    throw new Error(`FAIL [client-assets]: Expected ${expectedNames.length} extracted client JS assets [${expectedNames.join(', ')}], got ${actualNames.length} [${actualNames.join(', ')}].`);
   }
-
-  for (const asset of assets) {
-    validateClassicScript(asset.code, `assets/js/${asset.name}.js`);
-  }
-
-  return assets.length;
+  for (const asset of assets) validateClassicScript(asset.code, `assets/js/${asset.name}.js`);
+  return assets;
 }
 
 function verifyReferencedClientAssetTags(name, html) {
-  const scriptSrcMatches = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)];
   let verifiedRefs = 0;
-  for (const m of scriptSrcMatches) {
+  for (const m of html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
     const src = m[1] || '';
     const assetMatch = src.match(/^\/assets\/js\/([a-z0-9-]+)\.js(?:\?v=([a-f0-9]+))?$/i);
     if (!assetMatch) continue;
-    const assetName = assetMatch[1];
-    const queryVersion = assetMatch[2] || '';
-    const asset = getClientJsAsset(assetName);
-    if (!asset) {
-      throw new Error(`FAIL [${name}]: Referenced unknown extracted JS asset "${src}".`);
-    }
-    if (!queryVersion || queryVersion !== asset.version) {
-      throw new Error(`FAIL [${name}]: Asset "${src}" version mismatch (got "${queryVersion}", expected "${asset.version}").`);
+    const asset = getClientJsAsset(assetMatch[1]);
+    if (!asset) throw new Error(`FAIL [${name}]: Referenced unknown extracted JS asset "${src}".`);
+    if (!assetMatch[2] || assetMatch[2] !== asset.version) {
+      throw new Error(`FAIL [${name}]: Asset "${src}" version mismatch (got "${assetMatch[2] || ''}", expected "${asset.version}").`);
     }
     verifiedRefs++;
   }
@@ -328,37 +249,27 @@ function verifyReferencedClientAssetTags(name, html) {
 }
 
 function verifyCampaignFoldersHierarchy(html, label) {
-  const foldersRoot = parseHtmlElementTree(html);
-  const embeddedSettings = findNodes(foldersRoot, (n) => {
+  const root = parseHtmlElementTree(html);
+  const embeddedSettings = findNodes(root, (n) => {
     const xs = n.attrs?.['x-show'] || '';
     return xs === "currentRoom === 'settings'" || xs === "currentRoom !== 'settings'";
   });
-  if (embeddedSettings.length > 0) {
-    throw new Error(`FAIL [${label}]: Embedded settings room markup must not exist in Campaign Folders page.`);
-  }
+  if (embeddedSettings.length > 0) throw new Error(`FAIL [${label}]: Embedded settings room markup must not exist in Campaign Folders page.`);
 
-  const room1 = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom !== 'promoted' && currentRoom !== 'taxonomy'")[0];
-  const roomPromoted = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom === 'promoted'")[0];
-  const roomTaxonomy = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom === 'taxonomy'")[0];
-  const viewA = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === 'activeFolderId')[0];
-  const viewB = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === '!activeFolderId')[0];
-
+  const room1 = findNodes(root, (n) => n.attrs?.['x-show'] === "currentRoom !== 'promoted' && currentRoom !== 'taxonomy'")[0];
+  const roomPromoted = findNodes(root, (n) => n.attrs?.['x-show'] === "currentRoom === 'promoted'")[0];
+  const roomTaxonomy = findNodes(root, (n) => n.attrs?.['x-show'] === "currentRoom === 'taxonomy'")[0];
+  const viewA = findNodes(root, (n) => n.attrs?.['x-show'] === 'activeFolderId')[0];
+  const viewB = findNodes(root, (n) => n.attrs?.['x-show'] === '!activeFolderId')[0];
   if (!room1 || !roomPromoted || !roomTaxonomy || !viewA || !viewB) {
     throw new Error(`FAIL [${label}]: Missing Room 1, Promoted, Taxonomy, VIEW A, or VIEW B container.`);
   }
-
   for (const [roomName, roomNode] of [['Room 1', room1], ['Promoted', roomPromoted], ['Taxonomy', roomTaxonomy]]) {
     const ancestors = [];
-    let curr = roomNode.parent;
-    while (curr && curr.tag !== 'ROOT') {
-      ancestors.push(curr);
-      curr = curr.parent;
-    }
-    const xShowAncestors = ancestors.filter((a) => a.attrs && a.attrs['x-show']);
-    if (xShowAncestors.length !== 1 || xShowAncestors[0].attrs['x-show'] !== 'activeFolderId') {
-      throw new Error(
-        `FAIL [${label}]: ${roomName} x-show ancestors are [${xShowAncestors.map((a) => a.attrs['x-show']).join(', ')}]; expected ['activeFolderId'].`
-      );
+    for (let curr = roomNode.parent; curr && curr.tag !== 'ROOT'; curr = curr.parent) ancestors.push(curr);
+    const xShowAnc = ancestors.filter((a) => a.attrs?.['x-show']);
+    if (xShowAnc.length !== 1 || xShowAnc[0].attrs['x-show'] !== 'activeFolderId') {
+      throw new Error(`FAIL [${label}]: ${roomName} x-show ancestors are [${xShowAnc.map((a) => a.attrs['x-show']).join(', ')}]; expected ['activeFolderId'].`);
     }
     if (!ancestors.includes(viewA) || ancestors.includes(viewB)) {
       throw new Error(`FAIL [${label}]: ${roomName} must be inside VIEW A and outside VIEW B.`);
@@ -367,20 +278,16 @@ function verifyCampaignFoldersHierarchy(html, label) {
   if (room1.parent !== roomPromoted.parent || room1.parent !== roomTaxonomy.parent) {
     throw new Error(`FAIL [${label}]: Room 1, Promoted, and Taxonomy must share the same parent container inside VIEW A.`);
   }
-  if (viewA.parent !== viewB.parent) {
-    throw new Error(`FAIL [${label}]: VIEW A and VIEW B must share the same parent container.`);
-  }
+  if (viewA.parent !== viewB.parent) throw new Error(`FAIL [${label}]: VIEW A and VIEW B must share the same parent container.`);
 }
 
 function verifyCampaignSettingsPage(html, label) {
-  const settingsRoot = parseHtmlElementTree(html);
-  const forbiddenViews = findNodes(settingsRoot, (n) => {
+  const root = parseHtmlElementTree(html);
+  const forbidden = findNodes(root, (n) => {
     const xs = n.attrs?.['x-show'] || '';
     return xs === 'activeFolderId' || xs === '!activeFolderId' || xs === "currentRoom === 'promoted'" || xs === "currentRoom === 'taxonomy'";
   });
-  if (forbiddenViews.length > 0) {
-    throw new Error(`FAIL [${label}]: Dedicated Campaign Settings SSR page must not embed Overview/Hub/Promoted/Taxonomy views.`);
-  }
+  if (forbidden.length > 0) throw new Error(`FAIL [${label}]: Dedicated Campaign Settings SSR page must not embed Overview/Hub/Promoted/Taxonomy views.`);
   if (!html.includes("foldersApp('test_folder_123', 'settings')") || !html.includes('Campaign Settings &amp; Pruning')) {
     throw new Error(`FAIL [${label}]: Missing Campaign Settings SSR initialization or heading.`);
   }
@@ -388,15 +295,10 @@ function verifyCampaignSettingsPage(html, label) {
 
 export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
   const startTime = performance.now();
-
-  // 1. Parse 100% of .mjs files across src/, scripts/, workers/, and tests/, plus shell JS files & concatenated PAE_SHELL_TEXT
   const mjsCount = verifyAllMjsSyntax(rootDir);
   const shellAssetCount = validateShellAssets(rootDir);
+  const clientAssets = validateExtractedClientJsAssets();
 
-  // 1B. Validate syntax of all extracted content-hashed client JS assets via vm.Script + Acorn
-  const clientAssetCount = validateExtractedClientJsAssets();
-
-  // 2. Render all 10 SSR UI page renderers (17 active variants including folder-scoped, taxonomy & settings views) with zero DB/network
   const foldersOverviewHtml = getCampaignFoldersPageHtml('test_folder_123');
   const foldersTaxonomyHtml = getCampaignFoldersPageHtml('test_folder_123', 'taxonomy');
   const foldersSettingsHtml = getCampaignSettingsPageHtml('test_folder_123');
@@ -419,8 +321,8 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
     ['settings-ui', getSettingsPageHtml()],
     ['login-ui', getLoginPageHtml()]
   ];
+  const domainsLeaderboardVariant = ['domains-ui (leaderboard)', getDomainsPageHtml()];
 
-  // 3. Compile inline <script> blocks via vm.Script, verify extracted asset refs & DOM tag balance + <template x-if> single-root nesting
   let totalInlineScripts = 0;
   let totalAssetRefs = 0;
   let totalXIfTemplates = 0;
@@ -428,23 +330,38 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
     totalInlineScripts += validateInlineScriptsForPage(label, html);
     totalAssetRefs += verifyReferencedClientAssetTags(label, html);
     countTagBalance(html, label);
-    const tree = parseHtmlElementTree(html);
-    totalXIfTemplates += verifyAlpineTemplateXIfSingleRoot(tree, label);
+    totalXIfTemplates += verifyAlpineTemplateXIfSingleRoot(parseHtmlElementTree(html), label);
   }
+  validateInlineScriptsForPage(domainsLeaderboardVariant[0], domainsLeaderboardVariant[1]);
+  verifyReferencedClientAssetTags(domainsLeaderboardVariant[0], domainsLeaderboardVariant[1]);
+  countTagBalance(domainsLeaderboardVariant[1], domainsLeaderboardVariant[0]);
+  verifyAlpineTemplateXIfSingleRoot(parseHtmlElementTree(domainsLeaderboardVariant[1]), domainsLeaderboardVariant[0]);
 
-  // 4. Verify Campaign Folders Overview/Taxonomy hierarchy and dedicated Campaign Settings SSR page
   verifyCampaignFoldersHierarchy(foldersOverviewHtml, 'campaign-folders-ui (overview)');
   verifyCampaignFoldersHierarchy(foldersTaxonomyHtml, 'campaign-folders-ui (taxonomy)');
   verifyCampaignSettingsPage(foldersSettingsHtml, 'campaign-folders-ui (settings)');
 
-  // 5. Verify GitHub Workflow Zero-Secret Vault Isolation & Dual-Mode VPS/InstaBox Hygiene
+  const alpineAuditedViews = verifyAllStudioAlpineTemplates(
+    [...ssrPages, domainsLeaderboardVariant],
+    { shellCode: PAE_SHELL_TEXT, clientAssets }
+  );
   const wfHygiene = verifyWorkflowVaultAndDualModeHygiene(rootDir);
 
   const durationMs = (performance.now() - startTime).toFixed(1);
   console.log(
-    `✅ [STATIC CHECK PASSED] ${mjsCount} .mjs files, ${shellAssetCount} shell JS units, ${clientAssetCount} extracted JS assets (${totalAssetRefs} SSR refs), ${totalInlineScripts} inline <script> blocks, ${ssrPages.length} SSR DOM trees, ${totalXIfTemplates} <template x-if> roots, and ${wfHygiene.workflowCount} workflows verified in ${durationMs}ms.`
+    `✅ [STATIC CHECK PASSED] ${mjsCount} .mjs files, ${shellAssetCount} shell JS units, ${clientAssets.length} extracted JS assets (${totalAssetRefs} SSR refs), ${totalInlineScripts} inline <script> blocks, ${ssrPages.length} SSR DOM trees (${alpineAuditedViews} Alpine-audited), ${totalXIfTemplates} <template x-if> roots, and ${wfHygiene.workflowCount} workflows verified in ${durationMs}ms.`
   );
-  return { mjsCount, shellAssetCount, clientAssetCount, totalAssetRefs, totalInlineScripts, ssrViews: ssrPages.length, totalXIfTemplates, workflowCount: wfHygiene.workflowCount };
+  return {
+    mjsCount,
+    shellAssetCount,
+    clientAssetCount: clientAssets.length,
+    totalAssetRefs,
+    totalInlineScripts,
+    ssrViews: ssrPages.length,
+    alpineAuditedViews,
+    totalXIfTemplates,
+    workflowCount: wfHygiene.workflowCount
+  };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

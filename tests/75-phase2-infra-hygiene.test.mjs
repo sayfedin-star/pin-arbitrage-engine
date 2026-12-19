@@ -16,15 +16,8 @@ import crypto from 'node:crypto';
 import vm from 'node:vm';
 
 import { createSqlClient, getSqlClient } from '../src/db/client.mjs';
-import {
-  getWorkspaceScopeEpoch, _resetCacheEpochsForTest
-} from '../src/lib/cache-epochs.mjs';
-import {
-  crossoverCache, folderForceRefreshCooldown, scopedTaxonomyCache, scopedTaxonomyPinsCache,
-  discoverCountsCache, folderDetailCache, foldersListCache,
-  workspaceSettingsBootstrapCache, invalidateFolderCache, invalidateWorkspaceCaches,
-  invalidateWorkspaceSettingsBootstrapCache
-} from '../src/lib/cache-registry.mjs';
+import { getWorkspaceScopeEpoch, _resetCacheEpochsForTest } from '../src/lib/cache-epochs.mjs';
+import { crossoverCache, folderForceRefreshCooldown, scopedTaxonomyCache, scopedTaxonomyPinsCache, discoverCountsCache, folderDetailCache, foldersListCache, workspaceSettingsBootstrapCache, invalidateFolderCache, invalidateWorkspaceCaches, invalidateWorkspaceSettingsBootstrapCache } from '../src/lib/cache-registry.mjs';
 import { invalidateEdgeCache } from '../src/http/security-and-response.mjs';
 import { resolveAndAttachSsrBootstrap } from '../src/routes/ssr-bootstrap.mjs';
 import { upsertStagedCandidatesBatch } from '../src/modules/newborn/harvester-db.mjs';
@@ -32,7 +25,8 @@ import { deleteNewbornRun } from '../src/modules/newborn/queries-runs.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getNewbornClientTrendsJs } from '../src/ui/newborn/newborn-client-trends.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const TEST_ENC_KEY = crypto.randomBytes(32).toString('base64');
 
@@ -65,23 +59,15 @@ function makeInfraStateSql(state) {
         : [{ id: 1, name: 'Workspace One', slug: 'default', icon: 'briefcase', is_default: true }];
     }
     if (/INSERT INTO workspace_settings\b/i.test(q) && /pinterest_cookie_enc/i.test(q)) {
-      state.ws1CookieEnc = vals.find((v) => typeof v === 'string' && v.startsWith('enc:v1:')) || null;
-      state.ws1CookieHealth = 'untested';
-      state.ws1CookieCheckedAt = null;
-      state.ws1CookieLastError = null;
+      Object.assign(state, { ws1CookieEnc: vals.find((v) => typeof v === 'string' && v.startsWith('enc:v1:')) || null, ws1CookieHealth: 'untested', ws1CookieCheckedAt: null, ws1CookieLastError: null });
       return [{ guest_only_discovery: false }];
     }
     if (/UPDATE workspace_settings\b/i.test(q) && /pinterest_cookie_enc = NULL/i.test(q)) {
-      state.ws1CookieEnc = null;
-      state.ws1CookieHealth = 'missing';
-      state.ws1CookieCheckedAt = null;
-      state.ws1CookieLastError = null;
+      Object.assign(state, { ws1CookieEnc: null, ws1CookieHealth: 'missing', ws1CookieCheckedAt: null, ws1CookieLastError: null });
       return [{ guest_only_discovery: false }];
     }
     if (/UPDATE workspace_settings\b/i.test(q) && /cookie_health =/i.test(q)) {
-      state.ws1CookieHealth = typeof vals[0] === 'string' ? vals[0] : 'valid';
-      state.ws1CookieCheckedAt = '2026-12-13T04:00:00.000Z';
-      state.ws1CookieLastError = null;
+      Object.assign(state, { ws1CookieHealth: typeof vals[0] === 'string' ? vals[0] : 'valid', ws1CookieCheckedAt: '2026-12-13T04:00:00.000Z', ws1CookieLastError: null });
       return [{ cookie_health: state.ws1CookieHealth, cookie_checked_at: state.ws1CookieCheckedAt, guest_only_discovery: false }];
     }
     if (/INSERT INTO workspace_settings\b/i.test(q)) {
@@ -164,7 +150,7 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
       ws1IncludeRelated: true, ws1FolderName: 'WS1 Camp 7', ws1SeedsCount: 6, ws1NewbornEnabled: false
     };
     const { sql, counts } = makeInfraStateSql(state);
-    const app = makeTestApp({
+    const app = await createPooledTestApp({
       sql,
       env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY, PINTEREST_COOKIE_PROBE_FN: async () => ({ valid: true, inconclusive: false, status: 200 }) }
     });
@@ -264,7 +250,7 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
       ws1IncludeRelated: true, ws1FolderName: 'WS1 Camp 7', ws1SeedsCount: 2, ws1NewbornEnabled: true
     };
     const { sql, counts } = makeInfraStateSql(state);
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     const hWs1 = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
     const hWs2 = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' };
 
@@ -334,7 +320,7 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
       ws1CookieEnc: null, ws1CookieHealth: 'missing', ws1CookieCheckedAt: null, ws1CookieLastError: null,
       ws1IncludeRelated: true, ws1FolderName: 'WS1 Camp 7', ws1SeedsCount: 5, ws1NewbornEnabled: false
     });
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     const hWs1 = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' };
     const hWs2 = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' };
 
@@ -470,7 +456,7 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
       if (/FROM keyword_folders\b/i.test(q)) return folders35;
       return [];
     });
-    const stressApp = makeTestApp({ sql: stressSql });
+    const stressApp = await createPooledTestApp({ sql: stressSql });
     const auth = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' };
     try {
       for (const url of ['/campaigns/1/keywords', '/keywords', '/pin/900000001234', '/campaigns/1']) {

@@ -12,9 +12,9 @@ import assert from 'node:assert/strict';
 
 import {
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import {
   STAGE1_WS_HEADERS,
   STAGE1_WORKSPACES
@@ -50,7 +50,7 @@ export async function runBoardSectionsZeroOracleTest() {
     }
     return [];
   });
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     const unknownRes = await app.inject({ method: 'GET', url: '/api/boards/unknown_board/sections', headers: STAGE1_WS_HEADERS(2) });
     const foreignRes = await app.inject({ method: 'GET', url: '/api/boards/ws1_only_board/sections', headers: STAGE1_WS_HEADERS(2) });
@@ -205,7 +205,7 @@ export async function runSeedSortAndPreFlight503Tests() {
     return [];
   });
 
-  const noTokenApp = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
+  const noTokenApp = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
   try {
     const r403 = await noTokenApp.inject({
       method: 'POST', url: '/api/creators/dispatch-crawl', headers: STAGE1_WS_HEADERS(2),
@@ -226,7 +226,7 @@ export async function runSeedSortAndPreFlight503Tests() {
     await noTokenApp.close();
   }
 
-  const authApp = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_stage1_valid_token_999', GITHUB_OWNER: 'o', GITHUB_REPO: 'r' } });
+  const authApp = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_stage1_valid_token_999', GITHUB_OWNER: 'o', GITHUB_REPO: 'r' } });
   try {
     await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
       const r202 = await authApp.inject({

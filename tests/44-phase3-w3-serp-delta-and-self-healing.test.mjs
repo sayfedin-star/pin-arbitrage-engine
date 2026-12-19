@@ -33,7 +33,8 @@ import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
 import { fetchDueOwnedClusterSeeds } from '../scripts/lib/cluster-intel-campaign.mjs';
 import { launchManualRelatedSeedDeep, drainStrandedCampaignGraphSeeds } from '../src/modules/related-pins/seed-deep-dispatch.mjs';
 import { globalPinterestCircuitBreaker } from '../src/core/pinterest/index.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const WS_HEADERS = (wid = 1) => ({
   'x-api-key': TEST_API_KEY,
@@ -297,7 +298,7 @@ describe('44.4 Phase 3 Objective 3: Watchlist/Related 0-Candidate Stamping, Dyna
       if (/SELECT entity_key FROM workspace_watchlist/i.test(q)) return [{ entity_key: '100000000021' }];
       return [];
     });
-    const app = makeTestApp({ sql: directSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
+    const app = await createPooledTestApp({ sql: directSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
     try {
       const res = await withMockedGlobalFetch(
         async () => new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200 }),
@@ -348,7 +349,7 @@ describe('44.4 Phase 3 Objective 3: Watchlist/Related 0-Candidate Stamping, Dyna
     assert.equal(dryDrain.dispatched_count, 1);
     assert.deepEqual(dryDrain.dispatched[0].seed_pin_ids, ['100000000041', '100000000042']);
 
-    const triggerApp = makeTestApp({ sql: drainSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
+    const triggerApp = await createPooledTestApp({ sql: drainSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
     try {
       const trigRes = await withMockedGlobalFetch(
         async (url, init) => {

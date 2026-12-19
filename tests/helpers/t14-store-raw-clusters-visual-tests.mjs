@@ -10,10 +10,10 @@
 import assert from 'node:assert/strict';
 
 import {
-  makeTestApp,
   createMockSql,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { clearInterestVolumeCachesForTest } from '../../src/modules/keywords/trends-interest.mjs';
 import {
   WORKSPACES_FIXTURE,
@@ -65,7 +65,7 @@ export async function runPhase4A10ClustersStoreRawTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     await withMockedGlobalFetch(async (url) => {
       const u = String(url);
@@ -189,7 +189,7 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     await withMockedGlobalFetch(async (url) => {
       const u = String(url);

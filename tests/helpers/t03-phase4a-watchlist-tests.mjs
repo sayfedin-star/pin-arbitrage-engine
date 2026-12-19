@@ -15,7 +15,8 @@ import {
 import { crossoverCache, pulseMemoryCache } from '../../src/lib/cache-registry.mjs';
 import { tripPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runWatchlistSweepModeAndDecodeTests() {
   let watchlistRow = {
@@ -124,7 +125,7 @@ export async function runWatchlistSweepModeAndDecodeTests() {
   assert.equal(listedDirect.items[0].creator_display_name, "Chef & Baker's Kitchen");
   assert.equal(listedDirect.items[0].display_label, "Chef & Baker's Kitchen");
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     const getWl = await app.inject({
       method: 'GET',

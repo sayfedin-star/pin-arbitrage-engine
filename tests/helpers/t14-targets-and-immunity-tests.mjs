@@ -11,10 +11,10 @@ import assert from 'node:assert/strict';
 
 import {
   TEST_API_KEY,
-  makeTestApp,
   createMockSql,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { sanitizeForJsonb } from '../../src/utils.mjs';
 import { sanitizeWireMetadata } from '../../src/domain/wire-sanitizer.mjs';
 import { normalizeMetadata } from '../../src/modules/pins/dossier-normalizers.mjs';
@@ -95,7 +95,7 @@ export async function runPhase4A10CreatorTargetMismatchTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     await withMockedGlobalFetch(async () => {
       outboundDispatch++;
@@ -265,7 +265,7 @@ export async function runPhase4A10ScalarImmunityAndProtoTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     for (let i = 0; i < hostileVariants.length; i++) {
       activeMeta = hostileVariants[i];

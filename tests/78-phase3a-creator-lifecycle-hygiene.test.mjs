@@ -32,7 +32,8 @@ import { queryAutocompleteCreators } from '../src/modules/search/autocomplete-qu
 import { runPhase1ABatchPulse } from '../scripts/lib/creator-velocity-phase1a.mjs';
 import { resolveAssignedAccountIds } from '../scripts/lib/creator-velocity-worker-slices.mjs';
 import { queryActiveCreatorsForDispatch } from '../scripts/lib/creator-fleet-helpers.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const WORKSPACES = [
   { id: 1, name: 'WS-A', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -52,29 +53,9 @@ describe('78.1 HTTP 404/410 Recognition, last_pin_save_time & Classification', (
       if (u.includes('gone_brand')) return new Response('Gone', { status: 410 });
       if (u.includes('missing_brand')) return new Response('Not Found', { status: 404 });
       if (u.includes('UserResource')) {
-        return new Response(JSON.stringify({
-          resource_response: {
-            status: 'success',
-            data: {
-              username: 'active_chef', full_name: 'Active Chef', is_partner: true,
-              profile_reach: 245000, profile_views: 510000, follower_count: 14200, pin_count: 320, board_count: 14,
-              website_url: 'https://activechef.example.com', domain_verified: true,
-              last_pin_save_time: 'Tue, 01 Dec 2026 14:30:00 +0000'
-            }
-          }
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
+        return new Response(JSON.stringify({ resource_response: { status: 'success', data: { username: 'active_chef', full_name: 'Active Chef', is_partner: true, profile_reach: 245000, profile_views: 510000, follower_count: 14200, pin_count: 320, board_count: 14, website_url: 'https://activechef.example.com', domain_verified: true, last_pin_save_time: 'Tue, 01 Dec 2026 14:30:00 +0000' } } }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
-      const ssrHtml = `<script>${JSON.stringify({
-        initialReduxState: {
-          users: {
-            u1: {
-              username: 'casual_pinner', full_name: 'Casual Pinner', is_partner: false,
-              profile_reach: 0, profile_views: 0, follower_count: 38, pin_count: 112, board_count: 7,
-              last_pin_save_time: '2026-11-28T09:15:00Z'
-            }
-          }
-        }
-      })}</script>`;
+      const ssrHtml = `<script>${JSON.stringify({ initialReduxState: { users: { u1: { username: 'casual_pinner', full_name: 'Casual Pinner', is_partner: false, profile_reach: 0, profile_views: 0, follower_count: 38, pin_count: 112, board_count: 7, last_pin_save_time: '2026-11-28T09:15:00Z' } } } })}</script>`;
       return new Response(ssrHtml, { status: 200, headers: { 'content-type': 'text/html' } });
     }, async () => {
       const res410 = await fetchUserResource('gone_brand', '', { circuitBreaker: null });
@@ -164,7 +145,7 @@ describe('78.2 Pre-Insertion Personal Account & Dead-Shell Gate + 30-Day trends_
       if (/FROM trends_cache/i.test(q) && /filter_key = ANY/i.test(q)) return [{ filter_key: 'personal_pinner', payload: personalEntry }];
       return [];
     });
-    const app = makeTestApp({ sql: cachedPersonalSql });
+    const app = await createPooledTestApp({ sql: cachedPersonalSql });
     try {
       const res422 = await app.inject({ method: 'POST', url: '/api/creators', headers: WS_HEADERS(1), payload: JSON.stringify({ username: 'personal_pinner', add_to_watchlist: true }) });
       assert.deepEqual([res422.statusCode, res422.json().error], [422, 'PERSONAL_ACCOUNT_NOT_ELIGIBLE']);
@@ -305,7 +286,7 @@ describe('78.4 Multi-Workspace Soft-Unlink, Dismissal Memory, Zero SSR Bloat & A
     const fetched = await getWorkspaceSettings(settingsSql, 1);
     assert.deepEqual(['dismissed_creator_handles' in (updated.extraction_targets || {}), 'dismissed_creator_handles' in (fetched.extraction_targets || {})], [false, false]);
 
-    const app = makeTestApp({ sql: settingsSql });
+    const app = await createPooledTestApp({ sql: settingsSql });
     try {
       const apiRes = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: WS_HEADERS(1) });
       assert.deepEqual([apiRes.statusCode, apiRes.body.includes('dismissed_creator_handles')], [200, false]);

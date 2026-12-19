@@ -41,9 +41,9 @@ import {
 import {
   TEST_API_KEY,
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { instantiateStudioWithShell } from './ui-shell-alpine-audit.mjs';
 
 const okJson = (body, status = 200) => new Response(JSON.stringify(body), {
@@ -105,7 +105,7 @@ export async function runWave2CCreatorsBehavioralTests() {
     }
     return [];
   });
-  const syncMetaApp = makeTestApp({ sql: syncMetaSql });
+  const syncMetaApp = await createPooledTestApp({ sql: syncMetaSql });
   try {
     await withMockedGlobalFetch(async () => new Response(JSON.stringify({
       status: 'success',
@@ -295,7 +295,7 @@ export async function runWave2CCreatorsBehavioralTests() {
     }
     return [];
   });
-  const cacheApp = makeTestApp({ sql: cacheSql });
+  const cacheApp = await createPooledTestApp({ sql: cacheSql });
   try {
     const h = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' };
     await cacheApp.inject({ method: 'GET', url: '/api/creators', headers: h });

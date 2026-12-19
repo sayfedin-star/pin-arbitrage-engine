@@ -24,12 +24,12 @@ import { flushToUnifiedPostgres } from '../scripts/lib/keyword-velocity-flush.mj
 import { refreshRollingWindowGainsBatch } from '../scripts/lib/keyword-fleet-gains.mjs';
 import {
   createMockSql,
-  makeTestApp,
   loginTestSession,
   withMockedGlobalFetch,
   TEST_API_KEY,
   TEST_SHIELD_PIN
 } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => {
   it('P0-1: createSqlRetryContext proxies .unsafe, .json, and .begin to real postgres@3.4.9 client without mock __sqlFrag or JSON.stringify fallback', async () => {
@@ -121,7 +121,7 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
       }
       return [];
     });
-    const app = makeTestApp({ sql, env: { NODE_ENV: 'production', ENVIRONMENT: 'production' } });
+    const app = await createPooledTestApp({ sql, env: { NODE_ENV: 'production', ENVIRONMENT: 'production' } });
     try {
       const session = await loginTestSession(app, {
         headers: { host: 'app.example.com' }
@@ -353,7 +353,7 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
 
   it('P2: public /robots.txt & favicons return 200, /api/auth/login malformed bodies return 400 with 0 strike burn, workflow guards & UTC flush parity hold', async () => {
     _resetLoginRateLimiterForTest();
-    const app = makeTestApp({ env: { NODE_ENV: 'production', ENVIRONMENT: 'production' } });
+    const app = await createPooledTestApp({ env: { NODE_ENV: 'production', ENVIRONMENT: 'production' } });
     try {
       for (const publicAsset of ['/robots.txt', '/favicon.svg', '/favicon.png', '/favicon.ico']) {
         const res = await app.inject({ method: 'GET', url: publicAsset });

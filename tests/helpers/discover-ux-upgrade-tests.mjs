@@ -17,7 +17,8 @@ import assert from 'node:assert/strict';
 import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
 import { getNewbornPageHtml } from '../../src/ui/newborn/index.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import {
   assertAlpineTemplateBindings,
   assertPhase4BV5HtmlHygiene,
@@ -73,7 +74,7 @@ export async function runDiscoverUxUpgradeTests() {
   };
 
   const sql = createMockSql(() => []);
-  const app = makeTestApp({ sql, env: { NEWBORN_FETCH_IMPL: fakePinterestFetch } });
+  const app = await createPooledTestApp({ sql, env: { NEWBORN_FETCH_IMPL: fakePinterestFetch } });
   const authHeaders = { 'x-api-key': TEST_API_KEY };
 
   try {

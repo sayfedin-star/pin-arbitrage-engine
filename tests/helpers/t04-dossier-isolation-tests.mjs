@@ -7,7 +7,8 @@
 import assert from 'node:assert/strict';
 import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
 import { assertPinVisibleWithAnchor } from '../../src/modules/workspaces/ownership-sql.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runUniversalDossierSynthesisTests() {
   const sqlOwned = createMockSql((q) => {
@@ -148,7 +149,7 @@ export async function runDossierWorkspaceDeleteGuardsTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql: sharedSql });
+  const app = await createPooledTestApp({ sql: sharedSql });
   try {
     // WS2 foreign pin -> 404
     const ws2Del = await app.inject({

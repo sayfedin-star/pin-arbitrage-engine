@@ -33,6 +33,7 @@ import {
   TEST_SHIELD_PIN,
   createMockSql
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runHostHeaderAndLoopbackTests(t) {
   // Item 1: sanitizeRequestHost accepts underscore hostnames (e.g. InstaBox) and rejects injection characters
@@ -74,14 +75,17 @@ export async function runHostHeaderAndLoopbackTests(t) {
   assert.equal(normalizePath('/domains/sub%5C..%5C..%5Clogin'), '/login');
 
   const mockSql = createMockSql(() => []);
-  const app = createFastifyApp({
-    NODE_ENV: 'production',
-    ENVIRONMENT: 'production',
-    API_SECRET_KEY: TEST_API_KEY,
-    SHIELD_PIN: TEST_SHIELD_PIN,
-    COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
-    DATABASE_URL: '',
-    SQL_CLIENT: mockSql
+  const app = await createPooledTestApp({
+    raw: true,
+    env: {
+      NODE_ENV: 'production',
+      ENVIRONMENT: 'production',
+      API_SECRET_KEY: TEST_API_KEY,
+      SHIELD_PIN: TEST_SHIELD_PIN,
+      COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
+      DATABASE_URL: '',
+      SQL_CLIENT: mockSql
+    }
   });
   t.after(async () => {
     await app.close();
@@ -169,14 +173,17 @@ export async function runParserDifferentialTcpTests(t) {
   );
 
   // 2. Fastify app.inject assertions
-  const app = createFastifyApp({
-    NODE_ENV: 'production',
-    ENVIRONMENT: 'production',
-    API_SECRET_KEY: TEST_API_KEY,
-    SHIELD_PIN: TEST_SHIELD_PIN,
-    COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
-    DATABASE_URL: '',
-    SQL_CLIENT: createMockSql(() => [])
+  const app = await createPooledTestApp({
+    raw: true,
+    env: {
+      NODE_ENV: 'production',
+      ENVIRONMENT: 'production',
+      API_SECRET_KEY: TEST_API_KEY,
+      SHIELD_PIN: TEST_SHIELD_PIN,
+      COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
+      DATABASE_URL: '',
+      SQL_CLIENT: createMockSql(() => [])
+    }
   });
   t.after(async () => {
     await app.close();

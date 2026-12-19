@@ -26,7 +26,8 @@ import {
   tripPinterestCircuitBreaker
 } from '../src/http/security-and-response.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
-import { createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { createMockSql } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import {
   WORKSPACES_FIXTURE,
   WS_HDR,
@@ -130,7 +131,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
       return [];
     });
 
-    const app = makeTestApp({ sql: tombSql });
+    const app = await createPooledTestApp({ sql: tombSql });
     try {
       const res = await app.inject({ method: 'GET', url: '/api/pins/880000000301', headers: WS_HDR(1) });
       assert.equal(res.statusCode, 200, res.body);
@@ -246,7 +247,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
         error: `Upstream ${routeFetchStatus}`
       })
     };
-    const app = makeTestApp({ sql: routeSql, env });
+    const app = await createPooledTestApp({ sql: routeSql, env });
     try {
       await tripPinterestCircuitBreaker(env, 'test www 429', 90, 'www');
       const badIdHttp = await app.inject({ method: 'POST', url: '/api/pins/not-a-pin/annotations/recheck', headers: WS_HDR(1) });
@@ -357,7 +358,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
         if (/WITH pin_row AS/i.test(q)) throw makePgErr(code);
         return [];
       });
-      const app = makeTestApp({
+      const app = await createPooledTestApp({
         sql,
         env: { FETCH_PIN_RESOURCE: async () => ({ ok: true, status: 200, pin: { id: '880000000401', visual_annotations: ['tag1'] } }) }
       });
@@ -375,7 +376,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
       if (/WITH pin_row AS/i.test(q)) throw makePgErr('57014');
       return [];
     });
-    const transientApp = makeTestApp({
+    const transientApp = await createPooledTestApp({
       sql: transientSql,
       env: { FETCH_PIN_RESOURCE: async () => ({ ok: true, status: 200, pin: { id: '880000000401', visual_annotations: ['tag1'] } }) }
     });
@@ -401,7 +402,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
           }
           return [];
         });
-        const app = makeTestApp({ sql });
+        const app = await createPooledTestApp({ sql });
         try {
           const res = await app.inject({
             method: 'POST',

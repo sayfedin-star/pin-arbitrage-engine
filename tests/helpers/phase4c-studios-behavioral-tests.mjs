@@ -26,7 +26,8 @@ import { listCompetitorAccountPins } from '../../src/modules/creators/creator-pi
 import { getTrackedPinsForCreator } from '../../src/modules/creators/tracked-pins-service.mjs';
 import { getTopDestinationUrlPins } from '../../src/modules/creators/creator-top-urls.mjs';
 import { searchMultiEntityAutocomplete } from '../../src/modules/search/autocomplete-service.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import {
   assertAlpineTemplateBindings,
   instantiateStudioWithShell
@@ -318,7 +319,7 @@ export async function runPhase4CStudiosBehavioralTests() {
     assert.ok(html.includes('boardFeedModalTitle'), `Quick Peek (${vName}) must support optional board title header`);
   }
 
-  const routeApp = makeTestApp({ sql: createMockSql(() => []) });
+  const routeApp = await createPooledTestApp({ sql: createMockSql(() => []) });
   try {
     for (const u of ['/creators/@damndelicious', '/creators/damndelicious', '/creators/@damndelicious/pins']) {
       const r = await routeApp.inject({ method: 'GET', url: u, headers: { 'x-api-key': TEST_API_KEY } });

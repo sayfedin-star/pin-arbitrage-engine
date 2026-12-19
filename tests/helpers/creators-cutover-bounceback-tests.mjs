@@ -13,7 +13,8 @@ import assert from 'node:assert/strict';
 
 import { getCompetitorBoards } from '../../src/modules/creators/boards-read-and-detail.mjs';
 import { invalidateEdgeCache } from '../../src/http/security-and-response.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 const WORKSPACES = [
   { id: 1, name: 'Workspace 1', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -99,7 +100,7 @@ export async function runVelocityTotalsBoardsAndTrackedBouncebackTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     // 1. creator-pins-totals parity via live GET /api/creators/all-pins (official + curators scopes)
     const ws2AllPins = await app.inject({ method: 'GET', url: '/api/creators/all-pins?id=55&bypass_cache=1', headers: WS_HEADERS(2), remoteAddress: '127.0.0.101' });
@@ -219,7 +220,7 @@ export async function runTargetHelpersAndDispatchDedupBouncebackTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_bounceback_dedup_123', GITHUB_OWNER: 'o', GITHUB_REPO: 'r' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_bounceback_dedup_123', GITHUB_OWNER: 'o', GITHUB_REPO: 'r' } });
   let dispatched = [];
   const directUsersFetched = [];
   try {

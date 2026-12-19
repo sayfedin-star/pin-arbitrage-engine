@@ -12,11 +12,11 @@ import * as acorn from 'acorn';
 import { Headers as UndiciHeaders } from 'undici';
 
 import {
-  makeTestApp,
   createMockSql,
   withMockedGlobalFetch,
   withTempSyntheticRepo
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { sanitizeWireMetadata } from '../../src/domain/wire-sanitizer.mjs';
 import {
   enforceCookieZoneHeaders,
@@ -77,7 +77,7 @@ export async function runPhase4A11ScalarImmunityAndProtoTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     const rDetail = await app.inject({ method: 'GET', url: '/api/creators/detail?competitor_id=10&refresh=true', headers: WS_HEADERS(1) });
     assert.equal(rDetail.statusCode, 200, `Creator detail must survive hostile metadata: ${rDetail.body}`);
@@ -181,7 +181,7 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     await withMockedGlobalFetch(async (url) => {
       const u = String(url);

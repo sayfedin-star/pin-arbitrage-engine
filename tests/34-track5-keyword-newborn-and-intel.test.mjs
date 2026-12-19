@@ -26,7 +26,8 @@ import { clearInterestVolumeCachesForTest } from '../src/modules/keywords/trends
 import { fetchPinterestTrends } from '../src/modules/keywords/trends-service.mjs';
 import { tripPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const WORKSPACES = [
   { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -105,7 +106,7 @@ describe('34. Track 5 — GET /api/keywords/:keywordId/newborn', () => {
       return [];
     });
 
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       // 400 on invalid keywordId / window / stage / sort
       assert.equal((await app.inject({ method: 'GET', url: '/api/keywords/abc/newborn', headers: WS_HEADERS(2) })).statusCode, 400);
@@ -185,7 +186,7 @@ describe('34. Track 5 — POST /api/keywords/:keywordId/newborn/extract (Zero-VP
 
     // A. Missing GITHUB_TOKEN -> 503 GITHUB_TOKEN_MISSING (0 Pinterest HTTP, 0 newborn_runs writes)
     const noTokenSql = makeSql();
-    const noTokenApp = makeTestApp({ sql: noTokenSql, env: {} });
+    const noTokenApp = await createPooledTestApp({ sql: noTokenSql, env: {} });
     try {
       let outboundCount = 0;
       await withMockedGlobalFetch(async () => {
@@ -214,7 +215,7 @@ describe('34. Track 5 — POST /api/keywords/:keywordId/newborn/extract (Zero-VP
 
     // B. With GITHUB_TOKEN -> 202 Fleet dispatch (standalone folder_id=null, 1 shard, 0 Pinterest calls)
     const fleetSql = makeSql();
-    const fleetApp = makeTestApp({ sql: fleetSql, env: { GITHUB_TOKEN: 'ghp_test_tok_12345', GITHUB_REPOSITORY: 'org/pin-arbitrage-engine' } });
+    const fleetApp = await createPooledTestApp({ sql: fleetSql, env: { GITHUB_TOKEN: 'ghp_test_tok_12345', GITHUB_REPOSITORY: 'org/pin-arbitrage-engine' } });
     try {
       const ghUrls = [];
       let ghPayload = null;

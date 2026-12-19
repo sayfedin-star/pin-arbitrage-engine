@@ -12,26 +12,8 @@ import assert from 'node:assert/strict';
 
 import { runLiveReadOnlyVerification } from '../scripts/verify-live-readonly.mjs';
 import { fetchReadOnly, formatMarkdownSummary } from '../scripts/lib/verify-live-evaluators.mjs';
-import {
-  V6_BUDGETS,
-  extractActiveWorkspaces,
-  selectRepresentativePinId,
-  evaluateSsrBootstrap,
-  evaluateTaxonomyV6Contract,
-  evaluateTaxonomyRetiredSurfaceRejection,
-  evaluateRadarWindowsContract,
-  evaluateDomainsPageContract,
-  evaluateDomainsV6Contract,
-  evaluateDomainEnrichmentTelemetry,
-  evaluatePinDossierHtmlContract,
-  evaluatePinDossierV6Contract
-} from '../scripts/lib/verify-live-v6-evaluators.mjs';
-import {
-  evaluateCampaignHeaderRoomParity,
-  evaluateWirePayloadCap,
-  evaluateBannedLegacyDomTokens,
-  evaluateZeroSelfRefPins
-} from '../scripts/lib/verify-live-v6-parity.mjs';
+import { V6_BUDGETS, extractActiveWorkspaces, selectRepresentativePinId, evaluateSsrBootstrap, evaluateTaxonomyV6Contract, evaluateTaxonomyRetiredSurfaceRejection, evaluateRadarWindowsContract, evaluateDomainsPageContract, evaluateDomainsV6Contract, evaluateDomainEnrichmentTelemetry, evaluatePinDossierHtmlContract, evaluatePinDossierV6Contract } from '../scripts/lib/verify-live-v6-evaluators.mjs';
+import { evaluateCampaignHeaderRoomParity, evaluateWirePayloadCap, evaluateBannedLegacyDomTokens, evaluateZeroSelfRefPins } from '../scripts/lib/verify-live-v6-parity.mjs';
 import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { invalidateEdgeCache } from '../src/http/security-and-response.mjs';
@@ -67,30 +49,10 @@ function makeDomainRow(domain, overrides = {}) {
 function makeValidDossierPayload(overrides = {}) {
   const tags = Array.from({ length: 9 }, (_, i) => `Vision Tag ${i + 1}`);
   return {
-    success: true,
-    pin_id: '1098245059167667976',
-    creative: {
-      visual_annotations: tags,
-      visual_annotations_detailed: tags.map((name) => ({ name, is_live: true })),
-      is_deleted: false,
-      deleted_status: null,
-      daily_save_velocity: 14.2,
-      delta_saves_24h: 14
-    },
-    creator_summary: {
-      saved_by_username: 'boho_chef',
-      saved_by_is_personal: false,
-      saved_by_is_tracked: true,
-      is_owned: true,
-      is_removed_404: false,
-      removed_at: null,
-      origin_creator: null,
-      official_domain_owner: null
-    },
-    campaigns: [
-      { folder_id: 1, folder_name: 'Campaign Alpha', source_type: 'manual', membership_type: 'tracked' },
-      { folder_id: 2, folder_name: 'Campaign Beta', source_type: 'serp', membership_type: 'cluster_serp' }
-    ],
+    success: true, pin_id: '1098245059167667976',
+    creative: { visual_annotations: tags, visual_annotations_detailed: tags.map((name) => ({ name, is_live: true })), is_deleted: false, deleted_status: null, daily_save_velocity: 14.2, delta_saves_24h: 14 },
+    creator_summary: { saved_by_username: 'boho_chef', saved_by_is_personal: false, saved_by_is_tracked: true, is_owned: true, is_removed_404: false, removed_at: null, origin_creator: null, official_domain_owner: null },
+    campaigns: [{ folder_id: 1, folder_name: 'Campaign Alpha', source_type: 'manual', membership_type: 'tracked' }, { folder_id: 2, folder_name: 'Campaign Beta', source_type: 'serp', membership_type: 'cluster_serp' }],
     dual_serp: { ranking_keywords: [{ keyword_id: 10, keyword: 'boho decor' }] },
     related_pins: { reverse_edges: [] },
     ...overrides

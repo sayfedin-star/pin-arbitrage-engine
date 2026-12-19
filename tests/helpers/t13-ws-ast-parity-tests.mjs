@@ -11,10 +11,10 @@ import * as acorn from 'acorn';
 
 import {
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch,
   withTempSyntheticRepo
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import {
   COOKIE_ZONES,
   resolveEffectiveZoneForUrl,
@@ -55,7 +55,7 @@ export async function runPhase4A9Ws1UnownedSymmetryTests() {
   assert.ok(selectCall && !/workspace_id <> 1/i.test(selectCall.sql), 'V6 WS1 === WSN must not include legacy unowned WS1 exemption');
   assert.ok(insertCall && /folder_competitor_items/i.test(insertCall.sql) && /workspace_watchlist/i.test(insertCall.sql), 'Batch insert must use symmetric SSOT workspaceOwnsCreatorSql');
 
-  const app = makeTestApp({ sql: enrollSql });
+  const app = await createPooledTestApp({ sql: enrollSql });
   try {
     const bulkRes = await app.inject({
       method: 'POST',
@@ -92,7 +92,7 @@ export async function runPhase4A9TargetedRunDeleteTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     for (const badReq of [
       { url: '/api/newborn/runs?run_ids=-5' },
@@ -150,7 +150,7 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     // NEW-P2-4: GET /api/folders?folder_id= bad values -> 400
     for (const qStr of ['?folder_id=abc', '?folder_id=-5', '?folder_id=0', '?folder_id=01', '?folder_id=', '?id=abc']) {
@@ -225,7 +225,7 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
     }
     return [];
   });
-  const ws1App = makeTestApp({ sql: failingWs1Sql });
+  const ws1App = await createPooledTestApp({ sql: failingWs1Sql });
   try {
     const r503 = await ws1App.inject({ method: 'GET', url: '/api/creators?search=ws1_fail_503&refresh=true', headers: WS_HEADERS(1) });
     assert.equal(r503.statusCode, 503, 'WS1 GET /api/creators must fail closed with 503 when auxiliary scope queries error');

@@ -29,7 +29,8 @@ import {
 } from '../../src/modules/creators/tracked-pins-repo.mjs';
 import { globalPinterestCircuitBreaker } from '../../src/lib/circuit-breaker.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 const WORKSPACES_1_2 = [
   { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
@@ -222,7 +223,7 @@ export async function runPhase4A2GuardsTests() {
       }
       return [];
     });
-    const p01App = makeTestApp({ sql: p01Sql });
+    const p01App = await createPooledTestApp({ sql: p01Sql });
     try {
       const injectRes = await p01App.inject({
         method: 'POST', url: '/api/creators',
@@ -269,7 +270,7 @@ export async function runPhase4A2GuardsTests() {
       return [];
     });
 
-    const dualApp = makeTestApp({ sql: dualTenantSql });
+    const dualApp = await createPooledTestApp({ sql: dualTenantSql });
     try {
       const makeForeignRoutes = (fid, includeSeedId = false) => [
         { method: 'GET', url: `/api/creators/detail?id=${fid}` },
@@ -298,7 +299,7 @@ export async function runPhase4A2GuardsTests() {
     }
 
     // Separate loopback remoteAddress buckets keep test injects under the per-IP rate-limit ceiling
-    const fleetApp = makeTestApp({ sql: dualTenantSql });
+    const fleetApp = await createPooledTestApp({ sql: dualTenantSql });
     try {
       const mixedRes = await fleetApp.inject({
         method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws1Headers, remoteAddress: '127.0.0.4',

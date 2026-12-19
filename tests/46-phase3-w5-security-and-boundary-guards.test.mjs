@@ -25,14 +25,13 @@ import { crossoverCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs'
 import { SsrfBlockedError, safeExternalFetch, closeSafeExternalFetch, validateSafeExternalUrl } from '../src/lib/net-guard.mjs';
 import { fetchUrlGlobalSaves } from '../src/core/pinterest/urls.mjs';
 import { buildHuntOverridesFromBody } from '../src/routes/newborn-helpers.mjs';
-import { createFastifyApp } from '../src/server.mjs';
 import {
   TEST_API_KEY,
   TEST_SHIELD_PIN,
   createMockSql,
-  makeTestApp,
   loginTestSession
 } from './helpers/mock-harness.mjs';
+import { createPooledTestApp, withTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const WORKSPACES_MOCK = [
   { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
@@ -63,7 +62,7 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
     assert.equal(getTrustedClientIp(mkReq('198.51.100.9', { 'cf-connecting-ip': '203.0.113.55', 'cf-ray': '8abc-CDG' }), cfOn), '198.51.100.9');
     assert.equal(getTrustedClientIp(mkReq('127.0.0.1', { 'cf-connecting-ip': '203.0.113.55, 198.51.100.1', 'cf-ray': '8abc-CDG' }), cfOn), '127.0.0.1');
 
-    const app = makeTestApp({ sql: createMockSql(() => [{ alive: 1 }]), env: { TRUST_CLOUDFLARE_HEADER: '1' } });
+    const app = await createPooledTestApp({ sql: createMockSql(() => [{ alive: 1 }]), env: { TRUST_CLOUDFLARE_HEADER: '1' } });
     _resetLoginRateLimiterForTest();
     try {
       const attackerHdrs = { 'content-type': 'application/json', 'cf-ray': '8abc-CDG', 'cf-connecting-ip': '203.0.113.77' };
@@ -94,7 +93,7 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
     }
 
     // Without TRUST_CLOUDFLARE_HEADER=1, spoofed cf-ray + cf-connecting-ip on loopback buckets onto 127.0.0.1
-    const defaultApp = makeTestApp({ sql: createMockSql(() => [{ alive: 1 }]) });
+    const defaultApp = await createPooledTestApp({ sql: createMockSql(() => [{ alive: 1 }]) });
     _resetLoginRateLimiterForTest();
     try {
       for (let i = 0; i < 5; i++) {
@@ -118,7 +117,7 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
   });
 
   it('2. hides unauth /api/health commit when proxy headers exist while keeping local loopback & auth diagnostics', async () => {
-    const app = makeTestApp({ sql: createMockSql((q) => (q.includes('SELECT 1') ? [{ alive: 1 }] : [])) });
+    const app = await createPooledTestApp({ sql: createMockSql((q) => (q.includes('SELECT 1') ? [{ alive: 1 }] : [])) });
     try {
       const localDirect = await app.inject({ method: 'GET', url: '/api/health', remoteAddress: '127.0.0.1' });
       assert.equal(localDirect.statusCode, 200);
@@ -147,7 +146,7 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
   });
 
   it('3. scopes POST /api/cache/invalidate for browser callers while keeping direct machine x-api-key global flush', async () => {
-    const app = makeTestApp({ sql: createMockSql((q) => (q.includes('FROM workspaces') ? WORKSPACES_MOCK : [])) });
+    const app = await createPooledTestApp({ sql: createMockSql((q) => (q.includes('FROM workspaces') ? WORKSPACES_MOCK : [])) });
     _resetLoginRateLimiterForTest();
     try {
       const session = await loginTestSession(app, { pin: TEST_SHIELD_PIN, remoteAddress: '198.51.100.31' });
@@ -231,14 +230,8 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
   });
 
   it('4. enforces Permissions-Policy, conditional HSTS, and 1 MiB global bodyLimit on Fastify server', async () => {
-    const devApp = makeTestApp({ sql: createMockSql(() => [{ alive: 1 }]) });
-    const prodApp = createFastifyApp({
-      NODE_ENV: 'production', ENVIRONMENT: 'production',
-      API_SECRET_KEY: TEST_API_KEY, SHIELD_PIN: TEST_SHIELD_PIN,
-      DATABASE_URL: '', SQL_CLIENT: createMockSql(() => [{ alive: 1 }])
-    });
-    try {
-      const expectedPerm = 'camera=(), microphone=(), geolocation=(), payment=()';
+    const expectedPerm = 'camera=(), microphone=(), geolocation=(), payment=()';
+    await withTestApp({ sql: createMockSql(() => [{ alive: 1 }]) }, async (devApp) => {
       const devHttp = await devApp.inject({ method: 'GET', url: '/api/health' });
       assert.equal(devHttp.headers['permissions-policy'], expectedPerm);
       assert.equal(devHttp.headers['strict-transport-security'], undefined);
@@ -247,10 +240,6 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
       assert.equal(devHttps.headers['permissions-policy'], expectedPerm);
       assert.equal(devHttps.headers['strict-transport-security'], 'max-age=31536000; includeSubDomains');
 
-      const prodHttp = await prodApp.inject({ method: 'GET', url: '/api/health' });
-      assert.equal(prodHttp.headers['permissions-policy'], expectedPerm);
-      assert.equal(prodHttp.headers['strict-transport-security'], 'max-age=31536000; includeSubDomains');
-
       const oversized = await devApp.inject({
         method: 'POST', url: '/api/cache/invalidate',
         headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
@@ -258,15 +247,25 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
       });
       assert.equal(oversized.statusCode, 413);
       assert.equal(oversized.json().error, 'PAYLOAD_TOO_LARGE');
-    } finally {
-      await devApp.close();
-      await prodApp.close();
-    }
+    });
+
+    await withTestApp({
+      raw: true,
+      env: {
+        NODE_ENV: 'production', ENVIRONMENT: 'production',
+        API_SECRET_KEY: TEST_API_KEY, SHIELD_PIN: TEST_SHIELD_PIN,
+        DATABASE_URL: '', SQL_CLIENT: createMockSql(() => [{ alive: 1 }])
+      }
+    }, async (prodApp) => {
+      const prodHttp = await prodApp.inject({ method: 'GET', url: '/api/health' });
+      assert.equal(prodHttp.headers['permissions-policy'], expectedPerm);
+      assert.equal(prodHttp.headers['strict-transport-security'], 'max-age=31536000; includeSubDomains');
+    });
   });
 
   it('5. executes live SSRF pre-check on POST /api/domains/enrich (400 SSRF_BLOCKED with 0 enrichment DB queries)', async () => {
     const sql = createMockSql((q) => (q.includes('FROM workspaces') ? WORKSPACES_MOCK : []));
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const before = sql.calls.length;
       const res = await app.inject({

@@ -42,9 +42,9 @@ import { buildAuthSignatureDictionary } from '../../src/modules/keywords/serp-gu
 import {
   TEST_API_KEY,
   createMockSql,
-  makeTestApp,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 const WS_HEADERS = (wid) => ({
   'x-api-key': TEST_API_KEY,
@@ -89,7 +89,7 @@ export async function runDomainBatchOutageAndWorkspaceScopeTests() {
   });
 
   let outboundCount = 0;
-  const app = makeTestApp({ sql: outageSql });
+  const app = await createPooledTestApp({ sql: outageSql });
   try {
     await withMockedGlobalFetch(async () => {
       outboundCount++;

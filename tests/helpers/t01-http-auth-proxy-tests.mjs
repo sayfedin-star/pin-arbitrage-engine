@@ -18,13 +18,13 @@ import {
 import { inspectAuthConfig } from '../../src/http/auth-gate.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
 import { appendVaryHeader } from '../../src/http/compression.mjs';
-import { createFastifyApp } from '../../src/server.mjs';
 import {
   TEST_ENCRYPTION_KEY_HEX,
   TEST_API_KEY,
   TEST_SHIELD_PIN,
   createMockSql
 } from './mock-harness.mjs';
+import { withTestApp, createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runFailClosedAuthAndRedactionTests(t) {
   const prevKey = 'pae-prev-rotated-secret-key-987654';
@@ -40,24 +40,24 @@ export async function runFailClosedAuthAndRedactionTests(t) {
   assert.equal(inspectAuthConfig({ ENVIRONMENT: 'development', NODE_ENV: 'production' }).misconfigured, true);
   assert.equal(inspectAuthConfig({ ENVIRONMENT: 'production', NODE_ENV: 'development' }).misconfigured, true);
 
-  const authCheckApp = createFastifyApp({
-    NODE_ENV: 'production',
-    ENVIRONMENT: 'production',
-    API_SECRET_KEY: TEST_API_KEY,
-    API_SECRET_KEY_PREV: prevKey,
-    SHIELD_PIN: TEST_SHIELD_PIN,
-    DATABASE_URL: ''
-  });
-  try {
+  await withTestApp({
+    raw: true,
+    env: {
+      NODE_ENV: 'production',
+      ENVIRONMENT: 'production',
+      API_SECRET_KEY: TEST_API_KEY,
+      API_SECRET_KEY_PREV: prevKey,
+      SHIELD_PIN: TEST_SHIELD_PIN,
+      DATABASE_URL: ''
+    }
+  }, async (authCheckApp) => {
     assert.equal((await authCheckApp.inject({ method: 'GET', url: '/api/workspaces', headers: { 'x-api-key': TEST_API_KEY } })).statusCode, 200);
     assert.equal((await authCheckApp.inject({ method: 'GET', url: '/api/workspaces', headers: { 'x-api-key': 'wrong-key' } })).statusCode, 401);
     assert.equal((await authCheckApp.inject({ method: 'GET', url: '/api/workspaces', headers: { 'x-api-key': prevKey } })).statusCode, 200);
     assert.equal((await authCheckApp.inject({ method: 'GET', url: '/api/workspaces', headers: { 'x-api-key': 'not-current-or-prev' } })).statusCode, 401);
     assert.equal((await authCheckApp.inject({ method: 'GET', url: `/api/workspaces?api_key=${encodeURIComponent(TEST_API_KEY)}` })).statusCode, 401);
     assert.equal((await authCheckApp.inject({ method: 'GET', url: `/api/workspaces?key=${encodeURIComponent(TEST_API_KEY)}` })).statusCode, 401);
-  } finally {
-    await authCheckApp.close();
-  }
+  });
 
   // Redaction catches Postgres DSNs, _pinterest_sess, ibk_* keys, base64 Bearer, cookie_encryption_key, x-api-key
   const redacted = redactSecrets(
@@ -82,46 +82,52 @@ export async function runFailClosedAuthAndRedactionTests(t) {
   assert.equal(hdrs.get('vary'), 'Origin, Cookie, Accept-Encoding');
 
   // Server fail-closed checks on unset env, key===PIN misconfig, !SQL_CLIENT 503 on /api/internal/ingest, retired self-update 404, and OPTIONS PUT/PATCH
-  const unsetEnvApp = createFastifyApp({ NODE_ENV: '', ENVIRONMENT: '', DATABASE_URL: '' });
-  const mixedProdApp = createFastifyApp({ ENVIRONMENT: 'development', NODE_ENV: 'production', DATABASE_URL: '' });
-  const samePinApp = createFastifyApp({
-    NODE_ENV: 'production',
-    ENVIRONMENT: 'production',
-    API_SECRET_KEY: TEST_SHIELD_PIN,
-    SHIELD_PIN: TEST_SHIELD_PIN,
-    DATABASE_URL: ''
+  await withTestApp({ raw: true, env: { NODE_ENV: '', ENVIRONMENT: '', DATABASE_URL: '' } }, async (unsetEnvApp) => {
+    const qRes = await unsetEnvApp.inject({ method: 'GET', url: '/api/workspaces' });
+    assert.equal(qRes.statusCode, 503);
+    assert.equal(qRes.json().error, 'AUTH_MISCONFIGURED');
   });
-  const noDbAuthApp = createFastifyApp({
-    NODE_ENV: 'production',
-    ENVIRONMENT: 'production',
-    API_SECRET_KEY: 'internal-secret-test',
-    API_SECRET_KEY_PREV: prevKey,
-    SHIELD_PIN: TEST_SHIELD_PIN,
-    ALLOWED_ORIGINS: 'https://app.hymum.com',
-    DATABASE_URL: ''
+
+  await withTestApp({ raw: true, env: { ENVIRONMENT: 'development', NODE_ENV: 'production', DATABASE_URL: '' } }, async (mixedProdApp) => {
+    const mixedQueueRes = await mixedProdApp.inject({ method: 'GET', url: '/api/workspaces' });
+    assert.equal(mixedQueueRes.statusCode, 503);
+    assert.equal(mixedQueueRes.json().error, 'AUTH_MISCONFIGURED');
+  });
+
+  await withTestApp({
+    raw: true,
+    env: {
+      NODE_ENV: 'production',
+      ENVIRONMENT: 'production',
+      API_SECRET_KEY: TEST_SHIELD_PIN,
+      SHIELD_PIN: TEST_SHIELD_PIN,
+      DATABASE_URL: ''
+    }
+  }, async (samePinApp) => {
+    const samePinQueueRes = await samePinApp.inject({
+      method: 'GET',
+      url: '/api/workspaces',
+      headers: { 'x-api-key': TEST_SHIELD_PIN }
+    });
+    assert.equal(samePinQueueRes.statusCode, 503);
+    assert.equal(samePinQueueRes.json().error, 'AUTH_MISCONFIGURED');
+  });
+
+  const noDbAuthApp = await createPooledTestApp({
+    raw: true,
+    env: {
+      NODE_ENV: 'production',
+      ENVIRONMENT: 'production',
+      API_SECRET_KEY: 'internal-secret-test',
+      API_SECRET_KEY_PREV: prevKey,
+      SHIELD_PIN: TEST_SHIELD_PIN,
+      ALLOWED_ORIGINS: 'https://app.hymum.com',
+      DATABASE_URL: ''
+    }
   });
   t.after(async () => {
-    await unsetEnvApp.close();
-    await mixedProdApp.close();
-    await samePinApp.close();
     await noDbAuthApp.close();
   });
-
-  const qRes = await unsetEnvApp.inject({ method: 'GET', url: '/api/workspaces' });
-  assert.equal(qRes.statusCode, 503);
-  assert.equal(qRes.json().error, 'AUTH_MISCONFIGURED');
-
-  const mixedQueueRes = await mixedProdApp.inject({ method: 'GET', url: '/api/workspaces' });
-  assert.equal(mixedQueueRes.statusCode, 503);
-  assert.equal(mixedQueueRes.json().error, 'AUTH_MISCONFIGURED');
-
-  const samePinQueueRes = await samePinApp.inject({
-    method: 'GET',
-    url: '/api/workspaces',
-    headers: { 'x-api-key': TEST_SHIELD_PIN }
-  });
-  assert.equal(samePinQueueRes.statusCode, 503);
-  assert.equal(samePinQueueRes.json().error, 'AUTH_MISCONFIGURED');
 
   // API_SECRET_KEY_PREV rotation succeeds over HTTP while ?api_key= and ?key= return 401
   const prevKeyWsRes = await noDbAuthApp.inject({
@@ -218,14 +224,17 @@ export async function runOutboundProxyCbGateTests(t) {
     }
     return [];
   });
-  const app = createFastifyApp({
-    NODE_ENV: 'production',
-    ENVIRONMENT: 'production',
-    API_SECRET_KEY: 'route-sec-secret',
-    SHIELD_PIN: TEST_SHIELD_PIN,
-    COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
-    DATABASE_URL: '',
-    SQL_CLIENT: mockSql
+  const app = await createPooledTestApp({
+    raw: true,
+    env: {
+      NODE_ENV: 'production',
+      ENVIRONMENT: 'production',
+      API_SECRET_KEY: 'route-sec-secret',
+      SHIELD_PIN: TEST_SHIELD_PIN,
+      COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
+      DATABASE_URL: '',
+      SQL_CLIENT: mockSql
+    }
   });
   t.after(async () => {
     resetPinterestCircuitBreakerForTest();

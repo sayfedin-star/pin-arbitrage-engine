@@ -11,10 +11,10 @@ import assert from 'node:assert/strict';
 import * as acorn from 'acorn';
 
 import {
-  makeTestApp,
   createMockSql,
   withMockedGlobalFetch
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import { sanitizeWireMetadata } from '../../src/domain/wire-sanitizer.mjs';
 import { sanitizeParsedJsonBody } from '../../src/http/security-and-response.mjs';
 import { prepareBatchIngestionPayload } from '../../src/modules/pins/ingest-normalizer.mjs';
@@ -60,7 +60,7 @@ export async function runPhase4A11NewP21All24RoutesTests() {
     }
     return [];
   });
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     await withMockedGlobalFetch(async () => {
       dispatches++;
@@ -176,7 +176,7 @@ export async function runPhase4A11Stage2EZeroCoercionTests() {
     return [];
   });
   const fetchLogs = [];
-  const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
+  const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     await withMockedGlobalFetch(async (url, init) => {
       fetchLogs.push({ url: String(url), body: typeof init?.body === 'string' ? init.body : '' });
@@ -271,7 +271,7 @@ export async function runPhase4A11Stage2FIngestNormalizerTests() {
     }
     return [];
   });
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     // Unauthenticated request still returns 401 first
     const unauth = await app.inject({ method: 'POST', url: '/api/internal/ingest', headers: { 'content-type': 'application/json' }, payload: JSON.stringify([1, 2]) });

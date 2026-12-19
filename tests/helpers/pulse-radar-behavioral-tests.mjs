@@ -23,7 +23,8 @@ import {
 } from '../../src/modules/pulse/pulse-payload-builder.mjs';
 import { listWatchlist } from '../../src/modules/workspaces/watchlist-service.mjs';
 import { searchMultiEntityAutocomplete } from '../../src/modules/search/autocomplete-service.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runPulseServiceAndNormalizerTests() {
   assert.equal(safeNullableNum('42'), 42);
@@ -175,7 +176,7 @@ export async function runPulseServiceAndNormalizerTests() {
   await invalidateGlobalPulseCache(1, 13);
   await invalidateGlobalPulseCache(2);
 
-  const pulseApp = makeTestApp({ sql: pulseSql });
+  const pulseApp = await createPooledTestApp({ sql: pulseSql });
   try {
     const badPulseRes = await pulseApp.inject({
       method: 'GET',
@@ -284,7 +285,7 @@ export async function runPulseWireSanitizerTests() {
     return [];
   });
   await invalidateGlobalPulseCache(1, 19);
-  const xssApp = makeTestApp({ sql: xssPulseSql });
+  const xssApp = await createPooledTestApp({ sql: xssPulseSql });
   try {
     const res = await xssApp.inject({
       method: 'GET',

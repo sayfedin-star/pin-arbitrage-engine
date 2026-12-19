@@ -10,7 +10,8 @@
 import assert from 'node:assert/strict';
 
 import { deleteWorkspace } from '../../src/modules/workspaces/context.mjs';
-import { createMockSql, makeTestApp, makeWsHeaders as WS_HEADERS } from './mock-harness.mjs';
+import { createMockSql, makeWsHeaders as WS_HEADERS } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runPhase4A7OrphanReapingTests() {
   const state = {
@@ -342,7 +343,7 @@ export async function runPhase4A7OrphanReapingTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     const h2 = WS_HEADERS(2);
     const h3 = WS_HEADERS(3);

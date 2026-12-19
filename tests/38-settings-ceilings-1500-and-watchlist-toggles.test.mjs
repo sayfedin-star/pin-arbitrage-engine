@@ -13,52 +13,27 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  DEFAULT_WORKSPACE_SETTINGS,
-  EXTRACTION_TARGET_BOUNDS,
-  normalizePinGraphRules,
-  getWorkspaceSettings
-} from '../src/modules/workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_SETTINGS, EXTRACTION_TARGET_BOUNDS, normalizePinGraphRules, getWorkspaceSettings } from '../src/modules/workspaces/context.mjs';
 import { normalizeExtractionTargets } from '../src/modules/workspaces/settings-helpers.mjs';
 import { getAppSettings } from '../src/modules/keywords/settings.mjs';
-import {
-  DEFAULT_NEWBORN_SETTINGS,
-  normalizeNewbornSettings
-} from '../src/modules/newborn/settings-defaults.mjs';
+import { DEFAULT_NEWBORN_SETTINGS, normalizeNewbornSettings } from '../src/modules/newborn/settings-defaults.mjs';
 import { applyWorkspaceExtractionTargetsToSettings } from '../src/modules/newborn/harvester-db.mjs';
 import { buildHuntOverridesFromBody } from '../src/routes/newborn-helpers.mjs';
 import { buildWorkspaceExternalDomainsCteSql } from '../src/modules/domains/enrichment-scope-sql.mjs';
 import { getDatabaseEnrichmentStats } from '../src/modules/domains/whois-age-service.mjs';
 import { getDatabaseMonetizationStats } from '../src/modules/domains/ad-network-service.mjs';
-import {
-  isWatchlistFullSweepDue,
-  loadWatchlistCreatorContext,
-  stampWatchlistCreatorSweep,
-  runPhase1BWatchlistFullSweep,
-  fetchTrackedCreatorPinsForWorker
-} from '../scripts/creator-velocity-crawler.mjs';
+import { isWatchlistFullSweepDue, loadWatchlistCreatorContext, stampWatchlistCreatorSweep, runPhase1BWatchlistFullSweep, fetchTrackedCreatorPinsForWorker } from '../scripts/creator-velocity-crawler.mjs';
 import { runModeACreatorSweep } from '../scripts/lib/creator-velocity-phase1b.mjs';
-import {
-  queryActiveCreatorsForDispatch,
-  queryDispatchTelemetryCounts
-} from '../scripts/lib/creator-fleet-helpers.mjs';
+import { queryActiveCreatorsForDispatch, queryDispatchTelemetryCounts } from '../scripts/lib/creator-fleet-helpers.mjs';
 import { fetchWatchlistPinsForWorker } from '../scripts/lib/keyword-velocity-pools.mjs';
 import { fetchStandaloneVelocityCounts } from '../scripts/lib/keyword-fleet-dispatch-folder-queries.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
-import {
-  assertAlpineTemplateBindings,
-  instantiateStudioWithShell
-} from './helpers/ui-shell-alpine-audit.mjs';
+import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
-function okJson(body, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json' }
-  });
-}
+const okJson = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Toggles', () => {
   it('renders 6 empirical ceiling hints & aligned max caps on /settings and clamps fantasy backend targets', () => {

@@ -17,7 +17,8 @@ import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { getNewbornPageHtml } from '../src/ui/newborn/index.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
 const WORKSPACES_FIXTURE = [
@@ -178,7 +179,7 @@ function buildDossierMockSql(opts = {}) {
 describe('22. Phase E1 — Unified Pin Dossier Backend Contract, Query Collapse & Fail-Closed Guards', () => {
   it('emits exact locked 13-key #19 §6/#20 contract in 2 seq RTs / 6 DB stmts with zero legacy keys, dedup, Dual-SERP focus, repin velocity, range slice, and related reverse_edges', async () => {
     const sql = buildDossierMockSql();
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const res = await app.inject({ method: 'GET', url: '/api/pins/900000001234?keyword_id=11&range=all', headers: WS_HEADERS(2) });
       assert.equal(res.statusCode, 200, res.body);
@@ -270,7 +271,7 @@ describe('22. Phase E1 — Unified Pin Dossier Backend Contract, Query Collapse 
       trackedLink: 'https://bakingpro.com/sourdough',
       seoTitle: 'Distinct SEO Title', seoDescription: 'Distinct SEO Desc'
     });
-    const app1 = makeTestApp({ sql: linklessSql });
+    const app1 = await createPooledTestApp({ sql: linklessSql });
     try {
       const res = await app1.inject({ method: 'GET', url: '/api/pins/900000001234', headers: WS_HEADERS(2) });
       assert.equal(res.statusCode, 200);
@@ -304,7 +305,7 @@ describe('22. Phase E1 — Unified Pin Dossier Backend Contract, Query Collapse 
       assert.equal((await app1.inject({ method: 'GET', url: '/api/pins/900000001234?keyword_id=999', headers: WS_HEADERS(2) })).statusCode, 404);
     } finally { await app1.close(); }
 
-    const dedupApp = makeTestApp({ sql: buildDossierMockSql({ trackedLink: 'https://bakingpro.com/sourdough' }) });
+    const dedupApp = await createPooledTestApp({ sql: buildDossierMockSql({ trackedLink: 'https://bakingpro.com/sourdough' }) });
     try {
       const r = await dedupApp.inject({ method: 'GET', url: '/api/pins/900000001234', headers: WS_HEADERS(2) });
       assert.equal(r.statusCode, 200);
@@ -312,7 +313,7 @@ describe('22. Phase E1 — Unified Pin Dossier Backend Contract, Query Collapse 
     } finally { await dedupApp.close(); }
 
     for (const branch of ['master', 'creator', 'serp', 'trajectory', 'related']) {
-      const failApp = makeTestApp({ sql: buildDossierMockSql({ failBranch: branch }) });
+      const failApp = await createPooledTestApp({ sql: buildDossierMockSql({ failBranch: branch }) });
       try {
         const failRes = await failApp.inject({ method: 'GET', url: '/api/pins/900000001234', headers: WS_HEADERS(2) });
         assert.equal(failRes.statusCode, 503, `Sub-loader "${branch}" DB error must fail closed with 503`);

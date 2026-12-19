@@ -27,6 +27,7 @@ import { resolveLivePinForSync } from '../src/routes/pins-helpers.mjs';
 import { tripPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const WS_HEADERS = (wid = 1) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
 const STORY_OFFSET = 90_000_000_000n;
@@ -49,10 +50,7 @@ describe('79.1 64-Bit Story Clock, RSS + Widget Union, Zero-Cookie Headers & Nul
       <item><title>Query</title><link>https://www.pinterest.com/pin/?pin_id=100000000004</link><pubDate>Thu, 04 Sep 2025 12:00:00 GMT</pubDate></item>
     </channel></rss>`;
     const parsedRss = parseRssItemsXml(rssXml);
-    assert.equal(parsedRss.pubDatesByPinId.get('100000000001'), '2025-09-01T12:00:00.000Z');
-    assert.equal(parsedRss.pubDatesByPinId.get('100000000002'), '2025-09-02T12:00:00.000Z');
-    assert.equal(parsedRss.pubDatesByPinId.get('100000000003'), '2025-09-03T12:00:00.000Z');
-    assert.equal(parsedRss.pubDatesByPinId.get('100000000004'), '2025-09-04T12:00:00.000Z');
+    assert.deepEqual(['100000000001', '100000000002', '100000000003', '100000000004'].map((id) => parsedRss.pubDatesByPinId.get(id)), ['2025-09-01T12:00:00.000Z', '2025-09-02T12:00:00.000Z', '2025-09-03T12:00:00.000Z', '2025-09-04T12:00:00.000Z']);
     assert.equal(decodeStoryPinCreatedAt(SAMPLE_STORY_ID), EXPECTED_STORY_ISO);
 
     const seenHeaders = [];
@@ -63,19 +61,8 @@ describe('79.1 64-Bit Story Clock, RSS + Widget Union, Zero-Cookie Headers & Nul
         data: {
           user: { full_name: 'Baker Pro', follower_count: 15000, pin_count: 500 },
           pins: [
-            {
-              id: '100000000001', title: 'Cake &amp; Frosting', link: 'https://shop.example.com/item?tag=pae&amp;amp;ref=42',
-              repin_count: 88, comment_count: 7, story_pin_data_id: SAMPLE_STORY_ID,
-              aggregated_pin_data: { aggregated_stats: { saves: 320, done: 19 } },
-              native_creator: { username: 'baker_pro', full_name: 'Baker Pro' },
-              link_domain: { official_user: { username: 'baker_pro', full_name: 'Baker Pro', follower_count: 15000, is_verified_merchant: true } },
-              images: { '736x': { url: 'https://i.pinimg.com/736x/a.jpg' } }
-            },
-            {
-              id: '100000000026', link: 'https://shop.example.com/story?a=1&amp;amp;b=2', repin_count: 14,
-              aggregated_pin_data: { aggregated_stats: { saves: 90, done: 5 } },
-              story_pin_data: { id: SAMPLE_STORY_ID, metadata: { pin_title: 'Story #26' }, pages: [{ image: { images: { '736x': { url: 'https://i.pinimg.com/736x/s26.jpg' } } } }] }
-            }
+            { id: '100000000001', title: 'Cake &amp; Frosting', link: 'https://shop.example.com/item?tag=pae&amp;amp;ref=42', repin_count: 88, comment_count: 7, story_pin_data_id: SAMPLE_STORY_ID, aggregated_pin_data: { aggregated_stats: { saves: 320, done: 19 } }, native_creator: { username: 'baker_pro', full_name: 'Baker Pro' }, link_domain: { official_user: { username: 'baker_pro', full_name: 'Baker Pro', follower_count: 15000, is_verified_merchant: true } }, images: { '736x': { url: 'https://i.pinimg.com/736x/a.jpg' } } },
+            { id: '100000000026', link: 'https://shop.example.com/story?a=1&amp;amp;b=2', repin_count: 14, aggregated_pin_data: { aggregated_stats: { saves: 90, done: 5 } }, story_pin_data: { id: SAMPLE_STORY_ID, metadata: { pin_title: 'Story #26' }, pages: [{ image: { images: { '736x': { url: 'https://i.pinimg.com/736x/s26.jpg' } } } }] } }
           ]
         }
       }), { status: 200 });
@@ -85,34 +72,15 @@ describe('79.1 64-Bit Story Clock, RSS + Widget Union, Zero-Cookie Headers & Nul
     const widgetReq = seenHeaders.find((h) => h.url.includes('widgets.pinterest.com'));
     assert.ok(widgetReq && !Object.keys(widgetReq.headers).some((k) => k.toLowerCase() === 'cookie'));
     const p1 = widgetRes.pins.find((p) => p.pin_id === '100000000001');
-    assert.equal(p1.created_at, '2025-09-01T12:00:00.000Z');
-    assert.equal(p1.link, 'https://shop.example.com/item?tag=pae&ref=42');
-    assert.equal(p1.done_count, 19);
-    assert.equal(p1.repin_count, 88);
-    assert.equal(p1.comment_count, 7);
-    assert.equal(p1.native_creator?.username, 'baker_pro');
-    assert.equal(p1.domain_official_user?.username, 'baker_pro');
+    assert.deepEqual([p1.created_at, p1.link, p1.done_count, p1.repin_count, p1.comment_count, p1.native_creator?.username, p1.domain_official_user?.username], ['2025-09-01T12:00:00.000Z', 'https://shop.example.com/item?tag=pae&ref=42', 19, 88, 7, 'baker_pro', 'baker_pro']);
     const p26 = widgetRes.pins.find((p) => p.pin_id === '100000000026');
-    assert.equal(p26.story_pin_id, SAMPLE_STORY_ID);
-    assert.equal(p26.created_at, EXPECTED_STORY_ISO);
-    assert.equal(p26.image_url, 'https://i.pinimg.com/736x/s26.jpg');
-    assert.equal(p26.link, 'https://shop.example.com/story?a=1&b=2');
+    assert.deepEqual([p26.story_pin_id, p26.created_at, p26.image_url, p26.link], [SAMPLE_STORY_ID, EXPECTED_STORY_ISO, 'https://i.pinimg.com/736x/s26.jpg', 'https://shop.example.com/story?a=1&b=2']);
 
     const batchMap = await withStubbedFetch(async () => new Response(JSON.stringify({
-      data: [{
-        id: '100000000026', story_pin_data_id: SAMPLE_STORY_ID, repin_count: 42,
-        aggregated_pin_data: { aggregated_stats: { saves: 150, done: 11 } },
-        native_creator: { username: 'baker_pro', full_name: 'Baker Pro' },
-        link_domain: { official_user: { username: 'baker_pro', full_name: 'Baker Pro', follower_count: 15000, is_verified_merchant: true } },
-        link: 'https://shop.example.com/p?x=1&amp;amp;y=2'
-      }]
+      data: [{ id: '100000000026', story_pin_data_id: SAMPLE_STORY_ID, repin_count: 42, aggregated_pin_data: { aggregated_stats: { saves: 150, done: 11 } }, native_creator: { username: 'baker_pro', full_name: 'Baker Pro' }, link_domain: { official_user: { username: 'baker_pro', full_name: 'Baker Pro', follower_count: 15000, is_verified_merchant: true } }, link: 'https://shop.example.com/p?x=1&amp;amp;y=2' }]
     }), { status: 200 }), () => fetchPinsBatchFromPidgets(['100000000026']));
     const bPin = batchMap.get('100000000026');
-    assert.equal(bPin.created_at, EXPECTED_STORY_ISO);
-    assert.equal(bPin.done_count, 11);
-    assert.equal(bPin.native_creator?.username, 'baker_pro');
-    assert.equal(bPin.domain_official_user?.username, 'baker_pro');
-    assert.equal(bPin.destination_url, 'https://shop.example.com/p?x=1&y=2');
+    assert.deepEqual([bPin.created_at, bPin.done_count, bPin.native_creator?.username, bPin.domain_official_user?.username, bPin.destination_url], [EXPECTED_STORY_ISO, 11, 'baker_pro', 'baker_pro', 'https://shop.example.com/p?x=1&y=2']);
   });
 
   it('backfills existing creator board pins where repin_count IS NULL during Stage-1 hydration', async () => {
@@ -175,7 +143,7 @@ describe('79.2 Sub-3ms Quick Peek 50 Admission Gate & Role-Aware Preview Metadat
       }
       return [];
     });
-    const qpApp = makeTestApp({ sql: httpQpSql });
+    const qpApp = await createPooledTestApp({ sql: httpQpSql });
     try {
       const okRes = await withStubbedFetch(async (url) => {
         if (String(url).includes('.rss')) return new Response('<rss><channel></channel></rss>', { status: 200 });
@@ -410,7 +378,7 @@ describe('79.6 Scalable (competitor_id, board_id) Board Rollups & Zero-Cookie Pr
       if (q.includes('FROM competitor_profiles')) return [{ id: 81, username: 'metrics_chef' }];
       return [];
     });
-    const app = makeTestApp({ sql: routeSql });
+    const app = await createPooledTestApp({ sql: routeSql });
     try {
       const blocked = await app.inject({ method: 'GET', url: '/api/creators/board-detail?username=metrics_chef&board=Summer%20Salad', headers: WS_HEADERS(1) });
       assert.equal(blocked.statusCode, 403);

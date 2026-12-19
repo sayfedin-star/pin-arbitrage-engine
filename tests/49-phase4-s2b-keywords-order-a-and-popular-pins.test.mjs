@@ -68,23 +68,16 @@ describe('49A. Keyword Studio 3-Tab Order A SSR Structure, Legacy Deep-Links & S
     const rig = createKwRig();
     const kw = rig.appInstance;
     kw.setStudioTab('newborn');
-    assert.equal(kw.activeTab, 'serp');
-    assert.equal(kw.serpScope, 'newborn');
-
+    assert.deepEqual([kw.activeTab, kw.serpScope], ['serp', 'newborn']);
     kw.setStudioTab('trends');
     assert.equal(kw.activeTab, 'intelligence');
-
     kw.setSerpScope('breakout');
     assert.equal(kw.serpScope, 'all', 'Retired breakout scope must normalize to all');
     kw.setSerpScope('velocity');
     assert.equal(kw.serpScope, 'all', 'Retired velocity scope must normalize to all');
     kw.setSerpScope('guest_gems');
     assert.equal(kw.serpScope, 'guest_only');
-
-    assertAlpineTemplateBindings({
-      html: folderHtml, appInstance: kw, win: rig.win, doc: rig.doc, storage: rig.storage,
-      extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label: 'keywords-order-a-s2b'
-    });
+    assertAlpineTemplateBindings({ html: folderHtml, appInstance: kw, win: rig.win, doc: rig.doc, storage: rig.storage, extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label: 'keywords-order-a-s2b' });
   });
 
   it('hydrates eager newborn_pins + deduplicates dual-captured SERP/Newborn without skewing organic serpIntelV6 or 25/25 ratio', async () => {

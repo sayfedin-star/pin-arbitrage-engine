@@ -12,7 +12,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import {
   runPhaseARemediationW1SyncPinsTests,
   runPhaseARemediationCreatorVisibilityTests,
@@ -211,7 +212,7 @@ describe('18. Phase A W5 Asymmetric Creator Mode (WS2=metrics_only vs WS1=full_s
       return [];
     });
 
-    const app = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
+    const app = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
     try {
       // WS2 (metrics_only) receives 403 FULL_SWEEP_REQUIRED on board-detail GET, sections GET & catalog sync POSTs
       const ws2BoardGet = await app.inject({ method: 'GET', url: '/api/creators/board-detail?username=shared_chef&board=Dinner', headers: WS_HEADERS(2) });
@@ -281,7 +282,7 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
     assert.equal(/is_paused\s*=\s*FALSE/i.test(otherSection), false, 'W6 other_ws_links must remain unfiltered on is_paused');
     assert.equal(/is_active\s*=\s*TRUE/i.test(otherSection), false, 'W6 other_ws_links must remain unfiltered on is_active');
 
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const delPin = await app.inject({ method: 'DELETE', url: '/api/pins/900000000555', headers: WS_HEADERS(2) });
       assert.equal(delPin.statusCode, 200);
@@ -317,7 +318,7 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
     const extAdm = await assertDomainAdmissibleInWorkspace(sql, 'foreign-secret.example.com', 2);
     assert.deepEqual(extAdm, { admissible: true, domain: 'foreign-secret.example.com' });
 
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const rWlPin = await app.inject({ method: 'POST', url: '/api/watchlist', headers: WS_HEADERS(2), payload: JSON.stringify({ entity_type: 'pin', entity_key: '999999999901' }) });
       assert.equal(rWlPin.statusCode, 404);

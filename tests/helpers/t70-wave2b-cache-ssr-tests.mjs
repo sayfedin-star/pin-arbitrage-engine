@@ -28,7 +28,8 @@ import { getRadarPageHtml } from '../../src/ui/radar/index.mjs';
 import { getWatchlistPageHtml } from '../../src/ui/watchlist/index.mjs';
 import { getSettingsPageHtml } from '../../src/ui/settings/index.mjs';
 import { getLoginPageHtml } from '../../src/ui/login/index.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 function makeDualWorkspaceCacheSql(state) {
   const counts = { workspaces: 0, settingsWs1: 0, settingsWs2: 0, foldersWs1: 0, foldersWs2: 0, total: 0 };
@@ -116,7 +117,7 @@ export async function runWave2bFolderWorkspaceCacheEvictionTests() {
     ws2Folders: [{ id: 27, workspace_id: 2, name: 'WS2 Camp 27', description: '', color: '#0f172a', icon: 'folder', metadata: {}, keyword_count: 3, creator_count: 1 }]
   };
   const { sql, counts } = makeDualWorkspaceCacheSql(state);
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   const hWs1 = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
   const hWs2 = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' };
 
@@ -291,7 +292,7 @@ export async function runWave2bSsrBootstrapHydrationTests() {
     }
     return [];
   });
-  const xssApp = makeTestApp({ sql: xssSql });
+  const xssApp = await createPooledTestApp({ sql: xssSql });
   const auth = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' };
   try {
     const loginHtmlRes = await xssApp.inject({ method: 'GET', url: '/login' });
@@ -337,7 +338,7 @@ export async function runWave2bSsrBootstrapHydrationTests() {
     ['failing-db', { sql: failingSql }],
     ['partial-empty-db', { sql: emptySql }]
   ]) {
-    const degradeApp = makeTestApp(opts);
+    const degradeApp = await createPooledTestApp(opts);
     try {
       for (const url of ['/radar', '/settings', '/discover', '/pin/900000001234', '/campaigns/1/keywords']) {
         const res = await degradeApp.inject({ method: 'GET', url, headers: auth });
@@ -371,7 +372,7 @@ export async function runWave2bSsrBootstrapHydrationTests() {
     if (/FROM keyword_folders\b/i.test(q)) return folders35;
     return [];
   });
-  const stressApp = makeTestApp({ sql: stressSql });
+  const stressApp = await createPooledTestApp({ sql: stressSql });
   try {
     const budgetChecks = [
       ['/pin/900000001234', 175 * 1024],
@@ -423,7 +424,7 @@ export async function runWave2bSsrBootstrapHydrationTests() {
     if (/golden_pins_count/i.test(q)) return [{ golden_pins_count: 11, linkless_vacuum_count: 5 }];
     return [];
   });
-  const campApp = makeTestApp({ sql: campSql });
+  const campApp = await createPooledTestApp({ sql: campSql });
   try {
     for (const url of ['/campaigns/7', '/campaigns/7/keywords']) {
       const r = await campApp.inject({ method: 'GET', url, headers: auth });

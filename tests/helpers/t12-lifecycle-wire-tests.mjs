@@ -10,9 +10,9 @@ import assert from 'node:assert/strict';
 
 import {
   TEST_API_KEY,
-  createMockSql,
-  makeTestApp
+  createMockSql
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 import {
   sanitizeDestinationUrl,
   sanitizeHttpUrl,
@@ -104,7 +104,7 @@ export async function runPhase4A8PinDeleteReapTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql });
+  const app = await createPooledTestApp({ sql });
   try {
     const res = await app.inject({
       method: 'DELETE',

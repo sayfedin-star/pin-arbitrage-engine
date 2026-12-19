@@ -22,7 +22,8 @@ import { runMultiAccountBatchWorker, runPhase1ABatchPulse } from '../scripts/cre
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
 const WORKSPACES = [
   { id: 1, name: 'Workspace 1', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -45,7 +46,7 @@ describe('42-W1.1 — Single-Dispatch Creator Batch & min(20,N) Multi-Account Fl
       return [];
     });
 
-    const app = makeTestApp({ sql: routeSql, env: { GITHUB_TOKEN: 'ghp_w1_batch_test_123', GITHUB_OWNER: 'o', GITHUB_REPO: 'r' } });
+    const app = await createPooledTestApp({ sql: routeSql, env: { GITHUB_TOKEN: 'ghp_w1_batch_test_123', GITHUB_OWNER: 'o', GITHUB_REPO: 'r' } });
     const dispatches = [];
     try {
       await withMockedGlobalFetch(async (_url, init) => {
@@ -184,7 +185,7 @@ describe('42-W1.2 — Bulk Keyword Sync Single-Dispatch (API + UI Client)', () =
       return [];
     });
 
-    const app = makeTestApp({ sql: kwSql, env: { GITHUB_TOKEN: 'ghp_w1_kw_token_123', GITHUB_OWNER: 'o', GITHUB_REPO: 'r' } });
+    const app = await createPooledTestApp({ sql: kwSql, env: { GITHUB_TOKEN: 'ghp_w1_kw_token_123', GITHUB_OWNER: 'o', GITHUB_REPO: 'r' } });
     const dispatches = [];
     try {
       await withMockedGlobalFetch(async (_url, init) => {

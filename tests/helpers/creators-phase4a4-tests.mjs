@@ -16,9 +16,9 @@ import {
 import { listCompetitorAccountPins } from '../../src/modules/creators/creator-pins-list.mjs';
 import {
   TEST_API_KEY,
-  createMockSql,
-  makeTestApp
+  createMockSql
 } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runPhase4A4GuardsTests() {
   const ws1Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
@@ -129,7 +129,7 @@ export async function runPhase4A4GuardsTests() {
     dispatchedPayloads.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null });
     return new Response(null, { status: 204 });
   };
-  const enrollApp = makeTestApp({ sql: statefulSql });
+  const enrollApp = await createPooledTestApp({ sql: statefulSql });
   try {
     // Foreign folder_id -> 404 with 0 writes; invalid folder_id -> 400 with 0 writes
     const badFidRes = await enrollApp.inject({ method: 'POST', url: '/api/creators', headers: ws2Headers, remoteAddress: '127.0.0.11', payload: { username: 'never_created', folder_id: 'not_an_id' } });
@@ -217,7 +217,7 @@ export async function runPhase4A4GuardsTests() {
     }
     return [];
   });
-  const vecApp = makeTestApp({ sql: vecSql });
+  const vecApp = await createPooledTestApp({ sql: vecSql });
   try {
     const retiredPinsRes = await vecApp.inject({ method: 'GET', url: '/api/creators/pins?account=chef', headers: ws2Headers, remoteAddress: '127.0.0.12' });
     assert.equal(retiredPinsRes.statusCode, 404);
@@ -341,7 +341,7 @@ export async function runPhase4A4GuardsTests() {
     }
     return vals ? [] : [];
   });
-  const xssApp = makeTestApp({ sql: xssWireSql });
+  const xssApp = await createPooledTestApp({ sql: xssWireSql });
   try {
     const hubWs1 = await xssApp.inject({ method: 'GET', url: '/api/creators?refresh=true', headers: ws1Headers, remoteAddress: '127.0.0.13' });
     const hubWs2 = await xssApp.inject({ method: 'GET', url: '/api/creators?refresh=true', headers: ws2Headers, remoteAddress: '127.0.0.13' });

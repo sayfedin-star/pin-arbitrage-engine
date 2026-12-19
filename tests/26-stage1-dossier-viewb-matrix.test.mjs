@@ -25,7 +25,8 @@ import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { getKeywordDrawersAndModalsHtml } from '../src/ui/keywords-drawers.mjs';
 import { renderCreatorVisualFeedModal } from '../src/ui/shared/creator-visual-feed-modal.mjs';
 import { renderCreatorsProfilePins } from '../src/ui/dashboard/creators-profile-pins.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
+import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
 const WORKSPACES_FIXTURE = [
@@ -158,7 +159,7 @@ describe('26. Stage 1 — Pin Dossier Trajectory Math (States 1/2/3), Pre-Anchor
       return [];
     });
 
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const res = await app.inject({ method: 'GET', url: '/api/pins/910000000020', headers: WS_HEADERS(2) });
       assert.equal(res.statusCode, 200, res.body);
@@ -217,7 +218,7 @@ describe('26. Stage 1 — Pin Dossier Trajectory Math (States 1/2/3), Pre-Anchor
     assert.match(revBlock, /FROM workspace_watchlist ww_g[\s\S]*ww_g\.entity_type = 'pin'[\s\S]*ww_g\.last_swept_at IS NOT NULL/i);
     assert.doesNotMatch(revBlock, /cgn_r\.extracted_at\s*>=/i);
 
-    const app = makeTestApp({ sql });
+    const app = await createPooledTestApp({ sql });
     try {
       const res = await app.inject({ method: 'GET', url: '/api/pins/910000000050/related-pins?offset=0', headers: WS_HEADERS(2) });
       assert.equal(res.statusCode, 200, res.body);

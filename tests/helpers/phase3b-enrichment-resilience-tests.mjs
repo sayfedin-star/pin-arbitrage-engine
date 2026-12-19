@@ -14,40 +14,21 @@
 
 import assert from 'node:assert/strict';
 
-import {
-  resolveDomainRegistrationDates
-} from '../../src/modules/domains/whois-transport.mjs';
+import { resolveDomainRegistrationDates } from '../../src/modules/domains/whois-transport.mjs';
 import { fetchAndCacheDomainAge } from '../../src/modules/domains/whois-resolver.mjs';
-import {
-  getDatabaseEnrichmentStats,
-  runWhoisEnrichBatchLoop
-} from '../../src/modules/domains/whois-age-service.mjs';
-import {
-  KNOWN_AD_NETWORKS,
-  isHtmlOrChallengeBody,
-  parseAdsTxtContent
-} from '../../src/modules/domains/ad-network-parser.mjs';
+import { getDatabaseEnrichmentStats, runWhoisEnrichBatchLoop } from '../../src/modules/domains/whois-age-service.mjs';
+import { KNOWN_AD_NETWORKS, isHtmlOrChallengeBody, parseAdsTxtContent } from '../../src/modules/domains/ad-network-parser.mjs';
 import { fetchAdsTxt } from '../../src/modules/domains/ad-network-http.mjs';
 import { fetchAndCacheDomainAdNetwork } from '../../src/modules/domains/ad-network-fetcher.mjs';
-import {
-  enrichMissingAdNetworksBatch,
-  getDatabaseMonetizationStats
-} from '../../src/modules/domains/ad-network-service.mjs';
-import {
-  DOMAIN_RETRY_COOLDOWN_MINUTES,
-  DOMAIN_RETRY_COOLDOWN_MS,
-  buildWhoisDueWhereFrag,
-  buildAdsDueWhereFrag,
-  queryDomainsWithDossierSet,
-  queryAllowedDomainsInWorkspace,
-  domainFactsEligibleCteSql
-} from '../../src/modules/domains/enrichment-scope-sql.mjs';
+import { enrichMissingAdNetworksBatch, getDatabaseMonetizationStats } from '../../src/modules/domains/ad-network-service.mjs';
+import { DOMAIN_RETRY_COOLDOWN_MINUTES, DOMAIN_RETRY_COOLDOWN_MS, buildWhoisDueWhereFrag, buildAdsDueWhereFrag, queryDomainsWithDossierSet, queryAllowedDomainsInWorkspace, domainFactsEligibleCteSql } from '../../src/modules/domains/enrichment-scope-sql.mjs';
 import { execComposedSql } from '../../src/modules/domains/rollup-workspace-scope.mjs';
 import { probeDomainsDue } from '../../src/modules/fanout/fanout-due-probes.mjs';
 import { _resetManualEnrichCooldownForTest } from '../../src/routes/domains-enrichment-routes.mjs';
 import { parseDomainEnrichArgs, runDomainEnrichPlan } from '../../scripts/domain-enrich.mjs';
 import { checkPinBackedRollupDue, runDomainAdsEnrich } from '../../scripts/lib/domain-enrich-runners.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
+import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 const WORKSPACES = [
   { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -387,7 +368,7 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
     }
     return [];
   });
-  const app = makeTestApp({ sql: routeSql });
+  const app = await createPooledTestApp({ sql: routeSql });
   try {
     const hdr = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' };
     for (let i = 0; i < 3; i += 1) {
