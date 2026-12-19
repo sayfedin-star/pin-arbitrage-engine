@@ -235,57 +235,39 @@ export function buildClampedRoomSearchParams(searchParams, {
  * Shared compactors for Campaign Room wire-budget enforcement (keeps route files lean).
  */
 export function enforceCrossoverWireBudget(payload, maxBytes = WIRE_BUDGET_BYTES) {
+  const slimPins = (p, trunc, maxTitle, maxAnns, maxRank) => {
+    if (!Array.isArray(p?.crossover?.all_pins)) return;
+    p.crossover.all_pins = p.crossover.all_pins.map((pin) => (pin && typeof pin === 'object' ? {
+      ...pin,
+      title: trunc(pin.title, maxTitle),
+      visual_annotations: Array.isArray(pin.visual_annotations) ? pin.visual_annotations.slice(0, maxAnns) : [],
+      rankings: Array.isArray(pin.rankings) ? pin.rankings.slice(0, maxRank) : []
+    } : pin));
+  };
   return enforceArrayWireBudget(payload, {
     maxBytes,
     listPaths: ['crossover.all_pins'],
     compactSteps: [
-      (p, { truncateText: trunc }) => {
-        if (Array.isArray(p?.crossover?.all_pins)) {
-          p.crossover.all_pins = p.crossover.all_pins.map((pin) => (pin && typeof pin === 'object' ? {
-            ...pin,
-            title: trunc(pin.title, 100),
-            visual_annotations: Array.isArray(pin.visual_annotations) ? pin.visual_annotations.slice(0, 6) : pin.visual_annotations,
-            rankings: Array.isArray(pin.rankings) ? pin.rankings.slice(0, 5) : pin.rankings
-          } : pin));
-        }
-      },
-      (p, { truncateText: trunc }) => {
-        if (Array.isArray(p?.crossover?.all_pins)) {
-          p.crossover.all_pins = p.crossover.all_pins.map((pin) => (pin && typeof pin === 'object' ? {
-            ...pin,
-            title: trunc(pin.title, 60),
-            visual_annotations: Array.isArray(pin.visual_annotations) ? pin.visual_annotations.slice(0, 2) : [],
-            rankings: Array.isArray(pin.rankings) ? pin.rankings.slice(0, 2) : []
-          } : pin));
-        }
-      }
+      (p, { truncateText: t }) => slimPins(p, t, 100, 6, 5),
+      (p, { truncateText: t }) => slimPins(p, t, 60, 2, 2)
     ],
     auxTrimSteps: [
       (p) => {
-        if (Array.isArray(p?.crossover?.top_creators) && p.crossover.top_creators.length > 10) {
-          p.crossover.top_creators = p.crossover.top_creators.slice(0, 10);
-        }
-        if (Array.isArray(p?.crossover?.folder?.items) && p.crossover.folder.items.length > 60) {
-          p.crossover.folder.items = p.crossover.folder.items.slice(0, 60);
-        }
+        if (Array.isArray(p?.crossover?.top_creators) && p.crossover.top_creators.length > 10) p.crossover.top_creators = p.crossover.top_creators.slice(0, 10);
+        if (Array.isArray(p?.crossover?.folder?.items) && p.crossover.folder.items.length > 60) p.crossover.folder.items = p.crossover.folder.items.slice(0, 60);
       },
       (p) => {
         if (Array.isArray(p?.crossover?.top_creators)) p.crossover.top_creators = p.crossover.top_creators.slice(0, 5);
-        if (Array.isArray(p?.crossover?.folder?.items) && p.crossover.folder.items.length > 20) {
-          p.crossover.folder.items = p.crossover.folder.items.slice(0, 20);
-        }
+        if (Array.isArray(p?.crossover?.folder?.items) && p.crossover.folder.items.length > 20) p.crossover.folder.items = p.crossover.folder.items.slice(0, 20);
         if (p?.crossover?.seasonality && typeof p.crossover.seasonality === 'object') {
           p.crossover.seasonality = { ...p.crossover.seasonality, composite_wave: [], rolling_months: [] };
         }
       },
       (p) => {
-        if (p?.crossover) {
-          p.crossover.top_creators = [];
-          if (p.crossover.folder && Array.isArray(p.crossover.folder.items)) p.crossover.folder.items = [];
-          if (p.crossover.summary && Array.isArray(p.crossover.summary.keyword_counts)) {
-            p.crossover.summary = { ...p.crossover.summary, keyword_counts: [] };
-          }
-        }
+        if (!p?.crossover) return;
+        p.crossover.top_creators = [];
+        if (p.crossover.folder && Array.isArray(p.crossover.folder.items)) p.crossover.folder.items = [];
+        if (p.crossover.summary && Array.isArray(p.crossover.summary.keyword_counts)) p.crossover.summary = { ...p.crossover.summary, keyword_counts: [] };
       }
     ]
   });
@@ -387,4 +369,41 @@ export function enforceCampaignDomainsWireBudget(payload, maxBytes = WIRE_BUDGET
       }
     ]
   });
+}
+
+/**
+ * Deterministic `< 65 KiB` UTF-8 wire-budget enforcer for real Campaign Taxonomy Studio payloads
+ * (`tabs.top_interests`, `tabs.pairs_triplets.{pairs,triplets}`, `tabs.hierarchy_tree.roots`, `category_capsules`)
+ * trimming each independent array without coupling lengths or mutating `telemetry` / `surface_counts`.
+ */
+export function enforceTaxonomyRoomWireBudget(payload, { tab = '', pairsMode = 'pairs', maxBytes = WIRE_BUDGET_BYTES } = {}) {
+  if (!payload || typeof payload !== 'object' || measureUtf8JsonBytes(payload) < maxBytes) return payload;
+  const work = structuredClone(payload);
+  const over = () => measureUtf8JsonBytes(work) >= maxBytes;
+  const cleanTab = String(tab || '').trim().toLowerCase();
+  const isTriplets = cleanTab === 'triplets' || (cleanTab === 'pairs' && String(pairsMode || '').toLowerCase() === 'triplets');
+  const t = work.tabs;
+  for (const cap of [10, 5, 0]) {
+    if (!over() || !t) break;
+    if (!isTriplets && Array.isArray(t.pairs_triplets?.triplets) && t.pairs_triplets.triplets.length > cap) t.pairs_triplets.triplets = t.pairs_triplets.triplets.slice(0, cap);
+    if ((cleanTab !== 'pairs' || isTriplets) && Array.isArray(t.pairs_triplets?.pairs) && t.pairs_triplets.pairs.length > cap) t.pairs_triplets.pairs = t.pairs_triplets.pairs.slice(0, cap);
+    if (cleanTab !== 'top' && Array.isArray(t.top_interests) && t.top_interests.length > cap) t.top_interests = t.top_interests.slice(0, cap);
+  }
+  if (over() && Array.isArray(t?.hierarchy_tree?.roots)) {
+    t.hierarchy_tree = { ...t.hierarchy_tree, roots: t.hierarchy_tree.roots.slice(0, 20).map(({ children: _c, ...r }) => r) };
+  }
+  if (over() && Array.isArray(work.category_capsules) && work.category_capsules.length > 15) {
+    work.category_capsules = work.category_capsules.slice(0, 15);
+  }
+  const trimOrder = isTriplets
+    ? ['tabs.hierarchy_tree.roots', 'category_capsules', 'tabs.top_interests', 'tabs.pairs_triplets.pairs', 'tabs.pairs_triplets.triplets']
+    : cleanTab === 'pairs'
+      ? ['tabs.hierarchy_tree.roots', 'category_capsules', 'tabs.top_interests', 'tabs.pairs_triplets.triplets', 'tabs.pairs_triplets.pairs']
+      : ['tabs.hierarchy_tree.roots', 'category_capsules', 'tabs.pairs_triplets.triplets', 'tabs.pairs_triplets.pairs', 'tabs.top_interests'];
+  for (const path of trimOrder) {
+    if (!over()) return work;
+    const arr = getAtPath(work, path);
+    if (Array.isArray(arr) && arr.length > 0) binarySearchListPaths(work, [path], maxBytes);
+  }
+  return work;
 }

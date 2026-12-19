@@ -25,7 +25,8 @@ import {
   enforceCrossoverWireBudget,
   enforcePromotedAdsWireBudget,
   enforceCandidatesWireBudget,
-  enforceCampaignDomainsWireBudget
+  enforceCampaignDomainsWireBudget,
+  enforceTaxonomyRoomWireBudget
 } from '../src/lib/wire-budget.mjs';
 import {
   decodeWireTextOnce,
@@ -58,8 +59,7 @@ describe('Wave 3 Track B: Unified L5 Route Contract (`route-contract.mjs`)', () 
     assert.equal(cbAuth.status, 429);
     assert.equal(cbAuth.error, 'PINTEREST_RATE_LIMITED');
     assert.equal(cbAuth.host, 'www_auth');
-    assert.equal(cbAuth.headers['X-Circuit-Breaker'], 'OPEN');
-    assert.equal(cbAuth.headers['Retry-After'], '42');
+    assert.deepEqual([cbAuth.headers['X-Circuit-Breaker'], cbAuth.headers['Retry-After']], ['OPEN', '42']);
 
     for (const err of [
       makeErr('CircuitOpen', { name: 'CircuitOpenError', host: 'www', retryAfter: 30 }),
@@ -67,8 +67,7 @@ describe('Wave 3 Track B: Unified L5 Route Contract (`route-contract.mjs`)', () 
       makeErr('Rate limited', { status: 429, code: 'PINTEREST_RATE_LIMITED', host: 'www_auth', retryAfter: 25 })
     ]) {
       const cls = classifyRouteError(err);
-      assert.equal(cls.status, 429);
-      assert.equal(cls.error, 'PINTEREST_RATE_LIMITED');
+      assert.deepEqual([cls.status, cls.error], [429, 'PINTEREST_RATE_LIMITED']);
     }
 
     for (const [code, msg] of [
@@ -78,10 +77,7 @@ describe('Wave 3 Track B: Unified L5 Route Contract (`route-contract.mjs`)', () 
       ['23505', 'duplicate key value violates unique constraint "uq_internal_secret"']
     ]) {
       const cls = classifyRouteError(makeErr(msg, { code }));
-      assert.equal(cls.status, 500);
-      assert.equal(cls.error, 'INTERNAL_SERVER_ERROR');
-      assert.equal(cls.message, 'An internal database error occurred.');
-      assert.ok(!cls.message.includes('secret_table_xyz') && !cls.message.includes('secret_col_abc'));
+      assert.deepEqual([cls.status, cls.error, cls.message], [500, 'INTERNAL_SERVER_ERROR', 'An internal database error occurred.']);
     }
 
     for (const err of [
@@ -90,22 +86,16 @@ describe('Wave 3 Track B: Unified L5 Route Contract (`route-contract.mjs`)', () 
       makeErr('canceling statement due to statement timeout', { code: '57014' })
     ]) {
       const cls = classifyRouteError(err);
-      assert.equal(cls.status, 503);
-      assert.equal(cls.error, 'DB_UNAVAILABLE');
-      assert.equal(cls.headers['Retry-After'], '3');
+      assert.deepEqual([cls.status, cls.error, cls.headers['Retry-After']], [503, 'DB_UNAVAILABLE', '3']);
     }
 
     const sat = classifyRouteError(makeErr('Queue full', { code: 'QUEUE_SATURATED' }));
-    assert.equal(sat.status, 503);
-    assert.equal(sat.error, 'QUEUE_SATURATED');
-    assert.equal(sat.headers['Retry-After'], '3');
+    assert.deepEqual([sat.status, sat.error, sat.headers['Retry-After']], [503, 'QUEUE_SATURATED', '3']);
 
     const badGw = classifyRouteError(makeErr('Failed https://token:ghp_secret12345678901234567890@api.github.com', {
       status: 502, code: 'GITHUB_DISPATCH_FAILED', partial_dispatch: true
     }));
-    assert.equal(badGw.status, 502);
-    assert.equal(badGw.error, 'GITHUB_DISPATCH_FAILED');
-    assert.equal(badGw.extra?.partial_dispatch, true);
+    assert.deepEqual([badGw.status, badGw.error, badGw.extra?.partial_dispatch], [502, 'GITHUB_DISPATCH_FAILED', true]);
     assert.ok(!badGw.message.includes('ghp_secret12345678901234567890'));
   });
 
@@ -312,15 +302,24 @@ describe('Wave 3 Track B: < 65 KiB Wire Budgets, [10, 50] Room Pagination & Doss
       assert.equal(seeds2.json().seeds.length, 2);
       assert.equal(seeds2.json().total, 60);
 
-      const fatTax = enforceArrayWireBudget({
+      const rawTax = {
         success: true, telemetry: { campaign_total_unique_slugs: 310 },
-        tabs: { interests: { items: Array.from({ length: 40 }, (_, i) => ({ slug: `t-${i}`, label: fatBlob })) }, pairs: { items: [] } }
-      }, { listPaths: ['tabs.interests.items'] });
+        category_capsules: Array.from({ length: 20 }, (_, i) => ({ path: `Cat ${i}`, name: `Cat ${i}`, pin_count: 10 })),
+        tabs: {
+          hierarchy_tree: { roots: Array.from({ length: 25 }, (_, i) => ({ path: `Root ${i}`, name: `Root ${i}`, children: [{ path: `Root ${i} > Sub`, name: fatBlob }] })) },
+          top_interests: Array.from({ length: 40 }, (_, i) => ({ slug: `t-${i}`, label: `Interest ${i} ${fatBlob.slice(0, 1200)}`, pin_count: 50 - i })),
+          pairs_triplets: { active_mode: 'pairs', pairs: [], pairs_total: 0, triplets: [], triplets_total: 0 }
+        }
+      };
+      assert.ok(measureUtf8JsonBytes(rawTax) > 90 * 1024, 'Real-shape taxonomy fixture must start > 90 KiB');
+      const fatTax = enforceTaxonomyRoomWireBudget(rawTax, { tab: 'top', pairsMode: 'pairs' });
       const fatCreators = enforceArrayWireBudget({
         success: true, totals: { total_creators: 19 },
         creators: Array.from({ length: 40 }, (_, i) => ({ username: `c_${i}`, display_name: fatBlob }))
       }, { listPaths: ['creators'] });
       assert.ok(measureUtf8JsonBytes(fatTax) < WIRE_BUDGET_BYTES && measureUtf8JsonBytes(fatCreators) < WIRE_BUDGET_BYTES);
+      assert.ok(fatTax.tabs.top_interests.length > 0, 'Empty pairs must NOT wipe tabs.top_interests');
+      assert.equal(fatTax.telemetry.campaign_total_unique_slugs, 310);
 
       const parity = evaluateCampaignHeaderRoomParity({
         folder: {
@@ -341,44 +340,49 @@ describe('Wave 3 Track B: < 65 KiB Wire Budgets, [10, 50] Room Pagination & Doss
     }
   });
 
-  it('enforceDossierWireBudget (R2-S3-P1-02) NEVER drops #1 Money URL or top keyword_monopoly on skewed heavy dossiers', () => {
-    const pad = 'P'.repeat(1600);
+  it('enforceDossierWireBudget (R2-S3-P1-02) actually prunes >200 pins yet NEVER drops #1 Money URL or #1 keyword_monopoly', () => {
+    const title95 = 'T'.repeat(95);
     const rankedPins = [
-      ...Array.from({ length: 50 }, (_, i) => ({
-        pin_id: `10000000000${String(i).padStart(2, '0')}`,
-        title: `Noise Pin ${i} ${pad}`, save_count: 500 - i, slug: `/noise-${i}`, keywords: [`kw-noise-${i}`]
+      ...Array.from({ length: 240 }, (_, i) => ({
+        pin_id: `1000000000${String(i).padStart(4, '0')}`,
+        title: `N${i} ${title95}`, saves: 500 - i, best_rank: 3, is_displaced: false,
+        clean_slug: `/noise-${i}`, destination_url: `https://winner-site.com/noise-${i}`,
+        image_url: `https://i.pinimg.com/736x/aa/bb/noise-${i}.jpg`,
+        visual_annotations: [`TagA ${i}`, `TagB ${i}`],
+        serp_appearances: [{ keyword: `kw-noise-${i}`, rank_position: 3, is_displaced: false }]
       })),
-      { pin_id: '99999999999901', title: 'Champion Money URL Pin', save_count: 99, slug: '/champion-money-url', keywords: ['money kw'] },
-      { pin_id: '99999999999902', title: 'Champion Monopoly Pin', save_count: 98, slug: '/monopoly-url', keywords: ['champion monopoly kw'] }
+      { pin_id: '99999999999901', title: 'Champion Money URL Pin', saves: 99, best_rank: 1, is_displaced: false, clean_slug: '/champion-money-url', destination_url: 'https://winner-site.com/champion-money-url' },
+      { pin_id: '99999999999902', title: 'Champion Monopoly Pin', saves: 98, best_rank: 1, is_displaced: false, clean_slug: '/monopoly-url', destination_url: 'https://winner-site.com/monopoly-url' }
     ];
     const baseline = {
-      success: true, domain: 'winner-site.com', summary: { total_pins: 52, total_saves: 50000 },
+      success: true, domain: 'winner-site.com', summary: { total_pins: 242, total_saves: 95000 },
       ranked_pins: rankedPins,
       money_urls: [
-        { slug: '/champion-money-url', pin_ids: ['99999999999901'], sample_pin_id: '99999999999901', total_saves: 9500 },
-        { slug: '/noise-0', pin_ids: ['1000000000000'], sample_pin_id: '1000000000000', total_saves: 500 }
+        { clean_slug: '/champion-money-url', pin_ids: ['99999999999901'], total_saves: 9500 },
+        { clean_slug: '/noise-0', pin_ids: ['10000000000000'], total_saves: 500 }
       ],
       keyword_monopoly: [
-        { keyword: 'champion monopoly kw', pin_ids: ['99999999999902'], best_rank: 1 },
-        { keyword: 'kw-noise-0', pin_ids: ['1000000000000'], best_rank: 2 }
-      ],
-      cadence_matrix: [{ date: '2026-12-01', slot_refs: ['99999999999901', '99999999999902', '1000000000000'] }]
+        { keyword: 'champion monopoly kw', top_slot_pin_id: '99999999999902', top_slot_share_pct: 100, slot_refs: [{ pin_id: '99999999999902', rank_position: 1, is_displaced: false }] },
+        { keyword: 'kw-noise-0', top_slot_pin_id: '10000000000000', top_slot_share_pct: 100, slot_refs: [{ pin_id: '10000000000000', rank_position: 3, is_displaced: false }] }
+      ]
     };
-    assert.ok(measureUtf8JsonBytes(baseline) > WIRE_BUDGET_BYTES);
+    const origCount = baseline.ranked_pins.length;
+    assert.ok(measureUtf8JsonBytes(baseline) > 90 * 1024);
 
     const budgeted = enforceDossierWireBudget(baseline);
     assert.ok(measureUtf8JsonBytes(budgeted) < WIRE_BUDGET_BYTES);
-    assert.equal(budgeted.money_urls[0]?.slug, '/champion-money-url');
+    assert.ok(budgeted.ranked_pins.length < origCount, 'Must actually trigger selectPrioritizedRankedPins/pruneDossierCollections');
+    assert.equal(budgeted.money_urls[0]?.clean_slug, '/champion-money-url');
     assert.equal(budgeted.keyword_monopoly[0]?.keyword, 'champion monopoly kw');
+    assert.equal(budgeted.keyword_monopoly[0]?.top_slot_pin_id, '99999999999902');
 
     const keptIds = new Set(budgeted.ranked_pins.map((p) => String(p.pin_id)));
     assert.ok(keptIds.has('99999999999901') && keptIds.has('99999999999902'));
-    for (const u of budgeted.money_urls) {
-      assert.ok(keptIds.has(String(u.sample_pin_id)));
-      for (const pid of u.pin_ids) assert.ok(keptIds.has(String(pid)));
+    for (const u of budgeted.money_urls) for (const pid of u.pin_ids) assert.ok(keptIds.has(String(pid)));
+    for (const k of budgeted.keyword_monopoly) {
+      assert.ok(keptIds.has(String(k.top_slot_pin_id)));
+      for (const ref of k.slot_refs) assert.ok(keptIds.has(String(ref.pin_id)));
     }
-    for (const k of budgeted.keyword_monopoly) for (const pid of k.pin_ids) assert.ok(keptIds.has(String(pid)));
-    for (const row of budgeted.cadence_matrix) for (const pid of row.slot_refs) assert.ok(keptIds.has(String(pid)));
   });
 });
 
@@ -403,7 +407,8 @@ describe('Wave 3 Track B: All 4 Stored-XSS Wire Closures (R2-S4-P1-8) + S-02 Sin
       html_note: 'Hello <svg onload=alert(1)> world',
       target_uri: 'javascript:void(0)',
       uris: ['https://safe-site.com/page', 'javascript:alert(2)', 'data:text/html,xss'],
-      arbitrary_list: ['safe label', 'javascript:alert(3)', '<script>x()</script>', 'campaign_folder:10']
+      arbitrary_list: ['safe label', 'javascript:alert(3)', '<script>x()</script>', 'campaign_folder:10'],
+      ideas_pivots: ['javascript:alert(4)', '<script>p()</script>', { id: '123', url: '/ideas/boho/123/', name: 'Boho' }]
     });
     assert.equal(cleaned.custom_note, undefined);
     assert.equal(cleaned.sneaky_entity, undefined);
@@ -413,6 +418,7 @@ describe('Wave 3 Track B: All 4 Stored-XSS Wire Closures (R2-S4-P1-8) + S-02 Sin
     assert.equal(cleaned.html_note, 'Hello &lt;svg onload=alert(1)&gt; world');
     assert.deepEqual(cleaned.uris, ['https://safe-site.com/page']);
     assert.deepEqual(cleaned.arbitrary_list, ['safe label', '&lt;script&gt;x()&lt;/script&gt;', 'campaign_folder:10']);
+    assert.deepEqual([cleaned.ideas_pivots[0], cleaned.ideas_pivots[1]?.id], ['&lt;script&gt;p()&lt;/script&gt;', '123']);
   });
 
   it('closes Leak 1 (creator-top-urls-format) and Leak 2 + S-02 single SQL pass (serp-promoted-queries)', async () => {
@@ -472,14 +478,9 @@ describe('Wave 3 Track B: All 4 Stored-XSS Wire Closures (R2-S4-P1-8) + S-02 Sin
     assert.equal(promotedSqlCalls, 1, 'S-02: listFolderPromotedPins MUST execute ONE single SQL pass');
     assert.equal(promoRes.promoted_pins.length, 1);
     const ad = promoRes.promoted_pins[0];
-    assert.equal(ad.raw_unallowlisted_leak, undefined);
-    assert.equal(ad.destination_url, '');
-    assert.equal(ad.dominant_color, null);
-    assert.equal(ad.metadata.evil_url, undefined);
-    assert.equal(ad.metadata.note, '&lt;script&gt;x&lt;/script&gt;');
-    assert.deepEqual(ad.metadata.nested, ['ok']);
+    assert.deepEqual([ad.raw_unallowlisted_leak, ad.destination_url, ad.dominant_color, ad.metadata.evil_url], [undefined, '', null, undefined]);
+    assert.deepEqual([ad.metadata.note, ad.metadata.nested], ['&lt;script&gt;x&lt;/script&gt;', ['ok']]);
     assert.ok(!ad.title.includes('<script>') && !ad.advertiser_name.includes('<img') && !ad.creative_key.includes('<script>'));
-    assert.deepEqual(promoRes.domain_options, ['safe-ad.com']);
-    assert.deepEqual(promoRes.keyword_options, ['&lt;b&gt;summer decor&lt;/b&gt;']);
+    assert.deepEqual([promoRes.domain_options, promoRes.keyword_options], [['safe-ad.com'], ['&lt;b&gt;summer decor&lt;/b&gt;']]);
   });
 });

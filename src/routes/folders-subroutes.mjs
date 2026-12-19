@@ -33,6 +33,7 @@ import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/w
 import { jsonResponse } from '../http/security-and-response.mjs';
 import {
   enforceArrayWireBudget,
+  enforceTaxonomyRoomWireBudget,
   paginateArraySlice,
   parseCampaignRoomPagination
 } from '../lib/wire-budget.mjs';
@@ -360,12 +361,9 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         tabSort: searchParams.get('tab_sort') || '', pairsMode: searchParams.get('pairs_mode') || 'pairs',
         refresh, includeAll: searchParams.get('include_all') === 'true', verifiedFolder: own.folderRow
       });
-      const budgeted = enforceArrayWireBudget(payload, {
-        listPaths: ['tabs.interests.items', 'tabs.pairs.items'],
-        auxTrimSteps: [(p) => {
-          if (Array.isArray(p?.category_capsules) && p.category_capsules.length > 12) p.category_capsules = p.category_capsules.slice(0, 12);
-          if (Array.isArray(p?.tabs?.hierarchy?.roots) && p.tabs.hierarchy.roots.length > 10) p.tabs.hierarchy.roots = p.tabs.hierarchy.roots.slice(0, 10);
-        }]
+      const budgeted = enforceTaxonomyRoomWireBudget(payload, {
+        tab: searchParams.get('tab') || '',
+        pairsMode: searchParams.get('pairs_mode') || 'pairs'
       });
       return jsonResponse(budgeted, 200, refresh ? 0 : 15);
     } catch (err) {

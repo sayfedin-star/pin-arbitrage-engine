@@ -66,14 +66,8 @@ export function hasDangerousExecutableUriScheme(value) {
   let cur = raw;
   for (let pass = 0; pass < 3 && cur.includes('&'); pass++) {
     const next = cur.replace(FLEX_SCHEME_ENTITY_RE, (m, dec, hex, named) => {
-      if (dec !== undefined) {
-        const cp = Number.parseInt(dec, 10);
-        return (Number.isInteger(cp) && cp >= 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)) ? String.fromCodePoint(cp) : m;
-      }
-      if (hex !== undefined) {
-        const cp = Number.parseInt(hex, 16);
-        return (Number.isInteger(cp) && cp >= 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)) ? String.fromCodePoint(cp) : m;
-      }
+      const cp = dec !== undefined ? Number.parseInt(dec, 10) : (hex !== undefined ? Number.parseInt(hex, 16) : -1);
+      if (cp >= 0) return (cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)) ? String.fromCodePoint(cp) : m;
       const low = String(named || '').toLowerCase();
       return low === 'amp' ? '&' : (low === 'colon' ? ':' : (low === 'tab' ? '\t' : (low === 'newline' ? '\n' : m)));
     });
@@ -369,8 +363,12 @@ export function sanitizeWireMetadata(raw, options = {}, depth = 0) {
       }, []);
       out[k] = decodeText ? markWireDecoded(crumbs) : crumbs;
     } else if (k === 'ideas_pivots' && Array.isArray(v)) {
-      const pivots = v.map((p) => {
-        if (!p || typeof p !== 'object' || p instanceof Date) return p instanceof Date ? serializeDateIso(p) : p;
+      const pivots = v.reduce((acc, p) => {
+        if (typeof p === 'string') {
+          if (!hasDangerousExecutableUriScheme(p)) acc.push(escapeRawHtmlTags(decodeWireTextOnce(p, skipDecode)));
+          return acc;
+        }
+        if (!p || typeof p !== 'object' || p instanceof Date) { acc.push(p instanceof Date ? serializeDateIso(p) : p); return acc; }
         const rawId = toSafePrimitiveString(p.id).trim();
         const isIdeasPath = typeof p.url === 'string' && /^\/ideas\//i.test(decodeHtmlEntities(p.url).trim());
         const obj = {
@@ -378,8 +376,9 @@ export function sanitizeWireMetadata(raw, options = {}, depth = 0) {
           url: typeof p.url === 'string' ? sanitizeHttpUrl(p.url, { allowRelative: true, pinterestBase: isIdeasPath }) : '',
           id: /^\d+$/.test(rawId) ? rawId : ''
         };
-        return decodeText ? markWireDecoded(obj) : obj;
-      });
+        acc.push(decodeText ? markWireDecoded(obj) : obj);
+        return acc;
+      }, []);
       out[k] = decodeText ? markWireDecoded(pivots) : pivots;
     } else if (Array.isArray(v) && isUrlKey(k)) {
       if (PLURAL_OR_MAP_URL_KEY_RE.test(k)) {
