@@ -61,23 +61,26 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
     return (Array.isArray(batchRows) ? batchRows : []).map((r) => Number(r.id)).filter((id) => Number.isInteger(id) && id > 0);
   }
 
+  const wid = cfg.workspaceIdInput ?? null;
+  const kfWidSql = wid !== null ? dbSql`AND kf.workspace_id = ${wid}` : dbSql``;
+  const fciWidSql = wid !== null ? dbSql`AND fci.workspace_id = ${wid}` : dbSql``;
+  const wwWidSql = wid !== null ? dbSql`AND ww.workspace_id = ${wid}` : dbSql``;
+  const wctpWidSql = wid !== null ? dbSql`AND wctp.workspace_id = ${wid}` : dbSql``;
+
   if (cfg.folderIdInput !== null) {
     const folderRows = await dbSql`
       WITH ordered_creators AS (
         SELECT cp.id, (ROW_NUMBER() OVER (ORDER BY cp.id ASC) - 1) AS row_idx
-        FROM competitor_profiles cp
-        WHERE ${creatorNotRemoved404Sql(dbSql, 'cp')}
+        FROM folder_competitor_items fci
+        JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
+        JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+        WHERE fci.folder_id = ${cfg.folderIdInput}
+          AND fci.is_active = TRUE
+          ${fciWidSql}
+          ${kfWidSql}
+          AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
+          AND ${creatorNotRemoved404Sql(dbSql, 'cp')}
           AND ${creatorNotPersonalStatusSql(dbSql, 'cp')}
-          AND EXISTS (
-            SELECT 1
-            FROM folder_competitor_items fci
-            JOIN keyword_folders kf ON kf.id = fci.folder_id
-            WHERE fci.competitor_id = cp.id
-              AND fci.folder_id = ${cfg.folderIdInput}
-              AND fci.is_active = TRUE
-              AND (${cfg.workspaceIdInput}::int IS NULL OR kf.workspace_id = ${cfg.workspaceIdInput})
-              AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
-          )
       )
       SELECT id FROM ordered_creators
       WHERE MOD(row_idx, ${cfg.workerTotal}) = ${cfg.workerIndex};
@@ -86,42 +89,41 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
   }
 
   const rows = await dbSql`
-    WITH ordered_creators AS (
+    WITH candidate_creator_ids AS (
+      SELECT cp_w.id
+      FROM workspace_watchlist ww
+      JOIN competitor_profiles cp_w ON cp_w.username = ww.entity_key
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+      WHERE ww.entity_type = 'creator'
+        ${wwWidSql}
+        AND ww.is_paused = FALSE
+        AND ${watchlistCreatorActivePredicateSql(dbSql, { wwAlias: 'ww', wsAlias: 'ws' })}
+      UNION
+      SELECT fci.competitor_id AS id
+      FROM folder_competitor_items fci
+      JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
+      WHERE fci.is_active = TRUE
+        ${fciWidSql}
+        ${kfWidSql}
+        AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
+      UNION
+      SELECT wctp.competitor_id AS id
+      FROM workspace_creator_tracked_pins wctp
+      JOIN competitor_profiles cp_t ON cp_t.id = wctp.competitor_id
+      WHERE wctp.is_active = TRUE
+        ${wctpWidSql}
+        AND (
+          EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
+          OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp_t.username AND ww_w.is_paused = FALSE)
+        )
+        AND ${trackedCreatorPinWatchlistGuardSql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp_t' })}
+    ),
+    ordered_creators AS (
       SELECT cp.id, (ROW_NUMBER() OVER (ORDER BY cp.id ASC) - 1) AS row_idx
-      FROM competitor_profiles cp
+      FROM candidate_creator_ids cci
+      JOIN competitor_profiles cp ON cp.id = cci.id
       WHERE ${creatorNotRemoved404Sql(dbSql, 'cp')}
         AND ${creatorNotPersonalStatusSql(dbSql, 'cp')}
-        AND (
-          EXISTS (
-            SELECT 1 FROM workspace_watchlist ww
-            LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-            WHERE ww.entity_type = 'creator'
-              AND (${cfg.workspaceIdInput}::int IS NULL OR ww.workspace_id = ${cfg.workspaceIdInput})
-              AND ww.is_paused = FALSE
-              AND ww.entity_key = cp.username
-              AND ${watchlistCreatorActivePredicateSql(dbSql, { wwAlias: 'ww', wsAlias: 'ws' })}
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM folder_competitor_items fci
-            JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
-            WHERE fci.competitor_id = cp.id
-              AND fci.is_active = TRUE
-              AND (${cfg.workspaceIdInput}::int IS NULL OR kf.workspace_id = ${cfg.workspaceIdInput})
-              AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
-          )
-          OR EXISTS (
-            SELECT 1 FROM workspace_creator_tracked_pins wctp
-            WHERE (${cfg.workspaceIdInput}::int IS NULL OR wctp.workspace_id = ${cfg.workspaceIdInput})
-              AND wctp.competitor_id = cp.id
-              AND wctp.is_active = TRUE
-              AND (
-                EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = cp.id AND fci_w.is_active = TRUE)
-                OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp.username AND ww_w.is_paused = FALSE)
-              )
-              AND ${trackedCreatorPinWatchlistGuardSql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
-          )
-        )
     )
     SELECT id FROM ordered_creators
     WHERE MOD(row_idx, ${cfg.workerTotal}) = ${cfg.workerIndex};

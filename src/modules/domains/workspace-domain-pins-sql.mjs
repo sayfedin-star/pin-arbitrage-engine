@@ -1,27 +1,13 @@
 /**
  * src/modules/domains/workspace-domain-pins-sql.mjs
  *
- * Canonical inverted workspace-admitted pin-ID & external-domain CTE foundation (`< 180 LOC`).
+ * Canonical inverted workspace-admitted pin-ID CTE foundation (`< 90 LOC`).
  * Resolves `ws_owned_keywords`, `ws_owned_creators`, and `ws_admitted_pins` across the 5 indexed
- * discovery-only workspace tables FIRST, then joins `universal_master_pins` strictly by PK (`pin_id`)
- * so workspace domain eligibility & dossier checks never scan unowned master catalog rows.
+ * discovery-only workspace tables FIRST so workspace owner cache warming joins `universal_master_pins`
+ * strictly by PK (`pin_id`) without scanning unowned master catalog rows.
  */
 
-import { assertSafeTableAlias, makeRawSqlFragment as makeRawFragment } from '../../lib/sql-guards.mjs';
-import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import {
-  canonicalExternalDomainSql,
-  eligibleExternalDomainSql
-} from '../../domain/pin-intelligence-domain.mjs';
 import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../workspaces/entity-status-sql.mjs';
-
-function normalizedAdmittedPinDomainSql(sql, umpAlias = 'ump') {
-  const a = assertSafeTableAlias(umpAlias);
-  const rawFallback = `COALESCE(NULLIF(BTRIM(${a}.clean_domain), ''), ${a}.domain, '')`;
-  const canonFallback = `REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(BTRIM(${rawFallback}, E' \\t\\r\\n\\f')), '^https?://', ''), '[/?#].*$', ''), '^.*@', ''), ':[0-9]*$', ''), '\\.+$', ''), '^www\\.', '')`;
-  const expr = `CASE WHEN ${a}.clean_domain IS NOT NULL AND ${a}.clean_domain <> '' AND LEFT(${a}.clean_domain, 4) <> 'www.' AND RIGHT(${a}.clean_domain, 1) <> '.' AND TRANSLATE(${a}.clean_domain, 'abcdefghijklmnopqrstuvwxyz0123456789.-', '') = '' THEN ${a}.clean_domain::text ELSE ${canonFallback} END`;
-  return makeRawFragment(sql, expr);
-}
 
 /**
  * Emits comma-separated CTE definitions (`ws_owned_keywords`, `ws_owned_creators`, `ws_admitted_pins`)
@@ -84,50 +70,4 @@ export function buildWorkspaceAdmittedPinsCtesSql(sql, wid) {
         ON wctp.workspace_id = ${wid} AND wctp.competitor_id = woc.competitor_id
       WHERE wctp.is_active = TRUE
     )`;
-}
-
-/**
- * Emits the UNION body resolving all eligible external domains owned by `wid` across:
- * 1. `workspace_watchlist` (`entity_type = 'domain'`)
- * 2. `folder_pinned_domains`
- * 3. `ws_admitted_pins wp JOIN universal_master_pins ump ON ump.pin_id = wp.pin_id` (PK join,
- *    non-repin, non-linkless, live-pin predicate, canonical external host filter).
- */
-export function buildWorkspaceOwnedExternalDomainsUnionSql(sql, wid) {
-  const canonWwSql = canonicalExternalDomainSql(sql, 'ww.entity_key');
-  const canonFpdSql = canonicalExternalDomainSql(sql, 'fpd.domain');
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const normPinDomSql = normalizedAdmittedPinDomainSql(sql, 'ump');
-  const eligibleDomSql = eligibleExternalDomainSql(sql, 'ed.domain');
-
-  return sql`
-    SELECT ed.domain
-    FROM workspace_watchlist ww
-    -- Protective OFFSET 0 fence: prevents PostgreSQL from pushing regex evaluation below joins or duplicating canonical domain scalar subqueries.
-    CROSS JOIN LATERAL (SELECT (${canonWwSql}) AS domain OFFSET 0) ed
-    WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL
-      AND ${eligibleDomSql}
-    UNION
-    SELECT ed.domain
-    FROM folder_pinned_domains fpd
-    JOIN keyword_folders kf ON kf.id = fpd.folder_id
-    -- Protective OFFSET 0 fence: prevents PostgreSQL from pushing regex evaluation below joins or duplicating canonical domain scalar subqueries.
-    CROSS JOIN LATERAL (SELECT (${canonFpdSql}) AS domain OFFSET 0) ed
-    WHERE kf.workspace_id = ${wid} AND fpd.domain IS NOT NULL
-      AND ${eligibleDomSql}
-    UNION
-    SELECT ed.domain
-    FROM ws_admitted_pins wp
-    CROSS JOIN LATERAL (
-      SELECT (${normPinDomSql}) AS domain
-      FROM universal_master_pins ump
-      WHERE ump.pin_id = wp.pin_id
-        AND COALESCE(ump.is_linkless, FALSE) = FALSE
-        AND ${livePinSql}
-        AND ump.deleted_at IS NULL
-        AND COALESCE(ump.clean_domain, ump.domain, '') <> ''
-      -- Protective OFFSET 0 fence: prevents PostgreSQL from pushing regex normalization below DISTINCT aggregation or duplicating scalar subqueries.
-      OFFSET 0
-    ) ed
-    WHERE ${eligibleDomSql}`;
 }

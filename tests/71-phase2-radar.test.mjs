@@ -152,7 +152,8 @@ describe('71.2 — Uncapped Single-Pass SQL Isolation, Active Keyword Provenance
       assert.match(sqlText, /\(b\.has_displaced_serp AND NOT b\.has_active_serp\) AS is_vault_only/i);
       assert.equal(/ump\.daily_save_velocity\s*>\s*0|ump\.gains_5d\s*>\s*0/i.test(sqlText), false);
       if (win === '3d') {
-        assert.match(sqlText, /pa_recent_pdm_3d AS MATERIALIZED/i);
+        assert.equal(/\bpa_recent_pdm_3d\b|\bpa_3d_map\b/i.test(sqlText), false, '3d: eliminates pa_recent_pdm_3d and pa_3d_map');
+        assert.match(sqlText, /CROSS JOIN LATERAL[\s\S]*FROM pins_daily_metrics r3[\s\S]*r3\.pin_id = lu\.pin_id/i);
         assert.match(sqlText, /LAG\(r3\.save_count\)/i);
         assert.match(sqlText, /10000001/);
       }

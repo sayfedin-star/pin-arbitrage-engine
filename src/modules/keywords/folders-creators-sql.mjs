@@ -110,24 +110,27 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
   const discVelLatSql = buildWorkspaceDailyVelocityLateralSql(sql, {
     pinIdExpr: 'ump_v.pin_id', umpAlias: 'ump_v', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel'
   });
+  const validHandleExprSql = validUmpCreatorHandlePredSql(sql, 'cr_role.clean_username');
   const handleFilterSql = filterValidHandles
-    ? validUmpCreatorHandlePredSql(sql, 'cr_role.clean_username')
+    ? validHandleExprSql
     : sql`cr_role.clean_username IS NOT NULL AND cr_role.clean_username <> ''`;
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const liveUmpVelSql = liveMasterPinPredicateSql(sql, 'ump_v');
 
   return sql`all_folder_pins AS MATERIALIZED (
+      WITH membership_union AS MATERIALIZED (${membershipUnionSql})
       SELECT
         ${fid}::int AS folder_id,
         mu.kw_id AS keyword_id,
         mu.pin_id,
         cr_role.clean_username,
+        (${validHandleExprSql}) AS is_valid_handle,
         cr_role.is_orig AS is_origin_creator,
         cr_role.is_saved AS is_saved_by_pinner,
         ump.save_count,
         COALESCE(mu.active_rank_position, mu.active_guest_rank_position, mu.displaced_rank) AS current_rank,
         (mu.surface_name = 'displaced_vault') AS is_displaced
-      FROM (${membershipUnionSql}) mu
+      FROM membership_union mu
       JOIN universal_master_pins ump ON ump.pin_id = mu.pin_id
       CROSS JOIN LATERAL (
         SELECT
@@ -166,8 +169,9 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
       LEFT JOIN ws_pin_anchors pa ON pa.pin_id = fpi.pin_id
       ${discVelLatSql}
     ),
-    aggregated_creators AS (
+    aggregated_creators AS MATERIALIZED (
       SELECT afp.clean_username,
+        BOOL_OR(afp.is_valid_handle) AS is_valid_handle,
         COUNT(DISTINCT afp.pin_id)::int AS pin_count,
         COUNT(DISTINCT afp.pin_id)::int AS campaign_pins_count,
         COUNT(DISTINCT afp.pin_id) FILTER (WHERE NOT afp.is_displaced)::int AS active_pin_count,

@@ -367,8 +367,9 @@ export async function runPg16Gate11InvariantsAndColdBenchTests(sql) {
         label: `gate11c.breakoutRadar500(${win})`,
         cpuScale,
         maxBaseMs: win === '24h' ? 25.0 : 30.0,
-        maxSharedBlocks: win === '24h' ? 1200 : 1800,
+        maxSharedBlocks: win === '24h' ? 1200 : 4000,
         maxTempWrittenBlocks: 0,
+        requiredIndex: win === '3d' ? 'pins_daily_metrics_pkey' : null,
         requireOneTimeFilter: true
       });
       assert.equal(

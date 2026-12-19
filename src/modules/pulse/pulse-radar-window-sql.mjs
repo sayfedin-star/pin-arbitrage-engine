@@ -10,11 +10,12 @@ import { eligibleExternalDomainSql } from '../../domain/pin-intelligence-domain.
 import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
 import { sqlFrag, fragSqlAdapter } from '../domains/rollup-workspace-scope.mjs';
 import {
-  RECENT_3D_PDM_CTE_FRAG,
-  buildDay1BlockedExpr,
+  buildPulse3dGainsLateralFrag,
   buildPulseSaveVelocityLateralFrag,
   buildPulseRepinDeltaLateralFrag
 } from './pulse-single-pass-helpers.mjs';
+
+const GAINS_3D_LATERAL_FRAG = buildPulse3dGainsLateralFrag();
 
 const SAVE_VEL_24H_FRAG = buildPulseSaveVelocityLateralFrag('lu', 'lu.anchor_date');
 const SAVE_VEL_3D_G3_FRAG = buildPulseSaveVelocityLateralFrag('g3', 'g3.anchor_date');
@@ -26,15 +27,10 @@ const REPIN_DELTA_3D_G3_FRAG = buildPulseRepinDeltaLateralFrag('g3', 'g3.anchor_
   saveVelCol: 'daily_save_velocity',
   deltaSavesCol: 'delta_saves_24h'
 });
-const DAY1_INLINE_3D_FRAG = sqlFrag([buildDay1BlockedExpr('lu', 'lu.anchor_date')]);
 
 export function buildPulseGainingPinsCtesSql({ is3d }) {
   if (is3d) {
-    return sqlFrag`${RECENT_3D_PDM_CTE_FRAG},
-    pa_3d_map AS MATERIALIZED (
-      SELECT COALESCE(jsonb_object_agg(pin_id, gains_3d), '{}'::jsonb) AS gains_map
-      FROM pa_recent_pdm_3d
-    ),
+    return sqlFrag`,
     gaining_pins AS MATERIALIZED (
       SELECT
         g3.pin_id, g3.has_active_serp, g3.has_campaign_tracked, g3.has_displaced_serp,
@@ -55,13 +51,11 @@ export function buildPulseGainingPinsCtesSql({ is3d }) {
           lu.clean_domain, lu.domain, lu.creator_username, lu.created_at_pinterest,
           lu.first_discovered_at, lu.last_scraped_at, lu.anchor_date,
           lu.daily_save_velocity, lu.daily_repin_velocity, lu.delta_saves_24h, lu.delta_repins_24h,
-          (m3.gains_map->>lu.pin_id)::bigint AS gains_3d
+          p3.gains_3d
         FROM live_universe lu
-        CROSS JOIN pa_3d_map m3
-        WHERE lu.is_hydrated = TRUE
-          AND NOT (${DAY1_INLINE_3D_FRAG})
-          AND (m3.gains_map ? lu.pin_id)
-          AND (m3.gains_map->>lu.pin_id)::bigint > 0
+        CROSS JOIN (SELECT (NOW() AT TIME ZONE 'UTC')::date AS d_today) dt
+        ${GAINS_3D_LATERAL_FRAG}
+        WHERE p3.gains_3d > 0
       ) g3
       ${SAVE_VEL_3D_G3_FRAG}
       ${REPIN_DELTA_3D_G3_FRAG}
@@ -145,36 +139,35 @@ export function buildPulseWinningCtesSql({ safeWid, safeFid }) {
       WHERE kip.workspace_id = ${safeWid}
     ),
     winning_serp_agg AS MATERIALIZED (
-      SELECT COALESCE(jsonb_object_agg(s.pin_id, s.serp_keywords), '{}'::jsonb) AS serp_map
-      FROM (
-        SELECT
-          ksp.pin_id,
-          jsonb_agg(
-            jsonb_build_object(
-              'keyword_id', ksp.keyword_id, 'keyword_text', akm.keyword, 'keyword_slug', akm.canonical_keyword,
-              'keyword_category', COALESCE(NULLIF(akm.category, ''), 'General'),
-              'rank_position', CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.rank_position, 0) ELSE NULL END,
-              'prev_rank_position', CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.prev_rank_position, 0) ELSE NULL END,
-              'guest_rank_position', CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.guest_rank_position, 0) ELSE NULL END,
-              'prev_guest_rank_position', CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.prev_guest_rank_position, 0) ELSE NULL END,
-              'last_known_rank', LEAST(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0)),
-              'is_displaced', ksp.is_displaced,
-              'folders', COALESCE(kwf.folders, '[]'::jsonb)
-            )
-            ORDER BY ksp.is_displaced ASC, NULLIF(ksp.rank_position, 0) ASC NULLS LAST, NULLIF(ksp.guest_rank_position, 0) ASC NULLS LAST, LEAST(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0)) ASC NULLS LAST, ksp.keyword_id ASC
-          ) AS serp_keywords
-        FROM winning_pins_base wpb
-        JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${safeWid} AND ksp.pin_id = wpb.pin_id
-        JOIN active_kw_meta akm ON akm.keyword_id = ksp.keyword_id
-        LEFT JOIN kw_folders kwf ON kwf.keyword_id = ksp.keyword_id
-        LEFT JOIN ws_ignored_pins wip ON wip.keyword_id = ksp.keyword_id AND wip.pin_id = ksp.pin_id
-        WHERE ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
-          AND wip.pin_id IS NULL
-        GROUP BY ksp.pin_id
-      ) s
+      SELECT
+        ksp.pin_id,
+        jsonb_agg(
+          jsonb_build_object(
+            'keyword_id', ksp.keyword_id, 'keyword_text', akm.keyword, 'keyword_slug', akm.canonical_keyword,
+            'keyword_category', COALESCE(NULLIF(akm.category, ''), 'General'),
+            'rank_position', CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.rank_position, 0) ELSE NULL END,
+            'prev_rank_position', CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.prev_rank_position, 0) ELSE NULL END,
+            'guest_rank_position', CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.guest_rank_position, 0) ELSE NULL END,
+            'prev_guest_rank_position', CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.prev_guest_rank_position, 0) ELSE NULL END,
+            'last_known_rank', LEAST(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0)),
+            'is_displaced', ksp.is_displaced,
+            'folders', COALESCE(kwf.folders, '[]'::jsonb)
+          )
+          ORDER BY ksp.is_displaced ASC, NULLIF(ksp.rank_position, 0) ASC NULLS LAST, NULLIF(ksp.guest_rank_position, 0) ASC NULLS LAST, LEAST(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0)) ASC NULLS LAST, ksp.keyword_id ASC
+        ) AS serp_keywords
+      FROM winning_pins_base wpb
+      JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${safeWid} AND ksp.pin_id = wpb.pin_id
+      JOIN active_kw_meta akm ON akm.keyword_id = ksp.keyword_id
+      LEFT JOIN kw_folders kwf ON kwf.keyword_id = ksp.keyword_id
+      LEFT JOIN ws_ignored_pins wip ON wip.keyword_id = ksp.keyword_id AND wip.pin_id = ksp.pin_id
+      WHERE ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
+        AND wip.pin_id IS NULL
+      GROUP BY ksp.pin_id
     ),
     winning_creator_attr AS MATERIALIZED (
-      SELECT COALESCE(jsonb_object_agg(wch.clean_handle, ${k2CreatorAttrFrag}), '{}'::jsonb) AS attr_map
+      SELECT
+        wch.clean_handle,
+        ${k2CreatorAttrFrag} AS attr_json
       FROM (
         SELECT DISTINCT NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(wpb.creator_username, ''), '@', ''))), '') AS clean_handle
         FROM winning_pins_base wpb
@@ -204,16 +197,17 @@ export function buildPulseWinningCtesSql({ safeWid, safeFid }) {
           ELSE ump.visual_annotations
         END AS visual_annotations,
         COALESCE(NULLIF(ump.creation_method, ''), 'pinterest_platform') AS creation_method,
-        COALESCE(((wca.attr_map->NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(wpb.creator_username, ''), '@', ''))), ''))->>'has_creator_studio')::boolean, FALSE) AS has_creator_studio,
-        (wca.attr_map->NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(wpb.creator_username, ''), '@', ''))), ''))->>'profile_status' AS profile_status,
-        COALESCE(wsa.serp_map->wpb.pin_id, '[]'::jsonb) AS serp_keywords,
+        COALESCE((wca.attr_json->>'has_creator_studio')::boolean, FALSE) AS has_creator_studio,
+        wca.attr_json->>'profile_status' AS profile_status,
+        COALESCE(wsa.serp_keywords, '[]'::jsonb) AS serp_keywords,
         COALESCE(wtk.tracked_folders, '[]'::jsonb) AS tracked_folders,
         COALESCE(wtk.tracked_sources, ARRAY[]::text[]) AS tracked_sources,
         wtk.matched_keyword_id, COALESCE(wtk.matched_keyword_text, '') AS matched_keyword_text,
         COALESCE(wtk.matched_keyword_slug, '') AS matched_keyword_slug, COALESCE(wtk.matched_keyword_category, '') AS matched_keyword_category
       FROM winning_pins_base wpb
-      CROSS JOIN winning_serp_agg wsa
-      CROSS JOIN winning_creator_attr wca
+      LEFT JOIN winning_serp_agg wsa ON wsa.pin_id = wpb.pin_id
+      LEFT JOIN winning_creator_attr wca
+        ON wca.clean_handle = NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(wpb.creator_username, ''), '@', ''))), '')
       JOIN universal_master_pins ump ON ump.pin_id = wpb.pin_id
       LEFT JOIN LATERAL (
         SELECT

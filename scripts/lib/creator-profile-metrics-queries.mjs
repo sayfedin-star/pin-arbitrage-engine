@@ -172,30 +172,49 @@ export async function loadCreatorHistoryBaselinesBatch(sql, competitorIds = []) 
   if (cleanIds.length === 0) return historyMap;
 
   const rows = await sql`
-    WITH p24 AS (
-      SELECT DISTINCT ON (competitor_id) competitor_id, monthly_reach, profile_views, total_pins, total_boards
-      FROM competitor_history_snapshots
-      WHERE competitor_id = ANY(${cleanIds}::int[]) AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
-      ORDER BY competitor_id, recorded_date DESC
+    WITH bounds AS (
+      SELECT (NOW() AT TIME ZONE 'UTC')::date AS d_today,
+             ((NOW() AT TIME ZONE 'UTC')::date - 6) AS d_7d
     ),
-    b7d AS (
-      SELECT DISTINCT ON (competitor_id) competitor_id, monthly_reach, profile_views, total_pins, total_boards
-      FROM competitor_history_snapshots
-      WHERE competitor_id = ANY(${cleanIds}::int[]) AND recorded_date <= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '6 days')::date
-      ORDER BY competitor_id, recorded_date DESC
+    ranked AS (
+      SELECT
+        chs.competitor_id, chs.monthly_reach, chs.profile_views, chs.total_pins, chs.total_boards,
+        (ROW_NUMBER() OVER w_desc = 1) AS is_p24,
+        (chs.recorded_date <= b.d_7d AND COALESCE(LAG(chs.recorded_date) OVER w_desc > b.d_7d, TRUE)) AS is_b7d,
+        (LEAD(chs.recorded_date) OVER w_desc IS NULL) AS is_earliest
+      FROM competitor_history_snapshots chs
+      CROSS JOIN bounds b
+      WHERE chs.competitor_id = ANY(${cleanIds}::int[])
+        AND chs.recorded_date < b.d_today
+      WINDOW w_desc AS (PARTITION BY chs.competitor_id ORDER BY chs.recorded_date DESC)
     ),
-    earliest AS (
-      SELECT DISTINCT ON (competitor_id) competitor_id, monthly_reach, profile_views, total_pins, total_boards
-      FROM competitor_history_snapshots
-      WHERE competitor_id = ANY(${cleanIds}::int[]) AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
-      ORDER BY competitor_id, recorded_date ASC
+    picked AS (
+      SELECT
+        r.competitor_id, r.is_p24, r.is_b7d, r.is_earliest,
+        json_build_object(
+          'competitor_id', r.competitor_id,
+          'monthly_reach', r.monthly_reach,
+          'profile_views', r.profile_views,
+          'total_pins', r.total_pins,
+          'total_boards', r.total_boards
+        ) AS snap_json
+      FROM ranked r
+      WHERE r.is_p24 OR r.is_b7d OR r.is_earliest
+    ),
+    per_comp AS (
+      SELECT
+        p.competitor_id,
+        (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_p24))[1] AS prior_24h,
+        COALESCE(
+          (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_b7d))[1],
+          (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_earliest))[1]
+        ) AS baseline_7d
+      FROM picked p
+      GROUP BY p.competitor_id
     )
-    SELECT u.cid AS competitor_id, row_to_json(p24) AS prior_24h,
-           COALESCE(row_to_json(b7d), row_to_json(earliest)) AS baseline_7d
+    SELECT u.cid AS competitor_id, pc.prior_24h, pc.baseline_7d
     FROM unnest(${cleanIds}::int[]) AS u(cid)
-    LEFT JOIN p24 ON p24.competitor_id = u.cid
-    LEFT JOIN b7d ON b7d.competitor_id = u.cid
-    LEFT JOIN earliest ON earliest.competitor_id = u.cid;
+    LEFT JOIN per_comp pc ON pc.competitor_id = u.cid;
   `;
   for (const r of (Array.isArray(rows) ? rows : [])) {
     historyMap.set(Number(r.competitor_id), { prior24h: r.prior_24h || null, baseline7d: r.baseline_7d || null });

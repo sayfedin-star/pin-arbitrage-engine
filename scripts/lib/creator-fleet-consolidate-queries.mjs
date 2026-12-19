@@ -27,17 +27,25 @@ export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
   const hasTargets = targetAccounts.length > 0;
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
+  const umpTargetFilterSql = hasTargets
+    ? sql`AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${targetAccounts}::text[])`
+    : sql``;
+  const cpTargetWhereSql = hasTargets ? sql`WHERE cp.username = ANY(${targetAccounts}::text[])` : sql``;
+  const cpTargetAndSql = hasTargets ? sql`AND cp.username = ANY(${targetAccounts}::text[])` : sql``;
   return sql`
     WITH winners_agg AS (
       SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS account_username, COUNT(*)::int AS qualified_winners
       FROM universal_master_pins ump
-      WHERE ${liveUmpSql} AND ump.is_hydrated = TRUE AND (COALESCE(ump.save_count, 0) >= 500 OR COALESCE(ump.daily_save_velocity, 0) >= 5)
+      WHERE ${liveUmpSql} AND ump.is_hydrated = TRUE
+        AND (COALESCE(ump.save_count, 0) >= 500 OR COALESCE(ump.daily_save_velocity, 0) >= 5)
+        ${umpTargetFilterSql}
       GROUP BY 1
     ),
     catalog_agg AS (
       SELECT cp.id AS competitor_id, COUNT(cbp.pin_id)::int AS catalog_pins
       FROM competitor_profiles cp
       LEFT JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
+      ${cpTargetWhereSql}
       GROUP BY cp.id
     )
     SELECT
@@ -68,7 +76,7 @@ export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
     LEFT JOIN winners_agg wa ON wa.account_username = cp.username
     LEFT JOIN catalog_agg ca ON ca.competitor_id = cp.id
     WHERE ${notPersonalSql}
-      AND (${!hasTargets} OR cp.username = ANY(${targetAccounts}::text[]))
+      ${cpTargetAndSql}
     ORDER BY cp.monthly_reach DESC NULLS LAST, cp.id ASC;
   `;
 }
@@ -76,6 +84,9 @@ export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
 export async function queryConsolidateTopRisingPins(sql, targetAccount = '') {
   const targetAccounts = parseTargetAccountsCsv(targetAccount);
   const hasTargets = targetAccounts.length > 0;
+  const umpTargetFilterSql = hasTargets
+    ? sql`AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${targetAccounts}::text[])`
+    : sql``;
   return sql`
     SELECT
       ump.pin_id,
@@ -89,7 +100,7 @@ export async function queryConsolidateTopRisingPins(sql, targetAccount = '') {
       ump.updated_at AS last_updated_at
     FROM universal_master_pins ump
     WHERE ${liveMasterPinPredicateSql(sql, 'ump')}
-      AND (${!hasTargets} OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${targetAccounts}::text[]))
+      ${umpTargetFilterSql}
       AND ump.daily_save_velocity > 0
       AND COALESCE(ump.save_count, 0) < ${PINTEREST_CEILING_VALUE}
       AND ump.updated_at >= NOW() - INTERVAL '48 hours'

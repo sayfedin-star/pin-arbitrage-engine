@@ -6,6 +6,7 @@
  * - `runNextUncheckedDomainBatchCore`: workspace-or-global priority unchecked domain batch runner
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
 import { chunkArray } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
@@ -13,6 +14,22 @@ import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mj
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
+import { queryEligibleDomainFactsBatch } from './enrichment-due-sql.mjs';
+
+const batchEligibilityStore = new AsyncLocalStorage();
+
+/**
+ * Returns true strictly when `cleanDomain` was pre-verified for the exact same `workspaceId`
+ * in the active `runDomainCandidateBatch` / `runNextUncheckedDomainBatchCore` async call tree.
+ */
+export function isBatchPreverifiedEligible(cleanDomain, workspaceId = null) {
+  const ctx = batchEligibilityStore.getStore();
+  if (!ctx || !(ctx.eligibleSet instanceof Set) || ctx.eligibleSet.size === 0) return false;
+  const reqWid = parseStrictPositiveInt(workspaceId);
+  if (ctx.workspaceId !== reqWid) return false;
+  const norm = normalizeExternalDomain(cleanDomain);
+  return Boolean(norm && ctx.eligibleSet.has(norm));
+}
 
 /**
  * Shared bounded candidate-list domain enrichment runner (`enrichMissingAdNetworksBatch`,
@@ -21,7 +38,7 @@ import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
 export async function runDomainCandidateBatch(
   sql,
   candidateDomains = [],
-  { maxBatch, defaultMaxBatch = 10, jitterRangeMs = [250, 600], enrichOne, delayFn = sleep } = {}
+  { maxBatch, defaultMaxBatch = 10, jitterRangeMs = [250, 600], workspaceId, enrichOne, delayFn = sleep } = {}
 ) {
   if (!Array.isArray(candidateDomains)) return { enriched: 0, results: [] };
   const safeMax = Math.max(1, Math.min(Number(maxBatch) || defaultMaxBatch, 50));
@@ -30,15 +47,23 @@ export async function runDomainCandidateBatch(
   if (unique.length === 0) return { enriched: 0, results: [] };
 
   const [minJitter, maxJitter] = jitterRangeMs;
-  const results = [];
-  for (let i = 0; i < unique.length; i++) {
-    const res = await enrichOne(sql, unique[i]);
-    if (res) results.push(res);
-    if (i < unique.length - 1 && !res?.cached) {
-      await delayFn(randomJitterMs(minJitter, maxJitter));
+  const runLoop = async () => {
+    const results = [];
+    for (let i = 0; i < unique.length; i++) {
+      const res = await enrichOne(sql, unique[i]);
+      if (res) results.push(res);
+      if (i < unique.length - 1 && !res?.cached) {
+        await delayFn(randomJitterMs(minJitter, maxJitter));
+      }
     }
+    return { enriched: results.length, results };
+  };
+  if (workspaceId !== undefined && unique.length > 1) {
+    const wid = parseStrictPositiveInt(workspaceId);
+    const eligibleSet = await queryEligibleDomainFactsBatch(sql, unique, { workspaceId: wid });
+    return batchEligibilityStore.run({ workspaceId: wid, eligibleSet }, runLoop);
   }
-  return { enriched: results.length, results };
+  return runLoop();
 }
 
 /**
@@ -105,27 +130,32 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
     };
   }
 
+  const eligibleSet = domainList.length > 1
+    ? await queryEligibleDomainFactsBatch(sql, domainList, { workspaceId: wid })
+    : new Set();
   const results = [];
   const chunks = chunkArray(domainList, conc);
-  for (let idx = 0; idx < chunks.length; idx++) {
-    const slice = chunks[idx];
-    const chunkPromises = slice.map(async (dom) => {
-      try {
-        return await enrichOne(sql, dom);
-      } catch (err) {
-        if (err?.isDbError) {
-          console.error(`[${logTag}] Fatal DB error during batch enrichment of ${redactDomain(dom)}:`, redactSecrets(redactText(err?.message || String(err), { domains: [dom] })));
-          throw err;
+  await batchEligibilityStore.run({ workspaceId: wid, eligibleSet }, async () => {
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const slice = chunks[idx];
+      const chunkPromises = slice.map(async (dom) => {
+        try {
+          return await enrichOne(sql, dom);
+        } catch (err) {
+          if (err?.isDbError) {
+            console.error(`[${logTag}] Fatal DB error during batch enrichment of ${redactDomain(dom)}:`, redactSecrets(redactText(err?.message || String(err), { domains: [dom] })));
+            throw err;
+          }
+          return onExternalError(dom, err);
         }
-        return onExternalError(dom, err);
+      });
+      const batchOutputs = await Promise.all(chunkPromises);
+      results.push(...batchOutputs.filter(Boolean));
+      if (idx + 1 < chunks.length && batchOutputs.some((r) => r && !r.cached)) {
+        await sleep(randomJitterMs(250, 500));
       }
-    });
-    const batchOutputs = await Promise.all(chunkPromises);
-    results.push(...batchOutputs.filter(Boolean));
-    if (idx + 1 < chunks.length && batchOutputs.some((r) => r && !r.cached)) {
-      await sleep(randomJitterMs(250, 500));
     }
-  }
+  });
 
   const stats = await getStats(sql, { workspaceId: wid, throwOnError: true });
   const extra = typeof formatExtra === 'function' ? formatExtra(results) : {};

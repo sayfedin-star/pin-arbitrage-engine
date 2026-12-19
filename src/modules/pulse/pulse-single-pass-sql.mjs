@@ -249,6 +249,10 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
   return { query, window: win, windowDays };
 }
 
+export function buildSinglePassBreakoutRadarSqlForTest(opts = {}) {
+  return buildSinglePassBreakoutRadarSql(opts);
+}
+
 /**
  * Executes the single-pass Breakout Radar query inside a transaction with `SET LOCAL jit = off`.
  */

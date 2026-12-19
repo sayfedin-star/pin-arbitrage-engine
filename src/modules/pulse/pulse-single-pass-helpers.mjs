@@ -1,5 +1,5 @@
 /**
- * Helper SQL lateral fragments, 3d LAG() CTE, wire sanitizers & KPI mappers
+ * Helper SQL lateral fragments, single-pass 3d PK LATERAL, wire sanitizers & KPI mappers
  * for `pulse-single-pass-sql.mjs` (`< 270 LOC`).
  */
 
@@ -35,7 +35,7 @@ export function parseStrictPulseWindow(rawWindow) {
   return { window: key, days: PULSE_WINDOW_DAYS[key] };
 }
 
-export function buildDay1BlockedExpr(alias, anchorCol) {
+function buildDay1BlockedExpr(alias, anchorCol) {
   return `(${anchorCol} IS NULL
     OR (${alias}.last_scraped_at IS NOT NULL AND (${alias}.last_scraped_at AT TIME ZONE 'UTC')::date <= ${anchorCol})
     OR (${alias}.first_discovered_at IS NOT NULL AND ${alias}.last_scraped_at IS NOT NULL AND (${alias}.last_scraped_at AT TIME ZONE 'UTC')::date <= (${alias}.first_discovered_at AT TIME ZONE 'UTC')::date))`;
@@ -181,91 +181,73 @@ export function buildPulseRepinDeltaLateralFrag(
   ) ws_repin ON TRUE`]);
 }
 
-function buildRecent3dPdmCteFrag() {
+/**
+ * Single-pass PK `(pin_id, recorded_date)` LATERAL computing 3d save gains directly on
+ * `FROM live_universe lu` (zero `pa_recent_pdm_3d`, zero `pa_3d_map`, zero double PDM scan,
+ * zero second `live_universe` scan; exact 3d hydration-jump, `10,000,001` ceiling, Day-1 block,
+ * and `LEAST(75000, ...)` parity).
+ */
+export function buildPulse3dGainsLateralFrag() {
+  const day1Expr = buildDay1BlockedExpr('lu', 'lu.anchor_date');
   const endJumpSql = buildSaveHydrationJumpPredSql({
     curSaves: 's3.cur_saves', prevSaves: 's3.prev_saves',
     curRepins: 's3.cur_repins', prevRepins: 's3.prev_repins',
     prevIsHydrated: 's3.prev_is_hydrated', curDate: 's3.cur_date',
-    prevDate: 's3.prev_date', createdAt: 's3.created_at_pinterest'
+    prevDate: 's3.prev_date', createdAt: 'lu.created_at_pinterest'
   });
   const stepJumpSql = buildSaveHydrationJumpPredSql({
-    curSaves: 'w3.save_count', prevSaves: 'w3.lag_saves',
-    curRepins: 'w3.repin_count', prevRepins: 'w3.lag_repins',
-    prevIsHydrated: 'w3.lag_hyd', curDate: 'w3.recorded_date',
-    prevDate: 'w3.lag_date', createdAt: 'w3.created_at_pinterest'
+    curSaves: 't3.save_count', prevSaves: 't3.lag_saves',
+    curRepins: 't3.repin_count', prevRepins: 't3.lag_repins',
+    prevIsHydrated: 't3.lag_hyd', curDate: 't3.recorded_date',
+    prevDate: 't3.lag_date', createdAt: 'lu.created_at_pinterest'
   });
-  const lsDate = "(a3.last_scraped_at AT TIME ZONE 'UTC')::date";
-  return sqlFrag([`,
-    pa_recent_pdm_3d AS MATERIALIZED (
+  return sqlFrag([`CROSS JOIN LATERAL (
+    SELECT
+      CASE
+        WHEN s3.row_cnt < 2 OR s3.cur_date IS NULL OR s3.prev_date IS NULL OR s3.cur_date <= s3.prev_date THEN NULL::bigint
+        WHEN COALESCE(lu.save_count, 0) >= ${PINTEREST_CEILING_VALUE} OR s3.cur_saves >= ${PINTEREST_CEILING_VALUE} OR s3.prev_saves >= ${PINTEREST_CEILING_VALUE} OR COALESCE(s3.has_ceil, FALSE) THEN 0::bigint
+        WHEN COALESCE(s3.has_step_jump, FALSE) OR ${endJumpSql} THEN 0::bigint
+        ELSE LEAST(75000::bigint, GREATEST(0::bigint, (s3.cur_saves - s3.prev_saves)::bigint))
+      END AS gains_3d
+    FROM (
       SELECT
-        s3.pin_id,
-        CASE
-          WHEN s3.row_cnt < 2 OR s3.cur_date IS NULL OR s3.prev_date IS NULL OR s3.cur_date <= s3.prev_date THEN NULL::bigint
-          WHEN COALESCE(s3.ump_save_count, 0) >= ${PINTEREST_CEILING_VALUE} OR s3.cur_saves >= ${PINTEREST_CEILING_VALUE} OR s3.prev_saves >= ${PINTEREST_CEILING_VALUE} OR COALESCE(s3.has_ceil, FALSE) THEN 0::bigint
-          WHEN COALESCE(s3.has_step_jump, FALSE) OR ${endJumpSql} THEN 0::bigint
-          ELSE LEAST(75000::bigint, GREATEST(0::bigint, (s3.cur_saves - s3.prev_saves)::bigint))
-        END AS gains_3d
+        COUNT(*)::int AS row_cnt,
+        MAX(t3.recorded_date) AS cur_date,
+        MIN(t3.recorded_date) AS prev_date,
+        MAX(t3.save_count) FILTER (WHERE t3.is_last) AS cur_saves,
+        MAX(t3.save_count) FILTER (WHERE t3.lag_date IS NULL) AS prev_saves,
+        MAX(t3.repin_count) FILTER (WHERE t3.is_last) AS cur_repins,
+        MAX(t3.repin_count) FILTER (WHERE t3.lag_date IS NULL) AS prev_repins,
+        BOOL_OR(t3.is_hydrated) FILTER (WHERE t3.lag_date IS NULL) AS prev_is_hydrated,
+        COALESCE(BOOL_OR(t3.save_count >= ${PINTEREST_CEILING_VALUE}), FALSE) AS has_ceil,
+        COALESCE(BOOL_OR(
+          CASE
+            WHEN t3.lag_date IS NOT NULL AND t3.lag_saves = 0 AND COALESCE(t3.lag_hyd, FALSE) = FALSE THEN TRUE
+            WHEN t3.lag_date IS NOT NULL AND t3.save_count > COALESCE(t3.lag_saves, 0) AND (${stepJumpSql}) THEN TRUE
+            ELSE FALSE
+          END
+        ), FALSE) AS has_step_jump
       FROM (
         SELECT
-          t3.pin_id, MAX(t3.ump_save_count) AS ump_save_count, MAX(t3.created_at_pinterest) AS created_at_pinterest,
-          COUNT(*)::int AS row_cnt, MAX(t3.recorded_date) AS cur_date, MIN(t3.recorded_date) AS prev_date,
-          MAX(t3.save_count) FILTER (WHERE t3.is_last) AS cur_saves,
-          MAX(t3.save_count) FILTER (WHERE t3.lag_date IS NULL) AS prev_saves,
-          MAX(t3.repin_count) FILTER (WHERE t3.is_last) AS cur_repins,
-          MAX(t3.repin_count) FILTER (WHERE t3.lag_date IS NULL) AS prev_repins,
-          BOOL_OR(t3.is_hydrated) FILTER (WHERE t3.lag_date IS NULL) AS prev_is_hydrated,
-          COALESCE(BOOL_OR(t3.save_count >= ${PINTEREST_CEILING_VALUE}), FALSE) AS has_ceil,
-          COALESCE(BOOL_OR(t3.step_jump), FALSE) AS has_step_jump
-        FROM (
-          SELECT w3.*,
-            CASE
-              WHEN w3.lag_date IS NOT NULL AND w3.lag_saves = 0 AND COALESCE(w3.lag_hyd, FALSE) = FALSE THEN TRUE
-              WHEN w3.lag_date IS NOT NULL AND w3.save_count > COALESCE(w3.lag_saves, 0) AND (${stepJumpSql}) THEN TRUE
-              ELSE FALSE
-            END AS step_jump
-          FROM (
-            SELECT
-              g3.pin_id, g3.ump_save_count, g3.created_at_pinterest,
-              r3.recorded_date, r3.save_count, r3.repin_count, r3.is_hydrated,
-              LAG(r3.recorded_date) OVER w3_win AS lag_date, LAG(r3.save_count) OVER w3_win AS lag_saves,
-              LAG(r3.repin_count) OVER w3_win AS lag_repins, LAG(r3.is_hydrated) OVER w3_win AS lag_hyd,
-              (LEAD(r3.recorded_date) OVER w3_win IS NULL) AS is_last
-            FROM (
-              SELECT
-                a3.pin_id,
-                a3.save_count AS ump_save_count,
-                a3.created_at_pinterest,
-                GREATEST(a3.anchor_date, dt.d_today - 3) AS min_date,
-                dt.d_today AS max_date
-              FROM live_universe a3
-              CROSS JOIN (SELECT (NOW() AT TIME ZONE 'UTC')::date AS d_today) dt
-              JOIN pins_daily_metrics r0
-                ON r0.pin_id = a3.pin_id
-               AND r0.recorded_date >= GREATEST(a3.anchor_date, dt.d_today - 3)
-               AND r0.recorded_date >= dt.d_today - 3
-               AND r0.recorded_date <= dt.d_today
-               AND r0.save_count IS NOT NULL
-              WHERE a3.is_hydrated = TRUE
-                AND a3.anchor_date IS NOT NULL
-                AND NOT (a3.last_scraped_at IS NOT NULL AND ${lsDate} <= a3.anchor_date)
-              GROUP BY a3.pin_id, a3.save_count, a3.created_at_pinterest, a3.anchor_date, dt.d_today
-              HAVING COUNT(*) >= 2 AND MAX(r0.save_count) > MIN(r0.save_count)
-              OFFSET 0
-            ) g3
-            JOIN pins_daily_metrics r3
-              ON r3.pin_id = g3.pin_id
-             AND r3.recorded_date >= g3.min_date
-             AND r3.recorded_date <= g3.max_date
-             AND r3.save_count IS NOT NULL
-            WINDOW w3_win AS (PARTITION BY g3.pin_id ORDER BY r3.recorded_date ASC)
-          ) w3
-        ) t3
-        GROUP BY t3.pin_id
-      ) s3
-    )`]);
+          r3.recorded_date, r3.save_count, r3.repin_count, r3.is_hydrated,
+          LAG(r3.recorded_date) OVER w3_win AS lag_date,
+          LAG(r3.save_count) OVER w3_win AS lag_saves,
+          LAG(r3.repin_count) OVER w3_win AS lag_repins,
+          LAG(r3.is_hydrated) OVER w3_win AS lag_hyd,
+          (LEAD(r3.recorded_date) OVER w3_win IS NULL) AS is_last
+        FROM pins_daily_metrics r3
+        WHERE lu.is_hydrated = TRUE
+          AND COALESCE(lu.save_count, 0) < ${PINTEREST_CEILING_VALUE}
+          AND NOT (${day1Expr})
+          AND r3.pin_id = lu.pin_id
+          AND r3.recorded_date >= GREATEST(lu.anchor_date, dt.d_today - 3)
+          AND r3.recorded_date <= dt.d_today
+          AND r3.save_count IS NOT NULL
+        WINDOW w3_win AS (ORDER BY r3.recorded_date ASC)
+      ) t3
+    ) s3
+  ) p3`]);
 }
-
-export const RECENT_3D_PDM_CTE_FRAG = buildRecent3dPdmCteFrag();
 
 function sanitizeFolderList(rawFolders) {
   return parseJsonArray(rawFolders).map((f) => (f && typeof f === 'object'

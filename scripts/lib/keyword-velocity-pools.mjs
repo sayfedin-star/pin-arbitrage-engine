@@ -79,6 +79,8 @@ function standaloneBaselineColsSql(targetSql) {
 export async function fetchCampaignTrackedPinsForWorker(targetSql, opts = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
   const { wIdx, wTotal, cleanFolderId, cleanWid } = normalizePoolShard(opts);
+  const folderCondSql = cleanFolderId !== null ? targetSql`AND ctp.folder_id = ${cleanFolderId}` : targetSql``;
+  const widCondSql = cleanWid !== null ? targetSql`AND ctp.workspace_id = ${cleanWid} AND kf.workspace_id = ${cleanWid}` : targetSql``;
   try {
     return await targetSql`
       SELECT DISTINCT ON (ctp.pin_id)
@@ -91,14 +93,14 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, opts = {}) {
         ${standaloneBaselineColsSql(targetSql)}
       FROM campaign_tracked_pins ctp
       JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
+      JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.is_active = TRUE
         AND ctp.pin_id ~ '^[0-9]{10,30}$'
         AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
         AND ${activeVelocityCampaignFilterSql(targetSql, 'kf')}
         AND ${shardModSql(targetSql, 'ctp.pin_id', wIdx, wTotal)}
-        AND (${cleanFolderId}::int IS NULL OR ctp.folder_id = ${cleanFolderId})
-        AND (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid})
+        ${folderCondSql}
+        ${widCondSql}
       ORDER BY ctp.pin_id ASC, ctp.added_at DESC;
     `;
   } catch (err) {
@@ -110,6 +112,7 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, opts = {}) {
 export async function fetchWatchlistPinsForWorker(targetSql, opts = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
   const { wIdx, wTotal, cleanWid } = normalizePoolShard(opts);
+  const widCondSql = cleanWid !== null ? targetSql`AND ww.workspace_id = ${cleanWid}` : targetSql``;
   try {
     return await targetSql`
       SELECT DISTINCT ON (ww.entity_key)
@@ -122,14 +125,14 @@ export async function fetchWatchlistPinsForWorker(targetSql, opts = {}) {
         ${standaloneBaselineColsSql(targetSql)}
       FROM workspace_watchlist ww
       LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
+      JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
       WHERE ww.entity_type = 'pin'
         AND ww.is_paused = FALSE
         AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
         AND ww.entity_key ~ '^[0-9]{10,30}$'
         AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
         AND ${shardModSql(targetSql, 'ww.entity_key', wIdx, wTotal)}
-        AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
+        ${widCondSql}
       ORDER BY ww.entity_key ASC, ww.updated_at DESC;
     `;
   } catch (err) {
@@ -146,6 +149,8 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
       ? workerIndexOrOpts
       : { workerIndex: workerIndexOrOpts, workerTotal: workerTotalArg, folderId: extraOpts?.folderId, workspaceId: extraOpts?.workspaceId }
   );
+  const folderCondSql = cleanFolderId !== null ? targetSql`AND wnp.folder_id = ${cleanFolderId}` : targetSql``;
+  const widCondSql = cleanWid !== null ? targetSql`AND wnp.workspace_id = ${cleanWid}` : targetSql``;
   try {
     return await targetSql`
       SELECT DISTINCT ON (wnp.pin_id)
@@ -159,13 +164,13 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
       LEFT JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
-      WHERE wnp.stage <> 'discarded'
+      WHERE wnp.stage IN ('discovered', 'watchlist', 'promoted')
         AND wnp.pin_id ~ '^[0-9]{10,30}$'
         AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
         AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(targetSql, 'kf')})
         AND ${shardModSql(targetSql, 'wnp.pin_id', wIdx, wTotal)}
-        AND (${cleanFolderId}::int IS NULL OR wnp.folder_id = ${cleanFolderId})
-        AND (${cleanWid}::int IS NULL OR wnp.workspace_id = ${cleanWid})
+        ${folderCondSql}
+        ${widCondSql}
       ORDER BY wnp.pin_id ASC, wnp.updated_at DESC;
     `;
   } catch (err) {
@@ -177,6 +182,7 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
 export async function fetchCreatorTrackedPinsForWorker(targetSql, opts = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
   const { wIdx, wTotal, cleanWid } = normalizePoolShard(opts);
+  const widCondSql = cleanWid !== null ? targetSql`AND wctp.workspace_id = ${cleanWid}` : targetSql``;
   return await targetSql`
     SELECT DISTINCT ON (wctp.pin_id)
       wctp.pin_id,
@@ -188,13 +194,13 @@ export async function fetchCreatorTrackedPinsForWorker(targetSql, opts = {}) {
       ${standaloneBaselineColsSql(targetSql)}
     FROM public.workspace_creator_tracked_pins wctp
     INNER JOIN public.competitor_profiles cp ON cp.id = wctp.competitor_id
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
+    JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
     WHERE wctp.is_active = TRUE
       AND wctp.pin_id ~ '^[0-9]{10,30}$'
       AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
       AND ${trackedCreatorPinWatchlistGuardSql(targetSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
       AND ${shardModSql(targetSql, 'wctp.pin_id', wIdx, wTotal)}
-      AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
+      ${widCondSql}
     ORDER BY wctp.pin_id ASC, wctp.enrolled_at DESC;
   `;
 }
@@ -202,6 +208,7 @@ export async function fetchCreatorTrackedPinsForWorker(targetSql, opts = {}) {
 export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
   const { wIdx, wTotal, cleanWid } = normalizePoolShard(opts);
+  const widCondSql = cleanWid !== null ? targetSql`AND ww.workspace_id = ${cleanWid}` : targetSql``;
   return await targetSql`
     SELECT DISTINCT ON (cbp.pin_id)
       cbp.pin_id,
@@ -217,14 +224,14 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts 
       ON ww.entity_type = 'creator'
      AND ww.entity_key = cp.username
     LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+    JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
     WHERE ww.is_paused = FALSE
       AND ww.sweep_mode = 'full_sweep'
       AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
       AND cbp.pin_id ~ '^[0-9]{10,30}$'
       AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
       AND ${shardModSql(targetSql, 'cbp.pin_id', wIdx, wTotal)}
-      AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
+      ${widCondSql}
     ORDER BY cbp.pin_id ASC, cbp.discovered_at DESC;
   `;
 }
