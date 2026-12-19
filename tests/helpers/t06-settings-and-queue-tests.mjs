@@ -93,6 +93,28 @@ export async function runNewbornSettingsAndScoringTests() {
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.related_pin_snowball.enabled, false);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.snowball.enabled, false);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.home_feed.enabled, false);
+  assert.equal('max_queries_per_run' in DEFAULT_NEWBORN_SETTINGS.discovery, false, 'Dead max_queries_per_run must be purged from defaults');
+  assert.equal('max_pin_hydrations_per_run' in DEFAULT_NEWBORN_SETTINGS.discovery.hydration, false, 'Dead max_pin_hydrations_per_run must be purged from defaults');
+  assert.equal('max_interests_per_run' in DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.ideas_feeds, false, 'Dead max_interests_per_run cap must be purged from ideas_feeds defaults');
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.fresh_boards.max_boards_per_keyword, 5);
+  assert.equal('max_boards' in DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.fresh_boards, false);
+  assert.equal('max_boards_to_expand' in DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.fresh_boards, false);
+
+  const strippedDead = normalizeNewbornSettings({
+    discovery: {
+      max_queries_per_run: 10,
+      hydration: { max_pin_hydrations_per_run: 25 },
+      surfaces: {
+        ideas_feeds: { max_interests_per_run: 3 },
+        fresh_boards: { max_boards_per_keyword: 99, max_boards: 2, max_boards_to_expand: 3 }
+      }
+    }
+  });
+  assert.equal('max_queries_per_run' in strippedDead.discovery, false);
+  assert.equal('max_pin_hydrations_per_run' in strippedDead.discovery.hydration, false);
+  assert.equal('max_interests_per_run' in strippedDead.discovery.surfaces.ideas_feeds, false);
+  assert.equal(strippedDead.discovery.surfaces.fresh_boards.max_boards_per_keyword, 50);
+  assert.equal(normalizeNewbornSettings({ discovery: { surfaces: { fresh_boards: { max_boards_per_keyword: 0 } } } }).discovery.surfaces.fresh_boards.max_boards_per_keyword, 1);
 
   // 2. Rookie subsystem symbols completely removed
   assert.equal('promoteNewbornRookies' in promotionsMod, false);
@@ -123,6 +145,15 @@ export async function runNewbornSettingsAndScoringTests() {
   const overridesRelatedOn = buildHuntOverridesFromBody({ paths: { related_pins: { enabled: true, target_pins: 250 } } });
   assert.equal(overridesRelatedOn.discovery.surfaces.related_pin_snowball.enabled, true);
   assert.equal(overridesRelatedOn.discovery.snowball.enabled, true);
+
+  const overridesUncapped = buildHuntOverridesFromBody({
+    max_pin_hydrations_per_run: 50,
+    filters: { max_pin_hydrations_per_run: 25 },
+    paths: { boards: { enabled: true, max_boards_per_keyword: 12, max_boards: 2, target_pins_per_board: 100 } }
+  });
+  assert.equal(overridesUncapped.discovery?.hydration, undefined, 'Dead max_pin_hydrations_per_run must not be emitted by buildHuntOverridesFromBody');
+  assert.equal(overridesUncapped.discovery.surfaces.fresh_boards.max_boards_per_keyword, 12);
+  assert.equal('max_boards' in overridesUncapped.discovery.surfaces.fresh_boards, false);
 
   // 5. Settings derived from first-class workspace_settings columns (0 newborn_settings / app_settings queries)
   const settingsSql = createMockSql((q) => {

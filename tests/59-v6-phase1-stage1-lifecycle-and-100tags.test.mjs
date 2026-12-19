@@ -292,14 +292,21 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
   });
 
   it('5. enforces 10,000,000 / 1..3,650 Settings SSOT bounds on canonical GET/PATCH /api/workspaces/settings without clobbering or secret leakage', async () => {
-    // Direct normalizer upper bounds
+    // Direct normalizer upper bounds & dead-control elimination
     const nbNorm = normalizeNewbornSettings({
+      discovery: { max_queries_per_run: 12, hydration: { max_pin_hydrations_per_run: 90 }, surfaces: { fresh_boards: { max_boards_per_keyword: 88 }, ideas_feeds: { max_interests_per_run: 4 } } },
       qualification: {
         max_age_days: 9999, min_repin_count: 12_000_000, min_save_count: 9_500_000,
         min_repin_per_day: 11_000_000, min_save_per_day: 10_000_000, min_shares: 15_000_000,
         min_comments: 15_000_000, min_reactions: 15_000_000, max_creator_followers: 15_000_000
       }
     });
+    assert.deepEqual([
+      'max_queries_per_run' in nbNorm.discovery,
+      'max_pin_hydrations_per_run' in nbNorm.discovery.hydration,
+      'max_interests_per_run' in nbNorm.discovery.surfaces.ideas_feeds,
+      nbNorm.discovery.surfaces.fresh_boards.max_boards_per_keyword
+    ], [false, false, false, 50]);
     assert.deepEqual([
       nbNorm.qualification.max_age_days, nbNorm.qualification.min_repin_count, nbNorm.qualification.min_save_count,
       nbNorm.qualification.min_repin_per_day, nbNorm.qualification.min_save_per_day,

@@ -95,6 +95,35 @@ export function createZoneABurstRunner({
   };
 }
 
+function resolveBoardIdentity(board) {
+  const bid = String(board?.board_id || board?.id || '').trim();
+  const pathKey = String(board?.clean_path || board?.url || '').trim().toLowerCase().replace(/\/+$/, '');
+  return { bid, pathKey: pathKey ? `path:${pathKey}` : '' };
+}
+
+function collectBoardRootQueries(board, extraRoot = null) {
+  return Array.from(new Set([
+    ...(Array.isArray(board?.matched_seed_queries) ? board.matched_seed_queries : []),
+    ...(board?.seed_query ? [board.seed_query] : []),
+    ...(extraRoot ? [extraRoot] : [])
+  ].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)));
+}
+
+function stampBoardPinAttributions(pins, board) {
+  const roots = collectBoardRootQueries(board);
+  if (roots.length === 0) return { roots, arg: board?.seed_query || null };
+  for (const p of (pins || [])) {
+    if (!p || typeof p !== 'object') continue;
+    if (!p.root_seed_query) p.root_seed_query = roots[0];
+    p.matched_queries = Array.from(new Set([
+      ...(Array.isArray(p.matched_queries) ? p.matched_queries : []),
+      ...(p.seed_query ? [p.seed_query] : []),
+      ...roots
+    ].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)));
+  }
+  return { roots, arg: roots.length > 1 ? roots : roots[0] };
+}
+
 export async function runBoardDiscoveryPath({
   router,
   settings,
@@ -103,6 +132,7 @@ export async function runBoardDiscoveryPath({
   boardQueriesToRun,
   boardSlicesByQuery,
   cleanSeedBoards,
+  shardSeenBoardIds = new Map(),
   nowMs,
   signal,
   funnel,
@@ -113,33 +143,67 @@ export async function runBoardDiscoveryPath({
   isZoneADisabled,
   isHalted
 }) {
-  const maxBoardsLimit = Math.max(1, Math.min(50, Number(surfacesCfg.fresh_boards?.max_boards_per_keyword) || 5));
-  const perQueryBoardCap = boardQueriesToRun.length > 1 ? Math.max(2, Math.ceil(maxBoardsLimit / boardQueriesToRun.length)) : maxBoardsLimit;
+  const rawMaxBoards = Number(surfacesCfg.fresh_boards?.max_boards_per_keyword);
+  const maxBoardsPerKeyword = Number.isFinite(rawMaxBoards) && rawMaxBoards > 0
+    ? Math.max(1, Math.min(50, Math.round(rawMaxBoards)))
+    : 5;
+
+  const seenPathKeys = new Map();
+  const registerShardBoard = (board, rootQuery = null) => {
+    if (!board || typeof board !== 'object') return null;
+    const roots = collectBoardRootQueries(board, rootQuery);
+    const { bid, pathKey } = resolveBoardIdentity(board);
+    const existing = (bid && shardSeenBoardIds.get(bid))
+      || (pathKey && (seenPathKeys.get(pathKey) || shardSeenBoardIds.get(pathKey)))
+      || null;
+    if (existing) {
+      const mergedRoots = collectBoardRootQueries(existing);
+      for (const r of roots) {
+        if (!mergedRoots.includes(r)) mergedRoots.push(r);
+      }
+      existing.matched_seed_queries = mergedRoots;
+      if (!existing.seed_query && mergedRoots[0]) existing.seed_query = mergedRoots[0];
+      if (bid && !existing.board_id) existing.board_id = bid;
+      if (bid && !shardSeenBoardIds.has(bid)) shardSeenBoardIds.set(bid, existing);
+      if (pathKey && !seenPathKeys.has(pathKey)) seenPathKeys.set(pathKey, existing);
+      return existing;
+    }
+    const entry = {
+      ...board,
+      seed_query: board.seed_query || roots[0] || null,
+      matched_seed_queries: roots
+    };
+    if (bid) shardSeenBoardIds.set(bid, entry);
+    else if (pathKey) shardSeenBoardIds.set(pathKey, entry);
+    if (pathKey) seenPathKeys.set(pathKey, entry);
+    freshBoardsDiscovered.push(entry);
+    return entry;
+  };
+
+  for (const sb of (cleanSeedBoards || [])) {
+    registerShardBoard(sb, sb?.seed_query || null);
+  }
+
   if (surfacesCfg.fresh_boards?.enabled && boardQueriesToRun.length > 0) {
     surfacesExecuted.push('fresh_boards');
-    const seenBoardIds = new Set();
     for (const q of boardQueriesToRun) {
       if (isHalted()) break;
       const bRes = await harvestFreshBoardsSurface(router, q, {
-        maxPages: surfacesCfg.fresh_boards.max_pages, maxBoards: perQueryBoardCap,
+        maxPages: surfacesCfg.fresh_boards.max_pages, maxBoards: maxBoardsPerKeyword,
         maxBoardAgeDays: settings.discovery.max_board_age_days, nowMs, signal
       });
       const qSliceCfg = boardSlicesByQuery?.[q] || null;
-      const qBoardsRaw = Array.isArray(bRes.boards) ? bRes.boards : [];
+      const qBoardsRaw = (Array.isArray(bRes.boards) ? bRes.boards : []).slice(0, maxBoardsPerKeyword);
       const qBoardsFiltered = (qSliceCfg && qSliceCfg.total > 1 && Array.isArray(qSliceCfg.indices) && qSliceCfg.indices.length > 0)
         ? qBoardsRaw.filter((_, idx) => qSliceCfg.indices.includes(idx % qSliceCfg.total))
         : qBoardsRaw;
       for (const b of qBoardsFiltered) {
-        if (!seenBoardIds.has(b.board_id)) {
-          seenBoardIds.add(b.board_id);
-          freshBoardsDiscovered.push(b);
-        }
+        registerShardBoard(b, q);
       }
     }
   }
-  if (cleanSeedBoards.length > 0) freshBoardsDiscovered.splice(0, 0, ...[...cleanSeedBoards].reverse());
 
-  const allBoardsToExpand = freshBoardsDiscovered.slice(0, maxBoardsLimit);
+  const allBoardsToExpand = freshBoardsDiscovered;
   const alreadyPerQuerySliced = Boolean(boardSlicesByQuery && Object.keys(boardSlicesByQuery).length > 0);
   const rawSliceTotal = Number(settingsOverrides?.discovery?.board_slice_total ?? settings.discovery?.board_slice_total ?? 1);
   const boardSliceTotal = (!alreadyPerQuerySliced && Number.isInteger(rawSliceTotal) && rawSliceTotal > 1) ? rawSliceTotal : 1;
@@ -163,7 +227,8 @@ export async function runBoardDiscoveryPath({
       const bfRes = await harvestBoardFeedSurface(router, board, { ...feedOpts, signal });
       funnel.boards_scanned++;
       funnel.pages_scrolled += Number(bfRes.pages_fetched || 0);
-      ingestPinsWithRoot(bfRes.pins, board?.seed_query);
+      const { arg } = stampBoardPinAttributions(bfRes.pins, board);
+      ingestPinsWithRoot(bfRes.pins, arg);
     })));
   };
 
@@ -195,7 +260,8 @@ export async function runBoardDiscoveryPath({
           });
           if (!surfacesCfg.board_feed?.enabled) funnel.boards_scanned++;
           funnel.pages_scrolled += Number(bmiRes.pages_fetched || 0);
-          ingestPinsWithRoot(bmiRes.pins, board?.seed_query);
+          const { arg } = stampBoardPinAttributions(bmiRes.pins, board);
+          ingestPinsWithRoot(bmiRes.pins, arg);
           if (bmiRes.skipped_auth_only) authSkippedMoreIdeas = true;
         })));
       });

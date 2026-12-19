@@ -231,6 +231,77 @@ describe('46. Phase 4 S2A — Multi-Pivot Root-Seed Attribution (Write Path)', (
       [88, 'christmas cookies', 'easy christmas cookies']
     );
   });
+
+  it('dedupes shared boards intra-shard while preserving all matching root seed_queries in newborn_run_candidates.matched_queries', async () => {
+    const nowMs = Date.parse('2026-12-19T12:00:00Z');
+    const freshIso = new Date(nowMs - 2 * 86_400_000).toISOString();
+    let insertedNrc = null;
+    let boardFeedFetches = 0;
+
+    const sql = createMockSql((q, vals) => {
+      if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 81 }];
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, newborn_settings: {}, pin_graph_rules: {}, updated_at: null }];
+      if (/FROM universal_master_pins[\s\S]*created_at_pinterest IS NOT NULL/i.test(q)) {
+        return [{
+          pin_id: '92000000099901', created_at_pinterest: freshIso, visual_annotations: ['Fall Soup'],
+          creation_method: 'pinterest_platform', upload_provenance: 'PINNER_WEB', is_hydrated: true,
+          is_repin: false, root_pin_id: '92000000099901', root_age_verified: true,
+          pinner_username: 'chefshared', origin_creator_username: 'chefshared', metadata: {}
+        }];
+      }
+      if (/INSERT INTO universal_master_pins/i.test(q)) return [{ pin_id: '92000000099901', is_insert: true }];
+      if (/INSERT INTO newborn_run_candidates/i.test(q)) { insertedNrc = unwrapJsonb(vals[0]); return []; }
+      return [];
+    });
+
+    const mockFetch = createMockFetchRouter([
+      { match: /InterestResource\/get/i, json: { resource_response: { data: null } } },
+      {
+        match: (url) => /BaseSearchResource\/get/i.test(url) && decodeURIComponent(url).includes('"scope":"boards"'),
+        json: {
+          resource_response: {
+            data: { results: [{ id: '700888', name: 'Fall Recipes Cozy Soup Board', url: '/chefshared/fall-recipes-cozy-soup/', board_order_modified_at: freshIso, pin_count: 50, follower_count: 400 }] },
+            bookmark: '-end-'
+          }
+        }
+      },
+      {
+        match: /BoardFeedResource\/get/i,
+        handler: () => {
+          boardFeedFetches++;
+          return new Response(JSON.stringify({ resource_response: { data: [{ id: '92000000099901', title: 'Shared Board Soup', repin_count: 95 }], bookmark: '-end-' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+      },
+      {
+        match: /widgets\.pinterest\.com\/v3\/pidgets\/pins\/info/i,
+        json: { status: 'success', data: [{ id: '92000000099901', title: 'Shared Board Soup', repin_count: 95, aggregated_pin_data: { aggregated_stats: { saves: 220 } }, pinner: { username: 'chefshared', follower_count: 100 } }] }
+      }
+    ]);
+
+    const out = await executeNewbornHarvestPipeline(sql, {
+      seedQueries: ['fall recipes', 'cozy soup'], workspaceId: 2, folderId: null, nowMs, rawCookieOverride: '',
+      routerOptions: { fetchImpl: mockFetch, dispatcher: null, ...makeBreakers() },
+      settingsOverrides: {
+        qualification: { resolve_root_pin: true, max_age_days: 30, min_repin_count: 20, min_save_count: 0 },
+        discovery: {
+          hydration: { enable_pidgets_pretriage: true, auto_fetch_accounts: false },
+          snowball: { enabled: false, max_hops: 0 },
+          surfaces: {
+            pin_serp_capsules: { enabled: false }, ideas_feeds: { enabled: false },
+            fresh_boards: { enabled: true, max_pages: 1, max_boards_per_keyword: 5 },
+            board_feed: { enabled: true, max_pages: 1 }, board_more_ideas: { enabled: false },
+            home_feed: { enabled: false }, related_pin_snowball: { enabled: false }, growing_trends: { enabled: false }, zero_query_popular: { enabled: false }
+          }
+        },
+        automation: { auto_track_enabled: false }
+      }
+    });
+
+    assert.equal(out.ok, true);
+    assert.equal(boardFeedFetches, 1, 'Shared board 700888 must be fetched ONCE across both keywords in the shard');
+    assert.equal(insertedNrc?.length, 1);
+    assert.ok(insertedNrc[0].matched_queries.includes('fall recipes') && insertedNrc[0].matched_queries.includes('cozy soup'), 'Both matching root seed_queries must be preserved in matched_queries');
+  });
 });
 
 describe('46. Phase 4 S2A — Keyword Newborn Indexed Read Recovery & Pagination Parity', () => {

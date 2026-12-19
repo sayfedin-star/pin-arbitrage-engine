@@ -30,10 +30,9 @@ export { validateNewbornPreflightSurfaces };
 // In-process concurrency guard complementing PG16 pg_advisory_xact_lock + atomic conditional INSERT
 const inflightRehuntFolderClaims = new Set();
 
-function buildScheduledRehuntOverrides(keywordCount) {
+function buildScheduledRehuntOverrides() {
   return {
     discovery: {
-      max_queries_per_run: Math.max(25, keywordCount),
       surfaces: {
         pin_serp_capsules: { enabled: true },
         ideas_feeds: { enabled: true },
@@ -105,7 +104,7 @@ export async function triggerDueNewbornRehunts(sql, {
       AND NOT EXISTS (
         SELECT 1 FROM newborn_runs nr
         WHERE nr.workspace_id = kf.workspace_id AND nr.folder_id = kf.id
-          AND nr.status IN ('queued', 'running')
+          AND nr.status IN ('queued', 'running', 'waiting_for_serp')
           AND nr.started_at > (${nowIso}::timestamptz - INTERVAL '6 hours')
       )
     GROUP BY kf.id, kf.workspace_id, kf.name, kf.newborn_crawl_enabled, kf.newborn_cadence_days,
@@ -142,10 +141,11 @@ export async function triggerDueNewbornRehunts(sql, {
       continue;
     }
 
-    const dueKeywords = (Array.isArray(row.due_keywords) ? row.due_keywords : [])
-      .map((k) => String(k || '').trim().toLowerCase())
-      .filter(Boolean)
-      .slice(0, 100);
+    const dueKeywords = Array.from(new Set(
+      (Array.isArray(row.due_keywords) ? row.due_keywords : [])
+        .map((k) => String(k || '').trim().toLowerCase())
+        .filter(Boolean)
+    ));
     if (dueKeywords.length === 0) {
       skipped.push({ workspace_id: wid, folder_id: fid, reason: 'no_due_keywords' });
       continue;
@@ -155,7 +155,7 @@ export async function triggerDueNewbornRehunts(sql, {
     const staggeredNextHuntAt = computeNextNewbornRehuntAt({
       cadenceDays: folderCadenceDays, emptyCycles: 0, fromDate: new Date(nowMs), staggerKey: fid
     });
-    const scheduledOverrides = buildScheduledRehuntOverrides(dueKeywords.length);
+    const scheduledOverrides = buildScheduledRehuntOverrides();
     const wsBundle = await loadWsBundle(wid);
     const wsSettings = wsBundle?.wsSettings || null;
     const runPreflight = () => validateNewbornPreflightSurfaces(sql, {
@@ -268,15 +268,14 @@ export async function triggerManualFolderNewbornHunt(sql, {
 
   let targetKeywords = [];
   if (Array.isArray(keywords) && keywords.length > 0) {
-    targetKeywords = Array.from(new Set(keywords.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean))).slice(0, 50);
+    targetKeywords = Array.from(new Set(keywords.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)));
   } else {
     const kwRows = await sql`
       SELECT LOWER(tk.keyword) AS keyword
       FROM keyword_folder_items kfi
       JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND kfi.is_active = TRUE
-      ORDER BY kfi.added_at DESC
-      LIMIT 50;
+      ORDER BY kfi.added_at DESC;
     `;
     targetKeywords = Array.from(new Set((kwRows || []).map((r) => String(r.keyword || '').trim().toLowerCase()).filter(Boolean)));
   }

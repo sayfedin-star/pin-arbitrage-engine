@@ -14,7 +14,7 @@ import { triggerDueNewbornRehunts, validateNewbornPreflightSurfaces } from '../m
 import { jsonResponse, clampLimit, checkPinterestCircuitBreaker } from '../http/security-and-response.mjs';
 import {
   bustNewbornMutationCaches,
-  deepMergePlain, buildHuntOverridesFromBody, computeEstimatedPinBudget, resolveExecutionMode,
+  buildHuntOverridesFromBody, computeEstimatedPinBudget, resolveExecutionMode,
   resolveOptionalFolderInWorkspace, resolveNewbornFolderInput,
   sendDirectModeCircuitBreaker, handleNewbornRouteError, validateNewbornQueryOwnership,
   assertOptionalSettingsPlainObject, parseDeleteNewbornRunsTarget
@@ -253,17 +253,14 @@ export async function newbornRunsRoutesPlugin(app) {
         }, 400, -1);
       }
       const mergedOverrides = buildHuntOverridesFromBody(effectiveBody);
-      const effectiveOverrides = dedupedQueries.length > 25
-        ? deepMergePlain(mergedOverrides || {}, { discovery: { max_queries_per_run: dedupedQueries.length } })
-        : mergedOverrides;
       return await dispatchHuntExecution({
         sql, workspaceId, env, ctx, reply, body: effectiveBody,
         runType: 'discovery',
         keywordsCount: dedupedQueries.length,
         estimatedPins: (wsSettings) => computeEstimatedPinBudget(effectiveBody, Math.max(1, dedupedQueries.length), wsSettings),
         defaultShards: Math.max(1, dedupedQueries.length || parsedBoards.length || 1),
-        fleetOpts: { seedQueries: dedupedQueries, seedBoards: parsedBoards, seedPinIds: parsedPinIds, selectedKeywords: dedupedQueries, settingsOverrides: effectiveOverrides, verifiedFolder: folderRow },
-        directOpts: { seedQueries: dedupedQueries, seedPinIds: parsedPinIds, seedBoards: parsedBoards, settingsOverrides: effectiveOverrides, verifiedFolder: folderRow },
+        fleetOpts: { seedQueries: dedupedQueries, seedBoards: parsedBoards, seedPinIds: parsedPinIds, selectedKeywords: dedupedQueries, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
+        directOpts: { seedQueries: dedupedQueries, seedPinIds: parsedPinIds, seedBoards: parsedBoards, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
         fleetErrorMsg: 'Failed to dispatch Fleet Discovery Hunt.'
       });
     } catch (err) {

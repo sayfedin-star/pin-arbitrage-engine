@@ -280,6 +280,16 @@ describe('113. Wave 2 Track D — Single Campaign Dismissal SSOT (campaign_dismi
     assert.equal(upsertRes.upserted, 0);
     assert.equal(upsertSql.calls.some((c) => /INSERT INTO workspace_newborn_pins/i.test(c.sql)), false);
 
+    let chunkTxCount = 0;
+    const chunkSql = createMockSql((q) => (/FROM campaign_dismissed_pins/i.test(q) ? [{ pin_id: '930000000001' }] : []));
+    const origChunkBegin = chunkSql.begin;
+    chunkSql.begin = async (fn) => { chunkTxCount++; return origChunkBegin(fn); };
+    const bulk305 = Array.from({ length: 305 }, (_, i) => ({
+      pin_id: String(930000000001 + i), title: `Cand ${i}`, qualified: true, save_count: 100
+    }));
+    const chunkRes = await upsertStagedCandidatesBatch(chunkSql, bulk305, { workspaceId: 5, folderId: 31, runId: 55 });
+    assert.deepEqual([chunkRes.upserted, chunkRes.discarded_skipped_count, chunkTxCount], [304, 1, 2], '304 non-dismissed candidates must chunk into 2 atomic 300-row transactions');
+
     const hydMap = new Map([
       ['940000000001', {
         pin_id: '940000000001',

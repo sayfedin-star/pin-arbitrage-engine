@@ -96,7 +96,7 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
       assert.deepEqual([s.max_pin_age_days, s.min_repin_count, s.min_save_count], [180, 10_000_000, 9_250_000]);
       assert.deepEqual([
         dbWs.extraction_targets.taxonomy_refresh_days, dbWs.extraction_targets.empty_annotation_retry_days,
-        dbWs.extraction_targets.default_capsule_mode, dbWs.extraction_targets.boards.max_boards_per_keyword_per_keyword, dbWs.extraction_targets.search.target_pins
+        dbWs.extraction_targets.default_capsule_mode, dbWs.extraction_targets.boards.max_boards_per_keyword, dbWs.extraction_targets.search.target_pins
       ], [14, 10, 'raw_capsule', 8, 600]);
       assert.deepEqual([
         s.default_taxonomy_refresh_days, s.empty_annotation_retry_days, s.default_capsule_mode,

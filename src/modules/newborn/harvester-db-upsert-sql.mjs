@@ -8,18 +8,41 @@
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 
-/**
- * Executes the strict UMP-first atomic transaction:
- * 1. `ingestPinsBatch` (`universal_master_pins` + `pins_daily_metrics`)
- * 2. `workspace_newborn_pins` upsert in deterministic `(workspace_id, pin_id)` lock order
- * 3. `newborn_run_candidates` upsert when `runCandidatesRecords.length > 0`
- */
-export async function persistStagedCandidatesTx(sql, { masterBatch, wnpRecords, runCandidatesRecords = [] }) {
-  await runInTx(sql, async (tx) => {
-    // 1. MANDATORY ORDERING INVARIANT: ALWAYS call ingestPinsBatch BEFORE workspace_newborn_pins!
-    await ingestPinsBatch(tx, masterBatch, { pillar: 'newborn', inTransaction: true });
+const CHUNK_SIZE = 300;
 
-    // 2. Upsert lean 30-column workspace overlay in deterministic (workspace_id, pin_id) lock order
+function extractRecordPinId(rec) {
+  return String(rec?.pin_id ?? rec?.id ?? '').trim();
+}
+
+function groupByPinId(records) {
+  const grouped = new Map();
+  for (const rec of (Array.isArray(records) ? records : [])) {
+    const pid = extractRecordPinId(rec);
+    if (!pid) continue;
+    let bucket = grouped.get(pid);
+    if (!bucket) {
+      bucket = [];
+      grouped.set(pid, bucket);
+    }
+    bucket.push(rec);
+  }
+  return grouped;
+}
+
+function compareWorkspacePinOrder(a, b) {
+  const wsDiff = (Number(a?.workspace_id) || 0) - (Number(b?.workspace_id) || 0);
+  if (wsDiff !== 0) return wsDiff;
+  return extractRecordPinId(a).localeCompare(extractRecordPinId(b));
+}
+
+async function persistSingleCandidateChunkTx(tx, { chunkMaster, chunkWnp, chunkRunCandidates }) {
+  // 1. MANDATORY ORDERING INVARIANT: ALWAYS call ingestPinsBatch BEFORE workspace_newborn_pins!
+  if (chunkMaster.length > 0) {
+    await ingestPinsBatch(tx, chunkMaster, { pillar: 'newborn', inTransaction: true });
+  }
+
+  // 2. Upsert lean 30-column workspace overlay in deterministic (workspace_id, pin_id) lock order
+  if (chunkWnp.length > 0) {
     await tx`
       INSERT INTO workspace_newborn_pins (
         workspace_id, pin_id, stage, qualified, folder_id, source_keyword_id,
@@ -39,7 +62,7 @@ export async function persistStagedCandidatesTx(sql, { masterBatch, wnpRecords, 
         COALESCE(u.crossover_blueprint, '{}'::jsonb), COALESCE(u.promoted_destinations, '[]'::jsonb),
         NULLIF(u.watchlist_added_at, '')::timestamptz, NULLIF(u.promoted_at, '')::timestamptz,
         NULLIF(u.last_polled_at, '')::timestamptz, NOW(), NOW(), NOW(), COALESCE(u.metadata, '{}'::jsonb)
-      FROM jsonb_to_recordset(${jsonbParam(tx, wnpRecords)}) AS u(
+      FROM jsonb_to_recordset(${jsonbParam(tx, chunkWnp)}) AS u(
         workspace_id int, pin_id text, stage text, qualified boolean, folder_id int, source_keyword_id int,
         first_run_id bigint, last_run_id bigint, first_surface text, discovered_surfaces jsonb, seed_query text,
         snowball_parent_pin_id text, snowball_hop int, discovery_board_name text, discovery_board_url text,
@@ -83,43 +106,91 @@ export async function persistStagedCandidatesTx(sql, { masterBatch, wnpRecords, 
         last_seen_at = NOW(),
         updated_at = NOW();
     `;
+  }
 
-    // 3. Upsert run-scoped junction table AFTER workspace_newborn_pins
-    if (runCandidatesRecords.length > 0) {
-      await tx`
-        INSERT INTO newborn_run_candidates (
-          workspace_id, run_id, pin_id, seed_query, matched_queries, surface, surfaces, qualified_in_run, created_at
-        )
-        SELECT
-          r.workspace_id, r.run_id, r.pin_id, r.seed_query, COALESCE(r.matched_queries, '[]'::jsonb),
-          r.surface, COALESCE(r.surfaces, jsonb_build_array(r.surface)), r.qualified_in_run, NOW()
-        FROM jsonb_to_recordset(${jsonbParam(tx, runCandidatesRecords)}) AS r(
-          workspace_id int, run_id bigint, pin_id text, seed_query text, matched_queries jsonb,
-          surface text, surfaces jsonb, qualified_in_run boolean
-        )
-        ORDER BY r.workspace_id ASC, r.pin_id ASC
-        ON CONFLICT (run_id, pin_id) DO UPDATE SET
-          seed_query = COALESCE(EXCLUDED.seed_query, newborn_run_candidates.seed_query),
-          matched_queries = COALESCE((
-            SELECT jsonb_agg(DISTINCT elem) FROM (
-              SELECT jsonb_array_elements(COALESCE(newborn_run_candidates.matched_queries, '[]'::jsonb)) AS elem
-              UNION SELECT jsonb_array_elements(COALESCE(EXCLUDED.matched_queries, '[]'::jsonb)) AS elem
-            ) mq
-          ), '[]'::jsonb),
-          surfaces = COALESCE((
-            SELECT jsonb_agg(DISTINCT elem) FROM (
-              SELECT jsonb_array_elements(COALESCE(newborn_run_candidates.surfaces, '[]'::jsonb)) AS elem
-              UNION SELECT jsonb_array_elements(COALESCE(EXCLUDED.surfaces, '[]'::jsonb)) AS elem
-            ) mrs WHERE elem #>> '{}' <> 'pin_resource'
-          ), '[]'::jsonb),
-          surface = CASE
-            WHEN newborn_run_candidates.surface IS NOT NULL AND newborn_run_candidates.surface <> ''
-              AND newborn_run_candidates.surface <> 'related_pin_snowball' AND newborn_run_candidates.surface <> 'pin_resource'
-            THEN newborn_run_candidates.surface
-            ELSE COALESCE(NULLIF(EXCLUDED.surface, ''), newborn_run_candidates.surface)
-          END,
-          qualified_in_run = (newborn_run_candidates.qualified_in_run OR EXCLUDED.qualified_in_run);
-      `;
+  // 3. Upsert run-scoped junction table AFTER workspace_newborn_pins
+  if (chunkRunCandidates.length > 0) {
+    await tx`
+      INSERT INTO newborn_run_candidates (
+        workspace_id, run_id, pin_id, seed_query, matched_queries, surface, surfaces, qualified_in_run, created_at
+      )
+      SELECT
+        r.workspace_id, r.run_id, r.pin_id, r.seed_query, COALESCE(r.matched_queries, '[]'::jsonb),
+        r.surface, COALESCE(r.surfaces, jsonb_build_array(r.surface)), r.qualified_in_run, NOW()
+      FROM jsonb_to_recordset(${jsonbParam(tx, chunkRunCandidates)}) AS r(
+        workspace_id int, run_id bigint, pin_id text, seed_query text, matched_queries jsonb,
+        surface text, surfaces jsonb, qualified_in_run boolean
+      )
+      ORDER BY r.workspace_id ASC, r.pin_id ASC
+      ON CONFLICT (run_id, pin_id) DO UPDATE SET
+        seed_query = COALESCE(EXCLUDED.seed_query, newborn_run_candidates.seed_query),
+        matched_queries = COALESCE((
+          SELECT jsonb_agg(DISTINCT elem) FROM (
+            SELECT jsonb_array_elements(COALESCE(newborn_run_candidates.matched_queries, '[]'::jsonb)) AS elem
+            UNION SELECT jsonb_array_elements(COALESCE(EXCLUDED.matched_queries, '[]'::jsonb)) AS elem
+          ) mq
+        ), '[]'::jsonb),
+        surfaces = COALESCE((
+          SELECT jsonb_agg(DISTINCT elem) FROM (
+            SELECT jsonb_array_elements(COALESCE(newborn_run_candidates.surfaces, '[]'::jsonb)) AS elem
+            UNION SELECT jsonb_array_elements(COALESCE(EXCLUDED.surfaces, '[]'::jsonb)) AS elem
+          ) mrs WHERE elem #>> '{}' <> 'pin_resource'
+        ), '[]'::jsonb),
+        surface = CASE
+          WHEN newborn_run_candidates.surface IS NOT NULL AND newborn_run_candidates.surface <> ''
+            AND newborn_run_candidates.surface <> 'related_pin_snowball' AND newborn_run_candidates.surface <> 'pin_resource'
+          THEN newborn_run_candidates.surface
+          ELSE COALESCE(NULLIF(EXCLUDED.surface, ''), newborn_run_candidates.surface)
+        END,
+        qualified_in_run = (newborn_run_candidates.qualified_in_run OR EXCLUDED.qualified_in_run);
+    `;
+  }
+}
+
+/**
+ * Executes the strict UMP-first atomic transaction chunked in deterministic `CHUNK_SIZE = 300` batches:
+ * 1. `ingestPinsBatch` (`universal_master_pins` + `pins_daily_metrics`)
+ * 2. `workspace_newborn_pins` upsert in deterministic `(workspace_id, pin_id)` lock order
+ * 3. `newborn_run_candidates` upsert when `runCandidatesRecords.length > 0`
+ */
+export async function persistStagedCandidatesTx(sql, { masterBatch = [], wnpRecords = [], runCandidatesRecords = [] } = {}) {
+  const masterByPin = groupByPinId(masterBatch);
+  const wnpByPin = groupByPinId(wnpRecords);
+  const rcByPin = groupByPinId(runCandidatesRecords);
+  const sortedPinIds = Array.from(new Set([
+    ...masterByPin.keys(),
+    ...wnpByPin.keys(),
+    ...rcByPin.keys()
+  ])).sort((a, b) => a.localeCompare(b));
+
+  if (sortedPinIds.length === 0) {
+    return { chunks: 0, chunk_size: CHUNK_SIZE, total_pins: 0 };
+  }
+
+  let chunks = 0;
+  for (let offset = 0; offset < sortedPinIds.length; offset += CHUNK_SIZE) {
+    const chunkPinIds = sortedPinIds.slice(offset, offset + CHUNK_SIZE);
+    const chunkMaster = [];
+    const chunkWnp = [];
+    const chunkRunCandidates = [];
+
+    for (const pid of chunkPinIds) {
+      const mList = masterByPin.get(pid);
+      if (mList) chunkMaster.push(...mList);
+      const wList = wnpByPin.get(pid);
+      if (wList) chunkWnp.push(...wList);
+      const rList = rcByPin.get(pid);
+      if (rList) chunkRunCandidates.push(...rList);
     }
-  });
+
+    chunkWnp.sort(compareWorkspacePinOrder);
+    chunkRunCandidates.sort(compareWorkspacePinOrder);
+
+    await runInTx(sql, async (tx) => {
+      await persistSingleCandidateChunkTx(tx, { chunkMaster, chunkWnp, chunkRunCandidates });
+    });
+    chunks++;
+  }
+
+  return { chunks, chunk_size: CHUNK_SIZE, total_pins: sortedPinIds.length };
 }

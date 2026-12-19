@@ -92,6 +92,10 @@ export async function runDiscoverUxUpgradeTests() {
     assert.ok(scopedHtml.includes('Open in Discovery Studio'), 'Campaign discover HTML must preserve Open in Discovery Studio marker');
     assert.equal(ssrRes.body.includes('settingsDrawerOpen'), false, 'Dead symbol settingsDrawerOpen must remain absent');
     assert.equal(ssrRes.body.includes('startRunPolling'), false, 'Dead symbol startRunPolling must remain absent');
+    assert.equal(ssrRes.body.includes('max_queries_per_run'), false, 'Dead max_queries_per_run control must be absent from /discover HTML');
+    assert.equal(ssrRes.body.includes('max_pin_hydrations_per_run'), false, 'Dead max_pin_hydrations_per_run control must be absent from /discover HTML');
+    assert.equal(ssrRes.body.includes('max_boards_to_expand'), false, 'Legacy max_boards_to_expand must be absent from /discover HTML');
+    assert.ok(ssrRes.body.includes('huntPaths.boards.max_boards_per_keyword'), 'Pin Targets popover must bind SSOT huntPaths.boards.max_boards_per_keyword');
 
     assert.ok(ssrRes.body.includes('Surfaces:'), 'Top Omnibar must render Surfaces: bar');
     assert.ok(ssrRes.body.includes('Pin Targets'), 'Top Omnibar must render Pin Targets popover');
@@ -223,11 +227,15 @@ export async function runDiscoverUxUpgradeTests() {
   assert.equal(vmApp.getActiveSurfacesCount(), 4);
   vmApp.huntPaths.related.enabled = true;
   assert.equal(vmApp.getActiveSurfacesCount(), 5);
+  assert.equal(vmApp.huntPaths.boards.max_boards_per_keyword, 5, 'SSOT default max_boards_per_keyword must be 5');
+  assert.equal('max_boards' in vmApp.huntPaths.boards, false, 'Legacy max_boards alias must be absent from huntPaths.boards');
+  assert.equal('max_boards_to_expand' in vmApp.huntPaths.boards, false, 'Legacy max_boards_to_expand alias must be absent from huntPaths.boards');
   vmApp.huntPaths.search.target_pins = 750;
   vmApp.huntPaths.boards.max_boards_per_keyword = 15;
   const overrides = vmApp.buildSurfaceOverrides();
   assert.equal(overrides.paths.search.target_pins, 750);
   assert.equal(overrides.paths.boards.max_boards_per_keyword, 15);
+  assert.equal('max_boards' in overrides.paths.boards, false);
   assert.equal(overrides.paths.home_feed.enabled, true);
 
   vmApp.pinTargetsPopoverOpen = true;

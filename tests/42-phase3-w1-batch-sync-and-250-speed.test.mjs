@@ -327,6 +327,9 @@ describe('42-W1.3 — 250 Zero-Cookie Ceilings, Cumulative Rank Offset & Partial
     assert.deepEqual(searchSizes, [25]);
 
     assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.board_feed.page_size, 250);
+    assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.fresh_boards.max_boards_per_keyword, 5);
+    assert.equal('max_queries_per_run' in DEFAULT_NEWBORN_SETTINGS.discovery, false);
+    assert.equal('max_pin_hydrations_per_run' in DEFAULT_NEWBORN_SETTINGS.discovery.hydration, false);
     const norm = normalizeNewbornSettings({ discovery: { surfaces: { board_feed: { page_size: 250 }, pin_serp_capsules: { page_size: 250 }, ideas_feeds: { page_size: 250 } } } });
     assert.deepEqual([norm.discovery.surfaces.board_feed.page_size, norm.discovery.surfaces.pin_serp_capsules.page_size, norm.discovery.surfaces.ideas_feeds.page_size], [250, 25, 25]);
   });

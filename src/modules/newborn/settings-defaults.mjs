@@ -153,9 +153,6 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
     if (defSurf.max_boards_per_keyword !== undefined) {
       entry.max_boards_per_keyword = clampInt(pSurf.max_boards_per_keyword, curSurf.max_boards_per_keyword ?? defSurf.max_boards_per_keyword, 1, 50);
     }
-    if (defSurf.max_interests_per_run !== undefined) {
-      entry.max_interests_per_run = clampInt(pSurf.max_interests_per_run, curSurf.max_interests_per_run ?? defSurf.max_interests_per_run, 1, 30);
-    }
     normalizedSurfaces[id] = entry;
   }
 
@@ -278,7 +275,6 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
       country,
       default_l1_interest: defaultL1Interest,
       max_board_age_days: clampInt(patchDisc.max_board_age_days, baseDisc.max_board_age_days ?? 90, 1, 365),
-      max_queries_per_run: clampInt(patchDisc.max_queries_per_run, baseDisc.max_queries_per_run ?? 25, 1, 500),
       guest_only_discovery: cleanBool(patchDisc.guest_only_discovery, cleanBool(baseDisc.guest_only_discovery, false)),
       related_engine_mode: normalizeRelatedPinEngineMode(patchDisc.related_engine_mode ?? patchDisc.engine_mode, baseDisc.related_engine_mode ?? 'seo_pure'),
       ...(Array.isArray(patchDisc.covered_search_queries) ? { covered_search_queries: patchDisc.covered_search_queries } : (Array.isArray(baseDisc.covered_search_queries) ? { covered_search_queries: baseDisc.covered_search_queries } : {})),
@@ -291,7 +287,6 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
       },
       hydration: {
         enable_pidgets_pretriage: cleanBool(patchHyd.enable_pidgets_pretriage, cleanBool(baseHyd.enable_pidgets_pretriage, true)),
-        max_pin_hydrations_per_run: clampInt(patchHyd.max_pin_hydrations_per_run, baseHyd.max_pin_hydrations_per_run ?? 500, 5, 5000),
         auto_fetch_accounts: cleanBool(patchHyd.auto_fetch_accounts, cleanBool(baseHyd.auto_fetch_accounts, false)),
         max_user_hydrations_per_run: clampInt(patchHyd.max_user_hydrations_per_run, baseHyd.max_user_hydrations_per_run ?? 50, 0, 100)
       }

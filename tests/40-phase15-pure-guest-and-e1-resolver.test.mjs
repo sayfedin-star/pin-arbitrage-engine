@@ -156,9 +156,17 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
     }
 
     // Per-run Launchpad override + strict 400 validation + Preflight + Harvester (wsSettings-only without updated_at!)
-    const ov = buildHuntOverridesFromBody({ guest_only_discovery: true, related_engine_mode: 'personalized' });
+    const ov = buildHuntOverridesFromBody({
+      guest_only_discovery: true,
+      related_engine_mode: 'personalized',
+      max_pin_hydrations_per_run: 50,
+      paths: { boards: { enabled: true, max_boards_per_keyword: 7, max_boards: 2 } }
+    });
     assert.equal(ov.discovery.guest_only_discovery, true);
     assert.equal(ov.discovery.related_engine_mode, 'personalized');
+    assert.equal(ov.discovery.hydration, undefined, 'Dead max_pin_hydrations_per_run must not be emitted');
+    assert.equal(ov.discovery.surfaces.fresh_boards.max_boards_per_keyword, 7);
+    assert.equal('max_boards' in ov.discovery.surfaces.fresh_boards, false);
     assert.throws(() => buildHuntOverridesFromBody({ guest_only_discovery: 'yes' }), (e) => e.status === 400);
     assert.throws(() => buildHuntOverridesFromBody({ related_engine_mode: 'bogus' }), (e) => e.status === 400);
 

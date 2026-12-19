@@ -205,7 +205,6 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
     country: 'US',
     default_l1_interest: 'all',
     max_board_age_days: 90,
-    max_queries_per_run: 25,
     guest_only_discovery: false,
     related_engine_mode: 'seo_pure',
     surfaces: {
@@ -215,14 +214,13 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
       fresh_boards: { enabled: true, max_pages: 2, max_boards_per_keyword: 5, target_pins_per_board: 100 },
       board_feed: { enabled: false, max_pages: 2, page_size: 250, target_pins_per_board: 100 },
       board_more_ideas: { enabled: true, max_pages: 4, page_size: 25, target_pins_per_board: 100 },
-      ideas_feeds: { enabled: true, max_pages: 12, page_size: 25, target_pins: 250, max_interests_per_run: 3 },
+      ideas_feeds: { enabled: true, max_pages: 12, page_size: 25, target_pins: 250 },
       home_feed: { enabled: false, max_pages: 5, page_size: 50, target_pins: 250 },
       related_pin_snowball: { enabled: false, max_pages: 10, page_size: 25, target_pins: 300 }
     },
     snowball: { enabled: false, max_hops: 1, seed_cap: 10, min_seed_golden_score: 50 },
     hydration: {
       enable_pidgets_pretriage: true,
-      max_pin_hydrations_per_run: 500,
       auto_fetch_accounts: false,
       max_user_hydrations_per_run: 50
     }

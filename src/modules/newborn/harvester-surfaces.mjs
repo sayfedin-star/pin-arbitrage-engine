@@ -58,9 +58,24 @@ export async function runDiscoverySurfacePaths({
     sql, router, wid, leaseMode, leaseOptions, cookieSource, signal, surfaceDiagnostics, isRateLimitError
   });
   const ingestPinsWithRoot = (pins, rawRoot) => {
-    const rootQ = String(rawRoot || '').trim().toLowerCase();
+    const rootList = Array.isArray(rawRoot)
+      ? Array.from(new Set(rawRoot.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean)))
+      : (() => {
+          const single = String(rawRoot || '').trim().toLowerCase();
+          return single ? [single] : [];
+        })();
+    const primaryRoot = rootList[0] || '';
     for (const p of (pins || [])) {
-      if (p && typeof p === 'object' && rootQ && !p.root_seed_query) p.root_seed_query = rootQ;
+      if (p && typeof p === 'object') {
+        if (primaryRoot && !p.root_seed_query) p.root_seed_query = primaryRoot;
+        if (rootList.length > 0) {
+          p.matched_queries = Array.from(new Set([
+            ...(Array.isArray(p.matched_queries) ? p.matched_queries : []),
+            ...(p.seed_query ? [p.seed_query] : []),
+            ...rootList
+          ].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)));
+        }
+      }
       ingestCandidate(p);
     }
   };
@@ -114,13 +129,14 @@ export async function runDiscoverySurfacePaths({
       }
     }
 
-    const maxQueriesLimit = Math.max(1, Math.min(100, Number(settings.discovery?.max_queries_per_run) || 25));
-    const queriesToRun = Array.from(activeQueryPool).slice(0, maxQueriesLimit);
+    const queriesToRun = Array.from(activeQueryPool);
+    const querySet = new Set(queriesToRun);
     const explicitSurfaceQueries = settingsOverrides?.discovery?.surface_queries || options.surfaceQueries || null;
-    const searchQueriesToRun = Array.isArray(explicitSurfaceQueries?.pin_serp_capsules) ? explicitSurfaceQueries.pin_serp_capsules.filter((q) => queriesToRun.includes(q)) : queriesToRun;
-    const boardQueriesToRun = Array.isArray(explicitSurfaceQueries?.fresh_boards) ? explicitSurfaceQueries.fresh_boards.filter((q) => queriesToRun.includes(q)) : queriesToRun;
-    const ideasQueriesToRun = Array.isArray(explicitSurfaceQueries?.ideas_feeds) ? explicitSurfaceQueries.ideas_feeds.filter((q) => queriesToRun.includes(q)) : queriesToRun;
+    const searchQueriesToRun = Array.isArray(explicitSurfaceQueries?.pin_serp_capsules) ? explicitSurfaceQueries.pin_serp_capsules.filter((q) => querySet.has(q)) : queriesToRun;
+    const boardQueriesToRun = Array.isArray(explicitSurfaceQueries?.fresh_boards) ? explicitSurfaceQueries.fresh_boards.filter((q) => querySet.has(q)) : queriesToRun;
+    const ideasQueriesToRun = Array.isArray(explicitSurfaceQueries?.ideas_feeds) ? explicitSurfaceQueries.ideas_feeds.filter((q) => querySet.has(q)) : queriesToRun;
     const boardSlicesByQuery = (explicitSurfaceQueries?.board_slices_by_query && typeof explicitSurfaceQueries.board_slices_by_query === 'object') ? explicitSurfaceQueries.board_slices_by_query : null;
+    const shardSeenBoardIds = new Map();
 
     const pathTasks = [];
     const runPathGuard = async (fn) => {
@@ -178,7 +194,7 @@ export async function runDiscoverySurfacePaths({
     if ((surfacesCfg.fresh_boards?.enabled && boardQueriesToRun.length > 0) || cleanSeedBoards.length > 0) {
       pathTasks.push(runPathGuard(() => runBoardDiscoveryPath({
         router, settings, settingsOverrides, surfacesCfg, boardQueriesToRun, boardSlicesByQuery,
-        cleanSeedBoards, nowMs, signal, funnel, freshBoardsDiscovered, surfacesExecuted,
+        cleanSeedBoards, shardSeenBoardIds, nowMs, signal, funnel, freshBoardsDiscovered, surfacesExecuted,
         ingestPinsWithRoot, runZoneABurst, isZoneADisabled, isHalted: () => Boolean(signal?.aborted || discoveryHalted)
       })));
     }
@@ -193,9 +209,7 @@ export async function runDiscoverySurfacePaths({
         ...(Array.isArray(settingsOverrides?.discovery?.covered_search_queries) ? settingsOverrides.discovery.covered_search_queries : [])
       ].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean));
       pathTasks.push(runPathGuard(async () => {
-        const configuredCap = Math.max(1, Number(surfacesCfg.ideas_feeds.max_interests_per_run) || 3);
-        const effectiveCap = ideasQueriesToRun.length > 1 ? Math.min(ideasQueriesToRun.length, Math.max(configuredCap, Math.min(ideasQueriesToRun.length, 10))) : configuredCap;
-        const interestTerms = ideasQueriesToRun.slice(0, effectiveCap);
+        const interestTerms = ideasQueriesToRun;
         for (let i = 0; i < interestTerms.length; i++) {
           if (signal?.aborted || discoveryHalted) break;
           const rootTerm = String(interestTerms[i] || '').trim().toLowerCase();

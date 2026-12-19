@@ -89,14 +89,6 @@ export function buildHuntOverridesFromBody(body = {}) {
     if (resolveRootPin !== undefined) patch.qualification.resolve_root_pin = Boolean(resolveRootPin);
   }
 
-  const maxHydrations = f.max_pin_hydrations_per_run ?? body?.max_pin_hydrations_per_run ?? body?.hydration?.max_pin_hydrations_per_run;
-  if (hasNonEmptyIdParam(maxHydrations)) {
-    patch.discovery = {
-      ...(patch.discovery || {}),
-      hydration: { max_pin_hydrations_per_run: clampRound(maxHydrations, 500, 5, 5000) }
-    };
-  }
-
   const rawGuestOnly = body?.guest_only_discovery ?? f.guest_only_discovery;
   if (rawGuestOnly !== undefined && rawGuestOnly !== null) {
     if (typeof rawGuestOnly !== 'boolean') {

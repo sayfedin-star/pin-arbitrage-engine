@@ -9,6 +9,8 @@ import {
 } from '../scripts/lib/creator-velocity-pin-refresh.mjs';
 import { fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-popular-pins.mjs';
 import { ingestPinsBatch } from '../src/modules/pins/repository.mjs';
+import { persistStagedCandidatesTx } from '../src/modules/newborn/harvester-db-upsert-sql.mjs';
+import { createMockSql } from './helpers/mock-harness.mjs';
 
 function makeJsonResponse(payload, status = 200) {
   return {
@@ -360,4 +362,48 @@ test('Fix #3: Clean-Slate Zero-Cookie Trends popular-pins strictly uses term_ima
     assert.equal(pin.link, 'https://www.pinterest.com/search/pins/?q=holiday%20appetizers');
     assert.equal(pin.link.includes('/pin/'), false, 'Must emit 0 /pin/:id links');
   }
+});
+
+test('Track C: persistStagedCandidatesTx chunks large batches into deterministic 300-row atomic UMP -> WNP -> NRC transactions', async () => {
+  const unwrap = (v) => { const r = v && typeof v === 'object' && 'value' in v ? v.value : v; return typeof r === 'string' ? JSON.parse(r) : r; };
+  const runProbe = async (count) => {
+    const txBatches = [];
+    const baseSql = createMockSql((q, vals) => {
+      const cur = txBatches[txBatches.length - 1];
+      if (/INSERT INTO universal_master_pins/i.test(q)) {
+        const rows = unwrap(vals[0]);
+        cur.order.push('ump');
+        cur.ump = rows.map((r) => r.pin_id);
+        return rows.map((r) => ({ pin_id: r.pin_id, is_insert: true }));
+      }
+      if (/INSERT INTO workspace_newborn_pins/i.test(q)) { cur.order.push('wnp'); cur.wnp = unwrap(vals[0]).map((r) => r.pin_id); return []; }
+      if (/INSERT INTO newborn_run_candidates/i.test(q)) { cur.order.push('nrc'); cur.nrc = unwrap(vals[0]).map((r) => r.pin_id); return []; }
+      return [];
+    });
+    const origBegin = baseSql.begin;
+    baseSql.begin = async (fn) => { txBatches.push({ order: [], ump: [], wnp: [], nrc: [] }); return origBegin(fn); };
+
+    const masterBatch = [];
+    const wnpRecords = [];
+    const runCandidatesRecords = [];
+    for (let i = count; i >= 1; i--) {
+      const pid = String(950000000000 + i);
+      masterBatch.push({ pin_id: pid, title: `Pin ${i}`, save_count: 100 + i, is_hydrated: true });
+      wnpRecords.push({ workspace_id: 2, pin_id: pid, stage: 'discovered', qualified: true, first_surface: 'pin_serp_capsules', discovered_surfaces: ['pin_serp_capsules'], golden_score: 70, is_golden_pin: true, is_rookie_outlier: false, consecutive_qualifying_days: 1, metadata: {} });
+      runCandidatesRecords.push({ workspace_id: 2, run_id: 88, pin_id: pid, seed_query: 'cozy soup', matched_queries: ['cozy soup'], surface: 'pin_serp_capsules', surfaces: ['pin_serp_capsules'], qualified_in_run: true });
+    }
+    const res = await persistStagedCandidatesTx(baseSql, { masterBatch, wnpRecords, runCandidatesRecords });
+    return { res, txBatches };
+  };
+
+  const r650 = await runProbe(650);
+  assert.deepEqual([r650.res.chunks, r650.res.chunk_size, r650.res.total_pins], [3, 300, 650]);
+  assert.deepEqual(r650.txBatches.map((b) => b.wnp.length), [300, 300, 50]);
+  for (const b of r650.txBatches) {
+    assert.deepEqual(b.order, ['ump', 'wnp', 'nrc'], 'Every chunk must enforce UMP -> WNP -> NRC ordering');
+    assert.deepEqual(b.ump, b.wnp, 'Every chunk must align exact UMP and WNP pin_ids');
+    assert.deepEqual(b.wnp, b.nrc, 'Every chunk must align exact WNP and NRC pin_ids');
+  }
+  assert.deepEqual((await runProbe(300)).txBatches.map((b) => b.wnp.length), [300]);
+  assert.deepEqual((await runProbe(301)).txBatches.map((b) => b.wnp.length), [300, 1]);
 });

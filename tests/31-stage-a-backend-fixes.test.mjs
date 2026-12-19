@@ -28,7 +28,11 @@ import {
   buildNewbornSurfaceWhereSql
 } from '../src/modules/newborn/queries-candidates-helpers.mjs';
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
-import { createMockSql } from './helpers/mock-harness.mjs';
+import { DEFAULT_NEWBORN_SETTINGS, normalizeNewbornSettings } from '../src/modules/newborn/settings-defaults.mjs';
+import { runDiscoverySurfacePaths } from '../src/modules/newborn/harvester-surfaces.mjs';
+import { runBoardDiscoveryPath } from '../src/modules/newborn/harvester-surfaces-helpers.mjs';
+import { triggerDueNewbornRehunts, triggerManualFolderNewbornHunt } from '../src/modules/newborn/rehunt-scheduler.mjs';
+import { createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
 function assertParamBoundTo(sqlText, values, pattern, expectedValue, label) {
   const m = sqlText.match(pattern);
@@ -304,5 +308,151 @@ describe('31. Stage A Backend — F-02: Shared Newborn Surface Group Expander', 
       assert.match(withRunCall.sql, /nrc\.surface\s*=\s*ANY\(\$\d+::text\[\]\)/i);
       assert.match(withRunCall.sql, /COALESCE\(nrc\.surfaces, '\[\]'::jsonb\)\s*\?\|\s*\$\d+::text\[\]/i);
     }
+  });
+});
+
+describe('31. Track C — Uncapped Newborn Surfaces, Fair max_boards_per_keyword Dedupe, 300-Row Chunked Upsert & Uncapped Re-Hunt', () => {
+  it('runs ALL 15 keywords through both Search and Ideas Feeds with zero 10-keyword truncation or max_queries_per_run cap', async () => {
+    const keywords = Array.from({ length: 15 }, (_, i) => `cozy soup ${i + 1}`);
+    const serpQueries = [];
+    const ideaQueries = [];
+    const settings = normalizeNewbornSettings({
+      discovery: {
+        max_queries_per_run: 3,
+        surfaces: {
+          pin_serp_capsules: { enabled: true, max_pages: 1, target_pins: 25 },
+          ideas_feeds: { enabled: true, max_pages: 1, target_pins: 25, max_interests_per_run: 3 },
+          fresh_boards: { enabled: false }, board_feed: { enabled: false }, board_more_ideas: { enabled: false },
+          home_feed: { enabled: false }, growing_trends: { enabled: false }, zero_query_popular: { enabled: false }
+        }
+      }
+    });
+    assert.equal('max_queries_per_run' in DEFAULT_NEWBORN_SETTINGS.discovery, false);
+    assert.equal('max_queries_per_run' in settings.discovery, false);
+    assert.equal('max_pin_hydrations_per_run' in settings.discovery.hydration, false);
+    assert.equal('max_interests_per_run' in settings.discovery.surfaces.ideas_feeds, false);
+
+    const router = {
+      canUseAuthSession: false,
+      requestJson: async (url) => {
+        const u = String(url);
+        const opts = JSON.parse(new URL(u).searchParams.get('data') || '{}')?.options || {};
+        if (u.includes('InterestResource/get')) {
+          const slug = String(opts.interest || '').replace(/-/g, ' ');
+          ideaQueries.push(slug);
+          return { ok: true, data: { resource_response: { data: { id: '9001', key: slug, url_name: opts.interest, ideas_klp_pivots: [], seo_related_interests: [] } } } };
+        }
+        if (u.includes('BaseSearchResource/get') && opts.scope === 'pins') {
+          if (opts.rs === 'ipsf') return { ok: true, data: { resource_response: { data: { results: [] }, bookmark: '-end-' } } };
+          serpQueries.push(String(opts.query || '').toLowerCase());
+          return { ok: true, data: { resource_response: { data: { results: [] }, bookmark: '-end-' } } };
+        }
+        return { ok: false, data: null };
+      }
+    };
+    await runDiscoverySurfacePaths({
+      sql: null, router, settings, settingsOverrides: null, options: {}, wid: 2, numericFolderId: null, numericClusterId: null,
+      cleanSeeds: keywords, cleanSeedBoards: [], hasExplicitIntent: true, isShardMode: true, numericShardIndex: 1,
+      nowMs: Date.now(), signal: null, funnel: { pages_scrolled: 0, scrolled_pins: 0, boards_scanned: 0 },
+      candidateMap: new Map(), activeQueryPool: new Set(keywords), discoveredCapsules: new Set(), discoveredTrends: [],
+      freshBoardsDiscovered: [], surfacesExecuted: [], ingestCandidate: () => {}, reportProgress: async () => {},
+      state: { runIdeaPage: null, cancelledTriggered: false, salvageTriggered: false, stopReason: null }
+    });
+    assert.equal(serpQueries.length, 15, 'All 15 keywords must execute on pin_serp_capsules');
+    assert.equal(new Set(ideaQueries).size, 15, 'All 15 keywords must execute on ideas_feeds without 10-keyword cap');
+  });
+
+  it('enforces fair per-keyword max_boards_per_keyword and shardSeenBoardIds dedupe preserving all matching root seed_query attributions', async () => {
+    const nowMs = Date.parse('2026-12-19T12:00:00Z');
+    const freshIso = new Date(nowMs - 2 * 86_400_000).toISOString();
+    const keywords = ['fall recipes', 'cozy soup', 'winter stew', 'warm chili'];
+    const expandedBoardIds = [];
+    const ingestedPins = [];
+    const shardSeenBoardIds = new Map();
+    const freshBoardsDiscovered = [];
+
+    const router = {
+      canUseAuthSession: false,
+      requestJson: async (url) => {
+        const u = String(url);
+        const opts = JSON.parse(new URL(u).searchParams.get('data') || '{}')?.options || {};
+        if (u.includes('BaseSearchResource/get') && opts.scope === 'boards') {
+          const q = String(opts.query || '').toLowerCase();
+          const slug = q.replace(/\s+/g, '-');
+          const baseId = 710000 + keywords.indexOf(q) * 10;
+          const shared = q !== 'warm chili'
+            ? [{ id: '700999', name: 'Fall Recipes Cozy Soup Winter Stew', url: '/chef/fall-recipes-cozy-soup-winter-stew/', board_order_modified_at: freshIso, pin_count: 50, follower_count: 500 }]
+            : [];
+          const unique = Array.from({ length: 4 }, (_, i) => ({
+            id: String(baseId + i), name: `${q} board ${i + 1}`, url: `/chef/${slug}-b${i + 1}/`,
+            board_order_modified_at: freshIso, pin_count: 40, follower_count: 100
+          }));
+          return { ok: true, data: { resource_response: { data: { results: [...shared, ...unique] }, bookmark: '-end-' } } };
+        }
+        if (u.includes('BoardFeedResource/get')) {
+          expandedBoardIds.push(String(opts.board_id));
+          return { ok: true, data: { resource_response: { data: [{ id: `990000${opts.board_id}`, title: `Pin from ${opts.board_id}` }], bookmark: '-end-' } } };
+        }
+        return { ok: false, data: null };
+      }
+    };
+
+    const settings = normalizeNewbornSettings({
+      discovery: { surfaces: { fresh_boards: { enabled: true, max_boards_per_keyword: 3 }, board_feed: { enabled: true, max_pages: 1 }, board_more_ideas: { enabled: false } } }
+    });
+    await runBoardDiscoveryPath({
+      router, settings, settingsOverrides: null, surfacesCfg: settings.discovery.surfaces,
+      boardQueriesToRun: keywords, boardSlicesByQuery: null, cleanSeedBoards: [], shardSeenBoardIds,
+      nowMs, signal: null, funnel: { boards_scanned: 0, pages_scrolled: 0 }, freshBoardsDiscovered, surfacesExecuted: [],
+      ingestPinsWithRoot: (pins, rootArg) => { ingestedPins.push({ pins, rootArg }); },
+      runZoneABurst: async (fn) => fn(router), isZoneADisabled: () => true, isHalted: () => false
+    });
+
+    // 3 boards/kw: fall(shared+2), cozy(shared+2), winter(shared+2), warm(3) => 1 shared + 9 unique = 10 unique boards expanded
+    assert.equal(shardSeenBoardIds.size, 10, 'Every keyword gets fair 3 boards with shared board deduped');
+    assert.equal(expandedBoardIds.length, 10, 'No later-keyword starvation across shard');
+    assert.equal(expandedBoardIds.filter((id) => id === '700999').length, 1, 'Shared board 700999 must be expanded exactly ONCE');
+    const sharedBoard = shardSeenBoardIds.get('700999');
+    assert.deepEqual(sharedBoard.matched_seed_queries, ['fall recipes', 'cozy soup', 'winter stew']);
+    const sharedIngest = ingestedPins.find((x) => x.pins.some((p) => p.pin_id === '990000700999'));
+    assert.deepEqual(sharedIngest.rootArg, ['fall recipes', 'cozy soup', 'winter stew']);
+    assert.deepEqual(sharedIngest.pins[0].matched_queries, ['fall recipes', 'cozy soup', 'winter stew']);
+  });
+
+  it('uncaps scheduled & manual re-hunt keywords (0 100/50 caps) and includes waiting_for_serp in active-run guard', async () => {
+    const due135 = Array.from({ length: 135 }, (_, i) => `scheduled kw ${i + 1}`);
+    const rehuntSql = createMockSql((q) => {
+      if (/due_keywords[\s\S]*FROM keyword_folders kf/i.test(q)) {
+        return [{ folder_id: 14, workspace_id: 2, folder_name: 'Big Camp', newborn_crawl_enabled: true, newborn_cadence_days: 10, ws_default_cadence_days: 10, metadata: {}, due_keywords: due135 }];
+      }
+      if (/FROM keyword_folders\b/i.test(q)) return [{ id: 14, workspace_id: 2, name: 'Big Camp', newborn_crawl_enabled: true, metadata: {} }];
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, guest_only_discovery: false, newborn_settings: {} }];
+      if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 901, status: 'queued', shards_total: 20 }];
+      return [];
+    });
+    await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
+      const schedRes = await triggerDueNewbornRehunts(rehuntSql, { env: { GITHUB_PAT: 'pat_test', GITHUB_REPOSITORY: 'o/r' }, dryRun: true });
+      assert.equal(schedRes.dispatched[0].keywords_count, 135, 'Scheduled re-hunt must not truncate at 100 keywords');
+      const dueQuery = rehuntSql.calls.find((c) => /due_keywords[\s\S]*FROM keyword_folders kf/i.test(c.sql))?.sql || '';
+      assert.match(dueQuery, /nr\.status\s+IN\s*\(\s*'queued'\s*,\s*'running'\s*,\s*'waiting_for_serp'\s*\)/i, 'Active-run guard must include waiting_for_serp');
+      assert.equal(rehuntSql.calls.some((c) => /max_queries_per_run/i.test(JSON.stringify(c.values))), false);
+
+      const manual80 = Array.from({ length: 80 }, (_, i) => ({ keyword: `manual kw ${i + 1}` }));
+      const manualSql = createMockSql((q) => {
+        if (/FROM keyword_folders\b/i.test(q)) return [{ id: 14, workspace_id: 2, name: 'Big Camp', newborn_crawl_enabled: true, metadata: {} }];
+        if (/FROM keyword_folder_items kfi/i.test(q)) return manual80;
+        if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, execution_mode: 'fleet', guest_only_discovery: false, newborn_settings: {} }];
+        if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 902, status: 'queued', shards_total: 20 }];
+        return [];
+      });
+      const dbManualRes = await triggerManualFolderNewbornHunt(manualSql, { workspaceId: 2, folderId: 14, env: { GITHUB_PAT: 'pat_test', GITHUB_REPOSITORY: 'o/r' } });
+      assert.equal(dbManualRes.keywords_count, 80, 'Manual DB-loaded re-hunt must not truncate at 50 keywords');
+      const kwSelect = manualSql.calls.find((c) => /FROM keyword_folder_items kfi/i.test(c.sql))?.sql || '';
+      assert.equal(/LIMIT\s+50/i.test(kwSelect), false, 'Manual re-hunt query must not have hidden LIMIT 50');
+
+      const explicit75 = Array.from({ length: 75 }, (_, i) => `explicit kw ${i + 1}`);
+      const expRes = await triggerManualFolderNewbornHunt(manualSql, { workspaceId: 2, folderId: 14, keywords: explicit75, env: { GITHUB_PAT: 'pat_test', GITHUB_REPOSITORY: 'o/r' } });
+      assert.equal(expRes.keywords_count, 75, 'Manual explicit-keywords hunt must not truncate at 50 keywords');
+    });
   });
 });

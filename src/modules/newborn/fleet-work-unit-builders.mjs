@@ -179,7 +179,7 @@ export function resolveSurfaceActivity(settingsOverrides = null, workspaceSettin
         ? rawSnowFlag === true
         : Boolean(enabledList && (enabledList.has('related_pin_snowball') || enabledList.has('related_pins'))));
 
-  const rawMaxBoards = Number(surfaces.fresh_boards?.max_boards_per_keyword ?? 5);
+  const rawMaxBoards = Number(mergeSurfaceOverrideProps(surfaces, 'fresh_boards', 'boards')?.max_boards_per_keyword ?? 5);
   const maxBoards = Number.isFinite(rawMaxBoards) && rawMaxBoards > 0
     ? Math.max(1, Math.min(50, Math.round(rawMaxBoards)))
     : 5;
