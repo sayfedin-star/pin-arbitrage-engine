@@ -180,14 +180,32 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
         THEN keyword_serp_positions.guest_rank_position ELSE keyword_serp_positions.prev_guest_rank_position
       END,
       rank_position = EXCLUDED.rank_position,
-      guest_rank_position = COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position),
-      is_displaced = (EXCLUDED.rank_position IS NULL AND COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS NULL),
+      guest_rank_position = CASE
+        WHEN EXCLUDED.guest_rank_position IS NOT NULL THEN EXCLUDED.guest_rank_position
+        WHEN keyword_serp_positions.guest_rank_position IS NOT NULL
+          AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = keyword_serp_positions.workspace_id AND cg.keyword_id = keyword_serp_positions.keyword_id AND cg.slot_rank = keyword_serp_positions.guest_rank_position)
+        THEN NULL
+        ELSE keyword_serp_positions.guest_rank_position
+      END,
+      is_displaced = (
+        EXCLUDED.rank_position IS NULL
+        AND EXCLUDED.guest_rank_position IS NULL
+        AND (keyword_serp_positions.guest_rank_position IS NULL OR EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = keyword_serp_positions.workspace_id AND cg.keyword_id = keyword_serp_positions.keyword_id AND cg.slot_rank = keyword_serp_positions.guest_rank_position))
+      ),
       displaced_date = CASE
-        WHEN EXCLUDED.rank_position IS NOT NULL OR COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS NOT NULL THEN NULL
+        WHEN EXCLUDED.rank_position IS NOT NULL
+          OR EXCLUDED.guest_rank_position IS NOT NULL
+          OR (keyword_serp_positions.guest_rank_position IS NOT NULL AND NOT EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = keyword_serp_positions.workspace_id AND cg.keyword_id = keyword_serp_positions.keyword_id AND cg.slot_rank = keyword_serp_positions.guest_rank_position))
+        THEN NULL
         ELSE COALESCE(keyword_serp_positions.displaced_date, EXCLUDED.displaced_date, NOW())
       END,
       last_known_rank = COALESCE(EXCLUDED.last_known_rank, EXCLUDED.rank_position, keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank),
-      last_known_guest_rank = COALESCE(EXCLUDED.last_known_guest_rank, EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position, keyword_serp_positions.last_known_guest_rank),
+      last_known_guest_rank = CASE
+        WHEN EXCLUDED.guest_rank_position IS NULL AND keyword_serp_positions.guest_rank_position IS NOT NULL
+          AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = keyword_serp_positions.workspace_id AND cg.keyword_id = keyword_serp_positions.keyword_id AND cg.slot_rank = keyword_serp_positions.guest_rank_position)
+        THEN keyword_serp_positions.guest_rank_position
+        ELSE COALESCE(EXCLUDED.last_known_guest_rank, EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position, keyword_serp_positions.last_known_guest_rank)
+      END,
       best_auth_rank = LEAST(keyword_serp_positions.best_auth_rank, EXCLUDED.best_auth_rank),
       best_auth_rank_at = CASE
         WHEN EXCLUDED.best_auth_rank IS NOT NULL AND (keyword_serp_positions.best_auth_rank IS NULL OR EXCLUDED.best_auth_rank < keyword_serp_positions.best_auth_rank)
@@ -203,12 +221,33 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
       guest_last_seen_at = CASE WHEN EXCLUDED.guest_rank_position IS NOT NULL THEN COALESCE(EXCLUDED.crawled_at, NOW()) ELSE keyword_serp_positions.guest_last_seen_at END,
       crawled_at = COALESCE(EXCLUDED.crawled_at, keyword_serp_positions.crawled_at),
       updated_at = NOW()
-    WHERE (EXCLUDED.rank_position IS NULL AND COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS NULL) IS DISTINCT FROM keyword_serp_positions.is_displaced
+    WHERE (
+        EXCLUDED.rank_position IS NULL
+        AND EXCLUDED.guest_rank_position IS NULL
+        AND (keyword_serp_positions.guest_rank_position IS NULL OR EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = keyword_serp_positions.workspace_id AND cg.keyword_id = keyword_serp_positions.keyword_id AND cg.slot_rank = keyword_serp_positions.guest_rank_position))
+      ) IS DISTINCT FROM keyword_serp_positions.is_displaced
       OR EXCLUDED.rank_position IS DISTINCT FROM keyword_serp_positions.rank_position
-      OR COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS DISTINCT FROM keyword_serp_positions.guest_rank_position
-      OR (CASE WHEN EXCLUDED.rank_position IS NOT NULL OR COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS NOT NULL THEN NULL ELSE COALESCE(keyword_serp_positions.displaced_date, EXCLUDED.displaced_date, NOW()) END) IS DISTINCT FROM keyword_serp_positions.displaced_date
+      OR (CASE
+        WHEN EXCLUDED.guest_rank_position IS NOT NULL THEN EXCLUDED.guest_rank_position
+        WHEN keyword_serp_positions.guest_rank_position IS NOT NULL
+          AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = keyword_serp_positions.workspace_id AND cg.keyword_id = keyword_serp_positions.keyword_id AND cg.slot_rank = keyword_serp_positions.guest_rank_position)
+        THEN NULL
+        ELSE keyword_serp_positions.guest_rank_position
+      END) IS DISTINCT FROM keyword_serp_positions.guest_rank_position
+      OR (CASE
+        WHEN EXCLUDED.rank_position IS NOT NULL
+          OR EXCLUDED.guest_rank_position IS NOT NULL
+          OR (keyword_serp_positions.guest_rank_position IS NOT NULL AND NOT EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = keyword_serp_positions.workspace_id AND cg.keyword_id = keyword_serp_positions.keyword_id AND cg.slot_rank = keyword_serp_positions.guest_rank_position))
+        THEN NULL
+        ELSE COALESCE(keyword_serp_positions.displaced_date, EXCLUDED.displaced_date, NOW())
+      END) IS DISTINCT FROM keyword_serp_positions.displaced_date
       OR COALESCE(EXCLUDED.last_known_rank, EXCLUDED.rank_position, keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank) IS DISTINCT FROM keyword_serp_positions.last_known_rank
-      OR COALESCE(EXCLUDED.last_known_guest_rank, EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position, keyword_serp_positions.last_known_guest_rank) IS DISTINCT FROM keyword_serp_positions.last_known_guest_rank
+      OR (CASE
+        WHEN EXCLUDED.guest_rank_position IS NULL AND keyword_serp_positions.guest_rank_position IS NOT NULL
+          AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = keyword_serp_positions.workspace_id AND cg.keyword_id = keyword_serp_positions.keyword_id AND cg.slot_rank = keyword_serp_positions.guest_rank_position)
+        THEN keyword_serp_positions.guest_rank_position
+        ELSE COALESCE(EXCLUDED.last_known_guest_rank, EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position, keyword_serp_positions.last_known_guest_rank)
+      END) IS DISTINCT FROM keyword_serp_positions.last_known_guest_rank
       OR COALESCE(EXCLUDED.vacuum_opportunity_score, keyword_serp_positions.vacuum_opportunity_score) IS DISTINCT FROM keyword_serp_positions.vacuum_opportunity_score
       OR (CASE WHEN EXCLUDED.rank_position IS NOT NULL AND keyword_serp_positions.rank_position IS NOT NULL AND (keyword_serp_positions.auth_last_seen_at IS NULL OR (keyword_serp_positions.auth_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date) THEN keyword_serp_positions.rank_position ELSE keyword_serp_positions.prev_rank_position END) IS DISTINCT FROM keyword_serp_positions.prev_rank_position
       OR (CASE WHEN EXCLUDED.guest_rank_position IS NOT NULL AND keyword_serp_positions.guest_rank_position IS NOT NULL AND (keyword_serp_positions.guest_last_seen_at IS NULL OR (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date) THEN keyword_serp_positions.guest_rank_position ELSE keyword_serp_positions.prev_guest_rank_position END) IS DISTINCT FROM keyword_serp_positions.prev_guest_rank_position

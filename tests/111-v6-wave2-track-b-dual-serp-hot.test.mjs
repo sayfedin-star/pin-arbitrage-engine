@@ -269,6 +269,13 @@ describe('111.2 Atomic Slot-R Promotion Displacement, Batch Joins & HOT Guards',
     assert.match(upsertSql, /ROW_NUMBER\(\) OVER[\s\S]*guest_rn/i);
     assert.match(upsertSql, /displaced_ksp_occupants AS\s*\(\s*UPDATE keyword_serp_positions ksp_occ/i);
     assert.match(upsertSql, /displaced_ksgu_occupants AS\s*\(\s*UPDATE keyword_serp_guest_unresolved ksgu_occ/i);
+    // In-batch ON CONFLICT guest slot vacation (prevents 23505 on raw_displaced & guest_rn > 1 fallback)
+    const onConflictSql = upsertSql.slice(upsertSql.indexOf('ON CONFLICT'));
+    assert.equal(/COALESCE\(EXCLUDED\.guest_rank_position,\s*keyword_serp_positions\.guest_rank_position\)/i.test(onConflictSql), false, 'ON CONFLICT must never blind-preserve a guest slot claimed by another batch row');
+    assert.match(onConflictSql, /guest_rank_position = CASE[\s\S]*EXISTS \(SELECT 1 FROM claimed_guest cg WHERE cg\.workspace_id = keyword_serp_positions\.workspace_id AND cg\.keyword_id = keyword_serp_positions\.keyword_id AND cg\.slot_rank = keyword_serp_positions\.guest_rank_position\)[\s\S]*THEN NULL/i);
+    assert.match(onConflictSql, /last_known_guest_rank = CASE[\s\S]*EXISTS \(SELECT 1 FROM claimed_guest cg[\s\S]*THEN keyword_serp_positions\.guest_rank_position/i);
+    const whereSql = onConflictSql.slice(onConflictSql.indexOf('\n    WHERE '));
+    assert.ok((whereSql.match(/FROM claimed_guest cg/gi) || []).length >= 4, 'ON CONFLICT WHERE must mirror claimed_guest vacation across is_displaced, guest_rank_position, displaced_date & last_known_guest_rank');
 
     const histSql = createMockSql(() => []);
     await upsertSerpDailyHistoryBatch(histSql, [

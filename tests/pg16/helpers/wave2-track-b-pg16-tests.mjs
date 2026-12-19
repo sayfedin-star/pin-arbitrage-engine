@@ -246,6 +246,39 @@ async function proveDualSerpCollisionImmunityAndPromotion(sql) {
     assert.deepEqual([byBatchPid.get(pNewA).rank_position, byBatchPid.get(pNewA).guest_rank_position], [null, 1]);
     assert.deepEqual([byBatchPid.get(pBatch).rank_position, byBatchPid.get(pBatch).guest_rank_position, byBatchPid.get(pBatch).is_displaced], [null, null, true]);
 
+    // 1E. ON CONFLICT in-batch guest slot vacation: raw_displaced occupant + guest_rn > 1 fallback collision commit cleanly (0 23505)
+    await sql.begin(async (tx) => {
+      await upsertSerpPositionsBatch(tx, [
+        { workspace_id: ws.id, keyword_id: kw.id, pin_id: pNewB, is_displaced: true, was_live_scraped: true },
+        { workspace_id: ws.id, keyword_id: kw.id, pin_id: pOccGuest, guest_rank_position: 7, was_live_scraped: true }
+      ]);
+    });
+    const vacDisp = await sql`
+      SELECT pin_id, rank_position, guest_rank_position, last_known_guest_rank, is_displaced
+      FROM public.keyword_serp_positions
+      WHERE workspace_id = ${ws.id} AND keyword_id = ${kw.id} AND pin_id IN (${pNewB}, ${pOccGuest});
+    `;
+    const byVacDisp = new Map(vacDisp.map((r) => [r.pin_id, r]));
+    assert.deepEqual([byVacDisp.get(pNewB).rank_position, byVacDisp.get(pNewB).guest_rank_position, byVacDisp.get(pNewB).last_known_guest_rank, byVacDisp.get(pNewB).is_displaced], [null, null, 7, true]);
+    assert.deepEqual([byVacDisp.get(pOccGuest).rank_position, byVacDisp.get(pOccGuest).guest_rank_position, byVacDisp.get(pOccGuest).is_displaced], [null, 7, false]);
+
+    await sql.begin(async (tx) => {
+      await upsertSerpPositionsBatch(tx, [
+        { workspace_id: ws.id, keyword_id: kw.id, pin_id: pPromo1, rank_position: 11, guest_rank_position: null, was_live_scraped: true },
+        { workspace_id: ws.id, keyword_id: kw.id, pin_id: pPromo2, rank_position: 12, guest_rank_position: 2, was_live_scraped: true },
+        { workspace_id: ws.id, keyword_id: kw.id, pin_id: pBatch, rank_position: 13, guest_rank_position: 5, was_live_scraped: true }
+      ]);
+    });
+    const vacRn = await sql`
+      SELECT pin_id, rank_position, guest_rank_position, last_known_guest_rank, is_displaced
+      FROM public.keyword_serp_positions
+      WHERE workspace_id = ${ws.id} AND keyword_id = ${kw.id} AND pin_id IN (${pPromo1}, ${pPromo2}, ${pBatch});
+    `;
+    const byVacRn = new Map(vacRn.map((r) => [r.pin_id, r]));
+    assert.deepEqual([byVacRn.get(pPromo1).rank_position, byVacRn.get(pPromo1).guest_rank_position, byVacRn.get(pPromo1).is_displaced], [11, 2, false]);
+    assert.deepEqual([byVacRn.get(pPromo2).rank_position, byVacRn.get(pPromo2).guest_rank_position, byVacRn.get(pPromo2).last_known_guest_rank, byVacRn.get(pPromo2).is_displaced], [12, null, 5, false]);
+    assert.deepEqual([byVacRn.get(pBatch).rank_position, byVacRn.get(pBatch).guest_rank_position, byVacRn.get(pBatch).is_displaced], [13, 5, false]);
+
     // 2. Deliberate commit-time duplicate rank injection fails closed with SQLSTATE 23505 across all 3 constraints
     await sql`
       INSERT INTO public.keyword_serp_guest_unresolved (workspace_id, keyword_id, image_signature, guest_rank_position, is_displaced)
