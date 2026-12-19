@@ -293,10 +293,10 @@ export function renderCreatorsProfileBoards() {
                           </div>
                         </td>
                         <td class="py-3 px-3 text-slate-600 dark:text-slate-300">
-                          <div x-text="b.board_created_at ? new Date(b.board_created_at).toLocaleDateString() : '—'"></div>
+                          <div x-text="b.board_created_at ? new Date(b.board_created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : '—'"></div>
                           <div class="text-[10px] text-slate-400" x-text="formatAgeDays(b.board_age_days)"></div>
                         </td>
-                        <td class="py-3 px-3 text-slate-600 dark:text-slate-300" x-text="b.last_pinned_at ? new Date(b.last_pinned_at).toLocaleDateString() : '—'"></td>
+                        <td class="py-3 px-3 text-slate-600 dark:text-slate-300" x-text="b.last_pinned_at ? new Date(b.last_pinned_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : '—'"></td>
                         <td class="py-3 px-3 text-right">
                           <div class="font-semibold pae-text" x-text="formatNumber(b.pin_count || 0)"></div>
                           <template x-if="b.pin_count_delta != null && Number(b.pin_count_delta) !== 0">

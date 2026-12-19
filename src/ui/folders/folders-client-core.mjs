@@ -61,7 +61,7 @@ export function getFoldersClientCoreMembers() {
 
         get totalKeywordsCount() {
           if (this.activeFolderId) {
-            return Number(this.activeFolder?.items?.length || this.activeFolder?.keyword_count || this.crossoverData?.summary?.total_keywords || 0);
+            return Number(this.activeFolder?.header_counts?.keyword_count ?? this.activeFolder?.keyword_count ?? this.crossoverData?.summary?.total_keywords ?? 0);
           }
           return (this.foldersList || []).reduce((acc, f) => acc + (Number(f.keyword_count) || 0), 0);
         },
@@ -190,6 +190,7 @@ export function getFoldersClientCoreMembers() {
             else if (target === 'settings') {
               if (!this._workspaceDefaultsLoaded) this.fetchWorkspaceSettingsDefaults().catch(() => {});
               if (!this.activeFolder) this.loadActiveFolder(false).catch(() => {});
+              this.loadPruneKeywords(false).catch(() => {});
             } else if (target === 'crossover' && !this.crossoverData && !this.crossoverLoading) this.fetchCrossoverPage({ refresh: false }).catch(() => {});
           }
           this._refreshIcons();
@@ -207,9 +208,10 @@ export function getFoldersClientCoreMembers() {
                     this.activeFolderId = segs[1];
                     if (typeof this._resetTaxStudioState === 'function') this._resetTaxStudioState();
                     this.pinGraphSeeds = []; this.pinGraphSeedsLoaded = false; this.pinGraphSeedsCount = null; this.selectedStudioPinIds = [];
+                    this.pruneKeywords = []; this.pruneKeywordsLoaded = false; this._pruneKeywordsFolderId = null;
                   }
                   const sub = (segs[2] || '').toLowerCase();
-                  if (sub === 'settings') { this.currentRoom = 'settings'; if (!this._workspaceDefaultsLoaded) this.fetchWorkspaceSettingsDefaults().catch(() => {}); }
+                  if (sub === 'settings') { this.currentRoom = 'settings'; if (!this._workspaceDefaultsLoaded) this.fetchWorkspaceSettingsDefaults().catch(() => {}); this.loadPruneKeywords(false).catch(() => {}); }
                   else if (sub === 'promoted-ads' || sub === 'promoted') { this.currentRoom = 'promoted'; if (this.activeFolderId && !this.promotedAdsLoading) this.loadPromotedAds(false).catch(() => {}); }
                   else if (sub === 'taxonomy') { this.currentRoom = 'taxonomy'; if (this.activeFolderId && !this.campTaxLoading) this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false }).catch(() => {}); }
                   else if (sub === 'crossover' || !sub) {
@@ -242,7 +244,7 @@ export function getFoldersClientCoreMembers() {
               await this.loadActiveFolder(false);
             } else {
               const bootTasks = [this.loadActiveFolder(false)];
-              if (this.currentRoom === 'settings') bootTasks.push(this.fetchWorkspaceSettingsDefaults());
+              if (this.currentRoom === 'settings') { bootTasks.push(this.fetchWorkspaceSettingsDefaults()); bootTasks.push(this.loadPruneKeywords(false)); }
               await Promise.all(bootTasks);
               this.syncFolderSettingsFromActive();
               if (this.currentRoom === 'promoted') await this.loadPromotedAds(true);
@@ -341,7 +343,7 @@ export function getFoldersClientCoreMembers() {
             this.showToast('Network error loading campaign', 'error');
           }
           this.crossoverLoading = false;
-          if (forceRefresh === true && this.currentRoom === 'settings') this.showToast('Campaign settings refreshed', 'success');
+          if (forceRefresh === true && this.currentRoom === 'settings') { await this.loadPruneKeywords(true); this.showToast('Campaign settings refreshed', 'success'); }
           else if (forceRefresh === true && this.currentRoom === 'promoted') await this.loadPromotedAds(true);
           else if (forceRefresh === true && this.currentRoom === 'taxonomy') await this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: true });
         },

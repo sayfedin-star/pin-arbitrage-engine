@@ -29,7 +29,7 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       ws.extraction_targets AS ws_extraction_targets,
       COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(f.newborn_cadence_days, ws.default_newborn_cadence_days, 10)::int AS effective_newborn_cadence_days`
-    : sql`f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id, f.serp_top_n,
+    : sql`f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id, f.source_cluster_id, f.serp_top_n,
       ws.extraction_targets AS ws_extraction_targets,
       COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
@@ -49,9 +49,15 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       COALESCE(pc_ads.promoted_ads_count, 0)::int AS promoted_ads_count,
       COALESCE(pgsc.pin_graph_seeds_count, 0)::int AS pin_graph_seeds_count,
       COALESCE((
-        SELECT json_agg(json_build_object('id', tk.id, 'keyword', tk.keyword))
-        FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-        WHERE kfi.folder_id = f.id AND kfi.workspace_id = ${wid}
+        SELECT json_agg(json_build_object('id', kp.id, 'keyword', kp.keyword))
+        FROM (
+          SELECT tk.id, tk.keyword
+          FROM keyword_folder_items kfi
+          JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+          WHERE kfi.folder_id = f.id AND kfi.workspace_id = ${wid}
+          ORDER BY kfi.added_at DESC, tk.id ASC
+          LIMIT 3
+        ) kp
       ), '[]'::json) AS keywords_preview`;
 
   const outerClauseSql = isSingle

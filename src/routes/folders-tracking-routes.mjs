@@ -17,6 +17,7 @@ import {
   listCampaignPinGraphSeeds,
   removeCampaignPinGraphSeed
 } from '../modules/workspaces/pin-graph-seeds-service.mjs';
+import { listFolderKeywordsSlim } from '../modules/keywords/folders-read.mjs';
 import { listFolderPromotedPins } from '../modules/keywords/serp-promoted-store.mjs';
 import { triggerManualFolderNewbornHunt } from '../modules/newborn/rehunt-scheduler.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
@@ -45,28 +46,80 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
   };
 
   // 4. Tracked pins: /api/folders/:id/tracked-pins/*
-  app.get('/api/folders/:id/tracked-pins', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.get('/api/folders/:id/tracked-pins', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
-    const summary = await getCampaignTrackedPinsSummary(sql, {
-      folderId: own.folderId,
-      workspaceId,
-      sourceType: searchParams.get('source_type') || searchParams.get('source') || null,
-      limit: Number(searchParams.get('limit') || 250),
-      offset: Number(searchParams.get('offset') || 0),
-      verifiedFolder: own.folderRow
-    });
-    return jsonResponse({
-      success: true,
-      folder_id: summary.folder_id,
-      workspace_id: summary.workspace_id,
-      serp_top_n: summary.serp_top_n,
-      total: summary.total,
-      source_counts: summary.source_counts,
-      tracked_pins: summary.items,
-      items: summary.items
-    }, 200, 15);
+    const pg = parseCampaignRoomPagination(searchParams, { defaultLimit: 25, maxLimit: 50 });
+    try {
+      const summary = await getCampaignTrackedPinsSummary(sql, {
+        folderId: own.folderId,
+        workspaceId,
+        sourceType: searchParams.get('source_type') || searchParams.get('source') || null,
+        limit: pg.limit,
+        offset: pg.offset,
+        verifiedFolder: own.folderRow
+      });
+      const total = Number(summary.total || 0);
+      const totalPages = Math.max(1, Math.ceil(total / pg.limit));
+      const payload = enforceArrayWireBudget({
+        success: true,
+        folder_id: summary.folder_id,
+        workspace_id: summary.workspace_id,
+        serp_top_n: summary.serp_top_n,
+        total,
+        pagination: { page: pg.page, limit: pg.limit, offset: pg.offset, total, total_pages: totalPages },
+        source_counts: summary.source_counts,
+        items: Array.isArray(summary.items) ? summary.items : []
+      }, {
+        listPaths: ['items'],
+        compactSteps: [(p, { truncateText }) => {
+          if (Array.isArray(p?.items)) {
+            p.items = p.items.map((it) => (it && typeof it === 'object'
+              ? { ...it, title: truncateText(it.title, 100), board_name: truncateText(it.board_name, 60) }
+              : it));
+          }
+        }]
+      });
+      return jsonResponse(payload, 200, 15);
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply });
+    }
+  });
+
+  // 4A. Lazy Slim Campaign Keywords for Room 5 Smart Bulk Pin Pruning: GET /api/folders/:id/keywords?fields=slim
+  app.get('/api/folders/:id/keywords', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
+    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
+    if (!own.ok) return own.response;
+    const rawFields = String(searchParams.get('fields') ?? 'slim').trim().toLowerCase() || 'slim';
+    if (rawFields !== 'slim') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid fields parameter. Allowed values: slim.' }, 400);
+    }
+    const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+    try {
+      const keywords = await listFolderKeywordsSlim(sql, own.folderId, { workspaceId });
+      const payload = enforceArrayWireBudget({
+        success: true,
+        folder_id: own.folderId,
+        workspace_id: workspaceId,
+        fields: 'slim',
+        total: keywords.length,
+        keywords
+      }, {
+        listPaths: ['keywords'],
+        compactSteps: [(p, { truncateText }) => {
+          if (Array.isArray(p?.keywords)) {
+            p.keywords = p.keywords.map((k) => (k && typeof k === 'object'
+              ? { id: k.id, keyword: truncateText(k.keyword, 64), pin_count: k.pin_count }
+              : k));
+          }
+        }]
+      });
+      return jsonResponse(payload, 200, refresh ? 0 : 15);
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply });
+    }
   });
 
   app.post('/api/folders/:id/tracked-pins', async (request, reply) => {

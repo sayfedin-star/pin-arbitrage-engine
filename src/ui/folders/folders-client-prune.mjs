@@ -5,12 +5,35 @@
 export function getFoldersClientPruneMembers() {
   return `        pruningLoading: false,
         prunePreviewResult: null,
+        pruneKeywords: [],
+        pruneKeywordsLoaded: false,
+        pruneKeywordsLoading: false,
+        _pruneKeywordsFolderId: null,
         pruneForm: {
           scope: 'displaced',
           min_days_tracked: 3,
           max_daily_save_velocity: 0,
           min_pin_age_days: 30,
           keyword_ids: []
+        },
+
+        async loadPruneKeywords(forceRefresh = false) {
+          if (!this.activeFolderId) return;
+          const fid = String(this.activeFolderId);
+          if (!forceRefresh && this.pruneKeywordsLoaded && this._pruneKeywordsFolderId === fid) return;
+          if (this.pruneKeywordsLoading) return;
+          this.pruneKeywordsLoading = true;
+          try {
+            const qs = forceRefresh ? '&refresh=true' : '';
+            const res = await this._apiJson('/api/folders/' + encodeURIComponent(fid) + '/keywords?fields=slim' + qs);
+            if (res.ok && String(this.activeFolderId) === fid) {
+              this.pruneKeywords = Array.isArray(res.data?.keywords) ? res.data.keywords : [];
+              this.pruneKeywordsLoaded = true;
+              this._pruneKeywordsFolderId = fid;
+            }
+          } catch (_) {} finally {
+            this.pruneKeywordsLoading = false;
+          }
         },
 
         invalidatePrunePreview() {

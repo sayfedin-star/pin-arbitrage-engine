@@ -219,66 +219,74 @@ describe('Wave 3 Track B: < 65 KiB Wire Budgets, [10, 50] Room Pagination & Doss
         top_creators: [{ username: 'creator_a' }]
       }
     });
-    assert.ok(measureUtf8JsonBytes(fatCross) < WIRE_BUDGET_BYTES);
-    assert.equal(fatCross.crossover.summary.total_unique_pins, 120);
-
+    assert.ok(measureUtf8JsonBytes(fatCross) < WIRE_BUDGET_BYTES && fatCross.crossover.summary.total_unique_pins === 120);
+    // Track E: auxTrimSteps MUST execute BEFORE truncating primary listPaths (500 kw keyword_counts never truncates 25 primary all_pins)
+    const auxHeavyCross = enforceCrossoverWireBudget({
+      success: true,
+      crossover: {
+        summary: { total_unique_pins: 500, keyword_counts: Array.from({ length: 500 }, (_, i) => ({ keyword_id: i + 1, keyword: `seasonal home decor phrase ${i}`, count: 10 + (i % 20) })) },
+        all_pins: Array.from({ length: 25 }, (_, i) => ({ pin_id: `9100000000${String(i).padStart(2, '0')}`, title: `Primary Pin ${i}`, visual_annotations: ['a', 'b'], rankings: [{ keyword: 'k', rank_position: i + 1 }] })),
+        top_creators: Array.from({ length: 30 }, (_, i) => ({ username: `c_${i}`, bio: 'B'.repeat(200) })),
+        seasonality: { status: 'available', composite_wave: Array.from({ length: 52 }, (_, w) => ({ week: w + 1, score: 50, start_date: '2026-01-01', end_date: '2026-01-07' })), rolling_months: ['Jan', 'Feb'] }
+      }
+    });
+    assert.ok(measureUtf8JsonBytes(auxHeavyCross) < WIRE_BUDGET_BYTES && auxHeavyCross.crossover.all_pins.length === 25, 'auxTrimSteps must run BEFORE truncating primary all_pins');
     const fatAds = enforcePromotedAdsWireBudget({
       success: true, unfiltered_total: 42,
-      domain_options: Array.from({ length: 80 }, (_, i) => `ad-${i}.com`),
-      keyword_options: Array.from({ length: 80 }, (_, i) => `kw-${i}`),
+      domain_options: Array.from({ length: 80 }, (_, i) => `ad-${i}.com`), keyword_options: Array.from({ length: 80 }, (_, i) => `kw-${i}`),
       promoted_pins: Array.from({ length: 50 }, (_, i) => ({ creative_key: `ck_${i}`, title: `Ad ${i} ${fatBlob}`, advertiser_name: `Adv ${i}`, metadata: { big: fatBlob } }))
     });
-    assert.ok(measureUtf8JsonBytes(fatAds) < WIRE_BUDGET_BYTES);
-    assert.equal(fatAds.unfiltered_total, 42);
-
+    assert.ok(measureUtf8JsonBytes(fatAds) < WIRE_BUDGET_BYTES && fatAds.unfiltered_total === 42);
     const fatCands = enforceCandidatesWireBudget({
       success: true, total: 88,
       candidates: Array.from({ length: 50 }, (_, i) => ({ pin_id: `8000000000${String(i).padStart(2, '0')}`, title: `Cand ${i} ${fatBlob}`, description: fatBlob, metadata: { blob: fatBlob } }))
     });
-    assert.ok(measureUtf8JsonBytes(fatCands) < WIRE_BUDGET_BYTES);
-    assert.equal(fatCands.total, 88);
-
+    assert.ok(measureUtf8JsonBytes(fatCands) < WIRE_BUDGET_BYTES && fatCands.total === 88);
     const fatDoms = enforceCampaignDomainsWireBudget({
       success: true, overview: { total_domains: 64 },
       domains: Array.from({ length: 50 }, (_, i) => ({ domain: `dom-${i}.com`, sample_accounts: Array.from({ length: 20 }, (_, j) => `acct_${j}_${'z'.repeat(120)}`) }))
     });
-    assert.ok(measureUtf8JsonBytes(fatDoms) < WIRE_BUDGET_BYTES);
-    assert.equal(fatDoms.overview.total_domains, 64);
+    assert.ok(measureUtf8JsonBytes(fatDoms) < WIRE_BUDGET_BYTES && fatDoms.overview.total_domains === 64);
 
     const sixtyPinnedDomains = Array.from({ length: 60 }, (_, i) => ({ domain: `pinned-${i}.com`, notes: fatBlob }));
     const sixtySeeds = Array.from({ length: 60 }, (_, i) => ({ seed_pin_id: `7000000000${String(i).padStart(2, '0')}`, title: fatBlob, status: 'queued' }));
+    const slim500Kws = Array.from({ length: 500 }, (_, i) => ({ id: i + 1, keyword: `kw-${i + 1}`, pin_count: i % 25 }));
+    const fatTracked = Array.from({ length: 50 }, (_, i) => ({ pin_id: `6000000000${String(i).padStart(2, '0')}`, source_type: 'newborn', title: fatBlob, board_name: fatBlob }));
+    const fatHubKws = Array.from({ length: 60 }, (_, i) => ({ id: i + 1, keyword: `hub-kw-${i}`, top_pin_title: fatBlob, metadata: { blob: fatBlob }, folders: [] }));
     const routeSql = createMockSql((q) => {
       if (q.includes('FROM workspaces w')) return TWO_WORKSPACES_FIXTURE;
+      if (q.includes('FROM keyword_folder_items i') && q.includes('JOIN tracked_keywords tk')) return slim500Kws;
       if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) return [{ id: 10, name: 'Budget Camp', workspace_id: 1, metadata: {} }];
       if (q.includes('FROM folder_pinned_domains')) return sixtyPinnedDomains;
       if (q.includes('FROM campaign_pin_graph_seeds')) return sixtySeeds;
+      if (q.includes('FROM paged_ctp p')) return fatTracked;
+      if (q.includes('FROM campaign_tracked_pins ctp')) return [{ source_type: 'newborn', cnt: 60 }];
+      if (q.includes('FROM paged_keywords pk')) return fatHubKws;
       return [];
     });
     const app = await createPooledTestApp({ sql: routeSql });
     try {
       const pd500 = await app.inject({ method: 'GET', url: '/api/folders/10/domains?limit=500', headers: makeWsHeaders(1) });
-      assert.equal(pd500.statusCode, 200);
-      assert.ok(Buffer.byteLength(pd500.body, 'utf8') < WIRE_BUDGET_BYTES);
       const pd500Json = pd500.json();
-      assert.equal(pd500Json.total, 60);
-      assert.equal(pd500Json.pinned_domain_count, 60);
-      assert.ok(pd500Json.domains.length <= 50 && pd500Json.domains.length === pd500Json.pinned_domains.length);
-
+      assert.ok(pd500.statusCode === 200 && Buffer.byteLength(pd500.body, 'utf8') < WIRE_BUDGET_BYTES && pd500Json.total === 60 && pd500Json.pinned_domain_count === 60 && pd500Json.domains.length <= 50 && pd500Json.domains.length === pd500Json.pinned_domains.length);
       const pd2 = await app.inject({ method: 'GET', url: '/api/folders/10/domains?limit=2', headers: makeWsHeaders(1) });
-      assert.equal(pd2.json().domains.length, 2);
-      assert.equal(pd2.json().pinned_domain_count, 60);
-
+      assert.deepEqual([pd2.json().domains.length, pd2.json().pinned_domain_count], [2, 60]);
       const seeds500 = await app.inject({ method: 'GET', url: '/api/folders/10/pin-graph-seeds?limit=500', headers: makeWsHeaders(1) });
-      assert.equal(seeds500.statusCode, 200);
-      assert.ok(Buffer.byteLength(seeds500.body, 'utf8') < WIRE_BUDGET_BYTES);
       const seedsJson = seeds500.json();
-      assert.equal(seedsJson.total, 60);
-      assert.equal(seedsJson.pin_graph_seeds_count, 60);
-      assert.ok(seedsJson.seeds.length <= 50);
-
+      assert.ok(seeds500.statusCode === 200 && Buffer.byteLength(seeds500.body, 'utf8') < WIRE_BUDGET_BYTES && seedsJson.total === 60 && seedsJson.pin_graph_seeds_count === 60 && seedsJson.seeds.length <= 50);
       const seeds2 = await app.inject({ method: 'GET', url: '/api/folders/10/pin-graph-seeds?limit=2', headers: makeWsHeaders(1) });
-      assert.equal(seeds2.json().seeds.length, 2);
-      assert.equal(seeds2.json().total, 60);
+      assert.deepEqual([seeds2.json().seeds.length, seeds2.json().total], [2, 60]);
+      // Track E: lazy slim /keywords?fields=slim (< 25 KiB at 500 kw, strictly < 65 KiB), deduplicated /tracked-pins, bounded /api/keywords
+      const slimRes = await app.inject({ method: 'GET', url: '/api/folders/10/keywords?fields=slim', headers: makeWsHeaders(1) });
+      const slimBytes = Buffer.byteLength(slimRes.body, 'utf8');
+      assert.ok(slimRes.statusCode === 200 && slimBytes < 25 * 1024 && slimBytes < WIRE_BUDGET_BYTES, `Expected 200 and < 25 KiB for 500 slim kw, got status=${slimRes.statusCode} bytes=${slimBytes}`);
+      assert.deepEqual([slimRes.json().total, slimRes.json().keywords.length, Object.keys(slimRes.json().keywords[0]).sort().join(',')], [500, 500, 'id,keyword,pin_count']);
+      assert.equal((await app.inject({ method: 'GET', url: '/api/folders/10/keywords?fields=full', headers: makeWsHeaders(1) })).statusCode, 400);
+      const tpRes = await app.inject({ method: 'GET', url: '/api/folders/10/tracked-pins?limit=500', headers: makeWsHeaders(1) });
+      assert.ok(tpRes.statusCode === 200 && Buffer.byteLength(tpRes.body, 'utf8') < WIRE_BUDGET_BYTES);
+      assert.deepEqual(['tracked_pins' in tpRes.json(), tpRes.json().pagination.limit], [false, 50]);
+      const kwHubRes = await app.inject({ method: 'GET', url: '/api/keywords?limit=500&refresh=true', headers: makeWsHeaders(1) });
+      assert.ok(kwHubRes.statusCode === 200 && Buffer.byteLength(kwHubRes.body, 'utf8') < WIRE_BUDGET_BYTES && kwHubRes.json().limit === 50);
 
       const rawTax = {
         success: true, telemetry: { campaign_total_unique_slugs: 310 },

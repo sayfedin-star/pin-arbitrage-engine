@@ -212,8 +212,8 @@ function getFoldersHubViewHtml() {
               <template x-for="kw in (f.keywords_preview || []).slice(0, 3)" :key="kw.id || kw.keyword">
                 <span class="text-[10px] pae-num px-2 py-0.5 rounded bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border pae-border truncate max-w-[120px]" x-text="decodeText(kw.keyword)"></span>
               </template>
-              <template x-if="(f.keywords_preview || []).length > 3">
-                <span class="text-[10px] pae-num pae-muted" x-text="'+' + ((f.keywords_preview || []).length - 3) + ' more'"></span>
+              <template x-if="Math.max(Number(f.keyword_count || 0), (f.keywords_preview || []).length) > 3">
+                <span class="text-[10px] pae-num pae-muted" x-text="'+' + (Math.max(Number(f.keyword_count || 0), (f.keywords_preview || []).length) - 3) + ' more'"></span>
               </template>
             </div>
 

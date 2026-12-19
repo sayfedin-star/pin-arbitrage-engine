@@ -249,15 +249,18 @@ export function getFoldersSettingsViewHtml() {
                   <div class="col-span-2"><label for="room5-prune-min-age" class="text-[10px] uppercase font-mono pae-muted">Min Pin Age (&gt;= 30d)</label><input id="room5-prune-min-age" type="number" x-model="pruneForm.min_pin_age_days" @input="invalidatePrunePreview()" min="30" placeholder="30" class="${PRUNE_NUM}"></div>
                 </div>
 
-                <template x-if="(activeFolder?.items || []).length > 0">
+                <template x-if="pruneKeywordsLoading && (pruneKeywords || []).length === 0">
+                  <div class="text-[11px] font-mono pae-muted pt-1">Loading campaign keywords...</div>
+                </template>
+                <template x-if="(pruneKeywords || []).length > 0">
                   <div class="space-y-1.5 pt-1">
                     <div class="flex items-center justify-between text-[10px] font-mono uppercase pae-muted">
-                      <span x-text="pruneForm.keyword_ids.length ? ('Keywords (' + pruneForm.keyword_ids.length + ' selected)') : ('Keywords (All ' + activeFolder.items.length + ')')"></span>
+                      <span x-text="pruneForm.keyword_ids.length ? ('Keywords (' + pruneForm.keyword_ids.length + ' selected)') : ('Keywords (All ' + pruneKeywords.length + ')')"></span>
                       <button type="button" x-show="pruneForm.keyword_ids.length > 0" @click="pruneForm.keyword_ids = []; invalidatePrunePreview()" class="underline text-slate-700 dark:text-slate-300 cursor-pointer">All</button>
                     </div>
                     <div class="flex flex-wrap gap-1 max-h-20 overflow-y-auto p-1.5 rounded-lg bg-white dark:bg-slate-900 border pae-border">
-                      <template x-for="kw in activeFolder.items" :key="kw.keyword_id || kw.id">
-                        <button type="button" @click="togglePruneKeywordId(kw.keyword_id || kw.id)" :aria-pressed="pruneForm.keyword_ids.includes(Number(kw.keyword_id || kw.id)) ? 'true' : 'false'" class="px-2 py-0.5 rounded text-[10px] font-mono transition cursor-pointer border" :class="pruneForm.keyword_ids.includes(Number(kw.keyword_id || kw.id)) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800'" x-text="decodeText(kw.keyword)"></button>
+                      <template x-for="kw in pruneKeywords" :key="kw.id">
+                        <button type="button" @click="togglePruneKeywordId(kw.id)" :aria-pressed="pruneForm.keyword_ids.includes(Number(kw.id)) ? 'true' : 'false'" class="px-2 py-0.5 rounded text-[10px] font-mono transition cursor-pointer border" :class="pruneForm.keyword_ids.includes(Number(kw.id)) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800'" x-text="decodeText(kw.keyword) + (kw.pin_count != null ? (' (' + formatNumber(kw.pin_count) + ')') : '')"></button>
                       </template>
                     </div>
                   </div>

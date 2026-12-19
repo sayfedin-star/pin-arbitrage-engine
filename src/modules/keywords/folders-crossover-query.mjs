@@ -303,25 +303,17 @@ function projectLeanOverviewPin(pin) {
 
 function projectLeanWireFolder(folder) {
   if (!folder || typeof folder !== 'object') return folder;
-  const { metadata: rawMeta, ...rest } = folder;
+  const { metadata: rawMeta, items: _dropItems, ...rest } = folder;
   const meta = (rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)) ? rawMeta : {};
   const leanMeta = {};
   for (const k of ['status', 'taxonomy_refresh_days', 'taxonomy_last_synced_at', 'taxonomy_scope_include_related', 'serp_top_n_inherited', 'pause_crawlers', 'block_fleet']) {
     if (meta[k] !== undefined) leanMeta[k] = meta[k];
   }
-  const leanItems = Array.isArray(rest.items)
-    ? rest.items.map((it) => ({
-        id: it.id ?? it.keyword_id ?? null,
-        keyword_id: it.keyword_id ?? it.id ?? null,
-        keyword: it.keyword || ''
-      }))
-    : undefined;
   return {
     ...rest,
     ...(rest.effective_taxonomy_scope_include_related !== undefined
       ? { effective_taxonomy_scope_include_related: rest.effective_taxonomy_scope_include_related }
       : {}),
-    ...(leanItems !== undefined ? { items: leanItems } : {}),
     metadata: leanMeta
   };
 }

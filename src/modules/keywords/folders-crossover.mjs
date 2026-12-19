@@ -3,7 +3,6 @@
  * Extracted from src/modules/keywords/folders-service.mjs
  */
 
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import {
   CROSSOVER_TTL_MS,
   crossoverCache,
@@ -166,12 +165,7 @@ async function _executeFolderCrossover(sql, fid, wid) {
     creator_count: auxCounts.creator_count,
     pinned_domain_count: auxCounts.pinned_domain_count,
     promoted_ads_count: auxCounts.promoted_ads_count,
-    pin_graph_seeds_count: auxCounts.pin_graph_seeds_count,
-    items: safeKeywords.map((k) => ({
-      id: Number(k.id),
-      keyword_id: Number(k.id),
-      keyword: decodeHtmlEntities(String(k.keyword || ''))
-    }))
+    pin_graph_seeds_count: auxCounts.pin_graph_seeds_count
   };
 
   let activeTrackedPinsCount = 0;

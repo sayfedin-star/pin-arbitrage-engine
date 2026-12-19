@@ -75,9 +75,9 @@ function getDashboardBoardViewHtml() {
             <div class="flex items-center gap-2 text-xs pae-muted pae-num flex-wrap">
               <span x-text="'@' + cleanHandle(activeBoardCreator ? activeBoardCreator.username : (activeCreator ? activeCreator.username : ''))"></span>
               <span>·</span>
-              <span x-text="(activeBoard && activeBoard.board_created_at) ? ('Created ' + new Date(activeBoard.board_created_at).toLocaleDateString()) : 'Public Board'"></span>
+              <span x-text="(activeBoard && activeBoard.board_created_at) ? ('Created ' + new Date(activeBoard.board_created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })) : 'Public Board'"></span>
               <template x-if="activeBoard && activeBoard.last_pinned_at">
-                <span x-text="'· Last pinned ' + new Date(activeBoard.last_pinned_at).toLocaleDateString()"></span>
+                <span x-text="'· Last pinned ' + new Date(activeBoard.last_pinned_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })"></span>
               </template>
             </div>
             <template x-if="activeBoard && activeBoard.description">
@@ -158,7 +158,7 @@ function getDashboardBoardViewHtml() {
                  class="font-semibold text-xs pae-text hover:underline line-clamp-2" x-text="decodeText(p.title || 'Untitled Pin')"></a>
               <div class="flex items-center justify-between text-[11px] pae-num pae-muted pt-2 border-t pae-border">
                 <span class="truncate max-w-[140px]" x-text="p.link_domain || p.domain || '—'"></span>
-                <span x-text="p.created_at_pinterest ? new Date(p.created_at_pinterest).toLocaleDateString() : '—'"></span>
+                <span x-text="p.created_at_pinterest ? new Date(p.created_at_pinterest).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : '—'"></span>
               </div>
             </div>
           </div>
@@ -197,7 +197,7 @@ function getDashboardBoardViewHtml() {
                   <td class="py-2.5 px-4 text-right">
                     <span :class="Number(p.delta_saves_24h ?? p.velocity ?? 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'pae-muted'" x-text="formatVelocity(p.delta_saves_24h ?? p.velocity)"></span>
                   </td>
-                  <td class="py-2.5 px-4 text-right pae-muted" x-text="p.created_at_pinterest ? new Date(p.created_at_pinterest).toLocaleDateString() : '—'"></td>
+                  <td class="py-2.5 px-4 text-right pae-muted" x-text="p.created_at_pinterest ? new Date(p.created_at_pinterest).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : '—'"></td>
                 </tr>
               </template>
             </tbody>

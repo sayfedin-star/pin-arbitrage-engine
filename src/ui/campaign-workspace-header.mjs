@@ -170,7 +170,7 @@ export function renderCampaignWorkspaceHeader({
   const jsFolderName = escapeAttrJs(folderNameRaw);
   const folderDesc = escapeHtml(folderDescRaw);
   const jsFolderDesc = escapeAttrJs(folderDescRaw);
-  const folderDateRaw = effectiveFolder?.created_at ? new Date(effectiveFolder.created_at).toLocaleDateString() : '';
+  const folderDateRaw = effectiveFolder?.created_at ? new Date(effectiveFolder.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : '';
   const folderDate = escapeHtml(folderDateRaw);
   const jsFolderDate = escapeAttrJs(folderDateRaw);
 
@@ -286,7 +286,7 @@ export function renderCampaignWorkspaceHeader({
             <template x-if="(typeof activeFolder !== 'undefined' && activeFolder?.created_at) || '${jsFolderDate}'">
               <span class="text-[10px] pae-num pae-muted flex items-center gap-1">
                 <span>&middot;</span>
-                <span x-text="(typeof activeFolder !== 'undefined' && activeFolder?.created_at) ? new Date(activeFolder.created_at).toLocaleDateString() : '${jsFolderDate}'">${folderDate}</span>
+                <span x-text="(typeof activeFolder !== 'undefined' && activeFolder?.created_at) ? new Date(activeFolder.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : '${jsFolderDate}'">${folderDate}</span>
               </span>
             </template>
 

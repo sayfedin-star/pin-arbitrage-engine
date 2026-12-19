@@ -6,7 +6,6 @@
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { foldersListCache, folderDetailCache } from '../../lib/cache-registry.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
@@ -84,11 +83,15 @@ function buildCanonicalHeaderCounts(row, taxFields, overrides = {}) {
 }
 
 export function formatFolderRow(r, wid) {
-  const { ws_extraction_targets: _wsExt, ...rest } = (r && typeof r === 'object') ? r : {};
+  const { ws_extraction_targets: _wsExt, items: _dropItems, ...rest } = (r && typeof r === 'object') ? r : {};
   const rawTopN = rest.serp_top_n !== undefined && rest.serp_top_n !== null ? Number(rest.serp_top_n) : null;
   const effectiveTopN = Number(rest.effective_serp_top_n ?? rawTopN ?? 25);
+  const rawSourceClusterId = rest.source_cluster_id !== undefined && rest.source_cluster_id !== null && rest.source_cluster_id !== ''
+    ? Number(rest.source_cluster_id)
+    : null;
+  const sourceClusterId = Number.isInteger(rawSourceClusterId) && rawSourceClusterId > 0 ? rawSourceClusterId : null;
   const rawPreview = Array.isArray(rest.keywords_preview)
-    ? rest.keywords_preview.map((k) => (k && typeof k === 'object'
+    ? rest.keywords_preview.slice(0, 3).map((k) => (k && typeof k === 'object'
       ? { ...k, keyword: k.keyword != null ? decodeHtmlEntities(String(k.keyword)) : k.keyword }
       : k))
     : undefined;
@@ -100,6 +103,7 @@ export function formatFolderRow(r, wid) {
     ...(rest.description !== undefined ? { description: rest.description != null ? decodeHtmlEntities(String(rest.description)) : '' } : {}),
     ...(rawPreview !== undefined ? { keywords_preview: rawPreview } : {}),
     workspace_id: Number(rest.workspace_id || wid),
+    source_cluster_id: sourceClusterId,
     serp_top_n: rawTopN,
     effective_serp_top_n: effectiveTopN,
     serp_crawl_enabled: rest.serp_crawl_enabled !== false,
@@ -164,7 +168,7 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
       ),
       ${seedCountsCteSql}
       SELECT
-        f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id,
+        f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id, f.source_cluster_id,
         f.serp_top_n,
         ws.extraction_targets AS ws_extraction_targets,
         COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
@@ -245,40 +249,56 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
   return Array.isArray(list) ? list.map((f) => ({ ...f })) : [];
 }
 
-async function queryFolderItems(sql, { fid, wid }) {
+/**
+ * Lazy slim keyword projection for Campaign Room 5 Smart Bulk Pin Pruning
+ * (`GET /api/folders/:id/keywords?fields=slim` -> `[{ id, keyword, pin_count }]`).
+ */
+export async function listFolderKeywordsSlim(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
+  const fid = parseStrictPositiveInt(folderId);
+  if (!fid) return [];
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  return await sql`
+  const rows = await sql`
     SELECT
-      i.id AS folder_item_id, i.folder_id, i.keyword_id, i.notes, i.added_at,
-      i.newborn_last_hunted_at, i.newborn_next_hunt_at, i.newborn_empty_cycles, i.newborn_cadence_override_days,
-      tk.keyword, tk.search_volume, tk.interest_id, tk.category,
-      COALESCE(i.serp_top_n, kf_item.serp_top_n, ws_item.default_serp_top_n, 25)::int AS target_pin_count,
-      wk.top_pin_id, wk.top_pin_title, wk.top_pin_image, wk.last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, i.is_active,
+      tk.id::int AS id,
+      tk.keyword,
       COALESCE(ksc.cnt, 0)::int AS pin_count
     FROM keyword_folder_items i
-    JOIN keyword_folders kf_item ON kf_item.id = i.folder_id
-    LEFT JOIN workspace_settings ws_item ON ws_item.workspace_id = kf_item.workspace_id
+    JOIN keyword_folders kf ON kf.id = i.folder_id
     JOIN tracked_keywords tk ON tk.id = i.keyword_id
-    LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
     LEFT JOIN (
       SELECT ksp.keyword_id, COUNT(*)::int AS cnt
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.workspace_id = ${wid}
-        AND ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+        AND ksp.is_displaced = FALSE
+        AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
         AND ${livePinSql}
-        AND ksp.keyword_id IN (SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid})
+        AND ksp.keyword_id IN (
+          SELECT kfi.keyword_id
+          FROM keyword_folder_items kfi
+          WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
+        )
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid}
+            AND kip.keyword_id = ksp.keyword_id
+            AND kip.pin_id = ksp.pin_id
         )
       GROUP BY ksp.keyword_id
     ) ksc ON ksc.keyword_id = tk.id
     WHERE i.folder_id = ${fid}
       AND i.workspace_id = ${wid}
-      AND kf_item.workspace_id = ${wid}
-    ORDER BY i.added_at DESC;
+      AND kf.workspace_id = ${wid}
+    ORDER BY tk.keyword ASC, tk.id ASC;
   `;
+  return (Array.isArray(rows) ? rows : [])
+    .map((row) => ({
+      id: Number(row?.id ?? row?.keyword_id ?? 0),
+      keyword: row?.keyword != null ? decodeHtmlEntities(String(row.keyword)) : '',
+      pin_count: Number(row?.pin_count || 0)
+    }))
+    .filter((row) => Number.isInteger(row.id) && row.id > 0);
 }
 
 export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID, bypassCache = false } = {}) {
@@ -288,23 +308,10 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
   const cacheKey = `ws:${wid}:folder:${fid}:sql:${getSqlInstanceTag(sql)}`;
 
   const cached = await folderDetailCache.getOrFetch(cacheKey, async () => {
-    const [folder, items] = await Promise.all([
-      querySingleFolderWithCounts(sql, { fid, wid }),
-      queryFolderItems(sql, { fid, wid })
-    ]);
+    const folder = await querySingleFolderWithCounts(sql, { fid, wid });
     if (!folder) return null;
 
-    const safeItems = Array.isArray(items)
-      ? items.map((item) => ({
-          ...item,
-          keyword: item?.keyword != null ? decodeHtmlEntities(String(item.keyword)) : item?.keyword,
-          category: item?.category != null ? decodeHtmlEntities(String(item.category)) : item?.category,
-          notes: item?.notes != null ? decodeHtmlEntities(String(item.notes)) : item?.notes,
-          top_pin_title: item?.top_pin_title != null ? decodeHtmlEntities(String(item.top_pin_title)) : item?.top_pin_title,
-          top_pin_image: item?.top_pin_image ? (sanitizeHttpUrl(String(item.top_pin_image)) || '') : item?.top_pin_image
-        }))
-      : [];
-    const resolvedCount = Array.isArray(items) ? safeItems.length : Number(folder.keyword_count ?? folder.item_count ?? 0);
+    const resolvedCount = Number(folder.keyword_count ?? folder.item_count ?? 0);
     const formatted = formatFolderRow(folder, wid);
     const headerCounts = buildCanonicalHeaderCounts(folder, formatted, { keyword_count: resolvedCount });
     return {
@@ -323,14 +330,10 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
       promoted_ads_count: headerCounts.promoted_ads_count,
       pin_graph_seeds_count: headerCounts.pin_graph_seeds_count,
       header_counts: headerCounts,
-      item_count: resolvedCount,
-      items: safeItems
+      item_count: resolvedCount
     };
   }, { ttlMs: 20_000, forceRefresh: bypassCache, shouldCache: (val) => Boolean(val) });
 
   if (!cached) return null;
-  return {
-    ...cached,
-    items: Array.isArray(cached.items) ? cached.items.map((it) => ({ ...it })) : []
-  };
+  return { ...cached };
 }

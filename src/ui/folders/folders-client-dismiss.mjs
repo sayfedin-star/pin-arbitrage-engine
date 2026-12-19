@@ -20,11 +20,8 @@ export function getFoldersClientDismissMembers() {
           const summaryKws = Array.isArray(this.crossoverData?.summary?.keyword_counts) ? this.crossoverData.summary.keyword_counts : [];
           for (const item of summaryKws) {
             const kw = String(item?.keyword || '').trim();
-            if (kw) map.set(kw.toLowerCase(), { keyword: kw, pin_count: item.pin_count != null ? Number(item.pin_count) : null });
-          }
-          for (const item of (Array.isArray(this.activeFolder?.items) ? this.activeFolder.items : [])) {
-            const kw = String(item?.keyword || '').trim();
-            if (kw && !map.has(kw.toLowerCase())) map.set(kw.toLowerCase(), { keyword: kw, pin_count: null });
+            const rawCnt = item?.count ?? item?.pin_count;
+            if (kw) map.set(kw.toLowerCase(), { keyword: kw, pin_count: rawCnt != null && Number.isFinite(Number(rawCnt)) ? Number(rawCnt) : null });
           }
           return Array.from(map.values()).sort((a, b) => a.keyword.localeCompare(b.keyword));
         },

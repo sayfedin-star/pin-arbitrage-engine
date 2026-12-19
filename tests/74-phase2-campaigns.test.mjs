@@ -75,6 +75,7 @@ describe('74. Pillar 2C — Server-Paginated Overview v10 (< 65 KiB), Weak ETag 
           [10, 10, 220, 22, 7, 7, 1]
         );
         for (const retired of ['tag_pairs', 'tag_triplets', 'super_pins']) assert.equal(retired in body1, false);
+        assert.equal('items' in body1.folder, false, 'GET /api/folders/:id/crossover must omit folder.items');
 
         const etag = res1.headers.etag;
         assert.ok(etag && String(etag).startsWith('W/"'), 'Must emit deterministic Weak ETag');
@@ -272,7 +273,7 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
   it('hydrates queued manual seeds, auto-upgrades crawled manual seeds, normalizes seed: prefix, badges auto vs manual, and preserves pin_graph_seeds_count on GET /api/folders/:id', async () => {
     const sql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-      if (/FROM keyword_folders/i.test(q)) return [{ id: 88, workspace_id: 1, name: 'Seeds Camp', metadata: {}, pin_graph_seeds_count: 3, newborn_crawl_enabled: false }];
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 88, workspace_id: 1, source_cluster_id: 512, name: 'Seeds Camp', metadata: {}, pin_graph_seeds_count: 3, newborn_crawl_enabled: false }];
       if (/WITH scoped_folders AS/i.test(q) && /unified_seeds/i.test(q)) {
         return [
           { seed_pin_id: '900000000001', source_type: 'manual', status: 'queued', depth: 1, is_manual: true, is_auto: false, can_remove: true, seed_origin: 'manual', title: 'Queued Manual Seed With Full Metadata', clean_domain: 'queuedsite.com', image_url: 'https://i.pinimg.com/736x/a/b/c/q1.jpg', save_count: 1450, daily_save_velocity: 28, last_crawled_at: null },
@@ -291,7 +292,8 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
     await withApp(sql, async (app) => {
       const detailRes = await app.inject({ method: 'GET', url: '/api/folders/88', headers: WS_HEADERS });
       assert.equal(detailRes.statusCode, 200);
-      assert.deepEqual([detailRes.json().folder.pin_graph_seeds_count, detailRes.json().folder.newborn_crawl_enabled], [3, false]);
+      assert.deepEqual([detailRes.json().folder.pin_graph_seeds_count, detailRes.json().folder.newborn_crawl_enabled, detailRes.json().folder.source_cluster_id], [3, false, 512]);
+      assert.equal('items' in detailRes.json().folder, false, 'GET /api/folders/:id must omit folder.items');
       // Verify Campaign Taxonomy strict boolean validation (400 on invalid include_related)
       assert.equal((await app.inject({ method: 'GET', url: '/api/folders/88/taxonomy?include_related=maybe', headers: WS_HEADERS })).statusCode, 400);
     });
@@ -356,6 +358,7 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
       assert.match(c.sql, /FROM\s+campaign_tracked_pins\s+ctp/i);
       assert.match(c.sql, /ump\.pin_status\s*=\s*'live'/i, 'Must enforce Kernel 2 live-pin predicate');
     }
+    assert.match(readSql.calls[0].sql, /LIMIT\s+3[\s\S]*AS\s+keywords_preview/i, 'keywords_preview SQL must cap to LIMIT 3');
     const pgErr = Object.assign(new Error('column does not exist'), { code: '42703' });
     for (const failRe of [/FROM pins_daily_metrics m/i, /FROM domain_facts/i, /FROM competitor_profiles cp/i]) {
       invalidateFolderCache(89, 1);

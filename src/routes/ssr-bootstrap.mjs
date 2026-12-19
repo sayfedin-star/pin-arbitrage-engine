@@ -358,7 +358,12 @@ export async function resolveAndAttachSsrBootstrap({
     safeResolve(() => listWorkspaces(hasSql ? sql : null)),
     policy.settings ? safeResolve(() => getCachedWorkspaceSettingsBootstrap(hasSql ? sql : null, activeWid, { env })) : Promise.resolve(null),
     policy.folders && hasSql ? safeResolve(() => listFolderSelectorsFn(sql, { workspaceId: activeWid })) : Promise.resolve(null),
-    policy.folders && hasSql && activeFolderId ? safeResolve(() => getFolderFn(sql, activeFolderId, { workspaceId: activeWid })) : Promise.resolve(null),
+    policy.folders && hasSql && activeFolderId ? safeResolve(async () => {
+      const detail = await getFolderFn(sql, activeFolderId, { workspaceId: activeWid });
+      if (!detail || typeof detail !== 'object') return detail;
+      const { items: _dropItems, ...leanDetail } = detail;
+      return leanDetail;
+    }) : Promise.resolve(null),
     policy.discoverCounts && hasSql ? safeResolve(() => queryDiscoverCounts(sql, activeWid, activeFolderId)) : Promise.resolve(null)
   ]);
 

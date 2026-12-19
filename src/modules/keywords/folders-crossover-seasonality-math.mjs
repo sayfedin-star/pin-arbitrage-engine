@@ -48,7 +48,7 @@ export function computeCompositeSeasonalitySummary(compositeWeeklyWave, trendsLo
     for (let w = 0; w < 52; w++) {
       const weekEndDate = new Date(now.getTime() - (51 - w) * msPerWeek);
       const weekStartDate = new Date(weekEndDate.getTime() - 6 * 24 * 60 * 60 * 1000);
-      const actualMonthIdx = weekEndDate.getMonth();
+      const actualMonthIdx = weekEndDate.getUTCMonth();
       monthScores[actualMonthIdx] += compositeWeeklyWave[w];
       monthWeeksCount[actualMonthIdx] += 1;
       normalizedWeeklyWave.push({
@@ -56,7 +56,7 @@ export function computeCompositeSeasonalitySummary(compositeWeeklyWave, trendsLo
         month: ALL_MONTHS[actualMonthIdx], start_date: weekStartDate.toISOString().slice(0, 10), end_date: weekEndDate.toISOString().slice(0, 10)
       });
     }
-    const currentMonthIdx = now.getMonth();
+    const currentMonthIdx = now.getUTCMonth();
     for (let i = 11; i >= 0; i--) rollingMonths.push(ALL_MONTHS[(currentMonthIdx - i + 12) % 12]);
 
     const avgMonthlyScores = monthScores.map((score, idx) => score / Math.max(1, monthWeeksCount[idx]));

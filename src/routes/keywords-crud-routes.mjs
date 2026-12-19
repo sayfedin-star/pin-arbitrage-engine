@@ -11,6 +11,7 @@ import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tomb
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { sanitizeKeywordRowWire } from '../modules/keywords/keyword-registration.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
+import { enforceArrayWireBudget } from '../lib/wire-budget.mjs';
 import { assertFolderInWorkspace, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
 import {
   parseStrictPositiveInt,
@@ -33,9 +34,9 @@ import {
   parseStrictPinIdList,
   rejectForbiddenClientCookie,
   resolveEffectiveWorkspaceId,
-  resolveOptionalScopedId,
-  sendDbUnavailableDegraded
+  resolveOptionalScopedId
 } from './route-helpers.mjs';
+import { handleRouteContractError } from './route-contract.mjs';
 import { registerKeywordSyncRoute } from './keywords-sync-route.mjs';
 
 async function invalidateKeywordMutationCaches(workspaceId, { includeWorkspaces = false, extraScopes = [] } = {}) {
@@ -119,10 +120,10 @@ async function upsertWorkspaceKeywordStatusBatch(tx, numericWid, ids, isActive) 
 
 export async function keywordsCrudRoutesPlugin(app) {
   // 1. GET /api/keywords
-  app.get('/api/keywords', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.get('/api/keywords', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const search = searchParams.get('search') || '';
-    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 1000, maxLimit: 1000 });
+    const { limit, offset, page } = parsePaginationParams(searchParams, { defaultLimit: 50, maxLimit: 50 });
     const forceRefresh = searchParams.get('refresh') === 'true';
     const fRes = await resolveOptionalScopedId(
       searchParams.get('folder_id') ?? searchParams.get('folder'),
@@ -144,10 +145,36 @@ export async function keywordsCrudRoutesPlugin(app) {
         3600000,
         { forceRefresh }
       );
-      return jsonResponse({ success: true, keywords: Array.isArray(keywords) ? keywords : [], source: 'unified_postgres' }, 200, 8);
+      const safeKeywords = Array.isArray(keywords) ? keywords : [];
+      const payload = enforceArrayWireBudget({
+        success: true,
+        keywords: safeKeywords,
+        limit,
+        offset,
+        page,
+        source: 'unified_postgres'
+      }, {
+        listPaths: ['keywords'],
+        compactSteps: [(p, { truncateText }) => {
+          if (Array.isArray(p?.keywords)) {
+            p.keywords = p.keywords.map((kw) => (kw && typeof kw === 'object' ? {
+              ...kw,
+              top_pin_title: truncateText(kw.top_pin_title, 90),
+              seo_breadcrumbs: Array.isArray(kw.seo_breadcrumbs) ? kw.seo_breadcrumbs.slice(0, 4) : kw.seo_breadcrumbs,
+              folders: Array.isArray(kw.folders) ? kw.folders.slice(0, 5) : kw.folders,
+              metadata: {}
+            } : kw));
+          }
+        }]
+      });
+      return jsonResponse(payload, 200, 8);
     } catch (err) {
       console.error('[Keywords Error]', err.message);
-      return sendDbUnavailableDegraded('Keywords hub temporarily unavailable while database is waking up. Retry in 3 seconds.');
+      return await handleRouteContractError(err, {
+        env,
+        reply,
+        degradedMessage: 'Keywords hub temporarily unavailable while database is waking up. Retry in 3 seconds.'
+      });
     }
   });
 

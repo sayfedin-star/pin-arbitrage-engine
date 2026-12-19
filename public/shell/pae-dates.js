@@ -151,7 +151,7 @@
     if (!date) return fb;
     var dt = new Date(date);
     if (Number.isNaN(dt.getTime())) return fb;
-    try { return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); } catch (_) { return dt.toISOString().slice(0, 10); }
+    try { return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }); } catch (_) { return dt.toISOString().slice(0, 10); }
   }
   function formatSnapshotDate(dateStr) { return formatLocaleDate(dateStr, EM_DASH); }
   function formatPublishedUtc(raw) {
@@ -162,7 +162,7 @@
   }
   function formatShortTimestamp(iso) {
     if (!iso) return EM_DASH;
-    try { var d = new Date(iso); return Number.isNaN(d.getTime()) ? EM_DASH : (d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })); } catch (_) { return EM_DASH; }
+    try { var d = new Date(iso); return Number.isNaN(d.getTime()) ? EM_DASH : (d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) + ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) + ' UTC'); } catch (_) { return EM_DASH; }
   }
   function formatRelativeTime(d, emptyLabel) {
     if (!d) return typeof emptyLabel === 'string' ? emptyLabel : 'Never';
@@ -176,18 +176,18 @@
   }
   function formatCookieCheckedAt(iso) {
     if (!iso) return EM_DASH;
-    try { var dt = new Date(iso); return Number.isNaN(dt.getTime()) ? String(iso) : dt.toLocaleString(); } catch (_) { return String(iso); }
+    try { var dt = new Date(iso); return Number.isNaN(dt.getTime()) ? String(iso) : (dt.toLocaleString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) + ' UTC'); } catch (_) { return String(iso); }
   }
   function formatPromotedDate(iso) {
     var ms = iso ? Date.parse(iso) : NaN;
     if (!Number.isFinite(ms)) return EM_DASH;
-    try { return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); } catch (_) { return formatDate(iso); }
+    try { return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }); } catch (_) { return formatDate(iso); }
   }
   function formatScheduleTimestamp(iso, emptyLabel) {
     var fb = typeof emptyLabel === 'string' ? emptyLabel : 'Never';
     var ms = iso ? Date.parse(iso) : NaN;
     if (!Number.isFinite(ms)) return fb;
-    try { return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); } catch (_) { return String(iso).slice(0, 10); }
+    try { return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }); } catch (_) { return String(iso).slice(0, 10); }
   }
 
   var dateExports = {

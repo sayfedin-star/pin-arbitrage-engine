@@ -155,9 +155,8 @@ function binarySearchListPaths(work, paths, maxBytes) {
  * Deterministic `< 65 KiB` UTF-8 wire-budget enforcer.
  * Fast-path avoids cloning when already `< maxBytes`. On oversize payloads,
  * clones safely (never mutating cached snapshots), runs non-destructive compaction,
- * binary-searches primary array lengths (preserving synced keys in lockstep),
- * and only runs auxiliary trims if still `>= maxBytes` (then restores as many
- * primary items as fit) — NEVER mutating executive KPI / total counters.
+ * then runs `auxTrimSteps` BEFORE truncating primary `listPaths` arrays (preserving
+ * synced keys in lockstep) — NEVER mutating executive KPI / total counters.
  */
 export function enforceArrayWireBudget(payload, {
   maxBytes = WIRE_BUDGET_BYTES,
@@ -175,32 +174,14 @@ export function enforceArrayWireBudget(payload, {
     if (measureUtf8JsonBytes(work) < maxBytes) return work;
   }
 
-  const paths = Array.isArray(listPaths) ? listPaths.filter(Boolean) : [];
-  const fullArrays = paths.map((p) => getAtPath(work, p));
-  const restoreFull = () => {
-    for (let i = 0; i < paths.length; i++) {
-      if (Array.isArray(fullArrays[i])) setAtPath(work, paths[i], fullArrays[i]);
-    }
-  };
-
-  if (paths.length > 0) {
-    const res = binarySearchListPaths(work, paths, maxBytes);
-    if (res.fits && (res.best > 0 || auxTrimSteps.length === 0)) return work;
-  }
-
   for (const step of auxTrimSteps) {
     if (typeof step !== 'function') continue;
     step(work, { truncateText });
-    restoreFull();
     if (measureUtf8JsonBytes(work) < maxBytes) return work;
-    if (paths.length > 0) {
-      const res = binarySearchListPaths(work, paths, maxBytes);
-      if (res.fits && res.best > 0) return work;
-    }
   }
 
+  const paths = Array.isArray(listPaths) ? listPaths.filter(Boolean) : [];
   if (paths.length > 0 && measureUtf8JsonBytes(work) >= maxBytes) {
-    restoreFull();
     binarySearchListPaths(work, paths, maxBytes);
   }
   return work;
@@ -254,19 +235,22 @@ export function enforceCrossoverWireBudget(payload, maxBytes = WIRE_BUDGET_BYTES
     auxTrimSteps: [
       (p) => {
         if (Array.isArray(p?.crossover?.top_creators) && p.crossover.top_creators.length > 10) p.crossover.top_creators = p.crossover.top_creators.slice(0, 10);
-        if (Array.isArray(p?.crossover?.folder?.items) && p.crossover.folder.items.length > 60) p.crossover.folder.items = p.crossover.folder.items.slice(0, 60);
+        if (Array.isArray(p?.crossover?.summary?.keyword_counts) && p.crossover.summary.keyword_counts.length > 120) {
+          p.crossover.summary = { ...p.crossover.summary, keyword_counts: p.crossover.summary.keyword_counts.slice(0, 120) };
+        }
       },
       (p) => {
         if (Array.isArray(p?.crossover?.top_creators)) p.crossover.top_creators = p.crossover.top_creators.slice(0, 5);
-        if (Array.isArray(p?.crossover?.folder?.items) && p.crossover.folder.items.length > 20) p.crossover.folder.items = p.crossover.folder.items.slice(0, 20);
         if (p?.crossover?.seasonality && typeof p.crossover.seasonality === 'object') {
           p.crossover.seasonality = { ...p.crossover.seasonality, composite_wave: [], rolling_months: [] };
+        }
+        if (Array.isArray(p?.crossover?.summary?.keyword_counts) && p.crossover.summary.keyword_counts.length > 40) {
+          p.crossover.summary = { ...p.crossover.summary, keyword_counts: p.crossover.summary.keyword_counts.slice(0, 40) };
         }
       },
       (p) => {
         if (!p?.crossover) return;
         p.crossover.top_creators = [];
-        if (p.crossover.folder && Array.isArray(p.crossover.folder.items)) p.crossover.folder.items = [];
         if (p.crossover.summary && Array.isArray(p.crossover.summary.keyword_counts)) p.crossover.summary = { ...p.crossover.summary, keyword_counts: [] };
       }
     ]

@@ -84,7 +84,7 @@ export function healMonotonicSnapshots(snapshots, profile) {
 }
 
 export function computeCreatorDetailSummary({ profile, profileMeta, boards, snapshots, aggStats }) {
-  const formatDate = (ms) => new Date(ms).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+  const formatDate = (ms) => new Date(ms).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
   const toIsoOrNull = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 
   let strategyAgeDays = 0;

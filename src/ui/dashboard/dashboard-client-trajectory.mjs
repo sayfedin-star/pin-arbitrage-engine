@@ -13,7 +13,7 @@ export function getDashboardClientTrajectoryMembers() {
             if (d) {
               const dt = new Date(d);
               if (!Number.isNaN(dt.getTime())) {
-                set.add(dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0'));
+                set.add(dt.getUTCFullYear() + '-' + String(dt.getUTCMonth() + 1).padStart(2, '0'));
               }
             }
           }
@@ -32,13 +32,13 @@ export function getDashboardClientTrajectoryMembers() {
           } else if (this.creatorTimeRange === '90D') {
             filtered = filtered.filter(s => now - new Date(s.recorded_date || s.created_at).getTime() <= 90 * 86400000);
           } else if (this.creatorTimeRange === 'YTD') {
-            const yr = new Date(new Date().getFullYear(), 0, 1).getTime();
+            const yr = Date.UTC(new Date().getUTCFullYear(), 0, 1);
             filtered = filtered.filter(s => new Date(s.recorded_date || s.created_at).getTime() >= yr);
           }
           if (this.creatorSelectedMonth !== 'all') {
             filtered = filtered.filter(s => {
               const d = new Date(s.recorded_date || s.created_at);
-              return (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')) === this.creatorSelectedMonth;
+              return (d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0')) === this.creatorSelectedMonth;
             });
           }
           return filtered;
@@ -55,7 +55,7 @@ export function getDashboardClientTrajectoryMembers() {
             const filtered = snaps.filter(s => {
               const d = new Date(s.recorded_date || s.created_at);
               if (Number.isNaN(d.getTime())) return false;
-              return (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')) === m;
+              return (d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0')) === m;
             }).sort((a, b) => new Date(a.recorded_date || a.created_at).getTime() - new Date(b.recorded_date || b.created_at).getTime());
             if (!filtered.length) return null;
             const last = filtered[filtered.length - 1];
@@ -104,7 +104,7 @@ export function getDashboardClientTrajectoryMembers() {
           if (this.creatorSelectedMonth !== 'all') {
             list = list.filter(s => {
               const d = new Date(s.recorded_date || s.created_at);
-              return (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')) === this.creatorSelectedMonth;
+              return (d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0')) === this.creatorSelectedMonth;
             });
           }
           return list.reverse();
@@ -172,7 +172,7 @@ export function getDashboardClientTrajectoryMembers() {
             const rawX = padL + (snaps.length === 1 ? cW / 2 : (idx / Math.max(1, snaps.length - 1)) * cW);
             const rawY = padT + cH - ((vals[idx] - minVal) / rangeVal) * cH;
             const dt = new Date(s.recorded_date || s.created_at);
-            const label = !Number.isNaN(dt.getTime()) ? dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Day ' + (idx + 1);
+            const label = !Number.isNaN(dt.getTime()) ? dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : 'Day ' + (idx + 1);
             return { x: Number(rawX.toFixed(2)), y: Number(rawY.toFixed(2)), val: vals[idx], label };
           });
 

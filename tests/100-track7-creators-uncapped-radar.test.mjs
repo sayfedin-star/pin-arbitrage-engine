@@ -397,6 +397,13 @@ describe('100.3 Track 7 — Shared Formatters, 8-Column Creators Radar UI, Profi
 
     // boards_desc + last_pin_desc client sort, strict UTC date/time guard & Export CSV with Last Pin (UTC) column
     assert.deepEqual([F.formatPublishedUtc(true), F.formatUtcDateTime(false), app.formatUtcDateTime(null), app.formatUtcDateTime('2026-12-19T14:05:33.000Z')], ['—', '—', '—', '2026-12-19 14:05 UTC']);
+    // Strict UTC lock on all 5 pae-dates.js formatters & creator trajectory UTC month grouping (midnight boundary never shifts day/month)
+    const utcBoundary = '2026-01-01T00:15:00.000Z';
+    assert.equal(F.formatLocaleDate(utcBoundary), 'Jan 1, 2026');
+    assert.equal(F.formatPromotedDate(utcBoundary), 'Jan 1');
+    assert.equal(F.formatScheduleTimestamp(utcBoundary), 'Jan 1, 2026');
+    assert.ok(F.formatShortTimestamp(utcBoundary).startsWith('Jan 1') && F.formatShortTimestamp(utcBoundary).endsWith('UTC'));
+    assert.ok(F.formatCookieCheckedAt(utcBoundary).includes('Jan 1, 2026') && F.formatCookieCheckedAt(utcBoundary).endsWith('UTC'));
     app.competitors = [
       { id: 1, username: 'small_boards', monthly_reach: 500_000, delta_reach_24h: 1000, profile_views: 900_000, delta_views_24h: -500, total_pins: 200, total_boards: 6, last_pin_at: '2026-12-19T14:05:00.000Z', website_url: 'https://small.example.com' },
       { id: 2, username: 'giant_60m', monthly_reach: 60_154_441, delta_reach_24h: 532_571, profile_views: 33_057_918, delta_views_24h: -101_205, total_pins: 1800, total_boards: 88, last_pin_at: null, website_url: 'https://giant.example.com' }
@@ -415,11 +422,14 @@ describe('100.3 Track 7 — Shared Formatters, 8-Column Creators Radar UI, Profi
     assert.deepEqual(wlRequests[0].body, { entity_type: 'creator', entity_key: 'giant_60m', sweep_mode: 'metrics_only' });
     assert.equal(app.isCreatorWatchlisted('giant_60m'), true);
 
-    // Snapshot net-change returns signed real delta on > 10M+1 and '—' on exact clamp
+    // Snapshot net-change returns signed real delta on > 10M+1 and '—' on exact clamp + strict UTC month grouping/labels
+    app.creatorTimeRange = 'ALL';
     app.activeCreatorSnapshots = [
-      { id: 1, recorded_date: '2026-12-09', monthly_reach: 31_158_199, profile_views: 10_000_000, total_pins: 400 },
-      { id: 2, recorded_date: '2026-12-10', monthly_reach: 33_057_918, profile_views: 10_000_001, total_pins: 412 }
+      { id: 1, recorded_date: '2026-03-01T00:10:00.000Z', monthly_reach: 31_158_199, profile_views: 10_000_000, total_pins: 400 },
+      { id: 2, recorded_date: '2026-03-02T00:10:00.000Z', monthly_reach: 33_057_918, profile_views: 10_000_001, total_pins: 412 }
     ];
+    assert.deepEqual(Array.from(app.availableCreatorMonths), ['2026-03']);
+    assert.equal(app.creatorChartData.points[0]?.label, 'Mar 1');
     assert.deepEqual({ ...app.creatorSnapshotsNetChange }, { reach: '+1,899,719', views: '—', pins: '+12' });
 
     assertAlpineTemplateBindings({

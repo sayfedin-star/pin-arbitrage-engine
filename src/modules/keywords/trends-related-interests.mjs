@@ -23,7 +23,7 @@ export function clearRelatedInterestsCache() {
 function formatUpdateDate(dateStr) {
   if (!dateStr || String(dateStr).includes('1970')) return 'Recent';
   try {
-    return new Date(dateStr).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    return new Date(dateStr).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
   } catch (_) {
     return 'Recent';
   }

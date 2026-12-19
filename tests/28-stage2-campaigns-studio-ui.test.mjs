@@ -95,6 +95,8 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
     assert.equal((promotedHtml.match(/triggerNewbornHuntNow\(/g) || []).length, 1, 'Duplicate Hunt Newborn Now button inside Settings must be removed');
     assert.equal(settingsHtml.includes('confirmDeleteFolder'), false, 'Duplicate Delete Campaign button inside Settings must be removed');
     assert.equal(settingsHtml.includes('triggerNewbornHuntNow'), false, 'Duplicate Hunt Newborn Now button inside Settings must be removed');
+    assert.equal(settingsHtml.includes('activeFolder.items') || settingsHtml.includes('activeFolder?.items'), false, 'Room 5 Settings must consume lazy pruneKeywords instead of removed activeFolder.items');
+    assert.ok(settingsHtml.includes('pruneKeywords'), 'Room 5 Settings must bind lazy slim pruneKeywords');
     assert.equal(promotedHtml.includes('copyPinBlueprint'), false, 'Blueprint button must be retired across Campaigns UI');
     assert.equal(promotedHtml.includes('syncTopNSerpPins'), false, 'Organic SERP Top-N cloning button must be retired');
 
@@ -253,6 +255,8 @@ describe('28. Stage 2 Campaign Studio — Canonical ?scope=newborn Parity, Light
     }
     assert.equal(overviewReqUrls.length, 1, `Campaign Overview boot must execute exactly 1 request (got ${JSON.stringify(overviewReqUrls)})`);
     assert.ok(overviewReqUrls[0].includes('/api/folders/42/crossover'), 'Single Overview boot request must be /crossover');
+    assert.equal(overviewReqUrls.some((r) => r.includes('/keywords?fields=slim')), false, 'Overview boot must NOT fire lazy settings /keywords?fields=slim');
+    assert.equal(reqUrls.some((r) => r.includes('/api/folders/42/keywords?fields=slim')), true, 'Settings room boot must lazily fetch /api/folders/:id/keywords?fields=slim');
     assert.equal(reqUrls.some((r) => r.includes('/api/folders/42/tracked-pins')), false, 'Overview boot must NOT fire eager /tracked-pins request');
     assert.equal(reqUrls.some((r) => r.includes('/api/folders/42/pin-graph-seeds')), false, 'Overview boot must NOT fire eager /pin-graph-seeds request');
     assert.equal(reqUrls.some((r) => r.includes('/api/folders/42/taxonomy')), false, 'Overview/Settings/Promoted boot must NEVER fire background /taxonomy request');
@@ -271,6 +275,8 @@ describe('28. Stage 2 Campaign Studio — Canonical ?scope=newborn Parity, Light
     assert.deepEqual([nbApp.canRemoveCampaignPin({ pin_id: '101', has_active_rank: true, is_tracked_pin: true, is_newborn_tracked: true }), nbApp.canRemoveCampaignPin({ pin_id: '102', has_active_rank: false, is_newborn_tracked: true }), nbApp.canRemoveCampaignPin({ pin_id: '103', has_active_rank: false, tracked_sources: ['related'] })], [false, true, true]);
     assert.deepEqual(Array.from(nbApp.getPinSurfaceBadges({ surfaces: ['active_serp', 'displaced_vault', 'newborn', 'related', 'tracked'] }), (b) => b.key), ['active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
     assert.deepEqual([nbApp.isLinklessVacuumDomain('uploaded by user'), nbApp.isLinklessVacuumDomain('example.com'), nbApp.pageSize], [true, false, 10]);
+    nbApp.crossoverData = { summary: { keyword_counts: [{ keyword: 'keto bowl', count: 14 }, { keyword: 'meal prep', pin_count: 7 }] } };
+    assert.deepEqual(Array.from(nbApp.getCampaignKeywordOptions(), (o) => ({ keyword: o.keyword, pin_count: o.pin_count })), [{ keyword: 'keto bowl', pin_count: 14 }, { keyword: 'meal prep', pin_count: 7 }]);
   });
 });
 
@@ -292,6 +298,9 @@ describe('28. Stage 2 Campaign Studio — 10d Cadence Selector, Default 25 Top-N
               pin_graph_rules: { auto_trigger_enabled: false, min_repins: 200, max_pages: 20 }
             }
           });
+        }
+        if (u === '/api/folders/42/keywords?fields=slim' && method === 'GET') {
+          return makeJsonRes({ success: true, folder_id: 42, fields: 'slim', total: 2, keywords: [{ id: 101, keyword: 'keto dinner', pin_count: 18 }, { id: 102, keyword: 'protein bowls', pin_count: 9 }] });
         }
         if (u === '/api/folders/42' && method === 'GET') {
           return makeJsonRes({
@@ -326,6 +335,7 @@ describe('28. Stage 2 Campaign Studio — 10d Cadence Selector, Default 25 Top-N
     assert.deepEqual([app.trackedPinsSummary, app.trackedPinsSourceFilter, app.trackedPinsLoading, app.openTaxonomyPairsTab, app.sendCreatorToWatchlist], [undefined, undefined, undefined, undefined, undefined]);
 
     await app.init();
+    assert.deepEqual(Array.from(app.pruneKeywords, (k) => ({ id: k.id, keyword: k.keyword, pin_count: k.pin_count })), [{ id: 101, keyword: 'keto dinner', pin_count: 18 }, { id: 102, keyword: 'protein bowls', pin_count: 9 }]);
     assert.equal(app.getEffectiveSerpTopN(), 25);
     assert.equal(app.isNewbornCadenceInherited(), true);
     assert.equal(app.getEffectiveNewbornCadenceDays(), 10);

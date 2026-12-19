@@ -20,7 +20,12 @@ import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
 import { COOKIE_ZONES, resolveEffectiveZoneForUrl, resolveUrlCookieZone } from '../../src/core/pinterest/client-transport.mjs';
 import { pinterestFetch } from '../../src/core/pinterest/client.mjs';
 import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
-import { inspectTestFileAstHygiene, inspectRuntimeRawJsonbHygiene } from '../../scripts/lib/dag-ast-hygiene.mjs';
+import {
+  inspectTestFileAstHygiene,
+  inspectRuntimeRawJsonbHygiene,
+  inspectRuntimeDomXssHygiene,
+  inspectRuntimeStrictUtcHygieneForTest
+} from '../../scripts/lib/dag-ast-hygiene.mjs';
 import {
   WORKSPACES_FIXTURE,
   WS_HEADERS,
@@ -127,15 +132,15 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
     }
     if (/FROM keyword_folder_items i[\s\S]*JOIN tracked_keywords tk/i.test(q)) {
       return [{
-        folder_item_id: 1, folder_id: 20, keyword_id: 50, notes: DBL, added_at: new Date().toISOString(),
-        keyword: DBL, category: DBL, target_pin_count: 50, metadata: {}
+        id: 50, keyword_id: 50, folder_item_id: 1, folder_id: 20, notes: DBL, added_at: new Date().toISOString(),
+        keyword: DBL, category: DBL, pin_count: 12, target_pin_count: 50, metadata: {}
       }];
     }
     if (/FROM keyword_folder_items i[\s\S]*JOIN keyword_folders f/i.test(q)) {
       return [{ id: 20, name: DBL, color: '#6366f1', icon: 'folder', workspace_id: 2 }];
     }
     if (/FROM keyword_folders/i.test(q)) {
-      return [{ id: 20, workspace_id: 2, name: DBL, description: DBL, color: '#6366f1', icon: 'folder', metadata: {}, serp_crawl_enabled: true }];
+      return [{ id: 20, workspace_id: 2, source_cluster_id: 77, name: DBL, description: DBL, color: '#6366f1', icon: 'folder', metadata: {}, serp_crawl_enabled: true }];
     }
     return [];
   });
@@ -213,8 +218,14 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
 
       const fOne = await app.inject({ method: 'GET', url: '/api/folders/20', headers: WS_HEADERS(2) });
       assert.equal(fOne.statusCode, 200);
-      assert.equal(fOne.json().folder.items[0].notes, ONCE);
-      assert.equal(fOne.json().folder.items[0].category, ONCE);
+      assert.equal(fOne.json().folder.name, ONCE);
+      assert.equal(fOne.json().folder.description, ONCE);
+      assert.equal(fOne.json().folder.source_cluster_id, 77);
+      assert.equal('items' in fOne.json().folder, false, 'GET /api/folders/:id must omit folder.items');
+
+      const fSlimKws = await app.inject({ method: 'GET', url: '/api/folders/20/keywords?fields=slim', headers: WS_HEADERS(2) });
+      assert.equal(fSlimKws.statusCode, 200, fSlimKws.body);
+      assert.deepEqual(fSlimKws.json().keywords, [{ id: 50, keyword: ONCE, pin_count: 12 }]);
 
       const fByKw = await app.inject({ method: 'GET', url: '/api/folders/by-keyword?keyword_id=50', headers: WS_HEADERS(2) });
       assert.equal(fByKw.statusCode, 200);
@@ -381,4 +392,40 @@ export async function runPhase4A10BoardTransportAndAstTests() {
     const res = inspectTestFileAstHygiene(parse(badTest), badTest);
     assert.equal(res.hasFsReadViolation, true, `Expected AST fs-read violation for: ${badTest}`);
   }
+
+  // 4. Track E: Acorn AST Strict UTC gate — rejects non-UTC locale date/time & Date.toLocaleString, allows UTC & Number formatting
+  for (const badUtc of [
+    'export const a = (d) => new Date(d).toLocaleDateString();',
+    'export const b = (d) => new Date(d).toLocaleDateString("en-US", { month: "short", day: "numeric" });',
+    'export const c = (d) => new Date(d).toLocaleDateString("en-US", { timeZone: "America/New_York" });',
+    'export const e = (d) => d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });',
+    'export const f = (iso) => { const dt = new Date(iso); return dt.toLocaleString(); };',
+    'export const g = (iso) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric" });',
+    'export const h = (d) => Date.prototype.toLocaleDateString.call(d, "en-US");'
+  ]) {
+    const vDirect = inspectRuntimeStrictUtcHygieneForTest(parse(badUtc), 'src/sample.mjs', { code: badUtc });
+    const vGate = inspectRuntimeRawJsonbHygiene(parse(badUtc), badUtc, 'src/sample.mjs');
+    assert.ok(vDirect.length >= 1 && vGate.length >= 1, `Expected strict UTC AST violation for: ${badUtc}`);
+  }
+  for (const badUiUtc of [
+    'export const html = () => `<span x-text="new Date(x).toLocaleDateString()"></span>`;',
+    'export const mixin = () => `render(d) { return new Date(d).toLocaleTimeString("en-US", { hour: "2-digit" }); }`;'
+  ]) {
+    const vUi = inspectRuntimeDomXssHygiene(parse(badUiUtc), 'src/ui/sample.mjs', { checkHtmlAttr: true, code: badUiUtc });
+    assert.ok(vUi.length >= 1, `Expected UI template strict UTC AST violation for: ${badUiUtc}`);
+  }
+  for (const goodUtc of [
+    'export const a = (d) => new Date(d).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });',
+    'export const b = (d) => new Date(d).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });',
+    'export const c = (iso) => { const dt = new Date(iso); return dt.toLocaleString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" }); };',
+    'export const n1 = (v) => v.toLocaleString("en-US");',
+    'export const n2 = (v) => v.toLocaleString();',
+    'export const n3 = (v) => v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });',
+    'export function s1() { const x = new Date(); return x.toISOString(); } export function s2(x) { return x.toLocaleString("en-US"); }'
+  ]) {
+    const vDirect = inspectRuntimeStrictUtcHygieneForTest(parse(goodUtc), 'src/ok.mjs', { code: goodUtc });
+    assert.deepEqual(vDirect, [], `Unexpected strict UTC AST violation for valid code: ${goodUtc}`);
+  }
+  const goodUiUtc = 'export const html = () => `<span x-text="new Date(x).toLocaleDateString(\'en-US\', { month: \'short\', day: \'numeric\', year: \'numeric\', timeZone: \'UTC\' })"></span>`;';
+  assert.deepEqual(inspectRuntimeDomXssHygiene(parse(goodUiUtc), 'src/ui/ok.mjs', { checkHtmlAttr: true, code: goodUiUtc }), []);
 }
