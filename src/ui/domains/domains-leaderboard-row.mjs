@@ -7,8 +7,8 @@ import { renderIcon } from '../shared/pae-icon.mjs';
 
 export function getDomainsLeaderboardRowHtml() {
   return `            <!-- Data Rows (5 Columns) -->
-            <template x-for="(d, idx) in visibleDomains()" :key="d.domain">
-              <tr @click="openDossier(d.domain)" class="hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors group">
+            <template x-for="(d, idx) in visibleDomains()" :key="d.domain || (d.is_linkless ? '__linkless__' : idx)">
+              <tr @click="openDossier((d.is_linkless && !d.domain) ? 'uploaded by user' : d.domain)" class="hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors group">
                 <!-- 1. Rank & Domain -->
                 <td class="py-3 px-4 align-top">
                   <div class="flex items-start gap-2.5">
@@ -23,7 +23,7 @@ export function getDomainsLeaderboardRowHtml() {
                     </template>
                     <div class="flex flex-col min-w-0">
                       <div class="flex items-center gap-1.5 flex-wrap">
-                        <a :href="getDomainDossierHref(d.is_linkless ? '' : d.domain)" @click.stop="onOpenDossierLinkClick($event, d.domain)" class="font-bold pae-num pae-text truncate max-w-[260px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" x-text="(isOrganicDomain(d.domain) || d.is_linkless) ? 'Uploaded by user' : d.domain"></a>
+                        <a :href="getDomainDossierHref(d.is_linkless ? '' : d.domain)" @click.stop="onOpenDossierLinkClick($event, (d.is_linkless && !d.domain) ? 'uploaded by user' : d.domain)" class="font-bold pae-num pae-text truncate max-w-[260px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" x-text="(isOrganicDomain(d.domain) || d.is_linkless) ? 'Uploaded by user' : d.domain"></a>
                         <template x-if="!isOrganicDomain(d.domain) && !d.is_linkless">
                           <a :href="safeUrl('https://' + d.domain)" target="_blank" rel="noopener noreferrer" @click.stop aria-label="Visit website in new tab" class="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 inline-flex shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" title="Visit website in new tab">
                             ${renderIcon('arrow-up-right', 'w-3.5 h-3.5')}

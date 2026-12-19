@@ -326,10 +326,13 @@
 
   async function requestJson(url, options) {
     var reqOpts = options && typeof options === 'object' ? Object.assign({}, options) : {};
+    attachHeaderIfMissing(reqOpts, 'accept', 'application/json');
     if (reqOpts.json !== undefined) {
-      reqOpts.headers = Object.assign({ 'Content-Type': 'application/json' }, reqOpts.headers || {});
+      attachHeaderIfMissing(reqOpts, 'content-type', 'application/json');
       reqOpts.body = JSON.stringify(reqOpts.json);
       delete reqOpts.json;
+    } else if (typeof reqOpts.body === 'string' && reqOpts.body.length > 0) {
+      attachHeaderIfMissing(reqOpts, 'content-type', 'application/json');
     }
     var reqEpoch = workspaceEpoch;
     var sigPair = composeSignals([reqOpts.signal, getWorkspaceEpochSignal()]);

@@ -178,8 +178,12 @@ export function getNewbornClientHuntsJs() {
                 await Promise.all([this.loadOverviewAndRuns(), this.loadCandidates(false)]);
               }
             }
-          } catch (_) {
-            keepPolling = true;
+          } catch (err) {
+            if (err?.name === 'AbortError' || err?.aborted || err?.status === 404) {
+              this.stopPollingRun();
+            } else {
+              keepPolling = true;
+            }
           } finally {
             this._pollInFlight = false;
             if (keepPolling && this.isPollingRun && this._pollTargetRunId === runId) {

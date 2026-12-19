@@ -49,7 +49,7 @@ export function getDomainsStudioHeaderHtml() {
               <img :src="'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(dossierDomain) + '&sz=32'" alt="" class="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0" loading="lazy" onerror="this.onerror=null; this.style.display='none'">
             </template>
             <div class="flex items-center gap-2.5 flex-wrap min-w-0">
-              <h2 class="text-lg font-bold pae-text pae-num tracking-tight truncate" x-text="dossierDomain"></h2>
+              <h2 class="text-lg font-bold pae-text pae-num tracking-tight truncate" x-text="isOrganicDomain(dossierDomain) ? 'Uploaded by user' : dossierDomain"></h2>
               <template x-if="isOrganicDomain(dossierDomain)">
                 <span class="inline-flex items-center gap-1 text-xs pae-num text-slate-600 dark:text-slate-300 font-semibold"><span>Linkless Direct Uploads &middot; Organic / Linkless</span></span>
               </template>

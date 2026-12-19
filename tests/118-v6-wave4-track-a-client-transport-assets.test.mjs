@@ -29,10 +29,12 @@ import { verifyVendorIconSprite } from '../scripts/build-ui-css.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
-const makeJsonRes = (body, status = 200) => new Response(JSON.stringify(body), {
-  status,
-  headers: { 'content-type': 'application/json' }
-});
+const makeJsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const normalizeHeaders = (h) => (Array.isArray(h)
+  ? Object.fromEntries(h.map(([k, v]) => [String(k).toLowerCase(), v]))
+  : (h && typeof h.entries === 'function' ? Object.fromEntries(h.entries()) : (h || {})));
+const CMD_CODE = getClientJsAsset('command-palette').code;
+const NEWBORN_CODE = `${getClientJsAsset('catalogs').code}\n${getClientJsAsset('newborn').code}`;
 
 function bootShellKernel({ fetchImpl, workspaceId = 1, pathname = '/domains', search = '' } = {}) {
   const dispatched = [];
@@ -40,27 +42,19 @@ function bootShellKernel({ fetchImpl, workspaceId = 1, pathname = '/domains', se
     body: { hasAttribute: () => false, removeAttribute: () => {}, appendChild: () => {} },
     head: { appendChild: () => {} },
     documentElement: { classList: { contains: () => false, add: () => {}, remove: () => {} } },
-    addEventListener: () => {},
+    addEventListener: () => {}, querySelectorAll: () => [], getElementById: () => null,
     querySelector: (sel) => (sel === 'meta[name="csrf-token"]' ? { getAttribute: () => 'csrf-w4' } : null),
-    querySelectorAll: () => [],
-    getElementById: () => null,
     createElement: () => ({ setAttribute: () => {}, appendChild: () => {}, addEventListener: () => {}, style: {}, className: '' })
   };
   const win = {
     URL, URLSearchParams, Headers, Response, CustomEvent, AbortController, AbortSignal,
-    __PAE_ACTIVE_WORKSPACE_ID__: workspaceId,
-    document: doc,
+    __PAE_ACTIVE_WORKSPACE_ID__: workspaceId, document: doc, addEventListener: () => {},
     location: { origin: 'http://localhost:3000', pathname, search, href: `http://localhost:3000${pathname}${search}`, assign: () => {} },
-    addEventListener: () => {},
     dispatchEvent: (ev) => { dispatched.push(ev); return true; },
     fetch: fetchImpl || (async () => makeJsonRes({ success: true }))
   };
-  win.window = win;
-  win.globalThis = win;
-  const ctx = {
-    window: win, globalThis: win, document: doc, URL, URLSearchParams, Headers, Response, CustomEvent,
-    AbortController, AbortSignal, fetch: win.fetch, setTimeout, clearTimeout, queueMicrotask
-  };
+  win.window = win; win.globalThis = win;
+  const ctx = { window: win, globalThis: win, document: doc, URL, URLSearchParams, Headers, Response, CustomEvent, AbortController, AbortSignal, fetch: win.fetch, setTimeout, clearTimeout, queueMicrotask };
   vm.createContext(ctx);
   vm.runInContext(PAE_SHELL_TEXT, ctx);
   return { win, ctx, doc, dispatched };
@@ -77,8 +71,7 @@ describe('118.1 — Single Request Kernel, Workspace-Epoch Abort, Strict /discov
       workspaceId: 7,
       fetchImpl: async (url, opts = {}) => {
         const method = String(opts.method || 'GET').toUpperCase();
-        const hdrs = opts.headers instanceof Headers ? Object.fromEntries(opts.headers.entries()) : (opts.headers || {});
-        calls.push({ url: String(url), method, headers: hdrs, signal: opts.signal });
+        calls.push({ url: String(url), method, headers: normalizeHeaders(opts.headers), signal: opts.signal });
         if (String(url).includes('/retry-503')) {
           const sameCalls = calls.filter((c) => c.url === String(url) && c.method === method).length;
           return sameCalls === 1 ? makeJsonRes({ success: false, error: 'TEMP_503' }, 503) : makeJsonRes({ success: true, ok: 1 }, 200);
@@ -101,6 +94,21 @@ describe('118.1 — Single Request Kernel, Workspace-Epoch Abort, Strict /discov
     assert.equal(getRes.status, 200);
     assert.equal(calls.filter((c) => c.url === '/api/retry-503' && c.method === 'GET').length, 2);
     assert.equal(calls[0].headers['x-workspace-id'], '7');
+    const headRes = await win.PAE.safeApiFetch('/api/retry-503', { method: 'HEAD', retryDelay: 1 });
+    assert.equal(headRes.status, 200);
+    assert.equal(calls.filter((c) => c.url === '/api/retry-503' && c.method === 'HEAD').length, 2);
+
+    // PAE.requestJson preserves Headers instances & tuple arrays while stamping Accept & Content-Type
+    await win.PAE.requestJson('/api/hdr-obj', { method: 'POST', headers: new Headers({ 'x-custom': 'abc' }), json: { a: 1 }, retries: 0 });
+    const hdrObjCall = calls.find((c) => c.url === '/api/hdr-obj');
+    assert.equal(hdrObjCall.headers['x-custom'], 'abc');
+    assert.equal(hdrObjCall.headers.accept, 'application/json');
+    assert.equal(hdrObjCall.headers['content-type'], 'application/json');
+    await win.PAE.requestJson('/api/hdr-arr', { method: 'POST', headers: [['X-Tuple', '1']], body: '{"b":2}', retries: 0 });
+    const hdrArrCall = calls.find((c) => c.url === '/api/hdr-arr');
+    assert.equal(hdrArrCall.headers['x-tuple'], '1');
+    assert.equal(hdrArrCall.headers.accept, 'application/json');
+    assert.equal(hdrArrCall.headers['content-type'], 'application/json');
 
     for (const mut of ['POST', 'PUT', 'PATCH', 'DELETE']) {
       const mRes = await win.PAE.safeApiFetch('/api/retry-503', { method: mut, retries: 3, retryDelay: 1 });
@@ -141,18 +149,25 @@ describe('118.1 — Single Request Kernel, Workspace-Epoch Abort, Strict /discov
     assert.equal(campCtx.activeFolder.keyword_count, 8);
   });
 
-  it('throws on HTTP 500 in /discover newbornStudioApp().apiJson (0 silent green toasts) and suppresses toast on workspace-switch abort', async () => {
+  it('throws on HTTP 500 in /discover newbornStudioApp().apiJson, sends JSON headers on string body, and stops polling on abort/404', async () => {
     const toasts = [];
+    const nbCalls = [];
+    let pollMode = 'hang';
     const rig = instantiateStudioWithShell({
-      shellCode: PAE_SHELL_TEXT,
-      cmdCode: getClientJsAsset('command-palette').code,
-      studioCode: `${getClientJsAsset('catalogs').code}\n${getClientJsAsset('newborn').code}`,
-      factoryExpr: "newbornStudioApp('', 'results')",
-      pathname: '/discover',
-      fetchImpl: async (url) => {
+      shellCode: PAE_SHELL_TEXT, cmdCode: CMD_CODE, studioCode: NEWBORN_CODE,
+      factoryExpr: "newbornStudioApp('', 'results')", pathname: '/discover',
+      fetchImpl: async (url, opts = {}) => {
+        nbCalls.push({ url: String(url), method: String(opts.method || 'GET').toUpperCase(), headers: normalizeHeaders(opts.headers) });
         if (String(url).includes('/api/newborn/candidates/stage')) return makeJsonRes({ success: false, error: 'STAGE_500', message: 'Stage DB failed' }, 500);
         if (String(url).includes('/api/newborn/candidates?')) {
           return new Promise((_res, rej) => { const e = new Error('aborted'); e.name = 'AbortError'; e.aborted = true; rej(e); });
+        }
+        if (String(url).includes('/api/newborn/runs/99')) {
+          if (pollMode === '404') return makeJsonRes({ success: false, error: 'NOT_FOUND' }, 404);
+          return new Promise((_res, rej) => {
+            if (opts.signal?.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; rej(e); return; }
+            opts.signal?.addEventListener('abort', () => { const e = new Error('aborted'); e.name = 'AbortError'; rej(e); }, { once: true });
+          });
         }
         return makeJsonRes({ success: true });
       }
@@ -161,6 +176,9 @@ describe('118.1 — Single Request Kernel, Workspace-Epoch Abort, Strict /discov
     app.toast = (msg, kind) => toasts.push({ msg, kind });
 
     await assert.rejects(() => app.apiJson('/api/newborn/candidates/stage', { method: 'POST', body: '{}' }), (err) => err.status === 500);
+    const stageCall = nbCalls.find((c) => c.url.includes('/api/newborn/candidates/stage'));
+    assert.equal(stageCall.headers['content-type'], 'application/json');
+    assert.equal(stageCall.headers.accept, 'application/json');
     await app.stagePins(['100000000001'], 'shortlisted');
     assert.equal(toasts.some((t) => t.kind === 'error' && t.msg.includes('Stage DB failed')), true, 'HTTP 500 must surface error toast');
     assert.equal(toasts.some((t) => t.kind === 'success'), false, 'HTTP 500 must NEVER emit green success toast');
@@ -168,6 +186,21 @@ describe('118.1 — Single Request Kernel, Workspace-Epoch Abort, Strict /discov
     const beforeAbortCount = toasts.length;
     await app.loadCandidates(false);
     assert.equal(toasts.length, beforeAbortCount, 'AbortError must never spam error toasts');
+
+    // pollRunOnce must stop cleanly on workspace-switch AbortError & on 404 (0 zombie timers)
+    app.isPollingRun = true;
+    app._pollTargetRunId = 99;
+    const pollPromise = app.pollRunOnce(99);
+    rig.win.PAE.notifyWorkspaceSwitch(11);
+    await pollPromise;
+    assert.equal(app.isPollingRun, false, 'workspace-switch abort must stop polling');
+    assert.equal(app.pollTimerId, null, 'workspace-switch abort must not arm zombie timer');
+    pollMode = '404';
+    app.isPollingRun = true;
+    app._pollTargetRunId = 99;
+    await app.pollRunOnce(99);
+    assert.equal(app.isPollingRun, false, 'HTTP 404 must stop polling');
+    assert.equal(app.pollTimerId, null, 'HTTP 404 must not arm zombie timer');
   });
 });
 
@@ -181,59 +214,41 @@ describe('118.2 — Pagination Empty-Page Deadlock Recovery (R2-S5-P1-2)', () =>
     assert.equal(win.PAE.stepBackIfEmptyPage({ itemsLength: 0, total: 50, page: 2, pageSize: 25 }).shouldRetry, false);
 
     // 1 & 2. /discover Golden Pins & Past Hunts
-    const nbUrls = [];
     const nbRig = instantiateStudioWithShell({
-      shellCode: PAE_SHELL_TEXT,
-      cmdCode: getClientJsAsset('command-palette').code,
-      studioCode: `${getClientJsAsset('catalogs').code}\n${getClientJsAsset('newborn').code}`,
-      factoryExpr: "newbornStudioApp('', 'results')",
-      pathname: '/discover',
+      shellCode: PAE_SHELL_TEXT, cmdCode: CMD_CODE, studioCode: NEWBORN_CODE,
+      factoryExpr: "newbornStudioApp('', 'results')", pathname: '/discover',
       fetchImpl: async (url) => {
         const u = String(url);
-        nbUrls.push(u);
-        const sp = new URL(`http://localhost${u}`).searchParams;
-        const off = Number(sp.get('offset') || 0);
+        const off = Number(new URL(`http://localhost${u}`).searchParams.get('offset') || 0);
         if (u.startsWith('/api/newborn/candidates?')) return makeJsonRes({ success: true, total: 10, candidates: off === 0 ? [{ pin_id: '100000000001' }] : [] });
         if (u.startsWith('/api/newborn/runs?')) return makeJsonRes({ success: true, total: 10, runs: off === 0 ? [{ id: 1, status: 'completed' }] : [] });
         return makeJsonRes({ success: true });
       }
     });
-    nbRig.appInstance.candidatesPageSize = 10;
-    nbRig.appInstance.candidatesOffset = 20;
+    nbRig.appInstance.candidatesPageSize = 10; nbRig.appInstance.candidatesOffset = 20;
     await nbRig.appInstance.loadCandidates(false);
-    assert.equal(nbRig.appInstance.candidatesOffset, 0);
-    assert.equal(nbRig.appInstance.candidates.length, 1);
-
-    nbRig.appInstance.runsPageSize = 10;
-    nbRig.appInstance.runsTotal = 30;
-    nbRig.appInstance.runsPage = 3;
+    assert.equal(nbRig.appInstance.candidatesOffset, 0); assert.equal(nbRig.appInstance.candidates.length, 1);
+    nbRig.appInstance.runsPageSize = 10; nbRig.appInstance.runsTotal = 30; nbRig.appInstance.runsPage = 3;
     await nbRig.appInstance.loadRunsPage(false);
-    assert.equal(nbRig.appInstance.runsPage, 1);
-    assert.equal(nbRig.appInstance.runs.length, 1);
+    assert.equal(nbRig.appInstance.runsPage, 1); assert.equal(nbRig.appInstance.runs.length, 1);
 
     // 3. /domains Leaderboard
     const domRig = instantiateStudioWithShell({
-      shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code, studioCode: getClientJsAsset('domains').code,
+      shellCode: PAE_SHELL_TEXT, cmdCode: CMD_CODE, studioCode: getClientJsAsset('domains').code,
       factoryExpr: 'domainsApp()', pathname: '/domains',
       fetchImpl: async (url) => {
         const pg = Number(new URL(`http://localhost${url}`).searchParams.get('page') || 1);
-        return makeJsonRes({
-          success: true, total: 10, total_pages: 1,
-          domains: pg === 1 ? [{ domain: 'alpha.com', total_pins: 5 }] : [],
-          linkless_summary: { total_pins: 12, unique_boards: 2 }
-        });
+        return makeJsonRes({ success: true, total: 10, total_pages: 1, domains: pg === 1 ? [{ domain: 'alpha.com', total_pins: 5 }] : [], linkless_summary: { total_pins: 12, unique_boards: 2 } });
       }
     });
-    domRig.appInstance.currentPage = 3;
-    domRig.appInstance.limit = 10;
+    domRig.appInstance.currentPage = 3; domRig.appInstance.limit = 10;
     await domRig.appInstance.loadDomains(false);
-    assert.equal(domRig.appInstance.currentPage, 1);
-    assert.equal(domRig.appInstance.domains.length, 1);
+    assert.equal(domRig.appInstance.currentPage, 1); assert.equal(domRig.appInstance.domains.length, 1);
     assert.equal(domRig.appInstance.linklessSummary?.total_pins, 12);
 
     // 4 & 5 & 6. Campaign Promoted Ads, Crossover & Taxonomy Pins
     const foldRig = instantiateStudioWithShell({
-      shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code, studioCode: getClientJsAsset('folders').code,
+      shellCode: PAE_SHELL_TEXT, cmdCode: CMD_CODE, studioCode: getClientJsAsset('folders').code,
       factoryExpr: "foldersApp('42', 'crossover')", pathname: '/campaigns/42',
       fetchImpl: async (url) => {
         const u = String(url);
@@ -244,54 +259,36 @@ describe('118.2 — Pagination Empty-Page Deadlock Recovery (R2-S5-P1-2)', () =>
         return makeJsonRes({ success: true });
       }
     });
-    foldRig.appInstance.activeFolderId = '42';
-    foldRig.appInstance.promotedAdsPage = 3;
+    foldRig.appInstance.activeFolderId = '42'; foldRig.appInstance.promotedAdsPage = 3;
     await foldRig.appInstance.loadPromotedAds(true);
-    assert.equal(foldRig.appInstance.promotedAdsPage, 1);
-    assert.equal(foldRig.appInstance.promotedAds.length, 1);
-
+    assert.equal(foldRig.appInstance.promotedAdsPage, 1); assert.equal(foldRig.appInstance.promotedAds.length, 1);
     foldRig.appInstance.currentPage = 3;
     await foldRig.appInstance.fetchCrossoverPage();
-    assert.equal(foldRig.appInstance.currentPage, 1);
-    assert.equal(foldRig.appInstance.crossoverData.all_pins.length, 1);
-
+    assert.equal(foldRig.appInstance.currentPage, 1); assert.equal(foldRig.appInstance.crossoverData.all_pins.length, 1);
     foldRig.appInstance.taxStudioInspector = { active: true, key: 'k', title: 't', mode: 'all', tags: ['boho'], tree: '' };
-    foldRig.appInstance.taxStudioPinsLimit = 10;
-    foldRig.appInstance.taxStudioPinsPage = 3;
+    foldRig.appInstance.taxStudioPinsLimit = 10; foldRig.appInstance.taxStudioPinsPage = 3;
     await foldRig.appInstance.taxStudioLoadPins();
-    assert.equal(foldRig.appInstance.taxStudioPinsPage, 1);
-    assert.equal(foldRig.appInstance.taxStudioPins.length, 1);
+    assert.equal(foldRig.appInstance.taxStudioPinsPage, 1); assert.equal(foldRig.appInstance.taxStudioPins.length, 1);
 
     // 7. Creator All Pins & Tracked Pins
     const dashRig = instantiateStudioWithShell({
-      shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code, studioCode: getClientJsAsset('dashboard').code,
+      shellCode: PAE_SHELL_TEXT, cmdCode: CMD_CODE, studioCode: getClientJsAsset('dashboard').code,
       factoryExpr: 'dashboardApp()', pathname: '/creators/@chef',
       fetchImpl: async (url) => {
         const u = String(url);
         const sp = new URL(`http://localhost${u}`).searchParams;
-        if (u.includes('/api/creators/all-pins')) {
-          const pg = Number(sp.get('page') || 1);
-          return makeJsonRes({ success: true, total: 10, page: pg, total_pages: 1, pins: pg === 1 ? [{ pin_id: '777000000001' }] : [] });
-        }
-        if (u.includes('/api/creators/tracked-pins')) {
-          const off = Number(sp.get('offset') || 0);
-          return makeJsonRes({ success: true, total: 10, total_pages: 1, items: off === 0 ? [{ pin_id: '777000000002' }] : [] });
-        }
+        if (u.includes('/api/creators/all-pins')) { const pg = Number(sp.get('page') || 1); return makeJsonRes({ success: true, total: 10, page: pg, total_pages: 1, pins: pg === 1 ? [{ pin_id: '777000000001' }] : [] }); }
+        if (u.includes('/api/creators/tracked-pins')) { const off = Number(sp.get('offset') || 0); return makeJsonRes({ success: true, total: 10, total_pages: 1, items: off === 0 ? [{ pin_id: '777000000002' }] : [] }); }
         return makeJsonRes({ success: true });
       }
     });
     dashRig.appInstance.activeCreator = { id: 1, username: 'chef' };
-    dashRig.appInstance.activeCreatorAllPinsLimit = 10;
-    dashRig.appInstance.activeCreatorAllPinsPage = 3;
+    dashRig.appInstance.activeCreatorAllPinsLimit = 10; dashRig.appInstance.activeCreatorAllPinsPage = 3;
     await dashRig.appInstance.fetchCreatorAllPins();
-    assert.equal(dashRig.appInstance.activeCreatorAllPinsPage, 1);
-    assert.equal(dashRig.appInstance.activeCreatorAllPins.length, 1);
-
-    dashRig.appInstance.activeCreatorTrackedPinsLimit = 10;
-    dashRig.appInstance.activeCreatorTrackedPinsPage = 3;
+    assert.equal(dashRig.appInstance.activeCreatorAllPinsPage, 1); assert.equal(dashRig.appInstance.activeCreatorAllPins.length, 1);
+    dashRig.appInstance.activeCreatorTrackedPinsLimit = 10; dashRig.appInstance.activeCreatorTrackedPinsPage = 3;
     await dashRig.appInstance.fetchCreatorTrackedPins();
-    assert.equal(dashRig.appInstance.activeCreatorTrackedPinsPage, 1);
-    assert.equal(dashRig.appInstance.activeCreatorTrackedPins.length, 1);
+    assert.equal(dashRig.appInstance.activeCreatorTrackedPinsPage, 1); assert.equal(dashRig.appInstance.activeCreatorTrackedPins.length, 1);
   });
 });
 
@@ -338,6 +335,8 @@ describe('118.3 — Domain Dossier Hydration, Formatters, Rollback & Pure Linkle
     const domHtml = getDomainsPageHtml();
     assert.ok(domHtml.includes('formatNon100Pct(overview.top5_monopoly_pct)'));
     assert.ok(domHtml.includes('linklessSummary'));
+    assert.ok(domHtml.includes("isOrganicDomain(dossierDomain) ? 'Uploaded by user' : dossierDomain"));
+    assert.ok(domHtml.includes("openDossier((d.is_linkless && !d.domain) ? 'uploaded by user' : d.domain)"));
 
     // Rollback on API error in campTaxSaveCadence & taxStudioToggleIncludeRelated
     const foldRig = instantiateStudioWithShell({

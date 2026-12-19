@@ -268,7 +268,7 @@ export async function runFastifySsrAndAssetHttpTests() {
 export async function runStaticAndDagGateTests() {
   const staticRes = await runSyntaxAndTemplateChecks(process.cwd());
   assert.ok(staticRes && staticRes.mjsCount >= 160);
-  assert.equal(staticRes.clientAssetCount, 10);
+  assert.equal(staticRes.clientAssetCount, 11);
   assert.equal(staticRes.ssrViews, 17, 'Expected strictly 17 active SSR views including campaign taxonomy, settings, and login page');
 
   const allSsrViews = [
