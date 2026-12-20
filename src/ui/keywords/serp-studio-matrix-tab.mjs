@@ -253,7 +253,7 @@ export function renderSerpStudioMatrixTab() {
                     </td>`,
                     extraCellsBeforeActions: `
                     <td x-show="serpVisibleColumns.domain" class="py-3 px-3">
-                      <span class="text-xs kw-n kw-m truncate max-w-[130px] block" x-text="pin.clean_domain || pin.domain || '—'"></span>
+                      <span class="text-xs kw-n kw-m truncate max-w-[130px] block" :title="pin.clean_domain || pin.domain || ''" x-text="pin.clean_domain || pin.domain || '—'"></span>
                     </td>`
                   })}
                 </template>

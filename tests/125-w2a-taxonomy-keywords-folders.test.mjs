@@ -213,7 +213,7 @@ describe('125.3 — Server-Backed Pagination [P1-11] & Displaced Vault Server Fi
       is_active: true, folders: [], _total_count: 75, _active_count: 60, _paused_count: 15
     }));
     const sql = createMockSql((q) => {
-      if (/WITH paged_keywords AS/i.test(q)) return page2Rows;
+      if (/paged_keywords AS/i.test(q)) return page2Rows;
       return [];
     });
     const app = await createPooledTestApp({ sql });
@@ -462,7 +462,7 @@ describe('125.5 — Campaigns/Folders Studio ([#14] TTI waterfall, [P1-S6] Reset
       return [];
     });
     const res = await listKeywords(sql, { search: 'decor', status: 'PAUSED', limit: 10, offset: 20, workspaceId: 1, includeMeta: true });
-    assert.equal(queries.length, 2);
+    assert.equal(queries.length, 3);
     assert.match(queries[1], /fk\.eff_is_active = FALSE/i, 'Empty-page fallback COUNT must apply statusFilter');
     assert.match(queries[1], /LOWER\(kf_s\.name\) LIKE/i, 'Empty-page fallback COUNT must include folder-name LIKE search');
     assert.deepEqual([res.total, res.active_count, res.paused_count, res.has_more], [3, 5, 3, false]);

@@ -5,15 +5,14 @@
  *
  * 1. Single-keyword multi-surface hunts fan out in parallel across surfaces and board slices.
  * 2. Multi-keyword hunts (`keywords.length >= requestedShards`) shard keywords cleanly while
- *    distributing `seed_boards` and `seed_pin_ids` round-robin across all workers.
- * 3. `Scroll Related` (`runType === 'snowball'`) distributes `seed_pin_ids` across up to 20 runners.
+ *    distributing `seed_boards` round-robin across workers.
+ * 3. Option B retires legacy `snowball_pins` / `related_pin_snowball` shard planning (0 phantom runners).
  */
 
 import {
   MAX_FLEET_SHARDS,
   isPlainObject,
   deepClonePlain,
-  pushSlicedUnits,
   foldWorkspaceTargetsIntoFleetOverrides,
   resolveSurfaceActivity,
   resolveDynamicNewbornTargetShards,
@@ -22,7 +21,6 @@ import {
   buildSeedAssetUnits
 } from './fleet-work-unit-builders.mjs';
 import {
-  sortedUnique,
   disableHomeFeedInOverrides,
   buildMultiDimensionalWorkerSlice
 } from './fleet-worker-slice.mjs';
@@ -50,13 +48,12 @@ export function extractSettingsOverridesFromSnapshot(snapshot) {
 
 /**
  * Plans deterministic multi-dimensional work units and optimal shard count (`effectiveShards`)
- * for any Newborn Fleet run (`discovery`, `cluster`, `snowball`).
+ * for any Newborn Fleet run (`discovery`, `scheduled_rehunt`, `auto_cycle`).
  */
 export function planNewbornFleetShards({
   runType = 'discovery',
   keywords = [],
   seedBoards = [],
-  seedPinIds = [],
   settingsOverrides = null,
   workspaceSettings = null,
   requestedShards = null,
@@ -65,17 +62,17 @@ export function planNewbornFleetShards({
   const cleanRunType = String(runType || 'discovery').trim().toLowerCase() || 'discovery';
   const cleanKeywords = Array.from(new Set((Array.isArray(keywords) ? keywords : [keywords]).map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)));
   const cleanBoards = Array.isArray(seedBoards) ? seedBoards.filter((b) => b && (b.board_id || b.clean_path || b.url)) : [];
-  const cleanPinIds = Array.from(new Set((Array.isArray(seedPinIds) ? seedPinIds : [seedPinIds]).map((id) => String(id || '').trim()).filter(Boolean)));
 
   const maxCap = Math.max(1, Math.min(MAX_FLEET_SHARDS, Math.round(Number(maxShards) || MAX_FLEET_SHARDS)));
   const effectiveOverrides = foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides, workspaceSettings);
   const activity = resolveSurfaceActivity(effectiveOverrides);
+  const hasKeywordSurface = activity.searchEnabled || activity.ideasEnabled || activity.boardsEnabled;
+  const hasAnySurface = hasKeywordSurface || activity.homeFeedEnabled || cleanBoards.length > 0;
   const hasExplicitRequested = requestedShards !== null && requestedShards !== undefined && requestedShards !== '' && Number.isFinite(Number(requestedShards)) && Number(requestedShards) > 0;
-  const itemCount = Math.max(cleanKeywords.length, cleanBoards.length, cleanPinIds.length, activity.homeFeedEnabled ? 1 : 0);
+  const itemCount = Math.max(hasKeywordSurface ? cleanKeywords.length : 0, cleanBoards.length, activity.homeFeedEnabled ? 1 : 0);
   const estimatedPinWorkload = estimateNewbornPinWorkload({
     cleanKeywords,
     cleanBoards,
-    cleanPinIds,
     activity,
     workspaceSettings,
     settingsOverrides: effectiveOverrides
@@ -98,56 +95,47 @@ export function planNewbornFleetShards({
     ...overrides
   });
 
-  // Mode 1: Explicit Snowball run (or pin-only run with no keywords/boards/home_feed)
-  if (cleanRunType === 'snowball' || (cleanKeywords.length === 0 && cleanBoards.length === 0 && !activity.homeFeedEnabled && cleanPinIds.length > 0)) {
-    const units = [];
-    if (cleanPinIds.length > 0) {
-      const pinSlices = cleanPinIds.map(() => 1);
-      for (let cur = 0, rem = Math.max(0, clampedRequested - cleanPinIds.length); rem > 0; cur++, rem--) {
-        pinSlices[cur % cleanPinIds.length] += 1;
-      }
-      for (let i = 0; i < cleanPinIds.length; i++) {
-        pushSlicedUnits(units, pinSlices[i], { type: 'snowball_pin', pin_id: cleanPinIds[i] }, 'snowball_slice_index', 'snowball_slice_total');
-      }
-    }
-    return makePlan('snowball_pins', {
-      runType: 'snowball',
-      effectiveShards: units.length > 0 ? Math.max(1, Math.min(clampedRequested, units.length)) : 1,
-      units,
-      seedPinIds: cleanPinIds
+  // Zero-surface guard: never fall through to emitting `keyword_full` units or empty GHA runners
+  if (!hasAnySurface) {
+    return makePlan('empty', {
+      effectiveShards: 0,
+      units: [],
+      keywords: cleanKeywords,
+      seedBoards: cleanBoards,
+      seedPinIds: []
     });
   }
 
-  // Mode 2: Multi-keyword run where keywords already saturate requested shards
-  if (cleanKeywords.length >= clampedRequested) {
+  // Mode 1: Multi-keyword run where keywords already saturate requested shards
+  if (hasKeywordSurface && cleanKeywords.length >= clampedRequested) {
     return makePlan('keyword_sharded', {
       units: cleanKeywords.map((keyword) => ({ type: 'keyword_full', keyword })),
       keywords: cleanKeywords,
       seedBoards: cleanBoards,
-      seedPinIds: cleanPinIds
+      seedPinIds: []
     });
   }
 
-  // Mode 3: Keywords > 0 AND Keywords < requestedShards -> Multi-dimensional surface + board-slice fan-out
+  // Mode 2: Keywords > 0 AND Keywords < requestedShards -> Multi-dimensional surface + board-slice fan-out
   if (cleanKeywords.length > 0) {
-    const units = buildMultiDimensionalSurfaceUnits({ cleanKeywords, cleanBoards, cleanPinIds, activity, clampedRequested });
+    const units = buildMultiDimensionalSurfaceUnits({ cleanKeywords, cleanBoards, activity, clampedRequested });
     return makePlan('multi_dimensional', {
-      effectiveShards: Math.max(1, Math.min(clampedRequested, Math.max(1, units.length))),
+      effectiveShards: units.length > 0 ? Math.max(1, Math.min(clampedRequested, units.length)) : 0,
       units,
       keywords: cleanKeywords,
       seedBoards: cleanBoards,
-      seedPinIds: cleanPinIds
+      seedPinIds: []
     });
   }
 
-  // Mode 4: Board-only / Home-feed-only / Unseeded autonomous sweep
+  // Mode 3: Board-only / Home-feed-only / Unseeded autonomous sweep
   if (cleanBoards.length > 0 || activity.homeFeedEnabled) {
-    const units = buildSeedAssetUnits({ cleanBoards, cleanPinIds, activity, clampedRequested });
+    const units = buildSeedAssetUnits({ cleanBoards, activity });
     return makePlan('seed_assets', {
-      effectiveShards: Math.max(1, Math.min(clampedRequested, Math.max(1, units.length))),
+      effectiveShards: units.length > 0 ? Math.max(1, Math.min(clampedRequested, units.length)) : 0,
       units,
       seedBoards: cleanBoards,
-      seedPinIds: cleanPinIds
+      seedPinIds: []
     });
   }
 
@@ -155,7 +143,7 @@ export function planNewbornFleetShards({
 }
 
 /**
- * Resolves the exact workload slice (`myQueries`, `myBoards`, `myPinIds`, `snowballOnly`,
+ * Resolves the exact workload slice (`myQueries`, `myBoards`, `myPinIds`,
  * `workerSettingsOverrides`, `empty`) for a specific Fleet worker `(workerIndex, workerTotal)`.
  */
 export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTotal = null) {
@@ -167,7 +155,6 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
   const makeAssignment = (strategy, overrides = {}) => ({
     strategy,
     runType: plan?.runType || 'discovery',
-    snowballOnly: false,
     myQueries: [],
     myBoards: [],
     myPinIds: [],
@@ -177,54 +164,27 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
     ...overrides
   });
 
-  // 1. Snowball strategy
-  if (plan?.strategy === 'snowball_pins') {
-    const allUnits = Array.isArray(plan.units) && plan.units.length > 0
-      ? plan.units
-      : (Array.isArray(plan.seedPinIds) ? plan.seedPinIds.map((pin_id) => ({ type: 'snowball_pin', pin_id })) : []);
-    const myUnits = allUnits.filter((_, idx) => idx % effectiveTotal === effectiveIndex);
-    const myPinIds = Array.from(new Set(myUnits.map((u) => u?.pin_id).filter(Boolean)));
-    const workerOverrides = deepClonePlain(baseOverrides);
-    const snowIndices = myUnits.map((u) => u?.snowball_slice_index).filter(Number.isInteger);
-    const snowTotal = myUnits.reduce((m, u) => Math.max(m, Number(u?.snowball_slice_total) || 1), 1);
-    if (snowTotal > 1) {
-      workerOverrides.discovery = isPlainObject(workerOverrides.discovery) ? workerOverrides.discovery : {};
-      workerOverrides.discovery.snowball = {
-        ...(isPlainObject(workerOverrides.discovery.snowball) ? workerOverrides.discovery.snowball : {}),
-        enabled: true,
-        slice_index: snowIndices[0] ?? 0,
-        slice_indices: sortedUnique(snowIndices),
-        slice_total: snowTotal
-      };
-    }
-    return makeAssignment('snowball_pins', {
-      runType: 'snowball',
-      snowballOnly: true,
-      myPinIds,
-      workerSettingsOverrides: Object.keys(workerOverrides).length > 0 ? workerOverrides : null,
-      units: myUnits,
-      empty: allUnits.length > 0 && myUnits.length === 0
-    });
+  if (plan?.strategy === 'empty' || Number(plan?.effectiveShards) === 0) {
+    return makeAssignment(plan?.strategy || 'empty', { empty: true });
   }
 
-  // 2. Keyword-sharded strategy (keywords >= shards): round-robin across keywords, boards, and pins
+  // 1. Keyword-sharded strategy (keywords >= shards): round-robin across keywords and boards
   if (plan?.strategy === 'keyword_sharded') {
     const myQueries = (plan.keywords || []).filter((_, idx) => idx % effectiveTotal === effectiveIndex);
     const myBoards = (plan.seedBoards || []).filter((_, idx) => idx % effectiveTotal === effectiveIndex);
-    const myPinIds = (plan.seedPinIds || []).filter((_, idx) => idx % effectiveTotal === effectiveIndex);
     const workerOverrides = deepClonePlain(baseOverrides);
     if (activity.homeFeedEnabled && effectiveIndex > 0) disableHomeFeedInOverrides(workerOverrides);
     return makeAssignment('keyword_sharded', {
       myQueries,
       myBoards,
-      myPinIds,
+      myPinIds: [],
       workerSettingsOverrides: Object.keys(workerOverrides).length > 0 ? workerOverrides : null,
       units: myQueries.map((keyword) => ({ type: 'keyword_full', keyword })),
-      empty: myQueries.length === 0 && myBoards.length === 0 && myPinIds.length === 0 && !(activity.homeFeedEnabled && effectiveIndex === 0)
+      empty: myQueries.length === 0 && myBoards.length === 0 && !(activity.homeFeedEnabled && effectiveIndex === 0)
     });
   }
 
-  // 3. Multi-dimensional & seed_assets strategies
+  // 2. Multi-dimensional & seed_assets strategies
   if (plan?.strategy === 'multi_dimensional' || plan?.strategy === 'seed_assets') {
     const allUnits = Array.isArray(plan.units) ? plan.units : [];
     const myUnits = allUnits.filter((_, idx) => idx % effectiveTotal === effectiveIndex);
@@ -232,7 +192,7 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
     return buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides, activity });
   }
 
-  // 4. Autonomous sweep fallback
+  // 3. Autonomous sweep fallback
   return makeAssignment('autonomous', {
     workerSettingsOverrides: Object.keys(baseOverrides).length > 0 ? baseOverrides : null
   });

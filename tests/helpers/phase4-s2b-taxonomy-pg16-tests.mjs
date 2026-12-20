@@ -178,7 +178,9 @@ export function registerPhase4S2bTaxonomyFleetTests() {
           writeSql: csWriteSql,
           fetchOutcomeFn: async () => ({ outcome: 'mapped', found: true, transient_error: false, http_status: 200, data: { id: '9877', name: 'Autumn Porch', internal_search_count: 52000, seo_breadcrumbs: ['Home'] } }),
           fetchImpl: async (url) => {
-            assert.ok(String(url).includes('country=GB') && String(url).includes('predicted_days=90'));
+            const u = String(url);
+            if (u.includes('trends.pinterest.com/latest_available_date/')) return new Response(JSON.stringify({ date: '2026-09-08' }), { status: 200, headers: { 'content-type': 'application/json' } });
+            assert.ok(u.includes('country=GB') && !u.includes('predicted_days='));
             return new Response(JSON.stringify({ 'autumn porch': { normalized_trends: { '2026-09-01': 40, '2026-09-08': 60 }, predicted_trends: { '2026-10-20': 96 } } }), { status: 200, headers: { 'content-type': 'application/json' } });
           }
         }

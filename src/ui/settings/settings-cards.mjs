@@ -49,7 +49,6 @@ export function getSettingsCoreCardsHtml() {
     renderExtractionTargetCard({ id: 'ext-boards', label: 'Boards / Keyword', checkLabel: 'Enable Boards extraction', checkModel: 'form.extraction_targets.boards.enabled', numModel: 'form.extraction_targets.boards.max_boards_per_keyword', min: 1, max: 50, numAria: 'Max boards per keyword', hint: 'Default 5 · ~820 fresh · Zero-cookie (cap 50)' }),
     renderExtractionTargetCard({ id: 'ext-board-pins', label: 'Pins / Board', numModel: 'form.extraction_targets.boards.target_pins_per_board', min: 10, max: 400, hint: 'Auth ~360 · Zero-cookie 250/pg', hintExpr: "'Auth ~360 · Zero-cookie 250/pg · ' + boardPagesHint()" }),
     renderExtractionTargetCard({ id: 'ext-ideas', label: 'Idea Page', checkLabel: 'Enable Idea Page extraction', checkModel: 'form.extraction_targets.idea_page.enabled', numModel: 'form.extraction_targets.idea_page.target_pins', min: 10, max: 1000, hint: 'Auth ~560/topic · Auto-pivots when Search ON' }),
-    renderExtractionTargetCard({ id: 'ext-related', label: 'Related Pins', numModel: 'form.extraction_targets.related_pins.target_pins', min: 10, max: 2000, numAria: 'Related Pins depth cap per seed', hint: 'Depth cap per seed · Rules live in Related Pins Graph Rules' }),
     renderExtractionTargetCard({ id: 'ext-home', label: 'Home Feed', checkLabel: 'Enable Home Feed extraction', checkModel: 'form.extraction_targets.home_feed.enabled', numModel: 'form.extraction_targets.home_feed.target_pins', min: 10, max: 2000, hint: 'Auth 1,900+ scroll · Cookie required' })
   ].join('');
 
@@ -173,7 +172,7 @@ export function getSettingsCoreCardsHtml() {
             <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">Default Extraction Targets</h3>
             <span class="text-[11px] font-mono pae-muted">Applied across Discovery launches</span>
           </div>
-          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">${extractionCards}</div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">${extractionCards}</div>
         </div>
       </section>
 

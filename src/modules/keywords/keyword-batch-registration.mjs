@@ -24,8 +24,6 @@ import {
 } from './intake-helpers.mjs';
 import { buildNewTrackedInsertPayloadsTx } from './keyword-knowledge-inheritance.mjs';
 
-const DEFAULT_SERP_QUOTA = 25;
-
 export function projectSafeSharedKeyword(row) {
   return {
     id: row.id,
@@ -140,12 +138,6 @@ export async function batchRegisterKeywords(sql, {
     throw createHttpError(400, 'Valid positive integer cluster_id is required.', { code: 'BAD_REQUEST' });
   }
 
-  const termEntries = cleanTerms.map((term) => ({
-    keyword: term,
-    slug: term.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
-  }));
-  const slugList = Array.from(new Set(termEntries.map((e) => e.slug).filter(Boolean)));
-
   return await runInTx(sql, async (tx) => {
     // FOR KEY SHARE serializes safely against concurrent FOR UPDATE orphan reaps while allowing
     // concurrent registrations across sibling workspaces to execute without contention.
@@ -153,20 +145,16 @@ export async function batchRegisterKeywords(sql, {
       SELECT id, keyword, canonical_keyword, category, metadata
       FROM tracked_keywords
       WHERE LOWER(keyword) = ANY(${cleanTerms}::text[])
-         OR (${slugList.length > 0}::boolean = TRUE AND canonical_keyword = ANY(${slugList}::text[]))
       ORDER BY id ASC
       FOR KEY SHARE;
     `;
 
     const byLower = new Map();
-    const bySlug = new Map();
     const priorTrackedById = new Map();
     for (const row of (Array.isArray(existingRows) ? existingRows : [])) {
       const lk = String(row?.keyword || '').trim().toLowerCase();
-      const cs = String(row?.canonical_keyword || '').trim().toLowerCase();
       const kid = Number(row?.id);
       if (lk && !byLower.has(lk)) byLower.set(lk, row);
-      if (cs && !bySlug.has(cs)) bySlug.set(cs, row);
       if (Number.isInteger(kid) && kid > 0 && !priorTrackedById.has(kid)) {
         priorTrackedById.set(kid, {
           id: kid,
@@ -178,10 +166,10 @@ export async function batchRegisterKeywords(sql, {
 
     const resolvedMap = new Map();
     const missingToInsert = [];
-    for (const entry of termEntries) {
-      const hit = byLower.get(entry.keyword) || (entry.slug ? bySlug.get(entry.slug) : null);
-      if (hit?.id) resolvedMap.set(entry.keyword, projectSafeSharedKeyword(hit));
-      else missingToInsert.push({ keyword: entry.keyword, category: cleanCategory });
+    for (const term of cleanTerms) {
+      const hit = byLower.get(term);
+      if (hit?.id) resolvedMap.set(term, projectSafeSharedKeyword(hit));
+      else missingToInsert.push({ keyword: term, category: cleanCategory });
     }
 
     const newlyInsertedTrackedSet = new Set();
@@ -226,7 +214,8 @@ export async function batchRegisterKeywords(sql, {
         keyword: r.keyword,
         canonical_keyword: r.canonical_keyword || null,
         category: r.category || cleanCategory,
-        target_pin_count: kfiSerpTopN ?? DEFAULT_SERP_QUOTA
+        serp_top_n: kfiSerpTopN,
+        target_pin_count: kfiSerpTopN
       }));
 
     const keywordIds = Array.from(new Set(registered.map((r) => r.id))).sort((a, b) => a - b);

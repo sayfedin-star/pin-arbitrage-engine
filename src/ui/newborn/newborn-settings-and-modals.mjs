@@ -21,7 +21,7 @@ function renderRibbonMetricCell(label, valueExpr, extraClass = 'pae-text', dynam
 
 export function getNewbornSettingsAndModalsHtml() {
   const modeTab = (mode, label, clickExtra = '') =>
-    `<button type="button" @click="basketCampaignForm.mode = '${mode}'${clickExtra}" class="flex-1 py-1.5 rounded-lg font-semibold transition cursor-pointer" :class="basketCampaignForm.mode === '${mode}' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400'">${label}</button>`;
+    `<button type="button" @click="setBasketCampaignMode('${mode}')${clickExtra}" class="flex-1 py-1.5 rounded-lg font-semibold transition cursor-pointer" :class="basketCampaignForm.mode === '${mode}' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400'">${label}</button>`;
 
   return `
     <!-- 1. Pin Preview Slide-Over -->
@@ -63,7 +63,7 @@ export function getNewbornSettingsAndModalsHtml() {
                 </div>
                 <div class="pae-panel p-3.5 space-y-2 text-xs">
                   <div class="flex justify-between gap-2"><span class="pae-muted">Created (UTC)</span><span class="pae-num pae-text" x-text="formatShortTimestamp(dossierData.creative.created_at_pinterest)"></span></div>
-                  <div class="flex justify-between gap-2"><span class="pae-muted">Destination</span><span class="font-mono pae-text truncate max-w-[240px]" x-text="dossierData?.domain_summary?.is_linkless ? 'Uploaded by user' : (dossierData?.domain_summary?.display_label || dossierData?.domain_summary?.clean_domain || '—')"></span></div>
+                  <div class="flex justify-between gap-2"><span class="pae-muted">Destination</span><span class="font-mono pae-text truncate max-w-[240px]" :title="dossierData?.domain_summary?.is_linkless ? 'Uploaded by user' : (dossierData?.domain_summary?.display_label || dossierData?.domain_summary?.clean_domain || '')" x-text="dossierData?.domain_summary?.is_linkless ? 'Uploaded by user' : (dossierData?.domain_summary?.display_label || dossierData?.domain_summary?.clean_domain || '—')"></span></div>
                   <div class="flex justify-between gap-2"><span class="pae-muted">Creation Method</span><span class="pae-text" x-text="formatPinCreationMethod(dossierData?.creative)"></span></div>
                   <div class="pt-2 border-t pae-border flex items-center justify-between gap-2">
                     <div class="pae-num text-slate-700 dark:text-slate-300"
@@ -115,7 +115,7 @@ export function getNewbornSettingsAndModalsHtml() {
                 <div class="flex justify-between gap-2"><span class="pae-muted">Status</span><span class="font-mono font-semibold pae-text" x-text="getRunStatusLabel(runDetailsData.status)"></span></div>
                 <div class="flex justify-between gap-2"><span class="pae-muted">Execution Mode</span><span class="font-mono pae-text" x-text="runDetailsData.execution_mode || '—'"></span></div>
                 <div class="flex justify-between gap-2"><span class="pae-muted">Started</span><span class="pae-num pae-text" x-text="formatShortTimestamp(runDetailsData.started_at)"></span></div>
-                <div class="flex justify-between gap-2"><span class="pae-muted">Seeds</span><span class="pae-text truncate max-w-[260px]" x-text="decodeText(formatRunSeedLabel(runDetailsData) || '—')"></span></div>
+                <div class="flex justify-between gap-2"><span class="pae-muted">Seeds</span><span class="pae-text truncate max-w-[260px]" :title="decodeText(formatRunSeedLabel(runDetailsData) || '')" x-text="decodeText(formatRunSeedLabel(runDetailsData) || '—')"></span></div>
               </div>
               <div class="flex items-center justify-between pt-1">
                 <a href="/settings" class="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:underline">Manage Global Rules in Settings</a>
@@ -165,10 +165,20 @@ export function getNewbornSettingsAndModalsHtml() {
               </select>
             </label>
             <template x-if="promoteForm.folderId === '__create_new__'">
-              <label class="block space-y-1">
-                <span class="font-semibold text-slate-700 dark:text-slate-200">New Campaign Name</span>
-                <input type="text" required x-model="promoteForm.newFolderName" placeholder="e.g. Seasonal Trends" class="pae-input w-full px-3 py-2" />
-              </label>
+              <div class="space-y-2">
+                <label class="block space-y-1">
+                  <span class="font-semibold text-slate-700 dark:text-slate-200">New Campaign Name</span>
+                  <input type="text" required x-model="promoteForm.newFolderName" @input="promoteCampaignConflict = null" placeholder="e.g. Seasonal Trends" class="pae-input w-full px-3 py-2" />
+                </label>
+                <template x-if="getPromoteDuplicateFolder()">
+                  <div class="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
+                    <span class="min-w-0 break-words" x-text="'Campaign &quot;' + decodeText(getPromoteDuplicateFolder().name || promoteForm.newFolderName.trim()) + '&quot; already exists.'"></span>
+                    <template x-if="getPromoteDuplicateFolder().id">
+                      <button type="button" @click="switchPromoteToExistingFolder(getPromoteDuplicateFolder())" class="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-semibold shrink-0 cursor-pointer">Switch to Existing</button>
+                    </template>
+                  </div>
+                </template>
+              </div>
             </template>
           </div>
           <div class="flex items-center justify-end gap-2 pt-2 border-t pae-border">
@@ -207,15 +217,25 @@ export function getNewbornSettingsAndModalsHtml() {
               ${modeTab('new', 'Create New')}
             </div>
             <template x-if="basketCampaignForm.mode === 'new'">
-              <label class="block space-y-1">
-                <span class="font-semibold text-slate-700 dark:text-slate-200">Campaign Name</span>
-                <input type="text" required x-model="basketCampaignForm.newName" placeholder="e.g. Seasonal Trends" class="pae-input w-full px-3 py-2" />
-              </label>
+              <div class="space-y-2">
+                <label class="block space-y-1">
+                  <span class="font-semibold text-slate-700 dark:text-slate-200">Campaign Name</span>
+                  <input type="text" required x-model="basketCampaignForm.newName" @input="basketCampaignConflict = null" placeholder="e.g. Seasonal Trends" class="pae-input w-full px-3 py-2" />
+                </label>
+                <template x-if="getBasketDuplicateFolder()">
+                  <div class="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
+                    <span class="min-w-0 break-words" x-text="'Campaign &quot;' + decodeText(getBasketDuplicateFolder().name || basketCampaignForm.newName.trim()) + '&quot; already exists.'"></span>
+                    <template x-if="getBasketDuplicateFolder().id">
+                      <button type="button" @click="switchBasketToExistingFolder(getBasketDuplicateFolder())" class="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-semibold shrink-0 cursor-pointer">Switch to Existing</button>
+                    </template>
+                  </div>
+                </template>
+              </div>
             </template>
             <template x-if="basketCampaignForm.mode === 'existing'">
               <label class="block space-y-1">
                 <span class="font-semibold text-slate-700 dark:text-slate-200">Select Campaign</span>
-                <select x-model="basketCampaignForm.existingFolderId" class="pae-input w-full px-3 py-2">
+                <select x-model="basketCampaignForm.existingFolderId" @change="onBasketExistingFolderChange()" class="pae-input w-full px-3 py-2">
                   <option value="" disabled>Select a campaign...</option>
                   <template x-for="f in foldersList" :key="f.id"><option :value="String(f.id)" x-text="decodeText(f.name)"></option></template>
                 </select>
@@ -232,16 +252,29 @@ export function getNewbornSettingsAndModalsHtml() {
               <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300" x-text="basketCampaignForm.extractNewbornPins ? 'ON' : 'OFF'"></span>
             </label>
             <div class="pae-panel p-2.5 space-y-2" :class="basketCampaignForm.extractNewbornPins ? '' : 'opacity-60'">
-              <span class="text-[10px] font-mono uppercase pae-muted block">Discovery Surfaces (Workspace Defaults)</span>
-              <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                <template x-for="sf in [{k:'search', l:'Search'}, {k:'idea_page', l:'Idea Page'}, {k:'boards', l:'Boards'}, {k:'related_pins', l:'Related Pins'}, {k:'home_feed', l:'Home Feed'}]" :key="sf.k">
+              <span class="text-[10px] font-mono uppercase pae-muted block">Discovery Surfaces (Launchpad Defaults)</span>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <template x-for="sf in [{k:'search', l:'Search'}, {k:'idea_page', l:'Idea Page'}, {k:'boards', l:'Boards'}, {k:'home_feed', l:'Home Feed'}]" :key="sf.k">
                   <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                     <input type="checkbox" :checked="Boolean(basketCampaignForm.surfaces[sf.k])" :disabled="!basketCampaignForm.extractNewbornPins" @change="toggleBasketSurface(sf.k)" class="rounded border-slate-300 dark:border-slate-700 text-slate-900" />
                     <span x-text="sf.l"></span>
                   </label>
                 </template>
               </div>
+              <template x-if="basketCampaignForm.extractNewbornPins && getBasketActiveSurfacesCount() === 0">
+                <p class="text-[11px] font-medium text-amber-700 dark:text-amber-400">Select at least one discovery surface or turn off Extract Newborn Pins.</p>
+              </template>
             </div>
+            <label class="pae-panel flex items-center justify-between gap-2 p-2.5 cursor-pointer">
+              <div class="flex items-center gap-2">
+                <input type="checkbox" x-model="basketCampaignForm.guestOnlyDiscovery" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500" />
+                <div>
+                  <span class="font-semibold pae-text block">Pure Guest Discovery (Zero-Cookie)</span>
+                  <span class="text-[11px] pae-muted">Run discovery strictly without sending your Session Cookie Vault.</span>
+                </div>
+              </div>
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300" x-text="basketCampaignForm.guestOnlyDiscovery ? 'ON' : 'OFF'"></span>
+            </label>
             <label class="inline-flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
               <input type="checkbox" x-model="basketCampaignForm.trackTopNDaily" class="rounded border-slate-300 dark:border-slate-700 text-slate-900" />
               <span x-text="'Track Top ' + Math.min(50, Math.max(5, Number(basketCampaignForm.serpTopN || 25) || 25)) + ' SERP Daily'">Track Top 25 SERP Daily</span>
@@ -266,13 +299,23 @@ export function getNewbornSettingsAndModalsHtml() {
               ${renderIcon('x', 'w-4 h-4')}
             </button>
           </div>
-          <label class="block space-y-1 text-xs">
-            <span class="font-semibold text-slate-700 dark:text-slate-200">Campaign Name</span>
-            <input type="text" required x-model="quickCampaignName" placeholder="e.g. Fall Recipes 2026" class="pae-input w-full px-3 py-2" />
-          </label>
+          <div class="space-y-2 text-xs">
+            <label class="block space-y-1">
+              <span class="font-semibold text-slate-700 dark:text-slate-200">Campaign Name</span>
+              <input type="text" required x-model="quickCampaignName" @input="quickCampaignConflict = null" placeholder="e.g. Fall Recipes 2026" class="pae-input w-full px-3 py-2" />
+            </label>
+            <template x-if="getQuickCampaignDuplicateFolder()">
+              <div class="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
+                <span class="min-w-0 break-words" x-text="'Campaign &quot;' + decodeText(getQuickCampaignDuplicateFolder().name || quickCampaignName.trim()) + '&quot; already exists.'"></span>
+                <template x-if="getQuickCampaignDuplicateFolder().id">
+                  <button type="button" @click="switchQuickCampaignToExisting(getQuickCampaignDuplicateFolder())" class="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-semibold shrink-0 cursor-pointer">Switch to Existing</button>
+                </template>
+              </div>
+            </template>
+          </div>
           <div class="flex items-center justify-end gap-2 pt-2 border-t pae-border">
             <button type="button" @click="closeQuickCampaignModal()" class="pae-btn px-3 py-1.5 bg-transparent font-semibold">Cancel</button>
-            <button type="submit" :disabled="isCreatingQuickCampaign || !quickCampaignName.trim()" class="pae-btn-pri px-4 py-1.5 disabled:opacity-50" x-text="isCreatingQuickCampaign ? 'Creating...' : 'Create'"></button>
+            <button type="submit" :disabled="isCreatingQuickCampaign || !quickCampaignName.trim() || Boolean(getQuickCampaignDuplicateFolder())" class="pae-btn-pri px-4 py-1.5 disabled:opacity-50" x-text="isCreatingQuickCampaign ? 'Creating...' : 'Create'"></button>
           </div>
         </form>
       </div>

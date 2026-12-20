@@ -122,8 +122,7 @@ describe('32. Stage A UI Fixes — F-04 Sparklines Batching & F-05 SERP/Dashboar
     assert.equal(kw.effectivePinPage, 1);
     assert.equal(kw.paginatedPins.length, 5);
     assert.deepEqual(Array.from(kw.pinPageNumbers), [1]);
-    assert.equal(kw.getPinGlobalIndex(0), 0);
-    assert.equal(kw.getPinGlobalIndex(4), 4);
+    assert.equal(kw.getPinGlobalIndex, undefined);
     assert.equal(kw.pinRangeStart, 1);
     assert.equal(kw.pinRangeEnd, 5);
 

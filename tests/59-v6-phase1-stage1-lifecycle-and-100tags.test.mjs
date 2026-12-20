@@ -391,13 +391,15 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         { default_newborn_cadence_days: 99 },
         { watchlist_sweep_interval_days: 15 },
         { extraction_targets: { search: { enabled: true, target_pins: 9999 } } },
-        { extraction_targets: { related_pins: { enabled: true, target_pins: 300 } } },
         { pin_graph_rules: { max_pages: 999 } },
         { qualification: { max_age_days: 0 } }
       ]) {
         const badRes = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR, payload: badPayload });
         assert.equal(badRes.statusCode, 400, `Expected 400 for ${JSON.stringify(badPayload)}, got ${badRes.statusCode}: ${badRes.body}`);
       }
+      const stripLegacyRel = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR, payload: { extraction_targets: { related_pins: { enabled: true, target_pins: 300 } } } });
+      assert.equal(stripLegacyRel.statusCode, 200);
+      assert.equal('related_pins' in stripLegacyRel.json().settings.extraction_targets, false);
 
       // 1b) Valid-boundary PATCH /api/workspaces/settings -> updates bounds & search target WITHOUT clobbering extra extraction_targets or pin_graph_rules
       const rWs = await app.inject({

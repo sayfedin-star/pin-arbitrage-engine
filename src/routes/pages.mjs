@@ -70,15 +70,15 @@ async function lookupKeywordCanonical(sql, workspaceId, { numericId = null, rawT
       const rows = await sql`SELECT tk.canonical_keyword, tk.keyword FROM tracked_keywords tk WHERE tk.id = ${numericId} AND ${wsOwned} LIMIT 1;`;
       return Array.isArray(rows) && rows[0] ? rows[0] : null;
     }
-    const lowerSlug = String(computedSlug || '').trim().toLowerCase();
-    if (lowerSlug) {
-      const bySlug = await sql`SELECT tk.canonical_keyword, tk.keyword FROM tracked_keywords tk WHERE tk.canonical_keyword = ${lowerSlug} AND ${wsOwned} LIMIT 1;`;
-      if (Array.isArray(bySlug) && bySlug[0]) return bySlug[0];
-    }
     const lowerTerm = String(rawTerm || '').trim().toLowerCase();
     if (lowerTerm) {
       const byTerm = await sql`SELECT tk.canonical_keyword, tk.keyword FROM tracked_keywords tk WHERE LOWER(tk.keyword) = ${lowerTerm} AND ${wsOwned} ORDER BY tk.id ASC LIMIT 1;`;
       if (Array.isArray(byTerm) && byTerm[0]) return byTerm[0];
+    }
+    const lowerSlug = String(computedSlug || '').trim().toLowerCase();
+    if (lowerSlug) {
+      const bySlug = await sql`SELECT tk.canonical_keyword, tk.keyword FROM tracked_keywords tk WHERE tk.canonical_keyword = ${lowerSlug} AND ${wsOwned} LIMIT 1;`;
+      if (Array.isArray(bySlug) && bySlug[0]) return bySlug[0];
     }
     return null;
   } catch (err) {

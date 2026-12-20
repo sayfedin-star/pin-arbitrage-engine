@@ -15,6 +15,7 @@ import {
 } from '../../src/lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { Semaphore } from '../../src/utils.mjs';
+import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import {
   normalizeEmptyAnnotationRetryEnabled,
@@ -28,6 +29,7 @@ import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
 import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
 import { runStage1ExpansionSlice } from './keyword-fleet-expansion.mjs';
+import { fetchIntakeCapsuleModeByKeywordId } from './keyword-fleet-dispatch-config.mjs';
 import {
   classifyFatalSerpSqlError,
   createPhase1AShardContextCache,
@@ -243,10 +245,14 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts 
  */
 export async function runPhase1ASerpBatch(sql, keywordIds, {
   concurrency = 2, runToken, cookie = null, explicitMaxSerpPins = null,
-  explicitFolderId = null, explicitWorkspaceId = null, redactCtx = {},
-  signal = null, logStartPerKeyword = false
+  explicitFolderId = null, explicitWorkspaceId = null, intakeBatchId = null,
+  redactCtx = {}, signal = null, logStartPerKeyword = false
 } = {}) {
   const shardContextCache = createPhase1AShardContextCache(sql);
+  const effectiveBatchId = intakeBatchId ?? (typeof process !== 'undefined' ? process.env?.INTAKE_BATCH_ID : null) ?? null;
+  const capsuleModeByKwId = await fetchIntakeCapsuleModeByKeywordId(sql, keywordIds, {
+    workspaceId: explicitWorkspaceId, intakeBatchId: effectiveBatchId
+  });
   const sem = new Semaphore(Math.max(1, concurrency));
   let fatalSerpDbErr = null;
   let serpSuccessCount = 0;
@@ -257,10 +263,15 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
         if (signal?.aborted) return;
         const effectiveToken = crypto.randomUUID();
         let taskFatalErr = null;
+        const kwCapsuleMode = capsuleModeByKwId.get(Number(kid)) || null;
+        const crawlFn = kwCapsuleMode
+          ? (tSql, kwId, opts) => crawlKeywordSERP(tSql, kwId, { ...opts, capsule_mode: kwCapsuleMode })
+          : undefined;
         try {
           if (logStartPerKeyword) console.log(`  [*] [Phase 1A] Harvesting SERP for Keyword ID ${kid}...`);
           const { crawlRes: res, dynamicMaxTopN, syncRes, syncWarning } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
             cookie, explicitMaxSerpPins, leaseToken: effectiveToken,
+            ...(crawlFn ? { crawlFn } : {}),
             explicitFolderId, explicitWorkspaceId, shardContextCache, resolveWorkspaceCookie: true
           });
           const authCount = Number(res?.crawled_pins || 0);
@@ -375,14 +386,8 @@ export async function runStage1ExpansionSafe(sql, { runnerLabel, redactCtx = {},
  * Shared Phase 1B workspace settings lookup, concurrent pin inspection, and Unified PostgreSQL flush.
  */
 export async function inspectAndFlushVelocitySlice({
-  sql,
-  pins,
-  context,
-  sliceLabel,
-  workspaceId = null,
-  logPrefix = '[Velocity]',
-  defaultKeywordId = null,
-  signal = null
+  sql, pins, context, sliceLabel, workspaceId = null,
+  logPrefix = '[Velocity]', defaultKeywordId = null, signal = null
 }) {
   const wsSettings = workspaceId
     ? await getWorkspaceSettings(sql, workspaceId).catch((err) => {

@@ -10,38 +10,16 @@ import { fetchKeywordTypeahead } from '../modules/keywords/typeahead.mjs';
 import { listKeywordExpansions, routeKeywordExpansions } from '../modules/keywords/expansion-engine.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { MAX_INTAKE_KEYWORDS, validateIntakeBatchId } from '../modules/keywords/intake-helpers.mjs';
-import {
-  normalizeTrendCountry,
-  fetchPinterestTrends,
-  fetchPinterestTrendsPopularPins,
-  fetchKeywordRelatedInterests
-} from '../modules/keywords/trends-service.mjs';
+import { normalizeTrendCountry, fetchPinterestTrends, fetchPinterestTrendsPopularPins, fetchKeywordRelatedInterests } from '../modules/keywords/trends-service.mjs';
+import { isFatalPgSqlError } from '../db/retry.mjs';
+import { formatExpansionRouteWireResponse } from '../modules/keywords/intake-wire.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
-import { assertFolderInWorkspace, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
+import { assertFolderInWorkspace, getWorkspaceSettings, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { dispatchGitHubWorkflow, parseStrictWorkflowBoolean } from '../http/github-workflow.mjs';
-import {
-  searchMultiEntityAutocomplete,
-  normalizeAutocompleteQuery,
-  AUTOCOMPLETE_DEFAULT_LIMIT,
-  AUTOCOMPLETE_MAX_LIMIT
-} from '../modules/search/autocomplete-service.mjs';
-import {
-  jsonResponse,
-  clampLimit,
-  checkPinterestCircuitBreaker,
-  buildCanonicalCacheKey,
-  getCachedOrFetch,
-  invalidateEdgeCache
-} from '../http/security-and-response.mjs';
-import {
-  parsePaginationParams,
-  primStr,
-  rejectForbiddenClientCookie,
-  resolveEffectiveWorkspaceId,
-  resolveOptionalScopedId,
-  sendRateLimitedResponse
-} from './route-helpers.mjs';
+import { searchMultiEntityAutocomplete, normalizeAutocompleteQuery, AUTOCOMPLETE_DEFAULT_LIMIT, AUTOCOMPLETE_MAX_LIMIT } from '../modules/search/autocomplete-service.mjs';
+import { jsonResponse, clampLimit, checkPinterestCircuitBreaker, buildCanonicalCacheKey, getCachedOrFetch, invalidateEdgeCache } from '../http/security-and-response.mjs';
+import { parsePaginationParams, primStr, rejectForbiddenClientCookie, resolveEffectiveWorkspaceId, resolveOptionalScopedId, sendRateLimitedResponse } from './route-helpers.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
 import { verifyKeywordWorkflowDispatchOwnership } from './keywords-dispatch-helpers.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
@@ -55,7 +33,8 @@ const EXPANSION_ACTION_MAP = {
 };
 const INTAKE_OPTION_KEYS = [
   'country', 'execution_mode', 'run_expansion', 'run_serp', 'run_newborn',
-  'extract_newborn_pins', 'serp_top_n', 'enable_related_pins', 'surfaces',
+  'extract_newborn_pins', 'serp_top_n', 'surfaces',
+  'guest_only_discovery', 'strict_create', 'create_folder',
   'capsule_mode', 'force'
 ];
 
@@ -77,10 +56,16 @@ async function hydrateTrendsCollageFallback(sql, result, term, country, force, {
 
 export async function keywordsExpansionRoutesPlugin(app) {
   // 1. GET /api/keywords/typeahead
-  app.get('/api/keywords/typeahead', async (request) => {
-    const { searchParams } = request.paeApi;
-    const result = await fetchKeywordTypeahead(searchParams.get('q') || searchParams.get('term') || '');
-    return jsonResponse(result, 200, 30);
+  app.get('/api/keywords/typeahead', async (request, reply) => {
+    const { env, searchParams } = request.paeApi;
+    const cb = await checkPinterestCircuitBreaker(env, 'www');
+    if (cb?.active) return sendRateLimitedResponse(reply, cb);
+    try {
+      const result = await fetchKeywordTypeahead(searchParams.get('q') || searchParams.get('term') || '');
+      return jsonResponse(result, 200, 30);
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply });
+    }
   });
 
   // 1B. GET /api/keywords/expansions & POST /api/keywords/expansions/route
@@ -116,11 +101,19 @@ export async function keywordsExpansionRoutesPlugin(app) {
     if (cookieErr) return cookieErr;
     const fRes = await resolveOptionalScopedId(body.folder_id ?? body.folderId ?? null, 'folder_id', assertFolderInWorkspace, sql, workspaceId);
     if (!fRes.ok) return fRes.response;
+    const rawCreateFolder = body.create_folder ?? body.createFolder ?? null;
+    if (rawCreateFolder !== null && rawCreateFolder !== undefined && (typeof rawCreateFolder !== 'object' || Array.isArray(rawCreateFolder))) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'create_folder must be an object.' }, 400);
+    }
+    if (rawCreateFolder?.name !== undefined && rawCreateFolder?.name !== null && typeof rawCreateFolder.name !== 'string') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'create_folder.name must be a string.' }, 400);
+    }
+    const createFolderName = typeof rawCreateFolder?.name === 'string' && rawCreateFolder.name.trim() ? rawCreateFolder.name.trim() : null;
     const rawNewFolderName = body.new_folder_name ?? body.newFolderName ?? null;
     if (rawNewFolderName !== null && rawNewFolderName !== undefined && typeof rawNewFolderName !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'new_folder_name must be a string.' }, 400);
     }
-    const newFolderName = typeof rawNewFolderName === 'string' && rawNewFolderName.trim() ? rawNewFolderName.trim() : null;
+    const newFolderName = createFolderName || (typeof rawNewFolderName === 'string' && rawNewFolderName.trim() ? rawNewFolderName.trim() : null);
     if (newFolderName && newFolderName.length > 255) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Campaign name must be 255 characters or fewer.' }, 400);
     }
@@ -142,7 +135,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
         success: false,
         error: 'CAMPAIGN_REQUIRED',
         code: 'CAMPAIGN_REQUIRED',
-        message: 'Campaign selection is required when routing expansions as tracked_keyword: provide a valid folder_id or a non-empty new_folder_name.'
+        message: 'Campaign selection is required when routing expansions as tracked_keyword: provide a valid folder_id, create_folder, or a non-empty new_folder_name.'
       }, 400);
     }
 
@@ -152,8 +145,10 @@ export async function keywordsExpansionRoutesPlugin(app) {
       for (const k of INTAKE_OPTION_KEYS) {
         if (body[k] !== undefined) intakeOptions[k] = body[k];
       }
+      if (rawCreateFolder && intakeOptions.create_folder === undefined) intakeOptions.create_folder = rawCreateFolder;
       if (newFolderName) intakeOptions.new_folder_name = newFolderName;
     }
+    const touchesNewFolder = Boolean(newFolderName || rawCreateFolder);
     try {
       const result = await routeKeywordExpansions(sql, {
         workspaceId, folderId: fRes.id, new_folder_name: newFolderName,
@@ -165,17 +160,18 @@ export async function keywordsExpansionRoutesPlugin(app) {
       invalidateWorkspaceCaches(workspaceId, {
         scopes: ['keywords', 'folders', 'domains', 'creators', 'pins', 'taxonomy', 'pulse', 'newborn']
       });
-      if (newFolderName || result?.folder_created) {
+      if (touchesNewFolder || result?.folder_created) {
         invalidateWorkspaceCache();
         await invalidateEdgeCache('workspaces');
       }
-      return jsonResponse({ success: true, routing_status: routingStatus, ...result });
+      const payload = formatExpansionRouteWireResponse({ success: true, routing_status: routingStatus, ...result });
+      return jsonResponse(payload);
     } catch (err) {
       if (err?.partial_dispatch === true) {
         invalidateWorkspaceCaches(workspaceId, {
           scopes: ['keywords', 'folders', 'domains', 'creators', 'pins', 'taxonomy', 'pulse', 'newborn']
         });
-        if (newFolderName) {
+        if (touchesNewFolder) {
           invalidateWorkspaceCache();
           await invalidateEdgeCache('workspaces');
         }
@@ -257,7 +253,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
   });
 
   // 3B. GET /api/keywords/trends
-  app.get('/api/keywords/trends', async (request) => {
+  app.get('/api/keywords/trends', async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
     const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
@@ -265,15 +261,21 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const rawKwId = searchParams.get('keyword_id') ?? searchParams.get('keywordId');
     const kwRes = await resolveOptionalScopedId(rawKwId, 'keyword_id', assertKeywordInWorkspace, sql, workspaceId);
     if (!kwRes.ok) return kwRes.response;
+    const cb = await checkPinterestCircuitBreaker(env, 'trends');
+    if (cb?.active) return sendRateLimitedResponse(reply, cb);
     const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
-    const result = await fetchPinterestTrends(term, country, force, { sql, workspaceId, seedKeywordId: kwRes.id, persistExpansions: false, env });
-    await hydrateTrendsCollageFallback(sql, result, term, country, force, { workspaceId, keywordId: kwRes.id, env });
-    return jsonResponse(result, result.success ? 200 : 400, (result.success && !force) ? 30 : 0);
+    try {
+      const result = await fetchPinterestTrends(term, country, force, { sql, workspaceId, seedKeywordId: kwRes.id, persistExpansions: false, env });
+      await hydrateTrendsCollageFallback(sql, result, term, country, force, { workspaceId, keywordId: kwRes.id, env });
+      return jsonResponse(result, result.success ? 200 : 400, (result.success && !force) ? 30 : 0);
+    } catch (err) {
+      return await handleRouteContractError(err, { env, reply });
+    }
   });
 
   // 4. GET /api/keywords/related-interests
   app.get('/api/keywords/related-interests', async (request, reply) => {
-    const { env, searchParams } = request.paeApi;
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const q = searchParams.get('q') || searchParams.get('term') || searchParams.get('query') || '';
     const mode = searchParams.get('mode') || 'both';
     if (!['both', 'related', 'additions'].includes(mode)) {
@@ -282,8 +284,10 @@ export async function keywordsExpansionRoutesPlugin(app) {
     if (!q || q.trim().length < 2) {
       return jsonResponse({ success: false, error: 'Query term must be at least 2 characters' }, 400);
     }
+    const cb = await checkPinterestCircuitBreaker(env, 'www');
+    if (cb?.active) return sendRateLimitedResponse(reply, cb);
     try {
-      return jsonResponse(await fetchKeywordRelatedInterests(q, mode), 200, 30);
+      return jsonResponse(await fetchKeywordRelatedInterests(q, mode, { sql, workspaceId }), 200, 30);
     } catch (err) {
       return await handleRouteContractError(err, { env, reply });
     }
@@ -313,7 +317,33 @@ export async function keywordsExpansionRoutesPlugin(app) {
       explicitSerpHarvest = parsedSerp.value === 'true';
     }
 
+    const rawExecMode = body.execution_mode ?? body.executionMode;
+    if (rawExecMode !== undefined && rawExecMode !== null && typeof rawExecMode !== 'string') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400);
+    }
+    const explicitExecMode = typeof rawExecMode === 'string' && rawExecMode.trim() ? rawExecMode.trim().toLowerCase() : null;
+    if (explicitExecMode && explicitExecMode !== 'fleet' && explicitExecMode !== 'direct') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: "Invalid execution_mode. Allowed values: 'fleet', 'direct'." }, 400);
+    }
+
     try {
+      const wsSettings = (!explicitExecMode && body.force_fleet !== true)
+        ? await getWorkspaceSettings(sql, numericWid).catch((err) => {
+            if (isFatalPgSqlError(err)) throw err;
+            return null;
+          })
+        : null;
+      const effectiveExecMode = explicitExecMode || String(wsSettings?.execution_mode || 'fleet').trim().toLowerCase();
+      if (effectiveExecMode === 'direct' && body.force_fleet !== true) {
+        return jsonResponse({
+          success: false,
+          error: 'DIRECT_EXECUTION_MODE_ACTIVE',
+          code: 'DIRECT_EXECUTION_MODE_ACTIVE',
+          execution_mode: 'direct',
+          message: 'Workspace execution mode is set to Direct (VPS). Switch to Background Fleet in Settings or run Direct Sync instead.'
+        }, 409);
+      }
+
       const ownRes = await verifyKeywordWorkflowDispatchOwnership(sql, {
         folderIdInput,
         targetKw,

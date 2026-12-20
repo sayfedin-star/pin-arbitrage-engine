@@ -7,7 +7,7 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { isValidPinterestInterestId, normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
@@ -22,8 +22,8 @@ function canonicalizeIdeaUrl(rawUrl, fallbackName = '', fallbackId = null) {
     return cleaned.endsWith('/') ? cleaned : `${cleaned}/`;
   }
   const slug = slugifyInterestTerm(fallbackName || '');
-  const idStr = toSafePrimitiveString(fallbackId || '').trim();
-  if (slug && /^\d{4,30}$/.test(idStr)) {
+  const idStr = normalizePinterestInterestId(fallbackId);
+  if (slug && idStr) {
     return `https://www.pinterest.com/ideas/${slug}/${idStr}/`;
   }
   return slug ? `https://www.pinterest.com/ideas/${slug}/` : '';
@@ -52,8 +52,8 @@ export function buildCanonicalTaxonomyChain(rawBreadcrumbs = [], {
     return [];
   }
 
-  const chain = normalized.map((c) => ({ name: c.name, url: c.url || '', id: c.id || null }));
-  const cleanId = toSafePrimitiveString(interestId || '').trim() || null;
+  const chain = normalized.map((c) => ({ name: c.name, url: c.url || '', id: normalizePinterestInterestId(c.id) }));
+  const cleanId = normalizePinterestInterestId(interestId);
   const volNum = searchVolume !== null && searchVolume !== undefined && Number.isFinite(Number(searchVolume))
     ? Math.max(0, Math.round(Number(searchVolume)))
     : null;
@@ -91,7 +91,7 @@ async function persistKeywordTaxonomy(sql, keywordId, interestInfo = {}, { keywo
   const kid = Number(keywordId);
   if (typeof sql !== 'function' || !Number.isInteger(kid) || kid <= 0) return { updated: false };
 
-  const interestId = toSafePrimitiveString(interestInfo?.interest_id || interestInfo?.id || '').trim() || null;
+  const interestId = normalizePinterestInterestId(interestInfo?.interest_id ?? interestInfo?.id);
   const rawVol = interestInfo?.internal_search_count ?? interestInfo?.search_volume ?? null;
   const searchVolume = (rawVol !== null && rawVol !== undefined && Number.isFinite(Number(rawVol)))
     ? Math.max(0, Math.round(Number(rawVol)))
@@ -151,7 +151,7 @@ export async function ensureKeywordTaxonomySynced(sql, {
 
   if (!force && taxonomyCheckedAt) {
     const isManual = Number(refreshDays) === 0;
-    if ((isManual || interestId) && isInterestTaxonomyFresh(taxonomyCheckedAt, refreshDays)) {
+    if ((isManual || isValidPinterestInterestId(interestId)) && isInterestTaxonomyFresh(taxonomyCheckedAt, refreshDays)) {
       return { skipped: true, cached: true };
     }
   }

@@ -8,7 +8,7 @@ export const SURFACES_CATALOG = Object.freeze([
   {
     id: 'growing_trends',
     label: 'Growing Trends (90d Forecast)',
-    endpoint: 'trends.pinterest.com/top_trends_filtered/ + /metrics/?predicted_days=90',
+    endpoint: 'trends.pinterest.com/top_trends_filtered/ + /metrics/?predicted_days=84',
     cookie_zone: 'zero_cookie',
     guest_fallback_supported: true,
     default_enabled: true,
@@ -57,7 +57,7 @@ export const SURFACES_CATALOG = Object.freeze([
     cookie_zone: 'auth_session',
     guest_fallback_supported: false,
     default_enabled: true,
-    default_max_pages: 4
+    default_max_pages: 6
   },
   {
     id: 'ideas_feeds',
@@ -76,15 +76,6 @@ export const SURFACES_CATALOG = Object.freeze([
     guest_fallback_supported: false,
     default_enabled: false,
     default_max_pages: 5
-  },
-  {
-    id: 'related_pin_snowball',
-    label: 'Related Pins Deep Scroll',
-    endpoint: 'RelatedPinFeedResource/get (SEO Pure) / RelatedModulesResource/get',
-    cookie_zone: 'auth_session',
-    guest_fallback_supported: false,
-    default_enabled: false,
-    default_max_pages: 10
   }
 ]);
 
@@ -104,11 +95,7 @@ const SURFACE_KEY_ALIASES = new Map([
   ['ideas', 'ideas_feeds'],
   ['idea_page', 'ideas_feeds'],
   ['home_feed', 'home_feed'],
-  ['home', 'home_feed'],
-  ['related_pin_snowball', 'related_pin_snowball'],
-  ['related_pins', 'related_pin_snowball'],
-  ['related', 'related_pin_snowball'],
-  ['snowball', 'related_pin_snowball']
+  ['home', 'home_feed']
 ]);
 
 /**
@@ -195,8 +182,7 @@ export const VALID_LINKLESS_MODES = new Set(['off', 'boost', 'only']);
 export const SURFACE_TARGET_PIN_CAPS = Object.freeze({
   pin_serp_capsules: { min: 10, max: 1000 },
   ideas_feeds: { min: 10, max: 1000 },
-  home_feed: { min: 10, max: 2000 },
-  related_pin_snowball: { min: 10, max: 2000 }
+  home_feed: { min: 10, max: 2000 }
 });
 
 export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
@@ -213,12 +199,10 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
       pin_serp_capsules: { enabled: true, max_pages: 20, page_size: 25, target_pins: 500 },
       fresh_boards: { enabled: true, max_pages: 2, max_boards_per_keyword: 5, target_pins_per_board: 100 },
       board_feed: { enabled: false, max_pages: 2, page_size: 250, target_pins_per_board: 100 },
-      board_more_ideas: { enabled: true, max_pages: 4, page_size: 25, target_pins_per_board: 100 },
+      board_more_ideas: { enabled: true, max_pages: 6, page_size: 25, target_pins_per_board: 100 },
       ideas_feeds: { enabled: true, max_pages: 12, page_size: 25, target_pins: 250 },
-      home_feed: { enabled: false, max_pages: 5, page_size: 50, target_pins: 250 },
-      related_pin_snowball: { enabled: false, max_pages: 10, page_size: 25, target_pins: 300 }
+      home_feed: { enabled: false, max_pages: 5, page_size: 50, target_pins: 250 }
     },
-    snowball: { enabled: false, max_hops: 1, seed_cap: 10, min_seed_golden_score: 50 },
     hydration: {
       enable_pidgets_pretriage: true,
       auto_fetch_accounts: false,

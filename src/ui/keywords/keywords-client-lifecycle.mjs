@@ -48,7 +48,8 @@ export function getKeywordsClientLifecycleMembers() {
               }
             };
             this.intakeForm.serp_top_n = this.appSettings.default_serp_top_n;
-            this.intakeForm.enable_related_pins = false;
+            this.intakeForm.serp_top_n_override = false;
+            this.intakeForm.guest_only_discovery = Boolean(s.guest_only_discovery);
             if (s.default_country) this.intakeForm.country = String(s.default_country).toUpperCase();
             if (s.default_capsule_mode === 'raw_capsule' || s.default_capsule_mode === 'smart_compound') this.intakeForm.capsule_mode = s.default_capsule_mode;
             if (s.extraction_targets && typeof s.extraction_targets === 'object') {
@@ -57,7 +58,6 @@ export function getKeywordsClientLifecycleMembers() {
                 search: et.search?.enabled !== false,
                 idea_page: et.idea_page?.enabled !== false,
                 boards: et.boards?.enabled !== false,
-                related_pins: false,
                 home_feed: Boolean(et.home_feed?.enabled)
               };
             }
@@ -136,6 +136,11 @@ export function getKeywordsClientLifecycleMembers() {
             this.setStudioTab(initialTabParam);
           }
 
+          if (typeof setInterval === 'function') {
+            if (this._syncClockTimerId) clearInterval(this._syncClockTimerId);
+            this._syncClockTimerId = setInterval(() => { this.syncClockTick = Date.now(); }, 60000);
+          }
+
           window.addEventListener('popstate', () => {
             const slug = this.extractSlugFromUrl();
             if (slug) {
@@ -149,5 +154,12 @@ export function getKeywordsClientLifecycleMembers() {
               if (typeof this._resetSerpStudioSelections === 'function') this._resetSerpStudioSelections();
             }
           });
+        },
+
+        destroy() {
+          if (this._syncClockTimerId) { clearInterval(this._syncClockTimerId); this._syncClockTimerId = null; }
+          if (this._keywordsSearchTimer) { clearTimeout(this._keywordsSearchTimer); this._keywordsSearchTimer = null; }
+          if (this._displacedFilterTimer) { clearTimeout(this._displacedFilterTimer); this._displacedFilterTimer = null; }
+          if (typeof this._abortKeywordScopedGates === 'function') this._abortKeywordScopedGates(true);
         }`;
 }

@@ -34,11 +34,6 @@ export function getNewbornClientLifecycleJs() {
             } catch (_) {}
           }
 
-          if (typeof this.$watch === 'function') {
-            this.$watch('clusterFilters', () => { this.clusterPage = 1; });
-            this.$watch('clusterPageSize', () => { this.clusterPage = 1; });
-          }
-
           await Promise.all([
             this.loadSettingsAndCatalogs(),
             this.loadFoldersList(),
@@ -54,6 +49,12 @@ export function getNewbornClientLifecycleJs() {
             this.activeRun = running;
             this.startPollingRun(this.activeRunId);
           }
+        },
+
+        destroy() {
+          if (this._clusterSearchTimer) { clearTimeout(this._clusterSearchTimer); this._clusterSearchTimer = null; }
+          if (this._autoHydrateTimerId) { clearTimeout(this._autoHydrateTimerId); this._autoHydrateTimerId = null; }
+          if (typeof this.stopPollingRun === 'function') this.stopPollingRun();
         },
 
         async apiJson(url, options = {}) {
@@ -84,7 +85,7 @@ export function getNewbornClientLifecycleJs() {
 
         getActiveSurfacesCount() {
           const p = this.huntPaths || {};
-          return ['search', 'idea_page', 'boards', 'related', 'home_feed'].filter((k) => Boolean(p[k]?.enabled)).length;
+          return ['search', 'idea_page', 'boards', 'home_feed'].filter((k) => Boolean(p[k]?.enabled)).length;
         },
 
         getIdeaPageTotalPivotsCount() {
@@ -120,14 +121,13 @@ export function getNewbornClientLifecycleJs() {
                 search: { enabled: et.search?.enabled !== false, target_pins: Number(et.search?.target_pins ?? 500) },
                 boards: { enabled: et.boards?.enabled !== false, max_boards_per_keyword: Number(et.boards?.max_boards_per_keyword ?? 5), target_pins_per_board: Number(et.boards?.target_pins_per_board ?? 100) },
                 idea_page: { enabled: et.idea_page?.enabled !== false, target_pins: Number(et.idea_page?.target_pins ?? 250) },
-                related: { enabled: false, target_pins: Number(et.related_pins?.target_pins ?? 300) },
                 home_feed: { enabled: Boolean(et.home_feed?.enabled), target_pins: Number(et.home_feed?.target_pins ?? 250) }
               };
+              this.basketCampaignForm.guestOnlyDiscovery = Boolean(this.guestOnlyDiscovery);
               this.basketCampaignForm.surfaces = {
                 search: et.search?.enabled !== false,
                 idea_page: et.idea_page?.enabled !== false,
                 boards: et.boards?.enabled !== false,
-                related_pins: false,
                 home_feed: Boolean(et.home_feed?.enabled)
               };
             }
@@ -184,7 +184,6 @@ export function getNewbornClientLifecycleJs() {
               search: { enabled: Boolean(p.search?.enabled), target_pins: Math.max(25, Math.min(1000, Number(p.search?.target_pins) || 500)) },
               idea_page: { enabled: Boolean(p.idea_page?.enabled), target_pins: Math.max(10, Math.min(1000, Number(p.idea_page?.target_pins) || 250)) },
               boards: { enabled: Boolean(p.boards?.enabled), max_boards_per_keyword: Math.max(1, Math.min(50, Number(p.boards?.max_boards_per_keyword) || 5)), target_pins_per_board: Math.max(25, Math.min(400, Number(p.boards?.target_pins_per_board) || 100)) },
-              related_pins: { target_pins: Math.max(25, Math.min(2000, Number(p.related?.target_pins) || 300)) },
               home_feed: { enabled: Boolean(p.home_feed?.enabled), target_pins: Math.max(25, Math.min(2000, Number(p.home_feed?.target_pins) || 250)) }
             };
             await this.saveSettings({ extraction_targets });
@@ -223,7 +222,20 @@ export function getNewbornClientLifecycleJs() {
           ]);
         },
 
+        extractOmnibarPinId(raw) {
+          const s = String(raw || '').trim();
+          if (!s) return '';
+          if (/^\\d{10,30}$/.test(s)) return s;
+          const m = s.match(/pinterest\\.[a-z.]+\\/pin\\/(\\d{10,30})/i);
+          return m ? m[1] : '';
+        },
+
         async onOmnibarSubmit() {
+          const pinId = this.extractOmnibarPinId(this.huntInput);
+          if (pinId) {
+            await this.scrollRelatedPins([pinId]);
+            return;
+          }
           await this.runFocusedHunt(this.huntInput);
         },
   `;

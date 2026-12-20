@@ -23,6 +23,7 @@ import {
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../../src/lib/ci-redaction.mjs';
 import { runSettledFatalSafe } from './fleet-runner.mjs';
+import { shouldExpandKeywordRow } from './keyword-fleet-dispatch-config.mjs';
 
 async function runStage0KeywordExpansions(
   sql,
@@ -173,10 +174,11 @@ export async function runStage1ExpansionSlice(sql, {
     ));
     if (cleanIds.length > 0) {
       targetRows = await sql`
-        SELECT id, keyword, metadata
-        FROM tracked_keywords
-        WHERE id = ANY(${cleanIds}::int[])
-        ORDER BY id ASC;
+        SELECT tk.id, tk.keyword, tk.metadata, wk.metadata AS wk_metadata
+        FROM tracked_keywords tk
+        LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
+        WHERE tk.id = ANY(${cleanIds}::int[])
+        ORDER BY tk.id ASC;
       `;
     }
   } else if (compactMode) {
@@ -211,7 +213,7 @@ export async function runStage1ExpansionSlice(sql, {
       targetRows = await sql`
         WITH ordered_exp AS (
           SELECT
-            tk.id, tk.keyword, tk.metadata,
+            tk.id, tk.keyword, tk.metadata, wk.metadata AS wk_metadata,
             (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
           FROM workspace_keywords wk
           JOIN tracked_keywords tk ON tk.id = wk.keyword_id
@@ -223,7 +225,7 @@ export async function runStage1ExpansionSlice(sql, {
             )
             AND ${folderExpansionGuardSql}
         )
-        SELECT id, keyword, metadata
+        SELECT id, keyword, metadata, wk_metadata
         FROM ordered_exp
         WHERE (row_idx % ${safeTotal}) = ${safeIndex}
         ORDER BY id ASC;
@@ -232,7 +234,7 @@ export async function runStage1ExpansionSlice(sql, {
       targetRows = await sql`
         WITH ordered_exp AS (
           SELECT
-            tk.id, tk.keyword, tk.metadata,
+            tk.id, tk.keyword, tk.metadata, wk.metadata AS wk_metadata,
             (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
           FROM workspace_keywords wk
           JOIN tracked_keywords tk ON tk.id = wk.keyword_id
@@ -241,7 +243,7 @@ export async function runStage1ExpansionSlice(sql, {
             AND LOWER(tk.keyword) = ANY(${cleanScopedTerms})
             AND ${folderExpansionGuardSql}
         )
-        SELECT id, keyword, metadata
+        SELECT id, keyword, metadata, wk_metadata
         FROM ordered_exp
         WHERE (row_idx % ${safeTotal}) = ${safeIndex}
         ORDER BY id ASC;
@@ -250,7 +252,7 @@ export async function runStage1ExpansionSlice(sql, {
       targetRows = await sql`
         WITH ordered_exp AS (
           SELECT
-            tk.id, tk.keyword, tk.metadata,
+            tk.id, tk.keyword, tk.metadata, wk.metadata AS wk_metadata,
             (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
           FROM keyword_folder_items kfi
           JOIN keyword_folders kf ON kf.id = kfi.folder_id
@@ -265,7 +267,7 @@ export async function runStage1ExpansionSlice(sql, {
             AND wk.is_active = TRUE
             AND ${activeCampaignFolderFilterSql(sql, 'kf')}
         )
-        SELECT id, keyword, metadata
+        SELECT id, keyword, metadata, wk_metadata
         FROM ordered_exp
         WHERE (row_idx % ${safeTotal}) = ${safeIndex}
         ORDER BY id ASC;
@@ -274,6 +276,12 @@ export async function runStage1ExpansionSlice(sql, {
   }
 
   if (!Array.isArray(targetRows) || targetRows.length === 0) return null;
+  targetRows = targetRows.filter((row) => shouldExpandKeywordRow(row, {
+    env: typeof process !== 'undefined' ? process.env : {},
+    effectiveWid: wid,
+    intakeBatchId: cleanBatchId
+  }));
+  if (targetRows.length === 0) return null;
 
   const explicitCountry = String(country || '').trim().toUpperCase();
   const widKey = `intake_ws_${wid}`;

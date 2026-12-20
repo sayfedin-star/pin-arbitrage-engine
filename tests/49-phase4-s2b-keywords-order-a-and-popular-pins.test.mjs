@@ -407,7 +407,7 @@ describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted 
 
   it('enforces Row 5 Zero-404 Domain Dominance gating (owned -> <a>, repin-only -> <span>, internal/non-dot excluded)', async () => {
     const html = getKeywordsPageHtml('easy-lunch-ideas', '', '2');
-    assert.ok(html.includes('<template x-if="dom.hasDomainDossier">') && html.includes('<template x-if="!dom.hasDomainDossier">') && html.includes('<span class="font-semibold kw-i truncate" x-text="dom.domain"></span>'));
+    assert.ok(html.includes('<template x-if="dom.hasDomainDossier">') && html.includes('<template x-if="!dom.hasDomainDossier">') && /<span class="font-semibold kw-i truncate"[^>]*x-text="dom\.domain"/.test(html));
 
     let failDossier = false;
     const serpSql = createMockSql((q) => {

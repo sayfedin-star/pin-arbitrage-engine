@@ -89,8 +89,8 @@ export async function runNewbornSettingsAndScoringTests() {
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.ideas_feeds.enabled, true);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.fresh_boards.enabled, true);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.board_more_ideas.enabled, true);
-  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.related_pin_snowball.enabled, false);
-  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.snowball.enabled, false);
+  assert.equal('related_pin_snowball' in DEFAULT_NEWBORN_SETTINGS.discovery.surfaces, false);
+  assert.equal('snowball' in DEFAULT_NEWBORN_SETTINGS.discovery, false);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.home_feed.enabled, false);
   assert.equal('max_queries_per_run' in DEFAULT_NEWBORN_SETTINGS.discovery, false, 'Dead max_queries_per_run must be purged from defaults');
   assert.equal('max_pin_hydrations_per_run' in DEFAULT_NEWBORN_SETTINGS.discovery.hydration, false, 'Dead max_pin_hydrations_per_run must be purged from defaults');
@@ -121,29 +121,19 @@ export async function runNewbornSettingsAndScoringTests() {
   assert.equal('evaluateRookieAutoRules' in intelligenceMod, false);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.automation.rookie_promotion_rules, undefined);
 
-  // 3. Synchronized related_pin_snowball <-> snowball (zero deadlock)
+  // 3. Retired related_pin_snowball / snowball silently ignored by normalizeNewbornSettings & buildHuntOverridesFromBody
   const syncedOn = normalizeNewbornSettings({ discovery: { surfaces: { related_pins: { enabled: true } } } });
-  assert.equal(syncedOn.discovery.surfaces.related_pin_snowball.enabled, true);
-  assert.equal(syncedOn.discovery.snowball.enabled, true);
-  assert.ok(syncedOn.discovery.snowball.max_hops >= 1);
+  assert.equal('related_pin_snowball' in syncedOn.discovery.surfaces, false);
+  assert.equal('snowball' in syncedOn.discovery, false);
 
-  const syncedOff = normalizeNewbornSettings({ discovery: { surfaces: { related_pins: { enabled: false } } } });
-  assert.equal(syncedOff.discovery.surfaces.related_pin_snowball.enabled, false);
-  assert.equal(syncedOff.discovery.snowball.enabled, false);
-
-  // 4. buildHuntOverridesFromBody must NEVER deadlock related_pin_snowball / snowball off when omitted
   const overridesOmitted = buildHuntOverridesFromBody({ max_age_days: 14, min_repins: 40 });
   assert.equal(overridesOmitted.qualification.max_age_days, 14);
-  assert.equal(overridesOmitted.discovery?.snowball?.enabled, undefined);
-  assert.equal(overridesOmitted.discovery?.surfaces?.related_pin_snowball?.enabled, undefined);
-
-  const overridesRelatedImplicit = buildHuntOverridesFromBody({ paths: { related_pins: { target_pins: 250 } } });
-  assert.equal(overridesRelatedImplicit.discovery.surfaces.related_pin_snowball.enabled, false);
-  assert.equal(overridesRelatedImplicit.discovery.snowball.enabled, false);
+  assert.equal(overridesOmitted.discovery?.snowball, undefined);
+  assert.equal(overridesOmitted.discovery?.surfaces?.related_pin_snowball, undefined);
 
   const overridesRelatedOn = buildHuntOverridesFromBody({ paths: { related_pins: { enabled: true, target_pins: 250 } } });
-  assert.equal(overridesRelatedOn.discovery.surfaces.related_pin_snowball.enabled, true);
-  assert.equal(overridesRelatedOn.discovery.snowball.enabled, true);
+  assert.equal(overridesRelatedOn.discovery?.surfaces?.related_pin_snowball, undefined);
+  assert.equal(overridesRelatedOn.discovery?.snowball, undefined);
 
   const overridesUncapped = buildHuntOverridesFromBody({
     max_pin_hydrations_per_run: 50,
@@ -173,7 +163,7 @@ export async function runNewbornSettingsAndScoringTests() {
   const loaded = await getNewbornSettings(settingsSql, { workspaceId: 2 });
   assert.equal(loaded.qualification.max_age_days, 14);
   assert.equal(loaded.qualification.min_repin_count, 35);
-  assert.equal(loaded.discovery.snowball.enabled, false);
+  assert.equal('snowball' in loaded.discovery, false);
   assert.equal(loaded.automation.schedule.last_discovery_run_at, '2026-05-01T11:00:00.000Z');
   const stamped = await stampAutomationRunTimestamp(settingsSql, 'discovery', '2026-05-01T12:00:00Z', { workspaceId: 2 });
   assert.equal(stamped.last_discovery_run_at, '2026-05-01T12:00:00.000Z');
@@ -216,8 +206,8 @@ export async function runNewbornSettingsAndScoringTests() {
   });
   assert.equal(withTargets.discovery.surfaces.pin_serp_capsules.target_pins, 600);
   assert.equal(withTargets.discovery.surfaces.fresh_boards.max_boards_per_keyword, 8);
-  assert.equal(withTargets.discovery.surfaces.related_pin_snowball.target_pins, 240);
-  assert.equal(withTargets.discovery.snowball.enabled, false, '[F-48] workspace defaults must not auto-enable snowball');
+  assert.equal('related_pin_snowball' in withTargets.discovery.surfaces, false);
+  assert.equal('snowball' in withTargets.discovery, false);
 
   const nowMs = Date.now();
   const lowFollowerPin = {

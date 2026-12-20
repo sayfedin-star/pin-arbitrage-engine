@@ -20,6 +20,7 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { extractCanonicalNumericPinId, globalPidgetsCircuitBreaker, pinterestRequestJson } from '../../core/pinterest/index.mjs';
 
 const MAX_GUEST_PIDGETS_CREATORS = 50;
+const SQL_BATCH_CHUNK_SIZE = 500;
 const SNOWFLAKE_PIN_ID_RE = /^\d{10,30}$/;
 const SEO_URL_PIN_RE = /\/pin\/(\d{10,30})(?:\/|\?|#|$)/;
 const SAFE_CREATOR_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/i;
@@ -112,38 +113,44 @@ async function lookupTier2Signatures(sql, pendingEntries, { workspaceId = null, 
   const kid = parseStrictPositiveInt(keywordId) || 0;
   const map = new Map();
   try {
-    const rows = await sql`
-      SELECT DISTINCT ON (g.image_signature) g.image_signature, ump.pin_id
-      FROM jsonb_to_recordset(${jsonbParam(sql, payload)}) AS g(image_signature text, clean_domain text, creator_username text, destination_url text)
-      JOIN universal_master_pins ump ON ump.image_signature = g.image_signature AND ump.image_signature IS NOT NULL AND ump.image_signature <> '' AND ${liveMasterPinPredicateSql(sql, 'ump')}
-      LEFT JOIN keyword_serp_positions ksp_cur ON ksp_cur.workspace_id = ${wid} AND ksp_cur.keyword_id = ${kid} AND ksp_cur.pin_id = ump.pin_id
-      LEFT JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id
-      ORDER BY g.image_signature ASC, (ksp_cur.pin_id IS NOT NULL) DESC, (wnp.pin_id IS NOT NULL) DESC,
-        (g.clean_domain <> '' AND ump.clean_domain = g.clean_domain AND g.creator_username <> '' AND LOWER(COALESCE(ump.creator_username, '')) = g.creator_username) DESC,
-        (g.destination_url <> '' AND ump.destination_url IS NOT NULL AND ump.destination_url = g.destination_url) DESC,
-        COALESCE(ump.save_count, -1) DESC, ump.is_hydrated DESC, ump.pin_id ASC;
-    `;
-    for (const r of (Array.isArray(rows) ? rows : [])) {
-      const sig = String(r?.image_signature || '').toLowerCase();
-      const pid = String(r?.pin_id || '').trim();
-      if (sig && SNOWFLAKE_PIN_ID_RE.test(pid)) map.set(sig, pid);
+    for (let offset = 0; offset < payload.length; offset += SQL_BATCH_CHUNK_SIZE) {
+      const batchPayload = payload.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+      const rows = await sql`
+        SELECT DISTINCT ON (g.image_signature) g.image_signature, ump.pin_id
+        FROM jsonb_to_recordset(${jsonbParam(sql, batchPayload)}) AS g(image_signature text, clean_domain text, creator_username text, destination_url text)
+        JOIN universal_master_pins ump ON ump.image_signature = g.image_signature AND ump.image_signature IS NOT NULL AND ump.image_signature <> '' AND ${liveMasterPinPredicateSql(sql, 'ump')}
+        LEFT JOIN keyword_serp_positions ksp_cur ON ksp_cur.workspace_id = ${wid} AND ksp_cur.keyword_id = ${kid} AND ksp_cur.pin_id = ump.pin_id
+        LEFT JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id
+        ORDER BY g.image_signature ASC, (ksp_cur.pin_id IS NOT NULL) DESC, (wnp.pin_id IS NOT NULL) DESC,
+          (g.clean_domain <> '' AND ump.clean_domain = g.clean_domain AND g.creator_username <> '' AND LOWER(COALESCE(ump.creator_username, '')) = g.creator_username) DESC,
+          (g.destination_url <> '' AND ump.destination_url IS NOT NULL AND ump.destination_url = g.destination_url) DESC,
+          COALESCE(ump.save_count, -1) DESC, ump.is_hydrated DESC, ump.pin_id ASC;
+      `;
+      for (const r of (Array.isArray(rows) ? rows : [])) {
+        const sig = String(r?.image_signature || '').toLowerCase();
+        const pid = String(r?.pin_id || '').trim();
+        if (sig && SNOWFLAKE_PIN_ID_RE.test(pid)) map.set(sig, pid);
+      }
     }
     const remaining = payload.map((p) => p.image_signature).filter((s) => !map.has(s));
     if (remaining.length > 0 && wid > 0) {
-      const popRows = await sql`
-        SELECT DISTINCT ON (kpph.image_signature) kpph.image_signature, kpph.resolved_pin_id AS pin_id
-        FROM keyword_popular_pins_history kpph
-        JOIN universal_master_pins ump_p
-          ON ump_p.pin_id = kpph.resolved_pin_id
-         AND ${liveMasterPinPredicateSql(sql, 'ump_p')}
-        WHERE kpph.image_signature = ANY(${remaining}::text[])
-          AND kpph.resolved_pin_id IS NOT NULL
-        ORDER BY kpph.image_signature ASC, kpph.recorded_date DESC;
-      `;
-      for (const r of (Array.isArray(popRows) ? popRows : [])) {
-        const sig = String(r?.image_signature || '').toLowerCase();
-        const pid = String(r?.pin_id || '').trim();
-        if (sig && SNOWFLAKE_PIN_ID_RE.test(pid) && !map.has(sig)) map.set(sig, pid);
+      for (let offset = 0; offset < remaining.length; offset += SQL_BATCH_CHUNK_SIZE) {
+        const batchRemaining = remaining.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+        const popRows = await sql`
+          SELECT DISTINCT ON (kpph.image_signature) kpph.image_signature, kpph.resolved_pin_id AS pin_id
+          FROM keyword_popular_pins_history kpph
+          JOIN universal_master_pins ump_p
+            ON ump_p.pin_id = kpph.resolved_pin_id
+           AND ${liveMasterPinPredicateSql(sql, 'ump_p')}
+          WHERE kpph.image_signature = ANY(${batchRemaining}::text[])
+            AND kpph.resolved_pin_id IS NOT NULL
+          ORDER BY kpph.image_signature ASC, kpph.recorded_date DESC;
+        `;
+        for (const r of (Array.isArray(popRows) ? popRows : [])) {
+          const sig = String(r?.image_signature || '').toLowerCase();
+          const pid = String(r?.pin_id || '').trim();
+          if (sig && SNOWFLAKE_PIN_ID_RE.test(pid) && !map.has(sig)) map.set(sig, pid);
+        }
       }
     }
   } catch (err) {
@@ -175,33 +182,36 @@ async function persistTier4Unresolved(txOrSql, { workspaceId, keywordId, unresol
   if (dedup.length === 0) return 0;
   dedup.sort((a, b) => a.image_signature.localeCompare(b.image_signature));
 
-  await txOrSql`
-    INSERT INTO keyword_serp_guest_unresolved (
-      workspace_id, keyword_id, image_signature, guest_rank_position, prev_guest_rank_position, last_known_guest_rank,
-      guest_seen_count, is_displaced, displaced_date, title, domain, clean_domain, destination_url, image_url,
-      creator_username, board_name, save_count, repin_count, dominant_color, first_seen_at, last_seen_at, updated_at
-    )
-    SELECT ${wid}, ${kid}, u.image_signature, u.guest_rank_position, NULL::int, u.guest_rank_position,
-      1, FALSE, NULL, u.title, u.domain, u.clean_domain, u.destination_url, u.image_url,
-      u.creator_username, u.board_name, u.save_count, u.repin_count, COALESCE(NULLIF(u.dominant_color, ''), '#888888'), NOW(), NOW(), NOW()
-    FROM jsonb_to_recordset(${jsonbParam(txOrSql, dedup)}) AS u(
-      image_signature text, guest_rank_position int, title text, domain text, clean_domain text, destination_url text,
-      image_url text, creator_username text, board_name text, save_count bigint, repin_count bigint, dominant_color text
-    ) ORDER BY u.image_signature ASC
-    ON CONFLICT (workspace_id, keyword_id, image_signature) DO UPDATE SET
-      prev_guest_rank_position = CASE WHEN keyword_serp_guest_unresolved.guest_rank_position IS NOT NULL AND (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN keyword_serp_guest_unresolved.guest_rank_position ELSE COALESCE(keyword_serp_guest_unresolved.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position) END,
-      guest_rank_position = EXCLUDED.guest_rank_position, last_known_guest_rank = EXCLUDED.guest_rank_position,
-      guest_seen_count = CASE WHEN (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN keyword_serp_guest_unresolved.guest_seen_count + 1 ELSE keyword_serp_guest_unresolved.guest_seen_count END,
-      is_displaced = FALSE, displaced_date = NULL, last_seen_at = NOW(), updated_at = NOW();
-  `;
-  await txOrSql`
-    INSERT INTO keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, image_signature, auth_rank, guest_rank, recorded_at)
-    SELECT ${wid}, ${kid}, (NOW() AT TIME ZONE 'UTC')::date, 'sig:' || u.image_signature, NULL, u.image_signature, NULL, u.guest_rank_position, NOW()
-    FROM jsonb_to_recordset(${jsonbParam(txOrSql, dedup)}) AS u(image_signature text, guest_rank_position int)
-    WHERE u.image_signature ~ '^[0-9a-f]{32}$' AND u.guest_rank_position >= 1 ORDER BY u.image_signature ASC
-    ON CONFLICT (workspace_id, keyword_id, recorded_date, entity_key) DO UPDATE SET
-      guest_rank = LEAST(COALESCE(keyword_serp_daily_history.guest_rank, EXCLUDED.guest_rank), EXCLUDED.guest_rank), recorded_at = NOW();
-  `;
+  for (let offset = 0; offset < dedup.length; offset += SQL_BATCH_CHUNK_SIZE) {
+    const batchDedup = dedup.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+    await txOrSql`
+      INSERT INTO keyword_serp_guest_unresolved (
+        workspace_id, keyword_id, image_signature, guest_rank_position, prev_guest_rank_position, last_known_guest_rank,
+        guest_seen_count, is_displaced, displaced_date, title, domain, clean_domain, destination_url, image_url,
+        creator_username, board_name, save_count, repin_count, dominant_color, first_seen_at, last_seen_at, updated_at
+      )
+      SELECT ${wid}, ${kid}, u.image_signature, u.guest_rank_position, NULL::int, u.guest_rank_position,
+        1, FALSE, NULL, u.title, u.domain, u.clean_domain, u.destination_url, u.image_url,
+        u.creator_username, u.board_name, u.save_count, u.repin_count, COALESCE(NULLIF(u.dominant_color, ''), '#888888'), NOW(), NOW(), NOW()
+      FROM jsonb_to_recordset(${jsonbParam(txOrSql, batchDedup)}) AS u(
+        image_signature text, guest_rank_position int, title text, domain text, clean_domain text, destination_url text,
+        image_url text, creator_username text, board_name text, save_count bigint, repin_count bigint, dominant_color text
+      ) ORDER BY u.image_signature ASC
+      ON CONFLICT (workspace_id, keyword_id, image_signature) DO UPDATE SET
+        prev_guest_rank_position = CASE WHEN keyword_serp_guest_unresolved.guest_rank_position IS NOT NULL AND (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN keyword_serp_guest_unresolved.guest_rank_position ELSE COALESCE(keyword_serp_guest_unresolved.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position) END,
+        guest_rank_position = EXCLUDED.guest_rank_position, last_known_guest_rank = EXCLUDED.guest_rank_position,
+        guest_seen_count = CASE WHEN (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN keyword_serp_guest_unresolved.guest_seen_count + 1 ELSE keyword_serp_guest_unresolved.guest_seen_count END,
+        is_displaced = FALSE, displaced_date = NULL, last_seen_at = NOW(), updated_at = NOW();
+    `;
+    await txOrSql`
+      INSERT INTO keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, image_signature, auth_rank, guest_rank, recorded_at)
+      SELECT ${wid}, ${kid}, (NOW() AT TIME ZONE 'UTC')::date, 'sig:' || u.image_signature, NULL, u.image_signature, NULL, u.guest_rank_position, NOW()
+      FROM jsonb_to_recordset(${jsonbParam(txOrSql, batchDedup)}) AS u(image_signature text, guest_rank_position int)
+      WHERE u.image_signature ~ '^[0-9a-f]{32}$' AND u.guest_rank_position >= 1 ORDER BY u.image_signature ASC
+      ON CONFLICT (workspace_id, keyword_id, recorded_date, entity_key) DO UPDATE SET
+        guest_rank = LEAST(COALESCE(keyword_serp_daily_history.guest_rank, EXCLUDED.guest_rank), EXCLUDED.guest_rank), recorded_at = NOW();
+    `;
+  }
   return dedup.length;
 }
 

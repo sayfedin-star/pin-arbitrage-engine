@@ -6,6 +6,7 @@
  */
 
 import { safeString } from '../../core/pinterest/pins.mjs';
+import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
 
 export const NATURAL_IPSF_PAGE_SIZE = 25;
 export const MAX_IDEA_AUTO_PIVOTS = 6;
@@ -67,10 +68,11 @@ export function selectDistinctPivotQueries(interestData, { coveredSet, seedKeys,
 }
 
 export async function resolveInterestMetadata(router, cleanTerm, slug, preResolvedInterest, signal) {
-  if (preResolvedInterest && preResolvedInterest.found && preResolvedInterest.id) {
+  const preId = normalizePinterestInterestId(preResolvedInterest?.id);
+  if (preResolvedInterest && preResolvedInterest.found && preId) {
     return {
       found: true,
-      id: String(preResolvedInterest.id),
+      id: preId,
       key: safeString(preResolvedInterest.key || cleanTerm),
       display_name: safeString(preResolvedInterest.display_name || preResolvedInterest.name || preResolvedInterest.key || cleanTerm),
       url_name: safeString(preResolvedInterest.url_name || slug),
@@ -86,14 +88,13 @@ export async function resolveInterestMetadata(router, cleanTerm, slug, preResolv
   );
 
   const data = interestRes.data?.resource_response?.data || interestRes.data?.data || null;
-  const interestId = safeString(data?.id || '').trim();
+  const interestId = normalizePinterestInterestId(data?.id);
   const isOfficial = Boolean(
     interestRes.ok &&
     data &&
     typeof data === 'object' &&
     !Array.isArray(data) &&
-    /^\d+$/.test(interestId) &&
-    !/^0+$/.test(interestId)
+    interestId
   );
   if (!isOfficial) return { found: false };
 

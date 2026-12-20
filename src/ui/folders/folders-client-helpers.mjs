@@ -4,15 +4,36 @@
  */
 export function getFoldersClientHelperMembers() {
   return `        ...window.PAE.createVisualFeedMixin(),
+        newFolderConflict: null,
+
+        getDuplicateNewFolderMatch() {
+          const norm = String(this.newFolderName || '').trim().toLowerCase();
+          if (!norm) return null;
+          const hit = (this.foldersList || []).find((f) => String(f?.name || '').trim().toLowerCase() === norm);
+          if (hit) return hit;
+          const c = this.newFolderConflict;
+          return (c && String(c.name || '').trim().toLowerCase() === norm) ? c : null;
+        },
+
+        switchToExistingFolderMatch(folder) {
+          if (!folder?.id) return;
+          this.openNewFolderModal = false;
+          this.newFolderConflict = null;
+          this.newFolderName = '';
+          this.newFolderDesc = '';
+          window.location.href = '/campaigns/' + encodeURIComponent(folder.id);
+        },
 
         async createFolder() {
-          if (!this.newFolderName.trim()) return;
+          const cleanName = String(this.newFolderName || '').trim();
+          if (!cleanName || this.getDuplicateNewFolderMatch()) return;
+          this.newFolderConflict = null;
           try {
             const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/folders', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                name: this.newFolderName.trim(),
+                name: cleanName,
                 description: this.newFolderDesc.trim(),
                 color: this.newFolderColor,
                 icon: 'folder'
@@ -22,6 +43,7 @@ export function getFoldersClientHelperMembers() {
               const data = await res.json().catch(() => ({}));
               this.invalidateBootstrap();
               this.openNewFolderModal = false;
+              this.newFolderConflict = null;
               this.newFolderName = '';
               this.newFolderDesc = '';
               this.showToast('Campaign created', 'success');
@@ -32,6 +54,12 @@ export function getFoldersClientHelperMembers() {
               }
             } else {
               const errData = await res.json().catch(() => ({}));
+              if (res.status === 409 || errData.error === 'FOLDER_NAME_EXISTS' || errData.code === 'FOLDER_NAME_EXISTS') {
+                const ef = errData.existing_folder || (errData.existing_folder_id ? { id: errData.existing_folder_id, name: cleanName } : null);
+                this.newFolderConflict = ef ? { id: Number(ef.id) || null, name: String(ef.name || cleanName).trim() } : { id: null, name: cleanName };
+                this.showToast(errData.message || ('Campaign "' + cleanName + '" already exists.'), 'warning');
+                return;
+              }
               this.showToast(errData.message || errData.error || 'Failed to create campaign', 'error');
             }
           } catch (e) {

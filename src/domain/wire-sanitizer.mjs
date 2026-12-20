@@ -1,6 +1,6 @@
 /**
  * Canonical L0 Wire-URL & Recursive Metadata Sanitizer (`src/domain/wire-sanitizer.mjs`)
- * Pure Layer-0 leaf (imports ONLY `./normalizers.mjs`, zero upward imports).
+ * Pure Layer-0 leaf (imports ONLY `./normalizers.mjs` & `./interest-slug.mjs`).
  */
 
 import {
@@ -9,6 +9,7 @@ import {
   normalizePinterestUsername,
   toSafePrimitiveString
 } from './normalizers.mjs';
+import { normalizePinterestInterestId } from './interest-slug.mjs';
 
 const CTRL_CHARS_RE = /[\u0000-\u001F\u007F]/;
 const UNSAFE_URL_CHARS_RE = /["<>\\\s]/;
@@ -374,7 +375,7 @@ export function sanitizeWireMetadata(raw, options = {}, depth = 0) {
         const obj = {
           ...sanitizeWireMetadata(p, options, depth + 1),
           url: typeof p.url === 'string' ? sanitizeHttpUrl(p.url, { allowRelative: true, pinterestBase: isIdeasPath }) : '',
-          id: /^\d+$/.test(rawId) ? rawId : ''
+          id: normalizePinterestInterestId(rawId) || ''
         };
         acc.push(decodeText ? markWireDecoded(obj) : obj);
         return acc;

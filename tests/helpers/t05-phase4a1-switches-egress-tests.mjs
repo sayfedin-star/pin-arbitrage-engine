@@ -211,6 +211,7 @@ export async function runPhase4A1SwitchesAndEgressTests() {
   };
   const routeSql = createMockSql((q) => {
     if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+    if (/FROM keyword_folder_items/i.test(q) && /COUNT\(\*\)/i.test(q)) return [{ total_cnt: 1, active_cnt: 1 }];
     if (/FROM keyword_folders/i.test(q)) return [velOnlyFolder];
     if (/INSERT INTO campaign_tracked_pins/i.test(q)) return [{ pin_id: '930000000001', source_type: 'search' }];
     return [];

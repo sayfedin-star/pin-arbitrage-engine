@@ -18,6 +18,38 @@ const APOSTROPHE_MODIFIERS_RE = /['\u2019\u2018\u201B\u02BC`\u00B4]+/g;
 const NON_ALNUM_RUN_RE = /[^a-z0-9]+/g;
 const EDGE_HYPHENS_RE = /^-+|-+$/g;
 const SLUG_ASCII_BUF = typeof Buffer !== 'undefined' ? Buffer.allocUnsafe(512) : null;
+const DIGITS_ONLY_RE = /^[0-9]+$/;
+const CANONICAL_INTEREST_ID_RE = /^[1-9][0-9]{0,29}$/;
+
+/**
+ * Canonical L0 Pinterest interest ID normalizer.
+ * Rejects `'0'`, `/^0+$/`, empty values, booleans/objects, and non-digit strings;
+ * accepts canonical positive digit strings matching `/^[1-9][0-9]*$/` (up to 30 digits).
+ *
+ * @param {unknown} raw
+ * @returns {string|null}
+ */
+export function normalizePinterestInterestId(raw) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean' || typeof raw === 'object') return null;
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw > 0 ? String(raw) : null;
+  }
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !DIGITS_ONLY_RE.test(trimmed)) return null;
+  const canonical = trimmed.replace(/^0+/, '');
+  return CANONICAL_INTEREST_ID_RE.test(canonical) ? canonical : null;
+}
+
+/**
+ * Returns `true` iff `raw` normalizes to a canonical positive Pinterest interest ID.
+ *
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
+export function isValidPinterestInterestId(raw) {
+  return normalizePinterestInterestId(raw) !== null;
+}
 
 const FORBIDDEN_SQL_EXPR_RE = /[;\\$\r\n\0]|--|\/\*|\*\/|::\s*jsonb\b/i;
 const SAFE_SQL_EXPR_RE = /^[a-zA-Z0-9_.\s()'":,->]+$/;

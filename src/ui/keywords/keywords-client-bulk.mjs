@@ -202,7 +202,6 @@ export function getKeywordsClientBulkMembers() {
             }
             if (!boot?.partial) return;
           }
-          this.isFoldersLoading = true;
           try {
             const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/folders?lite=true'));
             if (res.ok) {
@@ -214,19 +213,44 @@ export function getKeywordsClientBulkMembers() {
             }
           } catch (err) {
             console.error('fetchFolders error:', err);
-          } finally {
-            this.isFoldersLoading = false;
           }
         },
 
         openCreateFolderModal() {
           this.newFolder = { name: '', description: '', color: '#334155' };
+          this.newFolderConflict = null;
           this.isCreateFolderModalOpen = true;
+        },
+
+        getDuplicateNewCampaignMatch() {
+          const norm = String(this.newFolder?.name || '').trim().toLowerCase();
+          if (!norm) return null;
+          const hit = (this.folders || []).find(f => String(f?.name || '').trim().toLowerCase() === norm);
+          if (hit) return hit;
+          const c = this.newFolderConflict;
+          return (c && String(c.name || '').trim().toLowerCase() === norm) ? c : null;
+        },
+
+        selectExistingDuplicateCampaign(folder) {
+          if (!folder?.id) return;
+          const fid = String(folder.id);
+          if (!(this.folders || []).some(f => String(f?.id) === fid)) {
+            this.folders = this._freezeRows([...(this.folders || []), { id: Number(folder.id), name: String(folder.name || ('Campaign #' + fid)) }]);
+          }
+          this.isCreateFolderModalOpen = false;
+          this.newFolderConflict = null;
+          if (this.isIntakeModalOpen) {
+            this.intakeForm.folder_id = fid;
+            if (typeof this.onIntakeFolderChange === 'function') this.onIntakeFolderChange();
+          } else {
+            this.filterByFolder(Number(folder.id));
+          }
         },
 
         async saveNewCampaignFolder() {
           const name = String(this.newFolder?.name || '').trim();
-          if (!name) return;
+          if (!name || this.getDuplicateNewCampaignMatch()) return;
+          this.newFolderConflict = null;
           try {
             const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/folders'), {
               method: 'POST',
@@ -238,14 +262,22 @@ export function getKeywordsClientBulkMembers() {
               })
             });
             const data = await res.json().catch(() => ({}));
+            if (res.status === 409 || data?.error === 'FOLDER_NAME_EXISTS' || data?.code === 'FOLDER_NAME_EXISTS') {
+              const ef = data?.existing_folder || (data?.existing_folder_id ? { id: data.existing_folder_id, name } : null);
+              this.newFolderConflict = ef ? { id: Number(ef.id) || null, name: String(ef.name || name).trim() } : { id: null, name };
+              this.showToast(data?.message || ('Campaign "' + name + '" already exists.'), 'warning');
+              return;
+            }
             if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
             this.isCreateFolderModalOpen = false;
+            this.newFolderConflict = null;
             this.showToast('Campaign created.', 'success');
             window.PAE?.invalidateBootstrap?.('folders');
             await this.fetchFolders();
             const createdId = data?.folder?.id || data?.id;
             if (createdId && this.isIntakeModalOpen) {
               this.intakeForm.folder_id = String(createdId);
+              if (typeof this.onIntakeFolderChange === 'function') this.onIntakeFolderChange();
             }
           } catch (err) {
             this.showToast('Failed to create campaign: ' + err.message, 'error');

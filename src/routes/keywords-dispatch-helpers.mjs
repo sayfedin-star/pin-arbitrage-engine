@@ -115,6 +115,40 @@ async function verifyFolderScopedDispatch(sql, { folderIdInput, targetKwList, ex
         }, 409)
       };
     }
+  } else {
+    // KW-4: Reject empty-campaign GHA dispatches before spending a workflow run
+    const countRows = await sql`
+      SELECT
+        COUNT(*)::int AS total_cnt,
+        COUNT(*) FILTER (WHERE COALESCE(kfi.is_active, TRUE) = TRUE)::int AS active_cnt
+      FROM keyword_folder_items kfi
+      WHERE kfi.folder_id = ${parsedFolder}
+        AND kfi.workspace_id = ${numericWid};
+    `;
+    const totalKw = Number(countRows?.[0]?.total_cnt ?? 0);
+    const activeKw = Number(countRows?.[0]?.active_cnt ?? 0);
+    if (totalKw === 0) {
+      return {
+        ok: false,
+        response: jsonResponse({
+          success: false,
+          error: 'EMPTY_CAMPAIGN',
+          code: 'EMPTY_CAMPAIGN',
+          message: 'Cannot dispatch fleet workflow for an empty campaign. Add at least one keyword first.'
+        }, 400)
+      };
+    }
+    if (activeKw === 0) {
+      return {
+        ok: false,
+        response: jsonResponse({
+          success: false,
+          error: 'FOLDER_CRAWLING_PAUSED',
+          code: 'FOLDER_CRAWLING_PAUSED',
+          message: 'All keywords in this campaign are paused. Resume at least one keyword before dispatching.'
+        }, 409)
+      };
+    }
   }
 
   return { ok: true, resolvedSerpEnabled: effectiveSerpEnabled };

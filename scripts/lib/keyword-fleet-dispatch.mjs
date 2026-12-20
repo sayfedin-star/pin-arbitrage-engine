@@ -122,8 +122,9 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       if (runExpansionEnabled && workspaceId !== null && batchRes.batchRows.length > 0) {
         const eligible = batchRes.batchRows.filter((r) => !r.expansionBlockedByFolder);
         const expCfg = resolveStage0ExpansionConfig(env, eligible, workspaceId, intakeBatchId);
-        if (expCfg.shouldRun && eligible.length > 0) {
-          expansionTargetRows = eligible;
+        const targetExpRows = Array.isArray(expCfg.eligibleRows) ? expCfg.eligibleRows : eligible;
+        if (expCfg.shouldRun && targetExpRows.length > 0) {
+          expansionTargetRows = targetExpRows;
           expansionCountry = expCfg.country;
         }
       }
@@ -141,8 +142,9 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       }
       if (runExpansionEnabled && workspaceId !== null && expansionTargets.length > 0) {
         const expCfg = resolveStage0ExpansionConfig(env, expansionTargets, workspaceId);
-        if (expCfg.shouldRun) {
-          expansionTargetRows = expansionTargets;
+        const targetExpRows = Array.isArray(expCfg.eligibleRows) ? expCfg.eligibleRows : expansionTargets;
+        if (expCfg.shouldRun && targetExpRows.length > 0) {
+          expansionTargetRows = targetExpRows;
           expansionCountry = expCfg.country;
         }
       }

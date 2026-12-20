@@ -139,6 +139,7 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
     if (/FROM keyword_folder_items i[\s\S]*JOIN keyword_folders f/i.test(q)) {
       return [{ id: 20, name: DBL, color: '#6366f1', icon: 'folder', workspace_id: 2 }];
     }
+    if (/FROM keyword_folder_items/i.test(q) && /COUNT\(\*\)/i.test(q) && !/FROM keyword_folders/i.test(q)) return [{ total_cnt: 1, active_cnt: 1 }];
     if (/FROM keyword_folders/i.test(q)) {
       return [{ id: 20, workspace_id: 2, source_cluster_id: 77, name: DBL, description: DBL, color: '#6366f1', icon: 'folder', metadata: {}, serp_crawl_enabled: true }];
     }

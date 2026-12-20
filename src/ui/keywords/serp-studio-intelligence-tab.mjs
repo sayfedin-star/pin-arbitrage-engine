@@ -48,13 +48,13 @@ function renderIntelTrendsAndAudienceRow() {
               </div>
             </div>
             <div class="space-y-2 pt-1">
-              <div class="flex items-center justify-between"><h4 class="text-[11px] font-semibold uppercase tracking-wider kw-m kw-n">Related Trends</h4><span class="text-[10px] kw-m kw-n" x-text="(trendsData?.related_trends?.length || 0) + ' queries'"></span></div>
+              <div class="flex items-center justify-between"><h4 class="text-[11px] font-semibold uppercase tracking-wider kw-m kw-n">Related Trends</h4><span class="text-[10px] kw-m kw-n" x-text="(trendsData?.related_trends?.length || 0) > 8 ? ('Showing 8 of ' + trendsData.related_trends.length + ' queries') : ((trendsData?.related_trends?.length || 0) + ' queries')"></span></div>
               <template x-if="trendsData?.related_trends && trendsData.related_trends.length > 0">
                 <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
                   <template x-for="r in (trendsData?.related_trends || []).slice(0, 8)" :key="r.term">
                     <div @click="loadKeywordBySlugOrText(r.term, true, true)" tabindex="0" role="button" @keydown.enter.prevent="loadKeywordBySlugOrText(r.term, true, true)" @keydown.space.prevent="loadKeywordBySlugOrText(r.term, true, true)"
                          class="p-3 rounded-xl kw-s hover:border-slate-400 dark:hover:border-slate-600 transition cursor-pointer flex items-center justify-between gap-2 kw-rf">
-                      <div class="min-w-0"><p class="text-xs font-semibold kw-i capitalize truncate" x-text="decodeText(r.term)"></p><span class="text-[10px] kw-m kw-n">+ Track Query</span></div>
+                      <div class="min-w-0"><p class="text-xs font-semibold kw-i capitalize truncate" :title="decodeText(r.term)" x-text="decodeText(r.term)"></p><span class="text-[10px] kw-m kw-n">+ Track Query</span></div>
                       <svg class="w-16 h-5 overflow-visible shrink-0" viewBox="0 0 80 20" aria-hidden="true"><path :d="generateSparklinePath(r.counts, 80, 20)" fill="none" stroke="#64748b" stroke-width="2" stroke-linecap="round"/></svg>
                     </div>
                   </template>
@@ -151,7 +151,7 @@ function renderIntelPopularPinsRow() {
                     <template x-if="p.times_seen"><span class="absolute top-3 right-3 px-2 py-0.5 rounded-lg bg-slate-950/80 text-white kw-n font-semibold text-xs" x-text="p.times_seen + 'x'"></span></template>
                   </div>
                   <div class="p-3 border-t kw-b flex items-center justify-between gap-2 text-xs">
-                    <div class="min-w-0"><p class="font-semibold kw-i truncate" x-text="p.title"></p><span class="text-[10px] kw-n kw-m truncate block" x-text="(p.pin_id && p.has_dossier === true) ? ('Dossier #' + p.pin_id) : (p.pin_id ? ('Pinterest #' + p.pin_id) : 'Pinterest Trends · 736x')"></span></div>
+                    <div class="min-w-0"><p class="font-semibold kw-i truncate" :title="p.title" x-text="p.title"></p><span class="text-[10px] kw-n kw-m truncate block" x-text="(p.pin_id && p.has_dossier === true) ? ('Dossier #' + p.pin_id) : (p.pin_id ? ('Pinterest #' + p.pin_id) : 'Pinterest Trends · 736x')"></span></div>
                     <template x-if="p.pin_id && p.has_dossier === true">
                       <a :href="getPinDossierUrl(p)" :aria-label="'Open Pin ' + p.pin_id + ' dossier'" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg kw-ico text-[11px] kw-n font-semibold shrink-0 kw-rf"><span x-text="'#' + p.pin_id"></span>${renderIcon('arrow-up-right', 'w-3.5 h-3.5')}</a>
                     </template>
@@ -227,8 +227,8 @@ function renderIntelBenchmarksAndDominanceRow() {
                   <div class="${DOM_ROW}">
                     <div class="min-w-0 flex-1 space-y-1">
                       <div class="flex items-center justify-between gap-2 kw-n">
-                        <template x-if="dom.hasDomainDossier"><a :href="window.PAE?.nav?.domainHref ? window.PAE.nav.domainHref(dom.domain, { folder_id: activeFolderId || '' }) : ('/domains/' + encodeURIComponent(dom.domain))" class="font-semibold kw-i hover:underline truncate kw-rf rounded" x-text="dom.domain"></a></template>
-                        <template x-if="!dom.hasDomainDossier"><span class="font-semibold kw-i truncate" x-text="dom.domain"></span></template>
+                        <template x-if="dom.hasDomainDossier"><a :href="window.PAE?.nav?.domainHref ? window.PAE.nav.domainHref(dom.domain, { folder_id: activeFolderId || '' }) : ('/domains/' + encodeURIComponent(dom.domain))" :title="dom.domain" class="font-semibold kw-i hover:underline truncate kw-rf rounded" x-text="dom.domain"></a></template>
+                        <template x-if="!dom.hasDomainDossier"><span class="font-semibold kw-i truncate" :title="dom.domain" x-text="dom.domain"></span></template>
                         <span class="text-[11px] kw-m shrink-0" x-text="dom.pinCount + ' pins (' + dom.sharePct + '%) · Avg ' + (dom.avgSaves != null ? formatNumber(dom.avgSaves) : '—') + ' · #' + dom.bestRank"></span>
                       </div>
                       <div class="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full rounded-full bg-slate-800 dark:bg-slate-200" :style="{ width: Math.min(100, Math.round(dom.sharePct * 2)) + '%' }"></div></div>
@@ -246,7 +246,7 @@ function renderIntelBenchmarksAndDominanceRow() {
                   <div class="${DOM_ROW}">
                     <div class="min-w-0 flex-1 space-y-1">
                       <div class="flex items-center justify-between gap-2 kw-n">
-                        <span class="font-semibold kw-i truncate" x-text="cr.handle || cr.displayName"></span>
+                        <span class="font-semibold kw-i truncate" :title="cr.handle || cr.displayName" x-text="cr.handle || cr.displayName"></span>
                         <span class="text-[11px] kw-m shrink-0" x-text="cr.pinCount + ' pins (' + cr.sharePct + '%) · Avg ' + (cr.avgSaves != null ? formatNumber(cr.avgSaves) : '—') + ' · #' + cr.bestRank"></span>
                       </div>
                       <div class="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full rounded-full bg-slate-800 dark:bg-slate-200" :style="{ width: Math.min(100, Math.round(cr.sharePct * 2)) + '%' }"></div></div>

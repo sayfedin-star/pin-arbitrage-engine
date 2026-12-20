@@ -7,14 +7,42 @@
 
 export function getNewbornClientBasketJs() {
   return `
+        _syncBasketSet() {
+          this._basketSet = new Set((this.clusterBasket || []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean));
+        },
+
         getVisibleBasketKeywords() {
           const list = Array.isArray(this.clusterBasket) ? this.clusterBasket : [];
-          return this.basketExpanded ? list : list.slice(0, 10);
+          const cap = this.basketExpanded
+            ? Math.max(60, Number(this.basketVisibleCount || 60))
+            : Math.min(10, Math.max(10, Number(this.basketVisibleCount || 10)));
+          return list.slice(0, cap);
+        },
+
+        getRemainingBasketChipsCount() {
+          const list = Array.isArray(this.clusterBasket) ? this.clusterBasket : [];
+          return Math.max(0, list.length - this.getVisibleBasketKeywords().length);
+        },
+
+        revealMoreBasketChips(step = 50) {
+          const total = Array.isArray(this.clusterBasket) ? this.clusterBasket.length : 0;
+          const cur = Math.max(10, Number(this.basketVisibleCount || 10));
+          this.basketVisibleCount = Math.min(total, cur + Math.max(1, Number(step) || 50));
+          this.basketExpanded = this.basketVisibleCount > 10;
+        },
+
+        collapseBasketChips() {
+          this.basketVisibleCount = 10;
+          this.basketExpanded = false;
         },
 
         isInBasket(term) {
           const norm = String(term || '').trim().toLowerCase();
-          return Boolean(norm) && this.clusterBasket.some((k) => String(k).trim().toLowerCase() === norm);
+          if (!norm) return false;
+          if (!this._basketSet || this._basketSet.size !== (this.clusterBasket || []).length) {
+            this._syncBasketSet();
+          }
+          return this._basketSet.has(norm);
         },
 
         toggleBasketKeyword(term) {
@@ -24,10 +52,13 @@ export function getNewbornClientBasketJs() {
           else this.addKeywordsToBasket([clean]);
         },
 
-        addKeywordsToBasket(terms) {
+        addKeywordsToBasket(terms, { clusterId = null } = {}) {
           const list = Array.isArray(terms) ? terms : [terms];
-          const seen = new Set(this.clusterBasket.map((k) => String(k).trim().toLowerCase()));
-          const next = [...this.clusterBasket];
+          const seen = new Set((this.clusterBasket || []).map((k) => String(k || '').trim().toLowerCase()));
+          const next = [...(this.clusterBasket || [])];
+          const cid = Number(clusterId);
+          const validCid = Number.isInteger(cid) && cid > 0 ? cid : null;
+          const nextProv = { ...(this.basketClusterProvenance || {}) };
           for (const raw of list) {
             const clean = this.decodeText(raw || '').trim();
             if (!clean) continue;
@@ -36,55 +67,182 @@ export function getNewbornClientBasketJs() {
               seen.add(lower);
               next.push(clean);
             }
+            if (validCid) nextProv[lower] = validCid;
           }
           this.clusterBasket = next;
+          this.basketClusterProvenance = nextProv;
+          this._syncBasketSet();
+        },
+
+        removeKeywordsFromBasket(terms) {
+          const dropSet = new Set((Array.isArray(terms) ? terms : [terms]).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean));
+          if (dropSet.size === 0) return;
+          this.clusterBasket = (this.clusterBasket || []).filter((k) => !dropSet.has(String(k || '').trim().toLowerCase()));
+          const nextProv = { ...(this.basketClusterProvenance || {}) };
+          for (const k of dropSet) delete nextProv[k];
+          this.basketClusterProvenance = nextProv;
+          this._syncBasketSet();
+          if (this.clusterBasket.length <= 10) this.collapseBasketChips();
+          if (this.clusterBasket.length <= 3) this.basketTrayOpen = false;
         },
 
         removeFromBasket(term) {
           const norm = String(term || '').trim().toLowerCase();
-          this.clusterBasket = this.clusterBasket.filter((k) => String(k).trim().toLowerCase() !== norm);
-          this.selectedClusterKeywords = this.selectedClusterKeywords.filter((k) => String(k).trim().toLowerCase() !== norm);
-          if (this.clusterBasket.length <= 10) this.basketExpanded = false;
-          if (this.clusterBasket.length <= 3) this.basketTrayOpen = false;
+          this.removeKeywordsFromBasket([term]);
+          this.selectedClusterKeywords = (this.selectedClusterKeywords || []).filter((k) => String(k || '').trim().toLowerCase() !== norm);
+          if (typeof this._syncSelectedClusterSet === 'function') this._syncSelectedClusterSet();
         },
 
         clearBasket() {
           this.clusterBasket = [];
           this.selectedClusterKeywords = [];
-          this.basketExpanded = false;
+          this.basketClusterProvenance = {};
+          this._syncBasketSet();
+          if (typeof this._syncSelectedClusterSet === 'function') this._syncSelectedClusterSet();
+          this.collapseBasketChips();
           this.basketTrayOpen = false;
         },
 
-        _areKeywordsFromActiveCluster(terms) {
+        _resolveBasketClusterProvenance(terms) {
           const list = Array.isArray(terms) ? terms : [];
-          if (list.length === 0) return false;
-          const clusterRows = Array.isArray(this.activeCluster?.keywords) ? this.activeCluster.keywords : [];
-          if (clusterRows.length === 0) return false;
-          const clusterSet = new Set(clusterRows.map((k) => String(k?.keyword || '').trim().toLowerCase()).filter(Boolean));
-          if (clusterSet.size === 0) return false;
-          return list.every((t) => clusterSet.has(String(t || '').trim().toLowerCase()));
+          if (list.length === 0) return { allFromSameCluster: false, sourceClusterId: null };
+          const prov = this.basketClusterProvenance || {};
+          const activeCid = Number(this.activeCluster?.id) > 0 ? Number(this.activeCluster.id) : null;
+          const loadedSet = new Set((Array.isArray(this.activeCluster?.keywords) ? this.activeCluster.keywords : []).map((k) => String(k?.keyword || '').trim().toLowerCase()).filter(Boolean));
+          let missingCount = 0;
+          const clusterCounts = new Map();
+          for (const t of list) {
+            const norm = String(t || '').trim().toLowerCase();
+            if (!norm) continue;
+            const cid = Number(prov[norm]) > 0 ? Number(prov[norm]) : (activeCid && loadedSet.has(norm) ? activeCid : null);
+            if (cid) clusterCounts.set(cid, (clusterCounts.get(cid) || 0) + 1);
+            else missingCount++;
+          }
+          if (clusterCounts.size === 0) return { allFromSameCluster: false, sourceClusterId: null };
+          let topCid = null;
+          let topCount = 0;
+          for (const [cid, cnt] of clusterCounts.entries()) {
+            if (cnt > topCount) { topCid = cid; topCount = cnt; }
+          }
+          return {
+            allFromSameCluster: missingCount === 0 && clusterCounts.size === 1,
+            sourceClusterId: topCid
+          };
+        },
+
+        _areKeywordsFromActiveCluster(terms) {
+          return this._resolveBasketClusterProvenance(terms).allFromSameCluster;
+        },
+
+        findExistingFolderByName(rawName, conflictObj = null) {
+          const norm = String(rawName || '').trim().toLowerCase();
+          if (!norm) return null;
+          const hit = (this.foldersList || []).find((f) => String(f?.name || '').trim().toLowerCase() === norm);
+          if (hit) return hit;
+          if (conflictObj && String(conflictObj.name || '').trim().toLowerCase() === norm) return conflictObj;
+          return null;
+        },
+
+        _ensureFolderInList(folder) {
+          if (!folder || !Number(folder.id)) return;
+          const fid = String(folder.id);
+          if (!(this.foldersList || []).some((f) => String(f?.id) === fid)) {
+            this.foldersList = [...(this.foldersList || []), { id: Number(folder.id), name: String(folder.name || ('Campaign #' + fid)) }];
+          }
+        },
+
+        extractFolderConflictFromError(err, fallbackName = '') {
+          const d = err?.data && typeof err.data === 'object' ? err.data : {};
+          const code = String(err?.code || d.code || d.error || '').toUpperCase();
+          if (Number(err?.status) !== 409 && code !== 'FOLDER_NAME_EXISTS') return null;
+          const ef = d.existing_folder || (d.existing_folder_id ? { id: d.existing_folder_id, name: fallbackName } : null);
+          if (ef && Number(ef.id) > 0) return { id: Number(ef.id), name: String(ef.name || fallbackName).trim() };
+          return { id: null, name: String(fallbackName || '').trim() };
+        },
+
+        getBasketDuplicateFolder() {
+          if (this.basketCampaignForm.mode !== 'new') return null;
+          return this.findExistingFolderByName(this.basketCampaignForm.newName, this.basketCampaignConflict);
+        },
+
+        switchBasketToExistingFolder(folder) {
+          if (!folder?.id) return;
+          this._ensureFolderInList(folder);
+          this.basketCampaignForm.mode = 'existing';
+          this.basketCampaignForm.existingFolderId = String(folder.id);
+          this.basketCampaignConflict = null;
+          this.onBasketExistingFolderChange();
+        },
+
+        getPromoteDuplicateFolder() {
+          if (this.promoteForm.folderId !== '__create_new__') return null;
+          return this.findExistingFolderByName(this.promoteForm.newFolderName, this.promoteCampaignConflict);
+        },
+
+        switchPromoteToExistingFolder(folder) {
+          if (!folder?.id) return;
+          this._ensureFolderInList(folder);
+          this.promoteForm.folderId = String(folder.id);
+          this.promoteForm.newFolderName = '';
+          this.promoteCampaignConflict = null;
+        },
+
+        getQuickCampaignDuplicateFolder() {
+          return this.findExistingFolderByName(this.quickCampaignName, this.quickCampaignConflict);
+        },
+
+        switchQuickCampaignToExisting(folder) {
+          if (!folder?.id) return;
+          this._ensureFolderInList(folder);
+          const idStr = String(folder.id);
+          if (this.quickCampaignTarget === 'promote') this.promoteForm.folderId = idStr;
+          else this.targetCampaignFolderId = idStr;
+          this.quickCampaignConflict = null;
+          this.quickCampaignModalOpen = false;
+        },
+
+        getBasketActiveSurfacesCount() {
+          const s = this.basketCampaignForm?.surfaces || {};
+          return ['search', 'idea_page', 'boards', 'home_feed'].filter((k) => Boolean(s[k])).length;
+        },
+
+        _wsDefaultSerpTopN() {
+          const raw = Number(this.workspaceSettings?.default_serp_top_n ?? 25);
+          return Number.isFinite(raw) ? Math.min(50, Math.max(5, Math.round(raw))) : 25;
+        },
+
+        setBasketCampaignMode(mode) {
+          this.basketCampaignForm.mode = mode === 'new' ? 'new' : 'existing';
+          this.basketCampaignConflict = null;
+          this.onBasketExistingFolderChange();
+        },
+
+        onBasketExistingFolderChange() {
+          const wsDef = this._wsDefaultSerpTopN();
+          if (this.basketCampaignForm.mode === 'new') { this.basketCampaignForm.serpTopN = wsDef; return; }
+          const fid = String(this.basketCampaignForm.existingFolderId || '').trim();
+          const fTop = Number(((this.foldersList || []).find((f) => String(f?.id) === fid) || null)?.serp_top_n);
+          this.basketCampaignForm.serpTopN = (Number.isFinite(fTop) && fTop >= 5 && fTop <= 50) ? Math.round(fTop) : wsDef;
         },
 
         syncBasketCampaignDefaults() {
-          const ws = this.workspaceSettings || {};
-          const et = ws.extraction_targets || {};
-          const rawTopN = Number(ws.default_serp_top_n ?? 25);
-          this.basketCampaignForm.serpTopN = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : 25;
+          const et = this.workspaceSettings?.extraction_targets || {};
+          const hp = this.huntPaths || {};
+          this.basketCampaignForm.serpTopN = this._wsDefaultSerpTopN();
           this.basketCampaignForm.trackTopNDaily = true;
           this.basketCampaignForm.extractNewbornPins = true;
+          this.basketCampaignForm.guestOnlyDiscovery = Boolean(this.guestOnlyDiscovery);
+          this.basketCampaignConflict = null;
           this.basketCampaignForm.surfaces = {
-            search: et.search?.enabled !== false,
-            idea_page: et.idea_page?.enabled !== false,
-            boards: et.boards?.enabled !== false,
-            related_pins: false,
-            home_feed: Boolean(et.home_feed?.enabled)
+            search: hp.search ? Boolean(hp.search.enabled) : (et.search?.enabled !== false),
+            idea_page: hp.idea_page ? Boolean(hp.idea_page.enabled) : (et.idea_page?.enabled !== false),
+            boards: hp.boards ? Boolean(hp.boards.enabled) : (et.boards?.enabled !== false),
+            home_feed: hp.home_feed ? Boolean(hp.home_feed.enabled) : Boolean(et.home_feed?.enabled)
           };
         },
 
         toggleBasketSurface(key) {
-          if (!this.basketCampaignForm.surfaces) {
-            this.syncBasketCampaignDefaults();
-          }
+          if (!this.basketCampaignForm.surfaces) this.syncBasketCampaignDefaults();
           this.basketCampaignForm.surfaces[key] = !this.basketCampaignForm.surfaces[key];
         },
 
@@ -105,11 +263,13 @@ export function getNewbornClientBasketJs() {
           if (this.scopedFolderId) {
             this.basketCampaignForm.mode = 'existing';
             this.basketCampaignForm.existingFolderId = String(this.scopedFolderId);
+            this.onBasketExistingFolderChange();
           } else if (folders.length > 0) {
             this.basketCampaignForm.mode = 'existing';
             const cur = String(this.basketCampaignForm.existingFolderId || '').trim();
             const exists = cur && folders.some((f) => String(f.id) === cur);
             this.basketCampaignForm.existingFolderId = exists ? cur : String(folders[0].id);
+            this.onBasketExistingFolderChange();
           } else {
             this.basketCampaignForm.mode = 'new';
             this.basketCampaignForm.existingFolderId = '';
@@ -118,8 +278,9 @@ export function getNewbornClientBasketJs() {
         },
 
         isBasketCampaignFormValid() {
+          if (this.basketCampaignForm.extractNewbornPins && this.getBasketActiveSurfacesCount() === 0) return false;
           if (this.basketCampaignForm.mode === 'new') {
-            return Boolean(String(this.basketCampaignForm.newName || '').trim());
+            return Boolean(String(this.basketCampaignForm.newName || '').trim()) && !this.getBasketDuplicateFolder();
           }
           const fid = Number(this.basketCampaignForm.existingFolderId);
           return Number.isInteger(fid) && fid > 0;
@@ -136,66 +297,95 @@ export function getNewbornClientBasketJs() {
           this._openCampaignModalForKeywords([clean], { fromBasket: false });
         },
 
+        _formatBasketIntakeOutcomeToast(intakeData, count, { runSerp, extractNewborn }) {
+          const notes = [];
+          const serpArr = Array.isArray(intakeData?.serp_results) ? intakeData.serp_results : [];
+          for (const sr of serpArr) {
+            if (sr?.skipped) notes.push('SERP skipped (' + (sr.reason || 'paused') + ')');
+            else if (sr?.error) notes.push('SERP error (' + sr.error + ')');
+          }
+          if (intakeData?.newborn_run?.skipped) notes.push('Newborn skipped (' + (intakeData.newborn_run.reason || 'paused') + ')');
+          else if (intakeData?.newborn_run?.error) notes.push('Newborn error (' + intakeData.newborn_run.error + ')');
+          if (Array.isArray(intakeData?.preflight_warnings)) {
+            for (const w of intakeData.preflight_warnings) { if (w) notes.push(String(w)); }
+          }
+          if (Array.isArray(intakeData?.expansions_summary?.errors) && intakeData.expansions_summary.errors.length > 0) {
+            notes.push('Expansion note (' + intakeData.expansions_summary.errors[0] + ')');
+          }
+          if (notes.length > 0) {
+            return { message: 'Saved ' + count + ' keyword(s) with notes: ' + notes.join('; '), type: 'warning' };
+          }
+          if (!runSerp && !extractNewborn) {
+            return { message: 'Saved ' + count + ' keyword(s) to Campaign (no crawls queued).', type: 'info' };
+          }
+          const mode = String(intakeData?.execution_mode || this.workspaceSettings?.execution_mode || 'fleet').toLowerCase();
+          const anyQueued = Boolean(intakeData?.newborn_run?.queued || intakeData?.newborn_run?.run?.id || serpArr.some((s) => s?.dispatched || s?.queued));
+          if (mode === 'direct' && !anyQueued) {
+            return { message: 'Completed direct intake for ' + count + ' keyword(s) in Campaign.', type: 'success' };
+          }
+          return { message: 'Queued intake for ' + count + ' keyword(s) in Campaign.', type: 'success' };
+        },
+
         async submitBasketToCampaign() {
           const sourceList = (Array.isArray(this.campaignModalKeywords) && this.campaignModalKeywords.length > 0)
             ? this.campaignModalKeywords
             : this.clusterBasket;
           const keywords = Array.from(new Set(sourceList.map((k) => String(k || '').trim()).filter(Boolean)));
-          if (keywords.length === 0 || this.isSubmittingBasketCampaign) return;
+          if (keywords.length === 0 || this.isSubmittingBasketCampaign || !this.isBasketCampaignFormValid()) return;
           if (keywords.length > 500) {
             this.toast('Maximum 500 keywords allowed per campaign intake batch (received ' + keywords.length + ').', 'warning');
             return;
           }
+          const isNewFolderMode = this.basketCampaignForm.mode === 'new';
+          const newName = isNewFolderMode ? String(this.basketCampaignForm.newName || '').trim() : '';
           this.isSubmittingBasketCampaign = true;
+          this.basketCampaignConflict = null;
           try {
-            const wsRawDefault = Number(this.workspaceSettings?.default_serp_top_n ?? 25);
-            const wsDefaultTopN = Number.isFinite(wsRawDefault) ? Math.min(50, Math.max(5, Math.round(wsRawDefault))) : 25;
-            const rawTopN = Number(this.basketCampaignForm.serpTopN || wsDefaultTopN);
-            const topN = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : wsDefaultTopN;
-            const isExplicitTopN = this.basketCampaignForm.serpTopN != null && Number.isFinite(Number(this.basketCampaignForm.serpTopN)) && topN !== wsDefaultTopN;
-            const isNewFolderMode = this.basketCampaignForm.mode === 'new';
+            let inheritedTopN = this._wsDefaultSerpTopN();
             let folderId = null;
             let createFolderPayload = null;
-            if (isNewFolderMode) {
-              const name = String(this.basketCampaignForm.newName || '').trim();
-              if (!name) throw new Error('Campaign name is required.');
-              createFolderPayload = { name, serp_top_n: isExplicitTopN ? topN : null };
-            } else {
+            if (!isNewFolderMode) {
               const rawExisting = String(this.basketCampaignForm.existingFolderId || '').trim();
               const parsedId = rawExisting ? Number(rawExisting) : 0;
-              if (!Number.isInteger(parsedId) || parsedId <= 0) {
-                throw new Error('Select a target campaign before saving.');
-              }
+              if (!Number.isInteger(parsedId) || parsedId <= 0) throw new Error('Select a target campaign before saving.');
               folderId = parsedId;
+              const fTop = Number(((this.foldersList || []).find((f) => String(f?.id) === rawExisting) || null)?.serp_top_n);
+              if (Number.isFinite(fTop) && fTop >= 5 && fTop <= 50) inheritedTopN = Math.round(fTop);
+            }
+            const rawTopN = Number(this.basketCampaignForm.serpTopN);
+            const clampedTopN = (this.basketCampaignForm.serpTopN != null && this.basketCampaignForm.serpTopN !== '' && Number.isFinite(rawTopN))
+              ? Math.min(50, Math.max(5, Math.round(rawTopN)))
+              : inheritedTopN;
+            const hasTopNOverride = clampedTopN !== inheritedTopN;
+            if (isNewFolderMode) {
+              if (!newName) throw new Error('Campaign name is required.');
+              createFolderPayload = { name: newName, serp_top_n: hasTopNOverride ? clampedTopN : null };
             }
             const extractNewborn = Boolean(this.basketCampaignForm.extractNewbornPins !== false);
-            const alreadyExpandedInCluster = this._areKeywordsFromActiveCluster(keywords);
-            const sourceClusterId = alreadyExpandedInCluster && Number(this.activeCluster?.id) > 0
-              ? Number(this.activeCluster.id)
-              : null;
+            const runSerp = Boolean(this.basketCampaignForm.trackTopNDaily);
+            const prov = this._resolveBasketClusterProvenance(keywords);
             const rawSurfaces = this.basketCampaignForm.surfaces || {};
             const surfaces = {
-              search: rawSurfaces.search !== false,
-              idea_page: rawSurfaces.idea_page !== false,
-              boards: rawSurfaces.boards !== false,
-              related_pins: Boolean(rawSurfaces.related_pins === true),
-              home_feed: Boolean(rawSurfaces.home_feed === true)
+              search: Boolean(rawSurfaces.search),
+              idea_page: Boolean(rawSurfaces.idea_page),
+              boards: Boolean(rawSurfaces.boards),
+              home_feed: Boolean(rawSurfaces.home_feed)
             };
             const { data: intakeData } = await this.apiJson('/api/keywords/intake', {
               method: 'POST',
               body: JSON.stringify({
                 keywords,
-                ...(createFolderPayload ? { create_folder: createFolderPayload } : { folder_id: folderId }),
+                ...(createFolderPayload ? { create_folder: createFolderPayload, strict_create: true } : { folder_id: folderId }),
                 country: this.selectedCountry || 'US',
-                serp_top_n: topN,
+                ...(hasTopNOverride ? { serp_top_n: clampedTopN } : {}),
                 capsule_mode: this.capsuleMode || 'smart_compound',
                 execution_mode: this.workspaceSettings?.execution_mode || 'fleet',
-                run_expansion: !alreadyExpandedInCluster,
-                ...(sourceClusterId ? { source_cluster_id: sourceClusterId } : {}),
-                run_serp: Boolean(this.basketCampaignForm.trackTopNDaily),
+                guest_only_discovery: Boolean(this.basketCampaignForm.guestOnlyDiscovery),
+                run_expansion: !prov.allFromSameCluster,
+                ...(prov.sourceClusterId ? { source_cluster_id: prov.sourceClusterId } : {}),
+                run_serp: runSerp,
                 extract_newborn_pins: extractNewborn,
                 run_newborn: extractNewborn,
-                enable_related_pins: Boolean(surfaces.related_pins),
                 surfaces
               })
             });
@@ -209,8 +399,16 @@ export function getNewbornClientBasketJs() {
             this.campaignModalKeywords = [];
             if (shouldClearBasket) this.clearBasket();
             if (resolvedFolderId > 0 && typeof window !== 'undefined') window.PAE?.emitCampaignCountsUpdated?.({ folder_id: resolvedFolderId });
-            this.toast('Queued intake for ' + keywords.length + ' keyword(s) in Campaign', 'success');
+            const outcome = this._formatBasketIntakeOutcomeToast(intakeData, keywords.length, { runSerp, extractNewborn });
+            this.toast(outcome.message, outcome.type);
           } catch (err) {
+            const conflict = isNewFolderMode ? this.extractFolderConflictFromError(err, newName) : null;
+            if (conflict) {
+              this.basketCampaignConflict = conflict;
+              this._ensureFolderInList(conflict);
+              this.toast(err.message || ('Campaign "' + newName + '" already exists.'), 'warning');
+              return;
+            }
             if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Campaign save failed: ' + err.message, 'error');
           } finally {
             this.isSubmittingBasketCampaign = false;

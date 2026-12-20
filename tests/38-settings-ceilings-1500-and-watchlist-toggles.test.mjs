@@ -41,13 +41,12 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.ok(Buffer.byteLength(html, 'utf8') < 120 * 1024, '/settings HTML must stay < 120 KiB');
     assert.ok(html.includes('Default SERP Top N (5–50)') && html.includes('min="5" max="50"') && !html.includes('max="100"'));
 
-    // Verify all 6 empirical ceiling helper sub-labels & aligned HTML max attributes
+    // Verify all 5 empirical ceiling helper sub-labels & aligned HTML max attributes (ext-related retired per Option A)
     for (const [id, expectedMax, snippet] of [
       ['ext-search-hint', 'max="1000"', 'Auth ~820/query'],
       ['ext-boards-hint', 'max="50"', 'Zero-cookie (cap 50)'],
       ['ext-board-pins-hint', 'max="400"', 'Auth ~360'],
       ['ext-ideas-hint', 'max="1000"', 'Auth ~560/topic'],
-      ['ext-related-hint', 'max="2000"', 'Depth cap per seed'],
       ['ext-home-hint', 'max="2000"', 'Auth 1,900+ scroll']
     ]) {
       assert.ok(html.includes(`id="${id}"`), `Missing empirical hint element #${id}`);
@@ -55,6 +54,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       assert.ok(html.includes(expectedMax), `Missing aligned ${expectedMax} cap in /settings`);
       assert.ok(html.includes(snippet), `Missing empirical ceiling copy "${snippet}"`);
     }
+    assert.equal(html.includes('id="ext-related-hint"'), false, 'Retired Card 1 ext-related-hint must be absent');
     assert.equal(html.includes('Enable Related Pins extraction'), false, 'Retired extraction_targets.related_pins.enabled checkbox must be absent');
 
     assert.deepEqual(EXTRACTION_TARGET_BOUNDS, {
@@ -62,11 +62,10 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       boards_max_boards_per_keyword: { min: 1, max: 50 },
       boards_pins_per_board: { min: 10, max: 400 },
       idea_page: { min: 10, max: 1000 },
-      home_feed: { min: 10, max: 2000 },
-      related_pins: { min: 10, max: 2000 }
+      home_feed: { min: 10, max: 2000 }
     });
 
-    // Fantasy values clamp strictly to empirical bounds; defaults remain untouched
+    // Fantasy values clamp strictly to empirical bounds; legacy related_pins is silently stripped
     const clamped = normalizeExtractionTargets({
       search: { target_pins: 99999 },
       boards: { max_boards_per_keyword: 5000, target_pins_per_board: 9000 },
@@ -78,8 +77,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal(clamped.boards.max_boards_per_keyword, 50);
     assert.equal(clamped.boards.target_pins_per_board, 400);
     assert.equal(clamped.idea_page.target_pins, 1000);
-    assert.equal(clamped.related_pins.target_pins, 2000);
-    assert.equal('enabled' in clamped.related_pins, false);
+    assert.equal('related_pins' in clamped, false);
     assert.equal(clamped.home_feed.target_pins, 2000);
 
     const defaults = normalizeExtractionTargets({});
@@ -87,7 +85,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal(defaults.boards.max_boards_per_keyword, 5);
     assert.equal(defaults.boards.target_pins_per_board, 100);
     assert.equal(defaults.idea_page.target_pins, 250);
-    assert.equal(defaults.related_pins.target_pins, 300);
+    assert.equal('related_pins' in defaults, false);
     assert.equal(defaults.home_feed.target_pins, 250);
 
     // Newborn normalizer + workspace extraction projection + direct hunt overrides respect identical caps
@@ -110,7 +108,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal(nbNorm.discovery.surfaces.board_feed.target_pins_per_board, 400);
     assert.equal(nbNorm.discovery.surfaces.board_more_ideas.target_pins_per_board, 400);
     assert.equal(nbNorm.discovery.surfaces.ideas_feeds.target_pins, 1000);
-    assert.equal(nbNorm.discovery.surfaces.related_pin_snowball.target_pins, 2000);
+    assert.equal('related_pin_snowball' in nbNorm.discovery.surfaces, false);
     assert.equal(nbNorm.discovery.surfaces.home_feed.target_pins, 2000);
 
     const projected = applyWorkspaceExtractionTargetsToSettings(
@@ -136,7 +134,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal(huntOv.discovery.surfaces.fresh_boards.target_pins_per_board, 400);
     assert.equal(huntOv.discovery.surfaces.ideas_feeds.target_pins, 1000);
     assert.equal(huntOv.discovery.surfaces.home_feed.target_pins, 2000);
-    assert.equal(huntOv.discovery.surfaces.related_pin_snowball.target_pins, 2000);
+    assert.equal('related_pin_snowball' in huntOv.discovery.surfaces, false);
   });
 
   it('enforces canonical 1500 min_repin defaults across workspace, Newborn, keywords & /settings UI', async () => {

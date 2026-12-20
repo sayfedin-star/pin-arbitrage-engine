@@ -180,10 +180,19 @@ export function registerServerErrorHandler(app) {
     }
     const status = isSyntax ? 400 : (err?.statusCode || err?.status || 500);
     const errorCode = status === 409 ? (err?.code || 'CONFLICT') : (ERROR_STATUS_CODES[status] || 'INTERNAL_SERVER_ERROR');
+    const existingFolder = (status === 409 && err?.existing_folder && typeof err.existing_folder === 'object' && !Array.isArray(err.existing_folder))
+      ? { id: Number(err.existing_folder.id), name: String(err.existing_folder.name || '') }
+      : null;
+    const existingFolderId = Number.isInteger(Number(err?.existing_folder_id)) && Number(err.existing_folder_id) > 0
+      ? Number(err.existing_folder_id)
+      : (existingFolder && Number.isInteger(existingFolder.id) && existingFolder.id > 0 ? existingFolder.id : null);
     return sendNoStoreReply(reply, status, 'application/json; charset=utf-8', {
       success: false,
       error: errorCode,
-      message: redactSecrets(err?.message || 'An unexpected internal error occurred')
+      ...(status === 409 && err?.code ? { code: err.code } : {}),
+      message: redactSecrets(err?.message || 'An unexpected internal error occurred'),
+      ...(existingFolder && Number.isInteger(existingFolder.id) && existingFolder.id > 0 ? { existing_folder: existingFolder } : {}),
+      ...(existingFolderId ? { existing_folder_id: existingFolderId } : {})
     });
   });
 }

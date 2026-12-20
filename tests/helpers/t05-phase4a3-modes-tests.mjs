@@ -270,6 +270,7 @@ export async function runPhase4A3ModesABGatingTests() {
   const scopeSql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20, execution_mode: 'fleet', pin_graph_rules: {} }];
+    if (/FROM keyword_folder_items/i.test(q) && /COUNT\(\*\)/i.test(q)) return [{ total_cnt: 1, active_cnt: 1 }];
     if (/FROM keyword_folders/i.test(q)) return [{ id: 13, name: 'WS2 Active', workspace_id: 2, serp_top_n: 20, serp_crawl_enabled: true, velocity_tracking_enabled: true, newborn_crawl_enabled: true, pin_graph_rules: {}, metadata: {} }];
     if (/other_workspace_count/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM tracked_keywords/i.test(q)) return [{ id: 801, keyword: 'matcha latte', target_pin_count: 20 }];

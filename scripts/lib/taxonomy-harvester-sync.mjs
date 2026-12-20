@@ -6,10 +6,10 @@
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
-import { interestSlugPgExprSql } from '../../src/domain/interest-slug.mjs';
+import { interestSlugPgExprSql, normalizePinterestInterestId } from '../../src/domain/interest-slug.mjs';
 import { toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
-import { sanitizeForJsonb, sleepAbortable } from '../../src/utils.mjs';
+import { parseJsonArray, parseJsonObject, sanitizeForJsonb, sleepAbortable } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { buildCanonicalTaxonomyChain } from '../../src/modules/keywords/taxonomy-service.mjs';
 import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
@@ -19,6 +19,7 @@ import {
   invalidateTaxonomyCache,
   isPgProgrammingError
 } from '../../src/modules/keywords/trends-cache.mjs';
+import { computeClusterKeywordScore } from '../../src/modules/newborn/cluster-score-ssot.mjs';
 import { getClusterKeywordCounts, listClusterKeywordsForWork } from '../../src/modules/newborn/cluster-keywords-repo.mjs';
 import { normalizeClusterTerm, syncSeedIdeaPageFromCanonicalRow } from '../../src/modules/newborn/cluster-builder-scoring.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
@@ -44,17 +45,17 @@ export async function flushCacheEntries(writeSql, cacheEntries, batchSize, { cou
 }
 
 function buildDomainSyncPayload({ slug, term, mappedData, workspaceId = null } = {}) {
-  const interestId = toSafePrimitiveString(mappedData?.interest_id || mappedData?.id || '').trim() || null;
+  const interestId = normalizePinterestInterestId(mappedData?.interest_id ?? mappedData?.id);
   const rawVol = mappedData?.internal_search_count !== undefined ? mappedData.internal_search_count : mappedData?.search_volume;
   const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0) ? Math.round(Number(rawVol)) : null;
   const vol = (parsedVol === 0 && mappedData?.has_explicit_volume !== true) ? null : parsedVol;
-  const ideaUrl = sanitizeHttpUrl(toSafePrimitiveString(mappedData?.canonical_url || ''), { pinterestBase: true }) || null;
+  const ideaUrl = interestId ? (sanitizeHttpUrl(toSafePrimitiveString(mappedData?.canonical_url || ''), { pinterestBase: true }) || null) : null;
   const rawCrumbs = Array.isArray(mappedData?.seo_breadcrumb_links) && mappedData.seo_breadcrumb_links.length > 0
     ? mappedData.seo_breadcrumb_links
     : (Array.isArray(mappedData?.seo_breadcrumbs) && mappedData.seo_breadcrumbs.length > 0
       ? mappedData.seo_breadcrumbs
       : (Array.isArray(mappedData?.breadcrumbs) ? mappedData.breadcrumbs : []));
-  const chain = buildCanonicalTaxonomyChain(rawCrumbs, { keyword: mappedData?.name || term || '', interestId, searchVolume: vol });
+  const chain = interestId ? buildCanonicalTaxonomyChain(rawCrumbs, { keyword: mappedData?.name || term || '', interestId, searchVolume: vol }) : [];
   const wid = toPositiveIntOrNull(workspaceId);
   return { slug: String(slug || '').trim(), vol, interestId, ideaUrl, chain, wid };
 }
@@ -65,7 +66,7 @@ async function syncMappedTaxonomyBatchToDomainTables(sql, mappedItems = [], { wo
   for (const item of mappedItems) {
     if (!item?.slug || !item?.mappedData) continue;
     const p = buildDomainSyncPayload({ ...item, workspaceId: item.workspaceId ?? workspaceId });
-    if (p.slug) bySlug.set(p.slug, p);
+    if (p.slug && p.interestId) bySlug.set(p.slug, p);
   }
   if (bySlug.size === 0) return { keywordsUpdated: 0, expansionsUpdated: 0 };
   const sorted = Array.from(bySlug.values()).sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
@@ -144,7 +145,7 @@ export async function flushDomainSyncItems(writeSql, mappedItems, { batchSize, w
   return { keywordsSynced, expansionsSynced };
 }
 
-async function finalizeClusterSyncScope(sql, { clusterScope, resolvedEntries = [], effCountry, rateLimited = false } = {}) {
+async function finalizeClusterSyncScope(sql, { clusterScope, resolvedEntries = [], touchedSlugs = [], effCountry, rateLimited = false } = {}) {
   const cid = clusterScope.clusterId;
   const wid = clusterScope.workspaceId;
   let clusterKeywordsSynced = 0;
@@ -153,21 +154,66 @@ async function finalizeClusterSyncScope(sql, { clusterScope, resolvedEntries = [
     clusterKeywordsSynced = Number(wt.clusterKeywordsUpdated || 0);
   }
   const nowIso = new Date().toISOString();
-  await sql`
+  const touchedArr = Array.from(new Set((Array.isArray(touchedSlugs) ? touchedSlugs : []).map((s) => String(s || '').trim()).filter(Boolean)));
+  const updatedRows = await sql`
     UPDATE newborn_cluster_keywords nck
-    SET interest_id = COALESCE(CASE WHEN pit.mapped THEN pit.interest_id END, nck.interest_id),
-        idea_url = COALESCE(CASE WHEN pit.mapped THEN pit.canonical_url END, nck.idea_url),
+    SET interest_id = CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' THEN pit.interest_id ELSE NULL END,
+        idea_url = CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' THEN COALESCE(pit.canonical_url, nck.idea_url) ELSE NULL END,
         volume_error = FALSE, volume_error_reason = NULL,
-        metadata = COALESCE(nck.metadata, '{}'::jsonb) || jsonb_build_object(
-          'volume_enriched', TRUE,
-          'has_taxonomy', (pit.mapped = TRUE AND pit.interest_id IS NOT NULL),
-          'last_enriched_at', ${nowIso}::text
-        ),
+        metadata = (CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' THEN COALESCE(nck.metadata, '{}'::jsonb) ELSE (COALESCE(nck.metadata, '{}'::jsonb) - 'volume') END)
+          || jsonb_build_object(
+            'volume_enriched', TRUE,
+            'has_taxonomy', (pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$'),
+            'last_enriched_at', to_char(COALESCE(pit.updated_at, NOW()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          )
+          || CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' AND pit.search_volume IS NOT NULL AND pit.search_volume > 0
+                  THEN jsonb_build_object('volume', pit.search_volume) ELSE '{}'::jsonb END,
         updated_at = NOW()
     FROM pinterest_interest_taxonomy pit
     WHERE nck.cluster_id = ${cid}::bigint AND nck.workspace_id = ${wid}::int
-      AND pit.country = ${effCountry} AND pit.slug = nck.slug;
+      AND pit.country = ${effCountry} AND pit.slug = nck.slug
+      AND (
+        (${touchedArr.length > 0}::boolean AND nck.slug = ANY(${touchedArr}::text[]))
+        OR nck.volume_error = TRUE
+        OR COALESCE((nck.metadata->>'volume_enriched')::boolean, FALSE) = FALSE
+        OR nck.interest_id IS DISTINCT FROM (CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' THEN pit.interest_id ELSE NULL END)
+        OR COALESCE((nck.metadata->>'has_taxonomy')::boolean, FALSE) IS DISTINCT FROM (pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$')
+      )
+    RETURNING nck.normalized_keyword, nck.interest_id, nck.sources, nck.weekly_change, nck.monthly_change,
+              nck.yearly_change, nck.predicted_90d_growth, nck.predicted_peak_date, nck.sort_score, nck.metadata,
+              CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' THEN pit.search_volume ELSE NULL END AS pit_search_volume;
   `;
+  const scoreUpdates = [];
+  for (const row of (Array.isArray(updatedRows) ? updatedRows : [])) {
+    const nk = normalizeClusterTerm(row?.normalized_keyword);
+    if (!nk) continue;
+    const meta = parseJsonObject(row.metadata, { fallback: {} });
+    const nextScore = computeClusterKeywordScore({
+      volume: row.pit_search_volume ?? meta.volume ?? null,
+      weekly_change: row.weekly_change, monthly_change: row.monthly_change, yearly_change: row.yearly_change,
+      sources: parseJsonArray(row.sources), interest_id: row.interest_id,
+      has_taxonomy: meta.has_taxonomy === true || Boolean(normalizePinterestInterestId(row.interest_id)),
+      has_prediction: meta.has_prediction, predicted_90d_growth: row.predicted_90d_growth,
+      predicted_peak_date: row.predicted_peak_date, is_predicted_peak_rising: meta.is_predicted_peak_rising === true,
+      metadata: meta
+    });
+    const prevScore = Number(row.sort_score);
+    if (!Number.isFinite(prevScore) || Math.abs(nextScore - prevScore) >= 0.05) {
+      scoreUpdates.push({ normalized_keyword: nk, sort_score: nextScore });
+    }
+  }
+  if (scoreUpdates.length > 0) {
+    await sql`
+      WITH incoming AS (
+        SELECT r.normalized_keyword, r.sort_score
+        FROM jsonb_to_recordset(${jsonbParam(sql, scoreUpdates)}) AS r(normalized_keyword text, sort_score double precision)
+      )
+      UPDATE newborn_cluster_keywords nck
+      SET sort_score = inc.sort_score, updated_at = NOW()
+      FROM incoming inc
+      WHERE nck.cluster_id = ${cid}::bigint AND nck.workspace_id = ${wid}::int AND nck.normalized_keyword = inc.normalized_keyword;
+    `;
+  }
 
   const [clusterRows, counts, seedRows] = await Promise.all([
     sql`SELECT id, workspace_id, seed_keyword, idea_page, metadata FROM newborn_keyword_clusters WHERE id = ${cid}::bigint AND workspace_id = ${wid}::int LIMIT 1;`,
@@ -210,9 +256,19 @@ export async function finalizeTaxonomyHarvest(sql, {
   });
   const clusterScopes = scopes.filter((sc) => sc.kind === 'cluster' && sc.clusterId);
   const effCountry = normalizeHarvestCountry(explicitCountry || clusterScopes[0]?.country || 'US');
-  const uniqueSlugs = Array.from(new Set(
-    (Array.isArray(slugs) ? slugs : []).map((s) => String(typeof s === 'string' ? s : (s?.slug ?? '')).trim()).filter(Boolean)
-  ));
+  const termsBySlug = new Map();
+  const uniqueSlugsSet = new Set();
+  for (const rawItem of (Array.isArray(slugs) ? slugs : [])) {
+    const slug = String(typeof rawItem === 'string' ? rawItem : (rawItem?.slug ?? '')).trim();
+    if (!slug) continue;
+    uniqueSlugsSet.add(slug);
+    const rawTerm = typeof rawItem === 'object' && rawItem !== null ? String(rawItem.term ?? rawItem.normalizedKeyword ?? '').trim() : '';
+    if (rawTerm) {
+      if (!termsBySlug.has(slug)) termsBySlug.set(slug, new Set());
+      termsBySlug.get(slug).add(rawTerm);
+    }
+  }
+  const uniqueSlugs = Array.from(uniqueSlugsSet);
   let keywordsSynced = 0;
   let expansionsSynced = 0;
   let clusterKeywordsSynced = 0;
@@ -225,9 +281,12 @@ export async function finalizeTaxonomyHarvest(sql, {
       const entries = await getInterestTaxonomyCacheEntries(sql, uniqueSlugs.slice(i, i + safeChunk), { country: effCountry });
       for (const [slug, entry] of entries.entries()) {
         if (!entry?.hit || !entry.payload) continue;
-        resolvedEntries.push({ ...entry.payload, slug, keyword: entry.payload.name || slug });
-        if (entry.payload.mapped === false) continue;
-        mappedItems.push({ slug, term: entry.payload.name || slug, mappedData: entry.payload, workspaceId });
+        const origTerms = termsBySlug.has(slug) ? Array.from(termsBySlug.get(slug)) : [entry.payload.name || slug];
+        for (const origTerm of origTerms) {
+          resolvedEntries.push({ ...entry.payload, slug, keyword: origTerm });
+        }
+        if (entry.payload.mapped === false || !normalizePinterestInterestId(entry.payload.interest_id ?? entry.payload.id)) continue;
+        mappedItems.push({ slug, term: origTerms[0] || entry.payload.name || slug, mappedData: entry.payload, workspaceId });
       }
     }
     if (mappedItems.length > 0) {
@@ -239,7 +298,9 @@ export async function finalizeTaxonomyHarvest(sql, {
 
   for (const cs of clusterScopes) {
     try {
-      const cRes = await finalizeClusterSyncScope(sql, { clusterScope: cs, resolvedEntries, effCountry: cs.country || effCountry, rateLimited });
+      const cRes = await finalizeClusterSyncScope(sql, {
+        clusterScope: cs, resolvedEntries, touchedSlugs: uniqueSlugs, effCountry: cs.country || effCountry, rateLimited
+      });
       clusterKeywordsSynced += cRes.clusterKeywordsSynced;
     } catch (err) {
       if (isPgProgrammingError(err)) throw err;

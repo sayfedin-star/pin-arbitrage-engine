@@ -44,8 +44,7 @@ export function getSettingsClientConstantsAndDefaultsJs() {
       search: { enabled: true, target_pins: 500 },
       boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
       idea_page: { enabled: true, target_pins: 250 },
-      home_feed: { enabled: false, target_pins: 250 },
-      related_pins: { target_pins: 300 }
+      home_feed: { enabled: false, target_pins: 250 }
     },
     pin_graph_rules: {
       min_saves: 100,
@@ -238,9 +237,6 @@ export function getSettingsClientFormHelpersJs() {
         home_feed: {
           enabled: Boolean(ext.home_feed?.enabled),
           target_pins: Number(ext.home_feed?.target_pins ?? 250)
-        },
-        related_pins: {
-          target_pins: Number(ext.related_pins?.target_pins ?? 300)
         }
       };
 

@@ -7,10 +7,13 @@
 
 import { sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { isPeakMetricsChecked } from '../../core/pinterest/trends-metrics.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded, sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { hydrateTermsFromGlobalKnowledge } from '../keywords/taxonomy-knowledge-ssot.mjs';
+import { resolveTrendsLatestAvailableDate } from './surface-trends.mjs';
 import {
   upsertClusterKeywords,
   queryClusterKeywordsPage,
@@ -19,6 +22,7 @@ import {
 import {
   normalizeClusterTerm,
   mergeClusterKeywordEntries,
+  computeClusterSourceCounts,
   syncSeedIdeaPageFromCanonicalRow
 } from './cluster-builder-scoring.mjs';
 import {
@@ -68,7 +72,9 @@ export function sanitizeNewbornClusterWireRow(row, { decodeText = true } = {}) {
     }
   }
   if (Array.isArray(out.keywords)) {
-    out.keywords = out.keywords.map((k) => sanitizeClusterObjectUrls(k, [['idea_url', { allowRelative: true }], ['image_url', undefined]], decodeText));
+    out.keywords = out.keywords.map((k) => (typeof k === 'string'
+      ? decodeWireTextOnce(k, already)
+      : sanitizeClusterObjectUrls(k, [['idea_url', { allowRelative: true }], ['image_url', undefined]], decodeText)));
   }
   if (Array.isArray(out.discovered_accounts)) {
     out.discovered_accounts = out.discovered_accounts.map((a) => sanitizeClusterObjectUrls(a, [['image_url', undefined], ['profile_url', { allowRelative: true }]], decodeText));
@@ -129,7 +135,8 @@ export async function getNewbornKeywordClusterById(sql, clusterId, { workspaceId
   const failedVolumeCount = pageData.counts.failed;
   const remainingCount = pageData.counts.total > 0 ? pageData.counts.remaining : Math.max(0, totalCount - enrichedCount);
   const seedTerm = normalizeClusterTerm(row.seed_keyword);
-  const seedRow = seedTerm ? pageData.keywords.find((k) => normalizeClusterTerm(k.keyword) === seedTerm) : null;
+  const seedSlug = slugifyInterestTerm(seedTerm);
+  const seedRow = seedTerm ? pageData.keywords.find((k) => normalizeClusterTerm(k.keyword) === seedTerm || (seedSlug && slugifyInterestTerm(k.keyword) === seedSlug)) : null;
   const syncedIdeaPage = seedRow ? syncSeedIdeaPageFromCanonicalRow(row.idea_page, seedTerm, seedRow) : row.idea_page;
   const lastEnrichedAt = pageData.counts.last_enriched_at || row.metadata?.last_enriched_at || null;
 
@@ -143,6 +150,7 @@ export async function getNewbornKeywordClusterById(sql, clusterId, { workspaceId
     failed_volume_count: failedVolumeCount,
     last_run_id: row.last_run_id ? Number(row.last_run_id) : null,
     remaining_unenriched_count: remainingCount,
+    source_counts: pageData.counts.source_counts,
     pagination: pageData.pagination,
     last_enriched_at: lastEnrichedAt
   });
@@ -152,8 +160,8 @@ export async function getNewbornKeywordClusterById(sql, clusterId, { workspaceId
  * Paginated cluster keywords endpoint backend (`GET /api/newborn/clusters/:id/keywords`).
  */
 export async function getNewbornClusterKeywordsPage(sql, clusterId, {
-  workspaceId = null, page = 1, limit = 50, q = '', source = 'all',
-  taxonomyOnly = false, minVolume = 0, sort = 'score', sortDir = 'desc'
+  workspaceId = null, page = 1, limit = 50, q = '', includeTerms = [], excludeTerms = [],
+  source = 'all', taxonomyOnly = false, minVolume = 0, sort = 'score', sortDir = 'desc', fields = 'full'
 } = {}) {
   if (!sql || typeof sql !== 'function') return null;
   const numericId = parseStrictPositiveInt(clusterId);
@@ -166,19 +174,21 @@ export async function getNewbornClusterKeywordsPage(sql, clusterId, {
   const country = row.country || 'US';
   const pageData = await queryClusterKeywordsPage(sql, {
     clusterId: numericId, workspaceId: effectiveWid, country,
-    page, limit, q, source, taxonomyOnly, minVolume, sort, sortDir
+    page, limit, q, includeTerms, excludeTerms, source, taxonomyOnly, minVolume, sort, sortDir, fields
   });
   const sanitized = sanitizeNewbornClusterWireRow({ keywords: pageData.keywords });
   return {
     cluster_id: numericId,
     country,
+    ...(pageData.fields ? { fields: pageData.fields } : {}),
     keywords: sanitized.keywords,
     page: pageData.pagination.page,
     limit: pageData.pagination.limit,
     total: pageData.pagination.total,
     total_pages: pageData.pagination.total_pages,
     has_more: pageData.pagination.has_more,
-    counts: pageData.counts
+    counts: pageData.counts,
+    source_counts: pageData.counts.source_counts
   };
 }
 
@@ -277,10 +287,17 @@ export async function enrichClusterRemainingVolumes(sql, clusterId, options = {}
             if (k.canonical_url) row.idea_url = k.canonical_url;
             if (k.search_volume != null && k.search_volume > 0) { row.volume = k.search_volume; row.formatted_volume = k.search_volume.toLocaleString('en-US'); }
             if (Array.isArray(k.seo_breadcrumbs) && k.seo_breadcrumbs.length > 0) row.seo_breadcrumbs = k.seo_breadcrumbs.map((b) => (typeof b === 'string' ? b : b?.name)).filter(Boolean);
+          } else {
+            row.has_taxonomy = false;
+            row.interest_id = null;
+            row.idea_url = null;
+            row.volume = null;
+            row.formatted_volume = null;
           }
           if (k.weekly_change != null && row.weekly_change == null) row.weekly_change = k.weekly_change;
           if (k.monthly_change != null && row.monthly_change == null) row.monthly_change = k.monthly_change;
           if (k.yearly_change != null && row.yearly_change == null) row.yearly_change = k.yearly_change;
+          if (k.metrics_checked) row.metrics_checked = true;
           if (k.predicted_90d_growth != null && row.predicted_90d_growth == null) { row.predicted_90d_growth = k.predicted_90d_growth; row.has_prediction = true; }
           if (k.predicted_peak_date && !row.predicted_peak_date) { row.predicted_peak_date = k.predicted_peak_date; row.has_prediction = true; }
           if (k.last_enriched_at) row.last_enriched_at = k.last_enriched_at;
@@ -298,9 +315,13 @@ export async function enrichClusterRemainingVolumes(sql, clusterId, options = {}
       newlyFailed += enrichStats.failedCount;
       rateLimited = enrichStats.rateLimited;
     }
-    const needPeaks = pending.filter((r) => retryKeywordsSet.size > 0 || (r.predicted_90d_growth == null && !r.predicted_peak_date));
+    const needPeaks = pending.filter((r) => retryKeywordsSet.size > 0 || !isPeakMetricsChecked(r));
     if (needPeaks.length > 0) {
-      await enrichPredictedPeaksBatch(router, needPeaks, country, { sql, workspaceId: effectiveWid, clusterId: numericId });
+      const latestDate = await resolveTrendsLatestAvailableDate(router).catch(() => null);
+      const peaksStats = await enrichPredictedPeaksBatch(router, needPeaks, country, {
+        endDate: latestDate, sql, workspaceId: effectiveWid, clusterId: numericId
+      });
+      if (peaksStats?.rateLimited) rateLimited = true;
     }
   }
 
@@ -310,7 +331,8 @@ export async function enrichClusterRemainingVolumes(sql, clusterId, options = {}
     l1Interest: existing.l1_interest || 'all'
   });
   const seedTerm = normalizeClusterTerm(existing.seed_keyword);
-  const reMergedSeed = seedTerm ? reMerged.find((k) => k.keyword === seedTerm) : null;
+  const seedSlug = slugifyInterestTerm(seedTerm);
+  const reMergedSeed = seedTerm ? reMerged.find((k) => k.keyword === seedTerm || (seedSlug && slugifyInterestTerm(k.keyword) === seedSlug)) : null;
   const updatedIdeaPage = sanitizeForJsonb(syncSeedIdeaPageFromCanonicalRow(existing.idea_page, seedTerm, reMergedSeed));
 
   const enrichedCount = reMerged.filter((k) => k.volume_enriched).length;
@@ -343,6 +365,7 @@ export async function enrichClusterRemainingVolumes(sql, clusterId, options = {}
 
   const firstPage = storedEnrichKeywords.slice(0, 50);
   const totalPages = Math.max(1, Math.ceil(storedEnrichKeywords.length / 50));
+  const sourceCounts = computeClusterSourceCounts(storedEnrichKeywords);
   return sanitizeNewbornClusterWireRow({
     id: numericId, workspace_id: effectiveWid, seed_keyword: existing.seed_keyword, country, l1_interest: existing.l1_interest,
     include_terms: existing.include_terms || [], exclude_terms: existing.exclude_terms || [],
@@ -350,6 +373,7 @@ export async function enrichClusterRemainingVolumes(sql, clusterId, options = {}
     keyword_count: reMerged.length, enriched_count: enrichedCount, newly_enriched_count: newlyEnriched,
     newly_failed_count: newlyFailed, failed_volume_count: failedVolumeCount, unattempted_volume_count: unattemptedCount,
     remaining_unenriched_count: remainingCount, rate_limited: rateLimited,
+    source_counts: sourceCounts,
     pagination: { page: 1, limit: 50, total: reMerged.length, total_pages: totalPages, has_more: reMerged.length > 50 },
     last_enriched_at: nowIso, status: existing.status || 'ready',
     last_run_id: existing.last_run_id ? Number(existing.last_run_id) : null,

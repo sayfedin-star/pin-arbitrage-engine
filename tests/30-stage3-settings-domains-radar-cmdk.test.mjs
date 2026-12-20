@@ -83,8 +83,7 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     assert.equal(app.form.default_serp_top_n, 25);
     assert.equal(app.form.auto_track_serp_creators, true);
     assert.equal(app.form.default_newborn_cadence_days, 10);
-    assert.equal('enabled' in app.form.extraction_targets.related_pins, false);
-    assert.equal(app.form.extraction_targets.related_pins.target_pins, 300);
+    assert.equal('related_pins' in app.form.extraction_targets, false);
     assert.equal('auto_trigger_enabled' in app.form.pin_graph_rules, false);
     assert.equal(app.form.formatNewbornCadence ? app.form.formatNewbornCadence(0) : app.formatNewbornCadence(0), 'Once only');
     assert.equal(app.formatNewbornCadence(10), 'Every 10d');
@@ -113,7 +112,7 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     assert.equal(app.form.default_serp_top_n, 25);
     assert.equal(app.form.auto_track_serp_creators, true);
     assert.equal(app.form.default_newborn_cadence_days, 10);
-    assert.equal('enabled' in app.form.extraction_targets.related_pins, false);
+    assert.equal('related_pins' in app.form.extraction_targets, false);
     assert.equal('auto_trigger_enabled' in app.form.pin_graph_rules, false);
 
     // Explicit hydration of false, 0 (Once), and pin_graph_rules.linkless_only: true
@@ -121,14 +120,15 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
       default_serp_top_n: 30,
       auto_track_serp_creators: false,
       default_newborn_cadence_days: 0,
-      extraction_targets: { related_pins: { target_pins: 400 } },
+      extraction_targets: { related_pins: { target_pins: 400 }, search: { enabled: true, target_pins: 400 } },
       pin_graph_rules: { linkless_only: true }
     };
     await app.loadAll();
     assert.equal(app.form.default_serp_top_n, 30);
     assert.equal(app.form.auto_track_serp_creators, false);
     assert.equal(app.form.default_newborn_cadence_days, 0);
-    assert.equal(app.form.extraction_targets.related_pins.target_pins, 400);
+    assert.equal('related_pins' in app.form.extraction_targets, false);
+    assert.equal(app.form.extraction_targets.search.target_pins, 400);
     assert.equal(app.form.pin_graph_rules.linkless_only, true);
 
     // Mutate and PATCH /api/workspaces/settings
@@ -142,7 +142,7 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     assert.equal(patchPayloads[0].auto_track_serp_creators, true);
     assert.equal(patchPayloads[0].default_newborn_cadence_days, 14);
     assert.equal(patchPayloads[0].pin_graph_rules.linkless_only, false);
-    assert.equal('enabled' in patchPayloads[0].extraction_targets.related_pins, false);
+    assert.equal('related_pins' in patchPayloads[0].extraction_targets, false);
 
     // saveSettings() forwards raw values without silent client clamp so server enforces strict HTTP 400
     app.form.default_serp_top_n = 100;

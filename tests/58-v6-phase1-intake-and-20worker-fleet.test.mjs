@@ -304,7 +304,10 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     kwCtx.openIntakeModal('coastal kitchen');
     assert.deepEqual([kwCtx.intakeForm.folder_id, kwCtx.intakeForm.trackingMode, kwCtx.intakeForm.run_expansion, kwCtx.intakeForm.extract_newborn_pins], ['', 'newborn_and_serp', true, true]);
     await kwCtx.submitKeywordIntake();
-    assert.deepEqual([posted[0].url, posted[0].body.folder_id, posted[0].body.run_serp, posted[0].body.extract_newborn_pins], ['/api/keywords/intake', null, true, true]);
+    assert.equal(posted.length, 0, 'P1-11: unset folder_id must block submit before POST');
+    kwCtx.intakeForm.folder_id = '9';
+    await kwCtx.submitKeywordIntake();
+    assert.deepEqual([posted[0].url, posted[0].body.folder_id, posted[0].body.run_serp, posted[0].body.extract_newborn_pins], ['/api/keywords/intake', 9, true, true]);
 
     const taxToasts = [];
     const taxCtx = vm.runInNewContext(`({
@@ -440,10 +443,10 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
 
     const expFetch = createMockFetchRouter([{ match: /AdvancedTypeaheadResource/, json: { resource_response: { data: { items: [{ query: 'ceramic bowl ideas' }] } } } }, { match: /InterestResource|ideas|trends\.pinterest\.com/, status: 404, json: {} }]);
     await withMockedGlobalFetch(expFetch, async () => {
-      const sqlWA = createMockSql((q) => (/SELECT\s+id,\s*keyword,\s*metadata\s+FROM\s+tracked_keywords/i.test(q) ? [{ id: 201, keyword: 'ceramic bowl', metadata: {} }] : (/INSERT\s+INTO\s+keyword_expansions/i.test(q) ? [{ id: 1 }] : [])));
+      const sqlWA = createMockSql((q) => (/FROM\s+tracked_keywords/i.test(q) ? [{ id: 201, keyword: 'ceramic bowl', metadata: {}, wk_metadata: {} }] : (/INSERT\s+INTO\s+keyword_expansions/i.test(q) ? [{ id: 1 }] : [])));
       await runGlobalKeywordSweepMode({ sql: sqlWA, cfg: { workerIndex: 0, workerTotal: 1, workspaceIdInput: 1, enableSerpHarvest: false, hasExplicitKeywordIdsEnv: true, hasExplicitAllKeywordIdsEnv: true, serpKeywordIdsInput: [], velocityKeywordIdsInput: [], allKeywordIdsInput: [], runExpansion: true, expansionKeywordIdsInput: [201], expansionCountry: 'US', scopedKeywordsEnv: true, intakeBatchId: 'intake_ws_1_exp_0001' } });
       assert.ok(sqlWA.calls.some((c) => /INSERT\s+INTO\s+keyword_expansions/i.test(c.sql)));
-      const sqlWC = createMockSql((q) => (/FROM\s+keyword_folders/i.test(q) ? [{ id: 7, name: 'Paused SERP', serp_crawl_enabled: false, velocity_tracking_enabled: false, workspace_id: 1 }] : (/SELECT\s+id,\s*keyword,\s*metadata\s+FROM\s+tracked_keywords/i.test(q) ? [{ id: 202, keyword: 'linen pillow', metadata: {} }] : (/INSERT\s+INTO\s+keyword_expansions/i.test(q) ? [{ id: 2 }] : []))));
+      const sqlWC = createMockSql((q) => (/FROM\s+keyword_folders/i.test(q) ? [{ id: 7, name: 'Paused SERP', serp_crawl_enabled: false, velocity_tracking_enabled: false, workspace_id: 1 }] : (/FROM\s+tracked_keywords/i.test(q) ? [{ id: 202, keyword: 'linen pillow', metadata: {}, wk_metadata: {} }] : (/INSERT\s+INTO\s+keyword_expansions/i.test(q) ? [{ id: 2 }] : []))));
       await runFolderPinPartitionMode({ sql: sqlWC, cfg: { workerIndex: 0, workerTotal: 1, folderIdInput: 7, workspaceIdInput: 1, enableSerpHarvest: false, keywordIdsInput: [], allKeywordIdsInput: [], allSerpKeywordIdsInput: [], runExpansion: true, expansionKeywordIdsInput: [202], expansionCountry: 'US', scopedKeywordsEnv: true, intakeBatchId: 'intake_ws_1_exp_0002' } });
       assert.ok(sqlWC.calls.some((c) => /INSERT\s+INTO\s+keyword_expansions/i.test(c.sql)));
     });

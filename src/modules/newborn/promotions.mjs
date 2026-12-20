@@ -17,6 +17,7 @@ import {
   findCampaignFolderByName,
   findOrCreateCampaignFolderTx
 } from '../keywords/intake-helpers.mjs';
+import { buildFolderNameExistsError } from '../keywords/folders-crud-helpers.mjs';
 import {
   normalizeCandidateForMasterIngest,
   enrollCampaignTrackedPinsTx,
@@ -88,6 +89,10 @@ export async function promoteNewbornCandidates(sql, options = {}) {
   }
 
   const promoteToDailySsot = destinations.promote_to_daily_ssot !== false;
+  const strictCreate = Boolean(
+    options.strict_create === true || options.strictCreate === true
+    || destinations.strict_create === true || destinations.strictCreate === true
+  );
   const { parsedFolderId, cleanNewFolderName } = parseCampaignSelectionInputs({
     ...destinations,
     ...(options.new_folder_name !== undefined ? { new_folder_name: options.new_folder_name } : {}),
@@ -112,6 +117,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
   } else if (cleanNewFolderName) {
     const existingFolder = await findCampaignFolderByName(sql, resolvedWorkspaceId, cleanNewFolderName);
     if (existingFolder?.id) {
+      if (strictCreate) throw buildFolderNameExistsError(existingFolder);
       resolvedFolderRow = existingFolder;
       numericFolderId = Number(existingFolder.id);
     }
@@ -209,6 +215,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         folderId: numericFolderId,
         folder_id: numericFolderId,
         ...(cleanNewFolderName && numericFolderId === null ? { new_folder_name: cleanNewFolderName } : {}),
+        ...(strictCreate ? { strict_create: true } : {}),
         category: 'Newborn Breakout',
         ...(cleanExecutionMode ? { execution_mode: cleanExecutionMode } : {}),
         env,
@@ -218,7 +225,10 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         numericFolderId = Number(intakeResult.folder_id);
         createdNewFolder = true;
       }
-      for (const kw of (Array.isArray(intakeResult?.keywords) ? intakeResult.keywords : [])) {
+      const intakeKeywordsList = Array.isArray(intakeResult?.registeredKeywords)
+        ? intakeResult.registeredKeywords
+        : (Array.isArray(intakeResult?.keywords) ? intakeResult.keywords : []);
+      for (const kw of intakeKeywordsList) {
         const kid = Number(kw?.id);
         if (Number.isInteger(kid) && kid > 0 && !linkedKeywordIds.has(kid)) {
           linkedKeywordIds.add(kid);
@@ -233,7 +243,8 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     if (numericFolderId === null && cleanNewFolderName) {
       const folderRes = await findOrCreateCampaignFolderTx(tx, {
         workspaceId: resolvedWorkspaceId,
-        name: cleanNewFolderName
+        name: cleanNewFolderName,
+        strictCreate
       });
       numericFolderId = Number(folderRes.folder.id);
       createdNewFolder = createdNewFolder || folderRes.created;

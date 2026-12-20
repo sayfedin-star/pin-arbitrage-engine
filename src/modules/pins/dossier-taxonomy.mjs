@@ -8,14 +8,13 @@
 
 import { parseJsonArray } from '../../utils.mjs';
 import { isCleanAnnotationName } from '../../core/pinterest/pin-formatter-annotations.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, formatTagTitleCase } from '../../domain/pin-intelligence-titles.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 
 const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
-const NUMERIC_ID_RE = /^[1-9]\d{0,29}$/;
 
 function resolveHonestSearchVolume(payload, entry) {
   const raw = payload.internal_search_count !== undefined
@@ -41,9 +40,7 @@ function resolvePinCategoryIdeaUrl(payload, linkedItem, slug, interestId) {
   }
   const urlSlug = slugifyInterestTerm(payload?.url_name || '') || slug;
   if (!urlSlug) return null;
-  const cleanId = (interestId && NUMERIC_ID_RE.test(interestId))
-    ? interestId
-    : (linkedItem?.idea_id && NUMERIC_ID_RE.test(String(linkedItem.idea_id)) ? String(linkedItem.idea_id) : null);
+  const cleanId = normalizePinterestInterestId(interestId) || normalizePinterestInterestId(linkedItem?.idea_id);
   return cleanId
     ? `https://www.pinterest.com/ideas/${urlSlug}/${cleanId}/`
     : `https://www.pinterest.com/ideas/${urlSlug}/`;
@@ -116,8 +113,7 @@ export function buildPinCategoryRows({
     if (breadcrumbs.length > 0 && slug && slugifyInterestTerm(breadcrumbs[breadcrumbs.length - 1]) === slug) {
       breadcrumbs = breadcrumbs.slice(0, -1);
     }
-    const rawId = toSafePrimitiveString(payload.id || payload.interest_id || entry.interest_id || '').trim();
-    const interestId = rawId && rawId !== '0' ? rawId : null;
+    const interestId = normalizePinterestInterestId(payload.id ?? payload.interest_id ?? entry.interest_id);
     const searchVolume = resolveHonestSearchVolume(payload, entry);
     const hasMappedSignal = Boolean(
       payload.mapped === true ||

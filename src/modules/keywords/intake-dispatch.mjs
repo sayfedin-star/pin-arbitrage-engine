@@ -25,6 +25,25 @@ import {
 
 const ALL_INVALIDATE_SCOPES = ['keywords', 'folders', 'newborn', 'pulse', 'domains', 'creators', 'search'];
 
+async function executeIntakeRollback(sql, {
+  wid, batchDelta, registeredKeywords, intakeBatchId, failedNewbornRunId = null, failureMessage = null
+}) {
+  let rbRes = null;
+  if (batchDelta) {
+    rbRes = await rollbackSurgicalIntakeBatch(sql, { batchDelta, failedNewbornRunId });
+  } else {
+    rbRes = await rollbackIntakeBatchMetadata(sql, {
+      workspaceId: wid, keywordIds: registeredKeywords.map((k) => k.id), intakeBatchId, clearTrackedIntakeKey: true,
+      ...(failedNewbornRunId !== null ? { newbornRunId: failedNewbornRunId, failureMessage } : {})
+    });
+  }
+  const rolledBack = rbRes?.rolled_back !== false;
+  if (!rolledBack) {
+    invalidateWorkspaceMutation(wid, { scopes: ALL_INVALIDATE_SCOPES });
+  }
+  return rolledBack;
+}
+
 async function rollbackOrInvalidateIntakeFailure(sql, {
   wid, batchDelta, registeredKeywords, intakeBatchId,
   priorDispatched, workflowFile, failureObj, failedPipeline, dispatchedPipeline, failedNewbornRunId = null, failureMessage = null
@@ -39,17 +58,14 @@ async function rollbackOrInvalidateIntakeFailure(sql, {
       ...(failedNewbornRunId !== null ? { failedNewbornRunId } : {})
     });
   }
-  if (batchDelta) {
-    await rollbackSurgicalIntakeBatch(sql, { batchDelta, failedNewbornRunId });
-  } else {
-    await rollbackIntakeBatchMetadata(sql, {
-      workspaceId: wid, keywordIds: registeredKeywords.map((k) => k.id), intakeBatchId, clearTrackedIntakeKey: true,
-      ...(failedNewbornRunId !== null ? { newbornRunId: failedNewbornRunId, failureMessage } : {})
-    });
-  }
-  throw buildGitHubDispatchFailureError(failureObj, workflowFile, failedPipeline === 'keyword_fleet'
+  const rolledBack = await executeIntakeRollback(sql, {
+    wid, batchDelta, registeredKeywords, intakeBatchId, failedNewbornRunId, failureMessage
+  });
+  const dispatchErr = buildGitHubDispatchFailureError(failureObj, workflowFile, failedPipeline === 'keyword_fleet'
     ? { partialDispatch: false, dispatchedPipelines: [], failedPipeline, intakeBatchId }
     : undefined);
+  if (!rolledBack) dispatchErr.rollback_incomplete = true;
+  throw dispatchErr;
 }
 
 function attachPreflightWarnings(runObj, preflight) {
@@ -70,10 +86,10 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
   folderId,
   wid,
   effectiveSerpTopN,
+  kfiOverrideSerpTopN = null,
   intakeBatchId,
   workspaceSettings,
   settingsBundle,
-  relatedPinsStatus,
   capsuleMode,
   options,
   expansionSummary,
@@ -110,7 +126,7 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
               intake_batch_id: intakeBatchId,
               folder_id: folderId ? String(folderId) : '',
               workspace_id: String(wid),
-              max_serp_pins: String(effectiveSerpTopN),
+              max_serp_pins: kfiOverrideSerpTopN !== null ? String(kfiOverrideSerpTopN) : '',
               enable_serp_harvest: (runSerp && !serpDisabled) ? 'true' : 'false'
             }
           });
@@ -145,7 +161,7 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
             execution_mode: 'fleet',
             workflow: 'keyword-intelligence-velocity.yml',
             intake_batch_id: intakeBatchId,
-            keywords: registeredKeywords.map((k) => k.keyword)
+            keywords_count: registeredKeywords.length
           });
         }
       }
@@ -169,7 +185,6 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
             folder_serp_top_n: effectiveSerpTopN,
             folder_pin_graph_rules: folderRow?.pin_graph_rules || {},
             pin_graph_rules: options.pin_graph_rules || {},
-            enable_related_pins: Boolean(relatedPinsStatus.enabled),
             capsule_mode: capsuleMode,
             skip_top_enrich: options.skip_top_enrich === true,
             force: Boolean(options.force),
@@ -219,7 +234,8 @@ export async function executeIntakeNewbornDispatch(sql, {
   wid,
   cleanKeywords,
   mergedPinGraphRules,
-  relatedPinsStatus = null,
+  newbornOverrides: prebuiltOverrides = null,
+  newbornPreflight: precomputedPreflight = null,
   intakeBatchId = null,
   clusterId = null,
   chainAfterIntakeBatchId = null,
@@ -229,32 +245,27 @@ export async function executeIntakeNewbornDispatch(sql, {
   options
 }) {
   let newbornRun = null;
-  const intakeSurfaces = buildIntakeSurfaceOverrides(options.surfaces || options.paths);
-  const enableRelatedPins = Boolean(relatedPinsStatus?.enabled);
-  const newbornOverrides = {
-    pin_graph_rules: mergedPinGraphRules,
-    enable_related_pins: enableRelatedPins,
-    ...(intakeSurfaces
-      ? {
-          discovery: {
-            surfaces: intakeSurfaces,
-            ...(intakeSurfaces.related_pin_snowball !== undefined
-              ? { snowball: { enabled: intakeSurfaces.related_pin_snowball.enabled === true } }
-              : {})
-          }
-        }
-      : {})
-  };
+  let newbornOverrides = prebuiltOverrides;
+  if (!newbornOverrides) {
+    const intakeSurfaces = buildIntakeSurfaceOverrides(options.surfaces || options.paths);
+    const discoveryPatch = {};
+    if (intakeSurfaces) discoveryPatch.surfaces = intakeSurfaces;
+    if (typeof options.guest_only_discovery === 'boolean') discoveryPatch.guest_only_discovery = options.guest_only_discovery;
+    if (options.capsule_mode === 'raw_capsule' || options.capsule_mode === 'smart_compound') discoveryPatch.capsule_mode = options.capsule_mode;
+    newbornOverrides = {
+      pin_graph_rules: mergedPinGraphRules,
+      ...(Object.keys(discoveryPatch).length > 0 ? { discovery: discoveryPatch } : {})
+    };
+  }
   if (runNewborn && registeredKeywords.length > 0) {
     if (folderRow && isNewbornFolderPaused(folderRow) && !options.force) {
       const nbReason = folderRow.newborn_crawl_enabled === false ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED';
       newbornRun = { skipped: true, reason: nbReason, folder_id: folderId };
     } else {
-      const preflight = await validateNewbornPreflightSurfaces(sql, {
+      const preflight = precomputedPreflight || await validateNewbornPreflightSurfaces(sql, {
         workspaceId: wid,
         env: options.env || null,
         settingsOverrides: newbornOverrides,
-        isSnowball: false,
         rawCookieOverride: options.cookie ?? null,
         wsSettings: workspaceSettings,
         resolvedCookie: settingsBundle.resolvedCookie,
@@ -283,14 +294,33 @@ export async function executeIntakeNewbornDispatch(sql, {
             ...(clusterId !== null ? { clusterId } : {}),
             ...(chainAfterIntakeBatchId ? { chainedAfterIntakeBatchId: chainAfterIntakeBatchId } : {}),
             settingsOverrides: preflight.sanitized_overrides, env: options.env || null,
-            wsSettings: workspaceSettings, verifiedFolder: folderRow
+            wsSettings: workspaceSettings, verifiedFolder: folderRow,
+            force: Boolean(options.force)
           });
         } catch (err) {
           if (isFatalPgSqlError(err)) throw err;
-          if (err?.status === 502 || err?.status === 503 || err?.code === 'GITHUB_DISPATCH_FAILED' || err?.code === 'GITHUB_TOKEN_MISSING') {
+          const isGhFailure = err?.status === 502 || err?.status === 503 || err?.code === 'GITHUB_DISPATCH_FAILED' || err?.code === 'GITHUB_TOKEN_MISSING';
+          if (isGhFailure) {
             await handleNewbornFleetFailure(err, err?.run_id ?? null);
           }
-          newbornRun = { success: false, execution_mode: 'fleet', error: redactSecrets(err?.message || String(err)) };
+          if (dispatchState?.keywordWorkflowDispatched) {
+            if (err?.run_id) {
+              await markFailedNewbornRun(sql, { workspaceId: wid, newbornRunId: err.run_id, failureMessage: err?.message });
+            }
+            invalidateWorkspaceMutation(wid, { scopes: ALL_INVALIDATE_SCOPES });
+            err.partial_dispatch = true;
+            err.dispatched_pipelines = ['keyword_fleet'];
+            err.failed_pipeline = 'newborn_fleet';
+            if (intakeBatchId) err.intake_batch_id = intakeBatchId;
+            throw err;
+          }
+          const rolledBack = await executeIntakeRollback(sql, {
+            wid, batchDelta, registeredKeywords, intakeBatchId,
+            failedNewbornRunId: err?.run_id ?? null,
+            failureMessage: err?.message || 'Failed to create Newborn Fleet run.'
+          });
+          if (!rolledBack) err.rollback_incomplete = true;
+          throw err;
         }
         if (newbornRun && newbornRun.ok === false && !newbornRun.skipped) {
           await handleNewbornFleetFailure(newbornRun, newbornRun.run_id ?? null);
@@ -308,7 +338,7 @@ export async function executeIntakeNewbornDispatch(sql, {
           newbornRun = await runNewbornDiscovery(sql, {
             workspaceId: wid, folderId,
             ...(clusterId !== null ? { clusterId } : {}),
-            seedQueries: cleanKeywords, enableRelatedPins,
+            seedQueries: cleanKeywords,
             pinGraphRules: mergedPinGraphRules, settingsOverrides: preflight.sanitized_overrides,
             env: options.env || null, ctx: options.ctx || null, wsSettings: workspaceSettings,
             resolvedCookie: settingsBundle.resolvedCookie, preloadedRow: settingsBundle.newbornSettings, verifiedFolder: folderRow

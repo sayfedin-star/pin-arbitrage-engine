@@ -49,15 +49,13 @@ function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
   const pinsPerBoard = ext.boards.target_pins_per_board;
   const ideaPins = ext.idea_page.target_pins;
   const homePins = ext.home_feed.target_pins;
-  const relPins = ext.related_pins.target_pins;
   return {
     pin_serp_capsules: { enabled: ext.search.enabled, target_pins: searchPins, max_pages: Math.max(1, Math.min(50, Math.ceil(searchPins / 25))) },
     fresh_boards: { enabled: ext.boards.enabled, max_boards_per_keyword: maxBoards, target_pins_per_board: pinsPerBoard },
     board_feed: { target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 100))) },
-    board_more_ideas: { enabled: ext.boards.enabled, page_size: 25, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 25))) },
+    board_more_ideas: { enabled: ext.boards.enabled, page_size: 25, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(40, Math.ceil(pinsPerBoard / 25) + 2)) },
     ideas_feeds: { enabled: ext.idea_page.enabled, target_pins: ideaPins, max_pages: Math.max(1, Math.min(50, Math.ceil(ideaPins / 25) + 2)) },
-    home_feed: { enabled: ext.home_feed.enabled, target_pins: homePins, max_pages: Math.max(1, Math.min(50, Math.ceil(homePins / 50))) },
-    related_pin_snowball: { enabled: false, target_pins: relPins, max_pages: Math.max(1, Math.min(80, Math.ceil(relPins / 25))) }
+    home_feed: { enabled: ext.home_feed.enabled, target_pins: homePins, max_pages: Math.max(1, Math.min(50, Math.ceil(homePins / 50))) }
   };
 }
 
@@ -87,8 +85,7 @@ function deriveNewbornSettingsFromRow(row) {
     discovery: {
       ...(typeof row.guest_only_discovery === 'boolean' ? { guest_only_discovery: row.guest_only_discovery } : {}),
       ...(rawPg.engine_mode ? { related_engine_mode: normalizeRelatedPinEngineMode(rawPg.engine_mode, 'seo_pure') } : {}),
-      ...(wsSurfacesPatch ? { surfaces: wsSurfacesPatch } : {}),
-      snowball: { enabled: false }
+      ...(wsSurfacesPatch ? { surfaces: wsSurfacesPatch } : {})
     },
     automation: {
       schedule: {
@@ -228,7 +225,7 @@ export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null
     preview: hasCookie ? '[CONFIGURED]' : '',
     zone_routing_mode: computeWorkspaceZoneRoutingMode({ hasCookie, cookieHealth, guestOnlyDiscovery: guestOnly }),
     auth_surfaces_unlocked: authActive
-      ? ['related_pin_snowball', 'pin_serp_capsules', 'board_more_ideas', 'ideas_feeds', 'home_feed', 'zero_query_popular']
+      ? ['pin_serp_capsules', 'board_more_ideas', 'ideas_feeds', 'home_feed', 'zero_query_popular']
       : [],
     zero_cookie_surfaces: ['growing_trends', 'fresh_boards', 'board_feed', 'PinResource/get', 'Pidgets', 'UserResource/get', 'InterestResource/get'],
     source: hasCookie ? source : 'none'

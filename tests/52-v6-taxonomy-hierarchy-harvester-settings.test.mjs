@@ -365,7 +365,7 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
       assert.equal(g0.statusCode, 200);
       assert.equal(g0.json().taxonomy_annotation_cooldown_days, 60);
       assert.deepEqual(g0.json().valid_taxonomy_annotation_cooldown_days, [14, 30, 60, 90]);
-      assert.deepEqual(Object.keys(g0.json().settings.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'related_pins', 'search']);
+      assert.deepEqual(Object.keys(g0.json().settings.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'search']);
 
       const patchBody = {
         default_taxonomy_refresh_days: 14, taxonomy_annotation_cooldown_days: 90, taxonomy_unmapped_retry_days: 60,
@@ -382,9 +382,9 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
         assert.equal(g1.json()[k], v, `Top-level ${k} must round-trip`);
         assert.equal(g1.json().settings[k], v, `settings.${k} must round-trip`);
       }
-      assert.deepEqual(Object.keys(g1.json().settings.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'related_pins', 'search']);
+      assert.deepEqual(Object.keys(g1.json().settings.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'search']);
       assert.equal(storedRow.extraction_targets.taxonomy_annotation_cooldown_days, 90, 'Zero-DDL DB storage inside extraction_targets');
-      assert.equal(g1.json().settings.extraction_targets.search.target_pins, 500, 'Saving taxonomy settings must preserve all 5 surface keys');
+      assert.equal(g1.json().settings.extraction_targets.search.target_pins, 500, 'Saving taxonomy settings must preserve all 4 surface keys');
 
       const badPayloads = [
         { default_taxonomy_refresh_days: 5 }, { default_taxonomy_refresh_days: true },

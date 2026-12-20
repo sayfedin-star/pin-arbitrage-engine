@@ -84,7 +84,7 @@ export function runBoundedPaginationTests() {
 
   kw.pinPageSize = 50;
   kw.pinPage = 3;
-  assert.deepEqual([kw.effectivePinPage, kw.pinRangeStart, kw.pinRangeEnd, kw.paginatedPins.length, kw.getPinGlobalIndex(0)], [3, 101, 135, 35, 100]);
+  assert.deepEqual([kw.effectivePinPage, kw.pinRangeStart, kw.pinRangeEnd, kw.paginatedPins.length, kw.getPinGlobalIndex], [3, 101, 135, 35, undefined]);
 }
 
 export function runUncappedTagsAndDominanceTests() {

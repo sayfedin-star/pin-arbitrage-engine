@@ -58,8 +58,7 @@ export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
   boards_max_boards_per_keyword: Object.freeze({ min: 1, max: 50 }),
   boards_pins_per_board: Object.freeze({ min: 10, max: 400 }),
   idea_page: Object.freeze({ min: 10, max: 1000 }),
-  home_feed: Object.freeze({ min: 10, max: 2000 }),
-  related_pins: Object.freeze({ min: 10, max: 2000 })
+  home_feed: Object.freeze({ min: 10, max: 2000 })
 });
 
 export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
@@ -89,8 +88,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
     search: { enabled: true, target_pins: 500 },
     boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
     idea_page: { enabled: true, target_pins: 250 },
-    home_feed: { enabled: false, target_pins: 250 },
-    related_pins: { target_pins: 300 }
+    home_feed: { enabled: false, target_pins: 250 }
   },
   pin_graph_rules: { ...DEFAULT_PIN_GRAPH_RULES },
   cookie_health: 'missing',
@@ -226,8 +224,7 @@ export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SE
       target_pins_per_board: clampInt(patchBoards.target_pins_per_board, baseBoards.target_pins_per_board ?? 100, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.min, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max)
     },
     idea_page: mkTarget('idea_page', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.idea_page, EXTRACTION_TARGET_BOUNDS.idea_page.min, EXTRACTION_TARGET_BOUNDS.idea_page.max),
-    home_feed: mkTarget('home_feed', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed, EXTRACTION_TARGET_BOUNDS.home_feed.min, EXTRACTION_TARGET_BOUNDS.home_feed.max),
-    related_pins: mkTarget('related_pins', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins, EXTRACTION_TARGET_BOUNDS.related_pins.min, EXTRACTION_TARGET_BOUNDS.related_pins.max, { withEnabled: false })
+    home_feed: mkTarget('home_feed', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed, EXTRACTION_TARGET_BOUNDS.home_feed.min, EXTRACTION_TARGET_BOUNDS.home_feed.max)
   };
 }
 
@@ -246,8 +243,7 @@ const EXT_SURFACE_BOUNDS = Object.freeze({
   search: { target_pins: EXTRACTION_TARGET_BOUNDS.search },
   boards: { max_boards_per_keyword: EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword, target_pins_per_board: EXTRACTION_TARGET_BOUNDS.boards_pins_per_board },
   idea_page: { target_pins: EXTRACTION_TARGET_BOUNDS.idea_page },
-  home_feed: { target_pins: EXTRACTION_TARGET_BOUNDS.home_feed },
-  related_pins: { target_pins: EXTRACTION_TARGET_BOUNDS.related_pins }
+  home_feed: { target_pins: EXTRACTION_TARGET_BOUNDS.home_feed }
 });
 const VALID_EXECUTION_MODES = Object.freeze(['direct', 'fleet']);
 const VALID_MATCH_MODES = Object.freeze(['all', 'any']);
@@ -309,9 +305,6 @@ export function assertWorkspaceSettingsPatchBounds(patch = {}) {
   for (const [surface, numBounds] of Object.entries(EXT_SURFACE_BOUNDS)) {
     if (ext[surface] === undefined) continue;
     assertSettingObject(ext[surface], `extraction_targets.${surface}`);
-    if (surface === 'related_pins' && ext[surface].enabled !== undefined) {
-      throw settingsBadRequest('extraction_targets.related_pins.enabled is retired. Related Pins extraction is manual-only.');
-    }
     assertSettingBool(ext[surface].enabled, `extraction_targets.${surface}.enabled`);
     for (const [k, b] of Object.entries(numBounds)) assertBoundedSettingInt(ext[surface][k], [b.min, b.max], `extraction_targets.${surface}.${k}`);
   }

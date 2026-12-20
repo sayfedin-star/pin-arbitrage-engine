@@ -37,8 +37,7 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days, 7);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_repin_count, 1500);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_save_count, 0);
-  assert.equal('enabled' in DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins, false);
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins.target_pins, 300);
+  assert.equal('related_pins' in DEFAULT_WORKSPACE_SETTINGS.extraction_targets, false);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed.enabled, false);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_enabled, true);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_days, 7);

@@ -31,7 +31,7 @@ const makeBaseTaxSql = (handler) => createMockSql((q, vals) => {
   if (/FROM workspaces w/i.test(q)) return TWO_WS;
   const custom = handler?.(q, vals);
   if (custom !== undefined) return custom;
-  if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
+  if (/FROM keyword_folders/i.test(q) && !/LOWER\(BTRIM\(name\)\)/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
   if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
   return [];
 });

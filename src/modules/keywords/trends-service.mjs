@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import { pinterestFetch } from '../../core/pinterest/index.mjs';
 import { buildTrendsApiHeaders, computeTrendsCurveChanges } from '../../core/pinterest/trends-client.mjs';
+import { resolveLatestAvailableTrendsDate } from '../../core/pinterest/trends-metrics.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
@@ -203,20 +204,25 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         const headers = buildTrendsApiHeaders();
         const prefixUrl = `https://trends.pinterest.com/prefix_match/?query=${encodeURIComponent(cleanTerm)}&country=${encodedCountry}`;
         const relatedUrl = `https://trends.pinterest.com/related_terms/?requestTerm=${encodeURIComponent(cleanTerm)}&country=${encodedCountry}`;
-        const today = new Date().toISOString().slice(0, 10);
-        const demoUrl = `https://trends.pinterest.com/demographics/?terms=${encodeURIComponent(cleanTerm)}&country=${encodedCountry}&end_date=${today}&days=365`;
+        const fetchDemographics = async () => {
+          const latestDate = await resolveLatestAvailableTrendsDate({ signal: AbortSignal.timeout(7000) })
+            .catch(() => new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10));
+          const demoUrl = `https://trends.pinterest.com/demographics/?terms=${encodeURIComponent(cleanTerm)}&country=${encodedCountry}&end_date=${encodeURIComponent(latestDate)}&days=365`;
+          return pinterestFetch(demoUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) });
+        };
 
         const [prefixRes, relatedRes, interestData, demoRes, collageList] = await Promise.allSettled([
           pinterestFetch(prefixUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
           pinterestFetch(relatedUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
           fetchPinterestInterestVolume(cleanTerm, {
             sql,
+            country: safeCountry,
             force: Boolean(force),
             signal: options?.signal || null,
             skipCacheWrite: skipCacheWrite || readOnly,
             persistExpansions: false
           }),
-          pinterestFetch(demoUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
+          fetchDemographics(),
           includeCollage
             ? fetchPinterestTrendsCollage(cleanTerm, safeCountry, { sql, force: Boolean(force), skipCacheWrite: skipCacheWrite || readOnly })
             : Promise.resolve([])

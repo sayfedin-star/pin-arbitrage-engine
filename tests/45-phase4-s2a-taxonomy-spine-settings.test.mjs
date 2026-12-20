@@ -332,7 +332,7 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
     assert.deepEqual([...VALID_TAXONOMY_REFRESH_DAYS], [0, 7, 14, 30]);
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.default_taxonomy_refresh_days, 7);
     assert.equal(Object.keys(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules).length, 8);
-    assert.deepEqual(Object.keys(DEFAULT_WORKSPACE_SETTINGS.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'related_pins', 'search']);
+    assert.deepEqual(Object.keys(DEFAULT_WORKSPACE_SETTINGS.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'search']);
     assert.equal(normalizeTaxonomyRefreshDays(0), 0);
     assert.equal(normalizeTaxonomyRefreshDays(14), 14);
     assert.throws(() => normalizeTaxonomyRefreshDays(5, 7, { strict: true }), (e) => e.status === 400);
@@ -361,7 +361,7 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
       assert.deepEqual(g0.valid_taxonomy_refresh_days, [0, 7, 14, 30]);
       assert.equal(g0.settings.default_taxonomy_refresh_days, 7);
       assert.equal('taxonomy_refresh_days' in g0.settings.extraction_targets, false);
-      assert.equal(Object.keys(g0.settings.extraction_targets).length, 5);
+      assert.equal(Object.keys(g0.settings.extraction_targets).length, 4);
 
       for (const days of [0, 14, 30]) {
         const p = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { default_taxonomy_refresh_days: days } });

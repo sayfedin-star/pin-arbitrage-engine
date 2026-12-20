@@ -61,7 +61,7 @@ export async function runPhase4A6Ws1AdoptionSlugTests() {
   // 1. V6 symmetric ensureFolderKeywordsLinkedTx in WS2 links strictly WS2 (workspace_keywords + folder 21) without touching WS1
   const ops = [];
   const enrollSql = createMockSql((q, vals) => {
-    if (/SELECT id, keyword\s+FROM tracked_keywords/i.test(q)) return [{ id: 601, keyword: 'autumn pie' }];
+    if (/SELECT id, keyword(?:,\s*canonical_keyword)?\s+FROM tracked_keywords/i.test(q)) return [{ id: 601, keyword: 'autumn pie', canonical_keyword: 'autumn-pie' }];
     if (/INSERT INTO workspace_keywords/i.test(q)) { ops.push(`ws_${vals[0]}_kw_${vals[1]}`); return []; }
     if (/INSERT INTO keyword_folder_items/i.test(q)) { ops.push(`link_fid_${vals[0]}_kw_${vals.length >= 3 ? vals[2] : vals[1]}`); return []; }
     return [];
@@ -70,7 +70,7 @@ export async function runPhase4A6Ws1AdoptionSlugTests() {
   assert.equal(linked.length, 1);
   assert.deepEqual(ops, ['ws_2_kw_601', 'link_fid_21_kw_601']);
 
-  // 2. Shared keyword matched via canonical_keyword enrolls into WS1 workspace_keywords (and optional folder) and strips private fields
+  // 2. Shared keyword matched by exact LOWER(keyword) enrolls into WS1 workspace_keywords (no slug hijack) and strips private fields
   const ws1AdoptSql = createMockSql((q) => {
     if (/FROM keyword_folders\b/i.test(q) && /WHERE id =/i.test(q)) return [{ id: 10, workspace_id: 1 }];
     if (/FROM tracked_keywords/i.test(q)) {
@@ -81,9 +81,9 @@ export async function runPhase4A6Ws1AdoptionSlugTests() {
     }
     return [];
   });
-  const [adopted] = await batchRegisterKeywords(ws1AdoptSql, { keywords: ['ws2-secret-cake'], workspaceId: 1, folderId: 10 });
+  const [adopted] = await batchRegisterKeywords(ws1AdoptSql, { keywords: ['WS2 Secret Cake'], workspaceId: 1, folderId: 10 });
   assert.deepEqual([adopted.id, adopted.top_pin_title, adopted.avg_daily_velocity], [602, undefined, undefined]);
-  assert.ok(ws1AdoptSql.calls.some((c) => /canonical_keyword =/i.test(c.sql)));
+  assert.equal(ws1AdoptSql.calls.some((c) => /canonical_keyword\s*=\s*ANY/i.test(c.sql)), false);
   assert.ok(ws1AdoptSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(1)));
   assert.ok(ws1AdoptSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(10)));
 }
@@ -277,7 +277,7 @@ export async function runPhase4A6WireUrlSweepTests() {
   // 8. #82 Regression: listKeywords & getKeywordSERPComparison
   const kwMetaXssSql = createMockSql((q) => {
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
-    if (/WITH paged_keywords/i.test(q)) {
+    if (/paged_keywords AS/i.test(q)) {
       return [{ id: 91, keyword: 'autumn recipes', top_pin_title: 'Pie &amp; Cider', top_pin_image: evilProto, metadata: { image_url: xssCtrl, url: evilProto, thumbnail_url: 'javascript:alert(1)', safe_img: 'ok' } }];
     }
     return [];

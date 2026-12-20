@@ -7,7 +7,7 @@
  */
 
 import { formatTagTitleCase } from '../../domain/pin-intelligence-titles.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import { STANDALONE_TREE_KEY, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
@@ -33,8 +33,7 @@ export function resolveDomainRowTaxonomySummary(slug, baseTax = null, domainRow 
   if (tax.taxonomy_status === 'mapped' || tax.taxonomy_status === 'unmapped' || !domainRow || typeof domainRow !== 'object') {
     return tax;
   }
-  const rawId = toSafePrimitiveString(domainRow.interest_id || '').trim();
-  const interestId = rawId && rawId !== '0' ? rawId : null;
+  const interestId = normalizePinterestInterestId(domainRow.interest_id);
   const rawUrl = sanitizeHttpUrl(toSafePrimitiveString(domainRow.canonical_url || domainRow.idea_url || ''), { pinterestBase: true });
   const ideaUrl = (rawUrl && IDEAS_URL_RE.test(rawUrl)) ? rawUrl : null;
   const crumbs = normalizeTaxonomyBreadcrumbLinks(domainRow.seo_breadcrumb_links, domainRow.seo_breadcrumbs || domainRow.taxonomy_chain);

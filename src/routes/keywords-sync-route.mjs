@@ -7,6 +7,7 @@
  */
 
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
+import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import { resolveKeywordBySlug } from '../modules/keywords/settings.mjs';
 import { crawlKeywordSERP } from '../modules/keywords/serp-crawler.mjs';
 import { resolveEffectiveCapsuleMode } from '../modules/keywords/serp-crawler-shard-ctx.mjs';
@@ -99,9 +100,12 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
       } else if (slug) {
         resolvedKw = await resolveKeywordBySlug(sql, slug, false, { workspaceId: numericWid, folderId: explicitFolderId });
         if (!resolvedKw) {
-          let decodedSlug = String(slug);
-          try { decodedSlug = decodeURIComponent(decodedSlug); } catch (_) {}
-          const normalizedTerm = decodedSlug.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+          const hasExplicitKeyword = typeof body.keyword === 'string' && body.keyword.trim().length > 0;
+          const dec = safeDecodeUriParam(slug);
+          const decodedSlug = dec.ok ? dec.value : String(slug);
+          const normalizedTerm = hasExplicitKeyword
+            ? body.keyword.replace(/\s+/g, ' ').trim().toLowerCase()
+            : decodedSlug.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
           if (normalizedTerm.length < 2) return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
           const { keyword: _k, slug: _s, seed_keyword: _sk, seed_keywords: _sks, keywords: _kws, term: _t, query: _q, ...cleanSyncBody } = body || {};
           const clampedIntakeTopN = resolveClampedSerpMaxPins([body.max_serp_pins]);
@@ -209,7 +213,6 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
         folder_serp_top_n: folderSerpTopN,
         folder_pin_graph_rules: folderRow?.pin_graph_rules || {},
         pin_graph_rules: body.pin_graph_rules || {},
-        enable_related_pins: Boolean(body.enable_related_pins),
         capsule_mode: resolveEffectiveCapsuleMode(body.capsule_mode, settingsBundle?.wsSettings),
         force: Boolean(body.force),
         ...(crawlPages !== undefined ? { crawl_pages: crawlPages } : {}),

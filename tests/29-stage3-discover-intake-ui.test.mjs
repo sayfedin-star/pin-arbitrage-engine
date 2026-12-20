@@ -282,22 +282,22 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
     assert.equal(nb.huntPaths.search.enabled, true);
     assert.equal(nb.huntPaths.idea_page.enabled, true);
     assert.equal(nb.huntPaths.boards.enabled, true);
-    assert.equal(nb.huntPaths.related.enabled, false, 'huntPaths.related must default OFF');
+    assert.equal('related' in nb.huntPaths, false, 'retired huntPaths.related must be absent');
     assert.equal(nb.huntPaths.home_feed.enabled, false, 'huntPaths.home_feed must default OFF');
     assert.equal(nb.getActiveSurfacesCount(), 3);
     assert.equal(nb.basketCampaignForm.serpTopN, 25);
     assert.equal(nb.basketCampaignForm.extractNewbornPins, true);
     assert.deepEqual(JSON.parse(JSON.stringify(nb.basketCampaignForm.surfaces)), {
-      search: true, idea_page: true, boards: true, related_pins: false, home_feed: false
+      search: true, idea_page: true, boards: true, home_feed: false
     });
     assert.ok(nb.settingsDefaultsReadout().includes('Top 25'), 'settingsDefaultsReadout must fall back to Top 25');
 
-    // Partial workspace settings (missing related_pins/home_feed/default_serp_top_n) -> fail-closed OFF & Top 25
+    // Partial workspace settings (missing home_feed/default_serp_top_n) -> fail-closed OFF & Top 25
     await nb.loadSettingsAndCatalogs();
-    assert.equal(nb.huntPaths.related.enabled, false);
+    assert.equal('related' in nb.huntPaths, false);
     assert.equal(nb.huntPaths.home_feed.enabled, false);
     assert.equal(nb.basketCampaignForm.serpTopN, 25);
-    assert.equal(nb.basketCampaignForm.surfaces.related_pins, false);
+    assert.equal('related_pins' in nb.basketCampaignForm.surfaces, false);
     assert.equal(nb.basketCampaignForm.surfaces.home_feed, false);
 
     nb.addKeywordsToBasket(['cozy soup', 'autumn pasta']);
@@ -311,11 +311,11 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
     assert.equal(nbReqs.some((r) => r.url === '/api/folders' && r.method === 'POST'), false, 'Atomic basket intake must NOT pre-create orphan folder via POST /api/folders');
     assert.deepEqual(basketIntake1.body.keywords, ['cozy soup', 'autumn pasta']);
     assert.equal(basketIntake1.body.create_folder?.name, 'Autumn Kitchen');
-    assert.equal(basketIntake1.body.serp_top_n, 25);
+    assert.equal(basketIntake1.body.serp_top_n, undefined);
     assert.equal(basketIntake1.body.run_serp, true);
     assert.equal(basketIntake1.body.extract_newborn_pins, true);
     assert.equal(basketIntake1.body.run_newborn, true);
-    assert.deepEqual(basketIntake1.body.surfaces, { search: true, idea_page: true, boards: true, related_pins: false, home_feed: false });
+    assert.deepEqual(basketIntake1.body.surfaces, { search: true, idea_page: true, boards: true, home_feed: false });
 
     nb.addKeywordsToBasket(['winter chili']);
     nb.openBasketCampaignModal();
@@ -332,13 +332,13 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
     assert.equal(basketIntake2.body.run_newborn, false);
     assert.equal(basketIntake2.body.run_serp, false);
     assert.equal(basketIntake2.body.surfaces.home_feed, true);
-    assert.equal(basketIntake2.body.surfaces.related_pins, false);
+    assert.equal('related_pins' in basketIntake2.body.surfaces, false);
 
     wsTargetsPayload = { search: { enabled: true }, idea_page: { enabled: false }, boards: { enabled: true }, related_pins: { target_pins: 300 }, home_feed: { enabled: true } };
     wsPinGraphRules = { min_repins: 200, max_pages: 20 };
     wsTopN = 100;
     await nb.loadSettingsAndCatalogs();
-    assert.equal(nb.huntPaths.related.enabled, false);
+    assert.equal('related' in nb.huntPaths, false);
     assert.equal(nb.huntPaths.home_feed.enabled, true);
     assert.equal(nb.huntPaths.idea_page.enabled, false);
     assert.equal(nb.basketCampaignForm.serpTopN, 50, 'hydrated serpTopN must clamp to 50');
@@ -357,7 +357,7 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
     nb.basketCampaignForm.serpTopN = 100;
     await nb.submitBasketToCampaign();
     const intakePayloads = nbReqs.filter((r) => r.url === '/api/keywords/intake' && r.method === 'POST');
-    assert.deepEqual([intakePayloads[2].body.serp_top_n, intakePayloads[3].body.serp_top_n], [5, 50], 'submitBasketToCampaign must clamp serp_top_n into [5, 50]');
+    assert.deepEqual([intakePayloads[2].body.serp_top_n, intakePayloads[3].body.serp_top_n], [5, undefined], 'submitBasketToCampaign clamps explicit override [5,50] and omits inherited default');
 
     // [B5] campaign-counts-updated bus emitted on basket intake, promote (new folder), and bulk send
     nb.promotePinIds = ['900000000001'];
@@ -409,26 +409,28 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
     const kw = kwRig.appInstance;
     assert.equal(kw.intakeForm.extract_newborn_pins, true);
     assert.equal(kw.intakeForm.serp_top_n, 25);
-    assert.equal(kw.intakeForm.enable_related_pins, false);
+    assert.equal('enable_related_pins' in kw.intakeForm, false);
     assert.deepEqual(JSON.parse(JSON.stringify(kw.intakeForm.surfaces)), {
-      search: true, idea_page: true, boards: true, related_pins: false, home_feed: false
+      search: true, idea_page: true, boards: true, home_feed: false
     });
 
     await kw.fetchSettings();
-    assert.equal(kw.intakeForm.enable_related_pins, false);
-    assert.equal(kw.intakeForm.surfaces.related_pins, false);
+    assert.equal('enable_related_pins' in kw.intakeForm, false);
+    assert.equal('related_pins' in kw.intakeForm.surfaces, false);
     assert.equal(kw.intakeForm.surfaces.home_feed, false);
 
     kw.openIntakeModal('rustic lantern');
+    kw.intakeForm.folder_id = '42';
     await kw.submitKeywordIntake();
     const kwIntake1 = kwReqs.find((r) => r.url === '/api/keywords/intake' && r.method === 'POST');
     assert.equal(kwIntake1.body.extract_newborn_pins, true);
     assert.equal(kwIntake1.body.run_newborn, true);
     assert.equal(kwIntake1.body.run_serp, true);
-    assert.equal(kwIntake1.body.serp_top_n, 25);
-    assert.deepEqual(kwIntake1.body.surfaces, { search: true, idea_page: true, boards: true, related_pins: false, home_feed: false });
+    assert.equal(kwIntake1.body.serp_top_n, undefined);
+    assert.deepEqual(kwIntake1.body.surfaces, { search: true, idea_page: true, boards: true, home_feed: false });
 
     kw.openIntakeModal('rustic candle');
+    kw.intakeForm.folder_id = '42';
     kw.intakeForm.extract_newborn_pins = false;
     kw.toggleIntakeSerpTracking(true);
     await kw.submitKeywordIntake();

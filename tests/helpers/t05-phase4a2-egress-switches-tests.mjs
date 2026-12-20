@@ -88,6 +88,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
   // 1. POST /api/keywords/dispatch-workflow allows velocity-only folder & target_keyword forwarding enable_serp_harvest='false', 409 when BOTH false
   const dispatches = [];
   const velOnlySql = createMockSql((q) => {
+    if (/FROM keyword_folder_items/i.test(q) && /COUNT\(\*\)/i.test(q)) return [{ total_cnt: 1, active_cnt: 1 }];
     if (/FROM keyword_folders/i.test(q)) return [{ id: 50, name: 'Vel Only', workspace_id: 1, serp_crawl_enabled: false, velocity_tracking_enabled: true, newborn_crawl_enabled: false, metadata: {} }];
     if (/FROM tracked_keywords tk/i.test(q)) return [{ kw: 'vel only kw', metadata: {}, serp_crawl_enabled: false, velocity_tracking_enabled: true }];
     return [];

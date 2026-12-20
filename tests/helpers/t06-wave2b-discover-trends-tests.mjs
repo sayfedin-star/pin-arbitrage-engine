@@ -169,8 +169,8 @@ export async function runNewbornPhase4A6SanitizerAndPromoteTests() {
     if (/FROM newborn_cluster_keywords/i.test(q)) {
       if (/COUNT\(\*\)/i.test(q) && !/OVER\s*\(/i.test(q)) return [{ total: 2, enriched_count: 0, failed_count: 0, predicted_count: 0 }];
       return [
-        { keyword: 'boho lamp', idea_url: 'javascript:alert(3)', total_count: 2, metadata: { image_url: 'java&#x09;script:alert(4)' } },
-        { keyword: 'rattan lamp', idea_url: '/ideas/rattan-lamp/987654/', total_count: 2, metadata: { image_url: validImg } }
+        { keyword: 'boho lamp', interest_id: '987653', idea_url: 'javascript:alert(3)', total_count: 2, metadata: { image_url: 'java&#x09;script:alert(4)' } },
+        { keyword: 'rattan lamp', interest_id: '987654', idea_url: '/ideas/rattan-lamp/987654/', total_count: 2, metadata: { image_url: validImg } }
       ];
     }
     return [{
@@ -312,7 +312,7 @@ export async function runWave2BDiscoverTrendsAndClusterTests() {
   }
   assert.ok(PAE_SHELL_TEXT.includes('+10,000%+'));
   assert.equal(getNewbornClientTrendsJs().includes('1000000000'), false);
-  assert.ok(clientJs.includes('extractNewbornPins: true') && clientJs.includes('run_expansion: !alreadyExpandedInCluster'));
+  assert.ok(clientJs.includes('extractNewbornPins: true') && clientJs.includes('basketClusterProvenance'));
   assert.ok(html.includes('openSingleKeywordCampaignModal') && clientJs.includes('campaignModalFromBasket'));
   assert.ok(html.includes('buildKeywordHref(') && clientJs.includes('window.PAE.keywordHref'));
   assert.equal(getNewbornClientStateJs().includes('pae_default_capsule_mode'), false);

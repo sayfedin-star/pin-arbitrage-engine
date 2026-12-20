@@ -124,9 +124,9 @@ describe('121.1 Pillar 1 — 350-500 kw Relational Cluster, Global SSOT, Growth 
       } finally { await app.close(); }
     };
 
-    const directOk = await runEnrich(5, { execution_mode: 'direct', batch_limit: 5 });
+    const directOk = await runEnrich(10, { execution_mode: 'direct', batch_limit: 10 });
     assert.deepEqual([directOk.status, directOk.ghDispatches.length], [200, 0]);
-    const directBlocked = await runEnrich(10, { execution_mode: 'direct' });
+    const directBlocked = await runEnrich(11, { execution_mode: 'direct' });
     assert.deepEqual([directBlocked.status, directBlocked.body.error, directBlocked.ghDispatches.length], [400, 'DIRECT_ENRICH_LIMIT_EXCEEDED', 0]);
     const fleet202 = await runEnrich(350, {});
     assert.deepEqual([fleet202.status, fleet202.body.execution_mode, fleet202.body.mode, fleet202.ghDispatches.length], [202, 'fleet', 'cluster_sync', 1]);

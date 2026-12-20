@@ -8,6 +8,7 @@
 
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx, runInSavepoint } from '../../db/client.mjs';
+import { safeDecodeUriParam, toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizePopularPinsWire, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
@@ -93,12 +94,10 @@ async function linkKeywordToWorkspaceAndFolder(db, { folderId, wid, keywordId, e
 async function upsertOrLinkKeyword(tx, {
   cleanKeyword, category, kfiSerpTopN = null, wid = DEFAULT_WORKSPACE_ID, targetFolderId = null, notes = null
 }) {
-  const cleanSlug = cleanKeyword.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   const existingRows = await tx`
     SELECT id, keyword, canonical_keyword, category
     FROM tracked_keywords
     WHERE LOWER(keyword) = ${cleanKeyword}
-       OR (${cleanSlug} <> '' AND canonical_keyword = ${cleanSlug})
     ORDER BY id ASC
     LIMIT 1;
   `;
@@ -140,10 +139,13 @@ async function upsertOrLinkKeyword(tx, {
 
 export async function resolveKeywordBySlug(sql, slug, autoCreate = false, options = {}) {
   if (!slug || typeof slug !== 'string') return null;
-  const raw = decodeURIComponent(slug).trim();
+  const dec = safeDecodeUriParam(slug);
+  if (!dec.ok) return null;
+  const raw = dec.value.trim();
   if (!raw) return null;
+  const rawLower = raw.replace(/\s+/g, ' ').toLowerCase();
   const normalized = raw.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-  const cleanSlug = raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const cleanSlug = toCanonicalKeywordSlug(raw);
   const wid = parsePositiveWorkspaceId(options?.workspaceId ?? options?.workspace_id);
 
   const [existing] = wid !== null
@@ -156,15 +158,30 @@ export async function resolveKeywordBySlug(sql, slug, autoCreate = false, option
                  TRUE
                ) AS is_active
         FROM tracked_keywords tk
+        CROSS JOIN (VALUES (${cleanSlug}::text, ${rawLower}::text, ${normalized}::text)) AS q(slug, raw_kw, norm_kw)
         LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
-        WHERE (tk.canonical_keyword = ${cleanSlug} OR tk.keyword = ${normalized})
+        WHERE ((q.slug <> '' AND tk.canonical_keyword = q.slug) OR LOWER(tk.keyword) = q.raw_kw OR LOWER(tk.keyword) = q.norm_kw)
           AND (
             EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid})
             OR wk.workspace_id IS NOT NULL
           )
-        ORDER BY tk.created_at DESC LIMIT 1;
+        ORDER BY (q.slug <> '' AND tk.canonical_keyword = q.slug) DESC,
+                 (LOWER(tk.keyword) = q.raw_kw) DESC,
+                 (LOWER(tk.keyword) = q.norm_kw) DESC,
+                 tk.id ASC
+        LIMIT 1;
       `
-    : await sql`SELECT * FROM tracked_keywords WHERE canonical_keyword = ${cleanSlug} OR keyword = ${normalized} ORDER BY created_at DESC LIMIT 1;`;
+    : await sql`
+        SELECT tk.*
+        FROM tracked_keywords tk
+        CROSS JOIN (VALUES (${cleanSlug}::text, ${rawLower}::text, ${normalized}::text)) AS q(slug, raw_kw, norm_kw)
+        WHERE (q.slug <> '' AND tk.canonical_keyword = q.slug) OR LOWER(tk.keyword) = q.raw_kw OR LOWER(tk.keyword) = q.norm_kw
+        ORDER BY (q.slug <> '' AND tk.canonical_keyword = q.slug) DESC,
+                 (LOWER(tk.keyword) = q.raw_kw) DESC,
+                 (LOWER(tk.keyword) = q.norm_kw) DESC,
+                 tk.id ASC
+        LIMIT 1;
+      `;
   if (existing) return sanitizeKeywordRowWire(existing);
   if (!autoCreate || normalized.length < 2) return null;
 

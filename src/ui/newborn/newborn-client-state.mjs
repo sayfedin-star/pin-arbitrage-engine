@@ -60,7 +60,6 @@ export function getNewbornClientStateJs() {
           search: { enabled: true, target_pins: 500 },
           boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
           idea_page: { enabled: true, target_pins: 250 },
-          related: { enabled: false, target_pins: 300 },
           home_feed: { enabled: false, target_pins: 250 }
         },
 
@@ -96,9 +95,18 @@ export function getNewbornClientStateJs() {
         clusterForm: { seed_keyword: '', l1_interest: 'all', include_terms: '', exclude_terms: '' },
         activeCluster: null,
         recentClusters: [],
+        recentClustersExpanded: false,
         selectedClusterKeywords: [],
+        _selectedClusterSet: null,
         clusterPage: 1,
         clusterPageSize: 10,
+        clusterKeywordsLoading: false,
+        clusterServerMode: false,
+        clusterFilteredTotal: 0,
+        clusterTotalPagesServer: 1,
+        clusterSourceCounts: null,
+        isSelectingAllMatching: false,
+        _clusterSearchTimer: null,
         clusterIncludeTerms: [],
         clusterExcludeTerms: [],
         clusterIncludeDraft: '',
@@ -113,11 +121,15 @@ export function getNewbornClientStateJs() {
         enrichProgressTotal: 0,
         isLaunchingClusterHunt: false,
         clusterBasket: [],
+        _basketSet: null,
+        basketClusterProvenance: {},
+        basketVisibleCount: 10,
         basketExpanded: false,
         campaignModalKeywords: [],
         campaignModalFromBasket: true,
         campaignModalFromCluster: false,
         basketCampaignModalOpen: false,
+        basketCampaignConflict: null,
         isSubmittingBasketCampaign: false,
         basketCampaignForm: {
           mode: 'existing',
@@ -126,7 +138,8 @@ export function getNewbornClientStateJs() {
           serpTopN: 25,
           trackTopNDaily: true,
           extractNewbornPins: true,
-          surfaces: { search: true, idea_page: true, boards: true, related_pins: false, home_feed: false }
+          guestOnlyDiscovery: false,
+          surfaces: { search: true, idea_page: true, boards: true, home_feed: false }
         },
 
         // Tab 3: Golden Pins Results & Modals
@@ -157,6 +170,7 @@ export function getNewbornClientStateJs() {
         dossierData: null,
         isLoadingDossier: false,
         promoteModalOpen: false,
+        promoteCampaignConflict: null,
         promotePinIds: [],
         isPromoting: false,
         promoteForm: { promoteToDailySsot: true, promoteKeyword: false, folderId: '', newFolderName: '' },
@@ -164,6 +178,7 @@ export function getNewbornClientStateJs() {
         targetCampaignFolderId: '',
         isSendingToCampaign: false,
         quickCampaignModalOpen: false,
+        quickCampaignConflict: null,
         quickCampaignTarget: 'target',
         quickCampaignName: '',
         isCreatingQuickCampaign: false,

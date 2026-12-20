@@ -18,6 +18,7 @@ export { listCreatorTrackedPins };
 
 const VALID_ENROLLMENT_SOURCES = new Set(['manual_filter', 'auto_serp', 'auto_newborn']);
 const PIN_ID_RE = /^[0-9]{10,30}$/;
+const SQL_BATCH_CHUNK_SIZE = 500;
 
 const resolveWorkspaceId = (raw) => parseStrictPositiveInt(raw) ?? 1;
 const resolveOptionalPositiveInt = (raw) => parseStrictPositiveInt(raw);
@@ -94,17 +95,20 @@ export async function autoEnrollCreatorTrackedPinsBatch(
     const handleToCompId = new Map();
     if (handlesToResolve.size > 0) {
       const handleList = [...handlesToResolve].sort(compareTextAsc);
-      const compRows = await tx`
-        SELECT cp.id, cp.username AS username_lower
-        FROM public.competitor_profiles cp
-        WHERE cp.username = ANY(${handleList}::text[])
-          AND ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
-      `;
-      for (const row of (compRows || [])) {
-        const cid = resolveOptionalPositiveInt(row?.id);
-        const uname = String(row?.username_lower || '').trim().toLowerCase();
-        if (cid && uname) {
-          handleToCompId.set(uname, cid);
+      for (let offset = 0; offset < handleList.length; offset += SQL_BATCH_CHUNK_SIZE) {
+        const batchHandles = handleList.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+        const compRows = await tx`
+          SELECT cp.id, cp.username AS username_lower
+          FROM public.competitor_profiles cp
+          WHERE cp.username = ANY(${batchHandles}::text[])
+            AND ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
+        `;
+        for (const row of (compRows || [])) {
+          const cid = resolveOptionalPositiveInt(row?.id);
+          const uname = String(row?.username_lower || '').trim().toLowerCase();
+          if (cid && uname) {
+            handleToCompId.set(uname, cid);
+          }
         }
       }
     }
@@ -136,50 +140,55 @@ export async function autoEnrollCreatorTrackedPinsBatch(
       return compareTextAsc(a.pin_id, b.pin_id);
     });
 
-    const rows = await tx`
-      INSERT INTO public.workspace_creator_tracked_pins (
-        workspace_id,
-        competitor_id,
-        pin_id,
-        enrollment_source,
-        source_folder_id,
-        is_active,
-        enrolled_at,
-        updated_at
-      )
-      SELECT
-        ${wid}::integer,
-        r.competitor_id,
-        r.pin_id,
-        ${source}::varchar(24),
-        ${folderId}::integer,
-        TRUE,
-        NOW(),
-        NOW()
-      FROM jsonb_to_recordset(${jsonbParam(tx, sortedPairs)}) AS r(
-        competitor_id integer,
-        pin_id text
-      )
-      JOIN public.competitor_profiles cp ON cp.id = r.competitor_id
-      JOIN public.universal_master_pins ump ON ump.pin_id = r.pin_id
-      WHERE ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
-      ORDER BY r.competitor_id ASC, r.pin_id ASC
-      ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
-        is_active = TRUE,
-        enrollment_source = CASE
-          WHEN public.workspace_creator_tracked_pins.enrollment_source = 'manual_filter'
-          THEN 'manual_filter'
-          ELSE EXCLUDED.enrollment_source
-        END,
-        source_folder_id = COALESCE(
-          EXCLUDED.source_folder_id,
-          public.workspace_creator_tracked_pins.source_folder_id
-        ),
-        updated_at = NOW()
-      RETURNING competitor_id, pin_id
-    `;
+    let enrolledCount = 0;
+    for (let offset = 0; offset < sortedPairs.length; offset += SQL_BATCH_CHUNK_SIZE) {
+      const batchPairs = sortedPairs.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+      const rows = await tx`
+        INSERT INTO public.workspace_creator_tracked_pins (
+          workspace_id,
+          competitor_id,
+          pin_id,
+          enrollment_source,
+          source_folder_id,
+          is_active,
+          enrolled_at,
+          updated_at
+        )
+        SELECT
+          ${wid}::integer,
+          r.competitor_id,
+          r.pin_id,
+          ${source}::varchar(24),
+          ${folderId}::integer,
+          TRUE,
+          NOW(),
+          NOW()
+        FROM jsonb_to_recordset(${jsonbParam(tx, batchPairs)}) AS r(
+          competitor_id integer,
+          pin_id text
+        )
+        JOIN public.competitor_profiles cp ON cp.id = r.competitor_id
+        JOIN public.universal_master_pins ump ON ump.pin_id = r.pin_id
+        WHERE ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
+        ORDER BY r.competitor_id ASC, r.pin_id ASC
+        ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
+          is_active = TRUE,
+          enrollment_source = CASE
+            WHEN public.workspace_creator_tracked_pins.enrollment_source = 'manual_filter'
+            THEN 'manual_filter'
+            ELSE EXCLUDED.enrollment_source
+          END,
+          source_folder_id = COALESCE(
+            EXCLUDED.source_folder_id,
+            public.workspace_creator_tracked_pins.source_folder_id
+          ),
+          updated_at = NOW()
+        RETURNING competitor_id, pin_id
+      `;
+      enrolledCount += Array.isArray(rows) ? rows.length : 0;
+    }
 
-    return { enrolled_count: Array.isArray(rows) ? rows.length : 0 };
+    return { enrolled_count: enrolledCount };
   });
 }
 
@@ -223,46 +232,51 @@ export async function enrollCreatorTrackedPinsByIds(
       return { enrolled_count: 0, pin_ids: [] };
     }
     const payload = admissiblePinIds.map((pin_id) => ({ pin_id }));
+    const enrolledIdsSet = new Set();
+    for (let offset = 0; offset < payload.length; offset += SQL_BATCH_CHUNK_SIZE) {
+      const batchPayload = payload.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+      const rows = await tx`
+        INSERT INTO public.workspace_creator_tracked_pins (
+          workspace_id,
+          competitor_id,
+          pin_id,
+          enrollment_source,
+          source_folder_id,
+          is_active,
+          enrolled_at,
+          updated_at
+        )
+        SELECT
+          ${wid}::integer,
+          ${cid}::integer,
+          r.pin_id,
+          ${source}::varchar(24),
+          ${folderId}::integer,
+          TRUE,
+          NOW(),
+          NOW()
+        FROM jsonb_to_recordset(${jsonbParam(tx, batchPayload)}) AS r(pin_id text)
+        JOIN public.competitor_profiles cp ON cp.id = ${cid}::integer
+        JOIN public.universal_master_pins ump ON ump.pin_id = r.pin_id
+        WHERE ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
+        ORDER BY r.pin_id ASC
+        ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
+          is_active = TRUE,
+          enrollment_source = EXCLUDED.enrollment_source,
+          source_folder_id = COALESCE(
+            EXCLUDED.source_folder_id,
+            public.workspace_creator_tracked_pins.source_folder_id
+          ),
+          updated_at = NOW()
+        RETURNING pin_id
+      `;
+      for (const row of (Array.isArray(rows) ? rows : [])) {
+        const pid = String(row?.pin_id || '');
+        if (pid) enrolledIdsSet.add(pid);
+      }
+    }
 
-    const rows = await tx`
-      INSERT INTO public.workspace_creator_tracked_pins (
-        workspace_id,
-        competitor_id,
-        pin_id,
-        enrollment_source,
-        source_folder_id,
-        is_active,
-        enrolled_at,
-        updated_at
-      )
-      SELECT
-        ${wid}::integer,
-        ${cid}::integer,
-        r.pin_id,
-        ${source}::varchar(24),
-        ${folderId}::integer,
-        TRUE,
-        NOW(),
-        NOW()
-      FROM jsonb_to_recordset(${jsonbParam(tx, payload)}) AS r(pin_id text)
-      JOIN public.competitor_profiles cp ON cp.id = ${cid}::integer
-      JOIN public.universal_master_pins ump ON ump.pin_id = r.pin_id
-      WHERE ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
-      ORDER BY r.pin_id ASC
-      ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
-        is_active = TRUE,
-        enrollment_source = EXCLUDED.enrollment_source,
-        source_folder_id = COALESCE(
-          EXCLUDED.source_folder_id,
-          public.workspace_creator_tracked_pins.source_folder_id
-        ),
-        updated_at = NOW()
-      RETURNING pin_id
-    `;
-
-    const enrolledIds = Array.isArray(rows)
-      ? rows.map((row) => String(row.pin_id || '')).filter(Boolean).sort(compareTextAsc)
-      : [];
+    const enrolledIds = [...enrolledIdsSet].sort(compareTextAsc);
 
     return {
       enrolled_count: enrolledIds.length,
@@ -317,22 +331,27 @@ export async function removeCreatorTrackedPins(
   }
 
   const rows = await runInTx(sqlOrTx, async (tx) => {
-    const deleted = cid
-      ? await tx`
-          DELETE FROM public.workspace_creator_tracked_pins
-          WHERE workspace_id = ${wid}
-            AND competitor_id = ${cid}
-            AND pin_id = ANY(${cleanPinIds}::text[])
-          RETURNING pin_id, competitor_id
-        `
-      : await tx`
-          DELETE FROM public.workspace_creator_tracked_pins
-          WHERE workspace_id = ${wid}
-            AND pin_id = ANY(${cleanPinIds}::text[])
-          RETURNING pin_id, competitor_id
-        `;
+    const deleted = [];
+    for (let offset = 0; offset < cleanPinIds.length; offset += SQL_BATCH_CHUNK_SIZE) {
+      const batchPinIds = cleanPinIds.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+      const batchDeleted = cid
+        ? await tx`
+            DELETE FROM public.workspace_creator_tracked_pins
+            WHERE workspace_id = ${wid}
+              AND competitor_id = ${cid}
+              AND pin_id = ANY(${batchPinIds}::text[])
+            RETURNING pin_id, competitor_id
+          `
+        : await tx`
+            DELETE FROM public.workspace_creator_tracked_pins
+            WHERE workspace_id = ${wid}
+              AND pin_id = ANY(${batchPinIds}::text[])
+            RETURNING pin_id, competitor_id
+          `;
+      if (Array.isArray(batchDeleted) && batchDeleted.length > 0) deleted.push(...batchDeleted);
+    }
     const removedCompIds = [...new Set(
-      (deleted || []).map((r) => Number(r?.competitor_id ?? cid)).filter((n) => Number.isInteger(n) && n > 0)
+      deleted.map((r) => Number(r?.competitor_id ?? cid)).filter((n) => Number.isInteger(n) && n > 0)
     )];
     if (removedCompIds.length > 0) {
       await reapOrphanedCreatorsAfterUnlink(tx, removedCompIds, wid);

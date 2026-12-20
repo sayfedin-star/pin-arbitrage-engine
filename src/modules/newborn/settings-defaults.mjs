@@ -1,9 +1,9 @@
 /**
  * src/modules/newborn/settings-defaults.mjs
  *
- * Layer-4a Newborn Settings Defaults & Pure Normalizers (`< 440 LOC`).
- * Manual-Only Related Pins (`related_pin_snowball.enabled = false`, `snowball.enabled = false`),
- * `Every 10d` default periodic re-hunt cadence (`0/7/10/14/30d`), and daily velocity tracking.
+ * Layer-4a Newborn Settings Defaults & Pure Normalizers (`< 400 LOC`).
+ * Active 4-surface discovery model (Option B retires `related_pin_snowball`),
+ * `+ 2` headroom on `board_more_ideas`, and `Every 10d` default periodic re-hunt cadence.
  */
 
 import {
@@ -93,7 +93,7 @@ function normalizeProvenanceArray(rawList, fallbackList) {
 
 /**
  * Deep-merges and normalizes any partial settings patch onto base settings.
- * Synchronizes `surfaces.related_pin_snowball.enabled` with `snowball.enabled` so neither can deadlock the other.
+ * Silently ignores retired `related_pin_snowball` / `snowball` legacy keys (Option B, Zero-DDL safe).
  */
 export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETTINGS) {
   const safeBase = base && typeof base === 'object' ? base : DEFAULT_NEWBORN_SETTINGS;
@@ -158,36 +158,20 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
 
   if (mappedPatchSurfaces.fresh_boards?.target_pins_per_board !== undefined && mappedPatchSurfaces.board_more_ideas?.target_pins_per_board === undefined) {
     normalizedSurfaces.board_more_ideas.target_pins_per_board = normalizedSurfaces.fresh_boards.target_pins_per_board;
-    normalizedSurfaces.board_more_ideas.max_pages = Math.max(1, Math.min(40, Math.ceil(normalizedSurfaces.fresh_boards.target_pins_per_board / 25)));
+    normalizedSurfaces.board_more_ideas.max_pages = Math.max(1, Math.min(40, Math.ceil(normalizedSurfaces.fresh_boards.target_pins_per_board / 25) + 2));
   } else if (mappedPatchSurfaces.board_more_ideas?.target_pins_per_board !== undefined && mappedPatchSurfaces.fresh_boards?.target_pins_per_board === undefined) {
     normalizedSurfaces.fresh_boards.target_pins_per_board = normalizedSurfaces.board_more_ideas.target_pins_per_board;
   }
   if (mappedPatchSurfaces.board_more_ideas?.max_pages === undefined && (mappedPatchSurfaces.board_more_ideas?.target_pins_per_board !== undefined || mappedPatchSurfaces.fresh_boards?.target_pins_per_board !== undefined)) {
-    normalizedSurfaces.board_more_ideas.max_pages = Math.max(1, Math.min(40, Math.ceil((normalizedSurfaces.board_more_ideas.target_pins_per_board || 100) / 25)));
+    normalizedSurfaces.board_more_ideas.max_pages = Math.max(1, Math.min(40, Math.ceil((normalizedSurfaces.board_more_ideas.target_pins_per_board || 100) / 25) + 2));
   }
   if (mappedPatchSurfaces.fresh_boards?.target_pins_per_board !== undefined && mappedPatchSurfaces.board_feed?.target_pins_per_board === undefined) {
     normalizedSurfaces.board_feed.target_pins_per_board = normalizedSurfaces.fresh_boards.target_pins_per_board;
     normalizedSurfaces.board_feed.max_pages = Math.max(normalizedSurfaces.board_feed.max_pages, Math.min(20, Math.ceil(normalizedSurfaces.fresh_boards.target_pins_per_board / 100)));
   }
 
-  const baseSnow = baseDisc.snowball || DEFAULT_NEWBORN_SETTINGS.discovery.snowball;
-  const patchSnow = patchDisc.snowball && typeof patchDisc.snowball === 'object' ? patchDisc.snowball : {};
-  const explicitSnowBool = patchSnow.enabled !== undefined ? cleanBool(patchSnow.enabled, false) : undefined;
-  const explicitRelBool = mappedPatchSurfaces.related_pin_snowball?.enabled !== undefined
-    ? cleanBool(mappedPatchSurfaces.related_pin_snowball.enabled, false)
-    : undefined;
-
-  let syncedRelatedEnabled;
-  if (explicitRelBool !== undefined && explicitSnowBool !== undefined) syncedRelatedEnabled = explicitRelBool && explicitSnowBool;
-  else if (explicitRelBool !== undefined) syncedRelatedEnabled = explicitRelBool;
-  else if (explicitSnowBool !== undefined) syncedRelatedEnabled = explicitSnowBool;
-  else syncedRelatedEnabled = cleanBool(normalizedSurfaces.related_pin_snowball.enabled, cleanBool(baseSnow.enabled, false));
-  normalizedSurfaces.related_pin_snowball.enabled = syncedRelatedEnabled;
-
-  let snowballMaxHops = clampInt(patchSnow.max_hops ?? patchSnow.hops, baseSnow.max_hops ?? 1, 0, 5);
-  if (syncedRelatedEnabled && snowballMaxHops === 0 && patchSnow.max_hops === undefined && patchSnow.hops === undefined) {
-    snowballMaxHops = 1;
-  }
+  const rawCapsuleMode = patchDisc.capsule_mode ?? baseDisc.capsule_mode;
+  const capsuleMode = rawCapsuleMode === 'raw_capsule' || rawCapsuleMode === 'smart_compound' ? rawCapsuleMode : undefined;
 
   const baseHyd = baseDisc.hydration || DEFAULT_NEWBORN_SETTINGS.discovery.hydration;
   const patchHyd = patchDisc.hydration && typeof patchDisc.hydration === 'object' ? patchDisc.hydration : {};
@@ -277,14 +261,9 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
       max_board_age_days: clampInt(patchDisc.max_board_age_days, baseDisc.max_board_age_days ?? 90, 1, 365),
       guest_only_discovery: cleanBool(patchDisc.guest_only_discovery, cleanBool(baseDisc.guest_only_discovery, false)),
       related_engine_mode: normalizeRelatedPinEngineMode(patchDisc.related_engine_mode ?? patchDisc.engine_mode, baseDisc.related_engine_mode ?? 'seo_pure'),
+      ...(capsuleMode ? { capsule_mode: capsuleMode } : {}),
       ...(Array.isArray(patchDisc.covered_search_queries) ? { covered_search_queries: patchDisc.covered_search_queries } : (Array.isArray(baseDisc.covered_search_queries) ? { covered_search_queries: baseDisc.covered_search_queries } : {})),
       surfaces: normalizedSurfaces,
-      snowball: {
-        enabled: syncedRelatedEnabled,
-        max_hops: snowballMaxHops,
-        seed_cap: clampInt(patchSnow.seed_cap, baseSnow.seed_cap ?? 10, 1, 100),
-        min_seed_golden_score: clampNum(patchSnow.min_seed_golden_score, baseSnow.min_seed_golden_score ?? 50, 0, 100)
-      },
       hydration: {
         enable_pidgets_pretriage: cleanBool(patchHyd.enable_pidgets_pretriage, cleanBool(baseHyd.enable_pidgets_pretriage, true)),
         auto_fetch_accounts: cleanBool(patchHyd.auto_fetch_accounts, cleanBool(baseHyd.auto_fetch_accounts, false)),

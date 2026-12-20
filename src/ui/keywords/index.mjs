@@ -85,7 +85,7 @@ function renderKeywordsModalsHtml() {
         <div>
           <label class="block text-xs font-medium kw-t mb-1.5">Target Keyword</label>
           <select x-model="fleetDispatchTargetKeyword" @change="onFleetTargetKeywordChange()" aria-label="Target keyword for fleet sync" class="w-full px-3 py-2.5 rounded-xl text-xs kw-inp font-medium kw-rf">
-            <option value="" x-text="activeFolderId ? ('All Campaign Keywords (' + decodeText(activeFolder?.name || ('Campaign #' + activeFolderId)) + ' — ' + keywords.length + ' KW)') : 'All Tracked Keywords (Workspace Sweep)'"></option>
+            <option value="" x-text="activeFolderId ? ('All Campaign Keywords (' + decodeText(activeFolder?.name || ('Campaign #' + activeFolderId)) + ' — ' + effectiveDashboardTotalCount + ' KW)') : 'All Tracked Keywords (Workspace Sweep)'"></option>
             <template x-for="kw in keywords" :key="kw.id"><option :value="kw.keyword" x-text="decodeText(kw.keyword) + ' (' + (getKeywordTotalPins(kw) || kw.total_pins || 0) + ' pins)'"></option></template>
           </select>
           <p class="mt-1 text-[11px] kw-m" x-text="activeFolderId ? 'Audit an individual keyword or queue all active keywords in this campaign.' : 'Queue a single keyword or dispatch a full workspace sync.'"></p>
@@ -109,7 +109,7 @@ function renderKeywordsModalsHtml() {
         </div>
       </div>
       <div class="flex items-center justify-between pt-3 border-t kw-b">
-        <span class="text-[11px] kw-m kw-n">Execution: Fleet (Async)</span>
+        <span class="text-[11px] kw-m kw-n" x-text="appSettings.execution_mode === 'direct' ? 'Execution: Direct (VPS)' : 'Execution: Fleet (Async)'">Execution: Fleet (Async)</span>
         <div class="flex items-center gap-2">
           <button type="button" @click="isFleetDispatchModalOpen = false" class="px-4 py-2 rounded-xl text-xs font-medium kw-btn kw-rf">Cancel</button>
           <button type="button" @click="executeFleetDispatch()" :disabled="isWorkflowDispatching" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri disabled:opacity-50 shadow-xs inline-flex items-center gap-1.5 kw-rf">
@@ -120,15 +120,26 @@ function renderKeywordsModalsHtml() {
     </div>
   </div>
 
-  <div x-show="isCreateFolderModalOpen" x-cloak class="fixed inset-0 z-[60] flex items-center justify-center p-4" @keydown.escape.window="if (isCreateFolderModalOpen) { $event.stopImmediatePropagation(); isCreateFolderModalOpen = false; }">
-    <div x-show="isCreateFolderModalOpen" @click="isCreateFolderModalOpen = false" class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"></div>
+  <div x-show="isCreateFolderModalOpen" x-cloak class="fixed inset-0 z-[60] flex items-center justify-center p-4" @keydown.escape.window="if (isCreateFolderModalOpen) { $event.stopImmediatePropagation(); isCreateFolderModalOpen = false; newFolderConflict = null; }">
+    <div x-show="isCreateFolderModalOpen" @click="isCreateFolderModalOpen = false; newFolderConflict = null" class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"></div>
     <div x-show="isCreateFolderModalOpen" class="relative w-full max-w-md kw-s rounded-2xl shadow-2xl p-6 space-y-4 z-10" role="dialog" aria-modal="true" aria-label="Create Campaign">
       <div class="flex items-center justify-between pb-3 border-b kw-b">
         <div class="flex items-center gap-2">${renderIcon('folder-plus', 'w-4 h-4 kw-t')}<h3 class="text-sm font-semibold kw-i">Create Campaign</h3></div>
-        <button type="button" @click="isCreateFolderModalOpen = false" aria-label="Close modal" class="${closeBtn}">${renderIcon('x', 'w-4 h-4')}</button>
+        <button type="button" @click="isCreateFolderModalOpen = false; newFolderConflict = null" aria-label="Close modal" class="${closeBtn}">${renderIcon('x', 'w-4 h-4')}</button>
       </div>
       <div class="space-y-3 text-xs">
-        <div><label for="kw-create-campaign-name" class="block font-medium kw-t mb-1">Campaign Name</label><input id="kw-create-campaign-name" type="text" x-model="newFolder.name" placeholder="e.g. Autumn Dinners & Casseroles" class="w-full px-3 py-2 rounded-xl kw-inp kw-rf"></div>
+        <div>
+          <label for="kw-create-campaign-name" class="block font-medium kw-t mb-1">Campaign Name</label>
+          <input id="kw-create-campaign-name" type="text" x-model="newFolder.name" @input="newFolderConflict = null" placeholder="e.g. Autumn Dinners & Casseroles" class="w-full px-3 py-2 rounded-xl kw-inp kw-rf">
+          <template x-if="getDuplicateNewCampaignMatch()">
+            <div class="mt-2 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
+              <span class="min-w-0 break-words" x-text="'Campaign &quot;' + decodeText(getDuplicateNewCampaignMatch().name || newFolder.name.trim()) + '&quot; already exists.'"></span>
+              <template x-if="getDuplicateNewCampaignMatch().id">
+                <button type="button" @click="selectExistingDuplicateCampaign(getDuplicateNewCampaignMatch())" class="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-semibold shrink-0 cursor-pointer kw-rf">Switch to Existing</button>
+              </template>
+            </div>
+          </template>
+        </div>
         <div><label for="kw-create-campaign-desc" class="block font-medium kw-t mb-1">Description (Optional)</label><textarea id="kw-create-campaign-desc" x-model="newFolder.description" rows="2" placeholder="Niche focus or publishing notes..." class="w-full px-3 py-2 rounded-xl kw-inp kw-rf"></textarea></div>
         <div>
           <span class="block font-medium kw-t mb-1.5">Tag Color</span>
@@ -142,8 +153,8 @@ function renderKeywordsModalsHtml() {
         </div>
       </div>
       <div class="flex items-center justify-end gap-2 pt-3 border-t kw-b">
-        <button type="button" @click="isCreateFolderModalOpen = false" class="px-4 py-2 rounded-xl text-xs font-medium kw-btn kw-rf">Cancel</button>
-        <button type="button" @click="saveNewCampaignFolder()" :disabled="!newFolder.name?.trim()" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri disabled:opacity-50 kw-rf">Create Campaign</button>
+        <button type="button" @click="isCreateFolderModalOpen = false; newFolderConflict = null" class="px-4 py-2 rounded-xl text-xs font-medium kw-btn kw-rf">Cancel</button>
+        <button type="button" @click="saveNewCampaignFolder()" :disabled="!newFolder.name?.trim() || Boolean(getDuplicateNewCampaignMatch())" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri disabled:opacity-50 kw-rf">Create Campaign</button>
       </div>
     </div>
   </div>`;

@@ -5,6 +5,9 @@
  * + Executive Telemetry Summary (`<= 380 LOC`).
  */
 
+import { sanitizeForJsonb } from '../../src/utils.mjs';
+import { jsonbParam } from '../../src/db/client.mjs';
+import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { runNewbornDiscovery } from '../../src/modules/newborn/harvester.mjs';
 import { getNewbornOverview } from '../../src/modules/newborn/queries.mjs';
@@ -35,6 +38,38 @@ function resolveRawWorkspaceInput(parsedArgs, env) {
     : [env?.NEWBORN_WORKSPACE_ID, env?.WORKSPACE_ID].find((v) => v !== undefined && v !== null && String(v).trim() !== '');
 }
 
+async function persistShardPartialTimeoutFallback(sql, {
+  runRowId, workerIndex, workerTotal, keywordsTotal, keywordsCompleted, keywordsRemaining, nowMs
+}) {
+  const shardKey = String(workerIndex);
+  const shardSummary = sanitizeForJsonb({
+    shard_index: workerIndex,
+    shard_total: workerTotal,
+    status: 'partial_timeout',
+    stop_reason: 'worker_wall_clock_budget',
+    partial_timeout: true,
+    keywords_count: keywordsTotal,
+    keywords_completed: keywordsCompleted,
+    keywords_remaining: keywordsRemaining,
+    completed_at: new Date(nowMs).toISOString()
+  });
+  await sql`
+    UPDATE newborn_runs
+    SET
+      status = CASE WHEN status = 'queued' THEN 'running' ELSE status END,
+      shards_completed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN shards_completed ELSE shards_completed + 1 END,
+      shards_failed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') = 'failed' THEN GREATEST(0, shards_failed - 1) ELSE shards_failed END,
+      progress_stage = CASE WHEN cancel_requested_at IS NOT NULL OR status = 'cancelled' THEN 'cancelled' ELSE 'running' END,
+      progress_detail = ${`Fleet shard ${workerIndex + 1}/${workerTotal} paused at wall-clock budget (${keywordsCompleted}/${keywordsTotal} kw).`},
+      progress_pct = LEAST(95, ROUND(((CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN shards_completed ELSE shards_completed + 1 END)::numeric / GREATEST(1, shards_total)) * 90)),
+      telemetry = jsonb_set(jsonb_set(COALESCE(telemetry, '{}'::jsonb), '{shards}', COALESCE(telemetry->'shards', '{}'::jsonb), true), ARRAY['shards', ${shardKey}], ${jsonbParam(sql, shardSummary)}, true)
+    WHERE id = ${runRowId};
+  `.catch((dbErr) => {
+    console.error('[newborn-fleet-worker] Failed to persist shard partial_timeout telemetry:', redactSecrets(dbErr?.message || String(dbErr)));
+    throw dbErr;
+  });
+}
+
 async function runShardedOrDirectDiscovery(sql, {
   workspaceId,
   folderId = null,
@@ -54,7 +89,10 @@ async function runShardedOrDirectDiscovery(sql, {
   leaseOptions = {},
   signal,
   nowMs,
-  env
+  env,
+  chunkSize = undefined,
+  maxWallClockMs = undefined,
+  wallClockNow = undefined
 }) {
   const settingsBundle = await getWorkspaceSettingsBundle(sql, workspaceId, {
     includeNewborn: true,
@@ -75,6 +113,9 @@ async function runShardedOrDirectDiscovery(sql, {
     signal,
     nowMs,
     env,
+    ...(chunkSize !== undefined ? { chunkSize } : {}),
+    ...(maxWallClockMs !== undefined ? { maxWallClockMs } : {}),
+    ...(wallClockNow !== undefined ? { wallClockNow } : {}),
     ...(existingRunId ? { existingRunId } : {}),
     ...(clusterId != null ? { clusterId } : {})
   };
@@ -101,7 +142,7 @@ async function runShardedOrDirectDiscovery(sql, {
         shard_total: workerTotal
       };
     }
-    return await runNewbornDiscovery(sql, {
+    const res = await runNewbornDiscovery(sql, {
       ...commonOpts,
       runType: assignment.runType || runType,
       seedQueries: assignment.myQueries,
@@ -113,6 +154,41 @@ async function runShardedOrDirectDiscovery(sql, {
       shardTotal: workerTotal,
       settingsOverrides: assignment.workerSettingsOverrides
     });
+    const hitBudgetTimeout = Boolean(
+      res?.partial_timeout === true ||
+      res?.stop_reason === 'worker_wall_clock_budget' ||
+      res?.shard_status === 'partial_timeout'
+    );
+    if (hitBudgetTimeout) {
+      const keywordsTotal = Array.isArray(assignment.myQueries) ? assignment.myQueries.length : 0;
+      const keywordsCompleted = res?.keywords_completed !== undefined
+        ? Math.max(0, Number(res.keywords_completed) || 0)
+        : 0;
+      const keywordsRemaining = res?.keywords_remaining !== undefined
+        ? Math.max(0, Number(res.keywords_remaining) || 0)
+        : Math.max(0, keywordsTotal - keywordsCompleted);
+      if (existingRunId && sql && typeof sql === 'function' && !res?.shard_telemetry_persisted) {
+        await persistShardPartialTimeoutFallback(sql, {
+          runRowId: existingRunId,
+          workerIndex,
+          workerTotal,
+          keywordsTotal,
+          keywordsCompleted,
+          keywordsRemaining,
+          nowMs
+        });
+      }
+      return {
+        ...res,
+        ok: true,
+        partial_timeout: true,
+        stop_reason: 'worker_wall_clock_budget',
+        shard_status: 'partial_timeout',
+        keywords_completed: keywordsCompleted,
+        keywords_remaining: keywordsRemaining
+      };
+    }
+    return res;
   }
 
   return await runNewbornDiscovery(sql, {
@@ -134,7 +210,10 @@ export async function runNewbornFleetWorker({
   routerOptions = {},
   leaseOptions = {},
   signal = null,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  chunkSize = undefined,
+  maxWallClockMs = undefined,
+  wallClockNow = undefined
 }) {
   const {
     mode, runId, clusterId, folderId = null,
@@ -206,7 +285,10 @@ export async function runNewbornFleetWorker({
       leaseOptions,
       signal,
       nowMs,
-      env
+      env,
+      chunkSize,
+      maxWallClockMs,
+      wallClockNow
     });
   }
 
@@ -233,7 +315,10 @@ export async function runNewbornFleetWorker({
     leaseOptions,
     signal,
     nowMs,
-    env
+    env,
+    chunkSize,
+    maxWallClockMs,
+    wallClockNow
   });
 
   const targetWorkspaceIds = await resolveActiveWorkspaceIds(sql, parseOptionalWorkspaceId(rawWidInput));

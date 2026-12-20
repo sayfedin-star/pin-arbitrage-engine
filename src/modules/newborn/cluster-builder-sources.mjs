@@ -4,6 +4,7 @@
  * Internal source fetch & 4-source raw entry assembly helpers for `cluster-builder.mjs`.
  */
 
+import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
 import { runWorkspaceAuthSession } from '../workspaces/auth-session-guard.mjs';
 import {
   extractRankedGuidesFromSearchResponse,
@@ -71,21 +72,22 @@ export function assembleClusterSourceEntries({
   liveSearchGuides,
   storedBubbleExpansions
 }) {
-  const seedHasRealVolume = Boolean(ideaPageRes?.found && Number(ideaPageRes?.internal_search_count || 0) > 0);
+  const seedId = ideaPageRes?.found ? normalizePinterestInterestId(ideaPageRes.id) : null;
+  const seedHasRealVolume = Boolean(seedId && Number(ideaPageRes?.internal_search_count || 0) > 0);
   const rawEntries = [{
     keyword: seedKeyword,
     source: 'seed',
     growth_source: 'prefix_match',
-    volume: ideaPageRes?.found ? ideaPageRes.internal_search_count : null,
-    interest_id: ideaPageRes?.found ? ideaPageRes.id : null,
-    idea_url: ideaPageRes?.found ? ideaPageRes.idea_url : null,
+    volume: seedId ? ideaPageRes.internal_search_count : null,
+    interest_id: seedId,
+    idea_url: seedId ? ideaPageRes.idea_url : null,
     seo_breadcrumbs: Array.isArray(ideaPageRes?.seo_breadcrumbs) ? ideaPageRes.seo_breadcrumbs : [],
-    has_taxonomy: Boolean(ideaPageRes?.found),
+    has_taxonomy: Boolean(seedId),
     weekly_change: ideaPageRes?.weekly_change ?? null,
     monthly_change: ideaPageRes?.monthly_change ?? null,
     yearly_change: ideaPageRes?.yearly_change ?? null,
     volume_enriched: seedHasRealVolume,
-    volume_rechecked_v2: Boolean(ideaPageRes?.found)
+    volume_rechecked_v2: Boolean(seedId)
   }];
 
   const trendsCountsByTab = {};
@@ -130,23 +132,25 @@ export function assembleClusterSourceEntries({
 
   if (ideaPageRes?.found) {
     for (const rel of (ideaPageRes.related_interests || [])) {
+      const relId = normalizePinterestInterestId(rel.id);
       rawEntries.push({
         keyword: rel.name || rel.key,
         source: 'related_interest',
         is_related_interest: true,
-        interest_id: rel.id || null,
-        idea_url: rel.url || null,
-        has_taxonomy: Boolean(rel.id)
+        interest_id: relId,
+        idea_url: relId ? (rel.url || null) : null,
+        has_taxonomy: Boolean(relId)
       });
     }
     for (const piv of (ideaPageRes.ideas_pivots || [])) {
+      const pivId = normalizePinterestInterestId(piv.id);
       rawEntries.push({
         keyword: piv.full_name || piv.label,
         source: 'idea_pivot',
         is_related_interest: true,
-        interest_id: piv.id || null,
-        idea_url: piv.url || null,
-        has_taxonomy: Boolean(piv.id)
+        interest_id: pivId,
+        idea_url: pivId ? (piv.url || null) : null,
+        has_taxonomy: Boolean(pivId)
       });
     }
   }
@@ -164,9 +168,18 @@ export function assembleClusterSourceEntries({
   }
 
   let searchBubbleDbCount = 0;
+  const effCapsuleMode = defaultCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
   for (const exp of (Array.isArray(storedBubbleExpansions) ? storedBubbleExpansions : [])) {
-    const expTerm = normalizeClusterTerm(exp?.expanded_term || exp?.term || exp?.keyword);
+    const expMeta = (exp?.metadata && typeof exp.metadata === 'object' && !Array.isArray(exp.metadata)) ? exp.metadata : {};
+    const rawFromMeta = typeof expMeta.raw_guide === 'string' && expMeta.raw_guide.trim() ? expMeta.raw_guide : null;
+    const rawTermCandidate = rawFromMeta
+      ? formatCapsuleTerm(seedKeyword, rawFromMeta, effCapsuleMode)
+      : (effCapsuleMode === 'raw_capsule' && typeof exp?.display_label === 'string' && exp.display_label.trim()
+        ? formatCapsuleTerm(seedKeyword, exp.display_label, 'raw_capsule')
+        : (exp?.expanded_term || exp?.term || exp?.keyword));
+    const expTerm = normalizeClusterTerm(rawTermCandidate);
     if (!expTerm || expTerm === seedKeyword) continue;
+    const expId = normalizePinterestInterestId(exp?.interest_id);
     searchBubbleDbCount++;
     rawEntries.push({
       keyword: expTerm,
@@ -176,9 +189,9 @@ export function assembleClusterSourceEntries({
       from_cache: true,
       is_search_bubble: true,
       volume: exp?.search_volume ?? null,
-      interest_id: exp?.interest_id || null,
-      idea_url: exp?.idea_url || null,
-      has_taxonomy: Boolean(exp?.has_taxonomy || exp?.interest_id),
+      interest_id: expId,
+      idea_url: expId ? (exp?.idea_url || null) : null,
+      has_taxonomy: Boolean(expId),
       weekly_change: exp?.weekly_change ?? null,
       monthly_change: exp?.monthly_change ?? null,
       yearly_change: exp?.yearly_change ?? null,

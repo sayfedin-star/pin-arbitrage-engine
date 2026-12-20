@@ -7,14 +7,14 @@ import { renderIcon } from '../shared/pae-icon.mjs';
 export function getFoldersModalsHtml() {
   return `
   <!-- New Campaign Modal -->
-  <div x-show="openNewFolderModal" @keydown.escape.window="openNewFolderModal = false" class="pae-backdrop z-50 flex items-center justify-center p-4" x-cloak>
-    <div @click.away="openNewFolderModal = false" class="pae-card max-w-md w-full p-6 shadow-xl flex flex-col gap-4" role="dialog" aria-modal="true" aria-label="Create New Campaign">
+  <div x-show="openNewFolderModal" @keydown.escape.window="openNewFolderModal = false; newFolderConflict = null" class="pae-backdrop z-50 flex items-center justify-center p-4" x-cloak>
+    <div @click.away="openNewFolderModal = false; newFolderConflict = null" class="pae-card max-w-md w-full p-6 shadow-xl flex flex-col gap-4" role="dialog" aria-modal="true" aria-label="Create New Campaign">
       <div class="flex items-center justify-between border-b pae-border pb-3">
         <h3 class="text-sm font-bold pae-text flex items-center gap-2">
           ${renderIcon('folder', 'w-4 h-4 text-slate-500 shrink-0')}
           <span>Create New Campaign</span>
         </h3>
-        <button type="button" @click="openNewFolderModal = false" aria-label="Close modal" class="pae-icon-btn p-1 rounded-lg border-transparent bg-transparent">
+        <button type="button" @click="openNewFolderModal = false; newFolderConflict = null" aria-label="Close modal" class="pae-icon-btn p-1 rounded-lg border-transparent bg-transparent">
           ${renderIcon('x', 'w-4 h-4')}
         </button>
       </div>
@@ -22,7 +22,15 @@ export function getFoldersModalsHtml() {
       <div class="flex flex-col gap-3">
         <div>
           <label for="new-folder-name" class="text-xs pae-muted block mb-1 font-medium">Campaign Name *</label>
-          <input id="new-folder-name" type="text" x-model="newFolderName" placeholder="e.g. High-Velocity Dinners 2026" class="pae-input w-full p-2.5 bg-slate-50 dark:bg-slate-950 font-sans">
+          <input id="new-folder-name" type="text" x-model="newFolderName" @input="newFolderConflict = null" placeholder="e.g. High-Velocity Dinners 2026" class="pae-input w-full p-2.5 bg-slate-50 dark:bg-slate-950 font-sans">
+          <template x-if="getDuplicateNewFolderMatch()">
+            <div class="mt-2 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
+              <span class="min-w-0 break-words" x-text="'Campaign &quot;' + decodeText(getDuplicateNewFolderMatch().name || newFolderName.trim()) + '&quot; already exists.'"></span>
+              <template x-if="getDuplicateNewFolderMatch().id">
+                <button type="button" @click="switchToExistingFolderMatch(getDuplicateNewFolderMatch())" class="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-semibold shrink-0 cursor-pointer">Switch to Existing</button>
+              </template>
+            </div>
+          </template>
         </div>
         <div>
           <label for="new-folder-desc" class="text-xs pae-muted block mb-1 font-medium">Description (Optional)</label>
@@ -42,8 +50,8 @@ export function getFoldersModalsHtml() {
       </div>
 
       <div class="flex items-center justify-end gap-2.5 pt-3 border-t pae-border">
-        <button type="button" @click="openNewFolderModal = false" class="pae-btn px-4 py-2 rounded-lg">Cancel</button>
-        <button type="button" @click="createFolder()" :disabled="!newFolderName.trim()" class="pae-btn-pri px-4 py-2 rounded-lg disabled:opacity-50">Create Campaign</button>
+        <button type="button" @click="openNewFolderModal = false; newFolderConflict = null" class="pae-btn px-4 py-2 rounded-lg">Cancel</button>
+        <button type="button" @click="createFolder()" :disabled="!newFolderName.trim() || Boolean(getDuplicateNewFolderMatch())" class="pae-btn-pri px-4 py-2 rounded-lg disabled:opacity-50">Create Campaign</button>
       </div>
     </div>
   </div>

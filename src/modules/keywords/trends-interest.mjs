@@ -10,7 +10,7 @@
 
 import { getStandardPinterestHeaders, pinterestFetch } from '../../core/pinterest/index.mjs';
 import { normalizeTrendCountry, clearTrendsTermImagesCache, fetchTrendsTermImages } from '../../core/pinterest/trends-client.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import {
   unpackCompactBreadcrumbs,
   unpackCompactRelatedInterests,
@@ -98,8 +98,8 @@ function makeTransientOutcome(status, reason) {
 }
 
 function hydrateMappedFromTaxonomyCache(payload, cleanTerm, slug) {
-  const rawId = String(payload?.interest_id || payload?.id || '').trim();
-  if (!/^\d+$/.test(rawId) || /^0+$/.test(rawId)) return null;
+  const rawId = normalizePinterestInterestId(payload?.interest_id ?? payload?.id);
+  if (!rawId) return null;
   const urlName = slugifyInterestTerm(payload.url_name || slug) || slug;
   const canonicalUrl = sanitizeHttpUrl(String(payload.canonical_url || '')) || `https://www.pinterest.com/ideas/${encodeURIComponent(urlName)}/${rawId}/`;
   const { seo_breadcrumbs: unpackedCrumbs, seo_breadcrumb_links: breadcrumbLinks } = unpackCompactBreadcrumbs(
@@ -140,8 +140,7 @@ function parseMappedInterestData(data, rawInterestId, cleanTerm, slug) {
     if (!b || typeof b !== 'object') return null;
     const label = String(b.name || b.key || '').trim();
     if (!label) return null;
-    const bId = String(b.id || b.interest_id || '').trim();
-    const safeId = /^\d+$/.test(bId) && !/^0+$/.test(bId) ? bId : null;
+    const safeId = normalizePinterestInterestId(b.id ?? b.interest_id);
     const rawUrl = sanitizeHttpUrl(String(b.url || ''), { allowRelative: true });
     const bSlug = slugifyInterestTerm(b.url_name || b.key || label);
     const resolvedUrl = rawUrl
@@ -156,13 +155,10 @@ function parseMappedInterestData(data, rawInterestId, cleanTerm, slug) {
   const seoRelatedObjects = rawRelated.map((r) => {
     const rawName = String(r.name || r.key || '');
     const rawKey = String(r.key || r.name || '');
-    const rawRelId = String(r.id || r.origin_interest_id || '').trim();
-    const safeRelId = /^\d+$/.test(rawRelId) ? rawRelId : '';
+    const safeRelId = normalizePinterestInterestId(r.id ?? r.origin_interest_id) || '';
     const fallbackSlug = encodeURIComponent(slugifyInterestTerm(rawKey) || rawKey.replace(/\s+/g, '-'));
     return {
-      name: rawName,
-      key: rawKey,
-      id: safeRelId,
+      name: rawName, key: rawKey, id: safeRelId,
       url: sanitizeHttpUrl(String(r.url || ''), { allowRelative: true }) || (safeRelId ? `/ideas/${fallbackSlug}/${safeRelId}/` : `/ideas/${fallbackSlug}/`)
     };
   });
@@ -172,8 +168,7 @@ function parseMappedInterestData(data, rawInterestId, cleanTerm, slug) {
     return {
       label: p.pivot_display_text != null ? String(p.pivot_display_text) : p.pivot_display_text,
       full_name: p.pivot_full_name != null ? String(p.pivot_full_name) : p.pivot_full_name,
-      url: safePivotUrl,
-      id: /^\d+$/.test(rawTail) ? rawTail : ''
+      url: safePivotUrl, id: normalizePinterestInterestId(rawTail) || ''
     };
   });
   const parsedVol = parseExplicitSearchVolume(data.internal_search_count);
@@ -268,9 +263,8 @@ async function fetchLiveInterestOutcome(slug, cleanTerm, { timeoutMs, externalSi
     }
 
     const data = rr.data;
-    const rawInterestId = String(data?.id || '').trim();
-    const isOfficial = Boolean(data && typeof data === 'object' && !Array.isArray(data) && /^\d+$/.test(rawInterestId) && !/^0+$/.test(rawInterestId));
-    if (!isOfficial) return makeUnmappedOutcome(cleanTerm, slug, 'missing_interest_id');
+    const rawInterestId = (data && typeof data === 'object' && !Array.isArray(data)) ? normalizePinterestInterestId(data.id) : null;
+    if (!rawInterestId) return makeUnmappedOutcome(cleanTerm, slug, 'missing_interest_id');
 
     const { mapped, cachePayload } = parseMappedInterestData(data, rawInterestId, cleanTerm, slug);
     return { outcome: 'mapped', data: mapped, cachePayload };
@@ -298,6 +292,8 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
   }
 
   const sql = typeof options?.sql === 'function' ? options.sql : null;
+  const cc = normalizeTrendCountry(options?.country, { defaultCountry: 'US' }) || 'US';
+  const memKey = `${cc}:${slug}`;
   const forceRefresh = Boolean(options?.force || options?.refresh);
   const refreshDays = options?.refreshDays !== undefined ? options.refreshDays : 7;
   const skipCacheWrite = options?.skipCacheWrite === true;
@@ -305,10 +301,9 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
   const externalSignal = options?.signal || null;
 
   if (sql && !forceRefresh) {
-    const dbEntry = await getInterestTaxonomyCacheEntry(sql, slug, { country: 'US' });
+    const dbEntry = await getInterestTaxonomyCacheEntry(sql, slug, { country: cc });
     const isFresh = dbEntry.hit && isInterestTaxonomyFresh(dbEntry.updated_at, refreshDays, {
-      mapped: dbEntry.payload?.mapped !== false,
-      unmappedRefreshDays: options?.unmappedRefreshDays ?? null
+      mapped: dbEntry.payload?.mapped !== false, unmappedRefreshDays: options?.unmappedRefreshDays ?? null
     });
     if (isFresh) {
       if (dbEntry.payload?.mapped === true) {
@@ -321,42 +316,34 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
   }
 
   if (!sql) {
-    if (forceRefresh) {
-      interestNegativeCache.delete(slug);
-    } else {
-      if (interestNegativeCache.has(slug)) return { outcome: 'unmapped', found: false, transient_error: false, http_status: null, slug, reason: 'memory_negative_cache', data: null, cached: true };
-      const memHit = interestCache.get(slug);
+    if (forceRefresh) interestNegativeCache.delete(memKey);
+    else {
+      if (interestNegativeCache.has(memKey)) return { outcome: 'unmapped', found: false, transient_error: false, http_status: null, slug, reason: 'memory_negative_cache', data: null, cached: true };
+      const memHit = interestCache.get(memKey);
       if (memHit) return { outcome: 'mapped', found: true, transient_error: false, http_status: null, slug, data: memHit, cached: true };
     }
   }
-
-  if (externalSignal?.aborted) {
-    return { outcome: 'transient_error', found: false, transient_error: true, http_status: null, slug, status: null, reason: 'aborted', data: null, cached: false };
-  }
+  if (externalSignal?.aborted) return { outcome: 'transient_error', found: false, transient_error: true, http_status: null, slug, status: null, reason: 'aborted', data: null, cached: false };
 
   const timeoutMs = Math.max(500, Math.min(15000, Number(options?.timeoutMs) || DEFAULT_INTEREST_TIMEOUT_MS));
   const fetchImpl = typeof options?.fetchImpl === 'function' ? options.fetchImpl : pinterestFetch;
-  const posEpoch = interestCache.captureEpochSnapshot(slug);
-  const negEpoch = interestNegativeCache.captureEpochSnapshot(slug);
-  const live = await interestCache.runSingleflight(`live:${slug}`, () =>
+  const posEpoch = interestCache.captureEpochSnapshot(memKey);
+  const negEpoch = interestNegativeCache.captureEpochSnapshot(memKey);
+  const live = await interestCache.runSingleflight(`live:${memKey}`, () =>
     fetchLiveInterestOutcome(slug, cleanTerm, { timeoutMs, externalSignal, fetchImpl })
   );
 
   if (live.outcome === 'mapped') {
-    if (interestNegativeCache.isEpochSnapshotValid(slug, negEpoch)) interestNegativeCache.delete(slug);
-    interestCache.set(slug, live.data, { epochSnapshot: posEpoch });
-    if (sql && !skipCacheWrite && await setInterestTaxonomyCacheEntry(sql, slug, live.cachePayload, { country: 'US' })) await writeThroughKnowledge(sql, cleanTerm, live, options);
+    if (interestNegativeCache.isEpochSnapshotValid(memKey, negEpoch)) interestNegativeCache.delete(memKey);
+    interestCache.set(memKey, live.data, { epochSnapshot: posEpoch });
+    if (sql && !skipCacheWrite && await setInterestTaxonomyCacheEntry(sql, slug, live.cachePayload, { country: cc })) await writeThroughKnowledge(sql, cleanTerm, live, { ...options, country: cc });
     if (sql && persistExpansions) {
       await persistInterestExpansions(sql, {
-        workspaceId: options.workspaceId || 1,
-        folderId: options.folderId ?? null,
-        clusterId: options.clusterId ?? null,
-        seedKeywordId: options.seedKeywordId ?? null,
-        seedTerm: cleanTerm,
+        workspaceId: options.workspaceId || 1, folderId: options.folderId ?? null, clusterId: options.clusterId ?? null,
+        seedKeywordId: options.seedKeywordId ?? null, seedTerm: cleanTerm,
         relatedInterests: live.data.seo_related_objects || [],
         ideasPivots: (live.data.ideas_pivots || []).map((p) => ({ name: p.full_name || p.label, id: p.id, url: p.url })),
-        hopDepth: options.hopDepth ?? 1,
-        country: options.country || 'US'
+        hopDepth: options.hopDepth ?? 1, country: cc
       }).catch((err) => {
         if (isPgProgrammingError(err)) throw err;
         console.warn('[trends-interest] persistInterestExpansions failed:', redactSecrets(err?.message || String(err)));
@@ -364,10 +351,9 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
     }
     return { outcome: 'mapped', found: true, transient_error: false, http_status: 200, slug, data: live.data, cached: false };
   }
-
   if (live.outcome === 'unmapped') {
-    interestNegativeCache.set(slug, true, { ttlMs: INTEREST_NEGATIVE_TTL_MS, epochSnapshot: negEpoch });
-    if (sql && !skipCacheWrite && await setInterestTaxonomyCacheEntry(sql, slug, live.cachePayload, { country: 'US' })) await writeThroughKnowledge(sql, cleanTerm, live, options);
+    interestNegativeCache.set(memKey, true, { ttlMs: INTEREST_NEGATIVE_TTL_MS, epochSnapshot: negEpoch });
+    if (sql && !skipCacheWrite && await setInterestTaxonomyCacheEntry(sql, slug, live.cachePayload, { country: cc })) await writeThroughKnowledge(sql, cleanTerm, live, { ...options, country: cc });
     return { outcome: 'unmapped', found: false, transient_error: false, http_status: null, slug, reason: live.reason, data: null, cached: false };
   }
 

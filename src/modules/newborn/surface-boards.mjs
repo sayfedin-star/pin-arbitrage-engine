@@ -16,6 +16,11 @@ import {
 
 const NATURAL_BASE_SEARCH_PAGE_SIZE = 25;
 
+function isDeadlineExceeded(deadlineMs, wallClockNow = Date.now) {
+  const limit = Number(deadlineMs);
+  return Number.isFinite(limit) && limit > 0 && wallClockNow() >= limit;
+}
+
 function buildPinterestResourceUrl(resourceName, sourceUrl, opts) {
   return `https://www.pinterest.com/resource/${resourceName}/get/?source_url=${encodeURIComponent(sourceUrl)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
 }
@@ -38,7 +43,7 @@ function ingestNormalizedBoardPins(pinsMap, list, ctx, pinTarget = null) {
 export async function harvestFreshBoardsSurface(
   router,
   query,
-  { maxPages = 2, maxBoards = null, maxBoardAgeDays = 90, nowMs = Date.now(), signal = null } = {}
+  { maxPages = 2, maxBoards = null, maxBoardAgeDays = 90, nowMs = Date.now(), signal = null, deadlineMs = null, wallClockNow = Date.now } = {}
 ) {
   const cleanQuery = String(query || '').trim();
   if (!cleanQuery) {
@@ -61,7 +66,7 @@ export async function harvestFreshBoardsSurface(
   let pagesFetched = 0;
 
   for (let page = 1; page <= maxP; page++) {
-    if (signal?.aborted) break;
+    if (signal?.aborted || isDeadlineExceeded(deadlineMs, wallClockNow)) break;
     const opts = { query: cleanQuery, scope: 'boards', page_size: NATURAL_BASE_SEARCH_PAGE_SIZE, ...(bookmark ? { bookmarks: [bookmark] } : {}) };
     const res = await router.requestJson(buildPinterestResourceUrl('BaseSearchResource', sourceUrl, opts), {
       endpointKey: 'search_boards', sourceUrl, handler: 'www/search/boards.js', signal
@@ -141,7 +146,7 @@ export async function harvestFreshBoardsSurface(
 export async function harvestBoardFeedSurface(
   router,
   board = {},
-  { maxPages = 2, pageSize = 250, targetPins = null, signal = null } = {}
+  { maxPages = 2, pageSize = 250, targetPins = null, signal = null, deadlineMs = null, wallClockNow = Date.now } = {}
 ) {
   const boardId = String(board.board_id || board.id || '').trim();
   const parsedPath = parseBoardPath(board.url || board.clean_path || '', board.owner_username || '');
@@ -160,7 +165,7 @@ export async function harvestBoardFeedSurface(
     let lastBookmark = null;
     let consecutiveEmptyPages = 0;
     for (let page = 1; page <= maxP; page++) {
-      if (signal?.aborted) break;
+      if (signal?.aborted || isDeadlineExceeded(deadlineMs, wallClockNow)) break;
       if (pinTarget !== null && pinsMap.size >= pinTarget) break;
       const opts = {
         board_id: boardId, board_url: parsedPath.clean_path, field_set_key: 'grid_item',
@@ -192,7 +197,7 @@ export async function harvestBoardFeedSurface(
     }
   }
 
-  if (pinsMap.size === 0 && !signal?.aborted && parsedPath.owner_username && parsedPath.board_slug) {
+  if (pinsMap.size === 0 && !signal?.aborted && !isDeadlineExceeded(deadlineMs, wallClockNow) && parsedPath.owner_username && parsedPath.board_slug) {
     const pidRes = await router.requestJson(buildPidgetsBoardPinsUrl(parsedPath.owner_username, parsedPath.board_slug), {
       endpointKey: 'pidgets', referer: 'https://www.pinterest.com/', signal
     });
@@ -229,7 +234,7 @@ export async function harvestBoardFeedSurface(
 export async function harvestBoardMoreIdeasSurface(
   router,
   board = {},
-  { maxPages = 4, pageSize = 25, targetPins = null, signal = null } = {}
+  { maxPages = 6, pageSize = 25, targetPins = null, signal = null, deadlineMs = null, wallClockNow = Date.now } = {}
 ) {
   let boardId = String(board.board_id || board.id || '').trim();
   const parsedPath = parseBoardPath(board.url || board.clean_path || '', board.owner_username || '');
@@ -238,7 +243,7 @@ export async function harvestBoardMoreIdeasSurface(
   }
 
   let resolvedBoardName = board.name || null;
-  if (!boardId && !signal?.aborted) {
+  if (!boardId && !signal?.aborted && !isDeadlineExceeded(deadlineMs, wallClockNow)) {
     const metaOpts = { username: parsedPath.owner_username, slug: parsedPath.board_slug, field_set_key: 'detailed' };
     const metaRes = await router.requestJson(buildPinterestResourceUrl('BoardResource', parsedPath.clean_path, metaOpts), {
       endpointKey: 'board_feed', sourceUrl: parsedPath.clean_path, handler: 'www/[username]/[slug].js', signal
@@ -248,7 +253,7 @@ export async function harvestBoardMoreIdeasSurface(
       boardId = String(metaData.id || metaData.entity_id).trim();
       if (metaData.name && !resolvedBoardName) resolvedBoardName = String(metaData.name).trim();
     }
-    if (!boardId && !signal?.aborted) {
+    if (!boardId && !signal?.aborted && !isDeadlineExceeded(deadlineMs, wallClockNow)) {
       const pidMeta = await router.requestJson(buildPidgetsBoardPinsUrl(parsedPath.owner_username, parsedPath.board_slug), {
         endpointKey: 'pidgets', referer: 'https://www.pinterest.com/', signal
       }).catch(() => ({ ok: false }));
@@ -268,12 +273,13 @@ export async function harvestBoardMoreIdeasSurface(
   const pinTarget = targetPins !== null && targetPins !== undefined && Number(targetPins) > 0
     ? Math.max(25, Math.min(400, Math.round(Number(targetPins))))
     : null;
-  const maxP = Math.max(1, Math.min(80, pinTarget ? Math.ceil(pinTarget / Math.max(10, pSize)) : (Number(maxPages) || 4)));
+  const maxP = Math.max(1, Math.min(40, pinTarget ? (Math.ceil(pinTarget / Math.min(25, pSize)) + 2) : (Number(maxPages) || 6)));
 
   const pinsMap = new Map();
   let bookmark = null;
   let lastBookmark = null;
   let pagesFetched = 0;
+  let consecutiveEmptyPages = 0;
   let skippedAuthOnly = false;
   let useLegacyFallback = false;
 
@@ -301,12 +307,12 @@ export async function harvestBoardMoreIdeasSurface(
   });
 
   for (let page = 1; page <= maxP; page++) {
-    if (signal?.aborted || (pinTarget !== null && pinsMap.size >= pinTarget)) break;
+    if (signal?.aborted || isDeadlineExceeded(deadlineMs, wallClockNow) || (pinTarget !== null && pinsMap.size >= pinTarget)) break;
     let res = await router.requestJson(useLegacyFallback ? buildLegacyUrl(bookmark) : buildPrimaryUrl(bookmark), moreIdeasReqOpts);
     if (res.skippedAuthOnly || res.authRequiredFallback) { skippedAuthOnly = true; break; }
 
     let list = res.ok && res.data ? extractMoreIdeasList(res.data) : [];
-    if (page === 1 && !useLegacyFallback && !signal?.aborted && ((!res.ok && (res.status === 404 || res.status === 400)) || (res.ok && list.length === 0))) {
+    if (page === 1 && !useLegacyFallback && !signal?.aborted && !isDeadlineExceeded(deadlineMs, wallClockNow) && ((!res.ok && (res.status === 404 || res.status === 400)) || (res.ok && list.length === 0))) {
       useLegacyFallback = true;
       res = await router.requestJson(buildLegacyUrl(null), moreIdeasReqOpts);
       if (res.skippedAuthOnly || res.authRequiredFallback) { skippedAuthOnly = true; break; }
@@ -315,7 +321,15 @@ export async function harvestBoardMoreIdeasSurface(
 
     if (!res.ok || !res.data) break;
     pagesFetched++;
+    const sizeBefore = pinsMap.size;
     ingestNormalizedBoardPins(pinsMap, list, moreIdeasCtx, pinTarget);
+
+    if (pinsMap.size === sizeBefore) {
+      consecutiveEmptyPages++;
+      if (consecutiveEmptyPages >= 2) break;
+    } else {
+      consecutiveEmptyPages = 0;
+    }
 
     if (pinTarget !== null && pinsMap.size >= pinTarget) break;
     bookmark = extractBookmark(res.data);

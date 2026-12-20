@@ -20,6 +20,7 @@
 
 import { isValidPinId } from '../../http/security-and-response.mjs';
 import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { extractImageSignature } from '../../domain/normalizers.mjs';
 import { extractPwsInitialProps, collectPinsFromSsrTree } from '../../core/pinterest/pin-ssr-tree.mjs';
 import {
@@ -175,7 +176,7 @@ export async function harvestIdeasHubSurface(
     ? termOrInterest
     : (termOrInterest?.name || termOrInterest?.key || termOrInterest?.term || '');
   const cleanTerm = String(rawInput || '').trim().toLowerCase();
-  const slug = cleanTerm.replace(/[^a-z0-9\s-]/gi, ' ').trim().replace(/[\s_]+/g, '-');
+  const slug = slugifyInterestTerm(cleanTerm);
   if (!slug) {
     return { ok: false, surface: 'ideas_feeds', skipped_non_interest: true, pins: [], guest_e1_items: [], pages_fetched: 0 };
   }

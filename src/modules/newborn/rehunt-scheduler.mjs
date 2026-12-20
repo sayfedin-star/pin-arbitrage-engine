@@ -41,11 +41,9 @@ function buildScheduledRehuntOverrides(wsSettings = null) {
         fresh_boards: { enabled: Boolean(ext.boards.enabled) },
         board_more_ideas: { enabled: Boolean(ext.boards.enabled) },
         home_feed: { enabled: Boolean(ext.home_feed.enabled) },
-        related_pin_snowball: { enabled: false },
         growing_trends: { enabled: false },
         zero_query_popular: { enabled: false }
-      },
-      snowball: { enabled: false, max_hops: 0 }
+      }
     }
   };
 }
@@ -161,13 +159,9 @@ export async function triggerDueNewbornRehunts(sql, {
     const wsSettings = wsBundle?.wsSettings || null;
     const scheduledOverrides = buildScheduledRehuntOverrides(wsSettings);
     const runPreflight = () => validateNewbornPreflightSurfaces(sql, {
-      workspaceId: wid, env, settingsOverrides: scheduledOverrides, isSnowball: false,
+      workspaceId: wid, env, settingsOverrides: scheduledOverrides,
       wsSettings, resolvedCookie: wsBundle?.resolvedCookie || null, preloadedRow: wsBundle?.newbornSettings
     });
-    const scheduledShards = planNewbornFleetShards({
-      runType: 'scheduled_rehunt', keywords: dueKeywords, settingsOverrides: scheduledOverrides,
-      workspaceSettings: wsSettings, requestedShards: null, maxShards: 20
-    }).effectiveShards;
 
     if (dryRun) {
       const preflight = await runPreflight();
@@ -175,9 +169,13 @@ export async function triggerDueNewbornRehunts(sql, {
         skipped.push({ workspace_id: wid, folder_id: fid, reason: preflight.error, message: preflight.message });
         continue;
       }
+      const dryRunShards = planNewbornFleetShards({
+        runType: 'scheduled_rehunt', keywords: dueKeywords, settingsOverrides: preflight.sanitized_overrides,
+        workspaceSettings: wsSettings, requestedShards: null, maxShards: 20
+      }).effectiveShards;
       dispatchedWorkspaces.add(wid);
       dispatched.push({
-        dry_run: true, workspace_id: wid, folder_id: fid, shards_planned: scheduledShards,
+        dry_run: true, workspace_id: wid, folder_id: fid, shards_planned: dryRunShards,
         next_hunt_at: staggeredNextHuntAt, keywords_count: dueKeywords.length,
         stripped_surfaces: preflight.stripped_surfaces, warnings: preflight.warnings
       });
@@ -199,7 +197,7 @@ export async function triggerDueNewbornRehunts(sql, {
       const fleetRes = await createFleetBackedNewbornRun(sql, {
         runType: 'scheduled_rehunt', workspaceId: wid, folderId: fid,
         seedQueries: dueKeywords, selectedKeywords: dueKeywords,
-        settingsOverrides: preflight.sanitized_overrides, shards: scheduledShards,
+        settingsOverrides: preflight.sanitized_overrides, shards: null,
         dedupActiveFolderWindowHours: 6, nowMs, env, wsSettings
       });
       if (fleetRes?.skipped) {
@@ -229,6 +227,7 @@ export async function triggerDueNewbornRehunts(sql, {
         });
       }
     } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
       errors.push({ workspace_id: wid, folder_id: fid, error: err?.code || 'DISPATCH_ERROR', message: err?.message || String(err) });
     } finally {
       inflightRehuntFolderClaims.delete(claimKey);
@@ -297,7 +296,7 @@ export async function triggerManualFolderNewbornHunt(sql, {
   const effectivePreloadedRow = preloadedRow !== undefined ? preloadedRow : bundle?.newbornSettings;
 
   const preflight = await validateNewbornPreflightSurfaces(sql, {
-    workspaceId: wid, env, settingsOverrides, isSnowball: false,
+    workspaceId: wid, env, settingsOverrides,
     wsSettings, resolvedCookie, preloadedRow: effectivePreloadedRow
   });
   if (!preflight.ok) {

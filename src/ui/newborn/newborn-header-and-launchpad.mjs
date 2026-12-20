@@ -46,7 +46,7 @@ function renderIdeaPageStripHtml() {
           <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
             <div class="flex items-center gap-2 flex-wrap min-w-0">
               <span class="px-2 py-0.5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[10px] font-mono font-semibold uppercase shrink-0">Idea Page</span>
-              <a :href="safeUrl(activeIdeaPage.idea_url)" target="_blank" rel="noopener noreferrer"
+              <a :href="safeUrl(activeIdeaPage.idea_url)" target="_blank" rel="noopener noreferrer" :title="activeIdeaPage.idea_url"
                  class="inline-flex items-center gap-1 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:underline truncate max-w-md">
                 <span x-text="activeIdeaPage.idea_url"></span>
                 ${renderIcon('arrow-up-right', 'w-3 h-3 shrink-0')}
@@ -228,7 +228,6 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
           ${renderSurfaceToggle('search', "'Search ' + (huntPaths.search.target_pins || 500)")}
           ${renderSurfaceToggle('idea_page', "'Idea Page ' + (huntPaths.idea_page.target_pins || 250)")}
           ${renderSurfaceToggle('boards', "'Boards ' + (huntPaths.boards.max_boards_per_keyword || 5) + '×' + (huntPaths.boards.target_pins_per_board || 100)")}
-          ${renderSurfaceToggle('related', "'Related Pins ' + (huntPaths.related.target_pins || 300)")}
           ${renderSurfaceToggle('home_feed', "'Home Feed ' + (huntPaths.home_feed.target_pins || 250)")}
 
           <div class="relative" @click.outside="pinTargetsPopoverOpen = false">
@@ -250,7 +249,6 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
                   ${renderPinTargetField('Idea Page Pins', 'huntPaths.idea_page.target_pins', 'Idea Page target pins', 10, 1000, 10)}
                   ${renderPinTargetField('Boards / Keyword', 'huntPaths.boards.max_boards_per_keyword', 'Max boards per keyword', 1, 50, 1)}
                   ${renderPinTargetField('Pins / Board', 'huntPaths.boards.target_pins_per_board', 'Pins per board target', 25, 400, 25)}
-                  ${renderPinTargetField('Related Pins', 'huntPaths.related.target_pins', 'Related Pins target pins', 25, 2000, 25)}
                   ${renderPinTargetField('Home Feed Pins', 'huntPaths.home_feed.target_pins', 'Home Feed target pins', 25, 2000, 25)}
                 </div>
                 <div class="pt-2 border-t pae-border flex items-center justify-end">
@@ -266,7 +264,7 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
         <div class="flex items-center gap-3 flex-wrap xl:justify-end min-w-0">
           <div class="flex items-center gap-1.5 flex-wrap min-w-0">
             <span class="px-2 py-0.5 rounded-md bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-mono font-semibold uppercase shrink-0">Workspace Defaults</span>
-            <span class="text-[11px] pae-num text-slate-600 dark:text-slate-300 truncate max-w-xs" x-text="settingsDefaultsReadout()"></span>
+            <span class="text-[11px] pae-num text-slate-600 dark:text-slate-300 break-words" :title="settingsDefaultsReadout()" x-text="settingsDefaultsReadout()"></span>
             <a href="/settings" class="inline-flex items-center gap-0.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:underline shrink-0">
               <span>Edit in Settings</span>
               ${renderIcon('arrow-up-right', 'w-3 h-3')}
@@ -300,7 +298,7 @@ ${renderIdeaPageStripHtml()}
                   <span class="pae-badge pae-num rounded-md text-[10px]" x-text="'Shards ' + Number(activeRun.shards_completed || 0) + '/' + Number(activeRun.shards_total || 1)"></span>
                 </template>
                 <template x-if="formatRunSeedLabel(activeRun)">
-                  <span class="text-xs font-semibold text-slate-700 dark:text-slate-300 truncate max-w-md" x-text="decodeText(formatRunSeedLabel(activeRun))"></span>
+                  <span class="text-xs font-semibold text-slate-700 dark:text-slate-300 truncate max-w-md" :title="decodeText(formatRunSeedLabel(activeRun))" x-text="decodeText(formatRunSeedLabel(activeRun))"></span>
                 </template>
               </div>
               <p class="text-xs pae-muted mt-0.5"
@@ -350,7 +348,7 @@ ${renderIdeaPageStripHtml()}
       </div>
 
       <div class="flex items-center gap-3 flex-wrap text-xs pae-num pae-muted">
-        <span>Active Surfaces: <strong class="pae-text" x-text="getActiveSurfacesCount() + ' / 5'"></strong></span>
+        <span>Active Surfaces: <strong class="pae-text" x-text="getActiveSurfacesCount() + ' / 4'"></strong></span>
         <button type="button" @click="clusterBasket.length > 0 && openBasketCampaignModal()" :disabled="clusterBasket.length === 0"
                 class="disabled:opacity-50 cursor-pointer hover:text-slate-900 dark:hover:text-slate-100">
           Basket: <strong class="pae-text" x-text="clusterBasket.length"></strong>

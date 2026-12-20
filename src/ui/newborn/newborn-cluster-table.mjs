@@ -31,7 +31,7 @@ function renderClusterDeltaCell(prop) {
 export function renderClusterTableAndBasketHtml() {
   const basketChip = (extraSpanCls = '') => `
     <span class="pae-badge rounded-md">
-      <span${extraSpanCls ? ` class="${extraSpanCls}"` : ''} x-text="decodeText(kw)"></span>
+      <span${extraSpanCls ? ` class="${extraSpanCls}"` : ''} :title="decodeText(kw)" x-text="decodeText(kw)"></span>
       <button type="button" @click="removeFromBasket(kw)" :aria-label="'Remove ' + decodeText(kw)" class="inline-flex items-center justify-center w-5 h-5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
         ${renderIcon('x', 'w-3 h-3')}
       </button>
@@ -76,11 +76,14 @@ export function renderClusterTableAndBasketHtml() {
               </div>
 
               <template x-if="clusterBasket.length > 3 && basketTrayOpen">
-                <div class="flex items-center gap-1.5 flex-wrap pt-2 border-t pae-border" :class="basketExpanded ? 'max-h-24 overflow-y-auto' : ''">
+                <div class="flex items-center gap-1.5 flex-wrap pt-2 border-t pae-border max-h-24 overflow-y-auto">
                   <template x-for="kw in getVisibleBasketKeywords()" :key="'tray-b-' + kw">${basketChip()}</template>
-                  <template x-if="clusterBasket.length > 10">
-                    <button type="button" @click="basketExpanded = !basketExpanded" class="pae-btn px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold"
-                            x-text="basketExpanded ? 'Collapse' : ('+' + (clusterBasket.length - 10) + ' more')"></button>
+                  <template x-if="getRemainingBasketChipsCount() > 0">
+                    <button type="button" @click="revealMoreBasketChips(50)" class="pae-btn px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold"
+                            x-text="'+' + Math.min(50, getRemainingBasketChipsCount()) + ' more (' + getRemainingBasketChipsCount() + ' left)'"></button>
+                  </template>
+                  <template x-if="basketVisibleCount > 10">
+                    <button type="button" @click="collapseBasketChips()" class="pae-btn px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold">Collapse</button>
                   </template>
                 </div>
               </template>
@@ -101,22 +104,22 @@ export function renderClusterTableAndBasketHtml() {
                     ${renderClusterSortTh('weekly', '7d', 'right', 'whitespace-nowrap')}
                     ${renderClusterSortTh('monthly', '30d', 'right', 'whitespace-nowrap')}
                     ${renderClusterSortTh('yearly', '1y', 'right', 'whitespace-nowrap')}
-                    ${renderStudioTh({ label: '90d Peak', align: 'right', className: 'py-3 px-3 whitespace-nowrap' })}
-                    ${renderStudioTh({ label: 'Last Enriched (UTC)', align: 'right', className: 'py-3 px-3 whitespace-nowrap' })}
+                    ${renderClusterSortTh('predicted_90d', '90d Peak', 'right', 'whitespace-nowrap')}
+                    ${renderClusterSortTh('last_enriched', 'Last Enriched (UTC)', 'right', 'whitespace-nowrap')}
                     ${renderStudioTh({ label: 'Sources', className: 'py-3 px-3 whitespace-nowrap' })}
                     ${renderStudioTh({ label: 'Actions', align: 'right', className: 'py-3 pl-3 pr-4 whitespace-nowrap' })}
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                   <template x-for="kw in getPaginatedClusterKeywords()" :key="kw.keyword">
-                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors" :class="selectedClusterKeywords.includes(kw.keyword) ? 'bg-slate-50 dark:bg-slate-800/60' : ''">
+                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors" :class="isClusterKeywordSelected(kw.keyword) ? 'bg-slate-50 dark:bg-slate-800/60' : ''">
                       <td class="py-2.5 pl-4 pr-2">
-                        <input type="checkbox" :checked="selectedClusterKeywords.includes(kw.keyword)" @change="toggleClusterKeyword(kw.keyword)"
+                        <input type="checkbox" :checked="isClusterKeywordSelected(kw.keyword)" @change="toggleClusterKeyword(kw.keyword)"
                                :aria-label="'Select keyword ' + decodeText(kw.keyword)" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
                       </td>
                       <td class="py-2.5 px-3">
                         <div class="flex items-center gap-1.5 min-w-0">
-                          <button type="button" @click="inspectIdeaPillTerm(kw.keyword)" class="font-semibold pae-text hover:underline text-left truncate max-w-[240px] cursor-pointer" x-text="formatCapsuleTerm(kw.keyword)"></button>
+                          <button type="button" @click="inspectIdeaPillTerm(kw.keyword)" :title="decodeText(kw.keyword)" class="font-semibold pae-text hover:underline text-left truncate max-w-[240px] cursor-pointer" x-text="formatCapsuleTerm(kw.keyword)"></button>
                           <a :href="buildKeywordHref(kw.keyword)" :aria-label="'Keyword dossier for ' + decodeText(kw.keyword)" class="px-1.5 py-0.5 rounded text-[10px] font-mono pae-muted hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0">SERP</a>
                           <a :href="safeUrl(kw.idea_url || ('https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(kw.keyword)))" target="_blank" rel="noopener noreferrer" :aria-label="'Open Pinterest for ' + decodeText(kw.keyword)"
                              class="p-0.5 rounded text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 shrink-0">${renderIcon('arrow-up-right', 'w-3 h-3')}</a>
@@ -147,9 +150,9 @@ export function renderClusterTableAndBasketHtml() {
                         <span x-text="formatUtcDateTime(kw.last_enriched_at)"></span>
                       </td>
                       <td class="py-2.5 px-3 whitespace-nowrap">
-                        <div class="flex items-center gap-1 flex-wrap max-w-[160px]">
+                        <div class="flex items-center gap-1 flex-wrap max-w-[160px]" :title="getClusterRowSourceBadges(kw).join(' · ')">
                           <template x-for="src in getClusterRowSourceBadges(kw).slice(0, 4)" :key="src">
-                            <span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300" x-text="src"></span>
+                            <span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300" :title="'Discovery source: ' + src" x-text="src"></span>
                           </template>
                         </div>
                       </td>
@@ -170,10 +173,8 @@ export function renderClusterTableAndBasketHtml() {
               <div class="border-t pae-border bg-slate-50 dark:bg-slate-950 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="pae-num pae-muted" x-text="getClusterPageRangeText()"></span>
-                  <template x-if="hasMoreClusterServerPages()">
-                    <button type="button" @click="loadMoreClusterKeywords()" :disabled="isLoadingMoreClusterKeywords"
-                            class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-50"
-                            x-text="isLoadingMoreClusterKeywords ? 'Loading...' : ('Load More (' + ((activeCluster.keywords || []).length) + '/' + (activeCluster.keyword_count || 0) + ')')"></button>
+                  <template x-if="clusterKeywordsLoading">
+                    <span class="text-[11px] pae-muted font-mono">Loading page...</span>
                   </template>
                 </div>
                 <div class="flex items-center gap-1.5 flex-wrap">

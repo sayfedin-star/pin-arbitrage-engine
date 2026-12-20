@@ -10,6 +10,8 @@
 import { Semaphore, sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { isPeakMetricsChecked } from '../../core/pinterest/trends-metrics.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import { fetchKeywordTypeahead } from '../keywords/typeahead.mjs';
 import { listKeywordExpansions } from '../keywords/expansion-engine.mjs';
@@ -30,6 +32,7 @@ import {
   normalizeClusterTerm,
   buildTypeaheadExpansionQueries,
   mergeClusterKeywordEntries,
+  computeClusterSourceCounts,
   syncSeedIdeaPageFromCanonicalRow,
   resolveCanonicalL1Slug
 } from './cluster-builder-scoring.mjs';
@@ -71,11 +74,18 @@ function applyGlobalKnowledgeToClusterRows(rows, knowledgeMap) {
         if (Array.isArray(k.seo_breadcrumbs) && k.seo_breadcrumbs.length > 0 && (!Array.isArray(row.seo_breadcrumbs) || row.seo_breadcrumbs.length === 0)) {
           row.seo_breadcrumbs = k.seo_breadcrumbs.map((b) => (typeof b === 'string' ? b : b?.name)).filter(Boolean);
         }
+      } else {
+        row.has_taxonomy = false;
+        row.interest_id = null;
+        row.idea_url = null;
+        row.volume = null;
+        row.formatted_volume = null;
       }
     }
     if (k.weekly_change != null && row.weekly_change == null) row.weekly_change = k.weekly_change;
     if (k.monthly_change != null && row.monthly_change == null) row.monthly_change = k.monthly_change;
     if (k.yearly_change != null && row.yearly_change == null) row.yearly_change = k.yearly_change;
+    if (k.metrics_checked) row.metrics_checked = true;
     if (k.predicted_90d_growth != null && row.predicted_90d_growth == null) {
       row.predicted_90d_growth = k.predicted_90d_growth;
       row.has_prediction = true;
@@ -88,7 +98,7 @@ function applyGlobalKnowledgeToClusterRows(rows, knowledgeMap) {
       row.is_predicted_peak_rising = true;
       row.has_prediction = true;
     }
-    if (k.last_enriched_at && !row.last_enriched_at) row.last_enriched_at = k.last_enriched_at;
+    if (row.volume_enriched && k.last_enriched_at && !row.last_enriched_at) row.last_enriched_at = k.last_enriched_at;
   }
 }
 
@@ -157,7 +167,10 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
     resolveTrendsLatestAvailableDate(router).catch(() => null),
     sql && typeof sql === 'function' ? getWorkspaceSettings(sql, wid) : Promise.resolve(null)
   ]);
-  const defaultCapsuleMode = wsSettings?.default_capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
+  const rawCapsuleMode = options.capsuleMode ?? options.capsule_mode ?? null;
+  const cleanCapsuleMode = typeof rawCapsuleMode === 'string' ? rawCapsuleMode.trim().toLowerCase() : '';
+  const explicitCapsuleMode = cleanCapsuleMode === 'raw_capsule' ? 'raw_capsule' : (cleanCapsuleMode === 'smart_compound' ? 'smart_compound' : null);
+  const defaultCapsuleMode = explicitCapsuleMode || (wsSettings?.default_capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound');
 
   const typeaheadQueries = buildTypeaheadExpansionQueries(seedKeyword, l1Interest);
   const typeaheadSem = new Semaphore(4);
@@ -220,22 +233,25 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
   }
 
   const toEnrichVolume = mergedKeywords.filter((k) => !k.volume_enriched).slice(0, enrichLimit);
-  const toEnrichPeaks = mergedKeywords.filter((k) => k.predicted_90d_growth == null && !k.predicted_peak_date);
   const discoveredRelatedFromTop = [];
 
-  const [, enrichStats] = await Promise.all([
-    enrichPredictedPeaksBatch(router, toEnrichPeaks, country, { sql, workspaceId: wid }),
-    enrichKeywordsInterestVolumes(router, toEnrichVolume, {
-      discoveredRelatedOut: discoveredRelatedFromTop, seedKeyword, country, sql, workspaceId: wid
-    })
-  ]);
+  const enrichStats = await enrichKeywordsInterestVolumes(router, toEnrichVolume, {
+    discoveredRelatedOut: discoveredRelatedFromTop, seedKeyword, country, sql, workspaceId: wid
+  });
 
-  mergedKeywords = mergeClusterKeywordEntries([...mergedKeywords, ...discoveredRelatedFromTop], { excludeTerms, decodeText: false, l1Interest });
-  if (typeof sql === 'function' && discoveredRelatedFromTop.length > 0) {
-    const extraHydrated = await hydrateTermsFromGlobalKnowledge(sql, discoveredRelatedFromTop.map((k) => k.keyword), { country });
-    applyGlobalKnowledgeToClusterRows(mergedKeywords, extraHydrated);
-    mergedKeywords = mergeClusterKeywordEntries(mergedKeywords, { excludeTerms, decodeText: false, l1Interest });
+  if (discoveredRelatedFromTop.length > 0) {
+    mergedKeywords = mergeClusterKeywordEntries([...mergedKeywords, ...discoveredRelatedFromTop], { excludeTerms, decodeText: false, l1Interest });
+    if (typeof sql === 'function') {
+      const extraHydrated = await hydrateTermsFromGlobalKnowledge(sql, discoveredRelatedFromTop.map((k) => k.keyword), { country });
+      applyGlobalKnowledgeToClusterRows(mergedKeywords, extraHydrated);
+    }
   }
+
+  const toEnrichPeaks = mergedKeywords.filter((k) => !isPeakMetricsChecked(k));
+  const peaksStats = await enrichPredictedPeaksBatch(router, toEnrichPeaks, country, {
+    endDate: latestDate, sql, workspaceId: wid
+  });
+  mergedKeywords = mergeClusterKeywordEntries(mergedKeywords, { excludeTerms, decodeText: false, l1Interest });
 
   const discoveredAccounts = Array.from(discoveredAccountsMap.values());
   const enrichedCount = mergedKeywords.filter((k) => k.volume_enriched).length;
@@ -245,18 +261,20 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
   const nowIso = new Date().toISOString();
 
   const metadata = sanitizeForJsonb({
-    build_ms: buildMs, latest_trends_date: latestDate,
+    build_ms: buildMs, latest_trends_date: latestDate, capsule_mode: defaultCapsuleMode,
     sources_used: ['trends', 'typeahead', 'idea_page', 'search_bubbles'],
     trends_counts_by_tab: trendsCountsByTab, typeahead_queries_run: typeaheadQueries.length,
     typeahead_suggestions_raw: typeaheadSuggestionCount,
     search_bubbles_found: searchBubbleLiveCount + searchBubbleDbCount,
     search_bubbles_live_count: searchBubbleLiveCount, search_bubbles_db_count: searchBubbleDbCount,
     remaining_unenriched_count: remainingUnenrichedCount, failed_volume_count: failedVolumeCount,
-    phase1_rate_limited: Boolean(enrichStats?.rateLimited),
+    phase1_rate_limited: Boolean(enrichStats?.rateLimited || peaksStats?.rateLimited),
+    ...(peaksStats?.error ? { peaks_error: peaksStats.error } : {}),
     last_enriched_at: enrichedCount > 0 ? nowIso : null
   });
 
-  const enrichedSeedRow = mergedKeywords.find((k) => k.keyword === seedKeyword);
+  const seedSlug = slugifyInterestTerm(seedKeyword);
+  const enrichedSeedRow = mergedKeywords.find((k) => k.keyword === seedKeyword || (seedSlug && slugifyInterestTerm(k.keyword) === seedSlug));
   const effectiveIdeaPage = syncSeedIdeaPageFromCanonicalRow(ideaPageRes || {}, seedKeyword, enrichedSeedRow, discoveredRelatedFromTop);
 
   const persistedCluster = sanitizeNewbornClusterWireRow({
@@ -303,12 +321,14 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
   const firstPageLimit = 50;
   const firstPageKeywords = cleanKeywordsToStore.slice(0, firstPageLimit);
   const totalPages = Math.max(1, Math.ceil(cleanKeywordsToStore.length / firstPageLimit));
+  const sourceCounts = computeClusterSourceCounts(cleanKeywordsToStore);
   return sanitizeNewbornClusterWireRow({
     id: persistedId, workspace_id: wid, folder_id: fid, seed_keyword: seedKeyword, country, l1_interest: l1Interest,
     include_terms: effectiveIncludeTerms, exclude_terms: excludeTerms, idea_page: cleanIdeaPage,
     keywords: firstPageKeywords, discovered_accounts: cleanAccountsToStore,
     keyword_count: cleanKeywordsToStore.length, enriched_count: enrichedCount,
     failed_volume_count: failedVolumeCount, remaining_unenriched_count: remainingUnenrichedCount,
+    source_counts: sourceCounts,
     pagination: { page: 1, limit: firstPageLimit, total: cleanKeywordsToStore.length, total_pages: totalPages, has_more: cleanKeywordsToStore.length > firstPageLimit },
     last_enriched_at: metadata.last_enriched_at,
     status: 'ready', last_run_id: null, metadata,

@@ -209,7 +209,7 @@ export function getNewbornTrendsFeedCardHtml() {
                       </td>
                       <td class="py-2 px-3">
                         <div class="flex items-center gap-1.5 min-w-0">
-                          <button type="button" @click="inspectTrendRow(tr.term)" class="font-semibold pae-text hover:underline text-left truncate max-w-[220px] cursor-pointer" x-text="decodeText(tr.term)"></button>
+                          <button type="button" @click="inspectTrendRow(tr.term)" :title="decodeText(tr.term)" class="font-semibold pae-text hover:underline text-left truncate max-w-[220px] cursor-pointer" x-text="decodeText(tr.term)"></button>
                           <a :href="safeUrl('https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(tr.term))" target="_blank" rel="noopener noreferrer" :aria-label="'Search Pinterest for ' + decodeText(tr.term)"
                              class="p-0.5 rounded text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 shrink-0">
                             ${renderIcon('arrow-up-right', 'w-3 h-3')}

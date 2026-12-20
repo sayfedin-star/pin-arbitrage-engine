@@ -7,6 +7,7 @@
 
 import { toNullableNumber, toNullableInt } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 
 const VALID_EXPANSION_SOURCE_TYPES = Object.freeze([
@@ -140,7 +141,7 @@ export function buildRankedGuideExpansionItems(cleanSeed, guides = [], { mode = 
  * while preserving `search_volume`.
  */
 export function buildInterestExpansionItems(cleanSeed, relatedInterests = [], ideasPivots = []) {
-  const mapEntry = (raw, sourceType, forceTax) => {
+  const mapEntry = (raw, sourceType) => {
     const term = cleanTermText(
       typeof raw === 'string'
         ? raw
@@ -150,22 +151,23 @@ export function buildInterestExpansionItems(cleanSeed, relatedInterests = [], id
     if (!term) return null;
     const obj = typeof raw === 'object' && raw !== null ? raw : {};
     const vol = toNullableInt(obj.search_volume ?? obj.internal_search_count ?? obj.volume);
+    const interestId = normalizePinterestInterestId(obj.id ?? obj.interest_id);
     return {
       seed_term: cleanSeed,
       expanded_term: term.toLowerCase(),
       display_label: cleanTermText(obj.display_label || obj.label || term, 200) || term,
       source_type: sourceType,
-      interest_id: obj.id || obj.interest_id || null,
-      idea_url: obj.url || obj.idea_url || null,
+      interest_id: interestId,
+      idea_url: interestId ? (obj.url || obj.idea_url || null) : null,
       search_volume: vol,
-      has_taxonomy: forceTax || Boolean(obj.id || obj.interest_id),
+      has_taxonomy: Boolean(interestId),
       expansion_score: toNullableNumber(obj.score ?? vol) ?? 1
     };
   };
 
   return [
-    ...(Array.isArray(relatedInterests) ? relatedInterests : []).map((r) => mapEntry(r, 'seo_related_interest', true)),
-    ...(Array.isArray(ideasPivots) ? ideasPivots : []).map((p) => mapEntry(p, 'ideas_pivot', false))
+    ...(Array.isArray(relatedInterests) ? relatedInterests : []).map((r) => mapEntry(r, 'seo_related_interest')),
+    ...(Array.isArray(ideasPivots) ? ideasPivots : []).map((p) => mapEntry(p, 'ideas_pivot'))
   ].filter(Boolean);
 }
 

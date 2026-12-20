@@ -13,7 +13,7 @@
  */
 
 import { toIsoOrNull, roundTo } from '../../utils.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { classifyInterestHierarchy, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
@@ -96,8 +96,7 @@ export function buildTaxonomyEntrySummary(slug, payload = null, updatedAt = null
     ? Math.round(Number(rawVol))
     : null;
   const vol = (parsedVol === 0 && payload.has_explicit_volume !== true) ? null : parsedVol;
-  const rawId = toSafePrimitiveString(payload.interest_id || payload.id || '').trim();
-  const interestId = rawId && rawId !== '0' ? rawId : null;
+  const interestId = normalizePinterestInterestId(payload.interest_id ?? payload.id);
   const rawCanonical = sanitizeHttpUrl(toSafePrimitiveString(payload.canonical_url || payload.idea_url || ''), { pinterestBase: true });
   const canonicalUrl = (rawCanonical && /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i.test(rawCanonical)) ? rawCanonical : null;
   const mapped = Boolean(payload.mapped === true || payload.has_taxonomy === true || interestId || links.length > 0 || canonicalUrl || vol !== null);

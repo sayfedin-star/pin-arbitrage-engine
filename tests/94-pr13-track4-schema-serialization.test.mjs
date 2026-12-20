@@ -316,9 +316,10 @@ describe('94. PR #13 Track 4 — CREATOR_DETAIL_200_SCHEMA Domain Breakdown Null
 describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surface Target Nullability', () => {
   it('declares nullable [object, null] unions on all extraction surface target sub-schemas and preserves schema additionalProperties contracts', () => {
     const extProps = WORKSPACE_SETTINGS_200_SCHEMA.properties.settings.properties.extraction_targets.properties;
-    for (const surface of ['search', 'boards', 'idea_page', 'home_feed', 'related_pins']) {
+    for (const surface of ['search', 'boards', 'idea_page', 'home_feed']) {
       assert.deepStrictEqual(extProps[surface].type, ['object', 'null'], `extraction_targets.${surface} must be nullable object`);
     }
+    assert.equal('related_pins' in extProps, false, 'retired extraction_targets.related_pins must be absent from schema');
     assert.equal(WORKSPACE_SETTINGS_200_SCHEMA.additionalProperties, false);
     assert.equal(HEALTH_RESPONSE_200_SCHEMA.additionalProperties, true);
     assert.equal(WORKSPACES_LIST_200_SCHEMA.additionalProperties, true);
@@ -332,7 +333,7 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
       workspace_id: 1,
       settings: {
         workspace_id: 1,
-        extraction_targets: { search: null, boards: null, idea_page: null, home_feed: null, related_pins: null }
+        extraction_targets: { search: null, boards: null, idea_page: null, home_feed: null }
       }
     };
     const mixedTargets = {
@@ -342,7 +343,7 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
         workspace_id: 2,
         extraction_targets: {
           search: { enabled: true, target_pins: 500 }, boards: null, idea_page: null,
-          home_feed: { enabled: false, target_pins: 250 }, related_pins: null
+          home_feed: { enabled: false, target_pins: 250 }
         }
       }
     };
@@ -355,8 +356,7 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
           search: { enabled: true, target_pins: 500 },
           boards: { enabled: true, max_boards_per_keyword: 12, target_pins_per_board: 150 },
           idea_page: { enabled: true, target_pins: 250 },
-          home_feed: { enabled: false, target_pins: 200 },
-          related_pins: { target_pins: 300 }
+          home_feed: { enabled: false, target_pins: 200 }
         }
       }
     };
@@ -389,7 +389,7 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
       const allNull = await injectParity('/ws-all-null');
       assert.equal(allNull.statusCode, 200);
       assert.deepStrictEqual(allNull.wire, allNull.preSerialized);
-      for (const surface of ['search', 'boards', 'idea_page', 'home_feed', 'related_pins']) {
+      for (const surface of ['search', 'boards', 'idea_page', 'home_feed']) {
         assert.strictEqual(allNull.wire.settings.extraction_targets[surface], null, `${surface} must stay null (never {})`);
       }
 
@@ -400,7 +400,6 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
       assert.strictEqual(mixed.wire.settings.extraction_targets.boards, null);
       assert.strictEqual(mixed.wire.settings.extraction_targets.idea_page, null);
       assert.deepStrictEqual(mixed.wire.settings.extraction_targets.home_feed, { enabled: false, target_pins: 250 });
-      assert.strictEqual(mixed.wire.settings.extraction_targets.related_pins, null);
 
       const populated = await injectParity('/ws-populated');
       assert.equal(populated.statusCode, 200);
@@ -427,7 +426,7 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
       assert.strictEqual(guarded.wire.settings.extraction_targets.boards, null);
       assert.strictEqual(guarded.wire.settings.extraction_targets.idea_page, null);
       assert.strictEqual(guarded.wire.settings.extraction_targets.home_feed, null);
-      assert.deepStrictEqual(guarded.wire.settings.extraction_targets.related_pins, { target_pins: 300 });
+      assert.equal('related_pins' in guarded.wire.settings.extraction_targets, false);
     } finally {
       await app.close();
     }

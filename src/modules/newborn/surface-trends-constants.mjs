@@ -5,8 +5,7 @@
  */
 
 import { safeString } from '../../core/pinterest/pins.mjs';
-
-let cachedTrendsLatestDate = { value: null, expiresAt: 0 };
+import { resolveLatestAvailableTrendsDate } from '../../core/pinterest/trends-metrics.mjs';
 
 const TREND_FEED_TYPE_RANK = Object.freeze({ growing: 4, seasonal: 3, monthly: 2, yearly: 1 });
 
@@ -121,33 +120,7 @@ export function resolveTrendsL1InterestId(rawInterest) {
 }
 
 export async function resolveTrendsLatestAvailableDate(router, nowMs = Date.now()) {
-  const isCustomMockFetch = Boolean(router && typeof router.fetchImpl === 'function' && router.fetchImpl !== globalThis.fetch);
-  if (!isCustomMockFetch && cachedTrendsLatestDate.value && cachedTrendsLatestDate.expiresAt > nowMs) {
-    return cachedTrendsLatestDate.value;
-  }
-
-  const fallbackDate = new Date(nowMs - 3 * 86_400_000).toISOString().slice(0, 10);
-  try {
-    const res = await router.requestJson('https://trends.pinterest.com/latest_available_date/', {
-      endpointKey: 'trends_api',
-      referer: 'https://trends.pinterest.com/',
-      extraHeaders: { 'x-new-site': 'true' }
-    });
-    if (res.ok && res.data) {
-      const raw = typeof res.data === 'string'
-        ? res.data.trim()
-        : safeString(res.data.date || res.data.latest_available_date || res.data.endDate || '');
-      const cleanDate = raw.replace(/[^0-9-]/g, '').slice(0, 10);
-      if (/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
-        if (!isCustomMockFetch) {
-          cachedTrendsLatestDate = { value: cleanDate, expiresAt: nowMs + 30 * 60_000 };
-        }
-        return cleanDate;
-      }
-    }
-  } catch (_) {}
-
-  return fallbackDate;
+  return await resolveLatestAvailableTrendsDate({ router, nowMs });
 }
 
 export function buildTrendsFilterCacheKey({ trendType, l1Interest, includeList, excludeList, age, gender, moments }) {

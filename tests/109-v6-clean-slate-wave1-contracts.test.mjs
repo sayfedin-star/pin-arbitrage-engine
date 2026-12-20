@@ -63,7 +63,8 @@ import {
 } from '../src/modules/workspaces/entity-status-sql.mjs';
 import { hydrateTermsFromGlobalKnowledge, persistTermKnowledgeWriteThrough } from '../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
 import { upsertClusterKeywords, queryClusterKeywordsPage, enforceClusterWireBudget } from '../src/modules/newborn/cluster-keywords-repo.mjs';
-import { extractMetricsCurveEntry, enrichPredictedPeaksBatch } from '../src/modules/newborn/cluster-builder-enrichment.mjs';
+import { parseTrendsMetricsEntry } from '../src/core/pinterest/trends-metrics.mjs';
+import { enrichPredictedPeaksBatch } from '../src/modules/newborn/cluster-builder-enrichment.mjs';
 import { syncSeedIdeaPageFromCanonicalRow } from '../src/modules/newborn/cluster-builder-scoring.mjs';
 import { TEST_API_KEY, createMockSql, loadMigrationBytes, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
@@ -427,19 +428,20 @@ describe('109E. Track D Relational newborn_cluster_keywords, Global Knowledge SS
 
     // Growth parity: full historical 7d/30d/1y + 90d predicted peaks, uncapped >60 batch & Idea Header === Row #1
     const hist52 = Array.from({ length: 52 }, (_, i) => (i === 0 ? 10 : i === 47 ? 40 : i === 50 ? 50 : i === 51 ? 75 : 30));
-    const curve = extractMetricsCurveEntry({ counts: hist52, predicted: [{ date: '2026-10-01', value: 80 }, { date: '2026-11-15', value: 120 }] });
-    assert.deepEqual([curve.weekly_change, curve.monthly_change, curve.yearly_change, curve.predicted_90d_growth, curve.predicted_peak_date], [50, 88, 650, 50, '2026-11-15']);
+    const curve = parseTrendsMetricsEntry({ counts: hist52, predicted: [{ date: '2026-10-01', value: 80 }, { date: '2026-11-15', value: 120 }] });
+    assert.deepEqual([curve.weekly_change, curve.monthly_change, curve.yearly_change, curve.predicted_90d_growth, curve.predicted_peak_date], [50, 88, 650, 60, '2026-11-15']);
     const batchKws = Array.from({ length: 65 }, (_, i) => ({ keyword: `kw-${i}`, sources: ['trends'] }));
     let chunkCalls = 0;
     const router = {
       requestJson: async (url) => {
+        if (String(url).includes('/latest_available_date/')) return { ok: true, data: { date: '2026-10-01' } };
         chunkCalls += 1;
         const terms = (new URL(url).searchParams.get('terms') || '').split(',').filter(Boolean);
         return { ok: true, data: Object.fromEntries(terms.map((t) => [t, { counts: [20, 40], predicted: [{ date: '2026-11-01', value: 50 }, { date: '2026-11-20', value: 75 }] }])) };
       }
     };
     const pkBatch = await enrichPredictedPeaksBatch(router, batchKws, 'GB');
-    assert.deepEqual([chunkCalls, pkBatch.updatedCount, batchKws[64].weekly_change, batchKws[64].predicted_90d_growth], [6, 65, 100, 50]);
+    assert.deepEqual([chunkCalls, pkBatch.updatedCount, batchKws[64].weekly_change, batchKws[64].predicted_90d_growth], [6, 65, 100, 87.5]);
     const syncedHeader = syncSeedIdeaPageFromCanonicalRow({ found: true, weekly_change: 10 }, 'autumn porch', { volume: 64000, weekly_change: 50, monthly_change: 88, yearly_change: 650, predicted_90d_growth: 50, predicted_peak_date: '2026-11-15', last_enriched_at: '2026-12-02T12:00:00Z' });
     assert.deepEqual([syncedHeader.internal_search_count, syncedHeader.weekly_change, syncedHeader.predicted_90d_growth, syncedHeader.predicted_peak_date], [64000, 50, 50, '2026-11-15']);
 

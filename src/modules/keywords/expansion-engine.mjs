@@ -264,9 +264,10 @@ export async function routeKeywordExpansions(sql, {
 
   let effectiveFid = fid;
   let createdFolder = false;
+  const strictCreate = Boolean(intakeOptions?.strict_create === true || intakeOptions?.strictCreate === true);
   const updated = await runInTx(sql, async (tx) => {
     if (status === 'tracked_keyword' && !effectiveFid && cleanNewFolderName) {
-      const folderRes = await findOrCreateCampaignFolderTx(tx, { workspaceId: wid, name: cleanNewFolderName });
+      const folderRes = await findOrCreateCampaignFolderTx(tx, { workspaceId: wid, name: cleanNewFolderName, strictCreate });
       effectiveFid = Number(folderRes.folder.id);
       createdFolder = folderRes.created;
     }

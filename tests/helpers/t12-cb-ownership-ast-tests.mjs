@@ -40,6 +40,7 @@ export async function runPhase4A8CircuitBreakerAndWorkflowTests() {
     if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/WITH kw_workspaces AS|BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM tracked_keywords/i.test(q)) return [{ id: 50, keyword: 'pasta' }];
+    if (/FROM keyword_folder_items/i.test(q) && /COUNT\(\*\)/i.test(q)) return [{ total_cnt: 1, active_cnt: 1 }];
     if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 1, name: 'Camp', metadata: {} }];
     return [];
   });

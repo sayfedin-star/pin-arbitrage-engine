@@ -56,6 +56,10 @@ export function getKeywordsClientIntakeFleetMembers() {
           } else if (this.viewModeLevel === 'serp_studio') {
             kwObj = this.selectedKeyword;
           }
+          if (!kwObj && this.effectiveDashboardTotalCount === 0) {
+            this.showToast('Add at least one keyword before dispatching a fleet sync.', 'info');
+            return;
+          }
           this.fleetDispatchTargetKeyword = kwObj?.keyword || '';
           this.fleetDispatchHarvestSerp = true;
           const rawPins = Number(kwObj?.target_pin_count || this.appSettings?.default_serp_top_n || 25);
@@ -100,7 +104,10 @@ export function getKeywordsClientIntakeFleetMembers() {
               return;
             }
             if (res.ok && data?.success) {
-              this.showToast('Background fleet sync dispatched.', 'success');
+              const msg = data.execution_mode === 'direct'
+                ? 'Direct SERP sync completed.'
+                : 'Background fleet sync dispatched.';
+              this.showToast(msg, 'success');
             } else {
               this.showToast('Dispatch note: ' + (data.message || data.error || 'Background fleet dispatch unavailable'), 'error');
             }

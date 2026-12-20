@@ -214,10 +214,9 @@ export function getNewbornClientResultsJs() {
           if (ids.length === 0) return;
           this.promotePinIds = ids;
           this.promoteForm.newFolderName = '';
+          this.promoteCampaignConflict = null;
           this.promoteForm.folderId = this.scopedFolderId || this.targetCampaignFolderId || (this.foldersList[0]?.id ? String(this.foldersList[0].id) : '');
-          if (this.promoteForm.promoteKeyword && !this.promoteForm.folderId) {
-            this.promoteForm.folderId = '__create_new__';
-          }
+          if (this.promoteForm.promoteKeyword && !this.promoteForm.folderId) this.promoteForm.folderId = '__create_new__';
           this.promoteModalOpen = true;
         },
 
@@ -229,7 +228,7 @@ export function getNewbornClientResultsJs() {
 
         isPromoteFormValid() {
           if (this.promoteForm.folderId === '__create_new__') {
-            return Boolean(String(this.promoteForm.newFolderName || '').trim());
+            return Boolean(String(this.promoteForm.newFolderName || '').trim()) && !this.getPromoteDuplicateFolder();
           }
           if (this.promoteForm.promoteKeyword) {
             const fid = Number(this.promoteForm.folderId);
@@ -241,18 +240,17 @@ export function getNewbornClientResultsJs() {
         async submitPromotePins() {
           if (this.promotePinIds.length === 0 || this.isPromoting || !this.isPromoteFormValid()) return;
           this.isPromoting = true;
+          this.promoteCampaignConflict = null;
+          const isCreateNew = this.promoteForm.folderId === '__create_new__';
+          const newFolderName = isCreateNew ? String(this.promoteForm.newFolderName || '').trim() : '';
           try {
-            const isCreateNew = this.promoteForm.folderId === '__create_new__';
-            const folderId = (!isCreateNew && this.promoteForm.folderId)
-              ? Number(this.promoteForm.folderId)
-              : null;
-            const newFolderName = isCreateNew ? String(this.promoteForm.newFolderName || '').trim() : '';
+            const folderId = (!isCreateNew && this.promoteForm.folderId) ? Number(this.promoteForm.folderId) : null;
             const { data } = await this.apiJson('/api/newborn/promote', {
               method: 'POST',
               body: JSON.stringify({
                 pin_ids: this.promotePinIds,
                 ...(folderId ? { folder_id: folderId } : {}),
-                ...(newFolderName ? { new_folder_name: newFolderName } : {}),
+                ...(newFolderName ? { new_folder_name: newFolderName, strict_create: true } : {}),
                 promote_to_daily_ssot: Boolean(this.promoteForm.promoteToDailySsot),
                 promote_top_annotation_as_keyword: Boolean(this.promoteForm.promoteKeyword)
               })
@@ -269,6 +267,8 @@ export function getNewbornClientResultsJs() {
             await this.loadCandidates(false);
             this.toast('Enrolled ' + this.promotePinIds.length + ' pin(s) in daily tracking', 'success');
           } catch (err) {
+            const conflict = newFolderName ? this.extractFolderConflictFromError(err, newFolderName) : null;
+            if (conflict) { this.promoteCampaignConflict = conflict; this._ensureFolderInList(conflict); this.toast(err.message || ('Campaign "' + newFolderName + '" already exists.'), 'warning'); return; }
             if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Promote failed: ' + err.message, 'error');
           } finally {
             this.isPromoting = false;
@@ -318,30 +318,27 @@ export function getNewbornClientResultsJs() {
 
         handleCampaignDropdownChange(target, value) {
           if (value !== '__create_new__') return;
-          if (target === 'promote') {
-            this.promoteForm.newFolderName = '';
-            return;
-          }
+          if (target === 'promote') { this.promoteForm.newFolderName = ''; this.promoteCampaignConflict = null; return; }
           this.quickCampaignTarget = target;
           this.quickCampaignName = '';
+          this.quickCampaignConflict = null;
           this.quickCampaignModalOpen = true;
         },
 
         closeQuickCampaignModal() {
           this.quickCampaignModalOpen = false;
+          this.quickCampaignConflict = null;
           if (this.targetCampaignFolderId === '__create_new__') this.targetCampaignFolderId = '';
           if (this.promoteForm.folderId === '__create_new__') this.promoteForm.folderId = '';
         },
 
         async submitQuickCreateCampaign() {
           const name = String(this.quickCampaignName || '').trim();
-          if (!name || this.isCreatingQuickCampaign) return;
+          if (!name || this.isCreatingQuickCampaign || this.getQuickCampaignDuplicateFolder()) return;
           this.isCreatingQuickCampaign = true;
+          this.quickCampaignConflict = null;
           try {
-            const { data } = await this.apiJson('/api/folders', {
-              method: 'POST',
-              body: JSON.stringify({ name })
-            });
+            const { data } = await this.apiJson('/api/folders', { method: 'POST', body: JSON.stringify({ name }) });
             const newId = String(data?.folder?.id || data?.id || '');
             window.PAE?.invalidateBootstrap?.('folders');
             await this.loadFoldersList();
@@ -352,6 +349,8 @@ export function getNewbornClientResultsJs() {
             this.quickCampaignModalOpen = false;
             this.toast('Campaign "' + name + '" created', 'success');
           } catch (err) {
+            const conflict = this.extractFolderConflictFromError(err, name);
+            if (conflict) { this.quickCampaignConflict = conflict; this._ensureFolderInList(conflict); this.toast(err.message || ('Campaign "' + name + '" already exists.'), 'warning'); return; }
             if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Create campaign failed: ' + err.message, 'error');
           } finally {
             this.isCreatingQuickCampaign = false;

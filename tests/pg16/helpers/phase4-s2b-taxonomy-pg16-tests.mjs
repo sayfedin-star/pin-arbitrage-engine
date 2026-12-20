@@ -401,7 +401,7 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   await updateWorkspaceSettings(sql, ws2.id, wsPatch);
   const wsRead = await getWorkspaceSettings(sql, ws2.id);
   for (const [k, v] of Object.entries(wsPatch)) assert.equal(wsRead[k], v, `PG16 workspace_settings.${k} must round-trip`);
-  assert.deepEqual(Object.keys(wsRead.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'related_pins', 'search']);
+  assert.deepEqual(Object.keys(wsRead.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'search']);
 
   // 10. Real PG16 Option 5B `newborn_cluster_keywords`, Global Knowledge SSOT & `cluster_sync` Harvester (non-US 'GB')
   const [cRow] = await sql`
@@ -421,13 +421,18 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
       outcome: 'mapped', found: true, transient_error: false, http_status: 200,
       data: { id: term.includes('lights') ? '998102' : '998101', name: term, internal_search_count: 42000, seo_breadcrumbs: ['Home', 'Porch'] }
     }),
-    fetchImpl: async () => new Response(JSON.stringify({
-      's2b gb autumn porch': { counts: [20, 40], predicted: [{ date: '2026-10-01', value: 50 }, { date: '2026-11-15', value: 80 }] }
-    }), { status: 200, headers: { 'content-type': 'application/json' } })
+    fetchImpl: async (url) => {
+      if (String(url).includes('/latest_available_date/')) {
+        return new Response(JSON.stringify({ date: '2026-09-25' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        's2b gb autumn porch': { counts: [20, 40], predicted: [{ date: '2026-10-01', value: 50 }, { date: '2026-11-15', value: 80 }] }
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
   });
-  assert.deepEqual([csSum.mode, csSum.country, csSum.mapped, csSum.predicted_peaks_written], ['cluster_sync', 'GB', 2, 1]);
+  assert.deepEqual([csSum.mode, csSum.country, csSum.mapped, csSum.predicted_peaks_written], ['cluster_sync', 'GB', 2, 2]);
   const knGb = await hydrateTermsFromGlobalKnowledge(sql, ['s2b gb autumn porch'], { country: 'GB' });
-  assert.deepEqual([knGb.get('s2b gb autumn porch')?.search_volume, knGb.get('s2b gb autumn porch')?.predicted_90d_growth, knGb.get('s2b gb autumn porch')?.predicted_peak_date], [42000, 60, '2026-11-15']);
+  assert.deepEqual([knGb.get('s2b gb autumn porch')?.search_volume, knGb.get('s2b gb autumn porch')?.predicted_90d_growth, knGb.get('s2b gb autumn porch')?.predicted_peak_date], [42000, 100, '2026-11-15']);
   assert.ok(knGb.get('s2b gb autumn porch')?.last_enriched_at);
   await persistTermKnowledgeWriteThrough(sql, [{ keyword: 's2b gb porch lights', predicted_90d_growth: 35, predicted_peak_date: '2026-11-20' }], { country: 'GB', workspaceId: 1, clusterId: cRow.id });
   const pgPage = await queryClusterKeywordsPage(sql, { clusterId: cRow.id, workspaceId: 1, country: 'GB', page: 1, limit: 50 });

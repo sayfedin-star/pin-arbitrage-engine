@@ -7,8 +7,9 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
-import { computeTrendsCurveChanges } from '../../core/pinterest/trends-client.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { fetchTrendsMetricsBatch } from '../../core/pinterest/trends-metrics.mjs';
+import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { setInterestTaxonomyCacheEntry } from '../keywords/trends-cache.mjs';
 import { persistTermKnowledgeWriteThrough } from '../keywords/taxonomy-knowledge-ssot.mjs';
 import {
@@ -18,142 +19,79 @@ import {
   persistSearchRankedGuides,
   handleExpansionPersistError
 } from '../keywords/expansion-engine.mjs';
-import { resolveIdeaPageIntelligence } from './surface-trends.mjs';
 import {
   normalizeClusterTerm,
   hasSeedSemanticOverlap,
   resolveInterestLookupTarget
 } from './cluster-builder-scoring.mjs';
 
-function extractMetricsCountsSeries(rawSeries) {
-  if (!rawSeries) return null;
-  const rawList = Array.isArray(rawSeries)
-    ? rawSeries
-    : (typeof rawSeries === 'object' ? Object.keys(rawSeries).sort().map((k) => rawSeries[k]) : null);
-  if (!rawList || rawList.length < 2) return null;
-  const nums = rawList
-    .map((pt) => Number(pt && typeof pt === 'object' ? (pt.value ?? pt.count ?? pt.normalized_count ?? pt.normalizedCount ?? NaN) : pt))
-    .filter((n) => Number.isFinite(n));
-  return nums.length >= 2 ? nums : null;
-}
-
-function normalizePredictedSeries(rawPred) {
-  if (Array.isArray(rawPred)) return rawPred;
-  if (rawPred && typeof rawPred === 'object') {
-    return Object.keys(rawPred).sort().map((date) => ({ date, value: rawPred[date] }));
-  }
-  return null;
-}
-
 /**
- * Extracts BOTH historical `7d/30d/1y` (`computeTrendsCurveChanges`) AND 90-day predicted peak
- * metrics (`predicted_90d_growth`, `predicted_peak_date`) from a `/metrics/?predicted_days=90` entry.
- */
-export function extractMetricsCurveEntry(seriesEntry) {
-  if (!seriesEntry || typeof seriesEntry !== 'object') return null;
-  const counts = extractMetricsCountsSeries(
-    seriesEntry.counts || seriesEntry.normalized_trends || seriesEntry.historical || seriesEntry.time_series || seriesEntry.timeSeries || seriesEntry.values
-  );
-  const changes = counts ? computeTrendsCurveChanges(counts) : { weekly_change: null, monthly_change: null, yearly_change: null };
-  let predicted_90d_growth = null;
-  let predicted_peak_date = null;
-  let is_predicted_peak_rising = false;
-  let has_prediction = false;
-
-  const predictedArr = normalizePredictedSeries(seriesEntry.predicted ?? seriesEntry.predictions ?? seriesEntry.predicted_trends);
-  if (predictedArr && predictedArr.length >= 1) {
-    const ptVal = (pt) => Number(pt?.value ?? pt?.count ?? pt ?? NaN);
-    const baselineVal = predictedArr.length >= 2 ? ptVal(predictedArr[0]) : (counts ? counts[counts.length - 1] : NaN);
-    const lastVal = ptVal(predictedArr[predictedArr.length - 1]);
-    if (Number.isFinite(baselineVal) && Number.isFinite(lastVal) && baselineVal > 0) {
-      predicted_90d_growth = Math.round(((lastVal - baselineVal) / baselineVal) * 1000) / 10;
-      has_prediction = true;
-      if (predicted_90d_growth > 5) is_predicted_peak_rising = true;
-    }
-    let maxVal = -Infinity;
-    let peakDate = null;
-    for (const pt of predictedArr) {
-      const v = ptVal(pt);
-      if (Number.isFinite(v) && v > maxVal) {
-        maxVal = v;
-        const rawDate = String(pt?.date || pt?.ds || pt?.week || '').trim();
-        peakDate = /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : (rawDate || null);
-      }
-    }
-    if (peakDate) { predicted_peak_date = peakDate; has_prediction = true; }
-    if (Number.isFinite(baselineVal) && baselineVal > 0 && maxVal > baselineVal * 1.1) {
-      is_predicted_peak_rising = true;
-      has_prediction = true;
-    }
-  }
-  const hasAny = changes.weekly_change !== null || changes.monthly_change !== null || changes.yearly_change !== null || has_prediction;
-  if (!hasAny) return null;
-  return { ...changes, predicted_90d_growth, predicted_peak_date, is_predicted_peak_rising, has_prediction };
-}
-
-/**
- * Uncapped extraction of historical `7d/30d/1y` curves + 90-day predicted peaks in chunks of 12
- * from `trends.pinterest.com/metrics/?predicted_days=90` with write-through into `trends_cache('predicted_peaks_90d')`.
+ * Uncapped extraction of historical `7d/30d/1y` curves + 90-day predicted peaks via L2
+ * `trends-metrics.mjs` (`fetchTrendsMetricsBatch`), writing positive forecasts and
+ * `{ metrics_checked: true, has_prediction: false }` negative sentinels to `trends_cache`.
+ * Never stamps `last_enriched_at` on volume-pending rows solely from `/metrics/`.
  */
 export async function enrichPredictedPeaksBatch(router, keywords = [], country = 'US', {
-  sql = null, workspaceId = null, clusterId = null
+  endDate = null, sql = null, workspaceId = null, clusterId = null
 } = {}) {
   const list = Array.isArray(keywords) ? keywords.filter((k) => k?.keyword) : [];
-  if (list.length === 0) return { updatedCount: 0 };
+  if (list.length === 0) return { updatedCount: 0, rateLimited: false };
 
-  const byKey = new Map(list.map((k) => [k.keyword, k]));
+  const byKey = new Map();
+  for (const k of list) {
+    const key = normalizeClusterTerm(k.keyword);
+    if (key && !byKey.has(key)) byKey.set(key, k);
+  }
   const targetTerms = Array.from(byKey.keys());
-  const chunks = [];
-  for (let i = 0; i < targetTerms.length; i += 12) chunks.push(targetTerms.slice(i, i + 12));
+  if (targetTerms.length === 0) return { updatedCount: 0, rateLimited: false };
 
-  const sem = new Semaphore(4);
+  let batch;
+  try {
+    batch = await fetchTrendsMetricsBatch(targetTerms, {
+      country, endDate, router, chunkSize: 12, concurrency: 4
+    });
+  } catch (err) {
+    const msg = redactSecrets(err?.message || 'trends_metrics_failed');
+    const rateLimited = Boolean(Number(err?.status || 0) === 429 || err?.code === 'HTTP_429_RATE_LIMIT' || err?.code === 'CIRCUIT_BREAKER_OPEN');
+    console.warn(`[cluster-builder] /metrics/ batch failed (${country}):`, msg);
+    return { updatedCount: 0, rateLimited, error: msg };
+  }
+
   const writeThroughEntries = [];
   const nowIso = new Date().toISOString();
-
-  await Promise.all(chunks.map((chunk) => sem.run(async () => {
-    const metricsUrl = `https://trends.pinterest.com/metrics/?terms=${encodeURIComponent(chunk.join(','))}&country=${encodeURIComponent(country)}&predicted_days=90`;
-    const metricsRes = await router.requestJson(metricsUrl, {
-      endpointKey: 'trends_api',
-      referer: 'https://trends.pinterest.com/',
-      extraHeaders: { 'x-new-site': 'true' }
-    }).catch(() => ({ ok: false }));
-    if (!metricsRes?.ok || !metricsRes.data || typeof metricsRes.data !== 'object') return;
-    const metricsPayload = metricsRes.data.metrics || metricsRes.data.data || metricsRes.data;
-
-    for (const term of chunk) {
-      const row = byKey.get(term);
-      const extracted = extractMetricsCurveEntry(metricsPayload?.[term]);
-      if (!row || !extracted) continue;
-      if (row.weekly_change === null || row.weekly_change === undefined) {
-        if (extracted.weekly_change !== null) row.weekly_change = extracted.weekly_change;
-      }
-      if (row.monthly_change === null || row.monthly_change === undefined) {
-        if (extracted.monthly_change !== null) row.monthly_change = extracted.monthly_change;
-      }
-      if (row.yearly_change === null || row.yearly_change === undefined) {
-        if (extracted.yearly_change !== null) row.yearly_change = extracted.yearly_change;
-      }
-      if (extracted.predicted_90d_growth !== null) {
-        row.predicted_90d_growth = extracted.predicted_90d_growth;
-        row.has_prediction = true;
-      }
-      if (extracted.predicted_peak_date) {
-        row.predicted_peak_date = extracted.predicted_peak_date;
-        row.has_prediction = true;
-      }
-      if (extracted.is_predicted_peak_rising) {
-        row.is_predicted_peak_rising = true;
-        row.has_prediction = true;
-      }
-      row.last_enriched_at = nowIso;
-      writeThroughEntries.push({ keyword: term, ...extracted });
+  for (const term of targetTerms) {
+    const row = byKey.get(term);
+    const extracted = batch.results.get(term);
+    if (!row || !extracted) continue;
+    row.metrics_checked = true;
+    if ((row.weekly_change === null || row.weekly_change === undefined) && extracted.weekly_change !== null) {
+      row.weekly_change = extracted.weekly_change;
     }
-  })));
+    if ((row.monthly_change === null || row.monthly_change === undefined) && extracted.monthly_change !== null) {
+      row.monthly_change = extracted.monthly_change;
+    }
+    if ((row.yearly_change === null || row.yearly_change === undefined) && extracted.yearly_change !== null) {
+      row.yearly_change = extracted.yearly_change;
+    }
+    if (extracted.has_prediction) {
+      if (extracted.predicted_90d_growth !== null) row.predicted_90d_growth = extracted.predicted_90d_growth;
+      if (extracted.predicted_peak_date) row.predicted_peak_date = extracted.predicted_peak_date;
+      row.is_predicted_peak_rising = Boolean(extracted.is_predicted_peak_rising);
+      row.has_prediction = true;
+    } else {
+      row.predicted_90d_growth = null;
+      row.predicted_peak_date = null;
+      row.is_predicted_peak_rising = false;
+      row.has_prediction = false;
+    }
+    if (row.volume_enriched === true) row.last_enriched_at = nowIso;
+    writeThroughEntries.push({ keyword: row.keyword, ...extracted });
+  }
 
   if (typeof sql === 'function' && writeThroughEntries.length > 0) {
     await persistTermKnowledgeWriteThrough(sql, writeThroughEntries, { country, workspaceId, clusterId });
   }
-  return { updatedCount: writeThroughEntries.length };
+  return { updatedCount: writeThroughEntries.length, rateLimited: false };
 }
 
 /**
@@ -258,12 +196,13 @@ export async function enrichKeywordsInterestVolumes(
       row.last_enriched_at = nowIso;
       enrichedCount++;
 
-      const rawInterestId = String(data?.id || '').trim();
-      const hasValidResponseId = /^\d+$/.test(rawInterestId) && !/^0+$/.test(rawInterestId);
-      const hasKnownId = /^\d+$/.test(String(knownId || '').trim()) && !/^0+$/.test(String(knownId || '').trim());
-
-      if (!res?.ok || !data || typeof data !== 'object' || Array.isArray(data) || (!hasValidResponseId && !hasKnownId)) {
-        if (!hasKnownId) row.has_taxonomy = false;
+      const interestId = normalizePinterestInterestId(data?.id);
+      if (!res?.ok || !data || typeof data !== 'object' || Array.isArray(data) || !interestId) {
+        row.interest_id = null;
+        row.idea_url = null;
+        row.has_taxonomy = false;
+        row.volume = null;
+        row.formatted_volume = null;
         if (typeof sql === 'function' && slug) {
           await setInterestTaxonomyCacheEntry(sql, slug, { mapped: false, slug }, { country });
           writeThroughEntries.push({ keyword: row.keyword, slug, mapped: false });
@@ -271,48 +210,31 @@ export async function enrichKeywordsInterestVolumes(
         return;
       }
 
-      const interestId = hasValidResponseId ? rawInterestId : String(knownId).trim();
-      let searchCount = Number(data.internal_search_count ?? data.search_count ?? 0);
-      let urlName = String(data.url_name || slug).trim();
+      const rawSearchCount = data.internal_search_count !== undefined ? data.internal_search_count : data.search_count;
+      const hasExplicitCount = rawSearchCount !== undefined && rawSearchCount !== null && rawSearchCount !== '' && Number.isFinite(Number(rawSearchCount)) && Number(rawSearchCount) >= 0;
+      const parsedCount = hasExplicitCount ? Math.round(Number(rawSearchCount)) : null;
+      const urlName = String(data.url_name || slug).trim();
       const rawBreadcrumbs = Array.isArray(data.seo_breadcrumbs)
         ? data.seo_breadcrumbs.map((b) => String(b?.name || b || '').trim()).filter(Boolean)
         : [];
       if (rawBreadcrumbs.length > 0) row.seo_breadcrumbs = rawBreadcrumbs;
 
-      if (interestId && interestId !== '0') {
-        row.interest_id = interestId;
-        row.has_taxonomy = true;
-        row.idea_url = `https://www.pinterest.com/ideas/${encodeURIComponent(urlName)}/${encodeURIComponent(interestId)}/`;
-      }
+      row.interest_id = interestId;
+      row.has_taxonomy = true;
+      row.idea_url = `https://www.pinterest.com/ideas/${encodeURIComponent(urlName)}/${encodeURIComponent(interestId)}/`;
 
-      if ((!Number.isFinite(searchCount) || searchCount <= 0) && row.has_taxonomy) {
-        try {
-          const fallbackIdea = await resolveIdeaPageIntelligence(row.keyword, { router, country });
-          const fbVol = Number(fallbackIdea?.internal_search_count ?? 0);
-          if (fallbackIdea?.found && Number.isFinite(fbVol) && fbVol > 0) {
-            searchCount = fbVol;
-            if (fallbackIdea.url_name) urlName = String(fallbackIdea.url_name).trim();
-            if (Array.isArray(fallbackIdea.seo_breadcrumbs) && fallbackIdea.seo_breadcrumbs.length > 0) row.seo_breadcrumbs = fallbackIdea.seo_breadcrumbs;
-            if (fallbackIdea.id && /^\d+$/.test(String(fallbackIdea.id)) && String(fallbackIdea.id) !== '0') {
-              row.interest_id = String(fallbackIdea.id);
-              row.idea_url = `https://www.pinterest.com/ideas/${encodeURIComponent(urlName)}/${encodeURIComponent(row.interest_id)}/`;
-            }
-          }
-        } catch (_) {}
-      }
-
-      if (Number.isFinite(searchCount) && searchCount > 0) {
-        row.volume = Math.round(searchCount);
-        row.formatted_volume = row.volume.toLocaleString('en-US');
-      } else if (row.volume !== null && Number(row.volume) <= 0) {
-        row.volume = null;
+      if (parsedCount !== null && parsedCount > 0) {
+        row.volume = parsedCount;
+        row.formatted_volume = parsedCount.toLocaleString('en-US');
+      } else {
+        row.volume = parsedCount === 0 ? 0 : null;
         row.formatted_volume = null;
       }
 
       if (typeof sql === 'function' && slug) {
         const cachePayload = {
-          mapped: true, slug, interest_id: row.interest_id, name: String(data.name || data.key || row.keyword).trim(),
-          url_name: urlName, canonical_url: row.idea_url, search_volume: row.volume, has_explicit_volume: row.volume !== null,
+          mapped: true, slug, interest_id: interestId, name: String(data.name || data.key || row.keyword).trim(),
+          url_name: urlName, canonical_url: row.idea_url, search_volume: parsedCount, has_explicit_volume: hasExplicitCount,
           seo_breadcrumbs: row.seo_breadcrumbs || [], seo_breadcrumb_links: Array.isArray(data.seo_breadcrumbs) ? data.seo_breadcrumbs : []
         };
         await setInterestTaxonomyCacheEntry(sql, slug, cachePayload, { country });
@@ -324,12 +246,14 @@ export async function enrichKeywordsInterestVolumes(
         for (const rel of relList) {
           const relName = normalizeClusterTerm(rel?.name || rel?.key || rel?.url_name?.replace(/-/g, ' '));
           if (!relName || (seedKeyword && !hasSeedSemanticOverlap(seedKeyword, relName))) continue;
-          const relId = String(rel?.id || rel?.origin_interest_id || '').trim() || null;
+          const relId = normalizePinterestInterestId(rel?.id ?? rel?.origin_interest_id);
           const rawRelUrl = String(rel?.url || '').trim();
           const relUrlName = String(rel?.url_name || slugifyInterestTerm(rel?.key || rel?.name || relName) || '').trim();
-          const resolvedIdeaUrl = rawRelUrl
-            ? (rawRelUrl.startsWith('http') ? rawRelUrl : `https://www.pinterest.com${rawRelUrl.startsWith('/') ? rawRelUrl : `/${rawRelUrl}`}`)
-            : (relId && relUrlName ? `https://www.pinterest.com/ideas/${encodeURIComponent(relUrlName)}/${encodeURIComponent(relId)}/` : null);
+          const resolvedIdeaUrl = relId
+            ? (rawRelUrl
+              ? (rawRelUrl.startsWith('http') ? rawRelUrl : `https://www.pinterest.com${rawRelUrl.startsWith('/') ? rawRelUrl : `/${rawRelUrl}`}`)
+              : (relUrlName ? `https://www.pinterest.com/ideas/${encodeURIComponent(relUrlName)}/${encodeURIComponent(relId)}/` : null))
+            : null;
           discoveredRelatedOut.push({
             keyword: relName, source: 'related_interest', is_related_interest: true,
             interest_id: relId, idea_url: resolvedIdeaUrl, has_taxonomy: Boolean(relId)

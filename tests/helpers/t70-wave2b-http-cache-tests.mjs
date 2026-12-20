@@ -83,7 +83,7 @@ function makeRichHttpCacheSql(state) {
       return [{ id: 88, workspace_id: 1, name: 'Created Campaign', description: '', color: '#334155', icon: 'folder', metadata: {} }];
     }
     if (/DELETE FROM keyword_folders\b/i.test(q)) return [{ id: 88, workspace_id: 1, name: 'Created Campaign' }];
-    if (/FROM keyword_folders\b/i.test(q)) {
+    if (/FROM keyword_folders\b/i.test(q) && !/LOWER\(BTRIM\(name\)\)/i.test(q)) {
       const wid = vals.includes(2) ? 2 : 1;
       if (wid === 2) {
         return [{ id: 17, workspace_id: 2, name: 'WS2 Campaign', description: PAD_TEXT, color: '#0f172a', icon: 'folder', metadata: {}, keyword_count: 2, creator_count: 1 }];

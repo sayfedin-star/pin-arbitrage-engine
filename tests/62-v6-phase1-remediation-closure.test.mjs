@@ -192,22 +192,23 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
       return { ok: true, status: 200, json: async () => ({ success: true, keywords: [{ id: 1 }] }) };
     };
     const kwCtx = vm.runInNewContext(`({
-      activeFolderId: null, defaultSerpTopN: 30, isIntakeModalOpen: false, intakeSubmitting: false, intakeExpansionCandidates: [],
+      activeFolderId: null, isIntakeModalOpen: false, intakeSubmitting: false, intakeExpansionCandidates: [],
       appSettings: { default_serp_top_n: 30, pin_graph_rules: { min_repins: 1500 }, extraction_targets: {} },
-      intakeForm: { keywordsText: 'stale', folder_id: '99', country: 'US', serp_top_n: 10, trackingMode: 'serp_only', run_expansion: false, extract_newborn_pins: false, enable_related_pins: true, surfaces: { search: false, boards: false, idea_page: false, related_pins: true } },
+      intakeForm: { keywordsText: 'stale', folder_id: '99', country: 'US', serp_top_n: 10, trackingMode: 'serp_only', run_expansion: false, extract_newborn_pins: false, surfaces: { search: false, boards: false, idea_page: false, home_feed: true } },
       getApiUrl: (p) => p, showToast: () => {}, fetchKeywords: async () => {}, fetchFolders: async () => {},
       ${getKeywordsClientIntakeMembers()}
     })`, { window: { apiFetch: mockFetch }, fetch: mockFetch, URLSearchParams });
     assert.equal(kwCtx.trackNewKeyword, undefined);
     kwCtx.openIntakeModal('ceramic bowl');
-    assert.deepEqual([kwCtx.intakeForm.folder_id, kwCtx.intakeForm.trackingMode, kwCtx.intakeForm.run_expansion, kwCtx.intakeForm.extract_newborn_pins, kwCtx.intakeForm.enable_related_pins, kwCtx.intakeForm.serp_top_n], ['', 'newborn_and_serp', true, true, false, 30]);
-    assert.deepEqual({ ...kwCtx.intakeForm.surfaces }, { search: true, boards: true, idea_page: true, related_pins: false, home_feed: false });
+    assert.deepEqual([kwCtx.intakeForm.folder_id, kwCtx.intakeForm.trackingMode, kwCtx.intakeForm.run_expansion, kwCtx.intakeForm.extract_newborn_pins, kwCtx.intakeForm.serp_top_n], ['', 'newborn_and_serp', true, true, 30]);
+    assert.deepEqual({ ...kwCtx.intakeForm.surfaces }, { search: true, boards: true, idea_page: true, home_feed: false });
+    kwCtx.intakeForm.folder_id = '7';
     kwCtx.setIntakeSerpTopN(100);
     assert.equal(kwCtx.intakeForm.serp_top_n, 50, 'SERP Top-N must clamp strictly to [5, 50]');
     await kwCtx.submitKeywordIntake();
     assert.deepEqual([posted[0].url, posted[0].body.keywords, posted[0].body.run_expansion, posted[0].body.run_serp, posted[0].body.extract_newborn_pins, posted[0].body.serp_top_n], ['/api/keywords/intake', ['ceramic bowl'], true, true, true, 50]);
 
-    // P1-05: POST /api/keywords/sync { keyword: 'rustic-vase' } requires campaign (400), and with folder_id registers EXACTLY 1 normalized keyword ('rustic vase'), never 2
+    // P1-05 + P2-3: POST /api/keywords/sync { keyword: 'rustic-vase' } requires campaign (400), and with folder_id preserves explicit hyphenated keyword cleanly (1 row, never 2)
     const sqlSync = makeSyncRouteSql({ execMode: 'fleet', existingTracked: false });
     const appSync = await createPooledTestApp({ sql: sqlSync, env: GH_ENV });
     try {
@@ -217,7 +218,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
         assert.equal(res.statusCode, 202);
         const insCall = sqlSync.calls.find((c) => /INSERT\s+INTO\s+tracked_keywords/i.test(c.sql));
         const inserted = JSON.parse(insCall.values.find((v) => typeof v === 'string' && v.trim().startsWith('[')));
-        assert.deepEqual(inserted.map((x) => x.keyword), ['rustic vase'], 'P1-05: must register strictly 1 normalized keyword, never 2');
+        assert.deepEqual(inserted.map((x) => x.keyword), ['rustic-vase'], 'P1-05/P2-3: must register strictly 1 explicit hyphenated keyword, never 2');
       });
     } finally { await appSync.close(); }
   });
@@ -229,8 +230,8 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
       metadata: { intake_ws_1: { run_expansion: true, country: 'US' } },
       wk_metadata: { intake_batch_id: 'batch_sync_1', intake_batches: { batch_sync_1: { run_expansion: false, country: 'GB' } } }
     }];
-    assert.deepEqual(resolveStage0ExpansionConfig({}, rowsWithSyncBatch, 1, 'batch_sync_1'), { shouldRun: false, country: 'GB' });
-    assert.deepEqual(resolveStage0ExpansionConfig({}, rowsWithSyncBatch, 1, 'unknown_batch'), { shouldRun: true, country: 'US' });
+    assert.deepEqual(resolveStage0ExpansionConfig({}, rowsWithSyncBatch, 1, 'batch_sync_1'), { shouldRun: false, country: 'GB', eligibleRows: [] });
+    assert.deepEqual(resolveStage0ExpansionConfig({}, rowsWithSyncBatch, 1, 'unknown_batch'), { shouldRun: true, country: 'US', eligibleRows: rowsWithSyncBatch });
 
     // POST /api/keywords/sync { keyword_ids: [11] } stamps run_expansion: false inside intake_batches[batchId]
     const sqlBatchSync = makeSyncRouteSql({ execMode: 'fleet', existingTracked: true });

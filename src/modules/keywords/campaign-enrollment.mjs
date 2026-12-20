@@ -218,52 +218,41 @@ export async function findUntrackedCandidateKeywords(sql, {
     return { allTerms: [], alreadyTracked: [], untrackedTerms: [] };
   }
 
-  const termEntries = normalizedTerms.map((term) => ({
-    term,
-    slug: term.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
-  }));
-  const slugs = Array.from(new Set(termEntries.map((e) => e.slug).filter(Boolean)));
-
   const existingRows = fid !== null
     ? await sql`
-        SELECT tk.id, tk.keyword, LOWER(tk.keyword) AS lower_keyword, LOWER(COALESCE(tk.canonical_keyword, '')) AS canonical_keyword
+        SELECT tk.id, tk.keyword, LOWER(tk.keyword) AS lower_keyword
         FROM tracked_keywords tk
         JOIN keyword_folder_items kfi
           ON kfi.keyword_id = tk.id
          AND kfi.workspace_id = ${wid}
          AND kfi.folder_id = ${fid}
          AND kfi.is_active = TRUE
-        WHERE LOWER(tk.keyword) = ANY(${normalizedTerms}::text[])
-           OR (${slugs.length > 0}::boolean = TRUE AND tk.canonical_keyword = ANY(${slugs}::text[]));
+        WHERE LOWER(tk.keyword) = ANY(${normalizedTerms}::text[]);
       `
     : await sql`
-        SELECT tk.id, tk.keyword, LOWER(tk.keyword) AS lower_keyword, LOWER(COALESCE(tk.canonical_keyword, '')) AS canonical_keyword
+        SELECT tk.id, tk.keyword, LOWER(tk.keyword) AS lower_keyword
         FROM tracked_keywords tk
         JOIN workspace_keywords wk
           ON wk.keyword_id = tk.id
          AND wk.workspace_id = ${wid}
          AND wk.is_active = TRUE
-        WHERE LOWER(tk.keyword) = ANY(${normalizedTerms}::text[])
-           OR (${slugs.length > 0}::boolean = TRUE AND tk.canonical_keyword = ANY(${slugs}::text[]));
+        WHERE LOWER(tk.keyword) = ANY(${normalizedTerms}::text[]);
       `;
 
   const byLower = new Map();
-  const bySlug = new Map();
   for (const row of (Array.isArray(existingRows) ? existingRows : [])) {
     const lk = String(row?.lower_keyword || row?.keyword || '').trim().toLowerCase();
-    const cs = String(row?.canonical_keyword || '').trim().toLowerCase();
     if (lk && !byLower.has(lk)) byLower.set(lk, row);
-    if (cs && !bySlug.has(cs)) bySlug.set(cs, row);
   }
 
   const alreadyTracked = [];
   const untrackedTerms = [];
-  for (const entry of termEntries) {
-    const hit = byLower.get(entry.term) || (entry.slug ? bySlug.get(entry.slug) : null);
+  for (const term of normalizedTerms) {
+    const hit = byLower.get(term);
     if (hit?.id) {
-      alreadyTracked.push({ id: Number(hit.id), keyword: hit.keyword || entry.term });
+      alreadyTracked.push({ id: Number(hit.id), keyword: hit.keyword || term });
     } else {
-      untrackedTerms.push(entry.term);
+      untrackedTerms.push(term);
     }
   }
   return { allTerms: normalizedTerms, alreadyTracked, untrackedTerms };
@@ -308,37 +297,28 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
   for (const id of explicitIds) byId.set(id, '');
 
   if (normalizedTerms.length > 0) {
-    const termEntries = normalizedTerms.map((term) => ({
-      term,
-      slug: term.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
-    }));
-    const slugList = Array.from(new Set(termEntries.map((e) => e.slug).filter(Boolean)));
     const existingRows = await tx`
-      SELECT id, keyword
+      SELECT id, keyword, canonical_keyword
       FROM tracked_keywords
       WHERE LOWER(keyword) = ANY(${normalizedTerms}::text[])
-         OR (${slugList.length > 0}::boolean = TRUE AND canonical_keyword = ANY(${slugList}::text[]))
       ORDER BY id ASC;
     `;
     const byLower = new Map();
-    const bySlug = new Map();
     for (const row of (Array.isArray(existingRows) ? existingRows : [])) {
       const kid = Number(row?.id);
       if (!Number.isInteger(kid) || kid <= 0) continue;
       const kwText = String(row.keyword || '').trim();
       const lk = kwText.toLowerCase();
-      const slug = String(row.canonical_keyword || lk.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')).trim().toLowerCase();
-      if (lk && !byLower.has(lk)) byLower.set(lk, { id: kid, keyword: kwText });
-      if (slug && !bySlug.has(slug)) bySlug.set(slug, { id: kid, keyword: kwText });
+      if (lk && !byLower.has(lk)) byLower.set(lk, { id: kid, keyword: kwText, canonical_keyword: row.canonical_keyword || null });
     }
 
     const missingTerms = [];
-    for (const entry of termEntries) {
-      const hit = byLower.get(entry.term) || (entry.slug ? bySlug.get(entry.slug) : null);
+    for (const term of normalizedTerms) {
+      const hit = byLower.get(term);
       if (hit?.id) {
-        byId.set(hit.id, hit.keyword || entry.term);
+        byId.set(hit.id, hit.keyword || term);
       } else {
-        missingTerms.push(entry.term);
+        missingTerms.push(term);
       }
     }
 

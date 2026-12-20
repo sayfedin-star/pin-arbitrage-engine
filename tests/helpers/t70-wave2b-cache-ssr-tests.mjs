@@ -90,7 +90,7 @@ function makeDualWorkspaceCacheSql(state) {
     }
     if (/INSERT INTO keyword_folder_items\b/i.test(q)) return [{ folder_id: 7, keyword_id: 11 }];
     if (/DELETE FROM keyword_folder_items\b/i.test(q)) return [{ folder_id: 7, keyword_id: 11 }];
-    if (/FROM keyword_folders\b/i.test(q)) {
+    if (/FROM keyword_folders\b/i.test(q) && !/LOWER\(BTRIM\(name\)\)/i.test(q)) {
       if (isWs2) {
         counts.foldersWs2 += 1;
         return state.ws2Folders.map((f) => ({ ...f }));
@@ -287,7 +287,7 @@ export async function runWave2bSsrBootstrapHydrationTests() {
         rawCookie: 'RAW_COOKIE_LEAK', has_cookie: true, cookie_health: 'valid'
       }];
     }
-    if (/FROM keyword_folders\b/i.test(q)) {
+    if (/FROM keyword_folders\b/i.test(q) && !/LOWER\(BTRIM\(name\)\)/i.test(q)) {
       return [{ id: 1, workspace_id: 1, name: xssFolderName, color: '#334155', icon: 'folder', keyword_count: 4, creator_count: 2, effective_serp_top_n: 25, newborn_crawl_enabled: true }];
     }
     return [];

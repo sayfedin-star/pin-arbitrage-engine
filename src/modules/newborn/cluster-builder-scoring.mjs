@@ -9,11 +9,29 @@
 import { normalizeWordLemma } from '../../domain/pin-intelligence-domain.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { toIsoOrNull, toTimestampMs } from '../../utils.mjs';
 import { OFFICIAL_L1_INTERESTS } from './settings-catalogs.mjs';
+import { computeClusterKeywordScore, compareClusterRank } from './cluster-score-ssot.mjs';
 
 export const TREND_TABS = Object.freeze(['growing', 'seasonal', 'monthly', 'yearly']);
+const TRENDS_SOURCE_SET = new Set(['trends', 'trends_growing', 'trends_seasonal', 'trends_monthly', 'trends_yearly', 'trends_related']);
+const IDEA_SOURCE_SET = new Set(['related_interest', 'idea_pivot', 'seo_related_interest', 'ideas_pivot']);
+const BUBBLE_SOURCE_SET = new Set(['search_bubble', 'serp_capsule', 'pin_graph_capsule']);
+
+export function computeClusterSourceCounts(rows = []) {
+  const out = { trends: 0, typeahead: 0, idea_page: 0, search_bubbles: 0, verified_taxonomy: 0 };
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    if (!r || typeof r !== 'object') continue;
+    const srcs = Array.isArray(r.sources) ? r.sources : [];
+    if (srcs.some((s) => TRENDS_SOURCE_SET.has(s))) out.trends += 1;
+    if (srcs.includes('typeahead')) out.typeahead += 1;
+    if (srcs.some((s) => IDEA_SOURCE_SET.has(s))) out.idea_page += 1;
+    if (srcs.some((s) => BUBBLE_SOURCE_SET.has(s))) out.search_bubbles += 1;
+    if (Boolean(r.has_taxonomy && normalizePinterestInterestId(r.interest_id))) out.verified_taxonomy += 1;
+  }
+  return out;
+}
 const DEFAULT_SUFFIXES = Object.freeze(['ideas', 'easy', 'aesthetic', 'diy']);
 
 const L1_MODIFIERS_BY_SLUG = Object.freeze({
@@ -130,7 +148,7 @@ function pickNewerIso(a, b) {
 export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], decodeText = true, l1Interest = 'all' } = {}) {
   const excludeList = (Array.isArray(excludeTerms) ? excludeTerms : String(excludeTerms || '').split(','))
     .map(normalizeClusterTerm).filter(Boolean);
-  const byTerm = new Map();
+  const bySlug = new Map();
 
   for (const raw of (Array.isArray(entries) ? entries : [])) {
     if (!raw) continue;
@@ -141,24 +159,30 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
     if (!term || term.length < 2) continue;
     if (excludeList.length > 0 && excludeList.some((exc) => term.includes(exc))) continue;
 
-    let entry = byTerm.get(term);
+    const dedupeKey = slugifyInterestTerm(term) || term;
+    const incomingSources = Array.isArray(raw.sources) ? raw.sources : (raw.source ? [raw.source] : []);
+    const incomingSourcesList = incomingSources.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean);
+
+    let entry = bySlug.get(dedupeKey);
     if (!entry) {
       const baseEntry = {
         keyword: term, sources: [], trend_tabs: [], volume: null, formatted_volume: null,
         has_taxonomy: false, is_related_interest: false, is_search_bubble: false,
         interest_id: null, idea_url: null, weekly_change: null, monthly_change: null, yearly_change: null,
-        has_prediction: false, predicted_peak_date: null, predicted_90d_growth: null, is_predicted_peak_rising: false,
+        has_prediction: false, metrics_checked: false, predicted_peak_date: null, predicted_90d_growth: null, is_predicted_peak_rising: false,
         l1_interest: null, seo_breadcrumbs: [], volume_enriched: false, volume_rechecked_v2: false,
         volume_error: false, volume_error_reason: null, trends_search_count: null, cluster_score: 0,
         last_enriched_at: null
       };
       entry = decodeText ? markWireDecoded(baseEntry) : baseEntry;
-      byTerm.set(term, entry);
+      bySlug.set(dedupeKey, entry);
+    } else if (incomingSourcesList.includes('seed')) {
+      entry.keyword = term;
+    } else if (!entry.sources.includes('seed') && entry.keyword.includes('-') && !term.includes('-')) {
+      entry.keyword = term;
     }
 
-    const incomingSources = Array.isArray(raw.sources) ? raw.sources : (raw.source ? [raw.source] : []);
-    for (const s of incomingSources) {
-      const cleanS = String(s || '').trim().toLowerCase();
+    for (const cleanS of incomingSourcesList) {
       if (cleanS && !entry.sources.includes(cleanS)) entry.sources.push(cleanS);
     }
 
@@ -171,11 +195,14 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
     if (raw.volume !== null && raw.volume !== undefined && Number.isFinite(Number(raw.volume))) {
       const vol = Math.max(0, Math.round(Number(raw.volume)));
       entry.volume = entry.volume !== null ? Math.max(entry.volume, vol) : vol;
-      entry.formatted_volume = entry.volume > 0 ? entry.volume.toLocaleString('en-US') : '0';
+      entry.formatted_volume = entry.volume > 0 ? entry.volume.toLocaleString('en-US') : null;
     }
-    if (raw.interest_id && !entry.interest_id) entry.interest_id = String(raw.interest_id).trim();
+    const validRawId = normalizePinterestInterestId(raw.interest_id);
+    if (validRawId && !entry.interest_id) entry.interest_id = validRawId;
     if (raw.idea_url && !entry.idea_url) entry.idea_url = String(raw.idea_url).trim();
-    if (raw.has_taxonomy === true || Boolean(entry.interest_id && entry.interest_id !== '0')) entry.has_taxonomy = true;
+    if (Boolean(entry.interest_id) || (raw.has_taxonomy === true && (raw.interest_id === undefined || raw.interest_id === null))) {
+      entry.has_taxonomy = true;
+    }
     if (raw.is_related_interest === true || entry.sources.includes('related_interest') || entry.sources.includes('idea_pivot')) {
       entry.is_related_interest = true;
     }
@@ -188,7 +215,6 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
       entry.is_search_bubble = true;
     }
 
-    const incomingSourcesList = incomingSources.map((s) => String(s || '').trim().toLowerCase());
     const incomingIsOfficialTrends = raw.growth_source === 'top_trends_filtered' ||
       (raw.growth_source !== 'prefix_match' && raw.growth_source !== 'metrics' && incomingSourcesList.includes('trends'));
     const incomingIsLive = raw.from_cache !== true;
@@ -221,7 +247,8 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
     mergeGrowthPriority('monthly_change');
     mergeGrowthPriority('yearly_change');
 
-    if (raw.has_prediction === true) entry.has_prediction = true;
+    if (raw.metrics_checked === true) entry.metrics_checked = true;
+    if (raw.has_prediction === true) { entry.has_prediction = true; entry.metrics_checked = true; }
     if (raw.predicted_peak_date && (!entry.predicted_peak_date || (incomingIsLive && !entry._livePredPeak))) {
       entry.predicted_peak_date = String(raw.predicted_peak_date).trim();
       entry._livePredPeak = incomingIsLive;
@@ -269,18 +296,9 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
 
   const targetL1Slug = resolveCanonicalL1Slug(l1Interest);
   const results = [];
-  for (const row of byTerm.values()) {
+  for (const row of bySlug.values()) {
     if (targetL1Slug && !row.sources.includes('seed') && hasL1InterestConflict(row, targetL1Slug)) continue;
-    const volScore = row.volume && row.volume > 0 ? Math.min(45, Math.log10(row.volume + 10) * 7.5) : 0;
-    const momBonus = row.monthly_change != null ? Math.max(-10, Math.min(25, row.monthly_change * 0.25)) : 0;
-    const wowBonus = row.weekly_change != null ? Math.max(-5, Math.min(12, row.weekly_change * 0.3)) : 0;
-    const sourceBonus = Math.min(18, row.sources.length * 5) + (row.sources.includes('trends') ? 6 : 0) + (row.trend_tabs.length > 1 ? Math.min(8, (row.trend_tabs.length - 1) * 3) : 0);
-    const taxonomyBonus = row.has_taxonomy ? 8 : 0;
-    const relatedBonus = row.is_related_interest ? 5 : 0;
-    const bubbleBonus = row.is_search_bubble ? 4 : 0;
-    const peakBonus = row.is_predicted_peak_rising ? 10 : (row.has_prediction ? 4 : 0);
-    const rankBonus = row._ta_rank > 0 ? Math.max(0, 6 - row._ta_rank * 0.5) : 0;
-    row.cluster_score = Math.round(Math.max(0, Math.min(100, volScore + momBonus + wowBonus + sourceBonus + taxonomyBonus + relatedBonus + bubbleBonus + peakBonus + rankBonus)) * 10) / 10;
+    row.cluster_score = computeClusterKeywordScore(row);
     delete row._ta_rank;
     delete row._liveGrowth;
     delete row._officialGrowth;
@@ -289,30 +307,23 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
     results.push(row);
   }
 
-  results.sort((a, b) => {
-    const aHasVol = a.volume !== null && a.volume > 0 ? 1 : 0;
-    const bHasVol = b.volume !== null && b.volume > 0 ? 1 : 0;
-    if (bHasVol !== aHasVol) return bHasVol - aHasVol;
-    if ((b.volume || 0) !== (a.volume || 0)) return (b.volume || 0) - (a.volume || 0);
-    if ((b.cluster_score || 0) !== (a.cluster_score || 0)) return (b.cluster_score || 0) - (a.cluster_score || 0);
-    return a.keyword.localeCompare(b.keyword);
-  });
+  results.sort((a, b) => compareClusterRank(a, b, 'desc'));
   return results;
 }
 
 export function resolveInterestLookupTarget(row) {
   const rawIdeaUrl = String(row?.idea_url || '').trim();
-  const explicitId = String(row?.interest_id || '').trim();
+  const explicitId = normalizePinterestInterestId(row?.interest_id);
   let urlSlug = '';
-  let urlId = '';
+  let urlId = null;
   if (rawIdeaUrl) {
     const match = rawIdeaUrl.match(/\/ideas\/([^/?#]+)(?:\/(\d+))?/i);
     if (match) {
       try { urlSlug = decodeURIComponent(match[1] || '').trim(); } catch (_) { urlSlug = String(match[1] || '').trim(); }
-      urlId = String(match[2] || '').trim();
+      urlId = normalizePinterestInterestId(match[2]);
     }
   }
-  const interestId = (explicitId && explicitId !== '0') ? explicitId : (urlId && urlId !== '0' ? urlId : '');
+  const interestId = explicitId || urlId || '';
   const slug = urlSlug || slugifyInterestTerm(row?.keyword || '');
   const sourceUrl = interestId && slug
     ? `/ideas/${encodeURIComponent(slug)}/${encodeURIComponent(interestId)}/`
@@ -321,6 +332,8 @@ export function resolveInterestLookupTarget(row) {
 }
 
 function buildFallbackSeedIdeaPage(existingIdeaPage, seedTerm, enrichedSeedRow, discoveredRelated = []) {
+  const validId = normalizePinterestInterestId(enrichedSeedRow.interest_id);
+  if (!validId) return existingIdeaPage && typeof existingIdeaPage === 'object' ? { ...existingIdeaPage } : {};
   const seedSlug = slugifyInterestTerm(seedTerm);
   const seedUrlMatch = String(enrichedSeedRow.idea_url || '').match(/\/ideas\/([^/?#]+)/i);
   let seedUrlName = seedSlug;
@@ -330,13 +343,13 @@ function buildFallbackSeedIdeaPage(existingIdeaPage, seedTerm, enrichedSeedRow, 
   const seedVol = Number(enrichedSeedRow.volume || 0);
   const existingRelated = Array.isArray(existingIdeaPage?.related_interests) && existingIdeaPage.related_interests.length > 0
     ? existingIdeaPage.related_interests
-    : discoveredRelated.map((r) => ({ name: r.keyword, key: r.keyword, id: String(r.interest_id || ''), url: r.idea_url || '' }));
+    : discoveredRelated.map((r) => ({ name: r.keyword, key: r.keyword, id: normalizePinterestInterestId(r.interest_id), url: r.idea_url || '' }));
 
   return {
     ...(existingIdeaPage && typeof existingIdeaPage === 'object' ? existingIdeaPage : {}),
-    found: true, term: seedTerm, id: String(enrichedSeedRow.interest_id), key: seedTerm, url_name: seedUrlName,
-    idea_url: enrichedSeedRow.idea_url || `https://www.pinterest.com/ideas/${encodeURIComponent(seedUrlName)}/${encodeURIComponent(enrichedSeedRow.interest_id)}/`,
-    internal_search_count: seedVol, formatted_volume: seedVol > 0 ? seedVol.toLocaleString('en-US') : '0',
+    found: true, term: seedTerm, id: validId, key: seedTerm, url_name: seedUrlName,
+    idea_url: enrichedSeedRow.idea_url || `https://www.pinterest.com/ideas/${encodeURIComponent(seedUrlName)}/${encodeURIComponent(validId)}/`,
+    internal_search_count: seedVol, formatted_volume: seedVol > 0 ? seedVol.toLocaleString('en-US') : null,
     weekly_change: enrichedSeedRow.weekly_change ?? existingIdeaPage?.weekly_change ?? null,
     monthly_change: enrichedSeedRow.monthly_change ?? existingIdeaPage?.monthly_change ?? null,
     yearly_change: enrichedSeedRow.yearly_change ?? existingIdeaPage?.yearly_change ?? null,
@@ -354,7 +367,7 @@ function buildFallbackSeedIdeaPage(existingIdeaPage, seedTerm, enrichedSeedRow, 
 export function syncSeedIdeaPageFromCanonicalRow(existingIdeaPage, seedTerm, enrichedSeedRow, discoveredRelated = []) {
   const base = existingIdeaPage && typeof existingIdeaPage === 'object' ? { ...existingIdeaPage } : {};
   if (!enrichedSeedRow || typeof enrichedSeedRow !== 'object') return base;
-  const hydrated = (!base.found && enrichedSeedRow.interest_id && enrichedSeedRow.has_taxonomy)
+  const hydrated = (!base.found && normalizePinterestInterestId(enrichedSeedRow.interest_id) && enrichedSeedRow.has_taxonomy)
     ? buildFallbackSeedIdeaPage(base, seedTerm, enrichedSeedRow, discoveredRelated)
     : base;
   const seedVol = Number(enrichedSeedRow.volume || 0);

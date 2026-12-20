@@ -428,8 +428,8 @@ describe('118.4 — Asset Diet: SP-1 SVG Icon Sprite & SP-2 11th Asset catalogs 
     assert.ok(nbRig.appInstance.supportedCountries.length >= 6);
     const cvm = nbRig.appInstance;
     cvm._setActiveCluster({ id: 55, keyword_count: 2, remaining_unenriched_count: 5, keywords: [{ keyword: 'page 1 kw' }], pagination: { page: 1, limit: 50, total: 2, total_pages: 2, has_more: true } });
-    await cvm.loadMoreClusterKeywords();
-    assert.deepEqual([cvm.activeCluster.keywords.length, cvm.activeCluster.keywords[1].keyword], [2, 'page 2 kw']);
+    await cvm.fetchClusterKeywordsPage(2);
+    assert.deepEqual([cvm.activeCluster.keywords.length, cvm.activeCluster.keywords[0].keyword, cvm.clusterPage], [1, 'page 2 kw', 2]);
     cvm._setActiveCluster({ id: 55, keyword_count: 5, remaining_unenriched_count: 5, keywords: [] });
     await cvm.enrichClusterVolumesNow('fleet');
     assert.equal(nbPosts.at(-1).execution_mode, 'fleet');

@@ -9,10 +9,12 @@
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
+import { isPeakMetricsChecked } from '../../src/core/pinterest/trends-metrics.mjs';
 import { activeCampaignFolderFilterSql } from '../../src/lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../src/lib/live-pin-sql.mjs';
 import { interestSlugPgExprSql, slugifyInterestTerm } from '../../src/domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
+import { parseJsonObject } from '../../src/utils.mjs';
 import { normalizeTaxonomyAnnotationCooldownDays } from '../../src/modules/workspaces/context.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
 import { getInterestTaxonomyCacheEntries } from '../../src/modules/keywords/trends-cache.mjs';
@@ -176,35 +178,44 @@ async function collectClusterScopeTerms(sql, scope, { forceRefresh = false, effC
   const refreshDays = Number.isFinite(Number(scope.refreshDays)) ? Number(scope.refreshDays) : 7;
   const unmappedRetryDays = Number(scope.unmappedRetryDays ?? 30) || 30;
   const rows = await sql`
-    SELECT nck.normalized_keyword, nck.keyword, nck.slug, nck.volume_error, nck.predicted_90d_growth, nck.sort_score,
-           pit.mapped AS pit_mapped, pit.updated_at AS pit_updated_at, tc.filter_key AS peak_key
+    SELECT nck.normalized_keyword, nck.keyword, nck.slug, nck.volume_error, nck.predicted_90d_growth, nck.predicted_peak_date, nck.metadata, nck.sort_score,
+           pit.mapped AS pit_mapped, pit.updated_at AS pit_updated_at, tc.filter_key AS peak_key, tc.payload AS peak_payload
     FROM newborn_cluster_keywords nck
     LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = ${effCountry} AND pit.slug = nck.slug
     LEFT JOIN trends_cache tc ON tc.cache_kind = ${PREDICTED_PEAKS_CACHE_KIND}
       AND tc.country = ${effCountry} AND tc.filter_key = nck.normalized_keyword AND tc.expires_at > NOW()
     WHERE nck.cluster_id = ${scope.clusterId}::bigint AND nck.workspace_id = ${scope.workspaceId}::int
     ORDER BY nck.sort_score DESC, nck.normalized_keyword ASC;`;
-  const bySlug = new Map(); let freshSkipped = 0;
+  const byNorm = new Map(); let freshSkipped = 0;
   for (const r of (Array.isArray(rows) ? rows : [])) {
     const rawStr = toSafePrimitiveString(r.keyword || r.normalized_keyword).trim();
+    const normKey = toSafePrimitiveString(r.normalized_keyword || rawStr).replace(/\s+/g, ' ').trim().toLowerCase();
     const slug = String(r.slug || slugifyInterestTerm(rawStr) || '').trim();
-    if (!slug || slug.length < 2 || bySlug.has(slug)) continue;
+    if (!slug || slug.length < 2 || !normKey || byNorm.has(normKey)) continue;
     const clean = decodeHtmlEntities(rawStr).replace(/\s+/g, ' ').trim() || rawStr;
     const hasPit = r.pit_mapped === true || r.pit_mapped === false;
     const taxDue = isTaxonomyCandidateDue({ updatedAt: hasPit ? r.pit_updated_at : null, mapped: r.pit_mapped !== false, slug, refreshDays, unmappedRetryDays, forceRefresh, applyJitter: false });
-    const missingPeak = !r.peak_key && (r.predicted_90d_growth === null || r.predicted_90d_growth === undefined);
-    bySlug.set(slug, { slug, term: clean, isDue: forceRefresh || r.volume_error === true || taxDue || missingPeak });
+    const peakPayload = parseJsonObject(r.peak_payload, { fallback: {} });
+    const meta = parseJsonObject(r.metadata, { fallback: {} });
+    const peakChecked = Boolean(
+      isPeakMetricsChecked(peakPayload) || isPeakMetricsChecked(meta) ||
+      (r.peak_payload === undefined && Boolean(r.peak_key)) ||
+      (r.predicted_90d_growth !== null && r.predicted_90d_growth !== undefined) || Boolean(r.predicted_peak_date)
+    );
+    const needsPeak = forceRefresh || !peakChecked;
+    byNorm.set(normKey, { slug, normalizedKeyword: normKey, term: clean, needsPeak, isDue: forceRefresh || r.volume_error === true || taxDue || needsPeak });
   }
   const due = [];
-  for (const item of bySlug.values()) {
+  for (const item of byNorm.values()) {
     if (!item.isDue) { freshSkipped += 1; continue; }
     due.push({
-      slug: item.slug, term: item.term, tier: 1, workspaceId: scope.workspaceId, folderId: scope.folderId ?? null,
+      slug: item.slug, normalizedKeyword: item.normalizedKeyword, term: item.term, needsPeak: item.needsPeak,
+      tier: 1, workspaceId: scope.workspaceId, folderId: scope.folderId ?? null,
       clusterId: scope.clusterId, country: effCountry, refreshDays, annotationCooldownDays: 60, unmappedRetryDays,
       pinCount: 0, velocitySum: 0, maxSaves: 0
     });
   }
-  return { due, totalCandidates: bySlug.size, freshSkipped };
+  return { due, totalCandidates: byNorm.size, freshSkipped };
 }
 
 async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, mode = null, triggerSource = '', minAnnotationPins = null, country = '' } = {}) {
@@ -309,13 +320,14 @@ export async function collectShardedGlobalDueTerms(sql, {
   const resolvedCountry = normalizeHarvestCountry(country || scopes[0]?.country);
   if (scopes.length === 0) return { scopes: [], skippedManual, totalCandidates: 0, freshSkipped: 0, globalDueCount: 0, shardDue: [], workerIndex: safeIndex, workerTotal: safeTotal, country: resolvedCountry };
 
-  const mergedBySlug = new Map(); let totalCandidates = 0; let freshSkipped = 0;
+  const mergedByKey = new Map(); let totalCandidates = 0; let freshSkipped = 0;
   for (const scope of scopes) {
     const collected = await collectPriorityTermsForScope(sql, scope, { forceRefresh, mode: cleanMode, triggerSource, country: scope.country || resolvedCountry });
     totalCandidates += collected.totalCandidates; freshSkipped += collected.freshSkipped;
     for (const item of collected.due) {
-      const prev = mergedBySlug.get(item.slug);
-      if (!prev) { mergedBySlug.set(item.slug, { ...item, folderIds: scope.folderId ? [scope.folderId] : [] }); continue; }
+      const dedupeKey = cleanMode === 'cluster_sync' ? (item.normalizedKeyword || item.slug) : item.slug;
+      const prev = mergedByKey.get(dedupeKey);
+      if (!prev) { mergedByKey.set(dedupeKey, { ...item, folderIds: scope.folderId ? [scope.folderId] : [] }); continue; }
       prev.tier = Math.min(prev.tier, item.tier);
       if (prev.workspaceId !== item.workspaceId) prev.workspaceId = null;
       prev.refreshDays = pickMinActiveRefreshDays(prev.refreshDays, item.refreshDays);
@@ -324,13 +336,15 @@ export async function collectShardedGlobalDueTerms(sql, {
       prev.pinCount = Math.max(prev.pinCount || 0, item.pinCount || 0);
       prev.velocitySum = Math.max(prev.velocitySum || 0, item.velocitySum || 0);
       prev.maxSaves = Math.max(prev.maxSaves || 0, item.maxSaves || 0);
+      if (item.needsPeak) prev.needsPeak = true;
       if (scope.folderId && !prev.folderIds.includes(scope.folderId)) prev.folderIds.push(scope.folderId);
     }
   }
-  const ordered = Array.from(mergedBySlug.values()).sort((a, b) => (
+  const ordered = Array.from(mergedByKey.values()).sort((a, b) => (
     (a.tier - b.tier) || ((b.pinCount >= 2 ? 1 : 0) - (a.pinCount >= 2 ? 1 : 0)) ||
     ((b.pinCount || 0) - (a.pinCount || 0)) || ((b.velocitySum || 0) - (a.velocitySum || 0)) ||
-    ((b.maxSaves || 0) - (a.maxSaves || 0)) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)
+    ((b.maxSaves || 0) - (a.maxSaves || 0)) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0) ||
+    String(a.normalizedKeyword || '').localeCompare(String(b.normalizedKeyword || ''))
   ));
   const shardDue = safeTotal === 1 ? ordered : ordered.filter((item) => (fnv1a32(item.slug) % safeTotal) === safeIndex);
   return { scopes, skippedManual, totalCandidates, freshSkipped, globalDueCount: ordered.length, shardDue, workerIndex: safeIndex, workerTotal: safeTotal, country: resolvedCountry };

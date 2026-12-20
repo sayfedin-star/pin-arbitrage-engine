@@ -159,7 +159,7 @@ export function getKeywordsDashboardViewHtml() {
           <a x-show="!activeFolderId" href="/discover" class="${SEC_BTN}">${renderIcon('compass', 'w-3.5 h-3.5 kw-m')}<span class="hidden sm:inline">Discovery</span></a>
           <a x-show="!activeFolderId" href="/campaigns" class="${SEC_BTN}">${renderIcon('folder-kanban', 'w-3.5 h-3.5 kw-m')}<span class="hidden sm:inline">Campaigns</span><span class="px-1.5 py-0.25 rounded text-[10px] kw-p kw-n" x-text="folders.length"></span></a>
           <button x-show="!activeFolderId" type="button" @click="fetchKeywords(true)" :disabled="isKeywordsLoading" aria-label="Refresh keywords" class="${SEC_BTN}">${renderIcon('refresh-cw', 'w-3.5 h-3.5 kw-m', `:class="isKeywordsLoading ? 'animate-spin' : ''"`)}<span class="hidden sm:inline">Refresh</span></button>
-          <button type="button" @click="openFleetDispatchModal('')" :disabled="isWorkflowDispatching" class="${SEC_BTN} disabled:opacity-50">${renderIcon('play', 'w-3.5 h-3.5 kw-m', `:class="isWorkflowDispatching ? 'animate-spin' : ''"`)}<span x-text="activeFolderId ? 'Run Campaign Fleet' : 'Run Fleet'">Run Fleet</span></button>
+          <button type="button" @click="openFleetDispatchModal('')" :disabled="isWorkflowDispatching || effectiveDashboardTotalCount === 0" :title="effectiveDashboardTotalCount === 0 ? 'Add at least one keyword before dispatching a fleet sync' : (activeFolderId ? 'Run Campaign Fleet' : 'Run Fleet')" class="${SEC_BTN} disabled:opacity-50">${renderIcon('play', 'w-3.5 h-3.5 kw-m', `:class="isWorkflowDispatching ? 'animate-spin' : ''"`)}<span x-text="activeFolderId ? 'Run Campaign Fleet' : 'Run Fleet'">Run Fleet</span></button>
           <button type="button" @click="openIntakeModal()" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold kw-pri inline-flex items-center gap-1.5 kw-rf">${renderIcon('plus', 'w-3.5 h-3.5')}<span x-text="activeFolderId ? 'Add Keywords' : 'Keyword Intake'">Keyword Intake</span></button>
         </div>
       </section>
@@ -190,7 +190,7 @@ export function getKeywordsDashboardViewHtml() {
           <span class="font-medium text-[11px] uppercase tracking-wider kw-n kw-m" x-text="activeFolderId ? 'Search Volume' : 'Scheduled Sync'"></span>
           <div>
             <template x-if="!activeFolderId">
-              <div class="space-y-1"><span class="px-2 py-0.5 rounded-md text-[10px] kw-n font-semibold kw-p">Operational</span><div class="text-[11px] kw-n kw-m truncate" x-text="nightlySyncCountdown"></div></div>
+              <div class="space-y-1"><span class="px-2 py-0.5 rounded-md text-[10px] kw-n font-semibold" :class="scheduledSyncStatusBadge.cls" x-text="scheduledSyncStatusBadge.label"></span><div class="text-[11px] kw-n kw-m truncate" :title="nightlySyncCountdown" x-text="nightlySyncCountdown"></div></div>
             </template>
             <template x-if="activeFolderId">
               <div class="space-y-1">

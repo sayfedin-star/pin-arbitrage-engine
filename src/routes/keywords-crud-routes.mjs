@@ -66,15 +66,26 @@ function handleKeywordScopedErr(err, reply = null) {
       success: false,
       error: err.code || (status === 503 ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_DISPATCH_FAILED'),
       message: redactSecrets(err.message),
-      ...(partial || {})
+      ...(partial || {}),
+      ...(err?.rollback_incomplete === true ? { rollback_incomplete: true } : {})
     }, status);
   }
   if (status === 404 || status === 400 || status === 409) {
+    const existingFolder = (err?.existing_folder && typeof err.existing_folder === 'object' && !Array.isArray(err.existing_folder))
+      ? { id: Number(err.existing_folder.id), name: String(err.existing_folder.name || '') }
+      : null;
+    const existingFolderId = Number.isInteger(Number(err?.existing_folder_id)) && Number(err.existing_folder_id) > 0
+      ? Number(err.existing_folder_id)
+      : (existingFolder && Number.isInteger(existingFolder.id) && existingFolder.id > 0 ? existingFolder.id : null);
     return jsonResponse({
       success: false,
       error: err.code || (status === 409 ? 'KEYWORD_SHARED' : (status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
       ...(err?.code ? { code: err.code } : {}),
-      message: redactSecrets(err.message)
+      message: redactSecrets(err.message),
+      ...(existingFolder && Number.isInteger(existingFolder.id) && existingFolder.id > 0 ? { existing_folder: existingFolder } : {}),
+      ...(existingFolderId ? { existing_folder_id: existingFolderId } : {}),
+      ...(Array.isArray(err?.guest_dead_surfaces) && err.guest_dead_surfaces.length > 0 ? { guest_dead_surfaces: err.guest_dead_surfaces } : {}),
+      ...(err?.rollback_incomplete === true ? { rollback_incomplete: true } : {})
     }, status);
   }
   throw err;
@@ -162,6 +173,9 @@ export async function keywordsCrudRoutesPlugin(app) {
         total,
         ...(result && !Array.isArray(result) && result.active_count != null ? { active_count: Number(result.active_count) } : {}),
         ...(result && !Array.isArray(result) && result.paused_count != null ? { paused_count: Number(result.paused_count) } : {}),
+        ...(result && !Array.isArray(result) && result.total_monitored_pins != null ? { total_monitored_pins: Number(result.total_monitored_pins) } : {}),
+        ...(result && !Array.isArray(result) && result.total_active_pins != null ? { total_active_pins: Number(result.total_active_pins) } : {}),
+        ...(result && !Array.isArray(result) && result.total_displaced_pins != null ? { total_displaced_pins: Number(result.total_displaced_pins) } : {}),
         limit,
         offset,
         page,
@@ -208,12 +222,14 @@ export async function keywordsCrudRoutesPlugin(app) {
         env,
         ctx
       });
-      const createdNewFolder = Boolean(result?.folder_created || body?.new_folder_name || body?.newFolderName);
+      const createdNewFolder = Boolean(result?.folder_created || body?.new_folder_name || body?.newFolderName || body?.create_folder || body?.createFolder);
       await invalidateKeywordMutationCaches(workspaceId, { includeWorkspaces: createdNewFolder });
       return jsonResponse(result);
     } catch (err) {
       if (err?.partial_dispatch === true) {
-        await invalidateKeywordMutationCaches(workspaceId, { includeWorkspaces: Boolean(body?.new_folder_name || body?.newFolderName) });
+        await invalidateKeywordMutationCaches(workspaceId, {
+          includeWorkspaces: Boolean(body?.new_folder_name || body?.newFolderName || body?.create_folder || body?.createFolder)
+        });
       }
       return handleKeywordScopedErr(err, reply);
     }

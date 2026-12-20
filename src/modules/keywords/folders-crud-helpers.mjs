@@ -199,3 +199,51 @@ export function sanitizeFolderMetadataPatch(rawMeta) {
   }
   return clean;
 }
+
+/**
+ * Builds a structured HTTP 409 `FOLDER_NAME_EXISTS` error carrying `existing_folder: { id, name }`
+ * so route error handlers and UI modals can offer one-click "Switch to Existing".
+ */
+export function buildFolderNameExistsError(existingRow) {
+  const id = Number(existingRow?.id);
+  const name = String(existingRow?.name || '').trim();
+  const err = createHttpError(
+    409,
+    `A campaign named "${name || 'this name'}" already exists in this workspace.`,
+    { code: 'FOLDER_NAME_EXISTS' }
+  );
+  if (Number.isInteger(id) && id > 0) {
+    err.existing_folder_id = id;
+    err.existing_folder = { id, name };
+  }
+  return err;
+}
+
+/**
+ * Race-safe Zero-DDL duplicate campaign name guard inside a transaction (`runInTx`).
+ * Executes `pg_advisory_xact_lock(hashtext('kf_name:' || wid || ':' || lower(name)))`
+ * as a SEPARATE statement BEFORE querying `keyword_folders` so PostgreSQL `READ COMMITTED`
+ * takes a fresh post-lock MVCC snapshot that observes any concurrently committed insert/rename.
+ */
+export async function assertUniqueCampaignNameTx(tx, { workspaceId, name, excludeFolderId = null } = {}) {
+  const wid = Number(workspaceId);
+  const cleanName = typeof name === 'string' ? name.trim() : '';
+  if (!Number.isSafeInteger(wid) || wid <= 0 || !cleanName || typeof tx !== 'function') return null;
+  const excludeId = Number.isInteger(Number(excludeFolderId)) && Number(excludeFolderId) > 0
+    ? Number(excludeFolderId)
+    : null;
+  const lockKey = `kf_name:${wid}:${cleanName.toLowerCase()}`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${lockKey})) AS locked;`;
+  const rows = await tx`
+    SELECT id, name
+    FROM keyword_folders
+    WHERE workspace_id = ${wid}
+      AND LOWER(BTRIM(name)) = LOWER(${cleanName})
+      AND (${excludeId}::int IS NULL OR id <> ${excludeId}::int)
+    ORDER BY id ASC
+    LIMIT 1;
+  `;
+  const dup = Array.isArray(rows) ? rows.find((r) => Number(r?.id) > 0) : null;
+  if (dup) throw buildFolderNameExistsError(dup);
+  return null;
+}

@@ -285,8 +285,9 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
       }
     }
     const expCfg = resolveStage0ExpansionConfig(ctx.env, candidateTargets, effectiveWid, ctx.intakeBatchId);
-    if (expCfg.shouldRun && candidateTargets.length > 0) {
-      expansionTargetRows = candidateTargets;
+    const targetExpRows = Array.isArray(expCfg.eligibleRows) ? expCfg.eligibleRows : candidateTargets;
+    if (expCfg.shouldRun && targetExpRows.length > 0) {
+      expansionTargetRows = targetExpRows;
       expansionCountry = expCfg.country;
       expansionSummary = { enabled: true, deferred_to_stage1: true, target_count: expansionTargetRows.length, country: expansionCountry };
     }

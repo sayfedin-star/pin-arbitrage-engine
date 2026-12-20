@@ -1,32 +1,31 @@
 /**
  * src/modules/newborn/harvester-pipeline.mjs
  *
- * Multi-Surface Newborn Discovery Harvester, 50x Pidgets Pre-Triage, Zero-Cookie Pin Hydration,
- * Multi-Hop Related Pins Snowball, UMP-First `workspace_newborn_pins` Persistence,
- * Auto-Creator Tracking Enrollment, and Related Pins Graph Auto-Trigger (`< 420 LOC`).
+ * Multi-Surface Newborn Discovery Harvester Orchestrator (`< 240 LOC`).
+ * Resolves settings, cookie routing, run lifecycle, 4-keyword chunked checkpointing
+ * (`./harvester-chunk-executor.mjs`), and run telemetry finalization (`./harvester-finalize.mjs`).
  */
 
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
-import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
-import { isStage1AnnotationCheckSatisfied, normalizeEmptyAnnotationRetryEnabled, normalizeEmptyAnnotationRetryDays } from '../workspaces/settings-helpers.mjs';
+import { normalizeEmptyAnnotationRetryEnabled, normalizeEmptyAnnotationRetryDays } from '../workspaces/settings-helpers.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import { resolveEffectiveNewbornSettings, resolveNewbornRawCookie } from './settings.mjs';
 import { getWorkspaceSettingsBundle, resolveVerifiedFolder } from '../workspaces/context.mjs';
-import { mergeCandidatePinRecords } from './surface-normalizers.mjs';
-import { scoreNewbornCandidate, evaluatePinAutoRules, buildPeerAnnotationCounts, synthesizeNewbornCrossoverBlueprint } from './intelligence.mjs';
 import { applyWorkspaceExtractionTargetsToSettings } from './harvester-db.mjs';
-import { runDiscoverySurfacePaths } from './harvester-surfaces.mjs';
-import { runPinHydrationBatch, enrichAndScoreCandidates, hydrateOptInCreators } from './harvester-hydration.mjs';
+import {
+  resolveChunkSize,
+  resolveWorkerWallClockBudgetMs,
+  executeHarvestChunks
+} from './harvester-chunk-executor.mjs';
 import { finalizeHarvestPipeline, recordHarvestPipelineFailure } from './harvester-finalize.mjs';
 
 const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowball', 'auto_cycle', 'scheduled_rehunt']);
 
 /**
- * Executes the complete Multi-Surface Newborn Discovery + Hydration + Snowball + Staging Pipeline.
+ * Executes the complete Multi-Surface Newborn Discovery + Chunked Hydration + Staging Pipeline.
  */
 export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const {
@@ -34,12 +33,13 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     clusterId = null, workspaceId = null, existingRunId = null, settingsOverrides = null,
     sourceKeywordId = null, rootSeedQuery = null,
     rawCookieOverride = null, routerOptions = {}, leaseMode = 'fleet', leaseOptions = {}, runType: rawRunType = 'discovery',
-    enableRelatedPins = false, nowMs = Date.now(), signal = null, shardMode = false,
+    nowMs = Date.now(), signal = null, shardMode = false,
     shardIndex = 0, shardTotal = 1, onProgress = null, onAutoPromotePins = null,
     wsSettings: preloadedWsSettings = null, resolvedCookie: preloadedResolvedCookie = null,
     preloadedRow = undefined, verifiedFolder = null
   } = options;
 
+  const effectiveEnv = options.env || routerOptions.env || {};
   const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : 'discovery';
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
   const isShardMode = Boolean(shardMode);
@@ -60,7 +60,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     bundle = await getWorkspaceSettingsBundle(sql, wid, {
       includeNewborn: preloadedRow === undefined,
       includeCookieEnc: needCookieEnc,
-      env: options.env || routerOptions.env || {}
+      env: effectiveEnv
     }).catch((err) => {
       console.error('[newborn/harvester] getWorkspaceSettings DB error:', redactSecrets(err?.message || String(err)));
       throw err;
@@ -74,7 +74,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     preloadedRow: effectivePreloadedRow
   });
 
-  let wsSettings = preloadedWsSettings || bundle?.wsSettings || null;
+  const wsSettings = preloadedWsSettings || bundle?.wsSettings || null;
   let folderPinGraphRules = {};
   if (sql && typeof sql === 'function') {
     if (wsSettings && wsSettings.updated_at) {
@@ -122,7 +122,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     ? { rawCookie: '', source: 'guest_only_mode' }
     : (hasCookieOverride
       ? { rawCookie: String(rawCookieOverride).trim(), source: 'override' }
-      : await resolveNewbornRawCookie(sql, options.env || routerOptions.env || {}, {
+      : await resolveNewbornRawCookie(sql, effectiveEnv, {
           workspaceId: wid,
           resolvedCookie: preloadedResolvedCookie || bundle?.resolvedCookie || null
         }));
@@ -186,8 +186,8 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   };
   const state = {
     runIdeaPage: null, stopReason: null, salvageTriggered: false, cancelledTriggered: Boolean(signal?.aborted),
-    hydrationRateLimitedGlobal: false, dbPreHydratedCount: 0, dismissedSkippedCount: 0,
-    alreadyKnownSkippedCount: 0, snowballHopsExecuted: 0
+    budgetExceeded: false, partialTimeout: false, hydrationRateLimitedGlobal: false,
+    dbPreHydratedCount: 0, dismissedSkippedCount: 0, alreadyKnownSkippedCount: 0, snowballHopsExecuted: 0
   };
   let lastDbProgressWriteMs = 0;
   let lastDbProgressStage = null;
@@ -207,7 +207,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     }
     if (sql && typeof sql === 'function' && runRowId !== null && !isShardMode) {
       const nowTick = Date.now();
-      const isTerminal = stage === 'completed' || stage === 'partial_rate_limited' || stage === 'cancelled' || stage === 'failed';
+      const isTerminal = stage === 'completed' || stage === 'partial' || stage === 'partial_rate_limited' || stage === 'cancelled' || stage === 'failed';
       if (!forceDbWrite && stage === lastDbProgressStage && !isTerminal && (nowTick - lastDbProgressWriteMs) < 2500) return;
       lastDbProgressWriteMs = nowTick;
       lastDbProgressStage = stage;
@@ -230,163 +230,57 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
 
   const surfacesCfg = settings.discovery.surfaces;
   const surfacesExecuted = [];
-  const candidateMap = new Map();
-  const activeQueryPool = new Set(cleanSeeds);
   const discoveredCapsules = new Set();
   const discoveredTrends = [];
   const freshBoardsDiscovered = [];
-  const rootPinCache = new Map();
-  const matchedRepinPinIds = new Set();
-  const attemptedHydrationPinIds = new Set();
   const surfaceDiagnostics = {};
-
-  const stampCandidateAttribution = (prev, merged, incoming) => {
-    const root = String(resolvedRootSeedQuery || prev?.root_seed_query || incoming?.root_seed_query || merged?.root_seed_query || '').trim().toLowerCase() || null;
-    const candSeed = String(incoming?.seed_query || merged?.seed_query || '').trim();
-    const pivot = String(prev?.pivot_query || incoming?.pivot_query || merged?.pivot_query || (root && candSeed && candSeed.toLowerCase() !== root ? candSeed : '')).trim() || null;
-    if (root) merged.root_seed_query = root;
-    if (pivot) merged.pivot_query = pivot;
-    return merged;
-  };
-
-  const ingestCandidate = (cand) => {
-    if (!cand || !cand.pin_id) return null;
-    if (resolveRootPin && cand.is_repin && cand.origin_pin_id && cand.origin_pin_id !== cand.pin_id && !cand.is_hydrated) {
-      const unwrapped = {
-        ...cand,
-        pin_id: cand.origin_pin_id,
-        root_pin_id: resolveNonSelfRootPinId(cand.origin_pin_id, cand.origin_pin_id),
-        unwrapped_from_repin_id: cand.pin_id,
-        is_repin: false
-      };
-      const prev = candidateMap.get(unwrapped.pin_id);
-      candidateMap.set(unwrapped.pin_id, stampCandidateAttribution(prev, mergeCandidatePinRecords(prev, unwrapped), unwrapped));
-      return unwrapped.pin_id;
-    }
-    const prev = candidateMap.get(cand.pin_id);
-    candidateMap.set(cand.pin_id, stampCandidateAttribution(prev, mergeCandidatePinRecords(prev, cand), cand));
-    return cand.pin_id;
-  };
-
   const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true);
   const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7);
-  const hydCtx = {
-    sql, wid, folderId: numericFolderId, settings, router, rootPinCache, nowMs, resolveRootPin, isShardMode,
-    emptyAnnotationRetryEnabled, emptyAnnotationRetryDays,
-    skipAlreadyKnown: runType === 'scheduled_rehunt',
-    signal, candidateMap, matchedRepinPinIds, attemptedHydrationPinIds, funnel, ingestCandidate, reportProgress, state
-  };
-  const enrichAndScoreIds = (ids, prefix) => enrichAndScoreCandidates(ids, hydCtx, prefix);
   const hasExplicitIntent = hasExplicitSeeds || Boolean(surfacesCfg.home_feed?.enabled);
+  const chunkSize = resolveChunkSize(options, effectiveEnv);
+  const maxWallClockMs = resolveWorkerWallClockBudgetMs(options, effectiveEnv);
+  const wallClockNow = typeof options.wallClockNow === 'function' ? options.wallClockNow : Date.now;
+  const explicitDeadlineMs = Number(options.deadlineMs);
+  const deadlineMs = (Number.isFinite(explicitDeadlineMs) && explicitDeadlineMs > 0)
+    ? explicitDeadlineMs
+    : (maxWallClockMs !== null ? (wallClockNow() + maxWallClockMs) : null);
+  const maxAge = Number(settings.qualification?.max_age_days ?? 30);
+  const minRepinsGate = Math.max(0, Number(settings.qualification?.min_repin_count ?? 0));
+  const minSavesGate = Math.max(0, Number(settings.qualification?.min_save_count ?? 0));
 
   try {
     await reportProgress('harvesting', '1. Scrolling enabled Pinterest extraction paths…', 8);
 
-    if (!state.cancelledTriggered) {
-      await runDiscoverySurfacePaths({
-        sql, router, settings, wsSettings, settingsOverrides, options, wid, numericFolderId, numericClusterId,
-        leaseMode, leaseOptions, cookieSource: router.cookieSource || '',
-        cleanSeeds, cleanSeedBoards, hasExplicitIntent, isShardMode, numericShardIndex, nowMs, signal,
-        funnel, candidateMap, activeQueryPool, discoveredCapsules, discoveredTrends, freshBoardsDiscovered,
-        surfacesExecuted, surfaceDiagnostics, ingestCandidate, reportProgress, state
-      });
-    }
-
-    if (signal?.aborted) {
-      state.cancelledTriggered = true;
-      state.stopReason = 'operator_cancelled';
-    }
-    funnel.scrolled_pins = candidateMap.size;
-    await enrichAndScoreIds(Array.from(candidateMap.keys()));
-
-    const preScoredCandidates = Array.from(candidateMap.values()).map((c) => scoreNewbornCandidate(c, settings, { nowMs }));
-    for (const c of preScoredCandidates) candidateMap.set(c.pin_id, c);
-    await hydrateOptInCreators(preScoredCandidates, hydCtx);
-
-    const minAge = Number(settings.qualification?.min_age_days ?? 0);
-    const maxAge = Number(settings.qualification?.max_age_days ?? 30);
-    const minRepinsGate = Math.max(0, Number(settings.qualification?.min_repin_count ?? 0));
-    const minSavesGate = Math.max(0, Number(settings.qualification?.min_save_count ?? 0));
-
-    const evaluateQualifiedWinners = (list) => list
-      .filter((c) => {
-        if (!c || c.qualified !== true || !c.created_at_pinterest) return false;
-        if (isPinTombstoned(c)) return false;
-        if (c.root_age_verified === false || c.repin_root_unverified === true) return false;
-        const age = c.age_days != null ? Number(c.age_days) : NaN;
-        return Number.isFinite(age) && age >= minAge && age <= maxAge;
-      })
-      .sort((a, b) => (Number(b.repin_count ?? 0) - Number(a.repin_count ?? 0)) || (Number(a.age_days ?? 9999) - Number(b.age_days ?? 9999)));
-
-    let allEvaluated = Array.from(candidateMap.values()).map((c) => scoreNewbornCandidate(c, settings, { nowMs }));
-    let verifiedQualified = evaluateQualifiedWinners(allEvaluated);
-
-    const unhydratedWinners = verifiedQualified.filter((c) => {
-      if (attemptedHydrationPinIds.has(c.pin_id)) return false;
-      const stage1Satisfied = isStage1AnnotationCheckSatisfied({
-        visualAnnotations: c.visual_annotations,
-        metadata: c.metadata,
-        deepDnaCheckedAt: c.deep_dna_checked_at,
-        emptyAnnotationRetriedAt: c.empty_annotation_retried_at,
-        retryEnabled: emptyAnnotationRetryEnabled,
-        retryDays: emptyAnnotationRetryDays,
-        nowMs
-      });
-      return !c.is_hydrated || !stage1Satisfied;
+    const { persistedCandidates, persistedSummary } = await executeHarvestChunks({
+      sql, router, settings, wsSettings, settingsOverrides, options, wid, runRowId,
+      numericFolderId, numericClusterId, numericSourceKeywordId, resolvedRootSeedQuery, runType,
+      leaseMode, leaseOptions, cleanSeeds, cleanSeedBoards, hasExplicitIntent, resolveRootPin,
+      isShardMode, numericShardIndex, nowMs, signal, emptyAnnotationRetryEnabled, emptyAnnotationRetryDays,
+      chunkSize, deadlineMs, wallClockNow,
+      funnel, state, surfacesExecuted, surfaceDiagnostics, discoveredCapsules, discoveredTrends,
+      freshBoardsDiscovered, reportProgress, onAutoPromotePins
     });
-    if (unhydratedWinners.length > 0 && !state.cancelledTriggered && !signal?.aborted && !state.salvageTriggered && !state.hydrationRateLimitedGlobal) {
-      const winnerPassRes = await runPinHydrationBatch(unhydratedWinners, hydCtx, {
-        progressPrefix: '3. Hydrating verified Golden Pin annotations',
-        maxConcurrency: isShardMode ? 6 : 8,
-        startPct: 86,
-        spanPct: 6
-      });
-      for (const pid of new Set([...unhydratedWinners.map((c) => c.pin_id), ...winnerPassRes.unwrappedIds])) {
-        const cur = candidateMap.get(pid);
-        if (cur) candidateMap.set(pid, scoreNewbornCandidate(cur, settings, { nowMs }));
-      }
-      allEvaluated = Array.from(candidateMap.values()).map((c) => scoreNewbornCandidate(c, settings, { nowMs }));
-      verifiedQualified = evaluateQualifiedWinners(allEvaluated);
-    }
-
-    const discardedInMemoryCount = Math.max(0, allEvaluated.length - verifiedQualified.length);
-    funnel.scrolled_pins = Math.max(funnel.scrolled_pins, allEvaluated.length);
-    funnel.verified_winners = verifiedQualified.length;
-
-    const peerAnnCounts = buildPeerAnnotationCounts(verifiedQualified);
-    for (const cand of verifiedQualified) {
-      cand.crossover_blueprint = synthesizeNewbornCrossoverBlueprint(cand, peerAnnCounts);
-      stampCandidateAttribution(null, cand, cand);
-    }
-
-    let autoWatchlistedCount = 0;
-    if (settings.automation.auto_track_enabled) {
-      for (const cand of verifiedQualified) {
-        if (evaluatePinAutoRules(cand, settings).meets_watchlist && settings.automation.pin_promotion_rules.destinations.stage_to_watchlist) {
-          cand.stage = 'watchlist';
-          autoWatchlistedCount++;
-        }
-      }
-    }
 
     await reportProgress(
       'persisting',
-      `3. Saving ${verifiedQualified.length} verified Golden Pin winner${verifiedQualified.length === 1 ? '' : 's'}…`,
+      `3. Saved ${persistedSummary.qualifiedCount} verified Golden Pin winner${persistedSummary.qualifiedCount === 1 ? '' : 's'}…`,
       94,
       {
-        scrolled_pins: funnel.scrolled_pins, matched_repins: funnel.matched_repins, verified_winners: verifiedQualified.length,
-        candidates_discovered: funnel.scrolled_pins, candidates_qualified: verifiedQualified.length,
-        golden_pins_count: verifiedQualified.filter((c) => c.is_golden_pin).length
+        scrolled_pins: funnel.scrolled_pins, matched_repins: funnel.matched_repins, verified_winners: persistedSummary.qualifiedCount,
+        candidates_discovered: funnel.scrolled_pins, candidates_qualified: persistedSummary.qualifiedCount,
+        golden_pins_count: persistedSummary.goldenPinsCount
       }
     );
 
     return await finalizeHarvestPipeline({
       sql, router, settings, wsSettings, folderPinGraphRules, wid, runRowId,
-      numericFolderId, numericClusterId, sourceKeywordId: numericSourceKeywordId, rootSeedQuery: resolvedRootSeedQuery, runType, enableRelatedPins, nowMs,
+      numericFolderId, numericClusterId, sourceKeywordId: numericSourceKeywordId, rootSeedQuery: resolvedRootSeedQuery, runType, nowMs,
       signal, isShardMode, numericShardIndex, numericShardTotal, cleanSeeds, resolveRootPin,
       maxAge, minRepinsGate, minSavesGate, funnel, state, surfacesExecuted, surfaceDiagnostics,
-      discoveredTrends, freshBoardsDiscovered, verifiedQualified, discardedInMemoryCount,
-      autoWatchlistedCount, onProgress, onAutoPromotePins
+      discoveredTrends, freshBoardsDiscovered, verifiedQualified: persistedCandidates,
+      discardedInMemoryCount: persistedSummary.discardedInMemoryCount,
+      autoWatchlistedCount: persistedSummary.autoWatchlistedCount,
+      alreadyPersisted: true, persistedSummary, onProgress, onAutoPromotePins
     });
   } catch (err) {
     await recordHarvestPipelineFailure(err, { sql, runRowId, isShardMode, numericShardIndex, numericShardTotal, signal, surfacesExecuted, router, funnel });

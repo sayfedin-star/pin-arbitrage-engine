@@ -102,7 +102,7 @@ function buildFolderWorkspaceMockSql(state) {
       state.workspaces[0].campaign_count = Math.max(0, state.workspaces[0].campaign_count - 1);
       return [removed];
     }
-    if (/FROM keyword_folders/i.test(q)) {
+    if (/FROM keyword_folders/i.test(q) && !/LOWER\(BTRIM\(name\)\)/i.test(q)) {
       const wid = vals.includes(2) ? 2 : 1;
       const fid = vals.find((v) => Number.isInteger(Number(v)) && Number(v) >= 10);
       if (fid && state.folders.has(Number(fid))) {

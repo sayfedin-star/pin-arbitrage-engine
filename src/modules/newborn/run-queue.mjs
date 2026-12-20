@@ -36,6 +36,7 @@ import {
   cancelNewbornRun,
   createFleetBackedNewbornRun
 } from './run-queue-fleet.mjs';
+import { projectWireNewbornRun } from './run-queue-wire.mjs';
 
 export {
   getNewbornRunById,
@@ -83,7 +84,7 @@ const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowbal
 /**
  * Validates input, deduplicates in-flight hunts on `(run_type, normalized_seeds, folder_id)`,
  * creates a `newborn_runs` row, enqueues background execution on `newbornBackgroundQueue`,
- * forwards `enableRelatedPins`, and resolves in `< 50ms` for HTTP 202 Accepted.
+ * and resolves in `< 50ms` for HTTP 202 Accepted.
  */
 export async function enqueueNewbornRun(sql, options = {}) {
   if (!sql || typeof sql !== 'function') {
@@ -95,7 +96,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
   const {
     runType: rawRunType = 'discovery', seedQueries = [], seedPinIds = [], seedBoards = [],
     folderId = null, workspaceId = 1, clusterId = null, sourceKeywordId = null, rootSeedQuery = null,
-    settingsOverrides = null, enableRelatedPins = null, workerIndex = 0, workerTotal = 1,
+    settingsOverrides = null, workerIndex = 0, workerTotal = 1,
     autoPromote = null, force = false, forceDiscovery = false, forceWatchlist = false,
     routerOptions = {}, env = null, ctx = null, workerExecutor = null,
     wsSettings: preloadedWsSettings = null, resolvedCookie = null, preloadedRow = undefined, verifiedFolder = null
@@ -149,7 +150,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
   const buildDeduplicatedRes = (runId, currentRow) => ({
     ok: true, queued: true, deduplicated: true,
     execution_mode: currentRow.execution_mode || 'direct',
-    run_id: runId, cluster_id: numericClusterId, related_pins_status: relatedPinsStatus, run: currentRow
+    run_id: runId, cluster_id: numericClusterId, related_pins_status: relatedPinsStatus, run: projectWireNewbornRun(currentRow)
   });
 
   while (true) {
@@ -291,7 +292,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
           res = await runNewbornDiscovery(sql, {
             seedQueries: cleanSeeds, seedPinIds: cleanPinIds, seedBoards: cleanBoards,
             folderId: effectiveFolderId, clusterId: numericClusterId, sourceKeywordId, rootSeedQuery,
-            workspaceId: wid, existingRunId: runRowId, settingsOverrides, enableRelatedPins,
+            workspaceId: wid, existingRunId: runRowId, settingsOverrides,
             routerOptions, signal, onProgress: handleLiveProgress, env, ctx,
             wsSettings, resolvedCookie, preloadedRow, verifiedFolder: resolvedFolderRow
           });
@@ -371,7 +372,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
       execution_mode: 'direct',
       run_id: runRowId,
       related_pins_status: relatedPinsStatus,
-      run: insertedRun
+      run: projectWireNewbornRun(insertedRun)
     };
   } catch (err) {
     newbornBackgroundQueue.releaseSlot(queueSlot);

@@ -4,7 +4,8 @@
  * Pure HTML-Decoded Text Cleaning & Visual Annotation Extraction Helpers.
  */
 
-import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { safeString } from './pin-metrics.mjs';
 
@@ -47,7 +48,7 @@ export function isContainer(e) {
 export function extractIdeaIdFromUrl(url) {
   if (!url || typeof url !== 'string') return null;
   const match = url.match(/\/ideas\/[^/?#]+\/(\d{4,25})(?:\/|$|\?)/i);
-  return match ? match[1] : null;
+  return match ? normalizePinterestInterestId(match[1]) : null;
 }
 
 /**
@@ -87,8 +88,8 @@ export function extractAnnotations(pin) {
     const cleanUrl = (typeof rawUrl === 'string' && rawUrl.trim())
       ? (sanitizeHttpUrl(rawUrl, { allowRelative: true }) || null)
       : null;
-    const rawIdStr = toSafePrimitiveString(rawIdeaId).trim();
-    const extractedIdeaId = rawIdStr || (cleanUrl ? (cleanUrl.match(/\/ideas\/[^/]+\/(\d+)/)?.[1] || null) : null);
+    const extractedIdeaId = normalizePinterestInterestId(rawIdeaId)
+      || (cleanUrl ? normalizePinterestInterestId(cleanUrl.match(/\/ideas\/[^/]+\/(\d+)/)?.[1]) : null);
 
     if (fromLinked) hasLinkedAnnotations = true;
 
@@ -134,7 +135,8 @@ export function extractAnnotations(pin) {
           const fallbackName = (!/^\d+$/.test(entryKey.trim()) && !/^(\/|https?:\/\/)/i.test(entryKey.trim())) ? entryKey : '';
           const candidateName = item.name ?? item.key ?? item.label ?? item.title ?? fallbackName;
           const candidateUrl = item.url ?? item.link ?? null;
-          const candidateIdeaId = item.idea_id ?? item.ideaId ?? item.id ?? (/^\d+$/.test(entryKey.trim()) ? entryKey.trim() : null);
+          const candidateIdeaId = normalizePinterestInterestId(item.idea_id ?? item.ideaId ?? item.id)
+            || normalizePinterestInterestId(entryKey);
           upsertAnnotation(typeof candidateName === 'string' ? candidateName : '', candidateUrl, candidateIdeaId, true);
         }
       }

@@ -9,15 +9,14 @@
  * - `dispatchOrRunTaxonomySync`: shared HTTP route orchestration for campaign/keyword/cluster sync.
  */
 
-import { Semaphore, sleepAbortable } from '../../src/utils.mjs';
-import { pinterestFetch } from '../../src/core/pinterest/index.mjs';
-import { buildTrendsApiHeaders } from '../../src/core/pinterest/trends-client.mjs';
+import { sleepAbortable } from '../../src/utils.mjs';
+import { fetchTrendsMetricsBatch } from '../../src/core/pinterest/trends-metrics.mjs';
+import { normalizePinterestInterestId } from '../../src/domain/interest-slug.mjs';
 import { checkPinterestCircuitBreaker, createHttpError, redactSecrets } from '../../src/http/security-and-response.mjs';
 import { dispatchGitHubWorkflow } from '../../src/http/github-workflow.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import { fetchPinterestInterestTaxonomyOutcome } from '../../src/modules/keywords/trends-interest.mjs';
 import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
-import { extractMetricsCurveEntry } from '../../src/modules/newborn/cluster-builder-enrichment.mjs';
 import {
   invalidateTaxonomyCache,
   isPgProgrammingError
@@ -51,6 +50,7 @@ function randomJitterMs(minMs, maxMs) {
 }
 
 function buildMappedCachePayload(slug, data) {
+  const interestId = normalizePinterestInterestId(data.interest_id ?? data.id);
   const rawVol = data.internal_search_count !== undefined ? data.internal_search_count : data.search_volume;
   const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0)
     ? Math.round(Number(rawVol))
@@ -58,9 +58,10 @@ function buildMappedCachePayload(slug, data) {
   const hasExplicitVolume = data.has_explicit_volume === true || (parsedVol !== null && parsedVol > 0);
   const searchVolume = (parsedVol === 0 && !hasExplicitVolume) ? null : parsedVol;
   return {
-    mapped: true, slug, interest_id: data.interest_id || data.id || null, name: data.name || data.key || slug,
-    url_name: data.url_name || slug, search_volume: searchVolume, has_explicit_volume: hasExplicitVolume,
-    feed_update_time: data.feed_update_time || null, canonical_url: data.canonical_url || null,
+    mapped: Boolean(interestId), slug, interest_id: interestId, name: data.name || data.key || slug,
+    url_name: data.url_name || slug, search_volume: interestId ? searchVolume : null,
+    has_explicit_volume: Boolean(interestId && hasExplicitVolume),
+    feed_update_time: data.feed_update_time || null, canonical_url: interestId ? (data.canonical_url || null) : null,
     seo_breadcrumbs: Array.isArray(data.seo_breadcrumbs) ? data.seo_breadcrumbs : [],
     seo_breadcrumb_links: Array.isArray(data.seo_breadcrumb_links) ? data.seo_breadcrumb_links : [],
     related_interests: Array.isArray(data.seo_related_objects) ? data.seo_related_objects : [],
@@ -68,40 +69,26 @@ function buildMappedCachePayload(slug, data) {
   };
 }
 
-/** Zero-cookie `/metrics/?predicted_days=90` batch extractor for `cluster_sync` shards (0 DB connections held). */
-async function fetchPredictedPeaksMetricsZeroCookie(items = [], { country = 'US', signal = null, fetchImpl = undefined } = {}) {
+/** Zero-cookie `/metrics/` batch extractor via L2 `trends-metrics.mjs` (0 DB connections held). */
+async function fetchPredictedPeaksMetricsZeroCookie(items = [], { country = 'US', signal = null, fetchImpl = undefined, logger = console } = {}) {
   const terms = Array.from(new Set(
-    (Array.isArray(items) ? items : []).map((it) => String(it?.term || '').trim().toLowerCase()).filter(Boolean)
+    (Array.isArray(items) ? items : []).map((it) => String(it?.normalizedKeyword || it?.term || '').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean)
   ));
   if (terms.length === 0 || signal?.aborted) return [];
   const effCountry = normalizeHarvestCountry(country);
-  const chunks = [];
-  for (let i = 0; i < terms.length; i += 12) chunks.push(terms.slice(i, i + 12));
-  const sem = new Semaphore(4);
-  const headers = buildTrendsApiHeaders();
-  const fn = typeof fetchImpl === 'function' ? fetchImpl : pinterestFetch;
-  const out = [];
-
-  await Promise.all(chunks.map((chunk) => sem.run(async () => {
-    if (signal?.aborted) return;
-    let res;
-    try {
-      const url = `https://trends.pinterest.com/metrics/?terms=${encodeURIComponent(chunk.join(','))}&country=${encodeURIComponent(effCountry)}&predicted_days=90`;
-      res = await fn(url, { zone: 'ZERO_COOKIE', headers, ...(signal ? { signal } : {}) });
-      if (!res?.ok) return;
-      const json = await res.json().catch(() => null);
-      const metricsPayload = json?.metrics || json?.data || json;
-      if (!metricsPayload || typeof metricsPayload !== 'object') return;
-      for (const term of chunk) {
-        const extracted = extractMetricsCurveEntry(metricsPayload[term]);
-        if (extracted) out.push({ keyword: term, ...extracted });
-      }
-    } catch (_) {
-    } finally {
-      if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+  try {
+    const batch = await fetchTrendsMetricsBatch(terms, {
+      country: effCountry, chunkSize: 12, concurrency: 4, signal, fetchImpl
+    });
+    const out = [];
+    for (const [term, parsed] of batch.results.entries()) {
+      if (parsed) out.push({ keyword: term, ...parsed });
     }
-  })));
-  return out;
+    return out;
+  } catch (err) {
+    logger?.warn?.(`[taxonomy-harvester] /metrics/ batch failed (${effCountry}):`, redactSecrets(err?.message || String(err)));
+    return [];
+  }
 }
 
 async function runHttpHarvestLoop(queue, {
@@ -168,14 +155,21 @@ async function runHttpHarvestLoop(queue, {
       consecutiveRateLimits = 0;
       consecutiveTransient = 0;
       if (outcome?.outcome === 'mapped' && outcome.data) {
-        stats.mapped += 1;
-        onItemEvent?.(item, 'mapped');
-        cacheEntries.push({ slug: item.slug, payload: buildMappedCachePayload(item.slug, outcome.data) });
-        mappedItems.push({ slug: item.slug, term: item.term, mappedData: outcome.data, workspaceId: item.workspaceId ?? workspaceId });
+        const mappedPayload = buildMappedCachePayload(item.slug, outcome.data);
+        if (mappedPayload.mapped) {
+          stats.mapped += 1;
+          onItemEvent?.(item, 'mapped');
+          cacheEntries.push({ slug: item.slug, term: item.term, payload: mappedPayload });
+          mappedItems.push({ slug: item.slug, term: item.term, mappedData: outcome.data, workspaceId: item.workspaceId ?? workspaceId });
+        } else {
+          stats.unmapped += 1;
+          onItemEvent?.(item, 'unmapped');
+          cacheEntries.push({ slug: item.slug, term: item.term, payload: { mapped: false, slug: item.slug, reason: 'invalid_interest_id' } });
+        }
       } else if (outcome?.outcome === 'unmapped') {
         stats.unmapped += 1;
         onItemEvent?.(item, 'unmapped');
-        cacheEntries.push({ slug: item.slug, payload: { mapped: false, slug: item.slug, reason: outcome.reason || 'not_found' } });
+        cacheEntries.push({ slug: item.slug, term: item.term, payload: { mapped: false, slug: item.slug, reason: outcome.reason || 'not_found' } });
       }
     }
   };
@@ -230,15 +224,18 @@ export async function harvestTaxonomyForScope(sql, {
     }
   };
 
-  const [{ stats, cacheEntries, mappedItems }, peakEntries] = await Promise.all([
-    runHttpHarvestLoop(collected.shardDue, {
-      concurrency, jitterMinMs, jitterMaxMs, maxConsecutiveRateLimits, workspaceId, country: effCountry,
-      signal, fetchImpl, fetchOutcomeFn, logger, onItemEvent
-    }),
-    cleanMode === 'cluster_sync'
-      ? fetchPredictedPeaksMetricsZeroCookie(collected.shardDue, { country: effCountry, signal, fetchImpl })
-      : Promise.resolve([])
-  ]);
+  const { stats, cacheEntries, mappedItems } = await runHttpHarvestLoop(collected.shardDue, {
+    concurrency, jitterMinMs, jitterMaxMs, maxConsecutiveRateLimits, workspaceId, country: effCountry,
+    signal, fetchImpl, fetchOutcomeFn, logger, onItemEvent
+  });
+  let peakEntries = [];
+  if (cleanMode === 'cluster_sync' && !stats.aborted) {
+    const touchedSlugs = new Set(cacheEntries.map((e) => e.slug));
+    const peakTargets = collected.shardDue.filter((it) => it.needsPeak !== false && (!stats.rate_limited || touchedSlugs.has(it.slug)));
+    if (peakTargets.length > 0) {
+      peakEntries = await fetchPredictedPeaksMetricsZeroCookie(peakTargets, { country: effCountry, signal, fetchImpl, logger });
+    }
+  }
   Object.assign(summary, stats);
 
   const foldersToStamp = (!skipFolderSummary && !summary.aborted && collected.workerIndex === 0) ? Array.from(folderStatsMap.values()) : [];
@@ -261,7 +258,7 @@ export async function harvestTaxonomyForScope(sql, {
       }
       if (needClusterFinalize) {
         await finalizeTaxonomyHarvest(writeSql, {
-          slugs: cacheEntries.map((e) => e.slug), mode: cleanMode, workspaceId, folderId, clusterId, country: effCountry,
+          slugs: cacheEntries.map((e) => ({ slug: e.slug, term: e.term })), mode: cleanMode, workspaceId, folderId, clusterId, country: effCountry,
           transientErrors: summary.transient_errors, rateLimited: summary.rate_limited, batchSize, logger
         });
       }
@@ -299,14 +296,17 @@ export async function harvestTermsFromManifest(manifestOrItems, {
   const items = typeof manifestOrItems === 'string' ? decodeHarvestManifest(manifestOrItems) : (Array.isArray(manifestOrItems) ? manifestOrItems : []);
   const shardQueue = sliceManifestForShard(items, safeIndex, safeTotal);
 
-  const [{ stats, cacheEntries }, peakEntries] = await Promise.all([
-    runHttpHarvestLoop(shardQueue, {
-      concurrency, jitterMinMs, jitterMaxMs, maxConsecutiveRateLimits, country: effCountry, signal, fetchImpl, fetchOutcomeFn, logger
-    }),
-    cleanMode === 'cluster_sync'
-      ? fetchPredictedPeaksMetricsZeroCookie(shardQueue, { country: effCountry, signal, fetchImpl })
-      : Promise.resolve([])
-  ]);
+  const { stats, cacheEntries } = await runHttpHarvestLoop(shardQueue, {
+    concurrency, jitterMinMs, jitterMaxMs, maxConsecutiveRateLimits, country: effCountry, signal, fetchImpl, fetchOutcomeFn, logger
+  });
+  let peakEntries = [];
+  if (cleanMode === 'cluster_sync' && !stats.aborted) {
+    const touchedSlugs = new Set(cacheEntries.map((e) => e.slug));
+    const peakTargets = shardQueue.filter((it) => it.needsPeak !== false && (!stats.rate_limited || touchedSlugs.has(it.slug)));
+    if (peakTargets.length > 0) {
+      peakEntries = await fetchPredictedPeaksMetricsZeroCookie(peakTargets, { country: effCountry, signal, fetchImpl, logger });
+    }
+  }
 
   let cacheWritten = 0;
   let predictedPeaksWritten = 0;

@@ -2,7 +2,7 @@
  * src/ui/newborn/newborn-cluster-explorer.mjs
  *
  * Tab 2: 4-Source Cluster Builder (`activeView === 'cluster'`), Hybrid Enrich All
- * (Fleet [Background] default + explicit VPS Now for 1..9 keywords), and Cluster Table (`<= 300 NL`).
+ * (Fleet [Background] default + explicit VPS Now for up to 10 keywords), and Cluster Table (`<= 300 NL`).
  * Bound to `GET /api/newborn/clusters`, `GET /api/newborn/clusters/:id`,
  * `GET /api/newborn/clusters/:id/keywords`, and `POST /api/newborn/cluster/{build,enrich,hunt}`.
  */
@@ -47,13 +47,18 @@ export function getNewbornClusterExplorerHtml() {
             <template x-if="recentClusters.length > 0">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="text-[11px] pae-muted">Recent:</span>
-                <template x-for="rc in recentClusters.slice(0, 5)" :key="rc.id">
-                  <button type="button" @click="openSavedCluster(rc.id)"
+                <template x-for="rc in (recentClustersExpanded ? recentClusters : recentClusters.slice(0, 5))" :key="rc.id">
+                  <button type="button" @click="openSavedCluster(rc.id)" :title="decodeText(rc.seed_keyword)"
                           class="px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer"
                           :class="activeCluster && Number(activeCluster.id) === Number(rc.id) ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 font-semibold' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
                     <span x-text="decodeText(rc.seed_keyword)"></span>
                     <span class="pae-num text-[10px] opacity-75 ml-1" x-text="'(' + (rc.keyword_count || 0) + ')'"></span>
                   </button>
+                </template>
+                <template x-if="recentClusters.length > 5">
+                  <button type="button" @click="recentClustersExpanded = !recentClustersExpanded"
+                          class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-mono pae-muted hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+                          x-text="recentClustersExpanded ? 'Less' : ('+' + (recentClusters.length - 5) + ' more')"></button>
                 </template>
               </div>
             </template>
@@ -119,6 +124,7 @@ export function getNewbornClusterExplorerHtml() {
                     <span>Typeahead: <strong class="pae-text" x-text="countClusterBySource('typeahead')"></strong></span>
                     <span>Idea / Related: <strong class="pae-text" x-text="countClusterBySource('idea_page')"></strong></span>
                     <span>Search Bubbles: <strong class="pae-text" x-text="countClusterBySource('search_bubbles')"></strong></span>
+                    <span>Verified Taxonomy: <strong class="pae-text" x-text="countClusterBySource('verified_taxonomy')"></strong></span>
                     <span>Enriched: <strong class="pae-text" x-text="(activeCluster.enriched_count || 0) + ' / ' + (activeCluster.keyword_count || (activeCluster.keywords || []).length)"></strong></span>
                     <template x-if="activeCluster.last_enriched_at || activeCluster.metadata?.last_enriched_at">
                       <span>Last Enriched (UTC): <strong class="pae-text" x-text="formatUtcDateTime(activeCluster.last_enriched_at || activeCluster.metadata?.last_enriched_at)"></strong></span>
@@ -134,11 +140,11 @@ export function getNewbornClusterExplorerHtml() {
                             :class="capsuleMode === 'raw_capsule' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400'">Raw Capsule</button>
                   </div>
 
-                  <template x-if="!isEnrichingCluster && getClusterCurrentPagePendingKeywords().length > 0 && getClusterCurrentPagePendingKeywords().length <= 9">
+                  <template x-if="!isEnrichingCluster && getClusterCurrentPagePendingKeywords().length > 0">
                     <button type="button" @click="enrichCurrentClusterPageVolumes('direct')" :disabled="isEnrichingClusterPage" class="pae-btn px-3 py-1.5 rounded-lg font-semibold disabled:opacity-50"
-                            x-text="isEnrichingClusterPage ? 'Enriching Page...' : ('Page VPS Now (' + getClusterCurrentPagePendingKeywords().length + ')')"></button>
+                            x-text="isEnrichingClusterPage ? 'Enriching Page...' : ('Page VPS Now (' + Math.min(getClusterCurrentPagePendingKeywords().length, 10) + ')')"></button>
                   </template>
-                  <template x-if="!isEnrichingCluster && getClusterPendingVolumeCount() > 0 && getClusterPendingVolumeCount() <= 9">
+                  <template x-if="!isEnrichingCluster && getClusterPendingVolumeCount() > 0 && getClusterPendingVolumeCount() <= 10">
                     <div class="inline-flex items-center gap-1.5" role="group" aria-label="Cluster enrich execution choice">
                       <button type="button" @click="enrichClusterVolumesNow('fleet')" class="pae-btn-pri px-3 py-1.5 rounded-lg text-xs font-semibold"
                               x-text="'Fleet (Background) (' + getClusterPendingVolumeCount() + ')'"></button>
@@ -146,7 +152,7 @@ export function getNewbornClusterExplorerHtml() {
                               x-text="'VPS Now (' + getClusterPendingVolumeCount() + ')'"></button>
                     </div>
                   </template>
-                  <template x-if="!isEnrichingCluster && getClusterPendingVolumeCount() > 9">
+                  <template x-if="!isEnrichingCluster && getClusterPendingVolumeCount() > 10">
                     <button type="button" @click="enrichClusterVolumesNow('fleet')" class="pae-btn-pri px-3 py-1.5 rounded-lg text-xs font-semibold"
                             x-text="'Enrich All (' + getClusterPendingVolumeCount() + ') · Fleet (Background)'"></button>
                   </template>
@@ -185,11 +191,11 @@ export function getNewbornClusterExplorerHtml() {
               <div class="pt-2.5 border-t pae-border space-y-2">
                 <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
                   <div class="flex flex-wrap items-center gap-2">
-                    <input type="search" x-model="clusterFilters.q" @input="resetClusterPage()" aria-label="Filter cluster keywords" placeholder="Filter keywords..." class="pae-input px-2.5 py-1.5 rounded-lg w-36" />
+                    <input type="search" x-model="clusterFilters.q" @input="onClusterSearchInput()" aria-label="Filter cluster keywords" placeholder="Filter keywords..." class="pae-input px-2.5 py-1.5 rounded-lg w-36" />
                     ${renderClusterFilterPopover({ kind: 'include', listProp: 'clusterIncludeTerms', draftProp: 'clusterIncludeDraft', submitFn: 'addClusterIncludeTerms', inputId: 'cluster-table-include-input', label: 'Include keyword', placeholder: 'e.g. soup, easy' })}
                     ${renderClusterFilterPopover({ kind: 'exclude', listProp: 'clusterExcludeTerms', draftProp: 'clusterExcludeDraft', submitFn: 'addClusterExcludeTerms', inputId: 'cluster-table-exclude-input', label: 'Exclude keyword', placeholder: 'e.g. vegan, keto' })}
 
-                    <select x-model="clusterFilters.source" @change="resetClusterPage()" aria-label="Filter by source" class="pae-input px-2.5 py-1.5 rounded-lg">
+                    <select x-model="clusterFilters.source" @change="onClusterFilterChange()" aria-label="Filter by source" class="pae-input px-2.5 py-1.5 rounded-lg">
                       <option value="all">All Sources</option>
                       <option value="trends">Trends</option>
                       <option value="typeahead">Typeahead</option>
@@ -197,13 +203,13 @@ export function getNewbornClusterExplorerHtml() {
                       <option value="search_bubbles">Search Bubbles</option>
                     </select>
 
-                    <button type="button" @click="clusterFilters.taxonomyOnly = !clusterFilters.taxonomyOnly; resetClusterPage()"
+                    <button type="button" @click="clusterFilters.taxonomyOnly = !clusterFilters.taxonomyOnly; onClusterFilterChange()"
                             class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer"
                             :class="clusterFilters.taxonomyOnly ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'">Verified Taxonomy Only</button>
 
                     <label class="inline-flex items-center gap-1.5 text-xs pae-muted">
                       <span>Min Vol</span>
-                      <input type="number" min="0" step="1000" x-model.number="clusterFilters.minVolume" @input="resetClusterPage()" @change="resetClusterPage()" placeholder="0" class="pae-input w-20 px-2 py-1 rounded-lg pae-num" />
+                      <input type="number" min="0" step="1000" x-model.number="clusterFilters.minVolume" @input="onClusterSearchInput()" @change="onClusterFilterChange()" placeholder="0" class="pae-input w-20 px-2 py-1 rounded-lg pae-num" />
                     </label>
 
                     <select :value="clusterFilters.sort" @change="setClusterSortBy($event.target.value)" aria-label="Sort cluster keywords" class="pae-input px-2.5 py-1.5 rounded-lg">
@@ -214,6 +220,8 @@ export function getNewbornClusterExplorerHtml() {
                       <option value="weekly">Sort: 7d Growth</option>
                       <option value="monthly">Sort: 30d Growth</option>
                       <option value="yearly">Sort: 1y Growth</option>
+                      <option value="predicted_90d">Sort: 90d Peak</option>
+                      <option value="last_enriched">Sort: Last Enriched (UTC)</option>
                     </select>
 
                     <template x-if="hasActiveClusterFilters()">
@@ -222,10 +230,12 @@ export function getNewbornClusterExplorerHtml() {
                   </div>
 
                   <div class="flex items-center gap-1.5 flex-wrap text-xs">
-                    <span class="text-[11px] pae-muted pae-num mr-1" x-text="getFilteredClusterKeywords().length + ' shown'"></span>
+                    <span class="text-[11px] pae-muted pae-num mr-1" x-text="getClusterFilteredTotalCount() + ' matching'"></span>
                     <button type="button" @click="selectTopClusterKeywords(5)" class="pae-btn px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold">Top 5</button>
                     <button type="button" @click="selectTopClusterKeywords(10)" class="pae-btn px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold">Top 10</button>
-                    <button type="button" @click="selectAllClusterKeywords()" class="pae-btn px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold" x-text="'Select All (' + getFilteredClusterKeywords().length + ')'">Select All</button>
+                    <button type="button" @click="selectAllMatchingClusterKeywords()" :disabled="isSelectingAllMatching || getClusterFilteredTotalCount() === 0"
+                            class="pae-btn px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold disabled:opacity-50"
+                            x-text="isSelectingAllMatching ? 'Selecting...' : ('Select All Matching (' + Math.min(getClusterFilteredTotalCount(), 500) + ')')">Select All Matching</button>
                     <template x-if="selectedClusterKeywords.length > 0">
                       <button type="button" @click="clearClusterSelection()" class="px-2 py-1 text-[11px] pae-muted hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">Clear</button>
                     </template>

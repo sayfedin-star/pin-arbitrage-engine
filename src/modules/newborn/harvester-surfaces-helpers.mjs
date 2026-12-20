@@ -142,6 +142,8 @@ export async function runBoardDiscoveryPath({
   shardSeenBoardIds = new Map(),
   nowMs,
   signal,
+  deadlineMs = null,
+  wallClockNow = Date.now,
   funnel,
   freshBoardsDiscovered,
   surfacesExecuted,
@@ -150,6 +152,11 @@ export async function runBoardDiscoveryPath({
   isZoneADisabled,
   isHalted
 }) {
+  const isDeadlineReached = () => {
+    const limit = Number(deadlineMs);
+    return Number.isFinite(limit) && limit > 0 && wallClockNow() >= limit;
+  };
+  const halted = () => Boolean(isHalted?.() || isDeadlineReached());
   const rawMaxBoards = Number(surfacesCfg.fresh_boards?.max_boards_per_keyword);
   const maxBoardsPerKeyword = Number.isFinite(rawMaxBoards) && rawMaxBoards > 0
     ? Math.max(1, Math.min(50, Math.round(rawMaxBoards)))
@@ -194,10 +201,10 @@ export async function runBoardDiscoveryPath({
   if (surfacesCfg.fresh_boards?.enabled && boardQueriesToRun.length > 0) {
     surfacesExecuted.push('fresh_boards');
     for (const q of boardQueriesToRun) {
-      if (isHalted()) break;
+      if (halted()) break;
       const bRes = await harvestFreshBoardsSurface(router, q, {
         maxPages: surfacesCfg.fresh_boards.max_pages, maxBoards: maxBoardsPerKeyword,
-        maxBoardAgeDays: settings.discovery.max_board_age_days, nowMs, signal
+        maxBoardAgeDays: settings.discovery.max_board_age_days, nowMs, signal, deadlineMs, wallClockNow
       });
       const qSliceCfg = boardSlicesByQuery?.[q] || null;
       const qBoardsRaw = (Array.isArray(bRes.boards) ? bRes.boards : []).slice(0, maxBoardsPerKeyword);
@@ -224,14 +231,14 @@ export async function runBoardDiscoveryPath({
   const boardsToExpand = (allowedSliceSet && allowedSliceSet.size > 0)
     ? allBoardsToExpand.filter((_, idx) => allowedSliceSet.has(idx % boardSliceTotal))
     : allBoardsToExpand;
-  if (boardsToExpand.length === 0 || isHalted()) return;
+  if (boardsToExpand.length === 0 || halted()) return;
 
   const boardSem = new Semaphore(5);
   const runBoardFeedBatch = async (feedOpts) => {
     surfacesExecuted.push('board_feed');
     await Promise.all(boardsToExpand.map((board) => boardSem.run(async () => {
-      if (isHalted()) return;
-      const bfRes = await harvestBoardFeedSurface(router, board, { ...feedOpts, signal });
+      if (halted()) return;
+      const bfRes = await harvestBoardFeedSurface(router, board, { ...feedOpts, signal, deadlineMs, wallClockNow });
       funnel.boards_scanned++;
       funnel.pages_scrolled += Number(bfRes.pages_fetched || 0);
       const { arg } = stampBoardPinAttributions(bfRes.pins, board);
@@ -247,7 +254,7 @@ export async function runBoardDiscoveryPath({
     });
   }
 
-  if (surfacesCfg.board_more_ideas?.enabled && !isHalted()) {
+  if (surfacesCfg.board_more_ideas?.enabled && !halted()) {
     const moreIdeasTargetPins = Number(surfacesCfg.board_more_ideas.target_pins_per_board ?? surfacesCfg.fresh_boards?.target_pins_per_board ?? 100) || 100;
     let fellBackToGuest = !router.canUseAuthSession || isZoneADisabled();
     if (!fellBackToGuest) {
@@ -258,12 +265,12 @@ export async function runBoardDiscoveryPath({
         }
         surfacesExecuted.push('board_more_ideas');
         const moreIdeasPageSize = Math.max(10, Math.min(50, Number(surfacesCfg.board_more_ideas.page_size) || 25));
-        const moreIdeasMaxPages = Math.max(1, Math.min(80, Math.ceil(moreIdeasTargetPins / 25)));
+        const moreIdeasMaxPages = Math.max(1, Math.min(40, Math.ceil(moreIdeasTargetPins / 25) + 2));
         let authSkippedMoreIdeas = false;
         await Promise.all(boardsToExpand.map((board) => boardSem.run(async () => {
-          if (authSkippedMoreIdeas || isHalted()) return;
+          if (authSkippedMoreIdeas || halted()) return;
           const bmiRes = await harvestBoardMoreIdeasSurface(activeRouter, board, {
-            maxPages: moreIdeasMaxPages, pageSize: moreIdeasPageSize, targetPins: moreIdeasTargetPins, signal
+            maxPages: moreIdeasMaxPages, pageSize: moreIdeasPageSize, targetPins: moreIdeasTargetPins, signal, deadlineMs, wallClockNow
           });
           if (!surfacesCfg.board_feed?.enabled) funnel.boards_scanned++;
           funnel.pages_scrolled += Number(bmiRes.pages_fetched || 0);
@@ -273,7 +280,7 @@ export async function runBoardDiscoveryPath({
         })));
       });
     }
-    if (fellBackToGuest && !surfacesCfg.board_feed?.enabled && !isHalted()) {
+    if (fellBackToGuest && !surfacesCfg.board_feed?.enabled && !halted()) {
       await runBoardFeedBatch({
         maxPages: Math.max(1, Math.min(20, Math.ceil(moreIdeasTargetPins / 100) + 1)),
         pageSize: 250,

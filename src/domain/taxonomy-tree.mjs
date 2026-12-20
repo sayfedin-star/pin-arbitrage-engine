@@ -5,7 +5,11 @@
  * `./taxonomy-diet.mjs`, `./wire-sanitizer.mjs`; zero upward imports, zero DB/HTTP I/O).
  */
 
-import { slugifyInterestTerm } from './interest-slug.mjs';
+import {
+  slugifyInterestTerm,
+  normalizePinterestInterestId,
+  isValidPinterestInterestId
+} from './interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from './normalizers.mjs';
 import { unpackCompactBreadcrumbs } from './taxonomy-diet.mjs';
 import { sanitizeHttpUrl } from './wire-sanitizer.mjs';
@@ -13,7 +17,6 @@ import { sanitizeHttpUrl } from './wire-sanitizer.mjs';
 export const STANDALONE_TREE_KEY = '__standalone__';
 
 const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
-const NUMERIC_ID_RE = /^[1-9]\d{0,29}$/;
 const round1 = (n) => Math.round(n * 10) / 10;
 
 function buildIdeaUrl(rawUrl, fallbackName, fallbackId) {
@@ -23,8 +26,9 @@ function buildIdeaUrl(rawUrl, fallbackName, fallbackId) {
   }
   const segSlug = slugifyInterestTerm(fallbackName);
   if (!segSlug) return null;
-  return (fallbackId && NUMERIC_ID_RE.test(fallbackId))
-    ? `https://www.pinterest.com/ideas/${segSlug}/${fallbackId}/`
+  const cleanFallbackId = normalizePinterestInterestId(fallbackId);
+  return cleanFallbackId
+    ? `https://www.pinterest.com/ideas/${segSlug}/${cleanFallbackId}/`
     : `https://www.pinterest.com/ideas/${segSlug}/`;
 }
 
@@ -39,13 +43,12 @@ export function classifyInterestHierarchy({
   const termSlug = slugifyInterestTerm(slug || label);
   const hasSelfLeaf = cleanLinks.length > 0 && termSlug !== '' && slugifyInterestTerm(cleanLinks[cleanLinks.length - 1].name) === termSlug;
   const parentLinks = hasSelfLeaf ? cleanLinks.slice(0, -1) : cleanLinks;
-  const rawId = toSafePrimitiveString(interestId || '').trim();
-  const cleanId = rawId && rawId !== '0' ? rawId : null;
+  const cleanId = normalizePinterestInterestId(interestId);
   const rawCanonical = canonicalUrl ? sanitizeHttpUrl(toSafePrimitiveString(canonicalUrl), { pinterestBase: true }) : '';
   const cleanCanonical = (rawCanonical && IDEAS_URL_RE.test(rawCanonical)) ? rawCanonical : null;
 
   if ((mapped || Boolean(cleanId) || Boolean(cleanCanonical)) && parentLinks.length === 0) {
-    const standaloneUrl = cleanCanonical || (termSlug && cleanId && NUMERIC_ID_RE.test(cleanId)
+    const standaloneUrl = cleanCanonical || (termSlug && cleanId
       ? `https://www.pinterest.com/ideas/${termSlug}/${cleanId}/`
       : (termSlug ? `https://www.pinterest.com/ideas/${termSlug}/` : null));
     return { is_standalone: true, category_tree: '', category_tree_links: [], parent_branch: '', display_links: [], standalone_url: standaloneUrl };
@@ -88,7 +91,7 @@ function createBucket(extra = {}) {
 function accumulateBucket(bucket, row, termSlug, usePinMetrics) {
   bucket.annotation_count += 1;
   const st = String(row.taxonomy_status || '').trim().toLowerCase();
-  if (st === 'mapped' || row.mapped === true || row.has_taxonomy === true || row.is_standalone === true || Boolean(row.interest_id)) {
+  if (st === 'mapped' || row.mapped === true || row.has_taxonomy === true || row.is_standalone === true || isValidPinterestInterestId(row.interest_id)) {
     bucket.mapped_count += 1;
   }
   bucket.soleTermSlug = bucket.annotation_count === 1 ? termSlug : null;
@@ -169,7 +172,7 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
     if (!row || typeof row !== 'object') continue;
     const termSlug = slugifyInterestTerm(row.slug || row.label || row.tag || '');
     const isMappedLike = row.taxonomy_status === 'mapped' || row.mapped === true || row.has_taxonomy === true
-      || Boolean(row.interest_id) || Boolean(row.standalone_url)
+      || isValidPinterestInterestId(row.interest_id) || Boolean(row.standalone_url)
       || (typeof row.canonical_url === 'string' && IDEAS_URL_RE.test(row.canonical_url));
     if (row.is_standalone === true) { accumulateBucket(standaloneBucket, row, termSlug, usePinMetrics); continue; }
     const segs = extractRowBranchSegments(row, termSlug);
@@ -184,7 +187,7 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
     if (!flat) {
       flat = createBucket({
         category_tree: branchPath,
-        category_tree_links: segs.map((s) => ({ name: s.name, url: s.url || null, id: s.id || null })),
+        category_tree_links: segs.map((s) => ({ name: s.name, url: s.url || null, id: normalizePinterestInterestId(s.id) })),
         l1_category: segs[0].name, leaf_name: segs[segs.length - 1].name
       });
       flatBranches.set(branchKey, flat);

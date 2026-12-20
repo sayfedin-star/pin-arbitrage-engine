@@ -60,7 +60,6 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                 <option value="boards">Boards</option>
                 <option value="ideas_feeds">Idea Page</option>
                 <option value="home_feed">Home Feed</option>
-                <option value="related_pin_snowball">Related Pins</option>
               </select>
 
               <select x-model="filters.repinFilter" @change="onCandidateFilterChange()" aria-label="Filter by pin type" class="pae-input px-2 py-1 rounded-lg cursor-pointer">
@@ -184,7 +183,7 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                                 <a :href="buildDomainNavHref('')" class="pae-badge rounded px-1.5 text-[10px] font-mono font-semibold hover:underline">Uploaded by user</a>
                               </template>
                               <template x-if="!pin.is_linkless && pin.clean_domain">
-                                <a :href="buildDomainNavHref(pin)"
+                                <a :href="buildDomainNavHref(pin)" :title="pin.clean_domain"
                                    class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:underline text-[11px] font-mono truncate max-w-[170px]"
                                    x-text="pin.clean_domain"></a>
                               </template>
@@ -215,7 +214,7 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                       <td class="py-3 px-2.5">
                         <div class="flex flex-wrap items-center gap-1 max-w-[205px]">
                           <template x-for="tag in getVisiblePinAnnotationNames(pin, 3)" :key="tag">
-                            <button type="button" @click="selectAnnotationFilter(tag)"
+                            <button type="button" @click="selectAnnotationFilter(tag)" :title="decodeText(tag)"
                                     class="px-2 py-0.5 rounded-md text-[11px] border transition-colors cursor-pointer truncate max-w-[155px]"
                                     :class="filters.annotation && filters.annotation.toLowerCase() === tag.toLowerCase() ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 font-semibold' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'"
                                     x-text="decodeText(tag)"></button>
@@ -234,10 +233,10 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                           </template>
                         </div>
                         <template x-if="pin.seed_query">
-                          <a :href="buildKeywordHref(pin.seed_query)" class="block text-[11px] text-slate-600 dark:text-slate-300 hover:underline truncate max-w-[145px] mt-1" x-text="decodeText(pin.seed_query)"></a>
+                          <a :href="buildKeywordHref(pin.seed_query)" :title="decodeText(pin.seed_query)" class="block text-[11px] text-slate-600 dark:text-slate-300 hover:underline truncate max-w-[145px] mt-1" x-text="decodeText(pin.seed_query)"></a>
                         </template>
                         <template x-if="pin.discovery_board_name && formatBoardUrl(pin.discovery_board_url || pin.board_url)">
-                          <a :href="safeUrl(formatBoardUrl(pin.discovery_board_url || pin.board_url))" target="_blank" rel="noopener noreferrer"
+                          <a :href="safeUrl(formatBoardUrl(pin.discovery_board_url || pin.board_url))" target="_blank" rel="noopener noreferrer" :title="decodeText(pin.discovery_board_name)"
                              class="block text-[11px] text-slate-600 dark:text-slate-300 hover:underline truncate max-w-[145px] mt-1" x-text="decodeText(pin.discovery_board_name)"></a>
                         </template>
                       </td>
@@ -245,7 +244,7 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                         <template x-if="pin.effective_creator_username">
                           <div class="space-y-0.5 max-w-[155px]">
                             <div class="flex items-center gap-1 flex-wrap">
-                              <a :href="buildCreatorNavMeta(pin).href" :target="buildCreatorNavMeta(pin).target" :rel="buildCreatorNavMeta(pin).rel"
+                              <a :href="buildCreatorNavMeta(pin).href" :target="buildCreatorNavMeta(pin).target" :rel="buildCreatorNavMeta(pin).rel" :title="'@' + pin.effective_creator_username"
                                  class="inline-flex items-center gap-0.5 font-semibold text-slate-800 dark:text-slate-200 hover:underline truncate max-w-[130px]">
                                 <span x-text="'@' + pin.effective_creator_username"></span>
                                 <template x-if="buildCreatorNavMeta(pin).isExternal">

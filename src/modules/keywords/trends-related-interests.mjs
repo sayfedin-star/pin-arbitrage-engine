@@ -6,7 +6,7 @@
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { relatedInterestsCache } from '../../lib/cache-registry.mjs';
@@ -27,6 +27,20 @@ function formatUpdateDate(dateStr) {
   } catch (_) {
     return 'Recent';
   }
+}
+
+function resolveInterestVolumeWire(details) {
+  const raw = details?.internal_search_count !== undefined ? details.internal_search_count : details?.search_volume;
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
+    return { search_volume: null, formatted_volume: '—' };
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return { search_volume: null, formatted_volume: '—' };
+  const rounded = Math.round(n);
+  if (rounded === 0 && details?.has_explicit_volume !== true) {
+    return { search_volume: null, formatted_volume: '—' };
+  }
+  return { search_volume: rounded, formatted_volume: rounded.toLocaleString() };
 }
 
 function decodeInterestItemWire(item) {
@@ -67,7 +81,8 @@ export async function fetchKeywordRelatedInterestsWith(fetchInterestVolumeFn, te
     cacheKey,
     async () => {
       const main = await fetchInterestVolumeFn(cleanTerm, fetchOpts);
-      if (!main || !main.id || main.id === '0') {
+      const mainId = normalizePinterestInterestId(main?.id ?? main?.interest_id);
+      if (!main || !mainId) {
         return {
           success: false,
           term: cleanTerm,
@@ -79,15 +94,16 @@ export async function fetchKeywordRelatedInterestsWith(fetchInterestVolumeFn, te
         };
       }
 
+      const mainVol = resolveInterestVolumeWire(main);
       const mainRow = {
         annotation: main.key,
-        search_volume: main.internal_search_count,
-        formatted_volume: main.internal_search_count ? main.internal_search_count.toLocaleString() : '0',
+        search_volume: mainVol.search_volume,
+        formatted_volume: mainVol.formatted_volume,
         last_updated: formatUpdateDate(main.feed_update_time),
-        annotation_id: main.id,
+        annotation_id: mainId,
         category_tree: main.seo_breadcrumbs.join(' > '),
         breadcrumbs: main.seo_breadcrumbs,
-        link: `https://www.pinterest.com/ideas/${main.url_name}/${main.id}/`,
+        link: `https://www.pinterest.com/ideas/${main.url_name}/${mainId}/`,
         type: 'main'
       };
 
@@ -101,9 +117,10 @@ export async function fetchKeywordRelatedInterestsWith(fetchInterestVolumeFn, te
           if (!item?.name) continue;
           relatedPromises.push(interestSem.run(async () => {
             const details = await fetchInterestVolumeFn(item.name, fetchOpts);
-            const vol = details?.internal_search_count || 0;
-            const annoId = (details?.id && details.id !== '0') ? details.id : (item.id && item.id !== '0' ? item.id : '');
-            const safeAnnoId = /^\d+$/.test(String(annoId || '').trim()) ? String(annoId).trim() : '';
+            const vol = resolveInterestVolumeWire(details);
+            const safeAnnoId = normalizePinterestInterestId(details?.id ?? details?.interest_id)
+              || normalizePinterestInterestId(item.id)
+              || '';
             const breadcrumbs = details?.seo_breadcrumbs || main.seo_breadcrumbs.slice(0, -1);
             const urlName = slugifyInterestTerm(details?.url_name || item.name) || encodeURIComponent(String(item.name || '').replace(/[\s_]+/g, '-'));
             const link = safeAnnoId
@@ -112,10 +129,10 @@ export async function fetchKeywordRelatedInterestsWith(fetchInterestVolumeFn, te
 
             return {
               annotation: details?.key || item.name,
-              search_volume: vol,
-              formatted_volume: vol ? vol.toLocaleString() : '0',
+              search_volume: vol.search_volume,
+              formatted_volume: vol.formatted_volume,
               last_updated: formatUpdateDate(details?.feed_update_time),
-              annotation_id: annoId,
+              annotation_id: safeAnnoId,
               category_tree: breadcrumbs.join(' > '),
               breadcrumbs,
               link,
@@ -132,21 +149,22 @@ export async function fetchKeywordRelatedInterestsWith(fetchInterestVolumeFn, te
           if (!pivotTerm) continue;
           additionPromises.push(interestSem.run(async () => {
             const details = await fetchInterestVolumeFn(pivotTerm, fetchOpts);
-            const vol = details?.internal_search_count || 0;
-            const annoId = (details?.id && details.id !== '0') ? details.id : (pivot.id && pivot.id !== '0' ? pivot.id : '');
+            const vol = resolveInterestVolumeWire(details);
+            const safeAnnoId = normalizePinterestInterestId(details?.id ?? details?.interest_id)
+              || normalizePinterestInterestId(pivot.id)
+              || '';
             const breadcrumbs = details?.seo_breadcrumbs || [...main.seo_breadcrumbs, pivot.label].filter(Boolean);
             const safePivotUrl = sanitizeHttpUrl(String(pivot.url || ''), { allowRelative: true });
-            const safeAnnoId = /^\d+$/.test(String(annoId || '').trim()) ? String(annoId).trim() : '';
             const link = safePivotUrl
               ? (safePivotUrl.startsWith('/') ? `https://www.pinterest.com${safePivotUrl}` : safePivotUrl)
               : (safeAnnoId ? `https://www.pinterest.com/ideas/${encodeURIComponent(slugifyInterestTerm(pivotTerm) || 'ideas')}/${safeAnnoId}/` : '');
 
             return {
               annotation: pivotTerm,
-              search_volume: vol,
-              formatted_volume: vol ? vol.toLocaleString() : '0',
+              search_volume: vol.search_volume,
+              formatted_volume: vol.formatted_volume,
               last_updated: formatUpdateDate(details?.feed_update_time),
-              annotation_id: annoId,
+              annotation_id: safeAnnoId,
               category_tree: breadcrumbs.join(' > '),
               breadcrumbs,
               link,
@@ -164,12 +182,12 @@ export async function fetchKeywordRelatedInterestsWith(fetchInterestVolumeFn, te
       const relatedInterests = settledRelated
         .filter((r) => r.status === 'fulfilled' && r.value)
         .map((r) => r.value)
-        .sort((a, b) => (b.search_volume || 0) - (a.search_volume || 0));
+        .sort((a, b) => (b.search_volume ?? -1) - (a.search_volume ?? -1));
 
       const additions = settledAdditions
         .filter((r) => r.status === 'fulfilled' && r.value)
         .map((r) => r.value)
-        .sort((a, b) => (b.search_volume || 0) - (a.search_volume || 0));
+        .sort((a, b) => (b.search_volume ?? -1) - (a.search_volume ?? -1));
 
       return {
         success: true,

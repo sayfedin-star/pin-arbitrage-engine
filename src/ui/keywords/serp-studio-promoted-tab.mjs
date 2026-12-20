@@ -109,22 +109,25 @@ export function renderSerpStudioPromotedTab() {
                     </template>
                     <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] kw-n kw-m">
                       <template x-if="promotedAdAdvertiserHref(ad)">
-                        <a :href="promotedAdAdvertiserHref(ad)" :target="promotedAdAdvertiserIsExternal(ad) ? '_blank' : null" :rel="promotedAdAdvertiserIsExternal(ad) ? 'noopener noreferrer' : null" class="truncate max-w-[140px] font-semibold kw-t hover:underline kw-rf" x-text="decodeText(ad.advertiser_name || ('@' + String(ad.promoter_username || '').replace(/^@+/, '')))"></a>
+                        <a :href="promotedAdAdvertiserHref(ad)" :target="promotedAdAdvertiserIsExternal(ad) ? '_blank' : null" :rel="promotedAdAdvertiserIsExternal(ad) ? 'noopener noreferrer' : null" :title="decodeText(ad.advertiser_name || ('@' + String(ad.promoter_username || '').replace(/^@+/, '')))" class="truncate max-w-[140px] font-semibold kw-t hover:underline kw-rf" x-text="decodeText(ad.advertiser_name || ('@' + String(ad.promoter_username || '').replace(/^@+/, '')))"></a>
                       </template>
                       <template x-if="!promotedAdAdvertiserHref(ad)">
-                        <span class="truncate max-w-[140px] font-semibold kw-t" x-text="decodeText(ad.advertiser_name || 'Advertiser')"></span>
+                        <span class="truncate max-w-[140px] font-semibold kw-t" :title="decodeText(ad.advertiser_name || 'Advertiser')" x-text="decodeText(ad.advertiser_name || 'Advertiser')"></span>
                       </template>
                       <template x-if="promotedAdDomainHref(ad)">
-                        <a :href="promotedAdDomainHref(ad)" class="truncate max-w-[130px] kw-t hover:underline kw-rf" x-text="promotedAdDomainLabel(ad)"></a>
+                        <a :href="promotedAdDomainHref(ad)" :title="promotedAdDomainLabel(ad)" class="truncate max-w-[130px] kw-t hover:underline kw-rf" x-text="promotedAdDomainLabel(ad)"></a>
                       </template>
                       <template x-if="!promotedAdDomainHref(ad)">
-                        <span class="truncate max-w-[130px]" x-text="promotedAdDomainLabel(ad) || '—'"></span>
+                        <span class="truncate max-w-[130px]" :title="promotedAdDomainLabel(ad) || ''" x-text="promotedAdDomainLabel(ad) || '—'"></span>
                       </template>
                     </div>
                     <template x-if="Array.isArray(ad.matched_keywords) && ad.matched_keywords.length > 0">
                       <div class="flex flex-wrap items-center gap-1 kw-n text-[9px]">
                         <template x-for="mk in ad.matched_keywords.slice(0, 4)" :key="mk">
-                          <span class="px-1.5 py-0.5 rounded kw-p truncate max-w-[110px]" x-text="mk"></span>
+                          <span class="px-1.5 py-0.5 rounded kw-p truncate max-w-[110px]" :title="mk" x-text="mk"></span>
+                        </template>
+                        <template x-if="ad.matched_keywords.length > 4">
+                          <span class="px-1.5 py-0.5 rounded kw-p font-semibold" :title="ad.matched_keywords.join(', ')" x-text="'+' + (ad.matched_keywords.length - 4)"></span>
                         </template>
                       </div>
                     </template>

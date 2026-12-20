@@ -6,10 +6,9 @@
  */
 
 import { safeString } from '../../core/pinterest/pins.mjs';
-import {
-  parseTrendsGrowthPct,
-  computeTrendsCurveChanges
-} from '../../core/pinterest/trends-client.mjs';
+import { parseTrendsGrowthPct } from '../../core/pinterest/trends-client.mjs';
+import { parseTrendsMetricsEntry } from '../../core/pinterest/trends-metrics.mjs';
+import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
 import { normalizeSurfaceCandidatePin } from './surface-normalizers.mjs';
 
 export const TRENDS_API_OPTS = Object.freeze({
@@ -25,8 +24,22 @@ export function normalizeCountryCode(country) {
 
 export function toPinterestIdeaUrl(rawUrl, fallbackSlug, id) {
   if (rawUrl && rawUrl.startsWith('http')) return rawUrl;
-  const path = rawUrl && rawUrl.startsWith('/') ? rawUrl : `/ideas/${fallbackSlug}/${id || ''}/`;
-  return `https://www.pinterest.com${path}`;
+  const cleanId = normalizePinterestInterestId(id);
+  const path = rawUrl && rawUrl.startsWith('/')
+    ? rawUrl
+    : (fallbackSlug ? (cleanId ? `/ideas/${fallbackSlug}/${cleanId}/` : `/ideas/${fallbackSlug}/`) : '');
+  return path ? `https://www.pinterest.com${path}` : null;
+}
+
+function isPredictedPoint(pt) {
+  if (!pt || typeof pt !== 'object') return false;
+  return Boolean(
+    (pt.predictedUpperBoundNormalizedCount !== undefined && pt.predictedUpperBoundNormalizedCount !== null) ||
+    (pt.predicted_upper_bound_normalized_count !== undefined && pt.predicted_upper_bound_normalized_count !== null) ||
+    (pt.predictedLowerBoundNormalizedCount !== undefined && pt.predictedLowerBoundNormalizedCount !== null) ||
+    (pt.predicted_lower_bound_normalized_count !== undefined && pt.predicted_lower_bound_normalized_count !== null) ||
+    pt.isPredicted === true || pt.is_predicted === true
+  );
 }
 
 function extractCountsSeries(rawSeries) {
@@ -36,7 +49,8 @@ function extractCountsSeries(rawSeries) {
     : (typeof rawSeries === 'object' ? Object.keys(rawSeries).sort().map((k) => rawSeries[k]) : null);
   if (!rawList || rawList.length < 2) return null;
   const nums = rawList
-    .map((pt) => Number(pt && typeof pt === 'object' ? (pt.value ?? pt.count ?? pt.normalized_count ?? pt.normalizedCount ?? NaN) : pt))
+    .filter((pt) => !isPredictedPoint(pt))
+    .map((pt) => Number(pt && typeof pt === 'object' ? (pt.normalizedCount ?? pt.normalized_count ?? pt.value ?? pt.count ?? NaN) : pt))
     .filter((n) => Number.isFinite(n));
   return nums.length >= 2 ? nums : null;
 }
@@ -62,39 +76,37 @@ export const TREND_SORTERS = {
 };
 
 export function applyForecastSeriesToTrend(tr, seriesEntry) {
-  const metricCounts = extractCountsSeries(
-    seriesEntry?.counts || seriesEntry?.historical || seriesEntry?.time_series || seriesEntry?.timeSeries || seriesEntry?.values
-  );
-  if (metricCounts && (!Array.isArray(tr.counts) || tr.counts.length < 2)) {
-    tr.counts = metricCounts;
-    if (tr.vol_index === null || tr.vol_index === undefined) {
-      tr.vol_index = normalizeVolIndex(seriesEntry?.normalizedCount ?? seriesEntry?.searchCount, metricCounts);
-    }
-    const derived = computeTrendsCurveChanges(metricCounts);
-    for (const [k, gk] of [['weekly_change', 'weekly_growth_pct'], ['monthly_change', 'monthly_growth_pct'], ['yearly_change', 'yearly_growth_pct']]) {
-      if (tr[k] === null && derived[k] !== null) { tr[k] = derived[k]; tr[gk] = derived[k]; }
+  if (!tr || !seriesEntry || typeof seriesEntry !== 'object') return;
+  const parsed = seriesEntry.metrics_checked === true
+    ? seriesEntry
+    : parseTrendsMetricsEntry(seriesEntry);
+  if (!parsed) return;
+  tr.metrics_checked = true;
+  if (Array.isArray(parsed.historical_counts) && parsed.historical_counts.length >= 2 && (!Array.isArray(tr.counts) || tr.counts.length < 2)) {
+    tr.counts = parsed.historical_counts;
+  }
+  if ((tr.vol_index === null || tr.vol_index === undefined) && parsed.normalized_count !== null && parsed.normalized_count !== undefined) {
+    tr.vol_index = parsed.normalized_count;
+  }
+  for (const [k, gk] of [['weekly_change', 'weekly_growth_pct'], ['monthly_change', 'monthly_growth_pct'], ['yearly_change', 'yearly_growth_pct']]) {
+    if ((tr[k] === null || tr[k] === undefined) && parsed[k] !== null && parsed[k] !== undefined) {
+      tr[k] = parsed[k];
+      tr[gk] = parsed[k];
     }
   }
-  const metricExact = parseExactVolume(seriesEntry);
-  if (metricExact !== null && (tr.exact_volume === null || tr.exact_volume === undefined)) tr.exact_volume = metricExact;
-  const predictedArr = Array.isArray(seriesEntry?.predicted) ? seriesEntry.predicted : (Array.isArray(seriesEntry?.predictions) ? seriesEntry.predictions : null);
-  if (!predictedArr || predictedArr.length < 2) return;
-  const ptVal = (pt) => Number(pt?.value ?? pt?.count ?? pt ?? NaN);
-  const firstVal = ptVal(predictedArr[0] ?? 0);
-  const lastVal = ptVal(predictedArr[predictedArr.length - 1] ?? 0);
-  if (Number.isFinite(firstVal) && Number.isFinite(lastVal) && firstVal > 0) {
-    tr.predicted_90d_growth = Math.round(((lastVal - firstVal) / firstVal) * 1000) / 10;
+  if (parsed.exact_volume !== null && parsed.exact_volume !== undefined && (tr.exact_volume === null || tr.exact_volume === undefined)) {
+    tr.exact_volume = parsed.exact_volume;
+  }
+  if (parsed.has_prediction) {
+    if (parsed.predicted_90d_growth !== null && parsed.predicted_90d_growth !== undefined) {
+      tr.predicted_90d_growth = parsed.predicted_90d_growth;
+    }
+    if (parsed.predicted_peak_date && !tr.predicted_peak_date) {
+      tr.predicted_peak_date = parsed.predicted_peak_date;
+    }
     tr.has_prediction = true;
-    tr.is_predicted_peak_rising = tr.predicted_90d_growth > 5;
+    tr.is_predicted_peak_rising = Boolean(tr.is_predicted_peak_rising || parsed.is_predicted_peak_rising);
   }
-  let maxVal = -Infinity;
-  let peakDate = null;
-  for (const pt of predictedArr) {
-    const v = ptVal(pt);
-    if (Number.isFinite(v) && v > maxVal) { maxVal = v; peakDate = safeString(pt?.date || pt?.ds || pt?.week || '') || null; }
-  }
-  if (peakDate && !tr.predicted_peak_date) { tr.predicted_peak_date = peakDate; tr.has_prediction = true; }
-  if (Number.isFinite(firstVal) && firstVal > 0 && maxVal > firstVal * 1.1) { tr.is_predicted_peak_rising = true; tr.has_prediction = true; }
 }
 
 export function normalizeGrowingTrendItem(item, { cleanTrendType, cleanInterest, includeList, excludeList }) {

@@ -104,8 +104,7 @@ function appendDiscoveryTasks({
   const forceCompact = ciRedact || shouldUseCompactMatrix({ itemCount: totalInputItems });
   const requiresStage1SurfacePlan = (
     shardPlan.strategy === 'multi_dimensional' ||
-    shardPlan.strategy === 'seed_assets' ||
-    shardPlan.strategy === 'snowball_pins'
+    shardPlan.strategy === 'seed_assets'
   );
 
   for (let w = 0; w < discShards; w++) {

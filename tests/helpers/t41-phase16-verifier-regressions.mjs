@@ -200,13 +200,14 @@ export async function runPhase16VerifierEdgeCaseTests() {
   assert.equal(orderA.discovery.surfaces.pin_serp_capsules.enabled, false);
   assert.equal(orderB.discovery.surfaces.pin_serp_capsules.enabled, false);
 
-  // 8. P2-2: resolveSurfaceActivity honors boolean shorthand for related_pins / related_pin_snowball
+  // 8. P2-2: retired related_pins / related_pin_snowball shorthand never resurrects phantom snowball shards
   const relBoolPlan = planNewbornFleetShards({
     keywords: ['test'],
     requestedShards: 2,
     settingsOverrides: { discovery: { surfaces: { related_pins: true } } }
   });
-  assert.equal(relBoolPlan.activity.snowballEnabled, true);
+  assert.equal(Boolean(relBoolPlan.activity.snowballEnabled), false);
+  assert.equal(relBoolPlan.units.some((u) => u.type === 'snowball_slice'), false);
 
   // 9. P2-3: enabled_surfaces handles official aliases & hyphenated tokens ('home', 'home-feed', 'ideas')
   for (const tok of ['home', 'home-feed']) {

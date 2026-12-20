@@ -34,6 +34,8 @@ export {
 } from './harvester-prehydrate.mjs';
 export { applyWorkspaceExtractionTargetsToSettings };
 
+const SQL_BATCH_CHUNK_SIZE = 500;
+
 function toIsoDateUtc(ms = Date.now()) {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -88,42 +90,59 @@ export async function upsertStagedCandidatesBatch(
       .filter(Boolean)
   )).sort((a, b) => a.localeCompare(b));
 
-  const [existingRows, kwLookupRows, dismissedRows] = await Promise.all([
-    sql`
-      SELECT
-        wnp.pin_id, wnp.stage, wnp.discovered_surfaces, wnp.consecutive_qualifying_days,
-        wnp.last_qualified_date, wnp.watchlist_added_at, wnp.promoted_at, wnp.promoted_destinations,
-        ump.repin_count, ump.save_count
-      FROM workspace_newborn_pins wnp
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      WHERE wnp.workspace_id = ${wid}
-        AND wnp.pin_id = ANY(${pinIds}::text[]);
-    `,
-    uniqueLowerSeedQueries.length > 0
-      ? sql`
+  const existingRows = [];
+  const dismissedRows = [];
+  const kwLookupRows = [];
+
+  await Promise.all([
+    (async () => {
+      for (let offset = 0; offset < pinIds.length; offset += SQL_BATCH_CHUNK_SIZE) {
+        const batchPinIds = pinIds.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+        const [batchExisting, batchDismissed] = await Promise.all([
+          sql`
+            SELECT
+              wnp.pin_id, wnp.stage, wnp.discovered_surfaces, wnp.consecutive_qualifying_days,
+              wnp.last_qualified_date, wnp.watchlist_added_at, wnp.promoted_at, wnp.promoted_destinations,
+              ump.repin_count, ump.save_count
+            FROM workspace_newborn_pins wnp
+            LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+            WHERE wnp.workspace_id = ${wid}
+              AND wnp.pin_id = ANY(${batchPinIds}::text[]);
+          `,
+          numericFolderId !== null
+            ? sql`
+                SELECT pin_id
+                FROM campaign_dismissed_pins
+                WHERE workspace_id = ${wid}
+                  AND folder_id = ${numericFolderId}
+                  AND pin_id = ANY(${batchPinIds}::text[]);
+              `
+            : Promise.resolve([])
+        ]);
+        if (Array.isArray(batchExisting) && batchExisting.length > 0) existingRows.push(...batchExisting);
+        if (Array.isArray(batchDismissed) && batchDismissed.length > 0) dismissedRows.push(...batchDismissed);
+      }
+    })(),
+    (async () => {
+      for (let offset = 0; offset < uniqueLowerSeedQueries.length; offset += SQL_BATCH_CHUNK_SIZE) {
+        const batchQueries = uniqueLowerSeedQueries.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+        const batchKwRows = await sql`
           SELECT wk.keyword_id, LOWER(BTRIM(tk.keyword)) AS lower_keyword
           FROM workspace_keywords wk
           JOIN tracked_keywords tk ON tk.id = wk.keyword_id
           WHERE wk.workspace_id = ${wid}
-            AND LOWER(BTRIM(tk.keyword)) = ANY(${uniqueLowerSeedQueries}::text[])
+            AND LOWER(BTRIM(tk.keyword)) = ANY(${batchQueries}::text[])
           UNION
           SELECT kfi.keyword_id, LOWER(BTRIM(tk.keyword)) AS lower_keyword
           FROM keyword_folder_items kfi
           JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
           WHERE kfi.workspace_id = ${wid}
-            AND LOWER(BTRIM(tk.keyword)) = ANY(${uniqueLowerSeedQueries}::text[])
+            AND LOWER(BTRIM(tk.keyword)) = ANY(${batchQueries}::text[])
           ORDER BY keyword_id ASC;
-        `
-      : Promise.resolve([]),
-    numericFolderId !== null
-      ? sql`
-          SELECT pin_id
-          FROM campaign_dismissed_pins
-          WHERE workspace_id = ${wid}
-            AND folder_id = ${numericFolderId}
-            AND pin_id = ANY(${pinIds}::text[]);
-        `
-      : Promise.resolve([])
+        `;
+        if (Array.isArray(batchKwRows) && batchKwRows.length > 0) kwLookupRows.push(...batchKwRows);
+      }
+    })()
   ]);
 
   const existingMap = new Map((existingRows || []).map((r) => [String(r.pin_id), r]));

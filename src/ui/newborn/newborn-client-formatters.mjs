@@ -71,8 +71,7 @@ export function getNewbornClientFormattersJs() {
             fresh_boards: 'Boards',
             board_feed: 'Board',
             ideas_feeds: 'Idea Page',
-            home_feed: 'Home Feed',
-            related_pin_snowball: 'Related Pins'
+            home_feed: 'Home Feed'
           };
           return map[String(surface || '').toLowerCase()] || String(surface || 'Discovery');
         },
@@ -94,9 +93,10 @@ export function getNewbornClientFormattersJs() {
         formatRunSeedLabel(run) {
           if (!run) return '';
           if (Array.isArray(run.seed_queries) && run.seed_queries.length > 0) {
-            return run.seed_queries.length === 1
+            const total = Math.max(run.seed_queries.length, Number(run.keywords_count || 0) || 0);
+            return total === 1
               ? String(run.seed_queries[0])
-              : (String(run.seed_queries[0]) + ' +' + (run.seed_queries.length - 1));
+              : (String(run.seed_queries[0]) + ' +' + (total - 1));
           }
           return String(run.seed_query || run.query || '');
         },

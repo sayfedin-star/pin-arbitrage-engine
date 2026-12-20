@@ -69,35 +69,62 @@ export function buildTrendsApiHeaders(extraHeaders = {}) {
 const ZERO_BASELINE_GROWTH_SENTINEL = 1000000000;
 
 /**
- * Parses a Pinterest Trends growth ratio object (`{ value, type }`) or direct percentage value.
+ * Parses a Pinterest Trends growth ratio (`{ value, type }`, raw decimal ratio like `0.45 -> 45`,
+ * or percentage-formatted string like `'45%' -> 45`) or a direct percentage value (`directVal`).
  * Strictly returns `null` when absent or non-finite (NEVER fabricates `0%`) and NEVER clamps
  * positive breakouts at `+999%` or `+10,000%`.
  */
 export function parseTrendsGrowthPct(ratioObj, directVal = null) {
   const MAX_FINITE_GROWTH = ZERO_BASELINE_GROWTH_SENTINEL - 1;
-  if (ratioObj && typeof ratioObj === 'object' && ratioObj.value !== undefined && ratioObj.value !== null && ratioObj.value !== '') {
-    const rawVal = ratioObj.value;
-    const n = Number(rawVal);
-    if (n === Infinity || String(rawVal).trim().toLowerCase() === 'infinity') {
-      return ZERO_BASELINE_GROWTH_SENTINEL;
-    }
-    if (Number.isFinite(n)) {
+  const clampPct = (pct) => Math.min(MAX_FINITE_GROWTH, Math.max(-100, pct));
+  const parseRatioScalar = (rawVal, isDecrease = false) => {
+    if (rawVal === undefined || rawVal === null || rawVal === '') return null;
+    if (typeof rawVal === 'string') {
+      const trimmed = rawVal.trim();
+      if (!trimmed) return null;
+      const lower = trimmed.toLowerCase();
+      if (lower === 'infinity' || lower === '+infinity') return ZERO_BASELINE_GROWTH_SENTINEL;
+      if (trimmed.endsWith('%')) {
+        const pctNum = Number(trimmed.slice(0, -1).trim());
+        if (!Number.isFinite(pctNum)) return null;
+        const pct = Math.round(pctNum);
+        return clampPct(isDecrease && pct > 0 ? -pct : pct);
+      }
+      const n = Number(trimmed);
+      if (!Number.isFinite(n)) return null;
       const pct = Math.round(n * 100);
-      const isDecrease = String(ratioObj.type || '').trim().toUpperCase() === 'DECREASE';
-      return Math.min(MAX_FINITE_GROWTH, Math.max(-100, isDecrease && pct > 0 ? -pct : pct));
+      return clampPct(isDecrease && pct > 0 ? -pct : pct);
     }
-  } else if (typeof ratioObj === 'number') {
-    if (ratioObj === Infinity) return ZERO_BASELINE_GROWTH_SENTINEL;
-    if (Number.isFinite(ratioObj)) return Math.min(MAX_FINITE_GROWTH, Math.max(-100, Math.round(ratioObj)));
+    if (typeof rawVal === 'number') {
+      if (rawVal === Infinity) return ZERO_BASELINE_GROWTH_SENTINEL;
+      if (!Number.isFinite(rawVal)) return null;
+      const pct = Math.round(rawVal * 100);
+      return clampPct(isDecrease && pct > 0 ? -pct : pct);
+    }
+    return null;
+  };
+
+  if (ratioObj && typeof ratioObj === 'object' && ratioObj.value !== undefined && ratioObj.value !== null && ratioObj.value !== '') {
+    const isDecrease = String(ratioObj.type || '').trim().toUpperCase() === 'DECREASE';
+    const parsed = parseRatioScalar(ratioObj.value, isDecrease);
+    if (parsed !== null) return parsed;
+  } else if (typeof ratioObj === 'number' || typeof ratioObj === 'string') {
+    const parsed = parseRatioScalar(ratioObj, false);
+    if (parsed !== null) return parsed;
   }
 
   if (directVal !== undefined && directVal !== null && directVal !== '') {
-    const d = Number(directVal);
-    if (d === Infinity || String(directVal).trim().toLowerCase() === 'infinity') {
-      return ZERO_BASELINE_GROWTH_SENTINEL;
-    }
-    if (Number.isFinite(d)) {
-      return Math.min(MAX_FINITE_GROWTH, Math.max(-100, Math.round(d)));
+    if (typeof directVal === 'string') {
+      const trimmed = directVal.trim();
+      if (!trimmed) return null;
+      const lower = trimmed.toLowerCase();
+      if (lower === 'infinity' || lower === '+infinity') return ZERO_BASELINE_GROWTH_SENTINEL;
+      const numericText = trimmed.endsWith('%') ? trimmed.slice(0, -1).trim() : trimmed;
+      const d = Number(numericText);
+      if (Number.isFinite(d)) return clampPct(Math.round(d));
+    } else if (typeof directVal === 'number') {
+      if (directVal === Infinity) return ZERO_BASELINE_GROWTH_SENTINEL;
+      if (Number.isFinite(directVal)) return clampPct(Math.round(directVal));
     }
   }
   return null;

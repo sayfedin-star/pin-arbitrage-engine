@@ -128,17 +128,18 @@ describe('126.1 — Discover / Newborn ([P1-2], [P1-3], [P1-4], [P1-6], [P1-7])'
       pagination: { page: 2, limit: 50, total: 120, total_pages: 3, has_more: true }
     });
 
+    nb.clusterPage = 2;
     await nb.retryClusterVolume('kw-1');
     assert.equal(nb.activeCluster.keywords.length, 60, 'Direct enrich merge must preserve rows 51..60');
     assert.equal(nb.activeCluster.keywords[0].volume, 19500, 'Row 1 must receive updated volume');
     assert.equal(nb.activeCluster.keywords[59].keyword, 'kw-60', 'Row 60 must survive merge');
-    assert.equal(nb.clusterServerPage, 2, 'clusterServerPage must stay at page 2');
+    assert.equal(nb.clusterPage, 2, 'clusterPage must stay at page 2');
     assert.equal(nb.activeCluster.pagination.has_more, true);
 
     Object.assign(nb.clusterFilters, { q: 'vase', source: 'trends', taxonomyOnly: true, minVolume: 1000, sort: 'volume', sortDir: 'asc' });
-    await nb.loadMoreClusterKeywords();
+    await nb.fetchClusterKeywordsPage(3);
     const moreUrl = requestedUrls.find((u) => u.includes('/api/newborn/clusters/88/keywords'));
-    assert.ok(moreUrl, 'loadMoreClusterKeywords must call /keywords endpoint');
+    assert.ok(moreUrl, 'fetchClusterKeywordsPage must call /keywords endpoint');
     const qp = new URLSearchParams(moreUrl.split('?')[1]);
     assert.deepEqual(
       [qp.get('page'), qp.get('q'), qp.get('source'), qp.get('taxonomy_only'), qp.get('min_volume'), qp.get('sort'), qp.get('sort_dir')],
@@ -220,9 +221,10 @@ describe('126.1 — Discover / Newborn ([P1-2], [P1-3], [P1-4], [P1-6], [P1-7])'
     nb.openBasketCampaignModal();
     nb.basketCampaignForm.mode = 'new';
     nb.basketCampaignForm.newName = 'Desk Setup';
-    nb.toggleBasketSurface('related_pins');
+    nb.toggleBasketSurface('home_feed');
     await nb.submitBasketToCampaign();
-    assert.equal(intakeBodies[0].enable_related_pins, true, 'Must mirror surfaces.related_pins checkbox');
+    assert.equal(intakeBodies[0].surfaces.home_feed, true);
+    assert.equal('enable_related_pins' in intakeBodies[0], false);
     assert.equal(intakeBodies[0].create_folder.serp_top_n, null, 'Must leave create_folder.serp_top_n null when inheriting workspace default');
 
     nb.addKeywordsToBasket(['oak desk']);
@@ -231,7 +233,7 @@ describe('126.1 — Discover / Newborn ([P1-2], [P1-3], [P1-4], [P1-6], [P1-7])'
     nb.basketCampaignForm.newName = 'Oak Override';
     nb.basketCampaignForm.serpTopN = 40;
     await nb.submitBasketToCampaign();
-    assert.equal(intakeBodies[1].enable_related_pins, false);
+    assert.equal('related_pins' in intakeBodies[1].surfaces, false);
     assert.equal(intakeBodies[1].create_folder.serp_top_n, 40, 'Explicit serpTopN override must be forwarded');
   });
 });

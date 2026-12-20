@@ -12,7 +12,7 @@ export function getKeywordsClientSerpMembers() {
           this.displacedAllTotal = 0; this.displacedResolvedTotal = 0; this.displacedUnresolvedTotal = 0;
           this.totalDisplacedCountServer = 0; this.displacedOffset = 0;
           this.selectedPinIds = []; this.activeVisualTagFilter = ''; this.activeVisualTagPair = null;
-          this.activeDomainFilter = ''; this.activeCreatorFilter = ''; this.trendsData = null; this.relatedInterestsData = null;
+          this.activeDomainFilter = ''; this.activeCreatorFilter = ''; this.trendsData = null;
           if (this._displacedFilterTimer) { clearTimeout(this._displacedFilterTimer); this._displacedFilterTimer = null; }
           this._resetPromotedState(); this._resetNewbornState();
           if (typeof this._resetTaxStudioState === 'function') this._resetTaxStudioState();

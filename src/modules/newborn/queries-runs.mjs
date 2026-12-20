@@ -6,21 +6,15 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
-import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../workspaces/entity-lifecycle.mjs';
+import { projectWireNewbornRun } from './run-queue-wire.mjs';
 
 const isActiveNewbornRunStatus = (st) => st === 'queued' || st === 'running' || st === 'cancelling' || st === 'waiting_for_serp';
 
-export function sanitizeNewbornRunRow(row) {
-  if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
-  return {
-    ...row,
-    github_run_url: row.github_run_url ? (sanitizeHttpUrl(String(row.github_run_url)) || null) : null,
-    telemetry: row.telemetry != null ? sanitizeWireMetadata(row.telemetry) : row.telemetry,
-    ...(row.config_snapshot !== undefined ? { config_snapshot: row.config_snapshot != null ? sanitizeWireMetadata(row.config_snapshot) : null } : {})
-  };
+export function sanitizeNewbornRunRow(row, opts = {}) {
+  return projectWireNewbornRun(row, opts);
 }
 
 /**
@@ -63,7 +57,19 @@ export async function listNewbornRuns(sql, { limit = 10, offset = 0, folderId = 
   const wid = parseStrictPositiveInt(workspaceId) || 1;
 
   const rows = await sql`
-    SELECT *
+    SELECT
+      id, run_type, status, execution_mode, progress_stage, progress_detail, progress_pct, error_message,
+      workspace_id, folder_id, cluster_id, chained_after_intake_batch_id,
+      seed_queries, surfaces_used, cookie_mode,
+      candidates_discovered, candidates_qualified, golden_pins_count,
+      auto_watchlisted_count, auto_promoted_count, snowball_hops_executed,
+      shards_total, shards_completed, shards_failed,
+      github_run_id, github_run_url, cancel_requested_at,
+      telemetry, started_at, completed_at,
+      GREATEST(
+        CASE WHEN jsonb_typeof(seed_queries) = 'array' THEN jsonb_array_length(seed_queries) ELSE 0 END,
+        CASE WHEN jsonb_typeof(selected_keywords) = 'array' THEN jsonb_array_length(selected_keywords) ELSE 0 END
+      )::int AS keywords_count
     FROM newborn_runs
     WHERE workspace_id = ${wid}
       AND (${numericFolderId}::int IS NULL OR folder_id = ${numericFolderId})
@@ -71,7 +77,7 @@ export async function listNewbornRuns(sql, { limit = 10, offset = 0, folderId = 
     LIMIT ${clamped}
     OFFSET ${safeOffset};
   `;
-  return (rows || []).map(sanitizeNewbornRunRow);
+  return (rows || []).map((row) => projectWireNewbornRun(row));
 }
 
 /**

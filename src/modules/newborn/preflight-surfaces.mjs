@@ -28,25 +28,25 @@ const PRIMARY_DISCOVERY_SURFACES = [
   'fresh_boards',
   'board_feed',
   'board_more_ideas',
-  'home_feed',
-  'related_pin_snowball'
+  'home_feed'
 ];
 
 /**
  * Validates that requested Newborn surfaces can execute given the workspace's active Pinterest
  * cookie state BEFORE dispatching a GitHub Actions Fleet runner or direct background job.
  *
+ * - Blocks with HTTP 400 (`NO_DISCOVERY_SURFACES_ENABLED`) in BOTH auth & guest modes when 0
+ *   primary discovery surfaces are enabled.
  * - Blocks with HTTP 400 (`PREFLIGHT_AUTH_COOKIE_REQUIRED`) when ONLY guest-dead surfaces
- *   (e.g. `home_feed` or `related_pin_snowball`) are enabled and no valid cookie exists.
+ *   (e.g. `home_feed`) are enabled and no valid cookie exists.
  * - When guest-capable surfaces remain, strips guest-dead surfaces (`home_feed`,
- *   `related_pin_snowball`, `board_more_ideas` -> promotes `board_feed` fallback when `fresh_boards`
- *   is enabled) and returns structured `preflight_warnings`.
+ *   `board_more_ideas` -> promotes `board_feed` fallback when `fresh_boards` is enabled) and
+ *   returns structured `preflight_warnings`.
  */
 export async function validateNewbornPreflightSurfaces(sql, {
   workspaceId = DEFAULT_WORKSPACE_ID,
   env = null,
   settingsOverrides = null,
-  isSnowball = false,
   rawCookieOverride = null,
   wsSettings: preloadedWsSettings = null,
   resolvedCookie: preloadedResolvedCookie = null,
@@ -80,18 +80,6 @@ export async function validateNewbornPreflightSurfaces(sql, {
   const cookieHealth = String(wsSettings?.cookie_health || '').toLowerCase();
   const hasUsableCookie = !effectiveGuestOnly && Boolean(resolvedCookie?.rawCookie && cookieHealth !== 'expired' && cookieHealth !== 'decrypt_failed');
 
-  if (hasUsableCookie) {
-    return {
-      ok: true,
-      has_cookie: true,
-      guest_only_discovery: false,
-      cookie_source: resolvedCookie.source || 'workspace',
-      stripped_surfaces: [],
-      warnings: [],
-      sanitized_overrides: settingsOverrides
-    };
-  }
-
   const { settings } = await resolveEffectiveNewbornSettings(sql, {
     overrides: settingsOverrides,
     workspaceId: wid,
@@ -107,10 +95,7 @@ export async function validateNewbornPreflightSurfaces(sql, {
   const enabledGuestDead = [];
 
   for (const key of PRIMARY_DISCOVERY_SURFACES) {
-    const isEnabled = key === 'related_pin_snowball'
-      ? Boolean(isSnowball || surfaces.related_pin_snowball?.enabled === true)
-      : Boolean(surfaces[key]?.enabled === true);
-    if (!isEnabled) continue;
+    if (surfaces[key]?.enabled !== true) continue;
     enabledPrimary.push(key);
     if (GUEST_SUPPORTED_BY_SURFACE.get(key) === true) {
       enabledGuestCapable.push(key);
@@ -119,8 +104,31 @@ export async function validateNewbornPreflightSurfaces(sql, {
     }
   }
 
-  if (isSnowball || (enabledGuestDead.length > 0 && enabledGuestCapable.length === 0)) {
-    const deadList = enabledGuestDead.length > 0 ? enabledGuestDead.join(', ') : 'related_pin_snowball';
+  if (enabledPrimary.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'NO_DISCOVERY_SURFACES_ENABLED',
+      has_cookie: hasUsableCookie,
+      guest_only_discovery: effectiveGuestOnly,
+      message: 'At least one Newborn discovery surface must be enabled (Search, Idea Page, Boards, or Home Feed).'
+    };
+  }
+
+  if (hasUsableCookie) {
+    return {
+      ok: true,
+      has_cookie: true,
+      guest_only_discovery: false,
+      cookie_source: resolvedCookie.source || 'workspace',
+      stripped_surfaces: [],
+      warnings: [],
+      sanitized_overrides: settingsOverrides
+    };
+  }
+
+  if (enabledGuestDead.length > 0 && enabledGuestCapable.length === 0) {
+    const deadList = enabledGuestDead.join(', ');
     const guestReasonMsg = effectiveGuestOnly
       ? `Selected Newborn extraction surface(s) [${deadList}] require authenticated session cookies and cannot run while Pure Guest Discovery (Zero-Cookie) mode is enabled. Disable Pure Guest Discovery or enable guest-capable surfaces (Search, Idea Page, Boards).`
       : `Selected Newborn extraction surface(s) [${deadList}] require a valid workspace Pinterest session cookie (guest mode returns HTTP 412). Connect a workspace cookie in Settings or enable guest-capable surfaces (Search, Idea Page, Boards).`;
@@ -163,9 +171,6 @@ export async function validateNewbornPreflightSurfaces(sql, {
       ...(nextOverrides.discovery.surfaces[deadKey] || {}),
       enabled: false
     };
-    if (deadKey === 'related_pin_snowball') {
-      nextOverrides.discovery.snowball = { enabled: false, max_hops: 0 };
-    }
     if (deadKey === 'board_more_ideas' && surfaces.fresh_boards?.enabled) {
       nextOverrides.discovery.surfaces.board_feed = {
         ...(nextOverrides.discovery.surfaces.board_feed || {}),

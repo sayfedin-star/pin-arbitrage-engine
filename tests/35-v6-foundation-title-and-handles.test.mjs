@@ -232,8 +232,7 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
   it('defaults, strictly validates (400 on out-of-bounds, 200 on valid boundary) watchlist_pins_auto_related_enabled and watchlist_pins_related_limit without leaking cookies', async () => {
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_auto_related_enabled, false);
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_related_limit, 30);
-    assert.equal('enabled' in DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins, false);
-    assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins.target_pins, 300);
+    assert.equal('related_pins' in DEFAULT_WORKSPACE_SETTINGS.extraction_targets, false);
     assert.equal(normalizeWatchlistPinsRelatedLimit(3), 10);
     assert.equal(normalizeWatchlistPinsRelatedLimit(999), 50);
     assert.equal(normalizeWatchlistPinsRelatedLimit('42'), 42);
@@ -271,8 +270,7 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
       { max_pin_age_days: 0 },
       { max_pin_age_days: 3651 },
       { min_repin_count: -1 },
-      { min_save_count: 10_000_001 },
-      { extraction_targets: { related_pins: { enabled: true, target_pins: 300 } } }
+      { min_save_count: 10_000_001 }
     ]) {
       await assert.rejects(
         () => updateWorkspaceSettings(sql, 1, badPatch),
@@ -280,6 +278,8 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
         `Expected 400 BAD_REQUEST for ${JSON.stringify(badPatch)}`
       );
     }
+    const strippedLegacy = await updateWorkspaceSettings(sql, 1, { extraction_targets: { related_pins: { enabled: true, target_pins: 300 } } });
+    assert.equal('related_pins' in strippedLegacy.extraction_targets, false);
 
     const saved = await updateWorkspaceSettings(sql, 1, {
       watchlist_pins_auto_related_enabled: true,

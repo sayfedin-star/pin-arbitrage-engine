@@ -55,6 +55,7 @@ import { runWave3TrackCPg16Tests } from './helpers/wave3-track-c-pg16-tests.mjs'
 import { runWave3TrackDPg16Tests } from './helpers/wave3-track-d-pg16-tests.mjs';
 import { runPostWave4AuditClosuresPg16Tests } from './helpers/post-wave4-audit-closures-pg16-tests.mjs';
 import { runV6RedteamClosuresPg16Tests } from './helpers/v6-redteam-closures-pg16-tests.mjs';
+import { runV6MasterRemediationPg16Tests } from './helpers/v6-master-remediation-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -220,5 +221,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves V6 Pre-Push Red-Team Hardening Closures on real PG16: 9-FK intake 503 rollback (expansions + folder cluster + tracked reap), idempotent chained handoff & reaper fail-forward, active-only cp_do owner, escaped LIKE wildcards, active-SERP creator linking & non-US knowledge inheritance', async () => {
     await runV6RedteamClosuresPg16Tests(sql);
+  });
+
+  it('proves V6 Master Remediation on real PG16: chk_nr_status partial/partial_timeout, concurrent advisory-lock 409 FOLDER_NAME_EXISTS + WS1===WSN, clusters/:id/keywords SQL source_counts/escaped LIKE/US pit fallback/negative sentinel, P1-6 cluster membership & KW-7 paginated KPIs', async () => {
+    await runV6MasterRemediationPg16Tests(sql);
   });
 });

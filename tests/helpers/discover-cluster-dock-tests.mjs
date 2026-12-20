@@ -135,16 +135,22 @@ export async function runDiscoverClusterAndDockTests() {
   assert.equal(vmApp.getPaginatedClusterKeywords().length, 2);
   assert.equal(vmApp.getClusterPageRangeText(), 'Showing 331–332 of 332');
 
-  // 2. Enrich Page Vol sends retry_keywords for visible page's unenriched rows only
+  // 2. Canonical Cluster Rank orders volume > 0 first, so unenriched rows sit on pages 33-34; Enrich Page Vol sends retry_keywords for visible page's unenriched rows only
   vmApp.setClusterPage(1);
-  const pendingPage1 = vmApp.getClusterCurrentPagePendingKeywords();
-  assert.equal(pendingPage1.length, 5, 'Page 1 must detect 5 unenriched keywords');
+  assert.equal(vmApp.getClusterCurrentPagePendingKeywords().length, 0, 'Canonical Cluster Rank places volume-bearing rows on Page 1');
+  vmApp.setClusterPage(33);
+  const pendingPage33 = vmApp.getClusterCurrentPagePendingKeywords();
+  assert.equal(pendingPage33.length, 3, 'Page 33 must detect 3 unenriched keywords');
   await vmApp.enrichCurrentClusterPageVolumes();
   const enrichReq = requests.find((r) => r.url === '/api/newborn/cluster/enrich' && r.method === 'POST');
   assert.ok(enrichReq, 'enrichCurrentClusterPageVolumes must POST /api/newborn/cluster/enrich');
   assert.equal(enrichReq.body.cluster_id, 99);
-  assert.equal(enrichReq.body.retry_keywords.length, 5);
-  assert.equal(vmApp.getClusterCurrentPagePendingKeywords().length, 0, 'Page 1 unenriched count must drop to 0 after enrichment');
+  assert.equal(enrichReq.body.retry_keywords.length, 3);
+  assert.equal(vmApp.getClusterCurrentPagePendingKeywords().length, 0, 'Page 33 unenriched count must drop to 0 after enrichment');
+  vmApp.setClusterPage(34);
+  assert.equal(vmApp.getClusterCurrentPagePendingKeywords().length, 2, 'Page 34 must detect remaining 2 unenriched keywords');
+  await vmApp.enrichCurrentClusterPageVolumes();
+  assert.equal(vmApp.getClusterCurrentPagePendingKeywords().length, 0, 'Page 34 unenriched count must drop to 0 after enrichment');
 
   // 3. Clickable column sorting (asc/desc on Keyword, Search Volume, Taxonomy, 7d, 30d, 1y)
   vmApp.toggleClusterSort('keyword');
@@ -232,8 +238,12 @@ export async function runDiscoverClusterAndDockTests() {
   assert.equal(vmApp.getVisibleBasketKeywords().length, 10, 'Basket tray must render at most 10 chips by default');
   assert.equal(vmApp.clusterBasket.length - 10, 277);
   vmApp.basketTrayOpen = true;
-  vmApp.basketExpanded = true;
-  assert.equal(vmApp.getVisibleBasketKeywords().length, 287);
+  vmApp.revealMoreBasketChips(50);
+  assert.equal(vmApp.getVisibleBasketKeywords().length, 60, 'P2-4 incremental reveal shows 10 + 50 = 60 chips');
+  vmApp.revealMoreBasketChips(50);
+  assert.equal(vmApp.getVisibleBasketKeywords().length, 110, 'P2-4 second reveal increments to 110 chips');
+  vmApp.collapseBasketChips();
+  assert.equal(vmApp.getVisibleBasketKeywords().length, 10);
   assert.equal(vmApp.runAutoCycleNow, undefined, 'Retired runAutoCycleNow must be absent');
   assert.equal(vmApp.dispatchFleetWorkflow, undefined, 'Retired dispatchFleetWorkflow must be absent');
 

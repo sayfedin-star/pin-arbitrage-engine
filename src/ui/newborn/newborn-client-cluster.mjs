@@ -11,8 +11,6 @@ import { getNewbornClientClusterFiltersJs } from './newborn-client-cluster-filte
 export function getNewbornClientClusterJs() {
   return `
         clusterEnrichQueuedMessage: '',
-        isLoadingMoreClusterKeywords: false,
-        clusterServerPage: 1,
         _clusterEnrichAbort: null,
 
         async buildClusterFromOmnibar() {
@@ -35,12 +33,32 @@ export function getNewbornClientClusterJs() {
           } catch (_) {}
         },
 
-        _setActiveCluster(cluster) {
+        _isClusterServerMode() {
+          const c = this.activeCluster;
+          if (!c || !c.id) return false;
+          if (this.clusterServerMode) return true;
+          const loaded = Array.isArray(c.keywords) ? c.keywords.length : 0;
+          const total = Number(c.keyword_count ?? c.pagination?.total ?? loaded);
+          return Boolean(c.pagination || total > loaded);
+        },
+
+        _setActiveCluster(cluster, { serverMode = null } = {}) {
           if (cluster && typeof cluster === 'object' && Array.isArray(cluster.keywords) && typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') {
             cluster = { ...cluster, keywords: window.PAE.freezeRows(cluster.keywords) };
           }
           this.activeCluster = cluster;
-          this.clusterServerPage = Number(cluster?.pagination?.page || 1);
+          const loaded = Array.isArray(cluster?.keywords) ? cluster.keywords.length : 0;
+          const total = Number(cluster?.pagination?.total ?? cluster?.keyword_count ?? loaded);
+          const nextServerMode = serverMode !== null
+            ? Boolean(serverMode)
+            : Boolean(cluster?.pagination || Number(cluster?.keyword_count || 0) > loaded);
+          this.clusterServerMode = nextServerMode;
+          this.clusterFilteredTotal = Number.isFinite(total) ? Math.max(0, total) : loaded;
+          const size = Math.max(1, Number(this.clusterPageSize) || 10);
+          this.clusterTotalPagesServer = Math.max(1, Math.ceil(this.clusterFilteredTotal / size));
+          const sc = cluster?.source_counts || cluster?.counts?.source_counts || cluster?.metadata?.source_counts || null;
+          if (sc && typeof sc === 'object') this.clusterSourceCounts = sc;
+          else if (!cluster) this.clusterSourceCounts = null;
           if (cluster?.idea_page?.found) this.ideaPageInfo = cluster.idea_page;
         },
 
@@ -58,37 +76,22 @@ export function getNewbornClientClusterJs() {
             const key = String(row?.keyword || '').toLowerCase();
             if (key) incomingByKey.set(key, row);
           }
-          const seen = new Set();
           const merged = prevRows.map((row) => {
             const key = String(row?.keyword || '').toLowerCase();
-            if (key) seen.add(key);
             return (key && incomingByKey.has(key)) ? incomingByKey.get(key) : row;
           });
-          for (const row of nextRows) {
-            const key = String(row?.keyword || '').toLowerCase();
-            if (key && !seen.has(key)) { seen.add(key); merged.push(row); }
-          }
-          const total = Number(incomingCluster.keyword_count ?? incomingCluster.pagination?.total ?? prev.keyword_count ?? merged.length);
-          const preservedPage = Math.max(Number(this.clusterServerPage || 1), Number(incomingCluster.pagination?.page || 1));
-          const limit = Number(incomingCluster.pagination?.limit || prev.pagination?.limit || 50);
+          const total = Number(incomingCluster.keyword_count ?? prev.keyword_count ?? merged.length);
           this._setActiveCluster({
             ...prev,
             ...incomingCluster,
             keywords: merged,
             keyword_count: total,
-            pagination: {
-              ...(prev.pagination || {}),
-              ...(incomingCluster.pagination || {}),
-              page: preservedPage,
-              limit,
-              total,
-              total_pages: Math.max(preservedPage, Number(incomingCluster.pagination?.total_pages || Math.ceil(total / Math.max(1, limit)))),
-              has_more: merged.length < total
-            }
-          });
+            source_counts: incomingCluster.source_counts || incomingCluster.counts?.source_counts || prev.source_counts || this.clusterSourceCounts,
+            pagination: prev.pagination || incomingCluster.pagination || undefined
+          }, { serverMode: this.clusterServerMode });
         },
 
-        async _postClusterEnrich(payload) {
+        async _postClusterEnrich(payload, { refreshPage = false } = {}) {
           if (this._clusterEnrichAbort && typeof this._clusterEnrichAbort.abort === 'function') {
             try { this._clusterEnrichAbort.abort(); } catch (_) {}
           }
@@ -105,6 +108,12 @@ export function getNewbornClientClusterJs() {
             if (data?.cluster) {
               this._mergeClusterEnrichResponse(data.cluster);
               this.clusterEnrichQueuedMessage = '';
+              const returnedSet = new Set((Array.isArray(data.cluster.keywords) ? data.cluster.keywords : []).map((r) => String(r?.keyword || '').trim().toLowerCase()).filter(Boolean));
+              const targets = Array.isArray(payload?.retry_keywords) ? payload.retry_keywords : [];
+              const missingTarget = targets.some((t) => !returnedSet.has(String(t || '').trim().toLowerCase()));
+              if (this._isClusterServerMode() && (refreshPage || missingTarget)) {
+                await this.fetchClusterKeywordsPage(this.clusterPage);
+              }
             } else if (data?.queued) {
               this.clusterEnrichQueuedMessage = 'Queued on GitHub Fleet (cluster_sync) at ' + this.formatUtcDateTime(new Date().toISOString()) + ' — ' + Number(data.targeted_count || 0) + ' keyword(s).';
             }
@@ -114,67 +123,85 @@ export function getNewbornClientClusterJs() {
           }
         },
 
+        _buildClusterKeywordsQueryParams({ page = null, limit = null, fields = '' } = {}) {
+          const f = this.clusterFilters || {};
+          const params = new URLSearchParams({
+            page: String(page != null ? page : Math.max(1, Number(this.clusterPage) || 1)),
+            limit: String(limit != null ? limit : Math.max(1, Number(this.clusterPageSize) || 10)),
+            sort: String(f.sort || 'score'),
+            sort_dir: f.sortDir === 'asc' ? 'asc' : 'desc'
+          });
+          const qVal = String(f.q || '').trim();
+          if (qVal) {
+            params.set('search', qVal);
+            params.set('q', qVal);
+          }
+          const incCsv = (this.clusterIncludeTerms || []).map((t) => String(t || '').trim()).filter(Boolean).join(',');
+          if (incCsv) params.set('include_terms', incCsv);
+          const excCsv = (this.clusterExcludeTerms || []).map((t) => String(t || '').trim()).filter(Boolean).join(',');
+          if (excCsv) params.set('exclude_terms', excCsv);
+          if (f.source && f.source !== 'all') params.set('source', String(f.source));
+          if (f.taxonomyOnly) params.set('taxonomy_only', 'true');
+          if (Number(f.minVolume || 0) > 0) params.set('min_volume', String(Math.floor(Number(f.minVolume))));
+          if (fields) params.set('fields', String(fields));
+          return params;
+        },
+
+        async fetchClusterKeywordsPage(targetPage = null) {
+          if (!this.activeCluster?.id) return;
+          const nextPage = Math.max(1, Math.floor(Number(targetPage != null ? targetPage : this.clusterPage) || 1));
+          this.clusterPage = nextPage;
+          this.clusterKeywordsLoading = true;
+          const signal = this._nextAbortSignal('clusterKeywords');
+          try {
+            const params = this._buildClusterKeywordsQueryParams({ page: nextPage, limit: this.clusterPageSize || 10 });
+            const { data } = await this.apiJson('/api/newborn/clusters/' + encodeURIComponent(this.activeCluster.id) + '/keywords?' + params.toString(), { signal });
+            const incoming = Array.isArray(data?.keywords) ? data.keywords : [];
+            const pag = data?.pagination || {};
+            const filteredTotal = Number(pag.total ?? data?.total ?? incoming.length);
+            const size = Math.max(1, Number(this.clusterPageSize) || 10);
+            const serverTotalPages = Number(pag.total_pages ?? data?.total_pages ?? 0);
+            const totalPages = Math.max(1, Number.isFinite(serverTotalPages) && serverTotalPages > 0 ? serverTotalPages : Math.ceil(filteredTotal / size));
+            const resolvedPage = Math.min(nextPage, totalPages);
+            this.clusterPage = resolvedPage;
+            const sc = data?.counts?.source_counts || data?.source_counts || this.clusterSourceCounts;
+            this._setActiveCluster({
+              ...this.activeCluster,
+              keywords: incoming,
+              keyword_count: Number(data?.counts?.total ?? this.activeCluster.keyword_count ?? filteredTotal),
+              enriched_count: Number(data?.counts?.enriched ?? this.activeCluster.enriched_count ?? 0),
+              failed_volume_count: Number(data?.counts?.failed ?? this.activeCluster.failed_volume_count ?? 0),
+              remaining_unenriched_count: Number(data?.counts?.remaining ?? this.activeCluster.remaining_unenriched_count ?? 0),
+              ...(data?.counts?.last_enriched_at ? { last_enriched_at: data.counts.last_enriched_at } : {}),
+              ...(sc ? { source_counts: sc } : {}),
+              pagination: { page: resolvedPage, limit: size, total: filteredTotal, total_pages: totalPages, has_more: resolvedPage < totalPages }
+            }, { serverMode: true });
+          } catch (err) {
+            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Failed to load cluster page: ' + err.message, 'error');
+          } finally {
+            if (!signal || !signal.aborted) this.clusterKeywordsLoading = false;
+          }
+        },
+
         async openSavedCluster(clusterId) {
           if (!clusterId) return;
           try {
-            const { data } = await this.apiJson('/api/newborn/clusters/' + encodeURIComponent(clusterId) + '?page=1&limit=50');
+            const lim = Math.max(10, Number(this.clusterPageSize) || 10);
+            const { data } = await this.apiJson('/api/newborn/clusters/' + encodeURIComponent(clusterId) + '?page=1&limit=' + lim);
             if (data?.cluster) {
               this.clusterEnrichQueuedMessage = '';
+              Object.assign(this.clusterFilters, { q: '', source: 'all', taxonomyOnly: false, minVolume: 0, sort: 'score', sortDir: 'desc' });
+              this.clusterIncludeTerms = [];
+              this.clusterExcludeTerms = [];
+              this.clusterSourceCounts = null;
               this._setActiveCluster(data.cluster);
               this.selectedClusterKeywords = [];
+              if (typeof this._syncSelectedClusterSet === 'function') this._syncSelectedClusterSet();
               this.clusterPage = 1;
               this.clusterForm.seed_keyword = data.cluster.seed_keyword || this.clusterForm.seed_keyword;
             }
           } catch (err) {
             if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Failed to open cluster: ' + err.message, 'error');
-          }
-        },
-
-        hasMoreClusterServerPages() {
-          if (!this.activeCluster?.id) return false;
-          const loaded = Array.isArray(this.activeCluster.keywords) ? this.activeCluster.keywords.length : 0;
-          const total = Number(this.activeCluster.keyword_count || loaded);
-          return Boolean(this.activeCluster.pagination?.has_more && loaded < total);
-        },
-
-        async loadMoreClusterKeywords() {
-          if (!this.activeCluster?.id || this.isLoadingMoreClusterKeywords || !this.hasMoreClusterServerPages()) return;
-          this.isLoadingMoreClusterKeywords = true;
-          try {
-            const nextPage = Math.max(2, Number(this.clusterServerPage || 1) + 1);
-            const f = this.clusterFilters || {};
-            const params = new URLSearchParams({
-              page: String(nextPage),
-              limit: '50',
-              sort: String(f.sort || 'score'),
-              sort_dir: f.sortDir === 'asc' ? 'asc' : 'desc'
-            });
-            if (String(f.q || '').trim()) params.set('q', String(f.q).trim());
-            if (f.source && f.source !== 'all') params.set('source', String(f.source));
-            if (f.taxonomyOnly) params.set('taxonomy_only', 'true');
-            if (Number(f.minVolume || 0) > 0) params.set('min_volume', String(Math.floor(Number(f.minVolume))));
-            const { data } = await this.apiJson('/api/newborn/clusters/' + encodeURIComponent(this.activeCluster.id) + '/keywords?' + params.toString());
-            const incoming = Array.isArray(data?.keywords) ? data.keywords : [];
-            const existing = Array.isArray(this.activeCluster.keywords) ? this.activeCluster.keywords : [];
-            const seen = new Set(existing.map((k) => String(k.keyword || '').toLowerCase()));
-            const merged = [...existing];
-            for (const row of incoming) {
-              const key = String(row?.keyword || '').toLowerCase();
-              if (key && !seen.has(key)) { seen.add(key); merged.push(row); }
-            }
-            this._setActiveCluster({
-              ...this.activeCluster,
-              keywords: merged,
-              keyword_count: Number(data?.counts?.total || data?.total || this.activeCluster.keyword_count || merged.length),
-              enriched_count: Number(data?.counts?.enriched ?? this.activeCluster.enriched_count ?? 0),
-              failed_volume_count: Number(data?.counts?.failed ?? this.activeCluster.failed_volume_count ?? 0),
-              remaining_unenriched_count: Number(data?.counts?.remaining ?? this.activeCluster.remaining_unenriched_count ?? 0),
-              pagination: { page: Number(data?.page || nextPage), limit: Number(data?.limit || 50), total: Number(data?.total || merged.length), total_pages: Number(data?.total_pages || nextPage), has_more: Boolean(data?.has_more) }
-            });
-          } catch (err) {
-            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Failed to load more cluster keywords: ' + err.message, 'error');
-          } finally {
-            this.isLoadingMoreClusterKeywords = false;
           }
         },
 
@@ -194,13 +221,19 @@ export function getNewbornClientClusterJs() {
                 l1_interest: this.clusterForm.l1_interest || 'all',
                 include_terms: this.clusterForm.include_terms || '',
                 exclude_terms: this.clusterForm.exclude_terms || '',
+                capsule_mode: this.capsuleMode || 'smart_compound',
                 folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined
               })
             });
             if (data?.cluster) {
               this.clusterEnrichQueuedMessage = '';
+              Object.assign(this.clusterFilters, { q: '', source: 'all', taxonomyOnly: false, minVolume: 0, sort: 'score', sortDir: 'desc' });
+              this.clusterIncludeTerms = [];
+              this.clusterExcludeTerms = [];
+              this.clusterSourceCounts = null;
               this._setActiveCluster(data.cluster);
               this.selectedClusterKeywords = [];
+              if (typeof this._syncSelectedClusterSet === 'function') this._syncSelectedClusterSet();
               this.clusterPage = 1;
               await this.loadRecentClusters();
               this.toast('Built cluster with ' + (data.cluster.keyword_count || 0) + ' keywords', 'success');
@@ -230,7 +263,7 @@ export function getNewbornClientClusterJs() {
 
         getClusterCurrentPagePendingKeywords() {
           return this.getPaginatedClusterKeywords()
-            .filter((k) => !k.volume_enriched && !(k.volume != null && Number(k.volume) > 0))
+            .filter((k) => !k.volume_enriched && !k.volume_error && !(k.volume != null && Number(k.volume) > 0))
             .map((k) => k.keyword)
             .filter(Boolean);
         },
@@ -242,11 +275,17 @@ export function getNewbornClientClusterJs() {
             this.toast('All keywords on this page already have volume data.', 'info');
             return;
           }
-          const mode = (execMode === 'direct' && pending.length <= 9) ? 'direct' : 'fleet';
+          const isDirect = execMode === 'direct';
+          const batch = isDirect ? pending.slice(0, 10) : pending;
+          const mode = isDirect ? 'direct' : 'fleet';
           this.isEnrichingClusterPage = true;
           try {
-            const data = await this._postClusterEnrich({ retry_keywords: pending, execution_mode: mode });
-            this.toast(data?.queued ? ('Queued ' + pending.length + ' keyword(s) on Fleet (Background)') : ('Enriched volume for ' + pending.length + ' page keyword(s)'), 'success');
+            const data = await this._postClusterEnrich({
+              retry_keywords: batch,
+              execution_mode: mode,
+              ...(isDirect ? { batch_limit: batch.length } : {})
+            }, { refreshPage: isDirect });
+            this.toast(data?.queued ? ('Queued ' + batch.length + ' keyword(s) on Fleet (Background)') : ('Enriched volume for ' + batch.length + ' page keyword(s)'), 'success');
           } catch (err) {
             if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Page enrichment failed: ' + err.message, 'error');
           } finally {
@@ -266,13 +305,13 @@ export function getNewbornClientClusterJs() {
           if (!this.activeCluster?.id || this.isEnrichingCluster) return;
           const pendingCount = this.getClusterPendingVolumeCount();
           if (pendingCount <= 0) return;
-          const mode = (execMode === 'direct' && pendingCount <= 9) ? 'direct' : 'fleet';
+          const mode = (execMode === 'direct' && pendingCount <= 10) ? 'direct' : 'fleet';
           this.isEnrichingCluster = true;
           this.enrichStopRequested = false;
           this.enrichProgressDone = Number(this.activeCluster.enriched_count || 0);
           this.enrichProgressTotal = Number(this.activeCluster.keyword_count || (this.activeCluster.keywords || []).length);
           try {
-            const data = await this._postClusterEnrich({ execution_mode: mode });
+            const data = await this._postClusterEnrich({ execution_mode: mode }, { refreshPage: mode === 'direct' });
             if (data?.queued) {
               this.toast('Cluster enrichment queued on GitHub Fleet (Background)', 'success');
             } else if (data?.cluster) {
@@ -299,10 +338,10 @@ export function getNewbornClientClusterJs() {
         async retryFailedClusterVolumes(execMode = 'fleet') {
           if (!this.activeCluster?.id || this.isEnrichingCluster) return;
           const failedCount = this.getClusterFailedVolumeCount();
-          const mode = (execMode === 'direct' && failedCount > 0 && failedCount <= 9) ? 'direct' : 'fleet';
+          const mode = (execMode === 'direct' && failedCount > 0 && failedCount <= 10) ? 'direct' : 'fleet';
           this.isEnrichingCluster = true;
           try {
-            const data = await this._postClusterEnrich({ retry_errors: true, execution_mode: mode });
+            const data = await this._postClusterEnrich({ retry_errors: true, execution_mode: mode }, { refreshPage: mode === 'direct' });
             this.toast(data?.queued ? 'Failed volume retry queued on Fleet (Background)' : 'Retried failed volume lookups', 'success');
           } catch (err) {
             if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Retry failed: ' + err.message, 'error');
@@ -336,7 +375,14 @@ export function getNewbornClientClusterJs() {
         },
 
         countClusterBySource(group) {
+          const sc = this.clusterSourceCounts || this.activeCluster?.source_counts || this.activeCluster?.counts?.source_counts || this.activeCluster?.metadata?.source_counts || null;
+          if (sc && sc[group] != null && Number.isFinite(Number(sc[group]))) {
+            return Math.max(0, Number(sc[group]));
+          }
           const list = Array.isArray(this.activeCluster?.keywords) ? this.activeCluster.keywords : [];
+          if (group === 'verified_taxonomy') {
+            return list.filter((k) => Boolean(k?.has_taxonomy)).length;
+          }
           if (group === 'search_bubbles' && list.length === 0) {
             return Math.max(0, Number(this.activeCluster?.metadata?.search_bubbles_found || 0));
           }

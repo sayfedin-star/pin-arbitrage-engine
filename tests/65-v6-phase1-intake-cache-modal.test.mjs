@@ -402,8 +402,8 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     // S6-1b & S6-4: openIntakeModal resets candidates/tab & applies workspace settings
     ctx.openIntakeModal('first');
     assert.deepEqual([ctx.intakeExpansionCandidates.length, ctx.intakeExpansionSourceTab], [0, 'all']);
-    const modalSnap = { serp_top_n: ctx.intakeForm.serp_top_n, enable_related_pins: ctx.intakeForm.enable_related_pins, surfaces: { ...ctx.intakeForm.surfaces } };
-    assert.deepEqual(modalSnap, { serp_top_n: 40, enable_related_pins: false, surfaces: { search: false, idea_page: true, boards: true, related_pins: false, home_feed: true } });
+    const modalSnap = { serp_top_n: ctx.intakeForm.serp_top_n, surfaces: { ...ctx.intakeForm.surfaces } };
+    assert.deepEqual(modalSnap, { serp_top_n: 40, surfaces: { search: false, idea_page: true, boards: true, home_feed: true } });
 
     // S6-3a: 404 untracked trend click preserves activeKeywordQuery & defers gate aborts
     ctx.activeKeywordQuery = 'oak table'; ctx.isIntakeModalOpen = false;

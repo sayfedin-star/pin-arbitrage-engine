@@ -14,7 +14,18 @@ import { isPlainObject } from './fleet-matrix.mjs';
 import { renderMarkdownTable } from './fleet-runner.mjs';
 import { parsePositiveInt } from './newborn-fleet-dispatch.mjs';
 
-function summarizeRunConsolidationStatus(runRow, { shardsTotal, shardsCompleted, shardsFailed, anyRateLimited, totalScrolled, verifiedWinners, goldenCount }) {
+const FINISHED_SHARD_STATUSES = new Set([
+  'completed',
+  'partial',
+  'partial_rate_limited',
+  'partial_timeout',
+  'cancelled'
+]);
+
+function summarizeRunConsolidationStatus(runRow, {
+  shardsTotal, shardsCompleted, shardsFailed, anyRateLimited, anyPartialTimeout, partialTimeoutShards,
+  totalScrolled, verifiedWinners, goldenCount
+}) {
   if (runRow.cancel_requested_at || runRow.status === 'cancelled') {
     return {
       finalStatus: 'cancelled',
@@ -22,7 +33,7 @@ function summarizeRunConsolidationStatus(runRow, { shardsTotal, shardsCompleted,
       finalDetail: `Fleet run cancelled (${shardsCompleted}/${shardsTotal} shards completed, ${verifiedWinners} winners saved).`
     };
   }
-  if (shardsCompleted === 0) {
+  if (shardsCompleted === 0 && !anyPartialTimeout) {
     return {
       finalStatus: 'failed',
       stopReason: shardsFailed > 0 ? 'all_shards_failed' : 'zero_shards_completed',
@@ -36,6 +47,13 @@ function summarizeRunConsolidationStatus(runRow, { shardsTotal, shardsCompleted,
       finalStatus: 'partial_rate_limited',
       stopReason: 'pinterest_rate_limit_circuit_open',
       finalDetail: `Fleet finished with rate-limit salvage (${shardsCompleted}/${shardsTotal} shards, ${totalScrolled} scrolled -> ${verifiedWinners} winners).`
+    };
+  }
+  if (anyPartialTimeout) {
+    return {
+      finalStatus: 'partial',
+      stopReason: 'worker_wall_clock_budget',
+      finalDetail: `Fleet paused at worker wall-clock budget (${partialTimeoutShards}/${shardsTotal} shard${partialTimeoutShards === 1 ? '' : 's'} timed out cleanly, ${totalScrolled} scrolled -> ${verifiedWinners} winners).`
     };
   }
   if (shardsFailed > 0 || shardsCompleted < shardsTotal) {
@@ -76,10 +94,23 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs 
 
       const totals = { scrolled_pins: 0, matched_repins: 0, db_pre_hydrated: 0, hydrated_pins: 0, dismissed_skipped: 0, already_known_skipped: 0, net_new_pins: 0 };
       let anyRateLimited = false;
+      let anyPartialTimeout = false;
+      let partialTimeoutShards = 0;
+      let telemetryFinishedShards = 0;
+      let totalKeywordsCompleted = 0;
+      let totalKeywordsRemaining = 0;
       const mergedSurfacesSet = new Set((Array.isArray(runRow.surfaces_used) ? runRow.surfaces_used : []).map((s) => String(s || '').trim()).filter(Boolean));
       for (const s of shardEntries) {
         for (const k of Object.keys(totals)) totals[k] += Number(s[k] || 0);
-        if (s.status === 'partial_rate_limited') anyRateLimited = true;
+        const shardStatus = String(s.status || '').trim();
+        if (FINISHED_SHARD_STATUSES.has(shardStatus)) telemetryFinishedShards++;
+        if (shardStatus === 'partial_rate_limited') anyRateLimited = true;
+        if (shardStatus === 'partial_timeout' || s.partial_timeout === true || s.stop_reason === 'worker_wall_clock_budget') {
+          anyPartialTimeout = true;
+          partialTimeoutShards++;
+        }
+        if (s.keywords_completed != null) totalKeywordsCompleted += Math.max(0, Number(s.keywords_completed) || 0);
+        if (s.keywords_remaining != null) totalKeywordsRemaining += Math.max(0, Number(s.keywords_remaining) || 0);
         for (const surf of (Array.isArray(s.surfaces_used) ? s.surfaces_used : [])) {
           const cleanSurf = String(surf || '').trim();
           if (cleanSurf) mergedSurfacesSet.add(cleanSurf);
@@ -104,16 +135,17 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs 
       const rookieCreatorsCount = Number(authCounts?.rookie_creators_count ?? runRow.rookie_creators_count ?? 0);
       const effectiveNetNewPins = Number(authCounts?.db_net_new_pins ?? totals.net_new_pins);
       const shardsTotal = Math.max(1, Number(runRow.shards_total) || shardEntries.length || 1);
-      const shardsCompleted = Number(runRow.shards_completed || 0);
+      const shardsCompleted = Math.max(Number(runRow.shards_completed || 0), telemetryFinishedShards);
       const shardsFailed = Number(runRow.shards_failed || 0);
 
       const { finalStatus, stopReason, finalDetail } = summarizeRunConsolidationStatus(runRow, {
-        shardsTotal, shardsCompleted, shardsFailed, anyRateLimited,
+        shardsTotal, shardsCompleted, shardsFailed, anyRateLimited, anyPartialTimeout, partialTimeoutShards,
         totalScrolled: totals.scrolled_pins, verifiedWinners, goldenCount
       });
       const mergedTelemetry = {
         ...existingTelemetry,
         stop_reason: stopReason,
+        ...(anyPartialTimeout ? { partial_timeout_shards: partialTimeoutShards, keywords_completed: totalKeywordsCompleted, keywords_remaining: totalKeywordsRemaining } : {}),
         rookie_creators_count: rookieCreatorsCount,
         net_new_pins_count: effectiveNetNewPins,
         funnel: { ...(existingTelemetry.funnel || {}), ...totals, verified_winners: verifiedWinners, net_new_pins: effectiveNetNewPins },
@@ -151,6 +183,7 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs 
       consolidatedRun = {
         run_id: runId, status: finalStatus, stop_reason: stopReason,
         shards_total: shardsTotal, shards_completed: shardsCompleted, shards_failed: shardsFailed,
+        ...(anyPartialTimeout ? { partial_timeout_shards: partialTimeoutShards, keywords_completed: totalKeywordsCompleted, keywords_remaining: totalKeywordsRemaining } : {}),
         scrolled_pins: totals.scrolled_pins, db_pre_hydrated: totals.db_pre_hydrated, hydrated_pins: totals.hydrated_pins,
         verified_winners: verifiedWinners, golden_pins_count: goldenCount, rookie_creators_count: rookieCreatorsCount,
         net_new_pins: effectiveNetNewPins, surfaces_used: mergedSurfaces

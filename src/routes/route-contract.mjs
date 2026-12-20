@@ -60,6 +60,31 @@ function isPinterestCircuitBreakerError(err, rawStatus) {
   return rawStatus === 429 && (err.code === 'PINTEREST_RATE_LIMITED' || err.code === 'CIRCUIT_BREAKER_OPEN');
 }
 
+function pickConflictExtraFields(err) {
+  const partial = pickPartialDispatchFields(err);
+  const existingFolder = (err?.existing_folder && typeof err.existing_folder === 'object' && !Array.isArray(err.existing_folder))
+    ? {
+        id: Number(err.existing_folder.id),
+        name: String(err.existing_folder.name || '')
+      }
+    : null;
+  const existingId = Number.isInteger(Number(err?.existing_folder_id)) && Number(err.existing_folder_id) > 0
+    ? Number(err.existing_folder_id)
+    : (existingFolder && Number.isInteger(existingFolder.id) && existingFolder.id > 0 ? existingFolder.id : null);
+  const guestDead = Array.isArray(err?.guest_dead_surfaces) && err.guest_dead_surfaces.length > 0
+    ? err.guest_dead_surfaces
+    : null;
+  const rollbackIncomplete = err?.rollback_incomplete === true ? true : null;
+  if (!partial && !existingFolder && !existingId && !guestDead && !rollbackIncomplete) return null;
+  return {
+    ...(partial || {}),
+    ...(existingFolder && Number.isInteger(existingFolder.id) && existingFolder.id > 0 ? { existing_folder: existingFolder } : {}),
+    ...(existingId ? { existing_folder_id: existingId } : {}),
+    ...(guestDead ? { guest_dead_surfaces: guestDead } : {}),
+    ...(rollbackIncomplete ? { rollback_incomplete: true } : {})
+  };
+}
+
 /**
  * Pure deterministic Layer-5 error classifier.
  */
@@ -148,7 +173,7 @@ export function classifyRouteError(err, {
       const defaultCode = rawStatus === 409
         ? default409Code
         : (STATUS_DEFAULT_CODES[rawStatus] || fallbackCode || 'INTERNAL_SERVER_ERROR');
-      const partial = pickPartialDispatchFields(err);
+      const extra = pickConflictExtraFields(err);
       return {
         kind: rawStatus === 502 ? 'bad_gateway' : 'client_error',
         status: rawStatus,
@@ -159,7 +184,7 @@ export function classifyRouteError(err, {
         reason: null,
         message: redactSecrets(err?.message || defaultCode),
         headers: null,
-        extra: partial || null
+        extra
       };
     }
   }
@@ -221,7 +246,7 @@ export async function handleRouteContractError(err, {
 
   if (
     (cls.kind === 'client_error' || cls.kind === 'bad_gateway')
-    && cacheSeconds === 0 && !reply && !cls.code && !cls.headers
+    && cacheSeconds === 0 && !reply && !cls.code && !cls.headers && !cls.extra
     && (cls.status !== 409 || default409Code === 'CONFLICT')
   ) {
     return handleScopedHttpError(err, [cls.status]);

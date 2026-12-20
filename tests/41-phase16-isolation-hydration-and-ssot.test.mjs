@@ -65,11 +65,11 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     };
     const preflight = await validateNewbornPreflightSurfaces(createMockSql(() => [guestWsRow]), {
       workspaceId: 1, env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY },
-      wsSettings: { ...guestWsRow, updated_at: new Date().toISOString(), extraction_targets: { related_pins: { enabled: true }, search: { enabled: true } } },
+      wsSettings: { ...guestWsRow, updated_at: new Date().toISOString(), extraction_targets: { home_feed: { enabled: true }, search: { enabled: true } } },
       resolvedCookie: { rawCookie: RAW_VAULT_COOKIE, source: 'workspace:1' },
-      settingsOverrides: { discovery: { surfaces: { related_pin_snowball: { enabled: true }, pin_serp_capsules: { enabled: true } } } }
+      settingsOverrides: { discovery: { surfaces: { home_feed: { enabled: true }, pin_serp_capsules: { enabled: true } } } }
     });
-    assert.deepEqual([preflight.guest_only_discovery, preflight.has_cookie, preflight.stripped_surfaces.includes('related_pin_snowball')], [true, false, true]);
+    assert.deepEqual([preflight.guest_only_discovery, preflight.has_cookie, preflight.stripped_surfaces.includes('home_feed')], [true, false, true]);
     assert.equal(computeWorkspaceZoneRoutingMode({ hasCookie: true, cookieHealth: 'valid', guestOnlyDiscovery: true }), 'pure_guest_discovery_override');
 
     const routeSql = createMockSql((q) => {

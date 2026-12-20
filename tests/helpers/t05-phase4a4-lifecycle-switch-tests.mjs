@@ -92,7 +92,7 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
   // 4. WS1 ungrouped visibility + XSS wire URL sanitization across listKeywords, getKeywordDisplacedPins, getFolderCreators, status & delete
   const xss = '&#106;avascript:alert(1)';
   const ws1ReadSql = createMockSql((q) => {
-    if (/WITH paged_keywords/i.test(q)) return [{ id: 77, keyword: 'ws1 ungrouped', top_pin_title: 'Pie &amp; Tart', top_pin_image: xss, folders: [] }];
+    if (/paged_keywords AS/i.test(q)) return [{ id: 77, keyword: 'ws1 ungrouped', top_pin_title: 'Pie &amp; Tart', top_pin_image: xss, folders: [] }];
     if (/other_workspace_count/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM keyword_serp_positions ksp/i.test(q)) {
       return [{
@@ -233,6 +233,7 @@ export async function runPhase4A4FleetIntakeFidelityTests() {
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20, execution_mode: 'fleet', pin_graph_rules: {} }];
     if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 851, keyword: 'uk tea set', category: 'General', target_pin_count: 20 }];
     if (/INSERT INTO keyword_folder_items/i.test(q)) return [{ keyword_id: 851 }];
+    if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 910, workspace_id: 2, folder_id: 202, status: 'waiting_for_serp', execution_mode: 'fleet', shards_total: 7 }];
     if (/UPDATE tracked_keywords/i.test(q) && /jsonb_typeof\(metadata\)/i.test(q)) {
       const rawVal = vals[0]?.__jsonb ? vals[0].value : vals[0];
       stampedMetadata = typeof rawVal === 'string' ? JSON.parse(rawVal) : rawVal;
@@ -251,8 +252,10 @@ export async function runPhase4A4FleetIntakeFidelityTests() {
   assert.deepEqual(stampedMetadata, { intake_ws_2: { country: 'GB', run_expansion: false } });
 
   // 2. Stage 0 reads intake_ws_2 -> skips expansion when run_expansion=false; runs with country='GB' when run_expansion=true
-  assert.deepEqual(resolveStage0ExpansionConfig({}, [{ metadata: { intake_ws_2: { country: 'GB', run_expansion: false } } }], 2), { shouldRun: false, country: 'GB' });
-  assert.deepEqual(resolveStage0ExpansionConfig({}, [{ metadata: { intake_ws_2: { country: 'GB', run_expansion: true } } }], 2), { shouldRun: true, country: 'GB' });
+  const expRowFalse = { metadata: { intake_ws_2: { country: 'GB', run_expansion: false } } };
+  const expRowTrue = { metadata: { intake_ws_2: { country: 'GB', run_expansion: true } } };
+  assert.deepEqual(resolveStage0ExpansionConfig({}, [expRowFalse], 2), { shouldRun: false, country: 'GB', eligibleRows: [] });
+  assert.deepEqual(resolveStage0ExpansionConfig({}, [expRowTrue], 2), { shouldRun: true, country: 'GB', eligibleRows: [expRowTrue] });
 
   const makeStage0Sql = (runExpansion) => createMockSql((q) => {
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20 }];

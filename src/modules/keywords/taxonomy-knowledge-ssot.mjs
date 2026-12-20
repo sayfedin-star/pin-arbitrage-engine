@@ -1,28 +1,29 @@
 /**
  * src/modules/keywords/taxonomy-knowledge-ssot.mjs
  *
- * Global keyword-knowledge SSOT (pure L2 leaf, `<= 280 NL`): read-through over
+ * Global keyword-knowledge SSOT (L3 leaf, `<= 360 NL`): read-through over
  * `public.pinterest_interest_taxonomy`, `public.trends_cache('predicted_peaks_90d')`, and
- * global `public.tracked_keywords`, write-through after definitive live Pinterest outcomes,
- * and intake-tx reads of `public.newborn_cluster_keywords`. Imports ONLY src/db, src/domain, src/utils.
+ * global `public.tracked_keywords`, write-through after definitive live Pinterest outcomes
+ * (including negative-cache peak sentinels, stale-poison clearing, slug fallback matching,
+ * and SSOT `nck.sort_score` recomputation), and intake-tx reads of `public.newborn_cluster_keywords`.
  */
 
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { buildNegativeMetricsSentinel, isPeakMetricsChecked } from '../../core/pinterest/trends-metrics.mjs';
+import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { parseJsonArray as toJsonArray, parseJsonObject, toIsoOrNull, toTimestampMs } from '../../utils.mjs';
+import { computeClusterKeywordScore } from '../newborn/cluster-score-ssot.mjs';
 
 const DAY_MS = 86_400_000;
 const PREDICTED_PEAKS_CACHE_KIND = 'predicted_peaks_90d';
-const INTEREST_ID_RE = /^[1-9]\d{0,29}$/;
 const IDEA_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]{2,8}\/ideas\//i;
 
 const normalizeTerm = (raw) => String(raw ?? '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 255);
 const normalizeCountry = (raw) => { const cc = String(raw || '').trim().toUpperCase(); return /^[A-Z]{2}$/.test(cc) ? cc : 'US'; };
 const toPositiveInt = (raw) => { const n = Number(raw); return Number.isSafeInteger(n) && n > 0 ? n : null; };
-const toInterestId = (raw) => { const id = String(raw ?? '').trim().replace(/^0+(?=\d)/, ''); return INTEREST_ID_RE.test(id) ? id : null; };
 const toFiniteOrNull = (raw) => (raw === null || raw === undefined || raw === '' || !Number.isFinite(Number(raw)) ? null : Number(raw));
 const toVolume = (raw, hasExplicit = true) => { const n = toFiniteOrNull(raw); if (n === null || n < 0) return null; const r = Math.round(n); return r === 0 && hasExplicit === false ? null : r; };
 const toDateOnly = (raw) => (raw instanceof Date ? (Number.isFinite(raw.getTime()) ? raw.toISOString().slice(0, 10) : null) : (/^\d{4}-\d{2}-\d{2}/.test(String(raw || '').trim()) ? String(raw).trim().slice(0, 10) : null));
@@ -95,8 +96,8 @@ export async function hydrateTermsFromGlobalKnowledge(sql, terms, { country = 'U
     if (!term) continue;
     const slug = String(row.slug || pairs.get(term) || '');
     const hasPit = row.mapped === true || row.mapped === false;
-    const pitId = row.mapped === true ? toInterestId(row.pit_interest_id) : null;
-    const tkId = toInterestId(row.tk_interest_id);
+    const pitId = row.mapped === true ? normalizePinterestInterestId(row.pit_interest_id) : null;
+    const tkId = normalizePinterestInterestId(row.tk_interest_id);
     const mapped = hasPit ? Boolean(row.mapped === true && pitId) : Boolean(tkId);
     const interestId = hasPit ? (mapped ? pitId : null) : tkId;
     const pitChain = mapped && hasPit ? buildBreadcrumbChain(row.breadcrumbs, [], term) : [];
@@ -108,16 +109,19 @@ export async function hydrateTermsFromGlobalKnowledge(sql, terms, { country = 'U
     const peak = parseJsonObject(row.peak_payload, { fallback: {} });
     const pred90 = toFiniteOrNull(peak.predicted_90d_growth);
     const predPeakDate = toDateOnly(peak.predicted_peak_date);
+    const hasPrediction = Boolean(peak.has_prediction === true || pred90 !== null || predPeakDate !== null);
+    const metricsChecked = isPeakMetricsChecked(peak);
     out.set(term, {
       keyword: term, slug, mapped, interest_id: interestId,
-      search_volume: mapped ? (pitVol ?? toVolume(row.tk_search_volume)) : null,
+      search_volume: mapped ? (pitVol ?? toVolume(row.tk_search_volume, false)) : null,
       seo_breadcrumbs: pitChain.length > 0 ? pitChain : tkChain,
       canonical_url: mapped ? buildIdeaUrl(row.canonical_url, slug, interestId) : null,
       taxonomy_checked_at: checkedAt,
       fresh: hasPit ? (!pitExpired && isRecent(row.pit_updated_at, days, nowMs)) : (Boolean(tkId || row.taxonomy_checked_at) && isRecent(row.taxonomy_checked_at, days, nowMs)),
       weekly_change: toFiniteOrNull(peak.weekly_change), monthly_change: toFiniteOrNull(peak.monthly_change), yearly_change: toFiniteOrNull(peak.yearly_change),
       predicted_90d_growth: pred90, predicted_peak_date: predPeakDate,
-      is_predicted_peak_rising: Boolean(peak.is_predicted_peak_rising === true || (pred90 !== null && pred90 > 5)),
+      has_prediction: hasPrediction, metrics_checked: metricsChecked,
+      is_predicted_peak_rising: Boolean(hasPrediction && (peak.is_predicted_peak_rising === true || (pred90 !== null && pred90 > 5))),
       last_enriched_at: maxUtcIso(row.pit_updated_at, row.peak_updated_at, row.taxonomy_checked_at, peak.last_enriched_at)
     });
   }
@@ -140,32 +144,49 @@ export async function persistTermKnowledgeWriteThrough(sql, entries, {
     const keyword = normalizeTerm(e?.keyword ?? e?.term ?? e?.name);
     if (!keyword) continue;
     const slug = slugifyInterestTerm(e.slug || keyword).slice(0, 255) || null;
-    const interestId = e.mapped === false ? null : toInterestId(e.interest_id ?? e.id);
-    const hasExplicit = e.has_explicit_volume !== false;
-    const searchVolume = e.mapped === false ? null : toVolume(e.search_volume ?? e.internal_search_count, hasExplicit);
+    const clearTax = e.mapped === false;
+    const interestId = clearTax ? null : normalizePinterestInterestId(e.interest_id ?? e.id);
+    const hasExplicit = e.has_explicit_volume === true;
+    const searchVolume = clearTax ? null : toVolume(e.search_volume ?? e.internal_search_count, hasExplicit);
     const seoBreadcrumbs = interestId ? buildBreadcrumbChain(e.seo_breadcrumb_links ?? e.breadcrumbs, e.seo_breadcrumbs, keyword) : [];
     const [weekly, monthly, yearly, pred90] = [e.weekly_change, e.monthly_change, e.yearly_change, e.predicted_90d_growth].map(toFiniteOrNull);
     const predDate = toDateOnly(e.predicted_peak_date);
-    const hasTax = e.mapped === true || e.mapped === false || Boolean(interestId) || searchVolume !== null || seoBreadcrumbs.length > 0;
-    const hasPeak = weekly !== null || monthly !== null || yearly !== null || pred90 !== null || predDate !== null;
+    const hasTax = e.mapped === true || clearTax || Boolean(interestId) || searchVolume !== null || seoBreadcrumbs.length > 0;
+    const hasPositivePeak = pred90 !== null || predDate !== null || e.has_prediction === true;
+    const metricsChecked = Boolean(e.metrics_checked === true || hasPositivePeak || e.has_prediction === false);
+    const clearPeak = Boolean(metricsChecked && !hasPositivePeak);
+    const hasPeakWrite = weekly !== null || monthly !== null || yearly !== null || hasPositivePeak || clearPeak;
     byKeyword.set(keyword, {
       keyword, slug, interest_id: interestId, search_volume: searchVolume, seo_breadcrumbs: seoBreadcrumbs,
       idea_url: interestId ? buildIdeaUrl(e.canonical_url ?? e.idea_url, slug, interestId) : null,
-      weekly_change: weekly, monthly_change: monthly, yearly_change: yearly, predicted_90d_growth: pred90, predicted_peak_date: predDate,
-      is_predicted_peak_rising: Boolean(e.is_predicted_peak_rising === true || (pred90 !== null && pred90 > 5)), hasTax, hasPeak
+      weekly_change: weekly, monthly_change: monthly, yearly_change: yearly,
+      predicted_90d_growth: clearPeak ? null : pred90,
+      predicted_peak_date: clearPeak ? null : predDate,
+      is_predicted_peak_rising: clearPeak ? false : Boolean(e.is_predicted_peak_rising === true || (pred90 !== null && pred90 > 5)),
+      has_tax: hasTax, clear_tax: clearTax, has_positive_peak: hasPositivePeak, clear_peak: clearPeak,
+      metrics_checked: metricsChecked, has_peak_write: hasPeakWrite, now_iso: nowIso
     });
   }
   if (byKeyword.size === 0) return result;
   const rows = Array.from(byKeyword.values()).sort((a, b) => (a.keyword < b.keyword ? -1 : a.keyword > b.keyword ? 1 : 0));
-  const taxRows = rows.filter((r) => r.hasTax);
-  const peakRows = rows.filter((r) => r.hasPeak).map((r) => ({
-    filter_key: r.keyword,
-    payload: {
-      ...(r.weekly_change !== null ? { weekly_change: r.weekly_change } : {}), ...(r.monthly_change !== null ? { monthly_change: r.monthly_change } : {}),
-      ...(r.yearly_change !== null ? { yearly_change: r.yearly_change } : {}), ...(r.predicted_90d_growth !== null ? { predicted_90d_growth: r.predicted_90d_growth } : {}),
-      ...(r.predicted_peak_date ? { predicted_peak_date: r.predicted_peak_date } : {}), is_predicted_peak_rising: r.is_predicted_peak_rising, last_enriched_at: nowIso
-    }
-  }));
+  const taxRows = rows.filter((r) => r.has_tax);
+  const peakRows = rows.filter((r) => r.has_peak_write).map((r) => {
+    const curves = {
+      ...(r.weekly_change !== null ? { weekly_change: r.weekly_change } : {}),
+      ...(r.monthly_change !== null ? { monthly_change: r.monthly_change } : {}),
+      ...(r.yearly_change !== null ? { yearly_change: r.yearly_change } : {})
+    };
+    const payload = r.clear_peak
+      ? { ...buildNegativeMetricsSentinel(nowIso), ...curves }
+      : {
+          ...curves,
+          ...(r.predicted_90d_growth !== null ? { predicted_90d_growth: r.predicted_90d_growth } : {}),
+          ...(r.predicted_peak_date ? { predicted_peak_date: r.predicted_peak_date } : {}),
+          ...(r.has_positive_peak ? { is_predicted_peak_rising: r.is_predicted_peak_rising, has_prediction: true, metrics_checked: true } : {}),
+          last_enriched_at: nowIso
+        };
+    return { filter_key: r.keyword, payload };
+  });
   const [cc, wid, cid, fid] = [normalizeCountry(country), toPositiveInt(workspaceId), toPositiveInt(clusterId), toPositiveInt(folderId)];
   try {
     if (taxRows.length > 0) {
@@ -196,7 +217,12 @@ export async function persistTermKnowledgeWriteThrough(sql, entries, {
         SELECT ${PREDICTED_PEAKS_CACHE_KIND}, ${cc}, r.filter_key, r.payload, NOW() + INTERVAL '7 days', NOW()
         FROM jsonb_to_recordset(${jsonbParam(sql, peakRows)}) AS r(filter_key text, payload jsonb)
         ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
-          payload = COALESCE(trends_cache.payload, '{}'::jsonb) || EXCLUDED.payload,
+          payload = CASE
+            WHEN (EXCLUDED.payload->>'has_prediction') = 'false' THEN
+              (COALESCE(trends_cache.payload, '{}'::jsonb) - 'predicted_90d_growth' - 'predicted_peak_date' - 'is_predicted_peak_rising') || EXCLUDED.payload
+            ELSE
+              COALESCE(trends_cache.payload, '{}'::jsonb) || EXCLUDED.payload
+          END,
           expires_at = EXCLUDED.expires_at, updated_at = NOW()
         RETURNING filter_key;
       `;
@@ -204,25 +230,91 @@ export async function persistTermKnowledgeWriteThrough(sql, entries, {
     }
     if (wid && (cid || fid)) {
       const nckRes = await sql`
-        WITH incoming AS (
-          SELECT r.keyword, r.slug, r.interest_id, r.idea_url, r.weekly_change, r.monthly_change,
-                 r.yearly_change, r.predicted_90d_growth, NULLIF(r.predicted_peak_date, '')::date AS predicted_peak_date, r."hasTax" AS has_tax
+        WITH target_cluster AS (
+          SELECT COALESCE(${cid}::bigint, (SELECT kf.source_cluster_id FROM keyword_folders kf WHERE kf.id = ${fid}::int AND kf.workspace_id = ${wid})) AS cid
+        ),
+        incoming AS (
+          SELECT r.keyword, r.slug, r.interest_id, r.idea_url, r.search_volume, r.weekly_change, r.monthly_change,
+                 r.yearly_change, r.predicted_90d_growth, NULLIF(r.predicted_peak_date, '')::date AS predicted_peak_date,
+                 r.is_predicted_peak_rising, r.has_tax, r.clear_tax, r.clear_peak, r.has_positive_peak, r.now_iso
           FROM jsonb_to_recordset(${jsonbParam(sql, rows)}) AS r(
-            keyword text, slug text, interest_id text, idea_url text, weekly_change double precision, monthly_change double precision,
-            yearly_change double precision, predicted_90d_growth double precision, predicted_peak_date text, "hasTax" boolean)
+            keyword text, slug text, interest_id text, idea_url text, search_volume bigint,
+            weekly_change double precision, monthly_change double precision, yearly_change double precision,
+            predicted_90d_growth double precision, predicted_peak_date text, is_predicted_peak_rising boolean,
+            has_tax boolean, clear_tax boolean, clear_peak boolean, has_positive_peak boolean, now_iso text)
+        ),
+        matched AS (
+          SELECT DISTINCT ON (nck.cluster_id, nck.normalized_keyword)
+            nck.cluster_id, nck.normalized_keyword, inc.slug, inc.interest_id, inc.idea_url, inc.search_volume,
+            inc.weekly_change, inc.monthly_change, inc.yearly_change, inc.predicted_90d_growth, inc.predicted_peak_date,
+            inc.is_predicted_peak_rising, inc.has_tax, inc.clear_tax, inc.clear_peak, inc.has_positive_peak, inc.now_iso,
+            CASE WHEN pit.mapped THEN pit.search_volume ELSE NULL END AS pit_search_volume
+          FROM newborn_cluster_keywords nck
+          JOIN target_cluster tc_id ON nck.cluster_id = tc_id.cid
+          JOIN incoming inc ON nck.normalized_keyword = inc.keyword OR (inc.slug IS NOT NULL AND nck.slug = inc.slug)
+          LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = ${cc} AND pit.slug = COALESCE(inc.slug, nck.slug)
+          WHERE nck.workspace_id = ${wid}
+          ORDER BY nck.cluster_id, nck.normalized_keyword, (nck.normalized_keyword = inc.keyword) DESC, inc.keyword ASC
         )
         UPDATE newborn_cluster_keywords nck
-        SET interest_id = COALESCE(inc.interest_id, nck.interest_id), slug = COALESCE(inc.slug, nck.slug), idea_url = COALESCE(inc.idea_url, nck.idea_url),
-            weekly_change = COALESCE(inc.weekly_change, nck.weekly_change), monthly_change = COALESCE(inc.monthly_change, nck.monthly_change),
-            yearly_change = COALESCE(inc.yearly_change, nck.yearly_change), predicted_90d_growth = COALESCE(inc.predicted_90d_growth, nck.predicted_90d_growth),
-            predicted_peak_date = COALESCE(inc.predicted_peak_date, nck.predicted_peak_date),
-            volume_error = CASE WHEN inc.has_tax THEN FALSE ELSE nck.volume_error END,
-            volume_error_reason = CASE WHEN inc.has_tax THEN NULL ELSE nck.volume_error_reason END, updated_at = NOW()
-        FROM incoming inc
-        WHERE nck.workspace_id = ${wid} AND nck.normalized_keyword = inc.keyword
-          AND nck.cluster_id = COALESCE(${cid}::bigint, (SELECT kf.source_cluster_id FROM keyword_folders kf WHERE kf.id = ${fid}::int AND kf.workspace_id = ${wid}))
-        RETURNING nck.normalized_keyword;`;
+        SET interest_id = CASE WHEN m.clear_tax THEN NULL ELSE COALESCE(m.interest_id, nck.interest_id) END,
+            slug = COALESCE(m.slug, nck.slug),
+            idea_url = CASE WHEN m.clear_tax THEN NULL ELSE COALESCE(m.idea_url, nck.idea_url) END,
+            weekly_change = COALESCE(m.weekly_change, nck.weekly_change),
+            monthly_change = COALESCE(m.monthly_change, nck.monthly_change),
+            yearly_change = COALESCE(m.yearly_change, nck.yearly_change),
+            predicted_90d_growth = CASE WHEN m.clear_peak THEN NULL ELSE COALESCE(m.predicted_90d_growth, nck.predicted_90d_growth) END,
+            predicted_peak_date = CASE WHEN m.clear_peak THEN NULL ELSE COALESCE(m.predicted_peak_date, nck.predicted_peak_date) END,
+            volume_error = CASE WHEN m.has_tax THEN FALSE ELSE nck.volume_error END,
+            volume_error_reason = CASE WHEN m.has_tax THEN NULL ELSE nck.volume_error_reason END,
+            metadata = (CASE WHEN m.clear_tax THEN (COALESCE(nck.metadata, '{}'::jsonb) - 'volume') ELSE COALESCE(nck.metadata, '{}'::jsonb) END)
+              || CASE WHEN m.clear_tax THEN jsonb_build_object('has_taxonomy', FALSE, 'volume_enriched', TRUE, 'last_enriched_at', m.now_iso)
+                      WHEN m.has_tax THEN jsonb_build_object('has_taxonomy', (m.interest_id IS NOT NULL), 'volume_enriched', TRUE, 'last_enriched_at', m.now_iso)
+                        || CASE WHEN m.search_volume IS NOT NULL AND m.search_volume > 0 THEN jsonb_build_object('volume', m.search_volume) ELSE '{}'::jsonb END
+                      ELSE '{}'::jsonb END
+              || CASE WHEN m.clear_peak THEN jsonb_build_object('has_prediction', FALSE, 'is_predicted_peak_rising', FALSE, 'metrics_checked', TRUE)
+                      WHEN m.has_positive_peak THEN jsonb_build_object('has_prediction', TRUE, 'is_predicted_peak_rising', m.is_predicted_peak_rising, 'metrics_checked', TRUE)
+                      ELSE '{}'::jsonb END,
+            updated_at = NOW()
+        FROM matched m
+        WHERE nck.cluster_id = m.cluster_id AND nck.normalized_keyword = m.normalized_keyword
+        RETURNING nck.cluster_id, nck.normalized_keyword, nck.interest_id, nck.sources,
+                  nck.weekly_change, nck.monthly_change, nck.yearly_change,
+                  nck.predicted_90d_growth, nck.predicted_peak_date, nck.sort_score, nck.metadata,
+                  m.search_volume AS incoming_volume, m.pit_search_volume;`;
       result.clusterKeywordsUpdated = Array.isArray(nckRes) ? nckRes.length : 0;
+      const scoreUpdates = [];
+      for (const updatedRow of (Array.isArray(nckRes) ? nckRes : [])) {
+        const rCid = toPositiveInt(updatedRow?.cluster_id);
+        const rNk = normalizeTerm(updatedRow?.normalized_keyword);
+        if (!rCid || !rNk) continue;
+        const meta = parseJsonObject(updatedRow.metadata, { fallback: {} });
+        const effVol = toFiniteOrNull(updatedRow.incoming_volume) ?? toFiniteOrNull(updatedRow.pit_search_volume) ?? toFiniteOrNull(meta.volume);
+        const nextScore = computeClusterKeywordScore({
+          volume: effVol, weekly_change: updatedRow.weekly_change, monthly_change: updatedRow.monthly_change,
+          yearly_change: updatedRow.yearly_change, sources: toJsonArray(updatedRow.sources),
+          interest_id: updatedRow.interest_id,
+          has_taxonomy: meta.has_taxonomy === true || Boolean(normalizePinterestInterestId(updatedRow.interest_id)),
+          has_prediction: meta.has_prediction, predicted_90d_growth: updatedRow.predicted_90d_growth,
+          predicted_peak_date: updatedRow.predicted_peak_date,
+          is_predicted_peak_rising: meta.is_predicted_peak_rising === true, metadata: meta
+        });
+        const prevScore = toFiniteOrNull(updatedRow.sort_score);
+        if (prevScore === null || Math.abs(nextScore - prevScore) >= 0.05) {
+          scoreUpdates.push({ cluster_id: rCid, normalized_keyword: rNk, sort_score: nextScore });
+        }
+      }
+      if (scoreUpdates.length > 0) {
+        await sql`
+          WITH incoming AS (
+            SELECT r.cluster_id, r.normalized_keyword, r.sort_score
+            FROM jsonb_to_recordset(${jsonbParam(sql, scoreUpdates)}) AS r(cluster_id bigint, normalized_keyword text, sort_score double precision)
+          )
+          UPDATE newborn_cluster_keywords nck
+          SET sort_score = inc.sort_score, updated_at = NOW()
+          FROM incoming inc
+          WHERE nck.cluster_id = inc.cluster_id AND nck.workspace_id = ${wid} AND nck.normalized_keyword = inc.normalized_keyword;`;
+      }
     }
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
@@ -250,7 +342,7 @@ export async function loadClusterKeywordsForIntakeTx(tx, { workspaceId, clusterI
     if (!nk) continue;
     out.set(nk, {
       keyword: String(row.keyword || nk), slug: row.slug ? String(row.slug) : null,
-      interest_id: toInterestId(row.interest_id),
+      interest_id: normalizePinterestInterestId(row.interest_id),
       idea_url: row.idea_url ? (sanitizeHttpUrl(String(row.idea_url), { pinterestBase: true }) || null) : null,
       sources: toJsonArray(row.sources), weekly_change: toFiniteOrNull(row.weekly_change),
       monthly_change: toFiniteOrNull(row.monthly_change), yearly_change: toFiniteOrNull(row.yearly_change),

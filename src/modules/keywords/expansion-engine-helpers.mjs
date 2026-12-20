@@ -15,6 +15,7 @@ import {
   normalizeCountryCode,
   clampHopDepth
 } from './expansion-mappers.mjs';
+import { formatIntakeWireResponse } from './intake-wire.mjs';
 
 export function prepareExpansionUpsertRows(items, defaults = {}) {
   const wid = parsePositiveWorkspaceId(defaults.workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -130,19 +131,18 @@ export async function routeExpansionsViaIntake(sql, {
     : null);
 
   const kwByLower = new Map();
-  const kwBySlug = new Map();
-  for (const kw of (Array.isArray(intakeResult?.keywords) ? intakeResult.keywords : [])) {
+  const fullIntakeKeywords = Array.isArray(intakeResult?.registeredKeywords)
+    ? intakeResult.registeredKeywords
+    : (Array.isArray(intakeResult?.keywords) ? intakeResult.keywords : []);
+  for (const kw of fullIntakeKeywords) {
     const kid = Number(kw?.id);
     if (!Number.isInteger(kid) || kid <= 0) continue;
     const lk = String(kw.keyword || '').trim().toLowerCase();
-    const sl = String(kw.canonical_keyword || lk.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')).trim().toLowerCase();
     if (lk && !kwByLower.has(lk)) kwByLower.set(lk, kid);
-    if (sl && !kwBySlug.has(sl)) kwBySlug.set(sl, kid);
   }
 
   const rowUpdates = termEntries.map((e) => {
-    const slug = e.term.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-    const resolvedKwId = kwByLower.get(e.term) ?? (slug ? kwBySlug.get(slug) : null) ?? kwId ?? null;
+    const resolvedKwId = kwByLower.get(e.term) ?? kwId ?? null;
     return { id: e.id, tracked_keyword_id: resolvedKwId };
   });
 
@@ -165,6 +165,6 @@ export async function routeExpansionsViaIntake(sql, {
     updated_count: Array.isArray(updated) && updated.length > 0 ? updated.length : rowUpdates.length,
     folder_id: effectiveFolderId,
     tracked_keyword_ids: trackedKeywordIds,
-    intake: intakeResult
+    intake: formatIntakeWireResponse(intakeResult, { registeredKeywords: fullIntakeKeywords })
   };
 }

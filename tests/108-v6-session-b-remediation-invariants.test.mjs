@@ -267,7 +267,7 @@ describe('108. Post-Session-B Root-Cause Remediation Invariants', () => {
         const ids = Array.isArray(vals[1]) ? vals[1] : [];
         return ids.map((keyword_id) => ({ keyword_id }));
       }
-      if (/FROM keyword_folders/i.test(q)) {
+      if (/FROM keyword_folders/i.test(q) && !/LOWER\(BTRIM\(name\)\)/i.test(q)) {
         const fid = Number(vals.find((v) => v === 10 || v === 20)) || 10;
         return [{ id: fid, name: `Camp ${fid}`, workspace_id: 1, serp_crawl_enabled: true, velocity_tracking_enabled: true, metadata: {} }];
       }
@@ -283,6 +283,7 @@ describe('108. Post-Session-B Root-Cause Remediation Invariants', () => {
       if (/INSERT INTO folder_competitor_items|DELETE FROM folder_competitor_items/i.test(q)) return [{ folder_id: 10, competitor_id: 77 }];
       if (/INSERT INTO folder_pinned_domains|DELETE FROM folder_pinned_domains/i.test(q)) return [{ folder_id: 10, domain: 'craftblog.com' }];
       if (/INSERT INTO keyword_folder_items|DELETE FROM keyword_folder_items/i.test(q)) return [{ folder_id: 10, keyword_id: 42 }];
+      if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 901, workspace_id: 1, folder_id: 10, status: 'queued', execution_mode: 'fleet', shards_total: 7 }];
       return [];
     });
 

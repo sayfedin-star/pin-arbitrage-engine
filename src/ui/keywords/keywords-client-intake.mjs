@@ -2,29 +2,39 @@
  * Keywords Client App — Modular Keyword Intake, 4-Source Expansion & Fleet Sync
  */
 import { getKeywordsClientIntakeFleetMembers } from './keywords-client-intake-fleet.mjs';
+import { getKeywordsClientIntakePreviewMembers } from './keywords-client-intake-preview.mjs';
 
 export function getKeywordsClientIntakeMembers() {
-  return `        _buildDefaultIntakeSettings({ alwaysIncludeHomeFeed = false } = {}) {
-          const defaultTopN = Number(this.appSettings?.default_serp_top_n || this.defaultSerpTopN || 25);
+  return `        getInheritedIntakeSerpTopN(folderIdOverride = null) {
+          const wsRaw = Number(this.appSettings?.default_serp_top_n || 25);
+          const wsDef = Number.isFinite(wsRaw) ? Math.min(50, Math.max(5, Math.round(wsRaw))) : 25;
+          const fid = String(folderIdOverride != null ? folderIdOverride : (this.intakeForm?.folder_id || '')).trim();
+          const folder = fid ? (this.folders || []).find(f => String(f?.id) === fid) : null;
+          const fTop = Number(folder?.serp_top_n);
+          return (Number.isFinite(fTop) && fTop >= 5 && fTop <= 50) ? Math.round(fTop) : wsDef;
+        },
+
+        _buildDefaultIntakeSettings({ alwaysIncludeHomeFeed = false } = {}) {
           const et = this.appSettings?.extraction_targets || {};
           const surfaces = {
             search: et.search?.enabled !== false,
             idea_page: et.idea_page?.enabled !== false,
             boards: et.boards?.enabled !== false,
-            related_pins: false,
             ...(alwaysIncludeHomeFeed || et.home_feed !== undefined ? { home_feed: Boolean(et.home_feed?.enabled) } : {})
           };
           const firstFolderId = Array.isArray(this.folders) && this.folders.length > 0 && this.folders[0]?.id ? String(this.folders[0].id) : '';
+          const folderId = this.activeFolderId ? String(this.activeFolderId) : firstFolderId;
           const rawCapsuleMode = String(this.appSettings?.default_capsule_mode || '').trim();
           const capsuleMode = rawCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
           return {
-            folder_id: this.activeFolderId ? String(this.activeFolderId) : firstFolderId,
-            serp_top_n: Math.min(50, Math.max(5, defaultTopN || 25)),
+            folder_id: folderId,
+            serp_top_n: this.getInheritedIntakeSerpTopN(folderId),
+            serp_top_n_override: false,
             capsule_mode: capsuleMode,
             trackingMode: 'newborn_and_serp',
             run_expansion: true,
             extract_newborn_pins: true,
-            enable_related_pins: false,
+            guest_only_discovery: Boolean(this.appSettings?.guest_only_discovery),
             surfaces
           };
         },
@@ -42,17 +52,17 @@ export function getKeywordsClientIntakeMembers() {
           this._abortPendingIntakeExpansionPreview();
           this.intakeExpansionCandidates = typeof this._freezeRows === 'function' ? this._freezeRows([]) : [];
           this.intakeExpansionSourceTab = 'all';
-          if (prefill) {
-            this.intakeForm.keywordsText = String(prefill).trim();
-          }
+          this._intakeRunExpansionManual = false;
+          if (prefill) this.intakeForm.keywordsText = String(prefill).trim();
           const defaults = this._buildDefaultIntakeSettings({ alwaysIncludeHomeFeed: true });
           this.intakeForm.folder_id = defaults.folder_id;
           this.intakeForm.serp_top_n = defaults.serp_top_n;
+          this.intakeForm.serp_top_n_override = false;
           this.intakeForm.capsule_mode = defaults.capsule_mode;
           this.intakeForm.trackingMode = defaults.trackingMode;
           this.intakeForm.run_expansion = defaults.run_expansion;
           this.intakeForm.extract_newborn_pins = defaults.extract_newborn_pins;
-          this.intakeForm.enable_related_pins = defaults.enable_related_pins;
+          this.intakeForm.guest_only_discovery = defaults.guest_only_discovery;
           this.intakeForm.surfaces = { ...defaults.surfaces };
           this.isIntakeModalOpen = true;
         },
@@ -63,19 +73,42 @@ export function getKeywordsClientIntakeMembers() {
           this.isIntakeModalOpen = false;
         },
 
-        getParsedIntakeKeywords() {
+        _getParsedIntakeState() {
           const raw = String(this.intakeForm?.keywordsText || '');
+          if (this._parsedIntakeTextCache === raw && this._parsedIntakeSetCache) {
+            return { list: this._parsedIntakeListCache, set: this._parsedIntakeSetCache };
+          }
           const parts = raw.split(/[\\r\\n,]+/).map(s => s.trim()).filter(Boolean);
           const seen = new Set();
           const out = [];
           for (const p of parts) {
             const key = p.toLowerCase();
-            if (!seen.has(key)) {
-              seen.add(key);
-              out.push(p);
-            }
+            if (!seen.has(key)) { seen.add(key); out.push(p); }
           }
-          return out;
+          this._parsedIntakeTextCache = raw;
+          this._parsedIntakeListCache = out;
+          this._parsedIntakeSetCache = seen;
+          return { list: out, set: seen };
+        },
+
+        getParsedIntakeKeywords() { return this._getParsedIntakeState().list; },
+
+        getIntakeActiveSurfacesCount() {
+          const s = this.intakeForm?.surfaces || {};
+          return ['search', 'idea_page', 'boards', 'home_feed'].filter(k => Boolean(s[k])).length;
+        },
+
+        isIntakeFormSubmittable() {
+          const list = this.getParsedIntakeKeywords();
+          if (list.length === 0 || list.length > 500) return false;
+          if (!String(this.intakeForm?.folder_id || '').trim()) return false;
+          if (this.intakeForm?.extract_newborn_pins && this.getIntakeActiveSurfacesCount() === 0) return false;
+          return true;
+        },
+
+        onIntakeFolderChange() {
+          this.intakeForm.serp_top_n = this.getInheritedIntakeSerpTopN(this.intakeForm.folder_id);
+          this.intakeForm.serp_top_n_override = false;
         },
 
         toggleIntakeSerpTracking(checked) {
@@ -85,10 +118,12 @@ export function getKeywordsClientIntakeMembers() {
         setIntakeSerpTopN(val) {
           const n = Math.min(50, Math.max(5, Number(val) || 25));
           this.intakeForm.serp_top_n = n;
+          this.intakeForm.serp_top_n_override = n !== this.getInheritedIntakeSerpTopN();
         },
 
-        setIntakeCapsuleMode(mode) {
-          this.intakeForm.capsule_mode = mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
+        onIntakeCustomSerpTopNInput() {
+          const n = Number(this.intakeForm.serp_top_n);
+          this.intakeForm.serp_top_n_override = Number.isFinite(n) && Math.round(n) !== this.getInheritedIntakeSerpTopN();
         },
 
         toggleIntakeSurface(key) {
@@ -96,180 +131,7 @@ export function getKeywordsClientIntakeMembers() {
           this.intakeForm.surfaces[key] = !this.intakeForm.surfaces[key];
         },
 
-        async previewIntakeExpansions() {
-          const seeds = this.getParsedIntakeKeywords();
-          if (!seeds.length) return;
-          this._abortPendingIntakeExpansionPreview();
-          const reqSeq = this._intakeExpansionReqSeq;
-          const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-          this._intakeExpansionAbortCtrl = ctrl;
-          const fetchOpts = ctrl ? { signal: ctrl.signal } : undefined;
-          const isStale = () => reqSeq !== this._intakeExpansionReqSeq || Boolean(ctrl && ctrl.signal.aborted);
-          const seed = seeds[0];
-          const country = this.intakeForm.country || 'US';
-          this.intakeExpansionLoading = true;
-          try {
-            const apiFetch = window.PAE?.apiFetch || window.apiFetch;
-            const [expRes, trRes, riRes, taRes] = await Promise.all([
-              apiFetch(this.getApiUrl('/api/keywords/expansions?seed_term=' + encodeURIComponent(seed) + '&limit=120'), fetchOpts).catch(() => null),
-              apiFetch(this.getApiUrl('/api/keywords/trends?term=' + encodeURIComponent(seed) + '&country=' + encodeURIComponent(country)), fetchOpts).catch(() => null),
-              apiFetch(this.getApiUrl('/api/keywords/related-interests?q=' + encodeURIComponent(seed)), fetchOpts).catch(() => null),
-              apiFetch(this.getApiUrl('/api/keywords/typeahead?q=' + encodeURIComponent(seed)), fetchOpts).catch(() => null)
-            ]);
-            if (isStale()) return;
-
-            const items = [];
-            const seen = new Set();
-            const pushCandidate = (term, source, sourceLabel, id = null) => {
-              const clean = String(term || '').trim();
-              if (!clean) return;
-              const k = clean.toLowerCase();
-              if (seen.has(k)) return;
-              seen.add(k);
-              items.push({ key: source + ':' + k, id, term: clean, source, sourceLabel });
-            };
-
-            if (expRes && expRes.ok) {
-              const d = await expRes.json().catch(() => ({}));
-              if (isStale()) return;
-              const rows = d.expansions || d.items || [];
-              rows.forEach(r => {
-                const st = String(r.source_type || r.source || '').toLowerCase();
-                if (st.includes('trend')) pushCandidate(r.expanded_keyword || r.term, 'trends', 'Trends', r.id);
-                else if (st.includes('interest') || st.includes('pivot')) pushCandidate(r.expanded_keyword || r.term, 'interests', 'Interests', r.id);
-                else if (st.includes('guide') || st.includes('capsule')) pushCandidate(r.expanded_keyword || r.term, 'guides', 'Guide', r.id);
-                else pushCandidate(r.expanded_keyword || r.term, 'typeahead', 'Typeahead', r.id);
-              });
-            }
-
-            if (trRes && trRes.ok) {
-              const d = await trRes.json().catch(() => ({}));
-              if (isStale()) return;
-              const td = d.data || d.trends || d;
-              (td.related_trends || []).forEach(r => pushCandidate(typeof r === 'string' ? r : (r.term || r.keyword), 'trends', 'Trends'));
-              (td.ideas_pivots || []).forEach(p => {
-                const rawTerm = typeof p === 'string' ? p : (p.full_name || p.label || '');
-                const label = typeof p === 'string' ? p : (p.label || p.full_name || '');
-                const formatted = this.intakeForm.capsule_mode === 'raw_capsule' ? label : (rawTerm || (seed + ' ' + label));
-                pushCandidate(formatted, 'interests', 'Pivot');
-              });
-              (td.related_interests || []).forEach(ri => pushCandidate(typeof ri === 'string' ? ri : (ri.annotation || ri.name || ri.term), 'interests', 'Interest'));
-            }
-
-            if (riRes && riRes.ok) {
-              const d = await riRes.json().catch(() => ({}));
-              if (isStale()) return;
-              const list = d.related_interests || d.interests || d.items || [];
-              list.forEach(ri => pushCandidate(typeof ri === 'string' ? ri : (ri.annotation || ri.name || ri.term || ri.label), 'interests', 'Interest'));
-              const guides = d.additions || d.guides || d.ranked_guides || [];
-              guides.forEach(g => {
-                const lbl = typeof g === 'string' ? g : (g.annotation || g.display_label || g.term || '');
-                if (!lbl) return;
-                const lowerSeed = seed.toLowerCase();
-                const lowerLbl = lbl.toLowerCase();
-                const formatted = this.intakeForm.capsule_mode === 'raw_capsule'
-                  ? lbl
-                  : (lowerLbl.includes(lowerSeed) ? lbl : (seed + ' ' + lbl));
-                pushCandidate(formatted, 'guides', 'Guide');
-              });
-            }
-
-            if (taRes && taRes.ok) {
-              const d = await taRes.json().catch(() => ({}));
-              if (isStale()) return;
-              const sug = d.suggestions || d.items || d.data || [];
-              sug.forEach(s => pushCandidate(typeof s === 'string' ? s : (s.term || s.query || s.label), 'typeahead', 'Typeahead'));
-            }
-
-            if (isStale()) return;
-            this.intakeExpansionCandidates = typeof this._freezeRows === 'function' ? this._freezeRows(items) : items;
-            this.showToast('Loaded ' + items.length + ' expansion suggestions across 4 sources.', 'success');
-          } catch (err) {
-            if ((err && err.name === 'AbortError') || isStale()) return;
-            this.showToast('Expansion preview failed: ' + err.message, 'error');
-          } finally {
-            if (reqSeq === this._intakeExpansionReqSeq) {
-              this.intakeExpansionLoading = false;
-              this._intakeExpansionAbortCtrl = null;
-            }
-          }
-        },
-
-        async refreshIntakeTrends() {
-          const seeds = this.getParsedIntakeKeywords();
-          if (!seeds.length || this.intakeExpansionLoading) return;
-          this.intakeExpansionLoading = true;
-          try {
-            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/trends/refresh'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ term: seeds[0], country: this.intakeForm.country || 'US' })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (res.status === 429) {
-              const waitSec = data?.retry_after || data?.remaining_seconds;
-              throw new Error(waitSec ? ('Rate limit active. Retry in ' + waitSec + 's.') : (data?.message || 'Rate limit active. Please retry shortly.'));
-            }
-            if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-            this.intakeExpansionLoading = false;
-            await this.previewIntakeExpansions();
-          } catch (err) {
-            this.intakeExpansionLoading = false;
-            this.showToast('Trends refresh failed: ' + err.message, 'error');
-          }
-        },
-
-        getIntakeExpansionCountBySource(sourceKey) {
-          const list = this.intakeExpansionCandidates || [];
-          if (sourceKey === 'all') return list.length;
-          return list.filter(c => c.source === sourceKey).length;
-        },
-
-        getFilteredIntakeExpansions() {
-          const list = this.intakeExpansionCandidates || [];
-          const tab = this.intakeExpansionSourceTab || 'all';
-          if (tab === 'all') return list;
-          return list.filter(c => c.source === tab);
-        },
-
-        isIntakeExpansionSelected(term) {
-          const clean = String(term || '').trim().toLowerCase();
-          return this.getParsedIntakeKeywords().some(k => k.toLowerCase() === clean);
-        },
-
-        toggleExpansionCandidate(term) {
-          const clean = String(term || '').trim();
-          if (!clean) return;
-          const current = this.getParsedIntakeKeywords();
-          const exists = current.some(k => k.toLowerCase() === clean.toLowerCase());
-          const next = exists
-            ? current.filter(k => k.toLowerCase() !== clean.toLowerCase())
-            : [...current, clean];
-          this.intakeForm.keywordsText = next.join('\\n');
-        },
-
-        async routeExpansionIds(expansionIds, routingStatus) {
-          if (!Array.isArray(expansionIds) || !expansionIds.length) return;
-          try {
-            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/expansions/route'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                expansion_ids: expansionIds,
-                routing_status: routingStatus,
-                folder_id: this.intakeForm.folder_id ? Number(this.intakeForm.folder_id) : null
-              })
-            });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            if (routingStatus === 'dismissed') {
-              const kept = this.intakeExpansionCandidates.filter(c => !expansionIds.includes(c.id));
-              this.intakeExpansionCandidates = typeof this._freezeRows === 'function' ? this._freezeRows(kept) : kept;
-            }
-            this.showToast('Expansion routing updated.', 'success');
-          } catch (err) {
-            this.showToast('Expansion routing failed: ' + err.message, 'error');
-          }
-        },
+${getKeywordsClientIntakePreviewMembers()}
 
         async submitKeywordIntake() {
           const keywords = this.getParsedIntakeKeywords();
@@ -278,27 +140,36 @@ export function getKeywordsClientIntakeMembers() {
             this.showToast('Keyword intake supports up to 500 unique keywords per request (' + keywords.length + ' provided).', 'error');
             return;
           }
+          if (!String(this.intakeForm.folder_id || '').trim()) {
+            this.showToast('Select or create a destination campaign before launching intake.', 'warning');
+            return;
+          }
+          const extractNewborn = Boolean(this.intakeForm.extract_newborn_pins !== false);
+          if (extractNewborn && this.getIntakeActiveSurfacesCount() === 0) {
+            this.showToast('Select at least one discovery surface or disable Extract Newborn Pins.', 'warning');
+            return;
+          }
           this.intakeSubmitting = true;
           try {
-            const serpTopN = Math.min(50, Math.max(5, Number(this.intakeForm.serp_top_n) || 25));
+            const inheritedTopN = this.getInheritedIntakeSerpTopN();
+            const serpTopN = Math.min(50, Math.max(5, Number(this.intakeForm.serp_top_n) || inheritedTopN));
+            const isExplicitTopN = Boolean(this.intakeForm.serp_top_n_override) && serpTopN !== inheritedTopN;
             const runSerp = this.intakeForm.trackingMode !== 'newborn_only';
-            const extractNewborn = Boolean(this.intakeForm.extract_newborn_pins !== false);
+            const rawS = this.intakeForm.surfaces || {};
+            const surfaces = { search: Boolean(rawS.search), idea_page: Boolean(rawS.idea_page), boards: Boolean(rawS.boards), home_feed: Boolean(rawS.home_feed) };
             const payload = {
               keywords,
-              folder_id: this.intakeForm.folder_id ? Number(this.intakeForm.folder_id) : null,
+              folder_id: Number(this.intakeForm.folder_id),
               country: this.intakeForm.country || 'US',
-              serp_top_n: serpTopN,
+              ...(isExplicitTopN ? { serp_top_n: serpTopN } : {}),
               capsule_mode: this.intakeForm.capsule_mode || 'smart_compound',
               execution_mode: this.appSettings?.execution_mode || 'fleet',
+              guest_only_discovery: Boolean(this.intakeForm.guest_only_discovery),
               run_expansion: Boolean(this.intakeForm.run_expansion),
               run_serp: runSerp,
               extract_newborn_pins: extractNewborn,
               run_newborn: extractNewborn,
-              enable_related_pins: Boolean(this.intakeForm.enable_related_pins),
-              surfaces: this.intakeForm.surfaces || {},
-              ...(this.intakeForm.pin_graph_rules && Object.keys(this.intakeForm.pin_graph_rules).length > 0
-                ? { pin_graph_rules: this.intakeForm.pin_graph_rules }
-                : {})
+              surfaces
             };
 
             const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/intake'), {
@@ -321,9 +192,8 @@ export function getKeywordsClientIntakeMembers() {
             });
             if (data?.newborn_run?.skipped) notes.push('Newborn skipped (' + (data.newborn_run.reason || 'paused') + ')');
             else if (data?.newborn_run?.error) notes.push('Newborn error (' + data.newborn_run.error + ')');
-            if (Array.isArray(data?.expansions_summary?.errors) && data.expansions_summary.errors.length > 0) {
-              notes.push('Expansion note (' + data.expansions_summary.errors[0] + ')');
-            }
+            if (Array.isArray(data?.preflight_warnings)) data.preflight_warnings.forEach(w => { if (w) notes.push(String(w)); });
+            if (Array.isArray(data?.expansions_summary?.errors) && data.expansions_summary.errors.length > 0) notes.push('Expansion note (' + data.expansions_summary.errors[0] + ')');
 
             this.isIntakeModalOpen = false;
             this.intakeForm.keywordsText = '';
@@ -331,6 +201,10 @@ export function getKeywordsClientIntakeMembers() {
             this.intakeExpansionSourceTab = 'all';
             if (notes.length > 0) {
               this.showToast('Registered ' + keywords.length + ' keyword(s) with notes: ' + notes.join('; '), 'warning');
+            } else if (!runSerp && !extractNewborn) {
+              this.showToast('Saved ' + keywords.length + ' keyword(s) to Campaign (no crawls queued).', 'info');
+            } else if ((data?.execution_mode || payload.execution_mode) === 'direct' && !data?.newborn_run?.queued) {
+              this.showToast('Completed direct intake for ' + keywords.length + ' keyword(s).', 'success');
             } else {
               this.showToast('Intake queued for ' + keywords.length + ' keyword(s) via background fleet.', 'success');
             }
@@ -345,7 +219,6 @@ export function getKeywordsClientIntakeMembers() {
                 window.PAE?.emitCampaignCountsUpdated?.({ folder_id: payload.folder_id, refresh: true });
               }
             }
-            // S6-3: Rehydrate untracked /keywords/:slug route once the active keyword is tracked
             if (this.selectedKeyword && !this.selectedKeyword.id && this.selectedKeyword.keyword) {
               const targetNorm = String(this.selectedKeyword.keyword || '').trim().toLowerCase();
               const registeredList = Array.isArray(data?.keywords) ? data.keywords : [];

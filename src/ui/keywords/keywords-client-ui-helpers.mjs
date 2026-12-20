@@ -118,12 +118,10 @@ export function getKeywordsClientUiHelpersMembers() {
             x: Math.round(x),
             y: Math.round(y)
           };
-          this.expandedPinTagIds = { [pinKey]: true };
         },
 
         closeAnnotationPopover() {
           this.annotationPopover = { open: false, pinId: null, pinTitle: '', tags: [], x: 0, y: 0 };
-          this.expandedPinTagIds = {};
         },
 
         serpTabBtnClass(tab) {
@@ -263,9 +261,6 @@ export function getKeywordsClientUiHelpersMembers() {
           if (this.serpScope === 'displaced' && this.selectedKeyword?.id) {
             this.fetchDisplacedPins(this.selectedKeyword.id, { page: 1 });
           }
-        },
-        getPinGlobalIndex(idx) {
-          return ((this.effectivePinPage - 1) * this.effectivePinPageSize) + idx;
         },
         clearSelectedPins() {
           this.selectedPinIds = [];

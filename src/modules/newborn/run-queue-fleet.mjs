@@ -15,6 +15,7 @@ import {
   setInMemoryRunProgress,
   getInMemoryRunProgress
 } from './run-queue-state.mjs';
+import { projectWireNewbornRun } from './run-queue-wire.mjs';
 
 export { createFleetBackedNewbornRun } from './run-queue-fleet-create.mjs';
 
@@ -30,11 +31,11 @@ export async function getNewbornRunById(sql, runId, { lite = false, workspaceId 
   if (cached) {
     if (wid !== null && Number(cached.workspace_id || 1) !== wid) return null;
     if (cached.execution_mode !== 'fleet' && (lite || ACTIVE_RUN_STATUSES.has(cached.status))) {
-      return cached;
+      return projectWireNewbornRun(cached);
     }
   }
 
-  if (!sql || typeof sql !== 'function') return cached || null;
+  if (!sql || typeof sql !== 'function') return cached ? projectWireNewbornRun(cached) : null;
 
   if (lite) {
     const rows = await sql`
@@ -62,7 +63,7 @@ export async function getNewbornRunById(sql, runId, { lite = false, workspaceId 
       surface_diagnostics: sd,
       ...rest
     } = row;
-    return {
+    const projected = projectWireNewbornRun({
       ...rest,
       stop_reason: sr || null,
       telemetry: {
@@ -71,7 +72,13 @@ export async function getNewbornRunById(sql, runId, { lite = false, workspaceId 
         ...(sr ? { stop_reason: sr } : {}),
         ...(sd ? { surface_diagnostics: sd } : {})
       }
-    };
+    });
+    if (row.seed_queries === undefined && row.selected_keywords === undefined) {
+      delete projected.seed_queries;
+      if (row.keywords_count === undefined) delete projected.keywords_count;
+      delete projected.seed_queries_truncated;
+    }
+    return projected;
   }
 
   const rows = await sql`
@@ -80,7 +87,8 @@ export async function getNewbornRunById(sql, runId, { lite = false, workspaceId 
       AND (${wid}::int IS NULL OR workspace_id = ${wid}::int)
     LIMIT 1;
   `;
-  return rows?.[0] || null;
+  const row = rows?.[0] || null;
+  return row ? projectWireNewbornRun(row) : null;
 }
 
 /**

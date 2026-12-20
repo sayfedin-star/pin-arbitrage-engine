@@ -134,8 +134,7 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
         target_pins_per_board: INT
       }, { nullable: true }),
       idea_page: EXTRACTION_SURFACE_TARGET_SCHEMA,
-      home_feed: EXTRACTION_SURFACE_TARGET_SCHEMA,
-      related_pins: closedObject({ target_pins: INT }, { nullable: true })
+      home_feed: EXTRACTION_SURFACE_TARGET_SCHEMA
     }, { nullable: true }),
     has_cookie: NULLABLE_BOOL,
     ...propsOf(NULLABLE_STR, ['cookie_health', 'cookie_checked_at', 'cookie_last_error', 'updated_at'])

@@ -9,11 +9,16 @@ import { getNewbornClientRunsJs } from './newborn-client-runs.mjs';
 
 export function getNewbornClientHuntsJs() {
   return `
+        hasAnyLaunchpadSurface() {
+          const p = this.huntPaths || {};
+          return Boolean(p.search?.enabled || p.boards?.enabled || p.idea_page?.enabled || p.home_feed?.enabled);
+        },
+
         buildSurfaceOverrides() {
           const includeGuestOnly = Boolean(this.workspaceSettingsLoaded || this.guestOnlyOverrideTouched);
           return {
             ...(includeGuestOnly ? { guest_only_discovery: Boolean(this.guestOnlyDiscovery) } : {}),
-            enable_related_pins: Boolean(this.huntPaths.related.enabled),
+            capsule_mode: this.capsuleMode || 'smart_compound',
             paths: {
               search: { enabled: Boolean(this.huntPaths.search.enabled), target_pins: Number(this.huntPaths.search.target_pins || 500) },
               boards: {
@@ -22,8 +27,7 @@ export function getNewbornClientHuntsJs() {
                 target_pins_per_board: Number(this.huntPaths.boards.target_pins_per_board || 100)
               },
               idea_page: { enabled: Boolean(this.huntPaths.idea_page.enabled), target_pins: Number(this.huntPaths.idea_page.target_pins || 250) },
-              home_feed: { enabled: Boolean(this.huntPaths.home_feed.enabled), target_pins: Number(this.huntPaths.home_feed.target_pins || 250) },
-              related: { enabled: Boolean(this.huntPaths.related.enabled), target_pins: Number(this.huntPaths.related.target_pins || 300) }
+              home_feed: { enabled: Boolean(this.huntPaths.home_feed.enabled), target_pins: Number(this.huntPaths.home_feed.target_pins || 250) }
             }
           };
         },
@@ -53,8 +57,12 @@ export function getNewbornClientHuntsJs() {
 
         async runFocusedHunt(explicitSeed = null) {
           const rawSeed = String(explicitSeed != null ? explicitSeed : this.huntInput || '').trim();
-          const hasSurface = this.huntPaths.search.enabled || this.huntPaths.boards.enabled || this.huntPaths.idea_page.enabled || this.huntPaths.related.enabled || this.huntPaths.home_feed.enabled;
-          if (!hasSurface) {
+          const pinId = typeof this.extractOmnibarPinId === 'function' ? this.extractOmnibarPinId(rawSeed) : '';
+          if (pinId) {
+            await this.scrollRelatedPins([pinId]);
+            return;
+          }
+          if (!this.hasAnyLaunchpadSurface()) {
             this.toast('Enable at least one discovery surface in the Surfaces bar.', 'warning');
             return;
           }
@@ -84,6 +92,10 @@ export function getNewbornClientHuntsJs() {
         },
 
         async launchClusterHunt(overrideList = null) {
+          if (!this.hasAnyLaunchpadSurface()) {
+            this.toast('Enable at least one discovery surface in the Surfaces bar.', 'warning');
+            return;
+          }
           const src = Array.isArray(overrideList) ? overrideList : this.selectedClusterKeywords;
           const picked = Array.from(new Set(src.map((k) => String(k || '').trim()).filter(Boolean)));
           if (picked.length === 0) {
@@ -119,17 +131,17 @@ export function getNewbornClientHuntsJs() {
         async scrollRelatedPins(pinIds = []) {
           const ids = Array.from(new Set((Array.isArray(pinIds) ? pinIds : [pinIds]).map((x) => String(x || '').trim()).filter(Boolean)));
           if (ids.length === 0) return;
+          if (ids.length > 10) {
+            this.toast('Related Pins crawls up to 10 seed pins at once (' + ids.length + ' selected; launching first 10).', 'warning');
+          }
           this.isSubmittingHunt = true;
           try {
-            const targetPins = Number(this.huntPaths.related.target_pins || 300);
-            const maxPages = Math.max(5, Math.min(80, Math.ceil(targetPins / 24)));
             let launched = 0;
             for (const pid of ids.slice(0, 10)) {
               await this.apiJson('/api/pins/' + encodeURIComponent(pid) + '/related-pins/crawl', {
                 method: 'POST',
                 body: JSON.stringify({
-                  max_pages: maxPages,
-                  folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined
+                  ...(this.scopedFolderId ? { folder_id: Number(this.scopedFolderId) } : {})
                 })
               });
               launched++;

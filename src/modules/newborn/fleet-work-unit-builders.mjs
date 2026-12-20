@@ -68,7 +68,7 @@ function mergeSurfaceOverrideProps(surfObj, canonicalKey, extraAlias = null) {
   return merged;
 }
 
-export function pushSlicedUnits(units, total, baseUnit, idxKey, totKey, { alwaysSlice = false } = {}) {
+function pushSlicedUnits(units, total, baseUnit, idxKey, totKey, { alwaysSlice = false } = {}) {
   for (let s = 0; s < total; s++) {
     units.push(alwaysSlice || total > 1
       ? { ...baseUnit, [idxKey]: s, [totKey]: total }
@@ -77,10 +77,11 @@ export function pushSlicedUnits(units, total, baseUnit, idxKey, totKey, { always
 }
 
 /**
- * Pure SSOT helper that folds `workspace_settings.extraction_targets` (plus `guest_only_discovery`
- * and `pin_graph_rules.engine_mode`) into `settingsOverrides` for any surface/option not explicitly
- * overridden by the caller or `enabled_surfaces` list.
- * Guarantees identical surface planning across direct runs, Fleet run creation, dispatch, and workers.
+ * Pure SSOT helper that folds `workspace_settings.extraction_targets` (plus `guest_only_discovery = true`
+ * safety ceiling and `pin_graph_rules.engine_mode`) into `settingsOverrides` for any surface/option not
+ * explicitly overridden by the caller or `enabled_surfaces` list.
+ * Never freezes implicit `guest_only_discovery = false` into `config_snapshot` so toggling Workspace
+ * Pure Guest ON protects queued `waiting_for_serp` runs from leaking Auth cookies.
  */
 export function foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides = null, workspaceSettings = null) {
   const base = isPlainObject(settingsOverrides) ? deepClonePlain(settingsOverrides) : {};
@@ -89,9 +90,9 @@ export function foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides = null,
   }
 
   const targets = isPlainObject(workspaceSettings.extraction_targets) ? workspaceSettings.extraction_targets : null;
-  const hasWsGuest = typeof workspaceSettings.guest_only_discovery === 'boolean';
+  const wsGuestEnabled = workspaceSettings.guest_only_discovery === true;
   const wsEngineMode = workspaceSettings.pin_graph_rules?.engine_mode;
-  if (!targets && !hasWsGuest && !wsEngineMode) {
+  if (!targets && !wsGuestEnabled && !wsEngineMode) {
     return Object.keys(base).length > 0 ? base : null;
   }
 
@@ -100,8 +101,8 @@ export function foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides = null,
   const surf = base.discovery.surfaces;
   const ovEnabledList = buildNormalizedEnabledSurfaceSet(base.discovery.enabled_surfaces);
 
-  if (hasWsGuest && base.discovery.guest_only_discovery === undefined) {
-    base.discovery.guest_only_discovery = workspaceSettings.guest_only_discovery;
+  if (wsGuestEnabled && base.discovery.guest_only_discovery === undefined) {
+    base.discovery.guest_only_discovery = true;
   }
   if (wsEngineMode && base.discovery.related_engine_mode === undefined && base.discovery.engine_mode === undefined) {
     base.discovery.related_engine_mode = String(wsEngineMode).trim().toLowerCase();
@@ -171,13 +172,6 @@ export function resolveSurfaceActivity(settingsOverrides = null, workspaceSettin
   const boardFeedEnabled = isEnabledFlag('board_feed', null, false);
   const boardsEnabled = freshBoardsEnabled && (boardMoreIdeasEnabled || boardFeedEnabled);
   const homeFeedEnabled = isEnabledFlag('home_feed', null, false);
-  const rawRelSurf = mergeSurfaceOverrideProps(surfaces, 'related_pin_snowball', 'related_pins')?.enabled;
-  const rawSnowFlag = effectiveOverrides?.discovery?.snowball?.enabled;
-  const snowballEnabled = rawRelSurf !== undefined
-    ? rawRelSurf === true
-    : (rawSnowFlag !== undefined
-        ? rawSnowFlag === true
-        : Boolean(enabledList && (enabledList.has('related_pin_snowball') || enabledList.has('related_pins'))));
 
   const rawMaxBoards = Number(mergeSurfaceOverrideProps(surfaces, 'fresh_boards', 'boards')?.max_boards_per_keyword ?? 5);
   const maxBoards = Number.isFinite(rawMaxBoards) && rawMaxBoards > 0
@@ -186,7 +180,7 @@ export function resolveSurfaceActivity(settingsOverrides = null, workspaceSettin
 
   return {
     searchEnabled, ideasEnabled, freshBoardsEnabled, boardMoreIdeasEnabled,
-    boardFeedEnabled, boardsEnabled, homeFeedEnabled, snowballEnabled, maxBoards
+    boardFeedEnabled, boardsEnabled, homeFeedEnabled, maxBoards
   };
 }
 
@@ -201,7 +195,6 @@ export function resolveDynamicNewbornTargetShards({ itemCount, effectivePinWorkl
 export function estimateNewbornPinWorkload({
   cleanKeywords,
   cleanBoards,
-  cleanPinIds,
   activity,
   workspaceSettings,
   settingsOverrides = null
@@ -221,35 +214,28 @@ export function estimateNewbornPinWorkload({
   const ovBoards = mergeSurfaceOverrideProps(surfaces, 'fresh_boards', 'boards');
   const ovMoreIdeas = mergeSurfaceOverrideProps(surfaces, 'board_more_ideas', 'boards');
   const ovHome = mergeSurfaceOverrideProps(surfaces, 'home_feed', null);
-  const ovRel = mergeSurfaceOverrideProps(surfaces, 'related_pin_snowball', 'related_pins');
 
   const searchPins = activity.searchEnabled ? posNum(ovSearch?.target_pins, targets.search?.target_pins, 150) : 0;
   const ideaPins = activity.ideasEnabled ? posNum(ovIdeas?.target_pins, targets.idea_page?.target_pins, 150) : 0;
   const perBoardPins = posNum(ovBoards?.target_pins_per_board, ovMoreIdeas?.target_pins_per_board, targets.boards?.target_pins_per_board, 50);
   const boardsPins = activity.boardsEnabled ? (activity.maxBoards * perBoardPins) : 0;
   const homePins = activity.homeFeedEnabled ? posNum(ovHome?.target_pins, targets.home_feed?.target_pins, 150) : 0;
-  const relPerSeed = posNum(ovRel?.target_pins, targets.related_pins?.target_pins, 150);
-  const perKeywordPins = searchPins + ideaPins + boardsPins + (activity.snowballEnabled && cleanPinIds.length === 0 ? relPerSeed : 0);
-  return (cleanKeywords.length * perKeywordPins) + (cleanBoards.length * perBoardPins) + homePins + (cleanPinIds.length * relPerSeed);
+  const perKeywordPins = searchPins + ideaPins + boardsPins;
+  return (cleanKeywords.length * perKeywordPins) + (cleanBoards.length * perBoardPins) + homePins;
 }
 
-export function buildMultiDimensionalSurfaceUnits({ cleanKeywords, cleanBoards, cleanPinIds, activity, clampedRequested }) {
+export function buildMultiDimensionalSurfaceUnits({ cleanKeywords, cleanBoards, activity, clampedRequested }) {
   const units = [];
-  const hasKeywordSurface = activity.searchEnabled || activity.ideasEnabled || activity.boardsEnabled;
   const kwCount = cleanKeywords.length;
   const searchCounts = new Array(kwCount).fill(activity.searchEnabled ? 1 : 0);
   const ideasCounts = new Array(kwCount).fill(activity.ideasEnabled ? 1 : 0);
   const boardCounts = new Array(kwCount).fill(activity.boardsEnabled ? 1 : 0);
-  const snowballKwCounts = new Array(kwCount).fill(
-    hasKeywordSurface && activity.snowballEnabled && cleanPinIds.length === 0 ? 1 : 0
-  );
   const homeFeedSlices = activity.homeFeedEnabled ? 1 : 0;
 
   const countAllocated = () => {
-    let total = homeFeedSlices + cleanBoards.length + cleanPinIds.length;
+    let total = homeFeedSlices + cleanBoards.length;
     for (let i = 0; i < kwCount; i++) {
-      const kwSum = searchCounts[i] + ideasCounts[i] + boardCounts[i] + snowballKwCounts[i];
-      total += kwSum > 0 ? kwSum : 1;
+      total += searchCounts[i] + ideasCounts[i] + boardCounts[i];
     }
     return total;
   };
@@ -284,12 +270,6 @@ export function buildMultiDimensionalSurfaceUnits({ cleanKeywords, cleanBoards, 
       const cappedBoards = Math.min(boardCounts[i], activity.maxBoards);
       pushSlicedUnits(units, cappedBoards, { type: 'query_boards_slice', keyword }, 'board_slice_index', 'board_slice_total', { alwaysSlice: true });
     }
-    if (snowballKwCounts[i] > 0) {
-      units.push({ type: 'snowball_slice', keyword });
-    }
-    if (!hasKeywordSurface) {
-      units.push({ type: 'keyword_full', keyword });
-    }
   }
 
   if (homeFeedSlices > 0) {
@@ -298,23 +278,17 @@ export function buildMultiDimensionalSurfaceUnits({ cleanKeywords, cleanBoards, 
   for (let i = 0; i < cleanBoards.length; i++) {
     units.push({ type: 'seed_board', board: cleanBoards[i] });
   }
-  for (let i = 0; i < cleanPinIds.length; i++) {
-    units.push({ type: 'snowball_pin', pin_id: cleanPinIds[i] });
-  }
 
   return units;
 }
 
-export function buildSeedAssetUnits({ cleanBoards, cleanPinIds, activity }) {
+export function buildSeedAssetUnits({ cleanBoards, activity }) {
   const units = [];
   for (let i = 0; i < cleanBoards.length; i++) {
     units.push({ type: 'seed_board', board: cleanBoards[i] });
   }
   if (activity.homeFeedEnabled) {
     units.push({ type: 'home_feed' });
-  }
-  for (let i = 0; i < cleanPinIds.length; i++) {
-    units.push({ type: 'snowball_pin', pin_id: cleanPinIds[i] });
   }
   return units;
 }

@@ -392,7 +392,7 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
       assert.deepEqual([ok.ok, ghCalls, lastBody.inputs.force_refresh, lastBody.inputs.force_deep_refresh, lastBody.inputs.enable_serp_harvest], [true, 1, 'false', 'false', 'true']);
     });
 
-    const routeSql = createMockSql((q) => (/FROM keyword_folders/i.test(q) ? [{ id: 10, workspace_id: 1, serp_crawl_enabled: true, velocity_tracking_enabled: true, metadata: {} }] : []));
+    const routeSql = createMockSql((q) => (/FROM keyword_folder_items/i.test(q) && /COUNT\(\*\)/i.test(q) ? [{ total_cnt: 1, active_cnt: 1 }] : (/FROM keyword_folders/i.test(q) ? [{ id: 10, workspace_id: 1, serp_crawl_enabled: true, velocity_tracking_enabled: true, metadata: {} }] : [])));
     const app = makeTestApp({ sql: routeSql, env: envGh });
     try {
       const badRoute = await app.inject({

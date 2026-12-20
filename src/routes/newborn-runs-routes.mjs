@@ -8,9 +8,11 @@
 import { buildRelatedPinsStatus, getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
-import { sanitizeNewbornRunRow, listNewbornRuns, countNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
+import { listNewbornRuns, countNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
 import { getNewbornRunById, cancelNewbornRun, enqueueNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
+import { projectWireNewbornRun } from '../modules/newborn/run-queue-wire.mjs';
 import { triggerDueNewbornRehunts, validateNewbornPreflightSurfaces } from '../modules/newborn/rehunt-scheduler.mjs';
+import { enforceArrayWireBudget } from '../lib/wire-budget.mjs';
 import { jsonResponse, clampLimit, checkPinterestCircuitBreaker } from '../http/security-and-response.mjs';
 import {
   bustNewbornMutationCaches,
@@ -26,7 +28,7 @@ const invalidRunIdResp = (rawRunId) => jsonResponse({ success: false, error: 'BA
 const MAX_DISCOVER_BATCH_KEYWORDS = 500;
 const RETIRED_RUN_SUBPATHS = new Set(['clear-empty', 'bulk-delete']);
 const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
-const sanitizeDispatchPayload = (res) => (res && typeof res === 'object' && res.run ? { ...res, run: sanitizeNewbornRunRow(res.run) } : res);
+const sanitizeDispatchPayload = (res) => (res && typeof res === 'object' && res.run ? { ...res, run: projectWireNewbornRun(res.run) } : res);
 
 function normalizeDiscoverKeywordsField(raw) {
   if (raw === undefined || raw === null) return [];
@@ -37,7 +39,7 @@ function normalizeDiscoverKeywordsField(raw) {
 
 async function dispatchHuntExecution({
   sql, workspaceId, env, ctx, reply, body,
-  runType, keywordsCount, estimatedPins, defaultShards,
+  runType, keywordsCount, estimatedPins, defaultShards = null,
   fleetOpts, directOpts, fleetErrorMsg, extraFields = {}
 }) {
   assertOptionalSettingsPlainObject(body);
@@ -76,8 +78,15 @@ async function dispatchHuntExecution({
   const folderId = body?.folder_id ?? null;
 
   if (modeDecision.mode === 'fleet') {
-    const parsedShards = (typeof body?.shards === 'number' || typeof body?.shards === 'string') ? Number(body.shards) : NaN;
-    const requestedShards = Math.min(20, Math.max(1, Number.isFinite(parsedShards) && parsedShards > 0 ? parsedShards : defaultShards));
+    const rawBodyShards = body?.shards;
+    const hasBodyShards = rawBodyShards !== undefined && rawBodyShards !== null && rawBodyShards !== '';
+    const parsedShards = hasBodyShards && (typeof rawBodyShards === 'number' || typeof rawBodyShards === 'string') ? Number(rawBodyShards) : NaN;
+    const fallbackShards = (defaultShards !== undefined && defaultShards !== null && Number.isFinite(Number(defaultShards)) && Number(defaultShards) > 0)
+      ? Math.min(20, Math.max(1, Math.round(Number(defaultShards))))
+      : null;
+    const requestedShards = (Number.isFinite(parsedShards) && parsedShards > 0)
+      ? Math.min(20, Math.max(1, Math.round(parsedShards)))
+      : fallbackShards;
     const fleetRes = await createFleetBackedNewbornRun(sql, {
       runType, folderId, workspaceId, shards: requestedShards, env,
       ...(fleetOpts ? { ...fleetOpts, settingsOverrides: preflight.sanitized_overrides, wsSettings } : fleetOpts)
@@ -97,7 +106,7 @@ async function dispatchHuntExecution({
   if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
 
   const queued = await enqueueNewbornRun(sql, {
-    runType, folderId, workspaceId, enableRelatedPins: false,
+    runType, folderId, workspaceId,
     routerOptions: buildRouterOpts(env), env, ctx,
     ...(directOpts
       ? {
@@ -127,7 +136,27 @@ export async function newbornRunsRoutesPlugin(app) {
       listNewbornRuns(sql, { limit, offset, folderId, workspaceId }),
       countNewbornRuns(sql, { folderId, workspaceId })
     ]);
-    return jsonResponse({ success: true, runs, total, limit, offset }, 200, 5);
+    return jsonResponse(
+      enforceArrayWireBudget({ success: true, runs, total, limit, offset }, {
+        listPaths: ['runs'],
+        compactSteps: [
+          (p) => {
+            if (Array.isArray(p?.runs)) p.runs = p.runs.map((r) => projectWireNewbornRun(r, { maxSeedPreview: 5 }));
+          },
+          (p) => {
+            if (Array.isArray(p?.runs)) {
+              p.runs = p.runs.map((r) => {
+                if (!r || typeof r !== 'object') return r;
+                const { telemetry: _t, ...slim } = projectWireNewbornRun(r, { maxSeedPreview: 0 });
+                return slim;
+              });
+            }
+          }
+        ]
+      }),
+      200,
+      5
+    );
   });
 
   app.delete('/api/newborn/runs', async (request) => {
@@ -194,7 +223,7 @@ export async function newbornRunsRoutesPlugin(app) {
     const lite = searchParams.get('lite') === '1' || searchParams.get('lite') === 'true';
     const run = await getNewbornRunById(sql, resolved.runId, { lite, workspaceId });
     if (!run) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Newborn run #${resolved.runId} not found.` }, 404, -1);
-    return jsonResponse({ success: true, run: sanitizeNewbornRunRow(run) }, 200, 5);
+    return jsonResponse({ success: true, run: lite ? run : projectWireNewbornRun(run) }, 200, 5);
   });
 
   app.delete('/api/newborn/runs/:id', async (request) => {
@@ -258,7 +287,7 @@ export async function newbornRunsRoutesPlugin(app) {
         runType: 'discovery',
         keywordsCount: dedupedQueries.length,
         estimatedPins: (wsSettings) => computeEstimatedPinBudget(effectiveBody, Math.max(1, dedupedQueries.length), wsSettings),
-        defaultShards: Math.max(1, dedupedQueries.length || parsedBoards.length || 1),
+        defaultShards: null,
         fleetOpts: { seedQueries: dedupedQueries, seedBoards: parsedBoards, seedPinIds: parsedPinIds, selectedKeywords: dedupedQueries, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
         directOpts: { seedQueries: dedupedQueries, seedPinIds: parsedPinIds, seedBoards: parsedBoards, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
         fleetErrorMsg: 'Failed to dispatch Fleet Discovery Hunt.'

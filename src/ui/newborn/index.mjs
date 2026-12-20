@@ -88,7 +88,7 @@ function getNewbornPastHuntsHtml() {
                   </td>
                   <td class="py-3 px-4">
                     <div class="font-semibold pae-text" x-text="'#' + r.id + ' · ' + decodeText(formatRunSeedLabel(r) || r.run_type)"></div>
-                    <div class="text-[11px] pae-muted truncate max-w-md" x-text="r.progress_detail || r.execution_mode || ''"></div>
+                    <div class="text-[11px] pae-muted truncate max-w-md" :title="r.progress_detail || r.execution_mode || ''" x-text="r.progress_detail || r.execution_mode || ''"></div>
                   </td>
                   <td class="py-3 px-4">
                     <span class="px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold"

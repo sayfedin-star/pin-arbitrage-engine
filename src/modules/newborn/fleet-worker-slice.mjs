@@ -13,7 +13,7 @@ function trackSlice(bag, idx, total) {
   if (Number(total) > bag.total) bag.total = Number(total);
 }
 
-export function sortedUnique(arr) {
+function sortedUnique(arr) {
   return Array.from(new Set(arr)).sort((a, b) => a - b);
 }
 
@@ -43,20 +43,16 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
   const boardSlicesByQuery = {};
   const myBoards = [];
   const seenBoardKeys = new Set();
-  const myPinIds = [];
-  const seenPinIds = new Set();
   let hasSearch = false;
   let hasIdeas = false;
   let hasBoardSlice = false;
   let hasFullKeyword = false;
   let hasHomeFeed = false;
-  let hasSnowballSlice = false;
   const boardSlices = { indices: [], total: 1 };
   const searchPageSlices = { indices: [], total: 1 };
   const ideasFeedSlices = { indices: [], total: 1 };
   const homeFeedSlices = { indices: [], total: 1 };
   const seedBoardPageSlices = { indices: [], total: 1 };
-  const snowballSlices = { indices: [], total: 1 };
 
   for (const u of myUnits) {
     if (u.type === 'pin_serp_capsules') {
@@ -94,14 +90,6 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
     } else if (u.type === 'home_feed') {
       hasHomeFeed = true;
       trackSlice(homeFeedSlices, u.home_slice_index, u.home_slice_total);
-    } else if (u.type === 'snowball_pin' && u.pin_id) {
-      hasSnowballSlice = true;
-      if (!seenPinIds.has(u.pin_id)) { seenPinIds.add(u.pin_id); myPinIds.push(u.pin_id); }
-      trackSlice(snowballSlices, u.snowball_slice_index, u.snowball_slice_total);
-    } else if (u.type === 'snowball_slice') {
-      hasSnowballSlice = true;
-      if (u.keyword) querySet.add(u.keyword);
-      trackSlice(snowballSlices, u.snowball_slice_index, u.snowball_slice_total);
     }
   }
 
@@ -116,7 +104,6 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
     fresh_boards: Array.from(boardQuerySet),
     board_slices_by_query: boardSlicesByQuery
   };
-  const hasOnlyPinUnits = myPinIds.length > 0 && myQueries.length === 0 && myBoards.length === 0 && !hasHomeFeed;
   const workerOverrides = deepClonePlain(baseOverrides);
   workerOverrides.discovery = isPlainObject(workerOverrides.discovery) ? workerOverrides.discovery : {};
   workerOverrides.discovery.surfaces = isPlainObject(workerOverrides.discovery.surfaces) ? workerOverrides.discovery.surfaces : {};
@@ -126,6 +113,7 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
     // Clear enabled_surfaces & alias keys so normalizeNewbornSettings / workspace target folding
     // strictly respect this shard's exact per-surface isolation (never re-enabling sibling surfaces).
     delete workerOverrides.discovery.enabled_surfaces;
+    delete workerOverrides.discovery.snowball;
     const mergeAlias = (canonKey, aliasKey) => ({
       ...(isPlainObject(surf[aliasKey]) ? surf[aliasKey] : {}),
       ...(isPlainObject(surf[canonKey]) ? surf[canonKey] : {})
@@ -139,13 +127,6 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
     surf.home_feed = { ...(isPlainObject(surf.home_feed) ? surf.home_feed : {}), enabled: hasHomeFeed };
     for (const k of Object.keys(surf)) {
       if (!CANONICAL_SURFACE_IDS.has(k)) delete surf[k];
-    }
-    if (myPinIds.length > 0 || hasSnowballSlice) {
-      surf.related_pin_snowball = { ...(isPlainObject(surf.related_pin_snowball) ? surf.related_pin_snowball : {}), enabled: true };
-      workerOverrides.discovery.snowball = { ...(isPlainObject(workerOverrides.discovery.snowball) ? workerOverrides.discovery.snowball : {}), enabled: true };
-    } else if (!hasSearch && !hasIdeas && !hasAnyBoardWork) {
-      surf.related_pin_snowball = { ...(isPlainObject(surf.related_pin_snowball) ? surf.related_pin_snowball : {}), enabled: false };
-      workerOverrides.discovery.snowball = { ...(isPlainObject(workerOverrides.discovery.snowball) ? workerOverrides.discovery.snowball : {}), enabled: false, max_hops: 0 };
     }
     workerOverrides.discovery.surface_queries = surfaceQueries;
     if (activity.searchEnabled && hasIdeas && Array.isArray(plan?.keywords) && plan.keywords.length > 0) {
@@ -163,8 +144,7 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
     ['pin_serp_capsules', searchPageSlices],
     ['ideas_feeds', ideasFeedSlices],
     ['home_feed', homeFeedSlices],
-    ['seed_boards', seedBoardPageSlices],
-    ['snowball', snowballSlices]
+    ['seed_boards', seedBoardPageSlices]
   ]) {
     if (bag.total > 1) {
       const sorted = sortedUnique(bag.indices);
@@ -182,11 +162,10 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
 
   return {
     strategy: plan.strategy,
-    runType: hasOnlyPinUnits ? 'snowball' : (plan.runType || 'discovery'),
-    snowballOnly: hasOnlyPinUnits,
+    runType: plan.runType || 'discovery',
     myQueries,
     myBoards,
-    myPinIds,
+    myPinIds: [],
     surfaceQueries,
     assignedUnits: myUnits,
     workerSettingsOverrides: workerOverrides,

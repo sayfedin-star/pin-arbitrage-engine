@@ -197,7 +197,7 @@ function makePopulatedV5DbSql() {
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
       return reqWid === 1 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
     }
-    if (q.includes('WITH paged_keywords AS')) {
+    if (q.includes('paged_keywords AS')) {
       return reqWid === 1 ? [{ id: 23, keyword: 'christmas cookies', category: 'Food', active_pin_count: 42, is_active: true }] : [];
     }
     if (q.includes('FROM tracked_keywords tk') && q.includes('WHERE tk.id =')) {

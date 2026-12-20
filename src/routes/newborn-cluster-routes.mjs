@@ -19,6 +19,7 @@ import {
   getNewbornIdeaPageIntelligence
 } from '../modules/newborn/launchpad.mjs';
 import { buildNewbornKeywordCluster, enrichClusterRemainingVolumes } from '../modules/newborn/cluster-builder.mjs';
+import { projectWireNewbornRun } from '../modules/newborn/run-queue-wire.mjs';
 import {
   enforceClusterWireBudget,
   getClusterKeywordCounts,
@@ -44,10 +45,19 @@ import {
 } from './newborn-helpers.mjs';
 
 const MAX_CLUSTER_HUNT_KEYWORDS = 500;
-const MAX_DIRECT_ENRICH_KEYWORDS = 9;
+const MAX_DIRECT_ENRICH_KEYWORDS = 10;
+const VALID_CAPSULE_MODES = new Set(['smart_compound', 'raw_capsule']);
 const INVALID_COUNTRY_MSG = 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).';
 const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
 const strOr = (v, fb = '') => (typeof v === 'string' ? v : fb);
+
+async function checkClusterCircuitBreakers(env) {
+  const [cbWww, cbTrends] = await Promise.all([
+    checkPinterestCircuitBreaker(env, 'www'),
+    checkPinterestCircuitBreaker(env, 'trends')
+  ]);
+  return cbWww?.active ? cbWww : (cbTrends?.active ? cbTrends : null);
+}
 
 export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
   // 1A. GET /api/newborn/launchpad
@@ -128,7 +138,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
     if (q.length > 120 || /https?:\/\//i.test(q) || /[\r\n]/.test(q) || q.split(/\s+/).filter(Boolean).length > 12) {
       return jsonResponse({
         success: true, found: false, skipped_reason: 'query_too_long_or_not_keyword',
-        term: q.slice(0, 120), idea_url: null, internal_search_count: 0, formatted_volume: '0',
+        term: q.slice(0, 120), idea_url: null, internal_search_count: 0, formatted_volume: null,
         weekly_change: null, monthly_change: null, yearly_change: null,
         seo_breadcrumbs: [], related_interests: [], ideas_pivots: []
       }, 200, 30);
@@ -159,7 +169,19 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         ? normalizeTrendCountry(body?.country, { defaultCountry: 'US' })
         : null;
       if (!clusterCountry) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: INVALID_COUNTRY_MSG }, 400, -1);
-      const cb = await checkPinterestCircuitBreaker(env);
+      const rawCapsuleMode = body?.capsule_mode ?? body?.capsuleMode;
+      let capsuleMode = null;
+      if (rawCapsuleMode !== undefined && rawCapsuleMode !== null && rawCapsuleMode !== '') {
+        if (typeof rawCapsuleMode !== 'string') {
+          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'capsule_mode must be a string.' }, 400, -1);
+        }
+        const normCap = rawCapsuleMode.trim().toLowerCase();
+        if (!VALID_CAPSULE_MODES.has(normCap)) {
+          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid capsule_mode "${rawCapsuleMode}". Expected smart_compound or raw_capsule.` }, 400, -1);
+        }
+        capsuleMode = normCap;
+      }
+      const cb = await checkClusterCircuitBreakers(env);
       if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
       const cluster = await buildNewbornKeywordCluster(sql, {
         workspaceId, folderId: folderRow ? folderRow.id : null, verifiedFolder: folderRow, seedKeyword, country: clusterCountry,
@@ -167,6 +189,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         includeTerms: body?.include_terms ?? body?.includeTerms ?? [],
         excludeTerms: body?.exclude_terms ?? body?.excludeTerms ?? [],
         enrichLimit: body?.enrich_limit ?? body?.enrichLimit ?? 20,
+        ...(capsuleMode ? { capsuleMode } : {}),
         routerOptions: buildRouterOpts(env),
         env
       });
@@ -181,13 +204,16 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
     }
   });
 
-  // 3B. POST /api/newborn/cluster/enrich (Fleet 202 default; Direct allowed when targeted count <= 9)
+  // 3B. POST /api/newborn/cluster/enrich (Fleet 202 default; Direct allowed when targeted count <= 10)
   app.post('/api/newborn/cluster/enrich', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     try {
       const rawBatchLimit = body?.batch_limit ?? body?.limit;
-      if (rawBatchLimit !== undefined && rawBatchLimit !== null && rawBatchLimit !== '' && parseStrictPositiveInt(rawBatchLimit) === null) {
+      const parsedBatchLimit = (rawBatchLimit !== undefined && rawBatchLimit !== null && rawBatchLimit !== '')
+        ? parseStrictPositiveInt(rawBatchLimit)
+        : null;
+      if (rawBatchLimit !== undefined && rawBatchLimit !== null && rawBatchLimit !== '' && parsedBatchLimit === null) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer batch_limit is required.' }, 400, -1);
       }
       const rawExecMode = body?.execution_mode ?? body?.executionMode;
@@ -214,11 +240,12 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
       const clusterRow = await resolveNewbornClusterInput(sql, body, null, workspaceId, { required: true });
       const country = clusterRow.country || 'US';
       const counts = await getClusterKeywordCounts(sql, { clusterId: clusterRow.id, workspaceId, country });
-      const targetedCount = retryKeywords && retryKeywords.length > 0
+      const rawTargetedCount = retryKeywords && retryKeywords.length > 0
         ? retryKeywords.length
         : (retryErrorsOnly
           ? (counts.failed || Number(clusterRow.failed_volume_count || 0))
           : (counts.total > 0 ? counts.remaining : Number(clusterRow.remaining_unenriched_count || 0)));
+      const targetedCount = parsedBatchLimit !== null ? Math.min(rawTargetedCount, parsedBatchLimit) : rawTargetedCount;
 
       if (execMode === 'direct') {
         if (targetedCount > MAX_DIRECT_ENRICH_KEYWORDS) {
@@ -228,7 +255,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
             message: `Direct VPS enrichment is limited to ${MAX_DIRECT_ENRICH_KEYWORDS} keywords (targeted ${targetedCount}). Use Fleet (Background) mode instead.`
           }, 400, -1);
         }
-        const cb = await checkPinterestCircuitBreaker(env);
+        const cb = await checkClusterCircuitBreakers(env);
         if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
         const cluster = await enrichClusterRemainingVolumes(sql, clusterRow.id, {
           workspaceId,
@@ -324,17 +351,21 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
       }
       const effectiveBody = effectiveFolderId !== null ? { ...body, folder_id: effectiveFolderId } : { ...body, folder_id: null };
       const clusterOverrides = buildHuntOverridesFromBody(effectiveBody) || undefined;
-      return await dispatchHuntExecution({
+      const huntRes = await dispatchHuntExecution({
         sql, workspaceId, env, ctx, reply, body: effectiveBody,
         runType: 'discovery',
         keywordsCount: selectedKeywords.length,
         estimatedPins: (wsSettings) => computeEstimatedPinBudget(effectiveBody, selectedKeywords.length, wsSettings),
-        defaultShards: selectedKeywords.length,
+        projectRun: projectWireNewbornRun,
         fleetOpts: { seedQueries: selectedKeywords, selectedKeywords, clusterId, settingsOverrides: clusterOverrides, verifiedFolder: folderRow },
         directOpts: { seedQueries: selectedKeywords, clusterId, settingsOverrides: clusterOverrides, verifiedFolder: folderRow },
         fleetErrorMsg: 'Failed to dispatch Fleet Cluster Hunt.',
         extraFields: { cluster_id: clusterId, selected_keywords_count: selectedKeywords.length }
       });
+      if (huntRes && typeof huntRes === 'object' && huntRes.run && typeof huntRes.send !== 'function') {
+        return { ...huntRes, run: projectWireNewbornRun(huntRes.run) };
+      }
+      return huntRes;
     } catch (err) {
       return await handleNewbornRouteError(err, env);
     }

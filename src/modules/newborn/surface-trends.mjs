@@ -7,7 +7,9 @@
 
 import { safeString } from '../../core/pinterest/pins.mjs';
 import { computeTrendsCurveChanges } from '../../core/pinterest/trends-client.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { fetchTrendsMetricsBatch } from '../../core/pinterest/trends-metrics.mjs';
+import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   fetchPinterestInterestVolume,
   fetchPinterestBatchVelocity
@@ -39,10 +41,10 @@ export { resolveTrendsLatestAvailableDate, mergeOverlappingTrendRows };
 export async function resolveIdeaPageIntelligence(term, { router = null, country = 'US' } = {}) {
   const cleanTerm = String(term || '').trim().toLowerCase();
   if (!cleanTerm || cleanTerm.length < 2) {
-    return { found: false, term: cleanTerm, idea_url: null, internal_search_count: 0 };
+    return { found: false, term: cleanTerm, idea_url: null, internal_search_count: 0, formatted_volume: null };
   }
   const slug = slugifyInterestTerm(cleanTerm);
-  if (!slug) return { found: false, term: cleanTerm, idea_url: null, internal_search_count: 0 };
+  if (!slug) return { found: false, term: cleanTerm, idea_url: null, internal_search_count: 0, formatted_volume: null };
 
   const cleanCountry = normalizeCountryCode(country);
   const useRouter = Boolean(router && typeof router.requestJson === 'function');
@@ -62,8 +64,8 @@ export async function resolveIdeaPageIntelligence(term, { router = null, country
 
     if (intRes.status === 'fulfilled' && intRes.value?.ok) {
       const data = intRes.value.data?.resource_response?.data || intRes.value.data?.data || null;
-      const rawInterestId = String(data?.id || '').trim();
-      if (data && typeof data === 'object' && !Array.isArray(data) && /^\d+$/.test(rawInterestId) && !/^0+$/.test(rawInterestId)) {
+      const rawInterestId = normalizePinterestInterestId(data?.id);
+      if (data && typeof data === 'object' && !Array.isArray(data) && rawInterestId) {
         const rawRelated = Array.isArray(data.seo_related_interests) ? data.seo_related_interests : [];
         const rawPivots = Array.isArray(data.ideas_klp_pivots) ? data.ideas_klp_pivots : [];
         interestInfo = {
@@ -75,15 +77,19 @@ export async function resolveIdeaPageIntelligence(term, { router = null, country
           internal_search_count: Number(data.internal_search_count || 0),
           feed_update_time: data.feed_update_time || null,
           seo_breadcrumbs: Array.isArray(data.seo_breadcrumbs) ? data.seo_breadcrumbs.map((b) => safeString(b?.name || b)).filter(Boolean) : [],
-          seo_related_objects: rawRelated.map((r) => ({
-            name: safeString(r.name || r.key || ''),
-            key: safeString(r.key || r.name || ''),
-            id: String(r.id || r.origin_interest_id || ''),
-            url: r.url || `/ideas/${String(r.key || r.name || '').replace(/\s+/g, '-')}/${r.id || ''}/`
-          })).filter((r) => r.name),
+          seo_related_objects: rawRelated.map((r) => {
+            const relId = normalizePinterestInterestId(r.id ?? r.origin_interest_id);
+            const relSlug = slugifyInterestTerm(r.url_name || r.key || r.name || '');
+            return {
+              name: safeString(r.name || r.key || ''),
+              key: safeString(r.key || r.name || ''),
+              id: relId,
+              url: r.url || (relSlug ? (relId ? `/ideas/${relSlug}/${relId}/` : `/ideas/${relSlug}/`) : '')
+            };
+          }).filter((r) => r.name),
           ideas_pivots: rawPivots.map((p) => {
             const pivotUrl = safeString(p.pivot_url || '');
-            const pivotId = pivotUrl.split('/').filter(Boolean).pop() || '';
+            const pivotId = normalizePinterestInterestId(pivotUrl.split('/').filter(Boolean).pop());
             return { label: safeString(p.pivot_display_text || ''), full_name: safeString(p.pivot_full_name || ''), url: pivotUrl, id: pivotId };
           }).filter((p) => p.full_name)
         };
@@ -102,19 +108,20 @@ export async function resolveIdeaPageIntelligence(term, { router = null, country
       fetchPinterestInterestVolume(cleanTerm),
       fetchPinterestBatchVelocity(cleanTerm, [cleanTerm], cleanCountry)
     ]);
-    const resolvedId = intRes.status === 'fulfilled' ? String(intRes.value?.id || '').trim() : '';
-    if (intRes.status === 'fulfilled' && intRes.value && /^\d+$/.test(resolvedId) && !/^0+$/.test(resolvedId)) {
-      interestInfo = intRes.value;
+    const resolvedId = intRes.status === 'fulfilled' ? normalizePinterestInterestId(intRes.value?.id) : null;
+    if (intRes.status === 'fulfilled' && intRes.value && resolvedId) {
+      interestInfo = { ...intRes.value, id: resolvedId };
     }
     if (velMapRes.status === 'fulfilled' && velMapRes.value instanceof Map) {
       velocityInfo = velMapRes.value.get(cleanTerm) || null;
     }
   }
 
-  if (!interestInfo || !interestInfo.id || interestInfo.id === '0') {
+  const validInterestId = normalizePinterestInterestId(interestInfo?.id);
+  if (!interestInfo || !validInterestId) {
     return {
       found: false, term: cleanTerm, id: null, key: cleanTerm, url_name: slug, idea_url: null,
-      internal_search_count: 0, formatted_volume: '0',
+      internal_search_count: 0, formatted_volume: null,
       weekly_change: velocityInfo?.weekly_change ?? null,
       monthly_change: velocityInfo?.monthly_change ?? null,
       yearly_change: velocityInfo?.yearly_change ?? null,
@@ -128,30 +135,36 @@ export async function resolveIdeaPageIntelligence(term, { router = null, country
   return {
     found: true,
     term: cleanTerm,
-    id: String(interestInfo.id),
+    id: validInterestId,
     key: interestInfo.key || cleanTerm,
     display_name: interestInfo.display_name || interestInfo.name || interestInfo.key || cleanTerm,
     url_name: urlName,
-    idea_url: `https://www.pinterest.com/ideas/${urlName}/${interestInfo.id}/`,
+    idea_url: `https://www.pinterest.com/ideas/${urlName}/${validInterestId}/`,
     internal_search_count: searchCount,
-    formatted_volume: searchCount > 0 ? searchCount.toLocaleString('en-US') : '0',
+    formatted_volume: searchCount > 0 ? searchCount.toLocaleString('en-US') : null,
     weekly_change: velocityInfo?.weekly_change ?? null,
     monthly_change: velocityInfo?.monthly_change ?? null,
     yearly_change: velocityInfo?.yearly_change ?? null,
     feed_update_time: interestInfo.feed_update_time || null,
     seo_breadcrumbs: Array.isArray(interestInfo.seo_breadcrumbs) ? interestInfo.seo_breadcrumbs : [],
-    related_interests: (interestInfo.seo_related_objects || []).map((r) => ({
-      name: r.name || r.key,
-      key: r.key || r.name,
-      id: String(r.id || ''),
-      url: toPinterestIdeaUrl(r.url, String(r.key || r.name || '').replace(/\s+/g, '-'), r.id)
-    })),
-    ideas_pivots: (interestInfo.ideas_pivots || []).map((p) => ({
-      label: p.label,
-      full_name: p.full_name,
-      id: p.id,
-      url: toPinterestIdeaUrl(p.url, String(p.full_name || '').toLowerCase().replace(/\s+/g, '-'), p.id)
-    }))
+    related_interests: (interestInfo.seo_related_objects || []).map((r) => {
+      const cleanRelId = normalizePinterestInterestId(r.id);
+      return {
+        name: r.name || r.key,
+        key: r.key || r.name,
+        id: cleanRelId,
+        url: toPinterestIdeaUrl(r.url, slugifyInterestTerm(r.key || r.name || ''), cleanRelId)
+      };
+    }),
+    ideas_pivots: (interestInfo.ideas_pivots || []).map((p) => {
+      const cleanPivId = normalizePinterestInterestId(p.id);
+      return {
+        label: p.label,
+        full_name: p.full_name,
+        id: cleanPivId,
+        url: toPinterestIdeaUrl(p.url, slugifyInterestTerm(p.full_name || p.label || ''), cleanPivId)
+      };
+    })
   };
 }
 
@@ -200,7 +213,14 @@ export async function harvestGrowingTrendsSurface(router, {
     moments ? `&moments=${encodeURIComponent(String(moments).trim())}` : ''
   ].join('');
 
-  const latestDate = endDate || await resolveTrendsLatestAvailableDate(router);
+  let latestDate = endDate || null;
+  if (!latestDate) {
+    try {
+      latestDate = await resolveTrendsLatestAvailableDate(router);
+    } catch (err) {
+      return { ok: false, ...baseRes, latest_available_date: null, trends: [], terms: [], pins: [], error: redactSecrets(err?.message || 'trends_latest_date_unavailable') };
+    }
+  }
   const listUrl = `https://trends.pinterest.com/top_trends_filtered/?country=${cleanCountry}&trendsPreset=${presetCode}&rankingMethod=${presetCode}${seasonalParam}${interestParam}${extraParams}&endDate=${encodeURIComponent(latestDate)}&numTermsToReturn=${clampedLimit}`;
   const res = await router.requestJson(listUrl, TRENDS_API_OPTS);
 
@@ -230,17 +250,20 @@ export async function harvestGrowingTrendsSurface(router, {
 
   const trimmedTrends = dedupedTrends.slice(0, clampedLimit);
 
+  let forecastError = null;
   if (fetch90dForecast && trimmedTrends.length > 0) {
-    const forecastSlice = trimmedTrends.slice(0, 12).map((t) => t.term);
-    const metricsUrl = `https://trends.pinterest.com/metrics/?terms=${encodeURIComponent(forecastSlice.join(','))}&country=${cleanCountry}&predicted_days=90`;
-    const metricsRes = await router.requestJson(metricsUrl, TRENDS_API_OPTS);
-    if (metricsRes.ok && metricsRes.data && typeof metricsRes.data === 'object') {
-      const metricsPayload = metricsRes.data.metrics || metricsRes.data.data || metricsRes.data;
-      for (const tr of trimmedTrends) applyForecastSeriesToTrend(tr, metricsPayload?.[tr.term]);
+    try {
+      const batch = await fetchTrendsMetricsBatch(trimmedTrends.map((t) => t.term), {
+        country: cleanCountry, endDate: latestDate, router, chunkSize: 12, concurrency: 4
+      });
+      for (const tr of trimmedTrends) applyForecastSeriesToTrend(tr, batch.results.get(tr.term));
+    } catch (err) {
+      forecastError = redactSecrets(err?.message || 'trends_metrics_unavailable');
+      console.warn(`[surface-trends] /metrics/ forecast batch failed (${cleanCountry}):`, forecastError);
     }
   }
 
-  if (typeof sql === 'function' && trimmedTrends.length > 0) {
+  if (typeof sql === 'function' && trimmedTrends.length > 0 && !forecastError) {
     await setTrendsCacheEntry(sql, {
       cacheKind: 'top_trends', country: cleanCountry, filterKey,
       payload: { trends: trimmedTrends, latest_available_date: latestDate, fetched_limit: clampedLimit },
@@ -248,7 +271,10 @@ export async function harvestGrowingTrendsSurface(router, {
     });
   }
 
-  return { ok: true, ...baseRes, latest_available_date: latestDate, trends: trimmedTrends, terms: trimmedTrends.map((t) => t.term), pins };
+  return {
+    ok: true, ...baseRes, latest_available_date: latestDate, trends: trimmedTrends,
+    terms: trimmedTrends.map((t) => t.term), pins, ...(forecastError ? { forecast_error: forecastError } : {})
+  };
 }
 
 /**
@@ -300,7 +326,13 @@ export async function harvestZeroQueryPopularSurface(router, { country = 'US' } 
   if (termsSet.size > 0 || pins.length > 0) return buildPopularResult(true, false);
 
   const cleanCountry = normalizeCountryCode(country);
-  const latestDate = await resolveTrendsLatestAvailableDate(router);
+  let latestDate;
+  try {
+    latestDate = await resolveTrendsLatestAvailableDate(router);
+  } catch (err) {
+    console.warn('[surface-trends] zero-query fallback latest_available_date failed:', redactSecrets(err?.message || String(err)));
+    return buildPopularResult(false, true);
+  }
   const fallbackUrl = `https://trends.pinterest.com/top_trends_filtered/?country=${cleanCountry}&trendsPreset=1&rankingMethod=1&endDate=${encodeURIComponent(latestDate)}&numTermsToReturn=15`;
   const fbRes = await router.requestJson(fallbackUrl, TRENDS_API_OPTS);
 

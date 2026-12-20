@@ -11,6 +11,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { parseCreateFolderSpec } from './intake-folder-tx.mjs';
+import { assertUniqueCampaignNameTx } from './folders-crud-helpers.mjs';
 
 export const MAX_INTAKE_KEYWORDS = 500;
 const MAX_CAMPAIGN_NAME_LENGTH = 255;
@@ -150,29 +151,39 @@ export function normalizeIntakeKeywordList(options = {}) {
   return unique;
 }
 
-export function resolveEnabledOverride(raw) {
-  if (raw === true || raw === 'true' || raw === 1) return true;
-  if (raw === false || raw === 'false' || raw === 0) return false;
+function parseStrictSurfaceEnabled(v) {
+  if (v === undefined || v === null) return null;
+  const val = (typeof v === 'object' && !Array.isArray(v)) ? v.enabled : v;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  if (typeof val === 'string') {
+    const lower = val.trim().toLowerCase();
+    if (lower === 'true' || lower === '1' || lower === 'yes' || lower === 'on') return true;
+    if (lower === 'false' || lower === '0' || lower === 'no' || lower === 'off') return false;
+  }
   return null;
 }
 
+/**
+ * Parses explicit per-request Newborn surface overrides strictly without synthesizing
+ * `enabled: true` for omitted keys and without retired `related_pin_snowball` keys.
+ */
 export function buildIntakeSurfaceOverrides(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const isOn = (v, def = true) => (v === undefined ? def : (typeof v === 'object' && v !== null ? v.enabled !== false : v !== false));
-  const isOptIn = (v) => (typeof v === 'object' && v !== null ? v.enabled === true : v === true);
-  const boardsOn = isOn(raw.boards, true);
-  const relRaw = raw.related_pins !== undefined
-    ? raw.related_pins
-    : (raw.related_pin_snowball !== undefined ? raw.related_pin_snowball : raw.related);
-  const homeRaw = raw.home_feed;
-  return {
-    pin_serp_capsules: { enabled: isOn(raw.search, true) },
-    ideas_feeds: { enabled: isOn(raw.idea_page, true) },
-    fresh_boards: { enabled: boardsOn },
-    board_more_ideas: { enabled: boardsOn },
-    ...(relRaw !== undefined ? { related_pin_snowball: { enabled: isOptIn(relRaw) } } : {}),
-    ...(homeRaw !== undefined ? { home_feed: { enabled: isOptIn(homeRaw) } } : {})
-  };
+  const out = {};
+  const searchVal = parseStrictSurfaceEnabled(raw.search ?? raw.pin_serp_capsules);
+  if (searchVal !== null) out.pin_serp_capsules = { enabled: searchVal };
+  const ideaVal = parseStrictSurfaceEnabled(raw.idea_page ?? raw.ideas_feeds ?? raw.ideas);
+  if (ideaVal !== null) out.ideas_feeds = { enabled: ideaVal };
+  const boardsVal = parseStrictSurfaceEnabled(raw.boards ?? raw.fresh_boards);
+  if (boardsVal !== null) {
+    out.fresh_boards = { enabled: boardsVal };
+    out.board_more_ideas = { enabled: boardsVal };
+    if (boardsVal === false) out.board_feed = { enabled: false };
+  }
+  const homeVal = parseStrictSurfaceEnabled(raw.home_feed ?? raw.home);
+  if (homeVal !== null) out.home_feed = { enabled: homeVal };
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 /**
@@ -305,26 +316,34 @@ export async function findOrCreateCampaignFolderTx(tx, options = {}) {
     throw createHttpError(400, 'Valid positive integer source_cluster_id is required.', { code: 'BAD_REQUEST' });
   }
 
-  const existingRows = await tx`
-    SELECT id, name, workspace_id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled, pin_graph_rules, source_cluster_id, metadata
-    FROM keyword_folders
-    WHERE workspace_id = ${wid} AND LOWER(BTRIM(name)) = LOWER(${cleanName})
-    ORDER BY id ASC
-    LIMIT 1
-    FOR UPDATE;
-  `;
-  if (existingRows?.[0]?.id) {
-    let row = existingRows[0];
-    if (cleanClusterId !== null && (row.source_cluster_id === null || row.source_cluster_id === undefined)) {
-      const stamped = await tx`
-        UPDATE keyword_folders
-        SET source_cluster_id = ${cleanClusterId}, updated_at = NOW()
-        WHERE id = ${Number(row.id)} AND workspace_id = ${wid} AND source_cluster_id IS NULL
-        RETURNING id, name, workspace_id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled, pin_graph_rules, source_cluster_id, metadata;
-      `;
-      if (stamped?.[0]?.id) row = stamped[0];
+  const strictCreate = Boolean(options?.strictCreate ?? options?.strict_create ?? false);
+  if (strictCreate) {
+    await assertUniqueCampaignNameTx(tx, { workspaceId: wid, name: cleanName });
+  } else {
+    const lockKey = `kf_name:${wid}:${cleanName.toLowerCase()}`;
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${lockKey})) AS locked;`;
+    const existingRows = await tx`
+      SELECT id, name, workspace_id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled,
+             velocity_tracking_enabled, pin_graph_rules, source_cluster_id, metadata
+      FROM keyword_folders
+      WHERE workspace_id = ${wid} AND LOWER(BTRIM(name)) = LOWER(${cleanName})
+      ORDER BY id ASC
+      LIMIT 1
+      FOR UPDATE;
+    `;
+    if (existingRows?.[0]?.id) {
+      let row = existingRows[0];
+      if (cleanClusterId !== null && (row.source_cluster_id === null || row.source_cluster_id === undefined)) {
+        const stamped = await tx`
+          UPDATE keyword_folders
+          SET source_cluster_id = ${cleanClusterId}, updated_at = NOW()
+          WHERE id = ${Number(row.id)} AND workspace_id = ${wid} AND source_cluster_id IS NULL
+          RETURNING id, name, workspace_id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled, pin_graph_rules, source_cluster_id, metadata;
+        `;
+        if (stamped?.[0]?.id) row = stamped[0];
+      }
+      return { folder: normalizeFolderSummaryRow(row, wid), created: false };
     }
-    return { folder: normalizeFolderSummaryRow(row, wid), created: false };
   }
 
   const spec = parseCreateFolderSpec({ ...options, name: cleanName, source_cluster_id: cleanClusterId });

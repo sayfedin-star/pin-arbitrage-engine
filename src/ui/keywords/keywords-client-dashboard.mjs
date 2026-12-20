@@ -185,14 +185,23 @@ export function getKeywordsClientDashboardMembers() {
         },
 
         get totalMonitoredPins() {
+          if (this.keywordsServerPaginated && this.keywordsTotalMonitoredPins !== null && this.keywordsTotalMonitoredPins !== undefined) {
+            return Number(this.keywordsTotalMonitoredPins);
+          }
           return (this.keywords || []).reduce((acc, k) => acc + this.getKeywordTotalPins(k), 0);
         },
 
         get totalActivePinsCount() {
+          if (this.keywordsServerPaginated && this.keywordsTotalActivePins !== null && this.keywordsTotalActivePins !== undefined) {
+            return Number(this.keywordsTotalActivePins);
+          }
           return (this.keywords || []).reduce((acc, k) => acc + Number(k.active_pins_count ?? k.current_pin_count ?? 0), 0);
         },
 
         get totalDisplacedPinsCount() {
+          if (this.keywordsServerPaginated && this.keywordsTotalDisplacedPins !== null && this.keywordsTotalDisplacedPins !== undefined) {
+            return Number(this.keywordsTotalDisplacedPins);
+          }
           return (this.keywords || []).reduce((acc, k) => acc + Number(k.displaced_pins_count ?? k.vault_pin_count ?? 0), 0);
         },
 
@@ -222,13 +231,30 @@ export function getKeywordsClientDashboardMembers() {
           return (this.keywords || []).filter(k => k?.search_volume !== null && k?.search_volume !== undefined && k?.search_volume !== '' && Number.isFinite(Number(k.search_volume)) && Number(k.search_volume) > 0).length;
         },
 
+        get scheduledSyncStatusBadge() {
+          if (String(this.appSettings?.execution_mode || '').toLowerCase() === 'direct') {
+            return { label: 'Direct Mode', cls: 'kw-p' };
+          }
+          if (this.effectiveDashboardTotalCount === 0) {
+            return { label: 'Idle (0 KW)', cls: 'kw-p' };
+          }
+          if (this.activeKeywordsCount === 0) {
+            return { label: 'Paused', cls: 'kw-amb' };
+          }
+          return { label: 'Operational', cls: 'kw-em' };
+        },
+
         get nightlySyncCountdown() {
-          const now = new Date();
-          const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 2, 0, 0));
-          const diffMs = Math.max(0, next.getTime() - now.getTime());
+          const nowMs = Date.now() + (this.syncClockTick ? 0 : 0);
+          const now = new Date(nowMs);
+          let nextMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 1, 17, 0);
+          if (nextMs <= nowMs) {
+            nextMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 1, 17, 0);
+          }
+          const diffMs = Math.max(0, nextMs - nowMs);
           const hrs = Math.floor(diffMs / 3600000);
           const mins = Math.floor((diffMs % 3600000) / 60000);
-          return 'Next cycle in ' + hrs + 'h ' + mins + 'm UTC';
+          return 'Next cycle 01:17 UTC (in ' + hrs + 'h ' + mins + 'm)';
         },
 
         getActiveSerpPercentage(kw) {
@@ -278,11 +304,20 @@ export function getKeywordsClientDashboardMembers() {
               this.keywordsTotal = total;
               this.keywordsActiveCount = data.active_count != null ? Number(data.active_count) : null;
               this.keywordsPausedCount = data.paused_count != null ? Number(data.paused_count) : null;
+              const rawMonitored = data.total_monitored_pins ?? data.kpis?.total_monitored_pins;
+              const rawActPins = data.total_active_pins ?? data.kpis?.total_active_pins;
+              const rawDispPins = data.total_displaced_pins ?? data.kpis?.total_displaced_pins;
+              this.keywordsTotalMonitoredPins = rawMonitored != null && Number.isFinite(Number(rawMonitored)) ? Number(rawMonitored) : null;
+              this.keywordsTotalActivePins = rawActPins != null && Number.isFinite(Number(rawActPins)) ? Number(rawActPins) : null;
+              this.keywordsTotalDisplacedPins = rawDispPins != null && Number.isFinite(Number(rawDispPins)) ? Number(rawDispPins) : null;
             } else {
               this.keywordsServerPaginated = false;
               this.keywordsTotal = rows.length;
               this.keywordsActiveCount = null;
               this.keywordsPausedCount = null;
+              this.keywordsTotalMonitoredPins = null;
+              this.keywordsTotalActivePins = null;
+              this.keywordsTotalDisplacedPins = null;
             }
             this.keywords = this._freezeRows(rows.map(k => this.normalizeKeyword(k)));
           } catch (err) {

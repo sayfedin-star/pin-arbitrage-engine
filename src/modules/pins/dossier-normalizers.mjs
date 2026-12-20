@@ -8,6 +8,7 @@
 import { parseJsonArray } from '../../utils.mjs';
 import { extractIdeaIdFromUrl as extractIdeaIdFromAnnotationUrl } from '../../core/pinterest/pin-formatter-annotations.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
+import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
 import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   decodeWireTextOnce,
@@ -156,9 +157,8 @@ function extractLinkedAnnotationsFromRaw(raw) {
     const url = typeof item.url === 'string' && item.url.trim()
       ? sanitizeWireUrlOrRelativePath(item.url, { pinterestBase: true })
       : null;
-    const rawId = item.idea_id || item.annotation_id || item.id || extractIdeaIdFromAnnotationUrl(url);
-    const rawIdStr = toSafePrimitiveString(rawId).trim();
-    const ideaId = rawIdStr && rawIdStr !== '0' ? rawIdStr : null;
+    const rawId = item.idea_id ?? item.annotation_id ?? item.id ?? extractIdeaIdFromAnnotationUrl(url);
+    const ideaId = normalizePinterestInterestId(rawId);
     if (url || ideaId) out.push(markWireDecoded({ name, idea_id: ideaId, url }));
   }
   return markWireDecoded(out);

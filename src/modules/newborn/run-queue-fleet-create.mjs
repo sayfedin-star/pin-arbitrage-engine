@@ -24,6 +24,7 @@ import {
   assertClusterInWorkspace,
   reapStaleNewbornRuns
 } from './run-queue-state.mjs';
+import { projectWireNewbornRun } from './run-queue-wire.mjs';
 
 const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowball', 'auto_cycle', 'scheduled_rehunt']);
 
@@ -39,10 +40,10 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   }
 
   const {
-    runType: rawRunType = 'discovery', seedQueries = [], seedBoards = [], seedPinIds = [], selectedKeywords = [],
+    runType: rawRunType = 'discovery', seedQueries = [], seedBoards = [], selectedKeywords = [],
     folderId = null, workspaceId = 1, clusterId = null,
     chainedAfterIntakeBatchId = null, chained_after_intake_batch_id = null,
-    settingsOverrides = null, shards = null, env = null,
+    settingsOverrides = null, shards = null, force = false, env = null,
     dedupActiveFolderWindowHours = null, nowMs = Date.now(),
     wsSettings: preloadedWsSettings = null,
     verifiedFolder = null
@@ -60,9 +61,6 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
       .filter(Boolean)
   ));
   const normalizedBoards = Array.isArray(seedBoards) ? seedBoards.filter(Boolean).slice(0, 50) : [];
-  const normalizedPinIds = Array.isArray(seedPinIds)
-    ? Array.from(new Set(seedPinIds.map((p) => String(p || '').trim()).filter(Boolean))).slice(0, 50)
-    : [];
 
   const hasExplicitShards = shards !== null && shards !== undefined && shards !== '' && Number.isFinite(Number(shards)) && Number(shards) > 0;
   const rawShards = hasExplicitShards ? Math.max(1, Math.min(20, Math.round(Number(shards)))) : null;
@@ -75,7 +73,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   const effectiveFolderId = numericFolderId ?? (Number(clusterRow?.folder_id) > 0 ? Number(clusterRow.folder_id) : null);
   if (effectiveFolderId !== null) {
     const folderRow = await resolveVerifiedFolder(sql, effectiveFolderId, wid, verifiedFolder);
-    if (isNewbornFolderPaused(folderRow)) {
+    if (isNewbornFolderPaused(folderRow) && force !== true) {
       const isToggleDisabled = folderRow?.newborn_crawl_enabled === false;
       const err = new Error(
         isToggleDisabled
@@ -123,17 +121,24 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     runType,
     keywords: combinedKeywords,
     seedBoards: normalizedBoards,
-    seedPinIds: normalizedPinIds,
     settingsOverrides: effectiveOverrides,
     workspaceSettings: wsSettings,
     requestedShards: rawShards,
     maxShards: 20
   });
   const clampedShards = shardPlan.effectiveShards;
+  if (clampedShards <= 0 || shardPlan.strategy === 'empty') {
+    return {
+      ok: false,
+      status: 400,
+      missingToken: false,
+      error: 'NO_DISCOVERY_SURFACES_ENABLED',
+      message: 'At least one Newborn discovery surface must be enabled (Search, Idea Page, Boards, or Home Feed).'
+    };
+  }
 
   const baseSnapshot = effectiveOverrides && typeof effectiveOverrides === 'object' ? { ...effectiveOverrides } : {};
   if (normalizedBoards.length > 0) baseSnapshot.seed_boards = normalizedBoards;
-  if (normalizedPinIds.length > 0) baseSnapshot.seed_pin_ids = normalizedPinIds;
   baseSnapshot.shard_plan = {
     strategy: shardPlan.strategy,
     effective_shards: shardPlan.effectiveShards,
@@ -237,7 +242,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
       workflow: 'newborn-hunter.yml',
       repo: cleanRepo,
       related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
-      run: createdRow
+      run: projectWireNewbornRun(createdRow)
     };
   }
 
@@ -295,6 +300,6 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     workflow: 'newborn-hunter.yml',
     repo: ghRes.githubRepo,
     related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
-    run: createdRow
+    run: projectWireNewbornRun(createdRow)
   };
 }

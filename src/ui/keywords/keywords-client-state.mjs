@@ -12,7 +12,6 @@ export function getKeywordsClientStateMembers() {
         isMobileMenuOpen: false,
         viewModeLevel: (window.__INITIAL_KEYWORD_SLUG__ && String(window.__INITIAL_KEYWORD_SLUG__).trim()) ? 'serp_studio' : 'dashboard',
         activeFolderId: window.__INITIAL_FOLDER_ID__ ? Number(window.__INITIAL_FOLDER_ID__) : null,
-        folderSwitcherOpen: false,
         folderDropdownOpen: false,
         isColumnsOpen: false,
         isSerpColumnsOpen: false,
@@ -22,12 +21,16 @@ export function getKeywordsClientStateMembers() {
         keywordsTotal: 0,
         keywordsActiveCount: null,
         keywordsPausedCount: null,
+        keywordsTotalMonitoredPins: null,
+        keywordsTotalActivePins: null,
+        keywordsTotalDisplacedPins: null,
         keywordsServerPaginated: false,
         _keywordsSearchTimer: null,
+        syncClockTick: Date.now(),
+        _syncClockTimerId: null,
         folders: [],
         currentKeywordFolders: [],
         isKeywordsLoading: false,
-        isFoldersLoading: false,
         dashboardSearch: '',
         dashboardFolderFilter: 'ALL',
         dashboardStatusFilter: 'ALL',
@@ -45,6 +48,10 @@ export function getKeywordsClientStateMembers() {
         intakeExpansionLoading: false,
         intakeExpansionSourceTab: 'all',
         intakeExpansionCandidates: [],
+        _intakeRunExpansionManual: false,
+        _parsedIntakeTextCache: null,
+        _parsedIntakeListCache: [],
+        _parsedIntakeSetCache: null,
         intakeForm: {
           keywordsText: '',
           folder_id: window.__INITIAL_FOLDER_ID__ ? String(window.__INITIAL_FOLDER_ID__) : '',
@@ -53,13 +60,13 @@ export function getKeywordsClientStateMembers() {
           trackingMode: 'newborn_and_serp',
           extract_newborn_pins: true,
           serp_top_n: 25,
+          serp_top_n_override: false,
           run_expansion: true,
-          enable_related_pins: false,
+          guest_only_discovery: false,
           surfaces: {
             search: true,
             idea_page: true,
             boards: true,
-            related_pins: false,
             home_feed: false
           }
         },
@@ -67,6 +74,7 @@ export function getKeywordsClientStateMembers() {
         isBulkFolderModalOpen: false,
         bulkTargetFolderId: '',
         isCreateFolderModalOpen: false,
+        newFolderConflict: null,
         newFolder: { name: '', description: '', color: '#334155' },
 
         isFleetDispatchModalOpen: false,
@@ -78,6 +86,8 @@ export function getKeywordsClientStateMembers() {
         appSettings: {
           default_serp_top_n: 25,
           default_country: 'US',
+          execution_mode: 'fleet',
+          guest_only_discovery: false,
           pin_graph_rules: {
             min_repins: 1500,
             max_pages: 20
@@ -143,7 +153,6 @@ export function getKeywordsClientStateMembers() {
         isExtractingRelatedBulk: false,
         isKeywordSwitcherOpen: false,
         keywordSwitcherQuery: '',
-        expandedPinTagIds: {},
         activeVisualTagFilter: '',
         activeVisualTagPair: null,
         activeDomainFilter: '',
@@ -173,7 +182,6 @@ export function getKeywordsClientStateMembers() {
 
         // Trends & Taxonomy Intelligence
         trendsData: null,
-        relatedInterestsData: null,
         isTrendsLoading: false,
         popularPinsView: 'collage',
 

@@ -416,8 +416,9 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
       concurrency: 1, jitterMinMs: 0, jitterMaxMs: 0,
       fetchImpl: async (url) => {
         const u = String(url);
+        if (u.includes('trends.pinterest.com/latest_available_date/')) return okJson({ date: '2026-09-08' });
         if (u.includes('trends.pinterest.com/metrics/')) {
-          assert.ok(u.includes('country=GB') && u.includes('predicted_days=90'), 'cluster_sync metrics fetch must propagate non-US country & predicted_days=90');
+          assert.ok(u.includes('country=GB') && !u.includes('predicted_days='), 'cluster_sync metrics fetch must propagate non-US country and omit US-only predicted_days');
           return okJson({
             'autumn porch': {
               normalized_trends: { '2026-08-01': 20, '2026-09-01': 60, '2026-09-08': 80 },

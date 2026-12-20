@@ -224,7 +224,8 @@ function assertPlainSettingsObject(val, fieldName) {
   }
 }
 
-const KNOWN_EXT_SURFACE_KEYS = new Set(['search', 'boards', 'idea_page', 'home_feed', 'related_pins']);
+const KNOWN_EXT_SURFACE_KEYS = new Set(['search', 'boards', 'idea_page', 'home_feed']);
+const RETIRED_EXT_SURFACE_KEYS = new Set(['related_pins']);
 
 export function assertWorkspaceSettingsPatchObjects(patch = {}) {
   assertPlainSettingsObject(patch.extraction_targets, 'extraction_targets');
@@ -242,7 +243,7 @@ export function extractExtraExtractionTargetKeys(rawExistingExt = {}) {
   const extra = {};
   for (const [k, v] of Object.entries(rawExistingExt || {})) {
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-    if (!KNOWN_EXT_SURFACE_KEYS.has(k)) {
+    if (!KNOWN_EXT_SURFACE_KEYS.has(k) && !RETIRED_EXT_SURFACE_KEYS.has(k)) {
       extra[k] = k === 'dismissed_creator_handles' ? normalizeDismissedCreatorHandles(v) : v;
     }
   }

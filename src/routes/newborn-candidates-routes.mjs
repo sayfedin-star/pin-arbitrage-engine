@@ -222,15 +222,21 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const explicitExecMode = typeof body?.execution_mode === 'string' && body.execution_mode.trim() ? body.execution_mode.trim() : null;
     const rawNewFolderName = body?.new_folder_name ?? body?.newFolderName ?? body?.destinations?.new_folder_name ?? null;
     const cleanNewFolderName = typeof rawNewFolderName === 'string' && rawNewFolderName.trim() ? rawNewFolderName.trim() : null;
+    const strictCreate = Boolean(
+      body?.strict_create === true || body?.strictCreate === true ||
+      body?.destinations?.strict_create === true || body?.destinations?.strictCreate === true
+    );
     const resolvedDestinations = body?.destinations
       ? {
           ...body.destinations,
-          ...(cleanNewFolderName ? { new_folder_name: cleanNewFolderName } : {})
+          ...(cleanNewFolderName ? { new_folder_name: cleanNewFolderName } : {}),
+          ...(strictCreate ? { strict_create: true } : {})
         }
       : {
           promote_to_daily_ssot: body?.promote_to_daily_ssot !== false,
           promote_to_campaign_folder_id: body?.folder_id ?? body?.folderId ?? body?.promote_to_campaign_folder_id ?? null,
           ...(cleanNewFolderName ? { new_folder_name: cleanNewFolderName } : {}),
+          ...(strictCreate ? { strict_create: true } : {}),
           promote_top_annotation_as_keyword: Boolean(body?.promote_top_annotation_as_keyword || body?.keyword),
           keyword: body?.keyword || null,
           promote_to_cluster_seeds: Boolean(body?.promote_to_cluster_seeds)
@@ -241,6 +247,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
       pinsResult = await promoteNewbornCandidates(sql, {
         pinIds, workspaceId,
         destinations: resolvedDestinations,
+        ...(strictCreate ? { strictCreate: true, strict_create: true } : {}),
         source: body?.source || 'manual',
         notes: body?.notes || '',
         executionMode: explicitExecMode,
@@ -301,19 +308,33 @@ export async function newbornCandidatesRoutesPlugin(app) {
     }
     const errRes = await guardOwnership(sql, searchParams, workspaceId);
     if (errRes) return errRes;
-    const { page, limit } = parseCampaignRoomPagination(searchParams, { defaultLimit: 50, maxLimit: 50 });
+    const rawFields = String(searchParams.get('fields') || '').trim().toLowerCase();
+    const fields = rawFields === 'keywords_only' ? 'keywords_only' : 'full';
+    let page;
+    let limit;
+    if (fields === 'keywords_only') {
+      const rawPage = Number(searchParams.get('page'));
+      const rawLim = Number(searchParams.get('limit'));
+      page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.trunc(rawPage) : 1;
+      limit = Number.isFinite(rawLim) && rawLim >= 1 ? Math.min(500, Math.trunc(rawLim)) : 500;
+    } else {
+      ({ page, limit } = parseCampaignRoomPagination(searchParams, { defaultLimit: 50, maxLimit: 50 }));
+    }
     const taxonomyOnly = String(searchParams.get('taxonomy_only') || '').toLowerCase() === 'true';
     const minVolume = Math.max(0, Number(searchParams.get('min_volume') || 0) || 0);
     const pageData = await getNewbornClusterKeywordsPage(sql, clusterId, {
       workspaceId,
       page,
       limit,
-      q: searchParams.get('q') || '',
+      q: searchParams.get('q') ?? searchParams.get('search') ?? '',
+      includeTerms: searchParams.get('include_terms') ?? searchParams.get('includeTerms') ?? '',
+      excludeTerms: searchParams.get('exclude_terms') ?? searchParams.get('excludeTerms') ?? '',
       source: searchParams.get('source') || 'all',
       taxonomyOnly,
       minVolume,
       sort: searchParams.get('sort') || 'score',
-      sortDir: searchParams.get('sort_dir') || 'desc'
+      sortDir: searchParams.get('sort_dir') || 'desc',
+      fields
     });
     if (!pageData) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Keyword cluster #${clusterId} not found.` }, 404, -1);
     return jsonResponse(enforceClusterWireBudget({ success: true, ...pageData }, { listPath: 'keywords' }), 200, 15);

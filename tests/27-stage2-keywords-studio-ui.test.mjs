@@ -113,8 +113,8 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     assert.equal(kw.appSettings.default_serp_top_n, 25);
     assert.equal(kw.intakeForm.serp_top_n, 25);
     assert.equal(kw.fleetDispatchMaxPins, 25);
-    assert.equal(kw.intakeForm.enable_related_pins, false);
-    assert.equal(kw.intakeForm.surfaces.related_pins, false);
+    assert.equal('enable_related_pins' in kw.intakeForm, false);
+    assert.equal('related_pins' in kw.intakeForm.surfaces, false);
 
     await kw.selectKeyword({ id: 7, keyword: 'boho lamp' }, false);
     await new Promise((resolve) => setTimeout(resolve, 10));

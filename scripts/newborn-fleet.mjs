@@ -200,6 +200,19 @@ export function parseNewbornFleetArgs(argv = process.argv.slice(2), env = proces
 async function executeNewbornFleetCli(argv = process.argv.slice(2), options = {}) {
   const env = options.env || process.env;
   const parsedArgs = parseNewbornFleetArgs(argv, env);
+  const consolidateSqlOptions = parsedArgs.mode === 'consolidate'
+    ? { connection: { statement_timeout: 120000 } }
+    : undefined;
+  const mergedSqlOptions = (options.sqlOptions || consolidateSqlOptions)
+    ? {
+        ...(consolidateSqlOptions || {}),
+        ...(options.sqlOptions || {}),
+        connection: {
+          ...(consolidateSqlOptions?.connection || {}),
+          ...(options.sqlOptions?.connection || {})
+        }
+      }
+    : undefined;
 
   return await runFleetLifecycle(
     `newborn-fleet-${parsedArgs.mode}`,
@@ -233,6 +246,7 @@ async function executeNewbornFleetCli(argv = process.argv.slice(2), options = {}
     {
       ...(options.setDefaultDispatcher !== undefined ? { setDefaultDispatcher: options.setDefaultDispatcher } : {}),
       ...(options.enableHttpKeepAlive !== undefined ? { enableHttpKeepAlive: options.enableHttpKeepAlive } : {}),
+      ...(mergedSqlOptions ? { sqlOptions: mergedSqlOptions } : {}),
       sqlClient: options.sqlClient || null,
       lease: options.lease || null,
       leaseOptions: options.leaseOptions || {},
@@ -262,6 +276,7 @@ if (isDirectRun) {
         ok: res?.ok ?? res?.success ?? true,
         mode: res?.effectiveMode || res?.run_type || 'done',
         status: consolidatedStatus || res?.status || 'ok',
+        ...(res?.partial_timeout ? { partial_timeout: true, stop_reason: res?.stop_reason || 'worker_wall_clock_budget' } : {}),
         taskCount: res?.taskCount,
         skipReason: res?.skipReason
       })));

@@ -16,6 +16,8 @@ import {
 } from '../workspaces/context.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../workspaces/settings-helpers.mjs';
 
+const SQL_BATCH_CHUNK_SIZE = 500;
+
 function parseOptionalFolderId(folderId) {
   if (folderId === null || folderId === undefined || folderId === '') return null;
   const n = Number(folderId);
@@ -46,26 +48,31 @@ export async function filterKnownAndDiscardedCandidates(sql, {
   }
 
   const fid = parseOptionalFolderId(folderId);
-  let rows = [];
-  let dismissedRows = [];
+  const rows = [];
+  const dismissedRows = [];
   try {
-    [rows, dismissedRows] = await Promise.all([
-      sql`
-        SELECT pin_id, stage
-        FROM workspace_newborn_pins
-        WHERE workspace_id = ${workspaceId}
-          AND pin_id = ANY(${uniqueIds}::text[]);
-      `,
-      fid !== null
-        ? sql`
-            SELECT pin_id
-            FROM campaign_dismissed_pins
-            WHERE workspace_id = ${workspaceId}
-              AND folder_id = ${fid}
-              AND pin_id = ANY(${uniqueIds}::text[]);
-          `
-        : Promise.resolve([])
-    ]);
+    for (let offset = 0; offset < uniqueIds.length; offset += SQL_BATCH_CHUNK_SIZE) {
+      const batchIds = uniqueIds.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+      const [batchRows, batchDismissed] = await Promise.all([
+        sql`
+          SELECT pin_id, stage
+          FROM workspace_newborn_pins
+          WHERE workspace_id = ${workspaceId}
+            AND pin_id = ANY(${batchIds}::text[]);
+        `,
+        fid !== null
+          ? sql`
+              SELECT pin_id
+              FROM campaign_dismissed_pins
+              WHERE workspace_id = ${workspaceId}
+                AND folder_id = ${fid}
+                AND pin_id = ANY(${batchIds}::text[]);
+            `
+          : Promise.resolve([])
+      ]);
+      if (Array.isArray(batchRows) && batchRows.length > 0) rows.push(...batchRows);
+      if (Array.isArray(batchDismissed) && batchDismissed.length > 0) dismissedRows.push(...batchDismissed);
+    }
   } catch (dbErr) {
     console.error('[newborn/harvester] filterKnownAndDiscardedCandidates DB error:', redactSecrets(dbErr?.message || String(dbErr)));
     throw dbErr;
@@ -120,29 +127,38 @@ export async function preHydrateCandidatesFromDb(sql, {
   const fid = parseOptionalFolderId(folderId);
   let reused = 0;
   try {
-    const [umpRows, wnpRows, dismissedRows] = await Promise.all([
-      sql`
-        SELECT pin_id, pin_status, deleted_at, created_at_pinterest, visual_annotations, creation_method, upload_provenance,
-               save_count, repin_count, share_count, comment_count, reaction_count, is_hydrated, is_repin,
-               board_id, board_name, board_url, root_pin_id, root_age_verified,
-               pinner_username, origin_creator_username, metadata
-        FROM universal_master_pins
-        WHERE pin_id = ANY(${cleanIds}::text[]) AND created_at_pinterest IS NOT NULL;
-      `,
-      sql`
-        SELECT pin_id, stage, metadata FROM workspace_newborn_pins
-        WHERE workspace_id = ${workspaceId} AND pin_id = ANY(${cleanIds}::text[]);
-      `,
-      fid !== null
-        ? sql`
-            SELECT pin_id
-            FROM campaign_dismissed_pins
-            WHERE workspace_id = ${workspaceId}
-              AND folder_id = ${fid}
-              AND pin_id = ANY(${cleanIds}::text[]);
-          `
-        : Promise.resolve([])
-    ]);
+    const umpRows = [];
+    const wnpRows = [];
+    const dismissedRows = [];
+    for (let offset = 0; offset < cleanIds.length; offset += SQL_BATCH_CHUNK_SIZE) {
+      const batchIds = cleanIds.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+      const [batchUmp, batchWnp, batchDismissed] = await Promise.all([
+        sql`
+          SELECT pin_id, pin_status, deleted_at, created_at_pinterest, visual_annotations, creation_method, upload_provenance,
+                 save_count, repin_count, share_count, comment_count, reaction_count, is_hydrated, is_repin,
+                 board_id, board_name, board_url, root_pin_id, root_age_verified,
+                 pinner_username, origin_creator_username, metadata
+          FROM universal_master_pins
+          WHERE pin_id = ANY(${batchIds}::text[]) AND created_at_pinterest IS NOT NULL;
+        `,
+        sql`
+          SELECT pin_id, stage, metadata FROM workspace_newborn_pins
+          WHERE workspace_id = ${workspaceId} AND pin_id = ANY(${batchIds}::text[]);
+        `,
+        fid !== null
+          ? sql`
+              SELECT pin_id
+              FROM campaign_dismissed_pins
+              WHERE workspace_id = ${workspaceId}
+                AND folder_id = ${fid}
+                AND pin_id = ANY(${batchIds}::text[]);
+            `
+          : Promise.resolve([])
+      ]);
+      if (Array.isArray(batchUmp) && batchUmp.length > 0) umpRows.push(...batchUmp);
+      if (Array.isArray(batchWnp) && batchWnp.length > 0) wnpRows.push(...batchWnp);
+      if (Array.isArray(batchDismissed) && batchDismissed.length > 0) dismissedRows.push(...batchDismissed);
+    }
 
     const discardedSet = new Set();
     for (const r of (dismissedRows || [])) {
@@ -273,7 +289,7 @@ export function resolveCandidateOutlierRatio(c) {
 
 /**
  * Maps `workspace_settings.extraction_targets` onto normalized Newborn `settings.discovery.surfaces`
- * while keeping `related_pin_snowball.enabled` and `snowball.enabled` synchronized (zero deadlock).
+ * across the active 4-surface discovery model (Option B retires `related_pin_snowball`).
  */
 export function applyWorkspaceExtractionTargetsToSettings(
   settings,
@@ -341,7 +357,12 @@ export function applyWorkspaceExtractionTargetsToSettings(
       if (!surfaces[key]) continue;
       const cOv = asOvObj(ovSurfaces[key]);
       if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && !hasExplicitBool(cOv, boardsAliasOv)) surfaces[key].enabled = targets.boards.enabled;
-      if (perB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'target_pins_per_board')) surfaces[key].target_pins_per_board = perB;
+      if (perB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'target_pins_per_board')) {
+        surfaces[key].target_pins_per_board = perB;
+        if (key === 'board_more_ideas' && !hasExplicitProp(cOv, boardsAliasOv, 'max_pages')) {
+          surfaces[key].max_pages = Math.max(1, Math.min(40, Math.ceil(perB / 25) + 2));
+        }
+      }
       if (key === 'fresh_boards' && maxB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'max_boards_per_keyword')) {
         surfaces[key].max_boards_per_keyword = maxB;
       }
@@ -350,21 +371,6 @@ export function applyWorkspaceExtractionTargetsToSettings(
     if (surfaces.board_feed && perB !== null && !hasExplicitProp(bfOv, boardsAliasOv, 'target_pins_per_board')) {
       surfaces.board_feed.target_pins_per_board = perB;
     }
-  }
-
-  if (targets.related_pins && typeof targets.related_pins === 'object' && surfaces.related_pin_snowball) {
-    const cOv = asOvObj(ovSurfaces.related_pin_snowball);
-    const aOv = asOvObj(ovSurfaces.related_pins);
-    // [F-48] Manual-Only Related Pins: never auto-enable snowball from workspace defaults during general runs.
-    if (!hasExplicitBool(cOv, aOv) && explicitOverrides?.discovery?.snowball?.enabled === undefined) {
-      surfaces.related_pin_snowball.enabled = false;
-      if (settings.discovery?.snowball) {
-        settings.discovery.snowball.enabled = false;
-        settings.discovery.snowball.max_hops = 0;
-      }
-    }
-    const tp = clamp(targets.related_pins.target_pins, EXTRACTION_TARGET_BOUNDS.related_pins.min, EXTRACTION_TARGET_BOUNDS.related_pins.max);
-    if (tp !== null && !hasExplicitProp(cOv, aOv, 'target_pins')) surfaces.related_pin_snowball.target_pins = tp;
   }
 
   return settings;

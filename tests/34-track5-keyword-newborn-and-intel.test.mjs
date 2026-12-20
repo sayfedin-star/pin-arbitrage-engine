@@ -229,9 +229,9 @@ describe('34. Track 5 — POST /api/keywords/:keywordId/newborn/extract (Zero-VP
         const res = await fleetApp.inject({ method: 'POST', url: '/api/keywords/202/newborn/extract', headers: WS_HEADERS(2), payload: { folder_id: null } });
         assert.equal(res.statusCode, 202, res.body);
         const body = res.json();
-        assert.deepEqual([body.success, body.queued, body.execution_mode, body.keyword_id, body.keyword, body.run_id, body.shards_total], [true, true, 'fleet', 202, 'Matcha Latte', 777, 1]);
+        assert.deepEqual([body.success, body.queued, body.execution_mode, body.keyword_id, body.keyword, body.run_id, body.shards_total], [true, true, 'fleet', 202, 'Matcha Latte', 777, 7]);
       });
-      assert.deepEqual([ghUrls.length, ghPayload?.inputs?.shards, ghPayload?.inputs?.workspace_id], [1, '1', '2']);
+      assert.deepEqual([ghUrls.length, ghPayload?.inputs?.shards, ghPayload?.inputs?.workspace_id], [1, '7', '2']);
 
       // C. Direct mode honors circuit breaker 429
       resetPinterestCircuitBreakerForTest();

@@ -250,7 +250,7 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
   const bundle = await getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true, includeCookieEnc: true, env: env || {} });
   const wsSettings = bundle?.wsSettings || null;
   const preflight = await validateNewbornPreflightSurfaces(sql, {
-    workspaceId: wid, env, settingsOverrides: rawOverrides, isSnowball: false,
+    workspaceId: wid, env, settingsOverrides: rawOverrides,
     wsSettings, resolvedCookie: bundle?.resolvedCookie || null, preloadedRow: bundle ? bundle.newbornSettings : undefined
   });
   if (!preflight.ok) {
@@ -270,8 +270,14 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
   });
 
   if (effectiveMode === 'fleet') {
+    const rawBodyShards = body.shards;
+    const hasBodyShards = rawBodyShards !== undefined && rawBodyShards !== null && rawBodyShards !== '';
+    const parsedShards = hasBodyShards && (typeof rawBodyShards === 'number' || typeof rawBodyShards === 'string') ? Number(rawBodyShards) : NaN;
+    const requestedShards = Number.isFinite(parsedShards) && parsedShards > 0
+      ? Math.min(20, Math.max(1, Math.round(parsedShards)))
+      : null;
     const fleetRes = await createFleetBackedNewbornRun(sql, {
-      runType: 'discovery', folderId, workspaceId: wid, shards: 1,
+      runType: 'discovery', folderId, workspaceId: wid, shards: requestedShards,
       seedQueries: [cleanKeyword], selectedKeywords: [cleanKeyword],
       settingsOverrides: preflight.sanitized_overrides, wsSettings, verifiedFolder: folderRow, env
     });
@@ -290,7 +296,7 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
   const queued = await enqueueNewbornRun(sql, {
     runType: 'discovery', folderId, workspaceId: wid, seedQueries: [cleanKeyword],
     sourceKeywordId: kid, rootSeedQuery: cleanKeyword,
-    settingsOverrides: preflight.sanitized_overrides, enableRelatedPins: false,
+    settingsOverrides: preflight.sanitized_overrides,
     routerOptions: { env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) },
     env, ctx: options.ctx || null, wsSettings, resolvedCookie: bundle?.resolvedCookie || null,
     preloadedRow: bundle ? bundle.newbornSettings : undefined, verifiedFolder: folderRow

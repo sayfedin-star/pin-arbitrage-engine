@@ -15,7 +15,11 @@ import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, parsePositiveWorkspaceId, 
 import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { parseStrictPositiveInt, reapOrphanedKeywordsAfterUnlink, reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
-import { sanitizeHexColor, sanitizeFolderPinGraphRules, parseNullableCampaignSwitch, parseNullableTaxonomyRefreshDays, parseNullableTaxonomyIncludeRelated, sanitizeFolderMetadataPatch } from './folders-crud-helpers.mjs';
+import {
+  sanitizeHexColor, sanitizeFolderPinGraphRules, parseNullableCampaignSwitch,
+  parseNullableTaxonomyRefreshDays, parseNullableTaxonomyIncludeRelated,
+  sanitizeFolderMetadataPatch, assertUniqueCampaignNameTx
+} from './folders-crud-helpers.mjs';
 import { formatFolderRow, listFoldersLite, listFolders, getFolder } from './folders-read.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
 import { computeNextNewbornRehuntAt, parseNullableNewbornCadenceDays } from '../newborn/settings-schedule.mjs';
@@ -130,22 +134,26 @@ export async function createFolder(sql, {
     ? computeNextNewbornRehuntAt({ cadenceDays: effectiveDays, emptyCycles: 0 })
     : null;
 
-  const [created] = await sql`
-    INSERT INTO keyword_folders (
-      name, description, color, icon, project_id, workspace_id,
-      serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled,
-      newborn_cadence_days, newborn_next_hunt_at, auto_track_serp_creators,
-      pin_graph_rules, metadata, created_at, updated_at
-    ) VALUES (
-      ${cleanName}, ${String(description || '').trim()}, ${cleanColor}, ${String(icon || 'folder').trim()},
-      ${String(projectId || 'default').trim()}, ${wid},
-      ${cleanSerpTopN}, ${cleanSerpCrawl}, ${cleanNewbornCrawl}, ${cleanVelocityTrack},
-      ${cleanCadenceDays}, ${initialNextHuntAt}::timestamptz, ${cleanAutoTrackCreators},
-      ${jsonbParam(sql, cleanPinGraphRules)}, ${jsonbParam(sql, cleanMetadata)},
-      NOW(), NOW()
-    )
-    RETURNING *;
-  `;
+  const created = await runInTx(sql, async (tx) => {
+    await assertUniqueCampaignNameTx(tx, { workspaceId: wid, name: cleanName });
+    const rows = await tx`
+      INSERT INTO keyword_folders (
+        name, description, color, icon, project_id, workspace_id,
+        serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled,
+        newborn_cadence_days, newborn_next_hunt_at, auto_track_serp_creators,
+        pin_graph_rules, metadata, created_at, updated_at
+      ) VALUES (
+        ${cleanName}, ${String(description || '').trim()}, ${cleanColor}, ${String(icon || 'folder').trim()},
+        ${String(projectId || 'default').trim()}, ${wid},
+        ${cleanSerpTopN}, ${cleanSerpCrawl}, ${cleanNewbornCrawl}, ${cleanVelocityTrack},
+        ${cleanCadenceDays}, ${initialNextHuntAt}::timestamptz, ${cleanAutoTrackCreators},
+        ${jsonbParam(tx, cleanPinGraphRules)}, ${jsonbParam(tx, cleanMetadata)},
+        NOW(), NOW()
+      )
+      RETURNING *;
+    `;
+    return Array.isArray(rows) ? rows[0] || null : null;
+  });
   if (!created) return null;
   if (cleanMetadata.taxonomy_refresh_days === undefined) {
     const wsRows = await sql`SELECT extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
@@ -207,42 +215,48 @@ export async function updateFolder(sql, folderId, {
   }
   const hasMetadataMutation = cleanMetadata !== null || stripTaxonomyRefreshKey || stripTaxonomyIncRelKey;
 
-  const [updated] = await sql`
-    UPDATE keyword_folders
-    SET
-      name = COALESCE(${cleanName}, name),
-      description = COALESCE(${cleanDescription}, description),
-      color = COALESCE(${cleanColor}, color),
-      icon = COALESCE(${cleanIcon}, icon),
-      serp_top_n = CASE WHEN ${hasSerpTopN} THEN ${cleanSerpTopN}::int ELSE serp_top_n END,
-      serp_crawl_enabled = COALESCE(${cleanSerpCrawl}, serp_crawl_enabled),
-      newborn_crawl_enabled = COALESCE(${cleanNewbornCrawl}, newborn_crawl_enabled),
-      newborn_cadence_days = CASE WHEN ${hasCadenceDays} THEN ${cleanCadenceDays}::smallint ELSE newborn_cadence_days END,
-      auto_track_serp_creators = CASE WHEN ${hasAutoTrackCreators} THEN ${cleanAutoTrackCreators}::boolean ELSE auto_track_serp_creators END,
-      velocity_tracking_enabled = COALESCE(${cleanVelocityTrack}, velocity_tracking_enabled),
-      pin_graph_rules = CASE
-        WHEN ${cleanPinGraphRules !== null} THEN ${jsonbParam(sql, cleanPinGraphRules ?? {})}
-        ELSE pin_graph_rules
-      END,
-      metadata = CASE
-        WHEN ${hasMetadataMutation} THEN (
-          CASE
-            WHEN ${stripTaxonomyIncRelKey} THEN (
-              CASE
-                WHEN ${stripTaxonomyRefreshKey} THEN (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) - 'taxonomy_refresh_days'
-                ELSE (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
-              END
-            ) - 'taxonomy_scope_include_related'
-            WHEN ${stripTaxonomyRefreshKey} THEN (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) - 'taxonomy_refresh_days'
-            ELSE (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
-          END
-        ) || ${jsonbParam(sql, cleanMetadata ?? {})}
-        ELSE metadata
-      END,
-      updated_at = NOW()
-    WHERE id = ${fid} AND workspace_id = ${wid}
-    RETURNING *;
-  `;
+  const updated = await runInTx(sql, async (tx) => {
+    if (cleanName !== null) {
+      await assertUniqueCampaignNameTx(tx, { workspaceId: wid, name: cleanName, excludeFolderId: fid });
+    }
+    const rows = await tx`
+      UPDATE keyword_folders
+      SET
+        name = COALESCE(${cleanName}, name),
+        description = COALESCE(${cleanDescription}, description),
+        color = COALESCE(${cleanColor}, color),
+        icon = COALESCE(${cleanIcon}, icon),
+        serp_top_n = CASE WHEN ${hasSerpTopN} THEN ${cleanSerpTopN}::int ELSE serp_top_n END,
+        serp_crawl_enabled = COALESCE(${cleanSerpCrawl}, serp_crawl_enabled),
+        newborn_crawl_enabled = COALESCE(${cleanNewbornCrawl}, newborn_crawl_enabled),
+        newborn_cadence_days = CASE WHEN ${hasCadenceDays} THEN ${cleanCadenceDays}::smallint ELSE newborn_cadence_days END,
+        auto_track_serp_creators = CASE WHEN ${hasAutoTrackCreators} THEN ${cleanAutoTrackCreators}::boolean ELSE auto_track_serp_creators END,
+        velocity_tracking_enabled = COALESCE(${cleanVelocityTrack}, velocity_tracking_enabled),
+        pin_graph_rules = CASE
+          WHEN ${cleanPinGraphRules !== null} THEN ${jsonbParam(tx, cleanPinGraphRules ?? {})}
+          ELSE pin_graph_rules
+        END,
+        metadata = CASE
+          WHEN ${hasMetadataMutation} THEN (
+            CASE
+              WHEN ${stripTaxonomyIncRelKey} THEN (
+                CASE
+                  WHEN ${stripTaxonomyRefreshKey} THEN (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) - 'taxonomy_refresh_days'
+                  ELSE (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+                END
+              ) - 'taxonomy_scope_include_related'
+              WHEN ${stripTaxonomyRefreshKey} THEN (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) - 'taxonomy_refresh_days'
+              ELSE (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+            END
+          ) || ${jsonbParam(tx, cleanMetadata ?? {})}
+          ELSE metadata
+        END,
+        updated_at = NOW()
+      WHERE id = ${fid} AND workspace_id = ${wid}
+      RETURNING *;
+    `;
+    return Array.isArray(rows) ? rows[0] || null : null;
+  });
 
   if (updated && (hasCadenceDays || cleanNewbornCrawl !== null)) {
     await runOptionalNewbornScheduleOp(sql, 'sp_sync_folder_newborn_sched', (db) =>

@@ -220,13 +220,11 @@ export async function runDiscoverUxUpgradeTests() {
   const vmApp = rig.appInstance;
 
   // 2A. Top Surfaces pill toggles + Pin Targets overrides + Compact Idea Page strip
-  assert.equal(vmApp.getActiveSurfacesCount(), 3, 'V6 default enabled surfaces must be 3 / 5 (Search, Idea Page, Boards ON; Related & Home OFF)');
-  assert.equal(vmApp.huntPaths.related.enabled, false, 'Related surface must default OFF');
+  assert.equal(vmApp.getActiveSurfacesCount(), 3, 'V6 default enabled surfaces must be 3 / 4 (Search, Idea Page, Boards ON; Home OFF)');
+  assert.equal('related' in vmApp.huntPaths, false, 'Retired related discovery surface must be absent from huntPaths');
   assert.equal(vmApp.huntPaths.home_feed.enabled, false, 'Home Feed surface must default OFF');
   vmApp.huntPaths.home_feed.enabled = true;
   assert.equal(vmApp.getActiveSurfacesCount(), 4);
-  vmApp.huntPaths.related.enabled = true;
-  assert.equal(vmApp.getActiveSurfacesCount(), 5);
   assert.equal(vmApp.huntPaths.boards.max_boards_per_keyword, 5, 'SSOT default max_boards_per_keyword must be 5');
   assert.equal('max_boards' in vmApp.huntPaths.boards, false, 'Legacy max_boards alias must be absent from huntPaths.boards');
   assert.equal('max_boards_to_expand' in vmApp.huntPaths.boards, false, 'Legacy max_boards_to_expand alias must be absent from huntPaths.boards');

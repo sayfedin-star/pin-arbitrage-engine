@@ -6,6 +6,7 @@
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { enforceArrayWireBudget, WIRE_BUDGET_BYTES } from '../../lib/wire-budget.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   SURFACES_CATALOG,
@@ -23,6 +24,7 @@ import {
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { buildNotDismissedInFolderSql } from './provenance-sql-helpers.mjs';
+import { projectWireNewbornRun } from './run-queue-wire.mjs';
 import {
   sanitizeNewbornRunRow,
   assertRunInWorkspace,
@@ -63,7 +65,11 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
            golden_pins_count, auto_watchlisted_count, auto_promoted_count,
            snowball_hops_executed, shards_total, shards_completed, shards_failed,
            github_run_id, github_run_url, cancel_requested_at,
-           telemetry, started_at, completed_at
+           telemetry, started_at, completed_at,
+           GREATEST(
+             CASE WHEN jsonb_typeof(seed_queries) = 'array' THEN jsonb_array_length(seed_queries) ELSE 0 END,
+             CASE WHEN jsonb_typeof(selected_keywords) = 'array' THEN jsonb_array_length(selected_keywords) ELSE 0 END
+           )::int AS keywords_count
     FROM newborn_runs
     WHERE workspace_id = ${wid}
       AND (${fid}::int IS NULL OR folder_id = ${fid})
@@ -159,7 +165,7 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
     : null;
   const crossoverHighlights = includeHighlights ? buildNewbornCrossoverMatrix(topCandidates || [], { limit: 10 }) : [];
 
-  return {
+  const overviewPayload = {
     success: true,
     folder_id: fid,
     counts: {
@@ -185,6 +191,22 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
     surfaces_catalog: SURFACES_CATALOG,
     l1_interests_catalog: OFFICIAL_L1_INTERESTS,
     crossover_highlights: crossoverHighlights,
-    recent_runs: (recentRuns || []).map(sanitizeNewbornRunRow)
+    recent_runs: (recentRuns || []).map((row) => projectWireNewbornRun(row, { maxSeedPreview: 5, maxBytes: 4096 }))
   };
+
+  return enforceArrayWireBudget(overviewPayload, {
+    maxBytes: WIRE_BUDGET_BYTES - 1024,
+    listPaths: ['recent_runs', 'crossover_highlights'],
+    compactSteps: [
+      (p) => {
+        if (Array.isArray(p?.recent_runs)) {
+          p.recent_runs = p.recent_runs.map((r) => {
+            if (!r || typeof r !== 'object') return r;
+            const { telemetry: _t, ...slim } = projectWireNewbornRun(r, { maxSeedPreview: 0, maxBytes: 2048 });
+            return slim;
+          });
+        }
+      }
+    ]
+  });
 }

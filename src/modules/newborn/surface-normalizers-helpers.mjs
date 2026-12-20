@@ -8,6 +8,7 @@
 import { safeString } from '../../core/pinterest/pins.mjs';
 import { isValidPinId, RESERVED_KEYWORD_SLUGS } from '../../http/security-and-response.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
+import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
 import {
   decodeHtmlEntities,
   normalizePinterestUsername,
@@ -268,12 +269,9 @@ export function extractPinAnnotationsDetailed(rawPin) {
       if (!rawName || rawName.length < 2 || /^not[\s_-]?given$/i.test(rawName)) return;
       const key = rawName.toLowerCase();
       const rawUrl = sanitizeHttpUrl(safeString(item.url || item.link || ''), { allowRelative: true }) || '';
-      const ideaId = safeString(
-        item.idea_id ||
-        item.ideaId ||
-        item.id ||
-        (rawUrl.match(/\/ideas\/[^/]+\/(\d+)/)?.[1] || '')
-      ) || null;
+      const ideaId = normalizePinterestInterestId(item.idea_id ?? item.ideaId ?? item.id)
+        || normalizePinterestInterestId(rawUrl.match(/\/ideas\/[^/]+\/(\d+)/)?.[1])
+        || null;
       const existing = map.get(key);
       if (!existing) {
         map.set(key, { name: rawName, url: rawUrl || null, idea_id: ideaId });
@@ -300,7 +298,7 @@ export function extractPinAnnotationsDetailed(rawPin) {
           ingestLinkedItem({
             name: valTrim,
             url: keyIsUrl ? keyTrim : null,
-            idea_id: /^\d+$/.test(keyTrim) ? keyTrim : null
+            idea_id: normalizePinterestInterestId(keyTrim)
           });
         } else {
           ingestLinkedItem({ name: keyTrim, url: valTrim });
@@ -310,7 +308,7 @@ export function extractPinAnnotationsDetailed(rawPin) {
         ingestLinkedItem({
           ...val,
           name: val.name || val.key || val.label || val.title || fallbackName,
-          idea_id: val.idea_id || val.ideaId || val.id || (/^\d+$/.test(label.trim()) ? label.trim() : null)
+          idea_id: normalizePinterestInterestId(val.idea_id ?? val.ideaId ?? val.id) || normalizePinterestInterestId(label)
         });
       } else if (label && !/^\d+$/.test(label.trim())) {
         ingestLinkedItem(label);
