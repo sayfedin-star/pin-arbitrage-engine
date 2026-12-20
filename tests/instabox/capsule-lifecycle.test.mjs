@@ -109,6 +109,10 @@ describe('InstaBox Capsule — HTTP Utilities, Free-Tier Lifecycle & Job-Level A
     const errFetch = await fetchInstaBoxJson(async () => { throw new Error('ECONNREFUSED'); }, 'http://127.0.0.1/test');
     assert.deepEqual([errFetch.ok, errFetch.status], [false, 0]);
     assert.match(errFetch.error, /ECONNREFUSED/);
+    const causeErr = new TypeError('fetch failed', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) });
+    const causeFetch = await fetchInstaBoxJson(async () => { throw causeErr; }, 'http://127.0.0.1/test');
+    assert.equal(causeFetch.status, 0);
+    assert.match(causeFetch.error, /UND_ERR_SOCKET.*other side closed/);
 
     // parseCliArgs: flags override env, null-prototype flags, blocks __proto__
     const parsed = parseCliArgs(

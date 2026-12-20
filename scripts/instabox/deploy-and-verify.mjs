@@ -85,7 +85,7 @@ export async function deployToInstaBox(opts = {}) {
   });
 
   const execUrl = `${apiBaseUrl}/machines/${encodeURIComponent(machineId)}/exec`;
-  const headers = buildAuthHeaders(apiKey, { 'Content-Type': 'application/json' });
+  const headers = buildAuthHeaders(apiKey, { 'Content-Type': 'application/json', Connection: 'close' });
   const knownSecrets = [apiKey, apiSecretKey, cookieKey, cookieKeyPrev];
 
   // Probe /exec agent readiness — fail closed immediately if exhausted without readiness
@@ -134,31 +134,7 @@ export async function deployToInstaBox(opts = {}) {
     ...(Object.keys(deployEnv).length > 0 ? { env: deployEnv } : {})
   };
 
-  logger.log(`[instabox:deploy] Executing deployment in ${appDir} on ${machineId}...`);
-  const execRes = await fetchInstaBoxJson(fetchImpl, execUrl, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(deployPayload),
-    timeoutMs: 315_000
-  });
-  const exitCode = typeof execRes.data?.exitCode === 'number' ? execRes.data.exitCode : 1;
-  const timedOut = Boolean(execRes.data?.timedOut);
-  const stdout = String(execRes.data?.stdout || '');
-  const stderr = String(execRes.data?.stderr || '');
-
-  if (execRes.status !== 200 || exitCode !== 0 || timedOut) {
-    throw new Error(redactCapsuleSecrets(
-      `InstaBox deployment failed on ${machineId} (http=${execRes.status}, exitCode=${exitCode}, timedOut=${timedOut}): ${stderr || execRes.error || execRes.raw}`,
-      knownSecrets
-    ));
-  }
-
-  // Post-start /api/health & deployed commit-SHA verification
-  let verifiedCommit = '';
-  let healthAttempts = 0;
-  for (let i = 1; i <= healthCheckMaxAttempts; i++) {
-    healthAttempts = i;
-    if (healthCheckDelayMs > 0) await sleepFn(healthCheckDelayMs);
+  const probeOriginHealthCommit = async () => {
     const healthExec = await fetchInstaBoxJson(fetchImpl, execUrl, {
       method: 'POST',
       headers,
@@ -167,8 +143,57 @@ export async function deployToInstaBox(opts = {}) {
     });
     let healthJson = null;
     try { healthJson = JSON.parse(String(healthExec.data?.stdout || '')); } catch (_) {}
-    const status = String(healthJson?.status || '').trim();
-    const commit = String(healthJson?.commit || '').trim();
+    return {
+      status: String(healthJson?.status || '').trim(),
+      commit: String(healthJson?.commit || '').trim()
+    };
+  };
+
+  logger.log(`[instabox:deploy] Executing deployment in ${appDir} on ${machineId}...`);
+  let execRes = null;
+  let recoveredCommit = '';
+  for (let deployAttempt = 1; deployAttempt <= 2; deployAttempt++) {
+    execRes = await fetchInstaBoxJson(fetchImpl, execUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(deployPayload),
+      timeoutMs: 315_000
+    });
+    if (execRes.status !== 0 || deployAttempt >= 2) break;
+    const retryWaitMs = execReadyDelayMs > 0 ? Math.min(execReadyDelayMs, 2000) : 0;
+    if (retryWaitMs > 0) await sleepFn(retryWaitMs);
+    if (expectedCommitSha) {
+      const check = await probeOriginHealthCommit();
+      if (check.status === 'healthy' && shaMatches(check.commit, expectedCommitSha)) {
+        recoveredCommit = check.commit;
+        logger.log(`[instabox:deploy] Transport dropped after remote deploy succeeded (verified commit=${check.commit}).`);
+        break;
+      }
+    }
+    logger.log(redactCapsuleSecrets(
+      `[instabox:deploy] Transport error on attempt ${deployAttempt} (${execRes.error || 'fetch_error'}); retrying once on fresh connection...`,
+      knownSecrets
+    ));
+  }
+  const exitCode = recoveredCommit ? 0 : (typeof execRes?.data?.exitCode === 'number' ? execRes.data.exitCode : 1);
+  const timedOut = recoveredCommit ? false : Boolean(execRes?.data?.timedOut);
+  const stdout = String(execRes?.data?.stdout || '');
+  const stderr = String(execRes?.data?.stderr || '');
+
+  if (!recoveredCommit && (execRes.status !== 200 || exitCode !== 0 || timedOut)) {
+    throw new Error(redactCapsuleSecrets(
+      `InstaBox deployment failed on ${machineId} (http=${execRes.status}, exitCode=${exitCode}, timedOut=${timedOut}): ${stderr || execRes.error || execRes.raw}`,
+      knownSecrets
+    ));
+  }
+
+  // Post-start /api/health & deployed commit-SHA verification
+  let verifiedCommit = recoveredCommit;
+  let healthAttempts = 0;
+  for (let i = 1; i <= healthCheckMaxAttempts && !verifiedCommit; i++) {
+    healthAttempts = i;
+    if (healthCheckDelayMs > 0) await sleepFn(healthCheckDelayMs);
+    const { status, commit } = await probeOriginHealthCommit();
     if (status === 'healthy' && shaMatches(commit, expectedCommitSha)) {
       verifiedCommit = commit;
       break;

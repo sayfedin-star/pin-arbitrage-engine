@@ -179,6 +179,36 @@ describe('InstaBox Capsule — Deploy, Verify-Live, Unified CLI & Self-Contained
       }),
       /commit SHA verification failed/i
     );
+
+    // Recovers cleanly from a transient status=0 socket drop on deploy /exec (Connection: close + single retry)
+    let deployExecCalls = 0;
+    const seenConnHeaders = [];
+    const retryDeploy = await deployToInstaBox({
+      apiKey: 'ibk_dep',
+      machineId: 'm_dep',
+      expectedCommitSha: 'cafe01234567',
+      noHealthPulse: true,
+      execReadyMaxAttempts: 1,
+      execReadyDelayMs: 0,
+      healthCheckDelayMs: 0,
+      sleepFn: async () => {},
+      logger: { log() {} },
+      fetchImpl: async (url, init = {}) => {
+        const u = String(url);
+        const bodyObj = init.body ? JSON.parse(init.body) : null;
+        if (u.endsWith('/exec')) seenConnHeaders.push(init.headers?.Connection);
+        if (u.endsWith('/machines/m_dep')) return jsonRes({ state: 'running' });
+        if (Array.isArray(bodyObj?.argv) && bodyObj.argv[0] === 'echo') return jsonRes({ exitCode: 0, stdout: 'ready' });
+        if (typeof bodyObj?.cmd === 'string') {
+          deployExecCalls += 1;
+          if (deployExecCalls === 1) throw new TypeError('fetch failed', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) });
+          return jsonRes({ exitCode: 0, stdout: 'ok' });
+        }
+        return jsonRes({ exitCode: 0, stdout: JSON.stringify({ status: 'healthy', commit: deployExecCalls >= 2 ? 'cafe01234567' : 'old0000' }) });
+      }
+    });
+    assert.deepEqual([retryDeploy.ok, deployExecCalls, retryDeploy.deployedCommit], [true, 2, 'cafe01234567']);
+    assert.ok(seenConnHeaders.every((h) => h === 'close'));
   });
 
   it('4. evaluates verifyInstaBoxLiveReadOnly cleanly (pass & fail-closed)', async () => {

@@ -233,6 +233,15 @@ export function parseRetryAfterSeconds(retryAfterHeader, bodyData = null, nowMs 
   return candidates.length > 0 ? Math.max(...candidates) : null;
 }
 
+function formatFetchError(err) {
+  const msg = String(err?.message || err || 'fetch_error');
+  const cause = err?.cause;
+  const details = [cause?.code || err?.code, cause?.syscall, cause?.message]
+    .map((v) => String(v || '').trim())
+    .filter((v, idx, arr) => v && v !== msg && arr.indexOf(v) === idx);
+  return details.length > 0 ? `${msg} [${details.join(' | ')}]` : msg;
+}
+
 export async function fetchInstaBoxJson(
   fetchImpl,
   url,
@@ -274,7 +283,7 @@ export async function fetchInstaBoxJson(
       data: {},
       raw: '',
       retryAfterHeader: null,
-      error: String(err?.message || err || 'fetch_error')
+      error: formatFetchError(err)
     };
   }
 }
