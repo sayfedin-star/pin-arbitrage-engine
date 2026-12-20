@@ -26,7 +26,8 @@ import {
 import { resolveGuestE1CandidatesZeroCookie } from './surface-normalizers.mjs';
 import {
   createZoneABurstRunner,
-  runBoardDiscoveryPath
+  runBoardDiscoveryPath,
+  runStage0PivotsIdeasPath
 } from './harvester-surfaces-helpers.mjs';
 
 export function isAbortError(err, signal = null) {
@@ -63,10 +64,11 @@ function mergeGuestE1Stats(surfaceDiagnostics, stats) {
  * Executes Idea Page lookup, unseeded Trends/Zero-Query, and parallel Search/Boards/Ideas/Home paths.
  */
 export async function runDiscoverySurfacePaths({
-  sql, router, settings, wsSettings = null, settingsOverrides, options, wid, numericFolderId, numericClusterId,
+  sql, router, settings, wsSettings = null, settingsOverrides, options, wid, runRowId = null, numericFolderId, numericClusterId,
   leaseMode = 'fleet', leaseOptions = {}, cookieSource = '',
   cleanSeeds, cleanSeedBoards, hasExplicitIntent, isShardMode, numericShardIndex, nowMs, signal,
-  chunkIndex = 0, deadlineMs = null, wallClockNow = Date.now, shardSeenBoardIds = new Map(), seenScrolledPinIds = null,
+  chunkIndex = 0, chunkPivots = null, keywordPayloads = null, workItemsManaged = false,
+  deadlineMs = null, wallClockNow = Date.now, shardSeenBoardIds = new Map(), seenScrolledPinIds = null,
   funnel, candidateMap, activeQueryPool, discoveredCapsules, discoveredTrends, freshBoardsDiscovered,
   surfacesExecuted, surfaceDiagnostics = {}, ingestCandidate, reportProgress, state
 }) {
@@ -155,7 +157,7 @@ export async function runDiscoverySurfacePaths({
   try {
     if (checkBudgetStop()) return;
 
-    const shouldResolveRunIdeaPage = isFirstChunk && cleanSeeds.length > 0 && !signal?.aborted && !checkBudgetStop() &&
+    const shouldResolveRunIdeaPage = !workItemsManaged && isFirstChunk && cleanSeeds.length > 0 && !signal?.aborted && !checkBudgetStop() &&
       (!isShardMode || numericShardIndex === 0 || surfacesCfg.ideas_feeds?.enabled !== false);
     if (shouldResolveRunIdeaPage) {
       state.runIdeaPage = await resolveIdeaPageIntelligence(cleanSeeds[0], { router, country: settings.discovery.country }).catch(() => null);
@@ -276,54 +278,66 @@ export async function runDiscoverySurfacePaths({
       }));
     }
 
-    // Path 2: Matching Boards -> Board More Ideas / Board Feed
+    // Path 2: Matching Boards -> Board More Ideas / Board Feed (with cross-shard deadlock-free claim)
     if (((surfacesCfg.fresh_boards?.enabled && boardQueriesToRun.length > 0) || chunkSeedBoards.length > 0) && !checkBudgetStop()) {
       pathTasks.push(runPathGuard(() => runBoardDiscoveryPath({
-        router, settings, settingsOverrides, surfacesCfg, boardQueriesToRun, boardSlicesByQuery,
-        cleanSeedBoards: chunkSeedBoards, shardSeenBoardIds, nowMs, signal: effectiveSignal, deadlineMs, wallClockNow, funnel, freshBoardsDiscovered, surfacesExecuted,
+        sql, wid, runRowId, numericShardIndex, router, settings, settingsOverrides, surfacesCfg, boardQueriesToRun, boardSlicesByQuery,
+        cleanSeedBoards: chunkSeedBoards, shardSeenBoardIds, surfaceDiagnostics, nowMs, signal: effectiveSignal, deadlineMs, wallClockNow, funnel, freshBoardsDiscovered, surfacesExecuted,
         ingestPinsWithRoot, runZoneABurst, isZoneADisabled, isHalted: () => Boolean(signal?.aborted || discoveryHalted || checkBudgetStop())
       })));
     }
 
-    // Path 3: Smart Anti-Duplicate Official Idea Page Feed ("Ideas like this" + Auto-Pivots when Search ON)
+    // Path 3: Smart Anti-Duplicate Official Idea Page Feed (Stage-0 global pivots when managed, else inline auto-pivots)
     const e1RootBySeedQuery = new Map();
-    if (surfacesCfg.ideas_feeds?.enabled && ideasQueriesToRun.length > 0 && !checkBudgetStop()) {
+    const runHasSearchCoverage = Boolean(
+      surfacesCfg.pin_serp_capsules?.enabled ||
+      (Array.isArray(settingsOverrides?.discovery?.covered_search_queries) && settingsOverrides.discovery.covered_search_queries.length > 0) ||
+      (Array.isArray(settings?.discovery?.covered_search_queries) && settings.discovery.covered_search_queries.length > 0)
+    );
+    const useStage0Pivots = Boolean(
+      workItemsManaged && ((Array.isArray(chunkPivots) && chunkPivots.length > 0) || runHasSearchCoverage)
+    );
+    if (surfacesCfg.ideas_feeds?.enabled && !checkBudgetStop() && (useStage0Pivots ? (Array.isArray(chunkPivots) && chunkPivots.length > 0) : ideasQueriesToRun.length > 0)) {
       surfacesExecuted.push('ideas_feeds');
-      const coveredSearchQueries = new Set([
-        ...(surfacesCfg.pin_serp_capsules?.enabled ? searchQueriesToRun : []),
-        ...(Array.isArray(settings?.discovery?.covered_search_queries) ? settings.discovery.covered_search_queries : []),
-        ...(Array.isArray(settingsOverrides?.discovery?.covered_search_queries) ? settingsOverrides.discovery.covered_search_queries : [])
-      ].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean));
-      pathTasks.push(runPathGuard(async () => {
-        const interestTerms = ideasQueriesToRun;
-        for (let i = 0; i < interestTerms.length; i++) {
-          if (signal?.aborted || discoveryHalted || checkBudgetStop()) break;
-          const rootTerm = String(interestTerms[i] || '').trim().toLowerCase();
-          const localIdeaE1 = [];
-          const idRes = await runZoneABurst((activeRouter) => harvestIdeasHubSurface(activeRouter, interestTerms[i], {
-            maxPages: surfacesCfg.ideas_feeds.max_pages,
-            targetPins: surfacesCfg.ideas_feeds.target_pins ?? null,
-            preResolvedInterest: (state.runIdeaPage?.found && state.runIdeaPage.term === rootTerm) ? state.runIdeaPage : null,
-            coveredSearchQueries,
-            collectGuestE1: localIdeaE1,
-            signal: effectiveSignal
-          }));
-          for (const e1 of localIdeaE1) {
-            const e1Seed = String(e1?.seed_query || '').trim().toLowerCase();
-            if (rootTerm && e1Seed && !e1RootBySeedQuery.has(e1Seed)) e1RootBySeedQuery.set(e1Seed, rootTerm);
-            guestE1Queue.push(e1);
-          }
-          funnel.pages_scrolled += Number(idRes.pages_fetched || 0);
-          for (const p of (idRes.pins || [])) {
-            if (p && typeof p === 'object' && rootTerm) {
-              const candSeed = String(p.seed_query || '').trim();
-              if (!p.root_seed_query) p.root_seed_query = rootTerm;
-              if (candSeed && candSeed.toLowerCase() !== rootTerm && !p.pivot_query) p.pivot_query = candSeed;
+      if (useStage0Pivots) {
+        pathTasks.push(runPathGuard(() => runStage0PivotsIdeasPath({
+          chunkPivots, surfacesCfg, effectiveSignal, funnel, guestE1Queue, e1RootBySeedQuery, ingestCandidate, runZoneABurst,
+          isHalted: () => Boolean(signal?.aborted || discoveryHalted || checkBudgetStop())
+        })));
+      } else {
+        const coveredSearchQueries = new Set([
+          ...(surfacesCfg.pin_serp_capsules?.enabled ? searchQueriesToRun : []),
+          ...(Array.isArray(settings?.discovery?.covered_search_queries) ? settings.discovery.covered_search_queries : []),
+          ...(Array.isArray(settingsOverrides?.discovery?.covered_search_queries) ? settingsOverrides.discovery.covered_search_queries : [])
+        ].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean));
+        pathTasks.push(runPathGuard(async () => {
+          for (const interestTerm of ideasQueriesToRun) {
+            if (signal?.aborted || discoveryHalted || checkBudgetStop()) break;
+            const rootTerm = String(interestTerm || '').trim().toLowerCase();
+            const preFromWork = keywordPayloads instanceof Map ? (keywordPayloads.get(rootTerm)?.interest || null) : null;
+            const preResolvedInterest = preFromWork || ((state.runIdeaPage?.found && state.runIdeaPage.term === rootTerm) ? state.runIdeaPage : null);
+            const localIdeaE1 = [];
+            const idRes = await runZoneABurst((activeRouter) => harvestIdeasHubSurface(activeRouter, interestTerm, {
+              maxPages: surfacesCfg.ideas_feeds.max_pages, targetPins: surfacesCfg.ideas_feeds.target_pins ?? null,
+              preResolvedInterest, coveredSearchQueries, collectGuestE1: localIdeaE1, signal: effectiveSignal
+            }));
+            for (const e1 of localIdeaE1) {
+              const e1Seed = String(e1?.seed_query || '').trim().toLowerCase();
+              if (rootTerm && e1Seed && !e1RootBySeedQuery.has(e1Seed)) e1RootBySeedQuery.set(e1Seed, rootTerm);
+              guestE1Queue.push(e1);
             }
-            ingestCandidate(p);
+            funnel.pages_scrolled += Number(idRes.pages_fetched || 0);
+            for (const p of (idRes.pins || [])) {
+              if (p && typeof p === 'object' && rootTerm) {
+                const candSeed = String(p.seed_query || '').trim();
+                if (!p.root_seed_query) p.root_seed_query = rootTerm;
+                if (candSeed && candSeed.toLowerCase() !== rootTerm && !p.pivot_query) p.pivot_query = candSeed;
+              }
+              ingestCandidate(p);
+            }
           }
-        }
-      }));
+        }));
+      }
     }
 
     // Path 4: Authenticated Home Feed (OFF by default; strictly chunk 0 only)

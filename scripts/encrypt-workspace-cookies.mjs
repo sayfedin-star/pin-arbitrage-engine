@@ -2,20 +2,23 @@
 /**
  * scripts/encrypt-workspace-cookies.mjs
  *
- * Idempotent transactional backfill encrypting all plaintext rows in
- * `workspace_settings.pinterest_cookie_enc` using AES-256-GCM with AAD
- * `workspace:${workspaceId}:pinterest_cookie`.
- *
- * Also supports zero-downtime key rotation: any existing ciphertext encrypted
- * under `COOKIE_ENCRYPTION_KEY_PREV` is re-encrypted under `COOKIE_ENCRYPTION_KEY`.
+ * Idempotent transactional backfill & key rotation for `workspace_cookie_pool`:
+ * - Encrypts any plaintext `cookie_enc` rows using AES-256-GCM (`enc:v1:`) with AAD
+ *   `workspace:${workspaceId}:pinterest_cookie`.
+ * - Rotates any ciphertext encrypted under `COOKIE_ENCRYPTION_KEY_PREV` to
+ *   `COOKIE_ENCRYPTION_KEY`.
+ * - Deterministically backfills `cookie_fingerprint = SHA-256(normalized_plaintext)`
+ *   for every row where `cookie_fingerprint IS NULL` while handling intra-workspace
+ *   duplicate collisions cleanly without triggering `uq_wcp_ws_fingerprint` (`23505`).
  *
  * Usage:
- *   node scripts/encrypt-workspace-cookies.mjs [--dry-run]
+ *   node scripts/encrypt-workspace-cookies.mjs [--dry-run] [--allow-duplicates]
  */
 
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createSqlClient } from '../src/db/client.mjs';
+import { normalizePinterestCookie } from '../src/utils.mjs';
 import { loadDotEnvIfPresent } from './lib/fleet-runner.mjs';
 import { CANONICAL_V6_MIGRATIONS } from './lib/migrate-cleanup.mjs';
 import {
@@ -27,8 +30,44 @@ import {
 } from '../src/lib/secret-crypto.mjs';
 
 /**
- * Idempotently encrypts plaintext workspace cookies and rotates any `COOKIE_ENCRYPTION_KEY_PREV`
- * ciphertexts inside a single transaction. Fails closed if `COOKIE_ENCRYPTION_KEY` is absent.
+ * Canonicalizes a Pinterest cookie plaintext string for deterministic fingerprinting:
+ * 1. Trims outer whitespace.
+ * 2. Normalizes via `normalizePinterestCookie(trimmed, { authFlag: 1 })` (strips outer
+ *    quotes, canonicalizes bare tokens & unquoted `_pinterest_sess=...` to
+ *    `_pinterest_sess="..."`, strips any `_auth=*`, and normalizes to `_auth=1`).
+ *    Falls back to `trimmed` only if normalization yields an empty string.
+ * 3. Splits on `;`, trims segments, removes empties/duplicates, sorts by UTF-16 code units,
+ *    and rejoins with `'; '`.
+ */
+export function normalizeCookiePlaintextForFingerprint(rawPlaintext) {
+  const trimmed = typeof rawPlaintext === 'string' ? rawPlaintext.trim() : '';
+  if (!trimmed) return '';
+  const normalized = normalizePinterestCookie(trimmed, { authFlag: 1 });
+  if (!normalized) return trimmed;
+  const uniqueParts = Array.from(
+    new Set(
+      normalized
+        .split(';')
+        .map((part) => part.trim())
+        .filter(Boolean)
+    )
+  ).sort((a, b) => (a < b ? -1 : (a > b ? 1 : 0)));
+  return uniqueParts.length > 0 ? uniqueParts.join('; ') : trimmed;
+}
+
+/**
+ * Computes the 64-char lowercase hex SHA-256 fingerprint of a normalized Pinterest cookie.
+ */
+export function computeCookieFingerprint(rawPlaintext) {
+  const canonical = normalizeCookiePlaintextForFingerprint(rawPlaintext);
+  if (!canonical) return null;
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+/**
+ * Idempotently encrypts/rotates `workspace_cookie_pool.cookie_enc` rows and backfills
+ * NULL `cookie_fingerprint` digests inside a single transaction. Fails closed if
+ * `COOKIE_ENCRYPTION_KEY` is absent.
  */
 export async function encryptWorkspaceCookies(
   sql,
@@ -48,27 +87,41 @@ export async function encryptWorkspaceCookies(
   const execute = async (tx) => {
     const metaRows = await tx`
       SELECT
-        to_regclass('public.workspace_settings') AS reg,
+        to_regclass('public.workspace_cookie_pool') AS reg,
         to_regclass('public.schema_migrations') AS sm_reg,
         EXISTS (
           SELECT 1
           FROM information_schema.columns
           WHERE table_schema = 'public'
-            AND table_name = 'workspace_settings'
+            AND table_name = 'workspace_cookie_pool'
+            AND column_name = 'id'
+        ) AS has_id_col,
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'workspace_cookie_pool'
             AND column_name = 'workspace_id'
         ) AS has_workspace_col,
         EXISTS (
           SELECT 1
           FROM information_schema.columns
           WHERE table_schema = 'public'
-            AND table_name = 'workspace_settings'
-            AND column_name = 'pinterest_cookie_enc'
+            AND table_name = 'workspace_cookie_pool'
+            AND column_name = 'cookie_enc'
         ) AS has_cookie_col,
         EXISTS (
           SELECT 1
           FROM information_schema.columns
           WHERE table_schema = 'public'
-            AND table_name = 'workspace_settings'
+            AND table_name = 'workspace_cookie_pool'
+            AND column_name = 'cookie_fingerprint'
+        ) AS has_fingerprint_col,
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'workspace_cookie_pool'
             AND column_name = 'updated_at'
         ) AS has_updated_at_col;
     `;
@@ -78,7 +131,9 @@ export async function encryptWorkspaceCookies(
       encrypted: 0,
       reencrypted: 0,
       alreadyEncrypted: 0,
+      fingerprintsBackfilled: 0,
       duplicateWorkspaceGroups: [],
+      duplicatePoolRows: [],
       dryRun: Boolean(dryRun),
       [flagKey]: true
     });
@@ -86,8 +141,10 @@ export async function encryptWorkspaceCookies(
       return makeSkipResult('skippedMissingTable');
     }
     if (
+      meta.has_id_col === false ||
       meta.has_workspace_col === false ||
       meta.has_cookie_col === false ||
+      meta.has_fingerprint_col === false ||
       meta.has_updated_at_col === false
     ) {
       return makeSkipResult('skippedMissingColumns');
@@ -102,91 +159,142 @@ export async function encryptWorkspaceCookies(
           EXISTS (
             SELECT 1 FROM public.schema_migrations
             WHERE version = '001' AND name = 'clean_schema'
-          ) AS has_v5,
+          ) AS has_v6_baseline,
           EXISTS (
             SELECT 1 FROM public.schema_migrations
             WHERE NOT ((version || ':' || name) = ANY(${canonicalKeys}::text[]))
-          ) AS has_legacy_v4;
+          ) AS has_legacy_migrations;
       `;
       const sm = smRows?.[0] || null;
-      if (sm?.has_legacy_v4 === true || sm?.has_v5 === false) {
+      if (sm?.has_legacy_migrations === true || sm?.has_v6_baseline === false) {
         return makeSkipResult('skippedLegacySchema');
       }
     }
 
     const rows = await tx`
-      SELECT workspace_id, pinterest_cookie_enc
-      FROM workspace_settings
-      WHERE pinterest_cookie_enc IS NOT NULL
-        AND BTRIM(pinterest_cookie_enc) <> ''
-      ORDER BY workspace_id ASC
+      SELECT id, workspace_id, cookie_enc, cookie_fingerprint
+      FROM workspace_cookie_pool
+      WHERE cookie_enc IS NOT NULL
+        AND BTRIM(cookie_enc) <> ''
+      ORDER BY workspace_id ASC, id ASC
       FOR UPDATE;
     `;
+
+    // Pre-claim all already-populated fingerprints so NULL-fingerprint rows at lower IDs
+    // never collide against higher-ID rows in uq_wcp_ws_fingerprint.
+    const claimedFpByWorkspace = new Map();
+    for (const row of (rows || [])) {
+      const existingFp = row.cookie_fingerprint ? String(row.cookie_fingerprint).trim() : '';
+      if (!existingFp) continue;
+      const wid = Number(row.workspace_id);
+      const rowId = Number(row.id);
+      const wsFpKey = `${wid}:${existingFp}`;
+      if (!claimedFpByWorkspace.has(wsFpKey)) {
+        claimedFpByWorkspace.set(wsFpKey, rowId);
+      }
+    }
 
     let encrypted = 0;
     let reencrypted = 0;
     let alreadyEncrypted = 0;
+    let fingerprintsBackfilled = 0;
     const digestToWorkspaceIds = new Map();
+    const duplicatePoolRows = [];
 
     for (const row of (rows || [])) {
+      const rowId = Number(row.id);
       const wid = Number(row.workspace_id);
-      const rawVal = String(row.pinterest_cookie_enc || '').trim();
+      const rawVal = String(row.cookie_enc || '').trim();
       if (!rawVal) continue;
 
+      const existingFp = row.cookie_fingerprint ? String(row.cookie_fingerprint).trim() : '';
       const aad = buildWorkspaceCookieAad(wid);
       let plaintext = '';
+      let nextEnc = null;
 
       if (isEncryptedSecret(rawVal)) {
-        const meta = decryptSecretWithMeta(rawVal, { aad, env });
-        plaintext = meta.plaintext;
-        if (meta.usedPrevKey && reencryptPrevKey) {
-          const rotated = encryptSecret(meta.plaintext, { aad, env });
-          if (!dryRun) {
-            await tx`
-              UPDATE workspace_settings
-              SET pinterest_cookie_enc = ${rotated}, updated_at = NOW()
-              WHERE workspace_id = ${wid};
-            `;
-          }
+        const decMeta = decryptSecretWithMeta(rawVal, { aad, env });
+        plaintext = decMeta.plaintext;
+        if (decMeta.usedPrevKey && reencryptPrevKey) {
+          nextEnc = encryptSecret(decMeta.plaintext, { aad, env });
           reencrypted++;
         } else {
           alreadyEncrypted++;
         }
       } else {
         plaintext = rawVal;
-        const ciphertext = encryptSecret(rawVal, { aad, env });
-        if (!dryRun) {
-          await tx`
-            UPDATE workspace_settings
-            SET pinterest_cookie_enc = ${ciphertext}, updated_at = NOW()
-            WHERE workspace_id = ${wid};
-          `;
-        }
+        nextEnc = encryptSecret(rawVal, { aad, env });
         encrypted++;
       }
 
-      if (plaintext) {
-        // Compute in-memory SHA-256 digest solely to detect cross-workspace cookie reuse (never log or return digest)
-        const digest = createHash('sha256').update(plaintext, 'utf8').digest('hex');
-        const group = digestToWorkspaceIds.get(digest);
-        if (group) {
-          group.push(wid);
+      const computedFp = computeCookieFingerprint(plaintext);
+      if (computedFp) {
+        let wsSet = digestToWorkspaceIds.get(computedFp);
+        if (!wsSet) {
+          wsSet = new Set();
+          digestToWorkspaceIds.set(computedFp, wsSet);
+        }
+        wsSet.add(wid);
+      }
+
+      let nextFp = null;
+      if (!existingFp && computedFp) {
+        const wsFpKey = `${wid}:${computedFp}`;
+        if (!claimedFpByWorkspace.has(wsFpKey)) {
+          claimedFpByWorkspace.set(wsFpKey, rowId);
+          nextFp = computedFp;
+          fingerprintsBackfilled++;
         } else {
-          digestToWorkspaceIds.set(digest, [wid]);
+          duplicatePoolRows.push({
+            workspace_id: wid,
+            id: rowId,
+            duplicate_of_id: claimedFpByWorkspace.get(wsFpKey)
+          });
+        }
+      }
+
+      if (!dryRun) {
+        if (nextEnc && nextFp) {
+          await tx`
+            UPDATE workspace_cookie_pool
+            SET cookie_enc = ${nextEnc}, cookie_fingerprint = ${nextFp}, updated_at = NOW()
+            WHERE id = ${rowId};
+          `;
+        } else if (nextEnc) {
+          await tx`
+            UPDATE workspace_cookie_pool
+            SET cookie_enc = ${nextEnc}, updated_at = NOW()
+            WHERE id = ${rowId};
+          `;
+        } else if (nextFp) {
+          await tx`
+            UPDATE workspace_cookie_pool
+            SET cookie_fingerprint = ${nextFp}, updated_at = NOW()
+            WHERE id = ${rowId};
+          `;
         }
       }
     }
 
     const duplicateWorkspaceGroups = Array.from(digestToWorkspaceIds.values())
-      .filter((wids) => wids.length > 1)
-      .map((wids) => [...wids].sort((a, b) => a - b));
+      .filter((wsSet) => wsSet.size > 1)
+      .map((wsSet) => Array.from(wsSet).sort((a, b) => a - b))
+      .sort((a, b) => {
+        const len = Math.min(a.length, b.length);
+        for (let i = 0; i < len; i++) {
+          if (a[i] !== b[i]) return a[i] - b[i];
+        }
+        return a.length - b.length;
+      });
 
     return {
       total: (rows || []).length,
       encrypted,
       reencrypted,
       alreadyEncrypted,
+      fingerprintsBackfilled,
       duplicateWorkspaceGroups,
+      duplicatePoolRows,
       dryRun: Boolean(dryRun)
     };
   };
@@ -212,16 +320,24 @@ if (isDirectExecution) {
   try {
     const summary = await encryptWorkspaceCookies(sql, { env: process.env, dryRun });
     console.log(
-      `[encrypt-workspace-cookies] Done (dryRun=${summary.dryRun}): total=${summary.total}, encrypted=${summary.encrypted}, reencrypted=${summary.reencrypted}, alreadyEncrypted=${summary.alreadyEncrypted}, duplicateGroups=${summary.duplicateWorkspaceGroups.length}`
+      `[encrypt-workspace-cookies] Done (dryRun=${summary.dryRun}): total=${summary.total}, encrypted=${summary.encrypted}, reencrypted=${summary.reencrypted}, alreadyEncrypted=${summary.alreadyEncrypted}, fingerprintsBackfilled=${summary.fingerprintsBackfilled}, duplicateGroups=${summary.duplicateWorkspaceGroups.length}, duplicatePoolRows=${summary.duplicatePoolRows.length}`
     );
     if (summary.duplicateWorkspaceGroups.length > 0) {
       const groupList = summary.duplicateWorkspaceGroups.map((g) => `[${g.join(', ')}]`).join(', ');
       console.warn(
         `[encrypt-workspace-cookies] ⚠️ Duplicate Pinterest session cookies detected across workspaces: ${groupList}. Rotate credentials so each workspace uses a distinct session (or pass --allow-duplicates to ignore).`
       );
-      if (!allowDuplicates) {
-        process.exitCode = 2;
-      }
+    }
+    if (summary.duplicatePoolRows.length > 0) {
+      const dupList = summary.duplicatePoolRows
+        .map((d) => `ws=${d.workspace_id}:id=${d.id}(dup_of=${d.duplicate_of_id})`)
+        .join(', ');
+      console.warn(
+        `[encrypt-workspace-cookies] ⚠️ Duplicate Pinterest session cookies detected within workspace_cookie_pool (${dupList}); cookie_fingerprint left NULL to preserve uq_wcp_ws_fingerprint.`
+      );
+    }
+    if ((summary.duplicateWorkspaceGroups.length > 0 || summary.duplicatePoolRows.length > 0) && !allowDuplicates) {
+      process.exitCode = 2;
     }
   } catch (err) {
     console.error('[encrypt-workspace-cookies] Failed:', err?.message || String(err));

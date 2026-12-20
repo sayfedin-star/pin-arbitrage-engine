@@ -1,88 +1,110 @@
 /**
  * src/modules/workspaces/auth-session-guard.mjs
  *
- * Layer-3 Lease-Free Zone-A Auth Session Guard (Decision 1A parallel mode & 3A batched telemetry):
- * - Zero lease serialization: every shard/worker runs Zone-A bursts in parallel.
- * - Short global 60-120s `auth_cooldown_until` safety valve, persisted ONLY on an explicit
- *   `Retry-After` or `>= 2` consecutive HTTP 429s; shared guard re-checked every `guardTtlMs = 15_000`.
- * - Batched `flushAuthTelemetryDelta` (every 20 requests / 10s + `finally`) instead of per-request UPDATEs.
- * - 401 / 3x412 vault `cookie_health = 'expired'` detection.
+ * Layer-3 Lock-Free Multi-Cookie Zone-A Auth Session Guard (`workspace_cookie_pool`):
+ * - Per-cookie auth hooks (`createWorkspacePinterestAuthHooks`), single-cookie session scope
+ *   (`runWorkspaceAuthSession`), pool guard state (`getWorkspaceAuthGuardState`), and re-exported
+ *   `createShardCookiePoolSession` (`./cookie-pool-session.mjs`).
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import {
   UNHEALTHY_COOKIE_STATES,
+  buildPoolCookieSource,
+  resolvePoolCookieId,
   isVaultSource,
   clampCooldownSec,
   toAuthTsMs,
-  toAuthIsoOrNull,
-  resolveTodayDailyRequests,
-  formatGuardStateRow,
-  fetchAuthGuardRowSql,
+  aggregatePoolGuardTelemetry,
+  buildZoneAGuardTelemetry,
+  fetchSingleCookieHealthSql,
+  fetchAuthGuardPoolRowsSql,
   persistVaultCookieExpiredSql,
   persistVaultCookieValidSql,
   flushAuthTelemetryDelta,
   recordCooldownSql
 } from './auth-session-sql.mjs';
+import { createShardCookiePoolSession } from './cookie-pool-session.mjs';
 
 const TELEMETRY_FLUSH_EVERY_REQUESTS = 20;
 const TELEMETRY_FLUSH_EVERY_MS = 10_000;
 const CONSECUTIVE_429_COOLDOWN_THRESHOLD = 2;
+const DEFAULT_GUARD_TTL_MS = 15_000;
+
+const hasExplicitRetryAfter = (raw) => raw !== undefined && raw !== null && String(raw).trim() !== '';
+
+export {
+  buildZoneAGuardTelemetry,
+  flushAuthTelemetryDelta,
+  createShardCookiePoolSession
+};
+export const persistVaultCookieExpired = persistVaultCookieExpiredSql;
+export const persistVaultCookieValid = persistVaultCookieValidSql;
 
 /**
- * Derives read-only Zone-A Guard telemetry (`0` secret/cookie bytes) from `workspace_settings`.
- * Shape (WORKSPACE_SETTINGS_200_SCHEMA.zone_a_guard):
- * `{ daily_requests:int, daily_date:string|null, cooldown_until:string|null, is_cooling_down:bool, parallel_mode:true }`
+ * Reads live Zone-A guard state from `workspace_cookie_pool` (aggregate or single cookie).
  */
-export function buildZoneAGuardTelemetry(row = null, { nowMs = Date.now() } = {}) {
-  const { dailyDate, dailyRequests } = resolveTodayDailyRequests(row, nowMs);
-  const cooldownMs = row ? toAuthTsMs(row.auth_cooldown_until) : 0;
+export async function getWorkspaceAuthGuardState(sql, workspaceId, { cookieId = null, nowMs = Date.now() } = {}) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  const cid = parseStrictPositiveInt(cookieId);
+  if (!wid || typeof sql !== 'function') {
+    const empty = aggregatePoolGuardTelemetry([], { nowMs });
+    return {
+      workspaceId: wid || 0, cookieId: cid, rowFound: false, cookieHealth: null,
+      cooldownUntil: null, cooldownActive: false, cooldownRemainingSec: 0,
+      dailyDate: null, dailyRequests: 0,
+      poolSize: empty.poolSize, enabledCount: 0, healthyCount: 0, coolingCount: 0, expiredCount: 0
+    };
+  }
+  const rows = await fetchAuthGuardPoolRowsSql(sql, wid, { cookieId: cid });
+  const agg = aggregatePoolGuardTelemetry(rows, { nowMs });
   return {
-    daily_requests: dailyRequests,
-    daily_date: dailyDate,
-    cooldown_until: row ? toAuthIsoOrNull(row.auth_cooldown_until) : null,
-    is_cooling_down: cooldownMs > nowMs,
-    parallel_mode: true
+    workspaceId: wid,
+    cookieId: cid,
+    rowFound: agg.rowFound,
+    cookieHealth: agg.rowFound ? agg.cookieHealth : null,
+    cooldownUntil: agg.cooldownUntil,
+    cooldownActive: agg.isCoolingDown,
+    cooldownRemainingSec: agg.cooldownRemainingSec,
+    dailyDate: agg.dailyDate,
+    dailyRequests: agg.dailyRequests,
+    poolSize: agg.poolSize,
+    enabledCount: agg.enabledCount,
+    healthyCount: agg.healthyCount,
+    coolingCount: agg.coolingCount,
+    expiredCount: agg.expiredCount
   };
 }
 
 /**
- * Reads the live Zone-A guard state:
- * `{ workspaceId, rowFound, cookieHealth, cooldownUntil, cooldownActive, cooldownRemainingSec, dailyDate, dailyRequests }`.
- */
-export async function getWorkspaceAuthGuardState(sql, workspaceId, { nowMs = Date.now() } = {}) {
-  const wid = parseStrictPositiveInt(workspaceId);
-  if (!wid || typeof sql !== 'function') return formatGuardStateRow(wid || 0, null, nowMs);
-  return formatGuardStateRow(wid, await fetchAuthGuardRowSql(sql, wid), nowMs);
-}
-
-/**
- * Persists the global 60-120s cooldown valve. Returns `{ ok, status, retryAfterSec, reason, cooldownUntil }`.
+ * Persists a per-cookie short (60-120s) cooldown valve strictly `WHERE id = $cookieId`.
  */
 export async function recordWorkspaceAuthCooldown(sql, workspaceId, opts = {}) {
   return recordCooldownSql(sql, parseStrictPositiveInt(workspaceId), opts);
 }
 
-export const persistVaultCookieExpired = persistVaultCookieExpiredSql;
-export const persistVaultCookieValid = persistVaultCookieValidSql;
-export { flushAuthTelemetryDelta };
-
-const hasExplicitRetryAfter = (raw) => raw !== undefined && raw !== null && String(raw).trim() !== '';
-
 /**
- * Per-process Zone-A auth hooks consumed by `pinterestFetch` (`src/core/pinterest/client.mjs`).
- * Returns `{ getState, beforeAuthRequest, onAuthSuccess, onAuthFailure, onAuthExpired, onAuthCooldown, flushTelemetry }`.
- * Callers MUST `await hooks.flushTelemetry()` in `finally`.
+ * Per-cookie Zone-A auth hooks consumed by `pinterestFetch` (`src/core/pinterest/client.mjs`).
+ * Mutates strictly `WHERE id = $cookieId` in `workspace_cookie_pool`.
  */
 export function createWorkspacePinterestAuthHooks({
-  sql = null, workspaceId = null, cookieSource = '', authState = null, checkSharedGuard = true, guardTtlMs = 15_000
+  sql = null,
+  workspaceId = null,
+  cookieId = null,
+  cookieSource = '',
+  authState = null,
+  checkSharedGuard = true,
+  guardTtlMs = DEFAULT_GUARD_TTL_MS
 } = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
   const src = typeof cookieSource === 'string' ? cookieSource.trim() : '';
-  const isVault = isVaultSource(src);
+  const cid = resolvePoolCookieId(cookieId, src);
+  const effectiveSrc = cid && wid ? buildPoolCookieSource(wid, cid) : src;
+  const isVault = Boolean(cid && wid) || isVaultSource(effectiveSrc);
   const state = authState || {};
   Object.assign(state, {
+    cookieId: cid || state.cookieId || null,
     degraded: Boolean(state.degraded), degradedReason: state.degradedReason || null,
     consecutive412Count: Number(state.consecutive412Count || 0), consecutive429Count: Number(state.consecutive429Count || 0),
     expiredPersisted: Boolean(state.expiredPersisted), validatedPersisted: Boolean(state.validatedPersisted),
@@ -94,14 +116,14 @@ export function createWorkspacePinterestAuthHooks({
     const pending = state.pendingRequests;
     state.pendingRequests = 0;
     state.lastFlushAt = Date.now();
-    if (!isVault || pending <= 0) return 0;
-    return flushAuthTelemetryDelta(sql, wid, { requests: pending });
+    if (!isVault || pending <= 0 || !cid) return 0;
+    return flushAuthTelemetryDelta(sql, wid, { cookieId: cid, requests: pending });
   };
 
   const markExpired = async (reason) => {
     if (state.expiredPersisted) return;
     state.expiredPersisted = true;
-    await persistVaultCookieExpiredSql(sql, wid, src, reason);
+    await persistVaultCookieExpiredSql(sql, wid, cid || effectiveSrc, reason);
   };
 
   const onAuthCooldown = async ({ status = 429, retryAfterSec, retryAfter, reason = 'auth_rate_limit' } = {}) => {
@@ -110,40 +132,43 @@ export function createWorkspacePinterestAuthHooks({
     if (code === 429) state.consecutive429Count += 1;
     const safeSec = clampCooldownSec(retryAfterSec);
     if (!explicit && state.consecutive429Count < CONSECUTIVE_429_COOLDOWN_THRESHOLD) {
-      return { persisted: false, triggered: false, retryAfterSec: safeSec };
+      return { persisted: false, triggered: false, retryAfterSec: safeSec, cookieId: cid };
     }
     state.cooldownUntilMs = Math.max(state.cooldownUntilMs, Date.now() + safeSec * 1000);
-    if (!isVault) return { persisted: false, triggered: true, retryAfterSec: safeSec };
-    const out = await recordCooldownSql(sql, wid, { status: code, retryAfterSec: safeSec, reason });
-    return { persisted: Boolean(out?.ok), triggered: true, retryAfterSec: safeSec, cooldownUntil: out?.cooldownUntil || null };
+    if (!isVault || !cid) return { persisted: false, triggered: true, retryAfterSec: safeSec, cookieId: cid };
+    const out = await recordCooldownSql(sql, wid, { cookieId: cid, status: code, retryAfterSec: safeSec, reason });
+    return { persisted: Boolean(out?.ok), triggered: true, retryAfterSec: safeSec, cooldownUntil: out?.cooldownUntil || null, cookieId: cid };
   };
 
   return {
     getState: () => state,
     async beforeAuthRequest() {
       const now = Date.now();
-      if (state.degraded) return { blocked: true, status: 412, reason: state.degradedReason || 'AUTH_SESSION_EXPIRED_412' };
-      if (state.cooldownUntilMs > now) return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE' };
-      if (checkSharedGuard && typeof sql === 'function' && wid && isVault && (now - state.guardCheckedAt) >= guardTtlMs) {
+      if (state.degraded) return { blocked: true, status: 412, reason: state.degradedReason || 'AUTH_SESSION_EXPIRED_412', cookieId: cid };
+      if (state.cooldownUntilMs > now) return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE', cookieId: cid };
+      if (checkSharedGuard && typeof sql === 'function' && wid && cid && (now - state.guardCheckedAt) >= guardTtlMs) {
         state.guardCheckedAt = now;
         let r = null;
-        try { r = await fetchAuthGuardRowSql(sql, wid); } catch (err) { if (isFatalPgSqlError(err)) throw err; }
+        try { r = await fetchSingleCookieHealthSql(sql, wid, cid); } catch (err) { if (isFatalPgSqlError(err)) throw err; }
         if (r) {
-          if (UNHEALTHY_COOKIE_STATES.has(String(r.cookie_health || '').trim().toLowerCase())) {
-            state.degraded = true; state.degradedReason = 'VAULT_EXPIRED';
-            return { blocked: true, status: 412, reason: 'AUTH_SESSION_EXPIRED_412' };
+          if (r.is_enabled === false || UNHEALTHY_COOKIE_STATES.has(String(r.cookie_health || '').trim().toLowerCase())) {
+            state.degraded = true; state.degradedReason = r.is_enabled === false ? 'COOKIE_DISABLED' : 'VAULT_EXPIRED';
+            return { blocked: true, status: 412, reason: 'AUTH_SESSION_EXPIRED_412', cookieId: cid };
           }
           const cdMs = toAuthTsMs(r.auth_cooldown_until);
-          if (cdMs > now) { state.cooldownUntilMs = cdMs; return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE' }; }
+          if (cdMs > now) { state.cooldownUntilMs = cdMs; return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE', cookieId: cid }; }
         }
       }
-      return { blocked: false };
+      return { blocked: false, cookieId: cid };
     },
     async onAuthSuccess() {
       state.consecutive412Count = 0;
       state.consecutive429Count = 0;
-      if (!state.validatedPersisted) { state.validatedPersisted = true; await persistVaultCookieValidSql(sql, wid, src); }
-      if (isVault) {
+      if (!state.validatedPersisted && cid) {
+        state.validatedPersisted = true;
+        await persistVaultCookieValidSql(sql, wid, cid);
+      }
+      if (isVault && cid) {
         state.pendingRequests += 1;
         if (state.pendingRequests >= TELEMETRY_FLUSH_EVERY_REQUESTS || (Date.now() - state.lastFlushAt) >= TELEMETRY_FLUSH_EVERY_MS) {
           await flushTelemetry();
@@ -170,12 +195,10 @@ export function createWorkspacePinterestAuthHooks({
 }
 
 /**
- * Lease-free Zone-A session scope: fail-fast guard check (unhealthy vault cookie / active cooldown),
- * runs `fn(ctx)` in parallel with every other shard, and always flushes batched telemetry in `finally`.
- * `ctx = { workspaceId, cookieHealth, dailyRequests, authHooks, reportCooldown, markExpired, markValid }`.
- * Blocked: `{ ok:false, blocked:true, reason:'invalid_args'|'cookie_unhealthy'|'cooldown_active', cookieHealth?, cooldownUntil? }`.
+ * Lock-free Zone-A session scope for single-cookie interactive/preview callers.
  */
 export async function runWorkspaceAuthSession(sql, workspaceId, fn, {
+  cookieId = null,
   cookieSource = '',
   authHooks: existingAuthHooks = null,
   authState = null
@@ -183,21 +206,23 @@ export async function runWorkspaceAuthSession(sql, workspaceId, fn, {
   if (typeof fn !== 'function') throw new TypeError('runWorkspaceAuthSession requires a callback function.');
   const wid = parseStrictPositiveInt(workspaceId);
   if (!wid || typeof sql !== 'function') return { ok: false, blocked: true, reason: 'invalid_args' };
-  const guard = await getWorkspaceAuthGuardState(sql, wid);
+  const cid = resolvePoolCookieId(cookieId, cookieSource);
+  const guard = await getWorkspaceAuthGuardState(sql, wid, { cookieId: cid });
   if (guard.cookieHealth && UNHEALTHY_COOKIE_STATES.has(guard.cookieHealth)) {
     return { ok: false, blocked: true, reason: 'cookie_unhealthy', cookieHealth: guard.cookieHealth };
   }
   if (guard.cooldownActive) return { ok: false, blocked: true, reason: 'cooldown_active', cooldownUntil: guard.cooldownUntil };
-  const src = cookieSource || `workspace:${wid}:pinterest_cookie_enc`;
+  const src = cid ? buildPoolCookieSource(wid, cid) : String(cookieSource || '').trim();
   const authHooks = (existingAuthHooks && typeof existingAuthHooks.onAuthCooldown === 'function' && typeof existingAuthHooks.flushTelemetry === 'function')
     ? existingAuthHooks
-    : createWorkspacePinterestAuthHooks({ sql, workspaceId: wid, cookieSource: src, authState });
+    : createWorkspacePinterestAuthHooks({ sql, workspaceId: wid, cookieId: cid, cookieSource: src, authState });
   try {
     return await fn({
-      workspaceId: wid, cookieHealth: guard.cookieHealth, dailyRequests: guard.dailyRequests, authHooks,
+      workspaceId: wid, cookieId: cid, cookieSource: src,
+      cookieHealth: guard.cookieHealth, dailyRequests: guard.dailyRequests, authHooks,
       reportCooldown: (cdOpts) => authHooks.onAuthCooldown(cdOpts),
-      markExpired: (msg) => persistVaultCookieExpiredSql(sql, wid, src, msg),
-      markValid: () => persistVaultCookieValidSql(sql, wid, src)
+      markExpired: (msg) => persistVaultCookieExpiredSql(sql, wid, cid || src, msg),
+      markValid: () => persistVaultCookieValidSql(sql, wid, cid || src)
     });
   } catch (err) {
     if (Number(err?.httpStatus ?? err?.status ?? 0) === 429 && !err?._authCooldownRecorded) {

@@ -367,7 +367,7 @@ export async function runV6SevenTrackPg16Tests(sql) {
       (SELECT COUNT(*)::int FROM pg_tables WHERE schemaname = 'public') AS table_count,
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migration_count;
   `;
-  assert.equal(Number(counts.table_count), 41, 'Zero-DDL invariant: strictly 41 public tables');
+  assert.equal(Number(counts.table_count), 43, 'Batch 1 schema lock: strictly 43 public tables');
   assert.equal(Number(counts.migration_count), CANONICAL_V6_MIGRATIONS.length, `Zero-DDL invariant: strictly ${CANONICAL_V6_MIGRATIONS.length} locked migrations`);
 
   await withRolledBackTx(sql, testTrack2DomainNumericFilters);

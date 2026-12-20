@@ -58,24 +58,28 @@ function makeInfraStateSql(state) {
         ? [{ id: 2, name: 'Workspace Two', slug: 'ws-2', icon: 'flame', is_default: false }]
         : [{ id: 1, name: 'Workspace One', slug: 'default', icon: 'briefcase', is_default: true }];
     }
-    if (/INSERT INTO workspace_settings\b/i.test(q) && /pinterest_cookie_enc/i.test(q)) {
+    if (/INSERT INTO workspace_cookie_pool\b/i.test(q)) {
       Object.assign(state, { ws1CookieEnc: vals.find((v) => typeof v === 'string' && v.startsWith('enc:v1:')) || null, ws1CookieHealth: 'untested', ws1CookieCheckedAt: null, ws1CookieLastError: null });
-      return [{ guest_only_discovery: false }];
+      return [{ id: 1, workspace_id: 1, label: vals[1] || '', is_enabled: true, cookie_health: 'untested', cookie_checked_at: null, cookie_last_error: null, auth_cooldown_until: null, auth_daily_date: null, auth_daily_requests: 0 }];
     }
-    if (/UPDATE workspace_settings\b/i.test(q) && /pinterest_cookie_enc = NULL/i.test(q)) {
+    if (/DELETE FROM workspace_cookie_pool\b/i.test(q)) {
       Object.assign(state, { ws1CookieEnc: null, ws1CookieHealth: 'missing', ws1CookieCheckedAt: null, ws1CookieLastError: null });
-      return [{ guest_only_discovery: false }];
+      return [{ id: 1 }];
     }
-    if (/UPDATE workspace_settings\b/i.test(q) && /cookie_health =/i.test(q)) {
+    if (/UPDATE workspace_cookie_pool\b/i.test(q) && /cookie_health =/i.test(q)) {
       Object.assign(state, { ws1CookieHealth: typeof vals[0] === 'string' ? vals[0] : 'valid', ws1CookieCheckedAt: '2026-12-13T04:00:00.000Z', ws1CookieLastError: null });
-      return [{ cookie_health: state.ws1CookieHealth, cookie_checked_at: state.ws1CookieCheckedAt, guest_only_discovery: false }];
+      return [{ id: 1, workspace_id: 1, label: '', is_enabled: true, cookie_health: state.ws1CookieHealth, cookie_checked_at: state.ws1CookieCheckedAt, cookie_last_error: null, auth_cooldown_until: null, auth_daily_date: null, auth_daily_requests: 0 }];
+    }
+    if (/FROM workspace_cookie_pool\b/i.test(q)) {
+      const poolWid = /WHERE id =/i.test(q) ? Number(vals[1]) : Number(vals[0]);
+      if (poolWid === 2 || !state.ws1CookieEnc) return [];
+      return [{ id: 1, workspace_id: 1, label: '', cookie_enc: state.ws1CookieEnc, cookie_fingerprint: null, is_enabled: true, cookie_health: state.ws1CookieHealth, cookie_checked_at: state.ws1CookieCheckedAt, cookie_last_error: state.ws1CookieLastError, auth_cooldown_until: null, auth_daily_date: null, auth_daily_requests: 0 }];
     }
     if (/INSERT INTO workspace_settings\b/i.test(q)) {
       state.ws1IncludeRelated = false;
       return [{
         workspace_id: 1, default_serp_top_n: 25, min_repin_count: 1500, min_save_count: 0, max_pin_age_days: 30,
-        extraction_targets: { taxonomy_scope_include_related: false }, pin_graph_rules: { engine_mode: 'seo_pure' },
-        has_cookie: Boolean(state.ws1CookieEnc), cookie_health: state.ws1CookieHealth
+        extraction_targets: { taxonomy_scope_include_related: false }, pin_graph_rules: { engine_mode: 'seo_pure' }
       }];
     }
     if (/FROM workspace_settings\b/i.test(q)) {
@@ -83,16 +87,15 @@ function makeInfraStateSql(state) {
         counts.settingsWs2 += 1;
         return [{
           workspace_id: 2, default_serp_top_n: 25, min_repin_count: 1500, min_save_count: 0, max_pin_age_days: 30,
-          extraction_targets: { taxonomy_scope_include_related: true }, pin_graph_rules: { engine_mode: 'seo_pure' },
-          pinterest_cookie_enc: null, has_cookie: false, cookie_health: 'missing', cookie_checked_at: null, cookie_last_error: null
+          guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4,
+          extraction_targets: { taxonomy_scope_include_related: true }, pin_graph_rules: { engine_mode: 'seo_pure' }
         }];
       }
       counts.settingsWs1 += 1;
       return [{
         workspace_id: 1, default_serp_top_n: 25, min_repin_count: 1500, min_save_count: 0, max_pin_age_days: 30,
-        extraction_targets: { taxonomy_scope_include_related: state.ws1IncludeRelated }, pin_graph_rules: { engine_mode: 'seo_pure' },
-        pinterest_cookie_enc: state.ws1CookieEnc, has_cookie: Boolean(state.ws1CookieEnc),
-        cookie_health: state.ws1CookieHealth, cookie_checked_at: state.ws1CookieCheckedAt, cookie_last_error: state.ws1CookieLastError
+        guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4,
+        extraction_targets: { taxonomy_scope_include_related: state.ws1IncludeRelated }, pin_graph_rules: { engine_mode: 'seo_pure' }
       }];
     }
     if (/UPDATE workspace_newborn_pins\b/i.test(q)) return [{ pin_id: '900000001234', stage: 'watchlist' }];

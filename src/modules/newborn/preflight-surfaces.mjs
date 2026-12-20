@@ -50,6 +50,7 @@ export async function validateNewbornPreflightSurfaces(sql, {
   rawCookieOverride = null,
   wsSettings: preloadedWsSettings = null,
   resolvedCookie: preloadedResolvedCookie = null,
+  cookiePoolSummary: preloadedPoolSummary = null,
   preloadedRow = undefined
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -72,13 +73,33 @@ export async function validateNewbornPreflightSurfaces(sql, {
     : (preloadedResolvedCookie || bundle?.resolvedCookie || await resolveNewbornRawCookie(sql, env || {}, { workspaceId: wid }));
 
   const wsSettings = preloadedWsSettings || bundle?.wsSettings || null;
+  const poolSummary = preloadedPoolSummary || bundle?.cookiePoolSummary || wsSettings || null;
   const effectivePreloadedRow = preloadedRow !== undefined ? preloadedRow : bundle?.newbornSettings;
 
   const effectiveGuestOnly = typeof settingsOverrides?.discovery?.guest_only_discovery === 'boolean'
     ? settingsOverrides.discovery.guest_only_discovery
     : Boolean(wsSettings?.guest_only_discovery === true);
-  const cookieHealth = String(wsSettings?.cookie_health || '').toLowerCase();
-  const hasUsableCookie = !effectiveGuestOnly && Boolean(resolvedCookie?.rawCookie && cookieHealth !== 'expired' && cookieHealth !== 'decrypt_failed');
+  const cookieHealth = String(poolSummary?.cookie_health ?? wsSettings?.cookie_health ?? '').toLowerCase();
+  const poolSize = Number(poolSummary?.pool_size ?? wsSettings?.pool_size ?? 0);
+  const healthyCount = Number(poolSummary?.healthy_count ?? wsSettings?.healthy_count ?? 0);
+  const coolingCount = Number(poolSummary?.cooling_count ?? wsSettings?.cooling_count ?? 0);
+  const expiredCount = Number(poolSummary?.expired_count ?? wsSettings?.expired_count ?? 0);
+  const enabledCount = Number(poolSummary?.enabled_count ?? wsSettings?.enabled_count ?? 0);
+  const authMaxShardsPerCookie = Number(
+    poolSummary?.auth_max_concurrent_shards_per_cookie ?? wsSettings?.auth_max_concurrent_shards_per_cookie ?? 4
+  );
+  const poolUnusable = poolSize > 0 && healthyCount <= 0 && coolingCount <= 0;
+  const hasUsableCookie = !effectiveGuestOnly
+    && !poolUnusable
+    && Boolean(resolvedCookie?.rawCookie && cookieHealth !== 'expired' && cookieHealth !== 'decrypt_failed');
+  const cookiePoolMeta = {
+    pool_size: poolSize,
+    enabled_count: enabledCount,
+    healthy_count: healthyCount,
+    cooling_count: coolingCount,
+    expired_count: expiredCount,
+    auth_max_concurrent_shards_per_cookie: Number.isFinite(authMaxShardsPerCookie) ? authMaxShardsPerCookie : 4
+  };
 
   const { settings } = await resolveEffectiveNewbornSettings(sql, {
     overrides: settingsOverrides,
@@ -121,6 +142,7 @@ export async function validateNewbornPreflightSurfaces(sql, {
       has_cookie: true,
       guest_only_discovery: false,
       cookie_source: resolvedCookie.source || 'workspace',
+      cookie_pool: cookiePoolMeta,
       stripped_surfaces: [],
       warnings: [],
       sanitized_overrides: settingsOverrides
@@ -149,6 +171,7 @@ export async function validateNewbornPreflightSurfaces(sql, {
       has_cookie: false,
       guest_only_discovery: effectiveGuestOnly,
       cookie_source: effectiveGuestOnly ? 'guest_only_mode' : 'guest_zero_cookie',
+      cookie_pool: cookiePoolMeta,
       stripped_surfaces: [],
       warnings: [],
       sanitized_overrides: settingsOverrides
@@ -189,6 +212,7 @@ export async function validateNewbornPreflightSurfaces(sql, {
     has_cookie: false,
     guest_only_discovery: effectiveGuestOnly,
     cookie_source: effectiveGuestOnly ? 'guest_only_mode' : 'guest_zero_cookie',
+    cookie_pool: cookiePoolMeta,
     stripped_surfaces: enabledGuestDead,
     warnings,
     sanitized_overrides: nextOverrides

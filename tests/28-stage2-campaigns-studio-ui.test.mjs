@@ -275,7 +275,7 @@ describe('28. Stage 2 Campaign Studio — Canonical ?scope=newborn Parity, Light
     assert.deepEqual([nbApp.canRemoveCampaignPin({ pin_id: '101', has_active_rank: true, is_tracked_pin: true, is_newborn_tracked: true }), nbApp.canRemoveCampaignPin({ pin_id: '102', has_active_rank: false, is_newborn_tracked: true }), nbApp.canRemoveCampaignPin({ pin_id: '103', has_active_rank: false, tracked_sources: ['related'] })], [false, true, true]);
     assert.deepEqual(Array.from(nbApp.getPinSurfaceBadges({ surfaces: ['active_serp', 'displaced_vault', 'newborn', 'related', 'tracked'] }), (b) => b.key), ['active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
     assert.deepEqual([nbApp.isLinklessVacuumDomain('uploaded by user'), nbApp.isLinklessVacuumDomain('example.com'), nbApp.pageSize], [true, false, 10]);
-    nbApp.crossoverData = { summary: { keyword_counts: [{ keyword: 'keto bowl', count: 14 }, { keyword: 'meal prep', pin_count: 7 }] } };
+    nbApp.pruneKeywords = [{ id: 1, keyword: 'keto bowl', pin_count: 14 }, { id: 2, keyword: 'meal prep', pin_count: 7 }];
     assert.deepEqual(Array.from(nbApp.getCampaignKeywordOptions(), (o) => ({ keyword: o.keyword, pin_count: o.pin_count })), [{ keyword: 'keto bowl', pin_count: 14 }, { keyword: 'meal prep', pin_count: 7 }]);
   });
 });

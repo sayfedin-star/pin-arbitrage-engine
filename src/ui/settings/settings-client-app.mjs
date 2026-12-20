@@ -9,6 +9,7 @@ import {
   getSettingsClientConstantsAndDefaultsJs,
   getSettingsClientFormHelpersJs
 } from './settings-client-helpers.mjs';
+import { getSettingsCookiePoolClientMembersJs } from './settings-cookie-pool.mjs';
 
 export function getSettingsClientAppJs() {
   return `
@@ -60,6 +61,7 @@ ${getSettingsClientConstantsAndDefaultsJs()}
     isSavingWorkspace: false,
     isSwitchingWorkspace: false,
 ${getSettingsClientFormHelpersJs()},
+${getSettingsCookiePoolClientMembersJs()},
 
     async init() {
       const shell = typeof window !== 'undefined' && window.PAE && typeof window.PAE.readStudioShellState === 'function'
@@ -84,7 +86,11 @@ ${getSettingsClientFormHelpersJs()},
         daily_date: guard.daily_date ? String(guard.daily_date) : null,
         cooldown_until: guard.cooldown_until ? String(guard.cooldown_until) : null,
         is_cooling_down: Boolean(guard.is_cooling_down),
-        parallel_mode: guard.parallel_mode !== false
+        parallel_mode: guard.parallel_mode !== false,
+        pool_size: Number(guard.pool_size ?? this.poolSummary?.pool_size ?? 0),
+        healthy_count: Number(guard.healthy_count ?? this.poolSummary?.healthy_count ?? 0),
+        cooling_count: Number(guard.cooling_count ?? this.poolSummary?.cooling_count ?? 0),
+        expired_count: Number(guard.expired_count ?? this.poolSummary?.expired_count ?? 0)
       };
     },
 
@@ -92,6 +98,7 @@ ${getSettingsClientFormHelpersJs()},
       const cData = data || {};
       this.cookieError = '';
       this._applyZoneAGuard(cData.zone_a_guard);
+      this._applyPoolSummary(cData);
       if (mode !== 'test' && (cData.misconfigured || cData.cookie_health === 'decrypt_failed')) {
         this.cookieHealth = 'decrypt_failed';
         this.hasCookie = false;
@@ -141,7 +148,8 @@ ${getSettingsClientFormHelpersJs()},
         const [settingsRes, cookieRes, wData] = await Promise.all([
           settingsPromise,
           cookiePromise,
-          this._loadWorkspacesSlice(forceRefresh)
+          this._loadWorkspacesSlice(forceRefresh),
+          this.loadCookiePool()
         ]);
 
         if (!settingsRes.ok) throw new Error(settingsRes.error || 'Failed to load workspace settings');
@@ -149,8 +157,8 @@ ${getSettingsClientFormHelpersJs()},
         this.workspaceId = Number(sData.workspace_id || 1);
         this._hydrateSettingsForm(sData.settings || {}, sData);
         this._applyZoneAGuard(sData.zone_a_guard);
-        if (cookieRes.ok) this._applyCookiePayload(cookieRes.data, 'load');
-        else this.cookieError = cookieRes.error || 'Failed to load session cookie status';
+        if (cookieRes.ok && this.cookiePool.length === 0) this._applyCookiePayload(cookieRes.data, 'load');
+        else if (!cookieRes.ok && this.cookiePool.length === 0) this.cookieError = cookieRes.error || 'Failed to load session cookie status';
 
         if (wData && Array.isArray(wData.workspaces)) {
           this.workspaces = wData.workspaces;
@@ -170,6 +178,7 @@ ${getSettingsClientFormHelpersJs()},
       this.errorMessage = '';
       try {
         this.form.default_serp_top_n = Number(this.form.default_serp_top_n);
+        this.form.auth_max_concurrent_shards_per_cookie = Number(this.form.auth_max_concurrent_shards_per_cookie);
         this.form.default_capsule_mode = this.defaultCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
         const res = await reqJson('/api/workspaces/settings', { method: 'PATCH', json: this.form });
         if (!res.ok) throw new Error(res.error || 'Failed to save workspace settings');
@@ -178,6 +187,7 @@ ${getSettingsClientFormHelpersJs()},
           this._hydrateSettingsForm(res.data.settings, res.data);
         }
         this._applyZoneAGuard(res.data.zone_a_guard);
+        this._applyPoolSummary(res.data.cookie_status || res.data.settings);
         this._syncCookieZoneModeAfterSave();
         this.setDefaultCapsuleMode(this.defaultCapsuleMode);
         this.notify('Workspace settings saved', 'success');
@@ -186,79 +196,6 @@ ${getSettingsClientFormHelpersJs()},
         this.notify(this.errorMessage, 'error');
       } finally {
         this.isSaving = false;
-      }
-    },
-
-    async saveZoneACookie() {
-      if (this.isSavingCookie) return;
-      const raw = String(this.cookieInput || '').trim();
-      if (raw.length <= 10) {
-        this.notify('Paste a valid Pinterest session cookie string (> 10 chars)', 'warning');
-        return;
-      }
-      this.isSavingCookie = true;
-      try {
-        const res = await reqJson('/api/workspaces/cookie', { method: 'POST', json: { cookie: raw } });
-        if (!res.ok) throw new Error(res.error || 'Failed to save session cookie');
-        invalidateBoot('workspace_settings');
-        this.cookieInput = '';
-        this._applyCookiePayload(res.data, 'save');
-        this.notify('Session cookie saved. Click Test Cookie to verify live.', 'success');
-      } catch (err) {
-        this.notify(err.message || 'Cookie save failed', 'error');
-      } finally {
-        this.isSavingCookie = false;
-      }
-    },
-
-    async testZoneACookie() {
-      if (this.isTestingCookie || this.isSavingCookie) return;
-      this.isTestingCookie = true;
-      try {
-        const res = await reqJson('/api/workspaces/cookie/test', { method: 'POST' });
-        if (!res.ok) throw new Error(res.error || ('Cookie probe failed (HTTP ' + res.status + ')'));
-        invalidateBoot('workspace_settings');
-        const nextHealth = this._applyCookiePayload(res.data, 'test');
-        if (nextHealth === 'valid') this.notify('Session cookie verified live with Pinterest', 'success');
-        else if (nextHealth === 'decrypt_failed') this.notify('Cookie decryption failed. Check encryption key or re-save cookie.', 'error');
-        else if (nextHealth === 'missing') this.notify('No session cookie configured', 'info');
-        else this.notify('Session cookie expired or rejected by Pinterest', 'error');
-      } catch (err) {
-        this.cookieLastError = err.message || 'Cookie probe failed';
-        this.notify(this.cookieLastError, 'error');
-      } finally {
-        this.isTestingCookie = false;
-      }
-    },
-
-    async clearZoneACookie() {
-      if (this.isSavingCookie || this.isTestingCookie) return;
-      const confirmed = await this.confirmAction({
-        title: 'Clear Session Cookie',
-        message: 'Clear the stored Pinterest session cookie for this workspace? Authenticated surfaces will fall back to guest mode.',
-        confirmLabel: 'Clear Cookie',
-        cancelLabel: 'Cancel',
-        destructive: true
-      });
-      if (!confirmed) return;
-      this.isSavingCookie = true;
-      try {
-        const res = await reqJson('/api/workspaces/cookie', { method: 'DELETE' });
-        if (!res.ok) throw new Error(res.error || 'Failed to clear session cookie');
-        invalidateBoot('workspace_settings');
-        this.cookieInput = '';
-        this.hasCookie = false;
-        this.cookieHealth = 'missing';
-        this.cookieCheckedAt = res.data.cookie_checked_at || null;
-        this.cookieLastError = null;
-        this.cookieError = '';
-        this._applyZoneAGuard(res.data.zone_a_guard);
-        this.cookieZoneMode = res.data.zone_routing_mode || (this.form.guest_only_discovery ? 'pure_guest_discovery_override' : 'guest_zero_cookie_fallback');
-        this.notify('Session cookie cleared', 'success');
-      } catch (err) {
-        this.notify(err.message || 'Could not clear cookie', 'error');
-      } finally {
-        this.isSavingCookie = false;
       }
     },
 

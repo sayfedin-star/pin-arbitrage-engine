@@ -249,20 +249,40 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
   return Array.isArray(list) ? list.map((f) => ({ ...f })) : [];
 }
 
+const SLIM_KW_MAX_LIMIT = 500;
+const escapeSqlLike = (raw) => String(raw || '').replace(/[\\%_]/g, '\\$&');
+
 /**
- * Lazy slim keyword projection for Campaign Room 5 Smart Bulk Pin Pruning
- * (`GET /api/folders/:id/keywords?fields=slim` -> `[{ id, keyword, pin_count }]`).
+ * Paginated & searchable slim keyword projection (`GET /api/folders/:id/keywords?fields=slim`).
+ * Returns `[{ id, keyword, pin_count }]` by default, or pagination metadata envelope when `includeMeta: true`.
  */
-export async function listFolderKeywordsSlim(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
+export async function listFolderKeywordsSlim(sql, folderId, {
+  workspaceId = DEFAULT_WORKSPACE_ID,
+  q = '',
+  limit = null,
+  offset = null,
+  page = null,
+  includeMeta = false
+} = {}) {
   const fid = parseStrictPositiveInt(folderId);
-  if (!fid) return [];
+  const cleanQ = String(q || '').trim();
+  const hasLim = limit !== null && limit !== undefined && limit !== '';
+  const pLim = hasLim ? Number.parseInt(String(limit), 10) : NaN;
+  const safeLimit = Number.isInteger(pLim) && pLim >= 1 ? Math.min(SLIM_KW_MAX_LIMIT, pLim) : SLIM_KW_MAX_LIMIT;
+  const pPage = page !== null && page !== undefined && page !== '' ? Number.parseInt(String(page), 10) : NaN;
+  const safePage = Number.isInteger(pPage) && pPage >= 1 ? pPage : 1;
+  const pOff = offset !== null && offset !== undefined && offset !== '' ? Number.parseInt(String(offset), 10) : NaN;
+  const safeOffset = Number.isInteger(pOff) && pOff >= 0 ? pOff : (safePage - 1) * safeLimit;
+  const applyPage = Boolean(includeMeta || hasLim || safeOffset > 0 || safePage > 1);
+  if (!fid) return includeMeta ? { keywords: [], total: 0, limit: safeLimit, offset: safeOffset, page: safePage, total_pages: 1, has_more: false } : [];
+
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const searchSql = cleanQ ? sql`AND tk.keyword ILIKE ${`%${escapeSqlLike(cleanQ)}%`} ESCAPE '\\'` : sql``;
+  const pageSql = applyPage ? sql`LIMIT ${safeLimit} OFFSET ${safeOffset}` : sql``;
+
   const rows = await sql`
-    SELECT
-      tk.id::int AS id,
-      tk.keyword,
-      COALESCE(ksc.cnt, 0)::int AS pin_count
+    SELECT tk.id::int AS id, tk.keyword, COALESCE(ksc.cnt, 0)::int AS pin_count, COUNT(*) OVER()::int AS total_count
     FROM keyword_folder_items i
     JOIN keyword_folders kf ON kf.id = i.folder_id
     JOIN tracked_keywords tk ON tk.id = i.keyword_id
@@ -270,35 +290,52 @@ export async function listFolderKeywordsSlim(sql, folderId, { workspaceId = DEFA
       SELECT ksp.keyword_id, COUNT(*)::int AS cnt
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE ksp.workspace_id = ${wid}
-        AND ksp.is_displaced = FALSE
-        AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
-        AND ${livePinSql}
+      WHERE ksp.workspace_id = ${wid} AND ksp.is_displaced = FALSE
+        AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) AND ${livePinSql}
         AND ksp.keyword_id IN (
-          SELECT kfi.keyword_id
-          FROM keyword_folder_items kfi
+          SELECT kfi.keyword_id FROM keyword_folder_items kfi
           WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
         )
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${wid}
-            AND kip.keyword_id = ksp.keyword_id
-            AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
       GROUP BY ksp.keyword_id
     ) ksc ON ksc.keyword_id = tk.id
-    WHERE i.folder_id = ${fid}
-      AND i.workspace_id = ${wid}
-      AND kf.workspace_id = ${wid}
-    ORDER BY tk.keyword ASC, tk.id ASC;
+    WHERE i.folder_id = ${fid} AND i.workspace_id = ${wid} AND kf.workspace_id = ${wid}
+      ${searchSql}
+    ORDER BY tk.keyword ASC, tk.id ASC
+    ${pageSql};
   `;
-  return (Array.isArray(rows) ? rows : [])
-    .map((row) => ({
-      id: Number(row?.id ?? row?.keyword_id ?? 0),
-      keyword: row?.keyword != null ? decodeHtmlEntities(String(row.keyword)) : '',
-      pin_count: Number(row?.pin_count || 0)
-    }))
-    .filter((row) => Number.isInteger(row.id) && row.id > 0);
+  const rawRows = Array.isArray(rows) ? rows : [];
+  const hasSqlTotal = rawRows.length > 0 && rawRows[0]?.total_count != null;
+  let list = rawRows
+    .map((r) => ({ id: Number(r?.id ?? r?.keyword_id ?? 0), keyword: r?.keyword != null ? decodeHtmlEntities(String(r.keyword)) : '', pin_count: Number(r?.pin_count || 0) }))
+    .filter((r) => Number.isInteger(r.id) && r.id > 0);
+
+  let total = hasSqlTotal ? Math.max(list.length, Number(rawRows[0].total_count || 0)) : list.length;
+  if (includeMeta && rawRows.length === 0 && safeOffset > 0) {
+    const cntRows = await sql`
+      SELECT COUNT(*)::int AS total
+      FROM keyword_folder_items i
+      JOIN keyword_folders kf ON kf.id = i.folder_id
+      JOIN tracked_keywords tk ON tk.id = i.keyword_id
+      WHERE i.folder_id = ${fid} AND i.workspace_id = ${wid} AND kf.workspace_id = ${wid}
+        ${searchSql};
+    `;
+    total = Number(cntRows?.[0]?.total || 0);
+  } else if (!hasSqlTotal) {
+    if (cleanQ) { const qLow = cleanQ.toLowerCase(); list = list.filter((r) => r.keyword.toLowerCase().includes(qLow)); }
+    total = list.length;
+    if (applyPage) list = list.slice(safeOffset, safeOffset + safeLimit);
+  }
+
+  if (!includeMeta) return list;
+  const effPage = Math.floor(safeOffset / safeLimit) + 1;
+  return {
+    keywords: list, total, limit: safeLimit, offset: safeOffset, page: effPage,
+    total_pages: Math.max(1, Math.ceil(total / safeLimit)), has_more: (safeOffset + list.length) < total
+  };
 }
 
 export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID, bypassCache = false } = {}) {

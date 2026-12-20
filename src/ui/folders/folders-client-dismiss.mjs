@@ -15,13 +15,18 @@ export function getFoldersClientDismissMembers() {
           return ['all', 'active_only', 'vault_only', 'tracked_only', 'super_only', 'newborn_only', 'related_only'].includes(String(scopeVal || 'all'));
         },
 
+        hasCampaignKeywordFilter() {
+          const totalKws = Number(this.crossoverData?.summary?.total_keywords ?? this.activeFolder?.keyword_count ?? 0);
+          return totalKws > 0 || (Array.isArray(this.pruneKeywords) && this.pruneKeywords.length > 0);
+        },
+
         getCampaignKeywordOptions() {
           const map = new Map();
-          const summaryKws = Array.isArray(this.crossoverData?.summary?.keyword_counts) ? this.crossoverData.summary.keyword_counts : [];
-          for (const item of summaryKws) {
+          const slimKws = Array.isArray(this.pruneKeywords) ? this.pruneKeywords : [];
+          for (const item of slimKws) {
             const kw = String(item?.keyword || '').trim();
-            const rawCnt = item?.count ?? item?.pin_count;
-            if (kw) map.set(kw.toLowerCase(), { keyword: kw, pin_count: rawCnt != null && Number.isFinite(Number(rawCnt)) ? Number(rawCnt) : null });
+            const rawCnt = item?.pin_count ?? item?.count;
+            if (kw) map.set(kw.toLowerCase(), { id: item?.id ?? null, keyword: kw, pin_count: rawCnt != null && Number.isFinite(Number(rawCnt)) ? Number(rawCnt) : null });
           }
           return Array.from(map.values()).sort((a, b) => a.keyword.localeCompare(b.keyword));
         },
@@ -78,8 +83,9 @@ export function getFoldersClientDismissMembers() {
           if (!pinIds.length) { this.showToast('Select at least one pin to dismiss', 'warning'); return; }
           this.dismissingSelectedPins = true;
           try {
+            const idemKey = window.PAE?.generateIdempotencyKey ? window.PAE.generateIdempotencyKey('dismiss') : ('dismiss_' + Date.now());
             const res = await this._apiJson('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/tracked-pins/dismiss', {
-              method: 'POST', json: { pin_ids: pinIds.slice(0, 500) }
+              method: 'POST', headers: { 'Idempotency-Key': idemKey }, json: { pin_ids: pinIds.slice(0, 500) }
             });
             if (!res.ok) { this.showToast(res.error || 'Failed to dismiss selected pins', 'error'); return; }
             const data = res.data || {};

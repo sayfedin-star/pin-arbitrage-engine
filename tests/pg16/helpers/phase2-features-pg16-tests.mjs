@@ -83,7 +83,7 @@ export async function runPhase2FeaturesPg16Tests(sql) {
       );
   `;
   const [migCnt] = await sql`SELECT COUNT(*)::int AS cnt FROM public.schema_migrations;`;
-  assert.deepEqual([tblCnt.cnt, fnCnt.cnt, migCnt.cnt], [41, 4, CANONICAL_V6_MIGRATIONS.length], `Sacred Zero-DDL Phase 2 lock: 41 tables / 4 functions / ${CANONICAL_V6_MIGRATIONS.length} migrations`);
+  assert.deepEqual([tblCnt.cnt, fnCnt.cnt, migCnt.cnt], [43, 4, CANONICAL_V6_MIGRATIONS.length], `Sacred Phase 2 lock: 43 tables / 4 functions / ${CANONICAL_V6_MIGRATIONS.length} migrations`);
 
   // 2. Pillar 2A: Tombstones, 5-Surface Unified Taxonomy, 9-Tag Pairs & Triplets, 1:1 Inspector & Include-Related
   await withRolledBackTx(sql, async (tx) => {

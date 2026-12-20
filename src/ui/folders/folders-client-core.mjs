@@ -325,6 +325,7 @@ export function getFoldersClientCoreMembers() {
           if (forceRefresh === true && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') window.PAE.invalidateBootstrap();
           if (this.currentRoom === 'crossover') {
             await this.fetchCrossoverPage({ refresh: forceRefresh === true, resetPage: false, notifyRefresh: forceRefresh === true });
+            if (forceRefresh === true && this.pruneKeywordsLoaded) this.loadPruneKeywords(true).catch(() => {});
             return;
           }
           if (this._activeFolderAbortController) { try { this._activeFolderAbortController.abort(); } catch (_) {} }
@@ -379,7 +380,10 @@ export function getFoldersClientCoreMembers() {
           this.newbornHuntDispatching = true;
           this.showToast('Launching campaign Newborn hunt...', 'info');
           try {
-            const res = await this._apiJson('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/newborn-hunt', { method: 'POST', json: {} });
+            const idemKey = window.PAE?.generateIdempotencyKey ? window.PAE.generateIdempotencyKey('nbhunt') : ('nbhunt_' + Date.now());
+            const res = await this._apiJson('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/newborn-hunt', {
+              method: 'POST', timeout: 45000, headers: { 'Idempotency-Key': idemKey }, json: {}
+            });
             const data = res.data || {};
             if (res.ok) {
               const kwCount = Number(data.keywords_count ?? 0);

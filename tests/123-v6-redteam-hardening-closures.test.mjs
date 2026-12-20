@@ -51,8 +51,8 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-C
       const cooldownCalls = [];
       const flushCalls = [];
       const sql = createMockSql((q, vals) => {
-        if (/SELECT cookie_health, auth_cooldown_until/i.test(q)) {
-          return [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: '2026-12-19', auth_daily_requests: 5 }];
+        if (/FROM workspace_cookie_pool/i.test(q)) {
+          return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: '2026-12-19', auth_daily_requests: 5 }];
         }
         if (/SET auth_cooldown_until/i.test(q)) {
           cooldownCalls.push({ sql: q, vals });
@@ -78,11 +78,12 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-C
         sql,
         workspaceId: 7,
         rawCookie: '_auth=1; _pinterest_sess=test_valid_session_cookie_1234567890',
-        cookieSource: 'workspace:7:pinterest_cookie_enc',
+        cookieId: 1,
+        cookieSource: 'workspace:7:pool:1',
         fetchImpl: async () => responses[idx++]()
       });
       const { runZoneABurst, isZoneADisabled } = createZoneABurstRunner({
-        sql, router, wid: 7, cookieSource: 'workspace:7:pinterest_cookie_enc',
+        sql, router, wid: 7, cookieId: 1, cookieSource: 'workspace:7:pool:1',
         isRateLimitError: (err) => Number(err?.status ?? err?.httpStatus ?? 0) === 429
       });
 
@@ -110,17 +111,18 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-C
   it('does not double-count a single thrown bare 429 error across runZoneABurst and runWorkspaceAuthSession', async () => {
     const cooldownCalls = [];
     const sql = createMockSql((q) => {
-      if (/SELECT cookie_health, auth_cooldown_until/i.test(q)) return [{ cookie_health: 'valid', auth_cooldown_until: null }];
+      if (/FROM workspace_cookie_pool/i.test(q)) return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null }];
       if (/SET auth_cooldown_until/i.test(q)) { cooldownCalls.push(q); return [{ auth_cooldown_until: new Date(Date.now() + 90_000).toISOString() }]; }
       return [];
     });
     const mockRouter = {
       canUseAuthSession: true,
-      cookieSource: 'workspace:3:pinterest_cookie_enc',
+      cookieId: 1,
+      cookieSource: 'workspace:3:pool:1',
       requestJson: async () => ({ ok: true, status: 200, usedAuthCookie: true, data: {} })
     };
     const { runZoneABurst } = createZoneABurstRunner({
-      sql, router: mockRouter, wid: 3, cookieSource: 'workspace:3:pinterest_cookie_enc',
+      sql, router: mockRouter, wid: 3, cookieId: 1, cookieSource: 'workspace:3:pool:1',
       isRateLimitError: (e) => Number(e?.status || 0) === 429
     });
     await assert.rejects(
@@ -136,7 +138,7 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-C
       const cooldownCalls = [];
       const flushCalls = [];
       const sql = createMockSql((q) => {
-        if (/SELECT cookie_health, auth_cooldown_until/i.test(q)) return [{ cookie_health: 'valid', auth_cooldown_until: null }];
+        if (/FROM workspace_cookie_pool/i.test(q)) return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null }];
         if (/SET auth_cooldown_until/i.test(q)) { cooldownCalls.push(q); return [{ auth_cooldown_until: new Date(Date.now() + 90_000).toISOString() }]; }
         if (/auth_daily_requests\s*=/i.test(q)) { flushCalls.push(q); return []; }
         return [];
@@ -163,7 +165,8 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-C
         {
           sql,
           workspaceId: 4,
-          cookieSource: 'workspace:4:pinterest_cookie_enc',
+          cookieId: 1,
+          cookieSource: 'workspace:4:pool:1',
           fetchImpl: async () => mkRes(200, { resource_response: { data: [{ id: '123456789012' }] } })
         }
       );

@@ -159,7 +159,11 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
   it('enforces DELETE /api/workspaces/:id 400/409 guards, leaks 0 cookie bytes in zone_a_guard, and aligns Settings SSR + VM', async () => {
     const encKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
     const secretVal = '_pinterest_sess=SUPER_SECRET_COOKIE_XYZ_999';
+    const secretVal2 = '_pinterest_sess=SUPER_SECRET_COOKIE_FRESH_888';
     const encCookie = encryptSecret(secretVal, { aad: buildWorkspaceCookieAad(2), env: { COOKIE_ENCRYPTION_KEY: encKey } });
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    let poolRows = [{ id: 1, workspace_id: 2, label: 'Primary', cookie_enc: encCookie, cookie_fingerprint: null, is_enabled: true, cookie_health: 'valid', cookie_checked_at: new Date().toISOString(), cookie_last_error: null, auth_daily_requests: 77, auth_daily_date: todayUtc, auth_cooldown_until: new Date(Date.now() + 600_000).toISOString() }];
+    let nextCookieId = 2;
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) {
         return [
@@ -169,24 +173,17 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
       }
       if (/FROM workspaces\s+WHERE id =/i.test(q)) {
         const id = Number(vals[0]);
-        return id === 1
-          ? [{ id: 1, name: 'Default', is_default: true }]
-          : (id === 2 ? [{ id: 2, name: 'Brand B', is_default: false }] : []);
+        return id === 1 ? [{ id: 1, name: 'Default', is_default: true }] : (id === 2 ? [{ id: 2, name: 'Brand B', is_default: false }] : []);
       }
-      if (/INSERT INTO workspace_settings\b|UPDATE workspace_settings\b/i.test(q)) {
-        return [{
-          guest_only_discovery: false, cookie_health: /cookie_health = 'missing'/i.test(q) ? 'missing' : 'valid',
-          cookie_checked_at: new Date().toISOString(), auth_daily_requests: 77,
-          auth_daily_date: new Date().toISOString().slice(0, 10), auth_cooldown_until: null
-        }];
+      if (/INSERT INTO workspace_cookie_pool\b/i.test(q)) {
+        const row = { id: nextCookieId++, workspace_id: 2, label: String(vals[1] || ''), cookie_enc: String(vals[2] || ''), cookie_fingerprint: String(vals[3] || ''), is_enabled: true, cookie_health: 'untested', cookie_checked_at: null, cookie_last_error: null, auth_daily_requests: 0, auth_daily_date: todayUtc, auth_cooldown_until: null };
+        poolRows.push(row);
+        return [{ ...row }];
       }
-      if (/FROM workspace_settings\b/i.test(q)) {
-        return [{
-          workspace_id: 2, has_cookie: true, pinterest_cookie_enc: encCookie, cookie_health: 'valid',
-          guest_only_discovery: false, auth_daily_requests: 77, auth_daily_date: new Date().toISOString().slice(0, 10),
-          auth_cooldown_until: new Date(Date.now() + 600_000).toISOString(), pin_graph_rules: { match_mode: 'all' }
-        }];
-      }
+      if (/DELETE FROM workspace_cookie_pool\b/i.test(q)) { const d = poolRows.map((r) => ({ id: r.id })); poolRows = []; return d; }
+      if (/UPDATE workspace_cookie_pool\b/i.test(q)) return poolRows.slice(0, 1).map((r) => ({ ...r, cookie_checked_at: new Date().toISOString() }));
+      if (/FROM workspace_cookie_pool\b/i.test(q)) return poolRows.map((r) => ({ ...r }));
+      if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 2, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4, pin_graph_rules: { match_mode: 'all' } }];
       return [];
     });
 
@@ -212,17 +209,15 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
       assert.deepEqual([sBody.zone_a_guard.daily_requests, sBody.zone_a_guard.parallel_mode, sBody.zone_a_guard.is_cooling_down], [77, true, true]);
       assert.equal('pinterest_cookie_enc' in sBody || 'pinterest_cookie_enc' in (sBody.settings || {}) || setRes.body.includes(secretVal) || setRes.body.includes(encCookie) || setRes.body.includes('enc:v1:'), false);
 
-      // POST /cookie, DELETE /cookie & POST /cookie/test clear cooldown & return fresh zone_a_guard
-      const [postC, delC, testC] = await Promise.all([
-        app.inject({ method: 'POST', url: '/api/workspaces/cookie', headers: AUTH(2), payload: { cookie: secretVal } }),
-        app.inject({ method: 'DELETE', url: '/api/workspaces/cookie', headers: AUTH(2) }),
-        app.inject({ method: 'POST', url: '/api/workspaces/cookie/test', headers: AUTH(2) })
-      ]);
+      // POST /cookie adds a healthy pool cookie, POST /cookie/test & DELETE /cookie return fresh zone_a_guard
+      const postC = await app.inject({ method: 'POST', url: '/api/workspaces/cookie', headers: AUTH(2), payload: { cookie: secretVal2 } });
+      const testC = await app.inject({ method: 'POST', url: '/api/workspaces/cookie/test', headers: AUTH(2) });
+      const delC = await app.inject({ method: 'DELETE', url: '/api/workspaces/cookie', headers: AUTH(2) });
       assert.deepEqual([postC.statusCode, postC.json().zone_a_guard.is_cooling_down, postC.json().zone_a_guard.parallel_mode, postC.json().zone_a_guard.daily_requests], [200, false, true, 77]);
       assert.deepEqual([delC.statusCode, delC.json().zone_a_guard.is_cooling_down, delC.json().zone_a_guard.parallel_mode], [200, false, true]);
       assert.deepEqual([testC.statusCode, typeof testC.json().zone_a_guard?.daily_requests], [200, 'number']);
-      assert.ok(sql.calls.some((c) => /INSERT INTO workspace_settings[\s\S]*auth_cooldown_until = NULL/i.test(c.sql)));
-      assert.ok(sql.calls.some((c) => /UPDATE workspace_settings[\s\S]*auth_cooldown_until = NULL/i.test(c.sql)));
+      assert.ok(sql.calls.some((c) => /INSERT INTO workspace_cookie_pool/i.test(c.sql)));
+      assert.ok(sql.calls.some((c) => /DELETE FROM workspace_cookie_pool/i.test(c.sql)));
     } finally { await app.close(); }
 
     const settingsHtml = getSettingsPageHtml();

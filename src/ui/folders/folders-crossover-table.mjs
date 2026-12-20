@@ -167,9 +167,9 @@ export function getFoldersCrossoverTableHtml() {
               ${renderScopeBtn('super_only', 'Super-Pins')}
               ${renderScopeBtn('newborn_only', 'Newborn Radar', 'Active Newborn Radar pins discovered for this campaign', true)}
               ${renderScopeBtn('related_only', 'Related Pins', 'Related Pins tracked in this campaign', true)}
-              <template x-if="getCampaignKeywordOptions().length > 0">
-                <select :value="isFixedScope(scopeFilter) ? 'all' : scopeFilter" @change="setScopeFilter($event.target.value)" aria-label="Filter by campaign keyword" class="pae-input rounded-lg text-[11px] py-1 px-2 pae-num cursor-pointer">
-                  <option value="all">Keyword: All</option>
+              <template x-if="hasCampaignKeywordFilter()">
+                <select :value="isFixedScope(scopeFilter) ? 'all' : scopeFilter" @focus="ensureCampaignKeywordOptionsLoaded()" @mousedown="ensureCampaignKeywordOptionsLoaded()" @change="setScopeFilter($event.target.value)" aria-label="Filter by campaign keyword" class="pae-input rounded-lg text-[11px] py-1 px-2 pae-num cursor-pointer">
+                  <option value="all" x-text="pruneKeywordsLoading && getCampaignKeywordOptions().length === 0 ? 'Loading keywords...' : 'Keyword: All'"></option>
                   <template x-for="item in getCampaignKeywordOptions()" :key="item.keyword">
                     <option :value="item.keyword" x-text="decodeText(item.keyword) + (item.pin_count != null ? (' (' + formatNumber(item.pin_count) + ')') : '')"></option>
                   </template>

@@ -246,7 +246,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     // cookieRes.ok === false must set cookieError and preserve prior cookie state (no silent reset to missing)
     const errRig = instantiateStudioWithShell({
       shellCode: PAE_SHELL_TEXT, cmdCode, studioCode: settingsCode, factoryExpr: 'window.settingsApp()', pathname: '/settings',
-      fetchImpl: async (url) => (String(url) === '/api/workspaces/cookie'
+      fetchImpl: async (url) => ((String(url) === '/api/workspaces/cookie' || String(url) === '/api/workspaces/cookies')
         ? okJson({ success: false, error: 'COOKIE_VAULT_UNAVAILABLE' }, 500)
         : okJson({ success: true, workspace_id: 1, settings: { default_serp_top_n: 25 }, workspaces: [{ id: 1, name: 'Default', is_default: true }] }))
     });

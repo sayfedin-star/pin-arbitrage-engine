@@ -143,6 +143,9 @@ export async function runWave2bClientRevalidationAndBootstrapTests() {
     pathname: '/settings',
     fetchImpl: async (url, opts = {}) => {
       setCalls.push({ url: String(url), method: String(opts.method || 'GET').toUpperCase() });
+      if (String(url).includes('/api/workspaces/cookies')) {
+        return jsonRes({ success: true, cookies: [], pool_size: 0, enabled_count: 0, healthy_count: 0, cooling_count: 0, expired_count: 0, has_cookie: false, cookie_health: 'missing' });
+      }
       if (String(url).includes('/api/workspaces/cookie')) {
         return jsonRes({ success: true, has_cookie: false, cookie_health: 'missing' });
       }
@@ -179,7 +182,7 @@ export async function runWave2bClientRevalidationAndBootstrapTests() {
   assert.equal(sliceB.workspaces[0].name, 'Shared WS', 'getBootstrapSlice must return independent clones idempotently');
 
   await Promise.all([setRig.wsSwitcherApp.init(), setRig.appInstance.loadAll()]);
-  assert.deepEqual(setCalls.map((c) => c.url), ['/api/workspaces/cookie'], 'Sidebar + Settings concurrent boot must share bootstrap and fire strictly 1 live request (/api/workspaces/cookie)');
+  assert.deepEqual(setCalls.map((c) => c.url), ['/api/workspaces/cookie', '/api/workspaces/cookies'], 'Sidebar + Settings concurrent boot must share bootstrap and fire strictly cookie summary + pool list GETs');
   assert.equal(setRig.appInstance.form.default_serp_top_n, 30);
 
   // GET keeps bootstrap intact; POST/PATCH/PUT/DELETE and notifyWorkspaceSwitch deterministically invalidate it

@@ -24,6 +24,15 @@ import {
 } from './intake-rollback.mjs';
 
 const ALL_INVALIDATE_SCOPES = ['keywords', 'folders', 'newborn', 'pulse', 'domains', 'creators', 'search'];
+const DEFAULT_INTAKE_DEDUP_WINDOW_HOURS = 6;
+
+function resolveIntakeDedupWindowHours(options) {
+  if (options?.force === true) return null;
+  const raw = options?.dedupActiveFolderWindowHours ?? options?.dedup_active_folder_window_hours;
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_INTAKE_DEDUP_WINDOW_HOURS;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? Math.min(24, n) : null;
+}
 
 async function executeIntakeRollback(sql, {
   wid, batchDelta, registeredKeywords, intakeBatchId, failedNewbornRunId = null, failureMessage = null
@@ -170,14 +179,23 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
     if (folderRow && (folderRow.serp_crawl_enabled === false || folderMetaPaused) && !options.force) {
       serpResults.push({ skipped: true, reason: serpDisabledReason, folder_id: folderId });
     } else {
-      const resolvedCookieObj = options.cookie
-        ? { rawCookie: String(options.cookie).trim(), hasCookie: String(options.cookie).trim().length > 10, decryptFailed: false, source: 'override' }
+      const overrideCookie = options.cookie ? String(options.cookie).trim() : '';
+      const resolvedCookieObj = overrideCookie
+        ? { rawCookie: overrideCookie, hasCookie: overrideCookie.length > 10, decryptFailed: false, source: 'override' }
         : settingsBundle.resolvedCookie;
 
       for (const kw of registeredKeywords) {
         try {
           const crawlRes = await crawlKeywordSERP(sql, kw.id, {
             cookie: resolvedCookieObj?.rawCookie ?? '',
+            ...(overrideCookie
+              ? { cookieSource: 'override' }
+              : {
+                  ...(resolvedCookieObj?.cookieId ? { cookieId: resolvedCookieObj.cookieId } : {}),
+                  ...(resolvedCookieObj?.source && resolvedCookieObj.source.startsWith(`workspace:${wid}:pool:`)
+                    ? { cookieSource: resolvedCookieObj.source }
+                    : {})
+                }),
             wsSettings: workspaceSettings,
             resolvedCookie: resolvedCookieObj,
             workspaceId: wid,
@@ -289,10 +307,12 @@ export async function executeIntakeNewbornDispatch(sql, {
         });
 
         try {
+          const dedupWindowHours = resolveIntakeDedupWindowHours(options);
           newbornRun = await createFleetBackedNewbornRun(sql, {
             runType: 'discovery', seedQueries: cleanKeywords, folderId, workspaceId: wid,
             ...(clusterId !== null ? { clusterId } : {}),
             ...(chainAfterIntakeBatchId ? { chainedAfterIntakeBatchId: chainAfterIntakeBatchId } : {}),
+            ...(dedupWindowHours !== null ? { dedupActiveFolderWindowHours: dedupWindowHours } : {}),
             settingsOverrides: preflight.sanitized_overrides, env: options.env || null,
             wsSettings: workspaceSettings, verifiedFolder: folderRow,
             force: Boolean(options.force)

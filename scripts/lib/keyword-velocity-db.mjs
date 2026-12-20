@@ -175,9 +175,9 @@ export async function stampPhase1ABarrierToken(sql, kid, token, leaseToken, work
 }
 
 /**
- * Resolves the Zone A cookie strictly per workspace from the encrypted cookie vault
- * with a 15-second TTL check against `workspace_settings` (`cookie_health`, `auth_cooldown_until`)
- * so cooldowns or expiry on Shard 1 immediately degrade other shards to Guest `_auth=0`.
+ * Resolves a Zone-A cookie strictly per workspace from `workspace_cookie_pool`
+ * with a 15-second TTL guard check (`cookie_health`, `auth_cooldown_until`, `is_enabled`)
+ * so cooldowns or expiry across the pool degrade cleanly to Guest `_auth=0`.
  */
 export async function resolveSerpCookieForKeyword(
   targetSql,
@@ -186,6 +186,7 @@ export async function resolveSerpCookieForKeyword(
     explicitFolderId = null,
     explicitWorkspaceId = null,
     cookieCache = null,
+    shardIndex = 0,
     nowMs = Date.now(),
     ttlMs = AUTH_STATE_CACHE_TTL_MS
   } = {}
@@ -196,7 +197,7 @@ export async function resolveSerpCookieForKeyword(
     explicitWorkspaceId,
     activeOnly: false
   });
-  if (workspaceIds.length === 0) return { cookie: '', workspaceId: null };
+  if (workspaceIds.length === 0) return { cookie: '', cookieId: null, cookieSource: '', workspaceId: null };
 
   const targetWorkspaceId = workspaceIds[0];
   const safeTtlMs = Math.max(0, Number(ttlMs) || 0);
@@ -210,19 +211,24 @@ export async function resolveSerpCookieForKeyword(
   }
 
   let rawCookie = existing?.__ttlEntry === true ? String(existing.rawCookie || '') : '';
+  let cookieId = existing?.__ttlEntry === true ? (existing.cookieId ?? null) : null;
+  let cookieSource = existing?.__ttlEntry === true ? String(existing.cookieSource || '') : '';
   let authBlockedReason = null;
 
   if (targetSql && typeof targetSql === 'function') {
     if (!existing) {
       const bundle = await getWorkspaceSettingsBundle(targetSql, targetWorkspaceId, {
         includeCookieEnc: true,
+        shardIndex,
         env: typeof process !== 'undefined' ? process.env : null
       });
       rawCookie = String(bundle?.resolvedCookie?.rawCookie || '').trim();
+      cookieId = bundle?.resolvedCookie?.cookieId ?? null;
+      cookieSource = String(bundle?.resolvedCookie?.source || '');
     }
 
     if (rawCookie) {
-      const guardState = await getWorkspaceAuthGuardState(targetSql, targetWorkspaceId, { nowMs });
+      const guardState = await getWorkspaceAuthGuardState(targetSql, targetWorkspaceId, { cookieId, nowMs });
       if (guardState?.rowFound) {
         if (guardState.cookieHealth && UNHEALTHY_COOKIE_STATES.has(guardState.cookieHealth)) {
           authBlockedReason = 'cookie_unhealthy';
@@ -234,17 +240,19 @@ export async function resolveSerpCookieForKeyword(
   }
 
   const result = authBlockedReason
-    ? { cookie: '', workspaceId: targetWorkspaceId, authBlockedReason }
-    : { cookie: rawCookie || '', workspaceId: targetWorkspaceId };
+    ? { cookie: '', cookieId, cookieSource, workspaceId: targetWorkspaceId, authBlockedReason }
+    : { cookie: rawCookie || '', cookieId, cookieSource, workspaceId: targetWorkspaceId };
 
-  cache.set(targetWorkspaceId, { __ttlEntry: true, rawCookie, result, fetchedAt: nowMs });
+  cache.set(targetWorkspaceId, { __ttlEntry: true, rawCookie, cookieId, cookieSource, result, fetchedAt: nowMs });
   return result;
 }
 
 export function createPhase1AShardContextCache(sql, opts = {}) {
+  const defaultShardIdx = opts.shardIndex ?? opts.workerIndex ?? (typeof process !== 'undefined' ? process.env?.WORKER_INDEX : null);
   return createShardWorkspaceContextCache(sql, {
     env: typeof process !== 'undefined' ? process.env : null,
-    ...opts
+    ...opts,
+    ...(defaultShardIdx !== null && defaultShardIdx !== undefined ? { shardIndex: defaultShardIdx } : {})
   });
 }
 
@@ -330,11 +338,16 @@ export async function runPhase1ASerpHarvestForKeyword(
 
     const useHoistedShardCtx = Boolean(shardContextCache && typeof shardContextCache.getOrLoad === 'function');
     const hoistedCtx = useHoistedShardCtx ? await shardContextCache.getOrLoad(wid) : null;
+    const hasCallerCookieOverride = cookie !== null && cookie !== undefined && !resolveWorkspaceCookie;
     let effectiveCookie = '';
-    if (cookie !== null && cookie !== undefined && !resolveWorkspaceCookie) {
+    let effectiveCookieId = null;
+    let effectiveCookieSource = '';
+    if (hasCallerCookieOverride) {
       effectiveCookie = String(cookie).trim();
+      effectiveCookieSource = 'override';
     } else if (hoistedCtx) {
-      effectiveCookie = String(hoistedCtx.resolvedCookie?.rawCookie || '').trim();
+      effectiveCookieId = hoistedCtx.resolvedCookie?.cookieId ?? null;
+      effectiveCookieSource = hoistedCtx.cookieSource || '';
     } else {
       const cookieResolution = await resolveSerpCookieForKeyword(targetSql, keywordId, {
         explicitFolderId: fid,
@@ -343,16 +356,20 @@ export async function runPhase1ASerpHarvestForKeyword(
         nowMs
       });
       effectiveCookie = cookieResolution.cookie || '';
+      effectiveCookieId = cookieResolution.cookieId ?? null;
+      effectiveCookieSource = cookieResolution.cookieSource || '';
     }
 
     const canReuseSharedGuest = Boolean(sharedGuestFetchResult) && (resolvedSerpQuota === null || resolvedSerpQuota <= 25);
     const crawlRes = await crawlFn(targetSql, keywordId, {
-      cookie: effectiveCookie,
+      ...(hasCallerCookieOverride || !hoistedCtx ? { cookie: effectiveCookie } : {}),
+      ...(effectiveCookieId ? { cookieId: effectiveCookieId } : {}),
+      ...(effectiveCookieSource ? { cookieSource: effectiveCookieSource } : {}),
       workspaceId: wid,
       ...(hoistedCtx ? {
         wsSettings: hoistedCtx.wsSettings,
         resolvedCookie: hoistedCtx.resolvedCookie,
-        authHooks: hoistedCtx.authHooks
+        ...(!hasCallerCookieOverride ? { poolSession: hoistedCtx.poolSession, authHooks: hoistedCtx.authHooks } : {})
       } : {}),
       ...(fid !== null ? { folderId: fid } : {}),
       ...(resolvedSerpQuota !== null ? { max_serp_pins: resolvedSerpQuota } : {}),

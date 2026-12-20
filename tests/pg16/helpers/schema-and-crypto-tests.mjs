@@ -37,13 +37,17 @@ export async function runPg16SchemaAndCryptoTests(sql) {
         WHERE n.nspname = 'public' AND NOT t.tgisinternal
       ) AS trg_names;
   `;
-  assert.equal(Number(inventory.table_count), 41, `Expected strictly 41 public base tables, got ${inventory.table_count}`);
+  assert.equal(Number(inventory.table_count), 43, `Expected strictly 43 public base tables, got ${inventory.table_count}`);
   assert.equal(Number(inventory.matview_count), 0, `Expected 0 materialized views, got ${inventory.matview_count}`);
   const [sessionDefaults] = await sql`SELECT current_setting('TimeZone') AS tz, current_setting('jit') AS jit;`;
   assert.equal(sessionDefaults?.tz, 'UTC', 'createSqlClient session TimeZone must default to UTC');
   assert.equal(String(sessionDefaults?.jit || '').toLowerCase(), 'off', 'createSqlClient session jit must default to off');
   const migRows = await sql`SELECT version, name FROM public.schema_migrations ORDER BY version ASC;`;
-  assert.deepEqual(migRows.map((r) => [r.version, r.name]), [['001', 'clean_schema']], 'Expected strictly 1 canonical migration (001_clean_schema.sql)');
+  assert.deepEqual(
+    migRows.map((r) => [r.version, r.name]),
+    [['001', 'clean_schema'], ['002', 'cookie_pool_and_work_items']],
+    'Expected strictly 2 canonical migrations (001 + 002)'
+  );
   assert.deepEqual(
     inventory.fn_names || [],
     ['pae_extract_annotation_tags', 'pae_sync_canonical_keyword', 'pae_sync_clean_domain', 'trg_normalize_pinned_domain'],
@@ -92,6 +96,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.trends_cache') AS tc,
       to_regclass('public.pinterest_interest_taxonomy') AS pit,
       to_regclass('public.workspace_linkless_rollup') AS wlr,
+      to_regclass('public.workspace_cookie_pool') AS wcp,
+      to_regclass('public.newborn_run_work_items') AS nrwi,
       to_regclass('public.idx_ww_ws_active_type') AS dropped_idx_ww_active,
       to_regclass('public.idx_wctp_ws_comp_active') AS dropped_idx_wctp_comp_active,
       to_regclass('public.idx_cp_trgm_display_name') AS idx_cp_trgm_dn,
@@ -129,6 +135,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.ok(created.tc, 'trends_cache must exist');
   assert.ok(created.pit, 'pinterest_interest_taxonomy must exist');
   assert.ok(created.wlr, 'workspace_linkless_rollup must exist');
+  assert.ok(created.wcp, '002 workspace_cookie_pool must exist');
+  assert.ok(created.nrwi, '002 newborn_run_work_items must exist');
   assert.equal(created.dropped_idx_ww_active, null, 'redundant idx_ww_ws_active_type must be dropped');
   assert.equal(created.dropped_idx_wctp_comp_active, null, 'redundant idx_wctp_ws_comp_active must be dropped');
   assert.ok(created.idx_cp_trgm_dn, 'idx_cp_trgm_display_name must exist');
@@ -164,7 +172,11 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       AND (
         (table_name = 'competitor_profiles' AND column_name = 'account_type')
         OR (table_name = 'folder_competitor_items' AND column_name = 'qualification_rules')
-        OR (table_name = 'workspace_settings' AND column_name IN ('qualification_rules', 'creator_settings', 'keyword_settings', 'expansion_rules'))
+        OR (table_name = 'workspace_settings' AND column_name IN (
+          'qualification_rules', 'creator_settings', 'keyword_settings', 'expansion_rules',
+          'pinterest_cookie_enc', 'cookie_health', 'cookie_checked_at', 'cookie_last_error',
+          'auth_cooldown_until', 'auth_daily_date', 'auth_daily_requests'
+        ))
         OR (table_name = 'workspace_watchlist' AND column_name IN ('creator_tracking_mode', 'metadata'))
         OR (table_name = 'pins_daily_metrics' AND column_name = 'snapshot_date')
         OR (table_name = 'competitor_board_pins' AND column_name IN ('board_slug', 'position'))
@@ -217,7 +229,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   const [ws1Settings] = await sql`
     SELECT
       workspace_id,
-      cookie_health,
+      auth_max_concurrent_shards_per_cookie,
       min_repin_count,
       min_save_count,
       default_serp_top_n,
@@ -234,7 +246,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
     WHERE workspace_id = 1;
   `;
   assert.equal(Number(ws1Settings?.workspace_id), 1);
-  assert.equal(ws1Settings?.cookie_health, 'missing');
+  assert.equal(Number(ws1Settings?.auth_max_concurrent_shards_per_cookie), 4);
   assert.equal(Number(ws1Settings?.min_repin_count), 1500);
   assert.equal(Number(ws1Settings?.min_save_count), 0);
   assert.equal(Number(ws1Settings?.default_serp_top_n), 25);
@@ -271,8 +283,16 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   await assert.rejects(
     () => sql`
       UPDATE public.workspace_settings
-      SET pinterest_cookie_enc = '_pinterest_sess=forbiddenPlaintext; _auth=1'
+      SET auth_max_concurrent_shards_per_cookie = 21
       WHERE workspace_id = 1;
+    `,
+    (err) => String(err?.code || '') === '23514'
+  );
+
+  await assert.rejects(
+    () => sql`
+      INSERT INTO public.workspace_cookie_pool (workspace_id, label, cookie_enc)
+      VALUES (1, 'Bad Plaintext', '_pinterest_sess=forbiddenPlaintext; _auth=1');
     `,
     (err) => String(err?.code || '') === '23514'
   );
@@ -312,33 +332,30 @@ export async function runPg16SchemaAndCryptoTests(sql) {
     (err) => String(err?.code || '') === '23514'
   );
 
-  // Seed ciphertext under PREV key, then verify rotation to active key via encryptWorkspaceCookies
+  // Seed ciphertext under PREV key in workspace_cookie_pool, then verify rotation + fingerprint backfill via encryptWorkspaceCookies
   const prevCipher = encryptSecret('_pinterest_sess=validPg16Secret; _auth=1', {
     aad: buildWorkspaceCookieAad(1),
     env: { COOKIE_ENCRYPTION_KEY: TEST_PREV_KEY_HEX }
   });
   await sql`
-    UPDATE public.workspace_settings
-    SET pinterest_cookie_enc = ${prevCipher}
-    WHERE workspace_id = 1;
+    INSERT INTO public.workspace_cookie_pool (workspace_id, label, cookie_enc, cookie_health, is_enabled)
+    VALUES (1, 'Rotation Test', ${prevCipher}, 'valid', TRUE);
   `;
   const rotated = await encryptWorkspaceCookies(sql, {
     env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX, COOKIE_ENCRYPTION_KEY_PREV: TEST_PREV_KEY_HEX }
   });
   assert.equal(rotated.encrypted, 0);
   assert.equal(rotated.reencrypted, 1);
+  assert.equal(rotated.fingerprintsBackfilled, 1);
 
   const idempotent = await encryptWorkspaceCookies(sql, {
     env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX, COOKIE_ENCRYPTION_KEY_PREV: TEST_PREV_KEY_HEX }
   });
   assert.equal(idempotent.encrypted, 0);
   assert.equal(idempotent.reencrypted, 0);
+  assert.equal(idempotent.fingerprintsBackfilled, 0);
   assert.equal(idempotent.alreadyEncrypted, 1);
 
-  // Restore WS1 vault state cleanly
-  await sql`
-    UPDATE public.workspace_settings
-    SET pinterest_cookie_enc = NULL, cookie_health = 'missing', cookie_checked_at = NULL, cookie_last_error = NULL
-    WHERE workspace_id = 1;
-  `;
+  // Restore WS1 cookie pool cleanly
+  await sql`DELETE FROM public.workspace_cookie_pool WHERE workspace_id = 1;`;
 }

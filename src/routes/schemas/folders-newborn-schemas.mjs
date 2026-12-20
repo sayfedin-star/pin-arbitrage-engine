@@ -99,8 +99,7 @@ export const FOLDER_CROSSOVER_200_SCHEMA = openObject({
         'pin_graph_seeds_count'
       ]),
       avg_daily_velocity: NULLABLE_NUM,
-      ...propsOf(FLEX_OBJ, ['scope_counts', 'competitor_audience_gains', 'multi_window_gains']),
-      keyword_counts: FLEX_OBJ_ARRAY
+      ...propsOf(FLEX_OBJ, ['scope_counts', 'competitor_audience_gains', 'multi_window_gains'])
     }, { nullable: true }),
     filters: openObject({
       ...propsOf(NULLABLE_STR, ['scope', 'sort', 'q', 'tag_mode', 'domain', 'creator']),
@@ -143,14 +142,7 @@ export const FOLDER_CROSSOVER_200_SCHEMA = openObject({
         is_displaced: NULLABLE_BOOL
       }, { nullable: true })
     }, { nullable: true }),
-    top_creators: FLEX_OBJ_ARRAY,
-    seasonality: openObject({
-      ...propsOf(NULLABLE_STR, ['status', 'recommended_launch_window']),
-      trends_loaded_count: NULLABLE_INT,
-      composite_wave: FLEX_OBJ_ARRAY,
-      rolling_months: FLEX_MIXED_ARRAY,
-      peak_months: FLEX_MIXED_ARRAY
-    }, { nullable: true })
+    top_creators: FLEX_OBJ_ARRAY
   }, { nullable: true })
 });
 

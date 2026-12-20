@@ -140,11 +140,11 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
     });
     const crawlUrls = [];
     const mockCrawlSql = createMockSql((q) => {
-      if (q.includes('UPDATE workspace_settings') && q.includes('RETURNING')) {
-        return [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0 }];
+      if (q.includes('FROM workspace_cookie_pool')) {
+        return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: encWs1Cookie, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0 }];
       }
       if (q.includes('FROM workspace_settings')) {
-        return [{ workspace_id: 1, pinterest_cookie_enc: encWs1Cookie, cookie_health: 'valid', pin_graph_rules: { engine_mode: 'both' } }];
+        return [{ workspace_id: 1, pin_graph_rules: { engine_mode: 'both' } }];
       }
       return [];
     });
@@ -193,11 +193,14 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
     // strip the workspace Vault cookie from Related Pins Graph Crawlers (crawlSeed).
     const guestCrawlHeaders = [];
     const guestCrawlSql = createMockSql((q) => {
-      if (q.includes('UPDATE workspace_settings') && q.includes('RETURNING')) {
-        return [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0 }];
+      if (q.includes('FROM workspace_cookie_pool')) {
+        return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: encWs1Cookie, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0 }];
+      }
+      if (q.includes('UPDATE workspace_cookie_pool') && q.includes('RETURNING')) {
+        return [{ id: 1, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0 }];
       }
       if (q.includes('FROM workspace_settings')) {
-        return [{ workspace_id: 1, guest_only_discovery: true, pinterest_cookie_enc: encWs1Cookie, cookie_health: 'valid', pin_graph_rules: { engine_mode: 'seo_pure' } }];
+        return [{ workspace_id: 1, guest_only_discovery: true, pin_graph_rules: { engine_mode: 'seo_pure' } }];
       }
       return [];
     });

@@ -299,8 +299,9 @@ ${getTaxonomyStudioInspectorClientMembers()},
           this.taxStudioActionBusy = true;
           try {
             const fid = Number(folderId || 0) || null;
+            const idemKey = window.PAE?.generateIdempotencyKey ? window.PAE.generateIdempotencyKey('taxin') : ('taxin_' + Date.now());
             const res = await this._taxStudioFetch('/api/keywords/intake', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              method: 'POST', timeout: 45000, headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idemKey },
               body: JSON.stringify({ keywords: [term], folder_id: fid })
             });
             const data = await res.json().catch(() => ({}));

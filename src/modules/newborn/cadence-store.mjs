@@ -262,6 +262,9 @@ export async function advanceNewbornCadenceAfterRun(sql, {
   folderId = null,
   seedQueries = [],
   netNewPinsCount = 0,
+  netNewByKeyword = null,
+  preserveEmptyCyclesOnZero = false,
+  explicitCompletedOnly = false,
   nowMs = Date.now()
 } = {}) {
   if (!sql || typeof sql !== 'function') return { updated_items: 0, updated_folders: 0 };
@@ -270,11 +273,24 @@ export async function advanceNewbornCadenceAfterRun(sql, {
   const cleanQueries = Array.from(new Set(
     (Array.isArray(seedQueries) ? seedQueries : []).map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)
   ));
-  if (fid === null && cleanQueries.length === 0) return { updated_items: 0, updated_folders: 0 };
+  if ((explicitCompletedOnly && cleanQueries.length === 0) || (fid === null && cleanQueries.length === 0)) {
+    return { updated_items: 0, updated_folders: 0, has_net_new_pins: Number(netNewPinsCount || 0) > 0 };
+  }
 
   const nowIso = new Date(nowMs).toISOString();
   const hasNetNew = Number(netNewPinsCount || 0) > 0;
-  const queryJoinSql = cleanQueries.length > 0 ? sql`JOIN tracked_keywords tk ON tk.id = kfi.keyword_id` : sql``;
+  const hasPerKeywordNetNew = Boolean(
+    netNewByKeyword && (netNewByKeyword instanceof Map || (typeof netNewByKeyword === 'object' && !Array.isArray(netNewByKeyword)))
+  );
+  const getKeywordNetNewCount = (kw) => {
+    const key = String(kw || '').trim().toLowerCase();
+    if (!key || !hasPerKeywordNetNew) return null;
+    if (netNewByKeyword instanceof Map) return Number(netNewByKeyword.get(key) || 0);
+    return Number(netNewByKeyword[key] || 0);
+  };
+  const needTrackedJoin = cleanQueries.length > 0 || hasPerKeywordNetNew;
+  const queryJoinSql = needTrackedJoin ? sql`JOIN tracked_keywords tk ON tk.id = kfi.keyword_id` : sql``;
+  const kwSelectSql = needTrackedJoin ? sql`, LOWER(tk.keyword) AS keyword` : sql``;
   const scopeWhereSql = cleanQueries.length > 0
     ? sql`AND (${fid}::int IS NULL OR kfi.folder_id = ${fid}) AND LOWER(tk.keyword) = ANY(${cleanQueries}::text[])`
     : sql`AND kfi.folder_id = ${fid}`;
@@ -282,6 +298,7 @@ export async function advanceNewbornCadenceAfterRun(sql, {
   const targetItems = await sql`
     SELECT kfi.id, kfi.folder_id, kfi.keyword_id, kfi.newborn_empty_cycles,
            kf.newborn_cadence_days, kf.newborn_crawl_enabled, ws.default_newborn_cadence_days
+           ${kwSelectSql}
     FROM keyword_folder_items kfi
     JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
     ${queryJoinSql}
@@ -297,7 +314,10 @@ export async function advanceNewbornCadenceAfterRun(sql, {
 
   for (const row of (Array.isArray(targetItems) ? targetItems : [])) {
     const baseCadence = row.newborn_cadence_days ?? row.default_newborn_cadence_days ?? 10;
-    const nextEmptyCycles = hasNetNew ? 0 : (Number(row.newborn_empty_cycles || 0) + 1);
+    const kwNetNew = getKeywordNetNewCount(row.keyword);
+    const itemHasNetNew = kwNetNew !== null ? kwNetNew > 0 : hasNetNew;
+    const prevEmpty = Number(row.newborn_empty_cycles || 0);
+    const nextEmptyCycles = itemHasNetNew ? 0 : (preserveEmptyCyclesOnZero ? prevEmpty : (prevEmpty + 1));
     const nextHuntAt = row.newborn_crawl_enabled === false
       ? null
       : computeNextNewbornRehuntAt({ cadenceDays: baseCadence, emptyCycles: nextEmptyCycles, fromDate: new Date(nowMs) });

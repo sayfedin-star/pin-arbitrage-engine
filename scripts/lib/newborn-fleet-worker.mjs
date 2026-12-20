@@ -14,8 +14,14 @@ import { getNewbornOverview } from '../../src/modules/newborn/queries.mjs';
 import {
   planNewbornFleetShards,
   resolveShardAssignmentForWorker,
-  extractSettingsOverridesFromSnapshot
+  extractSettingsOverridesFromSnapshot,
+  deepClonePlain
 } from '../../src/modules/newborn/fleet-work-units.mjs';
+import { disableHomeFeedInOverrides } from '../../src/modules/newborn/fleet-worker-slice.mjs';
+import {
+  fetchPendingShardWorkItems,
+  getRunWorkItemSummary
+} from '../../src/modules/newborn/work-items-repo.mjs';
 import { isPlainObject, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import {
   DEFAULT_FLEET_WORKER_TOTAL,
@@ -92,7 +98,9 @@ async function runShardedOrDirectDiscovery(sql, {
   env,
   chunkSize = undefined,
   maxWallClockMs = undefined,
-  wallClockNow = undefined
+  wallClockNow = undefined,
+  snapshotStrategy = null,
+  isResumedRun = false
 }) {
   const settingsBundle = await getWorkspaceSettingsBundle(sql, workspaceId, {
     includeNewborn: true,
@@ -121,17 +129,56 @@ async function runShardedOrDirectDiscovery(sql, {
   };
 
   if (shardMode) {
-    const shardPlan = planNewbornFleetShards({
-      runType,
-      keywords,
-      seedBoards,
-      seedPinIds,
-      ...(baseSettingsOverrides ? { settingsOverrides: baseSettingsOverrides } : {}),
-      workspaceSettings: wsSettings,
-      requestedShards: workerTotal,
-      maxShards: DEFAULT_FLEET_WORKER_TOTAL
-    });
-    const assignment = resolveShardAssignmentForWorker(shardPlan, workerIndex, workerTotal);
+    let assignment = null;
+    let stage0Pivots = null;
+    let keywordPayloads = null;
+    let workItemsManaged = false;
+
+    if (existingRunId && typeof sql === 'function') {
+      const [wiSummary, shardWork] = await Promise.all([
+        getRunWorkItemSummary(sql, { runId: existingRunId, workspaceId }),
+        fetchPendingShardWorkItems(sql, { runId: existingRunId, workspaceId, shardIndex: workerIndex })
+      ]);
+      if (wiSummary.total_work_items > 0) {
+        workItemsManaged = true;
+        stage0Pivots = shardWork.pivots;
+        keywordPayloads = shardWork.keywordPayloads;
+        if (snapshotStrategy !== 'multi_dimensional' || isResumedRun) {
+          const myBoards = (seedBoards || []).filter((_, idx) => idx % workerTotal === workerIndex);
+          const workerOverrides = baseSettingsOverrides ? deepClonePlain(baseSettingsOverrides) : {};
+          if (workerIndex > 0) disableHomeFeedInOverrides(workerOverrides);
+          if (Array.isArray(keywords) && keywords.length > 0) {
+            workerOverrides.discovery = isPlainObject(workerOverrides.discovery) ? workerOverrides.discovery : {};
+            workerOverrides.discovery.covered_search_queries = [...keywords];
+          }
+          const hasWork = shardWork.keywords.length > 0 || shardWork.pivots.length > 0 || myBoards.length > 0;
+          assignment = {
+            runType,
+            myQueries: shardWork.keywords,
+            myBoards,
+            myPinIds: [],
+            surfaceQueries: null,
+            workerSettingsOverrides: Object.keys(workerOverrides).length > 0 ? workerOverrides : null,
+            empty: !hasWork
+          };
+        }
+      }
+    }
+
+    if (!assignment) {
+      const shardPlan = planNewbornFleetShards({
+        runType,
+        keywords,
+        seedBoards,
+        seedPinIds,
+        ...(baseSettingsOverrides ? { settingsOverrides: baseSettingsOverrides } : {}),
+        workspaceSettings: wsSettings,
+        requestedShards: workerTotal,
+        maxShards: DEFAULT_FLEET_WORKER_TOTAL
+      });
+      assignment = resolveShardAssignmentForWorker(shardPlan, workerIndex, workerTotal);
+    }
+
     if (assignment.empty) {
       return {
         ok: true,
@@ -149,6 +196,10 @@ async function runShardedOrDirectDiscovery(sql, {
       seedBoards: assignment.myBoards,
       seedPinIds: assignment.myPinIds,
       surfaceQueries: assignment.surfaceQueries || null,
+      stage0Pivots,
+      keywordPayloads,
+      workItemsManaged,
+      deferKeywordCompletion: Boolean(workItemsManaged && snapshotStrategy === 'multi_dimensional' && !isResumedRun),
       shardMode: true,
       shardIndex: workerIndex,
       shardTotal: workerTotal,
@@ -230,7 +281,7 @@ export async function runNewbornFleetWorker({
     const [runRow] = await sql`
       SELECT
         id, run_type, workspace_id, status, cancel_requested_at, selected_keywords, seed_queries,
-        config_snapshot, cluster_id, folder_id, shards_total
+        config_snapshot, telemetry, cluster_id, folder_id, shards_total
       FROM newborn_runs
       WHERE id = ${runId}
       LIMIT 1;
@@ -263,6 +314,8 @@ export async function runNewbornFleetWorker({
       if (clusterSeed) resolvedRootSeedQuery = clusterSeed;
     }
     const snapshot = isPlainObject(runRow.config_snapshot) ? runRow.config_snapshot : {};
+    const snapshotStrategy = snapshot?.shard_plan?.strategy || null;
+    const isResumedRun = Number(runRow.telemetry?.resume_attempt || 0) > 0 || snapshotStrategy === 'work_items_resumed';
     const effectiveTotal = Math.max(1, Number(workerTotal) || Number(runRow.shards_total) || 1);
     const effectiveIndex = Math.max(0, Math.min(effectiveTotal - 1, Number(workerIndex) || 0));
 
@@ -276,6 +329,8 @@ export async function runNewbornFleetWorker({
       seedBoards: Array.isArray(snapshot.seed_boards) ? snapshot.seed_boards : (seedBoards || []),
       seedPinIds: Array.isArray(snapshot.seed_pin_ids) ? snapshot.seed_pin_ids : (seedPinIds || []),
       baseSettingsOverrides: extractSettingsOverridesFromSnapshot(snapshot),
+      snapshotStrategy,
+      isResumedRun,
       rootSeedQuery: resolvedRootSeedQuery,
       shardMode: true,
       workerIndex: effectiveIndex,
@@ -339,7 +394,7 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
   const runId = parsedArgs?.runId ?? parsePositiveInt(env?.NEWBORN_RUN_ID ?? env?.RUN_ID);
   const requestedWid = parseOptionalWorkspaceId(resolveRawWorkspaceInput(parsedArgs, env));
-  const { wid, consolidatedRun } = await consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs });
+  const { wid, consolidatedRun } = await consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs, env });
 
   const summaryWorkspaceIds = (wid !== null && (consolidatedRun || requestedWid !== null))
     ? [wid]

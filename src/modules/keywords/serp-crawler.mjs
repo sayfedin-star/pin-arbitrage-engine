@@ -119,18 +119,41 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const excludeIgnoredPins = options.exclude_ignored_pins ?? appSettings.exclude_ignored_pins ?? true;
 
     let rawCookie = '';
+    let resolvedCookieId = options.cookieId ?? null;
+    let resolvedCookieSource = options.cookieSource || '';
+    const poolPrefix = `workspace:${effectiveWorkspaceId}:pool:`;
     if (hasExplicitCookie) {
       rawCookie = String(explicitCookie).trim();
+      if (
+        !resolvedCookieSource
+        && effectiveResolvedCookie
+        && typeof effectiveResolvedCookie.source === 'string'
+        && effectiveResolvedCookie.source.startsWith(poolPrefix)
+        && rawCookie.length > 0
+        && rawCookie === String(effectiveResolvedCookie.rawCookie || '').trim()
+      ) {
+        resolvedCookieId = resolvedCookieId ?? effectiveResolvedCookie.cookieId ?? null;
+        resolvedCookieSource = effectiveResolvedCookie.source;
+      }
     } else if (effectiveResolvedCookie) {
       rawCookie = effectiveResolvedCookie.rawCookie || '';
+      resolvedCookieId = resolvedCookieId ?? effectiveResolvedCookie.cookieId ?? null;
+      resolvedCookieSource = resolvedCookieSource || effectiveResolvedCookie.source || '';
     } else {
       const resolvedCookie = await resolveActivePinterestCookie(sql, { workspaceId: effectiveWorkspaceId, env: options.env || null });
       rawCookie = resolvedCookie?.rawCookie || '';
+      resolvedCookieId = resolvedCookieId ?? resolvedCookie?.cookieId ?? null;
+      resolvedCookieSource = resolvedCookieSource || resolvedCookie?.source || '';
     }
 
     const ignoredPinSet = new Set((ignoredPinRows || []).map((r) => String(r.pin_id)));
     const renewLeaseHeartbeat = () => renewKeywordCrawlLease(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, callerLeaseToken, effectiveToken });
 
+    const isPoolSourceTag = typeof resolvedCookieSource === 'string' && resolvedCookieSource.startsWith(poolPrefix);
+    const isExplicitNonPoolSource = Boolean(resolvedCookieSource) && !isPoolSourceTag;
+    const isNonPoolExplicitOverride = hasExplicitCookie && !isPoolSourceTag && (
+      isExplicitNonPoolSource || !(options.poolSession && (!rawCookie || rawCookie === (effectiveResolvedCookie?.rawCookie || '')))
+    );
     const runGuestPass = options.skip_guest_pass !== true;
     const {
       authFetchRes, authPassAttempted, authPassSucceeded, authBusyDegraded, authLeaseReason,
@@ -138,11 +161,17 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       prefetchResults
     } = await executeDualSerpPasses(sql, {
       workspaceId: effectiveWorkspaceId, keywordId: kid, keywordText: keywordRow.keyword,
-      query, rawCookie, targetCount, maxPages,
+      query, rawCookie,
+      cookieId: isNonPoolExplicitOverride ? null : resolvedCookieId,
+      cookieSource: isNonPoolExplicitOverride ? (resolvedCookieSource || 'override') : resolvedCookieSource,
+      targetCount, maxPages,
       excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet,
       skipTopEnrich: Boolean(options.skip_top_enrich), skipGuestPass: !runGuestPass,
       sharedGuestFetchResult: options.sharedGuestFetchResult || null,
-      authHooks: options.authHooks || null,
+      authHooks: isNonPoolExplicitOverride ? null : (options.authHooks || null),
+      poolSession: isNonPoolExplicitOverride ? null : (options.poolSession || null),
+      env: options.env || null,
+      shardIndex: options.shardIndex ?? null,
       prefetchTasks: [
         () => sql`
           SELECT COUNT(*)::int AS cnt

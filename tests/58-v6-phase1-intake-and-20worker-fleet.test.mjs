@@ -333,7 +333,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
       decodeText: (s) => String(s || ''), toast: () => {},
       apiJson: async (url, init) => { await mockFetch(url, init); return { data: { success: true } }; },
       ${getNewbornClientBasketJs()}
-    })`, { mockFetch });
+    })`, { mockFetch, window: {} });
     nbCtx.openBasketCampaignModal();
     assert.deepEqual([nbCtx.basketCampaignForm.mode, nbCtx.basketCampaignForm.existingFolderId, nbCtx.basketCampaignForm.trackTopNDaily, nbCtx.basketCampaignForm.extractNewbornPins], ['existing', '7', true, true]);
     await nbCtx.submitBasketToCampaign();

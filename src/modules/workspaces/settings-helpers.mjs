@@ -91,9 +91,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
     home_feed: { enabled: false, target_pins: 250 }
   },
   pin_graph_rules: { ...DEFAULT_PIN_GRAPH_RULES },
-  cookie_health: 'missing',
-  cookie_checked_at: null,
-  cookie_last_error: null
+  auth_max_concurrent_shards_per_cookie: 4
 });
 
 /**
@@ -234,7 +232,8 @@ const WORKSPACE_SETTINGS_INT_BOUNDS = Object.freeze({
   max_pin_age_days: Object.freeze([1, 3650]),
   min_repin_count: Object.freeze([0, 10_000_000]),
   min_save_count: Object.freeze([0, 10_000_000]),
-  pin_graph_max_pages: Object.freeze([1, 200])
+  pin_graph_max_pages: Object.freeze([1, 200]),
+  auth_max_concurrent_shards_per_cookie: Object.freeze([0, 20])
 });
 const PIN_GRAPH_INT_BOUNDS = Object.freeze({
   min_saves: [0, 10_000_000], min_repins: [0, 10_000_000], max_pin_age_days: [1, 3650], max_pages: [1, 200], seed_dedup_days: [1, 365]

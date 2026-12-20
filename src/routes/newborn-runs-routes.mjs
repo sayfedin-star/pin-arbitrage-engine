@@ -10,15 +10,18 @@ import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.m
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
 import { listNewbornRuns, countNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
 import { getNewbornRunById, cancelNewbornRun, enqueueNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
+import { resumePartialNewbornRun } from '../modules/newborn/run-resume-service.mjs';
 import { projectWireNewbornRun } from '../modules/newborn/run-queue-wire.mjs';
 import { triggerDueNewbornRehunts, validateNewbornPreflightSurfaces } from '../modules/newborn/rehunt-scheduler.mjs';
 import { enforceArrayWireBudget } from '../lib/wire-budget.mjs';
 import { jsonResponse, clampLimit, checkPinterestCircuitBreaker } from '../http/security-and-response.mjs';
+import { buildCircuitBreakerErrorPayload } from '../http/circuit-breaker-guard.mjs';
+import { createIdempotencyStore, runWithIdempotency } from '../http/idempotency.mjs';
 import {
   bustNewbornMutationCaches,
   buildHuntOverridesFromBody, computeEstimatedPinBudget, resolveExecutionMode,
-  resolveOptionalFolderInWorkspace, resolveNewbornFolderInput,
-  sendDirectModeCircuitBreaker, handleNewbornRouteError, validateNewbornQueryOwnership,
+  resolveOptionalFolderInWorkspace, resolveNewbornFolderInput, resolveNewbornDedupWindowHours,
+  handleNewbornRouteError, validateNewbornQueryOwnership,
   assertOptionalSettingsPlainObject, parseDeleteNewbornRunsTarget
 } from './newborn-helpers.mjs';
 import { guardMachineOnlyRoute, parseOptionalPositiveIntField, parsePaginationParams } from './route-helpers.mjs';
@@ -29,6 +32,7 @@ const MAX_DISCOVER_BATCH_KEYWORDS = 500;
 const RETIRED_RUN_SUBPATHS = new Set(['clear-empty', 'bulk-delete']);
 const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
 const sanitizeDispatchPayload = (res) => (res && typeof res === 'object' && res.run ? { ...res, run: projectWireNewbornRun(res.run) } : res);
+const discoverIdempotencyStore = createIdempotencyStore({ maxEntries: 500, ttlMs: 10 * 60 * 1000 });
 
 function normalizeDiscoverKeywordsField(raw) {
   if (raw === undefined || raw === null) return [];
@@ -38,7 +42,7 @@ function normalizeDiscoverKeywordsField(raw) {
 }
 
 async function dispatchHuntExecution({
-  sql, workspaceId, env, ctx, reply, body,
+  sql, workspaceId, env, ctx, body,
   runType, keywordsCount, estimatedPins, defaultShards = null,
   fleetOpts, directOpts, fleetErrorMsg, extraFields = {}
 }) {
@@ -54,13 +58,17 @@ async function dispatchHuntExecution({
     settingsOverrides: fleetOpts?.settingsOverrides ?? directOpts?.settingsOverrides ?? null,
     wsSettings,
     resolvedCookie: bundle?.resolvedCookie || null,
+    cookiePoolSummary: bundle?.cookiePoolSummary || null,
     preloadedRow: bundle ? bundle.newbornSettings : undefined
   });
   if (!preflight.ok) {
-    return jsonResponse({
-      success: false, error: preflight.error, message: preflight.message,
-      guest_dead_surfaces: preflight.guest_dead_surfaces || []
-    }, preflight.status || 400, -1);
+    return {
+      status: preflight.status || 400,
+      body: {
+        success: false, error: preflight.error, message: preflight.message,
+        guest_dead_surfaces: preflight.guest_dead_surfaces || []
+      }
+    };
   }
   const preflightMeta = preflight.warnings.length > 0
     ? { preflight_warnings: preflight.warnings, stripped_surfaces: preflight.stripped_surfaces }
@@ -73,7 +81,7 @@ async function dispatchHuntExecution({
     env
   });
   if (modeDecision.error) {
-    return jsonResponse({ success: false, error: modeDecision.error, message: modeDecision.message }, modeDecision.status || 400, -1);
+    return { status: modeDecision.status || 400, body: { success: false, error: modeDecision.error, message: modeDecision.message } };
   }
   const folderId = body?.folder_id ?? null;
 
@@ -87,23 +95,34 @@ async function dispatchHuntExecution({
     const requestedShards = (Number.isFinite(parsedShards) && parsedShards > 0)
       ? Math.min(20, Math.max(1, Math.round(parsedShards)))
       : fallbackShards;
+    const dedupWindowHours = resolveNewbornDedupWindowHours(body);
     const fleetRes = await createFleetBackedNewbornRun(sql, {
       runType, folderId, workspaceId, shards: requestedShards, env,
+      ...(dedupWindowHours !== null ? { dedupActiveFolderWindowHours: dedupWindowHours } : {}),
       ...(fleetOpts ? { ...fleetOpts, settingsOverrides: preflight.sanitized_overrides, wsSettings } : fleetOpts)
     });
     if (!fleetRes.ok) {
-      return jsonResponse({ success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || fleetErrorMsg }, fleetRes.status || 502, -1);
+      return {
+        status: fleetRes.status || 502,
+        body: { success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || fleetErrorMsg }
+      };
     }
     await bustNewbornMutationCaches(workspaceId, { folderId, scopes: ['newborn', 'folders', 'pins', 'domains', 'taxonomy'] });
-    return jsonResponse({
-      success: true, estimated_pins: computedEstimatedPins,
-      related_pins_status: fleetRes.related_pins_status || relatedPinsStatus,
-      ...preflightMeta, ...extraFields, ...sanitizeDispatchPayload(fleetRes)
-    }, 202, -1);
+    return {
+      status: 202,
+      body: {
+        success: true, estimated_pins: computedEstimatedPins,
+        related_pins_status: fleetRes.related_pins_status || relatedPinsStatus,
+        ...preflightMeta, ...extraFields, ...sanitizeDispatchPayload(fleetRes)
+      }
+    };
   }
 
   const cb = await checkPinterestCircuitBreaker(env);
-  if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
+  if (cb?.active) {
+    const { body: cbBody, headers: cbHeaders } = buildCircuitBreakerErrorPayload(cb);
+    return { status: 429, body: cbBody, headers: cbHeaders };
+  }
 
   const queued = await enqueueNewbornRun(sql, {
     runType, folderId, workspaceId,
@@ -117,11 +136,14 @@ async function dispatchHuntExecution({
       : directOpts)
   });
   await bustNewbornMutationCaches(workspaceId, { folderId, scopes: ['newborn', 'folders', 'pins', 'domains', 'taxonomy'] });
-  return jsonResponse({
-    success: true, estimated_pins: computedEstimatedPins,
-    related_pins_status: queued.related_pins_status || relatedPinsStatus,
-    ...preflightMeta, ...extraFields, ...sanitizeDispatchPayload(queued)
-  }, 202, -1);
+  return {
+    status: 202,
+    body: {
+      success: true, estimated_pins: computedEstimatedPins,
+      related_pins_status: queued.related_pins_status || relatedPinsStatus,
+      ...preflightMeta, ...extraFields, ...sanitizeDispatchPayload(queued)
+    }
+  };
 }
 
 export async function newbornRunsRoutesPlugin(app) {
@@ -200,6 +222,41 @@ export async function newbornRunsRoutesPlugin(app) {
     }
     await bustNewbornMutationCaches(workspaceId);
     return jsonResponse({ success: true, ...cancelRes }, 200, -1);
+  });
+
+  // 1D-b. POST /api/newborn/runs/:id/resume (Server-PAT atomic 'partial' -> 'queued' auto-resume)
+  app.post('/api/newborn/runs/:id/resume', async (request) => {
+    const { sql, workspaceId, env } = request.paeApi;
+    const rawRunId = String(request.params?.id || '').trim();
+    const runId = parseStrictPositiveInt(rawRunId);
+    if (runId === null) return invalidRunIdResp(rawRunId);
+    const body = await request.json().catch(() => ({}));
+    let targetWid = workspaceId;
+    if (request.authMode === 'api_key' && body?.workspace_id !== undefined && body?.workspace_id !== null && body?.workspace_id !== '') {
+      const wsCheck = parseOptionalPositiveIntField(body.workspace_id, 'workspace_id');
+      if (!wsCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: wsCheck.message }, 400, -1);
+      targetWid = wsCheck.value;
+    }
+    try {
+      const resumeRes = await resumePartialNewbornRun(sql, runId, {
+        workspaceId: targetWid,
+        env,
+        source: typeof body?.source === 'string' && body.source.trim() ? body.source.trim() : 'api_resume'
+      });
+      if (!resumeRes.ok) {
+        return jsonResponse({
+          success: false,
+          error: resumeRes.error || 'RESUME_FAILED',
+          message: resumeRes.message || `Failed to resume Newborn run #${runId}.`,
+          ...(resumeRes.rolled_back_to_partial ? { rolled_back_to_partial: true } : {}),
+          ...(resumeRes.resume_attempt !== undefined ? { resume_attempt: resumeRes.resume_attempt, max_attempts: resumeRes.max_attempts } : {})
+        }, resumeRes.status || 409, -1);
+      }
+      await bustNewbornMutationCaches(resumeRes.workspace_id || targetWid);
+      return jsonResponse({ success: true, ...resumeRes }, 202, -1);
+    } catch (err) {
+      return await handleNewbornRouteError(err, env);
+    }
   });
 
   // 1E. GET & DELETE /api/newborn/runs/:id
@@ -282,16 +339,21 @@ export async function newbornRunsRoutesPlugin(app) {
         }, 400, -1);
       }
       const mergedOverrides = buildHuntOverridesFromBody(effectiveBody);
-      return await dispatchHuntExecution({
-        sql, workspaceId, env, ctx, reply, body: effectiveBody,
-        runType: 'discovery',
-        keywordsCount: dedupedQueries.length,
-        estimatedPins: (wsSettings) => computeEstimatedPinBudget(effectiveBody, Math.max(1, dedupedQueries.length), wsSettings),
-        defaultShards: null,
-        fleetOpts: { seedQueries: dedupedQueries, seedBoards: parsedBoards, seedPinIds: parsedPinIds, selectedKeywords: dedupedQueries, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
-        directOpts: { seedQueries: dedupedQueries, seedPinIds: parsedPinIds, seedBoards: parsedBoards, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
-        fleetErrorMsg: 'Failed to dispatch Fleet Discovery Hunt.'
-      });
+      const idem = await runWithIdempotency(
+        request,
+        { workspaceId, scope: 'POST:/api/newborn/discover', body, store: discoverIdempotencyStore },
+        () => dispatchHuntExecution({
+          sql, workspaceId, env, ctx, reply, body: effectiveBody,
+          runType: 'discovery',
+          keywordsCount: dedupedQueries.length,
+          estimatedPins: (wsSettings) => computeEstimatedPinBudget(effectiveBody, Math.max(1, dedupedQueries.length), wsSettings),
+          defaultShards: null,
+          fleetOpts: { seedQueries: dedupedQueries, seedBoards: parsedBoards, seedPinIds: parsedPinIds, selectedKeywords: dedupedQueries, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
+          directOpts: { seedQueries: dedupedQueries, seedPinIds: parsedPinIds, seedBoards: parsedBoards, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
+          fleetErrorMsg: 'Failed to dispatch Fleet Discovery Hunt.'
+        })
+      );
+      return jsonResponse(idem.body, idem.status, -1, idem.headers);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
     }

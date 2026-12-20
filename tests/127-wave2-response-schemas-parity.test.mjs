@@ -228,7 +228,7 @@ const PARITY_CASES = [
         folder: { id: 7, name: 'Decor', serp_top_n: null, metadata: {} },
         summary: {
           total_keywords: 4, total_unique_pins: 25, avg_daily_velocity: 6.7,
-          scope_counts: { all: 25, active_only: 20 }, keyword_counts: [],
+          scope_counts: { all: 25, active_only: 20 },
           competitor_audience_gains: { '24h': 100, '3d': null, all: 500 },
           multi_window_gains: { '24h': { saves: null, repins: null } }
         },
@@ -245,8 +245,7 @@ const PARITY_CASES = [
           visual_annotations: ['oak'], rankings: [{ keyword_id: 101, keyword: 'japandi', rank_position: 2, is_displaced: false, _extra_sentinel: 'kept' }],
           _extra_sentinel: 'kept'
         }],
-        top_creators: [],
-        seasonality: { status: 'insufficient_data', composite_wave: [], rolling_months: [], peak_months: [], recommended_launch_window: 'Add data', trends_loaded_count: 0 }
+        top_creators: []
       }
     }
   },

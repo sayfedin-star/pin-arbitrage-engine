@@ -27,6 +27,7 @@ import {
   pickPartialDispatchFields,
   redactSecrets
 } from '../http/security-and-response.mjs';
+import { createIdempotencyStore, runWithIdempotency } from '../http/idempotency.mjs';
 import {
   parsePaginationParams,
   parseStrictPinIdList,
@@ -135,6 +136,8 @@ async function upsertWorkspaceKeywordStatusBatch(tx, numericWid, ids, isActive) 
   return wkRows;
 }
 
+const intakeIdempotencyStore = createIdempotencyStore({ maxEntries: 500, ttlMs: 10 * 60 * 1000 });
+
 export async function keywordsCrudRoutesPlugin(app) {
   // 1. GET /api/keywords
   app.get('/api/keywords', buildOkResponseSchema(KEYWORDS_LIST_200_SCHEMA), async (request, reply) => {
@@ -207,24 +210,31 @@ export async function keywordsCrudRoutesPlugin(app) {
     }
   });
 
-  // 2. POST /api/keywords/intake (Modular Keyword Intake SSOT)
+  // 2. POST /api/keywords/intake (Modular Keyword Intake SSOT + Idempotency-Key guard)
   app.post('/api/keywords/intake', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     const cookieErr = rejectForbiddenClientCookie(body);
     if (cookieErr) return cookieErr;
     try {
-      const result = await runModularKeywordIntake(sql, {
-        ...body,
-        workspaceId,
-        folder_id: body?.folder_id ?? body?.folderId ?? null,
-        new_folder_name: body?.new_folder_name ?? body?.newFolderName ?? null,
-        env,
-        ctx
-      });
-      const createdNewFolder = Boolean(result?.folder_created || body?.new_folder_name || body?.newFolderName || body?.create_folder || body?.createFolder);
-      await invalidateKeywordMutationCaches(workspaceId, { includeWorkspaces: createdNewFolder });
-      return jsonResponse(result);
+      const idem = await runWithIdempotency(
+        request,
+        { workspaceId, scope: 'POST:/api/keywords/intake', body, store: intakeIdempotencyStore },
+        async () => {
+          const result = await runModularKeywordIntake(sql, {
+            ...body,
+            workspaceId,
+            folder_id: body?.folder_id ?? body?.folderId ?? null,
+            new_folder_name: body?.new_folder_name ?? body?.newFolderName ?? null,
+            env,
+            ctx
+          });
+          const createdNewFolder = Boolean(result?.folder_created || body?.new_folder_name || body?.newFolderName || body?.create_folder || body?.createFolder);
+          await invalidateKeywordMutationCaches(workspaceId, { includeWorkspaces: createdNewFolder });
+          return { status: 200, body: result };
+        }
+      );
+      return jsonResponse(idem.body, idem.status, 0, idem.headers);
     } catch (err) {
       if (err?.partial_dispatch === true) {
         await invalidateKeywordMutationCaches(workspaceId, {

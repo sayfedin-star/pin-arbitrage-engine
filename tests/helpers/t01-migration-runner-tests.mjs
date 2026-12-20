@@ -195,15 +195,20 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (clean-slate consolidated 001)
+  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001 + 002)
   const files = getMigrationFiles();
-  assert.equal(files.length, 1, 'Clean-slate V6 must ship strictly 1 migration file (001_clean_schema.sql)');
+  assert.equal(files.length, 2, 'PAE V6 Rev 7.0+ must ship strictly 2 canonical migration files (001 + 002)');
   assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length, `Expected strictly ${CANONICAL_V6_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
-  const [baseline] = files;
+  const [baseline, mig002] = files;
   assert.deepEqual(
     files.map((f) => [f.version, f.name]),
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name])
   );
+  const rawBytes002 = await loadMigrationBytes(mig002.filename);
+  assert.equal(rawBytes002.filter((b) => b === 13).length, 0, '002_cookie_pool_and_work_items.sql must be strictly LF-only (0 CR bytes)');
+  assert.equal(rawBytes002[0] === 0xef && rawBytes002[1] === 0xbb && rawBytes002[2] === 0xbf, false, '002 must have 0 UTF-8 BOM');
+  const text002 = rawBytes002.toString('utf8');
+  assert.ok(text002.includes('workspace_cookie_pool') && text002.includes('newborn_run_work_items'), '002 must define workspace_cookie_pool & newborn_run_work_items');
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;

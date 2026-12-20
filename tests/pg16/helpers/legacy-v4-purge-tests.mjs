@@ -128,21 +128,24 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   // 1. Seed realistic legacy V4 state (including missing V5 columns on workspace_settings)
   await seedLegacyV4Database(sql);
 
-  // 2. Exact ci.yml Job 3 Step A: encrypt-workspace-cookies.mjs BEFORE migrate.mjs must never crash
+  // 2. Exact ci.yml Job 3 Step A: encrypt-workspace-cookies.mjs on legacy V4 lacking workspace_cookie_pool must skip cleanly
   const cookiePrePass1 = await encryptWorkspaceCookies(sql, {
     env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX }
   });
   assert.equal(cookiePrePass1.total, 0);
-  assert.equal(cookiePrePass1.skippedMissingColumns, true, 'Missing V5 cookie columns on legacy V4 must skip cleanly');
+  assert.equal(cookiePrePass1.skippedMissingTable, true, 'Missing workspace_cookie_pool table on legacy V4 must skip cleanly');
 
-  // Also verify legacy V4 DB WITH pinterest_cookie_enc + stale schema_migrations skips cleanly before wipe
+  // Also verify legacy V4 DB WITH workspace_cookie_pool + stale schema_migrations skips cleanly before wipe
   await sql.unsafe(`
-    ALTER TABLE public.workspace_settings
-      ADD COLUMN pinterest_cookie_enc TEXT,
-      ADD COLUMN updated_at TIMESTAMPTZ DEFAULT NOW();
-    UPDATE public.workspace_settings
-    SET pinterest_cookie_enc = 'enc:v1:corrupted-legacy-v4-ciphertext'
-    WHERE workspace_id = 1;
+    CREATE TABLE public.workspace_cookie_pool (
+      id BIGSERIAL PRIMARY KEY,
+      workspace_id INTEGER NOT NULL,
+      cookie_enc TEXT NOT NULL,
+      cookie_fingerprint CHAR(64),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    INSERT INTO public.workspace_cookie_pool (workspace_id, cookie_enc)
+    VALUES (1, 'enc:v1:corrupted-legacy-v4-ciphertext');
   `);
   const cookiePrePass2 = await encryptWorkspaceCookies(sql, {
     env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX }
@@ -150,11 +153,11 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(cookiePrePass2.total, 0);
   assert.equal(cookiePrePass2.skippedLegacySchema, true, 'Legacy V4 schema_migrations must skip cookie decryption before wipe');
 
-  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 41-table V6
+  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 43-table V6
   assert.deepEqual(
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name]),
-    [['001', 'clean_schema']],
-    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001_clean_schema.sql'
+    [['001', 'clean_schema'], ['002', 'cookie_pool_and_work_items']],
+    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001 + 002'
   );
   assert.deepEqual(getCanonicalV6Migrations(), CANONICAL_V6_MIGRATIONS);
   const purgePass = await runMigrations({ sqlClient: sql });
@@ -191,7 +194,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       to_regclass('public.idx_ump_search_trgm') AS idx_ump_search_trgm,
       to_regclass('public.idx_ump_visual_annotations_tags_gin') AS idx_ump_visual_tags_gin;
   `;
-  assert.equal(Number(counts.table_count), 41, `Expected strictly 41 canonical V6 tables, got ${counts.table_count}`);
+  assert.equal(Number(counts.table_count), 43, `Expected strictly 43 canonical V6 tables, got ${counts.table_count}`);
   assert.equal(Number(counts.matview_count), 0, 'Expected 0 materialized views after V4 purge');
   assert.equal(Number(counts.view_count), 0, 'Expected 0 legacy views after V4 purge');
   assert.equal(Number(counts.ump_rows), 0, 'Expected 0 V4 carryover rows in universal_master_pins');
@@ -220,7 +223,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(rootCol?.column_name, 'root_pin_id', 'universal_master_pins.root_pin_id column must exist');
 
   const [ws1] = await sql`
-    SELECT w.id, w.slug, w.is_default, ws.execution_mode, ws.cookie_health
+    SELECT w.id, w.slug, w.is_default, ws.execution_mode, ws.auth_max_concurrent_shards_per_cookie
     FROM public.workspaces w
     JOIN public.workspace_settings ws ON ws.workspace_id = w.id
     WHERE w.id = 1;
@@ -229,7 +232,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(ws1?.slug, 'default');
   assert.equal(ws1?.is_default, true);
   assert.equal(ws1?.execution_mode, 'fleet');
-  assert.equal(ws1?.cookie_health, 'missing');
+  assert.equal(Number(ws1?.auth_max_concurrent_shards_per_cookie), 4);
 
   // 5. Re-running migrate.mjs a second time must be a fast idempotent no-op
   const noopPass = await runMigrations({ sqlClient: sql });
@@ -258,9 +261,8 @@ export async function runPg16LegacyV4PurgeTests(sql) {
     env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX }
   });
   await sql`
-    UPDATE public.workspace_settings
-    SET pinterest_cookie_enc = ${liveCookieEnc}, cookie_health = 'valid', cookie_checked_at = NOW()
-    WHERE workspace_id = 1;
+    INSERT INTO public.workspace_cookie_pool (workspace_id, label, cookie_enc, cookie_health, cookie_checked_at, is_enabled)
+    VALUES (1, 'WS1 Primary', ${liveCookieEnc}, 'valid', NOW(), TRUE);
   `;
   const [kwSeed] = await sql`
     INSERT INTO public.tracked_keywords (keyword, canonical_keyword)
@@ -276,14 +278,14 @@ export async function runPg16LegacyV4PurgeTests(sql) {
     VALUES (1, ${kwSeed.id}, '1098245059167667005', 3, '2026-12-01T10:00:00Z'::timestamptz, '2026-12-01T10:00:00Z'::timestamptz);
   `;
   const upgradePass = await runMigrations({ sqlClient: sql, force: true });
-  assert.equal(upgradePass.applied, CANONICAL_V6_MIGRATIONS.length, 'Idempotent --force replay must re-apply canonical 001 cleanly');
+  assert.equal(upgradePass.applied, CANONICAL_V6_MIGRATIONS.length, 'Idempotent --force replay must re-apply canonical 001+002 cleanly');
   const [upgradedWs1] = await sql`
-    SELECT pinterest_cookie_enc, cookie_health, auth_cooldown_until, auth_daily_requests
-    FROM public.workspace_settings WHERE workspace_id = 1;
+    SELECT cookie_enc, cookie_health, auth_cooldown_until, auth_daily_requests
+    FROM public.workspace_cookie_pool WHERE workspace_id = 1 ORDER BY id ASC LIMIT 1;
   `;
-  assert.equal(upgradedWs1?.pinterest_cookie_enc, liveCookieEnc, '--force replay must preserve WS1 ciphertext byte-for-byte');
+  assert.equal(upgradedWs1?.cookie_enc, liveCookieEnc, '--force replay must preserve WS1 ciphertext byte-for-byte');
   assert.equal(
-    decryptSecret(upgradedWs1?.pinterest_cookie_enc, {
+    decryptSecret(upgradedWs1?.cookie_enc, {
       aad: buildWorkspaceCookieAad(1),
       env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX }
     }),
@@ -361,9 +363,5 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   await sql`DELETE FROM public.workspace_keywords WHERE workspace_id = 1 AND keyword_id = ${kwSeed.id};`;
   await sql`DELETE FROM public.universal_master_pins WHERE pin_id = '1098245059167667005';`;
   await sql`DELETE FROM public.tracked_keywords WHERE id = ${kwSeed.id};`;
-  await sql`
-    UPDATE public.workspace_settings
-    SET pinterest_cookie_enc = NULL, cookie_health = 'missing', cookie_checked_at = NULL, cookie_last_error = NULL
-    WHERE workspace_id = 1;
-  `;
+  await sql`DELETE FROM public.workspace_cookie_pool WHERE workspace_id = 1;`;
 }

@@ -15,13 +15,7 @@ import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
 export async function runWorkspaceCookieLiveProbeTests() {
   const rawSecretToken = 'topSecretLiveProbeToken_987654321';
-  let ws2State = {
-    pinterest_cookie_enc: null,
-    cookie_health: 'missing',
-    cookie_checked_at: null,
-    cookie_last_error: null,
-    updated_at: null
-  };
+  let poolRows = [];
 
   const sql = createMockSql((q, vals) => {
     if (q.includes('FROM workspaces w')) {
@@ -30,45 +24,41 @@ export async function runWorkspaceCookieLiveProbeTests() {
         { id: 2, name: 'Probe Workspace', slug: 'probe-ws', icon: 'flame', is_default: false, campaign_count: 0 }
       ];
     }
-    if (q.includes('INSERT INTO workspace_settings') && q.includes('pinterest_cookie_enc')) {
-      ws2State = {
-        pinterest_cookie_enc: String(vals[1] || ''),
+    if (/INSERT INTO workspace_cookie_pool/i.test(q)) {
+      const row = {
+        id: 1,
+        workspace_id: Number(vals[0]),
+        label: String(vals[1] || ''),
+        cookie_enc: String(vals[2] || ''),
+        cookie_fingerprint: vals[3] || null,
+        is_enabled: vals[4] !== false,
         cookie_health: 'untested',
         cookie_checked_at: null,
         cookie_last_error: null,
+        auth_cooldown_until: null,
+        auth_daily_date: null,
+        auth_daily_requests: 0,
+        created_at: '2026-12-01T10:00:00.000Z',
         updated_at: '2026-12-01T10:00:00.000Z'
       };
-      return [ws2State];
+      poolRows = [row];
+      return [row];
     }
-    if ((q.includes('UPDATE workspace_settings') || q.includes('INSERT INTO workspace_settings')) && q.includes('cookie_health')) {
-      const healthStates = ['missing', 'untested', 'valid', 'expired', 'decrypt_failed'];
+    if (/UPDATE workspace_cookie_pool/i.test(q) && /cookie_health/i.test(q)) {
+      const target = poolRows[0];
+      if (!target) return [];
+      const healthStates = ['untested', 'valid', 'expired', 'decrypt_failed'];
       const nextHealth = vals.find((v) => healthStates.includes(String(v)))
         || healthStates.find((s) => q.includes(`'${s}'`));
-      if (nextHealth) ws2State.cookie_health = String(nextHealth);
-      ws2State.cookie_checked_at = '2026-12-01T10:05:00.000Z';
-      if (nextHealth === 'valid') {
-        ws2State.cookie_last_error = null;
-      } else if (vals.some((v) => String(v || '').includes('SESSION_EXPIRED'))) {
-        ws2State.cookie_last_error = 'SESSION_EXPIRED';
-      }
-      return [{
-        workspace_id: 2,
-        cookie_health: ws2State.cookie_health,
-        cookie_checked_at: ws2State.cookie_checked_at,
-        cookie_last_error: ws2State.cookie_last_error
-      }];
+      if (nextHealth) target.cookie_health = String(nextHealth);
+      target.cookie_checked_at = '2026-12-01T10:05:00.000Z';
+      if (nextHealth === 'valid') target.cookie_last_error = null;
+      else if (vals.some((v) => String(v || '').includes('SESSION_EXPIRED'))) target.cookie_last_error = 'SESSION_EXPIRED';
+      else if (vals.some((v) => String(v || '').includes('SECRET_DECRYPT_FAILED'))) target.cookie_last_error = 'SECRET_DECRYPT_FAILED';
+      return [target];
     }
-    if (q.includes('AS has_cookie') && q.includes('FROM workspace_settings')) {
-      return [{
-        has_cookie: Boolean(ws2State.pinterest_cookie_enc),
-        cookie_health: ws2State.cookie_health,
-        cookie_checked_at: ws2State.cookie_checked_at,
-        cookie_last_error: ws2State.cookie_last_error,
-        updated_at: ws2State.updated_at
-      }];
-    }
-    if (q.includes('SELECT pinterest_cookie_enc') && q.includes('FROM workspace_settings')) {
-      return [{ pinterest_cookie_enc: ws2State.pinterest_cookie_enc }];
+    if (/FROM workspace_cookie_pool/i.test(q)) {
+      return poolRows;
     }
     return [];
   });
@@ -101,7 +91,7 @@ export async function runWorkspaceCookieLiveProbeTests() {
         assert.equal(missBody.success, true);
         assert.equal(missBody.cookie_health, 'missing');
         assert.equal(missBody.has_cookie, false);
-        assert.ok(missBody.cookie_checked_at);
+        assert.equal(missBody.cookie_checked_at, null);
         assert.equal(probeCalls, 0, 'Missing cookie must not invoke live probe');
 
         // Save encrypted cookie -> untested

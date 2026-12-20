@@ -53,8 +53,10 @@ export async function runKeywordCrawlerIsolationAnd429Tests() {
     const sql = createMockSql((q, vals) => {
       if (q.includes('AS max_top_n')) return [{ max_top_n: 35 }];
       if (q.includes('SELECT DISTINCT ws_id::int AS workspace_id')) return [{ workspace_id: 2 }];
-      if (q.includes('pinterest_cookie_enc') && q.includes('FROM workspace_settings')) {
-        return Number(vals[0]) === 2 ? [{ pinterest_cookie_enc: encryptedWs2 }] : [];
+      if (/FROM workspace_cookie_pool/i.test(q)) {
+        return Number(vals[0]) === 2
+          ? [{ id: 1, workspace_id: 2, label: 'WS2', cookie_enc: encryptedWs2, is_enabled: true, cookie_health: 'valid' }]
+          : [];
       }
       return [];
     });

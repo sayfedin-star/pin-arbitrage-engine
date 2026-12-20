@@ -333,7 +333,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       auto_track_serp_creators: true, guest_only_discovery: false, default_newborn_cadence_days: 10,
       watchlist_daily_metrics_enabled: true, watchlist_full_sweep_enabled: true, watchlist_sweep_interval_days: 7,
       watchlist_pins_auto_related_enabled: false, watchlist_pins_related_limit: 30, execution_mode: 'fleet',
-      pinterest_cookie_enc: encCookie, cookie_health: 'valid',
+      auth_max_concurrent_shards_per_cookie: 4,
       extraction_targets: {
         taxonomy_refresh_days: 14, empty_annotation_retry_days: 10, default_capsule_mode: 'raw_capsule',
         search: { enabled: true, target_pins: 400 }, boards: { enabled: true, max_boards_per_keyword: 8, target_pins_per_board: 75 },
@@ -358,6 +358,9 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
 
     const settingsSql = createMockSql((q, vals) => {
       if (/FROM\s+workspaces\b/i.test(q)) return [{ id: 1, name: 'Default' }];
+      if (/FROM\s+workspace_cookie_pool\b/i.test(q)) {
+        return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: encCookie, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: '2026-12-11', auth_daily_requests: 0 }];
+      }
       if (/INSERT\s+INTO\s+workspace_settings/i.test(q)) {
         const jsonObjs = vals.map(unwrapJsonArg).filter(Boolean);
         dbRow.max_pin_age_days = Number(vals[1]);

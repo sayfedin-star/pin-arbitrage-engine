@@ -171,113 +171,82 @@ export function mergeSearchGuides(authGuides = [], guestGuides = []) {
  * (paginating beyond Page 1 only when `targetCount > 25`) and resolves Guest `e1_*` items deterministically.
  */
 export async function executeDualSerpPasses(sql, {
-  workspaceId,
-  keywordId,
-  keywordText,
-  query,
-  rawCookie,
-  cookieSource = undefined,
-  targetCount,
-  maxPages,
-  excludePromoted,
-  excludeBoardsAndSuggestions,
-  excludeIgnoredPins,
-  ignoredPinSet,
-  skipTopEnrich = false,
-  skipGuestPass = false,
-  sharedGuestFetchResult = null,
-  authHooks: hoistedAuthHooks = null,
-  prefetchTasks = null,
-  onHeartbeat = null
+  workspaceId, keywordId, keywordText, query, rawCookie,
+  cookieId = null, cookieSource = undefined, targetCount, maxPages,
+  excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet,
+  skipTopEnrich = false, skipGuestPass = false, sharedGuestFetchResult = null,
+  authHooks: hoistedAuthHooks = null, poolSession = null, env = null, shardIndex = null,
+  prefetchTasks = null, onHeartbeat = null
 }) {
-  let authFetchRes = null;
-  let authPassAttempted = false;
-  let authPassSucceeded = false;
+  let authFetchRes = null, authPassAttempted = false, authPassSucceeded = false, authLeaseReason = null;
   const authBusyDegraded = false;
-  let authLeaseReason = null;
+  const strictMaxPages = targetCount <= 25 ? 1 : Math.max(1, Math.min(40, Number(maxPages) || Math.ceil(targetCount / 25)));
+  const effectiveCookieSource = cookieSource !== undefined ? String(cookieSource || '').trim() : '';
 
-  const strictMaxPages = targetCount <= 25
-    ? 1
-    : Math.max(1, Math.min(40, Number(maxPages) || Math.ceil(targetCount / 25)));
-  const effectiveCookieSource = cookieSource !== undefined
-    ? String(cookieSource || '').trim()
-    : (workspaceId ? `workspace:${workspaceId}:pinterest_cookie_enc` : '');
-
-  // Concurrent Guest (ZONE_ZERO_COOKIE) + Auth (ZONE_AUTH_SESSION) + independent pre-fetch reads
-  let guestFetchRes = sharedGuestFetchResult || null;
-  let guestPassSucceeded = false;
-  let guestFetchErr = null;
-
+  let guestFetchRes = sharedGuestFetchResult || null, guestPassSucceeded = false, guestFetchErr = null;
   const guestTask = (!skipGuestPass && !guestFetchRes)
     ? fetchSerpSearchPages({
-        query,
-        rawCookie: '',
-        mode: 'guest',
-        targetCount,
+        query, rawCookie: '', mode: 'guest', targetCount,
         maxPages: targetCount <= 25 ? 1 : Math.min(40, Math.ceil(targetCount / 25)),
-        excludePromoted,
-        excludeBoardsAndSuggestions,
-        excludeIgnoredPins,
-        ignoredPinSet,
-        skipTopEnrich,
-        onHeartbeat
-      }).then((res) => {
-        guestFetchRes = res;
-      }).catch((guestErr) => {
+        excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet, skipTopEnrich, onHeartbeat
+      }).then((res) => { guestFetchRes = res; }).catch((guestErr) => {
         if (isFatalPgSqlError(guestErr)) throw guestErr;
         guestFetchErr = guestErr;
         console.warn(`[crawlKeywordSERP] Guest pass warning for keyword ${keywordId}:`, guestErr?.message || guestErr);
       })
     : Promise.resolve();
 
-  const runAuthBurst = async (authHooks, markExpired) => {
+  const runAuthBurst = async ({
+    rawCookie: activeRawCookie = rawCookie, cookieId: activeCookieId = cookieId,
+    cookieSource: activeCookieSource = effectiveCookieSource, authHooks, markExpired
+  }) => {
     try {
       authFetchRes = await fetchSerpSearchPages({
-        query,
-        rawCookie,
-        mode: 'auth',
-        workspaceId,
-        targetCount,
-        maxPages: strictMaxPages,
-        excludePromoted,
-        excludeBoardsAndSuggestions,
-        excludeIgnoredPins,
-        ignoredPinSet,
-        skipTopEnrich,
-        onHeartbeat,
-        authHooks
+        query, rawCookie: activeRawCookie, mode: 'auth', workspaceId,
+        cookieId: activeCookieId, cookieSource: activeCookieSource, targetCount, maxPages: strictMaxPages,
+        excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet, skipTopEnrich, onHeartbeat, authHooks
       });
-      if (authFetchRes.authExpired && typeof markExpired === 'function' && !authHooks?.getState?.()?.expiredPersisted) {
-        await markExpired(authFetchRes.authExpiredReason || 'Session cookie expired');
+      if (authFetchRes.authExpired) {
+        if (typeof markExpired === 'function' && !authHooks?.getState?.()?.expiredPersisted) {
+          await markExpired(authFetchRes.authExpiredReason || 'Session cookie expired');
+        }
+        return { failover: true };
       }
-      if (!authFetchRes.authExpired && !authFetchRes.authRateLimited && authFetchRes.organicPinsCollected > 0) {
-        authPassSucceeded = true;
+      if (authFetchRes.authRateLimited) {
+        if (authHooks?.onAuthCooldown) {
+          await authHooks.onAuthCooldown({
+            status: authFetchRes.authRateLimitStatus || 429,
+            retryAfterSec: authFetchRes.authRetryAfterSec || 90,
+            retryAfter: authFetchRes.authRetryAfterHeader,
+            reason: 'serp_auth_rate_limit'
+          });
+        }
+        return { failover: true };
       }
+      if (authFetchRes.organicPinsCollected > 0) authPassSucceeded = true;
+      return { failover: false };
     } catch (authErr) {
       if (isFatalPgSqlError(authErr)) throw authErr;
       if (authErr?.httpStatus === 429 && authErr?.retryAfter) {
         await recordWorkspaceAuthCooldown(sql, workspaceId, {
-          status: 429,
-          retryAfterSec: authErr.retryAfterSec || 90,
-          reason: 'serp_auth_rate_limit'
+          cookieId: activeCookieId, cookieSource: activeCookieSource,
+          status: 429, retryAfterSec: authErr.retryAfterSec || 90, reason: 'serp_auth_rate_limit'
         });
+        return { failover: true };
       }
       console.warn(`[crawlKeywordSERP] Auth pass warning for keyword ${keywordId} (degrading to Guest pass):`, authErr?.message || authErr);
+      return { failover: false };
     }
   };
 
-  const authTask = rawCookie
+  const hasAuthCandidate = Boolean(rawCookie || (poolSession && poolSession.size > 0));
+  const authTask = hasAuthCandidate
     ? (() => {
         authPassAttempted = true;
         return executeZoneASerpAuthBurst(sql, {
-          workspaceId,
-          keywordId,
-          cookieSource: effectiveCookieSource,
-          hoistedAuthHooks,
-          runBurstFn: runAuthBurst
-        }).then((out) => {
-          authLeaseReason = out?.authLeaseReason || null;
-        });
+          workspaceId, keywordId, cookieId, cookieSource: effectiveCookieSource,
+          rawCookie, hoistedAuthHooks, poolSession, env, shardIndex, runBurstFn: runAuthBurst
+        }).then((out) => { authLeaseReason = out?.authLeaseReason || null; });
       })()
     : Promise.resolve();
 

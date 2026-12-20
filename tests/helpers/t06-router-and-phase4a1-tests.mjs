@@ -86,23 +86,23 @@ export async function runNewbornCookieRouterAndAimdTests() {
     globalPinterestCircuitBreaker.reset();
     const router401 = new NewbornCookieRouter({
       rawCookie: '_pinterest_sess=vaultTok401; csrftoken=csrf401; _auth=1',
-      sql: sql401, workspaceId: 2, cookieSource: 'workspace:2', discoveryBreaker: globalPinterestCircuitBreaker, dispatcher: null,
+      sql: sql401, workspaceId: 2, cookieId: 11, cookieSource: 'workspace:2:pool:11', discoveryBreaker: globalPinterestCircuitBreaker, dispatcher: null,
       fetchImpl: async () => new Response('Unauthorized', { status: 401 })
     });
     const res401 = await router401.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
     assert.equal(res401.status, 401);
     assert.equal(globalPinterestCircuitBreaker.getState().state, 'CLOSED');
-    assert.ok(sql401.calls.some((c) => /UPDATE\s+workspace_settings/i.test(c.sql) && /cookie_health\s*=\s*'expired'/i.test(c.sql) && c.values.includes(2)));
+    assert.ok(sql401.calls.some((c) => /UPDATE\s+workspace_cookie_pool/i.test(c.sql) && /cookie_health\s*=\s*'expired'/i.test(c.sql) && c.values.includes(2) && c.values.includes(11)));
 
     // 3. 3 consecutive 412s -> expired on 3rd without tripping breaker
     const sql412 = createMockSql(() => []);
     globalPinterestCircuitBreaker.reset();
     const router412 = new NewbornCookieRouter({
       rawCookie: '_pinterest_sess=vaultTok412; csrftoken=csrf412; _auth=1',
-      sql: sql412, workspaceId: 3, cookieSource: 'workspace:3', discoveryBreaker: globalPinterestCircuitBreaker, dispatcher: null,
+      sql: sql412, workspaceId: 3, cookieId: 12, cookieSource: 'workspace:3:pool:12', discoveryBreaker: globalPinterestCircuitBreaker, dispatcher: null,
       fetchImpl: async () => new Response('Precondition Failed', { status: 412 })
     });
-    const hasExpired412 = () => sql412.calls.some((c) => /UPDATE\s+workspace_settings/i.test(c.sql) && /cookie_health\s*=\s*'expired'/i.test(c.sql) && c.values.includes(3));
+    const hasExpired412 = () => sql412.calls.some((c) => /UPDATE\s+workspace_cookie_pool/i.test(c.sql) && /cookie_health\s*=\s*'expired'/i.test(c.sql) && c.values.includes(3) && c.values.includes(12));
     await router412.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
     assert.equal(hasExpired412(), false);
     await router412.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
@@ -116,14 +116,14 @@ export async function runNewbornCookieRouterAndAimdTests() {
     globalPinterestCircuitBreaker.reset();
     const routerValid = new NewbornCookieRouter({
       rawCookie: '_pinterest_sess=vaultTok200; csrftoken=csrf200; _auth=1',
-      sql: sqlValid, workspaceId: 4, cookieSource: 'workspace:4',
+      sql: sqlValid, workspaceId: 4, cookieId: 13, cookieSource: 'workspace:4:pool:13',
       discoveryBreaker: globalPinterestCircuitBreaker,
       dispatcher: null,
       fetchImpl: async () => new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
     });
     await routerValid.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
     await routerValid.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
-    assert.equal(sqlValid.calls.filter((c) => /cookie_health\s*=\s*'valid'/i.test(c.sql) && c.values.includes(4)).length, 1);
+    assert.equal(sqlValid.calls.filter((c) => /UPDATE\s+workspace_cookie_pool/i.test(c.sql) && /cookie_health\s*=\s*'valid'/i.test(c.sql) && c.values.includes(4) && c.values.includes(13)).length, 1);
 
     // 5. Pidgets 429 + Retry-After propagation
     const realPidgetsRouter = new NewbornCookieRouter({

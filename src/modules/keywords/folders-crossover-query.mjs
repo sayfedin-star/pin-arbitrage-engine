@@ -37,8 +37,9 @@ const SCOPE_PREDICATES = Object.freeze({
 
 const DEFAULT_PAGE_SIZE = 10;
 const MAX_PAGE_SIZE = 100;
-const MAX_WIRE_TAGS = 15;
-const MAX_WIRE_RANKINGS = 12;
+const MAX_WIRE_TAGS = 9;
+const MAX_WIRE_RANKINGS = 8;
+const MAX_WIRE_RANKINGS_PAGE50 = 4;
 
 function getParam(src, key) {
   if (!src) return undefined;
@@ -225,7 +226,7 @@ function buildPinComparator(sort, win) {
   }
 }
 
-function projectLeanOverviewPin(pin) {
+function projectLeanOverviewPin(pin, maxWireRankings = MAX_WIRE_RANKINGS) {
   const rawVas = Array.isArray(pin.visual_annotations) ? pin.visual_annotations : [];
   const cleanTags = [];
   const seenTags = new Set();
@@ -238,64 +239,65 @@ function projectLeanOverviewPin(pin) {
     if (cleanTags.length < MAX_WIRE_TAGS) cleanTags.push(lbl);
   }
   const rawRankings = Array.isArray(pin.rankings) ? pin.rankings : [];
-  const leanRankings = rawRankings.slice(0, MAX_WIRE_RANKINGS).map((r) => {
+  const leanRankings = rawRankings.slice(0, maxWireRankings).map((r) => {
     const disp = Boolean(r.is_displaced);
     return {
-      keyword_id: r.keyword_id ?? null, keyword: r.keyword || '',
-      rank_position: disp ? null : (r.rank_position ?? null),
-      ...(disp || r.guest_rank_position == null ? {} : { guest_rank_position: r.guest_rank_position }),
-      ...(disp ? { last_known_rank: r.last_known_rank ?? null, last_known_guest_rank: r.last_known_guest_rank ?? null, displaced_origin: r.displaced_origin ?? null } : {}),
-      is_displaced: disp
+      ...(r.keyword_id != null ? { keyword_id: r.keyword_id } : {}),
+      keyword: r.keyword || '',
+      ...(!disp && r.rank_position != null ? { rank_position: r.rank_position } : {}),
+      ...(!disp && r.guest_rank_position != null ? { guest_rank_position: r.guest_rank_position } : {}),
+      ...(disp ? {
+        is_displaced: true,
+        ...(r.last_known_rank != null ? { last_known_rank: r.last_known_rank } : {}),
+        ...(r.last_known_guest_rank != null ? { last_known_guest_rank: r.last_known_guest_rank } : {}),
+        ...(r.displaced_origin ? { displaced_origin: r.displaced_origin } : {})
+      } : {})
     };
   });
   const rawTitle = String(pin.title || '');
-  const title = rawTitle.length > 180 ? `${rawTitle.slice(0, 177)}...` : rawTitle;
+  const title = rawTitle.length > 140 ? `${rawTitle.slice(0, 137)}...` : rawTitle;
+  const attr = pin.creator_attribution;
+  const hasNotableAttr = Boolean(attr && (attr.has_creator_studio || attr.profile_status === 'personal' || attr.profile_status === 'removed_404'));
+  const surfaces = Array.isArray(pin.surfaces) ? pin.surfaces : [];
+  const trackedSources = Array.isArray(pin.tracked_sources) ? pin.tracked_sources : [];
 
   return {
     pin_id: pin.pin_id,
     title,
-    image_url: pin.image_url || '',
-    domain: pin.domain || '',
-    is_linkless: Boolean(pin.is_linkless),
-    is_deleted: Boolean(pin.is_deleted),
-    ...(pin.is_deleted && pin.deleted_status ? { deleted_status: pin.deleted_status } : {}),
-    save_count: pin.save_count ?? null,
-    repin_count: pin.repin_count ?? null,
-    daily_save_velocity: pin.daily_save_velocity ?? null,
-    effective_velocity: pin.effective_velocity ?? null,
-    delta_saves_24h: pin.delta_saves_24h ?? null,
-    delta_repins_24h: pin.delta_repins_24h ?? null,
-    daily_repin_velocity: pin.daily_repin_velocity ?? null,
-    gains_3d: pin.gains_3d ?? null,
-    repins_gains_3d: pin.repins_gains_3d ?? null,
-    is_day1_blocked: Boolean(pin.is_day1_blocked),
-    pin_age_days: pin.pin_age_days ?? null,
-    folder_age_days: pin.folder_age_days ?? null,
-    creator_username: pin.creator_username || '',
-    creator_attribution: pin.creator_attribution
-      ? { has_creator_studio: Boolean(pin.creator_attribution.has_creator_studio), profile_status: pin.creator_attribution.profile_status ?? null }
-      : { has_creator_studio: false, profile_status: null },
-    creation_method: pin.creation_method || null,
-    format: pin.format || 'Standard Image',
-    domain_age_days: pin.domain_age_days ?? null,
-    is_breakout_baby_domain: Boolean(pin.is_breakout_baby_domain),
-    is_vacuum_pin: Boolean(pin.is_vacuum_pin),
-    has_active_rank: Boolean(pin.has_active_rank),
-    has_vault_rank: Boolean(pin.has_vault_rank),
-    is_super_pin: Boolean(pin.is_super_pin),
-    is_tracked_pin: Boolean(pin.is_tracked_pin),
-    is_newborn_tracked: Boolean(pin.is_newborn_tracked),
-    can_remove_tracked: Boolean(pin.can_remove_tracked),
-    tracked_sources: Array.isArray(pin.tracked_sources) ? pin.tracked_sources : [],
-    provenance_sources: Array.isArray(pin.provenance_sources) ? pin.provenance_sources : [],
-    surfaces: Array.isArray(pin.surfaces) ? pin.surfaces : [],
-    is_repin: Boolean(pin.is_repin),
+    ...(pin.image_url ? { image_url: pin.image_url } : {}),
+    ...(pin.domain ? { domain: pin.domain } : {}),
+    ...(pin.is_linkless ? { is_linkless: true } : {}),
+    ...(pin.is_deleted ? { is_deleted: true, ...(pin.deleted_status ? { deleted_status: pin.deleted_status } : {}) } : {}),
+    ...(pin.save_count != null ? { save_count: pin.save_count } : {}),
+    ...(pin.repin_count != null ? { repin_count: pin.repin_count } : {}),
+    ...(pin.daily_save_velocity != null ? { daily_save_velocity: pin.daily_save_velocity } : {}),
+    ...(pin.effective_velocity != null && pin.effective_velocity !== pin.daily_save_velocity ? { effective_velocity: pin.effective_velocity } : {}),
+    ...(pin.delta_saves_24h != null && pin.delta_saves_24h !== pin.daily_save_velocity ? { delta_saves_24h: pin.delta_saves_24h } : {}),
+    ...(pin.delta_repins_24h != null ? { delta_repins_24h: pin.delta_repins_24h } : {}),
+    ...(pin.daily_repin_velocity != null && pin.daily_repin_velocity !== pin.delta_repins_24h ? { daily_repin_velocity: pin.daily_repin_velocity } : {}),
+    ...(pin.gains_3d != null ? { gains_3d: pin.gains_3d } : {}),
+    ...(pin.repins_gains_3d != null ? { repins_gains_3d: pin.repins_gains_3d } : {}),
+    ...(pin.is_day1_blocked ? { is_day1_blocked: true } : {}),
+    ...(pin.pin_age_days != null ? { pin_age_days: pin.pin_age_days } : {}),
+    ...(pin.creator_username ? { creator_username: pin.creator_username } : {}),
+    ...(hasNotableAttr ? { creator_attribution: { has_creator_studio: Boolean(attr.has_creator_studio), ...(attr.profile_status && attr.profile_status !== 'active' ? { profile_status: attr.profile_status } : {}) } } : {}),
+    ...(pin.creation_method ? { creation_method: pin.creation_method } : {}),
+    ...(pin.is_breakout_baby_domain ? { is_breakout_baby_domain: true } : {}),
+    ...(pin.is_vacuum_pin ? { is_vacuum_pin: true } : {}),
+    ...(pin.has_active_rank ? { has_active_rank: true } : {}),
+    ...(pin.has_vault_rank ? { has_vault_rank: true } : {}),
+    ...(pin.is_super_pin ? { is_super_pin: true } : {}),
+    ...(pin.is_tracked_pin ? { is_tracked_pin: true } : {}),
+    ...(pin.is_newborn_tracked ? { is_newborn_tracked: true } : {}),
+    ...(pin.can_remove_tracked ? { can_remove_tracked: true } : {}),
+    ...(trackedSources.length > 0 ? { tracked_sources: trackedSources } : {}),
+    ...(surfaces.length > 0 ? { surfaces } : {}),
+    ...(pin.is_repin ? { is_repin: true } : {}),
     ...(pin.newborn_seed_query ? { newborn_seed_query: pin.newborn_seed_query } : {}),
-    overlap_count: Number(pin.overlap_count || 0),
-    overlap_percentage: Number(pin.overlap_percentage || 0),
-    min_rank: pin.min_rank ?? null,
+    ...(Number(pin.overlap_count || 0) > 0 ? { overlap_count: Number(pin.overlap_count), overlap_percentage: Number(pin.overlap_percentage || 0) } : {}),
+    ...(pin.min_rank != null ? { min_rank: pin.min_rank } : {}),
     rankings: leanRankings,
-    ...(rawRankings.length > MAX_WIRE_RANKINGS ? { rankings_total: rawRankings.length } : {}),
+    ...(rawRankings.length > maxWireRankings ? { rankings_total: rawRankings.length } : {}),
     visual_annotations: cleanTags,
     ...(seenTags.size > MAX_WIRE_TAGS ? { visual_annotations_total: seenTags.size } : {})
   };
@@ -377,7 +379,8 @@ export function sliceFolderCrossoverResponse(baseSnapshot, rawQueryOpts = {}) {
   const totalPages = Math.max(1, Math.ceil(totalFiltered / opts.pageSize));
   const effectivePage = Math.min(Math.max(1, opts.page), totalPages);
   const startIdx = (effectivePage - 1) * opts.pageSize;
-  const pagePins = sorted.slice(startIdx, startIdx + opts.pageSize).map(projectLeanOverviewPin);
+  const maxWireRankings = opts.pageSize > 25 ? MAX_WIRE_RANKINGS_PAGE50 : MAX_WIRE_RANKINGS;
+  const pagePins = sorted.slice(startIdx, startIdx + opts.pageSize).map((p) => projectLeanOverviewPin(p, maxWireRankings));
 
   return {
     _crossover_schema_v: baseSnapshot?._crossover_schema_v || 10,
@@ -398,7 +401,6 @@ export function sliceFolderCrossoverResponse(baseSnapshot, rawQueryOpts = {}) {
     },
     all_pins: pagePins,
     has_super_pins: Boolean(baseSnapshot?.has_super_pins),
-    top_creators: Array.isArray(baseSnapshot?.top_creators) ? baseSnapshot.top_creators : [],
-    seasonality: baseSnapshot?.seasonality
+    top_creators: Array.isArray(baseSnapshot?.top_creators) ? baseSnapshot.top_creators : []
   };
 }

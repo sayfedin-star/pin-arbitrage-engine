@@ -38,6 +38,7 @@ export function getSettingsClientConstantsAndDefaultsJs() {
     watchlist_sweep_interval_days: 7,
     watchlist_pins_auto_related_enabled: false,
     watchlist_pins_related_limit: 30,
+    auth_max_concurrent_shards_per_cookie: 4,
     execution_mode: 'fleet',
     default_capsule_mode: 'smart_compound',
     extraction_targets: {
@@ -63,7 +64,11 @@ export function getSettingsClientConstantsAndDefaultsJs() {
     daily_date: null,
     cooldown_until: null,
     is_cooling_down: false,
-    parallel_mode: true
+    parallel_mode: true,
+    pool_size: 0,
+    healthy_count: 0,
+    cooling_count: 0,
+    expired_count: 0
   });
   `;
 }
@@ -199,6 +204,7 @@ export function getSettingsClientFormHelpersJs() {
       this.form.watchlist_full_sweep_enabled = pickBool('watchlist_full_sweep_enabled', true);
       this.form.watchlist_pins_auto_related_enabled = pickBool('watchlist_pins_auto_related_enabled', false);
       this.form.watchlist_pins_related_limit = pickClamped('watchlist_pins_related_limit', 10, 50, 30);
+      this.form.auth_max_concurrent_shards_per_cookie = pickClamped('auth_max_concurrent_shards_per_cookie', 0, 20, 4);
       this.form.default_newborn_cadence_days = pickDiscrete('default_newborn_cadence_days', VALID_NEWBORN_CADENCES, 10);
       this.form.default_taxonomy_refresh_days = pickDiscrete('default_taxonomy_refresh_days', VALID_TAXONOMY_REFRESH_DAYS, 7);
       this.form.taxonomy_annotation_cooldown_days = pickDiscrete('taxonomy_annotation_cooldown_days', VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS, 60);

@@ -65,39 +65,39 @@ export async function runWave2CCreatorsBehavioralTests() {
   assert.equal(guardSql.calls.length, 0, 'Invalid guard args must short-circuit with 0 DB queries');
 
   const todayUtc = new Date().toISOString().slice(0, 10);
-  const highVolSql = createMockSql((q) => (/SELECT cookie_health, auth_cooldown_until/i.test(q)
-    ? [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: todayUtc, auth_daily_requests: 2500 }]
+  const highVolSql = createMockSql((q) => (/FROM workspace_cookie_pool/i.test(q)
+    ? [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: todayUtc, auth_daily_requests: 2500 }]
     : []));
-  const highVolRes = await runWorkspaceAuthSession(highVolSql, 2, async (ctx) => ({ ok: true, daily: ctx.dailyRequests }));
+  const highVolRes = await runWorkspaceAuthSession(highVolSql, 2, async (ctx) => ({ ok: true, daily: ctx.dailyRequests }), { cookieId: 1, cookieSource: 'workspace:2:pool:1' });
   assert.deepEqual(highVolRes, { ok: true, daily: 2500 }, 'Parallel Zone-A must run unblocked past legacy 1200 daily counter');
   assert.equal(highVolSql.calls.some((c) => /auth_lease_/i.test(c.sql)), false, 'Parallel Zone-A must emit zero auth_lease_* SQL');
-  const parallelTelem = buildZoneAGuardTelemetry({ auth_daily_date: todayUtc, auth_daily_requests: 2500, auth_cooldown_until: null });
-  assert.deepEqual(parallelTelem, { daily_requests: 2500, daily_date: todayUtc, cooldown_until: null, is_cooling_down: false, parallel_mode: true });
+  const parallelTelem = buildZoneAGuardTelemetry({ id: 1, is_enabled: true, cookie_health: 'valid', auth_daily_date: todayUtc, auth_daily_requests: 2500, auth_cooldown_until: null });
+  assert.deepEqual(parallelTelem, { daily_requests: 2500, daily_date: todayUtc, cooldown_until: null, is_cooling_down: false, parallel_mode: true, pool_size: 1, healthy_count: 1, cooling_count: 0, expired_count: 0 });
   assert.equal('daily_cap' in parallelTelem || 'lease_active' in parallelTelem, false);
 
   for (const code of ['42P01', '42703', '23505', '22P02']) {
     const fatalCooldownSql = createMockSql((q) => {
-      if (/SELECT cookie_health, auth_cooldown_until/i.test(q)) {
-        return [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
+      if (/FROM workspace_cookie_pool/i.test(q)) {
+        return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
       }
       if (/SET auth_cooldown_until =/i.test(q)) throw Object.assign(new Error(`fatal cooldown sqlstate ${code}`), { code });
       return [];
     });
     await assert.rejects(
-      () => runWorkspaceAuthSession(fatalCooldownSql, 1, async () => { throw Object.assign(new Error('burst 429'), { status: 429, retryAfterSec: 90, retryAfter: '90' }); }),
+      () => runWorkspaceAuthSession(fatalCooldownSql, 1, async () => { throw Object.assign(new Error('burst 429'), { status: 429, retryAfterSec: 90, retryAfter: '90' }); }, { cookieId: 1, cookieSource: 'workspace:1:pool:1' }),
       (err) => err?.code === code,
       `onAuthCooldown must propagate fatal SQLSTATE ${code} instead of swallowing`
     );
   }
   const transientCooldownSql = createMockSql((q) => {
-    if (/SELECT cookie_health, auth_cooldown_until/i.test(q)) {
-      return [{ cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
+    if (/FROM workspace_cookie_pool/i.test(q)) {
+      return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
     }
     if (/SET auth_cooldown_until =/i.test(q)) throw Object.assign(new Error('transient timeout'), { code: '57014' });
     return [];
   });
   await assert.rejects(
-    () => runWorkspaceAuthSession(transientCooldownSql, 1, async () => { throw Object.assign(new Error('burst 429'), { status: 429, retryAfterSec: 90, retryAfter: '90' }); }),
+    () => runWorkspaceAuthSession(transientCooldownSql, 1, async () => { throw Object.assign(new Error('burst 429'), { status: 429, retryAfterSec: 90, retryAfter: '90' }); }, { cookieId: 1, cookieSource: 'workspace:1:pool:1' }),
     (err) => Number(err?.status) === 429,
     'Non-fatal cooldown timeout must still propagate original HTTP 429 error'
   );

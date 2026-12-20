@@ -136,24 +136,31 @@ export function buildMultiWorkspaceV6MockSql() {
         ? [{ id: 11, workspace_id: 1, name: 'Q4 Boho Lighting', description: '', color: '#0f172a', metadata: {}, keyword_count: 1, pin_graph_seeds_count: 0 }]
         : [];
     }
+    if (q.includes('FROM workspace_cookie_pool')) {
+      if (reqWid === 2) return [];
+      return [{
+        id: 1, workspace_id: 1, label: 'Alpha Primary', cookie_enc: encCookie,
+        is_enabled: true, cookie_health: 'valid', cookie_checked_at: '2026-12-10T00:00:00.000Z',
+        cookie_last_error: null, auth_cooldown_until: null, auth_daily_date: '2026-12-10',
+        auth_daily_requests: 0, created_at: '2026-12-01T00:00:00.000Z', updated_at: '2026-12-10T00:00:00.000Z'
+      }];
+    }
     if (q.includes('FROM workspace_settings')) {
       if (reqWid === 2) {
         return [{
           workspace_id: 2, min_repin_count: 10, default_serp_top_n: 25, default_country: 'US',
           watchlist_sweep_interval_days: 7, guest_only_discovery: true,
+          auth_max_concurrent_shards_per_cookie: 4,
           extraction_targets: { boards: { max_boards_per_keyword: 8, enabled: true } },
-          pin_graph_rules: { min_repins: 150, max_pages: 10 },
-          has_cookie: false, cookie_health: 'missing', cookie_checked_at: null, cookie_last_error: null,
-          pinterest_cookie_enc: null
+          pin_graph_rules: { min_repins: 150, max_pages: 10 }
         }];
       }
       return [{
         workspace_id: 1, min_repin_count: 5, default_serp_top_n: 20, default_country: 'US',
         watchlist_sweep_interval_days: 7, guest_only_discovery: false,
+        auth_max_concurrent_shards_per_cookie: 4,
         extraction_targets: { boards: { max_boards_per_keyword: 12, enabled: true } },
-        pin_graph_rules: { min_repins: 200, max_pages: 20 },
-        has_cookie: true, cookie_health: 'valid', cookie_checked_at: '2026-12-10T00:00:00.000Z', cookie_last_error: null,
-        pinterest_cookie_enc: encCookie
+        pin_graph_rules: { min_repins: 200, max_pages: 20 }
       }];
     }
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {

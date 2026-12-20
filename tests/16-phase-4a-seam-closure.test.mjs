@@ -272,7 +272,8 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
     const state401 = createZoneASeedAuthState({
       sql: sql401,
       workspaceId: 2,
-      cookieSource: 'workspace:2:pinterest_cookie_enc'
+      cookieId: 11,
+      cookieSource: 'workspace:2:pool:11'
     });
     const seenCookies401 = [];
     const fetch401 = async (_url, init) => {
@@ -316,7 +317,8 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
     const state412 = createZoneASeedAuthState({
       sql: sql412,
       workspaceId: 3,
-      cookieSource: 'workspace:3:pinterest_cookie_enc'
+      cookieId: 12,
+      cookieSource: 'workspace:3:pool:12'
     });
     const seenCookies412 = [];
     const fetch412 = async (_url, init) => {
@@ -336,7 +338,8 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
       });
       if (page < 3) {
         assert.equal(state412.degraded, false, `Must not sticky-degrade after ${page} transient 412(s)`);
-        assert.equal(sql412.calls.length, 0, `Must not persist expired before 3rd consecutive 412`);
+        const preExpired = sql412.calls.filter((c) => /cookie_health\s*=\s*'expired'/i.test(c.sql));
+        assert.equal(preExpired.length, 0, `Must not persist expired before 3rd consecutive 412`);
       }
     }
     assert.equal(state412.degraded, true, 'Must sticky-degrade after 3 consecutive 412s');

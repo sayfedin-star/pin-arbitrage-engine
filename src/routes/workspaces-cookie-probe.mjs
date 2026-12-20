@@ -1,21 +1,21 @@
 /**
  * src/routes/workspaces-cookie-probe.mjs
  *
- * Extracted live Zone-A Pinterest session cookie probe & health persistence helper (`< 100 LOC`).
- * Keeps `src/routes/workspaces.mjs` cleanly below `< 420 LOC`.
+ * Live Zone-A Pinterest session cookie probe & per-cookie health persistence helper (`< 160 LOC`).
+ * Persists strictly against `public.workspace_cookie_pool` (`WHERE id = $cookieId AND workspace_id = $wid`).
  */
 
 import { CANONICAL_FINGERPRINT, pinterestFetch } from '../core/pinterest/client.mjs';
-import { jsonbParam } from '../db/client.mjs';
 import { redactSecrets } from '../http/security-and-response.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
+import { buildPoolCookieSource, resolvePoolCookieId } from '../modules/workspaces/auth-session-sql.mjs';
 import {
   buildZoneAGuardTelemetry,
   runWorkspaceAuthSession,
   persistVaultCookieExpired,
   persistVaultCookieValid
 } from '../modules/workspaces/auth-session-guard.mjs';
-import { normalizePinGraphRules } from '../modules/workspaces/context.mjs';
+import { persistPoolCookieProbeResult } from '../modules/workspaces/context.mjs';
 import { normalizePinterestCookie } from '../utils.mjs';
 
 const PINTEREST_COOKIE_PROBE_URL =
@@ -37,8 +37,9 @@ function buildCookieProbeHeaders() {
   };
 }
 
-async function runCookieProbeHttp(formatted, { authHooks = null, sql = null, workspaceId = null, cookieSource = null } = {}) {
+async function runCookieProbeHttp(formatted, { authHooks = null, sql = null, workspaceId = null, cookieId = null, cookieSource = null } = {}) {
   let res;
+  const targetRef = cookieId || cookieSource;
   try {
     res = await pinterestFetch(PINTEREST_COOKIE_PROBE_URL, {
       zone: 'AUTH_COOKIE',
@@ -56,8 +57,8 @@ async function runCookieProbeHttp(formatted, { authHooks = null, sql = null, wor
       if (/\/login\b|\/auth\b/i.test(location)) {
         if (authHooks?.onAuthExpired) {
           await authHooks.onAuthExpired({ status: res.status, reason: 'LOGIN_REDIRECT_SESSION_EXPIRED', url: PINTEREST_COOKIE_PROBE_URL });
-        } else if (sql && workspaceId) {
-          await persistVaultCookieExpired(sql, workspaceId, cookieSource, 'LOGIN_REDIRECT_SESSION_EXPIRED');
+        } else if (sql && workspaceId && targetRef) {
+          await persistVaultCookieExpired(sql, workspaceId, targetRef, 'LOGIN_REDIRECT_SESSION_EXPIRED');
         }
         return { valid: false, inconclusive: false, status: res.status, error: 'LOGIN_REDIRECT_SESSION_EXPIRED' };
       }
@@ -66,8 +67,8 @@ async function runCookieProbeHttp(formatted, { authHooks = null, sql = null, wor
     if (res.status === 401 || res.status === 412) {
       if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
       const errCode = res.status === 401 ? 'HTTP_401_SESSION_EXPIRED' : 'HTTP_412_LOGIN_REQUIRED';
-      if (res.status === 412 && sql && workspaceId) {
-        await persistVaultCookieExpired(sql, workspaceId, cookieSource, errCode);
+      if (res.status === 412 && sql && workspaceId && targetRef) {
+        await persistVaultCookieExpired(sql, workspaceId, targetRef, errCode);
       }
       return { valid: false, inconclusive: false, status: res.status, error: errCode };
     }
@@ -83,8 +84,8 @@ async function runCookieProbeHttp(formatted, { authHooks = null, sql = null, wor
     if (errHttp === 401 || errHttp === 412) {
       if (authHooks?.onAuthExpired) {
         await authHooks.onAuthExpired({ status: errHttp, reason: 'SESSION_EXPIRED', url: PINTEREST_COOKIE_PROBE_URL });
-      } else if (sql && workspaceId) {
-        await persistVaultCookieExpired(sql, workspaceId, cookieSource, 'SESSION_EXPIRED');
+      } else if (sql && workspaceId && targetRef) {
+        await persistVaultCookieExpired(sql, workspaceId, targetRef, 'SESSION_EXPIRED');
       }
       return { valid: false, inconclusive: false, status: errHttp, error: 'SESSION_EXPIRED' };
     }
@@ -94,8 +95,8 @@ async function runCookieProbeHttp(formatted, { authHooks = null, sql = null, wor
       }
       return { valid: false, inconclusive: true, status: errHttp, error: `HTTP_${errHttp}` };
     }
-    if (!authHooks && sql && workspaceId) {
-      await persistVaultCookieValid(sql, workspaceId, cookieSource);
+    if (!authHooks && sql && workspaceId && targetRef) {
+      await persistVaultCookieValid(sql, workspaceId, targetRef);
     }
     return { valid: true, inconclusive: false, status: res.status };
   } catch (err) {
@@ -111,111 +112,57 @@ export async function defaultLivePinterestCookieProbe(rawCookie, options = {}) {
   }
   const sql = typeof options?.sql === 'function' ? options.sql : null;
   const wid = parseStrictPositiveInt(options?.workspaceId);
-  const cookieSource = wid ? (options?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`) : null;
+  const cid = resolvePoolCookieId(options?.cookieId, options?.cookieSource);
+  const cookieSource = wid && cid ? buildPoolCookieSource(wid, cid) : (options?.cookieSource || null);
 
-  if (sql && wid && options?.useAuthGuard !== false) {
+  if (sql && wid && cid && options?.useAuthGuard !== false) {
     const res = await runWorkspaceAuthSession(
       sql,
       wid,
-      ({ authHooks }) => runCookieProbeHttp(formatted, { authHooks, sql, workspaceId: wid, cookieSource }),
-      { cookieSource }
+      ({ authHooks }) => runCookieProbeHttp(formatted, { authHooks, sql, workspaceId: wid, cookieId: cid, cookieSource }),
+      { cookieId: cid, cookieSource }
     );
-    if (!res?.blocked) {
-      return res;
-    }
+    if (!res?.blocked) return res;
     if (res.reason === 'cookie_unhealthy' && res.cookieHealth === 'expired' && options?.allowRetryExpired !== false) {
-      return await runCookieProbeHttp(formatted, { sql, workspaceId: wid, cookieSource });
+      return await runCookieProbeHttp(formatted, { sql, workspaceId: wid, cookieId: cid, cookieSource });
     }
     if (res.reason === 'cooldown_active') {
-      return {
-        valid: false,
-        inconclusive: true,
-        status: 429,
-        error: 'COOLDOWN_ACTIVE'
-      };
+      return { valid: false, inconclusive: true, status: 429, error: 'COOLDOWN_ACTIVE' };
     }
   }
-  return await runCookieProbeHttp(formatted, { sql, workspaceId: wid, cookieSource });
+  return await runCookieProbeHttp(formatted, { sql, workspaceId: wid, cookieId: cid, cookieSource });
 }
 
 export async function persistCookieProbeHealth(
   sql,
   workspaceId,
+  cookieId,
   cookieHealth,
   cookieLastError,
   { preserveHealth = false } = {}
 ) {
   const fallbackIso = new Date().toISOString();
-  const safeErr = cookieLastError == null ? null : String(cookieLastError).slice(0, 128);
   if (!sql || typeof sql !== 'function') {
     return {
+      cookie: null,
+      summary: null,
       checkedAt: fallbackIso,
       guestOnlyDiscovery: false,
       cookieHealth: preserveHealth ? 'untested' : cookieHealth,
-      zoneAGuard: buildZoneAGuardTelemetry(null)
+      zoneAGuard: buildZoneAGuardTelemetry([])
     };
   }
-  const updated = preserveHealth
-    ? await sql`
-        UPDATE workspace_settings
-        SET
-          cookie_health = COALESCE(NULLIF(cookie_health, ''), 'untested'),
-          cookie_checked_at = NOW(),
-          cookie_last_error = ${safeErr},
-          updated_at = NOW()
-        WHERE workspace_id = ${workspaceId}
-        RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
-          auth_daily_requests, auth_daily_date, auth_cooldown_until;
-      `
-    : await sql`
-        UPDATE workspace_settings
-        SET
-          cookie_health = ${cookieHealth},
-          cookie_checked_at = NOW(),
-          cookie_last_error = ${safeErr},
-          updated_at = NOW()
-        WHERE workspace_id = ${workspaceId}
-        RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
-          auth_daily_requests, auth_daily_date, auth_cooldown_until;
-      `;
-  let row = Array.isArray(updated) && updated[0] ? updated[0] : null;
-  if (!row) {
-    const defaultPgRules = normalizePinGraphRules();
-    const inserted = preserveHealth
-      ? await sql`
-          INSERT INTO workspace_settings (
-            workspace_id, cookie_health, cookie_checked_at, cookie_last_error, pin_graph_rules, updated_at
-          )
-          VALUES (${workspaceId}, 'untested', NOW(), ${safeErr}, ${jsonbParam(sql, defaultPgRules)}, NOW())
-          ON CONFLICT (workspace_id) DO UPDATE SET
-            cookie_health = COALESCE(NULLIF(workspace_settings.cookie_health, ''), 'untested'),
-            cookie_checked_at = EXCLUDED.cookie_checked_at,
-            cookie_last_error = EXCLUDED.cookie_last_error,
-            updated_at = NOW()
-          RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
-            auth_daily_requests, auth_daily_date, auth_cooldown_until;
-        `
-      : await sql`
-          INSERT INTO workspace_settings (
-            workspace_id, cookie_health, cookie_checked_at, cookie_last_error, pin_graph_rules, updated_at
-          )
-          VALUES (${workspaceId}, ${cookieHealth}, NOW(), ${safeErr}, ${jsonbParam(sql, defaultPgRules)}, NOW())
-          ON CONFLICT (workspace_id) DO UPDATE SET
-            cookie_health = EXCLUDED.cookie_health,
-            cookie_checked_at = EXCLUDED.cookie_checked_at,
-            cookie_last_error = EXCLUDED.cookie_last_error,
-            updated_at = NOW()
-          RETURNING cookie_health, cookie_checked_at, COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
-            auth_daily_requests, auth_daily_date, auth_cooldown_until;
-        `;
-    row = Array.isArray(inserted) && inserted[0] ? inserted[0] : null;
-  }
-  const checkedAt = row?.cookie_checked_at;
-  const iso = checkedAt instanceof Date ? checkedAt.toISOString() : (checkedAt ? String(checkedAt) : fallbackIso);
+  const { cookie, summary } = await persistPoolCookieProbeResult(sql, workspaceId, cookieId, {
+    cookieHealth,
+    cookieLastError,
+    preserveHealth
+  });
   return {
-    checkedAt: iso,
-    guestOnlyDiscovery: Boolean(row?.guest_only_discovery === true),
-    cookieHealth: row?.cookie_health || (preserveHealth ? 'untested' : cookieHealth),
-    zoneAGuard: buildZoneAGuardTelemetry(row || null)
+    cookie,
+    summary,
+    checkedAt: cookie?.cookie_checked_at || summary?.cookie_checked_at || fallbackIso,
+    guestOnlyDiscovery: Boolean(summary?.guest_only_discovery === true),
+    cookieHealth: cookie?.cookie_health || summary?.cookie_health || (preserveHealth ? 'untested' : cookieHealth),
+    zoneAGuard: summary?.zone_a_guard || buildZoneAGuardTelemetry([])
   };
 }

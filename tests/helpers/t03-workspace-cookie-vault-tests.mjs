@@ -47,14 +47,32 @@ export async function runCookieVaultEncryptFailClosedTests() {
   const createdWs = await createWorkspace(slugSql, { name: '  Kitchen & Garden! ' });
   assert.match(String(createdWs.slug), /^kitchen-garden-[a-z0-9]{8}$/);
 
+  let storedRows = [];
   let storedCiphertext = '';
   const sql = createMockSql((query, vals) => {
-    if (query.includes('INSERT INTO workspace_settings')) {
-      storedCiphertext = String(vals[1] || '');
-      return [{ workspace_id: vals[0], pinterest_cookie_enc: storedCiphertext }];
+    if (/INSERT INTO workspace_cookie_pool/i.test(query)) {
+      storedCiphertext = String(vals[2] || '');
+      const row = {
+        id: storedRows.length + 1,
+        workspace_id: Number(vals[0]),
+        label: String(vals[1] || ''),
+        cookie_enc: storedCiphertext,
+        cookie_fingerprint: vals[3] || null,
+        is_enabled: vals[4] !== false,
+        cookie_health: 'untested',
+        cookie_checked_at: null,
+        cookie_last_error: null,
+        auth_cooldown_until: null,
+        auth_daily_date: null,
+        auth_daily_requests: 0,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z'
+      };
+      storedRows.push(row);
+      return [row];
     }
-    if (query.includes('pinterest_cookie_enc') && query.includes('FROM workspace_settings')) {
-      return [{ pinterest_cookie_enc: storedCiphertext }];
+    if (/FROM workspace_cookie_pool/i.test(query)) {
+      return storedRows.filter((r) => Number(r.workspace_id) === Number(vals[0]));
     }
     return [];
   });
@@ -80,12 +98,17 @@ export async function runCookieVaultEncryptFailClosedTests() {
 
 export async function runCookieVaultRejectPlaintextTests() {
   // 1. Legacy plaintext row rejected
-  const plaintextSql = createMockSql((query) => {
-    if (query.includes('AS has_cookie') && query.includes('FROM workspace_settings')) {
-      return [{ has_cookie: true, updated_at: new Date().toISOString() }];
-    }
-    if (query.includes('pinterest_cookie_enc') && query.includes('FROM workspace_settings')) {
-      return [{ pinterest_cookie_enc: '_pinterest_sess=rawUnencryptedRow; _auth=1' }];
+  const plaintextSql = createMockSql((query, vals) => {
+    if (/FROM workspace_cookie_pool/i.test(query)) {
+      return [{
+        id: 1,
+        workspace_id: Number(vals[0] || 1),
+        label: 'Primary',
+        cookie_enc: '_pinterest_sess=rawUnencryptedRow; _auth=1',
+        is_enabled: true,
+        cookie_health: 'untested',
+        updated_at: new Date().toISOString()
+      }];
     }
     return [];
   });
@@ -124,8 +147,17 @@ export async function runCookieVaultRejectPlaintextTests() {
     env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }
   });
   const wrongKeySql = createMockSql((query) => {
-    if (query.includes('AS has_cookie')) return [{ has_cookie: true, updated_at: '2026-11-29T00:00:00Z' }];
-    if (query.includes('pinterest_cookie_enc')) return [{ pinterest_cookie_enc: badCipher }];
+    if (/FROM workspace_cookie_pool/i.test(query)) {
+      return [{
+        id: 1,
+        workspace_id: 1,
+        label: 'Primary',
+        cookie_enc: badCipher,
+        is_enabled: true,
+        cookie_health: 'untested',
+        updated_at: '2026-11-29T00:00:00Z'
+      }];
+    }
     return [];
   });
   const wrongKeyEnv = {
@@ -182,45 +214,35 @@ export async function runWorkspacePgErrorAndMissingKeyTests() {
   );
 
   // Stateful mock for cookie_health transitions: missing -> untested -> decrypt_failed -> missing
-  let wsRow = {
-    pinterest_cookie_enc: null,
-    cookie_health: 'missing',
-    cookie_checked_at: null,
-    cookie_last_error: null,
-    updated_at: null
-  };
+  let poolRows = [];
   const stateSql = createMockSql((query, vals) => {
-    if (query.includes('INSERT INTO workspace_settings') && query.includes('pinterest_cookie_enc')) {
-      wsRow = {
-        pinterest_cookie_enc: String(vals[1] || ''),
+    if (/INSERT INTO workspace_cookie_pool/i.test(query)) {
+      const row = {
+        id: poolRows.length + 1,
+        workspace_id: Number(vals[0]),
+        label: String(vals[1] || ''),
+        cookie_enc: String(vals[2] || ''),
+        cookie_fingerprint: vals[3] || null,
+        is_enabled: vals[4] !== false,
         cookie_health: 'untested',
         cookie_checked_at: null,
         cookie_last_error: null,
+        auth_cooldown_until: null,
+        auth_daily_date: null,
+        auth_daily_requests: 0,
+        created_at: '2026-12-01T00:00:00Z',
         updated_at: '2026-12-01T00:00:00Z'
       };
-      return [wsRow];
+      poolRows.push(row);
+      return [row];
     }
-    if (query.includes('UPDATE workspace_settings') && query.includes('pinterest_cookie_enc = NULL')) {
-      wsRow = {
-        pinterest_cookie_enc: null,
-        cookie_health: 'missing',
-        cookie_checked_at: null,
-        cookie_last_error: null,
-        updated_at: '2026-12-01T00:01:00Z'
-      };
-      return [wsRow];
+    if (/DELETE FROM workspace_cookie_pool/i.test(query)) {
+      const deleted = poolRows.map((r) => ({ id: r.id }));
+      poolRows = [];
+      return deleted;
     }
-    if (query.includes('AS has_cookie') && query.includes('FROM workspace_settings')) {
-      return [{
-        has_cookie: Boolean(wsRow.pinterest_cookie_enc),
-        cookie_health: wsRow.cookie_health,
-        cookie_checked_at: wsRow.cookie_checked_at,
-        cookie_last_error: wsRow.cookie_last_error,
-        updated_at: wsRow.updated_at
-      }];
-    }
-    if (query.includes('SELECT pinterest_cookie_enc') && query.includes('FROM workspace_settings')) {
-      return [{ pinterest_cookie_enc: wsRow.pinterest_cookie_enc }];
+    if (/FROM workspace_cookie_pool/i.test(query)) {
+      return poolRows;
     }
     return [];
   });
