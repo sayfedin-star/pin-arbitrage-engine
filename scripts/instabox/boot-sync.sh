@@ -218,13 +218,14 @@ if [ "${pg_ready}" -ne 1 ]; then
   echo "[pae-boot-postgres] ❌ FATAL: pae-postgres did not become ready within 30s." >&2
   exit 1
 fi
-# Apply idempotent PostgreSQL 16 database-level tuning parameters
+# Apply idempotent PostgreSQL 16 database-level & system-level tuning parameters
 docker exec pae-postgres psql -U postgres -d pin_arbitrage \
+  -c "ALTER SYSTEM SET shared_buffers = '2GB';" \
   -c "ALTER DATABASE pin_arbitrage SET statement_timeout = '60s';" \
   -c "ALTER DATABASE pin_arbitrage SET lock_timeout = '15s';" \
   -c "ALTER DATABASE pin_arbitrage SET idle_in_transaction_session_timeout = '60s';" \
   -c "ALTER DATABASE pin_arbitrage SET random_page_cost = 1.1;" \
-  -c "ALTER DATABASE pin_arbitrage SET work_mem = '32MB';" >/dev/null 2>&1 || true
+  -c "ALTER DATABASE pin_arbitrage SET work_mem = '64MB';" >/dev/null 2>&1 || true
 verified_shm=$(docker inspect pae-postgres --format '{{.HostConfig.ShmSize}}' 2>/dev/null || echo 0)
 if [ "${verified_shm}" -ge 1073741824 ]; then
   docker exec pae-postgres psql -U postgres -d pin_arbitrage \
