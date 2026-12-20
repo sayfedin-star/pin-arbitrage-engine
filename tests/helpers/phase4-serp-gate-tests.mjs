@@ -264,8 +264,8 @@ export async function runFreshWorkspaceColdStartAndLegacyContractTests() {
   assert.equal(ws4SettingsVals[2], 1500, 'Fresh workspace min_repin_count must default to 1500');
   assert.equal(ws4SettingsVals[4], 25, 'Fresh workspace default_serp_top_n must default to 25');
   assert.equal(ws4SettingsVals[5], true, 'Fresh workspace auto_track_serp_creators must default to true');
-  assert.equal(ws4SettingsVals[13], 'fleet', 'Fresh workspace execution_mode must default to fleet');
-  assert.equal(ws4SettingsVals[14], 'missing', 'Fresh workspace cookie_health must default to missing');
+  assert.equal(ws4SettingsVals[13], 4, 'Fresh workspace auth_max_concurrent_shards_per_cookie must default to 4');
+  assert.equal(ws4SettingsVals[14], 'fleet', 'Fresh workspace execution_mode must default to fleet');
   assert.deepEqual(parseJsonVal(ws4SettingsVals[15]), buildDefaultExtractionTargetsForDb());
   assert.equal(parseJsonVal(ws4SettingsVals[16])?.engine_mode, 'seo_pure');
 
@@ -289,16 +289,21 @@ export async function runFreshWorkspaceColdStartAndLegacyContractTests() {
         observedWorkspaceIds.add(Number(vals[1] || vals[0]));
         return [{ id: 44, workspace_id: 4, name: 'WS4 Cold Start', serp_top_n: 25, serp_crawl_enabled: true, newborn_crawl_enabled: false, metadata: {}, pin_graph_rules: DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules }];
       }
+      if (q.includes('FROM workspace_cookie_pool')) {
+        return isDual
+          ? [{
+              id: 1, workspace_id: 4, label: 'WS4 Primary', cookie_enc: encCookie,
+              is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null,
+              auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0
+            }]
+          : [];
+      }
       if (q.includes('FROM workspace_settings')) {
         return [{
           ...DEFAULT_WORKSPACE_SETTINGS,
           workspace_id: 4,
           execution_mode: 'direct',
-          extraction_targets: buildDefaultExtractionTargetsForDb(),
-          has_cookie: isDual,
-          pinterest_cookie_enc: isDual ? encCookie : null,
-          cookie_health: isDual ? 'valid' : 'missing',
-          auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0
+          extraction_targets: buildDefaultExtractionTargetsForDb()
         }];
       }
       if (q.includes('FROM tracked_keywords') && q.includes('FOR KEY SHARE')) return [];

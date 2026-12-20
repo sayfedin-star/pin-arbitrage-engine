@@ -87,7 +87,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
     }
   });
 
-  // 4A. Lazy Slim Campaign Keywords for Room 5 Smart Bulk Pin Pruning: GET /api/folders/:id/keywords?fields=slim
+  // 4A. Paginated & Searchable Slim Campaign Keywords: GET /api/folders/:id/keywords?fields=slim
   app.get('/api/folders/:id/keywords', async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
@@ -97,25 +97,46 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid fields parameter. Allowed values: slim.' }, 400);
     }
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+    const q = String(searchParams.get('q') ?? searchParams.get('search') ?? '').trim();
+    const rawLimit = searchParams.get('limit') ?? searchParams.get('page_size');
+    const parsedLimit = rawLimit !== null && rawLimit !== '' ? Number.parseInt(String(rawLimit), 10) : NaN;
+    const limit = Number.isInteger(parsedLimit) && parsedLimit >= 1 ? Math.min(500, parsedLimit) : 500;
+    const rawPage = searchParams.get('page');
+    const parsedPage = rawPage !== null && rawPage !== '' ? Number.parseInt(String(rawPage), 10) : NaN;
+    const page = Number.isInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+    const rawOffset = searchParams.get('offset');
+    const parsedOffset = rawOffset !== null && rawOffset !== '' ? Number.parseInt(String(rawOffset), 10) : NaN;
+    const offset = Number.isInteger(parsedOffset) && parsedOffset >= 0 ? parsedOffset : (page - 1) * limit;
     try {
-      const keywords = await listFolderKeywordsSlim(sql, own.folderId, { workspaceId });
+      const res = await listFolderKeywordsSlim(sql, own.folderId, { workspaceId, q, limit, offset, page, includeMeta: true });
       const payload = enforceArrayWireBudget({
         success: true,
         folder_id: own.folderId,
         workspace_id: workspaceId,
         fields: 'slim',
-        total: keywords.length,
-        keywords
+        ...(q ? { q } : {}),
+        total: res.total,
+        limit: res.limit,
+        offset: res.offset,
+        page: res.page,
+        total_pages: res.total_pages,
+        has_more: res.has_more,
+        pagination: { page: res.page, limit: res.limit, offset: res.offset, total: res.total, total_pages: res.total_pages, has_more: res.has_more },
+        keywords: res.keywords
       }, {
         listPaths: ['keywords'],
         compactSteps: [(p, { truncateText }) => {
           if (Array.isArray(p?.keywords)) {
-            p.keywords = p.keywords.map((k) => (k && typeof k === 'object'
-              ? { id: k.id, keyword: truncateText(k.keyword, 64), pin_count: k.pin_count }
-              : k));
+            p.keywords = p.keywords.map((k) => (k && typeof k === 'object' ? { id: k.id, keyword: truncateText(k.keyword, 64), pin_count: k.pin_count } : k));
           }
         }]
       });
+      const returnedLen = Array.isArray(payload.keywords) ? payload.keywords.length : 0;
+      const finalHasMore = (res.offset + returnedLen) < res.total;
+      if (payload.has_more !== finalHasMore) {
+        payload.has_more = finalHasMore;
+        if (payload.pagination) payload.pagination = { ...payload.pagination, has_more: finalHasMore };
+      }
       return jsonResponse(payload, 200, refresh ? 0 : 15);
     } catch (err) {
       return await handleRouteContractError(err, { env, reply });

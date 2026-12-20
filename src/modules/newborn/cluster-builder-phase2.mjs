@@ -105,14 +105,44 @@ export async function listNewbornKeywordClusters(sql, { limit = 20, workspaceId 
   const wid = parseStrictPositiveInt(workspaceId) || 1;
   const fid = parseStrictPositiveInt(folderId);
   const rows = await sql`
+    WITH paged AS (
+      SELECT
+        nkc.id, nkc.workspace_id, nkc.folder_id, nkc.seed_keyword, nkc.country, nkc.l1_interest,
+        nkc.include_terms, nkc.exclude_terms, nkc.keyword_count, nkc.enriched_count,
+        nkc.status, nkc.last_run_id, nkc.metadata, nkc.created_at, nkc.updated_at
+      FROM newborn_keyword_clusters nkc
+      WHERE nkc.workspace_id = ${wid} AND (${fid}::int IS NULL OR nkc.folder_id = ${fid}::int)
+      ORDER BY nkc.updated_at DESC, nkc.id DESC
+      LIMIT ${lim}
+    )
     SELECT
-      id, workspace_id, folder_id, seed_keyword, country, l1_interest, include_terms, exclude_terms,
-      keyword_count, enriched_count, status, last_run_id, metadata, created_at, updated_at
-    FROM newborn_keyword_clusters
-    WHERE workspace_id = ${wid}
-      AND (${fid}::int IS NULL OR folder_id = ${fid}::int)
-    ORDER BY updated_at DESC, id DESC
-    LIMIT ${lim};
+      p.id, p.workspace_id, p.folder_id, p.seed_keyword, p.country, p.l1_interest,
+      p.include_terms, p.exclude_terms,
+      GREATEST(COALESCE(live.total_count, 0), COALESCE(p.keyword_count, 0))::int AS keyword_count,
+      CASE WHEN COALESCE(live.total_count, 0) > 0 THEN live.enriched_count ELSE COALESCE(p.enriched_count, 0) END::int AS enriched_count,
+      COALESCE(live.verified_count, 0)::int AS verified_count,
+      p.status, p.last_run_id, p.metadata, p.created_at, p.updated_at
+    FROM paged p
+    LEFT JOIN LATERAL (
+      SELECT
+        COUNT(*)::int AS total_count,
+        COUNT(*) FILTER (
+          WHERE COALESCE(pit.slug, pit_us.slug) IS NOT NULL
+             OR (COALESCE((nck.metadata->>'volume_enriched')::boolean, FALSE) AND NOT nck.volume_error)
+        )::int AS enriched_count,
+        COUNT(*) FILTER (
+          WHERE (COALESCE(pit.mapped, pit_us.mapped) = TRUE AND COALESCE(pit.interest_id, pit_us.interest_id) ~ '^[1-9][0-9]*$')
+             OR (COALESCE(pit.mapped, pit_us.mapped) IS NULL AND nck.interest_id ~ '^[1-9][0-9]*$')
+        )::int AS verified_count
+      FROM newborn_cluster_keywords nck
+      LEFT JOIN pinterest_interest_taxonomy pit
+        ON pit.country = COALESCE(NULLIF(UPPER(BTRIM(p.country)), ''), 'US') AND pit.slug = nck.slug
+      LEFT JOIN pinterest_interest_taxonomy pit_us
+        ON pit.slug IS NULL AND COALESCE(NULLIF(UPPER(BTRIM(p.country)), ''), 'US') <> 'US'
+       AND pit_us.country = 'US' AND pit_us.slug = nck.slug
+      WHERE nck.cluster_id = p.id AND nck.workspace_id = p.workspace_id
+    ) live ON TRUE
+    ORDER BY p.updated_at DESC, p.id DESC;
   `;
   return (rows || []).map((r) => sanitizeNewbornClusterWireRow(r));
 }
@@ -147,6 +177,7 @@ export async function getNewbornKeywordClusterById(sql, clusterId, { workspaceId
     keywords: pageData.keywords,
     keyword_count: totalCount,
     enriched_count: enrichedCount,
+    verified_count: Number(pageData.counts.source_counts?.verified_taxonomy || 0),
     failed_volume_count: failedVolumeCount,
     last_run_id: row.last_run_id ? Number(row.last_run_id) : null,
     remaining_unenriched_count: remainingCount,

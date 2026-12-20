@@ -6,7 +6,13 @@
  */
 
 import { invalidateWorkspaceEdgeCache } from '../../http/security-and-response.mjs';
-import { runWorkspaceAuthSession } from '../workspaces/auth-session-guard.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import {
+  createShardCookiePoolSession,
+  runWorkspaceAuthSession
+} from '../workspaces/auth-session-guard.mjs';
+import { buildPoolCookieSource } from '../workspaces/auth-session-sql.mjs';
+import { loadWorkspaceCookiePool } from '../workspaces/cookie-pool.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from '../keywords/trends-cache.mjs';
 import {
   persistTrendsExpansions,
@@ -174,15 +180,28 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
   const { resolvedCountry, resolvedType, resolvedInterest, resolvedLimit, filters, bucketKey } = resolveLaunchpadQueryParams(options, settings);
 
   const guestOnly = wsSettings?.guest_only_discovery === true;
+  const effectiveEnv = env || routerOptions.env || {};
   const resolvedCookie = guestOnly
-    ? { rawCookie: '', source: 'guest_only_mode' }
-    : await resolveNewbornRawCookie(sql, env || routerOptions.env || {}, { workspaceId: wid, resolvedCookie: bundle.resolvedCookie });
+    ? { cookieId: null, rawCookie: '', source: 'guest_only_mode' }
+    : await resolveNewbornRawCookie(sql, effectiveEnv, { workspaceId: wid, resolvedCookie: bundle.resolvedCookie });
+  let poolSession = null;
+  if (!guestOnly && typeof sql === 'function') {
+    const pool = await loadWorkspaceCookiePool(sql, wid, { env: effectiveEnv, enabledOnly: true }).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      return null;
+    });
+    if (pool && Array.isArray(pool.cookies) && pool.cookies.length > 0) {
+      poolSession = createShardCookiePoolSession({ sql, workspaceId: wid, cookies: pool.cookies, shardIndex: 0 });
+    }
+  }
   const router = new NewbornCookieRouter({
     ...routerOptions,
     sql,
     workspaceId: wid,
+    poolSession,
+    cookieId: guestOnly ? null : (resolvedCookie.cookieId ?? null),
     rawCookie: guestOnly ? '' : resolvedCookie.rawCookie,
-    cookieSource: guestOnly ? 'guest_only_mode' : (resolvedCookie.source || '')
+    cookieSource: guestOnly ? 'guest_only_mode' : (resolvedCookie.source || (resolvedCookie.cookieId ? buildPoolCookieSource(wid, resolvedCookie.cookieId) : ''))
   });
 
   const fetchLimit = 100;
@@ -190,12 +209,16 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
     if (!router.canUseAuthSession || typeof sql !== 'function') {
       return harvestZeroQueryFn(router, { country: resolvedCountry });
     }
+    if (router.poolSession && router.poolSession.size > 0) {
+      return harvestZeroQueryFn(router, { country: resolvedCountry });
+    }
     let zqOut;
     const sessionRes = await runWorkspaceAuthSession(sql, wid, async () => {
       zqOut = await harvestZeroQueryFn(router, { country: resolvedCountry });
       return { bursted: true };
     }, {
-      cookieSource: resolvedCookie.source || `workspace:${wid}:pinterest_cookie_enc`,
+      cookieId: resolvedCookie.cookieId ?? null,
+      cookieSource: resolvedCookie.source || (resolvedCookie.cookieId ? buildPoolCookieSource(wid, resolvedCookie.cookieId) : ''),
       authHooks: router._authHooks,
       authState: router._authState
     });

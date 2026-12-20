@@ -6,17 +6,13 @@
  * - Batches multi-workspace settings & watchlist COUNT(*) queries (`2` queries instead of `2*W`).
  */
 
+import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
-import {
-  getNewbornSettings,
-  evaluateAutomationSchedule
-} from '../../src/modules/newborn/settings.mjs';
-import {
-  planNewbornFleetShards,
-  extractSettingsOverridesFromSnapshot
-} from '../../src/modules/newborn/fleet-work-units.mjs';
+import { getNewbornSettings, evaluateAutomationSchedule } from '../../src/modules/newborn/settings.mjs';
+import { extractSettingsOverridesFromSnapshot } from '../../src/modules/newborn/fleet-work-units.mjs';
+import { planAndPersistStage0WorkItems } from '../../src/modules/newborn/stage0-pivot-planner.mjs';
 import { reapStaleNewbornRuns } from '../../src/modules/newborn/run-queue-state.mjs';
 import { parseStrictPositiveInt as parsePositiveInt } from '../../src/lib/validators.mjs';
 import { isPlainObject } from './fleet-matrix.mjs';
@@ -122,27 +118,50 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
       ? runRow.seed_queries
       : (parsedArgs.seedQueries || []));
   const snapshot = isPlainObject(runRow.config_snapshot) ? runRow.config_snapshot : {};
-  const shardPlan = planNewbornFleetShards({
+  const stage0Plan = await planAndPersistStage0WorkItems(sql, {
+    runId: resolvedRunId,
+    workspaceId: wid,
     runType: runRow.run_type || 'discovery',
     keywords: selectedKw,
     seedBoards: Array.isArray(snapshot.seed_boards) ? snapshot.seed_boards : [],
-    seedPinIds: Array.isArray(snapshot.seed_pin_ids) ? snapshot.seed_pin_ids : [],
     settingsOverrides: extractSettingsOverridesFromSnapshot(snapshot),
     workspaceSettings: wsSettings,
-    requestedShards: parsedArgs.shards || Number(runRow.shards_total) || null,
-    maxShards: DEFAULT_FLEET_WORKER_TOTAL
+    country: snapshot.country || snapshot.discovery?.country || 'US',
+    requestedShards: parsedArgs.shards || (Number(runRow.telemetry?.resume_attempt || 0) > 0 ? null : (runRow.shards_total ? Number(runRow.shards_total) : null)),
+    maxShards: DEFAULT_FLEET_WORKER_TOTAL,
+    env,
+    nowMs
   });
-  const effectiveShards = shardPlan.effectiveShards;
+  const effectiveShards = stage0Plan.effectiveShards;
+  if (effectiveShards <= 0) {
+    return {
+      matrixTasks: [],
+      skipReason: stage0Plan.skipReason || 'no_pending_work_items',
+      primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId
+    };
+  }
 
   const { githubRunId, githubRunUrl } = buildGitHubRunUrl(env);
+  const stageDetail = stage0Plan.resumed
+    ? `Fleet resumed (${effectiveShards} shard${effectiveShards === 1 ? '' : 's'}, ${stage0Plan.pendingWorkItems} pending items)…`
+    : `Fleet dispatched (${effectiveShards} shard${effectiveShards === 1 ? '' : 's'}, ${stage0Plan.keywordsCount} kw + ${stage0Plan.pivotsCount} pivots)…`;
+  const updatedSnapshot = {
+    ...snapshot,
+    shard_plan: {
+      ...(isPlainObject(snapshot.shard_plan) ? snapshot.shard_plan : {}),
+      strategy: stage0Plan.strategy,
+      effective_shards: effectiveShards
+    }
+  };
   const startedRows = await sql`
     UPDATE newborn_runs
     SET
       status = 'running',
       progress_stage = 'running',
-      progress_detail = ${`Fleet dispatched (${effectiveShards} parallel shard${effectiveShards === 1 ? '' : 's'})…`},
+      progress_detail = ${stageDetail},
       progress_pct = GREATEST(progress_pct, 5),
       shards_total = ${effectiveShards},
+      config_snapshot = ${jsonbParam(sql, updatedSnapshot)},
       github_run_id = COALESCE(${githubRunId}::bigint, github_run_id),
       github_run_url = COALESCE(${githubRunUrl}::text, github_run_url),
       started_at = CASE WHEN status IN ('waiting_for_serp', 'queued') THEN NOW() ELSE started_at END
@@ -163,19 +182,11 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
     }
   }
 
+  // Strictly compact GHA matrix (< 2 KB at 20 shards); shards read assignments from `newborn_run_work_items`
   const matrixTasks = Array.from({ length: effectiveShards }, (_, w) => ({
-    mode: 'db_run',
-    workspace_id: String(wid),
     run_id: String(resolvedRunId),
-    cluster_id: clusterId ? String(clusterId) : '',
-    label: `Run #${resolvedRunId} Shard ${w + 1}/${effectiveShards}`,
-    query: '',
-    boards: '',
-    pin_ids: '',
     worker_index: w,
-    worker_slot: w + 1,
-    worker_total: effectiveShards,
-    force: 'true'
+    worker_total: effectiveShards
   }));
   return { matrixTasks, skipReason: '', primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId };
 }
@@ -288,7 +299,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     const rows = await sql`
       SELECT
         id, workspace_id, run_type, status, cancel_requested_at, selected_keywords, seed_queries,
-        config_snapshot, shards_total, cluster_id, folder_id
+        config_snapshot, shards_total, cluster_id, folder_id, telemetry
       FROM newborn_runs
       WHERE id = ${resolvedRunId}
       LIMIT 1;

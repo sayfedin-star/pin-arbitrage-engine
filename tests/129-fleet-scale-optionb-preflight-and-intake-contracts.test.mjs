@@ -131,7 +131,12 @@ describe('129.2 — P0-4 4-kw Chunked Checkpointing, 500-Item SQL Batching & 150
       }
     };
 
+    const claimedBoards = new Set();
     const chunkSql = createMockSql((q, vals) => {
+      if (/INSERT INTO newborn_run_work_items/i.test(q)) {
+        const raw = vals.map((v) => { const u = v?.value ?? v; return Array.isArray(u) ? u : (typeof u === 'string' && u.startsWith('[') ? JSON.parse(u) : null); }).find(Array.isArray) || [];
+        return raw.reduce((acc, row) => { const k = String(row?.item_key || ''); if (k && !claimedBoards.has(k)) { claimedBoards.add(k); acc.push({ item_key: k }); } return acc; }, []);
+      }
       if (/INSERT INTO workspace_newborn_pins/i.test(q)) {
         const arr = vals.map((v) => (v && typeof v === 'object' && 'value' in v ? v.value : v)).find(Array.isArray) || [];
         upsertedPinBatches.push(arr.map((r) => r.pin_id));

@@ -165,13 +165,14 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
       </div>
     </header>
 
-    <template x-if="cookieStatus && !cookieStatus.has_cookie">
+    <template x-if="cookieStatus && (!cookieStatus.has_cookie || cookieStatus.misconfigured || cookieStatus.cookie_health === 'expired' || cookieStatus.cookie_health === 'decrypt_failed' || (Number(cookieStatus.pool_size || 0) > 0 && Number(cookieStatus.healthy_count || 0) === 0 && Number(cookieStatus.cooling_count || 0) === 0))">
       <div class="pae-card px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div class="flex items-start gap-2.5 min-w-0">
           ${renderIcon('key-round', 'w-4 h-4 pae-muted shrink-0 mt-0.5')}
           <div class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            <strong class="font-semibold pae-text">Session cookie not active.</strong>
-            Authenticated deep-scroll surfaces use guest fallback until a valid session cookie is saved in Settings.
+            <strong class="font-semibold pae-text"
+                    x-text="(cookieStatus.misconfigured || cookieStatus.cookie_health === 'decrypt_failed') ? 'Session cookie vault needs attention.' : (cookieStatus.cookie_health === 'expired' || Number(cookieStatus.expired_count || 0) > 0 ? 'Session cookie expired.' : 'Session cookie not active.')"></strong>
+            <span x-text="(cookieStatus.misconfigured || cookieStatus.cookie_health === 'decrypt_failed') ? ' Stored cookie credentials could not be decrypted. Re-save a valid session cookie in Settings.' : (cookieStatus.cookie_health === 'expired' || Number(cookieStatus.expired_count || 0) > 0 ? ' All active workspace cookies are expired. Authenticated deep-scroll surfaces use guest fallback until a fresh cookie is saved in Settings.' : ' Authenticated deep-scroll surfaces use guest fallback until a valid session cookie is saved in Settings.')"></span>
           </div>
         </div>
         <a href="/settings#cookie" class="pae-btn-pri px-3.5 py-2 shrink-0"><span>Configure Cookie</span></a>

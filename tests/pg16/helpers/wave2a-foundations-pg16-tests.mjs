@@ -220,10 +220,10 @@ export async function runWave2aFoundationsPg16Tests(sql) {
     });
     const encBlob = encryptSecret(rawCookie, { aad: buildWorkspaceCookieAad(ws.id), env: { COOKIE_ENCRYPTION_KEY: encKey } });
     await tx`
-      UPDATE public.workspace_settings
-      SET pinterest_cookie_enc = ${encBlob}, cookie_health = 'valid', last_discovery_run_at = NOW()
-      WHERE workspace_id = ${ws.id};
+      INSERT INTO public.workspace_cookie_pool (workspace_id, label, cookie_enc, cookie_health, is_enabled)
+      VALUES (${ws.id}, 'Wave2A Primary', ${encBlob}, 'valid', TRUE);
     `;
+    await tx`UPDATE public.workspace_settings SET last_discovery_run_at = NOW() WHERE workspace_id = ${ws.id};`;
     const hdr = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(ws.id), 'content-type': 'application/json' };
     const app = makeTestApp({ sql: tx, env: { COOKIE_ENCRYPTION_KEY: encKey } });
     try {

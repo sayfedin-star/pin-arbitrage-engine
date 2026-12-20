@@ -38,8 +38,22 @@ export const NEWBORN_CRAWLER_PATHS = new Set([
 const LIST_KEYS = ['run_ids', 'runIds', 'ids'];
 const SINGLE_KEYS = ['run_id', 'runId', 'id'];
 const FOLDER_KEYS = ['folder_id', 'folderId'];
+const DEFAULT_NEWBORN_DEDUP_WINDOW_HOURS = 6;
 
 const hasNonEmptyIdParam = (raw) => raw !== undefined && raw !== null && (typeof raw !== 'string' || raw.trim() !== '');
+
+/**
+ * Resolves `dedupActiveFolderWindowHours` for folder-scoped Newborn Fleet dispatch routes
+ * (`POST /api/newborn/discover` and `POST /api/newborn/cluster/hunt`). Defaults to `6` hours;
+ * returns `null` when `force === true` or an explicit `0`/non-positive value is supplied.
+ */
+export function resolveNewbornDedupWindowHours(body) {
+  if (body?.force === true) return null;
+  const raw = body?.dedup_active_folder_window_hours ?? body?.dedupActiveFolderWindowHours;
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_NEWBORN_DEDUP_WINDOW_HOURS;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? Math.min(24, n) : null;
+}
 
 export function resolveExecutionMode({ requestedMode = 'fleet', env = null } = {}) {
   if (requestedMode !== null && requestedMode !== undefined && typeof requestedMode !== 'string') {

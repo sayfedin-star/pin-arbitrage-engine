@@ -33,6 +33,7 @@ import {
   checkPinterestCircuitBreaker,
   redactSecrets
 } from '../http/security-and-response.mjs';
+import { createIdempotencyStore, runWithIdempotency } from '../http/idempotency.mjs';
 import {
   bustNewbornMutationCaches,
   buildHuntOverridesFromBody,
@@ -50,6 +51,7 @@ const VALID_CAPSULE_MODES = new Set(['smart_compound', 'raw_capsule']);
 const INVALID_COUNTRY_MSG = 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).';
 const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
 const strOr = (v, fb = '') => (typeof v === 'string' ? v : fb);
+const clusterHuntIdempotencyStore = createIdempotencyStore({ maxEntries: 500, ttlMs: 10 * 60 * 1000 });
 
 async function checkClusterCircuitBreakers(env) {
   const [cbWww, cbTrends] = await Promise.all([
@@ -351,21 +353,28 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
       }
       const effectiveBody = effectiveFolderId !== null ? { ...body, folder_id: effectiveFolderId } : { ...body, folder_id: null };
       const clusterOverrides = buildHuntOverridesFromBody(effectiveBody) || undefined;
-      const huntRes = await dispatchHuntExecution({
-        sql, workspaceId, env, ctx, reply, body: effectiveBody,
-        runType: 'discovery',
-        keywordsCount: selectedKeywords.length,
-        estimatedPins: (wsSettings) => computeEstimatedPinBudget(effectiveBody, selectedKeywords.length, wsSettings),
-        projectRun: projectWireNewbornRun,
-        fleetOpts: { seedQueries: selectedKeywords, selectedKeywords, clusterId, settingsOverrides: clusterOverrides, verifiedFolder: folderRow },
-        directOpts: { seedQueries: selectedKeywords, clusterId, settingsOverrides: clusterOverrides, verifiedFolder: folderRow },
-        fleetErrorMsg: 'Failed to dispatch Fleet Cluster Hunt.',
-        extraFields: { cluster_id: clusterId, selected_keywords_count: selectedKeywords.length }
-      });
-      if (huntRes && typeof huntRes === 'object' && huntRes.run && typeof huntRes.send !== 'function') {
-        return { ...huntRes, run: projectWireNewbornRun(huntRes.run) };
-      }
-      return huntRes;
+      const idem = await runWithIdempotency(
+        request,
+        { workspaceId, scope: 'POST:/api/newborn/cluster/hunt', body, store: clusterHuntIdempotencyStore },
+        async () => {
+          const outcome = await dispatchHuntExecution({
+            sql, workspaceId, env, ctx, reply, body: effectiveBody,
+            runType: 'discovery',
+            keywordsCount: selectedKeywords.length,
+            estimatedPins: (wsSettings) => computeEstimatedPinBudget(effectiveBody, selectedKeywords.length, wsSettings),
+            projectRun: projectWireNewbornRun,
+            fleetOpts: { seedQueries: selectedKeywords, selectedKeywords, clusterId, settingsOverrides: clusterOverrides, verifiedFolder: folderRow },
+            directOpts: { seedQueries: selectedKeywords, clusterId, settingsOverrides: clusterOverrides, verifiedFolder: folderRow },
+            fleetErrorMsg: 'Failed to dispatch Fleet Cluster Hunt.',
+            extraFields: { cluster_id: clusterId, selected_keywords_count: selectedKeywords.length }
+          });
+          if (outcome?.body?.run) {
+            return { ...outcome, body: { ...outcome.body, run: projectWireNewbornRun(outcome.body.run) } };
+          }
+          return outcome;
+        }
+      );
+      return jsonResponse(idem.body, idem.status, -1, idem.headers);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
     }

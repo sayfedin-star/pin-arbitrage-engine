@@ -254,8 +254,8 @@ describe('121.3 Pillar 3 — 20-Shard Parallel Auth, Uncapped Newborn + Intra-Sh
     let flushSqlCalls = 0;
     let cooldownWrites = 0;
     const authSql = createMockSql((q) => {
-      if (/FROM workspace_settings/i.test(q)) {
-        return [{ workspace_id: 1, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: '2026-12-19', auth_daily_requests: 1500 }];
+      if (/FROM workspace_cookie_pool/i.test(q)) {
+        return [{ id: 1, workspace_id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: '2026-12-19', auth_daily_requests: 1500 }];
       }
       if (/auth_daily_requests\s*=\s*CASE/i.test(q)) { flushSqlCalls += 1; return [{ auth_daily_requests: 1525 }]; }
       if (/SET\s+auth_cooldown_until/i.test(q)) { cooldownWrites += 1; return [{ auth_cooldown_until: new Date(Date.now() + 900_000).toISOString() }]; }
@@ -269,7 +269,7 @@ describe('121.3 Pillar 3 — 20-Shard Parallel Auth, Uncapped Newborn + Intra-Sh
           await authHooks.onAuthSuccess();
         }
         return { ok: true, shard: i };
-      }, { cookieSource: `workspace:1:shard_${i}` })
+      }, { cookieId: 1, cookieSource: 'workspace:1:pool:1' })
     ));
     assert.equal(shardResults.every((r) => r.ok), true);
     assert.equal(flushSqlCalls, 20, 'Each shard flushes 5 requests in 1 batched delta SQL write instead of 100 writes');
@@ -283,7 +283,7 @@ describe('121.3 Pillar 3 — 20-Shard Parallel Auth, Uncapped Newborn + Intra-Sh
       await authHooks.onAuthSuccess();
       await authHooks.onAuthCooldown({ status: 429, retryAfter: '120', retryAfterSec: 120 });
       assert.equal(cooldownWrites, 2, 'Explicit Retry-After must trip global cooldown immediately');
-    }, { cookieSource: 'workspace:1:cooldown' });
+    }, { cookieId: 1, cookieSource: 'workspace:1:pool:1' });
 
     // 2. Uncapped Newborn ideas_feeds (>10 kw = 14 kw)
     const seenIdeasQueries = [];
@@ -442,8 +442,11 @@ describe('121.4 Pillar 4 — < 65,536 B Wire Budgets at 500 kw & Strict UTC Acor
       const bCx = Buffer.byteLength(rCx.body, 'utf8');
       assert.equal(rCx.statusCode, 200);
       assert.ok(bCx < 65_536, `GET /api/folders/505/crossover exceeded 65 KiB: ${bCx} B`);
-      const cxPins = rCx.json().crossover?.all_pins ?? rCx.json().all_pins ?? [];
-      assert.equal(cxPins.length, 50, 'Primary all_pins must retain all 50 rows while aux keyword_counts trims first');
+      const cxBody = rCx.json().crossover || rCx.json();
+      const cxPins = cxBody?.all_pins ?? [];
+      assert.equal(cxPins.length, 50, 'Primary all_pins must retain all 50 rows on lean wire projection');
+      assert.equal('seasonality' in cxBody, false, 'Retired seasonality must be omitted from /crossover wire');
+      assert.equal('keyword_counts' in (cxBody.summary || {}), false, 'Decoupled keyword_counts must be omitted from /crossover summary');
 
       const rSlim = await app.inject({ method: 'GET', url: '/api/folders/505/keywords?fields=slim', headers: AUTH_HDR });
       const bSlim = Buffer.byteLength(rSlim.body, 'utf8');

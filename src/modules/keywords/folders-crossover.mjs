@@ -232,7 +232,6 @@ async function _executeFolderCrossover(sql, fid, wid) {
           all: 0, active_only: 0, vault_only: 0, tracked_only: 0,
           super_only: 0, newborn_only: 0, related_only: 0
         },
-        keyword_counts: [],
         competitor_audience_gains: { '24h': 0, '3d': null, 'all': 0, matched_creators_count: 0, matched_3d_creators_count: 0 },
         multi_window_gains: {
           '24h': { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 },
@@ -242,15 +241,7 @@ async function _executeFolderCrossover(sql, fid, wid) {
       },
       all_pins: [],
       has_super_pins: false,
-      top_creators: [],
-      seasonality: {
-        status: 'insufficient_data',
-        composite_wave: [],
-        rolling_months: [],
-        peak_months: [],
-        recommended_launch_window: 'Add keywords to see launch window',
-        trends_loaded_count: 0
-      }
+      top_creators: []
     };
   }
 

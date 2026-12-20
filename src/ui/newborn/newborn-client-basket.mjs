@@ -13,28 +13,21 @@ export function getNewbornClientBasketJs() {
 
         getVisibleBasketKeywords() {
           const list = Array.isArray(this.clusterBasket) ? this.clusterBasket : [];
-          const cap = this.basketExpanded
-            ? Math.max(60, Number(this.basketVisibleCount || 60))
-            : Math.min(10, Math.max(10, Number(this.basketVisibleCount || 10)));
+          const cap = this.basketExpanded ? Math.max(60, Number(this.basketVisibleCount || 60)) : Math.min(10, Math.max(10, Number(this.basketVisibleCount || 10)));
           return list.slice(0, cap);
         },
 
         getRemainingBasketChipsCount() {
-          const list = Array.isArray(this.clusterBasket) ? this.clusterBasket : [];
-          return Math.max(0, list.length - this.getVisibleBasketKeywords().length);
+          return Math.max(0, (Array.isArray(this.clusterBasket) ? this.clusterBasket.length : 0) - this.getVisibleBasketKeywords().length);
         },
 
         revealMoreBasketChips(step = 50) {
           const total = Array.isArray(this.clusterBasket) ? this.clusterBasket.length : 0;
-          const cur = Math.max(10, Number(this.basketVisibleCount || 10));
-          this.basketVisibleCount = Math.min(total, cur + Math.max(1, Number(step) || 50));
+          this.basketVisibleCount = Math.min(total, Math.max(10, Number(this.basketVisibleCount || 10)) + Math.max(1, Number(step) || 50));
           this.basketExpanded = this.basketVisibleCount > 10;
         },
 
-        collapseBasketChips() {
-          this.basketVisibleCount = 10;
-          this.basketExpanded = false;
-        },
+        collapseBasketChips() { this.basketVisibleCount = 10; this.basketExpanded = false; },
 
         isInBasket(term) {
           const norm = String(term || '').trim().toLowerCase();
@@ -254,6 +247,7 @@ export function getNewbornClientBasketJs() {
             return;
           }
           this.syncBasketCampaignDefaults();
+          this._basketIntakeIdem = null;
           this.campaignModalKeywords = clean;
           this.campaignModalFromBasket = Boolean(fromBasket);
           this.campaignModalFromCluster = this._areKeywordsFromActiveCluster(clean);
@@ -365,30 +359,30 @@ export function getNewbornClientBasketJs() {
             const runSerp = Boolean(this.basketCampaignForm.trackTopNDaily);
             const prov = this._resolveBasketClusterProvenance(keywords);
             const rawSurfaces = this.basketCampaignForm.surfaces || {};
-            const surfaces = {
-              search: Boolean(rawSurfaces.search),
-              idea_page: Boolean(rawSurfaces.idea_page),
-              boards: Boolean(rawSurfaces.boards),
-              home_feed: Boolean(rawSurfaces.home_feed)
-            };
-            const { data: intakeData } = await this.apiJson('/api/keywords/intake', {
-              method: 'POST',
-              body: JSON.stringify({
-                keywords,
-                ...(createFolderPayload ? { create_folder: createFolderPayload, strict_create: true } : { folder_id: folderId }),
-                country: this.selectedCountry || 'US',
-                ...(hasTopNOverride ? { serp_top_n: clampedTopN } : {}),
-                capsule_mode: this.capsuleMode || 'smart_compound',
-                execution_mode: this.workspaceSettings?.execution_mode || 'fleet',
-                guest_only_discovery: Boolean(this.basketCampaignForm.guestOnlyDiscovery),
-                run_expansion: !prov.allFromSameCluster,
-                ...(prov.sourceClusterId ? { source_cluster_id: prov.sourceClusterId } : {}),
-                run_serp: runSerp,
-                extract_newborn_pins: extractNewborn,
-                run_newborn: extractNewborn,
-                surfaces
-              })
+            const surfaces = { search: Boolean(rawSurfaces.search), idea_page: Boolean(rawSurfaces.idea_page), boards: Boolean(rawSurfaces.boards), home_feed: Boolean(rawSurfaces.home_feed) };
+            const bodyJson = JSON.stringify({
+              keywords,
+              ...(createFolderPayload ? { create_folder: createFolderPayload, strict_create: true } : { folder_id: folderId }),
+              country: this.selectedCountry || 'US',
+              ...(hasTopNOverride ? { serp_top_n: clampedTopN } : {}),
+              capsule_mode: this.capsuleMode || 'smart_compound',
+              execution_mode: this.workspaceSettings?.execution_mode || 'fleet',
+              guest_only_discovery: Boolean(this.basketCampaignForm.guestOnlyDiscovery),
+              run_expansion: !prov.allFromSameCluster,
+              ...(prov.sourceClusterId ? { source_cluster_id: prov.sourceClusterId } : {}),
+              run_serp: runSerp,
+              extract_newborn_pins: extractNewborn,
+              run_newborn: extractNewborn,
+              surfaces
             });
+            const idemKey = (this._basketIntakeIdem && this._basketIntakeIdem.sig === bodyJson)
+              ? this._basketIntakeIdem.key
+              : (window.PAE?.generateIdempotencyKey ? window.PAE.generateIdempotencyKey('basket') : ('basket_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8)));
+            this._basketIntakeIdem = { sig: bodyJson, key: idemKey };
+            const { data: intakeData } = await this.apiJson('/api/keywords/intake', {
+              method: 'POST', timeout: 45000, headers: { 'Idempotency-Key': idemKey }, body: bodyJson
+            });
+            this._basketIntakeIdem = null;
             const resolvedFolderId = Number(intakeData?.folder_id || folderId || 0);
             if (isNewFolderMode || intakeData?.folder_created) {
               window.PAE?.invalidateBootstrap?.('folders');

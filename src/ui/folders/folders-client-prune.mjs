@@ -8,6 +8,8 @@ export function getFoldersClientPruneMembers() {
         pruneKeywords: [],
         pruneKeywordsLoaded: false,
         pruneKeywordsLoading: false,
+        pruneKeywordsTotal: 0,
+        pruneKeywordsHasMore: false,
         _pruneKeywordsFolderId: null,
         pruneForm: {
           scope: 'displaced',
@@ -17,6 +19,11 @@ export function getFoldersClientPruneMembers() {
           keyword_ids: []
         },
 
+        ensureCampaignKeywordOptionsLoaded() {
+          if (!this.activeFolderId) return;
+          this.loadPruneKeywords(false).catch(() => {});
+        },
+
         async loadPruneKeywords(forceRefresh = false) {
           if (!this.activeFolderId) return;
           const fid = String(this.activeFolderId);
@@ -24,10 +31,32 @@ export function getFoldersClientPruneMembers() {
           if (this.pruneKeywordsLoading) return;
           this.pruneKeywordsLoading = true;
           try {
-            const qs = forceRefresh ? '&refresh=true' : '';
-            const res = await this._apiJson('/api/folders/' + encodeURIComponent(fid) + '/keywords?fields=slim' + qs);
-            if (res.ok && String(this.activeFolderId) === fid) {
-              this.pruneKeywords = Array.isArray(res.data?.keywords) ? res.data.keywords : [];
+            const collected = [];
+            const seenIds = new Set();
+            let page = 1;
+            let total = 0;
+            let hasMore = false;
+            const maxPages = 20;
+            while (page <= maxPages) {
+              const qs = (page > 1 ? ('&page=' + page + '&limit=500') : '') + (forceRefresh ? '&refresh=true' : '');
+              const res = await this._apiJson('/api/folders/' + encodeURIComponent(fid) + '/keywords?fields=slim' + qs);
+              if (!res.ok || String(this.activeFolderId) !== fid) break;
+              const batch = Array.isArray(res.data?.keywords) ? res.data.keywords : [];
+              for (const item of batch) {
+                const key = item?.id != null ? String(item.id) : String(item?.keyword || '').toLowerCase();
+                if (!key || seenIds.has(key)) continue;
+                seenIds.add(key);
+                collected.push(item);
+              }
+              total = Math.max(collected.length, Number(res.data?.total ?? res.data?.pagination?.total ?? collected.length));
+              hasMore = Boolean(res.data?.has_more ?? res.data?.pagination?.has_more);
+              if (!hasMore || batch.length === 0) break;
+              page += 1;
+            }
+            if (String(this.activeFolderId) === fid) {
+              this.pruneKeywords = collected;
+              this.pruneKeywordsTotal = total;
+              this.pruneKeywordsHasMore = hasMore;
               this.pruneKeywordsLoaded = true;
               this._pruneKeywordsFolderId = fid;
             }

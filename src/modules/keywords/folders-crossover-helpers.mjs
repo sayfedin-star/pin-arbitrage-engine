@@ -7,7 +7,6 @@
  */
 
 import { parseJsonObject } from '../../utils.mjs';
-import { trendsCache } from '../../lib/cache-registry.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   normalizeAnnotationTag,
@@ -17,10 +16,6 @@ import {
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
-import {
-  accumulateSeriesIntoWeeklyWave,
-  computeCompositeSeasonalitySummary
-} from './folders-crossover-seasonality-math.mjs';
 
 export function normalizeFolderMetadata(raw) {
   return sanitizeWireMetadata(parseJsonObject(raw, { fallback: {}, unwrapDoubleEncoded: true }), { fallback: {} });
@@ -320,28 +315,4 @@ export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayS
     : ((p.delta_repins_24h != null && p.delta_repins_24h > 0) ? 'repins' : 'saves');
   delete p._ws_anchor_date;
   delete p._first_discovered_at;
-}
-
-export function buildSeasonalityWave({ folderKeywords }) {
-  const compositeWeeklyWave = new Array(52).fill(0);
-  let trendsLoaded = 0;
-
-  // [INVARIANT: FAST-SYNCHRONOUS-CROSSOVER-NO-EXTERNAL-FETCH]
-  for (const kw of folderKeywords) {
-    const term = String(kw?.keyword || '').trim().toLowerCase();
-    if (!term) continue;
-    const country = String(kw?.country || 'US').trim().toUpperCase() || 'US';
-    const cachedEntry = trendsCache.get(`${term}_${country}`) ?? (country !== 'US' ? trendsCache.get(`${term}_US`) : undefined);
-    let trendData = cachedEntry ? (cachedEntry.data || cachedEntry) : null;
-    if (!trendData && kw.metadata && typeof kw.metadata === 'object' && !Array.isArray(kw.metadata)) {
-      trendData = kw.metadata.trends || kw.metadata.trends_data || kw.metadata.seasonality || kw.metadata.trend_series || null;
-    }
-    if (!trendData) continue;
-
-    try {
-      if (accumulateSeriesIntoWeeklyWave(compositeWeeklyWave, trendData)) trendsLoaded++;
-    } catch (_) {}
-  }
-
-  return computeCompositeSeasonalitySummary(compositeWeeklyWave, trendsLoaded);
 }

@@ -43,18 +43,22 @@ import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
 import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
 
-describe('45.1 Consolidated Clean-Slate 001 & CANONICAL_V6_MIGRATIONS Contract', () => {
-  it('registers dynamic canonical 001_clean_schema.sql and enforces LF-only DDL with 0 BOM', async () => {
+describe('45.1 Consolidated Clean-Slate 001 + 002 & CANONICAL_V6_MIGRATIONS Contract', () => {
+  it('registers dynamic canonical 001 + 002 migrations and enforces LF-only DDL with 0 BOM', async () => {
     const files = getMigrationFiles();
     assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length);
-    assert.equal(files.length, 1);
-    assert.deepEqual(CANONICAL_V6_MIGRATIONS[0], { version: '001', name: 'clean_schema' });
+    assert.equal(files.length, 2);
+    assert.deepEqual(CANONICAL_V6_MIGRATIONS, [
+      { version: '001', name: 'clean_schema' },
+      { version: '002', name: 'cookie_pool_and_work_items' }
+    ]);
 
     const appliedMap = new Map(CANONICAL_V6_MIGRATIONS.map((m) => [m.version, { version: m.version, name: m.name }]));
     assert.equal(isAppliedMapCanonicalV6(appliedMap), true);
 
-    const mig001 = files[0];
+    const [mig001, mig002] = files;
     assert.equal(mig001.filename, '001_clean_schema.sql');
+    assert.equal(mig002.filename, '002_cookie_pool_and_work_items.sql');
 
     const raw = await loadMigrationBytes('001_clean_schema.sql');
     assert.equal(raw.filter((b) => b === 13).length, 0, '001 must have 0 CR bytes');
@@ -63,6 +67,13 @@ describe('45.1 Consolidated Clean-Slate 001 & CANONICAL_V6_MIGRATIONS Contract',
     const validation = validateMigrationContent(mig001, text);
     assert.equal(validation.valid, true);
     assert.equal(validation.hasConcurrently, false);
+
+    const raw002 = await loadMigrationBytes('002_cookie_pool_and_work_items.sql');
+    assert.equal(raw002.filter((b) => b === 13).length, 0, '002 must have 0 CR bytes');
+    assert.equal(raw002[0] === 0xef && raw002[1] === 0xbb && raw002[2] === 0xbf, false, '002 must have 0 UTF-8 BOM');
+    const val002 = validateMigrationContent(mig002, raw002.toString('utf8'));
+    assert.equal(val002.valid, true);
+    assert.equal(val002.hasConcurrently, false);
 
     const stmts = splitSqlStatements(text.replace(/^\s*--.*$/gm, '')).join('\n');
     for (const required of [

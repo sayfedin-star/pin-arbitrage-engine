@@ -247,11 +247,12 @@ export async function runRemainingStudiosVmTests(_shellWin) {
           settings: { has_cookie: true, max_pin_age_days: 30, min_repin_count: 20 }
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
-      if (u === '/api/workspaces/cookie' && m === 'GET') {
-        return new Response(JSON.stringify(mockCookieGetPayload), { status: 200, headers: { 'content-type': 'application/json' } });
+      if ((u === '/api/workspaces/cookie' || u === '/api/workspaces/cookies') && m === 'GET') {
+        return new Response(JSON.stringify({ ...mockCookieGetPayload, cookies: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       if (u === '/api/workspaces/cookie/test' && m === 'POST') {
         cookieTestCalls.push({ url: u, method: m });
+        mockCookieGetPayload = { ...mockCookieTestPayload };
         return new Response(JSON.stringify(mockCookieTestPayload), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       return new Response(JSON.stringify({ success: true, settings: {}, profiles: [] }), { status: 200, headers: { 'content-type': 'application/json' } });

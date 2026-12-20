@@ -16,6 +16,7 @@ import {
   foldWorkspaceTargetsIntoFleetOverrides,
   resolveSurfaceActivity,
   resolveDynamicNewbornTargetShards,
+  applyCookieAwareShardCap,
   estimateNewbornPinWorkload,
   buildMultiDimensionalSurfaceUnits,
   buildSeedAssetUnits
@@ -77,9 +78,14 @@ export function planNewbornFleetShards({
     workspaceSettings,
     settingsOverrides: effectiveOverrides
   });
-  const clampedRequested = hasExplicitRequested
+  const rawClampedRequested = hasExplicitRequested
     ? Math.max(1, Math.min(maxCap, Math.round(Number(requestedShards))))
     : resolveDynamicNewbornTargetShards({ itemCount, effectivePinWorkload: estimatedPinWorkload, maxCap });
+  const clampedRequested = applyCookieAwareShardCap({
+    plannedShards: rawClampedRequested,
+    workspaceSettings,
+    settingsOverrides: effectiveOverrides
+  });
 
   const makePlan = (strategy, overrides = {}) => ({
     strategy,
@@ -174,6 +180,10 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
     const myBoards = (plan.seedBoards || []).filter((_, idx) => idx % effectiveTotal === effectiveIndex);
     const workerOverrides = deepClonePlain(baseOverrides);
     if (activity.homeFeedEnabled && effectiveIndex > 0) disableHomeFeedInOverrides(workerOverrides);
+    if (activity.searchEnabled && activity.ideasEnabled && Array.isArray(plan?.keywords) && plan.keywords.length > 0) {
+      workerOverrides.discovery = isPlainObject(workerOverrides.discovery) ? workerOverrides.discovery : {};
+      workerOverrides.discovery.covered_search_queries = [...plan.keywords];
+    }
     return makeAssignment('keyword_sharded', {
       myQueries,
       myBoards,

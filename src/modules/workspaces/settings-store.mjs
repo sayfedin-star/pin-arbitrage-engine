@@ -1,7 +1,8 @@
 /**
  * Workspace Settings Persistence Store (`src/modules/workspaces/settings-store.mjs`)
  *
- * Layer-3 module handling DB reads and validated upserts for `workspace_settings` (< 340 LOC).
+ * Layer-3 module handling DB reads and validated upserts for `workspace_settings` (`< 360 LOC`),
+ * with derived aggregate cookie pool projections strictly from `public.workspace_cookie_pool`.
  */
 
 import { jsonbParam } from '../../db/client.mjs';
@@ -31,18 +32,15 @@ import {
   assertWorkspaceSettingsPatchObjects,
   extractExtraExtractionTargetKeys
 } from './settings-stage1-helpers.mjs';
+import { buildZoneAGuardTelemetry } from './auth-session-sql.mjs';
 import {
-  decryptWorkspaceCookieValue,
-  formatResolvedActiveCookie
-} from './cookie-vault.mjs';
-import { buildZoneAGuardTelemetry } from './auth-session-guard.mjs';
+  buildCookiePoolSummaryProjection,
+  selectWorkspaceCookiePoolRowsSql
+} from './cookie-pool-sql.mjs';
+import { resolvePrimaryCookieFromPoolRows } from './cookie-pool.mjs';
 
 const VALID_EXECUTION_MODES = new Set(['direct', 'fleet']);
 
-/**
- * Single source of truth for the 8 taxonomy/annotation/capsule fields stored inside
- * `workspace_settings.extraction_targets` and projected onto top-level settings rows.
- */
 const EXT_TARGET_FIELD_SPECS = [
   { outKey: 'default_taxonomy_refresh_days', extKey: 'taxonomy_refresh_days', def: 7, norm: normalizeTaxonomyRefreshDays },
   { outKey: 'taxonomy_annotation_cooldown_days', extKey: 'taxonomy_annotation_cooldown_days', def: 60, norm: normalizeTaxonomyAnnotationCooldownDays },
@@ -62,7 +60,34 @@ function resolveExtTargetFields(getter, fallback, opts) {
   return out;
 }
 
-function buildDefaultWorkspaceSettings(wid, { includeCookieDefaults = true } = {}) {
+function buildDefaultCookieAggregate(poolSummary = null) {
+  if (poolSummary && typeof poolSummary === 'object') {
+    return {
+      has_cookie: Boolean(poolSummary.has_cookie),
+      cookie_health: String(poolSummary.cookie_health || 'missing'),
+      cookie_checked_at: poolSummary.cookie_checked_at || null,
+      cookie_last_error: poolSummary.cookie_last_error || null,
+      pool_size: Number(poolSummary.pool_size || 0),
+      enabled_count: Number(poolSummary.enabled_count || 0),
+      healthy_count: Number(poolSummary.healthy_count || 0),
+      cooling_count: Number(poolSummary.cooling_count || 0),
+      expired_count: Number(poolSummary.expired_count || 0)
+    };
+  }
+  return {
+    has_cookie: false,
+    cookie_health: 'missing',
+    cookie_checked_at: null,
+    cookie_last_error: null,
+    pool_size: 0,
+    enabled_count: 0,
+    healthy_count: 0,
+    cooling_count: 0,
+    expired_count: 0
+  };
+}
+
+function buildDefaultWorkspaceSettings(wid, { includeCookieDefaults = true, poolSummary = null } = {}) {
   const pinGraphRules = normalizePinGraphRules();
   return {
     ...DEFAULT_WORKSPACE_SETTINGS,
@@ -70,9 +95,7 @@ function buildDefaultWorkspaceSettings(wid, { includeCookieDefaults = true } = {
     pin_graph_rules: pinGraphRules,
     related_pins_status: buildRelatedPinsStatus(pinGraphRules),
     workspace_id: wid,
-    ...(includeCookieDefaults
-      ? { has_cookie: false, cookie_health: 'missing', cookie_checked_at: null, cookie_last_error: null }
-      : {})
+    ...(includeCookieDefaults ? buildDefaultCookieAggregate(poolSummary) : {})
   };
 }
 
@@ -94,19 +117,14 @@ function clampInt(val, fallback, min, max) {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 }
 
-/** Picks an already bounds-validated (`assertWorkspaceSettingsPatchBounds`) integer patch value. */
 const pickValidatedInt = (val, fallback) => (val === undefined || val === null ? fallback : Number(val));
 
 /**
- * Strictly allowlisted `workspace_settings` wire projector.
- * [INVARIANT: ZERO-SECRET-LEAK] NEVER exposes `pinterest_cookie_enc` or `rawCookie`.
+ * Strictly allowlisted `workspace_settings` wire projector (`0` cookie secrets).
  */
-function projectWorkspaceSettingsRow(row, wid, fallback = null) {
-  if (!row) return buildDefaultWorkspaceSettings(wid, { includeCookieDefaults: true });
+function projectWorkspaceSettingsRow(row, wid, fallback = null, poolSummary = null) {
+  if (!row) return buildDefaultWorkspaceSettings(wid, { includeCookieDefaults: true, poolSummary });
   const fb = fallback || DEFAULT_WORKSPACE_SETTINGS;
-  const hasCookie = Boolean(
-    row.has_cookie ?? (typeof row.pinterest_cookie_enc === 'string' && row.pinterest_cookie_enc.length > 0)
-  );
   const rawExtTargets = parseJsonObjectSafe(row.extraction_targets);
   const extFields = resolveExtTargetFields(
     (s) => (rawExtTargets[s.extKey] !== undefined && (s.allowNull || rawExtTargets[s.extKey] !== null)
@@ -116,6 +134,7 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
   );
   const pinGraphRules = normalizePinGraphRules(row.pin_graph_rules, fb.pin_graph_rules);
   const pickBool = (key, def) => (typeof row[key] === 'boolean' ? row[key] : Boolean(fb[key] ?? def));
+  const cookieAgg = buildDefaultCookieAggregate(poolSummary);
   return {
     ...DEFAULT_WORKSPACE_SETTINGS,
     workspace_id: Number(row.workspace_id ?? wid),
@@ -132,14 +151,17 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     watchlist_sweep_interval_days: normalizeWatchlistSweepInterval(row.watchlist_sweep_interval_days, fb.watchlist_sweep_interval_days ?? 7),
     watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
     watchlist_pins_related_limit: normalizeWatchlistPinsRelatedLimit(row.watchlist_pins_related_limit, fb.watchlist_pins_related_limit ?? 30),
+    auth_max_concurrent_shards_per_cookie: clampInt(
+      row.auth_max_concurrent_shards_per_cookie,
+      fb.auth_max_concurrent_shards_per_cookie ?? 4,
+      0,
+      20
+    ),
     execution_mode: normalizeExecutionMode(row.execution_mode, fb.execution_mode),
     extraction_targets: normalizeExtractionTargets(rawExtTargets, fb.extraction_targets),
     pin_graph_rules: pinGraphRules,
     related_pins_status: buildRelatedPinsStatus(pinGraphRules),
-    has_cookie: hasCookie,
-    cookie_health: row.cookie_health || (hasCookie ? 'untested' : 'missing'),
-    cookie_checked_at: row.cookie_checked_at || null,
-    cookie_last_error: row.cookie_last_error || null,
+    ...cookieAgg,
     ...(row.updated_at !== undefined ? { updated_at: row.updated_at } : {})
   };
 }
@@ -149,18 +171,14 @@ const BASE_SETTINGS_SELECT_COLS = [
   'auto_track_serp_creators', 'guest_only_discovery', 'default_newborn_cadence_days',
   'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled', 'watchlist_sweep_interval_days',
   'watchlist_pins_auto_related_enabled', 'watchlist_pins_related_limit',
-  'execution_mode', 'extraction_targets', 'pin_graph_rules',
-  "(pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie",
-  'cookie_health', 'cookie_checked_at', 'cookie_last_error',
-  'auth_daily_requests', 'auth_daily_date', 'auth_cooldown_until',
-  'updated_at'
+  'auth_max_concurrent_shards_per_cookie',
+  'execution_mode', 'extraction_targets', 'pin_graph_rules', 'updated_at'
 ];
 
-async function selectWorkspaceSettingsRow(sql, wid, { includeNewborn = false, includeCookieEnc = false } = {}) {
+async function selectWorkspaceSettingsRow(sql, wid, { includeNewborn = false } = {}) {
   const cols = [
     ...BASE_SETTINGS_SELECT_COLS,
-    ...(includeNewborn ? ['last_discovery_run_at', 'last_watchlist_poll_at'] : []),
-    ...(includeCookieEnc ? ['pinterest_cookie_enc'] : [])
+    ...(includeNewborn ? ['last_discovery_run_at', 'last_watchlist_poll_at'] : [])
   ];
   const rows = typeof sql.unsafe === 'function'
     ? await sql`SELECT ${sql.unsafe(cols.join(', '))} FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
@@ -170,10 +188,8 @@ async function selectWorkspaceSettingsRow(sql, wid, { includeNewborn = false, in
           auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
           watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
           watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
-          execution_mode, extraction_targets, pin_graph_rules,
-          (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
-          cookie_health, cookie_checked_at, cookie_last_error,
-          auth_daily_requests, auth_daily_date, auth_cooldown_until, updated_at
+          auth_max_concurrent_shards_per_cookie,
+          execution_mode, extraction_targets, pin_graph_rules, updated_at
         FROM workspace_settings
         WHERE workspace_id = ${wid}
         LIMIT 1;
@@ -182,43 +198,58 @@ async function selectWorkspaceSettingsRow(sql, wid, { includeNewborn = false, in
 }
 
 /**
- * Reads unified workspace settings (falling back cleanly to defaults when offline or uninitialized).
- * NEVER selects or attaches `pinterest_cookie_enc` or `rawCookie`.
+ * Reads unified workspace settings + derived cookie pool aggregate summary (`0` secrets).
  */
 export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_ID) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (!sql || typeof sql !== 'function') {
     return buildDefaultWorkspaceSettings(wid, { includeCookieDefaults: false });
   }
-  const row = await selectWorkspaceSettingsRow(sql, wid);
-  return projectWorkspaceSettingsRow(row, wid);
+  const [row, poolRows] = await Promise.all([
+    selectWorkspaceSettingsRow(sql, wid),
+    selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: false, enabledOnly: false })
+  ]);
+  const poolSummary = buildCookiePoolSummaryProjection(poolRows, {
+    workspaceId: wid,
+    guestOnlyDiscovery: Boolean(row?.guest_only_discovery === true),
+    authMaxConcurrentShardsPerCookie: row?.auth_max_concurrent_shards_per_cookie ?? 4
+  });
+  return projectWorkspaceSettingsRow(row, wid, null, poolSummary);
 }
 
 /**
- * Single-PK unified loader returning strictly segregated `{ wsSettings, newbornSettings, resolvedCookie, zoneAGuard }`.
- * - `wsSettings` is allowlist-projected (NEVER includes `pinterest_cookie_enc` or `rawCookie`).
- * - `newbornSettings` (when `includeNewborn`) is the raw SSOT-column `preloadedRow` for `getNewbornSettings`.
- * - NEVER swallows PostgreSQL/transport errors (DB failures always propagate).
+ * Unified loader returning strictly segregated `{ wsSettings, newbornSettings, resolvedCookie, zoneAGuard, cookiePoolSummary }`.
+ * NEVER leaks ciphertext or plaintext onto `wsSettings` and NEVER swallows DB errors.
  */
 export async function getWorkspaceSettingsBundle(
   sql,
   workspaceId = DEFAULT_WORKSPACE_ID,
-  { includeNewborn = false, includeCookieEnc = false, env = process.env } = {}
+  { includeNewborn = false, includeCookieEnc = false, env = process.env, shardIndex = 0 } = {}
 ) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (!sql || typeof sql !== 'function') {
+    const emptySummary = buildCookiePoolSummaryProjection([], { workspaceId: wid });
     return {
       wsSettings: buildDefaultWorkspaceSettings(wid, { includeCookieDefaults: false }),
       newbornSettings: includeNewborn ? null : undefined,
-      resolvedCookie: includeCookieEnc
-        ? formatResolvedActiveCookie({ rawCookie: '', source: 'none', decryptFailed: false }, wid)
-        : null,
-      zoneAGuard: buildZoneAGuardTelemetry(null)
+      resolvedCookie: includeCookieEnc ? resolvePrimaryCookieFromPoolRows([], wid, { env, shardIndex }) : null,
+      zoneAGuard: buildZoneAGuardTelemetry([]),
+      cookiePoolSummary: emptySummary
     };
   }
 
-  const row = await selectWorkspaceSettingsRow(sql, wid, { includeNewborn, includeCookieEnc });
-  const wsSettings = projectWorkspaceSettingsRow(row, wid);
+  const [row, poolRows] = await Promise.all([
+    selectWorkspaceSettingsRow(sql, wid, { includeNewborn }),
+    selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: includeCookieEnc, enabledOnly: false })
+  ]);
+
+  const maxShardsPerCookie = clampInt(row?.auth_max_concurrent_shards_per_cookie, 4, 0, 20);
+  const cookiePoolSummary = buildCookiePoolSummaryProjection(poolRows, {
+    workspaceId: wid,
+    guestOnlyDiscovery: Boolean(row?.guest_only_discovery === true),
+    authMaxConcurrentShardsPerCookie: maxShardsPerCookie
+  });
+  const wsSettings = projectWorkspaceSettingsRow(row, wid, null, cookiePoolSummary);
   const newbornSettings = includeNewborn
     ? (row
         ? {
@@ -235,16 +266,15 @@ export async function getWorkspaceSettingsBundle(
         : null)
     : undefined;
   const resolvedCookie = includeCookieEnc
-    ? formatResolvedActiveCookie(decryptWorkspaceCookieValue(row?.pinterest_cookie_enc, wid, { env }), wid)
+    ? resolvePrimaryCookieFromPoolRows(poolRows, wid, { env, shardIndex })
     : null;
-  const zoneAGuard = buildZoneAGuardTelemetry(row || null);
+  const zoneAGuard = cookiePoolSummary.zone_a_guard;
 
-  return { wsSettings, newbornSettings, resolvedCookie, zoneAGuard };
+  return { wsSettings, newbornSettings, resolvedCookie, zoneAGuard, cookiePoolSummary };
 }
 
 /**
- * Updates unified workspace settings. Every patch value is validated up-front by the canonical
- * `assertWorkspaceSettingsPatchBounds` (HTTP 400 on any out-of-range / off-enum value; zero clamping).
+ * Updates unified workspace settings (strictly validated up-front; HTTP 400 on any invalid value).
  */
 export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -269,6 +299,10 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const watchlistSweepIntervalDays = normalizeWatchlistSweepInterval(patch.watchlist_sweep_interval_days, current.watchlist_sweep_interval_days);
   const watchlistPinsAutoRelatedEnabled = parseOptionalBoolean(patch, 'watchlist_pins_auto_related_enabled', current.watchlist_pins_auto_related_enabled ?? false);
   const watchlistPinsRelatedLimit = pick(patch.watchlist_pins_related_limit, current.watchlist_pins_related_limit ?? 30);
+  const authMaxConcurrentShardsPerCookie = pick(
+    patch.auth_max_concurrent_shards_per_cookie,
+    current.auth_max_concurrent_shards_per_cookie ?? 4
+  );
   const executionMode = normalizeExecutionMode(patch.execution_mode, current.execution_mode);
   const extractionTargets = normalizeExtractionTargets(patch.extraction_targets, current.extraction_targets);
   const patchExt = (patch.extraction_targets && typeof patch.extraction_targets === 'object') ? patch.extraction_targets : null;
@@ -298,13 +332,15 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       auto_track_serp_creators, default_newborn_cadence_days, watchlist_daily_metrics_enabled,
       watchlist_full_sweep_enabled, watchlist_sweep_interval_days, execution_mode,
       extraction_targets, pin_graph_rules, guest_only_discovery,
-      watchlist_pins_auto_related_enabled, watchlist_pins_related_limit, updated_at
+      watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
+      auth_max_concurrent_shards_per_cookie, updated_at
     ) VALUES (
       ${wid}, ${maxPinAgeDays}, ${minRepinCount}, ${minSaveCount}, ${defaultSerpTopN},
       ${autoTrackSerpCreators}, ${defaultNewbornCadenceDays}, ${watchlistDailyMetricsEnabled},
       ${watchlistFullSweepEnabled}, ${watchlistSweepIntervalDays}, ${executionMode},
       ${jsonbParam(sql, extractionTargetsForDb)}, ${jsonbParam(sql, pinGraphRules)}, ${guestOnlyDiscovery},
-      ${watchlistPinsAutoRelatedEnabled}, ${watchlistPinsRelatedLimit}, NOW()
+      ${watchlistPinsAutoRelatedEnabled}, ${watchlistPinsRelatedLimit},
+      ${authMaxConcurrentShardsPerCookie}, NOW()
     )
     ON CONFLICT (workspace_id) DO UPDATE SET
       max_pin_age_days = EXCLUDED.max_pin_age_days,
@@ -322,17 +358,23 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       guest_only_discovery = EXCLUDED.guest_only_discovery,
       watchlist_pins_auto_related_enabled = EXCLUDED.watchlist_pins_auto_related_enabled,
       watchlist_pins_related_limit = EXCLUDED.watchlist_pins_related_limit,
+      auth_max_concurrent_shards_per_cookie = EXCLUDED.auth_max_concurrent_shards_per_cookie,
       updated_at = NOW()
     RETURNING
       workspace_id, max_pin_age_days, min_repin_count, min_save_count, default_serp_top_n,
       auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
       watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
       watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
-      execution_mode, extraction_targets, pin_graph_rules,
-      (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
-      cookie_health, cookie_checked_at, cookie_last_error,
-      auth_daily_requests, auth_daily_date, auth_cooldown_until, updated_at;
+      auth_max_concurrent_shards_per_cookie,
+      execution_mode, extraction_targets, pin_graph_rules, updated_at;
   `;
+
+  const poolRows = await selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: false, enabledOnly: false });
+  const poolSummary = buildCookiePoolSummaryProjection(poolRows, {
+    workspaceId: wid,
+    guestOnlyDiscovery,
+    authMaxConcurrentShardsPerCookie
+  });
 
   invalidateWorkspaceMutation(wid, { scopes: ['workspace_settings', 'folders'] });
   return projectWorkspaceSettingsRow(saved, wid, {
@@ -345,6 +387,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     watchlist_sweep_interval_days: watchlistSweepIntervalDays,
     watchlist_pins_auto_related_enabled: watchlistPinsAutoRelatedEnabled,
     watchlist_pins_related_limit: watchlistPinsRelatedLimit,
+    auth_max_concurrent_shards_per_cookie: authMaxConcurrentShardsPerCookie,
     execution_mode: executionMode, extraction_targets: extractionTargets, pin_graph_rules: pinGraphRules
-  });
+  }, poolSummary);
 }

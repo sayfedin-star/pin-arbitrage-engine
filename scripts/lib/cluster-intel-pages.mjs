@@ -70,6 +70,8 @@ export async function resolveSeedEngineMode(sql, seed, seedWorkspaceId, env = pr
 export async function crawlSeedRelatedPages({
   sql = null,
   workspaceId = null,
+  cookieId = null,
+  cookieSource = '',
   pinId,
   engineMode = 'seo_pure',
   maxPages = 20,
@@ -259,7 +261,11 @@ export async function crawlSeedRelatedPages({
     if (seedAuthState && seedAuthState.pendingRequests > 0 && typeof sql === 'function' && workspaceId) {
       const pending = seedAuthState.pendingRequests;
       seedAuthState.pendingRequests = 0;
-      await flushAuthTelemetryDelta(sql, workspaceId, { requests: pending });
+      await flushAuthTelemetryDelta(sql, workspaceId, {
+        cookieId: seedAuthState.cookieId ?? cookieId,
+        cookieSource: seedAuthState.cookieSource || cookieSource,
+        requests: pending
+      });
     }
   }
 

@@ -33,14 +33,47 @@ export async function runWorkspacesHttpRoutesTests() {
     aad: buildWorkspaceCookieAad(1),
     env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }
   });
+  const poolRows = [{
+    id: 1,
+    workspace_id: 1,
+    label: 'Primary',
+    cookie_enc: encryptedWs1,
+    cookie_fingerprint: 'a'.repeat(64),
+    is_enabled: true,
+    cookie_health: 'valid',
+    cookie_checked_at: '2026-11-29T00:00:00Z',
+    cookie_last_error: null,
+    auth_cooldown_until: null,
+    auth_daily_date: null,
+    auth_daily_requests: 0,
+    created_at: '2026-11-29T00:00:00Z',
+    updated_at: '2026-11-29T00:00:00Z'
+  }];
   const workspaceCookieWrites = [];
 
   const sql = createMockSql((query, vals) => {
-    if (/INSERT INTO workspace_settings/i.test(query) && /pinterest_cookie_enc/i.test(query)) {
-      workspaceCookieWrites.push({ wid: Number(vals[0]), stored: vals[1] });
-      return [{ workspace_id: vals[0], pinterest_cookie_enc: vals[1] }];
+    if (/INSERT INTO workspace_cookie_pool/i.test(query)) {
+      workspaceCookieWrites.push({ wid: Number(vals[0]), stored: vals[2] });
+      const row = {
+        id: poolRows.length + 1,
+        workspace_id: Number(vals[0]),
+        label: String(vals[1] || ''),
+        cookie_enc: String(vals[2] || ''),
+        cookie_fingerprint: vals[3] || null,
+        is_enabled: vals[4] !== false,
+        cookie_health: 'untested',
+        cookie_checked_at: null,
+        cookie_last_error: null,
+        auth_cooldown_until: null,
+        auth_daily_date: null,
+        auth_daily_requests: 0,
+        created_at: '2026-11-29T00:00:00Z',
+        updated_at: '2026-11-29T00:00:00Z'
+      };
+      poolRows.push(row);
+      return [row];
     }
-    if (query.includes('FROM workspaces w')) {
+    if (/FROM workspaces w/i.test(query)) {
       return [
         { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, folders_count: 1, watchlist_count: 0 },
         { id: 2, name: 'Food Niche', slug: 'food-niche', icon: 'flame', is_default: false, folders_count: 0, watchlist_count: 0 }
@@ -49,11 +82,8 @@ export async function runWorkspacesHttpRoutesTests() {
     if (query.includes('FROM workspaces') && query.includes('WHERE id =')) {
       return [{ id: 2, name: 'Food Niche', slug: 'food-niche', icon: 'flame', is_default: false }];
     }
-    if (query.includes('AS has_cookie') && query.includes('FROM workspace_settings')) {
-      return [{ has_cookie: true, updated_at: '2026-11-29T00:00:00Z' }];
-    }
-    if (query.includes('pinterest_cookie_enc') && query.includes('FROM workspace_settings')) {
-      return [{ pinterest_cookie_enc: encryptedWs1 }];
+    if (/FROM workspace_cookie_pool/i.test(query)) {
+      return poolRows.filter((r) => Number(r.workspace_id) === Number(vals[0]));
     }
     return [];
   });
@@ -363,14 +393,16 @@ export async function runCookieEncryptionBackfillTests() {
   assert.equal(skipped.skippedMissingTable, true);
   assert.equal(skipped.total, 0);
 
-  // Legacy V4 workspace_settings lacking V5 columns must skip cleanly without crashing
+  // Missing required columns on workspace_cookie_pool must skip cleanly without crashing
   const legacyMissingColsSql = createMockSql((q) => {
     if (q.includes('to_regclass')) {
       return [{
-        reg: 'public.workspace_settings',
+        reg: 'public.workspace_cookie_pool',
         sm_reg: 'public.schema_migrations',
+        has_id_col: true,
         has_workspace_col: true,
         has_cookie_col: false,
+        has_fingerprint_col: false,
         has_updated_at_col: false
       }];
     }
@@ -382,19 +414,21 @@ export async function runCookieEncryptionBackfillTests() {
   assert.equal(skippedCols.skippedMissingColumns, true);
   assert.equal(skippedCols.total, 0);
 
-  // Legacy V4 schema_migrations (e.g. 001/baseline_schema + 029) must skip before V5 wipe
+  // Legacy V4 schema_migrations (e.g. 001/baseline_schema + 029) must skip before V6 wipe
   const legacyV4SchemaSql = createMockSql((q) => {
     if (q.includes('to_regclass')) {
       return [{
-        reg: 'public.workspace_settings',
+        reg: 'public.workspace_cookie_pool',
         sm_reg: 'public.schema_migrations',
+        has_id_col: true,
         has_workspace_col: true,
         has_cookie_col: true,
+        has_fingerprint_col: true,
         has_updated_at_col: true
       }];
     }
     if (q.includes('FROM public.schema_migrations')) {
-      return [{ has_v5: false, has_legacy_v4: true }];
+      return [{ has_v6_baseline: false, has_legacy_migrations: true }];
     }
     return [];
   });
@@ -410,16 +444,16 @@ export async function runCookieEncryptionBackfillTests() {
   });
   const updates = [];
   const liveSql = createMockSql((q, vals) => {
-    if (q.includes('to_regclass')) return [{ reg: 'public.workspace_settings' }];
-    if (q.includes('SELECT workspace_id, pinterest_cookie_enc')) {
+    if (q.includes('to_regclass')) return [{ reg: 'public.workspace_cookie_pool' }];
+    if (q.includes('SELECT id, workspace_id, cookie_enc, cookie_fingerprint')) {
       return [
-        { workspace_id: 1, pinterest_cookie_enc: '_pinterest_sess=sharedToken; _auth=1' },
-        { workspace_id: 2, pinterest_cookie_enc: prevCipher },
-        { workspace_id: 3, pinterest_cookie_enc: '_pinterest_sess=uniqueWs3Token; _auth=1' }
+        { id: 10, workspace_id: 1, cookie_enc: '_pinterest_sess=sharedToken; _auth=1', cookie_fingerprint: null },
+        { id: 20, workspace_id: 2, cookie_enc: prevCipher, cookie_fingerprint: null },
+        { id: 30, workspace_id: 3, cookie_enc: '_pinterest_sess=uniqueWs3Token; _auth=1', cookie_fingerprint: null }
       ];
     }
-    if (q.includes('UPDATE workspace_settings')) {
-      updates.push({ wid: vals[1], enc: vals[0] });
+    if (q.includes('UPDATE workspace_cookie_pool')) {
+      updates.push({ id: vals[2], enc: vals[0], fp: vals[1] });
       return [];
     }
     return [];
@@ -433,8 +467,9 @@ export async function runCookieEncryptionBackfillTests() {
   });
   assert.equal(summary.encrypted, 2);
   assert.equal(summary.reencrypted, 1);
+  assert.equal(summary.fingerprintsBackfilled, 3);
   assert.deepEqual(summary.duplicateWorkspaceGroups, [[1, 2]]);
   assert.equal(JSON.stringify(summary).includes('sharedToken'), false, 'Summary must never leak raw cookie tokens');
   assert.equal(updates.length, 3);
-  assert.ok(updates.every((u) => isEncryptedSecret(u.enc)));
+  assert.ok(updates.every((u) => isEncryptedSecret(u.enc) && /^[0-9a-f]{64}$/.test(u.fp)));
 }

@@ -29,11 +29,11 @@ const CANONICAL_SCOPE_SET = new Set(CANONICAL_CACHE_SCOPES);
 const TAXONOMY_CACHE_NAMES = new Set(['scopedtaxonomycache', 'scopedtaxonomypinscache', 'pindossiercache']);
 const WATCHLIST_CACHE_NAMES = new Set(['creatorintelligencecache', 'pindossiercache']);
 const NEWBORN_CACHE_NAMES = new Set([
-  'pulsememorycache', 'pulseforcerefreshcooldown', 'crossovercache',
+  'pulsememorycache', 'pulseforcerefreshcooldown', 'crossovercache', 'crossoverviewcache',
   'scopedtaxonomycache', 'scopedtaxonomypinscache', 'discovercountscache', 'folderforcerefreshcooldown'
 ]);
 const FOLDER_EXACT_CACHES = new Set([
-  'crossoverCache', 'folderForceRefreshCooldown', 'scopedTaxonomyCache', 'scopedTaxonomyPinsCache', 'folderDetailCache'
+  'crossoverCache', 'crossoverViewCache', 'folderForceRefreshCooldown', 'scopedTaxonomyCache', 'scopedTaxonomyPinsCache', 'folderDetailCache'
 ]);
 
 function deriveEpochScopesForCache(nameLower, scope, explicitScopes) {
@@ -359,7 +359,7 @@ export function invalidateFolderCache(folderId = null, workspaceId = null) {
       const matchesTaxFolder = (k) => typeof k === 'string' && k.includes(taxMid);
       getCache('crossoverCache')?.deleteKeysMatching?.(matchesFolder);
       getCache('folderForceRefreshCooldown')?.deleteKeysMatching?.(matchesFolder);
-      for (const name of ['scopedTaxonomyCache', 'scopedTaxonomyPinsCache', 'folderDetailCache']) getCache(name)?.deleteKeysMatching?.(matchesTaxFolder);
+      for (const name of ['crossoverViewCache', 'scopedTaxonomyCache', 'scopedTaxonomyPinsCache', 'folderDetailCache']) getCache(name)?.deleteKeysMatching?.(matchesTaxFolder);
       if (discoverCache) evictMatchingKeys(discoverCache, (k) => typeof k === 'string' && (k.includes(`:discover-counts:${fid}:`) || k.includes(':discover-counts:0:')));
       if (storeWs !== null) { evictWorkspacePrefix(foldersList, storeWs); evictWorkspacePrefix(searchCache, storeWs); }
       else { foldersList?.invalidate?.(); searchCache?.invalidate?.(); }

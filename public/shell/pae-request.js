@@ -15,9 +15,16 @@
 
   var CSRF_MUTATING_METHODS = { POST: true, PUT: true, PATCH: true, DELETE: true };
   var IDEMPOTENT_READ_METHODS = { GET: true, HEAD: true };
+  var LONG_MUTATION_TIMEOUT_RE = /\/api\/(?:keywords\/intake|newborn\/cluster\/(?:build|enrich))(?:$|\?)/;
 
   var workspaceEpoch = 1;
   var epochController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
+  function generateIdempotencyKey(prefix) {
+    var pfx = String(prefix || 'req').replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 16) || 'req';
+    if (win.crypto && typeof win.crypto.randomUUID === 'function') return pfx + '_' + win.crypto.randomUUID();
+    return pfx + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+  }
 
   function makeAbortError(message, workspaceSwitched) {
     var err = new Error(message || 'The operation was aborted.');
@@ -186,16 +193,15 @@
 
   async function safeApiFetch(url, options) {
     var opts = options ? Object.assign({}, options) : {};
-    var timeoutMs = opts.timeout || 15000;
+    var timeoutMs = opts.timeout || (LONG_MUTATION_TIMEOUT_RE.test(String(url || '')) ? 45000 : 15000);
     var retryDelay = opts.retryDelay || 1000;
     var callerSignal = opts.signal;
     var method = String(opts.method || 'GET').trim().toUpperCase();
     var isIdempotentRead = Boolean(IDEMPOTENT_READ_METHODS[method]);
     var requestedRetries = (typeof opts.retries === 'number' && Number.isFinite(opts.retries)) ? Math.max(0, Math.floor(opts.retries)) : 1;
     var effectiveRetries = isIdempotentRead ? requestedRetries : 0;
-    delete opts.timeout;
-    delete opts.retries;
-    delete opts.retryDelay;
+    var idemOpt = opts.idempotencyKey;
+    delete opts.timeout; delete opts.retries; delete opts.retryDelay; delete opts.idempotencyKey;
 
     var activeWid = Number(win.__PAE_ACTIVE_WORKSPACE_ID__ || 0);
     if (Number.isInteger(activeWid) && activeWid > 0) attachHeaderIfMissing(opts, 'x-workspace-id', String(activeWid));
@@ -204,6 +210,7 @@
       if (win.PAE && typeof win.PAE.invalidateBootstrap === 'function') win.PAE.invalidateBootstrap();
       var csrfToken = readCsrfMetaToken();
       if (csrfToken) attachHeaderIfMissing(opts, 'x-csrf-token', csrfToken);
+      if (idemOpt) attachHeaderIfMissing(opts, 'Idempotency-Key', idemOpt === true ? generateIdempotencyKey('pae') : String(idemOpt));
     }
 
     if (typeof win.fetch !== 'function') throw new TypeError('win.fetch is not a function');
@@ -333,6 +340,11 @@
   async function requestJson(url, options) {
     var reqOpts = options && typeof options === 'object' ? Object.assign({}, options) : {};
     attachHeaderIfMissing(reqOpts, 'accept', 'application/json');
+    if (reqOpts.idempotencyKey) {
+      attachHeaderIfMissing(reqOpts, 'Idempotency-Key', reqOpts.idempotencyKey === true ? generateIdempotencyKey('pae') : String(reqOpts.idempotencyKey));
+      delete reqOpts.idempotencyKey;
+    }
+    if (!reqOpts.timeout && LONG_MUTATION_TIMEOUT_RE.test(String(url || ''))) reqOpts.timeout = 45000;
     if (reqOpts.json !== undefined) {
       attachHeaderIfMissing(reqOpts, 'content-type', 'application/json');
       reqOpts.body = JSON.stringify(reqOpts.json);
@@ -392,13 +404,9 @@
   }
 
   win.PAE = Object.assign({}, win.PAE || {}, {
-    apiFetch: dispatchApiFetch,
-    safeApiFetch: safeApiFetch,
-    requestJson: requestJson,
-    apiJson: apiJson,
-    createRequestGate: createRequestGate,
-    getWorkspaceEpoch: getWorkspaceEpoch,
-    notifyWorkspaceSwitch: notifyWorkspaceSwitch
+    apiFetch: dispatchApiFetch, safeApiFetch: safeApiFetch, requestJson: requestJson, apiJson: apiJson,
+    createRequestGate: createRequestGate, getWorkspaceEpoch: getWorkspaceEpoch,
+    notifyWorkspaceSwitch: notifyWorkspaceSwitch, generateIdempotencyKey: generateIdempotencyKey
   });
   if (!win.safeApiFetch) win.safeApiFetch = safeApiFetch;
   if (!win.apiFetch) win.apiFetch = dispatchApiFetch;

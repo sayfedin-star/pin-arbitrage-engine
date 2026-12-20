@@ -132,21 +132,53 @@ export async function linkKeywordExpansionsOnIntakeTx(tx, {
     return { updatedCount: 0, priorExpansions: [] };
   }
 
+  const kwTerms = kwPairs.map((p) => p.keyword);
+  const candidateIdsSql = cid !== null && kwTerms.length > 0
+    ? tx`
+        SELECT ke.id
+        FROM keyword_expansions ke
+        WHERE ke.workspace_id = ${wid}
+          AND ke.cluster_id = ${cid}::bigint
+        UNION
+        SELECT ke.id
+        FROM keyword_expansions ke
+        WHERE ke.workspace_id = ${wid}
+          AND LOWER(ke.seed_term) = ANY(${kwTerms}::text[])
+      `
+    : (cid !== null
+      ? tx`
+          SELECT ke.id
+          FROM keyword_expansions ke
+          WHERE ke.workspace_id = ${wid}
+            AND ke.cluster_id = ${cid}::bigint
+        `
+      : tx`
+          SELECT ke.id
+          FROM keyword_expansions ke
+          WHERE ke.workspace_id = ${wid}
+            AND LOWER(ke.seed_term) = ANY(${kwTerms}::text[])
+        `);
+
   const updated = await tx`
-    WITH kw_map AS (
+    WITH kw_map AS MATERIALIZED (
       SELECT x.id, x.keyword
       FROM jsonb_to_recordset(${jsonbParam(tx, kwPairs)}) AS x(id int, keyword text)
+    ),
+    candidate_ids AS (
+      ${candidateIdsSql}
     ),
     locked AS (
       SELECT ke.id, ke.folder_id, ke.seed_keyword_id, ke.tracked_keyword_id, ke.seed_term, ke.expanded_term
       FROM keyword_expansions ke
+      JOIN candidate_ids c ON c.id = ke.id
       WHERE ke.workspace_id = ${wid}
         AND (
-          (${cid}::bigint IS NOT NULL AND ke.cluster_id = ${cid}::bigint)
-          OR LOWER(ke.seed_term) IN (SELECT keyword FROM kw_map)
+          (${fid}::int IS NOT NULL AND ke.folder_id IS NULL)
+          OR ke.seed_keyword_id IS NULL
+          OR ke.tracked_keyword_id IS NULL
         )
       ORDER BY ke.id ASC
-      FOR UPDATE
+      FOR UPDATE OF ke
     ),
     matched AS (
       SELECT
@@ -155,9 +187,11 @@ export async function linkKeywordExpansionsOnIntakeTx(tx, {
         l.seed_keyword_id AS prev_seed_keyword_id,
         l.tracked_keyword_id AS prev_tracked_keyword_id,
         COALESCE(l.folder_id, ${fid}::int) AS next_folder_id,
-        COALESCE(l.seed_keyword_id, (SELECT km.id FROM kw_map km WHERE km.keyword = LOWER(l.seed_term) LIMIT 1)) AS next_seed_kw_id,
-        COALESCE(l.tracked_keyword_id, (SELECT km.id FROM kw_map km WHERE km.keyword = LOWER(l.expanded_term) LIMIT 1)) AS next_tracked_kw_id
+        COALESCE(l.seed_keyword_id, km_seed.id) AS next_seed_kw_id,
+        COALESCE(l.tracked_keyword_id, km_exp.id) AS next_tracked_kw_id
       FROM locked l
+      LEFT JOIN kw_map km_seed ON l.seed_keyword_id IS NULL AND km_seed.keyword = LOWER(l.seed_term)
+      LEFT JOIN kw_map km_exp ON l.tracked_keyword_id IS NULL AND km_exp.keyword = LOWER(l.expanded_term)
     )
     UPDATE keyword_expansions ke
     SET

@@ -14,6 +14,8 @@ import { normalizeEmptyAnnotationRetryEnabled, normalizeEmptyAnnotationRetryDays
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import { resolveEffectiveNewbornSettings, resolveNewbornRawCookie } from './settings.mjs';
 import { getWorkspaceSettingsBundle, resolveVerifiedFolder } from '../workspaces/context.mjs';
+import { loadWorkspaceCookiePool } from '../workspaces/cookie-pool.mjs';
+import { createShardCookiePoolSession } from '../workspaces/auth-session-guard.mjs';
 import { applyWorkspaceExtractionTargetsToSettings } from './harvester-db.mjs';
 import {
   resolveChunkSize,
@@ -36,7 +38,8 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     nowMs = Date.now(), signal = null, shardMode = false,
     shardIndex = 0, shardTotal = 1, onProgress = null, onAutoPromotePins = null,
     wsSettings: preloadedWsSettings = null, resolvedCookie: preloadedResolvedCookie = null,
-    preloadedRow = undefined, verifiedFolder = null
+    preloadedRow = undefined, verifiedFolder = null,
+    stage0Pivots = null, keywordPayloads = null, workItemsManaged = false, deferKeywordCompletion = false
   } = options;
 
   const effectiveEnv = options.env || routerOptions.env || {};
@@ -119,16 +122,35 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         ? wsSettings.guest_only_discovery
         : Boolean(settings.discovery?.guest_only_discovery === true));
   const resolvedCookie = effectiveGuestOnly
-    ? { rawCookie: '', source: 'guest_only_mode' }
+    ? { cookieId: null, rawCookie: '', source: 'guest_only_mode' }
     : (hasCookieOverride
-      ? { rawCookie: String(rawCookieOverride).trim(), source: 'override' }
+      ? { cookieId: null, rawCookie: String(rawCookieOverride).trim(), source: 'override' }
       : await resolveNewbornRawCookie(sql, effectiveEnv, {
           workspaceId: wid,
           resolvedCookie: preloadedResolvedCookie || bundle?.resolvedCookie || null
         }));
 
+  let poolSession = routerOptions?.poolSession || null;
+  if (!poolSession && !effectiveGuestOnly && !hasCookieOverride && typeof sql === 'function') {
+    const loadedPool = await loadWorkspaceCookiePool(sql, wid, { env: effectiveEnv, enabledOnly: true }).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      return null;
+    });
+    if (loadedPool && Array.isArray(loadedPool.cookies) && loadedPool.cookies.length > 0) {
+      poolSession = createShardCookiePoolSession({
+        sql,
+        workspaceId: wid,
+        cookies: loadedPool.cookies,
+        shardIndex: numericShardIndex
+      });
+    }
+  }
+
   const router = new NewbornCookieRouter({
     ...routerOptions,
+    poolSession,
+    shardIndex: numericShardIndex,
+    cookieId: effectiveGuestOnly ? null : (resolvedCookie.cookieId ?? null),
     rawCookie: effectiveGuestOnly ? '' : resolvedCookie.rawCookie,
     sql,
     workspaceId: wid,
@@ -256,7 +278,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
       numericFolderId, numericClusterId, numericSourceKeywordId, resolvedRootSeedQuery, runType,
       leaseMode, leaseOptions, cleanSeeds, cleanSeedBoards, hasExplicitIntent, resolveRootPin,
       isShardMode, numericShardIndex, nowMs, signal, emptyAnnotationRetryEnabled, emptyAnnotationRetryDays,
-      chunkSize, deadlineMs, wallClockNow,
+      chunkSize, deadlineMs, wallClockNow, stage0Pivots, keywordPayloads, workItemsManaged, deferKeywordCompletion,
       funnel, state, surfacesExecuted, surfaceDiagnostics, discoveredCapsules, discoveredTrends,
       freshBoardsDiscovered, reportProgress, onAutoPromotePins
     });
@@ -285,5 +307,9 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   } catch (err) {
     await recordHarvestPipelineFailure(err, { sql, runRowId, isShardMode, numericShardIndex, numericShardTotal, signal, surfacesExecuted, router, funnel });
     throw err;
+  } finally {
+    await router.flushTelemetry().catch((flushErr) => {
+      if (isFatalPgSqlError(flushErr)) throw flushErr;
+    });
   }
 }

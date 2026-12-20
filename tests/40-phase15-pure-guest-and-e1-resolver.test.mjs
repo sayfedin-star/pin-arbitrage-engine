@@ -103,8 +103,12 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
     const fakeVaultCipher = 'enc:v1:preserved-ws1-secret-ciphertext';
     const apiSql = createMockSql((q, vals) => {
       if (q.includes('INSERT INTO workspace_settings')) {
-        storedEngineMode = JSON.parse(vals[12]).engine_mode;
+        const pgRaw = vals[12]?.value ?? vals[12];
+        storedEngineMode = (typeof pgRaw === 'string' ? JSON.parse(pgRaw) : pgRaw).engine_mode;
         storedGuestOnly = Boolean(vals[13]);
+      }
+      if (q.includes('FROM workspace_cookie_pool')) {
+        return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: fakeVaultCipher, is_enabled: true, cookie_health: 'valid', updated_at: '2026-12-08T00:00:00.000Z' }];
       }
       if (q.includes('FROM workspace_settings') || q.includes('INSERT INTO workspace_settings')) {
         return [{
@@ -112,8 +116,6 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
           workspace_id: 1,
           guest_only_discovery: storedGuestOnly,
           pin_graph_rules: { ...DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules, engine_mode: storedEngineMode },
-          has_cookie: true,
-          cookie_health: 'valid',
           updated_at: '2026-12-08T00:00:00.000Z'
         }];
       }

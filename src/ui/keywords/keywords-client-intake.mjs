@@ -50,6 +50,7 @@ export function getKeywordsClientIntakeMembers() {
 
         openIntakeModal(prefill = '') {
           this._abortPendingIntakeExpansionPreview();
+          this._intakeIdem = null;
           this.intakeExpansionCandidates = typeof this._freezeRows === 'function' ? this._freezeRows([]) : [];
           this.intakeExpansionSourceTab = 'all';
           this._intakeRunExpansionManual = false;
@@ -172,10 +173,16 @@ ${getKeywordsClientIntakePreviewMembers()}
               surfaces
             };
 
+            const bodyJson = JSON.stringify(payload);
+            const idemKey = (this._intakeIdem && this._intakeIdem.sig === bodyJson)
+              ? this._intakeIdem.key
+              : (window.PAE?.generateIdempotencyKey ? window.PAE.generateIdempotencyKey('intake') : ('intake_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8)));
+            this._intakeIdem = { sig: bodyJson, key: idemKey };
             const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/intake'), {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload)
+              timeout: 45000,
+              headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idemKey },
+              body: bodyJson
             });
             const data = await res.json().catch(() => ({}));
             if (res.status === 503 && data?.error === 'GITHUB_TOKEN_MISSING') {
@@ -183,6 +190,7 @@ ${getKeywordsClientIntakePreviewMembers()}
               return;
             }
             if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+            this._intakeIdem = null;
 
             const notes = [];
             const serpArr = Array.isArray(data?.serp_results) ? data.serp_results : [];

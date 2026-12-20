@@ -38,7 +38,7 @@ const utcToday = () => new Date().toISOString().slice(0, 10);
 function createParallelGuardSql(initialRow = {}) {
   const rows = new Map();
   const baseRow = (wid) => ({
-    workspace_id: wid, cookie_health: 'valid',
+    id: 1, workspace_id: wid, is_enabled: true, cookie_health: 'valid',
     auth_cooldown_until: null, auth_daily_date: utcToday(), auth_daily_requests: 0, ...initialRow
   });
   rows.set(Number(initialRow.workspace_id || 1), baseRow(Number(initialRow.workspace_id || 1)));
@@ -54,34 +54,35 @@ function createParallelGuardSql(initialRow = {}) {
     const now = Date.now();
     const today = utcToday();
 
-    if (/^SELECT cookie_health, auth_cooldown_until, auth_daily_date, auth_daily_requests/i.test(q)) {
-      const row = rows.get(Number(params[0]));
+    if (/^SELECT[\s\S]*FROM workspace_cookie_pool/i.test(q)) {
+      const wid = /WHERE id =/i.test(q) ? Number(params[1]) : Number(params[0]);
+      const row = rows.get(wid);
       return row ? [{ ...row }] : [];
     }
 
-    if (/^UPDATE workspace_settings SET auth_cooldown_until = GREATEST/i.test(q)) {
-      const [sec, wid] = [Number(params[0]), Number(params[1])];
+    if (/^UPDATE workspace_cookie_pool SET auth_cooldown_until = GREATEST/i.test(q)) {
+      const [sec, cid, wid] = [Number(params[0]), Number(params[1]), Number(params[2])];
       const row = getRow(wid);
       const prevCd = row.auth_cooldown_until ? Date.parse(row.auth_cooldown_until) : 0;
       row.auth_cooldown_until = new Date(Math.max(prevCd, now, now + sec * 1000)).toISOString();
-      return [{ auth_cooldown_until: row.auth_cooldown_until }];
+      return [{ id: cid, auth_cooldown_until: row.auth_cooldown_until }];
     }
 
-    if (/^UPDATE workspace_settings SET auth_daily_requests =/i.test(q)) {
-      const [count, wid] = [Number(params[0]), Number(params[2])];
+    if (/^UPDATE workspace_cookie_pool SET auth_daily_requests =/i.test(q)) {
+      const [count, wid] = [Number(params[0]), Number(params[3])];
       const row = getRow(wid);
       row.auth_daily_requests = row.auth_daily_date === today ? Number(row.auth_daily_requests || 0) + count : count;
       row.auth_daily_date = today;
       return [];
     }
 
-    if (/^UPDATE workspace_settings SET cookie_health = 'expired'/i.test(q)) {
-      getRow(params[1]).cookie_health = 'expired';
+    if (/^UPDATE workspace_cookie_pool SET cookie_health = 'expired'/i.test(q)) {
+      getRow(params[2]).cookie_health = 'expired';
       return [];
     }
 
-    if (/^UPDATE workspace_settings SET cookie_health = 'valid'/i.test(q)) {
-      const row = getRow(params[0]);
+    if (/^UPDATE workspace_cookie_pool SET cookie_health = 'valid'/i.test(q)) {
+      const row = getRow(params[1]);
       if (row.cookie_health === 'untested' || row.cookie_health === 'expired') row.cookie_health = 'valid';
       return [];
     }
@@ -106,7 +107,7 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
         await ctx.authHooks.onAuthSuccess();
         activeZoneA -= 1;
         return { shard: idx, ok: true };
-      }))
+      }, { cookieId: 1 }))
     );
 
     assert.ok(maxConcurrentActiveZoneA > 1, `Expected parallel execution across shards, got maxConcurrent=${maxConcurrentActiveZoneA}`);
@@ -114,7 +115,10 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     assert.equal(getRow(1).auth_daily_requests, 20);
     assert.equal(sql.calls.some((c) => /auth_lease_/i.test(c.sql)), false);
     const telem = buildZoneAGuardTelemetry(getRow(1));
-    assert.deepEqual(telem, { daily_requests: 20, daily_date: utcToday(), cooldown_until: null, is_cooling_down: false, parallel_mode: true });
+    assert.deepEqual(telem, {
+      daily_requests: 20, daily_date: utcToday(), cooldown_until: null, is_cooling_down: false,
+      parallel_mode: true, pool_size: 1, healthy_count: 1, cooling_count: 0, expired_count: 0
+    });
     assert.equal('daily_cap' in telem || 'lease_active' in telem, false);
 
     // High-volume >1200 daily requests runs unblocked + flushAuthTelemetryDelta batches 20 reqs/flush (+ finally)
@@ -122,20 +126,20 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     const batchRes = await runWorkspaceAuthSession(batchGuard.sql, 2, async (ctx) => {
       for (let i = 0; i < 25; i++) await ctx.authHooks.onAuthSuccess();
       return { ok: true, dailyBefore: ctx.dailyRequests };
-    });
+    }, { cookieId: 1 });
     assert.equal(batchRes.ok, true);
     assert.equal(batchRes.dailyBefore, 1500);
-    const telUpdates = batchGuard.sql.calls.filter((c) => /UPDATE\s+workspace_settings\s+SET\s+auth_daily_requests\s*=/i.test(c.sql));
+    const telUpdates = batchGuard.sql.calls.filter((c) => /UPDATE\s+workspace_cookie_pool\s+SET\s+auth_daily_requests\s*=/i.test(c.sql));
     assert.equal(telUpdates.length, 2, '25 auth successes must batch into strictly 2 UPDATEs (20 + 5)');
     assert.equal(batchGuard.getRow(2).auth_daily_requests, 1525);
-    assert.equal(await flushAuthTelemetryDelta(batchGuard.sql, 2, { requests: 17 }), 17);
+    assert.equal(await flushAuthTelemetryDelta(batchGuard.sql, 2, { cookieId: 1, requests: 17 }), 17);
     assert.equal(batchGuard.getRow(2).auth_daily_requests, 1542);
   });
 
   it('2. Cooldown triggers ONLY on explicit Retry-After or >=2 consecutive 429s; 401 & 3x412 mark cookie_health=expired', async () => {
     // 2a. Single 429 without Retry-After never triggers cooldown; 200 resets streak; 2nd consecutive 429 triggers global cooldown
     const streakGuard = createParallelGuardSql({ workspace_id: 3, cookie_health: 'valid' });
-    const hooks = createWorkspacePinterestAuthHooks({ sql: streakGuard.sql, workspaceId: 3, cookieSource: 'workspace:3:pinterest_cookie_enc' });
+    const hooks = createWorkspacePinterestAuthHooks({ sql: streakGuard.sql, workspaceId: 3, cookieId: 1, cookieSource: 'workspace:3:pool:1' });
     const cd1 = await hooks.onAuthCooldown({ status: 429 });
     assert.deepEqual([cd1.triggered, cd1.persisted, streakGuard.getRow(3).auth_cooldown_until], [false, false, null]);
     await hooks.onAuthSuccess();
@@ -163,7 +167,7 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
           fetchImpl: async () => new Response('{}', { status: 429, headers: { 'retry-after': '120' } })
         });
         return { shard: 0, status: res.status };
-      });
+      }, { cookieId: 1 });
       assert.equal(first.status, 429);
       assert.ok(Date.parse(getRow(1).auth_cooldown_until) > Date.now() + 90_000);
 
@@ -171,7 +175,7 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
         Array.from({ length: 19 }, (_, idx) => runWorkspaceAuthSession(sql, 1, async () => {
           zoneACalls += 1;
           return { shard: idx + 1, ok: true };
-        }))
+        }, { cookieId: 1 }))
       );
       const elapsedMs = performance.now() - t0;
       const fastExited = rest.filter((r) => r?.blocked === true && r?.reason === 'cooldown_active');
@@ -184,9 +188,9 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
 
     // 2c. HTTP 401 immediately expires vault cookie; HTTP 412 expires on 3rd consecutive 412
     const exp401 = createParallelGuardSql({ workspace_id: 4, cookie_health: 'valid' });
-    await runWorkspaceAuthSession(exp401.sql, 4, async (ctx) => { await ctx.authHooks.onAuthExpired({ reason: 'HTTP_401' }); });
+    await runWorkspaceAuthSession(exp401.sql, 4, async (ctx) => { await ctx.authHooks.onAuthExpired({ reason: 'HTTP_401' }); }, { cookieId: 1 });
     assert.equal(exp401.getRow(4).cookie_health, 'expired');
-    const blocked401 = await runWorkspaceAuthSession(exp401.sql, 4, async () => ({ ok: true }));
+    const blocked401 = await runWorkspaceAuthSession(exp401.sql, 4, async () => ({ ok: true }), { cookieId: 1 });
     assert.deepEqual([blocked401.blocked, blocked401.reason, blocked401.cookieHealth], [true, 'cookie_unhealthy', 'expired']);
 
     const exp412 = createParallelGuardSql({ workspace_id: 5, cookie_health: 'valid' });
@@ -195,7 +199,7 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
       assert.equal((await ctx.authHooks.onAuthFailure({ status: 412 })).handledExpiry, false);
       assert.equal(exp412.getRow(5).cookie_health, 'valid');
       assert.equal((await ctx.authHooks.onAuthFailure({ status: 412 })).handledExpiry, true);
-    });
+    }, { cookieId: 1 });
     assert.equal(exp412.getRow(5).cookie_health, 'expired');
   });
 
@@ -209,7 +213,7 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     const previewFetchCalls = [];
     const t0 = performance.now();
     const [directGuard, livePreview] = await Promise.all([
-      runWorkspaceAuthSession(sql, 1, async () => ({ shouldNotRun: true })),
+      runWorkspaceAuthSession(sql, 1, async () => ({ shouldNotRun: true }), { cookieId: 1 }),
       fetchLiveRelatedPinsPageOnePreview('555111222333', {
         sql, workspaceId: 1, cookie: 'csrftoken=tok; _pinterest_sess=sess', engineMode: 'seo_pure',
         fetchImpl: async (url, init) => {
@@ -419,7 +423,7 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     const html = getSettingsPageHtml();
     const jsCode = getClientJsAsset('settings').code;
     for (const reqSnippet of [
-      'Zone-A Guard', 'Auth Requests Today (UTC):', 'Parallel Mode: Active',
+      'Zone-A Guard', 'Pool Requests Today (UTC):', 'Lock-Free Parallel Pool',
       'formatZoneACooldownStatus()', 'formatZoneADailyDate(zoneAGuard.daily_date)',
       'formatCookieCheckedAtUtc(cookieCheckedAt)', 'Boards / Keyword',
       'form.extraction_targets.boards.max_boards_per_keyword', 'min="1" max="50"'

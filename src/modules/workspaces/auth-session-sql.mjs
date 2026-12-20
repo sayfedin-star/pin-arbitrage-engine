@@ -1,9 +1,8 @@
 /**
  * src/modules/workspaces/auth-session-sql.mjs
  *
- * Layer-3 PG16 HOT-column SQL primitives for the lease-free Zone-A Auth Session Guard
- * (Decision 1A parallel mode & 3A batched telemetry). Consumed exclusively by
- * `src/modules/workspaces/auth-session-guard.mjs`.
+ * Layer-3 PG16 HOT-column SQL primitives & pure pool telemetry aggregators for the
+ * lock-free multi-cookie Zone-A Auth Session Guard (`workspace_cookie_pool`, PK `id`).
  */
 
 import { toTimestampMs as parseTsMs } from '../../utils.mjs';
@@ -14,7 +13,24 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 const AUTH_COOLDOWN_MIN_SEC = 60;
 const AUTH_COOLDOWN_MAX_SEC = 120;
 const DEFAULT_COOLDOWN_SEC = 90;
+const POOL_COOKIE_SOURCE_RE = /^workspace:([1-9]\d*):pool:([1-9]\d*)$/;
+
 export const UNHEALTHY_COOKIE_STATES = new Set(['expired', 'missing', 'decrypt_failed']);
+
+export function buildPoolCookieSource(workspaceId, cookieId) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  const cid = parseStrictPositiveInt(cookieId);
+  return wid && cid ? `workspace:${wid}:pool:${cid}` : '';
+}
+
+function parsePoolCookieIdFromSource(cookieSource) {
+  const m = POOL_COOKIE_SOURCE_RE.exec(String(cookieSource || '').trim());
+  return m ? parseStrictPositiveInt(m[2]) : null;
+}
+
+export function resolvePoolCookieId(cookieId = null, cookieSource = '') {
+  return parseStrictPositiveInt(cookieId) || parsePoolCookieIdFromSource(cookieSource);
+}
 
 export const isVaultSource = (src) => String(src || '').trim().startsWith('workspace:');
 
@@ -53,7 +69,7 @@ function toAuthDateStrOrNull(raw) {
 /**
  * Normalizes the UTC daily counter: yesterday's counter reads as `0` today.
  */
-export function resolveTodayDailyRequests(row, nowMs) {
+export function resolveTodayDailyRequests(row, nowMs = Date.now()) {
   const dailyDate = row ? toAuthDateStrOrNull(row.auth_daily_date) : null;
   const rawDaily = row ? Number(row.auth_daily_requests) : 0;
   const isTodayUtc = Boolean(dailyDate) && dailyDate === new Date(nowMs).toISOString().slice(0, 10);
@@ -63,102 +79,311 @@ export function resolveTodayDailyRequests(row, nowMs) {
   };
 }
 
-export function formatGuardStateRow(wid, row, nowMs) {
-  if (!row || typeof row !== 'object') {
-    return {
-      workspaceId: wid, rowFound: false, cookieHealth: null, cooldownUntil: null,
-      cooldownActive: false, cooldownRemainingSec: 0, dailyDate: null, dailyRequests: 0
-    };
+/**
+ * Pure aggregator over `workspace_cookie_pool` rows (`0` secret/cookie bytes).
+ */
+export function aggregatePoolGuardTelemetry(rowsOrRow = null, { nowMs = Date.now() } = {}) {
+  const list = Array.isArray(rowsOrRow)
+    ? rowsOrRow.filter((r) => r && typeof r === 'object')
+    : (rowsOrRow && typeof rowsOrRow === 'object' ? [rowsOrRow] : []);
+  const todayUtc = new Date(nowMs).toISOString().slice(0, 10);
+
+  let enabledCount = 0;
+  let healthyCount = 0;
+  let coolingCount = 0;
+  let expiredCount = 0;
+  let validEnabled = 0;
+  let untestedEnabled = 0;
+  let expiredEnabled = 0;
+  let decryptFailedEnabled = 0;
+  let totalDailyRequests = 0;
+  let latestDailyDate = null;
+  let minCoolingUntilMs = 0;
+  let latestCheckedAtMs = 0;
+  let latestUnhealthyErr = null;
+  let latestUnhealthyErrMs = -1;
+  let latestUntestedErr = null;
+  let latestUntestedErrMs = -1;
+
+  for (const row of list) {
+    const enabled = row.is_enabled !== false;
+    const rawHealth = String(row.cookie_health || 'untested').trim().toLowerCase();
+    const health = ['untested', 'valid', 'expired', 'decrypt_failed'].includes(rawHealth) ? rawHealth : 'untested';
+    const cdMs = toAuthTsMs(row.auth_cooldown_until);
+    const isCooling = cdMs > nowMs;
+    const checkedMs = toAuthTsMs(row.cookie_checked_at);
+    const { dailyDate, dailyRequests } = resolveTodayDailyRequests(row, nowMs);
+
+    totalDailyRequests += dailyRequests;
+    if (dailyDate && (!latestDailyDate || dailyDate > latestDailyDate)) latestDailyDate = dailyDate;
+    if (health === 'expired' || health === 'decrypt_failed') expiredCount += 1;
+
+    if (!enabled) continue;
+    enabledCount += 1;
+    if (checkedMs > latestCheckedAtMs) latestCheckedAtMs = checkedMs;
+
+    if (health === 'valid' || health === 'untested') {
+      if (health === 'valid') validEnabled += 1;
+      else {
+        untestedEnabled += 1;
+        if (row.cookie_last_error && checkedMs >= latestUntestedErrMs) {
+          latestUntestedErrMs = checkedMs;
+          latestUntestedErr = String(row.cookie_last_error);
+        }
+      }
+      if (isCooling) {
+        coolingCount += 1;
+        if (!minCoolingUntilMs || cdMs < minCoolingUntilMs) minCoolingUntilMs = cdMs;
+      } else {
+        healthyCount += 1;
+      }
+    } else if (health === 'expired') {
+      expiredEnabled += 1;
+      if (row.cookie_last_error && checkedMs >= latestUnhealthyErrMs) {
+        latestUnhealthyErrMs = checkedMs;
+        latestUnhealthyErr = String(row.cookie_last_error);
+      }
+    } else if (health === 'decrypt_failed') {
+      decryptFailedEnabled += 1;
+      if (row.cookie_last_error && checkedMs >= latestUnhealthyErrMs) {
+        latestUnhealthyErrMs = checkedMs;
+        latestUnhealthyErr = String(row.cookie_last_error);
+      }
+    }
   }
-  const cooldownUntilMs = toAuthTsMs(row.auth_cooldown_until);
-  const { dailyDate, dailyRequests } = resolveTodayDailyRequests(row, nowMs);
+
+  let cookieHealth = 'missing';
+  if (enabledCount > 0) {
+    if (validEnabled > 0) cookieHealth = 'valid';
+    else if (untestedEnabled > 0) cookieHealth = 'untested';
+    else if (expiredEnabled > 0) cookieHealth = 'expired';
+    else if (decryptFailedEnabled > 0) cookieHealth = 'decrypt_failed';
+  }
+  const misconfigured = cookieHealth === 'decrypt_failed';
+  const hasCookie = enabledCount > 0 && !misconfigured;
+  const isCoolingDown = healthyCount === 0 && coolingCount > 0 && minCoolingUntilMs > nowMs;
+  const cooldownUntil = isCoolingDown ? new Date(minCoolingUntilMs).toISOString() : null;
+  const cooldownRemainingSec = isCoolingDown ? Math.ceil((minCoolingUntilMs - nowMs) / 1000) : 0;
+  const cookieLastError = cookieHealth === 'valid'
+    ? null
+    : (cookieHealth === 'untested'
+        ? latestUntestedErr
+        : (cookieHealth === 'expired'
+            ? latestUnhealthyErr
+            : (misconfigured ? (latestUnhealthyErr || 'SECRET_DECRYPT_FAILED') : null)));
+
   return {
-    workspaceId: wid, rowFound: true,
-    cookieHealth: row.cookie_health ? String(row.cookie_health).trim().toLowerCase() : null,
-    cooldownUntil: toAuthIsoOrNull(row.auth_cooldown_until),
-    cooldownActive: cooldownUntilMs > nowMs,
-    cooldownRemainingSec: cooldownUntilMs > nowMs ? Math.ceil((cooldownUntilMs - nowMs) / 1000) : 0,
-    dailyDate, dailyRequests
+    rowFound: list.length > 0,
+    poolSize: list.length,
+    enabledCount,
+    healthyCount,
+    coolingCount,
+    expiredCount,
+    hasCookie,
+    misconfigured,
+    cookieHealth,
+    cookieCheckedAt: latestCheckedAtMs > 0 ? new Date(latestCheckedAtMs).toISOString() : null,
+    cookieLastError,
+    dailyDate: totalDailyRequests > 0 ? todayUtc : latestDailyDate,
+    dailyRequests: totalDailyRequests,
+    cooldownUntil,
+    isCoolingDown,
+    cooldownRemainingSec
   };
 }
 
-export async function fetchAuthGuardRowSql(sql, wid) {
+/**
+ * Derives read-only Zone-A Guard telemetry (`0` secret/cookie bytes) from `workspace_cookie_pool`.
+ * Strictly compliant with `verify-live-evaluators.mjs` (`parallel_mode: true`, 0 `daily_cap`/`lease_active`).
+ */
+export function buildZoneAGuardTelemetry(rowsOrRow = null, { nowMs = Date.now() } = {}) {
+  const agg = aggregatePoolGuardTelemetry(rowsOrRow, { nowMs });
+  return {
+    daily_requests: agg.dailyRequests,
+    daily_date: agg.dailyDate,
+    cooldown_until: agg.cooldownUntil,
+    is_cooling_down: agg.isCoolingDown,
+    parallel_mode: true,
+    pool_size: agg.poolSize,
+    healthy_count: agg.healthyCount,
+    cooling_count: agg.coolingCount,
+    expired_count: agg.expiredCount
+  };
+}
+
+/**
+ * Lock-free read-only 15s pool health poll (`0` FOR UPDATE locks).
+ */
+export async function fetchPoolHealthRowsSql(sql, wid) {
   const rows = await sql`
-    SELECT cookie_health, auth_cooldown_until, auth_daily_date, auth_daily_requests
-    FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;
+    SELECT id, cookie_health, auth_cooldown_until, is_enabled
+    FROM workspace_cookie_pool
+    WHERE workspace_id = ${wid}
+    ORDER BY id ASC;
+  `;
+  return Array.isArray(rows) ? rows : [];
+}
+
+export async function fetchSingleCookieHealthSql(sql, wid, cookieId) {
+  const cid = parseStrictPositiveInt(cookieId);
+  if (!cid) return null;
+  const rows = await sql`
+    SELECT id, cookie_health, auth_cooldown_until, is_enabled
+    FROM workspace_cookie_pool
+    WHERE id = ${cid} AND workspace_id = ${wid}
+    LIMIT 1;
   `;
   return Array.isArray(rows) && rows[0] ? rows[0] : null;
 }
 
-export async function persistVaultCookieExpiredSql(sql, workspaceId, cookieSource, errMsg) {
+export async function fetchAuthGuardPoolRowsSql(sql, wid, { cookieId = null } = {}) {
+  const cid = parseStrictPositiveInt(cookieId);
+  const rows = cid
+    ? await sql`
+        SELECT id, is_enabled, cookie_health, cookie_checked_at, cookie_last_error,
+          auth_cooldown_until, auth_daily_date, auth_daily_requests
+        FROM workspace_cookie_pool
+        WHERE id = ${cid} AND workspace_id = ${wid}
+        LIMIT 1;
+      `
+    : await sql`
+        SELECT id, is_enabled, cookie_health, cookie_checked_at, cookie_last_error,
+          auth_cooldown_until, auth_daily_date, auth_daily_requests
+        FROM workspace_cookie_pool
+        WHERE workspace_id = ${wid}
+        ORDER BY id ASC;
+      `;
+  return Array.isArray(rows) ? rows : [];
+}
+
+export async function persistVaultCookieExpiredSql(sql, workspaceId, cookieIdOrSource, errMsg) {
   const wid = parseStrictPositiveInt(workspaceId);
-  if (typeof sql !== 'function' || !wid || !isVaultSource(cookieSource)) return;
+  const cid = typeof cookieIdOrSource === 'number'
+    ? parseStrictPositiveInt(cookieIdOrSource)
+    : resolvePoolCookieId(null, cookieIdOrSource);
+  if (typeof sql !== 'function' || !wid || !cid) return;
   const safeErr = redactSecrets(String(errMsg || 'Session cookie expired')).slice(0, 128);
   try {
-    await sql`UPDATE workspace_settings SET cookie_health = 'expired', cookie_checked_at = NOW(), cookie_last_error = ${safeErr}, updated_at = NOW() WHERE workspace_id = ${wid};`;
+    await sql`
+      UPDATE workspace_cookie_pool
+      SET cookie_health = 'expired',
+          cookie_checked_at = NOW(),
+          cookie_last_error = ${safeErr},
+          updated_at = NOW()
+      WHERE id = ${cid} AND workspace_id = ${wid};
+    `;
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
-    console.warn(`[auth-session-guard] Failed to persist expired cookie_health for ws=${wid}:`, redactSecrets(err?.message || String(err)));
+    console.warn(`[auth-session-guard] Failed to persist expired cookie_health for ws=${wid} cookie=${cid}:`, redactSecrets(err?.message || String(err)));
   }
 }
 
-export async function persistVaultCookieValidSql(sql, workspaceId, cookieSource) {
+export async function persistVaultCookieValidSql(sql, workspaceId, cookieIdOrSource) {
   const wid = parseStrictPositiveInt(workspaceId);
-  if (typeof sql !== 'function' || !wid || !isVaultSource(cookieSource)) return;
+  const cid = typeof cookieIdOrSource === 'number'
+    ? parseStrictPositiveInt(cookieIdOrSource)
+    : resolvePoolCookieId(null, cookieIdOrSource);
+  if (typeof sql !== 'function' || !wid || !cid) return;
   try {
-    await sql`UPDATE workspace_settings SET cookie_health = 'valid', cookie_checked_at = NOW(), cookie_last_error = NULL, updated_at = NOW() WHERE workspace_id = ${wid} AND cookie_health IN ('untested', 'expired');`;
+    await sql`
+      UPDATE workspace_cookie_pool
+      SET cookie_health = 'valid',
+          cookie_checked_at = NOW(),
+          cookie_last_error = NULL,
+          updated_at = NOW()
+      WHERE id = ${cid} AND workspace_id = ${wid} AND cookie_health IN ('untested', 'expired');
+    `;
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
-    console.warn(`[auth-session-guard] Failed to persist valid cookie_health for ws=${wid}:`, redactSecrets(err?.message || String(err)));
+    console.warn(`[auth-session-guard] Failed to persist valid cookie_health for ws=${wid} cookie=${cid}:`, redactSecrets(err?.message || String(err)));
   }
 }
 
 /**
- * Batched UTC daily telemetry flush (one HOT UPDATE per 20 requests / 10s / `finally`),
- * replacing the per-request `UPDATE workspace_settings` that serialized 20 shards on one tuple lock.
- * `delta = { requests }`. Returns the number of requests flushed (`0` when skipped).
+ * Batched UTC daily telemetry flush strictly `WHERE id = $cookieId` (splitting HOT writes across `K` rows).
+ * Accepts `{ cookieId, cookieSource, requests }` or `{ byCookieId: Map | Record }`.
  */
 export async function flushAuthTelemetryDelta(sql, workspaceId, delta = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
-  const n = clampAuthInt(delta?.requests, 0, 0, 100_000);
-  if (typeof sql !== 'function' || !wid || n <= 0) return 0;
-  try {
-    await sql`
-      UPDATE workspace_settings
-      SET auth_daily_requests = CASE WHEN auth_daily_date = (NOW() AT TIME ZONE 'UTC')::date THEN auth_daily_requests + ${n} ELSE ${n} END,
-          auth_daily_date = (NOW() AT TIME ZONE 'UTC')::date
-      WHERE workspace_id = ${wid};
-    `;
-    return n;
-  } catch (err) {
-    if (isFatalPgSqlError(err)) throw err;
-    console.warn(`[auth-session-guard] Telemetry flush failed for ws=${wid}:`, redactSecrets(err?.message || String(err)));
-    return 0;
+  if (typeof sql !== 'function' || !wid || !delta || typeof delta !== 'object') return 0;
+
+  const entries = [];
+  if (delta.byCookieId instanceof Map) {
+    for (const [k, v] of delta.byCookieId.entries()) {
+      const cid = parseStrictPositiveInt(k);
+      const n = clampAuthInt(v, 0, 0, 100_000);
+      if (cid && n > 0) entries.push([cid, n]);
+    }
+  } else if (delta.byCookieId && typeof delta.byCookieId === 'object') {
+    for (const [k, v] of Object.entries(delta.byCookieId)) {
+      const cid = parseStrictPositiveInt(k);
+      const n = clampAuthInt(v, 0, 0, 100_000);
+      if (cid && n > 0) entries.push([cid, n]);
+    }
+  } else {
+    const cid = resolvePoolCookieId(delta.cookieId, delta.cookieSource);
+    const n = clampAuthInt(delta.requests, 0, 0, 100_000);
+    if (cid && n > 0) entries.push([cid, n]);
   }
+  if (entries.length === 0) return 0;
+
+  let flushed = 0;
+  for (const [cid, n] of entries) {
+    try {
+      await sql`
+        UPDATE workspace_cookie_pool
+        SET auth_daily_requests = CASE
+              WHEN auth_daily_date = (NOW() AT TIME ZONE 'UTC')::date THEN auth_daily_requests + ${n}
+              ELSE ${n}
+            END,
+            auth_daily_date = (NOW() AT TIME ZONE 'UTC')::date
+        WHERE id = ${cid} AND workspace_id = ${wid};
+      `;
+      flushed += n;
+    } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn(`[auth-session-guard] Telemetry flush failed for ws=${wid} cookie=${cid}:`, redactSecrets(err?.message || String(err)));
+    }
+  }
+  return flushed;
 }
 
 /**
- * Persists the short (60-120s) global cooldown safety valve.
+ * Persists a per-cookie short (60-120s) cooldown valve strictly `WHERE id = $cookieId`.
  */
-export async function recordCooldownSql(sql, wid, { status = 429, retryAfterSec = DEFAULT_COOLDOWN_SEC, reason = '' } = {}) {
-  if (typeof sql !== 'function' || !wid) return { ok: false, skipped: true };
+export async function recordCooldownSql(sql, wid, {
+  cookieId = null,
+  cookieSource = '',
+  status = 429,
+  retryAfterSec = DEFAULT_COOLDOWN_SEC,
+  reason = ''
+} = {}) {
+  const safeWid = parseStrictPositiveInt(wid);
+  const cid = resolvePoolCookieId(cookieId, cookieSource);
+  if (typeof sql !== 'function' || !safeWid || !cid) return { ok: false, skipped: true };
   const safeSec = clampCooldownSec(retryAfterSec);
   const safeStatus = clampAuthInt(status, 429, 400, 599);
   const safeReason = redactSecrets(String(reason || `HTTP_${safeStatus}_AUTH_COOLDOWN`)).slice(0, 128);
   try {
     const rows = await sql`
-      UPDATE workspace_settings
-      SET auth_cooldown_until = GREATEST(COALESCE(auth_cooldown_until, NOW()), NOW() + (${safeSec} * INTERVAL '1 second'))
-      WHERE workspace_id = ${wid} RETURNING auth_cooldown_until;
+      UPDATE workspace_cookie_pool
+      SET auth_cooldown_until = GREATEST(COALESCE(auth_cooldown_until, NOW()), NOW() + (${safeSec} * INTERVAL '1 second')),
+          updated_at = NOW()
+      WHERE id = ${cid} AND workspace_id = ${safeWid}
+      RETURNING id, auth_cooldown_until;
     `;
     const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
     return {
-      ok: true, status: safeStatus, retryAfterSec: safeSec, reason: safeReason,
+      ok: true,
+      cookieId: cid,
+      status: safeStatus,
+      retryAfterSec: safeSec,
+      reason: safeReason,
       cooldownUntil: toAuthIsoOrNull(row?.auth_cooldown_until) || new Date(Date.now() + safeSec * 1000).toISOString()
     };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
-    console.warn(`[auth-session-guard] Cooldown update failed for ws=${wid}:`, redactSecrets(err?.message || String(err)));
-    return { ok: false, transient: true };
+    console.warn(`[auth-session-guard] Cooldown update failed for ws=${safeWid} cookie=${cid}:`, redactSecrets(err?.message || String(err)));
+    return { ok: false, transient: true, cookieId: cid };
   }
 }

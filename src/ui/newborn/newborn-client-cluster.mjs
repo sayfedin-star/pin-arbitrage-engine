@@ -98,8 +98,9 @@ export function getNewbornClientClusterJs() {
           const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
           this._clusterEnrichAbort = controller;
           try {
+            const idemKey = window.PAE?.generateIdempotencyKey ? window.PAE.generateIdempotencyKey('cenrich') : ('cenrich_' + Date.now());
             const reqOpts = {
-              method: 'POST',
+              method: 'POST', timeout: 45000, headers: { 'Idempotency-Key': idemKey },
               body: JSON.stringify({ cluster_id: this.activeCluster.id, ...payload }),
               ...(controller ? { signal: controller.signal } : {})
             };
@@ -206,23 +207,18 @@ export function getNewbornClientClusterJs() {
         },
 
         async buildClusterNow() {
+          if (this.isBuildingCluster) return;
           const seed = String(this.clusterForm.seed_keyword || '').trim();
-          if (seed.length < 2) {
-            this.toast('Enter a seed keyword (min 2 chars).', 'warning');
-            return;
-          }
+          if (seed.length < 2) { this.toast('Enter a seed keyword (min 2 chars).', 'warning'); return; }
           this.isBuildingCluster = true;
           try {
+            const idemKey = window.PAE?.generateIdempotencyKey ? window.PAE.generateIdempotencyKey('cbuild') : ('cbuild_' + Date.now());
             const { data } = await this.apiJson('/api/newborn/cluster/build', {
-              method: 'POST',
+              method: 'POST', timeout: 45000, headers: { 'Idempotency-Key': idemKey },
               body: JSON.stringify({
-                seed_keyword: seed,
-                country: this.selectedCountry || 'US',
-                l1_interest: this.clusterForm.l1_interest || 'all',
-                include_terms: this.clusterForm.include_terms || '',
-                exclude_terms: this.clusterForm.exclude_terms || '',
-                capsule_mode: this.capsuleMode || 'smart_compound',
-                folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined
+                seed_keyword: seed, country: this.selectedCountry || 'US', l1_interest: this.clusterForm.l1_interest || 'all',
+                include_terms: this.clusterForm.include_terms || '', exclude_terms: this.clusterForm.exclude_terms || '',
+                capsule_mode: this.capsuleMode || 'smart_compound', folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined
               })
             });
             if (data?.cluster) {

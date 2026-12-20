@@ -47,7 +47,18 @@ export function getNewbornClientHuntsJs() {
           this.startPollingRun(runId);
         },
 
+        _nextHuntIdemKey(slot, prefix, bodyJson) {
+          const cur = this[slot];
+          if (cur && cur.sig === bodyJson) return cur.key;
+          const key = window.PAE?.generateIdempotencyKey
+            ? window.PAE.generateIdempotencyKey(prefix)
+            : (prefix + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
+          this[slot] = { sig: bodyJson, key };
+          return key;
+        },
+
         async launchUnifiedDockHunt() {
+          if (this.isSubmittingHunt || this.isLaunchingClusterHunt) return;
           if (this.clusterBasket.length > 0) {
             await this.launchClusterHunt(this.clusterBasket);
             return;
@@ -56,6 +67,7 @@ export function getNewbornClientHuntsJs() {
         },
 
         async runFocusedHunt(explicitSeed = null) {
+          if (this.isSubmittingHunt) return;
           const rawSeed = String(explicitSeed != null ? explicitSeed : this.huntInput || '').trim();
           const pinId = typeof this.extractOmnibarPinId === 'function' ? this.extractOmnibarPinId(rawSeed) : '';
           if (pinId) {
@@ -77,10 +89,15 @@ export function getNewbornClientHuntsJs() {
               folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined,
               ...this.buildSurfaceOverrides()
             };
+            const bodyJson = JSON.stringify(payload);
+            const idemKey = this._nextHuntIdemKey('_discoverHuntIdem', 'discover', bodyJson);
             const { data } = await this.apiJson('/api/newborn/discover', {
               method: 'POST',
-              body: JSON.stringify(payload)
+              timeout: 45000,
+              headers: { 'Idempotency-Key': idemKey },
+              body: bodyJson
             });
+            this._discoverHuntIdem = null;
             this._attachLaunchedRun(data, 'Discovery hunt queued for "' + rawSeed + '"');
             await this.loadOverviewAndRuns();
             this.toast('Discovery Hunt #' + (data?.run_id || data?.run?.id || '') + ' launched', 'success');
@@ -92,6 +109,7 @@ export function getNewbornClientHuntsJs() {
         },
 
         async launchClusterHunt(overrideList = null) {
+          if (this.isLaunchingClusterHunt) return;
           if (!this.hasAnyLaunchpadSurface()) {
             this.toast('Enable at least one discovery surface in the Surfaces bar.', 'warning');
             return;
@@ -114,10 +132,15 @@ export function getNewbornClientHuntsJs() {
               folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined,
               ...this.buildSurfaceOverrides()
             };
+            const bodyJson = JSON.stringify(payload);
+            const idemKey = this._nextHuntIdemKey('_clusterHuntIdem', 'chunt', bodyJson);
             const { data } = await this.apiJson('/api/newborn/cluster/hunt', {
               method: 'POST',
-              body: JSON.stringify(payload)
+              timeout: 45000,
+              headers: { 'Idempotency-Key': idemKey },
+              body: bodyJson
             });
+            this._clusterHuntIdem = null;
             this._attachLaunchedRun(data, 'Cluster hunt queued for ' + picked.length + ' keywords');
             await this.loadOverviewAndRuns();
             this.toast('Cluster Hunt launched for ' + picked.length + ' keywords', 'success');
@@ -129,6 +152,7 @@ export function getNewbornClientHuntsJs() {
         },
 
         async scrollRelatedPins(pinIds = []) {
+          if (this.isSubmittingHunt) return;
           const ids = Array.from(new Set((Array.isArray(pinIds) ? pinIds : [pinIds]).map((x) => String(x || '').trim()).filter(Boolean)));
           if (ids.length === 0) return;
           if (ids.length > 10) {

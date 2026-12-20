@@ -1,6 +1,13 @@
 /**
- * src/modules/newborn/cookie-router.mjs — Thin L3 Cookie Router (< 70 LOC)
+ * src/modules/newborn/cookie-router.mjs
+ *
+ * Layer-3 Two-Zone Pinterest Cookie Router with Multi-Cookie Pool Failover (`<= 210 NL`).
+ * Supports:
+ * - Shard-scoped `createShardCookiePoolSession` (`poolSession` or `cookies` + `shardIndex`)
+ *   with instant in-memory failover on HTTP 401 / 3x412 / 429 and per-cookie telemetry flush.
+ * - Single-cookie fallback (`rawCookie` + `cookieId`/`cookieSource`) for direct overrides/tests.
  */
+
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { normalizePinterestCookie } from '../../utils.mjs';
 import {
@@ -10,25 +17,67 @@ import {
   resolveUrlCookieZone
 } from '../../core/pinterest/client-transport.mjs';
 import {
+  CircuitBreakerOpenError,
   globalPinterestAuthCircuitBreaker,
   resolvePinterestCircuitBreaker
 } from '../../core/pinterest/circuit-breaker-hosts.mjs';
 import {
-  globalPinterestCircuitBreaker, globalPidgetsCircuitBreaker, globalTrendsCircuitBreaker,
-  globalPinterestApiCircuitBreaker, globalPinterestAimdController, pinterestRequestJson
+  globalPinterestCircuitBreaker,
+  globalPidgetsCircuitBreaker,
+  globalTrendsCircuitBreaker,
+  globalPinterestApiCircuitBreaker,
+  globalPinterestAimdController,
+  pinterestRequestJson
 } from '../../core/pinterest/index.mjs';
-import { createWorkspacePinterestAuthHooks } from '../workspaces/auth-session-guard.mjs';
+import {
+  buildPoolCookieSource,
+  resolvePoolCookieId
+} from '../workspaces/auth-session-sql.mjs';
+import {
+  createWorkspacePinterestAuthHooks,
+  createShardCookiePoolSession
+} from '../workspaces/auth-session-guard.mjs';
 
 export class NewbornCookieRouter {
   constructor(options = {}) {
-    this.authCookieHeader = normalizePinterestCookie(typeof options.rawCookie === 'string' ? options.rawCookie.trim() : '', { authFlag: 1 });
-    this.hasInitialAuthCookie = Boolean(this.authCookieHeader && this.authCookieHeader.includes('_auth=1'));
     this.sql = typeof options.sql === 'function' ? options.sql : null;
     this.workspaceId = parseStrictPositiveInt(options.workspaceId);
-    this.cookieSource = typeof options.cookieSource === 'string' ? options.cookieSource.trim() : '';
+    this.shardIndex = Math.max(0, Math.floor(Number(options.shardIndex) || 0));
+
+    let poolSession = options.poolSession && typeof options.poolSession.runWithCookieFailover === 'function'
+      ? options.poolSession
+      : null;
+    if (!poolSession && Array.isArray(options.cookies) && options.cookies.length > 0) {
+      poolSession = createShardCookiePoolSession({
+        sql: this.sql,
+        workspaceId: this.workspaceId,
+        cookies: options.cookies,
+        shardIndex: this.shardIndex,
+        ...(typeof options.sleepImpl === 'function' ? { sleepImpl: options.sleepImpl } : {})
+      });
+    }
+    this.poolSession = poolSession && poolSession.size > 0 ? poolSession : null;
+    this._poolAllExpired = false;
+
+    const rawSingle = typeof options.rawCookie === 'string' ? options.rawCookie.trim() : '';
+    this.authCookieHeader = normalizePinterestCookie(rawSingle, { authFlag: 1 });
+    this.cookieId = resolvePoolCookieId(options.cookieId, options.cookieSource || '');
+    this.cookieSource = typeof options.cookieSource === 'string' && options.cookieSource.trim()
+      ? options.cookieSource.trim()
+      : (this.workspaceId && this.cookieId ? buildPoolCookieSource(this.workspaceId, this.cookieId) : '');
+    this.hasInitialAuthCookie = Boolean(
+      this.poolSession
+        ? this.poolSession.size > 0
+        : (this.authCookieHeader && this.authCookieHeader.includes('_auth=1'))
+    );
+
     const hasCustomDiscovery = options.discoveryBreaker !== undefined || options.circuitBreaker !== undefined;
-    this.discoveryBreaker = options.discoveryBreaker !== undefined ? options.discoveryBreaker : (options.circuitBreaker !== undefined ? options.circuitBreaker : globalPinterestCircuitBreaker);
-    this.authDiscoveryBreaker = options.authDiscoveryBreaker !== undefined ? options.authDiscoveryBreaker : (hasCustomDiscovery ? this.discoveryBreaker : globalPinterestAuthCircuitBreaker);
+    this.discoveryBreaker = options.discoveryBreaker !== undefined
+      ? options.discoveryBreaker
+      : (options.circuitBreaker !== undefined ? options.circuitBreaker : globalPinterestCircuitBreaker);
+    this.authDiscoveryBreaker = options.authDiscoveryBreaker !== undefined
+      ? options.authDiscoveryBreaker
+      : (hasCustomDiscovery ? this.discoveryBreaker : globalPinterestAuthCircuitBreaker);
     this.pidgetsBreaker = options.pidgetsBreaker !== undefined ? options.pidgetsBreaker : globalPidgetsCircuitBreaker;
     this.trendsBreaker = options.trendsBreaker !== undefined ? options.trendsBreaker : globalTrendsCircuitBreaker;
     this.apiBreaker = options.apiBreaker !== undefined ? options.apiBreaker : globalPinterestApiCircuitBreaker;
@@ -37,29 +86,209 @@ export class NewbornCookieRouter {
     this._explicitFetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : undefined;
     this.aimdController = options.aimdController !== undefined ? options.aimdController : globalPinterestAimdController;
     this.timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 8000;
-    this._authState = { degraded: false, degradedReason: null, consecutive412Count: 0, expiredPersisted: false, validatedPersisted: false, cooldownUntilMs: 0, guardCheckedAt: 0 };
-    this._authHooks = createWorkspacePinterestAuthHooks({ sql: this.sql, workspaceId: this.workspaceId, cookieSource: this.cookieSource, authState: this._authState, checkSharedGuard: true });
-    this.telemetry = { authZoneRequests: 0, zeroCookieZoneRequests: 0, http412Fallbacks: 0, http401Fallbacks: 0, guestRetriesSucceeded: 0, skippedAuthOnlyEndpoints: 0 };
+
+    this._authState = {
+      degraded: false,
+      degradedReason: null,
+      consecutive412Count: 0,
+      expiredPersisted: false,
+      validatedPersisted: false,
+      cooldownUntilMs: 0,
+      guardCheckedAt: 0
+    };
+    this._authHooks = this.poolSession
+      ? this.poolSession.getPrimaryAuthHooks()
+      : createWorkspacePinterestAuthHooks({
+          sql: this.sql,
+          workspaceId: this.workspaceId,
+          cookieId: this.cookieId,
+          cookieSource: this.cookieSource,
+          authState: this._authState,
+          checkSharedGuard: true
+        });
+    this.telemetry = {
+      authZoneRequests: 0,
+      zeroCookieZoneRequests: 0,
+      http412Fallbacks: 0,
+      http401Fallbacks: 0,
+      guestRetriesSucceeded: 0,
+      skippedAuthOnlyEndpoints: 0,
+      cookieFailovers: 0
+    };
   }
-  get canUseAuthSession() { return this.hasInitialAuthCookie && !this._authState.degraded; }
-  get effectiveMode() { return !this.hasInitialAuthCookie ? 'guest_only' : (this._authState.degraded ? 'guest_fallback_412' : 'auth_two_zone'); }
-  getRedactedTelemetry() { return { mode: this.effectiveMode, has_auth_cookie: this.hasInitialAuthCookie, auth_degraded: this._authState.degraded, degraded_reason: this._authState.degradedReason, ...this.telemetry }; }
-  async flushTelemetry() { return this._authHooks.flushTelemetry(); }
+
+  get canUseAuthSession() {
+    if (this.poolSession) return this.poolSession.size > 0 && !this._poolAllExpired;
+    return this.hasInitialAuthCookie && !this._authState.degraded;
+  }
+
+  get effectiveMode() {
+    if (!this.hasInitialAuthCookie) return 'guest_only';
+    return !this.canUseAuthSession ? 'guest_fallback_412' : 'auth_two_zone';
+  }
+
+  getRedactedTelemetry() {
+    return {
+      mode: this.effectiveMode,
+      has_auth_cookie: this.hasInitialAuthCookie,
+      pool_size: this.poolSession ? this.poolSession.size : (this.hasInitialAuthCookie ? 1 : 0),
+      auth_degraded: !this.canUseAuthSession && this.hasInitialAuthCookie,
+      degraded_reason: this._authState.degradedReason,
+      ...this.telemetry
+    };
+  }
+
+  async flushTelemetry() {
+    if (this.poolSession) return this.poolSession.flushTelemetry();
+    return this._authHooks?.flushTelemetry?.() ?? 0;
+  }
+
+  _resolveBreaker(u, isAuth) {
+    const resolvedDefault = resolvePinterestCircuitBreaker(u, { isAuth });
+    if (resolvedDefault === globalPidgetsCircuitBreaker) return this.pidgetsBreaker;
+    if (resolvedDefault === globalTrendsCircuitBreaker) return this.trendsBreaker;
+    if (resolvedDefault === globalPinterestApiCircuitBreaker) return this.apiBreaker;
+    if (resolvedDefault === globalPinterestAuthCircuitBreaker) return this.authDiscoveryBreaker;
+    return this.discoveryBreaker;
+  }
+
+  async _execGuestFallback(u, options) {
+    const guestRes = await pinterestRequestJson(u, {
+      ...options,
+      zone: 'ZERO_COOKIE',
+      cookie: '',
+      timeoutMs: options.timeoutMs ?? this.timeoutMs,
+      circuitBreaker: this._resolveBreaker(u, false),
+      aimdController: this.aimdController,
+      dispatcher: this.dispatcher,
+      fetchImpl: this._explicitFetchImpl,
+      authHooks: null,
+      authState: null
+    });
+    this.telemetry.zeroCookieZoneRequests++;
+    if (guestRes.ok) this.telemetry.guestRetriesSucceeded++;
+    return { ...guestRes, fallbackFromAuth: true, usedGuestFallback: true };
+  }
+
   async requestJson(url, options = {}) {
     const u = String(url || '');
-    const rule = STRICT_ZERO_COOKIE_URL_PATTERNS.some((re) => re.test(u)) ? ENDPOINT_BOUNDARY_RULES.ssr_page_zero_cookie : resolveUrlCookieZone(u, options.endpointKey || '');
+    const rule = STRICT_ZERO_COOKIE_URL_PATTERNS.some((re) => re.test(u))
+      ? ENDPOINT_BOUNDARY_RULES.ssr_page_zero_cookie
+      : resolveUrlCookieZone(u, options.endpointKey || '');
     const isZeroCookieOverride = String(options.zone || '').trim().toUpperCase() === 'ZERO_COOKIE';
     const isAuth = Boolean(!isZeroCookieOverride && rule.zone === COOKIE_ZONES.AUTH_SESSION && this.canUseAuthSession);
-    const resolvedDefault = resolvePinterestCircuitBreaker(u, { isAuth });
-    const breaker = resolvedDefault === globalPidgetsCircuitBreaker ? this.pidgetsBreaker
-      : (resolvedDefault === globalTrendsCircuitBreaker ? this.trendsBreaker
-        : (resolvedDefault === globalPinterestApiCircuitBreaker ? this.apiBreaker
-          : (resolvedDefault === globalPinterestAuthCircuitBreaker ? this.authDiscoveryBreaker : this.discoveryBreaker)));
-    const res = await pinterestRequestJson(u, { ...options, cookie: this.authCookieHeader, timeoutMs: options.timeoutMs ?? this.timeoutMs, circuitBreaker: breaker, aimdController: this.aimdController, dispatcher: this.dispatcher, fetchImpl: this._explicitFetchImpl, authHooks: this._authHooks, authState: this._authState });
+
+    if (isAuth && this.poolSession) {
+      const effectiveAllowGuestRetry = options.allowGuestRetry !== undefined
+        ? Boolean(options.allowGuestRetry)
+        : Boolean(rule.allowGuestRetry);
+      const authBreaker = this._resolveBreaker(u, true);
+
+      const failoverOut = await this.poolSession.runWithCookieFailover(async (sel) => {
+        if (sel?.cookieId != null) this.cookieId = sel.cookieId;
+        if (sel?.cookieSource) this.cookieSource = sel.cookieSource;
+        let res;
+        try {
+          res = await pinterestRequestJson(u, {
+            ...options,
+            allowGuestRetry: false,
+            cookie: normalizePinterestCookie(sel.formattedCookie || sel.cookie, { authFlag: 1 }),
+            timeoutMs: options.timeoutMs ?? this.timeoutMs,
+            circuitBreaker: authBreaker,
+            aimdController: this.aimdController,
+            dispatcher: this.dispatcher,
+            fetchImpl: this._explicitFetchImpl,
+            authHooks: sel.authHooks,
+            authState: null
+          });
+        } catch (err) {
+          if (
+            err instanceof CircuitBreakerOpenError &&
+            err.host === globalPinterestAuthCircuitBreaker.host &&
+            effectiveAllowGuestRetry
+          ) {
+            return { failover: false, authBreakerOpen: true, res: null };
+          }
+          throw err;
+        }
+
+        if (res.status === 401) {
+          this.telemetry.http401Fallbacks++;
+          this.telemetry.cookieFailovers++;
+          return { failover: true, res };
+        }
+        if (res.status === 412) {
+          this.telemetry.http412Fallbacks++;
+          if (sel.slot?.expired) {
+            this.telemetry.cookieFailovers++;
+            return { failover: true, res };
+          }
+          return { failover: false, transient412: true, res };
+        }
+        if (res.status === 429 && ((sel.slot?.cooldownUntilMs > Date.now()) || this.poolSession.size > 1)) {
+          this.telemetry.cookieFailovers++;
+          return { failover: true, res };
+        }
+        return { failover: false, res };
+      }, {
+        allowSleepWhenAllCooling: options.allowSleepWhenAllCooling ?? true,
+        signal: options.signal ?? null
+      });
+
+      if (failoverOut.ok) {
+        const inner = failoverOut.result;
+        if (inner?.authBreakerOpen || (inner?.transient412 && effectiveAllowGuestRetry)) {
+          return await this._execGuestFallback(u, options);
+        }
+        const res = inner?.res;
+        if (res?.skippedAuthOnly) this.telemetry.skippedAuthOnlyEndpoints++;
+        if (res?.usedAuthCookie) this.telemetry.authZoneRequests++;
+        else this.telemetry.zeroCookieZoneRequests++;
+        return res;
+      }
+
+      if (failoverOut.degradedToGuest) {
+        this._poolAllExpired = true;
+        this._authState.degraded = true;
+        this._authState.degradedReason = failoverOut.reason || 'cookie_unhealthy';
+      }
+      if (effectiveAllowGuestRetry) {
+        return await this._execGuestFallback(u, options);
+      }
+      this.telemetry.skippedAuthOnlyEndpoints++;
+      return {
+        ok: false,
+        status: failoverOut.status || 412,
+        zone: COOKIE_ZONES.AUTH_SESSION,
+        usedAuthCookie: false,
+        skippedAuthOnly: true,
+        authRequiredFallback: true,
+        authRequired: !failoverOut.allCooling,
+        breakerRecorded: false,
+        retryAfter: null,
+        data: null,
+        error: failoverOut.reason || 'AUTH_POOL_EXHAUSTED'
+      };
+    }
+
+    const breaker = this._resolveBreaker(u, isAuth);
+    const res = await pinterestRequestJson(u, {
+      ...options,
+      cookie: isAuth ? this.authCookieHeader : '',
+      timeoutMs: options.timeoutMs ?? this.timeoutMs,
+      circuitBreaker: breaker,
+      aimdController: this.aimdController,
+      dispatcher: this.dispatcher,
+      fetchImpl: this._explicitFetchImpl,
+      authHooks: isAuth ? this._authHooks : null,
+      authState: isAuth ? this._authState : null
+    });
     if (res.skippedAuthOnly) this.telemetry.skippedAuthOnlyEndpoints++;
-    if (res.usedAuthCookie) this.telemetry.authZoneRequests++; else this.telemetry.zeroCookieZoneRequests++;
+    if (res.usedAuthCookie) this.telemetry.authZoneRequests++;
+    else this.telemetry.zeroCookieZoneRequests++;
     if (res.fallbackFromAuth && res.ok) this.telemetry.guestRetriesSucceeded++;
-    if (res.status === 401) this.telemetry.http401Fallbacks++; else if (res.status === 412) this.telemetry.http412Fallbacks++;
+    if (res.status === 401) this.telemetry.http401Fallbacks++;
+    else if (res.status === 412) this.telemetry.http412Fallbacks++;
     return res;
   }
 }

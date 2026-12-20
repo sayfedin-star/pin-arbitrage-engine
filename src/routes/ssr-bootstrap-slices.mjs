@@ -70,6 +70,7 @@ export function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false
     watchlist_sweep_interval_days: Number(src.watchlist_sweep_interval_days ?? 7),
     watchlist_pins_auto_related_enabled: Boolean(src.watchlist_pins_auto_related_enabled ?? enriched.watchlist_pins_auto_related_enabled),
     watchlist_pins_related_limit: Number(src.watchlist_pins_related_limit ?? enriched.watchlist_pins_related_limit ?? 30),
+    auth_max_concurrent_shards_per_cookie: Number(src.auth_max_concurrent_shards_per_cookie ?? enriched.auth_max_concurrent_shards_per_cookie ?? 4),
     cookie_health: String(src.cookie_health || enriched.cookie_status?.cookie_health || 'missing')
   };
   if (includeDiscoverCatalogs || includeFullRules) {
@@ -101,7 +102,23 @@ export function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false
     settings: scalarSettings
   };
   if ((includeDiscoverCatalogs || includeFullRules) && enriched.cookie_status) {
-    slice.cookie_status = enriched.cookie_status;
+    const cs = enriched.cookie_status;
+    slice.cookie_status = {
+      has_cookie: Boolean(cs.has_cookie),
+      is_configured: Boolean(cs.is_configured ?? cs.has_cookie),
+      guest_only_discovery: Boolean(cs.guest_only_discovery),
+      ...(cs.misconfigured ? { misconfigured: true, status: 'misconfigured', error_code: String(cs.error_code || 'SECRET_DECRYPT_FAILED') } : {}),
+      preview: cs.has_cookie && !cs.misconfigured ? '[CONFIGURED]' : '',
+      zone_routing_mode: String(cs.zone_routing_mode || 'guest_zero_cookie_fallback'),
+      cookie_health: String(cs.cookie_health || 'missing'),
+      cookie_checked_at: cs.cookie_checked_at || null,
+      cookie_last_error: cs.cookie_last_error || null,
+      pool_size: Number(cs.pool_size ?? src.pool_size ?? 0),
+      enabled_count: Number(cs.enabled_count ?? src.enabled_count ?? 0),
+      healthy_count: Number(cs.healthy_count ?? src.healthy_count ?? 0),
+      cooling_count: Number(cs.cooling_count ?? src.cooling_count ?? 0),
+      expired_count: Number(cs.expired_count ?? src.expired_count ?? 0)
+    };
   }
   return slice;
 }

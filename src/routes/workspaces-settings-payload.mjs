@@ -29,10 +29,14 @@ import { getSqlInstanceTag, hasOwn, isPlainObj } from './route-helpers.mjs';
 
 const toIsoOrStr = (v) => (v instanceof Date ? v.toISOString() : (v !== null && v !== undefined && v !== '' ? String(v) : null));
 
-function sanitizeCookieStatusWire(raw, wsSettings = null) {
+function sanitizeCookieStatusWire(raw, wsSettings = null, poolSummary = null) {
   const hasCookie = Boolean(raw?.has_cookie);
   const misconfigured = raw?.misconfigured === true;
-  const cookieHealth = misconfigured ? 'decrypt_failed' : String(wsSettings?.cookie_health || (hasCookie ? 'untested' : 'missing'));
+  const cookieHealth = misconfigured
+    ? 'decrypt_failed'
+    : String(poolSummary?.cookie_health || wsSettings?.cookie_health || (hasCookie ? 'untested' : 'missing'));
+  const checkedAt = poolSummary?.cookie_checked_at ?? wsSettings?.cookie_checked_at;
+  const lastErr = poolSummary?.cookie_last_error ?? wsSettings?.cookie_last_error;
   return {
     has_cookie: hasCookie,
     is_configured: Boolean(raw?.is_configured ?? hasCookie),
@@ -44,10 +48,15 @@ function sanitizeCookieStatusWire(raw, wsSettings = null) {
     zero_cookie_surfaces: Array.isArray(raw?.zero_cookie_surfaces) ? raw.zero_cookie_surfaces.map(String) : [],
     source: String(raw?.source || 'none'),
     cookie_health: cookieHealth,
-    cookie_checked_at: toIsoOrStr(wsSettings?.cookie_checked_at),
+    cookie_checked_at: toIsoOrStr(checkedAt),
     cookie_last_error: misconfigured
-      ? String(raw?.error_code || wsSettings?.cookie_last_error || 'SECRET_DECRYPT_FAILED')
-      : (wsSettings?.cookie_last_error ? String(wsSettings.cookie_last_error) : null)
+      ? String(raw?.error_code || lastErr || 'SECRET_DECRYPT_FAILED')
+      : (lastErr ? String(lastErr) : null),
+    pool_size: Number(poolSummary?.pool_size ?? wsSettings?.pool_size ?? 0),
+    enabled_count: Number(poolSummary?.enabled_count ?? wsSettings?.enabled_count ?? 0),
+    healthy_count: Number(poolSummary?.healthy_count ?? wsSettings?.healthy_count ?? 0),
+    cooling_count: Number(poolSummary?.cooling_count ?? wsSettings?.cooling_count ?? 0),
+    expired_count: Number(poolSummary?.expired_count ?? wsSettings?.expired_count ?? 0)
   };
 }
 
@@ -99,9 +108,11 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
     getNewbornCookieStatus(sql, env, { workspaceId: numericWid, resolvedCookie: bundle.resolvedCookie, wsSettings: sql ? rawSettings : null })
   ]);
   const schedule = evaluateAutomationSchedule(nbSettings);
-  const cookieStatus = sanitizeCookieStatusWire(rawCookieStatus, sql ? rawSettings : null);
+  const cookieStatus = sanitizeCookieStatusWire(rawCookieStatus, sql ? rawSettings : null, bundle.cookiePoolSummary);
   const relatedPinsStatus = rawSettings?.related_pins_status || buildRelatedPinsStatus(rawSettings?.pin_graph_rules);
   const pickBool = (k, d) => (typeof rawSettings?.[k] === 'boolean' ? rawSettings[k] : d);
+  const rawMaxShards = Number(rawSettings?.auth_max_concurrent_shards_per_cookie);
+  const authMaxConcurrentShardsPerCookie = Number.isInteger(rawMaxShards) && rawMaxShards >= 0 && rawMaxShards <= 20 ? rawMaxShards : 4;
   const projected = {
     guest_only_discovery: pickBool('guest_only_discovery', false),
     default_taxonomy_refresh_days: normalizeTaxonomyRefreshDays(rawSettings?.default_taxonomy_refresh_days, 7),
@@ -117,11 +128,21 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
     watchlist_sweep_interval_days: Number(rawSettings?.watchlist_sweep_interval_days ?? 7),
     watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
     watchlist_pins_related_limit: normalizeWatchlistPinsRelatedLimit(rawSettings?.watchlist_pins_related_limit, 30),
+    auth_max_concurrent_shards_per_cookie: authMaxConcurrentShardsPerCookie,
     related_pins_status: relatedPinsStatus
   };
-  const { pinterest_cookie_enc: _e, rawCookie: _r, cookie: _c, ...safeRaw } = isPlainObj(rawSettings) ? rawSettings : {};
-  const settings = { ...safeRaw, workspace_id: parsePositiveWorkspaceId(safeRaw.workspace_id) || numericWid, ...projected };
-  const zoneAGuard = bundle.zoneAGuard || buildZoneAGuardTelemetry(null);
+  const { cookie_enc: _ce, cookie_fingerprint: _cf, rawCookie: _r, cookie: _c, ...safeRaw } = isPlainObj(rawSettings) ? rawSettings : {};
+  const settings = {
+    ...safeRaw,
+    workspace_id: parsePositiveWorkspaceId(safeRaw.workspace_id) || numericWid,
+    ...projected,
+    pool_size: cookieStatus.pool_size,
+    enabled_count: cookieStatus.enabled_count,
+    healthy_count: cookieStatus.healthy_count,
+    cooling_count: cookieStatus.cooling_count,
+    expired_count: cookieStatus.expired_count
+  };
+  const zoneAGuard = bundle.zoneAGuard || buildZoneAGuardTelemetry([]);
   return {
     success: true, workspace_id: numericWid, ...projected,
     pin_graph_rules: settings.pin_graph_rules || null, schedule, cookie_status: cookieStatus,

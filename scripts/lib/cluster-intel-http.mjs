@@ -1,10 +1,15 @@
 /**
- * scripts/lib/cluster-intel-http.mjs — Thin L6 Adapter (< 80 LOC)
+ * scripts/lib/cluster-intel-http.mjs — Thin L6 Adapter (< 90 LOC)
+ *
+ * Binds `www_auth` (`globalPinterestAuthCircuitBreaker`) for authenticated Zone-A calls
+ * (isolating guest `www` breaker) and enforces `checkGuardOnStart = true`.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { withDbRetry } from '../../src/db/client.mjs';
+import { globalPinterestAuthCircuitBreaker } from '../../src/core/pinterest/circuit-breaker-hosts.mjs';
 import { sleep, CircuitBreakerOpenError, globalPinterestCircuitBreaker, globalPinterestAimdController, pinterestRequestJson } from '../../src/core/pinterest/index.mjs';
 import { stripAllCookiesFromHeaders } from '../../src/core/pinterest/client-transport.mjs';
+import { resolvePoolCookieId } from '../../src/modules/workspaces/auth-session-sql.mjs';
 import { createWorkspacePinterestAuthHooks } from '../../src/modules/workspaces/auth-session-guard.mjs';
 
 const retryCtx = new AsyncLocalStorage();
@@ -26,20 +31,59 @@ export function createSqlRetryContext(getSqlFn) {
   return { sql, noRetrySql, sqlWithRetry };
 }
 
-export function createZoneASeedAuthState({ sql = null, workspaceId = null, cookieSource = '', checkGuardOnStart = false, guardTtlMs = 15_000 } = {}) {
-  return { sql: typeof sql === 'function' ? sql : null, workspaceId, cookieSource: typeof cookieSource === 'string' ? cookieSource.trim() : '', degraded: false, degradedReason: null, consecutive412Count: 0, expiredPersisted: false, validatedPersisted: false, cooldownUntilMs: 0, guardCheckedAt: checkGuardOnStart ? 0 : Date.now(), guardTtlMs: Math.max(0, Number(guardTtlMs) || 15_000) };
+export function createZoneASeedAuthState({
+  sql = null,
+  workspaceId = null,
+  cookieId = null,
+  cookieSource = '',
+  checkGuardOnStart = true,
+  guardTtlMs = 15_000
+} = {}) {
+  const src = typeof cookieSource === 'string' ? cookieSource.trim() : '';
+  const resolvedCid = resolvePoolCookieId(cookieId, src);
+  return {
+    sql: typeof sql === 'function' ? sql : null,
+    workspaceId,
+    cookieId: resolvedCid,
+    cookieSource: src,
+    degraded: false,
+    degradedReason: null,
+    consecutive412Count: 0,
+    expiredPersisted: false,
+    validatedPersisted: false,
+    cooldownUntilMs: 0,
+    guardCheckedAt: checkGuardOnStart ? 0 : Date.now(),
+    guardTtlMs: Math.max(0, Number(guardTtlMs) || 15_000)
+  };
 }
 
 export async function fetchWithRetry(url, headers, maxRetries = 3, options = {}) {
-  const breaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPinterestCircuitBreaker;
   const aimd = options.aimdController !== undefined ? options.aimdController : globalPinterestAimdController;
   const sleepFn = typeof options.sleepImpl === 'function' ? options.sleepImpl : sleep;
   const signal = options.signal || null;
   const ownsEphemeralAuthState = !options.authState && typeof options.sql === 'function';
-  const authState = options.authState || (ownsEphemeralAuthState ? createZoneASeedAuthState({ sql: options.sql, workspaceId: options.workspaceId, cookieSource: options.cookieSource || '' }) : null);
+  const authState = options.authState || (ownsEphemeralAuthState
+    ? createZoneASeedAuthState({
+        sql: options.sql,
+        workspaceId: options.workspaceId,
+        cookieId: options.cookieId ?? null,
+        cookieSource: options.cookieSource || '',
+        checkGuardOnStart: true
+      })
+    : null);
   const isStrictAuth = /RelatedPinFeedResource\/+get/i.test(String(url || ''));
   const allowGuest = isStrictAuth ? false : (options.allowGuestFallback !== false);
-  const authHooks = authState ? createWorkspacePinterestAuthHooks({ sql: authState.sql, workspaceId: authState.workspaceId, cookieSource: authState.cookieSource, authState, checkSharedGuard: true, guardTtlMs: authState.guardTtlMs }) : null;
+  const authHooks = authState
+    ? createWorkspacePinterestAuthHooks({
+        sql: authState.sql,
+        workspaceId: authState.workspaceId,
+        cookieId: authState.cookieId ?? null,
+        cookieSource: authState.cookieSource,
+        authState,
+        checkSharedGuard: true,
+        guardTtlMs: authState.guardTtlMs
+      })
+    : null;
   let activeHeaders = authState?.degraded ? stripAllCookiesFromHeaders(headers) : { ...(headers || {}) };
   let attemptedGuest = Boolean(authState?.degraded) || !allowGuest;
   if (Boolean(activeHeaders.Cookie || activeHeaders.cookie) && authHooks) {
@@ -56,6 +100,9 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
       if (signal?.aborted) throw Object.assign(new Error('Fetch aborted by caller signal'), { name: 'AbortError' });
       try {
         const ck = activeHeaders.Cookie || activeHeaders.cookie || '';
+        const breaker = options.circuitBreaker !== undefined
+          ? options.circuitBreaker
+          : (ck ? globalPinterestAuthCircuitBreaker : globalPinterestCircuitBreaker);
         const res = await pinterestRequestJson(url, {
           endpointKey: isStrictAuth ? 'related_pin_feed' : 'related_modules', zone: ck ? undefined : 'ZERO_COOKIE', cookie: ck, headers: activeHeaders,
           signal, timeoutMs: 8000, circuitBreaker: breaker, aimdController: aimd, dispatcher: options.dispatcher,

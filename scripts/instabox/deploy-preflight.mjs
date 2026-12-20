@@ -216,8 +216,8 @@ function buildPreFlightCookieEnvNodeScript(appDir = INSTABOX_DEFAULTS.defaultApp
  * 1. Pre-flight `.env` symlink refusal, `COOKIE_ENCRYPTION_KEY` & Cloudflare proxy check BEFORE stop/reset.
  * 2. `git fetch origin main`, `systemctl stop pae-server`, clean git reset to `origin/main`.
  * 3. `bash scripts/instabox/boot-sync.sh --install-hook` IMMEDIATELY after git reset and BEFORE
- *    `npm ci`, cookie backfill, and DB migrations.
- * 4. `npm ci`, `encrypt-workspace-cookies.mjs --allow-duplicates`, `migrate.mjs`, `systemctl start`.
+ *    `npm ci`, DB migrations, and cookie pool rotation/fingerprint backfill.
+ * 4. `npm ci`, `migrate.mjs`, `encrypt-workspace-cookies.mjs --allow-duplicates`, `systemctl start`.
  */
 export function buildRemoteDeployScript({ appDir = INSTABOX_DEFAULTS.defaultAppDir } = {}) {
   const safeDir = sanitizeAppDir(appDir);
@@ -232,7 +232,7 @@ export function buildRemoteDeployScript({ appDir = INSTABOX_DEFAULTS.defaultAppD
     preFlightNode,
     "'",
     `git -c safe.directory=${safeDir} fetch origin main`,
-    'echo "Stopping pae-server before code cutover, boot-hook install, cookie backfill, and migrations..."',
+    'echo "Stopping pae-server before code cutover, boot-hook install, migrations, and cookie backfill..."',
     'sudo systemctl stop pae-server || true',
     `git -c safe.directory=${safeDir} reset --hard HEAD`,
     `git -c safe.directory=${safeDir} clean -fd -e .env -e '.env.*' -e '*.env'`,
@@ -240,8 +240,8 @@ export function buildRemoteDeployScript({ appDir = INSTABOX_DEFAULTS.defaultAppD
     `git -c safe.directory=${safeDir} reset --hard origin/main`,
     'bash scripts/instabox/boot-sync.sh --install-hook',
     '(npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund)',
-    'node scripts/encrypt-workspace-cookies.mjs --allow-duplicates',
     'node scripts/migrate.mjs',
+    'node scripts/encrypt-workspace-cookies.mjs --allow-duplicates',
     'sudo systemctl start pae-server'
   ].join('\n');
 }

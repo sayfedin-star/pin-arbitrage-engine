@@ -168,12 +168,13 @@ export async function resolveEffectiveNewbornSettings(sql, { overrides = null, w
 
 /**
  * Internal resolver for the Newborn raw Pinterest session token.
- * Delegates strictly to the symmetric Workspace Settings SSOT (`workspace_settings.pinterest_cookie_enc`).
- * Accepts optional pre-loaded `resolvedCookie` from `getWorkspaceSettingsBundle` to skip duplicate PK reads.
+ * Delegates strictly to the symmetric Workspace Cookie Pool SSOT (`public.workspace_cookie_pool`).
+ * Accepts optional pre-loaded `resolvedCookie` from `getWorkspaceSettingsBundle` to skip duplicate reads.
  */
 export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = null, resolvedCookie = null } = {}) {
   if (resolvedCookie && typeof resolvedCookie === 'object') {
     return {
+      cookieId: resolvedCookie.cookieId ?? resolvedCookie.id ?? null,
       rawCookie: resolvedCookie.rawCookie || '',
       source: resolvedCookie.source || 'none',
       decryptFailed: Boolean(resolvedCookie.decryptFailed),
@@ -185,6 +186,7 @@ export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = nul
     : DEFAULT_WORKSPACE_ID;
   const resolved = await resolveActivePinterestCookie(sql, { workspaceId: targetWid, env });
   return {
+    cookieId: resolved.cookieId ?? resolved.id ?? null,
     rawCookie: resolved.rawCookie || '',
     source: resolved.source || 'none',
     decryptFailed: Boolean(resolved.decryptFailed),
@@ -193,41 +195,70 @@ export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = nul
 }
 
 /**
- * Returns strictly redacted Newborn cookie & routing status safe for UI/API responses.
+ * Returns strictly redacted Newborn cookie & multi-cookie pool routing status safe for UI/API responses.
  */
-export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null, resolvedCookie = null, wsSettings = null } = {}) {
+export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null, resolvedCookie = null, wsSettings = null, cookiePoolSummary = null } = {}) {
   const { rawCookie, source, decryptFailed, errorCode } = await resolveNewbornRawCookie(sql, env, {
     workspaceId,
     resolvedCookie
   });
+  const poolSrc = cookiePoolSummary || wsSettings || {};
+  const poolSize = Number(poolSrc.pool_size ?? 0);
+  const enabledCount = Number(poolSrc.enabled_count ?? 0);
+  const healthyCount = Number(poolSrc.healthy_count ?? 0);
+  const coolingCount = Number(poolSrc.cooling_count ?? 0);
+  const expiredCount = Number(poolSrc.expired_count ?? 0);
+  const poolFields = {
+    pool_size: poolSize,
+    enabled_count: enabledCount,
+    healthy_count: healthyCount,
+    cooling_count: coolingCount,
+    expired_count: expiredCount,
+    cookie_checked_at: poolSrc.cookie_checked_at || null,
+    cookie_last_error: poolSrc.cookie_last_error || null
+  };
+
   if (decryptFailed) {
     return {
       has_cookie: false,
       is_configured: false,
       misconfigured: true,
       status: 'misconfigured',
+      cookie_health: 'decrypt_failed',
       error_code: errorCode || 'SECRET_DECRYPT_FAILED',
       preview: '',
       zone_routing_mode: 'misconfigured_cookie_vault',
       auth_surfaces_unlocked: [],
       zero_cookie_surfaces: ['growing_trends', 'fresh_boards', 'board_feed', 'PinResource/get', 'Pidgets', 'UserResource/get', 'InterestResource/get'],
-      source: 'decrypt_error'
+      source: 'decrypt_error',
+      ...poolFields
     };
   }
   const hasCookie = Boolean(rawCookie && rawCookie.length > 10);
   const guestOnly = Boolean(wsSettings?.guest_only_discovery === true);
-  const cookieHealth = String(wsSettings?.cookie_health || '').toLowerCase();
-  const authActive = hasCookie && !guestOnly && cookieHealth !== 'expired';
+  const rawHealth = String(poolSrc.cookie_health || (hasCookie ? 'untested' : 'missing')).trim().toLowerCase();
+  const hasPoolCounts = poolSize > 0;
+  const allPoolUnusable = hasPoolCounts && healthyCount <= 0 && coolingCount <= 0;
+  const cookieHealth = allPoolUnusable
+    ? (expiredCount > 0 ? 'expired' : (enabledCount <= 0 ? 'missing' : rawHealth))
+    : rawHealth;
+  const authActive = hasCookie && !guestOnly && !allPoolUnusable && cookieHealth !== 'expired' && cookieHealth !== 'decrypt_failed';
   return {
     has_cookie: hasCookie,
     is_configured: hasCookie,
     guest_only_discovery: guestOnly,
+    cookie_health: cookieHealth,
     preview: hasCookie ? '[CONFIGURED]' : '',
-    zone_routing_mode: computeWorkspaceZoneRoutingMode({ hasCookie, cookieHealth, guestOnlyDiscovery: guestOnly }),
+    zone_routing_mode: computeWorkspaceZoneRoutingMode({
+      hasCookie: hasCookie && !allPoolUnusable,
+      cookieHealth,
+      guestOnlyDiscovery: guestOnly
+    }),
     auth_surfaces_unlocked: authActive
       ? ['pin_serp_capsules', 'board_more_ideas', 'ideas_feeds', 'home_feed', 'zero_query_popular']
       : [],
     zero_cookie_surfaces: ['growing_trends', 'fresh_boards', 'board_feed', 'PinResource/get', 'Pidgets', 'UserResource/get', 'InterestResource/get'],
-    source: hasCookie ? source : 'none'
+    source: hasCookie ? source : 'none',
+    ...poolFields
   };
 }

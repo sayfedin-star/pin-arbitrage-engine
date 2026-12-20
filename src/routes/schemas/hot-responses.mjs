@@ -78,12 +78,66 @@ const SHARED_WORKSPACE_SETTING_PROPS = {
     'default_taxonomy_refresh_days', 'taxonomy_annotation_cooldown_days',
     'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins',
     'empty_annotation_retry_days', 'watchlist_sweep_interval_days',
-    'watchlist_pins_related_limit'
+    'watchlist_pins_related_limit', 'auth_max_concurrent_shards_per_cookie'
   ]),
   default_capsule_mode: NULLABLE_STR,
   pin_graph_rules: PIN_GRAPH_RULES_SCHEMA,
   related_pins_status: RELATED_PINS_STATUS_SCHEMA
 };
+
+const ZONE_A_GUARD_SCHEMA = closedObject({
+  daily_requests: INT,
+  daily_date: NULLABLE_STR,
+  cooldown_until: NULLABLE_STR,
+  is_cooling_down: BOOL,
+  parallel_mode: BOOL,
+  ...propsOf(NULLABLE_INT, ['pool_size', 'healthy_count', 'cooling_count', 'expired_count'])
+}, { nullable: true });
+
+const POOL_COOKIE_ITEM_PROPS = {
+  id: INT,
+  ...WORKSPACE_ID_INT_PROP,
+  label: STR,
+  is_enabled: BOOL,
+  cookie_health: STR,
+  ...propsOf(NULLABLE_STR, ['cookie_checked_at', 'cookie_last_error', 'auth_cooldown_until', 'auth_daily_date', 'created_at', 'updated_at']),
+  is_cooling_down: BOOL,
+  ...propsOf(INT, ['cooldown_remaining_sec', 'auth_daily_requests'])
+};
+
+const POOL_COOKIE_ITEM_SCHEMA = closedObject(POOL_COOKIE_ITEM_PROPS, { nullable: true });
+
+const POOL_PROBE_RESULT_ITEM_SCHEMA = closedObject({
+  cookie_id: INT,
+  label: NULLABLE_STR,
+  is_valid: BOOL,
+  inconclusive: BOOL,
+  cookie_health: STR,
+  ...propsOf(NULLABLE_STR, ['cookie_checked_at', 'cookie_last_error'])
+});
+
+const COOKIE_STATUS_SHARED_PROPS = {
+  success: BOOL,
+  ...WORKSPACE_ID_INT_PROP,
+  ...propsOf(BOOL, ['has_cookie', 'is_configured']),
+  ...propsOf(NULLABLE_BOOL, ['guest_only_discovery', 'misconfigured', 'is_valid', 'inconclusive']),
+  ...propsOf(NULLABLE_STR, ['status', 'error_code', 'cookie_health', 'cookie_checked_at', 'cookie_last_error', 'preview']),
+  zone_routing_mode: STR,
+  ...propsOf(NULLABLE_INT, [
+    'pool_size', 'enabled_count', 'healthy_count', 'cooling_count', 'expired_count',
+    'auth_max_concurrent_shards_per_cookie', 'deleted_id', 'deleted_count'
+  ]),
+  zone_a_guard: ZONE_A_GUARD_SCHEMA,
+  cookie: POOL_COOKIE_ITEM_SCHEMA,
+  results: { type: ['array', 'null'], items: POOL_PROBE_RESULT_ITEM_SCHEMA }
+};
+
+export const WORKSPACE_COOKIE_STATUS_200_SCHEMA = closedObject(COOKIE_STATUS_SHARED_PROPS);
+
+export const WORKSPACE_COOKIES_LIST_200_SCHEMA = closedObject({
+  ...COOKIE_STATUS_SHARED_PROPS,
+  cookies: { type: 'array', items: closedObject(POOL_COOKIE_ITEM_PROPS) }
+});
 
 export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
   success: BOOL,
@@ -102,15 +156,10 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
     ...propsOf(NULLABLE_BOOL, ['guest_only_discovery', 'misconfigured']),
     ...propsOf(NULLABLE_STR, ['status', 'error_code', 'cookie_health', 'cookie_checked_at', 'cookie_last_error']),
     ...propsOf(STR, ['preview', 'zone_routing_mode', 'source']),
-    ...propsOf(STR_ARRAY, ['auth_surfaces_unlocked', 'zero_cookie_surfaces'])
+    ...propsOf(STR_ARRAY, ['auth_surfaces_unlocked', 'zero_cookie_surfaces']),
+    ...propsOf(NULLABLE_INT, ['pool_size', 'enabled_count', 'healthy_count', 'cooling_count', 'expired_count'])
   }, { nullable: true }),
-  zone_a_guard: closedObject({
-    daily_requests: INT,
-    daily_date: NULLABLE_STR,
-    cooldown_until: NULLABLE_STR,
-    is_cooling_down: BOOL,
-    parallel_mode: BOOL
-  }, { nullable: true }),
+  zone_a_guard: ZONE_A_GUARD_SCHEMA,
   ...propsOf(NULLABLE_STR_ARRAY, [
     'valid_related_pin_engine_modes', 'valid_default_capsule_modes'
   ]),
@@ -122,7 +171,10 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
   ]),
   settings: closedObject({
     ...WORKSPACE_ID_INT_PROP,
-    ...propsOf(NULLABLE_INT, ['max_pin_age_days', 'min_repin_count', 'min_save_count', 'default_serp_top_n', 'default_newborn_cadence_days']),
+    ...propsOf(NULLABLE_INT, [
+      'max_pin_age_days', 'min_repin_count', 'min_save_count', 'default_serp_top_n', 'default_newborn_cadence_days',
+      'pool_size', 'enabled_count', 'healthy_count', 'cooling_count', 'expired_count'
+    ]),
     auto_track_serp_creators: NULLABLE_BOOL,
     ...SHARED_WORKSPACE_SETTING_PROPS,
     execution_mode: NULLABLE_STR,

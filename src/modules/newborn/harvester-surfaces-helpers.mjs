@@ -1,8 +1,9 @@
 /**
  * src/modules/newborn/harvester-surfaces-helpers.mjs
  *
- * Internal Zone-A auth session lease burst runner & board discovery path helper
- * extracted from `harvester-surfaces.mjs`.
+ * Internal Zone-A multi-cookie burst runner (non-permanent cooldown handling + pool failover),
+ * Stage-0 pivot Ideas execution, and deadlock-free cross-shard board claim + discovery path
+ * helpers extracted from `harvester-surfaces.mjs` (`<= 380 NL`).
  */
 
 import { Semaphore } from '../../utils.mjs';
@@ -13,18 +14,16 @@ import {
   harvestBoardFeedSurface,
   harvestBoardMoreIdeasSurface
 } from './surface-search-boards.mjs';
+import { harvestIdeasLikeThisQuery } from './surface-ideas-smart.mjs';
+import {
+  claimBoardsBatch,
+  resolveCanonicalBoardWorkKey
+} from './work-items-repo.mjs';
 
-const DENY_REASONS_DISABLE_ZONE_A = new Set(['cookie_unhealthy', 'cooldown_active']);
+export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', signal = null, surfaceDiagnostics = {}, isRateLimitError }) {
+  let zoneAPermanentlyDisabledReason = null;
+  let zoneACooldownUntilMs = 0;
 
-export function createZoneABurstRunner({
-  sql,
-  router,
-  wid,
-  cookieSource = '',
-  surfaceDiagnostics = {},
-  isRateLimitError
-}) {
-  let zoneADisabledReason = null;
   const guestRouterView = {
     ...router,
     canUseAuthSession: false,
@@ -36,10 +35,39 @@ export function createZoneABurstRunner({
     requestJson: (url, reqOpts = {}) => router.requestJson(url, { ...reqOpts, zone: 'ZERO_COOKIE' })
   };
 
+  const getSingleCookieCooldownMs = () => Math.max(zoneACooldownUntilMs, Number(router?._authState?.cooldownUntilMs || 0));
+  const recordCooldownMs = (cd) => {
+    if (!cd?.triggered) return;
+    const untilMs = cd.cooldownUntil ? Date.parse(cd.cooldownUntil) : (Date.now() + (cd.retryAfterSec || 90) * 1000);
+    if (Number.isFinite(untilMs)) zoneACooldownUntilMs = Math.max(zoneACooldownUntilMs, untilMs);
+  };
+  const isZoneADisabled = () => {
+    if (zoneAPermanentlyDisabledReason) return true;
+    if (router?.poolSession && router.poolSession.size > 0) return !router.canUseAuthSession;
+    return !router?.canUseAuthSession || getSingleCookieCooldownMs() > Date.now();
+  };
+
   const runZoneABurst = async (burstFn) => {
-    if (!router?.canUseAuthSession || zoneADisabledReason || typeof sql !== 'function' || !wid) {
-      return burstFn(router?.canUseAuthSession && !zoneADisabledReason ? router : guestRouterView);
+    if (!router?.canUseAuthSession || zoneAPermanentlyDisabledReason || typeof sql !== 'function' || !wid) {
+      return burstFn(router?.canUseAuthSession && !zoneAPermanentlyDisabledReason ? router : guestRouterView);
     }
+
+    if (router?.poolSession && router.poolSession.size > 0) {
+      let sel = await router.poolSession.selectActiveCookie({ allowSleepWhenAllCooling: false, signal });
+      if (!sel.ok && sel.allCooling) sel = await router.poolSession.selectActiveCookie({ allowSleepWhenAllCooling: true, signal });
+      if (!sel.ok) {
+        if (sel.degradedToGuest) zoneAPermanentlyDisabledReason = sel.reason || 'cookie_unhealthy';
+        if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.auth_guard_fallback = sel.reason || 'auth_blocked';
+        return burstFn(guestRouterView);
+      }
+      return await burstFn(router);
+    }
+
+    if (getSingleCookieCooldownMs() > Date.now()) {
+      if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.auth_guard_fallback = 'cooldown_active';
+      return burstFn(guestRouterView);
+    }
+
     let burstResult;
     const routerOwnsAuthHooks = Boolean(router?._authHooks && typeof router._authHooks.onAuthCooldown === 'function');
     const sessionRes = await runWorkspaceAuthSession(sql, wid, async (sessionCtx) => {
@@ -53,14 +81,14 @@ export function createZoneABurstRunner({
         requestJson: async (url, reqOpts = {}) => {
           const res = await router.requestJson(url, reqOpts);
           if (routerOwnsAuthHooks) {
-            if (router?._authState?.cooldownUntilMs > Date.now()) {
-              zoneADisabledReason = 'cooldown_active';
-            }
+            const cdMs = Number(router?._authState?.cooldownUntilMs || 0);
+            if (cdMs > Date.now()) zoneACooldownUntilMs = Math.max(zoneACooldownUntilMs, cdMs);
           } else if (res?.usedAuthCookie === true) {
             const status = Number(res?.status || 0);
             if (status === 429) {
-              const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 90, retryAfter: res?.retryAfter, reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
-              if (cd?.triggered) zoneADisabledReason = 'cooldown_active';
+              const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 90, retryAfter: res?.retryAfter, reason: 'newborn_zone_a_429' })
+                .catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
+              recordCooldownMs(cd);
             } else if (res?.ok && status >= 200 && status < 300) {
               await sessionCtx.authHooks?.onAuthSuccess?.({ status, url });
             }
@@ -74,32 +102,82 @@ export function createZoneABurstRunner({
       } catch (err) {
         if ((isRateLimitError(err) || Number(err?.httpStatus ?? err?.status ?? 0) === 429) && !err?._authCooldownRecorded) {
           if (err && typeof err === 'object') err._authCooldownRecorded = true;
-          const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 90), retryAfter: err?.retryAfter, reason: 'newborn_zone_a_429' }).catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
-          if (cd?.triggered) zoneADisabledReason = 'cooldown_active';
+          const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 90), retryAfter: err?.retryAfter, reason: 'newborn_zone_a_429' })
+            .catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
+          recordCooldownMs(cd);
         }
         throw err;
       } finally {
         if (!routerOwnsAuthHooks) await router?.flushTelemetry?.();
       }
     }, {
-      cookieSource: cookieSource || router?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`,
+      cookieId: router?.cookieId ?? null,
+      cookieSource: cookieSource || router?.cookieSource || '',
       authHooks: routerOwnsAuthHooks ? router._authHooks : null,
       authState: router?._authState || null
     });
+
     if (sessionRes?.blocked) {
-      if (DENY_REASONS_DISABLE_ZONE_A.has(sessionRes.reason)) zoneADisabledReason = sessionRes.reason;
-      if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
-        surfaceDiagnostics.auth_guard_fallback = sessionRes.reason || 'auth_blocked';
+      if (sessionRes.reason === 'cookie_unhealthy') zoneAPermanentlyDisabledReason = 'cookie_unhealthy';
+      else if (sessionRes.reason === 'cooldown_active') {
+        const untilMs = sessionRes.cooldownUntil ? Date.parse(sessionRes.cooldownUntil) : (Date.now() + 60_000);
+        if (Number.isFinite(untilMs)) zoneACooldownUntilMs = Math.max(zoneACooldownUntilMs, untilMs);
       }
+      if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.auth_guard_fallback = sessionRes.reason || 'auth_blocked';
       return burstFn(guestRouterView);
     }
     return burstResult;
   };
 
-  return {
-    runZoneABurst,
-    isZoneADisabled: () => Boolean(zoneADisabledReason)
-  };
+  return { runZoneABurst, isZoneADisabled };
+}
+
+/**
+ * Executes pre-planned Stage-0 globally deduplicated `'pivot'` rows from `newborn_run_work_items`
+ * directly via `"Ideas like this"` (`rs: 'ipsf'`) without redundant `InterestResource/get` calls.
+ */
+export async function runStage0PivotsIdeasPath({
+  chunkPivots,
+  surfacesCfg,
+  effectiveSignal,
+  funnel,
+  guestE1Queue,
+  e1RootBySeedQuery,
+  ingestCandidate,
+  runZoneABurst,
+  isHalted
+}) {
+  const defaultTarget = Number(surfacesCfg.ideas_feeds?.target_pins ?? 100) || 100;
+  for (const piv of chunkPivots) {
+    if (isHalted()) break;
+    const pivotQuery = String(piv?.query || piv?.item_key || '').trim();
+    if (!pivotQuery) continue;
+    const rootTerm = String(piv?.root_seed_query || '').trim().toLowerCase();
+    const targetPins = Number(piv?.target_pins) > 0 ? Number(piv.target_pins) : Math.max(25, Math.min(250, defaultTarget));
+    const localPins = new Map();
+    const localE1 = [];
+    const subRes = await runZoneABurst((activeRouter) => harvestIdeasLikeThisQuery(activeRouter, pivotQuery, {
+      sourceUrl: piv?.source_url || '/ideas/',
+      maxPages: Math.max(1, Math.min(40, Math.ceil(targetPins / 25) + 2)),
+      targetPins,
+      pinsMap: localPins,
+      guestE1Items: localE1,
+      signal: effectiveSignal
+    }));
+    funnel.pages_scrolled += Number(subRes?.pages_fetched || 0);
+    for (const e1 of localE1) {
+      const e1Seed = String(e1?.seed_query || pivotQuery).trim().toLowerCase();
+      if (rootTerm && e1Seed && !e1RootBySeedQuery.has(e1Seed)) e1RootBySeedQuery.set(e1Seed, rootTerm);
+      guestE1Queue.push(e1);
+    }
+    for (const p of localPins.values()) {
+      if (p && typeof p === 'object') {
+        if (rootTerm && !p.root_seed_query) p.root_seed_query = rootTerm;
+        if (!p.pivot_query) p.pivot_query = pivotQuery;
+      }
+      ingestCandidate(p);
+    }
+  }
 }
 
 function resolveBoardIdentity(board) {
@@ -132,6 +210,10 @@ function stampBoardPinAttributions(pins, board) {
 }
 
 export async function runBoardDiscoveryPath({
+  sql = null,
+  wid = null,
+  runRowId = null,
+  numericShardIndex = 0,
   router,
   settings,
   settingsOverrides,
@@ -140,6 +222,7 @@ export async function runBoardDiscoveryPath({
   boardSlicesByQuery,
   cleanSeedBoards,
   shardSeenBoardIds = new Map(),
+  surfaceDiagnostics = {},
   nowMs,
   signal,
   deadlineMs = null,
@@ -234,9 +317,10 @@ export async function runBoardDiscoveryPath({
   if (boardsToExpand.length === 0 || halted()) return;
 
   const boardSem = new Semaphore(5);
-  const runBoardFeedBatch = async (feedOpts) => {
+  const runBoardFeedBatch = async (targetBoards, feedOpts) => {
+    if (!Array.isArray(targetBoards) || targetBoards.length === 0) return;
     surfacesExecuted.push('board_feed');
-    await Promise.all(boardsToExpand.map((board) => boardSem.run(async () => {
+    await Promise.all(targetBoards.map((board) => boardSem.run(async () => {
       if (halted()) return;
       const bfRes = await harvestBoardFeedSurface(router, board, { ...feedOpts, signal, deadlineMs, wallClockNow });
       funnel.boards_scanned++;
@@ -247,7 +331,7 @@ export async function runBoardDiscoveryPath({
   };
 
   if (surfacesCfg.board_feed?.enabled === true) {
-    await runBoardFeedBatch({
+    await runBoardFeedBatch(boardsToExpand, {
       maxPages: surfacesCfg.board_feed.max_pages,
       pageSize: surfacesCfg.board_feed.page_size || 250,
       targetPins: surfacesCfg.board_feed.target_pins_per_board ?? null
@@ -255,6 +339,22 @@ export async function runBoardDiscoveryPath({
   }
 
   if (surfacesCfg.board_more_ideas?.enabled && !halted()) {
+    let moreIdeasBoards = boardsToExpand;
+    if (typeof sql === 'function' && runRowId > 0 && wid > 0) {
+      const claimRes = await claimBoardsBatch(sql, {
+        runId: runRowId,
+        workspaceId: wid,
+        shardIndex: numericShardIndex,
+        boards: boardsToExpand
+      });
+      if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
+        surfaceDiagnostics.boards_claimed = (Number(surfaceDiagnostics.boards_claimed) || 0) + claimRes.claimedCount;
+        surfaceDiagnostics.boards_dedup_skipped = (Number(surfaceDiagnostics.boards_dedup_skipped) || 0) + claimRes.skippedDuplicateCount;
+      }
+      moreIdeasBoards = boardsToExpand.filter((b) => claimRes.claimedKeys.has(resolveCanonicalBoardWorkKey(b)));
+    }
+    if (moreIdeasBoards.length === 0 || halted()) return;
+
     const moreIdeasTargetPins = Number(surfacesCfg.board_more_ideas.target_pins_per_board ?? surfacesCfg.fresh_boards?.target_pins_per_board ?? 100) || 100;
     let fellBackToGuest = !router.canUseAuthSession || isZoneADisabled();
     if (!fellBackToGuest) {
@@ -267,7 +367,7 @@ export async function runBoardDiscoveryPath({
         const moreIdeasPageSize = Math.max(10, Math.min(50, Number(surfacesCfg.board_more_ideas.page_size) || 25));
         const moreIdeasMaxPages = Math.max(1, Math.min(40, Math.ceil(moreIdeasTargetPins / 25) + 2));
         let authSkippedMoreIdeas = false;
-        await Promise.all(boardsToExpand.map((board) => boardSem.run(async () => {
+        await Promise.all(moreIdeasBoards.map((board) => boardSem.run(async () => {
           if (authSkippedMoreIdeas || halted()) return;
           const bmiRes = await harvestBoardMoreIdeasSurface(activeRouter, board, {
             maxPages: moreIdeasMaxPages, pageSize: moreIdeasPageSize, targetPins: moreIdeasTargetPins, signal, deadlineMs, wallClockNow
@@ -281,7 +381,7 @@ export async function runBoardDiscoveryPath({
       });
     }
     if (fellBackToGuest && !surfacesCfg.board_feed?.enabled && !halted()) {
-      await runBoardFeedBatch({
+      await runBoardFeedBatch(moreIdeasBoards, {
         maxPages: Math.max(1, Math.min(20, Math.ceil(moreIdeasTargetPins / 100) + 1)),
         pageSize: 250,
         targetPins: moreIdeasTargetPins

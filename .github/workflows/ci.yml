@@ -81,7 +81,7 @@ jobs:
         with:
           omit-dev: 'false'
 
-      - name: 4. Verify turnkey pre-migration cookie script on empty DB + replay 001_clean_schema.sql (2 passes)
+      - name: 4. Verify turnkey pre-migration cookie script on empty DB, replay migrations (2 passes) & post-migration cookie pool backfill
         env:
           DATABASE_URL: postgres://postgres:test_pg16_password@127.0.0.1:5432/pin_arbitrage_test
           COOKIE_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
@@ -89,6 +89,7 @@ jobs:
           node scripts/encrypt-workspace-cookies.mjs --allow-duplicates
           node scripts/migrate.mjs
           node scripts/migrate.mjs
+          node scripts/encrypt-workspace-cookies.mjs --allow-duplicates
 
       - name: 5. Run real PG16 integration suite
         env:
@@ -203,13 +204,18 @@ jobs:
               git -c safe.directory="${APP_DIR}" fetch origin "${TARGET_SHA}"
             fi
             git -c safe.directory="${APP_DIR}" cat-file -e "${TARGET_SHA}^{commit}"
+            if command -v sudo >/dev/null 2>&1 && [ "$(id -u)" -ne 0 ]; then
+              sudo systemctl stop "${SVC_NAME}" || true
+            else
+              systemctl stop "${SVC_NAME}" || true
+            fi
             git -c safe.directory="${APP_DIR}" reset --hard HEAD
             git -c safe.directory="${APP_DIR}" clean -fd -e .env -e '.env.*' -e '*.env'
             git -c safe.directory="${APP_DIR}" checkout -f -B main "${TARGET_SHA}"
             npm ci --omit=dev --no-audit --no-fund
             node scripts/patch-postgres.mjs
-            node scripts/encrypt-workspace-cookies.mjs --allow-duplicates
             node scripts/migrate.mjs
+            node scripts/encrypt-workspace-cookies.mjs --allow-duplicates
             if command -v sudo >/dev/null 2>&1 && [ "$(id -u)" -ne 0 ]; then
               sudo systemctl restart "${SVC_NAME}"
             else

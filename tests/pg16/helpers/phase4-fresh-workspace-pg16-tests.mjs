@@ -94,8 +94,8 @@ export async function runPhase4FreshWorkspacePg16Tests(sql) {
     assert.equal(rawSettings.auto_track_serp_creators, true);
     assert.equal(Number(rawSettings.default_newborn_cadence_days), 10);
     assert.equal(rawSettings.execution_mode, 'fleet');
-    assert.equal(rawSettings.cookie_health, 'missing');
-    assert.equal(rawSettings.pinterest_cookie_enc, null);
+    assert.equal(Number(rawSettings.auth_max_concurrent_shards_per_cookie), 4);
+    assert.equal('cookie_health' in rawSettings || 'pinterest_cookie_enc' in rawSettings, false);
     assert.equal(rawSettings.pin_graph_rules?.engine_mode, 'seo_pure');
     assert.deepEqual(rawSettings.extraction_targets, buildDefaultExtractionTargetsForDb());
 

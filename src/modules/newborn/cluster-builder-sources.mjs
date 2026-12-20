@@ -5,6 +5,7 @@
  */
 
 import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
+import { buildPoolCookieSource } from '../workspaces/auth-session-sql.mjs';
 import { runWorkspaceAuthSession } from '../workspaces/auth-session-guard.mjs';
 import {
   extractRankedGuidesFromSearchResponse,
@@ -38,8 +39,16 @@ export async function fetchLiveSearchBubblesWithLease(sql, router, wid, seedKeyw
   if (!router?.canUseAuthSession || typeof sql !== 'function') {
     return fetchLiveSearchBubblesForSeed(router, seedKeyword);
   }
+  if (router?.poolSession && router.poolSession.size > 0) {
+    try {
+      return await fetchLiveSearchBubblesForSeed(router, seedKeyword);
+    } finally {
+      await router.flushTelemetry?.();
+    }
+  }
   let bubblesOut = [];
   const routerOwnsAuthHooks = Boolean(router?._authHooks && typeof router._authHooks.onAuthCooldown === 'function');
+  const resolvedSrc = router?.cookieSource || (router?.cookieId ? buildPoolCookieSource(wid, router.cookieId) : '');
   const sessionRes = await runWorkspaceAuthSession(sql, wid, async () => {
     try {
       bubblesOut = await fetchLiveSearchBubblesForSeed(router, seedKeyword);
@@ -48,7 +57,8 @@ export async function fetchLiveSearchBubblesWithLease(sql, router, wid, seedKeyw
       if (!routerOwnsAuthHooks) await router?.flushTelemetry?.();
     }
   }, {
-    cookieSource: router?.cookieSource || `workspace:${wid}:pinterest_cookie_enc`,
+    cookieId: router?.cookieId ?? null,
+    cookieSource: resolvedSrc,
     authHooks: routerOwnsAuthHooks ? router._authHooks : null,
     authState: router?._authState || null
   });

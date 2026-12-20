@@ -97,7 +97,7 @@ describe('InstaBox Capsule — Deploy, Verify-Live, Unified CLI & Self-Contained
     assert.ok(idxPreflight >= 0 && idxNodeCheck > idxPreflight);
     assert.ok(idxStop > idxNodeCheck, 'Pre-flight .env & key check MUST execute BEFORE stopping pae-server');
     assert.ok(idxReset > idxStop && idxBootHook > idxReset && idxNpmCi > idxBootHook);
-    assert.ok(idxCookieBackfill > idxNpmCi && idxMigrate > idxCookieBackfill && idxStart > idxMigrate);
+    assert.ok(idxMigrate > idxNpmCi && idxCookieBackfill > idxMigrate && idxStart > idxCookieBackfill, 'migrate.mjs MUST run BEFORE encrypt-workspace-cookies.mjs --allow-duplicates');
     assert.equal(script.includes('scripts/instabox-boot-sync.sh'), false);
 
     // Execute the extracted pre-flight node -e script behaviorally against a temp .env

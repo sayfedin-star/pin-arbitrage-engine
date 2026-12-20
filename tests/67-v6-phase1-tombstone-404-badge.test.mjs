@@ -334,8 +334,8 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
       () => runPhase1BWatchlistFullSweep(fatal42p01Sql, [{ id: 1, username: 'c1' }], { fullSweepDueMap: new Map([['c1', [{ workspace_id: 1 }]]]) }, { syncFullCreatorCatalogFn: async () => { throw makeFatalPgErr('42703', 'column "bad" does not exist'); } }),
       { code: '42703' }
     );
-    await assert.rejects(() => persistVaultCookieExpiredSql(fatal42p01Sql, 1, 'workspace:1:pinterest_cookie_enc', 'expired'), { code: '42P01' });
-    await assert.rejects(() => persistVaultCookieValidSql(fatal42p01Sql, 1, 'workspace:1:pinterest_cookie_enc'), { code: '42P01' });
+    await assert.rejects(() => persistVaultCookieExpiredSql(fatal42p01Sql, 1, 'workspace:1:pool:1', 'expired'), { code: '42P01' });
+    await assert.rejects(() => persistVaultCookieValidSql(fatal42p01Sql, 1, 'workspace:1:pool:1'), { code: '42P01' });
     await assert.rejects(() => listDomainsIntelligenceFast(fatal42p01Sql, { workspaceId: 1, allowBackgroundRefresh: false }), { code: '42P01' });
     const trendsCollageFatalSql = createMockSql((q, vals) => {
       if (q.includes('FROM trends_cache') && String(vals[0] || '') === 'term_trends') {

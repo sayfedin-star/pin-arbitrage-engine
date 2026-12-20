@@ -15,16 +15,20 @@ import { extractImageSignature, toSafePrimitiveString } from '../../domain/norma
 import { isCommercialOrAdPin, extractPromotedPinRecord } from './displaced-helpers.mjs';
 import { extractRankedGuidesFromSearchResponse } from './expansion-engine.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { resolvePoolCookieId } from '../workspaces/auth-session-sql.mjs';
 
 const serpAuth412Counts = new Map();
 
-export function resetSerpAuth412CountsForTest(workspaceId = null) {
-  if (workspaceId === null || workspaceId === undefined) {
+export function resetSerpAuth412CountsForTest(cookieId = null) {
+  if (cookieId === null || cookieId === undefined) {
     serpAuth412Counts.clear();
     return;
   }
-  const wid = Number(workspaceId);
-  if (Number.isInteger(wid) && wid > 0) serpAuth412Counts.delete(wid);
+  const cid = Number(cookieId);
+  if (Number.isInteger(cid) && cid > 0) {
+    serpAuth412Counts.delete(cid);
+    serpAuth412Counts.delete(`ws:${cid}`);
+  }
 }
 
 export async function fetchSerpSearchPages({
@@ -32,6 +36,8 @@ export async function fetchSerpSearchPages({
   rawCookie = '',
   mode = null,
   workspaceId = null,
+  cookieId = null,
+  cookieSource = '',
   initialConsecutive412 = null,
   targetCount = 25,
   maxPages = null,
@@ -64,11 +70,13 @@ export async function fetchSerpSearchPages({
   const seenPagingIds = new Set(), seenGuestSigs = new Set(), seenPromotedKeys = new Set();
   let organicPinsCollected = 0, e1TokenCount = 0, totalSlotCursor = 0;
   const widKey = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  const cookieKey = resolvePoolCookieId(cookieId, cookieSource);
+  const countKey = cookieKey !== null ? cookieKey : (widKey !== null ? `ws:${widKey}` : null);
   let consecutive412 = initialConsecutive412 !== null && Number.isFinite(Number(initialConsecutive412))
     ? Math.max(0, Math.floor(Number(initialConsecutive412)))
-    : (widKey !== null ? (serpAuth412Counts.get(widKey) || 0) : 0);
+    : (countKey !== null ? (serpAuth412Counts.get(countKey) || 0) : 0);
   let paginationAbortedByHttp = false, authExpired = false, authExpiredReason = null;
-  let authRateLimited = false, authRateLimitStatus = null, authRetryAfterSec = null;
+  let authRateLimited = false, authRateLimitStatus = null, authRetryAfterSec = null, authRetryAfterHeader = null;
   let authPagesSucceeded = 0, lastHttpStatus = null, lastHeartbeatTime = Date.now();
 
   // Strict 1-Page (25-item) natural browser fingerprint discipline (`serp_top_n` in [5, 50], max 2 pages).
@@ -101,14 +109,14 @@ export async function fetchSerpSearchPages({
           if (res.status === 401) {
             authExpired = true;
             authExpiredReason = 'HTTP 401 session expired';
-            if (widKey !== null) serpAuth412Counts.delete(widKey);
+            if (countKey !== null) serpAuth412Counts.delete(countKey);
           } else {
             consecutive412 += 1;
-            if (widKey !== null) serpAuth412Counts.set(widKey, consecutive412);
+            if (countKey !== null) serpAuth412Counts.set(countKey, consecutive412);
             if (consecutive412 >= 3) {
               authExpired = true;
               authExpiredReason = 'HTTP 412 login required (3 consecutive)';
-              if (widKey !== null) serpAuth412Counts.delete(widKey);
+              if (countKey !== null) serpAuth412Counts.delete(countKey);
             }
           }
           paginationAbortedByHttp = true;
@@ -124,7 +132,8 @@ export async function fetchSerpSearchPages({
         if (useAuthZone) {
           authRateLimited = true;
           authRateLimitStatus = res.status;
-          authRetryAfterSec = parseRetryAfterSeconds(res.headers?.get?.('retry-after'), 180);
+          authRetryAfterHeader = res.headers?.get?.('retry-after') || null;
+          authRetryAfterSec = parseRetryAfterSeconds(authRetryAfterHeader, 180);
           paginationAbortedByHttp = true;
           break;
         }
@@ -147,7 +156,7 @@ export async function fetchSerpSearchPages({
       if (useAuthZone) {
         consecutive412 = 0;
         authPagesSucceeded += 1;
-        if (widKey !== null) serpAuth412Counts.delete(widKey);
+        if (countKey !== null) serpAuth412Counts.delete(countKey);
       }
 
       const data = await res.json();
@@ -231,8 +240,8 @@ export async function fetchSerpSearchPages({
   }
 
   return {
-    modeUsed: effectiveMode, authExpired, authExpiredReason, consecutive412,
-    authRateLimited, authRateLimitStatus, authRetryAfterSec, authPagesSucceeded,
+    modeUsed: effectiveMode, cookieId: cookieKey, authExpired, authExpiredReason, consecutive412,
+    authRateLimited, authRateLimitStatus, authRetryAfterSec, authRetryAfterHeader, authPagesSucceeded,
     lastHttpStatus, rawResults, promotedPins, preparedGuides, seenPagingIds,
     organicPinsCollected, e1TokenCount, paginationAbortedByHttp
   };

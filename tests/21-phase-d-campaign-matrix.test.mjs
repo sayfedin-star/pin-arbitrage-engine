@@ -13,7 +13,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
-import { buildSeasonalityWave } from '../src/modules/keywords/folders-crossover-helpers.mjs';
 import { calculateFolderCrossover } from '../src/modules/keywords/folders-crossover.mjs';
 import {
   parseCrossoverQueryOptions,
@@ -201,15 +200,14 @@ describe('21. Phase D — Fail-Closed Anchoring, Isolation & Cache Registry Scop
     assert.equal(calls.some((q) => /FROM keyword_expansions ke/i.test(q)), false, 'Must omit dead queryFolderCapsules SQL query');
     assert.ok(calls.some((q) => /ump\.is_video,\s*ump\.is_carousel,\s*ump\.is_product,\s*ump\.is_linkless/i.test(q)));
 
-    // Canonical trendsCache seasonality resolution survives folder-scoped invalidation
+    // Canonical trendsCache survives folder-scoped invalidation (seasonality wave retired from crossover wire)
     trendsCache.set('crockpot dinner_US', { counts_52_weeks: Array.from({ length: 52 }, (_, i) => 10 + i) });
     invalidateFolderCache(33, 2);
     assert.ok(trendsCache.get('crockpot dinner_US'));
     invalidateFolderCache(null, 2);
     assert.ok(trendsCache.get('crockpot dinner_US'));
-    const wave = buildSeasonalityWave({ folderKeywords: [{ keyword: 'Crockpot Dinner' }] });
-    assert.equal(wave.seasonality.status, 'available');
-    assert.equal(wave.seasonality.trends_loaded_count, 1);
+    assert.equal('seasonality' in trackedRes, false, 'Retired seasonality must be omitted from crossover response');
+    assert.equal('keyword_counts' in (trackedRes.summary || {}), false, 'Decoupled keyword_counts must be omitted from crossover summary');
     trendsCache.delete('crockpot dinner_US');
     assert.equal(trendsCache.get('crockpot dinner_US'), undefined);
   });
@@ -235,10 +233,11 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
 
     assert.equal(matrix._crossover_schema_v, 10);
     assert.equal(matrix.dominant_colors, undefined, 'dominant_colors must be purged from crossover payload');
-    for (const removedKey of ['tag_pairs', 'tag_triplets', 'tag_bridges', 'guided_pivots', 'topic_cluster_blueprint', 'pulse_analytics']) {
+    for (const removedKey of ['tag_pairs', 'tag_triplets', 'tag_bridges', 'guided_pivots', 'topic_cluster_blueprint', 'pulse_analytics', 'seasonality']) {
       assert.equal(removedKey in matrix, false, `Deflated crossover v10 must omit ${removedKey}`);
     }
-    for (const keptKey of ['folder', 'summary', 'all_pins', 'top_creators', 'seasonality']) {
+    assert.equal('keyword_counts' in matrix.summary, false, 'Crossover v10 summary must omit decoupled keyword_counts');
+    for (const keptKey of ['folder', 'summary', 'all_pins', 'top_creators']) {
       assert.equal(keptKey in matrix, true, `Crossover v10 must preserve ${keptKey}`);
     }
     for (const pin of matrix.all_pins) {
@@ -435,18 +434,25 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     assert.match(unnestCalls[0].q, /competitor_profiles cp_lu/i);
     assert.doesNotMatch(unnestCalls[0].q, /cp_lu\.metadata/i);
 
+    const matById = Object.fromEntries(mat.all_pins.map((p) => [p.pin_id, p]));
+    assert.deepEqual(matById['9101'].creator_attribution, { has_creator_studio: true, profile_status: 'active' });
+    assert.deepEqual(matById['9102'].creator_attribution, { has_creator_studio: false, profile_status: 'personal' });
+    assert.deepEqual(matById['9103'].creator_attribution, { has_creator_studio: false, profile_status: 'removed_404' });
+    assert.deepEqual(matById['9104'].creator_attribution, { has_creator_studio: false, profile_status: 'active' });
+    assert.deepEqual(matById['9105'].creator_attribution, { has_creator_studio: false, profile_status: null });
+
     const sliced = sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ page: 1, page_size: 25 }));
     const byId = Object.fromEntries(sliced.all_pins.map((p) => [p.pin_id, p]));
-    assert.deepEqual(byId['9101'].creator_attribution, { has_creator_studio: true, profile_status: 'active' });
+    assert.deepEqual(byId['9101'].creator_attribution, { has_creator_studio: true });
     assert.deepEqual(byId['9102'].creator_attribution, { has_creator_studio: false, profile_status: 'personal' });
     assert.deepEqual(byId['9103'].creator_attribution, { has_creator_studio: false, profile_status: 'removed_404' });
-    assert.deepEqual(byId['9104'].creator_attribution, { has_creator_studio: false, profile_status: 'active' });
-    assert.deepEqual(byId['9105'].creator_attribution, { has_creator_studio: false, profile_status: null });
+    assert.equal(byId['9104'].creator_attribution, undefined);
+    assert.equal(byId['9105'].creator_attribution, undefined);
 
-    assert.deepEqual([byId['9102'].rankings[0].rank_position, byId['9102'].rankings[0].guest_rank_position, byId['9102'].rankings[0].is_displaced], [null, 5, false]);
-    assert.deepEqual([byId['9103'].rankings[0].rank_position, byId['9103'].rankings[0].last_known_rank, byId['9103'].rankings[0].last_known_guest_rank, byId['9103'].rankings[0].displaced_origin], [null, null, 9, 'guest_only']);
+    assert.deepEqual([byId['9102'].rankings[0].rank_position ?? null, byId['9102'].rankings[0].guest_rank_position, Boolean(byId['9102'].rankings[0].is_displaced)], [null, 5, false]);
+    assert.deepEqual([byId['9103'].rankings[0].rank_position ?? null, byId['9103'].rankings[0].last_known_rank ?? null, byId['9103'].rankings[0].last_known_guest_rank, byId['9103'].rankings[0].displaced_origin], [null, null, 9, 'guest_only']);
     assert.deepEqual([byId['9104'].rankings[0].last_known_rank, byId['9104'].rankings[0].last_known_guest_rank, byId['9104'].rankings[0].displaced_origin], [4, 11, 'dual']);
-    assert.deepEqual([byId['9105'].rankings[0].last_known_rank, byId['9105'].rankings[0].last_known_guest_rank, byId['9105'].rankings[0].displaced_origin], [null, null, 'dual']);
+    assert.deepEqual([byId['9105'].rankings[0].last_known_rank ?? null, byId['9105'].rankings[0].last_known_guest_rank ?? null, byId['9105'].rankings[0].displaced_origin], [null, null, 'dual']);
 
     const rig = instantiateStudioWithShell({
       shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code,

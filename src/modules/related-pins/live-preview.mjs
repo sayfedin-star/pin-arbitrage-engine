@@ -11,7 +11,8 @@ import { formatPinterestAuthCookie, pinterestRequestJson, extractCanonicalNumeri
 import { isContainer } from '../../core/pinterest/pin-formatter-annotations.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
-import { normalizeRelatedPinEngineMode } from '../workspaces/settings-helpers.mjs';
+import { normalizeRelatedPinEngineMode, parsePositiveWorkspaceId } from '../workspaces/settings-helpers.mjs';
+import { buildPoolCookieSource, resolvePoolCookieId } from '../workspaces/auth-session-sql.mjs';
 import { runWorkspaceAuthSession } from '../workspaces/auth-session-guard.mjs';
 import {
   RELATED_ENGINE_KEYS, buildRelatedPinFeedUrl, buildRelatedModulesUrl,
@@ -113,11 +114,15 @@ export async function fetchLiveRelatedPinsPageOnePreview(pinId, options = {}) {
 
   if (hasCookie) {
     if (typeof options.sql === 'function') {
-      const sessionRes = await runWorkspaceAuthSession(options.sql, options.workspaceId || 1, async (sessionCtx) => {
+      const wid = parsePositiveWorkspaceId(options.workspaceId) || 1;
+      const cid = resolvePoolCookieId(options.cookieId, options.cookieSource);
+      const canonicalSource = cid ? buildPoolCookieSource(wid, cid) : String(options.cookieSource || '').trim();
+      const sessionRes = await runWorkspaceAuthSession(options.sql, wid, async (sessionCtx) => {
         await runZoneABurst(sessionCtx.authHooks);
         return { bursted: true };
       }, {
-        cookieSource: options.cookieSource || `workspace:${options.workspaceId || 1}:pinterest_cookie_enc`
+        cookieId: cid,
+        cookieSource: canonicalSource
       });
       if (sessionRes?.blocked) authRequiredSkipped = true;
     } else await runZoneABurst(null);

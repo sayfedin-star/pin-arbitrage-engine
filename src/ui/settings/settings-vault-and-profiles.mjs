@@ -8,6 +8,7 @@
  */
 
 import { renderIcon } from '../shared/pae-icon.mjs';
+import { getSettingsCookieVaultCardHtml } from './settings-cookie-pool.mjs';
 
 const CHIP_BASE = 'pae-btn px-2 py-1.5 rounded-lg text-[11px] pae-num font-semibold';
 const CHIP_ON = 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900';
@@ -121,59 +122,7 @@ export function getSettingsSecondaryCardsHtml() {
         </div>
       </section>
 
-      <!-- Card 5: Write-Only Session Cookie Vault (#cookie) -->
-      <section id="cookie" aria-labelledby="settings-card-cookie-title" class="pae-card p-5 space-y-4">
-        ${renderCardHeader(
-          'settings-card-cookie-title',
-          'key-round',
-          'Session Cookie Vault (Write-Only)',
-          'Encrypted at rest and never displayed again. Enables authenticated deep-scroll surfaces when valid.',
-          `<span class="self-start sm:self-auto px-2.5 py-1 rounded-lg border text-[11px] font-mono font-semibold" :class="cookieHealth === 'valid' ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400' : (cookieHealth === 'untested' ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300' : ((cookieHealth === 'expired' || cookieHealth === 'decrypt_failed') ? 'bg-slate-900 dark:bg-slate-100 border-slate-900 dark:border-slate-100 text-white dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'))" x-text="cookieHealth === 'valid' ? 'Valid (Verified Active)' : (cookieHealth === 'untested' ? 'Saved — Untested' : (cookieHealth === 'expired' ? 'Expired / Rejected' : (cookieHealth === 'decrypt_failed' ? 'Decrypt Failed' : 'Missing (Guest Mode)')))"></span>`
-        )}
-
-        <template x-if="cookieError || cookieLastError || cookieCheckedAt">
-          <div class="space-y-2">
-            <template x-if="cookieError">
-              <div role="alert" class="pae-panel px-3 py-2 text-xs text-slate-800 dark:text-slate-200 font-mono break-words" x-text="cookieError"></div>
-            </template>
-            <template x-if="cookieLastError">
-              <div class="pae-panel px-3 py-2 text-xs text-slate-800 dark:text-slate-200 font-mono break-words" x-text="'Status detail: ' + cookieLastError"></div>
-            </template>
-            <template x-if="cookieCheckedAt">
-              <div class="text-[11px] pae-num pae-muted" x-text="'Last checked: ' + formatCookieCheckedAtUtc(cookieCheckedAt)"></div>
-            </template>
-          </div>
-        </template>
-
-        <div class="pae-panel px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs" role="status" aria-label="Zone-A Guard telemetry">
-          <div class="flex items-center gap-2 flex-wrap">
-            <span class="font-semibold pae-text">Zone-A Guard</span>
-            <span class="pae-muted">Auth Requests Today (UTC):</span>
-            <span class="pae-num font-semibold pae-text" x-text="formatNumberSafe(zoneAGuard.daily_requests || 0)">0</span>
-            <template x-if="zoneAGuard.daily_date">
-              <span class="text-[11px] pae-num pae-muted" x-text="'(' + formatZoneADailyDate(zoneAGuard.daily_date) + ')'"></span>
-            </template>
-            <template x-if="zoneAGuard.parallel_mode">
-              <span class="px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-[10px] font-mono font-semibold text-emerald-700 dark:text-emerald-400">Parallel Mode: Active</span>
-            </template>
-          </div>
-          <template x-if="zoneAGuard.is_cooling_down">
-            <span class="px-2 py-0.5 rounded-md border text-[11px] font-mono font-semibold bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300"
-                  x-text="formatZoneACooldownStatus()"></span>
-          </template>
-        </div>
-
-        <div class="space-y-3">
-          <label for="zone-a-cookie-input" class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Paste Pinterest Session Cookie (_pinterest_sess or full Cookie header)</label>
-          <textarea id="zone-a-cookie-input" rows="3" x-model="cookieInput" autocomplete="off" spellcheck="false" placeholder="Paste raw Pinterest session cookie to store or rotate. Stored values are never displayed..." class="pae-input w-full px-3 py-2 font-mono bg-slate-50 dark:bg-slate-950"></textarea>
-
-          <div class="flex flex-wrap items-center gap-2">
-            <button type="button" @click="saveZoneACookie()" :disabled="isSavingCookie || isTestingCookie" class="pae-btn-pri px-4 py-2 disabled:opacity-50" x-text="isSavingCookie ? 'Saving...' : 'Save Cookie'"></button>
-            <button type="button" @click="testZoneACookie()" :disabled="isTestingCookie || isSavingCookie || cookieHealth === 'missing'" class="pae-btn px-3.5 py-2 font-semibold disabled:opacity-40" x-text="isTestingCookie ? 'Testing...' : 'Test Cookie'">Test Cookie</button>
-            <button type="button" @click="clearZoneACookie()" :disabled="isSavingCookie || isTestingCookie || cookieHealth === 'missing'" class="pae-btn px-3.5 py-2 font-semibold disabled:opacity-40">Clear Cookie</button>
-          </div>
-        </div>
-      </section>
+${getSettingsCookieVaultCardHtml()}
 
       <!-- Card 6: Workspace Switcher & CRUD (/api/workspaces) -->
       <section aria-labelledby="settings-card-workspaces-title" class="pae-card p-5 space-y-4">

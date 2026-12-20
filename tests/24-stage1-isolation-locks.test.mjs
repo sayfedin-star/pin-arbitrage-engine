@@ -66,7 +66,8 @@ describe('24. Stage 1 — P0-1.1a Standalone seed_deep & Scripts WS1 Fallback Sw
     assert.equal(failClosedSql.calls.length, 0, 'crawlSeed must perform 0 DB queries when workspace_id is missing');
 
     const ws2Sql = createMockSql((q) => {
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, pinterest_cookie_enc: null }];
+      if (/FROM workspace_cookie_pool/i.test(q)) return [];
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2 }];
       if (/INSERT INTO keyword_expansions/i.test(q)) return [{ id: 1 }];
       return [];
     });
@@ -83,7 +84,7 @@ describe('24. Stage 1 — P0-1.1a Standalone seed_deep & Scripts WS1 Fallback Sw
       skipDelay: true
     });
     assert.equal(crawlRes.totalCandidates, 1);
-    const cookieRead = ws2Sql.calls.find((c) => /FROM workspace_settings/i.test(c.sql));
+    const cookieRead = ws2Sql.calls.find((c) => /FROM workspace_cookie_pool/i.test(c.sql));
     assert.ok(cookieRead && cookieRead.values.includes(2) && !cookieRead.values.includes(1), 'Cookie lookup must target WS2 only');
     const expWrite = ws2Sql.calls.find((c) => /INSERT INTO keyword_expansions/i.test(c.sql));
     assert.ok(expWrite, 'pin_graph_capsule expansion must execute INSERT INTO keyword_expansions');
@@ -105,8 +106,8 @@ describe('24. Stage 1 — P0-1.1a Standalone seed_deep & Scripts WS1 Fallback Sw
     // Unowned keyword must NEVER fall back to WS1 cookie or WS1 SERP writes
     const unownedKwSql = createMockSql(() => []);
     const unownedCookie = await resolveSerpCookieForKeyword(unownedKwSql, 404);
-    assert.deepEqual(unownedCookie, { cookie: '', workspaceId: null });
-    assert.equal(unownedKwSql.calls.some((c) => /FROM workspace_settings/i.test(c.sql)), false);
+    assert.deepEqual(unownedCookie, { cookie: '', cookieId: null, cookieSource: '', workspaceId: null });
+    assert.equal(unownedKwSql.calls.some((c) => /FROM workspace_cookie_pool/i.test(c.sql)), false);
     let unownedCrawls = 0;
     const unownedHarvest = await runPhase1ASerpHarvestForKeyword(unownedKwSql, 404, { crawlFn: async () => { unownedCrawls++; return {}; } });
     assert.deepEqual(unownedHarvest.workspaceResults, []);

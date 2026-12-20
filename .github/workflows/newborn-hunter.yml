@@ -128,7 +128,7 @@ jobs:
   # STAGE 1: Sharded Newborn Discovery / Watchlist Poll Fleet (Up to 20 Workers)
   # ============================================================================
   hunter-fleet:
-    name: Newborn Worker · ${{ matrix.label }}
+    name: "Newborn Worker · ${{ matrix.label || format('Run #{0} Shard {1}/{2}', matrix.run_id, matrix.worker_index, matrix.worker_total) }}"
     needs: [dispatch]
     if: needs.dispatch.outputs.task_count != '0'
     runs-on: ubuntu-latest
@@ -170,7 +170,7 @@ jobs:
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ matrix.workspace_id || needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
-          NEWBORN_MODE: ${{ matrix.mode }}
+          NEWBORN_MODE: ${{ matrix.mode || needs.dispatch.outputs.effective_mode }}
           NEWBORN_SLICE_INPUTS: ${{ matrix.slice_inputs && 'true' || 'false' }}
           MATRIX_QUERY: ${{ matrix.query || '' }}
           NEWBORN_BOARDS: ${{ matrix.boards || '' }}
@@ -179,7 +179,7 @@ jobs:
           NEWBORN_CLUSTER_ID: ${{ matrix.cluster_id || needs.dispatch.outputs.cluster_id || '' }}
           NEWBORN_FOLDER_ID: ${{ matrix.folder_id || needs.dispatch.outputs.folder_id || '' }}
           NEWBORN_WORKSPACE_ID: ${{ matrix.workspace_id || needs.dispatch.outputs.workspace_id || '' }}
-          NEWBORN_FORCE: ${{ matrix.force || 'false' }}
+          NEWBORN_FORCE: ${{ matrix.force || 'true' }}
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}
         run: |
@@ -250,6 +250,8 @@ jobs:
         if: needs.dispatch.outputs.task_count != '0'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           WORKSPACE_ID: ${{ needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
           NEWBORN_RUN_ID: ${{ needs.dispatch.outputs.run_id || '' }}
           NEWBORN_CLUSTER_ID: ${{ needs.dispatch.outputs.cluster_id || '' }}

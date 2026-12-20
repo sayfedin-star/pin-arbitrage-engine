@@ -152,7 +152,12 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
   const wsSettings = bundle.wsSettings;
   const [settings, cookieStatus] = await Promise.all([
     getNewbornSettings(sql, { workspaceId: wid, preloadedRow: bundle.newbornSettings }),
-    getNewbornCookieStatus(sql, env, { workspaceId: wid, resolvedCookie: bundle.resolvedCookie, wsSettings })
+    getNewbornCookieStatus(sql, env, {
+      workspaceId: wid,
+      resolvedCookie: bundle.resolvedCookie,
+      wsSettings,
+      cookiePoolSummary: bundle.cookiePoolSummary
+    })
   ]);
 
   const counts = statsRows?.[0] || {};

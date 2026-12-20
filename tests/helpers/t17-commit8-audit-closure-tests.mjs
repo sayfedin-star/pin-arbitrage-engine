@@ -142,13 +142,24 @@ export async function runCommit8AuditClosureTests() {
     env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }
   });
   let capturedCookieErr = null;
+  let probeRow = {
+    id: 1,
+    workspace_id: 1,
+    label: 'Primary',
+    cookie_enc: encCookie,
+    is_enabled: true,
+    cookie_health: 'valid',
+    cookie_checked_at: null,
+    cookie_last_error: null
+  };
   const probeSql = createMockSql((q, vals) => {
-    if (q.includes('FROM workspace_settings') && q.includes('pinterest_cookie_enc')) {
-      return [{ pinterest_cookie_enc: encCookie }];
-    }
-    if (q.includes('UPDATE workspace_settings') && q.includes('cookie_last_error')) {
+    if (/UPDATE workspace_cookie_pool/i.test(q) && /cookie_last_error/i.test(q)) {
       capturedCookieErr = vals[1];
-      return [{ cookie_checked_at: '2026-12-04T00:00:00Z' }];
+      probeRow = { ...probeRow, cookie_health: String(vals[0] || 'expired'), cookie_checked_at: '2026-12-04T00:00:00Z', cookie_last_error: vals[1] };
+      return [probeRow];
+    }
+    if (/FROM workspace_cookie_pool/i.test(q)) {
+      return [probeRow];
     }
     return [];
   });

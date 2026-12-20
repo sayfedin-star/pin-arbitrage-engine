@@ -33,6 +33,7 @@ import {
   enrichAndScoreCandidates,
   hydrateOptInCreators
 } from './harvester-hydration.mjs';
+import { markWorkItemsCompleted } from './work-items-repo.mjs';
 
 const DEFAULT_NEWBORN_CHUNK_SIZE = 4;
 const DEFAULT_WORKER_WALL_CLOCK_BUDGET_MS = 150 * 60 * 1000;
@@ -40,34 +41,30 @@ const SHARD_IN_MEMORY_CANDIDATES_CAP = 1000;
 
 export function resolveChunkSize(options = {}, env = {}) {
   const raw = options?.chunkSize ?? env?.NEWBORN_CHUNK_SIZE;
-  if (raw !== undefined && raw !== null && raw !== '') {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed)) {
-      return Math.max(1, Math.min(25, Math.floor(parsed)));
-    }
-  }
-  return DEFAULT_NEWBORN_CHUNK_SIZE;
+  const parsed = raw !== undefined && raw !== null && raw !== '' ? Number(raw) : NaN;
+  return Number.isFinite(parsed) ? Math.max(1, Math.min(25, Math.floor(parsed))) : DEFAULT_NEWBORN_CHUNK_SIZE;
 }
 
 export function resolveWorkerWallClockBudgetMs(options = {}, env = {}) {
   const raw = options?.maxWallClockMs ?? env?.NEWBORN_WORKER_TIME_BUDGET_MS;
   if (raw === 0 || raw === false || raw === null) return null;
-  if (raw !== undefined && raw !== '') {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return Math.floor(parsed);
-    }
-  }
-  return DEFAULT_WORKER_WALL_CLOCK_BUDGET_MS;
+  const parsed = raw !== undefined && raw !== '' ? Number(raw) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : DEFAULT_WORKER_WALL_CLOCK_BUDGET_MS;
 }
 
-function splitKeywordChunks(cleanSeeds, chunkSize) {
-  if (!Array.isArray(cleanSeeds) || cleanSeeds.length === 0) return [[]];
-  const chunks = [];
-  for (let i = 0; i < cleanSeeds.length; i += chunkSize) {
-    chunks.push(cleanSeeds.slice(i, i + chunkSize));
+function splitWorkChunks(cleanSeeds, stage0Pivots, chunkSize) {
+  const seeds = Array.isArray(cleanSeeds) ? cleanSeeds : [];
+  const pivots = Array.isArray(stage0Pivots) ? stage0Pivots : [];
+  if (seeds.length === 0 && pivots.length === 0) return [{ seeds: [], pivots: [] }];
+  if (seeds.length === 0) {
+    return Array.from({ length: Math.ceil(pivots.length / chunkSize) }, (_, c) => ({ seeds: [], pivots: pivots.slice(c * chunkSize, (c + 1) * chunkSize) }));
   }
-  return chunks;
+  const numChunks = Math.ceil(seeds.length / chunkSize);
+  const pivotsPerChunk = pivots.length > 0 ? Math.ceil(pivots.length / numChunks) : 0;
+  return Array.from({ length: numChunks }, (_, c) => ({
+    seeds: seeds.slice(c * chunkSize, (c + 1) * chunkSize),
+    pivots: pivotsPerChunk > 0 ? pivots.slice(c * pivotsPerChunk, (c + 1) * pivotsPerChunk) : []
+  }));
 }
 
 function getRookieCreatorDedupKey(cand) {
@@ -80,11 +77,11 @@ export async function executeHarvestChunks({
   numericFolderId, numericClusterId, numericSourceKeywordId, resolvedRootSeedQuery, runType,
   leaseMode, leaseOptions, cleanSeeds, cleanSeedBoards, hasExplicitIntent, resolveRootPin,
   isShardMode, numericShardIndex, nowMs, signal, emptyAnnotationRetryEnabled, emptyAnnotationRetryDays,
-  chunkSize, deadlineMs, wallClockNow = Date.now,
+  chunkSize, deadlineMs, wallClockNow = Date.now, stage0Pivots = null, keywordPayloads = null, workItemsManaged = false, deferKeywordCompletion = false,
   funnel, state, surfacesExecuted, surfaceDiagnostics, discoveredCapsules, discoveredTrends,
   freshBoardsDiscovered, reportProgress, onAutoPromotePins
 }) {
-  const chunks = splitKeywordChunks(cleanSeeds, chunkSize);
+  const chunks = splitWorkChunks(cleanSeeds, stage0Pivots, chunkSize);
   const minAge = Number(settings.qualification?.min_age_days ?? 0);
   const maxAge = Number(settings.qualification?.max_age_days ?? 30);
 
@@ -143,7 +140,7 @@ export async function executeHarvestChunks({
       break;
     }
 
-    const chunkSeeds = chunks[chunkIndex];
+    const { seeds: chunkSeeds, pivots: chunkPivots } = chunks[chunkIndex];
     const candidateMap = new Map();
     const activeQueryPool = new Set(chunkSeeds);
     const chunkRootPinCache = new Map();
@@ -179,12 +176,13 @@ export async function executeHarvestChunks({
     };
 
     await runDiscoverySurfacePaths({
-      sql, router, settings, wsSettings, settingsOverrides, options, wid, numericFolderId, numericClusterId,
+      sql, router, settings, wsSettings, settingsOverrides, options, wid, runRowId, numericFolderId, numericClusterId,
       leaseMode, leaseOptions, cookieSource: router.cookieSource || '',
       cleanSeeds: chunkSeeds, cleanSeedBoards: chunkIndex === 0 ? cleanSeedBoards : [],
       hasExplicitIntent: chunkIndex === 0 ? hasExplicitIntent : true,
       isShardMode, numericShardIndex, nowMs, signal,
-      chunkIndex, deadlineMs, wallClockNow, shardSeenBoardIds, seenScrolledPinIds,
+      chunkIndex, chunkPivots, keywordPayloads, workItemsManaged,
+      deadlineMs, wallClockNow, shardSeenBoardIds, seenScrolledPinIds,
       funnel, candidateMap, activeQueryPool, discoveredCapsules, discoveredTrends,
       freshBoardsDiscovered: chunkFreshBoards, surfacesExecuted, surfaceDiagnostics,
       ingestCandidate, reportProgress, state
@@ -349,8 +347,21 @@ export async function executeHarvestChunks({
     chunkRootPinCache.clear();
     chunksExecuted += 1;
 
-    if (!discoveryInterruptedByBudget && !state.cancelledTriggered && !signal?.aborted) {
+    const chunkFinishedCleanly = !discoveryInterruptedByBudget && !state.cancelledTriggered && !signal?.aborted && !state.salvageTriggered && !state.hydrationRateLimitedGlobal;
+    if (chunkFinishedCleanly) {
       keywordsCompleted += chunkSeeds.length;
+      if (typeof sql === 'function' && runRowId > 0 && (chunkSeeds.length > 0 || chunkPivots.length > 0)) {
+        const doneItems = [
+          ...(deferKeywordCompletion ? [] : chunkSeeds.map((k) => ({ item_kind: 'keyword', item_key: k }))),
+          ...chunkPivots.map((p) => ({ item_kind: 'pivot', item_key: p.item_key }))
+        ];
+        if (doneItems.length > 0) {
+          await markWorkItemsCompleted(sql, { runId: runRowId, workspaceId: wid, items: doneItems }).catch((wiErr) => {
+            if (isFatalPgSqlError(wiErr)) throw wiErr;
+            console.warn('[newborn/harvester] markWorkItemsCompleted warning:', redactSecrets(wiErr?.message || String(wiErr)));
+          });
+        }
+      }
     }
     if (chunkIndex < chunks.length - 1 && isWallClockExceeded()) {
       markWallClockBudgetStop();

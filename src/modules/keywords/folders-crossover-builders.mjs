@@ -6,12 +6,11 @@
  * - Retires duplicate tag-pair/triplet N-gram mining (single source of truth: Taxonomy Studio)
  * - Enforces strictly `24h`, `3d`, and `all` rolling windows (authentic 3d creator reach via
  *   `competitor_history_snapshots` — zero fallthrough to lifetime reach or retired 7d keys)
- * - Computes untruncated scope counts (7 fixed scopes + per-keyword counts) and 4 quick-signal counts
+ * - Computes untruncated scope counts (7 fixed scopes) and 4 quick-signal counts
  */
 
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { cleanExternalDomain, STOPWORDS, buildSeasonalityWave } from './folders-crossover-helpers.mjs';
+import { cleanExternalDomain, STOPWORDS } from './folders-crossover-helpers.mjs';
 import { buildNormalizedCatalogPins } from './folders-crossover-pins.mjs';
 import {
   fetchDomainAndCreatorEnrichment,
@@ -127,8 +126,6 @@ export async function buildFolderCrossoverMatrix({
     matched3dCreatorsCount
   } = buildCreatorMonopolyAndAudienceGains(creatorRows, creatorMap, { totalKeywords, safeTotalKeywords });
 
-  const { seasonality } = buildSeasonalityWave({ folderKeywords });
-
   let rocketsCount = 0;
   let surging24hCount = 0;
   let activeSerpSlotsCount = 0;
@@ -142,7 +139,6 @@ export async function buildFolderCrossoverMatrix({
   let trackedPinsCount = 0;
   let totalSavesAll = 0;
   let totalRepinsAll = 0;
-  const kwCountMap = new Map();
 
   for (const p of allPins) {
     delete p._canonical_tags;
@@ -167,15 +163,6 @@ export async function buildFolderCrossoverMatrix({
     if (Array.isArray(p.tracked_sources) && p.tracked_sources.includes('related')) relatedPinsCount++;
     totalSavesAll += Math.max(0, Number(p.save_count || 0));
     totalRepinsAll += Math.max(0, Number(p.repin_count || 0));
-
-    const matchedKws = new Set();
-    for (const rk of (p.rankings || [])) {
-      const k = String(rk?.keyword || '').trim().toLowerCase();
-      if (k) matchedKws.add(k);
-    }
-    const seedKw = String(p.newborn_seed_query || '').trim().toLowerCase();
-    if (seedKw) matchedKws.add(seedKw);
-    for (const k of matchedKws) kwCountMap.set(k, (kwCountMap.get(k) || 0) + 1);
   }
   const avgDailyVelocity = validVelCount > 0 ? Number((validVelSum / validVelCount).toFixed(1)) : null;
 
@@ -198,15 +185,6 @@ export async function buildFolderCrossoverMatrix({
   const legR3 = repinWindowRows?.[0]?.repins_3d;
   const repin3dTotal = r3 ? r3.total : ((legR3 != null && Number.isFinite(Number(legR3))) ? Math.round(Number(legR3)) : null);
   const repin3dCov = r3 ? r3.coverage : (repin3dTotal != null ? allPins.length : 0);
-
-  const keywordCounts = (folderKeywords || []).map((k) => {
-    const label = decodeHtmlEntities(String(k?.keyword || '').trim());
-    return {
-      keyword_id: Number(k?.id ?? k?.keyword_id ?? 0) || null,
-      keyword: label,
-      count: kwCountMap.get(label.toLowerCase()) || 0
-    };
-  });
 
   const cmpVelDesc = (a, b) => {
     const aRaw = a.effective_velocity ?? a.daily_save_velocity;
@@ -261,7 +239,6 @@ export async function buildFolderCrossoverMatrix({
         newborn_only: newbornPinsCount,
         related_only: relatedPinsCount
       },
-      keyword_counts: keywordCounts,
       competitor_audience_gains: {
         '24h': Math.round(clusterReach24h),
         '3d': matched3dCreatorsCount > 0 ? Math.round(clusterReach3d) : null,
@@ -293,7 +270,6 @@ export async function buildFolderCrossoverMatrix({
     all_pins: allPins.slice().sort(cmpVelDesc),
     super_pins: superPins,
     has_super_pins: superPins.length > 0,
-    top_creators: creatorMonopoly,
-    seasonality
+    top_creators: creatorMonopoly
   };
 }

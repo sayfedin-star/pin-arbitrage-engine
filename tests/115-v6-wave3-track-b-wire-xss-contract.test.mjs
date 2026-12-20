@@ -220,17 +220,18 @@ describe('Wave 3 Track B: < 65 KiB Wire Budgets, [10, 50] Room Pagination & Doss
       }
     });
     assert.ok(measureUtf8JsonBytes(fatCross) < WIRE_BUDGET_BYTES && fatCross.crossover.summary.total_unique_pins === 120);
-    // Track E: auxTrimSteps MUST execute BEFORE truncating primary listPaths (500 kw keyword_counts never truncates 25 primary all_pins)
+    // Batch 1: retired keyword_counts/seasonality omitted & auxTrimSteps trim top_creators BEFORE primary all_pins
     const auxHeavyCross = enforceCrossoverWireBudget({
       success: true,
       crossover: {
-        summary: { total_unique_pins: 500, keyword_counts: Array.from({ length: 500 }, (_, i) => ({ keyword_id: i + 1, keyword: `seasonal home decor phrase ${i}`, count: 10 + (i % 20) })) },
-        all_pins: Array.from({ length: 25 }, (_, i) => ({ pin_id: `9100000000${String(i).padStart(2, '0')}`, title: `Primary Pin ${i}`, visual_annotations: ['a', 'b'], rankings: [{ keyword: 'k', rank_position: i + 1 }] })),
-        top_creators: Array.from({ length: 30 }, (_, i) => ({ username: `c_${i}`, bio: 'B'.repeat(200) })),
-        seasonality: { status: 'available', composite_wave: Array.from({ length: 52 }, (_, w) => ({ week: w + 1, score: 50, start_date: '2026-01-01', end_date: '2026-01-07' })), rolling_months: ['Jan', 'Feb'] }
+        summary: { total_unique_pins: 500 },
+        all_pins: Array.from({ length: 50 }, (_, i) => ({ pin_id: `9100000000${String(i).padStart(2, '0')}`, title: `Primary Pin ${i}`, visual_annotations: ['a', 'b'], rankings: [{ keyword: 'k', rank_position: i + 1 }] })),
+        top_creators: Array.from({ length: 120 }, (_, i) => ({ username: `c_${i}`, bio: 'B'.repeat(400) }))
       }
     });
-    assert.ok(measureUtf8JsonBytes(auxHeavyCross) < WIRE_BUDGET_BYTES && auxHeavyCross.crossover.all_pins.length === 25, 'auxTrimSteps must run BEFORE truncating primary all_pins');
+    assert.ok(measureUtf8JsonBytes(auxHeavyCross) < WIRE_BUDGET_BYTES && auxHeavyCross.crossover.all_pins.length === 50, 'auxTrimSteps must trim heavy top_creators BEFORE truncating 50 primary all_pins');
+    assert.equal('seasonality' in auxHeavyCross.crossover, false);
+    assert.equal('keyword_counts' in auxHeavyCross.crossover.summary, false);
     const fatAds = enforcePromotedAdsWireBudget({
       success: true, unfiltered_total: 42,
       domain_options: Array.from({ length: 80 }, (_, i) => `ad-${i}.com`), keyword_options: Array.from({ length: 80 }, (_, i) => `kw-${i}`),

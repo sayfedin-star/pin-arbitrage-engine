@@ -407,6 +407,7 @@ describe('126.4 — Watchlist Sync, Settings Boot TTI ([#14]) & Cmd+K / Switcher
       fetchImpl: async (url, opts = {}) => {
         const u = String(url);
         urls.push(`${String(opts.method || 'GET').toUpperCase()} ${u}`);
+        if (u === '/api/workspaces/cookies') return okJson({ success: true, cookies: [{ id: 1, workspace_id: 2, label: 'Primary', is_enabled: true, cookie_health: 'valid' }], pool_size: 1, enabled_count: 1, healthy_count: 1, cooling_count: 0, expired_count: 0, has_cookie: true, cookie_health: 'valid', zone_routing_mode: 'two_zone_auth_plus_zero_cookie' });
         if (u === '/api/workspaces/cookie') return okJson({ success: true, has_cookie: false, cookie_health: 'missing' });
         if (u === '/api/workspaces/settings') return okJson(bootState.workspace_settings);
         if (u === '/api/workspaces') return okJson(bootState.workspaces);
@@ -418,7 +419,8 @@ describe('126.4 — Watchlist Sync, Settings Boot TTI ([#14]) & Cmd+K / Switcher
     rig.win.PAE.invalidateBootstrap = (k) => { if (k) delete bootState[k]; else { delete bootState.workspace_settings; delete bootState.workspaces; } };
 
     await app.loadAll(false);
-    assert.equal(urls.some((u) => u.includes('/api/workspaces/cookie')), false, 'Initial boot must skip GET /api/workspaces/cookie when SSR bootstrap has cookie_status');
+    assert.equal(urls.includes('GET /api/workspaces/cookie'), false, 'Initial boot must skip GET /api/workspaces/cookie when SSR bootstrap has cookie_status');
+    assert.ok(urls.includes('GET /api/workspaces/cookies'), 'Initial boot loads multi-cookie pool lazily via GET /api/workspaces/cookies');
     assert.equal(app.hasCookie, true);
     assert.equal(app.cookieHealth, 'valid');
 
